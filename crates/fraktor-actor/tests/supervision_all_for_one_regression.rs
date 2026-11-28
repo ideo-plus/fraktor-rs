@@ -18,8 +18,13 @@
 // behaviour of the port. These are not ported from a Pekko file; they pin the
 // invariants the Ticket669 port relies on and that its two frozen cases do not
 // reach on their own: sibling restarts and stops, retry windows, decider
-// failures, and isolation of the failing message's sender in lifecycle hooks.
+// failures, and isolation of the failing message's sender in lifecycle hooks,
+// `pre_start`, `post_restart`, and the strategy's child-terminated hook
+// included. A hook's `sender()` follows Pekko v2.0.0's `currentMessage`
+// (`ActorCell.scala:615-618`): the sender of the message the actor is still
+// handling, and dead letters when there is none.
 
+use core::any::type_name;
 use core::time::Duration;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,9 +32,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, UnwindCatcher};
+use fraktor_actor::kernel::actor::Logging::{Error, LogEvent};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::{Directive, FailureKind, RestartWindow, SupervisorStrategy};
 use fraktor_actor::kernel::Clock;
@@ -190,9 +197,11 @@ fn all_siblings_restart_and_only_the_failed_child_inherits_the_message_sender() 
     let reply = child.ask("generation").await_result(default_timeout());
     assert_eq!(reply.downcast_ref::<usize>(), Some(&2));
   }
+  let dead_letters = spec.system().dead_letters().path().to_string();
   let recorded = reports.lock().unwrap();
   assert_eq!(recorded.len(), 2);
-  assert!(recorded.contains(&(sibling.path().to_string(), sibling.path().to_string())));
+  // Pekko v2.0.0 ActorCell.scala:578,615-618 / dungeon/FaultHandling.scala:101,104: the sibling has no current message.
+  assert!(recorded.contains(&(sibling.path().to_string(), dead_letters)));
   assert!(recorded.contains(&(failing.path().to_string(), sender.path().to_string())));
   drop(recorded);
   spec.terminate();
@@ -245,7 +254,7 @@ fn kill_stops_all_siblings_and_cannot_bypass_a_zero_restart_limit() {
     for child in [&failing, &sibling] {
       assert!(spec.system().is_actor_terminated(child));
     }
-    // Pekko v2.0.0 ActorCell.scala:572,594,615-618 / FaultHandling.scala:100: the failed child sees the Kill sender.
+    // Pekko v2.0.0 ActorCell.scala:572,594,615-618 / dungeon/FaultHandling.scala:254: the failed child sees the Kill sender.
     let recorded = reports.lock().expect("the stop-report lock is not poisoned").clone();
     let failing_path = failing.path().to_string();
     let sibling_path = sibling.path().to_string();
@@ -292,7 +301,9 @@ fn initialization_failure_stops_all_siblings_and_obeys_restart_permission() {
     let sibling_path = sibling.path().to_string();
     let mut expected = Vec::new();
     if restart {
-      expected.push((sibling_path.clone(), sibling_path.clone()));
+      // Pekko v2.0.0 Actor.scala:627-633 / dungeon/FaultHandling.scala:101,104: the default pre_restart's post_stop
+      // sees dead letters, as the sibling has no current message.
+      expected.push((sibling_path.clone(), dead_letters.clone()));
     }
     expected.push((sibling_path, dead_letters));
     assert_eq!(*reports.lock().unwrap(), expected);
@@ -316,11 +327,12 @@ fn kill_restarts_all_siblings_when_permitted_and_stops_them_when_exhausted() {
     let reply = child.ask("generation").await_result(default_timeout());
     assert_eq!(reply.downcast_ref::<usize>(), Some(&2));
   }
+  let dead_letters = spec.system().dead_letters().path().to_string();
   let recorded = reports.lock().unwrap().clone();
   assert_eq!(recorded.len(), 2);
-  // Pekko v2.0.0 ActorCell.scala:572,594,615-618 / FaultHandling.scala:100: the failed child sees the Kill sender.
+  // Pekko v2.0.0 ActorCell.scala:572,594,615-618 / dungeon/FaultHandling.scala:101,104: the failed child sees the Kill sender.
   assert!(recorded.contains(&(first.path().to_string(), sender.path().to_string())));
-  assert!(recorded.contains(&(second.path().to_string(), second.path().to_string())));
+  assert!(recorded.contains(&(second.path().to_string(), dead_letters)));
 
   second.tell(Kill, spec.test_actor());
   spec.system_mut().run_until_idle();
@@ -352,7 +364,9 @@ fn initialization_retry_creates_the_failed_child_and_restarts_its_sibling() {
     assert_eq!(reply.downcast_ref::<usize>(), Some(&2));
     assert!(!spec.system().is_actor_terminated(child));
   }
-  assert_eq!(*reports.lock().unwrap(), vec![(sibling.path().to_string(), sibling.path().to_string())]);
+  // Pekko v2.0.0 ActorCell.scala:615-618 / dungeon/FaultHandling.scala:101,104: the sibling has no current message.
+  let dead_letters = spec.system().dead_letters().path().to_string();
+  assert_eq!(*reports.lock().unwrap(), vec![(sibling.path().to_string(), dead_letters)]);
   spec.terminate();
 }
 
@@ -602,4 +616,528 @@ fn a_finite_restart_window_works_with_the_standard_channel_boundary() {
   system.run_until_idle();
   assert_eq!(generations.load(Ordering::SeqCst), 2);
   system.terminate();
+}
+
+// ----- #311: the `sender()` of the hooks that run outside `receive`
+//
+// Design of #234, section 11.13.22, R5 to R17. Pekko v2.0.0 gives every hook
+// the `sender()` of `currentMessage` (`ActorCell.scala:615-618`), which only
+// `invoke` (`:572`) and `handleFailure` (`dungeon/FaultHandling.scala:306`)
+// set, and only a successful `invoke` (`ActorCell.scala:578`) and
+// `clearActorFields` (`:738`) clear. Siblings are visited in a different order
+// by Pekko (by name) and by the port (by insertion), so every record below is
+// looked up by the actor's path and the hook's name, never across siblings.
+
+// One `(actor path, hook, sender path)` per hook run.
+type HookRecords = Arc<Mutex<Vec<(String, &'static str, String)>>>;
+
+fn record_hook(records: &HookRecords, context: &ActorContext<'_>, hook: &'static str) {
+  let entry = (context.self_ref().path().to_string(), hook, context.sender().path().to_string());
+  records.lock().expect("the hook-record lock is not poisoned").push(entry);
+}
+
+// The senders `actor`'s `hook` saw, in the order it ran.
+fn senders_of(records: &HookRecords, actor: &ActorRef, hook: &str) -> Vec<String> {
+  let path = actor.path().to_string();
+  let recorded = records.lock().expect("the hook-record lock is not poisoned");
+  recorded
+    .iter()
+    .filter(|(self_path, name, _)| *self_path == path && *name == hook)
+    .map(|(_, _, s)| s.clone())
+    .collect()
+}
+
+// Every hook `actor` ran, with its sender, in the order it ran.
+fn hooks_of(records: &HookRecords, actor: &ActorRef) -> Vec<(&'static str, String)> {
+  let path = actor.path().to_string();
+  let recorded = records.lock().expect("the hook-record lock is not poisoned");
+  recorded.iter().filter(|(self_path, ..)| *self_path == path).map(|(_, name, s)| (*name, s.clone())).collect()
+}
+
+fn dead_letters_path(spec: &FraktorSpec) -> String {
+  spec.system().dead_letters().path().to_string()
+}
+
+#[derive(Clone, Copy)]
+enum PreRestart {
+  // Records its sender only: it neither stops the children nor runs
+  // `post_stop`, so every `post_stop` record is a real stop.
+  Record,
+  // Records its sender, stops the children it started, and stops itself.
+  RecordAndStopKidsAndSelf,
+  // Records its sender, and panics in the second instance.
+  RecordAndPanicInSecondInstance,
+}
+
+#[derive(Clone, Copy)]
+struct Script {
+  fail_first_start: bool,
+  pre_restart: PreRestart,
+  // `true` overrides `post_restart` to record; `false` keeps Pekko's default
+  // body, which runs `pre_start` (`Actor.scala:645-647`).
+  records_post_restart: bool,
+}
+
+const RECORD: Script = Script { fail_first_start: false, pre_restart: PreRestart::Record, records_post_restart: false };
+
+// Records the sender of each lifecycle hook. Answers a `Props` with a child it
+// starts, fails on "boom", and answers anything else with "pong".
+struct Hooked {
+  records: HookRecords,
+  instance: usize,
+  script: Script,
+  kids: Vec<ActorRef>,
+}
+
+impl Actor for Hooked {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    record_hook(&self.records, context, "pre_start");
+    assert!(!(self.script.fail_first_start && self.instance == 1), "startup failure");
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(props) = message.downcast_ref::<Props>() {
+      let name = format!("kid-{}-{}", self.instance, self.kids.len());
+      let kid = context.actor_of(props.clone(), &name).expect("the actor starts its kid");
+      self.kids.push(kid.clone());
+      context.sender().tell(kid, context.self_ref());
+      return;
+    }
+    assert!(message != "boom", "boom");
+    context.sender().tell("pong", context.self_ref());
+  }
+
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    record_hook(&self.records, context, "pre_restart");
+    match self.script.pre_restart {
+      | PreRestart::Record => {},
+      | PreRestart::RecordAndStopKidsAndSelf => {
+        for kid in &self.kids {
+          context.stop(kid);
+        }
+        context.stop(&context.self_ref());
+      },
+      | PreRestart::RecordAndPanicInSecondInstance => assert!(self.instance != 2, "Don't wanna!"),
+    }
+  }
+
+  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    if self.script.records_post_restart {
+      record_hook(&self.records, context, "post_restart");
+    } else {
+      self.pre_start(context);
+    }
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    record_hook(&self.records, context, "post_stop");
+  }
+}
+
+fn hooked_props(records: &HookRecords, script: Script) -> Props {
+  let records = Arc::clone(records);
+  let instances = Arc::new(AtomicUsize::new(0));
+  Props::new(move || Hooked {
+    records: Arc::clone(&records),
+    instance: instances.fetch_add(1, Ordering::SeqCst) + 1,
+    script,
+    kids: Vec::new(),
+  })
+}
+
+fn ask_pong(actor: &ActorRef) {
+  let reply = actor.ask("ping").await_result(default_timeout());
+  assert!(reply == "pong", "the actor answers an ordinary message");
+}
+
+// R5 (P2). `all_for_one(5)` over `y` and `x`. `x` fails its first start and
+// is started again, then receives nothing. `y` fails, and the restart takes
+// `x` with it. `x` has no current message: Pekko's `failActor` clears it, or
+// it was never set (`ActorCell.scala:662-666`,
+// `dungeon/FaultHandling.scala:101,104,171-178`).
+#[test]
+fn a_retried_child_restarted_before_any_message_sees_dead_letters_in_pre_restart() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let supervisor =
+    spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::all_for_one(5, RestartWindow::Unbounded)));
+  let y = child_under(&supervisor, hooked_props(&records, RECORD));
+  let x = child_under(&supervisor, hooked_props(&records, Script { fail_first_start: true, ..RECORD }));
+  spec.system_mut().run_until_idle();
+
+  y.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+
+  assert_eq!(senders_of(&records, &x, "pre_restart"), vec![dead_letters]);
+  spec.terminate();
+}
+
+// R6 (P4). `one_for_one(3)` over `p`, whose `pre_restart` keeps its child `c`.
+// `c` has answered an ordinary message. `p` fails; `c` survives and is
+// restarted after `p` (`dungeon/FaultHandling.scala:293-294`). Its last
+// `invoke` succeeded, so its current message is `null` (`ActorCell.scala:578`).
+#[test]
+fn a_surviving_child_restarted_after_its_parent_sees_dead_letters_in_pre_restart() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let sender = spec.test_actor();
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let supervisor = spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::one_for_one(3)));
+  let p = child_under(&supervisor, hooked_props(&records, RECORD));
+  let c = child_under(&p, hooked_props(&records, RECORD));
+  ask_pong(&c);
+
+  p.tell("boom", sender.clone());
+  spec.system_mut().run_until_idle();
+
+  assert_eq!(
+    (senders_of(&records, &p, "pre_restart"), senders_of(&records, &c, "pre_restart")),
+    (vec![sender.path().to_string()], vec![dead_letters])
+  );
+  spec.terminate();
+}
+
+// P3 and G1. `all_for_one(3)` over `a` and `b`. `b` starts its own child `g`,
+// `g` fails, and `b` decides to restart it: `b`'s current message is
+// `Envelope(Failed, g)` (`dungeon/FaultHandling.scala:306`). With
+// `answer_after_deciding`, `b` then answers one ordinary message, which clears
+// it (`ActorCell.scala:578`). Then `a` fails. Returns `b`'s `pre_restart`
+// senders, `g`'s path, and the dead-letters path.
+fn sibling_after_deciding_for_its_child(answer_after_deciding: bool) -> (Vec<String>, String, String) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let supervisor =
+    spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded)));
+  let a = child_under(&supervisor, hooked_props(&records, RECORD));
+  let b = child_under(&supervisor, hooked_props(&records, RECORD));
+  let g = child_under(&b, hooked_props(&records, RECORD));
+  g.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+  if answer_after_deciding {
+    ask_pong(&b);
+  }
+
+  a.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+
+  let senders = senders_of(&records, &b, "pre_restart");
+  spec.terminate();
+  (senders, g.path().to_string(), dead_letters)
+}
+
+// R7 (P3, the control). A sibling that decided for its child and received
+// nothing since still holds `Envelope(Failed, g)`, so its `pre_restart` sees
+// `g`. A fix that always gives dead letters fails here.
+#[test]
+fn a_sibling_that_decided_for_its_child_sees_the_child_in_pre_restart() {
+  let (senders, g, _) = sibling_after_deciding_for_its_child(false);
+  assert_eq!(senders, vec![g]);
+}
+
+// R11 (G1, and part 1 of #413). The ordinary message after the decision
+// clears the record at the head of `invoke` (`ActorCell.scala:572,578`).
+#[test]
+fn a_sibling_that_answered_after_deciding_for_its_child_sees_dead_letters_in_pre_restart() {
+  let (senders, _, dead_letters) = sibling_after_deciding_for_its_child(true);
+  assert_eq!(senders, vec![dead_letters]);
+}
+
+// R8 (P5). `one_for_one(3)` over `c`, which has a live child. `c` fails; its
+// `pre_restart` stops the child and `c` itself. The restart waits for the
+// child (`Recreation`), and `c` stops in between, so no `post_restart` runs.
+// Pekko clears the current message at the end of the first half
+// (`dungeon/FaultHandling.scala:110`), so the `post_stop` sees dead letters
+// (`:254`).
+#[test]
+fn an_actor_stopped_while_its_restart_waits_for_children_sees_dead_letters_in_post_stop() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let sender = spec.test_actor();
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let supervisor = spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::one_for_one(3)));
+  let c = child_under(
+    &supervisor,
+    hooked_props(&records, Script { pre_restart: PreRestart::RecordAndStopKidsAndSelf, ..RECORD }),
+  );
+  child_under(&c, hooked_props(&records, RECORD));
+  spec.system_mut().run_until_idle();
+  records.lock().expect("the hook-record lock is not poisoned").clear();
+
+  c.tell("boom", sender.clone());
+  spec.system_mut().run_until_idle();
+
+  assert!(spec.system().is_actor_terminated(&c), "the actor stopped itself during its restart");
+  assert_eq!(hooks_of(&records, &c), vec![("pre_restart", sender.path().to_string()), ("post_stop", dead_letters)]);
+  spec.terminate();
+}
+
+// S1. `all_for_one(5)` whose decider restarts on an initialization failure
+// and stops on any other. `x` fails its first start and is started again;
+// `y` keeps the default `post_restart`. Nothing is sent to `x`; `y` fails and
+// everyone stops. Returns the records, the sender, `x`, `y`, and the
+// dead-letters path.
+fn retried_start_then_stop() -> (HookRecords, String, ActorRef, ActorRef, String) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let sender = spec.test_actor();
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let strategy = SupervisorStrategy::all_for_one(5, RestartWindow::Unbounded).with_decider(|_, kind| {
+    if kind == FailureKind::Initialization {
+      Directive::Restart
+    } else {
+      Directive::Stop
+    }
+  });
+  let supervisor = spec.system_mut().actor_of(supervisor_props(strategy));
+  let y = child_under(&supervisor, hooked_props(&records, RECORD));
+  let x = child_under(&supervisor, hooked_props(&records, Script { fail_first_start: true, ..RECORD }));
+  spec.system_mut().run_until_idle();
+
+  y.tell("boom", sender.clone());
+  spec.system_mut().run_until_idle();
+
+  assert!(spec.system().is_actor_terminated(&x));
+  assert!(spec.system().is_actor_terminated(&y));
+  spec.terminate();
+  (records, sender.path().to_string(), x, y, dead_letters)
+}
+
+// R9 (S1). `x` stops before it received anything after its retried start, so
+// its `post_stop` sees dead letters (`ActorCell.scala:662-666`,
+// `dungeon/FaultHandling.scala:254`). `y` stops after its own failure and sees
+// that message's sender.
+#[test]
+fn a_retried_child_stopped_before_any_message_sees_dead_letters_in_post_stop() {
+  let (records, sender, x, y, dead_letters) = retried_start_then_stop();
+  assert_eq!(
+    (senders_of(&records, &x, "post_stop"), senders_of(&records, &y, "post_stop")),
+    (vec![dead_letters], vec![sender])
+  );
+}
+
+// R13 (S1). Every `pre_start` sees dead letters: `x`'s first and retried
+// starts, `y`'s first start, and `y`'s second, run by the default
+// `post_restart` when the initialization failure restarted it
+// (`ActorCell.scala:661-676`, `dungeon/FaultHandling.scala:110,171-178,288`).
+#[test]
+fn first_retried_and_restarted_pre_starts_see_dead_letters() {
+  let (records, _, x, y, dead_letters) = retried_start_then_stop();
+  assert_eq!(
+    (senders_of(&records, &x, "pre_start"), senders_of(&records, &y, "pre_start")),
+    (vec![dead_letters.clone(), dead_letters.clone()], vec![dead_letters.clone(), dead_letters])
+  );
+}
+
+const PRE_RESTART_EXCEPTION: &str = "PreRestartException";
+
+// Every `PreRestartException` text read from the event stream.
+type PreRestartTexts = Arc<Mutex<Vec<String>>>;
+
+fn subscribe_pre_restart_exceptions(system: &mut ActorSystem) -> PreRestartTexts {
+  let seen: PreRestartTexts = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&seen);
+  let listener = system.function_ref("errors", move |_sender: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      if error.cause_name() == Some(PRE_RESTART_EXCEPTION) {
+        sink.lock().unwrap().push(String::from(error.cause_message().unwrap_or_default()));
+      }
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("the recorder subscribes");
+  seen
+}
+
+// The text of a `PreRestartException`, built as `Actor.scala:225-236` and
+// `:203-204` build it, with Rust type names for the classes (as
+// `pre_restart_exception_spec.rs` builds it).
+fn pre_restart_text(actor: &ActorRef, original_cause: &str, message: Option<&str>) -> String {
+  let message = match message {
+    | Some(name) => format!("class {name}"),
+    | None => String::from("None"),
+  };
+  format!("{}: exception in preRestart(class {original_cause}, {message})", actor.path())
+}
+
+// S4. `all_for_one(5)` over `a` and `b`, both recording `post_restart`. `b`
+// fails and restarts. Nothing is sent to `b`; `a` fails and the restart takes
+// `b` with it. `b`'s second `pre_restart` panics. Returns the records, the
+// `PreRestartException` texts, the sender, `b`, and the dead-letters path.
+fn restarted_sibling_taken_again() -> (HookRecords, Vec<String>, String, ActorRef, String) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let sender = spec.test_actor();
+  let seen = subscribe_pre_restart_exceptions(spec.system_mut());
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let supervisor =
+    spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::all_for_one(5, RestartWindow::Unbounded)));
+  let a = child_under(&supervisor, hooked_props(&records, Script { records_post_restart: true, ..RECORD }));
+  let b = child_under(
+    &supervisor,
+    hooked_props(
+      &records,
+      Script { pre_restart: PreRestart::RecordAndPanicInSecondInstance, records_post_restart: true, ..RECORD },
+    ),
+  );
+
+  b.tell("boom", sender.clone());
+  spec.system_mut().run_until_idle();
+  a.tell("boom", sender.clone());
+  spec.system_mut().run_until_idle();
+
+  let texts = seen.lock().unwrap().clone();
+  spec.terminate();
+  (records, texts, sender.path().to_string(), b, dead_letters)
+}
+
+// R10 (S4, and part 1 of #413). The first half of `b`'s restart cleared its
+// current message (`dungeon/FaultHandling.scala:110`), so its second
+// `pre_restart` sees dead letters, and the exception it throws names no
+// message (`:101,104-108`, `Actor.scala:203-204,225-236`).
+#[test]
+fn a_restarted_sibling_taken_again_before_any_message_sees_dead_letters_in_pre_restart() {
+  let (records, texts, sender, b, dead_letters) = restarted_sibling_taken_again();
+  assert_eq!(
+    (senders_of(&records, &b, "pre_restart"), texts),
+    (vec![sender, dead_letters], vec![pre_restart_text(&b, type_name::<&str>(), None)])
+  );
+}
+
+// R14 (S4). Each `post_restart` runs after the first half cleared the current
+// message (`dungeon/FaultHandling.scala:110,288`).
+#[test]
+fn post_restart_sees_dead_letters() {
+  let (records, _, _, b, dead_letters) = restarted_sibling_taken_again();
+  assert_eq!(senders_of(&records, &b, "post_restart"), vec![dead_letters.clone(), dead_letters]);
+}
+
+// PS. `one_for_one(3)` starts `c` while it handles the `Props` of an ask: the
+// parent's `receive` sees the ask's temporary sender, and its `self_ref()` is
+// the parent. `c` keeps the default `post_restart`. `c` fails. Returns `c`'s
+// `pre_start` senders, the parent's path, and the dead-letters path.
+fn child_started_by_an_ask_and_restarted() -> (Vec<String>, String, String) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let supervisor = spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::one_for_one(3)));
+  let c = child_under(&supervisor, hooked_props(&records, RECORD));
+  spec.system_mut().run_until_idle();
+
+  c.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+
+  let senders = senders_of(&records, &c, "pre_start");
+  spec.terminate();
+  (senders, supervisor.path().to_string(), dead_letters)
+}
+
+// R12 (PS). The child's `Create` is its own first system message, so its
+// `pre_start` sees dead letters: neither the parent nor the ask's sender
+// (`ActorCell.scala:490-555,661-676`).
+#[test]
+fn pre_start_of_a_child_started_from_receive_sees_dead_letters() {
+  let (senders, parent, dead_letters) = child_started_by_an_ask_and_restarted();
+  assert_eq!(senders.first(), Some(&dead_letters), "pre_start senders {senders:?}, parent {parent}");
+}
+
+// R15 (PS). The `pre_start` the default `post_restart` runs sees dead letters
+// (`dungeon/FaultHandling.scala:110,288`, `Actor.scala:645-647`).
+#[test]
+fn pre_start_run_by_the_default_post_restart_sees_dead_letters() {
+  let (senders, parent, dead_letters) = child_started_by_an_ask_and_restarted();
+  assert_eq!(senders.len(), 2, "pre_start senders {senders:?}");
+  assert_eq!(senders.get(1), Some(&dead_letters), "pre_start senders {senders:?}, parent {parent}");
+}
+
+// Starts a child on a `Props` (watching it when `watches`) and records the
+// sender of its strategy's child-terminated hook and of its `post_stop`. The
+// hook unwatches the child when `watches`, which withdraws a queued
+// `Terminated` (`dungeon/DeathWatch.scala:68-80`).
+struct HookedParent {
+  records: HookRecords,
+  watches: bool,
+}
+
+impl Actor for HookedParent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let Some(props) = message.downcast_ref::<Props>() else {
+      return;
+    };
+    let child = context.actor_of(props.clone(), "child").expect("the parent starts its child");
+    if self.watches {
+      context.watch(&child);
+    }
+    context.sender().tell(child, context.self_ref());
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    let records = Arc::clone(&self.records);
+    let watches = self.watches;
+    SupervisorStrategy::stopping_strategy().with_child_terminated(move |context, child, _| {
+      record_hook(&records, context, "child_terminated");
+      if watches {
+        context.unwatch(child);
+      }
+    })
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    record_hook(&self.records, context, "post_stop");
+  }
+}
+
+fn hooked_parent(spec: &mut FraktorSpec, records: &HookRecords, watches: bool) -> ActorRef {
+  let records = Arc::clone(records);
+  spec.system_mut().actor_of(Props::new(move || HookedParent { records: Arc::clone(&records), watches }))
+}
+
+// R16 (H). P watches its child C under a stopping strategy. C fails; P's
+// current message is `Envelope(Failed, C)` (`dungeon/FaultHandling.scala:306`),
+// so the child-terminated hook, which runs with P's own cell as its context
+// (`:335`), sees C. The hook unwatches C; the withdrawn `Terminated` still
+// passes through `invoke` and clears the current message
+// (`dungeon/DeathWatch.scala:82-94`, `ActorCell.scala:572,578`). P is then
+// stopped, and its `post_stop` sees dead letters.
+#[test]
+fn the_child_terminated_hook_sees_the_failed_child_and_a_withdrawn_terminated_clears_it() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let parent = hooked_parent(&mut spec, &records, true);
+  let child = child_under(&parent, hooked_props(&records, RECORD));
+  spec.system_mut().run_until_idle();
+
+  child.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+  spec.system_mut().stop(&parent);
+  spec.system_mut().run_until_idle();
+
+  assert!(spec.system().is_actor_terminated(&child));
+  assert!(spec.system().is_actor_terminated(&parent));
+  assert_eq!(
+    hooks_of(&records, &parent),
+    vec![("child_terminated", child.path().to_string()), ("post_stop", dead_letters)]
+  );
+  spec.terminate();
+}
+
+// R17 (H2). The parent's last `invoke` succeeded, so when its child is stopped
+// the child-terminated hook sees dead letters, not the parent
+// (`dungeon/FaultHandling.scala:335`, `ActorCell.scala:578,615-618`).
+#[test]
+fn the_child_terminated_hook_of_an_idle_parent_sees_dead_letters() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let parent = hooked_parent(&mut spec, &records, false);
+  let child = child_under(&parent, hooked_props(&records, RECORD));
+  spec.system_mut().run_until_idle();
+
+  spec.system_mut().stop(&child);
+  spec.system_mut().run_until_idle();
+
+  assert!(spec.system().is_actor_terminated(&child));
+  assert_eq!(senders_of(&records, &parent, "child_terminated"), vec![dead_letters]);
+  spec.terminate();
 }
