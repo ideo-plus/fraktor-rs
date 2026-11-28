@@ -37,6 +37,7 @@ TABLE_COLUMNS = (
     "状態",
 )
 TEMPORARY_PREFIX = "一時的"
+CLOSED_STATUS_PREFIX = "closed"
 PORTED_STATUS = "green"
 
 SEPARATOR_CELL = re.compile(r":?-+:?")
@@ -112,6 +113,10 @@ def parse_temporary_issues(text: str) -> list[tuple[int, str]]:
         if not cells[0]:
             raise InputError(f"表の行の区分が空: {line}")
         if not cells[0].startswith(TEMPORARY_PREFIX):
+            continue
+        # 状態が `closed` で始まる行（`closed`・`closed（#385）`）は、ずれが戻った行なので数えない。
+        # 一時的でない行は、これまでどおり区分だけで外す（状態は見ない）。
+        if cells[6].startswith(CLOSED_STATUS_PREFIX):
             continue
         match = ISSUE_CELL.fullmatch(cells[4])
         if match is None:
