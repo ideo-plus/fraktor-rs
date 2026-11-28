@@ -54,7 +54,7 @@ use crate::kernel::{
     UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream},
-  executor::{ActorCell, ArrivalNotice, FunctionBoundary, LiveActors, ShardBoundary},
+  executor::{ActorCell, ArrivalNotice, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
   message::{Envelope, Message},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, SpinLockFactory, Weak},
@@ -2214,6 +2214,10 @@ impl Executor {
   /// Builds the instance of `cell` and runs its `pre_start` under the
   /// catcher (Pekko's `finishCreate`).
   ///
+  /// `pre_start` sees dead letters as its `sender()`: Pekko's `create`
+  /// runs inside a system message, so the new cell has no
+  /// `currentMessage`.
+  ///
   /// A failure records the failed start and fails the actor in this run,
   /// as a failure of `receive` does. Pekko's `failActor` clears the
   /// behaviour stack before a retry, so a `become` issued by a `pre_start`
@@ -2223,8 +2227,9 @@ impl Executor {
     let catcher = self.catcher.clone();
     let mut stack = cell.take_stack();
     self.enter_frame(&self_ref);
+    let dead_letters = self.dead_letters();
     let outcome = {
-      let mut context = ActorContext::new(&self_ref, self_ref.clone(), self, &mut stack);
+      let mut context = ActorContext::new(&self_ref, dead_letters, self, &mut stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.create(&mut context)),
         | None => {
@@ -2241,7 +2246,6 @@ impl Executor {
       },
       | RunOutcome::Failed { message, .. } => {
         self.clear_receive_timeout(self_ref.key());
-        cell.set_failed_sender(Some(self_ref.clone()));
         cell.record_start_failure();
         let failure = Failure {
           child: self_ref.clone(),
@@ -2428,7 +2432,10 @@ impl Executor {
   /// returns the failure the hook raised when it failed.
   ///
   /// Mirrors `FaultHandling.handleChildTerminated`: the parent's strategy hook
-  /// runs with the parent's context, so it may start a replacement child. A
+  /// runs with the parent's context, so it may start a replacement child. The
+  /// hook's `sender()` is the sender of the message the parent last handled
+  /// (the failed child, right after the parent decided for it), or dead
+  /// letters when the parent holds no such record. A
   /// hook that throws fails with the panic it raised; a hook that tries to
   /// create a child while the parent is terminating fails with the refusal
   /// Pekko's `attachChild` throws. The hook does not run for a parent that
@@ -2449,8 +2456,9 @@ impl Executor {
     self.hook_child_creation_refused = false;
     self.enter_frame(&parent);
     let catcher = self.catcher.clone();
+    let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
-      let mut context = ActorContext::new(&parent, parent.clone(), self, &mut stack);
+      let mut context = ActorContext::new(&parent, hook_sender, self, &mut stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || strategy.handle_child_terminated(&mut context, child, &siblings)),
         | None => {
@@ -3052,6 +3060,7 @@ impl Executor {
   /// `autoReceiveMessage`), which the run handles before the next message.
   fn invoke(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
     let (message, sender) = envelope.into_message();
+    cell.set_failed_message(None);
     let message = match message.downcast_ref::<Arc<PendingTermination>>() {
       | Some(pending) => match self.take_pending_termination(pending) {
         | Some(message) => message,
@@ -3065,8 +3074,6 @@ impl Executor {
       },
       | None => message,
     };
-    cell.set_failed_sender(None);
-    cell.set_failed_message_type(None);
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       // A test's probe is answered here, before the behaviour can see
@@ -3106,8 +3113,10 @@ impl Executor {
     if message.is::<Kill>() {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
-      cell.set_failed_sender(Some(sender.clone()));
-      cell.set_failed_message_type(Some(core::any::type_name::<Kill>()));
+      cell.set_failed_message(Some(FailedMessage {
+        sender: sender.clone(),
+        message_type: core::any::type_name::<Kill>(),
+      }));
       let failure = Failure {
         child: cell.self_ref(),
         kind: FailureKind::Killed,
@@ -3141,8 +3150,7 @@ impl Executor {
     match outcome {
       | RunOutcome::Completed => Next::Continue,
       | RunOutcome::Failed { message, cause_type } => {
-        cell.set_failed_sender(Some(sender.clone()));
-        cell.set_failed_message_type(Some(message_type));
+        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message_type }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if self.actors.get(&key).is_some_and(|entry| !entry.deferred_replies.is_empty()) {
@@ -3637,8 +3645,10 @@ impl Executor {
   /// in this run, with the child as the perpetrator.
   fn handle_failed(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
-    cell.set_failed_sender(Some(failure.child.clone()));
-    cell.set_failed_message_type(Some(core::any::type_name::<Failure>()));
+    cell.set_failed_message(Some(FailedMessage {
+      sender: failure.child.clone(),
+      message_type: core::any::type_name::<Failure>(),
+    }));
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
     }
@@ -4046,7 +4056,8 @@ impl Executor {
   /// Pekko's `UnrestrictedStash.preRestart` returns it before the old
   /// instance's `pre_restart`, so the new instance handles it.
   /// `pre_restart` runs on the old instance, under the catcher, with the
-  /// sender of the failed message as its `sender()`; its failure is
+  /// sender of the failed message as its `sender()`, or dead letters when
+  /// the cell holds no failed-message record; its failure is
   /// logged and the restart goes on. The children it asked to stop are
   /// waited for: the second half runs in the run that handles the last
   /// one's `ChildTerminated`.
@@ -4063,7 +4074,7 @@ impl Executor {
     let catcher = self.catcher.clone();
     let mut old_stack = cell.take_stack();
     self.enter_frame(&target);
-    let hook_sender = cell.failed_sender().unwrap_or_else(|| target.clone());
+    let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let pre_restart_failed = {
       let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack);
       match catcher {
@@ -4091,6 +4102,7 @@ impl Executor {
       );
       self.publish_failure_event(event);
     }
+    cell.set_failed_message(None);
     // The old stack lives until the second half has run, as the old
     // instance's fields did across Pekko's restart.
     cell.restore_stack(old_stack);
@@ -4113,7 +4125,9 @@ impl Executor {
   /// in are. One suspend is undone and the failure record is cleared
   /// before the new instance is built, so a child the new instance
   /// starts in its `post_restart` does not take the answered suspend on
-  /// itself. The
+  /// itself. The failure record was already cleared at the end of the
+  /// first half (Pekko's `clearActorFields`), so `post_restart` sees
+  /// dead letters as its `sender()`. The
   /// recipe creates the new instance and its `post_restart` runs, which
   /// is what Pekko's default `postRestart` does. The children the
   /// restart kept are restarted with the same cause. A failure of the
@@ -4131,14 +4145,13 @@ impl Executor {
       entry.perpetrator = None;
     }
     let old_stack = cell.take_stack();
-    cell.set_failed_sender(None);
-    cell.set_failed_message_type(None);
     let seq_before_restart = self.timer_seq;
     let catcher = self.catcher.clone();
     let mut stack = BehaviorStack::new();
     self.enter_frame(&target);
+    let dead_letters = self.dead_letters();
     let restarted = {
-      let mut context = ActorContext::new(&target, target.clone(), self, &mut stack);
+      let mut context = ActorContext::new(&target, dead_letters, self, &mut stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.restart(&mut context)),
         | None => {

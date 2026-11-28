@@ -24,7 +24,7 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
   actor::{Actor, ActorContext, BehaviorStack, Props},
   actor_ref::ActorRef,
-  executor::Executor,
+  executor::{Executor, FailedMessage},
   message::Message,
   supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
 };
@@ -46,8 +46,7 @@ pub(crate) struct ActorCell {
   strategy: SupervisorStrategy,
   post_stop_suppressed: bool,
   failed_start: bool,
-  failed_sender: Option<ActorRef>,
-  failed_message_type: Option<&'static str>,
+  failed_message: Option<FailedMessage>,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
 }
@@ -70,8 +69,7 @@ impl ActorCell {
       strategy,
       post_stop_suppressed: false,
       failed_start: false,
-      failed_sender: None,
-      failed_message_type: None,
+      failed_message: None,
       #[cfg(feature = "test-support")]
       handle: None,
     }
@@ -273,24 +271,19 @@ impl ActorCell {
   /// `post_stop` and `pre_restart` see as `sender()` (Pekko's
   /// `currentMessage`, which a failure leaves on the failed envelope).
   pub(crate) fn failed_sender(&self) -> Option<ActorRef> {
-    self.failed_sender.clone()
-  }
-
-  /// Records or clears the sender of the failed message.
-  pub(crate) fn set_failed_sender(&mut self, sender: Option<ActorRef>) {
-    self.failed_sender = sender;
+    self.failed_message.as_ref().map(|failed| failed.sender.clone())
   }
 
   /// Returns the name of the type of the message whose handling failed,
   /// which a `PreRestartException` names beside the original cause
-  /// (Pekko's `optionalMessage` of `faultRecreate`). Written and cleared
-  /// together with [`failed_sender`](Self::failed_sender).
+  /// (Pekko's `optionalMessage` of `faultRecreate`). Kept in the same
+  /// record as [`failed_sender`](Self::failed_sender).
   pub(crate) fn failed_message_type(&self) -> Option<&'static str> {
-    self.failed_message_type
+    self.failed_message.as_ref().map(|failed| failed.message_type)
   }
 
-  /// Records or clears the type of the failed message.
-  pub(crate) fn set_failed_message_type(&mut self, message_type: Option<&'static str>) {
-    self.failed_message_type = message_type;
+  /// Records or clears the failed message as one record.
+  pub(crate) fn set_failed_message(&mut self, failed_message: Option<FailedMessage>) {
+    self.failed_message = failed_message;
   }
 }

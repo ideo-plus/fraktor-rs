@@ -3,6 +3,7 @@
 mod actor_cell;
 mod arrival_notice;
 mod executor_value;
+mod failed_message;
 mod function_boundary;
 mod live_actors;
 mod noop_boundary;
@@ -11,6 +12,7 @@ mod shard_boundary;
 pub(crate) use actor_cell::ActorCell;
 pub(crate) use arrival_notice::ArrivalNotice;
 pub(crate) use executor_value::{Executor, FsmTimerRequest};
+pub(crate) use failed_message::FailedMessage;
 pub(crate) use function_boundary::FunctionBoundary;
 pub(crate) use live_actors::LiveActors;
 pub(crate) use noop_boundary::NoOpBoundary;
