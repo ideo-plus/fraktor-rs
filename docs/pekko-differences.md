@@ -1,10 +1,10 @@
 # Pekko v2.0.0 との差の一覧
 
 原典 Apache Pekko v2.0.0（基準は `docs/baseline/README.md`）から fraktor がずれている点を、
-戻す前提で1か所に集めた一覧である。issue #301・#311・#333・#335・#336・#337・#338・#339・#340・
+戻す前提で1か所に集めた一覧である。issue #271・#301・#311・#333・#335・#336・#337・#338・#339・#340・
 #345・#347・#348・#350・#351・#352・#353・#356・#357・#361・#362・#364・#368・#369・
 #370・#371・#374・#375・#376・#377・#378・#380・#382・#384・#388・#389・#390・#392・
-#393 と、設計
+#393・#395・#396・#397・#398 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -23,6 +23,7 @@
 
 | 区分 | 話題 | 原典の行（Pekko v2.0.0） | fraktor の今の振る舞い | issue | 戻す段・入る PR | 状態 |
 |:---|:---|:---|:---|:---|:---|:---|
+| 一時的（原典どおりに戻す） | システム終了時の終了フックの実行 | `ActorRefProvider.scala:346-377` | `Executor::stop_all` がセルを直接破棄するため、`ActorSystem::terminate` では終了フック（`post_stop`）が呼ばれない（個別停止の `Executor::stop` は呼ぶ）。`/system` の下（`function_ref`、dead letters の listener）も `post_stop` なしで捨てる。影響が表に出る例：`ActorSystem::with_extensions` で、拡張がアクターを作ってから後続の拡張が失敗すると、作られたアクターは終了フックなしで破棄される | #271 | 段4c（#255）の前後。#335 のあと | open |
 | 一時的（原典どおりに戻す） | post_restart の失敗の扱い | `dungeon/FaultHandling.scala:286-301・254`、`ActorCell.scala:641-653` | post_restart の失敗でアクターを止める（新しい個体の post_stop を走らせず、監督にも渡さない）。原典は `finishRecreate` で `PostRestartException` を `handleInvokeFailure` から親の戦略に渡し、止めるときは新しい個体の `postStop` が走る | #301 | 段4c（#255）の前後。#336 の設計と境界を合わせる | open |
 | 一時的（原典どおりに戻す） | 巻き込まれて再起動する兄弟の `pre_restart` の sender | `ActorCell.scala:615-618`、`dungeon/FaultHandling.scala:101・104`（コメント） | 兄弟の `pre_restart` が見る sender が自身のパスになる（`executor_value.rs` 3975 行付近のフォールバック）。main（ed9fba5）でも同じで、PR #300 が持ち込んだものではない | #311 | ずれを戻す列（`work/design-queue.md` の 6c、元帥の決定 2026-11-28：ほかの移植より先）。#300 のマージの後 | open |
 | 一時的（原典どおりに戻す） | all-for-one で子を回す順（原典は名前の順） | `dungeon/ChildrenContainer.scala:120・137-138・173-174・200-201`、`dungeon/Children.scala:228` | 親の表の子の記録を `Vec` の挿入順で回す（`ParentEntry.children`、`children_of`）。上限のある all-for-one で数の尽きる子、兄弟への `Suspend`・`Recreate`・`Terminate` の順、`handleChildTerminated` に渡す並びが変わる。この差は main からあり、#300 で入ったものではない（設計 §11.13.5 の「順の差」） | #333 | ずれを戻す列。段4b の PR では直さない。issue の「PR #300 のマージの前に直す」は設計の文（§11.13.5 の「`forall` の短絡」の順の文）のことで、コードを戻す段ではない | open |
@@ -61,4 +62,8 @@
 | 一時的（原典どおりに戻す） | `TestFsmRef::set_state` の上限の判定と遷移が非同期のスナップショットに頼る（原典は呼んだ側で機械を直接動かす） | `TestFSMRef`（行の記載なし） | 原典の `TestFSMRef.setState` は、呼んだ側のスレッドで機械を直接動かし（`applyState` → `makeTransition`）、遷移してから同じ呼び出しで上限の例外を投げる。fraktor の `TestFsmRef::set_state`（`crates/fraktor-testkit/src/test_fsm_ref/test_fsm_ref_value.rs:319-332`）は制御メッセージを送り、遷移は settle のときに起きる。`state_name` が `None` のときは、遷移先を非同期に書かれたスナップショットから決め、上限で panic するかどうかもそれで決める。そのため、settle せずに続けて呼ぶと、原典と panic の有無が割れうる（例：前の状態に状態関数が無く、次の遷移先にある場合、原典は投げるが fraktor は投げない）。panic を受けてすぐ状態を読んだときの値も原典と違う | #390 | ずれを戻す列（6c）。#370・#380 と一緒に（stage 7b で置き換わる） | open |
 | 一時的（原典どおりに戻す） | receive の中から `ActorSystem` に再入すると already borrowed で panic する（原典は再入できる） | | 原典では、アクターの `receive` の中から `ActorSystem` を呼べる（再入の制約が無い）。受け手の中で例外を投げた場合は、普通の監督（既定は Restart）になる。fraktor は、`receive` の中からシステムに再入すると panic する（`crates/fraktor-actor/tests/actor_system_send_stage1.rs:70-79` の `reentering_the_system_from_receive_panics_instead_of_hanging`）。再入は `Executor::lend` の `try_lock` で `already borrowed: re-entrant or concurrent use` になる。#384（TestActorRef）、#385 の直し（TestFsmRef、郵便受けの閉じで読む形にした）と同じ根の制約である | #392 | ずれを戻す列（6c）。#384・#390 と同じ根（`Executor` の lend の `try_lock`） | open |
 | 一時的（原典どおりに戻す） | 原典の `jvm-exit-on-fatal-error` に当たる公開の設定が無い（catcher の無い系は test-support の口だけ） | `reference.conf:90`、`ActorSystem.scala:875-896` | 原典には、致命的な失敗（`VirtualMachineError` など、`NonFatal` でないもの）を誰も捕まえなかったときの振る舞いを決める公開の設定 `pekko.jvm-exit-on-fatal-error`（`reference.conf`、既定 on）がある。`ActorSystem.scala:875-896` の uncaught handler は、on なら `System.exit`、off なら `terminate()` する。fraktor の今の main では、std の `ActorSystem::new` は catcher を持たない系を作り、`with_failure_catcher` を呼んだときだけ catcher が入る。catcher の無い系では、アクターの中の panic が外へ出て、次の呼び出しで系が終わる。#336 で入る予定は、元帥の決定（2026-11-29）により、std の `ActorSystem::new` が既定で `UnwindCatcher` を入れる（原典どおり、致命的でない失敗は捕まえて監督に渡す）形で、catcher の無い系は test-support の `ActorSystem::without_failure_catcher` だけで作れるようになる（設計 `docs/design/issue-234-multithread-executor.md` の §11.13.20、issue #393）。どちらの時点でも、原典の `jvm-exit-on-fatal-error` に当たる公開の設定は無い。それがこの行の差である | #393 | ずれを戻す列（6c）。#336 のあと | open |
+| 一時的（原典どおりに戻す） | Escalate の判断の前に失敗を publish する | `dungeon/FaultHandling.scala:415` のあたり | 判断の前に失敗を publish する（`executor_value.rs` の `handle_failed` の `:3568`、`inline_decide` の `:3594`、main 87910e2 の行）。そのため、Escalate になる失敗でも Error のイベントが1件多く出る。#335 だけの差ではなく、Escalate の道すべてに当たる | #395 | ずれを戻す列（6c）。#398 と一緒に | open |
+| 一時的（原典どおりに戻す） | `/user` の戦略の子の終了のフックが回らない | | ガーディアンはセルを持たないハンドルのままなので（#335 の設計で、ハンドルのまま原典の振る舞いを写す形を採った）、`/user` の戦略の子の終了のフックが回らない | #396 | ずれを戻す列（6c）。#335 のあと | open |
+| 一時的（原典どおりに戻す） | Identify の自動の答えが無い | `ActorCell.scala:597`、`ActorRef.scala:665-674・710` | `Identify` の自動の答えがどのアクターにも無い。原典はどのアクターも `Identify(messageId)` に `ActorIdentity(messageId, Some(self))` を返す。存在しないパスと dead letters への `Identify` は `ActorIdentity(messageId, None)` を返す（見つからないことを答える）。台帳で `Identify` を使う原典のテスト（ActorSelectionSpec など）の扱いは設計で確かめる | #397 | ずれを戻す列（6c） | open |
+| 一時的（原典どおりに戻す） | `Directive::Escalate` が無い | `dungeon/FaultHandling.scala` の `handleFailure`、`FaultHandling.scala:218-223`（既定の decider） | `Directive::Escalate` が無い。#335 の設計（wip/335-guardian の fdfbbd7、§11.13.21）では、`/user` の戦略の decider の panic を、原典の Escalate に当たるものとして「`/user` の失敗」として扱う。そのため、`/user` の失敗の message は、子の原因ではなく decider の panic の文になる | #398 | #301 のあと。#395 と一緒に | open |
 | 環境の違い（JVM 固有。写していないのではない） | `Locale` | `PekkoConsoleReporter.scala` 74〜157行 | 原典の `"...".format` は JVM の既定のロケールを使うため、小数点が `,` のロケールでは Pekko も `,` を出す。Rust は常に `.` である。CI のロケールでは差は出ない | #299（設計） | 直さない（環境の違い） | — |
