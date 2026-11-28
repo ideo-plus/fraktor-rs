@@ -131,6 +131,11 @@
 //                            or PoisonPill to /user is only unhandled.
 //   GuardianKeepsSpawning  : a top-level actor still starts after the
 //                            guardian has gone down.
+//   DecideUnderADownGuardian: the guardian decides a top-level actor's
+//                            failure while it is down (Pekko's /user is
+//                            suspended and keeps the Failed aside,
+//                            ActorCell.scala:501-519), so a failing decider
+//                            takes the guardian down a second time.
 //   UntoldEscalation       : the `tell_parent = false` of c6a52e7 (#319).
 //                            p, a top-level actor (a cell without a parent
 //                            cell), decides a child's own failure under
@@ -171,7 +176,7 @@ module actor_termination {
     | NoSuspendChildren | NoStashWhenFailed | NoStashWhileWaiting | DropRecreateWhileWaiting
     | IgnoreUndecidedRecreate | NoSurvivorRecreate | NoChildCheck | NoSuspendInheritance | ResumeWithoutCause
     | NoSuspendFirst | SuspendThePerpetrator | StopAtTheTail | HandleRecreateUnderCreation | UntoldEscalation
-    | GuardianIgnoresFailure | GuardianKeepsSpawning
+    | GuardianIgnoresFailure | GuardianKeepsSpawning | DecideUnderADownGuardian
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
   // Create failed and the actor has no instance. Closed: finishTerminate ran;
@@ -247,6 +252,10 @@ module actor_termination {
     // were under way when it began.
     deepestRestart: int,
     lostChildTerm: int,
+    // How many times the /user guardian went down, and whether it decided
+    // a failure while it was down (#335).
+    guardianDowns: int,
+    decidedUnderADownGuardian: bool,
     sysDead: int,
     deadLettered: int,
   }
@@ -258,7 +267,7 @@ module actor_termination {
   // release of its name). Both count, so a notice sent twice shows.
   // fnRoot: ROOT is a function reference parent instead of the /user
   // guardian. guardianDown: the /user guardian failed or was stopped
-  // (Pekko's /user is terminating; the executor's user_guardian_stopping).
+  // (Pekko's /user is terminating; the executor's mark that /user stops).
   type World = {
     actors: str -> Actor, rootChildren: Set[str], notices: Ref -> int, parentNotices: Ref -> int, afo: bool,
     fnRoot: bool, guardianDown: bool,
@@ -375,7 +384,7 @@ module actor_termination {
   // on none starts. The system ends once they have gone, which the model
   // leaves out (it ends with every actor closed).
   pure def stopGuardian(md: Mode, x: World): World = {
-    val x1 = { ...x, guardianDown: true }
+    val x1 = { ...x, guardianDown: true, g: { ...x.g, guardianDowns: x.g.guardianDowns + 1 } }
     if (md == GuardianIgnoresFailure) x1 else sendTerminateTo(x1, x1.rootChildren)
   }
 
@@ -387,14 +396,25 @@ module actor_termination {
   // resumes a child that has an instance and leaves a child whose start
   // failed as it is (stage 4a's rule), as GuardianIgnoresFailure does for
   // the guardian.
-  pure def rootDecide(md: Mode, x: World, n: str, start: bool, rd: Directive): World = match rd {
+  //
+  // Once the guardian is down, it decides nothing more: Pekko's /user is
+  // suspended (its own failure and its terminate, dungeon/FaultHandling.scala
+  // :203, :218), keeps the Failed aside (ActorCell.scala:501-519,
+  // SystemMessage.scala:274-277) and drops it when it closes. The failed
+  // top-level actor stays suspended until its Terminate closes it.
+  pure def rootDecide(md: Mode, x: World, n: str, start: bool, rd: Directive): World =
+    if (x.guardianDown and not(x.fnRoot) and md != GuardianIgnoresFailure and md != DecideUnderADownGuardian) x
+    else rootDecideNow(md, if (x.guardianDown and not(x.fnRoot)) { ...x, g: { ...x.g, decidedUnderADownGuardian: true } } else x,
+      n, start, rd)
+
+  pure def rootDecideNow(md: Mode, x: World, n: str, start: bool, rd: Directive): World = match rd {
     | DRestart =>
       if (x.b.restarts > 0) sendSys({ ...x, b: { ...x.b, restarts: x.b.restarts - 1 } }, n, Recreate)
       else sendSys(x, n, Terminate)
     | DStop => sendSys(x, n, Terminate)
     | DEscalate =>
       if (x.fnRoot or md == GuardianIgnoresFailure) {
-        val x1 = if (x.fnRoot) x else { ...x, guardianDown: true }
+        val x1 = if (x.fnRoot) x else { ...x, guardianDown: true, g: { ...x.g, guardianDowns: x.g.guardianDowns + 1 } }
         if (start) x1 else sendSys(x1, n, Resume(true))
       } else stopGuardian(md, x)
   }
@@ -850,6 +870,10 @@ module actor_termination {
   // actor is open: every one below the guardian has stopped, and none
   // started after (#335; ActorSystemSpec.scala:331-337, 376-392).
   val aDownGuardianLeavesNoActor = (settled and w.guardianDown) implies ACTORS.forall(n => not(isOpen(w, n)))
+  // The guardian goes down once, and decides nothing while it is down (#335;
+  // a second Kill or a failure that reaches it then publishes nothing).
+  val guardianGoesDownOnce = w.g.guardianDowns <= 1
+  val noDecisionUnderADownGuardian = not(w.g.decidedUnderADownGuardian)
 
   val invariant = noCloseBeforeChildren and noLostChildTerminated and namesHeldWhileLive and heldNamesHaveActors
     and noticesAfterTheEnd and noticesOnce and postStopOnce and parentLearnsBeforeWatchers
@@ -857,7 +881,7 @@ module actor_termination {
     and failedStartStaysSuspended and retryWithoutTheAttemptsChildren and restartAfterStoppedChildren
     and recoveryNotNested and noReceiveUnderAFailedParent and decideWithInstance and recreateWhileSuspended
     and stashOnlyWhileSuspended and aFailedRestartOnlyStops and waitsEnd and settledMeansResumed
-    and aDownGuardianLeavesNoActor
+    and aDownGuardianLeavesNoActor and guardianGoesDownOnce and noDecisionUnderADownGuardian
 
   // ---- initial states and the step ---------------------------------------
 
@@ -880,7 +904,7 @@ module actor_termination {
         terminatedToAStoppingWatcher: false, createdWithStaleChildren: false, restartedWhileDying: false,
         receivedUnderAFailedParent: false, decidedWithoutInstance: false, recreatedUnsuspended: false,
         actedAfterAFailedRestart: false,
-        deepestRestart: 0, lostChildTerm: 0, sysDead: 0, deadLettered: 0,
+        deepestRestart: 0, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false, sysDead: 0, deadLettered: 0,
       },
       b: { spawns: SPAWNS, stops: STOPS, fails: FAILS, messages: MESSAGES, restarts: RESTARTS },
     },
@@ -1172,6 +1196,18 @@ module actor_termination {
       .then(sysStep("p", true)).then(tellRest("p"))
       .expect(phaseOf("p") == Free and phaseOf("c1") == Free and act(w, "p").postStops == 0 and settled and invariant)
 
+  // A top-level actor whose Create waits behind the Terminate of the
+  // guardian's stop fails its start: the guardian, already down, keeps the
+  // failure aside and decides nothing (its decider would fail again), and
+  // the Terminate closes the actor. Pekko: ActorCell.scala:501-519.
+  run aFailureUnderADownGuardianIsNotDecidedTest =
+    initWith(Fixed, false).then(spawn("p")).then(killGuardian)
+      .expect(act(w, "p").sys == [Create, Terminate] and invariant)
+      .then(runSys("p", false, DRestart, DEscalate, false))
+      .expect(phaseOf("p") == StartFailed and act(w, "p").sys == [Terminate] and w.g.guardianDowns == 1 and invariant)
+      .then(sysStep("p", true)).then(tellRest("p"))
+      .expect(phaseOf("p") == Free and act(w, "p").postStops == 0 and settled and invariant)
+
   // Once the guardian is down, no top-level actor starts (Children.scala:313-314),
   // not even in the slot of one that has gone.
   run noTopLevelActorStartsUnderADownGuardianTest =
@@ -1427,4 +1463,11 @@ module actor_termination {
     initWith(GuardianKeepsSpawning, false).then(spawn("p")).then(sysStep("p", true)).then(killGuardian)
       .then(sysStep("p", true)).then(tellRest("p")).then(spawn("p")).then(sysStep("p", true))
       .expect(phaseOf("p") == Alive and settled and not(aDownGuardianLeavesNoActor))
+
+  // The guardian decides p's failed start while it is down; its failing
+  // decider takes it down a second time.
+  run decideUnderADownGuardianGoesDownTwiceTest =
+    initWith(DecideUnderADownGuardian, false).then(spawn("p")).then(killGuardian)
+      .then(runSys("p", false, DRestart, DEscalate, false))
+      .expect(w.g.guardianDowns == 2 and not(guardianGoesDownOnce) and not(noDecisionUnderADownGuardian))
 }
