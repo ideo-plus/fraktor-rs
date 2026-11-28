@@ -23,8 +23,8 @@ HEADER = "| 区分 | 話題 | 原典の行（Pekko v2.0.0） | fraktor の今の
 SEPARATOR = "|:---|:---|:---|:---|:---|:---|:---|"
 
 
-def row(category: str, issue: str, topic: str = "topic") -> str:
-    return f"| {category} | {topic} | | | {issue} | | open |"
+def row(category: str, issue: str, topic: str = "topic", state: str = "open") -> str:
+    return f"| {category} | {topic} | | | {issue} | | {state} |"
 
 
 def differences(*rows: str) -> str:
@@ -188,6 +188,117 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("食い違い: 1 件", stdout)
         self.assertIn(": pipe-node", stdout)
+
+    def test_ported_node_referencing_closed_temporary_issue_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            table = root / "differences.md"
+            table.write_text(
+                differences(
+                    row("一時的（原典どおりに戻す）", "#356", "timer guard", state="closed（#385）"),
+                    row("一時的（原典どおりに戻す）", "#357", "terminate", state="closed"),
+                ),
+                encoding="utf-8",
+            )
+            ledger = root / "nodes.yaml"
+            ledger.write_text(
+                "\n".join(
+                    [
+                        "nodes:",
+                        node("restored-node", "green", "直すのは #356"),
+                        node("restored-plain-node", "green", "直すのは #357"),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 0)
+        self.assertIn("食い違い: 0 件", stdout)
+        self.assertNotIn("restored-node", stdout)
+        self.assertNotIn("restored-plain-node", stdout)
+
+    def test_ported_node_referencing_open_temporary_issue_still_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            table = root / "differences.md"
+            table.write_text(
+                differences(
+                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
+                ),
+                encoding="utf-8",
+            )
+            ledger = root / "nodes.yaml"
+            ledger.write_text(
+                "\n".join(
+                    [
+                        "nodes:",
+                        node("open-node", "green", "直すのは #311"),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 1)
+        self.assertIn("食い違い: 1 件", stdout)
+        self.assertIn("issue #311（sender）: open-node", stdout)
+
+    def test_temporary_count_excludes_closed_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            table = root / "differences.md"
+            table.write_text(
+                differences(
+                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
+                    row("一時的（原典どおりに戻す）", "#333", "order", state="open"),
+                    row("一時的（原典どおりに戻す）", "#356", "timer guard", state="closed（#385）"),
+                    row("一時的（原典どおりに戻す）", "#357", "terminate", state="closed"),
+                ),
+                encoding="utf-8",
+            )
+            ledger = root / "nodes.yaml"
+            ledger.write_text("nodes: []\n", encoding="utf-8")
+
+            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 0)
+        self.assertIn("の一時的なずれ: 2 件", stdout)
+
+    def test_non_temporary_rows_with_dash_state_are_not_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            table = root / "differences.md"
+            table.write_text(
+                differences(
+                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
+                    row("環境の違い（JVM 固有。写していないのではない）", "#340", "rlimit", state="—"),
+                    row("原典に定めが無い（fraktor の公開 API の選び）", "#350", "strategy", state="—"),
+                ),
+                encoding="utf-8",
+            )
+            ledger = root / "nodes.yaml"
+            ledger.write_text(
+                "\n".join(
+                    [
+                        "nodes:",
+                        node("environment-node", "green", "記録は #340"),
+                        node("unspecified-node", "green", "記録は #350"),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 0)
+        self.assertIn("の一時的なずれ: 1 件", stdout)
+        self.assertIn("食い違い: 0 件", stdout)
 
 
 if __name__ == "__main__":
