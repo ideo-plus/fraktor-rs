@@ -29,7 +29,7 @@ use fraktor_actor::kernel::actor::test_support::FsmHandle;
 use fraktor_actor::kernel::actor::test_support::FsmTimerKind;
 use fraktor_actor::kernel::actor::{fsm_timer_too_far_message, ActorCreationError, Fsm, Props, FSM_TIMER_MAX_DELAY};
 use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use spin::Mutex;
@@ -50,7 +50,6 @@ pub struct TestFsmRef<S, D> {
   name: String,
   supervisor: ActorRef,
   stop_driver: Arc<AtomicBool>,
-  system: WeakActorSystem,
   _machine: PhantomData<(S, D)>,
 }
 
@@ -212,7 +211,6 @@ where
       panic!("the machine at {} failed to start", actor_ref.path());
     }
     handle.set_actor_ref(actor_ref.clone());
-    let system_handle = system.downgrade();
     let name = actor_ref.path().name().to_string();
     let stop_driver = Arc::new(AtomicBool::new(false));
     // The flag also records the machine's end when the machine stops
@@ -228,16 +226,19 @@ where
         termination_flag.store(true, Ordering::Relaxed);
       }
     });
-    Ok(Self { actor_ref, handle, name, supervisor, stop_driver, system: system_handle, _machine: PhantomData })
+    Ok(Self { actor_ref, handle, name, supervisor, stop_driver, _machine: PhantomData })
   }
 
   /// Returns whether the machine has stopped for good, by the flag
-  /// its termination callback sets and by the system, as
-  /// `TestActorRef`'s `actor_gone` reads both: the flag alone does
-  /// not stand when the whole system ends, whose `stop_all` runs no
-  /// termination callback.
+  /// its termination callback sets and by the mailbox's closure, read
+  /// without taking any lock, as Pekko's `isTerminated` reads
+  /// `mailbox.isClosed`: the flag alone does not stand when the whole
+  /// system ends, whose `stop_all` closes every mailbox but runs no
+  /// termination callback. Reading the mailbox never borrows the
+  /// system, so an accessor called from inside an actor, or from
+  /// another thread while the system is lent out, still answers.
   fn actor_gone(&self) -> bool {
-    self.stop_driver.load(Ordering::Relaxed) || self.system.is_actor_terminated(&self.actor_ref)
+    self.stop_driver.load(Ordering::Relaxed) || self.actor_ref.is_mailbox_closed()
   }
 
   /// Panics as Pekko's `underlyingActor` does once the machine has

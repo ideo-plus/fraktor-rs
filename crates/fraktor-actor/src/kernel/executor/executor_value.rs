@@ -1124,6 +1124,28 @@ impl Executor {
     self.sync_receive_timeout_index(key);
   }
 
+  /// Drops the FSM rows of `key` that were scheduled after `seq`: the
+  /// rows the new instance of a failed restart scheduled before it
+  /// failed.
+  ///
+  /// `ActorCell::restart` discards a new instance whose `post_restart`
+  /// failed without running its `post_stop`, so this stands in for the
+  /// cancellation that instance's `terminate` would have done. Rows
+  /// the old instance left behind with its stop reason recorded stay,
+  /// as the original keeps them. Once a failed restart runs the new
+  /// instance's `post_stop`, this function goes away.
+  fn drop_fsm_timers_scheduled_after(&mut self, key: ActorKey, seq: u64) {
+    let slots: Vec<FsmTimerSlot> = self
+      .fsm_timers
+      .iter()
+      .filter(|((owner, _), timer)| *owner == key && timer.seq > seq)
+      .map(|((_, slot), _)| slot.clone())
+      .collect();
+    for slot in slots {
+      self.remove_fsm_timer(key, &slot);
+    }
+  }
+
   fn remove_fsm_timer(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
     if let Some(old) = self.fsm_timers.remove(&(key, slot.clone())) {
       self.fsm_timer_index.remove(&(old.deadline, old.seq));
@@ -4054,6 +4076,7 @@ impl Executor {
     }
     let old_stack = cell.take_stack();
     cell.set_failed_sender(None);
+    let seq_before_restart = self.timer_seq;
     let catcher = self.catcher.clone();
     let mut stack = BehaviorStack::new();
     self.enter_frame(&target);
@@ -4078,6 +4101,7 @@ impl Executor {
       },
       | RunOutcome::Failed { message } => {
         self.publish_child_failure(&target, RUNTIME_CAUSE, &message);
+        self.drop_fsm_timers_scheduled_after(target.key(), seq_before_restart);
         cell.suppress_post_stop();
         if let Some(parent) = cell.parent() {
           if let Some(entry) = self.parent_entry_mut(&parent) {

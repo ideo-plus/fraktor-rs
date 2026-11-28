@@ -30,10 +30,6 @@ use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
 use crate::kernel::actor::fsm_view::FSM_TIMER_MAX_DELAY;
 
-/// The state timeout Pekko treats as "effectively disable": `forMax`
-/// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
-/// `makeTransition` arms nothing for, instead of scheduling it.
-const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmControl;
 #[cfg(feature = "test-support")]
@@ -62,6 +58,11 @@ use crate::kernel::sync::Arc;
 #[cfg(all(test, feature = "test-support"))]
 #[path = "fsm_test.rs"]
 mod tests;
+
+/// The state timeout Pekko treats as "effectively disable": `forMax`
+/// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
+/// `makeTransition` arms nothing for, instead of scheduling it.
+const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
 
 /// The counter machine instance identities come from.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -244,7 +245,10 @@ where
   /// Registering a timeout does not check it: a timeout over
   /// [`FSM_TIMER_MAX_DELAY`](crate::kernel::actor::FSM_TIMER_MAX_DELAY)
   /// panics when a transition enters the state and arms it, as
-  /// Pekko's scheduler rejects it at that point.
+  /// Pekko's scheduler rejects it at that point. A registered timeout
+  /// of exactly `i64::MAX` nanoseconds also tries to arm and panics
+  /// when the state is entered, unlike a `for_max` timeout of that
+  /// length, which arms nothing.
   pub fn when_with_state_timeout<F>(&mut self, state: S, timeout: Option<Duration>, function: F)
   where
     F: FnMut(&mut ActorContext<'_>, &FsmView<S>, &Message, &D) -> Option<FsmState<S, D>> + Send + 'static,
