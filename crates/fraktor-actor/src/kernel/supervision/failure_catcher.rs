@@ -24,7 +24,9 @@ use crate::kernel::supervision::RunOutcome;
 /// catch a panic without the standard library, so it asks a port to do it and
 /// keeps the answer. [`RunOutcome::Completed`] means the work finished;
 /// [`RunOutcome::Failed`] means it failed and the parent applies the supervisor
-/// strategy, with the failure message standing in for the cause.
+/// strategy, with the failure message standing in for the cause. The
+/// `cause_type` of a failure is the name of the type of the value the work
+/// threw, as `core::any::type_name` names it.
 pub trait FailureCatcher: Send + Sync {
   /// Runs `body` and returns its outcome.
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome;

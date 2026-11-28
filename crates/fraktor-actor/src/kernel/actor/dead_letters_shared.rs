@@ -29,6 +29,7 @@ use spin::Mutex;
 
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterTrampoline;
+use crate::kernel::actor::Kill;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -62,8 +63,9 @@ impl DeadLettersShared {
   ///
   /// Mirrors the `isSuppressed` knowledge Pekko's dead letter handling
   /// carries: a `Terminated` notice, the two control messages `PoisonPill`
-  /// and `Kill` (which the port carries as string payloads, so they are
-  /// recognised by value in [`Self::is_suppressed`]), and the dead letter
+  /// (which the port carries as a string payload, so it is recognised by
+  /// value in [`Self::is_suppressed`]) and `Kill` (a message of its own
+  /// type, recognised by type there), and the dead letter
   /// events themselves are never counted as fresh dead letters.
   pub(crate) fn new() -> Self {
     let mut suppression = BTreeSet::new();
@@ -107,11 +109,15 @@ impl DeadLettersShared {
 
   /// Returns whether the payload of `message` is marked for suppression.
   ///
-  /// The string control messages are recognised by value, not by their
+  /// The string control message is recognised by value, not by its
   /// `&str` type: a user message of the same type must still be reported.
+  /// `Kill` is a message of its own type and is recognised by that type.
   pub(crate) fn is_suppressed(&self, message: &Message) -> bool {
+    if message.is::<Kill>() {
+      return true;
+    }
     if let Some(text) = message.downcast_ref::<&'static str>() {
-      if *text == "PoisonPill" || *text == "Kill" {
+      if *text == "PoisonPill" {
         return true;
       }
     }

@@ -9,9 +9,11 @@ use std::sync::Mutex;
 
 use crate::adaptor::CondvarSignal;
 use crate::adaptor::SystemClock;
+use crate::adaptor::UnwindCatcher;
 use crate::kernel::dispatch::WakeSignal;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
+use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::Clock;
 
 #[cfg(test)]
@@ -77,6 +79,10 @@ impl Default for ChannelBoundary {
 }
 
 impl ShardBoundary for ChannelBoundary {
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    Some(Arc::new(UnwindCatcher))
+  }
+
   fn monotonic_time(&self) -> Option<Duration> {
     Some(self.clock.monotonic())
   }

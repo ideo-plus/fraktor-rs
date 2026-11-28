@@ -33,5 +33,9 @@ pub enum RunOutcome {
   Failed {
     /// The message of the failure, or an empty string when it has none.
     message: String,
+    /// The name of the type of the value the work threw, as
+    /// `core::any::type_name` names it: the class of the original cause
+    /// where Pekko's `getClass` would stand.
+    cause_type: &'static str,
   },
 }

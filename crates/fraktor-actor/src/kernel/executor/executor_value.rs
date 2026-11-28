@@ -39,9 +39,9 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
   actor::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
-    ActorContext, ActorCreationError, ActorSelection, ActorSelectionMessage, AnyDeadLetter, BehaviorStack,
-    ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared, FsmTimerMark,
-    FsmTimerMode, FunctionRef, Identify, InvalidActorNameException,
+    ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
+    BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
+    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
     Logging::{Error, EventSink, Info, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
@@ -49,9 +49,9 @@ use crate::kernel::{
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, ActorRef},
   dispatch::{
-    DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, Next,
-    RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UnboundedQueue,
-    DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
+    ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
+    UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream},
   executor::{ActorCell, ArrivalNotice, FunctionBoundary, LiveActors, ShardBoundary},
@@ -76,16 +76,19 @@ const ACTOR_INITIALIZATION_CAUSE: &str = "ActorInitializationException";
 /// The cause name Pekko reports when a message handler throws.
 const RUNTIME_CAUSE: &str = "RuntimeException";
 
+/// The cause name Pekko reports when `pre_restart` throws.
+const PRE_RESTART_CAUSE: &str = "PreRestartException";
+
 /// The cause name Pekko reports when `postStop` throws.
 const EXCEPTION_CAUSE: &str = "Exception";
 
 /// The message a `Kill` carries into the failure of the instance it ends.
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
-/// The `PoisonPill` and `Kill` system messages, which the executor handles
-/// without delivering them to `receive`.
+/// The `PoisonPill` system message, which the executor handles without
+/// delivering it to `receive`. `Kill` is a message of its own type, which
+/// `invoke` recognises by type instead.
 const POISON_PILL: &str = "PoisonPill";
-const KILL: &str = "Kill";
 
 /// The log class the ported tests pass for an event an actor raises.
 const ACTOR_LOG_CLASS: i32 = 3;
@@ -303,9 +306,9 @@ enum Decision {
   /// Apply this directive, which the strategy it names chose; the flag
   /// says the strategy governs the whole set of siblings at once.
   Apply(Directive, SupervisorStrategy, bool),
-  /// The chosen decider panicked, with the panic's message: the deciding
-  /// actor fails with it.
-  DeciderPanicked { message: String },
+  /// The chosen decider panicked, with the panic's message and the name
+  /// of the type of the value it threw: the deciding actor fails with it.
+  DeciderPanicked { message: String, cause_type: &'static str },
 }
 
 /// One callback that the executor runs with the handle of a stopped actor.
@@ -887,6 +890,13 @@ impl Executor {
     self.catcher = Some(catcher);
   }
 
+  /// Removes the failure catcher, so the panics of this system's actors
+  /// unwind to the caller instead of reaching a supervisor.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn clear_failure_catcher(&mut self) {
+    self.catcher = None;
+  }
+
   pub(crate) fn set_event_sink(&mut self, sink: Arc<dyn EventSink>) {
     *self.event_sink.lock() = Some(sink);
   }
@@ -1147,7 +1157,7 @@ impl Executor {
         return;
       };
       let target = entry.self_ref.clone();
-      if message == POISON_PILL || message == KILL {
+      if message == POISON_PILL || message.is::<Kill>() {
         let sender = self.dead_letters();
         self.send(sender, &target, message);
         return;
@@ -1300,7 +1310,7 @@ impl Executor {
       return true;
     };
     let target = entry.self_ref.clone();
-    if message == POISON_PILL || message == KILL {
+    if message == POISON_PILL || message.is::<Kill>() {
       let sender = self.dead_letters();
       self.send(sender, &target, message);
       return true;
@@ -2019,7 +2029,10 @@ impl Executor {
           self.put_cell(cell);
         }
         self.finish_run();
-        return RunOutcome::Failed { message: "the actor failed to start".to_string() };
+        return RunOutcome::Failed {
+          message: "the actor failed to start".to_string(),
+          cause_type: core::any::type_name::<ActorInitializationException>(),
+        };
       }
     }
     let catcher = self.catcher.clone();
@@ -2185,7 +2198,7 @@ impl Executor {
         self.check_receive_timeout(self_ref.key(), true);
         cell.restore_stack(stack);
       },
-      | RunOutcome::Failed { message } => {
+      | RunOutcome::Failed { message, .. } => {
         self.clear_receive_timeout(self_ref.key());
         cell.set_failed_sender(Some(self_ref.clone()));
         cell.record_start_failure();
@@ -2194,6 +2207,7 @@ impl Executor {
           kind: FailureKind::Initialization,
           cause_name: ACTOR_INITIALIZATION_CAUSE,
           message,
+          cause_type: core::any::type_name::<ActorInitializationException>(),
         };
         self.handle_invoke_failure(cell, mailbox, failure, None);
       },
@@ -2347,7 +2361,7 @@ impl Executor {
     let Some(next) = self.parent_entry_mut(&self_ref).and_then(|entry| entry.remove_child(child)) else {
       return;
     };
-    if let Some((cause_name, message)) = self.run_child_terminated_hook(cell, child) {
+    if let Some((cause_name, cause_type, message)) = self.run_child_terminated_hook(cell, child) {
       // The hook's failure is reported here once, and then fails the
       // parent in this run with the failure the hook itself raised, so
       // the decision above the parent reports that failure, and not
@@ -2357,7 +2371,8 @@ impl Executor {
         HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
         HANDLE_CHILD_TERMINATED_FAILED_MESSAGE,
       );
-      let failure = Failure { child: self_ref.clone(), kind: FailureKind::MessageHandling, cause_name, message };
+      let failure =
+        Failure { child: self_ref.clone(), kind: FailureKind::MessageHandling, cause_name, message, cause_type };
       self.handle_invoke_failure(cell, mailbox, failure, None);
     }
     match next {
@@ -2377,7 +2392,11 @@ impl Executor {
   /// create a child while the parent is terminating fails with the refusal
   /// Pekko's `attachChild` throws. The hook does not run for a parent that
   /// never finished starting, matching Pekko's `if (actor != null)` guard.
-  fn run_child_terminated_hook(&mut self, cell: &mut ActorCell, child: &ActorRef) -> Option<(&'static str, String)> {
+  fn run_child_terminated_hook(
+    &mut self,
+    cell: &mut ActorCell,
+    child: &ActorRef,
+  ) -> Option<(&'static str, &'static str, String)> {
     let parent = cell.self_ref();
     let entry = self.parent_entry(&parent)?;
     if !entry.strategy.has_child_terminated() || !cell.is_created() {
@@ -2403,9 +2422,9 @@ impl Executor {
     cell.restore_stack(stack);
     let refused = core::mem::replace(&mut self.hook_child_creation_refused, false);
     match outcome {
-      | RunOutcome::Failed { message } => Some((RUNTIME_CAUSE, message)),
+      | RunOutcome::Failed { message, cause_type } => Some((RUNTIME_CAUSE, cause_type, message)),
       | RunOutcome::Completed if refused => {
-        Some((HANDLE_CHILD_TERMINATED_FAILED_CAUSE, TERMINATED_MESSAGE.to_string()))
+        Some((HANDLE_CHILD_TERMINATED_FAILED_CAUSE, core::any::type_name::<&str>(), TERMINATED_MESSAGE.to_string()))
       },
       | RunOutcome::Completed => None,
     }
@@ -2432,7 +2451,7 @@ impl Executor {
           let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack);
           catcher.run(&mut || cell.post_stop_with_context(&mut context))
         };
-        if let RunOutcome::Failed { message } = ran {
+        if let RunOutcome::Failed { message, .. } = ran {
           self.publish_child_failure(&self_ref, EXCEPTION_CAUSE, &message);
         }
       },
@@ -3006,6 +3025,7 @@ impl Executor {
       | None => message,
     };
     cell.set_failed_sender(None);
+    cell.set_failed_message_type(None);
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       // A test's probe is answered here, before the behaviour can see
@@ -3042,15 +3062,17 @@ impl Executor {
       self.fire_due_timers();
       return Next::Continue;
     }
-    if message == KILL {
+    if message.is::<Kill>() {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
       cell.set_failed_sender(Some(sender.clone()));
+      cell.set_failed_message_type(Some(core::any::type_name::<Kill>()));
       let failure = Failure {
         child: cell.self_ref(),
         kind: FailureKind::Killed,
         cause_name: ACTOR_KILLED_CAUSE,
         message: ACTOR_KILLED_MESSAGE.to_string(),
+        cause_type: core::any::type_name::<ActorKilledException>(),
       };
       self.handle_invoke_failure(cell, mailbox, failure, None);
       self.receive_timeout_after(key, true, timeout_before);
@@ -3070,21 +3092,28 @@ impl Executor {
     let timeout_before = self.receive_timeout_before(key, influences);
     let catcher = self.catcher.clone();
     self.running.push(key);
+    let message_type = message.payload_type_name();
     let (outcome, sender) = cell.receive(self, message, sender, catcher.as_deref());
     self.exit_frame();
     self.receive_timeout_after(key, influences, timeout_before);
     self.fire_due_timers();
     match outcome {
       | RunOutcome::Completed => Next::Continue,
-      | RunOutcome::Failed { message } => {
+      | RunOutcome::Failed { message, cause_type } => {
         cell.set_failed_sender(Some(sender.clone()));
+        cell.set_failed_message_type(Some(message_type));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if self.actors.get(&key).is_some_and(|entry| !entry.deferred_replies.is_empty()) {
           return Next::Continue;
         }
-        let failure =
-          Failure { child: cell.self_ref(), kind: FailureKind::MessageHandling, cause_name: RUNTIME_CAUSE, message };
+        let failure = Failure {
+          child: cell.self_ref(),
+          kind: FailureKind::MessageHandling,
+          cause_name: RUNTIME_CAUSE,
+          message,
+          cause_type,
+        };
         self.handle_invoke_failure(cell, mailbox, failure, None);
         Next::Continue
       },
@@ -3285,6 +3314,11 @@ impl Executor {
   /// Records that a caller's thread unwound out of the executor: a panic that
   /// no catcher caught, which Pekko treats as fatal. The frames that were running are forgotten
   /// without running user code, and the next call into the executor terminates the system.
+  /// Only a system without a catcher reaches this: one whose boundary
+  /// returns no catcher (a `no_std` boundary, or a custom boundary that
+  /// does not override `failure_catcher`), a build with
+  /// `panic = "abort"`, or a test-support system built by
+  /// `ActorSystem::without_failure_catcher`.
   fn mark_fatal(&mut self) {
     self.fatal = true;
     self.running.clear();
@@ -3562,6 +3596,8 @@ impl Executor {
   /// in this run, with the child as the perpetrator.
   fn handle_failed(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
+    cell.set_failed_sender(Some(failure.child.clone()));
+    cell.set_failed_message_type(Some(core::any::type_name::<Failure>()));
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
     }
@@ -3572,10 +3608,15 @@ impl Executor {
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&self_ref), &failure, directive, &strategy, governing_all_for_one, cause);
       },
-      | Decision::DeciderPanicked { message } => {
+      | Decision::DeciderPanicked { message, cause_type } => {
         let perpetrator = failure.child.clone();
-        let own_failure =
-          Failure { child: self_ref.clone(), kind: FailureKind::MessageHandling, cause_name: RUNTIME_CAUSE, message };
+        let own_failure = Failure {
+          child: self_ref.clone(),
+          kind: FailureKind::MessageHandling,
+          cause_name: RUNTIME_CAUSE,
+          message,
+          cause_type,
+        };
         self.handle_invoke_failure(cell, mailbox, own_failure, Some(perpetrator));
       },
     }
@@ -3665,7 +3706,7 @@ impl Executor {
       if let Some(spawn) = inputs.spawn_strategy.clone() {
         return match self.decide_catching(spawn.clone(), child, inputs.count, kind) {
           | Ok(directive) => Decision::Apply(directive, spawn.clone(), spawn.is_all_for_one()),
-          | Err(message) => Decision::DeciderPanicked { message },
+          | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
         };
       }
     }
@@ -3677,7 +3718,7 @@ impl Executor {
     if let Some(strategy) = all_for_one {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
         | Ok(directive) => Decision::Apply(directive, strategy, true),
-        | Err(message) => Decision::DeciderPanicked { message },
+        | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
       };
     }
     let mut decider: Option<SupervisorStrategy> = None;
@@ -3697,7 +3738,7 @@ impl Executor {
     if let Some(strategy) = decider {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
         | Ok(directive) => Decision::Apply(directive, strategy, false),
-        | Err(message) => Decision::DeciderPanicked { message },
+        | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
       };
     }
     let strategy = inputs
@@ -3868,15 +3909,17 @@ impl Executor {
   /// there would unwind past the cell the caller had taken out of the table.
   /// Catching it here returns the panic message so the caller can put its cell
   /// back and fail the deciding actor in its turn, as Pekko's `systemInvoke`
-  /// does when the failure handling throws. A system without a catcher keeps
-  /// the existing contract: the panic unwinds as any other actor panic does.
+  /// does when the failure handling throws. A system without a catcher (one
+  /// whose boundary returns no catcher, a `panic = "abort"` build, or a
+  /// test-support system built without a catcher) keeps the existing
+  /// contract: the panic unwinds as any other actor panic does.
   fn decide_catching(
     &self,
     strategy: SupervisorStrategy,
     child: &ActorRef,
     restart_count: u32,
     failure: FailureKind,
-  ) -> Result<Directive, String> {
+  ) -> Result<Directive, (String, &'static str)> {
     let Some(catcher) = self.catcher.clone() else {
       return Ok(strategy.decide_for_child(child, restart_count, failure));
     };
@@ -3886,7 +3929,7 @@ impl Executor {
     });
     match outcome {
       | RunOutcome::Completed => Ok(directive.expect("a completed decider answered for its child")),
-      | RunOutcome::Failed { message } => Err(message),
+      | RunOutcome::Failed { message, cause_type } => Err((message, cause_type)),
     }
   }
 
@@ -3991,8 +4034,21 @@ impl Executor {
       }
     };
     self.exit_frame();
-    if let RunOutcome::Failed { message } = pre_restart_failed {
-      self.publish_child_failure(&target, RUNTIME_CAUSE, &message);
+    if let RunOutcome::Failed { message, .. } = pre_restart_failed {
+      let message_type = match cell.failed_message_type() {
+        | Some(message_type) => alloc::format!("class {message_type}"),
+        | None => String::from("None"),
+      };
+      let cause_message =
+        alloc::format!("{}: exception in preRestart(class {}, {})", target.path(), cause.cause_type, message_type);
+      let event = Error::with_cause_and_message(
+        PRE_RESTART_CAUSE.to_string(),
+        cause_message,
+        target.path().to_string(),
+        ACTOR_LOG_CLASS,
+        &message,
+      );
+      self.publish_failure_event(event);
     }
     // The old stack lives until the second half has run, as the old
     // instance's fields did across Pekko's restart.
@@ -4035,6 +4091,7 @@ impl Executor {
     }
     let old_stack = cell.take_stack();
     cell.set_failed_sender(None);
+    cell.set_failed_message_type(None);
     let catcher = self.catcher.clone();
     let mut stack = BehaviorStack::new();
     self.enter_frame(&target);
@@ -4057,7 +4114,7 @@ impl Executor {
           self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
         }
       },
-      | RunOutcome::Failed { message } => {
+      | RunOutcome::Failed { message, .. } => {
         self.publish_child_failure(&target, RUNTIME_CAUSE, &message);
         cell.suppress_post_stop();
         if let Some(parent) = cell.parent() {
@@ -4098,6 +4155,12 @@ impl Executor {
   /// receives the same single event.
   fn publish_child_failure(&self, target: &ActorRef, cause_name: &str, message: &str) {
     let event = self.failure_reason(target, cause_name, message);
+    self.publish_failure_event(event);
+  }
+
+  /// Publishes one failure `event` to the system's event stream and to an
+  /// installed sink, the two destinations of `publish_child_failure`.
+  fn publish_failure_event(&self, event: Error) {
     if let Some(stream) = self.event_stream.as_ref() {
       stream.publish(event.clone());
     }

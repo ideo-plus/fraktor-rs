@@ -16,6 +16,7 @@
 
 //! A failure catcher backed by `catch_unwind`.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::any::Any;
 use core::panic::AssertUnwindSafe;
@@ -43,9 +44,27 @@ impl FailureCatcher for UnwindCatcher {
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
     match std::panic::catch_unwind(AssertUnwindSafe(body)) {
       | Ok(()) => RunOutcome::Completed,
-      | Err(payload) => RunOutcome::Failed { message: panic_message(payload.as_ref()) },
+      | Err(payload) => {
+        RunOutcome::Failed { message: panic_message(payload.as_ref()), cause_type: panic_cause_type(payload.as_ref()) }
+      },
     }
   }
+}
+
+/// Returns the name of the type of the value a panic payload carries.
+///
+/// Mirrors the `getClass` of the exception Pekko catches: a `&str` and a
+/// `String` payload name their own type, and any other payload names the
+/// erased box, because Rust offers no way to recover the name of the type
+/// inside a `Box<dyn Any + Send>`.
+fn panic_cause_type(payload: &(dyn Any + Send)) -> &'static str {
+  if payload.downcast_ref::<&'static str>().is_some() {
+    return core::any::type_name::<&str>();
+  }
+  if payload.downcast_ref::<String>().is_some() {
+    return core::any::type_name::<String>();
+  }
+  core::any::type_name::<Box<dyn Any + Send>>()
 }
 
 /// Returns the text a panic payload carries, or an empty string.
