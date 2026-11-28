@@ -81,7 +81,9 @@ main=org.apache.pekko.testkit.metrics.examples.ConsoleReporterExamples
 # and user.country for that category when the environment sets them (for
 # example through JAVA_TOOL_OPTIONS, which the command line overrides).
 locale=(-Duser.language=en -Duser.country=US -Duser.language.format=en -Duser.country.format=US)
-run_lf() { java "${locale[@]}" -cp "$work/classes:$cp" "$main"; }
+# The line separator is pinned for the same reason: the .expected file has LF
+# whatever the host's os.name is, and both runs spell it out.
+run_lf() { java "${locale[@]}" -Dline.separator=$'\n' -cp "$work/classes:$cp" "$main"; }
 run_crlf() { java "${locale[@]}" -Dline.separator=$'\r\n' -cp "$work/classes:$cp" "$main" crlf; }
 
 if [ "${1:-}" = "--print" ]; then

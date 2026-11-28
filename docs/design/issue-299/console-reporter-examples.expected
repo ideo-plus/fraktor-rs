@@ -122,13 +122,13 @@
               time = -1.235e+14 ns
              ops/s = -0.00
 <thrown: java.lang.IllegalArgumentException>
-=== an unstopped timer, digits masked
--- KnownOpsInTimespanTimer -----------------------------------------------------
+=== an unstopped timer with a fixed elapsed time
+-- ConsoleReporterExamples$$anon$4 ---------------------------------------------
   metrics-kit
                ops = 10
-              time = -<digits> ns
-             ops/s = -<digits>
-               avg = -<digits> ns
+              time = -9.877e+09 ns
+             ops/s = -1.01
+               avg = -9.877e+08 ns
 
 
 === HdrHistogram: case 4 input, not verbose

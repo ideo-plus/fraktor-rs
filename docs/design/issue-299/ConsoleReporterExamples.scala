@@ -11,7 +11,7 @@
 // private[pekko].
 package org.apache.pekko.testkit.metrics.examples
 
-import java.io.{ ByteArrayOutputStream, PrintStream }
+import java.io.{ ByteArrayOutputStream, FileDescriptor, FileOutputStream, PrintStream }
 import java.lang.management.OperatingSystemMXBean
 import java.lang.reflect.{ InvocationHandler, Method, Proxy }
 
@@ -22,6 +22,11 @@ import org.apache.pekko.testkit.metrics._
 import org.apache.pekko.testkit.metrics.reporter.PekkoConsoleReporter
 
 object ConsoleReporterExamples {
+
+  // Everything this driver writes goes through one stream with UTF-8 named:
+  // System.out encodes with the host's charset, and the reports hold the μ of
+  // PrettyDuration and the U+E000 and U+1F600 keys, whose bytes would differ.
+  private val stdout = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8")
 
   private def newRegistry() = new MetricRegistry() with PekkoMetricRegistry
 
@@ -36,8 +41,8 @@ object ConsoleReporterExamples {
   }
 
   private def emit(name: String, text: String): Unit = {
-    print(s"=== $name\n")
-    print(text)
+    stdout.print(s"=== $name\n")
+    stdout.print(text)
   }
 
   // An OS bean with fixed file descriptor counts, as the original's
@@ -139,7 +144,7 @@ object ConsoleReporterExamples {
       val r = newRegistry()
       registerFileDescriptors(r, nonUnixBean())
       emit("gauges: file descriptors on a non-unix bean", report(r, verbose = false))
-      print("\n")
+      stdout.print("\n")
     }
 
     {
@@ -182,22 +187,16 @@ object ConsoleReporterExamples {
       val r = newRegistry()
       r.register("metrics-kit.t6-unstopped-no-ops", timer(0L, 0L - 123456789012345L))
       emit("a timer whose avg is Long.MinValue", report(r, verbose = false))
-      print("\n")
+      stdout.print("\n")
     }
 
     {
+      // An unstopped timer: elapsedTime = stopTime - startTime with stopTime 0.
+      // The elapsed time is a fixed value rather than a reading of
+      // System.nanoTime, so the report holds no digits of the machine's clock.
       val r = newRegistry()
-      r.register("metrics-kit", new KnownOpsInTimespanTimer(10L))
-      val out = report(r, verbose = false)
-      // An unstopped timer: elapsedTime = 0 - startTime, startTime = System.nanoTime,
-      // so the digits depend on the clock of the machine.
-      val shapes = out.linesIterator.map { line =>
-        line
-          .replaceAll("^( +time = )-[0-9.]+(e\\+[0-9]+)? (ns)$", "$1-<digits> $3")
-          .replaceAll("^( +avg = )-[0-9.]+(e\\+[0-9]+)? (ns)$", "$1-<digits> $3")
-          .replaceAll("^( +ops/s = )-[0-9.]+$", "$1-<digits>")
-      }
-      emit("an unstopped timer, digits masked", shapes.mkString("", "\n", "\n"))
+      r.register("metrics-kit", timer(10L, 0L - 9876543210L))
+      emit("an unstopped timer with a fixed elapsed time", report(r, verbose = false))
     }
 
     {
@@ -265,10 +264,10 @@ object ConsoleReporterExamples {
       emit("HdrHistogram: 0 significant digits, verbose", report(r, verbose = true))
     }
 
-    print("=== class names\n")
+    stdout.print("=== class names\n")
     val fd = new FileDescriptorMetricSet(unixBean(42L, 1024L)).getMetrics
     List("file-descriptors.open", "file-descriptors.max", "file-descriptors.ratio").foreach { name =>
-      print(s"$name: ${fd.get(name).getClass.getName}\n")
+      stdout.print(s"$name: ${fd.get(name).getClass.getName}\n")
     }
   }
 }
