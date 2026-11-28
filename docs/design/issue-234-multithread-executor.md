@@ -2725,7 +2725,8 @@ decider が panic したことを `Escalate` の代わりにする**。`decide_c
 `Err(message)` にするのは `:3132`）が panic を捕まえ、
 親の `handleInvokeFailure`（11.13.3 の 1〜4）に張本人を子として渡す。これは原典の `throw f.cause` が `systemInvoke` の catcher
 （`ActorCell.scala:542-544`）で捕まり、親の `handleInvokeFailure` に届くのと同じ形である。`Resume` の判断が無いので、
-`Resume` を送るのは、セルの無い親（ガーディアン、function ref）の decider の panic の後だけである（11.13.7）。`Directive` に
+`Resume` を送るのは、function ref の親の decider の panic の後だけである（11.13.7）。`/user`（ガーディアン）の decider の panic は、
+原典の `/user` の Escalate と同じく `/user` の失敗になり、系が終わる（#335 で直した形。11.13.21）。`Directive` に
 `Escalate` を足すのは #301 の後の話で、段 4b では公開 API を変えない。
 
 decider の panic のあとの子は、親の判断の効果で決まる。親が再起動され、親の `pre_restart` がその子を止めなければ（既定の
@@ -2775,20 +2776,21 @@ c6a52e7 のずれ（2 つ。どちらも原典に無い）：
   C には `Suspend` を送らず、P のほかの子に送る）。P は**いつも**親に知らせる。P の親がメールボックスを持てば、その列に `Failed(P)` を
   積む。P がトップレベルなら、ガーディアンがその場で判断する（下の「メールボックスの無い親」）。P の失敗を判断するのは P の親の
   戦略（P が生成のときに戦略を渡されていれば、その戦略。下の「生成のときの戦略と親の戦略の優先（#350）」。
-  トップレベルなら、生成のときに入る `default_strategy`。下の行）で、
+  トップレベルなら `/user` の戦略。#335 で直した形。下の行と 11.13.21）で、
   panic した decider を持つ P 自身の戦略は使わない。既定の戦略なら `Restart` で、P は再起動される。P の `pre_restart` が子を止め
   なければ、P の後半が生き残りの子（C を含む）に `Recreate` を送る（11.13.6）。上の 1 本目のテストの筋書きなら、`parent` が
   再起動し、`child` も再起動して、`ping` は `child:post_restart` のあとで 1 回処理される
-- **トップレベルのアクター T が、自分の子のために `Stop` を返す decider を持つとき**：T 自身の失敗は、ガーディアンが T の生成の
-  ときの戦略で判断する。トップレベルの生成は `spawn_at(..., SupervisorStrategy::default_strategy(), ...)` である
-  （644ba80 の `executor_value.rs:1527`、`:1888`。原典の `/user` の `defaultStrategy` に当たる）ので、`Restart` になる。T の decider は、
-  T の子の失敗にだけ効く
+- **トップレベルのアクター T が、自分の子のために `Stop` を返す decider を持つとき**：T 自身の失敗は、ガーディアンが `/user` の
+  戦略で判断する（#335 で直した形。11.13.21。直す前は、T の生成のときの戦略 `spawn_at(..., SupervisorStrategy::default_strategy(), ...)`、
+  644ba80 の `executor_value.rs:1527`、`:1888` で判断していた）。既定の `/user` の戦略は `default_strategy`（原典の `/user` の
+  `defaultStrategy` に当たる）なので、`Restart` になる。T の decider は、T の子の失敗にだけ効く
 - **この `Restart` は、原典では `guardian-supervisor-strategy` が既定のときだけである**：`/user` の戦略は config の
   `guardian-supervisor-strategy` から作られ（`ActorRefProvider.scala:534`）、既定の `DefaultSupervisorStrategy` なら `defaultStrategy`
   （`Restart`）になる。`StoppingSupervisorStrategy` にすると、トップレベルのアクターは自分の失敗で止まる（`ActorSystemSpec.scala:353-374`
-  の「allow configuration of guardian supervisor strategy」）。fraktor はこの設定を持たず、いつも既定の形（`default_strategy`）になる。
-  **原典と違う**（設定で変えられない）。**直すのは #335**（ガーディアンの差と、`ActorSystemSpec` の同じ 3 件の移植と一緒に）。#332 の
-  red の期待（止まらずに再起動する）は、既定の設定の原典と比べたものである
+  の「allow configuration of guardian supervisor strategy」）。**直した形（#335。11.13.21）**：`ActorSystemSetup` の
+  `GuardianSupervisorStrategy`（既定は `default_strategy`）が `/user` の戦略になり、トップレベルのアクターの失敗は、生成のときの
+  `default_strategy` でなく、この戦略で判断する（`inline_decide` の親の無い入力の `governing`）。#332 の red の期待（止まらずに
+  再起動する）は、既定の設定のときのものである
 
 実装の担当が直すところ（直す前の行は 890918a の `executor_value.rs`、直したあとの行は 644ba80 の同じファイル。テストは別の担当）。
 644ba80（「decide a failure with the parent strategy only」）で、表の直しはすべて入った：
@@ -2831,8 +2833,9 @@ escalation のとき、開始の失敗のとき）は、この直しでは変え
      2 条件。46073e9 の時点の `speaks` は `parent_not_top` を含む 3 条件だったが、`parent_not_top` は 57ea251・d39b871 で規則の 1 の早い
      戻りに移った）。(d) どの decider も選ばれなければ、生成のときの戦略の policy が判断する。生成のときの戦略が無ければ
      親の戦略の policy で、どちらも `SupervisorStrategy::decide` を使い、decider は使わない。トップレベルのアクター自身の失敗
-     （ガーディアンがその場で判断する。`inline_decide`、65c9ee1 の `:3608-3632`）も `parent_not_top` が偽で、生成のときの戦略は
-     `default_strategy` である（上の「正しい振る舞い」）
+     （ガーディアンがその場で判断する。`inline_decide`、65c9ee1 の `:3608-3632`）も `parent_not_top` が偽である。#335 で直した形
+     （11.13.21）では、親の戦略は `/user` の戦略で、生成のときの戦略は無い（`spawn_strategy: None`）。直す前は、生成のときの戦略が
+     `default_strategy` だった（上の「正しい振る舞い」）
 - この規則を設計と rustdoc（`actor_of_with_strategy`、`spawn_child`、`try_spawn_child`）に書くのが #350 である。今の `spawn_child` の
   rustdoc は引数 `strategy` を説明していない。意味を書いているのは、非公開の `executor_value.rs` の doc の「The `strategy` is the
   caller's own choice and stays with the child」だけである
@@ -2924,8 +2927,10 @@ decider の panic（`d = DEscalate`）は、子が自分の子に当てる戦略
 
 **メールボックスの無い親**：ガーディアンと function ref には `Failed` を積む列が無い。4a の `ChildTerminated` と同じく、失敗した
 子の実行の中で、実行器がその場で 1〜4 を行う。Restart は子の列に `Recreate` を積み、子の実行がこのあとで処理する。decider の
-panic は、4a と同じく publish を 1 回して、インスタンスのある子には `Resume { caused_by_failure: true }` を送り、開始に失敗した
-子はそのまま残す（11.12.18 の「セルの無い親の decider の panic」）。
+panic は、親によって分かれる（#335 で直した形。11.13.21）。function ref の親では、4a と同じく publish を 1 回して、インスタンスの
+ある子には `Resume { caused_by_failure: true }` を送り、開始に失敗した子はそのまま残す（11.12.18 の「セルの無い親の decider の
+panic」）。`/user` では `/user` の失敗になり、`/user` がトップレベルのアクターのすべてを止め、最後の 1 つが止まった実行のあとで
+系が終わる。
 
 **ガーディアンの子の `Failed` で `Restart` が出たときの効果**（原典の行を引いて決める）：原典で `/user` ガーディアンは
 セルとインスタンスを持つアクターである（`ActorRefProvider.scala:565-591` の `lazy val guardian` が `LocalActorRef` を作り、
@@ -2939,26 +2944,25 @@ root guardian の子に `initChild` する）。`/user` の失敗は、root guar
 作る。しかし `guardianStrategy` は `Props(classOf[Guardian], guardianStrategy)`（`:580`）で `/user` 自身の `supervisorStrategy` に
 入る。すなわち、`/user` が**子**の失敗に出す判断は `defaultStrategy`（`Restart` を含む）で、**`/user` 自身**の失敗を判断するのは
 root guardian（`Stop`）。fraktor のガーディアンはセルを持たず、子の `Failed` の判断だけをその場で行う。ガーディアン自身の
-`Failed` を受ける相手（root guardian）が無いので、**ガーディアン自身が `Failed` を受けたときに `Restart` は出ない（出す相手が
-無い）**。
+`Failed` を受ける相手（root guardian）は無いが、root guardian の判断はいつも `Stop` なので、ガーディアン自身の失敗は
+「`/user` を止める」として実行器が写す（#335 で直した形。11.13.21）。**ガーディアン自身の失敗に `Restart` は出ない**。
 
 **設計の帰結**：
 
 - **ガーディアンの子（テストのアクター）の `Failed`**：ガーディアンはその場で判断し、`Restart` なら子の列に `Recreate` を積む
   （原典の `/user` の `defaultStrategy` と同じ）。`Stop` なら子の列に `Terminate` を積む。
-- **ガーディアン自身が `Failed` を受けたとき**（decider の panic でユーザーのアクターの失敗がガーディアンの失敗になった場合など）：
-  判断する相手（root guardian）が無いので、**ガーディアンは何もしない**（`Restart` の効果は無い）。ガーディアンはセルも
-  インスタンスも持たないので、再起動する対象が無い。原典では root guardian の `Stop`（`ActorRefProvider.scala:525-529`）で
-  `/user` が止まり、システムが終わる。**原典と違う**：fraktor ではガーディアンの下のアクターは止まらずに残る（セルの無い
-  ガーディアンの decider の panic は、インスタンスのある子に `Resume { caused_by_failure: true }` を送り、開始に失敗した子はその
-  まま残す。上の「メールボックスの無い親」）。**直すのは [#335](https://github.com/j5ik2o/fraktor-ng-rs/issues/335)**
-  （`ActorSystemSpec` の該当 3 件の移植と一緒に）。原典の行は `ActorSystemSpec.scala:331-337`（`/user` への `Kill` でシステムが
-  終わる）・`:353-374`（`guardian-supervisor-strategy` を `StoppingSupervisorStrategy` に変えると、トップレベルの失敗で止まる）・
-  `:376-392`（`/user` の戦略が Escalate するとシステムが終わる。fraktor では decider の panic に当たる）、
-  `ActorRefProvider.scala:525-534`（`rootGuardianStrategy`、`guardianStrategy`）・`:565-591`（`lazy val guardian`）である。
-  #335 で直すまでの段 4b の形は、main からある形のままで、`Failed` を積む先の無い親（root guardian に当たるもの）には積まず、
-  ガーディアン自身の失敗は「止まらない」で終わる。Quint の `rootDecide` の `DEscalate` の枝（`Resume(true)`、開始に失敗した子は
-  そのまま）と、`settledMeansResumed` が除く `underAnAbandonedStart` は、この差をそのまま写したもので、#335 で一緒に直す。
+- **ガーディアン自身の失敗**（`/user` の戦略の decider の panic でユーザーのアクターの失敗がガーディアンの失敗になったとき、
+  `/user` に `Kill` が届いたとき）：**直した形（[#335](https://github.com/j5ik2o/fraktor-ng-rs/issues/335)。11.13.21）**。原典の
+  root guardian の `Stop`（`ActorRefProvider.scala:525-529`）を実行器が写す。`Error` を 2 件出し（`guardian failed, shutting down
+  system` と、`/user` のパスの失敗）、`/user` を止める。`/user` を止めると、トップレベルのアクターのすべてに `Terminate` を送り
+  （普通の停止の道。`post_stop` は深い方から走る）、新しいトップレベルの生成を断り、最後のトップレベルが止まった実行のあとで
+  系を終える（`stop_all`）。`/user` 宛の `PoisonPill` は、イベントを出さずに `/user` を止める。原典の行は
+  `ActorSystemSpec.scala:331-337`（`/user` への `Kill` でシステムが終わる）・`:353-374`（`guardian-supervisor-strategy` を
+  `StoppingSupervisorStrategy` に変えると、トップレベルの失敗で止まる）・`:376-392`（`/user` の戦略が Escalate するとシステムが
+  終わる。fraktor では decider の panic に当たる）、`ActorRefProvider.scala:525-534`（`rootGuardianStrategy`、`guardianStrategy`）・
+  `:565-591`（`lazy val guardian`）である。系の終わりの残り（`/system` の下を `post_stop` なしで捨てること）は**原典と違う**。
+  直すのは #271（11.13.21）。Quint は、`rootDecide` の `DEscalate` をガーディアンでは `stopGuardian` にし、`underAnAbandonedStart`
+  の除外を function ref の親の下だけにした（11.13.21）。
 - **子の終了のフックの失敗で、親がガーディアンの下にある場合**：フックの失敗は**親の実行の中で** 1〜4 を行い（動作は 11.13.3 の表。
   1〜4 の 4 で親の親（ガーディアン）に `Failed` を積む）、ガーディアンが**その場で判断する**（原典 `dungeon/FaultHandling.scala:334-339`
   と、親のセルの `handleInvokeFailure`（`:215-234`）が親の親へ `Failed` を送ること）。そのあとは、**親が停止中かどうかで分かれる**：
@@ -3195,7 +3199,7 @@ function ref の下の子は積まない（原典も `mailbox ne null` のとき
 
 | 足す | 解く |
 |:---|:---|
-| 自分の失敗 | その `Failed` への判断の効果：Restart の `Recreate`（後半か `finishCreate`）。Stop は解かずに閉じる。decider の panic は、親の判断の効果（親の後半からの `Recreate`、親の停止、ガーディアンの `Resume`） |
+| 自分の失敗 | その `Failed` への判断の効果：Restart の `Recreate`（後半か `finishCreate`）。Stop は解かずに閉じる。decider の panic は、親の判断の効果（親の後半からの `Recreate`、親の停止、function ref の親の `Resume`。`/user` の decider の panic では、`/user` の停止の `Terminate` で閉じる。11.13.21） |
 | 親の失敗の `Suspend`、親の `faultSuspend` の `Suspend` | 親の判断の効果：親の後半からの `Recreate`、親の `faultResume` からの `Resume`。親が止まれば閉じる |
 | all-for-one の `Suspend` | 同じ判断の `Recreate` |
 | suspend された親の下での生成の `Suspend`（親の suspend の数だけ） | 親の判断の効果：親の後半からの `Recreate`、親の `faultResume` からの `Resume`。親が止まれば閉じる |
@@ -3309,7 +3313,7 @@ suspend が 0 に戻ったら届いた順に判断する」「親が閉じたら
 | `Kill` の生き残りの子 | 後半が同期に再起動する子から、`dying` にいる子、待っている子、作られていない子を外す（下の直しを参照） | 消える。どの失敗でも、後半が生き残りの子のすべてに `Recreate` を送る（11.13.6） |
 | 停止中か、子を待っているアクターの再起動 | 停止中のアクターは再起動しない。all-for-one と `Kill` の生き残りでは、子を待つ兄弟を飛ばす | `Recreate` を取っておく（11.13.8）。停止中のアクターでは閉じるときに捨てられ（開始に失敗した停止中のアクターでは原典と違う。11.13.8）、子を待つアクターでは待ちのあとに再起動する |
 | all-for-one のインスタンスの無い兄弟 | 最初の `Create` を処理していない兄弟は、その `Create` に任せる。開始に失敗して判断の済んだ兄弟には `Create` | どの兄弟にも `Suspend` と `Recreate`（11.13.5） |
-| セルの無い親の decider の panic | 子にすぐ `Resume` | 同じ（11.13.4）。`Resume` は原因の有無を持つ |
+| セルの無い親の decider の panic | 子にすぐ `Resume` | function ref の親では同じ（11.13.4）。`Resume` は原因の有無を持つ。`/user` では `/user` の失敗になり、系が終わる（#335。11.13.21） |
 | 失敗の記録 | `Failure` に、子の戦略と、それを受け継ぐかを入れる | 子の戦略は親の表の子の記録に置き、`Failure` からは外す（11.13.4） |
 | メールボックスの読み口 `is_open_and_suspended` | 取り置きの判定に使う | 消える。読み口は `suspend_count` と `is_suspended` になる（11.13.8） |
 
@@ -3378,7 +3382,7 @@ all-for-one を選ぶ（`afo`）。`runSys` は、処理の前の状態で取っ
 4a の不変条件は、`oneRetryPerDecision` を除いてすべて残した（`recoveryNotNested`、`settledMeansResumed`、`noReceiveWhileWaiting`
 など）。`settledMeansResumed` は、何も進行中でない（system message の列が空で、通知が残っていない）ときに、インスタンスのある
 （または作られる前の）アクターの suspend が 0 で、取っておいた列も空であることに強めた。ただし、開始に失敗したまま残された
-アクター（ガーディアンの decider の panic。11.13.4）の下のアクターは除く。`oneRetryPerDecision` は、4a の「判断のまだの開始の
+アクター（function ref の親の decider の panic。11.13.4）の下のアクターは除く（#335 の前はガーディアンでも除いていた。11.13.21）。`oneRetryPerDecision` は、4a の「判断のまだの開始の
 失敗に届いた 2 通目の `Create` は何もしない」（11.12.2）を表していた。4b では、失敗ごとに `Failed` が届き、親の失敗の `Suspend`
 で数が合うので、原典どおり 2 通目の `Recreate` も作り直す（11.12.2 の「原典との関係」の形）。4a の決まりを 4b に残すと、2 通目が
 答えるはずの `Suspend` が解かれずに残る（負の対照 `IgnoreUndecidedRecreate`）。そのため、この不変条件と、負の対照
@@ -3404,6 +3408,8 @@ all-for-one を選ぶ（`afo`）。`runSys` は、処理の前の状態で取っ
 | `UntoldEscalation` | c6a52e7 の `tell_parent = false`（#319）。トップレベルの p（親のセルが無い）が、one-for-one で子の escalation でない失敗を判断し、その decider（子が自分の子に当てる戦略のもの、と読む。11.13.4 の「判断するのは親の戦略だけ」の Quint の段落）が panic したとき、p の失敗を誰にも知らせない。原典は親の戦略だけで判断し、どの失敗でも親に知らせる（`dungeon/FaultHandling.scala:313-314`、`:226-234`）。2026-11-28 に足し、同日の直し 2 回目で c6a52e7 の条件に絞った | `settledMeansResumed`（c1 が `receive` で失敗して g を suspend し、p が c1 の失敗の判断で失敗する。何も進まないまま、p、c1、g の 3 つが suspend の数 1 で残る。c6a52e7 で実測した `[1, 1, 1]` と同じ形） | `untoldEscalationLeavesTheParentSuspendedTest`。境：`untoldEscalationStillTellsAnEscalatedFailureTest`（c1 の escalation の失敗では、p の decider の panic はガーディアンに知らされ、p の列に `Recreate` が積まれる。誤りの run ではなく、モードの境を固定する run） |
 | `PreRestartPanicAborts` | catcher の下で panic した `pre_restart` で再起動が終わる（子の待ちも後半も来ない）。原典は `PreRestartException` を publish して続ける（`dungeon/FaultHandling.scala:104-114`）。2026-11-29 に足した（#336、11.13.20） | `settledMeansResumed` | `preRestartPanicAbortsLeavesTheActorSuspendedTest` |
 | `PreRestartPanicFatal` | panic した `pre_restart` が `FailedFatally`（`fatal`）を立てる。原典で立てるのは `:299` だけ。2026-11-29 に足した（#336、11.13.20） | `aFailedRestartOnlyStops`（段 4b の仮の性質。#301 で見直す） | `preRestartPanicFatalRunsALaterRecreateTest` |
+| `GuardianIgnoresFailure` | ガーディアン自身の失敗で何もしない（#335 の前の main の形）。decider の panic は `Resume(true)`、開始の失敗はそのまま、`/user` への `Kill` は何もしない。2026-11-29 に足した（#335、11.13.21） | `aDownGuardianLeavesNoActor` | `guardianIgnoresFailureLeavesTheTopLevelActorTest` |
+| `GuardianKeepsSpawning` | `/user` が倒れたあとも、トップレベルのアクターを作る（生成の拒否の抜け）。2026-11-29 に足した（#335、11.13.21） | `aDownGuardianLeavesNoActor` | `guardianKeepsSpawningStartsATopLevelActorTest` |
 
 4a の負の対照のうち、`ResumeAfterStartFailure`、`ResumeOnRestart`、`CreateInsideRestart`、`RetryUndecided` は消した。前の 3 つは
 実行器の判断（判断のあとの `Resume`、判断の中の同期の作り直し）の誤りで、判断が親の `Failed` になると、その遷移そのものが
@@ -3412,7 +3418,7 @@ all-for-one を選ぶ（`afo`）。`runSys` は、処理の前の状態で取っ
 負の対照（11 個）は、`run` を 4b の動作で書き直した（`receive` の失敗と開始の失敗は、親の `Failed` か、ガーディアンのその場の
 判断を経る）。
 
-正しい形の `run` は 19 本である（4b の 18 本と、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest`）。
+正しい形の `run` は 19 本である（4b の 18 本と、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest`）。2026-11-29 に #335 の 4 本を足して 23 本になった（11.13.21）。
 4a の 9 本のうち 7 本（`aStopBehindTheCreateRunsAfterPreStartTest` ほか）は残し、開始の失敗と
 再起動を経るものは 4b の動作で書き直した。残りの 2 本は、`anEscalatedStartFailureIsRetriedAfterTheParentRestartTest` を 4b の
 動作で書き直し、`twoQueuedCreatesRetryOncePerDecisionTest` を `twoRecreatesBehindAFailedStartAreBalancedTest` に置き換えた。
@@ -3428,7 +3434,7 @@ all-for-one を選ぶ（`afo`）。`runSys` は、処理の前の状態で取っ
 | `aFailedFromAnOldChildIsDroppedTest` | インスタンスの無い親が子の `Failed` を取っておき、作り直したあとで戻す。その子が止まって同じ名前で作り直されていれば、古い世代の `Failed` は捨てられる |
 | `aChildCreatedUnderASuspendedParentGetsItsSuspendsTest` | `Children.scala:340`。失敗の答えを待つ p の下で作った c2 の列が `Create`、`Suspend` になり、p の後半の `Recreate` で解かれる |
 | `aChildCreatedWhileTheParentWaitsIsRecreatedSuspendedTest` | 同じく、p が自分の再起動で子を待つ間に、止まった c1 を同じ名前で作り直す（子の終了のフックの形）。新しい c1 は suspend されたまま、p の後半の `Recreate` を受ける |
-| `aResumeAnswersThePerpetratorsFailureTest` | ガーディアンの decider の panic で p が `Resume(true)` を受け、張本人の c1 にだけ原因つきの `Resume` が届き、c1 の張本人の記録が消え、g が動き出す |
+| `aResumeAnswersThePerpetratorsFailureTest` | function ref の親（`rootIsAFunctionRef`。#335 の前はガーディアン）の decider の panic で p が `Resume(true)` を受け、張本人の c1 にだけ原因つきの `Resume` が届き、c1 の張本人の記録が消え、g が動き出す |
 | `aFailedPostRestartStopsBeforeAKeptFailedTest` | c1 が g の `Failed` を取っておいた（状態 1）まま、再起動の `post_restart` に失敗する。c1 はその実行で `Termination` の待ちに入り、`Failed` を判断せずに閉じる。`post_stop` は回らない |
 | `aFailedPostRestartStopsBeforeAKeptRecreateTest` | #254 の 1 の筋書きで、待ちのあとの後半の `post_restart` に失敗する。c1 は子が無いのでその実行で閉じ、取っておいた `Recreate` は回らない。段 4b の仮の振る舞い（原典では取っておいた `Recreate` が戻る。11.13.6） |
 
@@ -3476,7 +3482,7 @@ c1 が `Creation` で待ち、g がまだ子として残ることを固定する
 `sysStep("g", false)` を 1 手足して第 2 の `expect` を見る点が違う。**その差は `Creation` の待ちでの取り置きとその場での処理の差
 ではない**（`Creation` の待ちの間に `Recreate` が来る筋書きを作れないので、どちらの `run` もその状態を通らない。11.13.16）。
 
-`run` は全部で 50 本である（正しい形 21 本、負の対照 28 本、負の対照のモードの境 1 本。2026-11-29 に #336 の 4 本（正しい形 2 本、負の対照 2 本。11.13.20）を足した。それまでは 46 本（正しい形 19 本、負の対照 26 本、境 1 本）。46 本の版の正しい形は、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest` を足した 19 本。負の対照は 4a の 11 本と 4b の 15 本で、`StopAtTheTail` が 2 本。境の 1 本は `untoldEscalationStillTellsAnEscalatedFailureTest` で、モードから始めるが、誤りの無い形でも通る。2026-11-28 に `UntoldEscalation` の 1 本を足し（45 本）、同日の直し 2 回目で境の 1 本を足した。それまでは 44 本、負の対照 25 本、4b の 14 本）。各 `run` の名前は `Test` で終わる（`scripts/quint-check-specs.sh` が確かめる）。
+`run` は全部で 56 本である（2026-11-29 に #336 の 4 本（正しい形 2 本、負の対照 2 本。11.13.20）と #335 の 6 本（正しい形 4 本、負の対照 2 本。11.13.21）を足した。内訳は正しい形 25 本、負の対照 30 本、負の対照のモードの境 1 本。それまでは 46 本で、正しい形 19 本、負の対照 26 本、負の対照のモードの境 1 本。46 本の版の正しい形は、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest` を足した 19 本。負の対照は 4a の 11 本と 4b の 15 本で、`StopAtTheTail` が 2 本。境の 1 本は `untoldEscalationStillTellsAnEscalatedFailureTest` で、モードから始めるが、誤りの無い形でも通る。2026-11-28 に `UntoldEscalation` の 1 本を足し（45 本）、同日の直し 2 回目で境の 1 本を足した。それまでは 44 本、負の対照 25 本、4b の 14 本）。各 `run` の名前は `Test` で終わる（`scripts/quint-check-specs.sh` が確かめる）。
 
 **探索の届く深さと、決まった筋書きの `run`**：CI の `quint run`（20 手・1 万本）は、筋書きの長い状態に届かないことがある。
 **24 本の負の対照の検出率は、42 本の版では測っていない**（段 4a の 31 本の版の計測のまま残っていた）。44 本の版では測ったが、
@@ -3502,15 +3508,15 @@ c1 が `Creation` で待ち、g がまだ子として残ることを固定する
 40 手・5 万本では 2 回とも見つかる（11.13.16）。あとから足した `UntoldEscalation` は、c6a52e7 の条件に絞ったあとも、20 手・1 万本で 3 回とも見つかった（11.13.17 の (a)。`scripts/quint_actor_termination_evidence.py modes`）。そのため、これらの状態と誤りは、決まった筋書きの `run`（上の表と負の対照の表）
 で固定し、`scripts/quint-check-specs.sh` の `quint test` が毎回確かめる。乱数の探索は、それ以外の筋書きを広く当たるためのもので、
 深い状態の回帰を探索だけに任せない。この段落の「見つからない」は探索の実測であって、`run` が落ちることを意味しない（`run` は
-46 本とも通る）。
+46 本とも通る。#335 のあとは 52 本とも通る。11.13.21）。
 
 仕様の単純化（4a の 11.12.11 の一覧に足すもの、変わるもの）：
 
 - 監督の判断は 3 つ（Restart、Stop、decider の panic）。再起動の許しは、子ごとの窓でなく、全体の回数（`RESTARTS`）で表す。
   all-for-one の許しも 1 回分として数える。`Kill` は入れない（`receive` の失敗と同じ口を通る）
 - all-for-one にできるのは p だけ（兄弟は c1 と c2）。ほかは one-for-one
-- ガーディアンの判断はその場で行い、decider の panic は、インスタンスのある子に `Resume(true)`、開始に失敗した子には何もしない
-  （11.13.4）。4a の一覧の「監督の判断は 3 つで、all-for-one と `Kill` は入れない」は、この 3 行に置き換わる
+- ガーディアンの判断はその場で行い、decider の panic は、ガーディアンなら `/user` を止め（`stopGuardian`。#335、11.13.21）、
+  function ref の親（`fnRoot`）なら、インスタンスのある子に `Resume(true)`、開始に失敗した子には何もしない（11.13.4）。4a の一覧の「監督の判断は 3 つで、all-for-one と `Kill` は入れない」は、この 3 行に置き換わる
 - 失敗するのは `receive`、生成（`Create` と、やり直しの作成）、decider の panic、`post_restart`（その場で止まる。11.13.6）、
   catcher の下の `pre_restart` の panic（#336。状態は panic が無かったときと同じ。11.13.20）だけ。
   `post_stop`、子の終了のフックの失敗は入れない（11.13.15）。catcher の無い系の巻き戻りも入れない。`post_restart` の失敗は、原典どおりの親の判断（#301）で
@@ -3674,7 +3680,7 @@ assert のメッセージが期待と逆のことを書いている 2 か所（[
 | 失敗 | 1 つの実行で 2 度失敗する | `Failed` が 2 通、suspend 2 回。2 回の判断の効果で 0 に戻る |
 | 判断 | 開始に失敗した親に、子の `Failed` が届く | 取っておかれ、親の作り直しのあとで判断される。子がその間に止まれば捨てられる |
 | 判断 | 子が失敗して止まり、同じ名前で作り直されたあとに、古い `Failed` が判断される | 捨てられる（decider は呼ばれない） |
-| 判断 | ガーディアンの下の子の decider が panic する | 4a と同じ（インスタンスのある子は `Resume`、開始に失敗した子はそのまま）。その子の子は suspend のまま残る（11.13.4）。**原典と違う**（原典はシステムが終わる。`ActorSystemSpec.scala:376-392`）。直すのは #335 |
+| 判断 | ガーディアンの下の子の decider が panic する | **直した形（#335。11.13.21）**：`/user` の失敗になり、`/user` がトップレベルのアクターのすべてを止めて、系が終わる（原典 `ActorSystemSpec.scala:376-392`）。function ref の親の下では 4a と同じ（インスタンスのある子は `Resume`、開始に失敗した子はそのまま、その子の子は suspend のまま残る。11.13.4） |
 | all-for-one | 兄弟が作られる前、開始に失敗した、子を待つ、止まる途中、閉じた | 11.13.5 の表 |
 | 再起動 | 自分の再起動で子を待つ間に、もう 1 回の `Recreate` が届く | 後半のあとにもう 1 回再起動する。入れ子にならない |
 | 再起動 | 子を残す `pre_restart` で再起動する | 残した子も再起動される（D4b-1 の A） |
@@ -3686,7 +3692,7 @@ assert のメッセージが期待と逆のことを書いている 2 か所（[
 | 回復の深さ | #251 の 2 件 | 深さ 1（11.13.10） |
 | panic | catcher の無い系の panic（decider、`pre_restart` を含むどれも） | 段 3 の巻き戻り。次の呼び出しでシステムが終わる（今と同じ）。**原典と違う**（原典はいつも捕まえる。`dungeon/FaultHandling.scala:102-108`）。直すのは #336。`no_std` の核はこの系で捕まえられず、`std` のときの既定を変えるのは公開の既定の判断なので、直し方は決めずに報告した（11.13.20） |
 | panic | catcher のある系の `pre_restart` の panic | `PreRestartException` の `Error` を 1 回 publish し、panic が無かったときと同じに再起動を続ける。止めた子がいれば `Recreation` で待つ。`FailedFatally` は立てない（`dungeon/FaultHandling.scala:104-114`、`:299`、`SupervisorSpec.scala:421-460`）。11.13.15 の (b)（`post_restart` の失敗）と混ぜない。直したのは #336（11.13.20） |
-| 判断 | 失敗する親が、自分の子のために panic する（または `Stop` を返す）decider を持つ | その decider は、親自身の失敗の判断に加わらない。親の失敗は親の親の戦略（トップレベルなら生成のときの `default_strategy`）が判断し、既定なら再起動する。decider の panic による失敗は、いつも親に知らせる（11.13.4 の「判断するのは親の戦略だけ」。#319・#332） |
+| 判断 | 失敗する親が、自分の子のために panic する（または `Stop` を返す）decider を持つ | その decider は、親自身の失敗の判断に加わらない。親の失敗は親の親の戦略（トップレベルなら `/user` の戦略。#335 の前は生成のときの `default_strategy`。11.13.21）が判断し、既定なら再起動する。decider の panic による失敗は、いつも親に知らせる（11.13.4 の「判断するのは親の戦略だけ」。#319・#332） |
 | 速さ | 1 件ごとの送受信 | 経路は変わらない。失敗の無い実行では、`invoke` が `after_run` と `pending_decider_failures` を見なくなり、実行のあとの取り置きの見回りの比較も無くなる。§7.5 の S1〜S4 を測って報告する。止める基準ではない |
 
 #### 11.13.15 選ばなかった形
@@ -3712,7 +3718,7 @@ assert のメッセージが期待と逆のことを書いている 2 か所（[
   `aFailedRestartOnlyStops` で見つける）を見つける性質も原典の形に置き換える（11.13.20）
   - 中将が [Issue #301](https://github.com/j5ik2o/fraktor-ng-rs/issues/301)（post_restart の失敗の扱いを原典どおりにする）に分けた（2026-11-27）
 - **ガーディアンをアクターにして、原典どおり user guardian の失敗を root guardian に判断させる**：段 4b の PR ではしない。
-  11.13.4 の差は原典と違うので、#335 で原典どおりにする（`ActorSystemSpec` の該当 3 件の移植と一緒に）
+  #335 でも採らず、ハンドルのまま原典の振る舞いを写した（11.13.21 の試作の案 3。トップレベルの子の判断が #350 の規則 1 に移る）
 
 #### 11.13.16 動かしたコマンドと結果（設計の時点、2026-11-27、quint 0.32.0）
 
@@ -3876,7 +3882,7 @@ PR #300 の設計の読み切り（890918a、Opus 5.5）と、DS41F の設計の
   20 手・1 万本と 40 手・5 万本を流した（11.13.11 と 11.13.16 の深い計測は前のまま）
 - 見ていないもの：どの戦略の decider が判断するか（#319・#332）、子の並び（#333）、子ごとの再起動の数と窓、`Kill`、`pre_restart`
   と `post_stop` と子の終了のフックの失敗（#334 の C11 の筋書き、#336）（あとで：catcher の下の `pre_restart` の panic は 2026-11-29 に入れた。
-  11.13.20）、root guardian と `/user` の失敗（#335）、`Creation` の待ちの
+  11.13.20）、root guardian と `/user` の失敗（#335。2026-11-29 に `killGuardian` と `stopGuardian` で入れた。11.13.21）、`Creation` の待ちの
   間に外から届く `Recreate`（段 4c）、`Creation` で待つ親の下の外からの生成、Restart の許しを使い切る枝（この定数では届かない。
   上の (b)）、`mark_dying` をどの実行が書くか（前提 3。モデルは、
   親でない呼び手の停止については原典の側で `toDie` を書かない。親が `receive` で子を止める形はモデルに無い）、生成のときの戦略と親の戦略の優先（`speaks` を含む。#350、11.13.4）、`Termination`
@@ -4300,3 +4306,358 @@ T1 を #336 の PR に入れるか、#301 と一緒に入れるかは人間が�
   `currentMessage` が `null` であることの一面で、`sender()` が dead letters になるのと同じ所から来る（`ActorCell.scala:615-618`）。
   直した形は兄弟のメッセージを `None` にするので、ここは原典と合う。#311 は sender の側だけを直し、`failed_sender` と型の名前の欄
   の寿命をそろえたままにする（片方だけを直さない）
+
+#### 11.13.21 #335：ガーディアン自身の失敗と `/user` の停止を原典どおりにする（2026-11-29）
+
+[Issue #335](https://github.com/j5ik2o/fraktor-ng-rs/issues/335)の設計である。一時的なずれは、ほかの移植より先に戻す
+（元帥の決定、2026-11-28）。fraktor の行は main（87910e2）、原典の行は Apache Pekko v2.0.0 のもの。節の番号 11.13.20 は
+#336 の設計（`wip/336-pre-restart-panic` の 78552f9）が使っているので、この節は 11.13.21 にした。
+
+**原典の振る舞い**：
+
+1. **`/user` の作り方と戦略**：`/user` はセルとインスタンスを持つアクターで、root guardian の子である（`ActorRefProvider.scala:565-591`
+   の `lazy val guardian`、`:588` の `initChild`）。`Props` は `Props(classOf[LocalActorRefProvider.Guardian], guardianStrategy)`（`:580`）。
+   `guardianStrategy`（`:534`）は `guardianSupervisorStrategyConfigurator`（`:517-520`）の `create()` で、configurator のクラスは
+   config の `pekko.actor.guardian-supervisor-strategy`（`ActorSystem.scala:423`、既定は `reference.conf:120-123` の
+   `DefaultSupervisorStrategy`）から作る。組み込みは `DefaultSupervisorStrategy`（`SupervisorStrategy.defaultStrategy`）と
+   `StoppingSupervisorStrategy`（`SupervisorStrategy.stoppingStrategy`）の 2 つ（`actor/FaultHandling.scala:94-104`）。`Guardian` の
+   `receive` は `Terminated(_)` で自分を止め、`StopChild(child)` で子を止めるだけで（`ActorRefProvider.scala:322-333`）、ほかの
+   メッセージは unhandled になる。`preRestart` は子を止めない（`:331-332`）
+2. **トップレベルのアクター（`/user` の子）の失敗**：子の `handleInvokeFailure` が `/user` に `Failed` を送り
+   （`dungeon/FaultHandling.scala:215-234`）、`/user` の `handleFailure`（`:305-325`）が `guardianStrategy.handleFailure` を回す
+   （`actor/FaultHandling.scala:365-389`）。`Restart` と `Stop` は `logFailure` で `Error` を 1 件出し（source は子のパス、
+   `:404-422`）、`Escalate` は何も出さずに（`:385-387`、`:415`）偽を返し、`/user` が子の原因をそのまま投げ直して失敗する
+   （`dungeon/FaultHandling.scala:314`）
+3. **`/user` 自身の失敗**：`/user` の失敗（`Kill` なら `ActorCell.scala:594` の `throw ActorKilledException("Kill")`、Escalate なら
+   上の 2）は、`Failed` で root guardian に届く。root guardian の戦略は `rootGuardianStrategy`（`ActorRefProvider.scala:525-529`）で、
+   decider がまず `log.error(ex, "guardian failed, shutting down system")` を出し（source は `LocalActorRefProvider`。
+   `Logging.scala:362` の `simpleName`、`ActorRefProvider.scala:411-412`）、`Stop` を返す。続けて `logFailure` が
+   `Error(ex, "<system>/user", …, ex.getMessage)` を出し（`actor/FaultHandling.scala:381-383`、`:416-418`）、`/user` を止める
+4. **`/user` 宛の `PoisonPill`**：`self.stop()`（`ActorCell.scala:595`）で、`/user` がイベントを出さずに止まる。`terminate()` も
+   `finalTerminate` の `guardian.stop()`（`ActorSystem.scala:1143-1148`）で、同じ道を通る
+5. **`/user` が止まると系が終わる**：`/user` の `terminate`（`dungeon/FaultHandling.scala:180-212`）が子のすべてを止め、子が
+   そろって止まってから `finishTerminate`（`:247-276`）で `postStop` を回し、親と watcher に知らせる。トップレベルのアクターは
+   普通の停止の道を通るので、`postStop` は深い方から走る。`init`（`ActorRefProvider.scala:620-627`）が「`/system` が `/user` を
+   watch し、root が `/system` を watch する」鎖を作るので、`/system` が `Terminated(guardian)` を受けて終了のフックを回して止まり
+   （`:346-352`、`:373-377`）、root の `Guardian` が `Terminated(systemGuardian)` で止まり（`:327`）、root の親の bubble walker が
+   `DeathWatchNotification` で `stop()` して（`:483-493`、`:464-468`）`terminationPromise`（`:428-430`）を満たす。`whenTerminated`
+   は、登録した終了のコールバックを回してから満たされる（`ActorSystem.scala:1031-1033`）
+6. **root と `/system` 宛の `Kill`・`PoisonPill`**：root の失敗は bubble walker が受け、`log.error(ex, "guardian {} failed, shutting
+   down!", child)` を出して root を止める（`ActorRefProvider.scala:485-488`。`whenTerminated` は失敗で満たされる）。`/system` の失敗は
+   root の戦略が止め、root が `Terminated(systemGuardian)` で止まり、その子の `/user` も止まる。どちらも系が終わる
+   （`ActorSystemSpec` に、このケースは無い）
+7. **止まる途中の `/user` の下の生成**：`cannot create children while terminating or terminated` の `IllegalStateException`
+   （`dungeon/Children.scala:313-314`）
+
+原典の出力（コードを追ったもの。原典のテストは走らせていない）：
+
+| 筋書き | 出るイベント（順に） | そのあと |
+|:---|:---|:---|
+| `/user` に `Kill`（`ActorSystemSpec.scala:331-337`） | 1. `Error`、cause `ActorKilledException("Kill")`、source `LocalActorRefProvider`、message `guardian failed, shutting down system`。2. `Error`、cause 同じ、source `pekko://Stop/user`、message `Kill` | 系が終わる。`EventFilter[ActorKilledException]()` は件数を見ない（`occurrences` の既定は `Int.MaxValue`、`TestEventListener.scala:199`） |
+| `guardian-supervisor-strategy = StoppingSupervisorStrategy` で、トップレベルの `a` が `"die"` で `Exception("hello")` を投げる（`:353-374`） | `Error`、cause `Exception("hello")`、source `a` のパス、message `hello` が 1 件 | probe が `Terminated(a)(existenceConfirmed = true, addressTerminated = false)` を受ける。系は終わらない |
+| Escalate する `guardian-supervisor-strategy`（`ActorSystemSpec$Strategy`、`:74-78`）で、`a` が `Exception("hello")` を投げる（`:376-392`） | `/user` では何も出ない。1. `Error`、cause `hello`、source `LocalActorRefProvider`、message `guardian failed, shutting down system`。2. `Error`、cause `hello`、source `pekko://Stop/user`、message `hello` | 系が終わる。`a` の `postStop` が走る |
+
+**`ActorSystemSpec`（`actor-tests/.../ActorSystemSpec.scala`）の 20 件**：
+
+| ケース（行） | ガーディアンの失敗・停止に頼るか |
+|:---|:---|
+| 「shut down when /user fails」（`:331-337`）、「allow configuration of guardian supervisor strategy」（`:353-374`）、「shut down when /user escalates」（`:376-392`） | 頼る。#335 で移せる（下のテストの申し送りの T1〜T3） |
+| 「return isTerminated status correctly」（`:253-264`） | 終わりの鎖（上の 5）の `Terminated(rootGuardian)` に頼る。fraktor には `whenTerminated` の値が無く、`terminate()` は鎖を通らない（`stop_all`）。#335 では移せない。`terminate()` の形は #271（終了のフック）と段 6 の T6（§4.3） |
+| 「reliable deny creation of actors while shutting down」（`:303-329`） | `terminate()` が時間をかけて `/user` を止める間の生成の拒否に頼る。#335 で `/user` の停止中の拒否は入るが、`terminate()` は `stop_all` のままなので、この筋は起きない。#271・T6 |
+| 「run termination callbacks in order」（`:215-235`）、「awaitTermination after termination callbacks」（`:237-251`）、「throw RejectedExecutionException when shutdown」（`:266-273`）、「…or run termination callback when shutting down」（`:275-289`）、「close method terminates ActorSystem」（`:339-343`） | 頼らない（`registerOnTermination` と `close` に頼る。#335 の外） |
+| 「not allow top-level actor creation with custom guardian」（`:394-411`） | 頼らない（`guardianProps` の差し替えに頼る。#335 の外） |
+| 「Scala's Using automatically terminates ActorSystem」（`:345-351`） | 頼らない。移植済み（台帳の carried） |
+| ほかの 9 件（名前の検査 3、dead letters の記録 2、`reliably create waves of actors`、`find actors that just have been created`、`not include username in toString`） | 頼らない |
+
+台帳（`ledger/nodes.yaml:1004-1036`）では、`actor-tests:ActorSystemSpec` は `status: unported`、`triage.kind: pending`、
+`cases.total: 20`、`ported: 1`、`passing: 1` で、移植済みは carried の「Scala's Using …」だけである。上の 3 件は、移植にも除外にも
+数えられていない（2026-11-29 に読み直した）。
+
+**fraktor の今**（main 87910e2）：
+
+- ガーディアンはセルを持たないハンドルである（`executor_value.rs:462-470`、欄は `:406-408`）。トップレベルの名前は
+  `user_children`（`:411`）に置く
+- トップレベルの生成は `spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false)`（`try_spawn_user`、
+  `:1565`。テストの口は `try_spawn_test_actor` の `:1914`）。親のセルが無いので、トップレベルの失敗は `handle_invoke_failure`
+  （`:3542-3551`）から `inline_decide(cell, failure, None)` に進み、`spawn_strategy` にセルの戦略（いつも `default_strategy`）を
+  入れて判断する（`:3597-3603`）。`guardian-supervisor-strategy` に当たる設定は無い
+- `inline_decide` の decider の panic（`:3610-3615`）は、もう 1 回 publish して、インスタンスのある子に
+  `Resume { caused_by_failure: true }` を送るだけで、系は終わらない。この枝は function ref の親（testkit の `child_actor_of`）と
+  ガーディアンで分け合っている
+- `/user`（と root、`/system`）宛のメッセージは、`Kill` と `PoisonPill` も含めて unhandled になる（`deliver_selection` の
+  `:3392-3396`、`deliver` の `:3491-3498`）
+- `WeakActorSystem::spawn_child(&user_guardian, …)` で `/user` を親として渡した子は、親のセルが無いので `inline_decide(…,
+  Some(user_guardian))` に進む。`decision_inputs`（`:3635-3643`）の `governing` は `/user` の親の表（`ParentEntry`）の戦略だが、
+  その表は最初の子を作るときに、その子に渡した戦略で作られる（`reserve_name` の `:1684-1686`、`spawn_named_child_with_strategy` の
+  `:1747-1752`）
+- 系の終わりは `stop_all`（`:3241-3283`）だけで、`post_stop` を走らせずにセルを捨てる（`ActorSystem::terminate`、
+  `actor_system_value.rs:610-614`。原典と違う。直すのは #271）
+
+実測（2026-11-29。87910e2 の使い捨ての worktree に、`actor_system_value_test.rs` から読む観測用のテストを置いて流し、worktree ごと
+消した。系は `with_failure_catcher(…, UnwindCatcher)`、トップレベルの `a` とその子 `b` が `post_stop` を記録する）：
+
+| 筋書き | 出たイベント | そのあと |
+|:---|:---|:---|
+| `actor_selection(/user)` に `"Kill"` | `Warning`、source `pekko://Stop/user`、`unhandled message from pekko://Stop/deadLetters: "Kill"` | `is_terminated() == false`（2 回目の `run_until_idle` のあとも）。`post_stop` は 0 回 |
+| `/user` に `"PoisonPill"`、`/` と `/system` に `"Kill"` | どれも unhandled の `Warning` が 1 件 | 系は終わらない |
+| `a` が `"die"` で panic（既定の戦略） | `Error`、`RuntimeException`、source `a`、`hello` | `a` は再起動する（`a:post_stop`、`b:post_stop` のあとで `a:after` を処理） |
+
+**試作で比べたもの**（87910e2 の使い捨ての worktree。repo には入れず、worktree ごと消した）。どの案にも、上の観測用のテストと、
+`cargo test -p fraktor-actor -p fraktor-testkit --no-fail-fast` を当てた：
+
+| 案 | 中身 | 原典の 3 件 | トップレベルの `post_stop` | 終わる所 | 全体のテスト |
+|:---|:---|:---|:---|:---|:---|
+| 1. ハンドルのまま、すぐ終える | ガーディアンの失敗で、`stop_all` の予約だけをする | 3 件とも通る | 走らない（`log == []`） | `run_task` の終わり | 1716 通る、0 落ちる |
+| 2. ハンドルのまま、順に止めてから終える（**採った**） | ガーディアンの失敗で、`user_children` のすべてに `Executor::stop` を送り、最後のトップレベルが止まった実行の後で `stop_all` | 3 件とも通る | 深い方から走る（`b:post_stop`、`a:post_stop`） | 同じ | 1718 通る、0 落ちる（観測用のテスト 9 本を含む） |
+| 3. `/user` をセルを持つアクターにする | トップレベルの親を `/user` のセルにする | 作っていない（時間を区切った） | — | — | 測った所：トップレベルの子の判断が #350 の規則 1 の側に移る（`handle_failed` の `parent_not_top` を真にした写しで 2 本落ちた：`stage4b_tests` の `an_all_for_one_restart_restarts_a_sibling_that_has_not_started` と `an_actor_whose_post_restart_fails_stops_before_deciding_a_kept_failed`） |
+
+- 案 1 は、原典の 3 件は通すが、`/user` の停止が普通の停止の道を通るという原典の形（上の 5）を写さない。原典ではトップレベルの
+  `postStop` が走り、watcher に `Terminated` が届く。案 2 は、その形を今の `Executor::stop` でそのまま作る
+- 案 3 は、トップレベルのアクターに親のセルができるので、#350 の規則 3（判断する親がトップレベルのときの形。元帥の決定、
+  2026-11-28）が当たる親が無くなり、規則 1 に移る。これは #350 の決定を変えることになるので採らない。ほかに、ガーディアンの
+  特別扱い（`user_guardian` 10 か所、`is_guardian` 4 か所、`user_children` 12 か所、`executor_value.rs`）と、`/user` のメールボックス
+  の扱い（`run_until_idle` が回す、`/user` 宛の `Identify`）が変わる。読みの見積もりで、作っていない
+- 終わる所：案 1 と案 2 とも、`stop_all` は `run_task`（`:2951-2964`）の終わりで、`in_run` を下ろしたあとに回した。トップレベルの
+  decider の panic は、失敗したアクター自身の実行の中（セルがメールボックスの外にある）で起きるので、その場で `stop_all` を
+  呼ばない。案 2 で、9 本の観測用のテストと全体のテストが通った
+
+**直した形**（案 2）：
+
+| 入口 | 直したあと | 原典 |
+|:---|:---|:---|
+| トップレベルのアクターの失敗 | `/user` の戦略（下の公開 API。既定は `default_strategy`）で判断する。トップレベルのセルの生成のときの戦略は使わない | `ActorRefProvider.scala:580`、`:534` |
+| `/user` の戦略の decider の panic（原典の Escalate） | `/user` の失敗にする。イベントを 2 件出し（下）、`/user` を止める | `dungeon/FaultHandling.scala:314`、`ActorRefProvider.scala:525-529` |
+| `/user` 宛の `Kill` | 同じく `/user` の失敗。cause は `ActorKilledException`、message は `Kill` | `ActorCell.scala:594` |
+| `/user` 宛の `PoisonPill` | `/user` を止める。イベントは出さない | `ActorCell.scala:595` |
+| root と `/system` 宛の `Kill`、`PoisonPill` | `/user` を止める（系が終わる）。イベントは下 | 上の 6 |
+| ガーディアン宛のほかのメッセージ | 今と同じ unhandled。ただし原典は `Identify` に `ActorIdentity(id, Some(self))` で答える（`ActorCell.scala:597` の自動の受け取り）。fraktor はどのアクターでも `Identify` に自動で答えないので、ガーディアンでも答えない。**原典と違う**。#335 の外で、issue も差の一覧の行も無い（報告した） | `ActorRefProvider.scala:326-329`、`ActorCell.scala:591-597` |
+| `/user` を止める | 止まる途中の印を立て、トップレベルのアクターのすべて（下の「トップレベルの集まり」）に `Executor::stop` を送る。1 つも無ければ、すぐに系の終わりを予約する | `dungeon/FaultHandling.scala:180-212` |
+| all-for-one の `/user` の戦略 | トップレベルのアクターのすべてを兄弟として、許しを数え、すべてを再起動するか、すべてを止める。回る順は名前の順（`user_children` は `BTreeMap`） | `actor/FaultHandling.scala` の `AllForOneStrategy.processFailure`、`dungeon/ChildrenContainer.scala`（名前の順。#333） |
+| 最後のトップレベルが止まる | 系の終わりを予約し、その実行の後で `stop_all` を回す | 上の 5 |
+| `/user` が止まる途中のトップレベルの生成 | 断る（`InvalidActorNameException::terminating()`、`cannot create children while terminating or terminated`） | `dungeon/Children.scala:313-314` |
+| function ref の親の decider の panic | 今と同じ（`Resume { caused_by_failure: true }`、開始に失敗した子はそのまま） | 原典に当たるものは無い（testkit の `childActorOf` は親の `supervisorStrategy` に代入する。11.13.4 の #350 の節） |
+
+出すイベント（`/user` の失敗。`Error` を 2 件、この順）：
+
+| # | cause の名前 | log source | message | 原典 |
+|:---|:---|:---|:---|:---|
+| 1 | 失敗の cause の名前（`Kill` なら `ActorKilledException`、decider の panic なら `RuntimeException`） | `LocalActorRefProvider` | `guardian failed, shutting down system` | `ActorRefProvider.scala:527` |
+| 2 | 同じ | 失敗したガーディアンのパス（`pekko://<name>/user`、`/system` なら `pekko://<name>/system`） | 失敗の message（`Kill`、decider の panic の文） | `actor/FaultHandling.scala:381-383`、`:416-418` |
+
+root の失敗は、bubble walker の 1 件だけになる（cause は同じ、source `LocalActorRefProvider`、message は `guardian {} failed,
+shutting down!` の `{}` に root の `ActorRef` の表示を入れたもの。`ActorRefProvider.scala:486`）。log class は 2 件とも
+`ACTOR_LOG_CLASS`（`executor_value.rs:91`）、出す道は `publish_child_failure`（`:4099-4108`）と同じ（stream と sink に同じ 1 件）。
+
+**公開 API**（足すもの。変えるものは無い）：原典の config の `guardian-supervisor-strategy` を、`ActorSystemSetup` の値として
+足す。`DispatchSettings` と `Dispatchers` を setup から読む今の形（`actor_system_value.rs:122-127`）に合わせる。
+
+```rust
+/// The strategy the user guardian applies to the top-level actors.
+///
+/// Mirrors `pekko.actor.guardian-supervisor-strategy`: Pekko names a
+/// `SupervisorStrategyConfigurator` class, whose `create()` gives the
+/// strategy; the port takes the strategy itself. A system whose setup
+/// holds none uses `SupervisorStrategy::default_strategy()`, as
+/// Pekko's default `DefaultSupervisorStrategy` does.
+#[derive(Clone)]
+pub struct GuardianSupervisorStrategy { strategy: SupervisorStrategy }
+
+impl GuardianSupervisorStrategy {
+  pub fn new(strategy: SupervisorStrategy) -> Self;
+  pub fn strategy(&self) -> &SupervisorStrategy;
+}
+
+impl Setup for GuardianSupervisorStrategy {}
+```
+
+`StoppingSupervisorStrategy` は `GuardianSupervisorStrategy::new(SupervisorStrategy::stopping_strategy())` になる。置き場所
+（`kernel::supervision` か `kernel::setup`）は muse が決める。原典の configurator（クラス名からリフレクションで作る）は JVM の
+ための形なので写さない。公開の振る舞いで変わるのは、上の表の入口（`/user` の失敗で系が終わること、ガーディアン宛の `Kill` と
+`PoisonPill` が unhandled でなくなること、`/user` が止まる途中の生成を断ること）である。repo に CHANGELOG のファイルは無い。
+
+**直す関数と枝**（本番は muse が直す。行は 87910e2 の `executor_value.rs`）：
+
+1. 公開の型：上の `GuardianSupervisorStrategy` を足し、`ActorSystem::with_setup`（`actor_system_value.rs:115-136`）で
+   `setup.get::<GuardianSupervisorStrategy>()` があれば実行器に入れる（`:122-127` の並び）。入れる口は、時間の窓のある戦略の
+   ために `require_restart_clock`（`executor_value.rs:961-967`）を、`spawn_child_with_origin`（`:1595`）と
+   `register_parent_strategy`（`:1704`）と同じく回す
+2. `Executor` の欄（`:378-420`）：`/user` の戦略（既定 `default_strategy()`）、`/user` が止まる途中の印、系の終わりの予約の 3 つ。
+   `Executor::new`（`:458-521`）で初期化し、戦略を入れる口（`set_dispatch_settings` の `:1502` と並べる）を足す
+3. `inline_decide`（`:3593-3617`）：
+   - `parent` が `None` の入力（`:3597-3603`）を、`governing: Some(/user の戦略)`、`spawn_strategy: None` にする（回数、
+     `escalation`、`parent_not_top: false` は今のまま）
+   - `Decision::DeciderPanicked`（`:3610-3615`）を分ける。判断する親が `/user`（`parent` が `None` か `Some(user_guardian)`）なら
+     「`/user` の失敗」（下の 6）。function ref の親なら今のまま
+4. `decision_inputs`（`:3635-3643`）：`table_parent` が `user_guardian` のときの `governing` を、親の表の戦略でなく `/user` の戦略に
+   する（親の表は最初の子の戦略で作られるため。`:1684-1686`、`:1747-1752`）
+   - all-for-one の `/user` の戦略では、`apply_directive`（`:3726-3800`）が `table_parent` を `expect` して panic する（`:3737`。
+     トップレベルには親の表が無い。読み、流していない）。`table_parent` が `None` か `user_guardian` のときの all-for-one は、兄弟を
+     「トップレベルの集まり」（下の 7）にし、回数は兄弟ごとに `request_permission_for(None, 兄弟, …)`（`:3784` と同じ、各アクターの
+     `ActorEntry` の回数）で数える。許しの短絡（最初に断られた兄弟まで）と、`Suspend` と `Recreate` の送り方は、今の all-for-one の
+     枝（`:3738-3779`）と同じにする
+5. `deliver`（`:3491-3498`）と `deliver_selection`（`:3392-3396`）のガーディアンの枝：`KILL`（`:88`）なら下の 6、`POISON_PILL`
+   （`:87`）なら下の 7、ほかは今のまま unhandled
+6. 「ガーディアンの失敗」（新しい関数）：上のイベントを 2 件（root なら 1 件）出し、下の 7 に進む
+7. 「`/user` を止める」（新しい関数）：もう止まる途中なら何もしない（`Kill` が 2 回届いても 1 回）。印を立て、トップレベルの
+   集まりのすべてに `Executor::stop`（`:2231-2246`）を送る。空なら系の終わりを予約する。**トップレベルの集まり**は、
+   `user_children` の値と、`/user` の親の表の子（`WeakActorSystem::spawn_child(&user_guardian, …)` で名前なしに作った子は
+   `user_children` に入らない。`:1853-1857`）を合わせ、名前の順に並べたもの（原典の子の表は名前の順。#333）。1 つの関数に
+   まとめ、7、8 と 3 の all-for-one で同じものを使う
+8. `finish_terminate`：`user_children` から消したあと（`:2306-2309`）と、`/user` の親の表から消したあと（`child_ended_under`、
+   `:2301`、`:2329-2336`）に、印が立っていてトップレベルの集まりが空になったら、系の終わりを予約する
+9. 系の終わり：`run_task`（`:2951-2964`）の終わりで `in_run` を下ろしたあと、予約があれば `stop_all`（`:3241`）を回す。`lend`
+   （`:3305-3316`）も `fatal` と同じく、始めに予約を見る。`stop_all` は予約を下ろす。実行の中（`finish_terminate`、`inline_decide`）
+   で `stop_all` を呼ばない（走っているセルがメールボックスの外にある）
+10. 生成の拒否：`try_spawn_user`（`:1546`）、`try_spawn_child_from_weak`（`:1806`。親が `user_guardian` のとき）、
+    `try_spawn_test_actor`（`:1893`。親が `/user` のとき）で、印が立っていれば `InvalidActorNameException::terminating()` を返す
+11. 変えない所：`spawn_at` に渡すトップレベルの戦略（`:1565`、`:1914`。`parent` が `None` の判断では読まなくなるが、
+    `try_spawn_test_actor` の `:1953` が子の受け継ぐ戦略として読む）、`choose_decision`、`ActorSystem::terminate`（`stop_all` のまま）、
+    function ref の親の `Resume`
+
+**原典と違うまま残るもの**：
+
+- **系の終わりの残り**：トップレベルが止まったあとの `stop_all` は、`/system` の下（`function_ref`、dead letters の listener）を
+  `post_stop` なしで捨て、終了のフックも回さない。原典は `/system` が終了のフックを回し、子を止めてから止まる（上の 5）。
+  **原典と違う。直すのは #271**（`terminate()` と同じ `stop_all` の道。原典の行は `ActorRefProvider.scala:346-377`）。差の一覧
+  （`docs/pekko-differences.md`）に #271 の行は無い（報告した）
+- **Escalate の文**：fraktor は Escalate を decider の panic で表す（11.13.4）ので、`/user` の失敗の message は decider の panic の文に
+  なる。原典は子の原因を投げ直すので、子の message（`hello`）になる。**原典と違う**。直すのは `Directive::Escalate` を足すとき
+  （11.13.4。#301 の後）
+- **Escalate の前の publish**：`inline_decide`（`:3594`）と `handle_failed`（`:3568`）は、判断の前に子の失敗を publish する。
+  原典は Escalate では出さない（`actor/FaultHandling.scala:385-387`、`:415`）。そのため、上の 3 件目の筋書きで、fraktor は `a` の
+  パスの `Error`（`hello`）を 1 件多く出す。#335 だけの差ではなく、どの親の Escalate でも同じ。**原典と違う**。issue が無いので、
+  直す番号は書けない（報告した）
+- **`/user` の戦略の子の終了のフック**：原典の `/user` は、トップレベルが止まるたびに `supervisorStrategy.handleChildTerminated` を
+  回す（`dungeon/FaultHandling.scala:327-339`）。fraktor の `with_child_terminated` のフックは親の `ActorContext` を受け取るので、
+  セルの無い `/user` では回せない（メールボックスの無い親の `child_ended_under`、`:2329-2336` も今は回さない）。
+  `GuardianSupervisorStrategy` に渡したフックは回らない。**原典と違う**。issue は無い（報告した）。原典の既定の戦略は何もしない
+- **`whenTerminated`**：fraktor は終わりを待つ値を持たず、`is_terminated()` で読む。root の失敗で原典の `whenTerminated` が失敗で
+  満たされること（上の 6）は写せない（#271 の範囲）
+
+catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill` は panic を通らないので、catcher があってもなくても同じ形で
+終わる。トップレベルの `receive` の panic と、`/user` の戦略の decider の panic は、catcher が無いと段 3 の巻き戻りになり、次の
+呼び出しの `stop_all` で系が終わる（`post_stop` は走らない）。#336 で `std` の `ActorSystem::new` が既定で `UnwindCatcher` を入れる
+（元帥の決定）と、`std` ではいつも上の直した形になる。`no_std` の核の catcher の無い系は、#336 の残り（11.13.20）のとおりである。
+
+**テストの担当（Sonnet）への申し送り**：系は、T1・T4・T5・T6 は catcher があってもなくてもよく、ほかは catcher のある系
+（`FraktorSpec`、`with_failure_catcher`）で書く。fraktor の `EventFilter::typed` は cause の名前を完全一致で比べる（11.13.20）。
+「原典」の列はコードを追ったもの、「試作」の列は案 2 の使い捨ての木で流したもの、「今」の列は 87910e2 で流したものである。
+
+| # | 入力 | 期待（原典） | 試作（案 2） | 今（87910e2） | green になる時 |
+|:---|:---|:---|:---|:---|:---|
+| T1 | `ActorSystemSpec.scala:331-337`。`actor_selection(/user)` に `"Kill"`、`run_until_idle` | `is_terminated()` が真。`Error` が 2 件、上の表の順（`ActorKilledException`、`LocalActorRefProvider`、`guardian failed, shutting down system`。`ActorKilledException`、`pekko://Stop/user`、`Kill`） | 同じ | 偽。unhandled の `Warning` が 1 件 | #335 |
+| T2 | `:353-374`。setup に `GuardianSupervisorStrategy::new(stopping_strategy())`。トップレベルの `a` が `"die"` で `panic!("hello")`。probe が `a` を watch | probe が `Terminated(a)` を 1 回受け、`existence_confirmed()` が真、`address_terminated()` が偽。`typed("RuntimeException").with_message("hello")` が 1 回。系は終わらない | 同じ（`Terminated` 1 回、`existence == true`） | 型が無いので書けない。既定の戦略では `a` が再起動する | #335 |
+| T3 | `:376-392`。`/user` の戦略の decider が panic する（`ActorSystemSpec$Strategy` の写し。panic の文を `hello` にすると、原典の `EventFilter[Exception]("hello")` と同じ文で数えられる）。`a` が `"die"` で `panic!("hello")` | `is_terminated()` が真、`a` の `post_stop` が 1 回。原典のイベントは上の表の 2 件（cause `hello`）。**#335 の red が確かめるのは**、終わること、`post_stop` の順、原典と同じく件数を見ない filter（`typed("RuntimeException").with_message("hello")` が 1 件以上）まで。イベントの並びを原典の 2 件ちょうどにする assert は、「原典と違うまま残るもの」の Escalate の文と Escalate の前の publish が直るまで green にならないので、この red には入れない | 真、`post_stop` は `b`、`a` の順。イベントは 3 件：`RuntimeException`・`a` のパス・`hello`、`RuntimeException`・`LocalActorRefProvider`・`guardian failed, shutting down system`、`RuntimeException`・`pekko://Stop/user`・decider の panic の文（1 件目と 3 件目の文が、上の「原典と違うまま残るもの」の 2 つ） | 偽 | #335 |
+| T4 | `/user` に `"PoisonPill"`。トップレベルの `a` とその子 `b` が `post_stop` を記録 | `is_terminated()` が真、`post_stop` は `b`、`a` の順。イベントは無い | 同じ | 偽。unhandled の `Warning` | #335 |
+| T5 | `/` と `/system` に `"Kill"`（別々の系で） | どちらも `is_terminated()` が真。`/system` はイベント 2 件（2 件目の source が `pekko://Stop/system`）、`/` は bubble walker の 1 件 | 終わる。`post_stop` は `b`、`a` の順（試作は、どちらも `/user` と同じ形の 2 件を出した。2 件目の source はそのガーディアンのパス。root の文は直した形の表のとおりに直す） | 偽。unhandled の `Warning` | #335 |
+| T6 | `/user` に `"Kill"` を送り、`run_one` で届けたあと（トップレベルが止まりきる前）に `try_actor_of` | `Err`（`cannot create children while terminating or terminated`） | 試していない | `Ok` になる（`/user` が止まらない） | #335 |
+| T7 | `GuardianSupervisorStrategy::new(one_for_one(1))` で、トップレベルが 2 回失敗する | 1 回目は再起動、2 回目は止まる（`/user` の子の表の回数、`ChildRestartStats`）。窓つきの戦略（`one_for_one_with_window`）では、clock の無い系で入れたときに、ほかの窓つきの戦略と同じ扱いになる | 試していない | 設定が無い | #335 |
+| T8 | `WeakActorSystem::spawn_child(&user_guardian, …, stopping_strategy())` の子が失敗する。別の筋で、`/user` の戦略の decider が panic する系で同じ子が失敗する | 前者は止まる（生成のときの戦略。11.13.4 の規則 3 の (d)）。後者は系が終わる | 同じ（前者は `x` だけ止まり系は残る、後者は終わる） | 前者は止まる。後者は `Resume` で系は残る | #335 |
+| T10 | `GuardianSupervisorStrategy::new(all_for_one(3, Unbounded))` で、トップレベルの `a` と `c` を作り、`a` が失敗する | `a` と `c` の両方が再起動する（`c` は `Suspend` のあとで `Recreate`）。名前の順に回る | 試していない（読みでは、直す関数と枝の 3 の all-for-one を入れないと `:3737` で panic する） | 設定が無い | #335 |
+| T9（守り） | function ref の親（testkit の `child_actor_of`）の decider の panic | 今と同じ `Resume { caused_by_failure: true }` | `executor_value_test.rs:2831` の `a_child_of_a_function_reference_whose_decider_panics_is_resumed` が通る | 通る | 今も green。#335 で落とさない |
+
+- `stage4b_tests.rs:283` の `a_top_level_actor_is_decided_by_the_guardian_not_by_its_own_strategy` は、案 2 でも通った（既定の
+  `/user` の戦略で再起動する）。doc の「設定は #335」を、T2 を指す文に直す
+- 案 2 で落ちた既存のテストは無い（1718 通る、ignored 2 は前から）
+- 台帳：T1〜T3 は `actor-tests:ActorSystemSpec` の 3 件である。移したら `cases.ported` に数える。終わりの鎖に頼る 2 件
+  （`:253-264`、`:303-329`）は #271 まで移せない。ほかは #335 の外で、`pending` のまま残す。ノードは、一時的なずれ（#271、
+  Escalate の文、Escalate の前の publish）が残る間は移植済みに数えない（差の一覧の決まり）
+
+**Quint**：`actor_termination.qnt` を直した（新しい `.qnt` は書かない）。ガーディアンの失敗は、再起動の途中のアクター
+（`Recreation` の待ち、`FailedFatally`）にも `Terminate` を届けるので、段 4b の状態遷移に関わる。
+
+- `World` に `fnRoot`（ROOT が function ref の親）と `guardianDown`（`/user` が倒れた。本番の「止まる途中の印」）を足した
+- `rootDecide` の `DEscalate`：ガーディアンなら `stopGuardian`（`guardianDown` を立て、`rootChildren` のすべてに `Terminate`）。
+  `fnRoot` のときと、モード `GuardianIgnoresFailure` のときは、今までの `Resume(true)`／開始の失敗はそのまま
+- action を 2 つ足した：`killGuardian`（外からの `/user` への `Kill`・`PoisonPill`。root と `/system` も同じ形）と
+  `rootIsAFunctionRef`（最初の `spawn` の前に、ROOT を function ref の親にする。`run` だけが使う）。乱数の探索では、`init` が
+  `initWithRoot(Fixed, afo, fnRoot)` で `fnRoot` を半々に選ぶ。`initWith(md, afo)` は `fnRoot` を偽にした形として残したので、今までの
+  `run` は書き換えていない。`step` の `killGuardian` は、送信・停止・失敗の予算を使い切ったあとだけ選べる（下の (d)）。`spawn` は、
+  ROOT の子では `guardianDown` の間は起きない
+- 不変条件 `aDownGuardianLeavesNoActor`：何も進んでいないとき、`guardianDown` なら開いているアクターは無い。`invariant` に入れた
+- `settledMeansResumed` の除外 `underAnAbandonedStart` を、`fnRoot` のときだけにした（ガーディアンの下では、開始に失敗した子も
+  止まるので、除くものが無い）
+- 負の対照のモードを 2 つ足した：`GuardianIgnoresFailure`（main の形。decider の panic は `Resume(true)`、`Kill` は何もしない）、
+  `GuardianKeepsSpawning`（倒れたあとでもトップレベルを作る）
+- `run` を 6 本足し（正しい形 4、負の対照 2）、`Resume(true)` に頼る 2 本（`aResumeAnswersThePerpetratorsFailureTest`、
+  `resumeWithoutCauseLeavesThePerpetratorFailedTest`）を `rootIsAFunctionRef` から始める形にした。全部で 52 本（正しい形 23、負の
+  対照 28、境 1）。#336 の 4 本と合わせると 56 本になる（マージのときに数え直す。報告した）
+
+| `run` | 確かめること |
+|:---|:---|
+| `aKilledGuardianStopsEveryActorTest` | `Kill` で p が c1 を止めてから止まり（`post_stop` は 1 回ずつ）、名前が空く |
+| `aFailingGuardianDeciderStopsTheGuardianTest` | p の `receive` の失敗でガーディアンの decider が panic し、p が止まる |
+| `aFailingGuardianDeciderOnAFailedStartStopsItTest` | p の開始の失敗でガーディアンの decider が panic し、p と、p の失敗が suspend した c1 が止まる（今までの「開始に失敗したまま残す」の代わり） |
+| `noTopLevelActorStartsUnderADownGuardianTest` | 倒れたあとは、止まった p の名前でも `spawn` できない（`.fail()`） |
+| `guardianIgnoresFailureLeavesTheTopLevelActorTest` | `GuardianIgnoresFailure` で、p が `Alive` のまま残る（`aDownGuardianLeavesNoActor` が破れる） |
+| `guardianKeepsSpawningStartsATopLevelActorTest` | `GuardianKeepsSpawning` で、倒れたあとに作った p が `Alive` になる（同） |
+
+(a) わざと壊した版で違反するか（2026-11-29、quint 0.32.0。`scripts/quint_actor_termination_evidence.py` は `step` の形と
+ラベルを足した形に直した）：
+
+| 検査 | 結果 |
+|:---|:---|
+| `controls` | 負の対照の `run` 28 本を `Fixed` に書き換えた写しで、足した 2 本（`guardianIgnoresFailureLeavesTheTopLevelActorTest`、`guardianKeepsSpawningStartsATopLevelActorTest`）も落ちる。境の 1 本と `handleRecreateUnderCreationRunsInsideTheWaitTest` は通る。期待と違う行なし |
+| 正しい形の `run` を誤りのモードから始めた写し（足した 4 本。`quint test`） | `GuardianIgnoresFailure` では 4 本とも落ちる。`GuardianKeepsSpawning` では `noTopLevelActorStartsUnderADownGuardianTest` だけが落ち、ほかの 3 本は通る（倒れたあとに `spawn` しない筋書き） |
+| `modes --repeat 3 --seed 0x1`（20 手・1 万本） | `GuardianIgnoresFailure` は 3/3（`aDownGuardianLeavesNoActor`）。`GuardianKeepsSpawning` は 0/3 で、40 手・5 万本（seed `0x1`）では見つかる（倒れたあと、止まりきってから同じ名前で作り直すまでが長い）。前からのモードは、`DropRecreateWhileWaiting`、`NoChildCheck`、`ResumeWithoutCause` が 0/3（前と同じ）。`SuspendThePerpetrator` は 0/3 で、main の版の同じ seed では 3/3 だった。main の版で見つかる筋は、ガーディアンの decider の panic の `Resume(true)` を通るもので、今は function ref の親（`fnRoot`）の跡にしか無い。`fnRoot` を真にした写しでは 2/3（seed `0x1`〜`0x3`）、偽にした写しでは 0/3、40 手・5 万本では見つかる。決まった筋書きの `suspendThePerpetratorLeavesItSuspendedTest` は、ガーディアンの `Restart` を通る形で落ちる（`controls`）。ほかの 21 のモードは 3/3 |
+| `mutants --seed 0x1` | 11 通りとも期待どおり（前と同じ） |
+| `bash scripts/quint-check-specs.sh` | exit 0。`actor_termination.qnt` は 52 passing、20 手・1 万本の探索は違反なし |
+
+(b) 各 action と枝が起きるか（`witnesses --seed 0x1`、20 手・1 万本）：
+
+足した枝と状態：`action_killGuardian` 1360 本（13.60%）、`receive_failGuardianDeciderFailsGoesDown` 64 本、
+`receive_failFunctionRefDeciderFailsResumes` 83 本（今までの `receive_failGuardianDeciderFails` を ROOT の 2 つの形に分けた）、
+`deep_guardianDownWithAnOpenActor` 2296 本（倒れたあと、止まりきる前）、`deep_guardianDownUnderAFailedStart` 2247 本、
+`deep_functionRefRoot` 5075 本。前からの枝は、main の版の同じ seed と比べて、再起動の枝はほぼ同じ（下の (d) の表）で、
+`resumeWithCause` は 112（main 238）、`resumeWithoutCause` は 25（42）になった。届かない枝は前と同じ
+（`receive_failGuardianOverBudget`、`sys_createSkipped`、`sys_failedRestartOverBudget`、`deep_keepsARecreateWhileWaitingInRecreation`
+が 0。11.13.17 の (b)、#349）。`deep_secondRestartOfOneIncarnation` は 0（main の版は 1）。
+
+(c) 本番との対応：
+
+| モデル | 本番（直したあと） |
+|:---|:---|
+| `guardianDown` | `Executor` の「`/user` が止まる途中の印」（直す関数と枝の 2） |
+| `stopGuardian` | 「`/user` を止める」（同 7）。`rootChildren` への `Terminate` は `user_children` への `Executor::stop` |
+| `rootDecide` の `DEscalate`（ガーディアン） | `inline_decide` の `Decision::DeciderPanicked` の `/user` の枝（同 3）と「ガーディアンの失敗」（同 6） |
+| `rootDecide` の `DEscalate`（`fnRoot`） | `inline_decide` の function ref の枝（`:3610-3615`。変えない） |
+| `rootDecide` の `DRestart`・`DStop` | `/user` の戦略での判断（同 3、4） |
+| `killGuardian` | `deliver`・`deliver_selection` のガーディアンの枝の `Kill`・`PoisonPill`（同 5） |
+| `spawn` の `guardianDown` の守り | 生成の拒否（同 10） |
+| `aDownGuardianLeavesNoActor` | 最後のトップレベルが止まったら系の終わりを予約する（同 8、9）の前提。モデルは、全員が閉じたところで終わる |
+| `GuardianIgnoresFailure`、`GuardianKeepsSpawning` | 本番に無い形（main の形と、muse が踏みうる誤り：生成の拒否の抜け） |
+
+(d) 検査の範囲と見られないもの：
+
+- 範囲は 11.13.17 の (d) と同じ木と予算。ガーディアンが倒れると、全員が閉じたあとは動ける action が無くなり、その跡はそこで
+  終わる。そのため `killGuardian` の選び方を 3 通り試した（20 手・1 万本、seed `0x1`）：
+
+  | `killGuardian` を選べる時 | 跡の長さの平均 | `killGuardian` を含む跡 | 再起動の枝（`sys_recreateWaits`、`sys_recreatePostRestartFails`、`deep_waitsInCreation`） |
+  |:---|:---|:---|:---|
+  | いつでも（`rootChildren` が空でなければ） | 9.16（main の版は 21.00） | — | 測っていない |
+  | `nondet` の組で絞る | 20.80 | 38.50%（絞っても 37.34% で変わらない。シミュレータは動ける値の組を探す） | 99、42、758 |
+  | 送信・停止・失敗の予算を使い切ったあと（**採った**） | 20.96 | 13.60% | 149、90、1027 |
+  | （main の版） | 21.00 | — | 145、81、1084 |
+
+  採った形では、`killGuardian` は進行中の再起動や停止とも重なる（予算を使い切っても、`Recreate` や `Terminate` は列に残りうる）。
+  ただし、送信や失敗の前の `Kill` は、乱数の探索では起きない。その形は `aKilledGuardianStopsEveryActorTest` が固定する
+- `resumeWithCause` の枝は main の版の半分ほど（112、main 238）になった。原因つきの `Resume` を送るのは function ref の親だけに
+  なり、その形は跡の半分（`deep_functionRefRoot` 50.75%）でしか起きないためである
+- `underAnAbandonedStart` の除外を外した写しは、20 手・1 万本（seed `0x2`）で `settledMeansResumed` が破れた。`init` の
+  `fnRoot` を偽にした写し（ガーディアンだけ）では破れなかった（跡の長さの平均 20.92）。除外が要るのは function ref の親の下だけである
+- 見られないもの：出るイベント（文、数、順）、`stop_all` の中身（`/system` の下を捨てること）、ガーディアンの失敗の入口の違い
+  （`Kill`、`PoisonPill`、root、`/system`。モデルは 1 つの `killGuardian` にまとめた）、`/user` の戦略の回数。これらは T1〜T8 で
+  確かめる
+- 探索は抜き取りで、違反が出なかったことは「流した範囲で反例を見なかった」という意味である
+
+**#336・#301・#311 との境界**：
+
+- **#336**（`pre_restart` の panic）：`/user` はハンドルのままなので、`pre_restart` を持たない（原典の `Guardian.preRestart` は子を
+  止めない形で、`/user` は再起動されない）。トップレベルの `pre_restart` の panic は #336 の形（`PreRestartException`、再起動は
+  続く）で、`/user` の失敗にはならない。catcher の無い系の扱いは上の「catcher の無い系」。`.qnt` は #336 と同じ `step`、`run` の
+  本数、証拠のスクリプトを触るので、マージのときに `step` の `any` と本数を合わせる（報告した）
+- **#301**（`post_restart` の失敗）：#301 で `PostRestartException` が親の判断になると、トップレベルの分は `/user` の戦略が判断する
+  （直す関数と枝の 3 の入力がそのまま使われる）。既定なら `ActorInitializationException` の下の型なので `Stop` になる
+  （`actor/FaultHandling.scala:219`）
+- **#311**（巻き込まれて再起動する兄弟の `sender()`）：#335 は `sender()` に触れない。`/user` の停止の `Terminate` は送り手を
+  持たない system message で、#311 の対象の外である
