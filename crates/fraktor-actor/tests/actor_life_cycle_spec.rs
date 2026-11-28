@@ -36,7 +36,7 @@ use core::time::Duration;
 
 use std::sync::Arc;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
@@ -340,7 +340,7 @@ impl ActorLifeCycleSpecCase {
     let system = self.fraktor_spec.system_mut();
     let target = target.clone();
     EventFilter::intercept(&filter, system, move || {
-      target.tell("Kill", sender);
+      target.tell(Kill, sender);
     });
   }
 }

@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Props, ReceiveTimeoutSetting};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, Props, ReceiveTimeoutSetting};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -747,7 +747,13 @@ fn p5_a_read_after_the_stop_ends_at_once() {
     let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| Idle));
     let target = reference.actor_ref();
     let filter = EventFilter::typed("ActorKilledException");
-    filter.intercept_any(spec.system_mut(), || reference.tell(stop_with, sender.clone()));
+    filter.intercept_any(spec.system_mut(), || {
+      if stop_with == "Kill" {
+        reference.tell(Kill, sender.clone());
+      } else {
+        reference.tell(stop_with, sender.clone());
+      }
+    });
     spec.system_mut().run_until_idle();
     assert!(reference.is_terminated(), "seed {SEED:#x} case {case}: the actor did not stop");
     let started = Instant::now();

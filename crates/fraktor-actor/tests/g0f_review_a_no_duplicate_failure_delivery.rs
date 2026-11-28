@@ -34,7 +34,7 @@
 use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::Error;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -70,7 +70,7 @@ fn g0f_review_a_failure_reaches_the_stream_exactly_once() {
 
   let victim = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   let sender = ImplicitSender::self_actor_ref(&spec);
-  victim.tell("Kill", sender);
+  victim.tell(Kill, sender);
   spec.system_mut().run_until_idle();
 
   // A sentinel published after the failure; the stream must deliver it once.

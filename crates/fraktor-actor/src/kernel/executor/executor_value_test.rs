@@ -608,7 +608,7 @@ fn a_retained_child_handles_messages_with_a_fresh_behavior_after_kill_recovery()
   child.tell("read", guardian.clone());
   system.run_until_idle();
 
-  parent.tell("Kill", guardian.clone());
+  parent.tell(Kill, guardian.clone());
   system.run_until_idle();
   child.tell("read", guardian);
   system.run_until_idle();
@@ -1037,6 +1037,7 @@ mod stage3 {
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::DeadLetter;
+  use crate::kernel::actor::Kill;
   use crate::kernel::actor::Props;
   use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::actor_system::ActorSystem;
@@ -1054,6 +1055,10 @@ mod stage3 {
 
   fn with_catcher(name: &str) -> ActorSystem {
     ActorSystem::with_failure_catcher(name, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher))
+  }
+
+  fn without_catcher(name: &str) -> ActorSystem {
+    ActorSystem::without_failure_catcher(name, Arc::new(ChannelBoundary::new()))
   }
 
   type Log = Arc<Mutex<Vec<String>>>;
@@ -1480,7 +1485,7 @@ mod stage3 {
     let log = new_log();
     let actor = system.actor_of(recorder(&log, "a"));
     actor.tell("before", actor.clone());
-    actor.tell("Kill", actor.clone());
+    actor.tell(Kill, actor.clone());
     actor.tell("after", actor.clone());
 
     system.run_until_idle();
@@ -1674,9 +1679,11 @@ mod stage3 {
     }
   }
 
+  /// Runs without a catcher because the standard boundary now supplies one;
+  /// this is the port's counterpart of Pekko's fatal path.
   #[test]
   fn a_panic_without_a_catcher_reaches_the_caller_and_the_next_call_terminates() {
-    let mut system = system("FatalReceive");
+    let mut system = without_catcher("FatalReceive");
     let drops = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&drops);
     let failing = system.actor_of(Props::new(move || PanicsInReceive { drops: Arc::clone(&counted) }));
@@ -1709,9 +1716,11 @@ mod stage3 {
     }
   }
 
+  /// Runs without a catcher because the standard boundary now supplies one;
+  /// this is the port's counterpart of Pekko's fatal path.
   #[test]
   fn a_panic_in_pre_start_without_a_catcher_terminates_on_the_next_call() {
-    let mut system = system("FatalPreStart");
+    let mut system = without_catcher("FatalPreStart");
 
     // The actor starts in its own run (Pekko's `Create`), so the panic comes
     // out of the call that runs it, not out of `actor_of`.
