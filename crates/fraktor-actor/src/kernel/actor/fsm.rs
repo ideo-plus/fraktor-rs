@@ -52,6 +52,10 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
+#[cfg(all(test, feature = "test-support"))]
+#[path = "fsm_test.rs"]
+mod tests;
+
 /// The counter machine instance identities come from.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
