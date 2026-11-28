@@ -36,17 +36,25 @@
 //   left behind by a stopped machine fires once into a dead letter whose
 //   sender is `deadLetters`. The expectations are the Pekko values of
 //   docs/design/issue-198-fsm-timing-actor-ref.md, sections 11.3 and 11.8.
+// - A restart whose new instance fails to start after its machine started a
+//   timer leaves no dead letter, as Pekko runs the new instance's `postStop`;
+//   a timer the old instance left with the reason recorded still fires once.
+//   A machine whose initial state has no state function records the reason
+//   in `pre_start`.
 
 use core::time::Duration;
 
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
-use fraktor_actor::kernel::actor::{ActorContext, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -215,6 +223,15 @@ impl World {
   {
     let log = self.log.clone();
     let props = Props::new(move || factory(log.clone()));
+    let parent = self.guardian();
+    let actor = self.system.downgrade().try_spawn_child(&parent, props, None, strategy).expect("the child spawns");
+    self.system.run_until_idle();
+    actor
+  }
+
+  /// Spawns `props` under the user guardian with `strategy`, for an actor
+  /// that is not a bare machine.
+  fn spawn_props(&mut self, props: Props, strategy: SupervisorStrategy) -> ActorRef {
     let parent = self.guardian();
     let actor = self.system.downgrade().try_spawn_child(&parent, props, None, strategy).expect("the child spawns");
     self.system.run_until_idle();
@@ -701,6 +718,97 @@ fn a_timer_started_before_a_failed_start_fires_once_into_a_dead_letter() {
   assert_eq!(world.dead_letters(), [DEAD_LETTERS_NAME]);
 }
 
+// ---------------------------------------------------------------------------
+// #357: a restart whose new instance fails to start.
+// ---------------------------------------------------------------------------
+
+/// `reason_machine` with the timer `s` (300 ms) started on every reported
+/// transition, the initial one of each instance included.
+fn reason_machine_arming_s(log: Log) -> Fsm<u8, u32> {
+  let mut fsm = reason_machine(log);
+  fsm.on_transition_with_view(|_context: &mut ActorContext<'_>, view: &FsmView<u8>, _from: &u8, _to: &u8| {
+    view.start_single_timer("s", Message::new("tick-s"), Duration::from_millis(300));
+  });
+  fsm
+}
+
+/// An actor that wraps a machine and hands it every lifecycle call. Its
+/// own `pre_start` panics after the machine has started when `fail_start`
+/// is set, so the machine's start, and the timer `s` it started, have
+/// already happened when the start fails.
+struct Wrapper {
+  machine: Fsm<u8, u32>,
+  fail_start: bool,
+}
+
+impl Actor for Wrapper {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.machine.pre_start(context);
+    if self.fail_start {
+      panic!("the wrapper fails to start after the machine started s");
+    }
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.machine.receive(context, message);
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.machine.post_stop_with_context(context);
+  }
+}
+
+/// The props of a `Wrapper` whose second and later instances fail to
+/// start, so a restart fails.
+fn failing_restart_props(log: Log) -> Props {
+  let instances = Arc::new(AtomicUsize::new(0));
+  Props::new(move || {
+    let instance = instances.fetch_add(1, Ordering::SeqCst) + 1;
+    Wrapper { machine: reason_machine_arming_s(log.clone()), fail_start: instance >= 2 }
+  })
+}
+
+// r1: the new instance of a restart started `s`, then its start failed.
+// Pekko has already put the new instance in the cell (`ActorCell.newActor`,
+// `ActorCell.scala:652`) when `postRestart` throws, so the stop runs its
+// `postStop` (`FaultHandling.scala:254`), whose `terminate` cancels `s`:
+// no dead letter.
+#[test]
+fn a_timer_started_by_the_new_instance_of_a_failed_restart_does_not_fire() {
+  let mut world = World::new();
+  let props = failing_restart_props(world.log.clone());
+  let actor = world.spawn_props(props, restarting());
+  world.send(&actor, "fail");
+  assert_eq!(world.transitions(), RESTARTED, "the new instance's machine did not start");
+  assert!(world.system.is_actor_terminated(&actor), "the failed restart did not stop the actor");
+
+  world.advance(Duration::from_millis(450));
+  assert!(world.dead_letters().is_empty(), "{:?}", world.dead_letters());
+}
+
+// r2: the old instance left `t` (100 ms) behind with the stop reason
+// recorded, then the restart failed after the new instance started `s`
+// (300 ms). `t` fires once into a dead letter, as the old instance's
+// `terminate` did nothing; `s` is cancelled by the new instance's
+// `postStop`, so no second dead letter follows.
+#[test]
+fn a_failed_restart_leaves_only_the_timer_the_old_instance_left_with_the_reason_recorded() {
+  let mut world = World::new();
+  let props = failing_restart_props(world.log.clone());
+  let actor = world.spawn_props(props, restarting());
+  world.send(&actor, "miss");
+  world.send(&actor, "arm-miss");
+  world.send(&actor, "fail");
+  assert_eq!(world.transitions(), RESTARTED, "the new instance's machine did not start");
+  assert!(world.system.is_actor_terminated(&actor), "the failed restart did not stop the actor");
+
+  world.advance(Duration::from_millis(150));
+  assert_eq!(world.dead_letters(), [DEAD_LETTERS_NAME], "the old instance's t did not fire once");
+
+  world.advance(Duration::from_millis(300));
+  assert_eq!(world.dead_letters(), [DEAD_LETTERS_NAME], "the new instance's s fired after the failed restart");
+}
+
 // 5 (`TestFsmRef`): `set_state` into a missing state runs `terminate` as a
 // transition from inside does, with the same stop reason.
 #[test]
@@ -723,4 +831,31 @@ fn test_fsm_ref_set_state_into_a_missing_state_follows_the_stop_reason() {
   fsm.set_state(Some(NOWHERE), None, None);
   world.system.run_until_idle();
   assert!(!fsm.is_timer_active("y"), "a move after a successful transition left y active");
+}
+
+// The initial state has no state function: `pre_start` records the stop
+// reason through `terminate`, as `initialize()` goes through
+// `makeTransition` in Pekko (`FSM.scala:886-888`). With the reason
+// recorded, a later `set_state` into the same missing state does not run
+// `terminate`, so the timer started in between stays active.
+#[test]
+fn a_machine_starting_in_a_missing_state_records_the_stop_reason() {
+  let mut world = World::new();
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, u32> = Fsm::new();
+    fsm.start_with(NOWHERE, 0);
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+      Some(FsmState::stay())
+    });
+    fsm.initialize();
+    fsm
+  });
+  world.system.run_until_idle();
+  fsm.start_single_timer("x", Message::new("tick-x"), Duration::from_secs(60));
+  world.system.run_until_idle();
+  assert!(fsm.is_timer_active("x"), "x did not start");
+
+  fsm.set_state(Some(NOWHERE), None, None);
+  world.system.run_until_idle();
+  assert!(fsm.is_timer_active("x"), "a move with the reason recorded at the start cancelled x");
 }

@@ -27,6 +27,10 @@
 //! longest delay Pekko's scheduler takes throws in the calling test, after
 //! the machine has taken the call: `setState` has made the transition and
 //! `startTimer` has cancelled the old timer of the same name (#362).
+//! The accessors read whether the machine has stopped without a lock, as
+//! `isTerminated` reads the mailbox, so they also panic after
+//! `system.terminate()`, and an actor's `receive` or another thread can call
+//! them while the system runs an actor (#361).
 
 use core::time::Duration;
 
@@ -39,7 +43,7 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
-use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmView, StateTimeout};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmView, Props, StateTimeout};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -336,6 +340,62 @@ fn every_accessor_panics_once_the_machine_has_stopped() {
   assert_eq!(outcomes, expected);
 }
 
+// A': the same after `system.terminate()`, whose `stop_all` runs no
+// termination callback: every accessor still panics, as Pekko's
+// `isTerminated` reads the closed mailbox (`dungeon/Dispatch.scala:71`).
+#[test]
+fn every_accessor_panics_once_the_system_has_terminated() {
+  let mut world = ClockWorld::new();
+  world.fsm.start_single_timer("t", Message::new("t"), Duration::from_secs(60));
+  world.settle();
+
+  world.system.terminate();
+
+  let outcomes: Vec<(&str, Option<String>)> = vec![
+    (
+      "is_state_timer_active",
+      world.panic_of(|fsm| {
+        let _ = fsm.is_state_timer_active();
+      }),
+    ),
+    (
+      "state_name",
+      world.panic_of(|fsm| {
+        let _ = fsm.state_name();
+      }),
+    ),
+    (
+      "state_data",
+      world.panic_of(|fsm| {
+        let _ = fsm.state_data();
+      }),
+    ),
+    (
+      "is_timer_active",
+      world.panic_of(|fsm| {
+        let _ = fsm.is_timer_active("t");
+      }),
+    ),
+    ("set_state", world.panic_of(|fsm| fsm.set_state(None, None, None))),
+    (
+      "start_single_timer",
+      world.panic_of(|fsm| fsm.start_single_timer("t", Message::new("t"), Duration::from_secs(1))),
+    ),
+    (
+      "start_timer_with_fixed_delay",
+      world.panic_of(|fsm| fsm.start_timer_with_fixed_delay("t", Message::new("t"), Duration::from_secs(1))),
+    ),
+    (
+      "start_timer_at_fixed_rate",
+      world.panic_of(|fsm| fsm.start_timer_at_fixed_rate("t", Message::new("t"), Duration::from_secs(1))),
+    ),
+    ("cancel_timer", world.panic_of(|fsm| fsm.cancel_timer("t"))),
+  ];
+  let expected: Vec<(&str, Option<String>)> =
+    outcomes.iter().map(|(accessor, _)| (*accessor, Some(TERMINATED.to_string()))).collect();
+  assert_eq!(outcomes, expected);
+}
+
 // B: an ordinary message cancels the state timer, so the slot reads false
 // before any stop.
 #[test]
@@ -444,4 +504,89 @@ fn restarting_a_timer_over_the_limit_cancels_the_old_one_and_panics_in_the_calle
   assert_eq!(world.received("tick-x"), 0, "the old timer of x fired");
   assert_eq!(world.received("tick-x2"), 0, "the new timer of x fired");
   assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
+}
+
+// ---------------------------------------------------------------------------
+// #361: reading a running machine from elsewhere.
+// ---------------------------------------------------------------------------
+
+/// Reads whether "x" is active, as `ok <value>`, or as `panic <text>` when
+/// the read panics.
+fn read_timer(fsm: &TestFsmRef<i32, ()>) -> String {
+  match catch_unwind(AssertUnwindSafe(|| fsm.is_timer_active("x"))) {
+    | Ok(active) => format!("ok {active}"),
+    | Err(payload) => format!("panic {}", panic_text(payload)),
+  }
+}
+
+/// An actor that reads the machine each time it receives a message, from
+/// its own `receive` or from a thread it starts and joins there, and
+/// records what it read.
+struct Reader {
+  fsm: Arc<TestFsmRef<i32, ()>>,
+  log: Log,
+  from_another_thread: bool,
+}
+
+impl Actor for Reader {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let read = if self.from_another_thread {
+      let fsm = self.fsm.clone();
+      std::thread::spawn(move || read_timer(&fsm)).join().expect("the reading thread ends")
+    } else {
+      read_timer(&self.fsm)
+    };
+    self.log.lock().unwrap().push(read);
+  }
+}
+
+/// Starts a machine and a `Reader` of it, sends the reader one message,
+/// and returns what it read.
+fn read_while_the_system_runs_an_actor(from_another_thread: bool) -> Vec<String> {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = Arc::new(TestFsmRef::new(spec.system_mut(), timer_fsm));
+  settle(&mut spec, &fsm);
+  let log: Log = Log::default();
+  let (reader_fsm, reader_log) = (fsm.clone(), log.clone());
+  let reader = spec.system_mut().actor_of(Props::new(move || Reader {
+    fsm: reader_fsm.clone(),
+    log: reader_log.clone(),
+    from_another_thread,
+  }));
+  reader.tell("read", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  let reads = log.lock().unwrap().clone();
+  spec.terminate();
+  reads
+}
+
+// r3: an actor reads the machine from its `receive`. Pekko's accessors
+// read `isTerminated`, the mailbox's closed flag, without a lock, so the
+// read does not panic.
+#[test]
+fn an_actor_reads_the_machine_from_its_receive() {
+  assert_eq!(read_while_the_system_runs_an_actor(false), ["ok false"]);
+}
+
+// r4: the same from another thread while the system runs the actor.
+#[test]
+fn another_thread_reads_the_machine_while_the_system_runs_an_actor() {
+  assert_eq!(read_while_the_system_runs_an_actor(true), ["ok false"]);
+}
+
+// K2 (control): a function reference reads the machine from its call.
+#[test]
+fn a_function_reference_reads_the_machine() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = Arc::new(TestFsmRef::new(spec.system_mut(), timer_fsm));
+  settle(&mut spec, &fsm);
+  let log: Log = Log::default();
+  let (reader_fsm, reader_log) = (fsm.clone(), log.clone());
+  let reader = spec.system_mut().function_ref("reader", move |_: &ActorRef, _message: Message| {
+    reader_log.lock().unwrap().push(read_timer(&reader_fsm));
+  });
+  reader.tell("read", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(*log.lock().unwrap(), ["ok false"]);
+  spec.terminate();
 }
