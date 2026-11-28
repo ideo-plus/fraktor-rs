@@ -2622,7 +2622,7 @@ B の半分）では成り立たない。子を suspend して、残した子を
 メッセージの送り手」。原典の `currentMessage` と同じく、失敗した子の側にある）。移す時点は、**失敗を起こした実行の中で、
 11.13.3 の 1 の直後（セルを suspend する前後、`Failed` を親の列に積む前）**に 1 回だけ書く。失敗の種類ごとに、書くのは
 `receive` の失敗（`invoke`）と `Kill`（`invoke`）、開始の失敗（`create_now`）の 3 つで、いずれもその実行の `envelope.sender` を
-子のセルの `failed_sender` に写す（`pre_restart` と `post_stop` が `sender()` で読む。今の `finish_terminate` の `post_stop` の
+子のセルの `failed_sender` に写す（開始の失敗の分は #311 で外した。原典の `failActor` は `currentMessage` を `null` にする。11.13.22。`pre_restart` と `post_stop` が `sender()` で読む。今の `finish_terminate` の `post_stop` の
 `failed_sender` と `sender()` の doc はこのフィールドを読む形に読み替える）。child の `Failed` の判断で decider が panic した
 場合は移さない（張本人は子で、親のセルの `sender()` は変わらない。11.13.4 の 1〜4）。`Failed` は、11.12.9 の決まりどおり、送り始める
 この段で enum に足す。`Watch`、`Unwatch`、`DeathWatchNotification` は段 4c、`Supervise` は足さない（11.12.9）。
@@ -3047,7 +3047,7 @@ fraktor の実装は短絡する `for` ループで書く（`children.for_each` 
 | セルの状態 | すること |
 |:---|:---|
 | インスタンスが無い（開始に失敗した） | `faultCreate`（`FaultHandling.scala:158-169`。`finishCreate` は `:171-178`）：前の試みの子に `Terminate` を送り、いれば「子を待つ（理由：Creation）」にする。いなければ（または最後の子の `ChildTerminated` で）`finishCreate`：suspend を 1 つ解き、張本人の記録を消して、作る（11.12.2 の「作る」）。作るのが失敗すれば 11.13.3 |
-| 子を待っていない（原典 `isNormal`） | 前半：stash を戻し、失敗したメッセージの送り手を `sender()` にして `pre_restart` を回す（今の `restart_cell` の前半）。`pre_restart` が panic したときは `PreRestartException` を publish し、panic が無かったときと同じに進む（#336。11.13.20）。停止を頼んだ子（`dying`）がいれば「子を待つ（理由：Recreation）」にし、いなければ後半へ |
+| 子を待っていない（原典 `isNormal`） | 前半：stash を戻し、失敗したメッセージの送り手を `sender()` にして `pre_restart` を回す（今の `restart_cell` の前半）。失敗したメッセージの記録が無ければ（巻き込まれた兄弟、生き残り）`sender()` は dead letters で、記録は前半の終わりで消す（#311。11.13.22）。`pre_restart` が panic したときは `PreRestartException` を publish し、panic が無かったときと同じに進む（#336。11.13.20）。停止を頼んだ子（`dying`）がいれば「子を待つ（理由：Recreation）」にし、いなければ後半へ |
 | 子を待っている | ここには来ない（`Creation`、`Recreation`、`Termination` のどれで待っていても取っておかれる。11.13.8） |
 
 原典の `faultRecreate` には、もう 1 つ、子を待っていない（`isNormal` が偽）ときの分岐（`faultResume(null)` で suspend の数を
@@ -4332,7 +4332,7 @@ payload が `&str`・`String` でない panic（`std::panic::panic_any(T)`）は
 - **#311**：兄弟の「失敗したメッセージ」が無いことは、原典では `currentMessage` が `null` であることの一面で、`sender()` が dead
   letters になるのと同じ所から来る（`ActorCell.scala:615-618`）。#336 は兄弟の型の欄を `None` にし、escalation と `Failed` の判断の
   あとの `sender()` と型の欄を原典に合わせる（上の 8）。#311 は兄弟の sender の側だけを直し、`failed_sender` と型の欄の寿命を
-  そろえたままにする
+  そろえたままにする（直した形は 11.13.22。2 つの欄を 1 つの記録にし、消す所を前半の終わりに移す）
 - **#382**：`EventFilter` の上位型の照らし（原典の `isInstance`、`TestEventListener.scala:332-336`）と数え方（原典は最初に当たった
   filter 1 つだけが数える。`:593-597`。fraktor は当たったものをすべて数える。`event_sink_registry.rs:101-108`）。#336 のテストは
   filter を原典にあるものだけにし、否定の数え方を event stream で読む形にしたので、#382 の前もあとも同じ意味になる
@@ -4859,3 +4859,217 @@ catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill
   （`actor/FaultHandling.scala:219`）
 - **#311**（巻き込まれて再起動する兄弟の `sender()`）：#335 は `sender()` に触れない。`/user` の停止の `Terminate` は送り手を
   持たない system message で、#311 の対象の外である
+
+#### 11.13.22 #311：巻き込まれて再起動する兄弟の `pre_restart` の `sender()` を原典どおりにする（2026-11-29）
+
+[Issue #311](https://github.com/j5ik2o/fraktor-ng-rs/issues/311) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
+2026-11-28）。fraktor の行は #336 の直しを入れた木（PR #407 の 69c5f16）、原典の行は Apache Pekko v2.0.0 のもの。
+
+**原典の振る舞い**：`preRestart` の `sender()` と `message` は、どちらも `currentMessage` から来る。
+
+- `sender()`（`ActorCell.scala:615-618`）：`currentMessage` が `null` なら `system.deadLetters`、envelope の送り手が `null` でなければ
+  その送り手、`null` なら `deadLetters`
+- `message`（`dungeon/FaultHandling.scala:101`）：`currentMessage` が `null` でなければ `Some(currentMessage.message)`、`null` なら
+  `None`。`:104` の `aroundPreRestart(cause, optionalMessage)` に渡る
+- `currentMessage` を書くのは 2 か所だけである：`invoke` の頭（`ActorCell.scala:572`）と `handleFailure` の頭
+  （`dungeon/FaultHandling.scala:306`、`Envelope(f, f.child, system)`）。`null` に戻すのは `invoke` の成功（`ActorCell.scala:578`）と
+  `clearActorFields`（`:738`）で、`clearActorFields` は再起動の前半の `finally`（`dungeon/FaultHandling.scala:110`）、後半の失敗
+  （`:300`）、開始の失敗の `failActor`（`ActorCell.scala:664`）、`finishTerminate`（`dungeon/FaultHandling.scala:273`）から呼ばれる。
+  system message の処理（`ActorCell.scala:490-555`）は、`handleFailure` のほかは `currentMessage` に触れない
+- all-for-one の兄弟の再起動：`AllForOneStrategy.processFailure`（`actor/FaultHandling.scala:554-567`）が子ごとに `restartChild`
+  （`:447-451`）を呼び、`c.restart(cause)` が `Recreate(cause)` を system message で送る（`dungeon/Dispatch.scala:161-162`）。
+  `Recreate` は送り手を持たず、受けた兄弟は `systemInvoke`（`ActorCell.scala:535`）から `faultRecreate` に入る。そのため兄弟の
+  `preRestart` は、兄弟自身の `currentMessage` に残っているものを見る。親の再起動の後半で再起動される生き残り
+  （`dungeon/FaultHandling.scala:293-294`）も同じ道である
+- 前半の `finally`（`:110`）で `currentMessage` は `null` になる。そのため、子を待つ間に届いた `Terminate`（`Terminate` は取り置かれない。
+  `dispatch/sysmsg/SystemMessage.scala:247`）で止まるときの古い個体の `postStop`（`dungeon/FaultHandling.scala:254`）は `deadLetters`
+  を見る
+
+| 再起動される者 | `currentMessage` | `preRestart` の `sender()` | `message` |
+|:---|:---|:---|:---|
+| 張本人（`receive` の失敗） | 失敗した envelope | その送り手 | `Some(失敗したメッセージ)` |
+| 張本人（`Kill`） | `Kill` の envelope（`ActorCell.scala:594`） | `Kill` の送り手 | `Some(Kill)` |
+| `Failed` を判断した親（escalation など。11.13.20 の 8） | `Envelope(Failed, 子)` | 子 | `Some(Failed)` |
+| **巻き込まれた兄弟・生き残り**（最後の `invoke` が成功した、または一度も `invoke` していない） | `null` | **`deadLetters`** | **`None`** |
+| 巻き込まれた兄弟・生き残りで、自分の子の `Failed` を判断したあと通常のメッセージを受けていない | `Envelope(Failed, 孫)` | 孫 | `Some(Failed)` |
+| 巻き込まれた兄弟・生き残りで、自分も失敗している（その `Failed` を親がまだ判断していない） | 自分の失敗した envelope | その送り手 | `Some(失敗したメッセージ)` |
+| 開始に失敗してやり直した子が、やり直しのあと通常のメッセージを受ける前に巻き込まれた | `null`（`failActor` が消すか、もとから） | `deadLetters` | `None` |
+
+開始に失敗した張本人そのものは `preRestart` を回さない（`actor eq null` なので `faultCreate` に回る。`dungeon/FaultHandling.scala:93-96`）。
+
+規則は「兄弟なら `deadLetters`」ではなく、「`currentMessage` に残っているもの」である。表の 5・6 行目のように、兄弟でも
+`deadLetters` にならないことがある。
+
+原典のテストで、兄弟の `preRestart` の `sender()` や `message` を確かめるものは無い（`actor-tests` を `preRestart` で探した範囲）。
+近いもの：`Ticket669Spec.scala:37-76` は張本人の `sender()`、`SupervisorTreeSpec.scala:27-49` は `Kill` で再起動する親と子の
+`preRestart` の順（`sender()` は読まない）、`SupervisorHierarchySpec.scala:196-215` は `msg` を読まない。期待は上の原典の行から
+組み立てる。fraktor の当該のテスト（`supervision_all_for_one_regression.rs`）は、冒頭（`:17-21`）で自分を移植でない回帰テストと
+名乗っている。
+
+**fraktor の今**（69c5f16）：
+
+- 再起動の前半は `fault_recreate`（`executor_value.rs:4053-4105`）。`pre_restart` の `sender()` は `:4066` の
+  `cell.failed_sender().unwrap_or_else(|| target.clone())` で決まる。記録が無いと **自分自身**になる。`post_stop` の
+  `run_post_stop`（`:2483-2485`）は同じ記録が無いとき dead letters を使うので、同じセルで食い違う
+- 原典の `currentMessage` に当たるのは、`ActorCell` の 2 つの欄 `failed_sender` と `failed_message_type`（`actor_cell.rs:49-50`、
+  読み書きは `:272-295`）である。書く所と消す所：
+
+| 所 | 行 | `failed_sender` | `failed_message_type` | 原典 |
+|:---|:---|:---|:---|:---|
+| `invoke` の頭 | `executor_value.rs:3068-3069` | `None` | `None` | `ActorCell.scala:572`（次の envelope に替わる。成功なら `:578` で `null`） |
+| `Kill` | `:3109-3110` | `Kill` の送り手 | `Kill` | `:572`・`:594` |
+| `receive` の失敗 | `:3144-3145` | 失敗したメッセージの送り手 | その型 | `:572` のまま |
+| `handle_failed` の頭 | `:3640-3641` | 子 | `Failure` | `dungeon/FaultHandling.scala:306` |
+| **開始の失敗**（`create_now`） | **`:2244`** | **自分自身** | **書かない** | `ActorCell.scala:664`（`null` にする） |
+| **再起動の後半の頭**（`finish_recreate`） | **`:4134-4135`** | `None` | `None` | **前半の終わり**（`dungeon/FaultHandling.scala:110`） |
+
+- 読む所：`fault_recreate` の `:4066`（sender）と `:4079`（型。`PreRestartException` の文）、`finish_terminate` の `:2339`
+  （`run_post_stop` に渡す）
+- 既定の `pre_restart`（`actor_trait.rs:76-79`）は、自分の context のまま `post_stop_with_context` を呼ぶ。そのため兄弟の既定の
+  `pre_restart` の中の `post_stop` も自分自身を見る（原典の既定の `preRestart` の `postStop()` も同じ `sender()` を読む）
+
+実測（2026-11-29。69c5f16 の使い捨ての worktree に試作のテストを置いて実行し、worktree ごと消した）：
+
+| # | 筋書き | 今の `sender()` | 原典 |
+|:---|:---|:---|:---|
+| P1 | `all_for_one(3)` の親の下の `a`・`b`。`b` は通常のメッセージに答えたあと、`a` が `receive` で失敗 | `a` はテストの送り手、`b` は **`b` 自身** | `a` は送り手、`b` は `deadLetters` |
+| P2 | `all_for_one(5)` の親の下の `y`・`x`。`x` は 1 回目の開始に失敗し、やり直しで作られる。そのあと `x` に何も送らずに `y` が失敗 | `x` は **`x` 自身**（`:2244` の書き残し） | `deadLetters` |
+| P3（対照） | P1 の `b` が先に自分の子 `g` を作り、`g` が失敗し、`b` が Restart と判断する。そのあと `b` に何も送らずに `a` が失敗 | `b` は `g` | `g`（`:306` のまま） |
+| P4 | `one_for_one(3)` の親の下の `p` とその子 `c`（`c` は通常のメッセージに答え済み）。`p` の `pre_restart` は子を止めない。`p` が失敗 | `c`（生き残り）は **`c` 自身** | `deadLetters` |
+| P5 | `one_for_one(3)` の親の下の `c`。`c` の `pre_restart` は `sender()` を記録し、自分の子を止め、自分を止める。`c` が失敗 | `pre_restart` は送り手、そのあとの `post_stop` は **送り手** | `preRestart` は送り手、`postStop` は `deadLetters`（`:110` で消えている）。`postRestart` は走らない（fraktor も走らない） |
+
+**直した形**：
+
+1. **失敗したメッセージの記録を 1 つにする**。`ActorCell` の 2 つの欄を `failed_message: Option<FailedMessage>` にまとめる。
+   `FailedMessage { sender: ActorRef, message_type: &'static str }` は `pub(crate)` で、新しいファイル
+   `kernel/executor/failed_message.rs` に置く（`executor.rs` に `mod` と `pub(crate) use` を足す）。原典の `currentMessage`（envelope
+   1 つ）に当たる。送り手と型は 1 つの値なので、片方だけ書く・片方だけ残すことが書けなくなる（今の `:2244` がそれである）。
+   送り手の無い envelope（原典の `msg.sender eq null`）は、fraktor では送り手が dead letters の envelope なので、`sender` の欄で表せる
+2. **書く所は今の 3 つ**：`invoke` の `Kill`（`:3109-3110`）、`receive` の失敗（`:3144-3145`）、`handle_failed` の頭（`:3640-3641`）。
+   位置は変えない
+3. **開始の失敗では書かない**（`:2244` を消す）。原典は `failActor`（`ActorCell.scala:664`）で `null` にする。開始に失敗したセルは
+   `behavior` が `None` なので、`pre_restart` も `post_stop` も回らず（`actor_cell.rs:195-199`・`:234-238`）、`fault_recreate` は
+   `fault_create` に回る（`:4055-4058`）。今の `:2244` が効くのは P2 の筋書きだけで、そこでは原典と違う
+4. **消す所は `invoke` の頭と前半の終わり**。前半の終わりは `fault_recreate` の `PreRestartException` を出したあと（`:4093` の
+   後ろ、`:4096` の `restore_stack` の前）で、原典の `:110` と同じ時点である。後半の頭の消し（`:4134-4135`）はやめる。前半と後半の
+   間に書く所は無い（メールボックスは suspend されていて通常のメッセージは届かず、`Failed` は取り置かれる。11.13.8）
+5. **記録が無いときの `pre_restart` の `sender()` は dead letters**（`:4066` を `self.dead_letters()` にする）。`run_post_stop`
+   （`:2485`）と同じになる
+
+直したあとの実測（試作の V4。下の比べ）：P1 の `b`、P2 の `x`、P4 の `c` は `deadLetters`、P3 の `b` は `g` のまま、P5 の
+`post_stop` は `deadLetters`。どれも原典と合う。
+
+**公開 API**：変わらない（`FailedMessage` も `ActorCell` の読み書きも `pub(crate)`）。振る舞いが変わる所は 3 つ：巻き込まれた兄弟と
+生き残りの `pre_restart`（既定の `pre_restart` が呼ぶ `post_stop` も）の `sender()` が自分自身から dead letters になる。開始をやり直した
+子が P2 の筋書きで dead letters を見る。子を待つ間に止まった古い個体の `post_stop` が dead letters を見る。PR の本文に入れる文：
+
+```text
+振る舞いの変更：
+- all-for-one で巻き込まれて再起動する兄弟と、親の再起動のあとに再起動される生き残りの `pre_restart` で、`sender()` が自分自身ではなく dead letters になった（原典 `ActorCell.scala:615-618`）。既定の `pre_restart` が呼ぶ `post_stop` も同じ。自分の子の失敗を判断したあと、または自分も失敗したあとに巻き込まれた場合は、原典どおりその送り手（子、または失敗したメッセージの送り手）のままである。
+- 再起動の前半のあと、子を待つ間に止まったアクターの `post_stop` で、`sender()` が dead letters になった（原典 `dungeon/FaultHandling.scala:110`）。
+```
+
+**比べた案**（2026-11-29、69c5f16 の使い捨ての worktree で試作し、worktree ごと消した。全体は `cargo test --workspace --all-features
+--no-fail-fast`）：
+
+| 案 | 中身 | P1 | P2 | P3 | P4 | P5 | 全体 |
+|:---|:---|:---|:---|:---|:---|:---|:---|
+| 今 | — | 自分 | 自分 | `g` | 自分 | 送り手 | — |
+| V1 | `:4066` のフォールバックだけ | DL | **自分** | `g` | DL | 送り手 | 流していない |
+| V2 | V1 ＋ `:2244` を消す | DL | DL | `g` | DL | 送り手 | 流していない（V3 と振る舞いが同じ） |
+| V3 | V2 ＋ 2 つの欄を `FailedMessage` 1 つにまとめる | DL | DL | `g` | DL | **送り手** | 153 本の binary、1767 件が通り、落ちたのは下の 4 件 |
+| **V4（採る）** | V3 ＋ 消す所を後半の頭から前半の終わりに移す | DL | DL | `g` | DL | DL | 153 本の binary、1768 件（P5 を含む）が通り、落ちたのは同じ 4 件。`cargo check -p fraktor-actor --no-default-features` が通る。`tools/syn-check` は `crates/fraktor-actor/src` で違反 0 |
+
+（DL は dead letters。試作のテストは全体の数に入っている：V3 は P1〜P4 の 4 件、V4 は P1〜P5 の 5 件）
+
+- V1 は P2 を残す。`:2244` の書き残しは、フォールバックを直しても自分自身を見せる
+- V2 と V3 は振る舞いが同じである。V3 を採るのは、送り手と型の寿命が型でそろい、`:2244` のような片方だけの書き込みが書けなくなる
+  からである（issue の「2 つの欄の寿命をそろえる」）
+- V4 は、原典の `:110` と同じ時点で消す。V3 との差は P5 だけである
+- 落ちた 4 件（どれも兄弟の `sender()` を自分自身と固定していたもの）：`supervision_all_for_one_regression.rs` の `:195`、`:298`
+  （期待は `:293-297`）、`:323`、`:355`。テストの担当への申し送りの R1〜R4 で期待を直す
+
+**#311 の外で見つけた差**（issue が無い。報告した）：`pre_start` と `post_restart` の `sender()` も自分自身になる（`create_now` の
+`:2227`、`finish_recreate` の `:4141`）。原典は `deadLetters` である（`create` は system message の中で走り、`currentMessage` は
+`null`。`ActorCell.scala:661-702`。`postRestart` は `:110` で消したあとの `dungeon/FaultHandling.scala:288`。既定の `postRestart`
+が呼ぶ `preStart` も同じ）。試作で両方を dead letters にすると、落ちるのは上の 4 件だけだった（ほかに固定しているテストは無い）。
+原典と違う。直す issue はまだ無い。#311 の直しには入れない。
+
+**Quint**：採らない。`actor_termination.qnt` は `sender()` も `currentMessage` も状態に持たない。#311 の直しは、どちらの半分が走るか、
+子を待つか、`fatal`（`FailedFatally`）を立てるか、`post_stop` を何回回すかを変えず、フックが読む値だけを変える。P5 でも、走るフックと
+順（`pre_restart`、`post_stop`、`post_restart` なし）は直す前と同じである。そのため (a)〜(d) は当たらない。記録の寿命は、直した形の
+1 で型にし（片方だけの書き込みが書けない）、書く所と消す所はテストの R1〜R8 で確かめる。`.qnt` と
+`scripts/quint-check-specs.sh` には触れていない。
+
+**テストの担当（Sonnet）への申し送り**：置き場は `crates/fraktor-actor/tests/supervision_all_for_one_regression.rs`（冒頭で「失敗した
+メッセージの送り手を lifecycle hook から隔てること」を固定すると名乗っている）。dead letters の path は
+`spec.system().dead_letters().path().to_string()` から取る（字で書かない。原典の `deadLetters` の path は `/deadLetters`、試作では
+`pekko://<系>/deadLetters`）。兄弟どうしの順は原典が名前の順、fraktor が挿入の順で違う（差の一覧の「all-for-one で子を回す順」）
+ので、記録は path ごとに引いて比べ、兄弟をまたぐ順に頼らない。同じアクターの中の順（P5 の `pre_restart`、`post_stop`）は原典の順で
+比べる。
+
+| # | 入力 | 期待（原典） | 69c5f16 |
+|:---|:---|:---|:---|
+| R1 | 既存 `all_siblings_restart_and_only_the_failed_child_inherits_the_message_sender` | `:195` を `(sibling, dead letters)` にする。`:196` の張本人は送り手のまま | red（`sibling` 自身） |
+| R2 | 既存 `kill_restarts_all_siblings_when_permitted_and_stops_them_when_exhausted` | `:323` を `(second, dead letters)` にする。`:248` と `:321` のコメントの原典の行を `ActorCell.scala:572,594,615-618 / dungeon/FaultHandling.scala:101,104` に直す（issue のコメント） | red |
+| R3 | 既存 `initialization_retry_creates_the_failed_child_and_restarts_its_sibling` | `:355` を `vec![(sibling, dead letters)]` にする | red |
+| R4 | 既存 `initialization_failure_stops_all_siblings_and_obeys_restart_permission` | `restart == true` の `:295` を `(sibling, dead letters)` にする。2 件とも dead letters（1 件目は既定の `pre_restart` が呼ぶ `post_stop`、2 件目は止まるときの `post_stop`） | red |
+| R5 | 新しく：上の P2（開始をやり直した `x` に何も送らずに `y` を失敗させる。`all_for_one` の上限は 2 回の判断に足りる数） | `x` の `pre_restart` の `sender()` が dead letters | red（`x` 自身） |
+| R6 | 新しく：上の P4（生き残り。`p` の `pre_restart` は子を止めない上書き） | `c` の `pre_restart` の `sender()` が dead letters、`p` は送り手 | red（`c` 自身） |
+| R7（対照） | 新しく：上の P3（`b` が自分の子 `g` の失敗を Restart と判断したあと、何も受けずに巻き込まれる） | `b` の `pre_restart` の `sender()` が `g`。いつも dead letters にする誤った直しで落ちる | green（直したあとも green） |
+| R8 | 新しく：上の P5（`c` の `pre_restart` が `sender()` を記録し、`context.child` で取った子を止め、自分を止める） | 記録は順に `("pre_restart", 送り手)`、`("post_stop", dead letters)` の 2 件だけ（`post_restart` は無い）。系が止めたあと `is_actor_terminated(&c)` が真 | red（`post_stop` が送り手） |
+
+R1〜R6・R8 は 69c5f16 でコンパイルでき、実行で落ちる（試作で確かめた）。R7 は今も通り、直したあとも通る。張本人の `sender()`
+（`ticket669_spec.rs`）、`Kill` の張本人、escalation の親（11.13.20 の T8）は変わらない。
+
+**muse への申し送り：直す関数と枝**（行は 69c5f16）：
+
+1. `kernel/executor/failed_message.rs` を足す（ライセンスの見出しは同じ並びのファイルと同じ）。`FailedMessage { sender: ActorRef,
+   message_type: &'static str }`、`#[derive(Clone)]`、`pub(crate)`。`kernel/executor.rs` に `mod failed_message;` と
+   `pub(crate) use failed_message::FailedMessage;` を足す
+2. `ActorCell`（`actor_cell.rs:49-50`・`:73-74`）：2 つの欄を `failed_message: Option<FailedMessage>` にする。読み書き（`:272-295`）は、
+   `failed_sender()` と `failed_message_type()` を `failed_message` から読む形にし、`set_failed_sender` と `set_failed_message_type` を
+   `set_failed_message(Option<FailedMessage>)` 1 つにする
+3. `executor_value.rs`：`:3068-3069` は `set_failed_message(None)`。`:3109-3110`・`:3144-3145`・`:3640-3641` は
+   `set_failed_message(Some(FailedMessage { sender, message_type }))`（値は今の 2 行と同じ）
+4. `create_now` の開始の失敗の枝（`:2242-2253`）：`:2244` の `set_failed_sender(Some(self_ref.clone()))` を消す
+5. `fault_recreate`：`:4066` を `cell.failed_sender().unwrap_or_else(|| self.dead_letters())` にする。`PreRestartException` を出す
+   `if`（`:4078-4093`）のあとで `set_failed_message(None)` を呼ぶ（型を読み終えてから消す）
+6. `finish_recreate`：`:4134-4135` の 2 行を消す
+7. rustdoc：`fault_recreate` の doc（`:4048-4049`「with the sender of the failed message as its `sender()`」）に、記録が無ければ dead
+   letters を見ること、前半の終わりで記録を消すこと（Pekko `clearActorFields`）を書く。`finish_recreate` の doc（`:4107-4122`）の
+   「the failure record is cleared before the new instance is built」は、記録はもう前半で消えている形に直す（`entry.perpetrator` の
+   消しは残る）。`ActorCell::failed_sender` の doc（`actor_cell.rs:272-274`）は残し、`FailedMessage` の doc に原典の `currentMessage`
+   と書く。`Actor::post_stop_with_context` の doc（`actor_trait.rs:63-65`）に、再起動の途中で止まったときは dead letters を見ると足す。
+   `ActorContext::sender`（`actor_context.rs:87`）の doc は変えない
+8. 変えない所：`run_post_stop`（`:2483-2485`）、`finish_terminate`（`:2339`）、`create_now` の context（`:2227`）と `finish_recreate` の
+   context（`:4141`）の送り手（上の「#311 の外で見つけた差」）
+9. 直したあと：`cargo test --workspace --all-features`、`cargo check -p fraktor-actor --no-default-features`、`tools/syn-check` を流す
+   （試作ではどれも通った。テストは R1〜R4 の付け替えのあとで落ちる 0 件の見込み）
+
+**#336・#301・#335・#400・#402 との境界**：
+
+- **#336**（PR #407、まだマージしていない）：#311 は #407 の上に作る。#336 が足した型の欄（11.13.20 の直す関数と枝の 5）を、送り手と
+  1 つの記録にまとめ、消す所を後半の頭から前半の終わりに移す。11.13.20 の 5 の「消す：`:3008` と `:4037`」は、この節の直した形の
+  4 に置き換わる。`PreRestartException` の文の型は、前半の中で消す前に読むので変わらない（11.13.20 の T4 の兄弟の `None` もそのまま）。
+  #407 がレビューで変わったら、行を確かめ直す
+- **#301**（`post_restart` の失敗）：原典は後半の失敗で `PostRestartException` を親に渡し、2 度目の `faultRecreate` は
+  `isFailedFatally` で `preRestart` を飛ばす（`:104`）。そのとき `currentMessage` は `:110` と `:300` で `null` なので、#301 で
+  `post_stop` を走らせる形になっても、その `sender()` は dead letters になる。直した形の 4 で前半の終わりに消しておくと、#301 は
+  記録の消しを足さなくてよい
+- **#335**：`/user` の停止の `Terminate` は送り手を持たない system message で、記録に触れない。11.13.21 の境界のとおり
+- **#400**（既定の `pre_restart` の unwatch）：#400 は既定の `pre_restart` で子を unwatch する。#311 は context の送り手だけを変え、
+  既定の `pre_restart` の手順には触れない。R4 の 1 件目（既定の `pre_restart` が呼ぶ `post_stop`）は、#400 の前もあとも dead
+  letters である
+- **#402**（`pre_restart` のメッセージの引数）：#402 で `pre_restart` に原典の `message` を渡すとき、渡すものはこの節の
+  `FailedMessage` の寿命に従う（兄弟・生き残りは `None`、表の 5・6 行目は `Some`）。#402 の形はここでは決めない。型の名前でなく
+  メッセージそのものを渡すなら、`FailedMessage` に欄を足す形になる
+
+`docs/pekko-differences.md` の #311 の行は、コードが入ったら閉じる（この節では書き換えない）。閉じるときの行：
+
+```text
+| 一時的（原典どおりに戻す） | 巻き込まれて再起動する兄弟の `pre_restart` の sender | `ActorCell.scala:615-618`、`dungeon/FaultHandling.scala:101・104・110・306`、`ActorCell.scala:664` | 直した。兄弟と生き残りの `pre_restart` は `currentMessage` に当たる記録を見て、無ければ dead letters を見る。記録は送り手と型の 1 つの値で、開始の失敗では書かず、再起動の前半の終わりで消す（設計 11.13.22） | #311 | #311 の PR | closed |
+```
+
+一覧に無い差（上の「#311 の外で見つけた差」の `pre_start` と `post_restart` の `sender()`）は、issue を立ててから一覧に足す（一覧の
+決まりの 4 つ目）。
