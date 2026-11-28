@@ -285,7 +285,10 @@ impl SupervisorStrategy {
   ///
   /// Mirrors overriding `SupervisorStrategy.handleChildTerminated`. The hook
   /// runs on the owner of the strategy, with the owner's context, after one of
-  /// its children has stopped. The strategy owns the closure and shares it
+  /// its children has stopped. The context's `sender()` is the sender of the
+  /// message the owner last handled (the failed child, right after the owner
+  /// decided for it), or dead letters when the owner holds no such record.
+  /// The strategy owns the closure and shares it
   /// with clones, as [`SupervisorStrategy::with_decider`] does.
   pub fn with_child_terminated<H>(mut self, hook: H) -> Self
   where

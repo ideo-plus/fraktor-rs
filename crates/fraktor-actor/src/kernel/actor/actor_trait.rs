@@ -44,7 +44,9 @@ pub trait Actor: Send {
   /// Mirrors `org.apache.pekko.actor.Actor.preStart`, which does nothing by
   /// default. The context is lent so an actor may `change_behavior` here, which
   /// is what `context.become` in a Pekko constructor does: the behaviour is
-  /// active before the first message arrives.
+  /// active before the first message arrives. The context's `sender()` is
+  /// dead letters: the hook runs inside a system message, so there is no
+  /// current message.
   fn pre_start(&mut self, _context: &mut ActorContext<'_>) {}
 
   /// Runs after the actor has stopped.
@@ -61,7 +63,8 @@ pub trait Actor: Send {
   /// context, so this hook is the one the stop path runs; it defaults to
   /// [`Actor::post_stop`], and a behaviour that only overrides `post_stop`
   /// keeps working. During a failure stop, the context carries the sender of
-  /// the failing message. During an ordinary stop, it carries dead letters.
+  /// the failing message. During an ordinary stop, and when the actor stops
+  /// while its restart waits for children, it carries dead letters.
   /// When the default `pre_restart` calls this hook, it passes its own context.
   fn post_stop_with_context(&mut self, _context: &mut ActorContext<'_>) {
     self.post_stop();
@@ -81,7 +84,7 @@ pub trait Actor: Send {
   /// Runs on the new instance after a restart re-created the actor.
   ///
   /// Mirrors `org.apache.pekko.actor.Actor.postRestart`, whose default runs
-  /// `preStart`.
+  /// `preStart`. The context's `sender()` is dead letters, as in `pre_start`.
   fn post_restart(&mut self, context: &mut ActorContext<'_>) {
     self.pre_start(context);
   }
