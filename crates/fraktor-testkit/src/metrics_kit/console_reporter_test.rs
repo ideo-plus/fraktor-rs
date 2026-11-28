@@ -330,6 +330,42 @@ fn r11_an_average_of_long_min_value_stops_the_report() {
   assert_eq!(result.map_err(|error| error.kind()), Err(io::ErrorKind::InvalidInput));
 }
 
+// R13: the section "an unstopped timer with a fixed elapsed time" of the
+// examples, an unstopped timer whose elapsed time is `0 - 9876543210`.
+#[test]
+fn r13_an_unstopped_timer_with_a_fixed_elapsed_time() {
+  let (output, result) = rendered(vec![("metrics-kit", timer(10, -9_876_543_210))], false, "\n");
+
+  assert!(result.is_ok(), "{result:?}");
+  assert_eq!(
+    output,
+    text(
+      &[
+        TIMER_BANNER,
+        "  metrics-kit",
+        "               ops = 10",
+        "              time = -9.877e+09 ns",
+        "             ops/s = -1.01",
+        "               avg = -9.877e+08 ns",
+        "",
+        "",
+      ],
+      "\n"
+    )
+  );
+}
+
+// R14: an elapsed time of 40960 ns makes ops/s exactly 244140.625, which
+// the original's `%2.2f` rounds half up to `244140.63`.
+#[test]
+fn r14_ops_per_second_rounds_an_exact_half_up() {
+  let (output, result) = rendered(vec![("metrics-kit", timer(10, 40_960))], false, "\n");
+
+  assert!(result.is_ok(), "{result:?}");
+  let ops_line = output.split('\n').nth(4).expect("the ops/s line");
+  assert_eq!(ops_line, "             ops/s = 244140.63");
+}
+
 // R20
 #[test]
 fn r20_kinds_are_printed_as_gauges_timers_histograms_then_averaging_gauges() {

@@ -198,27 +198,71 @@ fn r6w_the_measured_file_descriptors_report_this_process() {
   }
 }
 
+/// The open count of a report, or a failure naming the line.
+#[cfg(unix)]
+fn reported_open_count(output: &str) -> &str {
+  let lines = lines_of(output);
+  assert_eq!(lines[3], "  metrics-kit.file-desc.file-descriptors.file-descriptors-open");
+  value_after(lines[4], "             value = ")
+}
+
 /// The open count of a report equals the count of open file descriptors
-/// taken without opening one. Other tests of this binary open and close
-/// descriptors at the same time, so a report counts only when the count
-/// before it and the count after it agree.
+/// taken without opening one, in some of 10 reports. Other tests of this
+/// binary open and close descriptors at the same time, so neither a count
+/// that differs nor counts before and after a report that agree say
+/// anything about the report: each is retried. The exact comparison of one
+/// report is R6w-isolated.
 #[cfg(unix)]
 fn assert_the_open_count_is_exact(kit: &MetricsKit) {
+  let mut last = None;
   for _ in 0..10 {
     let before = open_file_descriptors_without_opening_one();
     let (output, result) = report(&kit.registered_metrics(), false);
     let after = open_file_descriptors_without_opening_one();
     assert!(result.is_ok(), "{result:?}");
-    if before != after {
-      continue;
+    let open = reported_open_count(&output).to_owned();
+    if before == after && open == before.to_string() {
+      return;
     }
-    let lines = lines_of(&output);
-    assert_eq!(lines[3], "  metrics-kit.file-desc.file-descriptors.file-descriptors-open");
-    let open = value_after(lines[4], "             value = ");
-    assert_eq!(open, before.to_string(), "the reported open count against the count of fcntl(F_GETFD)");
+    last = Some((before, open, after));
+  }
+  panic!("no report of 10 counted the open file descriptors; the last was (before, reported, after) = {last:?}");
+}
+
+/// Set in the process R6w-isolated runs itself in.
+#[cfg(unix)]
+const ISOLATED_ENV: &str = "FRAKTOR_TESTKIT_R6W_ISOLATED";
+
+// R6w-isolated: the exact open count of one report, in a process of its own
+// that runs only this test on one thread, so that no descriptor is opened or
+// closed while it reports.
+#[cfg(unix)]
+#[test]
+fn r6w_isolated_the_open_count_of_a_report_is_exact() {
+  if std::env::var_os(ISOLATED_ENV).is_some() {
+    let kit = quiet_kit();
+    ok(kit.measure_file_descriptors(&MetricKey::from_string("metrics-kit").child("file-desc")));
+    let before = open_file_descriptors_without_opening_one();
+    let (output, result) = report(&kit.registered_metrics(), false);
+    let after = open_file_descriptors_without_opening_one();
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(before, after, "precondition broken: a descriptor was opened or closed in the isolated process");
+    assert_eq!(
+      reported_open_count(&output),
+      before.to_string(),
+      "the reported open count against the count of fcntl(F_GETFD)"
+    );
     return;
   }
-  panic!("precondition broken: the open file descriptors changed around each of 10 reports");
+  let child = std::process::Command::new(std::env::current_exe().expect("the path of this test binary"))
+    .args(["--exact", "r6w_isolated_the_open_count_of_a_report_is_exact", "--test-threads=1", "--nocapture"])
+    .env(ISOLATED_ENV, "1")
+    .output()
+    .expect("precondition broken: the test binary cannot be run again");
+  let stdout = String::from_utf8_lossy(&child.stdout);
+  let stderr = String::from_utf8_lossy(&child.stderr);
+  assert!(child.status.success(), "the isolated run failed ({}):\n{stdout}\n{stderr}", child.status);
+  assert!(stdout.contains("1 passed"), "the isolated run did not run the test:\n{stdout}\n{stderr}");
 }
 
 /// The number of open file descriptors below the soft limit (at most
@@ -448,6 +492,8 @@ fn rounds_to_two_places(printed: f64, exact: f64) -> bool {
 
 // R14: an elapsed time of 40960 ns makes ops/s 244140.625, printed
 // `244140.63`; the two differ by 0.005000000004656613 in `f64`.
+// The printed text of that elapsed time is compared exactly by the R14
+// unit test of `console_reporter_test.rs`, which can fix the elapsed time.
 #[test]
 fn r14_the_ops_per_second_rounding_admits_the_representation_error() {
   let exact = 10.0 / (40_960.0 / 1e9);
