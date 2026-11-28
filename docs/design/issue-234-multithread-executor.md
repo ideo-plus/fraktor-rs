@@ -3043,7 +3043,7 @@ fraktor の実装は短絡する `for` ループで書く（`children.for_each` 
 | セルの状態 | すること |
 |:---|:---|
 | インスタンスが無い（開始に失敗した） | `faultCreate`（`FaultHandling.scala:158-169`。`finishCreate` は `:171-178`）：前の試みの子に `Terminate` を送り、いれば「子を待つ（理由：Creation）」にする。いなければ（または最後の子の `ChildTerminated` で）`finishCreate`：suspend を 1 つ解き、張本人の記録を消して、作る（11.12.2 の「作る」）。作るのが失敗すれば 11.13.3 |
-| 子を待っていない（原典 `isNormal`） | 前半：stash を戻し、失敗したメッセージの送り手を `sender()` にして `pre_restart` を回す（今の `restart_cell` の前半）。停止を頼んだ子（`dying`）がいれば「子を待つ（理由：Recreation）」にし、いなければ後半へ |
+| 子を待っていない（原典 `isNormal`） | 前半：stash を戻し、失敗したメッセージの送り手を `sender()` にして `pre_restart` を回す（今の `restart_cell` の前半）。`pre_restart` が panic したときは `PreRestartException` を publish し、panic が無かったときと同じに進む（#336。11.13.20）。停止を頼んだ子（`dying`）がいれば「子を待つ（理由：Recreation）」にし、いなければ後半へ |
 | 子を待っている | ここには来ない（`Creation`、`Recreation`、`Termination` のどれで待っていても取っておかれる。11.13.8） |
 
 原典の `faultRecreate` には、もう 1 つ、子を待っていない（`isNormal` が偽）ときの分岐（`faultResume(null)` で suspend の数を
@@ -3361,7 +3361,7 @@ all-for-one を選ぶ（`afo`）。`runSys` は、処理の前の状態で取っ
 | 動作 | 実装で当たるところ |
 |:---|:---|
 | `spawn` | 生成の手順（11.12.2）。子の列は `Create` と、親の suspend の数だけの `Suspend`（11.13.7）。親が suspend されていても、`Recreation` で待っていても作れる（`pre_restart`、子の終了のフック、外からの生成） |
-| `runSys` | 実行が system message を 1 件処理するか、取っておく。`Failed` は 11.13.4、`Recreate` は 11.13.6、`Suspend` と `Resume` は 11.13.7、取り置きは 11.13.8。`Recreate` の後半の `post_restart` は、引数 `ok` が偽なら失敗し、その場で止まる（11.13.6） |
+| `runSys`（`runSysWith`） | 実行が system message を 1 件処理するか、取っておく。`Failed` は 11.13.4、`Recreate` は 11.13.6、`Suspend` と `Resume` は 11.13.7、取り置きは 11.13.8。`Recreate` の後半の `post_restart` は、引数 `ok` が偽なら失敗し、その場で止まる（11.13.6）。`Recreate` の前半の `pre_restart` は、`runSysWith` の引数 `preOk` が偽なら panic し、panic が無かったときと同じに進む（#336。11.13.20）。`runSys` は `preOk` を真にした形 |
 | `receive` | 実行が通常のメッセージを 1 件処理する。失敗すれば 11.13.3 |
 | ほか | 4a と同じ（`send`、`stop`、`tellRest`） |
 
@@ -3402,6 +3402,8 @@ all-for-one を選ぶ（`afo`）。`runSys` は、処理の前の状態で取っ
 | `StopAtTheTail` | `post_restart` の失敗の停止が、列の末尾に `Terminate` を積むだけ（4a の `self.stop`） | `aFailedRestartOnlyStops`**（段 4b の仮の性質。原典の性質ではない。#301 で見直す。11.13.6、11.13.15）** | `stopAtTheTailDecidesAKeptFailedTest`（状態 1 で取っておいた `Failed`）、`stopAtTheTailRunsAKeptRecreateTest`（状態 2 で取っておいた `Recreate`。#254 のコメントの 1） |
 | `HandleRecreateUnderCreation` | 子を待っているアクター（`Creation` の待ちを含む）が、`Recreate` を取っておかずにその場で処理する（`NoStashWhileWaiting` から `Creation` の待ちの `Recreate` だけを除いたもの。`Recreation` の待ちでは `NoStashWhileWaiting` と同じで、`recoveryNotNested` が破れる） | `retryWithoutTheAttemptsChildren`（`Creation` の待ち。この仕様では踏めない。11.13.11）、`recoveryNotNested`（`Recreation` の待ち） | `handleRecreateUnderCreationRunsInsideTheWaitTest` |
 | `UntoldEscalation` | c6a52e7 の `tell_parent = false`（#319）。トップレベルの p（親のセルが無い）が、one-for-one で子の escalation でない失敗を判断し、その decider（子が自分の子に当てる戦略のもの、と読む。11.13.4 の「判断するのは親の戦略だけ」の Quint の段落）が panic したとき、p の失敗を誰にも知らせない。原典は親の戦略だけで判断し、どの失敗でも親に知らせる（`dungeon/FaultHandling.scala:313-314`、`:226-234`）。2026-11-28 に足し、同日の直し 2 回目で c6a52e7 の条件に絞った | `settledMeansResumed`（c1 が `receive` で失敗して g を suspend し、p が c1 の失敗の判断で失敗する。何も進まないまま、p、c1、g の 3 つが suspend の数 1 で残る。c6a52e7 で実測した `[1, 1, 1]` と同じ形） | `untoldEscalationLeavesTheParentSuspendedTest`。境：`untoldEscalationStillTellsAnEscalatedFailureTest`（c1 の escalation の失敗では、p の decider の panic はガーディアンに知らされ、p の列に `Recreate` が積まれる。誤りの run ではなく、モードの境を固定する run） |
+| `PreRestartPanicAborts` | catcher の下で panic した `pre_restart` で再起動が終わる（子の待ちも後半も来ない）。原典は `PreRestartException` を publish して続ける（`dungeon/FaultHandling.scala:104-114`）。2026-11-29 に足した（#336、11.13.20） | `settledMeansResumed` | `preRestartPanicAbortsLeavesTheActorSuspendedTest` |
+| `PreRestartPanicFatal` | panic した `pre_restart` が `FailedFatally`（`fatal`）を立てる。原典で立てるのは `:299` だけ。2026-11-29 に足した（#336、11.13.20） | `aFailedRestartOnlyStops`（段 4b の仮の性質。#301 で見直す） | `preRestartPanicFatalRunsALaterRecreateTest` |
 
 4a の負の対照のうち、`ResumeAfterStartFailure`、`ResumeOnRestart`、`CreateInsideRestart`、`RetryUndecided` は消した。前の 3 つは
 実行器の判断（判断のあとの `Resume`、判断の中の同期の作り直し）の誤りで、判断が親の `Failed` になると、その遷移そのものが
@@ -3443,15 +3445,18 @@ panic のない `preRestart` のあとと同じに進む。`toDie` が空なら�
 11.13.6 の「3 が失敗したとき」の (b) は `post_restart` の失敗の話で、`pre_restart` は飛ぶ。`pre_restart` の panic は `isFailedFatally`
 を立てない。
 
-段 4b の `pre_restart` の panic は、4a と同じく「段 3 の巻き戻り」（11.13.14 の panic の行）のままで、`pre_restart` が panic した
-アクターは、GC の `catch` の扱いに従い、次の呼び出しでシステムが終わる。**原典と違う**：原典は `preRestart` の panic を
-`PreRestartException` として publish し（`dungeon/FaultHandling.scala:104-108`）、`finally` で `clearActorFields`（`:109-111`）を
-したあと、`:114` で再起動を続ける（`toDie` が空ならその場で `finishRecreate`、空でなければ子を待ってから。上の段落）。原典のテストはこれに頼っている（`SupervisorSpec.scala:421-460`
-「attempt restart when exception during restart」。`EventFilter[PreRestartException]("Don't wanna!", occurrences = 1)` のあとも
-`Ping` に `PongMessage` を返す。同じケースは `PostRestartException` の 1 回も数えるので、#301 の形にも頼る）。この差は main からあり、
-#300 で入ったものではない。**直すのは [#336](https://github.com/j5ik2o/fraktor-ng-rs/issues/336)**（原典どおり `PreRestartException`
-を publish して再起動を続ける。#301 と同じ段の後に行う。#301 の本文は `post_restart` の失敗だけを扱い、`pre_restart` の panic は
-#336 が受け持つ）。#336 で直すときは、`pre_restart` の panic は `FailedFatally` を立てないことを前提に書く。
+**直した形（#336、2026-11-29。11.13.20）**：catcher のある系では、今のコードも `pre_restart` の panic を捕まえ、`FailedFatally` に
+当たる `fatal` を立てずに `:114` と同じ道を進む（`executor_value.rs:3994-4008`）。原典と違うのは出すイベントだけで、cause の名前が
+`RuntimeException` になり、cause の文が無い。直した形では、原典どおり `PreRestartException` の `Error`（cause の文は
+`<path>: exception in preRestart(<元の原因>, <メッセージ>)`、message は panic の文、source は失敗したアクター自身のパス）を publish
+して再起動を続ける（`dungeon/FaultHandling.scala:104-114`、`Actor.scala:225-236`）。原典のテストはこれに頼っている
+（`SupervisorSpec.scala:421-460`「attempt restart when exception during restart」。`EventFilter[PreRestartException]("Don't wanna!", occurrences = 1)`
+のあとも `Ping` に `PongMessage` を返す。同じケースは `PostRestartException` の 1 回も数えるので、green になるには #301 の形も要る）。
+`pre_restart` の panic は `FailedFatally` を立てない。Quint は `restartActor` の引数 `preOk` と負の対照 `PreRestartPanicAborts`、
+`PreRestartPanicFatal` で、この前提を毎回確かめる（11.13.20）。catcher の無い系（`ActorSystem::new`）では、`pre_restart` に限らず
+どの panic も段 3 の巻き戻りでシステムを終わらせる。**原典と違う**（原典はいつも捕まえる。`dungeon/FaultHandling.scala:102-108`）。
+直すのは #336。`no_std` の核はこの系で panic を捕まえられず、`std` のときの既定を変えるのは公開の既定の判断なので、直し方はこの設計
+では決めずに報告した（11.13.20）。
 
 `Creation` の待ちの間の取り置き：**正しい形の `run` では、`Creation` の待ちの間に `Recreate` を取っておく筋書きを、
 `actor_termination.qnt` は持たない。この仕様では、その筋書きを作れない**。c1 が `Creation` で待つ間（開始のやり直しで、前の
@@ -3471,7 +3476,7 @@ c1 が `Creation` で待ち、g がまだ子として残ることを固定する
 `sysStep("g", false)` を 1 手足して第 2 の `expect` を見る点が違う。**その差は `Creation` の待ちでの取り置きとその場での処理の差
 ではない**（`Creation` の待ちの間に `Recreate` が来る筋書きを作れないので、どちらの `run` もその状態を通らない。11.13.16）。
 
-`run` は全部で 46 本である（正しい形 19 本、負の対照 26 本、負の対照のモードの境 1 本。正しい形は、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest` を足した 19 本。負の対照は 4a の 11 本と 4b の 15 本で、`StopAtTheTail` が 2 本。境の 1 本は `untoldEscalationStillTellsAnEscalatedFailureTest` で、モードから始めるが、誤りの無い形でも通る。2026-11-28 に `UntoldEscalation` の 1 本を足し（45 本）、同日の直し 2 回目で境の 1 本を足した。それまでは 44 本、負の対照 25 本、4b の 14 本）。各 `run` の名前は `Test` で終わる（`scripts/quint-check-specs.sh` が確かめる）。
+`run` は全部で 50 本である（正しい形 21 本、負の対照 28 本、負の対照のモードの境 1 本。2026-11-29 に #336 の 4 本（正しい形 2 本、負の対照 2 本。11.13.20）を足した。それまでは 46 本（正しい形 19 本、負の対照 26 本、境 1 本）。46 本の版の正しい形は、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest` を足した 19 本。負の対照は 4a の 11 本と 4b の 15 本で、`StopAtTheTail` が 2 本。境の 1 本は `untoldEscalationStillTellsAnEscalatedFailureTest` で、モードから始めるが、誤りの無い形でも通る。2026-11-28 に `UntoldEscalation` の 1 本を足し（45 本）、同日の直し 2 回目で境の 1 本を足した。それまでは 44 本、負の対照 25 本、4b の 14 本）。各 `run` の名前は `Test` で終わる（`scripts/quint-check-specs.sh` が確かめる）。
 
 **探索の届く深さと、決まった筋書きの `run`**：CI の `quint run`（20 手・1 万本）は、筋書きの長い状態に届かないことがある。
 **24 本の負の対照の検出率は、42 本の版では測っていない**（段 4a の 31 本の版の計測のまま残っていた）。44 本の版では測ったが、
@@ -3506,8 +3511,9 @@ c1 が `Creation` で待ち、g がまだ子として残ることを固定する
 - all-for-one にできるのは p だけ（兄弟は c1 と c2）。ほかは one-for-one
 - ガーディアンの判断はその場で行い、decider の panic は、インスタンスのある子に `Resume(true)`、開始に失敗した子には何もしない
   （11.13.4）。4a の一覧の「監督の判断は 3 つで、all-for-one と `Kill` は入れない」は、この 3 行に置き換わる
-- 失敗するのは `receive`、生成（`Create` と、やり直しの作成）、decider の panic、`post_restart`（その場で止まる。11.13.6）だけ。
-  `pre_restart`、`post_stop`、子の終了のフックの失敗は入れない（11.13.15）。`post_restart` の失敗は、原典どおりの親の判断（#301）で
+- 失敗するのは `receive`、生成（`Create` と、やり直しの作成）、decider の panic、`post_restart`（その場で止まる。11.13.6）、
+  catcher の下の `pre_restart` の panic（#336。状態は panic が無かったときと同じ。11.13.20）だけ。
+  `post_stop`、子の終了のフックの失敗は入れない（11.13.15）。catcher の無い系の巻き戻りも入れない。`post_restart` の失敗は、原典どおりの親の判断（#301）で
   なく、段 4b の停止の形で書く
 - `spawn` は、親が `Creation` で待つ間は行わない（親にインスタンスが無く、外からの生成だけが作りうる。その子の suspend は原典でも
   解かれずに残る。11.13.7）。`Termination` で待つ親の下では、原典と同じく作らない（停止中の親は生成を断る）
@@ -3678,7 +3684,8 @@ assert のメッセージが期待と逆のことを書いている 2 か所（[
 | 再起動 | 子の `Failed` を取っておいたまま、または子を待つ間に `Recreate` を取っておいたまま、`post_restart` が失敗する | その実行の中で止まる。取っておいた `Failed` は判断されず、`Recreate` は回らず、閉じるときに捨てられる（11.13.6） |
 | 停止 | 子を待つ間に `Terminate` が届く | 理由が `Termination` になり、取っておいた `Recreate` などは閉じるときに捨てられる。開始に失敗して止まる途中のアクターに親の判断の `Recreate` が届いた場合は、原典は作り直す（**原典と違う**。11.13.8） |
 | 回復の深さ | #251 の 2 件 | 深さ 1（11.13.10） |
-| panic | catcher の無い decider の panic、`pre_restart` の panic | 段 3 の巻き戻り。次の呼び出しでシステムが終わる（今と同じ）。`pre_restart` の panic は原典で `FailedFatally` を立てない（原典は `PreRestartException` を publish して再起動を続ける。`dungeon/FaultHandling.scala:104-114`、`SupervisorSpec.scala:421-460`）ので、11.13.15 の (b)（`post_restart` の失敗）と混ぜない。4b も 4a と同じく扱う。**原典と違う**。直すのは #336（11.13.11 の「`pre_restart` の panic と `isFailedFatally`」） |
+| panic | catcher の無い系の panic（decider、`pre_restart` を含むどれも） | 段 3 の巻き戻り。次の呼び出しでシステムが終わる（今と同じ）。**原典と違う**（原典はいつも捕まえる。`dungeon/FaultHandling.scala:102-108`）。直すのは #336。`no_std` の核はこの系で捕まえられず、`std` のときの既定を変えるのは公開の既定の判断なので、直し方は決めずに報告した（11.13.20） |
+| panic | catcher のある系の `pre_restart` の panic | `PreRestartException` の `Error` を 1 回 publish し、panic が無かったときと同じに再起動を続ける。止めた子がいれば `Recreation` で待つ。`FailedFatally` は立てない（`dungeon/FaultHandling.scala:104-114`、`:299`、`SupervisorSpec.scala:421-460`）。11.13.15 の (b)（`post_restart` の失敗）と混ぜない。直したのは #336（11.13.20） |
 | 判断 | 失敗する親が、自分の子のために panic する（または `Stop` を返す）decider を持つ | その decider は、親自身の失敗の判断に加わらない。親の失敗は親の親の戦略（トップレベルなら生成のときの `default_strategy`）が判断し、既定なら再起動する。decider の panic による失敗は、いつも親に知らせる（11.13.4 の「判断するのは親の戦略だけ」。#319・#332） |
 | 速さ | 1 件ごとの送受信 | 経路は変わらない。失敗の無い実行では、`invoke` が `after_run` と `pending_decider_failures` を見なくなり、実行のあとの取り置きの見回りの比較も無くなる。§7.5 の S1〜S4 を測って報告する。止める基準ではない |
 
@@ -3701,7 +3708,8 @@ assert のメッセージが期待と逆のことを書いている 2 か所（[
   `Recreate` に変える。`FaultHandling.scala:141-144`）も要る。#254 の範囲の外として残す。段 4b の間は、今と同じく止めるが、列の
   末尾に `Terminate` を積む今の手順は取り置き（11.13.8）と噛み合わないので、その実行の中で `Terminate` を処理する手順に変える
   （11.13.6）。**#301 の完了の条件は、この (a)〜(c) を原典に合わせることと、`aFailedRestartOnlyStops`（11.13.11）と負の対照
-  `StopAtTheTail` を「段 4b の仮の性質」から原典の性質に置き換えることである**
+  `StopAtTheTail` を「段 4b の仮の性質」から原典の性質に置き換えることである**。そのとき、負の対照 `PreRestartPanicFatal`（#336。今は
+  `aFailedRestartOnlyStops` で見つける）を見つける性質も原典の形に置き換える（11.13.20）
   - 中将が [Issue #301](https://github.com/j5ik2o/fraktor-ng-rs/issues/301)（post_restart の失敗の扱いを原典どおりにする）に分けた（2026-11-27）
 - **ガーディアンをアクターにして、原典どおり user guardian の失敗を root guardian に判断させる**：段 4b の PR ではしない。
   11.13.4 の差は原典と違うので、#335 で原典どおりにする（`ActorSystemSpec` の該当 3 件の移植と一緒に）
@@ -3760,7 +3768,8 @@ PR #300 の設計の読み切り（890918a、Opus 5.5）と、DS41F の設計の
 変えていない。上の直しの中で振る舞いの理解が変わったのは #319・#332（判断する戦略）、#333（順）、#334（停止中の
 親）だが、モデルはもともと原典の側にあった：判断の方向はいつも判断する親が選び（`handleFailed` の `d`、`rootDecide` の `rd`）、
 `failActor` はいつも親に知らせ、子は集合で持ち、`Termination` で待つ親の下では `spawn` しない。#335（`rootDecide` の `DEscalate`）
-と #336（`pre_restart` の panic を入れない）は、原典と違う今の形を写したまま残す（11.13.4、11.13.11）。直したあと、設計の本文と
+と #336（`pre_restart` の panic を入れない）は、原典と違う今の形を写したまま残す（11.13.4、11.13.11）（あとで：#336 は 2026-11-29 に
+入れた。11.13.20）。直したあと、設計の本文と
 テストの面（11.13.12、11.13.13）を読み直し、モデルと食い違う記述が無いことを確かめた。
 
 **(a) わざと壊した版で、各不変条件が違反を返すか**（`invariant` を作る 23 個。再現は `scripts/quint_actor_termination_evidence.py`。下の「再現の手順」）：
@@ -3866,7 +3875,8 @@ PR #300 の設計の読み切り（890918a、Opus 5.5）と、DS41F の設計の
   `RESTARTS = 3`。CI は `quint run` の 20 手・1 万本（`scripts/quint-check-specs.sh`）と、46 本の `run`。この見直しでは、
   20 手・1 万本と 40 手・5 万本を流した（11.13.11 と 11.13.16 の深い計測は前のまま）
 - 見ていないもの：どの戦略の decider が判断するか（#319・#332）、子の並び（#333）、子ごとの再起動の数と窓、`Kill`、`pre_restart`
-  と `post_stop` と子の終了のフックの失敗（#334 の C11 の筋書き、#336）、root guardian と `/user` の失敗（#335）、`Creation` の待ちの
+  と `post_stop` と子の終了のフックの失敗（#334 の C11 の筋書き、#336）（あとで：catcher の下の `pre_restart` の panic は 2026-11-29 に入れた。
+  11.13.20）、root guardian と `/user` の失敗（#335）、`Creation` の待ちの
   間に外から届く `Recreate`（段 4c）、`Creation` で待つ親の下の外からの生成、Restart の許しを使い切る枝（この定数では届かない。
   上の (b)）、`mark_dying` をどの実行が書くか（前提 3。モデルは、
   親でない呼び手の停止については原典の側で `toDie` を書かない。親が `receive` で子を止める形はモデルに無い）、生成のときの戦略と親の戦略の優先（`speaks` を含む。#350、11.13.4）、`Termination`
@@ -3880,7 +3890,7 @@ repo の根で `npm ci` のあと、
 ```sh
 python3 scripts/quint_actor_termination_evidence.py mutants --seed 0x1                       # (a) 壊した写し 11 通り
 python3 scripts/quint_actor_termination_evidence.py controls                                 # (a) 負の対照の run を Fixed に
-python3 scripts/quint_actor_termination_evidence.py modes --repeat 3 --seed 0x1              # (a) 25 のモードからの探索
+python3 scripts/quint_actor_termination_evidence.py modes --repeat 3 --seed 0x1              # (a) 27 のモードからの探索（#336 の 2 つを含む）
 python3 scripts/quint_actor_termination_evidence.py witnesses --seed 0x1                     # (b) 20 手・1 万本
 python3 scripts/quint_actor_termination_evidence.py witnesses --seed 0x1 --steps 40 --samples 50000  # (b) 40 手・5 万本
 ```
@@ -4078,3 +4088,215 @@ DS41F の敵対的な読み（a842f1a・be66057 に対して）と、前回の�
 | `npm run check:aislop` | 指摘は `scripts/aislop-accepted.json` と一致 |
 
 Rust のコードは変えていないので、repo の Rust のビルドとテストは流していない（観測用の木だけで流した）。
+
+#### 11.13.20 #336：`pre_restart` の panic を原典どおりにする（2026-11-29）
+
+[Issue #336](https://github.com/j5ik2o/fraktor-ng-rs/issues/336)（点検の 8 番）の設計である。一時的なずれは、ほかの移植より先に戻す
+（元帥の決定、2026-11-28）。fraktor の行は main（e683bd2）、原典の行は Apache Pekko v2.0.0 のもの。
+
+**原典の振る舞い**：`faultRecreate`（`dungeon/FaultHandling.scala:92-118`）は、`preRestart` をいつも `try` で囲む。捕まえるかどうかを
+系で分けることはない。
+
+1. 失敗したメッセージ（`currentMessage`）を `optionalMessage` にする。無ければ `None`（`:101`）
+2. `if (!isFailedFatally) failedActor.aroundPreRestart(cause, optionalMessage)`（`:104`）
+3. 投げた例外（`handleNonFatalOrInterruptedException`）を `PreRestartException(self, e, cause, optionalMessage)` に包み、
+   `publish(Error(ex, self.path.toString, clazz(failedActor), e.getMessage))` で出す（`:105-108`）。親には送らない
+   （`Actor.scala:213-217` の doc：「this exception is not propagated to the supervisor ... only visible as log entry on the event
+   stream」）
+4. `finally` で `clearActorFields(failedActor, recreate = true)`（`:109-111`）
+5. `:113` の assert のあと、`setChildrenTerminationReason(ChildrenContainer.Recreation(cause))` が偽ならその場で `finishRecreate`、
+   真なら止めた子を待つ（`:114`）。panic が無かったときと同じ道である
+
+`FailedFatally` は立てない。立てるのは `:299`（`finishRecreate` の `catch`）だけである（11.13.11）。
+
+`PreRestartException`（`Actor.scala:225-236`）は `ActorInitializationException` の下の型である。`getCause` は `preRestart` が投げた
+例外で、`getMessage` は次の文になる。先頭の `<path>: ` は `enrichedMessage`（`:203-204`）が付ける。
+
+```text
+<path>: exception in preRestart(<originalCause.getClass>, <m.getClass または None>)
+```
+
+publish する `Error` は、cause が `PreRestartException`、log source が失敗したアクター自身のパス、message が `preRestart` の例外の
+`getMessage`（`SupervisorSpec` では `Don't wanna!`）になる。`EventFilter[PreRestartException]("Don't wanna!")` が当たるのは、
+`throwable.isInstance(cause)` のうえで `msg` か `cause.getMessage` が合うときである（`TestEventListener.scala:332-336`）。
+
+**fraktor の今**：
+
+- 再起動の前半は `fault_recreate`（`executor_value.rs:3969-4014`）。`pre_restart` は catcher があれば catcher の下で、無ければ
+  直接呼ぶ（`:3983-3992`）
+- catcher のある系（`ActorSystem::with_failure_catcher`、移植テストの `FraktorSpec`）では、panic は `RunOutcome::Failed` になる。
+  `:3994-3996` で `publish_child_failure(&target, RUNTIME_CAUSE, &message)` を 1 回出し（cause の名前は `RuntimeException`、
+  cause の文は無い）、`:4000` 以降は panic が無かったときと同じに進む。再起動は続き、`fatal`（`FailedFatally` に当たる）も立たない。
+  **原典との差は、出すイベントの cause の名前と cause の文だけである**
+- catcher の無い系（`ActorSystem::new`、`actor_system_value.rs:103-105`。doc の `:153-158` が「has no catcher and lets a panic out」と
+  書く）では、panic が `fault_recreate` から巻き戻る。`Lent::drop`（`:4209-4216`）が `mark_fatal`（`:3288`）を呼び、次の `lend`
+  （`:3305-3309`）が `stop_all`（`:3241`）でシステムを終わらせる
+- どちらの系にも `PreRestartException` に当たる型もイベントも無い
+
+実測（2026-11-29。e683bd2 の使い捨ての worktree にテストを置いて実行し、worktree ごと消した）：
+
+| 筋書き | 出た `Error`（順に。source はどれも子のパス） | そのあと |
+|:---|:---|:---|
+| catcher あり。`SupervisorSpec.scala:421-460` の写し（1 つ目の個体の `pre_restart` が panic、2 つ目の個体を作る recipe が panic） | `RuntimeException`「Expected」、`RuntimeException`「Don't wanna!」、`RuntimeException`「Don't wanna!」。cause の文はどれも無い | `Ping` に答えが無い（子は止まっている。#301）。作った個体は 2。システムは終わらない |
+| catcher あり。上の写しで recipe が失敗しない形 | `RuntimeException`「Expected」、`RuntimeException`「Don't wanna!」 | `Ping` に `pong` が返る |
+| catcher なし。all-for-one の子に `Kill`、子の `pre_restart` が panic | なし | `run_until_idle()` が巻き戻り、次の `is_terminated()` が真。`post_restart` は 0 回（下調べの 18f6690 と同じ） |
+
+**直した形（catcher のある系）**：出すイベントを原典の `PreRestartException` の形にする。それ以外は変えない。後半へ進む条件
+（`:4000-4008`）、`fatal` を立てないこと、`sender()`（`:3982`。#311）、stash を戻す位置（`:3976`）は今のままである。
+
+| 欄 | 値 | 原典 |
+|:---|:---|:---|
+| cause の名前 | `PreRestartException` | `FaultHandling.scala:106` |
+| cause の文（`cause_message`） | `{失敗したアクターのパス}: exception in preRestart(class {元の原因の名前}, {メッセージ})`。{メッセージ} は、失敗したメッセージがあれば `class {その型の名前}`、無ければ `None` | `Actor.scala:203-204・232-235` |
+| message | `pre_restart` の panic の文（`UnwindCatcher` が payload から読む文。`adaptor/unwind_catcher.rs:52-60`） | `FaultHandling.scala:107` の `e.getMessage` |
+| log source | 失敗したアクター自身のパス | `:107` の `self.path.toString` |
+| log class | `ACTOR_LOG_CLASS`（`executor_value.rs:91`。今の `failure_reason` と同じ） | `:107` の `clazz(failedActor)` |
+| 届け先 | event stream と event sink に同じ 1 件（今の `publish_child_failure` と同じ道）。親には送らない | `:107` |
+
+- {元の原因の名前} は `RestartCause.cause_name`（`dispatch/system_message.rs:48-53`）。`receive` の panic なら `RuntimeException`、
+  `Kill` なら `ActorKilledException` である
+- {その型の名前} は `Message::payload_type_name`（`message/message_value.rs:227`。Rust の `type_name`）。`Kill` も port では `&str` の
+  メッセージなので `class &str` になる
+- 「失敗したメッセージ」の寿命は `failed_sender`（`actor_cell.rs:49`）と同じにする。書くのは `Kill`（`executor_value.rs:3048`）と
+  `receive` の失敗（`:3080`）、消すのは実行の始め（`:3008`）と後半（`:4037`）。開始の失敗（`:2190`）は `fault_create` に行くので、
+  `pre_restart` は走らない。all-for-one の兄弟と、親の後半が `Recreate` を送る生き残りには、失敗したメッセージが無いので `None` に
+  なる。原典も、成功した `invoke` が `currentMessage` を `null` に戻す（`ActorCell.scala:578`）ので `None` である
+- **環境の違い（JVM 固有）**：`class ` の後ろは JVM のクラス名（`class java.lang.RuntimeException`、
+  `class org.apache.pekko.actor.SupervisorSpec$DieReply$`）にならず、port の名前になる。差の一覧（`docs/pekko-differences.md`）に
+  行が無いので、足すことを報告した
+
+**catcher の無い系（原典と違う。直すのは #336、原典の行は `dungeon/FaultHandling.scala:102-108`。直し方はこの設計では決めず、報告した）**：
+核（`fraktor-actor` の kernel）は `no_std` で書かれ（`lib.rs:3`）、panic は
+`FailureCatcher` の port（`supervision/failure_catcher.rs:21-31`）を通してしか捕まえられない。catcher の無い系では、`receive`、
+`pre_start`、recipe、decider、`pre_restart`、`post_stop` のどの panic も巻き戻り、システムが終わる。`pre_restart` だけの話ではない。
+
+- `no_std` の核の中で `pre_restart` の panic だけを捕まえることは、`catch_unwind` が無いのでできない（Rust で同じ振る舞いを作れない
+  部分）
+- `std` のときに `ActorSystem::new` が既定で `UnwindCatcher` を入れれば、原典の「いつも捕まえる」に近づく。ただしこれは、doc に
+  書いてある公開の既定（`actor_system_value.rs:153-158`）を変える判断なので、書かずに報告した
+- 差の一覧には catcher の無い系の行が無い。#336 の行（「`pre_restart` の panic で段 3 の巻き戻りによりシステムを終わらせる」）は、
+  この系の振る舞いを書いている。上の直しが入っても、この系の振る舞いは変わらない。そのため、行を閉じられるかどうかも人間に
+  報告した
+
+**直す関数と枝**（本番は muse が直す）：
+
+1. `ActorCell`（`actor_cell.rs:40-52`）に、失敗したメッセージの型の名前を持つ欄（`Option<&'static str>`）を足す。読む口と書く口は
+   `failed_sender`（`:273-280`）と並べる
+2. `Executor::invoke`：`:3008` で `failed_sender` と一緒に消す。`:3048`（`Kill`）で `message.payload_type_name()` を書く。`:3073` の
+   `cell.receive` は `message` を受け取ってしまうので、その前に型の名前を取っておき、`:3080` で書く
+3. `finish_recreate`：`:4037` で `failed_sender` と一緒に消す
+4. `fault_recreate` の `:3994-3996`：`publish_child_failure(&target, RUNTIME_CAUSE, &message)` をやめ、上の表の `Error` を作って
+   出す。作り方は `failure_reason`（`:4076-4089`）の `ActorInitializationException` の枝と同じく `Error::with_cause_and_message`
+   （`Logging/error.rs:122`）を使う。cause の名前の定数は `:71-91` の並びに足す。出す道（stream と sink に同じ 1 件）は
+   `publish_child_failure`（`:4099-4108`）と分け合う。関数の分け方は muse が決める
+   この枝には、上書きした `pre_restart` の panic のほか、既定の `pre_restart` が呼ぶ `post_stop` の panic も来る。変える所は同じで、
+   分けない（原典も `aroundPreRestart` の中の例外をすべて `PreRestartException` にする）
+5. 変えない所：catcher の無い枝（`:3987-3990`）、`:4000-4008`、`hook_sender`（`:3982`）
+
+公開 API は変わらない。`Error` の型と公開の作り方はそのままで、`with_cause_and_message` は `pub(crate)` である。変わるのは出る
+イベントの中身で、`pre_restart` の panic の `Error` の cause の名前が `RuntimeException` から `PreRestartException` になり、cause の
+文が付く。repo に CHANGELOG のファイルは無いので、1 行は書いていない（報告した）。
+
+既定の `pre_restart`（`actor_trait.rs:76-79`）は、子を止めたあと `post_stop_with_context` を呼ぶ。そのため、`pre_restart` を上書き
+しないアクターの `post_stop` が再起動の中で panic したときも、同じ `:3994-3996` に来て、直したあとは `PreRestartException` になる。
+原典の既定の `preRestart` も `postStop()` を呼ぶ（`Actor.scala:627-633`）ので、`aroundPreRestart` の中の例外として同じく
+`PreRestartException` になる。原典どおりである。
+
+今のテストへの影響：無い。e683bd2 の使い捨ての worktree に試作のイベントの直し（下の「試作で比べたもの」の 1 行目）を入れ、
+`cargo test -p fraktor-actor -p fraktor-testkit --no-fail-fast` を流した（2026-11-29）。149 本の test binary で 1709 件が通り、落ちた
+ものは 0 件（ignored 2 件は前からのもの）。stop hook が panic するテストは `actor_life_cycle_spec.rs:202-209` の `PostStopThrowingActor`
+だけで、これは再起動でなく停止の筋書きなので `pre_restart` を通らない。worktree は消した。
+
+**テストの担当（Sonnet）への申し送り**：どれも catcher のある系（`FraktorSpec`）で書く。fraktor の `EventFilter::typed` は cause の
+名前を完全一致で比べる（`fraktor-testkit/src/event_filter/event_filter_value.rs:131`）。原典の `isInstance` と違い、
+`typed("ActorInitializationException")` は `PreRestartException` に当たらないので、`typed("PreRestartException")` で数える（この
+filter の差は #336 では直さない。差の一覧にも無いので報告した）。
+
+| # | 入力 | 期待 | 今（e683bd2） | green になる時 |
+|:---|:---|:---|:---|:---|
+| T1 | 原典 `SupervisorSpec.scala:421-460` の写し。one-for-one（3 回、10 秒、すべて Restart）の親の下の子。個体の番号 `init` を recipe で数え、`init % 3 == 1` の recipe が「Don't wanna!」で panic、`init % 3 == 0` の個体の `pre_restart` が「Don't wanna!」で panic、`receive` は `DieReply` に答えてから「Expected」で panic、`Ping` に `PongMessage` を返す | `filterEvents` の 3 つが各 1 回：`typed("RuntimeException").with_message("Expected")`、`typed("PreRestartException").with_message("Don't wanna!")`、`typed("PostRestartException").with_message("Don't wanna!")`。そのあと `Ping` に `PongMessage`、`inits == 3`。順は、原典の筋を追うと「Expected」（親の `logFailure`）、`PreRestartException`（子の `faultRecreate`）、`PostRestartException`（`:301` の `Failed` を受けた親の `logFailure`。message は `getCause.getMessage`、`actor/FaultHandling.scala:406-418`） | red。3 つとも `RuntimeException`、`Ping` に答えが無い、`inits == 2`（上の実測） | #336 だけでは green にならない。2 つ目の個体の失敗を親の判断にする #301 が要る（11.13.6 の「3 が失敗したとき」）。#336 の直しのあとは、2 つ目の `Error` が `PreRestartException` になり、3 つ目は `RuntimeException` のまま、`Ping` に答えが無い（試作で実測） |
+| T2 | T1 から recipe の panic だけを除いた形（原典には無い。#336 だけを固定するための写し） | `typed("PreRestartException").with_message("Don't wanna!")` が 1 回、`typed("RuntimeException").with_message("Don't wanna!")` が 0 回、`typed("RuntimeException").with_message("Expected")` が 1 回。そのあと `Ping` に `PongMessage`、`inits == 2`、システムは終わらない | red（`RuntimeException`「Don't wanna!」が 1 回） | #336 |
+| T3 | T2 の `PreRestartException` の `Error` を event stream で受けて中身を読む | cause の文が `{子のパス}: exception in preRestart(class RuntimeException, class {DieReply に当たる型の type_name})`、log source が子のパス、message が `Don't wanna!`。stream での順は「Expected」が先 | red（cause の名前が違い、cause の文が無い） | #336 |
+| T4 | all-for-one で、失敗しなかった兄弟の `pre_restart` が panic する | 兄弟の `PreRestartException` の cause の文が `..., None)` で終わる。兄弟も再起動し（`post_restart` 1 回）、そのあとメッセージを処理する | red（`RuntimeException`） | #336 |
+| T5 | 子を止める `pre_restart`（既定の形の `context.stop_children()` のあと）が panic する | 止めた子の `post_stop` のあとで親の `post_restart` が走る（`Recreation` で待つ。`FaultHandling.scala:114`）。`PreRestartException` は 1 回 | `PreRestartException` の所だけ red | #336 |
+| T6 | `Kill` で再起動に入る筋書き（all-for-one の既定の decider は `Kill` でも Restart）で `pre_restart` が panic する | cause の文が `... preRestart(class ActorKilledException, class &str)`、再起動は続く | red（`RuntimeException`） | #336 |
+| T7 | `pre_restart` を上書きせず、`post_stop` が panic する子を、`receive` の失敗で再起動する（既定の `pre_restart` が `post_stop_with_context` を呼ぶ。`actor_trait.rs:76-79`） | `typed("PreRestartException")` に `post_stop` の panic の文で 1 回当たる。cause の文は `... preRestart(class RuntimeException, class {失敗したメッセージの型})`。再起動は続き、新しい個体の `post_restart` が走る（原典の既定の `preRestart` が `postStop()` を呼ぶ。`Actor.scala:627-633`） | red（`RuntimeException`） | #336 |
+
+原典の出力の文と順は、原典のコードを追って書いた（原典のテストは走らせていない）。T1 の `inits == 3` は、3 つ目の個体が
+`preRestart` を飛ばした再起動で作られることから来る（`:104` の `isFailedFatally`、11.13.6 の「原典で 3 が失敗したときに起きること」）。
+T1 を #336 の PR に入れるか、#301 と一緒に入れるかは人間が決める（台帳の `SupervisorSpec` は `ledger/nodes.yaml` で `unported`、
+`pending` のまま）。報告した。
+
+**Quint**：`actor_termination.qnt` を直した（新しい `.qnt` は書かない）。直した形は、catcher のある系の状態遷移を変えない（イベントは
+状態ではない）。それでも入れたのは、「`pre_restart` の panic は再起動を止めず、`FailedFatally` を立てない」という #336 の前提を、
+決まった筋書きと負の対照で毎回確かめるためである。
+
+- `restartActor` に引数 `preOk` を足した。偽が、catcher の下で panic する `pre_restart` である。`Fixed` では、`preOk` が偽でも真の
+  ときと同じ世界になる（止めた子を待ち、`fatal` を立てない）
+- `runSys` を `runSysWith(n, ok, d, rd, stopKids, preOk)` にし、`runSys` は `preOk` を真にした形として残した（今までの `run` は
+  書き換えていない）
+- `step` は、`Recreate` では使わない `d` を流用し、`d == DEscalate` を panic する `pre_restart` とした（失敗の予算 `fails` がある間
+  だけ）。`preOk` に専用の `nondet` を足す形は、20 手・1 万本の探索が 1.6〜2.2 倍遅くなった（下の試作）
+- 負の対照のモードを 2 つ足した：`PreRestartPanicAborts`（panic で再起動が終わり、子の待ちも後半も来ない）、`PreRestartPanicFatal`
+  （panic で `FailedFatally` を立てる。原典では `:299` だけが立てる）
+- `run` を 4 本足した（正しい形 2 本、負の対照 2 本）。全部で 50 本（正しい形 21 本、負の対照 28 本、境 1 本）
+
+| `run` | 確かめること |
+|:---|:---|
+| `aPanickingPreRestartStillRestartsTest` | ガーディアンの下の p の `receive` が失敗し、`Recreate` の `pre_restart` が panic する。p は作り直され（`restarts == 1`）、suspend は 0、`fatal` は偽で、もう一度メッセージを処理する |
+| `aPanickingPreRestartWaitsForTheChildrenItStoppedTest` | 子を止めてから panic した `pre_restart` は `Recreation` で子を待ち、子が閉じたあとで後半が走る（`FaultHandling.scala:114`） |
+| `preRestartPanicAbortsLeavesTheActorSuspendedTest` | `PreRestartPanicAborts` で、p が suspend のまま残る（`settledMeansResumed` が破れる） |
+| `preRestartPanicFatalRunsALaterRecreateTest` | `PreRestartPanicFatal` で、`fatal` の p が次の失敗の `Recreate` を処理する（`aFailedRestartOnlyStops` が破れる） |
+
+(a) わざと壊した版で違反するか（2026-11-29、quint 0.32.0、seed `0x1`。`scripts/quint_actor_termination_evidence.py`）：
+
+| 検査 | 結果 |
+|:---|:---|
+| `modes --repeat 3`（20 手・1 万本） | `PreRestartPanicAborts` 3/3、`PreRestartPanicFatal` 3/3。違反する不変条件は、前者が `settledMeansResumed`、後者が `aFailedRestartOnlyStops`（コミットした `.qnt` の `init` をそのモードにした写しで、不変条件を 1 つずつ指定した `quint run`、20 手・1 万本、seed `0x2`。`settledMeansResumed`、`aFailedRestartOnlyStops`、`postStopOnce`、`waitsEnd` の 4 つを流し、違反したのは前者が `settledMeansResumed` だけ、後者が `aFailedRestartOnlyStops` だけ）。前からの 25 のモードは、`DropRecreateWhileWaiting`、`IgnoreUndecidedRecreate`、`NoChildCheck`、`ResumeWithoutCause` が 0/3、ほかは 3/3（11.13.11 の「探索の届く深さ」のとおり seed で変わる） |
+| `controls` | 負の対照の `run` 28 本を `Fixed` に書き換えた写しで、足した 2 本も落ちる。期待と違う行なし |
+| 正しい形の `run` を誤りのモードから始めた写し（コミットした `.qnt` から作った写しで `quint test`） | `aPanickingPreRestartStillRestartsTest` は両方のモードで落ちる。`aPanickingPreRestartWaitsForTheChildrenItStoppedTest` は `PreRestartPanicAborts` で落ち、`PreRestartPanicFatal` では通る（その筋書きは `fatal` を読む手を含まない） |
+| `mutants` | 11 通りとも期待どおり（前と同じ） |
+
+(b) 各 action と枝が起きるか（`witnesses --seed 0x1`、20 手・1 万本）：`runSys` の `Recreate` の枝に、panic する `pre_restart` の
+3 つを足した。`sys_recreatePreRestartPanicsAtOnce` 33 本、`sys_recreatePreRestartPanicsWaits` 36 本、
+`sys_recreatePreRestartPanicsPostRestartFails` 29 本。panic の無い同じ枝は 103 本、109 本、52 本。
+
+(c) 本番との対応：
+
+| モデル | 本番 |
+|:---|:---|
+| `runSysWith` の引数 `preOk` | `fault_recreate` の catcher の答え（`executor_value.rs:3983-3992`）。偽が `RunOutcome::Failed`。直したあとは、この枝が `PreRestartException` を出す（上の「直す関数と枝」の 4） |
+| `restartActor` の `preOk` が偽のときも `fatal` を立てないこと | `fault_recreate` が `suppress_post_stop` も後半の失敗の枝も通らずに `:4000` へ進むこと |
+| `restartActor` の `preOk` が偽のときも子を待つこと | `:4000-4008`（`dying` が空でなければ `WaitReason::Recreation`、空ならその場で `finish_recreate`） |
+| `PreRestartPanicAborts`、`PreRestartPanicFatal` | 本番に無い形（muse が踏みうる誤り。panic の枝で `return` する、`finish_recreate` の失敗の枝を流用する） |
+
+(d) 検査の範囲と見られないもの：
+
+- 範囲は 11.13.17 の (d) と同じ（木、予算、CI の 20 手・1 万本）。`run` は 50 本になった
+- 見られないもの：出るイベント（cause の名前、cause の文、数、順）。モデルはイベントを状態に持たないので、T1〜T7 のテストで
+  確かめる。catcher の無い系の巻き戻り（モデルは catcher のある系だけを書く）。失敗したメッセージの型の寿命。`PreRestartPanicFatal`
+  を見つける `aFailedRestartOnlyStops` は段 4b の仮の性質（11.13.11）なので、#301 でその性質を原典の形に置き換えるときに、この
+  モードを見つける性質も置き換える（下の #301）
+- 探索は抜き取りで、違反が出なかったことは「流した範囲で反例を見なかった」という意味である
+
+**試作で比べたもの**（使い捨ての worktree。repo には入れず、worktree ごと消した）：
+
+| 比べたもの | 結果 | 採ったもの |
+|:---|:---|:---|
+| イベントの形（`fault_recreate` の publish を上の表の形に替え、`ActorCell` に失敗したメッセージの型の名前を足した） | T1 の写しで、2 つ目の `Error` が `PreRestartException`、cause の文が `pekko://Proto336/user/$0/dying: exception in preRestart(class RuntimeException, class &str)`、source が子のパス、message が `Don't wanna!` になった。T2 の写しで `Ping` に `pong` が返った | この形 |
+| Quint：直さない／`preOk` に専用の `nondet` を足す／`d` を流用する | 直さない形は、「panic でも再起動が続く」を確かめる手が無い。専用の `nondet` は、`Fixed` の 20 手・1 万本が 27〜30 秒から 46〜60 秒になった（同じ seed、同じ負荷で 3 組）。`d` の流用は 27〜30 秒のまま（差なし）。どちらも 2 つのモードを 3/3 で見つけた | `d` の流用 |
+
+**#301・#335・#311 との境界**：
+
+- **#301**（`post_restart` の失敗を原典どおり親の判断にする）：#336 は前半の panic の扱いだけを変え、後半の失敗の枝（`:4060-4069`）
+  には触れない。#301 で `FailedFatally` が入ると、`:104` の `if (!isFailedFatally)` で `pre_restart` そのものを飛ばすことになる。
+  飛ばしたときは `PreRestartException` も出ない（catcher の中で走るものが無い）。そのため、publish は「`pre_restart` を走らせて
+  panic した」ときだけにしておく（上の 4 の形）。T1 の green は #301 を待つ。Quint の `PreRestartPanicFatal` を見つける性質は、#301 が
+  `aFailedRestartOnlyStops` と `StopAtTheTail` を見直すときに一緒に直す（11.13.15 の #301 の完了の条件に足す）
+- **#335**（ガーディアン自身の失敗）：`PreRestartException` は親に送らないので、誰が判断するかは変わらない。今のガーディアンには
+  セルが無く、`pre_restart` を持たない。#335 でガーディアンをアクターにすると、その `pre_restart` の panic も同じ `fault_recreate` を
+  通り、直した形がそのまま当たる
+- **#311**（巻き込まれて再起動する兄弟の `pre_restart` の `sender()`）：兄弟の「失敗したメッセージ」が無いことは、原典では
+  `currentMessage` が `null` であることの一面で、`sender()` が dead letters になるのと同じ所から来る（`ActorCell.scala:615-618`）。
+  直した形は兄弟のメッセージを `None` にするので、ここは原典と合う。#311 は sender の側だけを直し、`failed_sender` と型の名前の欄
+  の寿命をそろえたままにする（片方だけを直さない）
