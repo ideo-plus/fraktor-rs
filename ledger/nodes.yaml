@@ -1728,7 +1728,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典246件を7群に分けて移植する（docs/design/issue-190-bytestring.md）。群1（43件）を移した。群2〜6と、群7のうち直列化以外の26件は未移植。群7の Java 直列化7件（ByteStringSpec.scala 2461-2527行）は除外にせず数からも外さず、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）。L2280 は原典の !isReadOnly を確かめていない（#428）
+    reason: 原典246件を7群に分けて移植する（docs/design/issue-190-bytestring.md）。群1の43件のうち、L2280（#428）を除く42件を移した。群2〜6と、群7のうち直列化以外の26件は未移植。群7の Java 直列化7件（ByteStringSpec.scala 2461-2527行）は除外にせず数からも外さず、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）。L2280 は原典の !isReadOnly を確かめていない（#428）
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -3349,7 +3349,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: 未処理の警告のケースは接頭辞だけで確かめ、原典の文面との差（#318）を隠している
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-terminated', 'event-filter', 'await-assert']
     premise_flags: []
@@ -3358,8 +3358,8 @@ nodes:
     coverage: approx
   cases:
     total: 8
-    ported: 7
-    passing: 7
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-actor
