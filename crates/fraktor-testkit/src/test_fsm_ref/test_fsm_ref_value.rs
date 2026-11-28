@@ -27,7 +27,7 @@ use std::sync::Arc;
 use fraktor_actor::kernel::actor::test_support::FsmControl;
 use fraktor_actor::kernel::actor::test_support::FsmHandle;
 use fraktor_actor::kernel::actor::test_support::FsmTimerKind;
-use fraktor_actor::kernel::actor::{ActorCreationError, Fsm, Props};
+use fraktor_actor::kernel::actor::{fsm_timer_too_far_message, ActorCreationError, Fsm, Props, FSM_TIMER_MAX_DELAY};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
@@ -52,6 +52,10 @@ pub struct TestFsmRef<S, D> {
   stop_driver: Arc<AtomicBool>,
   _machine: PhantomData<(S, D)>,
 }
+
+/// `Long.MaxValue` nanoseconds, Pekko's `SomeMaxFiniteDuration`: a
+/// timeout of exactly this length arms nothing and does not panic.
+const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
 
 impl<S, D> Drop for TestFsmRef<S, D> {
   fn drop(&mut self) {
@@ -225,6 +229,26 @@ where
     Ok(Self { actor_ref, handle, name, supervisor, stop_driver, _machine: PhantomData })
   }
 
+  /// Returns whether the machine has stopped for good, by the flag
+  /// its termination callback sets and by the mailbox's closure, read
+  /// without taking any lock, as Pekko's `isTerminated` reads
+  /// `mailbox.isClosed`: the flag alone does not stand when the whole
+  /// system ends, whose `stop_all` closes every mailbox but runs no
+  /// termination callback. Reading the mailbox never borrows the
+  /// system, so an accessor called from inside an actor, or from
+  /// another thread while the system is lent out, still answers.
+  fn actor_gone(&self) -> bool {
+    self.stop_driver.load(Ordering::Relaxed) || self.actor_ref.is_mailbox_closed()
+  }
+
+  /// Panics as Pekko's `underlyingActor` does once the machine has
+  /// stopped. Every accessor that goes through it calls this first.
+  fn check_not_terminated(&self) {
+    if self.actor_gone() {
+      panic!("underlying actor is terminated");
+    }
+  }
+
   fn send_control(&self, control: FsmControl<S, D>) {
     self.actor_ref.tell(control, self.actor_ref.clone());
   }
@@ -254,14 +278,26 @@ where
   /// Returns the current state name.
   ///
   /// Mirrors `TestFSMRef.stateName`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, as Pekko's `underlyingActor` throws then.
   pub fn state_name(&self) -> S {
+    self.check_not_terminated();
     self.handle.state_name().expect("the machine has written its starting state")
   }
 
   /// Returns a copy of the current state data.
   ///
   /// Mirrors `TestFSMRef.stateData`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, as Pekko's `underlyingActor` throws then.
   pub fn state_data(&self) -> D {
+    self.check_not_terminated();
     self.handle.state_data().expect("the machine has written its starting state")
   }
 
@@ -270,28 +306,71 @@ where
   /// `timeout` is given.
   ///
   /// Mirrors `TestFSMRef.setState`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped. Panics with Pekko's `checkMaxDelay` text when
+  /// `timeout` is over `FSM_TIMER_MAX_DELAY`, after the control
+  /// message has been sent, as Pekko's `setState` throws after
+  /// `makeTransition` has made the move; a move into a state with no
+  /// state function, and a timeout of `i64::MAX` nanoseconds, do not
+  /// panic, as the original arms nothing on those paths.
   pub fn set_state(&self, state_name: Option<S>, state_data: Option<D>, timeout: Option<Duration>) {
+    self.check_not_terminated();
+    let target = match &state_name {
+      | Some(state) => Some(state.clone()),
+      | None => self.handle.state_name(),
+    };
     let sequence = self.handle.allocate_sequence();
     let data = state_data.map(|data| Arc::new(Mutex::new(Some(data))));
     self.send_control(FsmControl::SetState { sequence, state: state_name, data, timeout });
+    if let Some(delay) = timeout {
+      let has_function = target.as_ref().map(|state| self.handle.has_state_function(state)).unwrap_or(false);
+      if has_function && delay != SOME_MAX_FINITE_DURATION && delay > FSM_TIMER_MAX_DELAY {
+        panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay));
+      }
+    }
   }
 
   /// Mirrors `TestFSMRef.startTimerWithFixedDelay`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, and with Pekko's `checkMaxDelay` text when `delay`
+  /// is over `FSM_TIMER_MAX_DELAY`, after the control message has
+  /// been sent.
   pub fn start_timer_with_fixed_delay(&self, name: &str, message: Message, delay: Duration) {
     self.start_timer(name, message, delay, FsmTimerKind::FixedDelay);
   }
 
   /// Mirrors `TestFSMRef.startTimerAtFixedRate`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, and with Pekko's `checkMaxDelay` text when
+  /// `interval` is over `FSM_TIMER_MAX_DELAY`, after the control
+  /// message has been sent.
   pub fn start_timer_at_fixed_rate(&self, name: &str, message: Message, interval: Duration) {
     self.start_timer(name, message, interval, FsmTimerKind::FixedRate);
   }
 
   /// Mirrors `TestFSMRef.startSingleTimer`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, and with Pekko's `checkMaxDelay` text when `delay`
+  /// is over `FSM_TIMER_MAX_DELAY`, after the control message has
+  /// been sent.
   pub fn start_single_timer(&self, name: &str, message: Message, delay: Duration) {
     self.start_timer(name, message, delay, FsmTimerKind::Single);
   }
 
   fn start_timer(&self, name: &str, message: Message, delay: Duration, kind: FsmTimerKind) {
+    self.check_not_terminated();
     // The same condition `FsmView` puts on its repeating timers: a fixed delay
     // or fixed rate of zero would fire without end, which Pekko's scheduler
     // rejects. The check runs before the control message is sent, so the
@@ -305,21 +384,42 @@ where
     }
     let sequence = self.handle.allocate_sequence();
     self.send_control(FsmControl::StartTimer { sequence, name: name.to_string(), kind, message, delay });
+    if delay > FSM_TIMER_MAX_DELAY {
+      panic!("{}", fsm_timer_too_far_message(&format!("FSM timer {name}"), delay));
+    }
   }
 
   /// Mirrors `TestFSMRef.cancelTimer`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, as Pekko's `underlyingActor` throws then.
   pub fn cancel_timer(&self, name: &str) {
+    self.check_not_terminated();
     let sequence = self.handle.allocate_sequence();
     self.send_control(FsmControl::CancelTimer { sequence, name: name.to_string() });
   }
 
   /// Mirrors `TestFSMRef.isTimerActive`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, as Pekko's `underlyingActor` throws then.
   pub fn is_timer_active(&self, name: &str) -> bool {
+    self.check_not_terminated();
     self.handle.is_timer_active(name)
   }
 
   /// Mirrors `TestFSMRef.isStateTimerActive`.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, as Pekko's `underlyingActor` throws then.
   pub fn is_state_timer_active(&self) -> bool {
+    self.check_not_terminated();
     self.handle.is_state_timer_active()
   }
 

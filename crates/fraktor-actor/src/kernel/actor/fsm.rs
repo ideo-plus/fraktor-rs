@@ -25,8 +25,11 @@ use portable_atomic::AtomicU64;
 use portable_atomic::Ordering;
 
 use crate::kernel::actor::fsm_state::UnhandledChange;
+use crate::kernel::actor::fsm_view::fsm_timer_too_far_message;
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
+use crate::kernel::actor::fsm_view::FSM_TIMER_MAX_DELAY;
+
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmControl;
 #[cfg(feature = "test-support")]
@@ -51,6 +54,15 @@ use crate::kernel::actor::UnsubscribeTransitionCallBack;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+
+#[cfg(all(test, feature = "test-support"))]
+#[path = "fsm_test.rs"]
+mod tests;
+
+/// The state timeout Pekko treats as "effectively disable": `forMax`
+/// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
+/// `makeTransition` arms nothing for, instead of scheduling it.
+const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
 
 /// The counter machine instance identities come from.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -121,7 +133,7 @@ pub struct Fsm<S, D> {
   timer_state: Arc<spin::Mutex<FsmTimerState>>,
   instance_id: u64,
   state_generation: u64,
-  state_timer_armed: Option<u64>,
+  stop_reason_recorded: bool,
   state_display: Option<fn(&S) -> String>,
   #[cfg(feature = "test-support")]
   handle: Option<FsmHandle<S, D>>,
@@ -148,7 +160,7 @@ where
       timer_state: Arc::new(spin::Mutex::new(FsmTimerState::new())),
       instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
       state_generation: 0,
-      state_timer_armed: None,
+      stop_reason_recorded: false,
       state_display: None,
       #[cfg(feature = "test-support")]
       handle: None,
@@ -197,6 +209,8 @@ where
       | Some((state, data)) => handle.install(Some((state, data)), cloner),
       | None => handle.install(None, cloner),
     }
+    let state_names: Vec<S> = self.state_functions.iter().map(|(name, _)| name.clone()).collect();
+    handle.set_state_names(state_names);
     self.handle = Some(handle);
   }
 
@@ -227,6 +241,14 @@ where
   /// and the timeouts compose as `timeout.or(existing)`: a registration
   /// with a timeout replaces the state's timeout, and one without
   /// keeps it.
+  ///
+  /// Registering a timeout does not check it: a timeout over
+  /// [`FSM_TIMER_MAX_DELAY`](crate::kernel::actor::FSM_TIMER_MAX_DELAY)
+  /// panics when a transition enters the state and arms it, as
+  /// Pekko's scheduler rejects it at that point. A registered timeout
+  /// of exactly `i64::MAX` nanoseconds also tries to arm and panics
+  /// when the state is entered, unlike a `for_max` timeout of that
+  /// length, which arms nothing.
   pub fn when_with_state_timeout<F>(&mut self, state: S, timeout: Option<Duration>, function: F)
   where
     F: FnMut(&mut ActorContext<'_>, &FsmView<S>, &Message, &D) -> Option<FsmState<S, D>> + Send + 'static,
@@ -368,11 +390,14 @@ where
           context.schedule_fsm_named_timer(&name, generation, mode, message, delay, self.instance_id);
         },
         | FsmTimerOp::Cancel { name } => {
-          context.cancel_fsm_named_timer(&name);
+          context.cancel_fsm_named_timer(&name, self.instance_id);
           #[cfg(feature = "test-support")]
           if let Some(handle) = &self.handle {
             handle.remove_timer_record(&name);
           }
+        },
+        | FsmTimerOp::CancelExecutorOnly { name } => {
+          context.cancel_fsm_named_timer(&name, self.instance_id);
         },
       }
     }
@@ -395,19 +420,51 @@ where
   /// does for every ordinary message it takes.
   fn cancel_state_timer_with_context(&mut self, context: &mut ActorContext<'_>) {
     self.state_generation += 1;
-    self.state_timer_armed = None;
     context.cancel_fsm_state_timer();
     #[cfg(feature = "test-support")]
     self.cancel_state_timer();
   }
 
   /// Arms the state timer for `timeout` with the current generation.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `timeout` is over `FSM_TIMER_MAX_DELAY`, as Pekko's
+  /// scheduler rejects such a delay when the timeout is armed. The
+  /// panic runs after the move that selected the timeout, as Pekko's
+  /// `scheduleTimeout` runs after `makeTransition` has moved.
   fn arm_state_timer_with_context(&mut self, context: &mut ActorContext<'_>, timeout: Duration) {
+    if timeout > FSM_TIMER_MAX_DELAY {
+      panic!("{}", fsm_timer_too_far_message("FSM state timeout", timeout));
+    }
     let generation = self.state_generation;
-    self.state_timer_armed = Some(generation);
     context.schedule_fsm_state_timer(generation, timeout, self.instance_id);
     #[cfg(feature = "test-support")]
     self.arm_state_timer(timeout);
+  }
+
+  /// Ends the machine's timers as Pekko's `terminate` does: it works
+  /// only while no stop reason is recorded. It records the reason,
+  /// cancels every named timer (the live table, the executor's rows,
+  /// and the test handle's records) and the state timer's executor
+  /// row. The state timer's slot itself is left as it stands, as
+  /// Pekko cancels `timeoutFuture` without setting it back to `None`,
+  /// and the state generation does not advance.
+  fn terminate(&mut self, context: &mut ActorContext<'_>) {
+    if self.stop_reason_recorded {
+      return;
+    }
+    self.stop_reason_recorded = true;
+    let names: Vec<String> = self.timer_state.lock().timers.iter().map(|(name, _)| name.clone()).collect();
+    self.timer_state.lock().timers.clear();
+    for name in &names {
+      context.cancel_fsm_named_timer(name, self.instance_id);
+      #[cfg(feature = "test-support")]
+      if let Some(handle) = &self.handle {
+        handle.remove_timer_record(name);
+      }
+    }
+    context.cancel_fsm_state_timer();
   }
 
   /// Applies one answered state: flushes the timer operations, runs
@@ -433,19 +490,14 @@ where
     let moved = self.make_transition(context, target, data, replies, sender);
     self.flush_timer_ops(context);
     if !moved {
-      // A move into a state that does not exist cancels every timer,
-      // as the original's `terminate` on that path does.
-      let names: Vec<String> = self.timer_state.lock().timers.iter().map(|(name, _)| name.clone()).collect();
-      self.timer_state.lock().timers.clear();
-      for name in &names {
-        context.cancel_fsm_named_timer(name);
-      }
-      self.state_timer_armed = None;
-      context.cancel_fsm_state_timer();
+      // A move into a state that does not exist runs the original's
+      // `terminate` on that path.
+      self.terminate(context);
       return unhandled;
     }
     let selected = match timeout {
       | Some(FsmTimeout::Infinite) => None,
+      | Some(FsmTimeout::After(duration)) if duration == SOME_MAX_FINITE_DURATION => None,
       | Some(FsmTimeout::After(duration)) => Some(duration),
       | None => self.current.as_ref().and_then(|(state, _)| {
         self.state_timeouts.iter().find(|(name, _)| name == state).and_then(|(_, timeout)| *timeout)
@@ -668,6 +720,10 @@ where
         self.current = Some((next_state, current_data));
       },
     }
+    // A transition that takes place clears the stop reason, as
+    // Pekko's `makeTransition` replaces `currentState` with a state
+    // that carries no reason.
+    self.stop_reason_recorded = false;
     #[cfg(feature = "test-support")]
     if let (Some(handle), Some((state, data))) = (&self.handle, &self.current) {
       handle.write_snapshot(state, data);
@@ -783,14 +839,26 @@ where
         let target = state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
         let data = data.as_ref().and_then(|slot| slot.lock().take());
         let mut applied = false;
+        let mut had_target = false;
         if let Some(target) = target {
+          had_target = true;
           let sender = context.sender();
           applied = self.make_transition(context, Some(target), data, Vec::new(), sender);
         }
         if applied {
+          // A timeout over the limit, and `Long.MaxValue` nanoseconds,
+          // arm nothing on the actor's side: Pekko's `setState` throws
+          // in the calling test after the transition, and
+          // `SomeMaxFiniteDuration` arms nothing at all.
           if let Some(timeout) = timeout {
-            self.arm_state_timer_with_context(context, *timeout);
+            if *timeout != SOME_MAX_FINITE_DURATION && *timeout <= FSM_TIMER_MAX_DELAY {
+              self.arm_state_timer_with_context(context, *timeout);
+            }
           }
+        } else if had_target {
+          // A move into a state with no state function runs
+          // `terminate`, as a move from inside the machine does.
+          self.terminate(context);
         }
         self.note_processed(*sequence);
       },
@@ -799,6 +867,23 @@ where
         // same executor index as a timer a handler starts through a
         // view, so the executor is the one place that fires it, and a
         // cancel from either side reaches it.
+        //
+        // A delay over the limit starts nothing on the actor's side:
+        // Pekko's `TestFSMRef` throws in the calling test, after the
+        // old timer of the same name has been cancelled in the
+        // executor, while its entry stays in the live table.
+        if *delay > FSM_TIMER_MAX_DELAY {
+          {
+            let mut state = self.timer_state.lock();
+            state.named_timer_gen += 1;
+            if state.timers.iter().any(|(used, _)| used == name) {
+              state.pending_ops.push(FsmTimerOp::CancelExecutorOnly { name: name.clone() });
+            }
+          }
+          self.flush_timer_ops(context);
+          self.note_processed(*sequence);
+          return;
+        }
         let mode = match kind {
           | FsmTimerKind::Single => crate::kernel::actor::FsmTimerMode::Single,
           | FsmTimerKind::FixedDelay => crate::kernel::actor::FsmTimerMode::FixedDelay,
@@ -849,23 +934,6 @@ where
           self.process_event(context, &message);
         }
       },
-      | FsmControl::StateTimeoutMark { generation } => {
-        // The armed slot alone judges the mark. Every path that
-        // invalidates the state timer clears the slot (an ordinary
-        // message, an accepted timer receipt, and `SetState` all cancel
-        // it first), and a re-armed timer holds a later generation, so
-        // a stale mark never matches. The shared counter is not part of
-        // the judgement: starting a named timer advances it for the
-        // timer's own generation, and Pekko keeps the state timeout's
-        // generation apart from the named timers' generations, so that
-        // advance must not invalidate the state timer.
-        if self.state_timer == Some(*generation) {
-          // The receipt itself neither cancels the state timer nor
-          // advances the generation, as in Pekko: the timer still reads
-          // as active until the next ordinary message.
-          self.process_event(context, &Message::new(StateTimeout));
-        }
-      },
     }
   }
 }
@@ -898,6 +966,12 @@ where
         if let Some(duration) = selected {
           self.arm_state_timer_with_context(context, duration);
         }
+      } else {
+        // The first move into a state with no state function runs
+        // `terminate`, as `initialize()` goes through `makeTransition`
+        // in the original. No timer stands yet, so only the stop
+        // reason changes.
+        self.terminate(context);
       }
     }
     #[cfg(feature = "test-support")]
@@ -962,12 +1036,12 @@ where
           if instance_id != self.instance_id {
             return;
           }
-          if self.state_timer_armed != Some(generation) || self.state_generation != generation {
+          if self.state_generation != generation {
             return;
           }
           // The receipt itself neither cancels the state timer nor
           // advances the generation, as in Pekko: the timer still
-          // reads as armed until the next ordinary message.
+          // reads as active until the next ordinary message.
           let event = Message::new(StateTimeout);
           self.offer_event(context, &event, true);
         },
@@ -988,26 +1062,30 @@ where
   }
 
   fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
-    // The executor's deadlines belong to this instance: a restart
-    // builds a new instance under the same reference, and a repeating
-    // timer the old instance armed must not keep firing at it, as the
-    // original's `terminate` cancels every timer of the machine it
-    // ends. The plain `post_stop` cleanup runs as well, so a stop
-    // through either hook leaves the same state behind.
-    context.clear_fsm_timers();
+    // The timer operations a handler queued before it panicked reach
+    // the executor before `terminate` runs, as Pekko's `startTimer`
+    // and `cancelTimer` reach the scheduler at once: a cancel queued
+    // before a panic takes effect, and a start queued before a panic
+    // is scheduled and then follows the stop reason. `terminate`
+    // itself runs only while no stop reason is recorded, so a timer
+    // left behind by a machine that recorded one fires once at the
+    // stopped actor. The plain `post_stop` cleanup runs as well, so a
+    // stop through either hook leaves the same state behind.
+    self.flush_timer_ops(context);
+    self.terminate(context);
     self.post_stop();
   }
 
   fn post_stop(&mut self) {
-    self.timer_state.lock().timers.clear();
-    self.state_timer_armed = None;
-    // A stopped machine leaves an empty snapshot and no timers behind,
-    // so a test that reads the handle of a stopped machine sees that it
-    // is gone, and a restarted machine starts from the fresh snapshot
-    // its new instance writes when it attaches.
+    // The live table and the timer records are `terminate`'s work,
+    // which `post_stop_with_context` has already run: a machine whose
+    // stop reason is recorded keeps them, as the original does. Only
+    // the snapshot is emptied here, so a restarted machine starts
+    // from the fresh snapshot its new instance writes when it
+    // attaches.
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {
-      handle.clear();
+      handle.clear_snapshot();
     }
   }
 }

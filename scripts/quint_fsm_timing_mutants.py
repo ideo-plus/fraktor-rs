@@ -108,12 +108,12 @@ MUTANTS = [
          "acceptNamedWith(stateGen, m, kind, target, ov)")],
         {"currentGenStateMarkIsLive", "namedMarkRearmDropsOldStateMarkTest",
          "namedTimerMarkCancelsStateTimerTest"}),
-    Mutant("G1", "the production guard on the slot (fsm.rs:965, stActive for state_timer_armed), alone; "
-           "hides bugNamedMarkKeepsGenerationTest", [
+    Mutant("G1", "the guard on the slot that #356 removes from production (fsm.rs:965 before #356, stActive "
+           "for state_timer_armed), alone; hides bugNamedMarkKeepsGenerationTest", [
         ("receiveStateMark", "if (m.inst == curInst and m.gen == stateGen)",
          "if (m.inst == curInst and stActive and m.gen == stateGen)")],
         equivalent=True),
-    Mutant("G1M05", "the production guard with M05: the guard drops the stale mark, and both case 8 runs "
+    Mutant("G1M05", "the guard #356 removes, with M05: the guard drops the stale mark, and both case 8 runs "
            "still fail through their invariant expectations", [
         ("receiveStateMark", "if (m.inst == curInst and m.gen == stateGen)",
          "if (m.inst == curInst and stActive and m.gen == stateGen)"),
@@ -143,9 +143,9 @@ MUTANTS = [
     Mutant("M12", "stop leaves the executor's state timer row", [
         ("stopActor", "liveSid' = -1,", "liveSid' = liveSid,")],
         {"stoppedNeverArms", "stoppedNeverFires", "stopClearsAllTimersTest"}),
-    Mutant("M13", "stop leaves the slot active", [
-        ("stopActor", "stActive' = false,", "stActive' = stActive,")],
-        {"stoppedNeverArms", "stopClearsAllTimersTest"}),
+    Mutant("M13", "stop clears the slot (the stronger rule before #361)", [
+        ("stopActor", "stActive' = stActive,", "stActive' = false,")],
+        {"stopKeepsStateTimerSlotTest"}),
     Mutant("M14", "an accepted Single stays in the table", [
         ("acceptNamedWith", "else if (single) without(timers, m.name) else timers,", "else timers,")],
         {"singleLeavesTable", "singleFiresOnce", "staleNamedNeverFires",
@@ -192,6 +192,9 @@ MUTANTS = [
     Mutant("M29", "a goto into a nonexistent state arms under forMax(After)", [
         ("applyTransitionWith", "val arms = valid and actualArm", "val arms = actualArm")],
         {"armedMatchesSelection", "gotoNonExistentUnderForMaxAfterArmsNothingTest"}),
+    Mutant("M30", "stop sets the slot (#361)", [
+        ("stopActor", "stActive' = stActive,", "stActive' = true,")],
+        {"stopAfterUnarmedMessageKeepsEmptySlotTest"}),
 ]
 
 # (b): one predicate per action and branch of `step`.
@@ -221,6 +224,9 @@ WITNESSES = {
     "wDropStateGeneration": 'lastAction == "dropState:gen"',
     "wRestart": 'lastAction == "restart"',
     "wStop": 'lastAction == "stop"',
+    # #361: a stop that keeps an active slot (Pekko's `terminate` leaves
+    # `timeoutFuture` defined).
+    "wStopKeepsSlot": 'lastAction == "stop" and stActive',
     "wOldMarksAfterRestart": (
         "curInst > 0 and (stateMarks.indices().exists(i => stateMarks[i].inst < curInst)"
         " or namedMarks.indices().exists(i => namedMarks[i].inst < curInst))"),

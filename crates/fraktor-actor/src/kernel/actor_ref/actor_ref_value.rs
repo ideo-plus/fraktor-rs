@@ -78,6 +78,16 @@ impl ActorRef {
     }
   }
 
+  /// Returns whether the actor behind this handle has stopped, read from
+  /// its mailbox without taking any lock, as Pekko's `isTerminated`
+  /// reads `mailbox.isClosed`. A handle that posts to a boundary
+  /// answers false.
+  #[cfg(feature = "test-support")]
+  #[doc(hidden)]
+  pub fn is_mailbox_closed(&self) -> bool {
+    self.mailbox_is_closed()
+  }
+
   /// Sends a message to the actor, naming `sender` as the sender.
   ///
   /// If the actor has stopped, the message goes to dead letters, and a
