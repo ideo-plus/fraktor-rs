@@ -1,10 +1,11 @@
 # Pekko v2.0.0 との差の一覧
 
 原典 Apache Pekko v2.0.0（基準は `docs/baseline/README.md`）から fraktor がずれている点を、
-戻す前提で1か所に集めた一覧である。issue #271・#301・#311・#333・#335・#336・#337・#338・#339・#340・
+戻す前提で1か所に集めた一覧である。issue #219・#271・#301・#311・#333・#335・#336・#337・#338・#339・#340・
 #345・#347・#348・#350・#351・#352・#353・#356・#357・#361・#362・#364・#368・#369・
 #370・#371・#374・#375・#376・#377・#378・#380・#382・#384・#388・#389・#390・#392・
-#393・#395・#396・#397・#398・#400・#401・#402・#403 と、設計
+#393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・
+#411 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -23,6 +24,7 @@
 
 | 区分 | 話題 | 原典の行（Pekko v2.0.0） | fraktor の今の振る舞い | issue | 戻す段・入る PR | 状態 |
 |:---|:---|:---|:---|:---|:---|:---|
+| 一時的（原典どおりに戻す） | 既定の decider の `DeathPactException` と `Actor.unhandled` の `Terminated` 分岐 | `Actor.scala:658-663`（`unhandled`）、`actor/FaultHandling.scala:221`（既定の decider） | `ActorContext::unhandled`（`actor_context.rs:106-112`）は `Terminated` の分岐を持たず、他のメッセージと同じく `UnhandledMessage` として報告するので、watch した相手を扱わないアクターも生き続ける。`DeathPactException` に当たる失敗の型が無く、既定の decider もそれを Stop にしない | #219 | ずれを戻す列（6c） | open |
 | 一時的（原典どおりに戻す） | システム終了時の終了フックの実行 | `ActorRefProvider.scala:346-377` | `Executor::stop_all` がセルを直接破棄するため、`ActorSystem::terminate` では終了フック（`post_stop`）が呼ばれない（個別停止の `Executor::stop` は呼ぶ）。`/system` の下（`function_ref`、dead letters の listener）も `post_stop` なしで捨てる。影響が表に出る例：`ActorSystem::with_extensions` で、拡張がアクターを作ってから後続の拡張が失敗すると、作られたアクターは終了フックなしで破棄される | #271 | 段4c（#255）の前後。#335 のあと | open |
 | 一時的（原典どおりに戻す） | post_restart の失敗の扱い | `dungeon/FaultHandling.scala:286-301・254`、`ActorCell.scala:641-653` | post_restart の失敗でアクターを止める（新しい個体の post_stop を走らせず、監督にも渡さない）。原典は `finishRecreate` で `PostRestartException` を `handleInvokeFailure` から親の戦略に渡し、止めるときは新しい個体の `postStop` が走る | #301 | 段4c（#255）の前後。#336 の設計と境界を合わせる | open |
 | 一時的（原典どおりに戻す） | 巻き込まれて再起動する兄弟の `pre_restart` の sender | `ActorCell.scala:615-618`、`dungeon/FaultHandling.scala:101・104`（コメント） | 兄弟の `pre_restart` が見る sender が自身のパスになる（`executor_value.rs` 3975 行付近のフォールバック）。main（ed9fba5）でも同じで、PR #300 が持ち込んだものではない | #311 | ずれを戻す列（`work/design-queue.md` の 6c、元帥の決定 2026-11-28：ほかの移植より先）。#300 のマージの後 | open |
@@ -71,4 +73,9 @@
 | 一時的（原典どおりに戻す） | 失敗のイベントの cause がいつも RuntimeException | `dungeon/FaultHandling.scala:418`、`event/Logging.scala:823`、`TestEventListener.scala:334` | 投げた値にかかわらず `RUNTIME_CAUSE`（`executor_value.rs:77`、RuntimeException）を cause の名前にする（`receive` の `:3087`、decider の `:3578`、`:2406`）。`Logging/error.rs:40-43` の cause は名前の文字列と `cause_message` だけで、値そのものは `with_shared_cause` のときだけ持つ。原典は投げた例外そのものを `Error(cause: Throwable, ...)` として publish し、`TestEventListener` の `isInstance` も本当のクラスで照らす | #401 | ずれを戻す列（6c）。#336 のあと | open |
 | 一時的（原典どおりに戻す） | `pre_restart` にメッセージの引数が無い | `Actor.scala:627`、`dungeon/FaultHandling.scala:104` | `fn pre_restart(&mut self, context, _reason)`（`actor_trait.rs:76`）にメッセージの引数が無い。原典の `preRestart(reason, message: Option[Any])` は、失敗したときに処理していたメッセージを受ける。公開の trait の形が変わるので、設計で形（`Option<&AnyMessage>` など）と既存の実装への影響を決める | #402 | ずれを戻す列（6c）。#336 のあと | open |
 | 一時的（原典どおりに戻す） | `PoisonPill` が公開の型でなく `&str` | `Actor.scala:53`、`ActorCell.scala:595` | `const POISON_PILL: &str`（`executor_value.rs:87`）で、文字列として比べる（`:1150`・`:1303`・`:3060`、`dead_letters_shared.rs:114`）。ふつうの文字列のメッセージ `"PoisonPill"` もアクターを止めてしまう | #403 | ずれを戻す列（6c）。#336 のあと | open |
+| 一時的（原典どおりに戻す） | `Status.Success`・`Status.Failure` が無い | `actor/Status.scala`（行の記載なし） | `Status.Failure` に当たる型が無く、ask が `Status.Failure` を受けて失敗で終わる振る舞いも無い。#336 の red（T2・T3）は、代わりに文字列の "Expected" を返す形にした | #405 | ずれを戻す列（6c）。#336 のあと | open |
+| 一時的（原典どおりに戻す） | `whenTerminated` が無く、root の失敗が失敗として終わらない | `ActorSystem.scala:1031-1033`（`whenTerminated`）、`ActorRefProvider.scala:487`（root の失敗のときは失敗で終わる） | `is_terminated()` しか無い（`actor_system_value.rs:617-619`）。系の終わりを待つ口も、root の失敗を失敗として受け取る口も無い。新しい公開 API になるので、形は設計で決める | #408 | ずれを戻す列（6c）。#335 のあと | open |
+| 一時的（原典どおりに戻す） | root・`/system` の失敗で止まる順が逆（原典は `/system` の下が先、`/user` はあと） | `ActorRefProvider.scala:620-627`、`:346-352`、`:327` | `/user` の下を先に止め、`/system` の下は `stop_all` で捨てる。`/system` の下を捨てる部分は #271（終了のフック）で扱い、この行は止める順の差 | #409 | #271 と一緒に | open |
+| 一時的（原典どおりに戻す） | 止まる途中の親で子の生成を断るエラーの型 | `dungeon/Children.scala:313-314`（`IllegalStateException`） | `InvalidActorNameException::terminating()`（`invalid_actor_name_exception.rs:78-80`）を返す。文面は同じだが、名前の誤りと、親の状態の誤りを、型で見分けられない | #410 | ずれを戻す列（6c）。#335 のあと | open |
+| 一時的（原典どおりに戻す） | dead letters で `Kill` を抑制される側に数える | `Actor.scala:47`（`PoisonPill` は `DeadLetterSuppression` を持つ）、`Actor.scala:61`（`Kill` は持たない） | `dead_letters_shared.rs:112-119` で `Kill` も抑制される側に数える。そのため、止まったアクターに送った `Kill` はふつうの dead letter として数えられず、ログにも出ない。main でも #336（`Kill` を公開の型にした）でも同じ | #411 | ずれを戻す列（6c）。#403（`PoisonPill` の型）と一緒に | open |
 | 環境の違い（JVM 固有。写していないのではない） | `Locale` | `PekkoConsoleReporter.scala` 74〜157行 | 原典の `"...".format` は JVM の既定のロケールを使うため、小数点が `,` のロケールでは Pekko も `,` を出す。Rust は常に `.` である。CI のロケールでは差は出ない | #299（設計） | 直さない（環境の違い） | — |
