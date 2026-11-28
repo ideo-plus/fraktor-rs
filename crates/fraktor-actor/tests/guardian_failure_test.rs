@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// The failure and the stop of a guardian itself (#335).
+//
+// These cases are not ported from a Pekko test file and are not counted in
+// the ledger. They check the behaviour that design
+// docs/design/issue-234-multithread-executor.md section 11.13.21 traces in
+// Pekko v2.0.0 and hands to the test writer as T1b, T4, T5, T6, T8 (its first
+// half), T11, T13 and T14. The ports of `ActorSystemSpec` (T1 to T3) are in
+// `actor_system_spec.rs`; the cases that need the `/user` strategy setting
+// are in `guardian_supervisor_strategy_test.rs`.
+//
+// - A `Kill` makes the guardian fail (`ActorCell.scala:594`). The failure of
+//   `/user` or `/system` goes to the root guardian, whose strategy logs
+//   "guardian failed, shutting down system" from `LocalActorRefProvider`
+//   and stops the failed guardian (`ActorRefProvider.scala:525-529`), and
+//   `logFailure` then logs the cause with the guardian's path as the
+//   source (`actor/FaultHandling.scala:381-383`, `:416-418`). The failure of
+//   the root goes to the bubble walker, which logs "guardian {} failed,
+//   shutting down!" with `Actor[<root path>]` (`ActorRefProvider.scala:485-488`,
+//   `ActorRef.scala:186-188`).
+// - A `PoisonPill` stops the guardian without an event (`ActorCell.scala:595`).
+// - When `/user` stops, it stops every top-level actor the ordinary way, so
+//   `post_stop` runs from the deepest actor up, and the system ends after the
+//   last top-level actor has stopped (`dungeon/FaultHandling.scala:180-212`,
+//   `ActorRefProvider.scala:346-352`, `:620-627`).
+// - A guardian that is going down is suspended, so a later message to it is
+//   neither a failure nor a stop: it goes to dead letters when the guardian
+//   closes (`Mailbox.scala:354-369`). The root is not suspended while `/user`
+//   is going down (`dungeon/FaultHandling.scala:188`, `:203`, `:218`).
+// - A top-level actor cannot be started while `/user` is going down
+//   (`dungeon/Children.scala:313-314`).
+//
+// Every system is built on a `ChannelBoundary`, which supplies the standard
+// failure catcher, so a panic is a failure the executor decides, and records
+// the `Error` events it publishes.
+
+use core::any::Any;
+
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, SuppressedDeadLetter};
+use fraktor_actor::kernel::actor_path::ActorPath;
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
+
+const SYSTEM_NAME: &str = "Stop";
+
+/// The message that stops the guardian.
+const POISON_PILL: &str = "PoisonPill";
+
+const ROOT_FAILED: &str = "guardian Actor[pekko://Stop/] failed, shutting down!";
+const GUARDIAN_FAILED: &str = "guardian failed, shutting down system";
+const PROVIDER_SOURCE: &str = "LocalActorRefProvider";
+const KILLED_CAUSE: &str = "ActorKilledException";
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// One `Error` event: the cause's name, the log source and the message.
+type ErrorEvent = (String, String, String);
+
+fn error(cause: &str, source: &str, message: &str) -> ErrorEvent {
+  (cause.to_string(), source.to_string(), message.to_string())
+}
+
+/// The two events of a failed `/user` or `/system` guardian.
+fn guardian_failed(guardian: &str) -> [ErrorEvent; 2] {
+  [
+    error(KILLED_CAUSE, PROVIDER_SOURCE, GUARDIAN_FAILED),
+    error(KILLED_CAUSE, &format!("pekko://{SYSTEM_NAME}/{guardian}"), "Kill"),
+  ]
+}
+
+/// The event of a failed root guardian.
+fn root_failed() -> ErrorEvent {
+  error(KILLED_CAUSE, PROVIDER_SOURCE, ROOT_FAILED)
+}
+
+/// Records the `Error` events the executor publishes to the event sink.
+#[derive(Default)]
+struct ErrorSink {
+  errors: Mutex<Vec<ErrorEvent>>,
+}
+
+impl EventSink for ErrorSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.level() == LogLevel::Error {
+      self.errors.lock().unwrap().push((
+        event.cause_name().unwrap_or("").to_string(),
+        event.log_source().to_string(),
+        event.message().to_string(),
+      ));
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+    self
+  }
+}
+
+/// An actor that records its stop and fails on "die". With a child name it
+/// starts that child when it starts.
+struct Member {
+  name: &'static str,
+  child: Option<&'static str>,
+  log: Log,
+}
+
+impl Actor for Member {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"die") {
+      panic!("hello");
+    }
+  }
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    if let Some(child) = self.child {
+      context.actor_of(member(child, None, &self.log), child).expect("the child is started");
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
+  }
+}
+
+fn member(name: &'static str, child: Option<&'static str>, log: &Log) -> Props {
+  let log = Arc::clone(log);
+  Props::new(move || Member { name, child, log: Arc::clone(&log) })
+}
+
+struct World {
+  system: ActorSystem,
+  sink: Arc<ErrorSink>,
+  log: Log,
+}
+
+impl World {
+  /// The system of every case, with the failure catcher that its
+  /// `ChannelBoundary` supplies.
+  fn new() -> Self {
+    let system = ActorSystem::new(SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+    let sink = Arc::new(ErrorSink::default());
+    system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+    Self { system, sink, log: Arc::new(Mutex::new(Vec::new())) }
+  }
+
+  /// Starts the top-level actor `a` with its child `b` and lets both start.
+  fn with_a_and_b() -> Self {
+    let mut world = Self::new();
+    world.system.actor_of_named(member("a", Some("b"), &world.log), "a").expect("a is started");
+    world.system.run_until_idle();
+    world
+  }
+
+  /// Starts the top-level actor `a`, with no child, and lets it start.
+  fn with_a() -> Self {
+    let mut world = Self::new();
+    world.system.actor_of_named(member("a", None, &world.log), "a").expect("a is started");
+    world.system.run_until_idle();
+    world
+  }
+
+  fn path(&self, elements: &[&str]) -> ActorPath {
+    let mut path = ActorPath::from_string(&format!("pekko://{SYSTEM_NAME}")).expect("the root path parses");
+    for element in elements {
+      path = path.with_child(element);
+    }
+    path
+  }
+
+  /// Sends `message` to the guardian at `elements` (`[]` for the root),
+  /// from dead letters, as a tell without a sender does.
+  fn tell_guardian<M: Any + Send + Sync>(&self, elements: &[&str], message: M) {
+    let selection = self.system.actor_selection(&self.path(elements));
+    selection.tell(message, self.system.dead_letters());
+  }
+
+  fn user_guardian(&self) -> ActorRef {
+    self.system.resolve_actor_ref(&self.path(&["user"]))
+  }
+
+  fn errors(&self) -> Vec<ErrorEvent> {
+    self.sink.errors.lock().unwrap().clone()
+  }
+
+  fn log(&self) -> Vec<String> {
+    self.log.lock().unwrap().clone()
+  }
+}
+
+// T1b: the events of a `Kill` to `/user`, in order. This is the design's
+// check, not a port: the original `EventFilter[ActorKilledException]()` does
+// not count the events (`TestEventListener.scala:107-110`, `:199`).
+#[test]
+fn a_kill_to_the_user_guardian_publishes_the_two_errors_of_a_failed_guardian() {
+  let mut world = World::new();
+  world.tell_guardian(&["user"], Kill);
+  world.system.run_until_idle();
+
+  assert_eq!(world.errors(), guardian_failed("user"), "the failure of /user is not logged as Pekko logs it");
+  assert!(world.system.is_terminated(), "the system did not end after /user failed");
+}
+
+// T4: a `PoisonPill` to `/user` stops it without an event, and the top-level
+// actors stop from the deepest one up before the system ends.
+#[test]
+fn a_poison_pill_to_the_user_guardian_stops_every_actor_and_ends_the_system() {
+  let mut world = World::with_a_and_b();
+  world.tell_guardian(&["user"], POISON_PILL);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after /user was stopped");
+  assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "a stopped guardian publishes no error");
+}
+
+// T5 (1): a `Kill` to the root guardian is logged once, by the bubble walker.
+#[test]
+fn a_kill_to_the_root_guardian_is_logged_by_the_bubble_walker_and_ends_the_system() {
+  let mut world = World::with_a();
+  world.tell_guardian(&[], Kill);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after the root guardian failed");
+  assert_eq!(world.log(), ["a:post_stop"]);
+  assert_eq!(world.errors(), [root_failed()]);
+}
+
+// T5 (2): a `Kill` to `/system` is decided by the root guardian's strategy.
+#[test]
+fn a_kill_to_the_system_guardian_is_logged_as_a_failed_guardian_and_ends_the_system() {
+  let mut world = World::with_a();
+  world.tell_guardian(&["system"], Kill);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after /system failed");
+  assert_eq!(world.log(), ["a:post_stop"]);
+  assert_eq!(world.errors(), guardian_failed("system"));
+}
+
+// T5 (3): a `PoisonPill` to the root guardian stops it without an event.
+#[test]
+fn a_poison_pill_to_the_root_guardian_ends_the_system_without_an_error() {
+  let mut world = World::with_a();
+  world.tell_guardian(&[], POISON_PILL);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after the root guardian was stopped");
+  assert_eq!(world.log(), ["a:post_stop"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new());
+}
+
+// T5 (4): a `PoisonPill` to `/system` stops it without an event.
+#[test]
+fn a_poison_pill_to_the_system_guardian_ends_the_system_without_an_error() {
+  let mut world = World::with_a();
+  world.tell_guardian(&["system"], POISON_PILL);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after /system was stopped");
+  assert_eq!(world.log(), ["a:post_stop"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new());
+}
+
+// T6: while `/user` is going down, a top-level actor is refused. The `Kill`
+// alone is delivered, and the system is checked to be still running before
+// the creation, so the refusal comes from `/user` going down and not from a
+// system that has already ended.
+#[test]
+fn a_top_level_actor_is_refused_while_the_user_guardian_is_going_down() {
+  let mut world = World::with_a_and_b();
+  world.tell_guardian(&["user"], Kill);
+  assert!(world.system.run_one(), "the Kill was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
+
+  let refused = world.system.try_actor_of(member("late", None, &world.log), Some("late"));
+  match refused {
+    | Ok(late) => panic!("{} was started while /user was going down", late.path()),
+    | Err(error) => assert_eq!(error.to_string(), "cannot create children while terminating or terminated"),
+  }
+
+  world.system.run_until_idle();
+  assert!(world.system.is_terminated(), "the system did not end after /user stopped");
+}
+
+// T8 (first half, a guard): a child started under `/user` with a strategy
+// that stops it is stopped by that strategy alone (rule 3 (d) of design
+// 11.13.4); the other top-level actors and the system are left running.
+// This case passes before #335 and must keep passing.
+#[test]
+fn a_child_of_the_user_guardian_started_with_a_stopping_strategy_is_stopped_alone() {
+  let mut world = World::with_a();
+  let guardian = world.user_guardian();
+  let x = world.system.downgrade().spawn_child(
+    &guardian,
+    member("x", None, &world.log),
+    Some("x"),
+    SupervisorStrategy::stopping_strategy(),
+  );
+  world.system.run_until_idle();
+
+  x.tell("die", world.system.dead_letters());
+  world.system.run_until_idle();
+
+  assert!(world.system.is_actor_terminated(&x), "x was not stopped by the strategy it was started with");
+  assert_eq!(world.log(), ["x:post_stop"]);
+  assert!(!world.system.is_terminated(), "the system ended after a child of /user was stopped");
+}
+
+// T11 (1): a second `Kill` to `/user` while it is going down is neither a
+// second failure nor a second stop. Each message is delivered by its own
+// `run_one`, and the second arrives before the top-level actors have
+// stopped (design 11.13.21, decision 6).
+#[test]
+fn a_second_kill_to_the_user_guardian_going_down_publishes_no_more_errors() {
+  let mut world = World::with_a_and_b();
+  world.tell_guardian(&["user"], Kill);
+  assert!(world.system.run_one(), "the first Kill was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the second Kill");
+  world.tell_guardian(&["user"], Kill);
+  assert!(world.system.run_one(), "the second message was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
+  world.system.run_until_idle();
+
+  assert_eq!(world.errors(), guardian_failed("user"), "the errors are not those of one failure of /user");
+  assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
+  assert!(world.system.is_terminated(), "the system did not end after /user stopped");
+}
+
+// T11 (2): a `PoisonPill` to `/user` while it is going down goes to dead
+// letters, suppressed as Pekko's `PoisonPill` is (`Actor.scala:47`). The
+// kind of dead letter a second `Kill` becomes is not checked: Pekko makes
+// it a `DeadLetter` (`Actor.scala:61`) and the port counts `Kill` as
+// suppressed (design 11.13.21, decision 1).
+#[test]
+fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
+  let mut world = World::with_a_and_b();
+  let suppressed: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&suppressed);
+  let listener = world.system.function_ref("suppressed-listener", move |_, message: Message| {
+    if let Some(event) = message.downcast_ref::<SuppressedDeadLetter>() {
+      recorded.lock().unwrap().push(event.clone());
+    }
+  });
+  world
+    .system
+    .event_stream()
+    .subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>())
+    .expect("the listener is not null");
+
+  world.tell_guardian(&["user"], Kill);
+  assert!(world.system.run_one(), "the Kill was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the PoisonPill");
+  world.tell_guardian(&["user"], POISON_PILL);
+  assert!(world.system.run_one(), "the second message was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
+  world.system.run_until_idle();
+
+  assert_eq!(world.errors(), guardian_failed("user"), "the errors are not those of one failure of /user");
+  assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
+  assert!(world.system.is_terminated(), "the system did not end after /user stopped");
+  let suppressed = suppressed.lock().unwrap();
+  let pills: Vec<&SuppressedDeadLetter> =
+    suppressed.iter().filter(|event| event.message().downcast_ref::<&'static str>() == Some(&POISON_PILL)).collect();
+  assert_eq!(
+    pills.len(),
+    1,
+    "the PoisonPill did not go to dead letters once ({} suppressed dead letters)",
+    suppressed.len()
+  );
+  // Pekko's mailbox clean-up hands the message to dead letters
+  // (`Mailbox.scala:354-369`, `Mailboxes.scala:69-71`
+  // `onDeadLetterMailboxEnqueue`), and dead letters publishes a suppressed
+  // message as `SuppressedDeadLetter(msg, sender, this)`, naming itself as
+  // the recipient (`ActorRef.scala:711`, `:681`, `:694-695`).
+  assert_eq!(pills[0].recipient().path(), world.system.dead_letters().path());
+}
+
+// T13: a child of `/user` started without a name is a top-level actor that
+// `/user` stops before the system ends.
+#[test]
+fn a_kill_to_the_user_guardian_stops_its_unnamed_child() {
+  let mut world = World::new();
+  let guardian = world.user_guardian();
+  let e = world.system.downgrade().spawn_child(
+    &guardian,
+    member("e", None, &world.log),
+    None,
+    SupervisorStrategy::default_strategy(),
+  );
+  world.system.run_until_idle();
+
+  world.tell_guardian(&["user"], Kill);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after /user failed");
+  assert_eq!(world.log(), ["e:post_stop"]);
+  assert!(world.system.is_actor_terminated(&e));
+}
+
+// T14 (1): a second `Kill` to the root guardian going down is not logged.
+#[test]
+fn a_second_kill_to_the_root_guardian_going_down_is_not_logged() {
+  let mut world = World::with_a_and_b();
+  world.tell_guardian(&[], Kill);
+  assert!(world.system.run_one(), "the first Kill was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the second Kill");
+  world.tell_guardian(&[], Kill);
+  assert!(world.system.run_one(), "the second message was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after the root guardian failed");
+  assert_eq!(world.errors(), [root_failed()], "the errors are not those of one failure of the root guardian");
+}
+
+// T14 (2): a second `Kill` to `/system` going down is not logged.
+#[test]
+fn a_second_kill_to_the_system_guardian_going_down_is_not_logged() {
+  let mut world = World::with_a_and_b();
+  world.tell_guardian(&["system"], Kill);
+  assert!(world.system.run_one(), "the first Kill was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the second Kill");
+  world.tell_guardian(&["system"], Kill);
+  assert!(world.system.run_one(), "the second message was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after /system failed");
+  assert_eq!(world.errors(), guardian_failed("system"), "the errors are not those of one failure of /system");
+}
+
+// T14 (3): the root guardian is not suspended while `/user` is going down,
+// so a `Kill` to it is logged by the bubble walker after the two events of
+// `/user`.
+#[test]
+fn a_kill_to_the_root_guardian_while_the_user_guardian_is_going_down_is_logged() {
+  let mut world = World::with_a_and_b();
+  world.tell_guardian(&["user"], Kill);
+  assert!(world.system.run_one(), "the Kill to /user was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the Kill to the root guardian");
+  world.tell_guardian(&[], Kill);
+  assert!(world.system.run_one(), "the Kill to the root guardian was not delivered");
+  assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end");
+  let [first, second] = guardian_failed("user");
+  assert_eq!(world.errors(), [first, second, root_failed()]);
+}

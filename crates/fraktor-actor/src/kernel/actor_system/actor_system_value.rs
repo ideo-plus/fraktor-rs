@@ -126,6 +126,10 @@ impl ActorSystem {
     if let Some(settings) = setup.get::<DispatchSettings>() {
       Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
     }
+    if let Some(guardian_strategy) = setup.get::<crate::kernel::supervision::GuardianSupervisorStrategy>() {
+      let created = guardian_strategy.create();
+      Executor::lend(&executor, |executor| executor.set_guardian_strategy(created));
+    }
     if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
       Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
     }
