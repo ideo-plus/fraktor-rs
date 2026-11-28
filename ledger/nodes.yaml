@@ -1031,8 +1031,8 @@ nodes:
       verified_against: v2.0.0
       evidence: "ケースの本体は 1.x の 3be76d1be7 と同じ。cargo test -p fraktor-actor --test actor_system_scala213_plus_spec は 1 passed（2026-11-25）"
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/actor_system_spec.rs
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
