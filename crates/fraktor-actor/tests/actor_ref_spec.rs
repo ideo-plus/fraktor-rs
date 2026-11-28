@@ -61,7 +61,7 @@ use std::{
 
 use fraktor_actor::kernel::{
   actor::{
-    Actor, ActorContext, DeadLetter,
+    Actor, ActorContext, DeadLetter, Kill,
     Logging::{Error, LogEvent},
     Props, Terminated,
   },
@@ -1153,7 +1153,7 @@ fn restarts_when_killed() {
   let target = child.clone();
   let from = sender(&spec);
   EventFilter::intercept(&filter, spec.system_mut(), || {
-    target.tell("Kill", from.clone());
+    target.tell(Kill, from.clone());
   });
   spec
     .await_cond(|| pre_restarts.load(Ordering::SeqCst) == 1 && post_restarts.load(Ordering::SeqCst) == 1, millis(5000));

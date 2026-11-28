@@ -38,6 +38,10 @@ pub(crate) struct Failure {
   pub(crate) cause_name: &'static str,
   /// The message of the failure.
   pub(crate) message: String,
+  /// The name of the type of the value that caused the failure, as
+  /// `core::any::type_name` names it: where Pekko keeps the class of the
+  /// original cause.
+  pub(crate) cause_type: &'static str,
 }
 
 /// What a restart was for, which the `Recreate` system message carries to
@@ -50,14 +54,27 @@ pub(crate) struct RestartCause {
   pub(crate) cause_name: &'static str,
   /// The message of the failure.
   pub(crate) message: String,
+  /// The name of the type of the value that caused the failure, as
+  /// `core::any::type_name` names it.
+  pub(crate) cause_type: &'static str,
 }
 
 impl RestartCause {
   /// Returns the cause of a restart that answers `failure`.
   pub(crate) fn of(failure: &Failure) -> Self {
-    Self { cause_name: failure.cause_name, message: failure.message.clone() }
+    Self { cause_name: failure.cause_name, message: failure.message.clone(), cause_type: failure.cause_type }
   }
 }
+
+/// The marker whose type name stands for Pekko's
+/// `ActorInitializationException` as the original cause of a restart.
+///
+/// Pekko's `create` wraps a failure of the start in an
+/// `ActorInitializationException`, so that class is the original cause a
+/// `PreRestartException` names for a restart that answers a failed start.
+/// The port keeps no value of this type; only its name travels, as the
+/// `cause_type` of the failure of a start.
+pub(crate) struct ActorInitializationException;
 
 /// A message that drives the life of an actor rather than its behaviour.
 ///

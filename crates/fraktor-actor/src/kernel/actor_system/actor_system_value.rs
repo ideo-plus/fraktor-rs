@@ -113,7 +113,11 @@ impl ActorSystem {
   /// executor, whose spawn-time resolution then bounds the stash and
   /// mailbox capacities of the actors it names.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
+    let boundary_catcher = boundary.failure_catcher();
     let executor = Arc::new(spin::Mutex::new(Executor::new(Self::root_path(name), boundary)));
+    if let Some(catcher) = boundary_catcher {
+      Executor::lend(&executor, |executor| executor.set_failure_catcher(catcher));
+    }
     let system = WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor));
     let self_handle = Arc::downgrade(&executor);
     Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
@@ -154,11 +158,28 @@ impl ActorSystem {
   ///
   /// The catcher is what lets a parent apply a supervisor strategy: the kernel
   /// cannot catch a panic, so it asks the port. A system created with `new`
-  /// has no catcher and lets a panic out, which keeps the behaviour of the
-  /// earlier milestones.
+  /// starts with the catcher its boundary supplies: the standard channel
+  /// boundary supplies the platform catcher, so such a system catches a
+  /// panic as Pekko does, while a boundary that supplies none lets a panic
+  /// out. This entry replaces that starting catcher with `catcher`.
   pub fn with_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>, catcher: Arc<dyn FailureCatcher>) -> Self {
     let system = Self::new(name, boundary);
     Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
+    system
+  }
+
+  /// Creates a running actor system with no failure catcher, even when
+  /// its boundary supplies one.
+  ///
+  /// Test support only: a panic of an actor of this system unwinds to the
+  /// caller and the next call terminates the system, which is the port's
+  /// counterpart of Pekko's fatal path. Pekko has no public setting that
+  /// turns its catching off; the counterpart of
+  /// `jvm-exit-on-fatal-error` is still missing.
+  #[cfg(feature = "test-support")]
+  pub fn without_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
+    let system = Self::new(name, boundary);
+    Executor::lend(&system.executor, |executor| executor.clear_failure_catcher());
     system
   }
 

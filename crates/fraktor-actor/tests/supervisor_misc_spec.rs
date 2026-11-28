@@ -52,7 +52,7 @@ use core::time::Duration;
 
 use std::sync::Arc;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -332,7 +332,7 @@ impl Actor for FailingChildAsSender {
       | Ok(child) => child,
       | Err(error) => panic!("the parent could not start child: {error}"),
     };
-    child.tell("Kill", context.self_ref());
+    child.tell(Kill, context.self_ref());
   }
 
   // Original: `override val supervisorStrategy = OneForOneStrategy() {
@@ -400,7 +400,7 @@ impl SupervisorMiscSpecCase {
     let system = self.fraktor_spec.system_mut();
     let target = target.clone();
     EventFilter::intercept(&filter, system, move || {
-      target.tell("Kill", sender);
+      target.tell(Kill, sender);
     });
   }
 }

@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
@@ -240,7 +240,7 @@ fn kill_stops_all_siblings_and_cannot_bypass_a_zero_restart_limit() {
     let failing = child_under(&supervisor, reporting_props(Arc::clone(&reports)));
     let sibling = child_under(&supervisor, reporting_props(Arc::clone(&reports)));
     let sender = spec.test_actor();
-    failing.tell("Kill", sender.clone());
+    failing.tell(Kill, sender.clone());
     spec.system_mut().run_until_idle();
     for child in [&failing, &sibling] {
       assert!(spec.system().is_actor_terminated(child));
@@ -310,7 +310,7 @@ fn kill_restarts_all_siblings_when_permitted_and_stops_them_when_exhausted() {
   let second = child_under(&supervisor, counting_props(Arc::new(AtomicUsize::new(0)), Arc::clone(&reports), false));
 
   let sender = spec.test_actor();
-  first.tell("Kill", sender.clone());
+  first.tell(Kill, sender.clone());
   spec.system_mut().run_until_idle();
   for child in [&first, &second] {
     let reply = child.ask("generation").await_result(default_timeout());
@@ -322,7 +322,7 @@ fn kill_restarts_all_siblings_when_permitted_and_stops_them_when_exhausted() {
   assert!(recorded.contains(&(first.path().to_string(), sender.path().to_string())));
   assert!(recorded.contains(&(second.path().to_string(), second.path().to_string())));
 
-  second.tell("Kill", spec.test_actor());
+  second.tell(Kill, spec.test_actor());
   spec.system_mut().run_until_idle();
   assert!(spec.system().is_actor_terminated(&first));
   assert!(spec.system().is_actor_terminated(&second));
@@ -391,7 +391,7 @@ fn decider_panics_on_kill_and_initialization_fail_the_supervisor() {
       // in the runs after the spawn (Pekko's `Create` and `Failed`).
       spec.system_mut().run_until_idle();
       if failure == FailureKind::Killed {
-        child.tell("Kill", spec.test_actor());
+        child.tell(Kill, spec.test_actor());
         spec.system_mut().run_until_idle();
       }
       child
@@ -483,7 +483,7 @@ fn kill_and_weak_stop_drain_requests_from_post_stop() {
       move || StopFromHook(other.clone())
     }));
     if kill {
-      stopping.tell("Kill", spec.test_actor());
+      stopping.tell(Kill, spec.test_actor());
     } else {
       spec.system().downgrade().stop(&stopping);
     }

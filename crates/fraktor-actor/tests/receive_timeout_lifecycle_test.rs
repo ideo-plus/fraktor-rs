@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetter, Fsm, FsmState, NotInfluenceReceiveTimeout, Props, ReceiveTimeout,
+  Actor, ActorContext, DeadLetter, Fsm, FsmState, Kill, NotInfluenceReceiveTimeout, Props, ReceiveTimeout,
   ReceiveTimeoutSetting, StateTimeout,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -967,7 +967,7 @@ fn kill_moves_the_deadline_before_the_restart_it_causes() {
   let child = child_slot.lock().unwrap().clone().expect("the child was reported");
   clock.advance(millis(500));
   let no_sender = spec.system().dead_letters();
-  child.tell("Kill", no_sender);
+  child.tell(Kill, no_sender);
   spec.system_mut().run_until_idle();
   assert!(!spec.system().is_actor_terminated(&child), "the parent restarted the child");
   assert_eq!(clock.monotonic(), Duration::from_millis(11_200), "the restart waited for the grandchild until 11.2s");

@@ -47,6 +47,7 @@ pub(crate) struct ActorCell {
   post_stop_suppressed: bool,
   failed_start: bool,
   failed_sender: Option<ActorRef>,
+  failed_message_type: Option<&'static str>,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
 }
@@ -70,6 +71,7 @@ impl ActorCell {
       post_stop_suppressed: false,
       failed_start: false,
       failed_sender: None,
+      failed_message_type: None,
       #[cfg(feature = "test-support")]
       handle: None,
     }
@@ -277,5 +279,18 @@ impl ActorCell {
   /// Records or clears the sender of the failed message.
   pub(crate) fn set_failed_sender(&mut self, sender: Option<ActorRef>) {
     self.failed_sender = sender;
+  }
+
+  /// Returns the name of the type of the message whose handling failed,
+  /// which a `PreRestartException` names beside the original cause
+  /// (Pekko's `optionalMessage` of `faultRecreate`). Written and cleared
+  /// together with [`failed_sender`](Self::failed_sender).
+  pub(crate) fn failed_message_type(&self) -> Option<&'static str> {
+    self.failed_message_type
+  }
+
+  /// Records or clears the type of the failed message.
+  pub(crate) fn set_failed_message_type(&mut self, message_type: Option<&'static str>) {
+    self.failed_message_type = message_type;
   }
 }

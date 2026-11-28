@@ -19,7 +19,8 @@ moves a spot stops the script instead of measuring the unchanged spec.
              that also leaves an escalated failure untold (the boundary run
              must fail).
   witnesses  (b) how many traces take each action and each branch of runSys
-             and receive, and how many reach the deep states.
+             and receive (a Recreate whose preRestart panics, #336, among
+             them), and how many reach the deep states.
 
 Run from the repository root, after `npm ci`:
 
@@ -242,6 +243,10 @@ LABELS = '''
       | Suspend => "sys_suspend"
       | Recreate =>
         if (not(a.inst)) (if (a.children.size() > 0) "sys_recreateWithoutInstanceWaits" else "sys_recreateWithoutInstanceCreates")
+        else if (d == DEscalate)
+          (if (a.toDie.union(if (stopKids) a.children else Set()).size() > 0) "sys_recreatePreRestartPanicsWaits"
+           else if (not(ok) and w.b.fails > 0) "sys_recreatePreRestartPanicsPostRestartFails"
+           else "sys_recreatePreRestartPanicsAtOnce")
         else if (a.toDie.union(if (stopKids) a.children else Set()).size() > 0) "sys_recreateWaits"
         else if (not(ok) and w.b.fails > 0) "sys_recreatePostRestartFails" else "sys_recreateAtOnce"
       | Failed(f) =>
@@ -267,14 +272,14 @@ LABELS = '''
 '''
 
 STEP = """    any {
-      spawn(n), send(n), stop(n), runSys(n, ok, d, rd, stopKids), receive(n, fails, rd), tellRest(n),
+      spawn(n), send(n), stop(n), runSysWith(n, ok, d, rd, stopKids, d != DEscalate), receive(n, fails, rd), tellRest(n),
       all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian },
     }"""
 LABELLED_STEP = """    any {
       all { spawn(n), last' = labelSpawn(n) },
       all { send(n), last' = labelSend(n) },
       all { stop(n), last' = "stop" },
-      all { runSys(n, ok, d, rd, stopKids), last' = labelRunSys(n, ok, d, stopKids) },
+      all { runSysWith(n, ok, d, rd, stopKids, d != DEscalate), last' = labelRunSys(n, ok, d, stopKids) },
       all { receive(n, fails, rd), last' = labelReceive(n, fails, rd) },
       all { tellRest(n), last' = "tellRest" },
       all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian, last' = "killGuardian" },

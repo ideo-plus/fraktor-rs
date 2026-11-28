@@ -20,6 +20,7 @@ use core::time::Duration;
 
 use crate::kernel::dispatch::WakeSignal;
 use crate::kernel::message::Envelope;
+use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::sync::Arc;
 
 /// The transport that carries the messages that have no mailbox to go to.
@@ -44,6 +45,18 @@ pub trait ShardBoundary: Send + Sync {
   /// time returns `None`, and a hand-driven clock is installed on the
   /// system instead.
   fn monotonic_time(&self) -> Option<Duration> {
+    None
+  }
+
+  /// Returns the failure catcher a system on this boundary starts with,
+  /// when the boundary supplies one.
+  ///
+  /// A boundary on the standard library returns the platform catcher (the
+  /// adaptor's `UnwindCatcher`), so a system built on it catches an actor's
+  /// panic as Pekko does. A boundary that returns `None` here yields a
+  /// system that does not catch: its actors' panics unwind to the caller
+  /// unless a catcher is installed on the system itself.
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
     None
   }
 
