@@ -2,7 +2,8 @@
 
 原典 Apache Pekko v2.0.0（基準は `docs/baseline/README.md`）から fraktor がずれている点を、
 戻す前提で1か所に集めた一覧である。issue #311・#333・#335・#336・#337・#338・#339・#340・
-#345・#347・#348・#350・#351・#352・#353・#356・#357・#361・#362・#364 と、設計
+#345・#347・#348・#350・#351・#352・#353・#356・#357・#361・#362・#364・#368・#369・
+#370・#371・#374 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -41,5 +42,9 @@
 | 一時的（原典どおりに戻す） | 止めたあとの `is_state_timer_active` | `FSM.scala:636・939` | 止めたあと `is_state_timer_active` を偽にする（本番の `FsmHandle::clear` と Quint の `stopActor`・`stoppedNeverArms`・変異 M13）。原典は `terminate` が `timeoutFuture` を cancel するだけで `None` にせず、真のまま残りうる。原典より強い。寄せるなら本番と Quint を一緒に直す（設計 §6.4 の 6） | #361 | ずれを戻す列（`work/design-queue.md` の 6c）。#357・#356 と一緒に | open |
 | 一時的（原典どおりに戻す） | 約248日を超えるタイマの期限 | `checkMaxDelay`（行の記載なし） | あふれない限り期限を受け付け、あふれたら黙って撃たない（`Duration::MAX` でも panic せず、撃たず、`is_timer_active` は真）。原典は tick の数が Int の最大値を超える期限（既定の tick 10ms では約 248 日）を `IllegalArgumentException` で拒む | #362 | ずれを戻す列（6c）。#357・#356 と一緒に。#314 の P1 は `Duration::MAX` を入れない | open |
 | 一時的（原典どおりに戻す） | `shutdown_metrics` の最後の報告 | `ScheduledReporter.java` 218〜252・223〜230行、`MetricsKit.scala` 161〜163行 | `shutdown_metrics` が最後の報告を出さない。原典の `stop()` は `start` 済み（`scheduledFuture != null`）なら最後に `report()` を1回呼ぶ（JVM で確かめた：`start(1, HOURS)` した reporter は `stop()` のたびに最後の報告（225 バイト）を出し、`start` していない reporter の `stop()` は何も出さない） | #364 | #299 の後、MetricsKit の並び（#337〜#339・#351〜#353）と一緒に | open |
-| 環境の違い（JVM 固有。写していないのではない） | `Double.toString` の最短の桁 | `AveragingGauge.scala` の `getValue`、`PekkoConsoleReporter.scala` 86行 | Rust 側で同じ規則を実装するが、最短の桁は Rust のものを使う。JDK 19 以降は同じ最短表現で、JDK 18 以前は同じ値でも桁が増えることがある。JDK の版による差であり、Rust で一つに決める | #299（設計） | 直さない（環境の違い） | — |
+| 一時的（原典どおりに戻す） | `FsmState::stop()` と `TestFsmRef::set_state` の `stopReason` | `FSM.scala`（行の記載なし） | `FsmState` に `stop()`（`stop(reason)`、`stop(reason, stateData)`）が無く、`TestFsmRef::set_state` にも `stopReason` が無い。性質のテスト P2 で原典の `stop()` をどう写すかに効く（設計 §10.2）。#357 と関係する | #368 | ずれを戻す列（`work/design-queue.md` の 6c）。FSM の4件（#356・#357・#361・#362）と一緒に | open |
+| 一時的（原典どおりに戻す） | 受理した名前付きタイマのメッセージの転送 | `FSM.scala`（行の記載なし） | 受理した名前付きタイマのメッセージを印の送り手へ転送している（`offer_event_forwarding`）。転送するのは、(1) 状態関数がそのメッセージを処理し、(2) 処理中にそのタイマを取り消さず、(3) 印の送り手が自分（`self_ref`）でない、の3つがすべてそろうときだけ。原典の `FSM` にこの転送は無い | #369 | ずれを戻す列（`work/design-queue.md` の 6c）。FSM の4件（#356・#357・#361・#362）と一緒に | open |
+| 一時的（原典どおりに戻す） | `TestFsmRef::set_state` の状態タイマの取り消し | `TestFSMRef`（行の記載なし） | `TestFsmRef::set_state` が最初に状態タイマを取り消す（コードのコメントにも原典と違うと書いてある）。原典の `TestFSMRef.setState` は取り消さない | #370 | ずれを戻す列（`work/design-queue.md` の 6c）。FSM の4件（#356・#357・#361・#362）と一緒に | open |
+| 一時的（原典どおりに戻す） | 受信のタイムアウトの期限の上限 | `checkMaxDelay`（行の記載なし） | 受信のタイムアウトに上限が無い。原典は受信のタイムアウトを張るときも scheduler の `checkMaxDelay` の上限（tick の数が Int の最大値を超える期限、既定の tick 10ms では約 248 日）が効く | #371 | 受信のタイムアウト。#362 と同じ考え方で | open |
+| 一時的（原典どおりに戻す） | `Double.toString` と `%2.2f` の同点の丸め（JDK は偶数、Rust の `{:e}` は大きい方） | `AveragingGauge.scala` の `getValue`、`PekkoConsoleReporter.scala` 86行 | 2進の値が十進の2つの候補のちょうど真ん中にあるとき、Rust の `{:e}` は大きい方を選び、原典の JDK 26 の `Double.toString` は偶数の方を選ぶ（2,588 件のすべてが同点の場合で確かめた）。そのため、コンソールの報告の `value =` の行と `%2.2f` の行が原典と違うことがある（例：平均 667845503390259.25 は、原典 `6.678455033902592E14`／`.20`、fraktor `…593E14`／`.30`） | #374 | ずれを戻す列（6c）。MetricsKit の並び（#337〜#339・#351〜#353・#364）と一緒に | open |
 | 環境の違い（JVM 固有。写していないのではない） | `Locale` | `PekkoConsoleReporter.scala` 74〜157行 | 原典の `"...".format` は JVM の既定のロケールを使うため、小数点が `,` のロケールでは Pekko も `,` を出す。Rust は常に `.` である。CI のロケールでは差は出ない | #299（設計） | 直さない（環境の違い） | — |
