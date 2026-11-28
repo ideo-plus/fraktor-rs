@@ -301,11 +301,25 @@ struct DecisionInputs {
   parent_not_top: bool,
 }
 
+/// Says where an all-for-one reach that a decision carries came from:
+/// nowhere, the strategy the deciding parent applies to its children,
+/// or the strategy the failed child was started under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AllForOne {
+  /// The chosen strategy is not all-for-one.
+  None,
+  /// The all-for-one strategy is the deciding parent's own strategy.
+  Governing,
+  /// The all-for-one strategy is the one the child was started under.
+  Spawned,
+}
+
 /// The outcome of choosing a directive for one failure.
 enum Decision {
-  /// Apply this directive, which the strategy it names chose; the flag
-  /// says the strategy governs the whole set of siblings at once.
-  Apply(Directive, SupervisorStrategy, bool),
+  /// Apply this directive, which the strategy it names chose; the last
+  /// field says where the strategy's all-for-one reach came from, when
+  /// it has one.
+  Apply(Directive, SupervisorStrategy, AllForOne),
   /// The chosen decider panicked, with the panic's message and the name
   /// of the type of the value it threw: the deciding actor fails with it.
   DeciderPanicked { message: String, cause_type: &'static str },
@@ -3823,9 +3837,9 @@ impl Executor {
     self.publish_child_failure(&failure.child, failure.cause_name, &failure.message);
     let inputs = self.decision_inputs(&self_ref, &failure, cell.parent().is_some());
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
-      | Decision::Apply(directive, strategy, governing_all_for_one) => {
+      | Decision::Apply(directive, strategy, all_for_one) => {
         let cause = RestartCause::of(&failure);
-        self.apply_directive(Some(&self_ref), &failure, directive, &strategy, governing_all_for_one, cause);
+        self.apply_directive(Some(&self_ref), &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type } => {
         let perpetrator = failure.child.clone();
@@ -3870,9 +3884,9 @@ impl Executor {
       },
     };
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
-      | Decision::Apply(directive, strategy, governing_all_for_one) => {
+      | Decision::Apply(directive, strategy, all_for_one) => {
         let cause = RestartCause::of(&failure);
-        self.apply_directive(parent.as_ref(), &failure, directive, &strategy, governing_all_for_one, cause);
+        self.apply_directive(parent.as_ref(), &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, .. } => {
         if under_user_guardian {
@@ -3940,19 +3954,21 @@ impl Executor {
     if inputs.parent_not_top {
       if let Some(spawn) = inputs.spawn_strategy.clone() {
         return match self.decide_catching(spawn.clone(), child, inputs.count, kind) {
-          | Ok(directive) => Decision::Apply(directive, spawn.clone(), spawn.is_all_for_one()),
+          | Ok(directive) => {
+            let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
+            Decision::Apply(directive, spawn.clone(), all_for_one)
+          },
           | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
         };
       }
     }
-    let all_for_one = inputs
-      .governing
-      .clone()
-      .filter(|strategy| strategy.is_all_for_one())
-      .or_else(|| inputs.spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
+    let governing_afo = inputs.governing.clone().filter(|strategy| strategy.is_all_for_one());
+    let all_for_one_origin = if governing_afo.is_some() { AllForOne::Governing } else { AllForOne::Spawned };
+    let all_for_one =
+      governing_afo.or_else(|| inputs.spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
     if let Some(strategy) = all_for_one {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
-        | Ok(directive) => Decision::Apply(directive, strategy, true),
+        | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
         | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
       };
     }
@@ -3972,7 +3988,7 @@ impl Executor {
     }
     if let Some(strategy) = decider {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
-        | Ok(directive) => Decision::Apply(directive, strategy, false),
+        | Ok(directive) => Decision::Apply(directive, strategy, AllForOne::None),
         | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
       };
     }
@@ -3981,7 +3997,7 @@ impl Executor {
       .clone()
       .or_else(|| inputs.governing.clone())
       .unwrap_or_else(SupervisorStrategy::default_strategy);
-    Decision::Apply(strategy.decide(inputs.count, kind), strategy, false)
+    Decision::Apply(strategy.decide(inputs.count, kind), strategy, AllForOne::None)
   }
 
   /// Applies a chosen directive for `failure`.
@@ -4005,11 +4021,11 @@ impl Executor {
     failure: &Failure,
     directive: Directive,
     strategy: &SupervisorStrategy,
-    governing_all_for_one: bool,
+    all_for_one: AllForOne,
     cause: RestartCause,
   ) {
     let child = &failure.child;
-    if governing_all_for_one && (table_parent.is_none() || table_parent == Some(&self.user_guardian)) {
+    if all_for_one == AllForOne::Governing && (table_parent.is_none() || table_parent == Some(&self.user_guardian)) {
       let granted = match directive {
         | Directive::Restart => match strategy.restart_permission() {
           | Some((limit, window)) => {
@@ -4043,7 +4059,7 @@ impl Executor {
       }
       return;
     }
-    if governing_all_for_one {
+    if all_for_one != AllForOne::None {
       let parent = table_parent.expect("an all-for-one decision is made from a parent's table");
       let granted = match directive {
         | Directive::Restart => match strategy.restart_permission() {
