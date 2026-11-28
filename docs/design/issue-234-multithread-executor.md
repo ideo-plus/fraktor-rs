@@ -4871,8 +4871,9 @@ catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill
   その送り手、`null` なら `deadLetters`
 - `message`（`dungeon/FaultHandling.scala:101`）：`currentMessage` が `null` でなければ `Some(currentMessage.message)`、`null` なら
   `None`。`:104` の `aroundPreRestart(cause, optionalMessage)` に渡る
-- `currentMessage` を書くのは 2 か所だけである：`invoke` の頭（`ActorCell.scala:572`）と `handleFailure` の頭
-  （`dungeon/FaultHandling.scala:306`、`Envelope(f, f.child, system)`）。`null` に戻すのは `invoke` の成功（`ActorCell.scala:578`）と
+- `currentMessage` に envelope を置くのは、`actor/src/main` の中で 2 か所だけである：`invoke` の頭（`ActorCell.scala:572`）と
+  `handleFailure` の頭（`dungeon/FaultHandling.scala:306`、`Envelope(f, f.child, system)`）。ほかに `Timers.scala:60` と
+  `dungeon/DeathWatch.scala:88` が、`invoke` の中で envelope の `message` だけを差し替える（送り手は変えない）。`null` に戻すのは `invoke` の成功（`ActorCell.scala:578`）と
   `clearActorFields`（`:738`）で、`clearActorFields` は再起動の前半の `finally`（`dungeon/FaultHandling.scala:110`）、後半の失敗
   （`:300`）、開始の失敗の `failActor`（`ActorCell.scala:664`）、`finishTerminate`（`dungeon/FaultHandling.scala:273`）から呼ばれる。
   system message の処理（`ActorCell.scala:490-555`）は、`handleFailure` のほかは `currentMessage` に触れない
@@ -4900,8 +4901,10 @@ catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill
 規則は「兄弟なら `deadLetters`」ではなく、「`currentMessage` に残っているもの」である。表の 5・6 行目のように、兄弟でも
 `deadLetters` にならないことがある。
 
-原典のテストで、兄弟の `preRestart` の `sender()` や `message` を確かめるものは無い（`actor-tests` を `preRestart` で探した範囲）。
-近いもの：`Ticket669Spec.scala:37-76` は張本人の `sender()`、`SupervisorTreeSpec.scala:27-49` は `Kill` で再起動する親と子の
+原典のテストで、兄弟の `preRestart` の `sender()` や `message` を確かめるものは無い（`preRestart` を上書きする原典のテストの本体を
+読んだ範囲：`SupervisorSpec.scala:249・430・479`、`ActorSystemSpec.scala:60`、`UidClashTest.scala:67`、`ActorWithStashSpec.scala:171`、
+`ActorRefSpec.scala:453`、`FSMTransitionSpec.scala:53`、`TimerSpec.scala:56・105・332`、`ActorLifeCycleSpec.scala:56`。`message` を読む
+`ActorSystemSpec.scala:62` と `TimerSpec.scala:333` は、どちらも失敗した張本人の `message` である）。近いもの：`Ticket669Spec.scala:37-76` は張本人の `sender()`、`SupervisorTreeSpec.scala:27-49` は `Kill` で再起動する親と子の
 `preRestart` の順（`sender()` は読まない）、`SupervisorHierarchySpec.scala:196-215` は `msg` を読まない。期待は上の原典の行から
 組み立てる。fraktor の当該のテスト（`supervision_all_for_one_regression.rs`）は、冒頭（`:17-21`）で自分を移植でない回帰テストと
 名乗っている。
@@ -4959,6 +4962,10 @@ catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill
 直したあとの実測（試作の V4。下の比べ）：P1 の `b`、P2 の `x`、P4 の `c` は `deadLetters`、P3 の `b` は `g` のまま、P5 の
 `post_stop` は `deadLetters`。どれも原典と合う。
 
+#311 の行の題（兄弟の `pre_restart` の sender）より広い所が 2 つある：直した形の 3（開始の失敗で書かない。P2 に効く）と 4（前半の
+終わりで消す。P5 の `post_stop` に効く）。どちらも同じ記録の寿命を原典に合わせる直しで、切り離せる（下の比べの V1 は 3 も 4 も
+入れない形、V3 は 3 だけを入れた形）。
+
 **公開 API**：変わらない（`FailedMessage` も `ActorCell` の読み書きも `pub(crate)`）。振る舞いが変わる所は 3 つ：巻き込まれた兄弟と
 生き残りの `pre_restart`（既定の `pre_restart` が呼ぶ `post_stop` も）の `sender()` が自分自身から dead letters になる。開始をやり直した
 子が P2 の筋書きで dead letters を見る。子を待つ間に止まった古い個体の `post_stop` が dead letters を見る。PR の本文に入れる文：
@@ -4984,7 +4991,7 @@ catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill
 
 - V1 は P2 を残す。`:2244` の書き残しは、フォールバックを直しても自分自身を見せる
 - V2 と V3 は振る舞いが同じである。V3 を採るのは、送り手と型の寿命が型でそろい、`:2244` のような片方だけの書き込みが書けなくなる
-  からである（issue の「2 つの欄の寿命をそろえる」）
+  からである（#336 の読み `review-336-design.md` の #311 の所の「2 つの欄の寿命をそろえる」）
 - V4 は、原典の `:110` と同じ時点で消す。V3 との差は P5 だけである
 - 落ちた 4 件（どれも兄弟の `sender()` を自分自身と固定していたもの）：`supervision_all_for_one_regression.rs` の `:195`、`:298`
   （期待は `:293-297`）、`:323`、`:355`。テストの担当への申し送りの R1〜R4 で期待を直す
@@ -4993,7 +5000,10 @@ catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill
 `:2227`、`finish_recreate` の `:4141`）。原典は `deadLetters` である（`create` は system message の中で走り、`currentMessage` は
 `null`。`ActorCell.scala:661-702`。`postRestart` は `:110` で消したあとの `dungeon/FaultHandling.scala:288`。既定の `postRestart`
 が呼ぶ `preStart` も同じ）。試作で両方を dead letters にすると、落ちるのは上の 4 件だけだった（ほかに固定しているテストは無い）。
-原典と違う。直す issue はまだ無い。#311 の直しには入れない。
+原典と違う。直す issue はまだ無い。#311 の直しには入れない。issue の本文の「同じフォールバックを使う他のフック」は、
+`unwrap_or_else(|| target.clone())` のフォールバック（ed9fba5 の `restart_cell`、今の `:4066`）を指すと読んだ。`:2227` と `:4141` は
+フォールバックでなく、いつも自分自身を渡す。中将が #311 に入れると決めたときの形は、`:2227` と `:4141` の context の送り手を
+`self.dead_letters()` にする 2 行で、試作で確かめた（上の数）。
 
 **Quint**：採らない。`actor_termination.qnt` は `sender()` も `currentMessage` も状態に持たない。#311 の直しは、どちらの半分が走るか、
 子を待つか、`fatal`（`FailedFatally`）を立てるか、`post_stop` を何回回すかを変えず、フックが読む値だけを変える。P5 でも、走るフックと
@@ -5017,9 +5027,10 @@ catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill
 | R5 | 新しく：上の P2（開始をやり直した `x` に何も送らずに `y` を失敗させる。`all_for_one` の上限は 2 回の判断に足りる数） | `x` の `pre_restart` の `sender()` が dead letters | red（`x` 自身） |
 | R6 | 新しく：上の P4（生き残り。`p` の `pre_restart` は子を止めない上書き） | `c` の `pre_restart` の `sender()` が dead letters、`p` は送り手 | red（`c` 自身） |
 | R7（対照） | 新しく：上の P3（`b` が自分の子 `g` の失敗を Restart と判断したあと、何も受けずに巻き込まれる） | `b` の `pre_restart` の `sender()` が `g`。いつも dead letters にする誤った直しで落ちる | green（直したあとも green） |
-| R8 | 新しく：上の P5（`c` の `pre_restart` が `sender()` を記録し、`context.child` で取った子を止め、自分を止める） | 記録は順に `("pre_restart", 送り手)`、`("post_stop", dead letters)` の 2 件だけ（`post_restart` は無い）。系が止めたあと `is_actor_terminated(&c)` が真 | red（`post_stop` が送り手） |
+| R8 | 新しく：上の P5（`c` の `pre_restart` が `sender()` を記録し、`context.child` で取った子を止め、自分を止める） | 記録は順に `("pre_restart", 送り手)`、`("post_stop", dead letters)` の 2 件だけ（`post_restart` は無い）。`run_until_idle()` のあと、`spec.terminate()` の前に `is_actor_terminated(&c)` が真 | red（`post_stop` が送り手） |
 
-R1〜R6・R8 は 69c5f16 でコンパイルでき、実行で落ちる（試作で確かめた）。R7 は今も通り、直したあとも通る。張本人の `sender()`
+R1〜R4 は既存のテストの期待の書き換えである。issue の本文は「既存のテストの書き換えになるので、着手の前に確認を取る」と書く
+ので、書き換えは中将の確認のあとにする。R1〜R6・R8 は 69c5f16 でコンパイルでき、実行で落ちる（試作で確かめた）。R7 は今も通り、直したあとも通る。張本人の `sender()`
 （`ticket669_spec.rs`）、`Kill` の張本人、escalation の親（11.13.20 の T8）は変わらない。
 
 **muse への申し送り：直す関数と枝**（行は 69c5f16）：
@@ -5044,8 +5055,10 @@ R1〜R6・R8 は 69c5f16 でコンパイルでき、実行で落ちる（試作�
    `ActorContext::sender`（`actor_context.rs:87`）の doc は変えない
 8. 変えない所：`run_post_stop`（`:2483-2485`）、`finish_terminate`（`:2339`）、`create_now` の context（`:2227`）と `finish_recreate` の
    context（`:4141`）の送り手（上の「#311 の外で見つけた差」）
-9. 直したあと：`cargo test --workspace --all-features`、`cargo check -p fraktor-actor --no-default-features`、`tools/syn-check` を流す
-   （試作ではどれも通った。テストは R1〜R4 の付け替えのあとで落ちる 0 件の見込み）
+9. 直したあと：`cargo test --workspace --all-features`、`cargo check -p fraktor-actor --no-default-features`、`tools/syn-check`、
+   `uv run python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv` を流す（試作では
+   どれも通った。ライセンスの検査は新しいファイルを足した形で missing 0、errors 0。テストは R1〜R4 の付け替えのあとで落ちる 0 件の
+   見込み）
 
 **#336・#301・#335・#400・#402 との境界**：
 
