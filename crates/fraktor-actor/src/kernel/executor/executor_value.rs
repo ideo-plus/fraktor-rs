@@ -301,11 +301,25 @@ struct DecisionInputs {
   parent_not_top: bool,
 }
 
+/// Says where an all-for-one reach that a decision carries came from:
+/// nowhere, the strategy the deciding parent applies to its children,
+/// or the strategy the failed child was started under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AllForOne {
+  /// The chosen strategy is not all-for-one.
+  None,
+  /// The all-for-one strategy is the deciding parent's own strategy.
+  Governing,
+  /// The all-for-one strategy is the one the child was started under.
+  Spawned,
+}
+
 /// The outcome of choosing a directive for one failure.
 enum Decision {
-  /// Apply this directive, which the strategy it names chose; the flag
-  /// says the strategy governs the whole set of siblings at once.
-  Apply(Directive, SupervisorStrategy, bool),
+  /// Apply this directive, which the strategy it names chose; the last
+  /// field says where the strategy's all-for-one reach came from, when
+  /// it has one.
+  Apply(Directive, SupervisorStrategy, AllForOne),
   /// The chosen decider panicked, with the panic's message and the name
   /// of the type of the value it threw: the deciding actor fails with it.
   DeciderPanicked { message: String, cause_type: &'static str },
@@ -409,6 +423,12 @@ pub(crate) struct Executor {
   root_guardian: ActorRef,
   user_guardian: ActorRef,
   system_guardian: ActorRef,
+  guardian_strategy: SupervisorStrategy,
+  root_guardian_down: bool,
+  user_guardian_down: bool,
+  system_guardian_down: bool,
+  user_guardian_stopping: bool,
+  termination_reserved: bool,
   dispatchers: Dispatchers,
   watch_messages: Vec<(ActorRef, ActorRef, Message)>,
   user_children: BTreeMap<String, ActorRef>,
@@ -519,6 +539,12 @@ impl Executor {
       root_guardian,
       user_guardian,
       system_guardian,
+      guardian_strategy: SupervisorStrategy::default_strategy(),
+      root_guardian_down: false,
+      user_guardian_down: false,
+      system_guardian_down: false,
+      user_guardian_stopping: false,
+      termination_reserved: false,
       dispatchers: Dispatchers::with_defaults(),
       watch_messages: Vec::new(),
       user_children: BTreeMap::new(),
@@ -1554,6 +1580,135 @@ impl Executor {
     self.dispatch_settings = Some(settings);
   }
 
+  /// Installs the strategy the user guardian applies to the top-level
+  /// actors, from the system's [`GuardianSupervisorStrategy`] setup.
+  pub(crate) fn set_guardian_strategy(&mut self, strategy: SupervisorStrategy) {
+    self.guardian_strategy = strategy;
+  }
+
+  fn guardian_is_down(&self, guardian: &ActorRef) -> bool {
+    if guardian == &self.root_guardian {
+      self.root_guardian_down
+    } else if guardian == &self.system_guardian {
+      self.system_guardian_down
+    } else {
+      self.user_guardian_down
+    }
+  }
+
+  /// Returns every top-level actor, in name order: the actors named in
+  /// `user_children` together with the children in the user guardian's
+  /// table, without duplicates.
+  fn top_level_actors(&self) -> Vec<ActorRef> {
+    let mut actors: Vec<ActorRef> = Vec::new();
+    for child in self.user_children.values() {
+      if !actors.contains(child) {
+        actors.push(child.clone());
+      }
+    }
+    for child in self.children_of(&self.user_guardian.clone()) {
+      if !actors.contains(&child) {
+        actors.push(child);
+      }
+    }
+    actors.sort_by(|left, right| left.path().name().cmp(right.path().name()));
+    actors
+  }
+
+  fn reserve_termination(&mut self) {
+    self.termination_reserved = true;
+  }
+
+  /// Stops the user guardian: every top-level actor is asked to stop the
+  /// ordinary way, and the end of the system is reserved when none is
+  /// left. A second call does nothing.
+  fn stop_user_guardian(&mut self) {
+    if self.user_guardian_stopping {
+      return;
+    }
+    self.user_guardian_stopping = true;
+    self.user_guardian_down = true;
+    let actors = self.top_level_actors();
+    if actors.is_empty() {
+      self.reserve_termination();
+      return;
+    }
+    for actor in &actors {
+      self.stop(actor);
+    }
+  }
+
+  /// Marks `guardian` and the guardians that go down with it, following
+  /// the suspends of the original: the root takes both others with it,
+  /// and the system guardian takes the user guardian with it in this
+  /// port, whose stop runs through the user guardian.
+  fn mark_guardian_down(&mut self, guardian: &ActorRef) {
+    if guardian == &self.root_guardian {
+      self.root_guardian_down = true;
+      self.system_guardian_down = true;
+      self.user_guardian_down = true;
+    } else if guardian == &self.system_guardian {
+      self.system_guardian_down = true;
+      self.user_guardian_down = true;
+    } else {
+      self.user_guardian_down = true;
+    }
+  }
+
+  /// Fails `guardian` with `cause_name` and `message`, publishing the
+  /// events the original publishes, and stops the user guardian.
+  fn guardian_failed(&mut self, guardian: &ActorRef, cause_name: &str, message: &str) {
+    if self.guardian_is_down(guardian) {
+      return;
+    }
+    if guardian == &self.root_guardian {
+      let text = alloc::format!("guardian Actor[{}] failed, shutting down!", guardian.path());
+      let event = Error::with_cause_name(cause_name, "LocalActorRefProvider".to_string(), ACTOR_LOG_CLASS, &text);
+      self.publish_failure_event(event);
+    } else {
+      let first = Error::with_cause_name(
+        cause_name,
+        "LocalActorRefProvider".to_string(),
+        ACTOR_LOG_CLASS,
+        "guardian failed, shutting down system",
+      );
+      self.publish_failure_event(first);
+      self.publish_child_failure(guardian, cause_name, message);
+    }
+    self.mark_guardian_down(guardian);
+    self.stop_user_guardian();
+  }
+
+  /// Stops `guardian` without an event, as a `PoisonPill` does, by
+  /// stopping the user guardian.
+  fn guardian_stopped(&mut self, guardian: &ActorRef) {
+    if self.guardian_is_down(guardian) {
+      return;
+    }
+    self.mark_guardian_down(guardian);
+    self.stop_user_guardian();
+  }
+
+  /// Handles one message addressed to `guardian`, returning whether it
+  /// was handled: a message for a guardian that is going down goes to
+  /// dead letters, a `Kill` fails the guardian, and a `PoisonPill`
+  /// stops it.
+  fn handle_guardian_message(&mut self, guardian: &ActorRef, message: Message, sender: ActorRef) -> bool {
+    if self.guardian_is_down(guardian) {
+      self.route_undeliverable(message, sender, guardian.clone());
+      return true;
+    }
+    if message.is::<Kill>() {
+      self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, ACTOR_KILLED_MESSAGE);
+      return true;
+    }
+    if message == POISON_PILL {
+      self.guardian_stopped(guardian);
+      return true;
+    }
+    false
+  }
+
   /// Returns the (mailbox, stash) capacities resolved for `owner` when
   /// it was spawned, both unlimited when no definition applied.
   fn capacities_of(&self, owner: &ActorRef) -> (CapacityLimit, CapacityLimit) {
@@ -1597,6 +1752,11 @@ impl Executor {
     if self.is_terminated() {
       return Err(InvalidActorNameException::terminating().into());
     }
+    if self.user_guardian_down {
+      return Err(InvalidActorNameException::terminating().into());
+    }
+    let guardian_strategy = self.guardian_strategy.clone();
+    self.require_restart_clock(&guardian_strategy);
     let label = match name {
       | Some(name) => name.to_string(),
       | None => alloc::format!("${}", next_spawn_name()),
@@ -1857,6 +2017,13 @@ impl Executor {
     if self.is_terminated() {
       return Err(InvalidActorNameException::terminating().into());
     }
+    if parent == &self.user_guardian {
+      if self.user_guardian_down {
+        return Err(InvalidActorNameException::terminating().into());
+      }
+      let guardian_strategy = self.guardian_strategy.clone();
+      self.require_restart_clock(&guardian_strategy);
+    }
     match self.parent_entry(parent) {
       | Some(entry) => {
         if entry.is_terminating() {
@@ -1945,6 +2112,13 @@ impl Executor {
       return Err(InvalidActorNameException::terminating().into());
     }
     let parent = supervisor.cloned().unwrap_or_else(|| self.user_guardian.clone());
+    if parent == self.user_guardian {
+      if self.user_guardian_down {
+        return Err(InvalidActorNameException::terminating().into());
+      }
+      let guardian_strategy = self.guardian_strategy.clone();
+      self.require_restart_clock(&guardian_strategy);
+    }
     // The dispatcher kind the test reads is the kind the registry
     // resolved for the name the recipe carries (or the default name),
     // taken before the recipe moves into the cell.
@@ -2380,6 +2554,9 @@ impl Executor {
       drop(entry);
     }
     self.ref_parents.retain(|entry| entry.parent != target);
+    if self.user_guardian_down && self.top_level_actors().is_empty() {
+      self.reserve_termination();
+    }
   }
 
   /// Frees the name of `child` under `parent`, a parent without a mailbox,
@@ -3028,6 +3205,10 @@ impl Executor {
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
     };
     self.in_run = false;
+    if self.termination_reserved {
+      self.termination_reserved = false;
+      self.stop_all();
+    }
     delivered
   }
 
@@ -3317,6 +3498,7 @@ impl Executor {
   /// handler for every message that reaches its handle after the terminate,
   /// where Pekko's test actor has stopped and its messages are dead letters.
   pub(crate) fn stop_all(&mut self) {
+    self.termination_reserved = false;
     self.routes_closed.store(true, Ordering::SeqCst);
     self.fatal = false;
     self.boundary.close();
@@ -3388,6 +3570,10 @@ impl Executor {
   pub(crate) fn lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
     let mut guard = lock(executor);
     if guard.fatal {
+      guard.stop_all();
+    }
+    if guard.termination_reserved {
+      guard.termination_reserved = false;
       guard.stop_all();
     }
     let mut lent = Lent { executor: &mut guard, returned: false };
@@ -3473,6 +3659,9 @@ impl Executor {
       return;
     }
     if let Some(guardian) = self.guardian_for_path(path) {
+      if self.handle_guardian_message(&guardian.clone(), message.clone(), sender.clone()) {
+        return;
+      }
       let dead_letters = self.dead_letters.clone();
       self.publish_unhandled(message, dead_letters, guardian);
       return;
@@ -3575,6 +3764,9 @@ impl Executor {
     // as unhandled, with the dead letters as its sender, as Pekko's
     // guardians do for a message they will not act upon.
     if recipient == self.root_guardian || recipient == self.user_guardian || recipient == self.system_guardian {
+      if self.handle_guardian_message(&recipient.clone(), message.clone(), sender.clone()) {
+        return;
+      }
       let dead_letters = self.dead_letters.clone();
       self.publish_unhandled(message, dead_letters, recipient);
       return;
@@ -3655,9 +3847,9 @@ impl Executor {
     self.publish_child_failure(&failure.child, failure.cause_name, &failure.message);
     let inputs = self.decision_inputs(&self_ref, &failure, cell.parent().is_some());
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
-      | Decision::Apply(directive, strategy, governing_all_for_one) => {
+      | Decision::Apply(directive, strategy, all_for_one) => {
         let cause = RestartCause::of(&failure);
-        self.apply_directive(Some(&self_ref), &failure, directive, &strategy, governing_all_for_one, cause);
+        self.apply_directive(Some(&self_ref), &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type } => {
         let perpetrator = failure.child.clone();
@@ -3683,23 +3875,35 @@ impl Executor {
   /// instance is resumed with the cause of its failure, while a child
   /// whose start failed is left as it is.
   fn inline_decide(&mut self, cell: &mut ActorCell, failure: Failure, parent: Option<ActorRef>) {
+    let under_user_guardian = match &parent {
+      | None => true,
+      | Some(parent) => parent == &self.user_guardian,
+    };
+    if under_user_guardian && self.user_guardian_down {
+      return;
+    }
     self.publish_child_failure(&failure.child, failure.cause_name, &failure.message);
     let inputs = match &parent {
       | Some(parent) => self.decision_inputs(parent, &failure, self.function_refs.contains(parent)),
       | None => DecisionInputs {
-        governing: None,
-        spawn_strategy: Some(cell.strategy().clone()),
+        governing: Some(self.guardian_strategy.clone()),
+        spawn_strategy: None,
         count: self.entry(&failure.child).map_or(0, |entry| entry.restart_history.count()),
         escalation: self.is_escalation(&failure.child),
         parent_not_top: false,
       },
     };
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
-      | Decision::Apply(directive, strategy, governing_all_for_one) => {
+      | Decision::Apply(directive, strategy, all_for_one) => {
         let cause = RestartCause::of(&failure);
-        self.apply_directive(parent.as_ref(), &failure, directive, &strategy, governing_all_for_one, cause);
+        self.apply_directive(parent.as_ref(), &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, .. } => {
+        if under_user_guardian {
+          let guardian = self.user_guardian.clone();
+          self.guardian_failed(&guardian, RUNTIME_CAUSE, &message);
+          return;
+        }
         self.publish_child_failure(&failure.child, RUNTIME_CAUSE, &message);
         if cell.is_created() {
           self.send_system(&failure.child, SystemMessage::Resume { caused_by_failure: true });
@@ -3725,7 +3929,11 @@ impl Executor {
   /// function reference), which is what lets a strategy the child was
   /// started under decide for it.
   fn decision_inputs(&self, table_parent: &ActorRef, failure: &Failure, parent_not_top: bool) -> DecisionInputs {
-    let governing = self.parent_entry(table_parent).map(|entry| entry.strategy.clone());
+    let governing = if table_parent == &self.user_guardian {
+      Some(self.guardian_strategy.clone())
+    } else {
+      self.parent_entry(table_parent).map(|entry| entry.strategy.clone())
+    };
     let (count, spawn_strategy) =
       match self.parent_entry(table_parent).and_then(|entry| entry.child_record(&failure.child)) {
         | Some(record) => (record.history.count(), record.spawn_strategy.clone()),
@@ -3756,19 +3964,21 @@ impl Executor {
     if inputs.parent_not_top {
       if let Some(spawn) = inputs.spawn_strategy.clone() {
         return match self.decide_catching(spawn.clone(), child, inputs.count, kind) {
-          | Ok(directive) => Decision::Apply(directive, spawn.clone(), spawn.is_all_for_one()),
+          | Ok(directive) => {
+            let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
+            Decision::Apply(directive, spawn.clone(), all_for_one)
+          },
           | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
         };
       }
     }
-    let all_for_one = inputs
-      .governing
-      .clone()
-      .filter(|strategy| strategy.is_all_for_one())
-      .or_else(|| inputs.spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
+    let governing_afo = inputs.governing.clone().filter(|strategy| strategy.is_all_for_one());
+    let all_for_one_origin = if governing_afo.is_some() { AllForOne::Governing } else { AllForOne::Spawned };
+    let all_for_one =
+      governing_afo.or_else(|| inputs.spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
     if let Some(strategy) = all_for_one {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
-        | Ok(directive) => Decision::Apply(directive, strategy, true),
+        | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
         | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
       };
     }
@@ -3788,7 +3998,7 @@ impl Executor {
     }
     if let Some(strategy) = decider {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
-        | Ok(directive) => Decision::Apply(directive, strategy, false),
+        | Ok(directive) => Decision::Apply(directive, strategy, AllForOne::None),
         | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
       };
     }
@@ -3797,7 +4007,7 @@ impl Executor {
       .clone()
       .or_else(|| inputs.governing.clone())
       .unwrap_or_else(SupervisorStrategy::default_strategy);
-    Decision::Apply(strategy.decide(inputs.count, kind), strategy, false)
+    Decision::Apply(strategy.decide(inputs.count, kind), strategy, AllForOne::None)
   }
 
   /// Applies a chosen directive for `failure`.
@@ -3821,11 +4031,45 @@ impl Executor {
     failure: &Failure,
     directive: Directive,
     strategy: &SupervisorStrategy,
-    governing_all_for_one: bool,
+    all_for_one: AllForOne,
     cause: RestartCause,
   ) {
     let child = &failure.child;
-    if governing_all_for_one {
+    if all_for_one == AllForOne::Governing && (table_parent.is_none() || table_parent == Some(&self.user_guardian)) {
+      let granted = match directive {
+        | Directive::Restart => match strategy.restart_permission() {
+          | Some((limit, window)) => {
+            let mut granted = true;
+            for sibling in self.top_level_actors() {
+              let in_table =
+                self.parent_entry(&self.user_guardian).and_then(|entry| entry.child_record(&sibling)).is_some();
+              let asked_against = if in_table { Some(self.user_guardian.clone()) } else { None };
+              if !self.request_permission_for(asked_against.as_ref(), &sibling, limit, window) {
+                granted = false;
+                break;
+              }
+            }
+            granted
+          },
+          | None => true,
+        },
+        | Directive::Stop => false,
+      };
+      if granted {
+        for sibling in self.top_level_actors() {
+          if &sibling != child {
+            self.send_system(&sibling, SystemMessage::Suspend);
+          }
+          self.send_system(&sibling, SystemMessage::Recreate { cause: cause.clone() });
+        }
+      } else {
+        for sibling in self.top_level_actors() {
+          self.stop(&sibling);
+        }
+      }
+      return;
+    }
+    if all_for_one != AllForOne::None {
       let parent = table_parent.expect("an all-for-one decision is made from a parent's table");
       let granted = match directive {
         | Directive::Restart => match strategy.restart_permission() {
