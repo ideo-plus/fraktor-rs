@@ -40,6 +40,7 @@ use std::sync::Mutex;
 
 use fraktor_actor::kernel::actor::{
   ActorContext, CurrentState, Fsm, FsmState, FsmView, StateTimeout, SubscribeTransitionCallBack, Transition,
+  FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
@@ -162,9 +163,13 @@ enum P1Step {
 }
 
 /// The model of section 6, P1, which follows Pekko's `FSM`: every received
-/// message cancels the state timer, `set_state` is a reported `goto`, a move
-/// into a state with no state function changes nothing, and `stay().using`
-/// replaces the data without a report.
+/// message cancels the state timer, `set_state` is a reported `goto`, and
+/// `stay().using` replaces the data without a report. A move into a state
+/// with no state function keeps the state and runs `terminate`, which works
+/// only while no stop reason is recorded: it cancels every named timer and
+/// records the reason. A transition that succeeds clears the reason
+/// (`FSM.scala:886-899`, `:933-948`; #357, section 11.3 of
+/// docs/design/issue-198-fsm-timing-actor-ref.md).
 #[derive(Default)]
 struct P1Model {
   state: u8,
@@ -172,11 +177,20 @@ struct P1Model {
   log: Vec<(u8, u8)>,
   state_timer: bool,
   timers: BTreeSet<&'static str>,
+  stop_reason: bool,
 }
 
 impl P1Model {
   fn has_state(state: u8) -> bool {
     state < 3
+  }
+
+  /// Pekko's `terminate`.
+  fn terminate(&mut self) {
+    if !self.stop_reason {
+      self.timers.clear();
+      self.stop_reason = true;
+    }
   }
 
   fn apply(&mut self, step: &P1Step) {
@@ -193,6 +207,14 @@ impl P1Model {
           | "self" => self.log.push((self.state, self.state)),
           | _ => {},
         }
+        // Every event but `nowhere` ends in a transition that succeeds:
+        // `next`, `bump`, `stay` and `self` answer one, and an unhandled
+        // event stays.
+        if *event == "nowhere" {
+          self.terminate();
+        } else {
+          self.stop_reason = false;
+        }
       },
       | P1Step::SetState { name, data, timeout } => {
         self.state_timer = false;
@@ -202,6 +224,9 @@ impl P1Model {
           self.state = target;
           self.data = data.unwrap_or(self.data);
           self.state_timer = timeout.is_some();
+          self.stop_reason = false;
+        } else {
+          self.terminate();
         }
       },
       | P1Step::StartTimer(_, name) => {
@@ -372,6 +397,16 @@ fn steady_machine() -> Fsm<u8, String> {
   fsm
 }
 
+/// `Long.MaxValue` nanoseconds, Pekko's `SomeMaxFiniteDuration`: a
+/// timeout of exactly this length arms nothing and does not panic.
+const I64_MAX_NANOS: Duration = Duration::from_nanos(i64::MAX as u64);
+
+/// Whether Pekko's scheduler rejects a timeout of `timeout` (#362): over
+/// the limit, except `Long.MaxValue` nanoseconds, which is never armed.
+fn over_the_limit(timeout: Duration) -> bool {
+  timeout > FSM_TIMER_MAX_DELAY && timeout != I64_MAX_NANOS
+}
+
 fn p3_timeouts(rng: &mut SplitMix64) -> Vec<Duration> {
   let mut timeouts = vec![
     Duration::ZERO,
@@ -379,6 +414,9 @@ fn p3_timeouts(rng: &mut SplitMix64) -> Vec<Duration> {
     Duration::from_millis(1),
     Duration::from_millis(10),
     NEVER,
+    FSM_TIMER_MAX_DELAY,
+    FSM_TIMER_MAX_DELAY + Duration::from_nanos(1),
+    I64_MAX_NANOS,
     Duration::from_secs(u64::MAX / 2),
     Duration::from_secs(u64::MAX),
     Duration::MAX - Duration::from_nanos(1),
@@ -390,9 +428,30 @@ fn p3_timeouts(rng: &mut SplitMix64) -> Vec<Duration> {
   timeouts
 }
 
-// P3 (I2, section 5): `set_state` with any timeout neither panics nor
-// restarts the machine, and leaves the state name and data it was given.
-// Timers started with the largest delays do not break the machine either.
+/// Runs `call` and returns the text it panicked with, or `None`.
+fn p3_panic_of(call: impl FnOnce()) -> Option<String> {
+  std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).err().map(|payload| {
+    if let Some(text) = payload.downcast_ref::<String>() {
+      return text.clone();
+    }
+    payload.downcast_ref::<&str>().map(|text| (*text).to_string()).unwrap_or_default()
+  })
+}
+
+/// Checks that `panic` is the text of Pekko's `checkMaxDelay`.
+fn assert_too_far(panic: Option<String>, context: &str) {
+  let text = panic.unwrap_or_else(|| panic!("no panic over the limit, {context}"));
+  assert!(text.contains("too far in future"), "{text:?}, {context}");
+  assert!(text.contains("maximum delay is [21474835] seconds"), "{text:?}, {context}");
+}
+
+// P3 (I2, section 5): `set_state` with any timeout leaves the state name
+// and data it was given and does not restart the machine. Up to
+// `FSM_TIMER_MAX_DELAY`, and for `Long.MaxValue` nanoseconds, it does not
+// panic. Over the limit it panics in the calling test after the machine has
+// made the transition, as Pekko's `TestFSMRef.setState` throws from
+// `makeTransition` once the transition is made (#362). Starting a timer over
+// the limit panics in the calling test as well and leaves no timer behind.
 #[test]
 fn any_timeout_leaves_the_state_it_was_given() {
   for seed in SEEDS {
@@ -404,22 +463,33 @@ fn any_timeout_leaves_the_state_it_was_given() {
       let state = 2 + (index % 2) as u8;
       let data = format!("data-{index}");
       last = (state, data.clone());
-      fsm.set_state(Some(state), Some(data.clone()), Some(timeout));
+      let context = format!("seed {seed}, timeout {timeout:?}");
+      let panic = p3_panic_of(|| fsm.set_state(Some(state), Some(data.clone()), Some(timeout)));
+      if over_the_limit(timeout) {
+        assert_too_far(panic, &context);
+      } else {
+        assert_eq!(panic, None, "{context}");
+      }
       settle(&mut spec, &fsm);
-      assert_eq!(fsm.state_name(), state, "state name, seed {seed}, timeout {timeout:?}");
-      assert_eq!(fsm.state_data(), data, "state data, seed {seed}, timeout {timeout:?}");
-      assert!(!spec.system().is_actor_terminated(&fsm.actor_ref()), "seed {seed}, timeout {timeout:?}");
+      assert_eq!(fsm.state_name(), state, "state name, {context}");
+      assert_eq!(fsm.state_data(), data, "state data, {context}");
+      assert!(!spec.system().is_actor_terminated(&fsm.actor_ref()), "{context}");
     }
     let large = [Duration::from_secs(u64::MAX), Duration::MAX];
     for (index, delay) in large.into_iter().enumerate() {
       let name = format!("large-{index}");
-      fsm.start_single_timer(&name, Message::new("timer"), delay);
-      fsm.start_timer_with_fixed_delay(&format!("{name}-delay"), Message::new("timer"), delay);
-      fsm.start_timer_at_fixed_rate(&format!("{name}-rate"), Message::new("timer"), delay);
+      let names = [name.clone(), format!("{name}-delay"), format!("{name}-rate")];
+      let context = format!("seed {seed}, delay {delay:?}");
+      assert_too_far(p3_panic_of(|| fsm.start_single_timer(&names[0], Message::new("timer"), delay)), &context);
+      assert_too_far(
+        p3_panic_of(|| fsm.start_timer_with_fixed_delay(&names[1], Message::new("timer"), delay)),
+        &context,
+      );
+      assert_too_far(p3_panic_of(|| fsm.start_timer_at_fixed_rate(&names[2], Message::new("timer"), delay)), &context);
       settle(&mut spec, &fsm);
-      assert!(fsm.is_timer_active(&name), "seed {seed}, delay {delay:?}");
-      assert!(fsm.is_timer_active(&format!("{name}-delay")), "seed {seed}, delay {delay:?}");
-      assert!(fsm.is_timer_active(&format!("{name}-rate")), "seed {seed}, delay {delay:?}");
+      for started in &names {
+        assert!(!fsm.is_timer_active(started), "timer {started:?}, {context}");
+      }
     }
     assert_eq!((fsm.state_name(), fsm.state_data()), last, "seed {seed}");
     assert!(!spec.system().is_actor_terminated(&fsm.actor_ref()), "seed {seed}");

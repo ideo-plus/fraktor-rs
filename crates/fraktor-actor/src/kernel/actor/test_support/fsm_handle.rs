@@ -44,6 +44,7 @@ struct FsmShared<S, D> {
   generation: u64,
   actor_ref: Option<ActorRef>,
   started: bool,
+  state_names: Vec<S>,
 }
 
 /// The handle a test and a state machine hold between them.
@@ -91,6 +92,7 @@ impl<S, D> FsmHandle<S, D> {
         generation: 0,
         actor_ref: None,
         started: false,
+        state_names: Vec::new(),
       })),
     }
   }
@@ -234,14 +236,29 @@ impl<S, D> FsmHandle<S, D> {
     }
   }
 
-  /// Empties the snapshot and the timer records, as a stop does. The
-  /// sequence numbers and the generation counter run on.
-  pub fn clear(&self) {
-    let mut shared = self.shared.lock();
-    shared.snapshot = None;
-    shared.timers.clear();
-    shared.state_timer = None;
-    shared.state_timer_active = false;
+  /// Empties the snapshot only, as a stop does: the timer records
+  /// follow `terminate` (the named records it cancels are dropped
+  /// there, and the state timer's record is left as it stands), and
+  /// the sequence numbers and the generation counter run on.
+  pub fn clear_snapshot(&self) {
+    self.shared.lock().snapshot = None;
+  }
+
+  /// Records the names of the states that have a state function, as
+  /// the machine reports them when it attaches: a caller that drives
+  /// the machine from outside reads them to tell whether a move it
+  /// asks for can take place at all.
+  pub fn set_state_names(&self, names: Vec<S>) {
+    self.shared.lock().state_names = names;
+  }
+
+  /// Returns whether `state` is one of the states that have a state
+  /// function, as recorded by [`set_state_names`](Self::set_state_names).
+  pub fn has_state_function(&self, state: &S) -> bool
+  where
+    S: PartialEq,
+  {
+    self.shared.lock().state_names.iter().any(|name| name == state)
   }
 
   /// Records a named timer the machine started, replacing the record of

@@ -35,8 +35,8 @@ use crate::kernel::sync::Arc;
 /// carry the sequence number the test assigned when it sent them; the
 /// machine reports the highest number it has processed through its
 /// [`FsmHandle`](crate::kernel::actor::test_support::FsmHandle), which is
-/// how a test waits until everything it sent has taken effect. The two
-/// firing marks carry no number and never advance it.
+/// how a test waits until everything it sent has taken effect. The
+/// firing mark carries no number and never advances it.
 pub enum FsmControl<S, D> {
   /// Moves the machine as `setState` does: a `None` element keeps the
   /// current value, and `timeout` arms the state timer.
@@ -92,14 +92,6 @@ pub enum FsmControl<S, D> {
     /// The name of the timer that fired.
     name: String,
     /// The generation the timer was started with.
-    generation: u64,
-  },
-  /// Reports that the state timer reached its deadline. The machine
-  /// delivers `StateTimeout` only when `generation` is still the
-  /// machine's generation, which every received ordinary message and
-  /// every accepted timer mark advances.
-  StateTimeoutMark {
-    /// The generation the state timer was armed with.
     generation: u64,
   },
 }
