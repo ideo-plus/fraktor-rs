@@ -5,7 +5,7 @@
 #345・#347・#348・#350・#351・#352・#353・#356・#357・#361・#362・#364・#368・#369・
 #370・#371・#374・#375・#376・#377・#378・#380・#382・#384・#388・#389・#390・#392・
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
-#420・#421・#422・#423・#424・#425・#426 と、設計
+#420・#421・#422・#423・#424・#425・#426・#428 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -91,4 +91,5 @@
 | 一時的（原典どおりに戻す） | 状態タイムアウトの印の instance_id の照合 | `FSM.scala:818-823`（`TimeoutMarker(gen)` は世代だけで照合し、`owner eq this` は名前付きタイマの印にだけある） | `crates/fraktor-actor/src/kernel/actor/fsm.rs:1035-1036` が状態タイムアウトの印にも `instance_id` の照合を足している。再起動の前に積まれた古い印を、新しい個体の世代が偶然一致しても必ず捨てる。原典より強い保証になっている。設計 `issue-198-fsm-timing-actor-ref.md` §6.4 の表の2（`:683`）と `:313` には「設計 M1 の意図的な強化で、直さない」とある | #424 | ずれを戻す列（6c）。FSM の #368〜#371・#375〜#378・#380・#388〜#390 と一緒に | open |
 | 一時的（原典どおりに戻す） | EventFilter の occurrences の既定 | `TestEventListener.scala:194-204`・`:107-110` | `crates/fraktor-testkit/src/event_filter/event_filter_value.rs:72`・`:80`・`:87` は既定が `occurrences: 1`。原典は `Int.MaxValue` で、数を確かめない。原典で `occurrences` を書かないテストを写すと、fraktor では「ちょうど1件」を確かめる強いテストになり、0件や2件で落ちる（#182 の注3が `intercept_any` を足したのはこのため）。設計 `issue-198-fsm-timing-actor-ref.md:572`（§3.5）が「既定は1のままにする」と決めていた | #425 | testkit の #382・#384・#392 と一緒に | open |
 | 一時的（原典どおりに戻す） | 存在しない状態への遷移のエラーログ | `FSM.scala:886-888`・`:933-940` | `fsm.rs:652-658` はログを出さない（原典は `terminate` から `logTermination` でエラーログ `Next state X does not exist` を出す）。設計 `issue-198-fsm-timing-actor-ref.md:317`（§3.1(a)）と `:852`（§8「別件として上げるもの」）にあるが、issue は無かった。`onTermination` が無い件（#368 の近く）とは別の、ログの差 | #426 | ずれを戻す列（6c）。FSM の #368〜#371・#375〜#378・#380・#388〜#390 と一緒に | open |
+| 一時的（原典どおりに戻す） | `asByteBuffersUnsafe` が返す値で「書き込める」を確かめていない | `ByteStringSpec.scala:2286-2288`、`ByteString.scala:2850-2854` | 原典は `asByteBuffersUnsafe` が返す ByteBuffer について `hasArray` と `!isReadOnly`（書き込めること）の2つを確かめる。fraktor の移植は `!isReadOnly` を写していない（設計 `issue-190-bytestring.md:456` と §5.4 は「オーナーに伺う」と書いたまま）。テストのコメント（`byte_string_spec.rs:1075-1077`「checks both」）も文書と食い違っている。台帳 `actor-tests:ByteStringSpec` は、このケース（L2280）を含む43件を ported と passing に数えていた | #428 | ずれを戻す列（6c）。#190 の群と一緒に | open |
 | 環境の違い（JVM 固有。写していないのではない） | `Locale` | `PekkoConsoleReporter.scala` 74〜157行 | 原典の `"...".format` は JVM の既定のロケールを使うため、小数点が `,` のロケールでは Pekko も `,` を出す。Rust は常に `.` である。CI のロケールでは差は出ない | #299（設計） | 直さない（環境の違い） | — |
