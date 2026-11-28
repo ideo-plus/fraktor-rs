@@ -125,6 +125,19 @@
 //                            children runs at once instead of being kept aside
 //                            (an actor waiting in Creation included), so the
 //                            retried start begins inside the one under way.
+//   MarkAnyStop            : every stop marks the stopped actor in its
+//                            parent's toDie, whoever asks for it
+//                            (Executor::stop before #347: system.stop, an
+//                            actor that stops itself, a stop by another
+//                            actor), so a restart that keeps its children
+//                            waits for a child its parent never stopped.
+//   UnmarkedStopDecision   : the Stop of a decision sends Terminate but leaves
+//                            the parent's toDie as it is (this model before
+//                            #347, and a stop that reads the parent from the
+//                            running frame, which the run of a Failed is not
+//                            inside), so a restart that keeps its children
+//                            runs postRestart before the child its parent
+//                            stopped has gone.
 //   GuardianIgnoresFailure : the guardian's own failure changes nothing
 //                            (main before #335): a failing decider resumes
 //                            the child or leaves its failed start, and Kill
@@ -186,7 +199,7 @@ module actor_termination {
     | IgnoreUndecidedRecreate | NoSurvivorRecreate | NoChildCheck | NoSuspendInheritance | ResumeWithoutCause
     | NoSuspendFirst | SuspendThePerpetrator | StopAtTheTail | HandleRecreateUnderCreation | UntoldEscalation
     | PreRestartPanicAborts | PreRestartPanicFatal
-    | GuardianIgnoresFailure | GuardianKeepsSpawning | DecideUnderADownGuardian
+    | GuardianIgnoresFailure | GuardianKeepsSpawning | DecideUnderADownGuardian | MarkAnyStop | UnmarkedStopDecision
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
   // Create failed and the actor has no instance. Closed: finishTerminate ran;
@@ -261,6 +274,15 @@ module actor_termination {
     // The deepest restart seen: 1 plus the restarts of the same actor that
     // were under way when it began.
     deepestRestart: int,
+    // The incarnations a parent asked to stop itself (Pekko's Children.stop,
+    // which puts the child in the parent's toDie: Terminate, faultCreate, a
+    // preRestart that stops the children, the Stop of a decision).
+    asked: Set[Ref],
+    // A restart that keeps its children waited for a child its parent did
+    // not ask to stop.
+    restartWaitedForAnUnaskedChild: bool,
+    // postRestart ran while a child its parent asked to stop was still held.
+    restartedBeforeAnAskedChildEnded: bool,
     lostChildTerm: int,
     // How many times the /user guardian went down, and whether it decided
     // a failure while it was down (#335).
@@ -339,6 +361,9 @@ module actor_termination {
 
   pure def sendTo(x: World, targets: Set[str], m: Sys): World = targets.fold(x, (acc, c) => sendSys(acc, c, m))
   pure def sendTerminateTo(x: World, targets: Set[str]): World = sendTo(x, targets, Terminate)
+  // The ghost's record that a parent stopped `targets` itself.
+  pure def recordAsked(x: World, targets: Set[str]): World =
+    { ...x, g: { ...x.g, asked: x.g.asked.union(targets.map(c => refOf(x, c))) } }
 
   // The parent forgets the child (removeChildAndGetStateChange): the name is free.
   pure def releaseName(x: World, c: str): World = {
@@ -468,7 +493,7 @@ module actor_termination {
     val a = act(x, n)
     val x1 = { ...x, g: { ...x.g, recreatedUnsuspended: x.g.recreatedUnsuspended or a.suspend == 0 } }
     if (a.children.size() > 0 and md != NoCreationWait)
-      updA(sendTerminateTo(x1, a.children), n, y => { ...y, toDie: y.children, wait: WCreation })
+      updA(recordAsked(sendTerminateTo(x1, a.children), a.children), n, y => { ...y, toDie: y.children, wait: WCreation })
     else finishCreate(md, x1, n, ok, rd)
   }
 
@@ -482,7 +507,15 @@ module actor_termination {
   // get the Terminate instead of a Recreate.
   pure def finishRecreate(md: Mode, x: World, n: str, ok: bool): World = {
     val a = act(x, n)
-    val x1 = { ...x, g: { ...x.g, restartedWhileDying: x.g.restartedWhileDying or a.toDie.size() > 0 } }
+    val early = a.children.exists(c => x.g.asked.contains(refOf(x, c)))
+    val x1 = {
+      ...x,
+      g: {
+        ...x.g,
+        restartedWhileDying: x.g.restartedWhileDying or a.toDie.size() > 0,
+        restartedBeforeAnAskedChildEnded: x.g.restartedBeforeAnAskedChildEnded or early,
+      },
+    }
     val keep = md == KeepSuspended
     val x2 = updA(x1, n, y => {
       ...y, inst: true, wait: WNone, toDie: Set(), suspend: if (keep) y.suspend else less(y.suspend), failed: "",
@@ -511,9 +544,14 @@ module actor_termination {
     val x0 = { ...x, g: { ...x.g, deepestRestart: max(x.g.deepestRestart, a.restarting + 1) } }
     val fatal = not(preOk) and md == PreRestartPanicFatal
     val x1 = updA(x0, n, y => { ...y, toDie: y.toDie.union(stopping), restarting: y.restarting + 1, fatal: y.fatal or fatal })
-    val x2 = sendTerminateTo(x1, stopping)
+    val x2 = recordAsked(sendTerminateTo(x1, stopping), stopping)
+    val dying = act(x2, n).toDie
     if (not(preOk) and md == PreRestartPanicAborts) x2
-    else if (act(x2, n).toDie.size() > 0 and md != NoRecreationWait) updA(x2, n, y => { ...y, wait: WRecreation })
+    else if (dying.size() > 0 and md != NoRecreationWait) {
+      val unasked = dying.exists(c => not(x2.g.asked.contains(refOf(x2, c))))
+      val x3 = { ...x2, g: { ...x2.g, restartWaitedForAnUnaskedChild: x2.g.restartWaitedForAnUnaskedChild or unasked } }
+      updA(x3, n, y => { ...y, wait: WRecreation })
+    }
     else finishRecreate(md, x2, n, ok)
   }
 
@@ -577,7 +615,13 @@ module actor_termination {
     val untold = md == UntoldEscalation and not(isAllForOne(x, n)) and not(escalated)
     val x0 = { ...x, g: { ...x.g, decidedWithoutInstance: x.g.decidedWithoutInstance or not(a.inst) } }
     val known = a.children.contains(c) and (md == NoChildCheck or act(x0, c).inc == f.ref.inc)
-    val stopAll = if (isAllForOne(x0, n)) sendTerminateTo(x0, a.children) else sendSys(x0, c, Terminate)
+    // Pekko's Stop is context.stop on each child it stops (actor/FaultHandling.scala:565
+    // and :677), which marks the child in the parent's toDie (dungeon/Children.scala:132-145).
+    val stopped = if (isAllForOne(x0, n)) a.children else Set(c)
+    val stopAll = {
+      val x1 = recordAsked(sendTerminateTo(x0, stopped), stopped)
+      if (md == UnmarkedStopDecision) x1 else updA(x1, n, y => { ...y, toDie: y.toDie.union(stopped) })
+    }
     if (not(known)) x0
     else match d {
       | DRestart =>
@@ -610,7 +654,7 @@ module actor_termination {
       val x1 = if (md == EarlyNameRelease) releaseName(x0, n) else x0
       val x2 = if (md == NoTerminateToChildren) x1 else sendTerminateTo(x1, a.children)
       if (a.children.size() > 0 and md != CloseWithChildren)
-        updA(x2, n, y => { ...y, toDie: y.children, wait: WTermination, suspend: y.suspend + 1 })
+        updA(recordAsked(x2, a.children), n, y => { ...y, toDie: y.children, wait: WTermination, suspend: y.suspend + 1 })
       else finishTerminate(md, x2, n)
     }
   }
@@ -700,19 +744,29 @@ module actor_termination {
     ),
   }
 
-  // system.stop, context.stop: Terminate on the target's system queue. Under
-  // SyncStop the executor stops an actor without children at once, outside its
-  // run. The parent's toDie is left as it is, as in Pekko for a stop by anyone
-  // but the parent (Children.stop marks only a child the parent stops itself);
-  // a parent that stops its own child in receive, which Pekko marks, is not
-  // in the model (design 11.13, premise 3).
+  // A stop by anyone but the parent: system.stop of an actor below the top
+  // level (ActorSystem.scala:977), an actor that stops itself, a stop by
+  // another actor, PoisonPill. Terminate on the target's system queue, and
+  // the parent's toDie is left as it is (Children.stop marks only a child the
+  // caller holds, dungeon/Children.scala:133; #347). Under SyncStop the
+  // executor stops an actor without children at once, outside its run. The
+  // parent's own stops are in the parent's steps: Terminate, faultCreate, a
+  // preRestart that stops the children, and the Stop of a decision. A parent
+  // that stops its own child in receive is not an action of its own: it
+  // leaves the same state as the Stop of a decision (the child in toDie while
+  // the parent waits for nothing).
   action stop(n: str): bool = all {
     w.b.stops > 0,
     act(w, n).phase != Free,
     val spent = { ...w, b: { ...w.b, stops: w.b.stops - 1 } }
+    val q = PARENT_OF.get(n)
+    val marked =
+      if (mode == MarkAnyStop and q != ROOT and act(spent, q).children.contains(n))
+        updA(spent, q, y => { ...y, toDie: y.toDie.union(Set(n)) })
+      else spent
     setWorld(
       if (mode == SyncStop and isOpen(w, n) and act(w, n).children.size() == 0) finishTerminate(mode, spent, n)
-      else sendSys(spent, n, Terminate)
+      else sendSys(marked, n, Terminate)
     ),
   }
 
@@ -870,6 +924,12 @@ module actor_termination {
   // (ChildrenContainer.scala:181-186, ActorCell.scala:545-548), so a kept
   // Recreate comes back and builds a third instance. #301 makes it Pekko's.
   val aFailedRestartOnlyStops = not(w.g.actedAfterAFailedRestart)
+  // #347: a restart waits for exactly the children its parent stopped
+  // itself and that have not gone yet: not for a child stopped by anyone
+  // else (dungeon/Children.scala:133), and not without one the parent
+  // stopped (dungeon/FaultHandling.scala:114 with the shallDie of :132-145).
+  val restartWaitsForWhatTheParentStopped =
+    not(w.g.restartWaitedForAnUnaskedChild) and not(w.g.restartedBeforeAnAskedChildEnded)
   val stashOnlyWhileSuspended = ACTORS.forall(n => isOpen(w, n) and act(w, n).stash.length() > 0 implies stateOf(act(w, n)) > 0)
   // When nothing is in progress, nobody waits for a child: every wait ends.
   val settled = ACTORS.forall(n => act(w, n).sys.length() == 0 and act(w, n).pending == NNone)
@@ -905,6 +965,7 @@ module actor_termination {
     and recoveryNotNested and noReceiveUnderAFailedParent and decideWithInstance and recreateWhileSuspended
     and stashOnlyWhileSuspended and aFailedRestartOnlyStops and waitsEnd and settledMeansResumed
     and aDownGuardianLeavesNoActor and guardianGoesDownOnce and noDecisionUnderADownGuardian
+    and restartWaitsForWhatTheParentStopped
 
   // ---- initial states and the step ---------------------------------------
 
@@ -927,7 +988,9 @@ module actor_termination {
         terminatedToAStoppingWatcher: false, createdWithStaleChildren: false, restartedWhileDying: false,
         receivedUnderAFailedParent: false, decidedWithoutInstance: false, recreatedUnsuspended: false,
         actedAfterAFailedRestart: false,
-        deepestRestart: 0, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false, sysDead: 0, deadLettered: 0,
+        deepestRestart: 0, asked: Set(), restartWaitedForAnUnaskedChild: false,
+        restartedBeforeAnAskedChildEnded: false, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false,
+        sysDead: 0, deadLettered: 0,
       },
       b: { spawns: SPAWNS, stops: STOPS, fails: FAILS, messages: MESSAGES, restarts: RESTARTS },
     },
@@ -1533,4 +1596,58 @@ module actor_termination {
     initWith(DecideUnderADownGuardian, false).then(spawn("p")).then(killGuardian)
       .then(runSys("p", false, DRestart, DEscalate, false))
       .expect(w.g.guardianDowns == 2 and not(guardianGoesDownOnce) and not(noDecisionUnderADownGuardian))
+
+  // ---- runs: who marks a child to die (#347) -------------------------------
+
+  // p, c1 and g are up, c1 is stopped from outside and waits for g, and p
+  // fails; the guardian restarts p with a preRestart that keeps the children.
+  // A child stopped by anyone but its parent is not waited for: p's restart
+  // runs postRestart at once (dungeon/FaultHandling.scala:114), and c1, a
+  // survivor, gets the Recreate while it waits for g in Termination, where
+  // this model keeps it aside (Pekko runs faultResume; #348).
+  run aChildStoppedFromOutsideIsNotWaitedForTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("g")).then(sysStep("g", true)).then(stop("c1")).then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WTermination and act(w, "p").toDie == Set() and invariant)
+      .then(send("p")).then(receive("p", true, DRestart)).then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "p").wait == WNone and act(w, "p").restarts == 1 and isOpen(w, "c1") and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c1", true))
+      .expect(act(w, "c1").stash == [Suspend, Recreate] and invariant)
+      .then(sysStep("g", true)).then(tellRest("g")).then(sysStep("c1", true)).then(tellRest("c1"))
+      .then(sysStep("p", true))
+      .expect(phaseOf("c1") == Free and phaseOf("g") == Free and act(w, "p").restarts == 1 and settled and invariant)
+
+  // c1 fails and p decides Stop; then p fails and is restarted with a
+  // preRestart that keeps the children. A child the parent's decision
+  // stopped is waited for: the Stop marks it
+  // (actor/FaultHandling.scala:677 through dungeon/Children.scala:132-145),
+  // and p's restart that keeps its children runs postRestart only once c1
+  // has gone.
+  run aChildStoppedByADecisionIsWaitedForTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("g")).then(sysStep("g", true)).then(send("c1")).then(receive("c1", true, DRestart))
+      .then(runSys("p", true, DStop, DRestart, false)).then(send("p")).then(receive("p", true, DRestart))
+      .then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "p").wait == WRecreation and act(w, "p").toDie == Set("c1") and act(w, "p").restarts == 0
+        and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c1", true)).then(sysStep("g", true)).then(sysStep("g", true))
+      .then(tellRest("g")).then(sysStep("c1", true)).then(tellRest("c1"))
+      .expect(act(w, "p").wait == WRecreation and phaseOf("c1") == Closed and act(w, "p").restarts == 0 and invariant)
+      .then(sysStep("p", true))
+      .expect(act(w, "p").wait == WNone and act(w, "p").restarts == 1 and settled and invariant)
+
+  run markAnyStopWaitsForAChildStoppedFromOutsideTest =
+    initWith(MarkAnyStop, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("g")).then(sysStep("g", true)).then(stop("c1")).then(sysStep("c1", true))
+      .then(send("p")).then(receive("p", true, DRestart)).then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "p").wait == WRecreation and act(w, "p").restarts == 0
+        and not(restartWaitsForWhatTheParentStopped))
+
+  run unmarkedStopDecisionRestartsBeforeTheStoppedChildHasGoneTest =
+    initWith(UnmarkedStopDecision, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("g")).then(sysStep("g", true)).then(send("c1")).then(receive("c1", true, DRestart))
+      .then(runSys("p", true, DStop, DRestart, false)).then(send("p")).then(receive("p", true, DRestart))
+      .then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "p").wait == WNone and act(w, "p").restarts == 1 and isOpen(w, "c1")
+        and not(restartWaitsForWhatTheParentStopped))
 }
