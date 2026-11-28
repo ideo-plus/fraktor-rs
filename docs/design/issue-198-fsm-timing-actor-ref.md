@@ -1012,11 +1012,22 @@ python3 scripts/quint_fsm_timing_mutants.py --full --samples 5000   # (a) の表
 - **P3（I6・I7）**：§5 の本文のとおり。Quint は持たない。
 - どの性質も台帳の件数には数えない（§5、§1.4）。
 
+### 10.3 #356・#357・#361・#362：原典どおりに戻す 4 件（2026-11-28）
+
+中身は §11 にある。ここは入口だけ。
+
+| issue | テストの担当への申し送り | 置き場所 | 既存のテストで期待が変わるもの |
+|:---:|:---|:---|:---|
+| #356 | §11.2：P2 の決まった筋書きに、ケース 8 の張らない形を足す（正しいコードでは red にならない。誤り M05 を見つける筋書き） | `fsm_timing_property_test.rs`（P2、#314） | 無い |
+| #357 | §11.3：0〜5 と「理由が消えること」の筋書き。P2 の生成器に戻す形。I4 の期待の変わり方 | P2。P2 が無いあいだは `fsm_test.rs` | `test_fsm_ref_property_test.rs` の `the_snapshot_follows_the_model_through_random_operations`（`P1Model` に理由の有無を足す） |
+| #361 | §11.4：A（red）・B・C | `test_fsm_ref_regression_test.rs` | 無い |
+| #362 | §11.5：上限ちょうどと 1ns 超え、状態タイマ、`TestFsmRef` の呼んだ側。§10.2 の P1 の上限の筋書き | P1（`fsm_timing_property_test.rs`）と `test_fsm_ref_regression_test.rs` | `test_fsm_ref_property_test.rs` の `any_timeout_leaves_the_state_it_was_given` |
+
 ## 11. 原典どおりに戻す 4 件（#356・#357・#361・#362、2026-11-28）
 
-元帥の決定（一時的なずれは、ほかの移植より先に戻す）に従って、`docs/pekko-differences.md` に「一時的」として載る FSM の差 4 件の直し方を決める。本番は muse、テストは Sonnet が書く。この節は設計と申し送りだけで、本番とテストのコードは書いていない。
+元帥の決定（一時的なずれは、ほかの移植より先に戻す）に従って、`docs/pekko-differences.md` に「一時的」として載る FSM の差 4 件の直し方を決める（#356・#357 は `ad9d351` の一覧の `:39-40` に、#361・#362 は #363（`ae15650`）で足された `:41-42` に載る）。本番は muse、テストは Sonnet が書く。この節は設計と申し送りだけで、本番とテストのコードは書いていない。
 
-- 基点：`main` の `ad9d351`。行番号はすべてこのコミットのもの。原典は Apache Pekko `v2.0.0`（`~/Sources/github.com/j5ik2o/pekko`）。
+- 基点：`main` の `ad9d351`。行番号はすべてこのコミットのもの。原典は Apache Pekko `v2.0.0`（`~/Sources/github.com/j5ik2o/pekko`）。このあと `main` に #300（`ff3b742`）が入り、`executor_value.rs` の行が動いた（`fsm.rs`・`fsm_view.rs`・`fsm_handle.rs`・`test_fsm_ref_value.rs` は動いていない）。**muse は `executor_value.rs` の場所を関数の名前で探す。** `ae15650` での主な場所：`FsmScheduledTimer` `:443`、`clear_receive_timeout` `:1110`（`clear_fsm_timers` の呼び出し `:1113`）、`clear_fsm_timers` `:1119`、`insert_fsm_timer` `:1133`、`fire_one_fsm_timer` `:1257`（アクターがいないときの枝 `:1299`）、開始の失敗 `:2189`、`handle_terminate` `:2255`（`:2260`）、`finish_terminate` `:2280`（`:2319`）、`stop_all` `:3241`。中身は `ad9d351` と同じ形である。
 - **実測**と**読み**を分けて書く。実測は、使い捨ての worktree（`ad9d351` から切った detached な木）に試し書きのテスト 1 本と試作の差分を入れ、`cargo test -p fraktor-testkit --test measure_fsm_diffs -- --nocapture` で流した結果である。試し書きのテストも試作の差分もコミットしていない（木ごと消した）。手動の時計は `receive_timeout_clock_test.rs` の `ControlledClock` と同じもので、1s から始めた。
 - 下調べ（DS41F、#356・#357 のコメント）は一次の資料で確かめてから使った。行番号はどれも合っていた。#357 の下調べの「fraktor はタイマを消すので発火しない、というのが読みの予想」は、実測で合っていた（§11.3）。
 
@@ -1156,10 +1167,12 @@ case TimeoutMarker(gen) =>
 
 14. `FsmHandle::clear`（`:239-245`）は、スナップショットだけを空にする（`timers.clear()` と `state_timer`／`state_timer_active` の書き込みを消す。名前付きの記録は `terminate` が消し、状態タイマの記録は #361 で残す）。名前は `clear_snapshot` にし、doc を「止めたときにスナップショットを空にする。タイマの記録は `terminate` に従う」にする。
 
+- 止まるアクターが子の停止を待つあいだ（`handle_terminate` が mailbox を止めて待つ道）も、FSM の期限は `post_stop`（`finish_terminate` の中）まで残る。そのあいだに来た期限の印は止めた mailbox に積まれ、`finish_terminate` の `queued_to_dead_letters` で `DeadLetter` になる（読んだだけ。走らせていない）。原典も、FSM のタイマを取り消すのは `postStop` の `terminate`（子がすべて止まったあとの `finishTerminate`）なので、待つあいだに来たタイマのメッセージは止まるアクターの mailbox に入り、`DeadLetter` になる。直す前の本番は `handle_terminate` の始め（`:2274`）で消していた。
+- 行を届ける先は `self.actors.get(&key)` で決める。`ActorKey` は `(id, generation)` で、`id` は単調に増える番号（`next_actor_id`、`actor_ref_value.rs:208-210`）なので、止めたアクターのキーが別のアクターに使われることは無い。同じキーが生きているのは再起動（同じ参照のまま新しい個体）だけで、そこへ届くのは原典どおりである。
 - 残る差（直さない、報告だけ）：`Executor` の名前付きの行のキーは `(ActorKey, 名前)` で、個体を含まない。再起動のあとに古い個体の行が残っているとき、新しい個体が同じ名前で張る・取り消すと、古い行が置き換わる・消える。原典では古い個体の予約は別に動き続ける。観測できるのは、古い行が `PoisonPill`／`Kill` を送るときだけである。
 - 原典と同じく、理由が立ったまま再起動すると、古い個体の繰り返しタイマは新しい個体へ撃ち続け、そのたびに個体の照合で捨てられる（原典も同じ。`owner eq this` が偽）。
 
-**テストの担当への申し送り**（red の入力と期待。どれも直す前に red、直したあとに green になることを、上の試作で確かめた。手動の時計、`run_until_idle()`）：
+**テストの担当への申し送り**（red の入力と期待。手動の時計、`run_until_idle()`。1〜5 と「理由が消えること」は、直す前の木と、§11.6 の全部の形を入れた木の両方で流して確かめた。0 は対照で、直す前も後も green）：
 
 - 置き場所：P2（`fsm_timing_property_test.rs`、#314）の決まった筋書き。P2 のファイルがまだ無いあいだは `crates/fraktor-actor/tests/fsm_test.rs` に回帰として置いてもよい（台帳の件数には数えない）。
 - 機械：状態 `a` だけを持つ（ほかの状態は状態関数が無い）。メッセージの送り手は `dead_letters` ではなく tester にする（受理した名前付きタイマのメッセージが送り手へ転送されるので、`dead_letters` にすると `DeadLetter` の数に混ざる。§11.7）。`DeadLetter` は購読して数える（§1.3.2）。
@@ -1169,11 +1182,11 @@ case TimeoutMarker(gen) =>
   - 2：存在しない状態へ → `t` を張り、`context.stop(self)`、存在しない状態へ → 時計を進めると、止めたあとの `DeadLetter` が 1 通増える。
   - 3：1 の 2 手目のあと `system.stop` → 時計を進めると `DeadLetter` が 1 通増える。繰り返し（`FixedDelay`）なら、時計を 5 周期ぶん進めても 1 通だけ。
   - 4：存在しない状態へ → `"PoisonPill"` を送る名前付きを張って存在しない状態へ → 状態関数の panic で再起動 → 時計を進めると、アクターが止まる（`is_actor_terminated`）。
-  - 5（`TestFsmRef`）：`start_single_timer("x", …, 60s)` → 存在しない状態へ移るメッセージ → `is_timer_active("x")` は偽。
-  - 理由が消えること：1 の 2 手目のあと、存在する状態への遷移（`stay()` を含む）を 1 回挟み、もう一度存在しない状態へ移ると、`t` は取り消される（`is_timer_active` は偽、時計を進めても届かない）。
+  - 5（`TestFsmRef`）：`start_single_timer("x", …, 60s)` → 存在しない状態へ移るメッセージ → `is_timer_active("x")` は偽。続けて `start_single_timer("y", …)` → `set_state(Some(9), None, None)`（理由が立ったまま）→ `is_timer_active("y")` は**真**（`terminate` が働かない）。`set_state(Some(1), None, None)`（成功、理由が消える）→ `set_state(Some(9), None, None)` → `is_timer_active("y")` は偽（実測）。
+  - 理由が消えること：1 の 2 手目のあと、存在する状態への遷移（`stay()` を含む）を 1 回挟み、もう一度存在しない状態へ移ると、`t` は取り消される（`is_timer_active` は偽、時計を進めても届かない。実測。直す前は 2 手目の時点で消えているので、これだけでは red にならない。1 と組で使う）。
 - **§10.2 の P2 の生成器**：直したあとは、`stopReason` の差が出る列を外す必要は無くなる。参照モデルに理由の有無（上の規則）を足して、外していた形をランダムな列に戻す。外していた形は上の 1〜3 として決まった筋書きにも入れる。
 - **I4 の期待が変わる**：理由が立っていない停止では、今と同じく、止めたあとに撃つ期限は無い（P1 の「停止の置き方と期待」はそのまま）。理由が立ったまま止めると、名前付きタイマは止めたあとに 1 回撃って `DeadLetter` になる（上の 2・3）。P1 のランダムな列には存在しない状態への遷移を入れないので、P1 の停止の期待は変わらない。
-- 既存のテストで期待が変わるもの（試作で流した。§11.6）：`crates/fraktor-testkit/tests/test_fsm_ref_property_test.rs` の `the_snapshot_follows_the_model_through_random_operations`（seed 1 の 36 手目、`timer "b"`、`left: false right: true`）。モデル `P1Model`（`:164-216`）は「状態関数の無い状態への移動は何も変えない」（`:194` の `_ => {}`、`SetState` の `:200` の `if Self::has_state(target)`）としていて、名前付きタイマが残る前提である。原典では 1 回目の存在しない状態への移動（イベント `nowhere` でも、`set_state(Some(NOWHERE))` でも、`TestFSMRef.setState` は `applyState` を通る）で表が空になる。モデルに理由の有無を足し、理由が立っていなければ `timers` を空にして理由を立てる、存在する状態への遷移（`next`・`bump`・`stay`・`self`・未処理の `unknown`・存在する状態への `set_state`）で理由を消す、に直す。`state_timer` の期待は今のまま（`SetState` は最初に取り消す）。
+- 既存のテストで期待が変わるもの（§11.6 の全部の形を入れた木で流した）：`crates/fraktor-testkit/tests/test_fsm_ref_property_test.rs` の `the_snapshot_follows_the_model_through_random_operations`（seed 1 の 13 手目、`timer "b"`、`left: false right: true`。`SetState` の `terminate` を入れる前の試作では 36 手目）。モデル `P1Model`（`:164-216`）は「状態関数の無い状態への移動は何も変えない」（`:194` の `_ => {}`、`SetState` の `:200` の `if Self::has_state(target)`）としていて、名前付きタイマが残る前提である。原典では 1 回目の存在しない状態への移動（イベント `nowhere` でも、`set_state(Some(NOWHERE))` でも、`TestFSMRef.setState` は `applyState` を通る）で表が空になる。モデルに理由の有無を足し、理由が立っていなければ `timers` を空にして理由を立てる、存在する状態への遷移（`next`・`bump`・`stay`・`self`・未処理の `unknown`・存在する状態への `set_state`）で理由を消す、に直す。`state_timer` の期待は今のまま（`SetState` は最初に取り消す）。
 
 ### 11.4 #361：止めたあとの `is_state_timer_active`
 
@@ -1198,7 +1211,8 @@ case TimeoutMarker(gen) =>
   - B（直す前も後も green）：A のあと通常のメッセージを 1 つ送って settle → 止める → 偽。
   - C（直す前も後も green）：A のあと状態関数が panic するメッセージ → 再起動を待つ → 偽。
 - `StateTimeout` の印のあとで枠が残っているときに止める形は、Quint の `stopKeepsStateTimerSlotTest` と同じ形だが、`TestFsmRef` で書くなら手動の時計で `StateTimeout` を撃たせ、遷移先が張らない状態で止めて、真を見る。
-- 既存のテストで期待が変わるものは無かった（試作で `fraktor-actor` と `fraktor-testkit` の全テストを流した。§11.6）。
+- #361 で期待が変わる既存のテストは無かった（§11.6 の全部の形を入れた木で `fraktor-actor` と `fraktor-testkit` の全テストを流し、落ちた 2 本はどちらも #357・#362 の分だった）。
+- 実測（全部の形）：A は真、B は偽、C（再起動）は偽。
 - P1・P2 は止めたあとの `is_state_timer_active` を見ない（§10.2）ので、そのまま。
 
 ### 11.5 #362：期限の上限（`checkMaxDelay`）
@@ -1223,7 +1237,7 @@ case TimeoutMarker(gen) =>
 
 **fraktor への写し方**：fraktor の `Executor` は tick の輪を持たず、期限をナノ秒の `Duration` で持つ（§3.1(c)）。tick に当たる設定も無い。だから原典の上限の考え方（tick の数が `Int` に入ること）を、**原典の既定の tick 10ms で固定した上限**として写す。
 
-- 定数 `pub const FSM_TIMER_MAX_DELAY: Duration = Duration::from_millis(21_474_836_470);`（10ms × `i32::MAX`）。置き場所は `crates/fraktor-actor/src/kernel/actor/fsm_view.rs`（型ではないので 1 ファイル 1 型の規則に触れない）で、`kernel::actor` から `FsmView` と同じく出す。doc に、原典の `checkMaxDelay` と既定の tick 10ms から来ること、tick を変える設定は fraktor に無いことを書く。
+- 定数 `pub const FSM_TIMER_MAX_DELAY: Duration = Duration::from_millis(21_474_836_470);`（10ms × `i32::MAX`）。置き場所は `crates/fraktor-actor/src/kernel/actor/fsm_view.rs`。syn-check の `type-per-file`（`tools/syn-check/src/rules/type_per_file.rs`）が数えるのは公開の struct・enum・trait だけなので、定数は規則に触れない（規則の本文を読んで確かめた。前例は `kernel/dispatch/dispatchers.rs:29` の `pub const DEFAULT_DISPATCHER_ID`）。`kernel::actor` から `FsmView` と同じく出す。doc に、原典の `checkMaxDelay` と既定の tick 10ms から来ること、tick を変える設定は fraktor に無いことを書く。
 - 判定は `delay > FSM_TIMER_MAX_DELAY` で panic、ちょうどは受け付ける（切り上げを含めた原典の境界と同じ）。`Duration::ZERO` は上限より小さいので、検査の前に即時に送る原典と結果は同じ。
 - `Result` にしない。原典は例外で、状態関数の失敗として監督へ渡る。同じ口の `checkPeriod` も panic（`fsm_view.rs:155-158`・`:174-177`）で、シグネチャを変えずに済む。
 - panic の文面（原典の文面に、`checkPeriod` と同じ前置きを付ける）：
@@ -1267,11 +1281,19 @@ case TimeoutMarker(gen) =>
 - `TestFsmRef::start_single_timer(…, 上限 + 1ns)` と `set_state(None, None, Some(上限 + 1ns))` は、呼んだテストの側で panic する（`#[should_panic(expected = "too far in future")]`）。アクターは生きていて、状態は変わらない。
 - 繰り返し（`FixedDelay`・`FixedRate`）も同じ境界で panic する。
 - 受信タイムアウト（`set_receive_timeout`）にも原典では同じ上限がある（`ActorCell` の受信タイムアウトも `scheduleOnce` を通る）。この issue の外なので、テストに入れない（§11.7）。
+- **既存のテストで期待が変わるもの**（§11.6 の全部の形を入れた木で流した）：`crates/fraktor-testkit/tests/test_fsm_ref_property_test.rs` の `any_timeout_leaves_the_state_it_was_given`（`:393-428`、#181 の P3）。「`set_state` はどんな長さでも panic せず再起動もしない」「最大の長さで張ったタイマも機械を壊さない」を固めていて、`p3_timeouts`（`:375-391`）は `Duration::from_secs(u64::MAX / 2)`、`Duration::from_secs(u64::MAX)`、`Duration::MAX` などを含み、`:413-423` は `Duration::from_secs(u64::MAX)` と `Duration::MAX` で 3 種類のタイマを張る。試作（状態タイマの検査をアクターの中に置いた形）では `Duration::from_secs(i64::MAX)` 相当の長さで panic し、再起動して状態名が戻った（`left: 1 right: 3`）。直したあとの期待：上限以下の長さ（0、1ns、1ms、10ms、`NEVER`、`FSM_TIMER_MAX_DELAY`）では今の期待のまま。上限を超える長さでは、`set_state` と 3 つの開始の関数が呼んだ側で panic し（`std::panic::catch_unwind` で受けて文面を見る）、アクターは生きていて、状態とデータは直前のままである。
 
 ### 11.6 試作で流した既存のテスト
 
-- #357・#361 の試作（§11.3 の形の最小の差分、`SetState` と `pre_start` の `terminate` は入れていない）：`cargo test -p fraktor-actor --features test-support` は 127 本の束で 1417 件すべて通った。`cargo test -p fraktor-testkit` は `test_fsm_ref_property_test.rs` の `the_snapshot_follows_the_model_through_random_operations` だけが落ちた（§11.3 の実測の 5。P1 のモデルが古い値を固めている）。
-- #356（`fsm.rs:965` のガードを外しただけの木）：`fraktor-actor` は 1417 件、`fraktor-testkit` は 256 件（試し書きのテストを含む）すべて通った。ガードだけを外しても、既存のテストの期待は変わらない。
+試作は 2 回。どちらも使い捨ての木（`ad9d351`）で、流したあと木ごと消した。
+
+1. 最初の最小の試作（#357・#361 の `terminate`、`Executor` の変更、`FsmHandle::clear` の変更。`SetState`・`pre_start` の `terminate`、#356、#362 は入れない）：`cargo test -p fraktor-actor --features test-support` は 127 本の束で 1417 件すべて通った。`cargo test -p fraktor-testkit` は `the_snapshot_follows_the_model_through_random_operations` だけが落ちた。
+2. #356 だけ（`fsm.rs:965` のガードを外しただけ）：`fraktor-actor` 1417 件、`fraktor-testkit` 256 件（試し書きのテストを含む）すべて通った。
+3. **全部の形**（1 に、#356 のガード外し、`SetState` と `pre_start` の `terminate`、#362 の検査（`FsmView` の 3 つの開始の関数と `arm_state_timer_with_context`。`TestFsmRef` の呼んだ側の検査は入れていない）を足した）：`fraktor-actor` は 1417 件すべて通った。`fraktor-testkit` は 2 件が落ちた：
+   - `the_snapshot_follows_the_model_through_random_operations`（#357。§11.3 のテストの担当への申し送り）
+   - `any_timeout_leaves_the_state_it_was_given`（#362。§11.5 のテストの担当への申し送り）
+
+   §11.3 の表の 0〜5、§11.4 の A〜C、§11.5 の境界（上限ちょうどは撃つ、1ns 超えは名前付きでも状態タイマでも panic して再起動、`Duration::MAX` の文面は `[18446744073709551615] seconds`）は、この木でも同じ結果だった。
 
 ### 11.7 この 4 件の外で見つけたもの（報告だけ。設計しない）
 
