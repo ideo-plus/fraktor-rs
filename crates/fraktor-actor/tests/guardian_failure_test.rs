@@ -45,17 +45,18 @@
 // - A top-level actor cannot be started while `/user` is going down
 //   (`dungeon/Children.scala:313-314`).
 //
-// Every system is built with `UnwindCatcher`, so a panic is a failure the
-// executor decides, and records the `Error` events it publishes.
+// Every system is built on a `ChannelBoundary`, which supplies the standard
+// failure catcher, so a panic is a failure the executor decides, and records
+// the `Error` events it publishes.
 
 use core::any::Any;
 
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
+use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, SuppressedDeadLetter};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, SuppressedDeadLetter};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -64,12 +65,6 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 
 const SYSTEM_NAME: &str = "Stop";
-
-/// The message that makes the guardian fail.
-///
-/// On main the port's `Kill` is the string "Kill"; after #336 it is the
-/// public `Kill` type and this string is an ordinary message.
-const KILL: &str = "Kill";
 
 /// The message that stops the guardian.
 const POISON_PILL: &str = "PoisonPill";
@@ -161,11 +156,10 @@ struct World {
 }
 
 impl World {
-  /// The system of every case. After #336 `ActorSystem::new` installs
-  /// `UnwindCatcher` by default and builds the same system.
+  /// The system of every case, with the failure catcher that its
+  /// `ChannelBoundary` supplies.
   fn new() -> Self {
-    let system =
-      ActorSystem::with_failure_catcher(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+    let system = ActorSystem::new(SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
     let sink = Arc::new(ErrorSink::default());
     system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
     Self { system, sink, log: Arc::new(Mutex::new(Vec::new())) }
@@ -197,7 +191,7 @@ impl World {
 
   /// Sends `message` to the guardian at `elements` (`[]` for the root),
   /// from dead letters, as a tell without a sender does.
-  fn tell_guardian(&self, elements: &[&str], message: &'static str) {
+  fn tell_guardian<M: Any + Send + Sync>(&self, elements: &[&str], message: M) {
     let selection = self.system.actor_selection(&self.path(elements));
     selection.tell(message, self.system.dead_letters());
   }
@@ -221,7 +215,7 @@ impl World {
 #[test]
 fn a_kill_to_the_user_guardian_publishes_the_two_errors_of_a_failed_guardian() {
   let mut world = World::new();
-  world.tell_guardian(&["user"], KILL);
+  world.tell_guardian(&["user"], Kill);
   world.system.run_until_idle();
 
   assert_eq!(world.errors(), guardian_failed("user"), "the failure of /user is not logged as Pekko logs it");
@@ -245,7 +239,7 @@ fn a_poison_pill_to_the_user_guardian_stops_every_actor_and_ends_the_system() {
 #[test]
 fn a_kill_to_the_root_guardian_is_logged_by_the_bubble_walker_and_ends_the_system() {
   let mut world = World::with_a();
-  world.tell_guardian(&[], KILL);
+  world.tell_guardian(&[], Kill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after the root guardian failed");
@@ -257,7 +251,7 @@ fn a_kill_to_the_root_guardian_is_logged_by_the_bubble_walker_and_ends_the_syste
 #[test]
 fn a_kill_to_the_system_guardian_is_logged_as_a_failed_guardian_and_ends_the_system() {
   let mut world = World::with_a();
-  world.tell_guardian(&["system"], KILL);
+  world.tell_guardian(&["system"], Kill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after /system failed");
@@ -296,7 +290,7 @@ fn a_poison_pill_to_the_system_guardian_ends_the_system_without_an_error() {
 #[test]
 fn a_top_level_actor_is_refused_while_the_user_guardian_is_going_down() {
   let mut world = World::with_a_and_b();
-  world.tell_guardian(&["user"], KILL);
+  world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
 
@@ -341,10 +335,10 @@ fn a_child_of_the_user_guardian_started_with_a_stopping_strategy_is_stopped_alon
 #[test]
 fn a_second_kill_to_the_user_guardian_going_down_publishes_no_more_errors() {
   let mut world = World::with_a_and_b();
-  world.tell_guardian(&["user"], KILL);
+  world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the first Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the second Kill");
-  world.tell_guardian(&["user"], KILL);
+  world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the second message was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
   world.system.run_until_idle();
@@ -375,7 +369,7 @@ fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
     .subscribe(Some(listener), EventClass::of::<SuppressedDeadLetter>())
     .expect("the listener is not null");
 
-  world.tell_guardian(&["user"], KILL);
+  world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the PoisonPill");
   world.tell_guardian(&["user"], POISON_PILL);
@@ -395,9 +389,12 @@ fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
     "the PoisonPill did not go to dead letters once ({} suppressed dead letters)",
     suppressed.len()
   );
-  // Pekko's mailbox clean-up names the closed actor as the recipient
-  // (`Mailbox.scala:354-369`, `Mailboxes.scala` `onDeadLetterMailboxEnqueue`).
-  assert_eq!(pills[0].recipient().path(), world.path(&["user"]));
+  // Pekko's mailbox clean-up hands the message to dead letters
+  // (`Mailbox.scala:354-369`, `Mailboxes.scala:69-71`
+  // `onDeadLetterMailboxEnqueue`), and dead letters publishes a suppressed
+  // message as `SuppressedDeadLetter(msg, sender, this)`, naming itself as
+  // the recipient (`ActorRef.scala:711`, `:681`, `:694-695`).
+  assert_eq!(pills[0].recipient().path(), world.system.dead_letters().path());
 }
 
 // T13: a child of `/user` started without a name is a top-level actor that
@@ -414,7 +411,7 @@ fn a_kill_to_the_user_guardian_stops_its_unnamed_child() {
   );
   world.system.run_until_idle();
 
-  world.tell_guardian(&["user"], KILL);
+  world.tell_guardian(&["user"], Kill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after /user failed");
@@ -426,10 +423,10 @@ fn a_kill_to_the_user_guardian_stops_its_unnamed_child() {
 #[test]
 fn a_second_kill_to_the_root_guardian_going_down_is_not_logged() {
   let mut world = World::with_a_and_b();
-  world.tell_guardian(&[], KILL);
+  world.tell_guardian(&[], Kill);
   assert!(world.system.run_one(), "the first Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the second Kill");
-  world.tell_guardian(&[], KILL);
+  world.tell_guardian(&[], Kill);
   assert!(world.system.run_one(), "the second message was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
   world.system.run_until_idle();
@@ -442,10 +439,10 @@ fn a_second_kill_to_the_root_guardian_going_down_is_not_logged() {
 #[test]
 fn a_second_kill_to_the_system_guardian_going_down_is_not_logged() {
   let mut world = World::with_a_and_b();
-  world.tell_guardian(&["system"], KILL);
+  world.tell_guardian(&["system"], Kill);
   assert!(world.system.run_one(), "the first Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the second Kill");
-  world.tell_guardian(&["system"], KILL);
+  world.tell_guardian(&["system"], Kill);
   assert!(world.system.run_one(), "the second message was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
   world.system.run_until_idle();
@@ -460,10 +457,10 @@ fn a_second_kill_to_the_system_guardian_going_down_is_not_logged() {
 #[test]
 fn a_kill_to_the_root_guardian_while_the_user_guardian_is_going_down_is_logged() {
   let mut world = World::with_a_and_b();
-  world.tell_guardian(&["user"], KILL);
+  world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the Kill to /user was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the Kill to the root guardian");
-  world.tell_guardian(&[], KILL);
+  world.tell_guardian(&[], Kill);
   assert!(world.system.run_one(), "the Kill to the root guardian was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
   world.system.run_until_idle();

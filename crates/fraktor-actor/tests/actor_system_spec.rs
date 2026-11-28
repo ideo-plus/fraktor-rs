@@ -29,8 +29,8 @@
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
 //   way `FraktorSpec` builds its system (design 11.13.21, decision 5): a
-//   `ChannelBoundary`, `UnwindCatcher`, an `EventSinkRegistry` for
-//   `EventFilter`, and the wait driver. The original's
+//   `ChannelBoundary`, which supplies the standard failure catcher, an
+//   `EventSinkRegistry` for `EventFilter`, and the wait driver. The original's
 //   `pekko.actor.guardian-supervisor-strategy` is the typed
 //   `GuardianSupervisorStrategy` setup, which holds the function that
 //   creates the strategy, as the original's configurator class does.
@@ -51,8 +51,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, Terminated};
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
@@ -63,22 +63,11 @@ use fraktor_testkit::test_kit::{TestKit, TestProbe};
 
 const SYSTEM_NAME: &str = "Stop";
 
-/// Pekko's `Kill`.
-///
-/// On main the port's `Kill` is the string "Kill"; after #336 it is the
-/// public `Kill` type and this string is an ordinary message.
-const KILL: &str = "Kill";
-
-/// The system of a case, built as `FraktorSpec` builds its own. After #336
-/// `ActorSystem::with_setup` installs `UnwindCatcher` by default and builds
-/// the same system.
+/// The system of a case, built as `FraktorSpec` builds its own. The
+/// `ChannelBoundary` supplies the standard failure catcher, so a panic is a
+/// failure the executor decides.
 fn kit(setup: ActorSystemSetup) -> TestKit {
-  let system = ActorSystem::with_setup_and_failure_catcher(
-    SYSTEM_NAME,
-    Arc::new(ChannelBoundary::new()),
-    setup,
-    Arc::new(UnwindCatcher),
-  );
+  let system = ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup);
   system.set_event_sink(Arc::new(EventSinkRegistry::new()));
   fraktor_actor::adaptor::attach_wait_driver(&system);
   TestKit::new(system)
@@ -124,7 +113,7 @@ fn shuts_down_when_user_fails() {
   let user = kit.system().actor_selection(&user_path());
   let sender = kit.system().dead_letters();
 
-  EventFilter::typed("ActorKilledException").intercept_any(kit.system_mut(), move || user.tell(KILL, sender));
+  EventFilter::typed("ActorKilledException").intercept_any(kit.system_mut(), move || user.tell(Kill, sender));
 
   assert!(kit.system().is_terminated(), "the system did not end after /user failed");
 }

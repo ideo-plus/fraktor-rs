@@ -29,8 +29,8 @@
 // system ends (`dungeon/FaultHandling.scala:314`,
 // `ActorRefProvider.scala:525-529`).
 //
-// Every system is built with `UnwindCatcher`, so a panic is a failure the
-// executor decides.
+// Every system is built on a boundary that supplies the standard failure
+// catcher, so a panic is a failure the executor decides.
 
 use core::any::Any;
 use core::time::Duration;
@@ -39,7 +39,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
+use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
@@ -49,7 +49,9 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy};
+use fraktor_actor::kernel::supervision::{
+  FailureCatcher, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
+};
 use fraktor_actor::kernel::Clock;
 
 const SYSTEM_NAME: &str = "Stop";
@@ -125,15 +127,14 @@ fn counted(log: &Log, entry: &str) -> usize {
   log.lock().unwrap().iter().filter(|seen| seen.as_str() == entry).count()
 }
 
-/// The system of a case, with the `/user` strategy that `create` creates.
-/// After #336 `ActorSystem::with_setup` installs `UnwindCatcher` by default
-/// and builds the same system.
+/// The system of a case, with the `/user` strategy that `create` creates and
+/// the failure catcher that `boundary` supplies.
 fn system_with<F>(boundary: Arc<dyn ShardBoundary>, create: F) -> ActorSystem
 where
   F: Fn() -> SupervisorStrategy + Send + Sync + 'static,
 {
   let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(create));
-  ActorSystem::with_setup_and_failure_catcher(SYSTEM_NAME, boundary, setup, Arc::new(UnwindCatcher))
+  ActorSystem::with_setup(SYSTEM_NAME, boundary, setup)
 }
 
 fn system(create: impl Fn() -> SupervisorStrategy + Send + Sync + 'static) -> ActorSystem {
@@ -157,8 +158,8 @@ fn windowed_strategy() -> SupervisorStrategy {
   SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(Duration::from_secs(1)))
 }
 
-/// A boundary that carries envelopes as the standard channel boundary does
-/// and has no monotonic time.
+/// A boundary that carries envelopes and supplies the failure catcher as the
+/// standard channel boundary does, and has no monotonic time.
 struct ClocklessBoundary {
   transport: ChannelBoundary,
 }
@@ -166,6 +167,10 @@ struct ClocklessBoundary {
 impl ShardBoundary for ClocklessBoundary {
   fn monotonic_time(&self) -> Option<Duration> {
     None
+  }
+
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    self.transport.failure_catcher()
   }
 
   fn post(&self, envelope: Envelope) {
