@@ -424,8 +424,16 @@ pub(crate) struct Executor {
 enum FsmTimerSlot {
   /// The state timer.
   State,
-  /// A named timer.
-  Named(String),
+  /// A named timer, keyed by the instance that armed it as well as
+  /// by its name: a restarted instance's timers run apart from the
+  /// old instance's timers of the same name, as Pekko's `timers`
+  /// table is per instance.
+  Named {
+    /// The instance that armed the timer.
+    instance_id: u64,
+    /// The name the timer runs under.
+    name: String,
+  },
 }
 
 /// One FSM timer registration, before the executor assigns its
@@ -452,6 +460,10 @@ struct FsmScheduledTimer {
   /// arrives from; the state timer's mark arrives from the machine
   /// itself.
   sender: Option<ActorRef>,
+  /// The actor this timer fires at, kept so that a timer left behind
+  /// by a stopped actor can still be sent to it once, which the
+  /// system's dead letters then report.
+  target: ActorRef,
 }
 
 impl Executor {
@@ -1110,18 +1122,6 @@ impl Executor {
   fn clear_receive_timeout(&mut self, key: ActorKey) {
     self.receive_timeouts.remove(&key);
     self.sync_receive_timeout_index(key);
-    self.clear_fsm_timers(key);
-  }
-
-  /// Drops every FSM timer of `key`'s actor from the deadline index at
-  /// once, as `terminate` of the original cancels every timer of the
-  /// machine it ends.
-  pub(crate) fn clear_fsm_timers(&mut self, key: ActorKey) {
-    let slots: Vec<FsmTimerSlot> =
-      self.fsm_timers.keys().filter(|(owner, _)| *owner == key).map(|(_, slot)| slot.clone()).collect();
-    for slot in slots {
-      self.remove_fsm_timer(key, &slot);
-    }
   }
 
   fn remove_fsm_timer(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
@@ -1154,7 +1154,7 @@ impl Executor {
       }
       let mark = match &slot {
         | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
-        | FsmTimerSlot::Named(name) => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
+        | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
       };
       let sender = sender.unwrap_or_else(|| target.clone());
       self.send(sender, &target, Message::new(mark));
@@ -1164,18 +1164,23 @@ impl Executor {
     let Some(deadline) = now.checked_add(delay) else {
       return;
     };
+    let Some(entry) = self.actors.get(&key) else {
+      return;
+    };
+    let target = entry.self_ref.clone();
     self.timer_seq += 1;
     let seq = self.timer_seq;
     self.fsm_timers.insert(
       (key, slot.clone()),
-      FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, sender },
+      FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, sender, target },
     );
     self.fsm_timer_index.insert((deadline, seq), (key, slot));
   }
 
   /// Registers a named FSM timer of `key`'s actor.
   pub(crate) fn schedule_fsm_named_timer(&mut self, key: ActorKey, name: &str, request: FsmTimerRequest) {
-    self.insert_fsm_timer(key, FsmTimerSlot::Named(name.to_string()), request);
+    let slot = FsmTimerSlot::Named { instance_id: request.instance_id, name: name.to_string() };
+    self.insert_fsm_timer(key, slot, request);
   }
 
   /// Registers the state timer of `key`'s actor.
@@ -1192,8 +1197,8 @@ impl Executor {
   }
 
   /// Cancels a named FSM timer of `key`'s actor.
-  pub(crate) fn cancel_fsm_named_timer(&mut self, key: ActorKey, name: &str) {
-    self.remove_fsm_timer(key, &FsmTimerSlot::Named(name.to_string()));
+  pub(crate) fn cancel_fsm_named_timer(&mut self, key: ActorKey, name: &str, instance_id: u64) {
+    self.remove_fsm_timer(key, &FsmTimerSlot::Named { instance_id, name: name.to_string() });
   }
 
   /// Cancels the state timer of `key`'s actor.
@@ -1273,6 +1278,26 @@ impl Executor {
     let generation = timer.generation;
     let delay = timer.delay;
     let timer_sender = timer.sender.clone();
+    let timer_target = timer.target.clone();
+    let mark = match &slot {
+      | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
+      | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
+    };
+    if !self.actors.contains_key(&key) {
+      // The actor this timer fires at has stopped. Pekko's scheduler
+      // still sends the timer's message once, so it lands in the dead
+      // letters, and a repeating timer ends there instead of being
+      // registered again. The sender is the system's dead letters, as
+      // Pekko's `Timer.schedule` sends with `noSender`, which its
+      // `Envelope` turns into `deadLetters`.
+      let sender = self.dead_letters();
+      if message == POISON_PILL || message == KILL {
+        self.send(sender, &timer_target, message);
+      } else {
+        self.send(sender, &timer_target, Message::new(mark));
+      }
+      return true;
+    }
     let next_deadline = match mode {
       | FsmTimerMode::Single => None,
       | FsmTimerMode::FixedDelay => now.checked_add(delay),
@@ -1293,22 +1318,16 @@ impl Executor {
           instance_id,
           generation,
           sender: timer_sender.clone(),
+          target: timer_target.clone(),
         },
       );
     }
-    let Some(entry) = self.actors.get(&key) else {
-      return true;
-    };
-    let target = entry.self_ref.clone();
+    let target = timer_target;
     if message == POISON_PILL || message == KILL {
       let sender = self.dead_letters();
       self.send(sender, &target, message);
       return true;
     }
-    let mark = match &slot {
-      | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
-      | FsmTimerSlot::Named(name) => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
-    };
     let sender = timer_sender.unwrap_or_else(|| target.clone());
     self.send(sender, &target, Message::new(mark));
     true
