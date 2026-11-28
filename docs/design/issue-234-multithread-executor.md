@@ -3459,9 +3459,9 @@ panic のない `preRestart` のあとと同じに進む。`toDie` が空なら�
 （`SupervisorSpec.scala:421-460`「attempt restart when exception during restart」。`EventFilter[PreRestartException]("Don't wanna!", occurrences = 1)`
 のあとも `Ping` に `PongMessage` を返す。同じケースは `PostRestartException` の 1 回も数えるので、green になるには #301 の形も要る）。
 `pre_restart` の panic は `FailedFatally` を立てない。Quint は `restartActor` の引数 `preOk` と負の対照 `PreRestartPanicAborts`、
-`PreRestartPanicFatal` で、この前提を毎回確かめる（11.13.20）。std の `ActorSystem::new` は既定で `UnwindCatcher` を入れ、原典どおり
-いつも捕まえる（元帥の決定、2026-11-29。11.13.20 の直した形の 1）。catcher の無い系は `no_std` の核と test-support の
-`ActorSystem::without_failure_catcher` だけになり、そこでは `pre_restart` に限らずどの panic も段 3 の巻き戻りで系を終わらせる。
+`PreRestartPanicFatal` で、この前提を毎回確かめる（11.13.20）。std の `ActorSystem::new` は、`ChannelBoundary` が返す既定の `UnwindCatcher` を入れ、原典どおり
+いつも捕まえる（元帥の決定、2026-11-29。11.13.20 の直した形の 1）。catcher の無い系は、catcher を返さない境界（`no_std` の核、
+上書きしない自前の境界）と test-support の `ActorSystem::without_failure_catcher` だけになり、そこでは `pre_restart` に限らずどの panic も段 3 の巻き戻りで系を終わらせる。
 `no_std` と `panic = "abort"` は環境の違い（std では原典どおり捕まえる）、catcher を外す公開の設定が無いことは原典と違い、直すのは
 #393（`reference.conf:90`）。
 
@@ -3691,7 +3691,7 @@ assert のメッセージが期待と逆のことを書いている 2 か所（[
 | 再起動 | 子の `Failed` を取っておいたまま、または子を待つ間に `Recreate` を取っておいたまま、`post_restart` が失敗する | その実行の中で止まる。取っておいた `Failed` は判断されず、`Recreate` は回らず、閉じるときに捨てられる（11.13.6） |
 | 停止 | 子を待つ間に `Terminate` が届く | 理由が `Termination` になり、取っておいた `Recreate` などは閉じるときに捨てられる。開始に失敗して止まる途中のアクターに親の判断の `Recreate` が届いた場合は、原典は作り直す（**原典と違う**。11.13.8） |
 | 回復の深さ | #251 の 2 件 | 深さ 1（11.13.10） |
-| panic | catcher の無い系（`no_std` の核と test-support の `without_failure_catcher`）の panic（decider、`pre_restart` を含むどれも） | 段 3 の巻き戻り。次の呼び出しでシステムが終わる（原典の fatal の道に当てる。`ActorSystem.scala:875-896`）。std の `ActorSystem::new` は既定で `UnwindCatcher` を入れ、原典どおり捕まえる。`no_std` と `panic = "abort"` は環境の違い。catcher を外す公開の設定が無いことは原典と違い、直すのは #393（11.13.20） |
+| panic | catcher の無い系（`no_std` の核と test-support の `without_failure_catcher`）の panic（decider、`pre_restart` を含むどれも） | 段 3 の巻き戻り。次の呼び出しでシステムが終わる（原典の fatal の道に当てる。`ActorSystem.scala:875-896`）。std の `ActorSystem::new` は、`ChannelBoundary` が返す既定の `UnwindCatcher` で原典どおり捕まえる。`no_std` と `panic = "abort"` は環境の違い。catcher を外す公開の設定が無いことは原典と違い、直すのは #393（11.13.20） |
 | panic | catcher のある系（std の既定を含む）の `pre_restart` の panic | `PreRestartException` の `Error` を 1 回 publish し（cause の文は原典の文言と並び、型の名前は Rust の名前）、panic が無かったときと同じに再起動を続ける。止めた子がいれば `Recreation` で待つ。`FailedFatally` は立てない（`dungeon/FaultHandling.scala:104-114`、`:299`、`SupervisorSpec.scala:421-460`）。11.13.15 の (b)（`post_restart` の失敗）と混ぜない。直したのは #336（11.13.20） |
 | 判断 | 失敗する親が、自分の子のために panic する（または `Stop` を返す）decider を持つ | その decider は、親自身の失敗の判断に加わらない。親の失敗は親の親の戦略（トップレベルなら `/user` の戦略。#335 の前は生成のときの `default_strategy`。11.13.21）が判断し、既定なら再起動する。decider の panic による失敗は、いつも親に知らせる（11.13.4 の「判断するのは親の戦略だけ」。#319・#332） |
 | 速さ | 1 件ごとの送受信 | 経路は変わらない。失敗の無い実行では、`invoke` が `after_run` と `pending_decider_failures` を見なくなり、実行のあとの取り置きの見回りの比較も無くなる。§7.5 の S1〜S4 を測って報告する。止める基準ではない |
@@ -4160,15 +4160,30 @@ publish する `Error` は、cause が `PreRestartException`、log source が失
 
 **直した形**（元帥の決定 2026-11-29 の 2 回と、中将の決め。行は main e683bd2）：
 
-1. **std では原典どおりいつも捕まえる**（元帥の決定 1）。`ActorSystem::new` と、`new` と同じく catcher を渡さない構築子
-   （`with_setup`、`with_extensions`、`with_dead_letter_trampoline`。どれも `with_setup`、`actor_system_value.rs:115-136` を通る）は、std
-   のときに `UnwindCatcher` を入れる。`with_failure_catcher` と `with_setup_and_failure_catcher` は、渡した catcher を入れる
-   （`set_failure_catcher`、`executor_value.rs:886`）。原典の「いつも捕まえる」（`dungeon/FaultHandling.scala:102-108`、
-   `ActorCell.scala:579-581`）のためである。**入れる所（コードの置き場）は決めていない**：kernel の `with_setup` に
-   `#[cfg(feature = "std")]` で書く形（読み手の試作の形）は、syn checker の `cfg-std-forbid`（`.takt/workflows/rules/fraktor-coding-rules.md:20`。
-   kernel に `#[cfg(feature = "std")]` を書かない）に当たる。試作の木で `tools/syn-check` を流し、`actor_system_value.rs` の該当の行が
-   `cfg-std-forbid` の違反になることを確かめた（2026-11-29）。抑制は人間だけが決めることで、kernel の外（crate の根）に std の
-   既定を置く形は守りの仕組みに関わる新しい判断なので、どちらも書かずに報告した。決めるまで、muse はこの 1 を実装できない
+1. **std では原典どおりいつも捕まえる**（元帥の決定 1）。既定の catcher は **境界の port**（`ShardBoundary`、
+   `kernel/executor/shard_boundary.rs:33`）から受け取る（下の比べの案 B）。`ShardBoundary` に既定つきのメソッド
+   `fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> { None }` を足し、std の `ChannelBoundary`
+   （`adaptor/channel_boundary.rs:79`）が `Some(Arc::new(UnwindCatcher))` を返す。`ActorSystem::with_setup`
+   （`actor_system_value.rs:115-136`。`new`、`with_extensions`、`with_dead_letter_trampoline` もここを通る）は、渡された境界が
+   catcher を返せば、それを入れる。`with_failure_catcher` と `with_setup_and_failure_catcher` は、その上に渡した catcher を入れ直す
+   （`set_failure_catcher`、`executor_value.rs:886`）。kernel は std を知らず、`#[cfg(feature = "std")]` も書かない。std の利用者の
+   ふつうの入口 `ActorSystem::new(name, Arc::new(ChannelBoundary::new()))`（repo の中で 52 か所）は、そのまま原典どおり既定で捕まえる
+   （`dungeon/FaultHandling.scala:102-108`、`ActorCell.scala:579-581`）。境界の port が平台の力を運ぶのは前からの形である：
+   `monotonic_time`（`shard_boundary.rs:46-48`。平台の時計）と `wake_signal`（`:66-68`）も既定 `None` で、`ChannelBoundary` が埋める。
+   利用者が自分で書く境界（std の上でも）は、`failure_catcher` を上書きしなければ catcher の無い系になる。trait の doc にそう書き、
+   std の境界は `UnwindCatcher` を返すよう勧める。kernel の `FunctionBoundary`（`function_boundary.rs:80`）は `None` のまま
+
+   比べた案（2026-11-29、HEAD c2959bd（コードは e683bd2）の使い捨ての worktree で試作して比べ、worktree ごと消した）：
+
+   | 案 | 形 | `ActorSystem::new(…, ChannelBoundary)` が既定で捕まえるか | syn checker（`cfg-std-forbid`・`port-adaptor-boundary` を含む 10 の決まり） | 公開 API | 全体のテスト | `no_std` の核 |
+   |:---|:---|:---|:---|:---|:---|:---|
+   | A | adaptor に std の入口を置く（`impl ActorSystem { pub fn on_std(name) }` を `adaptor/std_actor_system.rs` に。中身は `with_failure_catcher(name, ChannelBoundary, UnwindCatcher)`）。kernel の `new` は catcher なしのまま | **捕まえない**（実測：巻き戻り、系が終わる）。`on_std` は捕まえる。std の利用者が kernel の `new` を直接呼ぶと原典と違う形のまま残り、repo の 52 か所の `new` も直らない | clean | 構築子を 1 つ足すだけ | 足すだけなので変わらない（流していない） | 変わらない |
+   | **B（採った）** | 境界の port に `failure_catcher()` を足し、`ChannelBoundary` が `UnwindCatcher` を返す。`with_setup` がそれを入れる | **捕まえる**（実測：巻き戻らず、系は終わらない）。`with_setup(…, ChannelBoundary, empty)` も同じ。上書きしない自前の境界と `without_failure_catcher` は捕まえない（実測） | clean | `ShardBoundary` に既定つきのメソッドを 1 つ足す（実装する人には破れない）。`ChannelBoundary` の振る舞いが変わる | 149 本の binary、1709 件が通り、落ちたのは 0 件（既存の 3 件を `without_failure_catcher` に付け替えた形） | `cargo check -p fraktor-actor --no-default-features` と `--target thumbv7em-none-eabihf` が通る。`no_std` の境界は `None` で、下の 2 の環境の違いの行と合う |
+   | C | kernel の setup に `FailureCatcherSetup`（`Setup`）を置き、`with_setup` が読む。adaptor は `UnwindCatcher::setup()` を出す | **捕まえない**（実測：`new` と空の setup では巻き戻る）。`with_setup(…, ActorSystemSetup::empty().with_setup(UnwindCatcher::setup()))` と書いたときだけ捕まえる | clean | `FailureCatcherSetup` の型と `UnwindCatcher::setup` を足す | 足すだけなので変わらない（流していない） | 変わらない |
+
+   A と C は、std の利用者のふつうの入口（`ActorSystem::new` に `ChannelBoundary` を渡す形）を既定で捕まえる形にできない。B だけが、
+   抑制も kernel の `#[cfg]` も使わずにそれを満たす。B は「std に依存するコードを adaptor に移す」（`cfg-std-forbid` の決まりの文）
+   の形でもある：`UnwindCatcher` を選ぶのは adaptor の `ChannelBoundary` で、kernel は port を読むだけである
 2. **環境の違い（直さない）**：`no_std` の核は `catch_unwind` を持たず（`lib.rs:3`、`supervision/failure_catcher.rs:21-31`）、
    catcher を入れない系では、どの panic も呼び手まで巻き戻り、次の呼び出しで系が終わる。`panic = "abort"` で作ると、std でも
    panic は捕まえられずプロセスが終わる（repo の `Cargo.toml` に `panic = "abort"` は無い）。**どちらも、std で unwind のときは
@@ -4238,7 +4253,7 @@ payload が `&str`・`String` でない panic（`std::panic::panic_any(T)`）は
 `docs/pekko-differences.md` の #336 の行は、コードが入ったら閉じ、次の 3 行に分ける（この PR で書き換える）：
 
 ```text
-| 環境の違い（`no_std`。写していないのではない） | `no_std` の核の catcher の無い系 | `dungeon/FaultHandling.scala:102-108`、`ActorCell.scala:579-581` | std では原典どおり捕まえる（`ActorSystem::new` は既定で `UnwindCatcher` を入れる）。`no_std` の核は `catch_unwind` を持たず、catcher を入れない系ではどの panic も呼び手まで巻き戻り、次の呼び出しで系が終わる（原典の fatal の道に当てる。`ActorSystem.scala:875-896`） | #336 | 直さない（環境の違い） | — |
+| 環境の違い（`no_std`。写していないのではない） | `no_std` の核の catcher の無い系 | `dungeon/FaultHandling.scala:102-108`、`ActorCell.scala:579-581` | std では原典どおり捕まえる（std の `ChannelBoundary` が既定の catcher `UnwindCatcher` を返すので、`ActorSystem::new` は既定で捕まえる）。`no_std` の核は `catch_unwind` を持たず、catcher を返さない境界の上で catcher を渡さない系ではどの panic も呼び手まで巻き戻り、次の呼び出しで系が終わる（原典の fatal の道に当てる。`ActorSystem.scala:875-896`） | #336 | 直さない（環境の違い） | — |
 | 環境の違い（Rust の `panic = "abort"`。写していないのではない） | `panic = "abort"` で作ったとき | 同上 | std では原典どおり捕まえる。`panic = "abort"` で作ると panic は捕まえられず、プロセスが終わる | #336 | 直さない（環境の違い） | — |
 | 一時的（原典どおりに戻す） | catcher を外す公開の設定 | `reference.conf:90`、`ActorSystem.scala:891-896` | catcher の無い系を作る口は test-support の `ActorSystem::without_failure_catcher` だけで、原典の `jvm-exit-on-fatal-error` に当たる公開の設定が無い | #393 | | open |
 ```
@@ -4278,7 +4293,7 @@ payload が `&str`・`String` でない panic（`std::panic::panic_any(T)`）は
 | `restartActor` の `preOk` が偽のときも `fatal` を立てないこと | `fault_recreate` が `suppress_post_stop` も後半の失敗の枝も通らずに `:4000` へ進むこと |
 | `restartActor` の `preOk` が偽のときも子を待つこと | `:4000-4008`（`dying` が空でなければ `WaitReason::Recreation`、空ならその場で `finish_recreate`） |
 | `PreRestartPanicAborts`、`PreRestartPanicFatal` | 本番に無い形（muse が踏みうる誤り。panic の枝で `return` する、`finish_recreate` の失敗の枝を流用する） |
-| モデルが catcher のある系だけを書くこと | std の `ActorSystem::new` の既定の `UnwindCatcher`（直した形の 1）。catcher の無い系（`no_std`、`without_failure_catcher`）はモデルの外 |
+| モデルが catcher のある系だけを書くこと | `ChannelBoundary` が返す既定の `UnwindCatcher`（直した形の 1）。catcher の無い系（`no_std`、`without_failure_catcher`）はモデルの外 |
 
 (d) 検査の範囲と見られないもの：
 
@@ -4299,7 +4314,8 @@ payload が `&str`・`String` でない panic（`std::panic::panic_any(T)`）は
 | イベントの形（書き手の試作。`fault_recreate` の publish を上の表の形に替え、型の欄を足した） | 2 つ目の `Error` が `PreRestartException`、cause の文が付き、`Ping` に `pong` が返った。全体のテストは 1709 件が通った | この形 |
 | 原因の欄（読み手の試作の案 A・1・2・3） | A（`cause_name`）は決定 2 に合わない。1（`type_name_of_val`）はどれも `dyn core::any::Any + core::marker::Send` になる。2（payload の downcast）は `&str`・`String` だけ名前が取れる。3 は 2 に `Kill`・`ActorKilledException` の型を足したもの | 案 3（元帥の決定 2・4） |
 | escalation の形（読み手の試作の (1)） | `pre_restart` の `sender()` が子になり、文の末尾が `class …::Failure)` になった。全体のテストは 1717 件が通った | この形（中将の決め） |
-| std の既定の catcher（読み手の試作の (8)） | 付け替えなしでは 3 件が落ち、`without_failure_catcher` に付け替えると 1717 件が通った | この形（元帥の決定 1・5） |
+| std の既定の catcher（読み手の試作の (8)） | kernel の `with_setup` に `#[cfg(feature = "std")]` で入れた形。付け替えなしでは 3 件が落ち、`without_failure_catcher` に付け替えると 1717 件が通った。ただし syn checker の `cfg-std-forbid` に当たる | 採らない（置き場） |
+| 既定の catcher の置き場（案 A・B・C。直した形の 1 の表） | A（adaptor の入口）と C（setup の欄）は `ActorSystem::new` に `ChannelBoundary` を渡すふつうの入口が捕まえない。B（境界の port）は捕まえ、syn checker が clean、全体のテスト 1709 件が通り、`no_std` の check も通る | B（元帥の決定 1・5、中将の決め：抑制は使わない） |
 | Quint：直さない／`preOk` に専用の `nondet`／`d` の流用 | 専用の `nondet` は 20 手・1 万本が 1.6〜2.2 倍遅い。`d` の流用は差が無い | `d` の流用（前の版のまま） |
 
 **#301・#335・#311・#382・#392・#393 との境界**：
@@ -4359,7 +4375,7 @@ payload が `&str`・`String` でない panic（`std::panic::panic_any(T)`）は
 | 6-1 決定 1 で書き直す所 | 採る | この節と 11.13.6・11.13.11・11.13.14・11.13.21 |
 | 6-2 落ちる 3 件 | 採る | 既存のテストの付け替え |
 | 6-3 catcher を外す口 | 採る | 直した形の 3（決定 5） |
-| 6-4 kernel から adaptor | 採る（決めずに報告） | kernel に `#[cfg(feature = "std")]` を書く形は `cfg-std-forbid` に当たる（試作の木で syn checker を流して確かめた）。置き場は直した形の 1 のとおり報告した |
+| 6-4 kernel から adaptor | 採る | kernel に `#[cfg(feature = "std")]` を書く形は `cfg-std-forbid` に当たる（試作の木で syn checker を流して確かめた）。抑制は使わず（中将の決め）、境界の port から既定の catcher を受け取る形にした（直した形の 1 の案 B） |
 | 6-5 文が変わる所 | 採る（rustdoc） | 直す関数と枝の 9。ほかの設計文書（`issue-193-specs.md:156・228・355`、`issue-150` ほか）は当時の記録なので書き換えない |
 | 6-6 `panic = "abort"` | 採る | 直した形の 2、差の一覧の行 |
 | 6-7 原因の欄の名前 | 採る | 決定 2 |
@@ -4398,26 +4414,38 @@ stream に `Error` を subscribe して読む。
 | T7 | `tests/`、**明示の catcher の無い `ActorSystem::new`**（決定 1 の確かめ。event stream に `Error` を subscribe して読む） | `pre_restart` を上書きせず、子を持たず、`post_stop` が「Don't wanna!」で panic する子を、`receive` の失敗（`DieReply`）で再起動する（既定の `pre_restart` が `post_stop_with_context` を呼ぶ。`actor_trait.rs:76-79`） | `cause_name()` が `PreRestartException` の `Error` が 1 件、message `Don't wanna!`、cause の文は `format!("{}: exception in preRestart(class {}, class {})", 子のパス, type_name::<&str>(), type_name::<DieReply>())`。再起動は続き（`post_restart` が走る）、系は終わらない（`is_terminated()` が偽）。試作の木（`review-336-proto.patch` に足した使い捨てのテスト）で実測：`post_stop`、`post_restart` の順、`PreRestartException` 1 件、系は終わらない | red（巻き戻って系が終わる） |
 | T8 | crate の中（`Failure` が `pub(crate)` なので `type_name::<Failure>()` を書けるユニットテスト。`stage4b_tests.rs` の並び）、catcher のある系 | escalation：p の decider が子 c の失敗で「Parent won't」と panic し、p が自分の親の判断で再起動する。p の `pre_restart` は `context.sender()` を記録してから「Don't wanna!」と panic する | p の `PreRestartException` の cause の文は `format!("{}: exception in preRestart(class {}, class {})", pのパス, type_name::<&str>(), type_name::<Failure>())`。`pre_restart` の `sender()` は c（原典 `:306`、`ActorCell.scala:615-618`） | red（`sender()` が p 自身、型が無い） |
 
-既存のテストの付け替え（中将の決め）：
+**入れる順（中将の決め、2 段）**：
+
+段 1（Sonnet の red。muse の本番より先）：
+
+- 上の T2〜T8 を書く。T2〜T7 は `tests/` に置く。T8 は `Failure` が `pub(crate)` なので crate の中のユニットテスト
+  （`stage4b_tests.rs` の並び）に置く。T8 は今ある型だけで書けるので、lib のテストの binary は壊れない
+- red の形：T2〜T5・T7・T8 は今の main でコンパイルでき、実行で落ちる（T7 は巻き戻って系が終わる。ほかはイベントの形、cause の文、
+  `sender()`）。T6 は公開の型 `Kill`・`ActorKilledException` を使うので、型が無いためのコンパイルの誤りで落ちる。それでよい
+  （`tests/` の binary はファイルごとに分かれるので、T6 のファイルだけが落ちる。T6 は T2〜T5・T7 と別のファイルに置く）
+- この段では、lib のテストの binary 全体を壊す付け替え（`executor_value_test.rs:1678`・`:1713` の 2 件）を入れない。
+  `tests/actor_system_send_stage1.rs` の付け替えと `"Kill"` の 22 か所も入れない（段 2）
+
+段 2（muse の本番のあと。Sonnet）：
 
 - `executor_value_test.rs:1678` `a_panic_without_a_catcher_reaches_the_caller_and_the_next_call_terminates` と `:1713`
   `a_panic_in_pre_start_without_a_catcher_terminates_on_the_next_call`：期待は変えない。系を `ActorSystem::without_failure_catcher` で
-  作る（原典の fatal の道。上の 2）
+  作る（原典の fatal の道。直した形の 2）。今の `system()`（`:1051`）は `ChannelBoundary` の `new` なので、直したあとは catcher を持つ
 - `tests/actor_system_send_stage1.rs:70-79` `reentering_the_system_from_receive_panics_instead_of_hanging`：`without_failure_catcher` の系に
   付け替えて今の期待（`should_panic("already borrowed")`）を残す。既定の系では再入の panic が catcher に捕まり、アクターの失敗になる
   （試作で確かめた）。**原典と違う**：原典はアクターの中から `ActorSystem` を呼べる。直すのは
   [#392](https://github.com/j5ik2o/fraktor-ng-rs/issues/392)
 - `"Kill"` を送るテストの 22 か所（11 ファイル。`actor_life_cycle_spec.rs`、`supervisor_tree_spec.rs` ほか。`"Kill"` の 25 件の
-  ヒットのうち 3 件は本番の `executor_value.rs`・`dead_letters_shared.rs`）は `Kill` を送る形にする。期待は変えない
+  ヒットのうち 3 件は本番の `executor_value.rs`・`dead_letters_shared.rs`）を `Kill` を送る形にする。期待は変えない
+- 段 1 の T2〜T8 が green になることを確かめる
 
-試作（読み手のもの。`review-336-proto.patch`）で、上の付け替えと escalation の形とイベントの直しを当てた全体のテストは 1717 件が
-通り、落ちたのは 0 件だった（150 本の test binary。もとの 1709 件と試作の 8 件）。
+段 2 の 3 件は、muse の本番だけを入れた時点では落ちる（1678・1713 は巻き戻らず、stage1 の再入は panic しない）。境界の port の試作で
+実測した（直した形の 1 の比べ）。`"Kill"` の 22 か所は、本番で文字列の `"Kill"` が普通のメッセージになった時点で落ちる。そのため
+muse の本番と段 2 は、同じ PR の続きのコミットにするか、本番の PR で 3 件と 22 か所を落ちる red として明示するかを中将が決める。
 
-コンパイルの順：T2〜T5・T7・T8 は今の main でコンパイルでき、実行で red になる（T7 は巻き戻って系が終わる、ほかはイベントの形と
-`sender()`）。T6、既存のテストの付け替え 3 件、`"Kill"` から `Kill` への 22 か所は、muse が足す `Kill`・`ActorKilledException`・
-`without_failure_catcher` が無いとコンパイルできない。特に `executor_value_test.rs` の 2 件の付け替えは、lib のテストの binary 全体を
-コンパイルできなくする。どの順で入れるか（muse の型を先に入れる、テストの PR を分けるなど）は中将が決める（報告した）。T7 の green は、
-直した形の 1 の置き場が決まるのを待つ。
+試作（読み手のもの。`review-336-proto.patch`）で、段 2 の付け替えと escalation の形とイベントの直しを当てた全体のテストは 1717 件が
+通り、落ちたのは 0 件だった（150 本の test binary。もとの 1709 件と試作の 8 件）。境界の port の試作（案 B）でも、段 2 の 3 件の
+付け替えを入れた形で 1709 件が通り、落ちたのは 0 件だった。
 
 **muse への申し送り：直す関数と枝**（本番は muse が直す。行は main e683bd2）：
 
@@ -4441,13 +4469,16 @@ stream に `Error` を subscribe して読む。
    `message.is::<Kill>()` に替える。`ACTOR_KILLED_MESSAGE`（`:83`。`ActorKilledException` の文 `Kill`）は比べには使っておらず、文は
    そのまま残す。#335 の直し（11.13.21 の `deliver`・`deliver_selection` の
    `/user` 宛の `Kill`）も同じ型で照らす
-8. std の既定の `UnwindCatcher`（直した形の 1）は、置き場が決まるまで入れない（`cfg-std-forbid`。報告した）。
-   `ActorSystem::without_failure_catcher`（test-support）と `Executor::clear_failure_catcher` は足せる。直したあとは
-   `cargo check -p fraktor-actor --no-default-features`（CI は `--target thumbv7em-none-eabihf` も。`.github/workflows/ci.yml:100`）と
-   `tools/syn-check` を流す
+8. 境界の port（直した形の 1）：`ShardBoundary`（`kernel/executor/shard_boundary.rs:33-78`）に既定つきの
+   `failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>>` を足し（doc に「std の境界は `UnwindCatcher` を返す。返さない境界の系は
+   catcher を渡さない限り捕まえない」と書く）、`ChannelBoundary`（`adaptor/channel_boundary.rs:79-117`）で `Some(Arc::new(UnwindCatcher))`
+   を返す。`ActorSystem::with_setup`（`actor_system_value.rs:115-136`）は、`Executor::new` に境界を渡す前に `boundary.failure_catcher()` を
+   読み、`Some` なら `set_failure_catcher` で入れる。`ActorSystem::without_failure_catcher`（test-support）と
+   `Executor::clear_failure_catcher`（test-support）を足す。直したあとは `cargo check -p fraktor-actor --no-default-features`（CI は
+   `--target thumbv7em-none-eabihf` も。`.github/workflows/ci.yml:100`）と `tools/syn-check` を流す（試作ではどちらも通った）
 9. doc の文を直す：`actor_system_value.rs:153-158`（「A system created with `new` has no catcher」）、`executor_value.rs:3866-3872`
    （`decide_catching` の「A system without a catcher keeps the existing contract」）、`:3286-3299`（`mark_fatal`・`lend`。catcher の無い系は
-   no_std・`panic = "abort"`・`without_failure_catcher` だけだと書く）
+   catcher を返さない境界（`no_std` の境界、上書きしない自前の境界）・`panic = "abort"`・`without_failure_catcher` だけだと書く）
 10. 変えない所：`fault_recreate` の catcher の無い枝（`:3987-3990`。no_std と `without_failure_catcher` で通る）、`:4000-4008`
 
 **公開 API の変更**：
@@ -4457,7 +4488,7 @@ stream に `Error` を subscribe して読む。
 | `RunOutcome::Failed` に `cause_type: &'static str` を足す | **破れる**（`FailureCatcher` を外で実装する人、`Failed { message }` で照らす人） |
 | `Kill`、`ActorKilledException` を足す | 追加 |
 | 文字列の `"Kill"` が `Kill` でなくなる | **振る舞いが変わる**（`Kill` を送る） |
-| std の `ActorSystem::new`・`with_setup`・`with_extensions`・`with_dead_letter_trampoline` が既定で `UnwindCatcher` を入れる | **振る舞いが変わる**（panic は呼び手に届かず監督に渡る）。置き場が決まってから（直した形の 1） |
+| `ShardBoundary` に既定つきの `failure_catcher()` を足し、`ChannelBoundary` が `UnwindCatcher` を返す。`ActorSystem::new` などは境界の catcher を入れる | 追加（trait のメソッドは既定つきで、実装する人には破れない）。**振る舞いが変わる**（`ChannelBoundary` の上の系では、panic は呼び手に届かず監督に渡る） |
 | `ActorSystem::without_failure_catcher`（test-support） | 追加（test-support だけ） |
 | `pre_restart` の panic の `Error` が `PreRestartException` になり、cause の文が付く | 振る舞いが変わる |
 
@@ -4467,7 +4498,7 @@ PR の本文に入れる文（repo に CHANGELOG は無い）：
 破れる変更：
 - `RunOutcome::Failed` に `cause_type: &'static str`（panic で投げた値の Rust の型の名前）を足した。`FailureCatcher` を外で実装している場合は `RunOutcome::Failed { message, cause_type }` を返すように直す。`RunOutcome::Failed { message }` で照らしている所は `{ message, .. }` にする。
 - `Kill` を公開の型にした。文字列の `"Kill"` は普通のメッセージになったので、アクターを殺すには `Kill` を送る。
-- std の `ActorSystem::new`（`with_setup`、`with_extensions`、`with_dead_letter_trampoline` も）は、既定で `UnwindCatcher` を入れる。アクターの panic は呼び手まで巻き戻らず、監督に渡る（原典どおり）。catcher の無い系は test-support の `ActorSystem::without_failure_catcher` で作る（公開の設定は #393）。
+- `ShardBoundary` に `failure_catcher()`（既定 `None`）を足し、std の `ChannelBoundary` は `UnwindCatcher` を返す。`ActorSystem::new`（`with_setup`、`with_extensions`、`with_dead_letter_trampoline` も）は境界の catcher を入れるので、`ChannelBoundary` の上ではアクターの panic は呼び手まで巻き戻らず、監督に渡る（原典どおり）。自前の境界で捕まえるには `failure_catcher()` で catcher を返す。catcher の無い系は test-support の `ActorSystem::without_failure_catcher` で作る（公開の設定は #393）。
 ```
 
 #### 11.13.21 #335：ガーディアン自身の失敗と `/user` の停止を原典どおりにする（2026-11-29）
@@ -4699,8 +4730,8 @@ impl Setup for GuardianSupervisorStrategy {}
 
 catcher の無い系（#336 との境）：`/user` 宛の `Kill` と `PoisonPill` は panic を通らないので、catcher があってもなくても同じ形で
 終わる。トップレベルの `receive` の panic と、`/user` の戦略の decider の panic は、catcher が無いと段 3 の巻き戻りになり、次の
-呼び出しの `stop_all` で系が終わる（`post_stop` は走らない）。#336 で `std` の `ActorSystem::new` が既定で `UnwindCatcher` を入れる
-（元帥の決定）と、`std` ではいつも上の直した形になる。巻き戻りの道を通るのは、`no_std` の核と test-support の
+呼び出しの `stop_all` で系が終わる（`post_stop` は走らない）。#336 で `std` の `ActorSystem::new` が、`ChannelBoundary` の返す既定の `UnwindCatcher` を入れる
+（元帥の決定。11.13.20 の直した形の 1）と、`std` ではいつも上の直した形になる。巻き戻りの道を通るのは、`no_std` の核と test-support の
 `ActorSystem::without_failure_catcher` の系だけで、どちらも 11.13.20 のとおり（`no_std` は環境の違い、公開の設定が無いのは #393）。
 `/user` 宛の `Kill` は、#336 で入る公開の型 `Kill` で照らす（11.13.20 の直した形の 7）。
 
