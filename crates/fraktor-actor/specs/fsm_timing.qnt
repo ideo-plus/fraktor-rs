@@ -57,14 +57,21 @@
 // - A state timeout mark also carries the `instance_id` and is dropped when it
 //   belongs to an earlier instance. Pekko's `TimeoutMarker(gen)` carries no
 //   owner (`FSM.scala:818`); the check is design M1, stronger than Pekko.
-// - Every `goto` into a nonexistent state and every stop clears the timers.
+// - Every `goto` into a nonexistent state, every stop, and every restart
+//   clears the timers (`restartWith` empties the table and kills the old
+//   instance's executor rows).
 //   Pekko's `terminate` does nothing while `currentState.stopReason` is set
 //   (`FSM.scala:934`), which a `goto` into a nonexistent state leaves behind
 //   (`FSM.scala:888, 940`) until a transition succeeds. Stronger than Pekko.
 //   #357 aligns the production machine; this model keeps the stronger rule
 //   until the stop reason is modelled (design section 11.9), so after #357
 //   `stoppedNeverArms` and `stoppedNeverFires` are stronger than production
-//   for a stop while a reason is set.
+//   for a stop while a reason is set. `restartWith` is stronger too for a
+//   restart while a reason is set: production then keeps the old
+//   instance's executor rows. Their marks are dropped by the instance
+//   check, so `staleNamedNeverFires` still holds, but an automatically
+//   received message such as `PoisonPill` is sent unwrapped and reaches
+//   the new instance, which this model cannot show.
 // - The production machine (`fsm.rs:965` before #356) also dropped a state
 //   timeout mark unless `state_timer_armed == Some(generation)`. Pekko has no
 //   such guard and this model does not either: `currentGenStateMarkIsLive`
@@ -158,7 +165,11 @@ module fsm_timing {
   // starts a new instance with an empty slot (`restartWith`), as in Pekko.
   // Stop leaves it as it was (`stopActor`): `postStop` runs `terminate`,
   // which cancels the future without resetting it (`FSM.scala:929, 939`), so
-  // `isStateTimerActive` can stay true after a stop (#361).
+  // the future can stay defined after a stop (#361). This is the machine's
+  // own field: `TestFSMRef` cannot read it once the actor has stopped, as
+  // `underlyingActor` throws `IllegalActorStateException` for a terminated
+  // actor (`TestActorRef.scala:126`); only code inside `postStop` (its
+  // `onTermination`) sees it.
   // `stGen` and `stSid` are the generation and the deadline of the last
   // arming.
   var stActive: bool
@@ -1003,9 +1014,11 @@ module fsm_timing {
 
   // #361: a stop while the state timer is armed cancels the deadline but
   // keeps the slot, as Pekko's `terminate` cancels `timeoutFuture` without
-  // resetting it (`FSM.scala:929, 939`), so `isStateTimerActive` reads true
-  // after the stop. After an ordinary message that arms nothing, the slot was
-  // already empty and a stop keeps it empty.
+  // resetting it (`FSM.scala:929, 939`), so the machine's
+  // `timeoutFuture` stays defined after the stop. `TestFSMRef` does not read
+  // it then: it throws for a terminated actor (`TestActorRef.scala:126`).
+  // After an ordinary message that arms nothing, the slot was already empty
+  // and a stop keeps it empty.
   run stopKeepsStateTimerSlotTest =
     init
       .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
