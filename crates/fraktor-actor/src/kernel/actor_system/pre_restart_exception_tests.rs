@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The red unit test of #336 for a parent restarted by an escalation (design of
+//! #234, section 11.13.20, T8).
+//!
+//! Pekko v2.0.0's `handleFailure` sets `currentMessage = Envelope(f, f.child,
+//! system)` first, before it looks the child up
+//! (`dungeon/FaultHandling.scala:306`). When the decider then throws, the
+//! parent's own restart follows with that envelope still current, so its
+//! `preRestart` gets `Some(Failed)` and its `sender()` is the child
+//! (`ActorCell.scala:615-618`). A `PreRestartException` from that `preRestart`
+//! names the class of `Failed` (`Actor.scala:225-236`).
+//!
+//! The test sits in the crate because the port's `Failed` is the
+//! crate-internal `Failure`, whose Rust type name the expected sentence is
+//! built from with `core::any::type_name`. The file is a submodule of
+//! `actor_system_value_test`, beside `stage4b_tests`, so it can start a child
+//! that inherits its parent's strategy through the executor's
+//! `spawn_named_child`, the entry `ActorContext::actor_of` uses.
+
+use alloc::string::{String, ToString};
+use core::any::type_name;
+// The declaring module (`actor_system_value_test`) is itself loaded with
+// `#[path]`, so `cfg-std-forbid` cannot follow this file back to a `cfg(test)`
+// declaration; the one `std` use carries the test-only guard itself.
+#[cfg(test)]
+use std::sync::Mutex;
+
+use crate::{
+  adaptor::{ChannelBoundary, UnwindCatcher},
+  kernel::{
+    actor::{
+      Actor, ActorContext,
+      Logging::{EventSink, LogEvent},
+      Props,
+    },
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    dispatch::Failure,
+    message::Message,
+    supervision::SupervisorStrategy,
+    sync::Arc,
+  },
+};
+
+/// One recorded error event: the cause name, the cause's text, the source,
+/// and the message.
+#[derive(Clone, Debug)]
+struct RecordedError {
+  cause_name: Option<String>,
+  cause_message: Option<String>,
+  log_source: String,
+  message: String,
+}
+
+type RecordedErrors = Arc<Mutex<alloc::vec::Vec<RecordedError>>>;
+
+struct RecordingSink {
+  errors: RecordedErrors,
+}
+
+impl EventSink for RecordingSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    self.errors.lock().unwrap().push(RecordedError {
+      cause_name: event.cause_name().map(String::from),
+      cause_message: event.cause_message().map(String::from),
+      log_source: String::from(event.log_source()),
+      message: String::from(event.message()),
+    });
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    self
+  }
+}
+
+/// The deciding actor above the parent; it restarts the parent with the
+/// default strategy.
+struct Guardian;
+
+impl Actor for Guardian {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+/// The parent: its decider panics on the child's failure, and its
+/// `pre_restart` records `sender()` and then panics.
+struct Escalating {
+  seen_sender: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for Escalating {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    *self.seen_sender.lock().unwrap() = Some(context.sender());
+    panic!("Don't wanna!");
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("Parent won't"))
+  }
+}
+
+/// The child: it fails on `boom`.
+struct Failing;
+
+impl Actor for Failing {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"boom") {
+      panic!("Expected");
+    }
+  }
+}
+
+#[test]
+fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_child_as_its_sender() {
+  // T8. The parent's decider panics with "Parent won't" (a `&'static str`)
+  // on the child's failure; the guardian's default strategy restarts the
+  // parent; the parent's `pre_restart` panics. The text names the class of
+  // the decider's panic and the class of `Failed` (the port's `Failure`), and
+  // `sender()` in that `pre_restart` is the child.
+  let errors: RecordedErrors = Arc::new(Mutex::new(alloc::vec::Vec::new()));
+  let mut system = ActorSystem::with_failure_catcher(
+    "PreRestartEscalation",
+    Arc::new(ChannelBoundary::new()),
+    Arc::new(UnwindCatcher),
+  );
+  system.set_event_sink(Arc::new(RecordingSink { errors: Arc::clone(&errors) }));
+  let guardian = system.actor_of(Props::new(|| Guardian));
+  let seen_sender = Arc::new(Mutex::new(None));
+  let parent = system.downgrade().spawn_child(
+    &guardian,
+    Props::new({
+      let seen_sender = Arc::clone(&seen_sender);
+      move || Escalating { seen_sender: Arc::clone(&seen_sender) }
+    }),
+    Some("p"),
+    SupervisorStrategy::default_strategy(),
+  );
+  system.run_until_idle();
+  let child = crate::kernel::sync::lock(&system.executor)
+    .spawn_named_child(&parent, Props::new(|| Failing), "c")
+    .expect("the parent takes a child that inherits its strategy");
+  system.run_until_idle();
+
+  child.tell("boom", guardian.clone());
+  system.run_until_idle();
+
+  let recorded = errors.lock().unwrap().clone();
+  let pre_restart: alloc::vec::Vec<&RecordedError> =
+    recorded.iter().filter(|error| error.cause_name.as_deref() == Some("PreRestartException")).collect();
+  assert_eq!(pre_restart.len(), 1, "{recorded:?}");
+  let expected = alloc::format!(
+    "{}: exception in preRestart(class {}, class {})",
+    parent.path(),
+    type_name::<&str>(),
+    type_name::<Failure>()
+  );
+  assert_eq!(pre_restart[0].cause_message.as_deref(), Some(expected.as_str()));
+  assert_eq!(pre_restart[0].log_source, parent.path().to_string());
+  assert_eq!(pre_restart[0].message, "Don't wanna!");
+
+  let seen = seen_sender.lock().unwrap().clone();
+  assert_eq!(
+    seen.map(|sender| sender.path().to_string()),
+    Some(child.path().to_string()),
+    "`sender()` in the parent's `pre_restart` is not the failed child"
+  );
+}

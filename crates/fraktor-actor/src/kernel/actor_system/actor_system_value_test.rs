@@ -53,6 +53,12 @@ fn stage4b_suspend_counts(system: &mut ActorSystem, targets: &[&ActorRef]) -> Ve
 #[cfg(test)]
 mod stage4b_tests;
 
+/// The red unit test of #336 for a parent restarted by an escalation (design
+/// of #234, section 11.13.20, T8). It reaches the executor through the private
+/// `executor` field, as `stage4b_tests` does.
+#[cfg(test)]
+mod pre_restart_exception_tests;
+
 struct QueueBoundary {
   queue: Mutex<VecDeque<Envelope>>,
 }
