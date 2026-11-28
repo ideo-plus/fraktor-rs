@@ -142,9 +142,9 @@ def modes_of(spec):
 
 def check_modes(spec, work, args):
     rows = []
-    init = "    initWith(Fixed, afo)\n  }"
+    init = "    initWithRoot(Fixed, afo, fnRoot)\n  }"
     for mode in modes_of(spec):
-        path = write_copy(work, f"mode_{mode}", edit(spec, init, f"    initWith({mode}, afo)\n  }}"))
+        path = write_copy(work, f"mode_{mode}", edit(spec, init, f"    initWithRoot({mode}, afo, fnRoot)\n  }}"))
         found = 0
         seeds = []
         for index in range(args.repeat):
@@ -220,7 +220,8 @@ LABELS = '''
     else match rd {
       | DRestart => if (w.b.restarts > 0) "receive_failGuardianRestarts" else "receive_failGuardianOverBudget"
       | DStop => "receive_failGuardianStops"
-      | DEscalate => "receive_failGuardianDeciderFails"
+      | DEscalate =>
+        if (w.fnRoot) "receive_failFunctionRefDeciderFailsResumes" else "receive_failGuardianDeciderFailsGoesDown"
     }
   }
 
@@ -265,7 +266,10 @@ LABELS = '''
 
 '''
 
-STEP = "    any { spawn(n), send(n), stop(n), runSys(n, ok, d, rd, stopKids), receive(n, fails, rd), tellRest(n) }"
+STEP = """    any {
+      spawn(n), send(n), stop(n), runSys(n, ok, d, rd, stopKids), receive(n, fails, rd), tellRest(n),
+      all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian },
+    }"""
 LABELLED_STEP = """    any {
       all { spawn(n), last' = labelSpawn(n) },
       all { send(n), last' = labelSend(n) },
@@ -273,6 +277,7 @@ LABELLED_STEP = """    any {
       all { runSys(n, ok, d, rd, stopKids), last' = labelRunSys(n, ok, d, stopKids) },
       all { receive(n, fails, rd), last' = labelReceive(n, fails, rd) },
       all { tellRest(n), last' = "tellRest" },
+      all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian, last' = "killGuardian" },
     }"""
 
 DEEP_STATES = {
@@ -285,12 +290,17 @@ DEEP_STATES = {
     "deep_postRestartFailed": 'ACTORS.exists(n => act(w, n).fatal)',
     "deep_escalationPerpetrator": 'ACTORS.exists(n => act(w, n).failed != "" and act(w, n).failed != n)',
     "deep_suspendedTwice": 'ACTORS.exists(n => isOpen(w, n) and act(w, n).suspend >= 2)',
+    # #335: the guardian is down while actors below it are still open (the
+    # ordered stop takes several steps), and down after a failing decider.
+    "deep_guardianDownWithAnOpenActor": 'w.guardianDown and ACTORS.exists(n => isOpen(w, n))',
+    "deep_guardianDownUnderAFailedStart": 'w.guardianDown and ACTORS.exists(n => phaseOf(n) == StartFailed)',
+    "deep_functionRefRoot": 'w.fnRoot',
 }
 
 
 def instrumented(spec):
     # sys_nothing only makes labelRunSys total (runSys needs a system message).
-    labels = sorted(set(re.findall(r'"((?:spawn|send|receive|sys)_?\w*)"', LABELS)) - {"sys_nothing"} | {"stop", "tellRest"})
+    labels = sorted(set(re.findall(r'"((?:spawn|send|receive|sys)_?\w*)"', LABELS)) - {"sys_nothing"} | {"stop", "tellRest", "killGuardian"})
     actions = {
         "action_spawn": [x for x in labels if x.startswith("spawn")],
         "action_send": [x for x in labels if x.startswith("send")],
@@ -298,6 +308,7 @@ def instrumented(spec):
         "action_runSys": [x for x in labels if x.startswith("sys_")],
         "action_receive": [x for x in labels if x.startswith("receive")],
         "action_tellRest": ["tellRest"],
+        "action_killGuardian": ["killGuardian"],
     }
     witnesses = {f"label_{x}": f'last == "{x}"' for x in labels}
     witnesses.update({k: " or ".join(f'last == "{x}"' for x in v) for k, v in actions.items()})
@@ -305,8 +316,9 @@ def instrumented(spec):
     head = spec[: spec.index("  // ---- runs: the fixed design, stage 4a")]
     head = edited(head, [
         ("  var w: World\n", "  var w: World\n  var last: str\n"),
-        ("  action init = {\n    nondet afo = Bool.oneOf()\n    initWith(Fixed, afo)\n  }",
-         LABELS + "  action init = {\n    nondet afo = Bool.oneOf()\n    all { initWith(Fixed, afo), last' = \"init\" }\n  }"),
+        ("  action init = {\n    nondet afo = Bool.oneOf()\n    nondet fnRoot = Bool.oneOf()\n    initWithRoot(Fixed, afo, fnRoot)\n  }",
+         LABELS + "  action init = {\n    nondet afo = Bool.oneOf()\n    nondet fnRoot = Bool.oneOf()\n"
+         "    all { initWithRoot(Fixed, afo, fnRoot), last' = \"init\" }\n  }"),
         (STEP, LABELLED_STEP),
     ])
     defs = "".join(f"  val {name} = {expr}\n" for name, expr in witnesses.items())
