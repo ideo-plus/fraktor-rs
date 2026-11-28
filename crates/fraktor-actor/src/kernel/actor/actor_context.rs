@@ -460,24 +460,18 @@ impl<'a> ActorContext<'a> {
     self.executor.schedule_fsm_state_timer(key, generation, delay, instance_id);
   }
 
-  /// Cancels a named FSM timer of this actor in the executor.
-  pub(crate) fn cancel_fsm_named_timer(&mut self, name: &str) {
+  /// Cancels a named FSM timer of this actor in the executor. The
+  /// timer is the one the instance `instance_id` armed: a restarted
+  /// instance's timers of the same name are separate rows.
+  pub(crate) fn cancel_fsm_named_timer(&mut self, name: &str, instance_id: u64) {
     let key = self.self_ref.key();
-    self.executor.cancel_fsm_named_timer(key, name);
+    self.executor.cancel_fsm_named_timer(key, name, instance_id);
   }
 
   /// Cancels the state timer of this actor in the executor.
   pub(crate) fn cancel_fsm_state_timer(&mut self) {
     let key = self.self_ref.key();
     self.executor.cancel_fsm_state_timer(key);
-  }
-
-  /// Drops every FSM timer of this actor from the executor's deadline
-  /// index, as the original's `terminate` cancels every timer of the
-  /// machine it ends.
-  pub(crate) fn clear_fsm_timers(&mut self) {
-    let key = self.self_ref.key();
-    self.executor.clear_fsm_timers(key);
   }
 
   /// Registers this actor as a watcher of `target` and returns `target`'s
