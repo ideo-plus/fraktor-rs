@@ -316,6 +316,36 @@ fn an_all_for_one_user_guardian_strategy_restarts_and_then_stops_every_top_level
   assert!(!system.is_terminated(), "the system ended after the top-level actors were stopped");
 }
 
+// T10 keeps its reach to the `/user` strategy: a child started under `/user`
+// with an all-for-one strategy of its own, under the default one-for-one
+// `/user` strategy, takes as siblings only the children in the table of
+// `/user`, as on main, and not every top-level actor. Pekko has no strategy
+// given at the start (design 11.13.4, rule 3), and its default one-for-one
+// `/user` restarts no unrelated top-level actor. Probe p8 of the review of
+// the #335 implementation (review-335-impl.md, finding 5).
+#[test]
+fn a_started_all_for_one_strategy_under_the_default_user_guardian_strategy_restarts_no_unrelated_top_level_actor() {
+  let log = new_log();
+  let mut system = system(SupervisorStrategy::default_strategy);
+  let a = system.try_actor_of(member("a", &log), Some("a")).expect("a is started");
+  let guardian = user_guardian(&system);
+  let x = system.downgrade().spawn_child(
+    &guardian,
+    member("x", &log),
+    Some("x"),
+    SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded),
+  );
+  system.run_until_idle();
+
+  x.tell("die", system.dead_letters());
+  system.run_until_idle();
+
+  assert_eq!(entries(&log), ["x:pre_restart", "x:post_restart"], "an unrelated top-level actor was restarted");
+  assert!(!system.is_actor_terminated(&a), "a was stopped");
+  assert!(!system.is_actor_terminated(&x), "x was stopped");
+  assert!(!system.is_terminated(), "the system ended after x was restarted");
+}
+
 /// An actor whose start fails.
 struct FailingStart;
 
