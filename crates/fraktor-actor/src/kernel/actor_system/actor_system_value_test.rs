@@ -27,6 +27,7 @@ use std::sync::Mutex;
 
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::Kill;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -52,6 +53,12 @@ fn stage4b_suspend_counts(system: &mut ActorSystem, targets: &[&ActorRef]) -> Ve
 
 #[cfg(test)]
 mod stage4b_tests;
+
+/// The red unit test of #336 for a parent restarted by an escalation (design
+/// of #234, section 11.13.20, T8). It reaches the executor through the private
+/// `executor` field, as `stage4b_tests` does.
+#[cfg(test)]
+mod pre_restart_exception_tests;
 
 struct QueueBoundary {
   queue: Mutex<VecDeque<Envelope>>,
@@ -1120,7 +1127,7 @@ fn a_child_told_to_kill_stops_under_the_default_strategy() {
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
 
-  child.tell("Kill", watcher.clone());
+  child.tell(Kill, watcher.clone());
   system.run_until_idle();
   child.tell("ping", watcher.clone());
   let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle()));
@@ -1974,7 +1981,7 @@ fn a_panicking_decider_on_a_kill_stops_the_supervisor_and_tells_the_watcher() {
   *watched.lock().unwrap() = Some(child.clone());
   system.watch(&watcher, &child);
 
-  child.tell("Kill", watcher.clone());
+  child.tell(Kill, watcher.clone());
   let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle()));
 
   assert!(outcome.is_ok(), "the decider panic escaped the executor");
@@ -2157,7 +2164,7 @@ fn a_kill_restart_without_a_catcher_stops_children_before_post_stop() {
     crate::kernel::supervision::SupervisorStrategy::default_strategy(),
   );
 
-  parent.tell("Kill", root);
+  parent.tell(Kill, root);
   system.run_until_idle();
 
   // Pekko's default `preRestart` asks the child to stop and then runs

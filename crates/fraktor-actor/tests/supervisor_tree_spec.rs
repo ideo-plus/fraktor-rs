@@ -23,7 +23,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
@@ -112,7 +112,7 @@ fn be_able_to_kill_the_middle_actor_and_see_itself_and_its_child_restarted() {
     let middle = ask_child(&head, link_props(&test_actor, "last"), timeout);
     let last = ask_child(&middle, link_props(&test_actor, "leaf"), timeout);
 
-    middle.tell("Kill", sender);
+    middle.tell(Kill, sender);
     expect_path(spec, &middle.path());
     expect_path(spec, &last.path());
     spec.test_kit_mut().expect_no_message(Duration::from_secs(2));

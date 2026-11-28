@@ -31,7 +31,7 @@
 use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::Error;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -59,7 +59,7 @@ fn g0f_review_a_system_failure_error_reaches_the_event_stream() {
 
   let victim = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   let sender = ImplicitSender::self_actor_ref(&spec);
-  victim.tell("Kill", sender);
+  victim.tell(Kill, sender);
   spec.system_mut().run_until_idle();
 
   // Pekko logs an `Error` for the killed child, and the subscription on the

@@ -50,7 +50,16 @@
 //
 // The tree has fixed slots: the guardian (ROOT, no mailbox: the executor
 // handles its children's notices and failures at once) holds p; p holds c1
-// and c2; c1 holds g. A slot is one name, and a later incarnation reuses it
+// and c2; c1 holds g. ROOT is the /user guardian (#335): a failure of its
+// own (its decider fails, or /user is sent Kill or PoisonPill) stops it, so
+// every actor below stops and no top-level actor starts any more; the
+// system ends once they have gone (LocalActorRefProvider's
+// rootGuardianStrategy, ActorRefProvider.scala:525-529, and the chain of
+// init, :620-627). ROOT may instead stand for a function reference parent
+// (fnRoot: init chooses it, and a run takes rootIsAFunctionRef), whose
+// failing decider resumes a child with an instance and leaves a child whose
+// start failed as it is (stage 4a's rule, which #335 keeps for function
+// references only). A slot is one name, and a later incarnation reuses it
 // once the name is free again. p watches c1, and an outside watcher watches
 // every actor. p's strategy is one-for-one or all-for-one (`afo`, chosen at
 // the start); the others are one-for-one.
@@ -116,6 +125,12 @@
 //                            children runs at once instead of being kept aside
 //                            (an actor waiting in Creation included), so the
 //                            retried start begins inside the one under way.
+//   GuardianIgnoresFailure : the guardian's own failure changes nothing
+//                            (main before #335): a failing decider resumes
+//                            the child or leaves its failed start, and Kill
+//                            or PoisonPill to /user is only unhandled.
+//   GuardianKeepsSpawning  : a top-level actor still starts after the
+//                            guardian has gone down.
 //   UntoldEscalation       : the `tell_parent = false` of c6a52e7 (#319).
 //                            p, a top-level actor (a cell without a parent
 //                            cell), decides a child's own failure under
@@ -127,6 +142,15 @@
 //                            failure (dungeon/FaultHandling.scala:313-314,
 //                            226-234). See handleFailed for what the model
 //                            reads as that decider.
+//   PreRestartPanicAborts  : a preRestart that panics (under the catcher) ends
+//                            the restart: neither the wait for the children
+//                            nor finishRecreate follows, so the actor stays
+//                            suspended (#336; Pekko publishes
+//                            PreRestartException and goes on,
+//                            dungeon/FaultHandling.scala:104-114).
+//   PreRestartPanicFatal   : a preRestart that panics sets FailedFatally,
+//                            which Pekko sets only when finishRecreate fails
+//                            (dungeon/FaultHandling.scala:299).
 //
 // CI runs 20 steps (scripts/quint-check-specs.sh), which do not reach every
 // deep state (a Recreate kept aside while an actor waits for its restart's
@@ -156,6 +180,8 @@ module actor_termination {
     | NoSuspendChildren | NoStashWhenFailed | NoStashWhileWaiting | DropRecreateWhileWaiting
     | IgnoreUndecidedRecreate | NoSurvivorRecreate | NoChildCheck | NoSuspendInheritance | ResumeWithoutCause
     | NoSuspendFirst | SuspendThePerpetrator | StopAtTheTail | HandleRecreateUnderCreation | UntoldEscalation
+    | PreRestartPanicAborts | PreRestartPanicFatal
+    | GuardianIgnoresFailure | GuardianKeepsSpawning
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
   // Create failed and the actor has no instance. Closed: finishTerminate ran;
@@ -240,8 +266,12 @@ module actor_termination {
   // notices: the Terminated each incarnation's watchers were sent; parentNotices:
   // the ChildTerminated its parent was sent (or, under the guardian, the
   // release of its name). Both count, so a notice sent twice shows.
+  // fnRoot: ROOT is a function reference parent instead of the /user
+  // guardian. guardianDown: the /user guardian failed or was stopped
+  // (Pekko's /user is terminating; the executor's user_guardian_stopping).
   type World = {
     actors: str -> Actor, rootChildren: Set[str], notices: Ref -> int, parentNotices: Ref -> int, afo: bool,
+    fnRoot: bool, guardianDown: bool,
     g: Ghost, b: Budget,
   }
 
@@ -350,16 +380,33 @@ module actor_termination {
     else tellParent(x1, n)
   }
 
+  // The /user guardian goes down (Pekko: the root guardian's Stop of /user,
+  // or a stop of /user): every top-level actor is told to stop, and from now
+  // on none starts. The system ends once they have gone, which the model
+  // leaves out (it ends with every actor closed).
+  pure def stopGuardian(md: Mode, x: World): World = {
+    val x1 = { ...x, guardianDown: true }
+    if (md == GuardianIgnoresFailure) x1 else sendTerminateTo(x1, x1.rootChildren)
+  }
+
   // The executor decides at once for a child of the guardian, which has no
-  // mailbox: Restart (while the budget lasts) or Stop. A failing decider of
-  // the guardian resumes a child that has an instance, as stage 4a does, and
-  // leaves a child whose start failed as it is.
-  pure def rootDecide(x: World, n: str, start: bool, rd: Directive): World = match rd {
+  // mailbox: Restart (while the budget lasts) or Stop, by the guardian's
+  // strategy. A failing decider is the guardian's own failure (Pekko's
+  // Escalate from /user, ActorSystemSpec.scala:376-392), and the guardian
+  // goes down. Under a function reference parent, the failing decider
+  // resumes a child that has an instance and leaves a child whose start
+  // failed as it is (stage 4a's rule), as GuardianIgnoresFailure does for
+  // the guardian.
+  pure def rootDecide(md: Mode, x: World, n: str, start: bool, rd: Directive): World = match rd {
     | DRestart =>
       if (x.b.restarts > 0) sendSys({ ...x, b: { ...x.b, restarts: x.b.restarts - 1 } }, n, Recreate)
       else sendSys(x, n, Terminate)
     | DStop => sendSys(x, n, Terminate)
-    | DEscalate => if (start) x else sendSys(x, n, Resume(true))
+    | DEscalate =>
+      if (x.fnRoot or md == GuardianIgnoresFailure) {
+        val x1 = if (x.fnRoot) x else { ...x, guardianDown: true }
+        if (start) x1 else sendSys(x1, n, Resume(true))
+      } else stopGuardian(md, x)
   }
 
   // handleInvokeFailure: suspend the actor and its children (all but the
@@ -374,7 +421,7 @@ module actor_termination {
     val x1 = updA(x, n, y => { ...y, suspend: y.suspend + 1, failed: if (first) perp else y.failed })
     val x2 = if (md == NoSuspendChildren) x1 else sendTo(x1, a.children.exclude(skip), Suspend)
     val q = PARENT_OF.get(n)
-    if (q == ROOT) (if (told) rootDecide(x2, n, start, rd) else x2)
+    if (q == ROOT) (if (told) rootDecide(md, x2, n, start, rd) else x2)
     else sendSys(x2, q, Failed({ ref: refOf(x2, n), start: start }))
   }
 
@@ -431,14 +478,22 @@ module actor_termination {
   }
 
   // The first half of faultRecreate: preRestart stops all or none of the
-  // children; postRestart waits for the dying ones (Recreation).
-  pure def restartActor(md: Mode, x: World, n: str, stopKids: bool, ok: bool): World = {
+  // children; postRestart waits for the dying ones (Recreation). `preOk` is
+  // false for a preRestart that panics under the catcher (#336). Pekko logs
+  // the panic as PreRestartException and goes on as after a preRestart that
+  // returned (dungeon/FaultHandling.scala:104-114): the children it stopped
+  // before the panic are waited for, and FailedFatally stays unset (only
+  // :299 sets it). The log line is not state, so in Fixed a panicking
+  // preRestart leaves the same world as one that returned.
+  pure def restartActor(md: Mode, x: World, n: str, stopKids: bool, ok: bool, preOk: bool): World = {
     val a = act(x, n)
     val stopping = if (stopKids) a.children else Set()
     val x0 = { ...x, g: { ...x.g, deepestRestart: max(x.g.deepestRestart, a.restarting + 1) } }
-    val x1 = updA(x0, n, y => { ...y, toDie: y.toDie.union(stopping), restarting: y.restarting + 1 })
+    val fatal = not(preOk) and md == PreRestartPanicFatal
+    val x1 = updA(x0, n, y => { ...y, toDie: y.toDie.union(stopping), restarting: y.restarting + 1, fatal: y.fatal or fatal })
     val x2 = sendTerminateTo(x1, stopping)
-    if (act(x2, n).toDie.size() > 0 and md != NoRecreationWait) updA(x2, n, y => { ...y, wait: WRecreation })
+    if (not(preOk) and md == PreRestartPanicAborts) x2
+    else if (act(x2, n).toDie.size() > 0 and md != NoRecreationWait) updA(x2, n, y => { ...y, wait: WRecreation })
     else finishRecreate(md, x2, n, ok)
   }
 
@@ -469,12 +524,12 @@ module actor_termination {
   // NoStashWhileWaiting, so Pekko's branch for an actor that is not normal
   // (faultResume, reached in Pekko while it waits in Termination) has no
   // counterpart here.
-  pure def faultRecreate(md: Mode, x: World, n: str, stopKids: bool, ok: bool, rd: Directive): World = {
+  pure def faultRecreate(md: Mode, x: World, n: str, stopKids: bool, ok: bool, rd: Directive, preOk: bool): World = {
     val a = act(x, n)
     val x1 = { ...x, g: { ...x.g, recreatedUnsuspended: x.g.recreatedUnsuspended or a.suspend == 0 } }
     if (md == IgnoreUndecidedRecreate and a.phase == StartFailed and not(a.startDecided)) x
     else if (not(a.inst)) faultCreate(md, x, n, ok, rd)
-    else restartActor(md, x1, n, stopKids, ok)
+    else restartActor(md, x1, n, stopKids, ok, preOk)
   }
 
   // handleFailure in the parent's run: only a child the parent holds, by the
@@ -557,7 +612,7 @@ module actor_termination {
     else x2
   }
 
-  pure def handleSys(md: Mode, x0: World, n: str, m: Sys, ok: bool, d: Directive, rd: Directive, stopKids: bool): World = {
+  pure def handleSys(md: Mode, x0: World, n: str, m: Sys, ok: bool, d: Directive, rd: Directive, stopKids: bool, preOk: bool): World = {
     val acts = match m {
       | Recreate => true
       | Failed(_) => true
@@ -569,7 +624,7 @@ module actor_termination {
       | Terminate => handleTerminate(md, x, n)
       | Resume(byFailure) => faultResume(md, x, n, byFailure, ok, rd)
       | Suspend => faultSuspend(md, x, n)
-      | Recreate => faultRecreate(md, x, n, stopKids, ok, rd)
+      | Recreate => faultRecreate(md, x, n, stopKids, ok, rd, preOk)
       | Failed(f) => handleFailed(md, x, n, f, d, rd)
       | ChildTerm(r) => handleChildTerm(md, x, n, r, ok, rd)
     }
@@ -605,7 +660,8 @@ module actor_termination {
       w.b.spawns > 0,
       not(childrenOf(w, q).contains(n)),
       act(w, n).pending == NNone,
-      q == ROOT or (isOpen(w, q) and Set(WNone, WRecreation).contains(act(w, q).wait)),
+      if (q == ROOT) not(w.guardianDown) or mode == GuardianKeepsSpawning
+      else isOpen(w, q) and Set(WNone, WRecreation).contains(act(w, q).wait),
       val born = {
         ...fresh(act(w, n).inc + 1), phase: Unborn, sys: range(0, carried).foldl([Create], (acc, _) => acc.append(Suspend)),
       }
@@ -643,8 +699,9 @@ module actor_termination {
   // One system message of the actor's run, kept aside when the actor's state
   // says so. `ok` is the outcome of a creation this step runs, `d` the
   // decision on a Failed, `rd` the guardian's decision on a failure this step
-  // reports to it, and `stopKids` what a preRestart this step runs does.
-  action runSys(n: str, ok: bool, d: Directive, rd: Directive, stopKids: bool): bool = {
+  // reports to it, `stopKids` what a preRestart this step runs does, and
+  // `preOk` whether that preRestart returns (false: it panics, #336).
+  action runSysWith(n: str, ok: bool, d: Directive, rd: Directive, stopKids: bool, preOk: bool): bool = {
     val a = act(w, n)
     all {
       isOpen(w, n),
@@ -656,13 +713,17 @@ module actor_termination {
       val handled =
         if (mode == DropRecreateWhileWaiting and st == 2 and m == Recreate) x
         else if (shouldStash(mode, m, st)) updA(x, n, y => { ...y, stash: y.stash.append(m) })
-        else handleSys(mode, x, n, m, ok, d, rd, stopKids)
+        else handleSys(mode, x, n, m, ok, d, rd, stopKids, preOk)
       setWorld(unstashIfDown(handled, n, st)),
     }
   }
 
+  // A run step whose preRestart returns.
+  action runSys(n: str, ok: bool, d: Directive, rd: Directive, stopKids: bool): bool =
+    runSysWith(n, ok, d, rd, stopKids, true)
+
   // A run step with the defaults: a creation succeeds or fails by `ok`, a
-  // Failed is decided Restart, and preRestart keeps the children.
+  // Failed is decided Restart, and preRestart keeps the children and returns.
   action sysStep(n: str, ok: bool): bool = runSys(n, ok, DRestart, DRestart, false)
 
   // One normal message, which the mailbox hands over only when no system
@@ -704,6 +765,30 @@ module actor_termination {
       val x = updA(w, n, y => { ...y, pending: NNone })
       setWorld(if (a.pending == NWatchers) tellWatchers(mode, x, n) else tellParent(x, n)),
     }
+  }
+
+  // Kill or PoisonPill sent to /user from outside (ActorSystemSpec.scala:331-337:
+  // `system.actorSelection("/user") ! Kill`). Kill fails /user, and the root
+  // guardian's strategy stops it (ActorRefProvider.scala:525-529); PoisonPill
+  // stops it. Both end in stopGuardian. Kill and PoisonPill to the root or the
+  // system guardian end the system the same way, and the model does not tell
+  // them apart. With no top-level actor the system just ends, which the model
+  // leaves out.
+  action killGuardian: bool = all {
+    not(w.fnRoot),
+    not(w.guardianDown),
+    w.rootChildren.size() > 0,
+    setWorld(stopGuardian(mode, w)),
+  }
+
+  // Before the first spawn: ROOT stands for a function reference parent
+  // (testkit's child_actor_of) instead of the /user guardian. The runs use
+  // it; the simulation chooses fnRoot in init instead.
+  action rootIsAFunctionRef: bool = all {
+    not(w.fnRoot),
+    not(w.guardianDown),
+    w.b.spawns == SPAWNS,
+    setWorld({ ...w, fnRoot: true }),
   }
 
   // ---- invariants --------------------------------------------------------
@@ -775,13 +860,19 @@ module actor_termination {
   // resume per decision's effect and per Recreate or Resume).
   //
   // Left out: the actors below one whose failed start nobody answers. That
-  // is a child of the guardian whose decider failed on its failed start (the
-  // guardian leaves it as it is, as in stage 4a; section 11.13.4); its
-  // failure suspended its children, and they stay suspended with it.
-  def underAnAbandonedStart(n: str): bool = ANCESTORS.get(n).exists(q => phaseOf(q) == StartFailed)
+  // is a child of a function reference parent whose decider failed on its
+  // failed start (it leaves the child as it is, as in stage 4a; section
+  // 11.13.4); its failure suspended its children, and they stay suspended
+  // with it. Under the /user guardian nothing is left out: the guardian
+  // goes down and stops the child (#335).
+  def underAnAbandonedStart(n: str): bool = w.fnRoot and ANCESTORS.get(n).exists(q => phaseOf(q) == StartFailed)
   val settledMeansResumed = settled implies ACTORS.forall(n =>
     (Set(Unborn, Alive).contains(phaseOf(n)) and not(underAnAbandonedStart(n)))
       implies (act(w, n).suspend == 0 and act(w, n).stash.length() == 0))
+  // Once the /user guardian has gone down and nothing is in progress, no
+  // actor is open: every one below the guardian has stopped, and none
+  // started after (#335; ActorSystemSpec.scala:331-337, 376-392).
+  val aDownGuardianLeavesNoActor = (settled and w.guardianDown) implies ACTORS.forall(n => not(isOpen(w, n)))
 
   val invariant = noCloseBeforeChildren and noLostChildTerminated and namesHeldWhileLive and heldNamesHaveActors
     and noticesAfterTheEnd and noticesOnce and postStopOnce and parentLearnsBeforeWatchers
@@ -789,10 +880,15 @@ module actor_termination {
     and failedStartStaysSuspended and retryWithoutTheAttemptsChildren and restartAfterStoppedChildren
     and recoveryNotNested and noReceiveUnderAFailedParent and decideWithInstance and recreateWhileSuspended
     and stashOnlyWhileSuspended and aFailedRestartOnlyStops and waitsEnd and settledMeansResumed
+    and aDownGuardianLeavesNoActor
 
   // ---- initial states and the step ---------------------------------------
 
-  action initWith(md: Mode, afo: bool): bool = all {
+  action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)
+
+  // fnRoot: ROOT stands for a function reference parent instead of the /user
+  // guardian (see rootIsAFunctionRef).
+  action initWithRoot(md: Mode, afo: bool, fnRoot: bool): bool = all {
     mode' = md,
     w' = {
       actors: ACTORS.mapBy(_ => fresh(0)),
@@ -800,6 +896,8 @@ module actor_termination {
       notices: Map(),
       parentNotices: Map(),
       afo: afo,
+      fnRoot: fnRoot,
+      guardianDown: false,
       g: {
         receivedWithoutInstance: false, receivedWhileWaiting: false, termBeforeChildTerm: false,
         terminatedToAStoppingWatcher: false, createdWithStaleChildren: false, restartedWhileDying: false,
@@ -813,7 +911,8 @@ module actor_termination {
 
   action init = {
     nondet afo = Bool.oneOf()
-    initWith(Fixed, afo)
+    nondet fnRoot = Bool.oneOf()
+    initWithRoot(Fixed, afo, fnRoot)
   }
 
   action step = {
@@ -823,7 +922,18 @@ module actor_termination {
     nondet d = Set(DRestart, DStop, DEscalate).oneOf()
     nondet rd = Set(DRestart, DStop, DEscalate).oneOf()
     nondet stopKids = Bool.oneOf()
-    any { spawn(n), send(n), stop(n), runSys(n, ok, d, rd, stopKids), receive(n, fails, rd), tellRest(n) }
+    // Only a Failed reads `d`, so on a Recreate the step reuses it for the
+    // preRestart: DEscalate (a failure, so only while `fails` lasts) is a
+    // preRestart that panics. A nondet of its own made the 20-step
+    // simulation 1.6 to 2.2 times slower (design 11.13.20).
+    // An outside Kill of the guardian ends the trace once every actor has
+    // closed, so it waits until the budgets for messages, stops and failures
+    // are spent (otherwise 38% of the traces took it and the restarts were
+    // reached about half as often; design 11.13.21 (d)).
+    any {
+      spawn(n), send(n), stop(n), runSysWith(n, ok, d, rd, stopKids, d != DEscalate), receive(n, fails, rd), tellRest(n),
+      all { w.b.messages == 0, w.b.stops == 0, w.b.fails == 0, killGuardian },
+    }
   }
 
   // ---- runs: the fixed design, stage 4a ------------------------------------
@@ -1005,12 +1115,13 @@ module actor_termination {
       .expect(act(w, "c1").restarts == 1 and act(w, "c1").suspend == 0 and act(w, "p").restarts == 1 and settled
         and invariant)
 
-  // The guardian's decider fails on p's escalation of c1's failure and
-  // resumes p; p's faultResume passes the cause on to c1, the perpetrator,
-  // which clears c1's failure, and g, which c1's failure suspended, is
-  // resumed and receives.
+  // Under a function reference parent (ROOT), its decider fails on p's
+  // escalation of c1's failure and resumes p; p's faultResume passes the
+  // cause on to c1, the perpetrator, which clears c1's failure, and g, which
+  // c1's failure suspended, is resumed and receives. (Under the /user
+  // guardian the same failing decider stops everything: the #335 runs.)
   run aResumeAnswersThePerpetratorsFailureTest =
-    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+    initWith(Fixed, false).then(rootIsAFunctionRef).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
       .then(spawn("g")).then(sysStep("g", true)).then(send("c1")).then(receive("c1", true, DRestart))
       .then(runSys("p", true, DEscalate, DEscalate, false))
       .expect(act(w, "p").failed == "c1" and act(w, "p").sys == [Resume(true)] and invariant)
@@ -1050,6 +1161,49 @@ module actor_termination {
       .expect(act(w, "c1").stash == [Suspend, Recreate] and invariant)
       .then(sysStep("g", true)).then(sysStep("g", true)).then(sysStep("c1", false))
       .expect(phaseOf("c1") == Closed and act(w, "c1").restarts == 0 and act(w, "c1").postStops == 0 and invariant)
+
+  // ---- runs: the fixed design, #335 (the /user guardian goes down) ----------
+
+  // ActorSystemSpec.scala:331-337: Kill to /user stops the guardian. p stops
+  // c1 first and then itself (postStop once each), and no top-level actor
+  // starts after.
+  run aKilledGuardianStopsEveryActorTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(killGuardian)
+      .expect(w.guardianDown and act(w, "p").sys == [Terminate] and invariant)
+      .then(sysStep("p", true))
+      .expect(act(w, "p").wait == WTermination and act(w, "c1").sys == [Terminate] and invariant)
+      .then(sysStep("c1", true)).then(tellRest("c1")).then(sysStep("p", true)).then(tellRest("p"))
+      .expect(phaseOf("p") == Free and phaseOf("c1") == Free and act(w, "p").postStops == 1
+        and act(w, "c1").postStops == 1 and settled and invariant)
+
+  // ActorSystemSpec.scala:376-392: the guardian's decider fails on p's own
+  // failure (Pekko's Escalate from /user), so the guardian goes down and
+  // stops p.
+  run aFailingGuardianDeciderStopsTheGuardianTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(send("p")).then(receive("p", true, DEscalate))
+      .expect(w.guardianDown and act(w, "p").suspend == 1 and act(w, "p").sys == [Terminate] and invariant)
+      .then(sysStep("p", true)).then(tellRest("p"))
+      .expect(phaseOf("p") == Free and act(w, "p").postStops == 1 and settled and invariant)
+
+  // The guardian's decider fails on p's failed start: the start is no longer
+  // left as it is (stage 4a), the guardian goes down and stops p and the
+  // child that p's failure suspended. Nothing is left suspended, so
+  // settledMeansResumed holds without leaving anything out.
+  run aFailingGuardianDeciderOnAFailedStartStopsItTest =
+    initWith(Fixed, false).then(spawn("p")).then(spawn("c1")).then(sysStep("c1", true))
+      .then(runSys("p", false, DRestart, DEscalate, false))
+      .expect(w.guardianDown and phaseOf("p") == StartFailed and act(w, "p").sys == [Terminate]
+        and act(w, "c1").sys == [Suspend] and invariant)
+      .then(sysStep("p", true)).then(sysStep("c1", true)).then(sysStep("c1", true)).then(tellRest("c1"))
+      .then(sysStep("p", true)).then(tellRest("p"))
+      .expect(phaseOf("p") == Free and phaseOf("c1") == Free and act(w, "p").postStops == 0 and settled and invariant)
+
+  // Once the guardian is down, no top-level actor starts (Children.scala:313-314),
+  // not even in the slot of one that has gone.
+  run noTopLevelActorStartsUnderADownGuardianTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(killGuardian).then(sysStep("p", true))
+      .then(tellRest("p")).expect(phaseOf("p") == Free and invariant).then(spawn("p")).fail()
 
   // ---- runs: the mistakes, stage 4a ---------------------------------------
 
@@ -1185,9 +1339,10 @@ module actor_termination {
       .expect(not(noReceiveUnderAFailedParent))
 
   // p's faultResume resumes c1 without the cause, so c1 keeps its failure,
-  // and g receives under it.
+  // and g receives under it (ROOT is a function reference parent, as in
+  // aResumeAnswersThePerpetratorsFailureTest).
   run resumeWithoutCauseLeavesThePerpetratorFailedTest =
-    initWith(ResumeWithoutCause, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1"))
+    initWith(ResumeWithoutCause, false).then(rootIsAFunctionRef).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1"))
       .then(sysStep("c1", true)).then(spawn("g")).then(sysStep("g", true)).then(send("c1"))
       .then(receive("c1", true, DRestart)).then(runSys("p", true, DEscalate, DEscalate, false)).then(sysStep("p", true))
       .then(sysStep("g", true)).then(sysStep("c1", true)).then(sysStep("g", true)).then(send("g"))
@@ -1285,4 +1440,53 @@ module actor_termination {
       .then(runSys("c1", true, DEscalate, DRestart, false))
       .then(runSys("p", true, DEscalate, DRestart, false))
       .expect(act(w, "c1").failed == "g" and act(w, "p").failed == "c1" and act(w, "p").sys == [Recreate] and invariant)
+
+  // ---- runs: the mistakes, #335 ----------------------------------------------
+
+  // main before #335: the guardian's failing decider resumes p, which goes on.
+  run guardianIgnoresFailureLeavesTheTopLevelActorTest =
+    initWith(GuardianIgnoresFailure, false).then(spawn("p")).then(sysStep("p", true)).then(send("p"))
+      .then(receive("p", true, DEscalate)).then(sysStep("p", true))
+      .expect(w.guardianDown and phaseOf("p") == Alive and settled and not(aDownGuardianLeavesNoActor))
+
+  // A top-level actor starts after the guardian is down.
+  run guardianKeepsSpawningStartsATopLevelActorTest =
+    initWith(GuardianKeepsSpawning, false).then(spawn("p")).then(sysStep("p", true)).then(killGuardian)
+      .then(sysStep("p", true)).then(tellRest("p")).then(spawn("p")).then(sysStep("p", true))
+      .expect(phaseOf("p") == Alive and settled and not(aDownGuardianLeavesNoActor))
+
+  // ---- runs: #336, a preRestart that panics --------------------------------
+
+  // A preRestart that panics (under the catcher) does not end the restart:
+  // postRestart runs on a new instance, FailedFatally stays unset, and the
+  // actor receives again (SupervisorSpec.scala:421-460).
+  run aPanickingPreRestartStillRestartsTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(send("p"))
+      .then(receive("p", true, DRestart)).then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .expect(phaseOf("p") == Alive and act(w, "p").wait == WNone and act(w, "p").suspend == 0
+        and act(w, "p").restarts == 1 and not(act(w, "p").fatal) and invariant)
+      .then(send("p")).then(receive("p", false, DRestart))
+      .expect(invariant)
+
+  // A preRestart that stopped its children and then panicked waits for them
+  // (Recreation), as one that returned does (FaultHandling.scala:114).
+  run aPanickingPreRestartWaitsForTheChildrenItStoppedTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(send("p")).then(receive("p", true, DRestart)).then(runSysWith("p", true, DRestart, DRestart, true, false))
+      .expect(act(w, "p").wait == WRecreation and act(w, "p").suspend == 1 and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c1", true)).then(sysStep("p", true))
+      .expect(act(w, "p").wait == WNone and act(w, "p").suspend == 0 and act(w, "p").restarts == 1 and invariant)
+
+  // The restart ends at the panic: p is left suspended with nothing in progress.
+  run preRestartPanicAbortsLeavesTheActorSuspendedTest =
+    initWith(PreRestartPanicAborts, false).then(spawn("p")).then(sysStep("p", true)).then(send("p"))
+      .then(receive("p", true, DRestart)).then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .expect(not(settledMeansResumed))
+
+  // The panic sets FailedFatally: p handles the Recreate of its next failure.
+  run preRestartPanicFatalRunsALaterRecreateTest =
+    initWith(PreRestartPanicFatal, false).then(spawn("p")).then(sysStep("p", true)).then(send("p"))
+      .then(receive("p", true, DRestart)).then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .then(send("p")).then(receive("p", true, DRestart)).then(sysStep("p", true))
+      .expect(not(aFailedRestartOnlyStops))
 }

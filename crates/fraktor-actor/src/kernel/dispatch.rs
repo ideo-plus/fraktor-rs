@@ -65,7 +65,7 @@ pub use priority_queue::PriorityQueue;
 pub use run_limits::RunLimits;
 pub(crate) use run_outcome::RunOutcome;
 pub(crate) use run_report::RunReport;
-pub(crate) use system_message::{Failure, RestartCause, SystemMessage};
+pub(crate) use system_message::{ActorInitializationException, Failure, RestartCause, SystemMessage};
 pub use throughput::Throughput;
 pub use throughput_deadline::ThroughputDeadline;
 pub use unbounded_queue::UnboundedQueue;

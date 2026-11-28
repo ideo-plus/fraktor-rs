@@ -66,10 +66,12 @@ impl Actor for Reentering {
   }
 }
 
+/// Runs without a catcher so the reentry panic reaches the caller, the
+/// port's counterpart of Pekko's fatal path; #392 will let it re-enter.
 #[test]
 #[should_panic(expected = "already borrowed")]
 fn reentering_the_system_from_receive_panics_instead_of_hanging() {
-  let mut system = ActorSystem::new("Stage1Reentry", Arc::new(ChannelBoundary::new()));
+  let mut system = ActorSystem::without_failure_catcher("Stage1Reentry", Arc::new(ChannelBoundary::new()));
   let weak = system.downgrade();
   let actor = system.actor_of(Props::new(move || Reentering { system: weak.clone() }));
   let sender = system.dead_letters();

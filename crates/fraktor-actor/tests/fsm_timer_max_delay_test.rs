@@ -28,7 +28,8 @@
 // and `forMax` of `Long.MaxValue` nanoseconds arms nothing
 // (`SomeMaxFiniteDuration`, `FSM.scala:907`). Every case runs on a manual
 // clock in a system with `UnwindCatcher`; the cases that read the panic text
-// run without a catcher, where the panic leaves `run_until_idle`.
+// run in a system built by `without_failure_catcher`, where the panic leaves
+// `run_until_idle`.
 
 use core::time::Duration;
 
@@ -98,14 +99,16 @@ struct World {
 
 impl World {
   /// With `catcher`, a panicking state function fails the actor and the
-  /// parent's strategy decides; without it, the panic leaves
-  /// `run_until_idle`.
+  /// parent's strategy decides; without it, the system is built with
+  /// `without_failure_catcher`, because the boundary supplies a catcher by
+  /// default and only a catcher-less system lets the panic, with its full
+  /// text, leave `run_until_idle`.
   fn new(catcher: bool) -> Self {
     let boundary = Arc::new(ChannelBoundary::new());
     let mut system = if catcher {
       ActorSystem::with_failure_catcher(SPEC_SYSTEM_NAME, boundary, Arc::new(UnwindCatcher))
     } else {
-      ActorSystem::new(SPEC_SYSTEM_NAME, boundary)
+      ActorSystem::without_failure_catcher(SPEC_SYSTEM_NAME, boundary)
     };
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));

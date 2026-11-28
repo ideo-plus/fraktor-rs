@@ -410,7 +410,7 @@ impl TestActorRef {
 
   fn receive_with<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
     let outcome = self.system.receive_directly(&self.actor_ref, Message::new(message), sender);
-    if let RunOutcome::Failed { message } = outcome {
+    if let RunOutcome::Failed { message, .. } = outcome {
       panic!("{message}");
     }
   }
