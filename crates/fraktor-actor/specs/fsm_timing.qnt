@@ -43,7 +43,9 @@
 //   instances by a globally unique `instance_id` (`owner eq this` in
 //   `FSM.scala:823`).
 // - Stopping the actor cancels every timer immediately; no deadline fires
-//   after stop.
+//   after stop. `terminate` (`postStop`, `FSM.scala:929`) cancels the state
+//   timer's future without resetting it to `None` (`:939`), so a stop keeps
+//   `stActive` as it was (#361).
 // - A `goto` into a state that has no state function keeps the state, arms
 //   no state timer, and clears the named timers (`terminate`,
 //   `FSM.scala:886-888, 933-939`); the actor keeps running. `terminate`
@@ -58,23 +60,19 @@
 // - Every `goto` into a nonexistent state and every stop clears the timers.
 //   Pekko's `terminate` does nothing while `currentState.stopReason` is set
 //   (`FSM.scala:934`), which a `goto` into a nonexistent state leaves behind
-//   (`FSM.scala:888, 940`) until a transition succeeds. Stronger than Pekko;
-//   #357 aligns it.
-// - The production machine also drops a state timeout mark unless
-//   `state_timer_armed == Some(generation)` (`fsm.rs:965`). Pekko has no such
-//   guard and this model does not either: `currentGenStateMarkIsLive` shows it
-//   is redundant, and with it a missing generation bump stays hidden on the
-//   path of Pekko's case 8. The script
-//   `scripts/quint_fsm_timing_mutants.py` checks the guarded form as mutant
-//   G1, with `stActive` standing for `state_timer_armed` (#356).
-// - A stop clears `stActive`. Pekko's `postStop` runs `terminate`
-//   (`FSM.scala:929`), which cancels `timeoutFuture` without resetting it to
-//   `None` (`:939`), so `isStateTimerActive` can stay true after a stop that
-//   arrives while a state timer is armed or kept after a state timeout mark.
-//   The production machine clears it too (`FsmHandle::clear`), and
-//   `stoppedNeverArms` asks for it, so this is stronger than Pekko (design
-//   section 6.4; mutant M13 breaks the stronger rule only). Restart is not
-//   affected: Pekko's new instance starts with `None` as well.
+//   (`FSM.scala:888, 940`) until a transition succeeds. Stronger than Pekko.
+//   #357 aligns the production machine; this model keeps the stronger rule
+//   until the stop reason is modelled (design section 11.9), so after #357
+//   `stoppedNeverArms` and `stoppedNeverFires` are stronger than production
+//   for a stop while a reason is set.
+// - The production machine (`fsm.rs:965` before #356) also dropped a state
+//   timeout mark unless `state_timer_armed == Some(generation)`. Pekko has no
+//   such guard and this model does not either: `currentGenStateMarkIsLive`
+//   shows it is redundant, and with it a missing generation bump stays hidden
+//   on the path of Pekko's case 8. #356 removes the guard from the production
+//   machine. The script `scripts/quint_fsm_timing_mutants.py` keeps the
+//   guarded form as mutant G1 (with `stActive` standing for
+//   `state_timer_armed`), so that bringing the guard back is caught.
 // - A `Single` may fire more than once while it is in the table
 //   (`namedTimerDue` only needs the row). Pekko's scheduler fires it once.
 //   This is wider than Pekko; the extra marks are dropped after the first
@@ -158,7 +156,9 @@ module fsm_timing {
   // state timeout mark leaves it as it was unless the transition arms (it
   // stays true, also into a nonexistent state, `FSM.scala:939`). Restart
   // starts a new instance with an empty slot (`restartWith`), as in Pekko.
-  // Stop clears it (`stopActor`), which Pekko does not ("Differences" above).
+  // Stop leaves it as it was (`stopActor`): `postStop` runs `terminate`,
+  // which cancels the future without resetting it (`FSM.scala:929, 939`), so
+  // `isStateTimerActive` can stay true after a stop (#361).
   // `stGen` and `stSid` are the generation and the deadline of the last
   // arming.
   var stActive: bool
@@ -569,7 +569,7 @@ module fsm_timing {
 
   // State timeout mark reception (Pekko FSM.scala:818-821): the generation is
   // Pekko's only check, and the instance is design M1. The production machine
-  // also checks `state_timer_armed` (`fsm.rs:965`); see the header.
+  // checked `state_timer_armed` as well until #356; see the header.
   action receiveStateMark(m: StateMark, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = all {
     alive,
     stateMarks.indices().exists(i => stateMarks[i] == m),
@@ -614,7 +614,8 @@ module fsm_timing {
   action restartActor = restartWith(nextInst, nextInst + 1)
 
   // Stop clears every timer immediately; Executor drops every pending deadline
-  // for this actor (I4).
+  // for this actor (I4). The slot keeps its value: `terminate` cancels the
+  // state timer's future without resetting it (`FSM.scala:929, 939`, #361).
   action stopActor = all {
     alive,
     alive' = false,
@@ -623,7 +624,7 @@ module fsm_timing {
     state' = state,
     stateGen' = stateGen,
     namedGen' = namedGen,
-    stActive' = false,
+    stActive' = stActive,
     stGen' = stGen,
     stSid' = stSid,
     stIssued' = false,
@@ -815,8 +816,11 @@ module fsm_timing {
       (stateMarks[i].inst == curInst and stateMarks[i].gen == stateGen) implies stateMarks[i].sid == liveSid)
   // I2, I3, M1: no stale named timer mark is ever accepted.
   val staleNamedNeverFires = not(staleNamedAccepted)
-  // I4: a stopped actor has no armed state timer and an empty named timer table.
-  val stoppedNeverArms = not(alive) implies (liveSid == -1 and not(stActive) and timers == Map())
+  // I4: a stopped actor has no live state timer deadline and an empty named
+  // timer table. The slot (`stActive`) is not asked for: Pekko's stop keeps
+  // it (`FSM.scala:929, 939`, #361), and the run
+  // `stopKeepsStateTimerSlotTest` checks that it is kept.
+  val stoppedNeverArms = not(alive) implies (liveSid == -1 and timers == Map())
   // I4: no deadline fires after the actor stopped. The due actions are guarded
   // by the executor's rows only, so this checks what the stop left behind.
   val stoppedNeverFires = not(firedAfterStop)
@@ -996,6 +1000,27 @@ module fsm_timing {
       .then(stopActor)
       .expect(not(alive) and liveSid == -1 and timers == Map() and invariant)
       .then(namedTimerDue("a").fail())
+
+  // #361: a stop while the state timer is armed cancels the deadline but
+  // keeps the slot, as Pekko's `terminate` cancels `timeoutFuture` without
+  // resetting it (`FSM.scala:929, 939`), so `isStateTimerActive` reads true
+  // after the stop. After an ordinary message that arms nothing, the slot was
+  // already empty and a stop keeps it empty.
+  run stopKeepsStateTimerSlotTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .expect(stActive and liveSid == 0)
+      .then(stopActor)
+      .expect(not(alive) and stActive and liveSid == -1 and timers == Map() and invariant)
+      .then(stateTimerDue.fail())
+
+  run stopAfterUnarmedMessageKeepsEmptySlotTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .then(receiveOrdinary(Goto, SNoTimeout, NoOverride))
+      .expect(not(stActive) and liveSid == -1)
+      .then(stopActor)
+      .expect(not(alive) and not(stActive) and invariant)
 
   run gotoNonExistentClearsTimersTest =
     init
