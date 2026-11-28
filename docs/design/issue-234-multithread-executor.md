@@ -5519,18 +5519,35 @@ worktree ごと消した）。`g` は `system.actor_of` で作るトップレベ
 | K1 | `g` が `receive` で `context.stop(&x)` | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart`（待つ） | 待つ | 待つ | 待つ |
 | K2 | 止めない。`g` の `pre_restart` が `context.stop_children()` | `g:pre_restart`、`s:post_stop`、`y:post_stop`、`x:post_stop`、`g:post_restart`（待つ） | 待つ | 待つ | 待つ |
 | K3 | 止めない。`g` の戦略は decider が `Stop`。`x` に `"boom-x"`（`x` が失敗し、`g` が Stop と判断する） | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart`（待つ） | 待つ | **待たない**（`g:pre_restart`、`g:post_restart`、…、`y:post_stop`、`x:post_stop`） | 待つ（`actor/FaultHandling.scala:677`） |
+| K4 | 止めない。`g` の戦略は all-for-one（`all_for_one(10, Unbounded)`）で decider が `Stop`。`x` に `"boom-x"` | `g:pre_restart`、`s:post_stop`、`y:post_stop`、`x:post_stop`、`g:post_restart`（待つ） | 待つ | 測っていない | 待つ（`actor/FaultHandling.scala:565`） |
+| K5 | 止めない。`x` を `one_for_one_with_window(RestartLimit::new(1), Within(60 s))` で作り、`x` に `"boom-x"` を 2 回送る（1 回目は再起動、`run_until_idle` のあとの 2 回目は許しが出ずに止まる） | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart`（待つ） | 待つ | 測っていない | 待つ（`actor/FaultHandling.scala:677`） |
 | X | `g` が `receive` で `context.system().stop(&x)` | `WeakActorSystem::stop` の `Executor::lend` が再入で panic する（`sync.rs:61-63`、`executor_value.rs:3380-3391`）。`g` はそのメッセージで失敗する | 同じ | 同じ | 待たない |
 
 どの行でも `x` は再起動しない（`x:pre_restart` は無い）。R1〜R5 で待たないときは、`x` は `g` の生き残りとして `Suspend` と
 `Recreate` を受け、`Termination` で待つ間それを取っておき、閉じるときに捨てる（11.13.8 の状態 2）。原典は `faultResume(null)` で
 再起動しない（上の「生き残り」）。インスタンスのある `x` では、外から見える違いは無い。dead letters は R4 の `"bye"` のほかは空だった。
 X は、fraktor が実行の中からの系の API の呼び出しを再入として断る形（段 1 の決定 D5、§9.3）で、この節の範囲の外にある。
-原典はアクターの中からの `system.stop` を許す。この節では足さず、報告に入れる。
+原典はアクターの中からの `system.stop` を許す。差の一覧の #392 の行（`receive` の中から `ActorSystem` に再入すると panic する）が
+すでに扱っている。K4・K5 と、R1〜R5・K1〜K3 の 2 回目は、#335 の入った main 72aa4b3 で流した（結果は 5eaad7b と同じ）。
 
 fraktor-actor の全部のテスト（`cargo test -p fraktor-actor --all-features`）：main 5eaad7b に案 A を入れて 1483 通る、0 落ちる。
 workspace の全部（`cargo test --workspace --all-features`）は 1768 通る、0 落ちる。案 B も 1483 通る（テストの 6 か所の呼び出しを
-書き換えた）。案 C も 1483 通る。つまり、K3 を確かめる既存のテストは無い。K3 はテストの担当に、壊さないための green として渡す
-（下）。
+書き換えた）。案 C も 1483 通る。main 72aa4b3 に案 A を入れると 1507 通る、0 落ちる（`--no-fail-fast`）。
+
+既存のテストが、移す呼び手の印の落ちを捕まえるかも確かめた。main 72aa4b3 に案 A を入れた写しで、移す所を 1 つずつ印の無い
+`stop` に戻し、上の K と fraktor-actor の全部を流した：
+
+| 写し | 戻した所 | 待たなくなった K | 既存のテスト |
+|:---|:---|:---|:---|
+| M1 | `stop_children_of` | K2 | 7 本落ちる（`default_pre_restart_stops_all_children_before_the_parent_post_stop`、`a_restart_takes_no_message_until_the_children_it_stopped_have_gone` など） |
+| M2 | all-for-one の止める枝（`:3857-3859`） | K4 | **全部通る**（1507） |
+| M3 | 許しの無い Restart（`:3877`） | K5 | **全部通る**（1507） |
+| M4 | Stop（`:3880`） | K3（と、`one_for_one(0)` で `x` を作る形。`decide` が Stop を返すのでこの枝に来る） | **全部通る**（1507） |
+| M5 | `ActorContext::stop` | K1 | 5 本落ちる（`a_restart_of_one_child_keeps_the_other_child_stop_waiting`、`a_pre_restart_that_stops_its_child_and_panics_waits_for_the_child_before_restarting` など） |
+
+判断の 3 つの枝（K3・K4・K5）の印の落ちは、今のテストでは見えない（案 C が全部のテストを通ったのも同じ理由である）。3 つを
+テストの担当に、壊さないための green として渡す（下）。`:3877` に届くのは、窓の有限な one-for-one だけである
+（`supervisor_strategy.rs:241-249` の `restart_permission`。窓の無い one-for-one は `decide` が先に Stop を返す、`:318-326`）。
 
 **直したあとの形**（案 A。本番は muse が直す）：
 
@@ -5652,11 +5669,15 @@ green（main 5eaad7b で通り、直したあとも通る。壊さないため�
 | # | 操作 | 期待 |
 |:---|:---|:---|
 | K1 | `g` が `receive` で `context.stop(&x)` | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart` の順（`g` は `x` を待つ） |
-| K3 | `g` の戦略の decider が `Directive::Stop`。`x` に `"boom-x"` を送って失敗させる（`g` に `"boom"` も送る） | K1 と同じ順。**案 C の形の誤りを捕まえる、今は無いテストである** |
+| K3 | `g` の戦略の decider が `Directive::Stop`。`x` に `"boom-x"` を送って失敗させる（`g` に `"boom"` も送る） | K1 と同じ順。**今は無いテスト**（上の M4、案 C） |
+| K4 | `g` の戦略が `all_for_one(10, RestartWindow::Unbounded).with_decider(\|_, _\| Directive::Stop)`。`x` に `"boom-x"` | `g:post_restart` が `x:post_stop` と `s:post_stop` のあと（`g` は止めた子の両方を待つ）。**今は無いテスト**（M2） |
+| K5 | `x` を `one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(60 s))` で作る。`x` に `"boom-x"`、`run_until_idle`、記録を消し、もう 1 回 `"boom-x"` と `g` に `"boom"` | K1 と同じ順。`x:pre_restart` は 1 回目の分だけ（消す前）。**今は無いテスト**（M3） |
 | R5 | `x` に `"PoisonPill"` | R1 と同じ期待（今も原典どおり） |
 
-既定の `pre_restart` の K2 は、11.13.12 の `mark_dying` の単体テストと既存のテストが確かめているので、足さなくてよい。X
-（`context.system().stop` を `receive` の中で呼ぶ）は書かない（上の実測の X）。
+K1 と既定の `pre_restart` の K2 は、今のテストが確かめている（上の M5 で 5 本、M1 で 7 本落ちる）ので、足さなくてよい。K3〜K5 の
+期待は main 72aa4b3 で実測した順である。原典が決めるのは「`g:post_restart` が止めた子の `post_stop` のあと」だけで（`:114` が
+待ち、最後の `ChildTerminated` の `:345-350` で後半に進む）、`s` の再起動の 2 行の位置は確かめない。X（`context.system().stop` を
+`receive` の中で呼ぶ）は書かない（#392）。
 
 **muse への申し送り**：
 
@@ -5688,8 +5709,10 @@ green（main 5eaad7b で通り、直したあとも通る。壊さないため�
   `markAnyStopWaitsForAChildStoppedFromOutsideTest`、`unmarkedStopDecisionRestartsBeforeTheStoppedChildHasGoneTest`（誤り）
 - `step` は変えていない（新しい action は足していない）
 
-元帥の決まりの確かめ（2026-11-29、quint 0.32.0。証拠のスクリプトは `scripts/quint_actor_termination_evidence.py`。CI の
-`./node_modules/.bin/quint` と同じ版を使った）：
+元帥の決まりの確かめ（2026-11-29、quint 0.32.0）。この worktree に `node_modules` が無いので、
+`scripts/quint_actor_termination_evidence.py` の写しの `QUINT` だけを、PATH の quint 0.32.0（`package-lock.json` の版と同じ）に
+向けて流した。`scripts/quint-check-specs.sh` はそのままは流しておらず、同じ手順（`quint typecheck`、`quint test` の 60 本、
+`quint run --invariant=invariant` の 20 手）を手で流した：
 
 **(a) 壊した版で違反する**：
 
@@ -5708,7 +5731,9 @@ green（main 5eaad7b で通り、直したあとも通る。壊さないため�
 986 本、`deep_aStoppingChildKeepsARecreate`（止まる途中の子が、待たなかった再起動の `Recreate` を取っておく）が 546 本。直す前の
 spec を同じ seed で流すと、`deep_marksAChildWithoutWaiting` は **0 本**（届かなかった）、`deep_aStoppingChildKeepsARecreate` は
 533 本、`sys_recreateWaits` は 114 本（直したあと 116）、`sys_childTermFinishesRecreate` は 5 本（同 4）、`deep_waitsInRecreation`
-は 149 本（同 152）。`step` を変えていないので、ほかの枝の数もほぼ同じである。直したモデルを `invariant` で 20 手・2 万本と
+は 149 本（同 152）。`step` を変えていないので、ほかの枝の数もほぼ同じである。「判断で止めた子を、子を残す再起動が待つ」状態だけを数える
+witness は置いていない。その状態に届くことの根拠は、`aChildStoppedByADecisionIsWaitedForTest` と、乱数の探索で
+`UnmarkedStopDecision` の違反が見つかること（上の `modes` の 1/1）である。直したモデルを `invariant` で 20 手・2 万本と
 40 手・2 万本流して、違反は無かった。`quint test` は 60 本とも通る（前の 56 本と足した 4 本）。
 
 **(c) 本番との対応**：
