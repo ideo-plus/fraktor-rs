@@ -379,6 +379,8 @@ where
     let data = state_data.map(|data| Arc::new(Mutex::new(Some(data))));
     self.handle.take_set_state_over_limit();
     self.run_on_caller(FsmControl::SetState { sequence, state: state_name.clone(), data, timeout });
+    #[cfg(test)]
+    tests::pause_before_set_state_result();
     if let Some(delay) = self.handle.take_set_state_over_limit() {
       panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay));
     }

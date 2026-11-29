@@ -20,7 +20,10 @@
 
 use core::time::Duration;
 
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -28,7 +31,7 @@ use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmView};
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
 
-use super::TestFsmRef;
+use super::{fsm_timer_too_far_message, TestFsmRef, FSM_TIMER_MAX_DELAY};
 
 fn timer_fsm() -> Fsm<i32, ()> {
   let mut fsm = Fsm::new();
@@ -52,4 +55,62 @@ fn the_timer_driver_ends_when_the_machine_stops_for_good() {
     std::thread::sleep(Duration::from_millis(5));
   }
   system.terminate();
+}
+
+const WAIT: Duration = Duration::from_secs(5);
+
+thread_local! {
+  static RESULT_LATCH: Cell<Option<(Sender<()>, Receiver<()>)>> = const { Cell::new(None) };
+}
+
+pub(super) fn pause_before_set_state_result() {
+  if let Some((arrived, resume)) = RESULT_LATCH.take() {
+    arrived.send(()).unwrap();
+    resume.recv_timeout(WAIT).expect("caller was not released to read its result");
+  }
+}
+
+fn interleaved_results(first: Duration, second: Duration) -> [Result<(), String>; 2] {
+  let mut system = ActorSystem::new("SetStateResults", Arc::new(ChannelBoundary::new()));
+  let fsm = TestFsmRef::new(&mut system, timer_fsm);
+  let call = |delay, arrived, resume| {
+    RESULT_LATCH.set(Some((arrived, resume)));
+    catch_unwind(AssertUnwindSafe(|| fsm.set_state(None, None, Some(delay))))
+      .map_err(|panic| *panic.downcast::<String>().expect("expected a formatted timeout panic"))
+  };
+
+  std::thread::scope(|scope| {
+    // Both receives finish before either caller reads its result.
+    // A then reads first, while B still has a result outstanding.
+    let (a_arrived, a_ready) = channel();
+    let (release_a, resume_a) = channel();
+    let a = scope.spawn(move || call(first, a_arrived, resume_a));
+    a_ready.recv_timeout(WAIT).expect("A did not finish its receive");
+    let (b_arrived, b_ready) = channel();
+    let (release_b, resume_b) = channel();
+    let b = scope.spawn(move || call(second, b_arrived, resume_b));
+    b_ready.recv_timeout(WAIT).expect("B did not finish its receive");
+    release_a.send(()).unwrap();
+    let first_result = a.join().unwrap();
+    release_b.send(()).unwrap();
+    [first_result, b.join().unwrap()]
+  })
+}
+
+#[test]
+fn an_over_limit_set_state_keeps_its_result_across_a_valid_call() {
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(
+    interleaved_results(over, Duration::from_millis(100)),
+    [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
+  );
+}
+
+#[test]
+fn a_valid_set_state_cannot_take_the_other_callers_over_limit_result() {
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(
+    interleaved_results(Duration::from_millis(100), over),
+    [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
+  );
 }

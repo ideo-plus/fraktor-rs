@@ -809,8 +809,14 @@ fn check_clockless_transition(fail: bool, expected: &str, state: u8) {
     Arc::new(UnwindCatcher),
   );
   let fsm = TestFsmRef::new(&mut system, move || transition_timer(TimerDeliveries::default(), fail));
-  assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, None)), expected);
-  assert_eq!(fsm.state_name(), state);
+  // Neither a timer registration failure nor a handler panic may leave
+  // an excessive timeout for the next successful call.
+  for timeout in [None, Some(OVER)] {
+    assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, timeout)), expected);
+    assert_eq!(fsm.state_name(), state);
+    fsm.set_state(Some(1), None, None);
+    assert_eq!(fsm.state_name(), 1);
+  }
 }
 
 #[test]
