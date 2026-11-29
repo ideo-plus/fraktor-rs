@@ -35,8 +35,9 @@
 // (faultSuspend, faultResume); Recreate runs the restart (faultRecreate,
 // finishRecreate, which recreates the children it keeps) or, without an
 // instance, the retried start (faultCreate). A run keeps a system message
-// aside while the actor is suspended (Failed) or waits for children
-// (Recreate, Suspend, Resume, Failed), and takes them up again, before the
+// aside while the actor is suspended (Failed) or waits for children in
+// Creation or Recreation (Recreate, Suspend, Resume, Failed; an actor that
+// waits in Termination is only suspended, #348), and takes them up again, before the
 // rest of its queue, once the actor leaves that state (ActorCell.systemInvoke,
 // shouldStash, StashWhenFailed, StashWhenWaitingForChildren).
 //
@@ -138,6 +139,20 @@
 //                            inside), so a restart that keeps its children
 //                            runs postRestart before the child its parent
 //                            stopped has gone.
+//   StashWhileTerminating  : an actor that waits for its children in
+//                            Termination counts as waiting for children
+//                            (state 2), so it keeps Recreate, Suspend and
+//                            Resume aside and drops them as it closes (main
+//                            before #348). Pekko's WaitingForChildren is
+//                            Creation and Recreation only
+//                            (dungeon/ChildrenContainer.scala:55-60), so an
+//                            actor in Termination is only suspended (state 1)
+//                            and a Recreate reaches faultRecreate.
+//   RestartWhileTerminating: faultRecreate has no branch for an actor that is
+//                            not normal, so a Recreate that reaches an actor
+//                            with an instance while it stops restarts it
+//                            (#348 without the faultResume of
+//                            dungeon/FaultHandling.scala:115-117).
 //   GuardianIgnoresFailure : the guardian's own failure changes nothing
 //                            (main before #335): a failing decider resumes
 //                            the child or leaves its failed start, and Kill
@@ -200,6 +215,7 @@ module actor_termination {
     | NoSuspendFirst | SuspendThePerpetrator | StopAtTheTail | HandleRecreateUnderCreation | UntoldEscalation
     | PreRestartPanicAborts | PreRestartPanicFatal
     | GuardianIgnoresFailure | GuardianKeepsSpawning | DecideUnderADownGuardian | MarkAnyStop | UnmarkedStopDecision
+    | StashWhileTerminating | RestartWhileTerminating
 
   // Free: no incarnation holds the name. Unborn: Create waits. StartFailed:
   // Create failed and the actor has no instance. Closed: finishTerminate ran;
@@ -251,6 +267,12 @@ module actor_termination {
     // postRestart failed (Pekko's FailedFatally): the actor only stops, and
     // its postStop does not run (preRestart already ran on the old instance).
     fatal: bool,
+    // How many stops of this incarnation a retried start undid: faultCreate
+    // ran while the actor waited in Termination and put Creation in its place
+    // (dungeon/Children.scala:181-187 overwrites the reason). Each leaves the
+    // suspend of its terminate (dungeon/FaultHandling.scala:203), which
+    // finishCreate's one resume (:172) does not undo (#348).
+    undone: int,
   }
 
   type Ghost = {
@@ -283,6 +305,9 @@ module actor_termination {
     restartWaitedForAnUnaskedChild: bool,
     // postRestart ran while a child its parent asked to stop was still held.
     restartedBeforeAnAskedChildEnded: bool,
+    // A restart began on an actor that waited in Termination (#348: Pekko's
+    // faultRecreate runs faultResume for an actor that is not normal).
+    restartedWhileTerminating: bool,
     lostChildTerm: int,
     // How many times the /user guardian went down, and whether it decided
     // a failure while it was down (#335).
@@ -314,7 +339,7 @@ module actor_termination {
   pure def fresh(inc: int): Actor = {
     phase: Free, inc: inc, inst: false, handledCreate: false, children: Set(), toDie: Set(), wait: WNone,
     sys: [], stash: [], queue: [], suspend: 0, failed: "", startDecided: false, postStops: 0, restarts: 0,
-    pending: NNone, restarting: 0, fatal: false,
+    pending: NNone, restarting: 0, fatal: false, undone: 0,
   }
 
   pure def act(x: World, n: str): Actor = x.actors.get(n)
@@ -330,8 +355,14 @@ module actor_termination {
   pure def isAllForOne(x: World, n: str): bool = n == AFO_PARENT and x.afo
 
   // Pekko's systemInvoke states: 0 DefaultState, 1 SuspendedState,
-  // 2 SuspendedWaitForChildrenState.
-  pure def stateOf(a: Actor): int = if (a.wait != WNone) 2 else if (a.suspend > 0) 1 else 0
+  // 2 SuspendedWaitForChildrenState (ActorCell.scala:501-504). Only Creation
+  // and Recreation are WaitingForChildren (dungeon/ChildrenContainer.scala:58-59,
+  // dungeon/Children.scala:203-206), so an actor that waits in Termination is
+  // in state 1 (#348); StashWhileTerminating puts it in state 2.
+  pure def stateOf(md: Mode, a: Actor): int =
+    if (a.wait == WCreation or a.wait == WRecreation or (md == StashWhileTerminating and a.wait == WTermination)) 2
+    else if (a.suspend > 0) 1
+    else 0
 
   pure def isFailed(m: Sys): bool = match m {
     | Failed(_) => true
@@ -492,8 +523,13 @@ module actor_termination {
   pure def faultCreate(md: Mode, x: World, n: str, ok: bool, rd: Directive): World = {
     val a = act(x, n)
     val x1 = { ...x, g: { ...x.g, recreatedUnsuspended: x.g.recreatedUnsuspended or a.suspend == 0 } }
+    // An actor that waits in Termination always holds a child (it closes once
+    // the last has gone), so the Creation takes the place of the Termination.
+    val undo = if (a.wait == WTermination) 1 else 0
     if (a.children.size() > 0 and md != NoCreationWait)
-      updA(recordAsked(sendTerminateTo(x1, a.children), a.children), n, y => { ...y, toDie: y.children, wait: WCreation })
+      updA(recordAsked(sendTerminateTo(x1, a.children), a.children), n, y => {
+        ...y, toDie: y.children, wait: WCreation, undone: y.undone + undo,
+      })
     else finishCreate(md, x1, n, ok, rd)
   }
 
@@ -541,7 +577,14 @@ module actor_termination {
   pure def restartActor(md: Mode, x: World, n: str, stopKids: bool, ok: bool, preOk: bool): World = {
     val a = act(x, n)
     val stopping = if (stopKids) a.children else Set()
-    val x0 = { ...x, g: { ...x.g, deepestRestart: max(x.g.deepestRestart, a.restarting + 1) } }
+    val x0 = {
+      ...x,
+      g: {
+        ...x.g,
+        deepestRestart: max(x.g.deepestRestart, a.restarting + 1),
+        restartedWhileTerminating: x.g.restartedWhileTerminating or a.wait == WTermination,
+      },
+    }
     val fatal = not(preOk) and md == PreRestartPanicFatal
     val x1 = updA(x0, n, y => { ...y, toDie: y.toDie.union(stopping), restarting: y.restarting + 1, fatal: y.fatal or fatal })
     val x2 = recordAsked(sendTerminateTo(x1, stopping), stopping)
@@ -576,17 +619,21 @@ module actor_termination {
     if (md == NoSuspendChildren) x1 else sendTo(x1, a.children, Suspend)
   }
 
-  // faultRecreate: a restart, or the retried start when there is no
-  // instance. An actor that waits for children (Creation, Recreation or
-  // Termination) keeps the Recreate aside and only gets here under
-  // NoStashWhileWaiting, so Pekko's branch for an actor that is not normal
-  // (faultResume, reached in Pekko while it waits in Termination) has no
-  // counterpart here.
+  // faultRecreate (dungeon/FaultHandling.scala:92-118): the retried start when
+  // there is no instance (:93-96, before the check of isNormal, so an actor
+  // whose start failed and that waits in Termination is created again; #348),
+  // the faultResume that keeps the suspend count balanced for an actor that
+  // waits in Termination (:115-117), or a restart. An actor that waits in
+  // Creation or Recreation keeps the Recreate aside (state 2) and only gets
+  // here under NoStashWhileWaiting or HandleRecreateUnderCreation, whose
+  // nested restart this model keeps to show; Pekko's isNormal is false there
+  // too, but no Recreate reaches it.
   pure def faultRecreate(md: Mode, x: World, n: str, stopKids: bool, ok: bool, rd: Directive, preOk: bool): World = {
     val a = act(x, n)
     val x1 = { ...x, g: { ...x.g, recreatedUnsuspended: x.g.recreatedUnsuspended or a.suspend == 0 } }
     if (md == IgnoreUndecidedRecreate and a.phase == StartFailed and not(a.startDecided)) x
     else if (not(a.inst)) faultCreate(md, x, n, ok, rd)
+    else if (a.wait == WTermination and md != RestartWhileTerminating) faultResume(md, x, n, false, ok, rd)
     else restartActor(md, x1, n, stopKids, ok, preOk)
   }
 
@@ -677,8 +724,10 @@ module actor_termination {
   }
 
   pure def handleSys(md: Mode, x0: World, n: str, m: Sys, ok: bool, d: Directive, rd: Directive, stopKids: bool, preOk: bool): World = {
+    // A Recreate that reaches an actor in Termination only undoes a suspend
+    // (faultResume), so it does not count as acting.
     val acts = match m {
-      | Recreate => true
+      | Recreate => act(x0, n).wait != WTermination
       | Failed(_) => true
       | _ => false
     }
@@ -696,9 +745,9 @@ module actor_termination {
 
   // Once the actor's state goes down (Pekko: newState < currentState), what
   // the run kept aside comes back before the rest of the queue.
-  pure def unstashIfDown(x: World, n: str, before: int): World = {
+  pure def unstashIfDown(md: Mode, x: World, n: str, before: int): World = {
     val a = act(x, n)
-    if (isOpen(x, n) and stateOf(a) < before and a.stash.length() > 0)
+    if (isOpen(x, n) and stateOf(md, a) < before and a.stash.length() > 0)
       updA(x, n, y => { ...y, sys: y.stash.concat(y.sys), stash: [] })
     else x
   }
@@ -788,13 +837,13 @@ module actor_termination {
       a.sys.length() > 0,
       d != DEscalate or w.b.fails > 0,
       val m = a.sys.head()
-      val st = stateOf(a)
+      val st = stateOf(mode, a)
       val x = updA(w, n, y => { ...y, sys: y.sys.tail() })
       val handled =
         if (mode == DropRecreateWhileWaiting and st == 2 and m == Recreate) x
         else if (shouldStash(mode, m, st)) updA(x, n, y => { ...y, stash: y.stash.append(m) })
         else handleSys(mode, x, n, m, ok, d, rd, stopKids, preOk)
-      setWorld(unstashIfDown(handled, n, st)),
+      setWorld(unstashIfDown(mode, handled, n, st)),
     }
   }
 
@@ -929,6 +978,10 @@ module actor_termination {
   // to 1 with the children container back to normal
   // (ChildrenContainer.scala:181-186, ActorCell.scala:545-548), so a kept
   // Recreate comes back and builds a third instance. #301 makes it Pekko's.
+  // With #348 the stop waits in Termination, which is state 1, so what the
+  // run kept aside in Recreation comes back too; a Recreate among it reaches
+  // faultRecreate's faultResume (the actor has an instance and is not normal)
+  // and does not count as acting (handleSys).
   val aFailedRestartOnlyStops = not(w.g.actedAfterAFailedRestart)
   // #347: a restart waits for exactly the children its parent stopped
   // itself and that have not gone yet: not for a child stopped by anyone
@@ -936,14 +989,43 @@ module actor_termination {
   // stopped (dungeon/FaultHandling.scala:114 with the shallDie of :132-145).
   val restartWaitsForWhatTheParentStopped =
     not(w.g.restartWaitedForAnUnaskedChild) and not(w.g.restartedBeforeAnAskedChildEnded)
-  val stashOnlyWhileSuspended = ACTORS.forall(n => isOpen(w, n) and act(w, n).stash.length() > 0 implies stateOf(act(w, n)) > 0)
+  // #348: an actor that waits in Termination is only suspended (Pekko's
+  // SuspendedState), so it keeps aside nothing but Failed (StashWhenFailed,
+  // dispatch/sysmsg/SystemMessage.scala:274-277); a Recreate, Suspend or
+  // Resume reaches faultRecreate, faultSuspend or faultResume
+  // (ActorCell.scala:515-520, 535-537).
+  val terminationKeepsOnlyFailed = ACTORS.forall(n =>
+    (isOpen(w, n) and act(w, n).wait == WTermination) implies act(w, n).stash.select(m => not(isFailed(m))).length() == 0)
+  // #348: an actor with an instance that waits in Termination is never
+  // restarted: faultRecreate runs faultResume for it
+  // (dungeon/FaultHandling.scala:115-117).
+  val noRestartWhileTerminating = not(w.g.restartedWhileTerminating)
+  val stashOnlyWhileSuspended = ACTORS.forall(n => isOpen(w, n) and act(w, n).stash.length() > 0 implies stateOf(mode, act(w, n)) > 0)
   // When nothing is in progress, nobody waits for a child: every wait ends.
   val settled = ACTORS.forall(n => act(w, n).sys.length() == 0 and act(w, n).pending == NNone)
-  val waitsEnd = settled implies ACTORS.forall(n => act(w, n).wait == WNone)
+  // Left out (#348): the actors around one whose stop a retried start undid
+  // (inAnUndoneLine): that actor, the actors below it, the actors above it,
+  // and the other children of its parent with theirs. It is created again
+  // and never ends unless it is stopped again, so a parent that waits for it
+  // (its terminate, a retried start or a restart) waits on, and so does every
+  // actor above (dungeon/FaultHandling.scala:200-210, 345-350 go no further);
+  // a parent whose restart waits on leaves its other children with the
+  // Suspend of its failure, which only the end of the restart answers
+  // (:293-297). The Resume that undoes a stop may come from the child's own
+  // parent: a parent that stops runs faultResume for a Recreate (:115-117),
+  // whose resumeChildren (dungeon/Children.scala:216-222) sends it, and the
+  // child's faultResume turns it into faultCreate (:137-140).
+  def undid(c: str): bool = isOpen(w, c) and act(w, c).undone > 0
+  def inAnUndoneLine(n: str): bool = ACTORS.exists(c => undid(c) and (
+    n == c or ANCESTORS.get(c).contains(n) or ANCESTORS.get(n).contains(c)
+      or (PARENT_OF.get(c) != ROOT and ANCESTORS.get(n).contains(PARENT_OF.get(c)))))
+  val waitsEnd = settled implies ACTORS.forall(n => act(w, n).wait == WNone or inAnUndoneLine(n))
   // When nothing is in progress, no actor with an instance (or about to get
   // one) is left suspended or holds a system message aside: every suspend
   // was answered by one resume (one suspend per failure and per Suspend, one
-  // resume per decision's effect and per Recreate or Resume).
+  // resume per decision's effect and per Recreate or Resume), except the
+  // suspend of each stop that a retried start undid (#348: Pekko leaves it,
+  // so the actor created again stays suspended; `undone`).
   //
   // Left out: the actors below one whose failed start nobody answers. That
   // is a child of a function reference parent whose decider failed on its
@@ -951,14 +1033,29 @@ module actor_termination {
   // 11.13.4); its failure suspended its children, and they stay suspended
   // with it. Under the /user guardian nothing is left out: the guardian
   // goes down and stops the child (#335).
+  //
+  // Also left out (#348): the actors in the line of one whose stop a retried
+  // start undid (inAnUndoneLine). That actor is created again but stays
+  // suspended (undoneStopStaysSuspended), so its own failure, which its
+  // parent decides only once the parent is free, may never be answered, and
+  // it keeps aside every Failed of its children (StashWhenFailed); a parent
+  // that waits for it waits on (waitsEnd).
   def underAnAbandonedStart(n: str): bool = w.fnRoot and ANCESTORS.get(n).exists(q => phaseOf(q) == StartFailed)
   val settledMeansResumed = settled implies ACTORS.forall(n =>
-    (Set(Unborn, Alive).contains(phaseOf(n)) and not(underAnAbandonedStart(n)))
+    (Set(Unborn, Alive).contains(phaseOf(n)) and not(underAnAbandonedStart(n)) and not(inAnUndoneLine(n)))
       implies (act(w, n).suspend == 0 and act(w, n).stash.length() == 0))
+  // #348: an actor whose stop a retried start undid keeps the suspend of each
+  // such stop (the terminate's, dungeon/FaultHandling.scala:203, which the one
+  // resume of finishCreate, :172, does not undo), so once created again it
+  // takes no normal message.
+  val undoneStopStaysSuspended = ACTORS.forall(n => undid(n) implies act(w, n).suspend >= act(w, n).undone)
   // Once the /user guardian has gone down and nothing is in progress, no
   // actor is open: every one below the guardian has stopped, and none
   // started after (#335; ActorSystemSpec.scala:331-337, 376-392).
-  val aDownGuardianLeavesNoActor = (settled and w.guardianDown) implies ACTORS.forall(n => not(isOpen(w, n)))
+  // Left out (#348): the line of an actor whose stop a retried start undid
+  // (inAnUndoneLine), which stays open; the stop of /user waits for it.
+  val aDownGuardianLeavesNoActor =
+    (settled and w.guardianDown) implies ACTORS.forall(n => not(isOpen(w, n)) or inAnUndoneLine(n))
   // The guardian goes down once, and decides nothing while it is down (#335;
   // a second Kill or a failure that reaches it then publishes nothing).
   val guardianGoesDownOnce = w.g.guardianDowns <= 1
@@ -971,7 +1068,8 @@ module actor_termination {
     and recoveryNotNested and noReceiveUnderAFailedParent and decideWithInstance and recreateWhileSuspended
     and stashOnlyWhileSuspended and aFailedRestartOnlyStops and waitsEnd and settledMeansResumed
     and aDownGuardianLeavesNoActor and guardianGoesDownOnce and noDecisionUnderADownGuardian
-    and restartWaitsForWhatTheParentStopped
+    and restartWaitsForWhatTheParentStopped and terminationKeepsOnlyFailed and noRestartWhileTerminating
+    and undoneStopStaysSuspended
 
   // ---- initial states and the step ---------------------------------------
 
@@ -995,7 +1093,7 @@ module actor_termination {
         receivedUnderAFailedParent: false, decidedWithoutInstance: false, recreatedUnsuspended: false,
         actedAfterAFailedRestart: false,
         deepestRestart: 0, asked: Set(), restartWaitedForAnUnaskedChild: false,
-        restartedBeforeAnAskedChildEnded: false, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false,
+        restartedBeforeAnAskedChildEnded: false, restartedWhileTerminating: false, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false,
         sysDead: 0, deadLettered: 0,
       },
       b: { spawns: SPAWNS, stops: STOPS, fails: FAILS, messages: MESSAGES, restarts: RESTARTS },
@@ -1609,8 +1707,11 @@ module actor_termination {
   // fails; the guardian restarts p with a preRestart that keeps the children.
   // A child stopped by anyone but its parent is not waited for: p's restart
   // runs postRestart at once (dungeon/FaultHandling.scala:114), and c1, a
-  // survivor, gets the Recreate while it waits for g in Termination, where
-  // this model keeps it aside (Pekko runs faultResume; #348).
+  // survivor, gets the Suspend of p's failure and the Recreate of p's restart
+  // while it waits for g in Termination. It is only suspended there, so it
+  // takes both (#348): faultSuspend, then faultRecreate's faultResume for an
+  // actor that is not normal (:115-117), which leaves the suspend of its
+  // terminate and passes the Suspend and the Resume on to g.
   run aChildStoppedFromOutsideIsNotWaitedForTest =
     initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
       .then(spawn("g")).then(sysStep("g", true)).then(stop("c1")).then(sysStep("c1", true))
@@ -1618,7 +1719,8 @@ module actor_termination {
       .then(send("p")).then(receive("p", true, DRestart)).then(runSys("p", true, DRestart, DRestart, false))
       .expect(act(w, "p").wait == WNone and act(w, "p").restarts == 1 and isOpen(w, "c1") and invariant)
       .then(sysStep("c1", true)).then(sysStep("c1", true))
-      .expect(act(w, "c1").stash == [Suspend, Recreate] and invariant)
+      .expect(act(w, "c1").stash == [] and act(w, "c1").suspend == 1 and act(w, "c1").restarts == 0
+        and act(w, "g").sys == [Terminate, Suspend, Resume(false)] and invariant)
       .then(sysStep("g", true)).then(tellRest("g")).then(sysStep("c1", true)).then(tellRest("c1"))
       .then(sysStep("p", true))
       .expect(phaseOf("c1") == Free and phaseOf("g") == Free and act(w, "p").restarts == 1 and settled and invariant)
@@ -1683,4 +1785,87 @@ module actor_termination {
       .then(runSys("p", true, DRestart, DRestart, false))
       .expect(act(w, "p").wait == WNone and act(w, "p").restarts == 1 and isOpen(w, "c1")
         and not(restartWaitsForWhatTheParentStopped))
+
+  // ---- runs: a Recreate to an actor that stops (#348) ---------------------
+
+  // c1's start fails while it holds g, and c1 is stopped from outside, so it
+  // waits for g in Termination with two suspends (the failure's and the
+  // terminate's, dungeon/FaultHandling.scala:203). p decides c1's failed
+  // start Restart. c1 is only suspended (state 1), so the Recreate reaches
+  // faultRecreate, whose first branch (:93-96) is faultCreate for an actor
+  // without an instance: it asks g to stop again and puts Creation in place of
+  // the Termination (dungeon/Children.scala:181-187). Once g has gone,
+  // finishCreate undoes one suspend (:172) and creates c1 again: it stays
+  // open and suspended, and does not stop.
+  run aFailedStartStoppedFromOutsideIsCreatedAgainTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(spawn("g"))
+      .then(runSys("c1", false, DRestart, DRestart, false)).then(stop("c1")).then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WTermination and phaseOf("c1") == StartFailed and act(w, "c1").suspend == 2
+        and invariant)
+      .then(runSys("p", true, DRestart, DRestart, false)).then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WCreation and act(w, "c1").undone == 1 and act(w, "c1").stash == [] and invariant)
+      .then(sysStep("g", true)).then(sysStep("g", true)).then(sysStep("g", true)).then(tellRest("g"))
+      .then(sysStep("c1", true))
+      .expect(phaseOf("c1") == Alive and act(w, "c1").wait == WNone and act(w, "c1").suspend == 1
+        and act(w, "c1").postStops == 0 and settled and invariant)
+
+  // The same order under StashWhileTerminating (main before #348): c1 keeps
+  // the Recreate aside in Termination and drops it as it closes.
+  run stashWhileTerminatingDropsTheRecreateTest =
+    initWith(StashWhileTerminating, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(spawn("g"))
+      .then(runSys("c1", false, DRestart, DRestart, false)).then(stop("c1")).then(sysStep("c1", true))
+      .then(runSys("p", true, DRestart, DRestart, false)).then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WTermination and act(w, "c1").stash == [Recreate]
+        and not(terminationKeepsOnlyFailed))
+
+  // #347 and #348 together (the condition (2) of design 11.13.24): p fails
+  // and is restarted with a preRestart that keeps the children, while c1,
+  // whose start failed, waits for g in Termination after a stop from outside,
+  // and p has not decided c1's failure yet. p's restart sends c1 the Recreate
+  // of a survivor (dungeon/FaultHandling.scala:293-297), which undoes c1's
+  // stop, and then decides c1's Failed. A Stop (the default decider) puts a
+  // Terminate behind that Recreate, which puts Termination back in place of
+  // the Creation before g has gone (:200-205), so c1 stops as it would have.
+  run aSurvivorThatFailedToStartIsStoppedByTheDecisionTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(spawn("g"))
+      .then(send("p")).then(receive("p", true, DRestart))
+      .then(runSys("c1", false, DRestart, DRestart, false)).then(stop("c1"))
+      .then(sysStep("c1", true)).then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WTermination and act(w, "c1").suspend == 3 and act(w, "p").toDie == Set()
+        and invariant)
+      .then(runSys("p", true, DRestart, DRestart, false)).then(runSys("p", true, DStop, DRestart, false))
+      .expect(act(w, "p").restarts == 1 and act(w, "c1").sys == [Recreate, Terminate] and invariant)
+      .then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WCreation and act(w, "c1").undone == 1 and invariant)
+      .then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WTermination and act(w, "c1").suspend == 4 and invariant)
+
+  // The same order with a Restart: the decision's Recreate waits in c1's
+  // Creation (state 2), c1 is created again once g has gone, and the kept
+  // Recreate then restarts it. c1 stays open and suspended.
+  run aSurvivorThatFailedToStartIsCreatedAgainAndRestartedTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(spawn("g"))
+      .then(send("p")).then(receive("p", true, DRestart))
+      .then(runSys("c1", false, DRestart, DRestart, false)).then(stop("c1"))
+      .then(sysStep("c1", true)).then(sysStep("c1", true))
+      .then(runSys("p", true, DRestart, DRestart, false)).then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "c1").sys == [Recreate, Recreate] and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WCreation and act(w, "c1").stash == [Recreate] and invariant)
+      .expect(act(w, "g").sys == [Create, Suspend, Suspend, Terminate, Terminate])
+      .then(sysStep("g", true)).then(sysStep("g", true)).then(sysStep("g", true)).then(sysStep("g", true))
+      .then(tellRest("g")).then(sysStep("c1", true))
+      .expect(phaseOf("c1") == Alive and act(w, "c1").sys == [Recreate] and act(w, "c1").stash == [] and invariant)
+      .then(sysStep("c1", true))
+      .expect(phaseOf("c1") == Alive and act(w, "c1").restarts == 1 and act(w, "c1").suspend == 1
+        and act(w, "c1").undone == 1 and act(w, "c1").wait == WNone and invariant)
+
+  // RestartWhileTerminating: c1 has an instance and waits for g in
+  // Termination; the Recreate of p's restart restarts it.
+  run restartWhileTerminatingRestartsAStoppingChildTest =
+    initWith(RestartWhileTerminating, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1"))
+      .then(sysStep("c1", true)).then(spawn("g")).then(sysStep("g", true)).then(stop("c1")).then(sysStep("c1", true))
+      .then(send("p")).then(receive("p", true, DRestart)).then(runSys("p", true, DRestart, DRestart, false))
+      .then(sysStep("c1", true)).then(sysStep("c1", true))
+      .expect(not(noRestartWhileTerminating))
 }
