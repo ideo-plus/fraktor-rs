@@ -524,7 +524,7 @@ Rust で同じにできないもの、または直すのに公開 API の判断�
 | ファイルディスクリプタの開数（本番） | 原典の JDK は読み取りに使う自分のディスクリプタを数えない。設計は1を引いて同じにするが、いまの本番（`file_descriptor_gauge.rs` 66〜69行（ed9fba5））は1多い。公開の型は変わらない。本番の担当へ申し送る（#299 の範囲に入れるかは中将が決める） | JDK `OperatingSystemImpl.c` 306〜311・352〜353行 |
 | `FileDescriptorGauge::value()` の上限の型 | 公開の口は `f64` を返すので、macOS の無制限（`2^63 - 1`）は `2^63` に丸まる。報告は `u64` の読みから10進で書くので原典と同じ。公開の口を直すには型の変更が要るので、設計には書かず報告に上げた（直す issue は中将が立てる） | `FileDescriptorMetricSet.scala` 38〜39行（`Gauge[Long]`） |
 | `measure_file_descriptors` の衝突 | 原典の `registerAll` は1件ずつ登録するので、途中のキーが衝突すると、反復の順でそれより前のキーが残る。Rust は事前の全件検査で1件も登録しない（I8）。エラーの文面も原典（`A metric named ... already exists`）と違う。既存のテスト `metrics_kit_edge_case_test.rs` の `measuring_file_descriptors_registers_all_or_nothing`（295〜312行（ed9fba5））は、`...-max` を先に登録してから呼び、レジストリが `...-max` だけであることを確かめる。原典の `FileDescriptorMetricSet.scala` 35〜40行の3要素の `Map` を挿入の順（open、max、ratio）に反復するなら、原典では `...-open` が残るので、このテストは原典と違う結果を固定している（反復の順は Scala の小さい `Map` の性質から読んだもので、実行では確かめていない）。直すとテストを変えることになるので、設計には書かず報告に上げた（直す issue は中将が立てる） | `MetricRegistry.java` 164〜169・595〜603行 |
-| `hdr_histogram` の種類の衝突と不正な引数 | 原典は種類の衝突でも構築するので、引数が不正なら構築子の例外が先に出る。Rust は検証せずに `KindConflict` を返す。この差（#352）は [#452 の設計](issue-452-metric-kind-conflict.md) に従って直す | `MetricsKit.scala` 165〜175行、`MetricsKitOps.scala` 59〜66行、`HdrHistogram.scala` 34行 |
+| `hdr_histogram` の種類の衝突と不正な引数 | 原典は種類の衝突でも構築するので、引数が不正なら構築子の例外が先に出る。以前の Rust 実装は検証前に `KindConflict` を返していた（#352）。[#452](issue-452-metric-kind-conflict.md) で要求側の構築を先に行うようにした | `MetricsKit.scala` 165〜175行、`MetricsKitOps.scala` 59〜66行、`HdrHistogram.scala` 34行 |
 | `report_and_clear_metrics` の並行の登録 | 原典は `reportMetrics(); clearMetrics()` であり、報告の間に登録された計測も消す。Rust は取り出した計測だけを消し、報告の間の登録を残す。出力の失敗で取り出した計測を戻すのは、原典の `PrintStream` が書き込みの失敗を投げないため原典に対応する経路が無い。どちらも既存のテスト（`metrics_kit_review_followup_test.rs`）が固定している。直すのは #339 | `MetricsKit.scala` 96〜99行 |
 | 停止のときの最後の報告 | 原典の `ScheduledReporter.stop()` は、`start` 済み（`scheduledFuture != null`）なら最後に `report()` を1回呼ぶ。そのため、定期報告を有効にした kit では、停止のたびに報告が1つ多く出る。Rust の `shutdown_metrics()` とドロップは出さない。この PR（#299）では扱わず、#364 で扱う（§6 の停止の手順にも報告の段が要る） | metrics-core 4.2.40 `ScheduledReporter.java` 218〜252行（最後の報告は 223〜230行）、`MetricsKit.scala` 161〜163行 |
 
@@ -797,6 +797,12 @@ quint-modeling の見直しの手順で読み、次の4つを確かめた。quin
 4. 台帳の対象ノードを green に更新し、`ledger/tools` の検査を通す。Quint は §6 の `console_reporter.qnt` を書き、Quint の検査を通す。
 5. CI と同じ検査をすべて流し、PR をドラフトから外す。マージはしない。
 
+### #452 の Rust 独自の回帰テスト
+
+`metrics_kit_edge_case_test.rs` の4件で異種衝突を検査する。うち2件は `latency.hdr-histogram` にゲージを登録し、基底キー `latency` でヒストグラムを要求する。有効桁が6なら構築時の `InvalidArgument` が返る。有効桁が2なら `KindConflict` に導出キーと既存・要求の種類が残り、Was と expected はともに `HdrHistogram` になる。両方で登録キーと元のゲージの状態共有を確かめる。
+
+残り2件はタイマー要求とゲージ要求の衝突メッセージを全文で照合する。タイマーの衝突では利用者のクロージャが走らないことも確かめる。同種のヒストグラムを不正引数で再取得する経路は既存のテストが単位と計数の共有を検査する。移植台帳の `MetricsKitSpec` は原典の5例を数え、total / ported / passing は 5 / 5 / 5 のままとする。
+
 ## 11. 第1段で動かしたコマンドと結果
 
 - Mac mini の専用フォルダ `~/muse-work/fraktor-ng-rs-183` に `git@github.com:j5ik2o/fraktor-ng-rs.git` を clone し、main（`b591452`）から作業ブランチを切った。
@@ -954,7 +960,7 @@ R24〜R27 の「いま」は、ff00fe4 の本番に対するものである（�
 | 1-3 I2・P4 と measure_file_descriptors の再呼出 | 採る | 原典 `MetricsKitOps.scala` 38・47・64〜66行は `getOrRegister`、106行は `registerAll`。I2・P4 を `getOrRegister` の3メソッドに限り、`measure_file_descriptors` は種類によらず `InvalidArgument`（`metrics_kit_value.rs` 288〜291行）と書いた |
 | 1-4 「registerAll と同じく一括」と I8 の全か無か | 採る | `MetricRegistry.java` 595〜603行は1件ずつ `register`（164〜169行）。判断4と I8 を原典どおりの説明に直し、全か無かを「原典と違う点」に足した。直すには既存のテスト（`measuring_file_descriptors_registers_all_or_nothing`）を変えるので、設計には書かず報告に上げた |
 | 1-5 §13 の「2行だけ」 | 採る | 文を置き換え、もとの文を括弧で残した（§13） |
-| 1-6 判断5の「種類が違う場合にも検証と構築と登録」 | 一部を採る | 原典 `MetricsKit.scala` 170〜172行は、種類の衝突のメッセージのために名前渡しの `metric` を評価し、`HdrHistogram.scala` 34行は構築のときに Java の `Histogram` を作るので、衝突でも構築（検証）はする。誤りは「登録」だけである。判断5を原典どおりに直した。本番（263〜273行）は衝突で検証しないので原典と違う。返るエラーの列挙子が変わるので、設計には書かず報告に上げた |
+| 1-6 判断5の「種類が違う場合にも検証と構築と登録」 | 一部を採る | 原典 `MetricsKit.scala` 170〜172行は、種類の衝突のメッセージのために名前渡しの `metric` を評価し、`HdrHistogram.scala` 34行は構築のときに Java の `Histogram` を作るので、衝突でも構築（検証）はする。誤りは「登録」だけである。判断5を原典どおりに直した。当時の本番（263〜273行）は衝突時に検証を省き、原典と異なるエラーを返していた。この差を報告し、後に #452 で修正した |
 | 1-7 §6 の「単体テストが render で」 | 採る | 単体と結合の両方の口で確かめると直した（§6） |
 | 1-8 §2 の「計測のモジュールは無い」「依存は fraktor-actor だけ」 | 採る | 第1段（b591452）の記録と明記し、いまの13ファイルと `Cargo.toml` 9〜15行の依存を書いた |
 | 1-9 220行の HEAD 74cff4c | 採る | HEAD の SHA は書かず、「ed9fba5 の上に文書と `.qnt` だけ」を `git diff --name-only ed9fba5` で確かめる形にした |
