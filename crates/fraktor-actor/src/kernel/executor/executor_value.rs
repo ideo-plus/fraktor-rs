@@ -626,6 +626,8 @@ pub(crate) struct Executor {
   dead_letter_listener_generation: u64,
   hook_child_creation_refused: bool,
   routes_closed: Arc<AtomicBool>,
+  #[cfg(test)]
+  completion_publications: usize,
   clock: Option<Arc<dyn Clock>>,
   next_delivery: u64,
   dispatch_settings: Option<DispatchSettings>,
@@ -747,6 +749,8 @@ impl Executor {
       dead_letter_listener_generation: 0,
       hook_child_creation_refused: false,
       routes_closed,
+      #[cfg(test)]
+      completion_publications: 0,
       clock: None,
       next_delivery: 0,
       dispatch_settings: None,
@@ -2132,6 +2136,8 @@ impl Executor {
     let label = path.name().to_string();
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox));
     self.reserve_name(parent.as_ref(), label, &self_ref, &strategy, strategy_inherited);
+    #[cfg(test)]
+    tests::shutdown_interleavings::after_reservation(&self_ref);
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy);
     mailbox.put_back_cell(Box::new(cell));
     let entry = ActorEntry {
@@ -3787,7 +3793,11 @@ impl Executor {
     let influences = !port.lend(|executor| executor.is_not_influence_receive_timeout(&message));
     let timeout_before = port.lend(|executor| executor.receive_timeout_before(key, influences));
     let catcher = port.lend(|executor| executor.catcher.clone());
+    #[cfg(test)]
+    crate::kernel::dispatch::reach(crate::kernel::dispatch::RunPoint::BeforeFrameRegistration);
     port.lend(|executor| executor.running.push(key));
+    #[cfg(test)]
+    crate::kernel::dispatch::reach(crate::kernel::dispatch::RunPoint::AfterFrameRegistration);
     let message_type = message.payload_type_name();
     let (outcome, sender) = {
       let mut guard = RunUnwind { port, returned: false };
@@ -4173,6 +4183,10 @@ impl Executor {
     self.termination_reserved = false;
     self.waiting_function_refs.clear();
     self.routes_closed.store(true, Ordering::SeqCst);
+    #[cfg(test)]
+    {
+      self.completion_publications += 1;
+    }
     self.fatal = false;
     self.boundary.close();
     for reference in &self.function_refs {

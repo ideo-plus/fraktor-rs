@@ -29,6 +29,38 @@ use crate::kernel::sync::Arc;
 #[path = "mailbox_run_test.rs"]
 mod tests;
 
+#[cfg(test)]
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum RunPoint {
+  BeforeTake,
+  AfterTake,
+  BeforeFrameRegistration,
+  AfterFrameRegistration,
+  BeforePut,
+  AfterPut,
+}
+
+#[cfg(test)]
+std::thread_local! {
+  static RUN_HOOK: std::cell::RefCell<Option<(RunPoint, Box<dyn FnOnce()>)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn at_run_point(point: RunPoint, action: impl FnOnce() + 'static) {
+  RUN_HOOK.with(|hook| *hook.borrow_mut() = Some((point, Box::new(action))));
+}
+
+#[cfg(test)]
+pub(crate) fn reach(point: RunPoint) {
+  let action = RUN_HOOK.with(|hook| {
+    let mut hook = hook.borrow_mut();
+    hook.take_if(|(expected, _)| *expected == point)
+  });
+  if let Some((_, action)) = action {
+    action();
+  }
+}
+
 /// The right to run one mailbox once, held by whoever won its scheduled bit.
 ///
 /// Mirrors `org.apache.pekko.dispatch.Mailbox.run` (`Mailbox.scala:262`), cut
@@ -82,7 +114,11 @@ impl<C: MailboxCell> MailboxRun<C> {
     let mailbox = &*self.mailbox;
     let mut delivered = 0;
     if !mailbox.is_closed() {
+      #[cfg(test)]
+      reach(RunPoint::BeforeTake);
       let mut guard = RunGuard { mailbox: &self.mailbox, cell: Some(mailbox.take_cell()), finished: false };
+      #[cfg(test)]
+      reach(RunPoint::AfterTake);
       let cell = guard.cell.as_mut().expect("the guard holds the cell until it is dropped");
       mailbox.process_all_system_messages(cell, env);
       delivered = mailbox.process_mailbox(cell, env, budget);
@@ -110,7 +146,11 @@ impl<C: MailboxCell> Drop for RunGuard<'_, C> {
       if self.mailbox.is_closed() {
         drop(cell);
       } else {
+        #[cfg(test)]
+        reach(RunPoint::BeforePut);
         self.mailbox.put_back_cell(cell);
+        #[cfg(test)]
+        reach(RunPoint::AfterPut);
       }
     }
     if !self.finished {

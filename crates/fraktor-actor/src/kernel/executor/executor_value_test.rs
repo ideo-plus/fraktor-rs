@@ -4590,3 +4590,328 @@ fn stop_all_releases_a_register_held_by_the_publishing_unsubscriber() {
 fn stop_all_releases_another_streams_register_during_debug_publication() {
   check_stop_releases_register_sender(false);
 }
+
+pub(super) mod shutdown_interleavings {
+  use super::*;
+  use crate::kernel::dispatch::{at_run_point, RunPoint};
+
+  fn shared() -> Arc<spin::Mutex<Executor>> {
+    let executor = Arc::new(spin::Mutex::new(death_watch_executor()));
+    executor.lock().set_self_handle(Arc::downgrade(&executor));
+    executor
+  }
+
+  fn fatal(executor: &spin::Mutex<Executor>) {
+    Executor::lend(executor, |e| e.mark_fatal());
+    Executor::lend(executor, |_| ());
+  }
+
+  #[test]
+  fn fatal_before_pop_cancels_the_queued_reservation() {
+    let executor = shared();
+    let actor = executor.lock().try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    fatal(&executor);
+    let e = executor.lock();
+    assert!(actor.mailbox_is_closed());
+    assert!(e.manual.pop().is_none());
+    assert!(e.is_terminated());
+  }
+
+  #[test]
+  fn fatal_after_pop_waits_for_the_last_reservation() {
+    let executor = shared();
+    executor.lock().try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let task = executor.lock().manual.pop().unwrap();
+    fatal(&executor);
+    let publications_while_held = executor.lock().completion_publications;
+    assert!(!Executor::drive_task(&executor, task, None));
+    assert!(executor.lock().is_terminated());
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+      for _ in 0..2 {
+        scope.spawn(|| {
+          start.wait();
+          Executor::lend(&executor, Executor::terminate_system);
+        });
+      }
+    });
+    assert_eq!((publications_while_held, executor.lock().completion_publications), (0, 1));
+  }
+
+  fn fatal_at(point: RunPoint) {
+    let executor = shared();
+    let actor = executor.lock().try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    Executor::drive_run_until_idle(&executor);
+    let mailbox = executor.lock().entry(&actor).unwrap().mailbox.clone();
+    actor.tell(1, actor.clone());
+    actor.tell(2, actor.clone());
+    let completed = Arc::new(Mutex::new(None));
+    at_run_point(point, {
+      let executor = executor.clone();
+      let completed = completed.clone();
+      move || {
+        fatal(&executor);
+        *completed.lock().unwrap() = Some(executor.lock().is_terminated());
+      }
+    });
+    Executor::drive_run_one(&executor, false);
+    assert!(executor.lock().manual.pop().is_none(), "late return scheduled Again");
+    assert!(!mailbox.has_cell(), "late return installed a cell in a closed slot");
+    assert_eq!(*completed.lock().unwrap(), Some(false), "completion must wait for the run");
+    assert!(executor.lock().is_terminated());
+  }
+
+  #[test]
+  fn closing_between_the_open_check_and_take_cancels_acquisition() {
+    fatal_at(RunPoint::BeforeTake);
+  }
+
+  #[test]
+  fn closing_after_take_waits_for_the_guard() {
+    fatal_at(RunPoint::AfterTake);
+  }
+
+  #[test]
+  fn closing_before_put_reclaims_the_late_cell() {
+    fatal_at(RunPoint::BeforePut);
+  }
+
+  #[test]
+  fn closing_after_put_still_waits_for_the_reservation() {
+    fatal_at(RunPoint::AfterPut);
+  }
+
+  fn fatal_at_frame_registration(point: RunPoint) {
+    let executor = shared();
+    let values = Arc::new(Mutex::new(Vec::new()));
+    let actor = executor
+      .lock()
+      .try_spawn_user(
+        Props::new({
+          let values = values.clone();
+          move || HealthyChild { value: 0, values: values.clone() }
+        }),
+        None,
+      )
+      .unwrap();
+    Executor::drive_run_until_idle(&executor);
+    actor.tell("read", actor.clone());
+    at_run_point(point, {
+      let executor = executor.clone();
+      move || fatal(&executor)
+    });
+    Executor::drive_run_until_idle(&executor);
+    assert!(executor.lock().is_terminated());
+    assert_eq!(values.lock().unwrap().len(), 0, "receive started after fatal closure");
+  }
+
+  #[test]
+  fn closing_before_frame_registration_cancels_receive() {
+    fatal_at_frame_registration(RunPoint::BeforeFrameRegistration);
+  }
+
+  #[test]
+  fn closing_after_frame_registration_cancels_receive() {
+    fatal_at_frame_registration(RunPoint::AfterFrameRegistration);
+  }
+
+  type AdmissionProbe = Box<dyn FnOnce(&ActorRef)>;
+  std::thread_local! {
+    static ADMISSION: std::cell::RefCell<Option<AdmissionProbe>> = const { std::cell::RefCell::new(None) };
+  }
+
+  pub(in super::super) fn after_reservation(child: &ActorRef) {
+    let probe = ADMISSION.with(|slot| slot.take());
+    if let Some(probe) = probe {
+      probe(child);
+    }
+  }
+
+  #[test]
+  fn preinstall_message_is_reclaimed_once_and_the_external_watcher_is_told() {
+    let executor = shared();
+    let mut external = death_watch_executor();
+    let letters = Arc::new(Mutex::new(Vec::new()));
+    let route = external.function_ref("letters", {
+      let letters = letters.clone();
+      move |_, message| {
+        let dead = message.downcast_ref::<DeadLetter>().unwrap();
+        if dead.message().downcast_ref::<u32>() == Some(&42) {
+          letters.lock().unwrap().push((dead.sender().clone(), dead.recipient().clone()));
+        }
+      }
+    });
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let watcher = external.function_ref("watcher", {
+      let notices = notices.clone();
+      move |_, m| notices.lock().unwrap().push(m.downcast_ref::<Terminated>().unwrap().target().clone())
+    });
+    let parent = executor.lock().try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    Executor::drive_run_until_idle(&executor);
+    executor.lock().dead_letters = route;
+    ADMISSION.with(|slot| {
+      let sender = watcher.clone();
+      slot.replace(Some(Box::new(move |child| child.tell(42_u32, sender))));
+    });
+    let child = executor.lock().spawn_child(
+      &parent,
+      Props::new(|| Guardian),
+      Some("pending"),
+      SupervisorStrategy::default_strategy(),
+    );
+    executor.lock().watch(&watcher, &child);
+    fatal(&executor);
+    assert_eq!(*letters.lock().unwrap(), alloc::vec![(watcher, child.clone())]);
+    assert_eq!(*notices.lock().unwrap(), alloc::vec![child]);
+  }
+
+  #[test]
+  fn closing_after_again_is_reserved_refuses_its_late_submit() {
+    let executor = shared();
+    let actor = executor.lock().try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    Executor::drive_run_until_idle(&executor);
+    actor.tell(1, actor.clone());
+    actor.tell(2, actor.clone());
+    let Some(ManualTask::Run(run)) = executor.lock().manual.pop() else { panic!("expected ready mailbox") };
+    let report = run.run(&mut DispatchPort::from_arc(&executor), Some(Throughput::new(1)));
+    let MailboxOutcome::Again(again) = report.outcome else { panic!("one message should remain") };
+    fatal(&executor);
+    let early = executor.lock().is_terminated();
+    executor.lock().manual.submit(ManualTask::Run(again));
+    assert!(executor.lock().manual.is_empty());
+    assert_eq!((early, executor.lock().is_terminated()), (false, true));
+  }
+
+  struct OnDrop(Box<dyn Fn() + Send + Sync>);
+
+  impl Drop for OnDrop {
+    fn drop(&mut self) {
+      (self.0)();
+    }
+  }
+
+  #[test]
+  fn queued_payload_drop_finds_both_peer_routes_closed() {
+    let executor = shared();
+    let mut e = executor.lock();
+    let first = e.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let peer = e.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let calls = Arc::new(Mutex::new(0));
+    let function = e.function_ref("probe", {
+      let calls = calls.clone();
+      move |_, _| *calls.lock().unwrap() += 1
+    });
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    // Put a probe in both mailboxes so traversal order cannot hide an open peer.
+    for (owner, other) in [(&first, &peer), (&peer, &first)] {
+      let other = other.clone();
+      let function = function.clone();
+      let observations = observed.clone();
+      owner.tell(
+        OnDrop(Box::new(move || {
+          observations.lock().unwrap().push(other.mailbox_is_closed());
+          other.tell(1, function.clone());
+          function.tell(2, other.clone());
+        })),
+        owner.clone(),
+      );
+    }
+    drop(e);
+    fatal(&executor);
+    assert_eq!((observed.lock().unwrap().clone(), *calls.lock().unwrap()), (alloc::vec![true, true], 0));
+  }
+
+  struct RecordStop(Arc<Mutex<usize>>);
+
+  impl Actor for RecordStop {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+
+    fn post_stop(&mut self) {
+      *self.0.lock().unwrap() += 1;
+    }
+  }
+
+  #[test]
+  fn drain_with_a_popped_run_delivers_terminate_before_completion() {
+    let executor = shared();
+    let stopped = Arc::new(Mutex::new(0));
+    let actor = executor
+      .lock()
+      .try_spawn_user(
+        Props::new({
+          let stopped = stopped.clone();
+          move || RecordStop(stopped.clone())
+        }),
+        None,
+      )
+      .unwrap();
+    Executor::drive_run_until_idle(&executor);
+    actor.tell(1, actor.clone());
+    let task = executor.lock().manual.pop().unwrap();
+    Executor::lend(&executor, Executor::terminate_system);
+    let early = executor.lock().is_terminated();
+    assert!(executor.lock().try_spawn_user(Props::new(|| Guardian), Some("late")).is_err());
+    Executor::drive_task(&executor, task, None);
+    Executor::drive_run_until_idle(&executor);
+    assert_eq!((early, *stopped.lock().unwrap(), executor.lock().is_terminated()), (false, 1, true));
+  }
+
+  #[test]
+  fn drain_refuses_external_boundary_posts_while_a_receive_is_active() {
+    struct CheckAdmission(Weak<spin::Mutex<Executor>>, Arc<Mutex<Option<(bool, bool)>>>);
+    impl Actor for CheckAdmission {
+      fn receive(&mut self, ctx: &mut ActorContext<'_>, _: Message) {
+        let executor = self.0.upgrade().unwrap();
+        Executor::lend(&executor, |e| {
+          e.terminate_system();
+          let refused = e.try_spawn_user(Props::new(|| Guardian), None).is_err();
+          assert!(!e.boundary.has_pending());
+          e.boundary.post(Envelope::new(ctx.self_ref(), Message::new(1), ctx.self_ref()));
+          *self.1.lock().unwrap() = Some((refused, e.boundary.has_pending()));
+        });
+      }
+    }
+    let executor = shared();
+    let observed = Arc::new(Mutex::new(None));
+    let actor = executor
+      .lock()
+      .try_spawn_user(
+        Props::new({
+          let weak = Arc::downgrade(&executor);
+          let observed = observed.clone();
+          move || CheckAdmission(weak.clone(), observed.clone())
+        }),
+        None,
+      )
+      .unwrap();
+    actor.tell(1, actor.clone());
+    Executor::drive_run_until_idle(&executor);
+    assert_eq!(*observed.lock().unwrap(), Some((true, false)));
+  }
+
+  #[test]
+  fn stale_child_terminated_preserves_replacement_and_delivery() {
+    let mut e = death_watch_executor();
+    let parent = e.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let values = Arc::new(Mutex::new(Vec::new()));
+    let props = Props::new({
+      let values = values.clone();
+      move || HealthyChild { value: 0, values: values.clone() }
+    });
+    let strategy = SupervisorStrategy::default_strategy();
+    let old = e.spawn_child(&parent, props.clone(), Some("child"), strategy.clone());
+    e.run_until_idle();
+    e.stop(&old);
+    e.run_until_idle();
+    let new = e.spawn_child(&parent, props, Some("child"), strategy);
+    assert_ne!(new.key(), old.key());
+    let mailbox = e.entry(&parent).unwrap().mailbox.clone();
+    let mut cell = e.take_cell(&parent).unwrap();
+    e.handle_child_terminated(&mut cell, &mailbox, &old);
+    e.put_cell(cell);
+    let child = e.child_of(&parent, "child").unwrap();
+    child.tell("read", parent);
+    e.run_until_idle();
+    assert_eq!(*values.lock().unwrap(), alloc::vec![(new, 0)]);
+  }
+}

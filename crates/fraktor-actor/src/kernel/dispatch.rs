@@ -55,6 +55,8 @@ pub use dispatchers::{Dispatchers, DEFAULT_DISPATCHER_ID};
 pub(crate) use mailbox::Mailbox;
 pub(crate) use mailbox_cell::MailboxCell;
 pub(crate) use mailbox_run::MailboxRun;
+#[cfg(test)]
+pub(crate) use mailbox_run::{at_run_point, reach, RunPoint};
 pub(crate) use manual_executor::ManualExecutor;
 pub(crate) use manual_task::ManualTask;
 pub use message_priority::MessagePriority;
