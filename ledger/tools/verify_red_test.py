@@ -2224,6 +2224,45 @@ def _break_ledger(root):
     write(ledger, ledger.read_text() + "broken: [\n")
 
 
+def _add_invalid_date(root, fields):
+    ledger = root / "ledger/nodes.yaml"
+    text = ledger.read_text()
+    target = "- id: S.scala\n"
+    assert text.count(target) == 1
+    write(ledger, text.replace(target, target + fields))
+
+
+_DUPLICATE_DATE = "  audit_date: 2026-13-45\n  audit_date: null\n"
+_ALIASED_DATE = "  audit_date: &date 2026-13-45\n  copied_date: *date\n"
+
+
+def _check_verify_red_invalid_date(fields):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        _add_invalid_date(root, fields)
+        result = run_verify_red(scenario)
+        assert result["classification"] == "ledger_rejected", result
+
+
+def test_verify_red_rejects_duplicate_key_with_invalid_date():
+    _check_verify_red_invalid_date(_DUPLICATE_DATE)
+
+
+def test_verify_red_rejects_alias_with_invalid_date():
+    _check_verify_red_invalid_date(_ALIASED_DATE)
+
+
+def test_recorder_rejects_invalid_date_with_duplicate_key_or_alias():
+    for fields in (_DUPLICATE_DATE, _ALIASED_DATE):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenario = _plain_workspace(root)
+            _verify_already_green(scenario)
+            _add_invalid_date(root, fields)
+            _assert_record_rejected(root)
+
+
 def test_verify_red_rejects_unreadable_ledger():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -2278,6 +2317,9 @@ def main() -> int:
         test_recorder_rejects_added_cases_outside_test_file,
         test_recorder_rejects_missing_target,
         test_recorder_rejects_duplicate_target,
+        test_verify_red_rejects_duplicate_key_with_invalid_date,
+        test_verify_red_rejects_alias_with_invalid_date,
+        test_recorder_rejects_invalid_date_with_duplicate_key_or_alias,
         test_verify_red_rejects_unreadable_ledger,
         test_recorder_rejects_unreadable_ledger,
         test_verify_red_accepts_node_with_unregistered_main_file,
