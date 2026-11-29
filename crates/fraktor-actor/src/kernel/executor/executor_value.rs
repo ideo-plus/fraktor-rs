@@ -402,18 +402,8 @@ type ReceiveTimeoutIndex = BTreeMap<(Duration, u64), (ActorKey, u32)>;
 /// The reverse of [`ReceiveTimeoutIndex`]: the row an actor stands in.
 type ReceiveTimeoutIndexed = BTreeMap<ActorKey, (Duration, u64)>;
 
-/// A `watching` or `unwatching` debug event the event stream's
-/// unsubscriber produced while the executor was borrowed, waiting to
-/// be published once the borrow ends.
-///
-/// Publishing delivers to the stream's subscribers at once, and a
-/// subscriber's handler can reach back into the same system - making
-/// a function reference, for one - which borrows the executor again.
-/// Holding the event back until the borrow ends keeps that re-entry
-/// outside it, the way Pekko's unsubscriber is a separate actor whose
-/// publication never runs inside the registration it answers.
-/// The watch change a held unsubscriber debug event carries, applied
-/// under a fresh borrow once the event has been published.
+/// The watch change a published unsubscriber debug event carries,
+/// applied under a fresh borrow once the event has been published.
 ///
 /// Whether the change still applies is read again from the bus at
 /// that moment: a subscription made after the notice was delivered
@@ -427,25 +417,99 @@ pub(crate) struct UnsubscriberFollowUp {
   owned: bool,
 }
 
+/// The debug recipients a publication still owes, shared between the
+/// executor's lane for the unsubscriber and the publication itself:
+/// emptying it from the executor's side (the system stops) ends a
+/// publication that is still being sent, without waiting for it.
+type DebugRecipients = Arc<spin::Mutex<alloc::vec::IntoIter<ActorRef>>>;
+
+/// One unsubscriber's debug publication in progress: the watch change
+/// it ends with, the notices of the same unsubscriber that wait
+/// behind it, and the recipients it still owes.
+struct DebugLane {
+  follow_up: UnsubscriberFollowUp,
+  waiting: Vec<Envelope>,
+  recipients: DebugRecipients,
+}
+
+/// A `watching` or `unwatching` debug event one unsubscriber is
+/// publishing, recipient by recipient, outside any borrow of the
+/// executor.
+///
+/// Publishing delivers to the stream's subscribers at once, and a
+/// subscriber's handler can reach back into the same system - making
+/// a function reference, for one - which borrows the executor again.
+/// Sending the event outside the borrow keeps that re-entry outside
+/// it, the way Pekko's unsubscriber is a separate actor whose
+/// publication never runs inside the registration it answers. The
+/// recipients are the ones the bus would reach, taken when the
+/// notice was delivered; the dispatcher is held weakly, so a
+/// publication outlives neither the system nor its own sending.
 pub(crate) struct PendingUnsubscriberDebug {
-  bus: EventStreamBus,
-  event: Debug,
-  follow_up: Option<UnsubscriberFollowUp>,
+  manual: Weak<ManualExecutor<ActorCell>>,
+  unsubscriber: ActorRef,
+  recipients: DebugRecipients,
+  event: Message,
+}
+
+/// What a publication leaves behind when it cannot finish on the
+/// spot: an unwind out of a subscriber's handler, or an executor
+/// another driver holds, puts the remaining work at the head of the
+/// dispatcher - the completion when every recipient was sent, the
+/// unsent rest otherwise - for the next driver to take up.
+struct PublicationGuard(Option<PendingUnsubscriberDebug>);
+
+impl Drop for PublicationGuard {
+  fn drop(&mut self) {
+    let Some(work) = self.0.take() else {
+      return;
+    };
+    if let Some(manual) = work.manual.upgrade() {
+      if work.recipients.lock().len() == 0 {
+        manual.prepend(ManualTask::CompleteDebug(work.unsubscriber.clone()));
+      } else {
+        manual.prepend(ManualTask::ResumeDebug(work));
+      }
+    }
+  }
 }
 
 impl PendingUnsubscriberDebug {
-  /// Publishes the held event to the subscribers of its stream and
-  /// returns the watch change that goes with it, if any.
+  /// Sends the event to the recipients that remain, one at a time,
+  /// holding no lock while a recipient's handler runs, and then
+  /// finishes the publication under a fresh borrow of `executor`
+  /// when it can be borrowed at once.
   ///
-  /// The watch change is applied by the caller under a fresh borrow,
-  /// after the publication: the unsubscriber of the original
-  /// publishes `watching` before it watches
-  /// (EventStreamUnsubscriber.scala:40-47), and a watch on a target
-  /// that has already ended tells the unsubscriber at once, whose own
-  /// publications would overtake this one if the watch went first.
-  pub(crate) fn publish(self) -> Option<UnsubscriberFollowUp> {
-    self.bus.publish(self.event);
-    self.follow_up
+  /// The unsubscriber of the original publishes `watching` before it
+  /// watches (EventStreamUnsubscriber.scala:40-47), and a watch on a
+  /// target that has already ended tells the unsubscriber at once,
+  /// whose own publications would overtake this one if the watch went
+  /// first; the watch change therefore applies only after the last
+  /// recipient. Returns whether the publication finished here: when
+  /// another driver holds the executor, the guard above leaves the
+  /// completion at the head of the dispatcher and the caller stops
+  /// driving. A recipient that panics unwinds to the caller, with
+  /// the unsent recipients left for the next driver.
+  pub(crate) fn publish(self, executor: Option<&spin::Mutex<Executor>>) -> bool {
+    let mut guard = PublicationGuard(Some(self));
+    if let Some(work) = guard.0.as_ref() {
+      loop {
+        let recipient = work.recipients.lock().next();
+        let Some(recipient) = recipient else {
+          break;
+        };
+        recipient.tell(work.event.clone(), recipient.clone());
+      }
+    }
+    if let Some(executor) = executor {
+      return Executor::try_lend(executor, |lent| {
+        if let Some(work) = guard.0.take() {
+          lent.complete_debug(&work.unsubscriber);
+        }
+      })
+      .is_some();
+    }
+    false
   }
 }
 
@@ -486,8 +550,7 @@ pub(crate) struct Executor {
   user_guardian_down: bool,
   guardians_told: bool,
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
-  unsubscriber_debug_in_flight: bool,
-  held_unsubscriber_notices: Vec<Envelope>,
+  debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
   user_guardian_stopping: bool,
   termination_reserved: bool,
@@ -607,8 +670,7 @@ impl Executor {
       user_guardian_down: false,
       guardians_told: false,
       pending_unsubscriber_debug: None,
-      unsubscriber_debug_in_flight: false,
-      held_unsubscriber_notices: Vec::new(),
+      debug_lanes: Vec::new(),
       system_guardian_down: false,
       user_guardian_stopping: false,
       termination_reserved: false,
@@ -3318,32 +3380,35 @@ impl Executor {
     self.pending_unsubscriber_debug.take()
   }
 
-  /// Finishes a published unsubscriber debug event: applies the
-  /// watch change it carried, unless the system has ended, and lets
-  /// the subscription notices that waited behind its publication be
-  /// delivered.
+  /// Completes the debug publication of `unsubscriber`: applies the
+  /// watch change it carried and puts the notices that waited behind
+  /// it at the head of the dispatcher, in the order they arrived,
+  /// ahead of the work the boundary has already handed over.
   ///
   /// The subscription state is read again here, so a change that a
   /// later notice or a re-entrant handler made while the event was
   /// being published is what decides: a register whose subscription
   /// is gone earns no watch, and an unregister whose subscriber has
-  /// subscribed again does not take the new watch away.
-  pub(crate) fn finish_unsubscriber_debug(&mut self, follow_up: Option<UnsubscriberFollowUp>) {
-    self.unsubscriber_debug_in_flight = false;
-    if let Some(follow_up) = follow_up {
-      if !self.is_terminated() {
-        let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
-        if follow_up.register {
-          if follow_up.owned && subscribed {
-            self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
-          }
-        } else if !subscribed {
-          self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
+  /// subscribed again does not take the new watch away. A system that
+  /// has ended applies nothing.
+  fn complete_debug(&mut self, unsubscriber: &ActorRef) {
+    let Some(position) = self.debug_lanes.iter().position(|lane| &lane.follow_up.unsubscriber == unsubscriber) else {
+      return;
+    };
+    let lane = self.debug_lanes.remove(position);
+    if !self.is_terminated() {
+      let follow_up = &lane.follow_up;
+      let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
+      if follow_up.register {
+        if follow_up.owned && subscribed {
+          self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
         }
+      } else if !subscribed {
+        self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
       }
     }
-    for envelope in core::mem::take(&mut self.held_unsubscriber_notices) {
-      self.manual.submit(ManualTask::Envelope(envelope));
+    for envelope in lane.waiting.into_iter().rev() {
+      self.manual.prepend(ManualTask::Envelope(envelope));
     }
   }
 
@@ -3381,6 +3446,14 @@ impl Executor {
     let delivered = match task {
       | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
+      | ManualTask::ResumeDebug(work) => {
+        self.pending_unsubscriber_debug = Some(work);
+        true
+      },
+      | ManualTask::CompleteDebug(unsubscriber) => {
+        self.complete_debug(&unsubscriber);
+        false
+      },
     };
     self.in_run = false;
     if self.termination_reserved {
@@ -3676,6 +3749,14 @@ impl Executor {
   /// handler for every message that reaches its handle after the terminate,
   /// where Pekko's test actor has stopped and its messages are dead letters.
   pub(crate) fn stop_all(&mut self) {
+    // A debug publication still being sent loses the recipients it
+    // has not reached and the notices that wait behind it, here, so
+    // nothing they hold is retained past the end and the publication
+    // that returns later sends nothing more.
+    for lane in self.debug_lanes.drain(..) {
+      let unsent = core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter());
+      drop(unsent);
+    }
     self.termination_reserved = false;
     self.routes_closed.store(true, Ordering::SeqCst);
     self.fatal = false;
@@ -3746,7 +3827,26 @@ impl Executor {
   /// before it changes anything, as Pekko throws to the caller, leaves the
   /// system as it was.
   pub(crate) fn lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
-    let mut guard = lock(executor);
+    Self::with_guard(executor, lock(executor), work)
+  }
+
+  /// Runs `work` on the executor behind `executor` when it can be
+  /// borrowed at once, and returns its result; returns `None`
+  /// without running anything when another driver holds the
+  /// executor. The borrow that is taken is the same as
+  /// [`lend`](Self::lend)'s: a fatal mark or a reserved termination
+  /// is settled first, and an unwind out of `work` marks the
+  /// executor as `lend`'s does.
+  pub(crate) fn try_lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> Option<R> {
+    let guard = executor.try_lock()?;
+    Some(Self::with_guard(executor, guard, work))
+  }
+
+  fn with_guard<R>(
+    executor: &spin::Mutex<Executor>,
+    mut guard: spin::MutexGuard<'_, Executor>,
+    work: impl FnOnce(&mut Executor) -> R,
+  ) -> R {
     if guard.fatal {
       guard.stop_all();
     }
@@ -3897,97 +3997,94 @@ impl Executor {
   /// guardian reports it as unhandled, and the dead letter rules take the
   /// rest, as a Pekko mailbox hands a message for a stopped actor to the dead
   /// letters provider.
-  /// Takes one subscription notice of an event stream.
-  fn take_unsubscriber_notice(
-    &mut self,
-    unsubscriber: &ActorRef,
-    subscriber: &ActorRef,
-    register: bool,
-    bus: &crate::kernel::event::EventStreamBusWeak,
-  ) {
-    // The event stream posts this notice instead of watching at once,
-    // so the subscription is read again here, at delivery: a register
-    // whose subscription is already gone adds no watch, and an
-    // unregister whose subscription is back keeps its watch, as
-    // Pekko's unsubscriber rechecks with `hasSubscriptions`. The
-    // `watching` and `unwatching` debug events are the
-    // unsubscriber's own, taken where it takes the notice, but they
-    // are not published here: publishing delivers to the stream's
-    // subscribers at once, and a subscriber's handler can reach
-    // back into this system, which borrows the executor again. The
-    // event is held instead, and the caller publishes it once this
-    // borrow ends, before the next notice is delivered, so a
-    // subscription and a full unsubscription that arrive back to
-    // back keep that order.
-    let owned = self.owns(subscriber);
-    let bus = bus.upgrade();
-    let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(subscriber));
+  /// Takes one subscription notice of an event stream, and returns
+  /// whether the delivery counts as one.
+  ///
+  /// The event stream posts this notice instead of watching at once,
+  /// so the subscription is read again here, at delivery: a register
+  /// whose subscription is already gone adds no watch, and an
+  /// unregister whose subscription is back keeps its watch, as
+  /// Pekko's unsubscriber rechecks with `hasSubscriptions`.
+  ///
+  /// With debug on, the notice starts a publication for its
+  /// unsubscriber: the event, the recipients it goes to, and the
+  /// watch change that ends it are held in the unsubscriber's lane,
+  /// and the caller publishes the event once this borrow ends. A
+  /// later notice of the same unsubscriber waits in the lane behind
+  /// the publication, so the notices of one unsubscriber take effect
+  /// in the order they were posted, while the notices of another
+  /// unsubscriber and the ordinary letters are delivered on; a
+  /// delivery that only waits in a lane does not count as one.
+  fn take_unsubscriber_notice(&mut self, recipient: ActorRef, message: Message, sender: ActorRef) -> bool {
+    let notice = message
+      .downcast_ref::<crate::kernel::event::UnsubscriberNotice>()
+      .expect("take_unsubscriber_notice is called only for a subscription notice");
+    let owned = self.owns(&notice.subscriber);
+    let bus = notice.bus.upgrade();
+    let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
     let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
-    if register {
+    if debug {
+      if let Some(lane) = self.debug_lanes.iter_mut().find(|lane| lane.follow_up.unsubscriber == notice.unsubscriber) {
+        lane.waiting.push(Envelope::new(recipient, message, sender));
+        return false;
+      }
+    }
+    if notice.register {
       if debug {
         if let Some(bus) = bus {
           let watching = alloc::format!(
             "watching {} in order to unsubscribe from EventStream when it terminates",
-            subscriber.path()
+            notice.subscriber.path()
           );
-          // The watch goes with the held event and is applied
-          // after its publication, as the original publishes
-          // `watching` before it watches; whether it still
-          // applies is read again when it is applied.
-          let follow_up = Some(UnsubscriberFollowUp {
+          let follow_up = UnsubscriberFollowUp {
             bus: bus.clone(),
-            unsubscriber: unsubscriber.clone(),
-            subscriber: subscriber.clone(),
+            unsubscriber: notice.unsubscriber.clone(),
+            subscriber: notice.subscriber.clone(),
             register: true,
             owned,
-          });
-          self.unsubscriber_debug_in_flight = true;
-          self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
-            bus,
-            event: Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &watching),
-            follow_up,
-          });
+          };
+          self.hold_unsubscriber_debug(bus, watching, follow_up);
         }
       } else if owned && subscribed {
-        self.watch(unsubscriber, subscriber);
+        self.watch(&notice.unsubscriber, &notice.subscriber);
       }
     } else if !subscribed {
       if debug {
         if let Some(bus) = bus {
-          let unwatching = alloc::format!("unwatching {}, since has no subscriptions", subscriber.path());
-          let follow_up = Some(UnsubscriberFollowUp {
+          let unwatching = alloc::format!("unwatching {}, since has no subscriptions", notice.subscriber.path());
+          let follow_up = UnsubscriberFollowUp {
             bus: bus.clone(),
-            unsubscriber: unsubscriber.clone(),
-            subscriber: subscriber.clone(),
+            unsubscriber: notice.unsubscriber.clone(),
+            subscriber: notice.subscriber.clone(),
             register: false,
             owned,
-          });
-          self.unsubscriber_debug_in_flight = true;
-          self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
-            bus,
-            event: Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &unwatching),
-            follow_up,
-          });
+          };
+          self.hold_unsubscriber_debug(bus, unwatching, follow_up);
         }
       } else {
-        self.unwatch(unsubscriber, subscriber);
+        self.unwatch(&notice.unsubscriber, &notice.subscriber);
       }
     }
+    true
+  }
+
+  /// Holds one unsubscriber debug event for publication once the
+  /// borrow ends: opens the unsubscriber's lane with the watch change
+  /// that ends the publication and the recipients the event goes to,
+  /// and leaves the publication itself waiting to be taken.
+  fn hold_unsubscriber_debug(&mut self, bus: EventStreamBus, text: String, follow_up: UnsubscriberFollowUp) {
+    let recipients: DebugRecipients = Arc::new(spin::Mutex::new(bus.debug_recipients().into_iter()));
+    let unsubscriber = follow_up.unsubscriber.clone();
+    self.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients: recipients.clone() });
+    self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
+      manual: Arc::downgrade(&self.manual),
+      unsubscriber,
+      recipients,
+      event: Message::new(Debug::new(String::from("eventStreamUnsubscriber"), 0, &text)),
+    });
   }
 
   fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) -> bool {
-    // A subscription notice waits while an earlier notice's debug
-    // event is still being published: the notices of a stream take
-    // effect in the order they were posted, and a later one must not
-    // finish before the earlier one's publication and watch change
-    // are done. The envelope is held and submitted again when the
-    // publication finishes, and this delivery does not count.
-    if self.unsubscriber_debug_in_flight
-      && envelope.message().downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some()
-    {
-      self.held_unsubscriber_notices.push(envelope);
-      return false;
-    }
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
     if message.downcast_ref::<StopDeadLetterListener>().is_some() {
@@ -3999,9 +4096,8 @@ impl Executor {
       }
       return true;
     }
-    if let Some(notice) = message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>() {
-      self.take_unsubscriber_notice(&notice.unsubscriber, &notice.subscriber, notice.register, &notice.bus);
-      return true;
+    if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
+      return self.take_unsubscriber_notice(recipient, message, sender);
     }
     if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
       let selection = selection.clone();

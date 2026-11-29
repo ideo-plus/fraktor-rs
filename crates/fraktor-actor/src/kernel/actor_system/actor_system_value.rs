@@ -646,18 +646,21 @@ impl ActorSystem {
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.
-    loop {
-      let publication = Executor::lend(&self.executor, |executor| {
-        executor.run_until_idle();
-        executor.take_unsubscriber_debug()
-      });
-      match publication {
-        | Some(publication) => {
-          let follow_up = publication.publish();
-          Executor::lend(&self.executor, |executor| executor.finish_unsubscriber_debug(follow_up));
-        },
-        | None => return,
+    let drain = |executor: &mut Executor| {
+      executor.run_until_idle();
+      executor.take_unsubscriber_debug()
+    };
+    let mut pending = Executor::lend(&self.executor, drain);
+    while let Some(publication) = pending {
+      // A publication that could not finish under a fresh borrow
+      // leaves its completion to the next driver; this drain stops
+      // here instead of borrowing against the driver that holds the
+      // executor. A drain that resumes borrows without waiting too,
+      // for the same reason.
+      if !publication.publish(Some(&self.executor)) {
+        return;
       }
+      pending = Executor::try_lend(&self.executor, drain).flatten();
     }
   }
 
@@ -690,8 +693,7 @@ impl ActorSystem {
       (delivered, executor.take_unsubscriber_debug())
     });
     if let Some(publication) = publication {
-      let follow_up = publication.publish();
-      Executor::lend(&self.executor, |executor| executor.finish_unsubscriber_debug(follow_up));
+      publication.publish(Some(&self.executor));
     }
     delivered
   }

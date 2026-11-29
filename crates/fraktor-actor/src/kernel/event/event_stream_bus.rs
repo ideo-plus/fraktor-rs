@@ -158,6 +158,12 @@ impl EventStreamBus {
     }
   }
 
+  /// Returns the subscribers a debug event published on this bus
+  /// would reach, in the order publishing would reach them.
+  pub(crate) fn debug_recipients(&self) -> alloc::vec::Vec<ActorRef> {
+    self.state.lock().recipients_of(EventClass::of::<crate::kernel::actor::Logging::Debug>())
+  }
+
   /// Returns a weak handle to the shared state of this table.
   ///
   /// A subscriber that the table itself retains must not hold the table by a

@@ -272,18 +272,16 @@ impl WeakActorSystem {
     // can outlive the strong system handle, which the publisher is
     // allowed to drop from a subscriber's handler.
     let executor = self.upgrade();
-    loop {
-      let publication = Executor::lend(&executor, |executor| {
-        executor.run_until_idle();
-        executor.take_unsubscriber_debug()
-      });
-      match publication {
-        | Some(publication) => {
-          let follow_up = publication.publish();
-          Executor::lend(&executor, |executor| executor.finish_unsubscriber_debug(follow_up));
-        },
-        | None => return,
+    let drain = |executor: &mut Executor| {
+      executor.run_until_idle();
+      executor.take_unsubscriber_debug()
+    };
+    let mut pending = Executor::lend(&executor, drain);
+    while let Some(publication) = pending {
+      if !publication.publish(Some(&executor)) {
+        return;
       }
+      pending = Executor::try_lend(&executor, drain).flatten();
     }
   }
 
@@ -320,8 +318,7 @@ impl WeakActorSystem {
       (delivered, executor.take_unsubscriber_debug())
     });
     if let Some(publication) = publication {
-      let follow_up = publication.publish();
-      Executor::lend(&executor, |executor| executor.finish_unsubscriber_debug(follow_up));
+      publication.publish(Some(&executor));
     }
     delivered
   }
