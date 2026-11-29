@@ -67,22 +67,21 @@ def _is_int(value):
     return type(value) is int
 
 
-def _approved_count(records, kind):
-    """Count records passing the existing approval checks, or None."""
+def _approved_names(records, kind):
+    """Return (stripped names, True) for valid approved records, else (None, False)."""
     import excluded_approvals
 
     if records is None:
-        return 0
+        return [], True
     if not isinstance(records, list):
-        return None
+        return None, False
     names = []
-    count = 0
     for record in records:
         if not isinstance(record, dict):
-            return None
+            return None, False
         name = record.get("name")
         if not (isinstance(name, str) and name.strip()):
-            return None
+            return None, False
         names.append(name.strip())
         if kind == "excluded":
             valid = (isinstance(record.get("reason"), str) and bool(record["reason"].strip())
@@ -92,12 +91,15 @@ def _approved_count(records, kind):
                          for k in ("name", "reason", "alternative"))
                      and excluded_approvals.is_approved_by_human(record))
         if not valid:
-            return None
-        count += 1
+            return None, False
     if len(names) != len(set(names)):
-        return None
-    return count
+        return None, False
+    return names, True
 
+def _approved_count(records, kind):
+    """Count records passing the existing approval checks, or None."""
+    names, valid = _approved_names(records, kind)
+    return len(names) if valid else None
 
 def _crate_dir(repo_root, test_file):
     current = (repo_root / test_file).parent
@@ -293,12 +295,15 @@ def _check_overlaps(data, prefix, errors):
                                    "the main file and in rust." + OUTSIDE)
 
 
-def _check_counts(node, cases, computed, original_cases, prefix, errors):
+def _check_counts(node, cases, computed, original_cases, prefix, errors,
+                  carried_count=0, candidate=False):
     """Check the recorded counts against the computed ported count."""
     total, ported, passing = cases.get("total"), cases.get("ported"), cases.get("passing")
     for key, value in (("total", total), ("ported", ported), ("passing", passing)):
         if value is not None and not _is_int(value):
             errors.append(prefix + f"cases.{key} must be an integer or null, got {value!r}")
+    if candidate:
+        ported = passing = None
     if _is_int(ported) and ported != computed:
         errors.append(prefix + f"cases.ported is {ported} but the ledger equation gives {computed}")
     if _is_int(ported) and _is_int(total) and ported > total:
@@ -329,9 +334,11 @@ def _check_counts(node, cases, computed, original_cases, prefix, errors):
         errors.append(prefix + f"a green node needs cases.total == ported + approved "
                                f"excluded + approved not_built ({total} != {ported} + "
                                f"{excluded_count} + {not_built_count})")
+    if ported < carried_count:
+        errors.append(prefix + f"cases.ported {ported} is below the carried count {carried_count}")
 
 
-def check_node(node, repo_root, pekko_root, source_verified):
+def check_node(node, repo_root, pekko_root, source_verified, completion=False):
     """Return the static violations of one ledger node (list of strings)."""
     repo_root = Path(repo_root)
     prefix = f"{node.get('id')}: "
@@ -366,7 +373,7 @@ def check_node(node, repo_root, pekko_root, source_verified):
         # With exception fields the files are the evidence, so a missing
         # main file is a violation.
         carried_raw = cases.get("carried")
-        if outside or not_counted or (isinstance(carried_raw, list) and carried_raw):
+        if outside or not_counted or completion or (isinstance(carried_raw, list) and carried_raw):
             errors.append(prefix + f"main test file {test_file} is missing or unreadable")
         return errors
     deducted = _check_not_counted(not_counted, [t.name for t in main_tests], prefix, errors)
@@ -381,16 +388,29 @@ def check_node(node, repo_root, pekko_root, source_verified):
                 "carried_names": carried_names, "main_tests": main_tests,
                 "deducted": deducted, "original_cases": original_cases}
         _check_overlaps(data, prefix, errors)
+    if completion:
+        import mixed_completion
+        errors.extend(mixed_completion.category_overlap_errors(cases, prefix))
+        if not outside:
+            _total, original_cases = mixed_completion.original_case_total(
+                node.get("id"), pekko_root, source_verified, prefix, errors)
+        for kind in ("excluded", "not_built"):
+            _names, valid = _approved_names(cases.get(kind), kind)
+            if not valid:
+                errors.append(prefix + f"cases.{kind} has an unapproved or duplicate record")
     computed = len(main_tests) - len(deducted) + (len(outside) if outside else 0) + carried_external
-    _check_counts(node, cases, computed, original_cases, prefix, errors)
+    _check_counts(node, cases, computed, original_cases, prefix, errors,
+                  carried_count=len(carried_names),
+                  candidate=completion and node.get("status") != "green")
     return errors
 
 
-def check_nodes(nodes, repo_root, pekko_root):
+def check_nodes(nodes, repo_root, pekko_root, completion_ids=None):
     """Run check_node over all nodes, verifying the original source once."""
     repo_root = Path(repo_root)
     pekko_root = Path(pekko_root)
-    needs_source = any(
+    completion_ids = set(completion_ids or ())
+    needs_source = bool(completion_ids) or any(
         isinstance(n, dict) and isinstance(n.get("rust"), dict)
         and isinstance(n["rust"].get(OUTSIDE), list) and bool(n["rust"][OUTSIDE])
         for n in nodes)
@@ -412,5 +432,6 @@ def check_nodes(nodes, repo_root, pekko_root):
         if not isinstance(node, dict):
             errors.append(f"ledger node is not a mapping: {node!r}")
             continue
-        errors.extend(check_node(node, repo_root, pekko_root, source_verified))
+        errors.extend(check_node(node, repo_root, pekko_root, source_verified,
+                                 completion=node.get("id") in completion_ids))
     return errors

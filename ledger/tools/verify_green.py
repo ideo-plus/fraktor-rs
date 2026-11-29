@@ -247,6 +247,17 @@ def _response_info(argv: list[str], crate_source: str | None) -> dict:
     return info
 
 
+def _is_mixed_row(node: dict) -> bool:
+    """A row mixing ported cases with approved categories or carried cases.
+
+    The mixed completion conditions apply to these rows only; a plain
+    row keeps the legacy gate-only behaviour.
+    """
+    cases = node.get("cases") if isinstance(node.get("cases"), dict) else {}
+    return any(isinstance(cases.get(key), list) and bool(cases[key])
+               for key in ("excluded", "not_built", "carried"))
+
+
 def _static_targets(argv: list[str], crate: str, crate_source: str | None):
     """Resolve the ledger rows in scope and run the shared static check.
 
@@ -258,44 +269,54 @@ def _static_targets(argv: list[str], crate: str, crate_source: str | None):
     """
     ledger = Path("ledger/nodes.yaml")
     if not ledger.is_file():
-        return False, "", []
+        return False, "", [], set(), False
     try:
         import ledger_case_check
     except ImportError:
-        return False, "", []
+        return False, "", [], set(), False
     nodes, error = ledger_case_check.load_ledger(str(ledger))
     if error is not None:
-        return True, error, []
+        return True, error, [], set(), False
     info = _response_info(argv, crate_source)
     response_node = info.get("node")
     if response_node:
         matches = ledger_case_check.find_node(nodes, response_node)
         if len(matches) != 1:
-            return True, f"{response_node}: the ledger has {len(matches)} rows with this id", []
+            return True, f"{response_node}: the ledger has {len(matches)} rows with this id", [], set(), False
         target = matches[0]
         rust = target.get("rust") if isinstance(target.get("rust"), dict) else {}
         if rust.get("crate") is not None and rust.get("crate") != crate:
             return True, (f"{response_node}: response crate {crate} does not match "
-                          f"the ledger crate {rust.get('crate')}"), []
+                          f"the ledger crate {rust.get('crate')}"), [], set(), False
         if (info.get("test_file") and rust.get("test_file") is not None
                 and rust.get("test_file") != info["test_file"]):
             return True, (f"{response_node}: response test_file {info['test_file']} does not "
-                          f"match the ledger test_file {rust.get('test_file')}"), []
+                          f"match the ledger test_file {rust.get('test_file')}"), [], set(), False
         targets = [target]
     elif crate_source == "ledger":
         targets = [n for n in nodes if isinstance(n, dict) and n.get("status") == "red"
                    and isinstance(n.get("rust"), dict) and n["rust"].get("crate") == crate]
         if len(targets) != 1:
-            return True, f"ledger fallback row for crate {crate} is not unique", []
+            return True, f"ledger fallback row for crate {crate} is not unique", [], set(), False
     else:
         targets = [n for n in nodes if isinstance(n, dict)
                    and isinstance(n.get("rust"), dict) and n["rust"].get("crate") == crate]
     import pekko_baseline
 
-    errors = ledger_case_check.check_nodes(targets, Path.cwd(), pekko_baseline.source_root())
+    single = bool(response_node) or crate_source == "ledger"
+    if single:
+        completion_ids = {targets[0].get("id")} if targets and _is_mixed_row(targets[0]) else set()
+    else:
+        # A crate-wide check completes only the rows already saved as
+        # green; a partial row of the same crate is not forced to
+        # complete.
+        completion_ids = {n.get("id") for n in targets
+                          if n.get("status") == "green" and _is_mixed_row(n)}
+    errors = ledger_case_check.check_nodes(targets, Path.cwd(), pekko_baseline.source_root(),
+                                           completion_ids=completion_ids)
     if errors:
-        return True, "; ".join(errors), targets
-    return False, "", targets
+        return True, "; ".join(errors), targets, completion_ids, single
+    return False, "", targets, completion_ids, single
 
 
 def _outside_evidence(crate: str, targets: list[dict]) -> tuple[bool, bool, str]:
@@ -352,6 +373,14 @@ def _outside_evidence(crate: str, targets: list[dict]) -> tuple[bool, bool, str]
     return True, False, ""
 
 
+
+def _completion_for_single(crate: str, target: dict):
+    """Delegate to mixed_completion (kept in its own module for size)."""
+    import mixed_completion
+
+    return mixed_completion.completion_for_single(crate, target)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     crate, notes, crate_source = resolve_crate(argv)
@@ -360,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
                           "detail": "cannot determine target crate: " + notes}))
         return 0
 
-    ledger_rejected, static_detail, targets = _static_targets(argv, crate, crate_source)
+    ledger_rejected, static_detail, targets, _completion_ids, single = _static_targets(
+        argv, crate, crate_source)
     if ledger_rejected:
         print(json.dumps({"all_pass": False, "ledger_rejected": True, "crate": crate,
                           "crate_source": crate_source, "detail": static_detail},
@@ -372,6 +402,20 @@ def main(argv: list[str] | None = None) -> int:
                           "crate_source": crate_source, "detail": evidence_detail},
                          ensure_ascii=False))
         return 0
+    completion = None
+    if single and len(targets) == 1 and targets[0].get("id") in _completion_ids:
+        kind, payload = _completion_for_single(crate, targets[0])
+        if kind == "rejected":
+            print(json.dumps({"all_pass": False, "ledger_rejected": True, "crate": crate,
+                              "crate_source": crate_source, "detail": payload},
+                             ensure_ascii=False))
+            return 0
+        if kind == "ordinary":
+            print(json.dumps({"all_pass": False, "ledger_rejected": False, "crate": crate,
+                              "crate_source": crate_source, "detail": payload},
+                             ensure_ascii=False))
+            return 0
+        completion = payload
 
     gates = {
         "test": run(["cargo", "test", "-p", crate]),
@@ -383,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
     all_pass = evidence_ok and all(g["result"] in ("pass", "not_installed") for g in gates.values())
     result = {"all_pass": all_pass, "crate": crate, "crate_source": crate_source,
               "ledger_rejected": False, "gates": gates}
+    if completion is not None:
+        result.update(completion)
     if not evidence_ok:
         result["detail"] = evidence_detail
     print(json.dumps(result, ensure_ascii=False))
