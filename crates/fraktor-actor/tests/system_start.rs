@@ -417,6 +417,32 @@ fn watch_events(logs: &Mutex<Vec<String>>, target: &ActorRef) -> Vec<&'static st
 }
 
 #[test]
+fn watching_debug_subscriber_can_create_a_function_ref_in_the_same_system() {
+  use std::panic::{catch_unwind, AssertUnwindSafe};
+
+  let mut system = ActorSystem::new("DebugReentry", Arc::new(ChannelBoundary::new()));
+  let weak = system.downgrade();
+  let stream = EventStream::new(weak.clone(), true);
+  stream.start_unsubscriber();
+  let actor = system.actor_of(echo_actor_props());
+  let watching = format!("watching {} ", actor.path());
+  let count = Arc::new(AtomicUsize::new(0));
+  let received = count.clone();
+  let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with(&watching)) {
+      let _ = weak.function_ref("created_in_debug", |_: &ActorRef, _: Message| {});
+      received.fetch_add(1, Ordering::Relaxed);
+    }
+  });
+  stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  system.run_until_idle();
+
+  stream.subscribe(Some(actor), EventClass::of::<i32>()).unwrap();
+  let dispatched = catch_unwind(AssertUnwindSafe(|| system.run_until_idle()));
+  assert_eq!((dispatched.is_ok(), system.is_terminated(), count.load(Ordering::Relaxed)), (true, false, 1));
+}
+
+#[test]
 fn debug_stream_reports_watching_before_unwatching_for_back_to_back_changes() {
   let mut system = ActorSystem::new("DebugOrder", Arc::new(ChannelBoundary::new()));
   let (stream, logs) = recorded_debug_stream(&mut system);
