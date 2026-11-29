@@ -906,12 +906,15 @@ fn panic_on_first_watching<const N: usize>(
   stream: &EventStream,
   target: &ActorRef,
   names: [&str; N],
+  on_resume: impl Fn() + Send + Sync + 'static,
 ) -> Arc<Mutex<[usize; N]>> {
   let prefix = format!("watching {} ", target.path());
   let deliveries = Arc::new(Mutex::new([0; N]));
+  let on_resume = Arc::new(on_resume);
   for (index, name) in names.into_iter().enumerate() {
     let prefix = prefix.clone();
     let counts = deliveries.clone();
+    let on_resume = on_resume.clone();
     let recipient = system.function_ref(name, move |_: &ActorRef, message: Message| {
       if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with(&prefix)) {
         let first = {
@@ -923,6 +926,7 @@ fn panic_on_first_watching<const N: usize>(
         if first {
           panic!("first watching recipient failed");
         }
+        on_resume();
       }
     });
     stream.subscribe(Some(recipient), EventClass::of::<Debug>()).unwrap();
@@ -938,7 +942,7 @@ fn watching_resumes_at_each_unsent_recipient_after_a_subscriber_panics() {
     let stream = EventStream::new(system.downgrade(), true);
     stream.start_unsubscriber();
     let target = system.actor_of(echo_actor_props());
-    let deliveries = panic_on_first_watching(&mut system, &stream, &target, ["one", "two", "three"]);
+    let deliveries = panic_on_first_watching(&mut system, &stream, &target, ["one", "two", "three"], || {});
     let class = EventClass::of::<i32>();
     stream.subscribe(Some(target.clone()), class).unwrap();
     let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
@@ -1022,7 +1026,7 @@ fn step_after_watching_panic(use_weak: bool, queue_echo: bool) -> (bool, usize) 
   let reply = system.function_ref("reply", move |_: &ActorRef, _: Message| {
     count.fetch_add(1, Ordering::SeqCst);
   });
-  let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"]);
+  let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"], || {});
   stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
   let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
   assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
@@ -1042,4 +1046,58 @@ fn run_one_resuming_debug_only_reports_no_delivery() {
 #[test]
 fn run_one_resuming_debug_with_a_queued_message_delivers_it() {
   assert_eq!([false, true].map(|weak| step_after_watching_panic(weak, true)), [(true, 1); 2]);
+}
+
+#[test]
+fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
+  within_debug_deadline(|| {
+    let results = [false, true].map(|use_weak| {
+      let mut system = ActorSystem::new("ResumeConcurrent", Arc::new(ChannelBoundary::new()));
+      let weak = system.downgrade();
+      let stream = EventStream::new(weak.clone(), true);
+      stream.start_unsubscriber();
+      let target = system.actor_of(echo_actor_props());
+      let (debug_entered, wait_for_debug) = std::sync::mpsc::channel();
+      let (reply_entered, wait_for_reply) = std::sync::mpsc::channel();
+      let (release_reply, wait_for_return) = std::sync::mpsc::channel();
+      let wait_for_reply = Mutex::new(wait_for_reply);
+      let wait_for_return = Mutex::new(wait_for_return);
+      let reply = system.function_ref("blockingReply", move |_: &ActorRef, _: Message| {
+        reply_entered.send(()).unwrap();
+        wait_for_return.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("resuming driver did not return");
+      });
+      let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"], move || {
+        debug_entered.send(()).unwrap();
+        wait_for_reply.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("second driver did not enter reply");
+      });
+      let class = EventClass::of::<i32>();
+      stream.subscribe(Some(target.clone()), class).unwrap();
+      let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
+      assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
+
+      let echo = target.clone();
+      let second_driver = weak.clone();
+      let second = std::thread::spawn(move || {
+        wait_for_debug.recv_timeout(DEBUG_WAIT).expect("Debug publication did not resume");
+        echo.tell(1_i32, reply);
+        second_driver.run_one()
+      });
+      let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if use_weak {
+          weak.run_one()
+        } else {
+          system.run_one()
+        }
+      }));
+      release_reply.send(()).unwrap();
+      assert!(second.join().unwrap());
+      system.run_until_idle();
+      assert_eq!(*attempts.lock().unwrap(), [1, 1]);
+      system.stop(&target);
+      system.run_until_idle();
+      assert!(!stream.unsubscribe(Some(target), class).unwrap());
+      result.ok()
+    });
+    assert_eq!(results, [Some(false); 2], "strong and weak run_one must return without a delivery");
+  });
 }
