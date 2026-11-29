@@ -633,3 +633,110 @@ fn run_one_leaves_a_notice_posted_during_the_call_for_the_next_one() {
     assert!(!run());
   }
 }
+
+const DEBUG_WAIT: Duration = Duration::from_secs(5);
+
+/// Pause the driver before recording the first matching Debug line. Other
+/// publications can enter the same callback while that driver is waiting.
+fn pause_debug(
+  system: &mut ActorSystem,
+  stream: &EventStream,
+  prefix: String,
+  logs: Arc<Mutex<Vec<String>>>,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+  use std::sync::mpsc::channel;
+  let (entered, arrival) = channel();
+  let (resume, release) = channel();
+  let release = Mutex::new(Some(release));
+  let collector = system.function_ref("pausingCollector", move |_: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      if debug.message().starts_with(&prefix) {
+        let gate = release.lock().unwrap().take();
+        if let Some(gate) = gate {
+          entered.send(()).unwrap();
+          gate.recv_timeout(DEBUG_WAIT).expect("driver was not released");
+        }
+      }
+      logs.lock().unwrap().push(debug.message().to_owned());
+    }
+  });
+  stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  system.run_until_idle();
+  (arrival, resume)
+}
+
+#[test]
+fn stale_unregister_preserves_the_resubscribed_watch() {
+  let mut system = ActorSystem::new("Resubscribed", Arc::new(ChannelBoundary::new()));
+  let weak = system.downgrade();
+  let stream = EventStream::new(weak.clone(), true);
+  stream.start_unsubscriber();
+  let target = system.actor_of(echo_actor_props());
+  let logs = Arc::new(Mutex::new(Vec::new()));
+  let (arrival, resume) = pause_debug(&mut system, &stream, format!("unwatching {},", target.path()), logs.clone());
+  let class = EventClass::of::<i32>();
+  stream.subscribe(Some(target.clone()), class).unwrap();
+  system.run_until_idle();
+  stream.unsubscribe_all(Some(target.clone())).unwrap();
+  let driver = std::thread::spawn(move || weak.run_until_idle());
+  arrival.recv_timeout(DEBUG_WAIT).unwrap();
+  assert!(stream.subscribe(Some(target.clone()), class).unwrap());
+  system.run_one();
+  resume.send(()).unwrap();
+  driver.join().unwrap();
+  logs.lock().unwrap().clear();
+  system.stop(&target);
+  system.run_until_idle();
+  let line = format!("unsubscribing {} from all channels", target.path());
+  let count = logs.lock().unwrap().iter().filter(|msg| *msg == &line).count();
+  assert_eq!((count, stream.unsubscribe(Some(target), class).unwrap()), (1, false));
+}
+
+#[test]
+fn concurrent_unregister_follows_register() {
+  let mut system = ActorSystem::new("RegistrationOrder", Arc::new(ChannelBoundary::new()));
+  let weak = system.downgrade();
+  let stream = EventStream::new(weak.clone(), true);
+  let (observer, notices) = termination_recorder(&mut system);
+  assert!(stream.init_unsubscriber(observer));
+  let target = system.actor_of(echo_actor_props());
+  let logs = Arc::new(Mutex::new(Vec::new()));
+  let (arrival, resume) = pause_debug(&mut system, &stream, format!("watching {} ", target.path()), logs.clone());
+  stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+  let driver = std::thread::spawn(move || weak.run_until_idle());
+  arrival.recv_timeout(DEBUG_WAIT).unwrap();
+  stream.unsubscribe_all(Some(target.clone())).unwrap();
+  system.run_one();
+  resume.send(()).unwrap();
+  driver.join().unwrap();
+  system.stop(&target);
+  system.run_until_idle();
+  let count = notices.lock().unwrap().iter().filter(|actor| *actor == &target).count();
+  assert_eq!((watch_events(&logs, &target), count), (vec!["watching", "unwatching"], 0));
+}
+
+#[test]
+fn weak_drivers_return_when_the_system_drops_during_watching() {
+  let returned = [false, true].map(|drain| {
+    let mut system = ActorSystem::new("DropDuringDebug", Arc::new(ChannelBoundary::new()));
+    let weak = system.downgrade();
+    let stream = EventStream::new(weak.clone(), true);
+    stream.start_unsubscriber();
+    let target = system.actor_of(echo_actor_props());
+    let (arrival, resume) =
+      pause_debug(&mut system, &stream, format!("watching {} ", target.path()), Arc::new(Mutex::new(Vec::new())));
+    stream.subscribe(Some(target), EventClass::of::<i32>()).unwrap();
+    let driver = std::thread::spawn(move || {
+      if drain {
+        weak.run_until_idle();
+      } else {
+        weak.run_one();
+      }
+    });
+    arrival.recv_timeout(DEBUG_WAIT).unwrap();
+    drop(system);
+    resume.send(()).unwrap();
+    driver.join().is_ok()
+  });
+  assert_eq!(returned, [true, true], "run_one and run_until_idle should return");
+}
