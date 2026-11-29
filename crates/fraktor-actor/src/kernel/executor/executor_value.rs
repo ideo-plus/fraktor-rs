@@ -42,7 +42,7 @@ use crate::kernel::{
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
-    Logging::{Error, EventSink, Info, Warning},
+    Logging::{Debug, Error, EventSink, Info, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
   },
@@ -53,7 +53,7 @@ use crate::kernel::{
     ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
     UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
-  event::{DeadLetterListener, EventStream},
+  event::{DeadLetterListener, EventStream, EventStreamBus},
   executor::{ActorCell, ArrivalNotice, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
   message::{Envelope, Message},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
@@ -402,6 +402,117 @@ type ReceiveTimeoutIndex = BTreeMap<(Duration, u64), (ActorKey, u32)>;
 /// The reverse of [`ReceiveTimeoutIndex`]: the row an actor stands in.
 type ReceiveTimeoutIndexed = BTreeMap<ActorKey, (Duration, u64)>;
 
+/// The watch change a published unsubscriber debug event carries,
+/// applied under a fresh borrow once the event has been published.
+///
+/// Whether the change still applies is read again from the bus at
+/// that moment: a subscription made after the notice was delivered
+/// keeps the watch its own register earned, and a registration whose
+/// subscription is already gone earns no watch.
+pub(crate) struct UnsubscriberFollowUp {
+  bus: EventStreamBus,
+  unsubscriber: ActorRef,
+  subscriber: ActorRef,
+  register: bool,
+  owned: bool,
+}
+
+/// The debug recipients a publication still owes, shared between the
+/// executor's lane for the unsubscriber and the publication itself:
+/// emptying it from the executor's side (the system stops) ends a
+/// publication that is still being sent, without waiting for it.
+type DebugRecipients = Arc<spin::Mutex<alloc::vec::IntoIter<ActorRef>>>;
+
+/// One unsubscriber's debug publication in progress: the watch change
+/// it ends with, the notices of the same unsubscriber that wait
+/// behind it, and the recipients it still owes.
+struct DebugLane {
+  follow_up: UnsubscriberFollowUp,
+  waiting: Vec<Envelope>,
+  recipients: DebugRecipients,
+}
+
+/// A `watching` or `unwatching` debug event one unsubscriber is
+/// publishing, recipient by recipient, outside any borrow of the
+/// executor.
+///
+/// Publishing delivers to the stream's subscribers at once, and a
+/// subscriber's handler can reach back into the same system - making
+/// a function reference, for one - which borrows the executor again.
+/// Sending the event outside the borrow keeps that re-entry outside
+/// it, the way Pekko's unsubscriber is a separate actor whose
+/// publication never runs inside the registration it answers. The
+/// recipients are the ones the bus would reach, taken when the
+/// notice was delivered; the dispatcher is held weakly, so a
+/// publication outlives neither the system nor its own sending.
+pub(crate) struct PendingUnsubscriberDebug {
+  manual: Weak<ManualExecutor<ActorCell>>,
+  unsubscriber: ActorRef,
+  recipients: DebugRecipients,
+  event: Message,
+}
+
+/// What a publication leaves behind when it cannot finish on the
+/// spot: an unwind out of a subscriber's handler, or an executor
+/// another driver holds, puts the remaining work at the head of the
+/// dispatcher - the completion when every recipient was sent, the
+/// unsent rest otherwise - for the next driver to take up.
+struct PublicationGuard(Option<PendingUnsubscriberDebug>);
+
+impl Drop for PublicationGuard {
+  fn drop(&mut self) {
+    let Some(work) = self.0.take() else {
+      return;
+    };
+    if let Some(manual) = work.manual.upgrade() {
+      if work.recipients.lock().len() == 0 {
+        manual.prepend(ManualTask::CompleteDebug(work.unsubscriber.clone()));
+      } else {
+        manual.prepend(ManualTask::ResumeDebug(work));
+      }
+    }
+  }
+}
+
+impl PendingUnsubscriberDebug {
+  /// Sends the event to the recipients that remain, one at a time,
+  /// holding no lock while a recipient's handler runs, and then
+  /// finishes the publication under a fresh borrow of `executor`
+  /// when it can be borrowed at once.
+  ///
+  /// The unsubscriber of the original publishes `watching` before it
+  /// watches (EventStreamUnsubscriber.scala:40-47), and a watch on a
+  /// target that has already ended tells the unsubscriber at once,
+  /// whose own publications would overtake this one if the watch went
+  /// first; the watch change therefore applies only after the last
+  /// recipient. Returns whether the publication finished here: when
+  /// another driver holds the executor, the guard above leaves the
+  /// completion at the head of the dispatcher and the caller stops
+  /// driving. A recipient that panics unwinds to the caller, with
+  /// the unsent recipients left for the next driver.
+  pub(crate) fn publish(self, executor: Option<&spin::Mutex<Executor>>) -> bool {
+    let mut guard = PublicationGuard(Some(self));
+    if let Some(work) = guard.0.as_ref() {
+      loop {
+        let recipient = work.recipients.lock().next();
+        let Some(recipient) = recipient else {
+          break;
+        };
+        recipient.tell(work.event.clone(), recipient.clone());
+      }
+    }
+    if let Some(executor) = executor {
+      return Executor::try_lend(executor, |lent| {
+        if let Some(work) = guard.0.take() {
+          lent.complete_debug(&work.unsubscriber);
+        }
+      })
+      .is_some();
+    }
+    false
+  }
+}
+
 pub(crate) struct Executor {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
@@ -415,6 +526,7 @@ pub(crate) struct Executor {
   watchers: Vec<(ActorRef, ActorRef)>,
   pending_terminations: Vec<Arc<PendingTermination>>,
   function_refs: Vec<ActorRef>,
+  owned_function_keys: alloc::collections::BTreeSet<(u64, u32)>,
   catcher: Option<Arc<dyn FailureCatcher>>,
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
   event_stream: Option<EventStream>,
@@ -436,6 +548,9 @@ pub(crate) struct Executor {
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
+  guardians_told: bool,
+  pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
+  debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
   user_guardian_stopping: bool,
   termination_reserved: bool,
@@ -526,6 +641,7 @@ impl Executor {
       watchers: Vec::new(),
       pending_terminations: Vec::new(),
       function_refs: Vec::new(),
+      owned_function_keys: alloc::collections::BTreeSet::new(),
       catcher: None,
       event_sink: Arc::new(spin::Mutex::new(None)),
       event_stream: None,
@@ -547,6 +663,9 @@ impl Executor {
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
+      guardians_told: false,
+      pending_unsubscriber_debug: None,
+      debug_lanes: Vec::new(),
       system_guardian_down: false,
       user_guardian_stopping: false,
       termination_reserved: false,
@@ -702,6 +821,26 @@ impl Executor {
     target.system_key() == self.manual.key()
   }
 
+  /// Returns whether `target` is an actor or a function reference this
+  /// executor created.
+  ///
+  /// A mailbox reference is this system's when its executor key matches,
+  /// which stays true after the actor stops. A function reference posts
+  /// to its own boundary, so it is recognised by the keys this executor
+  /// recorded when it created the reference; the record is kept after
+  /// the reference stops, for the same reason. The dead letters handle
+  /// and the reply address of an `ask` are created in neither way, so
+  /// they are not this system's by this measure.
+  pub(crate) fn owns(&self, target: &ActorRef) -> bool {
+    self.is_local(target) || self.owned_function_keys.contains(&target.key())
+  }
+
+  /// Takes the running dead letter listener, if there is one, leaving
+  /// none in its place.
+  pub(crate) fn take_dead_letter_listener(&mut self) -> Option<ActorRef> {
+    self.dead_letter_listener.take()
+  }
+
   /// Creates the boundary of a function reference, which tells a waiting
   /// caller when its handler has run.
   fn function_boundary(&self, boundary: FunctionBoundary) -> Arc<dyn ShardBoundary> {
@@ -751,7 +890,11 @@ impl Executor {
   #[cfg(feature = "test-support")]
   pub(crate) fn weak_system(&self) -> crate::kernel::actor_system::WeakActorSystem {
     let handle = self.self_handle.clone().expect("the actor system handed its handle to its executor");
-    crate::kernel::actor_system::WeakActorSystem::new(self.root.root().name().to_string(), handle)
+    crate::kernel::actor_system::WeakActorSystem::new(
+      self.root.root().name().to_string(),
+      handle,
+      Arc::downgrade(&self.boundary),
+    )
   }
 
   fn create_dead_letters(root: &ActorPath, shared: Arc<DeadLettersShared>) -> ActorRef {
@@ -926,6 +1069,7 @@ impl Executor {
     let boundary = self.function_boundary(FunctionBoundary::new(Arc::new(handler)));
     let reference = next_actor_ref(path, boundary);
     self.function_refs.push(reference.clone());
+    self.owned_function_keys.insert(reference.key());
     reference
   }
 
@@ -1647,6 +1791,18 @@ impl Executor {
 
   fn reserve_termination(&mut self) {
     self.termination_reserved = true;
+    // The guardians are told at the moment the end is reserved, which
+    // is after the last child of the user guardian has ended, and in
+    // the order user, system, root: a Pekko guardian waits for its
+    // children before `finishTerminate` tells its watchers
+    // (FaultHandling.scala:180-211, :247-266). The flag is what a
+    // later watch reads to know the guardians are already told.
+    if !self.guardians_told {
+      self.guardians_told = true;
+      for guardian in [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()] {
+        self.notify_watchers(&guardian, true, false);
+      }
+    }
   }
 
   /// Stops the user guardian: every top-level actor is asked to stop the
@@ -2967,6 +3123,7 @@ impl Executor {
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
     let reference = next_actor_ref(path, boundary);
     self.function_refs.push(reference.clone());
+    self.owned_function_keys.insert(reference.key());
     self.function_parents.push((reference.clone(), parent.clone()));
     FunctionRef::new(reference)
   }
@@ -3064,7 +3221,7 @@ impl Executor {
   /// reported at once, as `watch` does.
   pub(crate) fn function_ref_watch(&mut self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
     let watcher = watcher.as_actor_ref();
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       if !self
         .function_watching
         .iter()
@@ -3128,7 +3285,7 @@ impl Executor {
         target.path()
       );
     }
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       if !self
         .watchers
         .iter()
@@ -3139,6 +3296,23 @@ impl Executor {
     } else {
       self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), None);
     }
+  }
+
+  /// Returns whether `target` is one of this executor's three
+  /// guardians and its watchers have not been told yet.
+  ///
+  /// A guardian has no cell and no function reference, so the ordinary
+  /// liveness test calls it dead; it stays watchable until the
+  /// reservation of the end tells its watchers, which is what keeps a
+  /// guardian's event stream subscription, and a watch made while its
+  /// last child is stopping, in place until that moment. A reference
+  /// that merely shares a guardian's name, and a guardian of another
+  /// system, are not this executor's guardian.
+  fn is_untold_guardian(&self, target: &ActorRef) -> bool {
+    !self.guardians_told
+      && [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()]
+        .iter()
+        .any(|guardian| Self::same_watch_target(target, guardian))
   }
 
   /// Registers `watcher` for `target` with a custom notice message,
@@ -3171,7 +3345,7 @@ impl Executor {
       },
     }
     self.watch_messages.push((watcher.clone(), target.clone(), message.clone()));
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       self.watchers.push((watcher.clone(), target.clone()));
     } else {
       self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), Some(message));
@@ -3210,6 +3384,51 @@ impl Executor {
         return;
       };
       self.run_task(task, None);
+      // A pending unsubscriber debug event ends this borrow: the
+      // caller publishes it outside the borrow and then resumes the
+      // drain, so the notices that follow are delivered after the
+      // publication, in order.
+      if self.pending_unsubscriber_debug.is_some() {
+        return;
+      }
+    }
+  }
+
+  /// Takes the unsubscriber debug event waiting to be published, if
+  /// one is waiting.
+  pub(crate) fn take_unsubscriber_debug(&mut self) -> Option<PendingUnsubscriberDebug> {
+    self.pending_unsubscriber_debug.take()
+  }
+
+  /// Completes the debug publication of `unsubscriber`: applies the
+  /// watch change it carried and puts the notices that waited behind
+  /// it at the head of the dispatcher, in the order they arrived,
+  /// ahead of the work the boundary has already handed over.
+  ///
+  /// The subscription state is read again here, so a change that a
+  /// later notice or a re-entrant handler made while the event was
+  /// being published is what decides: a register whose subscription
+  /// is gone earns no watch, and an unregister whose subscriber has
+  /// subscribed again does not take the new watch away. A system that
+  /// has ended applies nothing.
+  fn complete_debug(&mut self, unsubscriber: &ActorRef) {
+    let Some(position) = self.debug_lanes.iter().position(|lane| &lane.follow_up.unsubscriber == unsubscriber) else {
+      return;
+    };
+    let lane = self.debug_lanes.remove(position);
+    if !self.is_terminated() {
+      let follow_up = &lane.follow_up;
+      let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
+      if follow_up.register {
+        if follow_up.owned && subscribed {
+          self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
+        }
+      } else if !subscribed {
+        self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
+      }
+    }
+    for envelope in lane.waiting.into_iter().rev() {
+      self.manual.prepend(ManualTask::Envelope(envelope));
     }
   }
 
@@ -3224,9 +3443,33 @@ impl Executor {
   pub(crate) fn run_one(&mut self) -> bool {
     self.fire_due_timers();
     self.take_one_from_boundary();
+    self.run_one_ready()
+  }
+
+  /// Tries the work that is already waiting, as the rest of
+  /// [`run_one`](Self::run_one) does, without firing timers or
+  /// polling the boundary again.
+  ///
+  /// A caller that published a resumed debug event between the two
+  /// halves of a `run_one` continues with this, so an envelope that
+  /// reached the boundary during the publication still waits for the
+  /// next call, as `run_one`'s contract has it.
+  pub(crate) fn run_one_without_poll(&mut self) -> bool {
+    self.run_one_ready()
+  }
+
+  fn run_one_ready(&mut self) -> bool {
     while let Some(task) = self.manual.pop() {
       if self.run_task(task, Some(Throughput::new(1))) {
         return true;
+      }
+      // A debug publication waits to be sent: stop here, so the
+      // caller sends it outside the borrow before any later work.
+      // Work that only resumes a publication does not count as a
+      // delivery, so the caller tries the ready work that remains
+      // after the publication.
+      if self.pending_unsubscriber_debug.is_some() {
+        return false;
       }
     }
     false
@@ -3245,11 +3488,16 @@ impl Executor {
     // handler, a hook it reaches) is fatal as one out of a run is.
     self.in_run = true;
     let delivered = match task {
-      | ManualTask::Envelope(envelope) => {
-        self.deliver(envelope, budget);
-        true
-      },
+      | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
+      | ManualTask::ResumeDebug(work) => {
+        self.pending_unsubscriber_debug = Some(work);
+        false
+      },
+      | ManualTask::CompleteDebug(unsubscriber) => {
+        self.complete_debug(&unsubscriber);
+        false
+      },
     };
     self.in_run = false;
     if self.termination_reserved {
@@ -3545,6 +3793,19 @@ impl Executor {
   /// handler for every message that reaches its handle after the terminate,
   /// where Pekko's test actor has stopped and its messages are dead letters.
   pub(crate) fn stop_all(&mut self) {
+    // The lanes of the debug publications still being sent are taken
+    // out and their publications are cut here - the recipients a
+    // publication still owes are taken out of the slot it shares, so
+    // a publication that returns later sends nothing more. The
+    // values themselves drop below, with the cells and the waiting
+    // work, after every route has closed: what a lane holds can
+    // reach a peer of this system when it drops, and the peer must
+    // already be closed when that happens.
+    let mut lanes = core::mem::take(&mut self.debug_lanes);
+    let mut unsent = Vec::with_capacity(lanes.len());
+    for lane in &mut lanes {
+      unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
+    }
     self.termination_reserved = false;
     self.routes_closed.store(true, Ordering::SeqCst);
     self.fatal = false;
@@ -3571,6 +3832,8 @@ impl Executor {
     drop(cells);
     drop(held);
     drop(tasks);
+    drop(unsent);
+    drop(lanes);
     drop(entries);
     self.ref_parents.clear();
     self.live.clear();
@@ -3615,7 +3878,26 @@ impl Executor {
   /// before it changes anything, as Pekko throws to the caller, leaves the
   /// system as it was.
   pub(crate) fn lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
-    let mut guard = lock(executor);
+    Self::with_guard(executor, lock(executor), work)
+  }
+
+  /// Runs `work` on the executor behind `executor` when it can be
+  /// borrowed at once, and returns its result; returns `None`
+  /// without running anything when another driver holds the
+  /// executor. The borrow that is taken is the same as
+  /// [`lend`](Self::lend)'s: a fatal mark or a reserved termination
+  /// is settled first, and an unwind out of `work` marks the
+  /// executor as `lend`'s does.
+  pub(crate) fn try_lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> Option<R> {
+    let guard = executor.try_lock()?;
+    Some(Self::with_guard(executor, guard, work))
+  }
+
+  fn with_guard<R>(
+    executor: &spin::Mutex<Executor>,
+    mut guard: spin::MutexGuard<'_, Executor>,
+    work: impl FnOnce(&mut Executor) -> R,
+  ) -> R {
     if guard.fatal {
       guard.stop_all();
     }
@@ -3766,7 +4048,94 @@ impl Executor {
   /// guardian reports it as unhandled, and the dead letter rules take the
   /// rest, as a Pekko mailbox hands a message for a stopped actor to the dead
   /// letters provider.
-  fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) {
+  /// Takes one subscription notice of an event stream, and returns
+  /// whether the delivery counts as one.
+  ///
+  /// The event stream posts this notice instead of watching at once,
+  /// so the subscription is read again here, at delivery: a register
+  /// whose subscription is already gone adds no watch, and an
+  /// unregister whose subscription is back keeps its watch, as
+  /// Pekko's unsubscriber rechecks with `hasSubscriptions`.
+  ///
+  /// With debug on, the notice starts a publication for its
+  /// unsubscriber: the event, the recipients it goes to, and the
+  /// watch change that ends it are held in the unsubscriber's lane,
+  /// and the caller publishes the event once this borrow ends. A
+  /// later notice of the same unsubscriber waits in the lane behind
+  /// the publication, so the notices of one unsubscriber take effect
+  /// in the order they were posted, while the notices of another
+  /// unsubscriber and the ordinary letters are delivered on; a
+  /// delivery that only waits in a lane does not count as one.
+  fn take_unsubscriber_notice(&mut self, recipient: ActorRef, message: Message, sender: ActorRef) -> bool {
+    let notice = message
+      .downcast_ref::<crate::kernel::event::UnsubscriberNotice>()
+      .expect("take_unsubscriber_notice is called only for a subscription notice");
+    let owned = self.owns(&notice.subscriber);
+    let bus = notice.bus.upgrade();
+    let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
+    let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
+    if debug {
+      if let Some(lane) = self.debug_lanes.iter_mut().find(|lane| lane.follow_up.unsubscriber == notice.unsubscriber) {
+        lane.waiting.push(Envelope::new(recipient, message, sender));
+        return false;
+      }
+    }
+    if notice.register {
+      if debug {
+        if let Some(bus) = bus {
+          let watching = alloc::format!(
+            "watching {} in order to unsubscribe from EventStream when it terminates",
+            notice.subscriber.path()
+          );
+          let follow_up = UnsubscriberFollowUp {
+            bus: bus.clone(),
+            unsubscriber: notice.unsubscriber.clone(),
+            subscriber: notice.subscriber.clone(),
+            register: true,
+            owned,
+          };
+          self.hold_unsubscriber_debug(bus, watching, follow_up);
+        }
+      } else if owned && subscribed {
+        self.watch(&notice.unsubscriber, &notice.subscriber);
+      }
+    } else if !subscribed {
+      if debug {
+        if let Some(bus) = bus {
+          let unwatching = alloc::format!("unwatching {}, since has no subscriptions", notice.subscriber.path());
+          let follow_up = UnsubscriberFollowUp {
+            bus: bus.clone(),
+            unsubscriber: notice.unsubscriber.clone(),
+            subscriber: notice.subscriber.clone(),
+            register: false,
+            owned,
+          };
+          self.hold_unsubscriber_debug(bus, unwatching, follow_up);
+        }
+      } else {
+        self.unwatch(&notice.unsubscriber, &notice.subscriber);
+      }
+    }
+    true
+  }
+
+  /// Holds one unsubscriber debug event for publication once the
+  /// borrow ends: opens the unsubscriber's lane with the watch change
+  /// that ends the publication and the recipients the event goes to,
+  /// and leaves the publication itself waiting to be taken.
+  fn hold_unsubscriber_debug(&mut self, bus: EventStreamBus, text: String, follow_up: UnsubscriberFollowUp) {
+    let recipients: DebugRecipients = Arc::new(spin::Mutex::new(bus.debug_recipients().into_iter()));
+    let unsubscriber = follow_up.unsubscriber.clone();
+    self.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients: recipients.clone() });
+    self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
+      manual: Arc::downgrade(&self.manual),
+      unsubscriber,
+      recipients,
+      event: Message::new(Debug::new(String::from("eventStreamUnsubscriber"), 0, &text)),
+    });
+  }
+
+  fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) -> bool {
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
     if message.downcast_ref::<StopDeadLetterListener>().is_some() {
@@ -3776,12 +4145,15 @@ impl Executor {
       if let Some(listener) = self.dead_letter_listener.take() {
         self.stop(&listener);
       }
-      return;
+      return true;
+    }
+    if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
+      return self.take_unsubscriber_notice(recipient, message, sender);
     }
     if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
       let selection = selection.clone();
       self.deliver_selection(selection.path(), selection.message().clone(), selection.sender().clone());
-      return;
+      return true;
     }
     if let Some(entry) = self.entry(&recipient).filter(|entry| entry.mailbox.has_cell()) {
       // A boundary that carries a message for an actor hands it to the
@@ -3798,12 +4170,12 @@ impl Executor {
           mailbox.route_refused(refused.with_recipient(recipient));
         },
       }
-      return;
+      return true;
     }
     let message = match message.downcast_ref::<Arc<PendingTermination>>() {
       | Some(pending) => match self.take_pending_termination(pending) {
         | Some(message) => message,
-        | None => return,
+        | None => return true,
       },
       | None => message,
     };
@@ -3812,13 +4184,14 @@ impl Executor {
     // guardians do for a message they will not act upon.
     if recipient == self.root_guardian || recipient == self.user_guardian || recipient == self.system_guardian {
       if self.handle_guardian_message(&recipient.clone(), message.clone(), sender.clone()) {
-        return;
+        return true;
       }
       let dead_letters = self.dead_letters.clone();
       self.publish_unhandled(message, dead_letters, recipient);
-      return;
+      return true;
     }
     self.route_undeliverable(message, sender, recipient);
+    true
   }
 
   /// Handles a failure of `cell` inside its own run (Pekko's

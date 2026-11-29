@@ -322,12 +322,18 @@ fn limit_value(limit: DeadLetterLogLimit) -> u32 {
   }
 }
 
-/// Regression (review of PR #230): a `SuppressedDeadLetter` published to a
-/// subscriber that has already stopped must not circulate. The subscriber
-/// stays in the bus table because this system never starts the
-/// unsubscriber, so every republication fails the same delivery again;
-/// the routing wraps the event in a `DeadLetter` once, and that delivery
-/// failing would be dropped, so the queue drains.
+#[test]
+fn stopped_subscriber_leaves_the_suppressed_dead_letter_channel() {
+  let mut spec = FraktorSpec::new("StoppedSubscriber");
+  let stream = spec.system().event_stream();
+  let subscriber = spec.system_mut().actor_of(echo_actor_props());
+  let channel = EventClass::of::<SuppressedDeadLetter>();
+  assert!(stream.subscribe(Some(subscriber.clone()), channel).unwrap());
+  subscriber.tell("PoisonPill", spec.test_actor());
+  spec.system_mut().run_until_idle();
+  assert!(stream.subscribe(Some(subscriber), channel).unwrap());
+}
+
 #[test]
 fn suppressed_event_for_a_stopped_subscriber_does_not_circulate() {
   let mut spec = FraktorSpec::new("DeadLetterSuppressedCirculation");
@@ -345,15 +351,16 @@ fn suppressed_event_for_a_stopped_subscriber_does_not_circulate() {
   stream.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("the collector is not null");
 
   let subscriber = spec.system_mut().actor_of(echo_actor_props());
-  stream
-    .subscribe(Some(subscriber.clone()), EventClass::of::<SuppressedDeadLetter>())
-    .expect("the subscriber is not null");
   subscriber.tell("PoisonPill", sender.clone());
 
   let stopped = spec.system_mut().actor_of(echo_actor_props());
   stopped.tell("PoisonPill", sender.clone());
   spec.system_mut().run_until_idle();
 
+  // Publish before the unsubscriber gets a turn to remove the stopped actor.
+  stream
+    .subscribe(Some(subscriber.clone()), EventClass::of::<SuppressedDeadLetter>())
+    .expect("the subscriber is not null");
   // A suppressed payload to the stopped actor publishes a
   // SuppressedDeadLetter, whose delivery to the stopped subscriber fails.
   stopped.tell(SuppressedMsg, sender.clone());
