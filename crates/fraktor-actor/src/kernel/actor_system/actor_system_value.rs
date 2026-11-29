@@ -738,7 +738,7 @@ impl ActorSystem {
   /// Stops the system. Calling it again is a no-op, as in Pekko.
   pub fn terminate(&mut self) {
     if !self.is_terminated() {
-      Executor::lend(&self.executor, |executor| executor.stop_all());
+      Executor::lend(&self.executor, |executor| executor.terminate_system());
     }
   }
 

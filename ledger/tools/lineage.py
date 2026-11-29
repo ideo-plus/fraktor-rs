@@ -136,14 +136,33 @@ def carried_count_problems(n: dict, cases: dict, carried: list) -> list[str]:
     carried_names = {c["name"].strip() for c in carried if isinstance(c, dict) and is_text(c.get("name"))}
     if carried_names & set(names):
         own.append("引き継いだケースが cases.excluded にもある（同じケースを移植と除外の両方に数える）")
+    not_built = cases.get("not_built")
+    not_built = [] if not_built is None else not_built
+    nb_names = [e.get("name").strip() for e in not_built if isinstance(e, dict) and is_text(e.get("name"))] \
+        if isinstance(not_built, list) else []
+    if carried_names & set(nb_names):
+        own.append("引き継いだケースが cases.not_built にもある（同じケースを移植と作らない区分の両方に数える）")
+    if set(names) & set(nb_names):
+        own.append("同じケースが cases.excluded と cases.not_built の両方にある")
     total, ported, passing = cases.get("total"), cases.get("ported"), cases.get("passing")
     if status == "green":
-        # 有効で一意な承認済みの除外だけを数える（同じケースの繰り返しで total を埋めない）。
+        # 有効で一意な承認済みの除外と作らない区分だけを数える（同じケースの繰り返しで total を埋めない）。
         approved = (isinstance(excluded, list) and len(names) == len(excluded) == len(set(names))
                     and all(is_text(e.get("reason")) and is_approved_by_human(e) for e in excluded))
-        if not (approved and all(type(v) is int for v in (total, ported, passing))
-                and passing == ported and ported >= len(carried) and total == ported + len(excluded)):
-            own.append("引き継ぎを持つ green のノードが total = ported + 有効で一意な承認済みの除外、"
+        not_built_approved = (isinstance(not_built, list) and len(nb_names) == len(not_built)
+                              == len(set(nb_names))
+                              and all(is_text(e.get("reason")) and is_text(e.get("alternative"))
+                                      and is_approved_by_human(e) for e in not_built))
+        if not not_built_approved:
+            own.append("cases.not_built に有効で一意な承認済みの記録でないものがある")
+        overlaps = bool(carried_names & set(names) or carried_names & set(nb_names)
+                        or set(names) & set(nb_names))
+        if not (approved and not_built_approved and not overlaps
+                and all(type(v) is int for v in (total, ported, passing))
+                and passing == ported and ported >= len(carried)
+                and total == ported + len(excluded) + len(not_built)):
+            own.append("引き継ぎを持つ green のノードが total = ported + 有効で一意な承認済みの除外 "
+                       "+ 有効で一意な承認済みの not_built、"
                        "passing = ported、ported >= 引き継いだ件数を満たさない")
     else:
         if not (type(ported) is int and type(passing) is int and ported == passing == len(carried)):

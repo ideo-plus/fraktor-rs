@@ -87,6 +87,11 @@ def test_outside_cases():
     check_outside_cases("verify_green")
 
 
+def test_mixed_completion():
+    from mixed_completion_test_fixture import check_mixed_completion
+    check_mixed_completion()
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary) / "workspace"
@@ -132,6 +137,7 @@ def main() -> int:
         print("5. use inside a lib fn:", results, "all_pass =", lib_use["all_pass"])
         print("   detail:", detail.splitlines()[0][:110])
     test_outside_cases()
+    test_mixed_completion()
     print("ok")
     return 0
 

@@ -551,12 +551,16 @@ pub(crate) struct Executor {
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
-  guardians_told: bool,
+  user_guardian_told: bool,
+  system_guardian_told: bool,
+  root_guardian_told: bool,
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
   user_guardian_stopping: bool,
   termination_reserved: bool,
+  waiting_function_refs: Vec<ActorRef>,
+  terminating_system: bool,
   dispatchers: Dispatchers,
   watch_messages: Vec<(ActorRef, ActorRef, Message)>,
   user_children: BTreeMap<String, ActorRef>,
@@ -667,12 +671,16 @@ impl Executor {
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
-      guardians_told: false,
+      user_guardian_told: false,
+      system_guardian_told: false,
+      root_guardian_told: false,
       pending_unsubscriber_debug: None,
       debug_lanes: Vec::new(),
       system_guardian_down: false,
       user_guardian_stopping: false,
       termination_reserved: false,
+      waiting_function_refs: Vec::new(),
+      terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
       watch_messages: Vec::new(),
       user_children: BTreeMap::new(),
@@ -1797,19 +1805,15 @@ impl Executor {
   }
 
   fn reserve_termination(&mut self) {
+    // The reservation only marks that the end is to be driven: the
+    // guardians themselves are told one by one, each at the point
+    // its own branch has finished, by terminate_system through
+    // tell_guardian. Telling them here would put the notice of a
+    // later guardian ahead of the hooks of the actors that are
+    // still running below an earlier one, where the original tells
+    // a guardian only after its children have ended
+    // (FaultHandling.scala:180-211, :247-266).
     self.termination_reserved = true;
-    // The guardians are told at the moment the end is reserved, which
-    // is after the last child of the user guardian has ended, and in
-    // the order user, system, root: a Pekko guardian waits for its
-    // children before `finishTerminate` tells its watchers
-    // (FaultHandling.scala:180-211, :247-266). The flag is what a
-    // later watch reads to know the guardians are already told.
-    if !self.guardians_told {
-      self.guardians_told = true;
-      for guardian in [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()] {
-        self.notify_watchers(&guardian, true, false);
-      }
-    }
   }
 
   /// Stops the user guardian: every top-level actor is asked to stop the
@@ -2722,7 +2726,6 @@ impl Executor {
   /// the run once it returns, outside the mailbox's lock (section 11.6, L3).
   fn finish_terminate(&mut self, cell: &mut ActorCell) {
     let target = cell.self_ref();
-    self.stop_function_refs_of(&target);
     if !cell.post_stop_suppressed() {
       let sender = cell.failed_sender();
       self.run_post_stop(cell, sender);
@@ -2775,6 +2778,12 @@ impl Executor {
   fn child_ended_under(&mut self, parent: &ActorRef, child: &ActorRef) {
     let ended = self.parent_entry_mut(parent).and_then(|entry| entry.remove_child(child)).flatten();
     if matches!(ended, Some(WaitReason::Termination)) {
+      if self.waiting_function_refs.contains(parent) {
+        if !self.owned_refs_pending(parent) {
+          self.finish_function_ref(parent);
+        }
+        return;
+      }
       self.notify_watchers(parent, true, false);
       self.run_termination_callbacks(parent);
       self.ref_parents.retain(|entry| &entry.parent != parent);
@@ -3169,7 +3178,6 @@ impl Executor {
         boundary.close();
       }
     }
-    self.function_parents.retain(|(held, _)| held != target);
   }
 
   /// Clears every watch `target` holds as a watcher (Pekko's
@@ -3196,12 +3204,45 @@ impl Executor {
     self.close_function_ref(target);
     self.stop_function_refs_of(target);
     self.unwatch_all_of(target);
-    if self.stop_children_and_wait(target, WaitReason::Termination) {
+    if self.stop_children_and_wait(target, WaitReason::Termination) || self.owned_refs_pending(target) {
+      if !self.waiting_function_refs.contains(target) {
+        self.waiting_function_refs.push(target.clone());
+      }
       return;
     }
+    self.finish_function_ref(target);
+  }
+
+  /// Returns whether a function reference owned by `target` is still
+  /// unfinished: it is open, it waits for its own children, or it still
+  /// has children in its table.
+  fn owned_refs_pending(&self, target: &ActorRef) -> bool {
+    self.function_parents.iter().filter(|(_, owner)| owner == target).any(|(held, _)| {
+      held != target
+        && (self.function_refs.contains(held)
+          || self.waiting_function_refs.contains(held)
+          || !self.children_of(held).is_empty())
+    })
+  }
+
+  /// Finishes a function reference whose children and owned references
+  /// have all ended: its watchers are told, its ownership by its parent
+  /// is released, and a waiting owner is re-evaluated.
+  fn finish_function_ref(&mut self, target: &ActorRef) {
+    self.waiting_function_refs.retain(|held| held != target);
+    let owner = self.function_parents.iter().find(|(held, _)| held == target).map(|(_, owner)| owner.clone());
+    self.function_parents.retain(|(held, _)| held != target);
     self.notify_watchers(target, true, false);
     self.run_termination_callbacks(target);
     self.ref_parents.retain(|entry| &entry.parent != target);
+    if let Some(owner) = owner {
+      if self.waiting_function_refs.contains(&owner)
+        && self.children_of(&owner).is_empty()
+        && !self.owned_refs_pending(&owner)
+      {
+        self.finish_function_ref(&owner.clone());
+      }
+    }
   }
 
   /// Ends every function reference `parent` created, as the parent's
@@ -3310,16 +3351,37 @@ impl Executor {
   ///
   /// A guardian has no cell and no function reference, so the ordinary
   /// liveness test calls it dead; it stays watchable until the
-  /// reservation of the end tells its watchers, which is what keeps a
+  /// completion of its branch tells its watchers, which is what keeps a
   /// guardian's event stream subscription, and a watch made while its
   /// last child is stopping, in place until that moment. A reference
   /// that merely shares a guardian's name, and a guardian of another
   /// system, are not this executor's guardian.
   fn is_untold_guardian(&self, target: &ActorRef) -> bool {
-    !self.guardians_told
-      && [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()]
-        .iter()
-        .any(|guardian| Self::same_watch_target(target, guardian))
+    [
+      (&self.user_guardian, self.user_guardian_told),
+      (&self.system_guardian, self.system_guardian_told),
+      (&self.root_guardian, self.root_guardian_told),
+    ]
+    .iter()
+    .any(|(guardian, told)| !*told && Self::same_watch_target(target, guardian))
+  }
+
+  /// Tells guardian to its watchers at the point its branch has
+  /// finished. The guardian is marked told before the notices go
+  /// out, so a watch that a notice handler itself makes on the same
+  /// guardian is answered at once, while a watch on a guardian whose
+  /// branch is still running stays registered until that guardian's
+  /// own completion point.
+  fn tell_guardian(&mut self, guardian: &ActorRef) {
+    if guardian == &self.user_guardian {
+      self.user_guardian_told = true;
+    } else if guardian == &self.system_guardian {
+      self.system_guardian_told = true;
+    } else if guardian == &self.root_guardian {
+      self.root_guardian_told = true;
+    }
+    let guardian = guardian.clone();
+    self.notify_watchers(&guardian, true, false);
   }
 
   /// Registers `watcher` for `target` with a custom notice message,
@@ -3509,7 +3571,9 @@ impl Executor {
     self.in_run = false;
     if self.termination_reserved {
       self.termination_reserved = false;
-      self.stop_all();
+      if !self.terminating_system {
+        self.terminate_system();
+      }
     }
     delivered
   }
@@ -3799,7 +3863,179 @@ impl Executor {
   /// so closing the shard boundary alone would leave a test actor running a
   /// handler for every message that reaches its handle after the terminate,
   /// where Pekko's test actor has stopped and its messages are dead letters.
+  /// Ends the system the ordinary way, branch by branch: the dead
+  /// letter listener first, then every actor below the user guardian,
+  /// then every actor and function reference below the system guardian,
+  /// then what is left below the root guardian. Each actor finishes
+  /// through the same `finish_terminate` as an individual stop, so its
+  /// `post_stop` runs once, after its children. A guardian is told to
+  /// its watchers only once its branch has finished. The bulk discard
+  /// of [`stop_all`](Self::stop_all) runs only at the very end, when
+  /// no live actor is left, and after a fatal unwind, where user code
+  /// cannot run again.
+  pub(crate) fn terminate_system(&mut self) {
+    if self.is_terminated() || self.terminating_system {
+      return;
+    }
+    self.terminating_system = true;
+    if let Some(listener) = self.dead_letter_listener.take() {
+      self.stop(&listener);
+    }
+    self.user_guardian_down = true;
+    let user = self.user_guardian.clone();
+    self.drive_branch(&user);
+    self.tell_guardian(&user);
+    self.deliver_pending_notices();
+    self.system_guardian_down = true;
+    let system = self.system_guardian.clone();
+    self.drive_branch(&system);
+    self.tell_guardian(&system);
+    self.deliver_pending_notices();
+    self.root_guardian_down = true;
+    let root = self.root_guardian.clone();
+    self.drive_branch(&root);
+    self.tell_guardian(&root);
+    self.terminating_system = false;
+    self.stop_all();
+  }
+
+  /// Returns whether `path` stands below `guardian`'s path.
+  fn path_under(path: &ActorPath, guardian: &ActorRef) -> bool {
+    let prefix = guardian.path().elements();
+    let elements = path.elements();
+    if prefix.len() == 1 && prefix[0].is_empty() {
+      // The root path carries a single empty element, so no child
+      // path starts with it. The root branch holds the root itself
+      // and every path outside the user and system branches.
+      let first = elements.first().map(|element| element.as_str());
+      return !matches!(first, Some("user") | Some("system"));
+    }
+    elements.len() >= prefix.len() && elements[..prefix.len()] == prefix[..]
+  }
+
+  /// Asks every live actor and function reference below `guardian` to
+  /// stop, including the children a closed function reference left
+  /// behind, whose ownership outlives the reference itself.
+  fn stop_branch(&mut self, guardian: &ActorRef) {
+    let mut actors: Vec<ActorRef> = self
+      .actors
+      .values()
+      .filter(|entry| Self::path_under(&entry.self_ref.path(), guardian))
+      .map(|entry| entry.self_ref.clone())
+      .collect();
+    if guardian == &self.user_guardian {
+      for actor in self.top_level_actors() {
+        if !actors.contains(&actor) {
+          actors.push(actor);
+        }
+      }
+    }
+    for actor in &actors {
+      self.stop(actor);
+    }
+    self.stop_function_refs_of(guardian);
+    let references: Vec<ActorRef> =
+      self.function_refs.iter().filter(|reference| reference.path().parent() == guardian.path()).cloned().collect();
+    for reference in &references {
+      self.stop(reference);
+    }
+    let waiting: Vec<ActorRef> = self
+      .waiting_function_refs
+      .iter()
+      .filter(|reference| Self::path_under(&reference.path(), guardian))
+      .cloned()
+      .collect();
+    for reference in &waiting {
+      for child in self.children_of(reference) {
+        self.stop(&child);
+      }
+    }
+  }
+
+  /// Returns whether nothing below `guardian` is left: no live actor,
+  /// no open or waiting function reference, and no child table of a
+  /// reference below it still holding a child.
+  fn branch_complete(&self, guardian: &ActorRef) -> bool {
+    if self.actors.values().any(|entry| Self::path_under(&entry.self_ref.path(), guardian)) {
+      return false;
+    }
+    if self
+      .function_refs
+      .iter()
+      .any(|reference| reference != &self.dead_letters && Self::path_under(&reference.path(), guardian))
+    {
+      return false;
+    }
+    if self.waiting_function_refs.iter().any(|reference| Self::path_under(&reference.path(), guardian)) {
+      return false;
+    }
+    if self
+      .ref_parents
+      .iter()
+      .any(|entry| Self::path_under(&entry.parent.path(), guardian) && !entry.children.is_empty())
+    {
+      return false;
+    }
+    true
+  }
+
+  /// Drives the manual work until the branch below `guardian` has
+  /// finished. When no work is left but the branch is not finished,
+  /// the stop is asked again at the roots that remain, as a stop that
+  /// was overtaken by a recreation is asked again in the original.
+  fn drive_branch(&mut self, guardian: &ActorRef) {
+    self.stop_branch(guardian);
+    let mut idle_rounds = 0;
+    while !self.branch_complete(guardian) {
+      self.fire_due_timers();
+      self.take_one_from_boundary();
+      match self.manual.pop() {
+        | Some(task) => {
+          idle_rounds = 0;
+          self.run_task(task, None);
+        },
+        | None => {
+          idle_rounds += 1;
+          if idle_rounds >= 4 {
+            break;
+          }
+          self.stop_branch(guardian);
+        },
+      }
+      self.termination_reserved = false;
+    }
+  }
+
+  /// Delivers the termination notices that are already pending, so a
+  /// live actor in a later branch handles the notice of a guardian that
+  /// has ended before that actor itself is asked to stop. Work that is
+  /// not a pending notice stays queued for the branch drive that
+  /// follows, except the runs the notice delivery itself schedules.
+  fn deliver_pending_notices(&mut self) {
+    let mut idle_rounds = 0;
+    while !self.pending_terminations.is_empty() {
+      self.fire_due_timers();
+      self.take_one_from_boundary();
+      match self.manual.pop() {
+        | Some(task) => {
+          idle_rounds = 0;
+          self.run_task(task, None);
+        },
+        | None => {
+          idle_rounds += 1;
+          if idle_rounds >= 4 {
+            break;
+          }
+        },
+      }
+      if self.is_terminated() {
+        break;
+      }
+    }
+  }
+
   pub(crate) fn stop_all(&mut self) {
+    self.terminating_system = false;
     // The lanes of the debug publications still being sent are taken
     // out and their publications are cut here - the recipients a
     // publication still owes are taken out of the slot it shares, so
@@ -3814,6 +4050,7 @@ impl Executor {
       unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
     self.termination_reserved = false;
+    self.waiting_function_refs.clear();
     self.routes_closed.store(true, Ordering::SeqCst);
     self.fatal = false;
     self.boundary.close();
@@ -3910,7 +4147,9 @@ impl Executor {
     }
     if guard.termination_reserved {
       guard.termination_reserved = false;
-      guard.stop_all();
+      if !guard.terminating_system {
+        guard.terminate_system();
+      }
     }
     let mut lent = Lent { executor: &mut guard, returned: false };
     #[cfg(feature = "test-support")]
@@ -4017,6 +4256,7 @@ impl Executor {
   fn is_live(&self, target: &ActorRef) -> bool {
     self.has_cell(target)
       || self.function_refs.contains(target)
+      || self.waiting_function_refs.contains(target)
       || self.is_running(target)
       || self.ref_parents.iter().any(|entry| &entry.parent == target && entry.is_terminating())
   }
@@ -5019,7 +5259,7 @@ struct Lent<'a> {
 impl Drop for Lent<'_> {
   fn drop(&mut self) {
     let executor = &mut *self.executor;
-    if !self.returned && (!executor.running.is_empty() || executor.in_run) {
+    if !self.returned && (!executor.running.is_empty() || executor.in_run || executor.terminating_system) {
       executor.mark_fatal();
     }
   }
