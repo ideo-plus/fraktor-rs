@@ -102,24 +102,28 @@ fn my_fsm(listener_count: Arc<AtomicI32>) -> Fsm<i32, i32> {
 }
 
 // Original: `OtherFSM`, which reports the previous and next state data
-// from inside `onTransition`.
+// from inside `onTransition` for the (0, 1) and (1, 1) transitions. State 0
+// stays on "stay"; state 1 goes to itself on any event.
 fn other_fsm(probe: ActorRef) -> Fsm<i32, i32> {
   let mut fsm = Fsm::new();
   let notices = probe.clone();
   fsm.on_transition_with_data(
-    move |context: &mut ActorContext<'_>, _from: &i32, _to: &i32, previous: &i32, next: &i32| {
-      notices.tell((*previous, *next), context.self_ref());
+    move |context: &mut ActorContext<'_>, from: &i32, to: &i32, previous: &i32, next: &i32| {
+      if matches!((*from, *to), (0, 1) | (1, 1)) {
+        notices.tell((*previous, *next), context.self_ref());
+      }
     },
   );
   fsm.start_with(0, 0);
   fsm.when(0, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, event: &Message, _data: &i32| {
     match *event.downcast_ref::<&'static str>()? {
       | "tick" => Some(FsmState::goto(1).using(1)),
+      | "stay" => Some(FsmState::stay()),
       | _ => None,
     }
   });
   fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &i32| {
-    Some(FsmState::stay())
+    Some(FsmState::goto(1))
   });
   fsm
 }
@@ -147,7 +151,7 @@ fn does_not_trigger_on_transition_for_stay() {
   assert_eq!(initial, (0, 0));
 
   fsm.tell("stay", sender(&spec));
-  probe.expect_no_message(core::time::Duration::from_millis(100));
+  probe.expect_no_message(core::time::Duration::from_millis(500));
 
   fsm.tell("goto-self", sender(&spec));
   let again: (i32, i32) = probe.expect_msg_type();
@@ -193,9 +197,12 @@ fn does_not_fail_when_a_listener_goes_away() {
 
   fsm.tell(SubscribeTransitionCallBack(listener.clone()), sender(&spec));
   let current: CurrentState<i32> = probe.expect_msg_type();
-  assert_eq!(current.state, 0);
+  assert_eq!(current, CurrentState { fsm: fsm.clone(), state: 0 });
 
+  probe.watch(&listener);
   spec.system_mut().stop(&listener);
+  let terminated = probe.expect_msg_terminated_within(core::time::Duration::from_secs(1));
+  assert_eq!(terminated.target(), &listener);
   fsm.tell("tick", sender(&spec));
   fsm.tell("tick", sender(&spec));
   probe.expect_no_message(core::time::Duration::from_millis(100));
@@ -220,22 +227,27 @@ fn removes_stopped_listeners() {
   let listener = spec.system_mut().actor_of(Props::new(move || Forwarder { target: forward_target.clone() }));
 
   fsm.tell(SubscribeTransitionCallBack(listener.clone()), sender(&spec));
-  let _current: CurrentState<i32> = probe.expect_msg_type();
+  let current: CurrentState<i32> = probe.expect_msg_type();
+  assert_eq!(current, CurrentState { fsm: fsm.clone(), state: 0 });
 
+  probe.watch(&listener);
   spec.system_mut().stop(&listener);
-  let from = sender(&spec);
-  // The port of `awaitAssert`: ask again until the machine answers 0.
-  let mut answered_zero = false;
-  for _ in 0..300 {
-    fsm.tell("listener-count", from.clone());
-    spec.system_mut().run_until_idle();
-    if counter.load(Ordering::SeqCst) == 0 {
-      answered_zero = true;
+  let terminated = probe.expect_msg_terminated_within(core::time::Duration::from_secs(1));
+  assert_eq!(terminated.target(), &listener);
+
+  // The port of `awaitAssert { fsm ! ListenerCount; expectMsg(0) }`: ask
+  // again until the machine's reply is 0.
+  let mut answered = None;
+  for _ in 0..30 {
+    fsm.tell("listener-count", probe_ref.clone());
+    let count: i32 = probe.expect_msg_type();
+    answered = Some(count);
+    if count == 0 {
       break;
     }
-    std::thread::sleep(core::time::Duration::from_millis(10));
+    std::thread::sleep(core::time::Duration::from_millis(100));
   }
-  assert!(answered_zero, "the stopped listener is still in the set");
+  assert_eq!(answered, Some(0), "the stopped listener is still in the set");
   spec.terminate();
 }
 
@@ -259,16 +271,24 @@ fn triggers_a_transition_event_when_goto_targets_the_same_state() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let mut probe = TestProbe::new(spec.system_mut());
   let probe_ref = probe.ref_handle();
-  let counter = Arc::new(AtomicI32::new(-1));
-  let shared = counter.clone();
-  let fsm = spec.system_mut().actor_of(Props::new(move || my_fsm(shared.clone())));
+  let forward_target = probe_ref.clone();
+  let listener = spec.system_mut().actor_of(Props::new(move || Forwarder { target: forward_target.clone() }));
+  let notices = probe_ref.clone();
+  let fsm = spec.system_mut().actor_of(Props::new(move || other_fsm(notices.clone())));
 
-  fsm.tell(SubscribeTransitionCallBack(probe_ref.clone()), sender(&spec));
-  let _current: CurrentState<i32> = probe.expect_msg_type();
+  fsm.tell(SubscribeTransitionCallBack(listener.clone()), sender(&spec));
+  let current: CurrentState<i32> = probe.expect_msg_type();
+  assert_eq!(current, CurrentState { fsm: fsm.clone(), state: 0 });
+
   fsm.tell("tick", sender(&spec));
-  let _first: Transition<i32> = probe.expect_msg_type();
+  let pair: (i32, i32) = probe.expect_msg_type();
+  assert_eq!(pair, (0, 1));
+  let first: Transition<i32> = probe.expect_msg_type();
+  assert_eq!(first, Transition { fsm: fsm.clone(), from: 0, to: 1 });
 
-  fsm.tell("goto-self", sender(&spec));
+  fsm.tell("tick", sender(&spec));
+  let pair: (i32, i32) = probe.expect_msg_type();
+  assert_eq!(pair, (1, 1));
   let same: Transition<i32> = probe.expect_msg_type();
   assert_eq!(same, Transition { fsm: fsm.clone(), from: 1, to: 1 });
   spec.terminate();
@@ -280,15 +300,18 @@ fn does_not_trigger_a_transition_event_on_stay() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let mut probe = TestProbe::new(spec.system_mut());
   let probe_ref = probe.ref_handle();
-  // MyFSM answers an unknown event from `when_unhandled` with a stay,
-  // which must not produce a transition event either.
-  let counter = Arc::new(AtomicI32::new(-1));
-  let shared = counter.clone();
-  let fsm = spec.system_mut().actor_of(Props::new(move || my_fsm(shared.clone())));
+  let forward_target = probe_ref.clone();
+  let listener = spec.system_mut().actor_of(Props::new(move || Forwarder { target: forward_target.clone() }));
+  let notices = probe_ref.clone();
+  let fsm = spec.system_mut().actor_of(Props::new(move || other_fsm(notices.clone())));
 
-  fsm.tell(SubscribeTransitionCallBack(probe_ref.clone()), sender(&spec));
-  let _current: CurrentState<i32> = probe.expect_msg_type();
-  fsm.tell("stay-please", sender(&spec));
+  fsm.tell(SubscribeTransitionCallBack(listener.clone()), sender(&spec));
+  let current: CurrentState<i32> = probe.expect_msg_type();
+  assert_eq!(current, CurrentState { fsm: fsm.clone(), state: 0 });
+
+  // The explicit `stay()` of state 0 must not produce a transition event.
+  fsm.tell("stay", sender(&spec));
+  // The original's `expectNoMessage()` uses the 100 ms default.
   probe.expect_no_message(core::time::Duration::from_millis(100));
   spec.terminate();
 }
