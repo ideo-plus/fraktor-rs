@@ -134,8 +134,7 @@
   `cases.not_built` の件数は `total` に等しい。`rust` の欄は null のまま
 - 一部のケースだけが作らない区分のノード（混在）は、残りのケースを移植し、status は移植の勘定で
   決める。green の条件は `ported` と承認済みの `excluded` と `not_built` の件数の和が `total` に
-  等しいことになる。この勘定は `verify_red.py` と `verify_green.py` にまだ入っていない。最初に混在の
-  ノードを扱うゴールで入れる
+  等しいこと。完了時の照合方法は次節に記す。
 - `rollup.py` は、`not_built` のノードの記録を検査し、欠けたノードを一覧に出してゴールの完了に数えない。
   検査するのは、`triage` と `cases` がマッピングであること、`triage.kind` と `triage.reason`、`ported` と `passing` が整数の 0、
   `total` が正の整数であること、`cases.excluded` が空であること（同じケースを除外と作らないに二重に置かない）、`cases.not_built` が配列であること、`cases.not_built` の件数が `total` に
@@ -150,6 +149,16 @@
   記録の揃った not_built を処理済みとして移植し直さない。対象ゴールに属する、記録の不足した not_built は
   needs_human にする。判定には `rollup.py --goal` のそのゴールの未完了一覧を使い、ほかのゴールのノードの
   記録不足では止まらない
+
+### `verify_green` による混在行の完了判定
+
+`excluded`、`not_built`、`carried` のいずれかに記録がある行が対象となる。応答で指定した行、または台帳から一意に選んだ red の行では、完了候補の件数をメモリ上で計算する。クレートだけを指定した場合は、そのクレートの green の混在行を再検査し、保存値も照合する。
+
+- `total` は基準タグを確認した原典のケース数とする。別ファイルのケースがない行でも原典を数える。
+- `ported` は主ファイルのテスト数から `tests_not_counted` を引き、外のケースと別ファイルから引き継いだケースを足す。同じファイルで引き継いだケースは主ファイルで一度だけ数える。
+- `passing` は今回の対象テストの成功件数とする。完全名で照合し、計上対象の ignored は成功に含めない。already_green の証拠を使うときは対象 id、基準タグ・コミット、原典件数、成功件数も突き合わせる。
+
+完了には `passing = ported`、`total = ported + 承認済み excluded の件数 + 承認済み not_built の件数`、`ported ≥ carried の件数` のすべてを満たす必要がある。原典ケース名は前後の空白を除いて照合し、3区分の各区分内と区分間で重複を拒む。原典の件数不明、無効な承認、登録や件数の矛盾は `ledger_rejected=true` で返す。対象テストの失敗や成功証拠の不足は通常の検査失敗として返す。完了条件と既存の検査を通った後、等価性レビューを経て台帳に記録する。原典ケース名の別表記の正規化と所属照合は [#463](https://github.com/j5ik2o/fraktor-ng-rs/issues/463) で扱う。
 
 ## baseline から変換できるもの／できないもの
 
@@ -305,7 +314,7 @@ ported = 主ファイルの #[test] 関数の数 − rust.tests_not_counted の�
 - 二重計上の防止（PR #169 の再レビューで足した）：同じ退役元・原典の位置（`source`）・Rust テスト（`rust_test`）の組を、名前だけ変えて 2 回置けない。指定された後継に置いた引き継ぎの件数は、退役元のノードの `cases.ported`（整数）を超えられない。同じ退役 id が重複して別々の後継を指すときは、最初の後継も含めて、その id を後継として指すすべてのノードに異常を伝える。引き継ぎを持つ green の後継も、ほかの green と同じく `total = ported + 承認済みの除外` と `passing = ported` を満たすこと（引き継いだ 1 件だけで suite 全体を green にできない）
 - 引き継ぎを持てる status は、部分移植の `unported` か `red`、または件数のそろった `green` だけである。`do_not_port` や `not_built` など、ほかの判定済みの status にすると記録の不足として扱い、ゴールの完了にも能力の供給元にも数えない（PR #170 のレビューで足した）。どの status でも、引き継いだケースと同じ名前を `cases.excluded` に置くことはできない（同じケースを移植と除外の両方に数えない）
 - ゴールの関門は、対象表の id を、現役のノードと退役したノード（同じ `goal` を持つもの）の両方と照合する。一部のノードだけが退役したゴールも、現役のノードがすべて完了していれば完了になる
-- 後継の suite を移植するとき（記録の方法）：移植の途中は、後継を部分移植のまま（`unported` か `red`、`ported = passing = 引き継いだ件数`）に保ち、新しく移植したケースの件数だけを途中で台帳に足さない（足すと部分移植の件数の検査で拒否される）。引き継いだケースの Rust テスト（`cases.carried` の `rust_test`）はそのファイルに残し、後継の `rust.test_file` には残りのケースだけを移植する。すべてを移植したら、引き継いだケースと新しいケースの両方を同じ実行で確かめ（例：`cargo test -p <crate> --test <後継のテスト> --test <引き継いだテスト>`）、その結果で green への遷移を 1 回で記録する。`ported` と `passing` は両方の和、`total` は原典のケース数、承認済みの除外があれば合わせて total になる。green になった後継は、引き継ぎを持つ green の件数の検査（`total = ported + 有効で一意な承認済みの除外`、`passing = ported`、`ported >= 引き継いだ件数`）を通る。`verify_red` と `verify_green` は、引き継いだケースのファイルを別に数えない（`rust.test_file` だけを実行する）ので、この遷移は TAKT の already_green では記録せず、上の実行の結果を根拠にして台帳を更新する。後継のゴールを発行する前に、この手順を移植の指示に書く（例：`ActorSystemSpec` は 20 件のうち 1 件を `actor_system_scala213_plus_spec.rs` で引き継いでいる。残りの 19 件は、この PR では移植しない）
+- 後継の suite を移植するとき（記録の方法）：移植の途中は、後継を部分移植のまま（`unported` か `red`、`ported = passing = 引き継いだ件数`）に保ち、新しく移植したケースの件数だけを途中で台帳に足さない（足すと部分移植の件数の検査で拒否される）。引き継いだケースの Rust テスト（`cases.carried` の `rust_test`）はそのファイルに残し、後継の `rust.test_file` には残りのケースだけを移植する。すべてを移植したら、引き継いだケースと新しいケースの両方を同じ実行で確かめ（例：`cargo test -p <crate> --test <後継のテスト> --test <引き継いだテスト>`）、その結果で green への遷移を 1 回で記録する。`ported` と `passing` は両方の和、`total` は原典のケース数、承認済みの除外があれば合わせて total になる。green になった後継は、引き継ぎを持つ green の件数の検査（`total = ported + 有効で一意な承認済みの excluded と not_built の件数`、`passing = ported`、`ported >= 引き継いだ件数`）を通る。`verify_red` と `verify_green` は、引き継いだケースのファイルを別に数えない（`rust.test_file` だけを実行する）ので、この遷移は TAKT の already_green では記録せず、上の実行の結果を根拠にして台帳を更新する。後継のゴールを発行する前に、この手順を移植の指示に書く（例：`ActorSystemSpec` は 20 件のうち 1 件を `actor_system_scala213_plus_spec.rs` で引き継いでいる。残りの 19 件は、この PR では移植しない）
 - 台帳の行単位の書き換え（`ledger/tools/ledger_lines.py`。verify_red の mark_green と record_already_green が使う）は、`nodes:` の外の最上位の行（`retired:` など）でノードの範囲を終える。末尾の現役ノードに欄を足しても `retired` の中に入らず、退役したノードを書き換えない
 - `check_needs.py` は、退役と引き継ぎの記録に不足のあるノードを持つゴールを、能力の供給元（完了したゴール）に数えない。`retired` が配列でない台帳でも、`rollup.py --goal` は例外では止まらず、診断を出して 1 を返す
 - 退役側だけの不正も、その `successor` のノードに理由を付けるので、後継が属するゴールは完了と判定しない。無関係なゴールは止めずに判定する。ゴールを指定しない `rollup.py` と `pekko_baseline.py check-ledger`（CI の通常の入口）は、不正があれば 0 以外で終わる

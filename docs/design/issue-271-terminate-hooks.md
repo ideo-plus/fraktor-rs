@@ -2,7 +2,7 @@
 
 対象は通常の終了と、移植したケースと「作らない」ケースが混在するノードの完了判定である。以下の Rust と Python の行は main `0ca2c2f`（#464 マージ後）、Scala の行は Apache Pekko v2.0.0 による。
 
-## 1. 今の形
+## 1. #271 の変更前
 
 `crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs:635–643` の `ActorSystem::terminate` は executor を借りて `stop_all` する。拡張の初期化失敗（354–365）と所有者の Drop（663–667）もここを通る。以下、E は同じ kernel の `executor/executor_value.rs` を指す。
 
@@ -33,15 +33,15 @@ LocalActorRefProvider の実体は `ActorRefProvider.scala` にある。620–62
 | system 停止中 | system 直属のセルは Executor::stop、セルのない参照は stop_function_ref に渡す。E925–935 の function_ref は function_parents に載らないので、system 直属を登録時に所有者と関連づける。E2940–2952 の add_function_ref はすでに所有者を記録する。E3011–3037 と child_ended_under に従い、閉じた参照でも残った子の完了まで待つ。listener に先に stop を送った分も含め、開いた参照と停止待ちの子がともに空になれば system の watcher に一度知らせる。 |
 | root 完了 | root 直下に残るセル・参照についても通常の停止と子の完了を待ち、root を通知する。その後に配送境界、手動実行器、予約、タイマー、表を閉じる。ここで初めて is_terminated が真になる。 |
 
-function ref の閉鎖と所有関係の解消には二つの時点がある。E2981–2988 の `close_function_ref` は配送境界を閉じて function_refs から参照を外すが、function_parents の (参照, 所有者) は残す。子が空なら E3011–3023 のその場で、子を待つなら E2592–2598 の `child_ended_under` が最後の子の終了を受けた時点で、同じ完了処理から所有関係を一度だけ外す。所有する function ref が入れ子の場合も、閉じた内側の参照の所有関係が残る間は外側の完了を保留し、内側の完了で外側の待ちを再評価する。system の完了条件にはこの表に残る system 所有の参照も含める。先に個別 stop した参照や listener の待ちも、同じ表から追える。
+function ref の閉鎖と所有関係の解消には二つの時点がある。E2981–2988 の `close_function_ref` は配送境界を閉じて function_refs から参照を外すが、function_parents の (参照, 所有者) は残す。子が空なら E3011–3023 のその場で、子を待つなら E2592–2598 の `child_ended_under` が最後の子の終了を受けた時点で、同じ完了処理から所有関係を一度だけ外す。所有する function ref が入れ子の場合も、閉じた内側の参照の所有関係が残る間は外側の完了を保留し、内側の完了で外側の待ちを再評価する。system の完了条件には、閉鎖後も子を待っている参照とその子表も含める。先に個別 stop した参照や listener の待ちも、同じ表から追える。
 
 個別停止と系の終了は同じ `Executor::finish_terminate` を使う。生存中の所有参照は post_stop の間も配送を受け付ける。フックから戻った時点で、その時点の所有参照を一度列挙して閉じる。これにはフック内で作った参照も含まれる。post_stop_suppressed の個体と、catcher がフックの失敗を捕捉して戻った個体も、同じ閉鎖点を通る。E2695–2717 で ActorContext の借用は run_post_stop 内で終わる。既存参照への送信は FunctionBoundary::post がその場で handler を呼ぶため、executor の借り直しや所有権の移動は要らない。
 
 実行中のセルは MailboxRun が所有する。E2540 の通常の finish で post_stop_suppressed、failed_sender、終了通知・保留応答の規則を共用する。guardian や function ref 自身に ActorCell はない。#234 の所有の決まりに従い、セルを別の Arc/Mutex に包まず、mailbox のロックを外した run 上でユーザーコードを呼ぶ。公開ハンドルから executor を借り直さない。kernel にスレッド、時計待ち、新しい共有表を持ち込まない。
 
-E3235 と E3602 の予約の消費先を、新設の段階更新 `Executor::advance_termination` にまとめる。子の停止中に run_task を再帰呼び出しせず、既存の ManualTask を外側のループが一件ずつ処理する。terminate_system は終端までこのループを駆動し、通常の run_task の末尾でも同じ段階更新を行う。完了は各段階の子表・参照の待ちで判定する。空の実行列を終了条件にすると、止める要求を失った子が残る。進む仕事が尽きたら残った枝の根に Terminate を再送し、最後の子の通知を処理する。終了済みの枝では新規登録を閉じる。捕捉できない panic の後の `lend` の fatal 分岐（E3572–3601）はユーザーコードを再実行できないので、そこだけ現行の強制破棄を使う。
+明示終了と終了予約の消費は、ともに `Executor::terminate_system` を通る。`drive_branch` は各枝に停止を要求し、手動実行器の仕事を一件ずつ処理する。枝にアクターや参照、その子が残り、実行する仕事が尽きた場合は停止を再要求する。実装は仕事のない周回が4回続くとループを抜ける。root の処理後と、捕捉できない panic の後始末には `stop_all` を使う。
 
-PR #472（照合した先端 `f3176c6`）が先に入る前提で統合する。同版の E1657–1671 は reserve_termination で guardians_told を立てて三者に通知し、E3153–3181 の is_untold_guardian は同じ旗を watch の登録に使う。#271 ではこの読み書きを一緒に替える。same_watch_target でこの系の guardian を識別し、その guardian の完了までは停止中の新しい watch も登録する。完了時に段階を進めて一度通知し、以降の watch は既存の即時通知経路へ渡す。PoisonPill/Kill と明示 terminate が同じ通知点を通る。user の通知を受ける system 配下の observer は、通知を配送してから閉じる。root/system 自身の障害順の全面移植は #409 が扱う。
+#472 の `reserve_termination` は終了を予約する。通知済みかどうかは `user_guardian_told`、`system_guardian_told`、`root_guardian_told` で個別に記録する。`terminate_system` は枝ごとに `drive_branch` から戻ったところで `tell_guardian` を呼び、その guardian を通知済みにして watcher に知らせる。user と system の通知は次の枝を止める前に配送する。`is_untold_guardian` は watch の対象に対応する旗を調べるため、停止中でも通知前なら登録でき、通知後の watch には即時に応答する。
 
 ## 4. 台帳の勘定
 
@@ -94,9 +94,7 @@ muse は E2542 のフック前の stop_function_refs_of を外し、E2549 の呼
 
 ## 7. 差の一覧
 
-`docs/pekko-differences.md:30` は実装と red 例の通過までは open。復元時にセルの post_stop と function ref の子の通常終了を記し、状態を closed にする。47 行の #348 の再送の説明から stop_all 依存を取り除く。84 行の #409 は通常終了で解消した部分だけ更新し、障害時の順は別途検証する。4 行の索引は一覧に残る issue と整合させる。台帳は移植先独自の検査なので差の行は増やさない。
-
-30 行の復元を確認する入力に、既存参照へのフック内送信も含める。§5 の二つの停止入口で Pekko と同じ順を確かめる。
+差の一覧では #271 を closed とし、#348 に明示終了時の再送を記した。root・system 自身の障害時の停止順は #409 で検証する。
 
 ## 8. 後でよい
 
