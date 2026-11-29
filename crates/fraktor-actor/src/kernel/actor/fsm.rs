@@ -64,6 +64,44 @@ mod tests;
 /// `makeTransition` arms nothing for, instead of scheduling it.
 const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
 
+/// Flushes the pending timer operations once when the value it guards
+/// unwinds, so operations a handler made before it failed still reach
+/// the executor. The normal path disarms it and flushes itself, so the
+/// flush runs exactly once either way. A flush failure on the unwind
+/// path is swallowed, so the original failure keeps propagating.
+#[cfg(feature = "test-support")]
+struct TimerFlushGuard<S: Clone + PartialEq + Send + Sync + 'static, D: Send + 'static> {
+  fsm: *mut Fsm<S, D>,
+  context: *mut ActorContext<'static>,
+  active: bool,
+}
+
+#[cfg(feature = "test-support")]
+impl<S, D> Drop for TimerFlushGuard<S, D>
+where
+  S: Clone + PartialEq + Send + Sync + 'static,
+  D: Send + 'static,
+{
+  fn drop(&mut self) {
+    if self.active {
+      self.active = false;
+      // SAFETY: the guard is created from the live `Fsm` and context of
+      // the `SetState` control handling and is dropped before either of
+      // them moves or is dropped, and no other reference to either is
+      // live while the drop runs, because the transition that panicked
+      // has already unwound out of them.
+      unsafe {
+        let fsm = &mut *self.fsm;
+        let context = &mut *self.context;
+        match fsm.flush_timer_ops_result(context) {
+          | Ok(()) => {},
+          | Err(_) => {},
+        }
+      }
+    }
+  }
+}
+
 /// The counter machine instance identities come from.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
@@ -379,7 +417,23 @@ where
 
   /// Reflects the timer operations the handlers made into the
   /// executor's deadline index, in the order they were made.
+  ///
+  /// # Panics
+  ///
+  /// Panics when a timer cannot be registered because the system has
+  /// no monotonic clock, with the same text the executor uses there.
   fn flush_timer_ops(&mut self, context: &mut ActorContext<'_>) {
+    match self.flush_timer_ops_result(context) {
+      | Ok(()) => {},
+      | Err(message) => panic!("{message}"),
+    }
+  }
+
+  /// [`Self::flush_timer_ops`] that reports a registration failure
+  /// instead of panicking on it, so a caller that is already unwinding
+  /// can swallow the failure and keep the original panic.
+  fn flush_timer_ops_result(&mut self, context: &mut ActorContext<'_>) -> Result<(), String> {
+    let mut failure: Option<String> = None;
     let ops: Vec<FsmTimerOp> = {
       let mut state = self.timer_state.lock();
       core::mem::take(&mut state.pending_ops)
@@ -387,7 +441,12 @@ where
     for op in ops {
       match op {
         | FsmTimerOp::Start { name, generation, mode, message, delay } => {
-          context.schedule_fsm_named_timer(&name, generation, mode, message, delay, self.instance_id);
+          if context.has_monotonic_clock() {
+            context.schedule_fsm_named_timer(&name, generation, mode, message, delay, self.instance_id);
+          } else if failure.is_none() {
+            failure =
+              Some(String::from("FSM timer: a finite FSM timer needs a monotonic clock, but this system has none"));
+          }
         },
         | FsmTimerOp::Cancel { name } => {
           context.cancel_fsm_named_timer(&name, self.instance_id);
@@ -412,6 +471,10 @@ where
         };
         handle.set_timer_record(name, FsmTimerRecord::new(entry.generation, kind, Duration::ZERO));
       }
+    }
+    match failure {
+      | Some(message) => Err(message),
+      | None => Ok(()),
     }
   }
 
@@ -670,13 +733,13 @@ where
     replies: Vec<Message>,
     sender: ActorRef,
   ) -> bool {
-    let Some((current_state, current_data)) = self.current.take() else {
+    let Some((current_state, _)) = self.current.as_ref() else {
       return false;
     };
+    let current_state = current_state.clone();
     let notifies = target.is_some();
     let next_state = target.unwrap_or_else(|| current_state.clone());
     if !self.has_state(&next_state) {
-      self.current = Some((current_state, current_data));
       return false;
     }
     let self_ref = context.self_ref();
@@ -684,40 +747,32 @@ where
       context.tell_message(&sender, reply, self_ref.clone());
     }
     let reported = notifies || current_state != next_state;
+    if reported {
+      for handler in &mut self.transition_handlers {
+        match handler {
+          | TransitionHandler::Plain(handler) => {
+            let current_data_ref = &self.current.as_ref().expect("the current state stands").1;
+            match &data {
+              | Some(next_data) => handler(context, &current_state, &next_state, current_data_ref, next_data),
+              | None => handler(context, &current_state, &next_state, current_data_ref, current_data_ref),
+            }
+          },
+          | TransitionHandler::WithView(handler) => {
+            let view = FsmView::with_timers(self.listeners.len(), current_state.clone(), self.timer_state.clone());
+            handler(context, &view, &current_state, &next_state);
+          },
+        }
+      }
+      self.notify_listeners(context, &current_state, &next_state);
+    }
     match data {
       | Some(next_data) => {
-        if reported {
-          for handler in &mut self.transition_handlers {
-            match handler {
-              | TransitionHandler::Plain(handler) => {
-                handler(context, &current_state, &next_state, &current_data, &next_data);
-              },
-              | TransitionHandler::WithView(handler) => {
-                let view = FsmView::with_timers(self.listeners.len(), current_state.clone(), self.timer_state.clone());
-                handler(context, &view, &current_state, &next_state);
-              },
-            }
-          }
-          self.notify_listeners(context, &current_state, &next_state);
-        }
         self.current = Some((next_state, next_data));
       },
       | None => {
-        if reported {
-          for handler in &mut self.transition_handlers {
-            match handler {
-              | TransitionHandler::Plain(handler) => {
-                handler(context, &current_state, &next_state, &current_data, &current_data);
-              },
-              | TransitionHandler::WithView(handler) => {
-                let view = FsmView::with_timers(self.listeners.len(), current_state.clone(), self.timer_state.clone());
-                handler(context, &view, &current_state, &next_state);
-              },
-            }
-          }
-          self.notify_listeners(context, &current_state, &next_state);
+        if let Some((_, current_data)) = self.current.take() {
+          self.current = Some((next_state, current_data));
         }
-        self.current = Some((next_state, current_data));
       },
     }
     // A transition that takes place clears the stop reason, as
@@ -843,7 +898,18 @@ where
         if let Some(target) = target {
           had_target = true;
           let sender = context.sender();
+          let mut guard = TimerFlushGuard {
+            fsm: self as *mut Self,
+            context: context as *mut ActorContext<'_> as *mut core::ffi::c_void as *mut ActorContext<'static>,
+            active: true,
+          };
           applied = self.make_transition(context, Some(target), data, Vec::new(), sender);
+          guard.active = false;
+          match self.flush_timer_ops_result(context) {
+            | Ok(()) => {},
+            | Err(message) => panic!("{message}"),
+          }
+          drop(guard);
         }
         if applied {
           // A timeout over the limit, and `Long.MaxValue` nanoseconds,

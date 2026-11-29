@@ -1024,6 +1024,10 @@ impl Executor {
     }
   }
 
+  pub(crate) fn has_monotonic_clock(&self) -> bool {
+    self.now_opt().is_some()
+  }
+
   /// Returns the monotonic time of the installed clock, or of the
   /// boundary when no clock is installed, or `None` when neither exists.
   fn now_opt(&self) -> Option<Duration> {

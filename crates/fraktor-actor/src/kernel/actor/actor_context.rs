@@ -437,6 +437,12 @@ impl<'a> ActorContext<'a> {
     self.executor.publish_warning(&source, message);
   }
 
+  /// Returns whether the system has a monotonic clock a finite
+  /// timer can be registered against.
+  pub(crate) fn has_monotonic_clock(&self) -> bool {
+    self.executor.has_monotonic_clock()
+  }
+
   /// Registers a named FSM timer of this actor with the executor.
   pub(crate) fn schedule_fsm_named_timer(
     &mut self,

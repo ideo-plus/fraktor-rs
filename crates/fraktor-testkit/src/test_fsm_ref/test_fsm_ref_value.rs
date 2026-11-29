@@ -23,6 +23,7 @@ use core::time::Duration;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Instant;
 
 use fraktor_actor::kernel::actor::test_support::FsmControl;
 use fraktor_actor::kernel::actor::test_support::FsmHandle;
@@ -30,7 +31,9 @@ use fraktor_actor::kernel::actor::test_support::FsmTimerKind;
 use fraktor_actor::kernel::actor::{fsm_timer_too_far_message, ActorCreationError, Fsm, Props, FSM_TIMER_MAX_DELAY};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::actor_system::WeakActorSystem;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::supervision::RunOutcome;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use spin::Mutex;
 
@@ -50,8 +53,14 @@ pub struct TestFsmRef<S, D> {
   name: String,
   supervisor: ActorRef,
   stop_driver: Arc<AtomicBool>,
+  system: WeakActorSystem,
+  dead_letters: ActorRef,
   _machine: PhantomData<(S, D)>,
 }
+
+/// How long a call that first drives what was sent before it waits
+/// for the machine to process that, the test kit's default timeout.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `Long.MaxValue` nanoseconds, Pekko's `SomeMaxFiniteDuration`: a
 /// timeout of exactly this length arms nothing and does not panic.
@@ -164,6 +173,8 @@ where
   where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
+    let weak_system = system.downgrade();
+    let dead_letters = system.dead_letters();
     let handle = FsmHandle::new();
     let attached = handle.clone();
     let factory = Arc::new(factory);
@@ -226,7 +237,16 @@ where
         termination_flag.store(true, Ordering::Relaxed);
       }
     });
-    Ok(Self { actor_ref, handle, name, supervisor, stop_driver, _machine: PhantomData })
+    Ok(Self {
+      actor_ref,
+      handle,
+      name,
+      supervisor,
+      stop_driver,
+      system: weak_system,
+      dead_letters,
+      _machine: PhantomData,
+    })
   }
 
   /// Returns whether the machine has stopped for good, by the flag
@@ -249,8 +269,33 @@ where
     }
   }
 
-  fn send_control(&self, control: FsmControl<S, D>) {
-    self.actor_ref.tell(control, self.actor_ref.clone());
+  /// Processes everything sent to the machine before this call, then
+  /// runs `control` on the machine on the calling thread. The wait
+  /// stands in for the calling-thread dispatcher until that dispatcher
+  /// and its execution base land, and is revisited with them.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine
+  /// has stopped, with the failure's message when the machine's
+  /// handlers fail while the control runs, and after the default
+  /// timeout when what was sent before is not processed.
+  fn run_on_caller(&self, control: FsmControl<S, D>) {
+    let sentinel = self.handle.send_sentinel();
+    let started = Instant::now();
+    while self.handle.processed_sequence() < sentinel && !self.actor_gone() {
+      if started.elapsed() > PROBE_TIMEOUT {
+        panic!("timeout while waiting for the machine at {} to process what was sent before", self.actor_ref.path());
+      }
+      if !self.system.run_one() {
+        std::thread::sleep(Duration::from_millis(1));
+      }
+    }
+    self.check_not_terminated();
+    let outcome = self.system.receive_directly(&self.actor_ref, Message::new(control), self.dead_letters.clone());
+    if let RunOutcome::Failed { message, .. } = outcome {
+      panic!("{message}");
+    }
   }
 
   /// Returns the handle of the running machine.
@@ -303,29 +348,35 @@ where
 
   /// Moves the machine to `state_name` with `state_data`, keeping the current
   /// value of each element that is `None`, and arms the state timer when
-  /// `timeout` is given.
+  /// `timeout` is given. The call first processes everything sent to
+  /// the machine before it and then makes the move on the calling
+  /// thread, so when it returns, `state_name`, `state_data`,
+  /// `is_timer_active`, and `is_state_timer_active` read the new
+  /// values. Calling it from inside a receive of an actor of the same
+  /// system, or while another thread has the executor lent out, fails
+  /// with `already borrowed`. The timer starters and `cancel_timer`
+  /// run on the calling thread in the same way.
   ///
   /// Mirrors `TestFSMRef.setState`.
   ///
   /// # Panics
   ///
   /// Panics with `underlying actor is terminated` once the machine
-  /// has stopped. Panics with Pekko's `checkMaxDelay` text when
-  /// `timeout` is over `FSM_TIMER_MAX_DELAY`, after the control
-  /// message has been sent, as Pekko's `setState` throws after
+  /// has stopped, and with the handler failure's message when the
+  /// machine's handlers fail during the move. Panics with Pekko's
+  /// `checkMaxDelay` text when
+  /// `timeout` is over `FSM_TIMER_MAX_DELAY`, after the transition
+  /// has been made, as Pekko's `setState` throws after
   /// `makeTransition` has made the move; a move into a state with no
   /// state function, and a timeout of `i64::MAX` nanoseconds, do not
   /// panic, as the original arms nothing on those paths.
   pub fn set_state(&self, state_name: Option<S>, state_data: Option<D>, timeout: Option<Duration>) {
     self.check_not_terminated();
-    let target = match &state_name {
-      | Some(state) => Some(state.clone()),
-      | None => self.handle.state_name(),
-    };
     let sequence = self.handle.allocate_sequence();
     let data = state_data.map(|data| Arc::new(Mutex::new(Some(data))));
-    self.send_control(FsmControl::SetState { sequence, state: state_name, data, timeout });
+    self.run_on_caller(FsmControl::SetState { sequence, state: state_name.clone(), data, timeout });
     if let Some(delay) = timeout {
+      let target = state_name.or_else(|| self.handle.state_name());
       let has_function = target.as_ref().map(|state| self.handle.has_state_function(state)).unwrap_or(false);
       if has_function && delay != SOME_MAX_FINITE_DURATION && delay > FSM_TIMER_MAX_DELAY {
         panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay));
@@ -383,7 +434,7 @@ where
       );
     }
     let sequence = self.handle.allocate_sequence();
-    self.send_control(FsmControl::StartTimer { sequence, name: name.to_string(), kind, message, delay });
+    self.run_on_caller(FsmControl::StartTimer { sequence, name: name.to_string(), kind, message, delay });
     if delay > FSM_TIMER_MAX_DELAY {
       panic!("{}", fsm_timer_too_far_message(&format!("FSM timer {name}"), delay));
     }
@@ -398,7 +449,7 @@ where
   pub fn cancel_timer(&self, name: &str) {
     self.check_not_terminated();
     let sequence = self.handle.allocate_sequence();
-    self.send_control(FsmControl::CancelTimer { sequence, name: name.to_string() });
+    self.run_on_caller(FsmControl::CancelTimer { sequence, name: name.to_string() });
   }
 
   /// Mirrors `TestFSMRef.isTimerActive`.
