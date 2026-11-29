@@ -646,11 +646,7 @@ impl ActorSystem {
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.
-    let drain = |executor: &mut Executor| {
-      executor.run_until_idle();
-      executor.take_unsubscriber_debug()
-    };
-    let mut pending = Executor::lend(&self.executor, drain);
+    let mut pending = Executor::drive_run_until_idle(&self.executor);
     while let Some(publication) = pending {
       // A publication that could not finish under a fresh borrow
       // leaves its completion to the next driver; this drain stops
@@ -660,7 +656,10 @@ impl ActorSystem {
       if !publication.publish(Some(&self.executor)) {
         return;
       }
-      pending = Executor::try_lend(&self.executor, drain).flatten();
+      if Executor::try_lend(&self.executor, |_| ()).is_none() {
+        return;
+      }
+      pending = Executor::drive_run_until_idle(&self.executor);
     }
   }
 
@@ -688,31 +687,14 @@ impl ActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&mut self) -> bool {
-    // A publication this call leaves is sent before the call goes
-    // on. A publication that only resumes an earlier notice does not
-    // count as this call's delivery, so the call then tries the work
-    // that is already ready, without polling the boundary again. The
-    // continuation borrows without waiting: when another driver
-    // holds the executor - the publication has left its completion
-    // to that driver - the call returns what it delivered and stops.
     let mut delivered = false;
     let mut first = true;
     loop {
-      let step = if first {
-        Some(Executor::lend(&self.executor, |executor| {
-          let step_delivered = executor.run_one();
-          (step_delivered, executor.take_unsubscriber_debug())
-        }))
-      } else {
-        Executor::try_lend(&self.executor, |executor| {
-          let step_delivered = executor.run_one_without_poll();
-          (step_delivered, executor.take_unsubscriber_debug())
-        })
-      };
-      first = false;
-      let Some((step_delivered, publication)) = step else {
+      if !first && Executor::try_lend(&self.executor, |_| ()).is_none() {
         return delivered;
-      };
+      }
+      let (step_delivered, publication) = Executor::drive_run_one(&self.executor, first);
+      first = false;
       delivered = delivered || step_delivered;
       match publication {
         | Some(publication) => {

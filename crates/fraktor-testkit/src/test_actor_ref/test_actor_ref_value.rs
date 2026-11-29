@@ -452,8 +452,10 @@ impl TestActorRef {
   /// Panics as [`underlying_snapshot`](Self::underlying_snapshot)
   /// does, apart from the snapshot's own causes.
   pub fn receive_timeout(&self) -> ReceiveTimeoutSetting {
-    self.sync_with_probe();
-    self.handle.receive_timeout()
+    if self.actor_gone() {
+      panic!("underlying actor is terminated");
+    }
+    self.system.receive_timeout_setting(&self.actor_ref)
   }
 
   /// Returns the kind of the dispatcher the executor resolved for

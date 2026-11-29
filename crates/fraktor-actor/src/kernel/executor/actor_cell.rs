@@ -24,7 +24,7 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
   actor::{Actor, ActorContext, BehaviorStack, Props},
   actor_ref::ActorRef,
-  executor::{Executor, FailedMessage},
+  executor::{DispatchPort, FailedMessage},
   message::Message,
   supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
 };
@@ -164,7 +164,7 @@ impl ActorCell {
   /// stack in the cell.
   pub(crate) fn receive(
     &mut self,
-    executor: &mut Executor,
+    executor: &DispatchPort,
     message: Message,
     sender: ActorRef,
     catcher: Option<&dyn FailureCatcher>,

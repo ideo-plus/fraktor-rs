@@ -515,6 +515,91 @@ impl PendingUnsubscriberDebug {
   }
 }
 
+/// The admission port a delivery lends to the cell it runs.
+///
+/// The port names the executor through a weak handle, so a call made
+/// while a message is being handled reaches the executor through a
+/// fresh short borrow for that one operation, instead of through the
+/// borrow that drives the delivery. When the caller already holds the
+/// executor (a hook the executor itself runs), the port also carries
+/// that borrow as a raw pointer, and operations use it directly.
+pub(crate) struct DispatchPort {
+  weak: Weak<spin::Mutex<Executor>>,
+  lent: Option<*mut Executor>,
+}
+
+impl DispatchPort {
+  pub(crate) fn from_arc(executor: &Arc<spin::Mutex<Executor>>) -> Self {
+    Self { weak: Arc::downgrade(executor), lent: None }
+  }
+
+  /// Runs `work` on the executor this port names.
+  pub(crate) fn lend<R>(&self, work: impl FnOnce(&mut Executor) -> R) -> R {
+    if let Some(pointer) = self.lent {
+      // SAFETY: a lent pointer is set only by the executor itself for
+      // the duration of the call that built this port, and that call
+      // holds the executor exclusively for the whole duration.
+      return work(unsafe { &mut *pointer });
+    }
+    let executor = self.weak.upgrade().expect("the actor system is gone");
+    Executor::lend(&executor, work)
+  }
+
+  /// Borrows the executor this port names for one operation.
+  pub(crate) fn borrow(&self) -> PortBorrow {
+    if let Some(pointer) = self.lent {
+      return PortBorrow { pointer, guard: None, _owner: None };
+    }
+    let executor = self.weak.upgrade().expect("the actor system is gone");
+    let mut guard = lock(&executor);
+    // SAFETY: the guard is kept in this borrow for as long as the
+    // pointer is handed out, and the owner arc keeps the mutex alive.
+    let pointer = &mut *guard as *mut Executor;
+    PortBorrow {
+      pointer,
+      guard: Some(unsafe {
+        core::mem::transmute::<spin::MutexGuard<'_, Executor>, spin::MutexGuard<'static, Executor>>(guard)
+      }),
+      _owner: Some(executor),
+    }
+  }
+}
+
+/// One short borrow of an executor through a [`DispatchPort`].
+pub(crate) struct PortBorrow {
+  pointer: *mut Executor,
+  guard: Option<spin::MutexGuard<'static, Executor>>,
+  _owner: Option<Arc<spin::Mutex<Executor>>>,
+}
+
+impl core::ops::Deref for PortBorrow {
+  type Target = Executor;
+  fn deref(&self) -> &Executor {
+    // SAFETY: the pointer names the executor of the borrow that built
+    // this value, which outlives the borrow.
+    unsafe { &*self.pointer }
+  }
+}
+
+impl core::ops::DerefMut for PortBorrow {
+  fn deref_mut(&mut self) -> &mut Executor {
+    // SAFETY: as in the shared case, and the borrow is exclusive.
+    unsafe { &mut *self.pointer }
+  }
+}
+
+impl Drop for PortBorrow {
+  fn drop(&mut self) {
+    #[cfg(feature = "std")]
+    if self.guard.is_some() && std::thread::panicking() {
+      let executor = unsafe { &mut *self.pointer };
+      if !executor.running.is_empty() || executor.in_run || executor.terminating_system {
+        executor.mark_fatal();
+      }
+    }
+  }
+}
+
 pub(crate) struct Executor {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
@@ -524,6 +609,7 @@ pub(crate) struct Executor {
   arrivals: Option<Arc<ArrivalNotice>>,
   in_run: bool,
   fatal: bool,
+  drain_closed: bool,
   root: ActorPath,
   watchers: Vec<(ActorRef, ActorRef)>,
   pending_terminations: Vec<Arc<PendingTermination>>,
@@ -644,6 +730,7 @@ impl Executor {
       arrivals,
       in_run: false,
       fatal: false,
+      drain_closed: false,
       root,
       watchers: Vec::new(),
       pending_terminations: Vec::new(),
@@ -899,6 +986,13 @@ impl Executor {
   ///
   /// Panics when the system never handed its handle in, which no
   /// system built through `ActorSystem` does.
+  /// Builds the admission port that names this executor, carrying
+  /// the borrow the caller already holds.
+  pub(crate) fn port(&mut self) -> DispatchPort {
+    let weak = self.self_handle.clone().unwrap_or_default();
+    DispatchPort { weak, lent: Some(self as *mut Executor) }
+  }
+
   #[cfg(feature = "test-support")]
   pub(crate) fn weak_system(&self) -> crate::kernel::actor_system::WeakActorSystem {
     let handle = self.self_handle.clone().expect("the actor system handed its handle to its executor");
@@ -1946,7 +2040,7 @@ impl Executor {
     if let Some(name) = name {
       validate_actor_name(name)?;
     }
-    if self.is_terminated() {
+    if self.is_terminated() || self.drain_closed {
       return Err(InvalidActorNameException::terminating().into());
     }
     if self.user_guardian_down {
@@ -2448,12 +2542,14 @@ impl Executor {
     }
     let catcher = self.catcher.clone();
     self.enter_frame(target);
-    let (outcome, _sender) = cell.receive(self, message, sender, catcher.as_deref());
+    let port = self.port();
+    let (outcome, _sender) = cell.receive(&port, message, sender, catcher.as_deref());
     self.exit_frame();
     let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
     if kind == Some(DispatcherKind::CallingThread) {
       if let Some(mailbox) = &mailbox {
-        mailbox.process_all_system_messages(&mut cell, self);
+        let mut port = self.port();
+        mailbox.process_all_system_messages(&mut cell, &mut port);
       }
     }
     if self.actors.contains_key(&target.key()) && self.entry(target).is_some_and(|entry| !entry.mailbox.has_cell()) {
@@ -2603,7 +2699,8 @@ impl Executor {
     self.enter_frame(&self_ref);
     let dead_letters = self.dead_letters();
     let outcome = {
-      let mut context = ActorContext::new(&self_ref, dead_letters, self, &mut stack);
+      let port1 = self.port();
+      let mut context = ActorContext::new(&self_ref, dead_letters, &port1, &mut stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.create(&mut context)),
         | None => {
@@ -2854,7 +2951,8 @@ impl Executor {
     let catcher = self.catcher.clone();
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
-      let mut context = ActorContext::new(&parent, hook_sender, self, &mut stack);
+      let port2 = self.port();
+      let mut context = ActorContext::new(&parent, hook_sender, &port2, &mut stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || strategy.handle_child_terminated(&mut context, child, &siblings)),
         | None => {
@@ -2893,7 +2991,8 @@ impl Executor {
     match catcher {
       | Some(catcher) => {
         let ran = {
-          let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack);
+          let port3 = self.port();
+          let mut context = ActorContext::new(&self_ref, hook_sender, &port3, &mut stack);
           catcher.run(&mut || cell.post_stop_with_context(&mut context))
         };
         if let RunOutcome::Failed { message, .. } = ran {
@@ -2901,7 +3000,8 @@ impl Executor {
         }
       },
       | None => {
-        let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack);
+        let port4 = self.port();
+        let mut context = ActorContext::new(&self_ref, hook_sender, &port4, &mut stack);
         cell.post_stop_with_context(&mut context);
       },
     }
@@ -3445,6 +3545,7 @@ impl Executor {
   /// Runs every mailbox that has work, and delivers every envelope that is
   /// waiting at the boundary, until nothing is left. A mailbox runs up to its
   /// throughput at a time.
+  #[allow(dead_code)]
   pub(crate) fn run_until_idle(&mut self) {
     loop {
       self.fire_due_timers();
@@ -3509,6 +3610,7 @@ impl Executor {
   /// the mailboxes. Then it takes work in order: a mailbox runs with a
   /// throughput of one, and a run that handles only system messages, or finds
   /// nothing to do, does not count, so the next piece of work runs.
+  #[allow(dead_code)]
   pub(crate) fn run_one(&mut self) -> bool {
     self.fire_due_timers();
     self.take_one_from_boundary();
@@ -3523,10 +3625,12 @@ impl Executor {
   /// halves of a `run_one` continues with this, so an envelope that
   /// reached the boundary during the publication still waits for the
   /// next call, as `run_one`'s contract has it.
+  #[allow(dead_code)]
   pub(crate) fn run_one_without_poll(&mut self) -> bool {
     self.run_one_ready()
   }
 
+  #[allow(dead_code)]
   fn run_one_ready(&mut self) -> bool {
     while let Some(task) = self.manual.pop() {
       if self.run_task(task, Some(Throughput::new(1))) {
@@ -3569,7 +3673,7 @@ impl Executor {
       },
     };
     self.in_run = false;
-    if self.termination_reserved {
+    if self.termination_reserved && self.running.is_empty() {
       self.termination_reserved = false;
       if !self.terminating_system {
         self.terminate_system();
@@ -3581,7 +3685,8 @@ impl Executor {
   /// Runs one mailbox, then does what the run left. Returns whether the run
   /// handed a normal message to the actor.
   fn run_mailbox(&mut self, run: MailboxRun<ActorCell>, budget: Option<Throughput>) -> bool {
-    let report = run.run(self, budget);
+    let mut port = self.port();
+    let report = run.run(&mut port, budget);
     if let MailboxOutcome::Again(again) = report.outcome {
       self.manual.submit(ManualTask::Run(again));
     }
@@ -3605,17 +3710,22 @@ impl Executor {
   /// with the next message only as the mailbox allows. A `PoisonPill`
   /// puts a `Terminate` on the actor's own system queue (Pekko's
   /// `autoReceiveMessage`), which the run handles before the next message.
-  fn invoke(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
+  fn invoke_dispatch(
+    cell: &mut ActorCell,
+    mailbox: &Mailbox<ActorCell>,
+    envelope: Envelope,
+    port: &DispatchPort,
+  ) -> Next {
     let (message, sender) = envelope.into_message();
     cell.set_failed_message(None);
     let message = match message.downcast_ref::<Arc<PendingTermination>>() {
-      | Some(pending) => match self.take_pending_termination(pending) {
+      | Some(pending) => match port.lend(|executor| executor.take_pending_termination(pending)) {
         | Some(message) => message,
         | None => {
           let key = cell.key();
-          let timeout_before = self.receive_timeout_before(key, true);
-          self.receive_timeout_after(key, true, timeout_before);
-          self.fire_due_timers();
+          let timeout_before = port.lend(|executor| executor.receive_timeout_before(key, true));
+          port.lend(|executor| executor.receive_timeout_after(key, true, timeout_before));
+          port.lend(|executor| executor.fire_due_timers());
           return Next::Continue;
         },
       },
@@ -3623,24 +3733,13 @@ impl Executor {
     };
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
-      // A test's probe is answered here, before the behaviour can see
-      // it, as Pekko's cell answers `InternalGetActor` in
-      // `autoReceiveMessage`: a behaviour installed with
-      // `change_behavior` and a message held in the stash cannot hide
-      // the actor from the test. The probe is an ordinary message for
-      // the receive timeout, so the deadline is re-armed around it as
-      // around any other delivery.
       let sequence = control.sequence;
       let key = cell.key();
-      let influences = !self.is_not_influence_receive_timeout(&message);
-      let timeout_before = self.receive_timeout_before(key, influences);
+      let influences = !port.lend(|executor| executor.is_not_influence_receive_timeout(&message));
+      let timeout_before = port.lend(|executor| executor.receive_timeout_before(key, influences));
       if let Some(handle) = cell.handle().cloned() {
-        // A snapshot hook that panics fails only this probe: the
-        // catcher turns it into no snapshot, which the test reads as
-        // the failure, instead of the panic unwinding out of the run
-        // and being recorded as the executor's fatal failure, which
-        // would stop every actor in the system.
-        let snapshot = match self.catcher.clone() {
+        let catcher = port.lend(|executor| executor.catcher.clone());
+        let snapshot = match catcher {
           | Some(catcher) => {
             let mut taken = None;
             match catcher.run(&mut || taken = cell.probe_snapshot()) {
@@ -3650,16 +3749,16 @@ impl Executor {
           },
           | None => cell.probe_snapshot(),
         };
-        let setting = self.receive_timeout_setting(key);
+        let setting = port.lend(|executor| executor.receive_timeout_setting(key));
         handle.note_probe(sequence, snapshot, setting);
       }
-      self.receive_timeout_after(key, influences, timeout_before);
-      self.fire_due_timers();
+      port.lend(|executor| executor.receive_timeout_after(key, influences, timeout_before));
+      port.lend(|executor| executor.fire_due_timers());
       return Next::Continue;
     }
     if message.is::<Kill>() {
       let key = cell.key();
-      let timeout_before = self.receive_timeout_before(key, true);
+      let timeout_before = port.lend(|executor| executor.receive_timeout_before(key, true));
       cell.set_failed_message(Some(FailedMessage {
         sender: sender.clone(),
         message_type: core::any::type_name::<Kill>(),
@@ -3671,36 +3770,39 @@ impl Executor {
         message: ACTOR_KILLED_MESSAGE.to_string(),
         cause_type: core::any::type_name::<ActorKilledException>(),
       };
-      self.handle_invoke_failure(cell, mailbox, failure, None);
-      self.receive_timeout_after(key, true, timeout_before);
-      self.fire_due_timers();
+      port.lend(|executor| executor.handle_invoke_failure(cell, mailbox, failure, None));
+      port.lend(|executor| executor.receive_timeout_after(key, true, timeout_before));
+      port.lend(|executor| executor.fire_due_timers());
       return Next::Continue;
     }
     if message == POISON_PILL {
       let key = cell.key();
-      let timeout_before = self.receive_timeout_before(key, true);
+      let timeout_before = port.lend(|executor| executor.receive_timeout_before(key, true));
       mailbox.system_enqueue(SystemMessage::Terminate).ok();
-      self.receive_timeout_after(key, true, timeout_before);
-      self.fire_due_timers();
+      port.lend(|executor| executor.receive_timeout_after(key, true, timeout_before));
+      port.lend(|executor| executor.fire_due_timers());
       return Next::Continue;
     }
     let key = cell.key();
-    let influences = !self.is_not_influence_receive_timeout(&message);
-    let timeout_before = self.receive_timeout_before(key, influences);
-    let catcher = self.catcher.clone();
-    self.running.push(key);
+    let influences = !port.lend(|executor| executor.is_not_influence_receive_timeout(&message));
+    let timeout_before = port.lend(|executor| executor.receive_timeout_before(key, influences));
+    let catcher = port.lend(|executor| executor.catcher.clone());
+    port.lend(|executor| executor.running.push(key));
     let message_type = message.payload_type_name();
-    let (outcome, sender) = cell.receive(self, message, sender, catcher.as_deref());
-    self.exit_frame();
-    self.receive_timeout_after(key, influences, timeout_before);
-    self.fire_due_timers();
+    let (outcome, sender) = {
+      let mut guard = RunUnwind { port, returned: false };
+      let received = cell.receive(port, message, sender, catcher.as_deref());
+      guard.returned = true;
+      received
+    };
+    port.lend(|executor| executor.exit_frame());
+    port.lend(|executor| executor.receive_timeout_after(key, influences, timeout_before));
+    port.lend(|executor| executor.fire_due_timers());
     match outcome {
       | RunOutcome::Completed => Next::Continue,
       | RunOutcome::Failed { message, cause_type } => {
         cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message_type }));
-        // A stop after a reply, which the message asked for before it
-        // failed, wins: its `Terminate` is queued, and no decision applies.
-        if self.actors.get(&key).is_some_and(|entry| !entry.deferred_replies.is_empty()) {
+        if port.lend(|executor| executor.actors.get(&key).is_some_and(|entry| !entry.deferred_replies.is_empty())) {
           return Next::Continue;
         }
         let failure = Failure {
@@ -3710,7 +3812,7 @@ impl Executor {
           message,
           cause_type,
         };
-        self.handle_invoke_failure(cell, mailbox, failure, None);
+        port.lend(|executor| executor.handle_invoke_failure(cell, mailbox, failure, None));
         Next::Continue
       },
     }
@@ -3877,6 +3979,14 @@ impl Executor {
     if self.is_terminated() || self.terminating_system {
       return;
     }
+    if !self.running.is_empty() || self.in_run {
+      // A delivery is still running, on this stack or on another
+      // thread: close admission now, and let the driver of that
+      // delivery drive the termination once the delivery returns.
+      self.drain_closed = true;
+      self.termination_reserved = true;
+      return;
+    }
     self.terminating_system = true;
     if let Some(listener) = self.dead_letter_listener.take() {
       self.stop(&listener);
@@ -4035,6 +4145,17 @@ impl Executor {
   }
 
   pub(crate) fn stop_all(&mut self) {
+    // Reclaim what is still held before every route closes: the
+    // messages a mailbox still queues go to dead letters with their
+    // original senders, and the watchers of an actor that never
+    // finished stopping are told once, as a finished stop tells them.
+    let targets: Vec<ActorRef> = self.actors.values().map(|entry| entry.self_ref.clone()).collect();
+    for target in &targets {
+      self.queued_to_dead_letters(target);
+    }
+    for target in &targets {
+      self.notify_watchers(target, true, false);
+    }
     self.terminating_system = false;
     // The lanes of the debug publications still being sent are taken
     // out and their publications are cut here - the recipients a
@@ -4121,6 +4242,87 @@ impl Executor {
   /// that. A refusal the executor raises
   /// before it changes anything, as Pekko throws to the caller, leaves the
   /// system as it was.
+  /// Drives the waiting work of `executor` until nothing is left,
+  /// running each mailbox outside the borrow that guards the executor,
+  /// so a delivery can reach the system again while it runs. Returns
+  /// the debug publication a delivery left waiting, if any.
+  pub(crate) fn drive_run_until_idle(executor: &Arc<spin::Mutex<Executor>>) -> Option<PendingUnsubscriberDebug> {
+    loop {
+      let task = Self::lend(executor, |executor| {
+        executor.fire_due_timers();
+        executor.take_one_from_boundary();
+        executor.manual.pop()
+      });
+      let task = task?;
+      Self::drive_task(executor, task, None);
+      let pending = Self::lend(executor, |executor| executor.take_unsubscriber_debug());
+      if pending.is_some() {
+        return pending;
+      }
+    }
+  }
+
+  /// Drives at most one delivery of `executor`, as
+  /// [`drive_run_until_idle`](Self::drive_run_until_idle) drives them,
+  /// and returns whether one was delivered, with the debug publication
+  /// a delivery left waiting, if any.
+  pub(crate) fn drive_run_one(
+    executor: &Arc<spin::Mutex<Executor>>,
+    poll: bool,
+  ) -> (bool, Option<PendingUnsubscriberDebug>) {
+    if poll {
+      Self::lend(executor, |executor| {
+        executor.fire_due_timers();
+        executor.take_one_from_boundary();
+      });
+    }
+    loop {
+      let task = Self::lend(executor, |executor| executor.manual.pop());
+      let Some(task) = task else {
+        return (false, None);
+      };
+      let delivered = Self::drive_task(executor, task, Some(Throughput::new(1)));
+      let pending = Self::lend(executor, |executor| executor.take_unsubscriber_debug());
+      if delivered {
+        return (true, pending);
+      }
+      if pending.is_some() {
+        return (false, pending);
+      }
+    }
+  }
+
+  /// Runs one piece of waiting work of `executor`. A mailbox run runs
+  /// outside the borrow; every other task runs under it, as it did
+  /// before deliveries were split from the borrow.
+  fn drive_task(
+    executor: &Arc<spin::Mutex<Executor>>,
+    task: ManualTask<ActorCell>,
+    budget: Option<Throughput>,
+  ) -> bool {
+    match task {
+      | ManualTask::Run(run) => {
+        let mut port = DispatchPort::from_arc(executor);
+        let report = run.run(&mut port, budget);
+        let delivered = report.delivered > 0;
+        if let MailboxOutcome::Again(again) = report.outcome {
+          Self::lend(executor, |executor| executor.manual.submit(ManualTask::Run(again)));
+        }
+        Self::lend(executor, |executor| {
+          executor.finish_run();
+          if executor.termination_reserved && executor.running.is_empty() && !executor.in_run {
+            executor.termination_reserved = false;
+            if !executor.terminating_system {
+              executor.terminate_system();
+            }
+          }
+        });
+        delivered
+      },
+      | other => Self::lend(executor, |executor| executor.run_task(other, budget)),
+    }
+  }
+
   pub(crate) fn lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
     Self::with_guard(executor, lock(executor), work)
   }
@@ -4145,7 +4347,7 @@ impl Executor {
     if guard.fatal {
       guard.stop_all();
     }
-    if guard.termination_reserved {
+    if guard.termination_reserved && guard.running.is_empty() && !guard.in_run {
       guard.termination_reserved = false;
       if !guard.terminating_system {
         guard.terminate_system();
@@ -4216,7 +4418,7 @@ impl Executor {
 
   /// Refuses to start an actor once the system has been terminated.
   fn assert_running(&self) {
-    assert!(!self.is_terminated(), "{TERMINATED_MESSAGE}");
+    assert!(!self.is_terminated() && !self.drain_closed, "{TERMINATED_MESSAGE}");
   }
 
   /// Delivers the message a selection envelope carries, resolving its
@@ -5007,7 +5209,8 @@ impl Executor {
     self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let pre_restart_failed = {
-      let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack);
+      let port5 = self.port();
+      let mut context = ActorContext::new(&target, hook_sender, &port5, &mut old_stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref())),
         | None => {
@@ -5082,7 +5285,8 @@ impl Executor {
     self.enter_frame(&target);
     let dead_letters = self.dead_letters();
     let restarted = {
-      let mut context = ActorContext::new(&target, dead_letters, self, &mut stack);
+      let port6 = self.port();
+      let mut context = ActorContext::new(&target, dead_letters, &port6, &mut stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.restart(&mut context)),
         | None => {
@@ -5265,14 +5469,29 @@ impl Drop for Lent<'_> {
   }
 }
 
-impl MailboxCell for ActorCell {
-  type Env = Executor;
+/// Marks the executor fatal when a delivery unwinds out of the
+/// receive it runs, as the lend that used to drive the delivery did.
+struct RunUnwind<'a> {
+  port: &'a DispatchPort,
+  returned: bool,
+}
 
-  fn invoke(&mut self, executor: &mut Executor, mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
-    executor.invoke(self, mailbox, envelope)
+impl Drop for RunUnwind<'_> {
+  fn drop(&mut self) {
+    if !self.returned {
+      self.port.lend(|executor| executor.mark_fatal());
+    }
+  }
+}
+
+impl MailboxCell for ActorCell {
+  type Env = DispatchPort;
+
+  fn invoke(&mut self, port: &mut DispatchPort, mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
+    Executor::invoke_dispatch(self, mailbox, envelope, port)
   }
 
-  fn system_invoke(&mut self, executor: &mut Executor, mailbox: &Mailbox<Self>, message: SystemMessage) {
-    executor.system_invoke(self, mailbox, message);
+  fn system_invoke(&mut self, port: &mut DispatchPort, mailbox: &Mailbox<Self>, message: SystemMessage) {
+    port.borrow().system_invoke(self, mailbox, message);
   }
 }

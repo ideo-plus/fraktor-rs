@@ -263,6 +263,15 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.is_actor_terminated(target))
   }
 
+  /// Returns the receive timeout setting `target` last delivered,
+  /// read directly from the executor's table without driving the
+  /// actor: a setting a queued message would install is not read
+  /// until that message has been delivered.
+  #[cfg(feature = "test-support")]
+  pub fn receive_timeout_setting(&self, target: &ActorRef) -> crate::kernel::actor::ReceiveTimeoutSetting {
+    Executor::lend(&self.upgrade(), |executor| executor.receive_timeout_setting(target.key()))
+  }
+
   /// Runs every mailbox that has work, and delivers every message waiting at
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
@@ -272,16 +281,15 @@ impl WeakActorSystem {
     // can outlive the strong system handle, which the publisher is
     // allowed to drop from a subscriber's handler.
     let executor = self.upgrade();
-    let drain = |executor: &mut Executor| {
-      executor.run_until_idle();
-      executor.take_unsubscriber_debug()
-    };
-    let mut pending = Executor::lend(&executor, drain);
+    let mut pending = Executor::drive_run_until_idle(&executor);
     while let Some(publication) = pending {
       if !publication.publish(Some(&executor)) {
         return;
       }
-      pending = Executor::try_lend(&executor, drain).flatten();
+      if Executor::try_lend(&executor, |_| ()).is_none() {
+        return;
+      }
+      pending = Executor::drive_run_until_idle(&executor);
     }
   }
 
@@ -309,28 +317,15 @@ impl WeakActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&self) -> bool {
-    // The upgraded executor is held for the whole call, as in
-    // `run_until_idle`: the publication of a held debug event can
-    // outlive the strong system handle.
     let executor = self.upgrade();
     let mut delivered = false;
     let mut first = true;
     loop {
-      let step = if first {
-        Some(Executor::lend(&executor, |executor| {
-          let step_delivered = executor.run_one();
-          (step_delivered, executor.take_unsubscriber_debug())
-        }))
-      } else {
-        Executor::try_lend(&executor, |executor| {
-          let step_delivered = executor.run_one_without_poll();
-          (step_delivered, executor.take_unsubscriber_debug())
-        })
-      };
-      first = false;
-      let Some((step_delivered, publication)) = step else {
+      if !first && Executor::try_lend(&executor, |_| ()).is_none() {
         return delivered;
-      };
+      }
+      let (step_delivered, publication) = Executor::drive_run_one(&executor, first);
+      first = false;
       delivered = delivered || step_delivered;
       match publication {
         | Some(publication) => {
