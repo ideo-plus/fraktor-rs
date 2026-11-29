@@ -1983,6 +1983,7 @@ mod stage4a {
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::DeadLetter;
+  use crate::kernel::actor::InvalidActorNameException;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor::Terminated;
@@ -2991,6 +2992,9 @@ mod stage4a {
   // The actor the `stop-target` message stops, filled in once it is spawned.
   type Target = Arc<Mutex<Option<ActorRef>>>;
 
+  // The errors the respawn of a `post_restart` was refused with.
+  type Refusals = Arc<Mutex<Vec<InvalidActorNameException>>>;
+
   // One of `g`, `x`, `s` and `y`. Records its hooks as `label:hook`. Its
   // `pre_restart` keeps the children unless `stops_children_on_restart`, and
   // its `post_restart` never runs `pre_start`.
@@ -3002,6 +3006,7 @@ mod stage4a {
     target: Target,
     child: Option<(Props, &'static str)>,
     respawn: Option<(Props, &'static str)>,
+    refusals: Refusals,
     stops_children_on_restart: bool,
     strategy: Option<SupervisorStrategy>,
   }
@@ -3015,6 +3020,7 @@ mod stage4a {
         target: Arc::clone(target),
         child: None,
         respawn: None,
+        refusals: Arc::new(Mutex::new(Vec::new())),
         stops_children_on_restart: false,
         strategy: None,
       }
@@ -3081,7 +3087,13 @@ mod stage4a {
     fn post_restart(&mut self, context: &mut ActorContext<'_>) {
       self.record("post_restart");
       if let Some((props, name)) = self.respawn.clone() {
-        let outcome = if context.actor_of(props, name).is_ok() { "ok" } else { "refused" };
+        let outcome = match context.actor_of(props, name) {
+          | Ok(_) => "ok",
+          | Err(refusal) => {
+            self.refusals.lock().unwrap().push(refusal);
+            "refused"
+          },
+        };
         self.record(&std::format!("respawn {name} {outcome}"));
       }
     }
@@ -3093,6 +3105,7 @@ mod stage4a {
     g: ActorRef,
     x: ActorRef,
     s: ActorRef,
+    refusals: Refusals,
   }
 
   // Starts `g`, `x`, `y` and `s`, runs until idle, and clears the log.
@@ -3111,9 +3124,11 @@ mod stage4a {
     let y = Member::new("y", &log, &target);
     let x = Member { fail_on: Some("boom-x"), child: Some((y.props(), "y")), ..Member::new("x", &log, &target) };
     let s = Member { stops_children_on_restart: true, ..Member::new("s", &log, &target) };
+    let refusals: Refusals = Arc::new(Mutex::new(Vec::new()));
     let g = Member {
       fail_on: Some("boom"),
       respawn: respawns_x.then(|| (x.props(), "x")),
+      refusals: Arc::clone(&refusals),
       strategy: g_strategy,
       ..Member::new("g", &log, &target)
     };
@@ -3123,7 +3138,7 @@ mod stage4a {
     let s = system.downgrade().spawn_child(&g, s.props(), Some("s"), SupervisorStrategy::default_strategy());
     system.run_until_idle();
     log.lock().unwrap().clear();
-    Family { system, log, g, x, s }
+    Family { system, log, g, x, s, refusals }
   }
 
   fn count(log: &[String], entry: &str) -> usize {
@@ -3217,11 +3232,14 @@ mod stage4a {
 
   // R4. The reply is fraktor's rule (`stop_and_reply`): it reaches the
   // `reply_to`, here dead letters, once `x` has stopped and its watcher has
-  // been told.
+  // been told. Its dead letter names `reply_to` as both sender and recipient.
   #[test]
   fn a_restart_does_not_wait_for_a_child_that_stopped_itself_with_a_reply() {
     let mut family = family("Mark347R4", None, SupervisorStrategy::default_strategy(), false);
     let (watch_log, dead_log) = (Arc::clone(&family.log), Arc::clone(&family.log));
+    // The sender and the recipient of each dead letter that carries a text.
+    let ends: Arc<Mutex<Vec<(ActorRef, ActorRef)>>> = Arc::new(Mutex::new(Vec::new()));
+    let collected_ends = Arc::clone(&ends);
     let watcher = family.system.function_ref("watcher", move |_: &ActorRef, message: Message| {
       if message.downcast_ref::<Terminated>().is_some() {
         watch_log.lock().unwrap().push(String::from("watcher:terminated"));
@@ -3231,6 +3249,7 @@ mod stage4a {
       if let Some(letter) = message.downcast_ref::<DeadLetter>() {
         if let Some(text) = letter.message().downcast_ref::<&'static str>() {
           dead_log.lock().unwrap().push(std::format!("dead:{text}"));
+          collected_ends.lock().unwrap().push((letter.sender().clone(), letter.recipient().clone()));
         }
       }
     });
@@ -3246,6 +3265,8 @@ mod stage4a {
     assert_eq!(log.iter().filter(|entry| entry.starts_with("dead:")).count(), 1, "{log:?}");
     assert!(position(&log, "x:post_stop") < position(&log, "watcher:terminated"), "{log:?}");
     assert!(position(&log, "watcher:terminated") < position(&log, "dead:bye"), "{log:?}");
+    let reply_to = family.system.dead_letters();
+    assert_eq!(*ends.lock().unwrap(), [(reply_to.clone(), reply_to)], "the sender and the recipient of the reply");
   }
 
   // R5: a `PoisonPill` stops `x` from its own queue, which marks nothing
@@ -3261,8 +3282,8 @@ mod stage4a {
   }
 
   // R6. `g` did not wait for `x`, so `x` still holds its name when the
-  // `post_restart` of `g` runs, and a new child of that name is refused, as
-  // Pekko refuses it (`dungeon/ChildrenContainer.scala:142-144`).
+  // `post_restart` of `g` runs, and a new child of that name is refused as not
+  // unique, as Pekko refuses it (`dungeon/ChildrenContainer.scala:142-144`).
   #[test]
   fn a_child_the_system_stopped_still_holds_its_name_in_the_post_restart() {
     let mut family = family("Mark347R6", None, SupervisorStrategy::default_strategy(), true);
@@ -3274,6 +3295,11 @@ mod stage4a {
     assert_x_was_in_the_table_when_g_restarted(&log);
     assert_eq!(count(&log, "g:respawn x ok"), 0, "the name of `x` was free: {log:?}");
     assert_eq!(count(&log, "g:respawn x refused"), 1, "{log:?}");
+    assert_eq!(
+      *family.refusals.lock().unwrap(),
+      [InvalidActorNameException::name_taken("x")],
+      "`x` was refused for another reason than its name being held"
+    );
     assert_g_did_not_wait_for_x(&family, &log);
   }
 
