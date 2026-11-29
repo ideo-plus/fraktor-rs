@@ -691,14 +691,29 @@ impl ActorSystem {
     // A publication this call leaves is sent before the call goes
     // on. A publication that only resumes an earlier notice does not
     // count as this call's delivery, so the call then tries the work
-    // that is already ready, without polling the boundary again.
+    // that is already ready, without polling the boundary again. The
+    // continuation borrows without waiting: when another driver
+    // holds the executor - the publication has left its completion
+    // to that driver - the call returns what it delivered and stops.
+    let mut delivered = false;
     let mut first = true;
     loop {
-      let (delivered, publication) = Executor::lend(&self.executor, |executor| {
-        let delivered = if first { executor.run_one() } else { executor.run_one_without_poll() };
-        (delivered, executor.take_unsubscriber_debug())
-      });
+      let step = if first {
+        Some(Executor::lend(&self.executor, |executor| {
+          let step_delivered = executor.run_one();
+          (step_delivered, executor.take_unsubscriber_debug())
+        }))
+      } else {
+        Executor::try_lend(&self.executor, |executor| {
+          let step_delivered = executor.run_one_without_poll();
+          (step_delivered, executor.take_unsubscriber_debug())
+        })
+      };
       first = false;
+      let Some((step_delivered, publication)) = step else {
+        return delivered;
+      };
+      delivered = delivered || step_delivered;
       match publication {
         | Some(publication) => {
           publication.publish(Some(&self.executor));

@@ -313,13 +313,25 @@ impl WeakActorSystem {
     // `run_until_idle`: the publication of a held debug event can
     // outlive the strong system handle.
     let executor = self.upgrade();
+    let mut delivered = false;
     let mut first = true;
     loop {
-      let (delivered, publication) = Executor::lend(&executor, |executor| {
-        let delivered = if first { executor.run_one() } else { executor.run_one_without_poll() };
-        (delivered, executor.take_unsubscriber_debug())
-      });
+      let step = if first {
+        Some(Executor::lend(&executor, |executor| {
+          let step_delivered = executor.run_one();
+          (step_delivered, executor.take_unsubscriber_debug())
+        }))
+      } else {
+        Executor::try_lend(&executor, |executor| {
+          let step_delivered = executor.run_one_without_poll();
+          (step_delivered, executor.take_unsubscriber_debug())
+        })
+      };
       first = false;
+      let Some((step_delivered, publication)) = step else {
+        return delivered;
+      };
+      delivered = delivered || step_delivered;
       match publication {
         | Some(publication) => {
           publication.publish(Some(&executor));
