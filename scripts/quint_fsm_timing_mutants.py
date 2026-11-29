@@ -61,6 +61,7 @@ INVARIANTS = [
     "singleLeavesTable",
     "singleFiresOnce",
     "repeatStaysInTable",
+    "namedDispatchMatches",
 ]
 
 
@@ -195,6 +196,12 @@ MUTANTS = [
     Mutant("M30", "stop sets the slot (#361)", [
         ("stopActor", "stActive' = stActive,", "stActive' = true,")],
         {"stopAfterUnarmedMessageKeepsEmptySlotTest"}),
+    Mutant("M31", "a named mark inherits the starter as sender (#369)", [
+        ("namedTimerDue", "sender: DeadLetters,", "sender: Starter,")],
+        {"namedDispatchMatches", "namedPayloadOnlyAtMachineTest"}),
+    Mutant("M32", "an accepted payload is also sent to the starter (#369)", [
+        ("acceptNamedWith", "[(Machine, m.sender)]", "[(Machine, m.sender), (Starter, Machine)]")],
+        {"namedDispatchMatches", "namedPayloadOnlyAtMachineTest"}),
 ]
 
 # (b): one predicate per action and branch of `step`.
