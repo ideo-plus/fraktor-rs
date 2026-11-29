@@ -3,12 +3,10 @@ actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java	no-re
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AddressTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/setup/ActorSystemSetupTest.java	no-report
-actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/pattern/StatusReplyTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java	no-report
 actor-tests/src/test/scala/org/apache/pekko/PekkoVersionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorConfigurationVerificationSpec.scala	no-report
-actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorPathSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala	no-report
@@ -31,7 +29,6 @@ actor-tests/src/test/scala/org/apache/pekko/actor/UidClashTest.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/setup/ActorSystemSetupSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/EventBusSpec.scala	no-report
-actor-tests/src/test/scala/org/apache/pekko/event/EventStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/event/MarkerLoggingSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/UnsynchronizedByteArrayInputStreamSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/dns/DnsSettingsSpec.scala	no-report
