@@ -4400,3 +4400,132 @@ mod closed_mailbox_system_messages {
     );
   }
 }
+
+// A send that a full bounded mailbox refuses.
+//
+// Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f), with a push
+// time-out of zero as `bounded-capacity:` mailboxes have
+// (`dispatch/Mailboxes.scala`, lines 221 to 225): `BoundedMailbox`
+// (`dispatch/Mailbox.scala`, lines 729 to 750) makes a queue whose
+// `enqueue` (lines 584 to 591) offers the envelope and, when there is no
+// room, tells `DeadLetter(handle.message, handle.sender, receiver)` to
+// `deadLetters` on the sender's thread. The dead letters handle publishes
+// that `DeadLetter` as it is (`actor/ActorRef.scala`, line 711), so the
+// recipient is the full actor.
+//
+// The system gives every actor an unbounded queue, so the public API cannot
+// fill a mailbox. The test builds a mailbox over a `BoundedQueue` with the
+// executor's dead letter route and sends through its handle. A test through
+// the public API belongs to the work that installs bounded mailboxes
+// (issues #246 and #256).
+mod full_bounded_mailbox {
+  use std::sync::Mutex;
+  use std::vec::Vec;
+
+  use crate::adaptor::ChannelBoundary;
+  use crate::kernel::actor::DeadLetter;
+  use crate::kernel::actor::SuppressedDeadLetter;
+  use crate::kernel::actor_path::ActorPath;
+  use crate::kernel::actor_path::RootActorPath;
+  use crate::kernel::actor_ref::ActorRef;
+  use crate::kernel::address::Address;
+  use crate::kernel::dispatch::BoundedQueue;
+  use crate::kernel::dispatch::Mailbox;
+  use crate::kernel::dispatch::MessageQueue;
+  use crate::kernel::dispatch::RunLimits;
+  use crate::kernel::dispatch::Throughput;
+  use crate::kernel::event::EventClass;
+  use crate::kernel::event::EventStreamBus;
+  use crate::kernel::executor::Executor;
+  use crate::kernel::message::Message;
+  use crate::kernel::sync::Arc;
+  use crate::kernel::sync::SpinLockFactory;
+
+  // What a subscriber saw: the kind of event, the payload, the sender and
+  // the recipient.
+  #[derive(Debug, PartialEq, Eq)]
+  struct Seen {
+    kind: &'static str,
+    payload: Option<&'static str>,
+    sender: ActorRef,
+    recipient: ActorRef,
+  }
+
+  fn text_of(message: &Message) -> Option<&'static str> {
+    message.downcast_ref::<&'static str>().copied()
+  }
+
+  #[test]
+  fn a_full_bounded_mailbox_routes_each_refused_send_to_dead_letters_before_tell_returns() {
+    let root = RootActorPath::new(Address::new("pekko", "FullBoundedMailbox"));
+    let mut executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
+    let bus = EventStreamBus::new();
+    executor.set_dead_letter_bus(bus.downgrade());
+
+    let log: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&log);
+    let collector = executor.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+      let seen = if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        Seen {
+          kind: "DeadLetter",
+          payload: text_of(letter.message()),
+          sender: letter.sender().clone(),
+          recipient: letter.recipient().clone(),
+        }
+      } else if let Some(letter) = message.downcast_ref::<SuppressedDeadLetter>() {
+        Seen {
+          kind: "SuppressedDeadLetter",
+          payload: text_of(letter.message()),
+          sender: letter.sender().clone(),
+          recipient: letter.recipient().clone(),
+        }
+      } else {
+        return;
+      };
+      sink.lock().unwrap().push(seen);
+    });
+    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("the collector");
+    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).expect("the collector");
+    let sender = executor.function_ref("sender", |_: &ActorRef, _: Message| {});
+
+    // A mailbox of capacity 2 with no actor in it. The executor is never
+    // driven, so nothing leaves the queue.
+    let queue = Arc::new(BoundedQueue::new(2, &SpinLockFactory));
+    let mailbox = Arc::new(Mailbox::for_actor(
+      queue.clone(),
+      RunLimits::new(Throughput::new(super::MANUAL_THROUGHPUT)),
+      &SpinLockFactory,
+      Arc::downgrade(&executor.manual),
+      executor.dead_letter_route(),
+    ));
+    let path = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "FullBoundedMailbox"))).with_child("full");
+    let target = ActorRef::for_mailbox(super::next_actor_id(), Arc::new(path), mailbox);
+
+    target.tell("first", sender.clone());
+    target.tell("second", sender.clone());
+    assert!(log.lock().unwrap().is_empty(), "the sends within the capacity are accepted");
+
+    let refused = |payload: &'static str| Seen {
+      kind: "DeadLetter",
+      payload: Some(payload),
+      sender: sender.clone(),
+      recipient: target.clone(),
+    };
+    target.tell("third", sender.clone());
+    assert_eq!(
+      *log.lock().unwrap(),
+      [refused("third")],
+      "the first send over the capacity is a dead letter before tell returns"
+    );
+    target.tell("fourth", sender.clone());
+    assert_eq!(
+      *log.lock().unwrap(),
+      [refused("third"), refused("fourth")],
+      "each send over the capacity is one dead letter, in the order sent"
+    );
+
+    let queued: Vec<Option<&'static str>> =
+      core::iter::from_fn(|| queue.dequeue()).map(|envelope| text_of(&envelope.into_parts().1)).collect();
+    assert_eq!(queued, [Some("first"), Some("second")], "the accepted messages stay queued, in the order sent");
+  }
+}

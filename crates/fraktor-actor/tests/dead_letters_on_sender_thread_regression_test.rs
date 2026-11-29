@@ -140,5 +140,17 @@ fn an_immediate_notice_for_a_stopped_watcher_is_routed_as_the_notice_itself() {
   // and nothing stale is routed a second time.
   system.watch(&watcher, &target);
   system.run_until_idle();
-  assert_eq!(log.lock().unwrap().as_slice(), [Seen::Notice(target.clone()), Seen::Notice(target)]);
+  assert_eq!(
+    log.lock().unwrap().as_slice(),
+    [Seen::Notice(target.clone()), Seen::Notice(target.clone())],
+    "the second watch routes exactly one more notice"
+  );
+
+  // Nothing is left pending, so another run routes nothing further.
+  system.run_until_idle();
+  assert_eq!(
+    log.lock().unwrap().as_slice(),
+    [Seen::Notice(target.clone()), Seen::Notice(target)],
+    "a further run routes no third notice"
+  );
 }
