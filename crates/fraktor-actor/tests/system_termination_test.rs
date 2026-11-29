@@ -1,0 +1,607 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Regression tests of #271 (docs/design/issue-271-terminate-hooks.md,
+// section 5): ending the system runs the same stop of each actor as stopping
+// it alone. These are not ports of Pekko cases and are not counted in the
+// ledger. The expected sequences are the promises of Pekko v2.0.0:
+//
+// - An actor stops its children and waits for them
+//   (dungeon/FaultHandling.scala:180-211), then runs `postStop`, stops its
+//   function refs, and tells its parent and its watchers (:247-266).
+// - The system guardian watches the user guardian, and the root guardian
+//   watches the system guardian (ActorRefProvider.scala:346-377, :620-627).
+//
+// A guardian watch that stays until the guardian ends comes from #431 and
+// #441 (PR #472). The tests that watch a guardian need that change.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::{Actor, ActorContext, FunctionRef, Props, Terminated};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
+
+/// A record kept outside every system, so ending a system cannot empty it.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+  fn push(&self, entry: impl Into<String>) {
+    self.0.lock().expect("the log").push(entry.into());
+  }
+
+  fn entries(&self) -> Vec<String> {
+    self.0.lock().expect("the log").clone()
+  }
+}
+
+/// Starts its named children and records its own `post_stop`.
+struct Node {
+  name: &'static str,
+  children: &'static [&'static str],
+  log: Log,
+}
+
+impl Actor for Node {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    for &child in self.children {
+      context.actor_of(node(child, &[], &self.log), child).expect("the child name is free");
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push(format!("post_stop:{}", self.name));
+  }
+}
+
+fn node(name: &'static str, children: &'static [&'static str], log: &Log) -> Props {
+  let log = log.clone();
+  Props::new(move || Node { name, children, log: log.clone() })
+}
+
+fn new_system(name: &str) -> ActorSystem {
+  ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
+}
+
+fn start(system: &mut ActorSystem, name: &'static str, children: &'static [&'static str], log: &Log) -> ActorRef {
+  system.actor_of_named(node(name, children, log), name).expect("the name is free")
+}
+
+fn child_of(system: &ActorSystem, parent: &ActorRef, name: &str) -> ActorRef {
+  let child = system.resolve_actor_ref(&parent.path().with_child(name));
+  assert!(!system.is_actor_terminated(&child), "{name} runs");
+  child
+}
+
+/// Starts a function reference below `/system` that records each message its
+/// handler takes.
+fn system_function_ref(system: &mut ActorSystem, log: &Log) -> ActorRef {
+  let log = log.clone();
+  system.function_ref("holder", move |_: &ActorRef, _: Message| log.push("handler:holder"))
+}
+
+/// Starts a real actor below the function reference `parent`.
+fn start_below(system: &ActorSystem, parent: &ActorRef, name: &'static str, log: &Log) -> ActorRef {
+  system
+    .downgrade()
+    .try_spawn_child(parent, node(name, &[], log), Some(name), SupervisorStrategy::default_strategy())
+    .expect("a live function ref takes a child")
+}
+
+/// Returns the user, system, and root guardians with the labels the log uses.
+fn guardians(system: &ActorSystem) -> Vec<(ActorRef, &'static str)> {
+  let root = system.dead_letters().path().parent();
+  vec![
+    (system.resolve_actor_ref(&root.with_child("user")), "user"),
+    (system.resolve_actor_ref(&root.with_child("system")), "system"),
+    (system.resolve_actor_ref(&root), "root"),
+  ]
+}
+
+/// Starts a function reference in `system` that records each `Terminated` under
+/// the label of its target, and each text it takes as a reply.
+fn recorder(system: &mut ActorSystem, log: &Log, labels: Vec<(ActorRef, &'static str)>) -> ActorRef {
+  let log = log.clone();
+  system.function_ref("recorder", move |_: &ActorRef, message: Message| {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      let label = labels.iter().find(|(target, _)| target == terminated.target()).map_or("unknown", |(_, label)| label);
+      log.push(format!("terminated:{label}"));
+    } else if let Some(reply) = message.downcast_ref::<&'static str>() {
+      log.push(format!("reply:{reply}"));
+    }
+  })
+}
+
+/// Watches the three guardians of `system` from a second system, whose function
+/// reference stays open while `system` ends. The notice reaches it at the point
+/// the guardian sends it, so one log holds the hooks and the notices in order.
+/// The returned system has to be kept for as long as the log is written.
+fn watch_guardians_from_outside(system: &mut ActorSystem, log: &Log) -> ActorSystem {
+  let guardians = guardians(system);
+  let mut outside = new_system("Outside");
+  let watcher = recorder(&mut outside, log, guardians.clone());
+  for (guardian, _) in &guardians {
+    system.watch(&watcher, guardian);
+  }
+  outside
+}
+
+fn assert_family_stopped_children_first(log: &Log) {
+  let entries = log.entries();
+  assert!(
+    entries == ["post_stop:a", "post_stop:b", "post_stop:parent"]
+      || entries == ["post_stop:b", "post_stop:a", "post_stop:parent"],
+    "each post_stop runs once, both children before the parent: {entries:?}"
+  );
+}
+
+// Section 5, row 1. "An Actor" must "invoke preRestart, preStart, postRestart
+// when using OneForOneStrategy" (ActorLifeCycleSpec.scala:61-80) ends with one
+// `postStop` of the last instance and then silence.
+#[test]
+fn terminate_runs_post_stop_once_from_children_to_parent() {
+  let log = Log::default();
+  let mut system = new_system("TerminateFamily");
+  start(&mut system, "parent", &["a", "b"], &log);
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  system.terminate();
+
+  assert_family_stopped_children_first(&log);
+  assert!(system.is_terminated());
+  let after_first_call = log.entries();
+  system.terminate();
+  drop(system);
+  assert_eq!(log.entries(), after_first_call);
+}
+
+// Section 5, row 1, without the explicit call.
+#[test]
+fn drop_without_terminate_runs_post_stop_from_children_to_parent() {
+  let log = Log::default();
+  let mut system = new_system("DropFamily");
+  start(&mut system, "parent", &["a", "b"], &log);
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  drop(system);
+
+  assert_family_stopped_children_first(&log);
+}
+
+// Section 5, row 1, through the other entry: stopping the parent alone. Ending
+// the system afterwards runs no hook again.
+#[test]
+fn individual_stop_runs_post_stop_once_from_children_to_parent() {
+  let log = Log::default();
+  let mut system = new_system("StopFamily");
+  let parent = start(&mut system, "parent", &["a", "b"], &log);
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  system.stop(&parent);
+  system.run_until_idle();
+
+  assert_family_stopped_children_first(&log);
+  let after_stop = log.entries();
+  system.stop(&parent);
+  system.run_until_idle();
+  system.terminate();
+  drop(system);
+  assert_eq!(log.entries(), after_stop);
+}
+
+/// Starts a user actor and a system function reference, each with a child that
+/// stays and a child that has already been stopped alone.
+fn two_branches_with_stopped_children(system: &mut ActorSystem, log: &Log) -> ActorRef {
+  let worker = start(system, "worker", &["kept", "gone"], log);
+  let holder = system_function_ref(system, log);
+  start_below(system, &holder, "system_kept", log);
+  let system_gone = start_below(system, &holder, "system_gone", log);
+  system.run_until_idle();
+  let gone = child_of(system, &worker, "gone");
+  system.stop(&gone);
+  system.run_until_idle();
+  system.stop(&system_gone);
+  system.run_until_idle();
+  assert_eq!(log.entries(), ["post_stop:gone", "post_stop:system_gone"]);
+  holder
+}
+
+// Section 5, row 3: the user branch ends before the system branch, the actors
+// that had stopped run no hook again, and a closed function ref takes nothing.
+#[test]
+fn terminate_stops_the_user_branch_before_the_system_branch() {
+  let log = Log::default();
+  let mut system = new_system("Branches");
+  let holder = two_branches_with_stopped_children(&mut system, &log);
+
+  system.terminate();
+
+  let expected =
+    ["post_stop:gone", "post_stop:system_gone", "post_stop:kept", "post_stop:worker", "post_stop:system_kept"];
+  assert_eq!(log.entries(), expected);
+  holder.tell("late", system.dead_letters());
+  assert_eq!(log.entries(), expected);
+}
+
+// Section 5, row 3, with the guardians watched (needs #431/#441): the last user
+// hook, the user guardian, the hook of the live system cell, the system
+// guardian, then the root guardian. "An ActorSystem" must "return isTerminated
+// status correctly" (ActorSystemSpec.scala:253-264) takes the end of the root
+// guardian as the end of the system.
+#[test]
+fn terminate_notifies_each_guardian_after_its_branch_hooks() {
+  let log = Log::default();
+  let mut system = new_system("GuardianOrder");
+  let holder = two_branches_with_stopped_children(&mut system, &log);
+  let _outside = watch_guardians_from_outside(&mut system, &log);
+  assert_eq!(log.entries(), ["post_stop:gone", "post_stop:system_gone"], "a running guardian sends no notice yet");
+
+  system.terminate();
+
+  let expected = [
+    "post_stop:gone",
+    "post_stop:system_gone",
+    "post_stop:kept",
+    "post_stop:worker",
+    "terminated:user",
+    "post_stop:system_kept",
+    "terminated:system",
+    "terminated:root",
+  ];
+  assert_eq!(log.entries(), expected);
+  holder.tell("late", system.dead_letters());
+  assert_eq!(log.entries(), expected);
+}
+
+/// Starts a system function reference with one child, then stops the reference
+/// alone and leaves the child's stop waiting to run.
+fn stop_function_ref_before_its_child_stops(system: &mut ActorSystem, holder: &ActorRef, child: &ActorRef, log: &Log) {
+  system.stop(holder);
+  holder.tell("late", system.dead_letters());
+  assert!(!system.is_actor_terminated(child), "the child has not handled its stop");
+  assert!(log.entries().is_empty(), "the stopped function ref takes nothing: {:?}", log.entries());
+}
+
+// Section 5, row 4: the child of a function ref that was stopped alone still
+// stops the ordinary way when the system ends.
+#[test]
+fn terminate_runs_the_post_stop_of_the_child_left_by_a_stopped_function_ref() {
+  let log = Log::default();
+  let mut system = new_system("OrphanHook");
+  let holder = system_function_ref(&mut system, &log);
+  let orphan = start_below(&system, &holder, "orphan", &log);
+  system.run_until_idle();
+  stop_function_ref_before_its_child_stops(&mut system, &holder, &orphan, &log);
+
+  system.terminate();
+
+  assert_eq!(log.entries(), ["post_stop:orphan"]);
+}
+
+// Section 5, row 4, with the system guardian watched (needs #431/#441): the
+// system guardian ends only after that child, although the reference has left
+// the live references.
+#[test]
+fn system_guardian_waits_for_the_child_left_by_a_stopped_function_ref() {
+  let log = Log::default();
+  let mut system = new_system("OrphanOrder");
+  let holder = system_function_ref(&mut system, &log);
+  let orphan = start_below(&system, &holder, "orphan", &log);
+  system.run_until_idle();
+  let (system_guardian, label) = guardians(&system).swap_remove(1);
+  let mut outside = new_system("Outside");
+  let watcher = recorder(&mut outside, &log, vec![(system_guardian.clone(), label)]);
+  system.watch(&watcher, &system_guardian);
+  assert!(log.entries().is_empty(), "a running guardian sends no notice yet: {:?}", log.entries());
+  stop_function_ref_before_its_child_stops(&mut system, &holder, &orphan, &log);
+
+  system.terminate();
+
+  assert_eq!(log.entries(), ["post_stop:orphan", "terminated:system"]);
+}
+
+type HeldRef = Arc<Mutex<Option<FunctionRef>>>;
+
+fn held(reference: &HeldRef) -> FunctionRef {
+  reference.lock().expect("the slot").clone().expect("the actor created the ref")
+}
+
+/// Creates a function reference, in `pre_start` or in `post_stop`, and tells it
+/// once from `post_stop`.
+struct TellsItsRef {
+  create_in_post_stop: bool,
+  reference: HeldRef,
+  log: Log,
+}
+
+impl TellsItsRef {
+  fn create_ref(&self, context: &mut ActorContext<'_>) {
+    let log = self.log.clone();
+    let reference = context.add_function_ref(move |_: &ActorRef, _: Message| log.push("handler"));
+    *self.reference.lock().expect("the slot") = Some(reference);
+  }
+}
+
+impl Actor for TellsItsRef {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    if !self.create_in_post_stop {
+      self.create_ref(context);
+    }
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.log.push("post_stop:enter");
+    if self.create_in_post_stop {
+      self.create_ref(context);
+    }
+    held(&self.reference).tell("from post_stop", context.self_ref());
+    self.log.push("post_stop:return");
+  }
+}
+
+fn start_teller(system: &mut ActorSystem, create_in_post_stop: bool, log: &Log) -> (ActorRef, HeldRef) {
+  let reference = HeldRef::default();
+  let props = Props::new({
+    let reference = reference.clone();
+    let log = log.clone();
+    move || TellsItsRef { create_in_post_stop, reference: reference.clone(), log: log.clone() }
+  });
+  let actor = system.actor_of(props);
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+  (actor, reference)
+}
+
+/// The handler runs inside the hook, and a later message never reaches it.
+fn assert_ref_closed_after_post_stop(system: &ActorSystem, reference: &HeldRef, log: &Log) {
+  let expected = ["post_stop:enter", "handler", "post_stop:return"];
+  assert_eq!(log.entries(), expected);
+  held(reference).tell("late", system.dead_letters());
+  assert_eq!(log.entries(), expected);
+}
+
+// Section 5, row 5. "A FunctionRef" created by a toplevel actor must
+// "terminate when their parent terminates" (FunctionRefSpec.scala:89-94), and
+// the end comes after the parent's `postStop` (FaultHandling.scala:254-266;
+// dungeon/Children.scala:81-95, :115-120).
+#[test]
+fn post_stop_reaches_its_own_function_ref_on_individual_stop() {
+  let log = Log::default();
+  let mut system = new_system("HookRefStop");
+  let (actor, reference) = start_teller(&mut system, false, &log);
+
+  system.stop(&actor);
+  system.run_until_idle();
+
+  assert_ref_closed_after_post_stop(&system, &reference, &log);
+}
+
+// Section 5, row 5, through the end of the system.
+#[test]
+fn post_stop_reaches_its_own_function_ref_on_terminate() {
+  let log = Log::default();
+  let mut system = new_system("HookRefTerminate");
+  let (_, reference) = start_teller(&mut system, false, &log);
+
+  system.terminate();
+
+  assert_ref_closed_after_post_stop(&system, &reference, &log);
+}
+
+// Section 5, row 5: a reference created inside the hook ends with its parent
+// too. function_ref_spec.rs covers the individual stop
+// (function_ref_created_in_post_stop_ends_with_its_parent).
+#[test]
+fn function_ref_created_in_post_stop_ends_with_its_parent_on_terminate() {
+  let log = Log::default();
+  let mut system = new_system("HookCreatedRef");
+  let (_, reference) = start_teller(&mut system, true, &log);
+
+  system.terminate();
+
+  assert_ref_closed_after_post_stop(&system, &reference, &log);
+}
+
+/// Hands a `PoisonPill` to the user guardian and stops there, with `child` still
+/// to handle its stop.
+fn poison_user_guardian(system: &mut ActorSystem, child: &ActorRef) {
+  let user = system.dead_letters().path().parent().with_child("user");
+  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  assert!(system.run_one(), "the guardian takes the PoisonPill");
+  assert!(!system.is_actor_terminated(child), "the last child still runs");
+}
+
+// Section 5, row 6 (needs #431/#441): watches made while the user guardian
+// waits for its last child are answered after that child, also when
+// `terminate` then drives the rest. The observer is a live `/system` function
+// ref. A terminating actor still takes a watcher (DeathWatch.scala:183-191).
+#[test]
+fn guardian_watch_before_terminate_is_answered_after_the_last_child() {
+  let log = Log::default();
+  let mut system = new_system("WatchThenTerminate");
+  let child = start(&mut system, "child", &[], &log);
+  let (user, _) = guardians(&system).swap_remove(0);
+  let observer = recorder(&mut system, &log, vec![(child.clone(), "child"), (user.clone(), "user")]);
+  system.run_until_idle();
+  poison_user_guardian(&mut system, &child);
+  system.watch(&observer, &user);
+  system.watch(&observer, &child);
+  assert!(log.entries().is_empty(), "neither notice is early: {:?}", log.entries());
+
+  system.terminate();
+
+  assert_eq!(log.entries(), ["post_stop:child", "terminated:child", "terminated:user"]);
+}
+
+// Section 5, row 6, at the point of sending (needs #431/#441): each guardian
+// notice follows the hook of the last child of its branch, and comes once.
+#[test]
+fn terminate_after_poison_pill_notifies_each_guardian_after_its_branch_hooks() {
+  let log = Log::default();
+  let mut system = new_system("PoisonThenTerminate");
+  let child = start(&mut system, "child", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  start_below(&system, &holder, "system_child", &log);
+  system.run_until_idle();
+  poison_user_guardian(&mut system, &child);
+  let _outside = watch_guardians_from_outside(&mut system, &log);
+  assert!(log.entries().is_empty(), "no guardian notice is early: {:?}", log.entries());
+
+  system.terminate();
+  system.terminate();
+
+  assert_eq!(
+    log.entries(),
+    ["post_stop:child", "terminated:user", "post_stop:system_child", "terminated:system", "terminated:root"]
+  );
+}
+
+/// Reserves "done" for the sender of "stop" and stops, with one child to wait
+/// for.
+struct StopsThenReplies {
+  log: Log,
+}
+
+impl Actor for StopsThenReplies {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message == "stop" {
+      let reply_to = context.sender();
+      context.stop_and_reply_after_termination(reply_to, "done");
+    }
+  }
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.actor_of(node("child", &[], &self.log), "child").expect("the child name is free");
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push("post_stop:parent");
+  }
+}
+
+fn start_replier(system: &mut ActorSystem, log: &Log) -> (ActorRef, ActorRef) {
+  let log = log.clone();
+  let parent = system.actor_of(Props::new(move || StopsThenReplies { log: log.clone() }));
+  system.run_until_idle();
+  let child = child_of(system, &parent, "child");
+  (parent, child)
+}
+
+/// Delivers the one waiting "stop" and leaves the parent waiting for its child.
+fn step_until_parent_waits(system: &mut ActorSystem, parent: &ActorRef, child: &ActorRef, log: &Log) {
+  assert!(system.run_one(), "the parent takes the stop message");
+  assert!(!system.is_actor_terminated(parent), "the parent waits");
+  assert!(!system.is_actor_terminated(child), "the child has not handled its stop");
+  assert!(log.entries().is_empty(), "no hook and no reply yet: {:?}", log.entries());
+}
+
+const HOOKS_THEN_REPLY: [&str; 3] = ["post_stop:child", "post_stop:parent", "reply:done"];
+
+// Section 5, row 7, with an `ask`: the reply reserved for the end of the parent
+// survives the end of the system. Pekko completes the ask's temporary ref with
+// the first message it takes (pattern/AskSupport.scala:614-629); replying after
+// the stop is the port's `stop_and_reply_after_termination`.
+#[test]
+fn ask_reply_deferred_until_stop_survives_terminate() {
+  let log = Log::default();
+  let mut system = new_system("DeferredAskTerminate");
+  let mut outside = new_system("Outside");
+  let piped = recorder(&mut outside, &log, Vec::new());
+  let (parent, child) = start_replier(&mut system, &log);
+  let ask = parent.ask("stop");
+  ask.pipe_to(piped);
+  step_until_parent_waits(&mut system, &parent, &child, &log);
+  assert!(!ask.is_completed());
+
+  system.terminate();
+
+  let reply = ask.try_await_result(Duration::from_secs(1)).map(|reply| reply.downcast_ref::<&str>().copied());
+  assert!(matches!(reply, Ok(Some("done"))), "the ask gets its reply: {reply:?}");
+  assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+}
+
+// Section 5, row 7, the same input driven by the individual stop alone.
+#[test]
+fn ask_reply_deferred_until_stop_follows_an_individual_stop() {
+  let log = Log::default();
+  let mut system = new_system("DeferredAskStop");
+  let mut outside = new_system("Outside");
+  let piped = recorder(&mut outside, &log, Vec::new());
+  let (parent, child) = start_replier(&mut system, &log);
+  let ask = parent.ask("stop");
+  ask.pipe_to(piped);
+  step_until_parent_waits(&mut system, &parent, &child, &log);
+  assert!(!ask.is_completed());
+
+  system.run_until_idle();
+
+  let reply = ask.try_await_result(Duration::from_secs(1)).map(|reply| reply.downcast_ref::<&str>().copied());
+  assert!(matches!(reply, Ok(Some("done"))), "the ask gets its reply: {reply:?}");
+  assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+  system.terminate();
+  assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+}
+
+// Section 5, row 7, counting the sends: an ask keeps only its first reply, so a
+// sender that records every message shows that "done" goes out once.
+#[test]
+fn deferred_reply_is_sent_once_on_terminate() {
+  let log = Log::default();
+  let mut system = new_system("DeferredOnceTerminate");
+  let mut outside = new_system("Outside");
+  let sender = recorder(&mut outside, &log, Vec::new());
+  let (parent, child) = start_replier(&mut system, &log);
+  parent.tell("stop", sender);
+  step_until_parent_waits(&mut system, &parent, &child, &log);
+
+  system.terminate();
+
+  assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+  system.run_until_idle();
+  system.terminate();
+  drop(system);
+  assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+}
+
+// Section 5, row 7, counting the sends through the individual stop.
+#[test]
+fn deferred_reply_is_sent_once_on_individual_stop() {
+  let log = Log::default();
+  let mut system = new_system("DeferredOnceStop");
+  let mut outside = new_system("Outside");
+  let sender = recorder(&mut outside, &log, Vec::new());
+  let (parent, child) = start_replier(&mut system, &log);
+  parent.tell("stop", sender);
+  step_until_parent_waits(&mut system, &parent, &child, &log);
+
+  system.run_until_idle();
+
+  assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+  system.terminate();
+  drop(system);
+  assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+}
