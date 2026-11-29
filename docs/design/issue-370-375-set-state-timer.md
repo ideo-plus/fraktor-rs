@@ -1,6 +1,6 @@
 # TestFsmRef::set_state で状態タイマを引き継ぐ（#370・#375）
 
-## 1. 今の形
+## 1. 修正前の動作
 
 基点は #474 を含む main の `f26e9f6`。以下の Rust の行番号はこの版を指す。
 
@@ -16,16 +16,16 @@
 
 `TestFSMRefSpec.scala:25–34,41–50` は名前だけ、データだけを指定した直後の値と、明示した 100 ms で状態 2・データ "timeout" に移ることを確認する。旧期限と新期限の共存、省略時の既定期限については上の実装が根拠となる。
 
-## 3. 直したあとの形
+## 3. 実装
 
 1. `FsmControl::SetState` の先頭の取消を外す。#390 の番兵、同期呼出し、`TimerFlushGuard` を介した `make_transition`、正常時の `flush_timer_ops_result` と unwind 時の flush を保つ。遷移が失敗した場合は従来の `terminate` を通す。
-2. `Fsm::apply_next` の期限選択を共有する。明示値は `FsmTimeout::After` に写し、省略時だけ遷移後の `current` から `state_timeouts` を引く。明示の最大ナノ秒値は予約を増やさない。既定値に同じ数値がある場合は原典の 911 行から直接スケジューラに渡るため上限検査の対象になる。
-3. 成功した遷移の flush 後、選択した期限が範囲内なら `arm_state_timer_with_context` を呼ぶ。同関数（`fsm_timer_flush.rs:166–177`）は予約成功後にハンドルを更新する。上限超過時は予約せず、`FsmControl::SetState` に呼び手と共有する結果欄（例 `Arc<Mutex<Option<Duration>>>`）を持たせて超過値を返す。`TestFsmRef::set_state` は `run_on_caller` の正常復帰後にその値で既存の panic を起こす。明示値だけを見て状態関数を再判定するコードを置き換える。遷移後の snapshot を読め、actor の失敗処理を起動せず、遷移ハンドラや flush の失敗が優先する。
-4. `FsmTimerSlot::State` に予約ごとの識別子を持たせ、`fsm_timers` と `fsm_timer_index` に同一世代の複数行を保持する。executor には actor ごとの最新の状態予約 ID を持たせ、`cancel_fsm_state_timer` はその行だけを取り消す。期限ゼロの即時投入でも最新参照を更新し、以前の行を取消対象に戻さない。発火・削除時に最新 ID と一致する場合だけ対応を外す。actor の停止では、原典の postStop からの terminate（FSM.scala:924–940）に従って最新の状態予約だけを取り消す。古い予約は停止後も期限まで保持し、予約時の自己参照を送り手・宛先にした印を dead letters へ配送する（Scheduler.scala:355–359）。全行を回収するのはシステムを破棄するときである。通常受信では従来どおり世代を進めるので、残った旧予約や配送済みの印は `fsm.rs:883–895` で棄却できる。発火だけで `is_state_timer_active` を下げない。
+2. `FsmControl::SetState` は `Fsm::apply_next` と同じ規則で期限を選ぶ。明示値を優先し、省略時だけ遷移後の `current` から `state_timeouts` を引く。明示の最大ナノ秒値は予約を増やさない。既定値に同じ数値がある場合は原典の 911 行から直接スケジューラに渡るため上限検査の対象になる。
+3. 成功した遷移の flush 後、選択した期限が範囲内なら `arm_state_timer_with_context` を呼ぶ。同関数は予約成功後にハンドルを更新する。上限超過時は予約せず、`FsmControl::SetState` の結果欄 `over_limit` に超過値を書き込む。`TestFsmRef::set_state` は `run_on_caller` の正常復帰後にその値で既存の panic を起こす。遷移後の snapshot を読め、actor の失敗処理を起動せず、遷移ハンドラや flush の失敗が優先する。
+4. `FsmTimerSlot::State` に予約ごとの識別子を持たせ、`fsm_timers` と `fsm_timer_index` に同一世代の複数行を保持する。予約 ID は executor の `timer_seq` から取り、actor ごとの最新 ID を `fsm_state_latest` に記録し、`cancel_fsm_state_timer` はその行だけを取り消す。期限ゼロの即時投入でも最新参照を更新し、以前の行を取消対象に戻さない。発火・削除時に最新 ID と一致する場合だけ対応を外す。actor の停止では、原典の postStop からの terminate（FSM.scala:924–940）に従って最新の状態予約だけを取り消す。古い予約は停止後も期限まで保持し、予約時の自己参照を送り手・宛先にした印を dead letters へ配送する（Scheduler.scala:355–359）。全行を回収するのはシステムを破棄するときである。通常受信では従来どおり世代を進めるので、残った旧予約や配送済みの印は FSM の世代検査で棄却できる。発火だけで `is_state_timer_active` を下げない。
 
-## 4. 申し送り
+## 4. Rust の回帰試験
 
-**テストの書き手へ。** DS41F の一時試験では次の最初の 2 件が現在の active の検査で失敗し、明示 100 ms の対照は通った。各試験で制御時計を期限直前と期限まで進め、回数と遷移先も観測する。
+`test_fsm_ref_regression_test.rs` は制御時計を進め、次の入力で発火回数と遷移先を確かめる。
 
 | 入力 | 期待 |
 |---|---|
@@ -36,9 +36,7 @@
 | 同じ 2 予約を張り、50 ms より前に actor の停止を確認する | 旧期限の状態タイマの印を DeadLetter で 1 件観測する。送り手と宛先はともに停止した FSM 自身。200 ms を過ぎても 2 件目は届かない |
 | 遷移先の既定値が上限超過 | None なら呼び手で panic。新状態・データは反映済みで、旧期限には新状態で一度受けてデータを更新する。明示の短い期限ならその期限だけを新規登録する |
 
-`test_fsm_ref_property_test.rs:599–614` の試験は旧期限が一度発火する名前と期待に改める。既存 fixture では状態 2、データ "timeout"、回数 1、active が真となる。続く通常メッセージで取り消す試験も維持する。同 219–230 行の `P1Model::apply` は先頭の無条件クリアを外し、有効な有限期限なら真、期限を選ばないときは前値を保つ。存在しない状態は既存の終了処理に従う。操作列ごとの状態・データ・通知・タイマの照合を残す。
-
-**muse へ。** §3 の選択・結果返却・予約 ID を一緒に実装し、公開メソッドの説明も改める。#369 の `wip/369-fsm-timer-sender` と重なるのは `fsm.rs` の名前付きタイマ処理、`ActorContext` の予約経路、executor の `FsmTimerRequest`、ゼロ期限の即時送信と `fire_one_fsm_timer` の印送信である。統合時は即時送信、生存中の発火、停止後の発火のいずれでも状態予約の各 ID に自己参照、名前付きに dead letters を使う。名前付きの同名置換と繰返しの再登録を維持し、#369 の sender 試験も通す。
+`test_fsm_ref_property_test.rs` では、2 回目の `set_state` のあとに旧期限が一度発火し、状態 2、データ "timeout"、回数 1、active が真となることを確認する。`P1Model::apply` も期限を選ばない有効な遷移では active の前値を保つ。
 
 ## 5. Quint
 
@@ -52,11 +50,10 @@
 
 ## 6. 差の一覧
 
-`docs/pekko-differences.md:61,64` の #370 と #375 は設計段階ではともに open を保つ。実装と試験が入ったとき、#370 は旧期限の配送と二期限の共存、停止後に届く旧印の送り手・宛先、#375 は遷移先の既定期限の配送と上限超過の同期 panic を根拠に、それぞれの行を closed に更新する。
+`docs/pekko-differences.md` の #370・#375 は closed。旧期限の配送と遷移先の既定期限、上限超過時の呼び手の panic を §4 の試験で確認する。
 
 ## 7. 後でよい
 
-- 予約 ID には既存の timer_seq が使える。最新 ID を FSM 側で持って取消時に渡す案もある。どちらでも、期限ゼロの即時投入後に旧予約を取消対象に繰り上げない。
 - Quint を整理する機会に、期限選択と終了条件を純粋関数にまとめる余地がある。executor の最新索引は行の削除で消え、FSM 側の最新参照は発火後も残る。
 
 時計交換と再起動失敗時の巻き戻しはコード上の確認にとどまるため、今回は変更を見送る。
