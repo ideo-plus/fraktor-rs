@@ -744,10 +744,10 @@ nodes:
     module: actor-tests
     class: ActorLifeCycleSpec
     test_cases_approx: 7
-  status: green
+  status: unported
   triage:
     kind: pending
-    reason: null
+    reason: 原典 :193-230 は停止のあとに Future が context から得た口を別のスレッドで使う。移植は字面の "pong" を返すだけで、その経路を確かめていない（#430）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter']
     premise_flags: ['thread-sleep']
@@ -756,14 +756,13 @@ nodes:
     coverage: approx
   cases:
     total: 7
-    ported: 7
-    passing: 7
+    ported: 6
+    passing: 6
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_life_cycle_spec.rs
   goal: G0d
-  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala
   name: actor-tests:ActorMailboxSpec
   kind: test
@@ -2630,10 +2629,10 @@ nodes:
     module: actor-tests
     class: EventStreamSpec
     test_cases_approx: 17
-  status: green
+  status: unported
   triage:
     kind: pending
-    reason: null
+    reason: 未処理の警告のケースは文面を path の形で固め、原典の Actor[...] の包みとの差（#318）を隠している。unsubscriber のケースは明示的に起動し、系の起動では始まらない差（#431）を隠している
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
@@ -2642,14 +2641,13 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 18
-    passing: 18
+    ported: 16
+    passing: 16
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/event_stream_spec.rs
   goal: G0f
-  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
   kind: test
@@ -3398,10 +3396,10 @@ nodes:
     module: actor-tests
     class: LoggingAdapterTest
     test_cases_approx: 4
-  status: green
+  status: unported
   triage:
     kind: pending
-    reason: null
+    reason: ログのイベント全体を1つの型で購読する口が無く、4つの具体的な型を1つずつ購読している（#432）
   needs:
     testkit: ['test-kit', 'expect-msg']
     premise_flags: []
@@ -3412,14 +3410,13 @@ nodes:
     coverage: approx
   cases:
     total: 4
-    ported: 4
-    passing: 4
+    ported: 1
+    passing: 1
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_adapter_test.rs
   goal: G0issue110
-  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala
   name: actor-tests:LoggingReceiveSpec
   kind: test
