@@ -240,7 +240,7 @@ LABELS = '''
         if (a.wait == WTermination or a.handledCreate) "sys_createSkipped"
         else if (not(ok) and w.b.fails > 0) "sys_createFails" else "sys_createOk"
       | Terminate =>
-        if (a.wait == WTermination) "sys_terminateSkipped"
+        if (a.wait == WTermination) "sys_terminateAgainStopsTheChildren"
         else if (a.children.size() > 0) "sys_terminateWaits" else "sys_terminateCloses"
       | Resume(byFailure) =>
         if (not(a.inst) and a.wait == WTermination) "sys_resumeUndoesAStop"
@@ -319,6 +319,9 @@ DEEP_STATES = {
     "deep_createdAgainAfterAnUndoneStop": 'ACTORS.exists(n => act(w, n).undone > 0 and act(w, n).inst)',
     "deep_waitsForAnUndoneStop":
         'ACTORS.exists(n => act(w, n).wait != WNone and act(w, n).toDie.exists(c => act(w, c).undone > 0))',
+    # #348: a stop came after the undo (the actor itself or one above it
+    # handled a Terminate since), which ends the actor created again.
+    "deep_stoppedAfterAnUndoneStop": 'ACTORS.exists(n => act(w, n).undone > 0 and act(w, n).stoppedSinceUndo)',
 }
 
 
