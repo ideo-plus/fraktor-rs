@@ -213,11 +213,12 @@ fn a_capacity_of_zero_or_below_is_accepted_as_the_original() {
 }
 
 // A case of Pekko v2.0.0's `FrequencySketchSpec` (SHA
-// 9fbd2283b1cf701c90a1223bf621942c191db61f), under "FrequencySketch must", and one of
+// 9fbd2283b1cf701c90a1223bf621942c191db61f) and one of
 // the ledger's 22. Twenty are in tests/frequency_sketch_spec.rs; this one and
 // its twin in fast_frequency_sketch_test.rs are here because they call
 // `FrequencySketch.Bits`, which is `private[pekko]` in the original and
 // crate-private in the port.
+// under "FrequencySketch must"
 // "detect width overflow that would have been missed by Int arithmetic"
 #[test]
 fn frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_arithmetic() {

@@ -46,8 +46,11 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - uses: j5ik2o/ci/actions/aislop-bootstrap-verify@aislop-check-v8
       - name: npm ci
         run: npm ci
+      - name: Pekko source
+        run: bash tools/pekko-source/prepare_pekko_source.sh
       - uses: astral-sh/setup-uv@v6
       - name: python tests
         run: |

@@ -44,7 +44,8 @@
   rust:
     crate: null                    # 移植先クレート（決まり次第）
     test_file: null                # 移植した Rust テストのパス
-    cases_outside_test_file: []    # test_file の外（crate の中の単体テスト）に置いたケース（下記）。要素は {case, file}。欄が無いときは空と同じ
+    cases_outside_test_file: []    # test_file の外（crate の中の単体テスト）に置いたケース（下記）。要素は {case, file, test}。欄が無いときは空と同じ
+    tests_not_counted: []          # 主ファイルで数えない関数（下記）。要素は {test, kind, reason}。欄が無いときは空と同じ
   goal: null                       # TAKT manager のゴール識別子（割り当て時に記入）
   verified_against: null           # 照合に使った Pekko の基準タグ。判定済みの status で必須（下記）
 ```
@@ -241,12 +242,56 @@
 
 ## 単体テストに置いたケース（`rust.cases_outside_test_file`、2026-11-26 追加）
 
+移植テストの主ファイルは、クレートの `tests/` 配下にノードごとに1ファイル置く。ファイルの冒頭に原典のパスを書く。
+
 原典のケースが package の内側の API（`private[pekko]` など）を直接呼ぶとき、移植でその API を `pub(crate)` にすると、`tests/` の結合テスト（crate の外）からは呼べない。そのケースは crate の中の単体テスト（`src/` の `*_test.rs`）に置き、この欄に記録する。最初の例は `FrequencySketchSpec`（PR #223）である。
 
-- 要素は `case`（Pekko 側のケース名。`<見出し>: <ケース名>` の形。例：`FrequencySketch must: detect width overflow that would have been missed by Int arithmetic`）と `file`（そのケースを置いた Rust のファイルのパス）である。置いたテストの直前に、原典のケース名をコメントで残す
-- 件数：`cases.ported` と `cases.passing` は、`rust.test_file` のケースとこの欄のケースの和である。`total` は原典のケース数で、承認済みの除外があれば合わせて total になる
-- 実行：`verify_red` と `verify_green` は `rust.test_file` だけを実行するので、この欄のケースを数えない。そのため、この欄を持つノードの遷移は TAKT の already_green では記録しない（`cases.carried` と同じ扱い）。`cargo test -p <crate> --test <test_file の stem>` と、この欄のケースを流す `cargo test -p <crate> --lib <テストの名前>` の両方の結果を根拠にして、台帳を更新する
-- 検査：どの検査も、まだこの欄を読まない（#225）。欄の型、`file` の実在、件数の和、ケース名の重複は、それまで人間とレビューが確かめる
+### 別ファイルのケースの記録
+
+`rust.cases_outside_test_file` には、ケースごとに次の3項目を書く。
+
+| 欄 | 記入する値 |
+|---|---|
+| `case` | 基準 commit の Scala 原典にある `<見出し>: <ケース名>`。例は `A must: overflow`。 |
+| `file` | ケースを置いた `*_test.rs` のリポジトリ相対パス。主ファイルとは異なり、実体がクレートの `src/` 内にあり、ライブラリ入口からテストビルドの `mod` 宣言をたどって経路が一意に決まること。 |
+| `test` | そのファイル内のモジュール相対の関数名。直前のコメントと同じ `#[test]` 関数を指すこと。 |
+
+テスト直前の注釈は、1行なら `// A must: overflow` と書く。字下げ、`//`、両端の空白を除いた全文が一致すること。分割する場合は、同じ関数の直前に次のように書く。見出しとケース名はそれぞれ独立したコメント行に置き、間に空行や別の関数を挟まない。
+
+```rust
+// under "A must"
+// "overflow"
+```
+
+`case` は最初の `: ` で分け、見出しとケース名の組を原典と照合する。同じ組をこの欄に二度書いたり、主ファイルで数えるケースや `carried`、`excluded`、`not_built` と重ねたりしない。同じファイルの同じ関数を二つのケースには使えない。
+
+### 主ファイルで数えない関数と件数
+
+`rust.tests_not_counted` は、主ファイルにある `#[test]` 関数のうち `ported` に数えないものを1本ずつ記録する配列である。
+
+| 欄 | 記入する値 |
+|---|---|
+| `test` | 主ファイル内のモジュール相対の関数名。実在する1本と完全に一致する名前を一度だけ書く。 |
+| `kind` | `auxiliary`（原典外の補助）、`deferred`（決定により今は数えない）、`split`（同じ原典ケースの2本目以降）のいずれか。 |
+| `reason` | 判断の根拠となる issue 番号またはリポジトリ内の決定記録と、その判断がこの関数に当たる理由。`split` では同じ原典ケースと主ファイルで数える代表関数も記す。一時的な差による `deferred` は差の一覧の該当する open 行、部分引き継ぎは台帳仕様の該当節を参照する。 |
+
+主ファイルを登録した全ノードで、次の式が成り立つ。両配列とも省略は空配列と同じである。主ファイル未登録で引き継いだケースだけがある場合は、次節の部分引き継ぎ規則に従う。
+
+```text
+ported = 主ファイルの #[test] 関数の数 − rust.tests_not_counted の要素数
+       ＋ rust.cases_outside_test_file の要素数 ＋ 主ファイルと異なるファイルにある cases.carried の要素数
+```
+
+確定した件数は非負整数で、両辺が確定していれば `passing ≤ ported ≤ total` とする。green では全件数を記入し、`passing = ported`、`total = ported + 承認済み excluded 件数 + 承認済み not_built 件数` を満たす。
+
+### 検査と拒否時の扱い
+
+- **check-ledger** は現役の全行を静的に検査し、正常なら終了コード0、違反があれば1を返す。別ファイルのケースがあれば、基準 commit の原典で見出しとケースを確認し、全ケース数を `total` と照合する。原典が欠けている場合や構文を解釈できない場合は拒否する。CI では `npm ci` の後、Python テストの前に `tools/pekko-source/prepare_pekko_source.sh` を1回実行し、実台帳テストと Pekko baseline で同じ checkout を使う。
+- **verify_red** は原典確認の後、cargo の実行と red の記録の前に対象ノード、クレート、主ファイルと対象行の記録を照合する。不整合は `ledger_rejected`、原典の拒否は `source_rejected` とする。正常でも `cases_outside_test_file`、`tests_not_counted`、`carried` のいずれかが非空なら `manual_verification_required` とする。台帳の拒否と手動確認のどちらも結果と理由を出力し、台帳を書かずに workflow を ABORT する。
+- **verify_green** は応答のノードまたは一意な red から選んだ対象行を検査する。クレートだけを指定した場合は、そのクレートの現役登録行をすべて検査する。台帳の読取失敗、対象の不整合、静的違反では `all_pass=false`、`ledger_rejected=true` を返し、workflow を ABORT する。別ファイルの各ケースは、`cargo test -p <crate> --lib -- --list` にモジュール経路と `test` をつないだ完全修飾名が1件だけあることを確かめる。登録の不一致は ABORT する。各ケースを `--lib <完全修飾名> -- --exact` で実行し、終了コード0、成功1件、失敗・無視0件を確かめる。通常のテスト失敗は develop に戻し、クレート全体の既存の検査もすべて通れば equivalence-review に進む。
+- **record_already_green** は記録直前に対象行と例外欄を読み直す。実行後に例外が加わった場合や記録が壊れた場合は `recorded=false`、`ledger_rejected=true` を返し、workflow は `source_ok` の分岐より先に ABORT する。
+
+実装の検査がこの設計より緩い箇所は [#463](https://github.com/j5ik2o/fraktor-ng-rs/issues/463) で対応する。
 
 ## 退役と引き継ぎ（`retired`、`cases.carried`、2026-11-25 追加）
 

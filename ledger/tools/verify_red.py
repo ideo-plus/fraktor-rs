@@ -343,6 +343,18 @@ def _classify(out: str, passed: int | None, original_cases: int | None,
     return "unclassifiable"
 
 
+def _emit_result(result: dict) -> int:
+    """Write the result file (when possible) and print the result."""
+    try:
+        write_result(result)
+    except OSError as write_error:
+        print(json.dumps({**result, "result_write_failed": str(write_error)},
+                         ensure_ascii=False))
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     info = parse_previous_response()
     node = info.get("node")
@@ -357,14 +369,7 @@ def main() -> int:
         tag = pekko_baseline.source_tag(baseline, root)
     except pekko_baseline.BaselineError as error:
         result = {"classification": "source_rejected", "node": node, "detail": str(error)}
-        try:
-            write_result(result)
-        except OSError as write_error:
-            print(json.dumps({**result, "result_write_failed": str(write_error)},
-                             ensure_ascii=False))
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 0
+        return _emit_result(result)
     # 出所。record-already-green はこの 3 つが揃い、記録時の原典と一致する結果だけを受け付ける
     # （出所の無い古い結果や、別の原典で出した結果で green を書かない）。
     provenance = {"source_tag": tag, "source_commit": baseline.commit,
@@ -373,14 +378,16 @@ def main() -> int:
     if not (node and crate and test_file):
         result = {"classification": "unclassifiable",
                   "detail": "previous response lacks node/crate/test_file lines", **provenance}
-        try:
-            write_result(result)
-        except OSError as error:
-            print(json.dumps({**result, "result_write_failed": str(error)},
-                             ensure_ascii=False))
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 0
+        return _emit_result(result)
+
+    import ledger_case_targets
+
+    static_classification, static_detail = ledger_case_targets.classify_target(
+        LEDGER, node, crate, test_file, os.getcwd(), root)
+    if static_classification is not None:
+        result = {"classification": static_classification, "node": node,
+                  "detail": static_detail, **provenance}
+        return _emit_result(result)
 
     stem = os.path.splitext(os.path.basename(test_file))[0]
     proc = subprocess.run(
@@ -422,14 +429,7 @@ def main() -> int:
         **provenance,
         "detail": out[-1500:],
     }
-    try:
-        write_result(result)
-    except OSError as error:
-        print(json.dumps({**result, "result_write_failed": str(error)},
-                         ensure_ascii=False))
-        return 1
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
+    return _emit_result(result)
 
 
 if __name__ == "__main__":
