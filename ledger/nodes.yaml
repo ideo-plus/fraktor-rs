@@ -33789,6 +33789,9 @@ nodes:
     - test: allows_access_to_state_data
       kind: deferred
       reason: "原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
+    - test: set_state_control_accepts_the_original_fields
+      kind: auxiliary
+      reason: "#370・#375 の PR #498 のレビュー（公開の FsmControl::SetState の組み立て式の互換を守る補助のテスト。原典のケースではない）"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest
