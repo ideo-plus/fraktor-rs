@@ -141,7 +141,6 @@ type ActorKey = (u64, u32);
 /// (stage 4).
 struct ActorEntry {
   self_ref: ActorRef,
-  parent: Option<ActorRef>,
   mailbox: Arc<Mailbox<ActorCell>>,
   stash: Vec<(u64, Envelope)>,
   capacities: (CapacityLimit, CapacityLimit),
@@ -1845,7 +1844,6 @@ impl Executor {
     mailbox.put_back_cell(Box::new(cell));
     let entry = ActorEntry {
       self_ref: self_ref.clone(),
-      parent: parent.clone(),
       mailbox: Arc::clone(&mailbox),
       stash: Vec::new(),
       capacities,
@@ -2448,19 +2446,19 @@ impl Executor {
   /// Asks every child of `parent` to stop (`ActorContext.stop` on each).
   pub(crate) fn stop_children_of(&mut self, parent: &ActorRef) {
     for child in self.children_of(parent) {
-      self.stop(&child);
+      self.stop_from_context(parent, &child);
     }
   }
 
   /// Asks the actor or function reference `target` to stop.
   ///
-  /// Mirrors `ActorCell.stop` and `Children.stop`: an actor gets a
-  /// `Terminate` on its system queue, which its own run handles (design of
-  /// #234, section 11.12.3), and its parent counts it among the children that
-  /// are to die. Stopping an actor that has stopped does nothing. A function
-  /// reference has no mailbox, so the executor ends it here: it closes its
-  /// boundary, which keeps its handler from running again, stops its
-  /// children, and tells its watchers once the last child has gone.
+  /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
+  /// on its system queue, which its own run handles, and no table is marked.
+  /// Marking a child that is to die is `stop_from_context`. Stopping an
+  /// actor that has stopped does nothing. A function reference has no
+  /// mailbox, so the executor ends it here: it closes its boundary, which
+  /// keeps its handler from running again, stops its children, and tells its
+  /// watchers once the last child has gone.
   pub(crate) fn stop(&mut self, target: &ActorRef) {
     if self.function_refs.contains(target) {
       self.stop_function_ref(target);
@@ -2470,12 +2468,22 @@ impl Executor {
       return;
     };
     let mailbox = Arc::clone(&entry.mailbox);
-    if let Some(record) = entry.parent.clone().and_then(|parent| self.parent_entry_mut(&parent)) {
-      record.mark_dying(target);
-    }
     if let Err(message) = Mailbox::system_send(&mailbox, SystemMessage::Terminate) {
       self.route_closed_system_message(message, target.clone());
     }
+  }
+
+  /// Asks `target` to stop on behalf of `owner`, marking it in `owner`'s
+  /// table first when that table holds it.
+  ///
+  /// Mirrors Pekko's `Children.stop`: the marking happens only when the
+  /// owner's table holds the target, which `mark_dying` checks, and the
+  /// target is asked to stop whether or not the table holds it.
+  pub(crate) fn stop_from_context(&mut self, owner: &ActorRef, target: &ActorRef) {
+    if let Some(entry) = self.parent_entry_mut(owner) {
+      entry.mark_dying(target);
+    }
+    self.stop(target);
   }
 
   /// Handles `Terminate` (Pekko's `FaultHandling.terminate`, section
@@ -4109,7 +4117,7 @@ impl Executor {
         }
       } else {
         for sibling in self.children_of(parent) {
-          self.stop(&sibling);
+          self.stop_from_context(parent, &sibling);
         }
       }
       return;
@@ -4128,10 +4136,16 @@ impl Executor {
         if permitted {
           self.send_system(child, SystemMessage::Recreate { cause });
         } else {
-          self.stop(child);
+          match table_parent {
+            | Some(parent) => self.stop_from_context(parent, child),
+            | None => self.stop(child),
+          }
         }
       },
-      | Directive::Stop => self.stop(child),
+      | Directive::Stop => match table_parent {
+        | Some(parent) => self.stop_from_context(parent, child),
+        | None => self.stop(child),
+      },
     }
   }
 
