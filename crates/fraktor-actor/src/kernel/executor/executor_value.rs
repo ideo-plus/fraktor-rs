@@ -548,7 +548,9 @@ pub(crate) struct Executor {
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
-  guardians_told: bool,
+  user_guardian_told: bool,
+  system_guardian_told: bool,
+  root_guardian_told: bool,
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
@@ -670,7 +672,9 @@ impl Executor {
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
-      guardians_told: false,
+      user_guardian_told: false,
+      system_guardian_told: false,
+      root_guardian_told: false,
       pending_unsubscriber_debug: None,
       debug_lanes: Vec::new(),
       system_guardian_down: false,
@@ -1796,19 +1800,15 @@ impl Executor {
   }
 
   fn reserve_termination(&mut self) {
+    // The reservation only marks that the end is to be driven: the
+    // guardians themselves are told one by one, each at the point
+    // its own branch has finished, by terminate_system through
+    // tell_guardian. Telling them here would put the notice of a
+    // later guardian ahead of the hooks of the actors that are
+    // still running below an earlier one, where the original tells
+    // a guardian only after its children have ended
+    // (FaultHandling.scala:180-211, :247-266).
     self.termination_reserved = true;
-    // The guardians are told at the moment the end is reserved, which
-    // is after the last child of the user guardian has ended, and in
-    // the order user, system, root: a Pekko guardian waits for its
-    // children before `finishTerminate` tells its watchers
-    // (FaultHandling.scala:180-211, :247-266). The flag is what a
-    // later watch reads to know the guardians are already told.
-    if !self.guardians_told {
-      self.guardians_told = true;
-      for guardian in [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()] {
-        self.notify_watchers(&guardian, true, false);
-      }
-    }
   }
 
   /// Stops the user guardian: every top-level actor is asked to stop the
@@ -3346,16 +3346,37 @@ impl Executor {
   ///
   /// A guardian has no cell and no function reference, so the ordinary
   /// liveness test calls it dead; it stays watchable until the
-  /// reservation of the end tells its watchers, which is what keeps a
+  /// completion of its branch tells its watchers, which is what keeps a
   /// guardian's event stream subscription, and a watch made while its
   /// last child is stopping, in place until that moment. A reference
   /// that merely shares a guardian's name, and a guardian of another
   /// system, are not this executor's guardian.
   fn is_untold_guardian(&self, target: &ActorRef) -> bool {
-    !self.guardians_told
-      && [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()]
-        .iter()
-        .any(|guardian| Self::same_watch_target(target, guardian))
+    [
+      (&self.user_guardian, self.user_guardian_told),
+      (&self.system_guardian, self.system_guardian_told),
+      (&self.root_guardian, self.root_guardian_told),
+    ]
+    .iter()
+    .any(|(guardian, told)| !*told && Self::same_watch_target(target, guardian))
+  }
+
+  /// Tells guardian to its watchers at the point its branch has
+  /// finished. The guardian is marked told before the notices go
+  /// out, so a watch that a notice handler itself makes on the same
+  /// guardian is answered at once, while a watch on a guardian whose
+  /// branch is still running stays registered until that guardian's
+  /// own completion point.
+  fn tell_guardian(&mut self, guardian: &ActorRef) {
+    if guardian == &self.user_guardian {
+      self.user_guardian_told = true;
+    } else if guardian == &self.system_guardian {
+      self.system_guardian_told = true;
+    } else if guardian == &self.root_guardian {
+      self.root_guardian_told = true;
+    }
+    let guardian = guardian.clone();
+    self.notify_watchers(&guardian, true, false);
   }
 
   /// Registers `watcher` for `target` with a custom notice message,
@@ -3858,17 +3879,17 @@ impl Executor {
     self.user_guardian_down = true;
     let user = self.user_guardian.clone();
     self.drive_branch(&user);
-    self.notify_watchers(&user.clone(), true, false);
+    self.tell_guardian(&user);
     self.deliver_pending_notices();
     self.system_guardian_down = true;
     let system = self.system_guardian.clone();
     self.drive_branch(&system);
-    self.notify_watchers(&system.clone(), true, false);
+    self.tell_guardian(&system);
     self.deliver_pending_notices();
     self.root_guardian_down = true;
     let root = self.root_guardian.clone();
     self.drive_branch(&root);
-    self.notify_watchers(&root.clone(), true, false);
+    self.tell_guardian(&root);
     self.terminating_system = false;
     self.stop_all();
   }
