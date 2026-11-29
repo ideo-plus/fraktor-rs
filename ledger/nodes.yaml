@@ -33682,6 +33682,7 @@ nodes:
   goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorRefSpec.scala
   name: testkit:TestActorRefSpec
+  # #499 が未達。自己セルへの直接受信による状態変更を、外側の受信が呼び出し直後に観測できること。
   kind: test
   pekko:
     module: testkit
