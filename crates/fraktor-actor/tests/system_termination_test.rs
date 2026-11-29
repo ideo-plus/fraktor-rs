@@ -28,6 +28,8 @@
 // A guardian watch that stays until the guardian ends comes from #431 and
 // #441 (PR #472). The tests that watch a guardian need that change.
 
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -478,6 +480,110 @@ fn terminate_after_poison_pill_notifies_each_guardian_after_its_branch_hooks() {
     log.entries(),
     ["post_stop:child", "terminated:user", "post_stop:system_child", "terminated:system", "terminated:root"]
   );
+}
+
+// Section 3: a `PoisonPill` and `terminate` reach the same points, so the
+// system ends in order without any `terminate` call. The system guardian stops
+// once the user guardian has ended (ActorRefProvider.scala:346-377), and its
+// children stop the ordinary way before it does
+// (dungeon/FaultHandling.scala:180-211, :247-266).
+#[test]
+fn poison_pill_alone_runs_the_post_stop_of_the_system_branch() {
+  let log = Log::default();
+  let mut system = new_system("PoisonAlone");
+  let child = start(&mut system, "worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  start_below(&system, &holder, "system_child", &log);
+  system.run_until_idle();
+  poison_user_guardian(&mut system, &child);
+
+  system.run_until_idle();
+
+  assert_eq!(log.entries(), ["post_stop:worker", "post_stop:system_child"]);
+  assert!(system.is_terminated());
+}
+
+/// Watches `target` from `pre_start` and records its `Terminated`.
+struct Observer {
+  target: ActorRef,
+  log: Log,
+}
+
+impl Actor for Observer {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<Terminated>().is_some_and(|terminated| *terminated.target() == self.target) {
+      self.log.push("observed:user");
+    }
+  }
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.watch(&self.target);
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push("post_stop:observer");
+  }
+}
+
+// Section 3 (needs #431/#441): an actor below `/system` that watches the user
+// guardian handles that notice before it is stopped
+// (ActorRefProvider.scala:346-352, :620-627). Unlike a function ref, a real
+// cell takes the notice from its mailbox in a later run.
+#[test]
+fn system_actor_handles_the_user_guardian_notice_before_it_stops() {
+  let log = Log::default();
+  let mut system = new_system("SystemObserver");
+  start(&mut system, "worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  let (user, _) = guardians(&system).swap_remove(0);
+  let observer = Props::new({
+    let log = log.clone();
+    move || Observer { target: user.clone(), log: log.clone() }
+  });
+  system
+    .downgrade()
+    .try_spawn_child(&holder, observer, Some("observer"), SupervisorStrategy::default_strategy())
+    .expect("a live function ref takes a child");
+  system.run_until_idle();
+  assert!(log.entries().is_empty(), "a running guardian sends no notice yet: {:?}", log.entries());
+
+  system.terminate();
+
+  assert_eq!(log.entries(), ["post_stop:worker", "observed:user", "post_stop:observer"]);
+}
+
+// Section 3 (needs #431/#441): after an unwind that no catcher caught, the
+// system is still brought to its end. The unwind starts in a watcher of the
+// root guardian, in a system with no user actor, so no mailbox run and no actor
+// frame is on the stack. The steps of Pekko's `finalTerminate` can be asked
+// again (ActorSystem.scala:1143-1147).
+#[test]
+fn terminate_again_ends_the_system_after_a_guardian_notice_unwound() {
+  let log = Log::default();
+  let armed = Arc::new(AtomicBool::new(false));
+  let mut system = new_system("UnwoundNotice");
+  let (root, _) = guardians(&system).swap_remove(2);
+  let mut outside = new_system("Outside");
+  let watcher = outside.function_ref("panics", {
+    let armed = armed.clone();
+    let log = log.clone();
+    move |_: &ActorRef, _: Message| {
+      // Panics once, so no later notice panics while the test unwinds.
+      if armed.swap(false, Ordering::SeqCst) {
+        panic!("the guardian watcher fails");
+      }
+      log.push("notice");
+    }
+  });
+  system.watch(&watcher, &root);
+  assert!(log.entries().is_empty(), "a running guardian sends no notice yet: {:?}", log.entries());
+  armed.store(true, Ordering::SeqCst);
+  let first = panic::catch_unwind(AssertUnwindSafe(|| system.terminate()));
+  assert!(first.is_err(), "the panic of the watcher reaches the caller");
+
+  system.terminate();
+
+  assert!(system.is_terminated(), "the second call ends the system");
 }
 
 /// Reserves "done" for the sender of "stop" and stops, with one child to wait

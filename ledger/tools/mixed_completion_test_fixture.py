@@ -48,6 +48,23 @@ def rust_tests(*names, failing=(), ignored=()):
 UNRELATED = "".join(f"#[test]\nfn unrelated_{i}() {{}}\n" for i in range(3))
 
 
+# 同じ名前のテストを 2 つのモジュールに置き、2 件目だけを ignored にする（rustfmt の形）。
+SAME_NAME_IN_TWO_MODULES = """mod a {
+    // "one"
+    #[test]
+    fn same() {}
+}
+mod b {
+    // "two"
+    #[test]
+    #[ignore]
+    fn same() {}
+}
+"""
+# 引き継ぎの対象ではない、別ファイル側のテスト（項目 7）。
+OTHER_TEST = "#[test]\nfn unrelated() {}\n"
+
+
 def scala(*names):
     return "class S extends PekkoSpec {\n" + "".join(f'  "{name}" in {{ }}\n' for name in names) + "}\n"
 
@@ -233,6 +250,19 @@ class AlreadyGreenAndRedCandidates(CompletionTest):
         workspace = self.developed_red(rust_tests("one", "two", ignored=("two",)))
         self.assert_ordinary_failure(workspace.verify_green(self, *RESPONSE))
 
+    def test_saved_already_green_count_does_not_cover_a_test_ignored_since(self):
+        """同じ行・同じ基準の保存結果が残っていても、今回の対象テストが通過の証拠になる。"""
+        workspace = self.already_green()
+        write(workspace.root / MAIN, rust_tests("one", "two", ignored=("two",)))
+        result = workspace.verify_green(self, *RESPONSE)
+        self.assertIs(result["all_pass"], False, result)
+
+    def test_one_success_does_not_count_for_a_same_named_test_in_another_module(self):
+        workspace = self.developed_red(SAME_NAME_IN_TWO_MODULES)
+        # 成功する a::same が先に報告される順に固定する。
+        env = dict(workspace.env, RUST_TEST_THREADS="1")
+        self.assert_ordinary_failure(workspace.verify_green(self, *RESPONSE, env=env))
+
 
 # §5 行 9 の正例。原典 4 件、主 2 件（うち carried 1 件）、excluded 1 件、not_built 1 件。
 STORED = counts(4, 2, 2)
@@ -242,12 +272,12 @@ PARTIAL = counts(4, 1, 1)
 class CarriedExcludedAndNotBuilt(CompletionTest):
     """§5 行 9。別ファイルのケースが無い混在の行。"""
 
-    def row_nine(self, status, recorded, *, carried_file=MAIN, ignored=()):
+    def row_nine(self, status, recorded, *, carried_file=MAIN, ignored=(), carried_names=("one",)):
         tests = {MAIN: rust_tests("one", "two")}
         if carried_file != MAIN:
             tests = {MAIN: rust_tests("two"), carried_file: rust_tests("one", ignored=ignored)}
         node = row(status, recorded, excluded=[excluded("three")], not_built=[not_built("four")],
-                   carried=[carried("one", carried_file)])
+                   carried=[carried(name, carried_file) for name in carried_names])
         return self.workspace(nodes=[node], tests=tests, retired_rows=[retired()],
                               originals={NODE: scala("one", "two", "three", "four")})
 
@@ -278,6 +308,27 @@ class CarriedExcludedAndNotBuilt(CompletionTest):
     def test_red_row_with_an_ignored_carried_test_fails(self):
         workspace = self.row_nine("red", PARTIAL, carried_file=CARRIED_FILE, ignored=("one",))
         self.assert_ordinary_failure(workspace.verify_green(self, *RESPONSE))
+
+    def red_row_with_carried_file_text(self, text):
+        workspace = self.row_nine("red", PARTIAL, carried_file=CARRIED_FILE)
+        write(workspace.root / CARRIED_FILE, text)
+        return workspace
+
+    def test_another_success_does_not_stand_in_for_the_carried_test(self):
+        """引き継いだテストがビルドから外れ、同じファイルの別のテストだけが成功する。"""
+        absent = rust_tests("one").replace("#[test]\n", "#[cfg(any())]\n#[test]\n")
+        workspace = self.red_row_with_carried_file_text(absent + OTHER_TEST)
+        result = workspace.verify_green(self, *RESPONSE)
+        self.assertIs(result["all_pass"], False, result)
+
+    def test_another_success_in_the_carried_file_does_not_block_completion(self):
+        """数えるのは引き継いだテストで、ファイル全体の合格本数ではない。"""
+        workspace = self.red_row_with_carried_file_text(rust_tests("one") + OTHER_TEST)
+        self.assert_completed(workspace, workspace.verify_green(self, *RESPONSE), (4, 2, 2))
+
+    def test_red_row_carrying_the_same_case_twice_is_rejected(self):
+        workspace = self.row_nine("red", PARTIAL, carried_names=("one", " one "))
+        self.assert_rejected(workspace.verify_green(self, *RESPONSE), "carried")
 
 
 def without(record, key):
@@ -394,6 +445,12 @@ class OriginalAndScope(CompletionTest):
     def test_crate_scope_green_row_with_an_unaccounted_case_is_rejected(self):
         workspace = self.mixed("green", counts(3, 2, 2), {NODE: scala("one", "two", "three", "four")})
         self.assert_rejected(workspace.verify_green(self, "--crate", "c"), "4")
+
+    def test_crate_scope_green_row_with_an_ignored_counted_test_fails(self):
+        workspace = self.mixed("green", counts(3, 2, 2), {NODE: scala("one", "two", "three")},
+                               tests={MAIN: rust_tests("one", "two", ignored=("two",))})
+        result = workspace.verify_green(self, "--crate", "c")
+        self.assertIs(result["all_pass"], False, result)
 
     def test_crate_scope_does_not_force_completion_on_a_partial_row(self):
         partial_file = "crates/c/tests/partial.rs"
