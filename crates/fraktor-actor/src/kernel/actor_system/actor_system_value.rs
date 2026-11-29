@@ -653,9 +653,8 @@ impl ActorSystem {
       });
       match publication {
         | Some(publication) => {
-          if let Some(follow_up) = publication.publish() {
-            Executor::lend(&self.executor, |executor| executor.apply_unsubscriber_follow_up(follow_up));
-          }
+          let follow_up = publication.publish();
+          Executor::lend(&self.executor, |executor| executor.finish_unsubscriber_debug(follow_up));
         },
         | None => return,
       }
@@ -691,9 +690,8 @@ impl ActorSystem {
       (delivered, executor.take_unsubscriber_debug())
     });
     if let Some(publication) = publication {
-      if let Some(follow_up) = publication.publish() {
-        Executor::lend(&self.executor, |executor| executor.apply_unsubscriber_follow_up(follow_up));
-      }
+      let follow_up = publication.publish();
+      Executor::lend(&self.executor, |executor| executor.finish_unsubscriber_debug(follow_up));
     }
     delivered
   }

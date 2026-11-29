@@ -412,10 +412,25 @@ type ReceiveTimeoutIndexed = BTreeMap<ActorKey, (Duration, u64)>;
 /// Holding the event back until the borrow ends keeps that re-entry
 /// outside it, the way Pekko's unsubscriber is a separate actor whose
 /// publication never runs inside the registration it answers.
+/// The watch change a held unsubscriber debug event carries, applied
+/// under a fresh borrow once the event has been published.
+///
+/// Whether the change still applies is read again from the bus at
+/// that moment: a subscription made after the notice was delivered
+/// keeps the watch its own register earned, and a registration whose
+/// subscription is already gone earns no watch.
+pub(crate) struct UnsubscriberFollowUp {
+  bus: EventStreamBus,
+  unsubscriber: ActorRef,
+  subscriber: ActorRef,
+  register: bool,
+  owned: bool,
+}
+
 pub(crate) struct PendingUnsubscriberDebug {
   bus: EventStreamBus,
   event: Debug,
-  follow_up: Option<(ActorRef, ActorRef, bool)>,
+  follow_up: Option<UnsubscriberFollowUp>,
 }
 
 impl PendingUnsubscriberDebug {
@@ -428,7 +443,7 @@ impl PendingUnsubscriberDebug {
   /// (EventStreamUnsubscriber.scala:40-47), and a watch on a target
   /// that has already ended tells the unsubscriber at once, whose own
   /// publications would overtake this one if the watch went first.
-  pub(crate) fn publish(self) -> Option<(ActorRef, ActorRef, bool)> {
+  pub(crate) fn publish(self) -> Option<UnsubscriberFollowUp> {
     self.bus.publish(self.event);
     self.follow_up
   }
@@ -471,6 +486,8 @@ pub(crate) struct Executor {
   user_guardian_down: bool,
   guardians_told: bool,
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
+  unsubscriber_debug_in_flight: bool,
+  held_unsubscriber_notices: Vec<Envelope>,
   system_guardian_down: bool,
   user_guardian_stopping: bool,
   termination_reserved: bool,
@@ -590,6 +607,8 @@ impl Executor {
       user_guardian_down: false,
       guardians_told: false,
       pending_unsubscriber_debug: None,
+      unsubscriber_debug_in_flight: false,
+      held_unsubscriber_notices: Vec::new(),
       system_guardian_down: false,
       user_guardian_stopping: false,
       termination_reserved: false,
@@ -3120,7 +3139,7 @@ impl Executor {
   /// reported at once, as `watch` does.
   pub(crate) fn function_ref_watch(&mut self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
     let watcher = watcher.as_actor_ref();
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       if !self
         .function_watching
         .iter()
@@ -3244,7 +3263,7 @@ impl Executor {
       },
     }
     self.watch_messages.push((watcher.clone(), target.clone(), message.clone()));
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       self.watchers.push((watcher.clone(), target.clone()));
     } else {
       self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), Some(message));
@@ -3299,14 +3318,32 @@ impl Executor {
     self.pending_unsubscriber_debug.take()
   }
 
-  /// Applies the watch change a published unsubscriber debug event
-  /// carried: `register` watches, otherwise unwatches.
-  pub(crate) fn apply_unsubscriber_follow_up(&mut self, follow_up: (ActorRef, ActorRef, bool)) {
-    let (unsubscriber, subscriber, register) = follow_up;
-    if register {
-      self.watch(&unsubscriber, &subscriber);
-    } else {
-      self.unwatch(&unsubscriber, &subscriber);
+  /// Finishes a published unsubscriber debug event: applies the
+  /// watch change it carried, unless the system has ended, and lets
+  /// the subscription notices that waited behind its publication be
+  /// delivered.
+  ///
+  /// The subscription state is read again here, so a change that a
+  /// later notice or a re-entrant handler made while the event was
+  /// being published is what decides: a register whose subscription
+  /// is gone earns no watch, and an unregister whose subscriber has
+  /// subscribed again does not take the new watch away.
+  pub(crate) fn finish_unsubscriber_debug(&mut self, follow_up: Option<UnsubscriberFollowUp>) {
+    self.unsubscriber_debug_in_flight = false;
+    if let Some(follow_up) = follow_up {
+      if !self.is_terminated() {
+        let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
+        if follow_up.register {
+          if follow_up.owned && subscribed {
+            self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
+          }
+        } else if !subscribed {
+          self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
+        }
+      }
+    }
+    for envelope in core::mem::take(&mut self.held_unsubscriber_notices) {
+      self.manual.submit(ManualTask::Envelope(envelope));
     }
   }
 
@@ -3342,10 +3379,7 @@ impl Executor {
     // handler, a hook it reaches) is fatal as one out of a run is.
     self.in_run = true;
     let delivered = match task {
-      | ManualTask::Envelope(envelope) => {
-        self.deliver(envelope, budget);
-        true
-      },
+      | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
     };
     self.in_run = false;
@@ -3863,7 +3897,97 @@ impl Executor {
   /// guardian reports it as unhandled, and the dead letter rules take the
   /// rest, as a Pekko mailbox hands a message for a stopped actor to the dead
   /// letters provider.
-  fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) {
+  /// Takes one subscription notice of an event stream.
+  fn take_unsubscriber_notice(
+    &mut self,
+    unsubscriber: &ActorRef,
+    subscriber: &ActorRef,
+    register: bool,
+    bus: &crate::kernel::event::EventStreamBusWeak,
+  ) {
+    // The event stream posts this notice instead of watching at once,
+    // so the subscription is read again here, at delivery: a register
+    // whose subscription is already gone adds no watch, and an
+    // unregister whose subscription is back keeps its watch, as
+    // Pekko's unsubscriber rechecks with `hasSubscriptions`. The
+    // `watching` and `unwatching` debug events are the
+    // unsubscriber's own, taken where it takes the notice, but they
+    // are not published here: publishing delivers to the stream's
+    // subscribers at once, and a subscriber's handler can reach
+    // back into this system, which borrows the executor again. The
+    // event is held instead, and the caller publishes it once this
+    // borrow ends, before the next notice is delivered, so a
+    // subscription and a full unsubscription that arrive back to
+    // back keep that order.
+    let owned = self.owns(subscriber);
+    let bus = bus.upgrade();
+    let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(subscriber));
+    let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
+    if register {
+      if debug {
+        if let Some(bus) = bus {
+          let watching = alloc::format!(
+            "watching {} in order to unsubscribe from EventStream when it terminates",
+            subscriber.path()
+          );
+          // The watch goes with the held event and is applied
+          // after its publication, as the original publishes
+          // `watching` before it watches; whether it still
+          // applies is read again when it is applied.
+          let follow_up = Some(UnsubscriberFollowUp {
+            bus: bus.clone(),
+            unsubscriber: unsubscriber.clone(),
+            subscriber: subscriber.clone(),
+            register: true,
+            owned,
+          });
+          self.unsubscriber_debug_in_flight = true;
+          self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
+            bus,
+            event: Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &watching),
+            follow_up,
+          });
+        }
+      } else if owned && subscribed {
+        self.watch(unsubscriber, subscriber);
+      }
+    } else if !subscribed {
+      if debug {
+        if let Some(bus) = bus {
+          let unwatching = alloc::format!("unwatching {}, since has no subscriptions", subscriber.path());
+          let follow_up = Some(UnsubscriberFollowUp {
+            bus: bus.clone(),
+            unsubscriber: unsubscriber.clone(),
+            subscriber: subscriber.clone(),
+            register: false,
+            owned,
+          });
+          self.unsubscriber_debug_in_flight = true;
+          self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
+            bus,
+            event: Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &unwatching),
+            follow_up,
+          });
+        }
+      } else {
+        self.unwatch(unsubscriber, subscriber);
+      }
+    }
+  }
+
+  fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) -> bool {
+    // A subscription notice waits while an earlier notice's debug
+    // event is still being published: the notices of a stream take
+    // effect in the order they were posted, and a later one must not
+    // finish before the earlier one's publication and watch change
+    // are done. The envelope is held and submitted again when the
+    // publication finishes, and this delivery does not count.
+    if self.unsubscriber_debug_in_flight
+      && envelope.message().downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some()
+    {
+      self.held_unsubscriber_notices.push(envelope);
+      return false;
+    }
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
     if message.downcast_ref::<StopDeadLetterListener>().is_some() {
@@ -3873,70 +3997,16 @@ impl Executor {
       if let Some(listener) = self.dead_letter_listener.take() {
         self.stop(&listener);
       }
-      return;
+      return true;
     }
     if let Some(notice) = message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>() {
-      // The event stream posts this notice instead of watching at once,
-      // so the subscription is read again here, at delivery: a register
-      // whose subscription is already gone adds no watch, and an
-      // unregister whose subscription is back keeps its watch, as
-      // Pekko's unsubscriber rechecks with `hasSubscriptions`. The
-      // `watching` and `unwatching` debug events are the
-      // unsubscriber's own, taken where it takes the notice, but they
-      // are not published here: publishing delivers to the stream's
-      // subscribers at once, and a subscriber's handler can reach
-      // back into this system, which borrows the executor again. The
-      // event is held instead, and the caller publishes it once this
-      // borrow ends, before the next notice is delivered, so a
-      // subscription and a full unsubscription that arrive back to
-      // back keep that order.
-      let owned = self.owns(&notice.subscriber);
-      let bus = notice.bus.upgrade();
-      let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
-      let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
-      if notice.register {
-        if debug {
-          if let Some(bus) = bus {
-            let watching = alloc::format!(
-              "watching {} in order to unsubscribe from EventStream when it terminates",
-              notice.subscriber.path()
-            );
-            // The watch goes with the held event and is applied
-            // after its publication, as the original publishes
-            // `watching` before it watches; whether it applies was
-            // settled here, at delivery.
-            let follow_up =
-              (owned && subscribed).then(|| (notice.unsubscriber.clone(), notice.subscriber.clone(), true));
-            self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
-              bus,
-              event: Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &watching),
-              follow_up,
-            });
-          }
-        } else if owned && subscribed {
-          self.watch(&notice.unsubscriber, &notice.subscriber);
-        }
-      } else if !subscribed {
-        if debug {
-          if let Some(bus) = bus {
-            let unwatching = alloc::format!("unwatching {}, since has no subscriptions", notice.subscriber.path());
-            let follow_up = Some((notice.unsubscriber.clone(), notice.subscriber.clone(), false));
-            self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
-              bus,
-              event: Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &unwatching),
-              follow_up,
-            });
-          }
-        } else {
-          self.unwatch(&notice.unsubscriber, &notice.subscriber);
-        }
-      }
-      return;
+      self.take_unsubscriber_notice(&notice.unsubscriber, &notice.subscriber, notice.register, &notice.bus);
+      return true;
     }
     if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
       let selection = selection.clone();
       self.deliver_selection(selection.path(), selection.message().clone(), selection.sender().clone());
-      return;
+      return true;
     }
     if let Some(entry) = self.entry(&recipient).filter(|entry| entry.mailbox.has_cell()) {
       // A boundary that carries a message for an actor hands it to the
@@ -3953,12 +4023,12 @@ impl Executor {
           mailbox.route_refused(refused.with_recipient(recipient));
         },
       }
-      return;
+      return true;
     }
     let message = match message.downcast_ref::<Arc<PendingTermination>>() {
       | Some(pending) => match self.take_pending_termination(pending) {
         | Some(message) => message,
-        | None => return,
+        | None => return true,
       },
       | None => message,
     };
@@ -3967,13 +4037,14 @@ impl Executor {
     // guardians do for a message they will not act upon.
     if recipient == self.root_guardian || recipient == self.user_guardian || recipient == self.system_guardian {
       if self.handle_guardian_message(&recipient.clone(), message.clone(), sender.clone()) {
-        return;
+        return true;
       }
       let dead_letters = self.dead_letters.clone();
       self.publish_unhandled(message, dead_letters, recipient);
-      return;
+      return true;
     }
     self.route_undeliverable(message, sender, recipient);
+    true
   }
 
   /// Handles a failure of `cell` inside its own run (Pekko's

@@ -267,19 +267,20 @@ impl WeakActorSystem {
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
   pub fn run_until_idle(&self) {
-    // A drain can leave an unsubscriber debug event waiting: publish
-    // it with no borrow of the executor held, then resume the drain,
-    // so the notices that follow are delivered after it, in order.
+    // The upgraded executor is held for the whole call: a drain can
+    // leave an unsubscriber debug event waiting, and its publication
+    // can outlive the strong system handle, which the publisher is
+    // allowed to drop from a subscriber's handler.
+    let executor = self.upgrade();
     loop {
-      let publication = Executor::lend(&self.upgrade(), |executor| {
+      let publication = Executor::lend(&executor, |executor| {
         executor.run_until_idle();
         executor.take_unsubscriber_debug()
       });
       match publication {
         | Some(publication) => {
-          if let Some(follow_up) = publication.publish() {
-            Executor::lend(&self.upgrade(), |executor| executor.apply_unsubscriber_follow_up(follow_up));
-          }
+          let follow_up = publication.publish();
+          Executor::lend(&executor, |executor| executor.finish_unsubscriber_debug(follow_up));
         },
         | None => return,
       }
@@ -310,14 +311,17 @@ impl WeakActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&self) -> bool {
-    let (delivered, publication) = Executor::lend(&self.upgrade(), |executor| {
+    // The upgraded executor is held for the whole call, as in
+    // `run_until_idle`: the publication of a held debug event can
+    // outlive the strong system handle.
+    let executor = self.upgrade();
+    let (delivered, publication) = Executor::lend(&executor, |executor| {
       let delivered = executor.run_one();
       (delivered, executor.take_unsubscriber_debug())
     });
     if let Some(publication) = publication {
-      if let Some(follow_up) = publication.publish() {
-        Executor::lend(&self.upgrade(), |executor| executor.apply_unsubscriber_follow_up(follow_up));
-      }
+      let follow_up = publication.publish();
+      Executor::lend(&executor, |executor| executor.finish_unsubscriber_debug(follow_up));
     }
     delivered
   }
