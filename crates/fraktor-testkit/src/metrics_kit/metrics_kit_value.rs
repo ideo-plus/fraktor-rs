@@ -129,7 +129,8 @@ fn kind_name(metric: &Metric) -> &'static str {
 }
 
 /// The error of asking `key` for another kind than the registered one.
-fn kind_conflict(key: &MetricKey, existing: &Metric, requested: &'static str) -> MetricsError {
+fn kind_conflict(key: &MetricKey, existing: &Metric, candidate: &Metric, requested: &'static str) -> MetricsError {
+  debug_assert_eq!(kind_name(candidate), requested);
   MetricsError::KindConflict { key: key.as_str().to_owned(), existing: kind_name(existing), requested }
 }
 
@@ -247,7 +248,10 @@ impl MetricsKit {
     let mut registry = self.shared.registry.lock().expect("registry lock");
     match registry.get(key.as_str()) {
       | Some(Metric::AveragingGauge(gauge)) => Ok(gauge.clone()),
-      | Some(existing) => Err(kind_conflict(key, existing, "AveragingGauge")),
+      | Some(existing) => {
+        let candidate = Metric::AveragingGauge(AveragingGauge::new());
+        Err(kind_conflict(key, existing, &candidate, "AveragingGauge"))
+      },
       | None => {
         let gauge = AveragingGauge::new();
         registry.insert(key.as_str().to_owned(), Metric::AveragingGauge(gauge.clone()));
@@ -267,7 +271,10 @@ impl MetricsKit {
       let mut registry = self.shared.registry.lock().expect("registry lock");
       match registry.get(key.as_str()) {
         | Some(Metric::KnownOpsInTimespanTimer(timer)) => timer.clone(),
-        | Some(existing) => return Err(kind_conflict(key, existing, "KnownOpsInTimespanTimer")),
+        | Some(existing) => {
+          let candidate = Metric::KnownOpsInTimespanTimer(crate::metrics_kit::KnownOpsInTimespanTimer::new(ops));
+          return Err(kind_conflict(key, existing, &candidate, "KnownOpsInTimespanTimer"));
+        },
         | None => {
           let timer = crate::metrics_kit::KnownOpsInTimespanTimer::new(ops);
           registry.insert(key.as_str().to_owned(), Metric::KnownOpsInTimespanTimer(timer.clone()));
@@ -299,7 +306,11 @@ impl MetricsKit {
     let mut registry = self.shared.registry.lock().expect("registry lock");
     match registry.get(derived_key.as_str()) {
       | Some(Metric::HdrHistogram(histogram)) => Ok(histogram.clone()),
-      | Some(existing) => Err(kind_conflict(&derived_key, existing, "HdrHistogram")),
+      | Some(existing) => {
+        let candidate =
+          Metric::HdrHistogram(HdrHistogram::new(highest_trackable_value, number_of_significant_value_digits, unit)?);
+        Err(kind_conflict(&derived_key, existing, &candidate, "HdrHistogram"))
+      },
       | None => {
         let histogram = HdrHistogram::new(highest_trackable_value, number_of_significant_value_digits, unit)?;
         registry.insert(derived_key.as_str().to_owned(), Metric::HdrHistogram(histogram.clone()));
