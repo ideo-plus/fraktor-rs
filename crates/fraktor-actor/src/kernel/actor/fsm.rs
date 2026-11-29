@@ -25,9 +25,9 @@ use portable_atomic::AtomicU64;
 use portable_atomic::Ordering;
 
 use crate::kernel::actor::fsm_state::UnhandledChange;
-use crate::kernel::actor::fsm_view::fsm_timer_too_far_message;
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
+#[cfg(feature = "test-support")]
 use crate::kernel::actor::fsm_view::FSM_TIMER_MAX_DELAY;
 
 #[cfg(feature = "test-support")]
@@ -38,8 +38,6 @@ use crate::kernel::actor::test_support::FsmHandle;
 use crate::kernel::actor::test_support::FsmStateTimerRecord;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmTimerKind;
-#[cfg(feature = "test-support")]
-use crate::kernel::actor::test_support::FsmTimerRecord;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::CurrentState;
@@ -49,7 +47,6 @@ use crate::kernel::actor::FsmTimerMark;
 use crate::kernel::actor::FsmView;
 use crate::kernel::actor::StateTimeout;
 use crate::kernel::actor::SubscribeTransitionCallBack;
-use crate::kernel::actor::Transition;
 use crate::kernel::actor::UnsubscribeTransitionCallBack;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
@@ -59,41 +56,16 @@ use crate::kernel::sync::Arc;
 #[path = "fsm_test.rs"]
 mod tests;
 
+mod timer_flush;
+mod transition;
+
+#[cfg(feature = "test-support")]
+use self::timer_flush::TimerFlushGuard;
+
 /// The state timeout Pekko treats as "effectively disable": `forMax`
 /// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
 /// `makeTransition` arms nothing for, instead of scheduling it.
 const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
-
-/// Flushes the pending timer operations once when the value it guards
-/// unwinds, so operations a handler made before it failed still reach
-/// the executor. The normal path disarms it and flushes itself, so the
-/// flush runs exactly once either way. A flush failure on the unwind
-/// path is swallowed, so the original failure keeps propagating. The
-/// guard holds the machine and the context as plain mutable borrows
-/// and the transition runs through them, so no raw pointer is needed.
-#[cfg(feature = "test-support")]
-struct TimerFlushGuard<'g, 'c, S: Clone + PartialEq + Send + Sync + 'static, D: Send + 'static> {
-  fsm: &'g mut Fsm<S, D>,
-  context: &'g mut ActorContext<'c>,
-  active: bool,
-}
-
-#[cfg(feature = "test-support")]
-impl<S, D> Drop for TimerFlushGuard<'_, '_, S, D>
-where
-  S: Clone + PartialEq + Send + Sync + 'static,
-  D: Send + 'static,
-{
-  fn drop(&mut self) {
-    if self.active {
-      self.active = false;
-      match self.fsm.flush_timer_ops_result(self.context) {
-        | Ok(()) => {},
-        | Err(_) => {},
-      }
-    }
-  }
-}
 
 /// The counter machine instance identities come from.
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -408,116 +380,6 @@ where
     }
   }
 
-  /// Reflects the timer operations the handlers made into the
-  /// executor's deadline index, in the order they were made.
-  ///
-  /// # Panics
-  ///
-  /// Panics when a timer cannot be registered because the system has
-  /// no monotonic clock, with the same text the executor uses there.
-  fn flush_timer_ops(&mut self, context: &mut ActorContext<'_>) {
-    match self.flush_timer_ops_result(context) {
-      | Ok(()) => {},
-      | Err(message) => panic!("{message}"),
-    }
-  }
-
-  /// [`Self::flush_timer_ops`] that reports a registration failure
-  /// instead of panicking on it, so a caller that is already unwinding
-  /// can swallow the failure and keep the original panic.
-  fn flush_timer_ops_result(&mut self, context: &mut ActorContext<'_>) -> Result<(), String> {
-    let mut failure: Option<String> = None;
-    let mut failed_names: Vec<String> = Vec::new();
-    let ops: Vec<FsmTimerOp> = {
-      let mut state = self.timer_state.lock();
-      core::mem::take(&mut state.pending_ops)
-    };
-    for op in ops {
-      match op {
-        | FsmTimerOp::Start { name, generation, mode, message, delay } => {
-          match context.schedule_fsm_named_timer(&name, generation, mode, message, delay, self.instance_id) {
-            | Ok(()) => {
-              failed_names.retain(|used| used != &name);
-            },
-            | Err(message) => {
-              if failure.is_none() {
-                failure = Some(message);
-              }
-              if !failed_names.contains(&name) {
-                failed_names.push(name);
-              }
-            },
-          }
-        },
-        | FsmTimerOp::Cancel { name } => {
-          context.cancel_fsm_named_timer(&name, self.instance_id);
-          #[cfg(feature = "test-support")]
-          if let Some(handle) = &self.handle {
-            handle.remove_timer_record(&name);
-          }
-        },
-        | FsmTimerOp::CancelExecutorOnly { name } => {
-          context.cancel_fsm_named_timer(&name, self.instance_id);
-        },
-      }
-    }
-    // A timer that could not be registered never fires, so its name
-    // leaves the machine's table as well: it must not read as active
-    // through the handle, on the normal path or on the unwind path
-    // that runs this flush from the guard's drop.
-    if !failed_names.is_empty() {
-      let mut state = self.timer_state.lock();
-      state.timers.retain(|(used, _)| !failed_names.contains(used));
-    }
-    #[cfg(feature = "test-support")]
-    if let Some(handle) = &self.handle {
-      let state = self.timer_state.lock();
-      for (name, entry) in &state.timers {
-        let kind = match entry.mode {
-          | crate::kernel::actor::FsmTimerMode::Single => FsmTimerKind::Single,
-          | crate::kernel::actor::FsmTimerMode::FixedDelay => FsmTimerKind::FixedDelay,
-          | crate::kernel::actor::FsmTimerMode::FixedRate => FsmTimerKind::FixedRate,
-        };
-        handle.set_timer_record(name, FsmTimerRecord::new(entry.generation, kind, Duration::ZERO));
-      }
-    }
-    match failure {
-      | Some(message) => Err(message),
-      | None => Ok(()),
-    }
-  }
-
-  /// Cancels the state timer, in the executor and in the machine's own
-  /// record, and advances the state generation, as Pekko's `receive`
-  /// does for every ordinary message it takes.
-  fn cancel_state_timer_with_context(&mut self, context: &mut ActorContext<'_>) {
-    self.state_generation += 1;
-    context.cancel_fsm_state_timer();
-    #[cfg(feature = "test-support")]
-    self.cancel_state_timer();
-  }
-
-  /// Arms the state timer for `timeout` with the current generation.
-  ///
-  /// # Panics
-  ///
-  /// Panics when `timeout` is over `FSM_TIMER_MAX_DELAY`, as Pekko's
-  /// scheduler rejects such a delay when the timeout is armed. The
-  /// panic runs after the move that selected the timeout, as Pekko's
-  /// `scheduleTimeout` runs after `makeTransition` has moved.
-  fn arm_state_timer_with_context(&mut self, context: &mut ActorContext<'_>, timeout: Duration) {
-    if timeout > FSM_TIMER_MAX_DELAY {
-      panic!("{}", fsm_timer_too_far_message("FSM state timeout", timeout));
-    }
-    let generation = self.state_generation;
-    match context.schedule_fsm_state_timer(generation, timeout, self.instance_id) {
-      | Ok(()) => {},
-      | Err(message) => panic!("{message}"),
-    }
-    #[cfg(feature = "test-support")]
-    self.arm_state_timer(timeout);
-  }
-
   /// Ends the machine's timers as Pekko's `terminate` does: it works
   /// only while no stop reason is recorded. It records the reason,
   /// cancels every named timer (the live table, the executor's rows,
@@ -721,92 +583,6 @@ where
       }
     }
     result
-  }
-
-  /// Moves to `next`, telling the handlers when Pekko's `makeTransition` would.
-  ///
-  /// A `goto` into a state with no state function keeps the current state and
-  /// data, tells no handler, notifies no listener, and sends no reply.
-  /// Pekko's `makeTransition` records the failure
-  /// `Next state %s does not exist` through `terminate`, which logs it and runs
-  /// `onTermination`, but does not stop the actor; the port has no
-  /// `onTermination` hook, so only the unchanged state remains.
-  ///
-  /// When the move happens, the replies recorded with `replying` are
-  /// sent to the event's sender first, then the handlers run, then the
-  /// listeners are told, which is Pekko's order. Returns whether the move
-  /// happened, which a caller that arms the state timer only for a move
-  /// that took place needs to know.
-  fn make_transition(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    target: Option<S>,
-    data: Option<D>,
-    replies: Vec<Message>,
-    sender: ActorRef,
-  ) -> bool {
-    let Some((current_state, _)) = self.current.as_ref() else {
-      return false;
-    };
-    let current_state = current_state.clone();
-    let notifies = target.is_some();
-    let next_state = target.unwrap_or_else(|| current_state.clone());
-    if !self.has_state(&next_state) {
-      return false;
-    }
-    let self_ref = context.self_ref();
-    for reply in replies {
-      context.tell_message(&sender, reply, self_ref.clone());
-    }
-    let reported = notifies || current_state != next_state;
-    if reported {
-      for handler in &mut self.transition_handlers {
-        match handler {
-          | TransitionHandler::Plain(handler) => {
-            let current_data_ref = &self.current.as_ref().expect("the current state stands").1;
-            match &data {
-              | Some(next_data) => handler(context, &current_state, &next_state, current_data_ref, next_data),
-              | None => handler(context, &current_state, &next_state, current_data_ref, current_data_ref),
-            }
-          },
-          | TransitionHandler::WithView(handler) => {
-            let view = FsmView::with_timers(self.listeners.len(), current_state.clone(), self.timer_state.clone());
-            handler(context, &view, &current_state, &next_state);
-          },
-        }
-      }
-      self.notify_listeners(context, &current_state, &next_state);
-    }
-    match data {
-      | Some(next_data) => {
-        self.current = Some((next_state, next_data));
-      },
-      | None => {
-        if let Some((_, current_data)) = self.current.take() {
-          self.current = Some((next_state, current_data));
-        }
-      },
-    }
-    // A transition that takes place clears the stop reason, as
-    // Pekko's `makeTransition` replaces `currentState` with a state
-    // that carries no reason.
-    self.stop_reason_recorded = false;
-    #[cfg(feature = "test-support")]
-    if let (Some(handle), Some((state, data))) = (&self.handle, &self.current) {
-      handle.write_snapshot(state, data);
-    }
-    true
-  }
-
-  fn notify_listeners(&mut self, context: &mut ActorContext<'_>, from: &S, to: &S) {
-    if self.listeners.is_empty() {
-      return;
-    }
-    let self_ref = context.self_ref();
-    let notice = Transition { fsm: self_ref, from: from.clone(), to: to.clone() };
-    for listener in &self.listeners {
-      context.tell(listener, notice.clone());
-    }
   }
 
   fn add_listener(&mut self, context: &mut ActorContext<'_>, listener: ActorRef) {
