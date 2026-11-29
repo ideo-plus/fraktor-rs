@@ -18,6 +18,8 @@
 
 `dungeon/FaultHandling.scala:180–211,345–348` は毎回すべての子に stop を送り、最後の子を待つ。247–275 行で生きたインスタンスの aroundPostStop を呼び、非致命的な例外は Error として出す。finally で function refs を止め、dispatcher から外し、親、watcher の順に知らせる。従って通常終了では各生存インスタンスの最終 postStop が一度、子から親の順で観測される。兄弟間の全順序は自由であり、開始に失敗してインスタンスがない場合や、再起動中の preRestart に由来する postStop は別に扱う。
 
+FunctionRef の寿命は、所有するセルのフック内からも観測できる。`dungeon/Children.scala:81–95,115–120` の addFunctionRef は参照をセルの表に登録し、stopFunctionRefs は呼ばれた時点の表を取り出して各参照を止める。`ActorRef.scala:865–873,958–964` では通常のメッセージをその場で messageHandler に渡し、stop がハンドラを dead letters 用に差し替える。したがって、`dungeon/FaultHandling.scala:254–266` の aroundPostStop 内から生存中の既存参照へ一通送れば、postStop の開始 → handler の実行 → フックから復帰 → 参照の停止 → 親・watcher への通知の順になる。
+
 LocalActorRefProvider の実体は `ActorRefProvider.scala` にある。620–627 行で system が user を、root が system を watch する。346–377 行の SystemGuardian は user の Terminated で登録先に TerminationHook を送り、登録先ごとの Done または死亡で待ち集合から外す。空になってから logger を止めて自分を止める。さらに系の registerOnTermination は別の通知である。`actor-tests/src/test/scala/org/apache/pekko/actor/ActorSystemSpec.scala:215–235,237–251,253–264` は登録 1…10 の出力が 10…1、whenTerminated の完了時には callback 実行済み、結果が rootGuardian の終了であることを観測する。同じ場所の `ActorLifeCycleSpec.scala:61–80` は最後の Kill の出力が ("postStop", id, 3) 一通で、その後は無音であることを確認する。親子順の根拠は上記の子の死亡通知である。参考モデル `supervision_b.qnt:1946–1976` と notes/supervision_b.md の guardian の節も、hook 応答待ちと system guardian 自体の失敗を別の経路としている。
 
 ## 3. 直したあとの形
@@ -33,11 +35,11 @@ LocalActorRefProvider の実体は `ActorRefProvider.scala` にある。620–62
 
 function ref の閉鎖と所有関係の解消には二つの時点がある。E2981–2988 の `close_function_ref` は配送境界を閉じて function_refs から参照を外すが、function_parents の (参照, 所有者) は残す。子が空なら E3011–3023 のその場で、子を待つなら E2592–2598 の `child_ended_under` が最後の子の終了を受けた時点で、同じ完了処理から所有関係を一度だけ外す。所有する function ref が入れ子の場合も、閉じた内側の参照の所有関係が残る間は外側の完了を保留し、内側の完了で外側の待ちを再評価する。system の完了条件にはこの表に残る system 所有の参照も含める。先に個別 stop した参照や listener の待ちも、同じ表から追える。
 
-個別停止と系の終了の両方で、アクターが以前に作った function ref は E2540–2550 の順で post_stop の前に閉じる。post_stop 内で新たに作った参照はフックの直後に閉じる。この判断により個別停止の観測結果を保つ。Pekko の既存参照への送信との差は §7 に記録する。
+個別停止と系の終了は同じ `Executor::finish_terminate` を使う。生存中の所有参照は post_stop の間も配送を受け付ける。フックから戻った時点で、その時点の所有参照を一度列挙して閉じる。これにはフック内で作った参照も含まれる。post_stop_suppressed の個体と、catcher がフックの失敗を捕捉して戻った個体も、同じ閉鎖点を通る。E2695–2717 で ActorContext の借用は run_post_stop 内で終わる。既存参照への送信は FunctionBoundary::post がその場で handler を呼ぶため、executor の借り直しや所有権の移動は要らない。
 
 実行中のセルは MailboxRun が所有する。E2540 の通常の finish で post_stop_suppressed、failed_sender、終了通知・保留応答の規則を共用する。guardian や function ref 自身に ActorCell はない。#234 の所有の決まりに従い、セルを別の Arc/Mutex に包まず、mailbox のロックを外した run 上でユーザーコードを呼ぶ。公開ハンドルから executor を借り直さない。kernel にスレッド、時計待ち、新しい共有表を持ち込まない。
 
-E3235 と E3602 の予約の消費先を、新設の段階更新 `Executor::advance_termination` にまとめる。子の停止中に run_task を再帰呼び出しせず、既存の ManualTask を外側のループが一件ずつ処理する。terminate_system は終端までこのループを駆動し、通常の run_task の末尾でも同じ段階更新を行う。完了は各段階の子表・参照の待ちで判定する。空の実行列を終了条件にすると、止める要求を失った子が残る。進む仕事が尽きたら残った枝の根に Terminate を再送し、最後の子の通知を処理する。停止中の新規登録は終了済みの枝に受け付けず、進行中の post_stop が作った所有参照は既存の二度目の stop_function_refs_of で回収する。捕捉できない panic の後の `lend` の fatal 分岐（E3572–3601）はユーザーコードを再実行できないので、そこだけ現行の強制破棄を使う。
+E3235 と E3602 の予約の消費先を、新設の段階更新 `Executor::advance_termination` にまとめる。子の停止中に run_task を再帰呼び出しせず、既存の ManualTask を外側のループが一件ずつ処理する。terminate_system は終端までこのループを駆動し、通常の run_task の末尾でも同じ段階更新を行う。完了は各段階の子表・参照の待ちで判定する。空の実行列を終了条件にすると、止める要求を失った子が残る。進む仕事が尽きたら残った枝の根に Terminate を再送し、最後の子の通知を処理する。終了済みの枝では新規登録を閉じる。捕捉できない panic の後の `lend` の fatal 分岐（E3572–3601）はユーザーコードを再実行できないので、そこだけ現行の強制破棄を使う。
 
 PR #472（照合した先端 `f3176c6`）が先に入る前提で統合する。同版の E1657–1671 は reserve_termination で guardians_told を立てて三者に通知し、E3153–3181 の is_untold_guardian は同じ旗を watch の登録に使う。#271 ではこの読み書きを一緒に替える。same_watch_target でこの系の guardian を識別し、その guardian の完了までは停止中の新しい watch も登録する。完了時に段階を進めて一度通知し、以降の watch は既存の即時通知経路へ渡す。PoisonPill/Kill と明示 terminate が同じ通知点を通る。user の通知を受ける system 配下の observer は、通知を配送してから閉じる。root/system 自身の障害順の全面移植は #409 が扱う。
 
@@ -72,31 +74,29 @@ PR #472（照合した先端 `f3176c6`）が先に入る前提で統合する。
 | 最初の拡張がアクターを起動し、pre_start の記録を確認してから次の拡張の初期化が失敗する。 | with_extensions が元の原因で Err を返すまでに一回記録する。extension_spec.rs:211–217,235–241 の原因検査に観測を足す。 |
 | system 直属の function ref に実セルの子を作る。user と三 guardian を観測し、個別 stop 済みの子も混ぜる。 | user 配下の最終 hook → user 完了 → system 配下の生存セルの hook → system 完了 → root 完了。個別停止済みの hook は増えず、function ref が閉じた後は handler を呼べない。通知順は送信点か同一の受け手で観測する。 |
 | system 直属の function ref の子を開始し、その参照だけを個別 stop する。子が停止を処理する前に系を terminate する。 | 個別 stop 直後は配送不能でも所有者と子の待ちは残る。子の post_stop 一回 → system 完了。生存表から外しただけで system を完了させる実装を検出する。 |
-| pre_start で作った function ref に post_stop から送る。個別 stop と明示 terminate をそれぞれ試す。 | 現行 Rust の期待は post_stop の記録だけ。Pekko v2.0.0 の同じ入力は postStop → handler（§7）。 |
+| pre_start で既存の function ref を作り、外部にもハンドルを残す。post_stop は開始を記録し、その参照に一通 tell してから復帰を記録する。個別 stop と明示 terminate の二つの系で試し、それぞれ停止完了後に同じ参照へもう一通送る。 | 両方で記録は厳密に [post_stop 開始, handler, post_stop 復帰]。後から送った一通で記録は増えない。現行の個別停止では handler が抜け、系の終了ではフック自体が抜ける。フック内で新設した参照の閉鎖は既存の function_ref_created_in_post_stop_ends_with_its_parent でも確認する。 |
 | #472 の system_start.rs:462–510 の guardian_subscription_lasts_until_guardian_termination と guardian_watch_made_while_its_child_stops_is_answered_after_the_child を統合後も実行する。後者と同じく PoisonPill を run_one し、生きた最後の子と user を watch してから明示 terminate する例も加える。 | 途中の登録ではまだ通知がなく、system 配下の生存中の observer が受け取る列は [child, user] 各一回。予約点で送った事実だけでは合格にしない。system と root は各枝の最後の子の hook が済んだ時点以降に、この順で各一回送信されたことを送信点で別に確認する。 |
 | 親が ask を受信し、送信元へ stop_and_reply_after_termination で done を予約する。実セルの子を持たせ、親が子の終了待ちに入ったところで明示 terminate する。比較用に同じ入力を個別停止だけで最後まで駆動する。 | どちらも待ちの間は応答なし、子 hook → 親 hook → done 一通。系を終了した後も AskFuture から done を取得できる。応答先の一時境界は E2576–2582 の flush_deferred_replies が送るまで有効に保つ。タイムアウトや二重送信は失敗とする。 |
 | 原典3件、主2件成功、承認済み not_built 1件、保存三件数は null。already_green と、開発後に同じ2件が成功した red を別々に入力する。 | 両方の検証結果は (3,2,2)、all_pass=true。検証直後の保存値は null のまま。結果の対象 id や基準コミットを別のものに替えた場合は拒否する。 |
 | 外部ケースなしの原典4件、主2件（うち carried 1）、excluded 1、not_built 1。各名は別、承認済み。 | green と対象 red の完了検査が通り、green の lineage が通る。主にない引き継ぎを使う変形では主1＋別ファイル1。 |
 | 上例の原典だけを5件にする。次に正例からそれぞれ承認、alternative を消す、passing を1にする、または区分をまたいで同じ名を使う。 | 各入力で不一致の id と原因が出る。原典不足を gate の成功で埋めない。三組の重複を別々に試し、総数だけは一致させる。 |
 
-muse は §3 の要求・段階更新・最終回収を分けて実装する。系の callback 登録 API や CoordinatedShutdown の phase 実装はこの変更の前提にしない。§2 の LIFO の出力をセルの post_stop 順に当てはめない。
+muse は E2542 のフック前の stop_function_refs_of を外し、E2549 の呼び出しを唯一の所有参照の閉鎖点にする。フックの分岐を抜けた後、キューを閉じて親・watcher に通知する前に実行する。系の終了でもこの finish に合流させる。系の callback 登録 API や CoordinatedShutdown の phase 実装はこの変更の前提にしない。§2 の LIFO の出力をセルの post_stop 順に当てはめない。
 
 ## 6. Quint の範囲と見直し
 
-`crates/fraktor-actor/specs/system_termination.qnt` は通常終了の観測列を扱う。既存の actor_termination.qnt が表す mailbox 内の停止を、ここでは個体ごとの完了一手に縮めた。
+`crates/fraktor-actor/specs/system_termination.qnt` は通常終了の観測列を扱う。個別停止と系の終了は同じ leaf の postStop・closeRef・finish を通る。観測用の leaf は一つの生存参照を持ち、postStop から一通送る。同期送信のため hook の開始と handler の実行を一手で記録する。ほかのセルは従来どおり完了一手に縮める。
 
-- (a) 壊した版を一時ディレクトリで実行した。finish の先行条件を外すと最初に user が現れ、一回限りの条件を外すと leaf, leaf が現れた。どちらも invariant 違反（seed 0x1、8 手）。
-- (b) 同じ seed、8 手、100 本で pending と complete に各100本、siblingFirst に26本到達した。ordinaryTest はもう一方の兄弟順を通る。
-- (c) request は terminate_system の入口、leaf/sibling/parent と systemChild は E2540 の finish、user/system/root は guardian の通知直前に対応する。PR #472 の予約点の一括通知はこの三段階に分ける。閉じた参照の子も systemChild の完了に含む。実装レビューでは各通知が子の完了の後にあるかを照合する。
-- (d) 初期化済みの有限木、通常終了一回、登録済み system hook ゼロを仮定する。並行スケジューリングの公平性、再起動、panic、閉じた参照の所有関係、watch の到達、ask の応答、台帳は範囲外。今回の再検査でも typecheck、ordinaryTest と100本のサンプル実行が通った。進行不能の一般的な排除は主張しない。
+- (a) 一時コピーで各ガードを一つずつ外した（seed 0x1、最大12手）。子の待ちを外すと user に先んじて systemChild が完了し、一回限りの条件を外すと leaf が二度完了した。フックを待たずに closeRef できる変異では、個別停止要求の直後に closeRef が現れた。いずれも invariant 違反。閉鎖の前に handler の観測を求める条件は、closeRef のガードと独立にログを読む。
+- (b) 同じ seed、12手、100本で pending は100本、系の終了 complete は43本、individualComplete は57本、siblingFirst は22本。両入口を指定した ordinaryTest と individualTest も成功した。
+- (c) Individual は個別の Executor::stop、System は terminate_system からの停止要求を表す。postStop は E2695 のフックと FunctionBoundary の配送、closeRef はフック後の E2549 に対応する。leaf は閉鎖後の finish、user/system/root は各 guardian の通知点。子の待ちや watch の配送は Rust の §5 の試験で確かめる。
+- (d) 初期化済みの有限木、停止要求一回、登録済み system hook ゼロを仮定する。フック内で新設・明示削除した参照、同時送信、再起動、panic、閉じた参照の子の所有関係、ask、台帳はモデルの外に置く。型検査、両テスト、サンプル100本で違反は観測されなかった。進行性の一般的な証明は含まない。
 
 ## 7. 差の一覧
 
 `docs/pekko-differences.md:30` は実装と red 例の通過までは open。復元時にセルの post_stop と function ref の子の通常終了を記し、状態を closed にする。47 行の #348 の再送の説明から stop_all 依存を取り除く。84 行の #409 は通常終了で解消した部分だけ更新し、障害時の順は別途検証する。4 行の索引は一覧に残る issue と整合させる。台帳は移植先独自の検査なので差の行は増やさない。
 
-一覧への追加文案（追跡 issue は中将が起票する）：
-
-> **既存の function ref を閉じる時点**（一時的、open）。Pekko v2.0.0 の dungeon/FaultHandling.scala:254–260 は postStop の後に stopFunctionRefs を呼ぶ。preStart で作った参照に postStop から送ると postStop → handler の順になる。Rust は個別停止・系の終了とも既存参照を post_stop の前に閉じるため、同じ入力で handler は呼ばれない。
+30 行の復元を確認する入力に、既存参照へのフック内送信も含める。§5 の二つの停止入口で Pekko と同じ順を確かめる。
 
 ## 8. 後でよい
 
