@@ -12,17 +12,6 @@
   },
   "accepted": [
     {
-      "reason": "syn-check の tests-location ルール実装（find_inline_test_modules）が 132 行を超えて長いという complexity 警告。移植チェッカーの既存ロジックであり、関数を分割すると検出規則の挙動を変えるリスクがあるため受け入れる。",
-      "findings": [
-        {
-          "engine": "code-quality",
-          "rule": "complexity/function-too-long",
-          "file": "tools/syn-check/src/rules/tests_location.rs",
-          "message": "Function too long (limit: 120, flagged above 132 lines)"
-        }
-      ]
-    },
-    {
       "reason": "台帳ツール check_needs.py が import した sys を使っていないという警告。このツールの挙動を変えないため修正しない。未使用 import の除去は独立した作業で扱う。",
       "findings": [
         {
@@ -63,6 +52,17 @@
           "rule": "complexity/file-too-large",
           "file": "crates/fraktor-actor/src/kernel/executor/executor_value.rs",
           "message": "File too large (limit: 1000, flagged above 1100 lines)"
+        }
+      ]
+    },
+    {
+      "reason": "scripts/aislop-check-bootstrap.mjs は SHA-256 で固定した j5ik2o/ci の aislop-check-v6 の写しであり、ここで分割すると正本と一致しなくなるため受け入れる。解消は https://github.com/j5ik2o/takt-dash/issues/476 で追跡する。",
+      "findings": [
+        {
+          "engine": "code-quality",
+          "rule": "complexity/file-too-large",
+          "file": "scripts/aislop-check-bootstrap.mjs",
+          "message": "File too large (limit: 400, flagged above 441 lines)"
         }
       ]
     }
