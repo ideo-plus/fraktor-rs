@@ -32,8 +32,8 @@ use std::thread;
 use std::time::Instant;
 
 use fraktor_testkit::metrics_kit::{
-  ConsoleReporterSettings, HdrHistogram, KnownOpsInTimespanTimer, Metric, MetricKey, MetricsError, MetricsKit,
-  MetricsKitSettings, MetricsReporterKind,
+  AveragingGauge, ConsoleReporterSettings, HdrHistogram, KnownOpsInTimespanTimer, Metric, MetricKey, MetricsError,
+  MetricsKit, MetricsKitSettings, MetricsReporterKind,
 };
 
 /// An output a test reads back.
@@ -179,6 +179,11 @@ fn a_key_holds_one_kind_and_a_conflict_leaves_the_registry_alone() {
   };
   registered.add(5);
   assert_eq!(gauge.value(), 4.0, "the registered gauge is the same gauge");
+  assert_eq!(
+    error.to_string(),
+    "Key: [metrics-kit.conflict] is already for different kind of metric! \
+     Was [KnownOpsInTimespanTimer], expected [KnownOpsInTimespanTimer]"
+  );
 }
 
 #[test]
@@ -194,6 +199,65 @@ fn a_histogram_registers_below_its_key_so_a_gauge_of_the_same_key_does_not_confl
     panic!("a gauge was registered over a histogram");
   };
   assert!(matches!(error, MetricsError::KindConflict { .. }), "unexpected error: {error}");
+  assert_eq!(
+    error.to_string(),
+    "Key: [metrics-kit.hist.hdr-histogram] is already for different kind of metric! \
+     Was [AveragingGauge], expected [AveragingGauge]"
+  );
+}
+
+/// A kit whose only metric is a gauge holding 3, under the key where the
+/// histogram of `latency` registers.
+fn kit_with_a_gauge_at_the_latency_histogram_key() -> (MetricsKit, AveragingGauge) {
+  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let gauge = ok(kit.average_gauge(&MetricKey::from_string("latency").child("hdr-histogram")));
+  gauge.add(3);
+  (kit, gauge)
+}
+
+fn assert_the_latency_gauge_stays_registered(kit: &MetricsKit, gauge: &AveragingGauge) {
+  assert_eq!(keys(kit), ["latency.hdr-histogram"]);
+  let again = ok(kit.average_gauge(&MetricKey::from_string("latency").child("hdr-histogram")));
+  again.add(5);
+  assert_eq!(gauge.value(), 4.0, "the registered gauge is the same gauge");
+}
+
+// The original builds the requested metric to name it in the conflict message
+// (`MetricsKit.getOrRegister`), so a constructor that fails is what the caller
+// sees.
+#[test]
+fn a_conflicting_histogram_request_with_invalid_digits_returns_the_constructor_error() {
+  let (kit, gauge) = kit_with_a_gauge_at_the_latency_histogram_key();
+
+  let result = kit.hdr_histogram(&MetricKey::from_string("latency"), 1000, 6, "ms");
+
+  assert_the_latency_gauge_stays_registered(&kit, &gauge);
+  let Err(error) = result else { panic!("a histogram was registered over a gauge") };
+  let MetricsError::InvalidArgument { ref reason } = error else {
+    panic!("expected the constructor's error, got: {error}");
+  };
+  assert_eq!(reason, "number_of_significant_value_digits must be between 0 and 5: 6");
+}
+
+// In the original, `Was` is the class of the metric built for this request, not
+// of the registered one.
+#[test]
+fn a_histogram_conflict_names_the_requested_kind_and_existing_keeps_the_registered_one() {
+  let (kit, gauge) = kit_with_a_gauge_at_the_latency_histogram_key();
+
+  let result = kit.hdr_histogram(&MetricKey::from_string("latency"), 1000, 2, "ms");
+
+  assert_the_latency_gauge_stays_registered(&kit, &gauge);
+  let Err(error) = result else { panic!("a histogram was registered over a gauge") };
+  let MetricsError::KindConflict { ref key, existing: "AveragingGauge", requested: "HdrHistogram" } = error else {
+    panic!("unexpected error: {error:?}");
+  };
+  assert_eq!(key, "latency.hdr-histogram");
+  assert_eq!(
+    error.to_string(),
+    "Key: [latency.hdr-histogram] is already for different kind of metric! \
+     Was [HdrHistogram], expected [HdrHistogram]"
+  );
 }
 
 #[test]
