@@ -1868,4 +1868,30 @@ module actor_termination {
       .then(send("p")).then(receive("p", true, DRestart)).then(runSys("p", true, DRestart, DRestart, false))
       .then(sysStep("c1", true)).then(sysStep("c1", true))
       .expect(not(noRestartWhileTerminating))
+
+  // The condition (3) of design 11.13.24: a parent that stops resumes its
+  // children. c1's start fails while it holds g, and p is asked to stop with
+  // c1's Failed still before the Terminate on p's queue. p's decider fails on
+  // that Failed (escalation; in Rust, a receive that stops its own actor and
+  // then panics puts the Terminate before the Recreate the same way), and the
+  // guardian restarts p. p stops first (Termination, which asks c1 to stop),
+  // then takes the Recreate in state 1: faultRecreate's faultResume
+  // (dungeon/FaultHandling.scala:115-117) resumes c1 without the cause
+  // (dungeon/Children.scala:216-222), and c1, which has no instance, turns the
+  // Resume into faultCreate (:137-140). c1 is created again and never ends,
+  // so p's stop never finishes.
+  run aStoppingParentsResumeCreatesAFailedStartAgainTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(spawn("g"))
+      .then(runSys("c1", false, DRestart, DRestart, false)).then(stop("p"))
+      .then(runSys("p", true, DEscalate, DRestart, false))
+      .expect(act(w, "p").sys == [Terminate, Recreate] and invariant)
+      .then(sysStep("p", true)).then(sysStep("p", true))
+      .expect(act(w, "p").wait == WTermination and act(w, "p").toDie == Set("c1")
+        and act(w, "c1").sys == [Terminate, Resume(false)] and invariant)
+      .then(sysStep("c1", true)).then(sysStep("c1", true))
+      .expect(act(w, "c1").wait == WCreation and act(w, "c1").undone == 1 and invariant)
+      .then(sysStep("g", true)).then(sysStep("g", true)).then(sysStep("g", true)).then(tellRest("g"))
+      .then(sysStep("c1", true))
+      .expect(phaseOf("c1") == Alive and act(w, "c1").suspend == 1 and act(w, "p").wait == WTermination
+        and isOpen(w, "p") and settled and invariant)
 }

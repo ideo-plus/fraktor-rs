@@ -5994,7 +5994,8 @@ issue #347 の本文は、まだ `finish_recreate` の失敗の印も #347 の�
 止める要求が消えることの帰結（原典もこうなる。コードの読み）：作り直されたアクターは、もう一度止められないかぎり終わらない。
 その子を `toDie` に持つ親（親が自分で止めた子なら、親の表に印がある）は、その子の `ChildTerminated` を待つ間、先へ進まない。
 親の `terminate` は `finishTerminate` に進まず（`:345-350` の `Termination` に来ない）、子を残さない再起動や開始のやり直しの待ちも
-終わらない。`/user` の停止でも同じで、系の終わりがそこで止まる。親の再起動の待ちが終わらなければ、親の失敗の `Suspend` を受けた
+終わらない。`/user` の停止でも同じで、原典では系の終わりがそこで止まる。fraktor の `ActorSystem::terminate` は `stop_all` でセルを直接捨てる
+（差の一覧の #271 の行）ので、fraktor で系の終わりまで止まるかは確かめていない。親の再起動の待ちが終わらなければ、親の失敗の `Suspend` を受けた
 兄弟も、親の後半の `Recreate`（`:293-297`）を受けないので suspend されたまま残る。下の Quint の (b) は、この状態に届くことを見た。
 
 **届く条件**（1 つずつ。どれも「開始に失敗し、前の試みの子を待って `Termination` にいる、インスタンスの無いアクター c1」に、
@@ -6005,7 +6006,10 @@ issue #347 の本文は、まだ `finish_recreate` の失敗の印も #347 の�
 | (1) | 親 p の、c1 自身の開始の失敗への判断が Restart。one-for-one は `restartChild(child, cause, suspendFirst = false)`（`actor/FaultHandling.scala:674-675`）、all-for-one は `:562-563` | 既定の decider は開始の失敗に Stop（`:219`）なので、既定の戦略では起きない | 届く。`SupervisorStrategy::one_for_one_restarting_initialization_failures`（`supervisor_strategy.rs:166`）か、Restart を返す decider。テストの R1 |
 | (1') | p の判断が Resume（`resumeChild` が `Resume(cause)` を送り、`faultResume` の `:137-140` が `faultCreate` に落ちる） | 同上 | 届かない。fraktor には `Directive::Resume` が無い（`directive.rs:26-31`。11.13.7） |
 | (2) | p が子を残す `preRestart` で再起動し、後半が生き残りの c1 に `Recreate` を送る（`dungeon/FaultHandling.scala:280`、`:293-297`）。c1 は、親でない呼び手に止められて（p の `toDie` に無く、p は c1 を待たない）、まだ p の表にいる。p は c1 の `Failed` をまだ判断していない（p が先に Stop を出すと印が付き、p は c1 を待つ。`actor/FaultHandling.scala:677`、`dungeon/Children.scala:132-145`） | 届く | **#347 のあと**届く（今の main では `Executor::stop` が印を付け、p が c1 を待つので、生き残りにならない）。ただし下の「(2) と判断の順」 |
-| (3) | c1 の親 p が止まる途中（インスタンスがあり `Termination`）で `Recreate` を受け、`faultResume(null)`（`:115-117`）の `resumeChildren`（`dungeon/Children.scala:216-222`）が c1 に `Resume` を送る | 届く | 届く（この直しのあと。p の `Recreate` は p の親の判断や p の親の後半から来る）。Quint の探索がこの筋を見つけた（下の (b)）。Rust のテストは置かない（下の「テストの担当への申し送り」の終わり） |
+| (3) | c1 の親 p が止まる途中（インスタンスがあり `Termination`）で `Recreate` を受け、`faultResume(null)`（`:115-117`）の `resumeChildren`（`dungeon/Children.scala:216-222`）が c1 に `Resume` を送る。p の `terminate` が c1 にも `Terminate` を送るので、c1 は `Termination` にいる | 届く。**既定の戦略でも届く**：p の `receive` が `context.stop(self)` のあとで投げると、`Terminate` が p の列で `Recreate`（p の親の判断）より前に並ぶ | 届く（この直しのあと）。既定の戦略で、試作で実測した（テストの R3）。Quint の探索もこの筋を見つけた（下の (b)。run `aStoppingParentsResumeCreatesAFailedStartAgainTest`） |
+
+(1) と (2) は p の戦略か `pre_restart` が既定でないときに限るが、(3) は既定のままで起きる。p は止まり終わらず（c1 が作り直されて
+終わらないので、p の `Termination` の待ちが終わらない）、c1 は suspend のまま残る（R3）。
 
 **(2) と判断の順**：(2) の順では、p は失敗して suspend されている（状態 1）ので、c1 の `Failed` を取っておき（`ActorCell.scala:515-518`）、
 再起動の後半で suspend が解けた所で戻して判断する（`:545-548`）。この判断は、生き残りへの `Recreate` を送った**同じ p の実行の中**
@@ -6045,7 +6049,9 @@ Stop でないとき（fraktor では Restart）だけである。Restart なら
   残る。試作の P4 で確かめた（下）。Quint の `aFailedRestartOnlyStops` の読み方も合わせた（下の Quint）
 - 11.13.5 の兄弟の状態の表（停止中の兄弟は取っておいて捨てる）、11.13.6 の表の「子を待っている」の行（`Termination` を含めた）、
   11.13.8 の状態の表と「`Termination` の状態」、11.13.9 の表の #348 の行、11.13.7 の suspend の足し引きの表の「`Terminate`（子を
-  待つ）：解かずに閉じる」。直したあとは、この節が正である（止める要求が作り直しで消えると、`Terminate` の suspend は解かれずに残る）
+  待つ）：解かずに閉じる」、11.13.23 の「#348」の段（`aChildStoppedFromOutsideIsNotWaitedForTest` が `Recreate` を取っておく状態を
+  固定する、と書いた）、11.13.23 の Quint の (b) の `deep_aStoppingChildKeepsARecreate` と (d) の「モデルは fraktor の形で、取って
+  おいて捨てる」。直したあとは、この節が正である（止める要求が作り直しで消えると、`Terminate` の suspend は解かれずに残る）
 
 **直したあとの形**（本番は muse が直す。行は main 4e8ab9f）：
 
@@ -6105,7 +6111,9 @@ Stop でないとき（fraktor では Restart）だけである。Restart なら
 - そのため、開始に失敗し、止められて前の試みの子を待つアクターに、親の判断や親の再起動から Recreate が届くと、止める要求は
   取り消され、前の試みの子が終わったあとで作り直される（pre_start がもう 1 回走る）。作り直されたアクターは suspend されたまま
   残り、通常のメッセージを処理しない。もう一度止めると止まり、post_stop が走る。Pekko も同じく振る舞う。
-- 作り直されたアクターは止められないかぎり終わらないので、その子を待つ親の停止や再起動も終わらない（Pekko も同じ）。
+- 作り直されたアクターは止められないかぎり終わらないので、その子を待つ親の停止や再起動も終わらない。既定の戦略でも起きる：
+  自分を止めてから失敗する親は、開始に失敗して止まる途中の子がいると、親の再起動の Recreate がその子を作り直し、親は止まり
+  終わらない。Pekko も同じく振る舞う（Pekko のコードの読み。Pekko では走らせていない）。
 - 止まる途中の、インスタンスのあるアクターは、今までどおり再起動しない。
 ```
 
@@ -6180,20 +6188,31 @@ c1 の `Failed` を判断し、そのどちらも `g` の終わりより前）�
 
 | 誤り | 捕まえるテスト |
 |:---|:---|
-| 今の main の `stash_state`（`Termination` も状態 2） | R1、R2 |
+| 今の main の `stash_state`（`Termination` も状態 2） | R1、R2、R3 |
 | 案 C（`fault_recreate` に止まる途中の枝が無い） | G2 と、既存の 7 本（上の表） |
 | #347 の本番が無い（`Executor::stop` が呼び手を問わず印を付ける） | R2（と #347 の red） |
 
-条件 (3)（止まる途中の親の `faultResume` から子に `Resume`）の Rust のテストは置かない。手で回す dispatcher で、止まる途中の、インスタンス
-のある親に `Recreate` を届ける順（親の失敗の判断のあとに親を止め、親の子の終わりを待たせる）を組むには、親の親の実行を段に分ける
-必要があり、11.13.23 と同じく制御された dispatcher は足さない。振る舞いは R1 と同じ `fault_create` を通るので、R1 が守る。Quint の
-探索がこの筋に届くことを (b) の数で示す。
+**R3**（条件 (3)。既定の戦略のまま。red）：`p` は `system.actor_of` で作るトップレベルで、`receive` で
+`context.stop(&context.self_ref())` を呼んでから panic する（既存の `StopsItselfThenFails` と同じ形）。`post_stop` は `p:post_stop` を
+記録する。`run_until_idle` のあと、`c1` を `p` の下に既定の戦略で作り（`C1` の `g` は `gg` の無い `Node::new("g", &log)` でよい）、
+`p.tell("stop and fail", p.clone())`、`run_until_idle`（間に `run_until_idle` を挟まない）。順は、c1 の開始の失敗、p が c1 の `Failed` に
+既定の Stop を出す、p の `receive` が自分を止めて投げる、`/user` の Restart の `Recreate` が p の列で `Terminate` の後ろに並ぶ、となる。
+
+- 直したあとの期待：記録が `["c1:pre_start 1", "g:pre_start", "g:post_stop", "c1:pre_start 2"]`。`is_actor_terminated(&p)` と
+  `is_actor_terminated(&c1)` が偽（`p:post_stop` は無い）
+- 今の実測（試作の、`Termination` を状態 2 にする形）：`["c1:pre_start 1", "g:pre_start", "g:post_stop", "p:post_stop"]`、p も c1 も止まる
+- 原典が決めるのは、`c1:pre_start 2` が `g:post_stop` のあとであることと、p が止まり終わらない（`p:post_stop` が来ない）ことである
+  （原典はコードの読み。Pekko は走らせていない）。印の付き方（c1 は p の判断の Stop と p の `terminate` で印が付く）は、main と
+  #347 のあとで同じである（読み。#347 の案 A の上だけで流した）
+- 前提の確かめ：`g:post_stop` が `c1:pre_start 2` より前にあり、`p:pre_restart` と `p:post_restart` が無い（p は再起動しない）
 
 **muse への申し送り**：
 
 - 直すのは「直したあとの形」の 1〜4 だけ。`should_stash`、`handle_create`、`fault_create`、`finish_create`、`fault_resume`、
   `finish_recreate`、#347 の触る所は変えない
-- `fault_recreate` の新しい枝は、インスタンスの無い枝の**後**に置く（原典の `:93` が `:97` より前）。逆にすると R1 が落ちる
+- `fault_recreate` の新しい枝は、インスタンスの無い枝の**後**に置く（原典の `:93` が `:97` より前）。先に置いても、`fault_resume`
+  がインスタンスの無いアクターを `fault_create` に回す（`:4250-4253`）ので、振る舞いは同じになる（原典でも、違いは `Error` の文言
+  だけ）。この順を見分けるテストは無いので、原典の順に合わせて置く
 - event stream の `Error`（「changing Recreate into Create」）は足さない（上の「見つけた別の差」。中将の判断待ち）
 - doc：`stash_state`、`system_invoke`、`fault_recreate` の doc を上の 3・4 のとおりに直す。`WaitReason::Termination` の doc
   （`:176-177`）に「suspend されているだけで、子を待つ状態（取り置きの状態 2）ではない」を足す
@@ -6218,10 +6237,11 @@ c1 の `Failed` を判断し、そのどちらも `g` の終わりより前）�
 - `handleSys` の `actedAfterAFailedRestart`：`WTermination` で受けた `Recreate` は数えない（`faultResume` で suspend を合わせるだけ。
   上の「状態 2 に頼っていた所」の 11.13.6）。`aFailedRestartOnlyStops` の注記にも書いた
 - run：`aChildStoppedFromOutsideIsNotWaitedForTest`（#347）の期待を書き換えた（c1 は `Suspend` と `Recreate` を取っておかず、
-  suspend は 1、g に `[Terminate, Suspend, Resume(false)]`）。足した run は 5 本：`aFailedStartStoppedFromOutsideIsCreatedAgainTest`
+  suspend は 1、g に `[Terminate, Suspend, Resume(false)]`）。足した run は 6 本：`aFailedStartStoppedFromOutsideIsCreatedAgainTest`
   （条件 (1)。R1 の写し）、`aSurvivorThatFailedToStartIsStoppedByTheDecisionTest`（条件 (2) と Stop。G1）、
-  `aSurvivorThatFailedToStartIsCreatedAgainAndRestartedTest`（条件 (2) と Restart。R2）、`stashWhileTerminatingDropsTheRecreateTest`、
-  `restartWhileTerminatingRestartsAStoppingChildTest`（誤り）
+  `aSurvivorThatFailedToStartIsCreatedAgainAndRestartedTest`（条件 (2) と Restart。R2）、`aStoppingParentsResumeCreatesAFailedStartAgainTest`
+  （条件 (3)。モデルには「自分を止めてから投げる」action が無いので、p の decider の失敗（escalation）で `Terminate` を `Recreate` の
+  前に並べる。R3 の写し）、`stashWhileTerminatingDropsTheRecreateTest`、`restartWhileTerminatingRestartsAStoppingChildTest`（誤り）
 - 証拠のスクリプト（`scripts/quint_actor_termination_evidence.py`）：`stateOf` の呼び方、`labelRunSys` の 3 つの枝
   （`sys_recreateUndoesAStop`、`sys_recreateWhileTerminatingResumes`、`sys_resumeUndoesAStop`）、深い状態の 4 つ
   （`deep_aStoppingChildKeepsARecreate` を `deep_aStoppingActorKeepsMoreThanFailed` に替え、`deep_anUndoneStop`、
@@ -6257,8 +6277,8 @@ c1 の `Failed` を判断し、そのどちらも `g` の終わりより前）�
 `sys_recreateWhileTerminatingResumes` 29、`sys_resumeUndoesAStop` 14（条件 (3) の筋）。深い状態：`deep_anUndoneStop` 481、
 `deep_createdAgainAfterAnUndoneStop` 27、`deep_waitsForAnUndoneStop` 37、`deep_aStoppingActorKeepsMoreThanFailed` 0（Fixed では
 届かない。`StashWhileTerminating` の `modes` の 1/1 が、届けば捕まることを示す）。`deep_keepsARecreateWhileWaitingInRecreation` は
-この seed では 0 本で、run（`stopAtTheTailRunsAKeptRecreateTest` など）が固定する。`quint test` は 67 本とも通る（前の 62 本と
-足した 5 本）。`invariant` を 20 手・2 万本（seed `0x1`）と 40 手・2 万本（seed `0x1`・`0x2`・`0x3`）で流し、違反は無かった。
+この seed では 0 本で、run（`stopAtTheTailRunsAKeptRecreateTest` など）が固定する。`quint test` は 68 本とも通る（前の 62 本と
+足した 6 本）。`invariant` を 20 手・2 万本（seed `0x1`）と 40 手・2 万本（seed `0x1`・`0x2`・`0x3`）で流し、違反は無かった。
 
 **(c) 本番との対応**（行は main 4e8ab9f。`executor_value.rs`）：
 
@@ -6291,7 +6311,7 @@ c1 の `Failed` を判断し、そのどちらも `g` の終わりより前）�
 #348 を直す PR が閉じるときの文：
 
 ```text
-| 一時的（原典どおりに戻す） | 止まる途中で開始に失敗したアクターへの `Recreate` | `dungeon/ChildrenContainer.scala:55-60`、`dungeon/Children.scala:181-187・203-206`、`ActorCell.scala:501-520`、`dungeon/FaultHandling.scala:92-117・136-151・158-178・345-348` | 戻した（#348）。`Termination` で待つアクターは suspend されているだけの状態（取り置くのは `Failed` だけ）になり、`Recreate`・`Suspend`・`Resume` をその場で処理する。インスタンスの無いアクターは `fault_create` に落ちて作り直され、suspend されたまま残る（原典どおり。止める要求は消え、その子を待つ親の停止や再起動も終わらない）。インスタンスのあるアクターは `fault_resume` で suspend の数を合わせるだけで再起動しない。原典の event stream の `Error`（「changing Recreate into Create」）は publish しない（別の差。設計 §11.13.24 の「見つけた別の差」） | #348 | ずれを戻す列（`work/design-queue.md` の 6c） | closed |
+| 一時的（原典どおりに戻す） | 止まる途中で開始に失敗したアクターへの `Recreate` | `dungeon/ChildrenContainer.scala:55-60`、`dungeon/Children.scala:181-187・203-206`、`ActorCell.scala:501-520`、`dungeon/FaultHandling.scala:92-117・136-151・158-178・345-348` | 戻した（#348）。`Termination` で待つアクターは suspend されているだけの状態（取り置くのは `Failed` だけ）になり、`Recreate`・`Suspend`・`Resume` をその場で処理する。インスタンスの無いアクターは `fault_create` に落ちて作り直され、suspend されたまま残る（原典どおり。止める要求は消え、その子を待つ親の停止や再起動も終わらない。既定の戦略でも、自分を止めてから失敗する親で起きる）。インスタンスのあるアクターは `fault_resume` で suspend の数を合わせるだけで再起動しない。原典の event stream の `Error`（「changing Recreate into Create」）は publish しない（別の差。設計 §11.13.24 の「見つけた別の差」） | #348 | ずれを戻す列（`work/design-queue.md` の 6c） | closed |
 ```
 
 **前の節の #348 への指し**：11.13.6 の「届かない分岐は書かない」の段と、11.13.8 の「`Termination` の状態」の段に、この節への指しを
