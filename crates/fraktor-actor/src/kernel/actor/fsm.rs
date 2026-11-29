@@ -644,12 +644,11 @@ where
   #[cfg(feature = "test-support")]
   fn handle_control(&mut self, context: &mut ActorContext<'_>, control: &FsmControl<S, D>) {
     match control {
-      | FsmControl::SetState { sequence, state, data, timeout } => {
-        // Setting the state is a move from inside the machine, so the
-        // state timer of the state that is left is cancelled first, as
-        // the promise `setState` documents; Pekko's own call path keeps
-        // the old timer armed, which the port does not copy.
-        self.cancel_state_timer_with_context(context);
+      | FsmControl::SetState { sequence, state, data, timeout, over_limit } => {
+        // Pekko's `setState` calls `applyState` directly, without the
+        // ordinary receipt's cancellation and generation advance, so
+        // the state timer of the state that is left stays armed and
+        // the generation stays as it is.
         let target = state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
         let data = data.as_ref().and_then(|slot| slot.lock().take());
         let mut applied = false;
@@ -668,13 +667,30 @@ where
           }
         }
         if applied {
-          // A timeout over the limit, and `Long.MaxValue` nanoseconds,
-          // arm nothing on the actor's side: Pekko's `setState` throws
-          // in the calling test after the transition, and
-          // `SomeMaxFiniteDuration` arms nothing at all.
-          if let Some(timeout) = timeout {
-            if *timeout != SOME_MAX_FINITE_DURATION && *timeout <= FSM_TIMER_MAX_DELAY {
-              self.arm_state_timer_with_context(context, *timeout);
+          // The selection is the one `apply_next` shares with the
+          // ordinary path: an explicit timeout stands in for the
+          // default, `Long.MaxValue` nanoseconds given explicitly
+          // arms nothing, and without an explicit timeout the default
+          // of the state that was entered is selected, a default of
+          // `Long.MaxValue` nanoseconds included. A selected timeout
+          // over the limit arms nothing on the actor's side and is
+          // handed back through `over_limit`, so the caller raises it
+          // after the transition, as Pekko's `setState` throws in the
+          // calling test after `makeTransition` has made the move.
+          let selected = match timeout {
+            | Some(duration) if *duration == SOME_MAX_FINITE_DURATION => None,
+            | Some(duration) => Some(*duration),
+            | None => self.current.as_ref().and_then(|(state, _)| {
+              self.state_timeouts.iter().find(|(name, _)| name == state).and_then(|(_, timeout)| *timeout)
+            }),
+          };
+          if let Some(duration) = selected {
+            if duration > FSM_TIMER_MAX_DELAY {
+              if let Some(slot) = over_limit {
+                *slot.lock() = Some(duration);
+              }
+            } else {
+              self.arm_state_timer_with_context(context, duration);
             }
           }
         } else if had_target {

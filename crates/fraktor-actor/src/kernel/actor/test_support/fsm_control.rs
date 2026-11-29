@@ -55,6 +55,10 @@ pub enum FsmControl<S, D> {
     data: Option<Arc<Mutex<Option<D>>>>,
     /// The state timeout to arm, or `None` to arm none.
     timeout: Option<Duration>,
+    /// The slot the machine writes a selected timeout that is over
+    /// the limit into, so the caller can raise it after the move,
+    /// or `None` when the caller does not collect it.
+    over_limit: Option<Arc<Mutex<Option<Duration>>>>,
   },
   /// Starts a named timer, replacing any timer of the same name.
   StartTimer {

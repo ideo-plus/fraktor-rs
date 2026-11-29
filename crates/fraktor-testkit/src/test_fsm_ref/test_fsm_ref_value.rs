@@ -62,10 +62,6 @@ pub struct TestFsmRef<S, D> {
 /// for the machine to process that, the test kit's default timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// `Long.MaxValue` nanoseconds, Pekko's `SomeMaxFiniteDuration`: a
-/// timeout of exactly this length arms nothing and does not panic.
-const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
-
 impl<S, D> Drop for TestFsmRef<S, D> {
   fn drop(&mut self) {
     self.stop_driver.store(true, Ordering::Relaxed);
@@ -347,8 +343,11 @@ where
   }
 
   /// Moves the machine to `state_name` with `state_data`, keeping the current
-  /// value of each element that is `None`, and arms the state timer when
-  /// `timeout` is given. The call first processes everything sent to
+  /// value of each element that is `None`. When `timeout` is given it arms
+  /// the state timer for that long; when it is omitted, the state timer is
+  /// armed for the default timeout of the state that is entered, when that
+  /// state has one. A state timer armed before the move stays armed either
+  /// way. The call first processes everything sent to
   /// the machine before it and then makes the move on the calling
   /// thread, so when it returns, `state_name`, `state_data`,
   /// `is_timer_active`, and `is_state_timer_active` read the new
@@ -366,23 +365,29 @@ where
   /// machine's handlers fail during the move, and after the default
   /// timeout when what was sent to the machine before the call has
   /// not been processed in time. Panics with Pekko's
-  /// `checkMaxDelay` text when
-  /// `timeout` is over `FSM_TIMER_MAX_DELAY`, after the transition
-  /// has been made, as Pekko's `setState` throws after
-  /// `makeTransition` has made the move; a move into a state with no
-  /// state function, and a timeout of `i64::MAX` nanoseconds, do not
-  /// panic, as the original arms nothing on those paths.
+  /// `checkMaxDelay` text when the timeout the move selects is over
+  /// `FSM_TIMER_MAX_DELAY`, after the transition has been made, as
+  /// Pekko's `setState` throws after `makeTransition` has made the
+  /// move: the selected timeout is the given `timeout`, or, when none
+  /// is given, the default of the state that is entered. A move into
+  /// a state with no state function, and a given timeout of
+  /// `i64::MAX` nanoseconds, do not panic, as the original arms
+  /// nothing on those paths.
   pub fn set_state(&self, state_name: Option<S>, state_data: Option<D>, timeout: Option<Duration>) {
     self.check_not_terminated();
     let sequence = self.handle.allocate_sequence();
     let data = state_data.map(|data| Arc::new(Mutex::new(Some(data))));
-    self.run_on_caller(FsmControl::SetState { sequence, state: state_name.clone(), data, timeout });
-    if let Some(delay) = timeout {
-      let target = state_name.or_else(|| self.handle.state_name());
-      let has_function = target.as_ref().map(|state| self.handle.has_state_function(state)).unwrap_or(false);
-      if has_function && delay != SOME_MAX_FINITE_DURATION && delay > FSM_TIMER_MAX_DELAY {
-        panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay));
-      }
+    let over_limit = Arc::new(Mutex::new(None));
+    self.run_on_caller(FsmControl::SetState {
+      sequence,
+      state: state_name.clone(),
+      data,
+      timeout,
+      over_limit: Some(over_limit.clone()),
+    });
+    let over_limit_delay = *over_limit.lock();
+    if let Some(delay) = over_limit_delay {
+      panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay));
     }
   }
 
