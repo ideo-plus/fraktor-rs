@@ -16,7 +16,7 @@
 
 use core::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Logging::{Error, EventSink, Info, LogEvent};
+use fraktor_actor::kernel::actor::Logging::{Debug, Error, EventSink, Info, LogEvent};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, Terminated};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -25,7 +25,7 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 fn stopped_echo(spec: &mut FraktorSpec) -> ActorRef {
@@ -281,4 +281,190 @@ fn concurrent_subscribers_can_change_channels_on_the_same_stream() {
     }
   });
   spec.system_mut().run_until_idle();
+}
+
+#[test]
+fn stopped_function_ref_and_probe_leave_the_system_stream() {
+  let mut spec = FraktorSpec::new("FunctionSubscribers");
+  let function = spec.system_mut().function_ref("subscriber", |_: &ActorRef, _: Message| {});
+  let probe = TestProbe::new(spec.system_mut());
+  let stream = spec.system().event_stream();
+  let resubscribed = [function, probe.ref_handle()].map(|subscriber| {
+    assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<i32>()).unwrap());
+    spec.system_mut().run_until_idle();
+    spec.system_mut().stop(&subscriber);
+    spec.system_mut().run_until_idle();
+    stream.subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap()
+  });
+  assert_eq!(resubscribed, [true, true]);
+}
+
+#[test]
+fn constructing_streams_on_another_thread_can_overlap_dispatch() {
+  use std::panic::{catch_unwind, AssertUnwindSafe};
+  use std::time::Instant;
+
+  let mut system = ActorSystem::new("ConcurrentConstruction", Arc::new(ChannelBoundary::new()));
+  let actor = system.actor_of(Props::empty());
+  let sender = system.dead_letters();
+  let weak = system.downgrade();
+  let ready = Barrier::new(2);
+  let done = AtomicBool::new(false);
+  let deadline = Instant::now() + Duration::from_secs(30);
+  std::thread::scope(|scope| {
+    let worker = scope.spawn(|| {
+      ready.wait();
+      let mut made = 0;
+      loop {
+        EventStream::new(weak.clone(), false);
+        made += 1;
+        if done.load(Ordering::Acquire) || Instant::now() >= deadline {
+          return made;
+        }
+      }
+    });
+    ready.wait();
+    let dispatched = catch_unwind(AssertUnwindSafe(|| {
+      for i in 0..20_000 {
+        assert!(Instant::now() < deadline, "dispatch timed out");
+        actor.tell(i, sender.clone());
+        system.run_until_idle();
+      }
+    }));
+    done.store(true, Ordering::Release);
+    let made = worker.join().expect("stream construction panicked");
+    assert!(made > 0);
+    dispatched.expect("dispatch panicked during concurrent stream construction");
+  });
+}
+
+#[test]
+fn starting_a_debug_stream_reports_each_initial_subscriber_once() {
+  let mut system = ActorSystem::new("InitialDebug", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), true);
+  let logs = Arc::new(Mutex::new(Vec::new()));
+  let recorded = logs.clone();
+  let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
+    if let Some(event) = message.downcast_ref::<Debug>() {
+      recorded.lock().unwrap().push(event.message().to_owned());
+    }
+  });
+  let actor = system.actor_of(echo_actor_props());
+  stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()).unwrap();
+  stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap();
+  stream.start_unsubscriber();
+  system.run_until_idle();
+  let counts = [&collector, &actor].map(|target| {
+    let prefix = format!("watching {} ", target.path());
+    logs.lock().unwrap().iter().filter(|message| message.starts_with(&prefix)).count()
+  });
+  assert_eq!(counts, [1, 1]);
+  system.stop(&actor);
+  system.run_until_idle();
+  assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()).unwrap());
+}
+
+fn termination_recorder(system: &mut ActorSystem) -> (ActorRef, Arc<Mutex<Vec<ActorRef>>>) {
+  let targets = Arc::new(Mutex::new(Vec::new()));
+  let recorded = targets.clone();
+  let observer = system.function_ref("observer", move |_: &ActorRef, message: Message| {
+    if let Some(termination) = message.downcast_ref::<Terminated>() {
+      recorded.lock().unwrap().push(termination.target().clone());
+    }
+  });
+  (observer, targets)
+}
+
+#[test]
+fn guardian_subscription_lasts_until_guardian_termination() {
+  let mut system = ActorSystem::new("GuardianSubscriber", Arc::new(ChannelBoundary::new()));
+  let user = system.dead_letters().path().parent().with_child("user");
+  let guardian = system.resolve_actor_ref(&user);
+  let missing = system.resolve_actor_ref(&user.with_child("nobody"));
+  let stream = system.event_stream();
+  let (observer, targets) = termination_recorder(&mut system);
+  system.watch(&observer, &guardian);
+  for (target, removed) in [(&guardian, false), (&missing, true)] {
+    assert!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap());
+    system.run_until_idle();
+    assert_eq!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap(), removed, "{}", target.path());
+  }
+  assert!(targets.lock().unwrap().is_empty());
+  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(*targets.lock().unwrap(), [guardian]);
+}
+
+struct InitStream {
+  initial: ActorRef,
+  observer: ActorRef,
+  result: Arc<Mutex<Option<(EventStream, bool)>>>,
+}
+
+impl Actor for InitStream {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _: Message) {
+    let stream = EventStream::new(context.system(), false);
+    stream.subscribe(Some(self.initial.clone()), EventClass::of::<i32>()).unwrap();
+    let initialized = stream.init_unsubscriber(self.observer.clone());
+    *self.result.lock().unwrap() = Some((stream, initialized));
+  }
+}
+
+#[test]
+fn stream_initialized_inside_actor_watches_initial_and_later_subscribers() {
+  let mut system = ActorSystem::new("ActorInitializedStream", Arc::new(ChannelBoundary::new()));
+  let first = system.actor_of(echo_actor_props());
+  let (observer, targets) = termination_recorder(&mut system);
+  let result = Arc::new(Mutex::new(None));
+  let slot = result.clone();
+  let initial = first.clone();
+  let builder = system.actor_of(Props::new(move || InitStream {
+    initial: initial.clone(),
+    observer: observer.clone(),
+    result: slot.clone(),
+  }));
+  builder.tell("init", system.dead_letters());
+  system.run_until_idle();
+  let (stream, initialized) = result.lock().unwrap().take().unwrap();
+  assert!(initialized);
+  system.stop(&first);
+  system.run_until_idle();
+  let initial_notifications = targets.lock().unwrap().clone();
+  let later = system.actor_of(echo_actor_props());
+  stream.subscribe(Some(later.clone()), EventClass::of::<i32>()).unwrap();
+  system.run_until_idle();
+  system.stop(&later);
+  system.run_until_idle();
+  assert_eq!(initial_notifications.as_slice(), std::slice::from_ref(&first));
+  assert_eq!(*targets.lock().unwrap(), [first, later]);
+}
+
+#[test]
+fn run_one_counts_subscription_notice_and_ordinary_delivery() {
+  struct CountDeliveries(Arc<AtomicUsize>);
+  impl Actor for CountDeliveries {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+      self.0.fetch_add(1, Ordering::Relaxed);
+    }
+  }
+  for weak_entry in [false, true] {
+    for ordinary in [false, true] {
+      let mut system = ActorSystem::new("NoticeDispatch", Arc::new(ChannelBoundary::new()));
+      let delivered = Arc::new(AtomicUsize::new(0));
+      let counter = delivered.clone();
+      let actor = system.actor_of(Props::new(move || CountDeliveries(counter.clone())));
+      let subscriber = system.function_ref("subscriber", |_: &ActorRef, _: Message| {});
+      system.run_until_idle();
+      system.event_stream().subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap();
+      if ordinary {
+        actor.tell(42_i32, system.dead_letters());
+      }
+      let weak = system.downgrade();
+      let mut run = || if weak_entry { weak.run_one() } else { system.run_one() };
+      assert!(run());
+      assert_eq!(run(), ordinary);
+      assert!(!run());
+      assert_eq!(delivered.load(Ordering::Relaxed), usize::from(ordinary));
+    }
+  }
 }

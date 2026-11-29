@@ -702,11 +702,7 @@ fn an_event_stream_must_unsubscribe_the_actor_when_it_subscribes_already_in_term
 #[test]
 fn an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice() {
   let mut spec = FraktorSpec::new("MustNotAllowDoubleInitOfTerminatedUnsubscriber");
-  let stream = EventStream::new(spec.system().downgrade(), false);
-  // Pekko's `ActorSystem` starts the unsubscriber during start-up; the port's
-  // `ActorSystem::new` does not, so the test starts it and then asks for a
-  // second initialization, which is the state the original observes.
-  stream.start_unsubscriber();
+  let stream = spec.system().event_stream();
   let probe = TestProbe::new(spec.system_mut());
 
   let used_as_unsubscriber = stream.init_unsubscriber(probe.ref_handle());
