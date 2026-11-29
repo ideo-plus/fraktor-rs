@@ -32,6 +32,10 @@ def category_overlap_errors(cases, prefix):
                 and record["name"].strip()]
 
     errors = []
+    for key in ("carried", "excluded", "not_built"):
+        names = names_of(key)
+        for name in sorted({n for n in names if names.count(n) > 1}):
+            errors.append(prefix + f"case {name} is duplicated in cases.{key}")
     pools = {key: set(names_of(key)) for key in ("carried", "excluded", "not_built")}
     for first, second in (("carried", "excluded"), ("carried", "not_built"),
                           ("excluded", "not_built")):
@@ -166,29 +170,40 @@ def _candidate_passing(crate: str, target: dict):
         return None
     passed_main = 0
     for test in counted:
-        status = None
-        for name, value in statuses.items():
-            if name == test.name or name.split("::")[-1] == test.name.split("::")[-1]:
-                status = value
-                break
-        if status != "ok":
+        if statuses.get(test.name) != "ok":
             return None
         passed_main += 1
     passing = passed_main
     carried = cases.get("carried") if isinstance(cases.get("carried"), list) else []
-    external_files = {}
+    external = []
     for entry in carried:
         if isinstance(entry, dict) and isinstance(entry.get("rust_test"), str) \
                 and entry["rust_test"] != test_file:
-            external_files[entry["rust_test"]] = external_files.get(entry["rust_test"], 0) + 1
-    for file, count in external_files.items():
-        result = _run_target_binary(crate, file)
-        if result is None:
-            return None
-        passed_file, _f, ignored_file = result
-        if ignored_file or passed_file != count:
-            return None
-        passing += count
+            external.append(entry)
+    if external:
+        from ledger_rust_cases import case_from_comments, parse_case_string
+
+        statuses_by_file = {}
+        for entry in external:
+            file = entry["rust_test"]
+            if file not in statuses_by_file:
+                file_statuses = _binary_statuses(crate, file)
+                if file_statuses is None:
+                    return None
+                statuses_by_file[file] = file_statuses
+            file_tests = parse_rust_tests(Path(file)) if Path(file).is_file() else None
+            if file_tests is None:
+                return None
+            wanted = parse_case_string(str(entry.get("name", "")).strip())
+            matches = [t for t in file_tests if case_from_comments(t.comments) == wanted]
+            if len(matches) != 1:
+                leaf = str(entry.get("name", "")).strip()
+                matches = [t for t in file_tests if t.name.split("::")[-1] == leaf]
+            if len(matches) != 1:
+                return None
+            if statuses_by_file[file].get(matches[0].name) != "ok":
+                return None
+            passing += 1
     outside = rust.get("cases_outside_test_file")
     if isinstance(outside, list):
         passing += len(outside)
@@ -260,9 +275,16 @@ def completion_for_single(crate: str, target: dict):
             if mismatches:
                 return "rejected", prefix + "the already-green result does not match this row: " \
                     + "; ".join(mismatches)
-            passing = saved.get("passed")
-            if not isinstance(passing, int):
+            saved_passing = saved.get("passed")
+            if not isinstance(saved_passing, int):
                 return "rejected", prefix + "the already-green result has no passing count"
+            current = _candidate_passing(crate, target)
+            if current is None:
+                return "ordinary", prefix + "the target tests do not supply the passing evidence"
+            if current != saved_passing:
+                return "rejected", prefix + "the already-green result does not match this run: " \
+                    + f"passed is {saved_passing}, not {current}"
+            passing = current
     if passing is None:
         passing = _candidate_passing(crate, target)
         if passing is None:

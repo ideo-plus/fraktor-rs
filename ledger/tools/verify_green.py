@@ -403,20 +403,17 @@ def main(argv: list[str] | None = None) -> int:
                          ensure_ascii=False))
         return 0
     completion = None
-    if single and len(targets) == 1 and targets[0].get("id") in _completion_ids:
-        kind, payload = _completion_for_single(crate, targets[0])
-        if kind == "rejected":
-            print(json.dumps({"all_pass": False, "ledger_rejected": True, "crate": crate,
-                              "crate_source": crate_source, "detail": payload},
+    judged = [t for t in targets if t.get("id") in _completion_ids]
+    if single and len(targets) != 1:
+        judged = []
+    for target in judged[:1] if single else judged:
+        kind, payload = _completion_for_single(crate, target)
+        if kind != "ok":
+            print(json.dumps({"all_pass": False, "ledger_rejected": kind == "rejected",
+                              "crate": crate, "crate_source": crate_source, "detail": payload},
                              ensure_ascii=False))
             return 0
-        if kind == "ordinary":
-            print(json.dumps({"all_pass": False, "ledger_rejected": False, "crate": crate,
-                              "crate_source": crate_source, "detail": payload},
-                             ensure_ascii=False))
-            return 0
-        completion = payload
-
+        completion = completion or payload
     gates = {
         "test": run(["cargo", "test", "-p", crate]),
         "clippy": run(["cargo", "clippy", "-p", crate, "--all-targets", "--", "-D", "warnings"]),

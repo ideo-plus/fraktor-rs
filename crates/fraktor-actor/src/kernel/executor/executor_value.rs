@@ -3276,7 +3276,7 @@ impl Executor {
     if self.termination_reserved {
       self.termination_reserved = false;
       if !self.terminating_system {
-        self.stop_all();
+        self.terminate_system();
       }
     }
     delivered
@@ -3589,10 +3589,12 @@ impl Executor {
     let user = self.user_guardian.clone();
     self.drive_branch(&user);
     self.notify_watchers(&user.clone(), true, false);
+    self.deliver_pending_notices();
     self.system_guardian_down = true;
     let system = self.system_guardian.clone();
     self.drive_branch(&system);
     self.notify_watchers(&system.clone(), true, false);
+    self.deliver_pending_notices();
     self.root_guardian_down = true;
     let root = self.root_guardian.clone();
     self.drive_branch(&root);
@@ -3701,7 +3703,36 @@ impl Executor {
     }
   }
 
+  /// Delivers the termination notices that are already pending, so a
+  /// live actor in a later branch handles the notice of a guardian that
+  /// has ended before that actor itself is asked to stop. Work that is
+  /// not a pending notice stays queued for the branch drive that
+  /// follows, except the runs the notice delivery itself schedules.
+  fn deliver_pending_notices(&mut self) {
+    let mut idle_rounds = 0;
+    while !self.pending_terminations.is_empty() {
+      self.fire_due_timers();
+      self.take_one_from_boundary();
+      match self.manual.pop() {
+        | Some(task) => {
+          idle_rounds = 0;
+          self.run_task(task, None);
+        },
+        | None => {
+          idle_rounds += 1;
+          if idle_rounds >= 4 {
+            break;
+          }
+        },
+      }
+      if self.is_terminated() {
+        break;
+      }
+    }
+  }
+
   pub(crate) fn stop_all(&mut self) {
+    self.terminating_system = false;
     self.termination_reserved = false;
     self.waiting_function_refs.clear();
     self.routes_closed.store(true, Ordering::SeqCst);
@@ -3780,7 +3811,7 @@ impl Executor {
     if guard.termination_reserved {
       guard.termination_reserved = false;
       if !guard.terminating_system {
-        guard.stop_all();
+        guard.terminate_system();
       }
     }
     let mut lent = Lent { executor: &mut guard, returned: false };
@@ -4797,7 +4828,7 @@ struct Lent<'a> {
 impl Drop for Lent<'_> {
   fn drop(&mut self) {
     let executor = &mut *self.executor;
-    if !self.returned && (!executor.running.is_empty() || executor.in_run) {
+    if !self.returned && (!executor.running.is_empty() || executor.in_run || executor.terminating_system) {
       executor.mark_fatal();
     }
   }
