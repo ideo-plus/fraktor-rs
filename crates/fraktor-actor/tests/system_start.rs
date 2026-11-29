@@ -443,6 +443,35 @@ fn watching_debug_subscriber_can_create_a_function_ref_in_the_same_system() {
 }
 
 #[test]
+fn debug_subscriber_panic_allows_later_system_stream_cleanup() {
+  use std::panic::{catch_unwind, AssertUnwindSafe};
+
+  let mut system = ActorSystem::new("DebugSubscriberPanic", Arc::new(ChannelBoundary::new()));
+  let debug_stream = EventStream::new(system.downgrade(), true);
+  debug_stream.start_unsubscriber();
+  let collector = system.function_ref("collector", |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with("watching ")) {
+      panic!("watching subscriber failed");
+    }
+  });
+  debug_stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  let panic = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
+  assert_eq!(panic.downcast_ref::<&str>(), Some(&"watching subscriber failed"));
+
+  // Pekko publishes Debug from the unsubscriber actor (EventStreamUnsubscriber.scala:39-47).
+  // A subscriber's failure therefore leaves the unsubscriber able to watch later subscribers.
+  let stream = system.event_stream();
+  let actor = system.actor_of(echo_actor_props());
+  let class = EventClass::of::<i32>();
+  assert!(stream.subscribe(Some(actor.clone()), class).unwrap());
+  system.run_until_idle();
+  system.stop(&actor);
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&actor));
+  assert!(stream.subscribe(Some(actor), class).unwrap(), "the system stream retained the stopped subscriber");
+}
+
+#[test]
 fn debug_stream_reports_watching_before_unwatching_for_back_to_back_changes() {
   let mut system = ActorSystem::new("DebugOrder", Arc::new(ChannelBoundary::new()));
   let (stream, logs) = recorded_debug_stream(&mut system);
