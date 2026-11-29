@@ -39,11 +39,10 @@
 //     `NullSubscriber` whose message is "subscriber is null".
 //   * Cases 13 to 17 reach the stream as `sys.eventStream` of a freshly started
 //     system, whose start-up already ran the unsubscriber with the configured
-//     debug flag. The port's `ActorSystem::new` does not start an unsubscriber,
-//     so those cases build `EventStream::new(<system>, true)` and call
-//     `start_unsubscriber` themselves; the state the cases observe is the same.
-//     Case 15 likewise starts the unsubscriber explicitly before it asks
-//     `init_unsubscriber` to initialize it a second time.
+//     debug flag. The port has no way to turn on the debug flag of a system's
+//     stream (decision D4 of the #431 and #441 design), so cases 13, 14, 16 and
+//     17 build `EventStream::new(<system>, true)` and call `start_unsubscriber`
+//     themselves; the state those cases observe is the same.
 //   * Case 14 uses an actor of the same system as the stream. Pekko watches
 //     across systems; the port's `watch` is limited to one system, which is the
 //     documented limit of the port, and the case only asks that a subscriber

@@ -187,6 +187,21 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
     assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
     assert!(stream.unsubscribe(Some(actor), EventClass::of::<i32>()).unwrap());
   }
+
+  // A stream can also be made from the handle of a dropped system. Pekko's
+  // constructor only keeps `sys` (EventStream.scala:34), and the first
+  // `initUnsubscriber` answers true (:104-120), with or without initial
+  // subscribers to register (:119).
+  let mut system = ActorSystem::new("DroppedSystemStream", Arc::new(ChannelBoundary::new()));
+  let weak = system.downgrade();
+  let subscriber = system.actor_of(echo_actor_props());
+  let unsubscriber = system.function_ref("unsubscriber", |_: &ActorRef, _: Message| {});
+  drop(system);
+  let empty = EventStream::new(weak.clone(), false);
+  let subscribed = EventStream::new(weak, false);
+  assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap());
+  assert!(empty.init_unsubscriber(unsubscriber.clone()));
+  assert!(subscribed.init_unsubscriber(unsubscriber));
 }
 
 fn foreign_subscriber(owner: &str, publisher: &str) {
@@ -364,6 +379,74 @@ fn starting_a_debug_stream_reports_each_initial_subscriber_once() {
   assert!(stream.subscribe(Some(actor), EventClass::of::<i32>()).unwrap());
 }
 
+/// A started debug stream whose Debug events are recorded, with nothing left to
+/// deliver.
+fn recorded_debug_stream(system: &mut ActorSystem) -> (EventStream, Arc<Mutex<Vec<String>>>) {
+  let stream = EventStream::new(system.downgrade(), true);
+  stream.start_unsubscriber();
+  let logs = Arc::new(Mutex::new(Vec::new()));
+  let recorded = logs.clone();
+  let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
+    if let Some(event) = message.downcast_ref::<Debug>() {
+      recorded.lock().unwrap().push(event.message().to_owned());
+    }
+  });
+  stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap();
+  system.run_until_idle();
+  (stream, logs)
+}
+
+/// The "watching" and "unwatching" lines about `target`, in publication order.
+fn watch_events(logs: &Mutex<Vec<String>>, target: &ActorRef) -> Vec<&'static str> {
+  let watching = format!("watching {} ", target.path());
+  let unwatching = format!("unwatching {},", target.path());
+  logs
+    .lock()
+    .unwrap()
+    .iter()
+    .filter_map(|message| {
+      if message.starts_with(&watching) {
+        Some("watching")
+      } else if message.starts_with(&unwatching) {
+        Some("unwatching")
+      } else {
+        None
+      }
+    })
+    .collect()
+}
+
+#[test]
+fn debug_stream_reports_watching_before_unwatching_for_back_to_back_changes() {
+  let mut system = ActorSystem::new("DebugOrder", Arc::new(ChannelBoundary::new()));
+  let (stream, logs) = recorded_debug_stream(&mut system);
+  let actor = system.actor_of(echo_actor_props());
+  stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap();
+  stream.unsubscribe_all(Some(actor.clone())).unwrap();
+  system.run_until_idle();
+  // Pekko's subscribe sends Register (EventStream.scala:60-65, :142-151) and the
+  // unsubscribe that follows sends UnregisterIfNoMoreSubscribedChannels
+  // (:84-89, :161-171) to the same unsubscriber. It publishes "watching" when it
+  // takes the first (EventStreamUnsubscriber.scala:40-47) and "unwatching" when
+  // it takes the second and finds no subscription (:49-57), so one sender's
+  // order is kept.
+  assert_eq!(watch_events(&logs, &actor), ["watching", "unwatching"]);
+}
+
+#[test]
+fn debug_stream_reports_watching_for_each_repeated_subscription() {
+  let mut system = ActorSystem::new("DebugRepeat", Arc::new(ChannelBoundary::new()));
+  let (stream, logs) = recorded_debug_stream(&mut system);
+  let actor = system.actor_of(echo_actor_props());
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(!stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
+  system.run_until_idle();
+  // Pekko sends Register on every subscribe, before it knows whether the table
+  // changes (EventStream.scala:60-65, :142-151), and the unsubscriber publishes
+  // "watching" for each Register (EventStreamUnsubscriber.scala:40-47).
+  assert_eq!(watch_events(&logs, &actor), ["watching", "watching"]);
+}
+
 fn termination_recorder(system: &mut ActorSystem) -> (ActorRef, Arc<Mutex<Vec<ActorRef>>>) {
   let targets = Arc::new(Mutex::new(Vec::new()));
   let recorded = targets.clone();
@@ -389,10 +472,42 @@ fn guardian_subscription_lasts_until_guardian_termination() {
     system.run_until_idle();
     assert_eq!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap(), removed, "{}", target.path());
   }
+  // The child is watched after the guardian, so the order of the notices cannot
+  // come from the order of the watches.
+  let child = system.actor_of(echo_actor_props());
+  system.watch(&observer, &child);
+  system.run_until_idle();
   assert!(targets.lock().unwrap().is_empty());
   system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
   system.run_until_idle();
-  assert_eq!(*targets.lock().unwrap(), [guardian]);
+  // A Pekko actor stops its children and waits for them (FaultHandling.scala:180-211)
+  // before `finishTerminate` tells its watchers (:247-266), so the child's
+  // `Terminated` comes before the guardian's. A child tells its parent just
+  // before its own watchers (:263-266), so parallel threads could in principle
+  // overtake it; this system is driven by one thread.
+  assert_eq!(*targets.lock().unwrap(), [child, guardian]);
+}
+
+#[test]
+fn guardian_watch_made_while_its_child_stops_is_answered_after_the_child() {
+  let mut system = ActorSystem::new("StoppingGuardian", Arc::new(ChannelBoundary::new()));
+  let user = system.dead_letters().path().parent().with_child("user");
+  let guardian = system.resolve_actor_ref(&user);
+  let child = system.actor_of(echo_actor_props());
+  let (observer, targets) = termination_recorder(&mut system);
+  system.run_until_idle();
+  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  // One step hands the PoisonPill to the guardian and leaves the child running.
+  assert!(system.run_one());
+  assert!(!system.is_actor_terminated(&child));
+  system.watch(&observer, &guardian);
+  system.watch(&observer, &child);
+  system.run_until_idle();
+  // A terminating Pekko actor still adds a new watcher (DeathWatch.scala:183-191)
+  // and tells it only after the children have stopped
+  // (FaultHandling.scala:180-211, :247-266; DeathWatch.scala:134-158), not at
+  // once.
+  assert_eq!(*targets.lock().unwrap(), [child, guardian]);
 }
 
 struct InitStream {
@@ -466,5 +581,29 @@ fn run_one_counts_subscription_notice_and_ordinary_delivery() {
       assert!(!run());
       assert_eq!(delivered.load(Ordering::Relaxed), usize::from(ordinary));
     }
+  }
+}
+
+// Pekko has no manually stepped dispatcher, so this fixes the port's own
+// `run_one` contract: a notice posted after the call has polled the boundary
+// waits for the next call.
+#[test]
+fn run_one_leaves_a_notice_posted_during_the_call_for_the_next_one() {
+  for weak_entry in [false, true] {
+    let mut system = ActorSystem::new("NoticeAfterPoll", Arc::new(ChannelBoundary::new()));
+    system.run_until_idle();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let counter = starts.clone();
+    let stream = system.event_stream();
+    system.actor_of(Props::new(move || SubscribeOnStart { stream: stream.clone(), starts: counter.clone() }));
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    let weak = system.downgrade();
+    let mut run = || if weak_entry { weak.run_one() } else { system.run_one() };
+    // The first call creates the actor, whose `pre_start` posts the notice, and
+    // delivers neither a message nor an envelope.
+    assert!(!run());
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(run());
+    assert!(!run());
   }
 }
