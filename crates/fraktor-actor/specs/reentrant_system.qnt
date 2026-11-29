@@ -16,7 +16,7 @@ module reentrant_system {
   action install = all { not(s.gateClosed), s.owners != Set(), not(s.installed), s' = s.with("installed", true) }
   action create = all { not(s.gateClosed), s.installed, not(s.created), s' = s.with("created", true) }
   action tell = all { s.owners != Set(), s.sent < 3,
-    s' = if (s.closed) s.with("sent", s.sent+1).with("dead", s.dead+1)
+    s' = if (s.closed or s.gateClosed) s.with("sent", s.sent+1).with("dead", s.dead+1)
          else s.with("sent", s.sent+1).with("queued", s.queued+1) }
   action stop = all { s.owners != Set(), not(s.closed), s' = s.with("stopPending", true) }
   action beginDelivery = all { not(s.gateClosed), s.created, not(s.closed), not(s.stopPending), not(s.inChild), s.queued > 0,
@@ -24,13 +24,14 @@ module reentrant_system {
   action endDelivery = all { s.inChild, s' = s.with("inChild", false) }
   action close = all { s.created or s.gateClosed, s.stopPending, not(s.inChild),
     s' = s.with("closed", true).with("stopPending", false).with("queued", 0).with("dead", s.dead+s.queued) }
-  action shutdown = all { not(s.gateClosed), s' = s.with("gateClosed", true)
+  // Admission projection: the bulk-close branch only. See shutdown_runs.qnt for the barrier and task ownership.
+  action fatal = all { not(s.gateClosed), s' = s.with("gateClosed", true)
     .with("stopPending", s.owners != Set() and not(s.closed)) }
   // A closed route has been drained, including any reservation canceled before install.
   action finish = all { s.gateClosed, not(s.complete), not(s.busy), not(s.inChild),
     s.owners == Set() or s.closed, s' = s.with("complete", true) }
   action step = any {enter, leave, reserve(1), reserve(2), install, create, tell, stop,
-    beginDelivery, endDelivery, close, shutdown, finish}
+    beginDelivery, endDelivery, close, fatal, finish}
   val invariant = and { s.owners.size() <= 1, s.received == 0 or s.created,
     not(s.inChild and s.closed), s.sent == s.queued+s.received+s.dead,
     not(s.closed) or (s.queued == 0 and (s.created or s.gateClosed)),
@@ -39,9 +40,9 @@ module reentrant_system {
 
   run nestedDeliveryTest = init.then(enter).then(reserve(1)).then(tell).then(install).then(create)
     .then(beginDelivery).expect(s.busy and s.inChild).then(endDelivery).then(leave)
-  run shutdownDuringAdmissionTest = init.then(reserve(2)).then(tell).then(shutdown)
+  run fatalDuringAdmissionTest = init.then(reserve(2)).then(tell).then(fatal)
     .then(close).then(tell).then(finish).expect(s.complete and s.dead == 2 and invariant)
-  run shutdownDuringDeliveryTest = init.then(enter).then(reserve(1)).then(install).then(create)
-    .then(tell).then(beginDelivery).then(stop).then(shutdown).expect(not(s.complete))
+  run fatalDuringDeliveryTest = init.then(enter).then(reserve(1)).then(install).then(create)
+    .then(tell).then(beginDelivery).then(stop).then(fatal).expect(not(s.complete))
     .then(endDelivery).then(close).then(leave).then(finish).expect(s.complete and invariant)
 }
