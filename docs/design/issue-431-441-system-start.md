@@ -303,7 +303,7 @@ if let Some(notice) = message.downcast_ref::<UnsubscriberNotice>() {
 - **Register の確かめ直し**は原典に無い。原典は、通知の順が入れ替わって要らない watch が残るのを許す（`EventStreamUnsubscriber.scala:28-33`）。
   C2 は購読表を更新してから Register を post する。先に post すると、配送時にまだ購読が見えず、watch を取り落とす。
   移植で確かめ直すのは、executor の `watchers` の表が、その actor が止まるまでその watch を持ち続けるためである。
-  外から見える振る舞いは変わらない（外から見えるのは、debug の stream の debug イベントの数と、executor の内部の表だけ）。
+  比較するのは、通知を配り切ったあと、購読中の相手にイベントが届き、停止した相手が外れるかどうかである。debug イベントの件数と発行時刻は別に観測できる（§11 の A2）。
   原典より強い約束にはならないので、差の一覧の行は要らない。
 - 起動のときの 1 回をその場で行うのは、試作 B（いつも post）が、生成の直後に境界へ封筒を残して既存の 7 件を落としたためである（§6.1）。
   起動のときに post しなければ、生成の直後の境界は空のままで、`ChannelBoundary` の `has_pending`、`run_one`、`await_envelope` の観測が今と同じになる。
@@ -352,7 +352,7 @@ D3 の決定に従い、この系が持つ購読者だけを登録する。系�
 | `dead_letter_log_limit.rs:35-41`（`Unlimited`） | unsubscriber を始めないと循環する | 系の stream では unsubscriber が既定で動く。ただし、止まった `Info` の購読者の知らせがまだ配られない間は循環が残る（§9 の 6） |
 | `dead_letter_settings.rs:24-40` | `start_dead_letter_listener` に直接渡す | setup に入れるか、`start_dead_letter_listener` で置き換える。時計は開始の時点の値。時刻を返さない境界では、`set_clock` のあとで置き換えないと一時停止が明けない（§9 の 5） |
 | `actor_system_value.rs:559-566` | 呼ばない系はリスナーを始めない | 既定の系は始めている。呼ぶと置き換える |
-| `actor_system_value.rs`・`weak_actor_system.rs` の `run_one` | `false` は動かすものが残っていない | 境界に unsubscriber の知らせが残っていても `false` を返しうる（§9 の 3） |
+| 両方の `run_one` | 戻り値の説明 | 内部通知の封筒を配れば true。冒頭の poll 後に pre_start が post しただけなら false で次回に残りうる（§11 の A11） |
 | `tests/event_stream_spec.rs:40-46`（テストの担当） | 移植の `ActorSystem::new` は unsubscriber を始めない | 15 番は系の stream を使う。13・14・16・17 番は debug の旗の口が無いので別の stream のまま（§7 の D4） |
 
 ## 4. テストの担当（Sonnet）への申し送り
@@ -627,7 +627,7 @@ address で見分ける形 C で起きるのは逆で、購読がすぐ外れて
 |:---|:---|:---|
 | 1 | #240 が、setup の一時停止の無いリスナーと 1 回の明示の開始で起きる（§2.7） | **issue にする**：#240 の本文に、この 1 回の道（`Count(n), None` を setup に入れ、自分で止まったあとで明示の開始）を足す（coordinator が書く）。設計は §2.7 を直した |
 | 2 | ask の返事の宛先を購読させると、すぐに外れる（形 C） | **直した**：C2 は「この系が持つか」で見分け、ask の返事の宛先を登録しないので、購読が保たれ ask が完了する（G7）。返事のあとも購読に残るのは、D3 の (i) の差に含める（§8 の行） |
-| 3 | 境界に unsubscriber の知らせが残っていても `run_one` が `false` を返す（C2 でも `run_one_trues=0 await_after=true`） | **設計に残す**：本番の PR で `run_one` の rustdoc に「境界の内部の知らせを配っても `false` を返しうる」と書く（§3.6）。C2 では起動のあと、外からの購読のたびに知らせが post されるので、`while system.run_one() {}` で回すテストは知らせを残しうる。今の既存のテストは全件通った |
+| 3 | 内部通知だけの回の戻り値 | Q17 の結果は順に true、false。冒頭の poll のあとに Create/pre_start が新しく post する場合とは区別する（§11 の A11）。 |
 | 4 | dead letter の文面の宛先（原典は `Actor[path#uid]`、fraktor は path） | **issue にする**：差の一覧に新しい行が要る（coordinator が issue を立てる）。#318 は unhandled の警告の `Actor[...]` だけを扱う。この設計で既定の系のどの dead letter にもこの文面が出るので、目立つようになる。R2 は fraktor の今の表し方で書く |
 | 5 | 時刻を返さない境界（`ShardBoundary::monotonic_time` の既定は `None`、`shard_boundary.rs:47-49`）では、既定のリスナーの一時停止が明けない | **設計に残す**：D5 のとおり。`DeadLetterSettings` の rustdoc に「時刻を返さない境界では、`set_clock` のあとで `start_dead_letter_listener` で置き換える」と書く（§3.6）。走らせて確かめてはいない |
 | 6 | `Unlimited` のリスナーと、止まったあとで `Info` を受ける購読者がいて、その購読者の Register の知らせが配られる前に dead letter が出ると、Info の循環が終わらない（C2 の探り `a12b` は 590 秒で終わらなかった。main も終わらない） | **#457**：既定の上限（10）では 10 件で一時停止に入り止まる（`a12` で 10 件）。原典では unsubscriber が処理の番を得れば購読を外せるが、fraktor の 1 スレッドの trampoline は循環の間に知らせを配らない。形 C では、外からの購読がその場で watch したので起きなかった。`Unlimited` の rustdoc（§3.6）に、この窓を書く。購読のときに、閉じた mailbox の購読者を lock 無しで見て外す案もあるが、原典より強いので採らない |
@@ -652,3 +652,58 @@ address で見分ける形 C で起きるのは逆で、購読がすぐ外れて
 | 助言型 T05：R5 の panic の見つけ方 | §4.1 の注に書いた |
 | 助言型 T11：費用のテストの生成のときの `Off` | §4.3 に書いた。D2 が認められたので、生成のときの `Off` が使える |
 | 助言型 T12：循環のテストの古い道の保存 | §4.3 に組み替えの順を書き、試作で元の期待のまま通ることを確かめた |
+
+## 11. マージの前の読みの直し（fix3）
+
+以下は 9bad566 に対する実装指示である。本番の行番号はこのコミット、Scala の行番号は Pekko v2.0.0 を指す。ES は `event_stream.rs`、E は `executor_value.rs` を表す。
+
+### muse への申し送り
+
+**A1 — 別スレッドの stream 生成。** 原典の `EventStream.scala:34` では生成時に dispatcher を借りない。ES115–122,363–388 と `weak_actor_system.rs:226–248` は境界取得と初期 watch の両方で `Executor::try_lend` を使う。Q10 ではこの短い取得に系のスレッドの `lend` が重なり、7 回とも `sync.rs:62` で panic した。A8 と共通する原因は、系が生きていても executor を借りられるときにしか境界を受け取れないことである。
+
+| 境界を渡す案 | 手順と費用 |
+|---|---|
+| 採用。系の生成時に弱い境界を渡す | `ActorSystem::with_setup` が受け取った境界を `Executor::new` に移す前に downgrade する。`WeakActorSystem::new` と Clone に `Weak<dyn ShardBoundary>` を渡し、`ActorSystem::downgrade` と test-support の `Executor::weak_system` でも同じ境界を渡す（actor_system_value.rs:115–125,522–524、E784–787）。ActorSystem は生成時の弱いハンドルを保存して使える。`EventStream::new` で一度だけ系の弱参照の upgrade で生存を確かめ、弱い境界を upgrade して stream の不変フィールドに保存する。生成後の post はそのフィールドを参照で使う。 |
+| 比較案。境界を弱いまま stream に渡す | 同じ生成経路で渡せるが、各通知で upgrade と一時的な強参照の drop が要る。生成時に一度受け取れば、終了時の `ShardBoundary::close` で以降の post は捨てられるため、毎回取得する利点はない。 |
+
+`StreamSetup::boundary`、`capture_boundary`、`try_watch_if_owned` と、用途のなくなった `try_lend` を外す。#234 の所有規則（設計350–355,1538–1540行）に照らすと、採用案は既存の境界を stream の生成単位で共有するだけである。セルやメッセージに共有所有を足さず、通知にも境界を持たせず、メールボックスの Arc を配送ごとに複製しない。drop 済みの系からの生成は境界なし、既存 stream は閉じた境界を使う（Q11・Q18）。
+
+**A8/C1 — 初期登録。** 原典は `EventStream.scala:108–120,142–151` で保存済みの購読者ごとに Register を送る。ES251–256,344–388 では actor 内で生成から明示 init まで行うと二度とも境界を取得できず、初期登録を捨てる。公開の `init_unsubscriber` と `start_unsubscriber` は handle を設置し、初期購読者ごとに上の境界へ post する。明示 init に executor の空きは不要になる（Q05）。公開 start で function ref 自体を作る既存の借用は、この登録処理とは別である。
+
+系自身の起動（actor_system_value.rs:142–151）には専用の内部入口を作る。リスナーの後に unsubscriber の function ref を生成し、handle の設置と初期購読者の取得を済ませ、系を返す前に `Executor::lend` の中で所有と購読を確認して直接 watch する。公開 start と callback の生成処理を共有し、lend 内から再び function_ref の公開口を呼ばない。setup の guard を離してから bus、watch、post を使う。これで生成直後の境界は空のまま、運転中の明示 init は他スレッドの lend と競合しない。
+
+**A2 — 初期購読者の Debug。** `EventStream.scala:119` と `EventStreamUnsubscriber.scala:39–47,86` は各 Register の処理で watching を出す。ES344–358 の初期 watch は ES397–402 の発行箇所を通らない。明示開始の初期登録を通常の Register と同じ手順に乗せ、`UnsubscriberNotice` に stream の debug フラグを載せる。E3809–3824 の Register 受信時、フラグが立っていれば通知の bus に対象 path を含む既存の watching 文を一度 publish し、その後で所有・購読を確認して watch する。post 前の二重発行を除く。系の起動専用入口は debug=false。Q08 は系の debug 設定も on にした Pekko K1b と比較する。重複購読にも各一件（Q07）。初期化自体の Debug は下の別件に残す。
+
+**A3 — guardian の生存。** `ActorRefProvider.scala:545,565,593` の guardian は実体のある LocalActorRef で、`EventStreamUnsubscriber.scala:47` の watch は停止を待つ。E514–516,722–724,3127–3151,3756–3762 では所有は真でもセルがなく、直ちに Terminated が届く。所有判定を保ち、watch の生存判定で当該 executor の root/user/system guardian 本人と参照が一致した場合に限り `!guardian_is_down(target)` を使う。E1668,1683–1693 の down への遷移ごとに、初回だけ既存の `notify_watchers` で終了を知らせる。複数 guardian が一緒に落ちる場合も各対象を扱う。停止済みへの新しい watch は即時通知。存在しない path と別系の同名参照は guardian に含めない（Q13、G6）。
+
+**A11/C3 — run_one。** 手動 dispatcher の戻り値に対応する Pekko API はない。`actor_system_value.rs:635–640` と `weak_actor_system.rs:299–305` の rustdoc を E3233–3259 に合わせる。冒頭で境界から取った内部通知の Envelope を配る回は true。冒頭の poll 後、Create/pre_start が次の通知を post し、通常メッセージも Envelope も配らずに終わる回は false になりうる。後者の通知は次回に残る。実装の戻り値を維持する（Q17、Q09）。
+
+### テストの書き手への申し送り
+
+探りの出力を以下の assertion に置き換える。9bad566 で失敗する例と、変異を検出する例がある。
+
+| 固定例 | 入力 | 期待 |
+|---|---|---|
+| Q10（A1） | barrier で開始をそろえ、一方で同じ弱い系から new を反復、系側で tell と run_until_idle を2万回。panic 時も停止フラグを立てて合流する | 両スレッドが実際に走り、panic せず完了 |
+| Q08（A2） | debug=true の別 stream に Debug 収集役と actor x を先に購読させ、start して排出 | watching の対象は収集役と x が各1件。x を止めて排出後の再購読は true |
+| Q13（A3） | 系の stream の i32 に解決した /user を購読、排出して再購読。同じ操作を /user/nobody に行う | 生きている guardian は false、不在参照は true。停止通知の確認では同じ guardian を watch して停止させ、Terminated が一度届くことも見る |
+| Q01 | 系の stream で自系の function ref と TestProbe の各々に購読→排出→stop→排出→同一チャネルへ再購読 | 両方 true。`owned_function_keys` への挿入を省く M13 では両方 false になり固定例が落ちる |
+| Q05（A8/C1） | actor 内で別 stream を new、1人目を購読させ、用意済みの記録役で明示 init。排出して停止。外から2人目を購読させ排出して停止 | 初回 init は true。各停止後に排出し、記録役がそれぞれの対象の Terminated を1件ずつ受ける |
+| Q17（A11） | 空まで回した系で外から function ref を購読、tell せず run_one を2回。弱い系の入口でも同じ初期状態から試す | 順に true、false。Q09 のように通常の1通も入れた場合は true が2回、通常の配送は1通 |
+| C5・EventStreamSpec 15番 | `event_stream_spec.rs:703–714` で作成直後の `spec.system().event_stream()` に probe を渡して init。手動 start と旧注釈を削除 | false（`EventStreamSpec.scala:380–395`）。起動を省く変異で失敗。R1 と同一要件として数える |
+
+### 中将が起票する差
+
+| 題の案 | 本文の案（原典、現在の動作、影響する使い方） |
+|---|---|
+| dead letter の Info に marker と宛先の log class を載せる | DeadLetterListener.scala:156–164、ActorLogMarker.scala:31–32 は recipient の class とメッセージ class を持つ pekkoDeadLetter marker を指定する。E926 は class 0 で marker がない。既定の系で Info を構造化ログとして読むと差が出る。本文の Actor 表示（#456）と別件。 |
+| unsubscriber 名の連番を 1 から始める | EventStreamUnsubscriber.scala:90 は incrementAndGet、ES57,227 の fetch_add は初期値0の旧値を使う。プロセスの初回は -0。既定の起動でも作成され、内部参照名を見ると分かる。 |
+| dead letter listener の path を /system/deadLetterListener に合わせる | ActorSystem.scala:1099–1101 は deadLetterListener、E914 は DeadLetterListener。既定の起動にも明示の置き換えにも入り、path の解決・比較で区別される（Q02）。 |
+| debug stream の初回 init で初期購読者数を知らせる | EventStream.scala:110–119 は成功時に handle と初期購読者数を含む initialized unsubscriber の Debug を1件出す。ES344–358 は出さない。debug=true の明示開始で観測できる。既定の系の stream は debug=false。A2 の購読者別 watching とは別のイベント。 |
+| EventStream の明示 init で成功する呼び手を1つにする（C2） | EventStream.scala:108–134 は CAS に勝った呼び手だけが true。ES251–256,344–346 は空の確認と保存が別の lock 区間なので、別 handle で同時に init すると双方 true になりうる（読みのみ）。系の自動開始は公開前に一度行う。main からある明示 init 同士の競合は別 issue で扱い、確認と保存を同じ guard 内で済ませ、勝者だけが初期登録する。 |
+
+### 文書と台帳の引き継ぎ
+
+- 差一覧の96行（#431）は、自動開始・自系の購読者の停止後解除を「戻した」とし、別系・ask は #449 へ結ぶ。101行（#441）は既定の Info、Off/Count、明示置換を「戻した」とし、Unlimited の循環は #457 に残す。両行の「今の main」を更新する。
+- #456 の独立行に recipient・sender の Actor[path#uid] 表示差と R2 の path 表記を書く。上表の5件にも発番後に各1行を足す。A2・A3 は本 PR の固定例で閉じる。
+- S306 は配送結果に限って比較し、S630 と §3.6 は内部通知を配った回と poll 後に通知を残す回を区別した。C5 の15番を戻す際に `ledger/nodes.yaml:2625–2650` の triage から「系が開始しない」という #431 の理由を外す。#318 と別系の制限が残るので状態は維持する。
