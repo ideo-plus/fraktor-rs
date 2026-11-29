@@ -2098,6 +2098,161 @@ def test_recorder_rechecks_outside_cases():
         assert ledger.read_text() == before
 
 
+def _plain_workspace(root):
+    from outside_cases_test_fixture import workspace
+    env = workspace(root, "omitted")
+    data = ledger_doc(root)
+    node = data["nodes"][0]
+    node.update(status="unported", verified_against=None)
+    node["cases"].update(ported=None, passing=None)
+    _save_nodes(root, data)
+    return {"root": root, "env": env}
+
+
+def _save_nodes(root, data):
+    import yaml
+    write(root / "ledger/nodes.yaml", yaml.safe_dump(data, sort_keys=False))
+
+
+def _verify_already_green(scenario):
+    result = run_verify_red(scenario)
+    assert result["classification"] == "already_green", result
+
+
+def _assert_record_rejected(root):
+    ledger = root / "ledger/nodes.yaml"
+    before = ledger.read_bytes()
+    result = _run_record_already_green(root, prepare=False, original_root=root / "pekko")
+    assert result["recorded"] is False and result.get("ledger_rejected") is True, result
+    assert ledger.read_bytes() == before
+
+
+def test_recorder_without_yaml_ignores_other_rows_exceptions():
+    from outside_cases_test_fixture import configure_auxiliary, rust_test
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        data = ledger_doc(root)
+        other_file = "crates/c/tests/other.rs"
+        write(root / other_file, rust_test("// Supplementary check", "auxiliary"))
+        rust = dict(crate="c", test_file=other_file)
+        configure_auxiliary(rust, "auxiliary")
+        data["nodes"].append(dict(id="Other.scala", status="unported", rust=rust,
+                                  cases=dict(total=1, ported=0, passing=0)))
+        _save_nodes(root, data)
+        _verify_already_green(scenario)
+        proc = subprocess.run(["uv", "run", "python3", "-c", NO_YAML_LAUNCH, str(RECORD_ALREADY_GREEN)],
+                              cwd=root, env=scenario["env"], text=True, capture_output=True, check=True)
+        result = json.loads(proc.stdout)
+        assert result["recorded"] is True, result
+        assert node_entry(root, "S.scala")["status"] == "green"
+
+
+def test_workflow_installs_pyyaml_for_recorder():
+    import yaml
+    steps = {step["name"]: step for step in yaml.safe_load(WORKFLOW.read_text())["steps"]}
+    command, = (item["command"] for item in steps["record-already-green"]["system_inputs"]
+                if item.get("as") == "result")
+    assert command.split() == ["uv", "run", "--with", "pyyaml", "python3",
+                               "ledger/tools/record_already_green.py"], command
+
+
+def _assert_valid_ledger(scenario):
+    proc = subprocess.run([sys.executable, str(TOOLS / "pekko_baseline.py"), "check-ledger"],
+                          cwd=scenario["root"], env=scenario["env"], text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_recorder_rejects_added_tests_not_counted():
+    from outside_cases_test_fixture import MAIN, configure_auxiliary, rust_test
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        _verify_already_green(scenario)
+        main = root / MAIN
+        write(main, main.read_text() + rust_test("// Supplementary check", "auxiliary"))
+        data = ledger_doc(root)
+        configure_auxiliary(data["nodes"][0]["rust"], "auxiliary")
+        _save_nodes(root, data)
+        _assert_valid_ledger(scenario)
+        _assert_record_rejected(root)
+
+
+def test_recorder_rejects_added_cases_outside_test_file():
+    from outside_cases_test_fixture import MAIN, OUTSIDE, rust_test
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        _verify_already_green(scenario)
+        moved = rust_test('// "four"', "four")
+        main = root / MAIN
+        assert moved in main.read_text()
+        write(main, main.read_text().replace(moved, ""))
+        outside_file = "crates/c/src/four_test.rs"
+        write(root / outside_file, moved)
+        write(root / "crates/c/src/lib.rs", "#[cfg(test)]\nmod four_test;\n")
+        data = ledger_doc(root)
+        data["nodes"][0]["rust"][OUTSIDE] = [dict(case="four", file=outside_file, test="four")]
+        _save_nodes(root, data)
+        _assert_valid_ledger(scenario)
+        _assert_record_rejected(root)
+
+
+def _check_recorder_row_count(count):
+    from copy import deepcopy
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        _verify_already_green(scenario)
+        data = ledger_doc(root)
+        node, = data["nodes"]
+        data["nodes"] = [dict(node, id="Other.scala")] + [deepcopy(node) for _ in range(count)]
+        _save_nodes(root, data)
+        _assert_record_rejected(root)
+
+
+def test_recorder_rejects_missing_target():
+    _check_recorder_row_count(0)
+
+
+def test_recorder_rejects_duplicate_target():
+    _check_recorder_row_count(2)
+
+
+def _break_ledger(root):
+    ledger = root / "ledger/nodes.yaml"
+    write(ledger, ledger.read_text() + "broken: [\n")
+
+
+def test_verify_red_rejects_unreadable_ledger():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        _break_ledger(root)
+        result = run_verify_red(scenario)
+        assert result["classification"] == "ledger_rejected", result["classification"]
+        assert not (root / "cargo.log").exists()
+
+
+def test_recorder_rejects_unreadable_ledger():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        _verify_already_green(scenario)
+        _break_ledger(root)
+        _assert_record_rejected(root)
+
+
+def test_verify_red_accepts_node_with_unregistered_main_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        data = ledger_doc(root)
+        data["nodes"][0]["rust"]["test_file"] = None
+        _save_nodes(root, data)
+        _verify_already_green(scenario)
+
+
 def test_workflow_aborts_on_ledger_rejection():
     import yaml
     steps = {step["name"]: step for step in yaml.safe_load(WORKFLOW.read_text())["steps"]}
@@ -2117,6 +2272,15 @@ def test_outside_cases():
 def main() -> int:
     tests = [
         test_outside_cases,
+        test_recorder_without_yaml_ignores_other_rows_exceptions,
+        test_workflow_installs_pyyaml_for_recorder,
+        test_recorder_rejects_added_tests_not_counted,
+        test_recorder_rejects_added_cases_outside_test_file,
+        test_recorder_rejects_missing_target,
+        test_recorder_rejects_duplicate_target,
+        test_verify_red_rejects_unreadable_ledger,
+        test_recorder_rejects_unreadable_ledger,
+        test_verify_red_accepts_node_with_unregistered_main_file,
         test_recorder_rechecks_outside_cases,
         test_workflow_aborts_on_ledger_rejection,
         test_already_green_when_ported_and_satisfied,
