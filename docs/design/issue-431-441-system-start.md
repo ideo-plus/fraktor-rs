@@ -672,9 +672,15 @@ address で見分ける形 C で起きるのは逆で、購読がすぐ外れて
 
 系自身の起動（actor_system_value.rs:142–151）には専用の内部入口を作る。リスナーの後に unsubscriber の function ref を生成し、handle の設置と初期購読者の取得を済ませ、系を返す前に `Executor::lend` の中で所有と購読を確認して直接 watch する。公開 start と callback の生成処理を共有し、lend 内から再び function_ref の公開口を呼ばない。setup の guard を離してから bus、watch、post を使う。これで生成直後の境界は空のまま、運転中の明示 init は他スレッドの lend と競合しない。
 
-**A2 — 初期購読者の Debug。** `EventStream.scala:119` と `EventStreamUnsubscriber.scala:39–47,86` は各 Register の処理で watching を出す。ES344–358 の初期 watch は ES397–402 の発行箇所を通らない。明示開始の初期登録を通常の Register と同じ手順に乗せ、`UnsubscriberNotice` に stream の debug フラグを載せる。E3809–3824 の Register 受信時、フラグが立っていれば通知の bus に対象 path を含む既存の watching 文を一度 publish し、その後で所有・購読を確認して watch する。post 前の二重発行を除く。系の起動専用入口は debug=false。Q08 は系の debug 設定も on にした Pekko K1b と比較する。重複購読にも各一件（Q07）。初期化自体の Debug は下の別件に残す。
+**A2 — 購読と解除の Debug。** 原典は購読のたびに Register を送り、初期購読者にも Register を送る（`EventStream.scala:60–65,119`）。unsubscriber は Register を受けると watching を発行してから watch する。Unregister を受けた時点で購読が残っていれば何もせず、購読がなければ unwatching を発行してから unwatch する（`EventStreamUnsubscriber.scala:40–47,49–57`、いずれの発行も debug 時のみ）。
 
-**A3 — guardian の生存。** `ActorRefProvider.scala:545,565,593` の guardian は実体のある LocalActorRef で、`EventStreamUnsubscriber.scala:47` の watch は停止を待つ。E514–516,722–724,3127–3151,3756–3762 では所有は真でもセルがなく、直ちに Terminated が届く。所有判定を保ち、watch の生存判定で当該 executor の root/user/system guardian 本人と参照が一致した場合に限り `!guardian_is_down(target)` を使う。E1668,1683–1693 の down への遷移ごとに、初回だけ既存の `notify_watchers` で終了を知らせる。複数 guardian が一緒に落ちる場合も各対象を扱う。停止済みへの新しい watch は即時通知。存在しない path と別系の同名参照は guardian に含めない（Q13、G6）。
+ES344–358 の明示開始時の初期登録も通常の Register と同じ手順に乗せ、`UnsubscriberNotice` に stream の debug フラグを載せる。ES の `register_with_unsubscriber` と `unregister_if_no_more_subscribed_channels` から post 前の watching・unwatching の発行を外す。E3809–3824 の handler では、Register の枝に入ったら debug 時に対象 path を含む既存の watching 文を通知の bus に一度 publish し、続いて `owned && subscribed` なら watch する。Unregister では `!subscribed` の枝の unwatch 直前に、同じフラグを見て unwatching を一度 publish する。これで配送前に購読と全解除が続いても、対象の Debug は watching → unwatching の順になる。重複購読でも Register ごとに watching が一件出る（Q07）。系の起動専用入口は debug=false。Q08 は系の debug 設定も on にした Pekko K1b と比較する。初期化自体の Debug は下の別件、Terminated を受けたときの文の差は #465 で扱う。
+
+**A3 — guardian の終了通知。** 原典の guardian は LocalActorRef である（`ActorRefProvider.scala:545,565,593`）。`FaultHandling.scala:180–211,247–266` では子の終了を待ち、`finishTerminate` で `tellWatchersWeDied` を呼ぶ。移植の `user_guardian_down` は子に stop を求める前に立つ（E1668）。PoisonPill・Kill による停止では、子の終了後に watcher に知らせる。
+
+`Executor` に `guardians_told: bool` を設け、初期値を false とする。`Executor::reserve_termination` は、`stop_user_guardian` で初めから top-level actor がいない場合と、最後の子の終了処理でその actor を取り除いた場合（E2612）に呼ばれる。ここで初回だけ `guardians_told` を true にし、`user_guardian` → `system_guardian` → `root_guardian` の順に各参照を `notify_watchers(&guardian, true, false)` に渡す。既存の終了予約（`termination_reserved`）は従来どおり立てる。
+
+`Executor::watch`（E3127–3151）の生存条件には「target がこの executor の三つの guardian のいずれかと参照で一致し、かつ `!self.guardians_told`」を加える。停止の途中で子が生きている間に新しく watch しても登録され、子の終了まで Terminated は届かない。通知済みの guardian への新しい watch は即時通知となる。所有判定は維持し、不在の path と別系の同名参照は guardian に含めない（Q13、G6）。`system.terminate()` では `stop_all` が watcher の表を消す。これは main からある終了のしかたの差で、今回の対象外とする。
 
 **A11/C3 — run_one。** 手動 dispatcher の戻り値に対応する Pekko API はない。`actor_system_value.rs:635–640` と `weak_actor_system.rs:299–305` の rustdoc を E3233–3259 に合わせる。冒頭で境界から取った内部通知の Envelope を配る回は true。冒頭の poll 後、Create/pre_start が次の通知を post し、通常メッセージも Envelope も配らずに終わる回は false になりうる。後者の通知は次回に残る。実装の戻り値を維持する（Q17、Q09）。
 
@@ -686,11 +692,18 @@ address で見分ける形 C で起きるのは逆で、購読がすぐ外れて
 |---|---|---|
 | Q10（A1） | barrier で開始をそろえ、一方で同じ弱い系から new を反復、系側で tell と run_until_idle を2万回。panic 時も停止フラグを立てて合流する | 両スレッドが実際に走り、panic せず完了 |
 | Q08（A2） | debug=true の別 stream に Debug 収集役と actor x を先に購読させ、start して排出 | watching の対象は収集役と x が各1件。x を止めて排出後の再購読は true |
-| Q13（A3） | 系の stream の i32 に解決した /user を購読、排出して再購読。同じ操作を /user/nobody に行う | 生きている guardian は false、不在参照は true。停止通知の確認では同じ guardian を watch して停止させ、Terminated が一度届くことも見る |
+| A2 の配送順 | debug=true の stream を start し、Debug 収集役を購読させて排出。x の購読と全解除を続けて行い、その後で排出 | x の path に対する watching、unwatching がこの順で各1件 |
+| Q07（A2） | 同じ debug stream で x を同じ channel に2回購読させて排出 | 2回目の購読は false。x の watching は計2件 |
+| Q18（A1、G4 に追加） | 系の弱いハンドルと参照を残して系を drop し、そのハンドルから新しい stream を2つ作る。一方だけに購読者を登録し、それぞれ明示 init | どちらも生成から初回の `init_unsubscriber` まで panic せず true を返す |
+| Q13（A3） | 系の stream の i32 に /user と /user/nobody をそれぞれ購読させ、排出して再購読する。top-level actor を1つ作り、同じ観測役で子と /user を watch して /user に PoisonPill を送り排出する | 再購読は /user が false、不在参照が true。観測役には子 → /user の順で Terminated が各1件届く |
+| Q13 の停止途中の watch | top-level actor がいる /user に PoisonPill を送り、run_one を1回進めて子が生きている間に、同じ観測役で子と /user を watch する | 排出すると子 → /user の順で Terminated が各1件届く |
 | Q01 | 系の stream で自系の function ref と TestProbe の各々に購読→排出→stop→排出→同一チャネルへ再購読 | 両方 true。`owned_function_keys` への挿入を省く M13 では両方 false になり固定例が落ちる |
 | Q05（A8/C1） | actor 内で別 stream を new、1人目を購読させ、用意済みの記録役で明示 init。排出して停止。外から2人目を購読させ排出して停止 | 初回 init は true。各停止後に排出し、記録役がそれぞれの対象の Terminated を1件ずつ受ける |
 | Q17（A11） | 空まで回した系で外から function ref を購読、tell せず run_one を2回。弱い系の入口でも同じ初期状態から試す | 順に true、false。Q09 のように通常の1通も入れた場合は true が2回、通常の配送は1通 |
+| Q17 の poll 後（A11） | 空まで回した系に、pre_start で系の stream を購読する actor を作り、run_one を3回呼ぶ | false → true → false。初回の Create が post した通知は2回目で配る |
 | C5・EventStreamSpec 15番 | `event_stream_spec.rs:703–714` で作成直後の `spec.system().event_stream()` に probe を渡して init。手動 start と旧注釈を削除 | false（`EventStreamSpec.scala:380–395`）。起動を省く変異で失敗。R1 と同一要件として数える |
+
+`event_stream_spec.rs:40–46` の冒頭の注も直す。13・14・16・17 番が別 stream を明示開始する理由を、系の stream で debug を設定できないため（D4）とし、15 番で手動開始するという記述を削る。
 
 ### 中将が起票する差
 
