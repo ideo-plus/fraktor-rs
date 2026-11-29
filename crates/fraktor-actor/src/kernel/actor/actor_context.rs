@@ -565,9 +565,10 @@ impl<'a> ActorContext<'a> {
   /// so a child stopped here is still alive for the rest of the current
   /// delivery and a new child of the same name is refused until the stop has
   /// finished. The port puts a `Terminate` on the target's system queue, and
-  /// the target's own run handles it.
+  /// the target's own run handles it. Only a target that is a child of this
+  /// actor is marked in this actor's table as a child that is to die.
   pub fn stop(&mut self, target: &ActorRef) {
-    self.executor.stop(target);
+    self.executor.stop_from_context(self.self_ref, target);
   }
 
   /// Sets the receive timeout of this actor.

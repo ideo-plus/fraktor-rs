@@ -300,6 +300,13 @@ DEEP_STATES = {
     "deep_guardianDownWithAnOpenActor": 'w.guardianDown and ACTORS.exists(n => isOpen(w, n))',
     "deep_guardianDownUnderAFailedStart": 'w.guardianDown and ACTORS.exists(n => phaseOf(n) == StartFailed)',
     "deep_functionRefRoot": 'w.fnRoot',
+    # #347: a parent holds a child it stopped itself while it waits for
+    # nothing (the Stop of a decision; Pekko's UserRequest container), and a
+    # child that stops keeps the Recreate of a restart that did not wait for
+    # it (stopped by anyone but its parent).
+    "deep_marksAChildWithoutWaiting": 'ACTORS.exists(n => act(w, n).toDie.size() > 0 and act(w, n).wait == WNone)',
+    "deep_aStoppingChildKeepsARecreate":
+        'ACTORS.exists(n => act(w, n).wait == WTermination and act(w, n).stash.select(m => m == Recreate).length() > 0)',
 }
 
 
