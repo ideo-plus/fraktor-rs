@@ -1971,6 +1971,7 @@ mod stage3 {
 // stopped, and the decision for a child's failure waits while its parent is
 // suspended.
 mod stage4a {
+  use core::time::Duration;
   use std::string::String;
   use std::sync::atomic::AtomicUsize;
   use std::sync::atomic::Ordering;
@@ -1982,6 +1983,7 @@ mod stage4a {
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::DeadLetter;
+  use crate::kernel::actor::InvalidActorNameException;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor::Terminated;
@@ -1990,6 +1992,7 @@ mod stage4a {
   use crate::kernel::event::EventClass;
   use crate::kernel::message::Message;
   use crate::kernel::supervision::Directive;
+  use crate::kernel::supervision::RestartLimit;
   use crate::kernel::supervision::RestartWindow;
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::Arc;
@@ -2972,6 +2975,393 @@ mod stage4a {
     assert_eq!(log.iter().filter(|entry| *entry == "p:post_restart").count(), 1, "{log:?}");
     assert!(!system.is_actor_terminated(&parent));
     assert!(system.is_actor_terminated(&child));
+  }
+
+  // ----- a restart waits only for the children its parent stopped (#347)
+  //
+  // Pekko marks a child to wait for only in `Children.stop`, and only when
+  // the caller's own table holds the child (`dungeon/Children.scala:132-145`).
+  // A restart that keeps its children waits for the marked ones alone
+  // (`dungeon/FaultHandling.scala:114`). Design of #234, section 11.13.23.
+  //
+  // Every case has `g`, a top-level actor that `/user` restarts on `boom`,
+  // whose restart keeps its children; its children `x` (with a child `y`)
+  // and `s`. A case stops `x` (or makes it fail), tells `g` its `boom` with
+  // no `run_until_idle` in between, and runs once.
+
+  // The actor the `stop-target` message stops, filled in once it is spawned.
+  type Target = Arc<Mutex<Option<ActorRef>>>;
+
+  // The errors the respawn of a `post_restart` was refused with.
+  type Refusals = Arc<Mutex<Vec<InvalidActorNameException>>>;
+
+  // One of `g`, `x`, `s` and `y`. Records its hooks as `label:hook`. Its
+  // `pre_restart` keeps the children unless `stops_children_on_restart`, and
+  // its `post_restart` never runs `pre_start`.
+  #[derive(Clone)]
+  struct Member {
+    label: &'static str,
+    log: Log,
+    fail_on: Option<&'static str>,
+    target: Target,
+    child: Option<(Props, &'static str)>,
+    respawn: Option<(Props, &'static str)>,
+    refusals: Refusals,
+    stops_children_on_restart: bool,
+    strategy: Option<SupervisorStrategy>,
+  }
+
+  impl Member {
+    fn new(label: &'static str, log: &Log, target: &Target) -> Self {
+      Self {
+        label,
+        log: Arc::clone(log),
+        fail_on: None,
+        target: Arc::clone(target),
+        child: None,
+        respawn: None,
+        refusals: Arc::new(Mutex::new(Vec::new())),
+        stops_children_on_restart: false,
+        strategy: None,
+      }
+    }
+
+    fn props(&self) -> Props {
+      let member = self.clone();
+      Props::new(move || member.clone())
+    }
+
+    fn record(&self, what: &str) {
+      self.log.lock().unwrap().push(std::format!("{}:{what}", self.label));
+    }
+  }
+
+  impl Actor for Member {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      self.record("pre_start");
+      if let Some((props, name)) = self.child.clone() {
+        context.actor_of(props, name).expect("the name is free");
+      }
+    }
+
+    fn supervisor_strategy(&self) -> SupervisorStrategy {
+      self.strategy.clone().unwrap_or_else(SupervisorStrategy::default_strategy)
+    }
+
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      let Some(text) = message.downcast_ref::<&'static str>() else {
+        return;
+      };
+      if Some(*text) == self.fail_on {
+        panic!("{} fails on {text}", self.label);
+      }
+      match *text {
+        | "stop-target" => {
+          let target = self.target.lock().unwrap().clone().expect("the target is spawned");
+          context.stop(&target);
+        },
+        | "stop-self" => {
+          let me = context.self_ref();
+          context.stop(&me);
+        },
+        | "reply-stop" => {
+          let reply_to = context.dead_letters();
+          context.stop_and_reply_after_termination(reply_to, "bye");
+        },
+        | _ => {},
+      }
+    }
+
+    fn post_stop(&mut self) {
+      self.record("post_stop");
+    }
+
+    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+      self.record("pre_restart");
+      if self.stops_children_on_restart {
+        context.stop_children();
+        self.post_stop_with_context(context);
+      }
+    }
+
+    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+      self.record("post_restart");
+      if let Some((props, name)) = self.respawn.clone() {
+        let outcome = match context.actor_of(props, name) {
+          | Ok(_) => "ok",
+          | Err(refusal) => {
+            self.refusals.lock().unwrap().push(refusal);
+            "refused"
+          },
+        };
+        self.record(&std::format!("respawn {name} {outcome}"));
+      }
+    }
+  }
+
+  struct Family {
+    system: ActorSystem,
+    log: Log,
+    g: ActorRef,
+    x: ActorRef,
+    s: ActorRef,
+    refusals: Refusals,
+  }
+
+  // Starts `g`, `x`, `y` and `s`, runs until idle, and clears the log.
+  // `g_strategy` is the strategy `g` applies to its children, `x_strategy`
+  // the one `x` is spawned with, and `respawns_x` makes `g`'s `post_restart`
+  // try to start a child named `x` again.
+  fn family(
+    name: &str,
+    g_strategy: Option<SupervisorStrategy>,
+    x_strategy: SupervisorStrategy,
+    respawns_x: bool,
+  ) -> Family {
+    let mut system = with_catcher(name);
+    let log = new_log();
+    let target: Target = Arc::new(Mutex::new(None));
+    let y = Member::new("y", &log, &target);
+    let x = Member { fail_on: Some("boom-x"), child: Some((y.props(), "y")), ..Member::new("x", &log, &target) };
+    let s = Member { stops_children_on_restart: true, ..Member::new("s", &log, &target) };
+    let refusals: Refusals = Arc::new(Mutex::new(Vec::new()));
+    let g = Member {
+      fail_on: Some("boom"),
+      respawn: respawns_x.then(|| (x.props(), "x")),
+      refusals: Arc::clone(&refusals),
+      strategy: g_strategy,
+      ..Member::new("g", &log, &target)
+    };
+    let g = system.actor_of(g.props());
+    let x = system.downgrade().spawn_child(&g, x.props(), Some("x"), x_strategy);
+    *target.lock().unwrap() = Some(x.clone());
+    let s = system.downgrade().spawn_child(&g, s.props(), Some("s"), SupervisorStrategy::default_strategy());
+    system.run_until_idle();
+    log.lock().unwrap().clear();
+    Family { system, log, g, x, s, refusals }
+  }
+
+  fn count(log: &[String], entry: &str) -> usize {
+    log.iter().filter(|held| *held == entry).count()
+  }
+
+  // The premise of every case: `g` began its restart while `x` was still in
+  // its table. Were `x` gone first, a case would pass whether or not `g`'s
+  // table marked it. It leans on the order the hand-run dispatcher gives,
+  // not on Pekko.
+  fn assert_x_was_in_the_table_when_g_restarted(log: &[String]) {
+    assert!(
+      position(log, "g:pre_restart") < position(log, "y:post_stop"),
+      "`x` had gone before `g` began its restart: {log:?}"
+    );
+  }
+
+  // `g` ran its `post_restart` right after its `pre_restart`, with no wait
+  // for `x`, and `x` stopped once, after `y`, without a restart of its own.
+  // Pekko fixes only that the two hooks of `g` run back to back
+  // (`faultRecreate` goes on to `finishRecreate` at once); where the stops
+  // of `y` and `x` fall around them is the hand-run dispatcher's.
+  fn assert_g_did_not_wait_for_x(family: &Family, log: &[String]) {
+    assert_x_was_in_the_table_when_g_restarted(log);
+    assert_eq!(count(log, "g:pre_restart"), 1, "{log:?}");
+    assert_eq!(count(log, "g:post_restart"), 1, "{log:?}");
+    assert_eq!(
+      log.get(position(log, "g:pre_restart") + 1).map(String::as_str),
+      Some("g:post_restart"),
+      "`g` waited for a child it did not stop: {log:?}"
+    );
+    assert_eq!(count(log, "y:post_stop"), 1, "{log:?}");
+    assert_eq!(count(log, "x:post_stop"), 1, "{log:?}");
+    assert!(position(log, "y:post_stop") < position(log, "x:post_stop"), "{log:?}");
+    assert_eq!(count(log, "x:pre_restart"), 0, "`x` restarted: {log:?}");
+    assert_eq!(count(log, "x:post_restart"), 0, "`x` restarted: {log:?}");
+    assert!(family.system.is_actor_terminated(&family.x));
+  }
+
+  // `g` waited for `x`, which it stopped itself: of the lines of `g`, `x`
+  // and `y`, the stops come between the two hooks of `g`. Where the lines of
+  // `s` fall is not read.
+  fn assert_g_waited_for_x(family: &Family, log: &[String]) {
+    assert_x_was_in_the_table_when_g_restarted(log);
+    let of_g_x_and_y: Vec<&str> = log
+      .iter()
+      .map(String::as_str)
+      .filter(|entry| ["g:", "x:", "y:"].iter().any(|label| entry.starts_with(label)))
+      .collect();
+    assert_eq!(of_g_x_and_y, ["g:pre_restart", "y:post_stop", "x:post_stop", "g:post_restart"], "{log:?}");
+    assert!(family.system.is_actor_terminated(&family.x));
+  }
+
+  // R1
+  #[test]
+  fn a_restart_does_not_wait_for_a_child_the_system_stopped() {
+    let mut family = family("Mark347R1", None, SupervisorStrategy::default_strategy(), false);
+    family.system.stop(&family.x);
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    assert_g_did_not_wait_for_x(&family, &entries(&family.log));
+  }
+
+  // R2
+  #[test]
+  fn a_restart_does_not_wait_for_a_child_that_stopped_itself() {
+    let mut family = family("Mark347R2", None, SupervisorStrategy::default_strategy(), false);
+    family.x.tell("stop-self", family.x.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    assert_g_did_not_wait_for_x(&family, &entries(&family.log));
+  }
+
+  // R3. `s` keeps no mark of `x` either (`Children.scala:133`): were it
+  // marked, `s` would wait for `x` in its own restart and never finish it.
+  #[test]
+  fn a_restart_does_not_wait_for_a_child_its_sibling_stopped() {
+    let mut family = family("Mark347R3", None, SupervisorStrategy::default_strategy(), false);
+    family.s.tell("stop-target", family.s.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    let log = entries(&family.log);
+    assert_g_did_not_wait_for_x(&family, &log);
+    assert_eq!(count(&log, "s:pre_restart"), 1, "{log:?}");
+    assert_eq!(count(&log, "s:post_restart"), 1, "the restart of `s` did not finish: {log:?}");
+    assert!(!family.system.is_actor_terminated(&family.s));
+  }
+
+  // R4. The reply is fraktor's rule (`stop_and_reply`): it reaches the
+  // `reply_to`, here dead letters, once `x` has stopped and its watcher has
+  // been told. Its dead letter names `reply_to` as both sender and recipient.
+  #[test]
+  fn a_restart_does_not_wait_for_a_child_that_stopped_itself_with_a_reply() {
+    let mut family = family("Mark347R4", None, SupervisorStrategy::default_strategy(), false);
+    let (watch_log, dead_log) = (Arc::clone(&family.log), Arc::clone(&family.log));
+    // The sender and the recipient of each dead letter that carries a text.
+    let ends: Arc<Mutex<Vec<(ActorRef, ActorRef)>>> = Arc::new(Mutex::new(Vec::new()));
+    let collected_ends = Arc::clone(&ends);
+    let watcher = family.system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<Terminated>().is_some() {
+        watch_log.lock().unwrap().push(String::from("watcher:terminated"));
+      }
+    });
+    let collector = family.system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+      if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+        if let Some(text) = letter.message().downcast_ref::<&'static str>() {
+          dead_log.lock().unwrap().push(std::format!("dead:{text}"));
+          collected_ends.lock().unwrap().push((letter.sender().clone(), letter.recipient().clone()));
+        }
+      }
+    });
+    family.system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("a collector");
+    family.system.watch(&watcher, &family.x);
+
+    family.x.tell("reply-stop", family.x.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    let log = entries(&family.log);
+    assert_g_did_not_wait_for_x(&family, &log);
+    assert_eq!(log.iter().filter(|entry| entry.starts_with("dead:")).count(), 1, "{log:?}");
+    assert!(position(&log, "x:post_stop") < position(&log, "watcher:terminated"), "{log:?}");
+    assert!(position(&log, "watcher:terminated") < position(&log, "dead:bye"), "{log:?}");
+    let reply_to = family.system.dead_letters();
+    assert_eq!(*ends.lock().unwrap(), [(reply_to.clone(), reply_to)], "the sender and the recipient of the reply");
+  }
+
+  // R5: a `PoisonPill` stops `x` from its own queue, which marks nothing
+  // (`ActorCell.scala:595`). It already holds.
+  #[test]
+  fn a_restart_does_not_wait_for_a_child_a_poison_pill_stopped() {
+    let mut family = family("Mark347R5", None, SupervisorStrategy::default_strategy(), false);
+    family.x.tell("PoisonPill", family.x.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    assert_g_did_not_wait_for_x(&family, &entries(&family.log));
+  }
+
+  // R6. `g` did not wait for `x`, so `x` still holds its name when the
+  // `post_restart` of `g` runs, and a new child of that name is refused as not
+  // unique, as Pekko refuses it (`dungeon/ChildrenContainer.scala:142-144`).
+  #[test]
+  fn a_child_the_system_stopped_still_holds_its_name_in_the_post_restart() {
+    let mut family = family("Mark347R6", None, SupervisorStrategy::default_strategy(), true);
+    family.system.stop(&family.x);
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    let log = entries(&family.log);
+    assert_x_was_in_the_table_when_g_restarted(&log);
+    assert_eq!(count(&log, "g:respawn x ok"), 0, "the name of `x` was free: {log:?}");
+    assert_eq!(count(&log, "g:respawn x refused"), 1, "{log:?}");
+    assert_eq!(
+      *family.refusals.lock().unwrap(),
+      [InvalidActorNameException::name_taken("x")],
+      "`x` was refused for another reason than its name being held"
+    );
+    assert_g_did_not_wait_for_x(&family, &log);
+  }
+
+  // K1: `g` stops `x` itself in its `receive`.
+  #[test]
+  fn a_restart_waits_for_a_child_the_parent_stopped() {
+    let mut family = family("Mark347K1", None, SupervisorStrategy::default_strategy(), false);
+    family.g.tell("stop-target", family.g.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    assert_g_waited_for_x(&family, &entries(&family.log));
+  }
+
+  // K3: `g` decides Stop for the failure of `x` (`actor/FaultHandling.scala:677`).
+  // The `boom-x` goes first, so that `g` decides it before it fails itself:
+  // a failing `g` would keep the `Failed` until after its restart.
+  #[test]
+  fn a_restart_waits_for_a_child_the_parent_decided_to_stop() {
+    let stop = SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Stop);
+    let mut family = family("Mark347K3", Some(stop), SupervisorStrategy::default_strategy(), false);
+    family.x.tell("boom-x", family.x.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    assert_g_waited_for_x(&family, &entries(&family.log));
+  }
+
+  // K4: an all-for-one Stop of `g` stops `x` and `s` (`actor/FaultHandling.scala:565`).
+  #[test]
+  fn a_restart_waits_for_the_children_an_all_for_one_stop_stopped() {
+    let stop = SupervisorStrategy::all_for_one(10, RestartWindow::Unbounded).with_decider(|_, _| Directive::Stop);
+    let mut family = family("Mark347K4", Some(stop), SupervisorStrategy::default_strategy(), false);
+    family.x.tell("boom-x", family.x.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    assert_g_waited_for_x(&family, &entries(&family.log));
+    assert!(family.system.is_actor_terminated(&family.s));
+  }
+
+  // K5: the first `boom-x` restarts `x`; the second, within the same window,
+  // finds no restart left and stops it (`actor/FaultHandling.scala:677`).
+  // The clock does not move.
+  #[test]
+  fn a_restart_waits_for_a_child_stopped_for_lack_of_a_restart() {
+    let window =
+      SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(Duration::from_secs(60)));
+    let mut family = family("Mark347K5", None, window, false);
+    family.x.tell("boom-x", family.x.clone());
+    family.system.run_until_idle();
+    let first = entries(&family.log);
+    assert_eq!(count(&first, "x:pre_restart"), 1, "the first failure was not a restart: {first:?}");
+    assert_eq!(count(&first, "x:post_restart"), 1, "the first failure was not a restart: {first:?}");
+    assert_eq!(count(&first, "y:post_stop"), 0, "the restart of `x` stopped `y`: {first:?}");
+    family.log.lock().unwrap().clear();
+
+    family.x.tell("boom-x", family.x.clone());
+    family.g.tell("boom", family.g.clone());
+    family.system.run_until_idle();
+
+    assert_g_waited_for_x(&family, &entries(&family.log));
   }
 }
 
