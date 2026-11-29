@@ -20,7 +20,8 @@ Apache Pekko v2.0.0 のテストスイートを正とする Rust 移植の共通
 - 完了判定は `ledger/tools/rollup.py --goal <ゴールID>` の終了コードで行う
 ## クレート構成
 - ライブラリ本体の Pekko モジュールは1対1で `crates/` のクレートにする
-- 移植テストはクレートの `tests/` 配下に、ノード1件＝ファイル1件で置く。冒頭に出典のパスを残す。例外：内部 API を呼ぶケースは単体テストに置き、台帳の `rust.cases_outside_test_file` に書く
+- 移植テストはクレートの `tests/` 配下に、ノード1件＝ファイル1件で置く。冒頭に出典のパスを残す。内部 API を呼ぶケースはクレート内の単体テストに置き、台帳の `rust.cases_outside_test_file` に `{case, file, test}` を書く。`case` は原典の「見出し: ケース名」、`file` は `src/` 配下の `*_test.rs` へのリポジトリ相対パス、`test` はそのファイル内のモジュール相対の関数名とする。関数の直前に原典の見出しとケース名をコメントで残す
+- 主ファイルで数えない関数は、1本ずつ `rust.tests_not_counted` に `{test, kind, reason}` を書く。`test` は主ファイル内のモジュール相対の関数名、`kind` は `auxiliary`、`deferred`、`split` のいずれか。`reason` には判断の根拠となる issue 番号またはリポジトリ内の決定記録と、その判断がこの関数に当たる理由を書く。`split` では原典ケースと数える代表関数も記す（[台帳仕様](../../../docs/decisions/ledger-schema-draft.md)）
 - 各クレートは kernel（非依存）と adaptor（std 実装）に分ける。kernel は Clock や Scheduler の port 越しに触れ、実装は adaptor が持つ
 - write_scope の外は書かない。範囲外が必要になったら、広げず報告して止まる
 - syn チェッカー（tools/syn-check）のルールを後出しにしない。workflow rule `fraktor-coding-rules` で実装前に示す。ルールの正はチェッカー側
