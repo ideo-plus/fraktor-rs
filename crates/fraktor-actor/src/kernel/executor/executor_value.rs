@@ -173,7 +173,9 @@ enum WaitReason {
   /// stopped have gone (Pekko's `faultRecreate`).
   Recreation(RestartCause),
   /// The parent itself stops, and finishes once every child has gone
-  /// (Pekko's `terminate`).
+  /// (Pekko's `terminate`). An actor waiting in this reason is only
+  /// suspended: it is not in the child-waiting state that sets system
+  /// messages aside (state 2).
   Termination,
 }
 
@@ -240,6 +242,15 @@ impl ParentEntry {
   /// Returns whether the parent stops (Pekko's `isTerminating`).
   fn is_terminating(&self) -> bool {
     matches!(self.waiting, Some(WaitReason::Termination))
+  }
+
+  /// Returns whether the parent waits for its children (Pekko's
+  /// `waitingForChildrenOrNull`, `dungeon/Children.scala:203-206`).
+  /// `WaitingForChildren` is `Creation` and `Recreation` only; an actor
+  /// that waits in `Termination` is only suspended
+  /// (`dungeon/ChildrenContainer.scala:58-60`).
+  fn waits_for_children(&self) -> bool {
+    matches!(self.waiting, Some(WaitReason::Creation | WaitReason::Recreation(_)))
   }
 
   /// Counts `child` among the children that are to die, when the table holds
@@ -2290,8 +2301,10 @@ impl Executor {
   ///
   /// A message the actor may not take yet is set aside in the actor's
   /// system stash: a suspended actor takes no `Failed`, and an actor that
-  /// waits for its children takes no `Suspend`, `Resume`, `Recreate`, or
-  /// `Failed`. `Create`, `Terminate`, and `ChildTerminated` are always
+  /// waits for its children in `Creation` or `Recreation` takes no
+  /// `Suspend`, `Resume`, `Recreate`, or `Failed`. An actor that waits in
+  /// `Termination` is in the suspended state and sets aside `Failed`
+  /// only. `Create`, `Terminate`, and `ChildTerminated` are always
   /// taken. After each message the state is read again, and when it has
   /// gone down the messages set aside come back in the order they came,
   /// before the rest of the queue, and are judged again as they are
@@ -2328,11 +2341,13 @@ impl Executor {
 
   /// Returns how much of its system queue `cell` must set aside: nothing
   /// while it runs free, `Failed` only while it is suspended, and the
-  /// wider set while it waits for its children (Pekko's
-  /// `calculateState`). The suspend count is read from the mailbox, which
-  /// is the one place that keeps it.
+  /// wider set while it waits for its children in `Creation` or
+  /// `Recreation` (Pekko's `calculateState`). An actor that waits in
+  /// `Termination` is only suspended, so it sets aside `Failed` only.
+  /// The suspend count is read from the mailbox, which is the one place
+  /// that keeps it.
   fn stash_state(&self, cell: &ActorCell, mailbox: &Mailbox<ActorCell>) -> u8 {
-    if self.is_waiting(&cell.self_ref()) {
+    if self.parent_entry(&cell.self_ref()).is_some_and(ParentEntry::waits_for_children) {
       2
     } else if mailbox.suspend_count() > 0 {
       1
@@ -2489,19 +2504,23 @@ impl Executor {
   /// Handles `Terminate` (Pekko's `FaultHandling.terminate`, section
   /// 11.12.3).
   ///
-  /// An actor that already stops does nothing. Otherwise it stops watching
-  /// every actor it watches (T1, Pekko's `unwatchWatchedActors`), asks every
-  /// child to stop, and with children left waits for them suspended, so that
-  /// it takes no normal message meanwhile; without, it finishes at once.
+  /// An actor that already stops asks every child to stop again and adds
+  /// no suspend. Otherwise it stops watching every actor it watches (T1,
+  /// Pekko's `unwatchWatchedActors`), asks every child to stop, and with
+  /// children left waits for them suspended, so that it takes no normal
+  /// message meanwhile; without, it finishes at once.
   fn handle_terminate(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
     let self_ref = cell.self_ref();
-    if self.is_terminating(&self_ref) {
-      return;
-    }
+    // Pekko's terminate (dungeon/FaultHandling.scala:180-211) asks every
+    // child to stop each time, also in an actor that already stops (:188),
+    // and adds the suspend only the first time (:198-205).
+    let was_terminating = self.is_terminating(&self_ref);
     self.clear_receive_timeout(self_ref.key());
     self.unwatch_all_of(&self_ref);
     if self.stop_children_and_wait(&self_ref, WaitReason::Termination) {
-      mailbox.suspend();
+      if !was_terminating {
+        mailbox.suspend();
+      }
       return;
     }
     self.finish_terminate(cell);
@@ -4306,7 +4325,11 @@ impl Executor {
   ///
   /// A `Recreate` answers a suspend, so the mailbox is suspended when
   /// this runs. An actor without an instance goes to the retry of its
-  /// start instead. The children the restart keeps are read from the
+  /// start instead, also while it stops: that check comes before the
+  /// not-normal check in Pekko (`dungeon/FaultHandling.scala:93-96`). An
+  /// actor that still waits, which in practice is an actor that stops,
+  /// does not restart: it only matches its suspend count through
+  /// `fault_resume`. The children the restart keeps are read from the
   /// table by the second half, so a child the old instance starts in its
   /// `pre_restart`, and a child a child-terminated hook starts while the
   /// restart waits, are among them. The stash goes back to the mailbox,
@@ -4326,6 +4349,13 @@ impl Executor {
       return;
     }
     let target = cell.self_ref();
+    if self.is_waiting(&target) {
+      // Pekko's faultRecreate for an actor that is not normal
+      // (dungeon/FaultHandling.scala:115-117): one suspend is undone and the
+      // children are resumed without the cause; the actor goes on with its stop.
+      self.fault_resume(cell, mailbox, false);
+      return;
+    }
     self.unstash_all(&target);
     let reason = self.failure_reason(&target, cause.cause_name, &cause.message);
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);

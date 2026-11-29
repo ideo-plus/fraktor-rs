@@ -113,8 +113,12 @@ MUTANTS = [
        "    val x1 = updA(x, n, y => { ...y, suspend: if (start) y.suspend else y.suspend + 1, failed:")],
      20, 10000, True),
     ("stashOnlyWhileSuspended", "unstashIfDown never gives back what the run kept aside",
-     [("    if (isOpen(x, n) and stateOf(a) < before and a.stash.length() > 0)", "    if (false)")],
+     [("    if (isOpen(x, n) and stateOf(md, a) < before and a.stash.length() > 0)", "    if (false)")],
      20, 10000, True),
+    ("undoneStopStaysSuspended", "finishCreate undoes every suspend of an actor whose stop it undid (#348)",
+     [("create(md, updA(x1, n, y => { ...y, suspend: less(y.suspend), failed:",
+       "create(md, updA(x1, n, y => { ...y, suspend: if (y.undone > 0) 0 else less(y.suspend), failed:")],
+     40, 20000, True),
     ("postStopOnce", "both guards of a closed mailbox go (sendSys and runSys)", [SEND_GUARD, RUN_GUARD], 30, 20000, True),
     ("postStopOnce", "only the guard of sendSys goes", [SEND_GUARD], 30, 20000, False),
     ("postStopOnce", "only the guard of runSys goes", [RUN_GUARD], 30, 20000, False),
@@ -230,19 +234,22 @@ LABELS = '''
     val a = act(w, n)
     val m = if (a.sys.length() > 0) a.sys.head() else Create
     if (a.sys.length() == 0) "sys_nothing"
-    else if (shouldStash(mode, m, stateOf(a))) "sys_keepAside"
+    else if (shouldStash(mode, m, stateOf(mode, a))) "sys_keepAside"
     else match m {
       | Create =>
         if (a.wait == WTermination or a.handledCreate) "sys_createSkipped"
         else if (not(ok) and w.b.fails > 0) "sys_createFails" else "sys_createOk"
       | Terminate =>
-        if (a.wait == WTermination) "sys_terminateSkipped"
+        if (a.wait == WTermination) "sys_terminateAgainStopsTheChildren"
         else if (a.children.size() > 0) "sys_terminateWaits" else "sys_terminateCloses"
       | Resume(byFailure) =>
-        if (not(a.inst)) "sys_resumeWithoutInstance" else if (byFailure) "sys_resumeWithCause" else "sys_resumeWithoutCause"
+        if (not(a.inst) and a.wait == WTermination) "sys_resumeUndoesAStop"
+        else if (not(a.inst)) "sys_resumeWithoutInstance" else if (byFailure) "sys_resumeWithCause" else "sys_resumeWithoutCause"
       | Suspend => "sys_suspend"
       | Recreate =>
-        if (not(a.inst)) (if (a.children.size() > 0) "sys_recreateWithoutInstanceWaits" else "sys_recreateWithoutInstanceCreates")
+        if (not(a.inst) and a.wait == WTermination) "sys_recreateUndoesAStop"
+        else if (a.wait == WTermination) "sys_recreateWhileTerminatingResumes"
+        else if (not(a.inst)) (if (a.children.size() > 0) "sys_recreateWithoutInstanceWaits" else "sys_recreateWithoutInstanceCreates")
         else if (d == DEscalate)
           (if (a.toDie.union(if (stopKids) a.children else Set()).size() > 0) "sys_recreatePreRestartPanicsWaits"
            else if (not(ok) and w.b.fails > 0) "sys_recreatePreRestartPanicsPostRestartFails"
@@ -301,12 +308,20 @@ DEEP_STATES = {
     "deep_guardianDownUnderAFailedStart": 'w.guardianDown and ACTORS.exists(n => phaseOf(n) == StartFailed)',
     "deep_functionRefRoot": 'w.fnRoot',
     # #347: a parent holds a child it stopped itself while it waits for
-    # nothing (the Stop of a decision; Pekko's UserRequest container), and a
-    # child that stops keeps the Recreate of a restart that did not wait for
-    # it (stopped by anyone but its parent).
+    # nothing (the Stop of a decision; Pekko's UserRequest container).
     "deep_marksAChildWithoutWaiting": 'ACTORS.exists(n => act(w, n).toDie.size() > 0 and act(w, n).wait == WNone)',
-    "deep_aStoppingChildKeepsARecreate":
-        'ACTORS.exists(n => act(w, n).wait == WTermination and act(w, n).stash.select(m => m == Recreate).length() > 0)',
+    # #348: an actor that stops holds a system message other than Failed
+    # aside (0 in Fixed: Termination is state 1), a retried start undid a
+    # stop, the actor so created again is open, and an actor waits for it.
+    "deep_aStoppingActorKeepsMoreThanFailed":
+        'ACTORS.exists(n => act(w, n).wait == WTermination and act(w, n).stash.select(m => not(isFailed(m))).length() > 0)',
+    "deep_anUndoneStop": 'ACTORS.exists(n => act(w, n).undone > 0)',
+    "deep_createdAgainAfterAnUndoneStop": 'ACTORS.exists(n => act(w, n).undone > 0 and act(w, n).inst)',
+    "deep_waitsForAnUndoneStop":
+        'ACTORS.exists(n => act(w, n).wait != WNone and act(w, n).toDie.exists(c => act(w, c).undone > 0))',
+    # #348: a stop came after the undo (the actor itself or one above it
+    # handled a Terminate since), which ends the actor created again.
+    "deep_stoppedAfterAnUndoneStop": 'ACTORS.exists(n => act(w, n).undone > 0 and act(w, n).stoppedSinceUndo)',
 }
 
 
