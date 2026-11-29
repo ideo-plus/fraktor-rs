@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Regression cases for the delivery of FSM timer messages (#369).
+//
+// These are not ported from a Pekko test file and are not counted in the
+// ledger. The inputs and expectations are those of
+// docs/design/issue-369-fsm-timer-sender.md, sections 2, 4, and 6, which read
+// Pekko v2.0.0:
+//
+// - A named timer is scheduled without a sender (`FSM.scala:141-151`), so its
+//   state function sees the dead letters as `sender()`, and the machine alone
+//   receives the message: it is not passed on to the actor whose event started
+//   the timer, nor to anyone else.
+// - An accepted named mark hands its message to the current state function once
+//   (`FSM.scala:822-833,858-871`).
+// - A mark of an old generation is dropped (`FSM.scala:822-823`).
+// - The state timer is scheduled by the machine itself (`FSM.scala:901-904`,
+//   whose implicit sender is `self`, `Actor.scala:518`), so its mark has the
+//   machine as its sender.
+// - A stopped mailbox hands each queued envelope to the dead letters with the
+//   sender it carries (`Mailbox.scala:422-426,1052-1055`), which is the
+//   corrected premise of #377.
+//
+// The requester (the actor whose event starts a timer), the reporter (the
+// actor a state function tells explicitly), and the machine are three
+// different actors. Every case runs on a manual clock.
+
+use core::time::Duration;
+
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::{ActorContext, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::Clock;
+
+const SPEC_SYSTEM_NAME: &str = "FsmTimerSenderTest";
+
+/// The delay of every timer that a case lets come due on the manual clock.
+const DELAY: Duration = Duration::from_millis(40);
+
+#[derive(Clone)]
+struct ManualClock(Arc<AtomicU64>);
+
+impl ManualClock {
+  fn new() -> Self {
+    Self(Arc::new(AtomicU64::new(Duration::from_secs(1).as_nanos() as u64)))
+  }
+
+  fn advance(&self, by: Duration) {
+    self.0.fetch_add(by.as_nanos() as u64, Ordering::SeqCst);
+  }
+}
+
+impl Clock for ManualClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.0.load(Ordering::SeqCst))
+  }
+}
+
+type Received<T> = Arc<Mutex<Vec<T>>>;
+
+/// Returns an actor that records every message of type `T` it is sent.
+fn recorder<T>(system: &mut ActorSystem, name: &str) -> (ActorRef, Received<T>)
+where
+  T: Clone + Send + Sync + 'static,
+{
+  let received: Received<T> = Received::default();
+  let sink = received.clone();
+  let actor = system.function_ref(name, move |_: &ActorRef, message: Message| {
+    if let Some(value) = message.downcast_ref::<T>() {
+      sink.lock().unwrap().push(value.clone());
+    }
+  });
+  (actor, received)
+}
+
+/// A system on a manual clock, with a requester that records the name of the
+/// type of everything it is sent, and a record of every `DeadLetter`.
+struct World {
+  system: ActorSystem,
+  clock: ManualClock,
+  requester: ActorRef,
+  requester_received: Received<String>,
+  dead: Received<DeadLetter>,
+}
+
+impl World {
+  fn new() -> Self {
+    let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+    let clock = ManualClock::new();
+    system.set_clock(Arc::new(clock.clone()));
+    let (collector, dead) = recorder::<DeadLetter>(&mut system, "collector");
+    system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("the collector subscribes");
+    let requester_received: Received<String> = Received::default();
+    let sink = requester_received.clone();
+    let requester = system.function_ref("requester", move |_: &ActorRef, message: Message| {
+      sink.lock().unwrap().push(message.display_text());
+    });
+    Self { system, clock, requester, requester_received, dead }
+  }
+
+  fn spawn<F>(&mut self, factory: F) -> ActorRef
+  where
+    F: Fn() -> Fsm<u8, u32> + Send + Sync + 'static,
+  {
+    let machine = self.system.actor_of(Props::new(factory));
+    self.system.run_until_idle();
+    machine
+  }
+
+  /// Sends `event` from the requester and delivers everything that follows
+  /// without moving the clock.
+  fn request<M: Send + Sync + 'static>(&mut self, machine: &ActorRef, event: M) {
+    machine.tell(event, self.requester.clone());
+    self.system.run_until_idle();
+  }
+
+  fn advance(&mut self, by: Duration) {
+    self.clock.advance(by);
+    self.system.run_until_idle();
+  }
+
+  fn requester_received(&self) -> Vec<String> {
+    self.requester_received.lock().unwrap().clone()
+  }
+
+  fn dead_letters(&self) -> Vec<DeadLetter> {
+    self.dead.lock().unwrap().clone()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// A named timer's message stays with the machine, and its sender is the dead
+// letters.
+// ---------------------------------------------------------------------------
+
+/// The requester's event that starts a timer. It is not a text, so that no
+/// state name matches it.
+#[derive(Clone, Copy, Debug)]
+struct Start;
+
+/// The message of the timer.
+#[derive(Clone, Copy, Debug)]
+struct Tick;
+
+/// What a state function that handles a timer's message tells the reporter: the
+/// `sender()` it saw.
+#[derive(Clone)]
+struct Processed {
+  sender: ActorRef,
+}
+
+/// State 0 starts the single timer "tick" on `Start`, and on `Tick` tells the
+/// reporter and moves to state 1 without cancelling anything.
+fn reporting_machine(reporter: ActorRef, delay: Duration) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, 0);
+  fsm.when(0, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<Start>() {
+      view.start_single_timer("tick", Message::new(Tick), delay);
+      return Some(FsmState::stay());
+    }
+    if event.is::<Tick>() {
+      let sender = context.sender();
+      context.tell(&reporter, Processed { sender });
+      return Some(FsmState::goto(1));
+    }
+    None
+  });
+  fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+    Some(FsmState::stay())
+  });
+  fsm
+}
+
+/// What one run of `reporting_machine` showed once every delivery was done.
+struct NamedDelivery {
+  world: World,
+  machine: ActorRef,
+  reports: Vec<Processed>,
+}
+
+/// Starts the timer with `delay` from the requester and runs until the timer's
+/// message and everything it caused have been delivered.
+fn deliver_named_timer(delay: Duration) -> NamedDelivery {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let machine = world.spawn(move || reporting_machine(reporter.clone(), delay));
+  world.request(&machine, Start);
+  if !delay.is_zero() {
+    assert!(reports.lock().unwrap().is_empty(), "the timer fired before its deadline");
+    world.advance(delay);
+  }
+  let reports = reports.lock().unwrap().clone();
+  NamedDelivery { world, machine, reports }
+}
+
+fn assert_reported_once(delay: Duration) {
+  let delivery = deliver_named_timer(delay);
+  assert_eq!(delivery.reports.len(), 1, "the reporter was not told exactly once");
+}
+
+fn assert_sender_is_dead_letters(delay: Duration) {
+  let delivery = deliver_named_timer(delay);
+  let sender = &delivery.reports.first().expect("the state function handled the timer's message").sender;
+  assert_eq!(
+    sender.path().to_string(),
+    delivery.world.system.dead_letters().path().to_string(),
+    "the state function saw another sender() for the named timer's message"
+  );
+  assert!(*sender == delivery.world.system.dead_letters(), "sender() is not the dead letters handle");
+}
+
+fn assert_requester_receives_nothing(delay: Duration) {
+  let delivery = deliver_named_timer(delay);
+  assert_eq!(delivery.reports.len(), 1, "the state function did not handle the timer's message");
+  assert_eq!(
+    delivery.world.requester_received(),
+    Vec::<String>::new(),
+    "the requester was sent the named timer's message"
+  );
+}
+
+/// A forward to the dead letters in place of the requester shows here: the
+/// machine would be the sender of a `Tick` that nobody receives.
+fn assert_no_dead_letter_tick_from_the_machine(delay: Duration) {
+  let mut delivery = deliver_named_timer(delay);
+  assert_eq!(delivery.reports.len(), 1, "the state function did not handle the timer's message");
+  let ticks_from_the_machine = |world: &World, machine: &ActorRef| {
+    world.dead_letters().iter().filter(|letter| letter.sender() == machine && letter.message().is::<Tick>()).count()
+  };
+  assert_eq!(
+    ticks_from_the_machine(&delivery.world, &delivery.machine),
+    0,
+    "the machine sent the timer's message to the dead letters"
+  );
+
+  // The positive control: the record does see such a letter.
+  delivery.world.system.dead_letters().tell(Tick, delivery.machine.clone());
+  delivery.world.system.run_until_idle();
+  assert_eq!(ticks_from_the_machine(&delivery.world, &delivery.machine), 1, "the record misses dead letters");
+}
+
+#[test]
+fn a_zero_delay_named_timer_is_processed_once() {
+  assert_reported_once(Duration::ZERO);
+}
+
+#[test]
+fn a_zero_delay_named_timer_has_the_dead_letters_as_its_sender() {
+  assert_sender_is_dead_letters(Duration::ZERO);
+}
+
+#[test]
+fn a_zero_delay_named_timer_message_does_not_reach_the_requester() {
+  assert_requester_receives_nothing(Duration::ZERO);
+}
+
+#[test]
+fn a_zero_delay_named_timer_message_is_not_sent_on_to_the_dead_letters() {
+  assert_no_dead_letter_tick_from_the_machine(Duration::ZERO);
+}
+
+#[test]
+fn a_delayed_named_timer_is_processed_once() {
+  assert_reported_once(DELAY);
+}
+
+#[test]
+fn a_delayed_named_timer_has_the_dead_letters_as_its_sender() {
+  assert_sender_is_dead_letters(DELAY);
+}
+
+#[test]
+fn a_delayed_named_timer_message_does_not_reach_the_requester() {
+  assert_requester_receives_nothing(DELAY);
+}
+
+#[test]
+fn a_delayed_named_timer_message_is_not_sent_on_to_the_dead_letters() {
+  assert_no_dead_letter_tick_from_the_machine(DELAY);
+}
+
+// ---------------------------------------------------------------------------
+// One accepted named mark is one call of a state function.
+// ---------------------------------------------------------------------------
+
+/// The timer's message is the text `1`, which also reads as the name of the
+/// state the machine moves to when it handles it. Each state tells the
+/// reporter when it sees the text.
+fn state_naming_machine(reporter: ActorRef) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.with_state_display();
+  fsm.start_with(0, 0);
+  let from_zero = reporter.clone();
+  fsm.when(0, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+    match *event.downcast_ref::<&'static str>()? {
+      | "arm" => {
+        view.start_single_timer("named", Message::new("1"), DELAY);
+        Some(FsmState::stay())
+      },
+      | "1" => {
+        context.tell(&from_zero, "seen in 0");
+        Some(FsmState::goto(1))
+      },
+      | _ => None,
+    }
+  });
+  fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.downcast_ref::<&'static str>() == Some(&"1") {
+      context.tell(&reporter, "seen in 1");
+    }
+    Some(FsmState::stay())
+  });
+  fsm
+}
+
+#[test]
+fn a_named_timer_message_that_names_the_next_state_is_handled_once() {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<&'static str>(&mut world.system, "reporter");
+  let machine = world.spawn(move || state_naming_machine(reporter.clone()));
+  world.request(&machine, "arm");
+
+  world.advance(DELAY);
+  assert_eq!(*reports.lock().unwrap(), ["seen in 0"], "the timer's message was not handed over exactly once");
+
+  // The positive control: the machine is in state 1, whose function reports
+  // the same text when an ordinary message carries it.
+  world.request(&machine, "1");
+  assert_eq!(reports.lock().unwrap().last(), Some(&"seen in 1"));
+}
+
+// ---------------------------------------------------------------------------
+// A mark of an old generation is dropped.
+// ---------------------------------------------------------------------------
+
+/// On `Start` the machine starts "named" with no delay, cancels it, and starts
+/// it again with `DELAY` and another message, and tells nobody. It sets
+/// `started` instead, which makes no work for any actor. It tells the reporter
+/// every text it is handed afterwards.
+fn restarting_timer_machine(reporter: ActorRef, started: Arc<AtomicBool>) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, 0);
+  fsm.when(0, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<Start>() {
+      view.start_single_timer("named", Message::new("old"), Duration::ZERO);
+      view.cancel_timer("named");
+      view.start_single_timer("named", Message::new("new"), DELAY);
+      started.store(true, Ordering::SeqCst);
+      return Some(FsmState::stay());
+    }
+    let text = *event.downcast_ref::<&'static str>()?;
+    context.tell(&reporter, text);
+    Some(FsmState::stay())
+  });
+  fsm
+}
+
+// The auxiliary check of FSMTimingSpec "A Finite State Machine" must
+// "correctly cancel a named timer" (`:102-113`, state function `:237-251`),
+// which waits for `mailbox.hasMessages` before it cancels. It is not a port of
+// that case: the zero delay queues the old mark, and the manual clock holds the
+// new timer back.
+#[test]
+fn a_queued_mark_of_a_cancelled_named_timer_does_not_deliver_the_new_timer() {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<&'static str>(&mut world.system, "reporter");
+  let started = Arc::new(AtomicBool::new(false));
+  let flag = started.clone();
+  let machine = world.spawn(move || restarting_timer_machine(reporter.clone(), flag.clone()));
+  assert!(!world.system.run_one(), "the machine had work before the start");
+
+  machine.tell(Start, world.requester.clone());
+  assert!(world.system.run_one(), "the start was not delivered");
+  assert!(started.load(Ordering::SeqCst), "the first delivery was not the start");
+
+  // The clock has not moved, and the start made no work but the old mark.
+  assert!(world.system.run_one(), "the mark of the cancelled timer was not queued");
+  assert!(!world.system.run_one(), "more than the old mark was queued");
+  assert_eq!(*reports.lock().unwrap(), Vec::<&str>::new(), "an old mark delivered a message before the deadline");
+  assert_eq!(world.requester_received(), Vec::<String>::new(), "an old mark reached the requester");
+
+  world.advance(DELAY);
+  assert_eq!(*reports.lock().unwrap(), ["new"], "the new timer did not deliver its message exactly once");
+  assert_eq!(world.requester_received(), Vec::<String>::new(), "the requester was sent the new timer's message");
+}
+
+// ---------------------------------------------------------------------------
+// The state timer is the machine's own.
+// ---------------------------------------------------------------------------
+
+/// On `Start` state 0 moves to state 1 with a state timeout of `timeout`. State
+/// 1 tells the reporter the `sender()` of its `StateTimeout`.
+fn state_timeout_machine(reporter: ActorRef, timeout: Duration) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, 0);
+  fsm.when(0, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+    event.is::<Start>().then(|| FsmState::goto(1).for_max(FsmTimeout::After(timeout)))
+  });
+  fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<StateTimeout>() {
+      let sender = context.sender();
+      context.tell(&reporter, Processed { sender });
+      return Some(FsmState::goto(0));
+    }
+    None
+  });
+  fsm
+}
+
+fn assert_state_timeout_sender_is_the_machine(timeout: Duration) {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let machine = world.spawn(move || state_timeout_machine(reporter.clone(), timeout));
+  world.request(&machine, Start);
+  if !timeout.is_zero() {
+    assert!(reports.lock().unwrap().is_empty(), "the state timeout fired before its deadline");
+    world.advance(timeout);
+  }
+
+  let reports = reports.lock().unwrap().clone();
+  assert_eq!(reports.len(), 1, "the state timeout did not fire exactly once");
+  assert_eq!(reports[0].sender.path().to_string(), machine.path().to_string());
+  assert!(reports[0].sender == machine, "sender() is not the machine itself");
+  assert_eq!(world.requester_received(), Vec::<String>::new());
+}
+
+#[test]
+fn a_zero_state_timeout_has_the_machine_as_its_sender() {
+  assert_state_timeout_sender_is_the_machine(Duration::ZERO);
+}
+
+#[test]
+fn a_delayed_state_timeout_has_the_machine_as_its_sender() {
+  assert_state_timeout_sender_is_the_machine(DELAY);
+}
+
+// ---------------------------------------------------------------------------
+// #377: the sender of a timer mark that is still queued when the machine stops.
+// ---------------------------------------------------------------------------
+
+/// Sends `Start` to `machine`, whose handler queues exactly one timer mark,
+/// stops the machine before the mark is handled, and returns the one dead
+/// letter addressed to it.
+fn dead_letter_of_the_queued_mark(world: &mut World, machine: &ActorRef) -> DeadLetter {
+  machine.tell(Start, world.requester.clone());
+  assert!(world.system.run_one(), "the start was not delivered");
+  assert!(world.system.await_envelope(Duration::ZERO), "no mark was queued behind the start");
+  assert!(world.dead_letters().is_empty(), "a dead letter came before the stop");
+
+  world.system.stop(machine);
+  world.system.run_until_idle();
+  assert!(world.system.is_actor_terminated(machine));
+
+  let mut letters: Vec<DeadLetter> =
+    world.dead_letters().into_iter().filter(|letter| letter.recipient() == machine).collect();
+  assert_eq!(letters.len(), 1, "the queued mark did not become one dead letter");
+  assert!(!letters[0].message().is::<Start>(), "the start was still queued at the stop");
+  letters.remove(0)
+}
+
+#[test]
+fn a_named_mark_queued_at_the_stop_is_a_dead_letter_from_the_dead_letters() {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let machine = world.spawn(move || reporting_machine(reporter.clone(), Duration::ZERO));
+
+  let letter = dead_letter_of_the_queued_mark(&mut world, &machine);
+
+  assert!(reports.lock().unwrap().is_empty(), "the mark was handled before the stop");
+  assert_eq!(letter.sender().path().to_string(), world.system.dead_letters().path().to_string());
+  assert!(*letter.sender() == world.system.dead_letters(), "the sender is not the dead letters handle");
+}
+
+#[test]
+fn a_state_timeout_mark_queued_at_the_stop_is_a_dead_letter_from_the_machine() {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let machine = world.spawn(move || state_timeout_machine(reporter.clone(), Duration::ZERO));
+
+  let letter = dead_letter_of_the_queued_mark(&mut world, &machine);
+
+  assert!(reports.lock().unwrap().is_empty(), "the mark was handled before the stop");
+  assert_eq!(letter.sender().path().to_string(), machine.path().to_string());
+  assert!(*letter.sender() == machine, "the sender is not the machine itself");
+}

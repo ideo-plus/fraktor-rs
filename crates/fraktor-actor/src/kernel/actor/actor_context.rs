@@ -451,9 +451,7 @@ impl<'a> ActorContext<'a> {
     instance_id: u64,
   ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
-    let sender = self.sender();
-    let request =
-      crate::kernel::executor::FsmTimerRequest { mode, message, delay, instance_id, generation, sender: Some(sender) };
+    let request = crate::kernel::executor::FsmTimerRequest { mode, message, delay, instance_id, generation };
     self.executor.schedule_fsm_named_timer(key, name, request)
   }
 
