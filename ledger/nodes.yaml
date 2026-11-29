@@ -2720,8 +2720,8 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 16
-    passing: 16
+    ported: 17
+    passing: 17
     excluded: []
   rust:
     crate: fraktor-actor
@@ -2729,10 +2729,7 @@ nodes:
     tests_not_counted:
     - test: an_event_stream_must_be_able_to_log_unhandled_messages
       kind: deferred
-      reason: "#318 未処理の警告で原典の Actor[...] を検証していない。"
-    - test: an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice
-      kind: deferred
-      reason: "#431 unsubscriber を明示的に起動している。"
+      reason: "#318 未処理メッセージのログで送り手を path と照合しており、原典の Actor[...] 表記を検証していない。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
