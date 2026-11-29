@@ -35,10 +35,25 @@
 //
 // Real time is not modelled: a timer is due whenever the step says so.
 // Names are elements of a set, not strings with contents.
+//
+// Issue #390 (design docs/design/issue-181-testfsmref.md, section 10):
+// `set_state` runs the move on the caller's thread and decides there
+// whether a timeout over the limit panics, so the decision and the move
+// are one step. The machine may start in state 9, which has no state
+// function, so a call that leaves out the name can find no move to make.
+// `bugQueueSetState` and `bugProcessSetState` are the shape before the
+// fix: the caller decides from the snapshot at once and the move waits in
+// the mailbox.
 module test_fsm_ref {
   type Row = { gen: int, repeat: bool, eid: int }
   type NamedMark = { name: str, gen: int, eid: int }
   type StateMark = { gen: int, sid: int }
+  // A `set_state` waiting in the mailbox, with the caller's decision on
+  // the panic (only the shape before #390 queues one).
+  type Pending = {
+    useName: bool, name: int, useData: bool, nextData: int,
+    withTimeout: bool, over: bool, decided: bool,
+  }
 
   // States 1 and 2 have a state function; 9 has none.
   pure val States = Set(1, 2)
@@ -46,6 +61,9 @@ module test_fsm_ref {
   pure val Datas = Set(0, 1)
   pure val Names = Set("a", "b")
   pure val InitState = 1
+  // The states a machine may start in: one with a state function and
+  // one without.
+  pure val StartStates = Set(1, 9)
   pure val InitData = 0
   pure val NoName = "-"
 
@@ -73,6 +91,19 @@ module test_fsm_ref {
   var staleNamedAccepted: bool
   var staleStateAccepted: bool
   var acceptedSingle: str
+  // The state the machine was started in; a restart returns to it.
+  var startState: int
+  // #390: the `set_state` calls sent and not yet moved (only the bug
+  // actions fill it), whether a caller's panic ever disagreed with the
+  // move, and what the last `set_state` did ("-" after any other action).
+  var pending: List[Pending]
+  var panicMismatch: bool
+  var lastCall: str
+
+  // Pekko's rule: a timeout over the limit throws after a move into a
+  // state with a state function (`makeTransition`, then `scheduleOnce`).
+  pure def callerPanics(withTimeout: bool, over: bool, target: int): bool =
+    withTimeout and over and States.contains(target)
 
   pure def moveTo(curState: int, curData: int, target: int, nextData: int): (int, int) =
     if (States.contains(target)) (target, nextData) else (curState, curData)
@@ -80,8 +111,8 @@ module test_fsm_ref {
   pure def without(table: str -> Row, name: str): str -> Row =
     table.keys().exclude(Set(name)).mapBy(k => table.get(k))
 
-  action init = all {
-    state' = InitState,
+  action initAt(start: int): bool = all {
+    state' = start,
     data' = InitData,
     timers' = Map(),
     generation' = 0,
@@ -89,7 +120,7 @@ module test_fsm_ref {
     stGen' = 0,
     stSid' = -1,
     stIssued' = false,
-    snapState' = InitState,
+    snapState' = start,
     snapData' = InitData,
     timerGen' = 0,
     namedMarks' = Set(),
@@ -101,6 +132,15 @@ module test_fsm_ref {
     staleNamedAccepted' = false,
     staleStateAccepted' = false,
     acceptedSingle' = NoName,
+    startState' = start,
+    pending' = List(),
+    panicMismatch' = false,
+    lastCall' = "-",
+  }
+
+  action init = {
+    nondet start = StartStates.oneOf()
+    initAt(start)
   }
 
   // The state function's answer to an ordinary message, after the receive
@@ -136,10 +176,18 @@ module test_fsm_ref {
     stateMarks' = stateMarks,
   }
 
+  action keepCaller = all {
+    startState' = startState,
+    pending' = pending,
+    panicMismatch' = panicMismatch,
+    lastCall' = "-",
+  }
+
   action keepGhosts = all {
     nextSid' = nextSid,
     staleNamedAccepted' = staleNamedAccepted,
     staleStateAccepted' = staleStateAccepted,
+    keepCaller,
   }
 
   action sendEvent(target: int, nextData: int): bool = all {
@@ -150,15 +198,22 @@ module test_fsm_ref {
     acceptedSingle' = NoName,
   }
 
-  // `set_state`: the elements left out keep the current value; like an
-  // ordinary message it cancels the state timer and raises the generation
-  // first, then moves as a reported goto, and arms a new state timer when
-  // a timeout is given and the target exists (I2, I3, section 3.5).
-  action setState(useName: bool, name: int, useData: bool, nextData: int, withTimeout: bool): bool = {
+  // The machine's side of `set_state`: the elements left out keep the
+  // current value; like an ordinary message it cancels the state timer
+  // and raises the generation first (#370 keeps this difference), then
+  // moves as a reported goto, and arms a new state timer when a timeout
+  // within the limit is given and the target exists (I2, I3, section
+  // 3.5). A timeout over the limit arms nothing. `decided` is whether the
+  // caller panics; a decision that disagrees with Pekko's rule on the
+  // move made here is recorded (I11).
+  action applySetState(
+    useName: bool, name: int, useData: bool, nextData: int,
+    withTimeout: bool, over: bool, decided: bool,
+  ): bool = {
     val target = if (useName) name else state
     val wanted = if (useData) nextData else data
     val moved = moveTo(state, data, target, wanted)
-    val arms = withTimeout and States.contains(target)
+    val arms = withTimeout and not(over) and States.contains(target)
     all {
       state' = moved._1,
       data' = moved._2,
@@ -176,8 +231,27 @@ module test_fsm_ref {
       staleNamedAccepted' = staleNamedAccepted,
       staleStateAccepted' = staleStateAccepted,
       acceptedSingle' = NoName,
+      startState' = startState,
+      panicMismatch' = (panicMismatch or decided != callerPanics(withTimeout, over, target)),
+      lastCall' = if (not(States.contains(target))) "stayed" else if (decided) "moved-panicked" else "moved",
     }
   }
+
+  // `set_state` after #390: the caller runs the move and decides the
+  // panic in the same call, from the snapshot, which the move it has
+  // just run leaves equal to the machine's state (I1).
+  action setStateWith(
+    useName: bool, name: int, useData: bool, nextData: int, withTimeout: bool, over: bool,
+  ): bool = all {
+    applySetState(
+      useName, name, useData, nextData, withTimeout, over,
+      callerPanics(withTimeout, over, if (useName) name else snapState),
+    ),
+    pending' = pending,
+  }
+
+  action setState(useName: bool, name: int, useData: bool, nextData: int, withTimeout: bool): bool =
+    setStateWith(useName, name, useData, nextData, withTimeout, false)
 
   action keepMachine = all {
     state' = state,
@@ -270,6 +344,7 @@ module test_fsm_ref {
       ),
       staleStateAccepted' = staleStateAccepted,
       acceptedSingle' = if (single) m.name else NoName,
+      keepCaller,
     }
   }
 
@@ -313,6 +388,7 @@ module test_fsm_ref {
       staleNamedAccepted' = staleNamedAccepted,
       staleStateAccepted' = (staleStateAccepted or m.sid != liveSid),
       acceptedSingle' = NoName,
+      keepCaller,
     }
   }
 
@@ -332,12 +408,12 @@ module test_fsm_ref {
 
   // A failure in the state function: the failing message was received
   // first (the state timer cancelled, the generation raised), then the
-  // new instance starts with the initial state and an empty table. The
-  // counters on the handle are not reset (I10, section 3.2).
+  // new instance starts with the state it was started in and an empty
+  // table. The counters on the handle are not reset (I10, section 3.2).
   action restart = all {
-    state' = InitState,
+    state' = startState,
     data' = InitData,
-    snapState' = InitState,
+    snapState' = startState,
     snapData' = InitData,
     generation' = generation + 1,
     stActive' = false,
@@ -396,6 +472,52 @@ module test_fsm_ref {
   // generation its cancelled predecessor had.
   action bugPerEntryGeneration(name: str, repeat: bool): bool = startTimerWith(name, repeat, 1)
 
+  // #390 before the fix: `set_state` sends the control message and
+  // decides the panic from the snapshot at once; the move waits.
+  action bugQueueSetState(
+    useName: bool, name: int, useData: bool, nextData: int, withTimeout: bool, over: bool,
+  ): bool = all {
+    pending' = pending.append({
+      useName: useName, name: name, useData: useData, nextData: nextData,
+      withTimeout: withTimeout, over: over,
+      decided: callerPanics(withTimeout, over, if (useName) name else snapState),
+    }),
+    keepMachine,
+    keepTimers,
+    keepMarks,
+    nextSid' = nextSid,
+    staleNamedAccepted' = staleNamedAccepted,
+    staleStateAccepted' = staleStateAccepted,
+    acceptedSingle' = NoName,
+    startState' = startState,
+    panicMismatch' = panicMismatch,
+    lastCall' = "-",
+  }
+
+  // The machine takes the oldest queued `set_state` (the settle).
+  action bugProcessSetState = all {
+    pending.length() > 0,
+    val p = pending.head()
+    all {
+      applySetState(p.useName, p.name, p.useData, p.nextData, p.withTimeout, p.over, p.decided),
+      pending' = pending.tail(),
+    },
+  }
+
+  // The step with the shape before #390 added, for the negative control
+  // in the simulator (design section 10.5).
+  action bugStep = any {
+    step,
+    bugProcessSetState,
+    nondet useName = Set(true, false).oneOf()
+    nondet name = Targets.oneOf()
+    nondet useData = Set(true, false).oneOf()
+    nondet nextData = Datas.oneOf()
+    nondet withTimeout = Set(true, false).oneOf()
+    nondet over = Set(true, false).oneOf()
+    bugQueueSetState(useName, name, useData, nextData, withTimeout, over),
+  }
+
   action step = {
     nondet target = Targets.oneOf()
     nondet nextData = Datas.oneOf()
@@ -404,9 +526,10 @@ module test_fsm_ref {
     nondet useName = Set(true, false).oneOf()
     nondet useData = Set(true, false).oneOf()
     nondet withTimeout = Set(true, false).oneOf()
+    nondet over = Set(true, false).oneOf()
     any {
       sendEvent(target, nextData),
-      setState(useName, target, useData, nextData, withTimeout),
+      setStateWith(useName, target, useData, nextData, withTimeout, over),
       startTimer(name, repeat),
       cancelTimer(name),
       timerDue(name),
@@ -437,18 +560,36 @@ module test_fsm_ref {
   val staleMarksAreDropped = not(staleNamedAccepted)
   // I9: a single timer is out of the table once its mark is accepted.
   val singleLeavesTable = acceptedSingle != NoName implies not(timers.keys().contains(acceptedSingle))
+  // I11 (#390): a caller's panic on a timeout over the limit agrees with
+  // the move the call made, as Pekko's `setState` throws after its own
+  // `makeTransition`.
+  val callerPanicMatchesMove = not(panicMismatch)
+
+  // Witnesses for the review's (b): each #390 branch happens.
+  val witStartedWithoutFunction = startState == 9
+  val witMovedAndPanicked = lastCall == "moved-panicked"
+  val witMovedWithoutPanic = lastCall == "moved"
+  val witStayed = lastCall == "stayed"
+  val witLeftNineByEvent = startState == 9 and state != 9
+  // ... and the existing branches still happen with the new start state.
+  val witTimerStarted = timers != Map()
+  val witNamedMarkIssued = namedMarks != Set()
+  val witStateTimerArmed = stActive
+  val witStateMarkIssued = stateMarks != Set()
+  val witSingleAccepted = acceptedSingle != NoName
 
   val invariant = snapshotMatches
     and oneTimerPerName
     and stateTimeoutOnlyWhileLive
     and staleMarksAreDropped
     and singleLeavesTable
+    and callerPanicMatchesMove
 
   // ---- Runs. ----
 
   // I2: a left-out element keeps its current value, in both directions.
   run setStateKeepsLeftOutElementsTest =
-    init
+    initAt(InitState)
       .then(setState(true, 2, false, 0, false))
       .expect(state == 2 and data == 0 and snapshotMatches)
       .then(setState(false, 0, true, 1, false))
@@ -459,7 +600,7 @@ module test_fsm_ref {
   // I5: the state mark is accepted while live, and the slot still reads
   // as active afterwards; a stay then cancels it.
   run stateTimeoutFiresAndStaysActiveTest =
-    init
+    initAt(InitState)
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(receiveStateMark({ gen: 1, sid: 0 }, 2, 1))
@@ -469,7 +610,7 @@ module test_fsm_ref {
 
   // I5, I8: a message received after the mark was issued makes it stale.
   run staleStateMarkIsDroppedTest =
-    init
+    initAt(InitState)
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(sendEvent(1, 0))
@@ -478,7 +619,7 @@ module test_fsm_ref {
 
   // I4, I8: the mark of a replaced timer is dropped; the new one's is not.
   run replacedTimerMarkIsDroppedTest =
-    init
+    initAt(InitState)
       .then(startTimer("a", false))
       .then(timerDue("a"))
       .then(startTimer("a", false))
@@ -490,7 +631,7 @@ module test_fsm_ref {
 
   // I8: the mark of a cancelled timer is dropped.
   run cancelledTimerMarkIsDroppedTest =
-    init
+    initAt(InitState)
       .then(startTimer("a", true))
       .then(timerDue("a"))
       .then(cancelTimer("a"))
@@ -499,7 +640,7 @@ module test_fsm_ref {
 
   // I9: a repeating timer stays in the table after its mark is accepted.
   run repeatingTimerStaysTest =
-    init
+    initAt(InitState)
       .then(startTimer("b", true))
       .then(timerDue("b"))
       .then(receiveNamedMark({ name: "b", gen: 1, eid: 0 }, 1, 0))
@@ -508,7 +649,7 @@ module test_fsm_ref {
   // I10: after a restart the old marks are dropped, a re-started name
   // gets a fresh generation, and the state starts over.
   run restartDropsOldMarksTest =
-    init
+    initAt(InitState)
       .then(setState(true, 2, true, 1, true))
       .then(startTimer("a", false))
       .then(stateTimerDue)
@@ -521,7 +662,7 @@ module test_fsm_ref {
       .expect(state == InitState and timers.keys().contains("a") and invariant)
 
   run bugStaleStateTimerTest =
-    init
+    initAt(InitState)
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(sendEvent(1, 0))
@@ -529,7 +670,7 @@ module test_fsm_ref {
       .expect(not(stateTimeoutOnlyWhileLive))
 
   run bugCancelKeepsTimerTest =
-    init
+    initAt(InitState)
       .then(startTimer("a", false))
       .then(timerDue("a"))
       .then(bugCancelKeepsTimer("a"))
@@ -537,7 +678,7 @@ module test_fsm_ref {
       .expect(not(staleMarksAreDropped))
 
   run bugSenderSideCheckTest =
-    init
+    initAt(InitState)
       .then(startTimer("a", true))
       .then(timerDue("a"))
       .then(cancelTimer("a"))
@@ -545,7 +686,7 @@ module test_fsm_ref {
       .expect(not(staleMarksAreDropped))
 
   run bugGenerationOnTransitionOnlyTest =
-    init
+    initAt(InitState)
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(bugGenerationOnTransitionOnly(1, 0))
@@ -553,11 +694,47 @@ module test_fsm_ref {
       .expect(not(stateTimeoutOnlyWhileLive))
 
   run bugPerEntryGenerationTest =
-    init
+    initAt(InitState)
       .then(bugPerEntryGeneration("a", false))
       .then(timerDue("a"))
       .then(cancelTimer("a"))
       .then(bugPerEntryGeneration("a", false))
       .then(receiveNamedMark({ name: "a", gen: 1, eid: 0 }, 2, 1))
       .expect(not(staleMarksAreDropped))
+
+  // I11 (#390): the issue's input. The machine starts in 9, which has no
+  // state function; `set_state(1)` moves it at once, so a following call
+  // that leaves out the name with a timeout over the limit moves into 1
+  // and panics, and the state reads 1 with no state timer armed.
+  run setStateFromAStateWithoutFunctionTest =
+    initAt(9)
+      .then(setState(true, 1, false, 0, false))
+      .expect(state == 1 and snapState == 1 and invariant)
+      .then(setStateWith(false, 0, false, 0, true, true))
+      .expect(lastCall == "moved-panicked" and state == 1 and not(stActive) and invariant)
+
+  // I11: over the limit into a state with no state function: no move,
+  // no panic (Pekko's `makeTransition` goes to `terminate`).
+  run overLimitIntoMissingStateDoesNotPanicTest =
+    initAt(1)
+      .then(setStateWith(true, 9, false, 0, true, true))
+      .expect(lastCall == "stayed" and state == 1 and not(stActive) and invariant)
+
+  // I10: a restart returns to the state the machine was started in.
+  run restartReturnsToTheStartStateTest =
+    initAt(9)
+      .then(setState(true, 2, true, 1, false))
+      .then(restart)
+      .expect(state == 9 and data == InitData and invariant)
+
+  // I11, negative control: the shape before #390 decides the second
+  // call's panic from the snapshot 9 while the first move still waits,
+  // so it does not panic although the move it makes is into 1.
+  run bugQueuedSetStateTest =
+    initAt(9)
+      .then(bugQueueSetState(true, 1, false, 0, false, false))
+      .then(bugQueueSetState(false, 0, false, 0, true, true))
+      .then(bugProcessSetState)
+      .then(bugProcessSetState)
+      .expect(state == 1 and not(callerPanicMatchesMove))
 }
