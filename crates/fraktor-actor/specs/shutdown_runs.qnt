@@ -5,7 +5,7 @@ module shutdown_runs {
   type Mode = Open | Drain | Closing | Sealed
   type Cell = Slot | Lent | Held | Dropped
   type Task = Empty | Queue | Popped | Runner | Retired
-  type Obligation = ChildHook | ParentHook | NotifyUser | ReceiveUser | SystemHook | NotifySystem | NotifyRoot | Finished
+  type Obligation = ChildHook | ParentHook | NotifyUser | ReceiveUser | AwaitObserverReturn | SystemHook | NotifySystem | NotifyRoot | Finished
   type State = {mode: Mode, cell: Cell, task: Task, due: Obligation, fatal: bool, admissions: int,
     fresh: int, clones: int, moves: int, releases: int, invokes: int, completions: int}
   var s: State
@@ -28,11 +28,13 @@ module shutdown_runs {
   action deliver(from: Obligation, nextDue: Obligation): bool = all {
     s.mode == Drain, s.due == from, from != ReceiveUser or s.task == Runner, s' = s.with("due", nextDue)}
   action internal = any {deliver(ChildHook, ParentHook), deliver(ParentHook, NotifyUser),
-    deliver(NotifyUser, ReceiveUser), deliver(ReceiveUser, SystemHook), deliver(SystemHook, NotifySystem),
+    deliver(NotifyUser, ReceiveUser), deliver(ReceiveUser, AwaitObserverReturn), deliver(SystemHook, NotifySystem),
     deliver(NotifySystem, NotifyRoot), deliver(NotifyRoot, Finished)}
-  action again = all {runnable, s.task == Runner, s' = s.with("task", Queue)
+  // Only returning the guard that received the notice acknowledges delivery.
+  val dueAfterReturn = if (s.due == AwaitObserverReturn) SystemHook else s.due
+  action again = all {runnable, s.task == Runner, s' = s.with("due", dueAfterReturn).with("task", Queue)
     .with("cell", Slot).with("moves", s.moves+1)}
-  action giveBack = all {s.task == Runner, s' = s.with("task", Retired)
+  action giveBack = all {s.task == Runner, s' = s.with("due", dueAfterReturn).with("task", Retired)
     .with("cell", if (runnable) Slot else Held)}
   action cancel = all {not(runnable), s.task == Queue or s.task == Popped, s' = s.with("task", Retired)}
   action collect = all {not(runnable), s.cell == Slot, s' = s.with("cell", Held)}
@@ -54,6 +56,13 @@ module shutdown_runs {
     .then(internal).then(giveBack).then(release)
     .then(internal).then(internal).then(internal).then(normalClose).then(collect).then(seal)
     .then(dispose).then(finish).then(step).expect(s.completions == 1 and invariant)
+  run receiveUserNotice = init.then(terminate).then(schedule).then(pop).then(take)
+    .then(internal).then(internal).then(internal).then(internal).expect(s.cell == Lent)
+  run noSystemHookWhileLentTest = receiveUserNotice.then(internal).fail()
+  run giveBackBeforeSystemHookTest = receiveUserNotice.expect(s.due == AwaitObserverReturn)
+    .then(giveBack).expect(s.cell == Slot and s.due == SystemHook).then(internal).expect(s.due == NotifySystem)
+  run againBeforeSystemHookTest = receiveUserNotice.expect(s.due == AwaitObserverReturn)
+    .then(again).expect(s.cell == Slot and s.due == SystemHook).then(internal).expect(s.due == NotifySystem)
   run closeFirstTest = init.then(schedule).then(pop).then(take).then(terminate).then(fatalClose)
     .then(giveBack).expect(s.cell == Held).then(seal).then(dispose).then(release).then(finish).expect(invariant)
   run returnFirstTest = init.then(schedule).then(pop).then(take).then(giveBack).then(fatalClose)

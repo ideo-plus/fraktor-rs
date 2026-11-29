@@ -94,7 +94,7 @@ release、test-support 有効、既存の actor_system_send_stage1_bench の S1�
 
 #### 通常終了の受理と配送
 
-`terminate(&self)` は名前・系操作の受付表で Open から Drain へ一度だけ移る。外からの新規生成と新規の利用者仕事の投入を止める。既に返した ActorRef の宛先の寿命は個別の停止に従う。特に生きている function ref の同期 tell は post_stop からも使われる（system_termination_test.rs:394–428）。同じ参照をどのスレッドが持つかで送信元を推定しない。外部境界への新規投入、既存のローカル参照への直接配送、runtime が発行する停止・監視通知を別の入口にする。終了処理自身が必要とする enqueue・手動キューの pop・セル取得・Again は Drain 中も可能とする。停止待ちの actor に通常の receive を再開させない。
+`terminate(&self)` は名前・系操作の受付表で Open から Drain へ一度だけ移る。外からの新規生成と新規の利用者仕事の投入を止める。既に返した ActorRef の宛先の寿命は個別の停止に従う。Drain 中でも、停止する親アクターは post_stop の context から自分が所有する function ref を新規作成できる。既存の参照にもその場で作った参照にも同期 tell が届き、handler は post_stop が戻る前に実行される。フックが戻ると、その間に作った参照も含めて親とともに閉じ、以後の tell は handler を呼ばない（system_termination_test.rs:342–364,381–386,394–428、executor_value.rs:2727–2735）。同じ参照をどのスレッドが持つかで送信元を推定しない。外部境界への新規投入、既存のローカル参照への直接配送、runtime が発行する停止・監視通知を別の入口にする。終了処理自身が必要とする enqueue・手動キューの pop・セル取得・Again は Drain 中も可能とする。停止待ちの actor に通常の receive を再開させない。
 
 1. 受理時に key、名前と pending mailbox を表に入れてから参照を返す。Drain より先に受理した子は親の枝に含め、install/Create と停止を処理する。fatal が先なら pending のまま回収する。名前の取消・解放には世代込みの key を照合する。
 2. dead letter listener の停止後、user の枝を止める。親は未終了の子（function ref が残した子も含む）がなくなるまで待つ。子の post_stop → 親への終了通知 → 親の post_stop を各1回実行する。手動 executor は boundary の取込み・timer・mailbox run を進める。取得済みセルが残る間の空キューは枝の完了を意味しない。最後の返却・通知で再駆動する。Pekko は guardian.stop を起点に子を止め、子の終了待ちの間は通常配送を抑え、postStop の後に function refs を止めて親と watcher に知らせる。Rust の対応は executor_value.rs:3866–3899,3954–4007、試験は system_termination_test.rs:163–177,292–324。[ActorSystem.scala:1120–1148](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/ActorSystem.scala#L1120-L1148)・[FaultHandling.scala:180–211,254–274](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala#L180-L274)
@@ -110,7 +110,7 @@ release、test-support 有効、既存の actor_system_send_stage1_bench の S1�
 
 全 mailbox（pending を含む）、boundary、function ref、debug の遅延配送先、manual queue の順不同の閉鎖作業では値を移すだけにする。全宛先で以後の user code 呼出しと再投入を拒否できるようになった点で Sealed を公開する。それまで回収値を保持し、以後に戻る guard も同じ回収へ渡す。ロック外で残信を元の sender/recipient 付きで dead letter 化し、監視通知・保留値・cell・タスクを片付ける。閉じた同系の宛先で actor を再実行しない。試験では外部 watcher で観測する。個々の Drop・通知が実際に戻るまで回収中と数える。完了は Sealed かつ pending、登録、取得中、run、回収中、予約タスク（pop 済みも含む）がすべて空のときだけ、表内で未完了→完了に移す。勝者がロック外で完了を通知する。is_terminated の読取先を routes_closed からこの完了に移す。現行の一括破棄の順序は executor_value.rs:4037–4081。
 
-**Rust の内部試験**。公開試験 3abc3a2 のラッチに加え、test-only の入口で (1) 受理から install、(2) queue の pop 前後、(3) key の取得登録前後、(4) ガードによるスロット返却の直前・直後を一か所ずつ止める。ラッチ待ちは本番のロック外に置く。通常終了と fatal の各順序で、スロットと回収リストの所有者数、残信・watch・Drop の各1回を観測する。fatal で payload の Drop が別 mailbox と function ref に送るケースでは全ルートで拒否される。解放中の予約タスクをラッチで保持した間は完了数0、最後の解放後に競合する terminate を重ねても1。別試験で同名再生成後に古い key の終了通知を表の handler に直接渡し、新所有者への配送を検査する。これらは実装時の試験である。
+**Rust の内部試験**。公開試験 3abc3a2 のラッチに加え、test-only の入口で (1) 受理から install、(2) queue の pop 前後、(3) key の取得登録前後、(4) ガードによるスロット返却の直前・直後を一か所ずつ止める。ラッチ待ちは本番のロック外に置く。通常終了と fatal の各順序で、スロットと回収リストの所有者数、残信・watch・Drop の各1回を観測する。fatal で payload の Drop が別 mailbox と function ref に送るケースでは全ルートで拒否される。解放中の予約タスクをラッチで保持した間は完了数0、最後の解放後に競合する terminate を重ねても1。別試験で同名再生成後に古い key の終了通知を表の handler に直接渡し、新所有者への配送を検査する。これらは実装時の試験である。既存の終了回帰も維持する。user guardian への PoisonPill 単独で worker、system 側の子の順に post_stop が走り、系が終了する。root の終了通知で watcher が panic すると最初の terminate は呼び手まで unwind し、再度 terminate を呼ぶと系の終了が完了する（system_termination_test.rs:507–520,577–603）。
 
 **Arc 実測**。manual_executor.rs の submit/pop と mailbox_run.rs:73–92、executor_value.rs:3585 の Again に同じ予約 ID を通し、生成・clone 箇所、move、解放を別々に数える。throughput 超過で Again を強制し、同一 ID の queue→run→queue が2回以上でも予約用 clone と最終解放は各1回。1 run に1通と複数通を先積みした条件、直前 pop と実行中に閉じる条件を分けて上節の基点差を採る。strong_count の瞬間値では move と clone/drop の対を区別できない。
 
@@ -161,13 +161,13 @@ Quint 0.32.0 の二つの射影を使う。
 | reentrant_system の owners / installed / created、reserve / install / create | 2生成元、1名の予約、登録、Create。enter / leave は外側の貸出、beginDelivery / endDelivery は子の取得・返却 |
 | queued / received / dead、tell / stop / close / fatal / finish | 最大3通の保存、個別 stop、fatal 時の未登録分を含む回収。この射影では全ルート閉鎖とタスク解放を抽象化する |
 | shutdown_runs の mode / admissions、admit / terminate / fatalClose / normalClose / seal | 受付表、外部受理、通常終了開始、fatal または root 通知後の一括閉鎖、全ルート閉鎖済みの公開 |
-| due、internal / deliver | 下位の hook から親、user 通知、実セル受信、system の hook、system と root 通知までの次の仕事。ReceiveUser の消費には observer の実行権が必要 |
+| due、internal / deliver | 下位の hook から親、user 通知、実セル受信、system の hook、system と root 通知までの次の仕事。ReceiveUser の消費には observer の実行権が必要。受信後は AwaitObserverReturn で待ち、giveBack または again がガードを返すと SystemHook に進める |
 | task、schedule / pop / take / invoke / again / giveBack / cancel / release | 新規予約、取り出し、セル貸出、各通の配送、Again による move、返却、未実行予約の回収、最後の Arc 解放。fresh / clones / moves / invokes / releases は各箇所の計数 |
 | cell、collect / dispose / finish | slot から回収側への引渡し、全ルート閉鎖後の一括 Drop、タスク解放後の完了回数。完了後は同じ結果を読む |
 
-各ファイルを typecheck し、rust backend の test と run を実行した。前者の3場面は nestedDelivery、fatalDuringAdmission、fatalDuringDelivery。後者では normal が外部受理後の通常終了中に新規予約・2通の invoke・Again・通知と実セルの受信・最後の返却と完了を通す。closeFirst / returnFirst は返却の両順、queued / popped は pop の両側、admissionClosed / noEarlyDrop / noEarlyFinish は禁止した操作を実行できないことを検査する。両モデルとも seed 引数 0x1、最大40手×10,000本の sampled run で invariant 違反0。場面試験の集合で全 action を少なくとも一度実行した。
+各ファイルを typecheck し、rust backend の test と run を実行した。前者の3場面は nestedDelivery、fatalDuringAdmission、fatalDuringDelivery。後者では normal が外部受理後の通常終了中に新規予約・2通の invoke・Again・通知と実セルの受信・最後の返却と完了を通す。closeFirst / returnFirst は返却の両順、queued / popped は pop の両側、admissionClosed / noEarlyDrop / noEarlyFinish は禁止した操作を実行できないことを検査する。noSystemHookWhileLent は受信直後に観測セルを貸し出したまま次の hook を実行できないことを、giveBackBeforeSystemHook / againBeforeSystemHook は各返却経路から hook を実行できることを検査する。両モデルとも seed 引数 0x1、最大40手×10,000本の sampled run で invariant 違反0。場面試験の集合で全 action を少なくとも一度実行した。
 
-一時コピーの shutdown_runs で別々にガードを緩めるか狭めた。schedule を Open 限定にすると normalTest が Drain 中の予約で停止した。dispose を Closing で許すと noEarlyDropTest、finish から task == Empty を外すと noEarlyFinishTest が失敗した。後二者は、解体済みセルだけを見て完了させたり、全ルート閉鎖前に user Drop を走らせたりする変更を識別する。
+一時コピーで ReceiveUser から直接 SystemHook に進めると noSystemHookWhileLentTest が失敗した。また shutdown_runs で別々にガードを緩めるか狭めた。schedule を Open 限定にすると normalTest が Drain 中の予約で停止した。dispose を Closing で許すと noEarlyDropTest、finish から task == Empty を外すと noEarlyFinishTest が失敗した。後二者は、解体済みセルだけを見て完了させたり、全ルート閉鎖前に user Drop を走らせたりする変更を識別する。
 
 終了モデルの対象は代表セル・予約各1個、一つの親子と guardian の順序。別の枝の通知は1手にまとめ、実セルの ReceiveUser は実行権を要する。公平性や無限実行での終了、個別ルート閉鎖の全順列、複数同時 run、メモリ順、unwind の Rust destructor 順、実際の Arc 操作、weak の寿命、世代間の通知、Pekko API の同値性を証明していない。独立照合では上の内部ラッチ試験と実測を突き合わせる。
 
