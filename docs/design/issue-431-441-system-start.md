@@ -694,7 +694,7 @@ ES344–358 の明示開始時の初期登録も通常の Register と同じ手�
 | Q08（A2） | debug=true の別 stream に Debug 収集役と actor x を先に購読させ、start して排出 | watching の対象は収集役と x が各1件。x を止めて排出後の再購読は true |
 | A2 の配送順 | debug=true の stream を start し、Debug 収集役を購読させて排出。x の購読と全解除を続けて行い、その後で排出 | x の path に対する watching、unwatching がこの順で各1件 |
 | Q07（A2） | 同じ debug stream で x を同じ channel に2回購読させて排出 | 2回目の購読は false。x の watching は計2件 |
-| Q18（A1、G4 に追加） | 系の弱いハンドルと参照を残して系を drop し、そのハンドルから新しい stream を2つ作る。一方だけに購読者を登録し、それぞれ明示 init | どちらも生成から初回の `init_unsubscriber` まで panic せず true を返す |
+| Q18（A1、G4 に追加） | 系の弱いハンドルと参照を残して系を drop し、そのハンドルから新しい stream を2つ作る。一方だけに購読者を登録し、それぞれ明示 init | どちらも生成から初回の `init_unsubscriber` まで panic せず、drop 済みの系から作った stream の初回の init は false を返す（`EventStream.scala:105-107`） |
 | Q13（A3） | 系の stream の i32 に /user と /user/nobody をそれぞれ購読させ、排出して再購読する。top-level actor を1つ作り、同じ観測役で子と /user を watch して /user に PoisonPill を送り排出する | 再購読は /user が false、不在参照が true。観測役には子 → /user の順で Terminated が各1件届く |
 | Q13 の停止途中の watch | top-level actor がいる /user に PoisonPill を送り、run_one を1回進めて子が生きている間に、同じ観測役で子と /user を watch する | 排出すると子 → /user の順で Terminated が各1件届く |
 | Q01 | 系の stream で自系の function ref と TestProbe の各々に購読→排出→stop→排出→同一チャネルへ再購読 | 両方 true。`owned_function_keys` への挿入を省く M13 では両方 false になり固定例が落ちる |

@@ -2632,7 +2632,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 未処理の警告のケースは文面を path の形で固め、原典の Actor[...] の包みとの差（#318）を隠している。unsubscriber のケースは明示的に起動し、系の起動では始まらない差（#431）を隠している
+    reason: 未処理の警告のケースは文面を path の形で固め、原典の Actor[...] の包みとの差（#318）を隠している。別の系の購読者は停止後も自動では外れない（#449）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
