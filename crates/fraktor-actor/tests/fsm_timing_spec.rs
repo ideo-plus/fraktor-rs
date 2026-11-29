@@ -52,6 +52,12 @@
 // `:243`). The port arms the named timer from the state function that handles
 // the event naming the state, which is the same event and the same turn, and
 // lets `make_transition` arm the state timer afterwards.
+//
+// The original builds `StateMachine` with the `tester` (`:198`) that its state
+// functions tell when a named timer's message reaches them. The port passes it
+// to `state_machine`, and each of those state functions tells it before it
+// builds its answer, so the report precedes the transition notice
+// (docs/design/issue-369-fsm-timer-sender.md, section 4).
 
 use core::{fmt, time::Duration};
 
@@ -171,8 +177,9 @@ fn custom_unhandled(
   }
 }
 
-// Original: `class StateMachine extends FSM[State, Int]` (`FSMTimingSpec.scala:198-290`).
-fn state_machine(settings: TestKitSettings) -> Fsm<State, i32> {
+// Original: `class StateMachine(tester: ActorRef) extends FSM[State, Int]`
+// (`FSMTimingSpec.scala:198-290`).
+fn state_machine(settings: TestKitSettings, tester: ActorRef) -> Fsm<State, i32> {
   let state_timeout = dilated(settings, millis(800));
   let single_timer = dilated(settings, millis(500));
   let resubmit_tick = dilated(settings, millis(500));
@@ -191,7 +198,9 @@ fn state_machine(settings: TestKitSettings) -> Fsm<State, i32> {
     } else if message == "TestSingleTimerResubmit" {
       Some(FsmState::goto(State::TestSingleTimerResubmit).using(*data))
     } else if message == "TestRepeatedTimer" {
-      Some(FsmState::goto(State::TestRepeatedTimer).using(*data))
+      // `:209-211`: the remaining count starts at 4, so the fifth `Tick`
+      // finds it at zero.
+      Some(FsmState::goto(State::TestRepeatedTimer).using(4))
     } else if message == "TestUnhandled" {
       Some(FsmState::goto(State::TestUnhandled).using(*data))
     } else {
@@ -210,43 +219,51 @@ fn state_machine(settings: TestKitSettings) -> Fsm<State, i32> {
       }
     },
   );
-  // `:221-223`
-  machine.when(State::TestSingleTimer, move |_context, view, message, data| {
+  // `:220-224`
+  let single_tester = tester.clone();
+  machine.when(State::TestSingleTimer, move |context, view, message, data| {
     if message == "TestSingleTimer" {
       view.start_single_timer("tester", Message::new(Tick), single_timer);
       Some(FsmState::stay().using(*data))
     } else if message.is::<Tick>() {
+      context.tell(&single_tester, Tick);
       Some(FsmState::goto(State::Initial).using(*data))
     } else {
       None
     }
   });
-  // `:225-229`, `:241-245`
-  machine.when(State::TestSingleTimerResubmit, move |_context, view, message, data| {
+  // `:225-235`
+  let resubmit_tester = tester.clone();
+  machine.when(State::TestSingleTimerResubmit, move |context, view, message, data| {
     if message == "TestSingleTimerResubmit" {
       view.start_single_timer("blah", Message::new(Tick), resubmit_tick);
       Some(FsmState::stay().using(*data))
     } else if message.is::<Tick>() {
-      // The fired `Tick` arrives with `sender() == self` in the original;
-      // either way the same name is started again, here for `Tock`.
+      // The fired `Tick` has the dead letters as its sender, so the machine
+      // tells the tester, and starts the same name again for `Tock`.
+      context.tell(&resubmit_tester, Tick);
       view.start_single_timer("blah", Message::new(Tock), resubmit_tock);
       Some(FsmState::stay().using(*data))
     } else if message.is::<Tock>() {
+      context.tell(&resubmit_tester, Tock);
       Some(FsmState::goto(State::Initial).using(*data))
     } else {
       None
     }
   });
-  // `:253-260`
-  machine.when(State::TestRepeatedTimer, move |_context, view, message, data| {
+  // `:252-260`
+  machine.when(State::TestRepeatedTimer, move |context, view, message, data| {
     if message == "TestRepeatedTimer" {
       view.start_timer_with_fixed_delay("tester", Message::new(Tick), repeated_timer);
       Some(FsmState::stay().using(*data))
-    } else if message.is::<Tick>() && *data < 5 {
-      Some(FsmState::stay().using(*data + 1))
-    } else if *data >= 5 {
-      view.cancel_timer("tester");
-      Some(FsmState::goto(State::Initial).using(*data))
+    } else if message.is::<Tick>() {
+      context.tell(&tester, Tick);
+      if *data == 0 {
+        view.cancel_timer("tester");
+        Some(FsmState::goto(State::Initial).using(*data))
+      } else {
+        Some(FsmState::stay().using(*data - 1))
+      }
     } else {
       None
     }
@@ -283,22 +300,23 @@ fn stopping_actor() -> Fsm<State, i32> {
   machine
 }
 
-/// Starts the `StateMachine` of the original with `settings` as its delays.
-fn machine_props(settings: TestKitSettings) -> Props {
-  Props::new(move || state_machine(settings))
+/// Starts the `StateMachine` of the original with `settings` as its delays and
+/// `tester` as the actor its state functions report to.
+fn machine_props(settings: TestKitSettings, tester: ActorRef) -> Props {
+  Props::new(move || state_machine(settings, tester.clone()))
 }
 
 fn stopping_props() -> Props {
   Props::new(stopping_actor)
 }
 
-/// Starts the original's `StateMachine` and plays its `beforeEach`: subscribes,
-/// waits for the `CurrentState`, and lets the transition out of `Initial`
-/// through untouched.
+/// Starts the original's `StateMachine`, with the test actor as its tester
+/// (`:24`), and plays its `beforeEach`: subscribes, waits for the
+/// `CurrentState`, and lets the transition out of `Initial` through untouched.
 fn start_fsm(spec: &mut FraktorSpec) -> ActorRef {
   let settings = spec.test_kit_settings();
-  let fsm = spec.system_mut().actor_of(machine_props(settings));
   let test_actor = spec.test_actor();
+  let fsm = spec.system_mut().actor_of(machine_props(settings, test_actor.clone()));
   fsm.tell(SubscribeTransitionCallBack(test_actor.clone()), test_actor.clone());
   let current: CurrentState<State> = spec.expect_msg_type();
   assert_eq!(current.state, State::Initial, "the machine starts in Initial");
@@ -439,7 +457,8 @@ fn override_state_machine(settings: TestKitSettings) -> Fsm<State, i32> {
   machine
 }
 
-// "receive single-shot timer" (case 5, `:73-83`)
+// "A Finite State Machine" must "receive single-shot timer" (case 5,
+// `:77-86`)
 #[test]
 fn receives_a_single_shot_timer() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
@@ -458,7 +477,8 @@ fn receives_a_single_shot_timer() {
   spec.terminate();
 }
 
-// "resubmit single-shot timer" (case 6, `:85-100`)
+// "A Finite State Machine" must "resubmit single-shot timer" (case 6,
+// `:88-100`)
 #[test]
 fn resubmits_a_single_shot_timer() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
@@ -480,7 +500,8 @@ fn resubmits_a_single_shot_timer() {
   spec.terminate();
 }
 
-// "receive and cancel a repeated timer" (case 9, `:131-141`)
+// "A Finite State Machine" must "receive and cancel a repeated timer" (case 9,
+// `:131-140`)
 #[test]
 fn receives_and_cancels_a_repeated_timer() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
@@ -489,7 +510,7 @@ fn receives_and_cancels_a_repeated_timer() {
   fsm.tell("TestRepeatedTimer", test_actor.clone());
   let ticks: Vec<Tick> =
     spec.receive_while(ReceiveWhile::new().max(millis(2000)), |message| message.downcast_ref::<Tick>().copied());
-  assert_eq!(ticks.len(), 5, "the repeated timer fired five times, as data reached 5");
+  assert_eq!(ticks.len(), 5, "the tester was not told once for each of the five ticks");
   let expected = Transition { fsm: fsm.clone(), from: State::TestRepeatedTimer, to: State::Initial };
   spec.within(millis(500), |spec| {
     let received: Transition<State> = spec.expect_msg_type();
