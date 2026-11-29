@@ -769,3 +769,192 @@ fn weak_drivers_return_when_the_system_drops_during_watching() {
   });
   assert_eq!(returned, [true, true], "run_one and run_until_idle should return");
 }
+
+/// Bound the whole interleaving as well as each channel wait, including a driver
+/// that might otherwise never return from run_until_idle.
+fn within_debug_deadline(scenario: impl FnOnce() + Send + 'static) {
+  use std::sync::mpsc::{channel, RecvTimeoutError};
+  let (finished, result) = channel();
+  let driver = std::thread::spawn(move || {
+    scenario();
+    let _ = finished.send(());
+  });
+  if result.recv_timeout(DEBUG_WAIT * 4) == Err(RecvTimeoutError::Timeout) {
+    panic!("timed out driving the event stream");
+  }
+  if let Err(cause) = driver.join() {
+    std::panic::resume_unwind(cause);
+  }
+}
+
+struct PausedWatching {
+  stream: EventStream,
+  target: ActorRef,
+  logs: Arc<Mutex<Vec<String>>>,
+  resume: std::sync::mpsc::Sender<()>,
+  driver: std::thread::JoinHandle<()>,
+}
+
+impl PausedWatching {
+  fn start(system: &mut ActorSystem, drain: bool) -> Self {
+    let weak = system.downgrade();
+    let stream = EventStream::new(weak.clone(), true);
+    stream.start_unsubscriber();
+    let target = system.actor_of(echo_actor_props());
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let (arrival, resume) = pause_debug(system, &stream, format!("watching {} ", target.path()), logs.clone());
+    stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+    let driver = std::thread::spawn(move || {
+      if drain {
+        weak.run_until_idle();
+      } else {
+        assert!(weak.run_one());
+      }
+    });
+    arrival.recv_timeout(DEBUG_WAIT).expect("watching did not reach the subscriber");
+    Self { stream, target, logs, resume, driver }
+  }
+
+  fn release(self) -> std::thread::Result<EventStream> {
+    self.resume.send(()).expect("watching subscriber exited before release");
+    self.driver.join()?;
+    Ok(self.stream)
+  }
+}
+
+#[test]
+fn held_register_precedes_a_register_already_polled_by_the_dispatcher() {
+  within_debug_deadline(|| {
+    let mut system = ActorSystem::new("RegisterOrder", Arc::new(ChannelBoundary::new()));
+    let first = PausedWatching::start(&mut system, false);
+    let second = system.actor_of(echo_actor_props());
+    let third = system.actor_of(echo_actor_props());
+    let class = EventClass::of::<i32>();
+    first.stream.subscribe(Some(second.clone()), class).unwrap();
+    assert!(!system.run_one(), "the second Register must wait for the first");
+
+    // The next step polls the third Register, but spends its delivery on the echo.
+    first.target.tell(1_i32, system.dead_letters());
+    first.stream.subscribe(Some(third.clone()), class).unwrap();
+    assert!(system.run_one());
+    let prefixes = [&first.target, &second, &third].map(|actor| format!("watching {} ", actor.path()));
+    let logs = first.logs.clone();
+    let _stream = first.release().unwrap(); // Keep the bus alive while the two waiting registrations drain.
+    system.run_until_idle();
+    let order: Vec<_> = logs
+      .lock()
+      .unwrap()
+      .iter()
+      .filter_map(|line| {
+        prefixes.iter().position(|prefix| line.starts_with(prefix)).map(|index| ["G", "A", "B"][index])
+      })
+      .collect();
+    assert_eq!(order, ["G", "A", "B"]);
+  });
+}
+
+#[test]
+fn system_stream_cleans_up_while_another_stream_is_publishing_debug() {
+  within_debug_deadline(|| {
+    let mut system = ActorSystem::new("IndependentStreams", Arc::new(ChannelBoundary::new()));
+    let first = PausedWatching::start(&mut system, false);
+    let target = system.actor_of(echo_actor_props());
+    let stream = system.event_stream();
+    let class = EventClass::of::<i32>();
+    stream.subscribe(Some(target.clone()), class).unwrap();
+    system.run_until_idle();
+    system.stop(&target);
+    system.run_until_idle();
+    let still_subscribed = stream.unsubscribe(Some(target), class).unwrap();
+    first.release().unwrap();
+    assert!(!still_subscribed, "the default stream retained its stopped subscriber while watching was paused");
+  });
+}
+
+#[test]
+fn debug_publisher_returns_while_a_second_driver_holds_the_executor() {
+  within_debug_deadline(|| {
+    for drain in [false, true] {
+      let mut system = ActorSystem::new("ConcurrentDrivers", Arc::new(ChannelBoundary::new()));
+      let first = PausedWatching::start(&mut system, drain);
+      let target = first.target.clone();
+      let (entered, arrival) = std::sync::mpsc::channel();
+      let (resume, release) = std::sync::mpsc::channel();
+      let release = Mutex::new(release);
+      let reply = system.function_ref("blockingReply", move |_: &ActorRef, _: Message| {
+        entered.send(()).unwrap();
+        release.lock().unwrap().recv_timeout(DEBUG_WAIT).expect("reply handler was not released");
+      });
+      target.tell(1_i32, reply);
+      let weak = system.downgrade();
+      let second = std::thread::spawn(move || weak.run_one());
+      arrival.recv_timeout(DEBUG_WAIT).expect("second driver did not enter the reply handler");
+      let publication = first.release();
+      resume.send(()).unwrap();
+      assert!(second.join().unwrap());
+      let stream = publication.unwrap_or_else(|cause| std::panic::resume_unwind(cause));
+      system.run_until_idle();
+      system.stop(&target);
+      system.run_until_idle();
+      assert!(!stream.unsubscribe(Some(target), EventClass::of::<i32>()).unwrap());
+    }
+  });
+}
+
+#[test]
+fn watching_resumes_at_each_unsent_recipient_after_a_subscriber_panics() {
+  within_debug_deadline(|| {
+    let mut system = ActorSystem::new("ResumeWatching", Arc::new(ChannelBoundary::new()));
+    let stream = EventStream::new(system.downgrade(), true);
+    stream.start_unsubscriber();
+    let target = system.actor_of(echo_actor_props());
+    let prefix = format!("watching {} ", target.path());
+    let deliveries = Arc::new(Mutex::new([0; 3]));
+    for (index, name) in ["one", "two", "three"].into_iter().enumerate() {
+      let prefix = prefix.clone();
+      let counts = deliveries.clone();
+      let recipient = system.function_ref(name, move |_: &ActorRef, message: Message| {
+        if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with(&prefix)) {
+          let first = {
+            let mut counts = counts.lock().unwrap();
+            let first = *counts == [0; 3];
+            counts[index] += 1;
+            first
+          };
+          if first {
+            panic!("first watching recipient failed");
+          }
+        }
+      });
+      stream.subscribe(Some(recipient), EventClass::of::<Debug>()).unwrap();
+    }
+    system.run_until_idle();
+    let class = EventClass::of::<i32>();
+    stream.subscribe(Some(target.clone()), class).unwrap();
+    let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
+    assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
+    system.run_until_idle();
+    assert_eq!(*deliveries.lock().unwrap(), [1, 1, 1], "each recipient must be attempted exactly once");
+    system.stop(&target);
+    system.run_until_idle();
+    assert!(!stream.unsubscribe(Some(target), class).unwrap());
+  });
+}
+
+#[test]
+fn terminating_during_watching_discards_later_registers() {
+  within_debug_deadline(|| {
+    for drain in [false, true] {
+      let mut system = ActorSystem::new("TerminateDuringWatching", Arc::new(ChannelBoundary::new()));
+      let first = PausedWatching::start(&mut system, drain);
+      let target = system.actor_of(echo_actor_props());
+      first.stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+      system.run_one();
+      system.terminate();
+      let logs = first.logs.clone();
+      first.release().unwrap();
+      assert!(!system.run_one());
+      assert!(watch_events(&logs, &target).is_empty(), "termination must discard the waiting Register");
+    }
+  });
+}

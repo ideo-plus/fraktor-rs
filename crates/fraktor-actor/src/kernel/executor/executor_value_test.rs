@@ -4529,3 +4529,64 @@ mod full_bounded_mailbox {
     assert_eq!(queued, [Some("first"), Some("second")], "the accepted messages stay queued, in the order sent");
   }
 }
+
+fn check_stop_releases_register_sender(same_stream: bool) {
+  let (finished, result) = std::sync::mpsc::channel();
+  let driver = std::thread::spawn(move || {
+    stop_with_debug_in_flight(same_stream);
+    let _ = finished.send(());
+  });
+  if result.recv_timeout(std::time::Duration::from_secs(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+    panic!("stop_all waited for the Debug publication to return");
+  }
+  if let Err(cause) = driver.join() {
+    std::panic::resume_unwind(cause);
+  }
+}
+
+fn stop_with_debug_in_flight(same_stream: bool) {
+  use crate::kernel::event::{EventStreamBus, UnsubscriberNotice};
+
+  let mut executor = death_watch_executor();
+  let publishing_bus = EventStreamBus::new();
+  publishing_bus.set_debug(true);
+  let publishing_actor = executor.function_ref("publishing", |_: &ActorRef, _: Message| {});
+  let target = executor.dead_letters();
+  let register = |bus: &EventStreamBus, actor: &ActorRef, sender| {
+    let notice = UnsubscriberNotice {
+      bus: bus.downgrade(),
+      unsubscriber: actor.clone(),
+      subscriber: target.clone(),
+      register: true,
+    };
+    Envelope::new(actor.clone(), Message::new(notice), sender)
+  };
+  executor.deliver(register(&publishing_bus, &publishing_actor, target.clone()), None);
+  let publication = executor.take_unsubscriber_debug().expect("the first Register produces watching");
+
+  // This sender is carried only by the second envelope once stop_all clears the
+  // executor's function refs. Its boundary lets us observe retention at shutdown.
+  let sender = executor.function_ref("registerSender", |_: &ActorRef, _: Message| {});
+  let boundary = Arc::downgrade(sender.boundary().unwrap());
+  if same_stream {
+    executor.deliver(register(&publishing_bus, &publishing_actor, sender), None);
+  } else {
+    let other_bus = EventStreamBus::new();
+    let other_actor = executor.function_ref("independent", |_: &ActorRef, _: Message| {});
+    executor.deliver(register(&other_bus, &other_actor, sender), None);
+  }
+  executor.stop_all();
+  assert!(boundary.upgrade().is_none(), "stop_all retained the sender of the second Register");
+  drop(publication);
+  assert!(!executor.run_one());
+}
+
+#[test]
+fn stop_all_releases_a_register_held_by_the_publishing_unsubscriber() {
+  check_stop_releases_register_sender(true);
+}
+
+#[test]
+fn stop_all_releases_another_streams_register_during_debug_publication() {
+  check_stop_releases_register_sender(false);
+}
