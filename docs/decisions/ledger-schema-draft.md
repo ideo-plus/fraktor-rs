@@ -242,6 +242,8 @@
 
 ## 単体テストに置いたケース（`rust.cases_outside_test_file`、2026-11-26 追加）
 
+移植テストの主ファイルは、クレートの `tests/` 配下にノードごとに1ファイル置く。ファイルの冒頭に原典のパスを書く。
+
 原典のケースが package の内側の API（`private[pekko]` など）を直接呼ぶとき、移植でその API を `pub(crate)` にすると、`tests/` の結合テスト（crate の外）からは呼べない。そのケースは crate の中の単体テスト（`src/` の `*_test.rs`）に置き、この欄に記録する。最初の例は `FrequencySketchSpec`（PR #223）である。
 
 ### 別ファイルのケースの記録
