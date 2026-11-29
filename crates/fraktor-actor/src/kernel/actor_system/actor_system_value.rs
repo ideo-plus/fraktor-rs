@@ -140,7 +140,15 @@ impl ActorSystem {
     event_stream.declare_subclass::<SuppressedDeadLetter, AllDeadLetters>();
     event_stream.declare_subclass::<Dropped, AllDeadLetters>();
     event_stream.declare_subclass::<UnhandledMessage, AllDeadLetters>();
-    Self { name: name.to_string(), executor, event_stream, setup, extensions: BTreeMap::new() }
+    let mut system = Self { name: name.to_string(), executor, event_stream, setup, extensions: BTreeMap::new() };
+    // Pekko ActorSystemImpl._start (ActorSystem.scala:1099-1101): the
+    // listener when log-dead-letters > 0, then the unsubscriber.
+    let settings = system.setup.get::<DeadLetterSettings>().copied().unwrap_or_else(DeadLetterSettings::defaults);
+    if settings.limit() != DeadLetterLogLimit::Off {
+      system.start_dead_letter_listener(settings);
+    }
+    system.event_stream.start_unsubscriber();
+    system
   }
 
   /// Creates a running actor system with `setup`, as
@@ -557,13 +565,16 @@ impl ActorSystem {
   }
 
   /// Starts the dead letter listener with `settings` and returns its
-  /// handle.
+  /// handle, replacing the listener that is already running.
   ///
   /// Mirrors the `DeadLetterListener` a Pekko system starts at start-up
-  /// when `pekko.log-dead-letters` is not off. The port has no
-  /// configuration layer for the two settings, so the caller hands them in
-  /// as a value; a system that never calls this starts no listener, and
-  /// dead letters are still published to the event stream.
+  /// when `pekko.log-dead-letters` is not off. A system starts one with
+  /// the [`DeadLetterSettings`] in its setup, or the defaults when the
+  /// setup holds none, so this entry is the way to change the settings
+  /// of a running system: the previous listener is unsubscribed and
+  /// stopped first, as Pekko's listener unsubscribes itself in
+  /// `postStop`. The port has no configuration layer for the two
+  /// settings, so the caller hands them in as a value.
   pub fn start_dead_letter_listener(&mut self, settings: DeadLetterSettings) -> ActorRef {
     // The subscription is made here, after the executor lock is
     // released: subscribing registers the listener with the unsubscriber,
@@ -573,6 +584,11 @@ impl ActorSystem {
     // with dead letter logging off never receives an event, so the handle
     // is created and returned without a subscription.
     let limit = settings.limit();
+    let previous = Executor::lend(&self.executor, |executor| executor.take_dead_letter_listener());
+    if let Some(previous) = previous {
+      self.event_stream.unsubscribe_all(Some(previous.clone())).ok();
+      Executor::lend(&self.executor, |executor| executor.stop(&previous));
+    }
     let listener = Executor::lend(&self.executor, |executor| executor.start_dead_letter_listener(settings));
     if limit != DeadLetterLogLimit::Off {
       self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>()).ok();
@@ -617,7 +633,10 @@ impl ActorSystem {
   ///
   /// It keeps running ready mailboxes that only have system messages to
   /// handle until it delivers one message or nothing is ready, so `false`
-  /// means there was nothing left to drive.
+  /// means there was nothing left to drive. Delivering an internal
+  /// notice at the boundary, such as an event stream registration, does
+  /// not count as delivering a message, so `false` can come back while
+  /// such a notice was carried out.
   pub fn run_one(&mut self) -> bool {
     Executor::lend(&self.executor, |executor| executor.run_one())
   }

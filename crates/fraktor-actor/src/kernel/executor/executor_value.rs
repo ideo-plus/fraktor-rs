@@ -415,6 +415,7 @@ pub(crate) struct Executor {
   watchers: Vec<(ActorRef, ActorRef)>,
   pending_terminations: Vec<Arc<PendingTermination>>,
   function_refs: Vec<ActorRef>,
+  owned_function_keys: alloc::collections::BTreeSet<(u64, u32)>,
   catcher: Option<Arc<dyn FailureCatcher>>,
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
   event_stream: Option<EventStream>,
@@ -531,6 +532,7 @@ impl Executor {
       watchers: Vec::new(),
       pending_terminations: Vec::new(),
       function_refs: Vec::new(),
+      owned_function_keys: alloc::collections::BTreeSet::new(),
       catcher: None,
       event_sink: Arc::new(spin::Mutex::new(None)),
       event_stream: None,
@@ -705,6 +707,31 @@ impl Executor {
   /// this executor, or it posts to this system's boundary.
   fn is_local(&self, target: &ActorRef) -> bool {
     target.system_key() == self.manual.key()
+  }
+
+  /// Returns whether `target` is an actor or a function reference this
+  /// executor created.
+  ///
+  /// A mailbox reference is this system's when its executor key matches,
+  /// which stays true after the actor stops. A function reference posts
+  /// to its own boundary, so it is recognised by the keys this executor
+  /// recorded when it created the reference; the record is kept after
+  /// the reference stops, for the same reason. The dead letters handle
+  /// and the reply address of an `ask` are created in neither way, so
+  /// they are not this system's by this measure.
+  pub(crate) fn owns(&self, target: &ActorRef) -> bool {
+    self.is_local(target) || self.owned_function_keys.contains(&target.key())
+  }
+
+  /// Returns the boundary this executor posts to.
+  pub(crate) fn shard_boundary(&self) -> Arc<dyn ShardBoundary> {
+    self.boundary.clone()
+  }
+
+  /// Takes the running dead letter listener, if there is one, leaving
+  /// none in its place.
+  pub(crate) fn take_dead_letter_listener(&mut self) -> Option<ActorRef> {
+    self.dead_letter_listener.take()
   }
 
   /// Creates the boundary of a function reference, which tells a waiting
@@ -931,6 +958,7 @@ impl Executor {
     let boundary = self.function_boundary(FunctionBoundary::new(Arc::new(handler)));
     let reference = next_actor_ref(path, boundary);
     self.function_refs.push(reference.clone());
+    self.owned_function_keys.insert(reference.key());
     reference
   }
 
@@ -2947,6 +2975,7 @@ impl Executor {
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
     let reference = next_actor_ref(path, boundary);
     self.function_refs.push(reference.clone());
+    self.owned_function_keys.insert(reference.key());
     self.function_parents.push((reference.clone(), parent.clone()));
     FunctionRef::new(reference)
   }
@@ -3611,6 +3640,25 @@ impl Executor {
     result
   }
 
+  /// Runs `work` on the executor behind `executor` when it can be
+  /// borrowed at once, answering `None` when it is already lent.
+  ///
+  /// This is the borrowing entry for callers that must not panic on a
+  /// re-entrant or concurrent use and must not wait either: an event
+  /// stream registering a subscriber while the executor runs an actor
+  /// delivers its notice through the boundary instead.
+  pub(crate) fn try_lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> Option<R> {
+    let mut guard = executor.try_lock()?;
+    if guard.fatal {
+      guard.stop_all();
+    }
+    if guard.termination_reserved {
+      guard.termination_reserved = false;
+      guard.stop_all();
+    }
+    Some(work(&mut guard))
+  }
+
   /// Runs `work` on the executor behind `executor`, as [`lend`](Self::lend)
   /// does, except that a call made from inside a lend of the same executor
   /// on the same thread reuses that lend instead of locking again.
@@ -3755,6 +3803,23 @@ impl Executor {
       // executor can be borrowed.
       if let Some(listener) = self.dead_letter_listener.take() {
         self.stop(&listener);
+      }
+      return;
+    }
+    if let Some(notice) = message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>() {
+      // The event stream posts this notice instead of watching at once,
+      // so the subscription is read again here, at delivery: a register
+      // whose subscription is already gone adds no watch, and an
+      // unregister whose subscription is back keeps its watch, as
+      // Pekko's unsubscriber rechecks with `hasSubscriptions`.
+      let owned = self.owns(&notice.subscriber);
+      let subscribed = notice.bus.upgrade().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
+      if notice.register {
+        if owned && subscribed {
+          self.watch(&notice.unsubscriber, &notice.subscriber);
+        }
+      } else if !subscribed {
+        self.unwatch(&notice.unsubscriber, &notice.subscriber);
       }
       return;
     }
