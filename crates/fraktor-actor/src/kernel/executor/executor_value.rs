@@ -1363,13 +1363,8 @@ impl Executor {
     request: FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
     let FsmTimerRequest { mode, message, delay, instance_id, generation } = request;
-    match &slot {
-      | FsmTimerSlot::State { id } => {
-        self.fsm_state_latest.insert(key, *id);
-      },
-      | FsmTimerSlot::Named { .. } => {
-        self.remove_fsm_timer(key, &slot);
-      },
+    if let FsmTimerSlot::Named { .. } = &slot {
+      self.remove_fsm_timer(key, &slot);
     }
     // The clock is read once, here, and a system without one reports
     // the failure to the caller instead of panicking: a caller that
@@ -1390,6 +1385,9 @@ impl Executor {
       let Some(entry) = self.actors.get(&key) else {
         return Ok(());
       };
+      if let FsmTimerSlot::State { id } = &slot {
+        self.fsm_state_latest.insert(key, *id);
+      }
       let target = entry.self_ref.clone();
       if message == POISON_PILL || message.is::<Kill>() {
         let sender = self.dead_letters();
@@ -1413,6 +1411,9 @@ impl Executor {
     let Some(entry) = self.actors.get(&key) else {
       return Ok(());
     };
+    if let FsmTimerSlot::State { id } = &slot {
+      self.fsm_state_latest.insert(key, *id);
+    }
     let target = entry.self_ref.clone();
     self.timer_seq += 1;
     let seq = self.timer_seq;

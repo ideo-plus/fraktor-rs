@@ -39,6 +39,7 @@ struct FsmShared<S, D> {
   timers: Vec<(String, FsmTimerRecord)>,
   state_timer: Option<FsmStateTimerRecord>,
   state_timer_active: bool,
+  set_state_over_limit: Option<core::time::Duration>,
   processed_sequence: u64,
   next_sequence: u64,
   generation: u64,
@@ -87,6 +88,7 @@ impl<S, D> FsmHandle<S, D> {
         timers: Vec::new(),
         state_timer: None,
         state_timer_active: false,
+        set_state_over_limit: None,
         processed_sequence: 0,
         next_sequence: 0,
         generation: 0,
@@ -222,6 +224,7 @@ impl<S, D> FsmHandle<S, D> {
     shared.timers.clear();
     shared.state_timer = None;
     shared.state_timer_active = false;
+    shared.set_state_over_limit = None;
   }
 
   /// Writes the machine's current state into the snapshot.
@@ -272,6 +275,20 @@ impl<S, D> FsmHandle<S, D> {
   /// Drops the record of a named timer.
   pub fn remove_timer_record(&self, name: &str) {
     self.shared.lock().timers.retain(|(used, _)| used != name);
+  }
+
+  /// Records the timeout a `set_state` move selected but could not
+  /// arm because it is over the limit, so the caller that drove the
+  /// move synchronously can raise it once the move has returned.
+  pub(crate) fn set_set_state_over_limit(&self, timeout: core::time::Duration) {
+    self.shared.lock().set_state_over_limit = Some(timeout);
+  }
+
+  /// Takes the timeout recorded by
+  /// [`set_set_state_over_limit`](Self::set_set_state_over_limit),
+  /// leaving none behind.
+  pub fn take_set_state_over_limit(&self) -> Option<core::time::Duration> {
+    self.shared.lock().set_state_over_limit.take()
   }
 
   /// Records the state timer the machine armed, or clears the record,

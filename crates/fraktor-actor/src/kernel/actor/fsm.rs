@@ -644,7 +644,7 @@ where
   #[cfg(feature = "test-support")]
   fn handle_control(&mut self, context: &mut ActorContext<'_>, control: &FsmControl<S, D>) {
     match control {
-      | FsmControl::SetState { sequence, state, data, timeout, over_limit } => {
+      | FsmControl::SetState { sequence, state, data, timeout } => {
         // Pekko's `setState` calls `applyState` directly, without the
         // ordinary receipt's cancellation and generation advance, so
         // the state timer of the state that is left stays armed and
@@ -674,7 +674,7 @@ where
           // of the state that was entered is selected, a default of
           // `Long.MaxValue` nanoseconds included. A selected timeout
           // over the limit arms nothing on the actor's side and is
-          // handed back through `over_limit`, so the caller raises it
+          // handed back through the handle, so the caller raises it
           // after the transition, as Pekko's `setState` throws in the
           // calling test after `makeTransition` has made the move.
           let selected = match timeout {
@@ -686,8 +686,8 @@ where
           };
           if let Some(duration) = selected {
             if duration > FSM_TIMER_MAX_DELAY {
-              if let Some(slot) = over_limit {
-                *slot.lock() = Some(duration);
+              if let Some(handle) = &self.handle {
+                handle.set_set_state_over_limit(duration);
               }
             } else {
               self.arm_state_timer_with_context(context, duration);

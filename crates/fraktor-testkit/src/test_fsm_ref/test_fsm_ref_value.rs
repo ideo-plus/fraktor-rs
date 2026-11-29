@@ -377,16 +377,9 @@ where
     self.check_not_terminated();
     let sequence = self.handle.allocate_sequence();
     let data = state_data.map(|data| Arc::new(Mutex::new(Some(data))));
-    let over_limit = Arc::new(Mutex::new(None));
-    self.run_on_caller(FsmControl::SetState {
-      sequence,
-      state: state_name.clone(),
-      data,
-      timeout,
-      over_limit: Some(over_limit.clone()),
-    });
-    let over_limit_delay = *over_limit.lock();
-    if let Some(delay) = over_limit_delay {
+    self.handle.take_set_state_over_limit();
+    self.run_on_caller(FsmControl::SetState { sequence, state: state_name.clone(), data, timeout });
+    if let Some(delay) = self.handle.take_set_state_over_limit() {
       panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay));
     }
   }
