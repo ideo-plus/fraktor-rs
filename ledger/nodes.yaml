@@ -762,6 +762,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_life_cycle_spec.rs
+    tests_not_counted:
+    - test: have_a_non_null_context_after_termination
+      kind: deferred
+      reason: "#430 停止後に別スレッドから context を使う経路を検証していない。"
   goal: G0d
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala
   name: actor-tests:ActorMailboxSpec
@@ -1032,6 +1036,16 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_system_spec.rs
+    tests_not_counted:
+    - test: shuts_down_when_user_fails
+      kind: deferred
+      reason: "原典331–337行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: allows_configuration_of_the_guardian_supervisor_strategy
+      kind: deferred
+      reason: "原典353–374行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: shuts_down_when_user_escalates
+      kind: deferred
+      reason: "原典376–392行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。 #398 では Escalate を decider の panic で代用している。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -1112,6 +1126,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_with_bounded_stash_spec.rs
+    tests_not_counted:
+    - test: bounded_stash_stop_counts_the_queued_backlog_against_the_mailbox_capacity
+      kind: auxiliary
+      reason: "#192 で追加した、滞留メッセージが容量に含まれることの補助テスト。"
   goal: G0issue192
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithStashSpec.scala
@@ -1742,6 +1760,67 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/byte_string_spec.rs
+    tests_not_counted:
+    - test: group1_properties::the_generator_draws_every_shape
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::cuts_match_the_flat_model_and_share_the_arrays
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::concat_joins_only_adjacent_single_fragments
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::compact_copies_only_when_not_compact
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::copy_to_array_clamps_every_argument
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::grouped_matches_chunks_and_shares_the_arrays
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::from_iterator_builds_one_compact_array
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_round_trips_and_replaces_malformed_input
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::reference_base64_matches_known_vectors
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::reference_decode_utf8_matches_known_jdk_outputs
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::base64_matches_the_reference_and_round_trips
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::display_matches_the_reference_format
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_matches_the_pinned_jdk_table
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_does_not_depend_on_fragment_boundaries
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_replaces_generated_malformed_units_like_the_jdk
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_takes_the_ed_unit_of_every_second_and_third_byte
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_keeps_the_scalars_next_to_the_surrogates
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_restores_characters_cut_across_fragments
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: group1_properties::decode_string_of_an_empty_value_is_empty
+      kind: auxiliary
+      reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
+    - test: a_byte_string::behave_as_expected::as_byte_buffers_unsafe
+      kind: deferred
+      reason: "#428 原典2280行の !isReadOnly を検証していない。"
   goal: G0issue190
 - id: actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java
   name: actor-tests:ByteStringTest
@@ -2647,6 +2726,13 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/event_stream_spec.rs
+    tests_not_counted:
+    - test: an_event_stream_must_be_able_to_log_unhandled_messages
+      kind: deferred
+      reason: "#318 未処理の警告で原典の Actor[...] を検証していない。"
+    - test: an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice
+      kind: deferred
+      reason: "#431 unsubscriber を明示的に起動している。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
@@ -2977,8 +3063,10 @@ nodes:
     cases_outside_test_file:
     - case: 'FrequencySketch must: detect width overflow that would have been missed by Int arithmetic'
       file: crates/fraktor-actor/src/kernel/frequency_sketch/frequency_sketch_value_test.rs
+      test: frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_arithmetic
     - case: 'FastFrequencySketch must: detect width overflow that would have been missed by Int arithmetic'
       file: crates/fraktor-actor/src/kernel/frequency_sketch/fast_frequency_sketch_test.rs
+      test: fast_frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_arithmetic
   goal: G0issue177
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FunctionRefSpec.scala
@@ -3011,6 +3099,16 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/function_ref_spec.rs
+    tests_not_counted:
+    - test: function_ref_created_in_post_stop_ends_with_its_parent
+      kind: auxiliary
+      reason: "#192 で追加した FunctionRef の補助テスト。"
+    - test: function_ref_watched_through_both_tables_is_told_once
+      kind: auxiliary
+      reason: "#192 で追加した FunctionRef の補助テスト。"
+    - test: removed_function_ref_subscribed_to_dead_letters_does_not_loop
+      kind: auxiliary
+      reason: "#192 で追加した FunctionRef の補助テスト。"
   goal: G0issue192
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/GlobSpec.scala
@@ -3066,6 +3164,22 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/hot_swap_spec.rs
+    tests_not_counted:
+    - test: push_behavior_from_running_frame_puts_the_new_frame_on_top
+      kind: auxiliary
+      reason: "#225 設計表で eb8a2bf の Additional case と特定した補助テスト。"
+    - test: change_behavior_from_running_frame_replaces_head_and_keeps_tail
+      kind: auxiliary
+      reason: "#225 設計表で eb8a2bf の Additional case と特定した補助テスト。"
+    - test: pop_behavior_from_running_frame_reaches_the_frame_below
+      kind: auxiliary
+      reason: "#225 設計表で eb8a2bf の Additional case と特定した補助テスト。"
+    - test: a_frame_that_does_not_swap_answers_consecutive_messages
+      kind: auxiliary
+      reason: "#225 設計表で eb8a2bf の Additional case と特定した補助テスト。"
+    - test: a_running_frame_can_push_and_pop_within_one_delivery
+      kind: auxiliary
+      reason: "#225 設計表で eb8a2bf の Additional case と特定した補助テスト。"
   goal: G0e
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/io/dns/IdGeneratorSpec.scala
@@ -3335,6 +3449,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/listener_spec.rs
+    tests_not_counted:
+    - test: subscribe_same_listener_twice_delivers_once_per_path
+      kind: auxiliary
+      reason: "#225 設計表で f101d6d の重複購読を補助テストとした。"
   goal: G0issue113
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/LocalActorRefProviderSpec.scala
@@ -3347,7 +3465,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 未処理の警告のケースは接頭辞だけで確かめ、原典の文面との差（#318）を隠している
+    reason: root・user・system guardian の警告3件は接頭辞だけを照合し、送り手とメッセージを含む原典の全文を検証していない（#318）。
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-terminated', 'event-filter', 'await-assert']
     premise_flags: []
@@ -3356,12 +3474,25 @@ nodes:
     coverage: approx
   cases:
     total: 8
-    ported: 6
-    passing: 6
+    ported: 4
+    passing: 4
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/local_actor_ref_provider_spec.rs
+    tests_not_counted:
+    - test: root_guardian_reports_messages_it_does_not_handle_as_unhandled
+      kind: deferred
+      reason: "#318 root guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
+    - test: user_guardian_reports_messages_it_does_not_handle_as_unhandled
+      kind: deferred
+      reason: "#318 user guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
+    - test: system_guardian_reports_messages_it_does_not_handle_as_unhandled
+      kind: deferred
+      reason: "#318 system guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
+    - test: rejects_a_null_actor_name_with_a_suitable_message
+      kind: split
+      reason: "原典167行の malformed names は rejects_malformed_actor_names_with_suitable_messages で計上する（#225 設計表）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/event/LoggerSpec.scala
   name: actor-tests:LoggerSpec
@@ -3416,6 +3547,16 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_adapter_test.rs
+    tests_not_counted:
+    - test: must_format_message
+      kind: deferred
+      reason: "#432 ログイベント全体の購読を具体型ごとの購読で代用している。"
+    - test: must_call_mdc_for_every_log
+      kind: deferred
+      reason: "#432 ログイベント全体の購読を具体型ごとの購読で代用している。"
+    - test: must_support_mdc_null
+      kind: deferred
+      reason: "#432 ログイベント全体の購読を具体型ごとの購読で代用している。"
   goal: G0issue110
 - id: actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala
   name: actor-tests:LoggingReceiveSpec
@@ -3996,6 +4137,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/props_creation_spec.rs
+    tests_not_counted:
+    - test: creator_captured_arguments_agree_with_the_actors_records
+      kind: auxiliary
+      reason: "#193 で追加した creator の捕捉引数を照合する補助テスト。"
   goal: G0issue193
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ProviderSelectionSpec.scala
@@ -4737,6 +4882,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/supervisor_misc_spec.rs
+    tests_not_counted:
+    - test: a_failed_named_child_creation_does_not_report_pre_start_success
+      kind: auxiliary
+      reason: "#84 で追加した、子の生成失敗時の補助テスト。"
   goal: G0e
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorSpec.scala
@@ -33639,6 +33788,10 @@ nodes:
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_fsm_ref_spec.rs
+    tests_not_counted:
+    - test: allows_access_to_state_data
+      kind: deferred
+      reason: "#390 原典は setState の直後に読み取るが、このテストは settle を挟む。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest
