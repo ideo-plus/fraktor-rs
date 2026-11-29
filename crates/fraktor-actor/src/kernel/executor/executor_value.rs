@@ -3903,6 +3903,13 @@ impl Executor {
   fn path_under(path: &ActorPath, guardian: &ActorRef) -> bool {
     let prefix = guardian.path().elements();
     let elements = path.elements();
+    if prefix.len() == 1 && prefix[0].is_empty() {
+      // The root path carries a single empty element, so no child
+      // path starts with it. The root branch holds the root itself
+      // and every path outside the user and system branches.
+      let first = elements.first().map(|element| element.as_str());
+      return !matches!(first, Some("user") | Some("system"));
+    }
     elements.len() >= prefix.len() && elements[..prefix.len()] == prefix[..]
   }
 
