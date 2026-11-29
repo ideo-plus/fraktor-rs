@@ -7,9 +7,9 @@
 //
 // Pekko: ActorSystemImpl._start starts the DeadLetterListener when
 // log-dead-letters > 0, then eventStream.startUnsubscriber()
-// (ActorSystem.scala:1099-1101). EventStream registers each subscriber with
-// the unsubscriber by a message (Register / UnregisterIfNoMoreSubscribedChannels,
-// EventStream.scala:142-172) sent after it changed its table, the unsubscriber
+// (ActorSystem.scala:1099-1101). EventStream sends Register before super.subscribe
+// updates the table. On unsubscribe it updates the table first, then sends
+// UnregisterIfNoMoreSubscribedChannels (EventStream.scala:60-89,142-172). The unsubscriber
 // watches on its own turn and rechecks hasSubscriptions on unregister
 // (EventStreamUnsubscriber.scala:39-65), and a Terminated unsubscribes the
 // actor from every channel. Pekko does not order the messages of two threads

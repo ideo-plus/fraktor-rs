@@ -8,7 +8,7 @@
 この文書の状態：
 
 - **元帥が認めたもの**：§7 の D1・D2・D4・D5・D6。
-- **元帥が決めるもの**：§7 の D3（別の系の購読者）の 1 件。テストを書く前に決める必要がある。
+- **D3 は (i) に決定**。元帥の決定により、この系が持つ購読者だけを watch に登録する（§7.2）。
 - 0b494e3 からの変更：2 つの読み（反論型・助言型）の指摘で、watch の手順を形 C2 に替えた（§3.3）。
   別の系の購読者の見分け方を address から「その系が持つ actor か」に替えた（§3.4）。
   D3 を原典の行で書き直した（§7）。申し送りの red と緑を足した（§4）。対応表は §10 にある。
@@ -52,7 +52,7 @@ loglevel が決めるのは、既定の logger がその Info を受けるかど
 
 ### 1.2 unsubscriber の watch の手順
 
-- 購読するたびに、表を変えたあとで `registerWithUnsubscriber` が `unsubscriber ! Register(subscriber)` を送る
+- 購読するたびに、表を変える前に `registerWithUnsubscriber` が `unsubscriber ! Register(subscriber)` を送る
   （`EventStream.scala:60-65`・`:142-152`。同じ channel への重ねての購読でも送る）。unsubscriber は、自分の番で
   `context.watch(actor)` する（`EventStreamUnsubscriber.scala:40-47`）。
 - 購読を外すと、**そのたびに** `UnregisterIfNoMoreSubscribedChannels(subscriber)` が送られる（`EventStream.scala:71-89`・`:154-172`）。
@@ -205,7 +205,7 @@ CoordinatedShutdown に当たるものは fraktor に無い（`crates/` を grep
 | unsubscriber | 起動で始まる | 始まらない。系の `event_stream().init_unsubscriber(..)` が `true` を返す |
 | 止まった購読者 | 自動で外れる | 外れない。止まった購読者へ publish が届き続け、dead letter になる |
 | DeadLetterListener | `log-dead-letters > 0`（既定 10）なら起動で始まる | 始まらない。既定の系で dead letter の Info が 0 件 |
-| 購読と watch | 表を変えたあと、メッセージで知らせ、unsubscriber の番で watch する | その場で watch する（unsubscriber があれば） |
+| 購読と watch | 表を変える前に Register を送り、unsubscriber の番で watch する | その場で watch する（unsubscriber があれば） |
 | 別の系の actor の watch | 参照を経て届く（§1.3） | 届かない。すぐに `Terminated` を返す（§2.5） |
 
 ## 3. 直したあとの形
@@ -266,8 +266,12 @@ let listener = Executor::lend(&self.executor, |executor| executor.start_dead_let
    （既定の系ではリスナーだけ）を、その場で watch する。`WeakActorSystem` に `pub(crate) fn watch_if_owned(&self, watcher, target)` を足す。
    中は `lend` し、§3.4 の「この系が持つ actor か」が真のときだけ `Executor::watch` する。系がもう無ければ（`self.executor.upgrade()` が `None`）何もしない。
    これは `with_setup` の中（借りが無く、ほかのスレッドが系をまだ持っていない時点）か、`EventStream::new` で作った別の stream に
-   利用者が明示で `start_unsubscriber`・`init_unsubscriber` を呼んだときだけ通る。後者は、今の main の明示の開始と同じく executor を借りる。
-   同時に、`WeakActorSystem::shard_boundary()`（新しい `pub(crate)`、`executor.boundary.clone()` を返す）で境界を取り、`StreamSetup` に持つ。
+   利用者が明示で開始したときに通る。
+   実装への申し送り：`with_setup` では公開前に境界を取得できる。公開後の別の stream で明示的に
+   `init_unsubscriber` を呼ぶ場合も、空なら初回は handle を保存して `true`、二度目は `false` を返す。
+   空の stream でこの結果を返すために executor を借りる必要はない。系が drop 済みなら境界への通知と watch を省く。
+   系が生きていて executor が借用中なら、境界への参照をあらかじめ確保しておき、既存の購読者の登録を境界経由で配送する。
+   試作の `shard_boundary()` は境界を取るだけで upgrade と lend が必要になり、空でも drop 後・借用中に panic するため、この経路では使わない。
 2. **そのあとの購読と解除は、表を変えてから、いつも通知を post する。** `register_with_unsubscriber` と
    `unregister_if_no_more_subscribed_channels` の `self.system.watch/unwatch` を、次の post に替える。executor の lock は取らない。
    `UnsubscriberNotice { unsubscriber, subscriber, register: bool, bus: EventStreamBusWeak }` を `event_stream.rs` に `pub(crate)` で置き、
@@ -297,6 +301,7 @@ if let Some(notice) = message.downcast_ref::<UnsubscriberNotice>() {
   （`EventStreamUnsubscriber.scala:49-50`）と同じである。2 つのスレッドの解除と購読が「解除の表の変更 → 購読の表の変更 → 購読の post → 解除の post」の順に
   並ぶと、確かめ直しが無ければ、生きている購読者の watch が消え、止まっても外れない（#431 の症状。§5 の Quint で反例が出る）。
 - **Register の確かめ直し**は原典に無い。原典は、通知の順が入れ替わって要らない watch が残るのを許す（`EventStreamUnsubscriber.scala:28-33`）。
+  C2 は購読表を更新してから Register を post する。先に post すると、配送時にまだ購読が見えず、watch を取り落とす。
   移植で確かめ直すのは、executor の `watchers` の表が、その actor が止まるまでその watch を持ち続けるためである。
   外から見える振る舞いは変わらない（外から見えるのは、debug の stream の debug イベントの数と、executor の内部の表だけ）。
   原典より強い約束にはならないので、差の一覧の行は要らない。
@@ -327,8 +332,7 @@ C2 では、名前ではなく executor が持っているかで見分ける。`
   ask の返事の宛先は、原典では watch を受け付ける（`AskSupport.scala:635-641`）ので購読が保たれ、publish で ask が完了する。
   C2 でも登録しないので購読は保たれ、ask は完了する（`a08`）。形 C では、すぐに外れて ask が完了しなかった。
 
-別の系の購読者をどう扱うかは §7 の D3 で元帥が決める。上の見分け方は、D3 で「登録しない」を選んだときの形である。
-「原典どおり watch する」を選んだときは、見分け方の代わりに §7 の D3 の系をまたぐ watch が要る。
+D3 の決定に従い、この系が持つ購読者だけを登録する。系をまたぐ DeathWatch は #449 で扱う。
 
 ### 3.5 直さないもの
 
@@ -397,7 +401,7 @@ R1〜R5 は `FraktorSpec::new` の既定の系で、明示の開始（`start_dea
 
 | # | 入力 | 期待 | 守るもの | 形 C | C2 |
 |:---|:---|:---|:---|:---|:---|
-| G1 | 名前の違う別の系の probe を、ある系の stream に購読させ、両方を回してから publish | probe に届く | §3.4（D3 で「登録しない」を選んだとき） | 通る | 通る |
+| G1 | 名前の違う別の系の probe を、ある系の stream に購読させ、両方を回してから publish | probe に届く | §3.4（D3 の決定） | 通る | 通る |
 | G2 | mailbox に手紙を残したまま `terminate` し、そのあと tell。記録する sink を入れておく | `dead letters encountered` が 0 件 | §3.5 の終わりの扱い。原典の ShutdownSpec の 4 件とは入力が違う（§4.4） | 通る | 通る |
 | G3 | 明示で `start_dead_letter_listener(Unlimited, None)` を呼んでから dead letter を 1 件 | Info が 1 件だけ（2 件にならない） | §3.2 の置き換え（D1） | 通る | 通る |
 | G4 | 系の `event_stream()` の handle を取っておき、(a) `terminate` のあと、(b) 系を drop したあとに、購読と購読の解除をする | panic しない。(b) は購読の表だけが変わる | §3.3 の 2 | 通る | 通る |
@@ -433,7 +437,7 @@ G5〜G7 は反論型の読みの `a07`・`a06`/`a06b`・`a08` で、原典（Pek
 - 向き：このテストは「リスナーが無いときの送りの費用」という移植の契約を測っているので、この mod の `system()`（`:1052`）を
   **生成のときに** setup で `Off` にして 4N を保つ（D2 の口。試作で通った）。期待を 10N に上げると、リスナーの無い契約を測れなくなるので採らない。
   あわせて、既定の系の数（10N と内訳）を測る行を足して記録する。
-- **報告**：既定の道の 10N は条件 1 の 4N を満たさないので、この数と理由を元帥経由でオーナーへ報告する（§9 の 7）。テストの担当だけで決めない。
+- **#234 条件 1 の判定**。既定の道は 10N で、基準の 4N を超える。生成時に `Off` を指定した道は 4N で基準を満たす。元帥が両方の数と増分の理由をオーナーへ報告する（§9 の 7）。
 
 試作 C2 で、ほかのテスト（fraktor-actor と fraktor-testkit の全件）は通った。明示の開始を前提にしたテスト
 （`dead_letter_suspension_spec.rs:108`、`dead_letter_routing_property_test.rs:411-501`、`actor_system_value_test.rs:101-111`・`:1325-1342`、
@@ -550,7 +554,7 @@ A の全件の `a_tell_after_the_system_terminated_publishes_nothing` も同じ�
 同じ探りを main で流すと、R1 は `true`、R2 は `expected 1 event(s) … but found 0`、R3 は 3 秒の待ちで時間切れ、R4 は `false` で落ちた。
 R5 の panic の無さ、G1〜G7 は main でも通った。
 
-## 7. 決めること
+## 7. 決定事項
 
 ### 7.1 元帥が認めたもの
 
@@ -562,7 +566,7 @@ R5 の panic の無さ、G1〜G7 は main でも通った。
 | D5 | 既定のリスナーは開始の時点の時計を使う |
 | D6 | #240 はこの設計に入れない（§2.7 の 1 回の道は #240 に足す） |
 
-### 7.2 D3：別の系の購読者（元帥が決める）
+### 7.2 D3：別の系の購読者（元帥が (i) に決定）
 
 **原典の扱い**（§1.3 の行）：
 
@@ -588,32 +592,34 @@ function ref は `FunctionBoundary` から自分の executor へ回す道を足�
 それらのテストと文書を直す。原典の形は (1)〜(5) を watch の仕組みとして入れることで、大きさは 8 である。event stream の unsubscriber だけの特別な道にしても
 (1)(2)(4) が要り 5 で、原典の形（一般の watch）からも外れる。試作はしていない（行を読んで判断した）。
 
-**選べる案**
+**決定時に比較した案**
 
 | 案 | 中身 | 差の一覧 | 参考値（Jev） |
 |:---|:---|:---|:---|
-| (i) この系が持つ購読者だけ登録する（設計の担当の案） | §3.4 の形。別の系の購読者は、止まっても外れない（原典より弱い）。ask の返事の宛先も登録しない（原典は返事のあとで外れる）。#431 の本体（同じ系の止まった購読者、Info）はこれで直る。系をまたぐ watch は別の issue で一般の watch として入れる | 新しいずれなので、本番の PR の前に #449 を「一時的」で載せる（#449 の文は §8 の案に直す） | 0.75 |
+| (i) この系が持つ購読者だけ登録する（採用） | §3.4 の形。別の系の購読者は、止まっても外れない（原典より弱い）。ask の返事の宛先も登録しない（原典は返事のあとで外れる）。#431 の本体（同じ系の止まった購読者、Info）はこれで直る。系をまたぐ watch は別の issue で一般の watch として入れる | #449 を一時的な差として一覧に記載（§8） | 0.75 |
 | (ii) 系をまたぐ watch を先に入れる | 上の (1)〜(5)。#431 の本番はそのあと | 要らない（#449 は閉じる） | 0.17 |
 | (iii) event stream だけの系をまたぐ道を作る | 大きさ 5。一般の watch の限りは残る | #449 は要らないが、watch の限りは残る | 0.08 |
 
 参考値は Jev（jev-latest）の選びの確率で、確信度は 0.62 と低い。渡した state は、上の原典の扱い、fraktor の watch の範囲、(1)〜(5) と大きさ、
 各案の帰結の英語の要約だけで、リポジトリや試作は見ていない。確信度が低いので、証拠にはしない。
 
-設計の担当の案は (i) である。根拠：#431 の本体は (i) で原典どおりになり、(ii) の大きさ 8 を #431 に入れると、緑に戻る原典のテスト（EventStreamSpec の 15 番）が
-遅れる。ただし (i) は新しいずれを作る。オーナーの決まり（作れるなら写す、新しいずれは避けるのが先）からは (ii) が筋で、#431 を (ii) の後に回す判断になる。
-どちらを取るかは元帥が決める。
+元帥は (i) を採用した。#431 で同じ系の購読者の自動解除を直し、系をまたぐ場合は次の条件で扱う。
+
+1. #449 を差の一覧に載せ、原典の「別の系の購読者」のケースは台帳で移植済みに数えない。
+2. #449 をずれを戻す列に入れる。
+3. #449 で原典の振る舞いに戻すときは、系をまたぐ DeathWatch を一般の watch として実装する案を既定とする。
 
 ## 8. 差の一覧
 
 `docs/pekko-differences.md` の #431 と #441 の行の「fraktor の今の振る舞い」の欄を、「今の main」と「#431・#441 の設計の目標」に分けて書いた。
 状態は open のままである。本番が直ったときに、行を消すか閉じる。
 
-D3 で (i) を選んだときの #449 の本文と行の案（#449 の本文は「同じ名前の系が 2 つあると見分けられない」の帰結を「止まった購読者が残る」と書いているが、
+D3 の決定を反映した #449 の行（#449 の本文は「同じ名前の系が 2 つあると見分けられない」の帰結を「止まった購読者が残る」と書いているが、
 address で見分ける形 C で起きるのは逆で、購読がすぐ外れて publish が黙って失われる。C2 は名前で見分けないので、この帰結は無くなる）：
 
 | 区分 | 話題 | 原典の行 | fraktor の振る舞い | issue | 戻す段 | 状態 |
 |:---|:---|:---|:---|:---|:---|:---|
-| 一時的（原典どおりに戻す） | event stream の unsubscriber が、系が持たない購読者（別の系の actor、ask の返事の宛先）を watch しない | `EventStream.scala:142-152`、`EventStreamUnsubscriber.scala:40-47`・`:59-64`、`dungeon/DeathWatch.scala:36-46`・`:134-142`、`EventStreamSpec.scala:349-378`・`:397-452` | #431 の変更のあと、unsubscriber は、その系の executor が持つ actor と function ref だけを watch する（名前ではなく executor で見分ける）。別の系の購読者は、止まっても自動で外れない。ask の返事の宛先は、返事のあとも購読に残る。原典は、参照を経る watch で、どちらも止まれば外す。fraktor の watch が系をまたげない（`executor_value.rs:3082-3097` の移植の限り）ため | #449 | 系をまたぐ watch を一般の watch として入れるとき | open |
+| 一時的（原典どおりに戻す） | event stream の unsubscriber が、系が持たない購読者（別の系の actor、ask の返事の宛先）を watch しない | `EventStream.scala:142-152`、`EventStreamUnsubscriber.scala:40-47`・`:59-64`、`dungeon/DeathWatch.scala:36-46`・`:134-142`、`EventStreamSpec.scala:349-378`・`:397-452` | #431 の変更のあと、unsubscriber は、その系の executor が持つ actor と function ref だけを watch する（名前ではなく executor で見分ける）。別の系の購読者は、止まっても自動で外れない。ask の返事の宛先は、返事のあとも購読に残る。原典は、参照を経る watch で、どちらも止まれば外す。fraktor の watch が系をまたげない（`executor_value.rs:3082-3097` の移植の限り）ため | #449 | ずれを戻す列（6c）。系をまたぐ一般の DeathWatch を既定案とする | open |
 
 ## 9. 残り（後でよいもの）
 
@@ -624,7 +630,7 @@ address で見分ける形 C で起きるのは逆で、購読がすぐ外れて
 | 3 | 境界に unsubscriber の知らせが残っていても `run_one` が `false` を返す（C2 でも `run_one_trues=0 await_after=true`） | **設計に残す**：本番の PR で `run_one` の rustdoc に「境界の内部の知らせを配っても `false` を返しうる」と書く（§3.6）。C2 では起動のあと、外からの購読のたびに知らせが post されるので、`while system.run_one() {}` で回すテストは知らせを残しうる。今の既存のテストは全件通った |
 | 4 | dead letter の文面の宛先（原典は `Actor[path#uid]`、fraktor は path） | **issue にする**：差の一覧に新しい行が要る（coordinator が issue を立てる）。#318 は unhandled の警告の `Actor[...]` だけを扱う。この設計で既定の系のどの dead letter にもこの文面が出るので、目立つようになる。R2 は fraktor の今の表し方で書く |
 | 5 | 時刻を返さない境界（`ShardBoundary::monotonic_time` の既定は `None`、`shard_boundary.rs:47-49`）では、既定のリスナーの一時停止が明けない | **設計に残す**：D5 のとおり。`DeadLetterSettings` の rustdoc に「時刻を返さない境界では、`set_clock` のあとで `start_dead_letter_listener` で置き換える」と書く（§3.6）。走らせて確かめてはいない |
-| 6 | `Unlimited` のリスナーと、止まったあとで `Info` を受ける購読者がいて、その購読者の Register の知らせが配られる前に dead letter が出ると、Info の循環が終わらない（C2 の探り `a12b` は 590 秒で終わらなかった。main も終わらない） | **設計に残す**：既定の上限（10）では 10 件で一時停止に入り止まる（`a12` で 10 件）。原典では unsubscriber が別のスレッドで番を得て抜けるが、fraktor の 1 スレッドの trampoline は循環の間に知らせを配らない。形 C では、外からの購読がその場で watch したので起きなかった。`Unlimited` の rustdoc（§3.6）に、この窓を書く。購読のときに、閉じた mailbox の購読者を lock 無しで見て外す案もあるが、原典より強いので採らない |
+| 6 | `Unlimited` のリスナーと、止まったあとで `Info` を受ける購読者がいて、その購読者の Register の知らせが配られる前に dead letter が出ると、Info の循環が終わらない（C2 の探り `a12b` は 590 秒で終わらなかった。main も終わらない） | **#457**：既定の上限（10）では 10 件で一時停止に入り止まる（`a12` で 10 件）。原典では unsubscriber が処理の番を得れば購読を外せるが、fraktor の 1 スレッドの trampoline は循環の間に知らせを配らない。形 C では、外からの購読がその場で watch したので起きなかった。`Unlimited` の rustdoc（§3.6）に、この窓を書く。購読のときに、閉じた mailbox の購読者を lock 無しで見て外す案もあるが、原典より強いので採らない |
 | 7 | stage3 の既定の道の費用 10N（§4.3） | **報告する**：#234 の条件 1 の 4N を満たさない数と理由を、元帥経由でオーナーへ報告する。テストは `Off` で 4N を保ち、既定の道の 10N を記録する行を足す |
 | 8 | unsubscriber の名前の数え始め（`-0` と原典の `-1`）、リスナーの path（`DeadLetterListener` と原典の `deadLetterListener`） | **設計に残す**：範囲の外（§3.5）。行は足していない |
 
