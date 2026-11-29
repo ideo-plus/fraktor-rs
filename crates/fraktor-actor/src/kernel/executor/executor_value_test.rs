@@ -266,6 +266,50 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
   assert!(executor.watchers.is_empty());
 }
 
+fn deliver_subscription_notice(
+  executor: &mut Executor,
+  watcher: &ActorRef,
+  target: &ActorRef,
+  register: bool,
+  bus: &crate::kernel::event::EventStreamBus,
+) {
+  let notice = crate::kernel::event::UnsubscriberNotice {
+    unsubscriber: watcher.clone(),
+    subscriber: target.clone(),
+    register,
+    bus: bus.downgrade(),
+  };
+  executor.deliver(Envelope::new(watcher.clone(), Message::new(notice), watcher.clone()), None);
+}
+
+#[test]
+fn stale_unregister_preserves_a_live_subscription_watch() {
+  let mut executor = death_watch_executor();
+  let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let bus = crate::kernel::event::EventStreamBus::new();
+  bus.subscribe(Some(target.clone()), crate::kernel::event::EventClass::of::<i32>()).unwrap();
+  deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
+  let pair = (watcher.clone(), target.clone());
+  assert!(executor.watchers.contains(&pair));
+  deliver_subscription_notice(&mut executor, &watcher, &target, false, &bus);
+  assert!(executor.watchers.contains(&pair));
+}
+
+#[test]
+fn stale_register_does_not_watch_a_live_actor_without_channels() {
+  let mut executor = death_watch_executor();
+  let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let bus = crate::kernel::event::EventStreamBus::new();
+  executor.watch(&watcher, &target);
+  let pair = (watcher.clone(), target.clone());
+  deliver_subscription_notice(&mut executor, &watcher, &target, false, &bus);
+  assert!(!executor.watchers.contains(&pair));
+  deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
+  assert!(!executor.watchers.contains(&pair));
+}
+
 struct TerminationRecorder(Arc<Mutex<Vec<ActorRef>>>);
 
 impl Actor for TerminationRecorder {
@@ -1288,7 +1332,9 @@ mod stage3 {
   // 11.11.7). Condition 1's (1-2) is met; (1-1) is not, by the endpoint clone.
   #[test]
   fn a_send_to_a_stopped_actor_clones_the_sender_and_the_recipient_and_does_not_walk_back() {
-    let mut system = system("ConditionOneRefused");
+    let setup = crate::kernel::setup::ActorSystemSetup::empty()
+      .and(crate::kernel::actor::DeadLetterSettings::new(crate::kernel::actor::DeadLetterLogLimit::Off, None));
+    let mut system = ActorSystem::with_setup("ConditionOneRefused", Arc::new(ChannelBoundary::new()), setup);
     let target = system.actor_of(Props::new(|| Sink));
     let sender = system.dead_letters();
     system.stop(&target);
@@ -1312,6 +1358,23 @@ mod stage3 {
     assert_eq!(routed.arc_clones(), sent.arc_clones(), "the executor routed a refused message: {routed:?}");
     assert_eq!(routed.upgrades, sent.upgrades, "{routed:?}");
     assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
+  }
+
+  #[test]
+  fn refused_send_with_default_listener_costs_ten_arc_clones_per_message() {
+    let mut system = system("DefaultRefused");
+    let target = system.actor_of(Props::new(|| Sink));
+    let sender = system.dead_letters();
+    system.stop(&target);
+    system.run_until_idle();
+
+    let before = counts::snapshot();
+    for _ in 0..N {
+      target.tell(1_u32, sender.clone());
+    }
+    let sent = counts::snapshot().since(before);
+    assert_eq!((sent.paths, sent.mailbox_endpoints, sent.boundary_endpoints), (5 * N, N, 4 * N));
+    assert_eq!(sent.arc_clones(), 10 * N);
   }
 
   // ----- condition 4: the mailbox goes once the actor stops, or the system ends
@@ -4465,4 +4528,65 @@ mod full_bounded_mailbox {
       core::iter::from_fn(|| queue.dequeue()).map(|envelope| text_of(&envelope.into_parts().1)).collect();
     assert_eq!(queued, [Some("first"), Some("second")], "the accepted messages stay queued, in the order sent");
   }
+}
+
+fn check_stop_releases_register_sender(same_stream: bool) {
+  let (finished, result) = std::sync::mpsc::channel();
+  let driver = std::thread::spawn(move || {
+    stop_with_debug_in_flight(same_stream);
+    let _ = finished.send(());
+  });
+  if result.recv_timeout(std::time::Duration::from_secs(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+    panic!("stop_all waited for the Debug publication to return");
+  }
+  if let Err(cause) = driver.join() {
+    std::panic::resume_unwind(cause);
+  }
+}
+
+fn stop_with_debug_in_flight(same_stream: bool) {
+  use crate::kernel::event::{EventStreamBus, UnsubscriberNotice};
+
+  let mut executor = death_watch_executor();
+  let publishing_bus = EventStreamBus::new();
+  publishing_bus.set_debug(true);
+  let publishing_actor = executor.function_ref("publishing", |_: &ActorRef, _: Message| {});
+  let target = executor.dead_letters();
+  let register = |bus: &EventStreamBus, actor: &ActorRef, sender| {
+    let notice = UnsubscriberNotice {
+      bus: bus.downgrade(),
+      unsubscriber: actor.clone(),
+      subscriber: target.clone(),
+      register: true,
+    };
+    Envelope::new(actor.clone(), Message::new(notice), sender)
+  };
+  executor.deliver(register(&publishing_bus, &publishing_actor, target.clone()), None);
+  let publication = executor.take_unsubscriber_debug().expect("the first Register produces watching");
+
+  // This sender is carried only by the second envelope once stop_all clears the
+  // executor's function refs. Its boundary lets us observe retention at shutdown.
+  let sender = executor.function_ref("registerSender", |_: &ActorRef, _: Message| {});
+  let boundary = Arc::downgrade(sender.boundary().unwrap());
+  if same_stream {
+    executor.deliver(register(&publishing_bus, &publishing_actor, sender), None);
+  } else {
+    let other_bus = EventStreamBus::new();
+    let other_actor = executor.function_ref("independent", |_: &ActorRef, _: Message| {});
+    executor.deliver(register(&other_bus, &other_actor, sender), None);
+  }
+  executor.stop_all();
+  assert!(boundary.upgrade().is_none(), "stop_all retained the sender of the second Register");
+  drop(publication);
+  assert!(!executor.run_one());
+}
+
+#[test]
+fn stop_all_releases_a_register_held_by_the_publishing_unsubscriber() {
+  check_stop_releases_register_sender(true);
+}
+
+#[test]
+fn stop_all_releases_another_streams_register_during_debug_publication() {
+  check_stop_releases_register_sender(false);
 }

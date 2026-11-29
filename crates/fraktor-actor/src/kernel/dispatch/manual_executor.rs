@@ -83,6 +83,29 @@ impl<C: MailboxCell> ManualExecutor<C> {
     }
   }
 
+  /// Puts `task` at the front of the list, ahead of the work that
+  /// already waits. After the system has terminated, the task is
+  /// dropped, outside the lock.
+  pub(crate) fn prepend(&self, task: ManualTask<C>) {
+    let refused = self.tasks.with(|tasks| match tasks {
+      | Some(tasks) => {
+        let was_empty = tasks.is_empty();
+        tasks.push_front(task);
+        Ok(was_empty)
+      },
+      | None => Err(task),
+    });
+    match refused {
+      | Ok(true) => {
+        if let Some(signal) = &self.signal {
+          signal.notify();
+        }
+      },
+      | Ok(false) => {},
+      | Err(task) => drop(task),
+    }
+  }
+
   /// Takes the oldest task.
   pub(crate) fn pop(&self) -> Option<ManualTask<C>> {
     self.tasks.with(|tasks| tasks.as_mut().and_then(VecDeque::pop_front))
