@@ -228,11 +228,149 @@ def run_aislop() -> dict:
             "detail": (proc.stdout + proc.stderr)[-800:]}
 
 
+def _response_info(argv: list[str], crate_source: str | None) -> dict:
+    """Node/crate/test_file lines of the response that decided the crate."""
+    _explicit, response, _notes = parse_args(argv)
+    path = response
+    if not path and crate_source == "previous_response":
+        path = os.environ.get("TAKT_PREVIOUS_RESPONSE_FILE", "")
+    info = {}
+    if path and os.path.exists(path):
+        try:
+            text = open(path, encoding="utf-8").read()
+        except (OSError, UnicodeDecodeError):
+            return info
+        for key in ("node", "crate", "test_file"):
+            m = re.search(rf"^{key}:\s*(\S+)\s*$", text, re.MULTILINE)
+            if m:
+                info[key] = m.group(1)
+    return info
+
+
+def _static_targets(argv: list[str], crate: str, crate_source: str | None):
+    """Resolve the ledger rows in scope and run the shared static check.
+
+    Returns (ledger_rejected, detail, target_nodes). Scope follows the
+    design: a response node selects its single row, the ledger fallback
+    selects its red row, and an explicit crate (or a crate-only response)
+    selects every registered row of that crate. A missing ledger file
+    keeps the legacy gate-only behaviour of minimal workspaces.
+    """
+    ledger = Path("ledger/nodes.yaml")
+    if not ledger.is_file():
+        return False, "", []
+    try:
+        import ledger_case_check
+    except ImportError:
+        return False, "", []
+    nodes, error = ledger_case_check.load_ledger(str(ledger))
+    if error is not None:
+        return True, error, []
+    info = _response_info(argv, crate_source)
+    response_node = info.get("node")
+    if response_node:
+        matches = ledger_case_check.find_node(nodes, response_node)
+        if len(matches) != 1:
+            return True, f"{response_node}: the ledger has {len(matches)} rows with this id", []
+        target = matches[0]
+        rust = target.get("rust") if isinstance(target.get("rust"), dict) else {}
+        if rust.get("crate") is not None and rust.get("crate") != crate:
+            return True, (f"{response_node}: response crate {crate} does not match "
+                          f"the ledger crate {rust.get('crate')}"), []
+        if (info.get("test_file") and rust.get("test_file") is not None
+                and rust.get("test_file") != info["test_file"]):
+            return True, (f"{response_node}: response test_file {info['test_file']} does not "
+                          f"match the ledger test_file {rust.get('test_file')}"), []
+        targets = [target]
+    elif crate_source == "ledger":
+        targets = [n for n in nodes if isinstance(n, dict) and n.get("status") == "red"
+                   and isinstance(n.get("rust"), dict) and n["rust"].get("crate") == crate]
+        if len(targets) != 1:
+            return True, f"ledger fallback row for crate {crate} is not unique", []
+    else:
+        targets = [n for n in nodes if isinstance(n, dict)
+                   and isinstance(n.get("rust"), dict) and n["rust"].get("crate") == crate]
+    import pekko_baseline
+
+    errors = ledger_case_check.check_nodes(targets, Path.cwd(), pekko_baseline.source_root())
+    if errors:
+        return True, "; ".join(errors), targets
+    return False, "", targets
+
+
+def _outside_evidence(crate: str, targets: list[dict]) -> tuple[bool, bool, str]:
+    """Run the --exact evidence for cases outside the main test file.
+
+    Returns (ok, ledger_rejected, detail). A test that is not listed, is
+    listed under a different module, or is listed more than once is a
+    ledger mismatch (ledger_rejected). A listed test that does not pass
+    exactly once is an ordinary failure.
+    """
+    try:
+        import ledger_case_targets
+    except ImportError:
+        return True, False, ""
+    names = []
+    for target in targets:
+        full, errors = ledger_case_targets.full_names_for_outside(target, Path.cwd())
+        if errors:
+            return False, True, "; ".join(errors)
+        names.extend(full)
+    if not names:
+        return True, False, ""
+    try:
+        proc = subprocess.run(["cargo", "test", "-p", crate, "--lib", "--", "--list"],
+                              capture_output=True, text=True, timeout=540)
+    except Exception as error:  # noqa: BLE001
+        return False, False, f"cargo --list failed: {error}"
+    if proc.returncode != 0:
+        return False, False, "cargo --list failed: " + (proc.stdout + proc.stderr)[-800:]
+    listed = []
+    for line in (proc.stdout + proc.stderr).splitlines():
+        entry = line.strip()
+        if entry.endswith(": test"):
+            listed.append(entry[: -len(": test")])
+    for name in names:
+        matches = [entry for entry in listed if entry.split("::") == name.split("::")]
+        if len(matches) != 1:
+            return False, True, (f"{name}: expected exactly one --list entry with "
+                                 f"that fully qualified name, found {len(matches)}")
+    for name in names:
+        try:
+            proc = subprocess.run(["cargo", "test", "-p", crate, "--lib", name, "--", "--exact"],
+                                  capture_output=True, text=True, timeout=540)
+        except Exception as error:  # noqa: BLE001
+            return False, False, f"cargo --exact failed for {name}: {error}"
+        out = proc.stdout + proc.stderr
+        results = re.findall(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
+                             r"(\d+) ignored;", out, re.MULTILINE)
+        if proc.returncode != 0 or not results or any(
+                status != "ok" or int(passed) != 1 or int(failed) != 0 or int(ignored) != 0
+                for status, passed, failed, ignored in results) or len(results) != 1:
+            return False, False, (f"{name}: --exact did not report exactly one passed "
+                                  f"test: {out[-300:]}")
+    return True, False, ""
+
+
 def main(argv: list[str] | None = None) -> int:
-    crate, notes, crate_source = resolve_crate(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    crate, notes, crate_source = resolve_crate(argv)
     if not crate:
         print(json.dumps({"all_pass": False,
                           "detail": "cannot determine target crate: " + notes}))
+        return 0
+
+    ledger_rejected, static_detail, targets = _static_targets(argv, crate, crate_source)
+    if ledger_rejected:
+        print(json.dumps({"all_pass": False, "ledger_rejected": True, "crate": crate,
+                          "crate_source": crate_source, "detail": static_detail},
+                         ensure_ascii=False))
+        return 0
+    evidence_ok, evidence_rejected, evidence_detail = _outside_evidence(crate, targets)
+    if evidence_rejected:
+        print(json.dumps({"all_pass": False, "ledger_rejected": True, "crate": crate,
+                          "crate_source": crate_source, "detail": evidence_detail},
+                         ensure_ascii=False))
         return 0
 
     gates = {
@@ -242,10 +380,12 @@ def main(argv: list[str] | None = None) -> int:
         "syn_checker": run_syn_checker(crate),
         "aislop": run_aislop(),
     }
-    all_pass = all(g["result"] in ("pass", "not_installed") for g in gates.values())
-    print(json.dumps({"all_pass": all_pass, "crate": crate, "crate_source": crate_source,
-                      "gates": gates},
-                     ensure_ascii=False))
+    all_pass = evidence_ok and all(g["result"] in ("pass", "not_installed") for g in gates.values())
+    result = {"all_pass": all_pass, "crate": crate, "crate_source": crate_source,
+              "ledger_rejected": False, "gates": gates}
+    if not evidence_ok:
+        result["detail"] = evidence_detail
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 

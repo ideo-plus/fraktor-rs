@@ -261,6 +261,8 @@ steps:
         timeout_ms: 900000
         output: json
     rules:
+      - condition: when(context.verify_green.result.json.ledger_rejected == true)
+        next: ABORT
       - condition: when(context.verify_green.result.json.all_pass == true)
         next: equivalence-review
       - condition: when(true)
@@ -307,10 +309,12 @@ steps:
     system_inputs:
       - type: command
         as: result
-        command: uv run python3 ledger/tools/record_already_green.py
+        command: uv run --with pyyaml python3 ledger/tools/record_already_green.py
         timeout_ms: 120000
         output: json
     rules:
+      - condition: when(context.record-already-green.result.json.ledger_rejected == true)
+        next: ABORT
       # 原典が変更のない現行の基準でない（source_ok が false）なら ledger-update へ進めない
       - condition: when(context.record-already-green.result.json.source_ok == true)
         next: ledger-update
