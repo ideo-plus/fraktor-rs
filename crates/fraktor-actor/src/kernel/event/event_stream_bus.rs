@@ -62,6 +62,23 @@ impl EventStreamBus {
     Self { state: Arc::new(Mutex::new(BusState::new())) }
   }
 
+  /// Records whether the stream that owns this table reports the life
+  /// cycle of its subscribers as debug events.
+  ///
+  /// The flag rides on the table because a registration notice carries
+  /// only the table: the executor that delivers the notice reads the
+  /// flag here when it publishes the `watching` and `unwatching` events
+  /// on the unsubscriber's behalf.
+  pub(crate) fn set_debug(&self, debug: bool) {
+    self.state.lock().debug = debug;
+  }
+
+  /// Returns whether the owning stream reports subscriber life cycle
+  /// events as debug events.
+  pub(crate) fn debug_enabled(&self) -> bool {
+    self.state.lock().debug
+  }
+
   /// Records that `child` is a subclass of `parent`.
   ///
   /// Rust has no run-time class hierarchy, so a test declares the links that
@@ -211,11 +228,12 @@ impl EventStreamBusWeak {
 struct BusState {
   channels: Vec<(EventClass, Vec<ActorRef>)>,
   subclass_links: Vec<(EventClass, EventClass)>,
+  debug: bool,
 }
 
 impl BusState {
   fn new() -> Self {
-    Self { channels: Vec::new(), subclass_links: Vec::new() }
+    Self { channels: Vec::new(), subclass_links: Vec::new(), debug: false }
   }
 
   fn declare_subclass(&mut self, child: EventClass, parent: EventClass) {

@@ -57,6 +57,7 @@ use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, Exte
 use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::Weak;
 
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]
@@ -90,6 +91,7 @@ const LOCAL_PROTOCOL: &str = "pekko";
 pub struct ActorSystem {
   name: String,
   executor: Arc<spin::Mutex<Executor>>,
+  boundary: Weak<dyn ShardBoundary>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
   extensions: BTreeMap<TypeId, ExtensionEntry>,
@@ -114,11 +116,12 @@ impl ActorSystem {
   /// mailbox capacities of the actors it names.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
     let boundary_catcher = boundary.failure_catcher();
+    let boundary_weak = Arc::downgrade(&boundary);
     let executor = Arc::new(spin::Mutex::new(Executor::new(Self::root_path(name), boundary)));
     if let Some(catcher) = boundary_catcher {
       Executor::lend(&executor, |executor| executor.set_failure_catcher(catcher));
     }
-    let system = WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor));
+    let system = WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor), boundary_weak.clone());
     let self_handle = Arc::downgrade(&executor);
     Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
     let event_stream = EventStream::new(system, false);
@@ -140,14 +143,35 @@ impl ActorSystem {
     event_stream.declare_subclass::<SuppressedDeadLetter, AllDeadLetters>();
     event_stream.declare_subclass::<Dropped, AllDeadLetters>();
     event_stream.declare_subclass::<UnhandledMessage, AllDeadLetters>();
-    let mut system = Self { name: name.to_string(), executor, event_stream, setup, extensions: BTreeMap::new() };
+    let mut system = Self {
+      name: name.to_string(),
+      executor,
+      boundary: boundary_weak,
+      event_stream,
+      setup,
+      extensions: BTreeMap::new(),
+    };
     // Pekko ActorSystemImpl._start (ActorSystem.scala:1099-1101): the
     // listener when log-dead-letters > 0, then the unsubscriber.
     let settings = system.setup.get::<DeadLetterSettings>().copied().unwrap_or_else(DeadLetterSettings::defaults);
     if settings.limit() != DeadLetterLogLimit::Off {
       system.start_dead_letter_listener(settings);
     }
-    system.event_stream.start_unsubscriber();
+    // The system's own start installs the unsubscriber directly,
+    // before the system is published: the handle is installed and the
+    // subscribers present are taken first, and the watches are then
+    // registered inside one borrow of the executor, so no notice is
+    // left at the boundary of a freshly created system.
+    let (unsubscriber, subscribers) = system.event_stream.start_unsubscriber_at_system_start();
+    let bus = system.event_stream.downgrade();
+    Executor::lend(&system.executor, |executor| {
+      for subscriber in &subscribers {
+        let subscribed = bus.upgrade().is_some_and(|bus| bus.has_subscriptions(subscriber));
+        if subscribed && executor.owns(subscriber) {
+          executor.watch(&unsubscriber, subscriber);
+        }
+      }
+    });
     system
   }
 
@@ -520,7 +544,7 @@ impl ActorSystem {
 
   /// Returns a handle that can reach the executor without owning the system.
   pub fn downgrade(&self) -> WeakActorSystem {
-    WeakActorSystem::new(self.name.clone(), Arc::downgrade(&self.executor))
+    WeakActorSystem::new(self.name.clone(), Arc::downgrade(&self.executor), self.boundary.clone())
   }
 
   /// Returns the event stream of the system.
@@ -633,10 +657,17 @@ impl ActorSystem {
   ///
   /// It keeps running ready mailboxes that only have system messages to
   /// handle until it delivers one message or nothing is ready, so `false`
-  /// means there was nothing left to drive. Delivering an internal
-  /// notice at the boundary, such as an event stream registration, does
-  /// not count as delivering a message, so `false` can come back while
-  /// such a notice was carried out.
+  /// means there was nothing left to drive.
+  ///
+  /// It first takes at most one envelope from the boundary and puts it
+  /// behind the work that waits, so a call that delivers an envelope
+  /// taken at that first step, such as an internal notice the event
+  /// stream posted before the call, counts it and returns `true`. A
+  /// notice posted during the call itself, after that first take - for
+  /// example by the `pre_start` of an actor the call creates - is not
+  /// delivered by that call: when the call then delivers no message and
+  /// no envelope it returns `false`, and the notice waits for the next
+  /// call.
   pub fn run_one(&mut self) -> bool {
     Executor::lend(&self.executor, |executor| executor.run_one())
   }

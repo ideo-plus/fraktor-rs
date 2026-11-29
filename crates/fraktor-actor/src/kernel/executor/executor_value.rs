@@ -42,7 +42,7 @@ use crate::kernel::{
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
-    Logging::{Error, EventSink, Info, Warning},
+    Logging::{Debug, Error, EventSink, Info, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
   },
@@ -437,6 +437,7 @@ pub(crate) struct Executor {
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
+  guardians_told: bool,
   system_guardian_down: bool,
   user_guardian_stopping: bool,
   termination_reserved: bool,
@@ -554,6 +555,7 @@ impl Executor {
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
+      guardians_told: false,
       system_guardian_down: false,
       user_guardian_stopping: false,
       termination_reserved: false,
@@ -723,11 +725,6 @@ impl Executor {
     self.is_local(target) || self.owned_function_keys.contains(&target.key())
   }
 
-  /// Returns the boundary this executor posts to.
-  pub(crate) fn shard_boundary(&self) -> Arc<dyn ShardBoundary> {
-    self.boundary.clone()
-  }
-
   /// Takes the running dead letter listener, if there is one, leaving
   /// none in its place.
   pub(crate) fn take_dead_letter_listener(&mut self) -> Option<ActorRef> {
@@ -783,7 +780,11 @@ impl Executor {
   #[cfg(feature = "test-support")]
   pub(crate) fn weak_system(&self) -> crate::kernel::actor_system::WeakActorSystem {
     let handle = self.self_handle.clone().expect("the actor system handed its handle to its executor");
-    crate::kernel::actor_system::WeakActorSystem::new(self.root.root().name().to_string(), handle)
+    crate::kernel::actor_system::WeakActorSystem::new(
+      self.root.root().name().to_string(),
+      handle,
+      Arc::downgrade(&self.boundary),
+    )
   }
 
   fn create_dead_letters(root: &ActorPath, shared: Arc<DeadLettersShared>) -> ActorRef {
@@ -1655,6 +1656,18 @@ impl Executor {
 
   fn reserve_termination(&mut self) {
     self.termination_reserved = true;
+    // The guardians are told at the moment the end is reserved, which
+    // is after the last child of the user guardian has ended, and in
+    // the order user, system, root: a Pekko guardian waits for its
+    // children before `finishTerminate` tells its watchers
+    // (FaultHandling.scala:180-211, :247-266). The flag is what a
+    // later watch reads to know the guardians are already told.
+    if !self.guardians_told {
+      self.guardians_told = true;
+      for guardian in [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()] {
+        self.notify_watchers(&guardian, true, false);
+      }
+    }
   }
 
   /// Stops the user guardian: every top-level actor is asked to stop the
@@ -3137,7 +3150,7 @@ impl Executor {
         target.path()
       );
     }
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       if !self
         .watchers
         .iter()
@@ -3148,6 +3161,23 @@ impl Executor {
     } else {
       self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), None);
     }
+  }
+
+  /// Returns whether `target` is one of this executor's three
+  /// guardians and its watchers have not been told yet.
+  ///
+  /// A guardian has no cell and no function reference, so the ordinary
+  /// liveness test calls it dead; it stays watchable until the
+  /// reservation of the end tells its watchers, which is what keeps a
+  /// guardian's event stream subscription, and a watch made while its
+  /// last child is stopping, in place until that moment. A reference
+  /// that merely shares a guardian's name, and a guardian of another
+  /// system, are not this executor's guardian.
+  fn is_untold_guardian(&self, target: &ActorRef) -> bool {
+    !self.guardians_told
+      && [self.user_guardian.clone(), self.system_guardian.clone(), self.root_guardian.clone()]
+        .iter()
+        .any(|guardian| Self::same_watch_target(target, guardian))
   }
 
   /// Registers `watcher` for `target` with a custom notice message,
@@ -3640,25 +3670,6 @@ impl Executor {
     result
   }
 
-  /// Runs `work` on the executor behind `executor` when it can be
-  /// borrowed at once, answering `None` when it is already lent.
-  ///
-  /// This is the borrowing entry for callers that must not panic on a
-  /// re-entrant or concurrent use and must not wait either: an event
-  /// stream registering a subscriber while the executor runs an actor
-  /// delivers its notice through the boundary instead.
-  pub(crate) fn try_lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> Option<R> {
-    let mut guard = executor.try_lock()?;
-    if guard.fatal {
-      guard.stop_all();
-    }
-    if guard.termination_reserved {
-      guard.termination_reserved = false;
-      guard.stop_all();
-    }
-    Some(work(&mut guard))
-  }
-
   /// Runs `work` on the executor behind `executor`, as [`lend`](Self::lend)
   /// does, except that a call made from inside a lend of the same executor
   /// on the same thread reuses that lend instead of locking again.
@@ -3811,14 +3822,35 @@ impl Executor {
       // so the subscription is read again here, at delivery: a register
       // whose subscription is already gone adds no watch, and an
       // unregister whose subscription is back keeps its watch, as
-      // Pekko's unsubscriber rechecks with `hasSubscriptions`.
+      // Pekko's unsubscriber rechecks with `hasSubscriptions`. The
+      // `watching` and `unwatching` debug events are the
+      // unsubscriber's own, so they are published here, where it takes
+      // the notice, and a subscription and a full unsubscription that
+      // arrive back to back keep that order.
       let owned = self.owns(&notice.subscriber);
-      let subscribed = notice.bus.upgrade().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
+      let bus = notice.bus.upgrade();
+      let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
+      let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
       if notice.register {
+        if debug {
+          if let Some(bus) = &bus {
+            let watching = alloc::format!(
+              "watching {} in order to unsubscribe from EventStream when it terminates",
+              notice.subscriber.path()
+            );
+            bus.publish(Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &watching));
+          }
+        }
         if owned && subscribed {
           self.watch(&notice.unsubscriber, &notice.subscriber);
         }
       } else if !subscribed {
+        if debug {
+          if let Some(bus) = &bus {
+            let unwatching = alloc::format!("unwatching {}, since has no subscriptions", notice.subscriber.path());
+            bus.publish(Debug::new(alloc::string::String::from("eventStreamUnsubscriber"), 0, &unwatching));
+          }
+        }
         self.unwatch(&notice.unsubscriber, &notice.subscriber);
       }
       return;

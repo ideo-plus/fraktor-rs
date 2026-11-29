@@ -104,6 +104,7 @@ pub struct EventStream {
   system: WeakActorSystem,
   bus: EventStreamBus,
   debug: bool,
+  boundary: Option<Arc<dyn ShardBoundary>>,
   setup: Arc<spin::Mutex<StreamSetup>>,
 }
 
@@ -113,13 +114,17 @@ impl EventStream {
   /// Mirrors `EventStream(sys, debug)`: `debug` decides whether the stream
   /// publishes a debug event for the life cycle of its subscribers.
   pub fn new(system: WeakActorSystem, debug: bool) -> Self {
-    // The boundary is captured now, while no borrow of the executor is
-    // expected, so a later registration can post its notice without
-    // borrowing the executor at all. A system that is already gone, or
-    // whose executor is lent at this moment, leaves it to be captured
-    // when the unsubscriber is activated.
-    let boundary = system.try_shard_boundary();
-    Self { system, bus: EventStreamBus::new(), debug, setup: Arc::new(spin::Mutex::new(StreamSetup::new(boundary))) }
+    // The boundary is taken once, here: the handle the system was
+    // created with holds it in weak form, so taking it never borrows
+    // the executor, and a stream made on another thread while the
+    // executor runs cannot panic on that borrow. A system that is
+    // already gone leaves the stream without a boundary, and a stream
+    // whose system goes away keeps the boundary it took, whose posts
+    // are discarded once the boundary is closed.
+    let boundary = system.shard_boundary();
+    let bus = EventStreamBus::new();
+    bus.set_debug(debug);
+    Self { system, bus, debug, boundary, setup: Arc::new(spin::Mutex::new(StreamSetup::new())) }
   }
 
   /// Publishes `event` to every subscriber of the class of `E`.
@@ -222,10 +227,21 @@ impl EventStream {
     if self.setup.lock().unsubscriber.is_some() {
       return;
     }
+    let unsubscriber = self.make_unsubscriber_ref();
+    self.activate_unsubscriber(unsubscriber);
+  }
+
+  /// Creates the handle that watches the subscribers of the stream.
+  ///
+  /// The handle receives a `Terminated` for each subscriber it watches
+  /// and removes that subscriber from the stream. Creating it borrows
+  /// the executor, as creating any function reference does; installing
+  /// it and registering the subscribers already present do not.
+  fn make_unsubscriber_ref(&self) -> ActorRef {
     let bus = self.bus.clone();
     let debug = self.debug;
     let name = format!("{UNSUBSCRIBER_NAME}-{}", UNSUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed));
-    let unsubscriber = self.system.function_ref(&name, move |_sender: &ActorRef, message: Message| {
+    self.system.function_ref(&name, move |_sender: &ActorRef, message: Message| {
       let Some(terminated) = message.downcast_ref::<Terminated>() else {
         return;
       };
@@ -239,8 +255,20 @@ impl EventStream {
         let unwatching = format!("unwatching {}, since has no subscriptions", target.path());
         bus.publish(Debug::new(String::from(UNSUBSCRIBER_NAME), DEBUG_LOG_CLASS, &unwatching));
       }
-    });
-    self.activate_unsubscriber(unsubscriber);
+    })
+  }
+
+  /// Starts the unsubscriber for the system's own start-up.
+  ///
+  /// Creates and installs the handle and returns it with the
+  /// subscribers present at that moment. The caller registers the
+  /// watches itself, inside a borrow of the executor it already holds,
+  /// before the system is published, so a freshly created system has
+  /// no registration notice waiting at its boundary.
+  pub(crate) fn start_unsubscriber_at_system_start(&self) -> (ActorRef, Vec<ActorRef>) {
+    let unsubscriber = self.make_unsubscriber_ref();
+    let subscribers = self.install_unsubscriber(unsubscriber.clone());
+    (unsubscriber, subscribers)
   }
 
   /// Uses `unsubscriber` as the handle that watches subscribers.
@@ -249,6 +277,12 @@ impl EventStream {
   /// and `false` when a handle is already installed, which is the state the
   /// double-initialization case observes.
   pub fn init_unsubscriber(&self, unsubscriber: ActorRef) -> bool {
+    // A stream made from the handle of a system that is already gone
+    // has no system: Pekko answers `false` when `sys` is null
+    // (EventStream.scala:105-107), without installing the handle.
+    if self.boundary.is_none() {
+      return false;
+    }
     if self.setup.lock().unsubscriber.is_some() {
       return false;
     }
@@ -341,43 +375,38 @@ impl EventStream {
     self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>()).ok();
   }
 
+  /// Installs `unsubscriber` and registers the subscribers already in
+  /// the table with it, one notice each.
+  ///
+  /// Installing needs no borrow of the executor, so an explicit start
+  /// or initialization from inside an actor registers its initial
+  /// subscribers the same way a later subscription does.
   fn activate_unsubscriber(&self, unsubscriber: ActorRef) {
-    self.capture_boundary();
-    self.setup.lock().unsubscriber = Some(unsubscriber.clone());
-    // The subscribers already in the table are registered at once.
-    // This runs from the system's start-up, before the system is
-    // published, or from an explicit start, so the executor is
-    // expected to be free; when it is lent elsewhere, the
-    // registration is delivered through the boundary instead, and
-    // when the system is gone there is nothing to register with.
-    for subscriber in self.bus.subscribers() {
-      match self.system.try_watch_if_owned(&unsubscriber, &subscriber) {
-        | Some(true) => {},
-        | Some(false) => self.notify_unsubscriber(unsubscriber.clone(), &subscriber, true),
-        | None => {},
-      }
+    let subscribers = self.install_unsubscriber(unsubscriber.clone());
+    for subscriber in subscribers {
+      self.notify_unsubscriber(unsubscriber.clone(), &subscriber, true);
     }
   }
 
-  /// Captures the shard boundary into the setup when it is missing.
-  fn capture_boundary(&self) {
-    if self.setup.lock().boundary.is_some() {
-      return;
-    }
-    if let Some(boundary) = self.system.try_shard_boundary() {
-      self.setup.lock().boundary = Some(boundary);
-    }
+  /// Installs `unsubscriber` as the handle that watches subscribers
+  /// and returns the subscribers present at that moment.
+  ///
+  /// The setup guard is released before the table is read, so the
+  /// caller can go on to the table, a watch, or a post without holding
+  /// it.
+  fn install_unsubscriber(&self, unsubscriber: ActorRef) -> Vec<ActorRef> {
+    self.setup.lock().unsubscriber = Some(unsubscriber);
+    self.bus.subscribers()
   }
 
   /// Posts the registration notice for `subscriber` to the boundary.
   ///
   /// Posting never borrows the executor, so a subscription made from
   /// inside an actor or from another thread cannot panic on the
-  /// borrow. A boundary that is already closed discards the notice.
+  /// borrow. A boundary that is already closed discards the notice,
+  /// and a stream without a boundary posts nothing.
   fn notify_unsubscriber(&self, unsubscriber: ActorRef, subscriber: &ActorRef, register: bool) {
-    self.capture_boundary();
-    let boundary = self.setup.lock().boundary.clone();
-    let Some(boundary) = boundary else {
+    let Some(boundary) = &self.boundary else {
       return;
     };
     let notice = UnsubscriberNotice {
@@ -394,11 +423,6 @@ impl EventStream {
     let Some(unsubscriber) = unsubscriber else {
       return;
     };
-    if self.debug {
-      let watching =
-        format!("watching {} in order to unsubscribe from EventStream when it terminates", subscriber.path());
-      self.publish(Debug::new(String::from(UNSUBSCRIBER_NAME), DEBUG_LOG_CLASS, &watching));
-    }
     self.notify_unsubscriber(unsubscriber, subscriber, true);
   }
 
@@ -410,17 +434,12 @@ impl EventStream {
     let Some(unsubscriber) = unsubscriber else {
       return;
     };
-    if self.debug {
-      let unwatching = format!("unwatching {}, since has no subscriptions", subscriber.path());
-      self.publish(Debug::new(String::from(UNSUBSCRIBER_NAME), DEBUG_LOG_CLASS, &unwatching));
-    }
     self.notify_unsubscriber(unsubscriber, subscriber, false);
   }
 }
 
 /// The pieces the stream starts on request, besides its subscribers.
 struct StreamSetup {
-  boundary: Option<Arc<dyn ShardBoundary>>,
   unsubscriber: Option<ActorRef>,
   loggers: Vec<ActorRef>,
   log_level: Option<LogLevel>,
@@ -428,8 +447,8 @@ struct StreamSetup {
 }
 
 impl StreamSetup {
-  fn new(boundary: Option<Arc<dyn ShardBoundary>>) -> Self {
-    Self { boundary, unsubscriber: None, loggers: Vec::new(), log_level: None, forwarder_started: false }
+  fn new() -> Self {
+    Self { unsubscriber: None, loggers: Vec::new(), log_level: None, forwarder_started: false }
   }
 }
 

@@ -59,11 +59,12 @@ use crate::kernel::sync::Weak;
 pub struct WeakActorSystem {
   name: String,
   executor: Weak<spin::Mutex<Executor>>,
+  boundary: Weak<dyn ShardBoundary>,
 }
 
 impl WeakActorSystem {
-  pub(crate) fn new(name: String, executor: Weak<spin::Mutex<Executor>>) -> Self {
-    Self { name, executor }
+  pub(crate) fn new(name: String, executor: Weak<spin::Mutex<Executor>>, boundary: Weak<dyn ShardBoundary>) -> Self {
+    Self { name, executor, boundary }
   }
 
   fn upgrade(&self) -> Arc<spin::Mutex<Executor>> {
@@ -216,35 +217,18 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.on_termination(callback));
   }
 
-  /// Returns the shard boundary of the system, when the system is still
-  /// there and its executor can be borrowed at once.
+  /// Returns the shard boundary of the system, when the system is
+  /// still there.
   ///
-  /// The boundary is the one the executor posts to, taken without the
-  /// panic the borrowing entries raise: a caller that runs while the
-  /// executor is lent, or after the system is gone, receives `None` and
-  /// leaves the work to a later delivery instead of failing.
-  pub(crate) fn try_shard_boundary(&self) -> Option<Arc<dyn ShardBoundary>> {
-    let executor = self.executor.upgrade()?;
-    Executor::try_lend(&executor, |executor| executor.shard_boundary())
-  }
-
-  /// Watches `target` for `watcher` at once when `target` belongs to
-  /// this system, answering how the attempt went.
-  ///
-  /// `Some(true)` means the executor was borrowed and the watch was
-  /// carried out or skipped because the target is not this system's.
-  /// `Some(false)` means the executor is lent elsewhere, so the caller
-  /// delivers the registration through the boundary instead. `None`
-  /// means the system is gone, so there is nothing to watch with.
-  pub(crate) fn try_watch_if_owned(&self, watcher: &ActorRef, target: &ActorRef) -> Option<bool> {
-    let executor = self.executor.upgrade()?;
-    Executor::try_lend(&executor, |executor| {
-      if executor.owns(target) {
-        executor.watch(watcher, target);
-      }
-    })
-    .map(|()| true)
-    .or(Some(false))
+  /// The boundary was handed to this handle in weak form when the
+  /// system was created, so taking it never borrows the executor: a
+  /// caller on another thread, or inside an actor, can take it while
+  /// the executor is lent elsewhere. It answers `None` once the system
+  /// is gone, which is how a stream made from the handle of a dropped
+  /// system knows it has no system.
+  pub(crate) fn shard_boundary(&self) -> Option<Arc<dyn ShardBoundary>> {
+    self.executor.upgrade()?;
+    self.boundary.upgrade()
   }
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
@@ -297,10 +281,17 @@ impl WeakActorSystem {
   ///
   /// It keeps running ready mailboxes that only have system messages to
   /// handle until it delivers one message or nothing is ready, so `false`
-  /// means there was nothing left to drive. Delivering an internal
-  /// notice at the boundary, such as an event stream registration, does
-  /// not count as delivering a message, so `false` can come back while
-  /// such a notice was carried out.
+  /// means there was nothing left to drive.
+  ///
+  /// It first takes at most one envelope from the boundary and puts it
+  /// behind the work that waits, so a call that delivers an envelope
+  /// taken at that first step, such as an internal notice the event
+  /// stream posted before the call, counts it and returns `true`. A
+  /// notice posted during the call itself, after that first take - for
+  /// example by the `pre_start` of an actor the call creates - is not
+  /// delivered by that call: when the call then delivers no message and
+  /// no envelope it returns `false`, and the notice waits for the next
+  /// call.
   pub fn run_one(&self) -> bool {
     Executor::lend(&self.upgrade(), |executor| executor.run_one())
   }
@@ -317,6 +308,6 @@ impl WeakActorSystem {
 
 impl Clone for WeakActorSystem {
   fn clone(&self) -> Self {
-    Self { name: self.name.clone(), executor: self.executor.clone() }
+    Self { name: self.name.clone(), executor: self.executor.clone(), boundary: self.boundary.clone() }
   }
 }
