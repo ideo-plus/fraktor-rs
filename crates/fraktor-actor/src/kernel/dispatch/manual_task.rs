@@ -31,4 +31,13 @@ pub(crate) enum ManualTask<C> {
   /// envelopes go to dead letters on the sender's thread instead (issue
   /// #286).
   Envelope(Envelope),
+  /// The completion of an unsubscriber debug publication whose driver
+  /// could not finish it under a fresh borrow: the next driver applies
+  /// the publication's watch change and releases the subscription
+  /// notices that waited behind it.
+  CompleteDebug(crate::kernel::actor_ref::ActorRef),
+  /// The unsent rest of an unsubscriber debug publication that a
+  /// subscriber's panic interrupted: the next driver sends it to the
+  /// recipients that remain and then completes it.
+  ResumeDebug(crate::kernel::executor::PendingUnsubscriberDebug),
 }

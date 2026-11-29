@@ -34,10 +34,11 @@ pub enum DeadLetterLogLimit {
   Count(NonZeroU32),
   /// Log every dead letter.
   ///
-  /// With no unsubscriber running, an `Info` subscriber that stopped
-  /// while subscribed makes the listener's own log line come back as a
-  /// dead letter for ever: the listener counts it and logs again. Start
-  /// the system's unsubscriber to give the circulation its exit, as
-  /// Pekko's default setup does.
+  /// The system's stream runs its unsubscriber by default, which gives
+  /// the circulation its exit, as Pekko's default setup does. A window
+  /// remains: an `Info` subscriber that stopped while subscribed, whose
+  /// registration notice has not been delivered yet, makes the
+  /// listener's own log line come back as a dead letter until the
+  /// notice is delivered and the subscription is removed.
   Unlimited,
 }

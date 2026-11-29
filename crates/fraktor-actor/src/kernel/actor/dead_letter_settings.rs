@@ -26,24 +26,31 @@ use crate::kernel::actor::DeadLetterLogLimit;
 /// Mirrors the two settings Pekko's `DeadLetterListener` reads:
 /// `pekko.log-dead-letters` and `pekko.log-dead-letters-suspend-duration`.
 /// The port has no configuration layer for them, so the values are handed
-/// to
+/// in as a value: placed in the system's setup, where
+/// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
+/// reads them when it starts the listener, or passed to
 /// [`ActorSystem::start_dead_letter_listener`](crate::kernel::actor_system::ActorSystem::start_dead_letter_listener)
-/// directly. Pekko's default suspend duration is 5 minutes; the default
-/// here states it.
+/// to replace the running listener. Pekko's default suspend duration is
+/// 5 minutes; the default here states it.
 ///
-/// A finite suspend duration is measured on the shard boundary's
-/// monotonic time, or on the clock installed with
-/// `ActorSystem::set_clock`. On a custom boundary that returns no time,
-/// with no clock installed, a suspension never lifts: the listener keeps
-/// counting and never logs again, and because it does not stop either,
-/// no `Terminated` reaches its watchers. The default boundary returns a
-/// time, so this only bites a boundary that chooses to have no clock.
+/// The listener captures the clock at the moment it starts. A finite
+/// suspend duration is measured on the shard boundary's monotonic time,
+/// or on the clock installed with `ActorSystem::set_clock`. On a custom
+/// boundary that returns no time, with no clock installed, a suspension
+/// never lifts: the listener keeps counting and never logs again, and
+/// because it does not stop either, no `Terminated` reaches its
+/// watchers. The default boundary returns a time, so this only bites a
+/// boundary that chooses to have no clock; on such a boundary, install
+/// the clock first and then replace the listener with
+/// `start_dead_letter_listener` so the new listener captures it.
 
 #[derive(Clone, Copy)]
 pub struct DeadLetterSettings {
   limit: DeadLetterLogLimit,
   suspend_duration: Option<Duration>,
 }
+
+impl crate::kernel::setup::Setup for DeadLetterSettings {}
 
 impl DeadLetterSettings {
   /// Creates the settings with a log `limit` and an optional suspend

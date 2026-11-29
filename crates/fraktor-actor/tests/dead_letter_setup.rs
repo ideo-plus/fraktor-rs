@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use core::num::NonZeroU32;
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::{
+  DeadLetterLogLimit, DeadLetterSettings,
+  Logging::{Info, LogEvent},
+};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_testkit::test_actors::echo_actor_props;
+
+fn dead_letter_logs(limit: DeadLetterLogLimit, messages: i32) -> Vec<String> {
+  let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(limit, None));
+  let mut system = ActorSystem::with_setup("ConfiguredListener", Arc::new(ChannelBoundary::new()), setup);
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let logs = seen.clone();
+  let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+    logs.lock().unwrap().push(message.downcast_ref::<Info>().unwrap().message().to_string());
+  });
+  system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()).unwrap();
+  let actor = system.actor_of(echo_actor_props());
+  system.stop(&actor);
+  system.run_until_idle();
+  for i in 0..messages {
+    actor.tell(i, system.dead_letters());
+  }
+  system.run_until_idle();
+  let recorded = seen.lock().unwrap().clone();
+  recorded
+}
+
+#[test]
+fn off_in_setup_disables_the_default_listener() {
+  assert!(dead_letter_logs(DeadLetterLogLimit::Off, 1).is_empty());
+}
+
+#[test]
+fn count_in_setup_stops_logging_after_two_dead_letters() {
+  let logs = dead_letter_logs(DeadLetterLogLimit::Count(NonZeroU32::new(2).unwrap()), 3);
+  assert_eq!(logs.len(), 2);
+  assert!(logs[0].contains("[1] dead letters encountered. "));
+  assert!(logs[1].contains("[2] dead letters encountered, no more dead letters will be logged. "));
+}

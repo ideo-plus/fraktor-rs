@@ -2832,3 +2832,36 @@ impl ActorSystem {
     &self.executor
   }
 }
+
+#[test]
+fn guardian_watch_with_and_function_ref_watch_wait_for_termination() {
+  use crate::kernel::actor::FunctionRef;
+  let mut system = ActorSystem::new("StoppingGuardian", Arc::new(ChannelBoundary::new()));
+  let user = system.dead_letters().path().parent().with_child("user");
+  let guardian = system.resolve_actor_ref(&user);
+  let child = system.actor_of(Props::empty());
+  let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+  let custom_count = counts.clone();
+  let custom = system.function_ref("custom", move |_: &ActorRef, msg: Message| {
+    if msg.downcast_ref::<&str>() == Some(&"guardian stopped") {
+      custom_count[0].fetch_add(1, Ordering::Relaxed);
+    }
+  });
+  let terminated_count = counts.clone();
+  let target = guardian.clone();
+  let function = FunctionRef::new(system.function_ref("function", move |_: &ActorRef, msg: Message| {
+    if msg.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &target) {
+      terminated_count[1].fetch_add(1, Ordering::Relaxed);
+    }
+  }));
+  system.run_until_idle();
+  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  assert!(system.run_one());
+  assert!(!system.is_actor_terminated(&child));
+  crate::kernel::sync::lock(&system.executor).watch_with(&custom, &guardian, Message::new("guardian stopped"));
+  system.function_ref_watch(&function, &guardian);
+  let read = || [counts[0].load(Ordering::Relaxed), counts[1].load(Ordering::Relaxed)];
+  let before = read();
+  system.run_until_idle();
+  assert_eq!((before, read()), ([0, 0], [1, 1]));
+}

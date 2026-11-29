@@ -481,22 +481,6 @@ where
   /// operations and its `whenUnhandled` change are, because the first
   /// answer already decided the move.
   fn offer_event(&mut self, context: &mut ActorContext<'_>, event: &Message, reoffer: bool) -> bool {
-    self.offer_event_forwarding(context, event, reoffer, None)
-  }
-
-  /// [`Self::offer_event`] with the timer forwarding a named timer's
-  /// receipt performs: `forward` names the timer and the sender its
-  /// mark arrived from, and a handled message goes to that sender
-  /// before the move is applied, as the original's handler sends it
-  /// before the transition completes. A handling that cancels the
-  /// timer does not forward its message.
-  fn offer_event_forwarding(
-    &mut self,
-    context: &mut ActorContext<'_>,
-    event: &Message,
-    reoffer: bool,
-    forward: Option<(&str, ActorRef)>,
-  ) -> bool {
     let Some(handling_state) = self.current.as_ref().map(|(state, _)| state.clone()) else {
       return false;
     };
@@ -508,16 +492,6 @@ where
         return false;
       },
     };
-    if let Some((timer_name, mark_sender)) = forward {
-      let cancels = {
-        let state = self.timer_state.lock();
-        state.pending_ops.iter().any(|op| matches!(op, FsmTimerOp::Cancel { name } if name == timer_name))
-      };
-      let self_ref = context.self_ref();
-      if !cancels && mark_sender != self_ref {
-        context.tell_message(&mark_sender, event.clone(), self_ref);
-      }
-    }
     let target = next.target_ref().cloned();
     let mut final_change = self.apply_next(context, next, sender);
     if reoffer {
@@ -872,13 +846,7 @@ where
           // A timer receipt is an ordinary receipt for the state
           // timer: it cancels it and advances the generation.
           self.cancel_state_timer_with_context(context);
-          let mark_sender = context.sender();
-          // The original's machine forwards a timer message it handled
-          // to the tester it was built with; the port's machine is
-          // built without one, so the message goes to the sender the
-          // mark arrived from, which is the sender of the event that
-          // armed the timer.
-          self.offer_event_forwarding(context, &timer_message, true, Some((&name, mark_sender)));
+          self.offer_event(context, &timer_message, false);
         },
         | FsmTimerMark::StateTimeout { instance_id, generation } => {
           if instance_id != self.instance_id {
