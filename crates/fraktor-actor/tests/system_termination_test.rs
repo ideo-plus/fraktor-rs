@@ -101,12 +101,12 @@ fn system_function_ref(system: &mut ActorSystem, log: &Log) -> ActorRef {
   system.function_ref("holder", move |_: &ActorRef, _: Message| log.push("handler:holder"))
 }
 
-/// Starts a real actor below the function reference `parent`.
+/// Starts a real actor below `parent`.
 fn start_below(system: &ActorSystem, parent: &ActorRef, name: &'static str, log: &Log) -> ActorRef {
   system
     .downgrade()
     .try_spawn_child(parent, node(name, &[], log), Some(name), SupervisorStrategy::default_strategy())
-    .expect("a live function ref takes a child")
+    .expect("the live parent takes a child")
 }
 
 /// Returns the user, system, and root guardians with the labels the log uses.
@@ -457,6 +457,22 @@ fn guardian_watch_before_terminate_is_answered_after_the_last_child() {
   system.terminate();
 
   assert_eq!(log.entries(), ["post_stop:child", "terminated:child", "terminated:user"]);
+}
+
+#[test]
+fn terminate_runs_direct_root_child_post_stop_once_before_root_notice() {
+  let log = Log::default();
+  let mut system = new_system("RootChild");
+  let root = system.resolve_actor_ref(&system.dead_letters().path().parent());
+  start_below(&system, &root, "custom", &log);
+  system.run_until_idle();
+  let mut outside = new_system("Outside");
+  let watcher = recorder(&mut outside, &log, vec![(root.clone(), "root")]);
+  system.watch(&watcher, &root);
+
+  system.terminate();
+
+  assert_eq!(log.entries(), ["post_stop:custom", "terminated:root"]);
 }
 
 // Section 5, row 6, at the point of sending (needs #431/#441): each guardian
