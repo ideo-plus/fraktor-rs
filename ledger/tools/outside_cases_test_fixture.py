@@ -42,7 +42,7 @@ def rust_test(comment, name):
     return f"{comment}\n#[test]\nfn {name}() {{}}\n"
 
 
-def workspace(root, variant):
+def write_crate(root, variant):
     crate = root / "crates/c"
     write(root / "Cargo.toml", '[workspace]\nmembers = ["crates/c"]\nresolver = "2"\n')
     write(crate / "Cargo.toml", '[package]\nname = "c"\nversion = "0.1.0"\nedition = "2021"\n')
@@ -50,7 +50,6 @@ def workspace(root, variant):
     write(root / "scripts/aislop-check-bootstrap.mjs", "process.exit(0);\n")
     outside = []
     main = ""
-    source = SCALA
     for group in ("A", "B"):
         letter = group.lower()
         name = f"{letter}_overflow"
@@ -61,21 +60,23 @@ def workspace(root, variant):
         main += rust_test(f"// {group} must: normal", f"{letter}_normal")
         if variant == "all_in_main":
             main += rust_test(comment, name)
-    cases = dict(total=4, ported=4, passing=4, excluded=[])
-    rust = {"crate": "c", "test_file": MAIN, OUTSIDE: outside}
-    node = dict(id="S.scala", status="green", verified_against=BASELINE_TAG, rust=rust, cases=cases)
-    ledger = {"nodes": [node]}
+    return main, outside
+
+
+def configure_outside(root, variant, rust, outside):
     first = outside[0]
-    if variant == "missing_file":
-        first["file"] = "crates/c/src/missing_test.rs"
+    files = {"missing_file": "crates/c/src/missing_test.rs", "main_file": MAIN,
+             "unconnected_module": "crates/c/src/copy_test.rs"}
+    if variant in files:
+        first["file"] = files[variant]
+        if variant == "unconnected_module":
+            shutil.copy(root / "crates/c/src/a_test.rs", root / first["file"])
     elif variant == "duplicate":
         outside.append(first.copy())
     elif variant in ("ghost", "ghost_in_comment"):
         first["case"] = "A must: ghost"
         if variant == "ghost_in_comment":
             write(root / first["file"], rust_test("// A must: ghost", first["test"]))
-    elif variant == "main_file":
-        first["file"] = MAIN
     elif variant in ("integer", "null"):
         rust[OUTSIDE] = 2 if variant == "integer" else None
     elif variant == "missing_test_key":
@@ -85,10 +86,45 @@ def workspace(root, variant):
     elif variant == "detached_comment":
         write(root / first["file"], rust_test("// A must: overflow", "other") +
               rust_test("", first["test"]))
-    elif variant == "unconnected_module":
-        first["file"] = "crates/c/src/copy_test.rs"
-        shutil.copy(crate / "src/a_test.rs", root / first["file"])
-    elif variant in ("removed", "lowered", "all_in_main", "wrong_partial_count"):
+
+
+def configure_auxiliary(rust, variant):
+    deduction = dict(test="auxiliary", kind="auxiliary", reason="#225 extra regression check")
+    if variant == "unknown_auxiliary":
+        deduction["test"] = "missing"
+    elif variant == "missing_reason":
+        del deduction["reason"]
+
+    reported = {"integer_deduction": 1, "duplicate_auxiliary": [deduction, deduction.copy()]}
+    if variant != "unreported_auxiliary":
+        rust["tests_not_counted"] = reported.get(variant, [deduction])
+
+
+def configure_carried(root, ledger, cases, first, main, variant):
+    path = MAIN
+    name = "A must: normal"
+    if variant == "carried_external":
+        path = "crates/c/tests/carried.rs"
+        write(root / path, rust_test("// A must: normal", "a_normal"))
+        main = main.replace(rust_test("// A must: normal", "a_normal"), "")
+    elif variant == "carried_overlap":
+        name, path = first["case"], first["file"]
+    cases["carried"] = [{"name": name, "from": "Old.scala", "source": "S.scala L2-5",
+                         "rust_test": path, "verified_against": BASELINE_TAG, "evidence": "1 passed"}]
+    ledger["retired"] = [{"id": "Old.scala", "cases": {"ported": 1}, "retired": {
+        "at": "2026-11-20", "reason": "moved to S", "successor": "S.scala"}}]
+    return main
+
+
+def fixture_ledger(root, variant, main, outside):
+    source = SCALA
+    cases = dict(total=4, ported=4, passing=4, excluded=[])
+    rust = {"crate": "c", "test_file": MAIN, OUTSIDE: outside}
+    node = dict(id="S.scala", status="green", verified_against=BASELINE_TAG, rust=rust, cases=cases)
+    ledger = {"nodes": [node]}
+    configure_outside(root, variant, rust, outside)
+    first = outside[0]
+    if variant in ("removed", "lowered", "all_in_main", "wrong_partial_count"):
         del rust[OUTSIDE]
         if variant == "lowered":
             cases.update(ported=2, passing=2)
@@ -97,18 +133,8 @@ def workspace(root, variant):
             cases.update(ported=1, passing=1)
     elif variant in ("auxiliary", "unreported_auxiliary", "duplicate_auxiliary",
                      "unknown_auxiliary", "missing_reason", "integer_deduction"):
+        configure_auxiliary(rust, variant)
         main += rust_test("// Supplementary check", "auxiliary")
-        deduction = dict(test="auxiliary", kind="auxiliary", reason="#225 extra regression check")
-        if variant != "unreported_auxiliary":
-            rust["tests_not_counted"] = [deduction]
-        if variant == "duplicate_auxiliary":
-            rust["tests_not_counted"].append(deduction.copy())
-        elif variant == "unknown_auxiliary":
-            deduction["test"] = "missing"
-        elif variant == "missing_reason":
-            del deduction["reason"]
-        elif variant == "integer_deduction":
-            rust["tests_not_counted"] = 1
     elif variant in ("excluded_overlap", "not_built_overlap"):
         item = dict(name=first["case"], reason="fixture", approved_by="tester", approved_at="2026-11-20")
         if variant == "not_built_overlap":
@@ -118,18 +144,7 @@ def workspace(root, variant):
             cases["excluded"] = [item]
         node.update(status="unported", verified_against=None)
     elif variant in ("carried_external", "carried_main", "carried_overlap"):
-        path = MAIN
-        name = "A must: normal"
-        if variant == "carried_external":
-            path = "crates/c/tests/carried.rs"
-            write(root / path, rust_test("// A must: normal", "a_normal"))
-            main = main.replace(rust_test("// A must: normal", "a_normal"), "")
-        elif variant == "carried_overlap":
-            name, path = first["case"], first["file"]
-        cases["carried"] = [{"name": name, "from": "Old.scala", "source": "S.scala L2-5",
-                             "rust_test": path, "verified_against": BASELINE_TAG, "evidence": "1 passed"}]
-        ledger["retired"] = [{"id": "Old.scala", "cases": {"ported": 1}, "retired": {
-            "at": "2026-11-20", "reason": "moved to S", "successor": "S.scala"}}]
+        main = configure_carried(root, ledger, cases, first, main, variant)
     elif variant in ("main_overlap", "ported_above_total"):
         main += rust_test("// A must: overflow", "second_overflow")
         cases.update(ported=5, passing=5)
@@ -145,6 +160,13 @@ def workspace(root, variant):
             rust[OUTSIDE] = []
         else:
             del rust[OUTSIDE]
+    return ledger, main, source
+
+
+def workspace(root, variant):
+    crate = root / "crates/c"
+    main, outside = write_crate(root, variant)
+    ledger, main, source = fixture_ledger(root, variant, main, outside)
     if variant == "similar_names":
         for entry, old, new in zip(outside, ("a", "b"), ("frequency_sketch", "fast_frequency_sketch")):
             path = root / entry["file"]

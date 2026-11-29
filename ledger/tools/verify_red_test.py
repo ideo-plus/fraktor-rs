@@ -1172,6 +1172,8 @@ def test_workflow_stops_before_ledger_update_when_the_source_is_rejected():
     assert verify_rules[-1] == {"condition": "when(true)", "next": "ABORT"}, verify_rules
     rec_rules = steps["record-already-green"]["rules"]
     assert rec_rules == [
+        {"condition": "when(context.record-already-green.result.json.ledger_rejected == true)",
+         "next": "ABORT"},
         {"condition": "when(context.record-already-green.result.json.source_ok == true)",
          "next": "ledger-update"},
         {"condition": "when(true)", "next": "ABORT"},
