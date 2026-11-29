@@ -15,12 +15,15 @@
 // This file has been modified from the Apache Pekko original.
 
 use core::num::NonZeroU32;
+use core::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{
   DeadLetterLogLimit, DeadLetterSettings,
   Logging::{Info, LogEvent},
+  Terminated,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -28,6 +31,7 @@ use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_testkit::test_actors::echo_actor_props;
+use fraktor_testkit::test_kit::TestKit;
 
 fn dead_letter_logs(limit: DeadLetterLogLimit, messages: i32) -> Vec<String> {
   let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(limit, None));
@@ -60,4 +64,91 @@ fn count_in_setup_stops_logging_after_two_dead_letters() {
   assert_eq!(logs.len(), 2);
   assert!(logs[0].contains("[1] dead letters encountered. "));
   assert!(logs[1].contains("[2] dead letters encountered, no more dead letters will be logged. "));
+}
+
+// Fraktor exposes listener replacement. Pekko v2.0.0's
+// DeadLetterListener.receiveWithMaxCountLogging defines the stop target as self.
+struct ListenerRestart {
+  kit: TestKit,
+  settings: DeadLetterSettings,
+  final_logs: Arc<AtomicUsize>,
+}
+
+impl ListenerRestart {
+  fn new() -> Self {
+    let settings = DeadLetterSettings::new(DeadLetterLogLimit::Count(NonZeroU32::MIN), None);
+    let setup = ActorSystemSetup::empty().and(settings);
+    let mut system = ActorSystem::with_setup("ListenerRestart", Arc::new(ChannelBoundary::new()), setup);
+    let final_logs = Arc::new(AtomicUsize::new(0));
+    let logs = final_logs.clone();
+    let probe = system.function_ref("info", move |_: &ActorRef, message: Message| {
+      if message
+        .downcast_ref::<Info>()
+        .unwrap()
+        .message()
+        .contains("[1] dead letters encountered, no more dead letters will be logged")
+      {
+        logs.fetch_add(1, Ordering::SeqCst);
+      }
+    });
+    system.event_stream().subscribe(Some(probe), EventClass::of::<Info>()).unwrap();
+    Self { kit: TestKit::new(system), settings, final_logs }
+  }
+
+  fn start_listener(&mut self) -> ActorRef {
+    self.kit.system_mut().start_dead_letter_listener(self.settings)
+  }
+
+  #[track_caller]
+  fn reach_limit(&self) {
+    let before = self.final_logs.load(Ordering::SeqCst);
+    self.kit.system().dead_letters().tell("lost", self.kit.test_actor());
+    let delta = self.final_logs.load(Ordering::SeqCst) - before;
+    assert_eq!(delta, 1, "expected one final dead-letter log, observed {delta}");
+  }
+}
+
+#[test]
+fn pending_stop_preserves_replacement() {
+  let mut test = ListenerRestart::new();
+  test.start_listener();
+  test.reach_limit();
+  test.start_listener();
+  test.kit.system_mut().run_until_idle();
+  test.reach_limit();
+}
+
+#[test]
+fn pending_setup_stop_preserves_replacement() {
+  let mut test = ListenerRestart::new();
+  test.reach_limit();
+  test.start_listener();
+  test.kit.system_mut().run_until_idle();
+  test.reach_limit();
+}
+
+#[test]
+fn replacement_before_limit_terminates_first_listener() {
+  let mut test = ListenerRestart::new();
+  let first = test.start_listener();
+  test.kit.watch(&first);
+  let second = test.start_listener();
+  test.kit.watch(&second);
+  test.kit.system_mut().run_until_idle();
+  assert_eq!(test.kit.expect_msg_type::<Terminated>().target(), &first);
+  test.kit.expect_no_message(Duration::ZERO);
+  test.reach_limit();
+}
+
+#[test]
+fn delivered_stop_preserves_replacement() {
+  let mut test = ListenerRestart::new();
+  let first = test.start_listener();
+  test.kit.watch(&first);
+  test.reach_limit();
+  test.kit.system_mut().run_until_idle();
+  assert_eq!(test.kit.expect_msg_type::<Terminated>().target(), &first);
+  test.start_listener();
+  test.kit.system_mut().run_until_idle();
+  test.reach_limit();
 }

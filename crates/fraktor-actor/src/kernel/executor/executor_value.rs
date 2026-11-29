@@ -347,7 +347,9 @@ type TerminationCallback = Box<dyn Fn(&ActorRef) + Send>;
 /// what carries the stop out, so a limit reached outside any delivery
 /// (a direct tell to the dead letters handle, a stash a stop releases)
 /// is not lost.
-struct StopDeadLetterListener;
+struct StopDeadLetterListener {
+  generation: u64,
+}
 
 /// A DeathWatch notice that can still be cancelled before local delivery.
 struct PendingTermination {
@@ -535,6 +537,7 @@ pub(crate) struct Executor {
   dead_letters: ActorRef,
   dead_letters_shared: Arc<DeadLettersShared>,
   dead_letter_listener: Option<ActorRef>,
+  dead_letter_listener_generation: u64,
   hook_child_creation_refused: bool,
   routes_closed: Arc<AtomicBool>,
   clock: Option<Arc<dyn Clock>>,
@@ -596,7 +599,6 @@ pub(crate) struct FsmTimerRequest {
   pub(crate) delay: Duration,
   pub(crate) instance_id: u64,
   pub(crate) generation: u64,
-  pub(crate) sender: Option<ActorRef>,
 }
 
 /// One FSM timer the executor holds for an actor.
@@ -608,10 +610,6 @@ struct FsmScheduledTimer {
   message: Message,
   instance_id: u64,
   generation: u64,
-  /// The sender of the event that armed this timer, which the mark
-  /// arrives from; the state timer's mark arrives from the machine
-  /// itself.
-  sender: Option<ActorRef>,
   /// The actor this timer fires at, kept so that a timer left behind
   /// by a stopped actor can still be sent to it once, which the
   /// system's dead letters then report.
@@ -659,6 +657,7 @@ impl Executor {
       dead_letters,
       dead_letters_shared,
       dead_letter_listener: None,
+      dead_letter_listener_generation: 0,
       hook_child_creation_refused: false,
       routes_closed,
       clock: None,
@@ -1021,6 +1020,9 @@ impl Executor {
   /// handler captures the clock, the bus, the sink, and the dead letters
   /// handle at start, so it never borrows the executor.
   pub(crate) fn start_dead_letter_listener(&mut self, settings: DeadLetterSettings) -> ActorRef {
+    let generation =
+      self.dead_letter_listener_generation.checked_add(1).expect("dead letter listener generation overflow");
+    self.dead_letter_listener_generation = generation;
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.clone();
     let clock = self.clock.clone();
@@ -1064,7 +1066,7 @@ impl Executor {
         // delivery of that notice carries the stop out.
         post_boundary.post(Envelope::new(
           dead_letters.clone(),
-          Message::new(StopDeadLetterListener),
+          Message::new(StopDeadLetterListener { generation }),
           dead_letters.clone(),
         ));
       }
@@ -1356,7 +1358,7 @@ impl Executor {
     slot: FsmTimerSlot,
     request: FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
-    let FsmTimerRequest { mode, message, delay, instance_id, generation, sender } = request;
+    let FsmTimerRequest { mode, message, delay, instance_id, generation } = request;
     self.remove_fsm_timer(key, &slot);
     // The clock is read once, here, and a system without one reports
     // the failure to the caller instead of panicking: a caller that
@@ -1387,7 +1389,10 @@ impl Executor {
         | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
         | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
       };
-      let sender = sender.unwrap_or_else(|| target.clone());
+      let sender = match &slot {
+        | FsmTimerSlot::State => target.clone(),
+        | FsmTimerSlot::Named { .. } => self.dead_letters(),
+      };
       self.send(sender, &target, Message::new(mark));
       return Ok(());
     }
@@ -1402,7 +1407,7 @@ impl Executor {
     let seq = self.timer_seq;
     self.fsm_timers.insert(
       (key, slot.clone()),
-      FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, sender, target },
+      FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, target },
     );
     self.fsm_timer_index.insert((deadline, seq), (key, slot));
     Ok(())
@@ -1433,7 +1438,6 @@ impl Executor {
       delay,
       instance_id,
       generation,
-      sender: None,
     };
     self.insert_fsm_timer(key, FsmTimerSlot::State, request)
   }
@@ -1519,7 +1523,6 @@ impl Executor {
     let instance_id = timer.instance_id;
     let generation = timer.generation;
     let delay = timer.delay;
-    let timer_sender = timer.sender.clone();
     let timer_target = timer.target.clone();
     let mark = match &slot {
       | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
@@ -1559,7 +1562,6 @@ impl Executor {
           message: message.clone(),
           instance_id,
           generation,
-          sender: timer_sender.clone(),
           target: timer_target.clone(),
         },
       );
@@ -1570,7 +1572,10 @@ impl Executor {
       self.send(sender, &target, message);
       return true;
     }
-    let sender = timer_sender.unwrap_or_else(|| target.clone());
+    let sender = match &slot {
+      | FsmTimerSlot::State => target.clone(),
+      | FsmTimerSlot::Named { .. } => self.dead_letters(),
+    };
     self.send(sender, &target, Message::new(mark));
     true
   }
@@ -4373,12 +4378,15 @@ impl Executor {
   fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) -> bool {
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
-    if message.downcast_ref::<StopDeadLetterListener>().is_some() {
+    if let Some(stop) = message.downcast_ref::<StopDeadLetterListener>() {
       // The dead letter listener's handler posted this notice when its
       // state machine stopped itself. Carry the stop out here, where the
-      // executor can be borrowed.
-      if let Some(listener) = self.dead_letter_listener.take() {
-        self.stop(&listener);
+      // executor can be borrowed, but only when the notice belongs to
+      // the listener that is current now.
+      if stop.generation == self.dead_letter_listener_generation {
+        if let Some(listener) = self.take_dead_letter_listener() {
+          self.stop(&listener);
+        }
       }
       return true;
     }
