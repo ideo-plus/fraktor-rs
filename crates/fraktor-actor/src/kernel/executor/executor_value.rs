@@ -3445,9 +3445,33 @@ impl Executor {
   pub(crate) fn run_one(&mut self) -> bool {
     self.fire_due_timers();
     self.take_one_from_boundary();
+    self.run_one_ready()
+  }
+
+  /// Tries the work that is already waiting, as the rest of
+  /// [`run_one`](Self::run_one) does, without firing timers or
+  /// polling the boundary again.
+  ///
+  /// A caller that published a resumed debug event between the two
+  /// halves of a `run_one` continues with this, so an envelope that
+  /// reached the boundary during the publication still waits for the
+  /// next call, as `run_one`'s contract has it.
+  pub(crate) fn run_one_without_poll(&mut self) -> bool {
+    self.run_one_ready()
+  }
+
+  fn run_one_ready(&mut self) -> bool {
     while let Some(task) = self.manual.pop() {
       if self.run_task(task, Some(Throughput::new(1))) {
         return true;
+      }
+      // A debug publication waits to be sent: stop here, so the
+      // caller sends it outside the borrow before any later work.
+      // Work that only resumes a publication does not count as a
+      // delivery, so the caller tries the ready work that remains
+      // after the publication.
+      if self.pending_unsubscriber_debug.is_some() {
+        return false;
       }
     }
     false
@@ -3470,7 +3494,7 @@ impl Executor {
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
       | ManualTask::ResumeDebug(work) => {
         self.pending_unsubscriber_debug = Some(work);
-        true
+        false
       },
       | ManualTask::CompleteDebug(unsubscriber) => {
         self.complete_debug(&unsubscriber);
@@ -3771,13 +3795,18 @@ impl Executor {
   /// handler for every message that reaches its handle after the terminate,
   /// where Pekko's test actor has stopped and its messages are dead letters.
   pub(crate) fn stop_all(&mut self) {
-    // A debug publication still being sent loses the recipients it
-    // has not reached and the notices that wait behind it, here, so
-    // nothing they hold is retained past the end and the publication
-    // that returns later sends nothing more.
-    for lane in self.debug_lanes.drain(..) {
-      let unsent = core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter());
-      drop(unsent);
+    // The lanes of the debug publications still being sent are taken
+    // out and their publications are cut here - the recipients a
+    // publication still owes are taken out of the slot it shares, so
+    // a publication that returns later sends nothing more. The
+    // values themselves drop below, with the cells and the waiting
+    // work, after every route has closed: what a lane holds can
+    // reach a peer of this system when it drops, and the peer must
+    // already be closed when that happens.
+    let mut lanes = core::mem::take(&mut self.debug_lanes);
+    let mut unsent = Vec::with_capacity(lanes.len());
+    for lane in &mut lanes {
+      unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
     self.termination_reserved = false;
     self.routes_closed.store(true, Ordering::SeqCst);
@@ -3805,6 +3834,8 @@ impl Executor {
     drop(cells);
     drop(held);
     drop(tasks);
+    drop(unsent);
+    drop(lanes);
     drop(entries);
     self.ref_parents.clear();
     self.live.clear();

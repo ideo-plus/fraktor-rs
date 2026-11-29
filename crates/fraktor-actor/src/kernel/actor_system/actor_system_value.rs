@@ -688,14 +688,27 @@ impl ActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&mut self) -> bool {
-    let (delivered, publication) = Executor::lend(&self.executor, |executor| {
-      let delivered = executor.run_one();
-      (delivered, executor.take_unsubscriber_debug())
-    });
-    if let Some(publication) = publication {
-      publication.publish(Some(&self.executor));
+    // A publication this call leaves is sent before the call goes
+    // on. A publication that only resumes an earlier notice does not
+    // count as this call's delivery, so the call then tries the work
+    // that is already ready, without polling the boundary again.
+    let mut first = true;
+    loop {
+      let (delivered, publication) = Executor::lend(&self.executor, |executor| {
+        let delivered = if first { executor.run_one() } else { executor.run_one_without_poll() };
+        (delivered, executor.take_unsubscriber_debug())
+      });
+      first = false;
+      match publication {
+        | Some(publication) => {
+          publication.publish(Some(&self.executor));
+          if delivered {
+            return true;
+          }
+        },
+        | None => return delivered,
+      }
     }
-    delivered
   }
 
   /// Waits at most `max` for work for the system: a mailbox with a message
