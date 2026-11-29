@@ -5419,8 +5419,16 @@ R10（`pre_restart` の側）と R8（位置。`post_stop` の側）で守る。
 #### 11.13.23 #347：`mark_dying` を書く呼び手を原典どおりにする（2026-11-29）
 
 [Issue #347](https://github.com/j5ik2o/fraktor-ng-rs/issues/347) の設計である。一時的なずれは、ほかの移植より先に戻す（元帥の決定、
-2026-11-28）。fraktor の行は main 5eaad7b（#336 の PR #407 は入っている）、原典の行は Apache Pekko v2.0.0 のもの。節の番号は、
-#311 の設計（`wip/311-sibling-sender`）が 11.13.22 を使っているので 11.13.23 にした。
+2026-11-28）。fraktor の行は、断りの無いかぎり main 5eaad7b（#336 の PR #407 は入っている）のもので、原典の行は Apache Pekko
+v2.0.0 のもの。設計を書いている間に #335（#416、72aa4b3）と #311（#418、860398c）が main に入ったので、この節の枝は 860398c に
+載せ直し、実測も 860398c で流し直した（下の「860398c の行」）。節の番号は、#311 が 11.13.22 を使っているので 11.13.23 にした。
+
+**860398c の行**（muse は、こちらで読む。`executor_value.rs`）：`mark_dying` `:248-252`、`stop_children_and_wait` `:2440`、
+`stop_children_of` `:2449`、`Executor::stop` `:2464`（印は `:2474`）、`stop_and_reply` `:2891`、listener の停止 `:3730`、
+`inline_decide` `:3877`、`apply_directive` `:4028`（`/user` の戦略の all-for-one の止める枝 `:4067`、親の all-for-one の止める枝
+`:4112`、許しの無い Restart `:4131`、Stop `:4134`）、`stop_user_guardian` `:1625`（止めるのは `:1637`）、`PoisonPill` `:3313`、
+`fault_recreate` の待ち `:4353`、`finish_recreate` の失敗の印 `:4422`。`actor_context.rs` の `stop` `:569`、`stop_children` `:595`、
+`actor_system_value.rs` の `stop` `:443`、`weak_actor_system.rs` の `stop` `:235`。
 
 扱うのは、前提 3 の 2 つの差のうち前の方（`Executor::stop` が、呼び手を問わず親の表に印を付ける）である。後ろの方（`post_restart`
 の失敗で、子の実行から親の表に印を付ける）は #301 が直す（下の「#301」）。
@@ -5528,11 +5536,13 @@ worktree ごと消した）。`g` は `system.actor_of` で作るトップレベ
 再起動しない（上の「生き残り」）。インスタンスのある `x` では、外から見える違いは無い。dead letters は R4 の `"bye"` のほかは空だった。
 X は、fraktor が実行の中からの系の API の呼び出しを再入として断る形（段 1 の決定 D5、§9.3）で、この節の範囲の外にある。
 原典はアクターの中からの `system.stop` を許す。差の一覧の #392 の行（`receive` の中から `ActorSystem` に再入すると panic する）が
-すでに扱っている。K4・K5 と、R1〜R5・K1〜K3 の 2 回目は、#335 の入った main 72aa4b3 で流した（結果は 5eaad7b と同じ）。
+すでに扱っている。K4・K5 と、R1〜R5・K1〜K3 の 2 回目は、#335 の入った main 72aa4b3 で、3 回目は #311 も入った 860398c で流した
+（どちらも結果は 5eaad7b と同じ）。
 
 fraktor-actor の全部のテスト（`cargo test -p fraktor-actor --all-features`）：main 5eaad7b に案 A を入れて 1483 通る、0 落ちる。
 workspace の全部（`cargo test --workspace --all-features`）は 1768 通る、0 落ちる。案 B も 1483 通る（テストの 6 か所の呼び出しを
-書き換えた）。案 C も 1483 通る。main 72aa4b3 に案 A を入れると 1507 通る、0 落ちる（`--no-fail-fast`）。
+書き換えた）。案 C も 1483 通る。main 72aa4b3 に案 A を入れると 1507 通る、0 落ちる、860398c では 1520 通る、0 落ちる
+（どちらも `--no-fail-fast`）。
 
 既存のテストが、移す呼び手の印の落ちを捕まえるかも確かめた。main 72aa4b3 に案 A を入れた写しで、移す所を 1 つずつ印の無い
 `stop` に戻し、上の K と fraktor-actor の全部を流した：
@@ -5608,19 +5618,23 @@ workspace の全部（`cargo test --workspace --all-features`）は 1768 通る�
 
 **#335・#311・#348・#301 との境界**：
 
-- **#335**（`wip/335-guardian` の cb66414）：`stop_user_guardian`（トップレベルのすべてに `Executor::stop`）と、`/user` の戦略の
-  all-for-one の止める枝（トップレベルの集まりに `self.stop(&sibling)`）は、`stop` のままでよい（上の「ガーディアン」）。案 A を
+- **#335**（main に入った。#416、72aa4b3。設計の時点では `wip/335-guardian` の cb66414 で確かめた）：`stop_user_guardian`
+  （860398c の `:1637`。トップレベルのすべてに `Executor::stop`）と、`/user` の戦略の all-for-one の止める枝（`:4067`）は、`stop`
+  のままでよい（上の「ガーディアン」）。親の all-for-one の止める枝（`:4112`）だけを `stop_from_context` にする。案 A を
   cb66414 に重ねて流した（`git apply --3way`。`executor_value.rs` と `actor_context.rs` はそのまま当たった）：
   `cargo test --no-fail-fast -p fraktor-actor --all-features` は、案 A の有無で同じ 1505 通る、1 落ちる。落ちるのは #335 の red
   （`a_started_all_for_one_strategy_under_the_default_user_guardian_strategy_restarts_no_unrelated_top_level_actor`、cb66414 が
   足したもの）で、案 A とは関係が無い。マージの重なり：#335 は設計の 11.13.21 と Quint の節（11.13.11 の 3410〜3510 行あたり）を
   書き換えるが、この節が足す前提 3、11.13.4、11.13.11 の対応表、11.13.12、11.13.18 の 7 への指しの行とは重ならない。`.qnt` は
   両方が `Mode` の型、`Ghost`、初期の ghost、`invariant` の連結、末尾の `run` を触るので、手で合わせる（どちらが先でもよく、
-  後から入る方が合わせる）
-- **#311**（`wip/311-sibling-sender` の d779c40）：案 A を重ねて流した：1495 通る、0 落ちる。#311 は `finish_recreate` の頭と
+  後から入る方が合わせる）。#335 が先に main に入ったので、この枝を載せ直すときに合わせた：`Mode` に両方のモードを並べ、
+  `invariant` に `guardianGoesDownOnce`、`noDecisionUnderADownGuardian`、`restartWaitsForWhatTheParentStopped` を並べ、初期の ghost
+  を合わせ、末尾の run を両方残した（`quint test` は 62 本とも通る）
+- **#311**（main に入った。#418、860398c。設計の時点では `wip/311-sibling-sender` の d779c40 で確かめた）：案 A を d779c40 に
+  重ねて 1495 通る、0 落ちる。860398c に重ねて 1520 通る、0 落ちる（R1〜R5・K1〜K5 の順も 5eaad7b と同じ）。#311 は `finish_recreate` の頭と
   `fault_recreate` の終わりを触り、案 A は触らない。#311 の H2（`system.stop` で子を止め、子の終了のフックが `sender()` を記録する）
   の期待は、印と関係が無い（フックは `ChildTerminated` で回る）ので変わらない。設計は #311 が 11.13.22 を足すので、末尾で衝突する。
-  #311 が先に入れば、この節をその後ろに置く
+  #311 が先に入ったので、この節を 11.13.22 の後ろに置いた
 - **#348**：直すと、#348 の起きる条件の (2)（11.13.8 の「起きる条件」）が本番でも届く：子を残して再起動する親の生き残りに、
   親でない呼び手に止められて `Termination` で待つ子が入る（今は親がその子を待つので、生き残りにならない）。インスタンスのある子
   では外から見える違いは無い（上の R1〜R4）。インスタンスの無い子（開始に失敗し、止められて前の試みの子を待つ）は、原典では
@@ -5735,6 +5749,12 @@ spec を同じ seed で流すと、`deep_marksAChildWithoutWaiting` は **0 本*
 witness は置いていない。その状態に届くことの根拠は、`aChildStoppedByADecisionIsWaitedForTest` と、乱数の探索で
 `UnmarkedStopDecision` の違反が見つかること（上の `modes` の 1/1）である。直したモデルを `invariant` で 20 手・2 万本と
 40 手・2 万本流して、違反は無かった。`quint test` は 60 本とも通る（前の 56 本と足した 4 本）。
+
+**#335 の入った spec での流し直し**（860398c に載せ直したあと。#335 の `DecideUnderADownGuardian` と ghost を合わせた spec）：
+`quint test` は 62 本とも通る。`invariant` を 20 手・2 万本と 40 手・2 万本（seed `0x1`）で流して違反なし。証拠のスクリプトの `all`
+（seed `0x1`）は `UNEXPECTED` 0 行で、`MarkAnyStop` と `UnmarkedStopDecision` は `modes` で 1/1、`controls` の 2 本は Fixed で落ちる。
+0/1 のモードは上の 4 つと #335 の `DecideUnderADownGuardian`（#335 の run が固定する。11.13.21）。(b) の数は上と同じだった
+（`sys_failedStop` 986、`deep_marksAChildWithoutWaiting` 986、`deep_aStoppingChildKeepsARecreate` 546、`sys_recreateWaits` 116）。
 
 **(c) 本番との対応**：
 
