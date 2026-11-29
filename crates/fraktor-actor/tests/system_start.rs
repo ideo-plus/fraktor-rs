@@ -188,10 +188,10 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
     assert!(stream.unsubscribe(Some(actor), EventClass::of::<i32>()).unwrap());
   }
 
-  // A stream can also be made from the handle of a dropped system. Pekko's
-  // constructor only keeps `sys` (EventStream.scala:34), and the first
-  // `initUnsubscriber` answers true (:104-120), with or without initial
-  // subscribers to register (:119).
+  // A stream made from the handle of a dropped system is a stream without a
+  // system: Pekko's `initUnsubscriber` answers false when `sys` is null
+  // (EventStream.scala:105-107), with or without initial subscribers. Making the
+  // stream and initializing it must not panic.
   let mut system = ActorSystem::new("DroppedSystemStream", Arc::new(ChannelBoundary::new()));
   let weak = system.downgrade();
   let subscriber = system.actor_of(echo_actor_props());
@@ -200,8 +200,8 @@ fn stream_handles_accept_subscriptions_after_termination_and_drop() {
   let empty = EventStream::new(weak.clone(), false);
   let subscribed = EventStream::new(weak, false);
   assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap());
-  assert!(empty.init_unsubscriber(unsubscriber.clone()));
-  assert!(subscribed.init_unsubscriber(unsubscriber));
+  let initialized = [empty.init_unsubscriber(unsubscriber.clone()), subscribed.init_unsubscriber(unsubscriber)];
+  assert_eq!(initialized, [false, false]);
 }
 
 fn foreign_subscriber(owner: &str, publisher: &str) {
