@@ -362,8 +362,10 @@ where
   /// # Panics
   ///
   /// Panics with `underlying actor is terminated` once the machine
-  /// has stopped, and with the handler failure's message when the
-  /// machine's handlers fail during the move. Panics with Pekko's
+  /// has stopped, with the handler failure's message when the
+  /// machine's handlers fail during the move, and after the default
+  /// timeout when what was sent to the machine before the call has
+  /// not been processed in time. Panics with Pekko's
   /// `checkMaxDelay` text when
   /// `timeout` is over `FSM_TIMER_MAX_DELAY`, after the transition
   /// has been made, as Pekko's `setState` throws after
@@ -384,38 +386,84 @@ where
     }
   }
 
+  /// Starts a timer of this name on the machine, replacing any
+  /// timer of the same name.
+  ///
+  /// The call first processes everything sent to the machine
+  /// before it and then takes effect on the machine on the calling
+  /// thread, so when it returns, `is_timer_active` reads the new
+  /// value. Calling it from inside a receive of an actor of the same
+  /// system, or while another thread has the executor lent out, fails
+  /// with `already borrowed`.
+  ///
   /// Mirrors `TestFSMRef.startTimerWithFixedDelay`.
   ///
   /// # Panics
   ///
   /// Panics with `underlying actor is terminated` once the machine
-  /// has stopped, and with Pekko's `checkMaxDelay` text when `delay`
-  /// is over `FSM_TIMER_MAX_DELAY`, after the control message has
-  /// been sent.
+  /// has stopped, with `already borrowed` under the conditions
+  /// above, and after the default timeout when what was sent to the
+  /// machine before the call has not been processed in time. Panics
+  /// with Pekko's `checkMaxDelay` text when `delay` is over
+  /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
+  /// Pekko's starters throw after the old timer of the same name has
+  /// been cancelled.
+  /// Panics when `delay` is zero, before the machine is run: a
+  /// repeating timer of zero would fire without end.
   pub fn start_timer_with_fixed_delay(&self, name: &str, message: Message, delay: Duration) {
     self.start_timer(name, message, delay, FsmTimerKind::FixedDelay);
   }
 
+  /// Starts a timer of this name on the machine, replacing any
+  /// timer of the same name.
+  ///
+  /// The call first processes everything sent to the machine
+  /// before it and then takes effect on the machine on the calling
+  /// thread, so when it returns, `is_timer_active` reads the new
+  /// value. Calling it from inside a receive of an actor of the same
+  /// system, or while another thread has the executor lent out, fails
+  /// with `already borrowed`.
+  ///
   /// Mirrors `TestFSMRef.startTimerAtFixedRate`.
   ///
   /// # Panics
   ///
   /// Panics with `underlying actor is terminated` once the machine
-  /// has stopped, and with Pekko's `checkMaxDelay` text when
-  /// `interval` is over `FSM_TIMER_MAX_DELAY`, after the control
-  /// message has been sent.
+  /// has stopped, with `already borrowed` under the conditions
+  /// above, and after the default timeout when what was sent to the
+  /// machine before the call has not been processed in time. Panics
+  /// with Pekko's `checkMaxDelay` text when `interval` is over
+  /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
+  /// Pekko's starters throw after the old timer of the same name has
+  /// been cancelled.
+  /// Panics when `interval` is zero, before the machine is run: a
+  /// repeating timer of zero would fire without end.
   pub fn start_timer_at_fixed_rate(&self, name: &str, message: Message, interval: Duration) {
     self.start_timer(name, message, interval, FsmTimerKind::FixedRate);
   }
 
+  /// Starts a timer of this name on the machine, replacing any
+  /// timer of the same name.
+  ///
+  /// The call first processes everything sent to the machine
+  /// before it and then takes effect on the machine on the calling
+  /// thread, so when it returns, `is_timer_active` reads the new
+  /// value. Calling it from inside a receive of an actor of the same
+  /// system, or while another thread has the executor lent out, fails
+  /// with `already borrowed`.
+  ///
   /// Mirrors `TestFSMRef.startSingleTimer`.
   ///
   /// # Panics
   ///
   /// Panics with `underlying actor is terminated` once the machine
-  /// has stopped, and with Pekko's `checkMaxDelay` text when `delay`
-  /// is over `FSM_TIMER_MAX_DELAY`, after the control message has
-  /// been sent.
+  /// has stopped, with `already borrowed` under the conditions
+  /// above, and after the default timeout when what was sent to the
+  /// machine before the call has not been processed in time. Panics
+  /// with Pekko's `checkMaxDelay` text when `delay` is over
+  /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
+  /// Pekko's starters throw after the old timer of the same name has
+  /// been cancelled.
   pub fn start_single_timer(&self, name: &str, message: Message, delay: Duration) {
     self.start_timer(name, message, delay, FsmTimerKind::Single);
   }
@@ -424,8 +472,8 @@ where
     self.check_not_terminated();
     // The same condition `FsmView` puts on its repeating timers: a fixed delay
     // or fixed rate of zero would fire without end, which Pekko's scheduler
-    // rejects. The check runs before the control message is sent, so the
-    // machine never sees the start. A single timer may still have a delay of
+    // rejects. The check runs before the machine is run on the calling
+    // thread, so the machine never sees the start. A single timer may still have a delay of
     // zero, which fires at once.
     if matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) {
       assert!(
@@ -440,18 +488,39 @@ where
     }
   }
 
+  /// Cancels the timer of this name on the machine; cancelling a
+  /// name that is not started does nothing.
+  ///
+  /// The call first processes everything sent to the machine
+  /// before it and then takes effect on the machine on the calling
+  /// thread, so when it returns, `is_timer_active` reads the new
+  /// value. Calling it from inside a receive of an actor of the same
+  /// system, or while another thread has the executor lent out, fails
+  /// with `already borrowed`.
+  ///
   /// Mirrors `TestFSMRef.cancelTimer`.
   ///
   /// # Panics
   ///
   /// Panics with `underlying actor is terminated` once the machine
-  /// has stopped, as Pekko's `underlyingActor` throws then.
+  /// has stopped, as Pekko's `underlyingActor` throws then, with
+  /// `already borrowed` under the conditions above, and after the
+  /// default timeout when what was sent to the machine before the
+  /// call has not been processed in time.
   pub fn cancel_timer(&self, name: &str) {
     self.check_not_terminated();
     let sequence = self.handle.allocate_sequence();
     self.run_on_caller(FsmControl::CancelTimer { sequence, name: name.to_string() });
   }
 
+  /// Returns whether a timer of this name stands in the machine's
+  /// table. The read drives nothing and takes no executor borrow, so
+  /// it also answers from inside an actor's receive and from another
+  /// thread while the system runs an actor. It reflects every
+  /// `set_state` and timer call that has returned, because those
+  /// calls run on the calling thread; a timer that could not be
+  /// registered does not read as active.
+  ///
   /// Mirrors `TestFSMRef.isTimerActive`.
   ///
   /// # Panics

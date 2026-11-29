@@ -68,16 +68,18 @@ const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64)
 /// unwinds, so operations a handler made before it failed still reach
 /// the executor. The normal path disarms it and flushes itself, so the
 /// flush runs exactly once either way. A flush failure on the unwind
-/// path is swallowed, so the original failure keeps propagating.
+/// path is swallowed, so the original failure keeps propagating. The
+/// guard holds the machine and the context as plain mutable borrows
+/// and the transition runs through them, so no raw pointer is needed.
 #[cfg(feature = "test-support")]
-struct TimerFlushGuard<S: Clone + PartialEq + Send + Sync + 'static, D: Send + 'static> {
-  fsm: *mut Fsm<S, D>,
-  context: *mut ActorContext<'static>,
+struct TimerFlushGuard<'g, 'c, S: Clone + PartialEq + Send + Sync + 'static, D: Send + 'static> {
+  fsm: &'g mut Fsm<S, D>,
+  context: &'g mut ActorContext<'c>,
   active: bool,
 }
 
 #[cfg(feature = "test-support")]
-impl<S, D> Drop for TimerFlushGuard<S, D>
+impl<S, D> Drop for TimerFlushGuard<'_, '_, S, D>
 where
   S: Clone + PartialEq + Send + Sync + 'static,
   D: Send + 'static,
@@ -85,18 +87,9 @@ where
   fn drop(&mut self) {
     if self.active {
       self.active = false;
-      // SAFETY: the guard is created from the live `Fsm` and context of
-      // the `SetState` control handling and is dropped before either of
-      // them moves or is dropped, and no other reference to either is
-      // live while the drop runs, because the transition that panicked
-      // has already unwound out of them.
-      unsafe {
-        let fsm = &mut *self.fsm;
-        let context = &mut *self.context;
-        match fsm.flush_timer_ops_result(context) {
-          | Ok(()) => {},
-          | Err(_) => {},
-        }
+      match self.fsm.flush_timer_ops_result(self.context) {
+        | Ok(()) => {},
+        | Err(_) => {},
       }
     }
   }
@@ -434,6 +427,7 @@ where
   /// can swallow the failure and keep the original panic.
   fn flush_timer_ops_result(&mut self, context: &mut ActorContext<'_>) -> Result<(), String> {
     let mut failure: Option<String> = None;
+    let mut failed_names: Vec<String> = Vec::new();
     let ops: Vec<FsmTimerOp> = {
       let mut state = self.timer_state.lock();
       core::mem::take(&mut state.pending_ops)
@@ -441,11 +435,18 @@ where
     for op in ops {
       match op {
         | FsmTimerOp::Start { name, generation, mode, message, delay } => {
-          if context.has_monotonic_clock() {
-            context.schedule_fsm_named_timer(&name, generation, mode, message, delay, self.instance_id);
-          } else if failure.is_none() {
-            failure =
-              Some(String::from("FSM timer: a finite FSM timer needs a monotonic clock, but this system has none"));
+          match context.schedule_fsm_named_timer(&name, generation, mode, message, delay, self.instance_id) {
+            | Ok(()) => {
+              failed_names.retain(|used| used != &name);
+            },
+            | Err(message) => {
+              if failure.is_none() {
+                failure = Some(message);
+              }
+              if !failed_names.contains(&name) {
+                failed_names.push(name);
+              }
+            },
           }
         },
         | FsmTimerOp::Cancel { name } => {
@@ -459,6 +460,14 @@ where
           context.cancel_fsm_named_timer(&name, self.instance_id);
         },
       }
+    }
+    // A timer that could not be registered never fires, so its name
+    // leaves the machine's table as well: it must not read as active
+    // through the handle, on the normal path or on the unwind path
+    // that runs this flush from the guard's drop.
+    if !failed_names.is_empty() {
+      let mut state = self.timer_state.lock();
+      state.timers.retain(|(used, _)| !failed_names.contains(used));
     }
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {
@@ -501,7 +510,10 @@ where
       panic!("{}", fsm_timer_too_far_message("FSM state timeout", timeout));
     }
     let generation = self.state_generation;
-    context.schedule_fsm_state_timer(generation, timeout, self.instance_id);
+    match context.schedule_fsm_state_timer(generation, timeout, self.instance_id) {
+      | Ok(()) => {},
+      | Err(message) => panic!("{message}"),
+    }
     #[cfg(feature = "test-support")]
     self.arm_state_timer(timeout);
   }
@@ -898,18 +910,15 @@ where
         if let Some(target) = target {
           had_target = true;
           let sender = context.sender();
-          let mut guard = TimerFlushGuard {
-            fsm: self as *mut Self,
-            context: context as *mut ActorContext<'_> as *mut core::ffi::c_void as *mut ActorContext<'static>,
-            active: true,
-          };
-          applied = self.make_transition(context, Some(target), data, Vec::new(), sender);
+          let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+          applied = guard.fsm.make_transition(guard.context, Some(target), data, Vec::new(), sender);
           guard.active = false;
-          match self.flush_timer_ops_result(context) {
+          let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
+          drop(guard);
+          match flush_result {
             | Ok(()) => {},
             | Err(message) => panic!("{message}"),
           }
-          drop(guard);
         }
         if applied {
           // A timeout over the limit, and `Long.MaxValue` nanoseconds,
