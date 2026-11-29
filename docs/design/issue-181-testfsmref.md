@@ -386,7 +386,7 @@ supervisor を指定する生成には、名前の拒否を `Result` で返す�
 
 [Issue #390](https://github.com/j5ik2o/fraktor-ng-rs/issues/390) の設計である。`TestFsmRef::set_state` の遷移と上限の判定が、非同期に書かれるスナップショットに頼っている。原典は、呼んだ側のスレッドで機械を直接動かす。この節は、その約束を利用者に見える形で写す。同じ所にある [#380](https://github.com/j5ik2o/fraktor-ng-rs/issues/380)（遷移で張ったタイマをその場で届けない）も同じ実装 PR で閉じる（§10.6、§10.8 の D4）。
 
-行番号は、断らない限り main `832f0f2` のものである。原典は Apache Pekko v2.0.0 で、`git -C ~/Sources/github.com/j5ik2o/pekko show v2.0.0:<path>` で読んだ。
+行番号は、断らない限り main `3204849` のものである。原典は Apache Pekko v2.0.0 で、`git -C ~/Sources/github.com/j5ik2o/pekko show v2.0.0:<path>` で読んだ。
 
 ### 10.1 原典の振る舞い
 
@@ -495,7 +495,8 @@ B に §10.4 の 2 の `make_transition` の組み替えを入れた木（2 回�
 
 #### 2. `fraktor-actor`：`Fsm`（`fsm.rs`）
 
-- `handle_control` の `SetState` の枝（`:833-864`）では、`if let Some(target)` の中で、`make_transition`（`:846`）のすぐあとに `self.flush_timer_ops(context)` を呼ぶ（#380）。状態タイマを張る（`:848-857`）より前である。原典でも、遷移ハンドラの `startTimer` が予約したあとで `scheduleTimeout` が動く。成功時だけの flush では、タイマを張ってからハンドラが panic した場合に予約が残らない。そこで、この枝では FSM と context を一時的に借りる非公開のスコープガードを通して遷移を実行する。ガードの生存期間を `make_transition` の呼び出しに限定し、正常終了でも unwind でも Drop で一度だけ flush する。これで有効な操作を順に実行器と handle に反映し、次のイベントへの持ち越しや二重予約を防ぐ。panic は既定の catcher へそのまま伝える。上限を超えたら張らず、panic もしない。最初の状態タイマの取り消し（`:838`）は #370 の差で、ここでは触らない。
+- `handle_control` の `SetState` の枝（`:833-864`）では、`if let Some(target)` の中で、`make_transition`（`:846`）のすぐあとに `self.flush_timer_ops(context)` を呼ぶ（#380）。状態タイマを張る（`:848-857`）より前である。原典でも、遷移ハンドラの `startTimer` が予約したあとで `scheduleTimeout` が動く。成功時だけの flush では、タイマを張ってからハンドラが panic した場合に予約が残らない。そこで、この枝では FSM と context を一時的に借りる非公開のスコープガードを通して遷移を実行する。ガードの生存期間は `make_transition` の呼び出しまでとする。戻ったらガードを解除して flush し、unwind したらガードの Drop で flush する。どちらも保留中の操作を一度だけ順に反映する。状態タイマは上限を超えたら張らず、この枝では panic もしない。最初の状態タイマの取り消し（`:838`）は #370 の差で、ここでは触らない。
+- 原典には単調時計を持たない系に当たるものがない。fraktor ではハンドラの失敗を呼んだ側に届ける（D3）。有限タイマの登録で時計が無い場合（`executor_value.rs:1201-1206`）は、登録から flush まで内部でエラーを返せる形にする。正常終了時の flush はそのエラーを従来の文面の panic にして返す。unwind 中の Drop は flush のエラーをそこで受け止め、元の panic を伝える。これで時計の欠如による二重 panic と abort を防ぐ。時計があるときは、失敗前に張ったタイマも反映する（申し送り 8）。
 - `make_transition`（`:665-732`）は、遷移ハンドラか購読者への通知が panic しても、`self.current` を失わないように組み替える。原典は `currentState = nextState` を `handleTransition` と `gossip` のあと（`FSM.scala:899`）で行うので、投げれば状態は元のままである。今の `:673` の `take()` をやめ、ハンドラを回すあいだは `self.current` を借りて読む。`self.current` と `self.transition_handlers` は別のフィールドなので、同時に借りられる。新しい `(状態, データ)` に入れ替えるのは、通知が終わってからにする。スナップショットを書く位置（`:729`）は、入れ替えのあとのままである。これで P11 が原典どおり、2 回目も投げるようになる（試作 P9b で確かめた。組み替えの形は §10.3 の 2 回目の木のもの）。メールボックスの道では、失敗のあとに個体が作り直されるので、振る舞いは変わらない。既存のテストも組み替えた木で全部通った（§10.3）。
 - `FsmHandle`・`FsmControl` の形は変えない。test-support の公開の面は増えない。
 
@@ -518,7 +519,7 @@ B に §10.4 の 2 の `make_transition` の組み替えを入れた木（2 回�
 
 - 開始の状態を 1 と 9 から選ぶ（`init` は `initAt(start)` を非決定的に呼ぶ）。開始の状態は `startState` に持ち、`restart` はそこへ戻る。既存の run は `initAt(InitState)` から始める形に書き換えた（中身は変えていない）。
 - `setStateWith(…, over)`：上限を超える長さかどうかを引数に足した。上限を超えたら張らない。呼んだ側の panic を `callerPanics(withTimeout, over, 遷移先)` で決める。遷移先は、名前があればその名前、無ければスナップショットである。機械の側の手（`applySetState`）は、原典の規則（遷移した先に状態関数があり、上限を超える）と食い違う判定を `panicMismatch` に記録する。今までの `setState` は `over = false` の場合として残した。
-- 不変条件 `callerPanicMatchesMove`（I11）を `invariant` に足した。
+- 不変条件 `callerPanicMatchesMove`（I11）と `overLimitLeavesTimerInactive`（上限を超えた遷移で状態タイマを張らない）を `invariant` に足した。
 - 直す前の形を負の対照として足した。`bugQueueSetState` は、呼んだ時点のスナップショットで判定して、遷移を `pending` に積む。`bugProcessSetState` は、積んだ遷移を 1 つ処理する（settle に当たる）。`bugStep` は `step` にこの 2 つを足したものである。
 - run を 4 本足した。`setStateFromAStateWithoutFunctionTest`（issue の入力。panic して状態 1、状態タイマ無し）、`overLimitIntoMissingStateDoesNotPanicTest`、`restartReturnsToTheStartStateTest`、`bugQueuedSetStateTest`（負の対照）である。
 
@@ -535,13 +536,15 @@ main `3204849` を取り込んだ後、(a) の変異と (b) の模擬実行を�
 | M3：遷移先を見ずに、上限だけで panic を決める | `[violation]` |
 | M4：panic しない | `[violation]` |
 | M5：`panicMismatch' = (panicMismatch or …)` の括弧を外す | `--step=bugStep` でも M4 と組み合わせても `[ok]`（不変条件が空振りする） |
+| M6：`arms` から `not(over)` を外し、上限を超えても状態タイマを張る | `--invariant=overLimitLeavesTimerInactive` で `[violation]`。遷移して上限の panic が出た直後は `stActive` が偽でなければならない |
 
 M5 は書いている途中で実際に起きた。Quint では `x' = a or b` が `(x' = a) or b` と読まれるので、括弧が無いと記録が一度も立たない。負の対照の run が落ちたことで気づいた。既存の `acceptNamed` の `staleNamedAccepted' = ( … or … )` が括弧を付けているのも同じ理由である。
 
-**(b) 各 action が起きるか**：witness を 10 個足した。`quint run --invariant=invariant --max-steps=20 --max-samples=10000 --seed=0x1` の 10000 本のうち、次の本数で起きた。0 のものは無い。
+**(b) 各 action が起きるか**：状態や呼び出し結果を見る 10 個の witness に加え、各操作が実行された直後の `lastAction` を読む 11 個の witness を置いた。`quint run --invariant=invariant --max-steps=20 --max-samples=10000 --seed=0x1` に全 witness を `--witnesses` で渡した。10000 本のうち、各条件を少なくとも一度満たした列を数えた。0 のものは無い。
 
 - #390 の枝：`witStartedWithoutFunction`（9 で始まる）4994 本、`witMovedAndPanicked`（遷移して panic）4717 本、`witMovedWithoutPanic` 8409 本、`witStayed`（遷移先が無い）6271 本、`witLeftStartStateNine`（9 で開始して現在の状態が 9 以外。移動の原因は問わない）4911 本。
-- 開始の状態を変えたあとも、前からの枝が起きること：`witTimerStarted` 9859 本、`witNamedMarkIssued` 5059 本、`witStateTimerArmed` 4737 本、`witStateMarkIssued` 1345 本、`witSingleAccepted` 949 本。trace の長さは max 21、min 21 だった。CI と同じ検査（`scripts/quint-check-specs.sh` を、この 1 本と手元の quint に向けて流した）も通った。16 本の run が通り、`invariant` の模擬実行は `[ok]` だった。
+- 開始の状態を変えたあとも、前からの枝が起きること：`witTimerStarted` 9859 本、`witNamedMarkIssued` 5059 本、`witStateTimerArmed` 4737 本、`witStateMarkIssued` 1345 本、`witSingleAccepted` 949 本。trace の長さは max 21、min 21 だった。`quint typecheck` と `quint test`（16 本）が通り、`invariant` の模擬実行は `[ok]` だった。
+- 直前の操作別の本数は、`sendEvent` 9806、`setState` 9843、`startTimer` 9859、`cancelTimer` 9805、`timerDue` 5059、`stateTimerDue` 1345、`restart` 9814。印の処理は `acceptNamed` 1738、`dropNamed` 2122、`acceptState` 289、`dropState` 661 だった。
 
 **(c) 本番との対応表**：
 
@@ -550,6 +553,7 @@ M5 は書いている途中で実際に起きた。Quint では `x' = a or b` �
 | `setStateWith` の 1 歩 | `TestFsmRef::set_state` の `run_on_caller`（先に回す待ちと直接の受信）と、そのあとの上限の判定 |
 | `applySetState` | `Fsm::handle_control` の `SetState` の枝（`fsm.rs:833-864`）。`snapState'` の書き込みは `make_transition` の `write_snapshot`（`:729`） |
 | `callerPanics(…, if (useName) name else snapState)` | `set_state` の 4：`state_name.or_else(|| self.handle.state_name())` に対する `has_state_function` |
+| `overLimitLeavesTimerInactive` | `SetState` の状態タイマの予約条件（`fsm.rs:848-857`） |
 | `over` | `delay > FSM_TIMER_MAX_DELAY` かつ `delay != SOME_MAX_FINITE_DURATION` |
 | `States`（1、2）と 9 | `FsmHandle::set_state_names` に渡る状態関数の名前と、それ以外の状態 |
 | `startState` と `restart` | factory の `start_with` と、再起動で作り直した個体 |
@@ -563,7 +567,7 @@ M5 は書いている途中で実際に起きた。Quint では `x' = a or b` �
 - 遷移ハンドラの失敗と `self.current` の保ち方（P9・P11）。
 - 遷移ハンドラが張る名前付きタイマ（#380 の flush、P5）。モデルにはハンドラが無い。
 - 上限の値そのもの（`over` は真偽だけ）と、panic の文面。
-- `restart` と、印を捨てる枝（`dropNamed`・`dropState`）が起きた数。これらを見分けるゴーストがモデルに無いので、witness を置いていない。既存の run（`restartDropsOldMarksTest`・`staleStateMarkIsDroppedTest` など）と新しい `restartReturnsToTheStartStateTest` が、それぞれの枝を通ることだけを確かめている。
+- 時計の有無と unwind 中の flush。モデルには時計の取得もハンドラの失敗もないため、申し送り 10 の二つの入力で確かめる。
 
 ### 10.6 ほかの issue との境界
 
@@ -597,6 +601,8 @@ M5 は書いている途中で実際に起きた。Quint では `x' = a or b` �
 
 8. **タイマを張ってから失敗する遷移**。既定の catcher の下、1→2 の view ハンドラで単発 s を張り、直後に「boom after timer」で panic する。呼んだ側でその文面を受け、settle も別のイベントも挟まずに状態 1、`is_timer_active("s") == true` を確かめる。別のイベントを送らず、期限に一度だけ届くことも確認する。原典（`FSM.scala:596-605,895-899`）の実走は真、成功時だけ flush する試作 B は偽だった。
 9. **#392 の制約（P6・P7）**。P6 は同じ系の別アクターの受信中に set_state を呼び、再入の panic を観測する。P7 は別スレッドを受信ハンドラ内で同期点に待たせて貸し出しを保持し、その間の呼び出しで同じ panic を確認してから解放する。試行回数やスレッドの実行順には依存させない。これらは B の制約を記録するテストである。
+10. **単調時計がない系での flush**。`restart_limit_zero_no_clock.rs` と同じく時計を返さない `ShardBoundary` と `UnwindCatcher` を使う。各ケースは状態 1 から始め、`set_state(Some(2), None, None)` の 1→2 の view ハンドラで有限の単発タイマ `s` を張る。ハンドラが正常に戻るケースでは、呼んだ側が `FSM timer: a finite FSM timer needs a monotonic clock, but this system has none` を受け、直後の状態は 2 である。張った直後に `boom after timer` で失敗するケースでは、プロセスは abort せず、呼んだ側が `boom after timer` を受け、直後の状態は 1 である。どちらも settle を挟まずに読む。
+
 
 既存のテストは変えずに通る見込みである（試作 B で 35 件が通った）。冒頭の注（`test_fsm_ref_spec.rs:25-29`）は、「メッセージを送ったあとだけ待つ。`set_state` とタイマの口は呼んだ側で動くので待たない」に直す。
 

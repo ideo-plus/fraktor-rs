@@ -100,6 +100,8 @@ module test_fsm_ref {
   // move, and what the last `set_state` did ("-" after any other action).
   var pending: List[Pending]
   var panicMismatch: bool
+  // The most recent action, observed only by coverage witnesses.
+  var lastAction: str
   var lastCall: str
 
   // Pekko's rule: a timeout over the limit throws after a move into a
@@ -133,6 +135,7 @@ module test_fsm_ref {
     liveSid' = -1,
     staleNamedAccepted' = false,
     staleStateAccepted' = false,
+    lastAction' = "init",
     acceptedSingle' = NoName,
     startState' = start,
     pending' = List(),
@@ -197,6 +200,7 @@ module test_fsm_ref {
     keepTimers,
     keepMarks,
     keepGhosts,
+    lastAction' = "sendEvent",
     acceptedSingle' = NoName,
   }
 
@@ -232,6 +236,7 @@ module test_fsm_ref {
       keepMarks,
       staleNamedAccepted' = staleNamedAccepted,
       staleStateAccepted' = staleStateAccepted,
+      lastAction' = "setState",
       acceptedSingle' = NoName,
       startState' = startState,
       panicMismatch' = (panicMismatch or decided != callerPanics(withTimeout, over, target)),
@@ -281,6 +286,7 @@ module test_fsm_ref {
     keepMachine,
     keepMarks,
     keepGhosts,
+    lastAction' = "startTimer",
     acceptedSingle' = NoName,
   }
 
@@ -294,6 +300,7 @@ module test_fsm_ref {
     keepMachine,
     keepMarks,
     keepGhosts,
+    lastAction' = "cancelTimer",
     acceptedSingle' = NoName,
   }
 
@@ -304,6 +311,7 @@ module test_fsm_ref {
     keepMachine,
     keepTimers,
     keepGhosts,
+    lastAction' = "timerDue",
     acceptedSingle' = NoName,
   }
 
@@ -324,6 +332,7 @@ module test_fsm_ref {
     liveSid' = liveSid,
     keepTimers,
     keepGhosts,
+    lastAction' = "stateTimerDue",
     acceptedSingle' = NoName,
   }
 
@@ -347,6 +356,7 @@ module test_fsm_ref {
           or not(timers.keys().contains(m.name) and timers.get(m.name).eid == m.eid)
       ),
       staleStateAccepted' = staleStateAccepted,
+      lastAction' = "acceptNamed",
       acceptedSingle' = if (single) m.name else NoName,
       keepCaller,
     }
@@ -358,6 +368,7 @@ module test_fsm_ref {
     keepMachine,
     keepTimers,
     keepGhosts,
+    lastAction' = "dropNamed",
     acceptedSingle' = NoName,
   }
 
@@ -391,6 +402,7 @@ module test_fsm_ref {
       nextSid' = nextSid,
       staleNamedAccepted' = staleNamedAccepted,
       staleStateAccepted' = (staleStateAccepted or m.sid != liveSid),
+      lastAction' = "acceptState",
       acceptedSingle' = NoName,
       keepCaller,
     }
@@ -402,6 +414,7 @@ module test_fsm_ref {
     keepMachine,
     keepTimers,
     keepGhosts,
+    lastAction' = "dropState",
     acceptedSingle' = NoName,
   }
 
@@ -431,6 +444,7 @@ module test_fsm_ref {
     deadEids' = deadEids.union(timers.keys().map(k => timers.get(k).eid)),
     keepMarks,
     keepGhosts,
+    lastAction' = "restart",
     acceptedSingle' = NoName,
   }
 
@@ -451,6 +465,7 @@ module test_fsm_ref {
     keepMachine,
     keepMarks,
     keepGhosts,
+    lastAction' = "bugCancelKeepsTimer",
     acceptedSingle' = NoName,
   }
 
@@ -468,6 +483,7 @@ module test_fsm_ref {
       keepTimers,
       keepMarks,
       keepGhosts,
+      lastAction' = "bugGenerationOnTransitionOnly",
       acceptedSingle' = NoName,
     }
   }
@@ -492,6 +508,7 @@ module test_fsm_ref {
     nextSid' = nextSid,
     staleNamedAccepted' = staleNamedAccepted,
     staleStateAccepted' = staleStateAccepted,
+    lastAction' = "bugQueueSetState",
     acceptedSingle' = NoName,
     startState' = startState,
     panicMismatch' = panicMismatch,
@@ -582,7 +599,22 @@ module test_fsm_ref {
   val witStateMarkIssued = stateMarks != Set()
   val witSingleAccepted = acceptedSingle != NoName
 
+  val witDidSendEvent = lastAction == "sendEvent"
+  val witDidSetState = lastAction == "setState"
+  val witDidStartTimer = lastAction == "startTimer"
+  val witDidCancelTimer = lastAction == "cancelTimer"
+  val witDidTimerDue = lastAction == "timerDue"
+  val witDidStateTimerDue = lastAction == "stateTimerDue"
+  val witDidAcceptNamed = lastAction == "acceptNamed"
+  val witDidDropNamed = lastAction == "dropNamed"
+  val witDidAcceptState = lastAction == "acceptState"
+  val witDidDropState = lastAction == "dropState"
+  val witDidRestart = lastAction == "restart"
+
+  val overLimitLeavesTimerInactive = lastCall == "moved-panicked" implies not(stActive)
+
   val invariant = snapshotMatches
+    and overLimitLeavesTimerInactive
     and oneTimerPerName
     and stateTimeoutOnlyWhileLive
     and staleMarksAreDropped
