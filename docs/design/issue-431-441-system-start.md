@@ -720,3 +720,13 @@ ES344–358 の明示開始時の初期登録も通常の Register と同じ手�
 - 差一覧の96行（#431）は、自動開始・自系の購読者の停止後解除を「戻した」とし、別系・ask は #449 へ結ぶ。101行（#441）は既定の Info、Off/Count、明示置換を「戻した」とし、Unlimited の循環は #457 に残す。両行の「今の main」を更新する。
 - #456 の独立行に recipient・sender の Actor[path#uid] 表示差と R2 の path 表記を書く。上表の5件にも発番後に各1行を足す。A2・A3 は本 PR の固定例で閉じる。
 - S306 は配送結果に限って比較し、S630 と §3.6 は内部通知を配った回と poll 後に通知を残す回を区別した。C5 の15番を戻す際に `ledger/nodes.yaml:2625–2650` の triage から「系が開始しない」という #431 の理由を外す。#318 と別系の制限が残るので状態は維持する。
+
+### fix5 — Debug 購読者から同じ系に再入できるようにする（muse への申し送り）
+
+f3176c6 では、`Executor::deliver` が `UnsubscriberNotice` を受け取ると、`Executor::lend` の中で `EventStreamBus::publish` を呼ぶ。Pekko v2.0.0 では専用 actor が Register と Unregister を順に受けて Debug を発行する（EventStreamUnsubscriber.scala:39–57,83–90）。FunctionRef のハンドラは送信中に同期実行される（ActorRef.scala:865–873）。Rust でこのハンドラが `WeakActorSystem::function_ref` を呼ぶと、同じ executor の借用に失敗する。
+
+**採用案。** 通知を受けた回で watch または unwatch まで済ませ、発行する Debug と upgrade 済みの `EventStreamBus` をその回の戻り値で運転側に渡す。Register は初期登録と重複購読を含めて毎回、Unregister は配送時に購読が残っていない場合だけ、debug 有効時にこの値を返す。`ActorSystem` と `WeakActorSystem` の両方で、`Executor::lend` が戻り guard が外れてから publish し、同期ハンドラが戻ってから次の通知を配る。これで連続した登録・全解除のログは watching、unwatching の順になる。境界に Debug 用の Envelope を再投入する案では、その配送でも executor を借りるので、結局 publish を借用の外に出す必要がある。
+
+muse は `Executor::run_task` からこの発行要求を返し、`run_until_idle` の内部ループを要求が出たところでいったん抜け、発行後に排出を再開する。空になるまで各通常配送のたびに借用し直す必要はない。`run_one` は通知の Envelope 一通を配送したものとして true を返す。いずれも debug 無効時の通常配送に Arc の複製を加えず、セルとメールボックスは executor の単独所有のままにする（#234）。初期登録・重複登録の件数と登録直後の全解除の順序は §11 の既存テストで確かめる。
+
+**run_one の rustdoc。** `ActorSystem::run_one` と `WeakActorSystem::run_one` の false の説明を “Returns false if this call delivered neither a normal message nor an envelope.” とする。冒頭の poll 後に pre_start が通知を積み、初回が false、次回が true になる既存の例を残す。
