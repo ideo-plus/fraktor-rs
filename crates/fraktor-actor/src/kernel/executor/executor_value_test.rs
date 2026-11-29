@@ -1982,13 +1982,16 @@ mod stage4a {
   use crate::adaptor::UnwindCatcher;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
+  use crate::kernel::actor::AllDeadLetters;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::InvalidActorNameException;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor::Terminated;
+  use crate::kernel::actor_path::ActorPath;
   use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::actor_system::ActorSystem;
+  use crate::kernel::dispatch::SystemMessage;
   use crate::kernel::event::EventClass;
   use crate::kernel::message::Message;
   use crate::kernel::supervision::Directive;
@@ -3362,6 +3365,625 @@ mod stage4a {
     family.system.run_until_idle();
 
     assert_g_waited_for_x(&family, &entries(&family.log));
+  }
+
+  // ----- a `Recreate` reaches a failed start that is stopping (#348)
+  //
+  // In Pekko a stopping actor is only suspended: `Termination` is not one of
+  // the states that wait for children (`dungeon/ChildrenContainer.scala:58-60`),
+  // so such an actor sets only `Failed` aside (`ActorCell.scala:515-520`). A
+  // `Recreate` or a `Resume` therefore reaches a stopping actor whose start
+  // failed, which has no instance, and creates it again once the children of
+  // the failed attempt have gone (`dungeon/FaultHandling.scala:92-96`,
+  // `:137-140`, `:158-178`). A stopping actor that is stopped again asks every
+  // child to stop again (`:188`). Design of #234, section 11.13.24.
+  //
+  // The records and queues compared in full are in the order of the hand-run
+  // dispatcher.
+
+  // `c1`: fails its first `pre_start`, after making its child `g`. The
+  // attempts are counted across the instances. Records its hooks, and every
+  // `&str` it receives, as `c1:what`.
+  #[derive(Clone)]
+  struct FailsFirstStart {
+    log: Log,
+    attempts: Arc<AtomicUsize>,
+    g: Props,
+  }
+
+  impl FailsFirstStart {
+    fn props(log: &Log, g: Props) -> Props {
+      let c1 = Self { log: Arc::clone(log), attempts: Arc::new(AtomicUsize::new(0)), g };
+      Props::new(move || c1.clone())
+    }
+
+    fn record(&self, what: &str) {
+      self.log.lock().unwrap().push(std::format!("c1:{what}"));
+    }
+  }
+
+  impl Actor for FailsFirstStart {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+      self.record(&std::format!("pre_start {attempt}"));
+      if attempt == 1 {
+        context.actor_of(self.g.clone(), "g").expect("the name is free");
+        panic!("c1 fails its first start");
+      }
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if let Some(text) = message.downcast_ref::<&'static str>() {
+        self.record(text);
+      }
+    }
+
+    fn post_stop(&mut self) {
+      self.record("post_stop");
+    }
+
+    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+      self.record("pre_restart");
+      context.stop_children();
+    }
+
+    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+      self.record("post_restart");
+      self.pre_start(context);
+    }
+  }
+
+  // A `g` with a child of its own, `gg`: it ends only after `gg`, which is
+  // after the decision of `c1`'s parent has reached `c1`.
+  struct WithAChild {
+    log: Log,
+  }
+
+  impl Actor for WithAChild {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      self.log.lock().unwrap().push(String::from("g:pre_start"));
+      context.actor_of(Node::new("gg", &self.log).props(), "gg").expect("the name is free");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+    fn post_stop(&mut self) {
+      self.log.lock().unwrap().push(String::from("g:post_stop"));
+    }
+  }
+
+  fn g_with_a_child(log: &Log) -> Props {
+    let log = Arc::clone(log);
+    Props::new(move || WithAChild { log: Arc::clone(&log) })
+  }
+
+  // A strategy that gives `directive`, and records in `log` that it did.
+  fn recording_decision(log: &Log, directive: Directive) -> SupervisorStrategy {
+    let log = Arc::clone(log);
+    SupervisorStrategy::one_for_one(10).with_decider(move |_, _| {
+      let decision = match directive {
+        | Directive::Restart => "decide:restart",
+        | Directive::Stop => "decide:stop",
+      };
+      log.lock().unwrap().push(String::from(decision));
+      directive
+    })
+  }
+
+  // How R1 and R2 end: the actor created again stays suspended, so it neither
+  // takes `hello` nor loses it, until it is stopped again.
+  fn assert_suspended_until_stopped_again(system: &mut ActorSystem, log: &Log, dead: &Log, c1: &ActorRef) {
+    log.lock().unwrap().clear();
+    c1.tell("hello", c1.clone());
+    system.run_until_idle();
+
+    assert_eq!(entries(log), Vec::<String>::new(), "`c1` is not suspended");
+    assert_eq!(entries(dead), Vec::<String>::new(), "`hello` went to dead letters");
+    assert!(!system.is_actor_terminated(c1));
+
+    log.lock().unwrap().clear();
+    system.stop(c1);
+    system.run_until_idle();
+
+    assert_eq!(entries(log), ["c1:post_stop"]);
+    assert_eq!(entries(dead), ["hello"]);
+    assert!(system.is_actor_terminated(c1));
+  }
+
+  // R1: the parent's decision to restart `c1` reaches it while it stops.
+  #[test]
+  fn a_restart_decided_for_a_stopping_failed_start_creates_it_again() {
+    let mut system = with_catcher("Stage4a348R1");
+    let dead = dead_letters_of(&mut system);
+    let log = new_log();
+    let parent = system.actor_of(Props::empty());
+    system.run_until_idle();
+    let c1 = system.downgrade().spawn_child(
+      &parent,
+      FailsFirstStart::props(&log, g_with_a_child(&log)),
+      Some("c1"),
+      recording_decision(&log, Directive::Restart),
+    );
+    // The `Terminate` waits behind the `Create`.
+    system.stop(&c1);
+    system.run_until_idle();
+
+    let recorded = entries(&log);
+    // The premise: the `Recreate` was queued for `c1` before `g` had gone.
+    assert!(
+      position(&recorded, "decide:restart") < position(&recorded, "g:post_stop"),
+      "`g` had gone before the decision: {recorded:?}"
+    );
+    assert_eq!(
+      recorded,
+      [
+        "c1:pre_start 1",
+        "g:pre_start",
+        "decide:restart",
+        "gg:pre_start",
+        "gg:post_stop",
+        "g:post_stop",
+        "c1:pre_start 2",
+      ]
+    );
+    assert!(!system.is_actor_terminated(&c1));
+    assert_suspended_until_stopped_again(&mut system, &log, &dead, &c1);
+    let again =
+      system.downgrade().try_spawn_child(&parent, Props::empty(), Some("c1"), SupervisorStrategy::default_strategy());
+    assert!(again.is_ok(), "the name of the stopped `c1` is still taken");
+  }
+
+  // R2 and G1 start alike. `g0`, whose restart keeps its children, fails;
+  // `c1`, made under it and stopped by the system before anything runs, fails
+  // its first start. The second half of `g0`'s restart sends the survivor
+  // `c1` a `Recreate`, and the same run of `g0` then decides `c1`'s failure
+  // with `directive`.
+  fn survivor_that_failed_to_start(system: &mut ActorSystem, log: &Log, directive: Directive) -> ActorRef {
+    let p0 = system.actor_of(Props::empty());
+    let g0 = spawn(
+      system,
+      &p0,
+      &Node::new("g0", log).failing_on("boom").on_pre_restart(|_| {}),
+      SupervisorStrategy::default_strategy(),
+    );
+    system.run_until_idle();
+    log.lock().unwrap().clear();
+
+    g0.tell("boom", g0.clone());
+    let c1 = system.downgrade().spawn_child(
+      &g0,
+      FailsFirstStart::props(log, g_with_a_child(log)),
+      Some("c1"),
+      recording_decision(log, directive),
+    );
+    system.stop(&c1);
+    system.run_until_idle();
+    c1
+  }
+
+  // The premise of R2 and G1: `g0` decided `c1`'s failure after the second
+  // half of its own restart, and before `g` had gone.
+  fn assert_decided_between_the_restart_and_the_end_of_g(recorded: &[String], decision: &str) {
+    assert!(
+      position(recorded, "g0:post_restart") < position(recorded, decision),
+      "the decision came before the `Recreate` of the restart of `g0`: {recorded:?}"
+    );
+    assert!(
+      position(recorded, decision) < position(recorded, "g:post_stop"),
+      "`g` had gone before the decision: {recorded:?}"
+    );
+  }
+
+  // R2: the survivor, restarted by the decision as well, is created again for
+  // the first `Recreate`, and restarted by the second, which it set aside
+  // while it waited in `Creation`: `pre_restart` comes once, after the second
+  // start.
+  #[test]
+  fn a_stopping_survivor_that_failed_to_start_is_created_again_and_then_restarted() {
+    let mut system = with_catcher("Stage4a348R2");
+    let dead = dead_letters_of(&mut system);
+    let log = new_log();
+    let c1 = survivor_that_failed_to_start(&mut system, &log, Directive::Restart);
+
+    let recorded = entries(&log);
+    assert_decided_between_the_restart_and_the_end_of_g(&recorded, "decide:restart");
+    assert_eq!(
+      recorded,
+      [
+        "c1:pre_start 1",
+        "g:pre_start",
+        "g0:pre_restart",
+        "g0:post_restart",
+        "decide:restart",
+        "gg:pre_start",
+        "gg:post_stop",
+        "g:post_stop",
+        "c1:pre_start 2",
+        "c1:pre_restart",
+        "c1:post_restart",
+        "c1:pre_start 3",
+      ]
+    );
+    assert!(!system.is_actor_terminated(&c1));
+    assert_suspended_until_stopped_again(&mut system, &log, &dead, &c1);
+  }
+
+  // G1: the decision to stop follows the `Recreate` in `c1`'s queue, ahead of
+  // the end of `g`. Whether `c1` takes the `Recreate` and the stop then turns
+  // the creation back, as in Pekko, or sets it aside, `c1` ends without a
+  // second start. It already holds.
+  #[test]
+  fn a_survivor_that_failed_to_start_and_is_decided_to_stop_ends_without_a_second_start() {
+    let mut system = with_catcher("Stage4a348G1");
+    let dead = dead_letters_of(&mut system);
+    let log = new_log();
+    let c1 = survivor_that_failed_to_start(&mut system, &log, Directive::Stop);
+
+    let recorded = entries(&log);
+    assert_decided_between_the_restart_and_the_end_of_g(&recorded, "decide:stop");
+    assert_eq!(
+      recorded,
+      [
+        "c1:pre_start 1",
+        "g:pre_start",
+        "g0:pre_restart",
+        "g0:post_restart",
+        "decide:stop",
+        "gg:pre_start",
+        "gg:post_stop",
+        "g:post_stop",
+      ]
+    );
+    assert!(system.is_actor_terminated(&c1));
+    c1.tell("hello", c1.clone());
+    system.run_until_idle();
+    assert_eq!(entries(&dead), ["hello"]);
+  }
+
+  // Starts `g`, then fails on `boom-x`. Its `pre_restart` stops its children;
+  // its `post_restart` makes the child `k` and fails.
+  struct FailsInPostRestart {
+    log: Log,
+  }
+
+  impl FailsInPostRestart {
+    fn record(&self, what: &str) {
+      self.log.lock().unwrap().push(std::format!("x:{what}"));
+    }
+  }
+
+  impl Actor for FailsInPostRestart {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      self.record("pre_start");
+      context.actor_of(g_with_a_child(&self.log), "g").expect("the name is free");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if message.downcast_ref::<&'static str>() == Some(&"boom-x") {
+        panic!("x fails on boom-x");
+      }
+    }
+
+    fn post_stop(&mut self) {
+      self.record("post_stop");
+    }
+
+    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+      self.record("pre_restart");
+      context.stop_children();
+    }
+
+    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+      self.record("post_restart");
+      context.actor_of(Node::new("k", &self.log).props(), "k").expect("the name is free");
+      panic!("x fails in post_restart");
+    }
+  }
+
+  // G2: `x` waits for `g` in its restart and sets aside the `Suspend` of its
+  // parent's failure and the `Recreate` of its parent's restart. The failed
+  // `post_restart` turns the wait into a stop. Whether that stop gives the two
+  // back, as Pekko's `calculateState` would, or drops them as `x` closes, `x`
+  // does not restart again. Pekko has no counterpart before #301: this is how
+  // fraktor ends a failed `post_restart` today. It already holds.
+  #[test]
+  fn a_recreate_set_aside_before_a_failed_post_restart_does_not_restart_again() {
+    let mut system = with_catcher("Stage4a348G2");
+    let log = new_log();
+    let p0 = system.actor_of(Props::empty());
+    let parent = spawn(
+      &system,
+      &p0,
+      &Node::new("P", &log).failing_on("boom").on_pre_restart(|_| {}),
+      SupervisorStrategy::default_strategy(),
+    );
+    let observed = Arc::clone(&log);
+    let x = system.downgrade().spawn_child(
+      &parent,
+      Props::new(move || FailsInPostRestart { log: Arc::clone(&observed) }),
+      Some("x"),
+      SupervisorStrategy::default_strategy(),
+    );
+    system.run_until_idle();
+    log.lock().unwrap().clear();
+
+    x.tell("boom-x", x.clone());
+    parent.tell("boom", parent.clone());
+    system.run_until_idle();
+
+    assert_eq!(
+      entries(&log),
+      [
+        "x:pre_restart",
+        "P:pre_restart",
+        "P:post_restart",
+        "gg:post_stop",
+        "g:post_stop",
+        "x:post_restart",
+        "k:pre_start",
+        "k:post_stop",
+      ]
+    );
+    assert!(system.is_actor_terminated(&x));
+  }
+
+  // `p` of R3: stops itself, then fails the same message, as
+  // `StopsItselfThenFails` does. Records its hooks as `p:what`, around the
+  // default `pre_restart` and `post_restart`.
+  struct StopsItselfThenFailsAndRecords {
+    log: Log,
+  }
+
+  impl StopsItselfThenFailsAndRecords {
+    fn props(log: &Log) -> Props {
+      let log = Arc::clone(log);
+      Props::new(move || Self { log: Arc::clone(&log) })
+    }
+
+    fn record(&self, what: &str) {
+      self.log.lock().unwrap().push(std::format!("p:{what}"));
+    }
+  }
+
+  impl Actor for StopsItselfThenFailsAndRecords {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+      let me = context.self_ref();
+      context.stop(&me);
+      panic!("p fails after asking to stop");
+    }
+
+    fn post_stop(&mut self) {
+      self.record("post_stop");
+    }
+
+    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+      self.record("pre_restart");
+      context.stop_children();
+      self.post_stop_with_context(context);
+    }
+
+    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+      self.record("post_restart");
+      self.pre_start(context);
+    }
+  }
+
+  // The course of R3, under the default strategies. `c1` fails to start under
+  // the top-level `p`, which decides to stop it; `p` then stops itself and
+  // fails, so the `Recreate` of `/user` waits behind `p`'s own `Terminate`.
+  fn stopping_parent_of_a_failed_start(name: &str) -> (ActorSystem, Log, ActorRef, ActorRef) {
+    let mut system = with_catcher(name);
+    let log = new_log();
+    let p = system.actor_of(StopsItselfThenFailsAndRecords::props(&log));
+    system.run_until_idle();
+    let c1 = system.downgrade().spawn_child(
+      &p,
+      FailsFirstStart::props(&log, Node::new("g", &log).props()),
+      Some("c1"),
+      SupervisorStrategy::default_strategy(),
+    );
+    p.tell("stop and fail", p.clone());
+    system.run_until_idle();
+    (system, log, p, c1)
+  }
+
+  // What R4 and R4G start from: R3 has left `c1` created again, and `p`
+  // waiting for it.
+  fn assert_the_stopping_parent_is_stuck(system: &ActorSystem, log: &Log, p: &ActorRef, c1: &ActorRef) {
+    let recorded = entries(log);
+    assert!(recorded.contains(&String::from("c1:pre_start 2")), "`c1` was not created again: {recorded:?}");
+    assert!(!system.is_actor_terminated(p), "`p` stopped before it was stopped again: {recorded:?}");
+    assert!(!system.is_actor_terminated(c1), "`c1` stopped before it was stopped again: {recorded:?}");
+  }
+
+  // R3: the stopping `p` answers the `Recreate` by resuming its children
+  // without a cause (`dungeon/FaultHandling.scala:115-117`), which creates
+  // `c1` again, and waits for `c1`, which nobody asks to stop any more.
+  #[test]
+  fn a_stopping_parents_resume_creates_its_failed_start_again() {
+    let (mut system, log, p, c1) = stopping_parent_of_a_failed_start("Stage4a348R3");
+
+    let recorded = entries(&log);
+    // The premise: `p` took the `Recreate` as a stopping actor, and did not
+    // restart.
+    assert!(
+      !recorded.iter().any(|entry| entry == "p:pre_restart" || entry == "p:post_restart"),
+      "`p` restarted while it stopped: {recorded:?}"
+    );
+    assert_eq!(recorded, ["c1:pre_start 1", "g:pre_start", "g:post_stop", "c1:pre_start 2"]);
+    assert!(!system.is_actor_terminated(&p));
+    assert!(!system.is_actor_terminated(&c1));
+    c1.tell("hello", c1.clone());
+    system.run_until_idle();
+    let recorded = entries(&log);
+    assert!(!recorded.contains(&String::from("c1:hello")), "`c1` is not suspended: {recorded:?}");
+  }
+
+  // R4: a second stop of the stuck `p` reaches the `c1` that was created
+  // again, and both end, the child first.
+  #[test]
+  fn a_second_stop_ends_a_stuck_parent_after_its_child() {
+    let (mut system, log, p, c1) = stopping_parent_of_a_failed_start("Stage4a348R4");
+    assert_the_stopping_parent_is_stuck(&system, &log, &p, &c1);
+    log.lock().unwrap().clear();
+
+    system.stop(&p);
+    system.run_until_idle();
+
+    assert_eq!(entries(&log), ["c1:post_stop", "p:post_stop"]);
+    assert!(system.is_actor_terminated(&c1));
+    assert!(system.is_actor_terminated(&p));
+  }
+
+  // R4G: the same through `/user`, whose stop asks `p` to stop again, and the
+  // system ends.
+  #[test]
+  fn stopping_the_user_guardian_ends_a_stuck_parent_and_the_system() {
+    let (mut system, log, p, c1) = stopping_parent_of_a_failed_start("Stage4a348R4G");
+    assert_the_stopping_parent_is_stuck(&system, &log, &p, &c1);
+    log.lock().unwrap().clear();
+
+    let user = ActorPath::from_string("pekko://Stage4a348R4G").expect("the root of the system").with_child("user");
+    system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+    system.run_until_idle();
+
+    assert_eq!(entries(&log), ["c1:post_stop", "p:post_stop"]);
+    assert!(system.is_actor_terminated(&c1));
+    assert!(system.is_actor_terminated(&p));
+    assert!(system.is_terminated());
+  }
+
+  // The course of R3 on an executor of the test's own, whose mailboxes it can
+  // read. Nothing has run since `c1` was made and `p` was told.
+  fn stopping_parent_of_a_failed_start_on_an_executor(name: &str) -> (super::Executor, Log, ActorRef, ActorRef) {
+    let address = crate::kernel::address::Address::new("pekko", name);
+    let root = crate::kernel::actor_path::RootActorPath::new(address);
+    let mut executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
+    executor.set_failure_catcher(Arc::new(UnwindCatcher));
+    let log = new_log();
+    let p = executor.try_spawn_user(StopsItselfThenFailsAndRecords::props(&log), None).expect("`p`");
+    executor.run_until_idle();
+    let c1 = executor.spawn_child(
+      &p,
+      FailsFirstStart::props(&log, Node::new("g", &log).props()),
+      Some("c1"),
+      SupervisorStrategy::default_strategy(),
+    );
+    p.tell("stop and fail", p.clone());
+    (executor, log, p, c1)
+  }
+
+  // R3, the queue of `c1`: the `Terminate` of the decision, the `Suspend` of
+  // `p`'s failure (`dungeon/FaultHandling.scala:225`), the `Terminate` of
+  // `p`'s own stop, and the `Resume` without a cause that the stopping `p`
+  // answers its `Recreate` with.
+  #[test]
+  fn a_stopping_parents_resume_reaches_its_failed_start_behind_the_suspend() {
+    let (mut executor, log, _p, c1) = stopping_parent_of_a_failed_start_on_an_executor("Stage4a348R3Queue");
+    // The failed start of `c1`, then the one run of `p`.
+    for _ in 0..2 {
+      let task = executor.manual.pop().expect("the runs of `c1` and `p`");
+      executor.run_task(task, None);
+    }
+    assert_eq!(entries(&log), ["c1:pre_start 1"], "the second run was not `p`'s");
+
+    let queued: Vec<&str> = executor
+      .entry(&c1)
+      .expect("`c1` is in the table")
+      .mailbox
+      .close()
+      .1
+      .iter()
+      .map(|message| match message {
+        | SystemMessage::Terminate => "Terminate",
+        | SystemMessage::Suspend => "Suspend",
+        | SystemMessage::Resume { caused_by_failure: false } => "Resume without a cause",
+        | _ => "another message",
+      })
+      .collect();
+    assert_eq!(queued, ["Terminate", "Suspend", "Terminate", "Resume without a cause"]);
+  }
+
+  // R3, the suspends left. `c1` took one for its failed start, one for its
+  // stop and one for `p`'s `Suspend`, and its second creation undid one: two
+  // are left. The second `Terminate` added none. `p` took one for its failure
+  // and one for its stop, and its `Recreate` undid one.
+  #[test]
+  fn a_failed_start_created_again_keeps_two_suspends_and_its_stopping_parent_one() {
+    let (mut executor, log, p, c1) = stopping_parent_of_a_failed_start_on_an_executor("Stage4a348R3Suspends");
+    executor.run_until_idle();
+
+    let recorded = entries(&log);
+    assert!(recorded.contains(&String::from("c1:pre_start 2")), "`c1` was not created again: {recorded:?}");
+    assert_eq!(executor.suspend_count_of(&c1), Some(2), "the suspends of `c1`");
+    assert_eq!(executor.suspend_count_of(&p), Some(1), "the suspends of `p`");
+  }
+
+  // A report on the `AllDeadLetters` channel.
+  #[derive(Debug, PartialEq)]
+  enum Report {
+    // A suppressed `Terminate`, with the sender and the recipient it names.
+    SuppressedTerminate(ActorRef, ActorRef),
+    // Any other report.
+    Other(String),
+  }
+
+  // Collects every report on the `AllDeadLetters` channel.
+  fn all_dead_letters_of(system: &mut ActorSystem) -> Arc<Mutex<Vec<Report>>> {
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&collected);
+    let collector =
+      system.function_ref("all-dead-letters-collector", move |_: &ActorRef, message: Message| {
+        let report = match message.downcast_ref::<SuppressedDeadLetter>() {
+          | Some(letter)
+            if matches!(letter.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)) =>
+          {
+            Report::SuppressedTerminate(letter.sender().clone(), letter.recipient().clone())
+          },
+          | _ => Report::Other(std::format!("{message:?}")),
+        };
+        sink.lock().unwrap().push(report);
+      });
+    system.event_stream().subscribe(Some(collector), EventClass::of::<AllDeadLetters>()).expect("a collector");
+    collected
+  }
+
+  // A stopping actor that is stopped again passes the stop on again
+  // (`dungeon/FaultHandling.scala:188`): `kk` gets a second `Terminate` from
+  // `k`, finds it in the mailbox it closes on the first, and that one is
+  // published as suppressed. Each actor still stops once.
+  #[test]
+  fn a_second_stop_of_a_stopping_actor_reaches_its_descendants_again() {
+    let mut system = with_catcher("Stage4a348StopTwice");
+    let log = new_log();
+    let q = system.actor_of(Node::new("q", &log).props());
+    let k = spawn(&system, &q, &Node::new("k", &log), SupervisorStrategy::default_strategy());
+    let kk = spawn(&system, &k, &Node::new("kk", &log), SupervisorStrategy::default_strategy());
+    system.run_until_idle();
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&notices);
+    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+      if let Some(notice) = message.downcast_ref::<Terminated>() {
+        told.lock().unwrap().push(notice.target().clone());
+      }
+    });
+    for actor in [&q, &k, &kk] {
+      system.watch(&watcher, actor);
+    }
+    system.run_until_idle();
+    log.lock().unwrap().clear();
+    let reports = all_dead_letters_of(&mut system);
+
+    system.stop(&q);
+    system.stop(&q);
+    system.run_until_idle();
+
+    assert_eq!(entries(&log), ["kk:post_stop", "k:post_stop", "q:post_stop"]);
+    assert_eq!(*notices.lock().unwrap(), [kk.clone(), k.clone(), q.clone()], "the `Terminated`s");
+    for actor in [&q, &k, &kk] {
+      assert!(system.is_actor_terminated(actor));
+    }
+    assert_eq!(*reports.lock().unwrap(), [Report::SuppressedTerminate(kk, system.dead_letters())]);
   }
 }
 
