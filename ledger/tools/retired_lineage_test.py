@@ -306,6 +306,74 @@ def test_extract_needs_updates_active_nodes_when_retired_comes_first() -> None:
     print("9. extract_needs updates active nodes when retired comes first")
 
 
+def mixed_successor_problems(*, total=4, passing=2, excluded=("three",), not_built=None) -> list[str]:
+    """移植 2 件（うち引き継ぎ 1 件）に承認済みの区分が混ざる green の後継の、引き継ぎの検査の結果を返す。
+
+    根拠は docs/design/issue-271-terminate-hooks.md の §4 と §5（行 9 と 10）である。
+    """
+    sys.path.insert(0, str(TOOLS))
+    import lineage
+
+    approval = {"reason": "r", "approved_by": "someone", "approved_at": "2026-11-26"}
+    if not_built is None:
+        not_built = [{"name": "four", "alternative": "type", **approval}]
+    else:
+        not_built = [{**approval, **record} for record in not_built]
+    carried = {"name": "one", "from": "m/Old.scala", "source": "m/New.scala L1-2", "rust_test": "t.rs",
+               "verified_against": "v2.0.0", "evidence": "1 passed"}
+    node = {"id": "m/New.scala", "status": "green",
+            "cases": {"total": total, "ported": 2, "passing": passing, "carried": [carried],
+                      "excluded": [{"name": name, **approval} for name in excluded], "not_built": not_built}}
+    origin = {"id": "m/Old.scala", "cases": {"ported": 1},
+              "retired": {"at": "2026-11-25", "reason": "moved", "successor": "m/New.scala"}}
+    return lineage.lineage_problems([node], [origin], known_tags={"v2.0.0"}).get("m/New.scala", [])
+
+
+def assert_problem_names(problems: list[str], word: str) -> None:
+    assert problems and word in " ".join(problems), problems
+
+
+def test_a_green_successor_counts_approved_not_built_cases() -> None:
+    problems = mixed_successor_problems()
+    assert problems == [], problems
+    print("10. a green successor counts the approved not_built case")
+
+
+def test_a_green_successor_rejects_an_unapproved_not_built_case() -> None:
+    record = {"name": "four", "alternative": "type", "approved_by": None}
+    assert_problem_names(mixed_successor_problems(not_built=[record]), "not_built")
+    print("11. an unapproved not_built case is named")
+
+
+def test_a_green_successor_rejects_a_not_built_case_without_alternative() -> None:
+    assert_problem_names(mixed_successor_problems(not_built=[{"name": "four"}]), "not_built")
+    print("12. a not_built case without an alternative is named")
+
+
+def test_a_green_successor_rejects_a_carried_case_also_not_built() -> None:
+    record = {"name": "one", "alternative": "type"}
+    assert_problem_names(mixed_successor_problems(not_built=[record]), "not_built")
+    print("13. a carried case cannot also be not_built")
+
+
+def test_a_green_successor_rejects_a_case_both_excluded_and_not_built() -> None:
+    for name in ("three", " three "):
+        record = {"name": name, "alternative": "type"}
+        assert_problem_names(mixed_successor_problems(not_built=[record]), "not_built")
+    print("14. a case cannot be both excluded and not_built")
+
+
+def test_a_green_successor_rejects_a_carried_case_also_excluded() -> None:
+    assert_problem_names(mixed_successor_problems(excluded=("one",)), "excluded")
+    print("15. a carried case cannot also be excluded")
+
+
+def test_a_green_successor_rejects_counts_that_do_not_add_up() -> None:
+    assert mixed_successor_problems(total=5), "total 5 is not 2 ported + 1 excluded + 1 not_built"
+    assert mixed_successor_problems(passing=1), "a green successor needs passing == ported"
+    print("16. counts that do not add up are rejected")
+
+
 def main() -> int:
     tests = [
         test_convert_baseline_keeps_retired_and_does_not_revive_the_retired_id,
@@ -317,6 +385,13 @@ def main() -> int:
         test_a_partly_ported_successor_cannot_exclude_its_carried_case,
         test_a_successor_with_carried_cases_must_be_unported_red_or_counted_green,
         test_extract_needs_updates_active_nodes_when_retired_comes_first,
+        test_a_green_successor_counts_approved_not_built_cases,
+        test_a_green_successor_rejects_an_unapproved_not_built_case,
+        test_a_green_successor_rejects_a_not_built_case_without_alternative,
+        test_a_green_successor_rejects_a_carried_case_also_not_built,
+        test_a_green_successor_rejects_a_case_both_excluded_and_not_built,
+        test_a_green_successor_rejects_a_carried_case_also_excluded,
+        test_a_green_successor_rejects_counts_that_do_not_add_up,
     ]
     failed = 0
     for test in tests:
