@@ -44,7 +44,7 @@
 リスナーが unsubscriber に watch される。
 
 loglevel は、リスナーを始めるかどうかに関わらない。リスナーは Info を常に event stream へ publish する。
-loglevel が決めるのは、既定の logger がその Info を受けるかどうかだけである（`LoggingBus.setLogLevel`）。
+loglevel が決めるのは、既定の logger がその Info を受けるかどうかだけである。`LoggingBus.setLogLevel` は、logger を loglevel 以下の水準の class にだけ購読させる（`event/Logging.scala:70-90`）。
 
 ### 1.2 unsubscriber の watch の手順
 
@@ -90,9 +90,10 @@ watch はどれもメッセージを経るので、どのスレッドから購�
 | `event/DeadLetterListenerShutdownSpec.scala:104-184` | `log-dead-letters = on`、`loglevel = INFO` を自分で与える（`:63-72`） | 起動で始まったリスナーと、CoordinatedShutdown の途中での抑制 |
 | `actor/DeadLetterSupressionSpec.scala:33-106` | `PekkoSpec` の既定 | 購読者への dead letter の届き方だけを見る。ログは見ない |
 
-`PekkoSpec.testConf` は `loglevel = "WARNING"` にする（`testkit/src/test/scala/.../PekkoSpec.scala` の `testConf`）。
-そのため原典のテストでは、`EventFilter.info` が既定の系のリスナーの Info を拾わない。
-Info を見るテストは、自分で `loglevel = INFO` を与えている。
+`PekkoSpec.testConf` は `loggers = ["org.apache.pekko.testkit.TestEventListener"]` と `loglevel = "WARNING"` にする（`testkit/src/test/scala/org/apache/pekko/testkit/PekkoSpec.scala` の `testConf`）。
+`TestEventListener` は既定の logger の 1 つ（`testkit/src/main/scala/org/apache/pekko/testkit/TestEventListener.scala:557`、`Logging.DefaultLogger` を継ぐ）なので、
+`setLogLevel` により WARNING 以下にしか購読しない。そのため原典のテストでは、`EventFilter.info` が既定の系のリスナーの Info を拾わない。
+Info を見るテストは、自分で `loglevel = INFO` を与えている（`DeadLetterSuspensionSpec.scala:46-49`、`DeadLetterListenerShutdownSpec.scala:68-69`）。
 
 ## 2. fraktor の今（main 5af2eb3）
 
@@ -225,12 +226,17 @@ let listener = Executor::lend(&self.executor, |executor| executor.start_dead_let
 
 1. **別の系の購読者は登録しない。** 購読者の path の address が unsubscriber の address と違えば、Register をしない（§7 の D3）。
    fraktor の `watch` は 1 つの系の中でしか効かず、別の系の actor を「もう止まっている」と見て、すぐに `Terminated` を返す
-   （`executor_value.rs:3111-3121`）。そのまま登録すると、別の系の購読者が購読した直後に外れる（§6.1 の試作 A・B）。
+   （`executor_value.rs:3111-3121`）。そのまま登録すると、別の系の購読者が購読した直後に外れる（§6.1 の試作 A と、C からこの扱いを外した版）。
 2. **executor が空いていれば、その場で watch する。** `WeakActorSystem` に `pub(crate) fn try_watch(&self, watcher, target, watch: bool) -> bool` を足す。
    中は `Executor::try_lend` を使う。`try_lend` は `lend`（`executor_value.rs:3597-3612`）と同じ後始末をするが、
    `try_lock` が取れなければ panic せずに `None` を返す。**確かめてから借りる 2 段にしない**
    （試作は `is_locked()` を見てから `lend` したが、それは確かめと借りの間に隙がある）。
    `lend` の中身を、取った guard を受ける関数に分け、`lend` と `try_lend` の両方から呼ぶ形がよい。
+   系が無くなったあと（`ActorSystem` を drop したあと）も stream の handle は残りうる。今の main は unsubscriber が無いので
+   系に触れずに戻るが、直したあとは購読のたびに `try_watch` を通る。`WeakActorSystem::upgrade`（`weak_actor_system.rs:68-70`）は
+   系が無いと panic するので、`try_watch` は `self.executor.upgrade()` が `None` なら watch も post もせずに「済んだ」と答える。
+   `terminate` したあと（系はまだある）は、境界が閉じているので post は捨てられる（`ChannelBoundary` の `posting_after_close_is_discarded`）。
+   その場の watch も、終わった executor では何もしない形にする。この 2 つは試作で確かめていない（§4.2 の G4）。
 3. **借りられていれば、通知を境界へ post する。** `UnsubscriberNotice { unsubscriber, subscriber, register: bool, bus: EventStreamBusWeak }`
    を `event_stream.rs` に `pub(crate)` で置く。境界は、`activate_unsubscriber`（借りていない所）で
    `WeakActorSystem::shard_boundary()`（新しい `pub(crate)`、`executor.boundary.clone()` を返す）から取り、`StreamSetup` に持つ。
@@ -315,6 +321,7 @@ publish するので、この観測は原典と同じ意味になる。`EventFil
 | G1 | 別の系の probe を、ある系の stream に購読させ、両方を回してから publish | probe に届く | §3.3 の 1（D3）。既存の `tests/dead_letters_on_sender_thread_regression_test.rs` の `a_tell_after_the_system_terminated_publishes_nothing` と `event_stream_spec.rs` の unhandled のケースが同じ所を見ている |
 | G2 | mailbox に手紙を残したまま `terminate` し、そのあと tell。記録する sink を入れておく | `dead letters encountered` が 0 件 | §3.4 の終わりの扱い |
 | G3 | 明示で `start_dead_letter_listener(Unlimited, None)` を呼んでから dead letter を 1 件 | Info が 1 件だけ（2 件にならない） | §3.2 の置き換え（D1） |
+| G4（試作で確かめていない） | 系の `event_stream()` の handle を取っておき、(a) `terminate` のあと、(b) 系を drop したあとに、購読と購読の解除をする | panic しない。(b) は購読の表だけが変わる | §3.3 の 2 の、系が無いときの扱い。main では unsubscriber が無いので通る |
 
 ### 4.3 直したあとで落ちる既存のテスト（試作 C の全件の実行で 3 件）
 
@@ -393,6 +400,7 @@ publish するので、この観測は原典と同じ意味になる。`EventFil
 ### 5.5 検査の範囲と見られないもの
 
 - 別の系の購読者（§3.3 の 1）はモデルの外である。モデルの購読者はすべて同じ系にいる。
+- 系が終わったあとや drop したあとの購読（§3.3 の 2 の後半、G4）も表していない。
 - 本当のスレッドの競合（#234 の複数スレッドの executor）は表していない。`inside` は「`try_lock` が取れなかった」を 1 つの旗で表すだけである。
 - #240 の古い止めの封筒は表していない。
 - 購読は「その actor のすべての channel」をまとめて表した。channel ごとの一部の解除は、本番では `has_subscriptions` で早く戻るので
@@ -409,11 +417,11 @@ publish するので、この観測は原典と同じ意味になる。`EventFil
 | 案 | 形 | 全件の結果 | 探りのテスト |
 |:---|:---|:---|:---|
 | A | §3.1・§3.2 だけ（unsubscriber はその場で watch） | 4 件落ちた：unhandled のケース、stage3 の費用、循環のケース、`a_tell_after_the_system_terminated_publishes_nothing`（別の系の collector が購読した直後に外れた） | R1〜R3 は通った。R5 の `pre_start` の購読が「already borrowed」で panic した（catcher に呑まれて ok に見えた） |
-| B | A ＋ watch をいつも境界へ post | 9 件落ちた：A の 3 件に加え、`adaptor::channel_boundary` の 3 件（生成の直後に境界に封筒が残る）、stage3 の `run_one` の 2 件、`receive_timeout_clock_test` の `await_envelope` の 2 件 | R5 の panic は消えた |
-| C | B ＋ 空いていればその場、借りられていれば post ＋ 配送のときの確かめ直し ＋ 別の系の購読者を登録しない | 3 件落ちた（§4.3。どれもリスナーか unsubscriber が動かない前提の期待） | R1〜R5、G1〜G3 がすべて通った |
+| B | A ＋ watch をいつも境界へ post ＋ 配送のときに別の系の購読者を watch しない | 10 件落ちた：A のうち別の系の 1 件を除く 3 件に加え、`adaptor::channel_boundary` の 3 件（生成の直後に境界に封筒が残る）、stage3 の `run_one` の 2 件、`receive_timeout_clock_test` の `await_envelope` の 2 件 | R5 の panic は消えた |
+| C | B ＋ 空いていればその場、借りられていれば post ＋ 配送のときの確かめ直し ＋ その場の道でも別の系の購読者を登録しない | 3 件落ちた（§4.3。どれもリスナーか unsubscriber が動かない前提の期待） | R1〜R5、G1〜G3 がすべて通った |
 
-C の別の系の扱いは、外して確かめた。外すと G1 と unhandled のケース（`Off` にしても）が落ち、別の系の購読者は購読の直後に外れた。
-つまりこの扱いは要る。
+C の別の系の扱いは、外して確かめた（探りと event_stream_spec だけを流した）。外すと G1 と unhandled のケース（`Off` にしても）が落ち、別の系の購読者は購読の直後に外れた。
+A の全件の `a_tell_after_the_system_terminated_publishes_nothing` も同じ原因で落ちた。つまりこの扱いは要る。B の全件の実行には、配送の側の扱いがもう入っていた。
 
 ### 6.2 試作の出力（C）
 
@@ -430,18 +438,21 @@ R5 の panic の無さ、G1・G2 は main でも通った。
 
 ## 7. テストの前に決めること（6 件）
 
-それぞれ coordinator 案と根拠を付ける。公開 API と守りの仕組みに関わるので、この文書では決めない。
+それぞれ設計の担当の案と根拠を付ける。公開 API と守りの仕組みに関わるので、この文書では決めない。
+参考値は Jev（TypeSafe AI、jev-latest）の確率と確信度である。Jev に渡したのは、各案とこの表の根拠を英語で要約した state だけで、リポジトリや試作は見ていない。
+高い値でも証拠にはしない（決め手は §6 の試作と行つきの一次情報である）。
 
-| # | 決めること | coordinator 案 | 根拠と、ほかの案 |
-|:---|:---|:---|:---|
-| D1 | `start_dead_letter_listener` の意味 | 動いているリスナーを置き換える | 既存の呼び方（すべて生成の直後に 1 回）が変えずに通り、リスナーが 1 つに保たれる（G3）。ほかの案：今のまま足す（Info が 2 件になる）、口を消す（既存のテストの 7 か所と利用者の呼び方が壊れる） |
-| D2 | 生成のときに設定を渡す口 | `impl Setup for DeadLetterSettings`。`with_setup` が読む。FraktorSpec に setup を受ける constructor は足さない | `DispatchSettings`・`GuardianSupervisorStrategy` と同じ前例。原典の「設定で `log-dead-letters = off`」に当たり、リスナーを 1 度も作らない（stage3 の費用のテストはこれで通った）。FraktorSpec の系は D1 の `Off` での置き換えで足りる（unhandled のケースはこれで通った） |
-| D3 | 別の系の購読者 | unsubscriber に登録しない（path の address で見分ける） | fraktor の `watch` は別の系を見られず、登録すると購読の直後に外れる（試作 A・B）。原典は系をまたいで watch するので、止まった別の系の購読者が自動で外れない点が原典より弱い。同じ名前の系が 2 つあると見分けられない。原典に合わせる直しは、系をまたぐ watch（今は文書にある移植の限り）の判断になる |
-| D4 | 系の stream の debug の旗（`pekko.actor.debug.event-stream`） | 口を足さない。`EventStreamSpec` の 13・14・16・17 番は別の stream のまま | 今の移植はその形で通っている。足すなら `with_setup` が読む setup の値（D2 と同じ形）になるが、#431 を直すのに要らない |
-| D5 | 既定のリスナーの時計 | 開始の時点の時計を使う（今のまま）。rustdoc に「生成のあとの `set_clock` は既定のリスナーに届かない。手で回す時計が要るテストは、`set_clock` のあとで `start_dead_letter_listener` を呼ぶ」と書く | 既存の `dead_letter_suspension_spec.rs:106-108` はその順で通っている。ほかの案：時計を sink と同じ共有の欄にして後から入れたものも読む（一時停止の途中で時計を替えると期限がずれるので、`set_clock` の受け渡しの決まりを足すことになる）。この点は試作で確かめていない |
-| D6 | #240（古い止めの封筒） | この設計に入れない。#240 のまま残す | §2.6 のとおり、置き換えでも #240 の条件は広がらない。入れるなら、止めの封筒にリスナーの参照を持たせ、今のリスナーと同じときだけ止める |
+| # | 決めること | 設計の担当の案 | 根拠と、ほかの案 | 参考値（Jev） |
+|:---|:---|:---|:---|:---|
+| D1 | `start_dead_letter_listener` の意味 | 動いているリスナーを置き換える | 既存の呼び方（すべて生成の直後に 1 回）が変えずに通り、リスナーが 1 つに保たれる（G3）。ほかの案：今のまま足す（Info が 2 件になる）、口を消す（既存のテストの 7 か所と利用者の呼び方が壊れる） | 置き換え 0.82（足す 0.04、消す 0.14）、確信度 0.73 |
+| D2 | 生成のときに設定を渡す口 | `impl Setup for DeadLetterSettings`。`with_setup` が読む。FraktorSpec に setup を受ける constructor は足さない | `DispatchSettings`・`GuardianSupervisorStrategy` と同じ前例。原典の「設定で `log-dead-letters = off`」に当たり、リスナーを 1 度も作らない（stage3 の費用のテストはこれで通った）。FraktorSpec の系は D1 の `Off` での置き換えで足りる（unhandled のケースはこれで通った） | setup の値 0.99、確信度 0.98 |
+| D3 | 別の系の購読者 | unsubscriber に登録しない（path の address で見分ける） | fraktor の `watch` は別の系を見られず、登録すると購読の直後に外れる（試作 A・B）。原典は系をまたいで watch するので、止まった別の系の購読者が自動で外れない点が原典より弱い。同じ名前の系が 2 つあると見分けられない。原典に合わせる直しは、系をまたぐ watch（今は文書にある移植の限り）の判断になる。採るなら原典からの新しいずれなので、差の一覧の決まりのとおり、本番の PR の前に issue を立てて行を足す | 登録しない 0.89（系をまたぐ watch を先に 0.09）、確信度 0.83 |
+| D4 | 系の stream の debug の旗（`pekko.actor.debug.event-stream`） | 口を足さない。`EventStreamSpec` の 13・14・16・17 番は別の stream のまま | 今の移植はその形で通っている。足すなら `with_setup` が読む setup の値（D2 と同じ形）になるが、#431 を直すのに要らない | 口を足さない 0.88、確信度 0.76 |
+| D5 | 既定のリスナーの時計 | 開始の時点の時計を使う（今のまま）。rustdoc に「生成のあとの `set_clock` は既定のリスナーに届かない。手で回す時計が要るテストは、`set_clock` のあとで `start_dead_letter_listener` を呼ぶ」と書く | 既存の `dead_letter_suspension_spec.rs:106-108` はその順で通っている。ほかの案：時計を sink と同じ共有の欄にして後から入れたものも読む（一時停止の途中で時計を替えると期限がずれるので、`set_clock` の受け渡しの決まりを足すことになる）。この点は試作で確かめていない | 開始の時点 0.99、確信度 0.98 |
+| D6 | #240（古い止めの封筒） | この設計に入れない。#240 のまま残す | §2.6 のとおり、置き換えでも #240 の条件は広がらない。入れるなら、止めの封筒にリスナーの参照を持たせ、今のリスナーと同じときだけ止める | 分けたまま 0.99、確信度 0.98 |
 
-Jev（TypeSafe AI）の参考値は取っていない。決めきれなければ、D5 は共有の欄の形を試作して比べるのがよい。
+D1 と D4 は確信度が 0.8 を下回る。D1 は試作 C で既存の呼び出しがすべて通ったことで裏取りした。D4 は #431 の直しに要らないので、急がない。
+決めきれなければ、D5 は共有の欄の形を試作して比べるのがよい（試作していない）。
 
 ## 8. 差の一覧で閉じる行
 
