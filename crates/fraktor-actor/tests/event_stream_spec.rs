@@ -65,7 +65,9 @@ use core::time::Duration;
 use fraktor_actor::kernel::actor::Logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
 };
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, UnhandledMessage};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, UnhandledMessage,
+};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_actor::kernel::message::Message;
@@ -355,6 +357,7 @@ fn an_event_stream_must_not_allow_null_as_unsubscriber() {
 fn an_event_stream_must_be_able_to_log_unhandled_messages() {
   let mut spec = FraktorSpec::new("EventStreamSpec");
   let mut other = FraktorSpec::new("EventStreamSpecUnhandled");
+  other.system_mut().start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
   let stream = other.system().event_stream();
   stream.start_unhandled_message_forwarder();
   let dead_letters = other.system().dead_letters();

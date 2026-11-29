@@ -266,6 +266,50 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
   assert!(executor.watchers.is_empty());
 }
 
+fn deliver_subscription_notice(
+  executor: &mut Executor,
+  watcher: &ActorRef,
+  target: &ActorRef,
+  register: bool,
+  bus: &crate::kernel::event::EventStreamBus,
+) {
+  let notice = crate::kernel::event::UnsubscriberNotice {
+    unsubscriber: watcher.clone(),
+    subscriber: target.clone(),
+    register,
+    bus: bus.downgrade(),
+  };
+  executor.deliver(Envelope::new(watcher.clone(), Message::new(notice), watcher.clone()), None);
+}
+
+#[test]
+fn stale_unregister_preserves_a_live_subscription_watch() {
+  let mut executor = death_watch_executor();
+  let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let bus = crate::kernel::event::EventStreamBus::new();
+  bus.subscribe(Some(target.clone()), crate::kernel::event::EventClass::of::<i32>()).unwrap();
+  deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
+  let pair = (watcher.clone(), target.clone());
+  assert!(executor.watchers.contains(&pair));
+  deliver_subscription_notice(&mut executor, &watcher, &target, false, &bus);
+  assert!(executor.watchers.contains(&pair));
+}
+
+#[test]
+fn stale_register_does_not_watch_a_live_actor_without_channels() {
+  let mut executor = death_watch_executor();
+  let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let bus = crate::kernel::event::EventStreamBus::new();
+  executor.watch(&watcher, &target);
+  let pair = (watcher.clone(), target.clone());
+  deliver_subscription_notice(&mut executor, &watcher, &target, false, &bus);
+  assert!(!executor.watchers.contains(&pair));
+  deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
+  assert!(!executor.watchers.contains(&pair));
+}
+
 struct TerminationRecorder(Arc<Mutex<Vec<ActorRef>>>);
 
 impl Actor for TerminationRecorder {
@@ -1288,7 +1332,9 @@ mod stage3 {
   // 11.11.7). Condition 1's (1-2) is met; (1-1) is not, by the endpoint clone.
   #[test]
   fn a_send_to_a_stopped_actor_clones_the_sender_and_the_recipient_and_does_not_walk_back() {
-    let mut system = system("ConditionOneRefused");
+    let setup = crate::kernel::setup::ActorSystemSetup::empty()
+      .and(crate::kernel::actor::DeadLetterSettings::new(crate::kernel::actor::DeadLetterLogLimit::Off, None));
+    let mut system = ActorSystem::with_setup("ConditionOneRefused", Arc::new(ChannelBoundary::new()), setup);
     let target = system.actor_of(Props::new(|| Sink));
     let sender = system.dead_letters();
     system.stop(&target);
@@ -1312,6 +1358,23 @@ mod stage3 {
     assert_eq!(routed.arc_clones(), sent.arc_clones(), "the executor routed a refused message: {routed:?}");
     assert_eq!(routed.upgrades, sent.upgrades, "{routed:?}");
     assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
+  }
+
+  #[test]
+  fn refused_send_with_default_listener_costs_ten_arc_clones_per_message() {
+    let mut system = system("DefaultRefused");
+    let target = system.actor_of(Props::new(|| Sink));
+    let sender = system.dead_letters();
+    system.stop(&target);
+    system.run_until_idle();
+
+    let before = counts::snapshot();
+    for _ in 0..N {
+      target.tell(1_u32, sender.clone());
+    }
+    let sent = counts::snapshot().since(before);
+    assert_eq!((sent.paths, sent.mailbox_endpoints, sent.boundary_endpoints), (5 * N, N, 4 * N));
+    assert_eq!(sent.arc_clones(), 10 * N);
   }
 
   // ----- condition 4: the mailbox goes once the actor stops, or the system ends
