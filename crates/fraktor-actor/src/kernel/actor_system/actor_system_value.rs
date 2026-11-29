@@ -57,6 +57,7 @@ use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, Exte
 use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::Weak;
 
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]
@@ -90,6 +91,7 @@ const LOCAL_PROTOCOL: &str = "pekko";
 pub struct ActorSystem {
   name: String,
   executor: Arc<spin::Mutex<Executor>>,
+  boundary: Weak<dyn ShardBoundary>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
   extensions: BTreeMap<TypeId, ExtensionEntry>,
@@ -114,11 +116,12 @@ impl ActorSystem {
   /// mailbox capacities of the actors it names.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
     let boundary_catcher = boundary.failure_catcher();
+    let boundary_weak = Arc::downgrade(&boundary);
     let executor = Arc::new(spin::Mutex::new(Executor::new(Self::root_path(name), boundary)));
     if let Some(catcher) = boundary_catcher {
       Executor::lend(&executor, |executor| executor.set_failure_catcher(catcher));
     }
-    let system = WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor));
+    let system = WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor), boundary_weak.clone());
     let self_handle = Arc::downgrade(&executor);
     Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
     let event_stream = EventStream::new(system, false);
@@ -140,7 +143,36 @@ impl ActorSystem {
     event_stream.declare_subclass::<SuppressedDeadLetter, AllDeadLetters>();
     event_stream.declare_subclass::<Dropped, AllDeadLetters>();
     event_stream.declare_subclass::<UnhandledMessage, AllDeadLetters>();
-    Self { name: name.to_string(), executor, event_stream, setup, extensions: BTreeMap::new() }
+    let mut system = Self {
+      name: name.to_string(),
+      executor,
+      boundary: boundary_weak,
+      event_stream,
+      setup,
+      extensions: BTreeMap::new(),
+    };
+    // Pekko ActorSystemImpl._start (ActorSystem.scala:1099-1101): the
+    // listener when log-dead-letters > 0, then the unsubscriber.
+    let settings = system.setup.get::<DeadLetterSettings>().copied().unwrap_or_else(DeadLetterSettings::defaults);
+    if settings.limit() != DeadLetterLogLimit::Off {
+      system.start_dead_letter_listener(settings);
+    }
+    // The system's own start installs the unsubscriber directly,
+    // before the system is published: the handle is installed and the
+    // subscribers present are taken first, and the watches are then
+    // registered inside one borrow of the executor, so no notice is
+    // left at the boundary of a freshly created system.
+    let (unsubscriber, subscribers) = system.event_stream.start_unsubscriber_at_system_start();
+    let bus = system.event_stream.downgrade();
+    Executor::lend(&system.executor, |executor| {
+      for subscriber in &subscribers {
+        let subscribed = bus.upgrade().is_some_and(|bus| bus.has_subscriptions(subscriber));
+        if subscribed && executor.owns(subscriber) {
+          executor.watch(&unsubscriber, subscriber);
+        }
+      }
+    });
+    system
   }
 
   /// Creates a running actor system with `setup`, as
@@ -512,7 +544,7 @@ impl ActorSystem {
 
   /// Returns a handle that can reach the executor without owning the system.
   pub fn downgrade(&self) -> WeakActorSystem {
-    WeakActorSystem::new(self.name.clone(), Arc::downgrade(&self.executor))
+    WeakActorSystem::new(self.name.clone(), Arc::downgrade(&self.executor), self.boundary.clone())
   }
 
   /// Returns the event stream of the system.
@@ -557,13 +589,16 @@ impl ActorSystem {
   }
 
   /// Starts the dead letter listener with `settings` and returns its
-  /// handle.
+  /// handle, replacing the listener that is already running.
   ///
   /// Mirrors the `DeadLetterListener` a Pekko system starts at start-up
-  /// when `pekko.log-dead-letters` is not off. The port has no
-  /// configuration layer for the two settings, so the caller hands them in
-  /// as a value; a system that never calls this starts no listener, and
-  /// dead letters are still published to the event stream.
+  /// when `pekko.log-dead-letters` is not off. A system starts one with
+  /// the [`DeadLetterSettings`] in its setup, or the defaults when the
+  /// setup holds none, so this entry is the way to change the settings
+  /// of a running system: the previous listener is unsubscribed and
+  /// stopped first, as Pekko's listener unsubscribes itself in
+  /// `postStop`. The port has no configuration layer for the two
+  /// settings, so the caller hands them in as a value.
   pub fn start_dead_letter_listener(&mut self, settings: DeadLetterSettings) -> ActorRef {
     // The subscription is made here, after the executor lock is
     // released: subscribing registers the listener with the unsubscriber,
@@ -573,6 +608,11 @@ impl ActorSystem {
     // with dead letter logging off never receives an event, so the handle
     // is created and returned without a subscription.
     let limit = settings.limit();
+    let previous = Executor::lend(&self.executor, |executor| executor.take_dead_letter_listener());
+    if let Some(previous) = previous {
+      self.event_stream.unsubscribe_all(Some(previous.clone())).ok();
+      Executor::lend(&self.executor, |executor| executor.stop(&previous));
+    }
     let listener = Executor::lend(&self.executor, |executor| executor.start_dead_letter_listener(settings));
     if limit != DeadLetterLogLimit::Off {
       self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>()).ok();
@@ -603,7 +643,25 @@ impl ActorSystem {
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
   pub fn run_until_idle(&mut self) {
-    Executor::lend(&self.executor, |executor| executor.run_until_idle());
+    // A drain can leave an unsubscriber debug event waiting: publish
+    // it with no borrow of the executor held, then resume the drain,
+    // so the notices that follow are delivered after it, in order.
+    let drain = |executor: &mut Executor| {
+      executor.run_until_idle();
+      executor.take_unsubscriber_debug()
+    };
+    let mut pending = Executor::lend(&self.executor, drain);
+    while let Some(publication) = pending {
+      // A publication that could not finish under a fresh borrow
+      // leaves its completion to the next driver; this drain stops
+      // here instead of borrowing against the driver that holds the
+      // executor. A drain that resumes borrows without waiting too,
+      // for the same reason.
+      if !publication.publish(Some(&self.executor)) {
+        return;
+      }
+      pending = Executor::try_lend(&self.executor, drain).flatten();
+    }
   }
 
   /// Delivers at most one message of the manually driven dispatcher and
@@ -616,10 +674,56 @@ impl ActorSystem {
   /// Use `run_until_idle` to drive the system the way a dispatcher does.
   ///
   /// It keeps running ready mailboxes that only have system messages to
-  /// handle until it delivers one message or nothing is ready, so `false`
-  /// means there was nothing left to drive.
+  /// handle until it delivers one message or nothing is ready. Returns
+  /// false if this call delivered neither a normal message nor an
+  /// envelope.
+  ///
+  /// It first takes at most one envelope from the boundary and puts it
+  /// behind the work that waits, so a call that delivers an envelope
+  /// taken at that first step, such as an internal notice the event
+  /// stream posted before the call, counts it and returns `true`. A
+  /// notice posted during the call itself, after that first take - for
+  /// example by the `pre_start` of an actor the call creates - is not
+  /// delivered by that call: when the call then delivers no message and
+  /// no envelope it returns `false`, and the notice waits for the next
+  /// call.
   pub fn run_one(&mut self) -> bool {
-    Executor::lend(&self.executor, |executor| executor.run_one())
+    // A publication this call leaves is sent before the call goes
+    // on. A publication that only resumes an earlier notice does not
+    // count as this call's delivery, so the call then tries the work
+    // that is already ready, without polling the boundary again. The
+    // continuation borrows without waiting: when another driver
+    // holds the executor - the publication has left its completion
+    // to that driver - the call returns what it delivered and stops.
+    let mut delivered = false;
+    let mut first = true;
+    loop {
+      let step = if first {
+        Some(Executor::lend(&self.executor, |executor| {
+          let step_delivered = executor.run_one();
+          (step_delivered, executor.take_unsubscriber_debug())
+        }))
+      } else {
+        Executor::try_lend(&self.executor, |executor| {
+          let step_delivered = executor.run_one_without_poll();
+          (step_delivered, executor.take_unsubscriber_debug())
+        })
+      };
+      first = false;
+      let Some((step_delivered, publication)) = step else {
+        return delivered;
+      };
+      delivered = delivered || step_delivered;
+      match publication {
+        | Some(publication) => {
+          publication.publish(Some(&self.executor));
+          if delivered {
+            return true;
+          }
+        },
+        | None => return delivered,
+      }
+    }
   }
 
   /// Waits at most `max` for work for the system: a mailbox with a message

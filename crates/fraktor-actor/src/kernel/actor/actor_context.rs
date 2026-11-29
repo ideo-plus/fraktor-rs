@@ -438,6 +438,9 @@ impl<'a> ActorContext<'a> {
   }
 
   /// Registers a named FSM timer of this actor with the executor.
+  ///
+  /// Returns the registration failure (a system with no monotonic
+  /// clock) to the caller instead of panicking on it.
   pub(crate) fn schedule_fsm_named_timer(
     &mut self,
     name: &str,
@@ -446,18 +449,26 @@ impl<'a> ActorContext<'a> {
     message: Message,
     delay: core::time::Duration,
     instance_id: u64,
-  ) {
+  ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
     let sender = self.sender();
     let request =
       crate::kernel::executor::FsmTimerRequest { mode, message, delay, instance_id, generation, sender: Some(sender) };
-    self.executor.schedule_fsm_named_timer(key, name, request);
+    self.executor.schedule_fsm_named_timer(key, name, request)
   }
 
   /// Registers the state timer of this actor with the executor.
-  pub(crate) fn schedule_fsm_state_timer(&mut self, generation: u64, delay: core::time::Duration, instance_id: u64) {
+  ///
+  /// Returns the registration failure to the caller, as
+  /// [`schedule_fsm_named_timer`](Self::schedule_fsm_named_timer) does.
+  pub(crate) fn schedule_fsm_state_timer(
+    &mut self,
+    generation: u64,
+    delay: core::time::Duration,
+    instance_id: u64,
+  ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
-    self.executor.schedule_fsm_state_timer(key, generation, delay, instance_id);
+    self.executor.schedule_fsm_state_timer(key, generation, delay, instance_id)
   }
 
   /// Cancels a named FSM timer of this actor in the executor. The

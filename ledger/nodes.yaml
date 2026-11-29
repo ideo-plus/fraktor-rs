@@ -2711,7 +2711,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 未処理の警告のケースは文面を path の形で固め、原典の Actor[...] の包みとの差（#318）を隠している。unsubscriber のケースは明示的に起動し、系の起動では始まらない差（#431）を隠している
+    reason: 未処理の警告のケースは文面を path の形で固め、原典の Actor[...] の包みとの差（#318）を隠している。別の系の購読者は停止後も自動では外れない（#449）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
@@ -2720,8 +2720,8 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 16
-    passing: 16
+    ported: 17
+    passing: 17
     excluded: []
   rust:
     crate: fraktor-actor
@@ -2729,10 +2729,7 @@ nodes:
     tests_not_counted:
     - test: an_event_stream_must_be_able_to_log_unhandled_messages
       kind: deferred
-      reason: "#318 未処理の警告で原典の Actor[...] を検証していない。"
-    - test: an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice
-      kind: deferred
-      reason: "#431 unsubscriber を明示的に起動している。"
+      reason: "#318 未処理メッセージのログで送り手を path と照合しており、原典の Actor[...] 表記を検証していない。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
@@ -33773,7 +33770,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 原典 :41-46 は setState のすぐ次で読む。移植は settle を挟む（#390）
+    reason: 原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread への差し替えがなく settle を挟む（#420、実行基盤 #259）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -33791,7 +33788,7 @@ nodes:
     tests_not_counted:
     - test: allows_access_to_state_data
       kind: deferred
-      reason: "#390 原典は setState の直後に読み取るが、このテストは settle を挟む。"
+      reason: "原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest
