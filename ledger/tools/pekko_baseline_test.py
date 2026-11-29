@@ -19,6 +19,7 @@ REPO = TOOLS.parents[1]
 sys.path.insert(0, str(TOOLS))
 
 import pekko_baseline  # noqa: E402
+from ledger_rust_cases import parse_scala_cases  # noqa: E402
 
 CURRENT = "vTEST-2"
 OLD = "vTEST-1"
@@ -256,6 +257,30 @@ def test_real_baseline_file_ledger_and_active_paths() -> None:
     assert refs.returncode == 0, (refs.stdout, refs.stderr)
 
 
+def test_parse_scala_cases_keeps_cases_under_consecutive_headings() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        spec = Path(root) / "ExampleSpec.scala"
+        spec.write_text('''class ExampleSpec extends AnyWordSpec {
+  "First" must {
+    "start" in {
+    }
+    "finish" in {
+    }
+  }
+  "Second" must {
+    "start" in {
+    }
+    "finish" in {
+    }
+  }
+}
+''', encoding="utf-8")
+        cases, accounted = parse_scala_cases(spec)
+    assert accounted
+    expected = {(heading, name) for heading in ("First must", "Second must") for name in ("start", "finish")}
+    assert cases == expected, f"expected {len(expected)} cases, got {len(cases)}: {cases}"
+
+
 def test_outside_cases():
     from outside_cases_test_fixture import check_outside_cases
     check_outside_cases("pekko_baseline")
@@ -264,6 +289,7 @@ def test_outside_cases():
 def main() -> int:
     tests = [
         test_outside_cases,
+        test_parse_scala_cases_keeps_cases_under_consecutive_headings,
         test_load_reads_current_and_historical,
         test_load_rejects_malformed_files,
         test_source_tag_accepts_only_the_current_commit,
