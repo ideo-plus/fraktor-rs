@@ -31,6 +31,11 @@
 //! `isTerminated` reads the mailbox, so they also panic after
 //! `system.terminate()`, and an actor's `receive` or another thread can call
 //! them while the system runs an actor (#361).
+//!
+//! The cases at the end follow Pekko's `setState` for the state timer, which
+//! calls `applyState` and so cancels no earlier state timer (#370) and arms
+//! the default of the state it enters when no timeout is given (#375)
+//! (docs/design/issue-370-375-set-state-timer.md, sections 2 to 4).
 
 use core::time::Duration;
 
@@ -43,10 +48,11 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmView, Props, StateTimeout};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Fsm, FsmState, FsmView, Props, StateTimeout};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -248,13 +254,18 @@ impl ClockWorld {
   /// A system with `UnwindCatcher`, so a failing state function restarts
   /// the machine, on a manual clock.
   fn new() -> Self {
+    Self::with_machine(clock_machine)
+  }
+
+  /// The same system, running the machine `build` makes.
+  fn with_machine(build: impl Fn(Log) -> Fsm<u8, u32> + Send + Sync + 'static) -> Self {
     let mut system =
       ActorSystem::with_failure_catcher(CLOCK_SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));
     let log: Log = Log::default();
     let machine_log = log.clone();
-    let fsm = TestFsmRef::new(&mut system, move || clock_machine(machine_log.clone()));
+    let fsm = TestFsmRef::new(&mut system, move || build(machine_log.clone()));
     system.run_until_idle();
     Self { system, clock, log, fsm }
   }
@@ -858,4 +869,362 @@ fn set_state_preserves_data_from_the_preceding_message() {
   fsm.set_state(Some(1), None, None);
   assert_eq!(fsm.state_name(), 1);
   assert_eq!(fsm.state_data(), "go");
+}
+
+// ---------------------------------------------------------------------------
+// #370, #375: the state timers `set_state` leaves and arms.
+// ---------------------------------------------------------------------------
+
+const fn millis(count: u64) -> Duration {
+  Duration::from_millis(count)
+}
+
+// States 1 to 3 have a state function, `NOWHERE` has none, and state 2
+// registers `default_of_2` as its state timeout. A state timeout is logged as
+// `timeout <state>` and adds one to the data; state 2 then goes to 3, and
+// states 1 and 3 stay. Every other event stays. Each instance logs `start`.
+// The machine does not call `initialize()`, so it starts in 1 with no state
+// timer.
+fn deadline_machine(log: Log, default_of_2: Option<Duration>) -> Fsm<u8, u32> {
+  log.lock().unwrap().push("start".to_string());
+  let function = |state: u8, log: Log| {
+    move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, data: &u32| {
+      if !event.is::<StateTimeout>() {
+        return Some(FsmState::stay());
+      }
+      log.lock().unwrap().push(format!("timeout {state}"));
+      let next = if state == 2 { FsmState::goto(3) } else { FsmState::stay() };
+      Some(next.using(data + 1))
+    }
+  };
+  let mut fsm = Fsm::new();
+  fsm.start_with(1, 0);
+  fsm.when(1, function(1, log.clone()));
+  fsm.when_with_state_timeout(2, default_of_2, function(2, log.clone()));
+  fsm.when(3, function(3, log));
+  fsm
+}
+
+impl ClockWorld {
+  fn with_deadlines(default_of_2: Option<Duration>) -> Self {
+    Self::with_machine(move |log| deadline_machine(log, default_of_2))
+  }
+
+  fn advance(&mut self, by: Duration) {
+    self.clock.advance(by);
+    self.settle();
+  }
+
+  /// The state timeouts the machine has taken, in order.
+  fn timeouts(&self) -> Vec<String> {
+    self.log.lock().unwrap().iter().filter(|line| line.starts_with("timeout ")).cloned().collect()
+  }
+
+  fn instances(&self) -> usize {
+    self.log.lock().unwrap().iter().filter(|line| *line == "start").count()
+  }
+
+  /// The state name, the state data, and whether the state timer reads as
+  /// active.
+  fn observed(&self) -> (u8, u32, bool) {
+    (self.fsm.state_name(), self.fsm.state_data(), self.fsm.is_state_timer_active())
+  }
+}
+
+// #370: the state timer of the state `set_state` leaves stays armed, and its
+// timeout reaches the state the machine is in when it fires.
+#[test]
+fn set_state_without_a_timeout_keeps_the_earlier_state_timer() {
+  let mut world = ClockWorld::with_deadlines(None);
+  world.fsm.set_state(Some(1), None, Some(millis(100)));
+  world.fsm.set_state(Some(2), None, None);
+  assert_eq!(world.observed(), (2, 0, true));
+
+  world.advance(millis(99));
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  assert_eq!(world.observed(), (3, 1, true));
+  world.advance(millis(1_000));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+}
+
+// #375, `FSM.scala:909-911`: without a timeout, `set_state` arms the default
+// of the state it enters.
+#[test]
+fn set_state_without_a_timeout_arms_the_destination_default() {
+  let mut world = ClockWorld::with_deadlines(Some(millis(100)));
+  world.fsm.set_state(Some(2), None, None);
+  assert_eq!(world.observed(), (2, 0, true));
+
+  world.advance(millis(99));
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  assert_eq!((world.fsm.state_name(), world.fsm.state_data()), (3, 1));
+  world.advance(millis(1_000));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+}
+
+// #375: a `set_state` that leaves out the name enters the current state, whose
+// default it arms.
+#[test]
+fn set_state_without_a_name_or_a_timeout_arms_the_current_state_default() {
+  let mut world = ClockWorld::with_deadlines(Some(millis(100)));
+  world.fsm.set_state(Some(2), None, Some(Duration::from_secs(60)));
+  world.fsm.set_state(None, Some(7), None);
+  assert_eq!(world.observed(), (2, 7, true));
+
+  world.advance(millis(99));
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  assert_eq!((world.fsm.state_name(), world.fsm.state_data()), (3, 8));
+}
+
+// #370, #375: the destination's default is armed beside the earlier state
+// timer, and each fires at its own deadline.
+#[test]
+fn the_destination_default_stands_beside_the_earlier_state_timer() {
+  let mut world = ClockWorld::with_deadlines(Some(millis(200)));
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  world.fsm.set_state(Some(2), None, None);
+  assert_eq!(world.observed(), (2, 0, true));
+
+  world.advance(millis(49));
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  world.advance(millis(149));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 2", "timeout 3"]);
+  assert_eq!((world.fsm.state_name(), world.fsm.state_data()), (3, 2));
+}
+
+// #370: two state timers of one generation both fire.
+#[test]
+fn the_state_timers_of_two_set_states_both_fire() {
+  let mut world = ClockWorld::with_deadlines(None);
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  world.fsm.set_state(Some(1), None, Some(millis(200)));
+  assert_eq!(world.observed(), (1, 0, true));
+
+  world.advance(millis(49));
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 1"]);
+  world.advance(millis(149));
+  assert_eq!(world.timeouts(), ["timeout 1"]);
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 1", "timeout 1"]);
+  assert_eq!(world.observed(), (1, 2, true));
+  world.advance(millis(1_000));
+  assert_eq!(world.timeouts(), ["timeout 1", "timeout 1"]);
+}
+
+// `FSM.scala:849-855`: a message received between the two deadlines cancels
+// the latest state timer, so nothing arrives at its deadline.
+#[test]
+fn a_message_between_the_two_deadlines_cancels_the_latest_state_timer() {
+  let mut world = ClockWorld::with_deadlines(None);
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  world.fsm.set_state(Some(1), None, Some(millis(200)));
+  world.advance(millis(50));
+  assert_eq!(world.timeouts(), ["timeout 1"]);
+
+  world.fsm.tell("ping", world.system.dead_letters());
+  world.settle();
+  assert_eq!(world.observed(), (1, 1, false));
+  world.clock.advance(millis(150));
+  assert!(!world.system.run_one(), "the latest state timer was not cancelled");
+  assert_eq!(world.timeouts(), ["timeout 1"]);
+}
+
+// `FSM.scala:818-821` and `:849-855`: a message received before both deadlines
+// cancels the latest state timer only. The earlier one still fires, and its
+// mark is dropped by the generation.
+#[test]
+fn a_message_before_both_deadlines_cancels_the_latest_and_drops_the_earlier_mark() {
+  let mut world = ClockWorld::with_deadlines(None);
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  world.fsm.set_state(Some(1), None, Some(millis(200)));
+  world.fsm.tell("ping", world.system.dead_letters());
+  world.settle();
+  assert_eq!(world.observed(), (1, 0, false));
+
+  world.clock.advance(millis(50));
+  assert!(world.system.run_one(), "the mark of the earlier state timer was not delivered");
+  assert!(!world.system.run_one(), "more than the mark of the earlier state timer was delivered");
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.clock.advance(millis(150));
+  assert!(!world.system.run_one(), "the latest state timer was not cancelled");
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  assert_eq!(world.observed(), (1, 0, false));
+}
+
+// `FSM.scala:924-940`, `Scheduler.scala:355-359`: a stop cancels the latest
+// state timer only. The earlier one fires once at the stopped machine, and
+// the dead letter has the machine as both its sender and its recipient.
+#[test]
+fn a_stop_leaves_the_earlier_state_timer_to_reach_dead_letters_from_the_machine() {
+  let mut world = ClockWorld::with_deadlines(None);
+  let letters: Arc<Mutex<Vec<(ActorRef, ActorRef)>>> = Arc::default();
+  let sink = letters.clone();
+  let collector = world.system.function_ref("collector", move |_: &ActorRef, message: Message| {
+    if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+      sink.lock().unwrap().push((letter.sender().clone(), letter.recipient().clone()));
+    }
+  });
+  world.system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribes");
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  world.fsm.set_state(Some(1), None, Some(millis(200)));
+
+  let machine = world.fsm.actor_ref();
+  world.system.stop(&machine);
+  world.settle();
+  assert!(world.system.is_actor_terminated(&machine), "the machine did not stop");
+
+  world.advance(millis(49));
+  assert_eq!(*letters.lock().unwrap(), []);
+  world.advance(millis(1));
+  let expected = [(machine.clone(), machine)];
+  assert_eq!(*letters.lock().unwrap(), expected);
+  world.advance(millis(150));
+  assert_eq!(*letters.lock().unwrap(), expected);
+  world.advance(millis(1_000));
+  assert_eq!(*letters.lock().unwrap(), expected);
+}
+
+// `FSM.scala:895-912`: a default over the limit throws in the caller once the
+// move is made, and the machine does not fail. The earlier state timer stays,
+// and the new state takes its timeout.
+#[test]
+fn a_default_over_the_limit_panics_in_the_caller_and_keeps_the_earlier_state_timer() {
+  let mut world = ClockWorld::with_deadlines(Some(OVER));
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  let panic = world.panic_of(|fsm| fsm.set_state(Some(2), Some(7), None));
+  assert_eq!(panic, Some(too_far("FSM state timeout")));
+  assert_eq!(world.observed(), (2, 7, true));
+
+  world.settle();
+  assert_eq!(world.instances(), 1, "the machine restarted");
+  assert!(!world.system.is_actor_terminated(&world.fsm.actor_ref()));
+  world.advance(millis(49));
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  assert_eq!((world.fsm.state_name(), world.fsm.state_data()), (3, 8));
+  world.advance(millis(1_000));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+}
+
+// `FSM.scala:906-911`: an explicit timeout stands in for the default, so a
+// default over the limit is not looked at and only the explicit one is armed.
+#[test]
+fn an_explicit_timeout_stands_in_for_a_default_over_the_limit() {
+  let mut world = ClockWorld::with_deadlines(Some(OVER));
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  assert_eq!(world.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(millis(200)))), None);
+  assert_eq!(world.observed(), (2, 7, true));
+
+  world.advance(millis(50));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  world.advance(millis(149));
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 2", "timeout 3"]);
+  assert_eq!((world.fsm.state_name(), world.fsm.state_data()), (3, 9));
+  world.advance(millis(1_000));
+  assert_eq!(world.timeouts(), ["timeout 2", "timeout 3"]);
+}
+
+// `FSM.scala:908`: an explicit timeout over the limit throws before the
+// reference to the earlier state timer is replaced.
+#[test]
+fn an_explicit_timeout_over_the_limit_keeps_the_earlier_state_timer() {
+  let mut world = ClockWorld::with_deadlines(None);
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  let panic = world.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER)));
+  assert_eq!(panic, Some(too_far("FSM state timeout")));
+  assert_eq!(world.observed(), (2, 7, true));
+
+  world.advance(millis(50));
+  assert_eq!(world.instances(), 1, "the machine restarted");
+  assert_eq!(world.timeouts(), ["timeout 2"]);
+  assert_eq!((world.fsm.state_name(), world.fsm.state_data()), (3, 8));
+}
+
+// `FSM.scala:907`: an explicit `Long.MaxValue` nanoseconds arms nothing, not
+// even a default, finite or over the limit, and the earlier state timer stays.
+#[test]
+fn an_explicit_i64_max_nanoseconds_arms_neither_itself_nor_the_default() {
+  for default in [millis(100), OVER] {
+    let mut world = ClockWorld::with_deadlines(Some(default));
+    world.fsm.set_state(Some(1), None, Some(millis(50)));
+    assert_eq!(world.panic_of(|fsm| fsm.set_state(Some(2), None, Some(I64_MAX_NANOS))), None, "{default:?}");
+    assert_eq!(world.observed(), (2, 0, true), "{default:?}");
+
+    world.advance(millis(50));
+    assert_eq!(world.timeouts(), ["timeout 2"], "{default:?}");
+    world.advance(millis(1_000));
+    assert_eq!(world.timeouts(), ["timeout 2"], "{default:?}");
+  }
+}
+
+// `FSM.scala:909-911`: a registered default of `Long.MaxValue` nanoseconds
+// goes to the scheduler as any default does, which rejects it.
+#[test]
+fn a_default_of_i64_max_nanoseconds_panics_in_the_caller() {
+  let mut world = ClockWorld::with_deadlines(Some(I64_MAX_NANOS));
+  let panic = world.panic_of(|fsm| fsm.set_state(Some(2), Some(7), None));
+  assert_eq!(
+    panic,
+    Some(
+      "FSM state timeout: Task scheduled with [9223372036] seconds delay, which is too far in future, maximum delay \
+       is [21474835] seconds"
+        .to_string()
+    )
+  );
+
+  world.settle();
+  assert_eq!(world.observed(), (2, 7, false));
+  assert_eq!(world.instances(), 1, "the machine restarted");
+}
+
+// `FSM.scala:887-888` and `:933-944`: the first move into a state with no state
+// function cancels the named timers and the latest state timer, and nothing
+// else. A later one does nothing while the stop reason is recorded; a move
+// that succeeds clears it. `isStateTimerActive` stays true throughout, as
+// `terminate` leaves `timeoutFuture` set.
+#[test]
+fn a_missing_state_cancels_the_timers_again_only_after_a_move_succeeds() {
+  let mut world = ClockWorld::with_deadlines(None);
+  let later = Duration::from_secs(60);
+  world.fsm.set_state(Some(1), None, Some(millis(50)));
+  world.fsm.set_state(Some(1), None, Some(millis(200)));
+  world.fsm.start_single_timer("a", Message::new("a"), later);
+
+  world.fsm.set_state(Some(NOWHERE), Some(100), None);
+  assert_eq!(world.observed(), (1, 0, true));
+  assert!(!world.fsm.is_timer_active("a"), "the first move into a missing state kept a named timer");
+
+  world.fsm.start_single_timer("b", Message::new("b"), later);
+  world.fsm.set_state(Some(NOWHERE), None, None);
+  assert!(world.fsm.is_timer_active("b"), "a second move into a missing state cancelled a named timer");
+
+  // The earlier state timer is still armed; taking its timeout is a move
+  // that succeeds.
+  world.advance(millis(49));
+  assert_eq!(world.timeouts(), Vec::<String>::new());
+  world.advance(millis(1));
+  assert_eq!(world.timeouts(), ["timeout 1"]);
+  assert!(world.fsm.is_timer_active("b"));
+
+  world.fsm.set_state(Some(NOWHERE), None, None);
+  assert!(!world.fsm.is_timer_active("b"), "a move into a missing state after a successful one kept a named timer");
+  assert_eq!(world.observed(), (1, 1, true));
+
+  world.advance(millis(1_000));
+  assert_eq!(world.timeouts(), ["timeout 1"], "the latest state timer was not cancelled");
 }
