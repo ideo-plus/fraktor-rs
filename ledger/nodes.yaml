@@ -33624,7 +33624,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 原典 :41-46 は setState のすぐ次で読む。移植は settle を挟む（#390）
+    reason: 原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread への差し替えがなく settle を挟む（#420、実行基盤 #259）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -33639,6 +33639,10 @@ nodes:
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_fsm_ref_spec.rs
+    tests_not_counted:
+    - test: allows_access_to_state_data
+      kind: deferred
+      reason: "原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest

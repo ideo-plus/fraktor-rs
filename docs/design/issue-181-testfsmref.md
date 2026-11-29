@@ -403,7 +403,7 @@ supervisor を指定する生成には、名前の拒否を `Result` で返す�
 - **タイマの口**：`startTimerWithFixedDelay`・`startTimerAtFixedRate`・`startSingleTimer`・`cancelTimer`（`:77-95`）も、個体のメソッドを呼んだ側で直接呼ぶ。`setState` と同じ形である。
 - **原典のテスト**：`TestFSMRefSpec.scala:25-51` の「allow access to state data」は、`fsm ! "go"` の直後（`:38-40`）、`setState(stateName = 1)` の直後（`:41-43`）、`setState(stateData = "buh")` の直後（`:44-46`）に、待たずに読む。`setState(timeout = 100.millis)` だけは、時間切れの遷移を `within(80.millis, 500.millis)` の `awaitCond` で待つ（`:47-50`）。`:53-65` の「allow access to timers」は、`startTimerWithFixedDelay` の直後（`:61-62`）と `cancelTimer` の直後（`:63-64`）に、待たずに `isTimerActive` を読む。
 
-### 10.2 fraktor の今
+### 10.2 実装前の fraktor（3204849）
 
 - `TestFsmRef::set_state`（`crates/fraktor-testkit/src/test_fsm_ref/test_fsm_ref_value.rs:319-334`）は、遷移先を先に決める（`:321-324`）。`state_name` が `None` なら、`FsmHandle::state_name`（`crates/fraktor-actor/src/kernel/actor/test_support/fsm_handle.rs:102`）のスナップショットから決める。次に `FsmControl::SetState` を `send_control`（`:252-254`）で送る（`:327`）。送るだけなので、遷移はまだ起きていない。
 - 上限の判定は、送ったあとに呼んだ側で行う（`:328-333`）。上で決めた遷移先に `has_state_function`（`fsm_handle.rs:257`）があり、長さが上限を超え、`i64::MAX` ナノ秒でなければ panic する。`None` のときの遷移先は、まだ回っていない制御メッセージを反映していない。
@@ -470,9 +470,11 @@ B に §10.4 の 2 の `make_transition` の組み替えを入れた木（2 回�
 
 ### 10.4 直したあとの形（本番の担当 muse への申し送り）
 
+以下、§10.6 までの Rust の行番号は、実装前と明記したものを除き 2dcea29 を指す。
+
 #### 1. `fraktor-testkit`：`TestFsmRef`（`test_fsm_ref_value.rs`）
 
-- 構造体に非公開のフィールドを 2 つ足す。`system: WeakActorSystem` と `dead_letters: ActorRef` である。`start`（`:158-230`）の最後で、`system.downgrade()` と `system.dead_letters()` から入れる。生成の口の形は変えない。どれも初めから `&mut ActorSystem` を受けている。
+- 構造体に非公開のフィールドを 2 つ足す。`system: WeakActorSystem` と `dead_letters: ActorRef` である。`start`（2dcea29 の `:167-250`）の最後で、`system.downgrade()` と `system.dead_letters()` から入れる。生成の口の形は変えない。どれも初めから `&mut ActorSystem` を受けている。
 - 非公開の関数を 1 つ足す。名前は自由だが、ここでは `run_on_caller(&self, control: FsmControl<S, D>)` と呼ぶ。中身は次の順である。
   1. `self.handle.send_sentinel()` の番号が `self.handle.processed_sequence()` に届くか、`self.actor_gone()` が真になるまで、`self.system.run_one()` を回す。回すものが無いときは 1ms 眠る。`TestActorRef` の `PROBE_TIMEOUT`（`test_actor_ref_value.rs:37`、5 秒）と同じ長さを超えたら、`timeout while waiting for the machine at <path> to process what was sent before` で panic する。形は `TestActorRef::sync_with_probe`（`test_actor_ref_value.rs:495-515`）に揃える。
   2. `self.check_not_terminated()` を呼ぶ。止める指示が先に積まれていれば、ここで `underlying actor is terminated` になる（P10b）。
@@ -483,7 +485,7 @@ B に §10.4 の 2 の `make_transition` の組み替えを入れた木（2 回�
   1. `check_not_terminated` を呼ぶ。
   2. `allocate_sequence` で番号を取り、データを包む。ここまでは今と同じである。
   3. `run_on_caller(FsmControl::SetState { … })` を呼ぶ。
-  4. `timeout` が `Some(delay)` で、`delay != SOME_MAX_FINITE_DURATION` かつ `delay > FSM_TIMER_MAX_DELAY` なら、遷移先を決める。遷移先は `state_name.or_else(|| self.handle.state_name())` で、ここで読むスナップショットは、機械を動かした**あと**のものである。その遷移先が `has_state_function` なら、今と同じ文面で panic する。`None` のとき、遷移が成り立っても成り立たなくても状態の名前は変わらないので、動かしたあとのスナップショットは、遷移の時点の機械の状態と同じである。今の `:321-324` の「送る前に遷移先を決める」部分は消す。
+  4. `timeout` が `Some(delay)` で、`delay != SOME_MAX_FINITE_DURATION` かつ `delay > FSM_TIMER_MAX_DELAY` なら、遷移先を決める。遷移先は `state_name.or_else(|| self.handle.state_name())` で、ここで読むスナップショットは、機械を動かした**あと**のものである。その遷移先が `has_state_function` なら、今と同じ文面で panic する。`None` のとき、遷移が成り立っても成り立たなくても状態の名前は変わらないので、動かしたあとのスナップショットは、遷移の時点の機械の状態と同じである。実装前（3204849）の `:321-324` の「送る前に遷移先を決める」部分は消す。
 - `start_timer` は今と同じく、間隔 0 の検査を先に行う。そのあと `run_on_caller(FsmControl::StartTimer { … })` を呼び、上限の panic をそのあとで行う。`cancel_timer` は `run_on_caller(FsmControl::CancelTimer { … })` だけになる。
 - `send_sentinel` と `processed_sequence` は残す。`tell` のあとの待ちに、テストがまだ使う。
 - API 文書を直す。`set_state` には次の 3 点を書く。
@@ -491,13 +493,13 @@ B に §10.4 の 2 の `make_transition` の組み替えを入れた木（2 回�
   - panic するのは、止まっているとき、上限を超えたとき（遷移のあと）、遷移の中で機械のハンドラが失敗したとき（その文面で）である。
   - 同じ系のアクターの受信中、または別のスレッドが実行器を貸し出し中に呼ぶと `already borrowed` になる（§10.8 の D2）。
 
-  タイマの 3 つの口にも、同じ同期の約束を書く。系全体を回すことは書かない（§10.3）。`start` の中の「Stage 7b's calling-thread dispatcher replaces this loop」の注（`:195-204`）と並べて、`run_on_caller` の 1 の待ちを #420・#259 の完了時に見直す、と書く。
+  タイマの 3 つの口にも、同じ同期の約束を書く。系全体を回すことは書かない（§10.3）。`start` の中の「Stage 7b's calling-thread dispatcher replaces this loop」の注（`:212-223`）と並べて、`run_on_caller` の 1 の待ちを #420・#259 の完了時に見直す、と書く。
 
 #### 2. `fraktor-actor`：`Fsm`（`fsm.rs`）
 
-- `handle_control` の `SetState` の枝（`:833-864`）では、`if let Some(target)` の中で、`make_transition`（`:846`）のすぐあとに `self.flush_timer_ops(context)` を呼ぶ（#380）。状態タイマを張る（`:848-857`）より前である。原典でも、遷移ハンドラの `startTimer` が予約したあとで `scheduleTimeout` が動く。成功時だけの flush では、タイマを張ってからハンドラが panic した場合に予約が残らない。そこで、この枝では FSM と context を一時的に借りる非公開のスコープガードを通して遷移を実行する。ガードの生存期間は `make_transition` の呼び出しまでとする。戻ったらガードを解除して flush し、unwind したらガードの Drop で flush する。どちらも保留中の操作を一度だけ順に反映する。状態タイマは上限を超えたら張らず、この枝では panic もしない。最初の状態タイマの取り消し（`:838`）は #370 の差で、ここでは触らない。
-- 原典には単調時計を持たない系に当たるものがない。fraktor ではハンドラの失敗を呼んだ側に届ける（D3）。有限タイマの登録で時計が無い場合（`executor_value.rs:1201-1206`）は、登録から flush まで内部でエラーを返せる形にする。正常終了時の flush はそのエラーを従来の文面の panic にして返す。unwind 中の Drop は flush のエラーをそこで受け止め、元の panic を伝える。これで時計の欠如による二重 panic と abort を防ぐ。時計があるときは、失敗前に張ったタイマも反映する（申し送り 8）。
-- `make_transition`（`:665-732`）は、遷移ハンドラか購読者への通知が panic しても、`self.current` を失わないように組み替える。原典は `currentState = nextState` を `handleTransition` と `gossip` のあと（`FSM.scala:899`）で行うので、投げれば状態は元のままである。今の `:673` の `take()` をやめ、ハンドラを回すあいだは `self.current` を借りて読む。`self.current` と `self.transition_handlers` は別のフィールドなので、同時に借りられる。新しい `(状態, データ)` に入れ替えるのは、通知が終わってからにする。スナップショットを書く位置（`:729`）は、入れ替えのあとのままである。これで P11 が原典どおり、2 回目も投げるようになる（試作 P9b で確かめた。組み替えの形は §10.3 の 2 回目の木のもの）。メールボックスの道では、失敗のあとに個体が作り直されるので、振る舞いは変わらない。既存のテストも組み替えた木で全部通った（§10.3）。
+- `handle_control` の `SetState` の枝（`:888-930`）では、`if let Some(target)` の中で、`make_transition`（`:906`）のすぐあとに `self.flush_timer_ops_result(context)` を呼ぶ（#380）。状態タイマを張る（`:919-923`）より前である。原典でも、遷移ハンドラの `startTimer` が予約したあとで `scheduleTimeout` が動く。成功時だけの flush では、タイマを張ってからハンドラが panic した場合に予約が残らない。そこで、この枝では FSM と context を一時的に借りる非公開のスコープガードを通して遷移を実行する。ガードの生存期間は `make_transition` の呼び出しまでとする。戻ったらガードを解除して flush し、unwind したらガードの Drop で flush する。どちらも保留中の操作を一度だけ順に反映する。状態タイマは上限を超えたら張らず、この枝では panic もしない。最初の状態タイマの取り消し（`:893`）は #370 の差で、ここでは触らない。
+- 原典には単調時計を持たない系に当たるものがない。fraktor ではハンドラの失敗を呼んだ側に届ける（D3）。有限タイマの登録で時計が無い場合（`fsm.rs:435-448`）は、登録から flush まで内部でエラーを返せる形にする。正常終了時の flush はそのエラーを従来の文面の panic にして返す。unwind 中の Drop は flush のエラーをそこで受け止め、元の panic を伝える。これで時計の欠如による二重 panic と abort を防ぐ。時計があるときは、失敗前に張ったタイマも反映する（申し送り 8）。
+- `make_transition`（`:728-787`）は、遷移ハンドラか購読者への通知が panic しても、`self.current` を失わないように組み替える。原典は `currentState = nextState` を `handleTransition` と `gossip` のあと（`FSM.scala:899`）で行うので、投げれば状態は元のままである。実装前（3204849）の `:673` の `take()` をやめ、ハンドラを回すあいだは `self.current` を借りて読む。`self.current` と `self.transition_handlers` は別のフィールドなので、同時に借りられる。新しい `(状態, データ)` に入れ替えるのは、通知が終わってからにする。スナップショットを書く位置（`:784`）は、入れ替えのあとのままである。これで P11 が原典どおり、2 回目も投げるようになる（試作 P9b で確かめた。組み替えの形は §10.3 の 2 回目の木のもの）。メールボックスの道では、失敗のあとに個体が作り直されるので、振る舞いは変わらない。既存のテストも組み替えた木で全部通った（§10.3）。
 - `FsmHandle`・`FsmControl` の形は変えない。test-support の公開の面は増えない。
 
 #### 3. 公開 API
@@ -551,9 +553,9 @@ M5 は書いている途中で実際に起きた。Quint では `x' = a or b` �
 | モデル | 本番（直したあと） |
 |:---|:---|
 | `setStateWith` の 1 歩 | `TestFsmRef::set_state` の `run_on_caller`（先に回す待ちと直接の受信）と、そのあとの上限の判定 |
-| `applySetState` | `Fsm::handle_control` の `SetState` の枝（`fsm.rs:833-864`）。`snapState'` の書き込みは `make_transition` の `write_snapshot`（`:729`） |
+| `applySetState` | `Fsm::handle_control` の `SetState` の枝（`fsm.rs:888-930`）。`snapState'` の書き込みは `make_transition` の `write_snapshot`（`:784`） |
 | `callerPanics(…, if (useName) name else snapState)` | `set_state` の 4：`state_name.or_else(|| self.handle.state_name())` に対する `has_state_function` |
-| `overLimitLeavesTimerInactive` | `SetState` の状態タイマの予約条件（`fsm.rs:848-857`） |
+| `overLimitLeavesTimerInactive` | `SetState` の状態タイマの予約条件（`fsm.rs:919-923`） |
 | `over` | `delay > FSM_TIMER_MAX_DELAY` かつ `delay != SOME_MAX_FINITE_DURATION` |
 | `States`（1、2）と 9 | `FsmHandle::set_state_names` に渡る状態関数の名前と、それ以外の状態 |
 | `startState` と `restart` | factory の `start_with` と、再起動で作り直した個体 |
@@ -573,8 +575,8 @@ M5 は書いている途中で実際に起きた。Quint では `x' = a or b` �
 
 - **#380** を #390 と同じ実装 PR で閉じる。遷移の成否にかかわらず、ハンドラが発行済みのタイマ操作を呼び出し中に反映する（§10.4）。
 - **#370（最初に状態タイマを取り消す）と #375（`timeout` が `None` のとき既定のタイムアウトを張らない）**：どちらも同じ枝にあるが、ここでは直さない。§10.7 の red のテストは、どちらにも頼らない入力にした。状態タイムアウトを登録した状態を使わず、取り消しの有無で結果が変わらない並びにしてある。
-- **#420（supervisor の戦略と CallingThread）**：独立していて、後でよい。#420 で dispatcher が CallingThread になると、`receive_directly`（`executor_value.rs:2266-2271`）が、呼び出しの中で積まれた機械自身のシステムメッセージ（ハンドラの `context.stop(self)` など）を、戻る前に処理するようになる。その差し替えと #259 の実行基盤がそろうまでは、原典 Spec :38-40 の待ちが残る（D5）。
-- **#259（段7b の CallingThread の実行）**：B の「先に回す」待ちは、これの代わりである。#259 が入ったら、`tell` のあとの settle（`test_fsm_ref_spec.rs:173`）と一緒に見直す。
+- **#420（supervisor の戦略と CallingThread）**：独立していて、後でよい。#420 で dispatcher が CallingThread になると、`receive_directly`（`executor_value.rs:2270-2275`）が、呼び出しの中で積まれた機械自身のシステムメッセージ（ハンドラの `context.stop(self)` など）を、戻る前に処理するようになる。その差し替えと #259 の実行基盤がそろうまでは、原典 Spec :38-40 の待ちが残る（D5）。
+- **#259（段7b の CallingThread の実行）**：B の「先に回す」待ちは、これの代わりである。#259 が入ったら、`tell` のあとの settle（`test_fsm_ref_spec.rs:171`）と一緒に見直す。
 - **#392** に TestFsmRef の場合を追記する。アクターの受信中は、番兵を待つ `run_one` が同じ実行器を再び借りて panic する（P6）。別スレッドの場合は貸し出しが重なったときに `already borrowed` になる（P7）。原典は同一スレッドで直接呼べるが、別スレッドの状態アクセスは同期しない（`testing.md:887-891`）。対象は `set_state` と名前付きタイマの開始・取消で、状態・タイマを読む口は従来どおり使える。
 
 ### 10.7 テストの担当（Sonnet）への申し送り
@@ -610,10 +612,10 @@ M5 は書いている途中で実際に起きた。Quint では `x' = a or b` �
 
 - **D1**　案 B を採用する。番兵まで処理してから呼んだ側で直接遷移させる。
 - **D2**　P6 の再入と P7 の並行使用を既存の #392 に記録する（§10.6）。新規起票は不要。
-- **D3**　遷移ハンドラの失敗は呼んだ側への panic とし、監督による再起動を行わない。既定の catcher がセルを返すため、旧状態と予約済みのタイマを読める。catcher の無い系では unwind が貸し出しを抜け、セルが戻らず、次の貸し出しで系全体が停止する（`executor_value.rs:3572-3583,3597-3609`）。
+- **D3**　遷移ハンドラの失敗は呼んだ側への panic とし、監督による再起動を行わない。既定の catcher がセルを返すため、旧状態と予約済みのタイマを読める。catcher の無い系では unwind が貸し出しを抜け、セルが戻らず、次の貸し出しで系全体が停止する（`2dcea29 の executor_value.rs:3576-3587,3601-3613`）。
 - **D4**　#380 は成功・失敗両経路のタイマが確認できたら #390 と同じ PR で閉じる。
 - **D5**　実装後も台帳の `testkit:TestFSMRefSpec` は `unported` に残す。実装 PR で理由を「原典 :38-40 は tell のすぐ次で読む。移植は CallingThread への差し替えが無く settle を挟む（#420、実行基盤 #259）」に更新する。
 
 ### 10.9 差の一覧の #390 の行
 
-`docs/pekko-differences.md` の #390 の行の「何が違うか」の列を、「今の main」と「#390 の設計の目標」に分けて書き直した。状態は `open` のままである（直すのは本番の担当）。
+実装後の差の一覧では、呼び出し中の遷移と上限判定（#390）、成功時・失敗時のタイマ操作の反映（#380）をともに `closed` とした。期限の起点は #378、再入・並行使用は #392、番兵待ちの5秒の打ち切りは #420 に記録した。
