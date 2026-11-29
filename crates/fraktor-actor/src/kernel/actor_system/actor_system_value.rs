@@ -643,7 +643,23 @@ impl ActorSystem {
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
   pub fn run_until_idle(&mut self) {
-    Executor::lend(&self.executor, |executor| executor.run_until_idle());
+    // A drain can leave an unsubscriber debug event waiting: publish
+    // it with no borrow of the executor held, then resume the drain,
+    // so the notices that follow are delivered after it, in order.
+    loop {
+      let publication = Executor::lend(&self.executor, |executor| {
+        executor.run_until_idle();
+        executor.take_unsubscriber_debug()
+      });
+      match publication {
+        | Some(publication) => {
+          if let Some(follow_up) = publication.publish() {
+            Executor::lend(&self.executor, |executor| executor.apply_unsubscriber_follow_up(follow_up));
+          }
+        },
+        | None => return,
+      }
+    }
   }
 
   /// Delivers at most one message of the manually driven dispatcher and
@@ -656,8 +672,9 @@ impl ActorSystem {
   /// Use `run_until_idle` to drive the system the way a dispatcher does.
   ///
   /// It keeps running ready mailboxes that only have system messages to
-  /// handle until it delivers one message or nothing is ready, so `false`
-  /// means there was nothing left to drive.
+  /// handle until it delivers one message or nothing is ready. Returns
+  /// false if this call delivered neither a normal message nor an
+  /// envelope.
   ///
   /// It first takes at most one envelope from the boundary and puts it
   /// behind the work that waits, so a call that delivers an envelope
@@ -669,7 +686,16 @@ impl ActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&mut self) -> bool {
-    Executor::lend(&self.executor, |executor| executor.run_one())
+    let (delivered, publication) = Executor::lend(&self.executor, |executor| {
+      let delivered = executor.run_one();
+      (delivered, executor.take_unsubscriber_debug())
+    });
+    if let Some(publication) = publication {
+      if let Some(follow_up) = publication.publish() {
+        Executor::lend(&self.executor, |executor| executor.apply_unsubscriber_follow_up(follow_up));
+      }
+    }
+    delivered
   }
 
   /// Waits at most `max` for work for the system: a mailbox with a message
