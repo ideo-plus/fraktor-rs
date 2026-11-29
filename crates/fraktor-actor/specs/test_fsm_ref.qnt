@@ -74,6 +74,7 @@ module test_fsm_ref {
   var data: int
   var timers: str -> Row
   var generation: int
+  var stopReasonRecorded: bool
   var stActive: bool
   var stSid: int
   var scheduled: Set[StateMark]
@@ -116,6 +117,7 @@ module test_fsm_ref {
     table.keys().exclude(Set(name)).mapBy(k => table.get(k))
 
   action initAt(start: int): bool = all {
+    stopReasonRecorded' = false,
     state' = start,
     data' = InitData,
     timers' = Map(),
@@ -175,6 +177,17 @@ module test_fsm_ref {
     deadEids' = deadEids,
   }
 
+  def firstTermination(target: int): bool = not(States.contains(target)) and not(stopReasonRecorded)
+
+  action finishNamedTimers(target: int, remaining: str -> Row, removed: Set[int]): bool = all {
+    stopReasonRecorded' = not(States.contains(target)),
+    timers' = if (firstTermination(target)) Map() else remaining,
+    deadEids' = deadEids.union(removed).union(
+      if (firstTermination(target)) remaining.keys().map(k => remaining.get(k).eid) else Set()),
+    timerGen' = timerGen,
+    nextEid' = nextEid,
+  }
+
   action keepMarks = all {
     namedMarks' = namedMarks,
     stateMarks' = stateMarks,
@@ -197,7 +210,7 @@ module test_fsm_ref {
 
   action sendEvent(target: int, nextData: int): bool = all {
     receiveOrdinary(generation + 1, target, nextData),
-    keepTimers,
+    finishNamedTimers(target, timers, Set()),
     keepMarks,
     keepGhosts,
     lastAction' = "sendEvent",
@@ -222,10 +235,10 @@ module test_fsm_ref {
       stActive' = (arms or stActive),
       stSid' = if (arms) nextSid else stSid,
       scheduled' = if (arms) scheduled.union(Set({gen: generation, sid: nextSid}))
-        else if (not(States.contains(target))) scheduled.filter(m => m.sid != stSid) else scheduled,
+        else if (firstTermination(target)) scheduled.filter(m => m.sid != stSid) else scheduled,
       firstLiveSid' = firstLiveSid,
       nextSid' = if (arms) nextSid + 1 else nextSid,
-      keepTimers,
+      finishNamedTimers(target, timers, Set()),
       keepMarks,
       staleNamedAccepted' = staleNamedAccepted,
       staleStateAccepted' = staleStateAccepted,
@@ -257,6 +270,7 @@ module test_fsm_ref {
     setStateWith(useName, name, useData, nextData, withTimeout, false)
 
   action keepMachine = all {
+    stopReasonRecorded' = stopReasonRecorded,
     state' = state,
     data' = data,
     snapState' = snapState,
@@ -313,6 +327,7 @@ module test_fsm_ref {
     stateMarks' = stateMarks.union(Set(mark)),
     namedMarks' = namedMarks,
     scheduled' = scheduled.exclude(Set(mark)),
+    stopReasonRecorded' = stopReasonRecorded,
     state' = state,
     data' = data,
     snapState' = snapState,
@@ -339,10 +354,8 @@ module test_fsm_ref {
     val single = timers.keys().contains(m.name) and not(timers.get(m.name).repeat)
     all {
       receiveOrdinary(generation + 1, target, nextData),
-      timers' = if (single) without(timers, m.name) else timers,
-      timerGen' = timerGen,
-      nextEid' = nextEid,
-      deadEids' = if (single) deadEids.union(Set(m.eid)) else deadEids,
+      finishNamedTimers(target, if (single) without(timers, m.name) else timers,
+        if (single) Set(m.eid) else Set()),
       namedMarks' = namedMarks.exclude(Set(m)),
       stateMarks' = stateMarks,
       nextSid' = nextSid,
@@ -389,9 +402,9 @@ module test_fsm_ref {
       generation' = generation,
       stActive' = stActive,
       stSid' = stSid,
-      scheduled' = scheduled,
+      scheduled' = if (firstTermination(target)) scheduled.filter(m => m.sid != stSid) else scheduled,
       firstLiveSid' = firstLiveSid,
-      keepTimers,
+      finishNamedTimers(target, timers, Set()),
       namedMarks' = namedMarks,
       stateMarks' = stateMarks.exclude(Set(m)),
       nextSid' = nextSid,
@@ -423,6 +436,7 @@ module test_fsm_ref {
   // new instance starts with the state it was started in and an empty
   // table. The counters on the handle are not reset (I10, section 3.2).
   action restart = all {
+    stopReasonRecorded' = false,
     state' = startState,
     data' = InitData,
     snapState' = startState,
@@ -474,7 +488,7 @@ module test_fsm_ref {
     val moved = moveTo(state, data, target, nextData)
     all {
       receiveOrdinary(if (moved._1 != state) generation + 1 else generation, target, nextData),
-      keepTimers,
+      finishNamedTimers(target, timers, Set()),
       keepMarks,
       keepGhosts,
       lastAction' = "bugGenerationOnTransitionOnly",
@@ -808,4 +822,34 @@ module test_fsm_ref {
       .then(setState(true, 1, false, 0, true))
       .then(setState(true, 3, false, 0, false))
       .expect(lastCall == "moved-panicked" and snapState == 3 and stSid == 0 and stActive and invariant)
+      .then(issueStateMark({gen: 0, sid: 0}))
+      .then(receiveStateMark({gen: 0, sid: 0}, 3, 1))
+      .expect(state == 3 and data == 1 and invariant)
+
+  run ordinaryBeforeBothDeadlinesTest =
+    initAt(1)
+      .then(setState(true, 1, false, 0, true))
+      .then(setState(true, 1, false, 0, true))
+      .then(sendEvent(1, 0))
+      .expect(scheduled == Set({gen: 0, sid: 0}) and not(stActive))
+      .then(issueStateMark({gen: 0, sid: 0}))
+      .then(receiveStateMark({gen: 0, sid: 0}, 2, 1))
+      .expect(state == 1 and data == 0 and lastAction == "dropState" and invariant)
+
+  run missingStateTerminatesOnceTest =
+    initAt(1)
+      .then(setState(true, 1, false, 0, true))
+      .then(setState(true, 1, false, 0, true))
+      .then(startTimer("a", false))
+      .then(setState(true, 9, true, 1, false))
+      .expect(state == 1 and data == 0 and stActive and stSid == 1
+        and scheduled == Set({gen: 0, sid: 0}) and timers == Map() and stopReasonRecorded)
+      .then(startTimer("b", false))
+      .then(setState(true, 9, false, 0, false))
+      .expect(timers.keys() == Set("b") and stopReasonRecorded)
+      .then(issueStateMark({gen: 0, sid: 0}))
+      .then(receiveStateMark({gen: 0, sid: 0}, 1, 1))
+      .expect(data == 1 and not(stopReasonRecorded))
+      .then(setState(true, 9, false, 0, false))
+      .expect(timers == Map() and stopReasonRecorded and invariant)
 }
