@@ -84,6 +84,50 @@ def check_source(result: dict) -> tuple[str | None, str | None]:
     return tag, None
 
 
+def _recheck_node(node_id: str) -> str | None:
+    """Run the shared static check on the current target row.
+
+    Returns a rejection detail, or None when the row passes. Ledgers
+    that the strict loader refuses are rejected when the exception
+    fields are involved; other refusals keep the legacy behaviour.
+    """
+    from pathlib import Path
+
+    try:
+        import ledger_case_check
+    except ImportError:
+        return None
+    try:
+        nodes, error = ledger_case_check.load_ledger(verify_red.LEDGER)
+    except ImportError:
+        # This step also runs without PyYAML. Without exception fields
+        # on the target row there is nothing to re-check; with them, the
+        # row cannot be verified in this launch and must not be recorded.
+        try:
+            text = open(verify_red.LEDGER, encoding="utf-8").read()
+        except OSError:
+            return None
+        if "cases_outside_test_file" in text or "tests_not_counted" in text:
+            return "the ledger cannot be re-checked without PyYAML"
+        return None
+    if error is not None:
+        try:
+            text = open(verify_red.LEDGER, encoding="utf-8").read()
+        except OSError:
+            text = ""
+        if "cases_outside_test_file" in text or "tests_not_counted" in text:
+            return error
+        return None
+    matches = ledger_case_check.find_node(nodes, node_id)
+    if len(matches) != 1:
+        return None
+    errors = ledger_case_check.check_nodes(
+        matches, Path.cwd(), pekko_baseline.source_root())
+    if errors:
+        return "; ".join(errors)
+    return None
+
+
 def main() -> int:
     result = load_result(verify_red.ALREADY_GREEN_RESULT)
     classification = result.get("classification")
@@ -99,7 +143,18 @@ def main() -> int:
                           "classification": classification}, ensure_ascii=False))
         return 0
 
+    # Re-check the target row and its exception fields against the
+    # current ledger before recording (issue #225). A row that was
+    # broken or extended after verify_red is rejected here instead of
+    # being recorded; the workflow ABORTs before ledger-update.
     node = result.get("node")
+    if isinstance(node, str):
+        rejected_detail = _recheck_node(node)
+        if rejected_detail is not None:
+            print(json.dumps({"recorded": False, "already_green": True, "source_ok": False,
+                              "ledger_rejected": True, "node": node,
+                              "detail": rejected_detail}, ensure_ascii=False))
+            return 0
     total = result.get("original_cases")
     passed = result.get("passed")
     reason = result.get("reason")

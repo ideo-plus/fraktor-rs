@@ -247,8 +247,24 @@ def cmd_source_root(args) -> int:
 
 def cmd_check_ledger(args) -> int:
     baseline = load()
-    nodes = _load_nodes(args.ledger)
-    errors = check_nodes(nodes, baseline) + check_lineage(args.ledger, baseline)
+    try:
+        nodes = _load_nodes(args.ledger)
+    except Exception as error:  # noqa: BLE001 - a broken ledger is a violation, not a crash
+        print(f"{args.ledger}: cannot load the ledger: {error}", file=sys.stderr)
+        return 1
+    try:
+        errors = check_nodes(nodes, baseline) + check_lineage(args.ledger, baseline)
+    except Exception as error:  # noqa: BLE001
+        print(f"{args.ledger}: cannot load the ledger: {error}", file=sys.stderr)
+        return 1
+    # Cases outside the main test file: the static check shared with
+    # verify_red, verify_green and record_already_green (ledger_case_check).
+    # An explicit --pekko is the original root for this check and is never
+    # replaced by a fallback; without it the shared source_root() decides.
+    import ledger_case_check
+
+    pekko_root = Path(args.pekko) if args.pekko else source_root()
+    errors = errors + ledger_case_check.check_nodes(nodes, Path.cwd(), pekko_root)
     summary = summarize(nodes, baseline)
     print(f"基準: 現行 {baseline.tag}（{baseline.commit}）、過去 {sorted(baseline.historical) or '-'}")
     print(f"判定済みノード（{'/'.join(JUDGED_STATUSES)}）の照合済みタグ:")

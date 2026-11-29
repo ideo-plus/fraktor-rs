@@ -261,6 +261,8 @@ steps:
         timeout_ms: 900000
         output: json
     rules:
+      - condition: when(context.verify_green.result.json.ledger_rejected == true)
+        next: ABORT
       - condition: when(context.verify_green.result.json.all_pass == true)
         next: equivalence-review
       - condition: when(true)
