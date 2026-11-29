@@ -334,7 +334,7 @@ def parse_scala_cases(path):
         elif case_match:
             heading = stack[-1][0] if stack else None
             cases.add((heading, case_match.group(1)))
-        depth += blanked.count("{") - blanked.count("}")
+        depth += rest.count("{") - rest.count("}")
         while stack and depth <= stack[-1][1]:
             stack.pop()
     return cases, accounted
