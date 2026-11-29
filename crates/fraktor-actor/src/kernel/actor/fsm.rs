@@ -56,11 +56,8 @@ use crate::kernel::sync::Arc;
 #[path = "fsm_test.rs"]
 mod tests;
 
-mod timer_flush;
-mod transition;
-
 #[cfg(feature = "test-support")]
-use self::timer_flush::TimerFlushGuard;
+use crate::kernel::actor::fsm_timer_flush::TimerFlushGuard;
 
 /// The state timeout Pekko treats as "effectively disable": `forMax`
 /// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
@@ -90,7 +87,7 @@ type ViewTransitionHandler<S> = Box<dyn FnMut(&mut ActorContext<'_>, &FsmView<S>
 /// share this one list, so handlers of either form run in the order
 /// they were added, as the original's single `onTransition` chain
 /// does.
-enum TransitionHandler<S, D> {
+pub(super) enum TransitionHandler<S, D> {
   Plain(PlainTransitionHandler<S, D>),
   WithView(ViewTransitionHandler<S>),
 }
@@ -125,21 +122,21 @@ struct ListenerTerminated(ActorRef);
 /// machine a test holds by a handle also mirrors its timers into the
 /// handle, and the test's control messages drive the same table.
 pub struct Fsm<S, D> {
-  current: Option<(S, D)>,
+  pub(super) current: Option<(S, D)>,
   state_functions: Vec<(S, StateFunction<S, D>)>,
   state_timeouts: Vec<(S, Option<Duration>)>,
-  transition_handlers: Vec<TransitionHandler<S, D>>,
+  pub(super) transition_handlers: Vec<TransitionHandler<S, D>>,
   unhandled_function: Option<StateFunction<S, D>>,
-  listeners: Vec<ActorRef>,
+  pub(super) listeners: Vec<ActorRef>,
   watched_listeners: Vec<ActorRef>,
   initialized: bool,
-  timer_state: Arc<spin::Mutex<FsmTimerState>>,
-  instance_id: u64,
-  state_generation: u64,
-  stop_reason_recorded: bool,
+  pub(super) timer_state: Arc<spin::Mutex<FsmTimerState>>,
+  pub(super) instance_id: u64,
+  pub(super) state_generation: u64,
+  pub(super) stop_reason_recorded: bool,
   state_display: Option<fn(&S) -> String>,
   #[cfg(feature = "test-support")]
-  handle: Option<FsmHandle<S, D>>,
+  pub(super) handle: Option<FsmHandle<S, D>>,
   #[cfg(feature = "test-support")]
   state_timer: Option<u64>,
 }
@@ -362,7 +359,7 @@ where
     self.initialized = true;
   }
 
-  fn has_state(&self, state: &S) -> bool {
+  pub(super) fn has_state(&self, state: &S) -> bool {
     self.state_functions.iter().any(|(name, _)| name == state)
   }
 
@@ -623,7 +620,7 @@ where
   /// it. A machine without a handle holds no state timer, so there is
   /// nothing to cancel.
   #[cfg(feature = "test-support")]
-  fn cancel_state_timer(&mut self) {
+  pub(super) fn cancel_state_timer(&mut self) {
     if let Some(handle) = &self.handle {
       handle.next_generation();
       self.state_timer = None;
@@ -635,7 +632,7 @@ where
   /// next received ordinary message, which advances the generation,
   /// cancels it.
   #[cfg(feature = "test-support")]
-  fn arm_state_timer(&mut self, timeout: Duration) {
+  pub(super) fn arm_state_timer(&mut self, timeout: Duration) {
     if let Some(handle) = &self.handle {
       let generation = handle.generation();
       self.state_timer = Some(generation);

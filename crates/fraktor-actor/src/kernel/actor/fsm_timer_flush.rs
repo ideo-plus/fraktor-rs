@@ -20,7 +20,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use super::Fsm;
+use super::fsm::Fsm;
 use crate::kernel::actor::fsm_view::fsm_timer_too_far_message;
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FSM_TIMER_MAX_DELAY;

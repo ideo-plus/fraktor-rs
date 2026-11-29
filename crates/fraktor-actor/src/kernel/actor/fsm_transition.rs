@@ -18,8 +18,8 @@
 
 use alloc::vec::Vec;
 
-use super::Fsm;
-use super::TransitionHandler;
+use super::fsm::Fsm;
+use super::fsm::TransitionHandler;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::FsmView;
 use crate::kernel::actor::Transition;
