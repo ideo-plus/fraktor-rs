@@ -1164,6 +1164,17 @@ fn an_explicit_timeout_stands_in_for_a_default_over_the_limit() {
   assert_eq!(world.timeouts(), ["timeout 2", "timeout 3"]);
 }
 
+#[test]
+fn set_state_with_a_valid_timeout_succeeds_after_a_queued_over_limit_control() {
+  use fraktor_actor::kernel::actor::test_support::FsmControl;
+
+  let world = ClockWorld::with_deadlines(None);
+  let control = FsmControl::<u8, u32>::SetState { sequence: 0, state: Some(2), data: None, timeout: Some(OVER) };
+  world.fsm.tell(control, world.system.dead_letters());
+  world.fsm.set_state(None, Some(7), Some(millis(100)));
+  assert_eq!(world.observed(), (2, 7, true));
+}
+
 // `FSM.scala:908`: an explicit timeout over the limit throws before the
 // reference to the earlier state timer is replaced.
 #[test]
