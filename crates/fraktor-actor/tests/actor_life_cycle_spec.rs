@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_testkit::event_filter::EventFilter;
@@ -257,26 +257,21 @@ impl Actor for TestSupervisor {
 
 // Original: StopBeforeFutureFinishes(latch), which stops itself and then
 // finishes a background computation that closes over the context.
-struct StopBeforeFutureFinishes;
+struct StopBeforeFutureFinishes(std::sync::mpsc::Sender<(WeakActorSystem, ActorRef)>);
 
-impl StopBeforeFutureFinishes {
-  fn new() -> Self {
-    Self
+impl Actor for StopBeforeFutureFinishes {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, _: Message) {
+    self.0.send((ctx.system(), ctx.sender())).unwrap();
+    ctx.stop(&ctx.self_ref());
   }
 }
 
-impl Actor for StopBeforeFutureFinishes {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message == "ping" {
-      let reply_to = context.sender();
-      // The original calls `context.stop(self)`, then finishes a background
-      // computation that closes over the context and pipes "pong" to the
-      // sender. The port cannot block the shard on a real future, so the actor
-      // hands the executor the reply to deliver after the termination notice;
-      // the reply still reaches the sender after the watcher has been told the
-      // actor is gone.
-      context.stop_and_reply_after_termination(reply_to, "pong");
-    }
+struct FinishReply;
+
+impl Actor for FinishReply {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    let (system, reply_to) = message.downcast_ref::<(WeakActorSystem, ActorRef)>().unwrap();
+    std::thread::scope(|scope| scope.spawn(|| reply_to.tell("pong", system.dead_letters())).join().unwrap());
   }
 }
 
@@ -554,13 +549,24 @@ fn not_break_supervisor_strategy_due_to_unhandled_exception_in_pre_start() {
 #[test]
 fn have_a_non_null_context_after_termination() {
   let mut case = ActorLifeCycleSpecCase::new();
-  let actor = case.system().actor_of(Props::new(StopBeforeFutureFinishes::new));
+  let (save, saved) = std::sync::mpsc::channel();
+  let actor = case.system().actor_of(Props::new(move || StopBeforeFutureFinishes(save.clone())));
+  let finish = case.system().actor_of(Props::new(|| FinishReply));
+  let replies = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let received = replies.clone();
+  let reply_to = case.system().function_ref("recipient", move |sender: &ActorRef, message: Message| {
+    if message == "pong" {
+      received.lock().unwrap().push(sender.clone());
+    }
+  });
   case.fraktor_spec.test_kit_mut().watch(&actor);
-
-  actor.tell("ping", case.self_actor_ref());
-
-  // The watcher learns of the stop first, then the background reply arrives.
+  actor.tell("ping", reply_to.clone());
   let terminated = case.fraktor_spec.test_kit_mut().expect_msg_terminated(default_timeout());
   assert_eq!(terminated.target(), &actor);
-  case.expect_str("pong");
+  let (system, dest) = saved.try_recv().unwrap();
+  assert_eq!(dest, reply_to);
+  let expected = case.system().dead_letters();
+  finish.tell((system, dest), expected.clone());
+  case.system().run_until_idle();
+  assert_eq!(*replies.lock().unwrap(), [expected]);
 }
