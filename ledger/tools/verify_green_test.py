@@ -82,6 +82,11 @@ def gate_results(result: dict) -> dict:
     return {name: gate["result"] for name, gate in result["gates"].items()}
 
 
+def test_outside_cases():
+    from outside_cases_test_fixture import check_outside_cases
+    check_outside_cases("verify_green")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary) / "workspace"
@@ -126,6 +131,7 @@ def main() -> int:
         assert "use-placement" in detail and "crates/stub-lib-use/src/lib.rs:2:5" in detail, detail
         print("5. use inside a lib fn:", results, "all_pass =", lib_use["all_pass"])
         print("   detail:", detail.splitlines()[0][:110])
+    test_outside_cases()
     print("ok")
     return 0
 

@@ -256,8 +256,14 @@ def test_real_baseline_file_ledger_and_active_paths() -> None:
     assert refs.returncode == 0, (refs.stdout, refs.stderr)
 
 
+def test_outside_cases():
+    from outside_cases_test_fixture import check_outside_cases
+    check_outside_cases("pekko_baseline")
+
+
 def main() -> int:
     tests = [
+        test_outside_cases,
         test_load_reads_current_and_historical,
         test_load_rejects_malformed_files,
         test_source_tag_accepts_only_the_current_commit,

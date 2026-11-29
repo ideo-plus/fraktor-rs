@@ -2082,8 +2082,41 @@ def test_main_exits_nonzero_when_result_cannot_be_written():
         print("26. write failure exits 1 without classification file")
 
 
+def test_recorder_rechecks_outside_cases():
+    from outside_cases_test_fixture import OUTSIDE, workspace
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = workspace(root, "omitted")
+        assert run_verify_red({"root": root, "env": env})["classification"] == "already_green"
+        ledger = root / "ledger/nodes.yaml"
+        before = ledger.read_text().replace("    crate: c", f"    {OUTSIDE}: 2\n    crate: c")
+        write(ledger, before)
+        result = _run_record_already_green(root, prepare=False, original_root=root / "pekko")
+        assert result.get("ledger_rejected") is True and result["recorded"] is False, result
+        assert ledger.read_text() == before
+
+
+def test_workflow_aborts_on_ledger_rejection():
+    import yaml
+    steps = {step["name"]: step for step in yaml.safe_load(WORKFLOW.read_text())["steps"]}
+    failures = []
+    for name in ("verify_green", "record-already-green"):
+        first = steps[name]["rules"][0]
+        if first != {"condition": f"when(context.{name}.result.json.ledger_rejected == true)", "next": "ABORT"}:
+            failures.append((name, first))
+    assert not failures, failures
+
+
+def test_outside_cases():
+    from outside_cases_test_fixture import check_outside_cases
+    check_outside_cases("verify_red")
+
+
 def main() -> int:
     tests = [
+        test_outside_cases,
+        test_recorder_rechecks_outside_cases,
+        test_workflow_aborts_on_ledger_rejection,
         test_already_green_when_ported_and_satisfied,
         test_already_green_with_approved_not_built,
         test_unapproved_not_built_is_not_already_green,
