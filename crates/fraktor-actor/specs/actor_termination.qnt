@@ -760,9 +760,15 @@ module actor_termination {
     act(w, n).phase != Free,
     val spent = { ...w, b: { ...w.b, stops: w.b.stops - 1 } }
     val q = PARENT_OF.get(n)
+    // A parent already waiting in Recreation also waits for this child, so
+    // the mark is the one restartActor sets for a child it never asked to
+    // stop.
     val marked =
-      if (mode == MarkAnyStop and q != ROOT and act(spent, q).children.contains(n))
-        updA(spent, q, y => { ...y, toDie: y.toDie.union(Set(n)) })
+      if (mode == MarkAnyStop and q != ROOT and act(spent, q).children.contains(n)) {
+        val unasked = act(spent, q).wait == WRecreation and not(spent.g.asked.contains(refOf(spent, n)))
+        val x1 = { ...spent, g: { ...spent.g, restartWaitedForAnUnaskedChild: spent.g.restartWaitedForAnUnaskedChild or unasked } }
+        updA(x1, q, y => { ...y, toDie: y.toDie.union(Set(n)) })
+      }
       else spent
     setWorld(
       if (mode == SyncStop and isOpen(w, n) and act(w, n).children.size() == 0) finishTerminate(mode, spent, n)
@@ -1636,12 +1642,39 @@ module actor_termination {
       .then(sysStep("p", true))
       .expect(act(w, "p").wait == WNone and act(w, "p").restarts == 1 and settled and invariant)
 
+  // c1 fails and p decides Stop; then p fails and is restarted with a
+  // preRestart that keeps the children, and waits in Recreation for c1. Only
+  // now is c2 stopped from outside. p goes on waiting for c1 alone: the stop
+  // leaves p's toDie as it is (dungeon/Children.scala:133), and p's
+  // postRestart runs once c1 has gone, with c2 still on its way down.
+  run aChildStoppedFromOutsideDuringTheRestartWaitIsNotWaitedForTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true)).then(send("c1")).then(receive("c1", true, DRestart))
+      .then(runSys("p", true, DStop, DRestart, false)).then(send("p")).then(receive("p", true, DRestart))
+      .then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "p").wait == WRecreation and act(w, "p").toDie == Set("c1") and invariant)
+      .then(stop("c2"))
+      .expect(act(w, "p").wait == WRecreation and act(w, "p").toDie == Set("c1") and invariant)
+      .then(sysStep("c1", true)).then(tellRest("c1")).then(sysStep("p", true))
+      .expect(act(w, "p").wait == WNone and act(w, "p").restarts == 1 and isOpen(w, "c2") and invariant)
+      .then(sysStep("c2", true)).then(sysStep("c2", true)).then(tellRest("c2")).then(sysStep("p", true))
+      .expect(phaseOf("c1") == Free and phaseOf("c2") == Free and act(w, "p").restarts == 1 and settled and invariant)
+
   run markAnyStopWaitsForAChildStoppedFromOutsideTest =
     initWith(MarkAnyStop, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
       .then(spawn("g")).then(sysStep("g", true)).then(stop("c1")).then(sysStep("c1", true))
       .then(send("p")).then(receive("p", true, DRestart)).then(runSys("p", true, DRestart, DRestart, false))
       .expect(act(w, "p").wait == WRecreation and act(w, "p").restarts == 0
         and not(restartWaitsForWhatTheParentStopped))
+
+  run markAnyStopWaitsForAChildStoppedDuringTheRestartWaitTest =
+    initWith(MarkAnyStop, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true)).then(send("c1")).then(receive("c1", true, DRestart))
+      .then(runSys("p", true, DStop, DRestart, false)).then(send("p")).then(receive("p", true, DRestart))
+      .then(runSys("p", true, DRestart, DRestart, false))
+      .expect(act(w, "p").wait == WRecreation and act(w, "p").toDie == Set("c1") and invariant)
+      .then(stop("c2"))
+      .expect(act(w, "p").toDie == Set("c1", "c2") and not(restartWaitsForWhatTheParentStopped))
 
   run unmarkedStopDecisionRestartsBeforeTheStoppedChildHasGoneTest =
     initWith(UnmarkedStopDecision, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))

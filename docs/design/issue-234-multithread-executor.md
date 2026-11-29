@@ -5661,11 +5661,13 @@ root の戦略は Stop。`ActorRefProvider.scala:331-332`・`:525-529`・`:548`�
 ```text
 - 子を残す pre_restart で再起動するアクターは、親でない呼び手（ActorSystem::stop、WeakActorSystem::stop、子が自分を止める
   ActorContext::stop や stop_and_reply_after_termination、ほかのアクターの ActorContext::stop）が止めた子を待たなくなった。
-  post_restart は pre_restart のすぐあとに走る（Pekko と同じ）。親が自分で止めた子（ActorContext::stop、既定の pre_restart、
-  監督の判断の Stop）は、今までどおり待つ。
-- そのため、親でない呼び手が止めた子は、post_restart が走る時点でまだ親の子の表にいて、名前も予約されたままである。
-  post_restart でその子と同じ名前の子を作ろうとすると、InvalidActorNameException で断られる（今までは子を待ってから
-  post_restart が走ったので作れた）。Pekko も同じく断る（ChildrenContainer.scala:142-144）。
+  親が自分で止めた子（ActorContext::stop、既定の pre_restart、監督の判断の Stop）は、今までどおり待つ。post_restart が
+  pre_restart のすぐあとに走るのは、親が自分で止めてまだ終わっていない子が無いときに限る（Pekko と同じ）。そういう子が
+  いれば、親はその子の終わりを待ってから post_restart を走らせる。
+- そのため、親でない呼び手が止めた子は、post_restart が走る時点でまだ親の子の表にいて、名前も予約されたままのことがある。
+  その間に post_restart でその子と同じ名前の子を作ろうとすると、InvalidActorNameException で断られる（今までは子を待ってから
+  post_restart が走ったので作れた）。Pekko も同じく断る（ChildrenContainer.scala:142-144）。その子が親の再起動より前に
+  止まり終えて表から外れていれば、名前は空いていて作れる。
 ```
 
 **#335・#311・#348・#301 との境界**：
@@ -5888,6 +5890,39 @@ witness は置いていない。その状態に届くことの根拠は、`aChil
   を持たない）と function ref の親の印。フックの記録の順（`y:post_stop` などの位置）。`post_restart` の失敗の印（モデルの
   `finishRecreate` の失敗は自分の `handleTerminate` に進むだけで、親の `toDie` を書かない。本番は子の実行で書き、原典は親の判断の
   Stop で書く。#301）。`Termination` で待つインスタンスの無いアクターの作り直し（#348。モデルは fraktor の形で、取っておいて捨てる）
+
+**PR #439 のレビューでの直し（2026-11-29、65f1e17 に対して、quint 0.32.0）**：CodeRabbit の指摘で、`MarkAnyStop` の穴を直した。
+親が `WRecreation` で待ち始めたあとに、外から `stop` で子が止められると、`MarkAnyStop` の `stop` はその子を親の `toDie` に足し、
+親はその子も待つ。ところが印 `restartWaitedForAnUnaskedChild` は `restartActor` でしか立たなかったので、
+`restartWaitsForWhatTheParentStopped` はこの待ちを見逃していた。直したこと：
+
+- `stop` の `MarkAnyStop` の枝で、親の `wait` が `WRecreation` で、子が `asked` に無いときに、`restartWaitedForAnUnaskedChild`
+  を立てる。条件は `restartActor` の印と同じ（親が自分で止めていない子を、再起動の待ちに足した）。Fixed の `stop` は `toDie` を
+  書かないので、振る舞いは変わらない
+- run 2 本：`aChildStoppedFromOutsideDuringTheRestartWaitIsNotWaitedForTest`（Fixed。判断の Stop で止めた `c1` を `p` が
+  `WRecreation` で待つ間に、`c2` を外から止める。`p` は `c1` だけを待ち、`c1` が消えたところで `postRestart` が走り、`c2` は
+  そのあとで消える）と、`markAnyStopWaitsForAChildStoppedDuringTheRestartWaitTest`（同じ順を `MarkAnyStop` で流し、`c2` が `toDie`
+  に入り、不変条件が破れる）。`quint test` は 64 本とも通る（62 本と足した 2 本）
+
+(a) 壊した版で違反する：
+
+| 確かめ | 結果 |
+|:---|:---|
+| Fixed の新しい run を、モードだけ `MarkAnyStop` にした写し | 落ちる。ただし落ちるのは `toDie == Set("c1")` の期待で、印を足す前の spec でも同じに落ちる。この run は順を固定するもので、印の直しの証拠にはならない |
+| `markAnyStopWaitsForAChildStoppedDuringTheRestartWaitTest` を、印を足す前の `stop` に戻した写し | 落ちる（`c2` は `toDie` に入るが、不変条件は破れない）。直したあとの spec では通る。印の直しを固定するのはこの run である |
+| `all --seed 0x1`（証拠のスクリプト。スクリプトは変えていない） | `UNEXPECTED` 0 行。`mutants` の 11 行は前と同じ。`modes` は `MarkAnyStop` 1/1、`UnmarkedStopDecision` 1/1 で、0/1 は前と同じ 5 つ（`DropRecreateWhileWaiting`、`NoChildCheck`、`ResumeWithoutCause`、`SuspendThePerpetrator`、`DecideUnderADownGuardian`）。`controls` は新しい `MarkAnyStop` の run も Fixed で落ちる |
+
+(b) 各 action が起きる：`witnesses --seed 0x1`（20 手・1 万本）の表は、65f1e17 の spec を同じ seed で流した表と 1 行も違わない
+（`step` は Fixed で走るので、`MarkAnyStop` の枝の直しは数に出ない）。7 つの action はすべて起きる（`spawn` 10000、`send` 9993、
+`stop` 9993、`runSys` 10000、`receive` 2048、`tellRest` 7873、`killGuardian` 1346）。`sys_failedStop` 986、`sys_recreateWaits` 116、
+`deep_waitsInRecreation` 152。
+
+(c) 本番との対応：上の表の「ghost の `asked` と 2 つの印」の行に、`MarkAnyStop` の `stop` でも `restartWaitedForAnUnaskedChild`
+も立てることを、この追記で足した（本番に無いのは同じ）。`MarkAnyStop` の行（今の main の `Executor::stop` の印）は、`WRecreation` で待つ親の
+表にもあとから印を付ける形まで写すようになった。ほかの行は変わらない。
+
+(d) 確かめた範囲：上の (d) と同じ。足したのは、`WRecreation` に入ったあとの外からの停止という順を、Fixed と `MarkAnyStop` の
+run で固定したことである。`scripts/quint-check-specs.sh` は通る（`invariant` を 20 手・1 万本で違反なし）。
 
 **差の一覧の行**（2026-11-29 の 2 つのレビューのあとで直した）：`docs/pekko-differences.md` の #347・#301・#348 の行を、「今の main
 （4e8ab9f）」と「#347 の設計の目標」を分けて書き直した。#347 の行は、今の main の一律の印と、目標（親自身の停止だけが印を
