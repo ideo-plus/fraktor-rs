@@ -614,6 +614,17 @@ where
     }
   }
 
+  /// Records the timeout a `set_state` move selected over the
+  /// limit in the handle, or clears that record when `timeout` is
+  /// `None`, so the caller that drove the move can raise its own
+  /// result and no other control's.
+  #[cfg(feature = "test-support")]
+  fn set_set_state_over_limit(&self, timeout: Option<Duration>) {
+    if let Some(handle) = &self.handle {
+      handle.set_set_state_over_limit(timeout);
+    }
+  }
+
   #[cfg(feature = "test-support")]
   fn note_processed(&self, sequence: u64) {
     if let Some(handle) = &self.handle {
@@ -645,6 +656,7 @@ where
   fn handle_control(&mut self, context: &mut ActorContext<'_>, control: &FsmControl<S, D>) {
     match control {
       | FsmControl::SetState { sequence, state, data, timeout } => {
+        self.set_set_state_over_limit(None);
         // Pekko's `setState` calls `applyState` directly, without the
         // ordinary receipt's cancellation and generation advance, so
         // the state timer of the state that is left stays armed and
@@ -686,9 +698,7 @@ where
           };
           if let Some(duration) = selected {
             if duration > FSM_TIMER_MAX_DELAY {
-              if let Some(handle) = &self.handle {
-                handle.set_set_state_over_limit(duration);
-              }
+              self.set_set_state_over_limit(Some(duration));
             } else {
               self.arm_state_timer_with_context(context, duration);
             }

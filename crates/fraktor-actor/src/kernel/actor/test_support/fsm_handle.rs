@@ -280,8 +280,11 @@ impl<S, D> FsmHandle<S, D> {
   /// Records the timeout a `set_state` move selected but could not
   /// arm because it is over the limit, so the caller that drove the
   /// move synchronously can raise it once the move has returned.
-  pub(crate) fn set_set_state_over_limit(&self, timeout: core::time::Duration) {
-    self.shared.lock().set_state_over_limit = Some(timeout);
+  /// Passing `None` clears the record: each `set_state` control
+  /// starts from a cleared record, so the record a control leaves is
+  /// the one its own move selected.
+  pub(crate) fn set_set_state_over_limit(&self, timeout: Option<core::time::Duration>) {
+    self.shared.lock().set_state_over_limit = timeout;
   }
 
   /// Takes the timeout recorded by
