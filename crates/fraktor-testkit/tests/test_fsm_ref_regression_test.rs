@@ -47,7 +47,7 @@ use fraktor_actor::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmView, 
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
@@ -589,4 +589,243 @@ fn a_function_reference_reads_the_machine() {
   spec.system_mut().run_until_idle();
   assert_eq!(*log.lock().unwrap(), ["ok false"]);
   spec.terminate();
+}
+
+// TestFSMRef.scala:71 and FSM.scala:886-912: setState transitions before scheduling.
+fn caller_panic(call: impl FnOnce()) -> String {
+  panic_text(catch_unwind(AssertUnwindSafe(call)).expect_err("expected a panic on the calling thread"))
+}
+
+#[test]
+fn timeout_limit_uses_state_from_the_preceding_set_state() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = TestFsmRef::new(spec.system_mut(), || {
+    let mut machine = Fsm::new();
+    machine.start_with(NOWHERE, ());
+    machine.when(1, |_, _, _, _| Some(FsmState::stay()));
+    machine
+  });
+  fsm.set_state(Some(1), None, None);
+  assert_eq!(caller_panic(|| fsm.set_state(None, None, Some(OVER))), too_far("FSM state timeout"));
+  assert_eq!(fsm.state_name(), 1);
+  assert!(!fsm.is_state_timer_active());
+}
+
+// FSM.scala:895-899: the handler runs before the new state is installed.
+#[test]
+fn a_failed_transition_can_be_retried_on_the_same_instance() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let starts = Arc::new(AtomicU64::new(0));
+  let count = starts.clone();
+  let fsm = TestFsmRef::new(spec.system_mut(), move || {
+    count.fetch_add(1, Ordering::SeqCst);
+    let mut machine = timeout_fsm();
+    machine.on_transition(|_, from, to| {
+      if (*from, *to) == (1, 2) {
+        panic!("transition failed");
+      }
+    });
+    machine
+  });
+  for _ in 0..2 {
+    assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, None)), "transition failed");
+    assert_eq!(fsm.state_name(), 1);
+  }
+  assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+// TestActorRef.scala:58-60,124-126: a previous receive can stop the underlying actor.
+#[test]
+fn set_state_after_a_self_stop_reports_termination() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = TestFsmRef::new(spec.system_mut(), || {
+    let mut machine = Fsm::new();
+    machine.start_with(1, ());
+    machine.when(1, |ctx, _, event, _| {
+      if event.downcast_ref::<&str>() == Some(&"die") {
+        ctx.stop(&ctx.self_ref());
+      }
+      Some(FsmState::stay())
+    });
+    machine.when(2, |_, _, _, _| Some(FsmState::stay()));
+    machine
+  });
+  fsm.tell("die", spec.system().dead_letters());
+  assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, None)), TERMINATED);
+}
+
+type TimerDeliveries = Arc<Mutex<Vec<ActorRef>>>;
+
+// FSM.scala:596-605,625,895-899: the reservation happens inside the handler,
+// even if it throws. The timer delivers its payload with deadLetters as sender.
+fn transition_timer(deliveries: TimerDeliveries, fail: bool) -> Fsm<u8, ()> {
+  let mut machine = Fsm::new();
+  machine.start_with(1, ());
+  for state in [1, 2] {
+    let deliveries = deliveries.clone();
+    machine.when(state, move |ctx, _, event, _| {
+      if event.downcast_ref::<&str>() == Some(&"tick") {
+        deliveries.lock().unwrap().push(ctx.sender());
+      }
+      Some(FsmState::stay())
+    });
+  }
+  machine.on_transition_with_view(move |_, view, from, to| {
+    if (*from, *to) == (1, 2) {
+      view.start_single_timer("s", Message::new("tick"), Duration::from_secs(60));
+      if fail {
+        panic!("boom after timer");
+      }
+    }
+  });
+  machine
+}
+
+fn check_transition_timer(fail: bool, settle_before_read: bool) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let system = spec.system_mut();
+  let clock = ManualClock::new();
+  system.set_clock(Arc::new(clock.clone()));
+  let deliveries = TimerDeliveries::default();
+  let log = deliveries.clone();
+  let fsm = TestFsmRef::new(system, move || transition_timer(log.clone(), fail));
+  let transition = || fsm.set_state(Some(2), None, None);
+  if fail {
+    assert_eq!(caller_panic(transition), "boom after timer");
+  } else {
+    transition();
+  }
+  if settle_before_read {
+    settle(&mut spec, &fsm);
+  }
+  assert_eq!(fsm.state_name(), if fail { 1 } else { 2 });
+  assert!(fsm.is_timer_active("s"));
+  assert!(deliveries.lock().unwrap().is_empty());
+  for _ in 0..2 {
+    clock.advance(Duration::from_secs(60));
+    spec.system_mut().run_until_idle();
+    assert_eq!(*deliveries.lock().unwrap(), [spec.system().dead_letters()]);
+  }
+}
+
+#[test]
+fn transition_timer_is_active_on_return() {
+  check_transition_timer(false, false);
+}
+
+#[test]
+fn transition_timer_fires_without_another_event_after_settling() {
+  check_transition_timer(false, true);
+}
+
+#[test]
+fn failed_transition_preserves_its_single_timer() {
+  check_transition_timer(true, false);
+}
+
+// #392: the executor is already borrowed throughout receive. Joining inside
+// receive keeps that borrow live until the call on the other thread finishes.
+struct StateWriter {
+  target: Arc<TestFsmRef<i32, ()>>,
+  concurrent: bool,
+  observed: Log,
+}
+
+impl Actor for StateWriter {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    let write = || catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(1), None, None))).err().map(panic_text);
+    let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(write).join().unwrap()) } else { write() };
+    self.observed.lock().unwrap().extend(result);
+  }
+}
+
+fn check_writer_during_receive(concurrent: bool) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let target = Arc::new(TestFsmRef::new(spec.system_mut(), timer_fsm));
+  let observed = Log::default();
+  let log = observed.clone();
+  let actor = spec.system_mut().actor_of(Props::new(move || StateWriter {
+    target: target.clone(),
+    concurrent,
+    observed: log.clone(),
+  }));
+  actor.tell("write", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(*observed.lock().unwrap(), ["already borrowed: re-entrant or concurrent use"]);
+}
+
+#[test]
+fn set_state_during_receive_reports_reentry() {
+  check_writer_during_receive(false);
+}
+
+#[test]
+fn set_state_while_another_thread_runs_receive_reports_contention() {
+  check_writer_during_receive(true);
+}
+
+// The default ShardBoundary clock returns None. Pekko has no clockless system.
+struct Clockless(ChannelBoundary);
+
+impl fraktor_actor::kernel::executor::ShardBoundary for Clockless {
+  fn post(&self, envelope: Envelope) {
+    self.0.post(envelope);
+  }
+  fn poll(&self) -> Option<Envelope> {
+    self.0.poll()
+  }
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.0.poll_within(max)
+  }
+  fn has_pending(&self) -> bool {
+    self.0.has_pending()
+  }
+  fn close(&self) {
+    self.0.close();
+  }
+}
+
+fn check_clockless_transition(fail: bool, expected: &str, state: u8) {
+  let mut system = ActorSystem::with_failure_catcher(
+    SPEC_SYSTEM_NAME,
+    Arc::new(Clockless(ChannelBoundary::new())),
+    Arc::new(UnwindCatcher),
+  );
+  let fsm = TestFsmRef::new(&mut system, move || transition_timer(TimerDeliveries::default(), fail));
+  assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, None)), expected);
+  assert_eq!(fsm.state_name(), state);
+}
+
+#[test]
+fn clockless_timer_reports_the_missing_clock_after_transition() {
+  check_clockless_transition(
+    false,
+    "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none",
+    2,
+  );
+}
+
+#[test]
+fn clockless_timer_preserves_the_transition_failure() {
+  check_clockless_transition(true, "boom after timer", 1);
+}
+
+// TestFSMRefSpec.scala:38-43, "A TestFSMRef must allow access to state data".
+#[test]
+fn set_state_preserves_data_from_the_preceding_message() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = TestFsmRef::new(spec.system_mut(), || {
+    let mut machine = Fsm::new();
+    machine.start_with(1, "");
+    machine.when(1, |_, _, event, _| match event.downcast_ref::<&str>() {
+      | Some(&"go") => Some(FsmState::goto(2).using("go")),
+      | _ => None,
+    });
+    machine.when(2, |_, _, _, _| Some(FsmState::stay()));
+    machine
+  });
+  fsm.tell("go", spec.system().dead_letters());
+  fsm.set_state(Some(1), None, None);
+  assert_eq!(fsm.state_name(), 1);
+  assert_eq!(fsm.state_data(), "go");
 }

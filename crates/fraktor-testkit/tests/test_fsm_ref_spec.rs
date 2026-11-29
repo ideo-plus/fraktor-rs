@@ -23,10 +23,8 @@
 //   same machines as `Fsm` values in the factory that `TestFsmRef` takes,
 //   as `TestFSMRef` takes the actor's constructor by name.
 // - The original's `TestActorRef` runs on the CallingThreadDispatcher, so a
-//   message or `setState` is handled before the next line runs. Here the
-//   messages are queued, so each case sends the numbered no-op control
-//   message after them and waits until the machine has processed it before
-//   reading (section 1, note 1). The assertions are the original's.
+//   tell is handled before the next line runs. Until #420 and #259, wait
+//   after tell. State and timer controls take effect on the calling thread.
 // - `underlyingActor.supervisor` and `underlyingActor.name` are fields the
 //   original's actor records from `context.parent` and
 //   `context.self.path.name`. The port does not hand out the actor, so the
@@ -174,11 +172,9 @@ fn allows_access_to_state_data() {
   assert_eq!(fsm.state_name(), 2);
   assert_eq!(fsm.state_data(), "go");
   fsm.set_state(Some(1), None, None);
-  settle(&mut spec, &fsm);
   assert_eq!(fsm.state_name(), 1);
   assert_eq!(fsm.state_data(), "go");
   fsm.set_state(None, Some("buh".to_string()), None);
-  settle(&mut spec, &fsm);
   assert_eq!(fsm.state_name(), 1);
   assert_eq!(fsm.state_data(), "buh");
   fsm.set_state(None, None, Some(Duration::from_millis(100)));
@@ -196,10 +192,8 @@ fn allows_access_to_timers() {
   let fsm = TestFsmRef::with_name(spec.system_mut(), timer_fsm, "test-fsm-ref-2").expect("the name is free");
   assert!(!fsm.is_timer_active("test"));
   fsm.start_timer_with_fixed_delay("test", Message::new(12), Duration::from_millis(10));
-  settle(&mut spec, &fsm);
   assert!(fsm.is_timer_active("test"));
   fsm.cancel_timer("test");
-  settle(&mut spec, &fsm);
   assert!(!fsm.is_timer_active("test"));
   spec.terminate();
 }
