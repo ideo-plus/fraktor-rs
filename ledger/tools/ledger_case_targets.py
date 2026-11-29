@@ -72,7 +72,7 @@ def classify_target(ledger_path, node_id, crate, test_file, repo_root, pekko_roo
             import yaml
 
             yaml.load(text, Loader=yaml.SafeLoader)
-        except yaml.YAMLError:
+        except (yaml.YAMLError, ValueError):
             return "ledger_rejected", error
         return None, ""
     matches = find_node(nodes, node_id)
