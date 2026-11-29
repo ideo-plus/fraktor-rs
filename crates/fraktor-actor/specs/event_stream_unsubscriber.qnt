@@ -1,7 +1,7 @@
 // event_stream_unsubscriber: the watch protocol of the system event
 // stream's unsubscriber after #431 / #441 (design
-// docs/design/issue-431-441-system-start.md). This models the shape the
-// fix is meant to have, not the code on main: on main the system starts no
+// docs/design/issue-431-441-system-start.md, shape C2). This models the shape
+// the fix is meant to have, not the code on main: on main the system starts no
 // unsubscriber. Recheck the correspondence table in the design when the
 // production change lands.
 //
@@ -9,18 +9,25 @@
 // log-dead-letters > 0, then eventStream.startUnsubscriber()
 // (ActorSystem.scala:1099-1101). EventStream registers each subscriber with
 // the unsubscriber by a message (Register / UnregisterIfNoMoreSubscribedChannels,
-// EventStream.scala:142-172), the unsubscriber watches on its own turn and
-// rechecks hasSubscriptions on unregister (EventStreamUnsubscriber.scala:39-65),
-// and a Terminated unsubscribes the actor from every channel.
+// EventStream.scala:142-172) sent after it changed its table, the unsubscriber
+// watches on its own turn and rechecks hasSubscriptions on unregister
+// (EventStreamUnsubscriber.scala:39-65), and a Terminated unsubscribes the
+// actor from every channel. Pekko does not order the messages of two threads
+// (EventStreamUnsubscriber.scala:28-33).
 //
-// The port watches at once when the executor is free (the caller holds no
-// lend), and posts a notice to the shard boundary when the executor is
-// already lent (a subscribe from inside receive or pre_start); the executor
-// carries the notice out in deliver and rechecks the subscription first.
-// `inside` picks the branch. Subscriber 0 is the dead letter listener, the
-// only subscriber that exists before the unsubscriber starts; 1 and 2 are
-// ordinary subscribers of the same system. A subscriber of another system is
-// outside the model (the port does not register it at all).
+// Shape C2: when the unsubscriber starts (in with_setup, before the system is
+// handed out), the subscribers already in the table are watched at once.
+// After that, every subscribe and unsubscribe changes the table and then posts
+// a notice to the shard boundary; it never takes the executor's lock. The
+// executor carries a notice out in deliver and rechecks the subscription first.
+//
+// Two caller threads (1 and 2) may subscribe or unsubscribe at the same time.
+// Each one's table change and post are separate steps (`outbox` holds the
+// notice between them), so the model explores every order in which the two
+// threads' changes and posts interleave. Subscriber 0 is the dead letter
+// listener, the only subscriber that exists before the unsubscriber starts;
+// 1 and 2 are ordinary subscribers owned by the same system. A subscriber the
+// system does not own is outside the model.
 //
 // Unsubscribing is modelled as removing every subscription of the actor,
 // which is the only case that reaches the unregister path (a partial
@@ -31,6 +38,7 @@ module event_stream_unsubscriber {
 
   pure val LISTENER = 0
   pure val SUBSCRIBERS = Set(0, 1, 2)
+  pure val THREADS = Set(1, 2)
   pure val MAX_PENDING = 3
 
   var started: bool
@@ -39,10 +47,15 @@ module event_stream_unsubscriber {
   var watched: Set[int]
   // Notices posted to the shard boundary, delivered in order.
   var pending: List[Notice]
+  // Per caller thread: the notice of a table change not posted yet.
+  var outbox: int -> List[Notice]
   // Terminated notices addressed to the unsubscriber, delivered in order.
   var terminatedQ: List[int]
-  // A watch taken while the executor is already lent: the "already
-  // borrowed" panic of the first prototype (synchronous watch only).
+  // The thread that holds the executor's lock in the middle of a subscribe
+  // (only the broken shape C takes it); 0 when none.
+  var lockedBy: int
+  // The executor's lock was refused to a caller: the "already borrowed"
+  // panic of shapes A and C.
   var panicked: bool
   var lastAction: str
 
@@ -52,7 +65,9 @@ module event_stream_unsubscriber {
     subscribed' = Set(),
     watched' = Set(),
     pending' = List(),
+    outbox' = THREADS.mapBy(_ => List()),
     terminatedQ' = List(),
+    lockedBy' = 0,
     panicked' = false,
     lastAction' = "init",
   }
@@ -75,14 +90,17 @@ module event_stream_unsubscriber {
     alive' = alive,
     watched' = watched,
     pending' = pending,
+    outbox' = outbox,
     terminatedQ' = terminatedQ,
+    lockedBy' = lockedBy,
     panicked' = panicked,
     lastAction' = "listenerSubscribesBeforeStart",
   }
 
-  // start_unsubscriber from with_setup: no lend is held, so every subscriber
-  // already in the table is watched at once (activate_unsubscriber); one
-  // that has already stopped is answered with a Terminated, as any watch is.
+  // start_unsubscriber from with_setup: no lend is held and no other thread
+  // has the system yet, so every subscriber already in the table is watched
+  // at once (activate_unsubscriber); one that has already stopped is answered
+  // with a Terminated, as any watch is.
   action startUnsubscriber = all {
     not(started),
     started' = true,
@@ -90,54 +108,101 @@ module event_stream_unsubscriber {
     alive' = alive,
     subscribed' = subscribed,
     pending' = pending,
+    outbox' = outbox,
     terminatedQ' = subscribed.exclude(alive).fold(terminatedQ, (q, s) => q.append(s)),
+    lockedBy' = lockedBy,
     panicked' = panicked,
     lastAction' = "startUnsubscriber",
   }
 
-  action subscribeWith(s: int, inside: bool, postWhenInside: bool): bool = all {
+  // A caller thread changes the bus table (subscribe adds, unsubscribe
+  // removes every subscription) and keeps the notice to post next.
+  action subscribe(t: int, s: int): bool = all {
     started,
-    pending.length() < MAX_PENDING,
+    outbox.get(t).length() == 0,
     subscribed' = subscribed.union(Set(s)),
-    if (inside and postWhenInside) all {
-      pending' = pending.append({ kind: Register, s: s }),
-      watched' = watched,
-      terminatedQ' = terminatedQ,
-      panicked' = panicked,
-    } else all {
-      pending' = pending,
-      watched' = watchedAfterWatch(s),
-      terminatedQ' = terminatedAfterWatch(s),
-      panicked' = (panicked or inside),
-    },
+    outbox' = outbox.set(t, List({ kind: Register, s: s })),
     started' = started,
     alive' = alive,
+    watched' = watched,
+    pending' = pending,
+    terminatedQ' = terminatedQ,
+    lockedBy' = lockedBy,
+    panicked' = panicked,
     lastAction' = "subscribe",
   }
 
-  action subscribe(s: int, inside: bool): bool = subscribeWith(s, inside, true)
-
-  // Prototype A: watch synchronously even when the executor is lent.
-  action subscribeBugSyncInside(s: int, inside: bool): bool = subscribeWith(s, inside, false)
-
-  action unsubscribe(s: int, inside: bool): bool = all {
+  action unsubscribe(t: int, s: int): bool = all {
     started,
     subscribed.contains(s),
-    pending.length() < MAX_PENDING,
+    outbox.get(t).length() == 0,
     subscribed' = subscribed.exclude(Set(s)),
-    if (inside) all {
-      pending' = pending.append({ kind: Unregister, s: s }),
-      watched' = watched,
-    } else all {
-      pending' = pending,
-      watched' = watched.exclude(Set(s)),
-    },
+    outbox' = outbox.set(t, List({ kind: Unregister, s: s })),
     started' = started,
     alive' = alive,
+    watched' = watched,
+    pending' = pending,
     terminatedQ' = terminatedQ,
+    lockedBy' = lockedBy,
     panicked' = panicked,
     lastAction' = "unsubscribe",
   }
+
+  // C2: the caller posts its notice to the shard boundary. No lock.
+  action post(t: int): bool = all {
+    outbox.get(t).length() > 0,
+    pending.length() < MAX_PENDING,
+    pending' = pending.append(outbox.get(t).head()),
+    outbox' = outbox.set(t, List()),
+    started' = started,
+    alive' = alive,
+    subscribed' = subscribed,
+    watched' = watched,
+    terminatedQ' = terminatedQ,
+    lockedBy' = lockedBy,
+    panicked' = panicked,
+    lastAction' = "post",
+  }
+
+  // Broken shape C, first half: the caller takes the executor's lock to
+  // watch at once (Executor::try_lend), when no one else holds it.
+  action lockToWatchBug(t: int): bool = all {
+    outbox.get(t).length() > 0,
+    lockedBy == 0,
+    lockedBy' = t,
+    started' = started,
+    alive' = alive,
+    subscribed' = subscribed,
+    watched' = watched,
+    pending' = pending,
+    outbox' = outbox,
+    terminatedQ' = terminatedQ,
+    panicked' = panicked,
+    lastAction' = "lockToWatchBug",
+  }
+
+  // Broken shape C, second half: the watch or unwatch at once, then the
+  // lock is released.
+  action watchAndUnlockBug(t: int): bool = all {
+    lockedBy == t,
+    val n = outbox.get(t).head()
+    all {
+      watched' = if (n.kind == Register) watchedAfterWatch(n.s) else watched.exclude(Set(n.s)),
+      terminatedQ' = if (n.kind == Register) terminatedAfterWatch(n.s) else terminatedQ,
+    },
+    outbox' = outbox.set(t, List()),
+    lockedBy' = 0,
+    started' = started,
+    alive' = alive,
+    subscribed' = subscribed,
+    pending' = pending,
+    panicked' = panicked,
+    lastAction' = "watchAndUnlockBug",
+  }
+
+  // The thread that drives the system lends the executor for each of the
+  // steps below. While a caller holds the lock, that lend is refused.
+  val driverRefused = lockedBy != 0
 
   // An actor stops; its watcher (the unsubscriber) is told once, and the
   // watch is consumed.
@@ -149,7 +214,9 @@ module event_stream_unsubscriber {
     started' = started,
     subscribed' = subscribed,
     pending' = pending,
-    panicked' = panicked,
+    outbox' = outbox,
+    lockedBy' = lockedBy,
+    panicked' = (panicked or driverRefused),
     lastAction' = "stop",
   }
 
@@ -176,7 +243,9 @@ module event_stream_unsubscriber {
     started' = started,
     alive' = alive,
     subscribed' = subscribed,
-    panicked' = panicked,
+    outbox' = outbox,
+    lockedBy' = lockedBy,
+    panicked' = (panicked or driverRefused),
     lastAction' = "deliverNotice",
   }
 
@@ -197,34 +266,38 @@ module event_stream_unsubscriber {
     alive' = alive,
     watched' = watched,
     pending' = pending,
-    panicked' = panicked,
+    outbox' = outbox,
+    lockedBy' = lockedBy,
+    panicked' = (panicked or driverRefused),
     lastAction' = "deliverTerminated",
   }
 
-  action stepWith(recheckRegister: bool, recheckUnregister: bool, postWhenInside: bool): bool = {
+  action stepWith(recheckRegister: bool, recheckUnregister: bool, takeLock: bool): bool = {
     nondet s = SUBSCRIBERS.oneOf()
-    nondet inside = Set(true, false).oneOf()
+    nondet t = THREADS.oneOf()
     any {
       listenerSubscribesBeforeStart,
       startUnsubscriber,
-      subscribeWith(s, inside, postWhenInside),
-      unsubscribe(s, inside),
+      subscribe(t, s),
+      unsubscribe(t, s),
+      if (takeLock) any { lockToWatchBug(t), watchAndUnlockBug(t) } else post(t),
       stop(s),
       deliverNoticeWith(recheckRegister, recheckUnregister),
       deliverTerminated,
     }
   }
 
-  action step = stepWith(true, true, true)
+  action step = stepWith(true, true, false)
 
   // The broken versions, for `quint run --step=...` by hand (design §5).
-  action stepBugNoRegisterRecheck = stepWith(false, true, true)
-  action stepBugNoUnregisterRecheck = stepWith(true, false, true)
-  action stepBugSyncInside = stepWith(true, true, false)
+  action stepBugNoRegisterRecheck = stepWith(false, true, false)
+  action stepBugNoUnregisterRecheck = stepWith(true, false, false)
+  action stepBugLockToWatch = stepWith(true, true, true)
 
-  // Nothing is in flight: every posted notice and every Terminated has
-  // been delivered.
+  // Nothing is in flight: every table change has been posted, and every
+  // posted notice and every Terminated has been delivered.
   val quiescent = pending.length() == 0 and terminatedQ.length() == 0
+    and THREADS.forall(t => outbox.get(t).length() == 0) and lockedBy == 0
 
   // #431: a subscriber that stopped is no longer subscribed once the
   // notices are delivered.
@@ -234,20 +307,24 @@ module event_stream_unsubscriber {
   val liveSubscribersAreWatched = (started and quiescent) implies subscribed.intersect(alive).subseteq(watched)
 
   // The unsubscriber does not keep watching an actor that has no
-  // subscription left (Pekko unwatches on UnregisterIfNoMoreSubscribedChannels).
+  // subscription left. Pekko tolerates such an extra watch
+  // (EventStreamUnsubscriber.scala:28-33); the port keeps it out because the
+  // executor's watch table would hold it until the actor stops.
   val noWatchWithoutSubscription = (started and quiescent) implies watched.subseteq(subscribed)
 
   val watchedAreAlive = watched.subseteq(alive)
 
-  val noReentrantWatch = not(panicked)
+  // The thread that drives the system is never refused the executor.
+  val noRefusedLend = not(panicked)
 
   val invariant = noStoppedSubscriber and liveSubscribersAreWatched and noWatchWithoutSubscription
-    and watchedAreAlive and noReentrantWatch
+    and watchedAreAlive and noRefusedLend
 
   // Witnesses for `quint run --witnesses` (design §5 (b)).
   val sawStartUnsubscriber = lastAction == "startUnsubscriber"
   val sawListenerBeforeStart = lastAction == "listenerSubscribesBeforeStart"
-  val sawPostedNotice = pending.length() > 0
+  val sawPost = lastAction == "post"
+  val sawTwoThreadsInFlight = THREADS.forall(t => outbox.get(t).length() > 0)
   val sawDeliverNotice = lastAction == "deliverNotice"
   val sawDeliverTerminated = lastAction == "deliverTerminated"
   val sawStop = lastAction == "stop"
@@ -264,31 +341,25 @@ module event_stream_unsubscriber {
       .then(startUnsubscriber)
       .expect(watched == Set(LISTENER) and invariant)
 
-  // EventStreamSpec "unsubscribe an actor on its termination", from outside.
+  // EventStreamSpec "unsubscribe an actor on its termination".
   run stoppedSubscriberIsRemovedTest =
     init
       .then(startUnsubscriber)
-      .then(subscribe(1, false))
-      .then(stop(1))
-      .then(deliverTerminated)
-      .expect(subscribed == Set() and quiescent and invariant)
-
-  // A subscribe from pre_start posts the notice; the stop still removes it.
-  run subscribeFromInsideIsRemovedOnStopTest =
-    init
-      .then(startUnsubscriber)
-      .then(subscribe(1, true))
+      .then(subscribe(1, 1))
+      .then(post(1))
       .then(deliverNotice)
       .then(stop(1))
       .then(deliverTerminated)
-      .expect(subscribed == Set() and not(panicked) and invariant)
+      .expect(subscribed == Set() and quiescent and invariant)
 
   // EventStreamSpec "when it subscribes already in terminated state".
   run alreadyTerminatedSubscriberIsRemovedTest =
     init
       .then(startUnsubscriber)
       .then(stop(2))
-      .then(subscribe(2, false))
+      .then(subscribe(1, 2))
+      .then(post(1))
+      .then(deliverNotice)
       .then(deliverTerminated)
       .expect(subscribed == Set() and invariant)
 
@@ -296,39 +367,67 @@ module event_stream_unsubscriber {
   run stopBeforeTheRegisterIsDeliveredTest =
     init
       .then(startUnsubscriber)
-      .then(subscribe(1, true))
+      .then(subscribe(1, 1))
+      .then(post(1))
       .then(stop(1))
       .then(deliverNotice)
       .then(deliverTerminated)
       .expect(subscribed == Set() and invariant)
 
-  // (a) Without the recheck on Register, a posted Register that arrives
-  // after an unsubscribe leaves a watch with no subscription.
-  run bugNoRegisterRecheckLeaksAWatchTest =
+  // Two threads: an unsubscribe's table change, then a subscribe's, then the
+  // subscribe's post, then the unsubscribe's. The recheck keeps the watch.
+  run crossedNoticesKeepTheWatchTest =
     init
       .then(startUnsubscriber)
-      .then(subscribe(1, true))
-      .then(unsubscribe(1, false))
-      .then(deliverNoticeWith(false, true))
-      .expect(not(noWatchWithoutSubscription))
+      .then(subscribe(1, 1))
+      .then(post(1))
+      .then(deliverNotice)
+      .then(unsubscribe(2, 1))
+      .then(subscribe(1, 1))
+      .then(post(1))
+      .then(post(2))
+      .then(deliverNotice)
+      .then(deliverNotice)
+      .expect(watched == Set(1) and subscribed == Set(1) and invariant)
 
-  // (a) Without the recheck on Unregister, a posted Unregister that
-  // arrives after a new subscribe drops the watch, and the stopped
-  // subscriber stays subscribed (the #431 symptom).
+  // (a) Without the recheck on Unregister, the crossed notices drop the
+  // watch of a live subscriber, and its stop leaves it subscribed (#431).
   run bugNoUnregisterRecheckKeepsAStoppedSubscriberTest =
     init
       .then(startUnsubscriber)
-      .then(subscribe(1, false))
-      .then(unsubscribe(1, true))
-      .then(subscribe(1, false))
+      .then(subscribe(1, 1))
+      .then(post(1))
+      .then(deliverNotice)
+      .then(unsubscribe(2, 1))
+      .then(subscribe(1, 1))
+      .then(post(1))
+      .then(post(2))
+      .then(deliverNoticeWith(true, false))
       .then(deliverNoticeWith(true, false))
       .then(stop(1))
       .expect(not(noStoppedSubscriber))
 
-  // (a) Prototype A: a synchronous watch from inside the executor.
-  run bugSyncInsidePanicsTest =
+  // (a) Without the recheck on Register, a subscribe's notice that is
+  // posted after a later unsubscribe's leaves a watch with no subscription.
+  run bugNoRegisterRecheckLeaksAWatchTest =
     init
       .then(startUnsubscriber)
-      .then(subscribeBugSyncInside(1, true))
-      .expect(not(noReentrantWatch))
+      .then(subscribe(1, 1))
+      .then(unsubscribe(2, 1))
+      .then(post(2))
+      .then(post(1))
+      .then(deliverNoticeWith(false, true))
+      .then(deliverNoticeWith(false, true))
+      .expect(not(noWatchWithoutSubscription))
+
+  // (a) Shape C: a caller thread holds the executor's lock to watch at once
+  // while the driving thread delivers; the driver's lend is refused.
+  run bugLockToWatchRefusesTheDriverTest =
+    init
+      .then(listenerSubscribesBeforeStart)
+      .then(startUnsubscriber)
+      .then(subscribe(1, 1))
+      .then(lockToWatchBug(1))
+      .then(stop(2))
+      .expect(not(noRefusedLend))
 }
