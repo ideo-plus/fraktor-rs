@@ -84,12 +84,44 @@ def check_source(result: dict) -> tuple[str | None, str | None]:
     return tag, None
 
 
+def _target_row_text(text: str, node_id: str) -> list[str]:
+    """Split the ledger text into the blocks of the rows with this id.
+
+    Used only when PyYAML is unavailable: node rows start with
+    ``- id: <node_id>`` at the top level of the nodes list and run to
+    the next row or the end of the list.
+    """
+    import re
+
+    blocks = []
+    current = None
+    for line in text.splitlines():
+        if re.match(r"- ", line):
+            if current is not None:
+                blocks.append("\n".join(current))
+            current = [line] if line[2:].strip() == f"id: {node_id}" else None
+        elif re.match(r"[^ \t#]", line):
+            if current is not None:
+                blocks.append("\n".join(current))
+                current = None
+        elif current is not None:
+            current.append(line)
+    if current is not None:
+        blocks.append("\n".join(current))
+    return blocks
+
+
 def _recheck_node(node_id: str) -> str | None:
     """Run the shared static check on the current target row.
 
-    Returns a rejection detail, or None when the row passes. Ledgers
-    that the strict loader refuses are rejected when the exception
-    fields are involved; other refusals keep the legacy behaviour.
+    Returns a rejection detail, or None when the row passes. The
+    judgement is verify_red's: the target row must be the only row
+    with this id, it must pass the shared static check, and it must
+    carry no exception field (cases outside the main test file,
+    tests_not_counted, carried cases). A ledger that cannot be read
+    is rejected. Without PyYAML the same judgement is made from the
+    target row's own text only, so exception fields on other rows do
+    not block recording this row.
     """
     from pathlib import Path
 
@@ -100,31 +132,30 @@ def _recheck_node(node_id: str) -> str | None:
     try:
         nodes, error = ledger_case_check.load_ledger(verify_red.LEDGER)
     except ImportError:
-        # This step also runs without PyYAML. Without exception fields
-        # on the target row there is nothing to re-check; with them, the
-        # row cannot be verified in this launch and must not be recorded.
         try:
             text = open(verify_red.LEDGER, encoding="utf-8").read()
         except OSError:
             return None
-        if "cases_outside_test_file" in text or "tests_not_counted" in text:
+        blocks = _target_row_text(text, node_id)
+        if len(blocks) != 1:
+            return f"{node_id}: the ledger has {len(blocks)} rows with this id"
+        if any(key in blocks[0] for key in
+               ("cases_outside_test_file", "tests_not_counted", "carried")):
             return "the ledger cannot be re-checked without PyYAML"
         return None
     if error is not None:
-        try:
-            text = open(verify_red.LEDGER, encoding="utf-8").read()
-        except OSError:
-            text = ""
-        if "cases_outside_test_file" in text or "tests_not_counted" in text:
-            return error
-        return None
+        return error
     matches = ledger_case_check.find_node(nodes, node_id)
     if len(matches) != 1:
-        return None
+        return f"{node_id}: the ledger has {len(matches)} rows with this id"
     errors = ledger_case_check.check_nodes(
         matches, Path.cwd(), pekko_baseline.source_root())
     if errors:
         return "; ".join(errors)
+    if ledger_case_check.node_exceptions(matches[0]):
+        return (f"{node_id}: the row carries cases outside the main test file, "
+                "tests_not_counted or carried cases, so a raw cargo count "
+                "cannot be recorded automatically")
     return None
 
 

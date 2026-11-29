@@ -52,8 +52,10 @@ def classify_target(ledger_path, node_id, crate, test_file, repo_root, pekko_roo
     fails the shared static check or disagrees with the response, and
     manual_verification_required when the row is sound but its raw cargo
     count cannot be recorded automatically. A ledger the strict loader
-    refuses is rejected only when the exception fields are involved;
-    other refusals keep the legacy behaviour of the approval counters.
+    refuses is rejected when the exception fields are involved or when
+    the text is not parseable YAML at all; other refusals (duplicate
+    keys, aliases) keep the legacy behaviour of the approval counters,
+    which detect those problems themselves.
     """
     try:
         nodes, error = load_ledger(ledger_path)
@@ -65,6 +67,12 @@ def classify_target(ledger_path, node_id, crate, test_file, repo_root, pekko_roo
         except OSError:
             text = ""
         if OUTSIDE in text or NOT_COUNTED in text:
+            return "ledger_rejected", error
+        try:
+            import yaml
+
+            yaml.load(text, Loader=yaml.SafeLoader)
+        except yaml.YAMLError:
             return "ledger_rejected", error
         return None, ""
     matches = find_node(nodes, node_id)

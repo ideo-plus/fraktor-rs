@@ -309,7 +309,7 @@ steps:
     system_inputs:
       - type: command
         as: result
-        command: uv run python3 ledger/tools/record_already_green.py
+        command: uv run --with pyyaml python3 ledger/tools/record_already_green.py
         timeout_ms: 120000
         output: json
     rules:
