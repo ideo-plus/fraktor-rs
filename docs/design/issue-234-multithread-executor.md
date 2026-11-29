@@ -5475,8 +5475,9 @@ v2.0.0 のもの。設計を書いている間に #335（#416、72aa4b3）と #3
 `/user` と `/system` のガーディアンはアクターなので、上の「親」の行はガーディアンにも当たる：トップレベルへの `system.stop` は
 `StopChild` を経てガーディアンの `context.stop` を通り（`ActorSystem.scala:975-976`、`ActorRefProvider.scala:322-332`・`:357`）、
 `/user` の停止は `/user` の `terminate` の `:188` を通り、`/user` の戦略の all-for-one の Stop は `/user` のセルの中の `:565` を通る。
-どれもガーディアンの表に印を付ける（fraktor でどう扱うかは下の「ガーディアン」）。`/system` は、終了のフックを待つ間は別の
-`receive` に切り替わるが、そこでも `StopChild` は `context.stop` である（`ActorRefProvider.scala:345-368`）。
+どれもガーディアンの表に印を付ける（fraktor でどう扱うかは下の「ガーディアン」）。`/system` は通常時には `StopChild` を処理するが、
+終了フックを待つ間（terminating）は `Terminated` と `TerminationHookDone` だけを処理する（`ActorRefProvider.scala:326-329・345-368`）。
+ガーディアンの表の印は読む所が無いので、どちらの時点で受けても、印の効果として外から見える差は無い。
 
 印が消えるのは、親が子の終わりを処理したときである。原典で親が受けるのは `DeathWatchNotification`（`finishTerminate` が送る。
 `dungeon/FaultHandling.scala:263-264`）で、`systemInvoke` が `watchedActorTerminated` に渡し（`ActorCell.scala:531`）、相手が表の
@@ -5589,7 +5590,7 @@ workspace の全部（`cargo test --workspace --all-features`）は 1768 通る�
 | M2 | all-for-one の止める枝（`:3857-3859`） | K4 | **全部通る**（1507） |
 | M3 | 許しの無い Restart（`:3877`） | K5 | **全部通る**（1507） |
 | M4 | Stop（`:3880`） | K3（と、`one_for_one(0)` で `x` を作る形。`decide` が Stop を返すのでこの枝に来る） | **全部通る**（1507） |
-| M5 | `ActorContext::stop` | K1 | 5 本落ちる（`a_restart_of_one_child_keeps_the_other_child_stop_waiting`、`a_pre_restart_that_stops_its_child_and_panics_waits_for_the_child_before_restarting` など） |
+| M5 | `ActorContext::stop` | K1 | 6 本落ちる（`a_restart_of_one_child_keeps_the_other_child_stop_waiting`、`a_pre_restart_that_stops_its_child_and_panics_waits_for_the_child_before_restarting`、`an_actor_stopped_while_its_restart_waits_for_children_sees_dead_letters_in_post_stop` など） |
 
 判断の 3 つの枝（K3・K4・K5）の印の落ちは、今のテストでは見えない（案 C が全部のテストを通ったのも同じ理由である）。3 つを
 テストの担当に、壊さないための green として渡す（下）。`:3877` に届くのは、窓の有限な one-for-one だけである
@@ -5773,7 +5774,7 @@ K3〜K5 は、`g` が子の `Failed` を自分の `"boom"` より先に判断す
 再起動してから止められ、期待は成り立たない（A4 の実測：main でも案 A でも
 `["g:pre_restart", "g:post_restart", "x:pre_restart", "x:post_stop", "s:pre_restart", "s:post_stop", "s:post_restart", "y:post_stop", "x:post_restart", "x:post_stop"]`）。
 
-K1 と既定の `pre_restart` の K2 は、今のテストが確かめている（M5 で 5 本、M1 で 7 本落ちる）ので、足さなくてよい。K3〜K5 の期待は
+K1 と既定の `pre_restart` の K2 は、今のテストが確かめている（M5 で 6 本、M1 で 7 本落ちる）ので、足さなくてよい。K3〜K5 の期待は
 main 72aa4b3 と 860398c で実測した順である。原典が決めるのは「`g:post_restart` が止めた子の `post_stop` のあと」だけで（`:114` が
 待ち、最後の子の終わりの `:345-350` で後半に進む）、`s` の記録の位置は確かめない。X（`context.system().stop` を `receive` の中で
 呼ぶ）は書かない（#392）。
@@ -5786,7 +5787,7 @@ main 72aa4b3 と 860398c で実測した順である。原典が決めるのは�
 | M2：親の all-for-one の止める枝（`:4112`）を `stop` に戻す | K4 |
 | M3：許しの無い Restart（`:4131`）を `stop` に戻す | K5 |
 | M4：Stop（`:4134`）を `stop` に戻す | K3 |
-| M5：`ActorContext::stop` を `stop` に戻す | K1（と既存の 5 本） |
+| M5：`ActorContext::stop` を `stop` に戻す | K1（と既存の 6 本。増えた 1 本は `an_actor_stopped_while_its_restart_waits_for_children_sees_dead_letters_in_post_stop`） |
 | M6：`mark_dying` の「表がその子を持つか」（`:249` の `self.holds(child)`）を消す | R3 の `s:post_restart`（`s` が自分の子でない `x` を待ち続け、`s:post_restart` が来ない。既存の 2 本も落ちる） |
 | M7：`stop_from_context` が、持ち主でなく相手の親の表に印を付ける | R2・R3 |
 
