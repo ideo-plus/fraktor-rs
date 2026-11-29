@@ -254,3 +254,10 @@ fn allows_creation_with_a_specified_supervisor_and_a_name() {
   assert_started_under(&mut spec, &fsm, &seen, &parent, "supervisedFsmActor");
   spec.terminate();
 }
+
+#[test]
+fn set_state_control_accepts_the_original_fields() {
+  use fraktor_actor::kernel::actor::test_support::FsmControl;
+
+  let _: FsmControl<u8, ()> = FsmControl::SetState { sequence: 1, state: Some(2), data: None, timeout: None };
+}

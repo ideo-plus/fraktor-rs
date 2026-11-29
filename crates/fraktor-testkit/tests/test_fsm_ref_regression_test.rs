@@ -195,21 +195,21 @@ fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 #[derive(Clone)]
-struct ManualClock(Arc<AtomicU64>);
+struct ManualClock(Arc<Mutex<Duration>>);
 
 impl ManualClock {
   fn new() -> Self {
-    Self(Arc::new(AtomicU64::new(Duration::from_secs(1).as_nanos() as u64)))
+    Self(Arc::new(Mutex::new(Duration::from_secs(1))))
   }
 
   fn advance(&self, by: Duration) {
-    self.0.fetch_add(by.as_nanos() as u64, Ordering::SeqCst);
+    *self.0.lock().unwrap() += by;
   }
 }
 
 impl Clock for ManualClock {
   fn monotonic(&self) -> Duration {
-    Duration::from_nanos(self.0.load(Ordering::SeqCst))
+    *self.0.lock().unwrap()
   }
 }
 
@@ -1094,6 +1094,31 @@ fn a_stop_leaves_the_earlier_state_timer_to_reach_dead_letters_from_the_machine(
   assert_eq!(*letters.lock().unwrap(), expected);
   world.advance(millis(1_000));
   assert_eq!(*letters.lock().unwrap(), expected);
+}
+
+#[test]
+fn stop_cancels_the_previous_state_timer_after_deadline_overflow() {
+  let mut world = ClockWorld::with_deadlines(None);
+  let machine = world.fsm.actor_ref();
+  let recipient = machine.clone();
+  let count = Arc::new(AtomicU64::new(0));
+  let deliveries = count.clone();
+  let collector = world.system.function_ref("collector", move |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<DeadLetter>().is_some_and(|letter| letter.recipient() == &recipient) {
+      deliveries.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  world.system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribes");
+
+  world.advance(Duration::MAX - Duration::from_secs(1) - world.clock.monotonic());
+  world.fsm.set_state(Some(1), None, Some(millis(100)));
+  world.fsm.set_state(Some(1), None, Some(Duration::from_secs(2)));
+  world.system.stop(&machine);
+  world.settle();
+  assert!(world.system.is_actor_terminated(&machine));
+
+  world.advance(millis(100));
+  assert_eq!(count.load(Ordering::SeqCst), 0);
 }
 
 // `FSM.scala:895-912`: a default over the limit throws in the caller once the
