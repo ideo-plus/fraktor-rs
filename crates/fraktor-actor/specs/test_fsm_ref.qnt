@@ -63,6 +63,8 @@ module test_fsm_ref {
   pure val InitState = 1
   // The states a machine may start in: one with a state function and
   // one without.
+  // From 9, sendEvent models fraktor reaching when_unhandled (#448).
+  // Pekko FSM.scala:864 fails the state-function lookup before that handler.
   pure val StartStates = Set(1, 9)
   pure val InitData = 0
   pure val NoName = "-"
@@ -239,7 +241,9 @@ module test_fsm_ref {
 
   // `set_state` after #390: the caller runs the move and decides the
   // panic in the same call, from the snapshot, which the move it has
-  // just run leaves equal to the machine's state (I1).
+  // just run leaves equal to the machine's state (I1). With no explicit
+  // target the name stays fixed, so I11 cannot distinguish reading the
+  // snapshot before this atomic move from reading it afterwards.
   action setStateWith(
     useName: bool, name: int, useData: bool, nextData: int, withTimeout: bool, over: bool,
   ): bool = all {
@@ -570,7 +574,7 @@ module test_fsm_ref {
   val witMovedAndPanicked = lastCall == "moved-panicked"
   val witMovedWithoutPanic = lastCall == "moved"
   val witStayed = lastCall == "stayed"
-  val witLeftNineByEvent = startState == 9 and state != 9
+  val witLeftStartStateNine = startState == 9 and state != 9
   // ... and the existing branches still happen with the new start state.
   val witTimerStarted = timers != Map()
   val witNamedMarkIssued = namedMarks != Set()
