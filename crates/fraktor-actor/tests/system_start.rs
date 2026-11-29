@@ -901,6 +901,36 @@ fn debug_publisher_returns_while_a_second_driver_holds_the_executor() {
   });
 }
 
+fn panic_on_first_watching<const N: usize>(
+  system: &mut ActorSystem,
+  stream: &EventStream,
+  target: &ActorRef,
+  names: [&str; N],
+) -> Arc<Mutex<[usize; N]>> {
+  let prefix = format!("watching {} ", target.path());
+  let deliveries = Arc::new(Mutex::new([0; N]));
+  for (index, name) in names.into_iter().enumerate() {
+    let prefix = prefix.clone();
+    let counts = deliveries.clone();
+    let recipient = system.function_ref(name, move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with(&prefix)) {
+        let first = {
+          let mut counts = counts.lock().unwrap();
+          let first = *counts == [0; N];
+          counts[index] += 1;
+          first
+        };
+        if first {
+          panic!("first watching recipient failed");
+        }
+      }
+    });
+    stream.subscribe(Some(recipient), EventClass::of::<Debug>()).unwrap();
+  }
+  system.run_until_idle();
+  deliveries
+}
+
 #[test]
 fn watching_resumes_at_each_unsent_recipient_after_a_subscriber_panics() {
   within_debug_deadline(|| {
@@ -908,27 +938,7 @@ fn watching_resumes_at_each_unsent_recipient_after_a_subscriber_panics() {
     let stream = EventStream::new(system.downgrade(), true);
     stream.start_unsubscriber();
     let target = system.actor_of(echo_actor_props());
-    let prefix = format!("watching {} ", target.path());
-    let deliveries = Arc::new(Mutex::new([0; 3]));
-    for (index, name) in ["one", "two", "three"].into_iter().enumerate() {
-      let prefix = prefix.clone();
-      let counts = deliveries.clone();
-      let recipient = system.function_ref(name, move |_: &ActorRef, message: Message| {
-        if message.downcast_ref::<Debug>().is_some_and(|event| event.message().starts_with(&prefix)) {
-          let first = {
-            let mut counts = counts.lock().unwrap();
-            let first = *counts == [0; 3];
-            counts[index] += 1;
-            first
-          };
-          if first {
-            panic!("first watching recipient failed");
-          }
-        }
-      });
-      stream.subscribe(Some(recipient), EventClass::of::<Debug>()).unwrap();
-    }
-    system.run_until_idle();
+    let deliveries = panic_on_first_watching(&mut system, &stream, &target, ["one", "two", "three"]);
     let class = EventClass::of::<i32>();
     stream.subscribe(Some(target.clone()), class).unwrap();
     let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
@@ -957,4 +967,79 @@ fn terminating_during_watching_discards_later_registers() {
       assert!(watch_events(&logs, &target).is_empty(), "termination must discard the waiting Register");
     }
   });
+}
+
+#[test]
+fn terminate_closes_peer_before_dropping_held_function_ref() {
+  struct SendOnDrop {
+    peer: ActorRef,
+    dropped: Arc<AtomicBool>,
+  }
+
+  impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+      self.dropped.store(true, Ordering::SeqCst);
+      self.peer.tell(1_i32, self.peer.clone());
+    }
+  }
+
+  within_debug_deadline(|| {
+    let mut system = ActorSystem::new("CloseBeforeDrop", Arc::new(ChannelBoundary::new()));
+    let first = PausedWatching::start(&mut system, false);
+    let deliveries = Arc::new(AtomicUsize::new(0));
+    let count = deliveries.clone();
+    let peer = system.function_ref("peer", move |_: &ActorRef, _: Message| {
+      count.fetch_add(1, Ordering::SeqCst);
+    });
+    let dropped = Arc::new(AtomicBool::new(false));
+    let captured = SendOnDrop { peer, dropped: dropped.clone() };
+    let held = system.function_ref("held", move |_: &ActorRef, _: Message| {
+      let _capture = &captured;
+    });
+    first.stream.subscribe(Some(held.clone()), EventClass::of::<i32>()).unwrap();
+    assert!(!system.run_one());
+    first.stream.unsubscribe_all(Some(held.clone())).unwrap();
+    assert!(!system.run_one());
+    system.stop(&held);
+    drop(held);
+    assert!(!dropped.load(Ordering::SeqCst));
+    system.terminate();
+    assert!(system.is_terminated());
+    assert!(dropped.load(Ordering::SeqCst));
+    first.release().unwrap();
+    assert_eq!(deliveries.load(Ordering::SeqCst), 0, "peer received a message during termination");
+  });
+}
+
+fn step_after_watching_panic(use_weak: bool, queue_echo: bool) -> (bool, usize) {
+  let mut system = ActorSystem::new("ResumeStep", Arc::new(ChannelBoundary::new()));
+  let weak = system.downgrade();
+  let stream = EventStream::new(weak.clone(), true);
+  stream.start_unsubscriber();
+  let target = system.actor_of(echo_actor_props());
+  let replies = Arc::new(AtomicUsize::new(0));
+  let count = replies.clone();
+  let reply = system.function_ref("reply", move |_: &ActorRef, _: Message| {
+    count.fetch_add(1, Ordering::SeqCst);
+  });
+  let attempts = panic_on_first_watching(&mut system, &stream, &target, ["one", "two"]);
+  stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap();
+  let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_one())).unwrap_err();
+  assert_eq!(cause.downcast_ref::<&str>(), Some(&"first watching recipient failed"));
+  if queue_echo {
+    target.tell(1_i32, reply);
+  }
+  let delivered = if use_weak { weak.run_one() } else { system.run_one() };
+  assert_eq!(*attempts.lock().unwrap(), [1, 1]);
+  (delivered, replies.load(Ordering::SeqCst))
+}
+
+#[test]
+fn run_one_resuming_debug_only_reports_no_delivery() {
+  assert_eq!([false, true].map(|weak| step_after_watching_panic(weak, false)), [(false, 0); 2]);
+}
+
+#[test]
+fn run_one_resuming_debug_with_a_queued_message_delivers_it() {
+  assert_eq!([false, true].map(|weak| step_after_watching_panic(weak, true)), [(true, 1); 2]);
 }
