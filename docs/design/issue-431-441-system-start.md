@@ -730,3 +730,33 @@ f3176c6 では、`Executor::deliver` が `UnsubscriberNotice` を受け取ると
 muse は `Executor::run_task` からこの発行要求を返し、`run_until_idle` の内部ループを要求が出たところでいったん抜け、発行後に排出を再開する。空になるまで各通常配送のたびに借用し直す必要はない。`run_one` は通知の Envelope 一通を配送したものとして true を返す。いずれも debug 無効時の通常配送に Arc の複製を加えず、セルとメールボックスは executor の単独所有のままにする（#234）。初期登録・重複登録の件数と登録直後の全解除の順序は §11 の既存テストで確かめる。
 
 **run_one の rustdoc。** `ActorSystem::run_one` と `WeakActorSystem::run_one` の false の説明を “Returns false if this call delivered neither a normal message nor an envelope.” とする。冒頭の poll 後に pre_start が通知を積み、初回が false、次回が true になる既存の例を残す。
+
+### fix7（試作で決めた Debug の発行の形）
+
+**案 A を採用する。** Register を受けた unsubscriber は Debug の宛先を確定し、executor の借用を返してから順に送る。最後の送信後に watch を適用する。全解除後の Unregister も発行後に unwatch する。同じ unsubscriber の次の通知は、先行通知の watch 変更が終わるまで待つ。別の unsubscriber の通知と通常の手紙はその間も配送できる。Pekko v2.0.0 の専用 actor における受信順と発行順（EventStreamUnsubscriber.scala 39–57、83–90）を、手動で駆動する Rust の系でこのように保つ。
+
+比較したもう一案では、受信時に宛先の一覧を取り、その回で watch を適用し、借用を返してから一覧へ送った。購読者が panic した後も既定 stream は動いたが、先行 Register のコールバックを止めると同じ購読者が unwatching を watching より先に受けた。また、3 宛先の最初で panic すると、再排出しても届いたのは 1 件だった。宛先を決めた時点と、その宛先に送った時点は区別する必要がある。
+
+試作の workspace 検査は A が 1,865 件成功、C が 1,860 件成功・5 件失敗（双方 2 件 ignored）。終了の追加ケースを含む一時テストは A が 7/7、C が 3/7 だった。Debug 無効で 10 万件を排出した中央値（通常配送／登録通知）は、起点が 7.812／9.349 ms、A が 6.993／9.333 ms（各 9 標本）。
+
+#### muse への申し送り
+
+1. Debug 有効時だけ、発行中の unsubscriber に、適用待ちの watch 変更、未送信の宛先、後続通知の FIFO を対応づける。Register は初期登録・重複を含めて毎回発行する。Unregister は処理時に購読が残っていれば何もしない。Debug 無効なら既存の通知配送で watch／unwatch を完了する。
+2. 宛先を一つ取り除き、bus、宛先列、executor のロックをすべて返してから既存の tell を呼ぶ。送信中の guard は dispatcher を弱く参照する。購読者が unwind したら元の panic は呼び手へ返し、guard は未送信の宛先から再開する仕事、または最後の watch 変更だけを dispatcher の先頭へ積む。失敗した宛先への再送はしない。閉じた dispatcher は投入を拒み、仕事とその参照を解放する。
+3. 全宛先への送信が普通に戻ったら、一度だけ待たずに executor を借り、同じ呼び出しで watch 変更を終える。適用時の購読状態を再確認する。終了済みなら破棄する。既に別の運転が借りていれば guard に完了を預ける。その場合、発行した側の drain はここで戻り、次に dispatcher を駆動する側が完了を処理する。弱い入口は呼び出しの間、最初に upgrade した executor を保持する。発行後に drain を続けるときも、次の借用が競合すればそこで戻る。初回の借用は従来の契約を保ち、終了処理と unwind の扱いは lend と共通化する。
+4. 完了時に後続 FIFO を逆から手動キューの先頭へ戻す。先に境界から poll されて手動キューにいる通知より先に並ぶ。通常終了まで常に完了を別の仕事にすると、余分な poll が入る。試作ではこの形で EventStreamSpec の自動解除が落ちたため、借用できた回はその場で完了する。
+5. `stop_all` は待機中の Envelope と未送信宛先をその場で解放し、dispatcher を閉じる。実行中のコールバックが後で戻っても完了処理でキューを開き直さない。宛先の所有は発行中だけで、セル・メールボックスの所有形は #234 のまま。通常配送と Debug 無効の通知には発行待ちの探索、宛先列の確保、Arc 複製を加えない。
+6. `run_one` は Register／Unregister の配送を一通と数える。発行中の同じ unsubscriber の通知を預けただけの回は他の ready な仕事を試す。保留を解く内部処理だけでは true を返さない。強・弱の両入口で、発行中の同期ハンドラから同じ系を利用できるようにする。
+
+#### テストの書き手への申し送り
+
+| 固定する入力 | 観測する出力 |
+| --- | --- |
+| G の watching を止め、A を登録して step、通常配送と B の登録を入れて step、G を解放して drain | 同じ購読者が G → A → B を各 1 回受ける。 |
+| Debug 有効の別 stream を止めたまま、既定 stream の登録、排出、対象 stop、再排出 | 発行を再開する前に既定 stream の明示解除が false。 |
+| 61b9245 の panic と、同一 stream の 3 宛先で先頭が一度だけ panic する場合 | 元の panic が戻る。再排出すると残り 2 宛先へ届き、対象の停止で自動解除される。 |
+| 第一の発行中、第二の運転を通常配送の返信ハンドラで停止。第一を先に解放 | 弱い run_one・run_until_idle が戻る。第二を解放した後、再排出で対象の watch と自動解除が効く。 |
+| 発行要求を取り出したまま、同じ unsubscriber の次の Envelope を預けて stop_all | 発行元を再開する前に Envelope だけが保持していた送信元の弱参照を upgrade できなくなる。再開後の step は false。別 bus の通知でも送信元の解放を検査する。 |
+| 発行元を止めたまま後続 Register を step し、公開 API で terminate | 弱い run_one・run_until_idle のどちらも解放後に戻り、後続 watching は 0 件、次の step は false。 |
+
+4d9893a の再購読、Register／全解除の順、弱い両入口の drop、guardian の watch 2 種を保つ。system_start の再入・初期登録・重複・step の境界に加え、event_stream_spec の停止時自動解除も発行順の受け入れ条件とする。
