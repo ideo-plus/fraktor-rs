@@ -173,6 +173,7 @@ const I64_MAX_NANOS: Duration = Duration::from_nanos(i64::MAX as u64);
 /// The state with no state function.
 const NOWHERE: u8 = 9;
 
+// #388: Pekko's message has no prefix. The port puts one in front of it.
 fn too_far(prefix: &str) -> String {
   format!(
     "{prefix}: Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] \
@@ -592,6 +593,8 @@ fn a_function_reference_reads_the_machine() {
 }
 
 // TestFSMRef.scala:71 and FSM.scala:886-912: setState transitions before scheduling.
+// The `FSM state timeout: ` prefix expected of the panic over the limit is the
+// port's own (#388).
 fn caller_panic(call: impl FnOnce()) -> String {
   panic_text(catch_unwind(AssertUnwindSafe(call)).expect_err("expected a panic on the calling thread"))
 }
@@ -656,8 +659,9 @@ fn set_state_after_a_self_stop_reports_termination() {
 
 type TimerDeliveries = Arc<Mutex<Vec<ActorRef>>>;
 
-// FSM.scala:596-605,625,895-899: the reservation happens inside the handler,
-// even if it throws. The timer delivers its payload with deadLetters as sender.
+// FSM.scala:141-149,596-605,625,895-899: the reservation happens inside the
+// handler, even if it throws. The timer delivers its payload with deadLetters as
+// sender, as `Timer.schedule` calls `scheduleOnce` without one.
 fn transition_timer(deliveries: TimerDeliveries, fail: bool) -> Fsm<u8, ()> {
   let mut machine = Fsm::new();
   machine.start_with(1, ());
@@ -765,6 +769,8 @@ fn set_state_while_another_thread_runs_receive_reports_contention() {
 }
 
 // The default ShardBoundary clock returns None. Pekko has no clockless system.
+// The expectations on it come from docs/design/issue-181-testfsmref.md, section
+// 10.4 (item 2) and section 10.7 (item 10).
 struct Clockless(ChannelBoundary);
 
 impl fraktor_actor::kernel::executor::ShardBoundary for Clockless {
@@ -808,6 +814,30 @@ fn clockless_timer_reports_the_missing_clock_after_transition() {
 #[test]
 fn clockless_timer_preserves_the_transition_failure() {
   check_clockless_transition(true, "boom after timer", 1);
+}
+
+// Pekko has no clockless system, so the expectation comes from
+// docs/design/issue-181-testfsmref.md, section 10.4 (item 2: the registration
+// reports an error) and section 10.7 (item 10: the caller receives it). A timer
+// that could not be registered never fires, so it must not read as active, on
+// return or after a later `set_state`.
+#[test]
+fn clockless_timer_that_failed_to_register_is_not_active() {
+  let mut system = ActorSystem::with_failure_catcher(
+    SPEC_SYSTEM_NAME,
+    Arc::new(Clockless(ChannelBoundary::new())),
+    Arc::new(UnwindCatcher),
+  );
+  let fsm = TestFsmRef::new(&mut system, || transition_timer(TimerDeliveries::default(), false));
+  assert_eq!(
+    caller_panic(|| fsm.set_state(Some(2), None, None)),
+    "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none"
+  );
+  assert_eq!(fsm.state_name(), 2);
+  assert!(!fsm.is_timer_active("s"), "the timer that failed to register reads as active on return");
+  fsm.set_state(Some(1), None, None);
+  assert_eq!(fsm.state_name(), 1);
+  assert!(!fsm.is_timer_active("s"), "the timer that failed to register reads as active after a later set_state");
 }
 
 // TestFSMRefSpec.scala:38-43, "A TestFSMRef must allow access to state data".
