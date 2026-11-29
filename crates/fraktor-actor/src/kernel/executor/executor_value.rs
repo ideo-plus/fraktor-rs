@@ -1198,12 +1198,23 @@ impl Executor {
     }
   }
 
-  fn insert_fsm_timer(&mut self, key: ActorKey, slot: FsmTimerSlot, request: FsmTimerRequest) {
+  fn insert_fsm_timer(
+    &mut self,
+    key: ActorKey,
+    slot: FsmTimerSlot,
+    request: FsmTimerRequest,
+  ) -> Result<(), alloc::string::String> {
     let FsmTimerRequest { mode, message, delay, instance_id, generation, sender } = request;
     self.remove_fsm_timer(key, &slot);
-    if self.now_opt().is_none() {
-      panic!("FSM timer: a finite FSM timer needs a monotonic clock, but this system has none");
-    }
+    // The clock is read once, here, and a system without one reports
+    // the failure to the caller instead of panicking: a caller that
+    // is already unwinding must be able to keep its original panic,
+    // and a second read could disagree with the first.
+    let Some(now) = self.now_opt() else {
+      return Err(alloc::string::String::from(
+        "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none",
+      ));
+    };
     if delay == Duration::ZERO {
       // A zero delay runs on the spot in the original's scheduler and
       // its task cannot be cancelled, so the mark goes to the mailbox
@@ -1212,13 +1223,13 @@ impl Executor {
       // during `pre_start` is queued before anything a check after
       // the creation sends.
       let Some(entry) = self.actors.get(&key) else {
-        return;
+        return Ok(());
       };
       let target = entry.self_ref.clone();
       if message == POISON_PILL || message.is::<Kill>() {
         let sender = self.dead_letters();
         self.send(sender, &target, message);
-        return;
+        return Ok(());
       }
       let mark = match &slot {
         | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
@@ -1226,14 +1237,13 @@ impl Executor {
       };
       let sender = sender.unwrap_or_else(|| target.clone());
       self.send(sender, &target, Message::new(mark));
-      return;
+      return Ok(());
     }
-    let now = self.now_opt().expect("checked above");
     let Some(deadline) = now.checked_add(delay) else {
-      return;
+      return Ok(());
     };
     let Some(entry) = self.actors.get(&key) else {
-      return;
+      return Ok(());
     };
     let target = entry.self_ref.clone();
     self.timer_seq += 1;
@@ -1243,16 +1253,28 @@ impl Executor {
       FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, sender, target },
     );
     self.fsm_timer_index.insert((deadline, seq), (key, slot));
+    Ok(())
   }
 
   /// Registers a named FSM timer of `key`'s actor.
-  pub(crate) fn schedule_fsm_named_timer(&mut self, key: ActorKey, name: &str, request: FsmTimerRequest) {
+  pub(crate) fn schedule_fsm_named_timer(
+    &mut self,
+    key: ActorKey,
+    name: &str,
+    request: FsmTimerRequest,
+  ) -> Result<(), alloc::string::String> {
     let slot = FsmTimerSlot::Named { instance_id: request.instance_id, name: name.to_string() };
-    self.insert_fsm_timer(key, slot, request);
+    self.insert_fsm_timer(key, slot, request)
   }
 
   /// Registers the state timer of `key`'s actor.
-  pub(crate) fn schedule_fsm_state_timer(&mut self, key: ActorKey, generation: u64, delay: Duration, instance_id: u64) {
+  pub(crate) fn schedule_fsm_state_timer(
+    &mut self,
+    key: ActorKey,
+    generation: u64,
+    delay: Duration,
+    instance_id: u64,
+  ) -> Result<(), alloc::string::String> {
     let request = FsmTimerRequest {
       mode: FsmTimerMode::Single,
       message: Message::new(crate::kernel::actor::StateTimeout),
@@ -1261,7 +1283,7 @@ impl Executor {
       generation,
       sender: None,
     };
-    self.insert_fsm_timer(key, FsmTimerSlot::State, request);
+    self.insert_fsm_timer(key, FsmTimerSlot::State, request)
   }
 
   /// Cancels a named FSM timer of `key`'s actor.
