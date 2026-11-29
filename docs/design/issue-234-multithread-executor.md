@@ -5436,10 +5436,27 @@ v2.0.0 のもの。設計を書いている間に #335（#416、72aa4b3）と #3
 **原典の振る舞い**：
 
 印（`toDie`）を立てるのは `Children.stop`（`dungeon/Children.scala:132-145`）だけで、呼び手のセルの子の表が相手を持つときに限る
-（`:133` の `childrenRefs.getByRef(actor).isDefined`）。印のあとで相手に `Terminate` を送る（`:144` の `stop()`、
-`dungeon/Dispatch.scala:168-170`）。表は、普通の形から `TerminatingChildrenContainer(c, Set(actor), UserRequest)` になり
-（`dungeon/ChildrenContainer.scala:140`）、すでに印があれば足す（`:203`）。`RepointableRef` で開始の前なら印を付けない
-（`Children.scala:139-142`）。`RepointableRef` は `system.actorOf` が作るトップレベルだけで、子は `LocalActorRef` である。
+（`:133` の `childrenRefs.getByRef(actor).isDefined`）。表が「持つ」とは、名前で引いた行が `ChildRestartStats` で、その `child` が
+相手と等しいことである（`dungeon/ChildrenContainer.scala:129-132`・`:192-195`）。同じ名前の予約（`ChildNameReserved`）や、同じ名前の
+別の個体は持たない。照合は外側の 1 回だけで、印は CAS の繰り返しで書く（`Children.scala:134-137`。競合すれば、その時点の表から
+`shallDie` を計算し直す。`:156-157`）。照合の成否にかかわらず、そのあとで相手に `Terminate` を送る（`:144` の `stop()` は `if` の
+外、`dungeon/Dispatch.scala:168-170`）。
+
+表の変わり方（`ChildrenContainer.scala`）：普通の表（`NormalChildrenContainer`）は、最初の印で
+`TerminatingChildrenContainer(c, Set(actor), UserRequest)` になる（`:140`）。すでに `TerminatingChildrenContainer` なら、印を足すだけで、
+待つ理由（`UserRequest`、`Creation`、`Recreation`、`Termination`）はそのまま保つ（`:203`）。子のいない空の表と、止まり終えた表
+（`TerminatedChildrenContainer`）は、`getByRef` が空なので印を付けない（`:78-111`。`:87` の `shallDie` も表を変えない）。同じ子を
+2 回止めると、印は集合なので 1 件のままだが、`stop()` は 2 回とも呼ぶ。受け手の `terminate` は、すでに止まる途中でも子への
+`children.foreach(stop)` を繰り返し、suspend だけを足さない（`dungeon/FaultHandling.scala:180-211` の `wasTerminating`）。fraktor の
+`handle_terminate` は、止まる途中なら何もせずに返る（`executor_value.rs:2489-2491`）。外から見える差は無い（既存のテストは、2 回の
+停止でもフックと通知が 1 回になることを確かめている。`executor_value_test.rs:2380-2403`）。
+
+開始の前の条件：相手が `RepointableRef` で、その中身が `UnstartedCell` の間は印を付けない（`Children.scala:139-142`、
+`RepointableActorRef.scala:156-160`。`isStarted` が見るのは中身のセルの種類で、利用者の `preStart` が終わったかではない）。
+`RepointableActorRef` を作るのは、非同期の生成（`ActorRefProvider.scala:718-720`。`system.actorOf` が通る `attachChild` の
+`async = true`、`Children.scala:63-66`）とルーター（`routing/RoutedActorRef.scala:46`、`ActorRefProvider.scala:754`。ルーターは子でも
+これになる）である。ルーターでない普通の `context.actorOf` は `LocalActorRef`（`Children.scala:59-62` の `async = false`）。fraktor の
+生成は、表に入れる時点でセルと `Create` が揃っている（`UnstartedCell` に当たる窓が無い）ので、この条件は写さない。
 
 | 誰が | いつ（すべて呼び手自身の実行） | 原典の行 | 印 |
 |:---|:---|:---|:---|
@@ -5448,14 +5465,27 @@ v2.0.0 のもの。設計を書いている間に #335（#416、72aa4b3）と #3
 | 親 | `terminate` | `dungeon/FaultHandling.scala:188` | 付く（子のすべて） |
 | 親 | `faultCreate` | `dungeon/FaultHandling.scala:166` | 付く（子のすべて） |
 | 親 | 判断の Stop。Restart の許しが出なかったときも同じ枝 | `actor/FaultHandling.scala:565`（all-for-one）、`:677`（one-for-one） | 付く |
+| 親 | 緊急停止（失敗の扱いの中でさらに投げたとき） | `dungeon/FaultHandling.scala:235-243`（`:242` の `children.foreach(stop)`） | 付く（子のすべて） |
 | `/user`、`/system` | `StopChild`（トップレベルへの `system.stop`） | `ActorSystem.scala:975-976`、`ActorRefProvider.scala:328`・`:357` | 付く（ガーディアンの表） |
 | 止まるアクター自身 | `context.stop(self)` | `Children.scala:133`（自分の表に自分はいない） | 付かない |
 | ほかのアクター | `context.stop(x)`（`x` が自分の子でない） | `Children.scala:133` | 付かない |
 | 実行の外 | `system.stop(x)`（`x` がトップレベルでない） | `ActorSystem.scala:977`（`actor.stop()` だけ） | 付かない |
 | 止まるアクター自身 | `PoisonPill` | `ActorCell.scala:595`（`self.stop()`） | 付かない |
 
-印が消えるのは、親が子の `ChildTerminated` を処理したときである（`Children.scala:246-263`、`ChildrenContainer.scala:181-188`。
-最後の 1 つで、理由に応じて普通の形か `TerminatedChildrenContainer` に戻る）。
+`/user` と `/system` のガーディアンはアクターなので、上の「親」の行はガーディアンにも当たる：トップレベルへの `system.stop` は
+`StopChild` を経てガーディアンの `context.stop` を通り（`ActorSystem.scala:975-976`、`ActorRefProvider.scala:322-332`・`:357`）、
+`/user` の停止は `/user` の `terminate` の `:188` を通り、`/user` の戦略の all-for-one の Stop は `/user` のセルの中の `:565` を通る。
+どれもガーディアンの表に印を付ける（fraktor でどう扱うかは下の「ガーディアン」）。`/system` は、終了のフックを待つ間は別の
+`receive` に切り替わるが、そこでも `StopChild` は `context.stop` である（`ActorRefProvider.scala:345-368`）。
+
+印が消えるのは、親が子の終わりを処理したときである。原典で親が受けるのは `DeathWatchNotification`（`finishTerminate` が送る。
+`dungeon/FaultHandling.scala:263-264`）で、`systemInvoke` が `watchedActorTerminated` に渡し（`ActorCell.scala:531`）、相手が表の
+同じ子なら `handleChildTerminated` に進む（`dungeon/DeathWatch.scala:100-115`。`:115` の `getByRef`）。fraktor の
+`SystemMessage::ChildTerminated` はこの道に当たる。`removeChildAndGetStateChange`（`Children.scala:246-263`）が表から外し、最後の
+印の子で、待つ理由が `Termination` なら止まり終えた表（`TerminatedChildrenContainer`）に、ほかの理由なら残りの子と予約からなる
+普通の表（何も残らなければ空の表。`ChildrenContainer.scala:157-160`）に戻り（`:181-188`）、理由に応じて後半へ進む（`:345-350`）。
+子が初めからいない `terminate` は、印を付けずに止まり終えた表にして、その場で `finishTerminate`（`postStop`）に進む
+（`dungeon/FaultHandling.scala:200-210`）。
 
 印を読む所と、それで変わること：
 
@@ -5465,17 +5495,22 @@ v2.0.0 のもの。設計を書いている間に #335（#416、72aa4b3）と #3
   子のすべてに印を付ける（`:166`、`:188`）ので、前からある印の有無は結果を変えない。見える差が出るのは、子を残す `preRestart`
   の再起動だけである
 - **待つ間のメッセージ**：`Recreation` で待つ間は `calculateState` が状態 2 になり（`ActorCell.scala:501-504`、
-  `Children.scala:203-206`）、`Recreate`、`Suspend`、`Failed` を取っておく（`ActorCell.scala:515-520`、
-  `dispatch/sysmsg/SystemMessage.scala:231`・`:236`・`:274-277`）。メールボックスは suspend されたままで、通常のメッセージを取らない。
-  最後の印の子の `ChildTerminated` で `finishRecreate` に進む（`dungeon/FaultHandling.scala:345-350`）
+  `Children.scala:203-206`）、`Recreate`、`Suspend`、`Resume`、`Failed` を取っておく（`ActorCell.scala:515-520`、
+  `dispatch/sysmsg/SystemMessage.scala:231`・`:236`・`:241-242`・`:274-277`）。メールボックスは suspend されたままで、通常のメッセージを
+  取らない。最後の印の子の終わりで `finishRecreate` に進む（`dungeon/FaultHandling.scala:345-350`）。印があるだけの状態
+  （`UserRequest`）は待つ理由ではない：`isNormal` が真で（`ChildrenContainer.scala:219`）、`waitingForChildrenOrNull` は `null`
+  （`Children.scala:203-206`。`UserRequest` は `WaitingForChildren` でない、`ChildrenContainer.scala:55-60`）なので、状態 2 にはならず、
+  再起動の前半にも進める。`faultRecreate` の `:114` が理由を `Recreation` に変えたときから待つ
 - **生き残り**：`finishRecreate` の生き残りは、その時点の表の子のすべてである（`:280`。止まる途中の子も含む）。待たなかった、
   親でない呼び手に止められた子も `Recreate` を受ける（`:293-297`）。その子は `Termination` で待っていれば `isNormal` が偽で
   （`ChildrenContainer.scala:219`）、`faultRecreate` は `faultResume(null)` に進む（`dungeon/FaultHandling.scala:115-117`）。
   再起動はしない
-- **子の生成の拒否**：印とは別である。生成を断る `isTerminating` は、待つ理由が `Termination` のときだけ真で（`Children.scala:201`、
-  `ChildrenContainer.scala:218`）、`makeChild`（`Children.scala:313-314`）、名前の予約（`ChildrenContainer.scala:205-206`）、
+- **子の生成の拒否**：印とは別である。生成を断る `isTerminating` は、`TerminatingChildrenContainer` では待つ理由が `Termination`
+  のときだけ真で（`Children.scala:201`、`ChildrenContainer.scala:218`）、止まり終えた表でも真である（`:109`）。`makeChild`（`Children.scala:313-314`）、名前の予約（`ChildrenContainer.scala:205-206`）、
   `supervise`（`ActorCell.scala:712-713`）が読む。`UserRequest` の印は生成を断らない
-- **監督**：`handleFailure` は印と関係なく、表にいる子の `Failed` を判断する（`dungeon/FaultHandling.scala:307`）
+- **監督**：`handleFailure` に届いた `Failed` は、印と関係なく、表の子と UID が一致するときに判断する
+  （`dungeon/FaultHandling.scala:305-324`。`:313` の `stats.uid == f.uid`）。親が suspend されているか子を待つ間は、`Failed` は
+  `handleFailure` に届く前に取っておかれる（`ActorCell.scala:515-530`）
 
 原典のテストで、この差を直接確かめるものは見つからなかった。読んだ範囲は、`actor-tests/src/test` と `testkit/src/test` で
 `shallDie`、`toDie`、`isTerminating`、`isNormal` を `git grep` して 0 件、`preRestart` を上書きする `actor-tests` のテスト
@@ -5521,7 +5556,7 @@ worktree ごと消した）。`g` は `system.actor_of` で作るトップレベ
 |:---|:---|:---|:---|:---|:---|
 | R1 | `system.stop(&x)` | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart`（**待つ**） | `g:pre_restart`、`g:post_restart`、`y:post_stop`、`x:post_stop` | A と同じ | 待たない |
 | R2 | `x` が `receive` で `context.stop(&me)` | 待つ（R1 と同じ順） | 待たない（A と同じ順） | 待たない | 待たない |
-| R3 | 兄弟 `s` が `receive` で `context.stop(&x)` | 待つ | 待たない（`s` の再起動の 2 行が `g:post_restart` と `y:post_stop` の間に入る） | 待たない | 待たない |
+| R3 | 兄弟 `s` が `receive` で `context.stop(&x)` | 待つ | 待たない（`s` の再起動の記録が `g:post_restart` と `y:post_stop` の間に入る。試作の `P` は `pre_restart` で記録するだけなので 2 行。既定の `pre_restart` なら `s:post_stop` を含む 3 行） | 待たない | 待たない |
 | R4 | `x` が `stop_and_reply_after_termination(dead_letters, "bye")` | 待つ | 待たない。dead letters に `"bye"` | 待たない | 待たない |
 | R5 | `x` に `"PoisonPill"` | 待たない | 待たない | 待たない | 待たない |
 | K1 | `g` が `receive` で `context.stop(&x)` | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart`（待つ） | 待つ | 待つ | 待つ |
@@ -5531,7 +5566,7 @@ worktree ごと消した）。`g` は `system.actor_of` で作るトップレベ
 | K5 | 止めない。`x` を `one_for_one_with_window(RestartLimit::new(1), Within(60 s))` で作り、`x` に `"boom-x"` を 2 回送る（1 回目は再起動、`run_until_idle` のあとの 2 回目は許しが出ずに止まる） | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart`（待つ） | 待つ | 測っていない | 待つ（`actor/FaultHandling.scala:677`） |
 | X | `g` が `receive` で `context.system().stop(&x)` | `WeakActorSystem::stop` の `Executor::lend` が再入で panic する（`sync.rs:61-63`、`executor_value.rs:3380-3391`）。`g` はそのメッセージで失敗する | 同じ | 同じ | 待たない |
 
-どの行でも `x` は再起動しない（`x:pre_restart` は無い）。R1〜R5 で待たないときは、`x` は `g` の生き残りとして `Suspend` と
+K5 の 1 回目の失敗のほかは、どの行でも `x` は再起動しない（`x:pre_restart` は無い）。R1〜R5 で待たないときは、`x` は `g` の生き残りとして `Suspend` と
 `Recreate` を受け、`Termination` で待つ間それを取っておき、閉じるときに捨てる（11.13.8 の状態 2）。原典は `faultResume(null)` で
 再起動しない（上の「生き残り」）。インスタンスのある `x` では、外から見える違いは無い。dead letters は R4 の `"bye"` のほかは空だった。
 X は、fraktor が実行の中からの系の API の呼び出しを再入として断る形（段 1 の決定 D5、§9.3）で、この節の範囲の外にある。
@@ -5542,7 +5577,8 @@ X は、fraktor が実行の中からの系の API の呼び出しを再入と�
 fraktor-actor の全部のテスト（`cargo test -p fraktor-actor --all-features`）：main 5eaad7b に案 A を入れて 1483 通る、0 落ちる。
 workspace の全部（`cargo test --workspace --all-features`）は 1768 通る、0 落ちる。案 B も 1483 通る（テストの 6 か所の呼び出しを
 書き換えた）。案 C も 1483 通る。main 72aa4b3 に案 A を入れると 1507 通る、0 落ちる、860398c では 1520 通る、0 落ちる
-（どちらも `--no-fail-fast`）。
+（どちらも `--no-fail-fast`）。この節の本数は、どれも試作のテスト 1 本を含む。860398c で試作を除くと 1519 通る、1 ignored
+（反論型のレビューの A9）。
 
 既存のテストが、移す呼び手の印の落ちを捕まえるかも確かめた。main 72aa4b3 に案 A を入れた写しで、移す所を 1 つずつ印の無い
 `stop` に戻し、上の K と fraktor-actor の全部を流した：
@@ -5559,42 +5595,54 @@ workspace の全部（`cargo test --workspace --all-features`）は 1768 通る�
 テストの担当に、壊さないための green として渡す（下）。`:3877` に届くのは、窓の有限な one-for-one だけである
 （`supervisor_strategy.rs:241-249` の `restart_permission`。窓の無い one-for-one は `decide` が先に Stop を返す、`:318-326`）。
 
-**直したあとの形**（案 A。本番は muse が直す）：
+**直したあとの形**（案 A。本番は muse が直す。行は今の main 4e8ab9f のもの。`crates/` は 860398c から変わっていない）：
 
-1. **`Executor::stop`（`:2286-2301`）は印を付けない**。印の 3 行（`:2295-2297`）を消す。doc を「原典の `InternalActorRef.stop`
+1. **`Executor::stop`（`:2464-2479`）は印を付けない**。印の 3 行（`:2473-2475`）を消す。doc を「原典の `InternalActorRef.stop`
    （`dungeon/Dispatch.scala:168-170`）を写す。相手に `Terminate` を送るだけで、誰の表にも印を付けない。印は
    `stop_from_context` が付ける」に直す
 2. **`Executor::stop_from_context(&mut self, owner: &ActorRef, target: &ActorRef)` を足す**（`pub(crate)`）。原典の `Children.stop`
    を写す：`owner` の表（`parent_entry_mut(owner)`）があれば `mark_dying(target)`（表が `target` を持つかは今の `mark_dying` が
-   見る。`:249`）、そのあと `self.stop(target)`。`owner` に表が無ければ印は付けずに止める。`RepointableRef` の開始前の条件
-   （`Children.scala:139-142`）は写さない（トップレベルの親はガーディアンで、下の「ガーディアン」のとおり印が見えない）
+   見る。`:249`）、そのあと `self.stop(target)`。`owner` に表が無ければ印は付けずに止める。照合の成否にかかわらず止めるのは
+   原典の `Children.scala:144` と同じである。`RepointableRef` の開始前の条件（`Children.scala:139-142`）は写さない（上の
+   「開始の前の条件」）
 3. **呼び手を移す**：
 
    | 呼び手 | 行 | 直したあと | 原典 |
    |:---|:---|:---|:---|
    | `ActorContext::stop` | `actor_context.rs:569-571` | `self.executor.stop_from_context(self.self_ref, target)` | `Children.scala:132-145` |
-   | `stop_children_of` | `:2271-2275` | `self.stop_from_context(parent, &child)` | `Actor.scala:630` |
-   | all-for-one の止める枝 | `:3857-3859` | `self.stop_from_context(parent, &sibling)` | `actor/FaultHandling.scala:565` |
-   | one-for-one の許しの無い Restart と Stop | `:3877`、`:3880` | `table_parent` があれば `stop_from_context(table_parent, child)`、無ければ `stop(child)` | `actor/FaultHandling.scala:677` |
-   | `ActorSystem::stop`、`WeakActorSystem::stop` | `actor_system_value.rs:439-441`、`weak_actor_system.rs:235-237` | 変えない（`stop`） | `ActorSystem.scala:977` |
-   | `stop_and_reply` | `:2706-2710` | 変えない | `context.stop(self)` と同じ |
-   | dead letters の listener | `:3533` | 変えない | listener が自分を止める |
-   | `stop_children_and_wait` | `:2262-2268` | 変えない（`wait_for_all_children` が先に印を付ける） | `dungeon/FaultHandling.scala:166`・`:188` |
-   | `finish_recreate` の失敗の枝 | `:4162-4168` | 変えない（#301） | `dungeon/FaultHandling.scala:298-302` |
-   | `PoisonPill` | `:3123-3129` | 変えない | `ActorCell.scala:595` |
+   | `stop_children_of` | `:2449-2453`（`:2451`） | `self.stop_from_context(parent, &child)` | `Actor.scala:630` |
+   | 親の all-for-one の止める枝 | `:4111-4113`（`:4112`） | `self.stop_from_context(parent, &sibling)` | `actor/FaultHandling.scala:565` |
+   | one-for-one の許しの無い Restart と Stop | `:4131`、`:4134` | `table_parent` があれば `stop_from_context(table_parent, child)`、無ければ `stop(child)` | `actor/FaultHandling.scala:677` |
+   | `ActorSystem::stop`、`WeakActorSystem::stop` | `actor_system_value.rs:443-445`、`weak_actor_system.rs:235-237` | 変えない（`stop`） | トップレベルでない相手は `ActorSystem.scala:977`（原典どおり）。トップレベルは `StopChild` でガーディアンが印を付ける（写さない。下の「ガーディアン」） |
+   | `stop_and_reply` | `:2891-2895` | 変えない | `context.stop(self)` と同じ（`Children.scala:133` が偽） |
+   | dead letters の listener | `:3730` | 変えない | listener が自分を止める |
+   | `stop_children_and_wait` | `:2440-2446` | 変えない（`wait_for_all_children` が先に印を付ける） | `dungeon/FaultHandling.scala:166`・`:188` |
+   | `/user` のガーディアンの停止（`stop_user_guardian`） | `:1625`（止めるのは `:1637`） | 変えない（`stop`） | **原典は印を付ける**（`/user` の `terminate` の `:188`）。写さない（下の「ガーディアン」） |
+   | `/user` の戦略の all-for-one の止める枝 | `:4067` | 変えない（`stop`） | **原典は印を付ける**（`/user` のセルの中の `actor/FaultHandling.scala:565`）。写さない（同） |
+   | `finish_recreate` の失敗の枝 | `:4419-4423` | 変えない（#301） | `dungeon/FaultHandling.scala:298-302` |
+   | `PoisonPill` | `:3313-3319` | 変えない | `ActorCell.scala:595` |
 
-   `table_parent` が `None` になるのは、親が表もセルも持たないときだけである（`inline_decide` の `:3679-3685`。`system.actor_of`
-   で作ったトップレベル）。
+   `table_parent` が `None` になるのは、親が表もセルも持たないときだけである（`inline_decide` の `:3888` の枝。`system.actor_of`
+   で作ったトップレベル）。実装を簡単にできるなら、one-for-one の「Restart で許しがある」を `Recreate` に、残りの 2 つ（許しの無い
+   Restart と Stop）を 1 か所の止める位置にまとめてよい（許しの照会と回数の記録は Restart のときだけ。入口は `stop` と
+   `stop_from_context` の 2 つのまま）。設計では決めない
 4. **11.13.4 の規則 1 との関係**：印を書くのは `owner` の表だけになる。`owner` は、`ActorContext` の持ち主（`ActorContext` は
    そのアクターの実行の中でしか作られない）か、判断する親である。判断する親がメールボックスの無い親（function ref）のときは、
    子の実行の中でその子の行だけを書く（11.13.4 の「メールボックスの無い親」と同じ）。ほかのアクターの実行と実行の外からの
    書き込みは無くなる。11.13.4 の規則 2 の 2 が、そのとおりの本番になる
 
-**ガーディアン**：原典の `system.stop` は、相手がトップレベルなら `/user`（`/system`）への `StopChild` で、ガーディアンが自分の表に
-印を付ける（`ActorSystem.scala:975-976`、`ActorRefProvider.scala:328`・`:357`）。直したあとの `ActorSystem::stop` は印を付けない。
-ただし、ガーディアンの表の `dying` を読む所は無い：ガーディアンは再起動しない（`/user` の失敗は Stop。11.13.4）。`/user` の停止は
+**ガーディアン**：原典では、ガーディアンの表への印は 3 つの道で付く：トップレベルへの `system.stop`（`/user`・`/system` への
+`StopChild` を経たガーディアンの `context.stop`。`ActorSystem.scala:975-976`、`ActorRefProvider.scala:328`・`:357`）、`/user` の停止
+（`/user` の失敗では root の戦略の Stop、`ActorRefProvider.scala:525-529` と `actor/FaultHandling.scala:677`。系の終わりでは
+`ActorSystem.scala:1147` の `guardian.stop()`。どちらも `/user` の `terminate` の `dungeon/FaultHandling.scala:188` に届く）、`/user` の戦略の
+all-for-one の Stop（`/user` のセルの中の `actor/FaultHandling.scala:565`）。**原典は印を付けるが、fraktor は写さない**：直したあとの
+`ActorSystem::stop`、`stop_user_guardian`（`:1637`）、`/user` の all-for-one の止める枝（`:4067`）は、どれも印の無い `stop` のままである。
+写さない理由は、ガーディアンの表の `dying` を読む所が無いことである：ガーディアンは再起動しない（`/user` の失敗は Stop。11.13.4）。`/user` の停止は
 #335 の形で、トップレベルの集まりの数で終わりを決める。そのため外から見える差は無く、印を付ける枝は足さない（テストで確かめられ
-ない枝になる）。ガーディアンにセルを持たせる時（#396 の行）に、`StopChild` の形で印を付ける。function ref の親（`ref_parents`）も
+ない枝になる）。印を読む所は `remove_child`（`:270-283`）と `fault_recreate` の待ち（`:4353`）だけで、ガーディアンの表では `waiting`
+が立たないので、`remove_child` の戻り値は印の有無で変わらない。原典の `/user` も再起動しない（Guardian の `preRestart` は空だが、
+root の戦略は Stop。`ActorRefProvider.scala:331-332`・`:525-529`・`:548`）。ガーディアンにセルを持たせる時（差の一覧の #396 の行は
+`/user` の戦略の子の終了のフックの差を扱う。その直しでガーディアンが実行を持つなら）に、この 3 つの道で印を付ける。function ref の親（`ref_parents`）も
 再起動しないので、親でない呼び手の停止の印は読まれない。function ref の親の判断の Stop は、今と同じく印を付ける。
 
 **比べた形**（3 案とも、使い捨ての worktree で main 5eaad7b に入れ、上の R1〜R5、K1〜K3、X と fraktor-actor の全部を流した）：
@@ -5614,13 +5662,18 @@ workspace の全部（`cargo test --workspace --all-features`）は 1768 通る�
   ActorContext::stop や stop_and_reply_after_termination、ほかのアクターの ActorContext::stop）が止めた子を待たなくなった。
   post_restart は pre_restart のすぐあとに走る（Pekko と同じ）。親が自分で止めた子（ActorContext::stop、既定の pre_restart、
   監督の判断の Stop）は、今までどおり待つ。
+- そのため、親でない呼び手が止めた子は、post_restart が走る時点でまだ親の子の表にいて、名前も予約されたままである。
+  post_restart でその子と同じ名前の子を作ろうとすると、InvalidActorNameException で断られる（今までは子を待ってから
+  post_restart が走ったので作れた）。Pekko も同じく断る（ChildrenContainer.scala:142-144）。
 ```
 
 **#335・#311・#348・#301 との境界**：
 
 - **#335**（main に入った。#416、72aa4b3。設計の時点では `wip/335-guardian` の cb66414 で確かめた）：`stop_user_guardian`
   （860398c の `:1637`。トップレベルのすべてに `Executor::stop`）と、`/user` の戦略の all-for-one の止める枝（`:4067`）は、`stop`
-  のままでよい（上の「ガーディアン」）。親の all-for-one の止める枝（`:4112`）だけを `stop_from_context` にする。案 A を
+  のままでよい。原典はどちらも印を付ける（`/user` の `terminate` の `dungeon/FaultHandling.scala:188`、`/user` のセルの中の
+  `actor/FaultHandling.scala:565`）が、ガーディアンの表の印は読む所が無いので写さない（上の「ガーディアン」）。親の all-for-one の
+  止める枝（`:4112`）だけを `stop_from_context` にする。案 A を
   cb66414 に重ねて流した（`git apply --3way`。`executor_value.rs` と `actor_context.rs` はそのまま当たった）：
   `cargo test --no-fail-fast -p fraktor-actor --all-features` は、案 A の有無で同じ 1505 通る、1 落ちる。落ちるのは #335 の red
   （`a_started_all_for_one_strategy_under_the_default_user_guardian_strategy_restarts_no_unrelated_top_level_actor`、cb66414 が
@@ -5644,63 +5697,112 @@ workspace の全部（`cargo test --workspace --all-features`）は 1768 通る�
 - **#301**：`finish_recreate` の失敗の印（`:4162-4168`）は、この節では直さない。#301 で `post_restart` の失敗が親の判断になれば
   （`dungeon/FaultHandling.scala:298-302` の `handleInvokeFailure`）、印は親の判断の Stop（直したあとの `stop_from_context`、
   `actor/FaultHandling.scala:677`）が付け、この枝は消える。それまで残る見える差：子の `post_restart` が失敗してから親がその
-  `Failed` を処理するまでの間に、親が子を残して再起動すると、原典の親は子を待たない（まだ印が無い）が、fraktor の親は待つ。
+  `Failed` を処理するまでの間に、親が子を残して再起動すると、原典の親は子を待たない（まだ印が無い）が、fraktor の親は、その子の
+  終わり（`ChildTerminated`）をまだ処理していなければ待つ（処理済みなら子はもう表にいないので、どちらも待たない）。
   **原典と違う。直すのは #301**。差の一覧の #347 の行の後半は、#301 の行に移す（下の「差の一覧の文」）
 - **#336**（main に入っている）：`pre_restart` の panic のあとの `:114` の待ち（11.13.20）は、印の読み方を変えない。panic する前に
   `pre_restart` が `context.stop` した子は、直したあとも `stop_from_context` で印が付き、待たれる
 
-**テストの担当（Sonnet）への申し送り**：
+**テストの担当（Sonnet）への申し送り**（2026-11-29 の 2 つのレビューで直した）：
 
 公開 API の記録で読む（`ActorSystem::stop`、`ActorContext::stop`、`tell`、記録用のアクター）。道具立ては、上の実測と同じく
 `executor_value_test.rs` の `stage4a` の `with_catcher`、`dead_letters_of`、`WeakActorSystem::spawn_child` を使う形でよい。
 `Node` には `receive` から止める口が無いので、止める相手を受け取る小さな記録用のアクターを足す（試作は `P` という型で、
-`"stop-target"`、`"stop-self"`、`"reply-stop"` を受けて止めた）。置く場所と名前はテストの担当が決める。原典のテストの移植では
-ないので、台帳（`ledger/nodes.yaml`）の行は要らない。
+`"stop-target"`、`"stop-self"`、`"reply-stop"` を受けて止めた）。置く場所と名前はテストの担当が決める。
 
-共通の形：`g`（`system.actor_of`。`"boom"` で失敗。`pre_restart` は記録だけで子を止めない。`post_restart` を記録する）、`g` の子
-`x`（`pre_start` で子 `y` を作る）、`g` の子 `s`。`run_until_idle` のあとで記録を消し、各ケースの止める操作、`g` に `"boom"`、
-`run_until_idle` の順に流す。
+**台帳**：R1〜R6・K3〜K5 は fraktor の回帰のテストで、原典のテストの移植ではない。台帳（`ledger/nodes.yaml`）の移植の数とは
+結び付けない。直接に対応する原典のケースは無く、近いのは次で、期待の根拠を読むときの参照にする（どれも、親が印を付けたかで
+再起動の待ちが変わることは確かめていない）：`ActorLifeCycleSpec.scala:84`（既定の `preRestart`・`postRestart`）、
+`ActorRefSpec.scala:422`（PoisonPill）、`DeathWatchSpec.scala:134`・`:194`・`:247`（停止の通知が 1 回、再起動では通知しない、同じ名前の
+新しい子）、`SupervisorSpec.scala:234`・`:294`・`:616`（再起動の上限、一時のアクター、窓のある上限）。
 
-red（main 5eaad7b で落ち、直したあとで通る）：
+**共通の形**：
+- アクター：`g`（`system.actor_of` で作るトップレベル。`/user` の既定の戦略が `g` の失敗を Restart にする。`"boom"` で失敗。
+  `pre_restart` は記録だけで子を止めない。`post_restart` を記録する）、`g` の子 `x`（`pre_start` で子 `y` を作る。
+  `post_restart` は `pre_start` を呼ばない）、`g` の子 `s`。`x` と `s` は `WeakActorSystem::spawn_child` で作る（戦略は既定。K5 だけ
+  下のとおり）
+- 入力の送り手：`tell` の送り手は、試作と同じく受け手自身にする（`x.tell("stop-self", x.clone())`、`s.tell("stop-target", s.clone())`、
+  `g.tell("boom", g.clone())`、`x.tell("boom-x", x.clone())`）。フックの送り手（`sender()`）は、このテストでは確かめない（#311 の
+  テストが確かめる。§11.13.22）
+- 順：`run_until_idle` のあとで記録を消し、各ケースの止める操作（または子の失敗）を送り、続けて `g` に `"boom"` を送り、
+  `run_until_idle` を 1 回回す。**止める操作と `g` の `"boom"` の間に `run_until_idle` を挟まない**
+- 記録の読み方：既定の `pre_restart`（stage4a の `Node` の既定も）は `post_stop` を呼ぶので、`s` が再起動すると `s:pre_restart`、
+  `s:post_stop`、`s:post_restart` の 3 行になる（試作の `P` は `pre_restart` で記録するだけなので 2 行だった）。再起動の中の
+  `s:post_stop` を `s` の停止と読み違えない。`s` の止まりは `system.is_actor_terminated(&s)` で読む
+- 前提の確かめ（どのケースにも入れる）：`g:pre_restart` が `y:post_stop` より前にある。`g` が再起動を始めた時点で `x` がまだ
+  表にいたことの確かめで、これが崩れると（`x` が先に止まり終えると）、R も K も印の有無に関係なく通ってしまう。原典の期待では
+  なく、fraktor の手で回す dispatcher で実測した順に頼る確かめである（5eaad7b、72aa4b3、860398c のどれでも、この順だった）
+
+red（main で落ち、直したあとで通る）：
 
 | # | 止める操作 | 期待 |
 |:---|:---|:---|
 | R1 | `system.stop(&x)` | `g:post_restart` が `g:pre_restart` のすぐ次にある |
-| R2 | `x` が `receive` で `context.stop(&context.self_ref())` | 同じ |
-| R3 | `s` が `receive` で `context.stop(&x)` | 同じ |
-| R4 | `x` が `receive` で `context.stop_and_reply_after_termination(context.dead_letters(), "bye")` | 同じ。dead letters に `"bye"` が 1 件 |
+| R2 | `x` に `"stop-self"`。`x` の `receive` が `context.stop(&context.self_ref())` | 同じ |
+| R3 | `s` に `"stop-target"`。`s` の `receive` が `context.stop(&x)` | 同じ。あわせて `s:pre_restart` と `s:post_restart` が 1 回ずつ（`s` の再起動が終わる。下の M6） |
+| R4 | `x` に `"reply-stop"`。`x` の `receive` が `context.stop_and_reply_after_termination(context.dead_letters(), "bye")` | 同じ。返信の期待は下 |
+| R6 | `system.stop(&x)`。`g` の `post_restart` が `context.actor_of(<x と同じ Props>, "x")` を呼び、成否を記録する | `g:post_restart` で `"x"` の生成が `InvalidActorNameException` で断られる。main では作れる（main は `x` を待ってから `post_restart` を走らせる）。原典も断る（`dungeon/ChildrenContainer.scala:142-144` の `reserve`。`x` は印が無いまま `ChildTerminated` まで表にいる）。反論型のレビュー（A1）の実測：main 860398c `["g:pre_restart", "y:post_stop", "x:post_stop", "g:post_restart respawn x ok"]`、案 A `["g:pre_restart", "g:post_restart respawn x refused", "y:post_stop", "x:post_stop"]`。`x` に子が無いと `x` は `g` の失敗より先に閉じ、差は出ない |
 
-4 つとも、あわせて次を確かめる：`y:post_stop` と `x:post_stop` が 1 回ずつで、`y:post_stop` が `x:post_stop` より前、
+R1〜R4・R6 で、あわせて確かめる：`y:post_stop` と `x:post_stop` が 1 回ずつで、`y:post_stop` が `x:post_stop` より前、
 `system.is_actor_terminated(&x)` が真、`x:pre_restart` と `x:post_restart` が無い（`x` は再起動しない。原典の `faultRecreate`
 の `isNormal` が偽の枝）、`g:pre_restart` と `g:post_restart` が 1 回ずつ。**原典が決める順は「`g:post_restart` が `g:pre_restart`
-のすぐ次」だけである**（`faultRecreate` の `:114` がその場で `finishRecreate` に進む。2 つは同じ system message の処理の中で走る）。
-`y:post_stop` と `x:post_stop` が `g` の 2 行の前に来るか後に来るかは、スレッドの割り当てで決まり、原典は決めない。fraktor の
-手で回す dispatcher では、直したあとで `g:post_restart` の後に来た（実測）が、テストではこの位置を確かめない。R3 で `s` の再起動の
-2 行が入る位置も確かめない。
+のすぐ次」だけである**（`faultRecreate` の `:114` がその場で `finishRecreate` に進む。2 つは同じ system message の処理の中で走り、
+その間に子の終わりを待たない）。ここで「すぐ次」は `g` の記録の中での意味で、原典の複数スレッドなら、共有の記録にはほかの
+アクターの行が間に入りうる。`y:post_stop` と `x:post_stop` が `g` の 2 行の前に来るか後に来るか、R3 で `s` の再起動の 3 行が入る
+位置は、テストでは確かめない（fraktor の手で回す dispatcher では、直したあとで `g:post_restart` の後に来た）。
 
-green（main 5eaad7b で通り、直したあとも通る。壊さないために置く）：
+R4 の返信：原典と照らすのは、印と待ち（`context.stop(self)` は印を付けない）だけである。返信は fraktor の決まり（11.12.3 の T5、
+`stop_and_reply`、`executor_value.rs:2891-2895`）として確かめる：`x` が止まり終えたあと（`x:post_stop` と watcher への通知のあと）に
+`"bye"` が dead letters に 1 件。送り手と受け手は今の実装どおり（受け手は `reply_to` に渡した dead letters）。件数だけでなく、
+`x` の終わりより後であることを読む（記録用の watcher を同じ記録に書かせるなどで、順を取る）。
+
+green（main で通り、直したあとも通る。壊さないために置く）：
 
 | # | 操作 | 期待 |
 |:---|:---|:---|
-| K1 | `g` が `receive` で `context.stop(&x)` | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart` の順（`g` は `x` を待つ） |
-| K3 | `g` の戦略の decider が `Directive::Stop`。`x` に `"boom-x"` を送って失敗させる（`g` に `"boom"` も送る） | K1 と同じ順。**今は無いテスト**（上の M4、案 C） |
-| K4 | `g` の戦略が `all_for_one(10, RestartWindow::Unbounded).with_decider(\|_, _\| Directive::Stop)`。`x` に `"boom-x"` | `g:post_restart` が `x:post_stop` と `s:post_stop` のあと（`g` は止めた子の両方を待つ）。**今は無いテスト**（M2） |
-| K5 | `x` を `one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(60 s))` で作る。`x` に `"boom-x"`、`run_until_idle`、記録を消し、もう 1 回 `"boom-x"` と `g` に `"boom"` | K1 と同じ順。`x:pre_restart` は 1 回目の分だけ（消す前）。**今は無いテスト**（M3） |
+| K1 | `g` に `"stop-target"`。`g` の `receive` が `context.stop(&x)` | `g:pre_restart`、`y:post_stop`、`x:post_stop`、`g:post_restart` の順（`g` は `x` を待つ） |
+| K3 | `g` の `Actor::supervisor_strategy` が、明示の `Directive::Stop` を返す one-for-one（試作は `SupervisorStrategy::one_for_one(10).with_decider(\|_, _\| Directive::Stop)`）。`x` に `"boom-x"`、続けて `g` に `"boom"` | K1 と同じ順。**今は無いテスト**（M4、案 C） |
+| K4 | `g` の `Actor::supervisor_strategy` が `all_for_one(10, RestartWindow::Unbounded).with_decider(\|_, _\| Directive::Stop)`。`x` に `"boom-x"`、続けて `g` に `"boom"` | `g:post_restart` が `x:post_stop` のあとで、`s` も止まる（`system.is_actor_terminated(&s)` が真）。`g` は止めた子の両方を待つ。**今は無いテスト**（M2） |
+| K5 | `x` を `one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(60 s))` で作る（`x` の生成のときの戦略）。`x` に `"boom-x"`、`run_until_idle`。ここで `x:pre_restart` と `x:post_restart` が 1 回ずつあること（1 回目は許された）を確かめてから記録を消す。続けて `x` に 2 回目の `"boom-x"`、`g` に `"boom"`、`run_until_idle` | K1 と同じ順。消したあとの記録に `x:pre_restart` は無く、`x`（同じ `ActorRef`、1 回目で再起動した個体）が止まる。`y` は 1 回目で作り直されない（`x` の `post_restart` は `pre_start` を呼ばない）ので、止まるのは最初の `y` である。時計は進めない（60 秒の窓をまたがない）。**今は無いテスト**（M3） |
 | R5 | `x` に `"PoisonPill"` | R1 と同じ期待（今も原典どおり） |
 
-K1 と既定の `pre_restart` の K2 は、今のテストが確かめている（上の M5 で 5 本、M1 で 7 本落ちる）ので、足さなくてよい。K3〜K5 の
-期待は main 72aa4b3 で実測した順である。原典が決めるのは「`g:post_restart` が止めた子の `post_stop` のあと」だけで（`:114` が
-待ち、最後の `ChildTerminated` の `:345-350` で後半に進む）、`s` の再起動の 2 行の位置は確かめない。X（`context.system().stop` を
-`receive` の中で呼ぶ）は書かない（#392）。
+K3〜K5 は、`g` が子の `Failed` を自分の `"boom"` より先に判断する順に頼る。`"boom-x"` を先に送り、`g` の `"boom"` との間に
+`run_until_idle` を挟まない（K5 は 2 回目の `"boom-x"` と `g` の `"boom"` の間）。逆の順にすると、`g` が先に失敗し、失敗中の `g` は
+子の `Failed` を取っておいて再起動のあとで判断する（`dispatch/sysmsg/SystemMessage.scala:274-276` の `Failed` は `StashWhenFailed`、
+`ActorCell.scala:515-518` の `shouldStash` は `SuspendedState` でそれを取っておく、`:529`）。そのため `x` は `g` の生き残りとして
+再起動してから止められ、期待は成り立たない（A4 の実測：main でも案 A でも
+`["g:pre_restart", "g:post_restart", "x:pre_restart", "x:post_stop", "s:pre_restart", "s:post_stop", "s:post_restart", "y:post_stop", "x:post_restart", "x:post_stop"]`）。
+
+K1 と既定の `pre_restart` の K2 は、今のテストが確かめている（M5 で 5 本、M1 で 7 本落ちる）ので、足さなくてよい。K3〜K5 の期待は
+main 72aa4b3 と 860398c で実測した順である。原典が決めるのは「`g:post_restart` が止めた子の `post_stop` のあと」だけで（`:114` が
+待ち、最後の子の終わりの `:345-350` で後半に進む）、`s` の記録の位置は確かめない。X（`context.system().stop` を `receive` の中で
+呼ぶ）は書かない（#392）。
+
+各テストが捕まえる変異（反論型のレビューの A6 で、案 A に 1 つずつ入れて確かめた。M6 は A2、M7 は A6）：
+
+| 変異 | 捕まえるテスト |
+|:---|:---|
+| main の形（`Executor::stop` が呼び手を問わず印を付ける） | R1〜R4（R6 も） |
+| M2：親の all-for-one の止める枝（`:4112`）を `stop` に戻す | K4 |
+| M3：許しの無い Restart（`:4131`）を `stop` に戻す | K5 |
+| M4：Stop（`:4134`）を `stop` に戻す | K3 |
+| M5：`ActorContext::stop` を `stop` に戻す | K1（と既存の 5 本） |
+| M6：`mark_dying` の「表がその子を持つか」（`:249` の `self.holds(child)`）を消す | R3 の `s:post_restart`（`s` が自分の子でない `x` を待ち続け、`s:post_restart` が来ない。既存の 2 本も落ちる） |
+| M7：`stop_from_context` が、持ち主でなく相手の親の表に印を付ける | R2・R3 |
+
+制御された dispatcher で段を分ける形（子の終わりを止めておき、`g` の再起動を段ごとに見る）は足さない。上の変異はどれも、今の
+手順（`run_until_idle` を 1 回）で本番の経路のまま捕まえられた（A6）。足りなかったのは、`x` がまだ表にいたことの確かめで、それは
+上の「前提の確かめ」で足した。
 
 **muse への申し送り**：
 
-- 直すのは「直したあとの形」の 1〜3 だけ。`finish_recreate` の失敗の枝（`:4162-4168`）、`stop_children_and_wait`、
+- 直すのは「直したあとの形」の 1〜3 だけ。`finish_recreate` の失敗の枝（`:4419-4423`）、`stop_user_guardian`（`:1637`）、
+  `/user` の all-for-one の止める枝（`:4067`）、`stop_children_and_wait`、
   `ActorSystem::stop`、`WeakActorSystem::stop`、`stop_and_reply`、`PoisonPill` の枝は変えない
 - `mark_dying` の「表がその子を持つときだけ」（`:249`）が、原典の `:133` の条件になる。`stop_from_context` で同じ判定を
   重ねない
 - 走っている実行から呼び手を推す形（案 C）は採らない（K3 が落ちる）
-- doc：`Executor::stop` の doc（`:2276-2285`）の「its parent counts it among the children that are to die」を消し、
+- doc：`Executor::stop` の doc（`:2455-2463`）の「its parent counts it among the children that are to die」を消し、
   `stop_from_context` の doc に原典の `Children.stop` と `:133` の条件を書く。`ActorContext::stop` の doc（`actor_context.rs:561-568`）に、
   自分の子のときだけ親の表に印が付くことを足す
 
@@ -5738,16 +5840,23 @@ K1 と既定の `pre_restart` の K2 は、今のテストが確かめている�
 | `controls --seed 0x1`（各誤りの run のモードを Fixed にした写し） | 新しい 2 本とも Fixed では落ちる（誤りに頼っている）。ほかの行も期待どおり。`UNEXPECTED` 0 行 |
 | `modes --seed 0x1`（各誤りのモードから始める `quint run`、20 手・1 万本） | `MarkAnyStop` 1/1、`UnmarkedStopDecision` 1/1。乱数の探索でも見つかる。0/1 は `DropRecreateWhileWaiting`、`NoChildCheck`、`ResumeWithoutCause`、`SuspendThePerpetrator` で、前の計測（11.13.11 の表、11.13.20）と同じ顔ぶれである（run が固定する） |
 | `mutants --seed 0x1` | 11 行とも期待どおり（`UNEXPECTED` 0 行）。判断の Stop が印を付けるように直しても、前の壊した版の結果は変わらない |
+| 補足（反論型のレビューの A8） | `UnmarkedStopDecision` も、前からある不変条件だけでは見つからない（20 手と 40 手、2 万本で違反なし）。判断の Stop の印をモデルで守るのは、新しい不変条件 `restartWaitsForWhatTheParentStopped` と run `aChildStoppedByADecisionIsWaitedForTest` だけである。ghost の `asked` は `toDie` と同じ所で書くので、両方を一緒に落とす誤りは不変条件では見えない。その誤りは、その run の `wait == WRecreation and toDie == Set("c1")` が捕まえる（読み。この変異は流していない） |
 
 **(b) 各 action と枝が起きる**（`witnesses --seed 0x1`、20 手・1 万本）：7 つの action はすべて起きる（`spawn` 10000、`send` 9993、
 `stop` 9993、`runSys` 10000、`receive` 2048、`tellRest` 7873、`killGuardian` 1346）。判断の Stop の枝 `sys_failedStop` は 986 本。
-足した深い状態は、`deep_marksAChildWithoutWaiting`（親が自分で止めた子を持ち、何も待っていない。原典の `UserRequest` の表）が
-986 本、`deep_aStoppingChildKeepsARecreate`（止まる途中の子が、待たなかった再起動の `Recreate` を取っておく）が 546 本。直す前の
+足した 2 つの深い状態は、**その状態を見た跡の本数**である：`deep_marksAChildWithoutWaiting`（どれかのアクターの `toDie` が空でなく、
+`wait` が `WNone`。原典の `UserRequest` の表の形）が 986 本、`deep_aStoppingChildKeepsARecreate`（`Termination` で待つアクターが
+`Recreate` を取っておいている）が 546 本。どちらも状態だけを数え、印を付けた呼び手（`asked` や判断の Stop の枝）や、`Recreate` を
+送った再起動を区別しない。由来は固定の run に結び付ける：前者の由来（判断の Stop が印を付け、親は何も待たない）は
+`aChildStoppedByADecisionIsWaitedForTest`、後者の由来（親でない呼び手が止めた子を、待たなかった再起動が生き残りにする）は
+`aChildStoppedFromOutsideIsNotWaitedForTest` が固定する。直す前の
 spec を同じ seed で流すと、`deep_marksAChildWithoutWaiting` は **0 本**（届かなかった）、`deep_aStoppingChildKeepsARecreate` は
 533 本、`sys_recreateWaits` は 114 本（直したあと 116）、`sys_childTermFinishesRecreate` は 5 本（同 4）、`deep_waitsInRecreation`
 は 149 本（同 152）。`step` を変えていないので、ほかの枝の数もほぼ同じである。「判断で止めた子を、子を残す再起動が待つ」状態だけを数える
 witness は置いていない。その状態に届くことの根拠は、`aChildStoppedByADecisionIsWaitedForTest` と、乱数の探索で
-`UnmarkedStopDecision` の違反が見つかること（上の `modes` の 1/1）である。直したモデルを `invariant` で 20 手・2 万本と
+`UnmarkedStopDecision` の違反が見つかること（上の `modes` の 1/1）である。モデルの p は 1 つの戦略（`afo`）しか持たず、all-for-one
+で複数の子を止める形（K4）と、窓のある上限で許しが出ない形（K5）を枝ごとに確かめる run は無い。K4・K5 は Rust 側のテストで
+確かめる（テストの申し送り）。直したモデルを `invariant` で 20 手・2 万本と
 40 手・2 万本流して、違反は無かった。`quint test` は 60 本とも通る（前の 56 本と足した 4 本）。
 
 **#335 の入った spec での流し直し**（860398c に載せ直したあと。#335 の `DecideUnderADownGuardian` と ghost を合わせた spec）：
@@ -5756,17 +5865,17 @@ witness は置いていない。その状態に届くことの根拠は、`aChil
 0/1 のモードは上の 4 つと #335 の `DecideUnderADownGuardian`（#335 の run が固定する。11.13.21）。(b) の数は上と同じだった
 （`sys_failedStop` 986、`deep_marksAChildWithoutWaiting` 986、`deep_aStoppingChildKeepsARecreate` 546、`sys_recreateWaits` 116）。
 
-**(c) 本番との対応**：
+**(c) 本番との対応**（行は今の main 4e8ab9f。`executor_value.rs`）：
 
 | モデル | 本番（直したあと） |
 |:---|:---|
-| `stop(n)`（`toDie` を書かない） | `Executor::stop`（`:2286-2301`）。`ActorSystem::stop`、`WeakActorSystem::stop`、`stop_and_reply`、`PoisonPill`（`:3123-3129`）、`ActorContext::stop` で相手が自分の子でないとき（`stop_from_context` の表が相手を持たない） |
-| `handleFailed` の止める枝（`stopAll`。止めた子を `toDie` に入れる） | `apply_directive` の `:3857-3859`、`:3877`、`:3880` から `stop_from_context` |
-| `restartActor` の `stopKids` | 既定の `pre_restart` の `stop_children_of`（`:2271-2275`）から `stop_from_context` |
-| `handleTerminate`、`faultCreate` の `toDie: y.children` | `stop_children_and_wait`（`:2262-2268`）の `wait_for_all_children`（`:256-263`） |
+| `stop(n)`（`toDie` を書かない） | `Executor::stop`（`:2464-2479`）。`ActorSystem::stop`、`WeakActorSystem::stop`、`stop_and_reply`（`:2891-2895`）、`PoisonPill`（`:3313-3319`）、`ActorContext::stop` で相手が自分の子でないとき（`stop_from_context` の表が相手を持たない） |
+| `handleFailed` の止める枝（`stopAll`。止めた子を `toDie` に入れる） | `apply_directive` の `:4112`、`:4131`、`:4134` から `stop_from_context` |
+| `restartActor` の `stopKids` | 既定の `pre_restart` の `stop_children_of`（`:2449-2453`）から `stop_from_context` |
+| `handleTerminate`、`faultCreate` の `toDie: y.children` | `stop_children_and_wait`（`:2440-2446`）の `wait_for_all_children`（`:256-263`） |
 | `toDie` | `ParentEntry.dying`（`:198`）と `mark_dying`（`:248-252`） |
 | ghost の `asked` と 2 つの印 | 本番に無い（確かめのための記録） |
-| `MarkAnyStop` | main 5eaad7b の `Executor::stop` の印（`:2295-2297`） |
+| `MarkAnyStop` | 今の main の `Executor::stop` の印（`:2473-2475`。5eaad7b では `:2295-2297`） |
 | `UnmarkedStopDecision` | 直す前のモデル、と案 C |
 
 **(d) 確かめた範囲と、見られないもの**：
@@ -5779,19 +5888,20 @@ witness は置いていない。その状態に届くことの根拠は、`aChil
   `finishRecreate` の失敗は自分の `handleTerminate` に進むだけで、親の `toDie` を書かない。本番は子の実行で書き、原典は親の判断の
   Stop で書く。#301）。`Termination` で待つインスタンスの無いアクターの作り直し（#348。モデルは fraktor の形で、取っておいて捨てる）
 
-**差の一覧の文**（直す PR が `docs/pekko-differences.md` を直すときに使う）：
+**差の一覧の行**（2026-11-29 の 2 つのレビューのあとで直した）：`docs/pekko-differences.md` の #347・#301・#348 の行を、「今の main
+（4e8ab9f）」と「#347 の設計の目標」を分けて書き直した。#347 の行は、今の main の一律の印と、目標（親自身の停止だけが印を
+付ける。ガーディアンの表への原典の印は写さない理由）を書く。#301 の行には、`finish_recreate` の失敗の印（#347 から移した）と
+その原典の行（`dungeon/FaultHandling.scala:298-314`、`actor/FaultHandling.scala:565`・`:677`、`dungeon/Children.scala:132-145`）を
+足した。#348 の行は、空だった原典の欄を埋め、起きる条件 (1)(2) を分け、#347 のあとで (2) が届くことと、(2) を確かめるのに要る順を
+足した。
 
-#347 の行（42 行目）を閉じる文：
+#347 を直す PR が #347 の行を閉じるときの文：
 
 ```text
-| 一時的（原典どおりに戻す） | `mark_dying` を書く呼び手 | `dungeon/Children.scala:132-145`、`ActorSystem.scala:970-979` | 戻した（#347）。親の表に印を付けるのは、親自身の `ActorContext::stop`、既定の `pre_restart`、判断の Stop、`Terminate` と開始のやり直しだけになった。`ActorSystem::stop` と、子が自分を止める停止、ほかのアクターの停止は印を付けない。`post_restart` の失敗で子の実行から印を付ける差は #301 の行に移した | #347 | ずれを戻す列（`work/design-queue.md` の 6c） | closed |
+| 一時的（原典どおりに戻す） | `mark_dying` を書く呼び手 | `dungeon/Children.scala:132-145`、`ActorSystem.scala:970-979`、`ActorRefProvider.scala:328・357` | 戻した（#347）。`Executor::stop` の一律の印を外した。親の表に印を付けるのは、自分の子を止める `ActorContext::stop`、既定の `pre_restart`、監督の判断の Stop で、`Terminate` と開始のやり直しは子のすべてを待つ子にする。`ActorSystem::stop`、子が自分を止める停止、ほかのアクターの停止は印を付けない。原典のトップレベルへの `StopChild`（ガーディアンの `context.stop`）など、ガーディアンの表への印は、読む所が無いので写さない（設計 §11.13.23 の「ガーディアン」）。`post_restart` の失敗の印は #301 の行 | #347 | ずれを戻す列（`work/design-queue.md` の 6c） | closed |
 ```
 
-#301 の行（29 行目）の「fraktor の今」の欄の末尾に足す文：
-
-```text
-あわせて、post_restart の失敗で、子の実行から親の表に「停止を頼んだ子」の印を付ける（`finish_recreate`）。原典は、親の判断の Stop が `context.stop` で印を付ける（`dungeon/FaultHandling.scala:298-302`、`actor/FaultHandling.scala:677`）。#347 から移した
-```
+issue #347 の本文は、まだ `finish_recreate` の失敗の印も #347 の範囲として書いている。#301 に移したことを issue にも書く（中将）。
 
 **前の節の #347 への指し**：前提 3、11.13.4 の規則 2 の下、11.13.11 の対応表と (d)、11.13.12 の `mark_dying`、11.13.18 の 7 に、
 この節への指しを足した（中身はこの節に置き、前の節の文は変えない）。
