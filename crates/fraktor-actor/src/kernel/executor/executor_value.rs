@@ -571,6 +571,9 @@ pub(crate) struct Executor {
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
   receive_timeout_indexed: ReceiveTimeoutIndexed,
+  #[cfg(test)]
+  fsm_timers: tests::ObservedFsmTimers,
+  #[cfg(not(test))]
   fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   timer_seq: u64,
@@ -705,6 +708,9 @@ impl Executor {
       receive_timeouts: BTreeMap::new(),
       receive_timeout_index: BTreeMap::new(),
       receive_timeout_indexed: BTreeMap::new(),
+      #[cfg(test)]
+      fsm_timers: tests::ObservedFsmTimers::default(),
+      #[cfg(not(test))]
       fsm_timers: BTreeMap::new(),
       fsm_timer_index: BTreeMap::new(),
       timer_seq: 0,
