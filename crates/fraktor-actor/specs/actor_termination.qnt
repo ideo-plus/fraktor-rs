@@ -1127,7 +1127,10 @@ module actor_termination {
 
   // fnRoot: ROOT stands for a function reference parent instead of the /user
   // guardian (see rootIsAFunctionRef).
-  action initWithRoot(md: Mode, afo: bool, fnRoot: bool): bool = all {
+  action initWithRoot(md: Mode, afo: bool, fnRoot: bool): bool =
+    initWithRestartBudget(md, afo, fnRoot, RESTARTS)
+
+  action initWithRestartBudget(md: Mode, afo: bool, fnRoot: bool, restarts: int): bool = all {
     mode' = md,
     w' = {
       actors: ACTORS.mapBy(_ => fresh(0)),
@@ -1146,7 +1149,7 @@ module actor_termination {
         restartedBeforeAnAskedChildEnded: false, restartedWhileTerminating: false, lostChildTerm: 0, guardianDowns: 0, decidedUnderADownGuardian: false,
         sysDead: 0, deadLettered: 0,
       },
-      b: { spawns: SPAWNS, stops: STOPS, fails: FAILS, messages: MESSAGES, restarts: RESTARTS },
+      b: { spawns: SPAWNS, stops: STOPS, fails: FAILS, messages: MESSAGES, restarts: restarts },
     },
   }
 
@@ -1178,6 +1181,26 @@ module actor_termination {
   }
 
   // ---- runs: the fixed design, stage 4a ------------------------------------
+
+  // #349: spend the last permission, recover, then request Restart again.
+  run guardianRestartBudgetTest =
+    initWithRestartBudget(Fixed, false, false, 1).then(spawn("p")).then(sysStep("p", true))
+      .then(send("p")).then(receive("p", true, DRestart))
+      .expect(w.b.restarts == 0 and act(w, "p").sys == [Recreate])
+      .then(sysStep("p", true)).then(send("p")).then(receive("p", true, DRestart))
+      .expect(w.b.restarts == 0 and act(w, "p").sys == [Terminate] and invariant)
+      .then(sysStep("p", true)).expect(phaseOf("p") == Free and act(w, "p").restarts == 1 and invariant)
+
+  // Spawn the sibling after the first restart: the exhausted all-for-one
+  // decision must now mark and stop both children, including the healthy one.
+  run parentRestartBudgetTest =
+    initWithRestartBudget(Fixed, true, false, 1).then(spawn("p")).then(sysStep("p", true))
+      .then(spawn("c1")).then(sysStep("c1", true)).then(send("c1")).then(receive("c1", true, DRestart))
+      .then(sysStep("p", true)).expect(w.b.restarts == 0 and act(w, "c1").sys == [Recreate])
+      .then(sysStep("c1", true)).then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart)).then(sysStep("p", true))
+      .expect(w.b.restarts == 0 and act(w, "p").toDie == Set("c1", "c2")
+        and act(w, "c1").sys == [Terminate] and act(w, "c2").sys == [Terminate] and invariant)
 
   // Create comes first on the system queue, so a stop asked for before the
   // actor has started runs preStart, then postStop.
