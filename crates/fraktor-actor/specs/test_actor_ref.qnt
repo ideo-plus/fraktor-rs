@@ -14,613 +14,367 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// The shared handle that a `TestActorRef` reads one actor through
-// (design docs/design/issue-182-test-actor-ref.md, sections 3 and 6).
-//
-// One actor is modelled: its lifecycle (pending, running, stopped), the
-// generation of its instance, the abstract state of the current
-// instance, and its mailbox. The mailbox holds user messages and
-// probes. A probe is the numbered control message that a read of the
-// underlying actor sends, as Pekko's `underlyingActor` asks with
-// `InternalGetActor`; processing it records the processed number and
-// takes the snapshot of the instance that processes it. A read is split
-// in two: `startRead` sends the probe, and `finishRead` returns once the
-// probe has been processed or the actor has stopped. While a read is
-// ready to finish nothing else runs, because the reader checks after
-// every step it drives.
-//
-// `directReceive` is `TestActorRef.receive`: the behaviour runs at once,
-// outside the mailbox. When the actor runs on the calling-thread
-// dispatcher (`ctd`), the system messages that call queued (a stop of
-// itself) are processed before it returns; otherwise they wait for the
-// mailbox's own run.
-//
-// Real time, message contents, the choice of the supervisor's directive,
-// and other actors are not modelled: a restart or a stop happens
-// whenever the step says so.
+// One test actor, its ordinary FIFO and two independently collectable reads.
+// An id names a fresh one-shot slot; ids are never recycled in a trace.
+// Timer transitions project receive_timeout.qnt onto the state a read could
+// disturb. See docs/design/issue-515-initialized-read-timeout.md.
 module test_actor_ref {
-  type Item = { probe: bool, seq: int, before: int }
-
-  pure val MaxSeq = 4
-  pure val MaxUser = 4
-  pure val MaxQueue = 3
-
-  // Fixed for a run: whether the actor's dispatcher is the calling-thread one.
-  var ctd: bool
-  // The actor.
-  var phase: str
-  var generation: int
-  var instState: int
-  var mailbox: List[Item]
-  var stopPending: bool
-  // The handle, which outlives a restart.
-  var processedSeq: int
-  var lastSeq: int
-  var snapState: int
-  var snapGen: int
-  var terminated: bool
-  // Watchers learn of the stop through `Terminated`.
-  var notified: bool
-  // The reader.
-  var reading: bool
-  var target: int
-  // Model-only bookkeeping.
-  var userSent: int
-  var userDone: int
-  var rewound: bool
-  var staleRead: bool
-  var probeLeak: bool
-  var overtaken: bool
-  var directStopUnsettled: bool
-
-  action init = all {
-    nondet onCtd = Set(true, false).oneOf()
-    ctd' = onCtd,
-    phase' = "pending",
-    generation' = 0,
-    instState' = 0,
-    mailbox' = List(),
-    stopPending' = false,
-    processedSeq' = 0,
-    lastSeq' = 0,
-    snapState' = 0,
-    snapGen' = 0,
-    terminated' = false,
-    notified' = false,
-    reading' = false,
-    target' = 0,
-    userSent' = 0,
-    userDone' = 0,
-    rewound' = false,
-    staleRead' = false,
-    probeLeak' = false,
-    overtaken' = false,
-    directStopUnsettled' = false,
+  type Phase = Pending | RetryingCreate | Running | Suspended | Stopped
+  type Kind = User | Timeout | Probe | Snapshot | Setting
+  type Task = Empty | Scheduled | Fired
+  type Status = Unused | Waiting | Ready | Returned | Expired | Rejected | Gone
+  type Envelope = { kind: Kind, id: int, before: int, waitCreate: bool }
+  type Timer = { setting: int, task: Task, epoch: int, version: int, index: int }
+  type Answer = { id: int, kind: Kind, value: int, gen: int }
+  type Slot = { status: Status, reply: Answer }
+  type State = {
+    phase: Phase, gen: int, value: int, ctd: bool, stopPending: bool,
+    marked: bool, systemDown: bool, notified: bool, sent: int, done: int,
+    fifo: List[Envelope], timer: Timer, slots: int -> Slot,
+    issued: int, processed: int, probeState: int, probeGen: int, probeSetting: int,
+    hooks: int,
   }
+  // The oracle records what each request was entitled to at delivery, separately
+  // from the slot its handler actually chose. A reader need not finish immediately.
+  type Audit = { expected: int -> Answer, beforeStart: Set[int], orderOK: bool, seqOK: bool, timerOK: bool,
+    hookOK: bool, noLeak: bool, directOK: bool, last: str }
+  var s: State
+  var audit: Audit
 
-  pure def hasProbe(queue: List[Item]): bool =
-    queue.indices().exists(i => queue[i].probe)
+  pure val ids = Set(1, 2)
+  pure val noAnswer = { id: 0, kind: Snapshot, value: -1, gen: -1 }
+  pure val emptySlot = { status: Unused, reply: noAnswer }
+  pure val emptyTimer = { setting: 0, task: Empty, epoch: 0, version: 0, index: 0 }
+  pure def isRead(k: Kind): bool = k == Snapshot or k == Setting
+  pure def internal(k: Kind): bool = isRead(k) or k == Probe
+  pure def envelopeOf(k: Kind, id: int, before: int, pending: bool): Envelope =
+    { kind: k, id: id, before: before, waitCreate: pending }
 
-  pure def removeAt(queue: List[Item], at: int): List[Item] =
-    range(0, queue.length()).foldl(List(), (acc, j) => if (j == at) acc else acc.append(queue[j]))
-
-  val readReady = reading and (processedSeq >= target or terminated)
-
-  action keepHandle = all {
-    processedSeq' = processedSeq,
-    lastSeq' = lastSeq,
-    snapState' = snapState,
-    snapGen' = snapGen,
-    terminated' = terminated,
+  action initWith(ctd: bool): bool = all {
+    s' = { phase: Pending, gen: 0, value: 0, ctd: ctd, stopPending: false,
+      marked: false, systemDown: false, notified: false, sent: 0, done: 0, fifo: List(), timer: emptyTimer,
+      slots: ids.mapBy(_ => emptySlot), issued: 0, processed: 0,
+      probeState: -1, probeGen: -1, probeSetting: -1, hooks: 0 },
+    audit' = { expected: ids.mapBy(_ => noAnswer), beforeStart: Set(), orderOK: true, seqOK: true,
+      timerOK: true, hookOK: true, noLeak: true, directOK: true, last: "init" },
   }
+  action init = { nondet c = Set(true, false).oneOf()
+    initWith(c) }
 
-  action keepReader = all {
-    reading' = reading,
-    target' = target,
+  action change(updated: State, name: str): bool = all {
+    s' = updated, audit' = { ...audit, last: name },
   }
+  // Epoch identifies a reservation; index identifies its FIFO tie-break entry.
+  // Version counts changes abstractly, without modelling the exact increment count.
+  pure def arm(t: Timer): Timer =
+    if (t.setting == 0 and t.task == Empty) t
+    else if (t.setting == 0) { ...t, task: Empty, index: 0, version: t.version + 1 }
+    else { ...t, task: Scheduled, epoch: t.epoch + 1, version: t.version + 1, index: t.version + 1 }
+  pure def afterCreate(t: Timer): Timer = arm({ ...t, setting: 10 })
 
-  action keepGhosts = all {
-    rewound' = rewound,
-    staleRead' = staleRead,
-    probeLeak' = probeLeak,
-    overtaken' = overtaken,
-    directStopUnsettled' = directStopUnsettled,
-  }
+  val creating = s.phase == Pending or s.phase == RetryingCreate
+  action start = all { creating, not(s.stopPending),
+    change({ ...s, phase: Running, timer: afterCreate(s.timer) }, "start") }
+  action retryCreate = all { s.phase == Pending, not(s.stopPending),
+    change({ ...s, phase: RetryingCreate }, "retryCreate") }
+  action suspend = all { s.phase == Running, not(s.stopPending),
+    change({ ...s, phase: Suspended }, "suspend") }
+  action resume = all { s.phase == Suspended, not(s.stopPending),
+    change({ ...s, phase: Running }, "resume") }
 
-  action keepActor = all {
-    phase' = phase,
-    generation' = generation,
-    instState' = instState,
-    mailbox' = mailbox,
-    stopPending' = stopPending,
-  }
+  action sendUser = all { s.phase != Stopped, s.fifo.length() < 4,
+    change({ ...s, sent: s.sent + 1, fifo: s.fifo.append(envelopeOf(User, 0, 0, false)) }, "sendUser") }
+  action sendProbe = all { s.phase != Stopped, s.fifo.length() < 4, s.issued < 4,
+    change({ ...s, issued: s.issued + 1,
+      fifo: s.fifo.append(envelopeOf(Probe, s.issued + 1, s.sent, false)) }, "sendProbe") }
 
-  // The actor's `pre_start` runs in its own run after the creation returned.
-  action start = all {
-    phase == "pending",
-    phase' = "running",
-    generation' = generation,
-    instState' = 0,
-    mailbox' = mailbox,
-    stopPending' = stopPending,
-    ctd' = ctd,
-    keepHandle,
-    keepReader,
-    keepGhosts,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
-  }
-
-  // The stop is final: the handle is marked before any watcher is told,
-  // and the probes still queued are dropped without a dead letter.
-  action finishStop(dropProbes: bool, markHandle: bool): bool = all {
-    phase' = "stopped",
-    generation' = generation,
-    instState' = instState,
-    mailbox' = List(),
-    stopPending' = false,
-    ctd' = ctd,
-    processedSeq' = processedSeq,
-    lastSeq' = lastSeq,
-    snapState' = snapState,
-    snapGen' = snapGen,
-    terminated' = markHandle,
-    notified' = notified,
-    keepReader,
-    rewound' = rewound,
-    staleRead' = staleRead,
-    probeLeak' = (probeLeak or (not(dropProbes) and hasProbe(mailbox))),
-    overtaken' = overtaken,
-    directStopUnsettled' = directStopUnsettled,
-    userSent' = userSent,
-    userDone' = userDone,
-  }
-
-  // A start that fails stops the actor (the supervisor's decision).
-  action startFails = all {
-    phase == "pending",
-    finishStop(true, true),
-  }
-
-  action sendUser = all {
-    phase != "stopped",
-    userSent < MaxUser,
-    mailbox.length() < MaxQueue,
-    mailbox' = mailbox.append({ probe: false, seq: 0, before: 0 }),
-    userSent' = userSent + 1,
-    phase' = phase,
-    generation' = generation,
-    instState' = instState,
-    stopPending' = stopPending,
-    ctd' = ctd,
-    keepHandle,
-    keepReader,
-    keepGhosts,
-    notified' = notified,
-    userDone' = userDone,
-  }
-
-  // A read sends a new probe behind every message already queued. A read
-  // of a stopped actor sends nothing and finishes by panicking.
-  action startRead = all {
-    not(reading),
-    lastSeq < MaxSeq,
-    mailbox.length() < MaxQueue,
-    val seq = lastSeq + 1
+  // ref/handle mismatch and enqueue refusal both end this request privately.
+  // Full-queue refusal is injected, since the production queue is unbounded.
+  action request(id: int, k: Kind, accept: bool): bool = all {
+    isRead(k), s.slots.get(id).status == Unused,
+    s.phase == Stopped or not(accept) or s.fifo.length() < 4,
+    val status = if (s.phase == Stopped) Gone else if (accept) Waiting else Rejected
+    val queue = if (status == Waiting) s.fifo.append(envelopeOf(k, id, s.sent, creating)) else s.fifo
     all {
-      reading' = true,
-      target' = seq,
-      lastSeq' = seq,
-      mailbox' = if (phase == "stopped") mailbox else mailbox.append({ probe: true, seq: seq, before: userSent }),
+      s' = { ...s, slots: s.slots.set(id, { ...emptySlot, status: status }), fifo: queue },
+      audit' = { ...audit,
+        beforeStart: if (creating and accept) audit.beforeStart.union(Set(id)) else audit.beforeStart,
+        last: if (status == Gone) "readStopped" else if (status == Rejected) "reject"
+          else if (creating) "requestBeforeStart" else "requestStarted" },
     },
-    phase' = phase,
-    generation' = generation,
-    instState' = instState,
-    stopPending' = stopPending,
-    ctd' = ctd,
-    processedSeq' = processedSeq,
-    snapState' = snapState,
-    snapGen' = snapGen,
-    terminated' = terminated,
-    keepGhosts,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
   }
+  action expire(id: int): bool = all { s.slots.get(id).status == Waiting,
+    change({ ...s, slots: s.slots.set(id, { ...emptySlot, status: Expired }) }, "expire") }
+  // The setting can be changed in a system hook without reconciling the task.
+  action uncheckedSetting(n: int): bool = all { s.phase == Running,
+    change({ ...s, timer: { ...s.timer, setting: n, version: s.timer.version + 1 } }, "uncheckedSetting") }
+  action fire = all { s.phase == Running, s.timer.task == Scheduled, s.fifo.length() < 4,
+    change({ ...s, timer: { ...s.timer, task: Fired, index: 0 },
+      fifo: s.fifo.append(envelopeOf(Timeout, 0, 0, false)) }, "fire") }
 
-  // The mailbox hands the item at `at` to the running actor. A probe is
-  // taken by the executor before the behaviour, so a changed behaviour
-  // or a stash cannot hold it back.
-  action deliverAt(at: int): bool = all {
-    phase == "running",
-    not(stopPending),
-    mailbox.length() > at,
-    val got = mailbox[at]
+  type Fault = Correct | RearmRead | ReindexRead | RecheckInit | CrossReply | UseProbeCache
+             | SettingCallsHook | LoseQueuedTimeout | DeliverSuspended
+  pure def timeoutCount(q: List[Envelope]): int =
+    q.foldl(0, (n, e) => if (e.kind == Timeout) n + 1 else n)
+  pure def withoutAt(q: List[Envelope], at: int): List[Envelope] =
+    range(0, q.length()).foldl(List(), (out, i) => if (i == at) out else out.append(q[i]))
+  pure def captured(e: Envelope, x: State): Answer =
+    { id: e.id, kind: e.kind, gen: x.gen, value: if (e.kind == Setting) x.timer.setting else x.value }
+  pure def timerFor(e: Envelope, t: Timer, fault: Fault): Timer =
+    if (not(isRead(e.kind)) or (e.waitCreate and fault != RecheckInit) or fault == RearmRead) arm(t)
+    else if (fault == ReindexRead and t.task == Scheduled) { ...t, index: t.index + 1 }
+    else t
+
+  action deliverWith(at: int, fault: Fault, available: bool): bool = all {
+    s.phase == Running or (fault == DeliverSuspended and s.phase == Suspended),
+    not(s.stopPending), at >= 0, at < s.fifo.length(),
+    val e = s.fifo[at]
+    val read = isRead(e.kind)
+    val probe = e.kind == Probe
+    val current = captured(e, s)
+    // -1 is an absent snapshot. Actor state is always nonnegative.
+    val expected = if (e.kind == Snapshot and not(available)) { ...current, value: -1 } else current
+    val actual = if (fault == UseProbeCache) { ...expected, value: s.probeState, gen: s.probeGen } else expected
+    val dest = if (fault == CrossReply and read) 3 - e.id else e.id
+    val canPublish = read and s.slots.get(dest).status == Waiting
+    val slots = if (canPublish) s.slots.set(dest, { status: Ready, reply: actual }) else s.slots
+    val entitled = if (read and s.slots.get(e.id).status == Waiting) audit.expected.set(e.id, expected) else audit.expected
+    val timer = timerFor(e, s.timer, fault)
+    val rest = withoutAt(s.fifo, at)
+    val queue = if (fault == LoseQueuedTimeout) rest.foldl(List(), (out, m) => if (m.kind == Timeout) out else out.append(m)) else rest
+    val calls = if (probe or e.kind == Snapshot or (fault == SettingCallsHook and e.kind == Setting)) 1 else 0
+    val processed = if (probe) e.id else s.processed
+    val preserves = timer == s.timer and timeoutCount(queue) == timeoutCount(s.fifo)
+    val influences = if (s.timer.setting == 0) timer.task == Empty and timer.index == 0
+      else timer.task == Scheduled and timer.epoch > s.timer.epoch
     all {
-      mailbox' = removeAt(mailbox, at),
-      instState' = if (got.probe) instState else instState + 1,
-      userDone' = if (got.probe) userDone else userDone + 1,
-      processedSeq' = if (got.probe) got.seq else processedSeq,
-      snapState' = if (got.probe) instState else snapState,
-      snapGen' = if (got.probe) generation else snapGen,
-      rewound' = (rewound or (got.probe and got.seq < processedSeq)),
-      overtaken' = (overtaken or (got.probe and userDone < got.before)),
+      s' = { ...s, fifo: queue, slots: slots, timer: timer, hooks: s.hooks + calls,
+        done: s.done + (if (e.kind == User) 1 else 0),
+        value: s.value + (if (e.kind == User) 1 else 0), processed: processed,
+        probeState: if (probe and not(available)) -1 else if (probe) s.value else s.probeState, probeGen: if (probe) s.gen else s.probeGen,
+        probeSetting: if (probe) s.timer.setting else s.probeSetting },
+      audit' = { ...audit, expected: entitled,
+        seqOK: audit.seqOK and processed >= s.processed,
+        orderOK: audit.orderOK and (internal(e.kind) implies (s.phase == Running and s.done >= e.before and at == 0)),
+        timerOK: audit.timerOK and (if (read and not(audit.beforeStart.contains(e.id))) preserves else influences),
+        hookOK: audit.hookOK and (e.kind == Setting implies calls == 0),
+        last: if (read and s.slots.get(e.id).status == Expired) "late"
+          else if (e.kind == Snapshot and not(available)) "missingSnapshot"
+          else if (e.kind == Snapshot) (if (e.waitCreate) "initSnapshot" else "startedSnapshot")
+          else if (e.kind == Setting) (if (e.waitCreate) "initSetting" else "startedSetting")
+          else if (probe) "deliverProbe"
+          else if (e.kind == User) "deliverUser" else "deliverTimeout" },
     },
-    phase' = phase,
-    generation' = generation,
-    stopPending' = stopPending,
-    ctd' = ctd,
-    lastSeq' = lastSeq,
-    terminated' = terminated,
-    keepReader,
-    staleRead' = staleRead,
-    probeLeak' = probeLeak,
-    directStopUnsettled' = directStopUnsettled,
-    notified' = notified,
-    userSent' = userSent,
   }
-
-  action deliverHead = deliverAt(0)
-
-  // `context.stop`, `PoisonPill`, or a stop from outside: the system queue
-  // takes it before any user message.
-  action requestStop = all {
-    phase != "stopped",
-    not(stopPending),
-    stopPending' = true,
-    phase' = phase,
-    generation' = generation,
-    instState' = instState,
-    mailbox' = mailbox,
-    ctd' = ctd,
-    keepHandle,
-    keepReader,
-    keepGhosts,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
-  }
-
-  action processStop = all {
-    stopPending,
-    phase != "stopped",
-    finishStop(true, true),
-  }
-
-  // A restart builds a new instance; the handle keeps its numbers.
-  action restartWith(nextProcessed: int): bool = all {
-    phase == "running",
-    not(stopPending),
-    generation' = generation + 1,
-    instState' = 0,
-    processedSeq' = nextProcessed,
-    rewound' = (rewound or nextProcessed < processedSeq),
-    phase' = phase,
-    mailbox' = mailbox,
-    stopPending' = stopPending,
-    ctd' = ctd,
-    lastSeq' = lastSeq,
-    snapState' = snapState,
-    snapGen' = snapGen,
-    terminated' = terminated,
-    keepReader,
-    staleRead' = staleRead,
-    probeLeak' = probeLeak,
-    overtaken' = overtaken,
-    directStopUnsettled' = directStopUnsettled,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
-  }
-
-  action restart = restartWith(processedSeq)
-
-  // `post_restart` fails, and the supervisor stops the actor.
-  action restartFails = all {
-    phase == "running",
-    not(stopPending),
-    finishStop(true, true),
-  }
-
-  action notifyWatchersWhen(ready: bool): bool = all {
-    ready,
-    not(notified),
-    notified' = true,
-    keepActor,
-    ctd' = ctd,
-    keepHandle,
-    keepReader,
-    keepGhosts,
-    userSent' = userSent,
-    userDone' = userDone,
-  }
-
-  action notifyWatchers = notifyWatchersWhen(terminated)
-
-  // `TestActorRef.receive`: the behaviour runs once, outside the mailbox,
-  // and leaves the queued items where they are.
-  action directReceiveWith(selfStop: bool, runSystem: bool): bool = all {
-    not(reading),
-    phase == "running",
-    not(stopPending),
-    val settlesNow = selfStop and ctd and runSystem
+  action deliverAt(at: int, fault: Fault): bool = deliverWith(at, fault, true)
+  action noSnapshot = all { s.fifo.length() > 0, Set(Snapshot, Probe).contains(s.fifo[0].kind),
+    deliverWith(0, Correct, false) }
+  action deliverHead = deliverAt(0, Correct)
+  val actorGone = s.marked or s.systemDown
+  action finishRead(id: int): bool = all {
+    val slot = s.slots.get(id)
     all {
-      phase' = if (settlesNow) "stopped" else phase,
-      mailbox' = if (settlesNow) List() else mailbox,
-      stopPending' = (selfStop and not(settlesNow)),
-      terminated' = (terminated or settlesNow),
-      probeLeak' = probeLeak,
-      directStopUnsettled' = (directStopUnsettled or (selfStop and ctd and not(settlesNow))),
+      slot.status == Ready or (slot.status == Waiting and actorGone),
+      val finished = if (actorGone) { ...emptySlot, status: Gone } else { ...slot, status: Returned }
+      change({ ...s, slots: s.slots.set(id, finished) }, "finishRead"),
     },
-    generation' = generation,
-    instState' = instState + 1,
-    ctd' = ctd,
-    processedSeq' = processedSeq,
-    lastSeq' = lastSeq,
-    snapState' = snapState,
-    snapGen' = snapGen,
-    keepReader,
-    rewound' = rewound,
-    staleRead' = staleRead,
-    overtaken' = overtaken,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
   }
 
-  action directReceive(selfStop: bool): bool = directReceiveWith(selfStop, true)
+  pure def closed(x: State, mark: bool): State =
+    { ...x, phase: Stopped, fifo: List(), stopPending: false, marked: mark, timer: emptyTimer }
+  action stopWith(mark: bool, publish: bool, name: str): bool = all {
+    s' = closed(s, mark),
+    audit' = { ...audit, noLeak: audit.noLeak and not(publish and s.fifo.indices().exists(i => internal(s.fifo[i].kind))),
+      last: name },
+  }
+  action requestStop = all { s.phase != Stopped, not(s.stopPending),
+    change({ ...s, stopPending: true }, "requestStop") }
+  action processStop = all { s.stopPending, stopWith(true, false, "processStop") }
+  // Bulk termination closes the mailbox and removes the registry entry
+  // even if a pending cell never reached its per-handle stop hook.
+  action terminateSystem = all { s.phase != Stopped,
+    change({ ...closed(s, false), systemDown: true }, "terminateSystem") }
+  action startFails = all { creating, stopWith(true, false, "startFails") }
+  action restartFails = all { s.phase == Suspended, stopWith(true, false, "restartFails") }
+  action restartWith(number: int): bool = all {
+    s.phase == Suspended, not(s.stopPending),
+    s' = { ...s, phase: Running, value: 0, gen: s.gen + 1, timer: afterCreate(s.timer), processed: number },
+    audit' = { ...audit, seqOK: audit.seqOK and number >= s.processed, last: "restart" },
+  }
+  action restart = restartWith(s.processed)
+  action notifyWatchers = all { s.marked, not(s.notified), change({ ...s, notified: true }, "notify") }
 
-  // The read returns: a stopped actor makes it panic ("underlying actor is
-  // terminated"); otherwise it returns the snapshot its probe took.
-  action finishRead = all {
-    readReady,
-    reading' = false,
-    target' = target,
-    staleRead' = (staleRead or (not(terminated) and not(snapGen == generation and snapState == instState))),
-    keepActor,
-    ctd' = ctd,
-    keepHandle,
-    rewound' = rewound,
-    probeLeak' = probeLeak,
-    overtaken' = overtaken,
-    directStopUnsettled' = directStopUnsettled,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
+  action directWith(selfStop: bool, settle: bool): bool = all {
+    s.phase == Running, not(s.stopPending),
+    ids.forall(i => not(Set(Waiting, Ready).contains(s.slots.get(i).status))),
+    val updated = { ...s, value: s.value + 1, stopPending: selfStop }
+    val closeNow = selfStop and s.ctd and settle
+    all {
+      s' = if (closeNow) closed(updated, true) else updated,
+      audit' = { ...audit, directOK: audit.directOK and ((selfStop and s.ctd) implies closeNow), last: "direct" },
+    },
+  }
+  action step = any {
+    start, retryCreate, startFails, sendUser, sendProbe, deliverHead, noSnapshot,
+    suspend, resume, restart, restartFails, requestStop, processStop, notifyWatchers, terminateSystem, fire,
+    nondet id = ids.oneOf()
+    nondet k = Set(Snapshot, Setting).oneOf()
+    nondet accept = Set(true, false).oneOf()
+    request(id, k, accept),
+    nondet id = ids.oneOf()
+    expire(id),
+    nondet id = ids.oneOf()
+    finishRead(id),
+    nondet n = Set(0, 10).oneOf()
+    uncheckedSetting(n),
+    nondet selfStop = Set(true, false).oneOf()
+    directWith(selfStop, true),
+    change(s, "idle"),
   }
 
-  action idle = all {
-    keepActor,
-    ctd' = ctd,
-    keepHandle,
-    keepReader,
-    keepGhosts,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
-  }
-
-  action step =
-    if (readReady) finishRead
-    else any {
-      start,
-      startFails,
-      sendUser,
-      startRead,
-      deliverHead,
-      requestStop,
-      processStop,
-      restart,
-      restartFails,
-      notifyWatchers,
-      nondet selfStop = Set(true, false).oneOf()
-      directReceive(selfStop),
-      idle,
-    }
-
-  // ---- Invariants. ----
-
-  // I4: the processed number never goes back and never passes the last
-  // probe sent; a probe is processed only after every user message sent
-  // before it.
-  val sequenceMonotonic = not(rewound) and processedSeq <= lastSeq
-  val probesKeepOrder = not(overtaken)
-  // I5, I6: a read that returns sees the instance that processes its probe.
-  val readsSeeCurrent = not(staleRead)
-  // I7: a read never waits for a probe that can no longer be processed.
-  val readNeverStuck =
-    not(reading) or processedSeq >= target or terminated
-      or (phase != "stopped" and mailbox.indices().exists(i => mailbox[i].probe and mailbox[i].seq == target))
-  // I7: the probes of a stopped actor are not published as dead letters.
-  val noProbeLeak = not(probeLeak)
-  // I7: the handle is marked before any watcher learns of the stop.
-  val handleBeforeWatchers = not(notified) or terminated
-  // I11: on the calling-thread dispatcher, a receive that stops the actor
-  // has stopped it when it returns.
-  val directStopSettles = not(directStopUnsettled)
-
-  val invariant = sequenceMonotonic
-    and probesKeepOrder
-    and readsSeeCurrent
-    and readNeverStuck
-    and noProbeLeak
-    and handleBeforeWatchers
-    and directStopSettles
-
-  // ---- Bugs the negative controls inject. ----
-
-  // The stop publishes the queued probes as dead letters.
-  action bugProbeToDeadLetters = all {
-    stopPending,
-    phase != "stopped",
-    finishStop(false, true),
-  }
-
-  // The stop does not mark the handle, so a read waits for nothing.
-  action bugStopWithoutMark = all {
-    stopPending,
-    phase != "stopped",
-    finishStop(true, false),
-  }
-
-  // A read that does not send a probe and trusts the last number.
-  action bugReadWithoutProbe = all {
-    not(reading),
-    reading' = true,
-    target' = processedSeq,
-    keepActor,
-    ctd' = ctd,
-    keepHandle,
-    keepGhosts,
-    notified' = notified,
-    userSent' = userSent,
-    userDone' = userDone,
-  }
-
-  // A restart that resets the processed number.
-  action bugSequenceRewind = restartWith(0)
-
-  // The control-aware queue lets the probe overtake user messages.
-  action bugProbeOvertakes = deliverAt(1)
-
-  // Watchers are told while the stop is still pending.
-  action bugNotifyBeforeHandle = notifyWatchersWhen(stopPending)
-
-  // `receive` returns without running the system queue it filled.
-  action bugDirectSkipsSystemRun(selfStop: bool): bool = directReceiveWith(selfStop, false)
-
-  // ---- Runs. ----
-
-  // I4, I5: a read after two messages sees both of them.
+  val sequenceMonotonic = audit.seqOK and s.processed <= s.issued
+  val probesKeepOrder = audit.orderOK
+  val readsSeeCurrent = ids.forall(i => {
+    val slot = s.slots.get(i)
+    Set(Ready, Returned).contains(slot.status) implies (slot.reply.id == i and slot.reply == audit.expected.get(i))
+  })
+  val readNeverStuck = ids.forall(id =>
+    s.slots.get(id).status == Waiting implies (actorGone or s.fifo.indices().exists(i =>
+      isRead(s.fifo[i].kind) and s.fifo[i].id == id)))
+  val noProbeLeak = audit.noLeak
+  val handleBeforeWatchers = s.notified implies s.marked
+  val directStopSettles = audit.directOK
+  val readTimeoutContract = audit.timerOK
+  val settingSkipsHook = audit.hookOK
+  val invariant = sequenceMonotonic and probesKeepOrder and readsSeeCurrent and readNeverStuck
+    and noProbeLeak and handleBeforeWatchers and directStopSettles and readTimeoutContract and settingSkipsHook
+  // Executable witnesses. Values after finish are the caller's owned copies.
   run readSeesProcessedMessagesTest =
-    init
-      .then(start)
-      .then(sendUser)
-      .then(sendUser)
-      .then(startRead)
-      .then(deliverHead)
-      .then(deliverHead)
-      .then(deliverHead)
-      .expect(readReady and processedSeq == 1 and snapState == 2)
-      .then(finishRead)
-      .expect(not(reading) and invariant)
+    init.then(start).then(sendUser).then(sendUser).then(request(1, Snapshot, true)).then(sendUser)
+      .then(deliverHead).then(deliverHead).then(deliverHead).then(finishRead(1))
+      .expect(s.slots.get(1).reply.value == 2 and s.fifo.length() == 1 and s.processed == 0 and s.timer.epoch == 3 and invariant)
 
-  // I4: a probe sent before the start waits for the start.
+  run bothStartedReadsKeepDeadlineTest =
+    init.then(start).then(request(1, Setting, true)).then(request(2, Snapshot, true))
+      .then(deliverHead).then(deliverHead).then(finishRead(2)).then(finishRead(1))
+      .expect(s.timer.epoch == 1 and s.slots.get(1).reply.value == 10 and s.hooks == 1 and invariant)
+
+  run readsWaitForStartTest =
+    init.then(request(1, Setting, true)).then(retryCreate).then(request(2, Snapshot, true))
+      .then(start).then(deliverHead).expect(s.hooks == 0 and s.timer.epoch == 2)
+      .then(deliverHead).then(finishRead(2)).then(finishRead(1))
+      .expect(s.timer.epoch == 3 and s.issued == 0 and s.processed == 0 and s.hooks == 1 and invariant)
+
+  // The public numbered probe still takes both values. A later typed read
+  // must leave that earlier pair and its number intact, even after a tell.
   run probeWaitsForStartTest =
-    init
-      .then(startRead)
-      .expect(not(readReady) and readNeverStuck)
-      .then(start)
-      .then(deliverHead)
-      .then(finishRead)
-      .expect(processedSeq == 1 and snapGen == 0 and invariant)
+    init.then(sendProbe).then(start).then(deliverHead)
+      .expect(s.processed == 1 and s.probeState == 0 and s.probeSetting == 10 and s.timer.epoch == 2)
+      .then(sendUser).then(deliverHead).then(uncheckedSetting(0))
+      .then(request(1, Snapshot, true)).then(request(2, Setting, true)).then(deliverHead).then(deliverHead)
+      .expect(s.slots.get(1).reply.value == 1 and s.slots.get(2).reply.value == 0
+        and s.issued == 1 and s.processed == 1 and s.probeState == 0 and s.probeSetting == 10 and invariant)
 
-  // I6: after a restart a new read sees the new instance, and the number
-  // goes on from where it was.
   run restartReadSeesNewInstanceTest =
-    init
-      .then(start)
-      .then(sendUser)
-      .then(deliverHead)
-      .then(startRead)
-      .then(deliverHead)
-      .then(finishRead)
-      .then(restart)
-      .then(startRead)
-      .then(deliverHead)
-      .then(finishRead)
-      .expect(processedSeq == 2 and snapGen == 1 and snapState == 0 and invariant)
+    init.then(start).then(sendUser).then(deliverHead).then(sendProbe).then(deliverHead)
+      .then(request(1, Snapshot, true)).then(deliverHead).then(suspend)
+      .then(request(2, Snapshot, true)).then(restart).then(deliverHead)
+      .then(sendProbe).then(deliverHead).then(finishRead(2)).then(finishRead(1))
+      .expect(s.slots.get(1).reply.value == 1 and s.slots.get(1).reply.gen == 0
+        and s.slots.get(2).reply.value == 0 and s.slots.get(2).reply.gen == 1
+        and s.processed == 2 and s.probeGen == 1 and s.probeState == 0 and s.probeSetting == 10 and invariant)
 
-  // I7: a stop with a probe in flight ends the read instead of leaving it
-  // waiting, and drops the probe without a dead letter.
+  run resumeReadTest =
+    init.then(start).then(suspend).then(request(1, Setting, true)).then(resume).then(deliverHead)
+      .expect(s.gen == 0 and s.slots.get(1).reply.value == 10 and s.timer.epoch == 1 and invariant)
+
+  run lateResponseTest =
+    init.then(request(1, Snapshot, true)).then(start).then(request(2, Snapshot, true)).then(expire(1))
+      .then(deliverHead).expect(s.slots.get(1).status == Expired and s.slots.get(2).status == Waiting)
+      .then(deliverHead).then(finishRead(2)).expect(s.slots.get(2).reply.id == 2 and s.timer.epoch == 2 and invariant)
+
+  run missingSnapshotIsLocalTest =
+    init.then(start).then(request(1, Snapshot, true)).then(request(2, Setting, true))
+      .then(noSnapshot).then(deliverHead).then(finishRead(1)).then(finishRead(2))
+      .expect(s.slots.get(1).reply.value == -1 and s.slots.get(2).reply.value == 10
+        and s.hooks == 1 and s.phase == Running and invariant)
+
+  run terminateBeforeCreateTest =
+    init.then(request(1, Snapshot, true)).then(terminateSystem).then(finishRead(1))
+      .expect(not(s.marked) and s.systemDown and s.slots.get(1).status == Gone and invariant)
+
+  run refusalAndStoppedReadTest =
+    init.then(start).then(request(1, Setting, false)).then(requestStop).then(processStop)
+      .then(request(2, Snapshot, true))
+      .expect(s.slots.get(1).status == Rejected and s.slots.get(2).status == Gone and s.fifo == List() and invariant)
+
   run stopWithProbeInFlightTest =
-    init
-      .then(start)
-      .then(startRead)
-      .then(requestStop)
-      .then(processStop)
-      .expect(readReady and terminated and invariant)
-      .then(finishRead)
-      .then(notifyWatchers)
-      .expect(notified and invariant)
+    init.then(start).then(request(1, Snapshot, true)).then(deliverHead).then(sendProbe)
+      .then(request(2, Setting, true)).then(requestStop).then(processStop)
+      .then(finishRead(2)).then(finishRead(1)).then(notifyWatchers)
+      .expect(ids.forall(i => s.slots.get(i).status == Gone) and s.notified and s.processed == 0 and invariant)
 
-  // I7: a restart whose `post_restart` fails stops the actor; the read
-  // panics instead of returning the old snapshot.
+  run startFailureStopsTest =
+    init.then(request(1, Setting, true)).then(startFails).then(finishRead(1))
+      .expect(s.slots.get(1).status == Gone and s.hooks == 0 and invariant)
+
   run restartFailureStopsTest =
-    init
-      .then(start)
-      .then(startRead)
-      .then(restartFails)
-      .expect(readReady and terminated and invariant)
+    init.then(start).then(suspend).then(request(1, Snapshot, true)).then(restartFails).then(finishRead(1))
+      .expect(s.slots.get(1).status == Gone and s.gen == 0 and invariant)
 
-  // I11: on the calling-thread dispatcher the actor has stopped when
-  // `receive` returns; elsewhere the stop waits for its run.
+  // Finite/Empty and Undefined/Scheduled can occur between a system hook
+  // and the next influencing delivery. A read must not reconcile either.
+  run uncheckedTimerTest =
+    init.then(start).then(uncheckedSetting(0)).then(request(1, Setting, true)).then(deliverHead)
+      .expect(s.slots.get(1).reply.value == 0 and s.timer.task == Scheduled and s.timer.epoch == 1)
+      .then(sendUser).then(deliverHead).then(uncheckedSetting(10)).then(request(2, Snapshot, true)).then(deliverHead)
+      .expect(s.timer.task == Empty and s.timer.epoch == 1 and invariant)
+
+  run queuedTimeoutSurvivesReadTest =
+    init.then(start).then(request(1, Setting, true)).then(fire).then(deliverHead)
+      .expect(s.timer.task == Fired and timeoutCount(s.fifo) == 1 and s.timer.epoch == 1 and invariant)
+      .then(deliverHead).expect(s.timer.task == Scheduled and s.timer.epoch == 2 and invariant)
+
   run directReceiveStopsOnCallingThreadTest =
-    init
-      .then(start)
-      .then(directReceive(true))
-      .expect(if (ctd) terminated and phase == "stopped" else stopPending and not(terminated))
-      .expect(invariant)
+    init.then(start).then(directWith(true, true))
+      .expect((if (s.ctd) s.marked and s.phase == Stopped else s.stopPending and not(s.marked)) and invariant)
 
-  run bugProbeToDeadLettersTest =
-    init
-      .then(start)
-      .then(startRead)
-      .then(requestStop)
-      .then(bugProbeToDeadLetters)
-      .expect(not(noProbeLeak))
-
-  run bugStopWithoutMarkTest =
-    init
-      .then(start)
-      .then(startRead)
-      .then(requestStop)
-      .then(bugStopWithoutMark)
-      .expect(not(readNeverStuck))
-
+  // Inject one error on the same transitions used in step. Each trace must
+  // falsify the indicated conjunct; these faulty transitions are excluded from step.
+  run bugRearmStartedTest =
+    init.then(start).then(request(1, Setting, true)).then(deliverAt(0, RearmRead)).expect(not(readTimeoutContract))
+  run bugReindexOnlyTest =
+    init.then(start).then(request(1, Snapshot, true)).then(deliverAt(0, ReindexRead))
+      .expect(s.timer.epoch == 1 and not(readTimeoutContract))
+  run bugRecheckAfterCreateTest =
+    init.then(request(1, Setting, true)).then(start).then(deliverAt(0, RecheckInit)).expect(not(readTimeoutContract))
+  run bugSettingHookBeforeStartTest =
+    init.then(request(1, Setting, true)).then(start).then(deliverAt(0, SettingCallsHook)).expect(not(settingSkipsHook))
+  run bugLateReplyWakesOtherTest =
+    init.then(start).then(request(1, Snapshot, true)).then(expire(1)).then(request(2, Snapshot, true))
+      .then(deliverAt(0, CrossReply)).expect(not(readsSeeCurrent))
   run bugReadWithoutProbeTest =
-    init
-      .then(start)
-      .then(startRead)
-      .then(deliverHead)
-      .then(finishRead)
-      .then(restart)
-      .then(bugReadWithoutProbe)
-      .then(finishRead)
-      .expect(not(readsSeeCurrent))
-
-  run bugSequenceRewindTest =
-    init
-      .then(start)
-      .then(startRead)
-      .then(deliverHead)
-      .then(finishRead)
-      .then(bugSequenceRewind)
-      .expect(not(sequenceMonotonic))
-
-  run bugProbeOvertakesTest =
-    init
-      .then(start)
-      .then(sendUser)
-      .then(startRead)
-      .then(bugProbeOvertakes)
+    init.then(start).then(sendProbe).then(deliverHead).then(sendUser).then(deliverHead)
+      .then(request(1, Snapshot, true)).then(deliverAt(0, UseProbeCache)).expect(not(readsSeeCurrent))
+  run bugDropQueuedTimeoutTest =
+    init.then(start).then(request(1, Snapshot, true)).then(fire).then(deliverAt(0, LoseQueuedTimeout))
+      .expect(not(readTimeoutContract))
+  run bugReadDuringSuspendTest =
+    init.then(start).then(suspend).then(request(1, Setting, true)).then(deliverAt(0, DeliverSuspended))
       .expect(not(probesKeepOrder))
-
+  run bugProbeToDeadLettersTest =
+    init.then(start).then(sendProbe).then(requestStop).then(stopWith(true, true, "bug")).expect(not(noProbeLeak))
+  run bugStopWithoutMarkTest =
+    init.then(start).then(request(1, Snapshot, true)).then(requestStop).then(stopWith(false, false, "bug"))
+      .expect(not(readNeverStuck))
+  run bugSequenceRewindTest =
+    init.then(start).then(sendProbe).then(deliverHead).then(suspend).then(restartWith(0)).expect(not(sequenceMonotonic))
+  run bugProbeOvertakesTest =
+    init.then(start).then(sendUser).then(sendProbe).then(deliverAt(1, Correct)).expect(not(probesKeepOrder))
+  run bugReadOvertakesTest =
+    init.then(start).then(sendUser).then(request(1, Snapshot, true)).then(deliverAt(1, Correct)).expect(not(probesKeepOrder))
   run bugNotifyBeforeHandleTest =
-    init
-      .then(start)
-      .then(requestStop)
-      .then(bugNotifyBeforeHandle)
-      .expect(not(handleBeforeWatchers))
-
+    init.then(start).then(requestStop).then(change({ ...s, notified: true }, "bug")).expect(not(handleBeforeWatchers))
   run bugDirectSkipsSystemRunTest =
-    init
-      .then(all { ctd' = true, phase' = "running", generation' = 0, instState' = 0, mailbox' = List(),
-                  stopPending' = false, processedSeq' = 0, lastSeq' = 0, snapState' = 0, snapGen' = 0,
-                  terminated' = false, notified' = false, reading' = false, target' = 0, userSent' = 0,
-                  userDone' = 0, rewound' = false, staleRead' = false, probeLeak' = false,
-                  overtaken' = false, directStopUnsettled' = false })
-      .then(bugDirectSkipsSystemRun(true))
-      .expect(not(directStopSettles))
+    initWith(true).then(start).then(directWith(true, false)).expect(not(directStopSettles))
 }
