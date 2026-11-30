@@ -704,20 +704,52 @@ fn p4_an_undefined_dispatcher_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// P5: a read after the stop ends at once, and the stop leaves no message for
-// the stopped actor in dead letters (I7)
+// P5: a snapshot read ends promptly at a stop, with no published dead letter
+// addressed to the stopped actor (I7)
 
 struct DeadLetterSink {
-  dead: Arc<Mutex<Vec<Message>>>,
+  dead: Arc<Mutex<Vec<DeadLetter>>>,
 }
 
 impl Actor for DeadLetterSink {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if let Some(letter) = message.downcast_ref::<DeadLetter>() {
-      self.dead.lock().unwrap().push(letter.message().clone());
+      self.dead.lock().unwrap().push(letter.clone());
     }
   }
 }
+
+#[derive(Clone, Copy)]
+enum P5Stop {
+  PoisonPill,
+  Kill,
+  DuringRead,
+  AfterRestart,
+}
+
+struct P5Actor {
+  restarted: bool,
+}
+
+impl Actor for P5Actor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    match message.downcast_ref::<&'static str>().copied() {
+      | Some("stop") => context.stop(&context.self_ref()),
+      | Some("boom") => panic!("expected"),
+      | _ => {},
+    }
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    self.restarted = true;
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new(self.restarted))
+  }
+}
+
+struct DeadLetterControl;
 
 fn panic_message(payload: &Box<dyn Any + Send>) -> String {
   if let Some(text) = payload.downcast_ref::<String>() {
@@ -729,11 +761,25 @@ fn panic_message(payload: &Box<dyn Any + Send>) -> String {
   String::from("<non-string panic>")
 }
 
+fn assert_snapshot_ends_at_stop(reference: &TestActorRef, spec: &FraktorSpec, case: usize) {
+  let started = Instant::now();
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.underlying_snapshot::<bool>()))
+    .expect_err("reading an actor that stops panics");
+  assert!(
+    panic_message(&error).contains("underlying actor is terminated"),
+    "seed {SEED:#x} case {case}: {}",
+    panic_message(&error)
+  );
+  let limit = DefaultTimeout::timeout(spec.system()).duration();
+  assert!(started.elapsed() < limit, "seed {SEED:#x} case {case}: the read waited for the timeout");
+}
+
 #[test]
 fn p5_a_read_after_the_stop_ends_at_once() {
   let mut rng = SplitMix64::new(SEED ^ 0x5);
-  for case in 0..10u64 {
-    let stop_with = rng.pick(&["PoisonPill", "Kill"]);
+  let stops =
+    (0..10).map(|_| rng.pick(&[P5Stop::PoisonPill, P5Stop::Kill])).chain([P5Stop::DuringRead, P5Stop::AfterRestart]);
+  for (case, stop) in stops.enumerate() {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let sender = spec.test_actor();
     let dead = Arc::new(Mutex::new(Vec::new()));
@@ -744,40 +790,51 @@ fn p5_a_read_after_the_stop_ends_at_once() {
       .event_stream()
       .subscribe(Some(subscriber), EventClass::of::<DeadLetter>())
       .expect("the subscriber is not null");
-    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| Idle));
+    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| P5Actor { restarted: false }));
     let target = reference.actor_ref();
-    let filter = EventFilter::typed("ActorKilledException");
-    filter.intercept_any(spec.system_mut(), || {
-      if stop_with == "Kill" {
+    match stop {
+      | P5Stop::PoisonPill => reference.tell("PoisonPill", sender.clone()),
+      | P5Stop::Kill => EventFilter::typed("ActorKilledException").intercept_any(spec.system_mut(), || {
         reference.tell(Kill, sender.clone());
-      } else {
-        reference.tell(stop_with, sender.clone());
-      }
-    });
+      }),
+      | P5Stop::DuringRead => {
+        // The stop request is ahead of the snapshot probe in the mailbox.
+        // The read drives the handler, which asks to stop before the probe runs.
+        reference.tell("stop", sender.clone());
+        assert!(!reference.is_terminated(), "seed {SEED:#x} case {case}: the read must start before the stop");
+        assert_snapshot_ends_at_stop(&reference, &spec, case);
+      },
+      | P5Stop::AfterRestart => {
+        EventFilter::typed("RuntimeException").with_message("expected").intercept_any(spec.system_mut(), || {
+          reference.tell("boom", sender.clone());
+        });
+        assert!(reference.underlying_snapshot::<bool>(), "seed {SEED:#x} case {case}: the actor did not restart");
+        reference.tell("PoisonPill", sender.clone());
+      },
+    }
     spec.system_mut().run_until_idle();
     assert!(reference.is_terminated(), "seed {SEED:#x} case {case}: the actor did not stop");
-    let started = Instant::now();
-    let error = panic::catch_unwind(AssertUnwindSafe(|| {
-      let _: i64 = reference.underlying_snapshot();
-    }))
-    .expect_err("reading a stopped actor panics");
+    assert_snapshot_ends_at_stop(&reference, &spec, case);
+    spec.system_mut().run_until_idle();
+
+    // Internal probes may be dropped without publication. Observe the
+    // recipient of every DeadLetter that does reach the event stream.
+    let letters_to_target =
+      || dead.lock().unwrap().iter().filter(|letter| letter.recipient() == &target).cloned().collect::<Vec<_>>();
     assert!(
-      panic_message(&error).contains("underlying actor is terminated"),
-      "seed {SEED:#x} case {case}: {}",
-      panic_message(&error)
+      letters_to_target().is_empty(),
+      "seed {SEED:#x} case {case}: a dead letter was addressed to the stopped actor"
     );
-    let limit = DefaultTimeout::timeout(spec.system()).duration();
-    assert!(started.elapsed() < limit, "seed {SEED:#x} case {case}: the read waited for the timeout");
-    // The stop leaves nothing addressed to the actor in dead letters. A read
-    // that sent a probe after the stop would leave one there, so this is the
-    // check that the read stopped before probing.
-    let to_target = dead
-      .lock()
-      .unwrap()
-      .iter()
-      .filter(|letter| letter.downcast_ref::<DeadLetter>().is_some_and(|l| l.recipient() == &target))
-      .count();
-    assert_eq!(to_target, 0, "seed {SEED:#x} case {case}: a message for the stopped actor reached dead letters");
+
+    target.tell(DeadLetterControl, sender.clone());
+    spec.system_mut().run_until_idle();
+    let observed = letters_to_target();
+    assert_eq!(observed.len(), 1, "seed {SEED:#x} case {case}: expected one dead letter for the control");
+    assert!(
+      observed[0].message().is::<DeadLetterControl>(),
+      "seed {SEED:#x} case {case}: the control payload is missing"
+    );
+    assert_eq!(observed[0].sender(), &sender, "seed {SEED:#x} case {case}: the control has the wrong sender");
     spec.terminate();
   }
 }
