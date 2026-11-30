@@ -102,17 +102,17 @@ impl Actor for HealthyChild {
 
 struct Guardian;
 
+struct ControlledClock(Mutex<Duration>);
+
+impl Clock for ControlledClock {
+  fn monotonic(&self) -> Duration {
+    *self.0.lock().unwrap()
+  }
+}
+
 mod initialization_restart_window {
   use super::*;
   use crate::kernel::supervision::{RestartLimit, RestartWindow};
-
-  struct ControlledClock(Mutex<Duration>);
-
-  impl Clock for ControlledClock {
-    fn monotonic(&self) -> Duration {
-      *self.0.lock().unwrap()
-    }
-  }
 
   struct Worker {
     clock: Arc<ControlledClock>,
@@ -4929,4 +4929,21 @@ fn cancelling_a_newer_ordinary_state_slot_preserves_the_older_additional_reserva
     1,
     1,
   );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor() {
+  let mut executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::ZERO))));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
+  executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(200), 1).unwrap();
+  for millis in [150, 50] {
+    executor.schedule_fsm_state_timer_additional(target, 1, Duration::from_millis(millis), 1).unwrap();
+  }
+  let survivor = *executor.fsm_timer_index.keys().next_back().unwrap();
+  assert_eq!(survivor.0, Duration::from_millis(200));
+  assert!(executor.fire_one_fsm_timer(Duration::from_millis(50)));
+  executor.cancel_fsm_state_timer(target);
+  assert_eq!(executor.fsm_timer_index.keys().copied().collect::<Vec<_>>(), [survivor]);
 }

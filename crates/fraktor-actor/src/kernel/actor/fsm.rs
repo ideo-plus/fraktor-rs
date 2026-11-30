@@ -767,12 +767,18 @@ where
 
   /// Carries out one synchronous `set_state` request. The state timer
   /// that already stands is kept: no cancel runs before the move and
-  /// no generation advances, and a finite explicit timeout is armed
-  /// as one more reservation beside it. The result goes only into
-  /// this request's own reply slot, and only once the move and the
-  /// timer flush have succeeded; a move into a state with no state
+  /// no generation advances, and a finite timeout is armed as one
+  /// more reservation beside it. An explicit timeout is used as
+  /// given: exactly `i64::MAX` nanoseconds arms nothing and selects
+  /// no default. When the timeout is omitted, the timeout the state
+  /// the move actually entered was registered with is selected, if
+  /// it has one; a state with no registered timeout arms nothing.
+  /// The result goes only into this request's own reply slot, and
+  /// only once the move and the timer flush have succeeded; a
+  /// selected timeout over the limit arms nothing and is reported
+  /// in that reply instead, and a move into a state with no state
   /// function terminates the machine and still counts as processed,
-  /// with no over-limit report.
+  /// with no over-limit report and no default lookup.
   #[cfg(feature = "test-support")]
   fn handle_sync_set_state(&mut self, context: &mut ActorContext<'_>, request: &SyncSetState<S, D>) {
     let target = request.state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
@@ -791,12 +797,28 @@ where
       | Err(message) => panic!("{message}"),
     }
     if applied {
-      let over = match request.timeout {
-        | Some(timeout) if timeout != SOME_MAX_FINITE_DURATION && timeout > FSM_TIMER_MAX_DELAY => Some(timeout),
-        | Some(timeout) if timeout != SOME_MAX_FINITE_DURATION => {
+      let selected = match request.timeout {
+        | Some(timeout) => Some(timeout),
+        | None => self.current.as_ref().and_then(|(state, _)| {
+          self.state_timeouts.iter().find(|(name, _)| name == state).and_then(|(_, timeout)| *timeout)
+        }),
+      };
+      if request.timeout.is_none() {
+        if let Some(timeout) = selected.filter(|timeout| *timeout <= FSM_TIMER_MAX_DELAY) {
+          if let Err(message) = self.arm_state_timer_additional_reporting(context, timeout) {
+            *request.reply.lock() = SyncSetStateReply::Failed(message);
+            return;
+          }
+        }
+      }
+      let over = match (request.timeout, selected) {
+        | (Some(timeout), _) if timeout == SOME_MAX_FINITE_DURATION => None,
+        | (_, Some(timeout)) if timeout > FSM_TIMER_MAX_DELAY => Some(timeout),
+        | (Some(timeout), Some(_)) => {
           self.arm_state_timer_additional_with_context(context, timeout);
           None
         },
+        | (_, Some(_)) => None,
         | _ => None,
       };
       *request.reply.lock() = SyncSetStateReply::Processed(over);

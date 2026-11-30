@@ -55,9 +55,19 @@ module test_fsm_ref {
     withTimeout: bool, over: bool, decided: bool,
   }
 
-  // States 1 and 2 have a state function; 9 has none.
-  pure val States = Set(1, 2)
-  pure val Targets = Set(1, 2, 9)
+  // State 1 has no default, 2 has a finite default, 3 an over-limit default.
+  // Disabled represents an explicitly supplied Long.MaxValue nanoseconds.
+  type Timeout = Omitted | Disabled | Finite | OverLimit
+  type Route = Sync | Queued | Direct
+  pure def argument(present: bool, over: bool): Timeout =
+    if (not(present)) Omitted else if (over) OverLimit else Finite
+
+  pure def selected(route: Route, arg: Timeout, target: int): Timeout =
+    if (route == Sync and arg == Omitted)
+      if (target == 2) Finite else if (target == 3) OverLimit else Omitted
+    else arg
+  pure val States = Set(1, 2, 3)
+  pure val Targets = Set(1, 2, 3, 9)
   pure val Datas = Set(0, 1)
   pure val Names = Set("a", "b")
   pure val InitState = 1
@@ -75,9 +85,8 @@ module test_fsm_ref {
   var timers: str -> Row
   var generation: int
   var stActive: bool
-  var stGen: int
-  var stSid: int
-  var stIssued: bool
+  // Reservations still eligible to issue a live mark, not the physical index.
+  var eligible: Set[int]
   // The handle, which outlives a restart.
   var snapState: int
   var snapData: int
@@ -89,7 +98,8 @@ module test_fsm_ref {
   var nextEid: int
   var nextSid: int
   var deadEids: Set[int]
-  var liveSid: int
+  // An issued mark older than this boundary predates an ordinary receive.
+  var firstLiveSid: int
   var staleNamedAccepted: bool
   var staleStateAccepted: bool
   var acceptedSingle: str
@@ -107,7 +117,7 @@ module test_fsm_ref {
   // Pekko's rule: a timeout over the limit throws after a move into a
   // state with a state function (`makeTransition`, then `scheduleOnce`).
   pure def callerPanics(withTimeout: bool, over: bool, target: int): bool =
-    withTimeout and over and States.contains(target)
+    States.contains(target) and (if (withTimeout) over else target == 3)
 
   pure def moveTo(curState: int, curData: int, target: int, nextData: int): (int, int) =
     if (States.contains(target)) (target, nextData) else (curState, curData)
@@ -121,9 +131,7 @@ module test_fsm_ref {
     timers' = Map(),
     generation' = 0,
     stActive' = false,
-    stGen' = 0,
-    stSid' = -1,
-    stIssued' = false,
+    eligible' = Set(),
     snapState' = start,
     snapData' = InitData,
     timerGen' = 0,
@@ -132,7 +140,7 @@ module test_fsm_ref {
     nextEid' = 0,
     nextSid' = 0,
     deadEids' = Set(),
-    liveSid' = -1,
+    firstLiveSid' = 0,
     staleNamedAccepted' = false,
     staleStateAccepted' = false,
     lastAction' = "init",
@@ -162,10 +170,8 @@ module test_fsm_ref {
       snapData' = moved._2,
       generation' = nextGeneration,
       stActive' = false,
-      liveSid' = -1,
-      stGen' = stGen,
-      stSid' = stSid,
-      stIssued' = stIssued,
+      firstLiveSid' = nextSid,
+      eligible' = Set(),
     }
   }
 
@@ -204,60 +210,54 @@ module test_fsm_ref {
     acceptedSingle' = NoName,
   }
 
-  // The machine's side of `set_state`: the elements left out keep the
-  // current value; like an ordinary message it cancels the state timer
-  // and raises the generation first (#370 keeps this difference), then
-  // moves as a reported goto, and arms a new state timer when a timeout
-  // within the limit is given and the target exists (I2, I3, section
-  // 3.5). A timeout over the limit arms nothing. `decided` is whether the
-  // caller panics; a decision that disagrees with Pekko's rule on the
-  // move made here is recorded (I11).
+  // Successful transition and flush are atomic here. Missing-state cleanup
+  // with a live reservation, stop, and the scheduler index are Rust checks.
   action applySetState(
-    useName: bool, name: int, useData: bool, nextData: int,
-    withTimeout: bool, over: bool, decided: bool,
+    route: Route, useName: bool, name: int, useData: bool, nextData: int,
+    arg: Timeout, decided: bool,
   ): bool = {
     val target = if (useName) name else state
-    val wanted = if (useData) nextData else data
-    val moved = moveTo(state, data, target, wanted)
-    val arms = withTimeout and not(over) and States.contains(target)
+    val registered = States.contains(target)
+    val moved = moveTo(state, data, target, if (useData) nextData else data)
+    val timeout = selected(route, arg, target)
+    val arms = registered and timeout == Finite
+    val retained = if (route == Sync) eligible else Set()
     all {
+      registered or eligible == Set(),
       state' = moved._1,
       data' = moved._2,
       snapState' = moved._1,
       snapData' = moved._2,
-      generation' = generation + 1,
-      stActive' = arms,
-      stGen' = if (arms) generation + 1 else stGen,
-      stSid' = if (arms) nextSid else stSid,
-      stIssued' = if (arms) false else stIssued,
-      liveSid' = if (arms) nextSid else -1,
+      generation' = if (route == Sync) generation else generation + 1,
+      stActive' = (arms or (route == Sync and stActive)),
+      eligible' = if (arms) retained.union(Set(nextSid)) else retained,
+      firstLiveSid' = if (route == Sync) firstLiveSid else nextSid,
       nextSid' = if (arms) nextSid + 1 else nextSid,
       keepTimers,
       keepMarks,
       staleNamedAccepted' = staleNamedAccepted,
       staleStateAccepted' = staleStateAccepted,
-      lastAction' = "setState",
+      lastAction' = match route { Sync => "setState" | Queued => "publicQueue" | Direct => "publicDirect" },
       acceptedSingle' = NoName,
       startState' = startState,
-      panicMismatch' = (panicMismatch or decided != callerPanics(withTimeout, over, target)),
-      lastCall' = if (not(States.contains(target))) "stayed" else if (decided) "moved-panicked" else "moved",
+      panicMismatch' = (panicMismatch or (decided != (route == Sync and registered and timeout == OverLimit))),
+      lastCall' = if (not(registered)) "stayed" else if (decided) "moved-panicked" else "moved",
     }
   }
 
-  // `set_state` after #390: the caller runs the move and decides the
-  // panic in the same call, from the snapshot, which the move it has
-  // just run leaves equal to the machine's state (I1). With no explicit
-  // target the name stays fixed, so I11 cannot distinguish reading the
-  // snapshot before this atomic move from reading it afterwards.
+  action deliver(route: Route, useName: bool, name: int, useData: bool, nextData: int, arg: Timeout): bool = {
+    val target = if (useName) name else state
+    val reports = route == Sync and States.contains(target)
+      and (arg == OverLimit or (arg == Omitted and target == 3))
+    all {
+      applySetState(route, useName, name, useData, nextData, arg, reports),
+      pending' = pending,
+    }
+  }
+
   action setStateWith(
     useName: bool, name: int, useData: bool, nextData: int, withTimeout: bool, over: bool,
-  ): bool = all {
-    applySetState(
-      useName, name, useData, nextData, withTimeout, over,
-      callerPanics(withTimeout, over, if (useName) name else snapState),
-    ),
-    pending' = pending,
-  }
+  ): bool = deliver(Sync, useName, name, useData, nextData, argument(withTimeout, over))
 
   action setState(useName: bool, name: int, useData: bool, nextData: int, withTimeout: bool): bool =
     setStateWith(useName, name, useData, nextData, withTimeout, false)
@@ -269,10 +269,8 @@ module test_fsm_ref {
     snapData' = snapData,
     generation' = generation,
     stActive' = stActive,
-    stGen' = stGen,
-    stSid' = stSid,
-    stIssued' = stIssued,
-    liveSid' = liveSid,
+    eligible' = eligible,
+    firstLiveSid' = firstLiveSid,
   }
 
   // Starting a timer replaces the one of the same name; its generation
@@ -315,25 +313,27 @@ module test_fsm_ref {
     acceptedSingle' = NoName,
   }
 
-  action stateTimerDue = all {
-    stActive,
-    not(stIssued),
-    stateMarks' = stateMarks.union(Set({ gen: stGen, sid: stSid })),
+  action issueState(sid: int): bool = all {
+    eligible.contains(sid),
+    eligible' = eligible.exclude(Set(sid)),
+    stateMarks' = stateMarks.union(Set({ gen: generation, sid: sid })),
     namedMarks' = namedMarks,
-    stIssued' = true,
     state' = state,
     data' = data,
     snapState' = snapState,
     snapData' = snapData,
     generation' = generation,
     stActive' = stActive,
-    stGen' = stGen,
-    stSid' = stSid,
-    liveSid' = liveSid,
+    firstLiveSid' = firstLiveSid,
     keepTimers,
     keepGhosts,
     lastAction' = "stateTimerDue",
     acceptedSingle' = NoName,
+  }
+
+  action stateTimerDue = {
+    nondet sid = eligible.oneOf()
+    issueState(sid)
   }
 
   // Accepting a named mark is an ordinary receive: it cancels the state
@@ -392,16 +392,14 @@ module test_fsm_ref {
       snapData' = moved._2,
       generation' = generation,
       stActive' = stActive,
-      stGen' = stGen,
-      stSid' = stSid,
-      stIssued' = stIssued,
-      liveSid' = -1,
+      eligible' = eligible,
+      firstLiveSid' = firstLiveSid,
       keepTimers,
       namedMarks' = namedMarks,
       stateMarks' = stateMarks.exclude(Set(m)),
       nextSid' = nextSid,
       staleNamedAccepted' = staleNamedAccepted,
-      staleStateAccepted' = (staleStateAccepted or m.sid != liveSid),
+      staleStateAccepted' = (staleStateAccepted or m.sid < firstLiveSid),
       lastAction' = "acceptState",
       acceptedSingle' = NoName,
       keepCaller,
@@ -434,10 +432,8 @@ module test_fsm_ref {
     snapData' = InitData,
     generation' = generation + 1,
     stActive' = false,
-    stGen' = stGen,
-    stSid' = stSid,
-    stIssued' = stIssued,
-    liveSid' = -1,
+    eligible' = Set(),
+    firstLiveSid' = nextSid,
     timers' = Map(),
     timerGen' = timerGen,
     nextEid' = nextEid,
@@ -520,7 +516,7 @@ module test_fsm_ref {
     pending.length() > 0,
     val p = pending.head()
     all {
-      applySetState(p.useName, p.name, p.useData, p.nextData, p.withTimeout, p.over, p.decided),
+      applySetState(Sync, p.useName, p.name, p.useData, p.nextData, argument(p.withTimeout, p.over), p.decided),
       pending' = pending.tail(),
     },
   }
@@ -546,11 +542,11 @@ module test_fsm_ref {
     nondet repeat = Set(true, false).oneOf()
     nondet useName = Set(true, false).oneOf()
     nondet useData = Set(true, false).oneOf()
-    nondet withTimeout = Set(true, false).oneOf()
-    nondet over = Set(true, false).oneOf()
+    nondet arg = Set(Omitted, Disabled, Finite, OverLimit).oneOf()
+    nondet route = Set(Sync, Queued, Direct).oneOf()
     any {
       sendEvent(target, nextData),
-      setStateWith(useName, target, useData, nextData, withTimeout, over),
+      deliver(route, useName, target, useData, nextData, arg),
       startTimer(name, repeat),
       cancelTimer(name),
       timerDue(name),
@@ -611,10 +607,12 @@ module test_fsm_ref {
   val witDidDropState = lastAction == "dropState"
   val witDidRestart = lastAction == "restart"
 
-  val overLimitLeavesTimerInactive = lastCall == "moved-panicked" implies not(stActive)
+  val witPublicQueue = lastAction == "publicQueue"
+  val witPublicDirect = lastAction == "publicDirect"
+  val eligibleAreLive = eligible.forall(sid => sid >= firstLiveSid and sid < nextSid)
 
   val invariant = snapshotMatches
-    and overLimitLeavesTimerInactive
+    and eligibleAreLive
     and oneTimerPerName
     and stateTimeoutOnlyWhileLive
     and staleMarksAreDropped
@@ -630,6 +628,7 @@ module test_fsm_ref {
       .expect(state == 2 and data == 0 and snapshotMatches)
       .then(setState(false, 0, true, 1, false))
       .expect(state == 2 and data == 1 and snapshotMatches)
+      .then(sendEvent(2, 1))
       .then(setState(true, 9, true, 0, true))
       .expect(state == 2 and data == 1 and not(stActive))
 
@@ -639,7 +638,7 @@ module test_fsm_ref {
     initAt(InitState)
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
-      .then(receiveStateMark({ gen: 1, sid: 0 }, 2, 1))
+      .then(receiveStateMark({ gen: 0, sid: 0 }, 2, 1))
       .expect(state == 2 and data == 1 and stActive and invariant)
       .then(sendEvent(2, 1))
       .expect(not(stActive) and invariant)
@@ -650,7 +649,7 @@ module test_fsm_ref {
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(sendEvent(1, 0))
-      .then(receiveStateMark({ gen: 1, sid: 0 }, 2, 1))
+      .then(receiveStateMark({ gen: 0, sid: 0 }, 2, 1))
       .expect(state == 1 and stateMarks == Set() and invariant)
 
   // I4, I8: the mark of a replaced timer is dropped; the new one's is not.
@@ -694,7 +693,7 @@ module test_fsm_ref {
       .expect(state == InitState and data == InitData and timers == Map() and invariant)
       .then(startTimer("a", false))
       .then(receiveNamedMark({ name: "a", gen: 1, eid: 0 }, 2, 1))
-      .then(receiveStateMark({ gen: 1, sid: 0 }, 2, 1))
+      .then(receiveStateMark({ gen: 0, sid: 0 }, 2, 1))
       .expect(state == InitState and timers.keys().contains("a") and invariant)
 
   run bugStaleStateTimerTest =
@@ -702,7 +701,7 @@ module test_fsm_ref {
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(sendEvent(1, 0))
-      .then(bugStaleStateTimer({ gen: 1, sid: 0 }, 2, 1))
+      .then(bugStaleStateTimer({ gen: 0, sid: 0 }, 2, 1))
       .expect(not(stateTimeoutOnlyWhileLive))
 
   run bugCancelKeepsTimerTest =
@@ -726,7 +725,7 @@ module test_fsm_ref {
       .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(bugGenerationOnTransitionOnly(1, 0))
-      .then(receiveStateMark({ gen: 1, sid: 0 }, 2, 1))
+      .then(receiveStateMark({ gen: 0, sid: 0 }, 2, 1))
       .expect(not(stateTimeoutOnlyWhileLive))
 
   run bugPerEntryGenerationTest =
@@ -773,4 +772,46 @@ module test_fsm_ref {
       .then(bugProcessSetState)
       .then(bugProcessSetState)
       .expect(state == 1 and not(callerPanicMatchesMove))
+
+  run omittedDeadlineUsesMovedStateTest =
+    initAt(1)
+      .then(deliver(Sync, true, 2, false, 0, Omitted))
+      .expect(eligible == Set(0) and generation == 0)
+      .then(deliver(Sync, false, 0, true, 1, Omitted))
+      .expect(eligible == Set(0, 1) and data == 1)
+      .then(issueState(0)).then(receiveStateMark({ gen: 0, sid: 0 }, 1, 1))
+      .then(issueState(1)).then(receiveStateMark({ gen: 0, sid: 1 }, 1, 0))
+      .expect(data == 0 and stateMarks == Set() and invariant)
+
+  run oldExplicitAndDestinationDefaultTest =
+    initAt(1)
+      .then(deliver(Sync, true, 1, false, 0, Finite))
+      .then(deliver(Sync, true, 2, false, 0, Omitted))
+      .expect(eligible == Set(0, 1) and generation == 0)
+      .then(issueState(0)).then(receiveStateMark({ gen: 0, sid: 0 }, 1, 1))
+      .expect(state == 1 and data == 1 and eligible == Set(1) and invariant)
+      .then(issueState(1)).then(receiveStateMark({ gen: 0, sid: 1 }, 1, 0))
+      .expect(data == 0 and eligible == Set() and invariant)
+
+  run explicitSelectionAndOldReservationTest =
+    initAt(1)
+      .then(deliver(Sync, true, 3, false, 0, Finite))
+      .expect(eligible == Set(0) and lastCall == "moved")
+      .then(deliver(Sync, true, 2, false, 0, Disabled))
+      .then(deliver(Sync, true, 1, false, 0, Omitted))
+      .expect(eligible == Set(0) and nextSid == 1)
+      .then(deliver(Sync, true, 3, true, 1, Omitted))
+      .expect(state == 3 and data == 1 and lastCall == "moved-panicked" and stActive and eligible == Set(0) and invariant)
+      .then(deliver(Sync, true, 2, false, 0, OverLimit))
+      .expect(lastCall == "moved-panicked" and nextSid == 1 and stActive and eligible == Set(0) and invariant)
+
+  action publicOmission(route: Route): bool =
+    initAt(1)
+      .then(deliver(Sync, true, 1, false, 0, Finite))
+      .then(deliver(route, true, 2, true, 1, Omitted))
+      .expect(state == 2 and data == 1 and generation == 1 and not(stActive)
+        and eligible == Set() and nextSid == 1 and lastCall == "moved" and invariant)
+
+  run queuedOmissionTest = publicOmission(Queued)
+  run directOmissionTest = publicOmission(Direct)
 }
