@@ -874,7 +874,8 @@ fn expect_unsubscribed_by_unsubscriber(probe: &mut TestProbe, subscriber: &Actor
   let found = probe.fish_for_message(default_timeout(), |message| {
     message.downcast_ref::<LoggingDebug>().is_some_and(|event| event.message() == expected.as_str())
   });
-  assert!(found.downcast_ref::<LoggingDebug>().is_some(), "expected a Debug event carrying {expected:?}");
+  let debug = found.downcast_ref::<LoggingDebug>().expect("matched a Debug event");
+  assert_eq!(debug.log_class(), 0, "{expected}");
 }
 
 // Original:
@@ -887,7 +888,8 @@ fn expect_unregistered_from_unsubscriber(probe: &mut TestProbe, subscriber: &Act
   let found = probe.fish_for_message(default_timeout(), |message| {
     message.downcast_ref::<LoggingDebug>().is_some_and(|event| event.message() == expected.as_str())
   });
-  assert!(found.downcast_ref::<LoggingDebug>().is_some(), "expected a Debug event carrying {expected:?}");
+  let debug = found.downcast_ref::<LoggingDebug>().expect("matched a Debug event");
+  assert_eq!(debug.log_class(), 0, "{expected}");
 }
 
 // "ActorEventBus" must { "unsubscribe subscriber when it terminates" in { ... } }
