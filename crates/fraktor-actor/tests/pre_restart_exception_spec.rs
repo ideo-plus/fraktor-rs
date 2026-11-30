@@ -815,3 +815,64 @@ fn issue301_user_guardian_default_stop_runs_the_installed_instances_hook() {
   );
   scenario.assert_supervision_error();
 }
+
+#[test]
+fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions() {
+  use fraktor_actor::kernel::supervision::FailureKind;
+
+  let mut spec = FraktorSpec::new("DistinguishStartAndRestart");
+  let attempts = AtomicUsize::new(0);
+  let hooks = Arc::new(Mutex::new(Vec::new()));
+  let recorded_hooks = Arc::clone(&hooks);
+  let decisions = Arc::new(Mutex::new(Vec::new()));
+  let recorded_decisions = Arc::clone(&decisions);
+  let parent = start_supervisor(
+    &mut spec,
+    SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
+      let answer = if kind == FailureKind::Initialization || kind == FailureKind::MessageHandling {
+        Directive::Restart
+      } else {
+        Directive::Stop
+      };
+      recorded_decisions.lock().unwrap().push((child.clone(), format!("{kind:?}"), answer));
+      answer
+    }),
+  );
+  let child = start_child(
+    &mut spec,
+    &parent,
+    Props::new(move || {
+      let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+      if attempt == 0 {
+        panic!("initial factory attempt fails before returning an instance");
+      }
+      FailsSecondPostRestart { instance: attempt, hooks: Arc::clone(&recorded_hooks) }
+    }),
+  );
+  let watcher = spec.test_actor();
+  spec.system_mut().watch(&watcher, &child);
+  child.tell(Ping, watcher.clone());
+  spec.system_mut().run_until_idle();
+  assert_eq!(spec.expect_msg_type::<usize>(), 1);
+  assert_eq!(*decisions.lock().unwrap(), [(child.clone(), String::from("Initialization"), Directive::Restart)]);
+
+  child.tell(DieReply, watcher);
+  spec.system_mut().run_until_idle();
+  assert_eq!(
+    *decisions.lock().unwrap(),
+    [
+      (child.clone(), String::from("Initialization"), Directive::Restart),
+      (child.clone(), String::from("MessageHandling"), Directive::Restart),
+      (child.clone(), String::from("PostRestart"), Directive::Stop),
+    ],
+    "only the initial factory failure may be classified as Initialization"
+  );
+  let terminated = spec.expect_msg_type::<Terminated>();
+  assert_eq!(terminated.target(), &child);
+  assert!(terminated.existence_confirmed());
+  spec.test_kit_mut().expect_no_message(Duration::ZERO);
+  assert_eq!(
+    *hooks.lock().unwrap(),
+    [RestartHook::BeforeRestart(1), RestartHook::Stop(1), RestartHook::AfterRestart(2), RestartHook::Stop(2),]
+  );
+}

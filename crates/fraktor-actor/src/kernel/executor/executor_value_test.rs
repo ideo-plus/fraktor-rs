@@ -3384,6 +3384,61 @@ mod stage4a {
   }
 
   #[test]
+  fn issue301_resume_forwards_the_parent_failure_payload_to_only_the_child_that_caused_it() {
+    let mut system = with_catcher("ForwardResumeFailurePayload");
+    let log = new_log();
+    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let ancestor_decider = SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("outer decider panic"));
+    let parent_decider = SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("direct parent's own failure"));
+    let k = system.downgrade().spawn_child(
+      &parent,
+      Node::new("k", &log).supervising_with(parent_decider).props(),
+      Some("k"),
+      ancestor_decider,
+    );
+    system.run_until_idle();
+    let (x, y) = {
+      let mut executor = system.executor_for_test().lock();
+      let x = executor.spawn_named_child(&k, Node::new("x", &log).failing_on("boom").props(), "x").unwrap();
+      let y = executor.spawn_named_child(&k, Node::new("y", &log).props(), "y").unwrap();
+      (x, y)
+    };
+    system.run_until_idle();
+
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    x.tell("boom", x.clone());
+    x.tell("ping", x.clone());
+    y.tell("ping", y.clone());
+    system.run_until_idle();
+    let trace = SYSTEM_SENDS.take().unwrap();
+    let resumes_for = |child: &ActorRef| -> Vec<String> {
+      trace
+        .iter()
+        .filter_map(|(target, message)| {
+          (target == child && matches!(message, SystemMessage::Resume { .. })).then(|| std::format!("{message:?}"))
+        })
+        .collect()
+    };
+    let for_x = resumes_for(&x);
+    let for_y = resumes_for(&y);
+    let [with_cause] = for_x.as_slice() else { panic!("the failing child must get exactly one Resume: {for_x:?}") };
+    let [without_cause] = for_y.as_slice() else { panic!("the sibling must get exactly one Resume: {for_y:?}") };
+    assert!(
+      without_cause.contains("caused_by_failure: false") || without_cause.contains("cause: None"),
+      "{without_cause}"
+    );
+    let recorded = entries(&log);
+    for expected in ["k:pre_start", "x:pre_start", "y:pre_start", "x:ping", "y:ping"] {
+      assert!(recorded.iter().any(|event| event == expected), "{recorded:?}");
+    }
+    assert_eq!(recorded.len(), 5, "Resume must keep the nonfatal instances: {recorded:?}");
+    // Check the payload after verifying that the expected Resume was sent
+    // to each child. This assertion compiles on the old bool-based carrier.
+    assert!(with_cause.contains("direct parent's own failure"), "the cause must travel with Resume: {with_cause}");
+    assert!(!with_cause.contains("outer decider panic"), "{with_cause}");
+  }
+
+  #[test]
   fn a_held_failure_of_a_child_that_has_left_the_table_is_dropped() {
     let mut system = with_catcher("Stage4aDroppedDecision");
     let log = new_log();
