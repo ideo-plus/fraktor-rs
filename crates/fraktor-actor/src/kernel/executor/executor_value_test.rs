@@ -3462,12 +3462,15 @@ mod stage4a {
     }
   }
 
+  /// A supervision `Error` event captured as `(cause_name, cause_message, message)`.
+  type RecordedError = (Option<String>, Option<String>, String);
+
   struct CascadingRun {
     system: ActorSystem,
     child: ActorRef,
     parent: ActorRef,
     trace: Vec<(ActorRef, SystemMessage)>,
-    errors: Arc<Mutex<Vec<(Option<String>, Option<String>, String)>>>,
+    errors: Arc<Mutex<Vec<RecordedError>>>,
   }
 
   fn child_after_two_failed_restarts() -> CascadingRun {
