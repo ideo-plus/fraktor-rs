@@ -3239,9 +3239,8 @@ mod stage4a {
     );
     let resumes: Vec<_> = messages
       .iter()
-      .filter_map(|(target, message)| {
-        (target == &child && matches!(message, SystemMessage::Resume { .. })).then(|| std::format!("{message:?}"))
-      })
+      .filter(|(target, message)| target == &child && matches!(message, SystemMessage::Resume { .. }))
+      .map(|(_, message)| std::format!("{message:?}"))
       .collect();
     let [resume] = resumes.as_slice() else { panic!("expected one caused Resume for the same child: {resumes:?}") };
     // Match the payload through Debug so the red compiles before Resume
@@ -3437,6 +3436,144 @@ mod stage4a {
     assert_eq!(recorded.len(), 5, "Resume must keep the nonfatal instances: {recorded:?}");
     assert_eq!(with_cause.cause_name, "RuntimeException");
     assert_eq!(with_cause.message, "direct parent's own failure");
+  }
+
+  struct CascadingRestartFailures {
+    number: usize,
+  }
+
+  impl Actor for CascadingRestartFailures {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message == "first failure" {
+        std::panic::panic_any(String::from("initial receive failure"));
+      }
+      if message == "later failure" {
+        panic!("ordinary failure after successful retry");
+      }
+      context.sender().tell(self.number, context.self_ref());
+    }
+
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+      match self.number {
+        | 2 => panic!("instance 2 hook failure"),
+        | 3 => std::panic::panic_any(String::from("instance 3 hook failure")),
+        | _ => {},
+      }
+    }
+  }
+
+  struct CascadingRun {
+    system: ActorSystem,
+    child: ActorRef,
+    parent: ActorRef,
+    trace: Vec<(ActorRef, SystemMessage)>,
+  }
+
+  fn child_after_two_failed_restarts() -> CascadingRun {
+    let mut system = with_catcher("CascadingRestartFailures");
+    let strategy = SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Restart);
+    let parent = system.actor_of(Node::new("parent", &new_log()).supervising_with(strategy).props());
+    system.run_until_idle();
+    let instances = AtomicUsize::new(0);
+    let child = system
+      .executor_for_test()
+      .lock()
+      .spawn_named_child(
+        &parent,
+        Props::new(move || CascadingRestartFailures { number: instances.fetch_add(1, Ordering::SeqCst) + 1 }),
+        "child",
+      )
+      .unwrap();
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&replies);
+    let probe = system.function_ref("probe", move |sender: &ActorRef, message: Message| {
+      if let Some(number) = message.downcast_ref::<usize>() {
+        observed.lock().unwrap().push((sender.clone(), *number));
+      }
+    });
+    system.run_until_idle();
+    child.tell("ping", probe.clone());
+    system.run_until_idle();
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    child.tell("first failure", probe.clone());
+    assert!(system.run_one(), "the initial receive failure ran");
+    {
+      let executor = system.executor_for_test().lock();
+      let entry = executor.entry(&child).unwrap();
+      assert_eq!(entry.perpetrator.as_ref(), Some(&child));
+      assert!(!entry.mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+    }
+    child.tell("ping", probe);
+    system.run_until_idle();
+    let trace = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(*replies.lock().unwrap(), [(child.clone(), 1), (child.clone(), 4)]);
+    CascadingRun { system, child, parent, trace }
+  }
+
+  #[test]
+  fn issue301_consecutive_failed_restarts_keep_each_current_and_original_cause() {
+    let CascadingRun { child, parent, trace, .. } = child_after_two_failed_restarts();
+    let failures: Vec<_> = trace
+      .iter()
+      .filter_map(|(target, message)| match message {
+        | SystemMessage::Failed(failure) if target == &parent && failure.child == child => {
+          Some((failure.cause_name, failure.cause_type, failure.message.as_str()))
+        },
+        | _ => None,
+      })
+      .collect();
+    let [first, after_first_restart, after_second_restart] = failures.as_slice() else {
+      panic!("expected exactly three notifications for the same child: {failures:?}");
+    };
+    let causes: Vec<_> = trace
+      .iter()
+      .filter_map(|(target, message)| match message {
+        | SystemMessage::Recreate { cause } if target == &child => Some(cause),
+        | _ => None,
+      })
+      .collect();
+    let [initial, middle, last] = causes.as_slice() else { panic!("expected three restart causes: {causes:?}") };
+    assert_eq!(initial.message, "initial receive failure");
+    assert_eq!(middle.message, "instance 2 hook failure");
+    assert_eq!(last.message, "instance 3 hook failure");
+    let last_cause = std::format!("{last:?}");
+    let prior = last_cause.find("instance 2 hook failure");
+    let original = last_cause.find("initial receive failure");
+    assert_eq!(
+      (*first, *after_first_restart, *after_second_restart, prior.is_some() && prior < original),
+      (
+        ("RuntimeException", core::any::type_name::<String>(), "initial receive failure"),
+        ("PostRestartException", core::any::type_name::<&str>(), "instance 2 hook failure"),
+        ("PostRestartException", core::any::type_name::<String>(), "instance 3 hook failure"),
+        true,
+      ),
+      "each notice needs its own payload type, and the last RestartCause needs the middle and initial failures: {last_cause}"
+    );
+  }
+
+  #[test]
+  fn issue301_fatal_cells_do_not_record_a_later_ordinary_failure_reference() {
+    let CascadingRun { mut system, child, parent, .. } = child_after_two_failed_restarts();
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    child.tell("later failure", child.clone());
+    assert!(system.run_one(), "the ordinary receive failure ran");
+    let trace = SYSTEM_SENDS.take().unwrap();
+    let executor = system.executor_for_test().lock();
+    let entry = executor.entry(&child).expect("the parent has yet to decide");
+    assert!(entry.mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+    assert!(entry.mailbox.is_suspended());
+    assert_eq!(
+      trace.iter().filter(|(target, message)| target == &parent && matches!(message,
+        SystemMessage::Failed(failure) if failure.child == child && failure.message == "ordinary failure after successful retry"
+      )).count(),
+      1,
+      "fatal state does not suppress the subsequent failure notice"
+    );
+    assert!(
+      entry.perpetrator.is_none(),
+      "fatal and the ordinary failure reference are exclusive: {:?}",
+      entry.perpetrator
+    );
   }
 
   #[test]
