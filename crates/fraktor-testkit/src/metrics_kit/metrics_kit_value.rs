@@ -18,11 +18,13 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
+use std::io;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use crate::metrics_kit::{
+  console_reporter::{ReportErrorSource, ReportFailure},
   AveragingGauge, ConsoleReporter, FileDescriptorMetricSet, HdrHistogram, Metric, MetricKey, MetricsError,
   MetricsKitSettings, MetricsReporterKind,
 };
@@ -51,22 +53,20 @@ struct MetricsKitShared {
 
 impl MetricsKitShared {
   /// Prints the registered metrics once, if a reporter is running.
-  /// Returns whether the output succeeded; without a reporter, printing
-  /// nothing counts as success.
-  fn report_once(&self) -> bool {
+  /// Without a reporter, printing nothing counts as success.
+  fn report_once(&self) -> Result<(), ReportFailure> {
     let snapshot = self.registry.lock().expect("registry lock").clone();
     self.report_snapshot(&snapshot)
   }
 
-  /// Prints `snapshot` once, if a reporter is running. Returns whether
-  /// the output succeeded; without a reporter, printing nothing counts
-  /// as success.
-  fn report_snapshot(&self, snapshot: &BTreeMap<String, Metric>) -> bool {
+  /// Prints `snapshot` once, if a reporter is running. Without a
+  /// reporter, printing nothing counts as success.
+  fn report_snapshot(&self, snapshot: &BTreeMap<String, Metric>) -> Result<(), ReportFailure> {
     let Some(reporter) = &self.console_reporter else {
-      return true;
+      return Ok(());
     };
     let mut output = self.output.lock().expect("output lock");
-    reporter.report(snapshot, &mut *output).is_ok()
+    reporter.report_classified(snapshot, &mut *output)
   }
 
   /// Takes the registered metrics out of the registry and returns them.
@@ -225,7 +225,7 @@ impl MetricsKit {
           break;
         }
         drop(stop_requested);
-        thread_shared.report_once();
+        thread_shared.report_once().ok();
       });
       *shared.reporter_thread.lock().expect("reporter thread lock") = ReporterThreadState::Running(Some(handle));
     }
@@ -343,16 +343,25 @@ impl MetricsKit {
     Ok(())
   }
 
-  /// Prints every metric with every reporter. A failed write is not
-  /// reported to the caller, as in the original, and every metric stays
+  /// Prints every metric with every reporter. Every metric stays
   /// registered.
   ///
   /// A thread that holds the writer's lock must release it before
   /// calling this method; see the output lock contract on [`MetricsKit`].
   ///
   /// Mirrors `reportMetrics`.
-  pub fn report_metrics(&self) {
-    self.shared.report_once();
+  ///
+  /// # Errors
+  ///
+  /// Returns the original error of a file descriptor gauge that could
+  /// not be read. A failed write or flush, or another formatting
+  /// failure, is not reported to the caller, as in the original.
+  pub fn report_metrics(&self) -> io::Result<()> {
+    match self.shared.report_once() {
+      | Ok(()) => Ok(()),
+      | Err(failure) if failure.source == ReportErrorSource::Gauge => Err(failure.error),
+      | Err(_) => Ok(()),
+    }
   }
 
   /// Prints every metric, then removes the printed ones. Metrics
@@ -366,7 +375,7 @@ impl MetricsKit {
   /// Mirrors `reportAndClearMetrics`.
   pub fn report_and_clear_metrics(&self) {
     let snapshot = self.shared.take_metrics();
-    if !self.shared.report_snapshot(&snapshot) {
+    if self.shared.report_snapshot(&snapshot).is_err() {
       self.shared.restore_metrics(snapshot);
     }
   }

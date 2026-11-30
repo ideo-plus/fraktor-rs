@@ -399,7 +399,7 @@ fn clear_empties_the_registry_and_report_leaves_it_alone() {
   ok(kit.timed_with_known_ops(&kit_key().child("timer"), 10, || ()));
   let registered = keys(&kit);
 
-  kit.report_metrics();
+  kit.report_metrics().expect("manual report succeeds");
   assert_eq!(keys(&kit), registered, "report_metrics keeps every metric");
 
   kit.report_and_clear_metrics();
@@ -429,7 +429,7 @@ fn report_metrics_prints_every_registered_key() {
   ok(ok(kit.hdr_histogram(&kit_key().child("hist"), 100_000_000, 4, "ns")).update(5));
   ok(kit.timed_with_known_ops(&kit_key().child("timer"), 10, || ()));
 
-  kit.report_metrics();
+  kit.report_metrics().expect("manual report succeeds");
 
   let text = output.text();
   for key in ["metrics-kit.avg-size", "metrics-kit.hist.hdr-histogram", "metrics-kit.timer"] {
@@ -442,7 +442,7 @@ fn without_reporters_report_metrics_prints_nothing() {
   let (kit, output) = captured_kit(settings(Vec::new(), Duration::ZERO, false));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
-  kit.report_metrics();
+  kit.report_metrics().expect("manual report succeeds");
   kit.report_and_clear_metrics();
 
   assert_eq!(output.len(), 0, "no reporter, no output");
@@ -453,7 +453,7 @@ fn a_repeated_console_entry_starts_one_reporter() {
   let report = |reporters: Vec<MetricsReporterKind>| {
     let (kit, output) = captured_kit(settings(reporters, Duration::ZERO, false));
     ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
-    kit.report_metrics();
+    kit.report_metrics().expect("manual report succeeds");
     output.text().matches("metrics-kit.avg-size").count()
   };
 
@@ -472,7 +472,7 @@ fn verbose_reports_add_the_percentile_distribution() {
     for value in 0..1_000 {
       ok(histogram.update(value * 1_000));
     }
-    kit.report_metrics();
+    kit.report_metrics().expect("manual report succeeds");
     output.text()
   };
 

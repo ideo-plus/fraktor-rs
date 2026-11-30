@@ -128,7 +128,7 @@ fn metrics_kit_measures_values_in_histogram() {
   }
 
   ok(hist.update(1_579_331));
-  spec.kit.report_metrics();
+  spec.kit.report_metrics().expect("manual report succeeds");
 
   assert_eq!(hist.count(), 11 * 1_579_332 + 1, "every update is recorded");
 }
