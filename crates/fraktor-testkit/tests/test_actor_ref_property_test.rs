@@ -29,11 +29,6 @@
 // - P1 checks the parent and name conditions (I1, I8, I9) through the parent
 //   path the created actor reports, and through what the `in_context` child
 //   reports, so the check does not depend on the system's name.
-// - P4 checks the kinds the reference reports (I2). An undefined name is
-//   refused, but the dispatcher is verified inside the actor's start, whose
-//   failure the guardian's restarting strategy retries: a refused start would
-//   never settle, so the undefined case is pinned once in a fixed test rather
-//   than driven by a `from_props` that would wait.
 // - P6 cannot read the number of queued messages: no public entry reports a
 //   mailbox's length. The property checks the order instead: after the direct
 //   receive, the queued messages are echoed in the order they were sent, and
@@ -45,7 +40,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, Props, ReceiveTimeoutSetting};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, Props, ReceiveTimeoutSetting,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -536,37 +533,24 @@ fn p2_a_sequence_that_returns_to_its_start() {
 #[test]
 fn p4_the_dispatcher_kind_follows_the_recipe() {
   let mut rng = SplitMix64::new(SEED ^ 0x4);
+  let recipes = [
+    (None, DispatcherKind::CallingThread),
+    (Some(DEFAULT_DISPATCHER_ID), DispatcherKind::Default),
+    (Some(CALLING_THREAD_DISPATCHER_ID), DispatcherKind::CallingThread),
+    (Some("pinned"), DispatcherKind::Pinned),
+  ];
   for case in 0..40u64 {
-    let choice = rng.below(5);
     let mut spec = FraktorSpec::with_dispatchers(
       SPEC_SYSTEM_NAME,
       vec![DispatcherConfig { id: "pinned".to_string(), kind: DispatcherKind::Pinned }],
     );
-    let (dispatcher, expected) = match choice {
-      | 0 => (None, Some(DispatcherKind::CallingThread)),
-      | 1 => (Some(DEFAULT_DISPATCHER_ID.to_string()), Some(DispatcherKind::Default)),
-      | 2 => (Some(CALLING_THREAD_DISPATCHER_ID.to_string()), Some(DispatcherKind::CallingThread)),
-      | 3 => (Some("pinned".to_string()), Some(DispatcherKind::Pinned)),
-      | _ => (Some("nowhere".to_string()), None),
-    };
-    let context = format!("seed {SEED:#x} case {case} dispatcher {dispatcher:?}");
-    match expected {
-      | Some(kind) => {
-        let mut props = Props::new(|| Idle);
-        if let Some(name) = &dispatcher {
-          props = props.with_dispatcher(name);
-        }
-        let reference = TestActorRef::from_props(spec.system_mut(), props);
-        assert_eq!(reference.dispatcher_kind(), Some(kind), "{context}");
-      },
-      | None => {
-        // The undefined name is the fixed test below: the kind is `None`, and
-        // the creation is refused. It is not driven through `from_props` here
-        // because a refused creation's start may be retried and not settle.
-        let name = dispatcher.expect("the undefined case names a dispatcher");
-        assert_eq!(name, "nowhere", "{context}");
-      },
+    let (dispatcher, expected) = rng.pick(&recipes);
+    let mut props = Props::new(|| Idle);
+    if let Some(id) = dispatcher {
+      props = props.with_dispatcher(id);
     }
+    let reference = TestActorRef::from_props(spec.system_mut(), props);
+    assert_eq!(reference.dispatcher_kind(), Some(expected), "seed {SEED:#x} case {case} dispatcher {dispatcher:?}");
     spec.terminate();
   }
 }
@@ -574,24 +558,30 @@ fn p4_the_dispatcher_kind_follows_the_recipe() {
 #[test]
 fn p4_an_undefined_dispatcher_is_refused() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let props = Props::new(|| Idle).with_dispatcher("nowhere");
-  let result = std::panic::catch_unwind(AssertUnwindSafe(|| TestActorRef::from_props(spec.system_mut(), props)));
-  match result {
-    | Ok(reference) => {
-      // An undefined name resolves to no kind, so the reference reports none
-      // whatever the start does with the refusal.
-      assert_eq!(reference.dispatcher_kind(), None, "an undefined dispatcher must not resolve to a kind");
-    },
-    | Err(payload) => {
-      let message = if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-      } else if let Some(text) = payload.downcast_ref::<&'static str>() {
-        (*text).to_string()
-      } else {
-        String::from("<non-string panic>")
-      };
-      assert!(message.contains("nowhere"), "the refusal must name the dispatcher: {message}");
-    },
+  let dispatcher = "nowhere";
+  let props = Props::new(|| Idle).with_dispatcher(dispatcher);
+  let error = match TestActorRef::from_props_with_name(spec.system_mut(), props, "dispatcher-check") {
+    | Err(ActorCreationError::Configuration(error)) => error,
+    | Err(error) => panic!("expected a configuration error for dispatcher {dispatcher}, got {error:?}"),
+    | Ok(_) => panic!("creation succeeded with undefined dispatcher {dispatcher}"),
+  };
+  let message = error.to_string();
+  assert!(message.contains(&format!("[{dispatcher}]")), "the refusal must name the dispatcher: {message}");
+  spec.terminate();
+}
+
+#[test]
+fn p4_the_caller_definition_overrides_the_calling_thread_dispatcher_with_the_same_id() {
+  let mut spec = FraktorSpec::with_dispatchers(
+    SPEC_SYSTEM_NAME,
+    vec![DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::Pinned }],
+  );
+  for (name, props) in
+    [("implicit", Props::new(|| Idle)), ("explicit", Props::new(|| Idle).with_dispatcher(CALLING_THREAD_DISPATCHER_ID))]
+  {
+    let reference =
+      TestActorRef::from_props_with_name(spec.system_mut(), props, name).expect("the dispatcher is defined");
+    assert_eq!(reference.dispatcher_kind(), Some(DispatcherKind::Pinned), "{name} dispatcher selection");
   }
   spec.terminate();
 }
