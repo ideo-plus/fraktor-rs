@@ -39,6 +39,9 @@ fn timer_fsm() -> Fsm<i32, ()> {
   fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<i32>, _event: &Message, _data: &()| {
     Some(FsmState::stay())
   });
+  fsm.when_with_state_timeout(2, Some(FSM_TIMER_MAX_DELAY + Duration::from_nanos(1)), |_, _, _, _| {
+    Some(FsmState::stay())
+  });
   fsm
 }
 
@@ -72,16 +75,20 @@ impl<S, D> TestFsmRef<S, D> {
   }
 }
 
-fn interleaved_results(initial: i32, first: Duration, second: Duration) -> [Result<(), String>; 2] {
+fn interleaved_results(
+  initial: i32,
+  first: (Option<i32>, Option<Duration>),
+  second: (Option<i32>, Option<Duration>),
+) -> [Result<(), String>; 2] {
   let mut system = ActorSystem::new("SetStateResults", Arc::new(ChannelBoundary::new()));
   let fsm = TestFsmRef::new(&mut system, move || {
     let mut machine = timer_fsm();
     machine.start_with(initial, ());
     machine
   });
-  let call = |target, delay, arrived, resume| {
+  let call = |(target, delay), arrived, resume| {
     RESULT_LATCH.set(Some((arrived, resume)));
-    catch_unwind(AssertUnwindSafe(|| fsm.set_state(target, None, Some(delay))))
+    catch_unwind(AssertUnwindSafe(|| fsm.set_state(target, None, delay)))
       .map_err(|panic| *panic.downcast::<String>().expect("expected a formatted timeout panic"))
   };
 
@@ -90,11 +97,11 @@ fn interleaved_results(initial: i32, first: Duration, second: Duration) -> [Resu
     // A then reads first, while B still has a result outstanding.
     let (a_arrived, a_ready) = channel();
     let (release_a, resume_a) = channel();
-    let a = scope.spawn(move || call(None, first, a_arrived, resume_a));
+    let a = scope.spawn(move || call(first, a_arrived, resume_a));
     a_ready.recv_timeout(WAIT).expect("A did not finish its receive");
     let (b_arrived, b_ready) = channel();
     let (release_b, resume_b) = channel();
-    let b = scope.spawn(move || call(Some(1), second, b_arrived, resume_b));
+    let b = scope.spawn(move || call(second, b_arrived, resume_b));
     b_ready.recv_timeout(WAIT).expect("B did not finish its receive");
     release_a.send(()).unwrap();
     let first_result = a.join().unwrap();
@@ -107,7 +114,7 @@ fn interleaved_results(initial: i32, first: Duration, second: Duration) -> [Resu
 fn an_over_limit_set_state_keeps_its_result_across_a_valid_call() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
-    interleaved_results(1, over, Duration::from_millis(100)),
+    interleaved_results(1, (None, Some(over)), (Some(1), Some(Duration::from_millis(100)))),
     [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
   );
 }
@@ -116,7 +123,25 @@ fn an_over_limit_set_state_keeps_its_result_across_a_valid_call() {
 fn a_valid_set_state_cannot_take_the_other_callers_over_limit_result() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
-    interleaved_results(1, Duration::from_millis(100), over),
+    interleaved_results(1, (None, Some(Duration::from_millis(100))), (Some(1), Some(over))),
+    [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
+  );
+}
+
+#[test]
+fn over_limit_default_keeps_its_result_across_a_normal_call() {
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(
+    interleaved_results(1, (Some(2), None), (Some(1), None)),
+    [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
+  );
+}
+
+#[test]
+fn normal_call_cannot_take_the_other_callers_over_limit_default() {
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(
+    interleaved_results(1, (None, None), (Some(2), None)),
     [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
   );
 }
@@ -124,22 +149,24 @@ fn a_valid_set_state_cannot_take_the_other_callers_over_limit_result() {
 #[test]
 fn missing_state_result_survives_a_later_registered_transition() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  assert_eq!(interleaved_results(9, over, Duration::from_millis(100)), [Ok(()), Ok(())]);
+  assert_eq!(interleaved_results(9, (None, Some(over)), (Some(1), Some(Duration::from_millis(100)))), [Ok(()), Ok(())]);
 }
 
 #[test]
 fn unwinding_after_receive_discards_only_this_callers_result() {
   let mut system = ActorSystem::new("UnwindSetState", Arc::new(ChannelBoundary::new()));
   let fsm = TestFsmRef::new(&mut system, timer_fsm);
-  let (arrived, ready) = channel();
-  let (release, resume) = channel();
-  drop(release);
-  RESULT_LATCH.set(Some((arrived, resume)));
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  let panic = catch_unwind(AssertUnwindSafe(|| fsm.set_state(None, None, Some(over)))).unwrap_err();
-  ready.recv_timeout(WAIT).unwrap();
-  assert!(panic.downcast_ref::<String>().unwrap().contains("caller was not released"));
-  fsm.set_state(None, None, None);
+  for delay in [Some(over), None] {
+    let (arrived, ready) = channel();
+    let (release, resume) = channel();
+    drop(release);
+    RESULT_LATCH.set(Some((arrived, resume)));
+    let panic = catch_unwind(AssertUnwindSafe(|| fsm.set_state(Some(2), None, delay))).unwrap_err();
+    ready.recv_timeout(WAIT).unwrap();
+    assert!(panic.downcast_ref::<String>().unwrap().contains("caller was not released"));
+    fsm.set_state(Some(1), None, None);
+  }
 }
 
 #[test]
