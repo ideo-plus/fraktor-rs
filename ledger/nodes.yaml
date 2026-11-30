@@ -33677,7 +33677,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 20件のテストを red で書いた（設計の第2段の手順1）。ケース3、5、6（送ったその場で処理が終わることそのものを見る）は #234 の段7b（#259）の CallingThreadDispatcher に依存するため後続の issue へ分け、数からは外さない。弱めた版は書かない
+    reason: '原典23件のうち #287 で20件を移植し、20件すべて成功した。残るケース3・5・6は、返信・再起動・ask の完了を送信直後に確かめるため、#234 の段7b（#259）の CallingThreadDispatcher を待つ。設計（docs/design/issue-182-test-actor-ref.md §7.2・§8）に従い、3件は総数に含めたまま未移植とし、待ちを加えて条件を弱めずに移植できるまで red を維持する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'test-probe', 'event-filter', 'test-actor-ref', 'calling-thread-dispatcher']
     premise_flags: []
