@@ -22,4 +22,5 @@ mod endpoint;
 pub(crate) use actor_ref_value::next_actor_id;
 pub(crate) use actor_ref_value::next_actor_ref;
 pub use actor_ref_value::ActorRef;
+pub(crate) use actor_ref_value::ActorRefKind;
 pub(crate) use endpoint::Endpoint;

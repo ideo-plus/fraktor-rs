@@ -49,7 +49,7 @@ use crate::kernel::{
     Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
-  actor_ref::{next_actor_id, next_actor_ref, ActorRef},
+  actor_ref::{next_actor_id, next_actor_ref, ActorRef, ActorRefKind},
   dispatch::{
     ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
     ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
@@ -654,9 +654,9 @@ impl Executor {
     // (see `deliver` and `deliver_selection`). The top-level names
     // register in `user_children`, apart from the parent registry,
     // whose entries belong to actors that can stop.
-    let root_guardian = next_actor_ref(root.clone(), boundary.clone());
-    let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone());
-    let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone());
+    let root_guardian = next_actor_ref(root.clone(), boundary.clone()).with_kind(ActorRefKind::RootGuardian);
+    let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone()).with_kind(ActorRefKind::Child);
+    let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone()).with_kind(ActorRefKind::Child);
     let routes_closed = Arc::new(AtomicBool::new(false));
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
@@ -963,7 +963,7 @@ impl Executor {
     let handler = Arc::new(move |sender: &ActorRef, message: Message| {
       if let Some((id, path, boundary)) = slot_in_handler.get() {
         if let Some(boundary) = boundary.upgrade() {
-          let dead_letters = ActorRef::new(*id, 0, path.clone(), boundary);
+          let dead_letters = ActorRef::new(*id, 0, path.clone(), boundary).with_kind(ActorRefKind::DeadLetters);
           shared.route_at_dead_letters(message, sender.clone(), &dead_letters);
         }
       }
@@ -972,7 +972,7 @@ impl Executor {
       Arc::new(crate::kernel::executor::FunctionBoundary::new(handler));
     let id = next_actor_id();
     let path = Arc::new(path);
-    let reference = ActorRef::new(id, 0, path.clone(), boundary.clone());
+    let reference = ActorRef::new(id, 0, path.clone(), boundary.clone()).with_kind(ActorRefKind::DeadLetters);
     slot.call_once(|| (id, path, Arc::downgrade(&boundary)));
     reference
   }
@@ -2090,6 +2090,10 @@ impl Executor {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
     self.verify_configuration(&props, &path)?;
+    let kind = match props.router() {
+      | Some(_) => ActorRefKind::RouterHead,
+      | None => ActorRefKind::TopLevel,
+    };
     let head_props = match props.router() {
       | Some(router) => {
         let head = router.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
@@ -2097,7 +2101,7 @@ impl Executor {
       },
       | None => props,
     };
-    Ok(self.spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false))
+    Ok(self.spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false, kind))
   }
 
   /// Starts an actor below `parent`, using `name` when one is given.
@@ -2133,7 +2137,7 @@ impl Executor {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited)
+    self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child)
   }
 
   fn spawn_at(
@@ -2143,6 +2147,7 @@ impl Executor {
     parent: Option<ActorRef>,
     strategy: SupervisorStrategy,
     strategy_inherited: bool,
+    kind: ActorRefKind,
   ) -> ActorRef {
     self.assert_running();
     // Resolve the actor's capacities now, as Pekko resolves the
@@ -2163,7 +2168,7 @@ impl Executor {
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
     let mailbox = Arc::new(mailbox);
     let label = path.name().to_string();
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox));
+    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox)).with_kind(kind);
     self.reserve_name(parent.as_ref(), label, &self_ref, &strategy, strategy_inherited);
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy);
     mailbox.put_back_cell(Box::new(cell));
@@ -2459,7 +2464,8 @@ impl Executor {
       self.verify_configuration(&props, &path)?;
       handle.set_dispatcher_kind(dispatcher_kind);
       handle.set_dead_letters(self.dead_letters());
-      let child = self.spawn_at(props, path, None, SupervisorStrategy::default_strategy(), false);
+      let child =
+        self.spawn_at(props, path, None, SupervisorStrategy::default_strategy(), false, ActorRefKind::TestActor);
       self.attach_test_handle(&child, handle);
       return Ok(child);
     }
@@ -2515,7 +2521,7 @@ impl Executor {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    let child = self.spawn_at(props, path, Some(parent.clone()), strategy, inherited);
+    let child = self.spawn_at(props, path, Some(parent.clone()), strategy, inherited, ActorRefKind::TestActor);
     self.attach_test_handle(&child, handle);
     Ok(child)
   }
