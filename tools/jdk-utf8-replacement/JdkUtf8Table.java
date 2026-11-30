@@ -7,7 +7,7 @@
 // `new String(bytes, StandardCharsets.UTF_8)` for byte rows read on stdin
 // (`hex` per line, empty for no bytes) with the code points (`U+XXXX`
 // separated by spaces, `-` for none), one line per row, as it goes, so the
-// 8,421,504 rows of the all family fit in a pipe:
+// rows of each family can be piped through the decoder:
 //
 //   ... | java tools/jdk-utf8-replacement/JdkUtf8Table.java
 

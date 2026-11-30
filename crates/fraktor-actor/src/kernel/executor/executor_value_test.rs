@@ -4272,6 +4272,7 @@ mod closed_mailbox_system_messages {
 
   use crate::adaptor::ChannelBoundary;
   use crate::kernel::actor::Actor;
+  use crate::kernel::actor::AnyDeadLetter;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::DeadLetterSettings;
   use crate::kernel::actor::Props;
@@ -4311,72 +4312,8 @@ mod closed_mailbox_system_messages {
     }
   }
 
-  /// One report that reached dead letters, read back as what it carries.
-  #[derive(Clone, Debug, PartialEq)]
-  enum Routed {
-    /// A `DeadLetter` whose payload is a system message, with the sender and
-    /// the recipient it names.
-    Dead(Kind, ActorRef, ActorRef),
-    /// A `SuppressedDeadLetter` whose payload is a system message, with the
-    /// sender and the reference that processed it.
-    Suppressed(Kind, ActorRef, ActorRef),
-  }
+  type Reports = Arc<Mutex<Vec<Message>>>;
 
-  /// What dead letters received: the routed reports in order.
-  type Reports = Arc<Mutex<Vec<Routed>>>;
-
-  fn read_report(message: &Message) -> Option<Routed> {
-    if let Some(dead) = message.downcast_ref::<DeadLetter>() {
-      return dead
-        .message()
-        .downcast_ref::<SystemMessage>()
-        .map(|carried| Routed::Dead(kind_of(carried), dead.sender().clone(), dead.recipient().clone()));
-    }
-    if let Some(dead) = message.downcast_ref::<SuppressedDeadLetter>() {
-      return dead
-        .message()
-        .downcast_ref::<SystemMessage>()
-        .map(|carried| Routed::Suppressed(kind_of(carried), dead.sender().clone(), dead.recipient().clone()));
-    }
-    None
-  }
-
-  /// Records the line the dead letter listener would write for a report, if
-  /// it logs it at all.
-  fn message_for(report: &Routed) -> SystemMessage {
-    match report {
-      | Routed::Dead(kind, _, _) | Routed::Suppressed(kind, _, _) => match kind {
-        | Kind::Create => SystemMessage::Create,
-        | Kind::Suspend => SystemMessage::Suspend,
-        | Kind::Resume => SystemMessage::Resume { caused_by_failure: false },
-        | Kind::Recreate | Kind::Failed => {
-          unreachable!("the dead letter line tests route Create, Suspend, Resume, Terminate and ChildTerminated only")
-        },
-        | Kind::Terminate => SystemMessage::Terminate,
-        | Kind::ChildTerminated => SystemMessage::Create,
-      },
-    }
-  }
-
-  fn listener_line(report: &Routed, dead_letters: &ActorRef) -> Option<alloc::string::String> {
-    let mut listener = DeadLetterListener::new(DeadLetterSettings::defaults(), dead_letters.clone());
-    let is_suppressed = |_: &Message| false;
-    match report {
-      | Routed::Dead(_, sender, recipient) => {
-        let dead = DeadLetter::from_message(Message::new(message_for(report)), sender.clone(), recipient.clone());
-        listener.on_event(&crate::kernel::actor::AnyDeadLetter::DeadLetter(&dead), Duration::ZERO, &is_suppressed)
-      },
-      | Routed::Suppressed(_, sender, recipient) => {
-        let dead =
-          SuppressedDeadLetter::from_message(Message::new(message_for(report)), sender.clone(), recipient.clone());
-        listener.on_event(&crate::kernel::actor::AnyDeadLetter::Suppressed(&dead), Duration::ZERO, &is_suppressed)
-      },
-    }
-  }
-
-  /// Builds an executor whose dead letters publish to a bus of its own, and
-  /// subscribes a function reference to every class of that bus so each
-  /// report is recorded as the system message it carries.
   fn executor_with_reports() -> (Executor, EventStreamBus, Reports) {
     let address = crate::kernel::address::Address::new("pekko", "ClosedSystemMessages");
     let root = crate::kernel::actor_path::RootActorPath::new(address);
@@ -4386,9 +4323,7 @@ mod closed_mailbox_system_messages {
     let delivered: Reports = Arc::new(Mutex::new(Vec::new()));
     let inbox = delivered.clone();
     let collector = executor.function_ref("systemMessageCollector", move |_: &ActorRef, message: Message| {
-      if let Some(report) = read_report(&message) {
-        inbox.lock().unwrap().push(report);
-      }
+      inbox.lock().unwrap().push(message);
     });
     bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("the collector");
     bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).expect("the collector");
@@ -4429,13 +4364,20 @@ mod closed_mailbox_system_messages {
 
     executor.send_system(&target, SystemMessage::Resume { caused_by_failure: false });
 
-    let seen = reports.lock().unwrap().clone();
-    assert_eq!(
-      seen,
-      std::vec![Routed::Dead(Kind::Resume, target.clone(), target.clone())],
-      "a Resume to a closed mailbox goes to dead letters naming the target on both ends"
-    );
-    let line = listener_line(&seen[0], &executor.dead_letters()).expect("the listener writes the Resume");
+    let seen = reports.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let event = AnyDeadLetter::from_message(&seen[0]).expect("a published dead letter");
+    assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
+    assert!(matches!(
+      event.message().downcast_ref::<SystemMessage>(),
+      Some(SystemMessage::Resume { caused_by_failure: false })
+    ));
+    assert_eq!(event.sender(), &target);
+    assert_eq!(event.recipient(), &target);
+    let mut listener = DeadLetterListener::new(DeadLetterSettings::defaults(), executor.dead_letters());
+    let line = listener
+      .on_event(&event, Duration::ZERO, &|m| executor.dead_letters_shared.is_suppressed(m))
+      .expect("the listener writes the Resume");
     assert!(
       line.contains("[fraktor_actor::kernel::dispatch::system_message::Resume]"),
       "the class name is the kind of the system message, not `SystemMessage`: {line}"
@@ -4451,11 +4393,12 @@ mod closed_mailbox_system_messages {
 
     executor.send_system(&target, SystemMessage::Create);
 
-    assert_eq!(
-      *reports.lock().unwrap(),
-      std::vec![Routed::Dead(Kind::Create, target.clone(), target)],
-      "a Create to a closed mailbox goes to dead letters naming the target on both ends"
-    );
+    let seen = reports.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    let dead = seen[0].downcast_ref::<DeadLetter>().expect("a plain dead letter");
+    assert!(matches!(dead.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Create)));
+    assert_eq!(dead.sender(), &target);
+    assert_eq!(dead.recipient(), &target);
   }
 
   // Issue #297: `Terminate` and `ChildTerminated` for a closed mailbox are
@@ -4473,18 +4416,27 @@ mod closed_mailbox_system_messages {
     executor.send_system(&target, SystemMessage::Terminate);
     executor.send_system(&target, SystemMessage::ChildTerminated { child: child.clone() });
 
-    let seen = reports.lock().unwrap().clone();
-    assert_eq!(
-      seen,
-      std::vec![
-        Routed::Suppressed(Kind::Terminate, target.clone(), dead_letters.clone()),
-        Routed::Suppressed(Kind::ChildTerminated, target, dead_letters.clone()),
-      ],
-      "a Terminate and a ChildTerminated to a closed mailbox are suppressed, naming the dead letters handle"
-    );
-    for report in &seen {
-      assert!(listener_line(report, &dead_letters).is_none(), "a suppressed report is not logged: {report:?}");
+    executor.send_system(&target, SystemMessage::Resume { caused_by_failure: false });
+
+    let seen = reports.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    let terminate = AnyDeadLetter::from_message(&seen[0]).expect("a published Terminate");
+    let terminated_child = AnyDeadLetter::from_message(&seen[1]).expect("a published ChildTerminated");
+    assert!(matches!(terminate.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)));
+    assert!(matches!(terminated_child.message().downcast_ref::<SystemMessage>(),
+      Some(SystemMessage::ChildTerminated { child: reported }) if reported == &child));
+
+    let mut listener = DeadLetterListener::new(DeadLetterSettings::defaults(), dead_letters.clone());
+    let is_suppressed = |m: &Message| executor.dead_letters_shared.is_suppressed(m);
+    for event in [terminate, terminated_child] {
+      assert!(matches!(event, AnyDeadLetter::Suppressed(_)), "expected SuppressedDeadLetter");
+      assert_eq!(event.sender(), &target);
+      assert_eq!(event.recipient(), &dead_letters);
+      assert!(listener.on_event(&event, Duration::ZERO, &is_suppressed).is_none());
     }
+    let resume = AnyDeadLetter::from_message(&seen[2]).expect("a published Resume");
+    let line = listener.on_event(&resume, Duration::ZERO, &is_suppressed).expect("the listener logs Resume");
+    assert!(line.contains("[1] dead letters encountered"), "the suppressed events must not count: {line}");
   }
 
   /// What the stop-time clean-up routed, in the order it reached dead
@@ -4604,13 +4556,13 @@ mod closed_mailbox_system_messages {
 
     executor.stop(&target);
 
-    let seen = reports.lock().unwrap().clone();
+    let seen = reports.lock().unwrap();
     assert!(
-      seen.iter().any(|report| matches!(
-        report,
-        Routed::Suppressed(Kind::Terminate, recipient, handle)
-          if recipient == &target && handle == &dead_letters
-      )),
+      seen.iter().any(|message| message.downcast_ref::<SuppressedDeadLetter>().is_some_and(|dead| {
+        matches!(dead.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate))
+          && dead.sender() == &target
+          && dead.recipient() == &dead_letters
+      })),
       "stop routed the Terminate of a closed mailbox as a suppressed dead letter: {seen:?}"
     );
   }

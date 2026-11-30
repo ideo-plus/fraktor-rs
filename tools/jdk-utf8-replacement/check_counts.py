@@ -21,7 +21,7 @@ crate's `decode_string` must be copied to `counts_decode.rs`; the test
 
 The families (`--family` picks one):
   lead-high  every input whose first byte is `0x80..=0xFF` and whose length is
-             1 to 3: 128 + 16,384 + 2,097,152 = 2,113,664 inputs, all of them;
+             1 to 3: 128 + 32,768 + 8,388,608 = 8,421,504 inputs, all of them;
   all-bytes  every input of three bytes: 256**3 = 16,777,216 inputs, all of
              them;
   targeted   the rows of the table, `0xED` with every second and third byte in
@@ -86,23 +86,20 @@ class SplitMix64:
 def family_lead_high() -> list[bytes]:
     """Every input whose first byte is `0x80..=0xFF`, of length 1 to 3.
 
-    128 + 128**2 + 128**3 = 128 + 16,384 + 2,097,152 = 2,113,664 inputs, all of
-    them. These are the inputs that start with a byte that is not ASCII, which
-    is where every malformed unit of the JDK rule begins.
+    Each subsequent byte ranges over all 256 values, including ASCII.
     """
     out: list[bytes] = []
     for length in (1, 2, 3):
-        out.extend(bytes(data) for data in itertools.product(range(0x80, 0x100), repeat=length))
+        tails = [range(0x100)] * (length - 1)
+        out.extend(bytes(data) for data in itertools.product(range(0x80, 0x100), *tails))
     return out
 
 
 def family_all_bytes() -> list[bytes]:
     """Every input of three bytes, 256**3 = 16,777,216 of them, all of them.
 
-    This holds the family the review put at 8,421,504 inputs (see the design,
-    section 8.2): no input of three bytes is left untried, whatever it starts
-    with, so the rule is checked together with every prefix, cut and
-    continuation around it.
+    This includes all three-byte rows of lead-high and all three-byte rows
+    starting with ASCII.
     """
     out: list[bytes] = []
     for data in itertools.product(range(0x100), repeat=3):
