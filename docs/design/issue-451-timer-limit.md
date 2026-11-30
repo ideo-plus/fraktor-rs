@@ -37,7 +37,7 @@ Task scheduled with [A] seconds delay, which is too far in future, maximum delay
 | 正の有限で再予約が必要 | 旧予約を取り消して判定する。合法なら元の d が作る deadline を正逆索引へ登録する。合法でも now.checked_add(d) が失敗すれば従来どおり未予約。 |
 | 上限超過 | 旧 deadline を task と正逆索引（receive_timeout_index、receive_timeout_indexed）から除去し、新規行ゼロで失敗値を返す。索引同期は Err の場合も実行し、早期の `?` で飛ばさない。外への報告・期限走査より先に完了する。 |
 
-原典の `data.task = scheduleOnce(...)` は右辺が投げると代入されず、直後の version 加算にも到達しない。旧 handle を持っていたら「取消済みだが非 Empty」を Rust の私有 task 状態で表す。索引はなく、変更のない非影響メッセージでは再試行しない。元から Empty なら Empty のままで、その次の非影響メッセージでも予約を試す。影響するメッセージでの事前取消、再設定による版の更新、既に送った通知は既存の規則に従う。失敗した設定値は setter で読み返せる。時計の入れ替えで取消済みの行を再生しない。[原典の task と version](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala#L39-L102)・[Rust の task](../../crates/fraktor-actor/src/kernel/actor/receive_timeout_state.rs)
+原典の `data.task = scheduleOnce(...)` は右辺が投げると代入されず、直後の version 加算にも到達しない。旧 handle を持っていたら「取消済みだが非 Empty」を Rust の私有 task 状態で表す。索引はなく、変更のない非影響メッセージでは再試行しない。元から Empty なら Empty のままで、その次の非影響メッセージでも予約を試す。影響するメッセージでの事前取消、再設定による版の更新、既に送った通知は既存の規則に従う。失敗した設定値は getter `ActorContext::receive_timeout()` で読み返せる。時計の入れ替えで取消済みの行を再生しない。[原典の task と version](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/dungeon/ReceiveTimeout.scala#L39-L102)・[Rust の task](../../crates/fraktor-actor/src/kernel/actor/receive_timeout_state.rs)
 
 ### 失敗を届ける相手と処理の順序
 
@@ -49,17 +49,31 @@ Task scheduled with [A] seconds delay, which is too far in future, maximum delay
 
 通常 `cell.receive` はセル自身の stack を借りる。呼び出しが戻ったら `exit_frame` を済ませ、ハンドラ結果と予約結果を別々に保持する。5箇所の `receive_timeout_after`（通常受信、テストの ActorControl、Kill、PoisonPill、処理対象がなくなった termination 通知）すべてで同じ診断規則を使う。direct receive 自体には after を追加しない。フック中の既存 catcher なしのユーザー panic の契約は今回の scheduler 検査のために変えない。
 
-**復元を保証する境界。** セルを借りた内側から上限で unwind しない。RunGuard がセルを戻せても、in_run のまま貸出を抜けると executor 全体が fatal になる。各処理は先に stack を確定または破棄し、終了フレームを外し、失敗と必要な actor 情報をその run の返値に保持する。通常受信の Error は、セルをメールボックスに返した run の境界で発行する。履歴を上書きするシステム共通の「最後のエラー」欄は設けない。次の通常メッセージを先に処理しないよう失敗時は run を区切る。起動・再起動では失敗状態を確定し、返却済みのセルを通常の故障処理に引き渡す。失敗の通知や後始末を完了するまで成功として通常メッセージや生存子の再起動を進めない。システムキューで中断する場合は残りを FIFO のまま保持し、フラグを戻す。直接セルを借りて起動を行う test-support の経路も、セルを元のスロットに一度だけ返すか、停止でスロットが消えたら破棄する。[MailboxRun のセル返却](../../crates/fraktor-actor/src/kernel/dispatch/mailbox_run.rs)・[セルの起動・再起動の成功記録](../../crates/fraktor-actor/src/kernel/executor/actor_cell.rs)・[Executor の各経路](../../crates/fraktor-actor/src/kernel/executor/executor_value.rs)
+**起動成功を公開する位置。** 現行は ActorCell::create が ActorHandle::mark_started を、Fsm::pre_start が別に FsmHandle::mark_started を呼ぶ。TestFsmRef::start は後者を待つ。FSM フックだけを完了させて外側の起動を失敗させた独立試験では、停止後も FsmHandle の started が true のままで、FSM 期限の正逆両索引にも行が残った。受信期限が最後に失敗するケースでも同じ箇所を通る。[セル](../../crates/fraktor-actor/src/kernel/executor/actor_cell.rs)・[FSM フック](../../crates/fraktor-actor/src/kernel/actor/fsm.rs)・[起動待ち](../../crates/fraktor-testkit/src/test_fsm_ref/test_fsm_ref_value.rs)
+
+初回・再試行・再起動の開始時に actor のキーと予約通番を控える。フック中の FSM の開始通知と test handle の名前付き・状態タイマの記録はその試行に保留する。フックとその試行の全予約（初期遷移の名前付き・状態タイマ、最後の受信再予約）が成功して初めて、セルの behavior と stack、予約記録を確定する。初回とその再試行では ActorHandle と FsmHandle の開始をこの時点で通知する。再起動では同じ成功点で ActorHandle::note_restart を呼ぶ。FsmHandle の started は以前に成功したインスタンスがあれば true のまま、新しい試行だけで false を true にしない。
+
+失敗時は受信索引の整理に続き、その actor が試行開始後に作った FSM 行を削除する。既存の `drop_fsm_timers_scheduled_after` と `remove_fsm_timer` が扱う `fsm_timers`、`fsm_timer_index`、追加状態期限のスロットを含む。試行中の test handle の予約記録・active 表示も破棄する。初回失敗なら両開始印は false、名前付き・状態予約ともゼロ。以前の成功記録や他 actor の行まで一律に消さない。停止済みのインスタンスの post_stop に後始末を任せると、初期化失敗・再起動失敗でこの条件を満たせない。
+
+**失敗を確定してから次の処理へ進む。** 予約超過は内部の失敗値で返す。セルを貸出中に unwind すると、RunGuard がセルを戻しても in_run のまま executor が fatal になり得る。次の順序で同じ実行中に決着させる。
+
+1. stack と予約を上記の規則で確定または破棄し、フレームを抜ける。通常ハンドラの元の失敗と予約結果は別々に退避する。発生した箇所からセルの所有者まで、残りのキューと今回の失敗を返す。
+2. セルを一度だけスロットに復元する。対象を通常処理に再公開する前に、この失敗に限った処理を直ちに適用する。通常受信なら上表の監督判断・Error、起動なら Initialization、再起動なら既存の失敗処理を実行する。既に決着した停止は二度実行せず、閉じたスロットにセルを戻さない。
+3. その後に限り、残ったシステムメッセージ、次回 run の reserve・再 dispatch、`fire_due_timers` / `finish_run` に進める。通常キューの取り出しもこの境界を越えない。直後に自停止する場合も、当該試行の予約と成功印が一瞬だけ見える状態を作らない。
+
+`Next::Yield` はこの順序を保証しない。`Mailbox::process_mailbox` は Yield を見る前にシステムキューを処理し、`process_all_system_messages` は先にフラグを下ろす。`Executor::system_invoke` には stash から戻したメッセージを先頭に積む局所 VecDeque もある。失敗はこれらのループから明示的に返し、後続を pop しない。局所キューの未処理分を mailbox の残りより先に元の順で保全する。失敗を起こしたメッセージの処理前の stash 状態も保持し、失敗処理で状態が下がれば、従来の規則どおり解放した stash を残件に前置する。キューに残件があればフラグを立て直す。失敗処理後の suspend / stop 状態で残件を再判定する。実行権を返してから別の run に失敗処理を積むと、再 dispatch や期限走査が先行する。[Mailbox の両ループ](../../crates/fraktor-actor/src/kernel/dispatch/mailbox.rs)・[run の返却と再予約](../../crates/fraktor-actor/src/kernel/dispatch/mailbox_run.rs)・[Executor の局所キュー](../../crates/fraktor-actor/src/kernel/executor/executor_value.rs)
+
+`receive_directly` は MailboxRun を介さずセルを借り、未起動なら `handle_create` も呼ぶ。この経路では同じ貸出中に復元・初期化失敗を決着させて呼び手に返す。失敗したインスタンスに直接メッセージを渡したり、CallingThread のシステムキューや finish_run を先に進めたりしない。起動済みセルを直接 receive するだけなら従来どおり受信再予約はない。
 
 ## 3. FSM と同期テスト参照
 
-通常の状態関数・遷移フックが使う FsmView に、所属システムの設定を渡す。状態期限にも同じ判定を使う。名前付きタイマの single / fixed-delay / fixed-rate は同名の旧予約を取り消す意味を含む。成功後に新しい表の行を登記する。超過時は新しい予約を作らず、同名が既存なら旧表の行は残って active、未登録なら inactive。失敗前に未発火だった旧タイマも発火しない。取消を記録する現在の経路を使い、索引への反映時刻を変更する前提を置かない。[原典の同名置換](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FSM.scala#L596-L605)
+通常の状態関数・遷移フックが使う FsmView に、所属システムの設定を渡す。状態期限にも同じ判定を使う。単発と正の周期の名前付きタイマ（single / fixed-delay / fixed-rate）が上限判定に進むときは、同名の旧予約を取り消す。成功後に新しい表の行を登記する。超過時は新しい予約を作らず、同名が既存なら旧表の行は残って active、未登録なら inactive。失敗前に未発火だった旧タイマも発火しない。周期ゼロの fixed-delay / fixed-rate は既存の事前検査で拒否する。FsmView は置換前、TestFsmRef は停止済み判定の後、先行キューを駆動して actor に開始を渡す前に拒否する。上限超過時の取消保証はこの入力には適用しない。上限超過には取消を記録する現在の経路を使い、索引への反映時刻を変更する前提を置かない。[原典の同名置換](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FSM.scala#L596-L605)
 
 状態期限は遷移先が存在し、reply・遷移フック・通知・currentState の更新が済んでから選ぶ。明示の無期限および明示の i64::MAX ns は予約を作らず、既定期限も引かない。省略時は更新済みの遷移先の登録値を使う。登録値の i64::MAX ns と、名前付き・有限受信期限として指定した同じ値には通常の上限判定を行う。登録しただけでは予約しない。[原典の期限選択](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FSM.scala#L886-L913)
 
 TestFsmRef は全コンストラクタが合流する `start` で、actor に渡した同じシステムから不変設定を取得する。設定型に属する共通の判定・文生成を test-support の crate 境界からも呼べるようにし、10 ms 定数と文のコピーを取り除く。既存の doc-hidden な前置き付き文生成関数を互換用に残す場合も、実際の予約診断は新しい共通計算を使う。同期 set_state の actor 側では呼び出し専用 reply の `Processed(Some(d))`、呼び手側では `Ok(Some(d))` の変換位置を保つ。これなら公開済みの test-support の返値と、直接・キュー経由の既存制御契約を変えずに済む。
 
-先行キュー処理 → 遷移 → 期限の選択 → actor 側の結果 → 呼び手の診断の順。同期状態変更で超過または明示番兵を選ぶと、新規予約はゼロ、以前の状態期限は残る。同期呼び出しの優先順は、直接処理の失敗、今回の追加予約そのものの失敗、対象自身の停止、処理済みの上限結果。名前付き開始も actor 側で旧予約を取り消した後に呼び手が同じ設定で診断する。[同期状態変更の既存契約](issue-375-sync-state-timeout.md)・[Pekko の TestFSMRef](https://github.com/apache/pekko/blob/v2.0.0/testkit/src/main/scala/org/apache/pekko/testkit/TestFSMRef.scala#L66-L90)
+先行キュー処理 → 遷移 → 期限の選択 → actor 側の結果 → 呼び手の診断の順。同期状態変更で超過または明示番兵を選ぶと、新規予約はゼロ、以前の状態期限は残る。同期呼び出しの優先順は、直接処理の失敗、今回の追加予約そのものの失敗、対象自身の停止、処理済みの上限結果。名前付きの上限超過も actor 側で旧予約を取り消した後に呼び手が同じ設定で診断する。[同期状態変更の既存契約](issue-375-sync-state-timeout.md)・[Pekko の TestFSMRef](https://github.com/apache/pekko/blob/v2.0.0/testkit/src/main/scala/org/apache/pekko/testkit/TestFSMRef.scala#L66-L90)
 
 ## 4. 固定試験条件
 
@@ -72,26 +86,34 @@ TestFsmRef は全コンストラクタが合流する `start` で、actor に渡
 
 | ケース | 期待する観測 |
 |---|---|
-| 同時に2システムと無指定の対照 | 21,474,836,470 ms + 1 ns が10 ms側で失敗、20 ms側で成功。時計の差し替え後も同じ。無指定は10 ms、公開定数は従来値。設定のプラットフォーム下限 − 1、下限、最大値、最大値 + 1 を設定生成時に検査する。 |
+| 設定の省略・同型 Setup・システム間の分離 | 無指定、Default、既存の標準コンストラクタは10 ms。同型を 10 → 20 ms の順に入れた系は20 ms、逆順の系は10 ms。両系を同時に持ち、21,474,836,470 ms + 1 ns の予約が前者で成功、後者で失敗する。時計を交換しても同じ。公開定数は既定値のまま。 |
+| 設定生成時の検証 | Windows は 1・9 ms を拒否、10 ms を受理。他のプラットフォームは 0 ms を拒否、1 ms を受理。どちらも 9,223,372,036,854 ms を受理し、その値 + 1 ms と u64::MAX は ConfigurationException。失敗時にはシステムを作成せず、診断の入力・単位・有効範囲を検査する。 |
 | 秒の切り上げと巨大値 | 10 ms で 21,474,837 s − 1 ns → 要求秒 21474837、20 ms で 42,949,673 s − 1 ns → 42949673。Long.MaxValue ns は両設定で要求秒 9223372036。Duration::MAX は両設定で 18446744073709551616。上限秒は表の各値。巨大な合法 tick で L が Duration 域を越えても中間演算があふれない。 |
+| T = 4294 ms | (i64::MAX − 1) ns と i64::MAX ns を有限予約に使うと、切り上げが Long を越えて R = d。節1の全文の (A, B) は (9223372036, 9221294779)。i64::MAX ns + 1 ns は Rust 専用域で切り上げ、(9223372037, 9221294779) で拒否。明示状態番兵は数値検査前に予約を省く。 |
+| T = 4295 ms | i64::MAX ns を明示した状態期限は無予約。同じ値を登録既定値・名前付き・有限受信期限にすると合法で予約される。i64::MAX ns の前後 1 ns も有限予約で受理。L = 9,223,442,263,865,000,000 ns は受理、L + 1 ns は Rust 専用域で (9223442268, 9223442262) の全文で拒否。 |
+| 最大の合法 tick | T = 9,223,372,036,854 ms で L > Duration::MAX。手動時計の原点で Duration::MAX が上限検査に通ることを確かめる。受理後の絶対時刻加算は別に検査する。Pekko の最大設定では実時計の終了処理が次 tick を待つため、常設の境界試験は数値計算と制御時計で行う。 |
 | 予約する全入口 | 有限の受信期限、通常 FSM と TestFsmRef の名前付き3種・明示状態期限・遷移先既定期限で境界を横断する。d がゼロの単発、周期ゼロの既存失敗、Undefined・Infinite・明示番兵と登録番兵は別に検査する。 |
 | 同一ハンドラ内の上書き | 超過→合法・ゼロ・Undefined・Infinite は最後の設定だけが有効。合法→超過では setter 後の処理が済み、実予約で失敗する。直接 receive だけでは再予約しない。 |
 | 受信の再試行と回復 | 旧短期限つきの非影響メッセージで超過へ変更。両索引なし、旧新の配達ゼロ、未変更の非影響メッセージで診断の追加ゼロ。元から Empty の対照では再試行。合法な値に再設定すると発火する。既に届いた通知は取り消さない。 |
 | 通常受信の複合失敗 | 元 panic + 上限で、監督者に元原因1件、実行境界に上限 Error 1件。上限単独では監督0件。actor が設定した become、別 actor の応答、後続キューが失われない。 |
 | 起動と再起動 | pre_start が正常に戻り上限で失敗すると初期化失敗。再試行時に一時 stack を引き継がず、合法な試行だけが開始済み。post_restart の超過では再起動成功加算・生存子への再起動ゼロ、旧受信期限が発火しない。各フック自身の panic と超過設定の組合せでは元原因だけ。 |
-| 同期遷移と同名タイマ | 呼び手は遷移先と新 data・返信・通知を観測でき、失敗した新状態期限は未予約。旧状態期限を用意した場合は旧期限が生きる。先行メッセージ・未登録先・フック失敗・自身の停止がある場合も既存の優先順。同名の成功は新 payload だけ、失敗は active だが旧新とも未配達。cancel 後の再登録も通る。 |
+| FSM の起動試行の巻き戻し | 初期遷移で合法な名前付き・状態期限を張り、最後の受信予約で失敗させる。監督判断前と停止後の両方で ActorHandle と FsmHandle の新規 started は false、試行分の FSM 正逆索引・test handle の名前付きと状態予約はゼロ。時計を進めても未配達。合法な再試行でだけ両方 started、TestFsmRef が生成成功する。 |
+| システム FIFO・自停止 | 初期化失敗と再起動失敗のそれぞれで、同じフックが自身へ停止を要求する場合と、後続の Suspend / Resume などを積む場合を試す。stash 復帰分・mailbox の残件、期限到達済みの対照タイマを用意する。復元と当該失敗処理が各1回済んだ後に、残件が元の FIFO で現状態に応じ処理され、次の run と期限走査が進む。自停止で失敗通知が消えず、二重停止・閉じたセルの復活・残件の重複や欠落も起きない。 |
+| 直接起動 | 未起動のセルを直接 receive で借り、起動フック後の再予約を失敗させる。次の drive を呼ぶ前に、今回の貸出で初期化失敗が確定し直接 receive は失敗を返す。渡したメッセージの処理は0回、失敗試行の予約は0件。生存セルのスロットは復元済み、停止済みなら取り除かれている。 |
+| 同期遷移と同名タイマ | 呼び手は遷移先と新 data・返信・通知を観測でき、失敗した新状態期限は未予約。旧状態期限を用意した場合は旧期限が生きる。先行メッセージ・未登録先・フック失敗・自身の停止がある場合も既存の優先順。同名の成功は新 payload だけ、上限超過の失敗は active だが旧新とも未配達。cancel 後の再登録も通る。 |
+| 同期遷移の複合失敗 | 遷移フックの元 panic と自停止が競合したら元 panic。自停止と処理済みの期限超過なら停止診断。遷移先の合法な既定期限の実予約が時計なしで失敗し、同じフレームが自停止したら予約失敗。子だけを停止した場合は set_state の呼び手に期限超過の全文が返る。 |
 | 手動時計・実時計と絶対時刻の加算 | 長期の予約は手動時計を進め、期限の 1 ns 前に配達ゼロ、期限ちょうどに1件を確認する。実時計は標準 ChannelBoundary で予約時の成否・全文を検査し、短い対照だけを発火まで観測する。d が合法でも now + d があふれれば未予約で上限 Error はない。 |
 
 従来の `receive_timeout_property_test::edge_durations_do_not_panic` は巨大 d を受理して配達する期待も持つ。更新時は「最終 d が上限超過なら失敗」「合法な d で絶対時刻だけがあふれれば未予約」「合法な 1 ns は元の期限で発火」を独立に残す。モデルの期限は元の d、診断の境界は設定の T から求める。FSM と testkit の接頭辞を含む既存の全文期待も更新する。
 
-## 5. 差一覧へ引き継ぐ事項
+## 5. 観測済みの差と追跡先
 
 **配達精度の差を実測した。** 10 ms tick の v2.0.0 LightArrayRevolverScheduler で時計と待機だけを制御し、時刻0で 1 ns の単発予約を投入した。時刻0で wheel に取り込み、1 ns と 9,999,999 ns では発火せず、10,000,000 ns で発火した。Rust の受信期限の既存試験は 1 ns の経過で配達する。これは同じ受理結果でも指定から配達までの時間が異なる例である。wheel の位相やスレッドの遅延もあるため、実時計で常にちょうど 10 ms とする試験は置かない。[wheel の予約と駆動](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/LightArrayRevolverScheduler.scala#L282-L356)・[Rust の受信期限試験](../../crates/fraktor-actor/tests/receive_timeout_property_test.rs)
 
-2026-11-30 に全303件の公開 issue（open・closed）の題と本文、および現行の差一覧を照合した範囲では、受理済み期限の配達精度を対象とする専用 issue は見つからなかった。#389 は上限の設定依存、#450 は索引への反映時刻、closed の #330 は丸めを説明するソース行への参照訂正。配達精度には別の追跡番号が必要である。再起動失敗の再監督については open の #301 と差一覧の「post_restart の失敗の扱い」がある。[#389](https://github.com/j5ik2o/fraktor-ng-rs/issues/389)・[#450](https://github.com/j5ik2o/fraktor-ng-rs/issues/450)・[#330](https://github.com/j5ik2o/fraktor-ng-rs/issues/330)・[#301](https://github.com/j5ik2o/fraktor-ng-rs/issues/301)
+受理済み期限の配達精度は #526 で追跡する。再起動失敗を再度監督へ渡す差は既存の #301 に属する。[配達精度 #526](https://github.com/j5ik2o/fraktor-ng-rs/issues/526)・[再起動失敗 #301](https://github.com/j5ik2o/fraktor-ng-rs/issues/301)・[差一覧](../pekko-differences.md)
 
-差一覧へ転記する文案を示す。起票と台帳への記入は中将が担当する。
+**周期ゼロの同名置換（別件）。** Pekko 2.0.0 の TestFSMRef で、同名の旧単発タイマを開始し、fixed-delay と fixed-rate のそれぞれを周期ゼロで指定した。どちらも checkPeriod の例外となり、名前は active のまま、旧メッセージは届かなかった。現行 Rust は両入口で置換前に拒否するので、既存名の旧予約は生きている。#451 ではこの挙動を維持する。原典との整合は既存の #376 で追跡する。[周期ゼロの取消順 #376](https://github.com/j5ik2o/fraktor-ng-rs/issues/376)
 
-> 受理された受信・FSM タイマの配達精度。Pekko v2.0.0 の wheel は scheduleOnce で正の遅延を設定 tick へ切り上げる。Rust は予約可否と診断だけに切り上げを使い、配達期限は指定した長さから求める。10 ms tick で 1 ns の単発を時刻0に予約すると、制御時計で Pekko は最初の 10 ms tick、Rust の受信期限は 1 ns 後の駆動で届く。#451 の上限修正後もこの差は残る。追跡番号は起票時に記入。
+**独立レビューの実行結果。** 指定 SHA の一時コピーで同期回帰52件が成功した。FSM フック直後に外側の初期化を失敗させた一時 Rust 試験1件で、開始印と索引の残留を再現した。Pekko 実測は10/20 ms の名前付き3種・同期状態の境界に加え、4294/4295 ms と最大設定での Long.MaxValue ns を含む。最大設定では生成と予約受理を確認した後、終了待ちが5秒でタイムアウトした。最大設定での終了成功は未確認。
 
-**確認範囲。** 指定 main の Rust 既存82件・一時試験2件と、Pekko の10/20 msの実測は修正前の根拠である。独立照合で通常受信・起動・再起動の通知先と複合失敗の順序を確認した。上記の Rust 公開設定、run の失敗値の運搬、復元後の Error 発行は設計であり、実装時に第4節の試験で確認する。Pekko のプラットフォーム別下限と Long 端の分岐はソース照合で、Windows 実機での挙動は未計測。
+**確認範囲。** 指定 main の Rust 既存82件・一時試験2件と、Pekko の10/20 msの実測は修正前の根拠である。独立照合で通常受信・起動・再起動の通知先と複合失敗の順序を確認した。上記の Rust 公開設定、run の失敗値の運搬、復元後の Error 発行は設計であり、実装時に第4節の試験で確認する。プラットフォーム別下限は原典のソースと照合した。Windows 実機での挙動は未計測。
