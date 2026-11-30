@@ -111,7 +111,7 @@ fn duplicate_top_level_name_is_refused() {
   assert_eq!(first.path().elements(), alloc::vec!["user".to_string(), "uniqueName".to_string()]);
 
   let error = system.actor_of_named(Props::empty(), "uniqueName").expect_err("the name is taken");
-  assert_eq!(error.to_string(), "Actor name [uniqueName] is not unique!");
+  assert_eq!(error.to_string(), "actor name [uniqueName] is not unique!");
 
   system.terminate();
 }
