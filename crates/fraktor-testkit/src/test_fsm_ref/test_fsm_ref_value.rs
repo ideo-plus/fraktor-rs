@@ -35,7 +35,6 @@ use fraktor_actor::kernel::actor_system::WeakActorSystem;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::RunOutcome;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
-use spin::Mutex;
 
 #[cfg(test)]
 #[path = "test_fsm_ref_value_test.rs"]
@@ -61,10 +60,6 @@ pub struct TestFsmRef<S, D> {
 /// How long a call that first drives what was sent before it waits
 /// for the machine to process that, the test kit's default timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// `Long.MaxValue` nanoseconds, Pekko's `SomeMaxFiniteDuration`: a
-/// timeout of exactly this length arms nothing and does not panic.
-const SOME_MAX_FINITE_DURATION: Duration = Duration::from_nanos(i64::MAX as u64);
 
 impl<S, D> Drop for TestFsmRef<S, D> {
   fn drop(&mut self) {
@@ -374,17 +369,24 @@ where
   /// panic, as the original arms nothing on those paths.
   pub fn set_state(&self, state_name: Option<S>, state_data: Option<D>, timeout: Option<Duration>) {
     self.check_not_terminated();
-    let sequence = self.handle.allocate_sequence();
-    let data = state_data.map(|data| Arc::new(Mutex::new(Some(data))));
-    self.run_on_caller(FsmControl::SetState { sequence, state: state_name.clone(), data, timeout });
+    let system = self.system.clone();
+    let result = self.handle.set_state_on_caller(&self.system, state_name, state_data, timeout, |probe| {
+      let started = Instant::now();
+      while !probe() && !self.actor_gone() {
+        if started.elapsed() > PROBE_TIMEOUT {
+          panic!("timeout while waiting for the machine at {} to process what was sent before", self.actor_ref.path());
+        }
+        if !system.run_one() {
+          std::thread::sleep(Duration::from_millis(1));
+        }
+      }
+    });
     #[cfg(test)]
     tests::pause_before_set_state_result();
-    if let Some(delay) = timeout {
-      let target = state_name.or_else(|| self.handle.state_name());
-      let has_function = target.as_ref().map(|state| self.handle.has_state_function(state)).unwrap_or(false);
-      if has_function && delay != SOME_MAX_FINITE_DURATION && delay > FSM_TIMER_MAX_DELAY {
-        panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay));
-      }
+    match result {
+      | Err(message) => panic!("{message}"),
+      | Ok(Some(delay)) => panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay)),
+      | Ok(None) => {},
     }
   }
 
