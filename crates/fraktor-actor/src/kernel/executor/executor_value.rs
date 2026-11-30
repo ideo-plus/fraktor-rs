@@ -3019,7 +3019,8 @@ impl Executor {
       return None;
     }
     let strategy = entry.strategy.clone();
-    let siblings = self.open_children_of(&parent);
+    let mut siblings = self.open_children_of(&parent);
+    siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
     let mut stack = cell.take_stack();
     self.hook_child_creation_refused = false;
     self.enter_frame(&parent);
@@ -4914,12 +4915,17 @@ impl Executor {
     }
     if all_for_one != AllForOne::None {
       let parent = table_parent.expect("an all-for-one decision is made from a parent's table");
+      let mut named_siblings: Vec<(String, ActorRef)> = self
+        .parent_entry(parent)
+        .map(|entry| entry.children.iter().map(|record| (record.name.clone(), record.child.clone())).collect())
+        .unwrap_or_default();
+      named_siblings.sort_by(|left, right| left.0.cmp(&right.0));
+      let siblings: Vec<ActorRef> = named_siblings.into_iter().map(|(_, child)| child).collect();
       let granted = match directive {
         | Directive::Restart => match strategy.restart_permission() {
           | Some((limit, window)) => {
             let now = if window.is_some() && !limit.forbids_restart() { self.now() } else { Duration::ZERO };
             let mut granted = true;
-            let siblings = self.children_of(parent);
             for sibling in &siblings {
               let mut history = self
                 .parent_entry(parent)
@@ -4944,15 +4950,15 @@ impl Executor {
         | Directive::Stop => false,
       };
       if granted {
-        for sibling in self.children_of(parent) {
-          if &sibling != child {
-            self.send_system(&sibling, SystemMessage::Suspend);
+        for sibling in &siblings {
+          if sibling != child {
+            self.send_system(sibling, SystemMessage::Suspend);
           }
-          self.send_system(&sibling, SystemMessage::Recreate { cause: cause.clone() });
+          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
         }
       } else {
-        for sibling in self.children_of(parent) {
-          self.stop_from_context(parent, &sibling);
+        for sibling in &siblings {
+          self.stop_from_context(parent, sibling);
         }
       }
       return;
