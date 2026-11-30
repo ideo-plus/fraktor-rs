@@ -1192,3 +1192,21 @@ fn set_state_while_parent_waits_for_child_reports_termination() {
   assert!(!system.is_actor_terminated(&parent.actor_ref()));
   assert_eq!(caller_panic(|| parent.set_state(None, None, Some(OVER))), TERMINATED);
 }
+
+#[test]
+fn clockless_default_failure_precedes_the_same_frames_self_stop() {
+  let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())));
+  let fsm = TestFsmRef::new(&mut system, || {
+    let mut machine = clock_machine(Log::default(), Some(Duration::from_millis(50)));
+    machine.on_transition(|ctx, from, to| {
+      if (*from, *to) == (1, 2) {
+        ctx.stop(&ctx.self_ref());
+      }
+    });
+    machine
+  });
+  assert_eq!(
+    caller_panic(|| fsm.set_state(Some(2), Some(7), None)),
+    "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none"
+  );
+}
