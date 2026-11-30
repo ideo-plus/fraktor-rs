@@ -2711,7 +2711,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 未処理メッセージの Debug 本文は #318 で原典と一致した。原典137行のケースは送信元クラスも比較するが、移植はその比較を行わない（#508）。別の系の購読者は停止後も自動では外れない（#449）。
+    reason: "原典137行の未処理メッセージは Debug の宛先パス、クラス、送り手を含む本文まで照合済み（#318、#508）。別の系の購読者は停止後も自動では外れない（#449）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
@@ -2720,16 +2720,12 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 17
-    passing: 17
+    ported: 18
+    passing: 18
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/event_stream_spec.rs
-    tests_not_counted:
-    - test: an_event_stream_must_be_able_to_log_unhandled_messages
-      kind: deferred
-      reason: "#508 原典143–148行は deadLetters.getClass を含む Debug を値比較する。移植の Debug は固定の整数クラスを発行し、テストは型・レベル・送信元パス・本文を照合する。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
