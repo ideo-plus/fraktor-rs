@@ -212,7 +212,9 @@ fn state_machine(settings: TestKitSettings, tester: ActorRef) -> Fsm<State, i32>
     State::TestStateTimeout,
     Some(state_timeout),
     move |_context, _view, message, data| {
-      if message.downcast_ref::<StateTimeout>().is_some() || message.is::<Cancel>() {
+      if message.is::<Cancel>() {
+        Some(FsmState::goto(State::Initial).using(*data).replying(Cancel))
+      } else if message.is::<StateTimeout>() {
         Some(FsmState::goto(State::Initial).using(*data))
       } else {
         Some(FsmState::stay())
@@ -359,9 +361,7 @@ fn cancels_a_state_timeout() {
   fsm.tell("TestStateTimeout", test_actor.clone());
   spec.within(millis(1000), |spec| {
     fsm.tell(Cancel, test_actor.clone());
-    // The original receives `Cancel` first; the machine answers it with the
-    // transition, which carries `Cancel` nowhere, so only the transition
-    // arrives.
+    let _: Cancel = spec.expect_msg_type();
     let expected = Transition { fsm: fsm.clone(), from: State::TestStateTimeout, to: State::Initial };
     let received: Transition<State> = spec.expect_msg_type();
     assert_eq!(received, expected);
@@ -421,6 +421,7 @@ fn allows_a_state_timeout_override() {
   });
   spec.within(millis(1000), |spec| {
     fsm.tell(Cancel, test_actor.clone());
+    let _: Cancel = spec.expect_msg_type();
     let expected = Transition { fsm: fsm.clone(), from: State::TestStateTimeout, to: State::Initial };
     let received: Transition<State> = spec.expect_msg_type();
     assert_eq!(received, expected);
@@ -447,7 +448,9 @@ fn override_state_machine(settings: TestKitSettings) -> Fsm<State, i32> {
     State::TestStateTimeout,
     Some(state_timeout),
     move |_context, _view, message, data| {
-      if message.is::<Cancel>() || message.downcast_ref::<StateTimeout>().is_some() {
+      if message.is::<Cancel>() {
+        Some(FsmState::goto(State::Initial).using(*data).replying(Cancel))
+      } else if message.is::<StateTimeout>() {
         Some(FsmState::goto(State::Initial).using(*data))
       } else {
         Some(FsmState::stay())
