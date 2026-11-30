@@ -337,15 +337,10 @@ impl MetricsKit {
       },
       | None => {
         for candidate in state.candidates.iter().rev() {
-          // Prefer the exact registered key. A key built with `child` is
-          // also reachable under its string form run through
-          // `MetricKey::from_string`, so accept that name too.
-          let metric = candidate.snapshot.get(key.as_str()).or_else(|| {
-            candidate.snapshot.iter().find_map(|(registered_key, metric)| {
-              (MetricKey::from_string(registered_key).as_str() == key.as_str()).then_some(metric)
-            })
-          });
-          match metric {
+          // Only the same key string counts. A differently spelled key
+          // that flattens to the same string when rebuilt with
+          // `MetricKey::from_string` is a distinct gauge.
+          match candidate.snapshot.get(key.as_str()) {
             | Some(Metric::AveragingGauge(gauge)) => return Ok(gauge.clone()),
             | Some(_) => break,
             | None => {},
