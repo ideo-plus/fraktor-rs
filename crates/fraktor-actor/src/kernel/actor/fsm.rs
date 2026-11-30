@@ -37,7 +37,13 @@ use crate::kernel::actor::test_support::FsmHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmStateTimerRecord;
 #[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::FsmSyncProbe;
+#[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmTimerKind;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::SyncSetState;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::CurrentState;
@@ -758,6 +764,47 @@ where
       },
     }
   }
+
+  /// Carries out one synchronous `set_state` request. The state timer
+  /// that already stands is kept: no cancel runs before the move and
+  /// no generation advances, and a finite explicit timeout is armed
+  /// as one more reservation beside it. The result goes only into
+  /// this request's own reply slot, and only once the move and the
+  /// timer flush have succeeded; a move into a state with no state
+  /// function terminates the machine and still counts as processed,
+  /// with no over-limit report.
+  #[cfg(feature = "test-support")]
+  fn handle_sync_set_state(&mut self, context: &mut ActorContext<'_>, request: &SyncSetState<S, D>) {
+    let target = request.state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
+    let Some(target) = target else {
+      return;
+    };
+    let data = request.data.as_ref().and_then(|slot| slot.lock().take());
+    let sender = context.sender();
+    let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+    let applied = guard.fsm.make_transition(guard.context, Some(target), data, Vec::new(), sender);
+    guard.active = false;
+    let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
+    drop(guard);
+    match flush_result {
+      | Ok(()) => {},
+      | Err(message) => panic!("{message}"),
+    }
+    if applied {
+      let over = match request.timeout {
+        | Some(timeout) if timeout != SOME_MAX_FINITE_DURATION && timeout > FSM_TIMER_MAX_DELAY => Some(timeout),
+        | Some(timeout) if timeout != SOME_MAX_FINITE_DURATION => {
+          self.arm_state_timer_additional_with_context(context, timeout);
+          None
+        },
+        | _ => None,
+      };
+      *request.reply.lock() = SyncSetStateReply::Processed(over);
+    } else {
+      self.terminate(context);
+      *request.reply.lock() = SyncSetStateReply::Processed(None);
+    }
+  }
 }
 
 impl<S, D> Default for Fsm<S, D>
@@ -865,8 +912,18 @@ where
       return;
     }
     #[cfg(feature = "test-support")]
+    if let Some(probe) = message.downcast_ref::<FsmSyncProbe>() {
+      probe.acknowledge();
+      return;
+    }
+    #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<FsmControl<S, D>>() {
       self.handle_control(context, control);
+      return;
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(request) = message.downcast_ref::<SyncSetState<S, D>>() {
+      self.handle_sync_set_state(context, request);
       return;
     }
     // Every ordinary message cancels the state timer, handled or not,

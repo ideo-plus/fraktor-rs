@@ -25,6 +25,8 @@ use core::time::Duration;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
@@ -165,6 +167,22 @@ impl WeakActorSystem {
   #[cfg(feature = "test-support")]
   pub fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
     Executor::lend_or_reuse(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
+  }
+
+  /// Runs one synchronous `set_state` request on `target` in a single
+  /// borrow of the executor: the borrow checks that the machine has
+  /// not stopped and that this call's own probe was acknowledged, runs
+  /// the direct receive, and settles the result from the request's own
+  /// reply slot before the borrow ends.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn run_sync_set_state(
+    &self,
+    target: &ActorRef,
+    ack: &portable_atomic::AtomicBool,
+    message: Message,
+    reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
+  ) -> Result<Option<Duration>, String> {
+    Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
   }
 
   /// Records `strategy` as the one `target` applies to the children it

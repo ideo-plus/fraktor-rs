@@ -175,4 +175,21 @@ where
     #[cfg(feature = "test-support")]
     self.arm_state_timer(timeout);
   }
+
+  /// Arms one more state timer for `timeout` beside the reservation
+  /// that already stands, with the current generation, for a
+  /// synchronous `set_state`. The standing reservation is neither
+  /// cancelled nor replaced, and the generation does not advance.
+  #[cfg(feature = "test-support")]
+  pub(super) fn arm_state_timer_additional_with_context(&mut self, context: &mut ActorContext<'_>, timeout: Duration) {
+    if timeout > FSM_TIMER_MAX_DELAY {
+      panic!("{}", fsm_timer_too_far_message("FSM state timeout", timeout));
+    }
+    let generation = self.state_generation;
+    match context.schedule_fsm_state_timer_additional(generation, timeout, self.instance_id) {
+      | Ok(()) => {},
+      | Err(message) => panic!("{message}"),
+    }
+    self.arm_state_timer(timeout);
+  }
 }

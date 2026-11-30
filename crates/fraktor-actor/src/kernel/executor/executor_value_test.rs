@@ -4590,3 +4590,128 @@ fn stop_all_releases_a_register_held_by_the_publishing_unsubscriber() {
 fn stop_all_releases_another_streams_register_during_debug_publication() {
   check_stop_releases_register_sender(false);
 }
+
+// Count the rows yielded by the table before the caller filters them. A keyed
+// removal uses the underlying map directly and visits no candidate rows.
+type FsmTimerKey = (ActorKey, FsmTimerSlot);
+
+#[derive(Default)]
+pub(super) struct ObservedFsmTimers {
+  rows: BTreeMap<FsmTimerKey, FsmScheduledTimer>,
+  visited: core::cell::Cell<usize>,
+}
+
+impl FsmTimerStorage for Executor {
+  type Table = ObservedFsmTimers;
+}
+
+impl core::ops::Deref for ObservedFsmTimers {
+  type Target = BTreeMap<FsmTimerKey, FsmScheduledTimer>;
+
+  fn deref(&self) -> &Self::Target {
+    &self.rows
+  }
+}
+
+impl core::ops::DerefMut for ObservedFsmTimers {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    &mut self.rows
+  }
+}
+
+impl ObservedFsmTimers {
+  pub(super) fn iter(&self) -> impl DoubleEndedIterator<Item = (&FsmTimerKey, &FsmScheduledTimer)> {
+    self.range(..)
+  }
+
+  pub(super) fn range(
+    &self,
+    bounds: impl core::ops::RangeBounds<FsmTimerKey>,
+  ) -> impl DoubleEndedIterator<Item = (&FsmTimerKey, &FsmScheduledTimer)> {
+    self.rows.range(bounds).inspect(|_| self.visited.set(self.visited.get() + 1))
+  }
+}
+
+fn cancel_visits(
+  arm: impl FnOnce(&mut Executor, ActorKey),
+  other_states: usize,
+  own_names: usize,
+  other_names: usize,
+) -> usize {
+  let mut executor = death_watch_executor();
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
+  let peer = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
+  arm(&mut executor, target);
+  let newest = executor.fsm_timer_index.keys().max_by_key(|(_, seq)| *seq).copied();
+  let delay = Duration::from_secs(60);
+  for _ in 0..other_states {
+    let other = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
+    executor.schedule_fsm_state_timer(other, 1, delay, 1).unwrap();
+  }
+  for (key, count) in [(target, own_names), (peer, other_names)] {
+    for name in 0..count {
+      let request =
+        FsmTimerRequest { mode: FsmTimerMode::Single, message: Message::new(()), delay, instance_id: 1, generation: 1 };
+      executor.schedule_fsm_named_timer(key, &name.to_string(), request).unwrap();
+    }
+  }
+  let mut expected = executor.fsm_timer_index.clone();
+  if let Some(newest) = newest {
+    expected.remove(&newest);
+  }
+  executor.fsm_timers.visited.set(0);
+  executor.cancel_fsm_state_timer(target);
+  let visited = executor.fsm_timers.visited.get();
+  assert!(executor.fsm_timer_index == expected, "cancel must remove only the newest state reservation for the target");
+  assert_eq!(executor.fsm_timers.len(), expected.len());
+  for ((deadline, seq), key) in expected {
+    let timer = executor.fsm_timers.get(&key).expect("the surviving reservation is still scheduled");
+    assert_eq!((timer.deadline, timer.seq, timer.generation), (deadline, seq, 1));
+  }
+  visited
+}
+
+fn cancellation_samples(arm: fn(&mut Executor, ActorKey)) -> [usize; 4] {
+  [(0, 0, 0), (8, 0, 0), (0, 8, 0), (0, 0, 8)].map(|(states, local, other)| cancel_visits(arm, states, local, other))
+}
+
+#[test]
+fn cancelling_an_absent_state_timer_needs_no_scan() {
+  assert_eq!(cancellation_samples(|_, _| {}), [0; 4]);
+}
+
+#[test]
+fn cancelling_the_ordinary_state_slot_needs_no_scan() {
+  let samples = cancellation_samples(|executor, target| {
+    executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(50), 1).unwrap();
+  });
+  assert_eq!(samples, [0; 4]);
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn cancelling_the_latest_extra_state_timer_only_considers_local_state_reservations() {
+  let samples = cancellation_samples(|executor, target| {
+    executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(50), 1).unwrap();
+    // Registration order, not deadline order, decides which reservation is cancelled.
+    for millis in [200, 100] {
+      executor.schedule_fsm_state_timer_additional(target, 1, Duration::from_millis(millis), 1).unwrap();
+    }
+  });
+  assert_eq!(samples, [samples[0]; 4]);
+  assert!(samples[0] <= 3);
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn cancelling_a_newer_ordinary_state_slot_preserves_the_older_additional_reservation() {
+  cancel_visits(
+    |executor, target| {
+      executor.schedule_fsm_state_timer_additional(target, 1, Duration::from_millis(200), 1).unwrap();
+      executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(50), 1).unwrap();
+    },
+    1,
+    1,
+    1,
+  );
+}
