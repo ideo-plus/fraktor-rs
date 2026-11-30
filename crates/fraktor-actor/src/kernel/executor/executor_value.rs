@@ -5487,4 +5487,9 @@ impl MailboxCell for ActorCell {
   fn system_invoke(&mut self, executor: &mut Executor, mailbox: &Mailbox<Self>, message: SystemMessage) {
     executor.system_invoke(self, mailbox, message);
   }
+
+  fn route_closed_system_message(&mut self, executor: &mut Executor, _mailbox: &Mailbox<Self>, message: SystemMessage) {
+    let recipient = self.self_ref();
+    executor.route_closed_system_message(message, recipient);
+  }
 }

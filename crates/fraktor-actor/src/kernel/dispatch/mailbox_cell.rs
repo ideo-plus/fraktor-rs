@@ -42,4 +42,13 @@ pub(crate) trait MailboxCell: Send + Sized {
 
   /// Handles one system message.
   fn system_invoke(&mut self, env: &mut Self::Env, mailbox: &Mailbox<Self>, message: SystemMessage);
+
+  /// Takes one system message that a drain had already acquired when a
+  /// call it was handling closed the mailbox. The drain hands the
+  /// acquired tail over only after that call has returned, so the close
+  /// clean-up has already routed what the queue still held. A cell with
+  /// nowhere to route such a message drops it.
+  fn route_closed_system_message(&mut self, _env: &mut Self::Env, _mailbox: &Mailbox<Self>, message: SystemMessage) {
+    drop(message);
+  }
 }

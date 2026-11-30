@@ -387,18 +387,81 @@ impl<C: MailboxCell> Mailbox<C> {
     });
   }
 
-  /// Handles every waiting system message (Pekko's
-  /// `processAllSystemMessages`). The flag comes down first and the queue is
-  /// emptied after it, so a message that arrives meanwhile raises the flag
-  /// again and is handled before the next normal message. When the flag is
-  /// down, it costs one load and no lock.
-  pub(crate) fn process_all_system_messages(&self, cell: &mut C, env: &mut C::Env) {
-    while !self.status.is_closed() && self.status.has_system_messages() {
-      self.status.clear_system_flag();
-      while !self.status.is_closed() {
-        let Some(message) = self.gate.with(VecDeque::pop_front) else { break };
-        cell.system_invoke(env, self, message);
+  /// Moves the whole system queue into one drain, inside the gate: the
+  /// flag comes down as the queue moves, so a message that arrives after
+  /// the move raises the flag again and waits in the queue for the next
+  /// drain. A closed mailbox hands nothing over.
+  fn take_system_batch(&self) -> VecDeque<SystemMessage> {
+    let status = &self.status;
+    self.gate.with(|system| {
+      if status.is_closed() {
+        VecDeque::new()
+      } else {
+        status.clear_system_flag();
+        mem::take(system)
       }
+    })
+  }
+
+  /// Puts an acquired batch's unhandled tail back ahead of what the queue
+  /// has gathered since the batch was taken, keeping the tail's order,
+  /// and raises the flag while anything waits. A mailbox that closed in
+  /// the meantime takes nothing back: the tail is dropped outside the
+  /// gate instead.
+  fn restore_system_batch(&self, tail: VecDeque<SystemMessage>) {
+    if tail.is_empty() {
+      return;
+    }
+    let status = &self.status;
+    let refused = self.gate.with(|system| {
+      if status.is_closed() {
+        Some(tail)
+      } else {
+        let mut restored = tail;
+        let mut queued = mem::take(system);
+        restored.append(&mut queued);
+        *system = restored;
+        status.raise_system_flag();
+        None
+      }
+    });
+    drop(refused);
+  }
+
+  /// Handles every waiting system message (Pekko's
+  /// `processAllSystemMessages`). One drain takes the whole queue at
+  /// once and handles its messages in order; messages sent while a drain
+  /// runs wait in the queue and form the next drain, which runs before
+  /// the next normal message. When a call in the drain closes the
+  /// mailbox, the close clean-up runs inside that call, and the drain
+  /// then hands its unhandled tail to the cell's closed route, one
+  /// message at a time and in order, instead of invoking it. A call that
+  /// unwinds out of the drain leaves its tail with the batch guard,
+  /// which restores it ahead of newer arrivals while the mailbox is
+  /// open and drops it once the mailbox has closed.
+  pub(crate) fn process_all_system_messages(&self, cell: &mut C, env: &mut C::Env) {
+    loop {
+      // Return without locking the system queue.
+      if self.status.is_closed() || !self.status.has_system_messages() {
+        return;
+      }
+      let batch = self.take_system_batch();
+      if batch.is_empty() {
+        return;
+      }
+      let mut guard = SystemBatchGuard { mailbox: self, batch };
+      while let Some(message) = guard.batch.pop_front() {
+        cell.system_invoke(env, self, message);
+        if self.status.is_closed() {
+          let tail = mem::take(&mut guard.batch);
+          drop(guard);
+          for message in tail {
+            cell.route_closed_system_message(env, self, message);
+          }
+          return;
+        }
+      }
+      drop(guard);
     }
   }
 
@@ -430,5 +493,26 @@ impl<C: MailboxCell> Mailbox<C> {
       }
     }
     delivered
+  }
+}
+
+// On unwind, restore the unhandled tail in FIFO order while open.
+// If closed, drop the tail outside the gate.
+struct SystemBatchGuard<'a, C: MailboxCell> {
+  mailbox: &'a Mailbox<C>,
+  batch: VecDeque<SystemMessage>,
+}
+
+impl<C: MailboxCell> Drop for SystemBatchGuard<'_, C> {
+  fn drop(&mut self) {
+    let tail = mem::take(&mut self.batch);
+    if tail.is_empty() {
+      return;
+    }
+    if self.mailbox.is_closed() {
+      drop(tail);
+    } else {
+      self.mailbox.restore_system_batch(tail);
+    }
   }
 }
