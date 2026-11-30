@@ -29,6 +29,10 @@ use crate::metrics_kit::{
   MetricsKitSettings, MetricsReporterKind,
 };
 
+#[cfg(test)]
+#[path = "metrics_kit_value_test.rs"]
+mod tests;
+
 /// Where the scheduled report thread is in its life.
 enum ReporterThreadState {
   /// The thread is running; the handle is taken out only to join it.
@@ -97,6 +101,9 @@ impl MetricsKitShared {
     }
     self.stop_condvar.notify_all();
     let mut state = self.reporter_thread.lock().expect("reporter thread lock");
+    // syn-check: allow(tests-location) -- Observe the waiter's return before it drops the state lock.
+    #[cfg(test)]
+    let _join_wait = tests::observe_join_wait(&state);
     loop {
       match &mut *state {
         | ReporterThreadState::Finished => return,
@@ -107,6 +114,9 @@ impl MetricsKitShared {
           let handle = handle.take().expect("a running reporter thread has its handle");
           *state = ReporterThreadState::Joining;
           drop(state);
+          // syn-check: allow(tests-location) -- Observe join ownership before blocking on the handle.
+          #[cfg(test)]
+          tests::observe_shutdown(tests::ShutdownEvent::StartedJoin);
           drop(handle.join());
           let mut state = self.reporter_thread.lock().expect("reporter thread lock");
           *state = ReporterThreadState::Finished;
