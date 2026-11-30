@@ -320,9 +320,22 @@ impl MetricsKit {
 
   /// Returns the averaging gauge under `key`, registering it if absent.
   ///
-  /// A metric taken out by a report-and-clear remains reachable through
-  /// this method while that report is in flight, but is not added back
-  /// to the current registry.
+  /// A current registration with an exactly equal key takes precedence:
+  /// a gauge is shared, while another kind returns
+  /// [`MetricsError::KindConflict`].
+  ///
+  /// Without a current registration, the candidates published by
+  /// [`MetricsKit::report_and_clear_metrics`] are read newest first. The
+  /// first candidate with an exactly equal key string is used: a gauge is
+  /// shared without being added back to the current registry, while
+  /// another kind ends the search and a new gauge is registered. With no
+  /// exact match, a new gauge is registered as well.
+  ///
+  /// A successful report-and-clear or an explicit
+  /// [`MetricsKit::clear_metrics`] invalidates every candidate published
+  /// up to that point. For example, after an earlier report succeeds, a
+  /// later report's candidate is no longer used for lookups even while
+  /// that later report is still writing its output.
   ///
   /// # Errors
   ///
