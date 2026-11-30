@@ -62,8 +62,8 @@ use crate::kernel::sync::Arc;
 #[path = "fsm_test.rs"]
 mod tests;
 
-#[cfg(feature = "test-support")]
 use crate::kernel::actor::fsm_timer_flush::TimerFlushGuard;
+use crate::kernel::actor::BeforeInstallToken;
 
 /// The state timeout Pekko treats as "effectively disable": `forMax`
 /// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
@@ -136,6 +136,7 @@ pub struct Fsm<S, D> {
   pub(super) listeners: Vec<ActorRef>,
   watched_listeners: Vec<ActorRef>,
   initialized: bool,
+  initial_transition_done: bool,
   pub(super) timer_state: Arc<spin::Mutex<FsmTimerState>>,
   pub(super) instance_id: u64,
   pub(super) state_generation: u64,
@@ -163,6 +164,7 @@ where
       listeners: Vec::new(),
       watched_listeners: Vec::new(),
       initialized: false,
+      initial_transition_done: false,
       timer_state: Arc::new(spin::Mutex::new(FsmTimerState::new())),
       instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
       state_generation: 0,
@@ -839,17 +841,41 @@ where
   }
 }
 
-impl<S, D> Actor for Fsm<S, D>
+impl<S, D> Fsm<S, D>
 where
   S: Clone + PartialEq + Send + Sync + 'static,
   D: Send + 'static,
 {
-  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+  /// Runs the initial transition once, on whichever entry reaches it
+  /// first: `initialize_before_install`, which a restart calls before
+  /// the machine is installed in the cell, or `pre_start`, which an
+  /// ordinary start and a wrapper's own `pre_start` call. A machine a
+  /// restart installs therefore does not run the transition a second
+  /// time when its `post_restart` reaches `pre_start`, and a machine
+  /// whose candidate initialization panics is dropped with the timers
+  /// it reserved still standing, as a constructor failure in Pekko
+  /// leaves them to fire at the stopped actor.
+  fn run_initial_transition(&mut self, context: &mut ActorContext<'_>) {
+    if self.initial_transition_done {
+      return;
+    }
+    self.initial_transition_done = true;
     if self.initialized {
       let initial = self.current.as_ref().map(|(state, _)| state.clone());
       let sender = context.self_ref();
-      let moved = self.make_transition(context, initial, None, Vec::new(), sender);
-      self.flush_timer_ops(context);
+      // The guard flushes the timer operations the transition queued
+      // if a handler panics, so a candidate that fails here keeps the
+      // timers it reserved, as a constructor failure in Pekko leaves
+      // them standing to fire at the stopped actor.
+      let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+      let moved = guard.fsm.make_transition(guard.context, initial, None, Vec::new(), sender);
+      guard.active = false;
+      let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
+      drop(guard);
+      match flush_result {
+        | Ok(()) => {},
+        | Err(message) => panic!("{message}"),
+      }
       if moved {
         let selected = self.current.as_ref().and_then(|(state, _)| {
           self.state_timeouts.iter().find(|(name, _)| name == state).and_then(|(_, timeout)| *timeout)
@@ -865,10 +891,25 @@ where
         self.terminate(context);
       }
     }
+  }
+}
+
+impl<S, D> Actor for Fsm<S, D>
+where
+  S: Clone + PartialEq + Send + Sync + 'static,
+  D: Send + 'static,
+{
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.run_initial_transition(context);
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {
       handle.mark_started();
     }
+  }
+
+  #[allow(private_interfaces)]
+  fn initialize_before_install(&mut self, context: &mut ActorContext<'_>, _token: BeforeInstallToken) {
+    self.run_initial_transition(context);
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {

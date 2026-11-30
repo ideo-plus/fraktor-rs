@@ -178,7 +178,7 @@ fn waiting_system_messages_go_before_the_first_normal_message() {
   let fixture = Fixture::new(RunLimits::new(Throughput::new(5)));
   fixture.send(1);
   fixture.send_system(SystemMessage::Create);
-  fixture.send_system(SystemMessage::Resume { caused_by_failure: false });
+  fixture.send_system(SystemMessage::Resume { cause: None });
 
   fixture.drive();
 
@@ -224,7 +224,7 @@ fn a_suspended_mailbox_handles_only_system_messages_until_resumed() {
   // Suspended with only a normal message, the mailbox has no work to run for.
   assert!(Mailbox::try_schedule(&fixture.mailbox).is_none());
 
-  fixture.send_system(SystemMessage::Resume { caused_by_failure: false });
+  fixture.send_system(SystemMessage::Resume { cause: None });
   fixture.drive();
   assert_eq!(fixture.log(), ["resume", "m1"]);
 }
@@ -372,6 +372,7 @@ mod unwind {
   use crate::kernel::dispatch::ManualExecutor;
   use crate::kernel::dispatch::ManualTask;
   use crate::kernel::dispatch::Next;
+  use crate::kernel::dispatch::RestartCause;
   use crate::kernel::dispatch::RunLimits;
   use crate::kernel::dispatch::RunOutcome;
   use crate::kernel::dispatch::SystemMessage;
@@ -409,8 +410,13 @@ mod unwind {
           }
           panic!("a system message fails");
         },
-        | SystemMessage::Resume { caused_by_failure: false } => self.system_seen.push("first old"),
-        | SystemMessage::Resume { caused_by_failure: true } => self.system_seen.push("second old"),
+        | SystemMessage::Resume { cause: None } => self.system_seen.push("first old"),
+        | SystemMessage::Resume { cause: Some(cause) } => {
+          assert_eq!(cause.cause_name, "MailboxTail");
+          assert_eq!(cause.cause_type, "&str");
+          assert_eq!(cause.message, "second old");
+          self.system_seen.push("second old");
+        },
         | SystemMessage::Suspend => self.system_seen.push("new"),
         | other => panic!("unexpected system message: {other:?}"),
       }
@@ -516,7 +522,7 @@ mod unwind {
   fn a_panic_among_system_messages_raises_the_flag_again() {
     let fixture = Fixture::new();
     assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Create).is_ok());
-    assert!(fixture.mailbox.system_enqueue(SystemMessage::Resume { caused_by_failure: false }).is_ok());
+    assert!(fixture.mailbox.system_enqueue(SystemMessage::Resume { cause: None }).is_ok());
 
     fixture.run_unwinding();
 
@@ -532,8 +538,9 @@ mod unwind {
     let fixture = Fixture::new();
     fixture.mailbox.with_cell_mut(|cell| cell.enqueue_during_failure = true).unwrap();
     assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Create).is_ok());
-    for caused_by_failure in [false, true] {
-      assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Resume { caused_by_failure }).is_ok());
+    let cause = RestartCause { cause_name: "MailboxTail", cause_type: "&str", message: "second old".into() };
+    for cause in [None, Some(cause)] {
+      assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Resume { cause }).is_ok());
     }
 
     fixture.run_unwinding();

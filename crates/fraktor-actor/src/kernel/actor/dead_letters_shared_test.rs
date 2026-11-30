@@ -121,7 +121,7 @@ fn a_resume_is_a_dead_letter_naming_the_owner_on_both_ends() {
   let target = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
   let dead_letters = executor.dead_letters();
 
-  shared.route_system_undeliverable(SystemMessage::Resume { caused_by_failure: false }, target.clone(), &dead_letters);
+  shared.route_system_undeliverable(SystemMessage::Resume { cause: None }, target.clone(), &dead_letters);
 
   assert_eq!(
     *reports.lock().unwrap(),

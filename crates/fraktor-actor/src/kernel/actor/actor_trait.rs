@@ -35,6 +35,26 @@ use crate::kernel::supervision::SupervisorStrategy;
 /// `Actor.preRestart`, and `Actor.postRestart`. Pekko's defaults are kept:
 /// `pre_restart` stops all children and runs `post_stop` unless an actor overrides it, and
 /// `post_restart` runs `pre_start` unless an actor overrides it.
+/// The token that keeps [`Actor::initialize_before_install`] an
+/// internal entry of the kernel.
+///
+/// The type is private to the crate, so code outside the crate can
+/// neither obtain one nor name it: it cannot call the hook, and it
+/// cannot override the hook either, as writing the method's signature
+/// needs the token's type. The cell that restarts an actor is the only
+/// caller, and it hands a token to the candidate it has just built.
+pub(crate) struct BeforeInstallToken {
+  _private: (),
+}
+
+impl BeforeInstallToken {
+  /// Returns a token for the restart that is about to install its
+  /// candidate.
+  pub(crate) fn new() -> Self {
+    Self { _private: () }
+  }
+}
+
 pub trait Actor: Send {
   /// Handles one message.
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message);
@@ -88,6 +108,26 @@ pub trait Actor: Send {
   fn post_restart(&mut self, context: &mut ActorContext<'_>) {
     self.pre_start(context);
   }
+
+  /// Initializes a candidate instance before a restart installs it in
+  /// the cell.
+  ///
+  /// The executor calls this on the instance a restart has just built,
+  /// before the cell holds it and before `post_restart` runs. Work a
+  /// type must do before it can be installed, and whose effects must
+  /// survive the discard of a candidate that fails later in its start,
+  /// belongs here: when this hook panics, the candidate is dropped
+  /// without its `post_stop`, the instance already in the cell stays
+  /// installed, and the restart fails. The default does nothing, so
+  /// the ordinary order stands: the instance is installed first and
+  /// `post_restart` runs on it.
+  ///
+  /// The hook is an internal entry of the kernel, not a lifecycle hook
+  /// actors override: its last parameter is a [`BeforeInstallToken`],
+  /// a type private to the crate, so outside code can neither call
+  /// the hook nor override it.
+  #[allow(private_interfaces)]
+  fn initialize_before_install(&mut self, _context: &mut ActorContext<'_>, _token: BeforeInstallToken) {}
 
   /// Returns the strategy this actor applies to the children it starts.
   ///

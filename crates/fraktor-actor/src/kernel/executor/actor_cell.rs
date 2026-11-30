@@ -22,6 +22,7 @@ use core::any::Any;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
+  actor::BeforeInstallToken,
   actor::{Actor, ActorContext, BehaviorStack, Props},
   actor_ref::ActorRef,
   executor::{Executor, FailedMessage},
@@ -44,8 +45,8 @@ pub(crate) struct ActorCell {
   parent: Option<ActorRef>,
   props: Props,
   strategy: SupervisorStrategy,
-  post_stop_suppressed: bool,
   failed_start: bool,
+  failed_fatally: bool,
   failed_message: Option<FailedMessage>,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
@@ -67,8 +68,8 @@ impl ActorCell {
       parent,
       props,
       strategy,
-      post_stop_suppressed: false,
       failed_start: false,
+      failed_fatally: false,
       failed_message: None,
       #[cfg(feature = "test-support")]
       handle: None,
@@ -212,9 +213,12 @@ impl ActorCell {
   /// `supervisorStrategy` when it constructs the instance.
   pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>) {
     let mut behavior = self.props.create_actor();
+    behavior.initialize_before_install(context, BeforeInstallToken::new());
     context.register_parent_strategy(behavior.supervisor_strategy());
-    behavior.post_restart(context);
     self.behavior = Some(behavior);
+    if let Some(behavior) = self.behavior.as_mut() {
+      behavior.post_restart(context);
+    }
     #[cfg(feature = "test-support")]
     if let Some(handle) = &self.handle {
       handle.note_restart();
@@ -235,19 +239,24 @@ impl ActorCell {
     }
   }
 
-  /// Records that the stop path must not run this instance's `post_stop` again.
+  /// Returns whether a restart of this cell failed in its recipe or in
+  /// `post_restart`, which Pekko's `finishRecreate` marks by setting the
+  /// cell's fatal failure state.
   ///
-  /// The default `preRestart` already runs `post_stop` on the old instance, as
-  /// Pekko's does. When the restart fails after that, the cell is still the old
-  /// instance and the stop path would run its `post_stop` a second time; this
-  /// marks that it already ran, so the stop finishes without repeating it.
-  pub(crate) fn suppress_post_stop(&mut self) {
-    self.post_stop_suppressed = true;
+  /// A fatally failed cell skips the next `pre_restart`, as Pekko's
+  /// `faultRecreate` does for an actor in this state: the hook belongs to
+  /// the failed restart, and the instance installed in the cell keeps its
+  /// `post_stop` for the stop a later decision may send. The state is not
+  /// cleared by a later successful restart or by the clearing of the
+  /// ordinary failure record.
+  pub(crate) fn is_failed_fatally(&self) -> bool {
+    self.failed_fatally
   }
 
-  /// Returns whether the stop path must skip this instance's `post_stop`.
-  pub(crate) fn post_stop_suppressed(&self) -> bool {
-    self.post_stop_suppressed
+  /// Records that a restart of this cell failed in its recipe or in
+  /// `post_restart`.
+  pub(crate) fn mark_failed_fatally(&mut self) {
+    self.failed_fatally = true;
   }
 
   /// Returns whether the start of this cell failed: the mark that there
