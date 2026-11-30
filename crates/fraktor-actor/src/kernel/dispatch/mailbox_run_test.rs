@@ -57,6 +57,7 @@ type Hook = Box<dyn FnMut(&Mailbox<Recorder>, u32) + Send>;
 struct Recorder {
   log: Arc<Mutex<Vec<String>>>,
   on_message: Hook,
+  enqueue_during_terminate: bool,
 }
 
 impl MailboxCell for Recorder {
@@ -76,6 +77,9 @@ impl MailboxCell for Recorder {
         String::from("resume")
       },
       | SystemMessage::Terminate => {
+        if self.enqueue_during_terminate {
+          assert!(mailbox.system_enqueue(SystemMessage::Create).is_ok());
+        }
         let (messages, system) = mailbox.close();
         format!("terminate, {} and {} to dead letters", messages.len(), system.len())
       },
@@ -103,7 +107,7 @@ impl Fixture {
 
   fn with_hook(limits: RunLimits, on_message: Hook) -> Self {
     let log = Arc::new(Mutex::new(Vec::new()));
-    let cell = Recorder { log: Arc::clone(&log), on_message };
+    let cell = Recorder { log: Arc::clone(&log), on_message, enqueue_during_terminate: false };
     let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
     Self { mailbox: Arc::new(Mailbox::new(cell, queue, limits, &SpinLockFactory)), log }
   }
@@ -228,8 +232,9 @@ fn a_suspended_mailbox_handles_only_system_messages_until_resumed() {
 #[test]
 fn terminate_closes_the_mailbox_and_the_run_stops() {
   let fixture = Fixture::new(RunLimits::new(Throughput::new(5)));
+  // Exercise the system queue that close owns by sending after the drain starts.
+  fixture.mailbox.with_cell_mut(|cell| cell.enqueue_during_terminate = true).unwrap();
   fixture.send_system(SystemMessage::Terminate);
-  fixture.send_system(SystemMessage::Create);
   fixture.send(1);
 
   fixture.drive();
@@ -381,6 +386,8 @@ mod unwind {
   // Panics on the message 13 and on a Create, and records the rest.
   struct Fragile {
     seen: Arc<Mutex<Vec<u32>>>,
+    system_seen: Vec<&'static str>,
+    enqueue_during_failure: bool,
   }
 
   impl MailboxCell for Fragile {
@@ -393,8 +400,20 @@ mod unwind {
       Next::Continue
     }
 
-    fn system_invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, message: SystemMessage) {
-      assert!(!matches!(message, SystemMessage::Create), "a system message fails");
+    fn system_invoke(&mut self, _env: &mut (), mailbox: &Mailbox<Self>, message: SystemMessage) {
+      match message {
+        | SystemMessage::Create => {
+          self.system_seen.push("attempt");
+          if self.enqueue_during_failure {
+            assert!(mailbox.system_enqueue(SystemMessage::Suspend).is_ok());
+          }
+          panic!("a system message fails");
+        },
+        | SystemMessage::Resume { caused_by_failure: false } => self.system_seen.push("first old"),
+        | SystemMessage::Resume { caused_by_failure: true } => self.system_seen.push("second old"),
+        | SystemMessage::Suspend => self.system_seen.push("new"),
+        | other => panic!("unexpected system message: {other:?}"),
+      }
     }
   }
 
@@ -430,7 +449,11 @@ mod unwind {
         }),
       ));
       let seen = Arc::new(Mutex::new(Vec::new()));
-      mailbox.put_back_cell(std::boxed::Box::new(Fragile { seen: Arc::clone(&seen) }));
+      mailbox.put_back_cell(std::boxed::Box::new(Fragile {
+        seen: Arc::clone(&seen),
+        system_seen: Vec::new(),
+        enqueue_during_failure: false,
+      }));
       Self { executor, mailbox, seen }
     }
 
@@ -502,6 +525,34 @@ mod unwind {
     let run = fixture.take_run();
     assert!(matches!(run.run(&mut (), None).outcome, RunOutcome::Idle));
     assert!(!fixture.mailbox.has_system_messages(), "the next run skipped the queued message");
+  }
+
+  #[test]
+  fn issue323_open_unwind_runs_the_old_system_tail_before_a_new_arrival() {
+    let fixture = Fixture::new();
+    fixture.mailbox.with_cell_mut(|cell| cell.enqueue_during_failure = true).unwrap();
+    assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Create).is_ok());
+    for caused_by_failure in [false, true] {
+      assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Resume { caused_by_failure }).is_ok());
+    }
+
+    fixture.run_unwinding();
+
+    assert!(!fixture.mailbox.is_closed());
+    assert!(fixture.mailbox.has_cell());
+    assert!(fixture.mailbox.has_system_messages());
+    assert!(fixture.mailbox.status_has_system_flag());
+    fixture.mailbox.with_cell(|cell| assert_eq!(cell.system_seen, ["attempt"])).unwrap();
+    let next = fixture.take_run();
+    assert!(fixture.executor.is_empty(), "exactly one run was rescheduled");
+
+    assert!(matches!(next.run(&mut (), None).outcome, RunOutcome::Idle));
+    fixture
+      .mailbox
+      .with_cell(|cell| assert_eq!(cell.system_seen, ["attempt", "first old", "second old", "new"]))
+      .unwrap();
+    assert!(!fixture.mailbox.has_system_messages());
+    assert!(fixture.executor.is_empty());
   }
 
   // A run of a closed mailbox handles nothing and leaves the actor where it is
