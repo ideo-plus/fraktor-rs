@@ -20,8 +20,8 @@ use core::any::Any;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 
-use portable_atomic::AtomicU64;
-use portable_atomic::Ordering;
+#[cfg(target_has_atomic = "64")]
+use portable_atomic::{AtomicU64, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
@@ -32,6 +32,8 @@ use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+#[cfg(not(target_has_atomic = "64"))]
+use crate::kernel::IdAllocator;
 
 #[cfg(test)]
 #[path = "actor_ref_value_test.rs"]
@@ -272,11 +274,22 @@ impl ActorRef {
 /// [`next_actor_id`], so the factory lives here instead of behind the
 /// executor's module, whose re-export nothing in the kernel used (the
 /// no_std check warned on it while only the adaptor took that path).
+#[cfg(target_has_atomic = "64")]
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(not(target_has_atomic = "64"))]
+static NEXT_ID: IdAllocator = IdAllocator::new(0);
 
 /// Returns the identifier the next fresh handle carries.
 pub(crate) fn next_actor_id() -> u64 {
-  NEXT_ID.fetch_add(1, Ordering::Relaxed)
+  #[cfg(target_has_atomic = "64")]
+  {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+  }
+  #[cfg(not(target_has_atomic = "64"))]
+  {
+    NEXT_ID.next()
+  }
 }
 
 /// Creates one handle with a fresh identifier and generation zero.

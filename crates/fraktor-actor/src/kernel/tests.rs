@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use std::{cell::Cell, rc::Rc};
+
+#[allow(dead_code)] // The native controls additionally call the wrapping assertion.
+mod checks;
+mod critical;
+
+use self::critical::{assert_critical_section, Use};
+use super::id_allocator::{tests::with_read_probe, IdAllocator};
+
+#[test]
+fn actor_ids_use_the_checked_allocator() {
+  assert_critical_section(Use::ActorId, IdAllocator::new, IdAllocator::next, IdAllocator::current_value);
+}
+
+#[test]
+fn spawn_names_use_the_checked_allocator() {
+  assert_critical_section(Use::SpawnName, IdAllocator::new, IdAllocator::next, IdAllocator::current_value);
+}
+
+#[test]
+fn list_ids_use_the_checked_allocator_with_the_existing_panic_text() {
+  assert_critical_section(Use::ListId, IdAllocator::new, IdAllocator::next_list, IdAllocator::current_value);
+}
+
+#[test]
+fn read_probe_observes_the_selected_counter_only() {
+  let selected = IdAllocator::new(10);
+  let other = IdAllocator::new(20);
+  let observed = Rc::new(Cell::new(None));
+  let read = Rc::clone(&observed);
+  let value = with_read_probe(&selected, Box::new(move |old| read.set(Some(old))), || {
+    assert_eq!(other.next(), 20);
+    assert_eq!(selected.current_value(), 10);
+    assert_eq!(observed.get(), None);
+    selected.next()
+  });
+  assert_eq!(value, 10);
+  assert_eq!(observed.get(), Some(10));
+  assert_eq!(selected.current_value(), 11);
+}
