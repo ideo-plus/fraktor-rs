@@ -19,10 +19,11 @@ use std::cell::RefCell;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, TryLockError};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
-use super::{MetricKey, MetricsKit, MetricsKitSettings};
+use super::{MetricKey, MetricsKit, MetricsKitSettings, ReporterThreadState};
 
 const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -30,21 +31,44 @@ const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) enum ShutdownEvent {
   StartedJoin,
   ReachedJoinWait,
+  BeforeShutdownReturn { reporter_exited: bool },
   Returned { reporter_exited: bool },
 }
 
 thread_local! {
-  static SHUTDOWN_OBSERVER: RefCell<Option<Sender<ShutdownEvent>>> = const { RefCell::new(None) };
+  static SHUTDOWN_OBSERVER: RefCell<Option<ShutdownObserver>> = const { RefCell::new(None) };
   static REPORTER_EXIT: RefCell<Option<ReporterExit>> = const { RefCell::new(None) };
 }
 
+struct ShutdownObserver {
+  events: Sender<ShutdownEvent>,
+  reporter_exited: Arc<AtomicBool>,
+}
+
 pub(super) fn observe_shutdown(event: ShutdownEvent) {
-  SHUTDOWN_OBSERVER.with(|observer| {
-    // Only the first arrival matters. The condvar may wake spuriously.
-    if let Some(sender) = observer.borrow_mut().take() {
-      sender.send(event).ok();
-    }
-  });
+  if let Some(observer) = SHUTDOWN_OBSERVER.with(|observer| observer.borrow_mut().take()) {
+    observer.events.send(event).ok();
+  }
+}
+
+pub(super) fn observe_join_wait(state: &ReporterThreadState) -> Option<JoinWait> {
+  if !matches!(state, ReporterThreadState::Joining) {
+    return None;
+  }
+  let observer = SHUTDOWN_OBSERVER.with(|observer| observer.borrow_mut().take())?;
+  observer.events.send(ShutdownEvent::ReachedJoinWait).ok();
+  Some(JoinWait(observer))
+}
+
+pub(super) struct JoinWait(ShutdownObserver);
+
+impl Drop for JoinWait {
+  fn drop(&mut self) {
+    // The guard spans the whole call, including any spurious wakes. It
+    // records the return boundary while the caller still holds the state lock.
+    let reporter_exited = self.0.reporter_exited.load(Ordering::Acquire);
+    self.0.events.send(ShutdownEvent::BeforeShutdownReturn { reporter_exited }).ok();
+  }
 }
 
 struct ReporterExit(Arc<AtomicBool>);
@@ -80,7 +104,8 @@ impl Write for BlockingWriter {
 fn spawn_shutdown(kit: Arc<MetricsKit>, reporter_exited: Arc<AtomicBool>) -> (Receiver<ShutdownEvent>, JoinHandle<()>) {
   let (events, receiver) = mpsc::channel();
   let caller = thread::spawn(move || {
-    SHUTDOWN_OBSERVER.with(|observer| *observer.borrow_mut() = Some(events.clone()));
+    let observer = ShutdownObserver { events: events.clone(), reporter_exited: Arc::clone(&reporter_exited) };
+    SHUTDOWN_OBSERVER.with(|slot| *slot.borrow_mut() = Some(observer));
     kit.shutdown_metrics();
     events.send(ShutdownEvent::Returned { reporter_exited: reporter_exited.load(Ordering::Acquire) }).ok();
   });
@@ -116,8 +141,31 @@ fn concurrent_shutdowns_both_wait_for_the_reporter_thread() {
     ShutdownEvent::ReachedJoinWait,
     "the second shutdown returned while the reporter was still blocked in the writer"
   );
+  // The second caller must release the state lock by entering the condvar
+  // wait. If it returns instead, the guard sends its event before unlocking.
+  let deadline = Instant::now() + HANG_TIMEOUT;
+  let state = loop {
+    match kit.shared.reporter_thread.try_lock() {
+      | Ok(state) => break state,
+      | Err(TryLockError::WouldBlock) => {
+        assert!(Instant::now() < deadline, "the second caller did not release the reporter state lock");
+        thread::yield_now();
+      },
+      | Err(TryLockError::Poisoned(error)) => panic!("reporter state lock poisoned: {error}"),
+    }
+  };
+  assert_eq!(
+    second_events.try_recv(),
+    Err(mpsc::TryRecvError::Empty),
+    "the second shutdown returned before the reporter exited"
+  );
+  drop(state);
   drop(release_writer);
 
+  assert_eq!(
+    second_events.recv_timeout(HANG_TIMEOUT).expect("second shutdown return boundary"),
+    ShutdownEvent::BeforeShutdownReturn { reporter_exited: true }
+  );
   for (name, events, caller) in [("first", first_events, first), ("second", second_events, second)] {
     assert_eq!(
       events.recv_timeout(HANG_TIMEOUT).expect("shutdown returned after writer release"),

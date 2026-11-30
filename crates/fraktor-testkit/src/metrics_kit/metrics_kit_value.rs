@@ -101,13 +101,13 @@ impl MetricsKitShared {
     }
     self.stop_condvar.notify_all();
     let mut state = self.reporter_thread.lock().expect("reporter thread lock");
+    // syn-check: allow(tests-location) -- Observe the waiter's return before it drops the state lock.
+    #[cfg(test)]
+    let _join_wait = tests::observe_join_wait(&state);
     loop {
       match &mut *state {
         | ReporterThreadState::Finished => return,
         | ReporterThreadState::Joining => {
-          // syn-check: allow(tests-location) -- Observe the wait before the condvar releases the state lock.
-          #[cfg(test)]
-          tests::observe_shutdown(tests::ShutdownEvent::ReachedJoinWait);
           state = self.reporter_thread_changed.wait(state).expect("reporter thread condvar");
         },
         | ReporterThreadState::Running(handle) => {
