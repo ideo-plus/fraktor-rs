@@ -11,6 +11,15 @@ pub mod byte_string;
 
 mod clock;
 
+#[cfg(any(test, not(target_has_atomic = "64")))]
+mod id_allocator;
+
+#[cfg(not(target_has_atomic = "64"))]
+pub(crate) use id_allocator::IdAllocator;
+
+#[cfg(test)]
+mod tests;
+
 pub use clock::Clock;
 
 pub mod dispatch;

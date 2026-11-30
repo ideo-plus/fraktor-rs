@@ -19,7 +19,11 @@
 use alloc::collections::BTreeMap;
 use core::ops::{Index, IndexMut};
 
+#[cfg(target_has_atomic = "64")]
 use portable_atomic::{AtomicU64, Ordering};
+
+#[cfg(not(target_has_atomic = "64"))]
+use crate::kernel::IdAllocator;
 
 use super::NodeId;
 
@@ -28,7 +32,11 @@ use super::NodeId;
 mod tests;
 
 // Numbers each list, so that the ids of one list never name a node of another.
+#[cfg(target_has_atomic = "64")]
 static NEXT_LIST: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(not(target_has_atomic = "64"))]
+static NEXT_LIST: IdAllocator = IdAllocator::new(0);
 
 /// A mutable, non-thread-safe doubly linked list.
 ///
@@ -79,13 +87,16 @@ impl<A> DoubleLinkedList<A> {
   ///
   /// # Panics
   ///
-  /// Panics when 2^64 lists have already been created, so that two lists never
-  /// share a number.
+  /// Panics when 2^64 - 1 lists have already been created, so that two lists
+  /// never share a number.
   #[must_use]
   pub fn new() -> Self {
+    #[cfg(target_has_atomic = "64")]
     let list = NEXT_LIST
       .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |list| list.checked_add(1))
       .expect("fewer than 2^64 lists are created");
+    #[cfg(not(target_has_atomic = "64"))]
+    let list = NEXT_LIST.next_list();
     Self { nodes: BTreeMap::new(), first: None, last: None, list, next_id: 0 }
   }
 
