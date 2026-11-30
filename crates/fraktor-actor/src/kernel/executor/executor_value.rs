@@ -2624,8 +2624,9 @@ impl Executor {
     if frame_stopped || self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
       return Err(String::from("underlying actor is terminated"));
     }
-    match *reply.lock() {
+    match reply.lock().clone() {
       | SyncSetStateReply::Processed(over) => Ok(over),
+      | SyncSetStateReply::Failed(message) => Err(message),
       | SyncSetStateReply::Unprocessed => Err(String::from("the machine did not carry out the synchronous set_state")),
     }
   }

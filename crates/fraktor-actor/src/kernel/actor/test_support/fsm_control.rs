@@ -119,13 +119,16 @@ impl FsmSyncProbe {
 }
 
 /// What one synchronous `set_state` request leaves for its own caller:
-/// nothing while the machine has not carried the request out, and the
+/// nothing while the machine has not carried the request out, the
 /// over-limit timeout it alone is told about once the move and the
-/// timer flush have succeeded.
-#[derive(Clone, Copy)]
+/// timer flush have succeeded, or the failure to register the
+/// destination's default timeout once the move has been made, which
+/// the caller alone is told about instead of a processed result.
+#[derive(Clone)]
 pub(crate) enum SyncSetStateReply {
   Unprocessed,
   Processed(Option<Duration>),
+  Failed(String),
 }
 
 /// One synchronous `set_state` request, carried to the machine by a
