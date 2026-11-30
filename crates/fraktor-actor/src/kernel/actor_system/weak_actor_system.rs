@@ -82,6 +82,14 @@ impl WeakActorSystem {
   /// [`InvalidActorNameException`](crate::kernel::actor::InvalidActorNameException).
   /// The handle cannot return an error to its caller, so a refused name ends the
   /// call with the message Pekko throws from `attachChild`.
+  ///
+  /// For an actor parent, `strategy` follows the precedence documented on
+  /// [`ActorContext::actor_of_with_strategy`](crate::kernel::actor::ActorContext::actor_of_with_strategy).
+  /// Under a function reference, the supplied strategy alone decides.
+  /// When `parent` is the user guardian, the top-level parent's order
+  /// applies with the guardian's configured strategy as the parent strategy.
+  /// Ordinary top-level creation through the actor system supplies no child
+  /// strategy, so the user guardian alone decides that actor's failure.
   pub fn spawn_child(
     &self,
     parent: &ActorRef,
@@ -97,6 +105,8 @@ impl WeakActorSystem {
 
   /// Starts a child of `parent`, answering with the refusal instead of
   /// throwing it.
+  ///
+  /// The supplied strategy has the same precedence as in [`spawn_child`](Self::spawn_child).
   ///
   /// The checks are the ones a top-level creation runs: the name, that
   /// the system and the parent still take children, that the name is
