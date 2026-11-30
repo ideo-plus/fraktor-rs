@@ -2593,11 +2593,12 @@ impl Executor {
 
   /// Runs one synchronous `set_state` request on `target` and settles
   /// its result in this borrow, in the order the design fixes: the
-  /// direct receive's own failure first, then a stop of the machine
-  /// (stopped, stopping, waiting for its children, or a stop the
-  /// frame itself asked for), then the request's own reply slot. A
-  /// completed receive whose reply slot was never written is an
-  /// error, not a success.
+  /// direct receive's own failure first, then this request's own
+  /// reservation failure, then a stop of the machine (stopped,
+  /// stopping, waiting for its children, or a stop the frame itself
+  /// asked for), then the request's own reply slot. A processed reply
+  /// therefore still loses to a stop, and a completed receive whose
+  /// reply slot was never written is an error, not a success.
   #[cfg(feature = "test-support")]
   pub(crate) fn receive_sync_set_state(
     &mut self,
@@ -2619,6 +2620,9 @@ impl Executor {
     let frame_stopped = core::mem::replace(&mut self.sync_frame_stopped, false);
     self.sync_frame_target = None;
     if let RunOutcome::Failed { message, .. } = outcome {
+      return Err(message);
+    }
+    if let SyncSetStateReply::Failed(message) = reply.lock().clone() {
       return Err(message);
     }
     if frame_stopped || self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
