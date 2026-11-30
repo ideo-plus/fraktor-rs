@@ -876,3 +876,44 @@ fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions()
     [RestartHook::BeforeRestart(1), RestartHook::Stop(1), RestartHook::AfterRestart(2), RestartHook::Stop(2),]
   );
 }
+
+#[test]
+fn issue301_initialization_retry_policy_defaults_to_stop_after_failed_restart() {
+  let mut spec = FraktorSpec::new("InitializationRetryPolicy");
+  let hooks = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&hooks);
+  let attempts = AtomicUsize::new(0);
+  let parent = start_supervisor(&mut spec, SupervisorStrategy::one_for_one_restarting_initialization_failures(4));
+  let child = start_child(
+    &mut spec,
+    &parent,
+    Props::new(move || {
+      let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+      if attempt == 0 {
+        panic!("first initialization fails before returning an instance");
+      }
+      FailsSecondPostRestart { instance: attempt, hooks: Arc::clone(&recorded) }
+    }),
+  );
+  let watcher = spec.test_actor();
+  spec.system_mut().watch(&watcher, &child);
+  child.tell(Ping, watcher.clone());
+  spec.system_mut().run_until_idle();
+  assert_eq!(spec.expect_msg_type::<usize>(), 1, "the initial factory failure must be retried");
+
+  child.tell(DieReply, watcher);
+  spec.system_mut().run_until_idle();
+  assert!(
+    spec.system().is_actor_terminated(&child),
+    "the initialization retry policy must stop on a failed restart even while retries remain: {:?}",
+    hooks.lock().unwrap().as_slice()
+  );
+  let terminated = spec.expect_msg_type::<Terminated>();
+  assert_eq!(terminated.target(), &child);
+  assert!(terminated.existence_confirmed());
+  spec.test_kit_mut().expect_no_message(Duration::ZERO);
+  assert_eq!(
+    *hooks.lock().unwrap(),
+    [RestartHook::BeforeRestart(1), RestartHook::Stop(1), RestartHook::AfterRestart(2), RestartHook::Stop(2)]
+  );
+}
