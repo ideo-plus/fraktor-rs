@@ -36,12 +36,13 @@
 
 use core::any::Any;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, Props, ReceiveTimeoutSetting,
+  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -49,6 +50,7 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, DEFAULT_DISPATCHER_ID};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::Clock;
 use fraktor_testkit::default_timeout::DefaultTimeout;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -843,19 +845,53 @@ fn p6_a_direct_receive_that_stops_the_actor_ends_it() {
 }
 
 // ---------------------------------------------------------------------------
-// I3, which P1 of the design carries in its classification draw: the probe a
-// read sends is not outside the receive-timeout classification, so a read
-// re-arms a receive timeout as Pekko's `InternalGetActor` does.
+// I3: Pekko's underlyingActor sends InternalGetActor when the actor field
+// is null (TestActorRef.scala:124-131). It has no NotInfluenceReceiveTimeout
+// marker (line 159), so handling it re-arms the timeout (ReceiveTimeout.scala:50-67).
+// The port sends its probe on every receive_timeout() call.
+
+#[derive(Default)]
+struct SecondsClock(AtomicU64);
+
+impl Clock for SecondsClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_secs(self.0.load(Ordering::Relaxed))
+  }
+}
+
+struct TimeoutCounter(Arc<AtomicUsize>);
+
+impl Actor for TimeoutCounter {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
+      context.set_receive_timeout(*setting);
+    } else if message.is::<ReceiveTimeout>() {
+      self.0.fetch_add(1, Ordering::Relaxed);
+    }
+  }
+}
 
 #[test]
-fn i3_the_probe_is_not_outside_the_receive_timeout_classification() {
+fn i3_read_probe_rearms_the_receive_timeout() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let reference = TestActorRef::from_props(spec.system_mut(), Props::new(StateActor::new));
-  let probe = Message::new("probe");
-  assert!(
-    !spec.system().is_not_influence_receive_timeout(&probe),
-    "a message that is not classified must influence the receive timeout"
-  );
+  let clock = Arc::new(SecondsClock::default());
+  spec.system().set_clock(clock.clone());
+  let deliveries = Arc::new(AtomicUsize::new(0));
+  let counter = deliveries.clone();
+  let reference = TestActorRef::new(spec.system_mut(), move || TimeoutCounter(counter.clone()));
   assert_eq!(reference.receive_timeout(), ReceiveTimeoutSetting::Undefined, "a fresh actor has no receive timeout");
+
+  let setting = ReceiveTimeoutSetting::Finite(Duration::from_secs(10));
+  reference.tell(setting, spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  clock.0.store(5, Ordering::Relaxed);
+  assert_eq!(reference.receive_timeout(), setting);
+
+  // Observe deliveries without reading the actor again: each read sends another probe.
+  for (second, expected) in [(10, 0), (14, 0), (15, 1)] {
+    clock.0.store(second, Ordering::Relaxed);
+    spec.system_mut().run_until_idle();
+    assert_eq!(deliveries.load(Ordering::Relaxed), expected, "timeouts delivered by second {second}");
+  }
   spec.terminate();
 }
