@@ -1147,6 +1147,60 @@ fn poison_pill_fires_the_due_receive_timeout_into_dead_letters() {
   spec.terminate();
 }
 
+#[test]
+fn disabling_a_zero_receive_timeout_still_delivers_the_one_sent_at_creation() {
+  struct Recorder(Arc<Mutex<Vec<(Duration, ReceiveTimeoutSetting)>>>);
+
+  impl Actor for Recorder {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      context.set_receive_timeout(finite(Duration::ZERO));
+    }
+
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message.downcast_ref::<&str>() == Some(&"disable") {
+        context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
+      } else if let Some(timeout) = message.downcast_ref::<ReceiveTimeout>() {
+        self.0.lock().unwrap().push((timeout.timeout(), context.receive_timeout()));
+      }
+    }
+  }
+
+  let (mut spec, _clock) = spec_with_clock();
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let actor = spec.system_mut().actor_of(Props::new({
+    let seen = Arc::clone(&seen);
+    move || Recorder(Arc::clone(&seen))
+  }));
+  // The disable command is in the mailbox before the post-preStart check appends ReceiveTimeout(0).
+  actor.tell("disable", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(*seen.lock().unwrap(), [(Duration::ZERO, ReceiveTimeoutSetting::Undefined)]);
+  spec.terminate();
+}
+
+#[test]
+fn cancelling_a_zero_fsm_timer_still_delivers_its_poison_pill() {
+  let (mut spec, _clock) = spec_with_clock();
+  let actor = spec.system_mut().actor_of(Props::new(|| {
+    let mut machine = Fsm::new();
+    machine.start_with((), ());
+    machine.when((), |_context, view, message, _data| {
+      if message.downcast_ref::<&str>() == Some(&"arm and cancel") {
+        // FSM.Timer sends an AutoReceivedMessage itself. Cancellation cannot invalidate it as a stale timer mark.
+        view.start_single_timer("stop", Message::new("PoisonPill"), Duration::ZERO);
+        view.cancel_timer("stop");
+      }
+      Some(FsmState::stay())
+    });
+    machine.initialize();
+    machine
+  }));
+  actor.tell("arm and cancel", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert!(spec.system().is_actor_terminated(&actor), "the already queued PoisonPill stopped the FSM");
+  spec.terminate();
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ZeroTimeoutState {
   Initial,
