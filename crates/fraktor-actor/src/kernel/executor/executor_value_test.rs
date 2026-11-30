@@ -4267,11 +4267,17 @@ mod stage4a {
 
 mod closed_mailbox_system_messages {
   use core::time::Duration;
+  use std::sync::atomic::{AtomicUsize, Ordering};
   use std::sync::Mutex;
+  use std::sync::OnceLock;
   use std::vec::Vec;
 
+  use super::{ActorCell, RecoveryEventSink, RecoveryObservations};
   use crate::adaptor::ChannelBoundary;
+  use crate::adaptor::UnwindCatcher;
+  use crate::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
   use crate::kernel::actor::Actor;
+  use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::AnyDeadLetter;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::DeadLetterSettings;
@@ -4279,13 +4285,18 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor_path::ActorPath;
   use crate::kernel::actor_ref::ActorRef;
+  use crate::kernel::dispatch::Mailbox;
+  use crate::kernel::dispatch::ManualTask;
+  use crate::kernel::dispatch::RestartCause;
   use crate::kernel::dispatch::SystemMessage;
   use crate::kernel::event::DeadLetterListener;
   use crate::kernel::event::EventClass;
   use crate::kernel::event::EventStreamBus;
   use crate::kernel::executor::Executor;
+  use crate::kernel::message::Envelope;
   use crate::kernel::message::Message;
-  use crate::kernel::sync::Arc;
+  use crate::kernel::supervision::SupervisorStrategy;
+  use crate::kernel::sync::{Arc, Weak};
 
   /// The kind of a system message, without the handles inside it, so the
   /// comparisons below do not need `SystemMessage: PartialEq`.
@@ -4314,12 +4325,17 @@ mod closed_mailbox_system_messages {
 
   type Reports = Arc<Mutex<Vec<Message>>>;
 
-  fn executor_with_reports() -> (Executor, EventStreamBus, Reports) {
+  fn executor_with_dead_letter_bus() -> (Executor, EventStreamBus) {
     let address = crate::kernel::address::Address::new("pekko", "ClosedSystemMessages");
     let root = crate::kernel::actor_path::RootActorPath::new(address);
-    let mut executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
+    let executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     let bus = EventStreamBus::new();
     executor.set_dead_letter_bus(bus.downgrade());
+    (executor, bus)
+  }
+
+  fn executor_with_reports() -> (Executor, EventStreamBus, Reports) {
+    let (mut executor, bus) = executor_with_dead_letter_bus();
     let delivered: Reports = Arc::new(Mutex::new(Vec::new()));
     let inbox = delivered.clone();
     let collector = executor.function_ref("systemMessageCollector", move |_: &ActorRef, message: Message| {
@@ -4447,33 +4463,21 @@ mod closed_mailbox_system_messages {
     System(Kind),
   }
 
-  /// Builds an executor whose dead letters publish to a bus of its own and
-  /// records every report there, normal or system, in order.
-  fn executor_with_steps() -> (Executor, EventStreamBus, Arc<Mutex<Vec<Step>>>) {
-    let address = crate::kernel::address::Address::new("pekko", "ClosedSystemMessagesOrder");
-    let root = crate::kernel::actor_path::RootActorPath::new(address);
-    let mut executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
-    let bus = EventStreamBus::new();
-    executor.set_dead_letter_bus(bus.downgrade());
-    let steps: Arc<Mutex<Vec<Step>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = steps.clone();
-    let collector = executor.function_ref("stopOrderCollector", move |_: &ActorRef, message: Message| {
-      let carried = message
-        .downcast_ref::<DeadLetter>()
-        .map(DeadLetter::message)
-        .or_else(|| message.downcast_ref::<SuppressedDeadLetter>().map(SuppressedDeadLetter::message));
-      let Some(carried) = carried else {
-        return;
-      };
-      if let Some(text) = carried.downcast_ref::<&'static str>() {
-        sink.lock().unwrap().push(Step::Text(text));
-      } else if let Some(system) = carried.downcast_ref::<SystemMessage>() {
-        sink.lock().unwrap().push(Step::System(kind_of(system)));
-      }
-    });
-    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("the collector");
-    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).expect("the collector");
-    (executor, bus, steps)
+  fn stop_steps(reports: &Reports, owner: Option<&ActorRef>) -> Vec<Step> {
+    reports
+      .lock()
+      .unwrap()
+      .iter()
+      .map(|message| AnyDeadLetter::from_message(message).expect("a dead letter event"))
+      .filter(|event| owner.is_none_or(|owner| event.recipient() == owner || event.sender() == owner))
+      .map(|event| {
+        if let Some(&text) = event.message().downcast_ref::<&'static str>() {
+          Step::Text(text)
+        } else {
+          Step::System(kind_of(event.message().downcast_ref::<SystemMessage>().expect("a system message")))
+        }
+      })
+      .collect()
   }
 
   /// Stashes every message, so a stop has a stash to route.
@@ -4485,20 +4489,12 @@ mod closed_mailbox_system_messages {
     }
   }
 
-  // Issue #297, design section 7.2, fourth case, and section 5.1 with
-  // decision 6: the stop-time clean-up routes what is left in the order
-  // "overflow -> system messages -> stash -> queued envelopes".
-  //
-  // The actor has a mailbox of capacity 3, stashes three messages (the
-  // overflow is routed first), holds a `Resume` on its system queue, and has
-  // two more envelopes queued. On stop, the overflow goes first, then the
-  // `Resume`, then the stash, then the queued envelopes.
+  // Pekko acquires Terminate and Resume in the same drain. Resume reaches
+  // dead letters after close has cleaned up the normal envelopes. With
+  // one-at-a-time dequeue it is still on the queue at close and goes earlier.
   #[test]
-  fn stopping_routes_the_overflow_then_system_messages_then_stash_then_envelopes() {
-    use crate::kernel::actor::dispatch_settings::DispatchSettings;
-    use crate::kernel::actor::dispatch_settings::MailboxDefinition;
-
-    let (mut executor, _bus, steps) = executor_with_steps();
+  fn issue323_stop_routes_the_acquired_system_tail_after_normal_cleanup() {
+    let (mut executor, _bus, reports) = executor_with_reports();
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20));
     executor.set_dispatch_settings(settings);
@@ -4511,38 +4507,249 @@ mod closed_mailbox_system_messages {
     // Two more envelopes stay in the queue while the stop runs.
     owner.tell("late1", sender.clone());
     owner.tell("late2", sender.clone());
-    // Ask for the stop first, which queues `Terminate`. Then put a `Resume`
-    // behind it on the same system queue, so the run takes `Terminate`,
-    // closes the mailbox, and leaves the `Resume` for the close to return:
-    // that is the `Resume` a stop overtook, and it reaches dead letters as
-    // `DeadLetter(Resume)` (design section 5.1, the stop-time clean-up).
     executor.stop(&owner);
-    {
-      let entry = executor.entry(&owner).expect("the actor is in the table");
-      let mailbox = entry.mailbox.clone();
-      crate::kernel::dispatch::Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).ok();
-    }
+    let mailbox = executor.entry(&owner).expect("the actor is in the table").mailbox.clone();
+    assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).is_ok());
 
     executor.run_until_idle();
 
-    // Design section 5.1: the overflow from `postStop`'s `unstashAll` goes
-    // first (b, a: the oldest excess, newest victim first), then the system
-    // messages left when the mailbox closed (the `Resume`), then the rest of
-    // the stash (c), then the queued envelopes (late1, late2). The same
-    // direction as `bounded_stash_stop_counts_the_queued_backlog_against_the_mailbox_capacity`
-    // (hello2, hello1, hello3, late1, late2).
     assert_eq!(
-      *steps.lock().unwrap(),
+      stop_steps(&reports, None),
       std::vec![
         Step::Text("b"),
         Step::Text("a"),
-        Step::System(Kind::Resume),
         Step::Text("c"),
         Step::Text("late1"),
         Step::Text("late2"),
+        Step::System(Kind::Resume),
       ],
-      "overflow, then system messages, then the stash, then the queued envelopes"
+      "overflow, normal cleanup, then the acquired system tail"
     );
+  }
+
+  type HeldMailbox = Arc<OnceLock<Weak<Mailbox<ActorCell>>>>;
+
+  struct SendsOnStop {
+    mailbox: HeldMailbox,
+    stop_calls: Arc<AtomicUsize>,
+    received: Arc<Mutex<Vec<&'static str>>>,
+    fail_hook: bool,
+  }
+
+  impl Actor for SendsOnStop {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      self.received.lock().unwrap().push(*message.downcast_ref::<&'static str>().unwrap());
+      context.stash();
+    }
+
+    fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+      self.stop_calls.fetch_add(1, Ordering::SeqCst);
+      let mailbox = self.mailbox.get().unwrap().upgrade().unwrap();
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Create).is_ok());
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Suspend).is_ok());
+      context.unstash_all();
+      assert!(!self.fail_hook, "post_stop fails after unstash");
+    }
+  }
+
+  fn closed_recreate(id: &'static str) -> SystemMessage {
+    SystemMessage::Recreate {
+      cause: RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into() },
+    }
+  }
+
+  fn check_mixed_stop(fail_hook: bool, send_during_cleanup: bool) {
+    let (mut executor, bus) = executor_with_dead_letter_bus();
+    executor.set_failure_catcher(Arc::new(UnwindCatcher));
+    let failures = Arc::new(Mutex::new(RecoveryObservations::default()));
+    executor.set_event_sink(Arc::new(RecoveryEventSink(failures.clone())));
+    let mut settings = DispatchSettings::new();
+    settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20));
+    executor.set_dispatch_settings(settings);
+    let held = HeldMailbox::default();
+    let stop_calls = Arc::new(AtomicUsize::new(0));
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let (actor_mailbox, actor_stop_calls, actor_received) = (held.clone(), stop_calls.clone(), received.clone());
+    let owner = executor
+      .try_spawn_user(
+        Props::new(move || SendsOnStop {
+          mailbox: actor_mailbox.clone(),
+          stop_calls: actor_stop_calls.clone(),
+          received: actor_received.clone(),
+          fail_hook,
+        })
+        .with_dispatcher("bounded3"),
+        None,
+      )
+      .unwrap();
+    let sender = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    executor.run_until_idle();
+    let mailbox = executor.entry(&owner).unwrap().mailbox.clone();
+    assert!(held.set(Arc::downgrade(&mailbox)).is_ok());
+
+    // The registered strategy owns this token. A subscriber can therefore
+    // observe removal of the executor entry without borrowing the executor.
+    let token = Arc::new("the stop fixture has no child");
+    let entry_token = Arc::downgrade(&token);
+    executor.register_parent_strategy(
+      owner.clone(),
+      SupervisorStrategy::default_strategy().with_child_terminated(move |_, _, _| panic!("{}", *token)),
+    );
+    assert!(entry_token.upgrade().is_some());
+
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let recorded = observed.clone();
+    let (target, original_sender) = (owner.clone(), sender.clone());
+    let (route, dead_letters) = (executor.dead_letters_shared.clone(), executor.dead_letters());
+    let collector = executor.function_ref("stopOrderCollector", move |_: &ActorRef, message: Message| {
+      let event = AnyDeadLetter::from_message(&message).expect("subscribed to both dead letter classes");
+      if let Some(&text) = event.message().downcast_ref::<&'static str>() {
+        assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
+        assert_eq!(event.sender(), &original_sender);
+        assert_eq!(event.recipient(), &target);
+        recorded.lock().unwrap().push((text, entry_token.upgrade().is_some()));
+        return;
+      }
+      let system = event.message().downcast_ref::<SystemMessage>().expect("system message or text");
+      assert_eq!(event.sender(), &target);
+      let id = match system {
+        | SystemMessage::Create => "Q1",
+        | SystemMessage::Suspend => "Q2",
+        | SystemMessage::Resume { caused_by_failure: false } => "R1",
+        | SystemMessage::Resume { caused_by_failure: true } => "R2",
+        | SystemMessage::Terminate => "T2",
+        | SystemMessage::Recreate { cause } => {
+          assert_eq!(cause.cause_name, "ClosedMailbox");
+          assert_eq!(cause.cause_type, "&str");
+          match cause.message.as_str() {
+            | "C" => "C",
+            | "afterRun" => "afterRun",
+            | other => panic!("unexpected Recreate cause: {other}"),
+          }
+        },
+        | other => panic!("unexpected system message: {other:?}"),
+      };
+      if matches!(system, SystemMessage::Terminate) {
+        assert!(matches!(event, AnyDeadLetter::Suppressed(_)));
+        assert_eq!(event.recipient(), &dead_letters);
+      } else {
+        assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
+        assert_eq!(event.recipient(), &target);
+      }
+      recorded.lock().unwrap().push((id, entry_token.upgrade().is_some()));
+      if send_during_cleanup && id == "Q1" {
+        let mailbox = held.get().unwrap().upgrade().unwrap();
+        let rejected = Mailbox::system_send(&mailbox, closed_recreate("C")).expect_err("closed during cleanup");
+        route.route_system_undeliverable(rejected, target.clone(), &dead_letters);
+      }
+    });
+    bus.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).unwrap();
+    bus.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+
+    for text in ["a", "b", "c"] {
+      owner.tell(text, sender.clone());
+    }
+    executor.run_until_idle();
+    for text in ["late1", "late2"] {
+      owner.tell(text, sender.clone());
+    }
+    executor.stop(&owner);
+    for caused_by_failure in [false, true] {
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure }).is_ok());
+    }
+    assert!(Mailbox::system_send(&mailbox, SystemMessage::Terminate).is_ok());
+    executor.run_until_idle();
+
+    assert_eq!(stop_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*received.lock().unwrap(), ["a", "b", "c"]);
+    assert_eq!(failures.lock().unwrap().events.len(), usize::from(fail_hook));
+    assert!(executor.entry(&owner).is_none());
+    let stop_events = observed.lock().unwrap().clone();
+    let rejected = Mailbox::system_send(&mailbox, closed_recreate("afterRun")).expect_err("closed after the run");
+    executor.route_closed_system_message(rejected, owner);
+    executor.run_until_idle();
+    let mut with_post_close = stop_events.clone();
+    with_post_close.push(("afterRun", false));
+    assert_eq!(*observed.lock().unwrap(), with_post_close);
+
+    let mut expected = std::vec!["b", "a", "Q1", "Q2", "c", "late1", "late2", "R1", "R2", "T2"];
+    if send_during_cleanup {
+      expected.insert(3, "C");
+      let queued_and_reentrant: Vec<_> =
+        stop_events.iter().filter(|(id, _)| matches!(*id, "Q1" | "C" | "Q2")).copied().collect();
+      assert_eq!(queued_and_reentrant, [("Q1", true), ("C", true), ("Q2", true)]);
+    }
+    assert_eq!(
+      stop_events.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+      expected,
+      "queued system messages and normal cleanup precede the acquired system tail: {stop_events:?}"
+    );
+    assert_eq!(&stop_events[stop_events.len() - 3..], [("R1", false), ("R2", false), ("T2", false)]);
+  }
+
+  #[test]
+  fn issue323_stop_routes_both_system_lists_in_order() {
+    check_mixed_stop(false, false);
+  }
+
+  #[test]
+  fn issue323_caught_stop_hook_failure_keeps_both_system_lists() {
+    check_mixed_stop(true, false);
+  }
+
+  #[test]
+  fn issue323_a_reentrant_send_to_the_closed_mailbox_is_routed_once() {
+    check_mixed_stop(false, true);
+  }
+
+  fn check_last_child_cleanup(with_tail: bool) {
+    let (mut executor, _bus, reports) = executor_with_reports();
+    let parent = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let child =
+      executor.spawn_child(&parent, Props::new(|| Sink), Some("child"), SupervisorStrategy::default_strategy());
+    executor.run_until_idle();
+    let mailbox = executor.entry(&parent).unwrap().mailbox.clone();
+    let child_mailbox = executor.entry(&child).unwrap().mailbox.clone();
+
+    executor.stop(&parent);
+    assert!(Mailbox::system_send(&mailbox, SystemMessage::Suspend).is_ok());
+    let Some(ManualTask::Run(parent_run)) = executor.manual.pop() else { panic!("parent stop is scheduled") };
+    assert!(parent_run.is_for(&mailbox));
+    executor.run_task(ManualTask::Run(parent_run), None);
+    assert!(!mailbox.is_closed());
+    assert_eq!(mailbox.suspend_count(), 2, "the system message after Terminate was invoked");
+    assert!(executor.is_terminating(&parent));
+    assert!(stop_steps(&reports, Some(&parent)).is_empty());
+
+    let Some(ManualTask::Run(child_run)) = executor.manual.pop() else { panic!("child stop is scheduled") };
+    assert!(child_run.is_for(&child_mailbox));
+    executor.run_task(ManualTask::Run(child_run), None);
+    assert!(child_mailbox.is_closed());
+    assert!(!mailbox.is_closed());
+    assert!(mailbox.has_system_messages(), "the last child's notification is queued");
+    assert!(Mailbox::send(&mailbox, Envelope::new(parent.clone(), Message::new("pending"), parent.clone())).is_ok());
+    if with_tail {
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).is_ok());
+    }
+    executor.run_until_idle();
+
+    assert!(mailbox.is_closed());
+    assert!(executor.entry(&parent).is_none());
+    let mut expected = std::vec![Step::Text("pending")];
+    if with_tail {
+      expected.push(Step::System(Kind::Resume));
+    }
+    assert_eq!(stop_steps(&reports, Some(&parent)), expected);
+  }
+
+  #[test]
+  fn issue323_last_child_notification_routes_its_acquired_tail_after_cleanup() {
+    check_last_child_cleanup(true);
+  }
+
+  #[test]
+  fn issue323_last_child_notification_cleans_up_with_no_acquired_tail() {
+    check_last_child_cleanup(false);
   }
 
   // Issue #297, design section 7.2, fifth case: the `Terminate` that `stop`
