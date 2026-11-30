@@ -297,7 +297,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
           assert_eq!(*attempts, BURST_SIZE - 1);
           std::panic::panic_any(PenultimatePanic);
         },
-        | SystemMessage::Resume { caused_by_failure: false } => *last += 1,
+        | SystemMessage::Resume { cause: None } => *last += 1,
         | other => panic!("unexpected system message: {other:?}"),
       }
     }
@@ -316,7 +316,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
     mailbox.system_enqueue(SystemMessage::Suspend).expect("open");
   }
   mailbox.system_enqueue(SystemMessage::Create).expect("open");
-  Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).expect("open");
+  Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).expect("open");
   let burst_capacity = mailbox.gate.with(|system| system.capacity());
   assert!(burst_capacity >= BURST_SIZE);
 

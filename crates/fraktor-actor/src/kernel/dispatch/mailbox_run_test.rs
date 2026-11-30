@@ -622,14 +622,14 @@ mod single_system {
           assert!(!mailbox.status_has_system_flag());
           assert!(mailbox.system_enqueue(SystemMessage::Suspend).is_ok());
           assert!(mailbox.status_has_system_flag());
-          assert!(mailbox.system_enqueue(SystemMessage::Resume { caused_by_failure: false }).is_ok());
+          assert!(mailbox.system_enqueue(SystemMessage::Resume { cause: None }).is_ok());
           assert!(!mailbox.reserve(), "the run still owns the reservation");
           if matches!(self.0, DuringInvoke::Close | DuringInvoke::UnwindClosed) {
             let (normal, system) = mailbox.close();
             assert_eq!(normal.len(), 1);
             assert!(matches!(
               system.as_slice(),
-              [SystemMessage::Suspend, SystemMessage::Resume { caused_by_failure: false }]
+              [SystemMessage::Suspend, SystemMessage::Resume { cause: None }]
             ));
             events.push("close");
             assert!(matches!(mailbox.system_enqueue(SystemMessage::Terminate), Err(SystemMessage::Terminate)));
@@ -641,7 +641,7 @@ mod single_system {
           }
         },
         | SystemMessage::Suspend => events.push("invoke:suspend"),
-        | SystemMessage::Resume { caused_by_failure: false } => events.push("invoke:resume"),
+        | SystemMessage::Resume { cause: None } => events.push("invoke:resume"),
         | other => panic!("unexpected system message: {other:?}"),
       }
     }
@@ -855,7 +855,7 @@ mod single_system_allocation {
           assert!(mailbox.suspend());
           env.suspend += 1;
         },
-        | SystemMessage::Resume { caused_by_failure: false } => {
+        | SystemMessage::Resume { cause: None } => {
           assert!(mailbox.resume());
           env.resume += 1;
         },
@@ -897,14 +897,14 @@ mod single_system_allocation {
     let mut first_suspend = Phases::default();
     let mut first_resume = Phases::default();
     first_suspend.record(&mailbox, &mut env, SystemMessage::Suspend);
-    first_resume.record(&mailbox, &mut env, SystemMessage::Resume { caused_by_failure: false });
+    first_resume.record(&mailbox, &mut env, SystemMessage::Resume { cause: None });
 
     let mut warm = Phases::default();
     let mut measured = Phases::default();
     for (pairs, phases) in [(100, &mut warm), (10_000, &mut measured)] {
       for _ in 0..pairs {
         phases.record(&mailbox, &mut env, SystemMessage::Suspend);
-        phases.record(&mailbox, &mut env, SystemMessage::Resume { caused_by_failure: false });
+        phases.record(&mailbox, &mut env, SystemMessage::Resume { cause: None });
       }
     }
     assert_eq!((env.suspend, env.resume), (10_101, 10_101));
