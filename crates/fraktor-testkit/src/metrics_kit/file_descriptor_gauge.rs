@@ -26,6 +26,18 @@ enum FileDescriptorKind {
   Ratio,
 }
 
+/// The value of a file descriptor gauge: an exact count or limit, or
+/// the ratio of the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FileDescriptorValue {
+  /// The number of open file descriptors.
+  Open(u64),
+  /// The file descriptor limit.
+  Max(u64),
+  /// The ratio of open descriptors to the limit.
+  Ratio(f64),
+}
+
 /// A gauge whose value is read from the operating system when asked.
 ///
 /// Mirrors the gauges of `org.apache.pekko.testkit.metrics.FileDescriptorMetricSet`.
@@ -50,43 +62,93 @@ impl FileDescriptorGauge {
     Self { kind: FileDescriptorKind::Ratio }
   }
 
-  /// Returns the reading a console report prints: the raw count or
-  /// limit for the open and limit gauges, and the ratio for the ratio
-  /// gauge, whose reading is `NaN` where the platform has no value.
+  /// Returns the reading a console report prints, holding a failed
+  /// reading as its original error.
   pub(crate) fn reading(&self) -> FileDescriptorReading {
     match self.kind {
-      | FileDescriptorKind::Open => FileDescriptorReading::Open(open_file_descriptors()),
-      | FileDescriptorKind::Max => FileDescriptorReading::Max(max_file_descriptors()),
-      | FileDescriptorKind::Ratio => FileDescriptorReading::Ratio(self.value()),
-    }
-  }
-
-  /// Returns the current value, `NaN` where the platform has no value.
-  pub fn value(&self) -> f64 {
-    match self.kind {
-      | FileDescriptorKind::Open => open_file_descriptors().map(|count| count as f64).unwrap_or(f64::NAN),
-      | FileDescriptorKind::Max => max_file_descriptors().map(|limit| limit as f64).unwrap_or(f64::NAN),
-      | FileDescriptorKind::Ratio => match (open_file_descriptors(), max_file_descriptors()) {
-        | (Some(open), Some(limit)) if limit > 0 => open as f64 / limit as f64,
-        | _ => f64::NAN,
+      | FileDescriptorKind::Open => match open_file_descriptors() {
+        | Ok(count) => FileDescriptorReading::Open(Some(count)),
+        | Err(error) => FileDescriptorReading::failed_open(error),
+      },
+      | FileDescriptorKind::Max => match max_file_descriptors() {
+        | Ok(limit) => FileDescriptorReading::Max(Some(limit)),
+        | Err(error) => FileDescriptorReading::failed_max(error),
+      },
+      | FileDescriptorKind::Ratio => match self.value() {
+        | Ok(FileDescriptorValue::Ratio(ratio)) => FileDescriptorReading::Ratio(ratio),
+        | Ok(_) => unreachable!("the ratio gauge reads a ratio"),
+        | Err(error) => FileDescriptorReading::failed_ratio(error),
       },
     }
   }
+
+  /// Returns the current value.
+  ///
+  /// # Errors
+  ///
+  /// Returns the error of the reading the value needs. The open and
+  /// limit gauges fail where the platform has no reading, with
+  /// [`std::io::ErrorKind::Unsupported`]; the ratio gauge returns a
+  /// `NaN` ratio there instead, and also where the limit is zero. On a
+  /// supported platform the ratio gauge reads the open count first and
+  /// the limit second, and returns the first reading that fails.
+  pub fn value(&self) -> std::io::Result<FileDescriptorValue> {
+    match self.kind {
+      | FileDescriptorKind::Open => Ok(FileDescriptorValue::Open(open_file_descriptors()?)),
+      | FileDescriptorKind::Max => Ok(FileDescriptorValue::Max(max_file_descriptors()?)),
+      | FileDescriptorKind::Ratio => Ok(FileDescriptorValue::Ratio(ratio_value()?)),
+    }
+  }
+}
+
+/// The ratio of open descriptors to the limit, on a platform with no
+/// reading as a successful `NaN`.
+#[cfg(unix)]
+fn ratio_value() -> std::io::Result<f64> {
+  let open = open_file_descriptors()?;
+  let limit = max_file_descriptors()?;
+  if limit == 0 {
+    Ok(f64::NAN)
+  } else {
+    Ok(open as f64 / limit as f64)
+  }
+}
+
+/// The ratio of open descriptors to the limit, on a platform with no
+/// reading as a successful `NaN`.
+#[cfg(not(unix))]
+fn ratio_value() -> std::io::Result<f64> {
+  Ok(f64::NAN)
+}
+
+/// Counts the entries of an open descriptor directory, without the one
+/// descriptor the reading itself holds.
+#[cfg(unix)]
+fn count_entries(entries: std::fs::ReadDir) -> std::io::Result<u64> {
+  let mut count = 0_u64;
+  for entry in entries {
+    entry?;
+    count += 1;
+  }
+  Ok(count.saturating_sub(1))
 }
 
 /// The number of file descriptors this process has open.
 #[cfg(unix)]
-fn open_file_descriptors() -> Option<u64> {
-  let entries = std::fs::read_dir("/proc/self/fd").or_else(|_| std::fs::read_dir("/dev/fd")).ok()?;
-  // The directory reading itself holds one descriptor, which the
-  // original's reading does not count.
-  Some((entries.count() as u64).saturating_sub(1))
+fn open_file_descriptors() -> std::io::Result<u64> {
+  match std::fs::read_dir("/proc/self/fd") {
+    | Ok(entries) => count_entries(entries),
+    | Err(_) => match std::fs::read_dir("/dev/fd") {
+      | Ok(entries) => count_entries(entries),
+      | Err(error) => Err(error),
+    },
+  }
 }
 
 /// The number of file descriptors this process has open.
 #[cfg(not(unix))]
-fn open_file_descriptors() -> Option<u64> {
-  None
+fn open_file_descriptors() -> std::io::Result<u64> {
+  Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no file descriptor reading on this platform"))
 }
 
 /// The limit of file descriptors of this process.
@@ -95,7 +157,7 @@ fn open_file_descriptors() -> Option<u64> {
 /// widening on 32-bit ones, where `rlim_t` is 32 bits wide.
 #[cfg(unix)]
 #[allow(clippy::useless_conversion)]
-fn max_file_descriptors() -> Option<u64> {
+fn max_file_descriptors() -> std::io::Result<u64> {
   let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
   // SAFETY: `limit` is a writable `rlimit` owned by this call, and
   // `getrlimit` only writes to it.
@@ -103,14 +165,14 @@ fn max_file_descriptors() -> Option<u64> {
   if result == 0 {
     // `rlim_t` is 32 bits wide on some unix targets and 64 on others;
     // convert at this boundary so the value is always a `u64`.
-    Some(u64::from(limit.rlim_cur))
+    Ok(u64::from(limit.rlim_cur))
   } else {
-    None
+    Err(std::io::Error::last_os_error())
   }
 }
 
 /// The limit of file descriptors of this process.
 #[cfg(not(unix))]
-fn max_file_descriptors() -> Option<u64> {
-  None
+fn max_file_descriptors() -> std::io::Result<u64> {
+  Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no file descriptor reading on this platform"))
 }

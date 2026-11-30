@@ -37,7 +37,7 @@ mod metrics_reporter_kind;
 pub use averaging_gauge::AveragingGauge;
 pub use console_reporter::ConsoleReporter;
 pub use console_reporter_settings::ConsoleReporterSettings;
-pub use file_descriptor_gauge::FileDescriptorGauge;
+pub use file_descriptor_gauge::{FileDescriptorGauge, FileDescriptorValue};
 pub use file_descriptor_metric_set::FileDescriptorMetricSet;
 pub use hdr_histogram::HdrHistogram;
 pub use known_ops_in_timespan_timer::KnownOpsInTimespanTimer;

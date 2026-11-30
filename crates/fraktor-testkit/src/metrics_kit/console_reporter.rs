@@ -20,6 +20,7 @@ use core::time::Duration;
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
+use std::sync::Mutex;
 
 use fraktor_actor::kernel::pretty_duration::PrettyDurationInput;
 
@@ -54,16 +55,74 @@ pub(crate) enum FileDescriptorReading {
   Max(Option<u64>),
   /// The ratio of open descriptors to the limit.
   Ratio(f64),
+  /// A reading that failed, with its banner name and its original
+  /// error, taken out at most once when the report reaches it.
+  Failed { banner_name: &'static str, error: Mutex<Option<io::Error>> },
 }
 
 impl FileDescriptorReading {
+  /// A failed open reading, holding `error`.
+  pub(crate) fn failed_open(error: io::Error) -> Self {
+    Self::Failed { banner_name: "FileDescriptorMetricSet$$anon$1", error: Mutex::new(Some(error)) }
+  }
+
+  /// A failed limit reading, holding `error`.
+  pub(crate) fn failed_max(error: io::Error) -> Self {
+    Self::Failed { banner_name: "FileDescriptorMetricSet$$anon$2", error: Mutex::new(Some(error)) }
+  }
+
+  /// A failed ratio reading, holding `error`.
+  pub(crate) fn failed_ratio(error: io::Error) -> Self {
+    Self::Failed { banner_name: "FileDescriptorRatioGauge", error: Mutex::new(Some(error)) }
+  }
+
   /// The name the banner of a section headed by this reading uses.
   fn banner_name(&self) -> &'static str {
     match self {
       | Self::Open(_) => "FileDescriptorMetricSet$$anon$1",
       | Self::Max(_) => "FileDescriptorMetricSet$$anon$2",
       | Self::Ratio(_) => "FileDescriptorRatioGauge",
+      | Self::Failed { banner_name, .. } => banner_name,
     }
+  }
+}
+
+/// Where a failed report stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReportErrorSource {
+  /// A file descriptor gauge could not be read.
+  Gauge,
+  /// Writing the report failed.
+  Write,
+  /// Flushing the report failed.
+  Flush,
+  /// Formatting a value of the report failed.
+  Formatting,
+}
+
+/// A failed report: where it stopped and the original error there.
+pub(crate) struct ReportFailure {
+  /// Where the report stopped.
+  pub(crate) source: ReportErrorSource,
+  /// The original error at that place.
+  pub(crate) error: io::Error,
+}
+
+impl ReportFailure {
+  fn gauge(error: io::Error) -> Self {
+    Self { source: ReportErrorSource::Gauge, error }
+  }
+
+  fn write(error: io::Error) -> Self {
+    Self { source: ReportErrorSource::Write, error }
+  }
+
+  fn flush(error: io::Error) -> Self {
+    Self { source: ReportErrorSource::Flush, error }
+  }
+
+  fn formatting(error: io::Error) -> Self {
+    Self { source: ReportErrorSource::Formatting, error }
   }
 }
 
@@ -93,6 +152,16 @@ impl ConsoleReporter {
   /// average is the smallest `i64` fails it with
   /// [`io::ErrorKind::InvalidInput`] after its operations per second line.
   pub fn report(&self, metrics: &BTreeMap<String, Metric>, output: &mut dyn Write) -> io::Result<()> {
+    self.report_classified(metrics, output).map_err(|failure| failure.error)
+  }
+
+  /// Prints `metrics` like [`Self::report`], keeping where the report
+  /// stopped beside the original error.
+  pub(crate) fn report_classified(
+    &self,
+    metrics: &BTreeMap<String, Metric>,
+    output: &mut dyn Write,
+  ) -> Result<(), ReportFailure> {
     let readings: Vec<(String, MetricReading)> = metrics
       .iter()
       .map(|(key, metric)| {
@@ -110,14 +179,19 @@ impl ConsoleReporter {
       })
       .collect();
     let line_separator = if cfg!(windows) { "\r\n" } else { "\n" };
-    render(&readings, self.verbose, line_separator, output)
+    render_classified(&readings, self.verbose, line_separator, output)
   }
 }
 
 /// Writes one line: the text, then `line_separator`.
 fn write_line(output: &mut dyn Write, text: &str, line_separator: &str) -> io::Result<()> {
-  output.write_all(text.as_bytes())?;
-  output.write_all(line_separator.as_bytes())
+  write_line_classified(output, text, line_separator).map_err(|failure| failure.error)
+}
+
+/// Writes one line, classifying a failure as a write failure.
+fn write_line_classified(output: &mut dyn Write, text: &str, line_separator: &str) -> Result<(), ReportFailure> {
+  output.write_all(text.as_bytes()).map_err(ReportFailure::write)?;
+  output.write_all(line_separator.as_bytes()).map_err(ReportFailure::write)
 }
 
 /// The banner line of a section: `-- `, the name, a space, and enough
@@ -142,23 +216,38 @@ fn sorted(
 /// averaging gauges again, each section headed by a banner naming its
 /// first entry and followed by an empty line, and one more empty line
 /// ends the report.
+#[allow(dead_code)]
 pub(crate) fn render(
   readings: &[(String, MetricReading)],
   verbose: bool,
   line_separator: &str,
   output: &mut dyn Write,
 ) -> io::Result<()> {
+  render_classified(readings, verbose, line_separator, output).map_err(|failure| failure.error)
+}
+
+/// Writes the report of `readings` to `output`, classifying failures.
+pub(crate) fn render_classified(
+  readings: &[(String, MetricReading)],
+  verbose: bool,
+  line_separator: &str,
+  output: &mut dyn Write,
+) -> Result<(), ReportFailure> {
   render_gauges(readings, line_separator, output)?;
   render_timers(readings, line_separator, output)?;
   render_histograms(readings, verbose, line_separator, output)?;
   render_averaging_gauges(readings, line_separator, output)?;
-  write_line(output, "", line_separator)?;
-  output.flush()
+  write_line_classified(output, "", line_separator)?;
+  output.flush().map_err(ReportFailure::flush)
 }
 
 /// The gauge section: averaging gauges and file descriptor gauges, each
 /// printed with its value.
-fn render_gauges(readings: &[(String, MetricReading)], line_separator: &str, output: &mut dyn Write) -> io::Result<()> {
+fn render_gauges(
+  readings: &[(String, MetricReading)],
+  line_separator: &str,
+  output: &mut dyn Write,
+) -> Result<(), ReportFailure> {
   let section = sorted(readings, |reading| {
     matches!(reading, MetricReading::AveragingGauge { .. } | MetricReading::FileDescriptor(_))
   });
@@ -170,29 +259,47 @@ fn render_gauges(readings: &[(String, MetricReading)], line_separator: &str, out
     | MetricReading::FileDescriptor(reading) => reading.banner_name(),
     | _ => unreachable!("the gauge section holds only gauges"),
   };
-  write_line(output, &banner(first), line_separator)?;
+  write_line_classified(output, &banner(first), line_separator)?;
   for (key, reading) in &section {
-    write_line(output, &format!("  {key}"), line_separator)?;
+    write_line_classified(output, &format!("  {key}"), line_separator)?;
     match reading {
       | MetricReading::AveragingGauge { value } => {
-        write_line(output, &format!("             value = {}", java_double_to_string(*value)), line_separator)?;
+        write_line_classified(
+          output,
+          &format!("             value = {}", java_double_to_string(*value)),
+          line_separator,
+        )?;
       },
       | MetricReading::FileDescriptor(FileDescriptorReading::Open(Some(count))) => {
-        write_line(output, &format!("             value = {count}"), line_separator)?;
+        write_line_classified(output, &format!("             value = {count}"), line_separator)?;
       },
       | MetricReading::FileDescriptor(FileDescriptorReading::Max(Some(limit))) => {
-        write_line(output, &format!("             value = {limit}"), line_separator)?;
+        write_line_classified(output, &format!("             value = {limit}"), line_separator)?;
       },
       | MetricReading::FileDescriptor(FileDescriptorReading::Ratio(ratio)) => {
-        write_line(output, &format!("             value = {}", java_double_to_string(*ratio)), line_separator)?;
+        write_line_classified(
+          output,
+          &format!("             value = {}", java_double_to_string(*ratio)),
+          line_separator,
+        )?;
       },
       | MetricReading::FileDescriptor(FileDescriptorReading::Open(None) | FileDescriptorReading::Max(None)) => {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "no file descriptor reading on this platform"));
+        return Err(ReportFailure::gauge(io::Error::new(
+          io::ErrorKind::Unsupported,
+          "no file descriptor reading on this platform",
+        )));
+      },
+      | MetricReading::FileDescriptor(FileDescriptorReading::Failed { error, .. }) => {
+        let error =
+          error.lock().expect("reading error lock").take().unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::Unsupported, "no file descriptor reading on this platform")
+          });
+        return Err(ReportFailure::gauge(error));
       },
       | _ => unreachable!("the gauge section holds only gauges"),
     }
   }
-  write_line(output, "", line_separator)
+  write_line_classified(output, "", line_separator)
 }
 
 /// The averaging gauge section: each averaging gauge printed with its
@@ -201,47 +308,62 @@ fn render_averaging_gauges(
   readings: &[(String, MetricReading)],
   line_separator: &str,
   output: &mut dyn Write,
-) -> io::Result<()> {
+) -> Result<(), ReportFailure> {
   let section = sorted(readings, |reading| matches!(reading, MetricReading::AveragingGauge { .. }));
   if section.is_empty() {
     return Ok(());
   }
-  write_line(output, &banner("AveragingGauge"), line_separator)?;
+  write_line_classified(output, &banner("AveragingGauge"), line_separator)?;
   for (key, reading) in &section {
     let MetricReading::AveragingGauge { value } = reading else {
       unreachable!("the averaging gauge section holds only averaging gauges")
     };
-    write_line(output, &format!("  {key}"), line_separator)?;
-    write_line(output, &format!("                avg = {}", format_fixed(*value, 2, 2)), line_separator)?;
+    write_line_classified(output, &format!("  {key}"), line_separator)?;
+    write_line_classified(output, &format!("                avg = {}", format_fixed(*value, 2, 2)), line_separator)?;
   }
-  write_line(output, "", line_separator)
+  write_line_classified(output, "", line_separator)
 }
 
 /// The timer section.
-fn render_timers(readings: &[(String, MetricReading)], line_separator: &str, output: &mut dyn Write) -> io::Result<()> {
+fn render_timers(
+  readings: &[(String, MetricReading)],
+  line_separator: &str,
+  output: &mut dyn Write,
+) -> Result<(), ReportFailure> {
   let section = sorted(readings, |reading| matches!(reading, MetricReading::KnownOpsInTimespanTimer { .. }));
   if section.is_empty() {
     return Ok(());
   }
-  write_line(output, &banner("KnownOpsInTimespanTimer"), line_separator)?;
+  write_line_classified(output, &banner("KnownOpsInTimespanTimer"), line_separator)?;
   for (key, reading) in &section {
     let MetricReading::KnownOpsInTimespanTimer { ops, elapsed_nanos } = reading else {
       unreachable!("the timer section holds only timers")
     };
-    write_line(output, &format!("  {key}"), line_separator)?;
-    write_line(output, &format!("               ops = {ops}"), line_separator)?;
-    write_line(output, &format!("              time = {}", pretty_signed_nanos(*elapsed_nanos)), line_separator)?;
+    write_line_classified(output, &format!("  {key}"), line_separator)?;
+    write_line_classified(output, &format!("               ops = {ops}"), line_separator)?;
+    write_line_classified(
+      output,
+      &format!("              time = {}", pretty_signed_nanos(*elapsed_nanos)),
+      line_separator,
+    )?;
     let ops_per_second = *ops as f64 / (*elapsed_nanos as f64 / 1_000_000_000.0);
-    write_line(output, &format!("             ops/s = {}", format_fixed(ops_per_second, 2, 2)), line_separator)?;
+    write_line_classified(
+      output,
+      &format!("             ops/s = {}", format_fixed(ops_per_second, 2, 2)),
+      line_separator,
+    )?;
     // The conversion saturates as the original's conversion to a long
     // does, and a NaN average becomes zero.
     let avg_nanos = (*elapsed_nanos as f64 / *ops as f64) as i64;
     if avg_nanos == i64::MIN {
-      return Err(io::Error::new(io::ErrorKind::InvalidInput, "the average duration is out of range"));
+      return Err(ReportFailure::formatting(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the average duration is out of range",
+      )));
     }
-    write_line(output, &format!("               avg = {}", pretty_signed_nanos(avg_nanos)), line_separator)?;
+    write_line_classified(output, &format!("               avg = {}", pretty_signed_nanos(avg_nanos)), line_separator)?;
   }
-  write_line(output, "", line_separator)
+  write_line_classified(output, "", line_separator)
 }
 
 /// The histogram section.
@@ -250,31 +372,39 @@ fn render_histograms(
   verbose: bool,
   line_separator: &str,
   output: &mut dyn Write,
-) -> io::Result<()> {
+) -> Result<(), ReportFailure> {
   let section = sorted(readings, |reading| matches!(reading, MetricReading::HdrHistogram { .. }));
   if section.is_empty() {
     return Ok(());
   }
-  write_line(output, &banner("HdrHistogram"), line_separator)?;
+  write_line_classified(output, &banner("HdrHistogram"), line_separator)?;
   for (key, reading) in &section {
     let MetricReading::HdrHistogram { snapshot, unit } = reading else {
       unreachable!("the histogram section holds only histograms")
     };
-    write_line(output, &format!("  {key}"), line_separator)?;
+    write_line_classified(output, &format!("  {key}"), line_separator)?;
     let stats = HistogramStats::of(snapshot);
-    write_line(output, &format!("               min = {} {unit}", snapshot.min()), line_separator)?;
-    write_line(output, &format!("               max = {} {unit}", snapshot.max()), line_separator)?;
-    write_line(output, &format!("              mean = {} {unit}", format_fixed(stats.mean, 2, 2)), line_separator)?;
-    write_line(output, &format!("            stddev = {}", format_fixed(stats.stddev, 2, 2)), line_separator)?;
+    write_line_classified(output, &format!("               min = {} {unit}", snapshot.min()), line_separator)?;
+    write_line_classified(output, &format!("               max = {} {unit}", snapshot.max()), line_separator)?;
+    write_line_classified(
+      output,
+      &format!("              mean = {} {unit}", format_fixed(stats.mean, 2, 2)),
+      line_separator,
+    )?;
+    write_line_classified(
+      output,
+      &format!("            stddev = {}", format_fixed(stats.stddev, 2, 2)),
+      line_separator,
+    )?;
     for (label, percentile) in [("75%", 75.0), ("95%", 95.0), ("98%", 98.0), ("99%", 99.0), ("99.9%", 99.9)] {
       let value = stats.value_at_percentile(percentile);
-      write_line(output, &format!("            {label:>5} <= {value} {unit}"), line_separator)?;
+      write_line_classified(output, &format!("            {label:>5} <= {value} {unit}"), line_separator)?;
     }
     if verbose {
-      write_distribution(snapshot, &stats, output)?;
+      write_distribution(snapshot, &stats, output).map_err(ReportFailure::write)?;
     }
   }
-  write_line(output, "", line_separator)
+  write_line_classified(output, "", line_separator)
 }
 
 /// The mean, the standard deviation and the recorded buckets of a
