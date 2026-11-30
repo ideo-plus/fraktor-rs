@@ -7,7 +7,7 @@
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
 #420・#421・#422・#423・#424・#425・#426・#428・#430・#431・#432・#438・#440・#441・#444・#445・#446・
 #448・#449・#456・#457・#458・#459・#460・#461・#462・#465・
-#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#508 と、設計
+#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#508・#515 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -130,3 +130,4 @@
 | 一時的（原典どおりに戻す） | コンストラクタで自身の context を使って子を生成できない | `ActorCell.scala:641-646`、`dungeon/Children.scala:313-351` | 原典は構築中に子を生成でき、次の子の名前が重複すると、先の子を作ったあとで親の構築が失敗する。fraktor の公開 factory は context を受け取らず、通常の子生成を呼べる最初のフックは構築後の `pre_start` である（`props.rs:89-99・164`、`actor_cell.rs:148-153・213`） | #487 | ずれを戻す列（6c） | open |
 | 一時的（原典どおりに戻す） | トップレベルの子が失敗したときに監督判断を実行するタイミング | `dungeon/FaultHandling.scala:228-233・305-314`、`ActorCell.scala:529-530`、`ActorRefProvider.scala:566-591` | 原典では子が `Failed` を送り、`/user` は自分の番で判断する。fraktor の `actor_of` はトップレベルの子を `parent=None` で登録し、失敗した子の処理中に `inline_decide` が判断を呼ぶ（`executor_value.rs:1808・3868-3877・3926`）。子のメールボックスだけを1回処理しても判断の副作用が現れる | #488 | ずれを戻す列（6c） | open |
 | 環境の違い | 生成中の JVM の割込み | `ActorCell.scala:677-684`、`dungeon/FaultHandling.scala:79-82・137-141・158-160` | 原典は生成中の `InterruptedException` を `FailedFatally` として残し、再生成時に失敗原因の参照に関するアサーションが破れ得る。fraktor は生成時に捕捉した panic を `Initialization` にまとめる（`actor_cell.rs:148`、`executor_value.rs:2434-2466`）。Rust には JVM の割込みに直接対応する入力がなく、既存の呼び出しへの影響は未確認である | #489 | 扱いは #489 で判断 | open |
+| 一時的（原典どおりに戻す） | 起動済みの `TestActorRef` から受信タイムアウトを読むと期限が延びる | `TestActorRef.scala:124-131`、`dungeon/ReceiveTimeout.scala:36-37`、`TestActorRefSpec.scala:254-257` | 原典の `underlyingActor` は初期化済みのアクターを直接返す。0秒で10秒のタイムアウトを設定し、5秒で `underlyingActor.context.receiveTimeout` を読んでも、期限は10秒のままである。fraktor の `TestActorRef::receive_timeout()` はプローブを送り、設定値の10秒を返す。手動時計で測ると `ReceiveTimeout` の配達は10秒と14秒で0件、15秒で1件だった。`underlying_snapshot()` も同じプローブを送る（`test_actor_ref_value.rs:436-438・458-460・499-503`）。こちらは期限への影響を個別に実測する必要がある | #515 | 起動済みのアクターを読んでも元の期限を保つようにする | open |
