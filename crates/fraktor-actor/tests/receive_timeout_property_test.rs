@@ -49,7 +49,6 @@
 use core::time::Duration;
 
 use std::collections::VecDeque;
-use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -306,17 +305,6 @@ impl Harness {
 
   fn run_one(&mut self) -> bool {
     self.spec.system_mut().run_one()
-  }
-
-  // `run_until_idle` with a bound, for a clock reading where a wrong
-  // implementation would keep firing and never become idle.
-  fn run_until_idle_within(&mut self, steps: usize) {
-    for _ in 0..steps {
-      if !self.run_one() {
-        return;
-      }
-    }
-    panic!("the system is still busy after {steps} steps");
   }
 
   fn stop(&mut self) {
@@ -801,73 +789,40 @@ fn the_last_setting_in_one_handler_wins() {
   }
 }
 
-// P5 (with I8): a zero duration is finite and fires at the next drive of the
-// system, and durations at the edge of the clock's range do not panic: a
-// deadline past the range schedules nothing, even once the clock reaches
-// `Duration::MAX` (a deadline saturated to `Duration::MAX` would fire there),
-// and a deadline inside the range, up to `Duration::MAX` itself, fires at it.
+// P5 (with I8): zero fires immediately and accepted timeouts use their original length.
 #[test]
-fn edge_durations_do_not_panic() {
-  let clock_start = Duration::from_secs(10);
-  let edges = [
-    Duration::ZERO,
-    Duration::from_nanos(1),
-    Duration::MAX,
-    Duration::MAX - Duration::from_nanos(1),
-    Duration::MAX - clock_start,
-    Duration::from_secs(u64::MAX / 2),
-  ];
-  for (case, timeout) in edges.into_iter().enumerate() {
-    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-      let mut harness = Harness::start(None, clock_start);
+fn zero_and_one_nanosecond_keep_their_delivery_time() {
+  let start = Duration::from_secs(10);
+  for timeout in [Duration::ZERO, Duration::from_nanos(1)] {
+    let mut harness = Harness::start(None, start);
+    harness.run_until_idle();
+    harness.send(Influencing(vec![ReceiveTimeoutSetting::Finite(timeout)]));
+    assert!(harness.run_one());
+    if timeout.is_zero() {
+      // Drive just once since a zero timeout rearms on each delivery.
+      assert!(harness.run_one());
+      assert_eq!(harness.deliveries(), vec![Delivery { at: start, timeout }]);
+      harness.send(Influencing(vec![ReceiveTimeoutSetting::Undefined]));
       harness.run_until_idle();
-      harness.send(Influencing(vec![ReceiveTimeoutSetting::Finite(timeout)]));
-      assert!(harness.run_one(), "the setting message is delivered");
-      if timeout == Duration::ZERO {
-        // `run_until_idle` would not return: a zero timeout rearms after
-        // every `ReceiveTimeout` (design I8).
-        assert!(harness.run_one(), "a zero timeout fires at the next drive");
-        assert_eq!(
-          harness.deliveries(),
-          vec![Delivery { at: clock_start, timeout }],
-          "a zero timeout is delivered at once"
-        );
-        harness.send(Influencing(vec![ReceiveTimeoutSetting::Undefined]));
-        harness.run_until_idle();
-      } else if timeout == Duration::from_nanos(1) {
-        harness.clock.advance(timeout);
-        harness.run_until_idle();
-        assert_eq!(harness.deliveries(), vec![Delivery { at: clock_start + timeout, timeout }]);
-      } else if clock_start.checked_add(timeout).is_none() {
-        harness.run_until_idle();
-        harness.clock.advance(Duration::MAX - clock_start);
-        harness.run_until_idle_within(1_000);
-        assert!(
-          harness.deliveries().is_empty(),
-          "a deadline past the clock's range never comes, even at Duration::MAX"
-        );
-      } else {
-        harness.run_until_idle();
-        harness.clock.advance(timeout - Duration::from_nanos(1));
-        harness.run_until_idle();
-        assert!(harness.deliveries().is_empty(), "nothing fires one nanosecond before the deadline");
-        harness.clock.advance(Duration::from_nanos(1));
-        harness.run_until_idle_within(1_000);
-        assert_eq!(
-          harness.deliveries(),
-          vec![Delivery { at: clock_start + timeout, timeout }],
-          "a deadline inside the clock's range fires at it"
-        );
-      }
-      harness.finish();
-    }));
-    if let Err(payload) = outcome {
-      let text = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .unwrap_or_default();
-      panic!("case {case} ({timeout:?}) failed: {text}");
+    } else {
+      assert!(harness.deliveries().is_empty());
+      harness.clock.advance(timeout);
+      harness.run_until_idle();
+      assert_eq!(harness.deliveries(), vec![Delivery { at: start + timeout, timeout }]);
     }
+    harness.finish();
   }
+}
+
+#[test]
+fn a_legal_receive_duration_cannot_overflow_the_absolute_deadline() {
+  let start = Duration::MAX - Duration::from_nanos(1);
+  let mut harness = Harness::start(None, start);
+  harness.run_until_idle();
+  harness.send(Influencing(vec![ReceiveTimeoutSetting::Finite(Duration::from_nanos(2))]));
+  harness.run_until_idle();
+  harness.clock.advance(Duration::from_nanos(1));
+  harness.run_until_idle();
+  assert!(harness.deliveries().is_empty(), "an overflowing deadline must not saturate and fire");
+  harness.finish();
 }

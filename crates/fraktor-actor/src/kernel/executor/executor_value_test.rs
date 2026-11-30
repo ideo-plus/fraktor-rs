@@ -4899,3 +4899,327 @@ fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor(
   executor.cancel_fsm_state_timer(target);
   assert_eq!(executor.fsm_timer_index.keys().copied().collect::<Vec<_>>(), [survivor]);
 }
+
+// #451 keeps the 10 ms default even as the reservation policy becomes configurable.
+mod receive_timeout_reservation_limit {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  use super::*;
+
+  const LIMIT: Duration = Duration::from_millis(21_474_836_470);
+  const ONE_NS: Duration = Duration::from_nanos(1);
+  const OVER: Duration = LIMIT.checked_add(ONE_NS).unwrap();
+  const DIAGNOSTIC: &str =
+    "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds";
+
+  type Trace = Arc<Mutex<Vec<String>>>;
+
+  struct Sink {
+    trace: Trace,
+    restored: Option<(ActorRef, Arc<Mailbox<ActorCell>>)>,
+  }
+
+  impl EventSink for Sink {
+    fn publish(&self, event: &dyn crate::kernel::actor::Logging::LogEvent) {
+      if event.message() == DIAGNOSTIC {
+        if let Some((target, mailbox)) = &self.restored {
+          assert_eq!(event.log_source(), target.path().to_string());
+          assert!(mailbox.has_cell(), "the diagnostic must follow cell restoration");
+        }
+      }
+      self.trace.lock().unwrap().push(event.cause_message().unwrap_or_else(|| event.message()).to_string());
+    }
+
+    fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+      self
+    }
+  }
+
+  #[derive(Clone, Copy)]
+  struct Configure {
+    first: Duration,
+    last:  ReceiveTimeoutSetting,
+    panic: bool,
+  }
+
+  struct Inspect(&'static str);
+  struct Restart;
+
+  struct Receiver {
+    trace:   Trace,
+    start:   Option<Duration>,
+    restart: Option<Duration>,
+  }
+
+  impl Actor for Receiver {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      if let Some(start) = self.start {
+        context.set_receive_timeout(ReceiveTimeoutSetting::Finite(start));
+        self.trace.lock().unwrap().push("pre_start continued".into());
+      }
+    }
+
+    fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &(dyn core::any::Any + Send)) {}
+
+    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+      if let Some(restart) = self.restart {
+        context.set_receive_timeout(ReceiveTimeoutSetting::Finite(restart));
+        self.trace.lock().unwrap().push("post_restart continued".into());
+      }
+    }
+
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if let Some(config) = message.downcast_ref::<Configure>() {
+        context.set_receive_timeout(ReceiveTimeoutSetting::Finite(config.first));
+        context.set_receive_timeout(config.last);
+        self.trace.lock().unwrap().push("setter continued".into());
+        if config.panic {
+          panic!("original handler failure");
+        }
+      } else if let Some(Inspect(label)) = message.downcast_ref::<Inspect>() {
+        self.trace.lock().unwrap().push((*label).into());
+      } else if message.is::<Restart>() {
+        panic!("trigger restart");
+      } else if message.is::<ReceiveTimeout>() {
+        self.trace.lock().unwrap().push("timeout".into());
+        context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
+      }
+    }
+
+    fn post_stop(&mut self) {
+      self.trace.lock().unwrap().push("post_stop".into());
+    }
+  }
+
+  fn executor() -> (Executor, Arc<ControlledClock>, Trace) {
+    let mut executor = death_watch_executor();
+    let clock = Arc::new(ControlledClock(Mutex::new(Duration::ZERO)));
+    let trace = Trace::default();
+    executor.set_clock(clock.clone());
+    executor.set_failure_catcher(Arc::new(UnwindCatcher));
+    executor.set_event_sink(Arc::new(Sink { trace: trace.clone(), restored: None }));
+    executor.register_not_influence_receive_timeout(core::any::TypeId::of::<Configure>());
+    executor.register_not_influence_receive_timeout(core::any::TypeId::of::<Inspect>());
+    executor.register_not_influence_receive_timeout(core::any::TypeId::of::<Restart>());
+    (executor, clock, trace)
+  }
+
+  fn spawn(executor: &mut Executor, trace: &Trace, start: Option<Duration>, restart: Option<Duration>) -> ActorRef {
+    let trace = trace.clone();
+    executor.try_spawn_user(Props::new(move || Receiver { trace: trace.clone(), start, restart }), None).unwrap()
+  }
+
+  fn configure(executor: &mut Executor, target: &ActorRef, first: Duration, last: ReceiveTimeoutSetting, panic: bool) {
+    executor.send(executor.dead_letters(), target, Message::new(Configure { first, last, panic }));
+  }
+
+  fn advance(executor: &mut Executor, clock: &ControlledClock, to: Duration) {
+    *clock.0.lock().unwrap() = to;
+    executor.run_until_idle();
+  }
+
+  fn scheduled(executor: &Executor, target: &ActorRef) -> Option<Duration> {
+    let key = target.key();
+    let by_actor = executor.receive_timeout_indexed.get(&key).map(|(at, _)| *at);
+    let by_deadline: Vec<_> = executor
+      .receive_timeout_index
+      .iter()
+      .filter_map(|(&(at, _), &(owner, _))| (owner == key).then_some(at))
+      .collect();
+    assert_eq!(by_deadline, by_actor.into_iter().collect::<Vec<_>>());
+    assert_eq!(executor.receive_timeouts.get(&key).and_then(|state| state.scheduled()).map(|(at, _)| at), by_actor);
+    by_actor
+  }
+
+  #[test]
+  fn default_limit_admits_through_the_boundary_and_reports_exact_diagnostics_above_it() {
+    for (duration, accepted) in
+      [(LIMIT - ONE_NS, true), (LIMIT, true), (OVER, false), (LIMIT + Duration::from_millis(10), false)]
+    {
+      let (mut executor, clock, trace) = executor();
+      let target = spawn(&mut executor, &trace, None, None);
+      configure(&mut executor, &target, duration, ReceiveTimeoutSetting::Finite(duration), false);
+      executor.run_until_idle();
+      let expected = if accepted { vec!["setter continued"] } else { vec!["setter continued", DIAGNOSTIC] };
+      assert_eq!(*trace.lock().unwrap(), expected, "duration {duration:?}");
+      assert_eq!(scheduled(&executor, &target), accepted.then_some(duration));
+      advance(&mut executor, &clock, duration - ONE_NS);
+      assert!(!trace.lock().unwrap().iter().any(|entry| entry == "timeout"));
+      advance(&mut executor, &clock, duration);
+      assert_eq!(trace.lock().unwrap().iter().filter(|entry| *entry == "timeout").count(), usize::from(accepted));
+    }
+  }
+
+  #[test]
+  fn final_setting_can_replace_an_over_limit_setting_before_reservation() {
+    for last in [
+      ReceiveTimeoutSetting::Finite(Duration::from_millis(10)),
+      ReceiveTimeoutSetting::Finite(Duration::ZERO),
+      ReceiveTimeoutSetting::Undefined,
+      ReceiveTimeoutSetting::Infinite,
+    ] {
+      let (mut executor, _, trace) = executor();
+      let target = spawn(&mut executor, &trace, None, None);
+      configure(&mut executor, &target, OVER, last, false);
+      executor.run_until_idle();
+      let expected = if last == ReceiveTimeoutSetting::Finite(Duration::ZERO) {
+        vec!["setter continued", "timeout"]
+      } else {
+        vec!["setter continued"]
+      };
+      assert_eq!(*trace.lock().unwrap(), expected);
+      let deadline = match last {
+        | ReceiveTimeoutSetting::Finite(delay) if !delay.is_zero() => Some(delay),
+        | _ => None,
+      };
+      assert_eq!(scheduled(&executor, &target), deadline);
+    }
+  }
+
+  #[test]
+  fn failed_replacement_unlinks_both_indexes_before_the_next_message() {
+    let (mut executor, clock, trace) = executor();
+    let old = Duration::from_millis(10);
+    let target = spawn(&mut executor, &trace, Some(old), None);
+    executor.run_until_idle();
+    assert_eq!(scheduled(&executor, &target), Some(old));
+    trace.lock().unwrap().clear();
+    let mailbox = executor.entry(&target).unwrap().mailbox.clone();
+    executor.set_event_sink(Arc::new(Sink { trace: trace.clone(), restored: Some((target.clone(), mailbox)) }));
+    configure(&mut executor, &target, old, ReceiveTimeoutSetting::Finite(OVER), false);
+    executor.send(executor.dead_letters(), &target, Message::new(Inspect("first")));
+    executor.send(executor.dead_letters(), &target, Message::new(Inspect("second")));
+    executor.run_until_idle();
+    assert_eq!(scheduled(&executor, &target), None);
+    assert_eq!(*trace.lock().unwrap(), ["setter continued", DIAGNOSTIC, "first", "second"]);
+    assert!(executor.entry(&target).unwrap().mailbox.has_cell());
+    assert!(executor.running.is_empty());
+    advance(&mut executor, &clock, old);
+    advance(&mut executor, &clock, OVER);
+    assert!(!trace.lock().unwrap().iter().any(|entry| entry == "timeout"));
+
+    configure(&mut executor, &target, OVER, ReceiveTimeoutSetting::Finite(old), false);
+    executor.run_until_idle();
+    advance(&mut executor, &clock, OVER + old);
+    assert_eq!(trace.lock().unwrap().iter().filter(|entry| *entry == "timeout").count(), 1);
+  }
+
+  #[test]
+  fn an_initially_empty_task_retries_after_a_non_influencing_message() {
+    let (mut executor, _, trace) = executor();
+    let target = spawn(&mut executor, &trace, None, None);
+    configure(&mut executor, &target, OVER, ReceiveTimeoutSetting::Finite(OVER), false);
+    executor.run_until_idle();
+    executor.send(executor.dead_letters(), &target, Message::new(Inspect("no change")));
+    executor.run_until_idle();
+    assert_eq!(*trace.lock().unwrap(), ["setter continued", DIAGNOSTIC, "no change", DIAGNOSTIC]);
+    assert_eq!(scheduled(&executor, &target), None);
+  }
+
+  #[test]
+  fn receive_panic_keeps_the_original_supervision_cause() {
+    let (mut executor, _, trace) = executor();
+    let decisions = Arc::new(AtomicUsize::new(0));
+    let recorded = decisions.clone();
+    executor.set_guardian_strategy(SupervisorStrategy::one_for_one(3).with_decider(move |_, kind| {
+      assert_eq!(kind, FailureKind::MessageHandling);
+      recorded.fetch_add(1, Ordering::Relaxed);
+      Directive::Stop
+    }));
+    let target = spawn(&mut executor, &trace, Some(Duration::from_millis(10)), None);
+    executor.run_until_idle();
+    trace.lock().unwrap().clear();
+    configure(&mut executor, &target, OVER, ReceiveTimeoutSetting::Finite(OVER), true);
+    executor.run_until_idle();
+    assert_eq!(decisions.load(Ordering::Relaxed), 1);
+    let log = trace.lock().unwrap();
+    assert_eq!(log.iter().filter(|entry| *entry == "original handler failure").count(), 1);
+    assert_eq!(log.iter().filter(|entry| *entry == DIAGNOSTIC).count(), 1);
+    assert_eq!(scheduled(&executor, &target), None);
+  }
+
+  #[test]
+  fn initialization_failure_is_reported_before_a_queued_stop() {
+    let (mut executor, _, trace) = executor();
+    let target = spawn(&mut executor, &trace, Some(OVER), None);
+    executor.send_system(&target, SystemMessage::Suspend);
+    executor.send_system(&target, SystemMessage::Terminate);
+    executor.send_system(&target, SystemMessage::Resume { caused_by_failure: false });
+    executor.run_until_idle();
+    assert!(executor.is_actor_terminated(&target));
+    assert_eq!(scheduled(&executor, &target), None);
+    let log = trace.lock().unwrap();
+    assert_eq!(log.first().map(String::as_str), Some("pre_start continued"));
+    assert_eq!(
+      log.iter().filter(|entry| entry.contains(DIAGNOSTIC) && entry.contains("exception during creation")).count(),
+      1
+    );
+    assert!(!log.iter().any(|entry| entry == "post_stop"));
+  }
+
+  #[test]
+  fn restart_commits_only_after_successful_receive_reservation() {
+    for (restart, is_accepted) in [(LIMIT, true), (OVER, false)] {
+      let (mut executor, clock, trace) = executor();
+      let old = Duration::from_millis(10);
+      let target = spawn(&mut executor, &trace, Some(old), Some(restart));
+      executor.run_until_idle();
+      assert_eq!(scheduled(&executor, &target), Some(old));
+      executor.send(executor.dead_letters(), &target, Message::new(Restart));
+      executor.run_until_idle();
+      assert_eq!(scheduled(&executor, &target), is_accepted.then_some(restart));
+      assert_eq!(executor.is_actor_terminated(&target), !is_accepted);
+      assert!(trace.lock().unwrap().iter().any(|entry| entry == "post_restart continued"));
+      assert_eq!(trace.lock().unwrap().iter().filter(|entry| *entry == DIAGNOSTIC).count(), usize::from(!is_accepted));
+      advance(&mut executor, &clock, old);
+      assert!(!trace.lock().unwrap().iter().any(|entry| entry == "timeout"));
+    }
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn direct_start_failure_leaves_no_started_marker_or_fsm_reservation() {
+    use crate::kernel::actor::{
+      test_support::{ActorHandle, FsmHandle},
+      Fsm, FsmState,
+    };
+    let (mut executor, _, trace) = executor();
+    let fsm_handle = FsmHandle::new();
+    let actor_handle = ActorHandle::new();
+    let attached = fsm_handle.clone();
+    let recorded = trace.clone();
+    let target = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let mut fsm = Fsm::new();
+          fsm.start_with(1, ());
+          let trace = recorded.clone();
+          fsm.when_with_state_timeout(1, Some(Duration::from_secs(1)), move |_, _, _, _| {
+            trace.lock().unwrap().push("received".into());
+            Some(FsmState::stay())
+          });
+          fsm.on_transition_with_view(|context, view, _, _| {
+            view.start_single_timer("initial", Message::new("timer"), Duration::from_secs(1));
+            context.set_receive_timeout(ReceiveTimeoutSetting::Finite(OVER));
+          });
+          fsm.initialize();
+          fsm.attach_handle(attached.clone());
+          fsm
+        }),
+        None,
+      )
+      .unwrap();
+    executor.with_cell_mut(&target, |cell| cell.set_handle(actor_handle.clone())).unwrap();
+    let outcome = executor.receive_directly(&target, Message::new(Inspect("direct")), executor.dead_letters());
+    assert!(matches!(outcome, RunOutcome::Failed { .. }));
+    assert!(!actor_handle.has_started());
+    assert!(!fsm_handle.has_started());
+    assert!(!fsm_handle.is_state_timer_active());
+    assert!(!fsm_handle.is_timer_active("initial"));
+    assert_eq!(executor.receive_timeout_index.len(), 0);
+    assert!(executor.fsm_timers.keys().all(|(key, _)| *key != target.key()));
+    assert!(executor.fsm_timer_index.values().all(|(key, _)| *key != target.key()));
+    assert!(!trace.lock().unwrap().iter().any(|entry| entry == "received"));
+    assert!(executor.entry(&target).is_none_or(|entry| entry.mailbox.has_cell()));
+  }
+}

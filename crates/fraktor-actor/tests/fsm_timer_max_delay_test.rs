@@ -61,10 +61,10 @@ const OVER: Duration = FSM_TIMER_MAX_DELAY.checked_add(Duration::from_nanos(1)).
 const I64_MAX_NANOS: Duration = Duration::from_nanos(i64::MAX as u64);
 
 /// The Pekko text of `checkMaxDelay` for a delay that rounds up to
-/// `seconds`, after the prefix the port puts before it.
-fn too_far(prefix: &str, seconds: u128) -> String {
+/// `seconds`.
+fn too_far(seconds: u128) -> String {
   format!(
-    "{prefix}: Task scheduled with [{seconds}] seconds delay, which is too far in future, maximum delay is [21474835] \
+    "Task scheduled with [{seconds}] seconds delay, which is too far in future, maximum delay is [21474835] \
      seconds"
   )
 }
@@ -285,7 +285,7 @@ fn a_fixed_rate_timer_one_nanosecond_over_the_limit_fails_the_state_function() {
 fn the_panic_text_of_a_named_timer_is_pekkos() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "far-over"), too_far("FSM timer far", 21_474_836));
+  assert_eq!(world.panic_text_of(&actor, "far-over"), too_far(21_474_836));
 }
 
 // i1: the seconds are those of the delay rounded up to the 10 ms tick, as
@@ -294,21 +294,21 @@ fn the_panic_text_of_a_named_timer_is_pekkos() {
 fn the_panic_text_rounds_the_delay_up_to_the_tick() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "far-rounded"), too_far("FSM timer far", 21_474_837));
+  assert_eq!(world.panic_text_of(&actor, "far-rounded"), too_far(21_474_837));
 }
 
 #[test]
 fn the_panic_text_of_the_largest_duration_does_not_overflow() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "far-max"), too_far("FSM timer far", 18_446_744_073_709_551_616));
+  assert_eq!(world.panic_text_of(&actor, "far-max"), too_far(18_446_744_073_709_551_616));
 }
 
 #[test]
 fn the_panic_text_of_a_state_timeout_is_pekkos() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "for-max-over"), too_far("FSM state timeout", 21_474_836));
+  assert_eq!(world.panic_text_of(&actor, "for-max-over"), too_far(21_474_836));
 }
 
 // e1: with the stop reason recorded, a restart of `p` over the limit
