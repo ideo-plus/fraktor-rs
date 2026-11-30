@@ -2725,6 +2725,8 @@ debug では `fault_recreate` の `debug_assert!(mailbox.is_suspended(), …)`�
 | Restart（回数を超えた）、Stop | 子に `Terminate` を送る | 子のすべてに `Terminate` を送る |
 | decider の panic | 親の失敗にする（11.13.3 の 1〜4。張本人はその子）。子は suspend のまま待つ | 同じ |
 
+#349 の専用 run は、許可切れのときにガーディアンが p を停止する経路と、all-for-one の親が両子に停止を要求する経路を通る。キューと終了状態の観測点は 11.13.17 (b) の追試表に示す。
+
 **`Escalate` は panic で表す**：原典の `Directive` は `Restart`、`Stop`、`Resume`、`Escalate` の 4 つで、`Escalate` は
 `handleFailure`（`dungeon/FaultHandling.scala:305-325`）の `:314` の `if (!handleFailure(...)) throw f.cause` で親を失敗させる
 （`actor/FaultHandling.scala:385-387` の `Escalate` の `processFailure` が偽を返す）。fraktor の `Directive`（`supervision/directive.rs`）は
@@ -3494,7 +3496,7 @@ c1 が `Creation` で待ち、g がまだ子として残ることを固定する
 `sysStep("g", false)` を 1 手足して第 2 の `expect` を見る点が違う。**その差は `Creation` の待ちでの取り置きとその場での処理の差
 ではない**（`Creation` の待ちの間に `Recreate` が来る筋書きを作れないので、どちらの `run` もその状態を通らない。11.13.16）。
 
-`run` は全部で 58 本である（2026-11-29 に #336 の 4 本（正しい形 2 本、負の対照 2 本。11.13.20）と #335 の 8 本（正しい形 5 本、負の対照 3 本。11.13.21。1 回目の 6 本と、同日の 2 回目の直しの 2 本）を足した。内訳は正しい形 26 本、負の対照 31 本、負の対照のモードの境 1 本。それまでは 46 本で、正しい形 19 本、負の対照 26 本、負の対照のモードの境 1 本。46 本の版の正しい形は、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest` を足した 19 本。負の対照は 4a の 11 本と 4b の 15 本で、`StopAtTheTail` が 2 本。境の 1 本は `untoldEscalationStillTellsAnEscalatedFailureTest` で、モードから始めるが、誤りの無い形でも通る。2026-11-28 に `UntoldEscalation` の 1 本を足し（45 本）、同日の直し 2 回目で境の 1 本を足した。それまでは 44 本、負の対照 25 本、4b の 14 本）。各 `run` の名前は `Test` で終わる（`scripts/quint-check-specs.sh` が確かめる）。
+現行の CI はこの仕様の `run` 74 本を実行する（#349 の内訳は 11.13.17 (b)）。#335・#336 の時点では 58 本だった（2026-11-29 に #336 の 4 本（正しい形 2 本、負の対照 2 本。11.13.20）と #335 の 8 本（正しい形 5 本、負の対照 3 本。11.13.21。1 回目の 6 本と、同日の 2 回目の直しの 2 本）を足した。内訳は正しい形 26 本、負の対照 31 本、負の対照のモードの境 1 本。それまでは 46 本で、正しい形 19 本、負の対照 26 本、負の対照のモードの境 1 本。46 本の版の正しい形は、`Creation` の待ちを固定する `aRecreateWhileWaitingInCreationIsKeptTest` を足した 19 本。負の対照は 4a の 11 本と 4b の 15 本で、`StopAtTheTail` が 2 本。境の 1 本は `untoldEscalationStillTellsAnEscalatedFailureTest` で、モードから始めるが、誤りの無い形でも通る。2026-11-28 に `UntoldEscalation` の 1 本を足し（45 本）、同日の直し 2 回目で境の 1 本を足した。それまでは 44 本、負の対照 25 本、4b の 14 本）。各 `run` の名前は `Test` で終わる（`scripts/quint-check-specs.sh` が確かめる）。
 
 **探索の届く深さと、決まった筋書きの `run`**：CI の `quint run`（20 手・1 万本）は、筋書きの長い状態に届かないことがある。
 **24 本の負の対照の検出率は、42 本の版では測っていない**（段 4a の 31 本の版の計測のまま残っていた）。44 本の版では測ったが、
@@ -3848,15 +3850,13 @@ PR #300 の設計の読み切り（890918a、Opus 5.5）と、DS41F の設計の
   `Resume` の 37 本）
 - **0 本だった 3 つ**（40 手・5 万本でも 0）：
   - `sys_createSkipped`（`handleCreate` の「もう `Create` を処理した、または `Termination` で待つ」枝）：段 4b では `Create` は生成の
-    1 通だけで、`spawn` が列の先頭に積むので、この枝には届かない。原典の `create` にも無い枝で、守りとして残っている（使わない枝は
-    残さない方針に照らすと、消してよい候補。消すかどうかは仕様の次の直しで決める。前の版の見立てと同じ）
+    1 通だけで、`spawn` が列の先頭に積むので、この枝には届かない。#349 で防御ガードを残すと決めた（下の追試）。
   - `sys_failedRestartOverBudget` と `receive_failGuardianOverBudget`（Restart の許しを使い切って `Terminate` を送る枝。`handleFailed` と
     `rootDecide` の `x.b.restarts > 0` が偽の側）：**この定数では届かない**。判断は失敗 1 つにつき 1 回で、失敗の予算が `FAILS = 3`、
     許しの予算が `RESTARTS = 3` なので、4 回目の Restart の判断が起きない。前の版の (b) はこの枝を数えておらず、見落としていた。
-    11.13.4 の表の「Restart（回数を超えた）」の行は、Quint では確かめていない（(d) の「見ていないもの」）。写しで確かめたこと：
+    11.13.4 の表の「Restart（回数を超えた）」の行はこの時点では未検査だった。当時の写しで確かめたこと：
     `FAILS = 4` にすると 46 本の `run` はそのまま通るが、20 手・1 万本ではまだ 0 本だった。`RESTARTS = 2` にすると
-    `twoRecreatesBehindAFailedStartAreBalancedTest` と `ignoreUndecidedRecreateLeavesTheChildSuspendedTest` が落ちる。この枝を
-    確かめるには、定数を変えたうえで、許しを使い切る決まった筋書きの `run` が要る。仕様の次の直しで行う（直し 2 回目の報告で中将に上げた）
+    `twoRecreatesBehindAFailedStartAreBalancedTest` と `ignoreUndecidedRecreateLeavesTheChildSuspendedTest` が落ちる。#349 の追試では、専用の 2 本だけに許可 1 を与えた。
 - 深い状態：`Recreation` の待ちの間に `Recreate` を取っておいた状態（#254 の 1）は 20 手・1 万本で 0 本、40 手・5 万本で 28 本。
   同じ個体の 2 回目の再起動は 1 本と 242 本（どちらも決まった筋書きの `run` が毎回固定する。11.13.11）。`Creation`、`Recreation`、
   `Termination` の待ち、`post_restart` の失敗（`fatal`）、escalation の張本人、suspend の数 2 以上は、20 手・1 万本で 0.81〜88.31%
@@ -3867,24 +3867,25 @@ PR #300 の設計の読み切り（890918a、Opus 5.5）と、DS41F の設計の
 それぞれが生む判断は最大 1 回。親への escalation も失敗の予算を別に 1 回使う。兄弟や生存した子へ
 配る `Recreate` は新しい判断を生まない（そこで開始に失敗すれば、再び失敗の予算を使う）。
 したがって最後の許可を使った後に 4 回目の判断は起こせない。既存の計測用コピーで
-20 手・1,000 本、seed `0x349` を実行し、上記の 3 ラベルはいずれも 0 本、不変条件違反は 0 件だった。
+20 手・1,000 本、seed `0x349` を実行し、通常予算 3/3 の 3 ラベルはいずれも 0 本、不変条件違反は 0 件だった。
+この計測用コピーは決定的な run を含まない。ガーディアン用のラベルは関数参照や停止済みのガーディアンを区別せず、親用のラベルも戦略を区別しない。以下の 2 分岐への到達は専用 run のキューで確認した。
 
-専用の初期化で Restart の許可だけを 1 にする。次の 2 本は通常の action で失敗を 2 回起こす。
+専用の初期化では失敗の予算を 3 に保ち、Restart の許可を 1 にする。次の 2 本は通常の action で失敗を 2 回起こす。
 1 回目に残り 0 と `[Recreate]` を確認し、そのメッセージを処理してから 2 回目の Restart を要求する。
 
 | 決定的な run | 2 回目の判断で観測した状態 |
 | --- | --- |
-| `guardianRestartBudgetTest` | ガーディアンが p に `[Terminate]` を送り、処理後に p は Free、完了した再起動は 1 回。 |
+| `guardianRestartBudgetTest` | 稼働中のガーディアン（`fnRoot = false`）が p に `[Terminate]` を送り、処理後に p は Free、完了した再起動は 1 回。 |
 | `parentRestartBudgetTest` | p が c1 の Failed を all-for-one で判断し、c1 と健全な c2 の両方を toDie に記録。両方のキューが `[Terminate]`。 |
 
 原典の all-for-one は全員の許可がそろうと再起動し、拒否されると全員を stop する。
 one-for-one は当該の子について判断する。このモデルの予算は世界全体で共有するため、検査対象は許可切れ後の処理まで。
-子別の再試行履歴と許可を調べる順序は #333 が扱う。[Pekko v2.0.0 FaultHandling.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala#L554-L566)
+親側の最終観測点は両子への停止要求で、両子の終了完了と通常の one-for-one 親の許可切れは観測範囲外。子別の再試行履歴と許可を調べる順序は #333 が扱う。[Pekko v2.0.0 FaultHandling.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala#L554-L566)
 
 `handleCreate` の防御ガードは残し、`sys_createSkipped` は到達数に含めない。各 incarnation の `spawn` は
 fresh な状態に `Create` を 1 通だけ先頭に置く。継承した Suspend も、その後に届く Terminate も後ろに並ぶ。
 `runSysWith` は先頭を取り、Create は stash の対象外。開始のやり直しは Recreate から faultCreate / finishCreate を通り、
-新しい Create は送らない。したがって Fixed の通常経路で、処理済みまたは終了待ちの個体へ Create は届かない。
+新しい Create は送らない。終了待ちに入るには自分の Terminate を先に処理する必要がある。したがって予算が 3/3 でも 3/1 でも、Fixed の通常経路で処理済みまたは終了待ちの個体へ Create は届かない。
 [Pekko v2.0.0 ActorCell.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala#L661-L685)
 
 再現はリポジトリのルートで行う。
@@ -3896,7 +3897,11 @@ quint test "$spec" --seed=0x349 --max-samples=1
 python3 scripts/quint_actor_termination_evidence.py witnesses --steps 20 --samples 1000 --seed 0x349
 ```
 
-既存 72 本と追加 2 本がすべて成功した。以下は仕様の写しを毎回元に戻し、上の test コマンドに
+既存 72 本と追加 2 本がすべて成功した。`controls` は初期化の第 1 引数からモードを読み、もともと Fixed の 36 本（通常予算 34 本、専用予算 2 本）は写しを作らずに通過する。残る 38 本を Fixed にした対照では 36 本が失敗し、Creation の待ちを固定する 1 本と UntoldEscalation の境界の 1 本は成功した。境界の run は escalation を広くした写しで失敗し、全 39 件が期待どおりだった。
+
+`python3 scripts/quint_actor_termination_evidence.py all --seed 0x1` も終了コード 0。変異 12 件は期待どおりで、対照 39 件の結果は単独実行と一致した。20 手・1 万本の探索では、誤りの 35 モード中 28 モードで不変条件違反を観測した。通常予算の Fixed の探索は不変条件違反 0 件で、許可切れの 2 ラベルと `sys_createSkipped` はいずれも 0 本だった。
+
+以下は仕様の写しを毎回元に戻し、上の test コマンドに
 対象の `--match=guardianRestartBudgetTest` または `--match=parentRestartBudgetTest` を付けた結果。
 4 件とも期待値違反 QNT508 で終了コード 1 になった。
 
@@ -3919,7 +3924,7 @@ python3 scripts/quint_actor_termination_evidence.py witnesses --steps 20 --sampl
 | `stash` | `ActorEntry.system_stash`（`:154`） |
 | `suspend` | `Mailbox::suspend_count`（`dispatch/mailbox.rs:323`） |
 | `failed` | `ActorEntry.perpetrator`（`:151`） |
-| `b.restarts`（全体の予算） | 子ごとの `ChildRecord.history`（`:216`）。トップレベルの子は `ActorEntry.restart_history`（`:159`）を `inline_decide` が読む。モデルは窓も子ごとの数も持たない |
+| `b.restarts`（全体の予算） | 子ごとの `ChildRecord.history`（`:216`）。トップレベルの子は `ActorEntry.restart_history`（`:159`）を `inline_decide` が読む。固定基点 4217dd25 の対応箇所は `executor_value.rs:4677–4692,4716–4738,4911–4953,4956–5013`。モデルは窓も子ごとの数も持たない。専用の許可 1 で観測する送信先は (b) の #349 追試表に示す |
 | `fatal` | `finish_recreate`（`:3984`）の失敗の枝（`:4017-4026`）の `suppress_post_stop`（`actor_cell.rs:244`）と、その場の `handle_terminate` |
 | `pending`、`notices`、`parentNotices` | `finish_terminate`（`:2254`）の親への `ChildTerminated` と、見張り手への `Terminated` |
 | `spawn` | `spawn_at`（`:1566`。親の suspend の数の `Suspend` は `:1636`） |
@@ -3937,13 +3942,12 @@ python3 scripts/quint_actor_termination_evidence.py witnesses --steps 20 --sampl
 **(d) 検査の大きさと、見ていないもの**：
 
 - 大きさ：木は 4 つの枠（p、c1、c2、g）とガーディアンで固定。予算は `SPAWNS = 6`、`STOPS = 2`、`FAILS = 3`、`MESSAGES = 2`、
-  `RESTARTS = 3`。CI は `quint run` の 20 手・1 万本（`scripts/quint-check-specs.sh`）と、46 本の `run`。この見直しでは、
+  `RESTARTS = 3`。CI は通常予算 3/3 で `quint run` を 20 手・1 万本実行し、別に 74 本の `run`（うち #349 の 2 本は専用予算 3/1）を実行する（`scripts/quint-check-specs.sh`）。46 本だった当時の見直しでは、
   20 手・1 万本と 40 手・5 万本を流した（11.13.11 と 11.13.16 の深い計測は前のまま）
 - 見ていないもの：どの戦略の decider が判断するか（#319・#332）、子の並び（#333）、子ごとの再起動の数と窓、`Kill`、`pre_restart`
   と `post_stop` と子の終了のフックの失敗（#334 の C11 の筋書き、#336）（あとで：catcher の下の `pre_restart` の panic は 2026-11-29 に入れた。
   11.13.20）、root guardian と `/user` の失敗（#335。2026-11-29 に `killGuardian` と `stopGuardian` で入れた。11.13.21）、`Creation` の待ちの
-  間に外から届く `Recreate`（段 4c）、`Creation` で待つ親の下の外からの生成、Restart の許しを使い切る枝（この定数では届かない。
-  上の (b)）、`mark_dying` をどの実行が書くか（前提 3。モデルは、
+  間に外から届く `Recreate`（段 4c）、`Creation` で待つ親の下の外からの生成、通常の one-for-one 親の許可切れ、および all-for-one 親が許可切れで停止を要求した後の両子の終了完了（#349 の専用 run の範囲は上の (b)）、`mark_dying` をどの実行が書くか（前提 3。モデルは、
   親でない呼び手の停止については原典の側で `toDie` を書かない。親が `receive` で子を止める形はモデルに無い。あとで：誰の停止が印を
   付けるかは 11.13.23 で表した。どの実行が書くかは今も表さない）、生成のときの戦略と親の戦略の優先（`speaks` を含む。#350、11.13.4）、`Termination`
   で待つインスタンスの無いアクターの作り直し（原典の `faultCreate` の上書き。モデルは fraktor の形で、取っておいて捨てる。11.13.8）、
