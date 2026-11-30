@@ -22,6 +22,7 @@ use core::any::Any;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
+  actor::BeforeInstallToken,
   actor::{Actor, ActorContext, BehaviorStack, Props},
   actor_ref::ActorRef,
   executor::{Executor, FailedMessage},
@@ -212,8 +213,8 @@ impl ActorCell {
   /// `supervisorStrategy` when it constructs the instance.
   pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>) {
     let mut behavior = self.props.create_actor();
+    behavior.initialize_before_install(context, BeforeInstallToken::new());
     context.register_parent_strategy(behavior.supervisor_strategy());
-    behavior.initialize_before_install(context);
     self.behavior = Some(behavior);
     if let Some(behavior) = self.behavior.as_mut() {
       behavior.post_restart(context);

@@ -62,8 +62,8 @@ use crate::kernel::sync::Arc;
 #[path = "fsm_test.rs"]
 mod tests;
 
-#[cfg(feature = "test-support")]
 use crate::kernel::actor::fsm_timer_flush::TimerFlushGuard;
+use crate::kernel::actor::BeforeInstallToken;
 
 /// The state timeout Pekko treats as "effectively disable": `forMax`
 /// of `Long.MaxValue` nanoseconds is `SomeMaxFiniteDuration`, which
@@ -863,8 +863,19 @@ where
     if self.initialized {
       let initial = self.current.as_ref().map(|(state, _)| state.clone());
       let sender = context.self_ref();
-      let moved = self.make_transition(context, initial, None, Vec::new(), sender);
-      self.flush_timer_ops(context);
+      // The guard flushes the timer operations the transition queued
+      // if a handler panics, so a candidate that fails here keeps the
+      // timers it reserved, as a constructor failure in Pekko leaves
+      // them standing to fire at the stopped actor.
+      let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+      let moved = guard.fsm.make_transition(guard.context, initial, None, Vec::new(), sender);
+      guard.active = false;
+      let flush_result = guard.fsm.flush_timer_ops_result(guard.context);
+      drop(guard);
+      match flush_result {
+        | Ok(()) => {},
+        | Err(message) => panic!("{message}"),
+      }
       if moved {
         let selected = self.current.as_ref().and_then(|(state, _)| {
           self.state_timeouts.iter().find(|(name, _)| name == state).and_then(|(_, timeout)| *timeout)
@@ -896,7 +907,8 @@ where
     }
   }
 
-  fn initialize_before_install(&mut self, context: &mut ActorContext<'_>) {
+  #[allow(private_interfaces)]
+  fn initialize_before_install(&mut self, context: &mut ActorContext<'_>, _token: BeforeInstallToken) {
     self.run_initial_transition(context);
   }
 

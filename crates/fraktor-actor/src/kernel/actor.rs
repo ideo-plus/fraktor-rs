@@ -75,6 +75,7 @@ pub use actor_killed_exception::ActorKilledException;
 pub use actor_selection::ActorSelection;
 pub(crate) use actor_selection::ActorSelectionMessage;
 pub use actor_trait::Actor;
+pub(crate) use actor_trait::BeforeInstallToken;
 pub use all_dead_letters::AllDeadLetters;
 pub use any_dead_letter::AnyDeadLetter;
 pub(crate) use behavior_stack::BehaviorStack;

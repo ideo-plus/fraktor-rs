@@ -1661,12 +1661,7 @@ impl Executor {
       // `Envelope` turns into `deadLetters`.
       let sender = self.dead_letters();
       if message == POISON_PILL || message.is::<Kill>() {
-        // The message goes with its original payload, so the delivery
-        // is reported as a `DeadLetter` for it here: sending it to the
-        // terminated reference instead would hand it to the dead letter
-        // routing, which classifies these payloads as suppressed and
-        // reports no `DeadLetter` for the target.
-        self.publish_event(DeadLetter::from_message(message, sender, timer_target.clone()));
+        self.send(sender, &timer_target, message);
       } else {
         self.send(sender, &timer_target, Message::new(mark));
       }
@@ -4648,7 +4643,10 @@ impl Executor {
   /// recorded while no failure waits for an answer yet, and every child
   /// but the perpetrator this failure records is suspended: a failure of
   /// an actor that has already failed records nothing, so its children
-  /// are all suspended, the earlier perpetrator among them. The parent
+  /// are all suspended, the earlier perpetrator among them. A failure of
+  /// a fatally failed actor records nothing either, as the fatal state
+  /// and the ordinary failure reference are exclusive, while the
+  /// notification to the parent and the suspend still run. The parent
   /// is told with a `Failed`. A parent without a mailbox (a guardian, a
   /// function
   /// reference) decides on the spot instead, as it does for an actor
@@ -4668,7 +4666,7 @@ impl Executor {
     let self_ref = cell.self_ref();
     mailbox.suspend();
     let already_recorded = self.entry(&self_ref).is_some_and(|entry| entry.perpetrator.is_some());
-    let recorded_here = if already_recorded {
+    let recorded_here = if already_recorded || cell.is_failed_fatally() {
       None
     } else {
       let perpetrator = perpetrator.unwrap_or_else(|| self_ref.clone());
@@ -5221,7 +5219,7 @@ impl Executor {
       return;
     }
     self.unstash_all(&target);
-    let reason = self.failure_reason(&target, cause.cause_name, &cause.message);
+    let reason = self.failure_reason(&target, cause.cause_name, cause.message.as_str());
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
     let catcher = self.catcher.clone();
     let mut old_stack = cell.take_stack();
@@ -5324,7 +5322,7 @@ impl Executor {
           self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
         }
       },
-      | RunOutcome::Failed { message, .. } => {
+      | RunOutcome::Failed { message, cause_type } => {
         cell.mark_failed_fatally();
         cell.set_failed_message(None);
         drop(cell.take_stack());
@@ -5333,7 +5331,7 @@ impl Executor {
           kind: FailureKind::PostRestart,
           cause_name: POST_RESTART_CAUSE,
           message,
-          cause_type: cause.cause_type,
+          cause_type,
           restart_cause: Some(alloc::boxed::Box::new(cause.clone())),
         };
         self.handle_invoke_failure(cell, mailbox, failure, None, &survivors);

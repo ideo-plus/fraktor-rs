@@ -59,7 +59,7 @@ pub(crate) struct RestartCause {
   /// The name of the cause the failure was reported under.
   pub(crate) cause_name: &'static str,
   /// The message of the failure.
-  pub(crate) message: String,
+  pub(crate) message: CauseMessage,
   /// The name of the type of the value that caused the failure, as
   /// `core::any::type_name` names it.
   pub(crate) cause_type: &'static str,
@@ -67,8 +67,84 @@ pub(crate) struct RestartCause {
 
 impl RestartCause {
   /// Returns the cause of a restart that answers `failure`.
+  ///
+  /// A failure of a restart itself keeps the cause that restart
+  /// answered at the head of the chain its message carries, with that
+  /// cause's own chain after it, so the sequence of failures that led
+  /// to this restart stays traceable from the latest cause.
   pub(crate) fn of(failure: &Failure) -> Self {
-    Self { cause_name: failure.cause_name, message: failure.message.clone(), cause_type: failure.cause_type }
+    let mut caused_by = alloc::vec::Vec::new();
+    if let Some(original) = &failure.restart_cause {
+      caused_by.push(Self {
+        cause_name: original.cause_name,
+        message: CauseMessage::new(original.message.as_str().into()),
+        cause_type: original.cause_type,
+      });
+      caused_by.extend(original.message.caused_by.iter().cloned());
+    }
+    Self {
+      cause_name: failure.cause_name,
+      message: CauseMessage { text: failure.message.clone(), caused_by },
+      cause_type: failure.cause_type,
+    }
+  }
+}
+
+/// The message of a [`RestartCause`], with the chain of causes the
+/// failure it reports wraps.
+///
+/// Mirrors the cause chain of the `Throwable` a Pekko `Recreate`
+/// carries: the text is the failure's own message, and the chain holds
+/// the causes that failure itself answered, nearest first, each with
+/// its own name, type and message, so a failure of a restart keeps the
+/// failures before it traceable in order. A cause that answers no
+/// earlier failure carries an empty chain, and its `Debug` text is the
+/// message alone, as a plain message prints.
+#[derive(Clone)]
+pub(crate) struct CauseMessage {
+  /// The failure's own message.
+  text: String,
+  /// The causes the reported failure wraps, nearest first.
+  caused_by: alloc::vec::Vec<RestartCause>,
+}
+
+impl CauseMessage {
+  /// Returns a message with no chain.
+  pub(crate) fn new(text: String) -> Self {
+    Self { text, caused_by: alloc::vec::Vec::new() }
+  }
+
+  /// Returns the failure's own message.
+  pub(crate) fn as_str(&self) -> &str {
+    &self.text
+  }
+}
+
+impl From<&str> for CauseMessage {
+  fn from(text: &str) -> Self {
+    Self::new(text.into())
+  }
+}
+
+impl From<String> for CauseMessage {
+  fn from(text: String) -> Self {
+    Self::new(text)
+  }
+}
+
+impl PartialEq<&str> for CauseMessage {
+  fn eq(&self, other: &&str) -> bool {
+    self.text == *other
+  }
+}
+
+impl core::fmt::Debug for CauseMessage {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    write!(f, "{:?}", self.text)?;
+    if !self.caused_by.is_empty() {
+      write!(f, " (caused by {:?})", self.caused_by)?;
+    }
+    Ok(())
   }
 }
 
