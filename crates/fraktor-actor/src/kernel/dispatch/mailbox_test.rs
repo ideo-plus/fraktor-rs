@@ -28,6 +28,8 @@ use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::address::Address;
 use crate::kernel::dispatch::MailboxCell;
+use crate::kernel::dispatch::ManualExecutor;
+use crate::kernel::dispatch::ManualTask;
 use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::dispatch::Next;
 use crate::kernel::dispatch::RunLimits;
@@ -267,6 +269,83 @@ fn closing_a_mailbox_with_its_own_queue_hands_back_what_it_held() {
   assert_eq!(number(&mailbox.enqueue(envelope(3)).expect_err("closed")), 3);
   assert!(matches!(mailbox.system_enqueue(SystemMessage::Create), Err(SystemMessage::Create)));
   assert!(!mailbox.has_messages() && !mailbox.has_system_messages());
+}
+
+#[test]
+fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
+  const BURST_SIZE: usize = 8_192;
+  // The warmed singleton fixture uses four slots. Leave room for one small growth step.
+  const MAX_RETAINED_CAPACITY: usize = 8;
+
+  #[derive(Debug)]
+  struct PenultimatePanic;
+
+  struct BurstCell;
+
+  impl MailboxCell for BurstCell {
+    type Env = (usize, usize);
+
+    fn invoke(&mut self, _seen: &mut Self::Env, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
+      panic!("only system messages were sent");
+    }
+
+    fn system_invoke(&mut self, (attempts, last): &mut Self::Env, _mailbox: &Mailbox<Self>, message: SystemMessage) {
+      *attempts += 1;
+      match message {
+        | SystemMessage::Suspend => assert!(*attempts < BURST_SIZE - 1),
+        | SystemMessage::Create => {
+          assert_eq!(*attempts, BURST_SIZE - 1);
+          std::panic::panic_any(PenultimatePanic);
+        },
+        | SystemMessage::Resume { caused_by_failure: false } => *last += 1,
+        | other => panic!("unexpected system message: {other:?}"),
+      }
+    }
+  }
+
+  let executor = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+  let mailbox = Arc::new(Mailbox::for_actor(
+    unbounded(),
+    RunLimits::new(Throughput::new(5)),
+    &SpinLockFactory,
+    Arc::downgrade(&executor),
+    Mailbox::<BurstCell>::recording_refused_route(),
+  ));
+  mailbox.put_back_cell(Box::new(BurstCell));
+  for _ in 0..BURST_SIZE - 2 {
+    mailbox.system_enqueue(SystemMessage::Suspend).expect("open");
+  }
+  mailbox.system_enqueue(SystemMessage::Create).expect("open");
+  Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).expect("open");
+  let burst_capacity = mailbox.gate.with(|system| system.capacity());
+  assert!(burst_capacity >= BURST_SIZE);
+
+  let mut seen = (0, 0);
+  let Some(ManualTask::Run(run)) = executor.pop() else { panic!("the burst should be scheduled") };
+  let Err(error) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.run(&mut seen, None))) else {
+    panic!("the penultimate message should unwind");
+  };
+  assert!(error.is::<PenultimatePanic>());
+  assert_eq!(seen, (BURST_SIZE - 1, 0));
+  assert!(!mailbox.is_closed());
+  assert!(mailbox.has_cell());
+  assert!(mailbox.status_has_system_flag());
+  assert_eq!(mailbox.gate.with(|system| (system.len(), system.capacity())), (1, burst_capacity));
+
+  let Some(ManualTask::Run(run)) = executor.pop() else { panic!("the tail should be rescheduled") };
+  assert!(executor.is_empty(), "only one run should be rescheduled");
+  assert!(matches!(run.run(&mut seen, None).outcome, RunOutcome::Idle));
+  assert_eq!(seen, (BURST_SIZE, 1));
+  assert!(!mailbox.has_system_messages());
+  assert!(!mailbox.status_has_system_flag());
+  assert!(executor.is_empty());
+  assert!(Mailbox::try_schedule(&mailbox).is_none());
+
+  let retained_capacity = mailbox.gate.with(|system| system.capacity());
+  assert!(
+    retained_capacity <= MAX_RETAINED_CAPACITY,
+    "empty system queue retained {retained_capacity} slots after draining the tail of the {burst_capacity}-slot batch"
+  );
 }
 
 // A lock that panics when it is taken again while held, so that reaching the
