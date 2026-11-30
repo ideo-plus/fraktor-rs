@@ -224,7 +224,98 @@ fn flush_failure_preserves_the_full_report_and_the_original_error() {
 }
 
 #[test]
-fn failed_clear_restores_old_values_and_keeps_a_new_value_with_the_same_key() {
+fn failed_write_keeps_the_shared_average_gauge() {
+  assert_report_and_clear_shares_the_gauge(Some(FailOnce::WriteAt(0)));
+}
+
+#[test]
+fn failed_flush_keeps_the_shared_average_gauge() {
+  assert_report_and_clear_shares_the_gauge(Some(FailOnce::Flush));
+}
+
+#[test]
+fn successful_clear_reports_the_snapshot_and_removes_the_shared_gauge() {
+  assert_report_and_clear_shares_the_gauge(None);
+}
+
+fn assert_report_and_clear_shares_the_gauge(fault: Option<FailOnce>) {
+  let (writing_tx, writing_rx) = mpsc::channel();
+  let (registered_tx, registered_rx) = mpsc::channel();
+  let output = Output {
+    fail_once: fault,
+    on_write: Some(Box::new(move || {
+      writing_tx.send(()).expect("first write");
+      registered_rx.recv_timeout(DEADLINE).expect("registration finished before writer returned");
+    })),
+    ..Output::default()
+  };
+  let capture = Arc::clone(&output.capture);
+  let kit = Arc::new(MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output)));
+  let same = MetricKey::from_string("same");
+  let original = kit.average_gauge(&same).expect("original gauge");
+  original.add(11);
+  register_average(&kit, "old-only", 22);
+
+  let mut before = Vec::new();
+  ConsoleReporter::new(false).report(&kit.registered_metrics(), &mut before).expect("report before registration");
+  let registering_kit = Arc::clone(&kit);
+  let original_for_writer = original.clone();
+  let registering = std::thread::spawn(move || {
+    writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
+    let again = registering_kit.average_gauge(&same).expect("same gauge during reporting");
+    again.add(33);
+    let during = (original_for_writer.value(), again.value());
+    let late = registering_kit.average_gauge(&MetricKey::from_string("late")).expect("different key");
+    late.add(44);
+    assert_eq!(late.value(), 44.0);
+    registered_tx.send(()).expect("registration completed");
+    (again, during)
+  });
+  kit.report_and_clear_metrics();
+  let (again, during) = registering.join().expect("registration thread");
+  {
+    let mut capture = capture.lock().expect("first capture");
+    match fault {
+      | Some(FailOnce::WriteAt(_)) => assert!(capture.bytes.is_empty() && capture.flushes == 0),
+      | Some(FailOnce::Flush) | None => {
+        assert_eq!(capture.bytes, before);
+        assert_eq!(capture.flushes, 1);
+      },
+    }
+    capture.bytes.clear();
+  }
+
+  assert_eq!(during, (22.0, 22.0), "same-key lookup must share state while the writer is running");
+  assert_eq!((original.value(), again.value()), (22.0, 22.0));
+  if fault.is_none() {
+    assert!(kit.registered_metrics().is_empty());
+    kit.report_metrics().expect("report after successful clear");
+    assert_eq!(capture.lock().expect("empty report").bytes, NL.as_bytes());
+    return;
+  }
+  assert_average(&kit, "same", 22.0);
+  assert_average(&kit, "old-only", 22.0);
+  assert_average(&kit, "late", 44.0);
+  kit.report_metrics().expect("retry report");
+  {
+    let capture = capture.lock().expect("retry capture");
+    let report = std::str::from_utf8(&capture.bytes).expect("metrics output is UTF-8");
+    for (key, value) in [("same", 22), ("old-only", 22), ("late", 44)] {
+      assert!(report.contains(&format!("  {key}{NL}             value = {value}.0{NL}")), "{report}");
+      assert!(report.contains(&format!("  {key}{NL}                avg = {value}.00{NL}")), "{report}");
+    }
+  }
+
+  // The restored registry must retain the same state, even after the report returns.
+  original.add(44);
+  assert_eq!(again.value(), (11.0 + 33.0 + 44.0) / 3.0);
+  assert_average(&kit, "same", again.value());
+  kit.report_and_clear_metrics();
+  assert!(kit.registered_metrics().is_empty());
+}
+
+#[test]
+fn failed_clear_restores_old_values_and_keeps_an_explicit_replacement() {
   for fault in [FailOnce::WriteAt(0), FailOnce::Flush] {
     let kit = assert_failed_clear_keeps_replacement(Some(fault), MetricsKit::report_and_clear_metrics);
     kit.report_and_clear_metrics();
@@ -246,17 +337,22 @@ fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl Fn
       ..Output::default()
     }),
   ));
-  register_average(&kit, "same", 11);
+  let original = kit.average_gauge(&MetricKey::from_string("same")).expect("original gauge");
+  original.add(11);
   register_average(&kit, "old-only", 22);
   let registering_kit = Arc::clone(&kit);
   let registering = std::thread::spawn(move || {
     writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
+    // Explicitly clear before registering a fresh gauge. Ordinary same-key
+    // lookup now has its own tests and must reuse the original gauge.
+    registering_kit.clear_metrics();
     register_average(&registering_kit, "same", 33);
     registered_tx.send(()).expect("new gauge registered");
   });
 
   clear(&kit);
   registering.join().expect("registration thread");
+  assert_eq!(original.value(), 11.0);
   assert_average(&kit, "same", 33.0);
   assert_average(&kit, "old-only", 22.0);
 
