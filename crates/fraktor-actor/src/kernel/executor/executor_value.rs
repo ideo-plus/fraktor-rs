@@ -30,12 +30,16 @@ use alloc::{
 };
 use core::time::Duration;
 
-use portable_atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(target_has_atomic = "64")]
+use portable_atomic::AtomicU64;
+use portable_atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
+#[cfg(not(target_has_atomic = "64"))]
+use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
@@ -65,7 +69,11 @@ use crate::kernel::{
 #[path = "executor_value_test.rs"]
 mod tests;
 
+#[cfg(target_has_atomic = "64")]
 static NEXT_SPAWN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(not(target_has_atomic = "64"))]
+static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
 
 /// The cause name Pekko reports when `Kill` ends an actor.
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
@@ -95,7 +103,14 @@ const ACTOR_LOG_CLASS: i32 = 3;
 
 /// Returns the next number from the counter that names children without a name.
 pub(crate) fn next_spawn_name() -> u64 {
-  NEXT_SPAWN.fetch_add(1, Ordering::Relaxed)
+  #[cfg(target_has_atomic = "64")]
+  {
+    NEXT_SPAWN.fetch_add(1, Ordering::Relaxed)
+  }
+  #[cfg(not(target_has_atomic = "64"))]
+  {
+    NEXT_SPAWN.next()
+  }
 }
 
 /// The cause Pekko throws when a defunct guardian is asked for a child.

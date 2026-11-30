@@ -8,7 +8,7 @@ publish = false
 
 [features]
 default = ["std"]
-std = ["dep:getrandom"]
+std = ["dep:getrandom", "critical-section/std"]
 test-support = []
 
 [dependencies]
@@ -20,6 +20,12 @@ spin = { version = "0.9", default-features = false, features = ["spin_mutex", "o
 # pointer-sized atomics.
 [target.'cfg(not(target_has_atomic = "ptr"))'.dependencies]
 portable-atomic-util = { version = "0.2", default-features = false, features = ["alloc"] }
+
+# The identifier counters (kernel/id_allocator.rs) update inside a critical
+# section only on targets without 64-bit atomics; the final binary provides
+# the section implementation.
+[target.'cfg(not(target_has_atomic = "64"))'.dependencies]
+critical-section = { version = "1.2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
