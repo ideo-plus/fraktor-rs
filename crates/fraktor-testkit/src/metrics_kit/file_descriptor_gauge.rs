@@ -16,7 +16,7 @@
 
 //! A gauge that reads one file descriptor value of this process.
 
-use crate::metrics_kit::console_reporter::FileDescriptorReading;
+use crate::metrics_kit::{console_reporter::FileDescriptorReading, FileDescriptorValue};
 
 #[cfg(all(test, unix))]
 #[path = "file_descriptor_gauge_test.rs"]
@@ -28,18 +28,6 @@ enum FileDescriptorKind {
   Open,
   Max,
   Ratio,
-}
-
-/// The value of a file descriptor gauge: an exact count or limit, or
-/// the ratio of the two.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum FileDescriptorValue {
-  /// The number of open file descriptors.
-  Open(u64),
-  /// The file descriptor limit.
-  Max(u64),
-  /// The ratio of open descriptors to the limit.
-  Ratio(f64),
 }
 
 /// A gauge whose value is read from the operating system when asked.
