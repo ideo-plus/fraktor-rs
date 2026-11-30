@@ -829,12 +829,11 @@ fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions()
   let parent = start_supervisor(
     &mut spec,
     SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
-      let answer = if kind == FailureKind::Initialization || kind == FailureKind::MessageHandling {
-        Directive::Restart
-      } else {
-        Directive::Stop
+      let answer = match kind {
+        | FailureKind::Initialization | FailureKind::MessageHandling => Directive::Restart,
+        | FailureKind::Killed | FailureKind::PostRestart => Directive::Stop,
       };
-      recorded_decisions.lock().unwrap().push((child.clone(), format!("{kind:?}"), answer));
+      recorded_decisions.lock().unwrap().push((child.clone(), kind, answer));
       answer
     }),
   );
@@ -854,16 +853,16 @@ fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions()
   child.tell(Ping, watcher.clone());
   spec.system_mut().run_until_idle();
   assert_eq!(spec.expect_msg_type::<usize>(), 1);
-  assert_eq!(*decisions.lock().unwrap(), [(child.clone(), String::from("Initialization"), Directive::Restart)]);
+  assert_eq!(*decisions.lock().unwrap(), [(child.clone(), FailureKind::Initialization, Directive::Restart)]);
 
   child.tell(DieReply, watcher);
   spec.system_mut().run_until_idle();
   assert_eq!(
     *decisions.lock().unwrap(),
     [
-      (child.clone(), String::from("Initialization"), Directive::Restart),
-      (child.clone(), String::from("MessageHandling"), Directive::Restart),
-      (child.clone(), String::from("PostRestart"), Directive::Stop),
+      (child.clone(), FailureKind::Initialization, Directive::Restart),
+      (child.clone(), FailureKind::MessageHandling, Directive::Restart),
+      (child.clone(), FailureKind::PostRestart, Directive::Stop),
     ],
     "only the initial factory failure may be classified as Initialization"
   );

@@ -3366,7 +3366,7 @@ mod stage4a {
     assert_eq!(asked_for_x.load(Ordering::SeqCst), 1, "`k`'s decider was not asked once for `x`");
     assert_eq!(asked_for_k.load(Ordering::SeqCst), 1, "the function reference's decider was not asked once for `k`");
 
-    let resumes_of = |executor: &super::Executor, child: &ActorRef| -> Vec<bool> {
+    let resumes_of = |executor: &super::Executor, child: &ActorRef| -> Vec<Option<super::RestartCause>> {
       let entry = executor.entry(child).expect("the child is in the table");
       entry
         .mailbox
@@ -3374,13 +3374,17 @@ mod stage4a {
         .1
         .into_iter()
         .filter_map(|message| match message {
-          | super::SystemMessage::Resume { caused_by_failure } => Some(caused_by_failure),
+          | super::SystemMessage::Resume { cause } => Some(cause),
           | _ => None,
         })
         .collect()
     };
-    assert_eq!(resumes_of(&executor, &x), [true], "the perpetrator `x` was not resumed with the cause once");
-    assert_eq!(resumes_of(&executor, &y), [false], "`y`, which did not fail, was resumed with the cause");
+    let causes = resumes_of(&executor, &x);
+    let [Some(cause)] = causes.as_slice() else { panic!("the perpetrator `x` needs one caused Resume: {causes:?}") };
+    assert_eq!(cause.cause_name, "RuntimeException");
+    assert_eq!(cause.message, "the decider fails");
+    let causes = resumes_of(&executor, &y);
+    assert!(matches!(causes.as_slice(), [None]), "`y` must receive one causeless Resume: {causes:?}");
   }
 
   #[test]
@@ -3411,31 +3415,28 @@ mod stage4a {
     y.tell("ping", y.clone());
     system.run_until_idle();
     let trace = SYSTEM_SENDS.take().unwrap();
-    let resumes_for = |child: &ActorRef| -> Vec<String> {
+    let resumes_for = |child: &ActorRef| -> Vec<&Option<super::RestartCause>> {
       trace
         .iter()
-        .filter_map(|(target, message)| {
-          (target == child && matches!(message, SystemMessage::Resume { .. })).then(|| std::format!("{message:?}"))
+        .filter_map(|(target, message)| match message {
+          | SystemMessage::Resume { cause } if target == child => Some(cause),
+          | _ => None,
         })
         .collect()
     };
     let for_x = resumes_for(&x);
     let for_y = resumes_for(&y);
-    let [with_cause] = for_x.as_slice() else { panic!("the failing child must get exactly one Resume: {for_x:?}") };
-    let [without_cause] = for_y.as_slice() else { panic!("the sibling must get exactly one Resume: {for_y:?}") };
-    assert!(
-      without_cause.contains("caused_by_failure: false") || without_cause.contains("cause: None"),
-      "{without_cause}"
-    );
+    let [Some(with_cause)] = for_x.as_slice() else {
+      panic!("the failing child must get one caused Resume: {for_x:?}")
+    };
+    assert!(matches!(for_y.as_slice(), [None]), "the sibling must get one causeless Resume: {for_y:?}");
     let recorded = entries(&log);
     for expected in ["k:pre_start", "x:pre_start", "y:pre_start", "x:ping", "y:ping"] {
       assert!(recorded.iter().any(|event| event == expected), "{recorded:?}");
     }
     assert_eq!(recorded.len(), 5, "Resume must keep the nonfatal instances: {recorded:?}");
-    // Check the payload after verifying that the expected Resume was sent
-    // to each child. This assertion compiles on the old bool-based carrier.
-    assert!(with_cause.contains("direct parent's own failure"), "the cause must travel with Resume: {with_cause}");
-    assert!(!with_cause.contains("outer decider panic"), "{with_cause}");
+    assert_eq!(with_cause.cause_name, "RuntimeException");
+    assert_eq!(with_cause.message, "direct parent's own failure");
   }
 
   #[test]
@@ -4518,7 +4519,7 @@ mod stage4a {
       .map(|message| match message {
         | SystemMessage::Terminate => "Terminate",
         | SystemMessage::Suspend => "Suspend",
-        | SystemMessage::Resume { caused_by_failure: false } => "Resume without a cause",
+        | SystemMessage::Resume { cause: None } => "Resume without a cause",
         | _ => "another message",
       })
       .collect();
@@ -4721,16 +4722,13 @@ mod closed_mailbox_system_messages {
     let (mut executor, _bus, reports) = executor_with_reports();
     let (target, _held) = actor_with_a_closed_mailbox(&mut executor);
 
-    executor.send_system(&target, SystemMessage::Resume { caused_by_failure: false });
+    executor.send_system(&target, SystemMessage::Resume { cause: None });
 
     let seen = reports.lock().unwrap();
     assert_eq!(seen.len(), 1);
     let event = AnyDeadLetter::from_message(&seen[0]).expect("a published dead letter");
     assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
-    assert!(matches!(
-      event.message().downcast_ref::<SystemMessage>(),
-      Some(SystemMessage::Resume { caused_by_failure: false })
-    ));
+    assert!(matches!(event.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Resume { cause: None })));
     assert_eq!(event.sender(), &target);
     assert_eq!(event.recipient(), &target);
     let mut listener = DeadLetterListener::new(DeadLetterSettings::defaults(), executor.dead_letters());
@@ -4775,7 +4773,7 @@ mod closed_mailbox_system_messages {
     executor.send_system(&target, SystemMessage::Terminate);
     executor.send_system(&target, SystemMessage::ChildTerminated { child: child.clone() });
 
-    executor.send_system(&target, SystemMessage::Resume { caused_by_failure: false });
+    executor.send_system(&target, SystemMessage::Resume { cause: None });
 
     let seen = reports.lock().unwrap();
     assert_eq!(seen.len(), 3);
@@ -4852,7 +4850,7 @@ mod closed_mailbox_system_messages {
     owner.tell("late2", sender.clone());
     executor.stop(&owner);
     let mailbox = executor.entry(&owner).expect("the actor is in the table").mailbox.clone();
-    assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).is_ok());
+    assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).is_ok());
 
     executor.run_until_idle();
 
@@ -4895,10 +4893,12 @@ mod closed_mailbox_system_messages {
     }
   }
 
+  fn closed_cause(id: &'static str) -> RestartCause {
+    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into() }
+  }
+
   fn closed_recreate(id: &'static str) -> SystemMessage {
-    SystemMessage::Recreate {
-      cause: RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into() },
-    }
+    SystemMessage::Recreate { cause: closed_cause(id) }
   }
 
   fn check_mixed_stop(fail_hook: bool, send_during_cleanup: bool) {
@@ -4958,8 +4958,13 @@ mod closed_mailbox_system_messages {
       let id = match system {
         | SystemMessage::Create => "Q1",
         | SystemMessage::Suspend => "Q2",
-        | SystemMessage::Resume { caused_by_failure: false } => "R1",
-        | SystemMessage::Resume { caused_by_failure: true } => "R2",
+        | SystemMessage::Resume { cause: None } => "R1",
+        | SystemMessage::Resume { cause: Some(cause) } => {
+          assert_eq!(cause.cause_name, "ClosedMailbox");
+          assert_eq!(cause.cause_type, "&str");
+          assert_eq!(cause.message, "R2");
+          "R2"
+        },
         | SystemMessage::Terminate => "T2",
         | SystemMessage::Recreate { cause } => {
           assert_eq!(cause.cause_name, "ClosedMailbox");
@@ -4997,8 +5002,8 @@ mod closed_mailbox_system_messages {
       owner.tell(text, sender.clone());
     }
     executor.stop(&owner);
-    for caused_by_failure in [false, true] {
-      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure }).is_ok());
+    for cause in [None, Some(closed_cause("R2"))] {
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause }).is_ok());
     }
     assert!(Mailbox::system_send(&mailbox, SystemMessage::Terminate).is_ok());
     executor.run_until_idle();
@@ -5072,7 +5077,7 @@ mod closed_mailbox_system_messages {
     assert!(mailbox.has_system_messages(), "the last child's notification is queued");
     assert!(Mailbox::send(&mailbox, Envelope::new(parent.clone(), Message::new("pending"), parent.clone())).is_ok());
     if with_tail {
-      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).is_ok());
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).is_ok());
     }
     executor.run_until_idle();
 

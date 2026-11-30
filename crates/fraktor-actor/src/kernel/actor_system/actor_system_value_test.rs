@@ -1202,7 +1202,9 @@ fn a_start_failure_is_offered_to_the_decider() {
   let strategy =
     crate::kernel::supervision::SupervisorStrategy::one_for_one(3).with_decider(|_child, failure| match failure {
       | crate::kernel::supervision::FailureKind::Initialization => crate::kernel::supervision::Directive::Restart,
-      | _ => crate::kernel::supervision::Directive::Stop,
+      | crate::kernel::supervision::FailureKind::MessageHandling
+      | crate::kernel::supervision::FailureKind::Killed
+      | crate::kernel::supervision::FailureKind::PostRestart => crate::kernel::supervision::Directive::Stop,
     });
   let child = system.downgrade().spawn_child(
     &parent,
