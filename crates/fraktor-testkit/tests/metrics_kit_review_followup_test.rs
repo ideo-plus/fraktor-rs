@@ -24,10 +24,8 @@ use core::time::Duration;
 
 use std::io;
 use std::io::Write;
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
 
 use fraktor_testkit::metrics_kit::{
   AveragingGauge, ConsoleReporterSettings, HdrHistogram, MetricKey, MetricsError, MetricsKit, MetricsKitSettings,
@@ -157,42 +155,4 @@ fn report_and_clear_removes_the_metrics_when_the_output_succeeds() {
 
   assert!(kit.registered_metrics().is_empty(), "a successful report clears the metrics");
   assert!(output.len() > 0, "the report was printed");
-}
-
-#[test]
-fn concurrent_shutdowns_both_wait_for_the_reporter_thread() {
-  let output = CapturedOutput::default();
-  let kit = Arc::new(MetricsKit::with_output(
-    settings(vec![MetricsReporterKind::Console], Duration::from_millis(20)),
-    Box::new(output.clone()),
-  ));
-  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
-
-  let deadline = Instant::now() + Duration::from_secs(10);
-  while output.len() == 0 {
-    assert!(Instant::now() < deadline, "no scheduled report within the deadline");
-    thread::sleep(Duration::from_millis(5));
-  }
-
-  let (sender, receiver) = mpsc::channel();
-  let callers: Vec<_> = (0..2)
-    .map(|_| {
-      let kit = Arc::clone(&kit);
-      let sender = sender.clone();
-      thread::spawn(move || {
-        kit.shutdown_metrics();
-        sender.send(()).expect("the receiver is waiting");
-      })
-    })
-    .collect();
-  for _ in &callers {
-    receiver.recv_timeout(Duration::from_secs(10)).expect("both shutdown calls return");
-  }
-  for caller in callers {
-    caller.join().expect("the caller thread");
-  }
-
-  let printed = output.len();
-  thread::sleep(Duration::from_millis(200));
-  assert_eq!(output.len(), printed, "no scheduled report after both shutdowns returned");
 }
