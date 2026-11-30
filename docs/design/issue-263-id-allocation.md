@@ -1,6 +1,6 @@
 # #263　割り込みからも使える ID の採番
 
-64 ビットの原子操作を持たないターゲットでは、採番する間だけ critical section に入る。カウンターは用途ごとに独立したまま、各用途の中では ActorSystem をまたいで一意にする。採番のために actor、ref、リストに Arc を足す必要はない。
+64 ビットの原子操作を持たないターゲットでは、採番する間だけ critical section に入る。カウンターは用途ごとに独立し、各用途では ActorSystem 間で共有する。64 ビットの原子操作を持つターゲットでは、ActorRef の ID と無名の子の名前は、各カウンターの生存中に 64 ビットの番号を使い切らない運用を前提に一意となる。採番のために actor、ref、リストに Arc を足す必要はない。
 
 ## 1. 今の形と、割り込みが戻れなくなる条件
 
@@ -32,11 +32,15 @@ embassy adaptor は今後の実装である。現行 CI（`.github/workflows/ci.
 
 ## 3. 採番器と下流のリンク契約
 
-kernel 内の非公開の採番器に初期値を渡し、3 本の static からそれぞれ使う。`cfg(target_has_atomic = "64")` では portable_atomic::AtomicU64 の relaxed な fetch_update と checked_add を使う。その他では critical-section 1.2 を直接の依存にし、`critical_section::Mutex<core::cell::Cell<u64>>` を使う。区間内で旧値を読み、checked_add が成功したときだけ新値を書き、旧値を返す。文字列化、ref の構築、あふれの panic は区間の外で行う。
+kernel 内の非公開の採番器に初期値を渡し、3 本の static からそれぞれ使う。更新前の値を払い出す。元帥の決定に従い、`cfg(target_has_atomic = "64")` では現行の原子操作を維持する。
 
-**枯渇時の規約。** 初稿どおり、全ターゲットで番号の再利用を防ぐ案では、最後に払い出す値は u64::MAX − 1。次回以降は値を変えず panic にする。NEXT_LIST の既存の上限と文言を保ち、NEXT_SPAWN と NEXT_ID は一巡後の再利用を防ぐ。初期値 0 からの成功回数は 2^64 − 1 回なので、実装時に DoubleLinkedList::new の公開説明もこの数に合わせる。
+| ターゲットと用途 | 更新方法 | u64 の上限での振る舞い |
+|---|---|---|
+| native 64 の NEXT_ID・NEXT_SPAWN | `portable_atomic::AtomicU64` の `fetch_add(1, Relaxed)` | MAX を払い出すと内部値が 0 に戻る。次の採番は 0 を再発行するため、各用途で番号を使い切らないことを運用の前提とする |
+| native 64 の NEXT_LIST | 現行の `fetch_update(Relaxed, Relaxed, …)` で `checked_add(1)` を行う | 最後の払い出しは MAX − 1。以後は値を MAX に保ち、既存の文言で panic する |
+| 64 ビット原子操作のないターゲットの 3 用途 | `critical_section::Mutex<core::cell::Cell<u64>>` の区間内で旧値を読み、`checked_add(1)` が成功したときだけ書き戻す | 最後の払い出しは MAX − 1。以後は値を MAX に保ち、区間を出てから panic する。NEXT_LIST の panic 文言は現行どおり |
 
-**ホスト std の選択。** native 64 の NEXT_LIST は現行の checked な fetch_update のままこの規約を満たす。NEXT_ID と NEXT_SPAWN は fetch_add(Relaxed) で一巡する。現行操作を維持する条件は、この 2 用途でカウンターの生存中に枯渇しないことを利用上の前提とし、枯渇時の停止を保証の外に置くこと。fetch_add の返り値を検査しても、MAX の取得と同時に共有値は 0 になり、別スレッドが再発行できる。全幅で枯渇後の再発行を禁じる初稿案を基準とし、ホストでこの前提を許すかは実装前の判断とする。後者を選ぶ場合は、§4 のホストの枯渇試験も対象を NEXT_LIST と critical section 版に限る。
+64 ビット原子操作のないターゲットでは critical-section 1.2 を直接の依存にする。文字列化と ref の構築は区間の外で行う。NEXT_LIST はどちらのターゲットでも、初期値 0 から 2^64 − 1 個のリストを作成できる。実装時に DoubleLinkedList::new の公開説明もこの成功数に合わせる。
 
 反論レビューでの採番ループの実測値を示す。Apple M4 Pro、aarch64-apple-darwin、rustc 1.100.0、portable-atomic 1.15.0 の release ビルドで、各スレッドが同じカウンターを 100 万回更新した。各方式を予熱し、順序を入れ替えて各 7 回測った中央値である。
 
@@ -55,12 +59,12 @@ checked fetch_update は競合時に CAS を再試行しうる。表の値は採
 
 ## 4. 実装の受け入れ条件（Mac 上）
 
-- **std の red**　共有 static を書き換えず、同じ更新操作をするテスト専用の個体を MAX − 1 で初期化する。NEXT_ID と NEXT_SPAWN の現行の fetch_add なら 2 回目も成功する。期待は 1 回目が MAX − 1、2 回目と 3 回目は panic、状態は MAX のまま。NEXT_LIST でも同じ境界を確認する。native 64 ホストの単体テストでは、本番の幅分岐に加えて `cfg(test)` でも critical section 版の本体をコンパイルし、開発依存の `critical-section/std` で提供者を一つ組み込む（助言 C）。両方の製品実装を直接呼び、境界判定をテスト側に複製しない。
+- **ホストでの境界試験（助言 C）。** 用途ごとに、製品の更新操作を使うテスト用の個体を u64::MAX − 1 で初期化する。native 64 の NEXT_ID と NEXT_SPAWN は、3 回の払い出し値が順に MAX − 1、MAX、0 となる。native 64 の NEXT_LIST と critical section 版の 3 用途は、1 回目が MAX − 1、2 回目と 3 回目が panic で、内部値は MAX に留まる。NEXT_LIST の既存の panic 文言も確認する。ホストの単体テストでは `cfg(test)` でも critical section 版の本体をコンパイルし、開発依存の `critical-section/std` で提供者を一つ組み込む。
 - 32 ビットの桁上がりには初期値 0xffff_ffff を使い、次の 2 回が 0xffff_ffff、0x1_0000_0000 になることを確かめる。複数スレッドで 1 個体から採った値を集め、ソートすると初期値からの連番が過不足なく並ぶことも見る。別 system の ref が衝突しないことと、別リストの NodeId を受理しないことは各公開入口から確かめる。
 - **割り込みの順序（助言 D）。** Mac 上の模型で、外側のマスクが解除された状態からスレッドが旧値 n を読み、書き戻す前に同じカウンターを使う IRQ を pending にする。IRQ は保留され、スレッドの払い出し値が n、区間を出てから処理する IRQ の値が n+1 となり、両方が期限内に完了することを確かめる。外側ですでにマスクしていた場合は、内側の release 後も pending のまま、外側の解除後に初めて IRQ が n+1 を受け取る。これで IRQ が先に採番した場合を区別できる。
-- **thumbv7em の最終リンク。** Mac で `cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf` を通したうえで、別の no_std バイナリから `default-features = false` で依存する。開始関数、パニックハンドラー、アロケーターを用意し、開始関数で `core::hint::black_box(DoubleLinkedList::<u8>::new())` を呼んで採番をリンク対象に残す。単一コア Cortex-M の例は `cortex-m` 0.7.10 の `critical-section-single-core` を有効にし、`extern crate cortex_m;` で提供者を組み込む。開始関数名を entry として、下流で `RUSTFLAGS="-C link-arg=--entry=entry" cargo build --release --target thumbv7em-none-eabihf` が成功し、ARM EABI の実行 ELF が得られることを合格条件とする。採番経路の生成コードで acquire、更新、release の順を確認する。インライン化されていれば、マスクと復元の間に更新があることを見る。反論レビューの試作ではこの提供者でリンクが成功した。
+- **thumbv7em の最終リンク。** Mac で `cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf` を通したうえで、別の no_std バイナリから `default-features = false` で依存する。開始関数、パニックハンドラー、アロケーターを用意し、開始関数で `core::hint::black_box(DoubleLinkedList::<u8>::new())` を呼んで採番をリンク対象に残す。単一コア Cortex-M の例は `cortex-m` 0.7.10 の `critical-section-single-core` を有効にし、`extern crate cortex_m;` で提供者を組み込む。開始関数名を entry として、下流で `RUSTFLAGS="-C link-arg=--entry=entry" cargo build --release --target thumbv7em-none-eabihf` が成功し、ARM EABI の実行 ELF が得られることを合格条件とする。採番経路の生成コードで acquire、更新、release の順を確認する。インライン化されていれば、マスクと復元の間に更新があることを見る。反論レビューの試作では、Mac 上でこの提供者を組み込み、静的リンク済みの 32 ビット ARM EABI5 実行 ELF が生成されたことを確認した。
 
-項目 817 に従い、ここで確認するのはホスト上の動作とクロスリンクまでとする。Cortex-M 実機での再入検査、割り込みの保留時間の計測は今回の対象外で、embassy の基盤を待つ必要はない。
+Cortex-M 実機で同じカウンターに IRQ が再入した際に双方の採番が完了するかは、未測定のため未確認である。割り込みの保留時間も未測定である。項目 817 に従い、今回の受け入れ範囲は Mac 上の試験、thumbv7em のクロスリンクと生成コードの確認までとする。
 
 ## 5. Pekko との差の一覧
 
