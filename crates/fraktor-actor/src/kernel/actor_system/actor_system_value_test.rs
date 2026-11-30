@@ -1250,7 +1250,7 @@ fn a_name_is_free_again_after_a_child_that_failed_its_start_stopped() {
 }
 
 #[test]
-#[should_panic(expected = "Actor name [bob] is not unique!")]
+#[should_panic(expected = "actor name [bob] is not unique!")]
 fn weak_spawn_child_with_a_live_name_is_refused() {
   let mut system = system("PekkoCustomSpec");
   let parent = system.actor_of(Props::new(|| NoOp));

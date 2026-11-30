@@ -37,7 +37,7 @@ pub struct InvalidActorNameException {
 impl InvalidActorNameException {
   /// Creates the error for `name` being taken by a live child of the parent.
   pub fn name_taken(name: &str) -> Self {
-    Self { cause: format!("Actor name [{}] is not unique!", name) }
+    Self { cause: format!("actor name [{}] is not unique!", name) }
   }
 
   /// Creates the error for a name that fails validation, carrying the
