@@ -4,7 +4,7 @@
 
 use std::{
   cell::{Cell, RefCell},
-  panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+  panic::{catch_unwind, resume_unwind, set_hook, take_hook, AssertUnwindSafe},
   rc::Rc,
   sync::{mpsc, Mutex, MutexGuard, PoisonError},
   thread,
@@ -76,25 +76,25 @@ pub fn within_deadline(run: impl FnOnce() + Send + 'static) {
 // The read callback runs exactly between the real load and store operations.
 pub fn assert_irq_order(
   outer_mask: bool,
-  take_with_read_probe: impl FnOnce(&mut dyn FnMut(u64)) -> u64,
+  take_with_read_probe: impl FnOnce(Box<dyn FnOnce(u64)>) -> u64,
   irq_take: impl FnOnce() -> u64 + 'static,
 ) {
   let irq_value = Rc::new(Cell::new(None));
+  let probe_value = Rc::clone(&irq_value);
   let irq_result = Rc::clone(&irq_value);
-  let mut handler: Option<Box<dyn FnOnce()>> = Some(Box::new(move || irq_result.set(Some(irq_take()))));
+  let handler: Box<dyn FnOnce()> = Box::new(move || irq_result.set(Some(irq_take())));
 
   assert!(!masked());
   assert!(!pending());
   let take = || {
-    let thread_value = take_with_read_probe(&mut |old| {
+    let thread_value = take_with_read_probe(Box::new(move |old| {
       assert_eq!(old, START);
-      let irq = handler.take().expect("the read probe must run once");
-      PENDING.with(|pending| *pending.borrow_mut() = Some(irq));
+      PENDING.with(|pending| *pending.borrow_mut() = Some(handler));
       dispatch();
       assert!(masked(), "the read and pending IRQ must be inside the section");
       assert!(pending());
-      assert_eq!(irq_value.get(), None);
-    });
+      assert_eq!(probe_value.get(), None);
+    }));
     assert_eq!(thread_value, START);
   };
 
@@ -112,4 +112,31 @@ pub fn assert_irq_order(
   assert!(!masked(), "the original unmasked state must be restored");
   assert_eq!(irq_value.get(), Some(0x1_0000_0000));
   assert!(!pending());
+}
+
+// One test in the isolated model executable owns the process-wide panic hook.
+// The hook observes the mask before unwinding can release a guard.
+pub fn assert_panic_restores_mask(take: impl Fn() -> u64, read: impl Fn() -> u64, purpose: &str) {
+  thread_local! {
+    static MASK_AT_PANIC: Cell<Option<bool>> = const { Cell::new(None) };
+  }
+
+  let verify = |outer_mask| {
+    let previous_hook = take_hook();
+    MASK_AT_PANIC.with(|seen| seen.set(None));
+    set_hook(Box::new(|_| MASK_AT_PANIC.with(|seen| seen.set(Some(masked())))));
+    let panic = catch_unwind(AssertUnwindSafe(&take));
+    set_hook(previous_hook);
+
+    panic.expect_err("allocation at MAX must panic");
+    let observed = MASK_AT_PANIC.with(Cell::take);
+    assert_eq!(observed, Some(outer_mask), "{purpose}: mask when the panic starts");
+    assert_eq!(masked(), outer_mask, "{purpose}: mask after catching the panic");
+    assert_eq!(read(), u64::MAX, "{purpose}: counter after the panic");
+  };
+
+  assert!(!masked());
+  verify(false);
+  critical_section::with(|_| verify(true));
+  assert!(!masked());
 }

@@ -36,4 +36,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
 fraktor-testkit = { path = "../fraktor-testkit" }

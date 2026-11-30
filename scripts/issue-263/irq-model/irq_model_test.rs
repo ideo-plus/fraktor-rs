@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#![cfg(test)]
+
+use std::rc::Rc;
+
+#[path = "../../../crates/fraktor-actor/src/kernel/id_allocator.rs"]
+mod id_allocator;
+#[path = "../irq.rs"]
+mod irq;
+
+use id_allocator::{tests::with_read_probe, IdAllocator};
+
+fn irq_order(outer_mask: bool, take: fn(&IdAllocator) -> u64) {
+  irq::within_deadline(move || {
+    let allocator = Rc::new(IdAllocator::new(irq::START));
+    let interrupt_allocator = Rc::clone(&allocator);
+    irq::assert_irq_order(
+      outer_mask,
+      |probe| with_read_probe(&allocator, probe, || take(&allocator)),
+      move || take(&interrupt_allocator),
+    );
+  });
+}
+
+#[test]
+fn actor_id_irq_runs_after_release() {
+  irq_order(false, IdAllocator::next);
+}
+
+#[test]
+fn actor_id_irq_stays_pending_under_an_outer_mask() {
+  irq_order(true, IdAllocator::next);
+}
+
+#[test]
+fn spawn_name_irq_runs_after_release() {
+  irq_order(false, IdAllocator::next);
+}
+
+#[test]
+fn spawn_name_irq_stays_pending_under_an_outer_mask() {
+  irq_order(true, IdAllocator::next);
+}
+
+#[test]
+fn list_id_irq_runs_after_release() {
+  irq_order(false, IdAllocator::next_list);
+}
+
+#[test]
+fn list_id_irq_stays_pending_under_an_outer_mask() {
+  irq_order(true, IdAllocator::next_list);
+}
+
+#[test]
+fn exhaustion_panics_after_the_section_restores_the_prior_mask() {
+  let uses = [
+    ("actor IDs", IdAllocator::next as fn(&IdAllocator) -> u64),
+    ("spawn names", IdAllocator::next),
+    ("list IDs", IdAllocator::next_list),
+  ];
+  for (purpose, take) in uses {
+    let allocator = IdAllocator::new(u64::MAX);
+    irq::assert_panic_restores_mask(|| take(&allocator), || allocator.current_value(), purpose);
+  }
+}

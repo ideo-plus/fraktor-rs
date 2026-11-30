@@ -25,46 +25,39 @@ counter passed the 32-bit carry and the four-thread test across the carry. An
 actor at the same path in each of two systems received a distinct ref. Each list
 rejected the other list's NodeId.
 
-## Bind the assertions to the new allocator
+## Integrated host tests
 
-The host critical-section assertions and IRQ model compile. Their product checks
-require the private allocator and the read hook below. There is no behavioral
-red or green for these cases on the two baseline revisions.
+```sh
+bash scripts/issue-263/native.sh HEAD
+cargo test --locked -p fraktor-actor --lib kernel::tests::
+cargo test --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml
+```
 
-- In the allocator's host unit tests, compile the production critical-section
-  backend under `cfg(test)` and enable `critical-section/std` as a dev-dependency.
-  Bind `critical::assert_critical_section` once per purpose to an isolated,
-  seedable instance, the corresponding production allocation and panic path,
-  and a read-only state probe. Keep the three native assertions in `checks.rs`
-  bound to seedable instances of the native production operations as well.
-  The checked cases require two panics, exact MAX after each, the existing list
-  panic text, carry, and an exact sorted sequence under contention. Retain the
-  tests in `public.rs` through the normal library entry points.
-- Use `irq.rs` in a separate host test executable with
-  `critical-section/restore-state-bool` and the model provider as the sole
-  implementation. Compile the same allocator source in this executable, for
-  example via `#[path]` with the same `cfg(test)` backend. Expose a test-only
-  callback immediately after the actual read and before the store in the
-  common production update. For each purpose and each outer mask state, run
-  `assert_irq_order` inside `within_deadline` on a fresh instance seeded to
-  `irq::START`. Pass the instrumented normal take and an uninstrumented take
-  from the same instance. The IRQ closure owns a handle to that instance so it
-  can run during modeled release. The provider dispatches a pending IRQ as it
-  restores the unmasked state. With an outer mask, the model requires the IRQ
-  to stay pending until the outer release. Both cases require thread value n
-  and IRQ value n+1. The five-second deadline bounds the test. In the same
-  isolated provider executable, a panic hook can inspect the mask at panic
-  onset to verify overflow is reported after inner release, before unwinding
-  could restore the mask.
+The host unit tests compile the production critical-section allocator under
+`cfg(test)` and link the `critical-section/std` dev-dependency. Each of the
+three purposes runs the fixed assertions against isolated counters created by
+`IdAllocator::new` and allocated by the corresponding `next` or `next_list`
+entry point. The assertions check two panics, MAX after each, the existing list
+panic text, 32-bit carry and an exact sorted sequence under contention. A
+separate test verifies that the one-shot read probe selects the intended counter.
+
+The IRQ model compiles the same allocator source in a separate executable with
+its own provider. A test-only hook runs immediately after the allocator reads
+the counter. The model holds the IRQ pending and dispatches it when the mask
+clears. The six cases cover all three purposes with and without an outer mask.
+They require thread value n and IRQ value n+1 within five seconds. A seventh
+test checks the mask at panic onset and after catching the panic for all three
+purposes, with and without an outer mask. The two baseline revisions lack the
+allocator and have no host behavioral result for these cases.
 
 ## ARM type check, final link and code generation
 
 ```sh
-bash scripts/issue-263/arm.sh baseline
 bash scripts/issue-263/arm.sh required
 ```
 
-On both baselines, `cargo check` for `thumbv7em-none-eabihf` without default
+In `baseline` mode on the two original revisions, `cargo check` for
+`thumbv7em-none-eabihf` without default
 features passed with existing warnings. The downstream fixture produced
 statically linked 32-bit ARM EABI5 executable ELF files with and without
 the Cortex-M provider. The disassembly of `entry` showed the `NEXT_LIST`
@@ -73,11 +66,12 @@ The provider symbols were absent from the linked baseline ELF. The `required`
 check was red on the candidate because the provider-free executable still
 linked.
 
-After implementation, `required` checks for a valid ELF with the provider and
-both undefined `_critical_section_1_0_acquire` and `_critical_section_1_0_release`
-without it. Complete the code-generation check in `target/issue-263-arm/provider.dis`
-and `provider.sym`. Trace `entry` to the actual `NEXT_LIST` read and store.
-Check acquire before the read and release after the store, or their inlined
-PRIMASK save, mask and restore sequence. On overflow, check that the
-panic path follows release. Generated code for this new path is pending.
+On the integrated revision, `required` produced a static ARM EABI5 executable
+with the provider. Without the provider, the link failed on both
+`_critical_section_1_0_acquire` and `_critical_section_1_0_release`. The listing
+in `target/issue-263-arm/provider.dis` shows `entry` calling `IdAllocator::next_list`
+on `NEXT_LIST`. The success path acquires, loads both words, checks and stores
+the incremented value, then releases. The exhaustion path releases before
+calling `panic_fmt`. The provider saves PRIMASK and masks IRQs on acquire,
+then restores the saved PRIMASK on release.
 Cortex-M hardware progress and interrupt latency are outside this test scope.

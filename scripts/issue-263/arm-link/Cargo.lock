@@ -69,6 +69,7 @@ checksum = "361a90feb7004eca4019fb28352a9465666b24f840f5c3cddf0ff13920590b89"
 name = "fraktor-actor"
 version = "0.0.0"
 dependencies = [
+ "critical-section",
  "portable-atomic",
  "portable-atomic-util",
  "spin",
