@@ -3146,6 +3146,180 @@ mod stage4a {
     assert!(!system.is_actor_terminated(&child));
   }
 
+  struct InlineResumeLeaf {
+    instance: usize,
+    log: Log,
+  }
+
+  impl InlineResumeLeaf {
+    fn record(&self, event: &str) {
+      self.log.lock().unwrap().push(std::format!("{event}({})", self.instance));
+    }
+  }
+
+  impl Actor for InlineResumeLeaf {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if message == "fail" {
+        panic!("inline child receive failed");
+      }
+      self.record("answered");
+    }
+
+    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _: &(dyn core::any::Any + Send)) {
+      self.record("pre_restart");
+      self.post_stop_with_context(context);
+    }
+
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+      self.record("post_restart");
+      if self.instance == 2 {
+        panic!("inline child post_restart failed");
+      }
+    }
+
+    fn post_stop(&mut self) {
+      self.record("post_stop");
+    }
+  }
+
+  #[test]
+  fn issue301_inline_resume_restarts_a_fatal_child_for_its_own_failure() {
+    use crate::kernel::actor::Logging::{Error, LogEvent};
+
+    let mut system = with_catcher("FatalChildInlineResume");
+    let log = new_log();
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&errors);
+    let listener = system.function_ref("errors", move |_: &ActorRef, message: Message| {
+      if let Some(error) = message.downcast_ref::<Error>() {
+        observed.lock().unwrap().push((error.cause_name().map(String::from), String::from(error.message())));
+      }
+    });
+    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap();
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&decisions);
+    let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, _| {
+      let first = {
+        let mut decisions = observed.lock().unwrap();
+        let first = decisions.is_empty();
+        decisions.push(child.clone());
+        first
+      };
+      if first {
+        Directive::Restart
+      } else {
+        panic!("inline decider panicked");
+      }
+    });
+    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let instances = AtomicUsize::new(0);
+    let recorded = Arc::clone(&log);
+    let child = system.downgrade().spawn_child(
+      &parent,
+      Props::new(move || InlineResumeLeaf {
+        instance: instances.fetch_add(1, Ordering::SeqCst) + 1,
+        log: Arc::clone(&recorded),
+      }),
+      Some("child"),
+      strategy,
+    );
+    child.tell("ping", child.clone());
+    system.run_until_idle();
+    assert_eq!(entries(&log), ["answered(1)"]);
+
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    child.tell("fail", child.clone());
+    child.tell("ping", child.clone());
+    system.run_until_idle();
+    let messages = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(
+      *decisions.lock().unwrap(),
+      [child.clone(), child.clone()],
+      "the inline decider must see the restart failure before it can panic and issue Resume"
+    );
+    let resumes: Vec<_> = messages
+      .iter()
+      .filter_map(|(target, message)| {
+        (target == &child && matches!(message, SystemMessage::Resume { .. })).then(|| std::format!("{message:?}"))
+      })
+      .collect();
+    let [resume] = resumes.as_slice() else { panic!("expected one caused Resume for the same child: {resumes:?}") };
+    // Match the payload through Debug so the red compiles before Resume
+    // gains the cause field. The decider panic is a separate log event.
+    assert!(resume.contains("PostRestartException") && resume.contains("inline child post_restart failed"), "{resume}");
+    assert!(!resume.contains("inline decider panicked"), "{resume}");
+    let errors = errors.lock().unwrap();
+    assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
+      && message == "inline child post_restart failed"));
+    assert!(errors
+      .iter()
+      .any(|(cause, message)| cause.as_deref() == Some("RuntimeException") && message == "inline decider panicked"));
+    assert!(!system.is_actor_terminated(&child));
+    assert_eq!(
+      entries(&log),
+      ["answered(1)", "pre_restart(1)", "post_stop(1)", "post_restart(2)", "post_restart(3)", "answered(3)",]
+    );
+  }
+
+  #[test]
+  fn issue301_inline_resume_preserves_nonfatal_and_missing_instance_paths() {
+    let mut system = with_catcher("InlineResumeWithoutInstance");
+    let log = new_log();
+    let recorded = Arc::clone(&log);
+    let attempts = AtomicUsize::new(0);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let child = system.downgrade().spawn_child(
+      &parent,
+      Props::new(move || {
+        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+          panic!("child construction failed before creating an instance");
+        }
+        Node::new("retried", &recorded)
+      }),
+      Some("child"),
+      panicking_decider(&asked),
+    );
+
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    system.run_until_idle();
+    let messages = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(!messages
+      .iter()
+      .any(|(target, message)| target == &child && matches!(message, SystemMessage::Resume { .. })));
+    assert!(!system.is_actor_terminated(&child));
+
+    let live = system.downgrade().spawn_child(
+      &parent,
+      Node::new("live", &log).failing_on("boom").props(),
+      Some("live"),
+      panicking_decider(&asked),
+    );
+    system.run_until_idle();
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    live.tell("boom", live.clone());
+    live.tell("ping", live.clone());
+    system.run_until_idle();
+    let messages = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(entries(&log), ["live:pre_start", "live:ping"], "nonfatal Resume must keep the same instance");
+    let resumes: Vec<_> = messages
+      .into_iter()
+      .filter_map(|(target, message)| {
+        (target == live && matches!(message, SystemMessage::Resume { .. })).then_some(message)
+      })
+      .collect();
+    let [resume] = resumes.as_slice() else { panic!("the live child must be sent exactly one caused Resume") };
+
+    // A received Resume still retries Create, even though the failed-start
+    // cell's own inline decider did not send one.
+    system.executor_for_test().lock().send_system(&child, resume.clone());
+    child.tell("ping", child.clone());
+    system.run_until_idle();
+    assert_eq!(entries(&log), ["live:pre_start", "live:ping", "retried:pre_start", "retried:ping"]);
+  }
+
   #[test]
   fn a_resume_after_a_failure_carries_the_cause_to_the_perpetrator_child_only() {
     // Design 11.13.7, the `Resume` row, and 11.13.18 item 9.5: Pekko v2.0.0's

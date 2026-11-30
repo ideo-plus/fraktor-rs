@@ -728,3 +728,90 @@ fn factory_failure_on_restart_stops_the_previous_instance_again() {
   assert_eq!(child_errors[1].cause_name.as_deref(), Some("PostRestartException"));
   assert!(child_errors[1].message.contains("factory failed before returning instance 2"));
 }
+
+#[test]
+fn issue301_custom_stop_is_the_parents_second_decision() {
+  let decisions = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&decisions);
+  let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
+    let mut decisions = recorded.lock().unwrap();
+    let directive = if decisions.is_empty() { Directive::Restart } else { Directive::Stop };
+    decisions.push((child.clone(), format!("{kind:?}"), directive));
+    directive
+  });
+  let mut scenario = PostRestartFailure::run(strategy);
+  scenario.assert_terminated_once();
+  assert_eq!(
+    *decisions.lock().unwrap(),
+    [
+      (scenario.child.clone(), String::from("MessageHandling"), Directive::Restart),
+      (scenario.child.clone(), String::from("PostRestart"), Directive::Stop),
+    ],
+    "the parent must explicitly stop the same child after its second failure"
+  );
+  assert_eq!(
+    *scenario.hooks.lock().unwrap(),
+    [RestartHook::BeforeRestart(1), RestartHook::Stop(1), RestartHook::AfterRestart(2), RestartHook::Stop(2)]
+  );
+  scenario.assert_supervision_error();
+}
+
+#[test]
+fn issue301_exhausted_restart_permission_stops_the_second_instance() {
+  let decisions = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&decisions);
+  let strategy = SupervisorStrategy::one_for_one(1).with_decider(move |child, _| {
+    recorded.lock().unwrap().push(child.clone());
+    Directive::Restart
+  });
+  let mut scenario = PostRestartFailure::run(strategy);
+  scenario.assert_terminated_once();
+  assert!(
+    scenario.hooks.lock().unwrap().starts_with(&[
+      RestartHook::BeforeRestart(1),
+      RestartHook::Stop(1),
+      RestartHook::AfterRestart(2),
+    ]),
+    "the permitted first Restart must reach instance 2"
+  );
+  assert_eq!(
+    *decisions.lock().unwrap(),
+    [scenario.child.clone(), scenario.child.clone()],
+    "the parent must ask its decider about the second failure before applying the exhausted limit"
+  );
+  assert_eq!(
+    *scenario.hooks.lock().unwrap(),
+    [RestartHook::BeforeRestart(1), RestartHook::Stop(1), RestartHook::AfterRestart(2), RestartHook::Stop(2)],
+    "the exhausted limit must stop instance 2 without restarting it"
+  );
+  scenario.assert_supervision_error();
+}
+
+#[test]
+fn issue301_user_guardian_default_stop_runs_the_installed_instances_hook() {
+  let mut spec = FraktorSpec::new("GuardianPostRestartFailureSpec");
+  let errors = subscribe_errors(spec.system_mut());
+  let hooks = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&hooks);
+  let instances = AtomicUsize::new(0);
+  let child = spec.system_mut().actor_of(Props::new(move || FailsSecondPostRestart {
+    instance: instances.fetch_add(1, Ordering::SeqCst) + 1,
+    hooks: Arc::clone(&recorded),
+  }));
+  let watcher = spec.test_actor();
+  spec.system_mut().watch(&watcher, &child);
+  child.tell(Ping, watcher.clone());
+  spec.system_mut().run_until_idle();
+  assert_eq!(spec.expect_msg_type::<usize>(), 1);
+  child.tell(DieReply, watcher);
+  spec.system_mut().run_until_idle();
+  let mut scenario = PostRestartFailure { spec, child, hooks, errors };
+  scenario.assert_terminated_once();
+  assert!(!scenario.spec.system().is_terminated(), "/user stays up after deciding the child's failure");
+  assert_eq!(
+    *scenario.hooks.lock().unwrap(),
+    [RestartHook::BeforeRestart(1), RestartHook::Stop(1), RestartHook::AfterRestart(2), RestartHook::Stop(2)],
+    "the /user default Stop must run post_stop on instance 2"
+  );
+  scenario.assert_supervision_error();
+}

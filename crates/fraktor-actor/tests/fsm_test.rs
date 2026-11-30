@@ -809,6 +809,148 @@ fn a_failed_restart_leaves_only_the_timer_the_old_instance_left_with_the_reason_
   assert_eq!(world.dead_letters(), [DEAD_LETTERS_NAME], "the new instance's s fired after the failed restart");
 }
 
+const RESTART_TIMER: &str = "PoisonPill";
+const RESTART_TIMER_DELAY: Duration = Duration::from_millis(300);
+
+fn numbered_restart_fsm(log: &Log, number: usize) -> Fsm<u8, u32> {
+  let mut fsm = reason_machine(log.clone());
+  let log = log.clone();
+  fsm.on_transition_with_view(move |_: &mut ActorContext<'_>, view: &FsmView<u8>, _: &u8, _: &u8| {
+    log.lock().unwrap().push(format!("initial transition({number})"));
+    if number == 2 {
+      view.start_single_timer("restart-instance-2", Message::new(RESTART_TIMER), RESTART_TIMER_DELAY);
+    }
+  });
+  fsm
+}
+
+// A single named timer in this fixture uses PoisonPill so its original
+// payload remains observable in DeadLetter after the target is gone.
+fn observe_restart_timer(world: &mut World, target: &ActorRef) -> Arc<AtomicUsize> {
+  let seen = Arc::new(AtomicUsize::new(0));
+  let recorded = Arc::clone(&seen);
+  let target = target.clone();
+  let listener = world.system.function_ref("restart-timer", move |_: &ActorRef, message: Message| {
+    if message
+      .downcast_ref::<DeadLetter>()
+      .is_some_and(|letter| letter.recipient() == &target && letter.message() == RESTART_TIMER)
+    {
+      recorded.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+  seen
+}
+
+struct FailClockRead {
+  clock: ManualClock,
+  reads_until_failure: Arc<Mutex<usize>>,
+}
+
+impl Clock for FailClockRead {
+  fn monotonic(&self) -> Duration {
+    let fail = {
+      let mut reads = self.reads_until_failure.lock().unwrap();
+      let fail = *reads == 1;
+      *reads = reads.saturating_sub(1);
+      fail
+    };
+    assert!(!fail, "injected failure after the new FSM's timer was reserved");
+    self.clock.monotonic()
+  }
+}
+
+#[test]
+fn issue301_uninstalled_fsm_leaves_its_reserved_timer_to_dead_letters() {
+  let mut world = World::new();
+  let reads_until_failure = Arc::new(Mutex::new(0));
+  world.system.set_clock(Arc::new(FailClockRead {
+    clock: world.clock.clone(),
+    reads_until_failure: Arc::clone(&reads_until_failure),
+  }));
+  let arming = Arc::clone(&reads_until_failure);
+  let instances = AtomicUsize::new(0);
+  let actor = world.spawn(
+    move |log| {
+      let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
+      let mut fsm = numbered_restart_fsm(&log, number);
+      if number == 2 {
+        let arming = Arc::clone(&arming);
+        fsm.on_transition(move |_: &mut ActorContext<'_>, _: &u8, _: &u8| {
+          // Let the valid named timer reach the index normally. Fail the
+          // later clock read for a valid state timeout, outside the callback.
+          *arming.lock().unwrap() = 2;
+        });
+        fsm.when_with_state_timeout(1, Some(Duration::from_secs(1)), |_, _, _, _| None);
+      }
+      fsm
+    },
+    restarting(),
+  );
+  let timer = observe_restart_timer(&mut world, &actor);
+  assert_eq!(world.lines("initial transition"), ["initial transition(1)"]);
+
+  world.send(&actor, "fail");
+  assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);
+  assert_eq!(*reads_until_failure.lock().unwrap(), 0, "the injected initialization failure was reached");
+  assert!(world.system.is_actor_terminated(&actor));
+  assert_eq!(timer.load(Ordering::SeqCst), 0);
+  world.advance(RESTART_TIMER_DELAY);
+  world.advance(RESTART_TIMER_DELAY);
+  assert_eq!(timer.load(Ordering::SeqCst), 1, "the uninstalled instance's reserved timer must reach dead letters once");
+}
+
+struct NumberedRestartWrapper {
+  machine: Fsm<u8, u32>,
+  number: usize,
+  log: Log,
+}
+
+impl Actor for NumberedRestartWrapper {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.machine.pre_start(context);
+    if self.number == 2 {
+      panic!("instance 2 wrapper fails after FSM startup returned");
+    }
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.machine.receive(context, message);
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.log.lock().unwrap().push(format!("wrapper post_stop({})", self.number));
+    self.machine.post_stop_with_context(context);
+  }
+}
+
+#[test]
+fn issue301_installed_fsm_wrapper_stops_and_cancels_its_reserved_timer() {
+  let mut world = World::new();
+  let log = world.log.clone();
+  let instances = AtomicUsize::new(0);
+  let actor = world.spawn_props(
+    Props::new(move || {
+      let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
+      NumberedRestartWrapper { machine: numbered_restart_fsm(&log, number), number, log: log.clone() }
+    }),
+    restarting(),
+  );
+  let timer = observe_restart_timer(&mut world, &actor);
+
+  world.send(&actor, "fail");
+  assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);
+  assert!(world.system.is_actor_terminated(&actor));
+  world.advance(RESTART_TIMER_DELAY);
+  world.advance(RESTART_TIMER_DELAY);
+  assert_eq!(timer.load(Ordering::SeqCst), 0, "instance 2's timer must be cancelled");
+  assert_eq!(
+    world.lines("wrapper post_stop"),
+    ["wrapper post_stop(1)", "wrapper post_stop(2)"],
+    "cancelling the reserved timer must come from the installed wrapper's final hook"
+  );
+}
+
 // 5 (`TestFsmRef`): `set_state` into a missing state runs `terminate` as a
 // transition from inside does, with the same stop reason.
 #[test]
