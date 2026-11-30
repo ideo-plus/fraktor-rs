@@ -653,3 +653,78 @@ fn a_system_built_with_new_on_the_channel_boundary_publishes_a_pre_restart_excep
   let expected = pre_restart_text(&dying, type_name::<&str>(), Some(type_name::<DieReply>()));
   assert_eq!(pre_restart[0].cause_message.as_deref(), Some(expected.as_str()));
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum FactoryRestartEvent {
+  FactoryAttempt(usize),
+  PostStop(usize),
+}
+
+struct FactoryRestartLeaf {
+  instance: usize,
+  events: Arc<Mutex<Vec<FactoryRestartEvent>>>,
+}
+
+impl Actor for FactoryRestartLeaf {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<Ping>() {
+      context.sender().tell(self.instance, context.self_ref());
+    } else if message.is::<DieReply>() {
+      panic!("receive failure before factory restart");
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.events.lock().unwrap().push(FactoryRestartEvent::PostStop(self.instance));
+  }
+}
+
+#[test]
+fn factory_failure_on_restart_stops_the_previous_instance_again() {
+  let mut spec = FraktorSpec::new("FactoryRestartFailureSpec");
+  let errors = subscribe_errors(spec.system_mut());
+  let parent = start_supervisor(&mut spec, SupervisorStrategy::default_strategy());
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let recorded_events = Arc::clone(&events);
+  let attempts = AtomicUsize::new(0);
+  let child = start_child(
+    &mut spec,
+    &parent,
+    Props::new(move || {
+      let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+      recorded_events.lock().unwrap().push(FactoryRestartEvent::FactoryAttempt(attempt));
+      if attempt == 2 {
+        panic!("factory failed before returning instance 2");
+      }
+      FactoryRestartLeaf { instance: attempt, events: Arc::clone(&recorded_events) }
+    }),
+  );
+  let watcher = spec.test_actor();
+  spec.system_mut().watch(&watcher, &child);
+  child.tell(Ping, watcher.clone());
+  spec.system_mut().run_until_idle();
+  assert_eq!(spec.expect_msg_type::<usize>(), 1);
+
+  child.tell(DieReply, watcher);
+  spec.system_mut().run_until_idle();
+  let terminated = spec.expect_msg_type::<Terminated>();
+  assert_eq!(terminated.target(), &child);
+  assert!(terminated.existence_confirmed());
+  spec.test_kit_mut().expect_no_message(Duration::ZERO);
+
+  use FactoryRestartEvent::{FactoryAttempt, PostStop};
+  // The first stop hook comes from the default pre_restart. The factory
+  // never installs instance 2, so final termination runs instance 1's hook.
+  assert_eq!(
+    *events.lock().unwrap(),
+    [FactoryAttempt(1), PostStop(1), FactoryAttempt(2), PostStop(1)],
+    "the default Stop must run the previous instance's final post_stop"
+  );
+  let errors = errors.lock().unwrap();
+  let source = child.path().to_string();
+  let child_errors: Vec<_> = errors.iter().filter(|error| error.log_source == source).collect();
+  assert_eq!(child_errors.len(), 2, "{child_errors:?}");
+  assert_eq!(child_errors[0].cause_name.as_deref(), Some("RuntimeException"));
+  assert_eq!(child_errors[1].cause_name.as_deref(), Some("PostRestartException"));
+  assert!(child_errors[1].message.contains("factory failed before returning instance 2"));
+}
