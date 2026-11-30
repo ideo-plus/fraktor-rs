@@ -441,7 +441,7 @@ impl<C: MailboxCell> Mailbox<C> {
   /// open and drops it once the mailbox has closed.
   pub(crate) fn process_all_system_messages(&self, cell: &mut C, env: &mut C::Env) {
     loop {
-      // With the flag down there is no drain to take: one load, no lock.
+      // Return without locking the system queue.
       if self.status.is_closed() || !self.status.has_system_messages() {
         return;
       }
@@ -496,12 +496,8 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 }
 
-// Holds the unhandled tail of one system drain while its messages are
-// invoked, outside every lock. Dropping the guard while a call unwinds
-// out of the drain restores the tail ahead of newer arrivals when the
-// mailbox is still open, so the attempted message alone is consumed and
-// the rest keep their order for the next run; a mailbox that has closed
-// takes nothing back, and the tail drops here, outside the gate.
+// On unwind, restore the unhandled tail in FIFO order while open.
+// If closed, drop the tail outside the gate.
 struct SystemBatchGuard<'a, C: MailboxCell> {
   mailbox: &'a Mailbox<C>,
   batch: VecDeque<SystemMessage>,
