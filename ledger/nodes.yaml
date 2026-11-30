@@ -2711,7 +2711,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 未処理の警告のケースは文面を path の形で固め、原典の Actor[...] の包みとの差（#318）を隠している。別の系の購読者は停止後も自動では外れない（#449）
+    reason: 未処理メッセージの Debug 本文は #318 で原典と一致した。原典137行のケースは送信元クラスも比較するが、移植はその比較を行わない（#508）。別の系の購読者は停止後も自動では外れない（#449）。
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
@@ -2729,7 +2729,7 @@ nodes:
     tests_not_counted:
     - test: an_event_stream_must_be_able_to_log_unhandled_messages
       kind: deferred
-      reason: "#318 未処理メッセージのログで送り手を path と照合しており、原典の Actor[...] 表記を検証していない。"
+      reason: "#508 原典143–148行は deadLetters.getClass を含む Debug を値比較する。移植の Debug は固定の整数クラスを発行し、テストは型・レベル・送信元パス・本文を照合する。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
@@ -3462,7 +3462,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: root・user・system guardian の警告3件は接頭辞だけを照合し、送り手とメッセージを含む原典の全文を検証していない（#318）。
+    reason: 原典133行の、同じアドレスのアクターを並行に生成するケースが未移植。
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-terminated', 'event-filter', 'await-assert']
     premise_flags: []
@@ -3471,22 +3471,13 @@ nodes:
     coverage: approx
   cases:
     total: 8
-    ported: 4
-    passing: 4
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/local_actor_ref_provider_spec.rs
     tests_not_counted:
-    - test: root_guardian_reports_messages_it_does_not_handle_as_unhandled
-      kind: deferred
-      reason: "#318 root guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
-    - test: user_guardian_reports_messages_it_does_not_handle_as_unhandled
-      kind: deferred
-      reason: "#318 user guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
-    - test: system_guardian_reports_messages_it_does_not_handle_as_unhandled
-      kind: deferred
-      reason: "#318 system guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
     - test: rejects_a_null_actor_name_with_a_suitable_message
       kind: split
       reason: "原典167行の malformed names は rejects_malformed_actor_names_with_suitable_messages で計上する（#225 設計表）。"

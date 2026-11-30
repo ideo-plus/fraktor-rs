@@ -123,12 +123,12 @@ impl Input {
     }
   }
 
-  /// The text the warning gives for this input: the `Debug` form of
-  /// `Message`, which quotes a string and names no value for an unknown type.
+  /// The text the warning gives for this input. Strings appear as sent, and
+  /// unknown payloads keep the message's fallback text.
   fn warning_form(&self) -> String {
     match self {
       | Input::Number(value) => format!("{value}"),
-      | Input::Text(text) => format!("{text:?}"),
+      | Input::Text(text) => text.to_string(),
       | Input::Unknown(_) => String::from("<message of an unknown type>"),
     }
   }
@@ -236,7 +236,7 @@ fn unhandled_is_reported_as_a_warning_to_the_event_sink() {
       input.tell(&empty, sender);
       expected.push((
         empty.path().to_string(),
-        format!("unhandled message from {}: {}", sender.path(), input.warning_form()),
+        format!("unhandled message from Actor[{}]: {}", sender.path(), input.warning_form()),
       ));
     }
   }
