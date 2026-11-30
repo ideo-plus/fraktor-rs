@@ -33682,6 +33682,7 @@ nodes:
   goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorRefSpec.scala
   name: testkit:TestActorRefSpec
+  # #499 が未達。自己セルへの直接受信による状態変更を、外側の受信が呼び出し直後に観測できること。
   kind: test
   pekko:
     module: testkit
@@ -33705,6 +33706,28 @@ nodes:
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_actor_ref_spec.rs
+    tests_not_counted:
+    - test: idle_actor_read_during_receive_observes_restarted_instance
+      kind: auxiliary
+      reason: "#392 の回帰テスト。別のアクターの受信中に再起動後の個体の状態を読めることを確かめる。"
+    - test: idle_actor_read_from_joined_thread_observes_restarted_instance
+      kind: auxiliary
+      reason: "#392 の回帰テスト。受信中に起動した別スレッドから再起動後の個体の状態を読めることを確かめる。"
+    - test: timeout_read_returns_only_the_last_delivered_setting
+      kind: auxiliary
+      reason: "#392 の回帰テスト。直接受信で設定したタイムアウトを読み、読み取りが通常通の配送や probe を起動しないことを確かめる。"
+    - test: receive_can_read_the_targets_status_before_and_after_stop
+      kind: auxiliary
+      reason: "#392 の回帰テスト。別のアクターの受信中に対象の停止状態を停止前後で読めることを確かめる。"
+    - test: direct_receive_of_idle_target_propagates_its_failure_to_the_joined_caller
+      kind: auxiliary
+      reason: "#392 の回帰テスト。受信中に起動した別スレッドが別セルを直接呼び出し、対象の panic を受け取ることを確かめる。"
+    - test: termination_waits_for_a_direct_receive_with_no_queued_run
+      kind: auxiliary
+      reason: "#392・#501 の回帰テスト。実行待ちのメールボックスがなくても、直接受信からセルが返るまで系の終了を待つことを確かめる。"
+    - test: scoped_context_and_an_independent_weak_caller_share_the_parent_strategy
+      kind: auxiliary
+      reason: "#392 の回帰テスト。別スレッドに渡した context で作る子に、弱参照から設定した親の監督戦略が適用されることを確かめる。"
   goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala
   name: testkit:TestActorsSpec
