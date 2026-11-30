@@ -61,13 +61,17 @@ fn p3_reads_and_handle_state_across_restarts() {
   // The default strategy restarts after a behaviour failure without a retry limit.
   for (index, numbers) in [&[5i64][..], &[2, -5], &[3, 4, 4]].into_iter().enumerate() {
     let restart = index as u64 + 1;
+    let sequence = handle.send_probe(&reference.actor_ref());
+    spec.system_mut().run_until_idle();
+    assert_eq!(sequence, 2 * restart - 1, "explicit probe before restart {restart}");
+    assert_eq!(handle.processed_sequence(), sequence);
     for &number in numbers {
       reference.tell(number, sender.clone());
     }
     let before = reference.underlying_snapshot::<RestartingActor>();
     assert_eq!(before.counter, numbers.iter().sum::<i64>(), "before restart {restart}");
-    let sequence = handle.processed_sequence();
-    assert_eq!(sequence, 2 * restart - 1, "probe before restart {restart}");
+    assert_eq!(handle.processed_sequence(), sequence, "a snapshot read consumed a probe number");
+    assert_eq!(handle.read_snapshot::<RestartingActor>().unwrap().counter, 0, "ordinary read replaced the probe cache");
     let generation = handle.generation();
 
     failure.intercept(spec.system_mut(), || reference.tell("boom", sender.clone()));
@@ -77,6 +81,9 @@ fn p3_reads_and_handle_state_across_restarts() {
 
     let after = reference.underlying_snapshot::<RestartingActor>();
     assert_eq!(after, RestartingActor { counter: 0, post_restart_called: true }, "snapshot after restart {restart}");
+    assert_eq!(handle.processed_sequence(), sequence);
+    assert_eq!(handle.send_probe(&reference.actor_ref()), sequence + 1);
+    spec.system_mut().run_until_idle();
     assert_eq!(handle.processed_sequence(), sequence + 1, "probe after restart {restart}");
   }
   spec.terminate();

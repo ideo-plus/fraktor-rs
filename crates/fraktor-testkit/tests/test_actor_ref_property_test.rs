@@ -41,8 +41,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, NotInfluenceReceiveTimeout, Props, ReceiveTimeout,
+  ReceiveTimeoutSetting,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -50,6 +52,7 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, DEFAULT_DISPATCHER_ID};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::default_timeout::DefaultTimeout;
 use fraktor_testkit::event_filter::EventFilter;
@@ -845,13 +848,17 @@ fn p6_a_direct_receive_that_stops_the_actor_ends_it() {
 }
 
 // ---------------------------------------------------------------------------
-// I3 covers the ActorControl probe that Rust's receive_timeout() sends even
-// after startup. Pekko v2.0.0 returns the initialized actor directly, and
-// reading context.receiveTimeout leaves its deadline in place (TestActorRef.scala:124-131,
-// dungeon/ReceiveTimeout.scala:36-37). Only the null branch sends InternalGetActor.
+// I3 exercises the explicit numbered probe. The initialized getters
+// correspond to the direct branch of Pekko v2.0.0 TestActorRef.scala:124-131.
 
 #[derive(Default)]
 struct SecondsClock(AtomicU64);
+
+impl SecondsClock {
+  fn set(&self, second: u64) {
+    self.0.store(second, Ordering::Relaxed);
+  }
+}
 
 impl Clock for SecondsClock {
   fn monotonic(&self) -> Duration {
@@ -859,39 +866,451 @@ impl Clock for SecondsClock {
   }
 }
 
-struct TimeoutCounter(Arc<AtomicUsize>);
+// Advancing the test clock during delivery lets Create run at 0 and an already
+// queued initialization read run at 5. This message must preserve the first reservation.
+struct AdvanceDuringDelivery(Arc<SecondsClock>);
+impl NotInfluenceReceiveTimeout for AdvanceDuringDelivery {}
+
+#[derive(Default)]
+struct ReadCounts {
+  starts: AtomicUsize,
+  snapshots: AtomicUsize,
+  deliveries: AtomicUsize,
+}
+
+const TEN_SECONDS: ReceiveTimeoutSetting = ReceiveTimeoutSetting::Finite(Duration::from_secs(10));
+
+struct TimeoutCounter {
+  counts: Arc<ReadCounts>,
+  value: u32,
+  initial: ReceiveTimeoutSetting,
+}
 
 impl Actor for TimeoutCounter {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.counts.starts.fetch_add(1, Ordering::Relaxed);
+    context.set_receive_timeout(self.initial);
+  }
+
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
       context.set_receive_timeout(*setting);
     } else if message.is::<ReceiveTimeout>() {
-      self.0.fetch_add(1, Ordering::Relaxed);
+      self.counts.deliveries.fetch_add(1, Ordering::Relaxed);
+    } else if let Some(value) = message.downcast_ref::<u32>() {
+      self.value = *value;
+    } else if let Some(advance) = message.downcast_ref::<AdvanceDuringDelivery>() {
+      advance.0.set(5);
     }
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    self.counts.snapshots.fetch_add(1, Ordering::Relaxed);
+    Some(Box::new(self.value))
+  }
+}
+
+struct ReadDeadlines {
+  spec: FraktorSpec,
+  clock: Arc<SecondsClock>,
+  counts: Arc<ReadCounts>,
+}
+
+impl ReadDeadlines {
+  fn new() -> Self {
+    let spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let clock = Arc::new(SecondsClock::default());
+    spec.system().set_clock(clock.clone());
+    Self { spec, clock, counts: Arc::default() }
+  }
+
+  fn props(&self, initial: ReceiveTimeoutSetting) -> Props {
+    let counts = self.counts.clone();
+    Props::new(move || TimeoutCounter { counts: counts.clone(), value: 73, initial })
+  }
+
+  fn started(&mut self) -> TestActorRef {
+    let props = self.props(TEN_SECONDS);
+    TestActorRef::from_props(self.spec.system_mut(), props)
+  }
+
+  fn assert_deliveries(&mut self, expected: [usize; 4]) {
+    let observed = [9, 10, 14, 15].map(|second| {
+      self.clock.set(second);
+      self.spec.system_mut().run_until_idle();
+      self.counts.deliveries.load(Ordering::Relaxed)
+    });
+    assert_eq!(observed, expected, "cumulative ReceiveTimeout deliveries at [9, 10, 14, 15] seconds");
   }
 }
 
 #[test]
-fn i3_rust_receive_timeout_probe_rearms_the_deadline() {
-  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let clock = Arc::new(SecondsClock::default());
-  spec.system().set_clock(clock.clone());
-  let deliveries = Arc::new(AtomicUsize::new(0));
-  let counter = deliveries.clone();
-  let reference = TestActorRef::new(spec.system_mut(), move || TimeoutCounter(counter.clone()));
-  assert_eq!(reference.receive_timeout(), ReceiveTimeoutSetting::Undefined, "a fresh actor has no receive timeout");
+fn i3_explicit_probe_rearms_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let handle = ActorHandle::new();
+  let target = world
+    .spec
+    .system()
+    .downgrade()
+    .try_spawn_test_actor(
+      None,
+      world.props(ReceiveTimeoutSetting::Undefined).with_dispatcher(CALLING_THREAD_DISPATCHER_ID),
+      None,
+      handle.clone(),
+    )
+    .unwrap();
+  world.spec.system_mut().run_until_idle();
+  assert!(handle.has_started());
+  // Check the original fresh actor condition using an actual processed probe.
+  let first = handle.send_probe(&target);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(handle.processed_sequence(), first);
+  assert_eq!(handle.receive_timeout(), ReceiveTimeoutSetting::Undefined);
 
-  let setting = ReceiveTimeoutSetting::Finite(Duration::from_secs(10));
-  reference.tell(setting, spec.system().dead_letters());
-  spec.system_mut().run_until_idle();
-  clock.0.store(5, Ordering::Relaxed);
-  assert_eq!(reference.receive_timeout(), setting);
+  target.tell(TEN_SECONDS, world.spec.system().dead_letters());
+  world.spec.system_mut().run_until_idle();
+  world.clock.set(5);
+  let second = handle.send_probe(&target);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(second, first + 1);
+  assert_eq!(handle.processed_sequence(), second);
+  assert_eq!(handle.receive_timeout(), TEN_SECONDS);
+  assert_eq!(handle.read_snapshot::<u32>(), Some(73));
+  world.assert_deliveries([0, 0, 0, 1]);
+}
 
-  // Observe deliveries without reading the actor again: each read sends another probe.
-  for (second, expected) in [(10, 0), (14, 0), (15, 1)] {
-    clock.0.store(second, Ordering::Relaxed);
-    spec.system_mut().run_until_idle();
-    assert_eq!(deliveries.load(Ordering::Relaxed), expected, "timeouts delivered by second {second}");
+#[test]
+fn initialized_actor_without_reads_keeps_deadline() {
+  let mut world = ReadDeadlines::new();
+  let _reference = world.started();
+  world.assert_deliveries([0, 1, 1, 1]);
+}
+
+#[test]
+fn initialized_setting_read_keeps_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started();
+  world.clock.set(5);
+  assert_eq!(reference.receive_timeout(), TEN_SECONDS);
+  world.assert_deliveries([0, 1, 1, 1]);
+  assert_eq!(world.counts.snapshots.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn initialized_snapshot_read_keeps_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started();
+  world.clock.set(5);
+  assert_eq!(reference.underlying_snapshot::<u32>(), 73);
+  world.assert_deliveries([0, 1, 1, 1]);
+  assert_eq!(world.counts.snapshots.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn successive_initialized_reads_preserve_the_first_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started();
+  world.clock.set(4);
+  assert_eq!(reference.receive_timeout(), TEN_SECONDS);
+  world.clock.set(5);
+  assert_eq!(reference.underlying_snapshot::<u32>(), 73);
+  world.assert_deliveries([0, 1, 1, 1]);
+}
+
+#[test]
+fn snapshot_follows_queued_update_and_preserves_its_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started();
+  world.clock.set(3);
+  reference.tell(91u32, world.spec.system().dead_letters());
+  // The update runs at 5 while the reader drives the queue.
+  world.clock.set(5);
+  assert_eq!(reference.underlying_snapshot::<u32>(), 91);
+  world.clock.set(7);
+  assert_eq!(reference.underlying_snapshot::<u32>(), 91);
+  world.assert_deliveries([0, 0, 0, 1]);
+}
+
+fn pending_with_clock_advance(world: &ReadDeadlines) -> TestActorRef {
+  world.spec.system().register_not_influence_receive_timeout::<AdvanceDuringDelivery>();
+  let reference = TestActorRef::from_props(world.spec.system().downgrade(), world.props(TEN_SECONDS));
+  reference.tell(AdvanceDuringDelivery(world.clock.clone()), world.spec.system().dead_letters());
+  assert_eq!(world.counts.starts.load(Ordering::Relaxed), 0);
+  reference
+}
+
+#[test]
+fn clock_advance_queued_before_start_does_not_rearm_by_itself() {
+  let mut world = ReadDeadlines::new();
+  let _reference = pending_with_clock_advance(&world);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
+  world.assert_deliveries([0, 1, 1, 1]);
+}
+
+fn initialization_read(snapshot: bool) {
+  let mut world = ReadDeadlines::new();
+  let reference = pending_with_clock_advance(&world);
+  if snapshot {
+    assert_eq!(reference.underlying_snapshot::<u32>(), 73);
+  } else {
+    assert_eq!(reference.receive_timeout(), TEN_SECONDS);
   }
-  spec.terminate();
+  assert_eq!(world.counts.starts.load(Ordering::Relaxed), 1);
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
+  world.assert_deliveries([0, 0, 0, 1]);
+  assert_eq!(world.counts.snapshots.load(Ordering::Relaxed), usize::from(snapshot));
+}
+
+#[test]
+fn pre_start_setting_read_rearms_without_taking_snapshot() {
+  initialization_read(false);
+}
+
+#[test]
+fn pre_start_snapshot_read_rearms_and_returns_current_actor() {
+  initialization_read(true);
+}
+
+// The public read budget uses Instant. A preceding handler occupies one
+// synchronous run_one past that budget; no scheduler race or concurrent drive is needed.
+struct CrossReadBudget {
+  wait: Duration,
+  stop: bool,
+}
+
+struct SlowReadActor(u32);
+
+impl Actor for SlowReadActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(command) = message.downcast_ref::<CrossReadBudget>() {
+      std::thread::sleep(command.wait);
+      if command.stop {
+        context.stop(&context.self_ref());
+      }
+    } else if let Some(value) = message.downcast_ref::<u32>() {
+      self.0 = *value;
+    }
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new(self.0))
+  }
+}
+
+fn cross_read_budget(spec: &mut FraktorSpec, stop: bool) -> TestActorRef {
+  let reference = TestActorRef::new(spec.system_mut(), || SlowReadActor(1));
+  let wait = DefaultTimeout::timeout(spec.system()).duration() + Duration::from_millis(10);
+  reference.tell(CrossReadBudget { wait, stop }, spec.system().dead_letters());
+  reference
+}
+
+#[test]
+fn read_reports_stop_when_preceding_handler_crosses_the_budget_and_stops() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let reference = cross_read_budget(&mut spec, true);
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.receive_timeout())).unwrap_err();
+  assert!(reference.is_terminated());
+  assert_eq!(panic_message(&error), "underlying actor is terminated");
+}
+
+#[test]
+fn late_snapshot_after_a_live_expiry_cannot_complete_the_next_read() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let reference = cross_read_budget(&mut spec, false);
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.underlying_snapshot::<u32>())).unwrap_err();
+  assert!(panic_message(&error).contains("timeout"), "unexpected failure: {}", panic_message(&error));
+  assert!(!reference.is_terminated());
+
+  // FIFO now contains the first read (value 1), the update and the second read.
+  reference.tell(92u32, spec.system().dead_letters());
+  assert_eq!(reference.underlying_snapshot::<u32>(), 92);
+}
+
+struct FailingCreate;
+
+impl Actor for FailingCreate {
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+    panic!("test initialization failure");
+  }
+
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+}
+
+#[test]
+fn pending_read_reports_terminal_create_failure() {
+  let spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let reference = TestActorRef::from_props(spec.system().downgrade(), Props::new(|| FailingCreate));
+  assert!(!reference.is_terminated());
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.receive_timeout())).unwrap_err();
+  assert!(reference.is_terminated());
+  assert_eq!(panic_message(&error), "underlying actor is terminated");
+}
+
+#[test]
+fn pending_read_after_system_termination_reports_stop() {
+  let mut world = ReadDeadlines::new();
+  let reference = TestActorRef::from_props(world.spec.system().downgrade(), world.props(TEN_SECONDS));
+  world.spec.system_mut().terminate();
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.underlying_snapshot::<u32>())).unwrap_err();
+  assert_eq!(panic_message(&error), "underlying actor is terminated");
+}
+
+#[test]
+fn owned_snapshot_outlives_the_actor_and_its_system() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started();
+  let before = reference.underlying_snapshot::<u32>();
+  reference.tell(91u32, world.spec.system().dead_letters());
+  let after = reference.underlying_snapshot::<u32>();
+  let actor_counts = Arc::downgrade(&world.counts);
+  // Only the executor owns this clock after world is dropped. A strong
+  // system back-edge introduced by a read would keep it alive.
+  let executor_clock = Arc::downgrade(&world.clock);
+  drop(world);
+  assert!(executor_clock.upgrade().is_none(), "the surviving test reference retained its system");
+  drop(reference);
+  assert!(actor_counts.upgrade().is_none(), "the actor or its factory is still retained");
+  assert_eq!((before, after), (73, 91));
+}
+
+struct ReadSupervisor;
+
+impl Actor for ReadSupervisor {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one_restarting_initialization_failures(1)
+  }
+}
+
+struct ReadIncarnation {
+  generation: usize,
+  restarted: bool,
+}
+
+impl Actor for ReadIncarnation {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    panic!("fail the current instance");
+  }
+
+  fn post_restart(&mut self, _: &mut ActorContext<'_>) {
+    self.restarted = true;
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new((self.generation, self.restarted)))
+  }
+}
+
+#[test]
+fn pending_read_waits_for_successful_create_retry() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let parent = TestActorRef::new(spec.system_mut(), || ReadSupervisor);
+  let attempts = Arc::new(AtomicUsize::new(0));
+  let count = attempts.clone();
+  let props = Props::new(move || {
+    let attempt = count.fetch_add(1, Ordering::Relaxed);
+    if attempt == 0 {
+      panic!("fail the first factory call");
+    }
+    ReadIncarnation { generation: attempt, restarted: false }
+  });
+  let reference = TestActorRef::from_props_with_supervisor(spec.system().downgrade(), props, &parent.actor_ref());
+  assert_eq!(attempts.load(Ordering::Relaxed), 0);
+  assert_eq!(reference.underlying_snapshot::<(usize, bool)>(), (1, false));
+  assert_eq!(attempts.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn suspended_reads_wait_for_supervision_and_observe_the_selected_instance() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let parent = TestActorRef::new(spec.system_mut(), || ReadSupervisor);
+  let generations = Arc::new(AtomicUsize::new(0));
+  let count = generations.clone();
+  let reference = TestActorRef::with_supervisor(
+    spec.system_mut(),
+    move || ReadIncarnation { generation: count.fetch_add(1, Ordering::Relaxed), restarted: false },
+    &parent.actor_ref(),
+  );
+  reference.tell("fail", spec.system().dead_letters());
+  assert!(spec.system_mut().run_one(), "the failed delivery suspends the child");
+  assert_eq!(generations.load(Ordering::Relaxed), 1);
+  assert_eq!(reference.underlying_snapshot::<(usize, bool)>(), (1, true));
+}
+
+// A function supervisor whose decider throws resumes an already created
+// child. This exercises same-instance resume via the public supervision path.
+#[test]
+fn queued_read_after_resume_sees_the_surviving_instance() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let weak = spec.system().downgrade();
+  let supervisor = weak.function_ref("supervisor", |_, _| {});
+  let decisions = Arc::new(AtomicUsize::new(0));
+  let seen = decisions.clone();
+  weak.register_supervisor_strategy(
+    &supervisor,
+    SupervisorStrategy::one_for_one(1).with_decider(move |_, _| {
+      seen.fetch_add(1, Ordering::Relaxed);
+      panic!("resume after function supervisor fails to decide");
+    }),
+  );
+  let reference = TestActorRef::with_supervisor(
+    spec.system_mut(),
+    || ReadIncarnation { generation: 0, restarted: false },
+    &supervisor,
+  );
+  reference.tell("fail", spec.system().dead_letters());
+  assert_eq!(reference.underlying_snapshot::<(usize, bool)>(), (0, false));
+  assert_eq!(decisions.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn queued_read_reports_terminal_restart_failure() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let attempts = Arc::new(AtomicUsize::new(0));
+  let count = attempts.clone();
+  let reference = TestActorRef::new(spec.system_mut(), move || {
+    assert_eq!(count.fetch_add(1, Ordering::Relaxed), 0, "fail to create the replacement");
+    ReadIncarnation { generation: 0, restarted: false }
+  });
+  reference.tell("fail", spec.system().dead_letters());
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.underlying_snapshot::<(usize, bool)>())).unwrap_err();
+  assert_eq!(panic_message(&error), "underlying actor is terminated");
+  assert!(reference.is_terminated());
+  assert_eq!(attempts.load(Ordering::Relaxed), 2);
+}
+
+struct BrokenSnapshot {
+  panic: bool,
+}
+
+impl Actor for BrokenSnapshot {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    assert!(!self.panic, "fail the snapshot hook");
+    None
+  }
+}
+
+#[test]
+fn missing_or_panicking_snapshot_fails_only_its_reader() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  for panic in [false, true] {
+    let reference = TestActorRef::new(spec.system_mut(), move || BrokenSnapshot { panic });
+    let error = panic::catch_unwind(AssertUnwindSafe(|| reference.underlying_snapshot::<u32>())).unwrap_err();
+    assert!(panic_message(&error).contains("does not provide an underlying snapshot"));
+    assert!(!reference.is_terminated());
+    assert_eq!(reference.receive_timeout(), ReceiveTimeoutSetting::Undefined);
+  }
+}
+
+#[test]
+fn mismatched_snapshot_type_leaves_the_published_value_readable() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started();
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.underlying_snapshot::<String>())).unwrap_err();
+  assert!(panic_message(&error).contains("published an underlying snapshot of another type"));
+  assert_eq!(reference.underlying_snapshot::<u32>(), 73);
 }

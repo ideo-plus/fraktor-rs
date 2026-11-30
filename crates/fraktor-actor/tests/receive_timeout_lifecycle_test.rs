@@ -58,6 +58,7 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_actor_ref::TestActorRef;
 use fraktor_testkit::test_kit::{ReceiveWhile, TestProbe};
 
 const SYSTEM_NAME: &str = "ReceiveTimeoutLifecycleTest";
@@ -435,6 +436,95 @@ fn timeout_set_in_a_child_terminated_hook_is_scheduled_by_the_next_message() {
   spec.system_mut().run_until_idle();
   assert_eq!(delivered(&deliveries), vec![millis(100)], "the message at 10.2s scheduled the 100ms setting");
   spec.terminate();
+}
+
+// A system hook writes the setting without reconciling the scheduled task.
+// The next ordinary getter must preserve either kind of unchecked state.
+fn read_after_hook(initial: Option<ReceiveTimeoutSetting>, setting: ReceiveTimeoutSetting) -> Vec<Duration> {
+  let (mut spec, clock) = spec_with_clock();
+  let deliveries = new_deliveries();
+  let observed = deliveries.clone();
+  let parent = TestActorRef::new(spec.system_mut(), move || HookParent {
+    initial,
+    hook_setting: setting,
+    deliveries: observed.clone(),
+  });
+  parent.tell("engage", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(parent.receive_timeout(), setting);
+  clock.advance(Duration::from_secs(1));
+  spec.system_mut().run_until_idle();
+  delivered(&deliveries)
+}
+
+#[test]
+fn initialized_read_leaves_unreserved_finite_setting_unarmed() {
+  assert!(read_after_hook(None, finite(Duration::from_secs(1))).is_empty());
+}
+
+#[test]
+fn initialized_read_keeps_reservation_after_hook_disables_setting() {
+  let old_timeout = Duration::from_secs(1);
+  assert_eq!(read_after_hook(Some(finite(old_timeout)), ReceiveTimeoutSetting::Undefined), [old_timeout]);
+}
+
+struct OneShotRecorder {
+  id: u32,
+  order: Arc<Mutex<Vec<u32>>>,
+}
+
+impl Actor for OneShotRecorder {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(duration) = message.downcast_ref::<Duration>() {
+      context.set_receive_timeout(finite(*duration));
+    } else if message.is::<ReceiveTimeout>() {
+      self.order.lock().unwrap().push(self.id);
+      context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
+    }
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn core::any::Any + Send + Sync>> {
+    Some(Box::new(self.id))
+  }
+}
+
+fn equal_deadline_order(read_first: bool) -> Vec<u32> {
+  let (mut spec, clock) = spec_with_clock();
+  let order = Arc::new(Mutex::new(Vec::new()));
+  let [first, _second] = [1, 2].map(|id| {
+    let order = order.clone();
+    let reference = TestActorRef::new(spec.system_mut(), move || OneShotRecorder { id, order: order.clone() });
+    reference.tell(Duration::from_secs(1), spec.system().dead_letters());
+    spec.system_mut().run_until_idle();
+    reference
+  });
+  if read_first {
+    assert_eq!(first.underlying_snapshot::<u32>(), 1);
+  }
+  clock.advance(Duration::from_secs(1));
+  spec.system_mut().run_until_idle();
+  let observed = order.lock().unwrap().clone();
+  observed
+}
+
+#[test]
+fn initialized_read_preserves_order_of_equal_deadlines() {
+  assert_eq!(equal_deadline_order(false), [1, 2], "original reservation order");
+  assert_eq!(equal_deadline_order(true), [1, 2], "order after reading the first actor");
+}
+
+#[test]
+fn initialized_read_preserves_exactly_one_already_queued_zero_timeout() {
+  let (mut spec, _clock) = spec_with_clock();
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let order = seen.clone();
+  let reference = TestActorRef::new(spec.system_mut(), move || OneShotRecorder { id: 1, order: order.clone() });
+  // While the read drives this earlier command, the zero timeout is queued behind the read.
+  reference.tell(Duration::ZERO, spec.system().dead_letters());
+  assert_eq!(reference.receive_timeout(), finite(Duration::ZERO));
+  assert!(seen.lock().unwrap().is_empty(), "the getter drained a later delivery");
+  spec.system_mut().run_until_idle();
+  assert_eq!(*seen.lock().unwrap(), [1]);
 }
 
 // A parent whose child-terminated hook sets a zero timeout and stops the
