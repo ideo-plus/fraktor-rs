@@ -89,6 +89,11 @@ impl MetricsKitShared {
     }
   }
 
+  /// Removes every metric present when the registry lock is taken.
+  fn clear_metrics(&self) {
+    self.registry.lock().expect("registry lock").clear();
+  }
+
   /// Stops the scheduled report thread, if any. Every caller waits until
   /// the thread has ended; calls after that do nothing. A report the
   /// thread had already started when the stop was requested can still
@@ -374,10 +379,12 @@ impl MetricsKit {
     }
   }
 
-  /// Prints every metric, then removes the printed ones. Metrics
-  /// registered while the report is printed stay registered, and when
-  /// the output fails the printed metrics stay registered too, so a
-  /// later report can print them again.
+  /// Prints every metric, then removes the printed ones. When the
+  /// report succeeds through its flush, every metric present when the
+  /// clearing lock is taken is also removed, including metrics
+  /// registered while the report was printed. When the output fails
+  /// the printed metrics stay registered too, so a later report can
+  /// print them again.
   ///
   /// A thread that holds the writer's lock must release it before
   /// calling this method; see the output lock contract on [`MetricsKit`].
@@ -385,8 +392,9 @@ impl MetricsKit {
   /// Mirrors `reportAndClearMetrics`.
   pub fn report_and_clear_metrics(&self) {
     let snapshot = self.shared.take_metrics();
-    if self.shared.report_snapshot(&snapshot).is_err() {
-      self.shared.restore_metrics(snapshot);
+    match self.shared.report_snapshot(&snapshot) {
+      | Ok(()) => self.shared.clear_metrics(),
+      | Err(_) => self.shared.restore_metrics(snapshot),
     }
   }
 
