@@ -34,7 +34,8 @@ use std::sync::atomic::Ordering;
 
 use crate::adaptor::ChannelBoundary;
 use crate::adaptor::UnwindCatcher;
-use crate::kernel::actor::test_support::FsmHandle;
+use crate::kernel::actor::test_support::{FsmHandle, FsmSyncProbe, SyncSetState, SyncSetStateReply};
+use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::Fsm;
 use crate::kernel::actor::FsmState;
@@ -70,7 +71,7 @@ impl Clock for ManualClock {
 fn start(
   name: &str,
   handle: &FsmHandle<u8, String>,
-  machine: fn() -> Fsm<u8, String>,
+  machine: impl Fn() -> Fsm<u8, String> + Send + Sync + 'static,
 ) -> (ActorSystem, Arc<ManualClock>, ActorRef) {
   let mut system = ActorSystem::with_failure_catcher(name, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
   let clock = Arc::new(ManualClock::new());
@@ -152,4 +153,125 @@ fn stopping_a_machine_after_its_state_timeout_keeps_the_slot() {
 
   assert!(system.is_actor_terminated(&actor), "the machine did not stop");
   assert!(handle.is_state_timer_active(), "the stop cleared the state timer slot");
+}
+
+#[test]
+fn sync_probe_late_delivery_cannot_authorize_another_request_or_disturb_the_machine() {
+  let handle = FsmHandle::new();
+  let events = Arc::new(AtomicU64::new(0));
+  let transitions = Arc::new(AtomicU64::new(0));
+  let received = events.clone();
+  let moved = transitions.clone();
+  let (mut system, clock, actor) = start("LateSyncProbe", &handle, move || {
+    let mut machine = Fsm::new();
+    machine.start_with(1, "before".to_string());
+    let received = received.clone();
+    machine.when_with_state_timeout(1, Some(Duration::from_millis(50)), move |_, _, event, _| {
+      received.fetch_add(1, Ordering::Relaxed);
+      assert!(event.is::<StateTimeout>());
+      Some(FsmState::stay().using("fired".to_string()))
+    });
+    machine.when(2, |_, _, _, _| Some(FsmState::stay()));
+    let moved = moved.clone();
+    machine.on_transition(move |_, _, _| {
+      moved.fetch_add(1, Ordering::Relaxed);
+    });
+    machine.initialize();
+    machine
+  });
+  handle.set_actor_ref(actor);
+  let weak = system.downgrade();
+  let sequence = handle.send_sentinel();
+  system.run_until_idle();
+  let unchanged = || {
+    assert_eq!(handle.state_name(), Some(1));
+    assert_eq!(handle.state_data().as_deref(), Some("before"));
+    assert!(handle.is_state_timer_active());
+    assert_eq!(events.load(Ordering::Relaxed), 0);
+    assert_eq!(transitions.load(Ordering::Relaxed), 1); // initialize
+    assert_eq!(handle.processed_sequence(), sequence);
+  };
+  unchanged();
+  clock.advance(Duration::from_millis(23)); // Restarting the timer here would move its deadline.
+  let unacknowledged = "the machine did not acknowledge what was sent before this call";
+  for consume_previous in [false, true] {
+    let result = handle.set_state_on_caller(&weak, Some(2), Some("changed".to_string()), None, |ready| {
+      assert!(!ready());
+      if consume_previous {
+        assert!(weak.run_one()); // Only the first call's probe has reached the FSM.
+        assert!(!ready());
+      }
+    });
+    assert_eq!(result.unwrap_err(), unacknowledged);
+    unchanged();
+  }
+  assert!(system.run_one()); // The second call's probe also arrived too late.
+  unchanged();
+  clock.advance(Duration::from_millis(26));
+  system.run_until_idle();
+  unchanged();
+  clock.advance(Duration::from_millis(1));
+  system.run_until_idle();
+  assert_eq!(events.load(Ordering::Relaxed), 1);
+  assert_eq!(handle.state_data().as_deref(), Some("fired"));
+  let result = handle.set_state_on_caller(&weak, Some(2), Some("after".to_string()), None, |ready| {
+    assert!(weak.run_one());
+    assert!(ready());
+  });
+  assert_eq!(result, Ok(None));
+  assert_eq!(handle.state_name(), Some(2));
+  assert_eq!(handle.state_data().as_deref(), Some("after"));
+  assert_eq!(handle.processed_sequence(), sequence);
+  assert_eq!(handle.send_sentinel(), sequence + 1);
+}
+
+type ReplyWitness = crate::kernel::sync::Weak<spin::Mutex<SyncSetStateReply>>;
+
+struct SyncReplyActor {
+  witness: Arc<spin::Mutex<Option<ReplyWitness>>>,
+  fail_after_write: bool,
+}
+
+impl Actor for SyncReplyActor {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    if let Some(probe) = message.downcast_ref::<FsmSyncProbe>() {
+      probe.acknowledge();
+      return;
+    }
+    let request = message.downcast_ref::<SyncSetState<u8, String>>().unwrap();
+    *self.witness.lock() = Some(Arc::downgrade(&request.reply));
+    if self.fail_after_write {
+      *request.reply.lock() = SyncSetStateReply::Processed(Some(Duration::MAX));
+      panic!("failed after writing the reply");
+    }
+  }
+}
+
+fn check_discarded_sync_reply(fail_after_write: bool, expected_error: &str) {
+  let mut system = ActorSystem::with_failure_catcher(
+    "DiscardedSyncReply", Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher),
+  );
+  let witness = Arc::new(spin::Mutex::new(None));
+  let watched = witness.clone();
+  let actor = system.actor_of(Props::new(move || SyncReplyActor { witness: watched.clone(), fail_after_write }));
+  system.run_until_idle();
+  let handle = FsmHandle::<u8, String>::new();
+  handle.set_actor_ref(actor);
+  let weak = system.downgrade();
+  let result = handle.set_state_on_caller(&weak, None, None, None, |ready| {
+    assert!(weak.run_one());
+    assert!(ready());
+  });
+  assert_eq!(result.unwrap_err(), expected_error);
+  assert!(witness.lock().as_ref().expect("the actor received the private request").upgrade().is_none());
+}
+
+#[test]
+fn sync_reply_completed_without_a_write_is_an_error() {
+  check_discarded_sync_reply(false, "the machine did not carry out the synchronous set_state");
+}
+
+#[test]
+fn sync_reply_written_before_failure_is_discarded() {
+  check_discarded_sync_reply(true, "failed after writing the reply");
 }
