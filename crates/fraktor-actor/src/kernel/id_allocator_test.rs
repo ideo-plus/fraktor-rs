@@ -16,7 +16,7 @@ use super::IdAllocator;
 
 struct ReadProbe {
   allocator: *const IdAllocator,
-  observe:   Box<dyn FnOnce(u64)>,
+  observe: Box<dyn FnOnce(u64)>,
 }
 
 thread_local! {
