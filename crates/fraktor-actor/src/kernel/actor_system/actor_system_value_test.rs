@@ -957,7 +957,7 @@ impl Actor for CountsPostStopAndPanicsOnRestart {
 }
 
 #[test]
-fn a_child_whose_factory_fails_on_restart_runs_post_stop_once() {
+fn a_child_whose_factory_fails_stops_the_retained_instance_again() {
   let creations = Arc::new(AtomicUsize::new(0));
   let post_stops = Arc::new(AtomicUsize::new(0));
   let observed = Arc::new(Mutex::new(Vec::<Terminated>::new()));
@@ -997,8 +997,8 @@ fn a_child_whose_factory_fails_on_restart_runs_post_stop_once() {
   assert_eq!(creations.load(Ordering::SeqCst), 2, "the child was not re-created once after the failed message");
   assert_eq!(
     post_stops.load(Ordering::SeqCst),
-    1,
-    "the old instance ran post_stop more than once when the recipe failed on restart"
+    2,
+    "the retained instance must run post_stop in pre_restart and again on the parent's Stop"
   );
   let seen = observed.lock().unwrap();
   assert_eq!(seen.len(), 1, "the watcher did not receive exactly one Terminated");
@@ -1006,7 +1006,7 @@ fn a_child_whose_factory_fails_on_restart_runs_post_stop_once() {
 }
 
 #[test]
-fn a_child_whose_post_restart_fails_runs_post_stop_once() {
+fn a_child_whose_post_restart_fails_stops_the_old_and_new_instances() {
   let post_stops = Arc::new(AtomicUsize::new(0));
   let observed = Arc::new(Mutex::new(Vec::<Terminated>::new()));
   let watched = Arc::new(Mutex::new(None));
@@ -1037,8 +1037,8 @@ fn a_child_whose_post_restart_fails_runs_post_stop_once() {
   assert!(outcome.is_ok(), "the failure of postRestart escaped the catcher");
   assert_eq!(
     post_stops.load(Ordering::SeqCst),
-    1,
-    "the old instance ran post_stop more than once when postRestart failed on restart"
+    2,
+    "pre_restart stops the old instance and the parent's Stop stops the installed new instance"
   );
   let seen = observed.lock().unwrap();
   assert_eq!(seen.len(), 1, "the watcher did not receive exactly one Terminated");
