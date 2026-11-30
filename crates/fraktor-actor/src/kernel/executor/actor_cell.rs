@@ -24,7 +24,6 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
   actor::{Actor, ActorContext, BehaviorStack, Props},
   actor_ref::ActorRef,
-  dispatch::RestartCause,
   executor::{Executor, FailedMessage},
   message::Message,
   supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
@@ -47,7 +46,6 @@ pub(crate) struct ActorCell {
   strategy: SupervisorStrategy,
   failed_start: bool,
   failed_fatally: bool,
-  fatal_cause: Option<RestartCause>,
   failed_message: Option<FailedMessage>,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
@@ -71,7 +69,6 @@ impl ActorCell {
       strategy,
       failed_start: false,
       failed_fatally: false,
-      fatal_cause: None,
       failed_message: None,
       #[cfg(feature = "test-support")]
       handle: None,
@@ -214,8 +211,9 @@ impl ActorCell {
   /// is built from the fields the recipe sets, as Pekko evaluates
   /// `supervisorStrategy` when it constructs the instance.
   pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>) {
-    let behavior = self.props.create_actor();
+    let mut behavior = self.props.create_actor();
     context.register_parent_strategy(behavior.supervisor_strategy());
+    behavior.initialize_before_install(context);
     self.behavior = Some(behavior);
     if let Some(behavior) = self.behavior.as_mut() {
       behavior.post_restart(context);
@@ -255,16 +253,9 @@ impl ActorCell {
   }
 
   /// Records that a restart of this cell failed in its recipe or in
-  /// `post_restart`, keeping the failure as the cause a later resume
-  /// that answers a failure replays into a new restart.
-  pub(crate) fn mark_failed_fatally(&mut self, cause: RestartCause) {
+  /// `post_restart`.
+  pub(crate) fn mark_failed_fatally(&mut self) {
     self.failed_fatally = true;
-    self.fatal_cause = Some(cause);
-  }
-
-  /// Returns the cause of the fatal restart failure, when one is recorded.
-  pub(crate) fn fatal_cause(&self) -> Option<RestartCause> {
-    self.fatal_cause.clone()
   }
 
   /// Returns whether the start of this cell failed: the mark that there

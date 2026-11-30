@@ -42,11 +42,12 @@ pub(crate) struct Failure {
   /// `core::any::type_name` names it: where Pekko keeps the class of the
   /// original cause.
   pub(crate) cause_type: &'static str,
-  /// Whether this failure is the failure of a restart itself, which
-  /// Pekko wraps in a `PostRestartException`: the parent decides for it
-  /// under the strategy it applies to the child, and the type the
-  /// wrapper names as its original cause is `cause_type`.
-  pub(crate) post_restart: bool,
+  /// The cause of the restart that failed, when this failure is the
+  /// failure of a restart itself ([`FailureKind::PostRestart`]): the
+  /// wrapper a re-failure builds names this cause as its original
+  /// cause, so the chain back to the first failure stays traceable.
+  /// Every other failure carries none.
+  pub(crate) restart_cause: Option<alloc::boxed::Box<RestartCause>>,
 }
 
 /// What a restart was for, which the `Recreate` system message carries to
@@ -98,9 +99,11 @@ pub(crate) enum SystemMessage {
   Suspend,
   /// Undo one suspend of the mailbox (Pekko's `Resume`).
   Resume {
-    /// Whether this resume answers a failure: the child whose failure it
-    /// answers has its failure record cleared, the others do not.
-    caused_by_failure: bool,
+    /// The cause of the failure this resume answers, when it answers
+    /// one: the child that failure names as its perpetrator is resumed
+    /// with the same cause, and a fatally failed child restarts for
+    /// it. A resume that answers no failure carries none.
+    cause: Option<RestartCause>,
   },
   /// Restart the actor for the cause the message carries (Pekko's
   /// `Recreate`).

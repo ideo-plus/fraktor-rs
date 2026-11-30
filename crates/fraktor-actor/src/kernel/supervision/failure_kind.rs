@@ -30,4 +30,10 @@ pub enum FailureKind {
   Killed,
   /// The child threw while handling a message.
   MessageHandling,
+  /// The child's restart itself failed: the recipe or `postRestart`
+  /// threw, which Pekko wraps in `PostRestartException`. That wrapper
+  /// derives from `ActorInitializationException`, so the default
+  /// answer is `Stop`, and a restart of this failure happens only when
+  /// a decider asks for it.
+  PostRestart,
 }

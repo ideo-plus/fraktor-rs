@@ -89,6 +89,20 @@ pub trait Actor: Send {
     self.pre_start(context);
   }
 
+  /// Initializes a candidate instance before a restart installs it in
+  /// the cell.
+  ///
+  /// The executor calls this on the instance a restart has just built,
+  /// before the cell holds it and before `post_restart` runs. Work a
+  /// type must do before it can be installed, and whose effects must
+  /// survive the discard of a candidate that fails later in its start,
+  /// belongs here: when this hook panics, the candidate is dropped
+  /// without its `post_stop`, the instance already in the cell stays
+  /// installed, and the restart fails. The default does nothing, so
+  /// the ordinary order stands: the instance is installed first and
+  /// `post_restart` runs on it.
+  fn initialize_before_install(&mut self, _context: &mut ActorContext<'_>) {}
+
   /// Returns the strategy this actor applies to the children it starts.
   ///
   /// Mirrors `Actor.supervisorStrategy`, which a Pekko actor overrides to
