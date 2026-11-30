@@ -5173,7 +5173,14 @@ impl Executor {
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {
       let source = recipient.path().to_string();
-      let text = alloc::format!("unhandled message from {}: {:?}", sender.path(), message);
+      let message_text = match message.downcast_ref::<&'static str>() {
+        | Some(text) => (*text).to_string(),
+        | None => match message.downcast_ref::<alloc::string::String>() {
+          | Some(text) => text.clone(),
+          | None => alloc::format!("{message:?}"),
+        },
+      };
+      let text = alloc::format!("unhandled message from Actor[{}]: {message_text}", sender.path());
       sink.publish(&Warning::new(source, ACTOR_LOG_CLASS, &text));
     }
   }
