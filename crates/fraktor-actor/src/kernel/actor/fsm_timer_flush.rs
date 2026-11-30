@@ -37,14 +37,12 @@ use crate::kernel::actor::ActorContext;
 /// path is swallowed, so the original failure keeps propagating. The
 /// guard holds the machine and the context as plain mutable borrows
 /// and the transition runs through them, so no raw pointer is needed.
-#[cfg(feature = "test-support")]
 pub(super) struct TimerFlushGuard<'g, 'c, S: Clone + PartialEq + Send + Sync + 'static, D: Send + 'static> {
   pub(super) fsm: &'g mut Fsm<S, D>,
   pub(super) context: &'g mut ActorContext<'c>,
   pub(super) active: bool,
 }
 
-#[cfg(feature = "test-support")]
 impl<S, D> Drop for TimerFlushGuard<'_, '_, S, D>
 where
   S: Clone + PartialEq + Send + Sync + 'static,

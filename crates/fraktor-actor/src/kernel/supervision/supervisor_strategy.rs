@@ -308,11 +308,17 @@ impl SupervisorStrategy {
     match self.policy {
       | Policy::RestartAlways => match failure {
         | FailureKind::MessageHandling => Directive::Restart,
-        | FailureKind::Initialization | FailureKind::Killed => Directive::Stop,
+        | FailureKind::Initialization | FailureKind::Killed | FailureKind::PostRestart => Directive::Stop,
       },
       | Policy::StopAlways => Directive::Stop,
-      | Policy::AllForOne { .. } => Directive::Restart,
+      | Policy::AllForOne { .. } => match failure {
+        | FailureKind::PostRestart => Directive::Stop,
+        | _ => Directive::Restart,
+      },
       | Policy::OneForOne { max_retries, window, restart_initialization_failures } => {
+        if failure == FailureKind::PostRestart {
+          return Directive::Stop;
+        }
         if failure == FailureKind::Initialization && !restart_initialization_failures {
           return Directive::Stop;
         }

@@ -2077,6 +2077,7 @@ mod stage4a {
   use crate::kernel::supervision::RestartWindow;
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::Arc;
+  use crate::kernel::sync::Weak;
 
   type Log = Arc<Mutex<Vec<String>>>;
   type Hook = Arc<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
@@ -3145,6 +3146,179 @@ mod stage4a {
     assert!(!system.is_actor_terminated(&child));
   }
 
+  struct InlineResumeLeaf {
+    instance: usize,
+    log: Log,
+  }
+
+  impl InlineResumeLeaf {
+    fn record(&self, event: &str) {
+      self.log.lock().unwrap().push(std::format!("{event}({})", self.instance));
+    }
+  }
+
+  impl Actor for InlineResumeLeaf {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if message == "fail" {
+        panic!("inline child receive failed");
+      }
+      self.record("answered");
+    }
+
+    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _: &(dyn core::any::Any + Send)) {
+      self.record("pre_restart");
+      self.post_stop_with_context(context);
+    }
+
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+      self.record("post_restart");
+      if self.instance == 2 {
+        panic!("inline child post_restart failed");
+      }
+    }
+
+    fn post_stop(&mut self) {
+      self.record("post_stop");
+    }
+  }
+
+  #[test]
+  fn issue301_inline_resume_restarts_a_fatal_child_for_its_own_failure() {
+    use crate::kernel::actor::Logging::{Error, LogEvent};
+
+    let mut system = with_catcher("FatalChildInlineResume");
+    let log = new_log();
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&errors);
+    let listener = system.function_ref("errors", move |_: &ActorRef, message: Message| {
+      if let Some(error) = message.downcast_ref::<Error>() {
+        observed.lock().unwrap().push((error.cause_name().map(String::from), String::from(error.message())));
+      }
+    });
+    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap();
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&decisions);
+    let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, _| {
+      let first = {
+        let mut decisions = observed.lock().unwrap();
+        let first = decisions.is_empty();
+        decisions.push(child.clone());
+        first
+      };
+      if first {
+        Directive::Restart
+      } else {
+        panic!("inline decider panicked");
+      }
+    });
+    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let instances = AtomicUsize::new(0);
+    let recorded = Arc::clone(&log);
+    let child = system.downgrade().spawn_child(
+      &parent,
+      Props::new(move || InlineResumeLeaf {
+        instance: instances.fetch_add(1, Ordering::SeqCst) + 1,
+        log: Arc::clone(&recorded),
+      }),
+      Some("child"),
+      strategy,
+    );
+    child.tell("ping", child.clone());
+    system.run_until_idle();
+    assert_eq!(entries(&log), ["answered(1)"]);
+
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    child.tell("fail", child.clone());
+    child.tell("ping", child.clone());
+    system.run_until_idle();
+    let messages = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(
+      *decisions.lock().unwrap(),
+      [child.clone(), child.clone()],
+      "the inline decider must see the restart failure before it can panic and issue Resume"
+    );
+    let resumes: Vec<_> = messages
+      .iter()
+      .filter(|(target, message)| target == &child && matches!(message, SystemMessage::Resume { .. }))
+      .map(|(_, message)| std::format!("{message:?}"))
+      .collect();
+    let [resume] = resumes.as_slice() else { panic!("expected one caused Resume for the same child: {resumes:?}") };
+    // Match the payload through Debug so the red compiles before Resume
+    // gains the cause field. The decider panic is a separate log event.
+    assert!(resume.contains("PostRestartException") && resume.contains("inline child post_restart failed"), "{resume}");
+    assert!(!resume.contains("inline decider panicked"), "{resume}");
+    let errors = errors.lock().unwrap();
+    assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
+      && message == "inline child post_restart failed"));
+    assert!(errors
+      .iter()
+      .any(|(cause, message)| cause.as_deref() == Some("RuntimeException") && message == "inline decider panicked"));
+    assert!(!system.is_actor_terminated(&child));
+    assert_eq!(
+      entries(&log),
+      ["answered(1)", "pre_restart(1)", "post_stop(1)", "post_restart(2)", "post_restart(3)", "answered(3)",]
+    );
+  }
+
+  #[test]
+  fn issue301_inline_resume_preserves_nonfatal_and_missing_instance_paths() {
+    let mut system = with_catcher("InlineResumeWithoutInstance");
+    let log = new_log();
+    let recorded = Arc::clone(&log);
+    let attempts = AtomicUsize::new(0);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let child = system.downgrade().spawn_child(
+      &parent,
+      Props::new(move || {
+        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+          panic!("child construction failed before creating an instance");
+        }
+        Node::new("retried", &recorded)
+      }),
+      Some("child"),
+      panicking_decider(&asked),
+    );
+
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    system.run_until_idle();
+    let messages = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert!(!messages
+      .iter()
+      .any(|(target, message)| target == &child && matches!(message, SystemMessage::Resume { .. })));
+    assert!(!system.is_actor_terminated(&child));
+
+    let live = system.downgrade().spawn_child(
+      &parent,
+      Node::new("live", &log).failing_on("boom").props(),
+      Some("live"),
+      panicking_decider(&asked),
+    );
+    system.run_until_idle();
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    live.tell("boom", live.clone());
+    live.tell("ping", live.clone());
+    system.run_until_idle();
+    let messages = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(entries(&log), ["live:pre_start", "live:ping"], "nonfatal Resume must keep the same instance");
+    let resumes: Vec<_> = messages
+      .into_iter()
+      .filter_map(|(target, message)| {
+        (target == live && matches!(message, SystemMessage::Resume { .. })).then_some(message)
+      })
+      .collect();
+    let [resume] = resumes.as_slice() else { panic!("the live child must be sent exactly one caused Resume") };
+
+    // A received Resume still retries Create, even though the failed-start
+    // cell's own inline decider did not send one.
+    system.executor_for_test().lock().send_system(&child, resume.clone());
+    child.tell("ping", child.clone());
+    system.run_until_idle();
+    assert_eq!(entries(&log), ["live:pre_start", "live:ping", "retried:pre_start", "retried:ping"]);
+  }
+
   #[test]
   fn a_resume_after_a_failure_carries_the_cause_to_the_perpetrator_child_only() {
     // Design 11.13.7, the `Resume` row, and 11.13.18 item 9.5: Pekko v2.0.0's
@@ -3191,7 +3365,7 @@ mod stage4a {
     assert_eq!(asked_for_x.load(Ordering::SeqCst), 1, "`k`'s decider was not asked once for `x`");
     assert_eq!(asked_for_k.load(Ordering::SeqCst), 1, "the function reference's decider was not asked once for `k`");
 
-    let resumes_of = |executor: &super::Executor, child: &ActorRef| -> Vec<bool> {
+    let resumes_of = |executor: &super::Executor, child: &ActorRef| -> Vec<Option<super::RestartCause>> {
       let entry = executor.entry(child).expect("the child is in the table");
       entry
         .mailbox
@@ -3199,13 +3373,244 @@ mod stage4a {
         .1
         .into_iter()
         .filter_map(|message| match message {
-          | super::SystemMessage::Resume { caused_by_failure } => Some(caused_by_failure),
+          | super::SystemMessage::Resume { cause } => Some(cause),
           | _ => None,
         })
         .collect()
     };
-    assert_eq!(resumes_of(&executor, &x), [true], "the perpetrator `x` was not resumed with the cause once");
-    assert_eq!(resumes_of(&executor, &y), [false], "`y`, which did not fail, was resumed with the cause");
+    let causes = resumes_of(&executor, &x);
+    let [Some(cause)] = causes.as_slice() else { panic!("the perpetrator `x` needs one caused Resume: {causes:?}") };
+    assert_eq!(cause.cause_name, "RuntimeException");
+    assert_eq!(cause.message, "the decider fails");
+    let causes = resumes_of(&executor, &y);
+    assert!(matches!(causes.as_slice(), [None]), "`y` must receive one causeless Resume: {causes:?}");
+  }
+
+  #[test]
+  fn issue301_resume_forwards_the_parent_failure_payload_to_only_the_child_that_caused_it() {
+    let mut system = with_catcher("ForwardResumeFailurePayload");
+    let log = new_log();
+    let parent = system.function_ref("inline-parent", |_: &ActorRef, _: Message| {});
+    let ancestor_decider = SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("outer decider panic"));
+    let parent_decider = SupervisorStrategy::one_for_one(3).with_decider(|_, _| panic!("direct parent's own failure"));
+    let k = system.downgrade().spawn_child(
+      &parent,
+      Node::new("k", &log).supervising_with(parent_decider).props(),
+      Some("k"),
+      ancestor_decider,
+    );
+    system.run_until_idle();
+    let (x, y) = {
+      let mut executor = system.executor_for_test().lock();
+      let x = executor.spawn_named_child(&k, Node::new("x", &log).failing_on("boom").props(), "x").unwrap();
+      let y = executor.spawn_named_child(&k, Node::new("y", &log).props(), "y").unwrap();
+      (x, y)
+    };
+    system.run_until_idle();
+
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    x.tell("boom", x.clone());
+    x.tell("ping", x.clone());
+    y.tell("ping", y.clone());
+    system.run_until_idle();
+    let trace = SYSTEM_SENDS.take().unwrap();
+    let resumes_for = |child: &ActorRef| -> Vec<&Option<super::RestartCause>> {
+      trace
+        .iter()
+        .filter_map(|(target, message)| match message {
+          | SystemMessage::Resume { cause } if target == child => Some(cause),
+          | _ => None,
+        })
+        .collect()
+    };
+    let for_x = resumes_for(&x);
+    let for_y = resumes_for(&y);
+    let [Some(with_cause)] = for_x.as_slice() else {
+      panic!("the failing child must get one caused Resume: {for_x:?}")
+    };
+    assert!(matches!(for_y.as_slice(), [None]), "the sibling must get one causeless Resume: {for_y:?}");
+    let recorded = entries(&log);
+    for expected in ["k:pre_start", "x:pre_start", "y:pre_start", "x:ping", "y:ping"] {
+      assert!(recorded.iter().any(|event| event == expected), "{recorded:?}");
+    }
+    assert_eq!(recorded.len(), 5, "Resume must keep the nonfatal instances: {recorded:?}");
+    assert_eq!(with_cause.cause_name, "RuntimeException");
+    assert_eq!(with_cause.message, "direct parent's own failure");
+  }
+
+  struct CascadingRestartFailures {
+    number: usize,
+  }
+
+  impl Actor for CascadingRestartFailures {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message == "first failure" {
+        std::panic::panic_any(String::from("initial receive failure"));
+      }
+      if message == "later failure" {
+        panic!("ordinary failure after successful retry");
+      }
+      context.sender().tell(self.number, context.self_ref());
+    }
+
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+      match self.number {
+        | 2 => panic!("instance 2 hook failure"),
+        | 3 => std::panic::panic_any(String::from("instance 3 hook failure")),
+        | _ => {},
+      }
+    }
+  }
+
+  /// A supervision `Error` event captured as `(cause_name, cause_message, message)`.
+  type RecordedError = (Option<String>, Option<String>, String);
+
+  struct CascadingRun {
+    system: ActorSystem,
+    child: ActorRef,
+    parent: ActorRef,
+    trace: Vec<(ActorRef, SystemMessage)>,
+    errors: Arc<Mutex<Vec<RecordedError>>>,
+  }
+
+  fn child_after_two_failed_restarts() -> CascadingRun {
+    use crate::kernel::actor::Logging::{Error, LogEvent};
+
+    let mut system = with_catcher("CascadingRestartFailures");
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let observed_errors = Arc::clone(&errors);
+    let listener = system.function_ref("cascading-errors", move |_: &ActorRef, message: Message| {
+      if let Some(error) = message.downcast_ref::<Error>() {
+        observed_errors.lock().unwrap().push((
+          error.cause_name().map(String::from),
+          error.cause_message().map(String::from),
+          String::from(error.message()),
+        ));
+      }
+    });
+    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap();
+    let strategy = SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Restart);
+    let parent = system.actor_of(Node::new("parent", &new_log()).supervising_with(strategy).props());
+    system.run_until_idle();
+    let instances = AtomicUsize::new(0);
+    let child = system
+      .executor_for_test()
+      .lock()
+      .spawn_named_child(
+        &parent,
+        Props::new(move || CascadingRestartFailures { number: instances.fetch_add(1, Ordering::SeqCst) + 1 }),
+        "child",
+      )
+      .unwrap();
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&replies);
+    let probe = system.function_ref("probe", move |sender: &ActorRef, message: Message| {
+      if let Some(number) = message.downcast_ref::<usize>() {
+        observed.lock().unwrap().push((sender.clone(), *number));
+      }
+    });
+    system.run_until_idle();
+    child.tell("ping", probe.clone());
+    system.run_until_idle();
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    child.tell("first failure", probe.clone());
+    assert!(system.run_one(), "the initial receive failure ran");
+    {
+      let executor = system.executor_for_test().lock();
+      let entry = executor.entry(&child).unwrap();
+      assert_eq!(entry.perpetrator.as_ref(), Some(&child));
+      assert!(!entry.mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+    }
+    child.tell("ping", probe);
+    system.run_until_idle();
+    let trace = SYSTEM_SENDS.take().unwrap();
+    assert_eq!(*replies.lock().unwrap(), [(child.clone(), 1), (child.clone(), 4)]);
+    CascadingRun { system, child, parent, trace, errors }
+  }
+
+  #[test]
+  fn issue301_consecutive_failed_restarts_keep_each_current_and_original_cause() {
+    let CascadingRun { child, parent, trace, .. } = child_after_two_failed_restarts();
+    let failures: Vec<_> = trace
+      .iter()
+      .filter_map(|(target, message)| match message {
+        | SystemMessage::Failed(failure) if target == &parent && failure.child == child => {
+          Some((failure.cause_name, failure.cause_type, failure.message.as_str()))
+        },
+        | _ => None,
+      })
+      .collect();
+    let [first, after_first_restart, after_second_restart] = failures.as_slice() else {
+      panic!("expected exactly three notifications for the same child: {failures:?}");
+    };
+    let causes: Vec<_> = trace
+      .iter()
+      .filter_map(|(target, message)| match message {
+        | SystemMessage::Recreate { cause } if target == &child => Some(cause),
+        | _ => None,
+      })
+      .collect();
+    let [initial, middle, last] = causes.as_slice() else { panic!("expected three restart causes: {causes:?}") };
+    assert_eq!(initial.message, "initial receive failure");
+    assert_eq!(middle.message, "instance 2 hook failure");
+    assert_eq!(last.message, "instance 3 hook failure");
+    let last_cause = std::format!("{last:?}");
+    let prior = last_cause.find("instance 2 hook failure");
+    let original = last_cause.find("initial receive failure");
+    assert_eq!(
+      (*first, *after_first_restart, *after_second_restart, prior.is_some() && prior < original),
+      (
+        ("RuntimeException", core::any::type_name::<String>(), "initial receive failure"),
+        ("PostRestartException", core::any::type_name::<&str>(), "instance 2 hook failure"),
+        ("PostRestartException", core::any::type_name::<String>(), "instance 3 hook failure"),
+        true,
+      ),
+      "each notice needs its own payload type, and the last RestartCause needs the middle and initial failures: {last_cause}"
+    );
+  }
+
+  #[test]
+  fn issue301_consecutive_failed_restarts_name_the_previous_wrapper_in_the_supervision_log() {
+    let CascadingRun { errors, .. } = child_after_two_failed_restarts();
+    let errors = errors.lock().unwrap();
+    let post_restart: Vec<_> =
+      errors.iter().filter(|(cause_name, _, _)| cause_name.as_deref() == Some("PostRestartException")).collect();
+    assert_eq!(post_restart.len(), 2, "{errors:?}");
+    assert!(
+      post_restart[0].1.as_deref().unwrap().contains("class alloc::string::String"),
+      "the first failed restart must name the initial payload type: {:?}",
+      post_restart[0]
+    );
+    assert!(
+      post_restart[1].1.as_deref().unwrap().contains("class PostRestartException"),
+      "the second failed restart must name the previous PostRestartException wrapper: {:?}",
+      post_restart[1]
+    );
+  }
+
+  #[test]
+  fn issue301_fatal_cells_do_not_record_a_later_ordinary_failure_reference() {
+    let CascadingRun { mut system, child, parent, .. } = child_after_two_failed_restarts();
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    child.tell("later failure", child.clone());
+    assert!(system.run_one(), "the ordinary receive failure ran");
+    let trace = SYSTEM_SENDS.take().unwrap();
+    let executor = system.executor_for_test().lock();
+    let entry = executor.entry(&child).expect("the parent has yet to decide");
+    assert!(entry.mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+    assert!(entry.mailbox.is_suspended());
+    assert_eq!(
+      trace.iter().filter(|(target, message)| target == &parent && matches!(message,
+        SystemMessage::Failed(failure) if failure.child == child && failure.message == "ordinary failure after successful retry"
+      )).count(),
+      1,
+      "fatal state does not suppress the subsequent failure notice"
+    );
+    assert!(
+      entry.perpetrator.is_none(),
+      "fatal and the ordinary failure reference are exclusive: {:?}",
+      entry.perpetrator
+    );
   }
 
   #[test]
@@ -3918,15 +4323,18 @@ mod stage4a {
     assert_eq!(entries(&dead), ["hello"]);
   }
 
-  // Starts `g`, then fails on `boom-x`. Its `pre_restart` stops its children;
-  // its `post_restart` makes the child `k` and fails.
+  type RestartMailbox = super::Mailbox<super::ActorCell>;
+
+  // Records each installed instance. Only instance 2 raises a hook failure.
   struct FailsInPostRestart {
     log: Log,
+    instance: usize,
+    mailbox: Arc<Mutex<Weak<RestartMailbox>>>,
   }
 
   impl FailsInPostRestart {
     fn record(&self, what: &str) {
-      self.log.lock().unwrap().push(std::format!("x:{what}"));
+      self.log.lock().unwrap().push(std::format!("x:{what} {}", self.instance));
     }
   }
 
@@ -3953,56 +4361,166 @@ mod stage4a {
 
     fn post_restart(&mut self, context: &mut ActorContext<'_>) {
       self.record("post_restart");
-      context.actor_of(Node::new("k", &self.log).props(), "k").expect("the name is free");
-      panic!("x fails in post_restart");
+      let mailbox = self.mailbox.lock().unwrap().upgrade().expect("x's mailbox is alive");
+      if self.instance == 2 {
+        context.actor_of(Node::new("k", &self.log).on_pre_restart(|_| {}).props(), "k").expect("the name is free");
+        // This notice is ignored: x cannot be its own child. It is sent
+        // while x processes g's notice, so it stays in the new mailbox batch
+        // and must still be queued when the stashed Recreate runs.
+        mailbox.system_enqueue(SystemMessage::ChildTerminated { child: context.self_ref() }).unwrap();
+        panic!("x fails in post_restart");
+      }
+      if mailbox.has_system_messages() {
+        self.record("new system batch pending on");
+      }
     }
   }
 
-  // G2: `x` waits for `g` in its restart and sets aside the `Suspend` of its
-  // parent's failure and the `Recreate` of its parent's restart. The failed
-  // `post_restart` turns the wait into a stop. Whether that stop gives the two
-  // back, as Pekko's `calculateState` would, or drops them as `x` closes, `x`
-  // does not restart again. Pekko has no counterpart before #301: this is how
-  // fraktor ends a failed `post_restart` today. It already holds.
   #[test]
-  fn a_recreate_set_aside_before_a_failed_post_restart_does_not_restart_again() {
-    let mut system = with_catcher("Stage4a348G2");
+  fn g2_replays_the_kept_recreate_before_processing_the_parents_all_for_one_stop() {
+    let mut system = with_catcher("Stage4a301G2");
     let log = new_log();
     let p0 = system.actor_of(Props::empty());
+    let decisions = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&decisions);
+    let strategy = SupervisorStrategy::all_for_one(10, RestartWindow::Unbounded).with_decider(move |child, _| {
+      let mut decisions = observed.lock().unwrap();
+      let directive = if decisions.is_empty() { Directive::Restart } else { Directive::Stop };
+      decisions.push((child.clone(), directive));
+      directive
+    });
     let parent = spawn(
       &system,
       &p0,
-      &Node::new("P", &log).failing_on("boom").on_pre_restart(|_| {}),
-      SupervisorStrategy::default_strategy(),
-    );
-    let observed = Arc::clone(&log);
-    let x = system.downgrade().spawn_child(
-      &parent,
-      Props::new(move || FailsInPostRestart { log: Arc::clone(&observed) }),
-      Some("x"),
+      &Node::new("P", &log).failing_on("boom").on_pre_restart(|_| {}).supervising_with(strategy),
       SupervisorStrategy::default_strategy(),
     );
     system.run_until_idle();
+    let instance_count = AtomicUsize::new(0);
+    let mailbox_slot = Arc::new(Mutex::new(Weak::new()));
+    let mailbox_for_actor = Arc::clone(&mailbox_slot);
+    let observed = Arc::clone(&log);
+    let (x, sibling) = {
+      let mut executor = system.executor_for_test().lock();
+      let x = executor
+        .spawn_named_child(
+          &parent,
+          Props::new(move || FailsInPostRestart {
+            log: Arc::clone(&observed),
+            instance: instance_count.fetch_add(1, Ordering::SeqCst) + 1,
+            mailbox: Arc::clone(&mailbox_for_actor),
+          }),
+          "x",
+        )
+        .expect("x inherits the parent's strategy");
+      let sibling = executor
+        .spawn_named_child(&parent, Node::new("sibling", &log).on_pre_restart(|_| {}).props(), "sibling")
+        .expect("the sibling inherits the parent's strategy");
+      (x, sibling)
+    };
+
+    let notices = Arc::new(Mutex::new(Vec::<Terminated>::new()));
+    let observed = Arc::clone(&notices);
+    let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+      if let Some(notice) = message.downcast_ref::<Terminated>() {
+        observed.lock().unwrap().push(notice.clone());
+      }
+    });
+    system.run_until_idle();
+    system.watch(&watcher, &x);
+    system.watch(&watcher, &sibling);
     log.lock().unwrap().clear();
 
-    x.tell("boom-x", x.clone());
-    parent.tell("boom", parent.clone());
-    system.run_until_idle();
+    {
+      let mut executor = system.executor_for_test().lock();
+      let mailbox = executor.entry(&x).unwrap().mailbox.clone();
+      let parent_mailbox = executor.entry(&parent).unwrap().mailbox.clone();
+      let [g] = executor.children_of(&x).try_into().expect("x has only the child it will wait for");
+      *mailbox_slot.lock().unwrap() = Arc::downgrade(&mailbox);
+      x.tell("boom-x", x.clone());
+      parent.tell("boom", parent.clone());
 
-    assert_eq!(
-      entries(&log),
-      [
-        "x:pre_restart",
-        "P:pre_restart",
-        "P:post_restart",
-        "gg:post_stop",
-        "g:post_stop",
-        "x:post_restart",
-        "k:pre_start",
-        "k:post_stop",
-      ]
-    );
+      let completion = (0..24)
+        .find_map(|_| {
+          let task = executor.manual.pop().expect("the last-child notification has not been processed");
+          let runs_x = matches!(&task, super::ManualTask::Run(run) if run.is_for(&mailbox));
+          if runs_x && executor.entry(&g).is_none() {
+            Some(task)
+          } else {
+            executor.run_task(task, None);
+            None
+          }
+        })
+        .expect("x's run after g has stopped");
+      assert!(executor.is_waiting(&x), "x still waits for g's notice");
+      let stash = &executor.entry(&x).unwrap().system_stash;
+      assert!(matches!(stash.front(), Some(SystemMessage::Suspend)));
+      assert!(matches!(stash.get(1), Some(SystemMessage::Recreate { .. })));
+      assert_eq!(stash.len(), 2);
+      assert_eq!(*decisions.lock().unwrap(), [(x.clone(), Directive::Restart)]);
+      let waiting = entries(&log);
+      assert!(position(&waiting, "gg:post_stop") < position(&waiting, "g:post_stop"));
+
+      SYSTEM_SENDS.set(Some(Vec::new()));
+      executor.run_task(completion, None);
+      let child_turn = SYSTEM_SENDS.take().unwrap();
+      let failed: Vec<_> = child_turn
+        .iter()
+        .filter_map(|(target, message)| match message {
+          | SystemMessage::Failed(failure) if target == &parent && failure.child == x => Some(failure.cause_name),
+          | _ => None,
+        })
+        .collect();
+      let recorded = entries(&log);
+      assert_eq!(failed, ["PostRestartException"], "the failed restart must notify the parent once: {recorded:?}");
+      assert!(position(&recorded, "x:post_restart 2") < position(&recorded, "x:post_restart 3"));
+      assert!(
+        recorded.iter().any(|event| event == "x:new system batch pending on 3"),
+        "the kept Recreate must run in g's systemInvoke before the mailbox takes its new batch: {recorded:?}"
+      );
+      assert!(!recorded.iter().any(|event| event == "x:pre_restart 2" || event.starts_with("x:post_stop")));
+      assert!(!executor.is_terminating(&x), "the child may not stop itself on post_restart failure");
+      assert!(!executor.is_actor_terminated(&x));
+      assert!(notices.lock().unwrap().is_empty());
+
+      let supervisor_run = (0..24)
+        .find_map(|_| {
+          let task = executor.manual.pop().expect("the parent has not handled Failed");
+          if matches!(&task, super::ManualTask::Run(run) if run.is_for(&parent_mailbox)) {
+            Some(task)
+          } else {
+            executor.run_task(task, None);
+            None
+          }
+        })
+        .expect("the parent is scheduled to handle Failed");
+      SYSTEM_SENDS.set(Some(Vec::new()));
+      executor.run_task(supervisor_run, None);
+      let stops: Vec<_> = SYSTEM_SENDS
+        .take()
+        .unwrap()
+        .into_iter()
+        .filter_map(|(target, message)| if matches!(message, SystemMessage::Terminate) { Some(target) } else { None })
+        .collect();
+      assert_eq!(*decisions.lock().unwrap(), [(x.clone(), Directive::Restart), (x.clone(), Directive::Stop)]);
+      assert_eq!(stops.len(), 2);
+      assert!(stops.contains(&x) && stops.contains(&sibling));
+      assert!(!executor.is_actor_terminated(&x), "the parent only issues Stop in this run");
+    }
+
+    system.run_until_idle();
+    let recorded = entries(&log);
+    let x_stops: Vec<_> = recorded.iter().filter(|event| event.starts_with("x:post_stop")).collect();
+    assert_eq!(x_stops, ["x:post_stop 3"]);
+    assert!(position(&recorded, "k:pre_start") < position(&recorded, "k:post_stop"));
+    assert!(recorded.iter().any(|event| event == "sibling:post_stop"));
     assert!(system.is_actor_terminated(&x));
+    assert!(system.is_actor_terminated(&sibling));
+    let notices = notices.lock().unwrap();
+    assert_eq!(notices.len(), 2);
+    for actor in [&x, &sibling] {
+      assert_eq!(notices.iter().filter(|notice| notice.target() == actor && notice.existence_confirmed()).count(), 1);
+    }
   }
 
   // `p` of R3: stops itself, then fails the same message, as
@@ -4175,7 +4693,7 @@ mod stage4a {
       .map(|message| match message {
         | SystemMessage::Terminate => "Terminate",
         | SystemMessage::Suspend => "Suspend",
-        | SystemMessage::Resume { caused_by_failure: false } => "Resume without a cause",
+        | SystemMessage::Resume { cause: None } => "Resume without a cause",
         | _ => "another message",
       })
       .collect();
@@ -4378,16 +4896,13 @@ mod closed_mailbox_system_messages {
     let (mut executor, _bus, reports) = executor_with_reports();
     let (target, _held) = actor_with_a_closed_mailbox(&mut executor);
 
-    executor.send_system(&target, SystemMessage::Resume { caused_by_failure: false });
+    executor.send_system(&target, SystemMessage::Resume { cause: None });
 
     let seen = reports.lock().unwrap();
     assert_eq!(seen.len(), 1);
     let event = AnyDeadLetter::from_message(&seen[0]).expect("a published dead letter");
     assert!(matches!(event, AnyDeadLetter::DeadLetter(_)));
-    assert!(matches!(
-      event.message().downcast_ref::<SystemMessage>(),
-      Some(SystemMessage::Resume { caused_by_failure: false })
-    ));
+    assert!(matches!(event.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Resume { cause: None })));
     assert_eq!(event.sender(), &target);
     assert_eq!(event.recipient(), &target);
     let mut listener = DeadLetterListener::new(DeadLetterSettings::defaults(), executor.dead_letters());
@@ -4432,7 +4947,7 @@ mod closed_mailbox_system_messages {
     executor.send_system(&target, SystemMessage::Terminate);
     executor.send_system(&target, SystemMessage::ChildTerminated { child: child.clone() });
 
-    executor.send_system(&target, SystemMessage::Resume { caused_by_failure: false });
+    executor.send_system(&target, SystemMessage::Resume { cause: None });
 
     let seen = reports.lock().unwrap();
     assert_eq!(seen.len(), 3);
@@ -4509,7 +5024,7 @@ mod closed_mailbox_system_messages {
     owner.tell("late2", sender.clone());
     executor.stop(&owner);
     let mailbox = executor.entry(&owner).expect("the actor is in the table").mailbox.clone();
-    assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).is_ok());
+    assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).is_ok());
 
     executor.run_until_idle();
 
@@ -4552,10 +5067,12 @@ mod closed_mailbox_system_messages {
     }
   }
 
+  fn closed_cause(id: &'static str) -> RestartCause {
+    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into() }
+  }
+
   fn closed_recreate(id: &'static str) -> SystemMessage {
-    SystemMessage::Recreate {
-      cause: RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into() },
-    }
+    SystemMessage::Recreate { cause: closed_cause(id) }
   }
 
   fn check_mixed_stop(fail_hook: bool, send_during_cleanup: bool) {
@@ -4615,8 +5132,13 @@ mod closed_mailbox_system_messages {
       let id = match system {
         | SystemMessage::Create => "Q1",
         | SystemMessage::Suspend => "Q2",
-        | SystemMessage::Resume { caused_by_failure: false } => "R1",
-        | SystemMessage::Resume { caused_by_failure: true } => "R2",
+        | SystemMessage::Resume { cause: None } => "R1",
+        | SystemMessage::Resume { cause: Some(cause) } => {
+          assert_eq!(cause.cause_name, "ClosedMailbox");
+          assert_eq!(cause.cause_type, "&str");
+          assert_eq!(cause.message, "R2");
+          "R2"
+        },
         | SystemMessage::Terminate => "T2",
         | SystemMessage::Recreate { cause } => {
           assert_eq!(cause.cause_name, "ClosedMailbox");
@@ -4654,8 +5176,8 @@ mod closed_mailbox_system_messages {
       owner.tell(text, sender.clone());
     }
     executor.stop(&owner);
-    for caused_by_failure in [false, true] {
-      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure }).is_ok());
+    for cause in [None, Some(closed_cause("R2"))] {
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause }).is_ok());
     }
     assert!(Mailbox::system_send(&mailbox, SystemMessage::Terminate).is_ok());
     executor.run_until_idle();
@@ -4729,7 +5251,7 @@ mod closed_mailbox_system_messages {
     assert!(mailbox.has_system_messages(), "the last child's notification is queued");
     assert!(Mailbox::send(&mailbox, Envelope::new(parent.clone(), Message::new("pending"), parent.clone())).is_ok());
     if with_tail {
-      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).is_ok());
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).is_ok());
     }
     executor.run_until_idle();
 

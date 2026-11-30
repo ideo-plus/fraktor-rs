@@ -148,7 +148,7 @@ fn check(ops: &[Op], shared: bool) {
       | Op::SystemSend(to) => {
         tally.system_sent[to] += 1;
         let was_closed = members[to].is_closed();
-        match members[to].system_enqueue(SystemMessage::Resume { caused_by_failure: false }) {
+        match members[to].system_enqueue(SystemMessage::Resume { cause: None }) {
           | Ok(()) => assert!(!was_closed, "a closed mailbox took a system message: {context}"),
           | Err(_) => {
             assert!(was_closed, "{context}");
@@ -259,13 +259,13 @@ fn closing_a_mailbox_with_its_own_queue_hands_back_what_it_held() {
   let mailbox = mailbox(unbounded(), false);
   assert!(mailbox.enqueue(envelope(1)).is_ok(), "open");
   assert!(mailbox.enqueue(envelope(2)).is_ok(), "open");
-  mailbox.system_enqueue(SystemMessage::Resume { caused_by_failure: false }).expect("open");
+  mailbox.system_enqueue(SystemMessage::Resume { cause: None }).expect("open");
   mailbox.system_enqueue(SystemMessage::Create).expect("open");
 
   let (messages, system) = mailbox.close();
 
   assert_eq!(messages.iter().map(number).collect::<Vec<_>>(), [1, 2]);
-  assert!(matches!(system.as_slice(), [SystemMessage::Resume { caused_by_failure: false }, SystemMessage::Create]));
+  assert!(matches!(system.as_slice(), [SystemMessage::Resume { cause: None }, SystemMessage::Create]));
   assert_eq!(number(&mailbox.enqueue(envelope(3)).expect_err("closed")), 3);
   assert!(matches!(mailbox.system_enqueue(SystemMessage::Create), Err(SystemMessage::Create)));
   assert!(!mailbox.has_messages() && !mailbox.has_system_messages());
@@ -297,7 +297,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
           assert_eq!(*attempts, BURST_SIZE - 1);
           std::panic::panic_any(PenultimatePanic);
         },
-        | SystemMessage::Resume { caused_by_failure: false } => *last += 1,
+        | SystemMessage::Resume { cause: None } => *last += 1,
         | other => panic!("unexpected system message: {other:?}"),
       }
     }
@@ -316,7 +316,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
     mailbox.system_enqueue(SystemMessage::Suspend).expect("open");
   }
   mailbox.system_enqueue(SystemMessage::Create).expect("open");
-  Mailbox::system_send(&mailbox, SystemMessage::Resume { caused_by_failure: false }).expect("open");
+  Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).expect("open");
   let burst_capacity = mailbox.gate.with(|system| system.capacity());
   assert!(burst_capacity >= BURST_SIZE);
 
