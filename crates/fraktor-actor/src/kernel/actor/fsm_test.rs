@@ -248,9 +248,8 @@ impl Actor for SyncReplyActor {
 }
 
 fn check_discarded_sync_reply(fail_after_write: bool, expected_error: &str) {
-  let mut system = ActorSystem::with_failure_catcher(
-    "DiscardedSyncReply", Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher),
-  );
+  let mut system =
+    ActorSystem::with_failure_catcher("DiscardedSyncReply", Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
   let witness = Arc::new(spin::Mutex::new(None));
   let watched = witness.clone();
   let actor = system.actor_of(Props::new(move || SyncReplyActor { witness: watched.clone(), fail_after_write }));
