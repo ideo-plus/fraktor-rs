@@ -391,10 +391,15 @@ impl<C: MailboxCell> Mailbox<C> {
   /// the flag comes down as the messages move, so a message that arrives
   /// after the move raises the flag again and waits in the queue for the
   /// next drain. A single waiting message is taken with `pop_front`, so
-  /// the queue keeps its capacity for the next message. Two or more
-  /// waiting messages move with the queue as one batch. A closed mailbox
-  /// hands nothing over.
+  /// the queue keeps its capacity for the next message, while the queue
+  /// holds at most eight slots: the warmed queue holds four, and one
+  /// small growth step doubles it to eight. A single message in a larger
+  /// queue moves with the queue as one batch instead, so the large
+  /// buffer is released outside the gate once the drain has handled it.
+  /// Two or more waiting messages move with the queue as one batch. A
+  /// closed mailbox hands nothing over.
   fn take_system_batch(&self) -> SystemBatch {
+    const MAX_REUSED_CAPACITY: usize = 8;
     let status = &self.status;
     self.gate.with(|system| {
       if status.is_closed() {
@@ -403,7 +408,7 @@ impl<C: MailboxCell> Mailbox<C> {
         status.clear_system_flag();
         match system.len() {
           | 0 => SystemBatch::Empty,
-          | 1 => SystemBatch::Single(system.pop_front()),
+          | 1 if system.capacity() <= MAX_REUSED_CAPACITY => SystemBatch::Single(system.pop_front()),
           | _ => SystemBatch::Batch(mem::take(system)),
         }
       }
