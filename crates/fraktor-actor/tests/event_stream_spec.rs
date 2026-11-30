@@ -379,7 +379,7 @@ fn an_event_stream_must_be_able_to_log_unhandled_messages() {
     messages.iter().find_map(|message| message.downcast_ref::<Debug>()).expect("the debug event was not delivered");
   assert_eq!(debug.level(), LogLevel::Debug);
   assert_eq!(debug.log_source(), dead_letters.path().to_string());
-  assert_eq!(debug.message(), format!("unhandled message from {}: 42", dead_letters.path()));
+  assert_eq!(debug.message(), format!("unhandled message from Actor[{}]: 42", dead_letters.path()));
 
   stream.unsubscribe_all(Some(subscriber)).expect("the test actor is not null");
   spec.terminate();
