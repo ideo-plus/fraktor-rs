@@ -576,6 +576,7 @@ pub(crate) struct Executor {
   #[cfg(not(test))]
   fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
+  fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   timer_seq: u64,
   #[cfg(feature = "test-support")]
   next_fsm_state_extra: u64,
@@ -713,6 +714,7 @@ impl Executor {
       #[cfg(not(test))]
       fsm_timers: BTreeMap::new(),
       fsm_timer_index: BTreeMap::new(),
+      fsm_state_extra_slots: BTreeMap::new(),
       timer_seq: 0,
       #[cfg(feature = "test-support")]
       next_fsm_state_extra: 0,
@@ -1378,6 +1380,34 @@ impl Executor {
     if let Some(old) = self.fsm_timers.remove(&(key, slot.clone())) {
       self.fsm_timer_index.remove(&(old.deadline, old.seq));
     }
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.untrack_state_extra(key, slot);
+    }
+  }
+
+  /// Records one additional state reservation of `key` in the
+  /// per-actor list the cancellation of a state timer reads, so the
+  /// cancellation never has to search the whole timer table.
+  fn track_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
+    let slots = self.fsm_state_extra_slots.entry(key).or_default();
+    if !slots.contains(slot) {
+      slots.push(slot.clone());
+    }
+  }
+
+  /// Drops one additional state reservation of `key` from the
+  /// per-actor list, and drops the list itself once it is empty.
+  fn untrack_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
+    let empty = match self.fsm_state_extra_slots.get_mut(&key) {
+      | Some(slots) => {
+        slots.retain(|held| held != slot);
+        slots.is_empty()
+      },
+      | None => false,
+    };
+    if empty {
+      self.fsm_state_extra_slots.remove(&key);
+    }
   }
 
   fn insert_fsm_timer(
@@ -1439,7 +1469,10 @@ impl Executor {
       (key, slot.clone()),
       FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, target },
     );
-    self.fsm_timer_index.insert((deadline, seq), (key, slot));
+    self.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.track_state_extra(key, &slot);
+    }
     Ok(())
   }
 
@@ -1506,16 +1539,27 @@ impl Executor {
   /// An older reservation that stays behind carries the generation
   /// this cancel leaves behind, so the machine drops its mark when
   /// it fires.
+  ///
+  /// The usual slot goes by its key, as it always did. Only an actor
+  /// that holds additional reservations reads more, and then only
+  /// its own: the per-actor list of its additional slots, each looked
+  /// up by its key. No other actor's timers and no named timers are
+  /// ever visited.
   pub(crate) fn cancel_fsm_state_timer(&mut self, key: ActorKey) {
-    let latest = self
-      .fsm_timers
-      .iter()
-      .filter(|((owner, slot), _)| {
-        *owner == key && matches!(slot, FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. })
-      })
-      .max_by_key(|(_, timer)| timer.seq)
-      .map(|((_, slot), _)| slot.clone());
-    if let Some(slot) = latest {
+    let extras: Vec<FsmTimerSlot> = self.fsm_state_extra_slots.get(&key).cloned().unwrap_or_default();
+    if extras.is_empty() {
+      self.remove_fsm_timer(key, &FsmTimerSlot::State);
+      return;
+    }
+    let mut latest: Option<(u64, FsmTimerSlot)> = None;
+    for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
+      if let Some(timer) = self.fsm_timers.get(&(key, slot.clone())) {
+        if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
+          latest = Some((timer.seq, slot));
+        }
+      }
+    }
+    if let Some((_, slot)) = latest {
       self.remove_fsm_timer(key, &slot);
     }
   }
@@ -1584,8 +1628,14 @@ impl Executor {
       return false;
     };
     let Some(timer) = self.fsm_timers.remove(&(key, slot.clone())) else {
+      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+        self.untrack_state_extra(key, &slot);
+      }
       return true;
     };
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.untrack_state_extra(key, &slot);
+    }
     let message = timer.message.clone();
     let mode = timer.mode;
     let instance_id = timer.instance_id;
@@ -1633,6 +1683,9 @@ impl Executor {
           target: timer_target.clone(),
         },
       );
+      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+        self.track_state_extra(key, &slot);
+      }
     }
     let target = timer_target;
     if message == POISON_PILL || message.is::<Kill>() {
@@ -4202,6 +4255,7 @@ impl Executor {
     self.receive_timeout_indexed.clear();
     self.fsm_timers.clear();
     self.fsm_timer_index.clear();
+    self.fsm_state_extra_slots.clear();
     self.running.clear();
     self.termination_callbacks.clear();
     while self.boundary.poll().is_some() {}
