@@ -4875,10 +4875,8 @@ impl Executor {
         | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
       };
     }
-    let strategy = spawn_strategy
-      .clone()
-      .or_else(|| inputs.governing.clone())
-      .unwrap_or_else(SupervisorStrategy::default_strategy);
+    let strategy =
+      spawn_strategy.clone().or_else(|| inputs.governing.clone()).unwrap_or_else(SupervisorStrategy::default_strategy);
     Decision::Apply(strategy.decide(inputs.count, kind), strategy, AllForOne::None)
   }
 
@@ -5378,9 +5376,14 @@ impl Executor {
   /// message is the failing recipe's or hook's own message.
   fn publish_supervision_failure(&self, failure: &Failure) {
     if failure.kind == FailureKind::PostRestart {
-      let original_type = failure.restart_cause.as_ref().map_or(failure.cause_type, |cause| cause.cause_type);
-      let cause_message =
-        alloc::format!("{}: exception in postRestart(class {})", failure.child.path(), original_type);
+      let original_type = failure.restart_cause.as_ref().map_or(failure.cause_type, |cause| {
+        if cause.cause_name == POST_RESTART_CAUSE {
+          cause.cause_name
+        } else {
+          cause.cause_type
+        }
+      });
+      let cause_message = alloc::format!("{}: exception in postRestart(class {})", failure.child.path(), original_type);
       let event = Error::with_cause_and_message(
         POST_RESTART_CAUSE.to_string(),
         cause_message,
