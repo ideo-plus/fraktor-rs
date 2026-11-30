@@ -387,18 +387,25 @@ impl<C: MailboxCell> Mailbox<C> {
     });
   }
 
-  /// Moves the whole system queue into one drain, inside the gate: the
-  /// flag comes down as the queue moves, so a message that arrives after
-  /// the move raises the flag again and waits in the queue for the next
-  /// drain. A closed mailbox hands nothing over.
-  fn take_system_batch(&self) -> VecDeque<SystemMessage> {
+  /// Moves the waiting system messages into one drain, inside the gate:
+  /// the flag comes down as the messages move, so a message that arrives
+  /// after the move raises the flag again and waits in the queue for the
+  /// next drain. A single waiting message is taken with `pop_front`, so
+  /// the queue keeps its capacity for the next message. Two or more
+  /// waiting messages move with the queue as one batch. A closed mailbox
+  /// hands nothing over.
+  fn take_system_batch(&self) -> SystemBatch {
     let status = &self.status;
     self.gate.with(|system| {
       if status.is_closed() {
-        VecDeque::new()
+        SystemBatch::Empty
       } else {
         status.clear_system_flag();
-        mem::take(system)
+        match system.len() {
+          | 0 => SystemBatch::Empty,
+          | 1 => SystemBatch::Single(system.pop_front()),
+          | _ => SystemBatch::Batch(mem::take(system)),
+        }
       }
     })
   }
@@ -453,7 +460,7 @@ impl<C: MailboxCell> Mailbox<C> {
       while let Some(message) = guard.batch.pop_front() {
         cell.system_invoke(env, self, message);
         if self.status.is_closed() {
-          let tail = mem::take(&mut guard.batch);
+          let tail = guard.batch.take_tail();
           drop(guard);
           for message in tail {
             cell.route_closed_system_message(env, self, message);
@@ -496,16 +503,54 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 }
 
+enum SystemBatch {
+  Empty,
+  Single(Option<SystemMessage>),
+  Batch(VecDeque<SystemMessage>),
+}
+
+impl SystemBatch {
+  fn is_empty(&self) -> bool {
+    match self {
+      | Self::Empty => true,
+      | Self::Single(message) => message.is_none(),
+      | Self::Batch(batch) => batch.is_empty(),
+    }
+  }
+
+  fn pop_front(&mut self) -> Option<SystemMessage> {
+    match self {
+      | Self::Empty => None,
+      | Self::Single(message) => message.take(),
+      | Self::Batch(batch) => batch.pop_front(),
+    }
+  }
+
+  fn take_tail(&mut self) -> VecDeque<SystemMessage> {
+    match self {
+      | Self::Empty => VecDeque::new(),
+      | Self::Single(message) => {
+        let mut tail = VecDeque::new();
+        if let Some(message) = message.take() {
+          tail.push_back(message);
+        }
+        tail
+      },
+      | Self::Batch(batch) => mem::take(batch),
+    }
+  }
+}
+
 // On unwind, restore the unhandled tail in FIFO order while open.
 // If closed, drop the tail outside the gate.
 struct SystemBatchGuard<'a, C: MailboxCell> {
   mailbox: &'a Mailbox<C>,
-  batch: VecDeque<SystemMessage>,
+  batch: SystemBatch,
 }
 
 impl<C: MailboxCell> Drop for SystemBatchGuard<'_, C> {
   fn drop(&mut self) {
-    let tail = mem::take(&mut self.batch);
+    let tail = self.batch.take_tail();
     if tail.is_empty() {
       return;
     }
