@@ -192,4 +192,22 @@ where
     }
     self.arm_state_timer(timeout);
   }
+
+  /// Arms one more state timer for `timeout` beside the reservation
+  /// that already stands, with the current generation, for a
+  /// synchronous `set_state` that selected the destination's default
+  /// timeout. A registration failure is returned to the caller
+  /// instead of panicking, so the failure reaches that caller alone
+  /// and the machine keeps the state the move entered.
+  #[cfg(feature = "test-support")]
+  pub(super) fn arm_state_timer_additional_reporting(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    timeout: Duration,
+  ) -> Result<(), String> {
+    let generation = self.state_generation;
+    context.schedule_fsm_state_timer_additional(generation, timeout, self.instance_id)?;
+    self.arm_state_timer(timeout);
+    Ok(())
+  }
 }
