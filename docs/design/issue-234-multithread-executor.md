@@ -2824,29 +2824,20 @@ escalation のとき、開始の失敗のとき）は、この直しでは変え
   `supervisorStrategy` を override する。testkit の `childActorOf(props, strategy)` も、子に戦略を渡すのではなく、親（testActor）の
   `supervisorStrategy` に代入する（`TestKit.scala:131-134`。使う側は `TestProbeSpec.scala:68-87`。`Supervisor.scala:20` は
   `override val supervisorStrategy` を引数で受ける親）
-- fraktor は、親のアクターの `supervisor_strategy`（`Actor::supervisor_strategy`、`actor_trait.rs:97`。`ParentEntry.strategy`）と、
-  生成のときに渡す戦略（公開 API の `ActorContext::actor_of_with_strategy`、`actor_context.rs:386`、`WeakActorSystem::spawn_child`、
-  `try_spawn_child`、`weak_actor_system.rs:81`、`:116`）の 2 つを持つ。生成のときの戦略は、原典で親が `supervisorStrategy` を override する
-  ことの代わりとして使われている（`actor_of_with_strategy` の rustdoc の「this port lets the caller pass one so a test helper can put a
-  child under a chosen strategy」と、`fraktor-testkit` の `restart_a_failing_child_if_the_given_supervisor_says_so`）。原典は戦略を
-  1 つしか持たないので、両方があるときにどちらが勝つかは原典では決まらない。fraktor の公開 API が選ぶことである
-- **規則**：
-  1. 生成のときに戦略を渡した子は、その戦略で判断する（main の `strategy_for`、main `18f6690` の `executor_value.rs:2213-2220` と同じ意味）
-  2. 渡さなかった子は、親のアクターの `supervisor_strategy` で判断する
-  3. 判断する親がトップレベル（`/user` の子。セルを持ち、親のセルを持たない。`decision_inputs` の `parent_not_top` が偽）のときは、
-     #300 の形で判断する。こちらの方が原典に近い。順は 65c9ee1 の `choose_decision`（`executor_value.rs:3678-3724`）の、規則の 1 の
-     早い戻り（`:3679-3686`）より後のとおり：
-     (a) 親の戦略か生成のときの戦略が all-for-one なら、その戦略が判断する（親の側が先）。(b) 親の戦略に独自の decider があれば、
-     その decider が判断する。(c) 生成のときの戦略の decider は、escalation の失敗と開始の失敗のときだけ回す（`speaks`、`:3706` の
-     2 条件。46073e9 の時点の `speaks` は `parent_not_top` を含む 3 条件だったが、`parent_not_top` は 57ea251・d39b871 で規則の 1 の早い
-     戻りに移った）。(d) どの decider も選ばれなければ、生成のときの戦略の policy が判断する。生成のときの戦略が無ければ
-     親の戦略の policy で、どちらも `SupervisorStrategy::decide` を使い、decider は使わない。トップレベルのアクター自身の失敗
-     （ガーディアンがその場で判断する。`inline_decide`、65c9ee1 の `:3608-3632`）も `parent_not_top` が偽である。#335 で直した形
-     （11.13.21）では、親の戦略は `/user` の戦略で、生成のときの戦略は無い（`spawn_strategy: None`）。直す前は、生成のときの戦略が
-     `default_strategy` だった（上の「正しい振る舞い」）
-- この規則を設計と rustdoc（`actor_of_with_strategy`、`spawn_child`、`try_spawn_child`）に書くのが #350 である。今の `spawn_child` の
-  rustdoc は引数 `strategy` を説明していない。意味を書いているのは、非公開の `executor_value.rs` の doc の「The `strategy` is the
-  caller's own choice and stays with the child」だけである
+- fraktor の `ActorContext::actor_of` で作った子は親の `Actor::supervisor_strategy` を受け継ぐ。
+  `ActorContext::actor_of_with_strategy`、`WeakActorSystem::spawn_child`、`try_spawn_child` は子の生成時に戦略を明示する。
+  どちらを優先するかは fraktor の公開 API の規則である。
+- **規則**（`handle_failed`、`inline_decide`、`choose_decision`）：
+  1. 判断する親のセルに親参照がある場合と、判断する親が function ref の場合は、明示した戦略だけで判断する。
+     その戦略に独自の decider があれば使い、無ければその方針に従う。兄弟に及ぶかどうかもその戦略の all-for-one 指定で決まる。
+  2. 子の生成時に戦略を指定しなければ、親の戦略で判断する。子自身の `supervisor_strategy` は、その子が作る子に適用する。
+  3. 判断する親がシステムから生成されたトップレベルのアクター（セルに親参照が無い）なら、次の順に選ぶ。
+     (a) all-for-one の戦略があれば、親の戦略、生成時の戦略の順で選ぶ。(b) 次に親の独自 decider を使う。
+     (c) 子の初期化失敗か escalation なら、生成時の独自 decider を使う。(d) どれにも該当しなければ、
+     生成時の戦略、親の戦略の順で方針だけを使う。どちらの戦略も無ければ既定の方針を使う。
+     トップレベルのアクター**自身**の失敗は `/user` が判断する。システムから通常の方法で生成した場合は
+     `/user` の戦略だけがある。`spawn_child` 等で `/user` を親に指定して戦略を明示した場合は、
+     `/user` の戦略を親の戦略として (a)〜(d) を適用する（11.13.21）。
 
 実測（2026-11-28。使い捨ての worktree で流し、repo には入れていない。記録は coordinator の memo `check-350-origin.md`）：
 
