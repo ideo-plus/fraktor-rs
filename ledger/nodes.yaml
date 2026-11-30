@@ -2711,7 +2711,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 未処理メッセージの Debug 本文は #318 で原典と一致した。原典の137行のケースは受信者のログクラスも比較するが、移植はその比較を行わない。別の系の購読者は停止後も自動では外れない（#449）。
+    reason: 未処理メッセージの Debug 本文は #318 で原典と一致した。原典137行のケースは送信元クラスも比較するが、移植はその比較を行わない（#508）。別の系の購読者は停止後も自動では外れない（#449）。
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
@@ -2729,7 +2729,7 @@ nodes:
     tests_not_counted:
     - test: an_event_stream_must_be_able_to_log_unhandled_messages
       kind: deferred
-      reason: "#318 の文面を照合した際に確認。原典143–148行は deadLetters.getClass を含む Debug を値比較する。移植の Debug は固定の整数クラスを発行し、テストは型・レベル・送信元・本文を照合する。"
+      reason: "#508 原典143–148行は deadLetters.getClass を含む Debug を値比較する。移植の Debug は固定の整数クラスを発行し、テストは型・レベル・送信元パス・本文を照合する。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
