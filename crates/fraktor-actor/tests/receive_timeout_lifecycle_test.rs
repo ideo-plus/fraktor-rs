@@ -582,8 +582,9 @@ impl Actor for RestartingParent {
 // runs first, the reschedule below replaces the old deadline and it never
 // arrives. The test's layout, a failure at 10.0s, a deadline at 10.1s and a
 // restart that ends at 10.2s, gives the timer thread a 100ms margin (a tick
-// is about 10ms, and `LightArrayRevolverScheduler.scala` lines 181-186
-// round a delay up to one), so an ordinary scheduler is likely to run the
+// is about 10ms). In `LightArrayRevolverScheduler.scala`, `scheduleOnce`
+// (lines 181-186) calls `roundUp` (lines 93-97), which rounds positive
+// delays up to a whole number of ticks. An ordinary scheduler is likely to run the
 // timer thread first. That is an expectation, not a guarantee: a margin
 // under one tick still delivers if the task is extracted in it, and a small
 // margin can go either way.
