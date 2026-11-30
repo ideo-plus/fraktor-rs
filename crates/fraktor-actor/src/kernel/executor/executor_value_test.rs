@@ -23,6 +23,20 @@ use crate::adaptor::UnwindCatcher;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor_system::ActorSystem;
 
+std::thread_local! {
+  static SYSTEM_SENDS: core::cell::RefCell<Option<Vec<(ActorRef, SystemMessage)>>> = const {
+    core::cell::RefCell::new(None)
+  };
+}
+
+pub(super) fn record_system_send(target: &ActorRef, message: &SystemMessage) {
+  SYSTEM_SENDS.with_borrow_mut(|trace| {
+    if let Some(sends) = trace {
+      sends.push((target.clone(), message.clone()));
+    }
+  });
+}
+
 #[derive(Default)]
 struct RecoveryObservations {
   attempts: usize,
@@ -88,17 +102,17 @@ impl Actor for HealthyChild {
 
 struct Guardian;
 
+struct ControlledClock(Mutex<Duration>);
+
+impl Clock for ControlledClock {
+  fn monotonic(&self) -> Duration {
+    *self.0.lock().unwrap()
+  }
+}
+
 mod initialization_restart_window {
   use super::*;
   use crate::kernel::supervision::{RestartLimit, RestartWindow};
-
-  struct ControlledClock(Mutex<Duration>);
-
-  impl Clock for ControlledClock {
-    fn monotonic(&self) -> Duration {
-      *self.0.lock().unwrap()
-    }
-  }
 
   struct Worker {
     clock: Arc<ControlledClock>,
@@ -2034,6 +2048,7 @@ mod stage3 {
 // stopped, and the decision for a child's failure waits while its parent is
 // suspended.
 mod stage4a {
+  use super::SYSTEM_SENDS;
   use core::time::Duration;
   use std::string::String;
   use std::sync::atomic::AtomicUsize;
@@ -2209,6 +2224,206 @@ mod stage4a {
 
   fn spawn(system: &ActorSystem, parent: &ActorRef, node: &Node, strategy: SupervisorStrategy) -> ActorRef {
     system.downgrade().spawn_child(parent, node.props(), Some(node.label), strategy)
+  }
+
+  struct Siblings {
+    system: ActorSystem,
+    parent: ActorRef,
+    a: ActorRef,
+    b: ActorRef,
+  }
+
+  impl Siblings {
+    fn new(order: [&'static str; 2], strategy: SupervisorStrategy) -> Self {
+      let mut system = with_catcher("ChildOrder");
+      let log = new_log();
+      let parent = system.actor_of(Node::new("parent", &log).supervising_with(strategy).props());
+      let children = order.map(|name| {
+        spawn(&system, &parent, &Node::new(name, &log).failing_on("boom"), SupervisorStrategy::default_strategy())
+      });
+      let [a, b] = if order[0] == "a" { children } else { [children[1].clone(), children[0].clone()] };
+      system.run_until_idle();
+      Self { system, parent, a, b }
+    }
+
+    fn counts(&self) -> [u32; 2] {
+      let executor = self.system.executor_for_test().lock();
+      let parent = executor.parent_entry(&self.parent).expect("the parent has child records");
+      [&self.a, &self.b].map(|child| parent.child_record(child).expect("the child is registered").history.count())
+    }
+
+    fn decide_after_failure(&mut self, failed: &ActorRef) -> Vec<(&'static str, &'static str)> {
+      failed.tell("boom", failed.clone());
+      assert!(self.system.run_one(), "the child ran the failing message");
+      // A normal message delimits the parent's turn after its Failed.
+      // Start the trace after the child's turn, then take it before the
+      // siblings run their own system messages.
+      SYSTEM_SENDS.set(Some(Vec::new()));
+      self.parent.tell("tick", self.parent.clone());
+      assert!(self.system.run_one(), "the parent handled the marker after Failed");
+      self.take_child_sends()
+    }
+
+    fn take_child_sends(&self) -> Vec<(&'static str, &'static str)> {
+      SYSTEM_SENDS
+        .take()
+        .expect("the observation was armed")
+        .into_iter()
+        .filter_map(|(target, message)| {
+          let name = if target == self.a {
+            "a"
+          } else if target == self.b {
+            "b"
+          } else {
+            return None;
+          };
+          let kind = match message {
+            | SystemMessage::Suspend => "Suspend",
+            | SystemMessage::Recreate { .. } => "Recreate",
+            | SystemMessage::Terminate => "Terminate",
+            | other => panic!("unexpected system message to {name}: {other:?}"),
+          };
+          Some((name, kind))
+        })
+        .collect()
+    }
+
+    fn assert_both_stop(&mut self) {
+      self.system.run_until_idle();
+      assert!(self.system.is_actor_terminated(&self.a));
+      assert!(self.system.is_actor_terminated(&self.b));
+    }
+  }
+
+  fn one_restart_for_all() -> SupervisorStrategy {
+    SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded)
+  }
+
+  fn exhaust_sibling_history(order: [&'static str; 2], failed_name: &str) {
+    let mut siblings = Siblings::new(order, one_restart_for_all());
+    let failed = if failed_name == "a" { siblings.a.clone() } else { siblings.b.clone() };
+    assert_eq!(siblings.counts(), [0, 0]);
+    siblings.decide_after_failure(&failed);
+    siblings.system.run_until_idle();
+    assert_eq!(siblings.counts(), [1, 1]);
+    siblings.decide_after_failure(&failed);
+    let after = siblings.counts();
+    siblings.assert_both_stop();
+    assert_eq!(after, [2, 1], "the first refusal must leave b's history untouched");
+  }
+
+  #[test]
+  fn issue333_history_short_circuits_at_a_when_a_fails() {
+    exhaust_sibling_history(["b", "a"], "a");
+  }
+
+  #[test]
+  fn issue333_history_short_circuits_at_a_when_b_fails() {
+    exhaust_sibling_history(["b", "a"], "b");
+  }
+
+  #[test]
+  fn issue333_history_control_with_names_already_in_order() {
+    exhaust_sibling_history(["a", "b"], "a");
+  }
+
+  #[test]
+  fn issue333_restart_sends_follow_name_order_when_a_fails() {
+    let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
+    let sends = siblings.decide_after_failure(&siblings.a.clone());
+    assert_eq!(sends, [("a", "Recreate"), ("b", "Suspend"), ("b", "Recreate")]);
+  }
+
+  #[test]
+  fn issue333_restart_sends_follow_name_order_when_b_fails() {
+    let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
+    let sends = siblings.decide_after_failure(&siblings.b.clone());
+    assert_eq!(sends, [("a", "Suspend"), ("a", "Recreate"), ("b", "Recreate")]);
+  }
+
+  #[test]
+  fn issue333_exhausted_permission_sends_terminate_to_all_in_name_order() {
+    let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
+    let failed = siblings.a.clone();
+    siblings.decide_after_failure(&failed);
+    siblings.system.run_until_idle();
+    let sends = siblings.decide_after_failure(&failed);
+    siblings.assert_both_stop();
+    assert_eq!(sends, [("a", "Terminate"), ("b", "Terminate")]);
+  }
+
+  #[test]
+  fn issue333_explicit_stop_sends_in_name_order_without_consuming_permission() {
+    let decisions = AtomicUsize::new(0);
+    let strategy = one_restart_for_all().with_decider(move |_, _| match decisions.fetch_add(1, Ordering::SeqCst) {
+      | 0 => Directive::Restart,
+      | _ => Directive::Stop,
+    });
+    let mut siblings = Siblings::new(["b", "a"], strategy);
+    let failed = siblings.b.clone();
+    siblings.decide_after_failure(&failed);
+    siblings.system.run_until_idle();
+    let before_stop = siblings.counts();
+    assert_eq!(before_stop, [1, 1]);
+    let sends = siblings.decide_after_failure(&failed);
+    let after_stop = siblings.counts();
+    siblings.assert_both_stop();
+    assert_eq!(after_stop, before_stop, "explicit Stop must not ask for restart permission");
+    assert_eq!(sends, [("a", "Terminate"), ("b", "Terminate")]);
+  }
+
+  #[test]
+  fn issue333_child_terminated_hook_receives_siblings_in_name_order() {
+    let mut system = with_catcher("TerminatedSiblingOrder");
+    let log = new_log();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&observed);
+    let strategy = SupervisorStrategy::default_strategy().with_child_terminated(move |_, child, siblings| {
+      sink.lock().unwrap().push((child.clone(), siblings.to_vec()));
+    });
+    let parent = system.actor_of(Node::new("parent", &log).supervising_with(strategy).props());
+    let [b, a, c] = ["b", "a", "c"]
+      .map(|name| spawn(&system, &parent, &Node::new(name, &log), SupervisorStrategy::default_strategy()));
+    system.run_until_idle();
+
+    system.stop(&c);
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&c));
+    assert!(!system.is_actor_terminated(&a));
+    assert!(!system.is_actor_terminated(&b));
+    let observed = core::mem::take(&mut *observed.lock().unwrap());
+    let [(terminated, siblings)] = observed.as_slice() else {
+      panic!("expected one child-terminated hook, got {observed:?}");
+    };
+    assert_eq!(terminated, &c);
+    let names: Vec<_> = siblings.iter().map(|sibling| String::from(sibling.path().name())).collect();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(siblings.as_slice(), [a, b]);
+  }
+
+  #[test]
+  fn issue333_ordinary_parent_stop_keeps_registration_order() {
+    let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
+    {
+      let executor = siblings.system.executor_for_test().lock();
+      assert_eq!(executor.children_of(&siblings.parent), [siblings.b.clone(), siblings.a.clone()]);
+    }
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    siblings.system.stop(&siblings.parent);
+    siblings.assert_both_stop();
+    assert!(siblings.system.is_actor_terminated(&siblings.parent));
+    assert_eq!(siblings.take_child_sends(), [("b", "Terminate"), ("a", "Terminate")]);
+  }
+
+  #[test]
+  fn issue333_top_level_enumeration_keeps_its_existing_name_order() {
+    let mut system = with_catcher("TopLevelOrder");
+    let [b, a] =
+      ["b", "a"].map(|name| system.try_actor_of(Props::empty(), Some(name)).expect("the top-level name is available"));
+    system.run_until_idle();
+    assert_eq!(system.resolve_actor_ref(&a.path()), a);
+    assert_eq!(system.resolve_actor_ref(&b.path()), b);
+    assert_eq!(system.executor_for_test().lock().top_level_actors(), [a, b]);
   }
 
   // A strategy whose decider panics, and counts how often it was asked.
@@ -4714,4 +4929,21 @@ fn cancelling_a_newer_ordinary_state_slot_preserves_the_older_additional_reserva
     1,
     1,
   );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor() {
+  let mut executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::ZERO))));
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
+  executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(200), 1).unwrap();
+  for millis in [150, 50] {
+    executor.schedule_fsm_state_timer_additional(target, 1, Duration::from_millis(millis), 1).unwrap();
+  }
+  let survivor = *executor.fsm_timer_index.keys().next_back().unwrap();
+  assert_eq!(survivor.0, Duration::from_millis(200));
+  assert!(executor.fire_one_fsm_timer(Duration::from_millis(50)));
+  executor.cancel_fsm_state_timer(target);
+  assert_eq!(executor.fsm_timer_index.keys().copied().collect::<Vec<_>>(), [survivor]);
 }

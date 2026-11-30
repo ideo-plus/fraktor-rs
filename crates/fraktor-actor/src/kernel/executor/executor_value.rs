@@ -808,6 +808,8 @@ impl Executor {
   fn send_system(&mut self, target: &ActorRef, message: SystemMessage) {
     let mailbox = self.entry(target).map(|entry| Arc::clone(&entry.mailbox));
     if let Some(mailbox) = mailbox {
+      #[cfg(all(test, feature = "std"))]
+      tests::record_system_send(target, &message);
       if let Err(message) = Mailbox::system_send(&mailbox, message) {
         self.route_closed_system_message(message, target.clone());
       }
@@ -2593,11 +2595,12 @@ impl Executor {
 
   /// Runs one synchronous `set_state` request on `target` and settles
   /// its result in this borrow, in the order the design fixes: the
-  /// direct receive's own failure first, then a stop of the machine
-  /// (stopped, stopping, waiting for its children, or a stop the
-  /// frame itself asked for), then the request's own reply slot. A
-  /// completed receive whose reply slot was never written is an
-  /// error, not a success.
+  /// direct receive's own failure first, then this request's own
+  /// reservation failure, then a stop of the machine (stopped,
+  /// stopping, waiting for its children, or a stop the frame itself
+  /// asked for), then the request's own reply slot. A processed reply
+  /// therefore still loses to a stop, and a completed receive whose
+  /// reply slot was never written is an error, not a success.
   #[cfg(feature = "test-support")]
   pub(crate) fn receive_sync_set_state(
     &mut self,
@@ -2621,11 +2624,15 @@ impl Executor {
     if let RunOutcome::Failed { message, .. } = outcome {
       return Err(message);
     }
+    if let SyncSetStateReply::Failed(message) = reply.lock().clone() {
+      return Err(message);
+    }
     if frame_stopped || self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
       return Err(String::from("underlying actor is terminated"));
     }
-    match *reply.lock() {
+    match reply.lock().clone() {
       | SyncSetStateReply::Processed(over) => Ok(over),
+      | SyncSetStateReply::Failed(message) => Err(message),
       | SyncSetStateReply::Unprocessed => Err(String::from("the machine did not carry out the synchronous set_state")),
     }
   }
@@ -2838,6 +2845,8 @@ impl Executor {
       return;
     };
     let mailbox = Arc::clone(&entry.mailbox);
+    #[cfg(all(test, feature = "std"))]
+    tests::record_system_send(target, &SystemMessage::Terminate);
     if let Err(message) = Mailbox::system_send(&mailbox, SystemMessage::Terminate) {
       self.route_closed_system_message(message, target.clone());
     }
@@ -3015,7 +3024,8 @@ impl Executor {
       return None;
     }
     let strategy = entry.strategy.clone();
-    let siblings = self.open_children_of(&parent);
+    let mut siblings = self.open_children_of(&parent);
+    siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
     let mut stack = cell.take_stack();
     self.hook_child_creation_refused = false;
     self.enter_frame(&parent);
@@ -4910,12 +4920,17 @@ impl Executor {
     }
     if all_for_one != AllForOne::None {
       let parent = table_parent.expect("an all-for-one decision is made from a parent's table");
+      let mut named_siblings: Vec<(String, ActorRef)> = self
+        .parent_entry(parent)
+        .map(|entry| entry.children.iter().map(|record| (record.name.clone(), record.child.clone())).collect())
+        .unwrap_or_default();
+      named_siblings.sort_by(|left, right| left.0.cmp(&right.0));
+      let siblings: Vec<ActorRef> = named_siblings.into_iter().map(|(_, child)| child).collect();
       let granted = match directive {
         | Directive::Restart => match strategy.restart_permission() {
           | Some((limit, window)) => {
             let now = if window.is_some() && !limit.forbids_restart() { self.now() } else { Duration::ZERO };
             let mut granted = true;
-            let siblings = self.children_of(parent);
             for sibling in &siblings {
               let mut history = self
                 .parent_entry(parent)
@@ -4940,15 +4955,15 @@ impl Executor {
         | Directive::Stop => false,
       };
       if granted {
-        for sibling in self.children_of(parent) {
-          if &sibling != child {
-            self.send_system(&sibling, SystemMessage::Suspend);
+        for sibling in &siblings {
+          if sibling != child {
+            self.send_system(sibling, SystemMessage::Suspend);
           }
-          self.send_system(&sibling, SystemMessage::Recreate { cause: cause.clone() });
+          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
         }
       } else {
-        for sibling in self.children_of(parent) {
-          self.stop_from_context(parent, &sibling);
+        for sibling in &siblings {
+          self.stop_from_context(parent, sibling);
         }
       }
       return;

@@ -295,11 +295,15 @@ impl<S, D> FsmHandle<S, D> {
   /// through a direct receive that belongs to this call alone.
   ///
   /// Unlike the queued [`FsmControl::SetState`], this path keeps the
-  /// state timer that already stands: a finite explicit `timeout` is
-  /// armed as one more reservation beside it, and only a timeout over
-  /// the limit is reported back, as `Ok(Some(delay))`, once the move
-  /// and the timer flush have succeeded. A timeout of exactly
-  /// `i64::MAX` nanoseconds and an omitted timeout arm nothing new.
+  /// state timer that already stands: a finite `timeout` is armed as
+  /// one more reservation beside it, and only a timeout over the
+  /// limit is reported back, as `Ok(Some(delay))`, once the move and
+  /// the timer flush have succeeded. A timeout of exactly
+  /// `i64::MAX` nanoseconds arms nothing new and selects no default.
+  /// An omitted timeout selects the timeout the state the move
+  /// actually entered was registered with, if it has one, and that
+  /// selected timeout is armed or reported over the limit in the
+  /// same way.
   ///
   /// `drive_until` drives the machine, outside any borrow of the
   /// executor, until the predicate it is handed reads true; the
