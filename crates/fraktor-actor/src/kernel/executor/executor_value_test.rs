@@ -3467,10 +3467,25 @@ mod stage4a {
     child: ActorRef,
     parent: ActorRef,
     trace: Vec<(ActorRef, SystemMessage)>,
+    errors: Arc<Mutex<Vec<(Option<String>, Option<String>, String)>>>,
   }
 
   fn child_after_two_failed_restarts() -> CascadingRun {
+    use crate::kernel::actor::Logging::{Error, LogEvent};
+
     let mut system = with_catcher("CascadingRestartFailures");
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let observed_errors = Arc::clone(&errors);
+    let listener = system.function_ref("cascading-errors", move |_: &ActorRef, message: Message| {
+      if let Some(error) = message.downcast_ref::<Error>() {
+        observed_errors.lock().unwrap().push((
+          error.cause_name().map(String::from),
+          error.cause_message().map(String::from),
+          String::from(error.message()),
+        ));
+      }
+    });
+    system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap();
     let strategy = SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Restart);
     let parent = system.actor_of(Node::new("parent", &new_log()).supervising_with(strategy).props());
     system.run_until_idle();
@@ -3507,7 +3522,7 @@ mod stage4a {
     system.run_until_idle();
     let trace = SYSTEM_SENDS.take().unwrap();
     assert_eq!(*replies.lock().unwrap(), [(child.clone(), 1), (child.clone(), 4)]);
-    CascadingRun { system, child, parent, trace }
+    CascadingRun { system, child, parent, trace, errors }
   }
 
   #[test]
@@ -3548,6 +3563,25 @@ mod stage4a {
         true,
       ),
       "each notice needs its own payload type, and the last RestartCause needs the middle and initial failures: {last_cause}"
+    );
+  }
+
+  #[test]
+  fn issue301_consecutive_failed_restarts_name_the_previous_wrapper_in_the_supervision_log() {
+    let CascadingRun { errors, .. } = child_after_two_failed_restarts();
+    let errors = errors.lock().unwrap();
+    let post_restart: Vec<_> =
+      errors.iter().filter(|(cause_name, _, _)| cause_name.as_deref() == Some("PostRestartException")).collect();
+    assert_eq!(post_restart.len(), 2, "{errors:?}");
+    assert!(
+      post_restart[0].1.as_deref().unwrap().contains("class alloc::string::String"),
+      "the first failed restart must name the initial payload type: {:?}",
+      post_restart[0]
+    );
+    assert!(
+      post_restart[1].1.as_deref().unwrap().contains("class PostRestartException"),
+      "the second failed restart must name the previous PostRestartException wrapper: {:?}",
+      post_restart[1]
     );
   }
 

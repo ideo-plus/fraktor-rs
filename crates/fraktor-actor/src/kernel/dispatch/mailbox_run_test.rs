@@ -634,10 +634,7 @@ mod single_system {
           if matches!(self.0, DuringInvoke::Close | DuringInvoke::UnwindClosed) {
             let (normal, system) = mailbox.close();
             assert_eq!(normal.len(), 1);
-            assert!(matches!(
-              system.as_slice(),
-              [SystemMessage::Suspend, SystemMessage::Resume { cause: None }]
-            ));
+            assert!(matches!(system.as_slice(), [SystemMessage::Suspend, SystemMessage::Resume { cause: None }]));
             events.push("close");
             assert!(matches!(mailbox.system_enqueue(SystemMessage::Terminate), Err(SystemMessage::Terminate)));
             events.push("rejected");
