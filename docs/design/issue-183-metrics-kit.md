@@ -525,7 +525,8 @@ Rust で同じにできないもの、または直すのに公開 API の判断�
 | `FileDescriptorGauge::value()` の上限の型 | 公開の口は `f64` を返すので、macOS の無制限（`2^63 - 1`）は `2^63` に丸まる。報告は `u64` の読みから10進で書くので原典と同じ。公開の口を直すには型の変更が要るので、設計には書かず報告に上げた（直す issue は中将が立てる） | `FileDescriptorMetricSet.scala` 38〜39行（`Gauge[Long]`） |
 | `measure_file_descriptors` の衝突 | 原典の `registerAll` は1件ずつ登録するので、途中のキーが衝突すると、反復の順でそれより前のキーが残る。Rust は事前の全件検査で1件も登録しない（I8）。エラーの文面も原典（`A metric named ... already exists`）と違う。既存のテスト `metrics_kit_edge_case_test.rs` の `measuring_file_descriptors_registers_all_or_nothing`（295〜312行（ed9fba5））は、`...-max` を先に登録してから呼び、レジストリが `...-max` だけであることを確かめる。原典の `FileDescriptorMetricSet.scala` 35〜40行の3要素の `Map` を挿入の順（open、max、ratio）に反復するなら、原典では `...-open` が残るので、このテストは原典と違う結果を固定している（反復の順は Scala の小さい `Map` の性質から読んだもので、実行では確かめていない）。直すとテストを変えることになるので、設計には書かず報告に上げた（直す issue は中将が立てる） | `MetricRegistry.java` 164〜169・595〜603行 |
 | `hdr_histogram` の種類の衝突と不正な引数 | 原典は種類の衝突でも構築するので、引数が不正なら構築子の例外が先に出る。以前の Rust 実装は検証前に `KindConflict` を返していた（#352）。[#452](issue-452-metric-kind-conflict.md) で要求側の構築を先に行うようにした | `MetricsKit.scala` 165〜175行、`MetricsKitOps.scala` 59〜66行、`HdrHistogram.scala` 34行 |
-| `report_and_clear_metrics` の並行の登録 | 原典は `reportMetrics(); clearMetrics()` であり、報告の間に登録された計測も消す。Rust は取り出した計測だけを消し、報告の間の登録を残す。出力の失敗で取り出した計測を戻すのは、原典の `PrintStream` が書き込みの失敗を投げないため原典に対応する経路が無い。どちらも既存のテスト（`metrics_kit_review_followup_test.rs`）が固定している。直すのは #339 | `MetricsKit.scala` 96〜99行 |
+| `report_and_clear_metrics` の write・flush 失敗後の登録 | Pekko は通常の出力エラーを `PrintStream` が吸収し、報告が正常に戻ると計測を消す。Rust は write の失敗で出力を打ち切り、write・flush の各失敗後に登録を復元する。次の報告にも計測が出る。PR #528 が現行の復元を検査している。この差は #530 で扱う | `MetricsKit.scala` 96〜99・108〜111行、`PekkoConsoleReporter.scala` 28・58〜59行 |
+| 報告中の同名・同型ゲージの取得 | Pekko は既存のゲージを返す。Rust は報告前に登録を取り出すため、新しいゲージを作る。旧ゲージに11を入れ、報告中に同じ名前と型で取得したゲージに33を加えると、Pekko では両方が22、Rust では旧11・新33になる。この差は #531 で扱う | `MetricsKit.scala` 165〜175行、`MetricsKitOps.scala` 38行 |
 | 停止のときの最後の報告 | 原典の `ScheduledReporter.stop()` は、`start` 済み（`scheduledFuture != null`）なら最後に `report()` を1回呼ぶ。そのため、定期報告を有効にした kit では、停止のたびに報告が1つ多く出る。Rust の `shutdown_metrics()` とドロップは出さない。この PR（#299）では扱わず、#364 で扱う（§6 の停止の手順にも報告の段が要る） | metrics-core 4.2.40 `ScheduledReporter.java` 218〜252行（最後の報告は 223〜230行）、`MetricsKit.scala` 161〜163行 |
 
 前の版がこの表に置いていた「ファイルディスクリプタの開数と上限の型」と「ファイルディスクリプタの見出しの名前」は、上の非公開の読みと見出しの決定で原典と同じになるため、表から外した。
@@ -597,7 +598,11 @@ ff00fe4 の本番の文書（`metrics_kit_value.rs` 149〜160・173〜175行（f
 
 #### 報告の失敗の扱い
 
-`ConsoleReporter::report` は書き込みと flush の失敗、非 unix のファイルディスクリプタ、`avg` の `i64::MIN` を `Err` で呼び出し側へ返す。`report_metrics()` は失敗を呼び出し側へ伝えず、計測は登録されたまま残る（原典との違いは上の表）。`report_and_clear_metrics()` は、報告対象を取り出してから出力し、出力が成功した場合だけ取り出した計測を消去済みとする。失敗した場合は取り出した計測を戻す（その間に同じキーが再登録されていた場合は新しい登録を残す）。出力の途中で失敗した場合、既に出力された行が再報告で重複することがある。報告中に新しく登録された計測は取り出しの対象に含まれないため、次の報告に残る。この取り出し・出力・消去か戻しの手順は Quint にはせず、テストで確かめる（§6、§15）。
+`ConsoleReporter::report` は書き込みと flush の失敗、非 unix のファイルディスクリプタ、`avg` の `i64::MIN` を `Err` で呼び出し側へ返す。`report_metrics()` は失敗を呼び出し側へ伝えず、計測は登録されたまま残る（原典との違いは上の表）。
+
+`report_and_clear_metrics()` は、レジストリから報告対象を取り出して出力する。flush まで成功すると、出力のロックを解放してからレジストリの `Mutex` を取り、そこにある計測をすべて消す。このロックを取るまでに登録された計測も消える。レポーターが無効な場合は出力せず、同じ手順で消す。
+
+報告に失敗した場合は、取り出した計測のうち、同じキーで再登録されていないものをレジストリに戻す。報告中の新しい登録はそのまま残る。出力の途中で失敗した場合、既に出力された行が再報告で重複することがある。消去と復元の手順はテストで確かめる（§6、§15）。
 
 ### no_std の判断
 
@@ -652,7 +657,7 @@ ff00fe4 の本番の文書（`metrics_kit_value.rs` 149〜160・173〜175行（f
 
 出力の形（§2）も Quint にはしない。§2 の「報告の作りと、確かめる口」のとおり、報告は「読む」と「書く」に分かれる。状態を持たず、同じ入力に同じバイト列を返すと言えるのは「書く」の段（非公開の `render`。読みの列と `verbose` と行の区切りが同じなら同じバイト列）だけである。「読む」の段は、ヒストグラムの `Mutex` の中の複製、OS のファイルディスクリプタ、時計を読むため、呼ぶたびに値が変わりうる。どちらの段も遷移を持たないため Quint の対象にならない。並び順と書式は §15 のテストが確かめる。単体テストは非公開の `render` を読みから直接に呼び、結合テストは公開の `ConsoleReporter::report` と `MetricsKit` を通す（§15 の「口」の列）。
 
-`report_and_clear_metrics()` の手順（取り出す、出力する、成功なら消去済み・失敗なら戻す、並行の再登録は残す。§2「報告の失敗の扱い」）は状態遷移であるが、Quint にはせずテストで確かめる。1回の呼び出しの中の手順であり、並行の関与は「出力の途中で別の登録が入る」ことだけである。この割り込みは、書き込みの中で同じ `MetricsKit` に登録する `Write` を出力先にすれば、テストで決定的に起こせる（§15 の R12）。写像の意味論（取り出し・`or_insert` による戻し）は Quint で interleaving を探しても検査が増えない。
+`report_and_clear_metrics()` はテストで確かめる。報告対象を取り出して出力し、成功時はレジストリのロック内で全件を消す。失敗時は `or_insert` で取り出した計測を戻し、その間の同名再登録を残す（§2「報告の失敗の扱い」）。R12 は最初の書き込みの中で同じ `MetricsKit` に登録し、報告から戻った直後のレジストリを調べる。別のテストでは、最初の flush の途中で別キーの登録を済ませ、復帰直後のレジストリと次回報告の出力を調べる。
 
 #### `console_reporter.qnt` の見直し（2026-11-28、3回目の改訂で作り直した）
 
@@ -878,7 +883,7 @@ issue #299 の「あわせて」の2点は、PR #306（`68a48a7`、コミット 
 | 3-4 item 13 の `ops/s` と `time`・`avg` の書式 | 採る | 経過0で `Infinity`、`%.4g` の指数表記を実測した。§15 の R10 は完全一致、R14 は1つの述語にした |
 | 3-5 未停止のタイマーを確かめる項目が無い | 採る | §15 の R10・R11・R13 |
 | 4-1 §6 の「同じ入力なら同じ文字列」が §2 と食い違う | 採る | 報告を「読む」と「書く」に分け、決定的なのは「書く」だけと §6 に書いた |
-| 4-2 `report_and_clear_metrics` を Quint とテストのどちらで見るか | 採る | テストで見る（§6、§15 の R12）。あわせて、原典は報告の後に全部を消す（`MetricsKit.scala` 96〜99行）ので並行の登録の扱いが違うことを §2「原典と違う点」に書いた |
+| 4-2 `report_and_clear_metrics` を Quint とテストのどちらで見るか | 採る | テストで見る（§6、§15 の R12）。当時は、原典と違い報告中の登録が残ることを §2「原典と違う点」に記録した。#339 で報告成功時の消去を原典に合わせた（`MetricsKit.scala` 96〜99行） |
 | 4-3 出力のロックと停止の順序が Quint に無い | 採る | `outputLock` と不変条件 `noStopHoldsTheOutput` を足した（§6） |
 
 採らなかった指摘は無い。1-4 だけは、指摘の結論（非 unix では値が返らない）を採り、例外の種類と行番号を一次情報で直した。
@@ -908,7 +913,7 @@ issue #299 の「あわせて」の2点は、PR #306（`68a48a7`、コミット 
 | R9 | 結合 | キーは `MetricKey::from_string(\"metrics-kit\").child(\"\u{E000}\")` と `MetricKey::from_string(\"metrics-kit\").child(\"\u{1F600}\")`（`from_string(\"metrics-kit.\u{E000}\")` は `.` を `-` に整形するので使わない。I1）。前者に 1、後者に 2 を足した `AveragingGauge` を `average_gauge` で作り、`ConsoleReporter::new(false)` で `report` | 2つの節のどちらも U+1F600 のキーが先（ゲージの節は `.expected` の `=== key order` の節（75〜88行）のゲージの部分（76〜80行）と同じ。平均ゲージの節もキー順で U+1F600 が先） | red |
 | R10 | 単体 | タイマーの読み `(ops, elapsed_nanos)` を `metrics-kit.t1-ms` (10, 1234567)、`t2-zero` (10, 0)、`t3-unstopped` (10, −123456789012345)、`t4-no-ops` (0, 1000)、`t5-no-ops-zero` (0, 0) | キー順に、`=== timers` の節の各4行（例: `              time = 1.235 ms`、`             ops/s = 8100.01`、`               avg = 123.5 μs`、`             ops/s = Infinity`、`              time = -1.235e+14 ns`、`             ops/s = -0.00`、`               avg = -1.235e+13 ns`、`               avg = 1.068e+05 d`、`             ops/s = NaN`）。見出しは `-- KnownOpsInTimespanTimer ` と `-` 53個 | red |
 | R11 | 単体 | `metrics-kit.t6-unstopped-no-ops` に (0, −123456789012345) | 見出し、キー、`               ops = 0`、`              time = -1.235e+14 ns`、`             ops/s = -0.00` まで書き、`render` は `Err`（`io::ErrorKind::InvalidInput`）を返す（`=== a timer whose avg is Long.MinValue`） | red |
-| R12 | 結合 | 設定は `MetricsKitSettings::default()`（`scheduled_report_interval` が0なので定期報告のスレッドは起動しない）。kit は `Arc::new_cyclic(\|weak\| MetricsKit::with_output(settings, Box::new(RegisteringOutput { kit: weak.clone(), registered: false, bytes })))` で作る（`Weak<MetricsKit>` を構築の前に得る）。`RegisteringOutput` の `write` は、最初の呼び出しだけ `kit.upgrade()` で得た kit に `average_gauge(&MetricKey::from_string(\"metrics-kit\").child(\"late\"))` を呼び、`buf` を `bytes` に足す。先に `metrics-kit.avg-size` を登録してから `report_and_clear_metrics()` | 後の `registered_metrics()` のキーは `[\"metrics-kit.late\"]` だけ（報告の間の登録は残る。原典との違いは §2「原典と違う点」、直すのは #339）。kit への参照は `Weak` で持たせ、循環させない | 緑のまま |
+| R12 | 結合 | 設定は `MetricsKitSettings::default()`（`scheduled_report_interval` が0なので定期報告のスレッドは起動しない）。kit は `Arc::new_cyclic(\|weak\| MetricsKit::with_output(settings, Box::new(RegisteringOutput { kit: weak.clone(), registered: false, bytes })))` で作る（`Weak<MetricsKit>` を構築の前に得る）。`RegisteringOutput` の `write` は、最初の呼び出しだけ `kit.upgrade()` で得た kit に `average_gauge(&MetricKey::from_string(\"metrics-kit\").child(\"late\"))` を呼び、`buf` を `bytes` に足す。先に `metrics-kit.avg-size` を登録してから `report_and_clear_metrics()` | 後の `registered_metrics()` は空。最初の write で登録した `metrics-kit.late` も消える。kit への参照は `Weak` で持たせ、循環させない | 緑のまま |
 | R13 | 結合 | `b` = 構築の直前の `SystemTime::now().duration_since(UNIX_EPOCH)` のナノ秒、`KnownOpsInTimespanTimer::new(10)`、`a` = 構築の直後の同じ値（前提：`10^18 <= b <= a <= i64::MAX`、すなわち 2001-09-09 から 2262-04-11 の間。外れたら前提の崩れとして `panic!` する）。止めずに `Metric::KnownOpsInTimespanTimer` で `ConsoleReporter::new(false)` の `report` | 4行が `               ops = 10`、`time` の行、`             ops/s = -0.00`、`avg` の行。`time` の行は `^              time = -([1-9]\.[0-9]{3})e\+18 ns$` に合い、取り出した `-m × 10^18` を `t` とすると `-a - 5×10^14 <= t <= -b + 5×10^14`（4桁に丸めた幅）。`avg` の行は `^               avg = -([1-9]\.[0-9]{3})e\+17 ns$` に合い、`-m × 10^17` を `v` とすると `-a/10 - 5×10^13 <= v <= -b/10 + 5×10^13` | red |
 | R14 | 結合 | `KnownOpsInTimespanTimer::new(10)` を `stop()` してから `ConsoleReporter::new(false)` で `report` | 4行が `               ops = 10`、`time`、`ops/s`、`avg` の順。`time` の行は `              time = ` の後が `PrettyDurationInput::Finite(timer.elapsed().unwrap()).pretty()`（`fraktor_actor::kernel::pretty_duration::PrettyDurationInput`）とちょうど一致する。`avg` の行は `               avg = ` の後が `PrettyDurationInput::Finite(Duration::from_nanos(timer.avg_duration_nanos().unwrap() as u64)).pretty()` とちょうど一致する（`ops` が10で経過が非負なので `avg` は非負）。単位は `ns`・`μs`・`ms`・`s`・`min`・`h`・`d` のどれでもよく、`1000 μs`（999.96 μs の4桁）や `1.068e+05 d` の形も含む。`ops/s` の行は `             ops/s = ` の後が `^([0-9]+\.[0-9]{2}\|Infinity)$` に合い、数なら `timer.ops_per_second().unwrap()` との差が 0.005 以下 | red |
 | R15 | 結合 | `HdrHistogram::new(100_000_000, 4, "ns")` に 0〜4 を1回ずつ、`verbose = true` | `=== HdrHistogram: 0..4, verbose` の節。9行と、分布の見出し・空行・15行・`#[` の3行。分布の部分の区切りは常に `"\n"`、それ以外は `NL` | red |

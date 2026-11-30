@@ -16,7 +16,7 @@
 
 // Regression tests for the review follow-up of the metrics kit: the total
 // count overflow of a single record, the atomic reading of the averaging
-// gauge, and the failure handling of report-and-clear.
+// gauge, and the registry handling of report-and-clear.
 //
 // These are not ports of Pekko cases and are not counted in the ledger.
 
@@ -24,6 +24,7 @@ use core::time::Duration;
 
 use std::io;
 use std::io::Write;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -70,6 +71,11 @@ impl CapturedOutput {
   fn len(&self) -> usize {
     self.bytes.lock().unwrap().len()
   }
+
+  fn take_text(&self) -> String {
+    let bytes = std::mem::take(&mut *self.bytes.lock().unwrap());
+    String::from_utf8(bytes).expect("metrics output is UTF-8")
+  }
 }
 
 impl Write for CapturedOutput {
@@ -80,6 +86,26 @@ impl Write for CapturedOutput {
 
   fn flush(&mut self) -> io::Result<()> {
     Ok(())
+  }
+}
+
+struct PauseFirstFlush {
+  output: CapturedOutput,
+  first_flush: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+}
+
+impl Write for PauseFirstFlush {
+  fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    self.output.write(buf)
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    if let Some((entered, release)) = self.first_flush.take() {
+      entered.send(()).ok();
+      // Closing the channel also releases this wait when the test unwinds.
+      release.recv().ok();
+    }
+    self.output.flush()
   }
 }
 
@@ -155,4 +181,59 @@ fn report_and_clear_removes_the_metrics_when_the_output_succeeds() {
 
   assert!(kit.registered_metrics().is_empty(), "a successful report clears the metrics");
   assert!(output.len() > 0, "the report was printed");
+}
+
+#[test]
+fn successful_report_and_clear_removes_metrics_registered_during_flush() {
+  const HANG_TIMEOUT: Duration = Duration::from_secs(10);
+
+  let first_key = kit_key().child("before-flush");
+  let late_key = kit_key().child("during-flush");
+  let output = CapturedOutput::default();
+  let (entered, flush_entered) = mpsc::channel();
+  let (release, flush_release) = mpsc::channel();
+  let writer = PauseFirstFlush { output: output.clone(), first_flush: Some((entered, flush_release)) };
+  let kit =
+    Arc::new(MetricsKit::with_output(settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(writer)));
+  let release_writer = release;
+  ok(kit.average_gauge(&first_key)).add(11);
+
+  let (reported, report_done) = mpsc::channel();
+  let reporting_kit = Arc::clone(&kit);
+  let reporting = thread::spawn(move || {
+    reporting_kit.report_and_clear_metrics();
+    let keys: Vec<_> = reporting_kit.registered_metrics().into_keys().collect();
+    reported.send(keys).ok();
+  });
+  flush_entered.recv_timeout(HANG_TIMEOUT).expect("first report entered flush");
+
+  let (registered, registration_done) = mpsc::channel();
+  let registering_kit = Arc::clone(&kit);
+  let registering_key = late_key.clone();
+  let registering = thread::spawn(move || {
+    ok(registering_kit.average_gauge(&registering_key)).add(44);
+    registered.send(()).ok();
+  });
+  registration_done.recv_timeout(HANG_TIMEOUT).expect("a distinct key was registered while flush was held");
+  drop(release_writer);
+
+  let registered_after_clear = report_done.recv_timeout(HANG_TIMEOUT).expect("report-and-clear returned");
+  reporting.join().expect("reporting thread");
+  registering.join().expect("registering thread");
+  let first_report = output.take_text();
+  assert!(
+    first_report.lines().any(|line| line.trim() == first_key.as_str()),
+    "the first report lacked the original key\n{first_report}"
+  );
+
+  kit.report_metrics().expect("the next report succeeds");
+  let next_report = output.take_text();
+  let reported_again: Vec<_> = [first_key.as_str(), late_key.as_str()]
+    .into_iter()
+    .filter(|key| next_report.lines().any(|line| line.trim() == *key))
+    .collect();
+  assert!(
+    registered_after_clear.is_empty() && reported_again.is_empty(),
+    "successful report-and-clear left metrics\nregistry after clear = {registered_after_clear:?}\nkeys in next report = {reported_again:?}"
+  );
 }
