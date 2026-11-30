@@ -808,6 +808,8 @@ impl Executor {
   fn send_system(&mut self, target: &ActorRef, message: SystemMessage) {
     let mailbox = self.entry(target).map(|entry| Arc::clone(&entry.mailbox));
     if let Some(mailbox) = mailbox {
+      #[cfg(all(test, feature = "std"))]
+      tests::record_system_send(target, &message);
       if let Err(message) = Mailbox::system_send(&mailbox, message) {
         self.route_closed_system_message(message, target.clone());
       }
@@ -2838,6 +2840,8 @@ impl Executor {
       return;
     };
     let mailbox = Arc::clone(&entry.mailbox);
+    #[cfg(all(test, feature = "std"))]
+    tests::record_system_send(target, &SystemMessage::Terminate);
     if let Err(message) = Mailbox::system_send(&mailbox, SystemMessage::Terminate) {
       self.route_closed_system_message(message, target.clone());
     }
