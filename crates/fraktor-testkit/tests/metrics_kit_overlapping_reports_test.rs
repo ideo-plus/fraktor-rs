@@ -245,7 +245,7 @@ fn a_newer_different_kind_does_not_expose_an_older_average_gauge() {
   let reports = Reports::new();
   let base = MetricKey::from_string("same");
   let key = base.child("hdr-histogram");
-  let original = reports.average(key.as_str());
+  let original = reports.kit.average_gauge(&key).expect("original gauge");
   original.add(11);
   let first_done = reports.start();
   let first_flush = reports.next_flush();
@@ -256,7 +256,7 @@ fn a_newer_different_kind_does_not_expose_an_older_average_gauge() {
   let second_done = reports.start();
   reports.wait_until_taken(key.as_str());
 
-  let replacement = reports.average(key.as_str());
+  let replacement = reports.kit.average_gauge(&key).expect("replacement gauge");
   assert!(replacement.value().is_nan(), "the newer histogram blocks lookup of the older average");
   replacement.add(33);
   first_flush.finish(FlushResult::Failure);
@@ -268,7 +268,82 @@ fn a_newer_different_kind_does_not_expose_an_older_average_gauge() {
   finished(second_done);
 
   assert_eq!(original.value(), 11.0);
-  assert_eq!(reports.average(key.as_str()).value(), 33.0);
+  assert_eq!(reports.kit.average_gauge(&key).expect("restored gauge").value(), 33.0);
+}
+
+#[test]
+fn a_structured_key_and_its_flattened_spelling_stay_independent_during_a_failed_report() {
+  let reports = Reports::new();
+  let structured_key = MetricKey::from_string("a").child("b");
+  let flattened_key = MetricKey::from_string("a.b");
+  assert_eq!((structured_key.as_str(), flattened_key.as_str()), ("a.b", "a-b"));
+  let gauge = |key| reports.kit.average_gauge(key).expect("average gauge");
+
+  let structured = gauge(&structured_key);
+  let flattened = gauge(&flattened_key);
+  structured.add(11);
+  flattened.add(33);
+  assert_eq!((structured.value(), flattened.value()), (11.0, 33.0), "the keys are independent outside a report");
+  reports.kit.clear_metrics();
+
+  let structured = gauge(&structured_key);
+  structured.add(11);
+  let done = reports.start();
+  let flush = reports.next_flush();
+  let structured_again = gauge(&structured_key);
+  structured_again.add(33);
+  let flattened = gauge(&flattened_key);
+  flattened.add(55);
+  let during = (structured.value(), structured_again.value(), flattened.value());
+
+  assert_eq!(average_in(&flush.text, structured_key.as_str()), Some(11.0));
+  assert_eq!(average_in(&flush.text, flattened_key.as_str()), None);
+  flush.finish(FlushResult::Failure);
+  finished(done);
+
+  let keys: Vec<_> = reports.kit.registered_metrics().into_keys().collect();
+  assert_eq!(
+    (during, keys),
+    ((22.0, 22.0, 55.0), vec!["a-b".to_owned(), "a.b".to_owned()]),
+    "the exact lookup shares its gauge, and the distinct key registers and survives restoration"
+  );
+  assert_eq!((gauge(&structured_key).value(), gauge(&flattened_key).value()), (22.0, 55.0));
+}
+
+#[test]
+fn a_later_report_with_a_distinct_key_does_not_hide_an_earlier_exact_match() {
+  let reports = Reports::new();
+  let structured_key = MetricKey::from_string("a").child("b");
+  let flattened_key = MetricKey::from_string("a.b");
+  let gauge = |key| reports.kit.average_gauge(key).expect("average gauge");
+  let earlier = gauge(&flattened_key);
+  earlier.add(11);
+  let first_done = reports.start();
+  let first_flush = reports.next_flush();
+
+  let later = gauge(&structured_key);
+  later.add(55);
+  let second_done = reports.start();
+  reports.wait_until_taken(structured_key.as_str());
+  let earlier_again = gauge(&flattened_key);
+  earlier_again.add(33);
+  let during = (earlier.value(), earlier_again.value(), later.value());
+  let registered_while_waiting = reports.kit.registered_metrics();
+
+  assert_eq!(average_in(&first_flush.text, flattened_key.as_str()), Some(11.0));
+  assert_eq!(average_in(&first_flush.text, structured_key.as_str()), None);
+  first_flush.finish(FlushResult::Failure);
+  let second_flush = reports.next_flush();
+  finished(first_done);
+  let second_value = average_in(&second_flush.text, structured_key.as_str());
+  assert_eq!(average_in(&second_flush.text, flattened_key.as_str()), None);
+  second_flush.finish(FlushResult::Failure);
+  finished(second_done);
+
+  assert_eq!(during, (22.0, 22.0, 55.0), "the later key does not shadow the earlier exact match");
+  assert!(registered_while_waiting.is_empty(), "lookup adds no current registration");
+  assert_eq!(second_value, Some(55.0));
+  assert_eq!((gauge(&flattened_key).value(), gauge(&structured_key).value()), (22.0, 55.0));
 }
 
 #[test]
