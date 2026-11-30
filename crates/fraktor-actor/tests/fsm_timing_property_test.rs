@@ -14,8 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-#[path = "support/split_mix64.rs"]
-mod split_mix64;
+mod support {
+  mod split_mix64;
+
+  pub(super) use split_mix64::SplitMix64;
+}
+
 use std::{
   sync::{
     atomic::{AtomicU64, Ordering},
@@ -38,7 +42,7 @@ use fraktor_actor::{
     Clock,
   },
 };
-use split_mix64::SplitMix64;
+use support::SplitMix64;
 
 #[derive(Clone, Default)]
 struct ManualClock(Arc<AtomicU64>);

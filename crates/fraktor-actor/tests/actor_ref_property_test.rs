@@ -14,8 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-#[path = "support/split_mix64.rs"]
-mod split_mix64;
+mod support {
+  mod split_mix64;
+
+  pub(super) use split_mix64::SplitMix64;
+}
+
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::{
@@ -27,7 +31,7 @@ use fraktor_actor::{
     message::Message,
   },
 };
-use split_mix64::SplitMix64;
+use support::SplitMix64;
 
 const NAMES: [&str; 4] = ["alpha", "beta", "gamma", "delta"];
 
