@@ -50,6 +50,8 @@ pub fn report_metrics(&self) -> std::io::Result<()>;
 
 現行の report_snapshot は直接報告の結果を is_ok() で bool にし、手動の report_metrics はその bool を捨てる。内部の report_once と report_snapshot には、最初に報告を止めた原因を渡す。ゲージ取得・writer の write/flush・その他の既存の整形失敗を、それぞれの発生箇所で識別する。公開境界では下表の通り変換する。同じ Unsupported という種類やエラー文字列から発生源を推測すると、書き込み失敗がゲージ取得失敗に見えてしまう。[現行のキット](../../crates/fraktor-testkit/src/metrics_kit/metrics_kit_value.rs)・[コンソールの出力処理](../../crates/fraktor-testkit/src/metrics_kit/console_reporter.rs)
 
+内部では発生元の印と、所有した元の `io::Error` を一緒に渡す。現行の render はスナップショットを借用している。ここは、表示順をインデックスで決め、失敗した項目からエラーを一度だけ取り出せる形にする。直接報告では取得・write・flush のいずれも元のエラーを移して返し、手動報告では取得エラーだけを移して返す。これにより、生の OS エラー番号や `io::Error::get_ref()` で調べられる具体型も呼び手に届く。種類と表示文からの作り直しではこの情報を失う。
+
 | 入口 | ゲージ取得失敗 | write / flush 失敗 | 成功時 |
 |---|---|---|---|
 | ConsoleReporter::report | io::Result の Err。非 Unix の open/max は Unsupported | 元の io::Error を返す | Ok(()) |
@@ -59,7 +61,7 @@ pub fn report_metrics(&self) -> std::io::Result<()>;
 
 公開の直接報告は引き続き io::Result<()> で、Unix の open/max が従来 None に畳まれて Unsupported になった箇所は、実際の OS 障害を識別できるようになる。Unix で ratio 単独を出すときも、実際の取得障害は Err、非対応と分母 0 は成功した NaN として出力する。その他の既存の整形失敗は、直接報告では従来のエラー、手動報告では Ok(()) とする。手動報告はどの経路でも登録内容を保つ。
 
-出力前のスナップショットでは FD の種類と一度読んだ値またはエラーを保持する。種類は失敗時の見出しにも必要になる。値を集める段階でエラーを返すと、すでに出るはずの見出しとキーを欠く。既存のセクション順・UTF-16 キー順で書き、該当キーの行を書き終えた直後に取得結果を取り出す。そこで失敗なら値の行と後続行は書かず、最後の flush にも進まない。writer がそれ以前に失敗すれば、その書き込み失敗が先に報告を止める。出力済みのバイトは残り、再試行では同じ行が二度出ることがある。[Pekko の出力順](https://github.com/apache/pekko/blob/v2.0.0/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L62-L87)
+出力前のスナップショットでは FD の種類と一度読んだ値またはエラーを保持する。種類は失敗時の見出しにも必要になる。値を集める段階でエラーを返すと、すでに出るはずの見出しとキーを欠く。既存のセクション順・UTF-16 キー順で書き、該当キーの行を書き終えた直後に取得結果を取り出す。そこで失敗なら値の行と後続行は書かず、最後の flush にも進まない。writer がそれ以前に失敗すれば、その書き込み失敗が先に報告を止める。出力済みのバイトは残り、再試行では同じ行が二度出ることがある。Pekko はキーの出力後に getter を呼び、Rust は出力前に読む。原典と照合するのは、固定入力での出力済みバイトと失敗を返す位置である。[Pekko の出力順](https://github.com/apache/pekko/blob/v2.0.0/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L62-L87)
 
 clear は、原因を手動報告向けの Ok/Err に変換する前の成否を使う。失敗時は既存の restore_metrics が、報告中に同じキーで登録された新しい値を優先して元の計測を戻す。定期報告にも内部の結果を渡し、1回の失敗でスレッドを終了させない。ロックを取る順序、停止・join の手順、並行登録の扱いは既存のままである。[Dropwizard の定期実行](https://github.com/dropwizard/metrics/blob/v4.2.40/metrics-core/src/main/java/com/codahale/metrics/ScheduledReporter.java#L203-L210)
 
@@ -75,11 +77,19 @@ clear は、原因を手動報告向けの Ok/Err に変換する前の成否を
 |---|---|
 | 配列と登録済み Metric の両入口で open=2^53+1、max=2^63−1 | 元のキーと型付き列挙子が対応する。それぞれの整数リテラルと直接一致し、直接報告にも同じ十進文字列が出る |
 | 非 Unix 相当。open のみ、max のみ、ratio のみ、3個すべてを順に別試行 | 登録は成功。open/max の公開値は各 Err(Unsupported)。ratio 単独は成功値の is_nan() が真で、直接報告も NaN を出して成功。3個の報告では直接・手動とも max キーの後で Err(Unsupported)、後続行なし |
-| Unix 正常 42/1024、42/0、別々に open または max の実エラー | 比率は順に 0.041015625 と NaN。取得エラーは正常に読めた側の整数を損なわず、ratio と失敗した側の公開値に伝わる。max 正常・open 失敗の報告は max の値を出し open のキーで止まる |
-| 正常 writer、FD の読みにだけ Unsupported | 直接と手動の両方が Err。手動報告後に同じ3キーが残る |
-| 正常 FD、writer の write だけに同じ Unsupported | 直接は writer の Err、手動は Ok(())。失敗後の行と flush はなく、部分出力はそのまま。キーを書く段で writer が先に失敗し、そのキーの読みにも失敗がある場合も同じ判定 |
-| 正常 FD、本文を書き切った writer の flush だけに Unsupported | 本文が残り、直接は writer の Err、手動は Ok(())。write の失敗とは別のケースで呼び出し回数も確認 |
-| レポーターなし、または報告中の並行再登録 | 前者は手動 Ok(()) で出力・取得とも0回。clear は成功時に取り出した分を消去し、取得・write・flush のどの失敗でも復元する。同一キーの並行再登録は新しい値を保つ |
-| 定期報告の初回だけ取得または出力を失敗させ、次回は成功 | 次の周期の正常な出力が確認できる。shutdown 完了後の出力は増えない |
+| Unix 正常 42/1024 と 42/0 | 前者は Ratio(0.041015625)。後者では max 単独が Ok(Max(0))、ratio 単独が Ok(Ratio(NaN)) になり、is_nan() が真 |
+| Unix の ratio 単独。open は Unsupported、max の供給元には 0 を設定 | 公開値は open の元の Err。取得元の呼び出し記録は [open] のみ。max の読みと分母ゼロ判定には進まない。非 Unix 相当の ratio は Ok(Ratio(NaN)) となるため、両入力を独立に検査する |
+| Unix の ratio 単独。open は 42、max は Unsupported | 公開値は max の元の Err。呼び出し記録は [open, max] の各1回。上の open 失敗とこの max 失敗を ratio だけの直接報告でも別々に試し、各試行で ratio の見出しとキーの改行までが出力され、値・後続行はなく flush は0回 |
+| Unix で max は正常、open は取得失敗。全3件を報告 | max の値、open のキー行まで出して取得エラーを返す。正常な側の整数は公開値でも読み取れる |
+| 正常 writer、FD の取得だけが失敗 | 直接・手動とも取得元のエラーを返す。キー行まで出力し flush は0回、手動報告後の登録は3件 |
+| 正常 FD、writer の write だけが失敗 | 直接は元の write エラー、手動は Ok(())。失敗前のバイトが残り flush は0回 |
+| 正常 FD、本文を書き切った writer の flush だけが失敗 | 直接は元の flush エラー、手動は Ok(())。本文は全部残り flush は1回 |
+| 混合条件。失敗したゲージのキー本文を書き切り、直後の改行を渡す write が最初のバイトで失敗 | 直接は元の write エラー、手動は Ok(())。出力末尾は改行のないキー本文。保存済みの取得エラーを返す位置には届かず、flush は0回 |
+| 正常 writer、既存タイマーの整形だけが InvalidInput | timed_with_known_ops の ops=0 とし、タイマーが動作中のコールバックから報告する。負の経過時間で平均が i64::MIN に変換される。直接は ops/s の行の後で InvalidInput、avg の行は出ず flush は0回。手動は Ok(()) |
+| レポーターなし | 手動は Ok(())。出力・取得とも0回 |
+| clear の成功と、取得・write・flush・整形の4種類の失敗を各別試行 | 成功時は取り出した分が消える。各失敗では競合しない旧キーと値が復元される。スナップショット取り出し後に別スレッドで同名キーに異なる値を登録し、復元後にその新しい値と、別キーの旧値の両方を読む。整形の試行は上のタイマーが動作中に report_and_clear_metrics を呼ぶ |
+| 定期報告の初回だけを取得・write・flush・整形で各別に失敗させ、次回は正常にする | 失敗箇所への到達を同期して確認し、次の周期の本文末尾と成功した flush を観測する。整形のケースでは初回の失敗後にタイマーを停止してから次回を通す。shutdown 完了後に出力は増えない |
+
+取得・write・flush の3試行と混合条件では、発生元ごとに具体型の違うエラーを用意し、`ErrorKind::Unsupported` と表示文をすべて同じにする。各入口を新しい試行で呼び、返った Err の内部をダウンキャストして、表が指定する元の具体型と識別値を照合する。生の OS エラーを使う試行では注入した番号と `raw_os_error()` の一致を検査できる。発生元の選択と、元の情報の保持を別々に判定する。
 
 既存の R6/R7 は render に与えた読みを、R6w は直接報告を検査する。公開ゲージの精度と失敗、手動報告のエラー伝播にはそれぞれ専用の観測が要る。固定入力は試験ごとに隔離し、ホストの soft limit や実行中の他スレッドの FD 数に依存させない。[既存の render 試験](../../crates/fraktor-testkit/src/metrics_kit/console_reporter_test.rs)・[既存の出力試験](../../crates/fraktor-testkit/tests/console_reporter_output_test.rs)
