@@ -52,6 +52,7 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
+use fraktor_actor::kernel::actor::Logging::{Error, LogEvent};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
 };
@@ -60,7 +61,7 @@ use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor::kernel::supervision::{Directive, FailureKind, RunOutcome, SupervisorStrategy};
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
@@ -687,6 +688,220 @@ fn a_start_before_a_panic_with_the_reason_recorded_fires_after_the_stop() {
 
   world.advance(Duration::from_millis(200));
   assert_eq!(world.dead_letters(), [DEAD_LETTERS_NAME]);
+}
+
+// ---------------------------------------------------------------------------
+// #450: named timer operations take effect before the next deadline sweep.
+// ---------------------------------------------------------------------------
+
+const NAMED_TIMER_DELAY: Duration = Duration::from_millis(100);
+const BETWEEN_RESERVATIONS: Duration = Duration::from_millis(40);
+const CANCEL_FAILURE: &str = "failure after cancelling poison";
+const START_FAILURE: &str = "failure after arming poison";
+
+fn named_timer_operation_machine(log: Log, clock: ManualClock, nested_receiver: ActorRef) -> Fsm<u8, ()> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(1, ());
+  let handler_log = log.clone();
+  fsm.when(1, move |context, view, message, _| {
+    let event = message.downcast_ref::<&'static str>().copied().expect("a test event or named timer payload");
+    handler_log.lock().unwrap().push(format!("recv {event}"));
+    let arm_poison_pill = || {
+      view.start_single_timer("poison", Message::new("PoisonPill"), NAMED_TIMER_DELAY);
+    };
+    match event {
+      | "arm-poison" => arm_poison_pill(),
+      | "cancel-and-panic" | "cancel-advance-and-panic" | "cancel-and-receive-directly" => {
+        assert!(view.is_timer_active("poison"));
+        view.cancel_timer("poison");
+        assert!(!view.is_timer_active("poison"));
+        handler_log.lock().unwrap().push("cancelled poison".to_string());
+        if event != "cancel-and-panic" {
+          clock.advance(NAMED_TIMER_DELAY);
+        }
+        if event != "cancel-and-receive-directly" {
+          panic!("{CANCEL_FAILURE}");
+        }
+        let outcome =
+          context.system().receive_directly(&nested_receiver, Message::new("nested event"), context.self_ref());
+        assert!(matches!(outcome, RunOutcome::Completed));
+        handler_log.lock().unwrap().push("nested receive completed".to_string());
+      },
+      | "miss" => return Some(FsmState::goto(NOWHERE)),
+      | "arm-poison-and-panic" => {
+        arm_poison_pill();
+        assert!(view.is_timer_active("poison"));
+        handler_log.lock().unwrap().push("armed poison".to_string());
+        panic!("{START_FAILURE}");
+      },
+      | "arm-two" => {
+        view.start_single_timer("a", Message::new("tick-a"), NAMED_TIMER_DELAY);
+        clock.advance(BETWEEN_RESERVATIONS);
+        view.start_single_timer("b", Message::new("tick-b"), NAMED_TIMER_DELAY);
+      },
+      | "ping" => return Some(FsmState::stay().replying("pong")),
+      | _ => {},
+    }
+    Some(FsmState::stay())
+  });
+  fsm.on_transition(move |_, from, to| log.lock().unwrap().push(format!("T {from}->{to}")));
+  fsm.initialize();
+  fsm
+}
+
+fn spawn_timer_operation_fsm(world: &mut World) -> ActorRef {
+  // A parent with a mailbox handles Failed in a separate turn. A guardian
+  // decides inline, which would close the first window before the clock moves.
+  let parent = world.spawn_props(Props::empty(), restarting());
+  let nested_receiver = parent.clone();
+  let clock = world.clock.clone();
+  let log = world.log.clone();
+  let props = Props::new(move || named_timer_operation_machine(log.clone(), clock.clone(), nested_receiver.clone()));
+  let clock = world.clock.clone();
+  let log = world.log.clone();
+  let strategy = restarting().with_decider(move |_, kind| {
+    log.lock().unwrap().push(format!("decision {kind:?} at {} ms", clock.monotonic().as_millis()));
+    match kind {
+      | FailureKind::MessageHandling => Directive::Restart,
+      | _ => Directive::Stop,
+    }
+  });
+  let child = world
+    .system
+    .downgrade()
+    .try_spawn_child(&parent, props, Some("timer-fsm"), strategy)
+    .expect("the FSM child spawns");
+  world.system.run_until_idle();
+  assert_eq!(world.transitions(), ["T 1->1"]);
+  child
+}
+
+fn run_to_pending_timer_failure(world: &mut World, child: &ActorRef, event: &'static str) {
+  let log = world.log.clone();
+  let errors = world.system.function_ref("timer-failures", move |_, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      log.lock().unwrap().push(format!("supervised failure {}", error.message()));
+    }
+  });
+  world
+    .system
+    .event_stream()
+    .subscribe(Some(errors), EventClass::of::<Error>())
+    .expect("the error recorder subscribes");
+  world.system.run_until_idle();
+
+  child.tell(event, world.tester.clone());
+  assert!(world.system.run_one(), "the child received no message");
+  assert_eq!(world.received(event), 1);
+  assert!(world.lines("decision ").is_empty(), "the parent has already handled Failed");
+  assert!(world.lines("supervised failure ").is_empty());
+  assert_eq!(world.transitions(), ["T 1->1"]);
+  assert!(!world.system.is_actor_terminated(child));
+}
+
+fn assert_one_timer_failure_restart(world: &World, at_ms: u64, cause: &str) {
+  assert_eq!(world.lines("decision "), [format!("decision MessageHandling at {at_ms} ms")]);
+  assert_eq!(world.lines("supervised failure "), [format!("supervised failure {cause}")]);
+  assert_eq!(world.transitions(), RESTARTED);
+}
+
+fn assert_timer_operation_child_answers_ping(world: &mut World, child: &ActorRef) {
+  world.send(child, "ping");
+  assert_eq!(
+    (world.system.is_actor_terminated(child), world.lines("tester ")),
+    (false, vec![String::from("tester pong")]),
+    "the cancelled PoisonPill must leave the child alive and able to answer"
+  );
+}
+
+#[test]
+fn cancelled_poison_pill_does_not_fire_while_the_parent_has_yet_to_decide() {
+  let mut world = World::new();
+  let child = spawn_timer_operation_fsm(&mut world);
+  world.send(&child, "arm-poison");
+  run_to_pending_timer_failure(&mut world, &child, "cancel-and-panic");
+  assert_eq!(world.lines("cancelled "), ["cancelled poison"]);
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(1));
+
+  // The next drive first sweeps timers at the old deadline, then runs the parent.
+  world.advance(NAMED_TIMER_DELAY);
+  assert_one_timer_failure_restart(&world, 1100, CANCEL_FAILURE);
+  assert_timer_operation_child_answers_ping(&mut world, &child);
+}
+
+#[test]
+fn cancelled_poison_pill_does_not_fire_on_the_failing_receive_exit() {
+  let mut world = World::new();
+  let child = spawn_timer_operation_fsm(&mut world);
+  world.send(&child, "arm-poison");
+  run_to_pending_timer_failure(&mut world, &child, "cancel-advance-and-panic");
+  assert_eq!(world.lines("cancelled "), ["cancelled poison"]);
+  // The handler advanced the clock before unwinding. The first sweep
+  // ran at the old deadline, before the parent handled the failure.
+  assert_eq!(world.clock.monotonic(), Duration::from_millis(1100));
+  world.system.run_until_idle();
+  assert_one_timer_failure_restart(&world, 1100, CANCEL_FAILURE);
+  assert_timer_operation_child_answers_ping(&mut world, &child);
+}
+
+#[test]
+fn a_timer_started_before_panicking_keeps_its_initial_deadline_across_restart() {
+  let mut world = World::new();
+  let child = spawn_timer_operation_fsm(&mut world);
+  // The missing state records the stop reason, so cleanup preserves the
+  // old instance's valid reservation. The raw PoisonPill exposes its deadline.
+  world.send(&child, "miss");
+  run_to_pending_timer_failure(&mut world, &child, "arm-poison-and-panic");
+  assert_eq!(world.lines("armed "), ["armed poison"]);
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(1));
+  world.advance(Duration::from_millis(40));
+  assert_one_timer_failure_restart(&world, 1040, START_FAILURE);
+  assert!(!world.system.is_actor_terminated(&child));
+
+  let stopped = [59, 1, 39, 1].map(|ms| {
+    world.advance(Duration::from_millis(ms));
+    world.system.is_actor_terminated(&child)
+  });
+  assert_eq!(stopped, [false, true, true, true], "child stopped at elapsed ms [99, 100, 139, 140]");
+}
+
+#[test]
+fn two_timers_started_during_one_receive_each_keep_their_reservation_time() {
+  let mut world = World::new();
+  let child = spawn_timer_operation_fsm(&mut world);
+  world.send(&child, "arm-two");
+  assert_eq!(world.received("arm-two"), 1);
+  assert_eq!(world.clock.monotonic(), Duration::from_millis(1040));
+  assert!(world.lines("decision ").is_empty());
+  assert_eq!(world.transitions(), ["T 1->1"]);
+
+  let deliveries = [59, 1, 39, 1, 100].map(|ms| {
+    world.advance(Duration::from_millis(ms));
+    (world.received("tick-a"), world.received("tick-b"))
+  });
+  assert_eq!(
+    deliveries,
+    [(0, 0), (1, 0), (1, 0), (1, 1), (1, 1)],
+    "cumulative deliveries of A and B at elapsed ms [99, 100, 139, 140, 240]"
+  );
+  assert_eq!(world.lines("recv tick-"), ["recv tick-a", "recv tick-b"]);
+}
+
+#[test]
+fn cancelled_poison_pill_does_not_fire_during_a_nested_direct_receive() {
+  let mut world = World::new();
+  let child = spawn_timer_operation_fsm(&mut world);
+  world.send(&child, "arm-poison");
+  // The nested direct receive runs a deadline sweep before the outer FSM
+  // returns stay. This cancellation must take effect before that sweep.
+  world.send(&child, "cancel-and-receive-directly");
+  assert_eq!(world.received("cancel-and-receive-directly"), 1);
+  assert_eq!(world.lines("cancelled "), ["cancelled poison"]);
+  assert_eq!(world.lines("nested receive "), ["nested receive completed"]);
+  assert_eq!(world.clock.monotonic(), Duration::from_millis(1100));
+  assert!(world.lines("decision ").is_empty());
+  assert_eq!(world.transitions(), ["T 1->1"]);
+  assert_timer_operation_child_answers_ping(&mut world, &child);
 }
 
 // f1: a machine that fails to start does not run `postStop`, as Pekko clears
