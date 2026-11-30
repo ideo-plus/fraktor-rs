@@ -39,11 +39,10 @@
 //     `NullSubscriber` whose message is "subscriber is null".
 //   * Cases 13 to 17 reach the stream as `sys.eventStream` of a freshly started
 //     system, whose start-up already ran the unsubscriber with the configured
-//     debug flag. The port's `ActorSystem::new` does not start an unsubscriber,
-//     so those cases build `EventStream::new(<system>, true)` and call
-//     `start_unsubscriber` themselves; the state the cases observe is the same.
-//     Case 15 likewise starts the unsubscriber explicitly before it asks
-//     `init_unsubscriber` to initialize it a second time.
+//     debug flag. The port has no way to turn on the debug flag of a system's
+//     stream (decision D4 of the #431 and #441 design), so cases 13, 14, 16 and
+//     17 build `EventStream::new(<system>, true)` and call `start_unsubscriber`
+//     themselves; the state those cases observe is the same.
 //   * Case 14 uses an actor of the same system as the stream. Pekko watches
 //     across systems; the port's `watch` is limited to one system, which is the
 //     documented limit of the port, and the case only asks that a subscriber
@@ -65,7 +64,9 @@ use core::time::Duration;
 use fraktor_actor::kernel::actor::Logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
 };
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, UnhandledMessage};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, UnhandledMessage,
+};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_actor::kernel::message::Message;
@@ -355,6 +356,7 @@ fn an_event_stream_must_not_allow_null_as_unsubscriber() {
 fn an_event_stream_must_be_able_to_log_unhandled_messages() {
   let mut spec = FraktorSpec::new("EventStreamSpec");
   let mut other = FraktorSpec::new("EventStreamSpecUnhandled");
+  other.system_mut().start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
   let stream = other.system().event_stream();
   stream.start_unhandled_message_forwarder();
   let dead_letters = other.system().dead_letters();
@@ -376,8 +378,9 @@ fn an_event_stream_must_be_able_to_log_unhandled_messages() {
   let debug =
     messages.iter().find_map(|message| message.downcast_ref::<Debug>()).expect("the debug event was not delivered");
   assert_eq!(debug.level(), LogLevel::Debug);
-  assert_eq!(debug.log_source(), dead_letters.path().to_string());
-  assert_eq!(debug.message(), format!("unhandled message from {}: 42", dead_letters.path()));
+  let path = dead_letters.path().to_string();
+  let text = format!("unhandled message from Actor[{path}]: 42");
+  assert_eq!((debug.log_source(), debug.log_class(), debug.message()), (path.as_str(), -1, text.as_str()));
 
   stream.unsubscribe_all(Some(subscriber)).expect("the test actor is not null");
   spec.terminate();
@@ -699,11 +702,7 @@ fn an_event_stream_must_unsubscribe_the_actor_when_it_subscribes_already_in_term
 #[test]
 fn an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice() {
   let mut spec = FraktorSpec::new("MustNotAllowDoubleInitOfTerminatedUnsubscriber");
-  let stream = EventStream::new(spec.system().downgrade(), false);
-  // Pekko's `ActorSystem` starts the unsubscriber during start-up; the port's
-  // `ActorSystem::new` does not, so the test starts it and then asks for a
-  // second initialization, which is the state the original observes.
-  stream.start_unsubscriber();
+  let stream = spec.system().event_stream();
   let probe = TestProbe::new(spec.system_mut());
 
   let used_as_unsubscriber = stream.init_unsubscriber(probe.ref_handle());

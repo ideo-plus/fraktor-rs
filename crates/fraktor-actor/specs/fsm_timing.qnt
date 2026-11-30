@@ -94,7 +94,8 @@ module fsm_timing {
   type TimeoutOverride = NoOverride | OverrideAfter | OverrideInfinite
   type TransitionKind = Goto | Stay | Unhandled
   type TimerRow = { gen: int, repeat: bool, eid: int }
-  type NamedMark = { inst: int, name: str, gen: int, eid: int }
+  type Endpoint = Machine | DeadLetters | Starter
+  type NamedMark = { inst: int, name: str, gen: int, eid: int, sender: Endpoint }
   type StateMark = { inst: int, gen: int, sid: int }
 
   // States: 0 has no default stateTimeout; 1 and 2 have a default stateTimeout;
@@ -219,9 +220,11 @@ module fsm_timing {
   // (`sid`), and whether any deadline fired after the actor stopped (I4).
   var stateFires: int -> int
   var firedAfterStop: bool
-  // Which action (and branch) took the last step. Only read by witnesses and
+  // Which action (and branch) took the last step. Read by namedDispatchMatches, witnesses, and
   // runs (`scripts/quint_fsm_timing_mutants.py`, check (b)).
   var lastAction: str
+  // Recipients and senders of the payload dispatched by the FSM core this step.
+  var namedDispatch: List[(Endpoint, Endpoint)]
 
   action init = all {
     alive' = true,
@@ -251,6 +254,7 @@ module fsm_timing {
     acceptedRepeat' = NoName,
     stateFires' = Map(),
     firedAfterStop' = false,
+    namedDispatch' = [],
     lastAction' = "init",
   }
 
@@ -376,6 +380,7 @@ module fsm_timing {
     acceptedSingle' = NoName,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
+    namedDispatch' = [],
     lastAction' = "ordinary",
   }
 
@@ -399,6 +404,7 @@ module fsm_timing {
     acceptedSingle' = NoName,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
+    namedDispatch' = [],
     lastAction' = if (timers.keys().contains(name)) "start:replace" else "start:new",
   }
 
@@ -417,6 +423,7 @@ module fsm_timing {
     acceptedSingle' = NoName,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
+    namedDispatch' = [],
     lastAction' = if (timers.keys().contains(name)) "cancel:present" else "cancel:absent",
   }
 
@@ -431,6 +438,7 @@ module fsm_timing {
       name: name,
       gen: timers.get(name).gen,
       eid: timers.get(name).eid,
+      sender: DeadLetters,
     }),
     stateMarks' = stateMarks,
     keepLifecycle,
@@ -442,6 +450,7 @@ module fsm_timing {
     acceptedSingle' = NoName,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
+    namedDispatch' = [],
     lastAction' = "namedDue",
   }
 
@@ -473,6 +482,7 @@ module fsm_timing {
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
+    namedDispatch' = [],
     lastAction' = "stateDue",
   }
 
@@ -512,6 +522,7 @@ module fsm_timing {
         if (single) acceptedSingles.put(m.eid, countOf(acceptedSingles, m.eid) + 1)
         else acceptedSingles,
       acceptedRepeat' = if (single or clears) NoName else m.name,
+      namedDispatch' = [(Machine, m.sender)],
       lastAction' = "acceptNamed",
     }
   }
@@ -527,6 +538,7 @@ module fsm_timing {
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
+    namedDispatch' = [],
     lastAction' =
       if (m.inst != curInst) "dropNamed:inst"
       else if (not(timers.keys().contains(m.name))) "dropNamed:absent"
@@ -561,6 +573,7 @@ module fsm_timing {
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = if (gotoNonExistent(kind, target)) NoName else acceptedRepeat,
+    namedDispatch' = [],
     lastAction' = "acceptState",
   }
 
@@ -575,6 +588,7 @@ module fsm_timing {
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
+    namedDispatch' = [],
     lastAction' = if (m.inst != curInst) "dropState:inst" else "dropState:gen",
   }
 
@@ -619,6 +633,7 @@ module fsm_timing {
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
+    namedDispatch' = [],
     lastAction' = "restart",
   }
 
@@ -653,6 +668,7 @@ module fsm_timing {
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
+    namedDispatch' = [],
     lastAction' = "stop",
   }
 
@@ -674,6 +690,7 @@ module fsm_timing {
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
+    namedDispatch' = [],
     lastAction' = "bug",
   }
 
@@ -851,7 +868,10 @@ module fsm_timing {
     acceptedRepeat != NoName
       implies (timers.keys().contains(acceptedRepeat) and timers.get(acceptedRepeat).repeat)
 
-  val invariant = armedMatchesSelection
+  val namedDispatchMatches =
+    namedDispatch == (if (lastAction == "acceptNamed") [(Machine, DeadLetters)] else [])
+
+  val invariant = namedDispatchMatches and armedMatchesSelection
     and infiniteNeverArms
     and staleStateNeverFires
     and currentGenStateMarkIsLive
@@ -864,6 +884,14 @@ module fsm_timing {
     and repeatStaysInTable
 
   // ---- Positive tests ----
+
+  run namedPayloadOnlyAtMachineTest =
+    init
+      .then(startNamedTimer("a", false))
+      .then(namedTimerDue("a"))
+      .then(receiveNamedMark(namedMarks.head(), Stay, SNoTimeout, NoOverride))
+      .expect(lastAction == "acceptNamed" and namedDispatchMatches)
+
 
   run defaultTimeoutOnEnterAndStayTest =
     init
@@ -932,7 +960,7 @@ module fsm_timing {
       .then(startNamedTimer("a", false))
       .then(namedTimerDue("a"))
       .then(stateTimerDue)
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Goto, SWithTimeoutB, OverrideInfinite))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SWithTimeoutB, OverrideInfinite))
       .expect(state == SWithTimeoutB and not(timers.keys().contains("a")) and liveSid == -1 and invariant)
       .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SNoTimeout, NoOverride))
       .expect(state == SWithTimeoutB and lastAction == "dropState:gen" and invariant)
@@ -947,7 +975,7 @@ module fsm_timing {
       .then(startNamedTimer("a", false))
       .then(namedTimerDue("a"))
       .then(stateTimerDue)
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Goto, SWithTimeoutB, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SWithTimeoutB, NoOverride))
       .expect(state == SWithTimeoutB and stateGen == 2 and stActive and liveSid == 1 and invariant)
       .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SNoTimeout, NoOverride))
       .expect(state == SWithTimeoutB and liveSid == 1 and stateMarks == List() and lastAction == "dropState:gen" and invariant)
@@ -969,7 +997,7 @@ module fsm_timing {
       .then(namedTimerDue("a"))
       .then(cancelNamedTimer("a"))
       .then(startNamedTimer("a", false))
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Goto, SWithTimeoutA, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SWithTimeoutA, NoOverride))
       .expect(state == SNoTimeout and stateGen == 0 and timers.get("a").eid == 1 and namedMarks == List()
         and lastAction == "dropNamed:gen" and invariant)
 
@@ -980,10 +1008,10 @@ module fsm_timing {
     init
       .then(startNamedTimer("a", true))
       .then(namedTimerDue("a"))
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Stay, SNoTimeout, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Stay, SNoTimeout, NoOverride))
       .expect(timers.keys().contains("a") and acceptedRepeat == "a" and invariant)
       .then(namedTimerDue("a"))
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Stay, SNoTimeout, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Stay, SNoTimeout, NoOverride))
       .expect(timers.keys().contains("a") and lastAction == "acceptNamed" and invariant)
       .then(cancelNamedTimer("a"))
       .expect(timers == Map() and invariant)
@@ -1000,7 +1028,7 @@ module fsm_timing {
       .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
       .then(startNamedTimer("a", false))
       .expect(stateGen == 1 and namedGen == 1)
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Goto, SNoTimeout, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SNoTimeout, NoOverride))
       .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SNoTimeout, NoOverride))
       .expect(state == SWithTimeoutA and timers.keys().contains("a") and invariant)
 
@@ -1043,7 +1071,7 @@ module fsm_timing {
       .then(namedTimerDue("a"))
       .then(receiveOrdinary(Goto, SNonExistent, NoOverride))
       .expect(alive and state == SWithTimeoutA and timers == Map() and liveSid == -1 and invariant)
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Goto, SNoTimeout, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SNoTimeout, NoOverride))
       .expect(state == SWithTimeoutA and namedMarks == List() and invariant)
 
   // A timer that catches up arms two deadlines, and both marks reach the
@@ -1056,7 +1084,7 @@ module fsm_timing {
       .then(namedTimerDue("a"))
       .then(namedTimerDue("a"))
       .expect(namedMarks.length() == 2)
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Stay, SNoTimeout, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Stay, SNoTimeout, NoOverride))
       .expect(namedMarks.length() == 1 and invariant)
       .then(cancelNamedTimer("a"))
       .expect(namedMarks.length() == 1 and invariant)
@@ -1096,12 +1124,12 @@ module fsm_timing {
     init
       .then(startNamedTimer("a", false))
       .then(namedTimerDue("a"))
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Stay, SNoTimeout, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Stay, SNoTimeout, NoOverride))
       .expect(acceptedSingles.get(0) == 1 and not(timers.keys().contains("a")) and invariant)
       .then(startNamedTimer("a", false))
       .expect(timers.get("a").eid == 1 and invariant)
       .then(namedTimerDue("a"))
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 2, eid: 1 }, Stay, SNoTimeout, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 2, eid: 1, sender: DeadLetters }, Stay, SNoTimeout, NoOverride))
       .expect(acceptedSingles.get(0) == 1 and acceptedSingles.get(1) == 1 and invariant)
 
   // ---- Negative controls (each must violate its targeted invariant) ----
@@ -1158,7 +1186,7 @@ module fsm_timing {
       .then(namedTimerDue("a"))
       .then(bugRestartReusesInstanceId)
       .then(startNamedTimer("a", false))
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0 }, Goto, SWithTimeoutA, NoOverride))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SWithTimeoutA, NoOverride))
       .expect(not(staleNamedNeverFires))
 
   // #341 on the path of Pekko's case 8 itself (the target arms nothing): the
@@ -1170,7 +1198,7 @@ module fsm_timing {
       .then(startNamedTimer("a", false))
       .then(namedTimerDue("a"))
       .then(stateTimerDue)
-      .then(bugNamedMarkKeepsGeneration({ inst: 0, name: "a", gen: 1, eid: 0 }, Goto, SWithTimeoutB, OverrideInfinite))
+      .then(bugNamedMarkKeepsGeneration({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SWithTimeoutB, OverrideInfinite))
       .expect(state == SWithTimeoutB and not(stActive) and not(currentGenStateMarkIsLive))
       .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SNoTimeout, NoOverride))
       .expect(state == SNoTimeout and not(staleStateNeverFires))

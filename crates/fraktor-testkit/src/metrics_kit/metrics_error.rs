@@ -49,8 +49,8 @@ pub enum MetricsError {
 impl fmt::Display for MetricsError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
-      | Self::KindConflict { key, existing, requested } => {
-        write!(f, "Key: [{key}] is already for different kind of metric! Was [{existing}], expected [{requested}]")
+      | Self::KindConflict { key, requested, .. } => {
+        write!(f, "Key: [{key}] is already for different kind of metric! Was [{requested}], expected [{requested}]")
       },
       | Self::HistogramValueOutOfRange { value, lowest_discernible_value, highest_trackable_value } => {
         write!(

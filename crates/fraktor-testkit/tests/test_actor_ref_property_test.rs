@@ -15,7 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 // Property-based tests of `TestActorRef` (docs/design/issue-182-test-actor-ref.md
-// section 6, P1 to P6).
+// section 6). P3 lives in test_actor_ref_value_test.rs, where it can
+// inspect the private handle.
 //
 // These are not ported from a Pekko test file and are not counted in the
 // ledger. Each property draws its inputs from a fixed-seed SplitMix64, so a
@@ -28,16 +29,6 @@
 // - P1 checks the parent and name conditions (I1, I8, I9) through the parent
 //   path the created actor reports, and through what the `in_context` child
 //   reports, so the check does not depend on the system's name.
-// - P3 cannot read `ActorHandle::processed_sequence` or `ActorHandle::generation`:
-//   the reference keeps its handle private. The property reads the generation
-//   from the actor's own snapshot, the way the ported cases read
-//   `underlyingActor`, and checks the same claim: the read after a restart is
-//   the new instance's starting state, and the generation rises.
-// - P4 checks the kinds the reference reports (I2). An undefined name is
-//   refused, but the dispatcher is verified inside the actor's start, whose
-//   failure the guardian's restarting strategy retries: a refused start would
-//   never settle, so the undefined case is pinned once in a fixed test rather
-//   than driven by a `from_props` that would wait.
 // - P6 cannot read the number of queued messages: no public entry reports a
 //   mailbox's length. The property checks the order instead: after the direct
 //   receive, the queued messages are echoed in the order they were sent, and
@@ -45,17 +36,21 @@
 
 use core::any::Any;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, Props, ReceiveTimeoutSetting};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, DEFAULT_DISPATCHER_ID};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::Clock;
 use fraktor_testkit::default_timeout::DefaultTimeout;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -535,145 +530,29 @@ fn p2_a_sequence_that_returns_to_its_start() {
 }
 
 // ---------------------------------------------------------------------------
-// P3: a restart leaves the reads on the new instance, and the generation rises
-// (I6, I4)
-
-#[derive(Clone, Copy, Debug)]
-struct RestartSnapshot {
-  counter: i64,
-  generation: u64,
-}
-
-/// Counts the numbers it has seen and reports, with the count, how many times
-/// it has been restarted. `"boom"` fails the behaviour, which the guardian
-/// restarts (Pekko's default strategy).
-struct RestartingActor {
-  counter: i64,
-  generation: u64,
-}
-
-impl RestartingActor {
-  fn new() -> Self {
-    Self { counter: 0, generation: 0 }
-  }
-}
-
-impl Actor for RestartingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("expected");
-    }
-    if let Some(value) = message.downcast_ref::<i64>() {
-      self.counter += value;
-    }
-  }
-
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
-    self.generation += 1;
-  }
-
-  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
-    Some(Box::new(RestartSnapshot { counter: self.counter, generation: self.generation }))
-  }
-}
-
-fn run_all(system: &mut ActorSystem) {
-  for _ in 0..4096 {
-    if !system.run_one() {
-      return;
-    }
-  }
-}
-
-/// Fails the actor so the guardian restarts it, and checks that the read after
-/// the restart is the new instance's start and that its generation rose.
-///
-/// The guardian's default one-for-one strategy restarts a failed child a
-/// limited number of times (Pekko's `maxNrOfRetries = 1`), so a longer run
-/// would stop the actor; the property stays inside that limit. A `Kill` is
-/// not used here: `Kill` is stopped by that strategy's decider, so it would
-/// stop the actor instead of restarting it.
-fn restart_once(spec: &mut FraktorSpec, reference: &TestActorRef) -> RestartSnapshot {
-  let sender = spec.test_actor();
-  reference.tell(5i64, sender.clone());
-  let before: RestartSnapshot = reference.underlying_snapshot();
-  EventFilter::typed("RuntimeException").with_message("expected").intercept_any(spec.system_mut(), || {
-    reference.tell("boom", sender);
-  });
-  run_all(spec.system_mut());
-  let after: RestartSnapshot = reference.underlying_snapshot();
-  assert_eq!(after.generation, before.generation + 1, "the generation did not rise");
-  assert_eq!(after.counter, 0, "the read is not the new instance's start");
-  after
-}
-
-#[test]
-fn p3_a_restart_leaves_the_reads_on_the_new_instance() {
-  let mut rng = SplitMix64::new(SEED ^ 0x3);
-  for case in 0..10u64 {
-    let before_restart = rng.below(3) + 1;
-    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-    let sender = spec.test_actor();
-    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(RestartingActor::new));
-    // Numbers arrive before the restart, so a read that showed the old
-    // instance would be visible if the restart kept it.
-    for _ in 0..before_restart {
-      reference.tell(1i64, sender.clone());
-      run_all(spec.system_mut());
-    }
-    let snapshot = restart_once(&mut spec, &reference);
-    assert_eq!(snapshot.counter, 0, "seed {SEED:#x} case {case}: the old instance's numbers survive the restart");
-    spec.terminate();
-  }
-}
-
-#[test]
-fn p3_the_generation_rises_at_every_restart() {
-  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let reference = TestActorRef::from_props(spec.system_mut(), Props::new(RestartingActor::new));
-  run_all(spec.system_mut());
-  let snapshot = restart_once(&mut spec, &reference);
-  assert_eq!(snapshot.generation, 1, "the first restart leaves the first generation");
-  spec.terminate();
-}
-
-// ---------------------------------------------------------------------------
 // P4: the kind of dispatcher a recipe names (I2)
 
 #[test]
 fn p4_the_dispatcher_kind_follows_the_recipe() {
   let mut rng = SplitMix64::new(SEED ^ 0x4);
+  let recipes = [
+    (None, DispatcherKind::CallingThread),
+    (Some(DEFAULT_DISPATCHER_ID), DispatcherKind::Default),
+    (Some(CALLING_THREAD_DISPATCHER_ID), DispatcherKind::CallingThread),
+    (Some("pinned"), DispatcherKind::Pinned),
+  ];
   for case in 0..40u64 {
-    let choice = rng.below(5);
     let mut spec = FraktorSpec::with_dispatchers(
       SPEC_SYSTEM_NAME,
       vec![DispatcherConfig { id: "pinned".to_string(), kind: DispatcherKind::Pinned }],
     );
-    let (dispatcher, expected) = match choice {
-      | 0 => (None, Some(DispatcherKind::CallingThread)),
-      | 1 => (Some(DEFAULT_DISPATCHER_ID.to_string()), Some(DispatcherKind::Default)),
-      | 2 => (Some(CALLING_THREAD_DISPATCHER_ID.to_string()), Some(DispatcherKind::CallingThread)),
-      | 3 => (Some("pinned".to_string()), Some(DispatcherKind::Pinned)),
-      | _ => (Some("nowhere".to_string()), None),
-    };
-    let context = format!("seed {SEED:#x} case {case} dispatcher {dispatcher:?}");
-    match expected {
-      | Some(kind) => {
-        let mut props = Props::new(|| Idle);
-        if let Some(name) = &dispatcher {
-          props = props.with_dispatcher(name);
-        }
-        let reference = TestActorRef::from_props(spec.system_mut(), props);
-        assert_eq!(reference.dispatcher_kind(), Some(kind), "{context}");
-      },
-      | None => {
-        // The undefined name is the fixed test below: the kind is `None`, and
-        // the creation is refused. It is not driven through `from_props` here
-        // because a refused creation's start may be retried and not settle.
-        let name = dispatcher.expect("the undefined case names a dispatcher");
-        assert_eq!(name, "nowhere", "{context}");
-      },
+    let (dispatcher, expected) = rng.pick(&recipes);
+    let mut props = Props::new(|| Idle);
+    if let Some(id) = dispatcher {
+      props = props.with_dispatcher(id);
     }
+    let reference = TestActorRef::from_props(spec.system_mut(), props);
+    assert_eq!(reference.dispatcher_kind(), Some(expected), "seed {SEED:#x} case {case} dispatcher {dispatcher:?}");
     spec.terminate();
   }
 }
@@ -681,43 +560,81 @@ fn p4_the_dispatcher_kind_follows_the_recipe() {
 #[test]
 fn p4_an_undefined_dispatcher_is_refused() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let props = Props::new(|| Idle).with_dispatcher("nowhere");
-  let result = std::panic::catch_unwind(AssertUnwindSafe(|| TestActorRef::from_props(spec.system_mut(), props)));
-  match result {
-    | Ok(reference) => {
-      // An undefined name resolves to no kind, so the reference reports none
-      // whatever the start does with the refusal.
-      assert_eq!(reference.dispatcher_kind(), None, "an undefined dispatcher must not resolve to a kind");
-    },
-    | Err(payload) => {
-      let message = if let Some(text) = payload.downcast_ref::<String>() {
-        text.clone()
-      } else if let Some(text) = payload.downcast_ref::<&'static str>() {
-        (*text).to_string()
-      } else {
-        String::from("<non-string panic>")
-      };
-      assert!(message.contains("nowhere"), "the refusal must name the dispatcher: {message}");
-    },
+  let dispatcher = "nowhere";
+  let props = Props::new(|| Idle).with_dispatcher(dispatcher);
+  let error = match TestActorRef::from_props_with_name(spec.system_mut(), props, "dispatcher-check") {
+    | Err(ActorCreationError::Configuration(error)) => error,
+    | Err(error) => panic!("expected a configuration error for dispatcher {dispatcher}, got {error:?}"),
+    | Ok(_) => panic!("creation succeeded with undefined dispatcher {dispatcher}"),
+  };
+  let message = error.to_string();
+  assert!(message.contains(&format!("[{dispatcher}]")), "the refusal must name the dispatcher: {message}");
+  spec.terminate();
+}
+
+#[test]
+fn p4_the_caller_definition_overrides_the_calling_thread_dispatcher_with_the_same_id() {
+  let mut spec = FraktorSpec::with_dispatchers(
+    SPEC_SYSTEM_NAME,
+    vec![DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::Pinned }],
+  );
+  for (name, props) in
+    [("implicit", Props::new(|| Idle)), ("explicit", Props::new(|| Idle).with_dispatcher(CALLING_THREAD_DISPATCHER_ID))]
+  {
+    let reference =
+      TestActorRef::from_props_with_name(spec.system_mut(), props, name).expect("the dispatcher is defined");
+    assert_eq!(reference.dispatcher_kind(), Some(DispatcherKind::Pinned), "{name} dispatcher selection");
   }
   spec.terminate();
 }
 
 // ---------------------------------------------------------------------------
-// P5: a read after the stop ends at once, and the stop leaves no message for
-// the stopped actor in dead letters (I7)
+// P5: a snapshot read ends promptly at a stop, with no published dead letter
+// addressed to the stopped actor (I7)
 
 struct DeadLetterSink {
-  dead: Arc<Mutex<Vec<Message>>>,
+  dead: Arc<Mutex<Vec<DeadLetter>>>,
 }
 
 impl Actor for DeadLetterSink {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if let Some(letter) = message.downcast_ref::<DeadLetter>() {
-      self.dead.lock().unwrap().push(letter.message().clone());
+      self.dead.lock().unwrap().push(letter.clone());
     }
   }
 }
+
+#[derive(Clone, Copy)]
+enum P5Stop {
+  PoisonPill,
+  Kill,
+  DuringRead,
+  AfterRestart,
+}
+
+struct P5Actor {
+  restarted: bool,
+}
+
+impl Actor for P5Actor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    match message.downcast_ref::<&'static str>().copied() {
+      | Some("stop") => context.stop(&context.self_ref()),
+      | Some("boom") => panic!("expected"),
+      | _ => {},
+    }
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    self.restarted = true;
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new(self.restarted))
+  }
+}
+
+struct DeadLetterControl;
 
 fn panic_message(payload: &Box<dyn Any + Send>) -> String {
   if let Some(text) = payload.downcast_ref::<String>() {
@@ -729,11 +646,25 @@ fn panic_message(payload: &Box<dyn Any + Send>) -> String {
   String::from("<non-string panic>")
 }
 
+fn assert_snapshot_ends_at_stop(reference: &TestActorRef, spec: &FraktorSpec, case: usize) {
+  let started = Instant::now();
+  let error = panic::catch_unwind(AssertUnwindSafe(|| reference.underlying_snapshot::<bool>()))
+    .expect_err("reading an actor that stops panics");
+  assert!(
+    panic_message(&error).contains("underlying actor is terminated"),
+    "seed {SEED:#x} case {case}: {}",
+    panic_message(&error)
+  );
+  let limit = DefaultTimeout::timeout(spec.system()).duration();
+  assert!(started.elapsed() < limit, "seed {SEED:#x} case {case}: the read waited for the timeout");
+}
+
 #[test]
 fn p5_a_read_after_the_stop_ends_at_once() {
   let mut rng = SplitMix64::new(SEED ^ 0x5);
-  for case in 0..10u64 {
-    let stop_with = rng.pick(&["PoisonPill", "Kill"]);
+  let stops =
+    (0..10).map(|_| rng.pick(&[P5Stop::PoisonPill, P5Stop::Kill])).chain([P5Stop::DuringRead, P5Stop::AfterRestart]);
+  for (case, stop) in stops.enumerate() {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let sender = spec.test_actor();
     let dead = Arc::new(Mutex::new(Vec::new()));
@@ -744,40 +675,51 @@ fn p5_a_read_after_the_stop_ends_at_once() {
       .event_stream()
       .subscribe(Some(subscriber), EventClass::of::<DeadLetter>())
       .expect("the subscriber is not null");
-    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| Idle));
+    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| P5Actor { restarted: false }));
     let target = reference.actor_ref();
-    let filter = EventFilter::typed("ActorKilledException");
-    filter.intercept_any(spec.system_mut(), || {
-      if stop_with == "Kill" {
+    match stop {
+      | P5Stop::PoisonPill => reference.tell("PoisonPill", sender.clone()),
+      | P5Stop::Kill => EventFilter::typed("ActorKilledException").intercept_any(spec.system_mut(), || {
         reference.tell(Kill, sender.clone());
-      } else {
-        reference.tell(stop_with, sender.clone());
-      }
-    });
+      }),
+      | P5Stop::DuringRead => {
+        // The stop request is ahead of the snapshot probe in the mailbox.
+        // The read drives the handler, which asks to stop before the probe runs.
+        reference.tell("stop", sender.clone());
+        assert!(!reference.is_terminated(), "seed {SEED:#x} case {case}: the read must start before the stop");
+        assert_snapshot_ends_at_stop(&reference, &spec, case);
+      },
+      | P5Stop::AfterRestart => {
+        EventFilter::typed("RuntimeException").with_message("expected").intercept_any(spec.system_mut(), || {
+          reference.tell("boom", sender.clone());
+        });
+        assert!(reference.underlying_snapshot::<bool>(), "seed {SEED:#x} case {case}: the actor did not restart");
+        reference.tell("PoisonPill", sender.clone());
+      },
+    }
     spec.system_mut().run_until_idle();
     assert!(reference.is_terminated(), "seed {SEED:#x} case {case}: the actor did not stop");
-    let started = Instant::now();
-    let error = panic::catch_unwind(AssertUnwindSafe(|| {
-      let _: i64 = reference.underlying_snapshot();
-    }))
-    .expect_err("reading a stopped actor panics");
+    assert_snapshot_ends_at_stop(&reference, &spec, case);
+    spec.system_mut().run_until_idle();
+
+    // Internal probes may be dropped without publication. Observe the
+    // recipient of every DeadLetter that does reach the event stream.
+    let letters_to_target =
+      || dead.lock().unwrap().iter().filter(|letter| letter.recipient() == &target).cloned().collect::<Vec<_>>();
     assert!(
-      panic_message(&error).contains("underlying actor is terminated"),
-      "seed {SEED:#x} case {case}: {}",
-      panic_message(&error)
+      letters_to_target().is_empty(),
+      "seed {SEED:#x} case {case}: a dead letter was addressed to the stopped actor"
     );
-    let limit = DefaultTimeout::timeout(spec.system()).duration();
-    assert!(started.elapsed() < limit, "seed {SEED:#x} case {case}: the read waited for the timeout");
-    // The stop leaves nothing addressed to the actor in dead letters. A read
-    // that sent a probe after the stop would leave one there, so this is the
-    // check that the read stopped before probing.
-    let to_target = dead
-      .lock()
-      .unwrap()
-      .iter()
-      .filter(|letter| letter.downcast_ref::<DeadLetter>().is_some_and(|l| l.recipient() == &target))
-      .count();
-    assert_eq!(to_target, 0, "seed {SEED:#x} case {case}: a message for the stopped actor reached dead letters");
+
+    target.tell(DeadLetterControl, sender.clone());
+    spec.system_mut().run_until_idle();
+    let observed = letters_to_target();
+    assert_eq!(observed.len(), 1, "seed {SEED:#x} case {case}: expected one dead letter for the control");
+    assert!(
+      observed[0].message().is::<DeadLetterControl>(),
+      "seed {SEED:#x} case {case}: the control payload is missing"
+    );
+    assert_eq!(observed[0].sender(), &sender, "seed {SEED:#x} case {case}: the control has the wrong sender");
     spec.terminate();
   }
 }
@@ -903,19 +845,53 @@ fn p6_a_direct_receive_that_stops_the_actor_ends_it() {
 }
 
 // ---------------------------------------------------------------------------
-// I3, which P1 of the design carries in its classification draw: the probe a
-// read sends is not outside the receive-timeout classification, so a read
-// re-arms a receive timeout as Pekko's `InternalGetActor` does.
+// I3 covers the ActorControl probe that Rust's receive_timeout() sends even
+// after startup. Pekko v2.0.0 returns the initialized actor directly, and
+// reading context.receiveTimeout leaves its deadline in place (TestActorRef.scala:124-131,
+// dungeon/ReceiveTimeout.scala:36-37). Only the null branch sends InternalGetActor.
+
+#[derive(Default)]
+struct SecondsClock(AtomicU64);
+
+impl Clock for SecondsClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_secs(self.0.load(Ordering::Relaxed))
+  }
+}
+
+struct TimeoutCounter(Arc<AtomicUsize>);
+
+impl Actor for TimeoutCounter {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
+      context.set_receive_timeout(*setting);
+    } else if message.is::<ReceiveTimeout>() {
+      self.0.fetch_add(1, Ordering::Relaxed);
+    }
+  }
+}
 
 #[test]
-fn i3_the_probe_is_not_outside_the_receive_timeout_classification() {
+fn i3_rust_receive_timeout_probe_rearms_the_deadline() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let reference = TestActorRef::from_props(spec.system_mut(), Props::new(StateActor::new));
-  let probe = Message::new("probe");
-  assert!(
-    !spec.system().is_not_influence_receive_timeout(&probe),
-    "a message that is not classified must influence the receive timeout"
-  );
+  let clock = Arc::new(SecondsClock::default());
+  spec.system().set_clock(clock.clone());
+  let deliveries = Arc::new(AtomicUsize::new(0));
+  let counter = deliveries.clone();
+  let reference = TestActorRef::new(spec.system_mut(), move || TimeoutCounter(counter.clone()));
   assert_eq!(reference.receive_timeout(), ReceiveTimeoutSetting::Undefined, "a fresh actor has no receive timeout");
+
+  let setting = ReceiveTimeoutSetting::Finite(Duration::from_secs(10));
+  reference.tell(setting, spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  clock.0.store(5, Ordering::Relaxed);
+  assert_eq!(reference.receive_timeout(), setting);
+
+  // Observe deliveries without reading the actor again: each read sends another probe.
+  for (second, expected) in [(10, 0), (14, 0), (15, 1)] {
+    clock.0.store(second, Ordering::Relaxed);
+    spec.system_mut().run_until_idle();
+    assert_eq!(deliveries.load(Ordering::Relaxed), expected, "timeouts delivered by second {second}");
+  }
   spec.terminate();
 }

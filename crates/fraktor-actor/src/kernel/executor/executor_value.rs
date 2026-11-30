@@ -38,6 +38,8 @@ use portable_atomic::{AtomicBool, Ordering};
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::SyncSetStateReply;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 use crate::kernel::{
@@ -46,18 +48,18 @@ use crate::kernel::{
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
-    Logging::{Error, EventSink, Info, Warning},
+    Logging::{Debug, Error, EventSink, Info, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
-  actor_ref::{next_actor_id, next_actor_ref, ActorRef},
+  actor_ref::{next_actor_id, next_actor_ref, ActorRef, ActorRefKind},
   dispatch::{
     ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
     ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
     UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
-  event::{DeadLetterListener, EventStream},
+  event::{DeadLetterListener, EventStream, EventStreamBus},
   executor::{ActorCell, ArrivalNotice, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
   message::{Envelope, Message},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
@@ -362,7 +364,9 @@ type TerminationCallback = Box<dyn Fn(&ActorRef) + Send>;
 /// what carries the stop out, so a limit reached outside any delivery
 /// (a direct tell to the dead letters handle, a stash a stop releases)
 /// is not lost.
-struct StopDeadLetterListener;
+struct StopDeadLetterListener {
+  generation: u64,
+}
 
 /// A DeathWatch notice that can still be cancelled before local delivery.
 struct PendingTermination {
@@ -417,6 +421,127 @@ type ReceiveTimeoutIndex = BTreeMap<(Duration, u64), (ActorKey, u32)>;
 /// The reverse of [`ReceiveTimeoutIndex`]: the row an actor stands in.
 type ReceiveTimeoutIndexed = BTreeMap<ActorKey, (Duration, u64)>;
 
+/// The watch change a published unsubscriber debug event carries,
+/// applied under a fresh borrow once the event has been published.
+///
+/// Whether the change still applies is read again from the bus at
+/// that moment: a subscription made after the notice was delivered
+/// keeps the watch its own register earned, and a registration whose
+/// subscription is already gone earns no watch.
+pub(crate) struct UnsubscriberFollowUp {
+  bus: EventStreamBus,
+  unsubscriber: ActorRef,
+  subscriber: ActorRef,
+  register: bool,
+  owned: bool,
+}
+
+/// The debug recipients a publication still owes, shared between the
+/// executor's lane for the unsubscriber and the publication itself:
+/// emptying it from the executor's side (the system stops) ends a
+/// publication that is still being sent, without waiting for it.
+type DebugRecipients = Arc<spin::Mutex<alloc::vec::IntoIter<ActorRef>>>;
+
+/// One unsubscriber's debug publication in progress: the watch change
+/// it ends with, the notices of the same unsubscriber that wait
+/// behind it, and the recipients it still owes.
+struct DebugLane {
+  follow_up: UnsubscriberFollowUp,
+  waiting: Vec<Envelope>,
+  recipients: DebugRecipients,
+}
+
+/// A `watching` or `unwatching` debug event one unsubscriber is
+/// publishing, recipient by recipient, outside any borrow of the
+/// executor.
+///
+/// Publishing delivers to the stream's subscribers at once, and a
+/// subscriber's handler can reach back into the same system - making
+/// a function reference, for one - which borrows the executor again.
+/// Sending the event outside the borrow keeps that re-entry outside
+/// it, the way Pekko's unsubscriber is a separate actor whose
+/// publication never runs inside the registration it answers. The
+/// recipients are the ones the bus would reach, taken when the
+/// notice was delivered; the dispatcher is held weakly, so a
+/// publication outlives neither the system nor its own sending.
+pub(crate) struct PendingUnsubscriberDebug {
+  manual: Weak<ManualExecutor<ActorCell>>,
+  unsubscriber: ActorRef,
+  recipients: DebugRecipients,
+  event: Message,
+}
+
+/// What a publication leaves behind when it cannot finish on the
+/// spot: an unwind out of a subscriber's handler, or an executor
+/// another driver holds, puts the remaining work at the head of the
+/// dispatcher - the completion when every recipient was sent, the
+/// unsent rest otherwise - for the next driver to take up.
+struct PublicationGuard(Option<PendingUnsubscriberDebug>);
+
+impl Drop for PublicationGuard {
+  fn drop(&mut self) {
+    let Some(work) = self.0.take() else {
+      return;
+    };
+    if let Some(manual) = work.manual.upgrade() {
+      if work.recipients.lock().len() == 0 {
+        manual.prepend(ManualTask::CompleteDebug(work.unsubscriber.clone()));
+      } else {
+        manual.prepend(ManualTask::ResumeDebug(work));
+      }
+    }
+  }
+}
+
+impl PendingUnsubscriberDebug {
+  /// Sends the event to the recipients that remain, one at a time,
+  /// holding no lock while a recipient's handler runs, and then
+  /// finishes the publication under a fresh borrow of `executor`
+  /// when it can be borrowed at once.
+  ///
+  /// The unsubscriber of the original publishes `watching` before it
+  /// watches (EventStreamUnsubscriber.scala:40-47), and a watch on a
+  /// target that has already ended tells the unsubscriber at once,
+  /// whose own publications would overtake this one if the watch went
+  /// first; the watch change therefore applies only after the last
+  /// recipient. Returns whether the publication finished here: when
+  /// another driver holds the executor, the guard above leaves the
+  /// completion at the head of the dispatcher and the caller stops
+  /// driving. A recipient that panics unwinds to the caller, with
+  /// the unsent recipients left for the next driver.
+  pub(crate) fn publish(self, executor: Option<&spin::Mutex<Executor>>) -> bool {
+    let mut guard = PublicationGuard(Some(self));
+    if let Some(work) = guard.0.as_ref() {
+      loop {
+        let recipient = work.recipients.lock().next();
+        let Some(recipient) = recipient else {
+          break;
+        };
+        recipient.tell(work.event.clone(), recipient.clone());
+      }
+    }
+    if let Some(executor) = executor {
+      return Executor::try_lend(executor, |lent| {
+        if let Some(work) = guard.0.take() {
+          lent.complete_debug(&work.unsubscriber);
+        }
+      })
+      .is_some();
+    }
+    false
+  }
+}
+
+// Unit tests supply the same timer map with counted iteration.
+trait FsmTimerStorage {
+  type Table;
+}
+
+#[cfg(not(test))]
+impl FsmTimerStorage for Executor {
+  type Table = BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>;
+}
+
 pub(crate) struct Executor {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
@@ -430,6 +555,7 @@ pub(crate) struct Executor {
   watchers: Vec<(ActorRef, ActorRef)>,
   pending_terminations: Vec<Arc<PendingTermination>>,
   function_refs: Vec<ActorRef>,
+  owned_function_keys: alloc::collections::BTreeSet<(u64, u32)>,
   catcher: Option<Arc<dyn FailureCatcher>>,
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
   event_stream: Option<EventStream>,
@@ -438,6 +564,7 @@ pub(crate) struct Executor {
   dead_letters: ActorRef,
   dead_letters_shared: Arc<DeadLettersShared>,
   dead_letter_listener: Option<ActorRef>,
+  dead_letter_listener_generation: u64,
   hook_child_creation_refused: bool,
   routes_closed: Arc<AtomicBool>,
   clock: Option<Arc<dyn Clock>>,
@@ -451,9 +578,16 @@ pub(crate) struct Executor {
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
+  user_guardian_told: bool,
+  system_guardian_told: bool,
+  root_guardian_told: bool,
+  pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
+  debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
   user_guardian_stopping: bool,
   termination_reserved: bool,
+  waiting_function_refs: Vec<ActorRef>,
+  terminating_system: bool,
   dispatchers: Dispatchers,
   watch_messages: Vec<(ActorRef, ActorRef, Message)>,
   user_children: BTreeMap<String, ActorRef>,
@@ -462,9 +596,16 @@ pub(crate) struct Executor {
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
   receive_timeout_indexed: ReceiveTimeoutIndexed,
-  fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
+  fsm_timers: <Self as FsmTimerStorage>::Table,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
+  fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   timer_seq: u64,
+  #[cfg(feature = "test-support")]
+  next_fsm_state_extra: u64,
+  #[cfg(feature = "test-support")]
+  sync_frame_target: Option<ActorKey>,
+  #[cfg(feature = "test-support")]
+  sync_frame_stopped: bool,
 }
 
 /// The slot of one FSM timer of one actor in the executor's FSM table.
@@ -472,6 +613,14 @@ pub(crate) struct Executor {
 enum FsmTimerSlot {
   /// The state timer.
   State,
+  /// One more state timer armed beside the standing one by a
+  /// synchronous `set_state`, told apart from every other such
+  /// reservation by the number the executor handed it.
+  #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+  StateExtra {
+    /// The number that tells this reservation apart.
+    id: u64,
+  },
   /// A named timer, keyed by the instance that armed it as well as
   /// by its name: a restarted instance's timers run apart from the
   /// old instance's timers of the same name, as Pekko's `timers`
@@ -492,7 +641,6 @@ pub(crate) struct FsmTimerRequest {
   pub(crate) delay: Duration,
   pub(crate) instance_id: u64,
   pub(crate) generation: u64,
-  pub(crate) sender: Option<ActorRef>,
 }
 
 /// One FSM timer the executor holds for an actor.
@@ -504,10 +652,6 @@ struct FsmScheduledTimer {
   message: Message,
   instance_id: u64,
   generation: u64,
-  /// The sender of the event that armed this timer, which the mark
-  /// arrives from; the state timer's mark arrives from the machine
-  /// itself.
-  sender: Option<ActorRef>,
   /// The actor this timer fires at, kept so that a timer left behind
   /// by a stopped actor can still be sent to it once, which the
   /// system's dead letters then report.
@@ -525,9 +669,9 @@ impl Executor {
     // (see `deliver` and `deliver_selection`). The top-level names
     // register in `user_children`, apart from the parent registry,
     // whose entries belong to actors that can stop.
-    let root_guardian = next_actor_ref(root.clone(), boundary.clone());
-    let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone());
-    let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone());
+    let root_guardian = next_actor_ref(root.clone(), boundary.clone()).with_kind(ActorRefKind::RootGuardian);
+    let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone()).with_kind(ActorRefKind::Child);
+    let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone()).with_kind(ActorRefKind::Child);
     let routes_closed = Arc::new(AtomicBool::new(false));
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
@@ -546,6 +690,7 @@ impl Executor {
       watchers: Vec::new(),
       pending_terminations: Vec::new(),
       function_refs: Vec::new(),
+      owned_function_keys: alloc::collections::BTreeSet::new(),
       catcher: None,
       event_sink: Arc::new(spin::Mutex::new(None)),
       event_stream: None,
@@ -554,6 +699,7 @@ impl Executor {
       dead_letters,
       dead_letters_shared,
       dead_letter_listener: None,
+      dead_letter_listener_generation: 0,
       hook_child_creation_refused: false,
       routes_closed,
       clock: None,
@@ -567,9 +713,16 @@ impl Executor {
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
+      user_guardian_told: false,
+      system_guardian_told: false,
+      root_guardian_told: false,
+      pending_unsubscriber_debug: None,
+      debug_lanes: Vec::new(),
       system_guardian_down: false,
       user_guardian_stopping: false,
       termination_reserved: false,
+      waiting_function_refs: Vec::new(),
+      terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
       watch_messages: Vec::new(),
       user_children: BTreeMap::new(),
@@ -578,9 +731,16 @@ impl Executor {
       receive_timeouts: BTreeMap::new(),
       receive_timeout_index: BTreeMap::new(),
       receive_timeout_indexed: BTreeMap::new(),
-      fsm_timers: BTreeMap::new(),
+      fsm_timers: Default::default(),
       fsm_timer_index: BTreeMap::new(),
+      fsm_state_extra_slots: BTreeMap::new(),
       timer_seq: 0,
+      #[cfg(feature = "test-support")]
+      next_fsm_state_extra: 0,
+      #[cfg(feature = "test-support")]
+      sync_frame_target: None,
+      #[cfg(feature = "test-support")]
+      sync_frame_stopped: false,
     };
     executor.function_refs.push(executor.dead_letters.clone());
     executor
@@ -663,6 +823,8 @@ impl Executor {
   fn send_system(&mut self, target: &ActorRef, message: SystemMessage) {
     let mailbox = self.entry(target).map(|entry| Arc::clone(&entry.mailbox));
     if let Some(mailbox) = mailbox {
+      #[cfg(all(test, feature = "std"))]
+      tests::record_system_send(target, &message);
       if let Err(message) = Mailbox::system_send(&mailbox, message) {
         self.route_closed_system_message(message, target.clone());
       }
@@ -722,6 +884,26 @@ impl Executor {
     target.system_key() == self.manual.key()
   }
 
+  /// Returns whether `target` is an actor or a function reference this
+  /// executor created.
+  ///
+  /// A mailbox reference is this system's when its executor key matches,
+  /// which stays true after the actor stops. A function reference posts
+  /// to its own boundary, so it is recognised by the keys this executor
+  /// recorded when it created the reference; the record is kept after
+  /// the reference stops, for the same reason. The dead letters handle
+  /// and the reply address of an `ask` are created in neither way, so
+  /// they are not this system's by this measure.
+  pub(crate) fn owns(&self, target: &ActorRef) -> bool {
+    self.is_local(target) || self.owned_function_keys.contains(&target.key())
+  }
+
+  /// Takes the running dead letter listener, if there is one, leaving
+  /// none in its place.
+  pub(crate) fn take_dead_letter_listener(&mut self) -> Option<ActorRef> {
+    self.dead_letter_listener.take()
+  }
+
   /// Creates the boundary of a function reference, which tells a waiting
   /// caller when its handler has run.
   fn function_boundary(&self, boundary: FunctionBoundary) -> Arc<dyn ShardBoundary> {
@@ -771,7 +953,11 @@ impl Executor {
   #[cfg(feature = "test-support")]
   pub(crate) fn weak_system(&self) -> crate::kernel::actor_system::WeakActorSystem {
     let handle = self.self_handle.clone().expect("the actor system handed its handle to its executor");
-    crate::kernel::actor_system::WeakActorSystem::new(self.root.root().name().to_string(), handle)
+    crate::kernel::actor_system::WeakActorSystem::new(
+      self.root.root().name().to_string(),
+      handle,
+      Arc::downgrade(&self.boundary),
+    )
   }
 
   fn create_dead_letters(root: &ActorPath, shared: Arc<DeadLettersShared>) -> ActorRef {
@@ -792,7 +978,7 @@ impl Executor {
     let handler = Arc::new(move |sender: &ActorRef, message: Message| {
       if let Some((id, path, boundary)) = slot_in_handler.get() {
         if let Some(boundary) = boundary.upgrade() {
-          let dead_letters = ActorRef::new(*id, 0, path.clone(), boundary);
+          let dead_letters = ActorRef::new(*id, 0, path.clone(), boundary).with_kind(ActorRefKind::DeadLetters);
           shared.route_at_dead_letters(message, sender.clone(), &dead_letters);
         }
       }
@@ -801,7 +987,7 @@ impl Executor {
       Arc::new(crate::kernel::executor::FunctionBoundary::new(handler));
     let id = next_actor_id();
     let path = Arc::new(path);
-    let reference = ActorRef::new(id, 0, path.clone(), boundary.clone());
+    let reference = ActorRef::new(id, 0, path.clone(), boundary.clone()).with_kind(ActorRefKind::DeadLetters);
     slot.call_once(|| (id, path, Arc::downgrade(&boundary)));
     reference
   }
@@ -885,6 +1071,9 @@ impl Executor {
   /// handler captures the clock, the bus, the sink, and the dead letters
   /// handle at start, so it never borrows the executor.
   pub(crate) fn start_dead_letter_listener(&mut self, settings: DeadLetterSettings) -> ActorRef {
+    let generation =
+      self.dead_letter_listener_generation.checked_add(1).expect("dead letter listener generation overflow");
+    self.dead_letter_listener_generation = generation;
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.clone();
     let clock = self.clock.clone();
@@ -928,7 +1117,7 @@ impl Executor {
         // delivery of that notice carries the stop out.
         post_boundary.post(Envelope::new(
           dead_letters.clone(),
-          Message::new(StopDeadLetterListener),
+          Message::new(StopDeadLetterListener { generation }),
           dead_letters.clone(),
         ));
       }
@@ -946,6 +1135,7 @@ impl Executor {
     let boundary = self.function_boundary(FunctionBoundary::new(Arc::new(handler)));
     let reference = next_actor_ref(path, boundary);
     self.function_refs.push(reference.clone());
+    self.owned_function_keys.insert(reference.key());
     reference
   }
 
@@ -1211,14 +1401,53 @@ impl Executor {
     if let Some(old) = self.fsm_timers.remove(&(key, slot.clone())) {
       self.fsm_timer_index.remove(&(old.deadline, old.seq));
     }
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.untrack_state_extra(key, slot);
+    }
   }
 
-  fn insert_fsm_timer(&mut self, key: ActorKey, slot: FsmTimerSlot, request: FsmTimerRequest) {
-    let FsmTimerRequest { mode, message, delay, instance_id, generation, sender } = request;
-    self.remove_fsm_timer(key, &slot);
-    if self.now_opt().is_none() {
-      panic!("FSM timer: a finite FSM timer needs a monotonic clock, but this system has none");
+  /// Records one additional state reservation of `key` in the
+  /// per-actor list the cancellation of a state timer reads, so the
+  /// cancellation never has to search the whole timer table.
+  fn track_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
+    let slots = self.fsm_state_extra_slots.entry(key).or_default();
+    if !slots.contains(slot) {
+      slots.push(slot.clone());
     }
+  }
+
+  /// Drops one additional state reservation of `key` from the
+  /// per-actor list, and drops the list itself once it is empty.
+  fn untrack_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
+    let empty = match self.fsm_state_extra_slots.get_mut(&key) {
+      | Some(slots) => {
+        slots.retain(|held| held != slot);
+        slots.is_empty()
+      },
+      | None => false,
+    };
+    if empty {
+      self.fsm_state_extra_slots.remove(&key);
+    }
+  }
+
+  fn insert_fsm_timer(
+    &mut self,
+    key: ActorKey,
+    slot: FsmTimerSlot,
+    request: FsmTimerRequest,
+  ) -> Result<(), alloc::string::String> {
+    let FsmTimerRequest { mode, message, delay, instance_id, generation } = request;
+    self.remove_fsm_timer(key, &slot);
+    // The clock is read once, here, and a system without one reports
+    // the failure to the caller instead of panicking: a caller that
+    // is already unwinding must be able to keep its original panic,
+    // and a second read could disagree with the first.
+    let Some(now) = self.now_opt() else {
+      return Err(alloc::string::String::from(
+        "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none",
+      ));
+    };
     if delay == Duration::ZERO {
       // A zero delay runs on the spot in the original's scheduler and
       // its task cannot be cancelled, so the mark goes to the mailbox
@@ -1227,56 +1456,98 @@ impl Executor {
       // during `pre_start` is queued before anything a check after
       // the creation sends.
       let Some(entry) = self.actors.get(&key) else {
-        return;
+        return Ok(());
       };
       let target = entry.self_ref.clone();
       if message == POISON_PILL || message.is::<Kill>() {
         let sender = self.dead_letters();
         self.send(sender, &target, message);
-        return;
+        return Ok(());
       }
       let mark = match &slot {
-        | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
+        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => {
+          FsmTimerMark::StateTimeout { instance_id, generation }
+        },
         | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
       };
-      let sender = sender.unwrap_or_else(|| target.clone());
+      let sender = match &slot {
+        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => target.clone(),
+        | FsmTimerSlot::Named { .. } => self.dead_letters(),
+      };
       self.send(sender, &target, Message::new(mark));
-      return;
+      return Ok(());
     }
-    let now = self.now_opt().expect("checked above");
     let Some(deadline) = now.checked_add(delay) else {
-      return;
+      return Ok(());
     };
     let Some(entry) = self.actors.get(&key) else {
-      return;
+      return Ok(());
     };
     let target = entry.self_ref.clone();
     self.timer_seq += 1;
     let seq = self.timer_seq;
     self.fsm_timers.insert(
       (key, slot.clone()),
-      FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, sender, target },
+      FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, target },
     );
-    self.fsm_timer_index.insert((deadline, seq), (key, slot));
+    self.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.track_state_extra(key, &slot);
+    }
+    Ok(())
   }
 
   /// Registers a named FSM timer of `key`'s actor.
-  pub(crate) fn schedule_fsm_named_timer(&mut self, key: ActorKey, name: &str, request: FsmTimerRequest) {
+  pub(crate) fn schedule_fsm_named_timer(
+    &mut self,
+    key: ActorKey,
+    name: &str,
+    request: FsmTimerRequest,
+  ) -> Result<(), alloc::string::String> {
     let slot = FsmTimerSlot::Named { instance_id: request.instance_id, name: name.to_string() };
-    self.insert_fsm_timer(key, slot, request);
+    self.insert_fsm_timer(key, slot, request)
   }
 
   /// Registers the state timer of `key`'s actor.
-  pub(crate) fn schedule_fsm_state_timer(&mut self, key: ActorKey, generation: u64, delay: Duration, instance_id: u64) {
+  pub(crate) fn schedule_fsm_state_timer(
+    &mut self,
+    key: ActorKey,
+    generation: u64,
+    delay: Duration,
+    instance_id: u64,
+  ) -> Result<(), alloc::string::String> {
     let request = FsmTimerRequest {
       mode: FsmTimerMode::Single,
       message: Message::new(crate::kernel::actor::StateTimeout),
       delay,
       instance_id,
       generation,
-      sender: None,
     };
-    self.insert_fsm_timer(key, FsmTimerSlot::State, request);
+    self.insert_fsm_timer(key, FsmTimerSlot::State, request)
+  }
+
+  /// Registers one more state timer of `key`'s actor beside the one
+  /// that already stands, for a synchronous `set_state`: the standing
+  /// reservation keeps its slot and its deadline, and this one takes
+  /// a slot of its own.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn schedule_fsm_state_timer_additional(
+    &mut self,
+    key: ActorKey,
+    generation: u64,
+    delay: Duration,
+    instance_id: u64,
+  ) -> Result<(), alloc::string::String> {
+    let request = FsmTimerRequest {
+      mode: FsmTimerMode::Single,
+      message: Message::new(crate::kernel::actor::StateTimeout),
+      delay,
+      instance_id,
+      generation,
+    };
+    self.next_fsm_state_extra += 1;
+    let id = self.next_fsm_state_extra;
+    self.insert_fsm_timer(key, FsmTimerSlot::StateExtra { id }, request)
   }
 
   /// Cancels a named FSM timer of `key`'s actor.
@@ -1284,9 +1555,34 @@ impl Executor {
     self.remove_fsm_timer(key, &FsmTimerSlot::Named { instance_id, name: name.to_string() });
   }
 
-  /// Cancels the state timer of `key`'s actor.
+  /// Cancels the state timer of `key`'s actor: the newest state
+  /// reservation, whether it stands in the usual slot or beside it.
+  /// An older reservation that stays behind carries the generation
+  /// this cancel leaves behind, so the machine drops its mark when
+  /// it fires.
+  ///
+  /// The usual slot goes by its key, as it always did. Only an actor
+  /// that holds additional reservations reads more, and then only
+  /// its own: the per-actor list of its additional slots, each looked
+  /// up by its key. No other actor's timers and no named timers are
+  /// ever visited.
   pub(crate) fn cancel_fsm_state_timer(&mut self, key: ActorKey) {
-    self.remove_fsm_timer(key, &FsmTimerSlot::State);
+    let extras: Vec<FsmTimerSlot> = self.fsm_state_extra_slots.get(&key).cloned().unwrap_or_default();
+    if extras.is_empty() {
+      self.remove_fsm_timer(key, &FsmTimerSlot::State);
+      return;
+    }
+    let mut latest: Option<(u64, FsmTimerSlot)> = None;
+    for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
+      if let Some(timer) = self.fsm_timers.get(&(key, slot.clone())) {
+        if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
+          latest = Some((timer.seq, slot));
+        }
+      }
+    }
+    if let Some((_, slot)) = latest {
+      self.remove_fsm_timer(key, &slot);
+    }
   }
 
   /// Returns the earliest scheduled FSM timer deadline.
@@ -1353,17 +1649,22 @@ impl Executor {
       return false;
     };
     let Some(timer) = self.fsm_timers.remove(&(key, slot.clone())) else {
+      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+        self.untrack_state_extra(key, &slot);
+      }
       return true;
     };
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.untrack_state_extra(key, &slot);
+    }
     let message = timer.message.clone();
     let mode = timer.mode;
     let instance_id = timer.instance_id;
     let generation = timer.generation;
     let delay = timer.delay;
-    let timer_sender = timer.sender.clone();
     let timer_target = timer.target.clone();
     let mark = match &slot {
-      | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
+      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => FsmTimerMark::StateTimeout { instance_id, generation },
       | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
     };
     if !self.actors.contains_key(&key) {
@@ -1400,10 +1701,12 @@ impl Executor {
           message: message.clone(),
           instance_id,
           generation,
-          sender: timer_sender.clone(),
           target: timer_target.clone(),
         },
       );
+      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+        self.track_state_extra(key, &slot);
+      }
     }
     let target = timer_target;
     if message == POISON_PILL || message.is::<Kill>() {
@@ -1411,7 +1714,10 @@ impl Executor {
       self.send(sender, &target, message);
       return true;
     }
-    let sender = timer_sender.unwrap_or_else(|| target.clone());
+    let sender = match &slot {
+      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => target.clone(),
+      | FsmTimerSlot::Named { .. } => self.dead_letters(),
+    };
     self.send(sender, &target, Message::new(mark));
     true
   }
@@ -1641,6 +1947,14 @@ impl Executor {
   }
 
   fn reserve_termination(&mut self) {
+    // The reservation only marks that the end is to be driven: the
+    // guardians themselves are told one by one, each at the point
+    // its own branch has finished, by terminate_system through
+    // tell_guardian. Telling them here would put the notice of a
+    // later guardian ahead of the hooks of the actors that are
+    // still running below an earlier one, where the original tells
+    // a guardian only after its children have ended
+    // (FaultHandling.scala:180-211, :247-266).
     self.termination_reserved = true;
   }
 
@@ -1791,6 +2105,10 @@ impl Executor {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
     self.verify_configuration(&props, &path)?;
+    let kind = match props.router() {
+      | Some(_) => ActorRefKind::RouterHead,
+      | None => ActorRefKind::TopLevel,
+    };
     let head_props = match props.router() {
       | Some(router) => {
         let head = router.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
@@ -1798,7 +2116,7 @@ impl Executor {
       },
       | None => props,
     };
-    Ok(self.spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false))
+    Ok(self.spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false, kind))
   }
 
   /// Starts an actor below `parent`, using `name` when one is given.
@@ -1834,7 +2152,7 @@ impl Executor {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited)
+    self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child)
   }
 
   fn spawn_at(
@@ -1844,6 +2162,7 @@ impl Executor {
     parent: Option<ActorRef>,
     strategy: SupervisorStrategy,
     strategy_inherited: bool,
+    kind: ActorRefKind,
   ) -> ActorRef {
     self.assert_running();
     // Resolve the actor's capacities now, as Pekko resolves the
@@ -1864,7 +2183,7 @@ impl Executor {
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
     let mailbox = Arc::new(mailbox);
     let label = path.name().to_string();
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox));
+    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox)).with_kind(kind);
     self.reserve_name(parent.as_ref(), label, &self_ref, &strategy, strategy_inherited);
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy);
     mailbox.put_back_cell(Box::new(cell));
@@ -2160,7 +2479,8 @@ impl Executor {
       self.verify_configuration(&props, &path)?;
       handle.set_dispatcher_kind(dispatcher_kind);
       handle.set_dead_letters(self.dead_letters());
-      let child = self.spawn_at(props, path, None, SupervisorStrategy::default_strategy(), false);
+      let child =
+        self.spawn_at(props, path, None, SupervisorStrategy::default_strategy(), false, ActorRefKind::TestActor);
       self.attach_test_handle(&child, handle);
       return Ok(child);
     }
@@ -2216,7 +2536,7 @@ impl Executor {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    let child = self.spawn_at(props, path, Some(parent.clone()), strategy, inherited);
+    let child = self.spawn_at(props, path, Some(parent.clone()), strategy, inherited, ActorRefKind::TestActor);
     self.attach_test_handle(&child, handle);
     Ok(child)
   }
@@ -2292,6 +2612,50 @@ impl Executor {
     }
     self.finish_run();
     outcome
+  }
+
+  /// Runs one synchronous `set_state` request on `target` and settles
+  /// its result in this borrow, in the order the design fixes: the
+  /// direct receive's own failure first, then this request's own
+  /// reservation failure, then a stop of the machine (stopped,
+  /// stopping, waiting for its children, or a stop the frame itself
+  /// asked for), then the request's own reply slot. A processed reply
+  /// therefore still loses to a stop, and a completed receive whose
+  /// reply slot was never written is an error, not a success.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn receive_sync_set_state(
+    &mut self,
+    target: &ActorRef,
+    ack: &portable_atomic::AtomicBool,
+    message: Message,
+    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+  ) -> Result<Option<Duration>, String> {
+    if self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
+      return Err(String::from("underlying actor is terminated"));
+    }
+    if !ack.load(portable_atomic::Ordering::Acquire) {
+      return Err(String::from("the machine did not acknowledge what was sent before this call"));
+    }
+    let sender = self.dead_letters();
+    self.sync_frame_target = Some(target.key());
+    self.sync_frame_stopped = false;
+    let outcome = self.receive_directly(target, message, sender);
+    let frame_stopped = core::mem::replace(&mut self.sync_frame_stopped, false);
+    self.sync_frame_target = None;
+    if let RunOutcome::Failed { message, .. } = outcome {
+      return Err(message);
+    }
+    if let SyncSetStateReply::Failed(message) = reply.lock().clone() {
+      return Err(message);
+    }
+    if frame_stopped || self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
+      return Err(String::from("underlying actor is terminated"));
+    }
+    match reply.lock().clone() {
+      | SyncSetStateReply::Processed(over) => Ok(over),
+      | SyncSetStateReply::Failed(message) => Err(message),
+      | SyncSetStateReply::Unprocessed => Err(String::from("the machine did not carry out the synchronous set_state")),
+    }
   }
 
   /// Marks the start of one actor execution frame.
@@ -2490,6 +2854,10 @@ impl Executor {
   /// keeps its handler from running again, stops its children, and tells its
   /// watchers once the last child has gone.
   pub(crate) fn stop(&mut self, target: &ActorRef) {
+    #[cfg(feature = "test-support")]
+    if self.sync_frame_target == Some(target.key()) {
+      self.sync_frame_stopped = true;
+    }
     if self.function_refs.contains(target) {
       self.stop_function_ref(target);
       return;
@@ -2498,6 +2866,8 @@ impl Executor {
       return;
     };
     let mailbox = Arc::clone(&entry.mailbox);
+    #[cfg(all(test, feature = "std"))]
+    tests::record_system_send(target, &SystemMessage::Terminate);
     if let Err(message) = Mailbox::system_send(&mailbox, SystemMessage::Terminate) {
       self.route_closed_system_message(message, target.clone());
     }
@@ -2554,7 +2924,6 @@ impl Executor {
   /// the run once it returns, outside the mailbox's lock (section 11.6, L3).
   fn finish_terminate(&mut self, cell: &mut ActorCell) {
     let target = cell.self_ref();
-    self.stop_function_refs_of(&target);
     if !cell.post_stop_suppressed() {
       let sender = cell.failed_sender();
       self.run_post_stop(cell, sender);
@@ -2607,6 +2976,12 @@ impl Executor {
   fn child_ended_under(&mut self, parent: &ActorRef, child: &ActorRef) {
     let ended = self.parent_entry_mut(parent).and_then(|entry| entry.remove_child(child)).flatten();
     if matches!(ended, Some(WaitReason::Termination)) {
+      if self.waiting_function_refs.contains(parent) {
+        if !self.owned_refs_pending(parent) {
+          self.finish_function_ref(parent);
+        }
+        return;
+      }
       self.notify_watchers(parent, true, false);
       self.run_termination_callbacks(parent);
       self.ref_parents.retain(|entry| &entry.parent != parent);
@@ -2670,7 +3045,8 @@ impl Executor {
       return None;
     }
     let strategy = entry.strategy.clone();
-    let siblings = self.open_children_of(&parent);
+    let mut siblings = self.open_children_of(&parent);
+    siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
     let mut stack = cell.take_stack();
     self.hook_child_creation_refused = false;
     self.enter_frame(&parent);
@@ -2962,6 +3338,7 @@ impl Executor {
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
     let reference = next_actor_ref(path, boundary);
     self.function_refs.push(reference.clone());
+    self.owned_function_keys.insert(reference.key());
     self.function_parents.push((reference.clone(), parent.clone()));
     FunctionRef::new(reference)
   }
@@ -3000,7 +3377,6 @@ impl Executor {
         boundary.close();
       }
     }
-    self.function_parents.retain(|(held, _)| held != target);
   }
 
   /// Clears every watch `target` holds as a watcher (Pekko's
@@ -3027,12 +3403,45 @@ impl Executor {
     self.close_function_ref(target);
     self.stop_function_refs_of(target);
     self.unwatch_all_of(target);
-    if self.stop_children_and_wait(target, WaitReason::Termination) {
+    if self.stop_children_and_wait(target, WaitReason::Termination) || self.owned_refs_pending(target) {
+      if !self.waiting_function_refs.contains(target) {
+        self.waiting_function_refs.push(target.clone());
+      }
       return;
     }
+    self.finish_function_ref(target);
+  }
+
+  /// Returns whether a function reference owned by `target` is still
+  /// unfinished: it is open, it waits for its own children, or it still
+  /// has children in its table.
+  fn owned_refs_pending(&self, target: &ActorRef) -> bool {
+    self.function_parents.iter().filter(|(_, owner)| owner == target).any(|(held, _)| {
+      held != target
+        && (self.function_refs.contains(held)
+          || self.waiting_function_refs.contains(held)
+          || !self.children_of(held).is_empty())
+    })
+  }
+
+  /// Finishes a function reference whose children and owned references
+  /// have all ended: its watchers are told, its ownership by its parent
+  /// is released, and a waiting owner is re-evaluated.
+  fn finish_function_ref(&mut self, target: &ActorRef) {
+    self.waiting_function_refs.retain(|held| held != target);
+    let owner = self.function_parents.iter().find(|(held, _)| held == target).map(|(_, owner)| owner.clone());
+    self.function_parents.retain(|(held, _)| held != target);
     self.notify_watchers(target, true, false);
     self.run_termination_callbacks(target);
     self.ref_parents.retain(|entry| &entry.parent != target);
+    if let Some(owner) = owner {
+      if self.waiting_function_refs.contains(&owner)
+        && self.children_of(&owner).is_empty()
+        && !self.owned_refs_pending(&owner)
+      {
+        self.finish_function_ref(&owner.clone());
+      }
+    }
   }
 
   /// Ends every function reference `parent` created, as the parent's
@@ -3059,7 +3468,7 @@ impl Executor {
   /// reported at once, as `watch` does.
   pub(crate) fn function_ref_watch(&mut self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
     let watcher = watcher.as_actor_ref();
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       if !self
         .function_watching
         .iter()
@@ -3123,7 +3532,7 @@ impl Executor {
         target.path()
       );
     }
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       if !self
         .watchers
         .iter()
@@ -3134,6 +3543,44 @@ impl Executor {
     } else {
       self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), None);
     }
+  }
+
+  /// Returns whether `target` is one of this executor's three
+  /// guardians and its watchers have not been told yet.
+  ///
+  /// A guardian has no cell and no function reference, so the ordinary
+  /// liveness test calls it dead; it stays watchable until the
+  /// completion of its branch tells its watchers, which is what keeps a
+  /// guardian's event stream subscription, and a watch made while its
+  /// last child is stopping, in place until that moment. A reference
+  /// that merely shares a guardian's name, and a guardian of another
+  /// system, are not this executor's guardian.
+  fn is_untold_guardian(&self, target: &ActorRef) -> bool {
+    [
+      (&self.user_guardian, self.user_guardian_told),
+      (&self.system_guardian, self.system_guardian_told),
+      (&self.root_guardian, self.root_guardian_told),
+    ]
+    .iter()
+    .any(|(guardian, told)| !*told && Self::same_watch_target(target, guardian))
+  }
+
+  /// Tells guardian to its watchers at the point its branch has
+  /// finished. The guardian is marked told before the notices go
+  /// out, so a watch that a notice handler itself makes on the same
+  /// guardian is answered at once, while a watch on a guardian whose
+  /// branch is still running stays registered until that guardian's
+  /// own completion point.
+  fn tell_guardian(&mut self, guardian: &ActorRef) {
+    if guardian == &self.user_guardian {
+      self.user_guardian_told = true;
+    } else if guardian == &self.system_guardian {
+      self.system_guardian_told = true;
+    } else if guardian == &self.root_guardian {
+      self.root_guardian_told = true;
+    }
+    let guardian = guardian.clone();
+    self.notify_watchers(&guardian, true, false);
   }
 
   /// Registers `watcher` for `target` with a custom notice message,
@@ -3166,7 +3613,7 @@ impl Executor {
       },
     }
     self.watch_messages.push((watcher.clone(), target.clone(), message.clone()));
-    if target.is_detached() || self.is_live(target) {
+    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       self.watchers.push((watcher.clone(), target.clone()));
     } else {
       self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), Some(message));
@@ -3205,6 +3652,51 @@ impl Executor {
         return;
       };
       self.run_task(task, None);
+      // A pending unsubscriber debug event ends this borrow: the
+      // caller publishes it outside the borrow and then resumes the
+      // drain, so the notices that follow are delivered after the
+      // publication, in order.
+      if self.pending_unsubscriber_debug.is_some() {
+        return;
+      }
+    }
+  }
+
+  /// Takes the unsubscriber debug event waiting to be published, if
+  /// one is waiting.
+  pub(crate) fn take_unsubscriber_debug(&mut self) -> Option<PendingUnsubscriberDebug> {
+    self.pending_unsubscriber_debug.take()
+  }
+
+  /// Completes the debug publication of `unsubscriber`: applies the
+  /// watch change it carried and puts the notices that waited behind
+  /// it at the head of the dispatcher, in the order they arrived,
+  /// ahead of the work the boundary has already handed over.
+  ///
+  /// The subscription state is read again here, so a change that a
+  /// later notice or a re-entrant handler made while the event was
+  /// being published is what decides: a register whose subscription
+  /// is gone earns no watch, and an unregister whose subscriber has
+  /// subscribed again does not take the new watch away. A system that
+  /// has ended applies nothing.
+  fn complete_debug(&mut self, unsubscriber: &ActorRef) {
+    let Some(position) = self.debug_lanes.iter().position(|lane| &lane.follow_up.unsubscriber == unsubscriber) else {
+      return;
+    };
+    let lane = self.debug_lanes.remove(position);
+    if !self.is_terminated() {
+      let follow_up = &lane.follow_up;
+      let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
+      if follow_up.register {
+        if follow_up.owned && subscribed {
+          self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
+        }
+      } else if !subscribed {
+        self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
+      }
+    }
+    for envelope in lane.waiting.into_iter().rev() {
+      self.manual.prepend(ManualTask::Envelope(envelope));
     }
   }
 
@@ -3219,9 +3711,33 @@ impl Executor {
   pub(crate) fn run_one(&mut self) -> bool {
     self.fire_due_timers();
     self.take_one_from_boundary();
+    self.run_one_ready()
+  }
+
+  /// Tries the work that is already waiting, as the rest of
+  /// [`run_one`](Self::run_one) does, without firing timers or
+  /// polling the boundary again.
+  ///
+  /// A caller that published a resumed debug event between the two
+  /// halves of a `run_one` continues with this, so an envelope that
+  /// reached the boundary during the publication still waits for the
+  /// next call, as `run_one`'s contract has it.
+  pub(crate) fn run_one_without_poll(&mut self) -> bool {
+    self.run_one_ready()
+  }
+
+  fn run_one_ready(&mut self) -> bool {
     while let Some(task) = self.manual.pop() {
       if self.run_task(task, Some(Throughput::new(1))) {
         return true;
+      }
+      // A debug publication waits to be sent: stop here, so the
+      // caller sends it outside the borrow before any later work.
+      // Work that only resumes a publication does not count as a
+      // delivery, so the caller tries the ready work that remains
+      // after the publication.
+      if self.pending_unsubscriber_debug.is_some() {
+        return false;
       }
     }
     false
@@ -3240,16 +3756,23 @@ impl Executor {
     // handler, a hook it reaches) is fatal as one out of a run is.
     self.in_run = true;
     let delivered = match task {
-      | ManualTask::Envelope(envelope) => {
-        self.deliver(envelope, budget);
-        true
-      },
+      | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
+      | ManualTask::ResumeDebug(work) => {
+        self.pending_unsubscriber_debug = Some(work);
+        false
+      },
+      | ManualTask::CompleteDebug(unsubscriber) => {
+        self.complete_debug(&unsubscriber);
+        false
+      },
     };
     self.in_run = false;
     if self.termination_reserved {
       self.termination_reserved = false;
-      self.stop_all();
+      if !self.terminating_system {
+        self.terminate_system();
+      }
     }
     delivered
   }
@@ -3539,8 +4062,194 @@ impl Executor {
   /// so closing the shard boundary alone would leave a test actor running a
   /// handler for every message that reaches its handle after the terminate,
   /// where Pekko's test actor has stopped and its messages are dead letters.
+  /// Ends the system the ordinary way, branch by branch: the dead
+  /// letter listener first, then every actor below the user guardian,
+  /// then every actor and function reference below the system guardian,
+  /// then what is left below the root guardian. Each actor finishes
+  /// through the same `finish_terminate` as an individual stop, so its
+  /// `post_stop` runs once, after its children. A guardian is told to
+  /// its watchers only once its branch has finished. The bulk discard
+  /// of [`stop_all`](Self::stop_all) runs only at the very end, when
+  /// no live actor is left, and after a fatal unwind, where user code
+  /// cannot run again.
+  pub(crate) fn terminate_system(&mut self) {
+    if self.is_terminated() || self.terminating_system {
+      return;
+    }
+    self.terminating_system = true;
+    if let Some(listener) = self.dead_letter_listener.take() {
+      self.stop(&listener);
+    }
+    self.user_guardian_down = true;
+    let user = self.user_guardian.clone();
+    self.drive_branch(&user);
+    self.tell_guardian(&user);
+    self.deliver_pending_notices();
+    self.system_guardian_down = true;
+    let system = self.system_guardian.clone();
+    self.drive_branch(&system);
+    self.tell_guardian(&system);
+    self.deliver_pending_notices();
+    self.root_guardian_down = true;
+    let root = self.root_guardian.clone();
+    self.drive_branch(&root);
+    self.tell_guardian(&root);
+    self.terminating_system = false;
+    self.stop_all();
+  }
+
+  /// Returns whether `path` stands below `guardian`'s path.
+  fn path_under(path: &ActorPath, guardian: &ActorRef) -> bool {
+    let prefix = guardian.path().elements();
+    let elements = path.elements();
+    if prefix.len() == 1 && prefix[0].is_empty() {
+      // The root path carries a single empty element, so no child
+      // path starts with it. The root branch holds the root itself
+      // and every path outside the user and system branches.
+      let first = elements.first().map(|element| element.as_str());
+      return !matches!(first, Some("user") | Some("system"));
+    }
+    elements.len() >= prefix.len() && elements[..prefix.len()] == prefix[..]
+  }
+
+  /// Asks every live actor and function reference below `guardian` to
+  /// stop, including the children a closed function reference left
+  /// behind, whose ownership outlives the reference itself.
+  fn stop_branch(&mut self, guardian: &ActorRef) {
+    let mut actors: Vec<ActorRef> = self
+      .actors
+      .values()
+      .filter(|entry| Self::path_under(&entry.self_ref.path(), guardian))
+      .map(|entry| entry.self_ref.clone())
+      .collect();
+    if guardian == &self.user_guardian {
+      for actor in self.top_level_actors() {
+        if !actors.contains(&actor) {
+          actors.push(actor);
+        }
+      }
+    }
+    for actor in &actors {
+      self.stop(actor);
+    }
+    self.stop_function_refs_of(guardian);
+    let references: Vec<ActorRef> =
+      self.function_refs.iter().filter(|reference| reference.path().parent() == guardian.path()).cloned().collect();
+    for reference in &references {
+      self.stop(reference);
+    }
+    let waiting: Vec<ActorRef> = self
+      .waiting_function_refs
+      .iter()
+      .filter(|reference| Self::path_under(&reference.path(), guardian))
+      .cloned()
+      .collect();
+    for reference in &waiting {
+      for child in self.children_of(reference) {
+        self.stop(&child);
+      }
+    }
+  }
+
+  /// Returns whether nothing below `guardian` is left: no live actor,
+  /// no open or waiting function reference, and no child table of a
+  /// reference below it still holding a child.
+  fn branch_complete(&self, guardian: &ActorRef) -> bool {
+    if self.actors.values().any(|entry| Self::path_under(&entry.self_ref.path(), guardian)) {
+      return false;
+    }
+    if self
+      .function_refs
+      .iter()
+      .any(|reference| reference != &self.dead_letters && Self::path_under(&reference.path(), guardian))
+    {
+      return false;
+    }
+    if self.waiting_function_refs.iter().any(|reference| Self::path_under(&reference.path(), guardian)) {
+      return false;
+    }
+    if self
+      .ref_parents
+      .iter()
+      .any(|entry| Self::path_under(&entry.parent.path(), guardian) && !entry.children.is_empty())
+    {
+      return false;
+    }
+    true
+  }
+
+  /// Drives the manual work until the branch below `guardian` has
+  /// finished. When no work is left but the branch is not finished,
+  /// the stop is asked again at the roots that remain, as a stop that
+  /// was overtaken by a recreation is asked again in the original.
+  fn drive_branch(&mut self, guardian: &ActorRef) {
+    self.stop_branch(guardian);
+    let mut idle_rounds = 0;
+    while !self.branch_complete(guardian) {
+      self.fire_due_timers();
+      self.take_one_from_boundary();
+      match self.manual.pop() {
+        | Some(task) => {
+          idle_rounds = 0;
+          self.run_task(task, None);
+        },
+        | None => {
+          idle_rounds += 1;
+          if idle_rounds >= 4 {
+            break;
+          }
+          self.stop_branch(guardian);
+        },
+      }
+      self.termination_reserved = false;
+    }
+  }
+
+  /// Delivers the termination notices that are already pending, so a
+  /// live actor in a later branch handles the notice of a guardian that
+  /// has ended before that actor itself is asked to stop. Work that is
+  /// not a pending notice stays queued for the branch drive that
+  /// follows, except the runs the notice delivery itself schedules.
+  fn deliver_pending_notices(&mut self) {
+    let mut idle_rounds = 0;
+    while !self.pending_terminations.is_empty() {
+      self.fire_due_timers();
+      self.take_one_from_boundary();
+      match self.manual.pop() {
+        | Some(task) => {
+          idle_rounds = 0;
+          self.run_task(task, None);
+        },
+        | None => {
+          idle_rounds += 1;
+          if idle_rounds >= 4 {
+            break;
+          }
+        },
+      }
+      if self.is_terminated() {
+        break;
+      }
+    }
+  }
+
   pub(crate) fn stop_all(&mut self) {
+    self.terminating_system = false;
+    // The lanes of the debug publications still being sent are taken
+    // out and their publications are cut here - the recipients a
+    // publication still owes are taken out of the slot it shares, so
+    // a publication that returns later sends nothing more. The
+    // values themselves drop below, with the cells and the waiting
+    // work, after every route has closed: what a lane holds can
+    // reach a peer of this system when it drops, and the peer must
+    // already be closed when that happens.
+    let mut lanes = core::mem::take(&mut self.debug_lanes);
+    let mut unsent = Vec::with_capacity(lanes.len());
+    for lane in &mut lanes {
+      unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
+    }
     self.termination_reserved = false;
+    self.waiting_function_refs.clear();
     self.routes_closed.store(true, Ordering::SeqCst);
     self.fatal = false;
     self.boundary.close();
@@ -3566,6 +4275,8 @@ impl Executor {
     drop(cells);
     drop(held);
     drop(tasks);
+    drop(unsent);
+    drop(lanes);
     drop(entries);
     self.ref_parents.clear();
     self.live.clear();
@@ -3579,6 +4290,7 @@ impl Executor {
     self.receive_timeout_indexed.clear();
     self.fsm_timers.clear();
     self.fsm_timer_index.clear();
+    self.fsm_state_extra_slots.clear();
     self.running.clear();
     self.termination_callbacks.clear();
     while self.boundary.poll().is_some() {}
@@ -3610,13 +4322,34 @@ impl Executor {
   /// before it changes anything, as Pekko throws to the caller, leaves the
   /// system as it was.
   pub(crate) fn lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
-    let mut guard = lock(executor);
+    Self::with_guard(executor, lock(executor), work)
+  }
+
+  /// Runs `work` on the executor behind `executor` when it can be
+  /// borrowed at once, and returns its result; returns `None`
+  /// without running anything when another driver holds the
+  /// executor. The borrow that is taken is the same as
+  /// [`lend`](Self::lend)'s: a fatal mark or a reserved termination
+  /// is settled first, and an unwind out of `work` marks the
+  /// executor as `lend`'s does.
+  pub(crate) fn try_lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> Option<R> {
+    let guard = executor.try_lock()?;
+    Some(Self::with_guard(executor, guard, work))
+  }
+
+  fn with_guard<R>(
+    executor: &spin::Mutex<Executor>,
+    mut guard: spin::MutexGuard<'_, Executor>,
+    work: impl FnOnce(&mut Executor) -> R,
+  ) -> R {
     if guard.fatal {
       guard.stop_all();
     }
     if guard.termination_reserved {
       guard.termination_reserved = false;
-      guard.stop_all();
+      if !guard.terminating_system {
+        guard.terminate_system();
+      }
     }
     let mut lent = Lent { executor: &mut guard, returned: false };
     #[cfg(feature = "test-support")]
@@ -3723,6 +4456,7 @@ impl Executor {
   fn is_live(&self, target: &ActorRef) -> bool {
     self.has_cell(target)
       || self.function_refs.contains(target)
+      || self.waiting_function_refs.contains(target)
       || self.is_running(target)
       || self.ref_parents.iter().any(|entry| &entry.parent == target && entry.is_terminating())
   }
@@ -3761,22 +4495,115 @@ impl Executor {
   /// guardian reports it as unhandled, and the dead letter rules take the
   /// rest, as a Pekko mailbox hands a message for a stopped actor to the dead
   /// letters provider.
-  fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) {
+  /// Takes one subscription notice of an event stream, and returns
+  /// whether the delivery counts as one.
+  ///
+  /// The event stream posts this notice instead of watching at once,
+  /// so the subscription is read again here, at delivery: a register
+  /// whose subscription is already gone adds no watch, and an
+  /// unregister whose subscription is back keeps its watch, as
+  /// Pekko's unsubscriber rechecks with `hasSubscriptions`.
+  ///
+  /// With debug on, the notice starts a publication for its
+  /// unsubscriber: the event, the recipients it goes to, and the
+  /// watch change that ends it are held in the unsubscriber's lane,
+  /// and the caller publishes the event once this borrow ends. A
+  /// later notice of the same unsubscriber waits in the lane behind
+  /// the publication, so the notices of one unsubscriber take effect
+  /// in the order they were posted, while the notices of another
+  /// unsubscriber and the ordinary letters are delivered on; a
+  /// delivery that only waits in a lane does not count as one.
+  fn take_unsubscriber_notice(&mut self, recipient: ActorRef, message: Message, sender: ActorRef) -> bool {
+    let notice = message
+      .downcast_ref::<crate::kernel::event::UnsubscriberNotice>()
+      .expect("take_unsubscriber_notice is called only for a subscription notice");
+    let owned = self.owns(&notice.subscriber);
+    let bus = notice.bus.upgrade();
+    let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
+    let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
+    if debug {
+      if let Some(lane) = self.debug_lanes.iter_mut().find(|lane| lane.follow_up.unsubscriber == notice.unsubscriber) {
+        lane.waiting.push(Envelope::new(recipient, message, sender));
+        return false;
+      }
+    }
+    if notice.register {
+      if debug {
+        if let Some(bus) = bus {
+          let watching = alloc::format!(
+            "watching {} in order to unsubscribe from EventStream when it terminates",
+            notice.subscriber.path()
+          );
+          let follow_up = UnsubscriberFollowUp {
+            bus: bus.clone(),
+            unsubscriber: notice.unsubscriber.clone(),
+            subscriber: notice.subscriber.clone(),
+            register: true,
+            owned,
+          };
+          self.hold_unsubscriber_debug(bus, watching, follow_up);
+        }
+      } else if owned && subscribed {
+        self.watch(&notice.unsubscriber, &notice.subscriber);
+      }
+    } else if !subscribed {
+      if debug {
+        if let Some(bus) = bus {
+          let unwatching = alloc::format!("unwatching {}, since has no subscriptions", notice.subscriber.path());
+          let follow_up = UnsubscriberFollowUp {
+            bus: bus.clone(),
+            unsubscriber: notice.unsubscriber.clone(),
+            subscriber: notice.subscriber.clone(),
+            register: false,
+            owned,
+          };
+          self.hold_unsubscriber_debug(bus, unwatching, follow_up);
+        }
+      } else {
+        self.unwatch(&notice.unsubscriber, &notice.subscriber);
+      }
+    }
+    true
+  }
+
+  /// Holds one unsubscriber debug event for publication once the
+  /// borrow ends: opens the unsubscriber's lane with the watch change
+  /// that ends the publication and the recipients the event goes to,
+  /// and leaves the publication itself waiting to be taken.
+  fn hold_unsubscriber_debug(&mut self, bus: EventStreamBus, text: String, follow_up: UnsubscriberFollowUp) {
+    let recipients: DebugRecipients = Arc::new(spin::Mutex::new(bus.debug_recipients().into_iter()));
+    let unsubscriber = follow_up.unsubscriber.clone();
+    self.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients: recipients.clone() });
+    self.pending_unsubscriber_debug = Some(PendingUnsubscriberDebug {
+      manual: Arc::downgrade(&self.manual),
+      unsubscriber,
+      recipients,
+      event: Message::new(Debug::new(String::from("eventStreamUnsubscriber"), 0, &text)),
+    });
+  }
+
+  fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) -> bool {
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
-    if message.downcast_ref::<StopDeadLetterListener>().is_some() {
+    if let Some(stop) = message.downcast_ref::<StopDeadLetterListener>() {
       // The dead letter listener's handler posted this notice when its
       // state machine stopped itself. Carry the stop out here, where the
-      // executor can be borrowed.
-      if let Some(listener) = self.dead_letter_listener.take() {
-        self.stop(&listener);
+      // executor can be borrowed, but only when the notice belongs to
+      // the listener that is current now.
+      if stop.generation == self.dead_letter_listener_generation {
+        if let Some(listener) = self.take_dead_letter_listener() {
+          self.stop(&listener);
+        }
       }
-      return;
+      return true;
+    }
+    if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
+      return self.take_unsubscriber_notice(recipient, message, sender);
     }
     if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
       let selection = selection.clone();
       self.deliver_selection(selection.path(), selection.message().clone(), selection.sender().clone());
-      return;
+      return true;
     }
     if let Some(entry) = self.entry(&recipient).filter(|entry| entry.mailbox.has_cell()) {
       // A boundary that carries a message for an actor hands it to the
@@ -3793,12 +4620,12 @@ impl Executor {
           mailbox.route_refused(refused.with_recipient(recipient));
         },
       }
-      return;
+      return true;
     }
     let message = match message.downcast_ref::<Arc<PendingTermination>>() {
       | Some(pending) => match self.take_pending_termination(pending) {
         | Some(message) => message,
-        | None => return,
+        | None => return true,
       },
       | None => message,
     };
@@ -3807,13 +4634,14 @@ impl Executor {
     // guardians do for a message they will not act upon.
     if recipient == self.root_guardian || recipient == self.user_guardian || recipient == self.system_guardian {
       if self.handle_guardian_message(&recipient.clone(), message.clone(), sender.clone()) {
-        return;
+        return true;
       }
       let dead_letters = self.dead_letters.clone();
       self.publish_unhandled(message, dead_letters, recipient);
-      return;
+      return true;
     }
     self.route_undeliverable(message, sender, recipient);
+    true
   }
 
   /// Handles a failure of `cell` inside its own run (Pekko's
@@ -4113,12 +4941,17 @@ impl Executor {
     }
     if all_for_one != AllForOne::None {
       let parent = table_parent.expect("an all-for-one decision is made from a parent's table");
+      let mut named_siblings: Vec<(String, ActorRef)> = self
+        .parent_entry(parent)
+        .map(|entry| entry.children.iter().map(|record| (record.name.clone(), record.child.clone())).collect())
+        .unwrap_or_default();
+      named_siblings.sort_by(|left, right| left.0.cmp(&right.0));
+      let siblings: Vec<ActorRef> = named_siblings.into_iter().map(|(_, child)| child).collect();
       let granted = match directive {
         | Directive::Restart => match strategy.restart_permission() {
           | Some((limit, window)) => {
             let now = if window.is_some() && !limit.forbids_restart() { self.now() } else { Duration::ZERO };
             let mut granted = true;
-            let siblings = self.children_of(parent);
             for sibling in &siblings {
               let mut history = self
                 .parent_entry(parent)
@@ -4143,15 +4976,15 @@ impl Executor {
         | Directive::Stop => false,
       };
       if granted {
-        for sibling in self.children_of(parent) {
-          if &sibling != child {
-            self.send_system(&sibling, SystemMessage::Suspend);
+        for sibling in &siblings {
+          if sibling != child {
+            self.send_system(sibling, SystemMessage::Suspend);
           }
-          self.send_system(&sibling, SystemMessage::Recreate { cause: cause.clone() });
+          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
         }
       } else {
-        for sibling in self.children_of(parent) {
-          self.stop_from_context(parent, &sibling);
+        for sibling in &siblings {
+          self.stop_from_context(parent, sibling);
         }
       }
       return;
@@ -4545,7 +5378,14 @@ impl Executor {
     let sink = self.event_sink.lock().clone();
     if let Some(sink) = sink {
       let source = recipient.path().to_string();
-      let text = alloc::format!("unhandled message from {}: {:?}", sender.path(), message);
+      let message_text = match message.downcast_ref::<&'static str>() {
+        | Some(text) => (*text).to_string(),
+        | None => match message.downcast_ref::<alloc::string::String>() {
+          | Some(text) => text.clone(),
+          | None => alloc::format!("{message:?}"),
+        },
+      };
+      let text = alloc::format!("unhandled message from Actor[{}]: {message_text}", sender.path());
       sink.publish(&Warning::new(source, ACTOR_LOG_CLASS, &text));
     }
   }
@@ -4631,7 +5471,7 @@ struct Lent<'a> {
 impl Drop for Lent<'_> {
   fn drop(&mut self) {
     let executor = &mut *self.executor;
-    if !self.returned && (!executor.running.is_empty() || executor.in_run) {
+    if !self.returned && (!executor.running.is_empty() || executor.in_run || executor.terminating_system) {
       executor.mark_fatal();
     }
   }

@@ -2711,7 +2711,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 未処理の警告のケースは文面を path の形で固め、原典の Actor[...] の包みとの差（#318）を隠している。unsubscriber のケースは明示的に起動し、系の起動では始まらない差（#431）を隠している
+    reason: "原典137行の未処理メッセージは Debug の宛先パス、クラス、送り手を含む本文まで照合済み（#318、#508）。別の系の購読者は停止後も自動では外れない（#449）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []
@@ -2720,19 +2720,12 @@ nodes:
     coverage: approx
   cases:
     total: 18
-    ported: 16
-    passing: 16
+    ported: 18
+    passing: 18
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/event_stream_spec.rs
-    tests_not_counted:
-    - test: an_event_stream_must_be_able_to_log_unhandled_messages
-      kind: deferred
-      reason: "#318 未処理の警告で原典の Actor[...] を検証していない。"
-    - test: an_event_stream_must_not_allow_initializing_a_terminated_unsubscriber_twice
-      kind: deferred
-      reason: "#431 unsubscriber を明示的に起動している。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
@@ -3465,7 +3458,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: root・user・system guardian の警告3件は接頭辞だけを照合し、送り手とメッセージを含む原典の全文を検証していない（#318）。
+    reason: 原典133行の、同じアドレスのアクターを並行に生成するケースが未移植。
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-terminated', 'event-filter', 'await-assert']
     premise_flags: []
@@ -3474,22 +3467,13 @@ nodes:
     coverage: approx
   cases:
     total: 8
-    ported: 4
-    passing: 4
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/local_actor_ref_provider_spec.rs
     tests_not_counted:
-    - test: root_guardian_reports_messages_it_does_not_handle_as_unhandled
-      kind: deferred
-      reason: "#318 root guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
-    - test: user_guardian_reports_messages_it_does_not_handle_as_unhandled
-      kind: deferred
-      reason: "#318 user guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
-    - test: system_guardian_reports_messages_it_does_not_handle_as_unhandled
-      kind: deferred
-      reason: "#318 system guardian の警告の接頭辞だけを照合し、送り手とメッセージを含む全文を検証していない。"
     - test: rejects_a_null_actor_name_with_a_suitable_message
       kind: split
       reason: "原典167行の malformed names は rejects_malformed_actor_names_with_suitable_messages で計上する（#225 設計表）。"
@@ -33693,7 +33677,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 20件のテストを red で書いた（設計の第2段の手順1）。ケース3、5、6（送ったその場で処理が終わることそのものを見る）は #234 の段7b（#259）の CallingThreadDispatcher に依存するため後続の issue へ分け、数からは外さない。弱めた版は書かない
+    reason: '原典23件のうち #287 で20件を移植し、20件すべて成功した。残るケース3・5・6は、返信・再起動・ask の完了を送信直後に確かめるため、#234 の段7b（#259）の CallingThreadDispatcher を待つ。設計（docs/design/issue-182-test-actor-ref.md §7.2・§8）に従い、3件は総数に含めたまま未移植とし、待ちを加えて条件を弱めずに移植できるまで red を維持する。'
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'test-probe', 'event-filter', 'test-actor-ref', 'calling-thread-dispatcher']
     premise_flags: []
@@ -33773,7 +33757,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 原典 :41-46 は setState のすぐ次で読む。移植は settle を挟む（#390）
+    reason: 原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread への差し替えがなく settle を挟む（#420、実行基盤 #259）
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -33791,7 +33775,7 @@ nodes:
     tests_not_counted:
     - test: allows_access_to_state_data
       kind: deferred
-      reason: "#390 原典は setState の直後に読み取るが、このテストは settle を挟む。"
+      reason: "同期 set_state の期限省略は遷移先の既定値を使う（#375）。原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest

@@ -39,6 +39,38 @@ use crate::kernel::IdAllocator;
 #[path = "actor_ref_value_test.rs"]
 mod tests;
 
+/// The kind of actor a handle was created for, recorded when the handle
+/// is made so the unhandled-message forwarder can name the recipient's
+/// class without looking the handle up anywhere.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ActorRefKind {
+  DeadLetters,
+  TopLevel,
+  Child,
+  RootGuardian,
+  RouterHead,
+  #[cfg(feature = "test-support")]
+  TestActor,
+  Unclassified,
+}
+
+impl ActorRefKind {
+  /// Returns the log class the unhandled-message forwarder publishes
+  /// for a recipient of this kind.
+  pub(crate) fn log_class(self) -> i32 {
+    match self {
+      | Self::DeadLetters => -1,
+      | Self::TopLevel => -2,
+      | Self::Child => -3,
+      | Self::RootGuardian => -4,
+      | Self::RouterHead => -5,
+      #[cfg(feature = "test-support")]
+      | Self::TestActor => -6,
+      | Self::Unclassified => 0,
+    }
+  }
+}
+
 /// A handle that lets a caller address one actor.
 ///
 /// Mirrors `org.apache.pekko.actor.ActorRef`. It carries an identifier, a
@@ -54,16 +86,43 @@ pub struct ActorRef {
   path: Arc<ActorPath>,
   endpoint: Endpoint,
   detached: bool,
+  kind: ActorRefKind,
 }
 
 impl ActorRef {
   pub(crate) fn new(id: u64, generation: u32, path: Arc<ActorPath>, boundary: Arc<dyn ShardBoundary>) -> Self {
-    Self { id, generation, path, endpoint: Endpoint::Boundary(boundary), detached: false }
+    Self {
+      id,
+      generation,
+      path,
+      endpoint: Endpoint::Boundary(boundary),
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
   }
 
   /// Creates the handle of an actor whose messages go to `mailbox`.
   pub(crate) fn for_mailbox(id: u64, path: Arc<ActorPath>, mailbox: Arc<Mailbox<ActorCell>>) -> Self {
-    Self { id, generation: 0, path, endpoint: Endpoint::Mailbox(mailbox), detached: false }
+    Self {
+      id,
+      generation: 0,
+      path,
+      endpoint: Endpoint::Mailbox(mailbox),
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  /// Returns this handle with its kind recorded as `kind`.
+  pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
+    self.kind = kind;
+    self
+  }
+
+  /// Returns the log class the unhandled-message forwarder publishes
+  /// for a message addressed to this handle.
+  pub(crate) fn unhandled_log_class(&self) -> i32 {
+    self.kind.log_class()
   }
 
   /// Returns the path of the actor.
@@ -187,6 +246,7 @@ impl ActorRef {
       path: Arc::clone(&self.path),
       endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
       detached: true,
+      kind: ActorRefKind::Unclassified,
     }
   }
 
@@ -248,6 +308,7 @@ impl Clone for ActorRef {
       path: Arc::clone(&self.path),
       endpoint: self.endpoint.clone(),
       detached: self.detached,
+      kind: self.kind,
     }
   }
 }

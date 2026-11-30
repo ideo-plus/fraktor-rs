@@ -66,12 +66,13 @@
 //   entries belong to is the not-built proposal above.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::Props;
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::extension::{Extension, ExtensionError, ExtensionId, ExtensionStartup};
+use fraktor_actor::kernel::message::Message;
 
 /// The original's `TestExtension`: an extension that keeps the system it was
 /// created for. The port keeps the system's name.
@@ -165,6 +166,50 @@ impl ExtensionId for InstanceCountingExtensionId {
   }
 }
 
+/// The start and the stop of the actor [`StartingExtensionId`] starts, in
+/// order.
+type Lifecycle = Arc<Mutex<Vec<&'static str>>>;
+
+struct RecordsLifecycle(Lifecycle);
+
+impl Actor for RecordsLifecycle {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+    self.0.lock().expect("the lifecycle").push("pre_start");
+  }
+
+  fn post_stop(&mut self) {
+    self.0.lock().expect("the lifecycle").push("post_stop");
+  }
+}
+
+#[derive(Debug)]
+struct StartingExtension;
+
+impl Extension for StartingExtension {}
+
+/// The id of an extension that starts an actor and sees it running before the
+/// next extension is created. It is not in the original: it observes that a
+/// failed startup stops that actor (#271,
+/// docs/design/issue-271-terminate-hooks.md, section 5, row 2).
+#[derive(Clone)]
+struct StartingExtensionId {
+  lifecycle: Lifecycle,
+}
+
+impl ExtensionId for StartingExtensionId {
+  type Ext = StartingExtension;
+
+  fn create_extension(&self, system: &mut ActorSystem) -> Result<StartingExtension, ExtensionError> {
+    let lifecycle = self.lifecycle.clone();
+    system.actor_of(Props::new(move || RecordsLifecycle(lifecycle.clone())));
+    system.run_until_idle();
+    assert_eq!(*self.lifecycle.lock().expect("the lifecycle"), ["pre_start"]);
+    Ok(StartingExtension)
+  }
+}
+
 fn boundary() -> Arc<ChannelBoundary> {
   Arc::new(ChannelBoundary::new())
 }
@@ -211,9 +256,15 @@ fn handles_extensions_that_fail_to_initialize() {
 // "fail the actor system if an extension listed in pekko.extensions fails to start"
 #[test]
 fn fails_the_actor_system_if_a_listed_extension_fails_to_start() {
-  let startup = ExtensionStartup::new().extension(FailingTestExtensionId::new());
+  let lifecycle = Lifecycle::default();
+  let startup = ExtensionStartup::new()
+    .extension(StartingExtensionId { lifecycle: lifecycle.clone() })
+    .extension(FailingTestExtensionId::new());
   let error = ActorSystem::with_extensions("failing", boundary(), startup).expect_err("the system fails to start");
   assert_eq!(error.cause_name(), "TestException");
+  // The half-started system has been terminated, so the actor of the first
+  // extension has stopped once.
+  assert_eq!(*lifecycle.lock().expect("the lifecycle"), ["pre_start", "post_stop"]);
 }
 
 // "not create duplicate instances when auto-loading of library-extensions"
@@ -235,7 +286,11 @@ fn does_not_create_duplicate_instances_when_auto_loading_library_extensions() {
 // "fail the actor system if a library-extension fails to start"
 #[test]
 fn fails_the_actor_system_if_a_library_extension_fails_to_start() {
-  let startup = ExtensionStartup::new().library_extension(FailingTestExtensionId::new());
+  let lifecycle = Lifecycle::default();
+  let startup = ExtensionStartup::new()
+    .library_extension(StartingExtensionId { lifecycle: lifecycle.clone() })
+    .library_extension(FailingTestExtensionId::new());
   let error = ActorSystem::with_extensions("failing", boundary(), startup).expect_err("the system fails to start");
   assert_eq!(error.cause_name(), "TestException");
+  assert_eq!(*lifecycle.lock().expect("the lifecycle"), ["pre_start", "post_stop"]);
 }

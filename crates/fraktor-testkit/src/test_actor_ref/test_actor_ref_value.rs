@@ -31,6 +31,10 @@ use fraktor_actor::kernel::supervision::RunOutcome;
 
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
+#[cfg(test)]
+#[path = "test_actor_ref_value_test.rs"]
+mod tests;
+
 /// How long a read of the underlying actor waits for its probe, the
 /// test kit's default timeout, which is what Pekko's `underlyingActor`
 /// waits with (`DefaultTimeout`).

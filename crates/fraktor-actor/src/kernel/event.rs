@@ -13,6 +13,7 @@ pub use actor_event_bus::ActorEventBus;
 pub use dead_letter_listener::DeadLetterListener;
 pub use event_class::EventClass;
 pub use event_stream::EventStream;
+pub(crate) use event_stream::UnsubscriberNotice;
 pub use event_stream_bus::EventStreamBus;
 pub(crate) use event_stream_bus::EventStreamBusWeak;
 pub use lookup_event_bus::LookupEventBus;

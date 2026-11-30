@@ -18,7 +18,7 @@ $ rustc --version
 rustc 1.100.0 (0ef1bc386 2026-11-09)
 
 $ python3 tools/jdk-utf8-replacement/check_counts.py
-lead-high: 2113664 inputs, sha256 70757a1019d1ee69fe08688a5959cf528dfd2413a4e0274a108e7fdcdc8e0e7e, 0 differ from the JDK, 8224 differ from from_utf8_lossy
+lead-high: 8421504 inputs, sha256 134e41795b85518222cb975b3541c22c98639d0f7e6f736252d21cc23701d596, 0 differ from the JDK, 12320 differ from from_utf8_lossy
 all-bytes: 16777216 inputs, sha256 eb1ab5393d8e2615d8fa26b821cbe0cc26c0bd909bd139a3ec5c89409b6e8fdf, 0 differ from the JDK, 16384 differ from from_utf8_lossy
 targeted: 200734 inputs, sha256 e113084ee20c7f289efa0fd42fd6ab533726cf645cfbbf11bfcf06f61c9f8ee8, 0 differ from the JDK, 27100 differ from from_utf8_lossy
 random uniform: 100000 inputs, sha256 bd43ffb0254520082e025eb59699139f76d1fc5fc2c7930b19f617abcdad2b9d, 0 differ from the JDK, 1425 differ from from_utf8_lossy
@@ -28,9 +28,10 @@ random aimed: 100000 inputs, sha256 9c03a684a2b39132b841358fad510580c41d108333cd
 The families, all of them listed by the script:
 
 - `lead-high`: every input whose first byte is `0x80..=0xFF` and whose length is
-  1 to 3 (128 + 16,384 + 2,097,152 = 2,113,664), all of them.
+  1 to 3 (128 + 32,768 + 8,388,608 = 8,421,504). Each subsequent byte can take
+  any of 256 values. Of the two-byte inputs, 16,384 have an ASCII second byte.
 - `all-bytes`: every input of three bytes (256**3 = 16,777,216), all of them.
-  This is the whole of the 8,421,504 the review of the design quoted, and more.
+  Its overlap with `lead-high` is the 8,388,608 three-byte inputs starting at 0x80 or above.
 - `targeted`: the 94 rows of `crates/fraktor-actor/tests/byte_string_jdk_table.tsv`,
   `0xED` with every second and third byte in rows of three and four bytes
   (196,608), and those units between a prefix and a suffix of every kind (4,032);

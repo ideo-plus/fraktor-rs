@@ -19,6 +19,8 @@
 use alloc::string::String;
 use core::time::Duration;
 
+use portable_atomic::AtomicBool;
+use portable_atomic::Ordering;
 use spin::Mutex;
 
 use crate::kernel::actor::test_support::FsmTimerKind;
@@ -94,4 +96,48 @@ pub enum FsmControl<S, D> {
     /// The generation the timer was started with.
     generation: u64,
   },
+}
+
+/// The acknowledgement one synchronous `set_state` call waits for: the
+/// machine records that it has taken this message, in mailbox order,
+/// and does nothing else, so everything sent before it has been
+/// processed when the flag reads set. Each call makes its own flag, so
+/// an acknowledgement that arrives after its call gave up waiting can
+/// never stand in for a later call.
+pub(crate) struct FsmSyncProbe {
+  ack: Arc<AtomicBool>,
+}
+
+impl FsmSyncProbe {
+  pub(crate) fn new(ack: Arc<AtomicBool>) -> Self {
+    Self { ack }
+  }
+
+  pub(crate) fn acknowledge(&self) {
+    self.ack.store(true, Ordering::Release);
+  }
+}
+
+/// What one synchronous `set_state` request leaves for its own caller:
+/// nothing while the machine has not carried the request out, the
+/// over-limit timeout it alone is told about once the move and the
+/// timer flush have succeeded, or the failure to register the
+/// destination's default timeout once the move has been made, which
+/// the caller alone is told about instead of a processed result.
+#[derive(Clone)]
+pub(crate) enum SyncSetStateReply {
+  Unprocessed,
+  Processed(Option<Duration>),
+  Failed(String),
+}
+
+/// One synchronous `set_state` request, carried to the machine by a
+/// direct receive instead of through its mailbox: it is not a public
+/// control, it carries no sequence number, and its reply slot belongs
+/// to this one call.
+pub(crate) struct SyncSetState<S, D> {
+  pub(crate) state: Option<S>,
+  pub(crate) data: Option<Arc<Mutex<Option<D>>>>,
+  pub(crate) timeout: Option<Duration>,
+  pub(crate) reply: Arc<Mutex<SyncSetStateReply>>,
 }
