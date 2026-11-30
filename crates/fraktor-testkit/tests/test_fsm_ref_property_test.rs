@@ -164,7 +164,10 @@ enum P1Step {
 
 /// The model of section 6, P1, which follows Pekko's `FSM`: every received
 /// message cancels the state timer, `set_state` is a reported `goto`, and
-/// `stay().using` replaces the data without a report. A move into a state
+/// `stay().using` replaces the data without a report. `set_state` is not a
+/// received message, so it cancels no state timer: a finite timeout arms one,
+/// and without one the state timer stays as it was, as no state of this
+/// machine has a default timeout (`FSM.scala:899-912`, #370). A move into a state
 /// with no state function keeps the state and runs `terminate`, which works
 /// only while no stop reason is recorded: it cancels every named timer and
 /// records the reason. A transition that succeeds clears the reason
@@ -217,13 +220,12 @@ impl P1Model {
         }
       },
       | P1Step::SetState { name, data, timeout } => {
-        self.state_timer = false;
         let target = name.unwrap_or(self.state);
         if Self::has_state(target) {
           self.log.push((self.state, target));
           self.state = target;
           self.data = data.unwrap_or(self.data);
-          self.state_timer = timeout.is_some();
+          self.state_timer = self.state_timer || timeout.is_some();
           self.stop_reason = false;
         } else {
           self.terminate();
@@ -238,6 +240,20 @@ impl P1Model {
       | P1Step::Check => {},
     }
   }
+}
+
+// The steps every seed runs before its random ones, so that these cases are
+// compared whatever the seeds draw: `set_state` without a timeout after one
+// with a timeout, and a move into a state with no state function while a
+// state timer is armed (#370).
+fn p1_fixed_steps() -> Vec<P1Step> {
+  vec![
+    P1Step::SetState { name: None, data: None, timeout: Some(NEVER) },
+    P1Step::SetState { name: None, data: None, timeout: None },
+    P1Step::Check,
+    P1Step::SetState { name: Some(NOWHERE), data: None, timeout: None },
+    P1Step::Check,
+  ]
 }
 
 fn p1_steps(rng: &mut SplitMix64) -> Vec<P1Step> {
@@ -279,7 +295,8 @@ fn the_snapshot_follows_the_model_through_random_operations() {
     let mut model = P1Model::default();
     p1_assert_matches(&fsm, &log, &model, seed, 0);
 
-    let steps = p1_steps(&mut SplitMix64(seed));
+    let mut steps = p1_fixed_steps();
+    steps.extend(p1_steps(&mut SplitMix64(seed)));
     for (index, step) in steps.iter().enumerate() {
       match step {
         | P1Step::Event(event) => fsm.tell(*event, no_sender(&spec)),
@@ -596,19 +613,21 @@ fn the_state_timer_reads_active_after_it_fires_until_the_next_message() {
   spec.terminate();
 }
 
-// I8, section 3.5: a second `set_state` cancels the state timer of the
-// first, so the first timeout never arrives.
+// #370, `FSM.scala:818-821` and `:899-912`: a second `set_state` leaves the
+// state timer of the first armed, so the first timeout still arrives, once.
 #[test]
-fn a_replaced_state_timer_does_not_fire() {
+fn an_earlier_state_timer_fires_once_after_a_second_set_state() {
   let Machine { mut spec, fsm, timeouts, .. } = start_timeout_machine(true);
   fsm.set_state(None, None, Some(Duration::from_millis(50)));
   fsm.set_state(None, None, None);
+  spec.await_cond(|| timeouts.load(Ordering::SeqCst) == 1, SETTLE_MAX);
   settle(&mut spec, &fsm);
   spec.test_kit_mut().expect_no_message(Duration::from_millis(300));
   settle(&mut spec, &fsm);
-  assert_eq!(timeouts.load(Ordering::SeqCst), 0);
-  assert_eq!(fsm.state_name(), 1);
-  assert!(!fsm.is_state_timer_active());
+  assert_eq!(timeouts.load(Ordering::SeqCst), 1);
+  assert_eq!(fsm.state_name(), 2);
+  assert_eq!(fsm.state_data(), "timeout");
+  assert!(fsm.is_state_timer_active());
   spec.terminate();
 }
 

@@ -18,13 +18,20 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::time::Duration;
 
+use portable_atomic::AtomicBool;
 use spin::Mutex;
 
 use crate::kernel::actor::test_support::FsmControl;
 use crate::kernel::actor::test_support::FsmStateTimerRecord;
+use crate::kernel::actor::test_support::FsmSyncProbe;
 use crate::kernel::actor::test_support::FsmTimerRecord;
+use crate::kernel::actor::test_support::SyncSetState;
+use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_system::WeakActorSystem;
+use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
 /// How a snapshot copies the machine's data, set up by the machine when
@@ -280,6 +287,56 @@ impl<S, D> FsmHandle<S, D> {
     let mut shared = self.shared.lock();
     shared.state_timer = record;
     shared.state_timer_active = active;
+  }
+
+  /// Moves the machine synchronously, as `TestFSMRef.setState` does:
+  /// everything sent to the machine before this call is processed
+  /// first, and the move itself then runs on the calling thread
+  /// through a direct receive that belongs to this call alone.
+  ///
+  /// Unlike the queued [`FsmControl::SetState`], this path keeps the
+  /// state timer that already stands: a finite explicit `timeout` is
+  /// armed as one more reservation beside it, and only a timeout over
+  /// the limit is reported back, as `Ok(Some(delay))`, once the move
+  /// and the timer flush have succeeded. A timeout of exactly
+  /// `i64::MAX` nanoseconds and an omitted timeout arm nothing new.
+  ///
+  /// `drive_until` drives the machine, outside any borrow of the
+  /// executor, until the predicate it is handed reads true; the
+  /// predicate reports this call's own acknowledgement from the
+  /// machine. The call re-checks the acknowledgement itself after
+  /// `drive_until` returns, so a driver that returns early makes no
+  /// move.
+  ///
+  /// # Errors
+  ///
+  /// Returns the failure's message when the machine's handlers fail
+  /// during the move, `underlying actor is terminated` when the
+  /// machine has stopped or is stopping, and an error when the
+  /// machine did not acknowledge or did not carry out this call.
+  pub fn set_state_on_caller(
+    &self,
+    system: &WeakActorSystem,
+    state: Option<S>,
+    data: Option<D>,
+    timeout: Option<Duration>,
+    drive_until: impl FnOnce(&dyn Fn() -> bool),
+  ) -> Result<Option<Duration>, String>
+  where
+    S: Clone + PartialEq + Send + Sync + 'static,
+    D: Send + 'static,
+  {
+    let actor_ref = self.actor_ref().ok_or_else(|| String::from("underlying actor is terminated"))?;
+    let ack = Arc::new(AtomicBool::new(false));
+    let probe = FsmSyncProbe::new(ack.clone());
+    actor_ref.tell(probe, actor_ref.clone());
+    let acknowledged = ack.clone();
+    let predicate = move || acknowledged.load(portable_atomic::Ordering::Acquire);
+    drive_until(&predicate);
+    let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
+    let request =
+      SyncSetState { state, data: data.map(|data| Arc::new(Mutex::new(Some(data)))), timeout, reply: reply.clone() };
+    system.run_sync_set_state(&actor_ref, &ack, Message::new(request), reply)
   }
 
   /// Records that the machine processed the control message of

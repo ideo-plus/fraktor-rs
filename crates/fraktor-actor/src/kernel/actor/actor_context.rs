@@ -469,6 +469,19 @@ impl<'a> ActorContext<'a> {
     self.executor.schedule_fsm_state_timer(key, generation, delay, instance_id)
   }
 
+  /// Registers one more state timer of this actor with the executor,
+  /// beside the reservation that already stands.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn schedule_fsm_state_timer_additional(
+    &mut self,
+    generation: u64,
+    delay: core::time::Duration,
+    instance_id: u64,
+  ) -> Result<(), alloc::string::String> {
+    let key = self.self_ref.key();
+    self.executor.schedule_fsm_state_timer_additional(key, generation, delay, instance_id)
+  }
+
   /// Cancels a named FSM timer of this actor in the executor. The
   /// timer is the one the instance `instance_id` armed: a restarted
   /// instance's timers of the same name are separate rows.

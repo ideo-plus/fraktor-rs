@@ -36,6 +36,8 @@ use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::{
   actor::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
@@ -515,6 +517,16 @@ impl PendingUnsubscriberDebug {
   }
 }
 
+// Unit tests supply the same timer map with counted iteration.
+trait FsmTimerStorage {
+  type Table;
+}
+
+#[cfg(not(test))]
+impl FsmTimerStorage for Executor {
+  type Table = BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>;
+}
+
 pub(crate) struct Executor {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
@@ -569,9 +581,16 @@ pub(crate) struct Executor {
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
   receive_timeout_indexed: ReceiveTimeoutIndexed,
-  fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
+  fsm_timers: <Self as FsmTimerStorage>::Table,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
+  fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   timer_seq: u64,
+  #[cfg(feature = "test-support")]
+  next_fsm_state_extra: u64,
+  #[cfg(feature = "test-support")]
+  sync_frame_target: Option<ActorKey>,
+  #[cfg(feature = "test-support")]
+  sync_frame_stopped: bool,
 }
 
 /// The slot of one FSM timer of one actor in the executor's FSM table.
@@ -579,6 +598,14 @@ pub(crate) struct Executor {
 enum FsmTimerSlot {
   /// The state timer.
   State,
+  /// One more state timer armed beside the standing one by a
+  /// synchronous `set_state`, told apart from every other such
+  /// reservation by the number the executor handed it.
+  #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+  StateExtra {
+    /// The number that tells this reservation apart.
+    id: u64,
+  },
   /// A named timer, keyed by the instance that armed it as well as
   /// by its name: a restarted instance's timers run apart from the
   /// old instance's timers of the same name, as Pekko's `timers`
@@ -689,9 +716,16 @@ impl Executor {
       receive_timeouts: BTreeMap::new(),
       receive_timeout_index: BTreeMap::new(),
       receive_timeout_indexed: BTreeMap::new(),
-      fsm_timers: BTreeMap::new(),
+      fsm_timers: Default::default(),
       fsm_timer_index: BTreeMap::new(),
+      fsm_state_extra_slots: BTreeMap::new(),
       timer_seq: 0,
+      #[cfg(feature = "test-support")]
+      next_fsm_state_extra: 0,
+      #[cfg(feature = "test-support")]
+      sync_frame_target: None,
+      #[cfg(feature = "test-support")]
+      sync_frame_stopped: false,
     };
     executor.function_refs.push(executor.dead_letters.clone());
     executor
@@ -1350,6 +1384,34 @@ impl Executor {
     if let Some(old) = self.fsm_timers.remove(&(key, slot.clone())) {
       self.fsm_timer_index.remove(&(old.deadline, old.seq));
     }
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.untrack_state_extra(key, slot);
+    }
+  }
+
+  /// Records one additional state reservation of `key` in the
+  /// per-actor list the cancellation of a state timer reads, so the
+  /// cancellation never has to search the whole timer table.
+  fn track_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
+    let slots = self.fsm_state_extra_slots.entry(key).or_default();
+    if !slots.contains(slot) {
+      slots.push(slot.clone());
+    }
+  }
+
+  /// Drops one additional state reservation of `key` from the
+  /// per-actor list, and drops the list itself once it is empty.
+  fn untrack_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
+    let empty = match self.fsm_state_extra_slots.get_mut(&key) {
+      | Some(slots) => {
+        slots.retain(|held| held != slot);
+        slots.is_empty()
+      },
+      | None => false,
+    };
+    if empty {
+      self.fsm_state_extra_slots.remove(&key);
+    }
   }
 
   fn insert_fsm_timer(
@@ -1386,11 +1448,13 @@ impl Executor {
         return Ok(());
       }
       let mark = match &slot {
-        | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
+        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => {
+          FsmTimerMark::StateTimeout { instance_id, generation }
+        },
         | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
       };
       let sender = match &slot {
-        | FsmTimerSlot::State => target.clone(),
+        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => target.clone(),
         | FsmTimerSlot::Named { .. } => self.dead_letters(),
       };
       self.send(sender, &target, Message::new(mark));
@@ -1409,7 +1473,10 @@ impl Executor {
       (key, slot.clone()),
       FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, target },
     );
-    self.fsm_timer_index.insert((deadline, seq), (key, slot));
+    self.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.track_state_extra(key, &slot);
+    }
     Ok(())
   }
 
@@ -1442,14 +1509,63 @@ impl Executor {
     self.insert_fsm_timer(key, FsmTimerSlot::State, request)
   }
 
+  /// Registers one more state timer of `key`'s actor beside the one
+  /// that already stands, for a synchronous `set_state`: the standing
+  /// reservation keeps its slot and its deadline, and this one takes
+  /// a slot of its own.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn schedule_fsm_state_timer_additional(
+    &mut self,
+    key: ActorKey,
+    generation: u64,
+    delay: Duration,
+    instance_id: u64,
+  ) -> Result<(), alloc::string::String> {
+    let request = FsmTimerRequest {
+      mode: FsmTimerMode::Single,
+      message: Message::new(crate::kernel::actor::StateTimeout),
+      delay,
+      instance_id,
+      generation,
+    };
+    self.next_fsm_state_extra += 1;
+    let id = self.next_fsm_state_extra;
+    self.insert_fsm_timer(key, FsmTimerSlot::StateExtra { id }, request)
+  }
+
   /// Cancels a named FSM timer of `key`'s actor.
   pub(crate) fn cancel_fsm_named_timer(&mut self, key: ActorKey, name: &str, instance_id: u64) {
     self.remove_fsm_timer(key, &FsmTimerSlot::Named { instance_id, name: name.to_string() });
   }
 
-  /// Cancels the state timer of `key`'s actor.
+  /// Cancels the state timer of `key`'s actor: the newest state
+  /// reservation, whether it stands in the usual slot or beside it.
+  /// An older reservation that stays behind carries the generation
+  /// this cancel leaves behind, so the machine drops its mark when
+  /// it fires.
+  ///
+  /// The usual slot goes by its key, as it always did. Only an actor
+  /// that holds additional reservations reads more, and then only
+  /// its own: the per-actor list of its additional slots, each looked
+  /// up by its key. No other actor's timers and no named timers are
+  /// ever visited.
   pub(crate) fn cancel_fsm_state_timer(&mut self, key: ActorKey) {
-    self.remove_fsm_timer(key, &FsmTimerSlot::State);
+    let extras: Vec<FsmTimerSlot> = self.fsm_state_extra_slots.get(&key).cloned().unwrap_or_default();
+    if extras.is_empty() {
+      self.remove_fsm_timer(key, &FsmTimerSlot::State);
+      return;
+    }
+    let mut latest: Option<(u64, FsmTimerSlot)> = None;
+    for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
+      if let Some(timer) = self.fsm_timers.get(&(key, slot.clone())) {
+        if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
+          latest = Some((timer.seq, slot));
+        }
+      }
+    }
+    if let Some((_, slot)) = latest {
+      self.remove_fsm_timer(key, &slot);
+    }
   }
 
   /// Returns the earliest scheduled FSM timer deadline.
@@ -1516,8 +1632,14 @@ impl Executor {
       return false;
     };
     let Some(timer) = self.fsm_timers.remove(&(key, slot.clone())) else {
+      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+        self.untrack_state_extra(key, &slot);
+      }
       return true;
     };
+    if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+      self.untrack_state_extra(key, &slot);
+    }
     let message = timer.message.clone();
     let mode = timer.mode;
     let instance_id = timer.instance_id;
@@ -1525,7 +1647,7 @@ impl Executor {
     let delay = timer.delay;
     let timer_target = timer.target.clone();
     let mark = match &slot {
-      | FsmTimerSlot::State => FsmTimerMark::StateTimeout { instance_id, generation },
+      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => FsmTimerMark::StateTimeout { instance_id, generation },
       | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
     };
     if !self.actors.contains_key(&key) {
@@ -1565,6 +1687,9 @@ impl Executor {
           target: timer_target.clone(),
         },
       );
+      if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
+        self.track_state_extra(key, &slot);
+      }
     }
     let target = timer_target;
     if message == POISON_PILL || message.is::<Kill>() {
@@ -1573,7 +1698,7 @@ impl Executor {
       return true;
     }
     let sender = match &slot {
-      | FsmTimerSlot::State => target.clone(),
+      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => target.clone(),
       | FsmTimerSlot::Named { .. } => self.dead_letters(),
     };
     self.send(sender, &target, Message::new(mark));
@@ -2466,6 +2591,45 @@ impl Executor {
     outcome
   }
 
+  /// Runs one synchronous `set_state` request on `target` and settles
+  /// its result in this borrow, in the order the design fixes: the
+  /// direct receive's own failure first, then a stop of the machine
+  /// (stopped, stopping, waiting for its children, or a stop the
+  /// frame itself asked for), then the request's own reply slot. A
+  /// completed receive whose reply slot was never written is an
+  /// error, not a success.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn receive_sync_set_state(
+    &mut self,
+    target: &ActorRef,
+    ack: &portable_atomic::AtomicBool,
+    message: Message,
+    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+  ) -> Result<Option<Duration>, String> {
+    if self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
+      return Err(String::from("underlying actor is terminated"));
+    }
+    if !ack.load(portable_atomic::Ordering::Acquire) {
+      return Err(String::from("the machine did not acknowledge what was sent before this call"));
+    }
+    let sender = self.dead_letters();
+    self.sync_frame_target = Some(target.key());
+    self.sync_frame_stopped = false;
+    let outcome = self.receive_directly(target, message, sender);
+    let frame_stopped = core::mem::replace(&mut self.sync_frame_stopped, false);
+    self.sync_frame_target = None;
+    if let RunOutcome::Failed { message, .. } = outcome {
+      return Err(message);
+    }
+    if frame_stopped || self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
+      return Err(String::from("underlying actor is terminated"));
+    }
+    match *reply.lock() {
+      | SyncSetStateReply::Processed(over) => Ok(over),
+      | SyncSetStateReply::Unprocessed => Err(String::from("the machine did not carry out the synchronous set_state")),
+    }
+  }
+
   /// Marks the start of one actor execution frame.
   fn enter_frame(&mut self, target: &ActorRef) {
     self.running.push(target.key());
@@ -2662,6 +2826,10 @@ impl Executor {
   /// keeps its handler from running again, stops its children, and tells its
   /// watchers once the last child has gone.
   pub(crate) fn stop(&mut self, target: &ActorRef) {
+    #[cfg(feature = "test-support")]
+    if self.sync_frame_target == Some(target.key()) {
+      self.sync_frame_stopped = true;
+    }
     if self.function_refs.contains(target) {
       self.stop_function_ref(target);
       return;
@@ -4091,6 +4259,7 @@ impl Executor {
     self.receive_timeout_indexed.clear();
     self.fsm_timers.clear();
     self.fsm_timer_index.clear();
+    self.fsm_state_extra_slots.clear();
     self.running.clear();
     self.termination_callbacks.clear();
     while self.boundary.poll().is_some() {}
