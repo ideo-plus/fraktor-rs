@@ -68,7 +68,9 @@
 | `.../metrics_kit/averaging_gauge.rs` | `AveragingGauge`（算術平均のゲージ） |
 | `.../metrics_kit/hdr_histogram.rs` | `HdrHistogram`（値の分布の記録） |
 | `.../metrics_kit/known_ops_in_timespan_timer.rs` | `KnownOpsInTimespanTimer`（既知の操作回数の一回限りのタイマー） |
-| `.../metrics_kit/file_descriptor_metric_set.rs` | `FileDescriptorMetricSet`（公開型はこの1つだけ。ファイルディスクリプタの3つのゲージの値の取得） |
+| `.../metrics_kit/file_descriptor_metric_set.rs` | `FileDescriptorMetricSet`（開数・上限・比率の3つのゲージを返す） |
+| `.../metrics_kit/file_descriptor_gauge.rs` | `FileDescriptorGauge`（OS から値を読むゲージ） |
+| `.../metrics_kit/file_descriptor_value.rs` | `FileDescriptorValue`（取得に成功した値） |
 | `.../metrics_kit/metrics_kit_settings.rs` | `MetricsKitSettings`（型付きの設定。公開型はこの1つだけ） |
 | `.../metrics_kit/metrics_reporter_kind.rs` | `MetricsReporterKind`（公開型はこの1つだけ） |
 | `.../metrics_kit/console_reporter_settings.rs` | `ConsoleReporterSettings`（公開型はこの1つだけ） |
@@ -134,7 +136,17 @@ pub enum Metric {
   AveragingGauge(AveragingGauge),
   HdrHistogram(HdrHistogram),
   KnownOpsInTimespanTimer(KnownOpsInTimespanTimer),
-  // ファイルディスクリプタのゲージの列挙子は実装の担当が決める
+  FileDescriptorGauge(FileDescriptorGauge),
+}
+
+// file_descriptor_value.rs / file_descriptor_gauge.rs
+pub enum FileDescriptorValue {
+  Open(u64),
+  Max(u64),
+  Ratio(f64),
+}
+impl FileDescriptorGauge {
+  pub fn value(&self) -> std::io::Result<FileDescriptorValue>;
 }
 
 // metrics_kit_value.rs — 原典 MetricsKit と MetricsKitOps のうち、5件が使う範囲
@@ -154,7 +166,7 @@ impl MetricsKit {
   pub fn hdr_histogram(&self, key: &MetricKey, highest_trackable_value: i64,
     number_of_significant_value_digits: u8, unit: &str) -> Result<HdrHistogram, MetricsError>;
   pub fn measure_file_descriptors(&self, key: &MetricKey) -> Result<(), MetricsError>;
-  pub fn report_metrics(&self);                  // 原典 reportMetrics
+  pub fn report_metrics(&self) -> std::io::Result<()>; // 原典 reportMetrics
   pub fn report_and_clear_metrics(&self);        // 原典 reportAndClearMetrics
   pub fn clear_metrics(&self);                   // 原典 clearMetrics(MetricFilter.ALL) の範囲
   pub fn shutdown_metrics(&self);                // 原典 shutdownMetrics。冪等。定期報告スレッドに停止を求め、
@@ -164,7 +176,7 @@ impl MetricsKit {
 impl Drop for MetricsKit;                        // shutdown_metrics 未呼出でも定期報告スレッドを止めて接合する
 ```
 
-`Metric` の3つの列挙子、`HdrHistogram::min` と `HdrHistogram::max`、`impl Default for AveragingGauge` は、テストの担当が足した面である（§12 の末尾）。テストは `registered_metrics()` の値を `let Metric::KnownOpsInTimespanTimer(timer) = ... else { ... }` の形で取り出し、列挙子を網羅する `match` は書かない。そのため、ファイルディスクリプタの列挙子を足してもテストは変わらない。
+`Metric` の平均ゲージ・ヒストグラム・タイマーの列挙子、`HdrHistogram::min` と `HdrHistogram::max`、`impl Default for AveragingGauge` は、テストの担当が足した面である（§12 の末尾）。テストは `registered_metrics()` の値を `let Metric::KnownOpsInTimespanTimer(timer) = ... else { ... }` の形で取り出し、列挙子を網羅する `match` は書かない。このため、`Metric::FileDescriptorGauge` の追加時にこの取り出し方は変わらなかった。ファイルディスクリプタの公開 API の変更は [#454 の設計](issue-454-file-descriptor-gauge.md) と [移行注記](../migration.md#fraktor-testkit-のファイル記述子ゲージ454) を参照。
 
 設計上の判断を6点書く。
 
@@ -211,16 +223,16 @@ impl Default for MetricsKitSettings;  // 上のテスト側 reference.conf の�
 
 原典は `UnixOperatingSystemMXBean` のメソッドハンドルで開いている数と上限と比率を取る（`FileDescriptorMetricSet.scala` 35〜40・48〜63行）。値を作るのは JDK である。#340 で JDK（Temurin 26.0.2.1+1）のソースを読み、macOS で JVM を動かして確かめた（2026-11-28）。JDK のソースの行は、adoptium/jdk26u のタグ `jdk-26.0.2.1+1` のものである。Rust では unix 系に限り、次のように原典と同じ値を取る設計にする。
 
-- **開いている数。** Linux では `/proc/self/fd` の要素数を優先し、読めない場合は `/dev/fd` の要素数に落とす（最小のコンテナ環境でも安定させるため）。原典の JDK は、読み取りのために自分が開いたディスクリプタを数に入れない。Linux では `/proc/self/fd` の件数から自分の1本を引き（`src/jdk.management/unix/native/libmanagement_ext/OperatingSystemImpl.c` 352〜353行）、macOS では `proc_pidinfo` で数えるので余分を開かない（306〜311行）。Rust の `read_dir` は、開いたディレクトリのディスクリプタも1本として数える。そこで要素数から1を引き（`saturating_sub(1)`。要素には自分の1本が必ず入るので、0にはならない）、同じプロセスで原典と同じ数にする。いまの本番（`file_descriptor_gauge.rs` 66〜69行（ed9fba5））は1を引いておらず、原典より1多い（§2「原典と違う点」）。
+- **開いている数。** Linux では `/proc/self/fd` の要素数を優先し、読めない場合は `/dev/fd` の要素数に落とす（最小のコンテナ環境でも安定させるため）。原典の JDK は、読み取りのために自分が開いたディスクリプタを数に入れない。Linux では `/proc/self/fd` の件数から自分の1本を引き（`src/jdk.management/unix/native/libmanagement_ext/OperatingSystemImpl.c` 352〜353行）、macOS では `proc_pidinfo` で数えるので余分を開かない（306〜311行）。Rust の `read_dir` は、開いたディレクトリのディスクリプタも1本として数える。そこで要素数から1を引き（`saturating_sub(1)`。要素には自分の1本が必ず入るので、0にはならない）、同じプロセスで原典と同じ数にする。#299 の実装でこの控除を反映した（PR #354）。
 - **上限。** `getrlimit(RLIMIT_NOFILE)` が要るため、`fraktor-testkit` に unix 限定で `libc` 依存を足す。これも testkit だけの依存であり、kernel の no_std には触らない。原典の JDK も、`getrlimit(RLIMIT_NOFILE)` の soft（`rlim_cur`）を `jlong` にして返すだけである（`OperatingSystemImpl.c` 357〜368行、返すのは367行）。無制限の特別扱いは無い。Pekko の振る舞いは「soft を返す」ことであり、fraktor はそれを写す（`file_descriptor_gauge.rs` 77〜95行（ed9fba5）の `rlim_cur`）。
   - **原典の JVM は HotSpot の `MaxFDLimit` で soft を上げるので、同じ環境でも値が違う。** HotSpot は起動時に、既定で有効の `MaxFDLimit`（`src/hotspot/share/runtime/globals.hpp` 448〜449行）により、プロセスの soft を macOS では `MIN(0x100000, rlim_max)`（`src/hotspot/os/bsd/os_bsd.cpp` 2051行）、Linux では `rlim_max`（`src/hotspot/os/linux/os_linux.cpp` 4572行）に書き換える。そのため、soft が 1024 の環境でも、soft が無制限の環境でも、原典の値は 1048576 になった（macOS で実測。`-XX:-MaxFDLimit` を付けたときだけ、soft そのもの（1024、または `9223372036854775807`）が返った）。この書き換えは JVM が自分のプロセスに対して行うことで、Pekko の振る舞いではない。
   - **fraktor のライブラリはプロセスの rlimit を書き換えない。** `setrlimit` は呼ばない。テストのプロセスの soft がそのまま値になる。
-  - **無制限の値。** `RLIM_INFINITY` は macOS では `2^63 - 1`（`9223372036854775807`）、Linux では `u64::MAX` である。ただし Linux のカーネルは `RLIMIT_NOFILE` に `nr_open`（既定 1048576）を超える値を許さないので、Linux では無制限にならない。値は `u64` のまま読み（`FileDescriptorReading::Max(Option<u64>)`、§2「報告の作りと、確かめる口」）、報告には10進の整数で書く。macOS の無制限では `9223372036854775807` と書き、原典の `Long` の `%s`（`-XX:-MaxFDLimit` のとき）と同じ文字列になる。`i64` への素朴な変換はしない。公開の `FileDescriptorGauge::value()` は `f64` を返すので、`2^63 - 1` は `2^63` に丸まる（公開の口の型の違い。§2「原典と違う点」）。
+  - **無制限の値。** `RLIM_INFINITY` は macOS では `2^63 - 1`（`9223372036854775807`）、Linux では `u64::MAX` である。ただし Linux のカーネルは `RLIMIT_NOFILE` に `nr_open`（既定 1048576）を超える値を許さないので、Linux では無制限にならない。公開ゲージは上限を `FileDescriptorValue::Max(u64)` で返し、報告には10進の整数で書く。macOS の無制限では `9223372036854775807` と書き、原典の `Long` の `%s`（`-XX:-MaxFDLimit` のとき）と同じ文字列になる。`i64` への素朴な変換はしない。#528 で公開ゲージも `2^63 - 1` を正確に返すようになった（#353）。
 - **比率。** 開いている数を上限で割った `f64` である（`FileDescriptorRatioGauge.java` 43〜45行の `Ratio.of(open, max)` と、`RatioGauge.java` 41〜47行の `numerator / d`。分母が0・`NaN`・無限なら `NaN`）。報告では `Double.toString` の規則で書く（§2「書式の規則」）。比率が 0.001 未満のときは指数表記になる。原典の JVM で確かめた例は、`4.0 / 1048576.0` が `3.814697265625E-6`、`42.0 / 1048576.0` が `4.00543212890625E-5`、`4.0 / 9223372036854775807.0` が `4.336808689942018E-19` である。Rust の `{}` の十進（`0.000003814697265625`）は使わない。
 - **試験。** テストは、そのプロセスで `libc::getrlimit(RLIMIT_NOFILE)` を呼んで soft を読み、報告の上限の値の行がその10進と一致することを確かめる。1048576 のような数を決め打ちしない（§15 の R6w）。
 - **台帳。** JVM の環境の違いとして記録し、移植済みに数える（§7）。
 
-unix でないプラットフォーム（CI の Windows を含む）でも、3つのゲージの登録は行い、ケース1はスキップしない。原典のケース1も Windows でスキップせず通る（登録だけを検査し、ゲージの値は呼ばないためであり、値を読む側を止めるのは別ファイルの `FileDescriptorMetricSetSpec` だけである）。非 unix では値の取得は未取得を表す形（開数と上限は `Option<u64>` の `None`、比率は `f64::NAN`）に確定させる。CI は Linux と Windows を動かしており（macOS は無い）、`fraktor-actor` の dev-dependencies 経由で Windows でも `fraktor-testkit` がビルドと lint の対象になるため、非 unix の分岐も警告ゼロで通る形にする。
+unix でないプラットフォーム（CI の Windows を含む）でも、3つのゲージの登録は行い、ケース1はスキップしない。原典のケース1も Windows でスキップせず通る（登録だけを検査し、ゲージの値は呼ばないためであり、値を読む側を止めるのは別ファイルの `FileDescriptorMetricSetSpec` だけである）。非 Unix の開数と上限は `Err(Unsupported)`、比率は `Ok(FileDescriptorValue::Ratio(f64::NAN))` になる。Unix では要求した値の取得に失敗すると、その `io::Error` を返す。比率は開数、上限の順で読み、最初の取得失敗を返す。両方の取得に成功し、上限が0なら比率は `NaN` になる。CI は Linux と Windows を動かしており（macOS は無い）、`fraktor-actor` の dev-dependencies 経由で Windows でも `fraktor-testkit` がビルドと lint の対象になるため、非 unix の分岐も警告ゼロで通る形にする。
 
 ### レポーターと報告の形
 
@@ -472,17 +484,14 @@ Rust の `hdrhistogram` 7.6.0 の `iter_quantiles(5)` は、この刻みと値�
 
 Rust は報告をこれに合わせる。開数と上限の読みが無い（非 unix）とき、そのゲージの値の行は書かず、`ConsoleReporter::report` は `Err`（`io::ErrorKind::Unsupported`）を返す。それまでに書いた見出しとキーの行はそのまま残る。比率の読みは非 unix でも `NaN` であり、比率の項目まで書き進んだとき（比率だけを報告するとき）は `value = NaN` と書く。3つがそろっているときは、キー順の先頭の上限（`...-max`）で止まるので、比率の行は出ない（`.expected` 39〜42行、§15 の R6）。
 
-違いが2つ残る。どちらも直すのは #338 である。
-
-- 原典の `reportMetrics`（`MetricsKit.scala` 108〜111行）は例外を呼び出し側へ出す。Rust の `report_metrics()` は `()` を返し、`Err` を捨てる。
-- 原典の開数と上限の `getValue` は非 unix で例外を投げる。Rust の公開の `FileDescriptorGauge::value()` は `NaN` を返す（`crates/fraktor-testkit/src/metrics_kit/file_descriptor_gauge.rs` 52〜61行（ed9fba5））。
+#338 の差は PR #528 で解消した。公開ゲージは非 Unix の開数・上限の取得失敗を `Err(Unsupported)` で返す。手動の `report_metrics()` もこの失敗で報告が止まれば同じエラーを返す（§2「報告の失敗の扱い」）。
 
 #### 報告の作りと、確かめる口
 
 報告を「読む」と「書く」の2段に分ける。
 
-1. **読む。** `ConsoleReporter::report` は、受け取った写像の各項目から、印字に要る値だけを持つ非公開の読み（次の形）を作る。ロック・OS・時計に触れるのはこの段だけである。ヒストグラムは `with_snapshot` の複製を持つ。
-2. **書く。** 読みの列と `verbose` と行の区切りだけを受ける非公開の関数が、種類に分け、UTF-16 の順に並べ、見出しと行を書く。この関数は状態を持たず、同じ読みと同じ `verbose` と同じ区切りに対して同じバイト列を書く。
+1. **読む。** `ConsoleReporter::report` は、受け取った写像の各項目から、印字に要る値だけを持つ非公開の読み（次の形）を作る。計測値を読むためのロック、OS、時計へのアクセスはこの段で行う。ヒストグラムは `with_snapshot` の複製を持つ。ファイルディスクリプタの取得に失敗した場合は、見出し名と元のエラーを保持する。
+2. **書く。** 読みの列と `verbose` と行の区切りだけを受ける非公開の関数が、種類に分け、UTF-16 の順に並べ、見出しと行を書く。取得失敗に達したら、該当キーの行を書き終えた時点で元のエラーを一度だけ取り出す。値と後続の行は書かず、flush にも進まない。先に書き込みが失敗すれば、そのエラーで報告が止まる。
 
 ```rust
 // 非公開（pub(crate) 以下）。名前と置き場所は実装の担当が syn-check の決まりに従って決める。
@@ -493,9 +502,10 @@ enum MetricReading {
   HdrHistogram { snapshot: hdrhistogram::Histogram<u64>, unit: String },
 }
 enum FileDescriptorReading {
-  Open(Option<u64>),   // 見出し FileDescriptorMetricSet$$anon$1。None は非 unix
+  Open(Option<u64>),   // 見出し FileDescriptorMetricSet$$anon$1。テストでは None で非 Unix 相当を作れる
   Max(Option<u64>),    // 見出し FileDescriptorMetricSet$$anon$2
   Ratio(f64),          // 見出し FileDescriptorRatioGauge
+  Failed { banner_name: &'static str, error: std::sync::Mutex<Option<io::Error>> },
 }
 fn render(readings: &[(String, MetricReading)], verbose: bool, line_separator: &str,
   output: &mut dyn Write) -> io::Result<()>;
@@ -519,17 +529,14 @@ Rust で同じにできないもの、または直すのに公開 API の判断�
 | `Double.toString` の最短の桁 | Rust 側で同じ規則を実装するが、最短の桁は Rust のものを使う。JDK 19 以降は同じ最短表現で、JDK 18 以前は同じ値でも桁が増えることがある。JDK の版による差であり、Rust で一つに決める | `AveragingGauge.scala` の `getValue`、`PekkoConsoleReporter.scala` 86行 |
 | `Locale` | 原典の `"...".format` は JVM の既定のロケールを使うため、小数点が `,` のロケールでは Pekko も `,` を出す。Rust は常に `.` である。CI のロケールでは差は出ない | `PekkoConsoleReporter.scala` 74〜157行 |
 | 未停止のタイマーの公開の口 | Rust の `elapsed()` 等は `None`、原典は負の値。報告は原典どおり。直すのは #337 | `KnownOpsInTimespanTimer.scala` 42〜46行 |
-| 非 unix のファイルディスクリプタ | 報告は原典どおり止まるが、`report_metrics()` は `Err` を捨て、公開の `value()` は `NaN` を返す。直すのは #338 | `MetricsKit.scala` 108〜111行、`FileDescriptorMetricSet.scala` 48〜63行 |
 | ファイルディスクリプタの上限の値（JVM の環境の違い） | Pekko の振る舞いは soft を返すことであり、Rust はそれを写す。原典の JVM は起動時に HotSpot の `MaxFDLimit` でプロセスの soft を上げるので、同じ環境でも値が違う（soft が 1024 や無制限でも 1048576 になる）。これは JVM が自分のプロセスにすることで、ライブラリはプロセスの rlimit を書き換えない（元帥の決定、#340、2026-11-28）。直さない | `FileDescriptorMetricSet.scala` 51〜53・58〜59行、JDK `OperatingSystemImpl.c` 357〜368行、HotSpot `os_bsd.cpp` 2051行・`os_linux.cpp` 4572行 |
-| ファイルディスクリプタの開数（本番） | 原典の JDK は読み取りに使う自分のディスクリプタを数えない。設計は1を引いて同じにするが、いまの本番（`file_descriptor_gauge.rs` 66〜69行（ed9fba5））は1多い。公開の型は変わらない。本番の担当へ申し送る（#299 の範囲に入れるかは中将が決める） | JDK `OperatingSystemImpl.c` 306〜311・352〜353行 |
-| `FileDescriptorGauge::value()` の上限の型 | 公開の口は `f64` を返すので、macOS の無制限（`2^63 - 1`）は `2^63` に丸まる。報告は `u64` の読みから10進で書くので原典と同じ。公開の口を直すには型の変更が要るので、設計には書かず報告に上げた（直す issue は中将が立てる） | `FileDescriptorMetricSet.scala` 38〜39行（`Gauge[Long]`） |
 | `measure_file_descriptors` の衝突 | 原典の `registerAll` は1件ずつ登録するので、途中のキーが衝突すると、反復の順でそれより前のキーが残る。Rust は事前の全件検査で1件も登録しない（I8）。エラーの文面も原典（`A metric named ... already exists`）と違う。既存のテスト `metrics_kit_edge_case_test.rs` の `measuring_file_descriptors_registers_all_or_nothing`（295〜312行（ed9fba5））は、`...-max` を先に登録してから呼び、レジストリが `...-max` だけであることを確かめる。原典の `FileDescriptorMetricSet.scala` 35〜40行の3要素の `Map` を挿入の順（open、max、ratio）に反復するなら、原典では `...-open` が残るので、このテストは原典と違う結果を固定している（反復の順は Scala の小さい `Map` の性質から読んだもので、実行では確かめていない）。直すとテストを変えることになるので、設計には書かず報告に上げた（直す issue は中将が立てる） | `MetricRegistry.java` 164〜169・595〜603行 |
 | `hdr_histogram` の種類の衝突と不正な引数 | 原典は種類の衝突でも構築するので、引数が不正なら構築子の例外が先に出る。以前の Rust 実装は検証前に `KindConflict` を返していた（#352）。[#452](issue-452-metric-kind-conflict.md) で要求側の構築を先に行うようにした | `MetricsKit.scala` 165〜175行、`MetricsKitOps.scala` 59〜66行、`HdrHistogram.scala` 34行 |
 | `report_and_clear_metrics` の write・flush 失敗後の登録 | Pekko は通常の出力エラーを `PrintStream` が吸収し、報告が正常に戻ると計測を消す。Rust は write の失敗で出力を打ち切り、write・flush の各失敗後に登録を復元する。次の報告にも計測が出る。PR #528 が現行の復元を検査している。この差は #530 で扱う | `MetricsKit.scala` 96〜99・108〜111行、`PekkoConsoleReporter.scala` 28・58〜59行 |
 | 報告中の同名・同型ゲージの取得 | Pekko は既存のゲージを返す。Rust は報告前に登録を取り出すため、新しいゲージを作る。旧ゲージに11を入れ、報告中に同じ名前と型で取得したゲージに33を加えると、Pekko では両方が22、Rust では旧11・新33になる。この差は #531 で扱う | `MetricsKit.scala` 165〜175行、`MetricsKitOps.scala` 38行 |
 | 停止のときの最後の報告 | 原典の `ScheduledReporter.stop()` は、`start` 済み（`scheduledFuture != null`）なら最後に `report()` を1回呼ぶ。そのため、定期報告を有効にした kit では、停止のたびに報告が1つ多く出る。Rust の `shutdown_metrics()` とドロップは出さない。この PR（#299）では扱わず、#364 で扱う（§6 の停止の手順にも報告の段が要る） | metrics-core 4.2.40 `ScheduledReporter.java` 218〜252行（最後の報告は 223〜230行）、`MetricsKit.scala` 161〜163行 |
 
-前の版がこの表に置いていた「ファイルディスクリプタの開数と上限の型」と「ファイルディスクリプタの見出しの名前」は、上の非公開の読みと見出しの決定で原典と同じになるため、表から外した。
+PR #354 で報告の整数表記と見出しを原典に合わせ、列挙用のディスクリプタ1本を開数から除いた。PR #528 では、公開ゲージも開数と上限を整数で返し（#353）、公開ゲージと手動報告が取得失敗を返すようにした（#338）。
 
 #### 定期報告スレッド
 
@@ -598,11 +605,11 @@ ff00fe4 の本番の文書（`metrics_kit_value.rs` 149〜160・173〜175行（f
 
 #### 報告の失敗の扱い
 
-`ConsoleReporter::report` は書き込みと flush の失敗、非 unix のファイルディスクリプタ、`avg` の `i64::MIN` を `Err` で呼び出し側へ返す。`report_metrics()` は失敗を呼び出し側へ伝えず、計測は登録されたまま残る（原典との違いは上の表）。
+`ConsoleReporter::report` はファイルディスクリプタの取得、write、flush、整形（タイマーの `avg` が `i64::MIN` のとき）のうち、報告を止めた原因の `io::Error` を返す。手動の `report_metrics()` は、報告を止めた原因がファイルディスクリプタの取得失敗なら元の `Err` を返す。write・flush・整形で報告が止まった場合や、レポーターが無効な場合は `Ok(())` を返す。手動報告では計測は登録されたまま残る。定期報告はその回に失敗しても次の周期に進む。
 
 `report_and_clear_metrics()` は、レジストリから報告対象を取り出して出力する。flush まで成功すると、出力のロックを解放してからレジストリの `Mutex` を取り、そこにある計測をすべて消す。このロックを取るまでに登録された計測も消える。レポーターが無効な場合は出力せず、同じ手順で消す。
 
-報告に失敗した場合は、取り出した計測のうち、同じキーで再登録されていないものをレジストリに戻す。報告中の新しい登録はそのまま残る。出力の途中で失敗した場合、既に出力された行が再報告で重複することがある。消去と復元の手順はテストで確かめる（§6、§15）。
+取得・write・flush・整形のいずれかで報告に失敗した場合は、取り出した計測のうち、同じキーで再登録されていないものをレジストリに戻す。報告中の新しい登録はそのまま残る。出力の途中で失敗した場合、既に出力された行が再報告で重複することがある。消去と復元の手順はテストで確かめる（§6、§15）。
 
 ### no_std の判断
 
@@ -655,7 +662,7 @@ ff00fe4 の本番の文書（`metrics_kit_value.rs` 149〜160・173〜175行（f
 
 書かない部分も明記する。タイマーの「計測中→停止済み」の2状態は、停止が一回限りである性質を I5 と P5 で直接に確かめられるため Quint にはしない。レジストリの登録・取得・消去は写像の意味論であり、順序の interleaving をモデル化しても得られる検査が増えないため Quint にはしない。
 
-出力の形（§2）も Quint にはしない。§2 の「報告の作りと、確かめる口」のとおり、報告は「読む」と「書く」に分かれる。状態を持たず、同じ入力に同じバイト列を返すと言えるのは「書く」の段（非公開の `render`。読みの列と `verbose` と行の区切りが同じなら同じバイト列）だけである。「読む」の段は、ヒストグラムの `Mutex` の中の複製、OS のファイルディスクリプタ、時計を読むため、呼ぶたびに値が変わりうる。どちらの段も遷移を持たないため Quint の対象にならない。並び順と書式は §15 のテストが確かめる。単体テストは非公開の `render` を読みから直接に呼び、結合テストは公開の `ConsoleReporter::report` と `MetricsKit` を通す（§15 の「口」の列）。
+出力の形（§2）も Quint にはしない。§2 の「報告の作りと、確かめる口」のとおり、報告は「読む」と「書く」に分かれる。取得に成功した読みの出力は、読みの列と `verbose` と行の区切りで決まる。「書く」の段（非公開の `render`）は、取得に失敗した読みのエラーを一度だけ取り出す。「読む」の段は、ヒストグラムの `Mutex` の中の複製、OS のファイルディスクリプタ、時計を読むため、呼ぶたびに値が変わりうる。取得失敗時の出力位置とエラーの引き渡しはテストで確かめる。並び順と書式は §15 のテストが確かめる。単体テストは非公開の `render` を読みから直接に呼び、結合テストは公開の `ConsoleReporter::report` と `MetricsKit` を通す（§15 の「口」の列）。
 
 `report_and_clear_metrics()` はテストで確かめる。報告対象を取り出して出力し、成功時はレジストリのロック内で全件を消す。失敗時は `or_insert` で取り出した計測を戻し、その間の同名再登録を残す（§2「報告の失敗の扱い」）。R12 は最初の書き込みの中で同じ `MetricsKit` に登録し、報告から戻った直後のレジストリを調べる。別のテストでは、最初の flush の途中で別キーの登録を済ませ、復帰直後のレジストリと次回報告の出力を調べる。
 
@@ -940,7 +947,7 @@ R24〜R27 の「いま」は、ff00fe4 の本番に対するものである（�
 
 ### 本番の担当への申し送り
 
-テストではなく、本番のコードと rustdoc の担当（muse）への申し送りである。#299 の設計の3回目の改訂で見つかったもので、公開の型は変わらない。
+#299 の設計の3回目の改訂で、本番コードと rustdoc の担当（muse）に申し送った事項を記す。当時の申し送りに公開型の変更は含まれていなかった。
 
 1. **出力のロックの契約の rustdoc。** §17 の改訂で、§2「出力のロックの契約」を直した。ff00fe4 の `metrics_kit_value.rs` の文書（`MetricsKit` の 149〜160行と `with_output` の 173〜175行（ff00fe4））を、それに合わせる。直すのは次の4点である（PR #354 のレビューのスレッド PRRT_kwDOVqFd6869BRNB・BW75・BW77・BW78・BW8A に当たる）。
    - 書き手のロックを、`write` だけでなく `flush` でも取るロックとする（報告は最後に `flush` を呼ぶ。`console_reporter.rs` 156行（ff00fe4））。
@@ -948,7 +955,7 @@ R24〜R27 の「いま」は、ff00fe4 の本番に対するものである（�
    - 「Another thread holding the writer's lock does not deadlock; that only delays …」に条件を付ける。そのスレッドが停止や報告の完了を待たずにロックを手放せる限り、遅れるだけである。そのスレッドが停止や報告をしているスレッドを待てば、待ちの輪になる。この待ちは kit の外のものなので、呼び出し側が避ける。
    - 2つ目の契約を足す。書き手の `write` と `flush` の中から、同じ kit の `shutdown_metrics`・ドロップ・`report_metrics`・`report_and_clear_metrics` を呼ばない。同じ kit への登録はよい。`with_output` の文書にも書く。
    - `report_metrics`・`report_and_clear_metrics`・`shutdown_metrics` の文書の、契約への参照（313・326・348行（ff00fe4））は、そのまま残す。
-2. **ファイルディスクリプタの開数（#299 の範囲に入れると中将が決めた場合）。** `file_descriptor_gauge.rs` 66〜69行（ed9fba5）の `read_dir` の要素数から、読み取りに使ったディスクリプタの1本を引く（§2「ファイルディスクリプタ」）。公開の `FileDescriptorGauge::value()` の開数も1小さくなるが、型は変わらず、開数の値を固定しているテストは無い（`crates/fraktor-testkit/tests` を検索して確かめた）。開数はテストのプロセスの中で変わるので、§15 の項目でも決定的には固定できず、R6w は形だけを見る。ライブラリは `setrlimit` を呼ばない（いまも呼んでいない）。
+2. **ファイルディスクリプタの開数。** #299 の申し送りでは、`read_dir` の要素数から列挙用の1本を引くよう求めた。PR #354 で反映済み。PR #528 で公開ゲージの開数の型も `u64` になった。
 3. **未停止のタイマーの開始時刻の読み。** これから足す非公開の読みでは、`as_nanos()` から `i64` へ `i64::try_from(..).unwrap_or(i64::MAX)` で飽和させる（§2「未停止のタイマー」）。
 4. **百分位の順位（§17 の改訂で足した）。** `console_reporter.rs` 318行（ff00fe4）の `value_at_percentile` の順位を、§2「ヒストグラムの値の求め方」の順位の式にする。`percentile.next_down().clamp(0.0, 100.0)` に全件数を掛けてから 100 で割り、`ceil` し、`max(1.0)` を取る。R24・R25 が red から緑になる。原典と同じ、`p` が0のときに階級の下端を返す分岐（`AbstractHistogram.java` 1448〜1450行）は、報告の5つの百分位では通らない（PR #354 のレビューのスレッド PRRT_kwDOVqFd6869BRLz・BWlp・BW70 に当たる）。
 5. **分布の末尾の桁（§17 の改訂で足した）。** `console_reporter.rs` 376〜379行（ff00fe4）で、`Mean`・`StdDeviation`・`Max` の桁を4ではなく `snapshot.sigfig() as usize` にする（データの行と同じ）。桁が0のときは、小数点を出さずに HALF_UP で整数に丸める。`format_fixed(.., 0, 12)` がそう書くかも確かめる。R26・R27 が red から緑になる（スレッド PRRT_kwDOVqFd6869BRMV に当たる）。
