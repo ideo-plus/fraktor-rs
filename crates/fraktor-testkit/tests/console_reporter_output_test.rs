@@ -395,9 +395,9 @@ impl Write for RegisteringOutput {
   }
 }
 
-// R12
+// R12. Pekko MetricsKit.scala:96-99 clears the registry after reporting.
 #[test]
-fn r12_a_metric_registered_while_reporting_stays_registered() {
+fn r12_a_metric_registered_while_reporting_is_cleared() {
   let bytes = Arc::new(std::sync::Mutex::new(Vec::new()));
   let kit = Arc::new_cyclic(|weak: &Weak<MetricsKit>| {
     MetricsKit::with_output(
@@ -410,7 +410,7 @@ fn r12_a_metric_registered_while_reporting_stays_registered() {
   kit.report_and_clear_metrics();
 
   let keys: Vec<String> = kit.registered_metrics().into_keys().collect();
-  assert_eq!(keys, ["metrics-kit.late"]);
+  assert!(keys.is_empty(), "successful report-and-clear left metrics\nregistry after clear = {keys:?}");
 }
 
 // R13
