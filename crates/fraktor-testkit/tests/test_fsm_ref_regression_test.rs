@@ -43,6 +43,7 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
+use fraktor_actor::kernel::actor::test_support::FsmControl;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmView, Props, StateTimeout};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -227,8 +228,8 @@ fn clock_machine(log: Log) -> Fsm<u8, u32> {
     }
     Some(FsmState::stay())
   });
-  fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
-    Some(FsmState::stay())
+  fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, data: &u32| {
+    Some(FsmState::stay().using(data + u32::from(event.is::<StateTimeout>())))
   });
   fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &u8, to: &u8| {
     log.lock().unwrap().push(format!("T {from}->{to}"));
@@ -261,6 +262,15 @@ impl ClockWorld {
 
   fn settle(&mut self) {
     self.system.run_until_idle();
+  }
+
+  fn deadline_samples(&mut self) -> [u32; 4] {
+    [49, 1, 149, 1].map(|delta| {
+      self.clock.advance(Duration::from_millis(delta));
+      self.settle();
+      assert_eq!(self.fsm.state_name(), 2);
+      self.fsm.state_data()
+    })
   }
 
   fn transitions(&self) -> Vec<String> {
@@ -792,14 +802,18 @@ impl fraktor_actor::kernel::executor::ShardBoundary for Clockless {
 }
 
 fn check_clockless_transition(fail: bool, expected: &str, state: u8) {
-  let mut system = ActorSystem::with_failure_catcher(
-    SPEC_SYSTEM_NAME,
-    Arc::new(Clockless(ChannelBoundary::new())),
-    Arc::new(UnwindCatcher),
-  );
-  let fsm = TestFsmRef::new(&mut system, move || transition_timer(TimerDeliveries::default(), fail));
-  assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, None)), expected);
-  assert_eq!(fsm.state_name(), state);
+  for timeout in [None, Some(OVER)] {
+    let mut system = ActorSystem::with_failure_catcher(
+      SPEC_SYSTEM_NAME,
+      Arc::new(Clockless(ChannelBoundary::new())),
+      Arc::new(UnwindCatcher),
+    );
+    let fsm = TestFsmRef::new(&mut system, move || transition_timer(TimerDeliveries::default(), fail));
+    assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, timeout)), expected);
+    assert_eq!(fsm.state_name(), state);
+    fsm.set_state(Some(1), None, None);
+    assert_eq!(fsm.state_name(), 1);
+  }
 }
 
 #[test]
@@ -858,4 +872,169 @@ fn set_state_preserves_data_from_the_preceding_message() {
   fsm.set_state(Some(1), None, None);
   assert_eq!(fsm.state_name(), 1);
   assert_eq!(fsm.state_data(), "go");
+}
+
+#[test]
+fn synchronous_state_timeout_keeps_both_explicit_deadlines() {
+  let mut w = ClockWorld::new();
+  w.fsm.set_state(Some(1), None, Some(Duration::from_millis(50)));
+  w.fsm.set_state(Some(2), Some(7), Some(Duration::from_millis(200)));
+  assert_eq!(w.deadline_samples(), [7, 8, 8, 9]);
+}
+
+#[test]
+fn synchronous_over_limit_keeps_the_old_deadline() {
+  let mut w = ClockWorld::new();
+  w.fsm.set_state(Some(1), None, Some(Duration::from_millis(50)));
+  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far("FSM state timeout")));
+  assert_eq!(w.deadline_samples(), [7, 8, 8, 8]);
+}
+
+fn public_control(sequence: u64, state: u8, data: u32, timeout: Duration) -> FsmControl<u8, u32> {
+  FsmControl::SetState {
+    sequence,
+    state: Some(state),
+    data: Some(Arc::new(spin::Mutex::new(Some(data)))),
+    timeout: Some(timeout),
+  }
+}
+
+fn check_public_deadlines(direct: bool) {
+  let mut w = ClockWorld::new();
+  let deliver = |w: &mut ClockWorld, seq, timeout| {
+    let control = public_control(seq, 2, 7, timeout);
+    let sender = w.system.dead_letters();
+    if direct {
+      let outcome = w.system.downgrade().receive_directly(&w.fsm.actor_ref(), Message::new(control), sender);
+      assert!(matches!(outcome, fraktor_actor::kernel::supervision::RunOutcome::Completed));
+    } else {
+      w.fsm.tell(control, sender);
+      w.settle();
+    }
+    assert_eq!(w.fsm.processed_sequence(), seq);
+  };
+  w.fsm.set_state(None, None, Some(Duration::from_millis(25)));
+  w.fsm.set_state(None, None, Some(Duration::from_millis(40)));
+  deliver(&mut w, 10, OVER);
+  assert!(!w.fsm.is_state_timer_active());
+  w.clock.advance(Duration::from_millis(40));
+  w.settle();
+  assert_eq!(w.fsm.state_data(), 7);
+  w.fsm.set_state(None, None, Some(Duration::from_millis(30)));
+  deliver(&mut w, 20, Duration::from_millis(50));
+  deliver(&mut w, 21, Duration::from_millis(200));
+  assert_eq!(w.deadline_samples(), [7, 7, 7, 8]);
+}
+
+#[test]
+fn public_queued_set_state_replaces_the_deadline() {
+  check_public_deadlines(false);
+}
+
+#[test]
+fn public_direct_set_state_completes_and_replaces_the_deadline() {
+  check_public_deadlines(true);
+}
+
+#[test]
+fn maximum_public_sequence_cannot_acknowledge_a_later_queue_barrier() {
+  let mut w = ClockWorld::new();
+  let sender = w.system.dead_letters();
+  w.fsm.tell(public_control(u64::MAX, 1, 3, OVER), sender.clone());
+  w.settle();
+  assert_eq!(w.fsm.processed_sequence(), u64::MAX);
+  w.fsm.tell(public_control(1, 2, 7, I64_MAX_NANOS), sender);
+  w.fsm.set_state(None, None, None);
+  assert_eq!((w.fsm.state_name(), w.fsm.state_data()), (2, 7));
+}
+
+#[test]
+fn omitted_timeout_does_not_arm_the_destination_default() {
+  let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+  let clock = ManualClock::new();
+  system.set_clock(Arc::new(clock.clone()));
+  let fsm = TestFsmRef::new(&mut system, || {
+    let mut machine = Fsm::new();
+    machine.start_with(1u8, 7u32);
+    machine.when(1, |_, _, _, _| Some(FsmState::stay()));
+    machine.when_with_state_timeout(2, Some(Duration::from_millis(50)), |_, _, event, data| {
+      Some(FsmState::stay().using(data + u32::from(event.is::<StateTimeout>())))
+    });
+    machine
+  });
+  fsm.set_state(Some(2), None, None);
+  assert!(!fsm.is_state_timer_active());
+  clock.advance(Duration::from_millis(50));
+  system.run_until_idle();
+  assert_eq!(fsm.state_data(), 7);
+}
+
+fn transition_stop_result(action: fn(&mut ActorContext<'_>)) -> String {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = TestFsmRef::new(spec.system_mut(), move || {
+    let mut machine = timeout_fsm();
+    machine.on_transition(move |ctx, from, to| {
+      if (*from, *to) == (1, 2) {
+        action(ctx);
+      }
+    });
+    machine
+  });
+  caller_panic(|| fsm.set_state(Some(2), None, Some(OVER)))
+}
+
+#[test]
+fn current_transition_self_stop_precedes_over_limit() {
+  assert_eq!(transition_stop_result(|ctx| ctx.stop(&ctx.self_ref())), TERMINATED);
+}
+
+#[test]
+fn current_transition_stop_with_reply_precedes_over_limit() {
+  assert_eq!(transition_stop_result(|ctx| ctx.stop_and_reply_after_termination(ctx.sender(), "done")), TERMINATED);
+}
+
+#[test]
+fn current_transition_failure_precedes_self_stop() {
+  let result = transition_stop_result(|ctx| {
+    ctx.stop(&ctx.self_ref());
+    panic!("failed after stop");
+  });
+  assert_eq!(result, "failed after stop");
+}
+
+fn spawn_child(ctx: &mut ActorContext<'_>) -> ActorRef {
+  ctx.actor_of(Props::new(timer_fsm), "child").unwrap()
+}
+
+#[test]
+fn stopping_only_the_child_keeps_the_over_limit_result() {
+  let result = transition_stop_result(|ctx| {
+    let child = spawn_child(ctx);
+    ctx.stop(&child);
+  });
+  assert_eq!(result, too_far("FSM state timeout"));
+}
+
+#[test]
+fn set_state_while_parent_waits_for_child_reports_termination() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let system = spec.system_mut();
+  let parent = TestFsmRef::new(system, || {
+    let mut machine = Fsm::new();
+    machine.start_with(1u8, ());
+    machine.when(1, |ctx, _, event, _| {
+      if event.downcast_ref::<&str>() == Some(&"stop") {
+        ctx.stop_and_reply_after_termination(ctx.sender(), "done");
+      }
+      Some(FsmState::stay())
+    });
+    machine
+  });
+  let child = TestFsmRef::with_supervisor(system, timer_fsm, &parent.actor_ref());
+  system.run_until_idle();
+  parent.tell("stop", system.dead_letters());
+  assert!(system.run_one());
+  assert!(!system.is_actor_terminated(&child.actor_ref()));
+  assert!(!system.is_actor_terminated(&parent.actor_ref()));
+  assert_eq!(caller_panic(|| parent.set_state(None, None, Some(OVER))), TERMINATED);
 }

@@ -377,6 +377,8 @@ where
     let sequence = self.handle.allocate_sequence();
     let data = state_data.map(|data| Arc::new(Mutex::new(Some(data))));
     self.run_on_caller(FsmControl::SetState { sequence, state: state_name.clone(), data, timeout });
+    #[cfg(test)]
+    tests::pause_before_set_state_result();
     if let Some(delay) = timeout {
       let target = state_name.or_else(|| self.handle.state_name());
       let has_function = target.as_ref().map(|state| self.handle.has_state_function(state)).unwrap_or(false);

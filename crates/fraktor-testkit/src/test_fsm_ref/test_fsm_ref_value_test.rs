@@ -20,7 +20,10 @@
 
 use core::time::Duration;
 
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -28,7 +31,7 @@ use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmView};
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
 
-use super::TestFsmRef;
+use super::{fsm_timer_too_far_message, TestFsmRef, FSM_TIMER_MAX_DELAY};
 
 fn timer_fsm() -> Fsm<i32, ()> {
   let mut fsm = Fsm::new();
@@ -52,4 +55,110 @@ fn the_timer_driver_ends_when_the_machine_stops_for_good() {
     std::thread::sleep(Duration::from_millis(5));
   }
   system.terminate();
+}
+
+const WAIT: Duration = Duration::from_secs(5);
+
+thread_local! {
+  static RESULT_LATCH: Cell<Option<(Sender<()>, Receiver<()>)>> = const { Cell::new(None) };
+}
+
+pub(super) fn pause_before_set_state_result() {
+  if let Some((arrived, resume)) = RESULT_LATCH.take() {
+    arrived.send(()).unwrap();
+    resume.recv_timeout(WAIT).expect("caller was not released to read its result");
+  }
+}
+
+fn interleaved_results(initial: i32, first: Duration, second: Duration) -> [Result<(), String>; 2] {
+  let mut system = ActorSystem::new("SetStateResults", Arc::new(ChannelBoundary::new()));
+  let fsm = TestFsmRef::new(&mut system, move || {
+    let mut machine = timer_fsm();
+    machine.start_with(initial, ());
+    machine
+  });
+  let call = |target, delay, arrived, resume| {
+    RESULT_LATCH.set(Some((arrived, resume)));
+    catch_unwind(AssertUnwindSafe(|| fsm.set_state(target, None, Some(delay))))
+      .map_err(|panic| *panic.downcast::<String>().expect("expected a formatted timeout panic"))
+  };
+
+  std::thread::scope(|scope| {
+    // Both receives finish before either caller reads its result.
+    // A then reads first, while B still has a result outstanding.
+    let (a_arrived, a_ready) = channel();
+    let (release_a, resume_a) = channel();
+    let a = scope.spawn(move || call(None, first, a_arrived, resume_a));
+    a_ready.recv_timeout(WAIT).expect("A did not finish its receive");
+    let (b_arrived, b_ready) = channel();
+    let (release_b, resume_b) = channel();
+    let b = scope.spawn(move || call(Some(1), second, b_arrived, resume_b));
+    b_ready.recv_timeout(WAIT).expect("B did not finish its receive");
+    release_a.send(()).unwrap();
+    let first_result = a.join().unwrap();
+    release_b.send(()).unwrap();
+    [first_result, b.join().unwrap()]
+  })
+}
+
+#[test]
+fn an_over_limit_set_state_keeps_its_result_across_a_valid_call() {
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(
+    interleaved_results(1, over, Duration::from_millis(100)),
+    [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
+  );
+}
+
+#[test]
+fn a_valid_set_state_cannot_take_the_other_callers_over_limit_result() {
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(
+    interleaved_results(1, Duration::from_millis(100), over),
+    [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
+  );
+}
+
+#[test]
+fn missing_state_result_survives_a_later_registered_transition() {
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(interleaved_results(9, over, Duration::from_millis(100)), [Ok(()), Ok(())]);
+}
+
+#[test]
+fn unwinding_after_receive_discards_only_this_callers_result() {
+  let mut system = ActorSystem::new("UnwindSetState", Arc::new(ChannelBoundary::new()));
+  let fsm = TestFsmRef::new(&mut system, timer_fsm);
+  let (arrived, ready) = channel();
+  let (release, resume) = channel();
+  drop(release);
+  RESULT_LATCH.set(Some((arrived, resume)));
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  let panic = catch_unwind(AssertUnwindSafe(|| fsm.set_state(None, None, Some(over)))).unwrap_err();
+  ready.recv_timeout(WAIT).unwrap();
+  assert!(panic.downcast_ref::<String>().unwrap().contains("caller was not released"));
+  fsm.set_state(None, None, None);
+}
+
+#[test]
+fn a_stop_after_receive_preserves_the_callers_result() {
+  let mut system = ActorSystem::new("StoppedAfterSetState", Arc::new(ChannelBoundary::new()));
+  let fsm = TestFsmRef::new(&mut system, timer_fsm);
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  std::thread::scope(|scope| {
+    let (arrived, ready) = channel();
+    let (release, resume) = channel();
+    let target = &fsm;
+    let caller = scope.spawn(move || {
+      RESULT_LATCH.set(Some((arrived, resume)));
+      catch_unwind(AssertUnwindSafe(|| target.set_state(None, None, Some(over))))
+    });
+    ready.recv_timeout(WAIT).unwrap();
+    system.stop(&fsm.actor_ref());
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&fsm.actor_ref()));
+    release.send(()).unwrap();
+    let panic = caller.join().unwrap().unwrap_err();
+    assert_eq!(*panic.downcast::<String>().unwrap(), fsm_timer_too_far_message("FSM state timeout", over));
+  });
 }
