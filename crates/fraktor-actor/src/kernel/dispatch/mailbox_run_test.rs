@@ -589,3 +589,348 @@ mod unwind {
     assert!(fixture.executor.is_empty(), "the run of a closed mailbox stayed behind");
   }
 }
+
+mod single_system {
+  use super::*;
+  use crate::kernel::dispatch::{ManualExecutor, ManualTask};
+
+  #[derive(Clone, Copy)]
+  enum DuringInvoke {
+    StayOpen,
+    Close,
+    UnwindOpen,
+    UnwindClosed,
+  }
+
+  struct InvocationPanicked;
+
+  struct CellUnderTest(DuringInvoke);
+
+  impl MailboxCell for CellUnderTest {
+    type Env = Vec<&'static str>;
+
+    fn invoke(&mut self, events: &mut Self::Env, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
+      events.push("normal");
+      Next::Continue
+    }
+
+    fn system_invoke(&mut self, events: &mut Self::Env, mailbox: &Mailbox<Self>, message: SystemMessage) {
+      match message {
+        | SystemMessage::Create => {
+          events.push("attempt");
+          assert!(!mailbox.has_system_messages());
+          assert!(!mailbox.status_has_system_flag());
+          assert!(mailbox.system_enqueue(SystemMessage::Suspend).is_ok());
+          assert!(mailbox.status_has_system_flag());
+          assert!(mailbox.system_enqueue(SystemMessage::Resume { caused_by_failure: false }).is_ok());
+          assert!(!mailbox.reserve(), "the run still owns the reservation");
+          if matches!(self.0, DuringInvoke::Close | DuringInvoke::UnwindClosed) {
+            let (normal, system) = mailbox.close();
+            assert_eq!(normal.len(), 1);
+            assert!(matches!(
+              system.as_slice(),
+              [SystemMessage::Suspend, SystemMessage::Resume { caused_by_failure: false }]
+            ));
+            events.push("close");
+            assert!(matches!(mailbox.system_enqueue(SystemMessage::Terminate), Err(SystemMessage::Terminate)));
+            events.push("rejected");
+            assert!(matches!(mailbox.close(), (normal, system) if normal.is_empty() && system.is_empty()));
+          }
+          if matches!(self.0, DuringInvoke::UnwindOpen | DuringInvoke::UnwindClosed) {
+            panic::panic_any(InvocationPanicked);
+          }
+        },
+        | SystemMessage::Suspend => events.push("invoke:suspend"),
+        | SystemMessage::Resume { caused_by_failure: false } => events.push("invoke:resume"),
+        | other => panic!("unexpected system message: {other:?}"),
+      }
+    }
+
+    fn route_closed_system_message(
+      &mut self,
+      events: &mut Self::Env,
+      _mailbox: &Mailbox<Self>,
+      _message: SystemMessage,
+    ) {
+      events.push("route:tail");
+    }
+  }
+
+  struct SingleRun {
+    executor: Arc<ManualExecutor<CellUnderTest>>,
+    mailbox: Arc<Mailbox<CellUnderTest>>,
+    events: Vec<&'static str>,
+  }
+
+  impl SingleRun {
+    fn start(action: DuringInvoke) -> Self {
+      let executor = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+      let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+      let limits = RunLimits::new(Throughput::new(5));
+      let mailbox = Arc::new(Mailbox::for_actor(
+        queue,
+        limits,
+        &SpinLockFactory,
+        Arc::downgrade(&executor),
+        Arc::new(|_| panic!("unexpected normal message rejection")),
+      ));
+      mailbox.put_back_cell(Box::new(CellUnderTest(action)));
+      assert!(mailbox.enqueue(envelope(1)).is_ok());
+      assert!(Mailbox::system_send(&mailbox, SystemMessage::Create).is_ok());
+      Self { executor, mailbox, events: Vec::new() }
+    }
+
+    fn run_to_idle(&mut self) {
+      let Some(ManualTask::Run(run)) = self.executor.pop() else { panic!("one run is pending") };
+      assert!(matches!(run.run(&mut self.events, None).outcome, RunOutcome::Idle));
+    }
+
+    fn run_unwinding(&mut self) {
+      let Some(ManualTask::Run(run)) = self.executor.pop() else { panic!("one run is pending") };
+      let Err(cause) = panic::catch_unwind(panic::AssertUnwindSafe(|| run.run(&mut self.events, None))) else {
+        panic!("the run should unwind");
+      };
+      assert!(cause.is::<InvocationPanicked>(), "the intended panic should leave the run");
+    }
+
+    fn assert_drained(&self) {
+      assert!(!self.mailbox.has_system_messages());
+      assert!(!self.mailbox.has_messages());
+      assert!(self.executor.is_empty());
+      assert!(Mailbox::try_schedule(&self.mailbox).is_none());
+    }
+  }
+
+  #[test]
+  fn issue533_new_system_messages_during_a_single_invocation_run_before_normal() {
+    let mut fixture = SingleRun::start(DuringInvoke::StayOpen);
+    fixture.run_to_idle();
+    assert_eq!(fixture.events, ["attempt", "invoke:suspend", "invoke:resume", "normal"]);
+    assert!(!fixture.mailbox.status_has_system_flag());
+    fixture.assert_drained();
+  }
+
+  #[test]
+  fn issue533_a_single_invocation_closes_with_its_new_arrivals_still_queued() {
+    let mut fixture = SingleRun::start(DuringInvoke::Close);
+    fixture.run_to_idle();
+    assert_eq!(fixture.events, ["attempt", "close", "rejected"]);
+    assert!(fixture.mailbox.is_closed());
+    assert!(!fixture.mailbox.has_cell());
+    fixture.assert_drained();
+  }
+
+  #[test]
+  fn issue533_open_unwind_after_a_single_invocation_reschedules_only_its_new_arrivals() {
+    let mut fixture = SingleRun::start(DuringInvoke::UnwindOpen);
+    fixture.run_unwinding();
+    assert_eq!(fixture.events, ["attempt"]);
+    assert!(!fixture.mailbox.is_closed());
+    assert!(fixture.mailbox.has_cell());
+    assert!(fixture.mailbox.has_system_messages());
+    assert!(fixture.mailbox.status_has_system_flag());
+    assert!(Mailbox::try_schedule(&fixture.mailbox).is_none(), "the dispatcher holds the next reservation");
+
+    fixture.run_to_idle();
+    assert_eq!(fixture.events, ["attempt", "invoke:suspend", "invoke:resume", "normal"]);
+    assert!(!fixture.mailbox.status_has_system_flag());
+    fixture.assert_drained();
+  }
+
+  #[test]
+  fn issue533_closed_unwind_after_a_single_invocation_leaves_no_run_or_tail() {
+    let mut fixture = SingleRun::start(DuringInvoke::UnwindClosed);
+    fixture.run_unwinding();
+    assert_eq!(fixture.events, ["attempt", "close", "rejected"]);
+    assert!(fixture.mailbox.is_closed());
+    assert!(!fixture.mailbox.has_cell());
+    fixture.assert_drained();
+  }
+}
+
+// Count only within the measured operations on this test thread.
+mod single_system_allocation {
+  use core::cell::Cell;
+  use std::alloc::{GlobalAlloc, Layout, System};
+
+  use crate::kernel::dispatch::{
+    Mailbox, MailboxCell, Next, RunLimits, RunOutcome, SystemMessage, Throughput, UnboundedQueue,
+  };
+  use crate::kernel::message::Envelope;
+  use crate::kernel::sync::{Arc, SpinLockFactory};
+
+  #[derive(Clone, Copy, Debug, Default)]
+  struct Counts {
+    alloc: usize,
+    zeroed: usize,
+    realloc: usize,
+    dealloc: usize,
+    bytes: usize,
+  }
+
+  impl Counts {
+    fn add(&mut self, counts: Self) {
+      self.alloc += counts.alloc;
+      self.zeroed += counts.zeroed;
+      self.realloc += counts.realloc;
+      self.dealloc += counts.dealloc;
+      self.bytes += counts.bytes;
+    }
+  }
+
+  std::thread_local! {
+    static ACTIVE: Cell<Option<Counts>> = const { Cell::new(None) };
+  }
+
+  fn track(update: impl FnOnce(&mut Counts)) {
+    let _ = ACTIVE.try_with(|counter| {
+      if let Some(mut counts) = counter.get() {
+        update(&mut counts);
+        counter.set(Some(counts));
+      }
+    });
+  }
+
+  struct CountingSystem;
+
+  // SAFETY: the wrapper forwards pointers and layouts to System unmodified.
+  unsafe impl GlobalAlloc for CountingSystem {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+      track(|counts| {
+        counts.alloc += 1;
+        counts.bytes += layout.size();
+      });
+      unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+      track(|counts| {
+        counts.zeroed += 1;
+        counts.bytes += layout.size();
+      });
+      unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+      track(|counts| {
+        counts.realloc += 1;
+        counts.bytes += new_size;
+      });
+      unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+      track(|counts| counts.dealloc += 1);
+      unsafe { System.dealloc(ptr, layout) }
+    }
+  }
+
+  #[global_allocator]
+  static ALLOCATOR: CountingSystem = CountingSystem;
+
+  fn measure<T>(operation: impl FnOnce() -> T) -> (T, Counts) {
+    ACTIVE.with(|counter| counter.set(Some(Counts::default())));
+    let value = operation();
+    (value, ACTIVE.with(|counter| counter.take().unwrap()))
+  }
+
+  struct SystemOnlyCell;
+
+  #[derive(Default)]
+  struct Invocations {
+    suspend: usize,
+    resume: usize,
+  }
+
+  impl MailboxCell for SystemOnlyCell {
+    type Env = Invocations;
+
+    fn invoke(&mut self, _env: &mut Self::Env, _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
+      panic!("only system messages are submitted");
+    }
+
+    fn system_invoke(&mut self, env: &mut Self::Env, mailbox: &Mailbox<Self>, message: SystemMessage) {
+      match message {
+        | SystemMessage::Suspend => {
+          assert!(mailbox.suspend());
+          env.suspend += 1;
+        },
+        | SystemMessage::Resume { caused_by_failure: false } => {
+          assert!(mailbox.resume());
+          env.resume += 1;
+        },
+        | _ => panic!("unexpected system message"),
+      }
+    }
+  }
+
+  #[derive(Default, Debug)]
+  struct Phases {
+    enqueue: Counts,
+    reserve: Counts,
+    run: Counts,
+  }
+
+  impl Phases {
+    fn record(&mut self, mailbox: &Arc<Mailbox<SystemOnlyCell>>, env: &mut Invocations, message: SystemMessage) {
+      let (result, counts) = measure(|| mailbox.system_enqueue(message));
+      assert!(result.is_ok());
+      self.enqueue.add(counts);
+
+      let (run, counts) = measure(|| Mailbox::try_schedule(mailbox));
+      self.reserve.add(counts);
+
+      let run = run.expect("exactly one ready message");
+      let (result, counts) = measure(|| run.run(env, None));
+      assert!(matches!(result.outcome, RunOutcome::Idle));
+      self.run.add(counts);
+    }
+  }
+
+  #[test]
+  fn issue533_warmed_single_message_enqueue_reuses_the_queue_allocation() {
+    let (mailbox, setup) = measure(|| {
+      let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+      Arc::new(Mailbox::new(SystemOnlyCell, queue, RunLimits::new(Throughput::new(5)), &SpinLockFactory))
+    });
+    let mut env = Invocations::default();
+    let mut first_suspend = Phases::default();
+    let mut first_resume = Phases::default();
+    first_suspend.record(&mailbox, &mut env, SystemMessage::Suspend);
+    first_resume.record(&mailbox, &mut env, SystemMessage::Resume { caused_by_failure: false });
+
+    let mut warm = Phases::default();
+    let mut measured = Phases::default();
+    for (pairs, phases) in [(100, &mut warm), (10_000, &mut measured)] {
+      for _ in 0..pairs {
+        phases.record(&mailbox, &mut env, SystemMessage::Suspend);
+        phases.record(&mailbox, &mut env, SystemMessage::Resume { caused_by_failure: false });
+      }
+    }
+    assert_eq!((env.suspend, env.resume), (10_101, 10_101));
+
+    let mut cell = SystemOnlyCell;
+    let ((), empty) = measure(|| {
+      for _ in 0..20_000 {
+        assert!(Mailbox::try_schedule(&mailbox).is_none());
+        mailbox.process_all_system_messages(&mut cell, &mut env);
+      }
+    });
+    assert_eq!((env.suspend, env.resume), (10_101, 10_101));
+    std::println!("system message bytes: {}", core::mem::size_of::<SystemMessage>());
+    std::println!("fixture setup: {setup:?}");
+    std::println!("empty 20000 reserves and drains: {empty:?}");
+    std::println!("cold Suspend: {first_suspend:?}");
+    std::println!("cold Resume: {first_resume:?}");
+    std::println!("warm-up 200 operations: {warm:?}");
+    std::println!("measured 20000 operations: {measured:?}");
+    for counts in [measured.enqueue, measured.reserve, measured.run, empty] {
+      assert_eq!(counts.zeroed, 0);
+      assert_eq!(counts.realloc, 0);
+    }
+    assert_eq!(empty.alloc, 0);
+    assert_eq!(measured.reserve.alloc, 0);
+    assert_eq!(measured.run.alloc, 0);
+    assert_eq!(measured.enqueue.alloc, 0, "warmed single-message enqueue allocations");
+  }
+}
