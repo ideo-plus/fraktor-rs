@@ -20,12 +20,13 @@ use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
+use super::{max_file_descriptors, open_file_descriptors, FileDescriptorGauge};
 use crate::metrics_kit::{
   ConsoleReporter, FileDescriptorMetricSet, FileDescriptorValue, Metric, MetricKey, MetricsKit, MetricsKitSettings,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Getter {
+enum Getter {
   Open,
   Max,
 }
@@ -36,9 +37,19 @@ std::thread_local! {
   static READINGS: RefCell<Option<VecDeque<Reading>>> = const { RefCell::new(None) };
 }
 
+impl FileDescriptorGauge {
+  pub(super) fn read_open() -> io::Result<u64> {
+    read(Getter::Open).unwrap_or_else(open_file_descriptors)
+  }
+
+  pub(super) fn read_max() -> io::Result<u64> {
+    read(Getter::Max).unwrap_or_else(max_file_descriptors)
+  }
+}
+
 // The script is scoped to one test invocation on this thread. The test
 // still enters through the public gauge or reporter and uses its normal code.
-pub(super) fn read(getter: Getter) -> Option<io::Result<u64>> {
+fn read(getter: Getter) -> Option<io::Result<u64>> {
   READINGS.with_borrow_mut(|readings| {
     let (expected, reading) = readings.as_mut()?.pop_front().expect("unexpected descriptor read");
     assert_eq!(getter, expected, "descriptor getter order");

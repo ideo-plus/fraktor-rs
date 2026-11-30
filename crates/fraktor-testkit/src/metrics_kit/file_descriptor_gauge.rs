@@ -70,11 +70,11 @@ impl FileDescriptorGauge {
   /// reading as its original error.
   pub(crate) fn reading(&self) -> FileDescriptorReading {
     match self.kind {
-      | FileDescriptorKind::Open => match open_file_descriptors() {
+      | FileDescriptorKind::Open => match Self::read_open() {
         | Ok(count) => FileDescriptorReading::Open(Some(count)),
         | Err(error) => FileDescriptorReading::failed_open(error),
       },
-      | FileDescriptorKind::Max => match max_file_descriptors() {
+      | FileDescriptorKind::Max => match Self::read_max() {
         | Ok(limit) => FileDescriptorReading::Max(Some(limit)),
         | Err(error) => FileDescriptorReading::failed_max(error),
       },
@@ -98,10 +98,20 @@ impl FileDescriptorGauge {
   /// the limit second, and returns the first reading that fails.
   pub fn value(&self) -> std::io::Result<FileDescriptorValue> {
     match self.kind {
-      | FileDescriptorKind::Open => Ok(FileDescriptorValue::Open(open_file_descriptors()?)),
-      | FileDescriptorKind::Max => Ok(FileDescriptorValue::Max(max_file_descriptors()?)),
+      | FileDescriptorKind::Open => Ok(FileDescriptorValue::Open(Self::read_open()?)),
+      | FileDescriptorKind::Max => Ok(FileDescriptorValue::Max(Self::read_max()?)),
       | FileDescriptorKind::Ratio => Ok(FileDescriptorValue::Ratio(ratio_value()?)),
     }
+  }
+
+  #[cfg(any(not(test), not(unix)))]
+  fn read_open() -> std::io::Result<u64> {
+    open_file_descriptors()
+  }
+
+  #[cfg(any(not(test), not(unix)))]
+  fn read_max() -> std::io::Result<u64> {
+    max_file_descriptors()
   }
 }
 
@@ -109,8 +119,8 @@ impl FileDescriptorGauge {
 /// reading as a successful `NaN`.
 #[cfg(unix)]
 fn ratio_value() -> std::io::Result<f64> {
-  let open = open_file_descriptors()?;
-  let limit = max_file_descriptors()?;
+  let open = FileDescriptorGauge::read_open()?;
+  let limit = FileDescriptorGauge::read_max()?;
   if limit == 0 {
     Ok(f64::NAN)
   } else {
@@ -140,11 +150,6 @@ fn count_entries(entries: std::fs::ReadDir) -> std::io::Result<u64> {
 /// The number of file descriptors this process has open.
 #[cfg(unix)]
 fn open_file_descriptors() -> std::io::Result<u64> {
-  #[cfg(test)]
-  if let Some(reading) = tests::read(tests::Getter::Open) {
-    return reading;
-  }
-
   match std::fs::read_dir("/proc/self/fd") {
     | Ok(entries) => count_entries(entries),
     | Err(_) => match std::fs::read_dir("/dev/fd") {
@@ -167,11 +172,6 @@ fn open_file_descriptors() -> std::io::Result<u64> {
 #[cfg(unix)]
 #[allow(clippy::useless_conversion)]
 fn max_file_descriptors() -> std::io::Result<u64> {
-  #[cfg(test)]
-  if let Some(reading) = tests::read(tests::Getter::Max) {
-    return reading;
-  }
-
   let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
   // SAFETY: `limit` is a writable `rlimit` owned by this call, and
   // `getrlimit` only writes to it.
