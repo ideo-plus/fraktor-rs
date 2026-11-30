@@ -60,10 +60,10 @@ impl Clock for ManualClock {
 type Trace = Arc<Mutex<Vec<(u64, u32)>>>;
 struct World {
   system: ActorSystem,
-  clock:  ManualClock,
-  actor:  ActorRef,
-  trace:  Trace,
-  dead:   Arc<AtomicU64>,
+  clock: ManualClock,
+  actor: ActorRef,
+  trace: Trace,
+  dead: Arc<AtomicU64>,
 }
 impl World {
   fn new(factory: impl Fn(ManualClock, Trace) -> Fsm<u8, ()> + Send + Sync + 'static) -> Self {
@@ -148,11 +148,11 @@ fn timers(clock: ManualClock, trace: Trace) -> Fsm<u8, ()> {
 
 #[derive(Clone, Copy)]
 struct Reservation {
-  due:    u64,
-  seq:    usize,
+  due: u64,
+  seq: usize,
   period: u64,
-  mode:   Mode,
-  id:     u32,
+  mode: Mode,
+  id: u32,
 }
 #[test]
 fn named_timer_deliveries_follow_due_time_then_reservation_order() {
@@ -360,11 +360,11 @@ enum Timeout {
 #[derive(Debug, Clone, Copy)]
 struct Move {
   transition: Transition,
-  timeout:    Timeout,
+  timeout: Timeout,
   // Start a single timer whose handler moves to B. Equal deadlines reproduce
   // FSMTimingSpec case 8: the named mark precedes the old state mark.
-  named:      Option<u64>,
-  stop:       bool,
+  named: Option<u64>,
+  stop: bool,
 }
 
 const B: u8 = 2;
@@ -415,10 +415,10 @@ fn states(clock: ManualClock, trace: Trace) -> Fsm<u8, ()> {
 
 #[derive(Default)]
 struct StateModel {
-  current:  u8,
-  reason:   bool,
-  named:    Option<u64>,
-  timeout:  Option<u64>,
+  current: u8,
+  reason: bool,
+  named: Option<u64>,
+  timeout: Option<u64>,
   expected: Vec<(u64, u32)>,
 }
 impl StateModel {
@@ -495,12 +495,7 @@ fn selected_state_timeouts_and_stop_reason_follow_transitions() {
       let mut cmd = Move { transition, timeout, named, stop: false };
       let mut by = [0, 1, 50, 100, 301, 10001][rng.below(6) as usize];
       if step == 0 {
-        cmd = Move {
-          transition: Transition::Goto(1),
-          timeout:    Timeout::Default,
-          named:      Some(100),
-          stop:       false,
-        };
+        cmd = Move { transition: Transition::Goto(1), timeout: Timeout::Default, named: Some(100), stop: false };
         by = 700;
       }
       w.queue(cmd);
@@ -512,9 +507,9 @@ fn selected_state_timeouts_and_stop_reason_follow_transitions() {
     // cleanup, leaving exactly one scheduled delivery to the dead actor.
     let prep = Move {
       transition: if seed % 2 == 0 { Transition::Goto(MISSING) } else { Transition::Stay },
-      timeout:    Timeout::Infinite,
-      named:      None,
-      stop:       false,
+      timeout: Timeout::Infinite,
+      named: None,
+      stop: false,
     };
     w.queue(prep);
     w.advance(0);

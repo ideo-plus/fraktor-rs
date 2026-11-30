@@ -48,7 +48,7 @@ impl Actor for Child {
 
 #[derive(Default)]
 struct Observations {
-  created:  Option<ActorRef>,
+  created: Option<ActorRef>,
   children: Vec<Option<ActorRef>>,
 }
 struct Parent(Arc<Mutex<Observations>>);
