@@ -18,6 +18,10 @@
 
 use crate::metrics_kit::console_reporter::FileDescriptorReading;
 
+#[cfg(all(test, unix))]
+#[path = "file_descriptor_gauge_test.rs"]
+mod tests;
+
 /// Which file descriptor value a gauge reads.
 #[derive(Clone, Copy)]
 enum FileDescriptorKind {
@@ -136,6 +140,11 @@ fn count_entries(entries: std::fs::ReadDir) -> std::io::Result<u64> {
 /// The number of file descriptors this process has open.
 #[cfg(unix)]
 fn open_file_descriptors() -> std::io::Result<u64> {
+  #[cfg(test)]
+  if let Some(reading) = tests::read(tests::Getter::Open) {
+    return reading;
+  }
+
   match std::fs::read_dir("/proc/self/fd") {
     | Ok(entries) => count_entries(entries),
     | Err(_) => match std::fs::read_dir("/dev/fd") {
@@ -158,6 +167,11 @@ fn open_file_descriptors() -> std::io::Result<u64> {
 #[cfg(unix)]
 #[allow(clippy::useless_conversion)]
 fn max_file_descriptors() -> std::io::Result<u64> {
+  #[cfg(test)]
+  if let Some(reading) = tests::read(tests::Getter::Max) {
+    return reading;
+  }
+
   let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
   // SAFETY: `limit` is a writable `rlimit` owned by this call, and
   // `getrlimit` only writes to it.

@@ -14,10 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// #454 regressions that can call the existing public APIs. The two direct
-// reporter tests of OS error propagation fail on the design's base.
-// Once value() and report_metrics() return Results, test their results
-// separately with fixed readings and identical errors from different sources.
+// #454 regressions through the public APIs and the operating system.
+// The descriptor limit is changed only in isolated child processes.
 
 use std::{
   fmt,
@@ -58,22 +56,22 @@ enum Event {
 
 #[derive(Default)]
 struct Capture {
-  bytes:   Vec<u8>,
+  bytes: Vec<u8>,
   flushes: usize,
 }
 
 struct PauseAfterLine {
-  suffix:  Vec<u8>,
+  suffix: Vec<u8>,
   reached: mpsc::Sender<()>,
-  resume:  mpsc::Receiver<()>,
+  resume: mpsc::Receiver<()>,
 }
 
 #[derive(Default)]
 struct Output {
-  capture:          Arc<Mutex<Capture>>,
-  fail_once:        Option<FailOnce>,
-  events:           Option<mpsc::Sender<Event>>,
-  on_write:         Option<Box<dyn FnOnce() + Send>>,
+  capture: Arc<Mutex<Capture>>,
+  fail_once: Option<FailOnce>,
+  events: Option<mpsc::Sender<Event>>,
+  on_write: Option<Box<dyn FnOnce() + Send>>,
   pause_after_line: Option<PauseAfterLine>,
 }
 
@@ -161,10 +159,12 @@ fn scheduled_settings() -> MetricsKitSettings {
   settings
 }
 
-fn assert_no_reports_after_shutdown(kit: &MetricsKit, events: &mpsc::Receiver<Event>) {
+fn assert_no_reports_after_shutdown(kit: &MetricsKit, events: &mpsc::Receiver<Event>, captured: &Mutex<Capture>) {
   kit.shutdown_metrics();
+  let printed = captured.lock().expect("capture").bytes.len();
   events.try_iter().for_each(drop);
   assert_eq!(events.recv_timeout(Duration::from_millis(40)), Err(mpsc::RecvTimeoutError::Timeout));
+  assert_eq!(captured.lock().expect("capture").bytes.len(), printed);
 }
 
 #[test]
@@ -185,15 +185,14 @@ fn direct_and_manual_reports_stop_at_write_failure_and_leave_the_prefix_for_retr
   assert_eq!(capture.bytes, whole[..7]);
   assert_eq!(capture.flushes, 0);
 
-  // The result can be asserted once the manual reporting API returns Result.
-  kit.report_metrics();
+  kit.report_metrics().expect("manual write failure is suppressed");
   {
     let capture = captured.lock().expect("manual capture");
     assert_eq!(capture.bytes, whole[..7]);
     assert_eq!(capture.flushes, 0);
   }
   assert_average(&kit, "healthy", 42.0);
-  kit.report_metrics();
+  kit.report_metrics().expect("manual report retry succeeds");
   let capture = captured.lock().expect("retry capture");
   assert_eq!(capture.bytes, [&whole[..7], &whole].concat());
   assert_eq!(capture.flushes, 1);
@@ -217,7 +216,7 @@ fn flush_failure_preserves_the_full_report_and_the_original_error() {
   assert_eq!(capture.bytes, whole);
   assert_eq!(capture.flushes, 1);
 
-  kit.report_metrics();
+  kit.report_metrics().expect("manual flush failure is suppressed");
   let capture = captured.lock().expect("manual capture");
   assert_eq!(capture.bytes, whole);
   assert_eq!(capture.flushes, 1);
@@ -226,6 +225,14 @@ fn flush_failure_preserves_the_full_report_and_the_original_error() {
 
 #[test]
 fn failed_clear_restores_old_values_and_keeps_a_new_value_with_the_same_key() {
+  for fault in [FailOnce::WriteAt(0), FailOnce::Flush] {
+    let kit = assert_failed_clear_keeps_replacement(Some(fault), MetricsKit::report_and_clear_metrics);
+    kit.report_and_clear_metrics();
+    assert!(kit.registered_metrics().is_empty());
+  }
+}
+
+fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl FnOnce(&MetricsKit)) -> Arc<MetricsKit> {
   let (writing_tx, writing_rx) = mpsc::channel();
   let (registered_tx, registered_rx) = mpsc::channel();
   let kit = Arc::new(MetricsKit::with_output(
@@ -235,7 +242,8 @@ fn failed_clear_restores_old_values_and_keeps_a_new_value_with_the_same_key() {
         writing_tx.send(()).expect("first write");
         registered_rx.recv_timeout(DEADLINE).expect("registration during the report");
       })),
-      ..Output::with_fault(FailOnce::WriteAt(0))
+      fail_once: fault,
+      ..Output::default()
     }),
   ));
   register_average(&kit, "same", 11);
@@ -247,13 +255,12 @@ fn failed_clear_restores_old_values_and_keeps_a_new_value_with_the_same_key() {
     registered_tx.send(()).expect("new gauge registered");
   });
 
-  kit.report_and_clear_metrics();
+  clear(&kit);
   registering.join().expect("registration thread");
   assert_average(&kit, "same", 33.0);
   assert_average(&kit, "old-only", 22.0);
 
-  kit.report_and_clear_metrics();
-  assert!(kit.registered_metrics().is_empty());
+  kit
 }
 
 #[test]
@@ -282,7 +289,7 @@ fn timer_formatting_failure_stops_after_ops_per_second_and_clear_restores() {
       let prefix = &direct.capture.lock().expect("direct capture").bytes;
       assert!(String::from_utf8_lossy(prefix).ends_with(&format!("ops/s = -0.00{NL}")));
 
-      kit.report_metrics();
+      kit.report_metrics().expect("manual formatting failure is suppressed");
       {
         let capture = captured.lock().expect("manual capture");
         assert_eq!(capture.bytes, *prefix);
@@ -292,6 +299,11 @@ fn timer_formatting_failure_stops_after_ops_per_second_and_clear_restores() {
       assert!(matches!(kit.registered_metrics().get("active-zero-ops"), Some(Metric::KnownOpsInTimespanTimer(_))));
     })
     .expect("register timer");
+
+  assert_failed_clear_keeps_replacement(None, |kit| {
+    kit.timed_with_known_ops(&key, 0, || kit.report_and_clear_metrics()).expect("register timer");
+    assert!(matches!(kit.registered_metrics().get("active-zero-ops"), Some(Metric::KnownOpsInTimespanTimer(_))));
+  });
 }
 
 #[test]
@@ -305,7 +317,7 @@ fn scheduled_reports_continue_after_write_and_flush_failures() {
 
     assert_eq!(events_rx.recv_timeout(DEADLINE).expect("scheduled failure"), event);
     assert_eq!(events_rx.recv_timeout(DEADLINE).expect("next scheduled flush"), Event::Flushed);
-    assert_no_reports_after_shutdown(&kit, &events_rx);
+    assert_no_reports_after_shutdown(&kit, &events_rx, &captured);
     let capture = captured.lock().expect("scheduled capture");
     assert!(String::from_utf8_lossy(&capture.bytes).contains(&format!("avg = 42.00{NL}")));
     assert!(capture.bytes.ends_with(format!("{NL}{NL}").as_bytes()));
@@ -328,7 +340,7 @@ fn scheduled_reports_continue_after_timer_formatting_failure() {
   resume.send(()).expect("resume the first report");
 
   assert_eq!(reports.recv_timeout(DEADLINE).expect("next scheduled flush"), Event::Flushed);
-  assert_no_reports_after_shutdown(&kit, &reports);
+  assert_no_reports_after_shutdown(&kit, &reports, &captured);
   let capture = captured.lock().expect("capture");
   assert!(String::from_utf8_lossy(&capture.bytes).contains(&format!("ops/s = -0.00{NL}-- ")));
   assert!(capture.bytes.ends_with(format!("{NL}{NL}{NL}").as_bytes()));
@@ -453,15 +465,26 @@ mod child {
       let captured = Arc::clone(&output.capture);
       let kit = fd_kit(output, MetricsKitSettings::default());
       let keys = || kit.registered_metrics().into_keys().collect::<Vec<_>>();
-      let _restore = RestoreLimit::exhaust();
+      let restore = RestoreLimit::exhaust();
 
-      kit.report_metrics();
+      let error = kit.report_metrics().expect_err("manual reporting returns the original getter error");
+      let expected = std::fs::read_dir("/dev/fd").expect_err("opening a new descriptor must fail");
+      assert_eq!(error.raw_os_error(), expected.raw_os_error());
       assert_same_prefix(&captured.lock().expect("manual capture"), &fd_failure_prefix());
       assert_eq!(keys(), [FD_MAX, FD_OPEN, FD_RATIO]);
       kit.report_and_clear_metrics();
 
       assert_same_prefix(&captured.lock().expect("clear capture"), &fd_failure_prefix().repeat(2));
       assert_eq!(keys(), [FD_MAX, FD_OPEN, FD_RATIO]);
+      drop(restore);
+
+      assert_failed_clear_keeps_replacement(None, |kit| {
+        kit.measure_file_descriptors(&MetricKey::from_string("sample")).expect("register FD gauges");
+        let _restore = RestoreLimit::exhaust();
+        kit.report_and_clear_metrics();
+        let metrics = kit.registered_metrics();
+        assert!([FD_MAX, FD_OPEN, FD_RATIO].into_iter().all(|key| metrics.contains_key(key)));
+      });
     });
   }
 
@@ -482,7 +505,7 @@ mod child {
       assert_writer_error::<false>(error, 17);
       assert_same_prefix(&direct.capture.lock().expect("direct capture"), prefix);
 
-      kit.report_metrics();
+      kit.report_metrics().expect("manual reporting suppresses the earlier write failure");
       assert_same_prefix(&captured.lock().expect("manual capture"), prefix);
       assert_eq!(kit.registered_metrics().len(), 3);
     });
@@ -497,7 +520,7 @@ mod child {
       let kit = fd_kit(output, settings);
       let _restore = RestoreLimit::exhaust();
 
-      kit.report_metrics();
+      kit.report_metrics().expect("manual report without a reporter");
 
       assert_same_prefix(&captured.lock().expect("capture"), "");
       assert_eq!(kit.registered_metrics().len(), 3);
@@ -523,7 +546,7 @@ mod child {
       resume.send(()).expect("resume the report with the saved failure");
 
       assert_eq!(reports.recv_timeout(DEADLINE).expect("next scheduled flush"), Event::Flushed);
-      assert_no_reports_after_shutdown(&kit, &reports);
+      assert_no_reports_after_shutdown(&kit, &reports, &captured);
       let capture = captured.lock().expect("capture");
       let after_failure = String::from_utf8_lossy(&capture.bytes[end_of_failure..]);
       assert!(after_failure.starts_with(FD_MAX_BANNER));
@@ -538,10 +561,15 @@ mod child {
 fn unsupported_platform_reports_each_gauge_separately() {
   use std::collections::BTreeMap;
 
-  use fraktor_testkit::metrics_kit::FileDescriptorMetricSet;
+  use fraktor_testkit::metrics_kit::{FileDescriptorMetricSet, FileDescriptorValue};
 
   let reporter = ConsoleReporter::new(false);
   for (key, gauge) in FileDescriptorMetricSet::new().gauges() {
+    if key == "file-descriptors.ratio" {
+      assert!(matches!(gauge.value(), Ok(FileDescriptorValue::Ratio(value)) if value.is_nan()));
+    } else {
+      assert_eq!(gauge.value().expect_err("the platform lacks FD counts").kind(), io::ErrorKind::Unsupported,);
+    }
     let metrics = BTreeMap::from([(key.to_owned(), Metric::FileDescriptorGauge(gauge))]);
     let mut output = Output::default();
 
@@ -566,4 +594,17 @@ fn unsupported_platform_reports_each_gauge_separately() {
       assert_eq!(capture.flushes, 0);
     }
   }
+
+  let output = Output::default();
+  let capture = Arc::clone(&output.capture);
+  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  kit.measure_file_descriptors(&MetricKey::from_string("sample")).expect("register FD gauges");
+  assert_eq!(
+    kit.report_metrics().expect_err("an unsupported count stops the manual report").kind(),
+    io::ErrorKind::Unsupported
+  );
+  assert_eq!(kit.registered_metrics().len(), 3);
+  let capture = capture.lock().expect("manual capture");
+  assert_eq!(capture.flushes, 0);
+  assert!(capture.bytes.ends_with(format!("  sample.file-descriptors.file-descriptors-max{NL}").as_bytes()));
 }
