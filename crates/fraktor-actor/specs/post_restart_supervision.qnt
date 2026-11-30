@@ -4,9 +4,10 @@
 // This projection has one parent and one child slot. The two local queues
 // separate publication from dispatch. G2 seeds the earlier child wait and
 // the retained Suspend/Recreate pair; replay is local to systemInvoke, while
-// the parent's decision may run independently. actor_termination.qnt still
-// describes the stage 4b baseline. Logs, FSM timers and factory hook evidence
-// belong to the runtime regressions.
+// the parent's decision may run independently. actor_termination.qnt
+// covers the actor tree, including how the G2 prefix arises and how Stop
+// reaches siblings. This projection additionally checks cause identity in
+// Resume. Logs, FSM timers and factory hooks use runtime observations.
 module post_restart_supervision {
   type Kind = ReceiveFailure | PostRestart | StartFailure | DeciderPanic
   type Cause = { kind: Kind, serial: int }
