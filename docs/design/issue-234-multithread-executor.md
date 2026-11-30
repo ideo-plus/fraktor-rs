@@ -3861,6 +3861,52 @@ PR #300 の設計の読み切り（890918a、Opus 5.5）と、DS41F の設計の
   同じ個体の 2 回目の再起動は 1 本と 242 本（どちらも決まった筋書きの `run` が毎回固定する。11.13.11）。`Creation`、`Recreation`、
   `Termination` の待ち、`post_restart` の失敗（`fatal`）、escalation の張本人、suspend の数 2 以上は、20 手・1 万本で 0.81〜88.31%
 
+**#349 追試（基点 4217dd25、Quint 0.32.0）**
+
+通常の初期状態では失敗の予算も Restart の予算も 3。開始失敗と受信失敗は 1 回ずつ失敗の予算を使い、
+それぞれが生む判断は最大 1 回。親への escalation も失敗の予算を別に 1 回使う。兄弟や生存した子へ
+配る `Recreate` は新しい判断を生まない（そこで開始に失敗すれば、再び失敗の予算を使う）。
+したがって最後の許可を使った後に 4 回目の判断は起こせない。既存の計測用コピーで
+20 手・1,000 本、seed `0x349` を実行し、上記の 3 ラベルはいずれも 0 本、不変条件違反は 0 件だった。
+
+専用の初期化で Restart の許可だけを 1 にする。次の 2 本は通常の action で失敗を 2 回起こす。
+1 回目に残り 0 と `[Recreate]` を確認し、そのメッセージを処理してから 2 回目の Restart を要求する。
+
+| 決定的な run | 2 回目の判断で観測した状態 |
+| --- | --- |
+| `guardianRestartBudgetTest` | ガーディアンが p に `[Terminate]` を送り、処理後に p は Free、完了した再起動は 1 回。 |
+| `parentRestartBudgetTest` | p が c1 の Failed を all-for-one で判断し、c1 と健全な c2 の両方を toDie に記録。両方のキューが `[Terminate]`。 |
+
+原典の all-for-one は全員の許可がそろうと再起動し、拒否されると全員を stop する。
+one-for-one は当該の子について判断する。このモデルの予算は世界全体で共有するため、検査対象は許可切れ後の処理まで。
+子別の再試行履歴と許可を調べる順序は #333 が扱う。[Pekko v2.0.0 FaultHandling.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala#L554-L566)
+
+`handleCreate` の防御ガードは残し、`sys_createSkipped` は到達数に含めない。各 incarnation の `spawn` は
+fresh な状態に `Create` を 1 通だけ先頭に置く。継承した Suspend も、その後に届く Terminate も後ろに並ぶ。
+`runSysWith` は先頭を取り、Create は stash の対象外。開始のやり直しは Recreate から faultCreate / finishCreate を通り、
+新しい Create は送らない。したがって Fixed の通常経路で、処理済みまたは終了待ちの個体へ Create は届かない。
+[Pekko v2.0.0 ActorCell.scala](https://github.com/apache/pekko/blob/v2.0.0/actor/src/main/scala/org/apache/pekko/actor/ActorCell.scala#L661-L685)
+
+再現はリポジトリのルートで行う。
+
+```sh
+spec=crates/fraktor-actor/specs/actor_termination.qnt
+quint typecheck "$spec"
+quint test "$spec" --seed=0x349 --max-samples=1
+python3 scripts/quint_actor_termination_evidence.py witnesses --steps 20 --samples 1000 --seed 0x349
+```
+
+既存 72 本と追加 2 本がすべて成功した。以下は仕様の写しを毎回元に戻し、上の test コマンドに
+対象の `--match=guardianRestartBudgetTest` または `--match=parentRestartBudgetTest` を付けた結果。
+4 件とも期待値違反 QNT508 で終了コード 1 になった。
+
+| 写しに加えた変更 | 失敗した run |
+| --- | --- |
+| rootDecideNow の許可切れで Terminate を Recreate に変更 | guardianRestartBudgetTest |
+| handleFailed の許可切れで stopAll を x0 に変更 | parentRestartBudgetTest |
+| ガーディアンの許可切れ後の期待キューを [Recreate] に変更 | guardianRestartBudgetTest |
+| 親の許可切れ後、健全な c2 の期待キューを [Recreate] に変更 | parentRestartBudgetTest |
+
 **(c) 状態と action と本番の対応**（本番の行は 644ba80 の `crates/fraktor-actor/src/kernel/executor/executor_value.rs`。別のファイルは名前を書く。`actor_cell.rs` と `dispatch/mailbox.rs` は 890918a から変わっていない）：
 
 | モデル | 本番 |
