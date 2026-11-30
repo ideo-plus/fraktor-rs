@@ -43,9 +43,22 @@ enum ReporterThreadState {
   Finished,
 }
 
+/// The snapshot of a report-and-clear, published for lookups while the
+/// report is in flight.
+struct ReportCandidate {
+  snapshot: Arc<BTreeMap<String, Metric>>,
+}
+
+/// The registration state: the current metrics and the in-flight report
+/// snapshots that [`MetricsKit::average_gauge`] may use.
+struct RegistryState {
+  metrics: BTreeMap<String, Metric>,
+  candidates: Vec<ReportCandidate>,
+}
+
 /// The state a [`MetricsKit`] and its scheduled report thread share.
 struct MetricsKitShared {
-  registry: Mutex<BTreeMap<String, Metric>>,
+  registry: Mutex<RegistryState>,
   output: Mutex<Box<dyn Write + Send>>,
   console_reporter: Option<ConsoleReporter>,
   scheduled_report_interval: Duration,
@@ -59,7 +72,7 @@ impl MetricsKitShared {
   /// Prints the registered metrics once, if a reporter is running.
   /// Without a reporter, printing nothing counts as success.
   fn report_once(&self) -> Result<(), ReportFailure> {
-    let snapshot = self.registry.lock().expect("registry lock").clone();
+    let snapshot = self.registry.lock().expect("registry lock").metrics.clone();
     self.report_snapshot(&snapshot)
   }
 
@@ -73,25 +86,43 @@ impl MetricsKitShared {
     reporter.report_classified(snapshot, &mut *output)
   }
 
-  /// Takes the registered metrics out of the registry and returns them.
+  /// Takes the registered metrics out of the registry and publishes the
+  /// snapshot for [`MetricsKit::average_gauge`] until the report ends.
   /// Metrics registered after the take stay registered.
-  fn take_metrics(&self) -> BTreeMap<String, Metric> {
-    let mut registry = self.registry.lock().expect("registry lock");
-    std::mem::take(&mut registry)
+  fn take_metrics_for_report(&self) -> Arc<BTreeMap<String, Metric>> {
+    let mut state = self.registry.lock().expect("registry lock");
+    let snapshot = Arc::new(std::mem::take(&mut state.metrics));
+    state.candidates.push(ReportCandidate { snapshot: Arc::clone(&snapshot) });
+    snapshot
   }
 
-  /// Puts back metrics taken out by [`Self::take_metrics`], except keys
-  /// that were registered again in the meantime.
-  fn restore_metrics(&self, snapshot: BTreeMap<String, Metric>) {
-    let mut registry = self.registry.lock().expect("registry lock");
-    for (key, metric) in snapshot {
-      registry.entry(key).or_insert(metric);
+  /// Puts back metrics taken out for a failed report, except keys that
+  /// were registered again in the meantime, and removes only that
+  /// report's candidate.
+  fn fail_report(&self, snapshot: &Arc<BTreeMap<String, Metric>>) {
+    let mut state = self.registry.lock().expect("registry lock");
+    for (key, metric) in snapshot.iter() {
+      state.metrics.entry(key.clone()).or_insert_with(|| metric.clone());
     }
+    Self::remove_candidate(&mut state, snapshot);
   }
 
-  /// Removes every metric present when the registry lock is taken.
+  /// Removes every current metric and every candidate published so far.
   fn clear_metrics(&self) {
-    self.registry.lock().expect("registry lock").clear();
+    let mut state = self.registry.lock().expect("registry lock");
+    state.metrics.clear();
+    state.candidates.clear();
+  }
+
+  /// Removes `snapshot` from the published candidates.
+  fn discard_candidate(&self, snapshot: &Arc<BTreeMap<String, Metric>>) {
+    let mut state = self.registry.lock().expect("registry lock");
+    Self::remove_candidate(&mut state, snapshot);
+  }
+
+  /// Removes `snapshot` from `state` without touching the current metrics.
+  fn remove_candidate(state: &mut RegistryState, snapshot: &Arc<BTreeMap<String, Metric>>) {
+    state.candidates.retain(|candidate| !Arc::ptr_eq(&candidate.snapshot, snapshot));
   }
 
   /// Stops the scheduled report thread, if any. Every caller waits until
@@ -129,6 +160,39 @@ impl MetricsKitShared {
           return;
         },
       }
+    }
+  }
+}
+
+/// Removes a report's lookup candidate when the report unwinds before
+/// its outcome is known, such as when the writer panics or the output
+/// lock is poisoned.
+struct ReportLookup<'a> {
+  shared: &'a MetricsKitShared,
+  snapshot: Arc<BTreeMap<String, Metric>>,
+  finished: bool,
+}
+
+impl ReportLookup<'_> {
+  /// Finishes the report successfully: clears the current metrics and
+  /// every candidate published so far.
+  fn succeeded(mut self) {
+    self.shared.clear_metrics();
+    self.finished = true;
+  }
+
+  /// Finishes the report after a failure: restores its metrics except
+  /// keys registered again, and removes only its own candidate.
+  fn failed(mut self) {
+    self.shared.fail_report(&self.snapshot);
+    self.finished = true;
+  }
+}
+
+impl Drop for ReportLookup<'_> {
+  fn drop(&mut self) {
+    if !self.finished {
+      self.shared.discard_candidate(&self.snapshot);
     }
   }
 }
@@ -219,7 +283,7 @@ impl MetricsKit {
   pub fn with_output(settings: MetricsKitSettings, output: Box<dyn Write + Send>) -> Self {
     let has_console = settings.reporters.iter().any(|kind| matches!(kind, MetricsReporterKind::Console));
     let shared = Arc::new(MetricsKitShared {
-      registry: Mutex::new(BTreeMap::new()),
+      registry: Mutex::new(RegistryState { metrics: BTreeMap::new(), candidates: Vec::new() }),
       output: Mutex::new(output),
       console_reporter: has_console.then(|| ConsoleReporter::new(settings.console.verbose)),
       scheduled_report_interval: settings.console.scheduled_report_interval,
@@ -251,25 +315,52 @@ impl MetricsKit {
   ///
   /// Mirrors `registeredMetrics`.
   pub fn registered_metrics(&self) -> BTreeMap<String, Metric> {
-    self.shared.registry.lock().expect("registry lock").clone()
+    self.shared.registry.lock().expect("registry lock").metrics.clone()
   }
 
   /// Returns the averaging gauge under `key`, registering it if absent.
+  ///
+  /// A current registration with an exactly equal key takes precedence:
+  /// a gauge is shared, while another kind returns
+  /// [`MetricsError::KindConflict`].
+  ///
+  /// Without a current registration, the candidates published by
+  /// [`MetricsKit::report_and_clear_metrics`] are read newest first. The
+  /// first candidate with an exactly equal key string is used: a gauge is
+  /// shared without being added back to the current registry, while
+  /// another kind ends the search and a new gauge is registered. With no
+  /// exact match, a new gauge is registered as well.
+  ///
+  /// A successful report-and-clear or an explicit
+  /// [`MetricsKit::clear_metrics`] invalidates every candidate published
+  /// up to that point. For example, after an earlier report succeeds, a
+  /// later report's candidate is no longer used for lookups even while
+  /// that later report is still writing its output.
   ///
   /// # Errors
   ///
   /// Returns [`MetricsError::KindConflict`] when `key` holds another kind.
   pub fn average_gauge(&self, key: &MetricKey) -> Result<AveragingGauge, MetricsError> {
-    let mut registry = self.shared.registry.lock().expect("registry lock");
-    match registry.get(key.as_str()) {
+    let mut state = self.shared.registry.lock().expect("registry lock");
+    match state.metrics.get(key.as_str()) {
       | Some(Metric::AveragingGauge(gauge)) => Ok(gauge.clone()),
       | Some(existing) => {
         let candidate = Metric::AveragingGauge(AveragingGauge::new());
         Err(kind_conflict(key, existing, &candidate, "AveragingGauge"))
       },
       | None => {
+        for candidate in state.candidates.iter().rev() {
+          // Only the same key string counts. A differently spelled key
+          // that flattens to the same string when rebuilt with
+          // `MetricKey::from_string` is a distinct gauge.
+          match candidate.snapshot.get(key.as_str()) {
+            | Some(Metric::AveragingGauge(gauge)) => return Ok(gauge.clone()),
+            | Some(_) => break,
+            | None => {},
+          }
+        }
         let gauge = AveragingGauge::new();
-        registry.insert(key.as_str().to_owned(), Metric::AveragingGauge(gauge.clone()));
+        state.metrics.insert(key.as_str().to_owned(), Metric::AveragingGauge(gauge.clone()));
         Ok(gauge)
       },
     }
@@ -283,8 +374,8 @@ impl MetricsKit {
   /// Returns [`MetricsError::KindConflict`] when `key` holds another kind.
   pub fn timed_with_known_ops<T>(&self, key: &MetricKey, ops: i64, run: impl FnOnce() -> T) -> Result<T, MetricsError> {
     let timer = {
-      let mut registry = self.shared.registry.lock().expect("registry lock");
-      match registry.get(key.as_str()) {
+      let mut state = self.shared.registry.lock().expect("registry lock");
+      match state.metrics.get(key.as_str()) {
         | Some(Metric::KnownOpsInTimespanTimer(timer)) => timer.clone(),
         | Some(existing) => {
           let candidate = Metric::KnownOpsInTimespanTimer(crate::metrics_kit::KnownOpsInTimespanTimer::new(ops));
@@ -292,7 +383,7 @@ impl MetricsKit {
         },
         | None => {
           let timer = crate::metrics_kit::KnownOpsInTimespanTimer::new(ops);
-          registry.insert(key.as_str().to_owned(), Metric::KnownOpsInTimespanTimer(timer.clone()));
+          state.metrics.insert(key.as_str().to_owned(), Metric::KnownOpsInTimespanTimer(timer.clone()));
           timer
         },
       }
@@ -318,8 +409,8 @@ impl MetricsKit {
     unit: &str,
   ) -> Result<HdrHistogram, MetricsError> {
     let derived_key = key.child("hdr-histogram");
-    let mut registry = self.shared.registry.lock().expect("registry lock");
-    match registry.get(derived_key.as_str()) {
+    let mut state = self.shared.registry.lock().expect("registry lock");
+    match state.metrics.get(derived_key.as_str()) {
       | Some(Metric::HdrHistogram(histogram)) => Ok(histogram.clone()),
       | Some(existing) => {
         let candidate =
@@ -328,7 +419,7 @@ impl MetricsKit {
       },
       | None => {
         let histogram = HdrHistogram::new(highest_trackable_value, number_of_significant_value_digits, unit)?;
-        registry.insert(derived_key.as_str().to_owned(), Metric::HdrHistogram(histogram.clone()));
+        state.metrics.insert(derived_key.as_str().to_owned(), Metric::HdrHistogram(histogram.clone()));
         Ok(histogram)
       },
     }
@@ -343,17 +434,17 @@ impl MetricsKit {
   pub fn measure_file_descriptors(&self, key: &MetricKey) -> Result<(), MetricsError> {
     let prefix = key.child("file-descriptors");
     let gauges = FileDescriptorMetricSet::new().gauges();
-    let mut registry = self.shared.registry.lock().expect("registry lock");
+    let mut state = self.shared.registry.lock().expect("registry lock");
     for (name, _) in &gauges {
       let derived_key = prefix.child(name);
-      if registry.contains_key(derived_key.as_str()) {
+      if state.metrics.contains_key(derived_key.as_str()) {
         return Err(MetricsError::InvalidArgument {
           reason: format!("key {} is already registered", derived_key.as_str()),
         });
       }
     }
     for (name, gauge) in gauges {
-      registry.insert(prefix.child(name).as_str().to_owned(), Metric::FileDescriptorGauge(gauge));
+      state.metrics.insert(prefix.child(name).as_str().to_owned(), Metric::FileDescriptorGauge(gauge));
     }
     Ok(())
   }
@@ -391,10 +482,11 @@ impl MetricsKit {
   ///
   /// Mirrors `reportAndClearMetrics`.
   pub fn report_and_clear_metrics(&self) {
-    let snapshot = self.shared.take_metrics();
+    let snapshot = self.shared.take_metrics_for_report();
+    let lookup = ReportLookup { shared: self.shared.as_ref(), snapshot: Arc::clone(&snapshot), finished: false };
     match self.shared.report_snapshot(&snapshot) {
-      | Ok(()) => self.shared.clear_metrics(),
-      | Err(_) => self.shared.restore_metrics(snapshot),
+      | Ok(()) => lookup.succeeded(),
+      | Err(_) => lookup.failed(),
     }
   }
 
@@ -402,7 +494,7 @@ impl MetricsKit {
   ///
   /// Mirrors `clearMetrics()`.
   pub fn clear_metrics(&self) {
-    self.shared.registry.lock().expect("registry lock").clear();
+    self.shared.clear_metrics();
   }
 
   /// Stops the scheduled reports and waits until the reporter thread has
