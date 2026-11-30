@@ -203,7 +203,7 @@ fn creates_only_one_instance_from_within_the_same_message_invocation() {
   maker.tell("go", sender(&spec));
   let report: String = probe.expect_msg_type();
   assert!(report.starts_with("one|"), "unexpected report: {report}");
-  assert!(report.contains("Actor name [duplicate] is not unique!"), "unexpected report: {report}");
+  assert!(report.contains("actor name [duplicate] is not unique!"), "unexpected report: {report}");
 
   // Only one child remains: resolving its path returns the first child.
   let child_path_text = report.split('|').nth(1).expect("the report carries the child path").to_string();
@@ -250,7 +250,7 @@ fn rejects_malformed_actor_names_with_suitable_messages() {
   let created = system.actor_of_named(Props::empty(), "valid-name").expect("a valid name is accepted");
   assert_eq!(created.path().name(), "valid-name");
   let taken = system.actor_of_named(Props::empty(), "valid-name").expect_err("a taken name is refused");
-  assert!(taken.to_string().contains("Actor name [valid-name] is not unique!"), "unexpected message: {taken}");
+  assert!(taken.to_string().contains("actor name [valid-name] is not unique!"), "unexpected message: {taken}");
   spec.terminate();
 }
 
