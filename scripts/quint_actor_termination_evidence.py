@@ -190,10 +190,14 @@ def run_one_test(path, name):
 def check_controls(spec, work, args):
     rows = []
     for name, body in runs_of(spec):
-        mode = re.search(r"initWith\((\w+), ", body).group(1)
+        initializer = re.match(r"\s*initWith(?:RestartBudget)?\(\s*(\w+)\s*,", body)
+        if initializer is None:
+            raise SpotError(f"unrecognized initializer for {name}")
+        mode = initializer.group(1)
         if mode == "Fixed":
             continue
-        fixed_body = re.sub(r"initWith\(\w+, ", "initWith(Fixed, ", body, count=1)
+        start, end = initializer.span(1)
+        fixed_body = body[:start] + "Fixed" + body[end:]
         path = write_copy(work, f"control_{name}", edit(spec, body, fixed_body))
         passed, _ = run_one_test(path, name)
         expect_pass = name in BOUNDARY_RUNS or name in PINS_ONLY_RUNS

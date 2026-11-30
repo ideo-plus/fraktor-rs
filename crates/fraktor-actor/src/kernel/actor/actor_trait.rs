@@ -97,6 +97,13 @@ pub trait Actor: Send {
   /// override must build its strategy from the fields the recipe set, not from
   /// state `pre_start` installs. The default is
   /// `SupervisorStrategy.default_strategy`.
+  ///
+  /// Children created without an explicit strategy inherit this strategy.
+  /// For a child created with an explicit strategy, that strategy alone
+  /// decides when this actor has a recorded parent. For an actor created
+  /// at the top level by the system, see the order of strategies on
+  /// [`ActorContext::actor_of_with_strategy`]. This hook governs children;
+  /// this actor's own failure is decided by its supervisor.
   fn supervisor_strategy(&self) -> SupervisorStrategy {
     SupervisorStrategy::default_strategy()
   }
