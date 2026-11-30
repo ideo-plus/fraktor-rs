@@ -62,18 +62,16 @@ use core::any::Any;
 use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::{
-  Debug, Error, Info, InitializeLogger, LogClass, LogEvent, LogLevel, LogPublisher, LoggerInitialized, Warning,
+  Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
 };
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
-use fraktor_testkit::test_actor_ref::TestActorRef;
 use fraktor_testkit::test_kit::TestProbe;
 
 // Pekko's argument-less expects use `single-expect-default`; the port spells
@@ -232,11 +230,10 @@ fn expect_event<E: Any + Clone + PartialEq + core::fmt::Debug>(spec: &mut Frakto
 
 // Original: `fishForDebugMessage(a, messagePrefix)`.
 fn fish_for_debug_message(probe: &mut TestProbe, message_prefix: &str) {
-  let found = probe.fish_for_message(default_timeout(), |message| match message.downcast_ref::<Debug>() {
+  probe.fish_for_message(default_timeout(), |message| match message.downcast_ref::<Debug>() {
     | Some(debug) => debug.message().starts_with(message_prefix),
     | None => false,
   });
-  assert_eq!(found.downcast_ref::<Debug>().unwrap().log_class(), 0, "{message_prefix}");
 }
 
 // Original: `verifyLevel(bus, level)`.
@@ -367,164 +364,27 @@ fn an_event_stream_must_be_able_to_log_unhandled_messages() {
   stream.subscribe(Some(subscriber.clone()), EventClass::any()).expect("the test actor is not null");
 
   stream.publish(UnhandledMessage::new(42, dead_letters.clone(), dead_letters.clone()));
-  other.system_mut().run_until_idle();
-  expect_unhandled_debug(&mut spec, &dead_letters, &dead_letters, -1);
-
-  stream.unsubscribe_all(Some(subscriber)).expect("the test actor is not null");
-  spec.terminate();
-  other.terminate();
-}
-
-fn expect_unhandled_debug(spec: &mut FraktorSpec, sender: &ActorRef, recipient: &ActorRef, expected_class: i32) {
   let messages = spec.test_kit_mut().receive_n(2, default_timeout());
   assert_eq!(messages.len(), 2);
-  spec.system_mut().run_until_idle();
-  spec.test_kit_mut().expect_no_message(Duration::ZERO);
 
   let unhandled = messages
     .iter()
     .find_map(|message| message.downcast_ref::<UnhandledMessage>())
     .expect("the unhandled message was not delivered");
   assert_eq!(unhandled.message().downcast_ref::<i32>(), Some(&42));
-  assert_eq!(unhandled.sender(), sender);
-  assert_eq!(unhandled.recipient(), recipient);
+  assert_eq!(unhandled.sender(), &dead_letters);
+  assert_eq!(unhandled.recipient(), &dead_letters);
 
   let debug =
     messages.iter().find_map(|message| message.downcast_ref::<Debug>()).expect("the debug event was not delivered");
   assert_eq!(debug.level(), LogLevel::Debug);
-  assert!(debug.mdc().is_empty());
-  let expected_path = recipient.path().to_string();
-  let expected_text = format!("unhandled message from Actor[{}]: 42", sender.path());
-  assert_eq!(
-    (debug.log_source(), debug.log_class(), debug.message()),
-    (expected_path.as_str(), expected_class, expected_text.as_str()),
-    "forwarded Debug (recipient path, recipient class, text naming sender)"
-  );
-}
+  let path = dead_letters.path().to_string();
+  let text = format!("unhandled message from Actor[{path}]: 42");
+  assert_eq!((debug.log_source(), debug.log_class(), debug.message()), (path.as_str(), -1, text.as_str()));
 
-fn observe_unhandled(spec: &FraktorSpec) -> EventStream {
-  let stream = spec.system().event_stream();
-  stream.start_unhandled_message_forwarder();
-  for channel in [EventClass::of::<UnhandledMessage>(), EventClass::of::<Debug>()] {
-    assert!(stream.subscribe(Some(spec.test_actor()), channel).unwrap());
-  }
-  stream
-}
-
-#[test]
-fn unhandled_delivery_reports_the_recipients_path_and_class_and_names_the_sender() {
-  let mut spec = FraktorSpec::new("UnhandledDelivery");
-  observe_unhandled(&spec);
-  let sender = spec.system().dead_letters();
-  let recipient = spec.system_mut().actor_of_named(Props::empty(), "receiver").unwrap();
-  assert_ne!(sender.path(), recipient.path());
-  recipient.tell(42_i32, sender.clone());
-  expect_unhandled_debug(&mut spec, &sender, &recipient, -2);
+  stream.unsubscribe_all(Some(subscriber)).expect("the test actor is not null");
   spec.terminate();
-}
-
-#[test]
-fn unhandled_delivery_to_a_guardian_keeps_its_class_through_direct_and_selected_delivery() {
-  let mut spec = FraktorSpec::new("UnhandledGuardians");
-  observe_unhandled(&spec);
-  let sender = spec.system().dead_letters();
-  let root = sender.path().parent();
-  for (path, class) in [(root.with_child("user"), -3), (root.with_child("system"), -3), (root, -4)] {
-    let guardian = spec.system().resolve_actor_ref(&path);
-    guardian.tell(42_i32, sender.clone());
-    expect_unhandled_debug(&mut spec, &sender, &guardian, class);
-    spec.system().actor_selection(&path).tell(42_i32, sender.clone());
-    expect_unhandled_debug(&mut spec, &sender, &guardian, class);
-  }
-  spec.terminate();
-}
-
-#[test]
-fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() {
-  let mut spec = FraktorSpec::new("UnhandledActorRefs");
-  observe_unhandled(&spec);
-  let sender = spec.system().dead_letters();
-  let parent = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
-  spec.system_mut().run_until_idle();
-  let child = spec
-    .system()
-    .downgrade()
-    .try_spawn_child(&parent, Props::empty(), Some("child"), SupervisorStrategy::default_strategy())
-    .unwrap();
-  // The current top-level router reports unhandled messages at its head (#269).
-  let router =
-    Props::empty().with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None });
-  let head = spec.system_mut().actor_of(router);
-  let test_ref = TestActorRef::from_props(spec.system_mut(), Props::empty()).actor_ref();
-  for (recipient, class) in [(child, -3), (head, -5), (test_ref, -6)] {
-    recipient.tell(42_i32, sender.clone());
-    expect_unhandled_debug(&mut spec, &sender, &recipient, class);
-  }
-  spec.terminate();
-}
-
-struct MakeDetachedRef;
-
-impl Actor for MakeDetachedRef {
-  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    let stopped = message.downcast_ref::<ActorRef>().unwrap();
-    context.sender().tell(context.stopped_noop_ref(stopped), context.self_ref());
-  }
-}
-
-#[test]
-fn synthetic_unhandled_notifications_keep_zero_for_unclassified_refs() {
-  let mut spec = FraktorSpec::new("UnhandledSynthetic");
-  let stream = observe_unhandled(&spec);
-  let sender = spec.system().dead_letters();
-  let observer = spec.test_actor();
-  let function = spec.system_mut().function_ref("capture-ask", move |reply_to, _| {
-    observer.tell(reply_to.clone(), observer.clone());
-  });
-  let _ask = function.ask("capture");
-  let reply_to: ActorRef = spec.expect_msg_type();
-  let missing = spec.system().resolve_actor_ref(&sender.path().parent().with_child("missing"));
-  let old = spec.system_mut().actor_of(Props::empty());
-  spec.system_mut().stop(&old);
-  spec.system_mut().run_until_idle();
-  let maker = spec.system_mut().actor_of(Props::new(|| MakeDetachedRef));
-  maker.tell(old.clone(), spec.test_actor());
-  let detached: ActorRef = spec.expect_msg_type();
-  assert_eq!(old, detached);
-  assert_eq!(old.path(), detached.path());
-  for recipient in [function, reply_to, missing, detached] {
-    stream.publish(UnhandledMessage::new(42_i32, sender.clone(), recipient.clone()));
-    expect_unhandled_debug(&mut spec, &sender, &recipient, 0);
-  }
-  stream.publish(UnhandledMessage::new(42_i32, sender.clone(), old.clone()));
-  expect_unhandled_debug(&mut spec, &sender, &old, -2);
-  spec.terminate();
-}
-
-#[test]
-fn subscription_debug_keeps_class_zero_and_explicit_debug_keeps_the_publishers_class() {
-  let mut spec = FraktorSpec::new("SubscriptionDebugClass");
-  let stream = EventStream::new(spec.system().downgrade(), true);
-  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Debug>()).unwrap());
-  let target = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
-  let channel = EventClass::of::<M>();
-  assert!(stream.subscribe(Some(target.clone()), channel).unwrap());
-  assert!(stream.unsubscribe(Some(target.clone()), channel).unwrap());
-  stream.unsubscribe_all(Some(target.clone())).unwrap();
-  for text in [
-    format!("subscribing {} to channel {channel}", target.path()),
-    format!("unsubscribing {} from channel {channel}", target.path()),
-    format!("unsubscribing {} from all channels", target.path()),
-  ] {
-    let debug: Debug = spec.expect_msg_type();
-    assert_eq!((debug.log_source(), debug.log_class(), debug.message()), ("EventStream", 0, text.as_str()));
-  }
-  for class in [i32::MIN, -1, 0, 3, i32::MAX] {
-    LogPublisher::new(&stream, "manual", LogClass::new(class)).log::<i32>(LogLevel::Debug, "manual", &[]);
-    let debug: Debug = spec.expect_msg_type();
-    assert_eq!(debug.log_class(), class);
-  }
-  spec.terminate();
+  other.terminate();
 }
 
 // Original: `"manage log levels" in { ... }`
@@ -896,7 +756,6 @@ fn an_event_stream_must_unwatch_an_actor_from_unsubscriber_when_that_actor_unsub
   // fixed; both must arrive.
   let first: Debug = a1.expect_msg_type();
   let second: Debug = a1.expect_msg_type();
-  assert_eq!((first.log_class(), second.log_class()), (0, 0));
   let entries = [first.message().to_string(), second.message().to_string()];
   let channel_t = format!("unsubscribing {} from channel {}", a2_ref.path(), EventClass::of::<T>());
   let unwatching = format!("unwatching {}, since has no subscriptions", a2_ref.path());

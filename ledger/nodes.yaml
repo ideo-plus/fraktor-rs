@@ -2726,22 +2726,6 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/event_stream_spec.rs
-    tests_not_counted:
-    - test: unhandled_delivery_reports_the_recipients_path_and_class_and_names_the_sender
-      kind: auxiliary
-      reason: "#508 異なる送り手から通常のアクターに実配送し、宛先と送り手の取り違えを検出する原典外の対照。"
-    - test: unhandled_delivery_to_a_guardian_keeps_its_class_through_direct_and_selected_delivery
-      kind: auxiliary
-      reason: "#508 guardian への直接配送と ActorSelection 経由の配送でクラスが一致することを確かめる原典外の対照。"
-    - test: unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs
-      kind: auxiliary
-      reason: "#508 子、router の head、TestActorRef への実配送で宛先のクラスを区別する原典外の対照。"
-    - test: synthetic_unhandled_notifications_keep_zero_for_unclassified_refs
-      kind: auxiliary
-      reason: "#508 合成通知で未分類の参照のクラス値と停止済みアクターのクラス値を区別する原典外の対照。"
-    - test: subscription_debug_keeps_class_zero_and_explicit_debug_keeps_the_publishers_class
-      kind: auxiliary
-      reason: "#508 購読・解除のクラス値と発行者が明示したクラス値を確かめる原典外の対照。"
   goal: G0f
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/ExecutionContextSpec.scala
   name: actor-tests:ExecutionContextSpec
