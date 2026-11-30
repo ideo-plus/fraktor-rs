@@ -727,44 +727,71 @@ fn failed_transition_preserves_its_single_timer() {
   check_transition_timer(true, false);
 }
 
-// #392: the executor is already borrowed throughout receive. Joining inside
-// receive keeps that borrow live until the call on the other thread finishes.
 struct StateWriter {
-  target: Arc<TestFsmRef<i32, ()>>,
+  target: Arc<TestFsmRef<u8, u32>>,
   concurrent: bool,
-  observed: Log,
+  transition_thread: Arc<Mutex<Option<std::thread::ThreadId>>>,
+  returned: Arc<Mutex<bool>>,
 }
 
 impl Actor for StateWriter {
   fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
-    let write = || catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(1), None, None))).err().map(panic_text);
-    let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(write).join().unwrap()) } else { write() };
-    self.observed.lock().unwrap().extend(result);
+    let write = || {
+      self.target.set_state(Some(2), Some(41), None);
+      assert_eq!(*self.transition_thread.lock().unwrap(), Some(std::thread::current().id()));
+      assert_eq!((self.target.state_name(), self.target.state_data()), (2, 41));
+      self.target.start_single_timer("pending", Message::new("tick"), Duration::from_secs(60));
+      assert!(self.target.is_timer_active("pending"));
+      self.target.cancel_timer("pending");
+      assert!(!self.target.is_timer_active("pending"));
+      *self.returned.lock().unwrap() = true;
+    };
+    if self.concurrent {
+      std::thread::scope(|scope| scope.spawn(write).join().unwrap());
+    } else {
+      write();
+    }
   }
 }
 
 fn check_writer_during_receive(concurrent: bool) {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let target = Arc::new(TestFsmRef::new(spec.system_mut(), timer_fsm));
-  let observed = Log::default();
-  let log = observed.clone();
+  let transition_thread = Arc::new(Mutex::new(None));
+  let captured = transition_thread.clone();
+  let target = Arc::new(TestFsmRef::new(spec.system_mut(), move || {
+    let mut machine = Fsm::new();
+    machine.start_with(1, 0);
+    for state in [1, 2] {
+      machine.when(state, |_, _, _, _| Some(FsmState::stay()));
+    }
+    let thread = captured.clone();
+    machine.on_transition(move |_, from, to| {
+      if (*from, *to) == (1, 2) {
+        *thread.lock().unwrap() = Some(std::thread::current().id());
+      }
+    });
+    machine
+  }));
+  let returned = Arc::new(Mutex::new(false));
+  let observed = returned.clone();
   let actor = spec.system_mut().actor_of(Props::new(move || StateWriter {
     target: target.clone(),
     concurrent,
-    observed: log.clone(),
+    transition_thread: transition_thread.clone(),
+    returned: observed.clone(),
   }));
   actor.tell("write", spec.system().dead_letters());
   spec.system_mut().run_until_idle();
-  assert_eq!(*observed.lock().unwrap(), ["already borrowed: re-entrant or concurrent use"]);
+  assert!(*returned.lock().unwrap(), "the caller did not complete the transition and timer operations");
 }
 
 #[test]
-fn set_state_during_receive_reports_reentry() {
+fn idle_fsm_controls_return_to_the_calling_receive() {
   check_writer_during_receive(false);
 }
 
 #[test]
-fn set_state_while_another_thread_runs_receive_reports_contention() {
+fn idle_fsm_controls_run_on_the_joined_thread() {
   check_writer_during_receive(true);
 }
 

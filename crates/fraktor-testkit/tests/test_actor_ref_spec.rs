@@ -735,3 +735,274 @@ fn allows_creation_with_a_specified_supervisor_and_a_name_from_props() {
   assert_eq!(supervisor, parent_ref);
   spec.terminate();
 }
+
+struct History(Vec<u8>);
+
+impl Actor for History {
+  fn receive(&mut self, ctx: &mut ActorContext<'_>, message: Message) {
+    if message == "restart" {
+      panic!("restart history");
+    }
+    if let Some(n) = message.downcast_ref::<u8>() {
+      self.0.push(*n);
+      ctx.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs((*n).into())));
+    }
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new(self.0.clone()))
+  }
+}
+
+struct HistoryReader {
+  target: Arc<TestActorRef>,
+  concurrent: bool,
+  result: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl Actor for HistoryReader {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    let read = || self.target.underlying_snapshot::<Vec<u8>>();
+    let history = if self.concurrent { std::thread::scope(|s| s.spawn(read).join().unwrap()) } else { read() };
+    *self.result.lock().unwrap() = Some(history);
+  }
+}
+
+fn check_snapshot_after_restart(concurrent: bool) {
+  use std::sync::atomic::{AtomicU8, Ordering};
+
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let generation = AtomicU8::new(1);
+  let target =
+    Arc::new(TestActorRef::new(spec.system_mut(), move || History(vec![generation.fetch_add(1, Ordering::SeqCst)])));
+  let sender = spec.system().dead_letters();
+  target.tell(41u8, sender.clone());
+  spec.system_mut().run_until_idle();
+  assert_eq!(target.underlying_snapshot::<Vec<u8>>(), [1, 41]);
+  target.tell("restart", sender.clone());
+  spec.system_mut().run_until_idle();
+  target.tell(23u8, sender.clone());
+  spec.system_mut().run_until_idle();
+  let result = Arc::new(Mutex::new(None));
+  let observed = result.clone();
+  let reader = spec.system_mut().actor_of(Props::new(move || HistoryReader {
+    target: target.clone(),
+    concurrent,
+    result: observed.clone(),
+  }));
+  reader.tell("read", sender);
+  spec.system_mut().run_until_idle();
+  assert_eq!(*result.lock().unwrap(), Some(vec![2, 23]));
+}
+
+#[test]
+fn idle_actor_read_during_receive_observes_restarted_instance() {
+  check_snapshot_after_restart(false);
+}
+
+#[test]
+fn idle_actor_read_from_joined_thread_observes_restarted_instance() {
+  check_snapshot_after_restart(true);
+}
+
+#[test]
+fn timeout_read_returns_only_the_last_delivered_setting() {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  struct Setter {
+    deliveries: Arc<Mutex<Vec<u8>>>,
+    probes:     Arc<AtomicUsize>,
+  }
+  impl Actor for Setter {
+    fn receive(&mut self, ctx: &mut ActorContext<'_>, msg: Message) {
+      if msg == "restart" {
+        panic!("restart timeout setter");
+      }
+      if msg == "clear" {
+        ctx.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
+        return;
+      }
+      let seconds = *msg.downcast_ref::<u8>().unwrap();
+      self.deliveries.lock().unwrap().push(seconds);
+      ctx.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(seconds.into())));
+    }
+
+    fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+      self.probes.fetch_add(1, Ordering::SeqCst);
+      None
+    }
+  }
+
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let deliveries = Arc::new(Mutex::new(Vec::new()));
+  let probes = Arc::new(AtomicUsize::new(0));
+  let target = TestActorRef::new(spec.system_mut(), {
+    let deliveries = deliveries.clone();
+    let probes = probes.clone();
+    move || Setter { deliveries: deliveries.clone(), probes: probes.clone() }
+  });
+  target.tell(23u8, spec.system().dead_letters());
+  target.receive(41u8);
+  assert_eq!(*deliveries.lock().unwrap(), [41]);
+  let before = probes.load(Ordering::SeqCst);
+  let setting = target.receive_timeout();
+  assert_eq!(
+    (setting, deliveries.lock().unwrap().clone(), probes.load(Ordering::SeqCst) - before),
+    (ReceiveTimeoutSetting::Finite(Duration::from_secs(41)), vec![41], 0)
+  );
+  spec.system_mut().run_until_idle();
+  assert_eq!(*deliveries.lock().unwrap(), [41, 23]);
+  assert_eq!(target.receive_timeout(), ReceiveTimeoutSetting::Finite(Duration::from_secs(23)));
+  spec.system_mut().run_until_idle();
+  target.receive("clear");
+  assert_eq!(target.receive_timeout(), ReceiveTimeoutSetting::Undefined);
+  target.receive(11u8);
+  target.tell("restart", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(target.receive_timeout(), ReceiveTimeoutSetting::Undefined);
+  spec.system_mut().run_until_idle();
+  assert_eq!(probes.load(Ordering::SeqCst), before);
+  spec.system_mut().stop(&target.actor_ref());
+  spec.system_mut().run_until_idle();
+  let cause = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| target.receive_timeout())).unwrap_err();
+  assert_eq!(cause.downcast_ref::<&str>(), Some(&"underlying actor is terminated"));
+}
+
+struct StatusReader {
+  target:   Arc<TestActorRef>,
+  observed: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Actor for StatusReader {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    let terminated = self.target.is_terminated();
+    self.observed.lock().unwrap().push(terminated);
+  }
+}
+
+#[test]
+fn receive_can_read_the_targets_status_before_and_after_stop() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let target = Arc::new(TestActorRef::new(spec.system_mut(), || History(Vec::new())));
+  let reference = target.actor_ref();
+  let observed = Arc::new(Mutex::new(Vec::new()));
+  let log = observed.clone();
+  let reader =
+    spec.system_mut().actor_of(Props::new(move || StatusReader { target: target.clone(), observed: log.clone() }));
+  let sender = spec.system().dead_letters();
+  reader.tell("read", sender.clone());
+  spec.system_mut().run_until_idle();
+  spec.system_mut().stop(&reference);
+  spec.system_mut().run_until_idle();
+  reader.tell("read", sender);
+  spec.system_mut().run_until_idle();
+  assert_eq!(*observed.lock().unwrap(), [false, true]);
+}
+
+struct DirectCaller {
+  target:   Arc<TestActorRef>,
+  failures: Arc<Mutex<Vec<String>>>,
+}
+
+impl Actor for DirectCaller {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    let failure = std::thread::scope(|scope| scope.spawn(|| self.target.receive("restart")).join()).unwrap_err();
+    let text = failure.downcast_ref::<String>().map(String::as_str).or_else(|| failure.downcast_ref::<&str>().copied());
+    self.failures.lock().unwrap().push(text.unwrap().to_owned());
+  }
+}
+
+#[test]
+fn direct_receive_of_idle_target_propagates_its_failure_to_the_joined_caller() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let target = Arc::new(TestActorRef::new(spec.system_mut(), || History(Vec::new())));
+  let failures = Arc::new(Mutex::new(Vec::new()));
+  let log = failures.clone();
+  let caller =
+    spec.system_mut().actor_of(Props::new(move || DirectCaller { target: target.clone(), failures: log.clone() }));
+  caller.tell("call", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(*failures.lock().unwrap(), ["restart history"]);
+}
+
+#[test]
+fn termination_waits_for_a_direct_receive_with_no_queued_run() {
+  use std::sync::mpsc::{channel, Receiver, Sender};
+
+  struct Held {
+    entered: Sender<()>,
+    release: Arc<Mutex<Receiver<()>>>,
+  }
+  impl Actor for Held {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+      self.entered.send(()).unwrap();
+      let _ = self.release.lock().unwrap().recv();
+    }
+  }
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (entered, active) = channel();
+  let (release, wait) = channel();
+  let wait = Arc::new(Mutex::new(wait));
+  let target = TestActorRef::new(spec.system_mut(), move || Held { entered: entered.clone(), release: wait.clone() });
+  spec.system_mut().run_until_idle();
+  std::thread::scope(|scope| {
+    let run = scope.spawn(|| target.receive(1u8));
+    let release = release;
+    active.recv_timeout(Duration::from_secs(5)).unwrap();
+    spec.system_mut().terminate();
+    assert!(!spec.system().is_terminated());
+    release.send(()).unwrap();
+    run.join().unwrap();
+  });
+  assert!(spec.system().is_terminated());
+}
+
+#[test]
+fn scoped_context_and_an_independent_weak_caller_share_the_parent_strategy() {
+  use std::sync::mpsc::{channel, Receiver, Sender};
+
+  use fraktor_actor::kernel::supervision::SupervisorStrategy;
+
+  struct Parent {
+    ready:   Sender<()>,
+    release: Arc<Mutex<Receiver<()>>>,
+    child:   Sender<ActorRef>,
+  }
+  impl Actor for Parent {
+    fn receive(&mut self, ctx: &mut ActorContext<'_>, _: Message) {
+      std::thread::scope(|scope| {
+        scope.spawn(move || {
+          self.ready.send(()).unwrap();
+          if self.release.lock().unwrap().recv().is_ok() {
+            self.child.send(ctx.actor_of(Props::new(|| History(Vec::new())), "kid").unwrap()).unwrap();
+          }
+        });
+      });
+    }
+  }
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (ready, holding) = channel();
+  let (release, wait) = channel();
+  let (child, result) = channel();
+  let wait = Arc::new(Mutex::new(wait));
+  let target = TestActorRef::new(spec.system_mut(), move || Parent {
+    ready:   ready.clone(),
+    release: wait.clone(),
+    child:   child.clone(),
+  });
+  let parent = target.actor_ref();
+  let weak = spec.system().downgrade();
+  // The weak caller has no TLS registration for the receive on the other thread.
+  std::thread::scope(|scope| {
+    scope.spawn(|| target.receive("create"));
+    let release = release;
+    holding.recv_timeout(Duration::from_secs(5)).unwrap();
+    weak.register_supervisor_strategy(&parent, SupervisorStrategy::stopping_strategy());
+    release.send(()).unwrap();
+  });
+  let child = result.recv_timeout(Duration::from_secs(5)).unwrap();
+  assert_eq!(child.path().parent(), parent.path());
+  child.tell("restart", parent);
+  spec.system_mut().run_until_idle();
+  assert!(spec.system().is_actor_terminated(&child));
+}
