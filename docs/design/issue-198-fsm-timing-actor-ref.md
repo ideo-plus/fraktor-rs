@@ -1186,33 +1186,43 @@ case TimeoutMarker(gen) =>
 
 #### #378 の再現と設計案（#450、2026-11-30）
 
-通常の FSM 受信では、ハンドラが名前付きタイマを取り消してから panic すると、取消時点では期限前でも再起動後の個体が停止しうる。新規予約では監督応答を待った時間だけ初回の期限が遅れる。以下は fraktor `96210eb484c4bda845202f29b39deab66afccc0b` での実測と、Pekko v2.0.0 のソースとの照合である。
+通常の FSM 受信で期限前に名前付きタイマを取り消しても、失敗後の監督を待つ間に旧予約が発火し、再起動後の個体を停止させる。外側のハンドラが別アクターを同期受信させた場合は、成功したハンドラの元の個体も停止しうる。予約の初回期限には、操作から索引反映までの時間だけ遅れが生じる。以下は fraktor `96210eb484c4bda845202f29b39deab66afccc0b` 上の観測と、Pekko v2.0.0 のソースとの照合である。
 
 **原典の順序。** 同名を張り直すとき、Pekko は旧予約の `Cancellable` を取り消し、新しい世代のタイマを scheduler に渡してから名前の表を更新する。取消もその呼出し中に scheduler と表に届く。正の delay はその場で scheduler のキューに入る。実際の配送には tick と dispatcher の待ち時間がある。失敗した受信から親への `Failed` はその後で送られる。[FSM.scala の予約・取消](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/actor/FSM.scala#L596-L618)・[scheduler への投入](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/actor/LightArrayRevolverScheduler.scala#L223-L239)・[監督通知](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala#L215-L234)
 
 **現行の順序。** `FsmTimerState::{start,cancel}` はライブ表を変更し、`pending_ops` に操作を積む。Start が持つ時間は delay だけである。通常成功なら `apply_next` が flush する。状態関数で panic するとそこには戻らず、`Executor::invoke` は `cell.receive → exit_frame → receive_timeout_after → fire_due_timers → match outcome` の順に進む。実アクターが親の場合、失敗分岐は子の mailbox を suspend して親へ `Failed` を送り、親の判断が子へ `Recreate` または `Terminate` を送る。既定の再起動では旧個体の `pre_restart → post_stop_with_context` で初めて保留操作を flush する。この間も期限索引は参照される。登録した行の期限は `insert_fsm_timer` が読んだ現在時刻に delay を足した値である。対象コードは `fsm_view.rs:78–143`、`fsm.rs:422–431, 959–970`、`executor_value.rs:1419–1478, 3696–3699, 3877–3900, 4648–4718`。
 
-**手動時計での再現。** 指定コミットの一時コピーで `tests/fsm_test.rs` の `World`（時計の初期値 1 s、`UnwindCatcher`）を使った。表の時刻は操作からの経過 ms。監督往復を分ける入力では通常の親アクターを生成し、その子を `try_spawn_child` で作った。guardian 直下では判断がインラインになる。子に失敗入力を送り `run_one()` でその受信まで進め、受信記録が1件、子の初期遷移がまだ1回であることを確かめてから時計を進めた。時計を進めた後の観測には `run_until_idle()` を使った。
+**入れ子の走査。** `test-support` の `WeakActorSystem::receive_directly` は、`Executor::lend_or_reuse` で現在の executor を使い、別アクターの同期受信を実行する。その末尾の `finish_run` が `fire_due_timers` を呼ぶ。この時点では外側の状態関数に制御が戻っておらず、外側の終了ガードはまだ保留操作を反映できない。対象コードは `weak_actor_system.rs:178–181` と `executor_value.rs:2582–2599, 3777–3781, 4360–4368`。
+
+**手動時計での再現。** 独立レビューは設計だけを加えた `931e77f` の一時コピーで、実 FSM と `UnwindCatcher` を使った。時計の初期値は1 s、表は最初の操作からの経過 ms。実アクターを親にして `try_spawn_child` で子を作る。監督往復を分ける入力では、失敗入力を送って `run_one()` を1回呼ぶ。子が1回受信し、親の判断は0回、子は初期遷移1回で生存している。この状態で時計を進め、`run_until_idle()` で配送する。
 
 | 入力 | 現行の観測 | 修正後の期待（手動時計） |
 | --- | --- | --- |
-| 100 ms の `PoisonPill` を張る。0 ms で取消、失敗。親が判断する前に 100 ms へ進める | 初期遷移2回を記録した子が停止 | 再起動は1回。子は生存 |
-| 同じ予約を取り消し、同一ハンドラ内で inactive を確認。時計を 100 ms へ進めてから panic | 受信直後の期限走査で旧予約が発火し、再起動した子が停止 | 親へ失敗を送る前の最初の走査でも旧予約は発火せず、子は生存 |
+| 100 ms の `PoisonPill` を張り、0 ms で取消・inactive を確認して panic。親の判断前に時計を100 ms へ進める | 親の判断1回、初期遷移計2回の後で子が停止 | 旧予約の送信0件。元の失敗への親の判断1回で再起動し、子が通常メッセージに応答する |
+| 同じ予約を取り消し、同一ハンドラ内で inactive を確認。時計を100 ms に進めてから panic | `run_one()` 直後の親の判断は0回。その後、初期遷移計2回の子が停止 | 親への通知に先立つ最初の走査で旧予約の送信0件。親の判断1回、初期遷移計2回の後も子は生存 |
 | 存在しない状態への遷移で停止理由を記録。0 ms に `PoisonPill` を 100 ms で張って失敗。40 ms で監督と再起動を完了 | 99・100・139 ms で生存、140 ms で停止 | 99 ms で生存、100 ms で停止。停止理由を先に記録するのは、旧個体の `terminate` がこの予約を取り消さない条件を作るため |
-| 成功する通常受信で 100 ms の単発を張る。その場で時計を 40 ms 進めて `stay` を返す | 100 ms では受信0回、140 ms で1回 | 100 ms で1回、140 ms でも合計1回 |
+| 成功する通常受信で別名の単発 A・B をそれぞれ 0・40 ms に100 ms の遅延で張り、`stay` を返す | 139 ms まで両方0回。140 ms に両方1回 | 99 ms は両方0回。100・139 ms は A のみ1回。140 ms に B が1回届き、240 ms でも A → B 各1回 |
+| 生存する別アクターを用意。0 ms に `PoisonPill` 予約を取り消し inactive を確認。100 ms に進め、別アクターへ `context.system().receive_directly` を呼んでから `stay` を返す | 同期受信は `Completed`、外側も成功。親の判断0回、初期遷移1回の元の子が停止 | 同期受信は `Completed`。入れ子の走査で旧予約の送信0件。親の判断0回、初期遷移1回の子が生存 |
 
 **実装が満たす順序。**
 
 1. 操作ごとに同じ単調時計（設定した `Clock`、なければ boundary）で予約時刻を読む。正の初回期限はその時刻＋delay。ハンドラに入った時刻、戻った時刻、監督応答時刻を起点にすると、同じハンドラが時刻を隔てて2回予約した場合に区別できない。反復の2回目以降は既存どおり FixedDelay が発火時刻＋delay、FixedRate が前の期限＋interval。
-2. 同一個体・同名の操作を発行順に適用する。有限の正の予約は executor の `fsm_timers` と `fsm_timer_index` に同じ期限・連番で載せ、取消は両方の旧行を除く。ハンドラ内の active 照会、同時刻の予約順、上限超過で旧予約だけを取り消す条件（§11.5）、ゼロ遅延の既存の配送順を保つ。
-3. 成功と panic の双方で、**次の期限走査より前に**それまでの操作が索引に反映されること。失敗時も操作を巻き戻さず、元の失敗で監督する。監督通知、再起動、後始末は既反映の列を再生しない。期限を過ぎた有効な予約は次の走査で発火する。後始末による有効な予約の取消は §11.3 の停止理由に従う。
+2. 同一個体・同名の操作を発行順に適用する。正の遅延で開始・置換する場合は、旧行を除いて `fsm_timers` と `fsm_timer_index` に同じ新期限・連番を登録する。取消は両方の旧行を除く。同一ハンドラ内の active 照会には操作が直ちに見える。同じ期限の予約は既存の連番順に発火する。
+3. **次の `fire_due_timers` が索引を読む前に、そこまでに発行した操作を1回ずつ反映する。** 外側のハンドラの途中で入れ子の受信が走査する場合にも適用する。成功・失敗のいずれでも、期限を過ぎた有効な予約は次の走査で発火する。通常の登録エラーは呼出し側に伝え、unwind 中の反映エラーで元の panic を上書きしない。監督は元の失敗を1回判定する。再起動・後始末で反映済みの操作を再生せず、旧個体の有効な予約は §11.3 の停止理由に従って片付ける。
 4. 期限前の取消は executor からの送信が0件。既に mailbox に積んだ通常の印は、受信時に個体・名前・世代の3条件で判定する。取消後、同名を張り直した後、再起動で名前とローカル世代が再利用された後は、旧印からのイベントも新予約の消費も0件。新予約の有効な印は1回届く。`PoisonPill` と `Kill` は生のメッセージとして積むため、発火済みのものを遡って取り消すことはできない。この違いが表の取消試験で停止を観測する理由である。[Pekko の送信形式](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/actor/FSM.scala#L141-L155)・[通常の印の受理条件](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/actor/FSM.scala#L817-L831)
 
-**設計案。** 第一候補は FSM 内に閉じる。view に executor が選んだ時計の参照を渡し（操作中に executor のロックを取り直さない）、Start に操作時点の初回期限と反復用の delay を保持する。通常受信の状態関数・遷移ハンドラを囲む位置で、#380 の `TimerFlushGuard` と同じく借用中の context に未反映分を1回だけ渡す。ガードは通常ビルドでも動かし、テスト制御で既にガードがある箇所では二重に設置しない。通常復帰と unwind のどちらも `cell.receive` を抜ける前に終える。途中に既存の flush があっても消費した操作を再登録しない。登録失敗は通常時には呼出し経路へ返し、unwind 中は元の panic を保つ。これは次の期限走査までに反映する案なので、ハンドラ途中に期限走査を呼び得る入口があれば、その入口より前にも反映できることを採用条件とする。
+**ゼロ遅延と上限での置換。** 遅延ゼロの単発は索引に期限行を残さず、通知を1回積む。既存の `zero_delay_appends_one_mark_and_cancel_invalidates_it` では、受信中に予約してから自分へ通常メッセージを送り、通常メッセージが先に届く。取消を加えると通常のタイマ通知からのイベントは0件になる。反復の周期ゼロは状態関数内で失敗する。正の遅延が上限ちょうどなら発火し、同名を上限超過で張り直すと旧予約の executor 行を取り消して失敗する。新予約は登録せず、ライブ表の旧項目とテスト用の記録は残す（§11.5）。
 
-別案は名前付きタイマの索引更新を内部の scheduler に切り出し、view の操作から直接登録・取消する方法である。途中の期限走査にも対応できる一方、共通の連番、時計差し替え時の期限移行、ゼロ遅延の enqueue 順を含めた変更が要る。公開 `Actor` に失敗時フックを加える案では、全アクターとラッパーへの契約が増え、現行の `match outcome` の位置で呼ぶだけでは最初の走査に間に合わない。起算時刻も別途記録する必要がある。今回の実測から公開フックを必須とは判断できず、採否は保留する。
+**内部実装の選択肢。** 通常受信、遷移ハンドラ、同期 `set_state` の各予約で、借用中の executor が選んだ時計を view から読めるようにする。各 Start に操作時点の初回期限と反復用の delay を持たせ、executor のロックを取り直さずに反映する。
 
-**回帰入力。** 上表4件は一時試験で原典に合わせた期待がすべて失敗し、同じバイナリの既存23件は成功した。取消済み通常印の対照として `a_queued_mark_of_a_cancelled_named_timer_does_not_deliver_the_new_timer` と `queued_marks_do_not_survive_cancel_replace_or_restart` も成功した。#380 の `transition_timer_is_active_on_return`、`transition_timer_fires_without_another_event_after_settling`、`failed_transition_preserves_its_single_timer` は3件とも成功。成功・失敗それぞれの状態と active を確認し、追加の通常受信なしで60 s 後に送り手 dead letters から1回、さらに60 s 後も計1回を守る。既存の `fsm_timing.qnt` は取消・再起動後の旧印を扱う。今回の4入力は、実 executor と手動時計で期限と監督の順を区別できる。#380 の原典でも `setState` は同期的に `applyState` を呼ぶ。[TestFSMRef.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/main/scala/org/apache/pekko/testkit/TestFSMRef.scala#L66-L72)
+- 保留列を使う案では、走査が外側の FSM の未反映操作にも届き、期限索引を読む前にそれらを発行順に取り出せる経路が要る。ハンドラ終了時のガードは通常復帰と unwind の残りを処理する。走査、ガード、同期テスト制御が同じ操作を二度適用しないことが採用条件となる。
+- 操作時点で内部 scheduler に登録・取消する案では、入れ子からも同じ索引が見える。既存の連番を共有し、時計を差し替えたときは残り時間を維持する。ゼロ遅延を直接 enqueue する場合も、上記の通常メッセージとの順序を保つ必要がある。
+
+**公開 `Actor` フックは保留。** 現行の `match outcome` では既に通常受信直後の走査が済んでいる。受信終了時にフックを呼んでも、入れ子で先に走る走査には別の反映経路が要る。公開契約の追加を提案する場合は、呼出し位置、元の失敗と送信者の引き継ぎ、フック自身の失敗、同期テスト制御での報告先、ラッパーからの委譲を定める。今回の実測は内部案にも適用でき、公開契約を変更する決定は保留する。
+
+**#380 の回帰条件。** 同期 `set_state` が成功した直後は状態2、失敗なら呼出し側が元の panic を受けて状態1。どちらも予約は active で、追加の通常受信なしに60 s で送り手 `dead_letters` から1回届き、120 s でも計1回となる。呼出しが戻るか失敗を伝えるまでに、索引とテスト用の記録を1回ずつ反映する。対応する既存試験は `transition_timer_is_active_on_return`、`transition_timer_fires_without_another_event_after_settling`、`failed_transition_preserves_its_single_timer`。[Pekko の同期 setState](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/main/scala/org/apache/pekko/testkit/TestFSMRef.scala#L66-L72)
+
+独立レビューでは上表5件が修正後の期待に対して失敗し、既存の `fsm_test` 23件、`fsm_timer_sender_test` 14件、`fsm_timing_property_test` 7件、`test_fsm_ref_regression_test` 52件はすべて成功した。取消済みの通常印は `a_queued_mark_of_a_cancelled_named_timer_does_not_deliver_the_new_timer` と `queued_marks_do_not_survive_cancel_replace_or_restart` が検査する。上表は実 executor の観測であり、内部案の実装検証は次段に残る。
 
 - **残る差（潜在）**：fraktor の監督は `Restart` と `Stop` しか持たない（`supervision/directive.rs:20-31`。`Resume` と `Escalate` は後のゴール）。`Resume` が入ると、panic のあとに `post_stop` が走らないので、積んだ操作が次のハンドラまで `Executor` に届かない。その間に古い行が撃てば、原典と違う。`Resume` を足すときに、上記と同じく、次の期限走査までに操作が反映されることを確かめる。今は観測できないので、issue と一覧には載せず、ここに書いておく。
 
