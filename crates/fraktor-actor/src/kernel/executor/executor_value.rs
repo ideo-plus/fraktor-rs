@@ -517,6 +517,16 @@ impl PendingUnsubscriberDebug {
   }
 }
 
+// Unit tests supply the same timer map with counted iteration.
+trait FsmTimerStorage {
+  type Table;
+}
+
+#[cfg(not(test))]
+impl FsmTimerStorage for Executor {
+  type Table = BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>;
+}
+
 pub(crate) struct Executor {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
@@ -571,10 +581,7 @@ pub(crate) struct Executor {
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
   receive_timeout_indexed: ReceiveTimeoutIndexed,
-  #[cfg(test)]
-  fsm_timers: tests::ObservedFsmTimers,
-  #[cfg(not(test))]
-  fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
+  fsm_timers: <Self as FsmTimerStorage>::Table,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   timer_seq: u64,
@@ -709,10 +716,7 @@ impl Executor {
       receive_timeouts: BTreeMap::new(),
       receive_timeout_index: BTreeMap::new(),
       receive_timeout_indexed: BTreeMap::new(),
-      #[cfg(test)]
-      fsm_timers: tests::ObservedFsmTimers::default(),
-      #[cfg(not(test))]
-      fsm_timers: BTreeMap::new(),
+      fsm_timers: Default::default(),
       fsm_timer_index: BTreeMap::new(),
       fsm_state_extra_slots: BTreeMap::new(),
       timer_seq: 0,

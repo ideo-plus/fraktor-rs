@@ -4601,6 +4601,10 @@ pub(super) struct ObservedFsmTimers {
   visited: core::cell::Cell<usize>,
 }
 
+impl FsmTimerStorage for Executor {
+  type Table = ObservedFsmTimers;
+}
+
 impl core::ops::Deref for ObservedFsmTimers {
   type Target = BTreeMap<FsmTimerKey, FsmScheduledTimer>;
 

@@ -381,14 +381,17 @@ where
         }
       }
     });
-    #[cfg(test)]
-    tests::pause_before_set_state_result();
+    Self::before_set_state_result();
     match result {
       | Err(message) => panic!("{message}"),
       | Ok(Some(delay)) => panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay)),
       | Ok(None) => {},
     }
   }
+
+  #[cfg(not(test))]
+  #[inline(always)]
+  fn before_set_state_result() {}
 
   /// Starts a timer of this name on the machine, replacing any
   /// timer of the same name.

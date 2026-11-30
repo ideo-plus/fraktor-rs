@@ -63,10 +63,12 @@ thread_local! {
   static RESULT_LATCH: Cell<Option<(Sender<()>, Receiver<()>)>> = const { Cell::new(None) };
 }
 
-pub(super) fn pause_before_set_state_result() {
-  if let Some((arrived, resume)) = RESULT_LATCH.take() {
-    arrived.send(()).unwrap();
-    resume.recv_timeout(WAIT).expect("caller was not released to read its result");
+impl<S, D> TestFsmRef<S, D> {
+  pub(super) fn before_set_state_result() {
+    if let Some((arrived, resume)) = RESULT_LATCH.take() {
+      arrived.send(()).unwrap();
+      resume.recv_timeout(WAIT).expect("caller was not released to read its result");
+    }
   }
 }
 
