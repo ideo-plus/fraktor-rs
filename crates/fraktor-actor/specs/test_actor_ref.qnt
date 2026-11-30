@@ -103,8 +103,6 @@ module test_actor_ref {
           else if (creating) "requestBeforeStart" else "requestStarted" },
     },
   }
-  action expire(id: int): bool = all { s.slots.get(id).status == Waiting,
-    change({ ...s, slots: s.slots.set(id, { ...emptySlot, status: Expired }) }, "expire") }
   // The setting can be changed in a system hook without reconciling the task.
   action uncheckedSetting(n: int): bool = all { s.phase == Running,
     change({ ...s, timer: { ...s.timer, setting: n, version: s.timer.version + 1 } }, "uncheckedSetting") }
@@ -179,6 +177,13 @@ module test_actor_ref {
       change({ ...s, slots: s.slots.set(id, finished) }, "finishRead"),
     },
   }
+  // When the wait budget runs out, the same terminal check as result
+  // collection takes precedence. Only this request consumes its outcome.
+  action expire(id: int): bool = all {
+    s.slots.get(id).status == Waiting,
+    if (actorGone) finishRead(id)
+    else change({ ...s, slots: s.slots.set(id, { ...emptySlot, status: Expired }) }, "expire"),
+  }
 
   pure def closed(x: State, mark: bool): State =
     { ...x, phase: Stopped, fifo: List(), stopPending: false, marked: mark, timer: emptyTimer }
@@ -246,8 +251,11 @@ module test_actor_ref {
   val directStopSettles = audit.directOK
   val readTimeoutContract = audit.timerOK
   val settingSkipsHook = audit.hookOK
+  // An earlier Expired result remains valid when the actor later stops.
+  val expiryRequiresLiveActor = audit.last == "expire" implies not(actorGone)
   val invariant = sequenceMonotonic and probesKeepOrder and readsSeeCurrent and readNeverStuck
     and noProbeLeak and handleBeforeWatchers and directStopSettles and readTimeoutContract and settingSkipsHook
+    and expiryRequiresLiveActor
   // Executable witnesses. Values after finish are the caller's owned copies.
   run readSeesProcessedMessagesTest =
     init.then(start).then(sendUser).then(sendUser).then(request(1, Snapshot, true)).then(sendUser)
@@ -321,6 +329,32 @@ module test_actor_ref {
   run restartFailureStopsTest =
     init.then(start).then(suspend).then(request(1, Snapshot, true)).then(restartFails).then(finishRead(1))
       .expect(s.slots.get(1).status == Gone and s.gen == 0 and invariant)
+
+  // Seed 0x1e37: the read was issued before Create; the normal stop
+  // finished before the caller checked its budget.
+  run stopBeforeExpiryTest =
+    init.then(request(1, Snapshot, true)).then(retryCreate).then(requestStop)
+      .then(sendUser).then(processStop).then(expire(1))
+      .expect(s.marked and s.slots.get(1).status == Gone and s.slots.get(2).status == Unused and invariant)
+
+  // Seed 0x6994: the second read observes a closed system immediately.
+  // The already waiting reader collects its own stop error without a handle mark.
+  run systemTerminationBeforeExpiryTest =
+    init.then(start).then(requestStop).then(request(1, Setting, true)).then(terminateSystem)
+      .then(request(2, Snapshot, true))
+      .expect(s.slots.get(1).status == Waiting and s.slots.get(2).status == Gone)
+      .then(expire(1)).expect(s.systemDown and not(s.marked) and ids.forall(i => s.slots.get(i).status == Gone) and invariant)
+
+  run createFailureBeforeExpiryTest =
+    init.then(request(1, Setting, true)).then(request(2, Snapshot, true)).then(expire(2))
+      .then(startFails).then(expire(1))
+      .expect(s.slots.get(1).status == Gone and s.slots.get(2).status == Expired and invariant)
+
+  run restartFailureBeforeExpiryTest =
+    init.then(start).then(suspend).then(request(1, Setting, true)).then(request(2, Snapshot, true))
+      .then(restartFails).then(expire(2))
+      .expect(s.slots.get(2).status == Gone and s.slots.get(1).status == Waiting)
+      .then(finishRead(1)).expect(ids.forall(i => s.slots.get(i).status == Gone) and invariant)
 
   // Finite/Empty and Undefined/Scheduled can occur between a system hook
   // and the next influencing delivery. A read must not reconcile either.
