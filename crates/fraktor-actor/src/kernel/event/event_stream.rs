@@ -369,7 +369,15 @@ impl EventStream {
         return;
       };
       let source = unhandled.recipient().path().to_string();
-      let text = format!("unhandled message from {}: {:?}", unhandled.sender().path(), unhandled.message());
+      let message = unhandled.message();
+      let message_text = match message.downcast_ref::<&'static str>() {
+        | Some(text) => (*text).to_string(),
+        | None => match message.downcast_ref::<String>() {
+          | Some(text) => text.clone(),
+          | None => format!("{message:?}"),
+        },
+      };
+      let text = format!("unhandled message from Actor[{}]: {message_text}", unhandled.sender().path());
       bus.publish(Debug::new(source, DEBUG_LOG_CLASS, &text));
     });
     self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>()).ok();

@@ -135,5 +135,5 @@ fn unhandled_message_forwarder_publishes_a_debug_naming_sender_message_and_recip
 
   let texts = messages.lock().expect("the message log is not poisoned").clone();
   assert_eq!(texts.len(), 1, "the forwarder published exactly one debug event: {texts:?}");
-  assert_eq!(texts[0], format!("unhandled message from {}: 42", dead_letters.path()));
+  assert_eq!(texts[0], format!("unhandled message from Actor[{}]: 42", dead_letters.path()));
 }
