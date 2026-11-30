@@ -361,12 +361,15 @@ where
   /// machine's handlers fail during the move, and after the default
   /// timeout when what was sent to the machine before the call has
   /// not been processed in time. Panics with Pekko's
-  /// `checkMaxDelay` text when
-  /// `timeout` is over `FSM_TIMER_MAX_DELAY`, after the transition
-  /// has been made, as Pekko's `setState` throws after
-  /// `makeTransition` has made the move; a move into a state with no
-  /// state function, and a timeout of `i64::MAX` nanoseconds, do not
-  /// panic, as the original arms nothing on those paths.
+  /// `checkMaxDelay` text when the selected timeout is over
+  /// `FSM_TIMER_MAX_DELAY`, after the transition has been made, as
+  /// Pekko's `setState` throws after `makeTransition` has made the
+  /// move: an explicit `timeout` is selected as given, and an
+  /// omitted `timeout` selects the timeout the entered state was
+  /// registered with, if it has one. A move into a state with no
+  /// state function, and an explicit timeout of `i64::MAX`
+  /// nanoseconds, do not panic, as the original arms nothing and
+  /// selects no default on those paths.
   pub fn set_state(&self, state_name: Option<S>, state_data: Option<D>, timeout: Option<Duration>) {
     self.check_not_terminated();
     let system = self.system.clone();
