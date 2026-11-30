@@ -47,6 +47,7 @@ pub(crate) enum ActorRefKind {
   Child,
   RootGuardian,
   RouterHead,
+  #[cfg(feature = "test-support")]
   TestActor,
   Unclassified,
 }
@@ -61,6 +62,7 @@ impl ActorRefKind {
       | Self::Child => -3,
       | Self::RootGuardian => -4,
       | Self::RouterHead => -5,
+      #[cfg(feature = "test-support")]
       | Self::TestActor => -6,
       | Self::Unclassified => 0,
     }
