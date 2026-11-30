@@ -39,7 +39,7 @@
 // supervisor's stop, and the `Terminated` are the same as for a plain panic.
 // The panic text of the original's `contextStack` message is the test-side
 // constant. The original's `intercept[ActorInitializationException]` log
-// counts and `contextStackMustBeEmpty()` are kept.
+// counts are kept. Reusing the failed actor's name tests the port's cleanup.
 //
 // Cases 6 and 7 build the inner actor from the test body and hand its
 // reference to the outer factory, as design section 1.3 says: calling
@@ -585,8 +585,8 @@ impl SmallCase {
   }
 }
 
-/// Runs one small case: creates the inner and the outer actor under the test
-/// actor, as the original's `import system.actorOf` does (design section 1.3),
+/// Runs one small case: creates the inner and the outer actor under the user
+/// guardian, as the original's `import system.actorOf` does (design section 1.3),
 /// and checks the count of initialization failures per path, the report that
 /// reached the caller, the stop of the failing side, the survival of the other
 /// side, and that the name is free again under the same parent
@@ -636,10 +636,9 @@ fn run_initialization_case(spec: &mut FraktorSpec, case: SmallCase) {
   // Per path: every actor that failed has exactly one initialization failure,
   // and an actor that did not fail has none. A total alone would pass when one
   // side failed twice and the other not at all, so the events are grouped by
-  // the path they name. The original's `EventFilter` counts occurrences without
-  // looking at their order (ActorRefSpec.scala v2.0.0:195-223), so the `Error`
-  // events and the `Terminated` notices are read together until both counts
-  // reach what the case expects. The wait has a limit.
+  // the path they name. Pekko counts log events (ActorRefSpec.scala:195-223).
+  // DeathWatch is an additional check in the port, so accept Error and
+  // Terminated in either order and check which actors they identify below.
   let mut failures_by_path: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
   let mut errors: Vec<Error> = Vec::new();
   let mut stopped: Vec<ActorRef> = Vec::new();
@@ -698,24 +697,20 @@ fn run_initialization_case(spec: &mut FraktorSpec, case: SmallCase) {
   }
   // The supervisor stops the failed actors; their notices were collected above
   // together with the errors, as their order is not fixed.
+  assert_eq!(stopped.len(), created.len(), "one termination notice per failed actor");
   for actor in &created {
     assert!(stopped.contains(actor), "the supervisor stopped the failed actor");
   }
-  // The surviving side has answered its part; stop it now, so the name check
-  // below runs on a child table with nothing pending for it. That is what the
-  // original's `contextStackMustBeEmpty()` reads: the stack of the creator
-  // after both sides are done, not while one of them is still serving.
+  // Finish this case's surviving actors before reusing names.
   for actor in &survivors {
     spec.system_mut().stop(actor);
   }
   spec.system_mut().run_until_idle();
-  // `contextStackMustBeEmpty()`: the name is free again, and a normal actor of
-  // the same name can be made under the *same parent*. The original creates
-  // both the failed actor and its replacement with one `import system.actorOf`,
-  // and recreating under `/user` would prove nothing about the namespace the
-  // child actually lived in. The port creates both as top-level actors under
-  // `/user`, with `system.actor_of_named` as design section 1.3 says, and
-  // recreates with that same call.
+  // Pekko checks the creator's context stack directly (ActorRefSpec.scala:154).
+  // Here a replacement must start and answer under the user guardian selected
+  // by system.actorOf (ActorSystem.scala:944-958).
+  let expected_parent =
+    ActorPath::from_string(&format!("pekko://{}/user", spec.system().name())).expect("the user guardian path parses");
   for actor in &created {
     let name = actor.path().name().to_string();
     let replacement = spec
@@ -727,16 +722,7 @@ fn run_initialization_case(spec: &mut FraktorSpec, case: SmallCase) {
       actor.path().parent(),
       "the replacement sits under the same parent as the child that failed"
     );
-    assert_eq!(
-      replacement.path().parent(),
-      spec.system().resolve_actor_ref(&replacement.path().parent()).path(),
-      "both actors are children of the user guardian, as design section 1.3 says"
-    );
-    assert!(
-      replacement.path().to_string().contains("/user/"),
-      "the replacement sits under /user: {}",
-      replacement.path()
-    );
+    assert_eq!(replacement.path().parent(), expected_parent, "the replacement is a direct child of the user guardian");
     assert_eq!(replacement.path().name(), name, "the replacement keeps the name under that parent");
     let reply = replacement.ask("hello").await_result(millis(1000));
     assert_eq!(reply.downcast_ref::<&'static str>().copied(), Some("hello"));
