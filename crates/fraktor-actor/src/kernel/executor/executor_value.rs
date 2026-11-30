@@ -89,6 +89,9 @@ const RUNTIME_CAUSE: &str = "RuntimeException";
 /// The cause name Pekko reports when `pre_restart` throws.
 const PRE_RESTART_CAUSE: &str = "PreRestartException";
 
+/// The cause name Pekko reports when a restart itself fails.
+const POST_RESTART_CAUSE: &str = "PostRestartException";
+
 /// The cause name Pekko reports when `postStop` throws.
 const EXCEPTION_CAUSE: &str = "Exception";
 
@@ -2819,6 +2822,7 @@ impl Executor {
           cause_name: ACTOR_INITIALIZATION_CAUSE,
           message,
           cause_type: core::any::type_name::<ActorInitializationException>(),
+          post_restart: false,
         };
         self.handle_invoke_failure(cell, mailbox, failure, None);
       },
@@ -2924,10 +2928,8 @@ impl Executor {
   /// the run once it returns, outside the mailbox's lock (section 11.6, L3).
   fn finish_terminate(&mut self, cell: &mut ActorCell) {
     let target = cell.self_ref();
-    if !cell.post_stop_suppressed() {
-      let sender = cell.failed_sender();
-      self.run_post_stop(cell, sender);
-    }
+    let sender = cell.failed_sender();
+    self.run_post_stop(cell, sender);
     // A post_stop hook receives a context and can create function
     // references; those belong to the stopping actor and end here too.
     self.stop_function_refs_of(&target);
@@ -3010,8 +3012,14 @@ impl Executor {
         HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
         HANDLE_CHILD_TERMINATED_FAILED_MESSAGE,
       );
-      let failure =
-        Failure { child: self_ref.clone(), kind: FailureKind::MessageHandling, cause_name, message, cause_type };
+      let failure = Failure {
+        child: self_ref.clone(),
+        kind: FailureKind::MessageHandling,
+        cause_name,
+        message,
+        cause_type,
+        post_restart: false,
+      };
       self.handle_invoke_failure(cell, mailbox, failure, None);
     }
     match next {
@@ -3869,6 +3877,7 @@ impl Executor {
         cause_name: ACTOR_KILLED_CAUSE,
         message: ACTOR_KILLED_MESSAGE.to_string(),
         cause_type: core::any::type_name::<ActorKilledException>(),
+        post_restart: false,
       };
       self.handle_invoke_failure(cell, mailbox, failure, None);
       self.receive_timeout_after(key, true, timeout_before);
@@ -3908,6 +3917,7 @@ impl Executor {
           cause_name: RUNTIME_CAUSE,
           message,
           cause_type,
+          post_restart: false,
         };
         self.handle_invoke_failure(cell, mailbox, failure, None);
         Next::Continue
@@ -4714,9 +4724,9 @@ impl Executor {
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
     }
-    self.publish_child_failure(&failure.child, failure.cause_name, &failure.message);
+    self.publish_supervision_failure(&failure);
     let inputs = self.decision_inputs(&self_ref, &failure, cell.parent().is_some());
-    match self.choose_decision(&failure.child, failure.kind, &inputs) {
+    match self.choose_decision(&failure.child, failure.kind, &inputs, failure.post_restart) {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&self_ref), &failure, directive, &strategy, all_for_one, cause);
@@ -4729,6 +4739,7 @@ impl Executor {
           cause_name: RUNTIME_CAUSE,
           message,
           cause_type,
+          post_restart: false,
         };
         self.handle_invoke_failure(cell, mailbox, own_failure, Some(perpetrator));
       },
@@ -4752,7 +4763,7 @@ impl Executor {
     if under_user_guardian && self.user_guardian_down {
       return;
     }
-    self.publish_child_failure(&failure.child, failure.cause_name, &failure.message);
+    self.publish_supervision_failure(&failure);
     let inputs = match &parent {
       | Some(parent) => self.decision_inputs(parent, &failure, self.function_refs.contains(parent)),
       | None => DecisionInputs {
@@ -4763,7 +4774,7 @@ impl Executor {
         parent_not_top: false,
       },
     };
-    match self.choose_decision(&failure.child, failure.kind, &inputs) {
+    match self.choose_decision(&failure.child, failure.kind, &inputs, failure.post_restart) {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let cause = RestartCause::of(&failure);
         self.apply_directive(parent.as_ref(), &failure, directive, &strategy, all_for_one, cause);
@@ -4830,9 +4841,21 @@ impl Executor {
   /// decides by its policy alone. An all-for-one strategy, the deciding
   /// parent's or the one the child was started under, decides for the
   /// whole set of siblings at once.
-  fn choose_decision(&self, child: &ActorRef, kind: FailureKind, inputs: &DecisionInputs) -> Decision {
+  ///
+  /// A failure of a restart itself is decided by the strategy the
+  /// parent applies to its children alone: the strategy the child was
+  /// started under does not speak for it, as Pekko passes a
+  /// `PostRestartException` to the parent's strategy.
+  fn choose_decision(
+    &self,
+    child: &ActorRef,
+    kind: FailureKind,
+    inputs: &DecisionInputs,
+    post_restart: bool,
+  ) -> Decision {
+    let spawn_strategy = if post_restart { None } else { inputs.spawn_strategy.clone() };
     if inputs.parent_not_top {
-      if let Some(spawn) = inputs.spawn_strategy.clone() {
+      if let Some(spawn) = spawn_strategy.clone() {
         return match self.decide_catching(spawn.clone(), child, inputs.count, kind) {
           | Ok(directive) => {
             let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
@@ -4844,8 +4867,7 @@ impl Executor {
     }
     let governing_afo = inputs.governing.clone().filter(|strategy| strategy.is_all_for_one());
     let all_for_one_origin = if governing_afo.is_some() { AllForOne::Governing } else { AllForOne::Spawned };
-    let all_for_one =
-      governing_afo.or_else(|| inputs.spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
+    let all_for_one = governing_afo.or_else(|| spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
     if let Some(strategy) = all_for_one {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
         | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
@@ -4859,7 +4881,7 @@ impl Executor {
       }
     }
     if decider.is_none() {
-      if let Some(spawn) = &inputs.spawn_strategy {
+      if let Some(spawn) = &spawn_strategy {
         let speaks = inputs.escalation || kind == FailureKind::Initialization;
         if spawn.has_custom_decider() && speaks {
           decider = Some(spawn.clone());
@@ -5126,11 +5148,21 @@ impl Executor {
   /// actor with one undoes one suspend, and passes the resume on to its
   /// children: a resume that answers a failure clears the actor's
   /// failure record, and only the child that record names is resumed
-  /// with the cause, the others without it.
+  /// with the cause, the others without it. A fatally failed actor that
+  /// is resumed for a failure instead restarts with the cause its fatal
+  /// failure kept, without undoing a suspend first: the restart undoes
+  /// the suspend it answers, as Pekko's `faultResume` hands the cause
+  /// to `faultRecreate`.
   fn fault_resume(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, caused_by_failure: bool) {
     if !cell.is_created() {
       self.fault_create(cell, mailbox);
       return;
+    }
+    if caused_by_failure && cell.is_failed_fatally() {
+      if let Some(cause) = cell.fatal_cause() {
+        self.fault_recreate(cell, mailbox, cause);
+        return;
+      }
     }
     let self_ref = cell.self_ref();
     mailbox.resume();
@@ -5187,7 +5219,8 @@ impl Executor {
   /// `pre_restart` runs on the old instance, under the catcher, with the
   /// sender of the failed message as its `sender()`, or dead letters when
   /// the cell holds no failed-message record; its failure is
-  /// logged and the restart goes on. The children it asked to stop are
+  /// logged and the restart goes on. A cell whose earlier restart failed
+  /// fatally skips `pre_restart`, as Pekko's `faultRecreate` does. The children it asked to stop are
   /// waited for: the second half runs in the run that handles the last
   /// one's `ChildTerminated`.
   fn fault_recreate(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
@@ -5211,7 +5244,9 @@ impl Executor {
     let mut old_stack = cell.take_stack();
     self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
-    let pre_restart_failed = {
+    let pre_restart_failed = if cell.is_failed_fatally() {
+      RunOutcome::Completed
+    } else {
       let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref())),
@@ -5267,9 +5302,11 @@ impl Executor {
   /// recipe creates the new instance and its `post_restart` runs, which
   /// is what Pekko's default `postRestart` does. The children the
   /// restart kept are restarted with the same cause. A failure of the
-  /// recipe or of `post_restart` stops the actor in this run, and the
-  /// stop skips the old instance's `post_stop`, which `pre_restart`
-  /// already ran.
+  /// recipe or of `post_restart` marks the cell fatally failed and is
+  /// reported to the parent as a failure of the restart itself, for the
+  /// parent to decide for: the instance installed in the cell, or the
+  /// one the failed recipe left there, keeps its `post_stop` for the
+  /// stop that decision may send.
   fn finish_recreate(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
     let target = cell.self_ref();
     let survivors: Vec<ActorRef> = self
@@ -5305,16 +5342,18 @@ impl Executor {
           self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
         }
       },
-      | RunOutcome::Failed { message, .. } => {
-        self.publish_child_failure(&target, RUNTIME_CAUSE, &message);
+      | RunOutcome::Failed { message, cause_type } => {
         self.drop_fsm_timers_scheduled_after(target.key(), seq_before_restart);
-        cell.suppress_post_stop();
-        if let Some(parent) = cell.parent() {
-          if let Some(entry) = self.parent_entry_mut(&parent) {
-            entry.mark_dying(&target);
-          }
-        }
-        self.handle_terminate(cell, mailbox);
+        cell.mark_failed_fatally(RestartCause { cause_name: POST_RESTART_CAUSE, message: message.clone(), cause_type });
+        let failure = Failure {
+          child: target.clone(),
+          kind: FailureKind::Initialization,
+          cause_name: POST_RESTART_CAUSE,
+          message,
+          cause_type: cause.cause_type,
+          post_restart: true,
+        };
+        self.handle_invoke_failure(cell, mailbox, failure, None);
       },
     }
     drop(old_stack);
@@ -5348,6 +5387,29 @@ impl Executor {
   fn publish_child_failure(&self, target: &ActorRef, cause_name: &str, message: &str) {
     let event = self.failure_reason(target, cause_name, message);
     self.publish_failure_event(event);
+  }
+
+  /// Publishes the failure a parent decides for, as `handle_failed` does.
+  ///
+  /// A failure of a restart itself is published as the wrapper Pekko
+  /// builds for it: its cause is named `PostRestartException`, its cause
+  /// message is the wrapper's text naming the original cause, and its
+  /// message is the failing recipe's or hook's own message.
+  fn publish_supervision_failure(&self, failure: &Failure) {
+    if failure.post_restart {
+      let cause_message =
+        alloc::format!("{}: exception in postRestart(class {})", failure.child.path(), failure.cause_type);
+      let event = Error::with_cause_and_message(
+        POST_RESTART_CAUSE.to_string(),
+        cause_message,
+        failure.child.path().to_string(),
+        ACTOR_LOG_CLASS,
+        &failure.message,
+      );
+      self.publish_failure_event(event);
+      return;
+    }
+    self.publish_child_failure(&failure.child, failure.cause_name, &failure.message);
   }
 
   /// Publishes one failure `event` to the system's event stream and to an

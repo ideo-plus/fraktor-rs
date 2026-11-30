@@ -42,6 +42,11 @@ pub(crate) struct Failure {
   /// `core::any::type_name` names it: where Pekko keeps the class of the
   /// original cause.
   pub(crate) cause_type: &'static str,
+  /// Whether this failure is the failure of a restart itself, which
+  /// Pekko wraps in a `PostRestartException`: the parent decides for it
+  /// under the strategy it applies to the child, and the type the
+  /// wrapper names as its original cause is `cause_type`.
+  pub(crate) post_restart: bool,
 }
 
 /// What a restart was for, which the `Recreate` system message carries to
