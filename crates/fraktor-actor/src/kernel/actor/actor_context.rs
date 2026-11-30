@@ -380,9 +380,21 @@ impl<'a> ActorContext<'a> {
   /// Starts a child of this actor with `props` and `strategy` and returns its
   /// handle.
   ///
-  /// Mirrors `ActorContext.actorOf(props)`: Pekko's `actorOf` uses the parent's
-  /// strategy, and this port lets the caller pass one so a test helper can put
-  /// a child under a chosen strategy.
+  /// Pekko classic uses the parent's strategy for every child. Fraktor also
+  /// accepts a strategy at creation. If this actor has a recorded parent,
+  /// `strategy` alone determines the directive and its all-for-one scope,
+  /// even when this actor has its own decider or all-for-one strategy.
+  ///
+  /// If this actor was created at the top level by the actor system, the
+  /// first applicable strategy decides its child's failure, in this order:
+  ///
+  /// 1. An all-for-one strategy, checking this actor's before the supplied one.
+  /// 2. This actor's custom decider.
+  /// 3. The supplied custom decider on initialization failure or escalation.
+  /// 4. The supplied strategy's policy, without invoking its custom decider.
+  ///
+  /// Children created with [`actor_of`](Self::actor_of) inherit this actor's
+  /// supervisor strategy for all failures.
   pub fn actor_of_with_strategy(&mut self, props: Props, strategy: SupervisorStrategy) -> ActorRef {
     let parent = self.self_ref();
     self.executor.spawn_child(&parent, props, None, strategy)
