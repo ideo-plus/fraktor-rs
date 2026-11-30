@@ -15,7 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 // Property-based tests of `TestActorRef` (docs/design/issue-182-test-actor-ref.md
-// section 6, P1 to P6).
+// section 6). P3 lives in test_actor_ref_value_test.rs, where it can
+// inspect the private handle.
 //
 // These are not ported from a Pekko test file and are not counted in the
 // ledger. Each property draws its inputs from a fixed-seed SplitMix64, so a
@@ -28,11 +29,6 @@
 // - P1 checks the parent and name conditions (I1, I8, I9) through the parent
 //   path the created actor reports, and through what the `in_context` child
 //   reports, so the check does not depend on the system's name.
-// - P3 cannot read `ActorHandle::processed_sequence` or `ActorHandle::generation`:
-//   the reference keeps its handle private. The property reads the generation
-//   from the actor's own snapshot, the way the ported cases read
-//   `underlyingActor`, and checks the same claim: the read after a restart is
-//   the new instance's starting state, and the generation rises.
 // - P4 checks the kinds the reference reports (I2). An undefined name is
 //   refused, but the dispatcher is verified inside the actor's start, whose
 //   failure the guardian's restarting strategy retries: a refused start would
@@ -531,109 +527,6 @@ fn p2_a_sequence_that_returns_to_its_start() {
   let end: (i64, i64) = reference.underlying_snapshot();
   assert_eq!(start, end, "a sequence that goes away and comes back returns the starting state");
   assert_ne!(start, middle, "the middle read sees the number added");
-  spec.terminate();
-}
-
-// ---------------------------------------------------------------------------
-// P3: a restart leaves the reads on the new instance, and the generation rises
-// (I6, I4)
-
-#[derive(Clone, Copy, Debug)]
-struct RestartSnapshot {
-  counter: i64,
-  generation: u64,
-}
-
-/// Counts the numbers it has seen and reports, with the count, how many times
-/// it has been restarted. `"boom"` fails the behaviour, which the guardian
-/// restarts (Pekko's default strategy).
-struct RestartingActor {
-  counter: i64,
-  generation: u64,
-}
-
-impl RestartingActor {
-  fn new() -> Self {
-    Self { counter: 0, generation: 0 }
-  }
-}
-
-impl Actor for RestartingActor {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("expected");
-    }
-    if let Some(value) = message.downcast_ref::<i64>() {
-      self.counter += value;
-    }
-  }
-
-  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
-    self.generation += 1;
-  }
-
-  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
-    Some(Box::new(RestartSnapshot { counter: self.counter, generation: self.generation }))
-  }
-}
-
-fn run_all(system: &mut ActorSystem) {
-  for _ in 0..4096 {
-    if !system.run_one() {
-      return;
-    }
-  }
-}
-
-/// Fails the actor so the guardian restarts it, and checks that the read after
-/// the restart is the new instance's start and that its generation rose.
-///
-/// The guardian's default one-for-one strategy restarts a failed child a
-/// limited number of times (Pekko's `maxNrOfRetries = 1`), so a longer run
-/// would stop the actor; the property stays inside that limit. A `Kill` is
-/// not used here: `Kill` is stopped by that strategy's decider, so it would
-/// stop the actor instead of restarting it.
-fn restart_once(spec: &mut FraktorSpec, reference: &TestActorRef) -> RestartSnapshot {
-  let sender = spec.test_actor();
-  reference.tell(5i64, sender.clone());
-  let before: RestartSnapshot = reference.underlying_snapshot();
-  EventFilter::typed("RuntimeException").with_message("expected").intercept_any(spec.system_mut(), || {
-    reference.tell("boom", sender);
-  });
-  run_all(spec.system_mut());
-  let after: RestartSnapshot = reference.underlying_snapshot();
-  assert_eq!(after.generation, before.generation + 1, "the generation did not rise");
-  assert_eq!(after.counter, 0, "the read is not the new instance's start");
-  after
-}
-
-#[test]
-fn p3_a_restart_leaves_the_reads_on_the_new_instance() {
-  let mut rng = SplitMix64::new(SEED ^ 0x3);
-  for case in 0..10u64 {
-    let before_restart = rng.below(3) + 1;
-    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-    let sender = spec.test_actor();
-    let reference = TestActorRef::from_props(spec.system_mut(), Props::new(RestartingActor::new));
-    // Numbers arrive before the restart, so a read that showed the old
-    // instance would be visible if the restart kept it.
-    for _ in 0..before_restart {
-      reference.tell(1i64, sender.clone());
-      run_all(spec.system_mut());
-    }
-    let snapshot = restart_once(&mut spec, &reference);
-    assert_eq!(snapshot.counter, 0, "seed {SEED:#x} case {case}: the old instance's numbers survive the restart");
-    spec.terminate();
-  }
-}
-
-#[test]
-fn p3_the_generation_rises_at_every_restart() {
-  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let reference = TestActorRef::from_props(spec.system_mut(), Props::new(RestartingActor::new));
-  run_all(spec.system_mut());
-  let snapshot = restart_once(&mut spec, &reference);
-  assert_eq!(snapshot.generation, 1, "the first restart leaves the first generation");
   spec.terminate();
 }
 
