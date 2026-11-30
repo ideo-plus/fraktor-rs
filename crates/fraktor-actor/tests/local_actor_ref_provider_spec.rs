@@ -38,9 +38,6 @@
 //   docs/decisions/scala-java-to-rust-correspondence.md maps `null`
 //   (the precedent of docs/goals/g0f-eventbus-and-eventstream.md:22).
 //   It is its own test so the other names keep their `&str` calls.
-// - The warning text differs from Pekko's: this port writes
-//   `unhandled message from {path}: {message:?}` where Pekko writes
-//   `unhandled message from Actor[{path}]: {message}`.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -102,11 +99,14 @@ fn guardian_reports_unhandled(spec: &mut FraktorSpec, elements: &[&str]) {
   for element in elements {
     path = path.with_child(element);
   }
-  let filter = EventFilter::warning().start(&format!("unhandled message from {}", dead_letters.path()));
+  let message = "hello";
+  let filter = EventFilter::warning()
+    .with_message(&format!("unhandled message from Actor[{}]: {message}", dead_letters.path()))
+    .with_occurrences(1);
   let selection = spec.system().actor_selection(&path);
   let from = dead_letters.clone();
   EventFilter::intercept(&filter, spec.system_mut(), move || {
-    selection.tell("hello", from);
+    selection.tell(message, from);
   });
 }
 
