@@ -94,9 +94,15 @@ close を起こした呼び出しが戻ったら、実行は内部の `MailboxCe
 - CI と同じ Rust backend と上限（20手・10,000本）でも、この候補単体は違反なし。トレース長は14〜18。
 - `--init=current --invariant placementOrder --seed=0x323` では、現行方式が `R1` をキューに残し、close が `R1` を `Q1` より先に配送した時点で違反した。既存入力6件の完全な比較は `currentOrderTest` に固定した。取得済みの残りを一件落とす変異と二回送る変異では、どちらも保存の不変条件が失敗した。unwind 時に新着を古い末尾より先へ置く変異では `openUnwindTest` が失敗した。
 
-実測資料は `/tmp/fraktor-323-fixed.u3rURS` にある。 `jvm/MailboxOrderProbe.java` は Pekko の Maven JAR を使い、内部の実メールボックスを一回ずつ動かす。 `jvm` で `javac -cp 'lib/*' MailboxOrderProbe.java`、続いて `java -cp '.:lib/*' MailboxOrderProbe` を実行すると `pekko.log` の列を再現できる。JAR の SHA-256 は `pekko-jars.sha256` にある。Rust は `git archive` の展開先 `rust` で `CARGO_BUILD_JOBS=2 cargo test --locked -p fraktor-actor --lib issue323_probe -- --nocapture`。Rust の probe はその展開先だけの試験差分で、既存試験単体のログと併せて残した。
+§2 の比較実測を再現するには、このリポジトリをチェックアウトし、ルートから次を実行する。固定した基点と依存の取得先、期待する順序と件数は [比較プローブの実行手順](issue-323/reproduction/README.md) にある。
 
-`rust/crates/fraktor-actor/specs` で `quint typecheck mailbox_close_drain.qnt` と `quint test mailbox_close_drain.qnt` を実行する。混在の実行は次のとおり。
+```sh
+bash docs/design/issue-323/reproduction/reproduce.sh
+```
+
+スクリプトは Rust の固定基点を一時ディレクトリへ展開し、その中だけに試験差分を適用する。Pekko 側は SHA-256 を照合した Maven JAR を使い、実際のメールボックスを一回ずつ動かす。両方の実行ログは、コマンドが表示する一時ディレクトリに残る。
+
+`crates/fraktor-actor/specs` で `quint typecheck mailbox_close_drain.qnt` と `quint test mailbox_close_drain.qnt` を実行する。混在の実行は次のとおり。
 
 ```sh
 quint run mailbox_close_drain.qnt --backend=typescript --seed=0x323 \
@@ -104,4 +110,4 @@ quint run mailbox_close_drain.qnt --backend=typescript --seed=0x323 \
   --witnesses mixedFinished failedHookFinished closedSendDuringCleanup closedSendDuringTail closedSendAfterRun
 ```
 
-子待ち、unwind、取得済みの残りが空の例は、それぞれ `--init=withChild`、`--init=withOpenUnwind`、`--init=noTail` で実行した。実行結果と現行対照の ITF は同じ一時領域にある。
+子待ち、unwind、取得済みの残りが空の例は、それぞれ `--init=withChild`、`--init=withOpenUnwind`、`--init=noTail` で実行した。
