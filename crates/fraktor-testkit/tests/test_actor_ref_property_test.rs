@@ -845,10 +845,10 @@ fn p6_a_direct_receive_that_stops_the_actor_ends_it() {
 }
 
 // ---------------------------------------------------------------------------
-// I3: Pekko's underlyingActor sends InternalGetActor when the actor field
-// is null (TestActorRef.scala:124-131). It has no NotInfluenceReceiveTimeout
-// marker (line 159), so handling it re-arms the timeout (ReceiveTimeout.scala:50-67).
-// The port sends its probe on every receive_timeout() call.
+// I3 covers the ActorControl probe that Rust's receive_timeout() sends even
+// after startup. Pekko v2.0.0 returns the initialized actor directly, and
+// reading context.receiveTimeout leaves its deadline in place (TestActorRef.scala:124-131,
+// dungeon/ReceiveTimeout.scala:36-37). Only the null branch sends InternalGetActor.
 
 #[derive(Default)]
 struct SecondsClock(AtomicU64);
@@ -872,7 +872,7 @@ impl Actor for TimeoutCounter {
 }
 
 #[test]
-fn i3_read_probe_rearms_the_receive_timeout() {
+fn i3_rust_receive_timeout_probe_rearms_the_deadline() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let clock = Arc::new(SecondsClock::default());
   spec.system().set_clock(clock.clone());
