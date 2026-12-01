@@ -545,6 +545,77 @@ fn restarting_a_timer_over_the_limit_cancels_the_old_one_and_panics_in_the_calle
 }
 
 // ---------------------------------------------------------------------------
+// #376: `TestFsmRef` repeating timers with a zero period (`checkPeriod`).
+// ---------------------------------------------------------------------------
+
+fn zero_period(name: &str) -> String {
+  format!(
+    "FSM timer {name}: a repeating timer needs a delay greater than zero (Pekko rejects it as creating an infinite loop)"
+  )
+}
+
+// #376 (s5, FixedDelay): starting the same name with a zero fixed delay
+// panics in the calling test after the machine has cancelled the old timer,
+// whose entry stays in the table (`FSM.scala:599-604`).
+#[test]
+fn restarting_a_timer_with_zero_fixed_delay_cancels_the_old_one_and_panics_in_the_caller() {
+  let mut world = ClockWorld::new();
+  world.fsm.start_single_timer("x", Message::new("tick-x"), Duration::from_secs(1));
+  world.settle();
+
+  let panic = world.panic_of(|fsm| fsm.start_timer_with_fixed_delay("x", Message::new("tick-x2"), Duration::ZERO));
+  assert_eq!(panic, Some(zero_period("x")));
+
+  world.settle();
+  assert!(world.fsm.is_timer_active("x"), "the entry of x left the table");
+  world.clock.advance(Duration::from_secs(1));
+  world.settle();
+  assert_eq!(world.received("tick-x"), 0, "the old timer of x fired");
+  assert_eq!(world.received("tick-x2"), 0, "the new timer of x fired");
+  assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
+}
+
+// #376 (s5, FixedRate): same as above for `start_timer_at_fixed_rate`.
+#[test]
+fn restarting_a_timer_with_zero_fixed_rate_cancels_the_old_one_and_panics_in_the_caller() {
+  let mut world = ClockWorld::new();
+  world.fsm.start_single_timer("x", Message::new("tick-x"), Duration::from_secs(1));
+  world.settle();
+
+  let panic = world.panic_of(|fsm| fsm.start_timer_at_fixed_rate("x", Message::new("tick-x2"), Duration::ZERO));
+  assert_eq!(panic, Some(zero_period("x")));
+
+  world.settle();
+  assert!(world.fsm.is_timer_active("x"), "the entry of x left the table");
+  world.clock.advance(Duration::from_secs(1));
+  world.settle();
+  assert_eq!(world.received("tick-x"), 0, "the old timer of x fired");
+  assert_eq!(world.received("tick-x2"), 0, "the new timer of x fired");
+  assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
+}
+
+// #376 (control): an unregistered name with a zero period panics in the
+// caller without inserting an entry or restarting the machine.
+#[test]
+fn starting_an_absent_timer_with_zero_period_panics_in_the_caller_without_arming_it() {
+  let mut world = ClockWorld::new();
+
+  let delay_panic =
+    world.panic_of(|fsm| fsm.start_timer_with_fixed_delay("absent", Message::new("tick-absent"), Duration::ZERO));
+  assert_eq!(delay_panic, Some(zero_period("absent")));
+  world.settle();
+  assert!(!world.fsm.is_timer_active("absent"), "absent timer became active after zero fixed delay");
+
+  let rate_panic =
+    world.panic_of(|fsm| fsm.start_timer_at_fixed_rate("absent", Message::new("tick-absent"), Duration::ZERO));
+  assert_eq!(rate_panic, Some(zero_period("absent")));
+  world.settle();
+  assert!(!world.fsm.is_timer_active("absent"), "absent timer became active after zero fixed rate");
+
+  assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
+}
+
+// ---------------------------------------------------------------------------
 // #361: reading a running machine from elsewhere.
 // ---------------------------------------------------------------------------
 
