@@ -84,16 +84,6 @@ fn keys(kit: &MetricsKit) -> Vec<String> {
   kit.registered_metrics().into_keys().collect()
 }
 
-fn same_or_close(left: f64, right: f64) -> bool {
-  if left.is_nan() || right.is_nan() {
-    left.is_nan() && right.is_nan()
-  } else if left.is_infinite() || right.is_infinite() {
-    left == right
-  } else {
-    (left - right).abs() <= 1e-9 * left.abs().max(right.abs())
-  }
-}
-
 const LONG_INTERVAL: Duration = Duration::from_secs(60);
 const PROMPT: Duration = Duration::from_secs(10);
 
@@ -119,40 +109,74 @@ fn timed_with_known_ops_stops_the_timer_when_the_block_panics() {
     panic!("no KnownOpsInTimespanTimer is registered under metrics-kit");
   };
   assert!(!timer.stop(), "the timer was stopped while the panic unwound");
-  assert!(timer.elapsed().is_some(), "a stopped timer has an elapsed time");
+  assert!(timer.elapsed() >= 0, "unwinding leaves a stopped timer with non-negative elapsed nanoseconds");
   assert_eq!(timer.count(), 10);
 }
 
 #[test]
-fn an_unstopped_timer_has_no_elapsed_time() {
-  let timer = KnownOpsInTimespanTimer::new(10);
+fn a_timer_clone_shares_the_first_stop_and_all_public_readings() {
+  let timer = KnownOpsInTimespanTimer::new(3);
+  let clone = timer.clone();
+  let elapsed: i64 = timer.elapsed();
+  let avg: i64 = timer.avg_duration_nanos();
+  let rate: f64 = timer.ops_per_second();
 
-  assert_eq!(timer.count(), 10);
-  assert_eq!(timer.elapsed(), None);
-  assert_eq!(timer.avg_duration_nanos(), None);
-  assert_eq!(timer.ops_per_second(), None);
+  assert_eq!(timer.count(), 3);
+  assert!(elapsed < 0, "the unstopped timer should expose its negated epoch reading, got {elapsed}");
+  assert_eq!(clone.elapsed(), elapsed);
+  assert_eq!(avg, (elapsed as f64 / 3.0) as i64);
+  assert_eq!(rate, 3.0 / (elapsed as f64 / 1_000_000_000.0));
+
+  assert!(clone.stop(), "a clone can stop the timer");
+  let stopped_elapsed = timer.elapsed();
+  assert!(stopped_elapsed >= 0);
+  assert_eq!(clone.elapsed(), stopped_elapsed);
+  assert!(!timer.stop(), "a later stop keeps the first stop time");
+  assert_eq!(timer.elapsed(), stopped_elapsed);
+  assert_eq!(clone.elapsed(), stopped_elapsed);
+  assert_eq!(timer.avg_duration_nanos(), (stopped_elapsed as f64 / 3.0) as i64);
+  assert_eq!(clone.ops_per_second(), 3.0 / (stopped_elapsed as f64 / 1_000_000_000.0));
 }
 
 #[test]
-fn a_stopped_timer_computes_as_the_original_for_every_operation_count() {
+fn an_unstopped_timer_with_no_operations_exposes_minimum_average_and_negative_zero_rate() {
+  let timer = KnownOpsInTimespanTimer::new(0);
+  let average: i64 = timer.avg_duration_nanos();
+  let rate: f64 = timer.ops_per_second();
+
+  assert_eq!((average, rate.to_bits()), (i64::MIN, (-0.0_f64).to_bits()));
+}
+
+#[test]
+fn a_timer_computes_as_the_original_for_every_operation_count_before_and_after_stop() {
   for ops in [10, 1, 0, -3, i64::MAX, i64::MIN] {
     let timer = KnownOpsInTimespanTimer::new(ops);
-    thread::sleep(Duration::from_millis(1));
-    assert!(timer.stop(), "ops {ops}: the first stop");
+    let elapsed = timer.elapsed();
+    assert!(elapsed < 0, "ops {ops}: elapsed before stop is {elapsed}");
+    assert_timer_readings(&timer, elapsed);
 
-    let elapsed = timer.elapsed().expect("a stopped timer has an elapsed time");
-    let elapsed_nanos = elapsed.as_nanos() as f64;
-    // avgDuration = (elapsedTime.toDouble / expectedOps).toLong
-    let expected_avg = (elapsed_nanos / ops as f64) as i64;
-    // opsPerSecond = expectedOps.toDouble / (elapsedTime.toDouble / 1 s in ns)
-    let expected_ops_per_second = ops as f64 / (elapsed_nanos / 1_000_000_000.0);
-    assert_eq!(timer.avg_duration_nanos(), Some(expected_avg), "ops {ops}: avg_duration_nanos");
-    let ops_per_second = timer.ops_per_second().expect("a stopped timer has a rate");
-    assert!(
-      same_or_close(ops_per_second, expected_ops_per_second),
-      "ops {ops}: ops_per_second {ops_per_second}, expected {expected_ops_per_second}"
-    );
+    assert!(timer.stop(), "ops {ops}: the first stop");
+    let elapsed = timer.elapsed();
+    assert!(elapsed >= 0, "ops {ops}: elapsed after stop is {elapsed}");
+    assert_timer_readings(&timer, elapsed);
     assert_eq!(timer.count(), ops);
+  }
+}
+
+fn assert_timer_readings(timer: &KnownOpsInTimespanTimer, elapsed: i64) {
+  let ops = timer.count();
+  let expected_avg = (elapsed as f64 / ops as f64) as i64;
+  let expected_rate = ops as f64 / (elapsed as f64 / 1_000_000_000.0);
+  assert_eq!(timer.avg_duration_nanos(), expected_avg, "ops {ops}, elapsed {elapsed}: average");
+  let rate = timer.ops_per_second();
+  if expected_rate.is_nan() {
+    assert!(rate.is_nan(), "ops {ops}, elapsed {elapsed}: rate {rate}, expected NaN");
+  } else {
+    assert_eq!(
+      rate.to_bits(),
+      expected_rate.to_bits(),
+      "ops {ops}, elapsed {elapsed}: rate {rate}, expected {expected_rate}"
+    );
   }
 }
 

@@ -264,6 +264,7 @@ fn r10_timers_print_time_ops_per_second_and_average() {
       ("metrics-kit.t3-unstopped", timer(10, -123_456_789_012_345)),
       ("metrics-kit.t4-no-ops", timer(0, 1_000)),
       ("metrics-kit.t5-no-ops-zero", timer(0, 0)),
+      ("metrics-kit.t6-negative-ops-zero", timer(-3, 0)),
     ],
     false,
     "\n",
@@ -300,6 +301,11 @@ fn r10_timers_print_time_ops_per_second_and_average() {
         "              time = 0.000 ns",
         "             ops/s = NaN",
         "               avg = 0.000 ns",
+        "  metrics-kit.t6-negative-ops-zero",
+        "               ops = -3",
+        "              time = 0.000 ns",
+        "             ops/s = -Infinity",
+        "               avg = 0.000 ns",
         "",
         "",
       ],
@@ -328,6 +334,28 @@ fn r11_an_average_of_long_min_value_stops_the_report() {
     )
   );
   assert_eq!(result.map_err(|error| error.kind()), Err(io::ErrorKind::InvalidInput));
+}
+
+#[test]
+fn r11_rounding_to_the_minimum_average_stops_after_the_rate() {
+  // Rounding MAX to f64 makes either quotient exactly -2^63.
+  for (ops, elapsed, pretty_elapsed) in [(1, -i64::MAX, "-9.223e+18 ns"), (-1, i64::MAX, "1.068e+05 d")] {
+    let (output, result) = rendered(vec![("metrics-kit", timer(ops, elapsed))], false, "\n");
+    assert_eq!(result.map_err(|error| error.kind()), Err(io::ErrorKind::InvalidInput), "ops {ops}, elapsed {elapsed}");
+    assert_eq!(
+      output,
+      text(
+        &[
+          TIMER_BANNER,
+          "  metrics-kit",
+          &format!("               ops = {ops}"),
+          &format!("              time = {pretty_elapsed}"),
+          "             ops/s = -0.00",
+        ],
+        "\n"
+      )
+    );
+  }
 }
 
 // R13: the section "an unstopped timer with a fixed elapsed time" of the
@@ -364,6 +392,13 @@ fn r14_ops_per_second_rounds_an_exact_half_up() {
   assert!(result.is_ok(), "{result:?}");
   let ops_line = output.split('\n').nth(4).expect("the ops/s line");
   assert_eq!(ops_line, "             ops/s = 244140.63");
+}
+
+#[test]
+fn r14_a_fractional_rate_of_one_eighth_rounds_up_to_thirteen_hundredths() {
+  let (output, result) = rendered(vec![("metrics-kit", timer(1, 8_000_000_000))], false, "\n");
+  assert!(result.is_ok(), "{result:?}");
+  assert_eq!(output.split('\n').nth(4), Some("             ops/s = 0.13"));
 }
 
 // R20

@@ -97,7 +97,7 @@ fn metrics_kit_allows_measuring_time_on_known_number_of_operations() {
   assert_eq!(timer.count(), 10, "getCount is the expected number of operations");
   // The original stops the timer in `finally`.
   assert!(!timer.stop(), "the timer is stopped once the block returns");
-  assert!(timer.elapsed().is_some(), "a stopped timer has an elapsed time");
+  assert!(timer.elapsed() >= 0, "a stopped timer has non-negative elapsed nanoseconds");
 }
 
 // "allow to measure average value using Gauge, given multiple values"
