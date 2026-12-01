@@ -943,10 +943,11 @@ type DeadLetterLog = Arc<Mutex<Vec<(ActorRef, &'static str)>>>;
 fn record_dead_letters(executor: &mut Executor) -> DeadLetterLog {
   let delivered: DeadLetterLog = Arc::new(Mutex::new(Vec::new()));
   let inbox = delivered.clone();
-  executor.dead_letters = executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
-    let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
-    inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
-  });
+  executor.dead_letters =
+    Arc::new(executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
+      let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
+      inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
+    }));
   delivered
 }
 
