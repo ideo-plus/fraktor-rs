@@ -218,3 +218,220 @@ fn a_child_created_while_the_restart_waits_is_restarted_with_the_survivors() {
     "`y` did not take `ping` after its restart: {seen:?}"
   );
 }
+
+// ----- children the new instance starts (design section 11.13.6)
+
+/// Starts a child in `post_restart` and sends it `ping`, so the child is
+/// created after the second half has resumed the suspend it answered.
+struct StartsChildAfterRestart {
+  log: Log,
+  born: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for StartsChildAfterRestart {
+  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    self.log.lock().unwrap().push(String::from("parent:post_restart"));
+    let child = context.actor_of(worker("born", &self.log), "born").expect("the new instance takes `born`");
+    child.tell("ping", context.self_ref());
+    *self.born.lock().unwrap() = Some(child);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"boom") {
+      panic!("simulated failure of the restarting parent");
+    }
+  }
+}
+
+#[test]
+fn a_child_created_in_the_new_instances_post_restart_does_not_take_the_answered_suspend() {
+  // Design 11.13.6, the second half's items 2 and 3 ("suspend を 1 つ解き…
+  // 新しいインスタンスを作り"), and 11.13.7 (a child created under a
+  // suspended parent inherits the parent's suspend count): the second half
+  // resumes the suspend it answers before it builds the new instance, so a
+  // child the new instance starts in its `post_restart` takes no `Suspend`
+  // and no `Recreate`, and handles a normal message at once. Pekko v2.0.0's
+  // `finishRecreate` resumes at `dungeon/FaultHandling.scala:283` before
+  // `newActor()` and `aroundPostRestart` at `:286-288`, and takes the
+  // survivors at `:280`, before both, so that child is not among them.
+  let log = new_log();
+  let born = Arc::new(Mutex::new(None));
+  let mut system = with_catcher("Stage4bChildInPostRestart");
+  let guardian = system.actor_of(parent("guardian", &log, SupervisorStrategy::default_strategy()));
+  let failing = system.downgrade().spawn_child(
+    &guardian,
+    Props::new({
+      let log = Arc::clone(&log);
+      let born = Arc::clone(&born);
+      move || StartsChildAfterRestart { log: Arc::clone(&log), born: Arc::clone(&born) }
+    }),
+    Some("parent"),
+    SupervisorStrategy::one_for_one(3),
+  );
+  system.run_until_idle();
+  log.lock().unwrap().clear();
+
+  // The guardian restarts the parent, which answers its one suspend and
+  // then creates `born` and sends it `ping` in its `post_restart`.
+  failing.tell("boom", guardian.clone());
+  system.run_until_idle();
+  let seen = entries(&log);
+  assert_eq!(counted(&log, "parent:post_restart"), 1, "the parent did not restart: {seen:?}");
+  let born = born.lock().unwrap().clone().expect("the new instance created `born` in `post_restart`");
+  assert_eq!(counted(&log, "born:post_restart"), 0, "the child of `post_restart` was recreated: {seen:?}");
+  assert_eq!(counted(&log, "born:ping"), 1, "the child of `post_restart` did not take its `ping`: {seen:?}");
+  assert!(
+    position(&seen, "parent:post_restart") < position(&seen, "born:pre_start")
+      && position(&seen, "born:pre_start") < position(&seen, "born:ping"),
+    "the child did not start and then take `ping` after the parent's `post_restart`: {seen:?}"
+  );
+  assert_eq!(
+    counts_of(&mut system, &[&failing, &born]),
+    alloc::vec![Some(0), Some(0)],
+    "the restart left the parent or the child of `post_restart` suspended: {seen:?}"
+  );
+}
+
+// ----- children a child-terminated hook starts (design section 11.13.6)
+
+/// Starts `x1` and `x2` in `pre_start`, stops both in `pre_restart`, and starts
+/// `y` from the child-terminated hook. The hook runs once for each termination
+/// notice while the restart waits; only the first notice, after which one
+/// stopped child is still dying, starts `y`.
+struct StartsChildFromTheHook {
+  log: Log,
+  children: Arc<Mutex<Vec<ActorRef>>>,
+  strategy: SupervisorStrategy,
+}
+
+impl Actor for StartsChildFromTheHook {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    for name in ["x1", "x2"] {
+      let x = context.actor_of(worker(name, &self.log), name).expect("the parent takes its child");
+      self.children.lock().unwrap().push(x);
+    }
+  }
+
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    self.log.lock().unwrap().push(String::from("parent:pre_restart"));
+    let stopped = self.children.lock().unwrap().clone();
+    for x in &stopped {
+      context.stop(x);
+    }
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    self.log.lock().unwrap().push(String::from("parent:post_restart"));
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"boom") {
+      panic!("simulated failure of the hooking parent");
+    }
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+}
+
+#[test]
+fn a_child_created_in_the_child_terminated_hook_is_restarted_with_the_survivors() {
+  // Design 11.13.6, the second half's item 1 ("待つ間に作られた子は含む"),
+  // 11.13.7 (a child created under a suspended parent inherits the parent's
+  // suspend count), and 11.13.18 item 9.4: the parent stops `x1` and `x2` in
+  // `pre_restart`, and the hook runs for each termination notice while the
+  // restart waits. The first notice leaves one stopped child dying, so the
+  // parent still waits in `Recreation` there, and the hook starts `y` then;
+  // the second notice ends that wait and starts nothing. Pekko v2.0.0's
+  // `finishRecreate` takes the survivors when the wait has ended
+  // (`dungeon/FaultHandling.scala:280`), so `y` is among them and the second
+  // half restarts it (`:293-294`); the `Recreate` answers the `Suspend` `y`
+  // inherited, and `y` handles a normal message afterwards.
+  let log = new_log();
+  let children = Arc::new(Mutex::new(Vec::new()));
+  let hook_runs = Arc::new(AtomicUsize::new(0));
+  let notices: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
+  let created_on: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
+  let mut system = with_catcher("Stage4bCreatedInHook");
+  let guardian = system.actor_of(parent("guardian", &log, SupervisorStrategy::default_strategy()));
+  let created: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+  let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated({
+    let log = Arc::clone(&log);
+    let created = Arc::clone(&created);
+    let hook_runs = Arc::clone(&hook_runs);
+    let notices = Arc::clone(&notices);
+    let created_on = Arc::clone(&created_on);
+    move |context: &mut ActorContext<'_>, child: &ActorRef, _siblings: &[ActorRef]| {
+      let run = hook_runs.fetch_add(1, Ordering::SeqCst) + 1;
+      notices.lock().unwrap().push(child.clone());
+      if run == 1 {
+        let made = context.actor_of(worker("y", &log), "y").expect("the hook takes `y`");
+        *created.lock().unwrap() = Some(made);
+        *created_on.lock().unwrap() = Some(run);
+      }
+    }
+  });
+  let failing = system.downgrade().spawn_child(
+    &guardian,
+    Props::new({
+      let log = Arc::clone(&log);
+      let children = Arc::clone(&children);
+      let strategy = strategy.clone();
+      move || StartsChildFromTheHook {
+        log: Arc::clone(&log),
+        children: Arc::clone(&children),
+        strategy: strategy.clone(),
+      }
+    }),
+    Some("parent"),
+    SupervisorStrategy::one_for_one(3),
+  );
+  system.run_until_idle();
+  let stopped = children.lock().unwrap().clone();
+  assert_eq!(stopped.len(), 2, "the parent did not start its two children");
+  log.lock().unwrap().clear();
+
+  // The parent fails, and the guardian restarts it. Its `pre_restart` stops
+  // `x1` and `x2`; the hook runs once for each termination notice, and only
+  // the first starts `y`.
+  failing.tell("boom", guardian.clone());
+  system.run_until_idle();
+  let seen = entries(&log);
+  assert_eq!(hook_runs.load(Ordering::SeqCst), 2, "the child-terminated hook did not run twice: {seen:?}");
+  let noticed = notices.lock().unwrap().clone();
+  assert_eq!(noticed.len(), 2, "the child-terminated hook did not receive both termination notices: {seen:?}");
+  for child in &stopped {
+    assert!(noticed.contains(child), "the hook did not receive the notice of `{}`: {seen:?}", child.path().name());
+  }
+  for child in &noticed {
+    assert!(
+      stopped.contains(child),
+      "the hook received a notice of `{}`, which was not a stopped child: {seen:?}",
+      child.path().name()
+    );
+  }
+  assert_eq!(*created_on.lock().unwrap(), Some(1), "the hook did not create `y` on the first notice alone: {seen:?}");
+  assert_eq!(counted(&log, "parent:post_restart"), 1, "the parent did not restart: {seen:?}");
+  let y = created.lock().unwrap().clone().expect("the hook created `y`");
+  assert_eq!(counted(&log, "y:pre_start"), 1, "the hook created `y` more than once: {seen:?}");
+  assert_eq!(counted(&log, "y:post_restart"), 1, "the second half did not restart `y`: {seen:?}");
+  assert!(
+    position(&seen, "parent:post_restart") < position(&seen, "y:post_restart"),
+    "`y` restarted before the parent's second half: {seen:?}"
+  );
+  assert_eq!(
+    counts_of(&mut system, &[&failing, &y]),
+    alloc::vec![Some(0), Some(0)],
+    "the restart left the parent or `y` suspended: {seen:?}"
+  );
+
+  y.tell("ping", guardian.clone());
+  system.run_until_idle();
+  let seen = entries(&log);
+  assert_eq!(counted(&log, "y:ping"), 1, "`y` did not take `ping` after its restart: {seen:?}");
+  assert!(
+    position(&seen, "y:post_restart") < position(&seen, "y:ping"),
+    "`y` did not take `ping` after its restart: {seen:?}"
+  );
+}

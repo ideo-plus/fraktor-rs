@@ -2696,13 +2696,12 @@ B の半分）では成り立たない。子を suspend して、残した子を
 Quint の `failActor`（`actor_termination.qnt:370-379`）も同じ形である：`first = a.failed == ""` のときだけ張本人を `skip` に入れ、
 2 度目は `skip` が空で、子のすべてに `Suspend` を送る。
 
-**65c9ee1 の本番は、ここが原典と違う**（PR #300 のマージの前の読みの 2。main からの退行）：`handle_invoke_failure`
-（`executor_value.rs:3532-3567`）は、`:3541` で記録済みの張本人（`recorded`）を読み、`:3553` の `if child != perpetrator` で、2 度目の
-失敗でも前の張本人の子を外す。そのため c の suspend は 1 つのまま 2 通の `Recreate` を受け、2 通目は suspend されていない c に届く。
-debug では `fault_recreate` の `debug_assert!(mailbox.is_suspended(), …)`（`:3984`）で panic する（読みの実測）。読みのコードの読みでは、release では
-`MailboxStatus::resume` が 0 のときに下がらないので数は負にならないが、c は 1 通目の `Recreate` のあとで suspend が解け、2 通目より
-前に通常のメッセージを取れる。**マージの前に直す**（差の一覧に載せて残す差ではない）。直す形は上の原典のとおりで、外すのは
-この回で張本人を記録したときだけにする。テストは 11.13.18 の 9。
+**65c9ee1 の本番は、ここが原典と違っていた**（PR #300 のマージの前の読みの 2。main からの退行）：`handle_invoke_failure` が
+記録済みの張本人を読み、2 度目の失敗でも前の張本人の子を外していたため、c の suspend は 1 つのまま 2 通の `Recreate` を受け、
+2 通目は suspend されていない c に届いた。PR #300（squash `ff3b742`）でマージ済みの本番修正で原典どおりに直した：外すのは、
+この回で張本人を記録したときだけである。既存試験 `a_second_failure_while_failed_suspends_the_first_perpetrator_too`
+（`stage4b_tests/recreate_test.rs`）が、c の 2 つの suspend が p の 2 回の再起動の `Recreate` と 1 つずつ対になり、c が
+2 通目の `Recreate` まで通常のメッセージを取らず、最後に `m` と `ping` を処理することを確かめる。テストは 11.13.18 の 9。
 
 #### 11.13.4 判断（親の実行の中の `Failed`）
 
@@ -3083,13 +3082,16 @@ suspend の数だけ `Suspend` を受ける（`dungeon/Children.scala:340-347`�
 処理して suspend のまま待ち、親の後半の 4 の `Recreate`（`:293-294` の `child.restart(cause)`）で再起動して suspend が解け、そのあとで
 通常のメッセージを処理する（原典はコードの読み。実測していない）。
 
-**65c9ee1 の本番は、ここが原典と違う**（PR #300 のマージの前の読みの 1。main からの退行）：`fault_recreate` が控え
-（`pending_survivors`）を `pre_restart` の**前**に取り（`executor_value.rs:3991`）、`finish_recreate` は控えだけに `Recreate` を送る
-（`:4041`）。doc（`:3973-3974`）も「a child the old instance starts in its `pre_restart` is not among them」と書く。待つ間の子は
-`spawn_at` の `:1638-1649` で控えに足している。そのため `pre_restart` で作った子は `Recreate` を受けず、親の `faultResume` も来ないので、
-生成のときに受けた `Suspend` が二度と解かれない（読みの実測：`late:pre_start` のあとに `late:ping` が来ない。main は来る）。
-**マージの前に直す**。直す形は上の原典のとおりで、控えを後半の始めに親の表の子のすべてから取る。`spawn_at` の `:1638-1649` が
-要らなくなるかは、直す側で確かめる（読みの見込みで、確かめていない）。テストは 11.13.18 の 9。
+**65c9ee1 の本番は、ここが原典と違っていた**（PR #300 のマージの前の読みの 1。main からの退行）：`fault_recreate` が控え
+（`pending_survivors`）を `pre_restart` の**前**に取り、`finish_recreate` は控えだけに `Recreate` を送っていた。待つ間の子は
+`spawn_at` で控えに足していたが、`pre_restart` で作った子は控えに入らず、親の後半の `Recreate` を受けないまま、生成のときに
+受けた `Suspend` が解かれなかった（読みの実測：`late:pre_start` のあとに `late:ping` が来ない。main は来る）。
+PR #300（squash `ff3b742`）でマージ済みの本番修正で原典どおりに直した：`fault_recreate` の `pending_survivors` と
+`spawn_at` の追加の控えを消し、`finish_recreate` が後半の始めに親の表の子のすべてから控えを取る。既存試験
+`a_child_created_under_a_suspended_parent_receives_the_parents_suspend`（`stage4b_tests.rs`）が `pre_restart` で作った子の
+再起動と `late:ping` を、今回足した `a_child_created_in_the_new_instances_post_restart_does_not_take_the_answered_suspend`
+（`stage4b_tests/recreate_test.rs`）が、新しいインスタンスを作る前に suspend を解く順（後半の 2 が 3 より前）を確かめる。
+テストは 11.13.18 の 9。
 
 **3 が失敗したとき**（振る舞いを作る recipe か `post_restart` の panic）：段 4b は、今と同じくアクターを止める（11.13.15。原典どおり
 親の判断にするのは #301）。手順は次のとおりで、4 は行わない。
@@ -4054,12 +4056,15 @@ quint が再現の seed を出す）。期待と違う行があれば `UNEXPECTE
    判断に加わらない」を期待するが、規則の 1（生成のときに戦略を渡した子は、その戦略で判断する。11.13.4 の「生成のときの戦略と
    親の戦略の優先（#350）」）と逆で、main からある 19 本とも食い違う。3 本は d35ca6d の木にあり、そこで落ちる（2026-11-28 に `cargo test -p fraktor-actor --lib a_child_started_with` で実測。3 本とも落ち、`stage4b_tests.rs` の `:318`、`:351`、`:388` の assert で止まる）。PR #300 から外すのは
    テストの担当である。f31123e のほかの 2 つの直し（6 の `a_held_failure_of_a_child_that_has_left_the_table_is_dropped` と、1 の #332 の
-   red の doc）は残す。規則と今のコードの食い違い（11.13.4 の同じ節）は 57ea251・d39b871 で消え、規則の 1 は `stage4b_tests.rs` の 3 本（`:293`、`:337`、`:388`）が
-   確かめる。早い戻りの all-for-one の範囲を確かめるテストは無いので、9 の 3 で足す
+   red の doc）は残す。規則と今のコードの食い違い（11.13.4 の同じ節）は 57ea251・d39b871 で消え、規則の 1 はいまの
+   `stage4b_tests.rs` の 3 本、`a_child_started_with_a_strategy_is_decided_by_it_under_a_parents_all_for_one`、
+   `a_child_started_with_a_strategy_is_decided_by_it_over_the_parents_decider`、
+   `a_child_started_with_a_strategy_without_a_decider_is_decided_by_it` が確かめる。早い戻りの all-for-one の範囲は
+   `a_child_started_with_an_all_for_one_strategy_takes_its_siblings_along` が確かめる（9 の 3）
 
 PR #300 のマージの前の読み（65c9ee1、Opus 5.5。記録は coordinator の memo `review-300-final.md`）で足した申し送り。1 と 2 は本番の直し（11.13.6、11.13.3）の前は落ち、直したあとに
-通る red にする。3〜5 は、本番の処理を 1 か所外すと落ちるテストが今は無いもの（読みが本番を 1 か所ずつ壊して流した表の m2、m4、
-m6）である。どれも、足したあとで同じ箇所を外して落ちることを確かめる。
+通る red にした。3〜5 は、本番の処理を 1 か所外すと落ちるテストが無かったもの（読みが本番を 1 か所ずつ壊して流した表の m2、m4、
+m6）である。いまは 3〜5 を次の試験が確かめる。
 
 9. **マージの前の読みの 1・2 の red と、本番を外しても落ちないテストの穴（m2・m4・m6）**：
    1. **`pre_restart` で作った子が、親の再起動のあとに動く**（11.13.6 の「生き残りを控える時点」。原典
@@ -4084,20 +4089,24 @@ m6）である。どれも、足したあとで同じ箇所を外して落ちる
       （読みの実測）。記録の全体の順は、原典の順を追って担当が決める。main の記録（`["c:pre_start", "d:pre_start", "p:pre_restart",
       "p:post_restart", "c:ping"]`）は、子の終了のフックの失敗が publish だけの 4a の形なので、そのまま期待にしない
    3. **生成のときの all-for-one の戦略は、トップレベルでない親の下で兄弟まで及ぶ**（読みの m2。11.13.4 の「規則と今のコードの
-      食い違いは、57ea251・d39b871 で消えた」）。トップレベルでない親の下で、子を all-for-one の戦略で作り、兄弟を作って、その子を
-      失敗させる。兄弟も同じ判断で再起動されることを確かめる（main の `strategy_for` → `apply_all_for_one` と同じ意味）。今は
-      `choose_decision` の `:3682` の `spawn.is_all_for_one()` を偽にしても、`fraktor-actor` のテストは 1 本も落ちない（規則の 1 の 3 本は、
-      どれも子を one-for-one で作る）
+      食い違いは、57ea251・d39b871 で消えた」）。`stage4b_tests.rs` の
+      `a_child_started_with_an_all_for_one_strategy_takes_its_siblings_along` が確かめる：トップレベルでない `middle` の下で
+      `a` を all-for-one の戦略で作り、`b` を既定の戦略で作って `a` を失敗させ、`a` の decider だけが 1 回聞かれ、`a` と `b` の
+      `pre_restart`・`post_restart` が 1 回ずつ記録され、`middle` の decider は 0 回で、どちらも止まらないこと（main の
+      `strategy_for` → `apply_all_for_one` と同じ意味）
    4. **子を待つ間に作られた子が、親の再起動のあとに動く**（読みの m4。11.13.6 の後半の 1 の「待つ間に作られた子は含む」）。親が
       子を止める `pre_restart` で `Recreation` で待つ間に、子の終了のフックか `WeakActorSystem::spawn_child` で子を作り、親の再起動の
-      あとでその子が再起動して（`post_restart` が 1 回）、通常のメッセージを処理し、suspend の数が 0 であることを確かめる。今は
-      `spawn_at` の `:1638-1649` を外しても 1 本も落ちない。1 の本番の直しで `:1638-1649` が消えても、この性質は残るので、テストは要る
+      あとでその子が再起動して（`post_restart` が 1 回）、通常のメッセージを処理し、suspend の数が 0 であることを確かめる。
+      `stage4b_tests/recreate_test.rs` の `a_child_created_while_the_restart_waits_is_restarted_with_the_survivors` が外からの生成
+      （`spawn_inheriting`）を、`a_child_created_in_the_child_terminated_hook_is_restarted_with_the_survivors` が子の終了のフックの
+      生成を確かめる。後者は、フックを `finish_recreate` の後ろへ移す一時変異で落ちることを実測した（`y:post_restart` が 0 回で、
+      記録は `parent:pre_restart`、`parent:post_restart`、`y:pre_start`）
    5. **`faultResume` は、張本人の子にだけ原因を渡す**（読みの m6。11.13.7 の `Resume` の行。原典 `dungeon/FaultHandling.scala:146-151`、
-      `dungeon/Children.scala:216-222` の `child.resume(if (perp == child) causedByFailure else null)`）。今は `fault_resume` の
-      `:3936`（`caused_by_failure && perpetrator == child`）を崩して、張本人でない子にも原因つきの `Resume` を送っても、Rust の
-      テストは落ちない（Quint の負の対照 `ResumeWithoutCause` だけが、逆向きの崩し方を確かめている）。観測の形は担当が決める。
-      `Resume` を送るのは、メールボックスの無い親（ガーディアン、function ref）の decider の panic と、そこから広がる `faultResume`
-      だけである（11.13.7）
+      `dungeon/Children.scala:216-222` の `child.resume(if (perp == child) causedByFailure else null)`）。
+      `executor_value_test.rs` の `a_resume_after_a_failure_carries_the_cause_to_the_perpetrator_child_only` が確かめる：function ref の
+      親の decider の panic で `k` が原因つきの `Resume` を受け、`k` の張本人の子 `x` には原因つき、兄弟 `y` には原因なしの
+      `Resume` が 1 通ずつ届く（11.13.7 の「`Resume` を送るのは、メールボックスの無い親の decider の panic と、そこから広がる
+      `faultResume` だけ」の経路）
 
 #### 11.13.19 PR #300 の設計の直し 2 回目（2026-11-28、644ba80 に対して）
 

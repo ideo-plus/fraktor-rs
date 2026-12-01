@@ -4768,9 +4768,8 @@ impl Executor {
   /// and the ordinary failure reference are exclusive, while the
   /// notification to the parent and the suspend still run. The parent
   /// is told with a `Failed`. A parent without a mailbox (a guardian, a
-  /// function
-  /// reference) decides on the spot instead, as it does for an actor
-  /// that has no parent.
+  /// function reference) decides on the spot instead, as it does for an
+  /// actor that has no parent.
   ///
   /// `perpetrator` names the child whose `Failed` the decider panicked
   /// on, when the failure is that panic; the caller leaves it empty for
@@ -5312,8 +5311,7 @@ impl Executor {
   /// table by the second half, so a child the old instance starts in its
   /// `pre_restart`, and a child a child-terminated hook starts while the
   /// restart waits, are among them. The stash goes back to the mailbox,
-  /// as
-  /// Pekko's `UnrestrictedStash.preRestart` returns it before the old
+  /// as Pekko's `UnrestrictedStash.preRestart` returns it before the old
   /// instance's `pre_restart`, so the new instance handles it.
   /// `pre_restart` runs on the old instance, under the catcher, with the
   /// sender of the failed message as its `sender()`, or dead letters when
@@ -5397,15 +5395,14 @@ impl Executor {
   /// starts in its `post_restart` does not take the answered suspend on
   /// itself. The failure record was already cleared at the end of the
   /// first half (Pekko's `clearActorFields`), so `post_restart` sees
-  /// dead letters as its `sender()`. The
-  /// recipe creates the new instance and its `post_restart` runs, which
-  /// is what Pekko's default `postRestart` does. The children the
-  /// restart kept are restarted with the same cause. A failure of the
-  /// recipe or of `post_restart` marks the cell fatally failed and is
-  /// reported to the parent as a failure of the restart itself, for the
-  /// parent to decide for: the instance installed in the cell, or the
-  /// one the failed recipe left there, keeps its `post_stop` for the
-  /// stop that decision may send.
+  /// dead letters as its `sender()`. The recipe creates the new instance
+  /// and its `post_restart` runs, which is what Pekko's default
+  /// `postRestart` does. The children the restart kept are restarted with
+  /// the same cause. A failure of the recipe or of `post_restart` marks
+  /// the cell fatally failed and is reported to the parent as a failure
+  /// of the restart itself, for the parent to decide for: the instance
+  /// installed in the cell, or the one the failed recipe left there,
+  /// keeps its `post_stop` for the stop that decision may send.
   fn finish_recreate(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
     let target = cell.self_ref();
     let survivors: Vec<ActorRef> = self
