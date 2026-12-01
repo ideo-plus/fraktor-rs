@@ -2655,18 +2655,7 @@ impl Executor {
     };
     let routee_props = props.without_router();
     self.assert_running();
-    let capacities = match &self.dispatch_settings {
-      | Some(settings) => match settings.resolve_capacities(Some(head_dispatcher), None) {
-        | Ok(capacities) => capacities,
-        | Err(error) => panic!("{error}"),
-      },
-      | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
-    };
-    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
-    let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
-    let mailbox =
-      Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
-    let mailbox = Arc::new(mailbox);
+    let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None);
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = Props::new({
@@ -2709,8 +2698,20 @@ impl Executor {
     // a broken alias chain is a configuration error and panics, as the
     // original's `ConfigurationException` does, while an undefined name
     // keeps the unlimited behaviour.
+    let (capacities, mailbox) = self.build_actor_mailbox(props.dispatcher(), props.mailbox());
+    let label = path.name().to_string();
+    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox)).with_kind(kind);
+    self.install_actor(self_ref.clone(), mailbox, label, props, parent, strategy, strategy_inherited, capacities);
+    self_ref
+  }
+
+  fn build_actor_mailbox(
+    &self,
+    dispatcher: Option<&str>,
+    mailbox_name: Option<&str>,
+  ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
     let capacities = match &self.dispatch_settings {
-      | Some(settings) => match settings.resolve_capacities(props.dispatcher(), props.mailbox()) {
+      | Some(settings) => match settings.resolve_capacities(dispatcher, mailbox_name) {
         | Ok(capacities) => capacities,
         | Err(error) => panic!("{error}"),
       },
@@ -2723,11 +2724,7 @@ impl Executor {
     let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
-    let mailbox = Arc::new(mailbox);
-    let label = path.name().to_string();
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox)).with_kind(kind);
-    self.install_actor(self_ref.clone(), mailbox, label, props, parent, strategy, strategy_inherited, capacities);
-    self_ref
+    (capacities, Arc::new(mailbox))
   }
 
   #[allow(clippy::too_many_arguments)]
