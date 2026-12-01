@@ -25,11 +25,9 @@
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
-#[cfg(feature = "test-support")]
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::BehaviorStack;
 use crate::kernel::actor::FunctionRef;
-use crate::kernel::actor::InvalidActorNameException;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::ReceiveTimeoutSetting;
 use crate::kernel::actor::Running;
@@ -405,27 +403,24 @@ impl<'a> ActorContext<'a> {
   /// Mirrors `ActorContext.actorOf(props, name)`. The child is placed under the
   /// strategy that this actor reports through
   /// `Actor::supervisor_strategy`. A name that a live child of this actor
-  /// already uses is refused with [`InvalidActorNameException`], and a name is
+  /// already uses is refused with
+  /// [`InvalidActorNameException`](crate::kernel::actor::InvalidActorNameException), and a name is
   /// reusable once the child that held it has stopped and this actor has
-  /// learned of it. The child's `pre_start` runs in the child's own run, after
-  /// this call has returned. The name is checked as
+  /// learned of it. Once the name checks pass, the recipe's dispatcher and
+  /// mailbox are verified against the system configuration; a refusal leaves
+  /// the name free, so the same name can be retried at once with a valid
+  /// recipe. The child's `pre_start` runs in the child's own run, after this
+  /// call has returned. The name is checked as
   /// given; the port does not treat any prefix specially, so a caller that
   /// wants a generated name must generate one, as Pekko's
   /// `context.actorOf(props)` does.
   ///
-  /// This entry checks the name only: unlike
-  /// [`WeakActorSystem::try_spawn_child`](crate::kernel::actor_system::WeakActorSystem::try_spawn_child),
-  /// it does not verify the recipe's configuration, so a dispatcher name
-  /// that no configuration defines is accepted here and refused there.
-  /// That difference is a known deviation; issue #247
-  /// (https://github.com/j5ik2o/fraktor-ng-rs/issues/247) aligns this
-  /// entry with `try_spawn_child` so both verify the configuration.
-  ///
   /// # Errors
   ///
-  /// Returns [`InvalidActorNameException`] when the name is taken by a live
-  /// child of this actor, or when this actor is terminating or terminated.
-  pub fn actor_of(&mut self, props: Props, name: &str) -> Result<ActorRef, InvalidActorNameException> {
+  /// Returns [`ActorCreationError`] when the name is taken by a live child of
+  /// this actor, when this actor is terminating or terminated, or when the
+  /// configuration is refused.
+  pub fn actor_of(&mut self, props: Props, name: &str) -> Result<ActorRef, ActorCreationError> {
     let parent = self.self_ref();
     self.executor.spawn_named_child(&parent, props, name)
   }
