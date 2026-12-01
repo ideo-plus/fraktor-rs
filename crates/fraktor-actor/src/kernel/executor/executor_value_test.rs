@@ -5637,7 +5637,10 @@ fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor(
 
 mod actor_creation_configuration {
   use super::*;
-  use crate::kernel::{actor::dispatch_settings::MailboxDefinition, setup::ActorSystemSetup};
+  use crate::kernel::{
+    actor::{dispatch_settings::MailboxDefinition, ConfigurationException, IllegalStateException},
+    setup::ActorSystemSetup,
+  };
 
   fn assert_no_actor_scheduled(executor: &Executor, actor_count: usize) {
     assert_eq!(executor.actors.len(), actor_count, "refusal allocated a cell");
@@ -5947,8 +5950,29 @@ mod actor_creation_configuration {
     system.run_until_idle();
     assert_eq!(
       weak.try_spawn_child(&existing, invalid, None, SupervisorStrategy::default_strategy()),
-      Err(ActorCreationError::InvalidName(InvalidActorNameException::terminating())),
+      Err(ActorCreationError::IllegalState(IllegalStateException::terminating())),
     );
+  }
+
+  #[test]
+  fn weak_try_spawn_child_on_stopped_parent_returns_illegal_state_for_named_and_unnamed() {
+    let mut system = ActorSystem::new("StoppedParentWeakSpawn", Arc::new(ChannelBoundary::new()));
+    let parent = system.actor_of(Props::empty());
+    system.run_until_idle();
+    system.stop(&parent);
+    system.run_until_idle();
+
+    let weak = system.downgrade();
+    for name in [Some("child"), None] {
+      let error = weak
+        .try_spawn_child(&parent, Props::empty(), name, SupervisorStrategy::default_strategy())
+        .expect_err("stopped parent must refuse child creation");
+      assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
+      assert!(error.is::<IllegalStateException>());
+      assert!(!error.is::<InvalidActorNameException>());
+      assert!(!error.is::<ConfigurationException>());
+      assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
+    }
   }
 
   fn router_with_dispatcher(head: Option<&str>) -> Props {
@@ -6105,7 +6129,7 @@ mod actor_creation_configuration {
     system.terminate();
     assert_eq!(
       system.actor_of_named(router, "free"),
-      Err(ActorCreationError::InvalidName(InvalidActorNameException::terminating())),
+      Err(ActorCreationError::IllegalState(IllegalStateException::terminating())),
     );
   }
 
