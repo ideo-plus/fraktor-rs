@@ -5946,6 +5946,182 @@ mod actor_creation_configuration {
     );
   }
 
+  fn router_with_dispatcher(head: Option<&str>) -> Props {
+    use crate::kernel::actor::{PoolKind, RouterConfig};
+
+    Props::empty().with_router(RouterConfig {
+      pool: PoolKind::RoundRobin,
+      nr_of_instances: 1,
+      router_dispatcher: head.map(str::to_string),
+    })
+  }
+
+  fn broken_empty_router_aliases() -> [(&'static str, DispatchSettings); 3] {
+    let mut missing = DispatchSettings::new();
+    missing.alias_dispatcher("", "missing-target");
+    let mut cyclic = DispatchSettings::new();
+    cyclic.alias_dispatcher("", "cycle").alias_dispatcher("cycle", "");
+    let mut overlong = DispatchSettings::new();
+    overlong.alias_dispatcher("", "link-0");
+    for index in 0..21 {
+      overlong.alias_dispatcher(&format!("link-{index}"), &format!("link-{}", index + 1));
+    }
+    overlong.define_dispatcher("link-21", MailboxDefinition::bounded(3, 5));
+    [("missing target", missing), ("cycle", cyclic), ("overlong chain", overlong)]
+  }
+
+  #[test]
+  fn system_router_head_refuses_broken_empty_aliases_before_registration() {
+    let mut panics = Vec::new();
+    for (alias, settings) in broken_empty_router_aliases() {
+      let mut system = system_with_dispatch_settings(settings);
+      let name = "router";
+      let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        system.actor_of_named(router_with_dispatcher(Some("")), name)
+      }));
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert!(!executor.user_children.contains_key(name), "{alias}: refusal reserved the name");
+        assert!(executor.ref_parents.is_empty(), "{alias}: refusal registered a parent");
+        assert_no_actor_scheduled(executor, 0);
+      });
+      assert!(system.actor_of_named(router_with_dispatcher(None), name).is_ok(), "{alias}: valid same-name retry");
+      match refused {
+        | Ok(Err(ActorCreationError::Configuration(_))) => {},
+        | Ok(other) => panic!("{alias}: expected Configuration, got {other:?}"),
+        | Err(_) => panics.push(alias),
+      }
+    }
+    assert!(panics.is_empty(), "wanted Configuration, actor_of_named panicked for {panics:?}");
+  }
+
+  fn router_capacity_settings() -> DispatchSettings {
+    let mut settings = DispatchSettings::new();
+    settings
+      .define_dispatcher("head", MailboxDefinition::bounded(3, 5))
+      .define_dispatcher("routee", MailboxDefinition::bounded(7, 9))
+      .define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13))
+      .define_mailbox("routee-mailbox", MailboxDefinition::bounded(17, 19));
+    settings
+  }
+
+  #[test]
+  fn system_router_head_keeps_empty_alias_capacities_even_with_broken_default() {
+    let mut settings = router_capacity_settings();
+    settings.alias_dispatcher("", "head").alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default");
+    let mut system = system_with_dispatch_settings(settings);
+    let router = system
+      .actor_of_named(
+        router_with_dispatcher(Some("")).with_dispatcher("routee").with_mailbox("routee-mailbox"),
+        "router",
+      )
+      .expect("valid empty head alias takes precedence over the broken default");
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
+    });
+  }
+
+  #[test]
+  fn system_router_head_preserves_capacity_controls() {
+    let mut settings = router_capacity_settings();
+    let limit = CapacityLimit::from_count;
+    let unlimited = CapacityLimit::Unlimited;
+    for (head, expected) in [
+      (Some(""), (unlimited, unlimited)),
+      (None, (limit(11), limit(13))),
+      (Some(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
+      (Some("head"), (limit(3), limit(5))),
+    ] {
+      let mut system = system_with_dispatch_settings(settings.clone());
+      let router = system.try_actor_of(router_with_dispatcher(head), None).unwrap();
+      Executor::lend(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
+    }
+    settings.alias_dispatcher("", "head");
+    let mut system = system_with_dispatch_settings(settings);
+    let router = system.try_actor_of(router_with_dispatcher(Some("")), None).unwrap();
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.capacities_of(&router), (limit(3), limit(5)));
+    });
+  }
+
+  #[test]
+  fn context_router_head_keeps_accepting_broken_empty_aliases() {
+    for (alias, mut settings) in broken_empty_router_aliases() {
+      settings.define_dispatcher("routee", MailboxDefinition::bounded(7, 9));
+      let mut system = system_with_dispatch_settings(settings);
+      let parent = system.actor_of(Props::empty());
+      system.run_until_idle();
+      Executor::lend(system.executor_for_test(), |executor| {
+        let mut stack = BehaviorStack::new();
+        let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack)
+          .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee"), "router")
+          .unwrap_or_else(|error| panic!("{alias}: context head should be accepted: {error}"));
+        assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(7), CapacityLimit::from_count(9)));
+      });
+    }
+  }
+
+  #[test]
+  fn router_routee_keeps_refusing_broken_empty_aliases() {
+    for (alias, settings) in broken_empty_router_aliases() {
+      let mut system = system_with_dispatch_settings(settings);
+      let props = router_with_dispatcher(None).with_dispatcher("");
+      assert!(
+        matches!(system.actor_of_named(props.clone(), "router"), Err(ActorCreationError::Configuration(_))),
+        "{alias}: system routee should refuse the broken alias"
+      );
+      let parent = system.actor_of(Props::empty());
+      system.run_until_idle();
+      Executor::lend(system.executor_for_test(), |executor| {
+        let mut stack = BehaviorStack::new();
+        let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, "router");
+        assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{alias}: {result:?}");
+      });
+    }
+  }
+
+  #[test]
+  fn bad_system_router_head_does_not_override_name_or_stop_errors() {
+    let [(_, settings), ..] = broken_empty_router_aliases();
+    let mut system = system_with_dispatch_settings(settings);
+    system.actor_of_named(Props::empty(), "occupied").unwrap();
+    let router = router_with_dispatcher(Some(""));
+    assert_eq!(
+      system.actor_of_named(router.clone(), ""),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::empty_name())),
+    );
+    assert_eq!(
+      system.actor_of_named(router.clone(), "occupied"),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::name_taken("occupied"))),
+    );
+    system.terminate();
+    assert_eq!(
+      system.actor_of_named(router, "free"),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::terminating())),
+    );
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn valid_empty_alias_test_actor_preserves_kind_and_capacities() {
+    use crate::kernel::actor::test_support::ActorHandle;
+
+    let mut settings = router_capacity_settings();
+    settings.alias_dispatcher("", "head").alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default");
+    let mut system = system_with_dispatch_settings(settings);
+    let parent = system.function_ref("parent", |_, _| {});
+    let handle = ActorHandle::new();
+    let actor = system
+      .downgrade()
+      .try_spawn_test_actor(Some(&parent), Props::empty().with_dispatcher(""), Some("child"), handle.clone())
+      .unwrap();
+    assert_eq!(handle.dispatcher_kind(), Some(DispatcherKind::Default));
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.capacities_of(&actor), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
+    });
+    system.run_until_idle();
+    assert!(handle.has_started());
+  }
+
   #[test]
   fn context_configuration_refusal_leaves_no_child_or_create_and_retry_inherits_strategy() {
     let mut system = ActorSystem::new("ContextConfigurationRefusal", Arc::new(ChannelBoundary::new()));
