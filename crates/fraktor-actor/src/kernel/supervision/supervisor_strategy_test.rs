@@ -25,6 +25,7 @@ use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::supervision::Directive;
 use crate::kernel::supervision::FailureKind;
+use crate::kernel::supervision::RestartHistory;
 use crate::kernel::supervision::RestartLimit;
 use crate::kernel::supervision::RestartWindow;
 use crate::kernel::supervision::SupervisorStrategy;
@@ -285,4 +286,158 @@ fn one_for_one_finite_window_reports_its_limit_and_window() {
   assert!(unspecified_permission.0.permits(1));
   assert!(!unspecified_permission.0.permits(2), "the omitted maximum defaults to one inside the window");
   assert_eq!(unspecified_permission.1, Some(window));
+}
+
+const PEKKO_MAX_WINDOW_MILLIS: u64 = i32::MAX as u64;
+const THIRTY_DAYS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+fn windowed_strategies(window: RestartWindow) -> [(&'static str, SupervisorStrategy); 3] {
+  [
+    ("one_for_one(1)", SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), window)),
+    ("one_for_one(unlimited)", SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), window)),
+    ("all_for_one(1)", SupervisorStrategy::all_for_one(1, window)),
+  ]
+}
+
+fn assert_window_pipeline_denies_at_boundary(strategy: &SupervisorStrategy, boundary: Duration, label: &str) {
+  let (limit, window) = strategy.restart_permission().expect("a finite window is checked against the history");
+  assert!(window.is_some(), "{label}: finite window must stay Some");
+  let mut history = RestartHistory::new();
+  assert!(history.request_permission(limit, window, Duration::ZERO), "{label}: first restart at t=0 is permitted");
+  assert!(
+    !history.request_permission(limit, window, boundary),
+    "{label}: second restart on inclusive boundary {boundary:?} is denied"
+  );
+}
+
+fn assert_window_pipeline_reopens(
+  strategy: &SupervisorStrategy,
+  boundary: Duration,
+  past_boundary: Duration,
+  label: &str,
+) {
+  let (limit, window) = strategy.restart_permission().expect("a finite window is checked against the history");
+  assert!(window.is_some(), "{label}: finite window must stay Some");
+  let mut history = RestartHistory::new();
+  assert!(history.request_permission(limit, window, Duration::ZERO), "{label}: first restart at t=0 is permitted");
+  assert!(
+    !history.request_permission(limit, window, boundary),
+    "{label}: second restart on inclusive boundary {boundary:?} is denied"
+  );
+  assert!(
+    history.request_permission(limit, window, past_boundary),
+    "{label}: restart at {past_boundary:?} past normalized window reopens and is permitted"
+  );
+}
+
+#[test]
+fn submillisecond_window_defers_one_for_one_decisions_to_history() {
+  let child = child_ref("child");
+  let plain =
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::new(2), RestartWindow::Within(Duration::from_nanos(999)));
+  let with_decider = plain.clone().with_decider(|_, _| Directive::Restart);
+
+  // Even when a submillisecond window truncates to 0ms, it remains `Some` and
+  // delegates restart permission to `RestartHistory` instead of pre-empting on
+  // cumulative count.
+  assert_eq!(plain.decide(5, FailureKind::MessageHandling), Directive::Restart);
+  assert_eq!(with_decider.decide_for_child(&child, 5, FailureKind::MessageHandling), Directive::Restart);
+  let (_, window) = plain.restart_permission().expect("a finite submillisecond window uses the history");
+  assert!(window.is_some(), "a finite submillisecond window stays Some");
+}
+
+#[test]
+fn window_pipeline_denies_at_truncated_and_capped_inclusive_boundaries() {
+  for (label, strategy) in windowed_strategies(RestartWindow::Within(Duration::from_micros(1_500))) {
+    assert_window_pipeline_denies_at_boundary(&strategy, Duration::from_micros(1_000), label);
+  }
+  for (label, strategy) in windowed_strategies(RestartWindow::Within(Duration::from_nanos(999))) {
+    assert_window_pipeline_denies_at_boundary(&strategy, Duration::ZERO, label);
+  }
+  for (label, strategy) in windowed_strategies(RestartWindow::Within(THIRTY_DAYS)) {
+    assert_window_pipeline_denies_at_boundary(&strategy, Duration::from_millis(PEKKO_MAX_WINDOW_MILLIS), label);
+  }
+}
+
+#[test]
+fn one_for_one_limited_1500us_window_reopens_at_1ms_plus_1ns() {
+  let strategy = SupervisorStrategy::one_for_one_with_window(
+    RestartLimit::new(1),
+    RestartWindow::Within(Duration::from_micros(1_500)),
+  );
+  assert_window_pipeline_reopens(
+    &strategy,
+    Duration::from_micros(1_000),
+    Duration::from_micros(1_000) + Duration::from_nanos(1),
+    "one_for_one(1) 1500us",
+  );
+}
+
+#[test]
+fn one_for_one_unlimited_1500us_window_reopens_at_1ms_plus_1ns() {
+  let strategy = SupervisorStrategy::one_for_one_with_window(
+    RestartLimit::unlimited(),
+    RestartWindow::Within(Duration::from_micros(1_500)),
+  );
+  assert_window_pipeline_reopens(
+    &strategy,
+    Duration::from_micros(1_000),
+    Duration::from_micros(1_000) + Duration::from_nanos(1),
+    "one_for_one(unlimited) 1500us",
+  );
+}
+
+#[test]
+fn all_for_one_1500us_window_reopens_at_1ms_plus_1ns() {
+  let strategy = SupervisorStrategy::all_for_one(1, RestartWindow::Within(Duration::from_micros(1_500)));
+  assert_window_pipeline_reopens(
+    &strategy,
+    Duration::from_micros(1_000),
+    Duration::from_micros(1_000) + Duration::from_nanos(1),
+    "all_for_one(1) 1500us",
+  );
+}
+
+#[test]
+fn one_for_one_limited_999ns_window_reopens_at_1ns() {
+  let strategy =
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(Duration::from_nanos(999)));
+  assert_window_pipeline_reopens(&strategy, Duration::ZERO, Duration::from_nanos(1), "one_for_one(1) 999ns");
+}
+
+#[test]
+fn one_for_one_unlimited_999ns_window_reopens_at_1ns() {
+  let strategy = SupervisorStrategy::one_for_one_with_window(
+    RestartLimit::unlimited(),
+    RestartWindow::Within(Duration::from_nanos(999)),
+  );
+  assert_window_pipeline_reopens(&strategy, Duration::ZERO, Duration::from_nanos(1), "one_for_one(unlimited) 999ns");
+}
+
+#[test]
+fn all_for_one_999ns_window_reopens_at_1ns() {
+  let strategy = SupervisorStrategy::all_for_one(1, RestartWindow::Within(Duration::from_nanos(999)));
+  assert_window_pipeline_reopens(&strategy, Duration::ZERO, Duration::from_nanos(1), "all_for_one(1) 999ns");
+}
+
+#[test]
+fn one_for_one_limited_30_day_window_reopens_at_int_max_millis_plus_1ns() {
+  let strategy = SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), RestartWindow::Within(THIRTY_DAYS));
+  let cap = Duration::from_millis(PEKKO_MAX_WINDOW_MILLIS);
+  assert_window_pipeline_reopens(&strategy, cap, cap + Duration::from_nanos(1), "one_for_one(1) 30d");
+}
+
+#[test]
+fn one_for_one_unlimited_30_day_window_reopens_at_int_max_millis_plus_1ns() {
+  let strategy =
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Within(THIRTY_DAYS));
+  let cap = Duration::from_millis(PEKKO_MAX_WINDOW_MILLIS);
+  assert_window_pipeline_reopens(&strategy, cap, cap + Duration::from_nanos(1), "one_for_one(unlimited) 30d");
+}
+
+#[test]
+fn all_for_one_30_day_window_reopens_at_int_max_millis_plus_1ns() {
+  let strategy = SupervisorStrategy::all_for_one(1, RestartWindow::Within(THIRTY_DAYS));
+  let cap = Duration::from_millis(PEKKO_MAX_WINDOW_MILLIS);
+  assert_window_pipeline_reopens(&strategy, cap, cap + Duration::from_nanos(1), "all_for_one(1) 30d");
 }
