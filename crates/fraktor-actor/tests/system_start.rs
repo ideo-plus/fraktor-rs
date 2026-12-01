@@ -361,6 +361,9 @@ fn starting_a_debug_stream_reports_each_initial_subscriber_once() {
   let recorded = logs.clone();
   let collector = system.function_ref("collector", move |_: &ActorRef, message: Message| {
     if let Some(event) = message.downcast_ref::<Debug>() {
+      if event.message().starts_with("watching ") {
+        assert_eq!(event.log_source(), "eventStreamUnsubscriber");
+      }
       recorded.lock().unwrap().push(event.message().to_owned());
     }
   });
