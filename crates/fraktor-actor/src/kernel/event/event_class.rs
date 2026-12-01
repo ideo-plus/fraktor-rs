@@ -24,10 +24,14 @@ use core::hash::{Hash, Hasher};
 ///
 /// Mirrors the `Class[_]` that `org.apache.pekko.event.EventStream` uses to
 /// name a channel. Rust has no class hierarchy at run time, so the port names a
-/// class by its `TypeId` and lets the stream record the subclass links that a
-/// test declares. [`EventClass::any`] is the class every other class is a
-/// subclass of, which is Pekko's `classOf[Any]`. The name is kept for
-/// diagnostics only; it takes no part in equality.
+/// class by its `TypeId` and lets the stream record the subclass links. A class
+/// may name a trait object. A subscription to `EventClass::of::<dyn LogEvent>()`
+/// receives `Error`, `Warning`, `Info`, and `Debug`, which
+/// [`EventStream::new`](crate::kernel::event::EventStream::new) declares under
+/// that channel. It also receives events of any additional child type
+/// explicitly declared under that channel. [`EventClass::any`] is the class
+/// every other class is a subclass of, which is Pekko's `classOf[Any]`. The name
+/// is kept for diagnostics only; it takes no part in equality.
 #[derive(Clone, Copy)]
 pub struct EventClass {
   type_id: Option<TypeId>,
@@ -36,7 +40,10 @@ pub struct EventClass {
 
 impl EventClass {
   /// Returns the class of `T`.
-  pub fn of<T: 'static>() -> Self {
+  ///
+  /// `T` may be unsized, as a trait object such as `dyn LogEvent` is, so one
+  /// channel can name every event type the stream declares below it.
+  pub fn of<T: ?Sized + 'static>() -> Self {
     Self { type_id: Some(TypeId::of::<T>()), name: core::any::type_name::<T>() }
   }
 

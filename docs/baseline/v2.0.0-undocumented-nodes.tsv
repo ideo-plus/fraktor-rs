@@ -3,6 +3,7 @@ actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java	no-re
 actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/AddressTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/actor/setup/ActorSystemSetupTest.java	no-report
+actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/pattern/StatusReplyTest.java	no-report
 actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java	no-report
 actor-tests/src/test/scala/org/apache/pekko/PekkoVersionSpec.scala	no-report
