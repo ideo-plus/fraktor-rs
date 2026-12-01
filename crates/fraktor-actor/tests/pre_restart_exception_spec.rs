@@ -366,8 +366,8 @@ fn dying_scenario() -> DyingScenario {
   // scenario leaves out.
   spec.filter_events(
     &[
-      EventFilter::typed("RuntimeException").with_message("Expected"),
-      EventFilter::typed(PRE_RESTART_EXCEPTION).with_message("Don't wanna!"),
+      EventFilter::typed("RuntimeException").with_message("Expected").with_occurrences(1),
+      EventFilter::typed(PRE_RESTART_EXCEPTION).with_message("Don't wanna!").with_occurrences(1),
     ],
     |spec| {
       dying.tell(DieReply, test_actor.clone());

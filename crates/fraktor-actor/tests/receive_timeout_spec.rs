@@ -556,7 +556,7 @@ fn gets_timeout_when_scheduled_immediately_on_restart() {
     spec.system_mut().actor_of(Props::new(move || RestartingParent { probe: probe_ref.clone(), child: None }));
   probe.expect_msg(&"starting");
 
-  let filter = EventFilter::error().with_message("boom bang");
+  let filter = EventFilter::error().with_message("boom bang").with_occurrences(1);
   let target = parent.clone();
   let sender = spec.system().dead_letters();
   EventFilter::intercept(&filter, spec.system_mut(), move || {
