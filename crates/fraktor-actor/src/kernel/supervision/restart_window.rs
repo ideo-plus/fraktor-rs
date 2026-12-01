@@ -20,3 +20,7 @@ impl RestartWindow {
     }
   }
 }
+
+#[cfg(test)]
+#[path = "restart_window_test.rs"]
+mod tests;
