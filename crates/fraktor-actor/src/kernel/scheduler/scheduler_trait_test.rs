@@ -17,15 +17,19 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::time::Duration;
+use portable_atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
 use crate::adaptor::ChannelBoundary;
+use crate::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
+use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
 };
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, Weak};
 
 struct RecordingScheduler {
   scheduled: Mutex<Vec<Arc<TaskHolder>>>,
@@ -145,4 +149,110 @@ fn default_message_helpers_delegate_to_core_methods_and_wire_cancellation() {
   assert!(fixed_rate.cancel());
   assert!(recorded[2].is_cancelled());
   assert!((scheduler.max_frequency() - 100.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn repeating_message_helpers_do_not_form_arc_cycles_when_dropped_uncancelled() {
+  let system = ActorSystem::new("SchedulerNoCycle", Arc::new(ChannelBoundary::new()));
+  let scheduler = RecordingScheduler::new();
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let receiver = system.dead_letters();
+  let sender = system.dead_letters();
+
+  let fixed_delay = scheduler
+    .schedule_with_fixed_delay_message(
+      Duration::from_millis(10),
+      Duration::from_millis(20),
+      receiver.clone(),
+      Message::new("delay"),
+      sender.clone(),
+      Arc::clone(&executor),
+    )
+    .expect("schedule_with_fixed_delay_message");
+  let fixed_rate = scheduler
+    .schedule_at_fixed_rate_message(
+      Duration::from_millis(10),
+      Duration::from_millis(20),
+      receiver,
+      Message::new("rate"),
+      sender,
+      executor,
+    )
+    .expect("schedule_at_fixed_rate_message");
+
+  let weak_handles: Vec<Weak<TaskHolder>> = {
+    let mut guard = scheduler.scheduled.lock();
+    let weaks = guard.iter().map(Arc::downgrade).collect();
+    guard.clear();
+    weaks
+  };
+
+  drop(fixed_delay);
+  drop(fixed_rate);
+
+  for weak in weak_handles {
+    assert!(weak.upgrade().is_none(), "repeating message handle leaked via Arc cycle");
+  }
+}
+
+struct NoopActor;
+
+impl Actor for NoopActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+#[test]
+fn repeating_message_helpers_send_before_cancelling_terminated_receiver() {
+  let mut system = ActorSystem::new("SchedulerTerminatedOrder", Arc::new(ChannelBoundary::new()));
+  let dead_letter_count = Arc::new(AtomicUsize::new(0));
+  let counter_for_probe = Arc::clone(&dead_letter_count);
+  let probe = system.function_ref("dead-letter-probe", move |_: &ActorRef, message: Message| {
+    if message.downcast_ref::<DeadLetter>().is_some() {
+      counter_for_probe.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<DeadLetter>()).unwrap());
+
+  let target = system.actor_of(Props::new(|| NoopActor));
+  system.stop(&target);
+  system.run_until_idle();
+  assert!(target.mailbox_is_closed());
+
+  let scheduler = RecordingScheduler::new();
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let sender = system.dead_letters();
+
+  let fixed_delay = scheduler
+    .schedule_with_fixed_delay_message(
+      Duration::from_millis(10),
+      Duration::from_millis(20),
+      target.clone(),
+      Message::new("tick-delay"),
+      sender.clone(),
+      Arc::clone(&executor),
+    )
+    .expect("schedule_with_fixed_delay_message");
+  let fixed_rate = scheduler
+    .schedule_at_fixed_rate_message(
+      Duration::from_millis(10),
+      Duration::from_millis(20),
+      target,
+      Message::new("tick-rate"),
+      sender,
+      executor,
+    )
+    .expect("schedule_at_fixed_rate_message");
+
+  let recorded = scheduler.recorded();
+  assert_eq!(recorded.len(), 2);
+
+  // Each task delivers once (to dead letters for the stopped actor) and then cancels itself,
+  // matching Pekko's `receiver ! message; if (receiver.isTerminated) throw SchedulerException`.
+  assert!(recorded[0].execute_task());
+  assert!(fixed_delay.is_cancelled());
+  assert!(recorded[1].execute_task());
+  assert!(fixed_rate.is_cancelled());
+
+  system.run_until_idle();
+  assert_eq!(dead_letter_count.load(Ordering::SeqCst), 2);
 }

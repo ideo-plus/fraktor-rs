@@ -31,9 +31,9 @@ mod tests;
 ///
 /// Mirrors `org.apache.pekko.actor.AtomicCancellable`. Calling [`cancel`]
 /// transitions the wrapper once from active to cancelled, forwards cancellation
-/// to the current inner handle outside the lock, and returns `true` only on
-/// that first transition. Any [`swap`] after cancellation immediately cancels
-/// the incoming handle.
+/// to the current inner handle outside the lock, and returns the inner handle's
+/// cancellation result (or `false` if already cancelled). Any [`swap`] after
+/// cancellation immediately cancels the incoming handle.
 ///
 /// [`cancel`]: Cancellable::cancel
 /// [`swap`]: Self::swap
@@ -51,15 +51,17 @@ impl AtomicCancellable {
   /// Replaces the active inner handle with `next`, or immediately cancels
   /// `next` if this wrapper has already been cancelled.
   pub fn swap(&self, next: Arc<dyn Cancellable>) {
+    let mut replaced = None;
     let cancel_incoming = {
       let mut guard = self.slot.lock();
       if let Some(current) = guard.as_mut() {
-        *current = next;
+        replaced = Some(core::mem::replace(current, next));
         None
       } else {
         Some(next)
       }
     };
+    drop(replaced);
     if let Some(incoming) = cancel_incoming {
       incoming.cancel();
     }
@@ -76,12 +78,7 @@ impl Cancellable for AtomicCancellable {
       }
       taken
     };
-    if let Some(inner) = previous {
-      inner.cancel();
-      true
-    } else {
-      false
-    }
+    previous.is_some_and(|inner| inner.cancel())
   }
 
   fn is_cancelled(&self) -> bool {

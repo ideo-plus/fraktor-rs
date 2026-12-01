@@ -101,3 +101,49 @@ fn already_cancelled_and_not_cancellable_behave_as_specified() {
   assert!(!not_cancellable.cancel());
   assert!(!not_cancellable.is_cancelled());
 }
+
+#[test]
+fn cancel_returns_inner_result_when_inner_is_already_cancelled() {
+  let atomic = AtomicCancellable::new(Arc::new(AlreadyCancelled::new()));
+
+  assert!(!atomic.is_cancelled());
+  assert!(!atomic.cancel());
+  assert!(atomic.is_cancelled());
+  assert!(!atomic.cancel());
+}
+
+struct ReentrantDropCancellable {
+  owner: Arc<AtomicCancellable>,
+  dropped: Arc<AtomicBool>,
+}
+
+impl Cancellable for ReentrantDropCancellable {
+  fn cancel(&self) -> bool {
+    false
+  }
+
+  fn is_cancelled(&self) -> bool {
+    false
+  }
+}
+
+impl Drop for ReentrantDropCancellable {
+  fn drop(&mut self) {
+    // Calling cancel() on the owner from Drop must not deadlock on slot's lock.
+    self.owner.cancel();
+    self.dropped.store(true, Ordering::SeqCst);
+  }
+}
+
+#[test]
+fn swap_drops_replaced_handle_outside_lock() {
+  let dropped = Arc::new(AtomicBool::new(false));
+  let atomic = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));
+  let first = Arc::new(ReentrantDropCancellable { owner: Arc::clone(&atomic), dropped: Arc::clone(&dropped) });
+
+  atomic.swap(first);
+  atomic.swap(Arc::new(NotCancellable::new()));
+
+  assert!(dropped.load(Ordering::SeqCst));
+  assert!(atomic.is_cancelled());
+}

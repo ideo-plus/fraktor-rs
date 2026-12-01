@@ -26,8 +26,13 @@ pub trait SchedulerTask: Send + Sync {
   /// Executes the scheduled task body.
   fn run(&self);
 
-  /// Called asynchronously via [`TaskExecutor`](super::TaskExecutor) when the
-  /// task is cancelled before execution.
+  /// Called via [`TaskExecutor`](super::TaskExecutor) when the task is
+  /// cancelled before execution.
+  ///
+  /// Whether this runs asynchronously or synchronously before `cancel()`
+  /// returns depends on the [`TaskExecutor`](super::TaskExecutor)
+  /// implementation (for example, [`InlineTaskExecutor`](super::InlineTaskExecutor)
+  /// executes it inline on the cancelling thread).
   fn cancelled(&self) {}
 
   /// Returns `true` if this task should execute synchronously when the

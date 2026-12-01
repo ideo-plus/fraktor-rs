@@ -23,7 +23,7 @@ use super::{
 };
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::sync::Arc;
+use crate::kernel::sync::{Arc, Weak};
 
 #[cfg(test)]
 #[path = "scheduler_trait_test.rs"]
@@ -88,12 +88,13 @@ pub trait Scheduler: Send + Sync {
     executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
     let handle = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));
-    let handle_for_task = Arc::clone(&handle);
+    let handle_for_task: Weak<AtomicCancellable> = Arc::downgrade(&handle);
     let task = Arc::new(FnSchedulerTask::new(move || {
+      receiver.send_message(message.clone(), sender.clone());
       if receiver.mailbox_is_closed() {
-        handle_for_task.cancel();
-      } else {
-        receiver.send_message(message.clone(), sender.clone());
+        if let Some(active) = handle_for_task.upgrade() {
+          active.cancel();
+        }
       }
     }));
     let scheduled = self.schedule_with_fixed_delay(initial_delay, delay, task, executor)?;
@@ -113,12 +114,13 @@ pub trait Scheduler: Send + Sync {
     executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
     let handle = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));
-    let handle_for_task = Arc::clone(&handle);
+    let handle_for_task: Weak<AtomicCancellable> = Arc::downgrade(&handle);
     let task = Arc::new(FnSchedulerTask::new(move || {
+      receiver.send_message(message.clone(), sender.clone());
       if receiver.mailbox_is_closed() {
-        handle_for_task.cancel();
-      } else {
-        receiver.send_message(message.clone(), sender.clone());
+        if let Some(active) = handle_for_task.upgrade() {
+          active.cancel();
+        }
       }
     }));
     let scheduled = self.schedule_at_fixed_rate(initial_delay, interval, task, executor)?;
