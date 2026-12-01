@@ -16,6 +16,7 @@
 
 //! The status envelope an actor sends to report a value or a failure.
 
+use alloc::boxed::Box;
 use core::any::Any;
 use core::error::Error;
 use core::fmt;
@@ -54,7 +55,8 @@ impl Status {
 
   /// Creates a failure carrying `cause` and its concrete type.
   pub fn failure<E: Error + Send + Sync + 'static>(cause: E) -> Self {
-    Self { repr: StatusRepr::Failure(Arc::new(cause)) }
+    let cause: Box<dyn Error + Send + Sync> = Box::new(cause);
+    Self { repr: StatusRepr::Failure(Arc::from(cause)) }
   }
 
   /// Returns whether this status reports a value.
