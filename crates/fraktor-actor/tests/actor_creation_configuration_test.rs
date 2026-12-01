@@ -1,0 +1,604 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+use std::{
+  panic::{catch_unwind, AssertUnwindSafe},
+  sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc, Arc,
+  },
+};
+
+use fraktor_actor::{
+  adaptor::ChannelBoundary,
+  kernel::{
+    actor::{
+      dispatch_settings::{DispatchSettings, MailboxDefinition},
+      Actor, ActorContext, ActorCreationError, InvalidActorNameException, Kill, Props,
+    },
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    dispatch::DEFAULT_DISPATCHER_ID,
+    message::Message,
+    setup::ActorSystemSetup,
+    supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy},
+  },
+};
+use fraktor_testkit::{event_filter::EventFilter, fraktorspec::FraktorSpec};
+
+const UNKNOWN_DISPATCHER: &str = "missing-dispatcher";
+const UNKNOWN_MAILBOX: &str = "missing-mailbox";
+
+fn system() -> ActorSystem {
+  ActorSystem::new("ActorCreationConfiguration", Arc::new(ChannelBoundary::new()))
+}
+
+struct CountStarts(Arc<AtomicUsize>);
+
+impl Actor for CountStarts {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+fn counting_props(starts: &Arc<AtomicUsize>) -> Props {
+  let starts = Arc::clone(starts);
+  Props::new(move || CountStarts(Arc::clone(&starts)))
+}
+
+fn invalid_recipes(both: bool) -> Vec<(&'static str, Props, Arc<AtomicUsize>)> {
+  let dispatcher_starts = Arc::new(AtomicUsize::new(0));
+  let mailbox_starts = Arc::new(AtomicUsize::new(0));
+  let mut recipes = vec![
+    (UNKNOWN_DISPATCHER, counting_props(&dispatcher_starts).with_dispatcher(UNKNOWN_DISPATCHER), dispatcher_starts),
+    (UNKNOWN_MAILBOX, counting_props(&mailbox_starts).with_mailbox(UNKNOWN_MAILBOX), mailbox_starts),
+  ];
+  if both {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let props = counting_props(&starts).with_dispatcher(UNKNOWN_DISPATCHER).with_mailbox(UNKNOWN_MAILBOX);
+    recipes.push((UNKNOWN_DISPATCHER, props, starts));
+  }
+  recipes
+}
+
+fn assert_configuration(result: Result<ActorRef, ActorCreationError>, id: &str) {
+  match result {
+    | Err(ActorCreationError::Configuration(error)) => assert!(error.to_string().contains(id), "{error}"),
+    | other => panic!("expected a configuration error for {id}, got {other:?}"),
+  }
+}
+
+fn assert_invalid_name(result: Result<ActorRef, ActorCreationError>, expected: InvalidActorNameException) {
+  match result {
+    | Err(ActorCreationError::InvalidName(error)) => assert_eq!(error, expected),
+    | other => panic!("expected {expected}, got {other:?}"),
+  }
+}
+
+fn assert_panic(result: std::thread::Result<ActorRef>, diagnostic: &str) {
+  let panic = result.expect_err("creation must panic at the call site");
+  let message = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+  assert!(message.is_some_and(|message| message.contains(diagnostic)), "{message:?}");
+}
+
+fn exercise_named_system_entry(spawn: impl Fn(&mut ActorSystem, Props, &str) -> Result<ActorRef, ActorCreationError>) {
+  for (id, invalid, rejected_starts) in invalid_recipes(true) {
+    let mut system = system();
+    let accepted_starts = Arc::new(AtomicUsize::new(0));
+    let name = "candidate";
+    let rejected = spawn(&mut system, invalid.clone(), name);
+    let accepted = spawn(&mut system, counting_props(&accepted_starts), name);
+    let duplicate = spawn(&mut system, invalid, name);
+    system.run_until_idle();
+
+    assert_configuration(rejected, id);
+    let accepted = accepted.expect("retry with valid Props must create the child");
+    assert_eq!(accepted.path().name(), name);
+    assert_invalid_name(duplicate, InvalidActorNameException::name_taken(name));
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+    assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+
+    system.stop(&accepted);
+    system.run_until_idle();
+    assert!(spawn(&mut system, Props::empty(), name).is_ok());
+  }
+}
+
+#[test]
+fn system_actor_of_named_checks_configuration() {
+  exercise_named_system_entry(|system, props, name| system.actor_of_named(props, name));
+}
+
+#[test]
+fn system_try_actor_of_checks_configuration() {
+  exercise_named_system_entry(|system, props, name| system.try_actor_of(props, Some(name)));
+}
+
+#[test]
+fn none_is_invalid_for_actor_of_named_and_requests_a_generated_name_for_try_actor_of() {
+  let mut system = system();
+  assert_invalid_name(
+    system.actor_of_named(Props::empty().with_mailbox(UNKNOWN_MAILBOX), None::<&str>),
+    InvalidActorNameException::null_name(),
+  );
+  let actor = system.try_actor_of(Props::empty(), None).expect("None generates a name");
+  assert!(actor.path().name().starts_with('$'));
+}
+
+#[test]
+fn system_accepts_dispatcher_definitions_aliases_and_equivalent_defaults() {
+  let mut settings = DispatchSettings::new();
+  settings
+    .define_dispatcher("defined-dispatcher", MailboxDefinition::default())
+    .alias_dispatcher("first-alias", "defined-dispatcher")
+    .alias_dispatcher("second-alias", "first-alias")
+    .define_mailbox("registered-mailbox", MailboxDefinition::default());
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("ConfiguredCreation", Arc::new(ChannelBoundary::new()), setup);
+
+  for dispatcher in [None, Some(DEFAULT_DISPATCHER_ID), Some("defined-dispatcher"), Some("second-alias"), Some("")] {
+    for mailbox in [
+      None,
+      Some(""),
+      Some("pekko.actor.default-mailbox"),
+      Some("unbounded"),
+      Some("pekko.actor.mailbox.unbounded-queue-based"),
+      Some("registered-mailbox"),
+    ] {
+      let starts = Arc::new(AtomicUsize::new(0));
+      let mut props = counting_props(&starts);
+      if let Some(dispatcher) = dispatcher {
+        props = props.with_dispatcher(dispatcher);
+      }
+      if let Some(mailbox) = mailbox {
+        props = props.with_mailbox(mailbox);
+      }
+      let result = system.try_actor_of(props, None);
+      system.run_until_idle();
+      assert!(result.is_ok(), "{dispatcher:?}, {mailbox:?}: {result:?}");
+      assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+  }
+}
+
+#[test]
+fn fixture_dispatchers_are_unknown_in_an_unconfigured_system() {
+  let mut system = system();
+  for id in ["pinned-dispatcher", "test-dispatcher"] {
+    assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
+  }
+}
+
+#[test]
+fn unsupported_builtin_names_are_configuration_errors() {
+  let mut system = system();
+  for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
+    assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
+  }
+  for id in [
+    "bounded",
+    "bounded-capacity:1",
+    "pekko.actor.mailbox.bounded-queue-based",
+    "pekko.actor.mailbox.unbounded-deque-based",
+    "pekko.actor.mailbox.bounded-deque-based",
+    "pekko.actor.mailbox.unbounded-control-aware-queue-based",
+    "pekko.actor.mailbox.bounded-control-aware-queue-based",
+    "pekko.actor.mailbox.logger-queue",
+  ] {
+    assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
+  }
+}
+
+#[test]
+fn invalid_dispatcher_aliases_are_configuration_errors() {
+  let mut settings = DispatchSettings::new();
+  settings
+    .alias_dispatcher("first", "second")
+    .alias_dispatcher("second", "first")
+    .alias_dispatcher("missing-target", "not-defined")
+    .alias_dispatcher("registry-target", DEFAULT_DISPATCHER_ID)
+    .define_dispatcher("defined", MailboxDefinition::default());
+  for index in 0..100 {
+    let target = if index == 0 { "defined".to_string() } else { format!("depth-{}", index - 1) };
+    settings.alias_dispatcher(&format!("depth-{index}"), &target);
+  }
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("InvalidDispatcherAliases", Arc::new(ChannelBoundary::new()), setup);
+  for id in ["first", "missing-target", "registry-target", "depth-99"] {
+    assert_configuration(system.try_actor_of(Props::empty().with_dispatcher(id), Some("candidate")), id);
+  }
+}
+
+#[test]
+fn system_actor_of_panics_on_invalid_configuration_without_starting() {
+  for (id, invalid, rejected_starts) in invalid_recipes(false) {
+    let mut system = system();
+    let accepted_starts = Arc::new(AtomicUsize::new(0));
+    let rejected = catch_unwind(AssertUnwindSafe(|| system.actor_of(invalid)));
+    system.actor_of(counting_props(&accepted_starts));
+    system.run_until_idle();
+
+    assert_panic(rejected, id);
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+    assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+  }
+}
+
+type ContextAction = Box<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
+
+struct Parent(SupervisorStrategy);
+
+impl Actor for Parent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    message.downcast_ref::<ContextAction>().expect("a context action")(context);
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.0.clone()
+  }
+}
+
+fn parent_props(strategy: SupervisorStrategy) -> Props {
+  Props::new(move || Parent(strategy.clone()))
+}
+
+fn in_context<T: Send + 'static>(
+  system: &mut ActorSystem,
+  parent: &ActorRef,
+  action: impl Fn(&mut ActorContext<'_>) -> T + Send + Sync + 'static,
+) -> T {
+  let (reply, results) = mpsc::channel();
+  let request: ContextAction = Box::new(move |context| reply.send(action(context)).unwrap());
+  parent.tell(request, parent.clone());
+  system.run_until_idle();
+  results.try_recv().expect("the parent must report the outcome of the call")
+}
+
+#[test]
+fn context_actor_of_reports_both_variants_and_allows_same_name_retry() {
+  for (id, invalid, rejected_starts) in invalid_recipes(true) {
+    let mut system = system();
+    let parent = system.actor_of(parent_props(SupervisorStrategy::one_for_one(3)));
+    let accepted_starts = Arc::new(AtomicUsize::new(0));
+    let good = counting_props(&accepted_starts);
+    let (rejected, slot, accepted, duplicate) = in_context(&mut system, &parent, move |context| {
+      let rejected = context.actor_of(invalid.clone(), "candidate");
+      let slot = context.child("candidate");
+      let accepted = context.actor_of(good.clone(), "candidate");
+      let duplicate = context.actor_of(invalid.clone(), "candidate");
+      (rejected, slot, accepted, duplicate)
+    });
+
+    assert_configuration(rejected, id);
+    assert!(slot.is_none(), "configuration rejection left a child registered");
+    let accepted = accepted.expect("same name is free after configuration rejection");
+    assert_invalid_name(duplicate, InvalidActorNameException::name_taken("candidate"));
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+    assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+
+    system.stop(&accepted);
+    system.run_until_idle();
+    assert!(in_context(&mut system, &parent, |context| context.actor_of(Props::empty(), "candidate")).is_ok());
+  }
+}
+
+#[test]
+fn context_actor_of_inherits_the_parents_strategy() {
+  let mut system = system();
+  let seen = Arc::new(AtomicUsize::new(0));
+  let decisions = Arc::clone(&seen);
+  let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |_, _| {
+    decisions.fetch_add(1, Ordering::SeqCst);
+    Directive::Stop
+  });
+  let parent = system.actor_of(parent_props(strategy));
+  let child = in_context(&mut system, &parent, |context| context.actor_of(Props::empty(), "candidate")).unwrap();
+  child.tell(Kill, parent);
+  system.run_until_idle();
+  assert_eq!(seen.load(Ordering::SeqCst), 1);
+  assert!(system.is_actor_terminated(&child));
+}
+
+#[test]
+fn context_actor_of_configuration_rejection_does_not_report_a_failed_termination_hook() {
+  let mut spec = FraktorSpec::new("ChildTerminationHook");
+  let system = spec.system_mut();
+  let (send, recv) = mpsc::channel();
+  let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(move |context, child, _| {
+    if child.path().name() == "child" {
+      let rejected = context.actor_of(Props::empty().with_mailbox(UNKNOWN_MAILBOX), "replacement");
+      send.send(rejected).unwrap();
+    }
+  });
+  let parent = system.actor_of(parent_props(strategy));
+  let child = in_context(system, &parent, |context| context.actor_of(Props::empty(), "child")).unwrap();
+  let weak = system.downgrade();
+  let filter =
+    EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed").with_occurrences(0);
+  EventFilter::intercept(&filter, system, move || {
+    weak.stop(&child);
+    weak.run_until_idle();
+  });
+  assert_configuration(recv.try_recv().unwrap(), UNKNOWN_MAILBOX);
+}
+
+#[test]
+fn context_actor_of_reports_termination_before_invalid_name_and_configuration() {
+  let mut spec = FraktorSpec::new("ChildTerminationHook");
+  let system = spec.system_mut();
+  let (send, recv) = mpsc::channel();
+  let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(move |context, _, _| {
+    let rejected = context.actor_of(Props::empty().with_dispatcher(UNKNOWN_DISPATCHER), "");
+    send.send(rejected).unwrap();
+  });
+  let parent = system.actor_of(parent_props(strategy));
+  in_context(system, &parent, |context| context.actor_of(Props::empty(), "child")).unwrap();
+  let weak = system.downgrade();
+  let filter = EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed");
+  EventFilter::intercept(&filter, system, move || {
+    weak.stop(&parent);
+    weak.run_until_idle();
+  });
+  assert_invalid_name(recv.try_recv().unwrap(), InvalidActorNameException::terminating());
+}
+
+fn exercise_anonymous_context_entry(id: &str, configure: fn(Props, &str) -> Props) {
+  let mut system = system();
+  let parent = system.actor_of(parent_props(SupervisorStrategy::default_strategy()));
+  let rejected_starts = Arc::new(AtomicUsize::new(0));
+  let accepted_starts = Arc::new(AtomicUsize::new(0));
+  let invalid = configure(counting_props(&rejected_starts), id);
+  let good = counting_props(&accepted_starts);
+  let rejected = in_context(&mut system, &parent, move |context| {
+    let rejected = catch_unwind(AssertUnwindSafe(|| {
+      context.actor_of_with_strategy(invalid.clone(), SupervisorStrategy::default_strategy())
+    }));
+    context.actor_of_with_strategy(good.clone(), SupervisorStrategy::default_strategy());
+    rejected
+  });
+  assert_panic(rejected, id);
+  assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+  assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn context_actor_of_with_strategy_panics_on_invalid_dispatcher() {
+  exercise_anonymous_context_entry(UNKNOWN_DISPATCHER, |props, id| props.with_dispatcher(id));
+}
+
+#[test]
+fn context_actor_of_with_strategy_panics_on_invalid_mailbox() {
+  exercise_anonymous_context_entry(UNKNOWN_MAILBOX, |props, id| props.with_mailbox(id));
+}
+
+#[test]
+fn weak_try_spawn_child_checks_configuration() {
+  for (id, invalid, rejected_starts) in invalid_recipes(true) {
+    let mut system = system();
+    let parent = system.actor_of(Props::empty());
+    let weak = system.downgrade();
+    let spawn = |props| weak.try_spawn_child(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
+    let accepted_starts = Arc::new(AtomicUsize::new(0));
+    let rejected = spawn(invalid.clone());
+    let accepted = spawn(counting_props(&accepted_starts));
+    let duplicate = spawn(invalid);
+    system.run_until_idle();
+
+    assert_configuration(rejected, id);
+    let accepted = accepted.expect("retry with valid Props must create the child");
+    assert_invalid_name(duplicate, InvalidActorNameException::name_taken("candidate"));
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+    assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+    system.stop(&accepted);
+    system.run_until_idle();
+    assert!(spawn(Props::empty()).is_ok());
+  }
+}
+
+#[test]
+fn weak_spawn_child_panics_on_invalid_configuration() {
+  for (id, invalid, rejected_starts) in invalid_recipes(false) {
+    let mut system = system();
+    let parent = system.actor_of(Props::empty());
+    let weak = system.downgrade();
+    let spawn = |props| weak.spawn_child(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
+    let accepted_starts = Arc::new(AtomicUsize::new(0));
+    let rejected = catch_unwind(AssertUnwindSafe(|| spawn(invalid.clone())));
+    assert_panic(rejected, id);
+    let accepted = spawn(counting_props(&accepted_starts));
+    assert_panic(
+      catch_unwind(AssertUnwindSafe(|| spawn(invalid))),
+      &InvalidActorNameException::name_taken("candidate").to_string(),
+    );
+    system.run_until_idle();
+
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+    assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+    system.stop(&accepted);
+    system.run_until_idle();
+    assert_eq!(spawn(Props::empty()).path().name(), "candidate");
+  }
+}
+
+#[test]
+fn both_weak_child_entries_prioritize_a_top_level_name_under_the_user_guardian() {
+  let mut system = system();
+  let top = system.actor_of_named(Props::empty(), "occupied").unwrap();
+  let guardian = system.resolve_actor_ref(&top.path().parent());
+  let weak = system.downgrade();
+  let props = Props::empty().with_dispatcher(UNKNOWN_DISPATCHER).with_mailbox(UNKNOWN_MAILBOX);
+  let expected = InvalidActorNameException::name_taken("occupied");
+  assert_invalid_name(
+    weak.try_spawn_child(&guardian, props.clone(), Some("occupied"), SupervisorStrategy::default_strategy()),
+    expected.clone(),
+  );
+  assert_panic(
+    catch_unwind(AssertUnwindSafe(|| {
+      weak.spawn_child(&guardian, props, Some("occupied"), SupervisorStrategy::default_strategy())
+    })),
+    &expected.to_string(),
+  );
+}
+
+#[test]
+fn explicit_strategy_precedence_depends_on_the_parent_for_each_child_entry() {
+  for spawn in ["weak.try_spawn_child", "weak.spawn_child", "context.actor_of_with_strategy"] {
+    for nested in [false, true] {
+      let mut system = system();
+      let governing = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Stop);
+      let explicit = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Restart);
+      let weak = system.downgrade();
+      let parent = if nested {
+        let grandparent = system.actor_of(Props::empty());
+        weak.spawn_child(&grandparent, parent_props(governing), Some("parent"), SupervisorStrategy::default_strategy())
+      } else {
+        system.actor_of(parent_props(governing))
+      };
+      let starts = Arc::new(AtomicUsize::new(0));
+      let child_props = counting_props(&starts);
+      let child = match spawn {
+        | "weak.try_spawn_child" => weak.try_spawn_child(&parent, child_props, Some("child"), explicit).unwrap(),
+        | "weak.spawn_child" => weak.spawn_child(&parent, child_props, Some("child"), explicit),
+        | _ => in_context(&mut system, &parent, move |context| {
+          context.actor_of_with_strategy(child_props.clone(), explicit.clone())
+        }),
+      };
+      system.run_until_idle();
+      child.tell(Kill, parent);
+      system.run_until_idle();
+      assert_eq!(system.is_actor_terminated(&child), !nested, "{spawn}, nested={nested}");
+      assert_eq!(starts.load(Ordering::SeqCst), if nested { 2 } else { 1 }, "{spawn}, nested={nested}");
+    }
+  }
+}
+
+#[test]
+fn weak_child_entries_apply_the_guardian_strategy_and_use_the_explicit_strategy_under_a_function_ref() {
+  for fallible in [false, true] {
+    for under_guardian in [false, true] {
+      let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(|| {
+        SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Stop)
+      }));
+      let mut system = ActorSystem::with_setup("WeakChildStrategies", Arc::new(ChannelBoundary::new()), setup);
+      let parent = if under_guardian {
+        let top = system.actor_of_named(Props::empty(), "top").unwrap();
+        system.resolve_actor_ref(&top.path().parent())
+      } else {
+        system.function_ref("parent", |_, _| {})
+      };
+      let starts = Arc::new(AtomicUsize::new(0));
+      let weak = system.downgrade();
+      let explicit = SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Restart);
+      let props = counting_props(&starts);
+      let child = if fallible {
+        weak.try_spawn_child(&parent, props, Some("child"), explicit).unwrap()
+      } else {
+        weak.spawn_child(&parent, props, Some("child"), explicit)
+      };
+      system.run_until_idle();
+      child.tell(Kill, parent);
+      system.run_until_idle();
+      assert_eq!(system.is_actor_terminated(&child), under_guardian);
+      assert_eq!(starts.load(Ordering::SeqCst), if under_guardian { 1 } else { 2 });
+    }
+  }
+}
+
+#[cfg(feature = "test-support")]
+mod test_actor_creation {
+  use fraktor_actor::kernel::actor::test_support::ActorHandle;
+
+  use super::*;
+
+  type TestActorRequest = (Props, ActorHandle);
+
+  fn exercise_test_actor_entry(
+    spawn: impl Fn(&mut ActorSystem, &ActorRef, Vec<TestActorRequest>) -> Vec<Result<ActorRef, ActorCreationError>>,
+  ) {
+    for (id, invalid, rejected_starts) in invalid_recipes(false) {
+      let mut system = system();
+      let parent = system.actor_of(parent_props(SupervisorStrategy::default_strategy()));
+      system.run_until_idle();
+      let rejected_handle = ActorHandle::new();
+      let accepted_handle = ActorHandle::new();
+      let accepted_starts = Arc::new(AtomicUsize::new(0));
+      let requests = vec![
+        (invalid.clone(), rejected_handle.clone()),
+        (counting_props(&accepted_starts), accepted_handle.clone()),
+        (invalid, ActorHandle::new()),
+      ];
+      let [rejected, accepted, duplicate] = spawn(&mut system, &parent, requests).try_into().unwrap();
+      system.run_until_idle();
+
+      assert_configuration(rejected, id);
+      let accepted = accepted.expect("retry with valid Props must create the test actor");
+      assert_invalid_name(duplicate, InvalidActorNameException::name_taken("candidate"));
+      assert_eq!(rejected_handle.dispatcher_kind(), None);
+      assert!(!rejected_handle.has_started());
+      assert!(accepted_handle.has_started());
+      assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+      assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+      system.stop(&accepted);
+      system.run_until_idle();
+      let retry = spawn(&mut system, &parent, vec![(Props::empty(), ActorHandle::new())]);
+      assert!(retry[0].is_ok());
+    }
+  }
+
+  #[test]
+  fn weak_try_spawn_test_actor_checks_configuration() {
+    exercise_test_actor_entry(|system, parent, requests| {
+      let weak = system.downgrade();
+      requests
+        .into_iter()
+        .map(|(props, handle)| weak.try_spawn_test_actor(Some(parent), props, Some("candidate"), handle))
+        .collect()
+    });
+  }
+
+  #[test]
+  fn context_try_spawn_test_actor_checks_configuration() {
+    exercise_test_actor_entry(|system, parent, requests| {
+      in_context(system, parent, move |context| {
+        let parent = context.self_ref();
+        requests
+          .iter()
+          .map(|(props, handle)| {
+            context.try_spawn_test_actor(Some(&parent), props.clone(), Some("candidate"), handle.clone())
+          })
+          .collect()
+      })
+    });
+  }
+
+  #[test]
+  fn both_test_actor_entries_panic_for_an_unstarted_supervisor_before_checking_configuration() {
+    let mut weak_system = system();
+    let unstarted = weak_system.actor_of(Props::empty());
+    let invalid = Props::empty().with_dispatcher(UNKNOWN_DISPATCHER);
+    let rejected = catch_unwind(AssertUnwindSafe(|| {
+      weak_system
+        .downgrade()
+        .try_spawn_test_actor(Some(&unstarted), invalid, Some("candidate"), ActorHandle::new())
+        .unwrap()
+    }));
+    assert_panic(rejected, "cannot attach a TestActor to an unstarted top-level actor");
+
+    let mut context_system = system();
+    let parent = context_system.actor_of(parent_props(SupervisorStrategy::default_strategy()));
+    let rejected = in_context(&mut context_system, &parent, |context| {
+      let unstarted = context.actor_of(Props::empty(), "unstarted").unwrap();
+      let invalid = Props::empty().with_dispatcher(UNKNOWN_DISPATCHER);
+      catch_unwind(AssertUnwindSafe(|| {
+        context.try_spawn_test_actor(Some(&unstarted), invalid, Some("candidate"), ActorHandle::new()).unwrap()
+      }))
+    });
+    assert_panic(rejected, "cannot attach a TestActor to an unstarted top-level actor");
+  }
+}

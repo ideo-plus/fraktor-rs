@@ -5628,3 +5628,105 @@ fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor(
   executor.cancel_fsm_state_timer(target);
   assert_eq!(executor.fsm_timer_index.keys().copied().collect::<Vec<_>>(), [survivor]);
 }
+
+mod actor_creation_configuration {
+  use super::*;
+  use crate::kernel::{actor::dispatch_settings::MailboxDefinition, setup::ActorSystemSetup};
+
+  fn assert_no_actor_scheduled(executor: &Executor, actor_count: usize) {
+    assert_eq!(executor.actors.len(), actor_count, "refusal allocated a cell");
+    assert!(executor.manual.is_empty(), "refusal left a runnable mailbox");
+  }
+
+  #[test]
+  fn top_level_configuration_refusal_leaves_no_name_cell_or_create() {
+    let system = ActorSystem::new("TopLevelConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    Executor::lend(system.executor_for_test(), |executor| {
+      let name = "candidate";
+      let actor_count = executor.actors.len();
+      let props = Props::empty().with_mailbox("missing-mailbox");
+      let result = executor.try_spawn_user(props, Some(name));
+      assert!(!executor.user_children.contains_key(name), "refusal reserved the name");
+      assert_no_actor_scheduled(executor, actor_count);
+      assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
+
+      let child = executor.try_spawn_user(Props::empty(), Some(name)).unwrap();
+      assert!(executor.entry(&child).unwrap().mailbox.has_system_messages(), "retry must queue Create");
+    });
+  }
+
+  #[test]
+  fn weak_configuration_refusal_does_not_insert_a_parent_entry() {
+    let mut system = ActorSystem::new("WeakConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    let parent = system.actor_of(Props::empty());
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert!(executor.parent_entry(&parent).is_none(), "the parent has yet to process Create");
+      let actor_count = executor.actors.len();
+
+      let props = Props::empty().with_mailbox("missing-mailbox");
+      let result =
+        executor.try_spawn_child_from_weak(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
+      assert!(executor.parent_entry(&parent).is_none(), "configuration refusal registered the parent");
+      assert!(executor.child_of(&parent, "candidate").is_none());
+      assert_eq!(executor.actors.len(), actor_count);
+      assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
+    });
+  }
+
+  #[test]
+  fn context_configuration_refusal_leaves_no_child_or_create_and_retry_inherits_strategy() {
+    let mut system = ActorSystem::new("ContextConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    let parent = system.actor_of(Props::empty());
+    system.run_until_idle();
+    Executor::lend(system.executor_for_test(), |executor| {
+      let name = "candidate";
+      let actor_count = executor.actors.len();
+      let mut stack = BehaviorStack::new();
+      let props = Props::empty().with_dispatcher("missing-dispatcher");
+      let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, name);
+      assert!(executor.child_of(&parent, name).is_none(), "configuration refusal registered a child");
+      assert_no_actor_scheduled(executor, actor_count);
+      assert!(result.is_err(), "{result:?}");
+
+      let child =
+        ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(Props::empty(), name).unwrap();
+      let parent_entry = executor.parent_entry(&parent).unwrap();
+      assert_eq!(parent_entry.children.len(), 1);
+      assert_eq!(parent_entry.children[0].child, child);
+      assert!(parent_entry.children[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
+      assert!(executor.entry(&child).unwrap().mailbox.has_system_messages(), "retry must queue Create");
+    });
+  }
+
+  #[test]
+  fn mailbox_and_stash_capacity_priority_survives_configuration_validation() {
+    let mut settings = DispatchSettings::new();
+    let unlimited = CapacityLimit::Unlimited;
+    let limit = CapacityLimit::from_count;
+    settings
+      .define_dispatcher("configured", MailboxDefinition::bounded(3, 5))
+      .alias_dispatcher("via-alias", "configured")
+      .define_mailbox("with-stash", MailboxDefinition::new(None, Some(limit(7))))
+      .define_mailbox("with-mailbox", MailboxDefinition::new(Some(limit(2)), None))
+      .define_mailbox("unlimited", MailboxDefinition::new(Some(unlimited), Some(unlimited)));
+
+    let setup = ActorSystemSetup::empty().with_setup(settings);
+    let mut system = ActorSystem::with_setup("CapacityPriority", Arc::new(ChannelBoundary::new()), setup);
+    for (mailbox, expected) in [
+      (None, (limit(3), limit(5))),
+      (Some("with-stash"), (unlimited, limit(7))),
+      (Some("with-mailbox"), (limit(2), limit(5))),
+      (Some("unlimited"), (unlimited, unlimited)),
+      (Some(""), (unlimited, limit(5))),
+    ] {
+      let mut props = Props::empty().with_dispatcher("via-alias");
+      if let Some(mailbox) = mailbox {
+        props = props.with_mailbox(mailbox);
+      }
+      let actor = system.actor_of(props);
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert_eq!(executor.capacities_of(&actor), expected, "{mailbox:?}");
+      });
+    }
+  }
+}
