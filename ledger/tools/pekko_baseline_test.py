@@ -8,17 +8,21 @@
 現役の経路に対して check-ledger と check-refs が通ることを確かめる。
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import traceback
 from pathlib import Path
 
+import yaml
+
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[1]
 sys.path.insert(0, str(TOOLS))
 
 import pekko_baseline  # noqa: E402
+from ledger_lines import node_span  # noqa: E402
 from ledger_rust_cases import parse_scala_cases  # noqa: E402
 
 CURRENT = "vTEST-2"
@@ -281,6 +285,69 @@ def test_parse_scala_cases_keeps_cases_under_consecutive_headings() -> None:
     assert cases == expected, f"expected {len(expected)} cases, got {len(cases)}: {cases}"
 
 
+def test_issue_414_unlisted_v200_specs_registered_in_ledger() -> None:
+    """Issue #414: v2.0.0 追加の未記載原典テスト 3 件が台帳に正しく登録されていること。"""
+    ledger_path = REPO / "ledger" / "nodes.yaml"
+    text = ledger_path.read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    nodes = doc.get("nodes") if isinstance(doc, dict) else None
+    assert isinstance(nodes, list), f"{ledger_path}: nodes list missing"
+    by_id = {n["id"]: n for n in nodes if isinstance(n, dict) and "id" in n}
+
+    expected = {
+        "testkit/src/test/scala/org/apache/pekko/testkit/metrics/FileDescriptorMetricSetSpec.scala": (
+            1,
+            [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/event/DeadLetterListenerShutdownSpec.scala": (
+            4,
+            [
+                "extends-pekko-spec",
+                "pekko-spec",
+                "test-kit",
+                "expect-msg",
+                "expect-no-message",
+                "test-probe",
+            ],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala": (
+            5,
+            [
+                "extends-pekko-spec",
+                "pekko-spec",
+                "expect-msg",
+                "test-probe",
+                "await-assert",
+            ],
+        ),
+    }
+
+    missing = [node_id for node_id in expected if node_id not in by_id]
+    assert not missing, f"Issue #414 nodes missing from ledger/nodes.yaml: {missing}"
+
+    for node_id, (expected_cases, expected_testkit) in expected.items():
+        node = by_id[node_id]
+        assert node.get("status") == "unported", (node_id, node.get("status"))
+        assert "verified_against" not in node, (node_id, node.get("verified_against"))
+        assert node.get("pekko", {}).get("test_cases_approx") == expected_cases, (
+            node_id,
+            node.get("pekko", {}).get("test_cases_approx"),
+        )
+        assert node.get("needs", {}).get("testkit") == expected_testkit, (
+            node_id,
+            node.get("needs", {}).get("testkit"),
+        )
+
+    dispatch_id = "actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala"
+    lines = text.splitlines()
+    span = node_span(lines, dispatch_id)
+    assert span is not None, f"raw node block not found for {dispatch_id}"
+    block_lines = lines[span[0] : span[1]]
+    assert any(
+        re.search(r"#.*(?<![A-Za-z0-9_])#393(?!\d)", line) for line in block_lines
+    ), f"{dispatch_id}: raw block must contain a #393 reference comment"
+
+
 def test_outside_cases():
     from outside_cases_test_fixture import check_outside_cases
     check_outside_cases("pekko_baseline")
@@ -301,6 +368,7 @@ def main() -> int:
         test_summarize_separates_current_from_unverified,
         test_find_stale_refs_allows_only_history_directory_paths,
         test_real_baseline_file_ledger_and_active_paths,
+        test_issue_414_unlisted_v200_specs_registered_in_ledger,
     ]
     failures = 0
     for test in tests:
