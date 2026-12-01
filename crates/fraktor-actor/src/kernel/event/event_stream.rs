@@ -47,6 +47,10 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
+#[cfg(test)]
+#[path = "event_stream_test.rs"]
+mod tests;
+
 /// The source that the stream reports in its own debug events.
 const LOG_SOURCE: &str = "EventStream";
 
@@ -58,7 +62,7 @@ const DEBUG_LOG_CLASS: i32 = 0;
 const UNSUBSCRIBER_NAME: &str = "eventStreamUnsubscriber";
 
 /// The interval that names one unsubscriber apart from the next.
-static UNSUBSCRIBER_ID: AtomicUsize = AtomicUsize::new(0);
+static UNSUBSCRIBER_ID: AtomicUsize = AtomicUsize::new(1);
 
 /// The name of the handle that turns unhandled messages into debug events.
 const UNHANDLED_FORWARDER_NAME: &str = "UnhandledMessageForwarder";
