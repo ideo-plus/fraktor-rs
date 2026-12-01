@@ -333,7 +333,8 @@ impl ActorLifeCycleSpecCase {
   // Original: `filterException[ActorKilledException] { restarter ! Kill }`
   //
   // Each Kill ends the instance with an `ActorKilledException` that Pekko logs.
-  // The port intercepts that one error event while it sends the Kill.
+  // The port intercepts that error event while it sends the Kill, leaving the
+  // count unchecked as the original passes no `occurrences`.
   fn kill(&mut self, target: &ActorRef) {
     let filter = EventFilter::typed("ActorKilledException");
     let sender = self.self_actor_ref();
@@ -482,7 +483,7 @@ fn not_invoke_pre_restart_and_post_restart_when_never_restarted_using_one_for_on
 fn log_failures_in_post_stop() {
   let mut case = ActorLifeCycleSpecCase::new();
   let actor = case.system().actor_of(Props::new(|| PostStopThrowingActor));
-  let filter = EventFilter::typed("Exception").with_message("hurrah");
+  let filter = EventFilter::typed("Exception").with_message("hurrah").with_occurrences(1);
 
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
@@ -512,7 +513,7 @@ fn clear_the_behavior_stack_upon_restart() {
   actor.tell("hello", case.self_actor_ref());
   case.expect_int(43);
 
-  let filter = EventFilter::typed("RuntimeException").with_message("buh");
+  let filter = EventFilter::typed("RuntimeException").with_message("buh").with_occurrences(1);
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
   EventFilter::intercept(&filter, system, || {
