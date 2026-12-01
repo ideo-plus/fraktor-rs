@@ -90,15 +90,16 @@ def computed_ported(node, repo_root):
     if main_tests is None:
         return None
     errors = []
-    deducted = ledger_case_check._check_not_counted(rust.get(ledger_case_check.NOT_COUNTED), [t.name for t in main_tests],
-                                  f"{node.get('id')}: ", errors)
+    carried_external, carried_names = ledger_case_check._check_carried(
+        cases, test_file, repo_root, f"{node.get('id')}: ", errors)
+    if errors:
+        return None
+    deducted = ledger_case_check._check_not_counted(
+        rust.get(ledger_case_check.NOT_COUNTED), [t.name for t in main_tests],
+        f"{node.get('id')}: ", errors, repo_root=repo_root, carried=bool(carried_names))
     if errors:
         return None
     outside = rust.get(ledger_case_check.OUTSIDE)
-    carried_external, _names = ledger_case_check._check_carried(cases, test_file, repo_root,
-                                              f"{node.get('id')}: ", errors)
-    if errors:
-        return None
     return len(main_tests) - len(deducted) + (len(outside) if isinstance(outside, list) else 0) \
         + carried_external
 
@@ -125,6 +126,10 @@ def _run_target_binary(crate: str, test_file: str):
     return passed, failed, ignored
 
 
+class CandidateRejected(Exception):
+    """A static contradiction found while collecting this run's evidence."""
+
+
 def _binary_statuses(crate: str, test_file: str):
     """Per-test statuses of one test file's binary, or None on failure."""
     stem = Path(test_file).stem
@@ -137,7 +142,8 @@ def _binary_statuses(crate: str, test_file: str):
         return None
     statuses = {}
     for line in (proc.stdout + proc.stderr).splitlines():
-        m = re.match(r"^test (\S+) \.\.\. (ok|ignored|FAILED)\s*$", line.strip())
+        m = re.match(r"^test (\S+)(?: - should panic)? \.\.\. (ok|ignored|FAILED)\s*$",
+                     line.strip())
         if m:
             statuses[m.group(1)] = m.group(2)
     return statuses
@@ -157,11 +163,13 @@ def _candidate_passing(crate: str, target: dict):
 
     rust = target.get("rust") if isinstance(target.get("rust"), dict) else {}
     cases = target.get("cases") if isinstance(target.get("cases"), dict) else {}
+    prefix = f"{target.get('id')}: "
     test_file = rust.get("test_file")
     main_path = Path(test_file) if isinstance(test_file, str) else None
     main_tests = parse_rust_tests(main_path) if main_path is not None and main_path.is_file() else None
     if main_tests is None:
         return None
+    resolved_main = main_path.resolve() if main_path is not None else None
     deducted = {entry.get("test") for entry in (rust.get("tests_not_counted") or [])
                 if isinstance(entry, dict)}
     counted = [test for test in main_tests if test.name not in deducted]
@@ -177,31 +185,41 @@ def _candidate_passing(crate: str, target: dict):
     carried = cases.get("carried") if isinstance(cases.get("carried"), list) else []
     external = []
     for entry in carried:
-        if isinstance(entry, dict) and isinstance(entry.get("rust_test"), str) \
-                and entry["rust_test"] != test_file:
-            external.append(entry)
+        if isinstance(entry, dict) and isinstance(entry.get("rust_test"), str):
+            resolved = Path(entry["rust_test"]).resolve()
+            if resolved_main is None or resolved != resolved_main:
+                external.append(entry)
     if external:
         from ledger_rust_cases import case_from_comments, parse_case_string
 
         statuses_by_file = {}
+        seen_carried_tests = set()
         for entry in external:
-            file = entry["rust_test"]
-            if file not in statuses_by_file:
-                file_statuses = _binary_statuses(crate, file)
+            path = Path(entry["rust_test"]).resolve()
+            key = str(path)
+            if key not in statuses_by_file:
+                file_statuses = _binary_statuses(crate, entry["rust_test"])
                 if file_statuses is None:
                     return None
-                statuses_by_file[file] = file_statuses
-            file_tests = parse_rust_tests(Path(file)) if Path(file).is_file() else None
+                statuses_by_file[key] = file_statuses
+            file_tests = parse_rust_tests(path) if path.is_file() else None
             if file_tests is None:
                 return None
             wanted = parse_case_string(str(entry.get("name", "")).strip())
-            matches = [t for t in file_tests if case_from_comments(t.comments) == wanted]
+            matches = [t for t in file_tests
+                       if case_from_comments(t.comments, allow_bare_quoted=True) == wanted]
             if len(matches) != 1:
                 leaf = str(entry.get("name", "")).strip()
                 matches = [t for t in file_tests if t.name.split("::")[-1] == leaf]
             if len(matches) != 1:
                 return None
-            if statuses_by_file[file].get(matches[0].name) != "ok":
+            test_key = (key, matches[0].name)
+            if test_key in seen_carried_tests:
+                raise CandidateRejected(
+                    prefix + "two carried cases resolve to the same Rust test "
+                    f"{matches[0].name}; the ledger cannot count it twice")
+            seen_carried_tests.add(test_key)
+            if statuses_by_file[key].get(matches[0].name) != "ok":
                 return None
             passing += 1
     outside = rust.get("cases_outside_test_file")
@@ -250,7 +268,10 @@ def completion_for_single(crate: str, target: dict):
         if stored != (total, ported, ported):
             return "rejected", (prefix + f"stored counts {stored} do not match the verified "
                                          f"completion (total={total}, ported={ported}, passing={ported})")
-        evidence = _candidate_passing(crate, target)
+        try:
+            evidence = _candidate_passing(crate, target)
+        except CandidateRejected as error:
+            return "rejected", str(error)
         if evidence != ported:
             return "ordinary", prefix + "the target tests do not supply the passing evidence"
         return "ok", {"node": node_id, "source_tag": tag, "source_commit": baseline.commit,
@@ -278,7 +299,10 @@ def completion_for_single(crate: str, target: dict):
             saved_passing = saved.get("passed")
             if not isinstance(saved_passing, int):
                 return "rejected", prefix + "the already-green result has no passing count"
-            current = _candidate_passing(crate, target)
+            try:
+                current = _candidate_passing(crate, target)
+            except CandidateRejected as error:
+                return "rejected", str(error)
             if current is None:
                 return "ordinary", prefix + "the target tests do not supply the passing evidence"
             if current != saved_passing:
@@ -286,7 +310,10 @@ def completion_for_single(crate: str, target: dict):
                     + f"passed is {saved_passing}, not {current}"
             passing = current
     if passing is None:
-        passing = _candidate_passing(crate, target)
+        try:
+            passing = _candidate_passing(crate, target)
+        except CandidateRejected as error:
+            return "rejected", str(error)
         if passing is None:
             return "ordinary", prefix + "the target tests do not supply the passing evidence"
     carried = cases.get("carried") if isinstance(cases.get("carried"), list) else []
