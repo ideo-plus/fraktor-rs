@@ -111,9 +111,16 @@ impl DeathWatch {
     core::mem::take(&mut self.watched_by).into_values().collect()
   }
 
-  /// Queues the notice of `key` unless one already waits.
-  pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: Option<Message>) {
-    self.terminated_queued.entry(key).or_insert(message);
+  /// Queues the notice of `key` unless one already waits, returning whether
+  /// a new entry was added.
+  pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: Option<Message>) -> bool {
+    match self.terminated_queued.entry(key) {
+      | alloc::collections::btree_map::Entry::Vacant(slot) => {
+        slot.insert(message);
+        true
+      },
+      | alloc::collections::btree_map::Entry::Occupied(_) => false,
+    }
   }
 
   /// Takes the queued notice of `key`, when one waits.

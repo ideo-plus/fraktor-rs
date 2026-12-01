@@ -281,6 +281,98 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
   assert!(!executor.is_watching(&watcher, &detached));
 }
 
+#[test]
+fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() {
+  let mut executor = death_watch_executor();
+  let owner = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let watchee_a = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let watchee_b = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+
+  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  let notice_a = Terminated::new(watchee_a.clone(), true, false);
+  executor.stash(owner.clone(), 1, Message::new(notice_a.clone()), watchee_a.clone());
+  executor.stash(owner.clone(), 2, Message::new(notice_a), watchee_a.clone());
+  executor.unstash_all(&owner, &mut death_watch);
+  assert_eq!(executor.queued_notices, 1, "duplicate stashed Terminated for one target must count once");
+
+  let notice_b = Terminated::new(watchee_b.clone(), true, false);
+  executor.stash(owner.clone(), 3, Message::new(notice_b), watchee_b.clone());
+  executor.unstash_all(&owner, &mut death_watch);
+  assert_eq!(executor.queued_notices, 2, "distinct stashed Terminated must increment queued_notices");
+
+  // Once the mailbox is closed, send_first refuses the unstashed envelopes and
+  // neither death_watch nor queued_notices may record them.
+  let watchee_c = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+  let _ = executor.entry(&owner).unwrap().mailbox.close();
+  let notice_c = Terminated::new(watchee_c.clone(), true, false);
+  executor.stash(owner.clone(), 4, Message::new(notice_c), watchee_c.clone());
+  executor.unstash_all(&owner, &mut death_watch);
+  assert_eq!(executor.queued_notices, 2, "refused unstash on a closed mailbox must not increment queued_notices");
+  assert!(death_watch.take_terminated(&watchee_c.watch_key()).is_none());
+}
+
+#[test]
+fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_underflowing() {
+  let mut executor = death_watch_executor();
+  let watcher_batch = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let watcher_close = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let live_watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+  assert_eq!(executor.pending_dwms, 0);
+
+  // Path 1: Terminate precedes a DeathWatchNotification in the same system batch,
+  // so finish_terminate closes the mailbox and the batch tail routes through
+  // ActorCell::route_closed_system_message.
+  executor.stop(&watcher_batch);
+  executor.send_system_message(
+    &watcher_batch,
+    SystemMessage::DeathWatchNotification {
+      actor: watchee.clone(),
+      existence_confirmed: true,
+      address_terminated: false,
+    },
+  );
+  assert_eq!(executor.pending_dwms, 1);
+  executor.run_until_idle();
+  assert_eq!(executor.pending_dwms, 0, "trailing DWN drained after Terminate in the same batch must not leak");
+
+  // Path 2: A DWN queued in an open mailbox is drained when queued_to_dead_letters
+  // closes the mailbox.
+  executor.send_system_message(
+    &watcher_close,
+    SystemMessage::DeathWatchNotification {
+      actor: watchee.clone(),
+      existence_confirmed: true,
+      address_terminated: false,
+    },
+  );
+  assert_eq!(executor.pending_dwms, 1);
+  executor.queued_to_dead_letters(&watcher_close);
+  assert_eq!(executor.pending_dwms, 0, "DWN drained by mailbox.close() in queued_to_dead_letters must not leak");
+
+  // Path 3: Sending a DWN to an already-closed mailbox never incremented
+  // pending_dwms and must not decrement another watcher's pending DWN.
+  executor.send_system_message(
+    &live_watcher,
+    SystemMessage::DeathWatchNotification {
+      actor: watchee.clone(),
+      existence_confirmed: true,
+      address_terminated: false,
+    },
+  );
+  assert_eq!(executor.pending_dwms, 1);
+  executor.send_system_message(
+    &watcher_batch,
+    SystemMessage::DeathWatchNotification { actor: watchee, existence_confirmed: true, address_terminated: false },
+  );
+  assert_eq!(executor.pending_dwms, 1, "DWN rejected by an already-closed mailbox must not decrement pending_dwms");
+  executor.run_until_idle();
+  assert_eq!(executor.pending_dwms, 0);
+}
+
 fn deliver_subscription_notice(
   executor: &mut Executor,
   watcher: &ActorRef,

@@ -990,10 +990,10 @@ impl Executor {
         #[cfg(all(test, feature = "std"))]
         tests::record_system_send(target, &message);
         let mailbox = Arc::clone(mailbox);
-        let counted = matches!(&message, SystemMessage::DeathWatchNotification { .. }) && !mailbox.is_closed();
+        let is_dwn = matches!(&message, SystemMessage::DeathWatchNotification { .. });
         if let Err(message) = Mailbox::system_send(&mailbox, message) {
           self.route_closed_system_message(message, target.clone());
-        } else if counted {
+        } else if is_dwn {
           self.pending_dwms += 1;
         }
         return;
@@ -1035,6 +1035,16 @@ impl Executor {
         self.dead_letters_shared.route_system_undeliverable(other, recipient, &dead_letters);
       },
     }
+  }
+
+  /// Routes a system message that had been enqueued in a local mailbox before
+  /// the mailbox closed, releasing its pending DeathWatch count if it was a
+  /// `DeathWatchNotification`.
+  fn route_drained_system_message(&mut self, message: SystemMessage, recipient: ActorRef) {
+    if matches!(&message, SystemMessage::DeathWatchNotification { .. }) {
+      self.pending_dwms = self.pending_dwms.saturating_sub(1);
+    }
+    self.route_closed_system_message(message, recipient);
   }
 
   /// Routes a system message addressed to a target without a local mailbox.
@@ -3307,8 +3317,9 @@ impl Executor {
     if let Some((_, custom)) = cell.death_watch_mut().remove_watching(&actor.watch_key()) {
       if !self.is_terminating(&self_ref) {
         let notice = Terminated::new(actor.clone(), existence_confirmed, address_terminated);
-        cell.death_watch_mut().queue_terminated(actor.watch_key(), custom);
-        self.queued_notices += 1;
+        if cell.death_watch_mut().queue_terminated(actor.watch_key(), custom) {
+          self.queued_notices += 1;
+        }
         self_ref.send_message(Message::new(notice), actor.clone());
       }
     }
@@ -3844,7 +3855,7 @@ impl Executor {
     let runs = self.manual.take_runs_of(&mailbox);
     drop(runs);
     for message in system {
-      self.route_closed_system_message(message, target.clone());
+      self.route_drained_system_message(message, target.clone());
     }
     self.publish_envelopes_to_dead_letters(remaining, target);
     for envelope in envelopes {
@@ -3873,20 +3884,26 @@ impl Executor {
     // dead letters, newest victim first. An unlimited mailbox returns
     // everything.
     let remaining = self.discard_stash_overflow(owner, stash);
-    let envelopes: Vec<Envelope> = remaining
-      .into_iter()
-      .map(|envelope| {
-        let (message, sender) = envelope.into_message();
-        if let Some(notice) = message.downcast_ref::<Terminated>() {
-          death_watch.queue_terminated(notice.target().watch_key(), None);
-        }
-        Envelope::without_recipient(message, sender)
-      })
-      .collect();
+    let mut envelopes = Vec::with_capacity(remaining.len());
+    let mut terminated_keys = Vec::new();
+    for envelope in remaining {
+      let (message, sender) = envelope.into_message();
+      if let Some(notice) = message.downcast_ref::<Terminated>() {
+        terminated_keys.push(notice.target().watch_key());
+      }
+      envelopes.push(Envelope::without_recipient(message, sender));
+    }
     let refused = match self.entry(owner) {
       | Some(entry) => Mailbox::send_first(&entry.mailbox, envelopes).err().unwrap_or_default(),
       | None => envelopes,
     };
+    if refused.is_empty() {
+      for key in terminated_keys {
+        if death_watch.queue_terminated(key, None) {
+          self.queued_notices += 1;
+        }
+      }
+    }
     self.publish_envelopes_to_dead_letters(refused, owner);
   }
 
@@ -6406,6 +6423,6 @@ impl MailboxCell for ActorCell {
 
   fn route_closed_system_message(&mut self, executor: &mut Executor, _mailbox: &Mailbox<Self>, message: SystemMessage) {
     let recipient = self.self_ref();
-    executor.route_closed_system_message(message, recipient);
+    executor.route_drained_system_message(message, recipient);
   }
 }
