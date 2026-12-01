@@ -48,7 +48,7 @@ use crate::kernel::{
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
-    Logging::{Debug, Error, EventSink, Info, Warning},
+    Logging::{Debug, Error, EventSink, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
   },
@@ -1103,7 +1103,7 @@ impl Executor {
         (text, stopped)
       };
       if let Some(text) = text {
-        let info = Info::new(event.recipient().path().to_string(), 0, &text);
+        let info = crate::kernel::event::dead_letter_info(&event, &text);
         if let Some(bus) = bus.as_ref() {
           bus.publish(info.clone());
         }
