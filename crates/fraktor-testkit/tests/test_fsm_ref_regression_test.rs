@@ -61,6 +61,15 @@ use fraktor_testkit::test_fsm_ref::TestFsmRef;
 
 const SPEC_SYSTEM_NAME: &str = "TestFSMRefRegression";
 
+/// The setup a test system needs so `TestFsmRef` can start its machine on
+/// the calling-thread dispatcher `TestFSMRef` uses.
+fn calling_thread_setup() -> ActorSystemSetup {
+  ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
+    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+    kind: DispatcherKind::CallingThread,
+  }]))
+}
+
 /// How long a case waits for the machine to process what it was sent.
 const SETTLE_MAX: Duration = Duration::from_secs(3);
 
@@ -263,8 +272,12 @@ impl ClockWorld {
   }
 
   fn with_default(destination_default: Option<Duration>) -> Self {
-    let mut system =
-      ActorSystem::with_failure_catcher(CLOCK_SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      CLOCK_SYSTEM_NAME,
+      Arc::new(ChannelBoundary::new()),
+      calling_thread_setup(),
+      Arc::new(UnwindCatcher),
+    );
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));
     let log: Log = Log::default();
@@ -817,9 +830,10 @@ impl fraktor_actor::kernel::executor::ShardBoundary for Clockless {
 
 fn check_clockless_transition(fail: bool, expected: &str, state: u8) {
   for timeout in [None, Some(OVER)] {
-    let mut system = ActorSystem::with_failure_catcher(
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
       SPEC_SYSTEM_NAME,
       Arc::new(Clockless(ChannelBoundary::new())),
+      calling_thread_setup(),
       Arc::new(UnwindCatcher),
     );
     let fsm = TestFsmRef::new(&mut system, move || {
@@ -855,9 +869,10 @@ fn clockless_timer_preserves_the_transition_failure() {
 // return or after a later `set_state`.
 #[test]
 fn clockless_timer_that_failed_to_register_is_not_active() {
-  let mut system = ActorSystem::with_failure_catcher(
+  let mut system = ActorSystem::with_setup_and_failure_catcher(
     SPEC_SYSTEM_NAME,
     Arc::new(Clockless(ChannelBoundary::new())),
+    calling_thread_setup(),
     Arc::new(UnwindCatcher),
   );
   let fsm = TestFsmRef::new(&mut system, || transition_timer(TimerDeliveries::default(), false));
@@ -1102,7 +1117,8 @@ fn ordinary_receive_invalidates_the_old_mark_after_default_selection() {
 
 #[test]
 fn clockless_default_reservation_reports_failure_after_the_transition() {
-  let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())));
+  let mut system =
+    ActorSystem::with_setup(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())), calling_thread_setup());
   let fsm = TestFsmRef::new(&mut system, || clock_machine(Log::default(), Some(Duration::from_millis(50))));
   assert_eq!(
     caller_panic(|| fsm.set_state(Some(2), Some(7), None)),
@@ -1201,7 +1217,8 @@ fn set_state_while_parent_waits_for_child_reports_termination() {
 
 #[test]
 fn clockless_default_failure_precedes_the_same_frames_self_stop() {
-  let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())));
+  let mut system =
+    ActorSystem::with_setup(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())), calling_thread_setup());
   let fsm = TestFsmRef::new(&mut system, || {
     let mut machine = clock_machine(Log::default(), Some(Duration::from_millis(50)));
     machine.on_transition(|ctx, from, to| {
