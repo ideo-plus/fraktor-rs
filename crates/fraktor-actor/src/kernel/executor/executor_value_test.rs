@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use crate::adaptor::ChannelBoundary;
 use crate::adaptor::UnwindCatcher;
 use crate::kernel::actor::Actor;
+use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor_system::ActorSystem;
 
 std::thread_local! {
@@ -1583,7 +1584,7 @@ mod stage3 {
     let log = new_log();
     let actor = system.actor_of(recorder(&log, "a"));
     actor.tell("before", actor.clone());
-    actor.tell("PoisonPill", actor.clone());
+    actor.tell(PoisonPill, actor.clone());
     actor.tell("after", actor.clone());
 
     system.run_until_idle();
@@ -1898,7 +1899,7 @@ mod stage3 {
       }
     });
 
-    parent.tell("PoisonPill", parent.clone());
+    parent.tell(PoisonPill, parent.clone());
     system.run_until_idle();
 
     assert_eq!(stopped.lock().unwrap().len(), 1, "the parent stopped twice");
@@ -3965,7 +3966,7 @@ mod stage4a {
   #[test]
   fn a_restart_does_not_wait_for_a_child_a_poison_pill_stopped() {
     let mut family = family("Mark347R5", None, SupervisorStrategy::default_strategy(), false);
-    family.x.tell("PoisonPill", family.x.clone());
+    family.x.tell(PoisonPill, family.x.clone());
     family.g.tell("boom", family.g.clone());
     family.system.run_until_idle();
 
@@ -4645,7 +4646,7 @@ mod stage4a {
     log.lock().unwrap().clear();
 
     let user = ActorPath::from_string("pekko://Stage4a348R4G").expect("the root of the system").with_child("user");
-    system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+    system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
     system.run_until_idle();
 
     assert_eq!(entries(&log), ["c1:post_stop", "p:post_stop"]);

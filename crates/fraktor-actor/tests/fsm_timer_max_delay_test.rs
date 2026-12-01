@@ -43,7 +43,7 @@ use std::sync::Mutex;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::{
-  ActorContext, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout, FSM_TIMER_MAX_DELAY,
+  ActorContext, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, Props, StateTimeout, FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -192,9 +192,9 @@ fn limit_machine(log: Log) -> Fsm<u8, u32> {
       | "far-rounded" => view.start_single_timer("far", Message::new("far"), Duration::from_millis(21_474_836_995)),
       | "far-max" => view.start_single_timer("far", Message::new("far"), Duration::MAX),
       | "miss" => return Some(FsmState::goto(9)),
-      | "arm-p-pp" => view.start_single_timer("p", Message::new("PoisonPill"), Duration::from_secs(1)),
+      | "arm-p-pp" => view.start_single_timer("p", Message::new(PoisonPill), Duration::from_secs(1)),
       | "arm-p-pp-miss" => {
-        view.start_single_timer("p", Message::new("PoisonPill"), Duration::from_secs(1));
+        view.start_single_timer("p", Message::new(PoisonPill), Duration::from_secs(1));
         return Some(FsmState::goto(9));
       },
       | "over-rearm-p" => view.start_single_timer("p", Message::new("tick-p"), OVER),

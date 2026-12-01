@@ -17,7 +17,9 @@
 use core::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{Debug, Error, EventSink, Info, LogEvent};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, Terminated};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Props, Terminated,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -32,7 +34,7 @@ use std::sync::{Arc, Barrier, Mutex};
 fn stopped_echo(spec: &mut FraktorSpec) -> ActorRef {
   let actor = spec.system_mut().actor_of(echo_actor_props());
   spec.test_kit_mut().watch(&actor);
-  actor.tell("PoisonPill", spec.test_actor());
+  actor.tell(PoisonPill, spec.test_actor());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &actor);
   actor
@@ -176,7 +178,7 @@ fn recreated_actor_at_same_path_gets_a_distinct_uid_in_dead_letter_info() {
 
   let first = spec.system_mut().actor_of_named(echo_actor_props(), "reborn").unwrap();
   spec.test_kit_mut().watch(&first);
-  first.tell("PoisonPill", spec.test_actor());
+  first.tell(PoisonPill, spec.test_actor());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &first);
 
@@ -190,7 +192,7 @@ fn recreated_actor_at_same_path_gets_a_distinct_uid_in_dead_letter_info() {
   let second = spec.system_mut().actor_of_named(echo_actor_props(), "reborn").unwrap();
   assert_eq!(first.path(), second.path());
   spec.test_kit_mut().watch(&second);
-  second.tell("PoisonPill", spec.test_actor());
+  second.tell(PoisonPill, spec.test_actor());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &second);
 
@@ -228,7 +230,7 @@ fn terminated_subscriber_leaves_the_system_stream() {
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
   spec.test_kit_mut().watch(&actor);
-  actor.tell("PoisonPill", spec.test_actor());
+  actor.tell(PoisonPill, spec.test_actor());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &actor);
   spec.system_mut().run_until_idle();
@@ -687,7 +689,7 @@ fn guardian_subscription_lasts_until_guardian_termination() {
   system.watch(&observer, &child);
   system.run_until_idle();
   assert!(targets.lock().unwrap().is_empty());
-  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
   system.run_until_idle();
   // A Pekko actor stops its children and waits for them (FaultHandling.scala:180-211)
   // before `finishTerminate` tells its watchers (:247-266), so the child's
@@ -705,7 +707,7 @@ fn guardian_watch_made_while_its_child_stops_is_answered_after_the_child() {
   let child = system.actor_of(echo_actor_props());
   let (observer, targets) = termination_recorder(&mut system);
   system.run_until_idle();
-  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
   // One step hands the PoisonPill to the guardian and leaves the child running.
   assert!(system.run_one());
   assert!(!system.is_actor_terminated(&child));

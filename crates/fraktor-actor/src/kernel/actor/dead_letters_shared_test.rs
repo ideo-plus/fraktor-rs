@@ -22,6 +22,7 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLettersShared;
 use crate::kernel::actor::Kill;
+use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;
@@ -245,17 +246,17 @@ fn poison_pill_and_terminated_remain_suppressed() {
   let dead_letters = executor.dead_letters();
   let terminated = Terminated::new(target.clone(), true, false);
 
-  assert!(shared.is_suppressed(&Message::new("PoisonPill")), "PoisonPill must remain suppressed");
+  assert!(shared.is_suppressed(&Message::new(PoisonPill)), "PoisonPill must remain suppressed");
   assert!(shared.is_suppressed(&Message::new(terminated.clone())), "Terminated must remain suppressed");
 
-  shared.route_undeliverable(Message::new("PoisonPill"), sender.clone(), target.clone(), &dead_letters);
+  shared.route_undeliverable(Message::new(PoisonPill), sender.clone(), target.clone(), &dead_letters);
   shared.route_undeliverable(Message::new(terminated.clone()), sender.clone(), target, &dead_letters);
 
   assert!(dead_events.lock().unwrap().is_empty(), "suppressed payloads must not publish DeadLetter");
 
   let recorded = suppressed_events.lock().unwrap();
   assert_eq!(recorded.len(), 2, "PoisonPill and Terminated must each publish SuppressedDeadLetter");
-  assert_eq!(recorded[0].message().downcast_ref::<&'static str>(), Some(&"PoisonPill"));
+  assert_eq!(recorded[0].message().downcast_ref::<PoisonPill>(), Some(&PoisonPill));
   assert_eq!(recorded[0].sender(), &sender);
   assert_eq!(recorded[0].recipient(), &dead_letters);
   assert_eq!(recorded[1].message().downcast_ref::<Terminated>(), Some(&terminated));
