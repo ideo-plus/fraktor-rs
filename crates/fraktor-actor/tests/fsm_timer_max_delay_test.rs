@@ -198,6 +198,8 @@ fn limit_machine(log: Log) -> Fsm<u8, u32> {
         return Some(FsmState::goto(9));
       },
       | "over-rearm-p" => view.start_single_timer("p", Message::new("tick-p"), OVER),
+      | "zero-delay-rearm-p" => view.start_timer_with_fixed_delay("p", Message::new("tick-p"), Duration::ZERO),
+      | "zero-rate-rearm-p" => view.start_timer_at_fixed_rate("p", Message::new("tick-p"), Duration::ZERO),
       | "for-max-over" => return Some(FsmState::goto(2).for_max(FsmTimeout::After(OVER)).replying("replied")),
       | "for-max-i64" => return Some(FsmState::goto(2).for_max(FsmTimeout::After(I64_MAX_NANOS))),
       | "goto-3" => return Some(FsmState::goto(3)),
@@ -386,4 +388,34 @@ fn a_registered_state_timeout_of_i64_max_nanoseconds_fails_when_the_state_is_ent
   let actor = world.spawn();
   world.send(&actor, "goto-3");
   assert_eq!(world.lines("T "), ["T 1->1", "T 1->3", "T 1->1"]);
+}
+
+// #376 (e1, FixedDelay): with the stop reason recorded, rearming `p` with a
+// zero fixed delay cancels the old `PoisonPill` timer before panicking, so
+// the restarted instance is not stopped by it.
+#[test]
+fn a_fixed_delay_zero_period_rearm_cancels_the_old_timer_with_the_reason_recorded() {
+  let mut world = World::new(true);
+  let actor = world.spawn();
+  world.send(&actor, "miss");
+  world.send(&actor, "arm-p-pp-miss");
+  world.send(&actor, "zero-delay-rearm-p");
+  assert_eq!(world.lines("T "), RESTARTED, "the zero-delay rearm of p did not fail the machine");
+
+  world.advance(Duration::from_secs(1));
+  assert!(!world.system.is_actor_terminated(&actor), "the old PoisonPill timer survived the zero-delay rearm of p");
+}
+
+// #376 (e1, FixedRate): same as above for `start_timer_at_fixed_rate`.
+#[test]
+fn a_fixed_rate_zero_period_rearm_cancels_the_old_timer_with_the_reason_recorded() {
+  let mut world = World::new(true);
+  let actor = world.spawn();
+  world.send(&actor, "miss");
+  world.send(&actor, "arm-p-pp-miss");
+  world.send(&actor, "zero-rate-rearm-p");
+  assert_eq!(world.lines("T "), RESTARTED, "the zero-rate rearm of p did not fail the machine");
+
+  world.advance(Duration::from_secs(1));
+  assert!(!world.system.is_actor_terminated(&actor), "the old PoisonPill timer survived the zero-rate rearm of p");
 }
