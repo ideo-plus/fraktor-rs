@@ -16,6 +16,7 @@
 
 //! The combined error of the two checks an actor creation runs.
 
+use core::any::{Any, TypeId};
 use core::fmt;
 
 use crate::kernel::actor::ConfigurationException;
@@ -35,6 +36,23 @@ pub enum ActorCreationError {
   InvalidName(InvalidActorNameException),
   /// The configuration failed verification.
   Configuration(ConfigurationException),
+}
+
+impl ActorCreationError {
+  /// Returns whether the refusal is an instance of `T`.
+  ///
+  /// Mirrors Pekko's `e match { case _: T => ... }` for the one error a
+  /// combined creation entry returns: a caller that previously narrowed a
+  /// concrete `InvalidActorNameException` through
+  /// [`InvalidActorNameException::is`] keeps the same expression on the
+  /// combined error. The check looks inside the variant, so a configuration
+  /// refusal is not mistaken for a name refusal.
+  pub fn is<T: Any>(&self) -> bool {
+    match self {
+      | ActorCreationError::InvalidName(error) => error.is::<T>(),
+      | ActorCreationError::Configuration(_) => TypeId::of::<T>() == TypeId::of::<ConfigurationException>(),
+    }
+  }
 }
 
 impl fmt::Display for ActorCreationError {

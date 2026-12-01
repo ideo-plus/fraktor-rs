@@ -56,6 +56,7 @@ use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::event_filter::EventFilter;
@@ -353,7 +354,15 @@ struct SupervisorMiscSpecCase {
 
 impl SupervisorMiscSpecCase {
   fn new() -> Self {
-    Self { fraktor_spec: FraktorSpec::new(SPEC_SYSTEM_NAME) }
+    Self {
+      fraktor_spec: FraktorSpec::with_dispatchers(
+        SPEC_SYSTEM_NAME,
+        vec![
+          DispatcherConfig { id: PINNED_DISPATCHER.to_string(), kind: DispatcherKind::Pinned },
+          DispatcherConfig { id: TEST_DISPATCHER.to_string(), kind: DispatcherKind::Default },
+        ],
+      ),
+    }
   }
 
   fn system(&mut self) -> &mut ActorSystem {
