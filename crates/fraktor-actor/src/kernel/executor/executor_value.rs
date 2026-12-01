@@ -46,7 +46,7 @@ use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
 use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
-    dispatch_settings::{CapacityLimit, DispatchSettings},
+    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings},
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -127,6 +127,14 @@ const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
 
 /// The fully qualified built-in name of the unbounded queue mailbox.
 const UNBOUNDED_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-queue-based";
+
+/// Outcome of resolving a dispatcher name across `DispatchSettings` and
+/// `Dispatchers`.
+enum DispatcherLookup<'a> {
+  Configured(&'a str),
+  Undefined,
+  Broken(DispatchResolutionError),
+}
 
 /// Returns the next number from the counter that names children without a name.
 pub(crate) fn next_spawn_name() -> u64 {
@@ -2124,15 +2132,22 @@ impl SharedTables {
     drop(previous);
   }
 
-  fn has_dispatcher_in(state: &ExecutorState, id: &str) -> bool {
+  /// Resolves `id` against `DispatchSettings` (allowing alias chains to
+  /// terminate at a dispatcher registered in `Dispatchers`) and then against
+  /// `Dispatchers` directly.
+  fn resolve_dispatcher_id_in<'a>(state: &'a ExecutorState, id: &'a str) -> DispatcherLookup<'a> {
     if let Some(settings) = &state.dispatch_settings {
-      match settings.resolve_dispatcher(id) {
-        | Ok(Some(_)) => return true,
+      match settings.resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target)) {
+        | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
         | Ok(None) => {},
-        | Err(_) => return false,
+        | Err(error) => return DispatcherLookup::Broken(error),
       }
     }
-    state.dispatchers.has_dispatcher(id)
+    if state.dispatchers.has_dispatcher(id) {
+      DispatcherLookup::Configured(id)
+    } else {
+      DispatcherLookup::Undefined
+    }
   }
 
   fn has_mailbox_in(state: &ExecutorState, id: Option<&str>) -> bool {
@@ -2147,20 +2162,30 @@ impl SharedTables {
     matches!(id, DEFAULT_MAILBOX_ID | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID)
   }
 
-  fn dispatcher_is_configured_in(state: &ExecutorState, id: Option<&str>) -> bool {
+  /// Resolves the dispatcher a recipe names for verification.
+  ///
+  /// An explicit empty name first resolves the raw empty key of the
+  /// system's `DispatchSettings`, so a definition or alias registered
+  /// under the empty key takes precedence even when the default id is
+  /// broken. Only when the empty key is undefined does the name fall
+  /// back to the default id, which is the port's treatment of "no
+  /// dispatcher". An omitted name uses the default id directly. The
+  /// capacity resolution still receives the raw name, so this check
+  /// never changes which capacities a valid recipe selects.
+  fn lookup_dispatcher_in<'a>(state: &'a ExecutorState, id: Option<&'a str>) -> DispatcherLookup<'a> {
     match id {
-      | None => Self::has_dispatcher_in(state, DEFAULT_DISPATCHER_ID),
+      | None => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
       | Some(id) if id.is_empty() => {
         if let Some(settings) = &state.dispatch_settings {
-          match settings.resolve_dispatcher(id) {
-            | Ok(Some(_)) => return true,
-            | Err(_) => return false,
+          match settings.resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target)) {
+            | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
+            | Err(error) => return DispatcherLookup::Broken(error),
             | Ok(None) => {},
           }
         }
-        Self::has_dispatcher_in(state, DEFAULT_DISPATCHER_ID)
+        Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID)
       },
-      | Some(id) => Self::has_dispatcher_in(state, id),
+      | Some(id) => Self::resolve_dispatcher_id_in(state, id),
     }
   }
 
@@ -2171,6 +2196,26 @@ impl SharedTables {
       | Some(id) if !id.is_empty() => id,
       | _ => DEFAULT_DISPATCHER_ID,
     }
+  }
+
+  /// Returns the mailbox id a name selects, treating the empty string
+  /// as the default id Pekko uses for an unspecified name.
+  fn effective_mailbox(id: Option<&str>) -> &str {
+    match id {
+      | Some(id) if !id.is_empty() => id,
+      | _ => DEFAULT_MAILBOX_ID,
+    }
+  }
+
+  /// Builds the outer `ConfigurationException` matching
+  /// `ActorRefProvider.scala:723-725` with `inner` attached as its source.
+  fn configuration_problem(path: &ActorPath, dispatcher: &str, mailbox: &str, inner: String) -> ConfigurationException {
+    ConfigurationException::with_source(
+      alloc::format!(
+        "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
+      ),
+      ConfigurationException::new(inner),
+    )
   }
 
   /// Verifies the configuration of a creation at `path`, in Pekko's
@@ -2184,44 +2229,67 @@ impl SharedTables {
     self.inner.with(|s| {
       let routee = props.dispatcher();
       let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
+      let mailbox = props.mailbox();
+      let mailbox_name = Self::effective_mailbox(mailbox);
       match props.router() {
-        | None => {
-          if !Self::dispatcher_is_configured_in(s, routee) {
+        | None => match Self::lookup_dispatcher_in(s, routee) {
+          | DispatcherLookup::Configured(_) => {},
+          | DispatcherLookup::Undefined => {
             return Err(ConfigurationException::new(alloc::format!(
               "Dispatcher [{routee_name}] not configured for path {path}"
             )));
-          }
+          },
+          | DispatcherLookup::Broken(error) => {
+            return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
+          },
         },
         | Some(router) => {
-          if !Self::dispatcher_is_configured_in(s, routee) {
-            return Err(ConfigurationException::new(alloc::format!(
-              "Dispatcher [{routee_name}] not configured for routees of {path}"
-            )));
+          match Self::lookup_dispatcher_in(s, routee) {
+            | DispatcherLookup::Configured(_) => {},
+            | DispatcherLookup::Undefined => {
+              return Err(ConfigurationException::new(alloc::format!(
+                "Dispatcher [{routee_name}] not configured for routees of {path}"
+              )));
+            },
+            | DispatcherLookup::Broken(error) => {
+              return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
+            },
           }
           let head = router.router_dispatcher.as_deref();
           let head_dispatcher = Self::effective_dispatcher(head);
-          let head_configured = if system_router_head {
-            Self::dispatcher_is_configured_in(s, head)
+          let head_lookup = if system_router_head {
+            Self::lookup_dispatcher_in(s, head)
           } else {
-            Self::has_dispatcher_in(s, head_dispatcher)
+            Self::resolve_dispatcher_id_in(s, head_dispatcher)
           };
-          if !head_configured {
-            let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
-            return Err(ConfigurationException::new(alloc::format!(
-              "Dispatcher [{head_name}] not configured for router of {path}"
-            )));
-          }
-          if s.dispatchers.kind_of(head_dispatcher) == Some(DispatcherKind::Balancing) {
+          let resolved_head = match head_lookup {
+            | DispatcherLookup::Configured(resolved) => resolved,
+            | DispatcherLookup::Undefined => {
+              let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+              return Err(ConfigurationException::new(alloc::format!(
+                "Dispatcher [{head_name}] not configured for router of {path}"
+              )));
+            },
+            | DispatcherLookup::Broken(error) => {
+              let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+              return Err(Self::configuration_problem(path, head_name, mailbox_name, error.to_string()));
+            },
+          };
+          if s.dispatchers.kind_of(resolved_head) == Some(DispatcherKind::Balancing) {
             return Err(ConfigurationException::new(alloc::format!(
               "Configuration for {path} is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
             )));
           }
         },
       }
-      let mailbox = props.mailbox();
       if !Self::has_mailbox_in(s, mailbox) {
         let mailbox = mailbox.unwrap_or_default();
-        return Err(ConfigurationException::new(alloc::format!("Mailbox [{mailbox}] not configured for path {path}")));
+        return Err(Self::configuration_problem(
+          path,
+          Self::effective_dispatcher(routee),
+          mailbox,
+          alloc::format!("Mailbox Type [{mailbox}] not configured"),
+        ));
       }
       Ok(())
     })
@@ -2610,9 +2678,13 @@ impl SharedTables {
     mailbox_name: Option<&str>,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
     let capacities = self.inner.with(|s| match &s.dispatch_settings {
-      | Some(settings) => match settings.resolve_capacities(dispatcher, mailbox_name) {
-        | Ok(capacities) => capacities,
-        | Err(error) => panic!("{error}"),
+      | Some(settings) => {
+        match settings
+          .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
+        {
+          | Ok(capacities) => capacities,
+          | Err(error) => panic!("{error}"),
+        }
       },
       | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
     });
