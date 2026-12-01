@@ -25,6 +25,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
+use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::test_support::FsmControl;
 use fraktor_actor::kernel::actor::test_support::FsmHandle;
 use fraktor_actor::kernel::actor::test_support::FsmTimerKind;
@@ -37,7 +38,8 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::actor_system::WeakActorSystem;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::RunOutcome;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+
+use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
 #[cfg(test)]
 #[path = "test_fsm_ref_value_test.rs"]
@@ -186,22 +188,20 @@ where
       machine.attach_handle(attached.clone());
       machine
     });
-    let (actor_ref, supervisor) = match (supervisor, name) {
-      | (None, None) => {
-        let actor_ref = system.actor_of(props);
-        let supervisor = system.resolve_actor_ref(&actor_ref.path().parent());
-        (actor_ref, supervisor)
-      },
-      | (None, Some(name)) => {
-        let actor_ref = system.actor_of_named(props, name)?;
-        let supervisor = system.resolve_actor_ref(&actor_ref.path().parent());
-        (actor_ref, supervisor)
-      },
-      | (Some(parent), name) => {
-        let actor_ref =
-          system.downgrade().try_spawn_child(parent, props, name, SupervisorStrategy::default_strategy())?;
-        (actor_ref, parent.clone())
-      },
+    // Pekko's `TestFSMRef` builds on `TestActorRef`, which replaces a
+    // recipe that names no dispatcher with the calling-thread one and
+    // starts the actor through the test-actor entry, so the parent's
+    // supervisor strategy governs the child and an unstarted parent is
+    // refused.
+    let props = match props.dispatcher() {
+      | Some(_) => props,
+      | None => props.with_dispatcher(CALLING_THREAD_DISPATCHER_ID),
+    };
+    let actor_handle = ActorHandle::new();
+    let actor_ref = weak_system.try_spawn_test_actor(supervisor, props, name, actor_handle)?;
+    let supervisor = match supervisor {
+      | Some(parent) => parent.clone(),
+      | None => weak_system.resolve_actor_ref(&actor_ref.path().parent()),
     };
     // Pekko's `TestFSMRef` builds the actor on a calling-thread
     // dispatcher, so a machine that fails to start throws at creation

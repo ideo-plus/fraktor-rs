@@ -22,8 +22,10 @@ use std::sync::Arc;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmView, SchedulerSettings};
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 
 const TICK_20MS: Duration = Duration::from_millis(20);
@@ -64,7 +66,12 @@ fn machine_with_default_timeout(over: Duration) -> Fsm<u8, ()> {
 }
 
 fn verify_tick(tick: Duration, exact: Duration, over: Duration, expected_msg: &str) {
-  let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(tick));
+  let setup = ActorSystemSetup::empty()
+    .and(Dispatchers::new(vec![DispatcherConfig {
+      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+      kind: DispatcherKind::CallingThread,
+    }]))
+    .with_setup(SchedulerSettings::new(tick));
   let mut system = ActorSystem::with_setup("TestFsmRefSchedulerSettings", Arc::new(ChannelBoundary::new()), setup);
   let fsm = TestFsmRef::new(&mut system, move || machine_with_default_timeout(over));
 
