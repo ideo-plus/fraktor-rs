@@ -25,10 +25,9 @@ use core::fmt;
 /// child of the same parent already uses.
 ///
 /// Mirrors `org.apache.pekko.actor.InvalidActorNameException`. Pekko throws it
-/// from `Children.attachChild` when a name is taken or the parent is
-/// terminating; the port returns it from `ActorContext::actor_of` so a caller
-/// can react to it without unwinding. The name may be reused once the child
-/// that held it has stopped.
+/// from `Children.attachChild` when a name is taken; the port returns it from
+/// `ActorContext::actor_of` so a caller can react to it without unwinding. The
+/// name may be reused once the child that held it has stopped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct InvalidActorNameException {
   cause: String,
@@ -69,14 +68,6 @@ impl InvalidActorNameException {
   /// passes where Pekko receives `null`.
   pub fn null_name() -> Self {
     Self { cause: String::from("actor name must not be null") }
-  }
-
-  /// Creates the error for a parent that is terminating or terminated.
-  ///
-  /// Mirrors the `IllegalStateException` that `Children.attachChild` throws
-  /// when a defunct guardian is asked for a child.
-  pub fn terminating() -> Self {
-    Self { cause: String::from("cannot create children while terminating or terminated") }
   }
 
   /// Returns whether this error is an instance of `T`.

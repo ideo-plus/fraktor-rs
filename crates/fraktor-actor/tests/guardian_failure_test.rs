@@ -56,7 +56,10 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, Props, SuppressedDeadLetter, Terminated};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, IllegalStateException,
+  InvalidActorNameException, Kill, Props, SuppressedDeadLetter, Terminated,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -305,7 +308,13 @@ fn a_top_level_actor_is_refused_while_the_user_guardian_is_going_down() {
   let refused = world.system.try_actor_of(member("late", None, &world.log), Some("late"));
   match refused {
     | Ok(late) => panic!("{} was started while /user was going down", late.path()),
-    | Err(error) => assert_eq!(error.to_string(), "cannot create children while terminating or terminated"),
+    | Err(error) => {
+      assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
+      assert!(error.is::<IllegalStateException>());
+      assert!(!error.is::<InvalidActorNameException>());
+      assert!(!error.is::<ConfigurationException>());
+      assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
+    },
   }
 
   world.system.run_until_idle();
