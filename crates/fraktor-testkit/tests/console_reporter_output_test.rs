@@ -423,7 +423,7 @@ fn r13_an_unstopped_timer_reports_the_negated_start_time() {
     10_i128.pow(18) <= before && before <= after && after <= i128::from(i64::MAX),
     "precondition broken: the clock is outside 2001-09-09 to 2262-04-11 ({before}, {after})"
   );
-  let metrics = BTreeMap::from([("metrics-kit".to_owned(), Metric::KnownOpsInTimespanTimer(timer))]);
+  let metrics = BTreeMap::from([("metrics-kit".to_owned(), Metric::KnownOpsInTimespanTimer(timer.clone()))]);
 
   let (output, result) = report(&metrics, false);
 
@@ -438,13 +438,56 @@ fn r13_an_unstopped_timer_reports_the_negated_start_time() {
     -after - 500_000_000_000_000 <= time && time <= -before + 500_000_000_000_000,
     "time {time} is not the negated start time between {before} and {after}"
   );
+  let elapsed = i128::from(timer.elapsed());
+  assert!((-after..=-before).contains(&elapsed), "public elapsed {elapsed} is outside the construction window");
+  assert!((time - elapsed).abs() <= 500_000_000_000_000, "printed time {time}, public elapsed {elapsed}");
   assert_eq!(lines[4], "             ops/s = -0.00");
+  let rate = timer.ops_per_second();
+  assert!(rate.is_sign_negative() && rate.abs() < 0.005, "public ops/s {rate} should print as -0.00");
   let avg = negative_scientific_nanos(value_after(lines[5], "               avg = "), 17);
   assert!(
     -after / 10 - 50_000_000_000_000 <= avg && avg <= -before / 10 + 50_000_000_000_000,
     "avg {avg} is not a tenth of the negated start time between {before} and {after}"
   );
+  let public_avg = i128::from(timer.avg_duration_nanos());
+  assert!((avg - public_avg).abs() <= 50_000_000_000_000, "printed average {avg}, public average {public_avg}");
   assert_eq!(&lines[6..], ["", "", ""]);
+}
+
+struct StopTimerOnFirstWrite {
+  timer: Option<KnownOpsInTimespanTimer>,
+  bytes: Vec<u8>,
+}
+
+impl Write for StopTimerOnFirstWrite {
+  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    if let Some(timer) = self.timer.take() {
+      assert!(timer.stop(), "the output's first write stops the shared timer");
+    }
+    self.bytes.write(bytes)
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    Ok(())
+  }
+}
+
+#[test]
+fn r13_stopping_on_the_first_write_changes_only_the_next_report() {
+  let timer = KnownOpsInTimespanTimer::new(10);
+  let metrics = BTreeMap::from([("metrics-kit".to_owned(), Metric::KnownOpsInTimespanTimer(timer.clone()))]);
+  let (unstopped, result) = report(&metrics, false);
+  result.expect("the unstopped report succeeds");
+
+  let mut output = StopTimerOnFirstWrite { timer: Some(timer.clone()), bytes: Vec::new() };
+  ConsoleReporter::new(false).report(&metrics, &mut output).expect("stopping during the report succeeds");
+  assert!(output.timer.is_none(), "the report called write");
+  assert_eq!(output.bytes, unstopped.as_bytes(), "all lines use the timer reading taken before the first write");
+  assert!(!timer.stop(), "the write already stopped the timer");
+
+  let (stopped, result) = report(&metrics, false);
+  result.expect("the next report succeeds");
+  assert_stopped_timer_report(&stopped, &timer);
 }
 
 // R14
@@ -457,10 +500,14 @@ fn r14_a_stopped_timer_reports_its_public_readings() {
   let (output, result) = report(&metrics, false);
 
   assert!(result.is_ok(), "{result:?}");
-  let elapsed = timer.elapsed().expect("the timer is stopped");
-  let avg_nanos = timer.avg_duration_nanos().expect("the timer is stopped");
-  let ops_per_second = timer.ops_per_second().expect("the timer is stopped");
-  let lines = lines_of(&output);
+  assert_stopped_timer_report(&output, &timer);
+}
+
+fn assert_stopped_timer_report(output: &str, timer: &KnownOpsInTimespanTimer) {
+  let elapsed = Duration::from_nanos(u64::try_from(timer.elapsed()).expect("a stopped timer has non-negative elapsed"));
+  let avg_nanos = timer.avg_duration_nanos();
+  let ops_per_second = timer.ops_per_second();
+  let lines = lines_of(output);
   assert_eq!(lines.len(), 9, "six lines, two empty lines and the end: {output:?}");
   assert_eq!(lines[0], TIMER_BANNER);
   assert_eq!(lines[1], "  metrics-kit");

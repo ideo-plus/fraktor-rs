@@ -511,9 +511,10 @@ fn p5_stop_succeeds_at_most_once_and_the_count_never_changes() {
       let context = format!("seed {seed}, round {round}, ops {ops}");
       let timer = KnownOpsInTimespanTimer::new(ops);
       assert_eq!(timer.count(), ops, "{context}: count before stop");
-      assert!(timer.elapsed().is_none(), "{context}: elapsed before stop");
-      assert!(timer.avg_duration_nanos().is_none(), "{context}: avg_duration_nanos before stop");
-      assert!(timer.ops_per_second().is_none(), "{context}: ops_per_second before stop");
+      let started_elapsed = timer.elapsed();
+      let started_avg = timer.avg_duration_nanos();
+      let started_rate = timer.ops_per_second();
+      assert!(started_elapsed < 0, "{context}: elapsed before stop");
 
       let calls = random.below(9);
       let results: Vec<bool> = if random.below(2) == 0 {
@@ -534,15 +535,19 @@ fn p5_stop_succeeds_at_most_once_and_the_count_never_changes() {
       assert_eq!(successes, usize::from(calls > 0), "{context}: {calls} calls returned {results:?}");
       assert_eq!(timer.count(), ops, "{context}: count after stop");
       if calls == 0 {
-        assert!(timer.elapsed().is_none(), "{context}: elapsed without a stop");
+        assert_eq!(timer.elapsed(), started_elapsed, "{context}: elapsed without a stop");
+        assert_eq!(timer.avg_duration_nanos(), started_avg, "{context}: average without a stop");
+        assert_eq!(timer.ops_per_second().to_bits(), started_rate.to_bits(), "{context}: rate without a stop");
         continue;
       }
       let elapsed = timer.elapsed();
-      assert!(elapsed.is_some(), "{context}: elapsed after stop");
-      assert!(timer.avg_duration_nanos().is_some(), "{context}: avg_duration_nanos after stop");
-      assert!(timer.ops_per_second().is_some(), "{context}: ops_per_second after stop");
+      let avg = timer.avg_duration_nanos();
+      let rate = timer.ops_per_second();
+      assert!(elapsed >= 0, "{context}: elapsed after stop");
       assert!(!timer.stop(), "{context}: a later stop");
       assert_eq!(timer.elapsed(), elapsed, "{context}: a later stop keeps the stop time");
+      assert_eq!(timer.avg_duration_nanos(), avg, "{context}: a later stop keeps the average");
+      assert_eq!(timer.ops_per_second().to_bits(), rate.to_bits(), "{context}: a later stop keeps the rate");
     }
   }
 }

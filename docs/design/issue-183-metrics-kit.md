@@ -125,9 +125,9 @@ impl KnownOpsInTimespanTimer {
   pub fn new(expected_ops: i64) -> Self;         // 構築時に計測を始める
   pub fn stop(&self) -> bool;                    // 最初の1回だけ true
   pub fn count(&self) -> i64;                    // 常に expected_ops
-  pub fn elapsed(&self) -> Option<core::time::Duration>; // 未停止では None（§3 の I5）
-  pub fn avg_duration_nanos(&self) -> Option<i64>;  // 原典 avgDuration。未停止では None
-  pub fn ops_per_second(&self) -> Option<f64>;      // 原典 opsPerSecond。未停止では None
+  pub fn elapsed(&self) -> i64;                  // 符号付き ns（§3 の I5）
+  pub fn avg_duration_nanos(&self) -> i64;       // ns/op
+  pub fn ops_per_second(&self) -> f64;           // op/s
 }
 
 // metric.rs — 登録される計測。値はレジストリと状態を共有するハンドル
@@ -471,12 +471,12 @@ Rust の `hdrhistogram` 7.6.0 の `iter_quantiles(5)` は、この刻みと値�
 
 #### 未停止のタイマー（問い2の決定）
 
-報告は原典どおり、未停止のタイマーで負の `time` と `avg` を出す（`KnownOpsInTimespanTimer.scala` 42〜46行、`PekkoConsoleReporter.scala` 132〜135行）。前の版の問い2の案A（`time = not stopped`）は原典に無い出力なので採らない。
+公開 API とコンソールは #337 で同じ符号付き経過値と計算式を使う。タイマーが停止するまで、経過値は構築時に決まった値を保つ。
 
 - **開始時刻の読み。** 原典の `startTime` は `System.nanoTime` の値であり、その起点は Java の契約で「固定だが任意」である。Rust の `Instant` は数値を取り出せないため、`KnownOpsInTimespanTimer` に構築時の `SystemTime::now()` の `UNIX_EPOCH` からのナノ秒（`i64`）を非公開で持たせ、未停止の報告の `elapsedTime` を `0 - その値` とする。`duration_since(UNIX_EPOCH)` の `as_nanos()` は `u128` なので、`i64` へは `i64::try_from(..).unwrap_or(i64::MAX)` で飽和させる（`as i64` は上位を切り捨てて負や小さい値になるので使わない）。`UNIX_EPOCH` より前の時計（`duration_since` が `Err`）は0とする。`i64::MAX` ナノ秒は 2262-04-11 に当たるので、飽和はそれ以降に起きる。2026年の値は約 1.8×10^18 であり、`time = -1.8xxe+18 ns`、`ops/s = -0.00`、操作回数が10なら `avg = -1.8xxe+17 ns` になる。指数が18になるのは、値が 10^18（2001-09-09）以上で飽和の前（2262-04-11）までの間である。数字は原典でも機械の時計で変わるので、テストは構築の前後に読んだ時計から期待の範囲を決める（§15 の R13）。
-- **停止後の経過。** これまでどおり `Instant` の差（`stop - start`）のナノ秒を `i64` に飽和させたものを使う。
-- **`avg` が `i64::MIN` になる場合**（未停止で操作回数0）。原典は `IllegalArgumentException` で報告が止まる（上の表の最後の行）。Rust は `ops/s` の行まで書いてから `ConsoleReporter::report` が `Err`（`io::ErrorKind::InvalidInput`）を返す。`as i64` の変換は Java の `toLong` と同じく飽和し、`NaN` は0になる。
-- **公開 API は変えない。** `elapsed()`・`avg_duration_nanos()`・`ops_per_second()` は未停止で `None` を返したままにし（I5）、報告だけが非公開の読みを使う。原典の `elapsedTime`・`avgDuration`・`opsPerSecond` は未停止でも値を返す（`KnownOpsInTimespanTimer.scala` 42〜46行）ので、公開の口は原典と違う。直すのは #337 である。
+- **停止後の経過。** 単調時計 `Instant` の差を ns に換算し、先に `i64::MAX` に飽和させてから平均・処理率を計算する。原典の Long 減算は上限で折り返すため、上限を超えると符号も異なる。
+- **`avg` が `i64::MIN` になる場合**（負の経過で操作回数0の場合など。経過が −MAX で1件、または MAX で −1件でも f64 の丸めで MIN になる）。原典は `IllegalArgumentException` で報告が止まる（上の表の最後の行）。Rust は `ops/s` の行まで書いてから `ConsoleReporter::report` が `Err`（`io::ErrorKind::InvalidInput`）を返す。`as i64` の変換は Java の `toLong` と同じく飽和し、`NaN` は0になる。
+- **採取の単位。** 各 getter は呼び出しごとに経過値を一度読む。並行する停止を挟む複数の getter は別の状態を読みうる。一方、同一報告内の同じタイマーの各行は一組の件数・経過値から計算する。Pekko は行ごとに getter を呼ぶ。
 
 #### 非 unix のファイルディスクリプタ
 
@@ -511,7 +511,7 @@ fn render(readings: &[(String, MetricReading)], verbose: bool, line_separator: &
   output: &mut dyn Write) -> io::Result<()>;
 ```
 
-これに伴い、`FileDescriptorGauge` に種類と値を返す非公開の口（例: `pub(crate) fn reading(&self) -> FileDescriptorReading`）を足し、`KnownOpsInTimespanTimer` に開始時刻の読みと、報告用の符号つきの経過のナノ秒を返す非公開の口を足す。`FileDescriptorKind`（`file_descriptor_gauge.rs` 21〜25行（ed9fba5））と `Metric::FileDescriptorGauge` の公開の形は変えない。
+これに伴い、`FileDescriptorGauge` に種類と値を返す非公開の口（例: `pub(crate) fn reading(&self) -> FileDescriptorReading`）を足す。タイマーの報告には公開の `elapsed()` で採取した符号付きナノ秒を使う。`FileDescriptorKind`（`file_descriptor_gauge.rs` 21〜25行（ed9fba5））と `Metric::FileDescriptorGauge` の公開の形は変えない。
 
 確かめる口は2つになる。
 
@@ -528,7 +528,7 @@ Rust で同じにできないもの、または直すのに公開 API の判断�
 |:---|:---|:---|
 | `Double.toString` の最短の桁 | Rust 側で同じ規則を実装するが、最短の桁は Rust のものを使う。JDK 19 以降は同じ最短表現で、JDK 18 以前は同じ値でも桁が増えることがある。JDK の版による差であり、Rust で一つに決める | `AveragingGauge.scala` の `getValue`、`PekkoConsoleReporter.scala` 86行 |
 | `Locale` | 原典の `"...".format` は JVM の既定のロケールを使うため、小数点が `,` のロケールでは Pekko も `,` を出す。Rust は常に `.` である。CI のロケールでは差は出ない | `PekkoConsoleReporter.scala` 74〜157行 |
-| 未停止のタイマーの公開の口 | Rust の `elapsed()` 等は `None`、原典は負の値。報告は原典どおり。直すのは #337 | `KnownOpsInTimespanTimer.scala` 42〜46行 |
+| タイマーの開始時計・停止差分・採取単位 | 未停止の既定時計は Unix epoch、停止後は派生計算前に飽和。Pekko は任意原点と Long の折り返しを使う。並行停止時の報告の読みも異なる（§2「未停止のタイマー」、#337） | `KnownOpsInTimespanTimer.scala:29-46`、`PekkoConsoleReporter.scala:132-135` |
 | ファイルディスクリプタの上限の値（JVM の環境の違い） | Pekko の振る舞いは soft を返すことであり、Rust はそれを写す。原典の JVM は起動時に HotSpot の `MaxFDLimit` でプロセスの soft を上げるので、同じ環境でも値が違う（soft が 1024 や無制限でも 1048576 になる）。これは JVM が自分のプロセスにすることで、ライブラリはプロセスの rlimit を書き換えない（元帥の決定、#340、2026-11-28）。直さない | `FileDescriptorMetricSet.scala` 51〜53・58〜59行、JDK `OperatingSystemImpl.c` 357〜368行、HotSpot `os_bsd.cpp` 2051行・`os_linux.cpp` 4572行 |
 | `measure_file_descriptors` の衝突 | 原典の `registerAll` は1件ずつ登録するので、途中のキーが衝突すると、反復の順でそれより前のキーが残る。Rust は事前の全件検査で1件も登録しない（I8）。エラーの文面も原典（`A metric named ... already exists`）と違う。既存のテスト `metrics_kit_edge_case_test.rs` の `measuring_file_descriptors_registers_all_or_nothing`（295〜312行（ed9fba5））は、`...-max` を先に登録してから呼び、レジストリが `...-max` だけであることを確かめる。原典の `FileDescriptorMetricSet.scala` 35〜40行の3要素の `Map` を挿入の順（open、max、ratio）に反復するなら、原典では `...-open` が残るので、このテストは原典と違う結果を固定している（反復の順は Scala の小さい `Map` の性質から読んだもので、実行では確かめていない）。直すとテストを変えることになるので、設計には書かず報告に上げた（直す issue は中将が立てる） | `MetricRegistry.java` 164〜169・595〜603行 |
 | `hdr_histogram` の種類の衝突と不正な引数 | 原典は種類の衝突でも構築するので、引数が不正なら構築子の例外が先に出る。以前の Rust 実装は検証前に `KindConflict` を返していた（#352）。[#452](issue-452-metric-kind-conflict.md) で要求側の構築を先に行うようにした | `MetricsKit.scala` 165〜175行、`MetricsKitOps.scala` 59〜66行、`HdrHistogram.scala` 34行 |
@@ -621,7 +621,7 @@ ff00fe4 の本番の文書（`metrics_kit_value.rs` 149〜160・173〜175行（f
 - **I2（レジストリの一意性）。** 1つのキーに登録できる計測は1つだけである。原典の `getOrRegister`（`MetricsKit.scala` 165〜175行）を使う `average_gauge`・`timed_with_known_ops`・`hdr_histogram` では、同じキーで同じ種類を再び求めると、既存のハンドルが返り、状態は共有される。同じキーで違う種類を求めると、要求側を一度構築する。失敗なら構築エラーをそのまま返し、成功なら `MetricsError::KindConflict` を返す。どちらも登録済みのハンドルとその状態を保つ（[#452 の設計](issue-452-metric-kind-conflict.md)）。原典の `registerAll` を使う `measure_file_descriptors` は再利用せず、3キーのどれかが既存なら、種類によらず `MetricsError::InvalidArgument` になる（§2 の判断4、I8）。
 - **I3（平均の定義）。** `AveragingGauge::value` は、加えられたすべての値の合計を個数で割ったものに等しい。一括の加算（`add_slice`）は、要素ごとの加算と同じ結果になる。個数が 0 のときは原典どおり `NaN` である（`0.0 / 0.0`。原典の `LongAdder` の和と個数でも同じになる）。
 - **I4（ヒストグラムの件数と記録できる範囲）。** 成功した `update` の回数と `count` は常に等しい。範囲外の値で失敗した `update` は件数を変えない。記録できる値の下限は `0` である。上限は、構築時に決めた追跡可能な最大値そのものではなく、対数バケットの上界（その最大値を含むバケットの等価階級の上限）である。これは原典の Java 版 HdrHistogram と、方法 A の `hdrhistogram` クレートの両方に共通する振る舞いであり、たとえば最大値 `100_000_000`・有効数字4桁では、記録できる上限は `134_217_727`（`2^27 - 1`）であり、`100_000_001` も記録でき、`134_217_728` から範囲外のエラーになる。追跡可能な最大値で厳密に弾く狭めはしない（原典準拠）。
-- **I5（タイマーの一回限り）。** `KnownOpsInTimespanTimer::stop` は、最初に呼ばれたときだけ `true` を返して停止時刻を固定し、以後は `false` を返して停止時刻を変えない。`count` は停止の前後によらず常に `expected_ops` である。原典の `elapsedTime` は未停止では負の値になるが、`Duration` は負を表せないため、未停止の間は公開の `elapsed()`・`avg_duration_nanos()`・`ops_per_second()` のいずれも `None` を返すことに確定させる（開始からの経過で代用しない）。これは公開の口の性質であり、報告の出力には及ばない。報告は非公開の開始時刻の読みから原典どおり負の `time` と `avg` を出す（§2「未停止のタイマー」）。公開の口が原典（`KnownOpsInTimespanTimer.scala` 42〜46行）と違う点は §2「原典と違う点」に書いた。
+- **I5（タイマーの一回限り）。** クローン間で停止状態を共有し、最初の `stop()` が時刻を固定して true、以後は false を返す。件数は常に expected_ops。3つの getter は停止前後とも数値を返す。未停止の開始時計が epoch 以前の場合と停止差分がゼロの場合はどちらも経過値が 0 になる。停止状態は符号やゼロだけでは判定できない。
 - **I6（消去の完全性）。** `clear_metrics` の後はレジストリが空になり、同じキーで新しい計測を作り直せる（原典の `after { clearMetrics() }` がケース間の干渉を断つ前提である）。
 - **I8（ファイルディスクリプタ登録の原子性）。** `measure_file_descriptors` の3キーの登録は全か無かである。いずれかのキーが既存と衝突する場合は、事前の全件検査で失敗し、レジストリは呼び出しの前と変わらない。原典の `registerAll` は1件ずつ登録するので全か無かではなく、この性質は原典と違う（§2「原典と違う点」。報告に上げた）。
 - **I7（報告の無害性）。** `report_metrics` はレジストリを変えない。消去まで含めるのは `report_and_clear_metrics` だけである。報告が有効かどうか（`reportMetricsEnabled`）は原典では常時 `true` のフックであり、Rust では設定の表面にせず、メソッドを呼ぶかどうかで表す。
@@ -634,7 +634,7 @@ ff00fe4 の本番の文書（`metrics_kit_value.rs` 149〜160・173〜175行（f
 - **ヒストグラムの境界値。** 記録できる上限はバケット上界である（I4）。最大値 `100_000_000`・有効数字4桁の構成では、`134_217_727` は記録でき、`134_217_728` は範囲外のエラーになり、追跡可能な最大値に1を足した `100_000_001` は記録できる。負の値は範囲外のエラーになる（原典では Java 版 HdrHistogram の `ArrayIndexOutOfBoundsException` を包んで同じ文面のエラーになる経路である）。有効数字の桁数が 0 から 5 の範囲を出る場合と、最大値が最小の識別可能な値の2倍未満の場合は、構築時に型付きのエラーにする（原典の Java 版の構築子の検査に対応する）。
 - **ヒストグラムの極端な最大値。** バケットは対数階級であるため、`i64::MAX` 級の最大値で構築しても内部の配列は小さく（64ビット環境では数 MB 程度）、構築は成功する。生成エラーとして翻訳するのは、有効数字の範囲外など、クレートが型付きで返す構築の失敗だけであり、メモリ確保の失敗（abort）はエラーの対象にしない。
 - **`update_with_count` の個数。** 個数が負の場合は型付きのエラーにし、件数は変えない。個数が 0 の場合は何も記録しない成功（no-op）とする。個数が正の場合、記録の前に値の範囲と、現在の件数との加算が溢れないことを検査し、失敗する場合は1件も記録せずにエラーを返す。
-- **タイマーの境界の時間の値。** 操作回数 `ops` が 0 のとき、停止後の `avg_duration_nanos` は原典どおり浮動小数点の除算（無限大）を経て `i64` へ飽和する変換になり、整数の除算によるパニックは起こさない（未停止では I5 どおり `None` である）。`ops` が負の場合も原典どおり計算する（検査の対象にはしないが、パニックしないことだけを単体テストで確かめる）。経過時間が 0 のときの `ops_per_second` は原典どおり無限大になりうる。
+- **タイマーの境界値。** 停止前後とも平均は浮動小数点で経過 ns を件数で割り、ゼロ方向に切り捨てて i64 に飽和させる。0件では経過が負なら MIN、正なら MAX、0 なら 0。処理率は件数を経過秒で割り、経過が 0 なら件数に応じて正負の無限大または NaN になる。
 - **平均ゲージの溢れ。** 和は `AtomicI64` の `fetch_add` で加え、溢れは原典の `LongAdder` と同じく回り込む（wrapping）意味論にする。デバッグ構築でもパニックさせない。一括の加算（`add_slice`）の内部の合計も、`sum()` ではなく `fold(0i64, i64::wrapping_add)` で求める（`i64::MAX` を含む列でもパニックしない）。
 - **設定で表せない入力。** HOCON の文字列としての不正（数値の場所に文字列を書くなど）は、型付きの設定にした時点で作れない。これは移植の忠実さの判断として、#154 の D1 の前例と同じ扱いである。
 
@@ -805,7 +805,7 @@ quint-modeling の見直しの手順で読み、次の4つを確かめた。quin
 
 1. Claude Opus の担当が、本設計の対応表どおりに `metrics_kit_spec.rs` の5件と PBT を書き、red を確認してブランチに置く（進め方の変更、2026-11-26）。
 2. 実装は red のテストを通す範囲だけを書き、テストは書き換えない。テストが誤りだと思った場合は、実装でごまかさず、判断の依頼として中将へ上げる。
-3. あわせて、原典外の単体テストとして、タイマーのパニック時の停止（`catch_unwind` の後にタイマーが停止済みであり、2回目の `stop()` が `false` を返すこと）、種類の衝突のエラー、ヒストグラムの境界値（最大値 `100_000_000`・有効数字4桁で、バケット上界ちょうどの `134_217_727` と追跡可能な最大値+1 の `100_000_001` は記録でき、バケット上界+1 の `134_217_728` と負の値は範囲外のエラーになること。I4・§4）、`update_with_count` の負の個数と 0 の個数、未停止のタイマーの `elapsed()` 等が `None` であること、ファイルディスクリプタ登録の衝突時にレジストリが変わらないことを固定する。
+3. あわせて、原典外の単体テストとして、タイマーのパニック時の停止（`catch_unwind` の後にタイマーが停止済みであり、2回目の `stop()` が `false` を返すこと）、種類の衝突のエラー、ヒストグラムの境界値（最大値 `100_000_000`・有効数字4桁で、バケット上界ちょうどの `134_217_727` と追跡可能な最大値+1 の `100_000_001` は記録でき、バケット上界+1 の `134_217_728` と負の値は範囲外のエラーになること。I4・§4）、`update_with_count` の負の個数と 0 の個数、未停止のタイマーの `elapsed()` が構築時の読みで固定され、平均・処理率がその値から求まること、ファイルディスクリプタ登録の衝突時にレジストリが変わらないことを固定する。
 4. 台帳の対象ノードを green に更新し、`ledger/tools` の検査を通す。Quint は §6 の `console_reporter.qnt` を書き、Quint の検査を通す。
 5. CI と同じ検査をすべて流し、PR をドラフトから外す。マージはしない。
 
@@ -922,7 +922,7 @@ issue #299 の「あわせて」の2点は、PR #306（`68a48a7`、コミット 
 | R11 | 単体 | `metrics-kit.t6-unstopped-no-ops` に (0, −123456789012345) | 見出し、キー、`               ops = 0`、`              time = -1.235e+14 ns`、`             ops/s = -0.00` まで書き、`render` は `Err`（`io::ErrorKind::InvalidInput`）を返す（`=== a timer whose avg is Long.MinValue`） | red |
 | R12 | 結合 | 設定は `MetricsKitSettings::default()`（`scheduled_report_interval` が0なので定期報告のスレッドは起動しない）。kit は `Arc::new_cyclic(\|weak\| MetricsKit::with_output(settings, Box::new(RegisteringOutput { kit: weak.clone(), registered: false, bytes })))` で作る（`Weak<MetricsKit>` を構築の前に得る）。`RegisteringOutput` の `write` は、最初の呼び出しだけ `kit.upgrade()` で得た kit に `average_gauge(&MetricKey::from_string(\"metrics-kit\").child(\"late\"))` を呼び、`buf` を `bytes` に足す。先に `metrics-kit.avg-size` を登録してから `report_and_clear_metrics()` | 後の `registered_metrics()` は空。最初の write で登録した `metrics-kit.late` も消える。kit への参照は `Weak` で持たせ、循環させない | 緑のまま |
 | R13 | 結合 | `b` = 構築の直前の `SystemTime::now().duration_since(UNIX_EPOCH)` のナノ秒、`KnownOpsInTimespanTimer::new(10)`、`a` = 構築の直後の同じ値（前提：`10^18 <= b <= a <= i64::MAX`、すなわち 2001-09-09 から 2262-04-11 の間。外れたら前提の崩れとして `panic!` する）。止めずに `Metric::KnownOpsInTimespanTimer` で `ConsoleReporter::new(false)` の `report` | 4行が `               ops = 10`、`time` の行、`             ops/s = -0.00`、`avg` の行。`time` の行は `^              time = -([1-9]\.[0-9]{3})e\+18 ns$` に合い、取り出した `-m × 10^18` を `t` とすると `-a - 5×10^14 <= t <= -b + 5×10^14`（4桁に丸めた幅）。`avg` の行は `^               avg = -([1-9]\.[0-9]{3})e\+17 ns$` に合い、`-m × 10^17` を `v` とすると `-a/10 - 5×10^13 <= v <= -b/10 + 5×10^13` | red |
-| R14 | 結合 | `KnownOpsInTimespanTimer::new(10)` を `stop()` してから `ConsoleReporter::new(false)` で `report` | 4行が `               ops = 10`、`time`、`ops/s`、`avg` の順。`time` の行は `              time = ` の後が `PrettyDurationInput::Finite(timer.elapsed().unwrap()).pretty()`（`fraktor_actor::kernel::pretty_duration::PrettyDurationInput`）とちょうど一致する。`avg` の行は `               avg = ` の後が `PrettyDurationInput::Finite(Duration::from_nanos(timer.avg_duration_nanos().unwrap() as u64)).pretty()` とちょうど一致する（`ops` が10で経過が非負なので `avg` は非負）。単位は `ns`・`μs`・`ms`・`s`・`min`・`h`・`d` のどれでもよく、`1000 μs`（999.96 μs の4桁）や `1.068e+05 d` の形も含む。`ops/s` の行は `             ops/s = ` の後が `^([0-9]+\.[0-9]{2}\|Infinity)$` に合い、数なら `timer.ops_per_second().unwrap()` との差が 0.005 以下 | red |
+| R14 | 結合 | `KnownOpsInTimespanTimer::new(10)` を `stop()` してから `ConsoleReporter::new(false)` で `report` | 4行が `               ops = 10`、`time`、`ops/s`、`avg` の順。`time` の行は `              time = ` の後が `PrettyDurationInput::Finite(Duration::from_nanos(timer.elapsed() as u64)).pretty()`（`fraktor_actor::kernel::pretty_duration::PrettyDurationInput`）とちょうど一致する。`avg` の行は `               avg = ` の後が `PrettyDurationInput::Finite(Duration::from_nanos(timer.avg_duration_nanos() as u64)).pretty()` とちょうど一致する（`ops` が10で経過が非負なので `avg` は非負）。単位は `ns`・`μs`・`ms`・`s`・`min`・`h`・`d` のどれでもよく、`1000 μs`（999.96 μs の4桁）や `1.068e+05 d` の形も含む。`ops/s` の行は `             ops/s = ` の後が `^([0-9]+\.[0-9]{2}\|Infinity)$` に合い、数なら `timer.ops_per_second()` との差が 0.005 以下 | red |
 | R15 | 結合 | `HdrHistogram::new(100_000_000, 4, "ns")` に 0〜4 を1回ずつ、`verbose = true` | `=== HdrHistogram: 0..4, verbose` の節。9行と、分布の見出し・空行・15行・`#[` の3行。分布の部分の区切りは常に `"\n"`、それ以外は `NL` | red |
 | R16 | 結合 | R15 と同じで `verbose = false` | 9行だけで、`       Value     Percentile TotalCount 1/(1-Percentile)` の行が無い。`count` と `median` の行も無く、`stddev` の行に単位が無い | red |
 | R17 | 結合 | 空の `HdrHistogram`、`verbose = true` | `=== HdrHistogram: empty, verbose` の節（`min = 0 ns` … `99.9% <= 0 ns`、分布は見出し・空行・`#[` の3行だけ） | red |
