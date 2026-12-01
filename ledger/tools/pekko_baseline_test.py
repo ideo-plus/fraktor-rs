@@ -953,6 +953,7 @@ def test_find_unlisted_source_tests_detects_omitted_file_and_ignores_fixtures() 
     with tempfile.TemporaryDirectory() as tmp:
         pekko = Path(tmp) / "pekko"
         scala_test = "actor-tests/src/test/scala/org/apache/pekko/SampleSpec.scala"
+        scala_fixture_ctx = "actor-tests/src/test/scala/org/apache/pekko/FixtureContextSpec.scala"
         java_test = "actor-tests/src/test/java/org/apache/pekko/SampleTest.java"
         retired_test = "actor-tests/src/test/scala/org/apache/pekko/RetiredSpec.scala"
         fixture_file = "actor-tests/src/test/scala/org/apache/pekko/TestFixture.scala"
@@ -960,18 +961,25 @@ def test_find_unlisted_source_tests_detects_omitted_file_and_ignores_fixtures() 
         other_module = "stream-tests/src/test/scala/org/apache/pekko/OtherSpec.scala"
 
         _write(pekko / scala_test, 'class SampleSpec {\n  "A" must { "work" in { assert(true) } }\n}\n')
+        _write(
+            pekko / scala_fixture_ctx,
+            'class FixtureContextSpec {\n  "A" must { "use fixture" in new Fixture { assert(true) } }\n}\n',
+        )
         _write(pekko / java_test, "public class SampleTest {\n  @Test public void ok() {}\n}\n")
         _write(pekko / retired_test, 'class RetiredSpec {\n  "R" must { "old" in {} }\n}\n')
         _write(pekko / fixture_file, "abstract class TestFixture {\n  def helper(): Unit = ()\n}\n")
         _write(pekko / commented_file, "public class CommentedOut {\n  // @Test public void a() {}\n  /* @Test public void b() {} */\n}\n")
         _write(pekko / other_module, 'class OtherSpec {\n  "O" must { "skip" in {} }\n}\n')
 
-        full_known = {scala_test, java_test, retired_test}
+        full_known = {scala_test, scala_fixture_ctx, java_test, retired_test}
         assert pekko_baseline.find_unlisted_source_tests(pekko, full_known) == []
 
-        # 意図的に 1 件抜くと、その 1 件だけが検出される
-        omitted_known = {scala_test, retired_test}
+        # 意図的に 1 件抜くと、その 1 件だけが検出される（fixture-context 記法も含む）
+        omitted_known = {scala_test, scala_fixture_ctx, retired_test}
         assert pekko_baseline.find_unlisted_source_tests(pekko, omitted_known) == [java_test]
+
+        omitted_fixture_ctx = {scala_test, java_test, retired_test}
+        assert pekko_baseline.find_unlisted_source_tests(pekko, omitted_fixture_ctx) == [scala_fixture_ctx]
 
 
 def test_check_ledger_and_check_coverage_cli_behavior() -> None:
