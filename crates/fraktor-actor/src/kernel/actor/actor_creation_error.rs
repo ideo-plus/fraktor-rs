@@ -81,7 +81,15 @@ impl fmt::Debug for ActorCreationError {
   }
 }
 
-impl core::error::Error for ActorCreationError {}
+impl core::error::Error for ActorCreationError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      | ActorCreationError::InvalidName(error) => error.source(),
+      | ActorCreationError::IllegalState(error) => error.source(),
+      | ActorCreationError::Configuration(error) => error.source(),
+    }
+  }
+}
 
 impl From<InvalidActorNameException> for ActorCreationError {
   fn from(error: InvalidActorNameException) -> Self {
