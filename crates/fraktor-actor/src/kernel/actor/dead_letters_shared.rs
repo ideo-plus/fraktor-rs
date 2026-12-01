@@ -243,13 +243,16 @@ impl DeadLettersShared {
   ///
   /// Mirrors the dead letter mailbox's `systemEnqueue` handing the
   /// message to the dead letters handle, which publishes it under the
-  /// dead letter rules: a suppressed kind (`Terminate`, and the port's
-  /// own `ChildTerminated`, which stands where Pekko's suppressed
-  /// `DeathWatchNotification` stands) as a [`SuppressedDeadLetter`]
-  /// naming the dead letters handle as the reference that processed it,
-  /// and every other kind as a [`DeadLetter`] whose sender and recipient
-  /// are both the closed mailbox's owner, because a system message has
-  /// no sender of its own.
+  /// dead letter rules: a suppressed kind (`Terminate` and
+  /// `DeathWatchNotification`, which is the suppressed kind in Pekko) as
+  /// a [`SuppressedDeadLetter`] naming the dead letters handle as the
+  /// reference that processed it, and every other kind as a
+  /// [`DeadLetter`] whose sender and recipient are both the closed
+  /// mailbox's owner, because a system message has no sender of its own.
+  ///
+  /// `Watch` and `Unwatch` never reach here: the executor answers a
+  /// `Watch` to a closed mailbox with a `DeathWatchNotification` and
+  /// drops an `Unwatch`, so neither becomes a dead letter.
   pub(crate) fn route_system_undeliverable(
     &self,
     message: SystemMessage,
@@ -257,7 +260,7 @@ impl DeadLettersShared {
     dead_letters: &ActorRef,
   ) {
     match message {
-      | SystemMessage::Terminate | SystemMessage::ChildTerminated { .. } => {
+      | SystemMessage::Terminate | SystemMessage::DeathWatchNotification { .. } => {
         self.publish(SuppressedDeadLetter::from_message(Message::new(message), recipient, dead_letters.clone()));
       },
       | _ => {

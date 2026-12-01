@@ -8,6 +8,7 @@ actor-tests/src/test/java/org/apache/pekko/pattern/StatusReplyTest.java	no-repor
 actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java	no-report
 actor-tests/src/test/scala/org/apache/pekko/PekkoVersionSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorConfigurationVerificationSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorPathSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorTimeoutSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/actor/ActorWithBoundedStashSpec.scala	no-report
@@ -70,4 +71,4 @@ testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/TestEventListenerSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/TestProbeSpec.scala	no-report
 testkit/src/test/scala/org/apache/pekko/testkit/TestTimeSpec.scala	no-report
-testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKitSpec.scala	unclassified
+testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKitSpec.scala	no-report

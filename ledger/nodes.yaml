@@ -744,10 +744,10 @@ nodes:
     module: actor-tests
     class: ActorLifeCycleSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: 原典 :193-230 は停止のあとに Future が context から得た口を別のスレッドで使う。移植は字面の "pong" を返すだけで、その経路を確かめていない（#430）
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter']
     premise_flags: ['thread-sleep']
@@ -756,17 +756,15 @@ nodes:
     coverage: approx
   cases:
     total: 7
-    ported: 6
-    passing: 6
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_life_cycle_spec.rs
-    tests_not_counted:
-    - test: have_a_non_null_context_after_termination
-      kind: deferred
-      reason: "#430 停止後に別スレッドから context を使う経路を検証していない。"
+    tests_not_counted: []
   goal: G0d
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala
   name: actor-tests:ActorMailboxSpec
   kind: test
@@ -33843,7 +33841,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread への差し替えがなく settle を挟む（#420、実行基盤 #259）
+    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread の dispatcher ID を選択したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -33861,7 +33859,7 @@ nodes:
     tests_not_counted:
     - test: allows_access_to_state_data
       kind: deferred
-      reason: "同期 set_state の期限省略は遷移先の既定値を使う（#375）。原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
+      reason: "原典 :38-40 の tell 直後の読みは、CallingThreadDispatcher の実行基盤（#259）が入るまで settle を挟む。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest

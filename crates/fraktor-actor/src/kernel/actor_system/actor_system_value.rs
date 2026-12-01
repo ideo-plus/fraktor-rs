@@ -47,6 +47,7 @@ use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
+use crate::kernel::actor_system::termination_future::TerminationFuture;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::address::Address;
@@ -92,7 +93,9 @@ const LOCAL_PROTOCOL: &str = "pekko";
 pub struct ActorSystem {
   name: String,
   executor: Arc<spin::Mutex<Executor>>,
+  when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
+  dead_letters: Weak<ActorRef>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
   extensions: BTreeMap<TypeId, ExtensionEntry>,
@@ -119,10 +122,13 @@ impl ActorSystem {
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);
     let executor = Arc::new(spin::Mutex::new(Executor::new(Self::root_path(name), boundary)));
+    let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     if let Some(catcher) = boundary_catcher {
       Executor::lend(&executor, |executor| executor.set_failure_catcher(catcher));
     }
-    let system = WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor), boundary_weak.clone());
+    let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
+    let system =
+      WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor), boundary_weak.clone(), dead_letters.clone());
     let self_handle = Arc::downgrade(&executor);
     Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
     let event_stream = EventStream::new(system, false);
@@ -137,6 +143,11 @@ impl ActorSystem {
     if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
       Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
     }
+    let scheduler = setup
+      .get::<crate::kernel::actor::SchedulerSettings>()
+      .copied()
+      .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
+    Executor::lend(&executor, |executor| executor.set_scheduler_tick_duration(scheduler.tick_duration()));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
     // channel, as the trait links declare in Pekko.
@@ -147,7 +158,9 @@ impl ActorSystem {
     let mut system = Self {
       name: name.to_string(),
       executor,
+      when_terminated,
       boundary: boundary_weak,
+      dead_letters,
       event_stream,
       setup,
       extensions: BTreeMap::new(),
@@ -550,7 +563,12 @@ impl ActorSystem {
 
   /// Returns a handle that can reach the executor without owning the system.
   pub fn downgrade(&self) -> WeakActorSystem {
-    WeakActorSystem::new(self.name.clone(), Arc::downgrade(&self.executor), self.boundary.clone())
+    WeakActorSystem::new(
+      self.name.clone(),
+      Arc::downgrade(&self.executor),
+      self.boundary.clone(),
+      self.dead_letters.clone(),
+    )
   }
 
   /// Returns the event stream of the system.
@@ -642,7 +660,7 @@ impl ActorSystem {
   /// path; the port makes one when the system is created and answers that same
   /// handle afterwards.
   pub fn dead_letters(&self) -> ActorRef {
-    Executor::lend(&self.executor, |executor| executor.dead_letters())
+    self.dead_letters.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name)).as_ref().clone()
   }
 
   /// Runs every mailbox that has work, and delivers every message waiting at
@@ -741,11 +759,34 @@ impl ActorSystem {
     Executor::lend(&self.executor, |executor| executor.await_envelope(max))
   }
 
-  /// Stops the system. Calling it again is a no-op, as in Pekko.
-  pub fn terminate(&mut self) {
+  /// Returns the end of the system, completing when it terminates.
+  ///
+  /// Mirrors `ActorSystem.whenTerminated` (`ActorSystem.scala:710`): a normal
+  /// end answers `Ok` with the root guardian's [`Terminated`], and a failure
+  /// of the root guardian answers `Err` with its
+  /// [`TerminationFailure`](crate::kernel::actor_system::TerminationFailure).
+  /// A failure of `/user` or `/system` ends the system normally, as the
+  /// original's root guardian strategy stops it without a failure of its own.
+  ///
+  /// The call only copies a handle: it does not borrow the executor, so it
+  /// can be taken from inside `receive` or after the system has been dropped.
+  /// [`Terminated`]: crate::kernel::actor::Terminated
+  pub fn when_terminated(&self) -> TerminationFuture {
+    self.when_terminated.clone()
+  }
+
+  /// Stops the system and returns its end.
+  ///
+  /// Mirrors `ActorSystem.terminate` (`ActorSystem.scala:680`, `:1120-1135`),
+  /// which starts the shutdown and answers its own `whenTerminated` future.
+  /// Calling it again is a no-op that answers the same handle, as in Pekko.
+  /// The returned value is not `#[must_use]`, so an existing call that only
+  /// states the intent keeps compiling.
+  pub fn terminate(&mut self) -> TerminationFuture {
     if !self.is_terminated() {
       Executor::lend(&self.executor, |executor| executor.terminate_system());
     }
+    self.when_terminated.clone()
   }
 
   /// Registers `callback` to run once when the system terminates.
