@@ -14,6 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use core::error::Error;
 use std::{
   panic::{catch_unwind, AssertUnwindSafe},
   sync::{
@@ -245,7 +246,6 @@ fn invalid_dispatcher_aliases_are_configuration_errors() {
     .alias_dispatcher("first", "second")
     .alias_dispatcher("second", "first")
     .alias_dispatcher("missing-target", "not-defined")
-    .alias_dispatcher("registry-target", DEFAULT_DISPATCHER_ID)
     .define_dispatcher("defined", MailboxDefinition::default());
   for index in 0..100 {
     let target = if index == 0 { "defined".to_string() } else { format!("depth-{}", index - 1) };
@@ -253,9 +253,237 @@ fn invalid_dispatcher_aliases_are_configuration_errors() {
   }
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("InvalidDispatcherAliases", Arc::new(ChannelBoundary::new()), setup);
-  for id in ["first", "missing-target", "registry-target", "depth-99"] {
+  for id in ["first", "missing-target", "depth-99"] {
     assert_configuration(system.try_actor_of(Props::empty().with_dispatcher(id), Some("candidate")), id);
   }
+}
+
+#[test]
+fn cross_table_dispatcher_alias_to_default_is_accepted_at_all_entries() {
+  let mut settings = DispatchSettings::new();
+  settings.alias_dispatcher("alias-default", DEFAULT_DISPATCHER_ID);
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("CrossTableDefaultAlias", Arc::new(ChannelBoundary::new()), setup);
+
+  let named_starts = Arc::new(AtomicUsize::new(0));
+  let try_starts = Arc::new(AtomicUsize::new(0));
+  let context_starts = Arc::new(AtomicUsize::new(0));
+  let weak_starts = Arc::new(AtomicUsize::new(0));
+
+  let parent = system.actor_of(parent_props(SupervisorStrategy::default_strategy()));
+  let weak = system.downgrade();
+
+  let named = system.actor_of_named(counting_props(&named_starts).with_dispatcher("alias-default"), "named");
+  let tried = system.try_actor_of(counting_props(&try_starts).with_dispatcher("alias-default"), Some("tried"));
+  let ctx_props = counting_props(&context_starts).with_dispatcher("alias-default");
+  let from_context = in_context(&mut system, &parent, move |context| context.actor_of(ctx_props.clone(), "ctx-child"));
+  let from_weak = weak.try_spawn_child(
+    &parent,
+    counting_props(&weak_starts).with_dispatcher("alias-default"),
+    Some("weak-child"),
+    SupervisorStrategy::default_strategy(),
+  );
+  system.run_until_idle();
+
+  assert!(named.is_ok(), "actor_of_named rejected default alias: {named:?}");
+  assert!(tried.is_ok(), "try_actor_of rejected default alias: {tried:?}");
+  assert!(from_context.is_ok(), "ActorContext::actor_of rejected default alias: {from_context:?}");
+  assert!(from_weak.is_ok(), "WeakActorSystem::try_spawn_child rejected default alias: {from_weak:?}");
+  assert_eq!(named_starts.load(Ordering::SeqCst), 1);
+  assert_eq!(try_starts.load(Ordering::SeqCst), 1);
+  assert_eq!(context_starts.load(Ordering::SeqCst), 1);
+  assert_eq!(weak_starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cross_table_multihop_dispatcher_alias_to_registered_dispatcher_is_accepted() {
+  let dispatchers =
+    Dispatchers::new(vec![DispatcherConfig { id: "custom-pinned".to_string(), kind: DispatcherKind::Pinned }]);
+  let mut settings = DispatchSettings::new();
+  settings.alias_dispatcher("a1", "a2").alias_dispatcher("a2", "custom-pinned");
+  let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);
+  let mut system = ActorSystem::with_setup("CrossTableMultiHopAlias", Arc::new(ChannelBoundary::new()), setup);
+
+  let starts = Arc::new(AtomicUsize::new(0));
+  let created = system.actor_of_named(counting_props(&starts).with_dispatcher("a1"), "worker");
+  system.run_until_idle();
+
+  assert!(created.is_ok(), "multi-hop cross-table alias must be accepted: {created:?}");
+  assert_eq!(starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cross_table_broken_dispatcher_aliases_are_rejected_without_side_effects() {
+  let dispatchers =
+    Dispatchers::new(vec![DispatcherConfig { id: "custom-pinned".to_string(), kind: DispatcherKind::Pinned }]);
+  let mut settings = DispatchSettings::new();
+  settings
+    .alias_dispatcher("broken-target", "neither-table")
+    .alias_dispatcher("cycle-a", "cycle-b")
+    .alias_dispatcher("cycle-b", "cycle-a");
+  for index in 0..=20 {
+    let target = if index == 0 { "custom-pinned".to_string() } else { format!("deep-{}", index - 1) };
+    settings.alias_dispatcher(&format!("deep-{index}"), &target);
+  }
+  let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);
+  let mut system = ActorSystem::with_setup("CrossTableBrokenAliases", Arc::new(ChannelBoundary::new()), setup);
+
+  for (name, id) in [("missing", "broken-target"), ("cycle", "cycle-a"), ("too-deep", "deep-20")] {
+    let rejected_starts = Arc::new(AtomicUsize::new(0));
+    let accepted_starts = Arc::new(AtomicUsize::new(0));
+    let rejected = system.actor_of_named(counting_props(&rejected_starts).with_dispatcher(id), name);
+    let accepted = system.actor_of_named(counting_props(&accepted_starts), name);
+    system.run_until_idle();
+
+    assert_configuration(rejected, id);
+    assert!(accepted.is_ok(), "retry after broken alias rejection must succeed: {accepted:?}");
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+    assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+  }
+}
+
+#[test]
+fn cross_table_alias_to_balancing_dispatcher_is_rejected_for_router_head() {
+  let dispatchers = Dispatchers::new(vec![DispatcherConfig { id: "bal".to_string(), kind: DispatcherKind::Balancing }]);
+  let mut settings = DispatchSettings::new();
+  settings.alias_dispatcher("bal-alias", "bal");
+  let setup = ActorSystemSetup::empty().with_setup(dispatchers).with_setup(settings);
+  let mut system = ActorSystem::with_setup("CrossTableBalancingRouter", Arc::new(ChannelBoundary::new()), setup);
+
+  let router =
+    RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 5, router_dispatcher: Some("bal-alias".to_string()) };
+  let error = match system.actor_of_named(Props::empty().with_router(router), "router") {
+    | Err(ActorCreationError::Configuration(error)) => error,
+    | other => panic!("expected ConfigurationException for aliased balancing router head, got {other:?}"),
+  };
+  assert_eq!(
+    error.to_string(),
+    "Configuration for pekko://CrossTableBalancingRouter/user/router is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
+  );
+}
+
+#[test]
+fn unknown_mailbox_wraps_inner_cause_in_configuration_exception_and_creation_error() {
+  let mut system = ActorSystem::new("ConfigurationErrorChain", Arc::new(ChannelBoundary::new()));
+  let creation_error = system
+    .actor_of_named(Props::empty().with_mailbox(UNKNOWN_MAILBOX), "candidate")
+    .expect_err("unknown mailbox must fail");
+
+  let expected_outer = "configuration problem while creating [pekko://ConfigurationErrorChain/user/candidate] with dispatcher [pekko.actor.default-dispatcher] and mailbox [missing-mailbox]";
+  let expected_inner = "Mailbox Type [missing-mailbox] not configured";
+
+  assert_eq!(creation_error.to_string(), expected_outer);
+  let forwarded_source =
+    creation_error.source().expect("ActorCreationError::source must forward ConfigurationException::source");
+  assert_eq!(forwarded_source.to_string(), expected_inner);
+
+  match creation_error {
+    | ActorCreationError::Configuration(config_error) => {
+      assert_eq!(config_error.to_string(), expected_outer);
+      let inner = config_error.source().expect("ConfigurationException::source must hold the mailbox error");
+      assert_eq!(inner.to_string(), expected_inner);
+      assert!(inner.source().is_none());
+      assert!(
+        format!("{config_error:?}").contains(expected_inner),
+        "Debug output must include inner cause: {config_error:?}"
+      );
+    },
+    | other => panic!("expected Configuration variant, got {other:?}"),
+  }
+}
+
+#[test]
+fn broken_dispatcher_alias_wraps_inner_cause_in_configuration_exception_and_creation_error() {
+  let mut settings = DispatchSettings::new();
+  settings
+    .define_dispatcher("defined", MailboxDefinition::default())
+    .alias_dispatcher("dangling", "not-defined")
+    .alias_dispatcher("cycle-a", "cycle-b")
+    .alias_dispatcher("cycle-b", "cycle-a");
+  for index in 0..=20 {
+    let target = if index == 0 { "defined".to_string() } else { format!("depth-{}", index - 1) };
+    settings.alias_dispatcher(&format!("depth-{index}"), &target);
+  }
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("ConfigurationErrorChain", Arc::new(ChannelBoundary::new()), setup);
+
+  let cases = [
+    ("dangling", "dispatcher/mailbox alias target [not-defined] is not defined"),
+    ("cycle-a", "dispatcher/mailbox alias cycle at [cycle-a]"),
+    ("depth-20", "dispatcher/mailbox alias chain from [depth-20] exceeds 20 steps"),
+  ];
+  for (alias, expected_inner) in cases {
+    let creation_error = system
+      .actor_of_named(Props::empty().with_dispatcher(alias), "candidate")
+      .expect_err("broken dispatcher alias must fail");
+    let expected_outer = format!(
+      "configuration problem while creating [pekko://ConfigurationErrorChain/user/candidate] with dispatcher [{alias}] and mailbox [pekko.actor.default-mailbox]"
+    );
+
+    assert_eq!(creation_error.to_string(), expected_outer);
+    let forwarded_source =
+      creation_error.source().expect("ActorCreationError::source must forward ConfigurationException::source");
+    assert_eq!(forwarded_source.to_string(), expected_inner);
+
+    match creation_error {
+      | ActorCreationError::Configuration(config_error) => {
+        assert_eq!(config_error.to_string(), expected_outer);
+        let inner = config_error.source().expect("ConfigurationException::source must hold alias error");
+        assert_eq!(inner.to_string(), expected_inner);
+        assert!(inner.source().is_none());
+        assert!(
+          format!("{config_error:?}").contains(expected_inner),
+          "Debug output must include inner cause: {config_error:?}"
+        );
+      },
+      | other => panic!("expected Configuration variant for {alias}, got {other:?}"),
+    }
+  }
+}
+
+#[test]
+fn undefined_dispatcher_has_no_source_and_preserves_debug_format() {
+  let mut system = ActorSystem::new("ConfigurationErrorChain", Arc::new(ChannelBoundary::new()));
+  let creation_error = system
+    .actor_of_named(Props::empty().with_dispatcher(UNKNOWN_DISPATCHER), "candidate")
+    .expect_err("undefined dispatcher must fail");
+
+  let expected =
+    "Dispatcher [missing-dispatcher] not configured for path pekko://ConfigurationErrorChain/user/candidate";
+  assert_eq!(creation_error.to_string(), expected);
+  assert!(creation_error.source().is_none(), "hasDispatcher failure must not have a source");
+
+  match creation_error {
+    | ActorCreationError::Configuration(config_error) => {
+      assert_eq!(config_error.to_string(), expected);
+      assert!(config_error.source().is_none());
+      assert_eq!(format!("{config_error:?}"), format!("ConfigurationException({expected:?})"));
+    },
+    | other => panic!("expected Configuration variant, got {other:?}"),
+  }
+
+  let invalid_name = system.actor_of_named(Props::empty(), "").expect_err("empty name must fail");
+  assert!(invalid_name.source().is_none());
+  system.terminate();
+  let illegal_state = system.actor_of_named(Props::empty(), "late").expect_err("terminated system must fail");
+  assert!(illegal_state.source().is_none());
+}
+
+#[test]
+fn configuration_exception_with_source_preserves_equality_debug_and_error_chain() {
+  let leaf = ConfigurationException::new("leaf".to_string());
+  let wrapped = ConfigurationException::with_source("outer".to_string(), leaf.clone());
+  let plain = ConfigurationException::new("outer".to_string());
+
+  assert_ne!(wrapped, plain);
+  assert_eq!(wrapped.clone(), ConfigurationException::with_source("outer".to_string(), leaf));
+  assert_eq!(wrapped.to_string(), "outer");
+  assert_eq!(wrapped.source().map(ToString::to_string).as_deref(), Some("leaf"));
+  assert_eq!(format!("{plain:?}"), "ConfigurationException(\"outer\")");
+  assert_eq!(format!("{wrapped:?}"), "ConfigurationException(\"outer\", ConfigurationException(\"leaf\"))");
+
+  let creation_error = ActorCreationError::from(wrapped);
+  assert_eq!(creation_error.source().map(ToString::to_string).as_deref(), Some("leaf"));
 }
 
 #[test]
@@ -857,7 +1085,7 @@ fn context_actor_of_valid_router_child_runs_router_head_and_reports_unhandled_me
     received: Arc::clone(&received_for_props),
   })
   .with_dispatcher("pinned-dispatcher")
-  .with_router(router_config(PoolKind::RoundRobin, None));
+  .with_router(router_config(PoolKind::Random, None));
 
   let router = in_context(&mut system, &parent, move |context| context.actor_of(router_props.clone(), "router"))
     .expect("valid child router must be created");
@@ -893,7 +1121,7 @@ fn context_actor_of_rejects_broken_empty_router_head_aliases_without_reserving()
       (rejected, slot, retried)
     });
 
-    assert_configuration(rejected, "not configured for router of");
+    assert_configuration(rejected, "configuration problem while creating");
     assert!(slot.is_none(), "{alias}: broken empty head alias must not reserve the child name");
     assert!(retried.is_ok(), "{alias}: same-name retry with valid router must succeed");
     assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);

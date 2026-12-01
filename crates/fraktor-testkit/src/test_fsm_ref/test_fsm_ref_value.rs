@@ -29,7 +29,10 @@ use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::test_support::FsmControl;
 use fraktor_actor::kernel::actor::test_support::FsmHandle;
 use fraktor_actor::kernel::actor::test_support::FsmTimerKind;
-use fraktor_actor::kernel::actor::{fsm_timer_too_far_message, ActorCreationError, Fsm, Props, FSM_TIMER_MAX_DELAY};
+// syn-check: allow(tests-location) -- the test module reads FSM_TIMER_MAX_DELAY through this module.
+#[cfg(test)]
+use fraktor_actor::kernel::actor::FSM_TIMER_MAX_DELAY;
+use fraktor_actor::kernel::actor::{scheduler_check_max_delay, ActorCreationError, Fsm, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::actor_system::WeakActorSystem;
@@ -56,6 +59,7 @@ pub struct TestFsmRef<S, D> {
   stop_driver: Arc<AtomicBool>,
   system: WeakActorSystem,
   dead_letters: ActorRef,
+  tick_duration: Duration,
   _machine: PhantomData<(S, D)>,
 }
 
@@ -171,6 +175,7 @@ where
     F: Fn() -> Fsm<S, D> + Send + Sync + 'static,
   {
     let weak_system = system.downgrade();
+    let tick_duration = weak_system.scheduler_tick_duration();
     let dead_letters = system.dead_letters();
     let handle = FsmHandle::new();
     let attached = handle.clone();
@@ -240,6 +245,7 @@ where
       stop_driver,
       system: weak_system,
       dead_letters,
+      tick_duration,
       _machine: PhantomData,
     })
   }
@@ -361,8 +367,9 @@ where
   /// machine's handlers fail during the move, and after the default
   /// timeout when what was sent to the machine before the call has
   /// not been processed in time. Panics with Pekko's
-  /// `checkMaxDelay` text when the selected timeout is over
-  /// `FSM_TIMER_MAX_DELAY`, after the transition has been made, as
+  /// `checkMaxDelay` text when the selected timeout is over the
+  /// scheduler's limit (`FSM_TIMER_MAX_DELAY` under the default tick),
+  /// after the transition has been made, as
   /// Pekko's `setState` throws after `makeTransition` has made the
   /// move: an explicit `timeout` is selected as given, and an
   /// omitted `timeout` selects the timeout the entered state was
@@ -387,7 +394,10 @@ where
     Self::before_set_state_result();
     match result {
       | Err(message) => panic!("{message}"),
-      | Ok(Some(delay)) => panic!("{}", fsm_timer_too_far_message("FSM state timeout", delay)),
+      | Ok(Some(delay)) => match scheduler_check_max_delay(self.tick_duration, delay) {
+        | Ok(()) => {},
+        | Err(message) => panic!("{message}"),
+      },
       | Ok(None) => {},
     }
   }
@@ -415,7 +425,8 @@ where
   /// above, and after the default timeout when what was sent to the
   /// machine before the call has not been processed in time. Panics
   /// with Pekko's `checkMaxDelay` text when `delay` is over
-  /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
+  /// the scheduler's limit (`FSM_TIMER_MAX_DELAY` under the default
+  /// tick), after the machine has taken the call, as
   /// Pekko's starters throw after the old timer of the same name has
   /// been cancelled.
   /// Panics when `delay` is zero, after the machine has taken the
@@ -444,7 +455,8 @@ where
   /// above, and after the default timeout when what was sent to the
   /// machine before the call has not been processed in time. Panics
   /// with Pekko's `checkMaxDelay` text when `interval` is over
-  /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
+  /// the scheduler's limit (`FSM_TIMER_MAX_DELAY` under the default
+  /// tick), after the machine has taken the call, as
   /// Pekko's starters throw after the old timer of the same name has
   /// been cancelled.
   /// Panics when `interval` is zero, after the machine has taken the
@@ -473,7 +485,8 @@ where
   /// above, and after the default timeout when what was sent to the
   /// machine before the call has not been processed in time. Panics
   /// with Pekko's `checkMaxDelay` text when `delay` is over
-  /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
+  /// the scheduler's limit (`FSM_TIMER_MAX_DELAY` under the default
+  /// tick), after the machine has taken the call, as
   /// Pekko's starters throw after the old timer of the same name has
   /// been cancelled.
   pub fn start_single_timer(&self, name: &str, message: Message, delay: Duration) {
@@ -495,8 +508,9 @@ where
         "FSM timer {name}: a repeating timer needs a delay greater than zero (Pekko rejects it as creating an infinite loop)"
       );
     }
-    if delay > FSM_TIMER_MAX_DELAY {
-      panic!("{}", fsm_timer_too_far_message(&format!("FSM timer {name}"), delay));
+    match scheduler_check_max_delay(self.tick_duration, delay) {
+      | Ok(()) => {},
+      | Err(message) => panic!("{message}"),
     }
   }
 

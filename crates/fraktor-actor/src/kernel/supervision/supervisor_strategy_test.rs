@@ -103,6 +103,13 @@ fn default_strategy_stops_a_kill() {
 }
 
 #[test]
+fn default_strategy_stops_a_death_pact() {
+  let strategy = SupervisorStrategy::default_strategy();
+
+  assert_eq!(strategy.decide(0, FailureKind::DeathPact), Directive::Stop);
+}
+
+#[test]
 fn stopping_strategy_stops() {
   let strategy = SupervisorStrategy::stopping_strategy();
 
@@ -221,13 +228,14 @@ fn a_cloned_strategy_retains_the_child_terminated_capture_until_the_last_drop() 
 fn a_cloned_strategy_preserves_the_decider_and_retry_limit() {
   let child = child_ref("child");
   let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, failure| match failure {
-    | FailureKind::Initialization | FailureKind::PostRestart => Directive::Stop,
+    | FailureKind::Initialization | FailureKind::DeathPact | FailureKind::PostRestart => Directive::Stop,
     | FailureKind::MessageHandling | FailureKind::Killed => Directive::Restart,
   });
   let cloned = strategy.clone();
 
   for (failure, count, expected) in [
     (FailureKind::Initialization, 0, Directive::Stop),
+    (FailureKind::DeathPact, 0, Directive::Stop),
     (FailureKind::PostRestart, 0, Directive::Stop),
     (FailureKind::MessageHandling, 0, Directive::Restart),
     (FailureKind::MessageHandling, 1, Directive::Stop),
