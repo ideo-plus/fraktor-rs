@@ -48,6 +48,9 @@ pub(crate) struct Failure {
   /// cause, so the chain back to the first failure stays traceable.
   /// Every other failure carries none.
   pub(crate) restart_cause: Option<alloc::boxed::Box<RestartCause>>,
+  /// Whether this failure answers for one of the child's own children
+  /// (its supervisor decider panicked on a child's `Failed`).
+  pub(crate) escalation: bool,
 }
 
 /// What a restart was for, which the `Recreate` system message carries to

@@ -38,8 +38,8 @@ use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
-use crate::kernel::executor::{DeathWatch, Executor};
-use crate::kernel::message::Message;
+use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
+use crate::kernel::message::{Envelope, Message};
 use crate::kernel::supervision::SupervisorStrategy;
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -61,9 +61,9 @@ use alloc::string::String;
 pub struct ActorContext<'a> {
   self_ref: &'a ActorRef,
   sender: ActorRef,
-  executor: &'a mut Executor,
+  shared: &'a SharedTables,
   stack: &'a mut BehaviorStack,
-  death_watch: &'a mut DeathWatch,
+  local: &'a mut CellLocalState,
   current_message: Option<(Message, u64)>,
   death_pact: Option<DeathPactException>,
 }
@@ -72,11 +72,11 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn new(
     self_ref: &'a ActorRef,
     sender: ActorRef,
-    executor: &'a mut Executor,
+    shared: &'a SharedTables,
     stack: &'a mut BehaviorStack,
-    death_watch: &'a mut DeathWatch,
+    local: &'a mut CellLocalState,
   ) -> Self {
-    Self { self_ref, sender, executor, stack, death_watch, current_message: None, death_pact: None }
+    Self { self_ref, sender, shared, stack, local, current_message: None, death_pact: None }
   }
 
   /// Ends the context and gives back the sender it was lent together with any
@@ -97,7 +97,7 @@ impl<'a> ActorContext<'a> {
 
   /// Sends a message to `target`, naming this actor as the sender.
   pub fn tell<M: core::any::Any + Send + Sync>(&mut self, target: &ActorRef, message: M) {
-    self.executor.send(self.self_ref(), target, Message::new(message));
+    self.shared.send(self.self_ref(), target, Message::new(message));
   }
 
   /// Reports `message` as one this actor did not handle.
@@ -127,7 +127,7 @@ impl<'a> ActorContext<'a> {
     }
     let sender = self.sender();
     let recipient = self.self_ref();
-    self.executor.publish_unhandled(message, sender, recipient);
+    self.shared.publish_unhandled(message, sender, recipient);
   }
 
   /// Returns the dead letters handle of the system.
@@ -136,7 +136,7 @@ impl<'a> ActorContext<'a> {
   /// it dropped on purpose names this handle as the sender of the report,
   /// which is the port's convention for a report with no real sender.
   pub fn dead_letters(&self) -> ActorRef {
-    self.executor.dead_letters()
+    self.shared.dead_letters()
   }
 
   /// Returns the system this actor runs in, as a non-owning handle.
@@ -146,14 +146,14 @@ impl<'a> ActorContext<'a> {
   /// which a test reads from its own thread afterwards.
   #[cfg(feature = "test-support")]
   pub fn system(&self) -> WeakActorSystem {
-    self.executor.weak_system()
+    self.shared.weak_system()
   }
 
   /// Resolves `path` to a handle, as the system's own resolution
   /// does, reached from inside an actor that is running in the system.
   #[cfg(feature = "test-support")]
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
-    self.executor.resolve_actor_ref(path)
+    self.shared.resolve_actor_ref(path)
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.
@@ -181,7 +181,7 @@ impl<'a> ActorContext<'a> {
     name: Option<&str>,
     handle: ActorHandle,
   ) -> Result<ActorRef, ActorCreationError> {
-    self.executor.try_spawn_test_actor(supervisor, props, name, handle)
+    self.shared.try_spawn_test_actor(supervisor, props, name, handle)
   }
 
   /// Publishes `event` on the event stream of the system.
@@ -189,7 +189,7 @@ impl<'a> ActorContext<'a> {
   /// Mirrors `context.system.eventStream.publish(event)`, which is how an
   /// actor reports a [`Dropped`](crate::kernel::actor::Dropped) message.
   pub fn publish_event<E: core::any::Any + Send + Sync>(&mut self, event: E) {
-    self.executor.publish_event(event);
+    self.shared.publish_event(event);
   }
 
   /// Replaces the current behaviour with `behavior`; the frames below it stay.
@@ -234,7 +234,7 @@ impl<'a> ActorContext<'a> {
   /// the same stack through this context, and the stack it leaves behind is the
   /// one Pekko holds after the same calls.
   pub(crate) fn run_behavior(&mut self, initial: &mut dyn Actor, message: Message) {
-    self.current_message = Some((message.clone(), self.executor.next_delivery_id()));
+    self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
     let running = self.stack.take_running();
     // The taken frame goes back even when the behaviour panics: a
     // failure of one delivery must not silently drop the behaviour the
@@ -281,10 +281,9 @@ impl<'a> ActorContext<'a> {
   /// stash again after `unstash_all` has emptied the stash; the port does the
   /// same.
   pub fn stash(&mut self) {
-    let (message, delivery) = self.current_message.clone().expect("Can't stash outside of message handling");
-    let self_ref = self.self_ref();
-    let sender = self.sender();
-    self.executor.stash(self_ref, delivery, message, sender);
+    if let Err(overflow) = self.try_stash() {
+      panic!("{overflow}");
+    }
   }
 
   /// Returns every stashed message to the front of this actor's mailbox, in
@@ -303,8 +302,8 @@ impl<'a> ActorContext<'a> {
   /// record, as Pekko keys `terminatedQueued` by the target, so the first one
   /// handled consumes it and the others are dropped.
   pub fn unstash_all(&mut self) {
-    let self_ref = self.self_ref();
-    self.executor.unstash_all(&self_ref, self.death_watch);
+    let stash = core::mem::take(&mut self.local.stash);
+    self.shared.unstash_envelopes(self.self_ref, &mut self.local.death_watch, self.local.capacities, stash);
   }
 
   /// Puts the message being handled aside, as [`stash`](Self::stash)
@@ -329,9 +328,17 @@ impl<'a> ActorContext<'a> {
   /// as [`stash`](Self::stash) documents.
   pub fn try_stash(&mut self) -> Result<(), StashOverflowException> {
     let (message, delivery) = self.current_message.clone().expect("Can't stash outside of message handling");
-    let self_ref = self.self_ref();
+    assert!(
+      self.local.stash.last().is_none_or(|(last, _)| *last != delivery),
+      "Can't stash the same message more than once",
+    );
+    let (_, stash_capacity) = self.local.capacities;
+    if !stash_capacity.allows(self.local.stash.len()) {
+      return Err(StashOverflowException::new(stash_capacity.bound().unwrap_or(0)));
+    }
     let sender = self.sender();
-    self.executor.try_stash(self_ref, delivery, message, sender)
+    self.local.stash.push((delivery, Envelope::without_recipient(message, sender)));
+    Ok(())
   }
 
   /// Registers a function on this actor's cell and returns its handle.
@@ -345,7 +352,7 @@ impl<'a> ActorContext<'a> {
     H: Fn(&ActorRef, Message) + Send + Sync + 'static,
   {
     let parent = self.self_ref();
-    self.executor.add_function_ref(&parent, handler)
+    self.shared.add_function_ref(&parent, handler)
   }
 
   /// Removes a function reference this actor created with
@@ -361,7 +368,7 @@ impl<'a> ActorContext<'a> {
   /// the original's `require` fails the actor in that case.
   pub fn remove_function_ref(&mut self, target: &FunctionRef) {
     let parent = self.self_ref();
-    self.executor.remove_function_ref(&parent, target);
+    self.shared.remove_function_ref(&parent, target);
   }
 
   /// Registers the function reference `watcher` to receive the
@@ -373,21 +380,21 @@ impl<'a> ActorContext<'a> {
   /// [`function_ref_unwatch`](Self::function_ref_unwatch) or the
   /// reference's own stop.
   pub fn function_ref_watch(&mut self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
-    self.executor.function_ref_watch(watcher, target)
+    self.shared.function_ref_watch(watcher, target)
   }
 
   /// Stops the function reference `watcher` from watching `target`.
   ///
   /// Mirrors `FunctionRef.unwatch`, which is idempotent.
   pub fn function_ref_unwatch(&mut self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
-    self.executor.function_ref_unwatch(watcher, target)
+    self.shared.function_ref_unwatch(watcher, target)
   }
 
   /// Returns whether the function reference `watcher` watches `target`.
   ///
   /// Mirrors `FunctionRef.isWatching`.
   pub fn function_ref_is_watching(&self, watcher: &FunctionRef, target: &ActorRef) -> bool {
-    self.executor.function_ref_is_watching(watcher, target)
+    self.shared.function_ref_is_watching(watcher, target)
   }
 
   /// Starts a child of this actor with `props` and `strategy` and returns its
@@ -410,7 +417,7 @@ impl<'a> ActorContext<'a> {
   /// supervisor strategy for all failures.
   pub fn actor_of_with_strategy(&mut self, props: Props, strategy: SupervisorStrategy) -> ActorRef {
     let parent = self.self_ref();
-    self.executor.spawn_child(&parent, props, None, strategy)
+    self.shared.spawn_child(&parent, props, None, strategy)
   }
 
   /// Starts a child of this actor under `name`, using this actor's strategy.
@@ -437,7 +444,7 @@ impl<'a> ActorContext<'a> {
   /// configuration is refused.
   pub fn actor_of(&mut self, props: Props, name: &str) -> Result<ActorRef, ActorCreationError> {
     let parent = self.self_ref();
-    self.executor.spawn_named_child(&parent, props, name)
+    self.shared.spawn_named_child(&parent, props, name)
   }
 
   /// Returns the handle of this actor's live child named `name`, if any.
@@ -446,7 +453,7 @@ impl<'a> ActorContext<'a> {
   /// whose end this actor has handled is no longer in the table, so the
   /// answer is `None` for it, as it is for a name no child ever held.
   pub fn child(&self, name: &str) -> Option<ActorRef> {
-    self.executor.child_of(self.self_ref, name)
+    self.shared.child_of(self.self_ref, name)
   }
 
   /// Publishes a warning that names this actor as its source.
@@ -456,13 +463,13 @@ impl<'a> ActorContext<'a> {
   /// event stream and the event sink.
   pub(crate) fn publish_warning(&self, message: &str) {
     let source = self.self_ref();
-    self.executor.publish_warning(&source, message);
+    self.shared.publish_warning(&source, message);
   }
 
   /// Returns the time source a handler reads to record when it asked
   /// for a timer, so the deadline counts from the call.
   pub(crate) fn fsm_clock_source(&self) -> crate::kernel::executor::FsmClockSource {
-    self.executor.fsm_clock_source()
+    self.shared.fsm_clock_source()
   }
 
   /// Returns the tick duration of the system's scheduler.
@@ -470,7 +477,7 @@ impl<'a> ActorContext<'a> {
   /// The timers this actor arms are measured against it, as Pekko's
   /// scheduler rejects a delay whose ticks do not fit in an `Int`.
   pub(crate) fn scheduler_tick_duration(&self) -> core::time::Duration {
-    self.executor.scheduler_tick_duration()
+    self.shared.scheduler_tick_duration()
   }
   /// Registers a named FSM timer of this actor with the executor.
   ///
@@ -485,7 +492,7 @@ impl<'a> ActorContext<'a> {
     request: crate::kernel::executor::FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
-    self.executor.schedule_fsm_named_timer(key, name, request)
+    self.shared.schedule_fsm_named_timer(key, name, request)
   }
 
   /// Registers the state timer of this actor with the executor.
@@ -499,7 +506,7 @@ impl<'a> ActorContext<'a> {
     instance_id: u64,
   ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
-    self.executor.schedule_fsm_state_timer(key, generation, delay, instance_id)
+    self.shared.schedule_fsm_state_timer(key, generation, delay, instance_id)
   }
 
   /// Registers one more state timer of this actor with the executor,
@@ -512,7 +519,7 @@ impl<'a> ActorContext<'a> {
     instance_id: u64,
   ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
-    self.executor.schedule_fsm_state_timer_additional(key, generation, delay, instance_id)
+    self.shared.schedule_fsm_state_timer_additional(key, generation, delay, instance_id)
   }
 
   /// Cancels a named FSM timer of this actor in the executor. The
@@ -520,13 +527,13 @@ impl<'a> ActorContext<'a> {
   /// instance's timers of the same name are separate rows.
   pub(crate) fn cancel_fsm_named_timer(&mut self, name: &str, instance_id: u64) {
     let key = self.self_ref.key();
-    self.executor.cancel_fsm_named_timer(key, name, instance_id);
+    self.shared.cancel_fsm_named_timer(key, name, instance_id);
   }
 
   /// Cancels the state timer of this actor in the executor.
   pub(crate) fn cancel_fsm_state_timer(&mut self) {
     let key = self.self_ref.key();
-    self.executor.cancel_fsm_state_timer(key);
+    self.shared.cancel_fsm_state_timer(key);
   }
 
   /// Registers this actor as a watcher of `target` and returns `target`'s
@@ -570,7 +577,7 @@ impl<'a> ActorContext<'a> {
       return;
     }
     let key = target.watch_key();
-    if let Some((_, previous)) = self.death_watch.watching_entry(&key) {
+    if let Some((_, previous)) = self.local.death_watch.watching_entry(&key) {
       match (previous, &message) {
         | (None, None) => return,
         | (Some(existing), Some(requested)) if existing.payload_type_id() == requested.payload_type_id() => return,
@@ -582,20 +589,20 @@ impl<'a> ActorContext<'a> {
     // The registration goes in before the watch is sent, so a target that
     // answers at once (a function reference) still finds it and hands the
     // notice to `receive` instead of dropping it.
-    self.death_watch.insert_watching(key, target.clone(), message);
-    self.executor.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher });
+    self.local.death_watch.insert_watching(key, target.clone(), message);
+    self.shared.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher });
   }
 
   /// Returns whether this actor watches `target`.
   ///
   /// Mirrors `ActorContext.isWatching(ref)`.
   pub fn is_watching(&self, target: &ActorRef) -> bool {
-    self.death_watch.is_watching(&target.watch_key())
+    self.local.death_watch.is_watching(&target.watch_key())
   }
 
   /// Sends an already-built `message` to `target`, naming `sender`.
   pub(crate) fn tell_message(&mut self, target: &ActorRef, message: Message, sender: ActorRef) {
-    self.executor.send(sender, target, message);
+    self.shared.send(sender, target, message);
   }
 
   /// Stops this actor from watching `target`.
@@ -606,13 +613,13 @@ impl<'a> ActorContext<'a> {
   /// to this actor.
   pub fn unwatch(&mut self, target: &ActorRef) -> ActorRef {
     let watcher = self.self_ref();
-    if target != &watcher && self.death_watch.remove_watching(&target.watch_key()).is_some() {
-      self.executor.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher });
+    if target != &watcher && self.local.death_watch.remove_watching(&target.watch_key()).is_some() {
+      self.shared.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher });
     }
     // Pekko's `unwatch` drops a queued notice unconditionally, even when the
     // pair was not registered any more.
-    if self.death_watch.remove_terminated(&target.watch_key()) {
-      self.executor.note_notice_cancelled();
+    if self.local.death_watch.remove_terminated(&target.watch_key()) {
+      self.shared.note_notice_cancelled();
     }
     target.clone()
   }
@@ -626,7 +633,7 @@ impl<'a> ActorContext<'a> {
   /// # Panics
   /// Panics if `old` is live or does not address an actor on this shard.
   pub fn stopped_noop_ref(&self, old: &ActorRef) -> ActorRef {
-    self.executor.stopped_noop_ref(old)
+    self.shared.stopped_noop_ref(old)
   }
 
   /// Returns whether `target` no longer has a running actor behind it.
@@ -637,7 +644,7 @@ impl<'a> ActorContext<'a> {
   /// another system, or the reply address of an `ask`, has no cell here and
   /// reports true, the same limit `watch` documents.
   pub fn is_terminated(&self, target: &ActorRef) -> bool {
-    self.executor.is_actor_terminated(target)
+    self.shared.is_actor_terminated(target)
   }
 
   /// Asks `target` to stop.
@@ -650,7 +657,7 @@ impl<'a> ActorContext<'a> {
   /// the target's own run handles it. Only a target that is a child of this
   /// actor is marked in this actor's table as a child that is to die.
   pub fn stop(&mut self, target: &ActorRef) {
-    self.executor.stop_from_context(self.self_ref, target);
+    self.shared.stop_from_context(self.self_ref, target);
   }
 
   /// Sets the receive timeout of this actor.
@@ -659,30 +666,30 @@ impl<'a> ActorContext<'a> {
   /// `post_restart`, and `receive`, as in Pekko.
   pub fn set_receive_timeout(&mut self, timeout: ReceiveTimeoutSetting) {
     if matches!(timeout, ReceiveTimeoutSetting::Finite(_)) {
-      self.executor.require_receive_timeout_clock();
+      self.shared.require_receive_timeout_clock();
     }
     let key = self.self_ref.key();
-    self.executor.set_receive_timeout(key, timeout);
+    self.shared.set_receive_timeout(key, timeout);
   }
 
   /// Returns the receive timeout this actor set last.
   ///
   /// Mirrors `ActorContext.receiveTimeout`.
   pub fn receive_timeout(&self) -> ReceiveTimeoutSetting {
-    self.executor.receive_timeout_setting(self.self_ref.key())
+    self.shared.receive_timeout_setting(self.self_ref.key())
   }
 
   /// Asks every child to stop, as the default restart hook does before it
   /// runs `post_stop`. The children stop later, in their own runs, and a
   /// restart runs `post_restart` once they have gone.
   pub(crate) fn stop_children(&mut self) {
-    self.executor.stop_children_of(self.self_ref);
+    self.shared.stop_children_of(self.self_ref);
   }
 
   /// Records the strategy this actor applies to its children.
   pub(crate) fn register_parent_strategy(&mut self, strategy: SupervisorStrategy) {
     let self_ref = self.self_ref();
-    self.executor.register_parent_strategy(self_ref, strategy);
+    self.shared.register_parent_strategy(self_ref, strategy);
   }
 
   /// Stops this actor and then sends `message` to `reply_to`.
@@ -697,12 +704,13 @@ impl<'a> ActorContext<'a> {
   /// mailboxes.
   pub fn stop_and_reply_after_termination<M: core::any::Any + Send + Sync>(&mut self, reply_to: ActorRef, message: M) {
     let self_ref = self.self_ref();
-    self.executor.stop_and_reply(&self_ref, reply_to, Message::new(message));
+    self.local.deferred_replies.push(DeferredReply { reply_to, message: Message::new(message) });
+    self.shared.stop(&self_ref);
   }
 
   pub(crate) fn forward(&mut self, target: &ActorRef, message: Message) {
     let sender = self.sender();
-    self.executor.send(sender, target, message);
+    self.shared.send(sender, target, message);
   }
 }
 

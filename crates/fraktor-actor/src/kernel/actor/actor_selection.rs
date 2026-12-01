@@ -21,7 +21,7 @@ use core::any::Any;
 
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
-use crate::kernel::executor::LiveActors;
+use crate::kernel::executor::ActorTree;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
@@ -76,7 +76,7 @@ pub struct ActorSelection {
   boundary: Arc<dyn ShardBoundary>,
   carrier: ActorRef,
   path: ActorPath,
-  actors: Weak<LiveActors>,
+  actors: Weak<ActorTree>,
 }
 
 impl ActorSelection {
@@ -84,7 +84,7 @@ impl ActorSelection {
     boundary: Arc<dyn ShardBoundary>,
     carrier: ActorRef,
     path: ActorPath,
-    actors: Weak<LiveActors>,
+    actors: Weak<ActorTree>,
   ) -> Self {
     Self { boundary, carrier, path, actors }
   }
