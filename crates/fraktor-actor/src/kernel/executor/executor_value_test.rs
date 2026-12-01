@@ -316,6 +316,71 @@ fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() 
 }
 
 #[test]
+fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_letter_subscriber_fills_slot() {
+  use crate::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+  use crate::kernel::actor::SuppressedDeadLetter;
+  use crate::kernel::event::EventClass;
+
+  let mut executor = death_watch_executor();
+  let bus = EventStreamBus::new();
+  executor.set_dead_letter_bus(bus.downgrade());
+  let mut settings = DispatchSettings::new();
+  settings.define_dispatcher("bounded2", MailboxDefinition::bounded(2, 5));
+  executor.set_dispatch_settings(settings);
+
+  let owner = executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded2"), None).unwrap();
+  let watchee_a = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let watchee_b = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+
+  let target_for_subscriber = owner.clone();
+  let reentrant_filler = executor.function_ref("reentrantFiller", move |_: &ActorRef, message: Message| {
+    if let Some(dead) = message.downcast_ref::<DeadLetter>() {
+      if dead.message().downcast_ref::<&'static str>() == Some(&"overflow-trigger") {
+        target_for_subscriber.tell("filler", target_for_subscriber.clone());
+      }
+    }
+  });
+  bus.subscribe(Some(reentrant_filler), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
+
+  let suppressed: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
+  let suppressed_sink = Arc::clone(&suppressed);
+  let suppressed_collector = executor.function_ref("suppressedCollector", move |_: &ActorRef, message: Message| {
+    if let Some(dead) = message.downcast_ref::<SuppressedDeadLetter>() {
+      if let Some(notice) = dead.message().downcast_ref::<Terminated>() {
+        suppressed_sink.lock().unwrap().push(notice.target().clone());
+      }
+    }
+  });
+  bus.subscribe(Some(suppressed_collector), EventClass::of::<SuppressedDeadLetter>()).expect("subscribe suppressed");
+
+  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  let notice_a = Terminated::new(watchee_a.clone(), true, false);
+  let notice_b = Terminated::new(watchee_b.clone(), true, false);
+  executor.stash(owner.clone(), 1, Message::new("overflow-trigger"), owner.clone());
+  executor.stash(owner.clone(), 2, Message::new(notice_a), watchee_a.clone());
+  executor.stash(owner.clone(), 3, Message::new(notice_b), watchee_b.clone());
+
+  executor.unstash_all(&owner, &mut death_watch);
+
+  assert_eq!(executor.queued_notices, 1, "only the accepted Terminated must increment queued_notices");
+  assert!(
+    death_watch.take_terminated(&watchee_b.watch_key()).is_some(),
+    "accepted Terminated(watchee_b) must be queued in death_watch"
+  );
+  assert!(
+    death_watch.take_terminated(&watchee_a.watch_key()).is_none(),
+    "refused Terminated(watchee_a) must not be queued in death_watch"
+  );
+  assert_eq!(
+    *suppressed.lock().unwrap(),
+    std::vec![watchee_a],
+    "refused Terminated(watchee_a) must be routed to SuppressedDeadLetter"
+  );
+  assert_eq!(executor.entry(&owner).unwrap().mailbox.number_of_messages(), 2);
+}
+
+#[test]
 fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_underflowing() {
   let mut executor = death_watch_executor();
   let watcher_batch = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
