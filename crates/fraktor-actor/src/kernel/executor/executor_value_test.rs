@@ -5675,6 +5675,77 @@ mod actor_creation_configuration {
   }
 
   #[test]
+  fn weak_anonymous_child_returns_configuration_error_for_unknown_dispatcher() {
+    assert_weak_anonymous_configuration_refusal("missing-dispatcher", |props, id| props.with_dispatcher(id));
+  }
+
+  #[test]
+  fn weak_anonymous_child_returns_configuration_error_for_unknown_mailbox() {
+    assert_weak_anonymous_configuration_refusal("missing-mailbox", |props, id| props.with_mailbox(id));
+  }
+
+  struct CountStarts(Arc<Mutex<usize>>);
+
+  impl Actor for CountStarts {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+
+    fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+      *self.0.lock().unwrap() += 1;
+    }
+  }
+
+  fn assert_weak_anonymous_configuration_refusal(id: &str, configure: fn(Props, &str) -> Props) {
+    let mut system = ActorSystem::new("WeakAnonymousConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    let parent = system.function_ref("parent", |_, _| {});
+    let weak = system.downgrade();
+    let (actor_count, top_level_name_count) = Executor::lend(system.executor_for_test(), |executor| {
+      assert!(executor.parent_entry(&parent).is_none());
+      assert!(executor.manual.is_empty());
+      (executor.actors.len(), executor.user_children.len())
+    });
+
+    let rejected_starts = Arc::new(Mutex::new(0));
+    let invalid = configure(
+      Props::new({
+        let starts = Arc::clone(&rejected_starts);
+        move || CountStarts(Arc::clone(&starts))
+      }),
+      id,
+    );
+    let spawn = |props| weak.try_spawn_child(&parent, props, None, SupervisorStrategy::default_strategy());
+    // Inspect the refusal and run the valid control even if the call unwinds.
+    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
+
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert!(executor.parent_entry(&parent).is_none(), "refusal registered the parent or reserved a child name");
+      assert_eq!(executor.user_children.len(), top_level_name_count, "refusal reserved a top-level name");
+      assert_no_actor_scheduled(executor, actor_count);
+    });
+
+    let accepted_starts = Arc::new(Mutex::new(0));
+    let accepted = spawn(Props::new({
+      let starts = Arc::clone(&accepted_starts);
+      move || CountStarts(Arc::clone(&starts))
+    }))
+    .expect("valid anonymous creation succeeds after refusal");
+    assert_eq!(accepted.path().parent(), parent.path());
+    assert!(accepted.path().name().starts_with('$'));
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.children_of(&parent), [accepted.clone()]);
+      assert!(executor.entry(&accepted).unwrap().mailbox.has_system_messages(), "success must queue Create");
+    });
+
+    system.run_until_idle();
+    assert_eq!(*rejected_starts.lock().unwrap(), 0);
+    assert_eq!(*accepted_starts.lock().unwrap(), 1);
+
+    match rejected.expect("try_spawn_child must return a configuration error to its caller without panicking") {
+      | Err(ActorCreationError::Configuration(error)) => assert!(error.to_string().contains(id), "{error}"),
+      | other => panic!("expected a configuration error for {id}, got {other:?}"),
+    }
+  }
+
+  #[test]
   fn context_configuration_refusal_leaves_no_child_or_create_and_retry_inherits_strategy() {
     let mut system = ActorSystem::new("ContextConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     let parent = system.actor_of(Props::empty());
