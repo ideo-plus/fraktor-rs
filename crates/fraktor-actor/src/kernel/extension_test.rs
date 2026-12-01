@@ -26,7 +26,9 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::adaptor::ChannelBoundary;
-use crate::kernel::actor::Props;
+use crate::kernel::actor::{
+  ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException, Props,
+};
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::extension::{Extension, ExtensionError, ExtensionId};
 
@@ -152,6 +154,15 @@ fn named_actor_on_a_terminated_system_returns_terminating() {
   let mut system = new_system();
   system.terminate();
 
-  let error = system.actor_of_named(Props::empty(), "late").expect_err("the system is terminated");
-  assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
+  for error in [
+    system.actor_of_named(Props::empty(), "late").expect_err("the system is terminated"),
+    system.try_actor_of(Props::empty(), Some("late")).expect_err("the system is terminated"),
+    system.try_actor_of(Props::empty(), None).expect_err("the system is terminated"),
+  ] {
+    assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
+    assert!(error.is::<IllegalStateException>());
+    assert!(!error.is::<InvalidActorNameException>());
+    assert!(!error.is::<ConfigurationException>());
+    assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
+  }
 }

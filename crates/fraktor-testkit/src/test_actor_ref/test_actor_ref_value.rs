@@ -346,12 +346,12 @@ impl TestActorRef {
   ///
   /// Panics when the actor stopped before it started.
   fn wait_for_start(&self) {
-    while !self.handle.has_started() && !self.system.is_actor_terminated(&self.actor_ref) {
+    while !self.handle.has_started() && !self.actor_gone() {
       if !self.system.run_one() {
         break;
       }
     }
-    if self.system.is_actor_terminated(&self.actor_ref) && !self.handle.has_started() {
+    if self.actor_gone() && !self.handle.has_started() {
       panic!("the actor at {} failed to start", self.actor_ref.path());
     }
   }
@@ -380,9 +380,10 @@ impl TestActorRef {
 
   /// Returns whether the actor has stopped.
   ///
-  /// Mirrors `TestActorRef.isTerminated`.
+  /// Mirrors `TestActorRef.isTerminated`, which reads `mailbox.isClosed`
+  /// without taking a lock.
   pub fn is_terminated(&self) -> bool {
-    self.system.is_actor_terminated(&self.actor_ref)
+    self.actor_gone()
   }
 
   /// Runs the actor's behaviour once with `message`, outside its
@@ -518,13 +519,18 @@ impl TestActorRef {
     }
   }
 
-  /// Returns whether the actor is gone, by its handle or by the
-  /// system: a system that terminated takes every actor with it, and
-  /// an actor that never started holds no handle mark, so the handle
+  /// Returns whether the actor is gone, by its handle or by its
+  /// mailbox: a system that terminated takes every actor with it and
+  /// closes their mailboxes without marking their handles, and an
+  /// actor that never started holds no handle mark, so the handle
   /// alone would leave a read after `terminate` waiting out the probe
-  /// timeout for a probe that can never be processed.
+  /// timeout for a probe that can never be processed. Reading the
+  /// mailbox never borrows the system, as Pekko's `isTerminated` reads
+  /// `mailbox.isClosed`, so an accessor called from inside an actor,
+  /// or from another thread while the system is lent out, still
+  /// answers.
   fn actor_gone(&self) -> bool {
-    self.handle.is_terminated() || self.system.is_actor_terminated(&self.actor_ref)
+    self.handle.is_terminated() || self.actor_ref.is_mailbox_closed()
   }
 }
 

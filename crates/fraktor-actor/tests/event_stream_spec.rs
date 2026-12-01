@@ -65,7 +65,7 @@ use fraktor_actor::kernel::actor::Logging::{
   Debug, Error, Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized, Warning,
 };
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, UnhandledMessage,
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Props, UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{EventClass, EventStream};
@@ -659,7 +659,7 @@ fn an_event_stream_must_unsubscribe_an_actor_on_its_termination() {
   assert!(!stream.subscribe(Some(target.clone()), EventClass::of::<A>()).expect("the actor is not null"));
 
   let sender = ImplicitSender::self_actor_ref(&spec);
-  target.tell("PoisonPill", sender);
+  target.tell(PoisonPill, sender);
   fish_for_debug_message(&mut a2, &format!("unsubscribing {} from all channels", target.path()));
   fish_for_debug_message(&mut a2, &format!("unwatching {}", target.path()));
 
@@ -681,7 +681,7 @@ fn an_event_stream_must_unsubscribe_the_actor_when_it_subscribes_already_in_term
   let terminated = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   spec.test_kit_mut().watch(&terminated);
   let sender = ImplicitSender::self_actor_ref(&spec);
-  terminated.tell("PoisonPill", sender);
+  terminated.tell(PoisonPill, sender);
   spec.test_kit_mut().expect_msg_terminated(default_timeout());
 
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::any()).expect("the probe is not null"));
