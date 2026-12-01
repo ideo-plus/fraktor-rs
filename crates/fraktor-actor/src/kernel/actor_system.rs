@@ -19,8 +19,10 @@
 mod actor_name_arg;
 mod actor_name_arg_seal;
 mod actor_system_value;
+mod rejected_execution_exception;
 mod weak_actor_system;
 
 pub use actor_name_arg::ActorNameArg;
 pub use actor_system_value::ActorSystem;
+pub use rejected_execution_exception::RejectedExecutionException;
 pub use weak_actor_system::WeakActorSystem;

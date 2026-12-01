@@ -54,6 +54,7 @@ use crate::kernel::{
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
+  actor_system::RejectedExecutionException,
   dispatch::{
     ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
     ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
@@ -367,6 +368,38 @@ enum Decision {
 /// One callback that the executor runs with the handle of a stopped actor.
 type TerminationCallback = Box<dyn Fn(&ActorRef) + Send>;
 
+/// One callback that the executor runs once when the system terminates.
+type SystemTerminationCallback = Box<dyn FnOnce() + Send + 'static>;
+
+/// The system termination callbacks that still accept registrations.
+///
+/// `Some(list)` accepts registrations; `None` is closed, either because the
+/// system has terminated or because the callbacks have started. The only
+/// transition is `Some -> None`, so a callback is taken out at most once.
+struct SystemTerminationCallbacks {
+  pending: Option<Vec<SystemTerminationCallback>>,
+}
+
+impl SystemTerminationCallbacks {
+  fn new() -> Self {
+    Self { pending: Some(Vec::new()) }
+  }
+
+  fn register(&mut self, callback: SystemTerminationCallback) -> Result<(), RejectedExecutionException> {
+    match &mut self.pending {
+      | Some(callbacks) => {
+        callbacks.push(callback);
+        Ok(())
+      },
+      | None => Err(RejectedExecutionException::actor_system_already_terminated()),
+    }
+  }
+
+  fn close_and_take(&mut self) -> Option<Vec<SystemTerminationCallback>> {
+    self.pending.take()
+  }
+}
+
 /// The notice the dead letter listener's handler posts to the shard
 /// boundary when its state machine stops itself.
 ///
@@ -573,6 +606,8 @@ pub(crate) struct Executor {
   event_stream: Option<EventStream>,
   running: Vec<ActorKey>,
   termination_callbacks: Vec<TerminationCallback>,
+  system_termination_callbacks: SystemTerminationCallbacks,
+  drained_system_callbacks: Vec<SystemTerminationCallback>,
   dead_letters: ActorRef,
   dead_letters_shared: Arc<DeadLettersShared>,
   dead_letter_listener: Option<ActorRef>,
@@ -708,6 +743,8 @@ impl Executor {
       event_stream: None,
       running: Vec::new(),
       termination_callbacks: Vec::new(),
+      system_termination_callbacks: SystemTerminationCallbacks::new(),
+      drained_system_callbacks: Vec::new(),
       dead_letters,
       dead_letters_shared,
       dead_letter_listener: None,
@@ -937,6 +974,20 @@ impl Executor {
     F: Fn(&ActorRef) + Send + 'static,
   {
     self.termination_callbacks.push(Box::new(callback));
+  }
+
+  /// Registers `callback` to run once when the system terminates.
+  ///
+  /// The callback is accepted while the system still takes registrations,
+  /// which is until every actor has stopped and the termination callbacks
+  /// start. The system runs the accepted callbacks in the reverse of the
+  /// order they were registered. Once registration is closed, including from
+  /// inside a callback, the call returns a rejection.
+  pub(crate) fn register_system_termination<F>(&mut self, callback: F) -> Result<(), RejectedExecutionException>
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    self.system_termination_callbacks.register(Box::new(callback))
   }
 
   /// Returns the handle that absorbs messages which no actor takes.
@@ -4348,6 +4399,16 @@ impl Executor {
 
   pub(crate) fn stop_all(&mut self) {
     self.terminating_system = false;
+    // Registration closes here, before every route is cut and before the
+    // fatal mark is cleared: the termination callbacks run outside the
+    // borrow that took them, and a fatal unwind, where user code cannot
+    // run again, discards the ones it never started.
+    let pending = self.system_termination_callbacks.close_and_take();
+    if self.fatal {
+      drop(pending);
+    } else if let Some(callbacks) = pending {
+      self.drained_system_callbacks.extend(callbacks);
+    }
     // The lanes of the debug publications still being sent are taken
     // out and their publications are cut here - the recipients a
     // publication still owes are taken out of the slot it shares, so
@@ -4421,6 +4482,7 @@ impl Executor {
     self.fatal = true;
     self.running.clear();
     self.in_run = false;
+    self.drained_system_callbacks.clear();
   }
 
   /// Lends the executor behind `executor` to `work`, the one way the system
@@ -4464,12 +4526,48 @@ impl Executor {
         guard.terminate_system();
       }
     }
-    let mut lent = Lent { executor: &mut guard, returned: false };
-    #[cfg(feature = "test-support")]
-    let _registration = crate::adaptor::LentRegistration::register(executor, lent.executor);
-    let result = work(lent.executor);
-    lent.returned = true;
+    let result = {
+      let mut lent = Lent { executor: &mut guard, returned: false };
+      #[cfg(feature = "test-support")]
+      let registration = crate::adaptor::LentRegistration::register(executor, lent.executor);
+      let result = work(lent.executor);
+      lent.returned = true;
+      #[cfg(feature = "test-support")]
+      drop(registration);
+      result
+    };
+    let callbacks = core::mem::take(&mut guard.drained_system_callbacks);
+    let catcher = guard.catcher.clone();
+    drop(guard);
+    Self::run_system_termination_callbacks(callbacks, catcher);
     result
+  }
+
+  /// Runs the system termination callbacks of `callbacks` in the reverse of
+  /// the order they were registered, outside every borrow of the executor so
+  /// that a callback can reach the system again.
+  ///
+  /// A callback the catcher catches failing does not stop the ones registered
+  /// before it, as Pekko's `Future.andThen` reports a `NonFatal` exception and
+  /// lets the chain go on. Without a catcher the failure reaches the caller.
+  fn run_system_termination_callbacks(
+    callbacks: Vec<SystemTerminationCallback>,
+    catcher: Option<Arc<dyn FailureCatcher>>,
+  ) {
+    for callback in callbacks.into_iter().rev() {
+      match &catcher {
+        | Some(catcher) => {
+          let mut slot = Some(callback);
+          let mut body = move || {
+            if let Some(callback) = slot.take() {
+              callback();
+            }
+          };
+          let _outcome = catcher.run(&mut body);
+        },
+        | None => callback(),
+      }
+    }
   }
 
   /// Runs `work` on the executor behind `executor`, as [`lend`](Self::lend)
@@ -5636,8 +5734,13 @@ struct Lent<'a> {
 impl Drop for Lent<'_> {
   fn drop(&mut self) {
     let executor = &mut *self.executor;
-    if !self.returned && (!executor.running.is_empty() || executor.in_run || executor.terminating_system) {
-      executor.mark_fatal();
+    if !self.returned {
+      // A callback the borrow took out is never left waiting for a later
+      // borrow when the work it was taken in unwinds.
+      executor.drained_system_callbacks.clear();
+      if !executor.running.is_empty() || executor.in_run || executor.terminating_system {
+        executor.mark_fatal();
+      }
     }
   }
 }

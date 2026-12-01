@@ -48,6 +48,7 @@ use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
+use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStream;
@@ -740,6 +741,25 @@ impl ActorSystem {
     if !self.is_terminated() {
       Executor::lend(&self.executor, |executor| executor.terminate_system());
     }
+  }
+
+  /// Registers `callback` to run once when the system terminates.
+  ///
+  /// Mirrors `ActorSystem.registerOnTermination`. The system runs the
+  /// callbacks it has accepted after every actor has stopped, once each, in
+  /// the reverse of the order they were registered. A call made once
+  /// registration has closed - after the system has terminated, or from
+  /// inside a callback - is refused instead of being dropped silently.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`RejectedExecutionException`] when the system has already
+  /// terminated or has begun running its callbacks.
+  pub fn register_on_termination<F>(&self, callback: F) -> Result<(), RejectedExecutionException>
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    Executor::lend(&self.executor, |executor| executor.register_system_termination(callback))
   }
 
   /// Returns whether the system has been terminated.
