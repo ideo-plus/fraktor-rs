@@ -52,8 +52,8 @@ use crate::kernel::{
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings,
-    SharedTrampoline, Terminated, UnhandledMessage,
+    PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook,
+    SchedulerSettings, SharedTrampoline, Terminated, TerminationHook, TerminationHookDone, UnhandledMessage,
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
@@ -469,6 +469,18 @@ struct NonCellWatch {
   message: Option<Message>,
 }
 
+/// The phase of the system guardian: it registers hooks while active, waits for
+/// them while terminating, and has nothing left to do once stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SystemGuardianPhase {
+  /// The user guardian still runs; termination hooks may register.
+  Active,
+  /// The user guardian has ended and the registered hooks are being waited on.
+  Terminating,
+  /// Every hook has finished; the system branch and the root branch may stop.
+  Stopped,
+}
+
 /// The head actor of a pool router.
 ///
 /// Mirrors `org.apache.pekko.routing.RouterActor`: removes terminated routees
@@ -707,6 +719,8 @@ struct ExecutorState {
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
+  system_guardian_phase: SystemGuardianPhase,
+  termination_hooks: Vec<ActorRef>,
   user_guardian_stopping: bool,
   termination_reserved: bool,
   waiting_function_refs: Vec<ActorRef>,
@@ -973,6 +987,8 @@ impl Executor {
       pending_unsubscriber_debug: None,
       debug_lanes: Vec::new(),
       system_guardian_down: false,
+      system_guardian_phase: SystemGuardianPhase::Active,
+      termination_hooks: Vec::new(),
       user_guardian_stopping: false,
       termination_reserved: false,
       waiting_function_refs: Vec::new(),
@@ -2384,20 +2400,32 @@ impl SharedTables {
     }
   }
 
-  /// Marks `guardian` and the guardians that go down with it.
+  /// Marks `guardian` and the guardians that go down with it. When the
+  /// system guardian itself is going down, any registered termination hooks
+  /// are dropped and unwatched so shutdown never stalls waiting on replies
+  /// that a down guardian would route to dead letters.
   fn mark_guardian_down(&self, guardian: &ActorRef) {
-    self.inner.with(|s| {
+    let abandoned_hooks = self.inner.with(|s| {
       if guardian == &self.root_guardian {
         s.root_guardian_down = true;
         s.system_guardian_down = true;
         s.user_guardian_down = true;
+        core::mem::take(&mut s.termination_hooks)
       } else if guardian == &self.system_guardian {
         s.system_guardian_down = true;
         s.user_guardian_down = true;
+        core::mem::take(&mut s.termination_hooks)
       } else {
         s.user_guardian_down = true;
+        Vec::new()
       }
     });
+    if !abandoned_hooks.is_empty() {
+      let system = self.system_guardian.clone();
+      for hook in &abandoned_hooks {
+        self.unwatch(&system, hook);
+      }
+    }
   }
 
   /// Fails `guardian` with `cause_name` and `message`, publishing the
@@ -2427,6 +2455,7 @@ impl SharedTables {
     }
     self.mark_guardian_down(guardian);
     self.stop_user_guardian();
+    self.maybe_finish_system_guardian();
   }
 
   /// Stops `guardian` without an event, as a `PoisonPill` does.
@@ -2436,10 +2465,15 @@ impl SharedTables {
     }
     self.mark_guardian_down(guardian);
     self.stop_user_guardian();
+    self.maybe_finish_system_guardian();
   }
 
-  /// Handles one message addressed to `guardian`, returning whether it was
-  /// handled.
+  /// Handles one message addressed to `guardian`, returning whether it
+  /// was handled: a message for a guardian that is going down goes to
+  /// dead letters, a `Kill` fails the guardian, and a `PoisonPill`
+  /// stops it. A message for the system guardian is handed to its own
+  /// phases: hooks register while the user guardian runs, and the
+  /// guardian waits for them while terminating.
   fn handle_guardian_message(&self, guardian: &ActorRef, message: Message, sender: ActorRef) -> bool {
     if self.guardian_is_down(guardian) {
       self.route_undeliverable(message, sender, guardian.clone());
@@ -2471,7 +2505,154 @@ impl SharedTables {
       }
       return true;
     }
+    if guardian == &self.system_guardian {
+      return self.handle_system_guardian_message(message, sender);
+    }
     false
+  }
+
+  /// Handles one message the system guardian receives, as Pekko's
+  /// `SystemGuardian.receive` and `SystemGuardian.terminating` do: a hook
+  /// registers while the user guardian runs, a hook that dies is forgotten,
+  /// and the terminating guardian waits until every registered hook has
+  /// answered or has stopped.
+  fn handle_system_guardian_message(&self, message: Message, sender: ActorRef) -> bool {
+    let phase = self.inner.with(|s| s.system_guardian_phase);
+    match phase {
+      | SystemGuardianPhase::Active => {
+        if message.is::<RegisterTerminationHook>() {
+          if sender.is_dead_letters() {
+            return false;
+          }
+          if !self.can_register_termination_hook(&sender) {
+            return true;
+          }
+          self.inner.with(|s| {
+            if !s.termination_hooks.contains(&sender) {
+              s.termination_hooks.push(sender.clone());
+            }
+          });
+          let guardian = self.system_guardian.clone();
+          self.watch(&guardian, &sender);
+          return true;
+        }
+        if let Some(terminated) = message.downcast_ref::<Terminated>() {
+          let target = terminated.target().clone();
+          self.remove_termination_hook(&target);
+          return true;
+        }
+        false
+      },
+      | SystemGuardianPhase::Terminating => {
+        if message.is::<TerminationHookDone>() {
+          self.remove_termination_hook(&sender);
+          return true;
+        }
+        if let Some(terminated) = message.downcast_ref::<Terminated>() {
+          let target = terminated.target().clone();
+          self.remove_termination_hook(&target);
+          return true;
+        }
+        false
+      },
+      | SystemGuardianPhase::Stopped => false,
+    }
+  }
+
+  /// Returns whether `sender` is a live actor that can still answer a
+  /// `TerminationHook` or emit a `Terminated` notice.
+  fn can_register_termination_hook(&self, sender: &ActorRef) -> bool {
+    if sender == &self.system_guardian {
+      return false;
+    }
+    if let Some(mailbox) = sender.mailbox_endpoint() {
+      if mailbox.is_closed() {
+        return false;
+      }
+    }
+    if self.is_local(sender) {
+      return self.is_live(sender) || self.is_untold_guardian(sender);
+    }
+    !sender.is_detached()
+  }
+
+  /// Forgets `hook`, whether it answered or died, and stops watching it.
+  fn remove_termination_hook(&self, hook: &ActorRef) {
+    self.inner.with(|s| s.termination_hooks.retain(|registered| registered != hook));
+    let guardian = self.system_guardian.clone();
+    self.unwatch(&guardian, hook);
+  }
+
+  /// Enters the terminating phase once the user branch has ended, notifying
+  /// every registered hook. With no hook registered or with the system
+  /// guardian already going down, the phase becomes stopped at once, as
+  /// Pekko's `stopWhenAllTerminationHooksDone` does.
+  fn begin_system_guardian_terminating(&self) {
+    let hooks = self.inner.with(|s| {
+      if s.system_guardian_down || s.termination_hooks.is_empty() {
+        s.system_guardian_phase = SystemGuardianPhase::Stopped;
+        s.termination_hooks.clear();
+        return Vec::new();
+      }
+      s.system_guardian_phase = SystemGuardianPhase::Terminating;
+      s.termination_hooks.clone()
+    });
+    let guardian = self.system_guardian.clone();
+    for hook in hooks {
+      self.send(guardian.clone(), &hook, Message::new(TerminationHook));
+    }
+  }
+
+  /// Drives the work that is already queued while hooks remain, so a hook that
+  /// flushes through another actor of the system finishes inside a synchronous
+  /// `terminate`. When nothing is left to run it returns, and the phase stays
+  /// terminating: a later `TerminationHookDone` or `Terminated` drives the rest.
+  fn drive_termination_hooks(&self) {
+    while self.inner.with(|s| !s.termination_hooks.is_empty()) {
+      self.fire_due_timers();
+      self.take_one_from_boundary();
+      let Some(task) = self.manual.pop() else {
+        return;
+      };
+      self.run_task(task, None);
+    }
+    self.inner.with(|s| s.system_guardian_phase = SystemGuardianPhase::Stopped);
+  }
+
+  /// Runs the rest after the hooks: stops the default loggers, then the system
+  /// branch, the root branch, and closes every route.
+  fn finish_system_guardian(&self) {
+    let stream = self.inner.with(|s| {
+      s.system_guardian_phase = SystemGuardianPhase::Stopped;
+      s.event_stream.clone()
+    });
+    let loggers = stream.as_ref().map(EventStream::stop_default_loggers).unwrap_or_default();
+    for logger in loggers {
+      self.stop(&logger);
+    }
+    self.inner.with(|s| s.system_guardian_down = true);
+    let system = self.system_guardian.clone();
+    self.drive_branch(&system);
+    self.tell_guardian(&system);
+    self.deliver_pending_notices();
+    self.inner.with(|s| s.root_guardian_down = true);
+    let root = self.root_guardian.clone();
+    self.drive_branch(&root);
+    self.tell_guardian(&root);
+    self.stop_all();
+  }
+
+  /// Takes the stopped phase once the last hook is gone, for a notice that
+  /// arrives outside a `terminate` call.
+  fn maybe_finish_system_guardian(&self) {
+    let ready = self.inner.with(|s| {
+      s.system_guardian_phase == SystemGuardianPhase::Terminating
+        && s.termination_hooks.is_empty()
+        && !s.terminating_system
+    });
+    if ready && !self.is_terminated() {
+      self.finish_system_guardian();
+    }
   }
 
   /// Returns the (mailbox, stash) capacities resolved for `owner` when
@@ -4457,6 +4638,7 @@ impl SharedTables {
     if should_terminate {
       self.terminate_system();
     }
+    self.maybe_finish_system_guardian();
     delivered
   }
 
@@ -4731,38 +4913,45 @@ impl SharedTables {
     if self.is_terminated() {
       return;
     }
-    let (already, listener, stream) = self.inner.with(|s| {
+    let (already, phase, listener, stream) = self.inner.with(|s| {
       if s.terminating_system {
-        return (true, None, None);
+        return (true, s.system_guardian_phase, None, None);
       }
       s.terminating_system = true;
-      (false, s.dead_letter_listener.take(), s.event_stream.clone())
+      let phase = s.system_guardian_phase;
+      if phase == SystemGuardianPhase::Active {
+        (false, phase, s.dead_letter_listener.take(), s.event_stream.clone())
+      } else {
+        (false, phase, None, None)
+      }
     });
     if already {
       return;
     }
-    if let Some(listener) = listener {
-      if let Some(stream) = stream {
-        stream.unsubscribe_all(Some(listener.clone())).ok();
+    if phase == SystemGuardianPhase::Active {
+      if let Some(listener) = listener {
+        // Unsubscribe before the branches run, so the messages the stop
+        // dead-letters below neither log nor make new dead letters, and then
+        // stop the listener itself (Pekko unsubscribes in its `postStop`).
+        if let Some(stream) = stream {
+          stream.unsubscribe_all(Some(listener.clone())).ok();
+        }
+        self.stop(&listener);
       }
-      self.stop(&listener);
+      self.inner.with(|s| s.user_guardian_down = true);
+      let user = self.user_guardian.clone();
+      self.drive_branch(&user);
+      self.tell_guardian(&user);
+      self.deliver_pending_notices();
+      self.begin_system_guardian_terminating();
     }
-    self.inner.with(|s| s.user_guardian_down = true);
-    let user = self.user_guardian.clone();
-    self.drive_branch(&user);
-    self.tell_guardian(&user);
-    self.deliver_pending_notices();
-    self.inner.with(|s| s.system_guardian_down = true);
-    let system = self.system_guardian.clone();
-    self.drive_branch(&system);
-    self.tell_guardian(&system);
-    self.deliver_pending_notices();
-    self.inner.with(|s| s.root_guardian_down = true);
-    let root = self.root_guardian.clone();
-    self.drive_branch(&root);
-    self.tell_guardian(&root);
+    if self.inner.with(|s| s.system_guardian_phase) == SystemGuardianPhase::Terminating {
+      self.drive_termination_hooks();
+    }
+    if self.inner.with(|s| s.system_guardian_phase) == SystemGuardianPhase::Stopped {
+      self.finish_system_guardian();
+    }
     self.inner.with(|s| s.terminating_system = false);
-    self.stop_all();
   }
 
   /// Returns whether `path` stands below `guardian`'s path.
@@ -5197,8 +5386,7 @@ impl SharedTables {
       if self.handle_guardian_message(&recipient, message.clone(), sender.clone()) {
         return true;
       }
-      let dead_letters = self.dead_letters.as_ref().clone();
-      self.publish_unhandled(message, dead_letters, recipient);
+      self.publish_unhandled(message, sender, recipient);
       return true;
     }
     self.route_undeliverable(message, sender, recipient);
