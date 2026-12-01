@@ -82,6 +82,7 @@ where
               self.listeners.len(),
               current_state.clone(),
               self.timer_state.clone(),
+              Some(context.fsm_clock_source()),
               context.scheduler_tick_duration(),
             );
             handler(context, &view, &current_state, &next_state);
