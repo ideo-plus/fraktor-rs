@@ -118,9 +118,10 @@ impl EventStream {
   /// Mirrors `EventStream(sys, debug)`: `debug` decides whether the stream
   /// publishes a debug event for the life cycle of its subscribers. The stream
   /// starts with `Error`, `Warning`, `Info`, and `Debug` declared as subclasses
-  /// of `dyn LogEvent`, so subscribing once to `EventClass::of::<dyn
-  /// LogEvent>()` receives every log event of the stream. A stream owned by a
-  /// system and one made directly both get these links, and clones share them.
+  /// of `dyn LogEvent`. A subscription to `EventClass::of::<dyn LogEvent>()`
+  /// receives those four types and any additional child types you explicitly
+  /// register with [`Self::declare_subclass`]. A stream owned by a system and
+  /// one made directly both get these links, and clones share them.
   pub fn new(system: WeakActorSystem, debug: bool) -> Self {
     // The boundary is taken once, here: the handle the system was
     // created with holds it in weak form, so taking it never borrows

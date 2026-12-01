@@ -3511,10 +3511,10 @@ nodes:
     module: actor-tests
     class: LoggingAdapterTest
     test_cases_approx: 4
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: ログのイベント全体を1つの型で購読する口が無く、4つの具体的な型を1つずつ購読している（#432）
+    reason: null
   needs:
     testkit: ['test-kit', 'expect-msg']
     premise_flags: []
@@ -3525,23 +3525,18 @@ nodes:
     coverage: approx
   cases:
     total: 4
-    ported: 1
-    passing: 1
+    ported: 4
+    passing: 4
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/logging_adapter_test.rs
     tests_not_counted:
-    - test: must_format_message
-      kind: deferred
-      reason: "#432 ログイベント全体の購読を具体型ごとの購読で代用している。"
-    - test: must_call_mdc_for_every_log
-      kind: deferred
-      reason: "#432 ログイベント全体の購読を具体型ごとの購読で代用している。"
-    - test: must_support_mdc_null
-      kind: deferred
-      reason: "#432 ログイベント全体の購読を具体型ごとの購読で代用している。"
+    - test: log_event_subscription_routes_only_matching_concrete_events
+      kind: auxiliary
+      reason: "#432 直接生成した EventStream で親購読・解除・復元と配送の重複がないことを確認する原典外の回帰試験"
   goal: G0issue110
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/event/LoggingReceiveSpec.scala
   name: actor-tests:LoggingReceiveSpec
   kind: test
