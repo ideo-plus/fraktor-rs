@@ -2220,12 +2220,7 @@ impl SharedTables {
 
   /// Verifies the configuration of a creation at `path`, in Pekko's
   /// order: the dispatcher, then the mailbox.
-  fn verify_configuration(
-    &self,
-    props: &Props,
-    path: &ActorPath,
-    system_router_head: bool,
-  ) -> Result<(), ConfigurationException> {
+  fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
     self.inner.with(|s| {
       let routee = props.dispatcher();
       let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
@@ -2256,22 +2251,16 @@ impl SharedTables {
             },
           }
           let head = router.router_dispatcher.as_deref();
-          let head_dispatcher = Self::effective_dispatcher(head);
-          let head_lookup = if system_router_head {
-            Self::lookup_dispatcher_in(s, head)
-          } else {
-            Self::resolve_dispatcher_id_in(s, head_dispatcher)
-          };
-          let resolved_head = match head_lookup {
+          let resolved_head = match Self::lookup_dispatcher_in(s, head) {
             | DispatcherLookup::Configured(resolved) => resolved,
             | DispatcherLookup::Undefined => {
-              let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
               return Err(ConfigurationException::new(alloc::format!(
                 "Dispatcher [{head_name}] not configured for router of {path}"
               )));
             },
             | DispatcherLookup::Broken(error) => {
-              let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
               return Err(Self::configuration_problem(path, head_name, mailbox_name, error.to_string()));
             },
           };
@@ -2509,7 +2498,7 @@ impl SharedTables {
     if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
-    self.verify_configuration(&props, &path, true)?;
+    self.verify_configuration(&props, &path)?;
     if props.router().is_some() {
       return self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), false, name.is_some());
     }
@@ -2535,11 +2524,14 @@ impl SharedTables {
     assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
     self.assert_running();
     let path = parent.path().with_child("$generated");
-    self.verify_configuration(&props, &path, false).unwrap_or_else(|error| panic!("{error}"));
+    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
     self.spawn_child_with_origin(parent, props, name, strategy, false)
   }
 
   /// Starts a child, recording whether its strategy is inherited from `parent`.
+  ///
+  /// A router child starts only its minimal head, built the same way
+  /// [`try_spawn_user`](Self::try_spawn_user) builds a top-level one.
   fn spawn_child_with_origin(
     &self,
     parent: &ActorRef,
@@ -2573,11 +2565,7 @@ impl SharedTables {
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
-    let head_dispatcher = match (&parent, router_config.router_dispatcher.as_deref()) {
-      | (Some(_), Some("")) => props.dispatcher().unwrap_or(DEFAULT_DISPATCHER_ID),
-      | (_, Some(name)) => name,
-      | (_, None) => DEFAULT_DISPATCHER_ID,
-    };
+    let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let head_props = Props::new(|| RouterHeadActor { routed: None }).with_dispatcher(head_dispatcher);
       return self.try_spawn_at(
@@ -2875,7 +2863,7 @@ impl SharedTables {
       return Err(InvalidActorNameException::name_taken(name).into());
     }
     if !configuration_checked {
-      self.verify_configuration(&props, &parent.path().with_child(name), false)?;
+      self.verify_configuration(&props, &parent.path().with_child(name))?;
     }
     self.require_restart_clock(&strategy);
     let path = parent.path().with_child(name);
@@ -2941,11 +2929,11 @@ impl SharedTables {
     }
     let child = match name {
       | Some(name) => {
-        self.verify_configuration(&props, &parent.path().with_child(name), false)?;
+        self.verify_configuration(&props, &parent.path().with_child(name))?;
         self.spawn_named_child_with_strategy(parent, props, name, strategy)?
       },
       | None => {
-        self.verify_configuration(&props, &parent.path().with_child("$generated"), false)?;
+        self.verify_configuration(&props, &parent.path().with_child("$generated"))?;
         self.spawn_child_with_origin(parent, props, None, strategy, false)
       },
     };
@@ -2986,7 +2974,7 @@ impl SharedTables {
       if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
         return Err(InvalidActorNameException::name_taken(&label).into());
       }
-      self.verify_configuration(&props, &path, false)?;
+      self.verify_configuration(&props, &path)?;
       handle.set_dispatcher_kind(dispatcher_kind);
       handle.set_dead_letters(self.dead_letters());
       let child = self.try_spawn_at(
@@ -3057,7 +3045,7 @@ impl SharedTables {
       | Some(name) => parent.path().with_child(name),
       | None => parent.path().with_child("$generated"),
     };
-    self.verify_configuration(&props, &path, false)?;
+    self.verify_configuration(&props, &path)?;
     handle.set_dispatcher_kind(dispatcher_kind);
     handle.set_dead_letters(self.dead_letters());
     let label = match name {

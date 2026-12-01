@@ -6392,7 +6392,7 @@ mod actor_creation_configuration {
   }
 
   #[test]
-  fn context_router_head_keeps_accepting_broken_empty_aliases() {
+  fn context_router_head_refuses_broken_empty_aliases_and_uses_valid_empty_alias_capacities() {
     for (alias, mut settings) in broken_empty_router_aliases() {
       settings.define_dispatcher("routee", MailboxDefinition::bounded(7, 9));
       let mut system = system_with_dispatch_settings(settings);
@@ -6401,12 +6401,33 @@ mod actor_creation_configuration {
       Executor::lend(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
         let mut local = crate::kernel::executor::CellLocalState::unlimited();
-        let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local)
-          .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee"), "router")
-          .unwrap_or_else(|error| panic!("{alias}: context head should be accepted: {error}"));
-        assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(7), CapacityLimit::from_count(9)));
+        let mut context = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local);
+        let refused = context.actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee"), "router");
+        assert!(
+          matches!(refused, Err(ActorCreationError::Configuration(_))),
+          "{alias}: context head should refuse the broken empty alias, got {refused:?}"
+        );
+        assert!(context.child("router").is_none(), "{alias}: refusal must not reserve the child name");
+        assert!(
+          context.actor_of(router_with_dispatcher(None).with_dispatcher("routee"), "router").is_ok(),
+          "{alias}: valid same-name retry must succeed"
+        );
       });
     }
+
+    let mut settings = router_capacity_settings();
+    settings.alias_dispatcher("", "head").alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default");
+    let mut system = system_with_dispatch_settings(settings);
+    let parent = system.actor_of(Props::empty().with_dispatcher("head"));
+    system.run_until_idle();
+    Executor::lend(system.executor_for_test(), |executor| {
+      let mut stack = BehaviorStack::new();
+      let mut local = crate::kernel::executor::CellLocalState::unlimited();
+      let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local)
+        .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee").with_mailbox("routee-mailbox"), "router")
+        .expect("valid empty head alias takes precedence over the broken default");
+      assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
+    });
   }
 
   #[test]
