@@ -269,15 +269,16 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
   let detached = executor.stopped_noop_ref(&old);
   assert_eq!(detached, old);
   executor.watch(&watcher, &detached);
+  executor.run_until_idle();
 
-  assert_eq!(executor.watchers.len(), 1);
-  executor.notify_watchers(&old, true, false);
-  assert!(executor.pending_terminations.is_empty());
-  assert_eq!(executor.watchers.len(), 1);
-  assert!(executor.watchers[0].1.is_detached());
+  assert!(executor.is_watching(&watcher, &detached));
+  executor.notify_non_cell_watchers(&old, true, false);
+  assert_eq!(executor.queued_notices, 0);
+  assert!(executor.is_watching(&watcher, &detached));
 
   executor.unwatch(&watcher, &detached);
-  assert!(executor.watchers.is_empty());
+  executor.run_until_idle();
+  assert!(!executor.is_watching(&watcher, &detached));
 }
 
 fn deliver_subscription_notice(
@@ -305,9 +306,9 @@ fn stale_unregister_preserves_a_live_subscription_watch() {
   bus.subscribe(Some(target.clone()), crate::kernel::event::EventClass::of::<i32>()).unwrap();
   deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
   let pair = (watcher.clone(), target.clone());
-  assert!(executor.watchers.contains(&pair));
+  assert!(executor.is_watching(&pair.0, &pair.1));
   deliver_subscription_notice(&mut executor, &watcher, &target, false, &bus);
-  assert!(executor.watchers.contains(&pair));
+  assert!(executor.is_watching(&pair.0, &pair.1));
 }
 
 #[test]
@@ -319,9 +320,9 @@ fn stale_register_does_not_watch_a_live_actor_without_channels() {
   executor.watch(&watcher, &target);
   let pair = (watcher.clone(), target.clone());
   deliver_subscription_notice(&mut executor, &watcher, &target, false, &bus);
-  assert!(!executor.watchers.contains(&pair));
+  assert!(!executor.is_watching(&pair.0, &pair.1));
   deliver_subscription_notice(&mut executor, &watcher, &target, true, &bus);
-  assert!(!executor.watchers.contains(&pair));
+  assert!(!executor.is_watching(&pair.0, &pair.1));
 }
 
 struct TerminationRecorder(Arc<Mutex<Vec<ActorRef>>>);
@@ -1070,7 +1071,8 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
 
   assert!(again.is_err());
   executor.stash(owner.clone(), 2, Message::new("b"), sender.clone());
-  executor.unstash_all(&owner);
+  let mut death_watch = crate::kernel::executor::DeathWatch::new();
+  executor.unstash_all(&owner, &mut death_watch);
   executor.stash(owner.clone(), 2, Message::new("b"), sender);
   assert_eq!(executor.actors[&owner.key()].stash.len(), 1);
 }
@@ -4368,7 +4370,13 @@ mod stage4a {
         // This notice is ignored: x cannot be its own child. It is sent
         // while x processes g's notice, so it stays in the new mailbox batch
         // and must still be queued when the stashed Recreate runs.
-        mailbox.system_enqueue(SystemMessage::ChildTerminated { child: context.self_ref() }).unwrap();
+        mailbox
+          .system_enqueue(SystemMessage::DeathWatchNotification {
+            actor: context.self_ref(),
+            existence_confirmed: true,
+            address_terminated: false,
+          })
+          .unwrap();
         panic!("x fails in post_restart");
       }
       if mailbox.has_system_messages() {
@@ -4802,6 +4810,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor::DeadLetterSettings;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
+  use crate::kernel::actor::Terminated;
   use crate::kernel::actor_path::ActorPath;
   use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::dispatch::Mailbox;
@@ -4827,7 +4836,9 @@ mod closed_mailbox_system_messages {
     Recreate,
     Failed,
     Terminate,
-    ChildTerminated,
+    Watch,
+    Unwatch,
+    DeathWatchNotification,
   }
 
   fn kind_of(message: &SystemMessage) -> Kind {
@@ -4838,7 +4849,9 @@ mod closed_mailbox_system_messages {
       | SystemMessage::Recreate { .. } => Kind::Recreate,
       | SystemMessage::Failed(_) => Kind::Failed,
       | SystemMessage::Terminate => Kind::Terminate,
-      | SystemMessage::ChildTerminated { .. } => Kind::ChildTerminated,
+      | SystemMessage::Watch { .. } => Kind::Watch,
+      | SystemMessage::Unwatch { .. } => Kind::Unwatch,
+      | SystemMessage::DeathWatchNotification { .. } => Kind::DeathWatchNotification,
     }
   }
 
@@ -4933,30 +4946,41 @@ mod closed_mailbox_system_messages {
     assert_eq!(dead.recipient(), &target);
   }
 
-  // Issue #297: `Terminate` and `ChildTerminated` for a closed mailbox are
-  // suppressed, and the dead letter listener does not count them.
+  // Issue #297: `Terminate` and `DeathWatchNotification` for a closed
+  // mailbox are suppressed, and the dead letter listener does not count them.
   //
-  // `ChildTerminated` is the port's own kind, and the commander decided it is
-  // suppressed too (design section 6, decision 5).
+  // `DeathWatchNotification` is the kind Pekko suppresses, and the commander
+  // decided it is suppressed too (design section 6, decision 5).
   #[test]
-  fn terminate_and_child_terminated_for_a_closed_mailbox_are_suppressed() {
+  fn terminate_and_death_watch_notification_for_a_closed_mailbox_are_suppressed() {
     let (mut executor, _bus, reports) = executor_with_reports();
     let (target, _held) = actor_with_a_closed_mailbox(&mut executor);
     let (child, _held) = actor_with_a_closed_mailbox(&mut executor);
     let dead_letters = executor.dead_letters();
 
     executor.send_system(&target, SystemMessage::Terminate);
-    executor.send_system(&target, SystemMessage::ChildTerminated { child: child.clone() });
+    executor.send_system(
+      &target,
+      SystemMessage::DeathWatchNotification {
+        actor: child.clone(),
+        existence_confirmed: true,
+        address_terminated: false,
+      },
+    );
 
     executor.send_system(&target, SystemMessage::Resume { cause: None });
 
     let seen = reports.lock().unwrap();
     assert_eq!(seen.len(), 3);
     let terminate = AnyDeadLetter::from_message(&seen[0]).expect("a published Terminate");
-    let terminated_child = AnyDeadLetter::from_message(&seen[1]).expect("a published ChildTerminated");
+    let terminated_child = AnyDeadLetter::from_message(&seen[1]).expect("a published notice");
     assert!(matches!(terminate.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)));
-    assert!(matches!(terminated_child.message().downcast_ref::<SystemMessage>(),
-      Some(SystemMessage::ChildTerminated { child: reported }) if reported == &child));
+    // A notice for a mailbox that has closed is published as the
+    // `Terminated` itself, whose payload the dead letter rules suppress.
+    assert!(
+      terminated_child.message().downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &child),
+      "the notice is published as the Terminated it carries"
+    );
 
     let mut listener = DeadLetterListener::new(DeadLetterSettings::defaults(), dead_letters.clone());
     let is_suppressed = |m: &Message| executor.dead_letters_shared.is_suppressed(m);
@@ -5828,14 +5852,17 @@ mod actor_creation_configuration {
         | "weak_none" => weak.try_spawn_child(&parent, props, None, strategy),
         | "context_named" => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
-          ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, "candidate")
+          let mut death_watch = crate::kernel::executor::DeathWatch::new();
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch)
+            .actor_of(props, "candidate")
         }),
         #[cfg(feature = "test-support")]
         | "weak_test_actor" => weak.try_spawn_test_actor(Some(&parent), props, Some("candidate"), handle.clone()),
         #[cfg(feature = "test-support")]
         | "context_test_actor" => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
-          ActorContext::new(&parent, parent.clone(), executor, &mut stack).try_spawn_test_actor(
+          let mut death_watch = crate::kernel::executor::DeathWatch::new();
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch).try_spawn_test_actor(
             Some(&parent),
             props,
             Some("candidate"),
@@ -6052,7 +6079,8 @@ mod actor_creation_configuration {
       system.run_until_idle();
       Executor::lend(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
-        let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack)
+        let mut death_watch = crate::kernel::executor::DeathWatch::new();
+        let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch)
           .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee"), "router")
           .unwrap_or_else(|error| panic!("{alias}: context head should be accepted: {error}"));
         assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(7), CapacityLimit::from_count(9)));
@@ -6073,7 +6101,9 @@ mod actor_creation_configuration {
       system.run_until_idle();
       Executor::lend(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
-        let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, "router");
+        let mut death_watch = crate::kernel::executor::DeathWatch::new();
+        let result =
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch).actor_of(props, "router");
         assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{alias}: {result:?}");
       });
     }
@@ -6131,14 +6161,17 @@ mod actor_creation_configuration {
       let name = "candidate";
       let actor_count = executor.actors.len();
       let mut stack = BehaviorStack::new();
+      let mut death_watch = crate::kernel::executor::DeathWatch::new();
       let props = Props::empty().with_dispatcher("missing-dispatcher");
-      let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, name);
+      let result =
+        ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch).actor_of(props, name);
       assert!(executor.child_of(&parent, name).is_none(), "configuration refusal registered a child");
       assert_no_actor_scheduled(executor, actor_count);
       assert!(result.is_err(), "{result:?}");
 
-      let child =
-        ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(Props::empty(), name).unwrap();
+      let child = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch)
+        .actor_of(Props::empty(), name)
+        .unwrap();
       let parent_entry = executor.parent_entry(&parent).unwrap();
       assert_eq!(parent_entry.children.len(), 1);
       assert_eq!(parent_entry.children[0].child, child);

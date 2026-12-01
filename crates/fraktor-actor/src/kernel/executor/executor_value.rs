@@ -60,7 +60,7 @@ use crate::kernel::{
     UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus},
-  executor::{ActorCell, ArrivalNotice, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
+  executor::{ActorCell, ArrivalNotice, DeathWatch, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
   message::{Envelope, Message},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, SpinLockFactory, Weak},
@@ -380,11 +380,12 @@ struct StopDeadLetterListener {
   generation: u64,
 }
 
-/// A DeathWatch notice that can still be cancelled before local delivery.
-struct PendingTermination {
+/// A DeathWatch registration of a watcher without a cell (a function
+/// reference, a test actor, or a guardian's unsubscriber).
+struct NonCellWatch {
   watcher: ActorRef,
-  notice: Terminated,
-  custom: Option<Message>,
+  watchee: ActorRef,
+  message: Option<Message>,
 }
 
 /// The head of a minimal router: it has no routees and routes nothing,
@@ -564,8 +565,16 @@ pub(crate) struct Executor {
   in_run: bool,
   fatal: bool,
   root: ActorPath,
-  watchers: Vec<(ActorRef, ActorRef)>,
-  pending_terminations: Vec<Arc<PendingTermination>>,
+  /// The registrations of watchers without a cell: their `watching` table.
+  non_cell_watching: Vec<NonCellWatch>,
+  /// The watchers of a watched actor without a cell: its `watched_by` table.
+  non_cell_watched_by: Vec<(ActorRef, ActorRef)>,
+  /// The `Terminated` notices already queued for a local watcher, counted so
+  /// the system termination can deliver them before the next branch stops.
+  queued_notices: usize,
+  /// The `DeathWatchNotification`s still on their way to a local cell
+  /// watcher, counted so the system termination waits for them.
+  pending_dwms: usize,
   function_refs: Vec<ActorRef>,
   owned_function_keys: alloc::collections::BTreeSet<(u64, u32)>,
   catcher: Option<Arc<dyn FailureCatcher>>,
@@ -601,7 +610,6 @@ pub(crate) struct Executor {
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
   dispatchers: Dispatchers,
-  watch_messages: Vec<(ActorRef, ActorRef, Message)>,
   user_children: BTreeMap<String, ActorRef>,
   not_influence_receive_timeout: BTreeSet<core::any::TypeId>,
   self_handle: Option<Weak<spin::Mutex<Executor>>>,
@@ -699,8 +707,10 @@ impl Executor {
       in_run: false,
       fatal: false,
       root,
-      watchers: Vec::new(),
-      pending_terminations: Vec::new(),
+      non_cell_watching: Vec::new(),
+      non_cell_watched_by: Vec::new(),
+      queued_notices: 0,
+      pending_dwms: 0,
       function_refs: Vec::new(),
       owned_function_keys: alloc::collections::BTreeSet::new(),
       catcher: None,
@@ -736,7 +746,6 @@ impl Executor {
       waiting_function_refs: Vec::new(),
       terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
-      watch_messages: Vec::new(),
       user_children: BTreeMap::new(),
       not_influence_receive_timeout: BTreeSet::new(),
       self_handle: None,
@@ -833,22 +842,159 @@ impl Executor {
   /// a target without a mailbox has nowhere to route it from and the
   /// message is dropped.
   fn send_system(&mut self, target: &ActorRef, message: SystemMessage) {
-    let mailbox = self.entry(target).map(|entry| Arc::clone(&entry.mailbox));
-    if let Some(mailbox) = mailbox {
-      #[cfg(all(test, feature = "std"))]
-      tests::record_system_send(target, &message);
-      if let Err(message) = Mailbox::system_send(&mailbox, message) {
-        self.route_closed_system_message(message, target.clone());
+    self.send_system_message(target, message);
+  }
+
+  /// Sends one system message to the actor or reference `target`.
+  ///
+  /// A local mailbox is reached without looking the actor up, so a message
+  /// for an actor whose entry is already gone still meets its closed mailbox
+  /// and is answered as Pekko's closed mailbox answers it. Any other target
+  /// is reached through the dispatch table of the non-cell references.
+  pub(crate) fn send_system_message(&mut self, target: &ActorRef, message: SystemMessage) {
+    if self.is_local(target) {
+      if let Some(mailbox) = target.mailbox_endpoint() {
+        #[cfg(all(test, feature = "std"))]
+        tests::record_system_send(target, &message);
+        let mailbox = Arc::clone(mailbox);
+        let counted = matches!(&message, SystemMessage::DeathWatchNotification { .. }) && !mailbox.is_closed();
+        if let Err(message) = Mailbox::system_send(&mailbox, message) {
+          self.route_closed_system_message(message, target.clone());
+        } else if counted {
+          self.pending_dwms += 1;
+        }
+        return;
       }
+    }
+    self.route_non_cell_system_message(target, message);
+  }
+
+  /// Routes a system message whose delivery met a closed mailbox.
+  ///
+  /// Mirrors the dead letter mailbox's `systemEnqueue`: a `Watch` answers
+  /// the watcher with a `DeathWatchNotification` that reports the target as
+  /// not existing, an `Unwatch` is silent, and every other kind follows the
+  /// dead letter rules.
+  fn route_closed_system_message(&mut self, message: SystemMessage, recipient: ActorRef) {
+    match message {
+      | SystemMessage::Watch { watchee, watcher } => {
+        if watchee != self.dead_letters && watcher != self.dead_letters {
+          self.send_system_message(
+            &watcher,
+            SystemMessage::DeathWatchNotification {
+              actor: watchee,
+              existence_confirmed: false,
+              address_terminated: false,
+            },
+          );
+        }
+      },
+      | SystemMessage::Unwatch { .. } => {},
+      | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
+        // A notice for a watcher that has already stopped is published as
+        // the `Terminated` itself, which the dead letter rules suppress: the
+        // internal system message never surfaces as a dead letter's payload.
+        let notice = Terminated::new(actor, existence_confirmed, address_terminated);
+        self.route_undeliverable(Message::new(notice), recipient.clone(), recipient);
+      },
+      | other => {
+        let dead_letters = self.dead_letters.clone();
+        self.dead_letters_shared.route_system_undeliverable(other, recipient, &dead_letters);
+      },
     }
   }
 
-  /// Routes a system message whose delivery met a closed mailbox to dead
-  /// letters, through the one place that decides how such a message is
-  /// reported.
-  fn route_closed_system_message(&mut self, message: SystemMessage, recipient: ActorRef) {
-    let dead_letters = self.dead_letters.clone();
-    self.dead_letters_shared.route_system_undeliverable(message, recipient, &dead_letters);
+  /// Routes a system message addressed to a target without a local mailbox.
+  fn route_non_cell_system_message(&mut self, target: &ActorRef, message: SystemMessage) {
+    match message {
+      | SystemMessage::Watch { watchee, watcher } => self.non_cell_add_watcher(target, watchee, watcher),
+      | SystemMessage::Unwatch { watchee, watcher } => self.non_cell_rem_watcher(target, watchee, watcher),
+      | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
+        self.deliver_non_cell_notice(target, &actor, existence_confirmed, address_terminated);
+      },
+      | other => {
+        let dead_letters = self.dead_letters.clone();
+        self.dead_letters_shared.route_system_undeliverable(other, target.clone(), &dead_letters);
+      },
+    }
+  }
+
+  /// Handles a `Watch` for a target without a local mailbox.
+  ///
+  /// Mirrors `EmptyLocalActorRef.sendSystemMessage`: dead letters never
+  /// answer, a detached no-op reference does nothing, a live function
+  /// reference or an untold guardian remembers its watcher, and everything
+  /// else (a stopped function reference, a told guardian, a reference of
+  /// another system, the reply address of an `ask`) is answered at once with
+  /// `existence_confirmed = false`.
+  fn non_cell_add_watcher(&mut self, target: &ActorRef, watchee: ActorRef, watcher: ActorRef) {
+    if watchee == self.dead_letters {
+      return;
+    }
+    if target.is_detached() {
+      return;
+    }
+    let live_function = self.function_refs.contains(target) || self.waiting_function_refs.contains(target);
+    if live_function || self.is_untold_guardian(target) {
+      if watchee != watcher
+        && !self
+          .non_cell_watched_by
+          .iter()
+          .any(|(held, held_watcher)| Self::same_watch_target(held, &watchee) && held_watcher == &watcher)
+      {
+        self.non_cell_watched_by.push((watchee, watcher));
+      }
+    } else if watcher != self.dead_letters {
+      self.send_system_message(
+        &watcher,
+        SystemMessage::DeathWatchNotification { actor: watchee, existence_confirmed: false, address_terminated: false },
+      );
+    }
+  }
+
+  /// Handles an `Unwatch` for a target without a local mailbox: only a live
+  /// function reference or an untold guardian holds a table to change, and
+  /// every other target ignores the message.
+  fn non_cell_rem_watcher(&mut self, target: &ActorRef, watchee: ActorRef, watcher: ActorRef) {
+    let live_function = self.function_refs.contains(target) || self.waiting_function_refs.contains(target);
+    if live_function || self.is_untold_guardian(target) {
+      self
+        .non_cell_watched_by
+        .retain(|(held, held_watcher)| !(Self::same_watch_target(held, &watchee) && held_watcher == &watcher));
+    }
+  }
+
+  /// Delivers a `DeathWatchNotification` to a watcher without a cell.
+  ///
+  /// A registration made through [`function_ref_watch`](Self::function_ref_watch)
+  /// survives the notice and takes precedence, so a pair registered through
+  /// both tables is told once. A registration made through `watch` is
+  /// consumed. Without a registration the notice is dropped, as Pekko
+  /// drops a `Terminated` for an actor it does not watch.
+  fn deliver_non_cell_notice(
+    &mut self,
+    target: &ActorRef,
+    actor: &ActorRef,
+    existence_confirmed: bool,
+    address_terminated: bool,
+  ) {
+    let through_function_table =
+      self.function_watching.iter().any(|(held, watched)| held == target && Self::same_watch_target(watched, actor));
+    let position = self
+      .non_cell_watching
+      .iter()
+      .position(|entry| &entry.watcher == target && Self::same_watch_target(&entry.watchee, actor));
+    let registration = position.map(|index| self.non_cell_watching.remove(index));
+    let Some(registration) = registration else {
+      return;
+    };
+    if through_function_table {
+      return;
+    }
+    let message = registration
+      .message
+      .unwrap_or_else(|| Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)));
+    target.send_message(message, actor.clone());
   }
 
   /// Installs the trampoline the dead letter routing rules publish
@@ -2841,6 +2987,10 @@ impl Executor {
   }
 
   /// Returns whether `message` is set aside in the state `cell` is in.
+  ///
+  /// `Watch`, `Unwatch`, and `DeathWatchNotification` are never set aside:
+  /// Pekko's versions implement neither `StashWhenFailed` nor
+  /// `StashWhenWaitingForChildren`, so a suspended actor still takes them.
   fn should_stash(&self, cell: &ActorCell, mailbox: &Mailbox<ActorCell>, message: &SystemMessage) -> bool {
     match self.stash_state(cell, mailbox) {
       | 0 => false,
@@ -2864,7 +3014,98 @@ impl Executor {
       | SystemMessage::Recreate { cause } => self.fault_recreate(cell, mailbox, cause),
       | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, failure),
       | SystemMessage::Terminate => self.handle_terminate(cell, mailbox),
-      | SystemMessage::ChildTerminated { child } => self.handle_child_terminated(cell, mailbox, &child),
+      | SystemMessage::Watch { watchee, watcher } => self.add_watcher(cell, watchee, watcher),
+      | SystemMessage::Unwatch { watchee, watcher } => self.rem_watcher(cell, watchee, watcher),
+      | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
+        self.watched_actor_terminated(cell, mailbox, actor, existence_confirmed, address_terminated);
+      },
+    }
+  }
+
+  /// Handles `Watch` in the run of `cell` (Pekko's `DeathWatch.addWatcher`).
+  ///
+  /// The message either tells this cell that another actor watches it, or
+  /// asks this cell to watch another actor on its own behalf, which happens
+  /// when an external `watch` reaches a cell watcher.
+  fn add_watcher(&mut self, cell: &mut ActorCell, watchee: ActorRef, watcher: ActorRef) {
+    let self_ref = cell.self_ref();
+    let watchee_self = watchee == self_ref;
+    let watcher_self = watcher == self_ref;
+    if watchee_self && !watcher_self {
+      cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher);
+    } else if !watchee_self && watcher_self {
+      self.cell_watch(cell, &watchee, None);
+    }
+  }
+
+  /// Handles `Unwatch` in the run of `cell` (Pekko's `DeathWatch.remWatcher`).
+  fn rem_watcher(&mut self, cell: &mut ActorCell, watchee: ActorRef, watcher: ActorRef) {
+    let self_ref = cell.self_ref();
+    let watchee_self = watchee == self_ref;
+    let watcher_self = watcher == self_ref;
+    if watchee_self && !watcher_self {
+      cell.death_watch_mut().remove_watched_by(&watcher.watch_key());
+    } else if !watchee_self && watcher_self {
+      self.cell_unwatch(cell, &watchee);
+    }
+  }
+
+  /// Registers `cell` as a watcher of `watchee` and sends the `Watch`, with
+  /// the optional custom notice.
+  fn cell_watch(&mut self, cell: &mut ActorCell, watchee: &ActorRef, message: Option<Message>) {
+    let self_ref = cell.self_ref();
+    if watchee == &self_ref {
+      return;
+    }
+    let key = watchee.watch_key();
+    if let Some((_, previous)) = cell.death_watch_mut().watching_entry(&key) {
+      match (previous, &message) {
+        | (None, None) => return,
+        | (Some(existing), Some(requested)) if existing.payload_type_id() == requested.payload_type_id() => return,
+        | _ => {
+          panic!("watching {} with a different termination message is not allowed; unwatch it first", watchee.path())
+        },
+      }
+    }
+    cell.death_watch_mut().insert_watching(key, watchee.clone(), message);
+    self.send_system_message(watchee, SystemMessage::Watch { watchee: watchee.clone(), watcher: self_ref });
+  }
+
+  /// Removes `cell`'s watch on `watchee` and sends the `Unwatch`.
+  fn cell_unwatch(&mut self, cell: &mut ActorCell, watchee: &ActorRef) {
+    let self_ref = cell.self_ref();
+    if watchee != &self_ref && cell.death_watch_mut().remove_watching(&watchee.watch_key()).is_some() {
+      self.send_system_message(watchee, SystemMessage::Unwatch { watchee: watchee.clone(), watcher: self_ref });
+    }
+    if cell.death_watch_mut().remove_terminated(&watchee.watch_key()) {
+      self.note_notice_cancelled();
+    }
+  }
+
+  /// Handles `DeathWatchNotification` in the run of `cell` (Pekko's
+  /// `DeathWatch.watchedActorTerminated`): it consumes the watch, queues the
+  /// notice for delivery, and frees a child name the cell holds before the
+  /// notice reaches the behaviour.
+  fn watched_actor_terminated(
+    &mut self,
+    cell: &mut ActorCell,
+    mailbox: &Mailbox<ActorCell>,
+    actor: ActorRef,
+    existence_confirmed: bool,
+    address_terminated: bool,
+  ) {
+    let self_ref = cell.self_ref();
+    self.pending_dwms = self.pending_dwms.saturating_sub(1);
+    if let Some((_, custom)) = cell.death_watch_mut().remove_watching(&actor.watch_key()) {
+      if !self.is_terminating(&self_ref) {
+        let notice = Terminated::new(actor.clone(), existence_confirmed, address_terminated);
+        cell.death_watch_mut().queue_terminated(actor.watch_key(), custom);
+        self.queued_notices += 1;
+        self_ref.send_message(Message::new(notice), actor.clone());
+      }
+    }
+    if self.parent_entry(&self_ref).is_some_and(|entry| entry.holds(&actor)) {
+      self.handle_child_terminated(cell, mailbox, &actor);
     }
   }
 
@@ -2897,10 +3138,11 @@ impl Executor {
     let self_ref = cell.self_ref();
     let catcher = self.catcher.clone();
     let mut stack = cell.take_stack();
+    let mut death_watch = cell.take_death_watch();
     self.enter_frame(&self_ref);
     let dead_letters = self.dead_letters();
     let outcome = {
-      let mut context = ActorContext::new(&self_ref, dead_letters, self, &mut stack);
+      let mut context = ActorContext::new(&self_ref, dead_letters, self, &mut stack, &mut death_watch);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.create(&mut context)),
         | None => {
@@ -2909,6 +3151,7 @@ impl Executor {
         },
       }
     };
+    cell.restore_death_watch(death_watch);
     self.exit_frame();
     match outcome {
       | RunOutcome::Completed => {
@@ -3007,7 +3250,7 @@ impl Executor {
     // and adds the suspend only the first time (:198-205).
     let was_terminating = self.is_terminating(&self_ref);
     self.clear_receive_timeout(self_ref.key());
-    self.unwatch_all_of(&self_ref);
+    self.unwatch_watched_actors(cell);
     if self.stop_children_and_wait(&self_ref, WaitReason::Termination) {
       if !was_terminating {
         mailbox.suspend();
@@ -3036,21 +3279,29 @@ impl Executor {
     // references; those belong to the stopping actor and end here too.
     self.stop_function_refs_of(&target);
     self.queued_to_dead_letters(&target);
-    match cell.parent() {
+    // The parent learns before the watchers: a parent that also watches the
+    // child handles the `DeathWatchNotification` before the `Terminated`, as
+    // Pekko's notes on `finishTerminate` require. A parent without a mailbox
+    // (a guardian, a function reference) frees the name here instead.
+    let parent_notified_via_dwn = match cell.parent() {
       | Some(parent) => {
-        let parent_mailbox = self.entry(&parent).map(|entry| Arc::clone(&entry.mailbox));
-        match parent_mailbox {
-          | Some(mailbox) => {
-            let notice = SystemMessage::ChildTerminated { child: target.clone() };
-            if let Err(message) = Mailbox::system_send(&mailbox, notice) {
-              self.route_closed_system_message(message, parent.clone());
-            }
-          },
-          | None => self.child_ended_under(&parent, &target),
+        if self.entry(&parent).is_some() {
+          self.send_system_message(
+            &parent,
+            SystemMessage::DeathWatchNotification {
+              actor: target.clone(),
+              existence_confirmed: true,
+              address_terminated: false,
+            },
+          );
+          true
+        } else {
+          self.child_ended_under(&parent, &target);
+          false
         }
       },
-      | None => {},
-    }
+      | None => false,
+    };
     let child_path = target.path();
     if self.user_children.get(child_path.name()) == Some(&target) {
       self.user_children.remove(child_path.name());
@@ -3061,7 +3312,10 @@ impl Executor {
       // a test that reads the actor as it stops answers at once.
       handle.mark_terminated();
     }
-    self.notify_watchers(&target, true, false);
+    self.tell_watchers_we_died(cell, parent_notified_via_dwn);
+    // Pekko's `FaultHandling.finishTerminate` asks the dead watch again, in
+    // case the stop path added a watch after the first pass.
+    self.unwatch_watched_actors(cell);
     self.run_termination_callbacks(&target);
     self.flush_deferred_replies(&target);
     self.clear_receive_timeout(target.key());
@@ -3086,14 +3340,14 @@ impl Executor {
         }
         return;
       }
-      self.notify_watchers(parent, true, false);
+      self.notify_non_cell_watchers(parent, true, false);
       self.run_termination_callbacks(parent);
       self.ref_parents.retain(|entry| &entry.parent != parent);
     }
   }
 
-  /// Handles `ChildTerminated` (Pekko's `FaultHandling.handleChildTerminated`,
-  /// section 11.12.4).
+  /// Handles the `DeathWatchNotification` of a child (Pekko's
+  /// `FaultHandling.handleChildTerminated`, section 11.12.4).
   ///
   /// The child leaves the table only when the handle in the notice is the
   /// one the table holds, so the notice of an old child never frees the name
@@ -3158,12 +3412,13 @@ impl Executor {
     let mut siblings = self.open_children_of(&parent);
     siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
     let mut stack = cell.take_stack();
+    let mut death_watch = cell.take_death_watch();
     self.hook_child_creation_refused = false;
     self.enter_frame(&parent);
     let catcher = self.catcher.clone();
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
-      let mut context = ActorContext::new(&parent, hook_sender, self, &mut stack);
+      let mut context = ActorContext::new(&parent, hook_sender, self, &mut stack, &mut death_watch);
       match catcher {
         | Some(catcher) => catcher.run(&mut || strategy.handle_child_terminated(&mut context, child, &siblings)),
         | None => {
@@ -3172,6 +3427,7 @@ impl Executor {
         },
       }
     };
+    cell.restore_death_watch(death_watch);
     self.exit_frame();
     cell.restore_stack(stack);
     let refused = core::mem::replace(&mut self.hook_child_creation_refused, false);
@@ -3197,12 +3453,13 @@ impl Executor {
     let self_ref = cell.self_ref();
     let hook_sender = sender.unwrap_or_else(|| self.dead_letters());
     let mut stack = BehaviorStack::new();
+    let mut death_watch = cell.take_death_watch();
     self.enter_frame(&self_ref);
     let catcher = self.catcher.clone();
     match catcher {
       | Some(catcher) => {
         let ran = {
-          let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack);
+          let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack, &mut death_watch);
           catcher.run(&mut || cell.post_stop_with_context(&mut context))
         };
         if let RunOutcome::Failed { message, .. } = ran {
@@ -3210,10 +3467,11 @@ impl Executor {
         }
       },
       | None => {
-        let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack);
+        let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack, &mut death_watch);
         cell.post_stop_with_context(&mut context);
       },
     }
+    cell.restore_death_watch(death_watch);
     self.exit_frame();
   }
 
@@ -3356,23 +3614,19 @@ impl Executor {
     self.publish_envelopes_to_dead_letters(remaining, target);
     for envelope in envelopes {
       let (message, sender) = envelope.into_message();
-      let message = match message.downcast_ref::<Arc<PendingTermination>>() {
-        | Some(pending) => Message::new(pending.notice.clone()),
-        | None => message,
-      };
       self.publish_dead_letter(message, sender, target);
     }
   }
 
   /// Returns `owner`'s stash to the front of the local queue.
   ///
-  /// A stashed `Terminated` is queued again as a pending DeathWatch notice, as
-  /// Pekko's `UnrestrictedStash.enqueueFirst` calls `terminatedQueuedFor`: the
-  /// actor re-receives it, and an `unwatch` of its target before it is handled
+  /// A stashed `Terminated` is queued again as a DeathWatch notice, as Pekko's
+  /// `UnrestrictedStash.enqueueFirst` calls `terminatedQueuedFor`: the actor
+  /// re-receives it, and an `unwatch` of its target before it is handled
   /// cancels it, like any other queued notice. Pekko keys that record by the
   /// watched actor, so notices for one target share a single pending record:
   /// the first one handled consumes it and the others are dropped.
-  pub(crate) fn unstash_all(&mut self, owner: &ActorRef) {
+  pub(crate) fn unstash_all(&mut self, owner: &ActorRef, death_watch: &mut DeathWatch) {
     let stash = self.entry_mut(owner).map(|entry| core::mem::take(&mut entry.stash)).unwrap_or_default();
     if stash.is_empty() {
       return;
@@ -3384,34 +3638,21 @@ impl Executor {
     // dead letters, newest victim first. An unlimited mailbox returns
     // everything.
     let remaining = self.discard_stash_overflow(owner, stash);
-    let envelopes: Vec<Envelope> = remaining.into_iter().map(|envelope| self.requeue_notice(owner, envelope)).collect();
+    let envelopes: Vec<Envelope> = remaining
+      .into_iter()
+      .map(|envelope| {
+        let (message, sender) = envelope.into_message();
+        if let Some(notice) = message.downcast_ref::<Terminated>() {
+          death_watch.queue_terminated(notice.target().watch_key(), None);
+        }
+        Envelope::without_recipient(message, sender)
+      })
+      .collect();
     let refused = match self.entry(owner) {
       | Some(entry) => Mailbox::send_first(&entry.mailbox, envelopes).err().unwrap_or_default(),
       | None => envelopes,
     };
     self.publish_envelopes_to_dead_letters(refused, owner);
-  }
-
-  fn requeue_notice(&mut self, owner: &ActorRef, envelope: Envelope) -> Envelope {
-    let (message, sender) = envelope.into_message();
-    let message = match message.downcast_ref::<Terminated>() {
-      | Some(notice) => {
-        let queued = self.pending_terminations.iter().find(|pending| {
-          &pending.watcher == owner && Self::same_watch_target(pending.notice.target(), notice.target())
-        });
-        let pending = match queued {
-          | Some(pending) => pending.clone(),
-          | None => {
-            let pending = Arc::new(PendingTermination { watcher: owner.clone(), notice: notice.clone(), custom: None });
-            self.pending_terminations.push(pending.clone());
-            pending
-          },
-        };
-        Message::new(pending)
-      },
-      | None => message,
-    };
-    Envelope::without_recipient(message, sender)
   }
 
   /// Registers a reply to `reply_to` after `target` stops, and asks
@@ -3489,13 +3730,34 @@ impl Executor {
     }
   }
 
-  /// Clears every watch `target` holds as a watcher (Pekko's
+  /// Clears every watch the cell `target` holds as a watcher (Pekko's
   /// `unwatchWatchedActors`), so no `Terminated` reaches it while it stops.
-  fn unwatch_all_of(&mut self, target: &ActorRef) {
-    self.function_watching.retain(|(watcher, _)| watcher != target);
-    self.watchers.retain(|(watcher, _)| watcher != target);
-    self.watch_messages.retain(|(watcher, _, _)| watcher != target);
-    self.pending_terminations.retain(|pending| &pending.watcher != target);
+  fn unwatch_watched_actors(&mut self, cell: &mut ActorCell) {
+    let watcher = cell.self_ref();
+    for (watchee, _) in cell.death_watch_mut().take_watching() {
+      let target_ref = watchee.clone();
+      self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: watcher.clone() });
+    }
+    let queued = cell.death_watch_mut().clear_terminated();
+    self.queued_notices = self.queued_notices.saturating_sub(queued);
+    self.function_watching.retain(|(held, _)| held != &watcher);
+  }
+
+  /// Clears every watch a watcher without a cell holds, sending `Unwatch` for
+  /// each (the non-cell half of `unwatchWatchedActors`).
+  fn unwatch_non_cell(&mut self, target: &ActorRef) {
+    let watched: Vec<ActorRef> = self
+      .non_cell_watching
+      .iter()
+      .filter(|entry| &entry.watcher == target)
+      .map(|entry| entry.watchee.clone())
+      .collect();
+    self.non_cell_watching.retain(|entry| &entry.watcher != target);
+    for watchee in watched {
+      let target_ref = watchee.clone();
+      self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: target.clone() });
+    }
+    self.function_watching.retain(|(held, _)| held != target);
   }
 
   /// Runs the registered termination callbacks for `target`.
@@ -3512,7 +3774,7 @@ impl Executor {
   fn stop_function_ref(&mut self, target: &ActorRef) {
     self.close_function_ref(target);
     self.stop_function_refs_of(target);
-    self.unwatch_all_of(target);
+    self.unwatch_non_cell(target);
     if self.stop_children_and_wait(target, WaitReason::Termination) || self.owned_refs_pending(target) {
       if !self.waiting_function_refs.contains(target) {
         self.waiting_function_refs.push(target.clone());
@@ -3541,7 +3803,7 @@ impl Executor {
     self.waiting_function_refs.retain(|held| held != target);
     let owner = self.function_parents.iter().find(|(held, _)| held == target).map(|(_, owner)| owner.clone());
     self.function_parents.retain(|(held, _)| held != target);
-    self.notify_watchers(target, true, false);
+    self.notify_non_cell_watchers(target, true, false);
     self.run_termination_callbacks(target);
     self.ref_parents.retain(|entry| &entry.parent != target);
     if let Some(owner) = owner {
@@ -3630,29 +3892,105 @@ impl Executor {
   /// target that keeps running out of scope is therefore indistinguishable from
   /// a stopped one, which is the documented limit of this port.
   pub(crate) fn watch(&mut self, watcher: &ActorRef, target: &ActorRef) {
-    // Pekko's `checkWatchingSame`: a plain watch over a pair that
-    // already carries a custom message throws IllegalStateException.
-    if self
-      .watch_messages
-      .iter()
-      .any(|(existing, watched, _)| existing == watcher && Self::same_watch_target(watched, target))
-    {
-      panic!(
-        "watching {} with a custom message is already registered; a plain watch on the same target is not allowed",
-        target.path()
-      );
+    self.add_external_watch(watcher, target, None);
+  }
+
+  /// Registers `watcher` for `target` with a custom notice message.
+  ///
+  /// Mirrors `ActorContext.watchWith` for a watcher without a cell: one pair
+  /// carries one notice, and a different message for a registered pair
+  /// panics, as Pekko's `checkWatchingSame` throws. A cell watcher registers
+  /// through its own run, which is the only place that can lend its
+  /// `DeathWatch`.
+  #[cfg_attr(not(test), allow(dead_code))]
+  pub(crate) fn watch_with(&mut self, watcher: &ActorRef, target: &ActorRef, message: Message) {
+    self.add_external_watch(watcher, target, Some(message));
+  }
+
+  fn add_external_watch(&mut self, watcher: &ActorRef, target: &ActorRef, message: Option<Message>) {
+    if watcher == target {
+      return;
     }
-    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
-      if !self
-        .watchers
-        .iter()
-        .any(|(existing, watched)| existing == watcher && Self::same_watch_target(watched, target))
-      {
-        self.watchers.push((watcher.clone(), target.clone()));
+    if self.is_local(watcher) {
+      if let Some(mailbox) = watcher.mailbox_endpoint() {
+        let mailbox = Arc::clone(mailbox);
+        let existing = mailbox.with_cell(|cell| cell.death_watch().watching_entry(&target.watch_key()).cloned());
+        let Some(existing) = existing else {
+          // The cell is out for a run: its own run applies the watch.
+          self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
+          return;
+        };
+        if let Some((_, previous)) = existing {
+          match (&previous, &message) {
+            | (None, None) => return,
+            | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => {
+              return;
+            },
+            | _ => {
+              panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
+            },
+          }
+        }
+        mailbox.with_cell_mut(|cell| {
+          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), message);
+        });
+        if !self.register_target_side_now(target, watcher) {
+          self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
+        }
+        return;
       }
-    } else {
-      self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), None);
     }
+    let existing = self
+      .non_cell_watching
+      .iter()
+      .find(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target));
+    if let Some(entry) = existing {
+      match (&entry.message, &message) {
+        | (None, None) => return,
+        | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => return,
+        | _ => {
+          panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
+        },
+      }
+    }
+    self.non_cell_watching.push(NonCellWatch { watcher: watcher.clone(), watchee: target.clone(), message });
+    if !self.register_target_side_now(target, watcher) {
+      self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
+    }
+  }
+
+  /// Records `watcher` in the `watched_by` table of `target` when that table
+  /// can be written now, and returns whether it did. A target that cannot be
+  /// written now (a closed or running cell, a stopped reference) is left to
+  /// the `Watch` message, which answers or registers as Pekko does.
+  fn register_target_side_now(&mut self, target: &ActorRef, watcher: &ActorRef) -> bool {
+    if self.is_local(target) {
+      if let Some(mailbox) = target.mailbox_endpoint() {
+        if mailbox.is_closed() {
+          return false;
+        }
+        let mailbox = Arc::clone(mailbox);
+        return mailbox
+          .with_cell_mut(|cell| cell.death_watch_mut().insert_watched_by(watcher.watch_key(), watcher.clone()))
+          .is_some();
+      }
+    }
+    if target.is_detached() {
+      return true;
+    }
+    let live_function = self.function_refs.contains(target) || self.waiting_function_refs.contains(target);
+    if live_function || self.is_untold_guardian(target) {
+      if watcher != target
+        && !self
+          .non_cell_watched_by
+          .iter()
+          .any(|(held, held_watcher)| Self::same_watch_target(held, target) && held_watcher == watcher)
+      {
+        self.non_cell_watched_by.push((target.clone(), watcher.clone()));
+      }
+      return true;
+    }
+    false
   }
 
   /// Returns whether `target` is one of this executor's three
@@ -3690,65 +4028,82 @@ impl Executor {
       self.root_guardian_told = true;
     }
     let guardian = guardian.clone();
-    self.notify_watchers(&guardian, true, false);
+    self.notify_non_cell_watchers(&guardian, true, false);
   }
 
-  /// Registers `watcher` for `target` with a custom notice message,
-  /// as `ActorContext.watchWith` does. One pair carries one notice:
-  /// a different message for a pair that is already registered, in
-  /// either direction, panics, as Pekko's `checkWatchingSame` throws.
-  /// Repeating the same registration is idempotent; message equality
-  /// is by payload type, the strongest comparison the erased
-  /// `Message` offers.
-  pub(crate) fn watch_with(&mut self, watcher: &ActorRef, target: &ActorRef, message: Message) {
-    let existing = self
-      .watch_messages
-      .iter()
-      .find(|(existing, watched, _)| existing == watcher && Self::same_watch_target(watched, target));
-    match existing {
-      | Some((_, _, registered)) => {
-        if registered.payload_type_id() != message.payload_type_id() {
-          panic!("watching {} with a different custom message is not allowed", target.path());
-        }
-        return;
-      },
-      | None => {
-        if self
-          .watchers
-          .iter()
-          .any(|(existing, watched)| existing == watcher && Self::same_watch_target(watched, target))
-        {
-          panic!("watching {} with a custom message is not allowed after a plain watch", target.path());
-        }
-      },
-    }
-    self.watch_messages.push((watcher.clone(), target.clone(), message.clone()));
-    if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
-      self.watchers.push((watcher.clone(), target.clone()));
-    } else {
-      self.enqueue_termination(watcher.clone(), Terminated::new(target.clone(), false, false), Some(message));
-    }
-  }
-
-  /// Returns whether `watcher` watches `target`, in either table.
+  /// Returns whether `watcher` watches `target`, reading the watcher's own
+  /// `watching` table.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn is_watching(&self, watcher: &ActorRef, target: &ActorRef) -> bool {
-    self.watchers.iter().any(|(existing, watched)| existing == watcher && Self::same_watch_target(watched, target))
+    if let Some(watching) = watcher
+      .mailbox_endpoint()
+      .and_then(|mailbox| mailbox.with_cell(|cell| cell.death_watch().is_watching(&target.watch_key())))
+    {
+      return watching;
+    }
+    self
+      .non_cell_watching
+      .iter()
+      .any(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target))
   }
 
   /// Stops `watcher` from receiving the notice of `target`.
   ///
-  /// Mirrors `ActorContext.unwatch`, which Pekko's event stream unsubscriber
-  /// calls once a subscriber holds no subscription. Removing a watch that is
-  /// not registered changes nothing. A local notice still queued for the
-  /// removed watch is also cancelled.
+  /// Mirrors Pekko's event stream unsubscriber calling `unwatch` once a
+  /// subscriber holds no subscription. A cell watcher removes the watch now
+  /// when its cell is in its mailbox; a watcher without a cell removes it
+  /// here. Removing a watch that is not registered changes nothing.
   pub(crate) fn unwatch(&mut self, watcher: &ActorRef, target: &ActorRef) {
-    self.watchers.retain(|(existing, watched)| existing != watcher || !Self::same_watch_target(watched, target));
+    if self.is_local(watcher) {
+      if let Some(mailbox) = watcher.mailbox_endpoint() {
+        let mailbox = Arc::clone(mailbox);
+        let removed = mailbox.with_cell_mut(|cell| {
+          let removed = cell.death_watch_mut().remove_watching(&target.watch_key()).is_some();
+          let cancelled = cell.death_watch_mut().remove_terminated(&target.watch_key());
+          (removed, cancelled)
+        });
+        if let Some((_removed, cancelled)) = removed {
+          if cancelled {
+            self.note_notice_cancelled();
+          }
+          self.remove_target_side_now(target, watcher);
+          return;
+        }
+        // The cell is out for a run: its own run removes the watch.
+        self.send_system_message(watcher, SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() });
+        return;
+      }
+    }
     self
-      .watch_messages
-      .retain(|(existing, watched, _)| existing != watcher || !Self::same_watch_target(watched, target));
-    self
-      .pending_terminations
-      .retain(|pending| &pending.watcher != watcher || !Self::same_watch_target(pending.notice.target(), target));
+      .non_cell_watching
+      .retain(|entry| !(&entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target)));
+    self.remove_target_side_now(target, watcher);
+  }
+
+  /// Removes `watcher` from the `watched_by` table of `target` when it can be
+  /// written now, and otherwise sends the `Unwatch` so the target removes it.
+  fn remove_target_side_now(&mut self, target: &ActorRef, watcher: &ActorRef) {
+    if self.is_local(target) {
+      if let Some(mailbox) = target.mailbox_endpoint() {
+        if !mailbox.is_closed() {
+          let mailbox = Arc::clone(mailbox);
+          if mailbox.with_cell_mut(|cell| cell.death_watch_mut().remove_watched_by(&watcher.watch_key())).is_some() {
+            return;
+          }
+        }
+      }
+    }
+    if target.is_detached() {
+      return;
+    }
+    let live_function = self.function_refs.contains(target) || self.waiting_function_refs.contains(target);
+    if live_function || self.is_untold_guardian(target) {
+      self
+        .non_cell_watched_by
+        .retain(|(held, held_watcher)| !(Self::same_watch_target(held, target) && held_watcher == watcher));
+      return;
+    }
+    self.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() });
   }
 
   /// Runs every mailbox that has work, and delivers every envelope that is
@@ -3917,18 +4272,30 @@ impl Executor {
   fn invoke(&mut self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
     let (message, sender) = envelope.into_message();
     cell.set_failed_message(None);
-    let message = match message.downcast_ref::<Arc<PendingTermination>>() {
-      | Some(pending) => match self.take_pending_termination(pending) {
-        | Some(message) => message,
+    // Pekko's `autoReceiveMessage` hands a `Terminated` to `receivedTerminated`,
+    // which drops it unless a notice for that actor was queued. A custom watch
+    // message replaces it here, before the behaviour runs, so `stash()` stores
+    // the custom message rather than the `Terminated`.
+    let message = if let Some(notice) = message.downcast_ref::<Terminated>() {
+      let key = cell.key();
+      let timeout_before = self.receive_timeout_before(key, true);
+      match cell.death_watch_mut().take_terminated(&notice.target().watch_key()) {
         | None => {
-          let key = cell.key();
-          let timeout_before = self.receive_timeout_before(key, true);
           self.receive_timeout_after(key, true, timeout_before);
           self.fire_due_timers();
           return Next::Continue;
         },
-      },
-      | None => message,
+        | Some(None) => {
+          self.queued_notices = self.queued_notices.saturating_sub(1);
+          message
+        },
+        | Some(Some(custom)) => {
+          self.queued_notices = self.queued_notices.saturating_sub(1);
+          custom
+        },
+      }
+    } else {
+      message
     };
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
@@ -4025,17 +4392,6 @@ impl Executor {
         Next::Continue
       },
     }
-  }
-
-  /// Consumes a queued DeathWatch notice and returns what the watcher
-  /// receives, or `None` when an `unwatch` cancelled it.
-  fn take_pending_termination(&mut self, pending: &Arc<PendingTermination>) -> Option<Message> {
-    let index = self.pending_terminations.iter().position(|queued| Arc::ptr_eq(queued, pending))?;
-    self.pending_terminations.swap_remove(index);
-    Some(match &pending.custom {
-      | Some(custom) => custom.clone(),
-      | None => Message::new(pending.notice.clone()),
-    })
   }
 
   /// Waits at most `max` for work: a mailbox to run, an envelope at the
@@ -4324,7 +4680,7 @@ impl Executor {
   /// follows, except the runs the notice delivery itself schedules.
   fn deliver_pending_notices(&mut self) {
     let mut idle_rounds = 0;
-    while !self.pending_terminations.is_empty() {
+    while self.queued_notices > 0 || self.pending_dwms > 0 {
       self.fire_due_timers();
       self.take_one_from_boundary();
       match self.manual.pop() {
@@ -4393,9 +4749,10 @@ impl Executor {
     self.ref_parents.clear();
     self.live.clear();
     self.in_run = false;
-    self.watchers.clear();
-    self.watch_messages.clear();
-    self.pending_terminations.clear();
+    self.non_cell_watching.clear();
+    self.non_cell_watched_by.clear();
+    self.queued_notices = 0;
+    self.pending_dwms = 0;
     self.user_children.clear();
     self.receive_timeouts.clear();
     self.receive_timeout_index.clear();
@@ -4734,13 +5091,6 @@ impl Executor {
       }
       return true;
     }
-    let message = match message.downcast_ref::<Arc<PendingTermination>>() {
-      | Some(pending) => match self.take_pending_termination(pending) {
-        | Some(message) => message,
-        | None => return true,
-      },
-      | None => message,
-    };
     // A guardian has no cell: a message addressed to one is reported
     // as unhandled, with the dead letters as its sender, as Pekko's
     // guardians do for a message they will not act upon.
@@ -5334,7 +5684,8 @@ impl Executor {
       self.fault_resume(cell, mailbox, None);
       return;
     }
-    self.unstash_all(&target);
+    let mut death_watch = cell.take_death_watch();
+    self.unstash_all(&target, &mut death_watch);
     let reason = self.failure_reason(&target, cause.cause_name, cause.message.as_str());
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
     let catcher = self.catcher.clone();
@@ -5344,7 +5695,7 @@ impl Executor {
     let pre_restart_failed = if cell.is_failed_fatally() {
       RunOutcome::Completed
     } else {
-      let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack);
+      let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack, &mut death_watch);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref())),
         | None => {
@@ -5353,6 +5704,7 @@ impl Executor {
         },
       }
     };
+    cell.restore_death_watch(death_watch);
     self.exit_frame();
     if let RunOutcome::Failed { message, .. } = pre_restart_failed {
       let message_type = match cell.failed_message_type() {
@@ -5414,12 +5766,13 @@ impl Executor {
       entry.perpetrator = None;
     }
     let old_stack = cell.take_stack();
+    let mut death_watch = cell.take_death_watch();
     let catcher = self.catcher.clone();
     let mut stack = BehaviorStack::new();
     self.enter_frame(&target);
     let dead_letters = self.dead_letters();
     let restarted = {
-      let mut context = ActorContext::new(&target, dead_letters, self, &mut stack);
+      let mut context = ActorContext::new(&target, dead_letters, self, &mut stack, &mut death_watch);
       match catcher {
         | Some(catcher) => catcher.run(&mut || cell.restart(&mut context)),
         | None => {
@@ -5428,6 +5781,7 @@ impl Executor {
         },
       }
     };
+    cell.restore_death_watch(death_watch);
     self.exit_frame();
     cell.restore_stack(stack);
     match restarted {
@@ -5554,75 +5908,95 @@ impl Executor {
     }
   }
 
-  fn notify_watchers(&mut self, target: &ActorRef, existence_confirmed: bool, address_terminated: bool) {
-    // Function references that watch through the dedicated table receive
-    // the notice as a message whose sender is the ended target itself,
-    // and their registration survives the notice until they unwatch or
-    // stop. A watcher registered in both tables is told once, through
-    // this table, so the notice keeps the ended target as its sender.
-    let function_watchers: Vec<ActorRef> = self
+  /// Tells the function references registered through the dedicated table
+  /// that `target` has ended, and returns them so a second table does not
+  /// tell them again. The registration survives the notice.
+  fn notify_function_watchers(
+    &mut self,
+    target: &ActorRef,
+    existence_confirmed: bool,
+    address_terminated: bool,
+  ) -> Vec<ActorRef> {
+    let watchers: Vec<ActorRef> = self
       .function_watching
       .iter()
       .filter(|(_, watched)| Self::same_watch_target(watched, target))
       .map(|(watcher, _)| watcher.clone())
       .collect();
-    let watchers: Vec<ActorRef> = self
-      .watchers
-      .iter()
-      .filter(|(_, watched)| Self::same_watch_target(watched, target))
-      .map(|(watcher, _)| watcher.clone())
-      .filter(|watcher| !function_watchers.contains(watcher))
-      .collect();
-    self.watchers.retain(|(_, watched)| !Self::same_watch_target(watched, target));
-    let custom: Vec<(ActorRef, Message)> = self
-      .watch_messages
-      .iter()
-      .filter(|(_, watched, _)| Self::same_watch_target(watched, target))
-      .map(|(watcher, _, message)| (watcher.clone(), message.clone()))
-      .collect();
-    self.watch_messages.retain(|(_, watched, _)| !Self::same_watch_target(watched, target));
     for watcher in &watchers {
-      let message =
-        custom.iter().find(|(custom_watcher, _)| custom_watcher == watcher).map(|(_, message)| message.clone());
-      let notice = Terminated::new(target.clone(), existence_confirmed, address_terminated);
-      self.enqueue_termination(watcher.clone(), notice, message);
-    }
-    for watcher in function_watchers {
       let notice = Terminated::new(target.clone(), existence_confirmed, address_terminated);
       watcher.send_message(Message::new(notice), target.clone());
     }
+    watchers
+  }
+
+  /// Tells the watchers of a target without a cell (Pekko's
+  /// `tellWatchersWeDied` for a function reference or a guardian).
+  fn notify_non_cell_watchers(&mut self, target: &ActorRef, existence_confirmed: bool, address_terminated: bool) {
+    let told = self.notify_function_watchers(target, existence_confirmed, address_terminated);
+    let watchers: Vec<ActorRef> = self
+      .non_cell_watched_by
+      .iter()
+      .filter(|(watched, _)| Self::same_watch_target(watched, target))
+      .map(|(_, watcher)| watcher.clone())
+      .collect();
+    self.non_cell_watched_by.retain(|(watched, _)| !Self::same_watch_target(watched, target));
+    for watcher in watchers {
+      if told.contains(&watcher) {
+        self.remove_non_cell_watch_of(&watcher, target);
+        continue;
+      }
+      self.send_system_message(
+        &watcher,
+        SystemMessage::DeathWatchNotification { actor: target.clone(), existence_confirmed, address_terminated },
+      );
+    }
+  }
+
+  /// Tells the watchers of the stopping `cell` that it died, skipping the
+  /// parent only when the parent already received the `DeathWatchNotification`
+  /// that frees the child's name (Pekko's `tellWatchersWeDied`).
+  fn tell_watchers_we_died(&mut self, cell: &mut ActorCell, parent_notified_via_dwn: bool) {
+    let target = cell.self_ref();
+    let told = self.notify_function_watchers(&target, true, false);
+    let parent = if parent_notified_via_dwn { cell.parent() } else { None };
+    for watcher in cell.death_watch_mut().take_watchers() {
+      if parent.as_ref() == Some(&watcher) {
+        continue;
+      }
+      if told.contains(&watcher) {
+        self.remove_non_cell_watch_of(&watcher, &target);
+        continue;
+      }
+      self.send_system_message(
+        &watcher,
+        SystemMessage::DeathWatchNotification {
+          actor: target.clone(),
+          existence_confirmed: true,
+          address_terminated: false,
+        },
+      );
+    }
+  }
+
+  /// Drops the `watching` registration of `watcher` for `target` without
+  /// delivering a notice, used when the notice came through another table.
+  fn remove_non_cell_watch_of(&mut self, watcher: &ActorRef, target: &ActorRef) {
+    self
+      .non_cell_watching
+      .retain(|entry| !(&entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target)));
+  }
+
+  /// Records that a queued notice was cancelled, so the system termination
+  /// stops waiting for it.
+  pub(crate) fn note_notice_cancelled(&mut self) {
+    self.queued_notices = self.queued_notices.saturating_sub(1);
   }
 
   /// The original and a detached reference can compare equal while addressing
   /// different delivery boundaries.
   fn same_watch_target(watched: &ActorRef, target: &ActorRef) -> bool {
     watched == target && watched.shares_endpoint_with(target)
-  }
-
-  /// Enqueues a DeathWatch notice (plain `Terminated` or custom
-  /// message), cancellable until it is delivered locally.
-  fn enqueue_termination(&mut self, recipient: ActorRef, notice: Terminated, custom: Option<Message>) {
-    let sender = recipient.clone();
-    if self.is_local(&recipient) {
-      if recipient.mailbox_is_closed() {
-        // The watcher has already stopped, so its mailbox turns the notice
-        // away. Route the notice itself to dead letters here: the pending
-        // record is consumed (never registered) and the internal carrier
-        // never surfaces as a dead letter's payload. A custom notice is
-        // dropped rather than routed: the notice is a `Terminated`, which
-        // the routing rules suppress, so no log line names a text the
-        // watcher never asked to have written for a delivery that failed.
-        let message = Message::new(notice);
-        self.route_undeliverable(message, sender, recipient);
-        return;
-      }
-      let pending = Arc::new(PendingTermination { watcher: recipient.clone(), notice, custom });
-      self.pending_terminations.push(pending.clone());
-      recipient.send_message(Message::new(pending), sender);
-    } else {
-      let message = custom.unwrap_or_else(|| Message::new(notice));
-      recipient.send_message(message, sender);
-    }
   }
 }
 

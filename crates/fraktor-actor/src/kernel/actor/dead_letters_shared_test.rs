@@ -44,7 +44,9 @@ enum Kind {
   Recreate,
   Failed,
   Terminate,
-  ChildTerminated,
+  Watch,
+  Unwatch,
+  DeathWatchNotification,
 }
 
 fn kind_of(message: &SystemMessage) -> Kind {
@@ -55,7 +57,9 @@ fn kind_of(message: &SystemMessage) -> Kind {
     | SystemMessage::Recreate { .. } => Kind::Recreate,
     | SystemMessage::Failed(_) => Kind::Failed,
     | SystemMessage::Terminate => Kind::Terminate,
-    | SystemMessage::ChildTerminated { .. } => Kind::ChildTerminated,
+    | SystemMessage::Watch { .. } => Kind::Watch,
+    | SystemMessage::Unwatch { .. } => Kind::Unwatch,
+    | SystemMessage::DeathWatchNotification { .. } => Kind::DeathWatchNotification,
   }
 }
 
@@ -147,10 +151,10 @@ fn a_create_is_a_dead_letter_naming_the_owner_on_both_ends() {
   );
 }
 
-// `Terminate` and `ChildTerminated` are suppressed, naming the dead letters
-// handle as the reference that processed them.
+// `Terminate` and `DeathWatchNotification` are suppressed, naming the dead
+// letters handle as the reference that processed them.
 #[test]
-fn terminate_and_child_terminated_are_suppressed() {
+fn terminate_and_death_watch_notification_are_suppressed() {
   let mut executor = new_executor();
   let (shared, _bus, reports) = shared_with_reports(&mut executor);
   let target = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
@@ -159,7 +163,11 @@ fn terminate_and_child_terminated_are_suppressed() {
 
   shared.route_system_undeliverable(SystemMessage::Terminate, target.clone(), &dead_letters);
   shared.route_system_undeliverable(
-    SystemMessage::ChildTerminated { child: child.clone() },
+    SystemMessage::DeathWatchNotification {
+      actor: child.clone(),
+      existence_confirmed: true,
+      address_terminated: false,
+    },
     target.clone(),
     &dead_letters,
   );
@@ -168,9 +176,9 @@ fn terminate_and_child_terminated_are_suppressed() {
     *reports.lock().unwrap(),
     std::vec![
       Routed::Suppressed(Kind::Terminate, target.clone(), dead_letters.clone()),
-      Routed::Suppressed(Kind::ChildTerminated, target, dead_letters),
+      Routed::Suppressed(Kind::DeathWatchNotification, target, dead_letters),
     ],
-    "a Terminate and a ChildTerminated are suppressed, naming the dead letters handle"
+    "a Terminate and a DeathWatchNotification are suppressed, naming the dead letters handle"
   );
 }
 
