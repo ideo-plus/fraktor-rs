@@ -26,7 +26,7 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
   actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
-  actor::{Actor, ActorContext, BehaviorStack, Props},
+  actor::{Actor, ActorContext, BehaviorStack, DeathPactException, Props},
   actor_ref::ActorRef,
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
@@ -429,7 +429,7 @@ impl ActorCell {
     message: Message,
     sender: ActorRef,
     catcher: Option<&dyn FailureCatcher>,
-  ) -> (RunOutcome, ActorRef) {
+  ) -> (RunOutcome, ActorRef, Option<DeathPactException>) {
     let Self { behavior, stack, self_ref, local, .. } = self;
     let mut context = ActorContext::new(self_ref, sender, shared, stack, local);
     let outcome = match (behavior.as_mut(), catcher) {
@@ -447,7 +447,8 @@ impl ActorCell {
       },
       | (None, _) => RunOutcome::Completed,
     };
-    (outcome, context.into_sender())
+    let (sender, death_pact) = context.into_outcome_parts();
+    (outcome, sender, death_pact)
   }
 
   /// Runs `pre_restart` on the current behaviour.

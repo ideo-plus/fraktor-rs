@@ -49,7 +49,8 @@ use crate::kernel::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
-    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
+    DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
+    InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings, SharedTrampoline, Terminated,
     UnhandledMessage,
@@ -58,9 +59,9 @@ use crate::kernel::{
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
   actor_system::RejectedExecutionException,
   dispatch::{
-    ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
-    UnboundedQueue, DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, BoundedQueue, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
+    ManualExecutor, ManualTask, MessageQueue, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
+    SystemMessage, Throughput, UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -86,6 +87,9 @@ static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
 
 /// The cause name Pekko reports when `Kill` ends an actor.
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
+
+/// The cause name Pekko reports when an actor leaves `Terminated` unhandled.
+const DEATH_PACT_CAUSE: &str = "DeathPactException";
 
 /// The cause name Pekko reports when an actor fails during `preStart`.
 const ACTOR_INITIALIZATION_CAUSE: &str = "ActorInitializationException";
@@ -2509,7 +2513,10 @@ impl SharedTables {
       },
       | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
     });
-    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+    let queue: Arc<dyn MessageQueue> = match capacities.0 {
+      | CapacityLimit::Unlimited => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      | CapacityLimit::Limited(bound) => Arc::new(BoundedQueue::new(bound.get(), &SpinLockFactory)),
+    };
     let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
     let weak_shared = self.self_shared();
     let refused_system_route: Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
@@ -2849,7 +2856,14 @@ impl SharedTables {
     }
     let catcher = self.inner.with(|s| s.catcher.clone());
     self.enter_frame(target);
-    let (outcome, _sender) = cell.receive(self, message, sender, catcher.as_deref());
+    let (outcome, _sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
+    let outcome = match (outcome, death_pact) {
+      | (RunOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
+        message: String::from(exception.message()),
+        cause_type: core::any::type_name::<DeathPactException>(),
+      },
+      | (outcome, _) => outcome,
+    };
     self.exit_frame();
     let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
     if kind == Some(DispatcherKind::CallingThread) {
@@ -3559,23 +3573,20 @@ impl SharedTables {
     }
     let remaining = self.discard_stash_overflow(owner, capacities, stash);
     let mut envelopes = Vec::with_capacity(remaining.len());
-    let mut terminated_keys = Vec::new();
+    let mut terminated_keys = Vec::with_capacity(remaining.len());
     for envelope in remaining {
       let (message, sender) = envelope.into_message();
-      if let Some(notice) = message.downcast_ref::<Terminated>() {
-        terminated_keys.push(notice.target().watch_key());
-      }
+      terminated_keys.push(message.downcast_ref::<Terminated>().map(|notice| notice.target().watch_key()));
       envelopes.push(Envelope::without_recipient(message, sender));
     }
     let refused = match self.mailbox_of(owner) {
       | Some(mailbox) => Mailbox::send_first(&mailbox, envelopes).err().unwrap_or_default(),
       | None => envelopes,
     };
-    if refused.is_empty() {
-      for key in terminated_keys {
-        if death_watch.queue_terminated(key, None) {
-          self.queued_notices.fetch_add(1, Ordering::Relaxed);
-        }
+    let accepted_start = refused.len().min(terminated_keys.len());
+    for key in terminated_keys.into_iter().skip(accepted_start).flatten() {
+      if death_watch.queue_terminated(key, None) {
+        self.queued_notices.fetch_add(1, Ordering::Relaxed);
       }
     }
     self.publish_envelopes_to_dead_letters(refused, owner);
@@ -4324,7 +4335,7 @@ impl SharedTables {
       s.catcher.clone()
     });
     let message_type = message.payload_type_name();
-    let (outcome, sender) = cell.receive(self, message, sender, catcher.as_deref());
+    let (outcome, sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
     self.exit_frame();
     if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
       self.report_receive_timeout_rejection(cell, message);
@@ -4339,10 +4350,19 @@ impl SharedTables {
         if cell.has_deferred_replies() {
           return Next::Continue;
         }
+        let (kind, cause_name, message, cause_type) = match death_pact {
+          | Some(exception) => (
+            FailureKind::DeathPact,
+            DEATH_PACT_CAUSE,
+            String::from(exception.message()),
+            core::any::type_name::<DeathPactException>(),
+          ),
+          | None => (FailureKind::MessageHandling, RUNTIME_CAUSE, message, cause_type),
+        };
         let failure = Failure {
           child: cell.self_ref(),
-          kind: FailureKind::MessageHandling,
-          cause_name: RUNTIME_CAUSE,
+          kind,
+          cause_name,
           message,
           cause_type,
           restart_cause: None,

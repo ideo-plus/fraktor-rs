@@ -178,9 +178,17 @@ impl<C: MailboxCell> Mailbox<C> {
   pub(crate) fn send_first(mailbox: &Arc<Self>, envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {
     let status = &mailbox.status;
     let queue = &mailbox.queue;
-    mailbox.gate.with(|_| if status.is_closed() { Err(envelopes) } else { queue.enqueue_first(envelopes) })?;
-    Self::schedule(mailbox);
-    Ok(())
+    let attempted = envelopes.len();
+    let result =
+      mailbox.gate.with(|_| if status.is_closed() { Err(envelopes) } else { queue.enqueue_first(envelopes) });
+    let should_schedule = match &result {
+      | Ok(()) => true,
+      | Err(refused) => refused.len() < attempted,
+    };
+    if should_schedule {
+      Self::schedule(mailbox);
+    }
+    result
   }
 
   /// Reserves the mailbox and, when this call wins, hands the run to the
