@@ -47,9 +47,9 @@ use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
     dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings},
-    ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
-    BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
-    DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
+    ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
+    AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
+    DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
     PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook,
@@ -1826,7 +1826,7 @@ impl SharedTables {
       let Some(target) = target else {
         return Ok(());
       };
-      if message == POISON_PILL || message.is::<Kill>() {
+      if message == POISON_PILL || message.is::<Kill>() || message.is::<Identify>() {
         let sender = self.dead_letters();
         self.send(sender, &target, message);
         return Ok(());
@@ -2057,14 +2057,14 @@ impl SharedTables {
     };
     if !alive {
       let sender = self.dead_letters();
-      if timer.message == POISON_PILL || timer.message.is::<Kill>() {
+      if timer.message == POISON_PILL || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
         self.send(sender, &timer.target, timer.message);
       } else {
         self.send(sender, &timer.target, Message::new(mark));
       }
       return true;
     }
-    if timer.message == POISON_PILL || timer.message.is::<Kill>() {
+    if timer.message == POISON_PILL || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
       let sender = self.dead_letters();
       self.send(sender, &timer.target, timer.message);
       return true;
@@ -2490,6 +2490,24 @@ impl SharedTables {
     }
     if message == POISON_PILL {
       self.guardian_stopped(guardian);
+      return true;
+    }
+    if let Some(identify) = message.downcast_ref::<Identify>() {
+      let mut identity =
+        Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(guardian.clone()))));
+      let catcher = self.inner.with(|s| s.catcher.clone());
+      let outcome = match catcher.as_deref() {
+        | Some(catcher) => catcher.run(&mut || {
+          self.send(guardian.clone(), &sender, identity.take().expect("identify reply is sent once"));
+        }),
+        | None => {
+          self.send(guardian.clone(), &sender, identity.take().expect("identify reply is sent once"));
+          RunOutcome::Completed
+        },
+      };
+      if let RunOutcome::Failed { message, .. } = outcome {
+        self.guardian_failed(guardian, RUNTIME_CAUSE, &message);
+      }
       return true;
     }
     if guardian == &self.system_guardian {
@@ -4715,7 +4733,26 @@ impl SharedTables {
       s.catcher.clone()
     });
     let message_type = message.payload_type_name();
-    let (outcome, sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
+    let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
+      // Pekko's `autoReceiveMessage` answers `Identify` before the
+      // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
+      // deadline as it was.
+      let target = cell.self_ref();
+      let mut identity =
+        Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
+      let outcome = match catcher.as_deref() {
+        | Some(catcher) => catcher.run(&mut || {
+          self.send(target.clone(), &sender, identity.take().expect("identify reply is sent once"));
+        }),
+        | None => {
+          self.send(target, &sender, identity.take().expect("identify reply is sent once"));
+          RunOutcome::Completed
+        },
+      };
+      (outcome, sender, None)
+    } else {
+      cell.receive(self, message, sender, catcher.as_deref())
+    };
     self.exit_frame();
     if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
       self.report_receive_timeout_rejection(cell, message);
@@ -5198,7 +5235,12 @@ impl SharedTables {
       return;
     }
     let empty = next_actor_ref(selection.unresolved_path(), self.boundary.clone());
-    self.dead_letters_shared.route_unresolved(selection.message().clone(), selection.sender().clone(), empty);
+    self.dead_letters_shared.route_unresolved(
+      selection.message().clone(),
+      selection.sender().clone(),
+      empty,
+      &self.dead_letters,
+    );
   }
 
   /// Returns whether `target` can still be watched for its end.
