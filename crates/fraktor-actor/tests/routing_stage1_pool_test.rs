@@ -25,13 +25,14 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetter, NotInfluenceReceiveTimeout, PoolKind, Props, ReceiveTimeout, RouterConfig,
+  Actor, ActorContext, DeadLetter, Identify, NotInfluenceReceiveTimeout, PoolKind, Props, ReceiveTimeout, RouterConfig,
   UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::routing::Broadcast;
 
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
@@ -405,4 +406,111 @@ fn child_actor_router_spawns_routees_and_routes_messages() {
   let mut buckets: Vec<Vec<i32>> = per_routee.into_values().collect();
   buckets.sort_by_key(|values| values.first().copied().unwrap_or(i32::MAX));
   assert_eq!(buckets, vec![vec![10, 12], vec![11, 13]], "child router must distribute messages round-robin");
+}
+
+struct IdentifyObservingRoutee {
+  seen_identify: Arc<Mutex<usize>>,
+}
+
+impl Actor for IdentifyObservingRoutee {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<Identify>() {
+      *self.seen_identify.lock().unwrap() += 1;
+    }
+  }
+}
+
+#[test]
+fn broadcast_envelope_unwraps_and_delivers_to_all_round_robin_routees() {
+  let mut system = new_system("BroadcastEnvelopeRoundRobin");
+  let sender = system.actor_of(Props::new(|| IgnoringActor));
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let router = system.actor_of(
+    Props::new({
+      let seen = Arc::clone(&seen);
+      move || RecordingRoutee { seen: Arc::clone(&seen) }
+    })
+    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
+  );
+
+  router.tell(Broadcast::new(77_i32), sender.clone());
+  system.run_until_idle();
+
+  let records = seen.lock().unwrap();
+  assert_eq!(records.len(), 3, "Broadcast envelope must unwrap and deliver to all 3 RoundRobin routees");
+  let distinct_routees: BTreeSet<String> = records.iter().map(|(routee, _, _)| routee.path().to_string()).collect();
+  assert_eq!(distinct_routees.len(), 3, "all 3 deliveries must reach distinct routees");
+  for (_, observed_sender, payload) in records.iter() {
+    assert_eq!(observed_sender, &sender, "Broadcast envelope delivery must preserve original sender");
+    assert_eq!(*payload, 77_i32);
+  }
+}
+
+#[test]
+fn broadcast_envelope_on_empty_pool_is_silently_dropped_without_dead_letter() {
+  let mut system = new_system("BroadcastEnvelopeEmptyPool");
+  let dead_letters = Arc::new(Mutex::new(Vec::new()));
+  let dead_letter_collector = system.actor_of(Props::new({
+    let dead_letters = Arc::clone(&dead_letters);
+    move || DeadLetterCollector { payloads: Arc::clone(&dead_letters) }
+  }));
+  assert!(system.event_stream().subscribe(Some(dead_letter_collector), EventClass::of::<DeadLetter>()).unwrap());
+
+  let unhandled = Arc::new(Mutex::new(Vec::new()));
+  let unhandled_collector = system.actor_of(Props::new({
+    let unhandled = Arc::clone(&unhandled);
+    move || UnhandledCollector { events: Arc::clone(&unhandled) }
+  }));
+  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()).unwrap());
+
+  let rr_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
+    pool: PoolKind::RoundRobin,
+    nr_of_instances: 0,
+    router_dispatcher: None,
+  }));
+  let bc_empty = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
+    pool: PoolKind::Broadcast,
+    nr_of_instances: 0,
+    router_dispatcher: None,
+  }));
+
+  let sender = system.dead_letters();
+  rr_empty.tell(Broadcast::new("dropped-rr"), sender.clone());
+  bc_empty.tell(Broadcast::new("dropped-bc"), sender);
+  system.run_until_idle();
+
+  assert!(
+    dead_letters.lock().unwrap().is_empty(),
+    "Broadcast envelope on an empty pool must be silently dropped, not forwarded to deadLetters"
+  );
+  assert!(
+    unhandled.lock().unwrap().is_empty(),
+    "Broadcast envelope on an empty pool must not publish UnhandledMessage"
+  );
+}
+
+#[test]
+fn identify_is_delivered_to_router_head_and_not_routed_to_routees() {
+  let mut system = new_system("IdentifyRouterHead");
+  let unhandled = Arc::new(Mutex::new(Vec::new()));
+  let unhandled_collector = system.actor_of(Props::new({
+    let unhandled = Arc::clone(&unhandled);
+    move || UnhandledCollector { events: Arc::clone(&unhandled) }
+  }));
+  assert!(system.event_stream().subscribe(Some(unhandled_collector), EventClass::of::<UnhandledMessage>()).unwrap());
+
+  let seen_identify = Arc::new(Mutex::new(0_usize));
+  let router = system.actor_of(
+    Props::new({
+      let seen_identify = Arc::clone(&seen_identify);
+      move || IdentifyObservingRoutee { seen_identify: Arc::clone(&seen_identify) }
+    })
+    .with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None }),
+  );
+
+  router.tell(Identify::new(123_u32), system.dead_letters());
+  system.run_until_idle();
+
+  assert_eq!(*seen_identify.lock().unwrap(), 0, "Identify is an AutoReceivedMessage and must never reach routees");
+  assert_eq!(unhandled.lock().unwrap().as_slice(), &[router], "Identify must be delivered to the router head mailbox");
 }

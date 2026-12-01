@@ -51,7 +51,7 @@ use crate::kernel::{
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings, SharedTrampoline,
+    PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings, SharedTrampoline,
     StashOverflowException, Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
@@ -65,6 +65,7 @@ use crate::kernel::{
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{ActorCell, ArrivalNotice, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
   message::{Envelope, Message},
+  routing::{BroadcastRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, SpinLockFactory, Weak},
   Clock,
@@ -484,14 +485,46 @@ struct PendingTermination {
   custom: Option<Message>,
 }
 
-/// The head of a minimal router: it has no routees and routes nothing,
-/// so every message it receives is reported as unhandled. Routing itself
-/// is issue #269 (<https://github.com/j5ik2o/fraktor-ng-rs/issues/269>).
-struct RouterHeadActor;
+/// The head actor of a pool router.
+///
+/// Mirrors `org.apache.pekko.routing.RouterActor`: removes terminated routees
+/// from its [`RoutedEndpoint`], stops itself once all routees have been removed
+/// (with `stop_router_when_all_routees_removed` fixed to `true` in Stage 1),
+/// preserves children across restarts, and reports unknown head messages as
+/// unhandled.
+struct RouterHeadActor {
+  routed: Option<Arc<RoutedEndpoint>>,
+}
 
 impl crate::kernel::actor::Actor for RouterHeadActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      if let Some(routed) = &self.routed {
+        let removed = Routee::ActorRef(terminated.target().clone());
+        if routed.remove_routee(&removed) {
+          let self_ref = context.self_ref();
+          context.stop(&self_ref);
+        }
+        return;
+      }
+    }
     context.unhandled(message);
+  }
+
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+}
+
+/// Builds the Stage 1 [`RoutingLogic`] for pool kinds implemented so far.
+fn routing_logic_for_pool(pool: &PoolKind) -> Option<Arc<dyn RoutingLogic>> {
+  match pool {
+    | PoolKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
+    | PoolKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
+    | PoolKind::Random
+    | PoolKind::SmallestMailbox
+    | PoolKind::ScatterGatherFirstCompleted { .. }
+    | PoolKind::Balancing
+    | PoolKind::ConsistentHashing { .. }
+    | PoolKind::TailChopping { .. } => None,
   }
 }
 
@@ -2388,18 +2421,10 @@ impl Executor {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
     self.verify_configuration(&props, &path, true)?;
-    let kind = match props.router() {
-      | Some(_) => ActorRefKind::RouterHead,
-      | None => ActorRefKind::TopLevel,
-    };
-    let head_props = match props.router() {
-      | Some(router) => {
-        let head = router.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-        Props::new(|| RouterHeadActor).with_dispatcher(head)
-      },
-      | None => props,
-    };
-    Ok(self.spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false, kind))
+    if props.router().is_some() {
+      return Ok(self.spawn_router(props, path, None, SupervisorStrategy::default_strategy(), false));
+    }
+    Ok(self.spawn_at(props, path, None, SupervisorStrategy::default_strategy(), false, ActorRefKind::TopLevel))
   }
 
   /// Starts an actor below `parent`, using `name` when one is given.
@@ -2444,7 +2469,69 @@ impl Executor {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
+    if props.router().is_some() {
+      return self.spawn_router(props, path, Some(parent.clone()), strategy, strategy_inherited);
+    }
     self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child)
+  }
+
+  fn spawn_router(
+    &mut self,
+    props: Props,
+    path: ActorPath,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    strategy_inherited: bool,
+  ) -> ActorRef {
+    let router_config = props.router().cloned().expect("spawn_router requires a router config");
+    let head_dispatcher = match (&parent, router_config.router_dispatcher.as_deref()) {
+      | (Some(_), Some("")) => props.dispatcher().unwrap_or(DEFAULT_DISPATCHER_ID),
+      | (_, Some(name)) => name,
+      | (_, None) => DEFAULT_DISPATCHER_ID,
+    };
+    let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
+      let head_props = Props::new(|| RouterHeadActor { routed: None }).with_dispatcher(head_dispatcher);
+      return self.spawn_at(head_props, path, parent, strategy, strategy_inherited, ActorRefKind::RouterHead);
+    };
+    let routee_props = props.without_router();
+    self.assert_running();
+    let capacities = match &self.dispatch_settings {
+      | Some(settings) => match settings.resolve_capacities(Some(head_dispatcher), None) {
+        | Ok(capacities) => capacities,
+        | Err(error) => panic!("{error}"),
+      },
+      | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
+    };
+    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+    let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
+    let mailbox =
+      Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
+    let mailbox = Arc::new(mailbox);
+    let routed =
+      Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
+    let head_props = Props::new({
+      let routed = Arc::clone(&routed);
+      move || RouterHeadActor { routed: Some(Arc::clone(&routed)) }
+    })
+    .with_dispatcher(head_dispatcher);
+    let label = path.name().to_string();
+    let head_ref =
+      ActorRef::for_routed(next_actor_id(), Arc::new(path), Arc::clone(&routed)).with_kind(ActorRefKind::RouterHead);
+    self.install_actor(head_ref.clone(), mailbox, label, head_props, parent, strategy, strategy_inherited, capacities);
+    let mut initial_routees = Vec::with_capacity(router_config.nr_of_instances);
+    for _ in 0..router_config.nr_of_instances {
+      let routee_ref = self.spawn_child_with_origin(
+        &head_ref,
+        routee_props.clone(),
+        None,
+        SupervisorStrategy::default_strategy(),
+        true,
+      );
+      self.watch(&head_ref, &routee_ref);
+      initial_routees.push(Routee::ActorRef(routee_ref));
+    }
+    routed.set_routees(initial_routees);
+    head_ref
   }
 
   fn spawn_at(
@@ -2476,6 +2563,22 @@ impl Executor {
     let mailbox = Arc::new(mailbox);
     let label = path.name().to_string();
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox)).with_kind(kind);
+    self.install_actor(self_ref.clone(), mailbox, label, props, parent, strategy, strategy_inherited, capacities);
+    self_ref
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn install_actor(
+    &mut self,
+    self_ref: ActorRef,
+    mailbox: Arc<Mailbox<ActorCell>>,
+    label: String,
+    props: Props,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    strategy_inherited: bool,
+    capacities: (CapacityLimit, CapacityLimit),
+  ) {
     self.reserve_name(parent.as_ref(), label, &self_ref, &strategy, strategy_inherited);
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy);
     mailbox.put_back_cell(Box::new(cell));
@@ -2491,7 +2594,7 @@ impl Executor {
       restart_history: RestartHistory::new(),
     };
     self.actors.insert(self_ref.key(), entry);
-    self.live.insert(self_ref.clone());
+    self.live.insert(self_ref);
     // Pekko's `Dispatch.init` puts `Create` first on the system queue, and
     // `start` attaches the mailbox: `pre_start` runs in the child's own run
     // (section 11.12.2).
@@ -2509,7 +2612,6 @@ impl Executor {
         }
       }
     }
-    self_ref
   }
 
   /// Takes `label` for `child` in the table of `parent` (Pekko's
@@ -3070,7 +3172,7 @@ impl Executor {
       | SystemMessage::Suspend => self.fault_suspend(cell, mailbox),
       | SystemMessage::Resume { cause } => self.fault_resume(cell, mailbox, cause),
       | SystemMessage::Recreate { cause } => self.fault_recreate(cell, mailbox, cause),
-      | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, failure),
+      | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, *failure),
       | SystemMessage::Terminate => self.handle_terminate(cell, mailbox),
       | SystemMessage::ChildTerminated { child } => self.handle_child_terminated(cell, mailbox, &child),
     }
@@ -5136,7 +5238,7 @@ impl Executor {
       | None => self.inline_decide(cell, failure, None),
       | Some(parent) => {
         if self.entry(&parent).is_some() {
-          self.send_system(&parent, SystemMessage::Failed(failure));
+          self.send_system(&parent, SystemMessage::Failed(Box::new(failure)));
         } else {
           self.inline_decide(cell, failure, Some(parent));
         }
@@ -5970,7 +6072,14 @@ impl Executor {
       }
       let pending = Arc::new(PendingTermination { watcher: recipient.clone(), notice, custom });
       self.pending_terminations.push(pending.clone());
-      recipient.send_message(Message::new(pending), sender);
+      if let Some(entry) = self.entry(&recipient) {
+        let mailbox = Arc::clone(&entry.mailbox);
+        if let Err(refused) = Mailbox::send(&mailbox, Envelope::without_recipient(Message::new(pending), sender)) {
+          mailbox.route_refused(refused.with_recipient(recipient));
+        }
+      } else {
+        recipient.send_message(Message::new(pending), sender);
+      }
     } else {
       let message = custom.unwrap_or_else(|| Message::new(notice));
       recipient.send_message(message, sender);

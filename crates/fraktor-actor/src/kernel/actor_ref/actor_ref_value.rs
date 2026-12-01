@@ -32,6 +32,7 @@ use crate::kernel::executor::ActorCell;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+use crate::kernel::routing::RoutedEndpoint;
 use crate::kernel::sync::Arc;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
@@ -125,6 +126,19 @@ impl ActorRef {
     }
   }
 
+  /// Creates the handle of a pool router head whose messages route through `routed`.
+  pub(crate) fn for_routed(id: u64, path: Arc<ActorPath>, routed: Arc<RoutedEndpoint>) -> Self {
+    Self {
+      id,
+      generation: 0,
+      uid: next_actor_uid(),
+      path,
+      endpoint: Endpoint::Routed(routed),
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
   /// Returns this handle with its kind recorded as `kind`.
   pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
@@ -168,6 +182,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.is_closed(),
       | Endpoint::Boundary(_) => false,
+      | Endpoint::Routed(routed) => routed.head_mailbox().is_closed(),
     }
   }
 
@@ -233,6 +248,7 @@ impl ActorRef {
         }
       },
       | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
     }
   }
 
@@ -240,7 +256,7 @@ impl ActorRef {
   /// mailbox.
   pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {
     match &self.endpoint {
-      | Endpoint::Mailbox(_) => None,
+      | Endpoint::Mailbox(_) | Endpoint::Routed(_) => None,
       | Endpoint::Boundary(boundary) => Some(boundary),
     }
   }
@@ -296,6 +312,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().map_or(0, |executor| executor.key()),
     }
   }
 }

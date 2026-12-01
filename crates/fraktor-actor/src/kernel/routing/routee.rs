@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Destinations that a [`Router`](crate::kernel::routing::Router) can deliver messages to.
+
+use alloc::vec::Vec;
+
+use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::message::Message;
+
+/// A destination selected by a [`RoutingLogic`](crate::kernel::routing::RoutingLogic).
+///
+/// Mirrors `org.apache.pekko.routing.Routee`, `ActorRefRoutee`, `SeveralRoutees`,
+/// and `NoRoutee`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Routee {
+  /// Sends messages directly to one [`ActorRef`].
+  ActorRef(ActorRef),
+  /// Sends a clone of each message to every contained [`Routee`].
+  Several(Vec<Routee>),
+  /// Represents the absence of any available routee.
+  NoRoutee,
+}
+
+impl Routee {
+  /// Delivers `message` from `sender` to this routee.
+  ///
+  /// Mirrors `Routee.send`: `ActorRef` forwards to the actor, `Several`
+  /// delivers to each entry in order, and `NoRoutee` drops the message.
+  pub fn send(&self, message: Message, sender: ActorRef) {
+    match self {
+      | Self::ActorRef(actor_ref) => actor_ref.send_message(message, sender),
+      | Self::Several(routees) => {
+        for routee in routees {
+          routee.send(message.clone(), sender.clone());
+        }
+      },
+      | Self::NoRoutee => {},
+    }
+  }
+}
