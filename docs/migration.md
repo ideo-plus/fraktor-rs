@@ -1,5 +1,29 @@
 # 移行注記
 
+## kernel の10モジュールを kernel::util へ移設（項目919）
+
+`fraktor_actor::kernel` 直下の次の10モジュールを `fraktor_actor::kernel::util` 配下へ移しました。
+
+`byte_iterator`、`byte_string`、`double_linked_list`、`frequency_list`、`frequency_sketch`、`immutable_int_map`、`message_buffer`、`pretty_duration`、`recency_list`、`segmented_recency_list`
+
+Rust の import は旧パス `fraktor_actor::kernel::<module>::...` のまま使えます。`kernel.rs` の単一再公開が同じ型を指すため、`TypeId`、ダウンキャスト、`EventClass` の購読判定は変わりません。新しい正規パスは `fraktor_actor::kernel::util::<module>::...` です。
+
+### rustdoc の URL
+
+- 公開旧モジュール `kernel/<module>/index.html` と、その直下の公開項目ページ（10モジュール合計35ページ）は `#[doc(inline)]` により旧 URL でも生成されます。
+- 旧 private 子モジュールのページ25件（例: `kernel/byte_string/byte_string_value/struct.ByteString.html`）は生成されません。これらは公開 API ではない内部ページで、新 URL `kernel/util/...` 側にだけ残ります。
+- 旧 URL と新 URL の両方にページが残るため、同じ項目が2つの経路で見えます。`kernel/index.html` は旧 URL を指し、新 `kernel/util/<module>/index.html` の一部リンクは旧項目ページを指します。`all.html` にも重複が出ます。
+
+### 型名と診断ログ
+
+- 移設型の `core::any::type_name()` は `fraktor_actor::kernel::util::<module>::...` を返します。旧名に `::util` が入るだけで、それ以外は同じです。
+- `Message::payload_type_name()` も移設型では新しい名前を返します。dead letter の `Message [fraktor_actor::kernel::util::<module>::...] ...` と、失敗時の `class {message_type}` 診断ログも同じ名前になります。
+- `Message` 自身の型名、`TypeId`、`EventClass` の等値・ハッシュは変わりません。
+
+### 外部フィルターの更新
+
+旧ログ名を完全一致で照合する外部のフィルターやテストは、`fraktor_actor::kernel::byte_string::...` のような旧名から `fraktor_actor::kernel::util::byte_string::...` へ更新してください。dead letter の行全体を `with_message` で完全一致させている場合は特に必要です。前方一致・部分一致で型名を固定していないフィルターはそのまま使えます。
+
 ## fraktor-testkit の操作数が既知のタイマー（#337）
 
 `KnownOpsInTimespanTimer` は、停止前から `elapsed() -> i64`（ns）、`avg_duration_nanos() -> i64`（ns/op）、`ops_per_second() -> f64`（op/s）を直接返します。各呼び出しの `unwrap()` を外してください。たとえば、停止済みタイマーの経過時間は `let ns = timer.elapsed();` で取得し、必要なら `Duration::from_nanos(u64::try_from(ns)?)` で変換できます。
