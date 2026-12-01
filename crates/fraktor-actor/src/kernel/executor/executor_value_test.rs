@@ -6944,24 +6944,23 @@ mod actor_creation_configuration {
   }
 
   #[test]
-  fn empty_dispatcher_without_a_definition_falls_back_only_for_validation() {
+  fn omitted_and_empty_dispatcher_without_a_definition_resolve_default_dispatcher_capacities() {
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13));
     let mut system = system_with_dispatch_settings(settings);
-    let unlimited = CapacityLimit::Unlimited;
-    for (props, expected) in [
-      (Props::empty(), (unlimited, unlimited)),
-      (Props::empty().with_dispatcher(""), (unlimited, unlimited)),
-      (
-        Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID),
-        (CapacityLimit::from_count(11), CapacityLimit::from_count(13)),
-      ),
-    ] {
+    let expected = (CapacityLimit::from_count(11), CapacityLimit::from_count(13));
+    for props in
+      [Props::empty(), Props::empty().with_dispatcher(""), Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID)]
+    {
       let actor = system.try_actor_of(props, None).unwrap();
       Executor::lend(system.executor_for_test(), |executor| {
         assert_eq!(executor.capacities_of(&actor), expected);
       });
     }
+    Executor::lend(system.executor_for_test(), |executor| {
+      let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
+      assert_eq!(executor.capacities_of(&listener), (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
+    });
   }
 
   #[test]
@@ -6991,7 +6990,7 @@ mod actor_creation_configuration {
     for (props, expected) in [
       (Props::empty().with_dispatcher(""), (limit(3), limit(5))),
       (Props::empty().with_dispatcher("").with_mailbox("registered"), (unlimited, limit(7))),
-      (Props::empty().with_dispatcher("").with_mailbox(""), (unlimited, limit(5))),
+      (Props::empty().with_dispatcher("").with_mailbox(""), (limit(3), limit(5))),
     ] {
       let actor = system.try_actor_of(props, None).expect("valid empty key takes precedence over the broken default");
       Executor::lend(system.executor_for_test(), |executor| {
@@ -7135,9 +7134,8 @@ mod actor_creation_configuration {
   fn system_router_head_preserves_capacity_controls() {
     let mut settings = router_capacity_settings();
     let limit = CapacityLimit::from_count;
-    let unlimited = CapacityLimit::Unlimited;
     for (head, expected) in [
-      (Some(""), (unlimited, unlimited)),
+      (Some(""), (limit(11), limit(13))),
       (None, (limit(11), limit(13))),
       (Some(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
       (Some("head"), (limit(3), limit(5))),
@@ -7304,7 +7302,7 @@ mod actor_creation_configuration {
       (Some("with-stash"), (unlimited, limit(7))),
       (Some("with-mailbox"), (limit(2), limit(5))),
       (Some("unlimited"), (unlimited, unlimited)),
-      (Some(""), (unlimited, limit(5))),
+      (Some(""), (limit(3), limit(5))),
     ] {
       let mut props = Props::empty().with_dispatcher("via-alias");
       if let Some(mailbox) = mailbox {
@@ -7313,6 +7311,35 @@ mod actor_creation_configuration {
       let actor = system.actor_of(props);
       Executor::lend(system.executor_for_test(), |executor| {
         assert_eq!(executor.capacities_of(&actor), expected, "{mailbox:?}");
+      });
+    }
+  }
+
+  #[test]
+  fn executor_default_mailbox_stash_fallback_and_dispatcher_priority() {
+    use crate::kernel::actor::dispatch_settings::DEFAULT_MAILBOX_ID;
+
+    let mut settings = DispatchSettings::new();
+    let unlimited = CapacityLimit::Unlimited;
+    let limit = CapacityLimit::from_count;
+    settings
+      .define_dispatcher("with-stash", MailboxDefinition::new(None, Some(limit(20))))
+      .define_dispatcher("without-stash", MailboxDefinition::new(None, None))
+      .define_mailbox("custom-no-stash", MailboxDefinition::new(Some(limit(2)), None))
+      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::new(None, Some(limit(40))));
+
+    let mut system = system_with_dispatch_settings(settings);
+    for (props, expected) in [
+      (Props::empty(), (unlimited, limit(40))),
+      (Props::empty().with_dispatcher(""), (unlimited, limit(40))),
+      (Props::empty().with_dispatcher("with-stash").with_mailbox(DEFAULT_MAILBOX_ID), (unlimited, limit(20))),
+      (Props::empty().with_dispatcher("without-stash").with_mailbox(DEFAULT_MAILBOX_ID), (unlimited, limit(40))),
+      (Props::empty().with_dispatcher("with-stash").with_mailbox("custom-no-stash"), (limit(2), limit(20))),
+      (Props::empty().with_dispatcher("without-stash").with_mailbox("custom-no-stash"), (limit(2), limit(40))),
+    ] {
+      let actor = system.try_actor_of(props, None).unwrap();
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert_eq!(executor.capacities_of(&actor), expected);
       });
     }
   }

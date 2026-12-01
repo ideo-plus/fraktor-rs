@@ -49,7 +49,7 @@ use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
     deploy::GroupKind,
-    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind},
+    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, DEFAULT_MAILBOX_ID},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -119,9 +119,6 @@ const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
 /// The log class the ported tests pass for an event an actor raises.
 const ACTOR_LOG_CLASS: i32 = 3;
-
-/// The default mailbox id of Pekko, accepted as an equivalent default.
-const DEFAULT_MAILBOX_ID: &str = "pekko.actor.default-mailbox";
 
 /// The short built-in name of the unbounded mailbox.
 const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
@@ -1993,7 +1990,18 @@ impl SharedTables {
     });
     let path = self.root.with_child("system").with_child("deadLetterListener");
     let parent = self.system_guardian.clone();
-    let listener = self.spawn_at(props, path, Some(parent), strategy, true, ActorRefKind::Child);
+    let listener = self
+      .try_spawn_at_with_capacities(
+        props,
+        path,
+        Some(parent),
+        strategy,
+        true,
+        ActorRefKind::Child,
+        false,
+        (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
+      )
+      .expect("system dead letter listener spawn cannot conflict on child name");
     let previous = self.inner.with(|s| s.dead_letter_listener.replace(listener.clone()));
     drop(previous);
     listener
@@ -2679,9 +2687,8 @@ impl SharedTables {
   /// under the empty key takes precedence even when the default id is
   /// broken. Only when the empty key is undefined does the name fall
   /// back to the default id, which is the port's treatment of "no
-  /// dispatcher". An omitted name uses the default id directly. The
-  /// capacity resolution still receives the raw name, so this check
-  /// never changes which capacities a valid recipe selects.
+  /// dispatcher". An omitted name uses the default id directly. Capacity
+  /// resolution follows the same fallback rule.
   fn lookup_dispatcher_in<'a>(state: &'a ExecutorState, id: Option<&'a str>) -> DispatcherLookup<'a> {
     match id {
       | None => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
@@ -3664,12 +3671,41 @@ impl SharedTables {
     )
   }
 
+  #[allow(clippy::too_many_arguments)]
+  fn try_spawn_at_with_capacities(
+    &self,
+    props: Props,
+    path: ActorPath,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    strategy_inherited: bool,
+    kind: ActorRefKind,
+    require_unique_name: bool,
+    capacities: (CapacityLimit, CapacityLimit),
+  ) -> Result<ActorRef, ActorCreationError> {
+    self.assert_running();
+    let (capacities, mailbox) = self.build_mailbox_with_capacities(capacities, MailboxKind::Unbounded);
+    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox)).with_kind(kind);
+    self.install_actor(
+      self_ref,
+      mailbox,
+      path,
+      props,
+      parent,
+      strategy,
+      strategy_inherited,
+      kind,
+      require_unique_name,
+      capacities,
+    )
+  }
+
   fn build_actor_mailbox(
     &self,
     dispatcher: Option<&str>,
     mailbox_name: Option<&str>,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
-    let (mut capacities, kind) = self.inner.with(|s| {
+    let (capacities, kind) = self.inner.with(|s| {
       let capacities = match &s.dispatch_settings {
         | Some(settings) => {
           match settings
@@ -3684,6 +3720,14 @@ impl SharedTables {
       let kind = Self::resolve_mailbox_kind_in(s, dispatcher, mailbox_name, capacities.0);
       (capacities, kind)
     });
+    self.build_mailbox_with_capacities(capacities, kind)
+  }
+
+  fn build_mailbox_with_capacities(
+    &self,
+    mut capacities: (CapacityLimit, CapacityLimit),
+    kind: MailboxKind,
+  ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
     let bounded_capacity = match capacities.0 {
       | CapacityLimit::Limited(bound) => bound.get(),
       | CapacityLimit::Unlimited => DEFAULT_BOUNDED_MAILBOX_CAPACITY,
