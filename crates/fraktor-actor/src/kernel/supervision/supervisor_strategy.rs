@@ -82,8 +82,8 @@ fn default_directive(failure: FailureKind) -> Directive {
 ///
 /// A strategy may also carry a [`Decider`] and a [`ChildTerminated`] hook,
 /// which a parent installs to choose per failure and to react to a terminated
-/// child. The deciders of Pekko that choose per exception, and the resume and
-/// escalate directives, belong to later goals.
+/// child. The deciders of Pekko that choose per exception, and the escalate
+/// directive, belong to later goals.
 ///
 /// A stored strategy stays cheap to clone because a recipe hands it to the
 /// executor each time it creates an actor. Clones share ownership of the
@@ -94,7 +94,8 @@ fn default_directive(failure: FailureKind) -> Directive {
 /// The retry count follows `FaultHandling.requestRestartPermission`: every
 /// request adds one and the restart is allowed while the count does not exceed
 /// the maximum, so a limit of three allows three restarts and stops the fourth
-/// failure.
+/// failure. A [`Directive::Resume`] asks for no permission and consumes no
+/// count, so a resumed failure does not use up a restart.
 #[derive(Clone)]
 pub struct SupervisorStrategy {
   policy: Policy,

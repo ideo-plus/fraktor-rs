@@ -5200,7 +5200,16 @@ impl SharedTables {
     }
   }
 
-  /// Handles the `Failed` of a child in the run of `cell`, its parent.
+  /// Handles the `Failed` of a child in the run of `cell`, its parent
+  /// (Pekko's `handleFailure`).
+  ///
+  /// A failure of a child that is no longer in the table, under the same
+  /// identifier and generation, is dropped. The strategy is chosen and its
+  /// decider run under the catcher, the failure is published for the chosen
+  /// directive, and the directive is applied: a restart sends the child a
+  /// `Recreate`, a stop sends it a `Terminate`, a resume sends it a `Resume`
+  /// with the failure's cause, and a decider panic publishes the failure and
+  /// fails the parent in this run, with the child as the perpetrator.
   fn handle_failed(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
     cell.set_failed_message(Some(FailedMessage {
@@ -5210,14 +5219,15 @@ impl SharedTables {
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
     }
-    self.publish_supervision_failure(&failure);
     let inputs = self.decision_inputs(&self_ref, &failure, cell.parent().is_some());
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
+        self.log_supervision_failure(&failure, directive);
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&self_ref), None, &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type } => {
+        self.publish_supervision_failure(&failure);
         let perpetrator = failure.child.clone();
         let own_failure = Failure {
           child: self_ref.clone(),
@@ -5233,7 +5243,15 @@ impl SharedTables {
     }
   }
 
-  /// Decides for `failure` on the spot, for a parent that has no mailbox.
+  /// Decides for `failure` on the spot, for a parent that has no mailbox
+  /// of its own to run the decision in (a guardian, a function
+  /// reference).
+  ///
+  /// The strategy is chosen and its decider run, the failure is published for
+  /// the chosen directive, and the directive is applied as a parent's run
+  /// applies it. A decider panic here has no parent run to fail in: the panic
+  /// is published once more, and a child with an instance is resumed with the
+  /// cause of its failure, while a child whose start failed is left as it is.
   fn inline_decide(&self, cell: &mut ActorCell, failure: Failure, parent: Option<ActorRef>) {
     let under_user_guardian = match &parent {
       | None => true,
@@ -5249,7 +5267,6 @@ impl SharedTables {
     if under_user_guardian && user_down {
       return;
     }
-    self.publish_supervision_failure(&failure);
     let inputs = match &parent {
       | Some(parent) => self.decision_inputs(parent, &failure, parent_is_fn),
       | None => DecisionInputs {
@@ -5262,10 +5279,12 @@ impl SharedTables {
     };
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
+        self.log_supervision_failure(&failure, directive);
         let cause = RestartCause::of(&failure);
         self.apply_directive(parent.as_ref(), Some(cell), &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, .. } => {
+        self.publish_supervision_failure(&failure);
         if under_user_guardian {
           let guardian = self.user_guardian.clone();
           self.guardian_failed(&guardian, RUNTIME_CAUSE, &message);
@@ -5348,6 +5367,21 @@ impl SharedTables {
   }
 
   /// Applies a chosen directive for `failure`.
+  ///
+  /// A resume sends the failed child alone a `Resume` with the failure's
+  /// cause, leaving the siblings and the restart records untouched. A restart
+  /// the strategy still has to permit is asked against the child's restart
+  /// record: a granted restart sends the child a `Recreate` with the failure's
+  /// cause, a refused one stops it. A stop sends a `Terminate`. Under an
+  /// all-for-one strategy a restart is granted only when every child in the
+  /// table may still restart, asked in the order the children stand in the
+  /// table and stopping at the first refusal, whose own request is still
+  /// counted: the granted restart suspends every sibling but the failed child
+  /// and recreates them all, and a refused one, like a stop, stops them all.
+  ///
+  /// The record a permission is asked against is the child's record in the
+  /// table of `table_parent`; a decision on the spot for a child with no table
+  /// reads the record its own entry keeps.
   #[allow(clippy::too_many_arguments)]
   fn apply_directive(
     &self,
@@ -5360,9 +5394,17 @@ impl SharedTables {
     cause: RestartCause,
   ) {
     let child = &failure.child;
+    let restart = match directive {
+      | Directive::Resume => {
+        self.send_system(child, SystemMessage::Resume { cause: Some(cause) });
+        return;
+      },
+      | Directive::Restart => true,
+      | Directive::Stop => false,
+    };
     if all_for_one == AllForOne::Governing && (table_parent.is_none() || table_parent == Some(&self.user_guardian)) {
-      let granted = match directive {
-        | Directive::Restart => match strategy.restart_permission() {
+      let granted = if restart {
+        match strategy.restart_permission() {
           | Some((limit, window)) => {
             let mut granted = true;
             for sibling in self.top_level_actors() {
@@ -5384,8 +5426,9 @@ impl SharedTables {
             granted
           },
           | None => true,
-        },
-        | Directive::Stop => false,
+        }
+      } else {
+        false
       };
       if granted {
         for sibling in self.top_level_actors() {
@@ -5410,8 +5453,8 @@ impl SharedTables {
       });
       named_siblings.sort_by(|left, right| left.0.cmp(&right.0));
       let siblings: Vec<ActorRef> = named_siblings.into_iter().map(|(_, child)| child).collect();
-      let granted = match directive {
-        | Directive::Restart => match strategy.restart_permission() {
+      let granted = if restart {
+        match strategy.restart_permission() {
           | Some((limit, window)) => {
             let now = if window.is_some() && !limit.forbids_restart() { self.now() } else { Duration::ZERO };
             self.inner.with(|s| {
@@ -5437,8 +5480,9 @@ impl SharedTables {
             })
           },
           | None => true,
-        },
-        | Directive::Stop => false,
+        }
+      } else {
+        false
       };
       if granted {
         for sibling in &siblings {
@@ -5454,30 +5498,29 @@ impl SharedTables {
       }
       return;
     }
-    match directive {
-      | Directive::Restart => {
-        let permitted = match strategy.restart_permission() {
-          | Some((limit, window)) => self.request_permission_for(table_parent, failing_cell, child, limit, window),
-          | None => {
-            if strategy.records_plain_restart() {
-              self.record_plain_for(table_parent, failing_cell, child);
-            }
-            true
-          },
-        };
-        if permitted {
-          self.send_system(child, SystemMessage::Recreate { cause });
-        } else {
-          match table_parent {
-            | Some(parent) => self.stop_from_context(parent, child),
-            | None => self.stop(child),
+    if restart {
+      let permitted = match strategy.restart_permission() {
+        | Some((limit, window)) => self.request_permission_for(table_parent, failing_cell, child, limit, window),
+        | None => {
+          if strategy.records_plain_restart() {
+            self.record_plain_for(table_parent, failing_cell, child);
           }
+          true
+        },
+      };
+      if permitted {
+        self.send_system(child, SystemMessage::Recreate { cause });
+      } else {
+        match table_parent {
+          | Some(parent) => self.stop_from_context(parent, child),
+          | None => self.stop(child),
         }
-      },
-      | Directive::Stop => match table_parent {
+      }
+    } else {
+      match table_parent {
         | Some(parent) => self.stop_from_context(parent, child),
         | None => self.stop(child),
-      },
+      }
     }
   }
 
@@ -5778,6 +5821,17 @@ impl SharedTables {
   fn publish_child_failure(&self, target: &ActorRef, cause_name: &str, message: &str) {
     let event = self.failure_reason(target, cause_name, message);
     self.publish_failure_event(event);
+  }
+
+  /// Publishes the failure a chosen `directive` answers for.
+  ///
+  /// A resume carries Pekko's warning level, so it is published as a warning;
+  /// a restart and a stop carry the error level.
+  fn log_supervision_failure(&self, failure: &Failure, directive: Directive) {
+    match directive {
+      | Directive::Resume => self.publish_warning(&failure.child, &failure.message),
+      | Directive::Restart | Directive::Stop => self.publish_supervision_failure(failure),
+    }
   }
 
   /// Publishes the failure a parent decides for, as `handle_failed` does.
