@@ -24,6 +24,8 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor_system::ActorSystem;
 
 mod bounded_stash_mbt_test;
+mod function_ref_mbt_test;
+mod receive_timeout_mbt_test;
 
 std::thread_local! {
   static SYSTEM_SENDS: core::cell::RefCell<Option<Vec<(ActorRef, SystemMessage)>>> = const {

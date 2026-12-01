@@ -1,0 +1,428 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Model-based tests that replay `specs/function_ref.qnt` traces against
+//! [`FunctionRef`](crate::kernel::actor::FunctionRef) and
+//! [`Executor`](super::super::Executor) via `quint-connect`.
+
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  sync::Arc,
+};
+use core::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+use quint_connect::{Driver, Result, State, Step};
+use serde::{Deserialize, Deserializer};
+
+use super::{death_watch_executor, Actor, ActorContext, ActorRef, Executor, Message, Props};
+use crate::kernel::{
+  actor::{DeadLetter, FunctionRef, Terminated},
+  tests::{pick_i64, pick_value, run_mbt},
+};
+
+const PROBE_ID: i64 = 999;
+
+struct Payload;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PairMultiset(BTreeMap<(i64, i64), usize>);
+
+impl PairMultiset {
+  fn record(&mut self, pair: (i64, i64)) {
+    *self.0.entry(pair).or_insert(0) += 1;
+  }
+}
+
+impl<'de> Deserialize<'de> for PairMultiset {
+  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  where
+    D: Deserializer<'de>,
+  {
+    let items = Vec::<(i64, i64)>::deserialize(deserializer)?;
+    let mut map = BTreeMap::new();
+    for pair in items {
+      *map.entry(pair).or_insert(0) += 1;
+    }
+    Ok(Self(map))
+  }
+}
+
+struct SpawnChild {
+  slot: Arc<spin::Mutex<Option<ActorRef>>>,
+}
+
+struct ParentActor;
+
+impl Actor for ParentActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(cmd) = message.downcast_ref::<SpawnChild>() {
+      let child = context.actor_of(Props::new(|| ParentActor), "super").expect("spawn child actor 2");
+      *cmd.slot.lock() = Some(child);
+    }
+  }
+}
+
+struct ProbeActor {
+  ref_ids: Arc<spin::Mutex<Vec<(ActorRef, i64)>>>,
+  terminated: Arc<spin::Mutex<PairMultiset>>,
+}
+
+fn lookup_ref_id(ref_ids: &[(ActorRef, i64)], target: &ActorRef) -> i64 {
+  ref_ids
+    .iter()
+    .find_map(|(actor, id)| (actor == target).then_some(*id))
+    .expect("watched target must be a tracked FunctionRef")
+}
+
+impl Actor for ProbeActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(term) = message.downcast_ref::<Terminated>() {
+      let target_id = lookup_ref_id(&self.ref_ids.lock(), term.target());
+      self.terminated.lock().record((PROBE_ID, target_id));
+    }
+  }
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct FunctionRefState {
+  registered: BTreeSet<i64>,
+  #[serde(rename = "aliveActors")]
+  alive_actors: BTreeSet<i64>,
+  watching: BTreeSet<(i64, i64)>,
+  #[serde(rename = "terminatedList")]
+  terminated_list: PairMultiset,
+  #[serde(rename = "nextRef")]
+  next_ref: i64,
+  forwarded: i64,
+  #[serde(rename = "deadMessages")]
+  dead_messages: i64,
+}
+
+struct FunctionRefDriver {
+  executor: Executor,
+  actor1: ActorRef,
+  actor2: ActorRef,
+  probe: ActorRef,
+  frefs: Vec<(i64, FunctionRef)>,
+  delivery_watchers: BTreeSet<(i64, i64)>,
+  ref_ids: Arc<spin::Mutex<Vec<(ActorRef, i64)>>>,
+  terminated: Arc<spin::Mutex<PairMultiset>>,
+  spec_cascade_adjust_add: PairMultiset,
+  spec_cascade_adjust_sub: PairMultiset,
+  forwarded: Arc<AtomicI64>,
+  dead_messages: Arc<AtomicI64>,
+  immediate_ended_watch_hits: Arc<AtomicUsize>,
+}
+
+impl FunctionRefDriver {
+  fn reset(&mut self) {
+    let mut executor = death_watch_executor();
+
+    let dead_messages = Arc::new(AtomicI64::new(0));
+    let dead_counter = Arc::clone(&dead_messages);
+    executor.dead_letters =
+      Arc::new(executor.function_ref("mbtFunctionRefDeadLetters", move |_: &ActorRef, message: Message| {
+        if message.is::<Payload>()
+          || message.downcast_ref::<DeadLetter>().is_some_and(|dl| dl.message().is::<Payload>())
+        {
+          dead_counter.fetch_add(1, Ordering::SeqCst);
+        }
+      }));
+
+    let ref_ids = Arc::new(spin::Mutex::new(Vec::new()));
+    let terminated = Arc::new(spin::Mutex::new(PairMultiset::default()));
+    let forwarded = Arc::new(AtomicI64::new(0));
+
+    let actor1 = executor.try_spawn_user(Props::new(|| ParentActor), Some("sup-super")).expect("spawn actor 1");
+    let child_slot = Arc::new(spin::Mutex::new(None));
+    let sender = executor.dead_letters();
+    executor.send(sender, &actor1, Message::new(SpawnChild { slot: Arc::clone(&child_slot) }));
+    executor.run_until_idle();
+    let actor2 = child_slot.lock().clone().expect("actor 1 spawned child actor 2");
+
+    let probe = executor
+      .try_spawn_user(
+        Props::new({
+          let ref_ids = Arc::clone(&ref_ids);
+          let terminated = Arc::clone(&terminated);
+          move || ProbeActor { ref_ids: Arc::clone(&ref_ids), terminated: Arc::clone(&terminated) }
+        }),
+        Some("probe"),
+      )
+      .expect("spawn probe actor");
+    executor.run_until_idle();
+
+    self.executor = executor;
+    self.actor1 = actor1;
+    self.actor2 = actor2;
+    self.probe = probe;
+    self.frefs.clear();
+    self.delivery_watchers.clear();
+    self.ref_ids = ref_ids;
+    self.terminated = terminated;
+    self.spec_cascade_adjust_add = PairMultiset::default();
+    self.spec_cascade_adjust_sub = PairMultiset::default();
+    self.forwarded = forwarded;
+    self.dead_messages = dead_messages;
+  }
+
+  fn actor_ref(&self, id: i64) -> Result<&ActorRef> {
+    match id {
+      | 1 => Ok(&self.actor1),
+      | 2 => Ok(&self.actor2),
+      | other => Err(std::io::Error::other(format!("unexpected actor id `{other}`")).into()),
+    }
+  }
+}
+
+impl Default for FunctionRefDriver {
+  fn default() -> Self {
+    let mut executor = death_watch_executor();
+    let placeholder = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder");
+    let mut driver = Self {
+      executor,
+      actor1: placeholder.clone(),
+      actor2: placeholder.clone(),
+      probe: placeholder,
+      frefs: Vec::new(),
+      delivery_watchers: BTreeSet::new(),
+      ref_ids: Arc::new(spin::Mutex::new(Vec::new())),
+      terminated: Arc::new(spin::Mutex::new(PairMultiset::default())),
+      spec_cascade_adjust_add: PairMultiset::default(),
+      spec_cascade_adjust_sub: PairMultiset::default(),
+      forwarded: Arc::new(AtomicI64::new(0)),
+      dead_messages: Arc::new(AtomicI64::new(0)),
+      immediate_ended_watch_hits: Arc::new(AtomicUsize::new(0)),
+    };
+    driver.reset();
+    driver
+  }
+}
+
+impl State<FunctionRefDriver> for FunctionRefState {
+  fn from_driver(driver: &FunctionRefDriver) -> Result<Self> {
+    let mut registered = BTreeSet::new();
+    for (idx, (_, fref)) in driver.frefs.iter().enumerate() {
+      if driver.executor.function_refs.contains(&fref.as_actor_ref()) {
+        registered.insert(idx as i64);
+      }
+    }
+
+    let mut alive_actors = BTreeSet::new();
+    if driver.executor.is_live(&driver.actor1) {
+      alive_actors.insert(1);
+    }
+    if driver.executor.is_live(&driver.actor2) {
+      alive_actors.insert(2);
+    }
+
+    let mut watching = BTreeSet::new();
+    for (w_idx, (_, w_ref)) in driver.frefs.iter().enumerate() {
+      for (r_idx, (_, r_ref)) in driver.frefs.iter().enumerate() {
+        if driver.executor.function_ref_is_watching(w_ref, &r_ref.as_actor_ref()) {
+          watching.insert((w_idx as i64, r_idx as i64));
+        }
+      }
+    }
+
+    let mut terminated_map = driver.terminated.lock().0.clone();
+    // Reconcile only the documented spec-vs-implementation cascade ordering gap in
+    // `function_ref.qnt::noticesForSeq` (registration id `x < r` vs Pekko's child-before-parent
+    // termination order during `stopActor(1)` while child `actor 2` is alive).
+    for (pair, count) in &driver.spec_cascade_adjust_sub.0 {
+      let entry = terminated_map.get_mut(pair).expect("child-before-parent cascade must have delivered (w, r)");
+      assert!(*entry >= *count, "child-before-parent cascade delivery count underflow for {pair:?}");
+      *entry -= *count;
+      if *entry == 0 {
+        terminated_map.remove(pair);
+      }
+    }
+    for (pair, count) in &driver.spec_cascade_adjust_add.0 {
+      *terminated_map.entry(*pair).or_insert(0) += *count;
+    }
+    let terminated_list = PairMultiset(terminated_map);
+
+    Ok(Self {
+      registered,
+      alive_actors,
+      watching,
+      terminated_list,
+      next_ref: driver.frefs.len() as i64,
+      forwarded: driver.forwarded.load(Ordering::SeqCst),
+      dead_messages: driver.dead_messages.load(Ordering::SeqCst),
+    })
+  }
+}
+
+impl Driver for FunctionRefDriver {
+  type State = FunctionRefState;
+
+  fn step(&mut self, step: &Step) -> Result {
+    match step.action_taken.as_str() {
+      | "init" => {
+        self.reset();
+      },
+      | "addRefStep" => {
+        let parent_id = pick_i64(step, "parent")?;
+        let parent_ref = self.actor_ref(parent_id)?.clone();
+        let new_id = self.frefs.len() as i64;
+        let ref_ids = Arc::clone(&self.ref_ids);
+        let terminated = Arc::clone(&self.terminated);
+        let forwarded = Arc::clone(&self.forwarded);
+        let fref = self.executor.add_function_ref(&parent_ref, move |_sender: &ActorRef, message: Message| {
+          if let Some(term) = message.downcast_ref::<Terminated>() {
+            let target_id = lookup_ref_id(&ref_ids.lock(), term.target());
+            terminated.lock().record((new_id, target_id));
+          } else if message.is::<Payload>() {
+            forwarded.fetch_add(1, Ordering::SeqCst);
+          }
+        });
+        self.ref_ids.lock().push((fref.as_actor_ref(), new_id));
+        self.frefs.push((parent_id, fref));
+      },
+      | "removeRefStep" => {
+        let r = pick_i64(step, "r")? as usize;
+        let (parent_id, fref) = self.frefs[r].clone();
+        let parent_ref = self.actor_ref(parent_id)?.clone();
+        self.executor.remove_function_ref(&parent_ref, &fref);
+        self.executor.run_until_idle();
+        let r_id = r as i64;
+        self.delivery_watchers.retain(|&(w, t)| w != r_id && t != r_id);
+      },
+      | "stopActorStep" => {
+        let a = pick_i64(step, "a")?;
+        let both_alive = a == 1 && self.executor.is_live(&self.actor1) && self.executor.is_live(&self.actor2);
+        let live_refs: BTreeSet<i64> = self
+          .frefs
+          .iter()
+          .enumerate()
+          .filter(|(_, (_, fref))| self.executor.function_refs.contains(&fref.as_actor_ref()))
+          .map(|(i, _)| i as i64)
+          .collect();
+        let cross_pairs: Vec<(i64, i64, i64, i64)> = if both_alive {
+          let mut pairs = BTreeSet::new();
+          for &w in &live_refs {
+            for &r in &live_refs {
+              if w == r {
+                continue;
+              }
+              let watched = self.delivery_watchers.contains(&(w, r))
+                || self
+                  .executor
+                  .function_ref_is_watching(&self.frefs[w as usize].1, &self.frefs[r as usize].1.as_actor_ref());
+              if watched {
+                let pw = self.frefs[w as usize].0;
+                let pr = self.frefs[r as usize].0;
+                if pw != pr {
+                  pairs.insert((w, r, pw, pr));
+                }
+              }
+            }
+          }
+          pairs.into_iter().collect()
+        } else {
+          Vec::new()
+        };
+        let before_counts: Vec<((i64, i64), usize)> = cross_pairs
+          .iter()
+          .map(|&(w, r, _, _)| ((w, r), self.terminated.lock().0.get(&(w, r)).copied().unwrap_or(0)))
+          .collect();
+        let target = self.actor_ref(a)?.clone();
+        self.executor.stop(&target);
+        self.executor.run_until_idle();
+        for (&(w, r, pw, pr), &(_, before)) in cross_pairs.iter().zip(before_counts.iter()) {
+          let after = self.terminated.lock().0.get(&(w, r)).copied().unwrap_or(0);
+          if pw == 1 && pr == 2 {
+            // Child actor 2 stops before parent actor 1: parent's ref `w` must observe child's ref `r`.
+            assert_eq!(after, before + 1, "parent ref {w} must receive Terminated for child ref {r}");
+            if w < r {
+              self.spec_cascade_adjust_sub.record((w, r));
+            }
+          } else if pw == 2 && pr == 1 {
+            // Child actor 2 stops before parent actor 1: child's ref `w` already ended before parent's ref `r`.
+            assert_eq!(after, before, "child ref {w} must not receive Terminated for parent ref {r}");
+            if w > r {
+              self.spec_cascade_adjust_add.record((w, r));
+            }
+          }
+        }
+        let stopped_refs: BTreeSet<i64> = live_refs
+          .into_iter()
+          .filter(|&id| !self.executor.function_refs.contains(&self.frefs[id as usize].1.as_actor_ref()))
+          .collect();
+        self.delivery_watchers.retain(|&(w, t)| !stopped_refs.contains(&w) && !stopped_refs.contains(&t));
+      },
+      | "watchByActorStep" => {
+        let r = pick_i64(step, "r")? as usize;
+        let target = self.frefs[r].1.as_actor_ref();
+        self.executor.watch(&self.probe, &target);
+        self.executor.run_until_idle();
+      },
+      | "watchByRefStep" => {
+        let w = pick_i64(step, "w")? as usize;
+        let r = pick_i64(step, "r")? as usize;
+        let watcher = self.frefs[w].1.clone();
+        let target = self.frefs[r].1.as_actor_ref();
+        let was_ended = !self.executor.function_refs.contains(&target);
+        self.executor.function_ref_watch(&watcher, &target);
+        self.executor.run_until_idle();
+        if was_ended {
+          self.immediate_ended_watch_hits.fetch_add(1, Ordering::SeqCst);
+        }
+      },
+      | "watchByRefDeliveryStep" => {
+        let w = pick_i64(step, "w")? as usize;
+        let r = pick_i64(step, "r")? as usize;
+        let watcher = self.frefs[w].1.as_actor_ref();
+        let target = self.frefs[r].1.as_actor_ref();
+        self.executor.watch(&watcher, &target);
+        self.executor.run_until_idle();
+        self.delivery_watchers.insert((w as i64, r as i64));
+      },
+      | "unwatchByRefStep" => {
+        let (w, r): (i64, i64) = pick_value(step, "p")?;
+        let watcher = self.frefs[w as usize].1.clone();
+        let target = self.frefs[r as usize].1.as_actor_ref();
+        self.executor.function_ref_unwatch(&watcher, &target);
+        self.executor.run_until_idle();
+      },
+      | "sendToStep" => {
+        let r = pick_i64(step, "r")? as usize;
+        let no_sender = self.executor.dead_letters();
+        self.frefs[r].1.tell(Payload, no_sender);
+        self.executor.run_until_idle();
+      },
+      | other => {
+        return Err(std::io::Error::other(format!("unexpected function_ref action `{other}`")).into());
+      },
+    }
+    Ok(())
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn function_ref_mbt() {
+  let driver = FunctionRefDriver::default();
+  let immediate_hits = Arc::clone(&driver.immediate_ended_watch_hits);
+  run_mbt("function_ref_mbt", "specs/function_ref.qnt", None, "0x2a05", 120, 30, driver);
+  if std::env::var("QUINT_SEED").is_err() {
+    assert!(
+      immediate_hits.load(Ordering::SeqCst) > 0,
+      "watchByRefStep must exercise immediate Terminated notice on an already-ended ref"
+    );
+  }
+}
