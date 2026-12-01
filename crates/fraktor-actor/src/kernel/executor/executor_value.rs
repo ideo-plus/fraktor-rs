@@ -797,7 +797,7 @@ impl Executor {
   /// Returns every child in the table of `parent`, in the order they were
   /// created, from its creation until `parent` has handled its
   /// `ChildTerminated` (Pekko's `children`).
-  fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
+  pub(crate) fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
     self
       .parent_entry(parent)
       .map(|entry| entry.children.iter().map(|record| record.child.clone()).collect())
@@ -2943,7 +2943,11 @@ impl Executor {
     !children.is_empty()
   }
 
-  /// Asks every child of `parent` to stop (`ActorContext.stop` on each).
+  /// Asks every child of `parent` to stop (`ActorContext.stop` on each),
+  /// without unwatching any of them. The tests that check
+  /// `ActorContext::stop_children` call it; the default restart hook unwatches
+  /// each child and stops it itself.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn stop_children_of(&mut self, parent: &ActorRef) {
     for child in self.children_of(parent) {
       self.stop_from_context(parent, &child);
