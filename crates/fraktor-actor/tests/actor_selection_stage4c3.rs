@@ -20,7 +20,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, FunctionRef, Identify, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, ActorIdentity, DeadLetter, FunctionRef, Identify, Props};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::EventClass;
@@ -292,16 +292,26 @@ mod stage4c3_tests {
     let log = Arc::new(Mutex::new(Vec::new()));
     let identify_log = Arc::new(Mutex::new(Vec::new()));
     let parent = spawn_root_node(&mut spec, "parent", log, identify_log.clone());
-    let _c1 = spawn_child(&mut spec, &parent, "c1");
-    let _c2 = spawn_child(&mut spec, &parent, "c2");
+    let c1 = spawn_child(&mut spec, &parent, "c1");
+    let c2 = spawn_child(&mut spec, &parent, "c2");
 
     let star_path = parent.path().with_child("*");
-    spec.system().actor_selection(&star_path).tell(Identify::new(42_u64), spec.system().dead_letters());
+    let sender = spec.test_actor();
+    spec.system().actor_selection(&star_path).tell(Identify::new(42_u64), sender);
     spec.system_mut().run_until_idle();
 
-    let mut observed: Vec<(String, u64)> = identify_log.lock().expect("identify log lock").drain(..).collect();
-    observed.sort();
-    assert_eq!(observed, vec![(String::from("c1"), 42), (String::from("c2"), 42)]);
+    let first = spec.expect_msg_type::<ActorIdentity>();
+    let second = spec.expect_msg_type::<ActorIdentity>();
+    let mut observed: Vec<(Option<ActorRef>, u64)> = [first, second]
+      .into_iter()
+      .map(|identity| {
+        let id = *identity.correlation_id().downcast_ref::<u64>().expect("correlation id is u64");
+        (identity.actor_ref().cloned(), id)
+      })
+      .collect();
+    observed.sort_by_key(|(actor_ref, _)| actor_ref.as_ref().map(|r| r.path().name().to_string()));
+    assert_eq!(observed, vec![(Some(c1), 42), (Some(c2), 42)]);
+    assert!(identify_log.lock().expect("identify log lock").is_empty());
 
     spec.terminate();
   }

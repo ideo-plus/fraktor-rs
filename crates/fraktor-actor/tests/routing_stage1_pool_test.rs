@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetter, Identify, NotInfluenceReceiveTimeout, PoolKind, Props, ReceiveTimeout, RouterConfig,
-  UnhandledMessage,
+  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, NotInfluenceReceiveTimeout, PoolKind, Props,
+  ReceiveTimeout, RouterConfig, UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -510,11 +510,25 @@ fn identify_is_delivered_to_router_head_and_not_routed_to_routees() {
     .with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None }),
   );
 
-  router.tell(Identify::new(123_u32), system.dead_letters());
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let reply_sink = Arc::clone(&replies);
+  let probe = system.function_ref("identify-router-head-probe", move |sender: &ActorRef, message: Message| {
+    if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+      let id = *identity.correlation_id().downcast_ref::<u32>().expect("correlation id is u32");
+      reply_sink.lock().unwrap().push((sender.clone(), id, identity.actor_ref().cloned()));
+    }
+  });
+
+  router.tell(Identify::new(123_u32), probe);
   system.run_until_idle();
 
   assert_eq!(*seen_identify.lock().unwrap(), 0, "Identify is an AutoReceivedMessage and must never reach routees");
-  assert_eq!(unhandled.lock().unwrap().as_slice(), &[router], "Identify must be delivered to the router head mailbox");
+  assert!(unhandled.lock().unwrap().is_empty(), "Identify must be auto-answered by the router head");
+  assert_eq!(
+    replies.lock().unwrap().as_slice(),
+    &[(router.clone(), 123_u32, Some(router))],
+    "router head must auto-reply ActorIdentity(123, Some(router))"
+  );
 }
 
 #[test]
@@ -524,16 +538,23 @@ fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_message
   let setup = ActorSystemSetup::empty().with_setup(settings);
   let mut system = ActorSystem::with_setup("BoundedRouterHead", Arc::new(ChannelBoundary::new()), setup);
 
-  let dead_letter_recipients = Arc::new(Mutex::new(Vec::new()));
-  let dead_letter_sink = Arc::clone(&dead_letter_recipients);
+  let dead_letter_count = Arc::new(Mutex::new(0_usize));
+  let dead_letter_sink = Arc::clone(&dead_letter_count);
   let collector = system.function_ref("bounded-head-dead-letters", move |_: &ActorRef, message: Message| {
-    if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
-      if dead_letter.message().is::<Identify>() {
-        dead_letter_sink.lock().unwrap().push(dead_letter.recipient().clone());
-      }
+    if message.is::<DeadLetter>() {
+      *dead_letter_sink.lock().unwrap() += 1;
     }
   });
   assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).unwrap());
+
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let reply_sink = Arc::clone(&replies);
+  let probe = system.function_ref("bounded-head-identify-probe", move |sender: &ActorRef, message: Message| {
+    if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+      let id = *identity.correlation_id().downcast_ref::<u32>().expect("correlation id is u32");
+      reply_sink.lock().unwrap().push((sender.clone(), id, identity.actor_ref().cloned()));
+    }
+  });
 
   let router = system.actor_of(Props::new(|| IgnoringActor).with_router(RouterConfig {
     pool: PoolKind::RoundRobin,
@@ -541,15 +562,24 @@ fn router_head_on_bounded_dispatcher_dead_letters_overflowing_management_message
     router_dispatcher: Some("bounded-head".to_owned()),
   }));
 
-  let sender = system.dead_letters();
-  router.tell(Identify::new(1_u32), sender.clone());
-  router.tell(Identify::new(2_u32), sender.clone());
-  router.tell(Identify::new(3_u32), sender);
+  router.tell(Identify::new(1_u32), probe.clone());
+  router.tell(Identify::new(2_u32), probe.clone());
+  router.tell(Identify::new(3_u32), probe);
   system.run_until_idle();
 
+  let dead_letters = system.dead_letters();
   assert_eq!(
-    dead_letter_recipients.lock().unwrap().as_slice(),
-    &[router.clone(), router],
-    "overflowing management messages on a bounded router head mailbox must be forwarded to DeadLetter"
+    *dead_letter_count.lock().unwrap(),
+    0,
+    "overflowing Identify routed to dead letters must reply ActorIdentity(_, None) without publishing DeadLetter"
+  );
+  assert_eq!(
+    replies.lock().unwrap().as_slice(),
+    &[
+      (dead_letters.clone(), 2_u32, None),
+      (dead_letters, 3_u32, None),
+      (router.clone(), 1_u32, Some(router)),
+    ],
+    "overflowing Identify messages on a bounded router head mailbox must be routed to dead letters as ActorIdentity(_, None)"
   );
 }
