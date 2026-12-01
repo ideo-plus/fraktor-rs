@@ -4150,6 +4150,7 @@ mod stage4a {
     let log = Arc::clone(log);
     SupervisorStrategy::one_for_one(10).with_decider(move |_, _| {
       let decision = match directive {
+        | Directive::Resume => "decide:resume",
         | Directive::Restart => "decide:restart",
         | Directive::Stop => "decide:stop",
       };
