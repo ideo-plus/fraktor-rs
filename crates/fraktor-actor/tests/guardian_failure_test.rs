@@ -56,7 +56,7 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, SuppressedDeadLetter};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, Props, SuppressedDeadLetter};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -329,12 +329,39 @@ fn a_child_of_the_user_guardian_started_with_a_stopping_strategy_is_stopped_alon
 }
 
 // T11 (1): a second `Kill` to `/user` while it is going down is neither a
-// second failure nor a second stop. Each message is delivered by its own
-// `run_one`, and the second arrives before the top-level actors have
-// stopped (design 11.13.21, decision 6).
+// second failure nor a second stop, and goes to dead letters as a `DeadLetter`
+// (`Actor.scala:61`). Each message is delivered by its own `run_one`, and the
+// second arrives before the top-level actors have stopped (design 11.13.21,
+// decision 6).
 #[test]
 fn a_second_kill_to_the_user_guardian_going_down_publishes_no_more_errors() {
   let mut world = World::with_a_and_b();
+  let dead_letters: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
+  let dead_recorded = Arc::clone(&dead_letters);
+  let dead_listener = world.system.function_ref("dead-letter-listener", move |_, message: Message| {
+    if let Some(event) = message.downcast_ref::<DeadLetter>() {
+      dead_recorded.lock().unwrap().push(event.clone());
+    }
+  });
+  world
+    .system
+    .event_stream()
+    .subscribe(Some(dead_listener), EventClass::of::<DeadLetter>())
+    .expect("the listener is not null");
+
+  let suppressed: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
+  let suppressed_recorded = Arc::clone(&suppressed);
+  let suppressed_listener = world.system.function_ref("suppressed-kill-listener", move |_, message: Message| {
+    if let Some(event) = message.downcast_ref::<SuppressedDeadLetter>() {
+      suppressed_recorded.lock().unwrap().push(event.clone());
+    }
+  });
+  world
+    .system
+    .event_stream()
+    .subscribe(Some(suppressed_listener), EventClass::of::<SuppressedDeadLetter>())
+    .expect("the listener is not null");
+
   world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the first Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the second Kill");
@@ -346,13 +373,32 @@ fn a_second_kill_to_the_user_guardian_going_down_publishes_no_more_errors() {
   assert_eq!(world.errors(), guardian_failed("user"), "the errors are not those of one failure of /user");
   assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
   assert!(world.system.is_terminated(), "the system did not end after /user stopped");
+
+  let dead_letters = dead_letters.lock().unwrap();
+  let kills: Vec<&DeadLetter> =
+    dead_letters.iter().filter(|event| event.message().downcast_ref::<Kill>() == Some(&Kill)).collect();
+  assert_eq!(
+    kills.len(),
+    1,
+    "the second Kill did not publish as DeadLetter once ({} dead letters)",
+    dead_letters.len()
+  );
+  assert_eq!(kills[0].recipient().path(), world.path(&["user"]));
+
+  let suppressed = suppressed.lock().unwrap();
+  let suppressed_kills: Vec<&SuppressedDeadLetter> =
+    suppressed.iter().filter(|event| event.message().downcast_ref::<Kill>() == Some(&Kill)).collect();
+  assert!(
+    suppressed_kills.is_empty(),
+    "the second Kill must not publish as SuppressedDeadLetter ({} suppressed)",
+    suppressed_kills.len()
+  );
 }
 
 // T11 (2): a `PoisonPill` to `/user` while it is going down goes to dead
-// letters, suppressed as Pekko's `PoisonPill` is (`Actor.scala:47`). The
-// kind of dead letter a second `Kill` becomes is not checked: Pekko makes
-// it a `DeadLetter` (`Actor.scala:61`) and the port counts `Kill` as
-// suppressed (design 11.13.21, decision 1).
+// letters as a `SuppressedDeadLetter` (`Actor.scala:47`), complementing T11 (1)
+// which verifies that a second `Kill` goes to dead letters as a `DeadLetter`
+// (`Actor.scala:61`).
 #[test]
 fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
   let mut world = World::with_a_and_b();
