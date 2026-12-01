@@ -24,6 +24,7 @@ use std::sync::Mutex;
 
 use fraktor_actor::kernel::pretty_duration::PrettyDurationInput;
 
+use crate::metrics_kit::known_ops_in_timespan_timer::{average_nanos, operations_per_second};
 use crate::metrics_kit::Metric;
 
 #[cfg(test)]
@@ -170,9 +171,8 @@ impl ConsoleReporter {
           | Metric::FileDescriptorGauge(gauge) => MetricReading::FileDescriptor(gauge.reading()),
           | Metric::HdrHistogram(histogram) => histogram
             .with_snapshot(|snapshot| MetricReading::HdrHistogram { snapshot, unit: histogram.unit().to_owned() }),
-          | Metric::KnownOpsInTimespanTimer(timer) => MetricReading::KnownOpsInTimespanTimer {
-            ops: timer.count(),
-            elapsed_nanos: timer.elapsed_nanos_for_report(),
+          | Metric::KnownOpsInTimespanTimer(timer) => {
+            MetricReading::KnownOpsInTimespanTimer { ops: timer.count(), elapsed_nanos: timer.elapsed() }
           },
         };
         (key.clone(), reading)
@@ -346,7 +346,7 @@ fn render_timers(
       &format!("              time = {}", pretty_signed_nanos(*elapsed_nanos)),
       line_separator,
     )?;
-    let ops_per_second = *ops as f64 / (*elapsed_nanos as f64 / 1_000_000_000.0);
+    let ops_per_second = operations_per_second(*elapsed_nanos, *ops);
     write_line_classified(
       output,
       &format!("             ops/s = {}", format_fixed(ops_per_second, 2, 2)),
@@ -354,7 +354,7 @@ fn render_timers(
     )?;
     // The conversion saturates as the original's conversion to a long
     // does, and a NaN average becomes zero.
-    let avg_nanos = (*elapsed_nanos as f64 / *ops as f64) as i64;
+    let avg_nanos = average_nanos(*elapsed_nanos, *ops);
     if avg_nanos == i64::MIN {
       return Err(ReportFailure::formatting(io::Error::new(
         io::ErrorKind::InvalidInput,

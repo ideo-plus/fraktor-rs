@@ -1,5 +1,13 @@
 # 移行注記
 
+## fraktor-testkit の操作数が既知のタイマー（#337）
+
+`KnownOpsInTimespanTimer` は、停止前から `elapsed() -> i64`（ns）、`avg_duration_nanos() -> i64`（ns/op）、`ops_per_second() -> f64`（op/s）を直接返します。各呼び出しの `unwrap()` を外してください。たとえば、停止済みタイマーの経過時間は `let ns = timer.elapsed();` で取得し、必要なら `Duration::from_nanos(u64::try_from(ns)?)` で変換できます。
+
+旧 API の `Some` / `None` で停止を判定していた箇所では、呼び出し側で停止状態を管理してください。未停止値は構築時に固定され、通常は負ですが、開始時計が Unix epoch 以前なら 0 です。停止済みでも同一 tick なら 0 です。符号やゼロだけでは停止状態を判定できません。
+
+各 getter は呼び出しごとに値を読みます。別のクローンが途中で停止すると、連続した getter は異なる状態を読みえます。コンソールは1回の報告につき同じタイマーの件数と経過値を一度だけ採取し、その値から各行を表示します。
+
 ## fraktor-testkit のファイル記述子ゲージ（#454）
 
 `FileDescriptorGauge::value()` は `io::Result<FileDescriptorValue>` を返します。`fraktor_testkit::metrics_kit::FileDescriptorValue` をインポートし、`match gauge.value()?` で `Open(count)`、`Max(limit)`、`Ratio(ratio)` を取り出してください。開数と上限は `u64`、比率は `f64` です。非対応プラットフォームの開数・上限は `io::ErrorKind::Unsupported` のエラーになります。非対応プラットフォームまたは上限0の比率は成功値で、`ratio.is_nan()` が真になります。

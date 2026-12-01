@@ -115,13 +115,9 @@ impl WeakActorSystem {
   /// supervisor it was given, uses this entry; [`spawn_child`](Self::spawn_child)
   /// is this call with the refusal thrown, as Pekko throws it.
   ///
-  /// This entry verifies the configuration, which
-  /// [`ActorContext::actor_of`](crate::kernel::actor::ActorContext::actor_of)
-  /// does not: the same recipe with an undefined dispatcher name is
-  /// refused here and accepted there. That difference is a known
-  /// deviation; issue #247
-  /// (https://github.com/j5ik2o/fraktor-ng-rs/issues/247) aligns
-  /// `actor_of` with this entry so both verify the configuration.
+  /// This entry and [`ActorContext::actor_of`](crate::kernel::actor::ActorContext::actor_of)
+  /// run the same configuration verification, so the same recipe is
+  /// judged the same way from either entry.
   ///
   /// # Errors
   ///

@@ -2060,6 +2060,7 @@ mod stage4a {
   use crate::adaptor::UnwindCatcher;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
+  use crate::kernel::actor::ActorCreationError;
   use crate::kernel::actor::AllDeadLetters;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::InvalidActorNameException;
@@ -3679,7 +3680,7 @@ mod stage4a {
   type Target = Arc<Mutex<Option<ActorRef>>>;
 
   // The errors the respawn of a `post_restart` was refused with.
-  type Refusals = Arc<Mutex<Vec<InvalidActorNameException>>>;
+  type Refusals = Arc<Mutex<Vec<ActorCreationError>>>;
 
   // One of `g`, `x`, `s` and `y`. Records its hooks as `label:hook`. Its
   // `pre_restart` keeps the children unless `stops_children_on_restart`, and
@@ -3983,7 +3984,7 @@ mod stage4a {
     assert_eq!(count(&log, "g:respawn x refused"), 1, "{log:?}");
     assert_eq!(
       *family.refusals.lock().unwrap(),
-      [InvalidActorNameException::name_taken("x")],
+      [ActorCreationError::InvalidName(InvalidActorNameException::name_taken("x"))],
       "`x` was refused for another reason than its name being held"
     );
     assert_g_did_not_wait_for_x(&family, &log);
@@ -5627,4 +5628,554 @@ fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor(
   assert!(executor.fire_one_fsm_timer(Duration::from_millis(50)));
   executor.cancel_fsm_state_timer(target);
   assert_eq!(executor.fsm_timer_index.keys().copied().collect::<Vec<_>>(), [survivor]);
+}
+
+mod actor_creation_configuration {
+  use super::*;
+  use crate::kernel::{actor::dispatch_settings::MailboxDefinition, setup::ActorSystemSetup};
+
+  fn assert_no_actor_scheduled(executor: &Executor, actor_count: usize) {
+    assert_eq!(executor.actors.len(), actor_count, "refusal allocated a cell");
+    assert!(executor.manual.is_empty(), "refusal left a runnable mailbox");
+  }
+
+  #[test]
+  fn top_level_configuration_refusal_leaves_no_name_cell_or_create() {
+    let system = ActorSystem::new("TopLevelConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    Executor::lend(system.executor_for_test(), |executor| {
+      let name = "candidate";
+      let actor_count = executor.actors.len();
+      let props = Props::empty().with_mailbox("missing-mailbox");
+      let result = executor.try_spawn_user(props, Some(name));
+      assert!(!executor.user_children.contains_key(name), "refusal reserved the name");
+      assert_no_actor_scheduled(executor, actor_count);
+      assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
+
+      let child = executor.try_spawn_user(Props::empty(), Some(name)).unwrap();
+      assert!(executor.entry(&child).unwrap().mailbox.has_system_messages(), "retry must queue Create");
+    });
+  }
+
+  #[test]
+  fn weak_configuration_refusal_does_not_insert_a_parent_entry() {
+    let mut system = ActorSystem::new("WeakConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    let parent = system.actor_of(Props::empty());
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert!(executor.parent_entry(&parent).is_none(), "the parent has yet to process Create");
+      let actor_count = executor.actors.len();
+
+      let props = Props::empty().with_mailbox("missing-mailbox");
+      let result =
+        executor.try_spawn_child_from_weak(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
+      assert!(executor.parent_entry(&parent).is_none(), "configuration refusal registered the parent");
+      assert!(executor.child_of(&parent, "candidate").is_none());
+      assert_eq!(executor.actors.len(), actor_count);
+      assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
+    });
+  }
+
+  #[test]
+  fn weak_anonymous_child_returns_configuration_error_for_unknown_dispatcher() {
+    assert_weak_anonymous_configuration_refusal("missing-dispatcher", |props, id| props.with_dispatcher(id));
+  }
+
+  #[test]
+  fn weak_anonymous_child_returns_configuration_error_for_unknown_mailbox() {
+    assert_weak_anonymous_configuration_refusal("missing-mailbox", |props, id| props.with_mailbox(id));
+  }
+
+  struct CountStarts(Arc<Mutex<usize>>);
+
+  impl Actor for CountStarts {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+
+    fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+      *self.0.lock().unwrap() += 1;
+    }
+  }
+
+  fn assert_weak_anonymous_configuration_refusal(id: &str, configure: fn(Props, &str) -> Props) {
+    let mut system = ActorSystem::new("WeakAnonymousConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    let parent = system.function_ref("parent", |_, _| {});
+    let weak = system.downgrade();
+    let (actor_count, top_level_name_count) = Executor::lend(system.executor_for_test(), |executor| {
+      assert!(executor.parent_entry(&parent).is_none());
+      assert!(executor.manual.is_empty());
+      (executor.actors.len(), executor.user_children.len())
+    });
+
+    let rejected_starts = Arc::new(Mutex::new(0));
+    let invalid = configure(
+      Props::new({
+        let starts = Arc::clone(&rejected_starts);
+        move || CountStarts(Arc::clone(&starts))
+      }),
+      id,
+    );
+    let spawn = |props| weak.try_spawn_child(&parent, props, None, SupervisorStrategy::default_strategy());
+    // Inspect the refusal and run the valid control even if the call unwinds.
+    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
+
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert!(executor.parent_entry(&parent).is_none(), "refusal registered the parent or reserved a child name");
+      assert_eq!(executor.user_children.len(), top_level_name_count, "refusal reserved a top-level name");
+      assert_no_actor_scheduled(executor, actor_count);
+    });
+
+    let accepted_starts = Arc::new(Mutex::new(0));
+    let accepted = spawn(Props::new({
+      let starts = Arc::clone(&accepted_starts);
+      move || CountStarts(Arc::clone(&starts))
+    }))
+    .expect("valid anonymous creation succeeds after refusal");
+    assert_eq!(accepted.path().parent(), parent.path());
+    assert!(accepted.path().name().starts_with('$'));
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.children_of(&parent).as_slice(), core::slice::from_ref(&accepted));
+      assert!(executor.entry(&accepted).unwrap().mailbox.has_system_messages(), "success must queue Create");
+    });
+
+    system.run_until_idle();
+    assert_eq!(*rejected_starts.lock().unwrap(), 0);
+    assert_eq!(*accepted_starts.lock().unwrap(), 1);
+
+    match rejected.expect("try_spawn_child must return a configuration error to its caller without panicking") {
+      | Err(ActorCreationError::Configuration(error)) => assert!(error.to_string().contains(id), "{error}"),
+      | other => panic!("expected a configuration error for {id}, got {other:?}"),
+    }
+  }
+
+  fn system_with_dispatch_settings(settings: DispatchSettings) -> ActorSystem {
+    let setup = ActorSystemSetup::empty().with_setup(settings);
+    ActorSystem::with_setup("EmptyDispatcher", Arc::new(ChannelBoundary::new()), setup)
+  }
+
+  #[test]
+  fn empty_dispatcher_missing_alias_target_is_configuration_error() {
+    let mut settings = DispatchSettings::new();
+    settings.alias_dispatcher("", "missing-target");
+    assert_empty_dispatcher_refused_without_side_effects(settings);
+  }
+
+  #[test]
+  fn empty_dispatcher_alias_cycle_is_configuration_error() {
+    let mut settings = DispatchSettings::new();
+    settings.alias_dispatcher("", "cycle").alias_dispatcher("cycle", "");
+    assert_empty_dispatcher_refused_without_side_effects(settings);
+  }
+
+  #[test]
+  fn empty_dispatcher_overlong_alias_is_configuration_error() {
+    let mut settings = DispatchSettings::new();
+    settings.alias_dispatcher("", "link-0");
+    for index in 0..21 {
+      settings.alias_dispatcher(&format!("link-{index}"), &format!("link-{}", index + 1));
+    }
+    settings.define_dispatcher("link-21", MailboxDefinition::bounded(3, 5));
+    assert_empty_dispatcher_refused_without_side_effects(settings);
+  }
+
+  fn assert_empty_dispatcher_refused_without_side_effects(settings: DispatchSettings) {
+    #[cfg(feature = "test-support")]
+    use crate::kernel::actor::test_support::ActorHandle;
+
+    let mut failures = Vec::new();
+    let entries = [
+      "system_named",
+      "system_try_none",
+      "weak_named",
+      "weak_none",
+      "context_named",
+      #[cfg(feature = "test-support")]
+      "weak_test_actor",
+      #[cfg(feature = "test-support")]
+      "context_test_actor",
+    ];
+    for entry in entries {
+      let mut system = system_with_dispatch_settings(settings.clone());
+      let parent = if entry == "context_named" {
+        let parent = system.actor_of(Props::empty());
+        system.run_until_idle();
+        parent
+      } else {
+        system.function_ref("parent", |_, _| {})
+      };
+      let snapshot = |executor: &mut Executor| {
+        (
+          executor.user_children.len(),
+          executor.parent_entry(&parent).is_some(),
+          executor.children_of(&parent).len(),
+          executor.actors.len(),
+          executor.manual.is_empty(),
+          executor.actors.values().filter(|actor| actor.mailbox.has_system_messages()).count(),
+        )
+      };
+      let before = Executor::lend(system.executor_for_test(), snapshot);
+      let weak = system.downgrade();
+      #[cfg(feature = "test-support")]
+      let handle = ActorHandle::new();
+      let starts = Arc::new(Mutex::new(0));
+      let props = Props::new({
+        let starts = Arc::clone(&starts);
+        move || CountStarts(Arc::clone(&starts))
+      })
+      .with_dispatcher("");
+      let strategy = SupervisorStrategy::default_strategy();
+      let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match entry {
+        | "system_named" => system.actor_of_named(props, "candidate"),
+        | "system_try_none" => system.try_actor_of(props, None),
+        | "weak_named" => weak.try_spawn_child(&parent, props, Some("candidate"), strategy),
+        | "weak_none" => weak.try_spawn_child(&parent, props, None, strategy),
+        | "context_named" => Executor::lend(system.executor_for_test(), |executor| {
+          let mut stack = BehaviorStack::new();
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, "candidate")
+        }),
+        #[cfg(feature = "test-support")]
+        | "weak_test_actor" => weak.try_spawn_test_actor(Some(&parent), props, Some("candidate"), handle.clone()),
+        #[cfg(feature = "test-support")]
+        | "context_test_actor" => Executor::lend(system.executor_for_test(), |executor| {
+          let mut stack = BehaviorStack::new();
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack).try_spawn_test_actor(
+            Some(&parent),
+            props,
+            Some("candidate"),
+            handle.clone(),
+          )
+        }),
+        | _ => unreachable!(),
+      }));
+      let after = Executor::lend(system.executor_for_test(), snapshot);
+      if !matches!(outcome, Ok(Err(ActorCreationError::Configuration(_)))) {
+        failures.push(format!("{entry}: wanted Configuration, got {outcome:?}"));
+      }
+      if before != after {
+        failures.push(format!("{entry}: refusal changed the executor state from {before:?} to {after:?}"));
+      }
+      system.run_until_idle();
+      if *starts.lock().unwrap() != 0 {
+        failures.push(format!("{entry}: refused actor ran pre_start"));
+      }
+      #[cfg(feature = "test-support")]
+      if handle.dispatcher_kind().is_some() || handle.has_started() {
+        failures.push(format!("{entry}: refusal updated the test handle"));
+      }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+  }
+
+  #[test]
+  fn empty_dispatcher_without_a_definition_falls_back_only_for_validation() {
+    let mut settings = DispatchSettings::new();
+    settings.define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13));
+    let mut system = system_with_dispatch_settings(settings);
+    let unlimited = CapacityLimit::Unlimited;
+    for (props, expected) in [
+      (Props::empty(), (unlimited, unlimited)),
+      (Props::empty().with_dispatcher(""), (unlimited, unlimited)),
+      (
+        Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID),
+        (CapacityLimit::from_count(11), CapacityLimit::from_count(13)),
+      ),
+    ] {
+      let actor = system.try_actor_of(props, None).unwrap();
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert_eq!(executor.capacities_of(&actor), expected);
+      });
+    }
+  }
+
+  #[test]
+  fn empty_dispatcher_valid_alias_preserves_capacities_even_with_broken_default() {
+    let mut settings = DispatchSettings::new();
+    settings.define_dispatcher("actual", MailboxDefinition::bounded(3, 5)).alias_dispatcher("", "actual");
+    assert_valid_empty_dispatcher_capacities(settings);
+  }
+
+  #[test]
+  fn empty_dispatcher_valid_definition_preserves_capacities_even_with_broken_default() {
+    let mut settings = DispatchSettings::new();
+    settings.define_dispatcher("", MailboxDefinition::bounded(3, 5));
+    assert_valid_empty_dispatcher_capacities(settings);
+  }
+
+  fn assert_valid_empty_dispatcher_capacities(mut settings: DispatchSettings) {
+    let limit = CapacityLimit::from_count;
+    let unlimited = CapacityLimit::Unlimited;
+    settings
+      .alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default")
+      .define_mailbox("registered", MailboxDefinition::new(None, Some(limit(7))));
+    let mut system = system_with_dispatch_settings(settings);
+    for props in [Props::empty(), Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID)] {
+      assert!(matches!(system.try_actor_of(props, None), Err(ActorCreationError::Configuration(_))));
+    }
+    for (props, expected) in [
+      (Props::empty().with_dispatcher(""), (limit(3), limit(5))),
+      (Props::empty().with_dispatcher("").with_mailbox("registered"), (unlimited, limit(7))),
+      (Props::empty().with_dispatcher("").with_mailbox(""), (unlimited, limit(5))),
+    ] {
+      let actor = system.try_actor_of(props, None).expect("valid empty key takes precedence over the broken default");
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert_eq!(executor.capacities_of(&actor), expected);
+      });
+    }
+  }
+
+  #[test]
+  fn invalid_name_duplicate_name_and_stopped_parent_precede_broken_empty_alias() {
+    let mut settings = DispatchSettings::new();
+    settings.alias_dispatcher("", "missing-target");
+    let mut system = system_with_dispatch_settings(settings);
+    let existing = system.actor_of_named(Props::empty(), "occupied").unwrap();
+    let parent = system.resolve_actor_ref(&existing.path().parent());
+    let weak = system.downgrade();
+    let invalid = Props::empty().with_dispatcher("");
+    assert_eq!(
+      system.actor_of_named(invalid.clone(), ""),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::empty_name())),
+    );
+    assert_eq!(
+      weak.try_spawn_child(&parent, invalid.clone(), Some("occupied"), SupervisorStrategy::default_strategy()),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::name_taken("occupied"))),
+    );
+    system.run_until_idle();
+    system.stop(&existing);
+    system.run_until_idle();
+    assert_eq!(
+      weak.try_spawn_child(&existing, invalid, None, SupervisorStrategy::default_strategy()),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::terminating())),
+    );
+  }
+
+  fn router_with_dispatcher(head: Option<&str>) -> Props {
+    use crate::kernel::actor::{PoolKind, RouterConfig};
+
+    Props::empty().with_router(RouterConfig {
+      pool: PoolKind::RoundRobin,
+      nr_of_instances: 1,
+      router_dispatcher: head.map(str::to_string),
+    })
+  }
+
+  fn broken_empty_router_aliases() -> [(&'static str, DispatchSettings); 3] {
+    let mut missing = DispatchSettings::new();
+    missing.alias_dispatcher("", "missing-target");
+    let mut cyclic = DispatchSettings::new();
+    cyclic.alias_dispatcher("", "cycle").alias_dispatcher("cycle", "");
+    let mut overlong = DispatchSettings::new();
+    overlong.alias_dispatcher("", "link-0");
+    for index in 0..21 {
+      overlong.alias_dispatcher(&format!("link-{index}"), &format!("link-{}", index + 1));
+    }
+    overlong.define_dispatcher("link-21", MailboxDefinition::bounded(3, 5));
+    [("missing target", missing), ("cycle", cyclic), ("overlong chain", overlong)]
+  }
+
+  #[test]
+  fn system_router_head_refuses_broken_empty_aliases_before_registration() {
+    let mut panics = Vec::new();
+    for (alias, settings) in broken_empty_router_aliases() {
+      let mut system = system_with_dispatch_settings(settings);
+      let name = "router";
+      let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        system.actor_of_named(router_with_dispatcher(Some("")), name)
+      }));
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert!(!executor.user_children.contains_key(name), "{alias}: refusal reserved the name");
+        assert!(executor.ref_parents.is_empty(), "{alias}: refusal registered a parent");
+        assert_no_actor_scheduled(executor, 0);
+      });
+      assert!(system.actor_of_named(router_with_dispatcher(None), name).is_ok(), "{alias}: valid same-name retry");
+      match refused {
+        | Ok(Err(ActorCreationError::Configuration(_))) => {},
+        | Ok(other) => panic!("{alias}: expected Configuration, got {other:?}"),
+        | Err(_) => panics.push(alias),
+      }
+    }
+    assert!(panics.is_empty(), "wanted Configuration, actor_of_named panicked for {panics:?}");
+  }
+
+  fn router_capacity_settings() -> DispatchSettings {
+    let mut settings = DispatchSettings::new();
+    settings
+      .define_dispatcher("head", MailboxDefinition::bounded(3, 5))
+      .define_dispatcher("routee", MailboxDefinition::bounded(7, 9))
+      .define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13))
+      .define_mailbox("routee-mailbox", MailboxDefinition::bounded(17, 19));
+    settings
+  }
+
+  #[test]
+  fn system_router_head_keeps_empty_alias_capacities_even_with_broken_default() {
+    let mut settings = router_capacity_settings();
+    settings.alias_dispatcher("", "head").alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default");
+    let mut system = system_with_dispatch_settings(settings);
+    let router = system
+      .actor_of_named(
+        router_with_dispatcher(Some("")).with_dispatcher("routee").with_mailbox("routee-mailbox"),
+        "router",
+      )
+      .expect("valid empty head alias takes precedence over the broken default");
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
+    });
+  }
+
+  #[test]
+  fn system_router_head_preserves_capacity_controls() {
+    let mut settings = router_capacity_settings();
+    let limit = CapacityLimit::from_count;
+    let unlimited = CapacityLimit::Unlimited;
+    for (head, expected) in [
+      (Some(""), (unlimited, unlimited)),
+      (None, (limit(11), limit(13))),
+      (Some(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
+      (Some("head"), (limit(3), limit(5))),
+    ] {
+      let mut system = system_with_dispatch_settings(settings.clone());
+      let router = system.try_actor_of(router_with_dispatcher(head), None).unwrap();
+      Executor::lend(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
+    }
+    settings.alias_dispatcher("", "head");
+    let mut system = system_with_dispatch_settings(settings);
+    let router = system.try_actor_of(router_with_dispatcher(Some("")), None).unwrap();
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.capacities_of(&router), (limit(3), limit(5)));
+    });
+  }
+
+  #[test]
+  fn context_router_head_keeps_accepting_broken_empty_aliases() {
+    for (alias, mut settings) in broken_empty_router_aliases() {
+      settings.define_dispatcher("routee", MailboxDefinition::bounded(7, 9));
+      let mut system = system_with_dispatch_settings(settings);
+      let parent = system.actor_of(Props::empty());
+      system.run_until_idle();
+      Executor::lend(system.executor_for_test(), |executor| {
+        let mut stack = BehaviorStack::new();
+        let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack)
+          .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee"), "router")
+          .unwrap_or_else(|error| panic!("{alias}: context head should be accepted: {error}"));
+        assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(7), CapacityLimit::from_count(9)));
+      });
+    }
+  }
+
+  #[test]
+  fn router_routee_keeps_refusing_broken_empty_aliases() {
+    for (alias, settings) in broken_empty_router_aliases() {
+      let mut system = system_with_dispatch_settings(settings);
+      let props = router_with_dispatcher(None).with_dispatcher("");
+      assert!(
+        matches!(system.actor_of_named(props.clone(), "router"), Err(ActorCreationError::Configuration(_))),
+        "{alias}: system routee should refuse the broken alias"
+      );
+      let parent = system.actor_of(Props::empty());
+      system.run_until_idle();
+      Executor::lend(system.executor_for_test(), |executor| {
+        let mut stack = BehaviorStack::new();
+        let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, "router");
+        assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{alias}: {result:?}");
+      });
+    }
+  }
+
+  #[test]
+  fn bad_system_router_head_does_not_override_name_or_stop_errors() {
+    let [(_, settings), ..] = broken_empty_router_aliases();
+    let mut system = system_with_dispatch_settings(settings);
+    system.actor_of_named(Props::empty(), "occupied").unwrap();
+    let router = router_with_dispatcher(Some(""));
+    assert_eq!(
+      system.actor_of_named(router.clone(), ""),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::empty_name())),
+    );
+    assert_eq!(
+      system.actor_of_named(router.clone(), "occupied"),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::name_taken("occupied"))),
+    );
+    system.terminate();
+    assert_eq!(
+      system.actor_of_named(router, "free"),
+      Err(ActorCreationError::InvalidName(InvalidActorNameException::terminating())),
+    );
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn valid_empty_alias_test_actor_preserves_kind_and_capacities() {
+    use crate::kernel::actor::test_support::ActorHandle;
+
+    let mut settings = router_capacity_settings();
+    settings.alias_dispatcher("", "head").alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default");
+    let mut system = system_with_dispatch_settings(settings);
+    let parent = system.function_ref("parent", |_, _| {});
+    let handle = ActorHandle::new();
+    let actor = system
+      .downgrade()
+      .try_spawn_test_actor(Some(&parent), Props::empty().with_dispatcher(""), Some("child"), handle.clone())
+      .unwrap();
+    assert_eq!(handle.dispatcher_kind(), Some(DispatcherKind::Default));
+    Executor::lend(system.executor_for_test(), |executor| {
+      assert_eq!(executor.capacities_of(&actor), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
+    });
+    system.run_until_idle();
+    assert!(handle.has_started());
+  }
+
+  #[test]
+  fn context_configuration_refusal_leaves_no_child_or_create_and_retry_inherits_strategy() {
+    let mut system = ActorSystem::new("ContextConfigurationRefusal", Arc::new(ChannelBoundary::new()));
+    let parent = system.actor_of(Props::empty());
+    system.run_until_idle();
+    Executor::lend(system.executor_for_test(), |executor| {
+      let name = "candidate";
+      let actor_count = executor.actors.len();
+      let mut stack = BehaviorStack::new();
+      let props = Props::empty().with_dispatcher("missing-dispatcher");
+      let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(props, name);
+      assert!(executor.child_of(&parent, name).is_none(), "configuration refusal registered a child");
+      assert_no_actor_scheduled(executor, actor_count);
+      assert!(result.is_err(), "{result:?}");
+
+      let child =
+        ActorContext::new(&parent, parent.clone(), executor, &mut stack).actor_of(Props::empty(), name).unwrap();
+      let parent_entry = executor.parent_entry(&parent).unwrap();
+      assert_eq!(parent_entry.children.len(), 1);
+      assert_eq!(parent_entry.children[0].child, child);
+      assert!(parent_entry.children[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
+      assert!(executor.entry(&child).unwrap().mailbox.has_system_messages(), "retry must queue Create");
+    });
+  }
+
+  #[test]
+  fn mailbox_and_stash_capacity_priority_survives_configuration_validation() {
+    let mut settings = DispatchSettings::new();
+    let unlimited = CapacityLimit::Unlimited;
+    let limit = CapacityLimit::from_count;
+    settings
+      .define_dispatcher("configured", MailboxDefinition::bounded(3, 5))
+      .alias_dispatcher("via-alias", "configured")
+      .define_mailbox("with-stash", MailboxDefinition::new(None, Some(limit(7))))
+      .define_mailbox("with-mailbox", MailboxDefinition::new(Some(limit(2)), None))
+      .define_mailbox("unlimited", MailboxDefinition::new(Some(unlimited), Some(unlimited)));
+
+    let setup = ActorSystemSetup::empty().with_setup(settings);
+    let mut system = ActorSystem::with_setup("CapacityPriority", Arc::new(ChannelBoundary::new()), setup);
+    for (mailbox, expected) in [
+      (None, (limit(3), limit(5))),
+      (Some("with-stash"), (unlimited, limit(7))),
+      (Some("with-mailbox"), (limit(2), limit(5))),
+      (Some("unlimited"), (unlimited, unlimited)),
+      (Some(""), (unlimited, limit(5))),
+    ] {
+      let mut props = Props::empty().with_dispatcher("via-alias");
+      if let Some(mailbox) = mailbox {
+        props = props.with_mailbox(mailbox);
+      }
+      let actor = system.actor_of(props);
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert_eq!(executor.capacities_of(&actor), expected, "{mailbox:?}");
+      });
+    }
+  }
 }
