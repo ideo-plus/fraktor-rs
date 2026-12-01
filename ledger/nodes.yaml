@@ -744,10 +744,10 @@ nodes:
     module: actor-tests
     class: ActorLifeCycleSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: 原典 :193-230 は停止のあとに Future が context から得た口を別のスレッドで使う。移植は字面の "pong" を返すだけで、その経路を確かめていない（#430）
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter']
     premise_flags: ['thread-sleep']
@@ -756,17 +756,15 @@ nodes:
     coverage: approx
   cases:
     total: 7
-    ported: 6
-    passing: 6
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_life_cycle_spec.rs
-    tests_not_counted:
-    - test: have_a_non_null_context_after_termination
-      kind: deferred
-      reason: "#430 停止後に別スレッドから context を使う経路を検証していない。"
+    tests_not_counted: []
   goal: G0d
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala
   name: actor-tests:ActorMailboxSpec
   kind: test
