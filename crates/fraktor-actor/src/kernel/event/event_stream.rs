@@ -29,8 +29,12 @@ use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 
 use crate::kernel::actor::Logging::Debug;
+use crate::kernel::actor::Logging::Error;
+use crate::kernel::actor::Logging::Info;
 use crate::kernel::actor::Logging::InitializeLogger;
+use crate::kernel::actor::Logging::LogEvent;
 use crate::kernel::actor::Logging::LogLevel;
+use crate::kernel::actor::Logging::Warning;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
@@ -109,10 +113,14 @@ pub struct EventStream {
 }
 
 impl EventStream {
-  /// Creates an empty stream for `system`.
+  /// Creates a stream for `system` with the built-in log classes declared.
   ///
   /// Mirrors `EventStream(sys, debug)`: `debug` decides whether the stream
-  /// publishes a debug event for the life cycle of its subscribers.
+  /// publishes a debug event for the life cycle of its subscribers. The stream
+  /// starts with `Error`, `Warning`, `Info`, and `Debug` declared as subclasses
+  /// of `dyn LogEvent`, so subscribing once to `EventClass::of::<dyn
+  /// LogEvent>()` receives every log event of the stream. A stream owned by a
+  /// system and one made directly both get these links, and clones share them.
   pub fn new(system: WeakActorSystem, debug: bool) -> Self {
     // The boundary is taken once, here: the handle the system was
     // created with holds it in weak form, so taking it never borrows
@@ -124,7 +132,16 @@ impl EventStream {
     let boundary = system.shard_boundary();
     let bus = EventStreamBus::new();
     bus.set_debug(debug);
-    Self { system, bus, debug, boundary, setup: Arc::new(spin::Mutex::new(StreamSetup::new())) }
+    let stream = Self { system, bus, debug, boundary, setup: Arc::new(spin::Mutex::new(StreamSetup::new())) };
+    // The four log levels are subclasses of the `dyn LogEvent` channel, as
+    // Pekko's `Logging` class hierarchy declares. Registering them here gives
+    // both a system-owned stream and a directly made one the same links before
+    // any subscriber can arrive.
+    stream.declare_subclass::<Error, dyn LogEvent>();
+    stream.declare_subclass::<Warning, dyn LogEvent>();
+    stream.declare_subclass::<Info, dyn LogEvent>();
+    stream.declare_subclass::<Debug, dyn LogEvent>();
+    stream
   }
 
   /// Publishes `event` to every subscriber of the class of `E`.
@@ -212,9 +229,12 @@ impl EventStream {
 
   /// Records that `Child` is a subclass of `Parent`.
   ///
-  /// Rust has no run-time class hierarchy, so a test declares the links that
-  /// Pekko reads from `Class.isAssignableFrom`.
-  pub fn declare_subclass<Child: 'static, Parent: 'static>(&self) {
+  /// Rust has no run-time class hierarchy, so a stream declares the links that
+  /// Pekko reads from `Class.isAssignableFrom`. `Parent` may be an unsized trait
+  /// object, which names one channel for every type declared below it;
+  /// [`EventStream::new`] already declares `Error`, `Warning`, `Info`, and
+  /// `Debug` under `dyn LogEvent`, so only further event kinds need a call here.
+  pub fn declare_subclass<Child: 'static, Parent: ?Sized + 'static>(&self) {
     self.bus.declare_subclass(EventClass::of::<Child>(), EventClass::of::<Parent>());
   }
 
