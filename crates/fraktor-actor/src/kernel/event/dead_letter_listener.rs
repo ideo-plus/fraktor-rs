@@ -22,17 +22,27 @@ mod tests;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::string::ToString;
 use core::time::Duration;
 
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
 use crate::kernel::actor::DeadLetterSettings;
+use crate::kernel::actor::Dropped;
+use crate::kernel::actor::Logging::Info;
 use crate::kernel::actor::SuppressedDeadLetter;
+use crate::kernel::actor::UnhandledMessage;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::pretty_duration::PrettyDurationInput;
+
+/// The marker name Pekko publishes for a dead letter.
+const DEAD_LETTER_MARKER: &str = "pekkoDeadLetter";
+
+/// The marker property that carries the class of the reported message.
+const MESSAGE_CLASS_PROPERTY: &str = "pekkoMessageClass";
 
 /// The counting and suspension state of the dead letter listener.
 ///
@@ -201,6 +211,19 @@ fn is_wrapped_suppressed(dead: &DeadLetter, is_suppressed: &dyn Fn(&Message) -> 
   false
 }
 
+/// Returns the `Info` the listener publishes for `event` with `text`.
+///
+/// Kept apart from the handler so a synthesized notification and a fixed
+/// text observe the metadata without a running system. The log class is
+/// the recipient's recorded kind, and the marker property is the leaf
+/// message type, unwrapping every known dead letter wrapper rather than
+/// the single layer the log text unwraps.
+pub(crate) fn dead_letter_info(event: &AnyDeadLetter<'_>, text: &str) -> Info {
+  let recipient = event.recipient();
+  Info::new(recipient.path().to_string(), recipient.unhandled_log_class(), text)
+    .with_marker_metadata(DEAD_LETTER_MARKER, (MESSAGE_CLASS_PROPERTY, leaf_message_class(event.message())))
+}
+
 /// Returns the name a log line names for the payload of `message`: a
 /// system message is named by its kind, and every other payload by its
 /// type name.
@@ -209,6 +232,31 @@ fn payload_name(message: &Message) -> String {
     return String::from(system.class_name());
   }
   String::from(message.payload_type_name())
+}
+
+/// Returns the class name of the message at the bottom of every wrapped
+/// dead letter event, in the port's own namespace.
+///
+/// Mirrors Pekko's `WrappedMessage.unwrap`, which the dead letter marker
+/// property reads instead of the rendered log text: the text unwraps one
+/// layer only, so a nested report would otherwise name the wrapper.
+fn leaf_message_class(message: &Message) -> &'static str {
+  if let Some(inner) = message.downcast_ref::<DeadLetter>() {
+    return leaf_message_class(inner.message());
+  }
+  if let Some(inner) = message.downcast_ref::<Dropped>() {
+    return leaf_message_class(inner.message());
+  }
+  if let Some(inner) = message.downcast_ref::<SuppressedDeadLetter>() {
+    return leaf_message_class(inner.message());
+  }
+  if let Some(inner) = message.downcast_ref::<UnhandledMessage>() {
+    return leaf_message_class(inner.message());
+  }
+  if let Some(system) = message.downcast_ref::<SystemMessage>() {
+    return system.class_name();
+  }
+  message.payload_type_name()
 }
 
 /// Returns the type name a log line names for `message`, unwrapping one

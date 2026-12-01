@@ -10,6 +10,7 @@ mod null_subscriber;
 mod scanning_event_bus;
 
 pub use actor_event_bus::ActorEventBus;
+pub(crate) use dead_letter_listener::dead_letter_info;
 pub use dead_letter_listener::DeadLetterListener;
 pub use event_class::EventClass;
 pub use event_stream::EventStream;
