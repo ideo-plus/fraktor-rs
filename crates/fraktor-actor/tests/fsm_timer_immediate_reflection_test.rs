@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::{
-  ActorContext, DeadLetter, Fsm, FsmState, FsmView, Kill, Props, FSM_TIMER_MAX_DELAY,
+  ActorContext, DeadLetter, Fsm, FsmState, FsmView, Kill, PoisonPill, Props, FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -140,7 +140,7 @@ fn timer_machine(log: Log, clock: ManualClock) -> Fsm<u8, ()> {
         panic!("boom after cancel kill");
       },
       | "arm-pp" => {
-        view.start_single_timer("p", Message::new("PoisonPill"), Duration::from_millis(50));
+        view.start_single_timer("p", Message::new(PoisonPill), Duration::from_millis(50));
       },
       | "cancel-pp-advance-panic" => {
         view.cancel_timer("p");

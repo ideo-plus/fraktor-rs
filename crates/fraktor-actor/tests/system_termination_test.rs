@@ -36,8 +36,8 @@ use std::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetter, FunctionRef, Kill, Props, RegisterTerminationHook, Terminated, TerminationHook,
-  TerminationHookDone, UnhandledMessage,
+  Actor, ActorContext, DeadLetter, FunctionRef, Kill, PoisonPill, Props, RegisterTerminationHook, Terminated,
+  TerminationHook, TerminationHookDone, UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
@@ -437,7 +437,7 @@ fn function_ref_created_in_post_stop_ends_with_its_parent_on_terminate() {
 /// to handle its stop.
 fn poison_user_guardian(system: &mut ActorSystem, child: &ActorRef) {
   let user = system.dead_letters().path().parent().with_child("user");
-  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
   assert!(system.run_one(), "the guardian takes the PoisonPill");
   assert!(!system.is_actor_terminated(child), "the last child still runs");
 }
@@ -1213,7 +1213,7 @@ fn down_system_guardian_does_not_hang_termination_hook_wait() {
     let guardian = system_guardian(&system);
     match action {
       | "kill" => guardian.tell(Kill, system.dead_letters()),
-      | "poison" => guardian.tell("PoisonPill", system.dead_letters()),
+      | "poison" => guardian.tell(PoisonPill, system.dead_letters()),
       | "stop" => system.stop(&guardian),
       | _ => unreachable!(),
     }
@@ -1235,7 +1235,7 @@ fn down_system_guardian_does_not_hang_termination_hook_wait() {
     let guardian = system_guardian(&system);
     match action {
       | "kill" => guardian.tell(Kill, system.dead_letters()),
-      | "poison" => guardian.tell("PoisonPill", system.dead_letters()),
+      | "poison" => guardian.tell(PoisonPill, system.dead_letters()),
       | "stop" => system.stop(&guardian),
       | _ => unreachable!(),
     }

@@ -42,7 +42,7 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -678,7 +678,7 @@ fn p5_a_read_after_the_stop_ends_at_once() {
     let reference = TestActorRef::from_props(spec.system_mut(), Props::new(|| P5Actor { restarted: false }));
     let target = reference.actor_ref();
     match stop {
-      | P5Stop::PoisonPill => reference.tell("PoisonPill", sender.clone()),
+      | P5Stop::PoisonPill => reference.tell(PoisonPill, sender.clone()),
       | P5Stop::Kill => EventFilter::typed("ActorKilledException").intercept_any(spec.system_mut(), || {
         reference.tell(Kill, sender.clone());
       }),
@@ -694,7 +694,7 @@ fn p5_a_read_after_the_stop_ends_at_once() {
           reference.tell("boom", sender.clone());
         });
         assert!(reference.underlying_snapshot::<bool>(), "seed {SEED:#x} case {case}: the actor did not restart");
-        reference.tell("PoisonPill", sender.clone());
+        reference.tell(PoisonPill, sender.clone());
       },
     }
     spec.system_mut().run_until_idle();

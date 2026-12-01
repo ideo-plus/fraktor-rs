@@ -31,7 +31,7 @@ use std::task::{Wake, Waker};
 use std::thread;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, TerminationWaitError};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFailure, TerminationFuture};
 use fraktor_actor::kernel::message::Message;
@@ -39,7 +39,6 @@ use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
 
 const SYSTEM_NAME: &str = "TerminationSpec";
-const POISON_PILL: &str = "PoisonPill";
 
 struct DyingActor;
 
@@ -208,7 +207,7 @@ fn system_guardian_kill_and_guardian_poison_pills_complete_with_ok() {
 
   let mut user_pill = new_system(ActorSystemSetup::empty());
   let future_user_pill = user_pill.when_terminated();
-  tell_guardian(&user_pill, &["user"], POISON_PILL);
+  tell_guardian(&user_pill, &["user"], PoisonPill);
   user_pill.run_until_idle();
   let terminated_user_pill =
     future_user_pill.result().expect("completed").expect("/user PoisonPill completes with Ok(Terminated)");
@@ -216,7 +215,7 @@ fn system_guardian_kill_and_guardian_poison_pills_complete_with_ok() {
 
   let mut root_pill = new_system(ActorSystemSetup::empty());
   let future_root_pill = root_pill.when_terminated();
-  tell_guardian(&root_pill, &[], POISON_PILL);
+  tell_guardian(&root_pill, &[], PoisonPill);
   root_pill.run_until_idle();
   let terminated_root_pill =
     future_root_pill.result().expect("completed").expect("root PoisonPill completes with Ok(Terminated)");

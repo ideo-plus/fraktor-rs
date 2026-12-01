@@ -40,6 +40,7 @@ use fraktor_actor::kernel::actor::ActorContext;
 use fraktor_actor::kernel::actor::DeadLetterLogLimit;
 use fraktor_actor::kernel::actor::DeadLetterSettings;
 use fraktor_actor::kernel::actor::Dropped;
+use fraktor_actor::kernel::actor::PoisonPill;
 use fraktor_actor::kernel::actor::Props;
 use fraktor_actor::kernel::actor::Terminated;
 use fraktor_actor::kernel::message::Message;
@@ -105,7 +106,7 @@ fn suspend_dead_letters_logging_at_the_limit_and_re_enable() {
   let test_actor = spec.test_actor();
   let dead_actor = spec.system_mut().actor_of(echo_actor_props());
   spec.test_kit_mut().watch(&dead_actor);
-  dead_actor.tell("PoisonPill", test_actor.clone());
+  dead_actor.tell(PoisonPill, test_actor.clone());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &dead_actor);
 

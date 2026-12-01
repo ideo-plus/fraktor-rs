@@ -58,7 +58,7 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, IllegalStateException,
-  InvalidActorNameException, Kill, Props, SuppressedDeadLetter, Terminated,
+  InvalidActorNameException, Kill, PoisonPill, Props, SuppressedDeadLetter, Terminated,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -68,9 +68,6 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 
 const SYSTEM_NAME: &str = "Stop";
-
-/// The message that stops the guardian.
-const POISON_PILL: &str = "PoisonPill";
 
 const ROOT_FAILED: &str = "guardian Actor[pekko://Stop/] failed, shutting down!";
 const GUARDIAN_FAILED: &str = "guardian failed, shutting down system";
@@ -238,7 +235,7 @@ fn a_kill_to_the_user_guardian_publishes_the_two_errors_of_a_failed_guardian() {
 #[test]
 fn a_poison_pill_to_the_user_guardian_stops_every_actor_and_ends_the_system() {
   let mut world = World::with_a_and_b();
-  world.tell_guardian(&["user"], POISON_PILL);
+  world.tell_guardian(&["user"], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after /user was stopped");
@@ -274,7 +271,7 @@ fn a_kill_to_the_system_guardian_is_logged_as_a_failed_guardian_and_ends_the_sys
 #[test]
 fn a_poison_pill_to_the_root_guardian_ends_the_system_without_an_error() {
   let mut world = World::with_a();
-  world.tell_guardian(&[], POISON_PILL);
+  world.tell_guardian(&[], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after the root guardian was stopped");
@@ -286,7 +283,7 @@ fn a_poison_pill_to_the_root_guardian_ends_the_system_without_an_error() {
 #[test]
 fn a_poison_pill_to_the_system_guardian_ends_the_system_without_an_error() {
   let mut world = World::with_a();
-  world.tell_guardian(&["system"], POISON_PILL);
+  world.tell_guardian(&["system"], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after /system was stopped");
@@ -435,7 +432,7 @@ fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
   world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the PoisonPill");
-  world.tell_guardian(&["user"], POISON_PILL);
+  world.tell_guardian(&["user"], PoisonPill);
   assert!(world.system.run_one(), "the second message was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
   world.system.run_until_idle();
@@ -445,7 +442,7 @@ fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
   assert!(world.system.is_terminated(), "the system did not end after /user stopped");
   let suppressed = suppressed.lock().unwrap();
   let pills: Vec<&SuppressedDeadLetter> =
-    suppressed.iter().filter(|event| event.message().downcast_ref::<&'static str>() == Some(&POISON_PILL)).collect();
+    suppressed.iter().filter(|event| event.message().downcast_ref::<PoisonPill>() == Some(&PoisonPill)).collect();
   assert_eq!(
     pills.len(),
     1,

@@ -37,7 +37,7 @@ use core::time::Duration;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
@@ -501,7 +501,7 @@ fn log_failures_in_post_stop() {
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
   EventFilter::intercept(&filter, system, || {
-    actor.tell("PoisonPill", sender);
+    actor.tell(PoisonPill, sender);
   });
 }
 

@@ -23,7 +23,7 @@ use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::{Info, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{
-  AllDeadLetters, DeadLetter, DeadLetterSuppression, Kill, SuppressedDeadLetter, Terminated,
+  AllDeadLetters, DeadLetter, DeadLetterSuppression, Kill, PoisonPill, SuppressedDeadLetter, Terminated,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::EventClass;
@@ -47,7 +47,7 @@ fn subscribe(spec: &FraktorSpec, probe: &TestProbe, class: EventClass) {
 fn spawn_stopped_actor(spec: &mut FraktorSpec, sender: &ActorRef) -> ActorRef {
   let dead_actor = spec.system_mut().actor_of(echo_actor_props());
   spec.test_kit_mut().watch(&dead_actor);
-  dead_actor.tell("PoisonPill", sender.clone());
+  dead_actor.tell(PoisonPill, sender.clone());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &dead_actor);
   dead_actor
@@ -140,11 +140,11 @@ fn poison_pill_and_registered_suppression_remain_suppressed() {
   let mut suppressed_listener = TestProbe::new(spec.system_mut());
   subscribe(&spec, &suppressed_listener, EventClass::of::<SuppressedDeadLetter>());
 
-  dead_actor.tell("PoisonPill", test_actor.clone());
+  dead_actor.tell(PoisonPill, test_actor.clone());
   dead_actor.tell(RegisteredSuppressed, test_actor.clone());
 
   let pill: SuppressedDeadLetter = suppressed_listener.expect_msg_type();
-  assert_eq!(pill.message().downcast_ref::<&'static str>(), Some(&"PoisonPill"));
+  assert_eq!(pill.message().downcast_ref::<PoisonPill>(), Some(&PoisonPill));
   assert_eq!(pill.sender(), &test_actor);
   assert_eq!(pill.recipient(), &dead_letters);
 

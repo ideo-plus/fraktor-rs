@@ -32,6 +32,7 @@ use core::time::Duration;
 
 use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor::DeadLetterSuppression;
+use fraktor_actor::kernel::actor::PoisonPill;
 use fraktor_actor::kernel::actor::SuppressedDeadLetter;
 use fraktor_actor::kernel::actor::Terminated;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -88,7 +89,7 @@ fn suppress_message_sent_to_a_dead_actor() {
 
   let dead_actor = spec.system_mut().actor_of(echo_actor_props());
   spec.test_kit_mut().watch(&dead_actor);
-  dead_actor.tell("PoisonPill", test_actor.clone());
+  dead_actor.tell(PoisonPill, test_actor.clone());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &dead_actor);
 

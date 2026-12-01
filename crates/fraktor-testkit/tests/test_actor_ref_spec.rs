@@ -60,7 +60,9 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, ReceiveTimeout, ReceiveTimeoutSetting, Terminated};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting, Terminated,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind};
@@ -423,7 +425,7 @@ fn stops_when_sent_a_poison_pill() {
   let watcher = WatchAndForward { target: target.clone(), test_actor: test_actor.clone(), cell: cell.child() };
   spec.system_mut().actor_of(Props::new(move || watcher.clone()));
   filter.intercept_any(spec.system_mut(), || {
-    a.tell("PoisonPill", test_actor);
+    a.tell(PoisonPill, test_actor);
   });
   // Original: `case WrappedTerminated(Terminated(`a`)) => true`, which checks
   // the wrapped `Terminated` names the actor the case stopped.
