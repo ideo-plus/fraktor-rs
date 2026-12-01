@@ -278,7 +278,9 @@ def _static_targets(argv: list[str], crate: str, crate_source: str | None):
     if error is not None:
         return True, error, [], set(), False
     info = _response_info(argv, crate_source)
-    response_node = info.get("node")
+    # An explicit --crate wins: a --response row must not narrow the check to
+    # one row of the same crate (issue #463 A8).
+    response_node = None if crate_source == "crate" else info.get("node")
     if response_node:
         matches = ledger_case_check.find_node(nodes, response_node)
         if len(matches) != 1:
@@ -314,6 +316,8 @@ def _static_targets(argv: list[str], crate: str, crate_source: str | None):
                           if n.get("status") == "green" and _is_mixed_row(n)}
     errors = ledger_case_check.check_nodes(targets, Path.cwd(), pekko_baseline.source_root(),
                                            completion_ids=completion_ids)
+    errors.extend(ledger_case_check.lineage_errors_for_nodes(
+        str(ledger), nodes, [n.get("id") for n in targets if isinstance(n, dict)]))
     if errors:
         return True, "; ".join(errors), targets, completion_ids, single
     return False, "", targets, completion_ids, single

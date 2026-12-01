@@ -1897,6 +1897,9 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
   let events = Arc::new(Mutex::new(Vec::new()));
   let supervisor_handle = Arc::new(Mutex::new(None));
   let mut system = with_catcher("PekkoCustomSpec");
+  // The default dead letter listener is a system actor, so the guardians
+  // already hold their parent entries; only the stopped supervisor must go.
+  let baseline_parent_entries = crate::kernel::sync::lock(&system.executor).parent_entry_count();
   system.set_event_sink(Arc::new(RecordingSink { events: Arc::clone(&events) }));
   let grandparent = system.actor_of(Props::new({
     let supervisor = Arc::clone(&supervisor_handle);
@@ -1933,7 +1936,7 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
   );
   assert_eq!(
     crate::kernel::sync::lock(&system.executor).parent_entry_count(),
-    1,
+    baseline_parent_entries + 1,
     "a stopped supervisor left an entry in the parent registry"
   );
   assert_eq!(
@@ -2509,6 +2512,10 @@ fn a_weak_unnamed_child_of_a_stopped_parent_is_refused() {
 #[test]
 fn a_stopped_actor_leaves_no_parent_entry_behind() {
   let mut system = with_catcher("PekkoCustomSpec");
+  // A default system already holds the guardians' entries because the dead
+  // letter listener is a system actor; this test is about the actors it
+  // starts and stops itself.
+  let baseline_parent_entries = crate::kernel::sync::lock(&system.executor).parent_entry_count();
   for _ in 0..3 {
     let actor = system.actor_of(Props::new(|| NoOp));
     // The actor registers as a parent in its own run (Pekko's `Create`),
@@ -2520,7 +2527,7 @@ fn a_stopped_actor_leaves_no_parent_entry_behind() {
 
   assert_eq!(
     crate::kernel::sync::lock(&system.executor).parent_entry_count(),
-    0,
+    baseline_parent_entries,
     "the parent registry kept stopped actors"
   );
 }

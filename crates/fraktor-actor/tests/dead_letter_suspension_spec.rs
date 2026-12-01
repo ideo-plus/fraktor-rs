@@ -42,7 +42,6 @@ use fraktor_actor::kernel::actor::DeadLetterSettings;
 use fraktor_actor::kernel::actor::Dropped;
 use fraktor_actor::kernel::actor::Props;
 use fraktor_actor::kernel::actor::Terminated;
-use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::event_filter::EventFilter;
@@ -93,10 +92,6 @@ impl Actor for UnhandledActor {
   }
 }
 
-fn path(reference: &ActorRef) -> String {
-  reference.path().to_string()
-}
-
 // Original: "must suspend dead-letters logging when reaching
 // 'pekko.log-dead-letters', and then re-enable"
 #[test]
@@ -120,22 +115,17 @@ fn suspend_dead_letters_logging_at_the_limit_and_re_enable() {
   let type_name = core::any::type_name::<i32>();
   let dead_expected = |count: u32| {
     format!(
-      "Message [{type_name}] from {} to {} was not delivered. [{count}] dead letters encountered",
-      path(&test_actor),
-      path(&dead_actor)
+      "Message [{type_name}] from {test_actor} to {dead_actor} was not delivered. [{count}] dead letters encountered"
     )
   };
   let dropped_expected = |count: u32| {
     format!(
-      "Message [{type_name}] to {} was dropped. Don't like numbers. [{count}] dead letters encountered",
-      path(&dropping_actor)
+      "Message [{type_name}] to {dropping_actor} was dropped. Don't like numbers. [{count}] dead letters encountered"
     )
   };
   let unhandled_expected = |count: u32| {
     format!(
-      "Message [{type_name}] from {} to {} was unhandled. [{count}] dead letters encountered",
-      path(&test_actor),
-      path(&unhandled_actor)
+      "Message [{type_name}] from {test_actor} to {unhandled_actor} was unhandled. [{count}] dead letters encountered"
     )
   };
 
