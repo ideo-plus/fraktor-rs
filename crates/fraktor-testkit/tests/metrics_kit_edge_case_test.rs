@@ -26,8 +26,8 @@ use std::io;
 use std::io::Write;
 use std::panic;
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -614,12 +614,19 @@ fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
   let started = Instant::now();
   kit.shutdown_metrics();
   assert!(started.elapsed() < PROMPT, "shutdown_metrics waited {:?}", started.elapsed());
+  assert_eq!(
+    output.text().matches("metrics-kit.avg-size").count(),
+    1,
+    "first shutdown_metrics prints the final report once"
+  );
+  let printed = output.len();
 
   let again = Instant::now();
   kit.shutdown_metrics();
   assert!(again.elapsed() < PROMPT, "a second shutdown_metrics waited {:?}", again.elapsed());
+  assert_eq!(output.len(), printed, "a second shutdown_metrics does not duplicate the final report");
   drop(kit);
-  assert_eq!(output.len(), 0, "the long interval never passed, so nothing was printed");
+  assert_eq!(output.len(), printed, "dropping after shutdown_metrics does not duplicate the final report");
 }
 
 #[test]
@@ -649,4 +656,147 @@ fn dropping_the_kit_ends_a_long_wait_at_once() {
   drop(kit);
 
   assert!(started.elapsed() < PROMPT, "drop waited {:?}", started.elapsed());
+}
+
+// --- final report on shutdown (#364) -------------------------------------------
+
+#[test]
+fn shutdown_metrics_prints_final_report_once_when_started() {
+  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
+  assert_eq!(output.len(), 0, "nothing is printed before the first interval or shutdown");
+
+  let started = Instant::now();
+  kit.shutdown_metrics();
+  assert!(started.elapsed() < PROMPT, "shutdown_metrics waited {:?}", started.elapsed());
+
+  assert_eq!(
+    output.text().matches("metrics-kit.avg-size").count(),
+    1,
+    "started console reporter prints one final report on shutdown_metrics"
+  );
+}
+
+#[test]
+fn shutdown_metrics_prints_nothing_when_interval_is_zero() {
+  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], Duration::ZERO, false));
+  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
+
+  kit.shutdown_metrics();
+
+  assert_eq!(output.len(), 0, "unstarted reporter (interval 0) prints nothing on shutdown_metrics");
+}
+
+#[test]
+fn shutdown_metrics_prints_nothing_when_console_reporter_is_disabled() {
+  let (kit, output) = captured_kit(settings(Vec::new(), LONG_INTERVAL, false));
+  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
+
+  kit.shutdown_metrics();
+
+  assert_eq!(output.len(), 0, "disabled console reporter prints nothing on shutdown_metrics");
+}
+
+#[test]
+fn second_shutdown_and_drop_do_not_duplicate_final_report() {
+  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
+
+  kit.shutdown_metrics();
+  assert_eq!(
+    output.text().matches("metrics-kit.avg-size").count(),
+    1,
+    "first shutdown_metrics prints the final report once"
+  );
+  let printed = output.len();
+
+  kit.shutdown_metrics();
+  assert_eq!(output.len(), printed, "second shutdown_metrics must not print again");
+
+  drop(kit);
+  assert_eq!(output.len(), printed, "drop after shutdown_metrics must not print again");
+}
+
+#[test]
+fn concurrent_shutdown_metrics_prints_final_report_once_before_return() {
+  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
+
+  let kit = Arc::new(kit);
+  let barrier = Arc::new(Barrier::new(2));
+  let handles: Vec<_> = (0..2)
+    .map(|_| {
+      let kit = Arc::clone(&kit);
+      let output = output.clone();
+      let barrier = Arc::clone(&barrier);
+      thread::spawn(move || {
+        barrier.wait();
+        kit.shutdown_metrics();
+        assert_eq!(
+          output.text().matches("metrics-kit.avg-size").count(),
+          1,
+          "final report must be complete before shutdown_metrics returns"
+        );
+      })
+    })
+    .collect();
+
+  for handle in handles {
+    handle.join().expect("shutdown thread completed");
+  }
+  assert_eq!(
+    output.text().matches("metrics-kit.avg-size").count(),
+    1,
+    "concurrent shutdown_metrics calls must print the final report exactly once"
+  );
+}
+
+#[test]
+fn shutdown_metrics_swallows_io_error_from_final_report() {
+  struct BrokenPipeWriter {
+    write_attempts: Arc<AtomicUsize>,
+  }
+
+  impl Write for BrokenPipeWriter {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+      self.write_attempts.fetch_add(1, Ordering::Release);
+      Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+      Err(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"))
+    }
+  }
+
+  let write_attempts = Arc::new(AtomicUsize::new(0));
+  let kit = MetricsKit::with_output(
+    settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false),
+    Box::new(BrokenPipeWriter { write_attempts: Arc::clone(&write_attempts) }),
+  );
+  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
+
+  let started = Instant::now();
+  kit.shutdown_metrics();
+  assert!(started.elapsed() < PROMPT, "shutdown_metrics waited {:?}", started.elapsed());
+  assert!(
+    write_attempts.load(Ordering::Acquire) > 0,
+    "shutdown_metrics must attempt the final report even when the writer fails"
+  );
+}
+
+#[test]
+fn dropping_started_kit_without_shutdown_prints_final_report_once() {
+  let (kit, output) = captured_kit(settings(vec![MetricsReporterKind::Console], LONG_INTERVAL, false));
+  ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
+  assert_eq!(output.len(), 0, "nothing is printed before drop");
+
+  let started = Instant::now();
+  drop(kit);
+  assert!(started.elapsed() < PROMPT, "drop waited {:?}", started.elapsed());
+
+  assert_eq!(
+    output.text().matches("metrics-kit.avg-size").count(),
+    1,
+    "dropping a started kit without shutdown_metrics prints one final report"
+  );
 }
