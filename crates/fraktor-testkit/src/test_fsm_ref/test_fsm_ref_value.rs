@@ -418,8 +418,9 @@ where
   /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
   /// Pekko's starters throw after the old timer of the same name has
   /// been cancelled.
-  /// Panics when `delay` is zero, before the machine is run: a
-  /// repeating timer of zero would fire without end.
+  /// Panics when `delay` is zero, after the machine has taken the
+  /// call and cancelled the old timer of the same name, as Pekko's
+  /// scheduler rejects a repeating timer whose period is not positive.
   pub fn start_timer_with_fixed_delay(&self, name: &str, message: Message, delay: Duration) {
     self.start_timer(name, message, delay, FsmTimerKind::FixedDelay);
   }
@@ -446,8 +447,9 @@ where
   /// `FSM_TIMER_MAX_DELAY`, after the machine has taken the call, as
   /// Pekko's starters throw after the old timer of the same name has
   /// been cancelled.
-  /// Panics when `interval` is zero, before the machine is run: a
-  /// repeating timer of zero would fire without end.
+  /// Panics when `interval` is zero, after the machine has taken the
+  /// call and cancelled the old timer of the same name, as Pekko's
+  /// scheduler rejects a repeating timer whose period is not positive.
   pub fn start_timer_at_fixed_rate(&self, name: &str, message: Message, interval: Duration) {
     self.start_timer(name, message, interval, FsmTimerKind::FixedRate);
   }
@@ -480,19 +482,19 @@ where
 
   fn start_timer(&self, name: &str, message: Message, delay: Duration, kind: FsmTimerKind) {
     self.check_not_terminated();
-    // The same condition `FsmView` puts on its repeating timers: a fixed delay
-    // or fixed rate of zero would fire without end, which Pekko's scheduler
-    // rejects. The check runs before the machine is run on the calling
-    // thread, so the machine never sees the start. A single timer may still have a delay of
-    // zero, which fires at once.
+    let sequence = self.handle.allocate_sequence();
+    self.run_on_caller(FsmControl::StartTimer { sequence, name: name.to_string(), kind, message, delay });
+    // The machine took the call and, as Pekko's `startTimer`, cancelled the
+    // old timer of the same name before its scheduler threw. A repeating
+    // timer of zero period is rejected here, in the calling test, after that
+    // cancellation; the machine's own handler starts nothing for it. A single
+    // timer may still have a delay of zero, which fires at once.
     if matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) {
       assert!(
         !delay.is_zero(),
         "FSM timer {name}: a repeating timer needs a delay greater than zero (Pekko rejects it as creating an infinite loop)"
       );
     }
-    let sequence = self.handle.allocate_sequence();
-    self.run_on_caller(FsmControl::StartTimer { sequence, name: name.to_string(), kind, message, delay });
     if delay > FSM_TIMER_MAX_DELAY {
       panic!("{}", fsm_timer_too_far_message(&format!("FSM timer {name}"), delay));
     }
