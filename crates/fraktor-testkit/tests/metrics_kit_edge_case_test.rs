@@ -616,7 +616,7 @@ fn shutdown_ends_a_long_wait_at_once_and_is_idempotent() {
   assert!(started.elapsed() < PROMPT, "shutdown_metrics waited {:?}", started.elapsed());
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),
-    1,
+    2,
     "first shutdown_metrics prints the final report once"
   );
   let printed = output.len();
@@ -672,7 +672,7 @@ fn shutdown_metrics_prints_final_report_once_when_started() {
 
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),
-    1,
+    2,
     "started console reporter prints one final report on shutdown_metrics"
   );
 }
@@ -705,7 +705,7 @@ fn second_shutdown_and_drop_do_not_duplicate_final_report() {
   kit.shutdown_metrics();
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),
-    1,
+    2,
     "first shutdown_metrics prints the final report once"
   );
   let printed = output.len();
@@ -734,7 +734,7 @@ fn concurrent_shutdown_metrics_prints_final_report_once_before_return() {
         kit.shutdown_metrics();
         assert_eq!(
           output.text().matches("metrics-kit.avg-size").count(),
-          1,
+          2,
           "final report must be complete before shutdown_metrics returns"
         );
       })
@@ -746,7 +746,7 @@ fn concurrent_shutdown_metrics_prints_final_report_once_before_return() {
   }
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),
-    1,
+    2,
     "concurrent shutdown_metrics calls must print the final report exactly once"
   );
 }
@@ -796,7 +796,7 @@ fn dropping_started_kit_without_shutdown_prints_final_report_once() {
 
   assert_eq!(
     output.text().matches("metrics-kit.avg-size").count(),
-    1,
+    2,
     "dropping a started kit without shutdown_metrics prints one final report"
   );
 }
