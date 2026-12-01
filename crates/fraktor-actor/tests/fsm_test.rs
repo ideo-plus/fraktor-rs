@@ -61,11 +61,14 @@ use fraktor_actor::kernel::actor::{
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -191,8 +194,16 @@ struct World {
 
 impl World {
   fn new() -> Self {
-    let mut system =
-      ActorSystem::with_failure_catcher(CLOCK_SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+    let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
+      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+      kind: DispatcherKind::CallingThread,
+    }]));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      CLOCK_SYSTEM_NAME,
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      Arc::new(UnwindCatcher),
+    );
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));
     let dead: Log = Log::default();

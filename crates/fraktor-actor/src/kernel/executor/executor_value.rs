@@ -40,6 +40,7 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
+use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 use crate::kernel::{
@@ -47,13 +48,14 @@ use crate::kernel::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
-    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
+    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
+  actor_system::RejectedExecutionException,
   dispatch::{
     ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
     ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
@@ -367,6 +369,38 @@ enum Decision {
 /// One callback that the executor runs with the handle of a stopped actor.
 type TerminationCallback = Box<dyn Fn(&ActorRef) + Send>;
 
+/// One callback that the executor runs once when the system terminates.
+type SystemTerminationCallback = Box<dyn FnOnce() + Send + 'static>;
+
+/// The system termination callbacks that still accept registrations.
+///
+/// `Some(list)` accepts registrations; `None` is closed, either because the
+/// system has terminated or because the callbacks have started. The only
+/// transition is `Some -> None`, so a callback is taken out at most once.
+struct SystemTerminationCallbacks {
+  pending: Option<Vec<SystemTerminationCallback>>,
+}
+
+impl SystemTerminationCallbacks {
+  fn new() -> Self {
+    Self { pending: Some(Vec::new()) }
+  }
+
+  fn register(&mut self, callback: SystemTerminationCallback) -> Result<(), RejectedExecutionException> {
+    match &mut self.pending {
+      | Some(callbacks) => {
+        callbacks.push(callback);
+        Ok(())
+      },
+      | None => Err(RejectedExecutionException::actor_system_already_terminated()),
+    }
+  }
+
+  fn close_and_take(&mut self) -> Option<Vec<SystemTerminationCallback>> {
+    self.pending.take()
+  }
+}
+
 /// The dead letter listener as the system actor Pekko starts below
 /// `/system`.
 ///
@@ -632,7 +666,10 @@ pub(crate) struct Executor {
   event_stream: Option<EventStream>,
   running: Vec<ActorKey>,
   termination_callbacks: Vec<TerminationCallback>,
-  dead_letters: ActorRef,
+  system_termination_callbacks: SystemTerminationCallbacks,
+  drained_system_callbacks: Vec<SystemTerminationCallback>,
+  pending_termination_completion: bool,
+  dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
   dead_letter_listener: Option<ActorRef>,
   hook_child_creation_refused: bool,
@@ -645,6 +682,8 @@ pub(crate) struct Executor {
   root_guardian: ActorRef,
   user_guardian: ActorRef,
   system_guardian: ActorRef,
+  termination: TerminationFuture,
+  termination_cause: Option<TerminationFailure>,
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
@@ -757,7 +796,7 @@ impl Executor {
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
-    let dead_letters = Self::create_dead_letters(&root, dead_letters_shared.clone());
+    let dead_letters = Arc::new(Self::create_dead_letters(&root, dead_letters_shared.clone()));
     // The guardians are handles without cells: Pekko's guardians are
     // real actors, but this port keeps no actor behind them, so a
     // message addressed to a guardian path is reported as unhandled
@@ -771,6 +810,7 @@ impl Executor {
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
     let manual = Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory));
+    let termination = TerminationFuture::new(key);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let mut executor = Self {
       actors: BTreeMap::new(),
@@ -791,6 +831,9 @@ impl Executor {
       event_stream: None,
       running: Vec::new(),
       termination_callbacks: Vec::new(),
+      system_termination_callbacks: SystemTerminationCallbacks::new(),
+      drained_system_callbacks: Vec::new(),
+      pending_termination_completion: false,
       dead_letters,
       dead_letters_shared,
       dead_letter_listener: None,
@@ -804,6 +847,8 @@ impl Executor {
       root_guardian,
       user_guardian,
       system_guardian,
+      termination,
+      termination_cause: None,
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
@@ -836,7 +881,7 @@ impl Executor {
       #[cfg(feature = "test-support")]
       sync_frame_stopped: false,
     };
-    executor.function_refs.push(executor.dead_letters.clone());
+    executor.function_refs.push(executor.dead_letters.as_ref().clone());
     executor
   }
 
@@ -929,7 +974,7 @@ impl Executor {
   /// letters, through the one place that decides how such a message is
   /// reported.
   fn route_closed_system_message(&mut self, message: SystemMessage, recipient: ActorRef) {
-    let dead_letters = self.dead_letters.clone();
+    let dead_letters = self.dead_letters.as_ref().clone();
     self.dead_letters_shared.route_system_undeliverable(message, recipient, &dead_letters);
   }
 
@@ -1021,6 +1066,20 @@ impl Executor {
     self.termination_callbacks.push(Box::new(callback));
   }
 
+  /// Registers `callback` to run once when the system terminates.
+  ///
+  /// The callback is accepted while the system still takes registrations,
+  /// which is until every actor has stopped and the termination callbacks
+  /// start. The system runs the accepted callbacks in the reverse of the
+  /// order they were registered. Once registration is closed, including from
+  /// inside a callback, the call returns a rejection.
+  pub(crate) fn register_system_termination<F>(&mut self, callback: F) -> Result<(), RejectedExecutionException>
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    self.system_termination_callbacks.register(Box::new(callback))
+  }
+
   /// Returns the handle that absorbs messages which no actor takes.
   ///
   /// Mirrors `ActorSystem.deadLetters`. The handle posts to a boundary whose
@@ -1029,7 +1088,17 @@ impl Executor {
   /// created, below the root path, and answers that same handle for the life
   /// of the system.
   pub(crate) fn dead_letters(&self) -> ActorRef {
-    self.dead_letters.clone()
+    self.dead_letters.as_ref().clone()
+  }
+
+  /// Returns a non-owning handle to the dead letters handle of the system,
+  /// for the system handles to read it without borrowing the executor.
+  ///
+  /// The executor owns the handle for the life of the system, so the weak
+  /// handle upgrades as long as the executor does. The dead letters handler
+  /// holds no strong reference back to the executor, so this adds no cycle.
+  pub(crate) fn dead_letters_weak(&self) -> Weak<ActorRef> {
+    Arc::downgrade(&self.dead_letters)
   }
 
   /// Records the weak handle of the system this executor runs, which
@@ -1051,6 +1120,7 @@ impl Executor {
       self.root.root().name().to_string(),
       handle,
       Arc::downgrade(&self.boundary),
+      self.dead_letters_weak(),
     )
   }
 
@@ -1095,7 +1165,7 @@ impl Executor {
   /// the executor's and walks no way back.
   fn dead_letter_route(&self) -> Arc<dyn Fn(Envelope) + Send + Sync> {
     let shared = self.dead_letters_shared.clone();
-    let dead_letters = self.dead_letters.clone();
+    let dead_letters = self.dead_letters.as_ref().clone();
     let routes_closed = self.routes_closed.clone();
     Arc::new(move |envelope: Envelope| {
       // Once the system has terminated, a refused envelope is discarded.
@@ -1151,7 +1221,7 @@ impl Executor {
   /// (which carries envelopes addressed to it), so it never borrows the
   /// executor when it sends.
   pub(crate) fn actor_selection(&self, path: ActorPath) -> ActorSelection {
-    ActorSelection::new(self.boundary.clone(), self.dead_letters.clone(), path, Arc::downgrade(&self.live))
+    ActorSelection::new(self.boundary.clone(), self.dead_letters.as_ref().clone(), path, Arc::downgrade(&self.live))
   }
 
   /// Starts the dead letter listener with `settings` and returns its
@@ -1167,7 +1237,7 @@ impl Executor {
   /// borrows the executor.
   pub(crate) fn start_dead_letter_listener(&mut self, settings: DeadLetterSettings) -> ActorRef {
     let shared = self.dead_letters_shared.clone();
-    let dead_letters = self.dead_letters.clone();
+    let dead_letters = self.dead_letters.as_ref().clone();
     let clock = self.clock.clone();
     let boundary = self.boundary.clone();
     let bus = self.event_stream.as_ref().map(|stream| stream.downgrade());
@@ -2007,7 +2077,7 @@ impl Executor {
   /// The actor currently running (out of the cell table) resolves too.
   pub(crate) fn resolve_actor_ref(&self, path: &ActorPath) -> ActorRef {
     if path.root() != self.root.root() {
-      return self.dead_letters.clone();
+      return self.dead_letters.as_ref().clone();
     }
     // Whole-path comparison, for the same reason as `guardian_for_path`:
     // `elements` answers one empty element for the root path.
@@ -2144,6 +2214,13 @@ impl Executor {
       return;
     }
     if guardian == &self.root_guardian {
+      // A root guardian failure is the system's own. Keep the first reason,
+      // as the original's `causeOfTermination.tryFailure` does
+      // (`ActorRefProvider.scala:487`), so a later terminate cannot replace
+      // it with a normal completion.
+      if self.termination_cause.is_none() {
+        self.termination_cause = Some(TerminationFailure::new(cause_name, message));
+      }
       let text = alloc::format!("guardian Actor[{}] failed, shutting down!", guardian.path());
       let event = Error::with_cause_name(cause_name, "LocalActorRefProvider".to_string(), ACTOR_LOG_CLASS, &text);
       self.publish_failure_event(event);
@@ -2232,10 +2309,10 @@ impl Executor {
       validate_actor_name(name)?;
     }
     if self.is_terminated() {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     if self.user_guardian_down {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     let guardian_strategy = self.guardian_strategy.clone();
     self.require_restart_clock(&guardian_strategy);
@@ -2278,7 +2355,7 @@ impl Executor {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> ActorRef {
-    assert!(!self.is_terminating(parent), "{}", InvalidActorNameException::terminating());
+    assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
     self.assert_running();
     // An unnamed child has no path segment yet; the real one is drawn only
     // after the configuration passes, so the check runs against a placeholder
@@ -2437,7 +2514,7 @@ impl Executor {
     name: &str,
   ) -> Result<ActorRef, ActorCreationError> {
     let Some(strategy) = self.parent_entry(parent).map(|entry| entry.strategy.clone()) else {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     };
     self.spawn_named_child_under(parent, props, name, strategy, true, false)
   }
@@ -2462,7 +2539,7 @@ impl Executor {
   ) -> Result<ActorRef, ActorCreationError> {
     if self.parent_entry(parent).is_none() {
       if !self.is_live(parent) && !self.is_guardian(parent) {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       self.insert_parent_entry(ParentEntry::new(parent.clone(), strategy.clone()));
     }
@@ -2488,11 +2565,11 @@ impl Executor {
     configuration_checked: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     let Some(entry) = self.parent_entry(parent) else {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     };
     if self.is_terminated() || self.is_terminating(parent) {
       self.hook_child_creation_refused = true;
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     validate_actor_name(name)?;
     if entry.children.iter().any(|record| record.name == name) {
@@ -2528,11 +2605,11 @@ impl Executor {
       validate_actor_name(name)?;
     }
     if self.is_terminated() {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     if parent == &self.user_guardian {
       if self.user_guardian_down {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       let guardian_strategy = self.guardian_strategy.clone();
       self.require_restart_clock(&guardian_strategy);
@@ -2540,7 +2617,7 @@ impl Executor {
     match self.parent_entry(parent) {
       | Some(entry) => {
         if entry.is_terminating() {
-          return Err(InvalidActorNameException::terminating().into());
+          return Err(IllegalStateException::terminating().into());
         }
         if let Some(name) = name {
           if entry.children.iter().any(|record| record.name == name) {
@@ -2550,7 +2627,7 @@ impl Executor {
       },
       | None => {
         if !self.is_live(parent) && !self.is_guardian(parent) {
-          return Err(InvalidActorNameException::terminating().into());
+          return Err(IllegalStateException::terminating().into());
         }
       },
     }
@@ -2625,12 +2702,12 @@ impl Executor {
       validate_actor_name(name)?;
     }
     if self.is_terminated() {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     let parent = supervisor.cloned().unwrap_or_else(|| self.user_guardian.clone());
     if parent == self.user_guardian {
       if self.user_guardian_down {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       let guardian_strategy = self.guardian_strategy.clone();
       self.require_restart_clock(&guardian_strategy);
@@ -2659,7 +2736,7 @@ impl Executor {
     }
     if let Some(entry) = self.parent_entry(&parent) {
       if entry.is_terminating() {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       if let Some(name) = name {
         if entry.children.iter().any(|record| record.name == name) {
@@ -2667,10 +2744,10 @@ impl Executor {
         }
       }
     } else if !self.is_live(&parent) && !self.is_guardian(&parent) {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     if self.is_terminating(&parent) {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     let is_function_ref = self.function_refs.contains(&parent);
     let (strategy, inherited) = if is_function_ref {
@@ -4358,7 +4435,7 @@ impl Executor {
     if self
       .function_refs
       .iter()
-      .any(|reference| reference != &self.dead_letters && Self::path_under(&reference.path(), guardian))
+      .any(|reference| reference != self.dead_letters.as_ref() && Self::path_under(&reference.path(), guardian))
     {
       return false;
     }
@@ -4432,6 +4509,16 @@ impl Executor {
 
   pub(crate) fn stop_all(&mut self) {
     self.terminating_system = false;
+    // Registration closes here, before every route is cut and before the
+    // fatal mark is cleared: the termination callbacks run outside the
+    // borrow that took them, and a fatal unwind, where user code cannot
+    // run again, discards the ones it never started.
+    let pending = self.system_termination_callbacks.close_and_take();
+    if self.fatal {
+      drop(pending);
+    } else if let Some(callbacks) = pending {
+      self.drained_system_callbacks.extend(callbacks);
+    }
     // The lanes of the debug publications still being sent are taken
     // out and their publications are cut here - the recipients a
     // publication still owes are taken out of the slot it shares, so
@@ -4491,6 +4578,36 @@ impl Executor {
     self.running.clear();
     self.termination_callbacks.clear();
     while self.boundary.poll().is_some() {}
+    if self.drained_system_callbacks.is_empty() {
+      self.complete_termination();
+    } else {
+      self.pending_termination_completion = true;
+    }
+  }
+
+  /// Completes the termination future of the system.
+  ///
+  /// When no `register_on_termination` callbacks are pending, this runs at the
+  /// end of [`stop_all`](Self::stop_all); otherwise [`with_guard`](Self::with_guard)
+  /// completes the slot immediately after those callbacks finish outside the
+  /// executor lock.
+  fn complete_termination(&mut self) {
+    let outcome = self.termination_outcome();
+    Self::finish_termination(&self.termination, outcome);
+  }
+
+  fn termination_outcome(&self) -> Result<Terminated, TerminationFailure> {
+    match self.termination_cause.clone() {
+      | Some(failure) => Err(failure),
+      | None => Ok(Terminated::new(self.root_guardian.clone(), true, true)),
+    }
+  }
+
+  fn finish_termination(termination: &TerminationFuture, outcome: Result<Terminated, TerminationFailure>) {
+    let wakers = termination.complete(outcome);
+    for waker in wakers {
+      waker.wake();
+    }
   }
 
   /// Records that a caller's thread unwound out of the executor: a panic that
@@ -4505,6 +4622,7 @@ impl Executor {
     self.fatal = true;
     self.running.clear();
     self.in_run = false;
+    self.drained_system_callbacks.clear();
   }
 
   /// Lends the executor behind `executor` to `work`, the one way the system
@@ -4548,12 +4666,56 @@ impl Executor {
         guard.terminate_system();
       }
     }
-    let mut lent = Lent { executor: &mut guard, returned: false };
-    #[cfg(feature = "test-support")]
-    let _registration = crate::adaptor::LentRegistration::register(executor, lent.executor);
-    let result = work(lent.executor);
-    lent.returned = true;
+    let result = {
+      let mut lent = Lent { executor: &mut guard, returned: false };
+      #[cfg(feature = "test-support")]
+      let registration = crate::adaptor::LentRegistration::register(executor, lent.executor);
+      let result = work(lent.executor);
+      lent.returned = true;
+      #[cfg(feature = "test-support")]
+      drop(registration);
+      result
+    };
+    let callbacks = core::mem::take(&mut guard.drained_system_callbacks);
+    let catcher = guard.catcher.clone();
+    let pending_completion = if guard.pending_termination_completion {
+      guard.pending_termination_completion = false;
+      Some((guard.termination.clone(), guard.termination_outcome()))
+    } else {
+      None
+    };
+    drop(guard);
+    let finish_on_drop = FinishOnDrop { pending: pending_completion };
+    Self::run_system_termination_callbacks(callbacks, catcher);
+    drop(finish_on_drop);
     result
+  }
+
+  /// Runs the system termination callbacks of `callbacks` in the reverse of
+  /// the order they were registered, outside every borrow of the executor so
+  /// that a callback can reach the system again.
+  ///
+  /// A callback the catcher catches failing does not stop the ones registered
+  /// before it, as Pekko's `Future.andThen` reports a `NonFatal` exception and
+  /// lets the chain go on. Without a catcher the failure reaches the caller.
+  fn run_system_termination_callbacks(
+    callbacks: Vec<SystemTerminationCallback>,
+    catcher: Option<Arc<dyn FailureCatcher>>,
+  ) {
+    for callback in callbacks.into_iter().rev() {
+      match &catcher {
+        | Some(catcher) => {
+          let mut slot = Some(callback);
+          let mut body = move || {
+            if let Some(callback) = slot.take() {
+              callback();
+            }
+          };
+          let _outcome = catcher.run(&mut body);
+        },
+        | None => callback(),
+      }
+    }
   }
 
   /// Runs `work` on the executor behind `executor`, as [`lend`](Self::lend)
@@ -4583,6 +4745,15 @@ impl Executor {
   /// Returns whether the system has been terminated.
   pub(crate) fn is_terminated(&self) -> bool {
     self.routes_closed.load(Ordering::SeqCst)
+  }
+
+  /// Returns a handle that observes the end of this system.
+  ///
+  /// The handle shares the slot the system completes in
+  /// [`complete_termination`](Self::complete_termination), so a caller keeps
+  /// observing the end after the system itself has been dropped.
+  pub(crate) fn termination_future(&self) -> TerminationFuture {
+    self.termination.clone()
   }
 
   /// Returns whether `target` no longer has a running actor behind it.
@@ -4634,7 +4805,7 @@ impl Executor {
       if self.handle_guardian_message(&guardian.clone(), message.clone(), sender.clone()) {
         return;
       }
-      let dead_letters = self.dead_letters.clone();
+      let dead_letters = self.dead_letters.as_ref().clone();
       self.publish_unhandled(message, dead_letters, guardian);
       return;
     }
@@ -4821,7 +4992,7 @@ impl Executor {
       if self.handle_guardian_message(&recipient.clone(), message.clone(), sender.clone()) {
         return true;
       }
-      let dead_letters = self.dead_letters.clone();
+      let dead_letters = self.dead_letters.as_ref().clone();
       self.publish_unhandled(message, dead_letters, recipient);
       return true;
     }
@@ -5708,8 +5879,27 @@ struct Lent<'a> {
 impl Drop for Lent<'_> {
   fn drop(&mut self) {
     let executor = &mut *self.executor;
-    if !self.returned && (!executor.running.is_empty() || executor.in_run || executor.terminating_system) {
-      executor.mark_fatal();
+    if !self.returned {
+      // A callback the borrow took out is never left waiting for a later
+      // borrow when the work it was taken in unwinds.
+      executor.drained_system_callbacks.clear();
+      if !executor.running.is_empty() || executor.in_run || executor.terminating_system {
+        executor.mark_fatal();
+      }
+    }
+  }
+}
+
+// Completes the system's termination future on both normal return and unwind
+// from `register_on_termination` callbacks.
+struct FinishOnDrop {
+  pending: Option<(TerminationFuture, Result<Terminated, TerminationFailure>)>,
+}
+
+impl Drop for FinishOnDrop {
+  fn drop(&mut self) {
+    if let Some((termination, outcome)) = self.pending.take() {
+      Executor::finish_termination(&termination, outcome);
     }
   }
 }
