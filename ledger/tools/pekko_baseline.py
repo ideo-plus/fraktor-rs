@@ -45,6 +45,19 @@ JUDGED_STATUSES = ("green", "do_not_port", "not_built")
 
 FIELD = "verified_against"
 
+# 逆方向網羅検査（原典 → 台帳）の既定対象モジュール（#414 / #556 で全件監査済みの 4 モジュール）。
+DEFAULT_COVERAGE_MODULES = (
+    "actor-tests",
+    "testkit",
+    "actor-typed-tests",
+    "actor-testkit-typed",
+)
+
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_LINE_COMMENT_RE = re.compile(r"^\s*//.*$", re.M)
+_JAVA_TEST_RE = re.compile(r"@(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b")
+_SCALA_TEST_RE = re.compile(r'\bin\s*\{|\bin\s+pending\b|\btest\s*\(\s*"|\bproperty\s*\(\s*"|@Test\b')
+
 # 現役の経路。ここに過去の基準タグや commit が書かれていたら、旧原典を使う経路が残っている。
 ACTIVE_PATHS = (
     ".takt",
@@ -233,6 +246,51 @@ def _load_nodes(path: str) -> list[dict]:
     return rollup.load_nodes(path)
 
 
+def _known_ids(path: str, nodes: list[dict]) -> set[str]:
+    """現役ノードと退役済みノード（retired）の id 和集合を返す。"""
+    import rollup
+
+    retired = rollup.load_retired(path)
+    return {
+        item["id"]
+        for item in (*nodes, *retired)
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+
+
+def has_test_cases(text: str, suffix: str) -> bool:
+    """原典ソースが 1 件以上のテストケース宣言を持つか判定する（コメント内の記述は除外）。"""
+    cleaned = _LINE_COMMENT_RE.sub("", _BLOCK_COMMENT_RE.sub("", text))
+    if suffix == ".java":
+        return bool(_JAVA_TEST_RE.search(cleaned))
+    if suffix == ".scala":
+        return bool(_SCALA_TEST_RE.search(cleaned))
+    return False
+
+
+def find_unlisted_source_tests(
+    pekko_root: Path,
+    known_ids: set[str],
+    modules: tuple[str, ...] = DEFAULT_COVERAGE_MODULES,
+) -> list[str]:
+    """原典の指定モジュール配下 src/test/ にあるテストファイルのうち、台帳未記載の相対パス一覧を返す。"""
+    unlisted: list[str] = []
+    for mod in modules:
+        test_root = pekko_root / mod / "src" / "test"
+        if not test_root.is_dir():
+            continue
+        for path in sorted(test_root.rglob("*")):
+            if not path.is_file() or path.suffix not in (".scala", ".java"):
+                continue
+            rel = path.relative_to(pekko_root).as_posix()
+            if rel in known_ids:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if has_test_cases(text, path.suffix):
+                unlisted.append(rel)
+    return sorted(unlisted)
+
+
 def cmd_source_tag(args) -> int:
     print(source_tag(load(), args.pekko or source_root()))
     return 0
@@ -288,6 +346,18 @@ def cmd_check_ledger(args) -> int:
         if args.list_unverified:
             for n in missing:
                 print(f"  - {n['id']} ({n.get('status')})")
+        unlisted = find_unlisted_source_tests(Path(args.pekko), _known_ids(args.ledger, nodes))
+        errors.extend(f"{rel}: unlisted Pekko test file (missing from ledger)" for rel in unlisted)
+    elif pekko_root.is_dir():
+        # --pekko 省略時は現行基準の原典チェックアウトが検証できた場合のみ逆方向網羅検査を実行する。
+        # 古い・汚れたローカル pekko/ では catch-and-skip とし、既存の check-ledger を壊さない。
+        try:
+            source_tag(baseline, pekko_root)
+        except BaselineError:
+            pass
+        else:
+            unlisted = find_unlisted_source_tests(pekko_root, _known_ids(args.ledger, nodes))
+            errors.extend(f"{rel}: unlisted Pekko test file (missing from ledger)" for rel in unlisted)
     if errors:
         print(f"違反 {len(errors)} 件:", file=sys.stderr)
         for e in errors:
@@ -338,6 +408,34 @@ def find_stale_refs(root: Path, baseline: Baseline) -> list[str]:
     return hits
 
 
+def cmd_check_coverage(args) -> int:
+    baseline = load()
+    pekko_dir = Path(args.pekko) if args.pekko else source_root()
+    source_tag(baseline, pekko_dir)
+    try:
+        nodes = _load_nodes(args.ledger)
+        known_ids = _known_ids(args.ledger, nodes)
+    except Exception as error:  # noqa: BLE001
+        print(f"{args.ledger}: cannot load the ledger: {error}", file=sys.stderr)
+        return 1
+    modules = (
+        tuple(m.strip() for m in args.modules.split(",") if m.strip())
+        if args.modules
+        else DEFAULT_COVERAGE_MODULES
+    )
+    unlisted = find_unlisted_source_tests(pekko_dir, known_ids, modules)
+    if unlisted:
+        print(
+            f"{baseline.tag} の原典にあるが台帳に未記載のテストファイル ({len(unlisted)} 件):",
+            file=sys.stderr,
+        )
+        for rel in unlisted:
+            print(f"  {rel}", file=sys.stderr)
+        return 1
+    print(f"reverse_coverage: OK ({baseline.tag}, modules={','.join(modules)})")
+    return 0
+
+
 def cmd_check_refs(args) -> int:
     baseline = load()
     hits = find_stale_refs(Path(args.root), baseline)
@@ -360,9 +458,14 @@ def main() -> int:
     p.set_defaults(func=cmd_source_root)
     p = sub.add_parser("check-ledger", help="台帳の verified_against を検査して集計する")
     p.add_argument("--ledger", default="ledger/nodes.yaml")
-    p.add_argument("--pekko", default=None, help="現行の原典。ノードのファイルの有無も数える")
+    p.add_argument("--pekko", default=None, help="現行の原典。ノードのファイルの有無と逆方向網羅も検査する")
     p.add_argument("--list-unverified", action="store_true")
     p.set_defaults(func=cmd_check_ledger)
+    p = sub.add_parser("check-coverage", help="原典のテストファイルが台帳から漏れていないか逆方向網羅検査する")
+    p.add_argument("--ledger", default="ledger/nodes.yaml")
+    p.add_argument("--pekko", default=None, help="既定は PEKKO_ORIGINAL_ROOT、無ければ pekko")
+    p.add_argument("--modules", default=None, help="カンマ区切りの対象モジュール（既定は監査済み 4 モジュール）")
+    p.set_defaults(func=cmd_check_coverage)
     p = sub.add_parser("check-refs", help="現役の経路に過去の基準が残っていないか調べる")
     p.add_argument("--root", default=str(REPO))
     p.set_defaults(func=cmd_check_refs)

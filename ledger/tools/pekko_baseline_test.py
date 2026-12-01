@@ -832,6 +832,209 @@ def test_outside_cases():
     check_outside_cases("pekko_baseline")
 
 
+def test_issue_556_unlisted_28_specs_registered_in_ledger() -> None:
+    """Issue #556: 監査済み 4 モジュールの未記載原典テスト残り 28 件（計 135 ケース）が台帳に登録されていること。"""
+    ledger_path = REPO / "ledger" / "nodes.yaml"
+    doc = yaml.safe_load(ledger_path.read_text(encoding="utf-8"))
+    nodes = doc.get("nodes") if isinstance(doc, dict) else None
+    assert isinstance(nodes, list), f"{ledger_path}: nodes list missing"
+    by_id = {n["id"]: n for n in nodes if isinstance(n, dict) and "id" in n}
+
+    expected = {
+        "actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/JUnitJupiterTestKitBuilderSpec.scala": (
+            5, [], [],
+        ),
+        "actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/ManualTimeSpec.scala": (
+            2, ["actor-test-kit", "test-probe", "expect-message", "receive-message", "log-capturing", "manual-time"], [],
+        ),
+        "actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/ScalaTestWithActorTestKitSpec.scala": (
+            1, ["actor-test-kit", "default-timeout"], [],
+        ),
+        "actor-tests/src/test/java-jdk21-only/org/apache/pekko/actor/UntypedStashJavaAPI.java": (
+            3, ["expect-msg", "test-probe"], [],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/actor/AbstractActorPreRestartFinalTest.java": (
+            6, [], [],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/actor/JavaAPI.java": (
+            9, ["pekko-spec", "expect-msg", "test-probe"], [],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/actor/JavaExtension.java": (
+            2, ["pekko-spec"], [],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java": (
+            22, ["expect-msg", "expect-no-message", "test-probe", "event-filter"], [],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/actor/StashJavaAPI.java": (
+            3, ["expect-msg", "test-probe"], [],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/japi/FunctionLawTest.java": (
+            5, [], [],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/japi/JavaAPITestBase.java": (
+            2, [], ["java-serialization"],
+        ),
+        "actor-tests/src/test/java/org/apache/pekko/util/JavaDuration.java": (
+            1, [], [],
+        ),
+        "actor-tests/src/test/scala-jdk21-only/org/apache/pekko/dispatch/ThreadPoolVirtualThreadSpec.scala": (
+            1, ["extends-pekko-spec", "pekko-spec", "implicit-sender", "expect-msg"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/actor/AbstractActorPreRestartFinalSpec.scala": (
+            6, ["extends-pekko-spec", "pekko-spec", "implicit-sender", "expect-msg", "test-probe"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/dataflow/Future2Actor.scala": (
+            4, ["extends-pekko-spec", "pekko-spec", "test-actor", "default-timeout", "expect-msg", "last-sender"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/dispatch/InstrumentationPointsSpec.scala": (
+            6, [], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/dispatch/MailboxTaskSubmissionSpec.scala": (
+            4, ["extends-pekko-spec", "pekko-spec", "await-assert"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/event/LogSourceSpec.scala": (
+            3, ["extends-pekko-spec", "pekko-spec"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/io/InetSocketOptionSpec.scala": (
+            4, ["extends-pekko-spec", "pekko-spec"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/routing/ConsistentHashSpec.scala": (
+            7, [], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/serialization/WireManifestClassLoadingSpec.scala": (
+            3, ["extends-pekko-spec", "pekko-spec"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/util/HashCodeSpec.scala": (
+            3, [], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/util/LineNumbersConstantPoolSpec.scala": (
+            4, ["extends-pekko-spec", "pekko-spec"], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/util/SWARUtilSpec.scala": (
+            18, [], [],
+        ),
+        "actor-tests/src/test/scala/org/apache/pekko/util/ScheduledClockSpec.scala": (
+            3, ["extends-pekko-spec", "pekko-spec"], ["thread-sleep"],
+        ),
+        "actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/FunctionWildcardBoundsTest.java": (
+            6, ["actor-test-kit", "test-probe", "fish-for-message", "expect-message", "receive-message"], [],
+        ),
+        "actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/CancelReceiveTimeoutSpec.scala": (
+            1, ["actor-test-kit", "test-probe", "expect-message", "receive-message", "log-capturing"], [],
+        ),
+        "actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/StashBufferInstrumentationPointsSpec.scala": (
+            1, [], [],
+        ),
+    }
+
+    assert len(expected) == 28
+    assert sum(v[0] for v in expected.values()) == 135
+    missing = [node_id for node_id in expected if node_id not in by_id]
+    assert not missing, f"Issue #556 nodes missing from ledger/nodes.yaml ({len(missing)}): {missing}"
+
+    for node_id, (expected_cases, expected_testkit, expected_flags) in expected.items():
+        node = by_id[node_id]
+        assert node.get("kind") == "test", (node_id, node.get("kind"))
+        assert node.get("status") == "unported", (node_id, node.get("status"))
+        assert "verified_against" not in node, (node_id, node.get("verified_against"))
+        assert node.get("pekko", {}).get("test_cases_approx") == expected_cases, (
+            node_id, node.get("pekko", {}).get("test_cases_approx"),
+        )
+        assert node.get("needs", {}).get("testkit") == expected_testkit, (
+            node_id, node.get("needs", {}).get("testkit"),
+        )
+        assert node.get("needs", {}).get("premise_flags") == expected_flags, (
+            node_id, node.get("needs", {}).get("premise_flags"),
+        )
+
+
+def test_find_unlisted_source_tests_detects_omitted_file_and_ignores_fixtures() -> None:
+    """Issue #556: 逆方向網羅検査は 1 件抜きを RED 検出し、0 ケース fixture・コメント・対象外モジュールを無視する。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        pekko = Path(tmp) / "pekko"
+        scala_test = "actor-tests/src/test/scala/org/apache/pekko/SampleSpec.scala"
+        java_test = "actor-tests/src/test/java/org/apache/pekko/SampleTest.java"
+        retired_test = "actor-tests/src/test/scala/org/apache/pekko/RetiredSpec.scala"
+        fixture_file = "actor-tests/src/test/scala/org/apache/pekko/TestFixture.scala"
+        commented_file = "actor-tests/src/test/java/org/apache/pekko/CommentedOut.java"
+        other_module = "stream-tests/src/test/scala/org/apache/pekko/OtherSpec.scala"
+
+        _write(pekko / scala_test, 'class SampleSpec {\n  "A" must { "work" in { assert(true) } }\n}\n')
+        _write(pekko / java_test, "public class SampleTest {\n  @Test public void ok() {}\n}\n")
+        _write(pekko / retired_test, 'class RetiredSpec {\n  "R" must { "old" in {} }\n}\n')
+        _write(pekko / fixture_file, "abstract class TestFixture {\n  def helper(): Unit = ()\n}\n")
+        _write(pekko / commented_file, "public class CommentedOut {\n  // @Test public void a() {}\n  /* @Test public void b() {} */\n}\n")
+        _write(pekko / other_module, 'class OtherSpec {\n  "O" must { "skip" in {} }\n}\n')
+
+        full_known = {scala_test, java_test, retired_test}
+        assert pekko_baseline.find_unlisted_source_tests(pekko, full_known) == []
+
+        # 意図的に 1 件抜くと、その 1 件だけが検出される
+        omitted_known = {scala_test, retired_test}
+        assert pekko_baseline.find_unlisted_source_tests(pekko, omitted_known) == [java_test]
+
+
+def test_check_ledger_and_check_coverage_cli_behavior() -> None:
+    """Issue #556: check-coverage / check-ledger の 1 件抜き RED 検出と Pekko 不在・非基準時の安全スキップ。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        scala_test = "actor-tests/src/test/scala/org/apache/pekko/SampleSpec.scala"
+        java_test = "actor-tests/src/test/java/org/apache/pekko/SampleTest.java"
+        _write(pekko / scala_test, 'class SampleSpec {\n  "A" must { "work" in {} }\n}\n')
+        _write(pekko / java_test, "public class SampleTest {\n  @Test public void ok() {}\n}\n")
+        head = make_repo(pekko, "baseline")
+
+        bfile = write_baseline(root / "baseline.env", (
+            f"PEKKO_BASELINE_TAG={CURRENT}\n"
+            f"PEKKO_BASELINE_COMMIT={head}\n"
+            f"PEKKO_HISTORICAL_BASELINES={OLD}:{'b' * 40}\n"
+        ))
+        ledger_full = _write(root / "full.yaml", (
+            "nodes:\n"
+            f"- id: {scala_test}\n  status: unported\n"
+            f"- id: {java_test}\n  status: unported\n"
+        ))
+        ledger_omitted = _write(root / "omitted.yaml", (
+            "nodes:\n"
+            f"- id: {scala_test}\n  status: unported\n"
+        ))
+
+        def run_with_env(extra_env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+            env = {**os.environ, "PEKKO_BASELINE_FILE": str(bfile), **extra_env}
+            return subprocess.run(
+                [sys.executable, str(TOOLS / "pekko_baseline.py"), *args],
+                cwd=str(root), env=env, capture_output=True, text=True, check=False,
+            )
+
+        ok_cov = run_with_env({}, "check-coverage", "--ledger", str(ledger_full), "--pekko", str(pekko))
+        assert ok_cov.returncode == 0, (ok_cov.stdout, ok_cov.stderr)
+        assert "reverse_coverage: OK" in ok_cov.stdout, ok_cov.stdout
+
+        red_cov = run_with_env({}, "check-coverage", "--ledger", str(ledger_omitted), "--pekko", str(pekko))
+        assert red_cov.returncode == 1, (red_cov.stdout, red_cov.stderr)
+        assert java_test in red_cov.stderr, red_cov.stderr
+
+        red_ledger = run_with_env({}, "check-ledger", "--ledger", str(ledger_omitted), "--pekko", str(pekko))
+        assert red_ledger.returncode == 1, (red_ledger.stdout, red_ledger.stderr)
+        assert java_test in red_ledger.stderr, red_ledger.stderr
+
+        # Pekko 不在環境（--pekko 省略、PEKKO_ORIGINAL_ROOT 不在）では逆方向網羅検査で落ちない
+        absent_res = run_with_env(
+            {"PEKKO_ORIGINAL_ROOT": str(root / "no-such-pekko")},
+            "check-ledger", "--ledger", str(ledger_omitted),
+        )
+        assert absent_res.returncode == 0, (absent_res.stdout, absent_res.stderr)
+
+        # --pekko 省略時に汚れた pekko/ があっても catch-and-skip で落ちない
+        (pekko / "dirty.txt").write_text("dirty", encoding="utf-8")
+        dirty_res = run_with_env(
+            {"PEKKO_ORIGINAL_ROOT": str(pekko)},
+            "check-ledger", "--ledger", str(ledger_omitted),
+        )
+        assert dirty_res.returncode == 0, (dirty_res.stdout, dirty_res.stderr)
+
+
 def main() -> int:
     tests = [
         test_outside_cases,
@@ -860,6 +1063,9 @@ def main() -> int:
         test_find_stale_refs_allows_only_history_directory_paths,
         test_real_baseline_file_ledger_and_active_paths,
         test_issue_414_unlisted_v200_specs_registered_in_ledger,
+        test_issue_556_unlisted_28_specs_registered_in_ledger,
+        test_find_unlisted_source_tests_detects_omitted_file_and_ignores_fixtures,
+        test_check_ledger_and_check_coverage_cli_behavior,
     ]
     failures = 0
     for test in tests:
