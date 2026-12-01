@@ -24,7 +24,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use super::{death_watch_executor, Actor, ActorContext, ActorRef, Executor, Message, Props};
+use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
 use crate::kernel::{
   actor::{
     dispatch_settings::{DispatchSettings, MailboxDefinition},
@@ -74,6 +74,7 @@ struct BoundedStashState {
 
 struct BoundedStashDriver {
   executor: Executor,
+  _dead_letter_bus: EventStreamBus,
   actor: ActorRef,
   sender: ActorRef,
   mode: Arc<AtomicU8>,
@@ -85,21 +86,25 @@ struct BoundedStashDriver {
 
 impl BoundedStashDriver {
   fn reset(&mut self) {
-    let mut executor = death_watch_executor();
+    let executor = death_watch_executor();
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher("bounded3", MailboxDefinition::bounded(MAILBOX_CAP, STASH_CAP));
     executor.set_dispatch_settings(settings);
 
+    let dead_letter_bus = EventStreamBus::new();
+    executor.set_dead_letter_bus(dead_letter_bus.downgrade());
     let dead = Arc::new(spin::Mutex::new(Vec::new()));
     let dead_inbox = Arc::clone(&dead);
-    executor.dead_letters =
-      Arc::new(executor.function_ref("mbtBoundedStashDeadLetters", move |_: &ActorRef, message: Message| {
-        if let Some(dl) = message.downcast_ref::<DeadLetter>() {
-          if let Some(id) = dl.message().downcast_ref::<i64>() {
-            dead_inbox.lock().push(*id);
-          }
+    let collector = executor.function_ref("mbtBoundedStashDeadLetters", move |_: &ActorRef, message: Message| {
+      if let Some(dl) = message.downcast_ref::<DeadLetter>() {
+        if let Some(id) = dl.message().downcast_ref::<i64>() {
+          dead_inbox.lock().push(*id);
         }
-      }));
+      }
+    });
+    dead_letter_bus
+      .subscribe(Some(collector), crate::kernel::event::EventClass::of::<DeadLetter>())
+      .expect("subscribe dead letters");
 
     let mode = Arc::new(AtomicU8::new(MODE_HANDLE));
     let handled = Arc::new(spin::Mutex::new(Vec::new()));
@@ -119,6 +124,7 @@ impl BoundedStashDriver {
     executor.run_until_idle();
 
     self.executor = executor;
+    self._dead_letter_bus = dead_letter_bus;
     self.actor = actor;
     self.sender = sender;
     self.mode = mode;
@@ -131,10 +137,9 @@ impl BoundedStashDriver {
   fn stashed_ids(&self) -> Vec<i64> {
     self
       .executor
-      .entry(&self.actor)
-      .map(|entry| {
-        entry
-          .stash
+      .with_cell(&self.actor, |cell| {
+        cell
+          .stash()
           .iter()
           .map(|(_, envelope)| *envelope.message().downcast_ref::<i64>().expect("stashed i64"))
           .collect()
@@ -143,21 +148,23 @@ impl BoundedStashDriver {
   }
 
   fn is_stopped(&self) -> bool {
-    self.executor.entry(&self.actor).is_none_or(|entry| entry.mailbox.is_closed())
+    self.executor.mailbox_of(&self.actor).is_none_or(|mailbox| mailbox.is_closed())
   }
 
   fn queued_len(&self) -> usize {
-    self.executor.entry(&self.actor).map_or(0, |entry| entry.mailbox.number_of_messages())
+    self.executor.mailbox_of(&self.actor).map_or(0, |mailbox| mailbox.number_of_messages())
   }
 }
 
 impl Default for BoundedStashDriver {
   fn default() -> Self {
-    let mut executor = death_watch_executor();
+    let executor = death_watch_executor();
+    let dead_letter_bus = EventStreamBus::new();
     let actor = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder actor");
     let sender = actor.clone();
     let mut driver = Self {
       executor,
+      _dead_letter_bus: dead_letter_bus,
       actor,
       sender,
       mode: Arc::new(AtomicU8::new(MODE_HANDLE)),

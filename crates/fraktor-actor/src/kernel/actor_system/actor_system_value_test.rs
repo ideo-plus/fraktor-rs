@@ -2792,7 +2792,7 @@ fn named_top_level_creation_applies_router_verification_and_head() {
   let named_err = system.actor_of_named(bad_router, "bad-router-a").expect_err("balancing router head must be refused");
   assert!(matches!(named_err, crate::kernel::actor::ActorCreationError::Configuration(_)));
 
-  // Valid router starts the router head rather than running the routee factory directly.
+  // Valid router starts the router head and routes Broadcast(2) messages to both routees.
   let seen = Arc::new(Mutex::new(Vec::new()));
   let router_props = Props::new({
     let seen = Arc::clone(&seen);
@@ -2802,7 +2802,7 @@ fn named_top_level_creation_applies_router_verification_and_head() {
   let head = system.actor_of_named(router_props, "router-a").expect("valid router starts");
   head.tell("ping", system.dead_letters());
   system.run_until_idle();
-  assert!(seen.lock().unwrap().is_empty(), "router head must not invoke routee receive directly");
+  assert_eq!(seen.lock().unwrap().as_slice(), &["ping", "ping"], "BroadcastPool(2) must deliver to both routees");
 }
 
 #[test]
