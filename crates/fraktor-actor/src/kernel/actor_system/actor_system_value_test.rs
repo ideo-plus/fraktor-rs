@@ -1204,6 +1204,7 @@ fn a_start_failure_is_offered_to_the_decider() {
       | crate::kernel::supervision::FailureKind::Initialization => crate::kernel::supervision::Directive::Restart,
       | crate::kernel::supervision::FailureKind::MessageHandling
       | crate::kernel::supervision::FailureKind::Killed
+      | crate::kernel::supervision::FailureKind::DeathPact
       | crate::kernel::supervision::FailureKind::PostRestart => crate::kernel::supervision::Directive::Stop,
     });
   let child = system.downgrade().spawn_child(

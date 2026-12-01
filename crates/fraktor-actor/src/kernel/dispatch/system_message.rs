@@ -191,11 +191,31 @@ pub(crate) enum SystemMessage {
   Failed(alloc::boxed::Box<Failure>),
   /// Stop the actor (Pekko's `Terminate`).
   Terminate,
-  /// A child has stopped (Pekko's `DeathWatchNotification` to the parent,
-  /// which `handleChildTerminated` handles).
-  ChildTerminated {
-    /// The child that stopped.
-    child: ActorRef,
+  /// Register `watcher` as a watcher of `watchee` (Pekko's `Watch`).
+  Watch {
+    /// The actor to watch.
+    watchee: ActorRef,
+    /// The actor that watches it.
+    watcher: ActorRef,
+  },
+  /// Remove `watcher` from the watchers of `watchee` (Pekko's `Unwatch`).
+  Unwatch {
+    /// The watched actor.
+    watchee: ActorRef,
+    /// The actor that stops watching it.
+    watcher: ActorRef,
+  },
+  /// Tell a watcher that the actor it watched has stopped (Pekko's
+  /// `DeathWatchNotification`). The same message frees a parent's name for
+  /// the child that stopped, so a parent that also watches the child sees the
+  /// `Terminated` after the name is free.
+  DeathWatchNotification {
+    /// The actor that stopped.
+    actor: ActorRef,
+    /// Whether the actor was known to be running when the watch was made.
+    existence_confirmed: bool,
+    /// Whether the whole address the actor lived at is gone.
+    address_terminated: bool,
   },
 }
 
@@ -214,7 +234,11 @@ impl SystemMessage {
       | Self::Recreate { .. } => "fraktor_actor::kernel::dispatch::system_message::Recreate",
       | Self::Failed(_) => "fraktor_actor::kernel::dispatch::system_message::Failed",
       | Self::Terminate => "fraktor_actor::kernel::dispatch::system_message::Terminate",
-      | Self::ChildTerminated { .. } => "fraktor_actor::kernel::dispatch::system_message::ChildTerminated",
+      | Self::Watch { .. } => "fraktor_actor::kernel::dispatch::system_message::Watch",
+      | Self::Unwatch { .. } => "fraktor_actor::kernel::dispatch::system_message::Unwatch",
+      | Self::DeathWatchNotification { .. } => {
+        "fraktor_actor::kernel::dispatch::system_message::DeathWatchNotification"
+      },
     }
   }
 }

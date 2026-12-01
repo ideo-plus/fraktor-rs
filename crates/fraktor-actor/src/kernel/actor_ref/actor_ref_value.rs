@@ -28,8 +28,8 @@ use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::Endpoint;
 use crate::kernel::dispatch::Mailbox;
-use crate::kernel::executor::ActorCell;
 use crate::kernel::executor::ShardBoundary;
+use crate::kernel::executor::{ActorCell, WatchKey};
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::routing::RoutedEndpoint;
@@ -270,6 +270,30 @@ impl ActorRef {
   /// generation.
   pub(crate) fn key(&self) -> (u64, u32) {
     (self.id, self.generation)
+  }
+
+  /// Returns the key of this actor as a watch target: its identity and the
+  /// address of the place its messages go.
+  ///
+  /// The identity keeps the same watched actor recognisable across clones,
+  /// and the endpoint address keeps a detached no-op reference with the same
+  /// identifier and generation distinct from the actor it collides with.
+  pub(crate) fn watch_key(&self) -> WatchKey {
+    let endpoint = match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
+      | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => Arc::as_ptr(routed) as usize,
+    };
+    WatchKey::new(self.id, self.generation, endpoint)
+  }
+
+  /// Returns the mailbox this handle posts to, when it has a cell.
+  pub(crate) fn mailbox_endpoint(&self) -> Option<&Arc<Mailbox<ActorCell>>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Some(mailbox),
+      | Endpoint::Routed(routed) => Some(routed.head_mailbox()),
+      | Endpoint::Boundary(_) => None,
+    }
   }
 
   pub(crate) fn is_detached(&self) -> bool {
