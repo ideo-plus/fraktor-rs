@@ -21,6 +21,7 @@ mod tests;
 pub use clock::Clock;
 
 // syn-check: allow(module-wiring) -- 旧公開パス kernel::<module> を同じ型のまま保つため、末端でない util からの再エクスポートをこの 1 文に限る
+#[doc(inline)]
 pub use util::{
   byte_iterator, byte_string, double_linked_list, frequency_list, frequency_sketch, immutable_int_map, message_buffer,
   pretty_duration, recency_list, segmented_recency_list,
