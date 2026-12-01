@@ -58,7 +58,7 @@ const DEBUG_LOG_CLASS: i32 = 0;
 const UNSUBSCRIBER_NAME: &str = "eventStreamUnsubscriber";
 
 /// The interval that names one unsubscriber apart from the next.
-static UNSUBSCRIBER_ID: AtomicUsize = AtomicUsize::new(0);
+static UNSUBSCRIBER_ID: AtomicUsize = AtomicUsize::new(1);
 
 /// The name of the handle that turns unhandled messages into debug events.
 const UNHANDLED_FORWARDER_NAME: &str = "UnhandledMessageForwarder";
