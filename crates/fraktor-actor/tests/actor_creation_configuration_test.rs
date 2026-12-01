@@ -20,6 +20,7 @@ use std::{
     atomic::{AtomicUsize, Ordering},
     mpsc, Arc,
   },
+  time::Duration,
 };
 
 use fraktor_actor::{
@@ -28,11 +29,12 @@ use fraktor_actor::{
     actor::{
       dispatch_settings::{DispatchSettings, MailboxDefinition},
       Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException,
-      InvalidActorNameException, Kill, Props,
+      InvalidActorNameException, Kill, PoolKind, Props, RouterConfig, UnhandledMessage,
     },
     actor_ref::ActorRef,
     actor_system::ActorSystem,
-    dispatch::DEFAULT_DISPATCHER_ID,
+    dispatch::{DispatcherConfig, DispatcherKind, Dispatchers, DEFAULT_DISPATCHER_ID},
+    event::EventClass,
     message::Message,
     setup::ActorSystemSetup,
     supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy},
@@ -576,6 +578,323 @@ fn weak_child_entries_apply_the_guardian_strategy_and_use_the_explicit_strategy_
       assert_eq!(system.is_actor_terminated(&child), under_guardian);
       assert_eq!(starts.load(Ordering::SeqCst), if under_guardian { 1 } else { 2 });
     }
+  }
+}
+
+fn router_dispatcher_configs() -> Vec<DispatcherConfig> {
+  vec![
+    DispatcherConfig { id: "balancing-dispatcher".to_string(), kind: DispatcherKind::Balancing },
+    DispatcherConfig { id: "pinned-dispatcher".to_string(), kind: DispatcherKind::Pinned },
+  ]
+}
+
+fn router_system() -> ActorSystem {
+  let setup = ActorSystemSetup::empty().with_setup(Dispatchers::new(router_dispatcher_configs()));
+  ActorSystem::with_setup("ChildRouterConfiguration", Arc::new(ChannelBoundary::new()), setup)
+}
+
+fn router_config(pool: PoolKind, head: Option<&str>) -> RouterConfig {
+  RouterConfig { pool, nr_of_instances: 5, router_dispatcher: head.map(str::to_string) }
+}
+
+fn all_pool_kinds() -> [PoolKind; 5] {
+  [
+    PoolKind::RoundRobin,
+    PoolKind::Broadcast,
+    PoolKind::Random,
+    PoolKind::SmallestMailbox,
+    PoolKind::ScatterGatherFirstCompleted { within: Duration::from_secs(2) },
+  ]
+}
+
+fn broken_empty_router_alias_settings() -> [(&'static str, DispatchSettings); 3] {
+  let mut missing = DispatchSettings::new();
+  missing.alias_dispatcher("", "missing-target");
+  let mut cyclic = DispatchSettings::new();
+  cyclic.alias_dispatcher("", "cycle").alias_dispatcher("cycle", "");
+  let mut overlong = DispatchSettings::new();
+  overlong.alias_dispatcher("", "link-0");
+  for index in 0..21 {
+    overlong.alias_dispatcher(&format!("link-{index}"), &format!("link-{}", index + 1));
+  }
+  overlong.define_dispatcher("link-21", MailboxDefinition::bounded(3, 5));
+  [("missing target", missing), ("cycle", cyclic), ("overlong chain", overlong)]
+}
+
+struct RouteeProbe {
+  starts: Arc<AtomicUsize>,
+  received: Arc<AtomicUsize>,
+}
+
+impl Actor for RouteeProbe {
+  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+    self.received.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn pre_start(&mut self, _: &mut ActorContext<'_>) {
+    self.starts.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+struct UnhandledCollector(mpsc::Sender<UnhandledMessage>);
+
+impl Actor for UnhandledCollector {
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
+      self.0.send(unhandled.clone()).unwrap();
+    }
+  }
+}
+
+#[test]
+fn context_actor_of_rejects_balancing_router_head_for_all_pools_without_reserving_or_starting() {
+  for pool in all_pool_kinds() {
+    let mut system = router_system();
+    let parent = system.actor_of(parent_props(SupervisorStrategy::one_for_one(3)));
+    let rejected_starts = Arc::new(AtomicUsize::new(0));
+    let accepted_starts = Arc::new(AtomicUsize::new(0));
+    let invalid = counting_props(&rejected_starts).with_router(router_config(pool, Some("balancing-dispatcher")));
+    let good = counting_props(&accepted_starts);
+
+    let (rejected, slot, accepted) = in_context(&mut system, &parent, move |context| {
+      let rejected = context.actor_of(invalid.clone(), "router");
+      let slot = context.child("router");
+      let accepted = context.actor_of(good.clone(), "router");
+      (rejected, slot, accepted)
+    });
+
+    assert_configuration(rejected, "BalancingDispatcher");
+    assert!(slot.is_none(), "configuration rejection left a child registered");
+    assert!(accepted.is_ok(), "same name must remain free after router rejection");
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+    assert_eq!(accepted_starts.load(Ordering::SeqCst), 1);
+  }
+}
+
+#[test]
+fn context_actor_of_checks_router_routee_before_head_and_reports_child_path() {
+  let mut system = router_system();
+  let parent = system.actor_of_named(parent_props(SupervisorStrategy::one_for_one(3)), "parent").unwrap();
+  let expected_child_path = parent.path().with_child("router").to_string();
+
+  let (missing_routee, missing_head, both_missing, slot) = in_context(&mut system, &parent, |context| {
+    let missing_routee = context.actor_of(
+      Props::empty().with_dispatcher("missing-routee").with_router(router_config(PoolKind::RoundRobin, None)),
+      "router",
+    );
+    let missing_head =
+      context.actor_of(Props::empty().with_router(router_config(PoolKind::RoundRobin, Some("missing-head"))), "router");
+    let both_missing = context.actor_of(
+      Props::empty()
+        .with_dispatcher("missing-routee")
+        .with_router(router_config(PoolKind::RoundRobin, Some("missing-head"))),
+      "router",
+    );
+    let slot = context.child("router");
+    (missing_routee, missing_head, both_missing, slot)
+  });
+
+  assert_configuration(
+    missing_routee,
+    &format!("Dispatcher [missing-routee] not configured for routees of {expected_child_path}"),
+  );
+  assert_configuration(
+    missing_head,
+    &format!("Dispatcher [missing-head] not configured for router of {expected_child_path}"),
+  );
+  assert_configuration(
+    both_missing,
+    &format!("Dispatcher [missing-routee] not configured for routees of {expected_child_path}"),
+  );
+  assert!(slot.is_none(), "failed router creation must not reserve the child name");
+}
+
+#[test]
+fn context_actor_of_accepts_non_balancing_routee_router_and_non_router_balancing_child() {
+  let mut system = router_system();
+  let parent = system.actor_of(parent_props(SupervisorStrategy::one_for_one(3)));
+  let balancing_starts = Arc::new(AtomicUsize::new(0));
+  let balancing_props = counting_props(&balancing_starts).with_dispatcher("balancing-dispatcher");
+  let router_props =
+    Props::empty().with_dispatcher("pinned-dispatcher").with_router(router_config(PoolKind::RoundRobin, None));
+
+  let (router, balancing) = in_context(&mut system, &parent, move |context| {
+    let router = context.actor_of(router_props.clone(), "router");
+    let balancing = context.actor_of(balancing_props.clone(), "balancing");
+    (router, balancing)
+  });
+
+  let router = router.expect("a router with pinned routees and default head must be accepted");
+  let balancing = balancing.expect("a non-router child with a balancing dispatcher must be accepted");
+  assert!(!system.is_actor_terminated(&router));
+  assert!(!system.is_actor_terminated(&balancing));
+  assert_eq!(balancing_starts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn anonymous_and_weak_child_entries_enforce_router_configuration_rules() {
+  let cases: [(&str, fn(&Arc<AtomicUsize>) -> Props); 3] = [
+    ("BalancingDispatcher", |starts| {
+      counting_props(starts).with_router(router_config(PoolKind::RoundRobin, Some("balancing-dispatcher")))
+    }),
+    ("not configured for routees of", |starts| {
+      counting_props(starts).with_dispatcher("missing-routee").with_router(router_config(PoolKind::RoundRobin, None))
+    }),
+    ("not configured for router of", |starts| {
+      counting_props(starts).with_router(router_config(PoolKind::RoundRobin, Some("missing-head")))
+    }),
+  ];
+
+  for (diagnostic, build_props) in cases {
+    let mut system = router_system();
+    let parent = system.actor_of(parent_props(SupervisorStrategy::default_strategy()));
+    let rejected_starts = Arc::new(AtomicUsize::new(0));
+    let invalid = build_props(&rejected_starts);
+    let anon_rejected = in_context(&mut system, &parent, move |context| {
+      catch_unwind(AssertUnwindSafe(|| {
+        context.actor_of_with_strategy(invalid.clone(), SupervisorStrategy::default_strategy())
+      }))
+    });
+    assert_panic(anon_rejected, diagnostic);
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
+
+    let weak = system.downgrade();
+    let weak_try_starts = Arc::new(AtomicUsize::new(0));
+    let weak_try_rejected = weak.try_spawn_child(
+      &parent,
+      build_props(&weak_try_starts),
+      Some("router"),
+      SupervisorStrategy::default_strategy(),
+    );
+    assert_configuration(weak_try_rejected, diagnostic);
+    assert_eq!(weak_try_starts.load(Ordering::SeqCst), 0);
+    let weak_try_retry = weak
+      .try_spawn_child(&parent, Props::empty(), Some("router"), SupervisorStrategy::default_strategy())
+      .expect("same name must remain free after weak.try_spawn_child router rejection");
+    system.stop(&weak_try_retry);
+    system.run_until_idle();
+
+    let weak_panic_starts = Arc::new(AtomicUsize::new(0));
+    let weak_panic_invalid = build_props(&weak_panic_starts);
+    let weak_panic_rejected = catch_unwind(AssertUnwindSafe(|| {
+      weak.spawn_child(&parent, weak_panic_invalid, Some("router"), SupervisorStrategy::default_strategy())
+    }));
+    assert_panic(weak_panic_rejected, diagnostic);
+    assert_eq!(weak_panic_starts.load(Ordering::SeqCst), 0);
+    let weak_panic_retry =
+      weak.spawn_child(&parent, Props::empty(), Some("router"), SupervisorStrategy::default_strategy());
+    assert_eq!(weak_panic_retry.path().name(), "router");
+  }
+}
+
+#[test]
+fn context_actor_of_prioritizes_termination_and_name_errors_over_router_configuration() {
+  let bad_router = Props::empty()
+    .with_dispatcher("missing-routee")
+    .with_router(router_config(PoolKind::RoundRobin, Some("balancing-dispatcher")));
+
+  let mut system = router_system();
+  let parent = system.actor_of(parent_props(SupervisorStrategy::one_for_one(3)));
+  let bad_for_names = bad_router.clone();
+  let (empty, invalid_syntax, duplicate, config) = in_context(&mut system, &parent, move |context| {
+    context.actor_of(Props::empty(), "occupied").unwrap();
+    let empty = context.actor_of(bad_for_names.clone(), "");
+    let invalid_syntax = context.actor_of(bad_for_names.clone(), "$reserved");
+    let duplicate = context.actor_of(bad_for_names.clone(), "occupied");
+    let config = context.actor_of(bad_for_names.clone(), "free");
+    (empty, invalid_syntax, duplicate, config)
+  });
+
+  assert_invalid_name(empty, InvalidActorNameException::empty_name());
+  match invalid_syntax {
+    | Err(error) => {
+      assert!(error.is::<InvalidActorNameException>(), "expected InvalidActorNameException, got {error:?}");
+      assert!(!error.is::<IllegalStateException>(), "InvalidName must not match IllegalStateException");
+      assert!(!error.is::<ConfigurationException>(), "InvalidName must not match ConfigurationException");
+      assert!(matches!(error, ActorCreationError::InvalidName(_)), "expected InvalidName, got {error:?}");
+    },
+    | other => panic!("expected InvalidName for syntax error, got {other:?}"),
+  }
+  assert_invalid_name(duplicate, InvalidActorNameException::name_taken("occupied"));
+  assert_configuration(config, "missing-routee");
+
+  let mut spec = FraktorSpec::with_dispatchers("RouterChildTerminationPrecedence", router_dispatcher_configs());
+  let system = spec.system_mut();
+  let (send, recv) = mpsc::channel();
+  let bad_for_stop = bad_router;
+  let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(move |context, _, _| {
+    let rejected = context.actor_of(bad_for_stop.clone(), "");
+    send.send(rejected).unwrap();
+  });
+  let parent = system.actor_of(parent_props(strategy));
+  in_context(system, &parent, |context| context.actor_of(Props::empty(), "child")).unwrap();
+  let weak = system.downgrade();
+  let filter =
+    EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed").with_occurrences(1);
+  EventFilter::intercept(&filter, system, move || {
+    weak.stop(&parent);
+    weak.run_until_idle();
+  });
+  assert_illegal_state(recv.try_recv().unwrap(), IllegalStateException::terminating());
+}
+
+#[test]
+fn context_actor_of_valid_router_child_runs_router_head_and_reports_unhandled_message() {
+  let mut system = router_system();
+  let (send, recv) = mpsc::channel();
+  let listener = system.actor_of(Props::new(move || UnhandledCollector(send.clone())));
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>()).unwrap());
+  let parent = system.actor_of(parent_props(SupervisorStrategy::one_for_one(3)));
+
+  let routee_starts = Arc::new(AtomicUsize::new(0));
+  let routee_received = Arc::new(AtomicUsize::new(0));
+  let starts_for_props = Arc::clone(&routee_starts);
+  let received_for_props = Arc::clone(&routee_received);
+  let router_props = Props::new(move || RouteeProbe {
+    starts: Arc::clone(&starts_for_props),
+    received: Arc::clone(&received_for_props),
+  })
+  .with_dispatcher("pinned-dispatcher")
+  .with_router(router_config(PoolKind::RoundRobin, None));
+
+  let router = in_context(&mut system, &parent, move |context| context.actor_of(router_props.clone(), "router"))
+    .expect("valid child router must be created");
+  let sender = system.dead_letters();
+  router.tell(42_i32, sender.clone());
+  system.run_until_idle();
+
+  assert_eq!(routee_starts.load(Ordering::SeqCst), 0, "child router must start RouterHeadActor, not the routee actor");
+  assert_eq!(routee_received.load(Ordering::SeqCst), 0, "routee actor must not receive messages sent to the head");
+  let unhandled = recv.try_recv().expect("RouterHeadActor must report the message as UnhandledMessage");
+  assert_eq!(unhandled.message().downcast_ref::<i32>(), Some(&42));
+  assert_eq!(unhandled.sender(), &sender);
+  assert_eq!(unhandled.recipient(), &router);
+}
+
+#[test]
+fn context_actor_of_rejects_broken_empty_router_head_aliases_without_reserving() {
+  for (alias, mut settings) in broken_empty_router_alias_settings() {
+    settings.define_dispatcher("routee", MailboxDefinition::bounded(7, 9));
+    let setup = ActorSystemSetup::empty().with_setup(settings);
+    let mut system = ActorSystem::with_setup("BrokenEmptyChildRouterHead", Arc::new(ChannelBoundary::new()), setup);
+    let parent = system.actor_of(parent_props(SupervisorStrategy::one_for_one(3)));
+    let rejected_starts = Arc::new(AtomicUsize::new(0));
+    let invalid = counting_props(&rejected_starts)
+      .with_dispatcher("routee")
+      .with_router(router_config(PoolKind::RoundRobin, Some("")));
+    let valid_retry = Props::empty().with_dispatcher("routee").with_router(router_config(PoolKind::RoundRobin, None));
+
+    let (rejected, slot, retried) = in_context(&mut system, &parent, move |context| {
+      let rejected = context.actor_of(invalid.clone(), "router");
+      let slot = context.child("router");
+      let retried = context.actor_of(valid_retry.clone(), "router");
+      (rejected, slot, retried)
+    });
+
+    assert_configuration(rejected, "not configured for router of");
+    assert!(slot.is_none(), "{alias}: broken empty head alias must not reserve the child name");
+    assert!(retried.is_ok(), "{alias}: same-name retry with valid router must succeed");
+    assert_eq!(rejected_starts.load(Ordering::SeqCst), 0);
   }
 }
 
