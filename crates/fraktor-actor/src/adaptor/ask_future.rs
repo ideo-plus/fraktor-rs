@@ -17,6 +17,7 @@
 //! The future that an `ask` completes and the `ask` that creates it.
 
 use alloc::sync::Arc;
+use core::error::Error;
 use core::fmt;
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering;
@@ -26,6 +27,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use crate::adaptor::AskError;
+use crate::kernel::actor::Status;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::actor_ref::ActorRef;
@@ -70,6 +72,7 @@ impl AskDeadline {
 
 enum AskOutcome {
   Reply { message: Message, received_at: Instant },
+  Failed { cause: Arc<dyn Error + Send + Sync>, received_at: Instant },
   TimedOut,
 }
 
@@ -107,31 +110,43 @@ impl AskState {
       | AskOutcome::TimedOut => Some(Err(AskError::AskTimedOut)),
       // A deadline-bound ask may accept a reply after this wait has expired.
       // Keep the reply available to any later wait.
-      | AskOutcome::Reply { received_at, .. }
+      | AskOutcome::Reply { received_at, .. } | AskOutcome::Failed { received_at, .. }
         if !matches!(deadline, AskDeadline::Unspecified) && *received_at > outer =>
       {
         Some(Err(AskError::WaitTimedOut))
       },
       | AskOutcome::Reply { message, .. } => Some(Ok(message.clone())),
+      | AskOutcome::Failed { cause, .. } => Some(Err(AskError::Failed(Arc::clone(cause)))),
     }
   }
 
   /// Records the first reply and returns the recipients waiting for it.
   ///
-  /// Later replies are dropped, matching Pekko's future, which completes once.
-  fn complete(&mut self, message: Message) -> Vec<PipedRecipient> {
+  /// A `Status::success` completes the ask with its inner message, and a
+  /// `Status::failure` completes it with the original cause, as
+  /// `AskSupport.scala:621-629` does. Later replies are dropped, matching
+  /// Pekko's future, which completes once.
+  fn complete(&mut self, message: Message) -> Option<(Vec<PipedRecipient>, Message)> {
     let received_at = Instant::now();
     if self.outcome_at(received_at).is_some() {
-      return Vec::new();
+      return None;
     }
-    self.outcome = Some(AskOutcome::Reply { message, received_at });
-    core::mem::take(&mut self.pending)
+    let (outcome, forwarded) = match message.downcast_ref::<Status>() {
+      | Some(status) => match status.result() {
+        | Ok(inner) => (AskOutcome::Reply { message: inner.clone(), received_at }, inner),
+        | Err(cause) => (AskOutcome::Failed { cause, received_at }, message.clone()),
+      },
+      | None => (AskOutcome::Reply { message: message.clone(), received_at }, message),
+    };
+    self.outcome = Some(outcome);
+    Some((core::mem::take(&mut self.pending), forwarded))
   }
 
   /// Returns the reply if it has already arrived, otherwise queues `recipient`.
   fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> Option<Message> {
     match self.outcome_at(Instant::now()) {
       | Some(AskOutcome::Reply { message, .. }) => Some(message.clone()),
+      | Some(AskOutcome::Failed { cause, .. }) => Some(Message::new(Status::from_cause_arc(Arc::clone(cause)))),
       | Some(AskOutcome::TimedOut) => None,
       | None => {
         self.pending.push(PipedRecipient { recipient, sender });
@@ -174,6 +189,7 @@ impl AskFuture {
       | Ok(message) => message,
       | Err(AskError::WaitTimedOut) => panic!("timeout ({max:?}) during ask while waiting for a reply"),
       | Err(AskError::AskTimedOut) => panic!("ask deadline expired while waiting for a reply"),
+      | Err(AskError::Failed(cause)) => panic!("ask failed: {cause}"),
     }
   }
 
@@ -258,14 +274,16 @@ impl ActorRef {
     let slot = Arc::new((Mutex::new(AskState::new(deadline)), Condvar::new()));
     let reply = slot.clone();
     let handler = move |_sender: &ActorRef, reply_message: Message| {
-      let pending = {
+      let completed = {
         let mut guard = lock(&reply.0);
-        let pending = guard.complete(reply_message.clone());
+        let completed = guard.complete(reply_message);
         reply.1.notify_all();
-        pending
+        completed
       };
-      for PipedRecipient { recipient, sender } in pending {
-        recipient.tell(reply_message.clone(), sender);
+      if let Some((pending, forwarded)) = completed {
+        for PipedRecipient { recipient, sender } in pending {
+          recipient.tell(forwarded.clone(), sender);
+        }
       }
     };
     let replier = self.replier("ask", handler);
