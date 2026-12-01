@@ -67,42 +67,70 @@ impl KnownOpsInTimespanTimer {
     self.expected_ops
   }
 
-  /// Returns the time between the start and the stop, `None` until stopped.
-  pub fn elapsed(&self) -> Option<Duration> {
-    let stopped_at = self.state.stopped_at.lock().expect("timer lock");
-    stopped_at.map(|stopped| stopped.duration_since(self.state.started_at))
-  }
-
-  /// Returns the average nanoseconds per operation, `None` until stopped.
+  /// Returns the elapsed time in signed nanoseconds.
   ///
-  /// Mirrors `avgDuration`.
-  pub fn avg_duration_nanos(&self) -> Option<i64> {
-    self.elapsed().map(|elapsed| (elapsed.as_nanos() as f64 / self.expected_ops as f64) as i64)
-  }
-
-  /// Returns the signed elapsed nanoseconds a console report prints:
-  /// the elapsed time of a stopped timer, and for an unstopped timer the
-  /// negation of the start time reading.
-  pub(crate) fn elapsed_nanos_for_report(&self) -> i64 {
-    match self.elapsed() {
-      | Some(elapsed) => i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX),
+  /// A stopped timer returns the monotonic time between the start and the
+  /// stop, saturated to [`i64::MAX`]. Before the stop it returns the
+  /// negation of the Unix epoch reading taken at construction, with that
+  /// reading saturated to `0..=i64::MAX`, so a clock before the epoch reads
+  /// as zero and the value stays fixed until the stop. The value therefore
+  /// measures the time of a stopped timer only; it does not grow while the
+  /// timer runs and it cannot be compared with another timer's value.
+  pub fn elapsed(&self) -> i64 {
+    let stopped_at = self.state.stopped_at.lock().expect("timer lock");
+    match *stopped_at {
+      | Some(stopped_at) => duration_nanos_saturating(stopped_at.duration_since(self.state.started_at)),
       | None => 0_i64.wrapping_sub(self.state.started_epoch_nanos),
     }
   }
 
-  /// Returns the operations per second, `None` until stopped.
+  /// Returns the average nanoseconds per operation, truncated toward zero
+  /// and saturated to [`i64`].
   ///
-  /// Mirrors `opsPerSecond`.
-  pub fn ops_per_second(&self) -> Option<f64> {
-    self.elapsed().map(|elapsed| self.expected_ops as f64 / (elapsed.as_nanos() as f64 / 1_000_000_000.0))
+  /// Mirrors `avgDuration`. Computed from the value [`Self::elapsed`] reads
+  /// for this call.
+  pub fn avg_duration_nanos(&self) -> i64 {
+    average_nanos(self.elapsed(), self.expected_ops)
+  }
+
+  /// Returns the operations per second.
+  ///
+  /// Mirrors `opsPerSecond`. Computed from the value [`Self::elapsed`] reads
+  /// for this call; it is infinite for a zero elapsed time and NaN when both
+  /// the operations and the elapsed time are zero.
+  pub fn ops_per_second(&self) -> f64 {
+    operations_per_second(self.elapsed(), self.expected_ops)
   }
 }
 
-/// The nanoseconds between the Unix epoch and now, saturated to the
-/// largest `i64`. A clock before the epoch reads as zero.
-fn epoch_nanos_now() -> i64 {
-  match SystemTime::now().duration_since(UNIX_EPOCH) {
-    | Ok(since) => i64::try_from(since.as_nanos()).unwrap_or(i64::MAX),
+/// The average nanoseconds per operation, truncated toward zero and
+/// saturated to [`i64`]. Shared by the public getter and the console report.
+pub(crate) fn average_nanos(elapsed_nanos: i64, ops: i64) -> i64 {
+  (elapsed_nanos as f64 / ops as f64) as i64
+}
+
+/// The operations per second for a signed elapsed time. Shared by the public
+/// getter and the console report.
+pub(crate) fn operations_per_second(elapsed_nanos: i64, ops: i64) -> f64 {
+  ops as f64 / (elapsed_nanos as f64 / 1_000_000_000.0)
+}
+
+/// The nanoseconds in `duration`, saturated to [`i64::MAX`].
+fn duration_nanos_saturating(duration: Duration) -> i64 {
+  i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+}
+
+/// The nanoseconds between the Unix epoch and `time`, saturated to
+/// `0..=i64::MAX`. A clock before the epoch reads as zero.
+fn epoch_nanos_at(time: SystemTime) -> i64 {
+  match time.duration_since(UNIX_EPOCH) {
+    | Ok(since) => duration_nanos_saturating(since),
     | Err(_) => 0,
   }
+}
+
+/// The nanoseconds between the Unix epoch and now, saturated as
+/// [`epoch_nanos_at`] saturates.
+fn epoch_nanos_now() -> i64 {
+  epoch_nanos_at(SystemTime::now())
 }
