@@ -447,6 +447,14 @@ impl<'a> ActorContext<'a> {
     self.executor.publish_warning(&source, message);
   }
 
+  /// Returns the tick duration of the system's scheduler.
+  ///
+  /// The timers this actor arms are measured against it, as Pekko's
+  /// scheduler rejects a delay whose ticks do not fit in an `Int`.
+  pub(crate) fn scheduler_tick_duration(&self) -> core::time::Duration {
+    self.executor.scheduler_tick_duration()
+  }
+
   /// Registers a named FSM timer of this actor with the executor.
   ///
   /// Returns the registration failure (a system with no monotonic

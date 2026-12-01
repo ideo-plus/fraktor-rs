@@ -27,7 +27,8 @@ use fraktor_actor::{
   kernel::{
     actor::{
       dispatch_settings::{DispatchSettings, MailboxDefinition},
-      Actor, ActorContext, ActorCreationError, InvalidActorNameException, Kill, Props,
+      Actor, ActorContext, ActorCreationError, ConfigurationException, IllegalStateException,
+      InvalidActorNameException, Kill, Props,
     },
     actor_ref::ActorRef,
     actor_system::ActorSystem,
@@ -78,14 +79,45 @@ fn invalid_recipes(both: bool) -> Vec<(&'static str, Props, Arc<AtomicUsize>)> {
 
 fn assert_configuration(result: Result<ActorRef, ActorCreationError>, id: &str) {
   match result {
-    | Err(ActorCreationError::Configuration(error)) => assert!(error.to_string().contains(id), "{error}"),
+    | Err(error) => {
+      assert!(error.is::<ConfigurationException>(), "expected ConfigurationException, got {error:?}");
+      assert!(!error.is::<InvalidActorNameException>(), "Configuration must not match InvalidActorNameException");
+      assert!(!error.is::<IllegalStateException>(), "Configuration must not match IllegalStateException");
+      match error {
+        | ActorCreationError::Configuration(inner) => assert!(inner.to_string().contains(id), "{inner}"),
+        | other => panic!("expected a configuration error for {id}, got {other:?}"),
+      }
+    },
     | other => panic!("expected a configuration error for {id}, got {other:?}"),
   }
 }
 
 fn assert_invalid_name(result: Result<ActorRef, ActorCreationError>, expected: InvalidActorNameException) {
   match result {
-    | Err(ActorCreationError::InvalidName(error)) => assert_eq!(error, expected),
+    | Err(error) => {
+      assert!(error.is::<InvalidActorNameException>(), "expected InvalidActorNameException, got {error:?}");
+      assert!(!error.is::<IllegalStateException>(), "InvalidName must not match IllegalStateException");
+      assert!(!error.is::<ConfigurationException>(), "InvalidName must not match ConfigurationException");
+      match error {
+        | ActorCreationError::InvalidName(inner) => assert_eq!(inner, expected),
+        | other => panic!("expected {expected}, got {other:?}"),
+      }
+    },
+    | other => panic!("expected {expected}, got {other:?}"),
+  }
+}
+
+fn assert_illegal_state(result: Result<ActorRef, ActorCreationError>, expected: IllegalStateException) {
+  match result {
+    | Err(error) => {
+      assert!(error.is::<IllegalStateException>(), "expected IllegalStateException, got {error:?}");
+      assert!(!error.is::<InvalidActorNameException>(), "IllegalState must not match InvalidActorNameException");
+      assert!(!error.is::<ConfigurationException>(), "IllegalState must not match ConfigurationException");
+      match error {
+        | ActorCreationError::IllegalState(inner) => assert_eq!(inner, expected),
+        | other => panic!("expected {expected}, got {other:?}"),
+      }
+    },
     | other => panic!("expected {expected}, got {other:?}"),
   }
 }
@@ -349,12 +381,40 @@ fn context_actor_of_reports_termination_before_invalid_name_and_configuration() 
   let parent = system.actor_of(parent_props(strategy));
   in_context(system, &parent, |context| context.actor_of(Props::empty(), "child")).unwrap();
   let weak = system.downgrade();
-  let filter = EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed");
+  let filter =
+    EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed").with_occurrences(1);
   EventFilter::intercept(&filter, system, move || {
     weak.stop(&parent);
     weak.run_until_idle();
   });
-  assert_invalid_name(recv.try_recv().unwrap(), InvalidActorNameException::terminating());
+  assert_illegal_state(recv.try_recv().unwrap(), IllegalStateException::terminating());
+}
+
+#[test]
+fn actor_creation_error_distinguishes_invalid_name_illegal_state_and_configuration() {
+  let mut system = system();
+  system.actor_of_named(Props::empty(), "occupied").unwrap();
+
+  assert_invalid_name(system.actor_of_named(Props::empty(), ""), InvalidActorNameException::empty_name());
+  assert_invalid_name(
+    system.actor_of_named(Props::empty(), "occupied"),
+    InvalidActorNameException::name_taken("occupied"),
+  );
+  assert_configuration(
+    system.actor_of_named(Props::empty().with_dispatcher(UNKNOWN_DISPATCHER), "bad-cfg"),
+    UNKNOWN_DISPATCHER,
+  );
+
+  system.terminate();
+  for result in [
+    system.actor_of_named(Props::empty(), "after-stop"),
+    system.try_actor_of(Props::empty(), Some("after-stop")),
+    system.try_actor_of(Props::empty(), None),
+  ] {
+    let error = result.as_ref().expect_err("terminated system must refuse creation");
+    assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
+    assert_illegal_state(result, IllegalStateException::terminating());
+  }
 }
 
 fn exercise_anonymous_context_entry(id: &str, configure: fn(Props, &str) -> Props) {
@@ -609,5 +669,26 @@ mod test_actor_creation {
       }))
     });
     assert_panic(rejected, "cannot attach a TestActor to an unstarted top-level actor");
+  }
+
+  #[test]
+  fn weak_try_spawn_test_actor_on_stopped_parent_and_terminated_system_returns_illegal_state() {
+    let mut system = system();
+    let parent = system.actor_of(Props::empty());
+    system.run_until_idle();
+    system.stop(&parent);
+    system.run_until_idle();
+
+    let weak = system.downgrade();
+    for name in [Some("late"), None] {
+      let result = weak.try_spawn_test_actor(Some(&parent), Props::empty(), name, ActorHandle::new());
+      assert_illegal_state(result, IllegalStateException::terminating());
+    }
+
+    system.terminate();
+    for name in [Some("late"), None] {
+      let result = weak.try_spawn_test_actor(None, Props::empty(), name, ActorHandle::new());
+      assert_illegal_state(result, IllegalStateException::terminating());
+    }
   }
 }

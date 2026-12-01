@@ -24,9 +24,13 @@ use crate::kernel::actor::DeadLetterLogLimit;
 use crate::kernel::actor::DeadLetterSettings;
 use crate::kernel::actor::Dropped;
 use crate::kernel::actor::Logging::{Info, LogEvent, LogLevel};
+use crate::kernel::actor::Props;
+use crate::kernel::actor::UnhandledMessage;
+use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{ActorRef, ActorRefKind};
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
+use crate::kernel::event::dead_letter_listener::dead_letter_info;
 use crate::kernel::event::{DeadLetterListener, EventClass};
 use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::message::Message;
@@ -143,6 +147,9 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
       ActorRef::new(100 + index as u64, 0, Arc::new(path.clone()), Arc::new(NoOpBoundary)).with_kind(kind);
     let inner = Dropped::new(SystemMessage::Create, "sample", sender.clone(), sender.clone());
     stream.publish(DeadLetter::new(inner, sender.clone(), recipient));
+    // The listener is a mailbox actor, so its publication runs when the
+    // system is driven, not on the publishing stack.
+    system.run_until_idle();
 
     let mut logs = seen.lock().unwrap();
     assert_eq!(logs.len(), 1, "{kind:?}");
@@ -160,4 +167,133 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
     );
     assert_eq!(info.marker_property("unknown"), None, "{kind:?}");
   }
+}
+
+const DEAD_LETTER_FOOTER: &str = "This logging can be turned off or adjusted with configuration settings \
+  'pekko.log-dead-letters' and 'pekko.log-dead-letters-during-shutdown'.";
+
+fn parse_actor_uid(token: &str, expected_path: &ActorPath) -> i32 {
+  let prefix = format!("Actor[{expected_path}#");
+  let uid_text = token
+    .strip_prefix(&prefix)
+    .and_then(|rest| rest.strip_suffix(']'))
+    .unwrap_or_else(|| panic!("expected Actor[{expected_path}#<non-zero i32>], got {token:?}"));
+  let uid: i32 = uid_text.parse().unwrap_or_else(|err| panic!("expected signed 32-bit uid in {token:?}: {err}"));
+  assert_ne!(uid, 0, "real actor must have a non-zero uid in {token:?}");
+  uid
+}
+
+#[test]
+fn dead_letter_formats_real_actors_with_non_zero_uid_and_keeps_log_source_plain() {
+  let mut system = ActorSystem::new("DeadLetterUidUnit", Arc::new(ChannelBoundary::new()));
+  let sender = system.actor_of(Props::empty());
+  let recipient = system.actor_of(Props::empty());
+  let mut listener =
+    DeadLetterListener::new(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None), system.dead_letters());
+  let dead = DeadLetter::new(1_i32, sender.clone(), recipient.clone());
+  let event = AnyDeadLetter::DeadLetter(&dead);
+
+  let line =
+    listener.on_event(&event, Duration::ZERO, &never_suppressed).expect("unlimited listener must log dead letter");
+
+  let rest =
+    line.strip_prefix("Message [i32] from ").unwrap_or_else(|| panic!("unexpected dead letter prefix: {line:?}"));
+  let (sender_token, rest) = rest.split_once(" to ").unwrap_or_else(|| panic!("missing recipient separator: {line:?}"));
+  let (recipient_token_1, rest) = rest
+    .split_once(" was not delivered. [1] dead letters encountered. If this is not an expected behavior then ")
+    .unwrap_or_else(|| panic!("missing delivery body: {line:?}"));
+  let recipient_token_2 = rest
+    .strip_suffix(&format!(" may have terminated unexpectedly. {DEAD_LETTER_FOOTER}"))
+    .unwrap_or_else(|| panic!("unexpected dead letter suffix: {line:?}"));
+
+  let sender_uid = parse_actor_uid(sender_token, &sender.path());
+  let recipient_uid = parse_actor_uid(recipient_token_1, &recipient.path());
+  assert_eq!(recipient_token_1, recipient_token_2);
+  assert_ne!(sender_uid, recipient_uid);
+
+  let info = dead_letter_info(&event, &line);
+  assert_eq!(info.log_source(), recipient.path().to_string());
+}
+
+#[test]
+fn dead_letter_omits_uid_when_undefined_and_omits_dead_letters_sender() {
+  let system = ActorSystem::new("DeadLetterUndefinedUid", Arc::new(ChannelBoundary::new()));
+  let dead_letters = system.dead_letters();
+  let missing_path = ActorPath::from_string("pekko://DeadLetterUndefinedUid/user/missing").unwrap();
+  let missing = system.resolve_actor_ref(&missing_path);
+  let mut listener =
+    DeadLetterListener::new(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None), dead_letters.clone());
+
+  let to_missing = DeadLetter::new(1_i32, dead_letters.clone(), missing);
+  let line = listener
+    .on_event(&AnyDeadLetter::DeadLetter(&to_missing), Duration::ZERO, &never_suppressed)
+    .expect("dead letter to unresolved ref must be logged");
+  let expected_missing = format!(
+    "Message [i32] to Actor[{missing_path}] was not delivered. [1] dead letters encountered. \
+     If this is not an expected behavior then Actor[{missing_path}] may have terminated unexpectedly. \
+     {DEAD_LETTER_FOOTER}"
+  );
+  assert_eq!(line, expected_missing);
+
+  let to_dead_letters = DeadLetter::new(2_i32, dead_letters.clone(), dead_letters.clone());
+  let line = listener
+    .on_event(&AnyDeadLetter::DeadLetter(&to_dead_letters), Duration::ZERO, &never_suppressed)
+    .expect("dead letter to deadLetters must be logged");
+  let dead_letters_path = dead_letters.path();
+  let expected_dead_letters = format!(
+    "Message [i32] to Actor[{dead_letters_path}] was not delivered. [2] dead letters encountered. \
+     If this is not an expected behavior then Actor[{dead_letters_path}] may have terminated unexpectedly. \
+     {DEAD_LETTER_FOOTER}"
+  );
+  assert_eq!(line, expected_dead_letters);
+}
+
+#[test]
+fn dropped_and_unhandled_format_real_actors_with_uid_and_omit_foreign_dead_letters() {
+  let mut system = ActorSystem::new("DeadLetterDroppedUnhandled", Arc::new(ChannelBoundary::new()));
+  let foreign = ActorSystem::new("ForeignDeadLetters", Arc::new(ChannelBoundary::new()));
+  let sender = system.actor_of(Props::empty());
+  let recipient = system.actor_of(Props::empty());
+  let foreign_dead_letters = foreign.dead_letters();
+  let mut listener =
+    DeadLetterListener::new(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None), system.dead_letters());
+
+  let dropped = Dropped::new(1_i32, "queue full", sender.clone(), recipient.clone());
+  let line = listener
+    .on_event(&AnyDeadLetter::Dropped(&dropped), Duration::ZERO, &never_suppressed)
+    .expect("dropped event must be logged");
+  let rest = line.strip_prefix("Message [i32] from ").unwrap_or_else(|| panic!("unexpected dropped prefix: {line:?}"));
+  let (sender_token, rest) =
+    rest.split_once(" to ").unwrap_or_else(|| panic!("missing recipient separator in dropped: {line:?}"));
+  let recipient_token = rest
+    .strip_suffix(&format!(" was dropped. queue full. [1] dead letters encountered. {DEAD_LETTER_FOOTER}"))
+    .unwrap_or_else(|| panic!("unexpected dropped suffix: {line:?}"));
+  parse_actor_uid(sender_token, &sender.path());
+  parse_actor_uid(recipient_token, &recipient.path());
+
+  let unhandled = UnhandledMessage::new(2_i32, sender.clone(), recipient.clone());
+  let line = listener
+    .on_event(&AnyDeadLetter::Unhandled(&unhandled), Duration::ZERO, &never_suppressed)
+    .expect("unhandled event must be logged");
+  let rest =
+    line.strip_prefix("Message [i32] from ").unwrap_or_else(|| panic!("unexpected unhandled prefix: {line:?}"));
+  let (sender_token, rest) =
+    rest.split_once(" to ").unwrap_or_else(|| panic!("missing recipient separator in unhandled: {line:?}"));
+  let recipient_token = rest
+    .strip_suffix(&format!(" was unhandled. [2] dead letters encountered. {DEAD_LETTER_FOOTER}"))
+    .unwrap_or_else(|| panic!("unexpected unhandled suffix: {line:?}"));
+  parse_actor_uid(sender_token, &sender.path());
+  parse_actor_uid(recipient_token, &recipient.path());
+
+  let foreign_dropped = Dropped::new(3_i32, "no party", foreign_dead_letters.clone(), foreign_dead_letters.clone());
+  let line = listener
+    .on_event(&AnyDeadLetter::Dropped(&foreign_dropped), Duration::ZERO, &never_suppressed)
+    .expect("foreign deadLetters dropped must be logged");
+  assert_eq!(line, format!("Message [i32] was dropped. no party. [3] dead letters encountered. {DEAD_LETTER_FOOTER}"));
+
+  let foreign_unhandled = UnhandledMessage::new(4_i32, foreign_dead_letters.clone(), foreign_dead_letters);
+  let line = listener
+    .on_event(&AnyDeadLetter::Unhandled(&foreign_unhandled), Duration::ZERO, &never_suppressed)
+    .expect("foreign deadLetters unhandled must be logged");
+  assert_eq!(line, format!("Message [i32] was unhandled. [4] dead letters encountered. {DEAD_LETTER_FOOTER}"));
 }

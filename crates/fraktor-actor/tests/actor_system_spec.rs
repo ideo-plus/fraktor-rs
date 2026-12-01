@@ -26,6 +26,12 @@
 // terminates ActorSystem" is in `actor_system_scala213_plus_spec.rs`; the
 // other cases are not ported yet.
 //
+// Four additional cases cover system termination callbacks (#480,
+// `ActorSystemSpec.scala:215-289`, P1 to P4): "run termination callbacks in
+// order", "awaitTermination after termination callbacks", "throw
+// RejectedExecutionException when shutdown", and "throw
+// RejectedExecutionException or run termination callback when shutting down".
+//
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
 //   way `FraktorSpec` builds its system (design 11.13.21, decision 5): a
@@ -37,8 +43,9 @@
 // - The original waits for `whenTerminated`; the port has no such value and
 //   reads `is_terminated()` after the filter has driven the system.
 // - An `EventFilter` without `occurrences` does not count the events in the
-//   original (`TestEventListener.scala:107-110`, `:199`); the port writes it
-//   as `intercept_any`. `EventFilter[Exception]("hello")` is
+//   original (`TestEventListener.scala:107-110`, `:199`); the port's default
+//   is `usize::MAX`, which likewise leaves the count unchecked, and its
+//   `intercept_any` keeps the mute-only form. `EventFilter[Exception]("hello")` is
 //   `EventFilter::typed("RuntimeException").with_message("hello")`: the port
 //   publishes a panic with the cause name `RuntimeException`.
 // - The original's `ActorSystemSpec$Strategy` escalates every failure; the
@@ -48,13 +55,14 @@
 // - "shut down when /user escalates" also checks that the top-level actor
 //   ran `post_stop`, which the original does not check.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
@@ -133,6 +141,7 @@ fn allows_configuration_of_the_guardian_supervisor_strategy() {
   let sender = kit.system().dead_letters();
   EventFilter::typed("RuntimeException")
     .with_message("hello")
+    .with_occurrences(1)
     .intercept(kit.system_mut(), move || target.tell("die", sender));
 
   let terminated: Terminated = probe.expect_msg_type();
@@ -158,4 +167,93 @@ fn shuts_down_when_user_escalates() {
 
   assert!(kit.system().is_terminated(), "the system did not end after /user escalated");
   assert_eq!(stopped.load(Ordering::SeqCst), 1, "the top-level actor did not run post_stop once");
+}
+
+// Original: "run termination callbacks in order" (ActorSystemSpec.scala:215-235, R1/P1)
+#[test]
+fn runs_termination_callbacks_in_order() {
+  let mut system = ActorSystem::new("TerminationCallbacksOrder", Arc::new(ChannelBoundary::new()));
+  let order = Arc::new(Mutex::new(Vec::new()));
+
+  for index in 1..=10 {
+    let order = Arc::clone(&order);
+    system
+      .register_on_termination(move || {
+        order.lock().expect("order lock").push(index);
+      })
+      .expect("live system accepts termination callback");
+  }
+
+  system.terminate();
+
+  assert_eq!(*order.lock().expect("order lock"), vec![10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+}
+
+// Original: "awaitTermination after termination callbacks" (ActorSystemSpec.scala:237-251, R2/P2)
+#[test]
+fn completes_termination_after_termination_callbacks() {
+  let mut system = ActorSystem::new("TerminationCallbacksAwait", Arc::new(ChannelBoundary::new()));
+  let callback_was_run = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&callback_was_run);
+
+  system
+    .register_on_termination(move || {
+      std::thread::sleep(Duration::from_millis(20));
+      flag.store(true, Ordering::SeqCst);
+    })
+    .expect("live system accepts termination callback");
+
+  assert!(!callback_was_run.load(Ordering::SeqCst));
+  system.terminate();
+
+  assert!(callback_was_run.load(Ordering::SeqCst), "termination callback must finish before terminate returns");
+  assert!(system.is_terminated(), "system must report terminated after terminate returns");
+}
+
+// Original: "throw RejectedExecutionException when shutdown" (ActorSystemSpec.scala:266-273, R3/P3)
+#[test]
+fn rejects_termination_callback_when_already_terminated() {
+  let mut system = ActorSystem::new("TerminationCallbacksShutdown", Arc::new(ChannelBoundary::new()));
+  system.terminate();
+
+  let ran = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&ran);
+  let result: Result<(), RejectedExecutionException> = system.register_on_termination(move || {
+    flag.store(true, Ordering::SeqCst);
+  });
+
+  let error = result.expect_err("terminated system must reject registration");
+  let _: &dyn core::error::Error = &error;
+  assert_eq!(error.to_string(), "ActorSystem already terminated.");
+  assert!(!ran.load(Ordering::SeqCst), "rejected callback must not run");
+}
+
+// Original: "throw RejectedExecutionException or run termination callback when shutting down"
+// (ActorSystemSpec.scala:275-289, R4/P4)
+#[test]
+fn runs_or_rejects_termination_callback_when_shutting_down() {
+  let mut system = ActorSystem::new("TerminationCallbacksShuttingDown", Arc::new(ChannelBoundary::new()));
+  let stopped = Arc::new(AtomicUsize::new(0));
+  let _child = system.actor_of(dying(&stopped));
+  system.run_until_idle();
+
+  let user = system.dead_letters().path().parent().with_child("user");
+  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  assert!(system.run_one(), "the user guardian takes PoisonPill");
+
+  let count = Arc::new(AtomicUsize::new(0));
+  let ran = Arc::clone(&count);
+  match system.register_on_termination(move || {
+    ran.fetch_add(1, Ordering::SeqCst);
+  }) {
+    | Ok(()) => {},
+    | Err(error) => {
+      assert_eq!(error.to_string(), "ActorSystem already terminated.");
+      count.fetch_add(1, Ordering::SeqCst);
+    },
+  }
+
+  system.terminate();
+
+  assert_eq!(count.load(Ordering::SeqCst), 1, "callback must either run once or be rejected once");
 }

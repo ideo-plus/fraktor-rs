@@ -744,10 +744,10 @@ nodes:
     module: actor-tests
     class: ActorLifeCycleSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: 原典 :193-230 は停止のあとに Future が context から得た口を別のスレッドで使う。移植は字面の "pong" を返すだけで、その経路を確かめていない（#430）
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter']
     premise_flags: ['thread-sleep']
@@ -756,17 +756,15 @@ nodes:
     coverage: approx
   cases:
     total: 7
-    ported: 6
-    passing: 6
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_life_cycle_spec.rs
-    tests_not_counted:
-    - test: have_a_non_null_context_after_termination
-      kind: deferred
-      reason: "#430 停止後に別スレッドから context を使う経路を検証していない。"
+    tests_not_counted: []
   goal: G0d
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala
   name: actor-tests:ActorMailboxSpec
   kind: test
@@ -1037,15 +1035,27 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_system_spec.rs
     tests_not_counted:
+    - test: runs_termination_callbacks_in_order
+      kind: deferred
+      reason: "原典215–235行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: completes_termination_after_termination_callbacks
+      kind: deferred
+      reason: "原典237–251行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: rejects_termination_callback_when_already_terminated
+      kind: deferred
+      reason: "原典266–273行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: runs_or_rejects_termination_callback_when_shutting_down
+      kind: deferred
+      reason: "原典275–289行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
     - test: shuts_down_when_user_fails
       kind: deferred
-      reason: "原典331–337行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+      reason: "原典331–337行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
     - test: allows_configuration_of_the_guardian_supervisor_strategy
       kind: deferred
-      reason: "原典353–374行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+      reason: "原典353–374行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
     - test: shuts_down_when_user_escalates
       kind: deferred
-      reason: "原典376–392行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。 #398 では Escalate を decider の panic で代用している。"
+      reason: "原典376–392行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。 #398 では Escalate を decider の panic で代用している。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -1745,7 +1755,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典246件を7群に分けて移植する（docs/design/issue-190-bytestring.md）。群1の43件のうち、L2280（#428）を除く42件を移した。群2〜6と、群7のうち直列化以外の26件は未移植。群7の Java 直列化7件（ByteStringSpec.scala 2461-2527行）は除外にせず数からも外さず、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）。L2280 は原典の !isReadOnly を確かめていない（#428）
+    reason: 原典246件を7群に分けて移植する（docs/design/issue-190-bytestring.md）。群1の43件を移した（L2280 の !isReadOnly は環境の違いとして整理済み、#428）。群2〜6と、群7のうち直列化以外の26件は未移植。群7の Java 直列化7件（ByteStringSpec.scala 2461-2527行）は除外にせず数からも外さず、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -1754,8 +1764,8 @@ nodes:
     coverage: approx
   cases:
     total: 246
-    ported: 42
-    passing: 42
+    ported: 43
+    passing: 43
     excluded: []
   rust:
     crate: fraktor-actor
@@ -1818,9 +1828,6 @@ nodes:
     - test: group1_properties::decode_string_of_an_empty_value_is_empty
       kind: auxiliary
       reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
-    - test: a_byte_string::behave_as_expected::as_byte_buffers_unsafe
-      kind: deferred
-      reason: "#428 原典2280行の !isReadOnly を検証していない。"
   goal: G0issue190
 - id: actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java
   name: actor-tests:ByteStringTest
@@ -2215,6 +2222,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/event/DeadLetterListenerShutdownSpec.scala
+  name: actor-tests:DeadLetterListenerShutdownSpec
+  # v2.0.0 追加（#414）。終了中の dead letter ログ 4 ケース（#271 は closed、CoordinatedShutdown 未移植）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: DeadLetterListenerShutdownSpec
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/DeadLetterSupressionSpec.scala
   name: actor-tests:DeadLetterSupressionSpec
   kind: test
@@ -2366,6 +2400,34 @@ nodes:
     reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg', 'expect-no-message', 'event-filter']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala
+  name: actor-tests:DispatchFailureReportingSpec
+  # v2.0.0 追加（#414）。原典 L100 で pekko.jvm-exit-on-fatal-error = off を設定する。
+  # 一時的なずれ #393（jvm-exit-on-fatal-error に当たる公開設定が無い）が open の間は green にしない。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: DispatchFailureReportingSpec
+    test_cases_approx: 5
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'test-probe', 'await-assert']
     premise_flags: []
   depends_on_impl:
     modules: []
@@ -33555,6 +33617,33 @@ nodes:
     test_file: crates/fraktor-testkit/tests/explicitly_triggered_scheduler_spec.rs
   goal: G0issue119
   verified_against: v2.0.0
+- id: testkit/src/test/scala/org/apache/pekko/testkit/metrics/FileDescriptorMetricSetSpec.scala
+  name: testkit:FileDescriptorMetricSetSpec
+  # v2.0.0 追加（#414）。非 Unix では cancel する 1 ケース（関連の #338・#353 は #454 / PR #528 で closed）。
+  kind: test
+  pekko:
+    module: testkit
+    class: FileDescriptorMetricSetSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/ImplicitSenderSpec.scala
   name: testkit:ImplicitSenderSpec
   kind: test
@@ -33752,7 +33841,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread への差し替えがなく settle を挟む（#420、実行基盤 #259）
+    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread の dispatcher ID を選択したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -33770,7 +33859,7 @@ nodes:
     tests_not_counted:
     - test: allows_access_to_state_data
       kind: deferred
-      reason: "同期 set_state の期限省略は遷移先の既定値を使う（#375）。原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
+      reason: "原典 :38-40 の tell 直後の読みは、CallingThreadDispatcher の実行基盤（#259）が入るまで settle を挟む。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest

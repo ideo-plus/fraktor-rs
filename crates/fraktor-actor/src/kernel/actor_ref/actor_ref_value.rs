@@ -21,7 +21,8 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 
 #[cfg(target_has_atomic = "64")]
-use portable_atomic::{AtomicU64, Ordering};
+use portable_atomic::AtomicU64;
+use portable_atomic::{AtomicI32, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
@@ -71,6 +72,14 @@ impl ActorRefKind {
   }
 }
 
+/// The `uid` of a reference that names no incarnation of an actor.
+///
+/// Mirrors `ActorCell.undefinedUid` in Pekko: zero means "no incarnation"
+/// and is left out of the `Actor[path#uid]` text, so guardians, dead
+/// letters, temporary repliers and unresolved references name their path
+/// alone.
+pub(crate) const UNDEFINED_UID: i32 = 0;
+
 /// A handle that lets a caller address one actor.
 ///
 /// Mirrors `org.apache.pekko.actor.ActorRef`. It carries an identifier, a
@@ -83,6 +92,7 @@ impl ActorRefKind {
 pub struct ActorRef {
   id: u64,
   generation: u32,
+  uid: i32,
   path: Arc<ActorPath>,
   endpoint: Endpoint,
   detached: bool,
@@ -94,6 +104,7 @@ impl ActorRef {
     Self {
       id,
       generation,
+      uid: UNDEFINED_UID,
       path,
       endpoint: Endpoint::Boundary(boundary),
       detached: false,
@@ -106,6 +117,7 @@ impl ActorRef {
     Self {
       id,
       generation: 0,
+      uid: next_actor_uid(),
       path,
       endpoint: Endpoint::Mailbox(mailbox),
       detached: false,
@@ -117,6 +129,26 @@ impl ActorRef {
   pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
     self
+  }
+
+  /// Returns this handle with `uid` recorded as the incarnation it names.
+  ///
+  /// Mirrors the `uid` Pekko's `ActorCell.newUid` assigns to a local actor.
+  /// A reference created through [`ActorRef::new`] starts at
+  /// [`UNDEFINED_UID`]; the executor sets a fresh one for each function
+  /// reference, and [`ActorRef::for_mailbox`] already carries one.
+  pub(crate) fn with_uid(mut self, uid: i32) -> Self {
+    self.uid = uid;
+    self
+  }
+
+  /// Returns whether this handle names a dead letter reference.
+  ///
+  /// Mirrors `isInstanceOf[DeadLetterActorRef]` in Pekko's
+  /// `DeadLetterListener.isReal`: a dead letter reference of any system is
+  /// not a real sender or recipient, not just the listener's own.
+  pub(crate) fn is_dead_letters(&self) -> bool {
+    self.kind == ActorRefKind::DeadLetters
   }
 
   /// Returns the log class the unhandled-message forwarder publishes
@@ -265,6 +297,7 @@ impl ActorRef {
     Self {
       id: self.id,
       generation: self.generation,
+      uid: self.uid,
       path: Arc::clone(&self.path),
       endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
       detached: true,
@@ -314,6 +347,28 @@ pub(crate) fn next_actor_id() -> u64 {
   }
 }
 
+/// The counter the fresh incarnations take their `uid` from.
+///
+/// Mirrors `ActorCell.newUid`: a signed 32-bit number that starts away from
+/// zero and wraps through the whole range. [`UNDEFINED_UID`] is skipped, so
+/// a returned `uid` always names an incarnation. `portable-atomic` serves
+/// both the 32-bit atomic and its critical-section fallback on `no_std`
+/// targets such as `thumbv7em-none-eabihf`.
+static NEXT_UID: AtomicI32 = AtomicI32::new(1);
+
+/// Returns the `uid` the next fresh incarnation carries.
+///
+/// The add wraps in two's complement, as Pekko's `Int` arithmetic does, and
+/// a wrapped `0` is skipped and numbered again.
+pub(crate) fn next_actor_uid() -> i32 {
+  loop {
+    let uid = NEXT_UID.fetch_add(1, Ordering::Relaxed);
+    if uid != UNDEFINED_UID {
+      return uid;
+    }
+  }
+}
+
 /// Creates one handle with a fresh identifier and generation zero.
 pub(crate) fn next_actor_ref(path: ActorPath, boundary: Arc<dyn ShardBoundary>) -> ActorRef {
   ActorRef::new(next_actor_id(), 0, Arc::new(path), boundary)
@@ -327,6 +382,7 @@ impl Clone for ActorRef {
     Self {
       id: self.id,
       generation: self.generation,
+      uid: self.uid,
       path: Arc::clone(&self.path),
       endpoint: self.endpoint.clone(),
       detached: self.detached,
@@ -353,5 +409,19 @@ impl Hash for ActorRef {
 impl fmt::Debug for ActorRef {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(formatter, "ActorRef({}, generation {})", self.id, self.generation)
+  }
+}
+
+/// Mirrors `org.apache.pekko.actor.ActorRef.toString`, which writes the path
+/// and adds `#<uid>` only when the reference names an incarnation. A `uid`
+/// of [`UNDEFINED_UID`] names none, so guardians, dead letters, temporary
+/// repliers and unresolved references render as `Actor[<path>]`.
+impl fmt::Display for ActorRef {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if self.uid == UNDEFINED_UID {
+      write!(formatter, "Actor[{}]", self.path)
+    } else {
+      write!(formatter, "Actor[{}#{}]", self.path, self.uid)
+    }
   }
 }

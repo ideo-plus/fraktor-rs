@@ -1897,6 +1897,9 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
   let events = Arc::new(Mutex::new(Vec::new()));
   let supervisor_handle = Arc::new(Mutex::new(None));
   let mut system = with_catcher("PekkoCustomSpec");
+  // The default dead letter listener is a system actor, so the guardians
+  // already hold their parent entries; only the stopped supervisor must go.
+  let baseline_parent_entries = crate::kernel::sync::lock(&system.executor).parent_entry_count();
   system.set_event_sink(Arc::new(RecordingSink { events: Arc::clone(&events) }));
   let grandparent = system.actor_of(Props::new({
     let supervisor = Arc::clone(&supervisor_handle);
@@ -1933,7 +1936,7 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
   );
   assert_eq!(
     crate::kernel::sync::lock(&system.executor).parent_entry_count(),
-    1,
+    baseline_parent_entries + 1,
     "a stopped supervisor left an entry in the parent registry"
   );
   assert_eq!(
@@ -2509,6 +2512,10 @@ fn a_weak_unnamed_child_of_a_stopped_parent_is_refused() {
 #[test]
 fn a_stopped_actor_leaves_no_parent_entry_behind() {
   let mut system = with_catcher("PekkoCustomSpec");
+  // A default system already holds the guardians' entries because the dead
+  // letter listener is a system actor; this test is about the actors it
+  // starts and stops itself.
+  let baseline_parent_entries = crate::kernel::sync::lock(&system.executor).parent_entry_count();
   for _ in 0..3 {
     let actor = system.actor_of(Props::new(|| NoOp));
     // The actor registers as a parent in its own run (Pekko's `Create`),
@@ -2520,7 +2527,7 @@ fn a_stopped_actor_leaves_no_parent_entry_behind() {
 
   assert_eq!(
     crate::kernel::sync::lock(&system.executor).parent_entry_count(),
-    0,
+    baseline_parent_entries,
     "the parent registry kept stopped actors"
   );
 }
@@ -2866,4 +2873,101 @@ fn guardian_watch_with_and_function_ref_watch_wait_for_termination() {
   let before = read();
   system.run_until_idle();
   assert_eq!((before, read()), ([0, 0], [1, 1]));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn weak_actor_system_dead_letters_from_other_thread_after_actor_stop_while_executor_is_lent() {
+  use std::sync::{Barrier, Condvar};
+
+  use super::WeakActorSystem;
+
+  struct CaptureSystemAndStop {
+    captured: Arc<Mutex<Option<WeakActorSystem>>>,
+  }
+
+  impl Actor for CaptureSystemAndStop {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message == "stop" {
+        *self.captured.lock().unwrap() = Some(context.system());
+        let self_ref = context.self_ref();
+        context.stop(&self_ref);
+      }
+    }
+  }
+
+  struct HoldExecutorBorrow {
+    entered: Arc<Barrier>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+  }
+
+  impl Actor for HoldExecutorBorrow {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if message == "hold" {
+        self.entered.wait();
+        let (lock, cvar) = &*self.release;
+        let mut done = lock.lock().unwrap();
+        while !*done {
+          done = cvar.wait(done).unwrap();
+        }
+      }
+    }
+  }
+
+  struct ReleaseOnDrop(Arc<(Mutex<bool>, Condvar)>);
+
+  impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+      let (lock, cvar) = &*self.0;
+      let mut done = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+      *done = true;
+      cvar.notify_all();
+    }
+  }
+
+  let mut system = system("WeakDeadLettersConcurrentSpec");
+  let captured = Arc::new(Mutex::new(None));
+  let stopper = system.actor_of(Props::new({
+    let captured = Arc::clone(&captured);
+    move || CaptureSystemAndStop { captured: Arc::clone(&captured) }
+  }));
+  stopper.tell("stop", stopper.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&stopper));
+
+  let weak_system = captured.lock().unwrap().take().expect("stopped actor should have captured WeakActorSystem");
+
+  let entered = Arc::new(Barrier::new(2));
+  let release = Arc::new((Mutex::new(false), Condvar::new()));
+  let holder = system.actor_of(Props::new({
+    let entered = Arc::clone(&entered);
+    let release = Arc::clone(&release);
+    move || HoldExecutorBorrow { entered: Arc::clone(&entered), release: Arc::clone(&release) }
+  }));
+
+  let worker_entered = Arc::clone(&entered);
+  let worker_release = Arc::clone(&release);
+  let worker = std::thread::spawn(move || {
+    let _release_guard = ReleaseOnDrop(worker_release);
+    worker_entered.wait();
+    let dead_letters = weak_system.dead_letters();
+    assert_eq!(dead_letters.path().name(), "deadLetters");
+  });
+
+  holder.tell("hold", holder.clone());
+  system.run_until_idle();
+
+  if let Err(payload) = worker.join() {
+    std::panic::resume_unwind(payload);
+  }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+#[should_panic(expected = "is gone")]
+fn weak_actor_system_dead_letters_panics_after_system_is_dropped() {
+  let system = system("WeakDeadLettersDroppedSpec");
+  let weak = system.downgrade();
+  drop(system);
+  let _ = weak.dead_letters();
 }

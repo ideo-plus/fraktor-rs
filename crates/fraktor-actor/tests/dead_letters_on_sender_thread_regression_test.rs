@@ -108,11 +108,15 @@ fn a_tell_after_the_system_terminated_publishes_nothing() {
   );
 
   system_a.terminate();
+  // Stopping the system may clean up what its mailboxes still held, and the
+  // listener is a real actor now, so the record up to here is the baseline.
+  // What the contract forbids is a publication caused by a later send.
+  let after_terminate = log.lock().unwrap().len();
 
   target.tell("after-terminate", sender);
   assert_eq!(
-    log.lock().unwrap().as_slice(),
-    [Seen::Text("before-terminate")],
+    log.lock().unwrap().len(),
+    after_terminate,
     "a terminated system discards the refused envelope, as its closed executor queue did"
   );
 }

@@ -29,6 +29,7 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
+use fraktor_testkit::test_kit::ReceiveWhile;
 
 struct IgnoringActor;
 
@@ -229,6 +230,7 @@ fn stream_watch_unwatch_and_termination_debug_keep_class_zero() {
   let path = target.path();
   let watch =
     |actor: &ActorRef| format!("watching {} in order to unsubscribe from EventStream when it terminates", actor.path());
+  let terminated = format!("unsubscribe {path} from EventStream, because it was terminated");
   let unwatch = format!("unwatching {path}, since has no subscriptions");
   let all = format!("unsubscribing {path} from all channels");
   let first = EventClass::of::<i32>();
@@ -253,12 +255,12 @@ fn stream_watch_unwatch_and_termination_debug_keep_class_zero() {
   stream.subscribe(Some(target.clone()), first).unwrap();
   expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {first}"), &watch(&target)]);
   target.tell("PoisonPill", observer);
-  expect_zero_class_logs(&mut spec, &[&all, &unwatch]);
+  expect_zero_class_logs(&mut spec, &[&terminated, &all, &unwatch]);
 
   stream.subscribe(Some(target.clone()), first).unwrap();
   expect_zero_class_logs(
     &mut spec,
-    &[&format!("subscribing {path} to channel {first}"), &watch(&target), &all, &unwatch],
+    &[&format!("subscribing {path} to channel {first}"), &watch(&target), &terminated, &all, &unwatch],
   );
   spec.terminate();
 }
@@ -285,6 +287,121 @@ fn actor_event_bus_watch_removal_and_termination_debug_keep_class_zero() {
   expect_zero_class_logs(
     &mut spec,
     &[&format!("actor {path} has terminated, unsubscribing it from bus"), &unregistered],
+  );
+  spec.terminate();
+}
+
+fn watch_message(actor: &ActorRef) -> String {
+  format!("watching {} in order to unsubscribe from EventStream when it terminates", actor.path())
+}
+
+fn take_queued_debug_events(spec: &mut FraktorSpec) -> Vec<(String, i32, String)> {
+  spec.system_mut().run_until_idle();
+  let events = spec.test_kit_mut().receive_while(ReceiveWhile::new().max(Duration::ZERO), |message| {
+    message
+      .downcast_ref::<Debug>()
+      .map(|debug| (debug.log_source().to_owned(), debug.log_class(), debug.message().to_owned()))
+  });
+  spec.test_kit_mut().expect_no_message(Duration::ZERO);
+  events
+}
+
+#[test]
+fn terminated_subscriber_debug_reports_unsubscriber_then_event_stream_then_unwatching() {
+  let mut spec = FraktorSpec::new("TerminatedSubscriberDebugOrder");
+  let stream = EventStream::new(spec.system().downgrade(), true);
+  stream.start_unsubscriber();
+  let observer = spec.test_actor();
+  let target = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
+  let path = target.path();
+  let channel = EventClass::of::<i32>();
+
+  assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).unwrap());
+  expect_zero_class_logs(&mut spec, &[&watch_message(&observer)]);
+  assert!(stream.subscribe(Some(target.clone()), channel).unwrap());
+  expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {channel}"), &watch_message(&target)]);
+  spec.system_mut().run_until_idle();
+  spec.test_kit_mut().expect_no_message(Duration::ZERO);
+
+  target.tell("PoisonPill", observer);
+  let actual = take_queued_debug_events(&mut spec);
+  assert_eq!(
+    actual,
+    vec![
+      (
+        String::from("eventStreamUnsubscriber"),
+        0,
+        format!("unsubscribe {path} from EventStream, because it was terminated"),
+      ),
+      (String::from("EventStream"), 0, format!("unsubscribing {path} from all channels")),
+      (String::from("eventStreamUnsubscriber"), 0, format!("unwatching {path}, since has no subscriptions")),
+    ],
+  );
+  spec.terminate();
+}
+
+#[test]
+fn terminated_subscriber_emits_no_debug_when_stream_debug_is_disabled() {
+  let mut spec = FraktorSpec::new("TerminatedSubscriberDebugDisabled");
+  let stream = EventStream::new(spec.system().downgrade(), false);
+  stream.start_unsubscriber();
+  let observer = spec.test_actor();
+  let target = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
+
+  assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).unwrap());
+  assert!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap());
+  target.tell("PoisonPill", observer);
+  assert!(take_queued_debug_events(&mut spec).is_empty());
+
+  stream.publish(Debug::new(String::from("manual"), 7, "probe"));
+  assert_eq!(take_queued_debug_events(&mut spec), vec![(String::from("manual"), 7, String::from("probe"))]);
+  spec.terminate();
+}
+
+#[test]
+fn explicit_unsubscribe_all_with_unsubscriber_emits_event_stream_and_unwatching_without_terminated() {
+  let mut spec = FraktorSpec::new("ExplicitUnsubscribeAllWithUnsubscriber");
+  let stream = EventStream::new(spec.system().downgrade(), true);
+  stream.start_unsubscriber();
+  let observer = spec.test_actor();
+  let target = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
+  let path = target.path();
+  let channel = EventClass::of::<i32>();
+
+  assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).unwrap());
+  expect_zero_class_logs(&mut spec, &[&watch_message(&observer)]);
+  assert!(stream.subscribe(Some(target.clone()), channel).unwrap());
+  expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {channel}"), &watch_message(&target)]);
+  spec.system_mut().run_until_idle();
+  spec.test_kit_mut().expect_no_message(Duration::ZERO);
+
+  stream.unsubscribe_all(Some(target)).unwrap();
+  let actual = take_queued_debug_events(&mut spec);
+  assert_eq!(
+    actual,
+    vec![
+      (String::from("EventStream"), 0, format!("unsubscribing {path} from all channels")),
+      (String::from("eventStreamUnsubscriber"), 0, format!("unwatching {path}, since has no subscriptions")),
+    ],
+  );
+  spec.terminate();
+}
+
+#[test]
+fn explicit_unsubscribe_all_without_unsubscriber_or_subscriptions_emits_only_event_stream_debug() {
+  let mut spec = FraktorSpec::new("ExplicitUnsubscribeAllWithoutUnsubscriber");
+  let stream = EventStream::new(spec.system().downgrade(), true);
+  let observer = spec.test_actor();
+  let target = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
+  let path = target.path();
+
+  assert!(stream.subscribe(Some(observer), EventClass::of::<Debug>()).unwrap());
+  assert!(take_queued_debug_events(&mut spec).is_empty());
+
+  stream.unsubscribe_all(Some(target)).unwrap();
+  assert_eq!(
+    take_queued_debug_events(&mut spec),
+    vec![(String::from("EventStream"), 0, format!("unsubscribing {path} from all channels"))],
   );
   spec.terminate();
 }

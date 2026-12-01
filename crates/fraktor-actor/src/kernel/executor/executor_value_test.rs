@@ -944,10 +944,11 @@ type DeadLetterLog = Arc<Mutex<Vec<(ActorRef, &'static str)>>>;
 fn record_dead_letters(executor: &mut Executor) -> DeadLetterLog {
   let delivered: DeadLetterLog = Arc::new(Mutex::new(Vec::new()));
   let inbox = delivered.clone();
-  executor.dead_letters = executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
-    let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
-    inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
-  });
+  executor.dead_letters =
+    Arc::new(executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
+      let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
+      inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
+    }));
   delivered
 }
 
@@ -1376,8 +1377,10 @@ mod stage3 {
     assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
   }
 
+  // A refused send reaches the `/system/deadLetterListener` actor mailbox:
+  // 4 path, 3 mailbox, and 1 boundary endpoint clone per message.
   #[test]
-  fn refused_send_with_default_listener_costs_ten_arc_clones_per_message() {
+  fn refused_send_with_default_listener_costs_eight_arc_clones_per_message() {
     let mut system = system("DefaultRefused");
     let target = system.actor_of(Props::new(|| Sink));
     let sender = system.dead_letters();
@@ -1389,8 +1392,10 @@ mod stage3 {
       target.tell(1_u32, sender.clone());
     }
     let sent = counts::snapshot().since(before);
-    assert_eq!((sent.paths, sent.mailbox_endpoints, sent.boundary_endpoints), (5 * N, N, 4 * N));
-    assert_eq!(sent.arc_clones(), 10 * N);
+    assert_eq!((sent.paths, sent.mailbox_endpoints, sent.boundary_endpoints), (4 * N, 3 * N, N));
+    // Eight per message, plus the one run the first delivery to the then
+    // empty listener mailbox reserves.
+    assert_eq!(sent.arc_clones(), 8 * N + 1);
   }
 
   // ----- condition 4: the mailbox goes once the actor stops, or the system ends
@@ -5656,7 +5661,10 @@ fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor(
 
 mod actor_creation_configuration {
   use super::*;
-  use crate::kernel::{actor::dispatch_settings::MailboxDefinition, setup::ActorSystemSetup};
+  use crate::kernel::{
+    actor::{dispatch_settings::MailboxDefinition, ConfigurationException, IllegalStateException},
+    setup::ActorSystemSetup,
+  };
 
   fn assert_no_actor_scheduled(executor: &Executor, actor_count: usize) {
     assert_eq!(executor.actors.len(), actor_count, "refusal allocated a cell");
@@ -5969,8 +5977,29 @@ mod actor_creation_configuration {
     system.run_until_idle();
     assert_eq!(
       weak.try_spawn_child(&existing, invalid, None, SupervisorStrategy::default_strategy()),
-      Err(ActorCreationError::InvalidName(InvalidActorNameException::terminating())),
+      Err(ActorCreationError::IllegalState(IllegalStateException::terminating())),
     );
+  }
+
+  #[test]
+  fn weak_try_spawn_child_on_stopped_parent_returns_illegal_state_for_named_and_unnamed() {
+    let mut system = ActorSystem::new("StoppedParentWeakSpawn", Arc::new(ChannelBoundary::new()));
+    let parent = system.actor_of(Props::empty());
+    system.run_until_idle();
+    system.stop(&parent);
+    system.run_until_idle();
+
+    let weak = system.downgrade();
+    for name in [Some("child"), None] {
+      let error = weak
+        .try_spawn_child(&parent, Props::empty(), name, SupervisorStrategy::default_strategy())
+        .expect_err("stopped parent must refuse child creation");
+      assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
+      assert!(error.is::<IllegalStateException>());
+      assert!(!error.is::<InvalidActorNameException>());
+      assert!(!error.is::<ConfigurationException>());
+      assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
+    }
   }
 
   fn router_with_dispatcher(head: Option<&str>) -> Props {
@@ -6003,13 +6032,17 @@ mod actor_creation_configuration {
     for (alias, settings) in broken_empty_router_aliases() {
       let mut system = system_with_dispatch_settings(settings);
       let name = "router";
+      // A default system already holds its dead letter listener actor and
+      // the system guardian's child table; the refusal must add neither.
+      let (actors_before, parents_before) =
+        Executor::lend(system.executor_for_test(), |executor| (executor.actors.len(), executor.ref_parents.len()));
       let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         system.actor_of_named(router_with_dispatcher(Some("")), name)
       }));
       Executor::lend(system.executor_for_test(), |executor| {
         assert!(!executor.user_children.contains_key(name), "{alias}: refusal reserved the name");
-        assert!(executor.ref_parents.is_empty(), "{alias}: refusal registered a parent");
-        assert_no_actor_scheduled(executor, 0);
+        assert_eq!(executor.ref_parents.len(), parents_before, "{alias}: refusal registered a parent");
+        assert_no_actor_scheduled(executor, actors_before);
       });
       assert!(system.actor_of_named(router_with_dispatcher(None), name).is_ok(), "{alias}: valid same-name retry");
       match refused {
@@ -6126,7 +6159,7 @@ mod actor_creation_configuration {
     system.terminate();
     assert_eq!(
       system.actor_of_named(router, "free"),
-      Err(ActorCreationError::InvalidName(InvalidActorNameException::terminating())),
+      Err(ActorCreationError::IllegalState(IllegalStateException::terminating())),
     );
   }
 

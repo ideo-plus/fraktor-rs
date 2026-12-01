@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Rust source scanning for the ledger case checks (issue #225).
+
+Finds #[test] functions with their preceding comment block, remembers the
+section heading (``// --- "Heading" ---``) across blank lines, and follows
+mod declarations from ``lib.rs`` to build the module map of a crate.
+"""
+import re
+from pathlib import Path
+
+from ledger_case_names import section_heading
+
+_CHAR = re.compile(r"'(?:\\.|[^\\'])'")
+_RAW_STRING = re.compile(r'r(#*)"')
+_ATTRIBUTE = re.compile(r"#\s*\[(.*?)\]")
+_MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*(;|\{)")
+_FN = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(")
+_PATH_ATTRIBUTE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]')
+_NON_TEST_CFG = re.compile(r"cfg\b.*not\s*\(\s*test\s*\)")
+
+
+def _blank_rust_strings(text):
+    """Replace string and char literal contents with spaces, keeping the length."""
+    out = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            match = _CHAR.match(text, i)
+            if match:
+                out.append(" " * (match.end() - i))
+                i = match.end()
+                continue
+        if ch == "r" and i + 1 < len(text) and text[i + 1] in '#"':
+            match = _RAW_STRING.match(text, i)
+            if match:
+                terminator = '"' + match.group(1)
+                end = text.find(terminator, match.end())
+                stop = len(text) if end < 0 else end + len(terminator)
+                out.append(" " * (stop - i))
+                i = stop
+                continue
+        if ch == '"':
+            j = i + 1
+            while j < len(text):
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            out.append(" " * (j - i))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_rust_line(line, block_depth=0):
+    """Split a Rust line into (code, blanked code, comment text, block depth).
+
+    Strings and char literals are kept in ``code`` so an attribute value can
+    be read from it; ``blanked`` replaces their contents with spaces for the
+    structural tests. Block comments nest and may span lines.
+    """
+    code = []
+    i = 0
+    comment = None
+    while i < len(line):
+        if block_depth:
+            if line.startswith("/*", i):
+                block_depth += 1
+                i += 2
+                continue
+            if line.startswith("*/", i):
+                block_depth -= 1
+                i += 2
+                continue
+            i += 1
+            continue
+        ch = line[i]
+        if line.startswith("//", i):
+            comment = line[i + 2:]
+            break
+        if line.startswith("/*", i):
+            block_depth = 1
+            i += 2
+            continue
+        if ch == "'":
+            match = _CHAR.match(line, i)
+            if match:
+                code.append(line[i:match.end()])
+                i = match.end()
+                continue
+        if ch == "r" and i + 1 < len(line) and line[i + 1] in '#"':
+            match = _RAW_STRING.match(line, i)
+            if match:
+                terminator = '"' + match.group(1)
+                end = line.find(terminator, match.end())
+                stop = len(line) if end < 0 else end + len(terminator)
+                code.append(line[i:stop])
+                i = stop
+                continue
+        if ch == '"':
+            j = i + 1
+            while j < len(line):
+                if line[j] == "\\":
+                    j += 2
+                    continue
+                if line[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            code.append(line[i:j])
+            i = j
+            continue
+        code.append(ch)
+        i += 1
+    code_text = "".join(code)
+    return code_text, _blank_rust_strings(code_text), comment, block_depth
+
+
+class RustTest:
+    def __init__(self, name, comments, section_heading=None):
+        self.name = name
+        self.comments = comments
+        self.section_heading = section_heading
+
+
+def _attribute_parts(rest):
+    """Strip leading attributes from blanked text; return (parts, rest)."""
+    parts = []
+    while rest.startswith("#"):
+        match = _ATTRIBUTE.match(rest)
+        if not match:
+            break
+        parts.append(match.group(1).strip())
+        rest = rest[match.end():].lstrip()
+    return parts, rest
+
+
+def parse_rust_tests(path):
+    """Return the #[test] functions of a Rust file, module-qualified in-file.
+
+    Comments and string literals never count as attributes. Indented
+    functions count. Each function keeps the contiguous comment block that
+    directly precedes it (attributes may sit between comment and function).
+    A section heading is remembered across blank lines and functions so a
+    bare quoted comment is attributed to it.
+    """
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    tests = []
+    depth = 0
+    mods = []  # (name, parent_depth, active)
+    pending_comments = []
+    pending_test = False
+    pending_skip = False
+    section = None
+    block_depth = 0
+    for raw in lines:
+        _code, blanked, comment, block_depth = _strip_rust_line(raw, block_depth)
+        stripped = blanked.strip()
+        if not stripped:
+            if comment is not None and not raw.strip().startswith("//!"):
+                heading = section_heading(comment)
+                if heading is not None:
+                    section = heading
+                else:
+                    pending_comments.append(comment)
+            elif comment is None:
+                pending_comments = []
+            continue
+        rest = stripped
+        while rest.startswith("}"):
+            depth -= 1
+            while mods and depth <= mods[-1][1]:
+                mods.pop()
+            rest = rest[1:].lstrip()
+        parts, rest = _attribute_parts(rest)
+        for inner in parts:
+            if re.match(r"test\b", inner):
+                pending_test = True
+            elif _NON_TEST_CFG.search(inner):
+                pending_skip = True
+        if not rest:
+            continue
+        mod_match = _MOD.match(rest)
+        fn_match = _FN.search(rest)
+        active = not pending_skip and all(entry[2] for entry in mods)
+        if fn_match and pending_test and active:
+            qualified = "::".join([entry[0] for entry in mods] + [fn_match.group(1)])
+            tests.append(RustTest(qualified, list(pending_comments), section))
+        if fn_match or mod_match:
+            pending_comments = []
+            pending_test = False
+            pending_skip = False
+        elif not parts:
+            pending_comments = []
+            pending_test = False
+            pending_skip = False
+        if mod_match:
+            mods.append((mod_match.group(1), depth, active and not pending_skip))
+        depth += rest.count("{") - rest.count("}")
+        while mods and depth <= mods[-1][1]:
+            mods.pop()
+    return tests
+
+
+def _scan_rust_modules(result, path, prefix):
+    path = Path(path)
+    key = str(path.resolve()) if path.exists() else str(path)
+    paths = result.setdefault(key, [])
+    if prefix in paths:
+        return
+    paths.append(prefix)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return
+    depth = 0
+    inline = []  # (name, parent_depth, active)
+    pending_path = None
+    block_depth = 0
+    for raw in lines:
+        code, blanked, _comment, block_depth = _strip_rust_line(raw, block_depth)
+        stripped = blanked.strip()
+        if not stripped:
+            continue
+        rest = stripped
+        while rest.startswith("}"):
+            depth -= 1
+            while inline and depth <= inline[-1][1]:
+                inline.pop()
+            rest = rest[1:].lstrip()
+        parts, rest = _attribute_parts(rest)
+        path_match = _PATH_ATTRIBUTE.search(code)
+        if path_match:
+            pending_path = path_match.group(1)
+        skip = any(_NON_TEST_CFG.search(inner) for inner in parts)
+        mod_match = _MOD.match(rest)
+        if mod_match:
+            name, terminator = mod_match.group(1), mod_match.group(2)
+            base_prefix = prefix + [entry[0] for entry in inline]
+            if terminator == "{":
+                inline.append((name, depth, not skip and all(entry[2] for entry in inline)))
+                depth += rest.count("{") - rest.count("}")
+                while inline and depth <= inline[-1][1]:
+                    inline.pop()
+                pending_path = None
+                continue
+            reached = not skip and all(entry[2] for entry in inline)
+            if pending_path is not None:
+                candidates = [path.parent / pending_path]
+            else:
+                if path.name in ("lib.rs", "mod.rs"):
+                    base = path.parent
+                else:
+                    base = path.parent / path.stem
+                base = base.joinpath(*[entry[0] for entry in inline])
+                candidates = [base / f"{name}.rs", base / name / "mod.rs"]
+            if reached:
+                for candidate in candidates:
+                    if candidate.is_file():
+                        _scan_rust_modules(result, candidate, base_prefix + [name])
+                        break
+            pending_path = None
+            continue
+        if not parts:
+            pending_path = None
+        depth += rest.count("{") - rest.count("}")
+        while inline and depth <= inline[-1][1]:
+            inline.pop()
+
+
+def build_module_map(crate_src):
+    """Map each reachable Rust file under crate_src to its module path.
+
+    Follows mod declarations (external, inline, and #[path = "..."] forms)
+    from ``lib.rs``. A file reached by several distinct module paths maps to
+    all of them so callers can reject the ambiguity. ``#[cfg(not(test))]``
+    scopes are not followed, and a commented-out path attribute is ignored.
+    """
+    crate_src = Path(crate_src)
+    result = {}
+    start = crate_src / "lib.rs"
+    if start.is_file():
+        _scan_rust_modules(result, start, [])
+    return result

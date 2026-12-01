@@ -34,7 +34,8 @@ use core::sync::atomic::AtomicI32;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -257,11 +258,14 @@ impl Actor for TestSupervisor {
 
 // Original: StopBeforeFutureFinishes(latch), which stops itself and then
 // finishes a background computation that closes over the context.
-struct StopBeforeFutureFinishes;
+struct StopBeforeFutureFinishes {
+  latch: Arc<(Mutex<bool>, Condvar)>,
+  worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
 
 impl StopBeforeFutureFinishes {
-  fn new() -> Self {
-    Self
+  fn new(latch: Arc<(Mutex<bool>, Condvar)>, worker: Arc<Mutex<Option<JoinHandle<()>>>>) -> Self {
+    Self { latch, worker }
   }
 }
 
@@ -269,13 +273,22 @@ impl Actor for StopBeforeFutureFinishes {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message == "ping" {
       let reply_to = context.sender();
-      // The original calls `context.stop(self)`, then finishes a background
-      // computation that closes over the context and pipes "pong" to the
-      // sender. The port cannot block the shard on a real future, so the actor
-      // hands the executor the reply to deliver after the termination notice;
-      // the reply still reaches the sender after the watcher has been told the
-      // actor is gone.
-      context.stop_and_reply_after_termination(reply_to, "pong");
+      let weak_system = context.system();
+      let self_ref = context.self_ref();
+      context.stop(&self_ref);
+      let latch = Arc::clone(&self.latch);
+      let handle = std::thread::spawn(move || {
+        let (lock, cvar) = &*latch;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+          released = cvar.wait(released).unwrap();
+        }
+        drop(released);
+        std::thread::sleep(Duration::from_millis(50));
+        let dead_letters = weak_system.dead_letters();
+        reply_to.tell("pong", dead_letters);
+      });
+      *self.worker.lock().unwrap() = Some(handle);
     }
   }
 }
@@ -333,7 +346,8 @@ impl ActorLifeCycleSpecCase {
   // Original: `filterException[ActorKilledException] { restarter ! Kill }`
   //
   // Each Kill ends the instance with an `ActorKilledException` that Pekko logs.
-  // The port intercepts that one error event while it sends the Kill.
+  // The port intercepts that error event while it sends the Kill, leaving the
+  // count unchecked as the original passes no `occurrences`.
   fn kill(&mut self, target: &ActorRef) {
     let filter = EventFilter::typed("ActorKilledException");
     let sender = self.self_actor_ref();
@@ -482,7 +496,7 @@ fn not_invoke_pre_restart_and_post_restart_when_never_restarted_using_one_for_on
 fn log_failures_in_post_stop() {
   let mut case = ActorLifeCycleSpecCase::new();
   let actor = case.system().actor_of(Props::new(|| PostStopThrowingActor));
-  let filter = EventFilter::typed("Exception").with_message("hurrah");
+  let filter = EventFilter::typed("Exception").with_message("hurrah").with_occurrences(1);
 
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
@@ -512,7 +526,7 @@ fn clear_the_behavior_stack_upon_restart() {
   actor.tell("hello", case.self_actor_ref());
   case.expect_int(43);
 
-  let filter = EventFilter::typed("RuntimeException").with_message("buh");
+  let filter = EventFilter::typed("RuntimeException").with_message("buh").with_occurrences(1);
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
   EventFilter::intercept(&filter, system, || {
@@ -554,13 +568,35 @@ fn not_break_supervisor_strategy_due_to_unhandled_exception_in_pre_start() {
 #[test]
 fn have_a_non_null_context_after_termination() {
   let mut case = ActorLifeCycleSpecCase::new();
-  let actor = case.system().actor_of(Props::new(StopBeforeFutureFinishes::new));
+  let latch = Arc::new((Mutex::new(false), Condvar::new()));
+  let worker: Arc<Mutex<Option<JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+  let actor = case.system().actor_of(Props::new({
+    let latch = Arc::clone(&latch);
+    let worker = Arc::clone(&worker);
+    move || StopBeforeFutureFinishes::new(Arc::clone(&latch), Arc::clone(&worker))
+  }));
   case.fraktor_spec.test_kit_mut().watch(&actor);
 
   actor.tell("ping", case.self_actor_ref());
 
-  // The watcher learns of the stop first, then the background reply arrives.
+  // The watcher learns of the stop first, then the background worker reads the
+  // system handle captured from `context` and delivers "pong".
   let terminated = case.fraktor_spec.test_kit_mut().expect_msg_terminated(default_timeout());
   assert_eq!(terminated.target(), &actor);
+
+  {
+    let (lock, cvar) = &*latch;
+    let mut released = lock.lock().unwrap();
+    *released = true;
+    cvar.notify_all();
+  }
+
   case.expect_str("pong");
+  worker
+    .lock()
+    .unwrap()
+    .take()
+    .expect("background worker should have been spawned")
+    .join()
+    .expect("background worker should not panic after actor termination");
 }

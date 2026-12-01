@@ -14,19 +14,21 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The combined error of the two checks an actor creation runs.
+//! The combined error of the checks an actor creation runs.
 
 use core::any::{Any, TypeId};
 use core::fmt;
 
 use crate::kernel::actor::ConfigurationException;
+use crate::kernel::actor::IllegalStateException;
 use crate::kernel::actor::InvalidActorNameException;
 
-/// The two ways starting an actor can be refused, as one error.
+/// The ways starting an actor can be refused, as one error.
 ///
-/// Pekko throws both from the same `actorOf` call: the name checks
-/// raise `InvalidActorNameException` and the configuration checks
-/// raise `ConfigurationException`. The port's combined entry points
+/// Pekko throws all of them from the same `actorOf` call: the name checks
+/// raise `InvalidActorNameException`, a defunct parent or system raises
+/// `IllegalStateException`, and the configuration checks raise
+/// `ConfigurationException`. The port's combined entry points
 /// ([`ActorSystem::try_actor_of`](crate::kernel::actor_system::ActorSystem::try_actor_of)
 /// and [`ActorSystem::actor_of_named`](crate::kernel::actor_system::ActorSystem::actor_of_named))
 /// return this one error so a caller matches a single value.
@@ -34,6 +36,8 @@ use crate::kernel::actor::InvalidActorNameException;
 pub enum ActorCreationError {
   /// The name failed the name checks.
   InvalidName(InvalidActorNameException),
+  /// The parent or the system is terminating or terminated.
+  IllegalState(IllegalStateException),
   /// The configuration failed verification.
   Configuration(ConfigurationException),
 }
@@ -43,13 +47,15 @@ impl ActorCreationError {
   ///
   /// Mirrors Pekko's `e match { case _: T => ... }` for the one error a
   /// combined creation entry returns: a caller that previously narrowed a
-  /// concrete `InvalidActorNameException` through
-  /// [`InvalidActorNameException::is`] keeps the same expression on the
-  /// combined error. The check looks inside the variant, so a configuration
-  /// refusal is not mistaken for a name refusal.
+  /// concrete `InvalidActorNameException` or `IllegalStateException` through
+  /// its `is` keeps the same expression on the combined error. The check looks
+  /// inside the variant, so a configuration refusal is not mistaken for a name
+  /// or state refusal, and the name and state refusals are not mistaken for
+  /// each other.
   pub fn is<T: Any>(&self) -> bool {
     match self {
       | ActorCreationError::InvalidName(error) => error.is::<T>(),
+      | ActorCreationError::IllegalState(error) => error.is::<T>(),
       | ActorCreationError::Configuration(_) => TypeId::of::<T>() == TypeId::of::<ConfigurationException>(),
     }
   }
@@ -59,6 +65,7 @@ impl fmt::Display for ActorCreationError {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       | ActorCreationError::InvalidName(error) => write!(formatter, "{error}"),
+      | ActorCreationError::IllegalState(error) => write!(formatter, "{error}"),
       | ActorCreationError::Configuration(error) => write!(formatter, "{error}"),
     }
   }
@@ -68,6 +75,7 @@ impl fmt::Debug for ActorCreationError {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       | ActorCreationError::InvalidName(error) => write!(formatter, "{error:?}"),
+      | ActorCreationError::IllegalState(error) => write!(formatter, "{error:?}"),
       | ActorCreationError::Configuration(error) => write!(formatter, "{error:?}"),
     }
   }
@@ -78,6 +86,12 @@ impl core::error::Error for ActorCreationError {}
 impl From<InvalidActorNameException> for ActorCreationError {
   fn from(error: InvalidActorNameException) -> Self {
     ActorCreationError::InvalidName(error)
+  }
+}
+
+impl From<IllegalStateException> for ActorCreationError {
+  fn from(error: IllegalStateException) -> Self {
+    ActorCreationError::IllegalState(error)
   }
 }
 
