@@ -252,6 +252,36 @@ impl ActorRef {
     }
   }
 
+  /// Sends a system message to this actor's mailbox when it has one (Pekko's
+  /// `InternalActorRef.sendSystemMessage`).
+  ///
+  /// Returns `Ok(true)` when the message was enqueued into an open mailbox,
+  /// `Ok(false)` when the mailbox was already closed and its refused system
+  /// route handled the message on the sender's thread, and `Err(message)` when
+  /// this handle targets a boundary without a mailbox.
+  pub(crate) fn send_system_message(
+    &self,
+    message: crate::kernel::dispatch::SystemMessage,
+  ) -> Result<bool, crate::kernel::dispatch::SystemMessage> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => match Mailbox::system_send(mailbox, message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          mailbox.route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
+      | Endpoint::Routed(routed) => match Mailbox::system_send(routed.head_mailbox(), message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          routed.head_mailbox().route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
+      | Endpoint::Boundary(_) => Err(message),
+    }
+  }
+
   /// Returns the shard boundary this handle posts to, when it has no
   /// mailbox.
   pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {
