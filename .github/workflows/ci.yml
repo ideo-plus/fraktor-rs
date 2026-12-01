@@ -133,9 +133,10 @@ jobs:
   # specs needs no change to this job. Design: docs/design/quint-in-ci.md.
   quint:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -204,6 +205,9 @@ jobs:
           echo "$EXECUTABLE_SHA256  $DIR/quint_evaluator" | sha256sum -c -
       - name: quint typecheck, test, and a short run
         run: bash scripts/quint-check-specs.sh
+      - name: quint-connect MBT
+        run: |
+          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.

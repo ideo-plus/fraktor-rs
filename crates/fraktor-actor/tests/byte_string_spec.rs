@@ -1072,16 +1072,15 @@ mod a_byte_string {
       });
       check("behave as expected when asByteBuffersUnsafe (2)", |input| {
         let a = input.byte_string();
-        // JDK's `hasArray()` is `hb != null && !isReadOnly` (ByteBuffer.java
-        // L1505-L1507), so a slice that borrows the backing array itself checks both.
-        assert_eq!(non_empty_slices(&a.value), a.model.addresses(), "hasArray && !isReadOnly");
+        assert_eq!(non_empty_slices(&a.value), a.model.addresses(), "backing slice identity");
         assert!(a.value.as_non_empty_byte_slices().all(|bb| !bb.is_empty()), "hasRemaining");
       });
       check("behave as expected when asByteBuffersUnsafe (3)", |input| {
         let a = input.byte_string();
         assert_eq!(
           a.value.as_non_empty_byte_slices().count(),
-          a.value.as_byte_slices().filter(|bb| !bb.is_empty()).count()
+          a.value.as_byte_slices().filter(|bb| !bb.is_empty()).count(),
+          "non-empty slice count",
         );
       });
     }

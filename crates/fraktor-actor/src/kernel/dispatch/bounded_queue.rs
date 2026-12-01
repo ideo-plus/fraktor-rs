@@ -58,6 +58,25 @@ impl MessageQueue for BoundedQueue {
     })
   }
 
+  fn enqueue_first(&self, envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {
+    let capacity = self.capacity;
+    self.envelopes.with(|queue| {
+      let mut refused = Vec::new();
+      for envelope in envelopes.into_iter().rev() {
+        if queue.len() < capacity {
+          queue.push_front(envelope);
+        } else {
+          refused.push(envelope);
+        }
+      }
+      if refused.is_empty() {
+        Ok(())
+      } else {
+        Err(refused)
+      }
+    })
+  }
+
   fn dequeue(&self) -> Option<Envelope> {
     self.envelopes.with(VecDeque::pop_front)
   }

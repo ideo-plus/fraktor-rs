@@ -432,6 +432,45 @@ fn an_envelope_is_dropped_outside_the_gate_when_the_priority_function_panics() {
   assert!(!mailbox.has_messages());
 }
 
+#[test]
+fn send_first_schedules_mailbox_on_partial_bounded_enqueue_and_skips_when_all_refused() {
+  let manual = Arc::new(crate::kernel::dispatch::ManualExecutor::new(0, None, &CheckedLocks));
+  let queue = Arc::new(crate::kernel::dispatch::BoundedQueue::new(2, &CheckedLocks));
+  let mailbox = Arc::new(Mailbox::for_actor(
+    queue,
+    RunLimits::new(Throughput::new(5)),
+    &CheckedLocks,
+    Arc::downgrade(&manual),
+    Mailbox::<Keeper>::recording_refused_route(),
+  ));
+  mailbox.put_back_cell(std::boxed::Box::new(Keeper::default()));
+  assert!(mailbox.enqueue(envelope(10)).is_ok());
+  assert!(manual.pop().is_none(), "enqueue alone does not schedule the mailbox");
+
+  let refused =
+    Mailbox::send_first(&mailbox, std::vec![envelope(1), envelope(2)]).expect_err("partial enqueue returns victims");
+  assert_eq!(refused.iter().map(number).collect::<Vec<_>>(), [1]);
+  assert!(manual.pop().is_some(), "partial send_first must schedule the mailbox");
+  assert_eq!(mailbox.queue.drain().iter().map(number).collect::<Vec<_>>(), [2, 10]);
+
+  let manual_full = Arc::new(crate::kernel::dispatch::ManualExecutor::new(0, None, &CheckedLocks));
+  let queue_full = Arc::new(crate::kernel::dispatch::BoundedQueue::new(1, &CheckedLocks));
+  let mailbox_full = Arc::new(Mailbox::for_actor(
+    queue_full,
+    RunLimits::new(Throughput::new(5)),
+    &CheckedLocks,
+    Arc::downgrade(&manual_full),
+    Mailbox::<Keeper>::recording_refused_route(),
+  ));
+  mailbox_full.put_back_cell(std::boxed::Box::new(Keeper::default()));
+  assert!(mailbox_full.enqueue(envelope(10)).is_ok());
+
+  let refused_all =
+    Mailbox::send_first(&mailbox_full, std::vec![envelope(1), envelope(2)]).expect_err("full queue refuses all");
+  assert_eq!(refused_all.iter().map(number).collect::<Vec<_>>(), [2, 1]);
+  assert!(manual_full.pop().is_none(), "send_first must not schedule when nothing was enqueued");
+}
+
 // The ways the tests make and read a mailbox. A mailbox of an actor is made
 // with `Mailbox::for_actor`, which names its dispatcher.
 impl<C: MailboxCell> Mailbox<C> {

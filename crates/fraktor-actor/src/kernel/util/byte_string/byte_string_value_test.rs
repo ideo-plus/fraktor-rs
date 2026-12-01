@@ -302,7 +302,7 @@ fn get_of_the_length_is_none() {
 fn the_slices_of_an_empty_value() {
   let empty = ByteString::empty();
   let all: Vec<&[u8]> = empty.as_byte_slices().collect();
-  assert_eq!(all, vec![&[][..]]);
+  assert_eq!(all, vec![&b""[..]]);
   assert_eq!(empty.as_non_empty_byte_slices().count(), 0);
 }
 

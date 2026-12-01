@@ -56,14 +56,25 @@ fn restart_on_exception(_child: &ActorRef, _failure: FailureKind) -> Directive {
   Directive::Restart
 }
 
+/// Maps a failure kind to the directive of Pekko's `defaultDecider`.
+fn default_directive(failure: FailureKind) -> Directive {
+  match failure {
+    | FailureKind::MessageHandling => Directive::Restart,
+    | FailureKind::Initialization | FailureKind::Killed | FailureKind::DeathPact | FailureKind::PostRestart => {
+      Directive::Stop
+    },
+  }
+}
+
 /// How a parent handles a child that fails.
 ///
 /// Mirrors `org.apache.pekko.actor.SupervisorStrategy` for the strategies that
 /// the ported tests need:
 ///
 /// - `default_strategy`, which restarts every failed child without a limit but stops it when the
-///   failure is an initialization failure or a `Kill`, as the default decider does for
-///   `ActorInitializationException` and `ActorKilledException`, and `stopping_strategy`, which
+///   failure is an initialization failure, a `Kill`, an unhandled `Terminated`, or a failed
+///   restart, as the default decider does for `ActorInitializationException`,
+///   `ActorKilledException`, and `DeathPactException`, and `stopping_strategy`, which
 ///   stops it, as the test probe uses them;
 /// - `one_for_one`, which restarts a failed child until its retry count runs out and then stops it;
 /// - `one_for_one_restarting_initialization_failures`, which applies the same count to a child that
@@ -134,6 +145,15 @@ enum Policy {
 }
 
 impl SupervisorStrategy {
+  /// Decides a failure according to Pekko's `SupervisorStrategy.defaultDecider`.
+  ///
+  /// Stops on [`FailureKind::Initialization`], [`FailureKind::Killed`],
+  /// [`FailureKind::DeathPact`], and [`FailureKind::PostRestart`], and restarts
+  /// on [`FailureKind::MessageHandling`].
+  pub fn default_decider(_child: &ActorRef, failure: FailureKind) -> Directive {
+    default_directive(failure)
+  }
+
   /// Returns the strategy that restarts a failed child, corresponding to
   /// `SupervisorStrategy.defaultStrategy`.
   pub fn default_strategy() -> Self {
@@ -312,10 +332,7 @@ impl SupervisorStrategy {
   /// allowed while the result does not exceed the maximum.
   pub(crate) fn decide(&self, restart_count: u32, failure: FailureKind) -> Directive {
     match self.policy {
-      | Policy::RestartAlways => match failure {
-        | FailureKind::MessageHandling => Directive::Restart,
-        | FailureKind::Initialization | FailureKind::Killed | FailureKind::PostRestart => Directive::Stop,
-      },
+      | Policy::RestartAlways => default_directive(failure),
       | Policy::StopAlways => Directive::Stop,
       | Policy::AllForOne { .. } => match failure {
         | FailureKind::PostRestart => Directive::Stop,
