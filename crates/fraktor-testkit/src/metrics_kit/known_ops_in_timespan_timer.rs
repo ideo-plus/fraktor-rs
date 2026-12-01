@@ -20,6 +20,10 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+#[path = "known_ops_in_timespan_timer_test.rs"]
+mod tests;
+
 /// The state the clones of a [`KnownOpsInTimespanTimer`] share.
 struct TimerState {
   started_at: Instant,
