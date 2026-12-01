@@ -1915,7 +1915,8 @@ fn issue368_r1_fsm_state_stop_terminates_without_transition_or_listener() {
 
 #[test]
 fn issue368_r2_stop_with_reason_and_data_and_using_stop_without_transition() {
-  let cases: [(&str, fn() -> FsmState<u8, u32>); 5] = [
+  type StopCase = (&'static str, fn() -> FsmState<u8, u32>);
+  let cases: [StopCase; 5] = [
     ("normal", || FsmState::stop_with_reason(FsmStopReason::Normal)),
     ("shutdown", || FsmState::stop_with_reason(FsmStopReason::Shutdown)),
     ("failure", || FsmState::stop_with_reason(FsmStopReason::failure("boom"))),

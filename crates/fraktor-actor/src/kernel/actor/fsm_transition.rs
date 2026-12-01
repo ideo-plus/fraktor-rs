@@ -14,13 +14,16 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The move to the next state, and the notices that report it.
+//! The move to the next state, the notices that report it, and the stop
+//! that ends the machine.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::fsm::Fsm;
 use super::fsm::TransitionHandler;
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor::FsmView;
 use crate::kernel::actor::Transition;
 use crate::kernel::actor_ref::ActorRef;
@@ -31,6 +34,61 @@ where
   S: Clone + PartialEq + Send + Sync + 'static,
   D: Send + 'static,
 {
+  /// Ends the machine's timers as Pekko's `terminate` does: it works
+  /// only while no stop reason is recorded. It records the reason,
+  /// cancels every named timer (the live table, the executor's rows,
+  /// and the test handle's records) and the state timer's executor
+  /// row, and keeps the state and data the stopping state carries. The
+  /// state timer's slot itself is left as it stands, as Pekko cancels
+  /// `timeoutFuture` without setting it back to `None`, and the state
+  /// generation does not advance.
+  pub(super) fn terminate(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    target: Option<S>,
+    data: Option<D>,
+    reason: FsmStopReason,
+  ) {
+    if self.stop_reason.is_some() {
+      return;
+    }
+    self.stop_reason = Some(reason);
+    let names: Vec<String> = self.timer_state.lock().timers.iter().map(|(name, _)| name.clone()).collect();
+    self.timer_state.lock().timers.clear();
+    for name in &names {
+      context.cancel_fsm_named_timer(name, self.instance_id);
+      #[cfg(feature = "test-support")]
+      if let Some(handle) = &self.handle {
+        handle.remove_timer_record(name);
+      }
+    }
+    context.cancel_fsm_state_timer();
+    // Pekko's `terminate` ends with `currentState = nextState`, so the
+    // reason and, when the stopping state names one, the new state name
+    // and data are what the machine keeps. A `stay`-based stop names
+    // neither and keeps the pair that already stands.
+    let next_name = match target {
+      | Some(target) => target,
+      | None => match self.current.as_ref() {
+        | Some((name, _)) => name.clone(),
+        | None => return,
+      },
+    };
+    let next_data = match data {
+      | Some(data) => Some(data),
+      | None => self.current.take().map(|(_, data)| data),
+    };
+    if let Some(next_data) = next_data {
+      self.current = Some((next_name, next_data));
+      #[cfg(feature = "test-support")]
+      if let Some(handle) = &self.handle {
+        if let Some((state, data)) = self.current.as_ref() {
+          handle.write_snapshot(state, data);
+        }
+      }
+    }
+  }
+
   /// Moves to `next`, telling the handlers when Pekko's `makeTransition` would.
   ///
   /// A `goto` into a state with no state function keeps the current state and
@@ -104,7 +162,7 @@ where
     // A transition that takes place clears the stop reason, as
     // Pekko's `makeTransition` replaces `currentState` with a state
     // that carries no reason.
-    self.stop_reason_recorded = false;
+    self.stop_reason = None;
     #[cfg(feature = "test-support")]
     if let (Some(handle), Some((state, data))) = (&self.handle, &self.current) {
       handle.write_snapshot(state, data);

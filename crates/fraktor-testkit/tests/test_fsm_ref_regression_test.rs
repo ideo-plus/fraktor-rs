@@ -1712,7 +1712,11 @@ fn issue368_r8_set_state_with_stop_reason_ignores_over_limit_timeout_and_missing
   world.settle();
 
   assert!(world.system.is_actor_terminated(&world.fsm.actor_ref()));
-  assert_eq!(world.transitions(), vec!["T 1->1"]);
+  // `initialize()` reports `1->1` once and the setup `set_state` reports it
+  // again: Pekko's `State.notifies` is true for the state `TestFSMRef.setState`
+  // builds. `a_restarted_machine_reads_its_state_timer_as_inactive` pins the
+  // same count. The stop that follows reports nothing more.
+  assert_eq!(world.transitions(), vec!["T 1->1", "T 1->1"]);
 
   world.clock.advance(Duration::from_secs(1));
   world.settle();

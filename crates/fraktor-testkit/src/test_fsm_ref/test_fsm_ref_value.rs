@@ -32,7 +32,7 @@ use fraktor_actor::kernel::actor::test_support::FsmTimerKind;
 // syn-check: allow(tests-location) -- the test module reads FSM_TIMER_MAX_DELAY through this module.
 #[cfg(test)]
 use fraktor_actor::kernel::actor::FSM_TIMER_MAX_DELAY;
-use fraktor_actor::kernel::actor::{scheduler_check_max_delay, ActorCreationError, Fsm, Props};
+use fraktor_actor::kernel::actor::{scheduler_check_max_delay, ActorCreationError, Fsm, FsmStopReason, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::actor_system::WeakActorSystem;
@@ -378,9 +378,43 @@ where
   /// nanoseconds, do not panic, as the original arms nothing and
   /// selects no default on those paths.
   pub fn set_state(&self, state_name: Option<S>, state_data: Option<D>, timeout: Option<Duration>) {
+    self.set_state_with_stop_reason(state_name, state_data, timeout, None);
+  }
+
+  /// Moves the machine to `state_name` with `state_data`, like
+  /// [`set_state`](Self::set_state), and stops it with `stop_reason` when
+  /// one is given.
+  ///
+  /// Mirrors `TestFSMRef.setState(..., stopReason)`. A stop reason takes
+  /// the machine through Pekko's `applyState` on a state that carries it:
+  /// the move is not reported to the transition handlers or the
+  /// listeners, the machine records the reason and ends its timers, and
+  /// this call returns normally rather than failing on the stop it
+  /// caused. Even a `timeout` over `FSM_TIMER_MAX_DELAY` and a
+  /// `state_name` with no state function do not panic on that path,
+  /// because `makeTransition` and the state timer are not reached. Later
+  /// calls on the handle panic with `underlying actor is terminated`, as
+  /// Pekko's `underlyingActor` does once the machine has stopped.
+  ///
+  /// # Panics
+  ///
+  /// Panics with `underlying actor is terminated` once the machine has
+  /// stopped, with the handler failure's message when the machine's
+  /// handlers fail during the move, and after the default timeout when
+  /// what was sent to the machine before the call has not been processed
+  /// in time. Without a `stop_reason`, it also panics as
+  /// [`set_state`](Self::set_state) does when the selected timeout is
+  /// over the limit.
+  pub fn set_state_with_stop_reason(
+    &self,
+    state_name: Option<S>,
+    state_data: Option<D>,
+    timeout: Option<Duration>,
+    stop_reason: Option<FsmStopReason>,
+  ) {
     self.check_not_terminated();
     let system = self.system.clone();
-    let result = self.handle.set_state_on_caller(&self.system, state_name, state_data, timeout, |probe| {
+    let result = self.handle.set_state_on_caller(&self.system, state_name, state_data, timeout, stop_reason, |probe| {
       let started = Instant::now();
       while !probe() && !self.actor_gone() {
         if started.elapsed() > PROBE_TIMEOUT {

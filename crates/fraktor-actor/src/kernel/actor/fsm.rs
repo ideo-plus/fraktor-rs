@@ -48,6 +48,7 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::CurrentState;
 use crate::kernel::actor::FsmState;
+use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor::FsmTimeout;
 use crate::kernel::actor::FsmTimerMark;
 use crate::kernel::actor::FsmView;
@@ -140,7 +141,7 @@ pub struct Fsm<S, D> {
   pub(super) timer_state: Arc<spin::Mutex<FsmTimerState>>,
   pub(super) instance_id: u64,
   pub(super) state_generation: u64,
-  pub(super) stop_reason_recorded: bool,
+  pub(super) stop_reason: Option<FsmStopReason>,
   state_display: Option<fn(&S) -> String>,
   #[cfg(feature = "test-support")]
   pub(super) handle: Option<FsmHandle<S, D>>,
@@ -168,7 +169,7 @@ where
       timer_state: Arc::new(spin::Mutex::new(FsmTimerState::new())),
       instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
       state_generation: 0,
-      stop_reason_recorded: false,
+      stop_reason: None,
       state_display: None,
       #[cfg(feature = "test-support")]
       handle: None,
@@ -402,28 +403,11 @@ where
     }
   }
 
-  /// Ends the machine's timers as Pekko's `terminate` does: it works
-  /// only while no stop reason is recorded. It records the reason,
-  /// cancels every named timer (the live table, the executor's rows,
-  /// and the test handle's records) and the state timer's executor
-  /// row. The state timer's slot itself is left as it stands, as
-  /// Pekko cancels `timeoutFuture` without setting it back to `None`,
-  /// and the state generation does not advance.
-  fn terminate(&mut self, context: &mut ActorContext<'_>) {
-    if self.stop_reason_recorded {
-      return;
-    }
-    self.stop_reason_recorded = true;
-    let names: Vec<String> = self.timer_state.lock().timers.iter().map(|(name, _)| name.clone()).collect();
-    self.timer_state.lock().timers.clear();
-    for name in &names {
-      context.cancel_fsm_named_timer(name, self.instance_id);
-      #[cfg(feature = "test-support")]
-      if let Some(handle) = &self.handle {
-        handle.remove_timer_record(name);
-      }
-    }
-    context.cancel_fsm_state_timer();
+  /// Builds the reason a move into a state with no state function
+  /// records, as Pekko's `makeTransition` records
+  /// `Failure("Next state %s does not exist")` through `terminate`.
+  fn missing_state_reason(&self, state: &S) -> FsmStopReason {
+    FsmStopReason::failure(alloc::format!("Next state {} does not exist", self.state_text(state)))
   }
 
   /// Applies one answered state: flushes the timer operations, runs
@@ -438,20 +422,41 @@ where
   /// `for_max` finite duration arms for that long, `for_max` infinite
   /// arms nothing, and without an override the timeout the entered
   /// state was registered with arms, if it has one.
+  ///
+  /// A state that carries a stop reason takes Pekko's `applyState` path
+  /// instead: the flush that follows the handler runs once, the replies
+  /// are sent to the event's sender in the order they were recorded, and
+  /// `terminate` records the reason and ends the timers. `makeTransition`
+  /// does not run, so no transition handler, listener, state timer, or
+  /// over-limit check is reached, and the actor is then asked to stop.
   fn apply_next(
     &mut self,
     context: &mut ActorContext<'_>,
     next: FsmState<S, D>,
     sender: ActorRef,
   ) -> Option<UnhandledChange<S, D>> {
-    let (target, data, replies, timeout, unhandled) = next.into_parts();
+    let (target, data, replies, timeout, stop_reason, unhandled) = next.into_parts();
     self.flush_timer_ops(context);
-    let moved = self.make_transition(context, target, data, replies, sender);
+    if let Some(reason) = stop_reason {
+      let self_ref = context.self_ref();
+      for reply in replies {
+        context.tell_message(&sender, reply, self_ref.clone());
+      }
+      self.terminate(context, target, data, reason);
+      let self_ref = context.self_ref();
+      context.stop(&self_ref);
+      return unhandled;
+    }
+    let moved = self.make_transition(context, target.clone(), data, replies, sender);
     self.flush_timer_ops(context);
     if !moved {
       // A move into a state that does not exist runs the original's
-      // `terminate` on that path.
-      self.terminate(context);
+      // `terminate(stay().withStopReason(Failure(...)))` on that path.
+      let reason = match target.as_ref() {
+        | Some(target) => self.missing_state_reason(target),
+        | None => FsmStopReason::Normal,
+      };
+      self.terminate(context, None, None, reason);
       return unhandled;
     }
     let selected = match timeout {
@@ -541,7 +546,7 @@ where
           // not, and a change the second answer carries replaces the
           // first answer's as the one that takes effect.
           if let Some(second) = guard.fsm.apply_event(guard.context, event) {
-            let (_, _, _, _, unhandled) = second.into_parts();
+            let (_, _, _, _, _, unhandled) = second.into_parts();
             if unhandled.is_some() {
               final_change = unhandled;
             }
@@ -695,6 +700,7 @@ where
         self.cancel_state_timer_with_context(context);
         let target = state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
         let data = data.as_ref().and_then(|slot| slot.lock().take());
+        let missing_reason = target.as_ref().map(|target| self.missing_state_reason(target));
         let mut applied = false;
         let mut had_target = false;
         if let Some(target) = target {
@@ -723,7 +729,8 @@ where
         } else if had_target {
           // A move into a state with no state function runs
           // `terminate`, as a move from inside the machine does.
-          self.terminate(context);
+          let reason = missing_reason.unwrap_or(FsmStopReason::Normal);
+          self.terminate(context, None, None, reason);
         }
         self.note_processed(*sequence);
       },
@@ -821,6 +828,13 @@ where
   /// in that reply instead, and a move into a state with no state
   /// function terminates the machine and still counts as processed,
   /// with no over-limit report and no default lookup.
+  ///
+  /// A request that names a stop reason takes Pekko's `applyState` path
+  /// instead: `terminate` records the reason and ends the timers, the
+  /// actor is asked to stop, and the caller is told the stop was carried
+  /// out through [`SyncSetStateReply::Stopped`]. `makeTransition`, the
+  /// state timer, and the over-limit check are not reached, so the call
+  /// itself returns normally and the stop surfaces only to later calls.
   #[cfg(feature = "test-support")]
   fn handle_sync_set_state(&mut self, context: &mut ActorContext<'_>, request: &SyncSetState<S, D>) {
     let tick_duration = context.scheduler_tick_duration();
@@ -829,6 +843,14 @@ where
       return;
     };
     let data = request.data.as_ref().and_then(|slot| slot.lock().take());
+    if let Some(reason) = request.stop_reason.clone() {
+      self.terminate(context, Some(target), data, reason);
+      let self_ref = context.self_ref();
+      context.stop(&self_ref);
+      *request.reply.lock() = SyncSetStateReply::Stopped;
+      return;
+    }
+    let missing_reason = self.missing_state_reason(&target);
     let sender = context.sender();
     let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
     let applied = guard.fsm.make_transition(guard.context, Some(target), data, Vec::new(), sender);
@@ -866,7 +888,7 @@ where
       };
       *request.reply.lock() = SyncSetStateReply::Processed(over);
     } else {
-      self.terminate(context);
+      self.terminate(context, None, None, missing_reason);
       *request.reply.lock() = SyncSetStateReply::Processed(None);
     }
   }
@@ -903,6 +925,7 @@ where
     self.initial_transition_done = true;
     if self.initialized {
       let initial = self.current.as_ref().map(|(state, _)| state.clone());
+      let missing_reason = initial.as_ref().map(|state| self.missing_state_reason(state));
       let sender = context.self_ref();
       // The guard flushes the timer operations the transition queued
       // if a handler panics, so a candidate that fails here keeps the
@@ -929,7 +952,8 @@ where
         // `terminate`, as `initialize()` goes through `makeTransition`
         // in the original. No timer stands yet, so only the stop
         // reason changes.
-        self.terminate(context);
+        let reason = missing_reason.unwrap_or(FsmStopReason::Normal);
+        self.terminate(context, None, None, reason);
       }
     }
   }
@@ -1046,7 +1070,7 @@ where
     // stopped actor. The plain `post_stop` cleanup runs as well, so a
     // stop through either hook leaves the same state behind.
     self.flush_timer_ops(context);
-    self.terminate(context);
+    self.terminate(context, None, None, FsmStopReason::Shutdown);
     self.post_stop();
   }
 
