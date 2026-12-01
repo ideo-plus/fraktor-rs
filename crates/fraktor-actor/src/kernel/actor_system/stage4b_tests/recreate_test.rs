@@ -294,24 +294,29 @@ fn a_child_created_in_the_new_instances_post_restart_does_not_take_the_answered_
 
 // ----- children a child-terminated hook starts (design section 11.13.6)
 
-/// Starts `x` in `pre_start`, stops it in `pre_restart`, and starts `y` from
-/// the child-terminated hook, which runs while the restart waits for `x`.
+/// Starts `x1` and `x2` in `pre_start`, stops both in `pre_restart`, and starts
+/// `y` from the child-terminated hook. The hook runs once for each termination
+/// notice while the restart waits; only the first notice, after which one
+/// stopped child is still dying, starts `y`.
 struct StartsChildFromTheHook {
   log: Log,
-  child: Arc<Mutex<Option<ActorRef>>>,
+  children: Arc<Mutex<Vec<ActorRef>>>,
   strategy: SupervisorStrategy,
 }
 
 impl Actor for StartsChildFromTheHook {
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-    let x = context.actor_of(worker("x", &self.log), "x").expect("the parent takes `x`");
-    *self.child.lock().unwrap() = Some(x);
+    for name in ["x1", "x2"] {
+      let x = context.actor_of(worker(name, &self.log), name).expect("the parent takes its child");
+      self.children.lock().unwrap().push(x);
+    }
   }
 
   fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
-    if let Some(x) = self.child.lock().unwrap().take() {
-      context.stop(&x);
+    let stopped = self.children.lock().unwrap().clone();
+    for x in &stopped {
+      context.stop(x);
     }
   }
 
@@ -334,51 +339,82 @@ impl Actor for StartsChildFromTheHook {
 fn a_child_created_in_the_child_terminated_hook_is_restarted_with_the_survivors() {
   // Design 11.13.6, the second half's item 1 ("待つ間に作られた子は含む"),
   // 11.13.7 (a child created under a suspended parent inherits the parent's
-  // suspend count), and 11.13.18 item 9.4: the hook that runs for the child
-  // the parent stopped in `pre_restart` starts `y` while the restart waits.
-  // Pekko v2.0.0's `finishRecreate` takes the survivors when the wait has
-  // ended (`dungeon/FaultHandling.scala:280`), so `y` is among them and the
-  // second half restarts it (`:293-294`); the `Recreate` answers the
-  // `Suspend` `y` inherited, and `y` handles a normal message afterwards.
+  // suspend count), and 11.13.18 item 9.4: the parent stops `x1` and `x2` in
+  // `pre_restart`, and the hook runs for each termination notice while the
+  // restart waits. The first notice leaves one stopped child dying, so the
+  // parent still waits in `Recreation` there, and the hook starts `y` then;
+  // the second notice ends that wait and starts nothing. Pekko v2.0.0's
+  // `finishRecreate` takes the survivors when the wait has ended
+  // (`dungeon/FaultHandling.scala:280`), so `y` is among them and the second
+  // half restarts it (`:293-294`); the `Recreate` answers the `Suspend` `y`
+  // inherited, and `y` handles a normal message afterwards.
   let log = new_log();
-  let child = Arc::new(Mutex::new(None));
+  let children = Arc::new(Mutex::new(Vec::new()));
   let hook_runs = Arc::new(AtomicUsize::new(0));
+  let notices: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
+  let created_on: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
   let mut system = with_catcher("Stage4bCreatedInHook");
   let guardian = system.actor_of(parent("guardian", &log, SupervisorStrategy::default_strategy()));
-  let created = Arc::new(Mutex::new(None));
+  let created: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
   let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated({
     let log = Arc::clone(&log);
     let created = Arc::clone(&created);
     let hook_runs = Arc::clone(&hook_runs);
-    move |context: &mut ActorContext<'_>, _child: &ActorRef, _siblings: &[ActorRef]| {
-      hook_runs.fetch_add(1, Ordering::SeqCst);
-      let made = context.actor_of(worker("y", &log), "y").expect("the hook takes `y`");
-      *created.lock().unwrap() = Some(made);
+    let notices = Arc::clone(&notices);
+    let created_on = Arc::clone(&created_on);
+    move |context: &mut ActorContext<'_>, child: &ActorRef, _siblings: &[ActorRef]| {
+      let run = hook_runs.fetch_add(1, Ordering::SeqCst) + 1;
+      notices.lock().unwrap().push(child.clone());
+      if run == 1 {
+        let made = context.actor_of(worker("y", &log), "y").expect("the hook takes `y`");
+        *created.lock().unwrap() = Some(made);
+        *created_on.lock().unwrap() = Some(run);
+      }
     }
   });
   let failing = system.downgrade().spawn_child(
     &guardian,
     Props::new({
       let log = Arc::clone(&log);
-      let child = Arc::clone(&child);
+      let children = Arc::clone(&children);
       let strategy = strategy.clone();
-      move || StartsChildFromTheHook { log: Arc::clone(&log), child: Arc::clone(&child), strategy: strategy.clone() }
+      move || StartsChildFromTheHook {
+        log: Arc::clone(&log),
+        children: Arc::clone(&children),
+        strategy: strategy.clone(),
+      }
     }),
     Some("parent"),
     SupervisorStrategy::one_for_one(3),
   );
   system.run_until_idle();
+  let stopped = children.lock().unwrap().clone();
+  assert_eq!(stopped.len(), 2, "the parent did not start its two children");
   log.lock().unwrap().clear();
 
   // The parent fails, and the guardian restarts it. Its `pre_restart` stops
-  // `x`; the hook for that one termination notice starts `y` while the
-  // restart waits, and the hook runs once.
+  // `x1` and `x2`; the hook runs once for each termination notice, and only
+  // the first starts `y`.
   failing.tell("boom", guardian.clone());
   system.run_until_idle();
   let seen = entries(&log);
-  assert_eq!(hook_runs.load(Ordering::SeqCst), 1, "the child-terminated hook did not run once: {seen:?}");
+  assert_eq!(hook_runs.load(Ordering::SeqCst), 2, "the child-terminated hook did not run twice: {seen:?}");
+  let noticed = notices.lock().unwrap().clone();
+  assert_eq!(noticed.len(), 2, "the child-terminated hook did not receive both termination notices: {seen:?}");
+  for child in &stopped {
+    assert!(noticed.contains(child), "the hook did not receive the notice of `{}`: {seen:?}", child.path().name());
+  }
+  for child in &noticed {
+    assert!(
+      stopped.contains(child),
+      "the hook received a notice of `{}`, which was not a stopped child: {seen:?}",
+      child.path().name()
+    );
+  }
+  assert_eq!(*created_on.lock().unwrap(), Some(1), "the hook did not create `y` on the first notice alone: {seen:?}");
   assert_eq!(counted(&log, "parent:post_restart"), 1, "the parent did not restart: {seen:?}");
   let y = created.lock().unwrap().clone().expect("the hook created `y`");
+  assert_eq!(counted(&log, "y:pre_start"), 1, "the hook created `y` more than once: {seen:?}");
   assert_eq!(counted(&log, "y:post_restart"), 1, "the second half did not restart `y`: {seen:?}");
   assert!(
     position(&seen, "parent:post_restart") < position(&seen, "y:post_restart"),

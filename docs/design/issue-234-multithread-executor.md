@@ -2698,8 +2698,8 @@ Quint の `failActor`（`actor_termination.qnt:370-379`）も同じ形である�
 
 **65c9ee1 の本番は、ここが原典と違っていた**（PR #300 のマージの前の読みの 2。main からの退行）：`handle_invoke_failure` が
 記録済みの張本人を読み、2 度目の失敗でも前の張本人の子を外していたため、c の suspend は 1 つのまま 2 通の `Recreate` を受け、
-2 通目は suspend されていない c に届いた。`8a5edf3`（#365、#254 の追補）で原典どおりに直した：外すのは、この回で張本人を
-記録したときだけである。既存試験 `a_second_failure_while_failed_suspends_the_first_perpetrator_too`
+2 通目は suspend されていない c に届いた。PR #300（squash `ff3b742`）でマージ済みの本番修正で原典どおりに直した：外すのは、
+この回で張本人を記録したときだけである。既存試験 `a_second_failure_while_failed_suspends_the_first_perpetrator_too`
 （`stage4b_tests/recreate_test.rs`）が、c の 2 つの suspend が p の 2 回の再起動の `Recreate` と 1 つずつ対になり、c が
 2 通目の `Recreate` まで通常のメッセージを取らず、最後に `m` と `ping` を処理することを確かめる。テストは 11.13.18 の 9。
 
@@ -3085,12 +3085,13 @@ suspend の数だけ `Suspend` を受ける（`dungeon/Children.scala:340-347`�
 **65c9ee1 の本番は、ここが原典と違っていた**（PR #300 のマージの前の読みの 1。main からの退行）：`fault_recreate` が控え
 （`pending_survivors`）を `pre_restart` の**前**に取り、`finish_recreate` は控えだけに `Recreate` を送っていた。待つ間の子は
 `spawn_at` で控えに足していたが、`pre_restart` で作った子は控えに入らず、親の後半の `Recreate` を受けないまま、生成のときに
-受けた `Suspend` が解かれなかった（読みの実測：`late:pre_start` のあとに `late:ping` が来ない。main は来る）。`8a5edf3`
-（#365、#254 の追補）で原典どおりに直した：`fault_recreate` の `pending_survivors` と `spawn_at` の追加の控えを消し、
-`finish_recreate` が後半の始めに親の表の子のすべてから控えを取る。既存試験
+受けた `Suspend` が解かれなかった（読みの実測：`late:pre_start` のあとに `late:ping` が来ない。main は来る）。
+PR #300（squash `ff3b742`）でマージ済みの本番修正で原典どおりに直した：`fault_recreate` の `pending_survivors` と
+`spawn_at` の追加の控えを消し、`finish_recreate` が後半の始めに親の表の子のすべてから控えを取る。既存試験
 `a_child_created_under_a_suspended_parent_receives_the_parents_suspend`（`stage4b_tests.rs`）が `pre_restart` で作った子の
 再起動と `late:ping` を、今回足した `a_child_created_in_the_new_instances_post_restart_does_not_take_the_answered_suspend`
-（`stage4b_tests/recreate_test.rs`）が、控えを取る前に suspend を解く順（後半の 2 が 3 より前）を確かめる。テストは 11.13.18 の 9。
+（`stage4b_tests/recreate_test.rs`）が、新しいインスタンスを作る前に suspend を解く順（後半の 2 が 3 より前）を確かめる。
+テストは 11.13.18 の 9。
 
 **3 が失敗したとき**（振る舞いを作る recipe か `post_restart` の panic）：段 4b は、今と同じくアクターを止める（11.13.15。原典どおり
 親の判断にするのは #301）。手順は次のとおりで、4 は行わない。
