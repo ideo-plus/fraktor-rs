@@ -4149,6 +4149,16 @@ impl SharedTables {
     Ok(self_ref)
   }
 
+  /// Ensures `parent` has a parent table entry before its constructor runs so
+  /// `ActorContext::actor_of` can create children during construction.
+  pub(crate) fn ensure_parent_entry(&self, parent: ActorRef) {
+    self.inner.with(|s| {
+      if s.parent_entry(&parent).is_none() {
+        s.insert_parent_entry(ParentEntry::new(parent, SupervisorStrategy::default_strategy()));
+      }
+    });
+  }
+
   /// Records the strategy `parent` applies to the children it starts.
   pub(crate) fn register_parent_strategy(&self, parent: ActorRef, strategy: SupervisorStrategy) {
     self.require_restart_clock(&strategy);
