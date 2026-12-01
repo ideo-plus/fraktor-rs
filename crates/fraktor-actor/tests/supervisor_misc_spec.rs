@@ -355,10 +355,13 @@ struct SupervisorMiscSpecCase {
 impl SupervisorMiscSpecCase {
   fn new() -> Self {
     Self {
-      fraktor_spec: FraktorSpec::with_dispatchers(SPEC_SYSTEM_NAME, vec![
-        DispatcherConfig { id: PINNED_DISPATCHER.to_string(), kind: DispatcherKind::Pinned },
-        DispatcherConfig { id: TEST_DISPATCHER.to_string(), kind: DispatcherKind::Default },
-      ]),
+      fraktor_spec: FraktorSpec::with_dispatchers(
+        SPEC_SYSTEM_NAME,
+        vec![
+          DispatcherConfig { id: PINNED_DISPATCHER.to_string(), kind: DispatcherKind::Pinned },
+          DispatcherConfig { id: TEST_DISPATCHER.to_string(), kind: DispatcherKind::Default },
+        ],
+      ),
     }
   }
 

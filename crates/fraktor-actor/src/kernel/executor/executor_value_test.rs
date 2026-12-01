@@ -2060,6 +2060,7 @@ mod stage4a {
   use crate::adaptor::UnwindCatcher;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
+  use crate::kernel::actor::ActorCreationError;
   use crate::kernel::actor::AllDeadLetters;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::InvalidActorNameException;
@@ -3679,7 +3680,7 @@ mod stage4a {
   type Target = Arc<Mutex<Option<ActorRef>>>;
 
   // The errors the respawn of a `post_restart` was refused with.
-  type Refusals = Arc<Mutex<Vec<InvalidActorNameException>>>;
+  type Refusals = Arc<Mutex<Vec<ActorCreationError>>>;
 
   // One of `g`, `x`, `s` and `y`. Records its hooks as `label:hook`. Its
   // `pre_restart` keeps the children unless `stops_children_on_restart`, and
@@ -3983,7 +3984,7 @@ mod stage4a {
     assert_eq!(count(&log, "g:respawn x refused"), 1, "{log:?}");
     assert_eq!(
       *family.refusals.lock().unwrap(),
-      [InvalidActorNameException::name_taken("x")],
+      [ActorCreationError::InvalidName(InvalidActorNameException::name_taken("x"))],
       "`x` was refused for another reason than its name being held"
     );
     assert_g_did_not_wait_for_x(&family, &log);

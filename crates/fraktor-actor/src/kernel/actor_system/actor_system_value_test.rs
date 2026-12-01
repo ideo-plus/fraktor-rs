@@ -2005,7 +2005,7 @@ fn a_panicking_decider_on_a_kill_stops_the_supervisor_and_tells_the_watcher() {
 /// after the supervising actor restarts.
 struct StartsKidUnderPanickingDecider {
   restarts: Arc<AtomicUsize>,
-  started: Arc<Mutex<Vec<Result<ActorRef, crate::kernel::actor::InvalidActorNameException>>>>,
+  started: Arc<Mutex<Vec<Result<ActorRef, crate::kernel::actor::ActorCreationError>>>>,
   kid: Arc<Mutex<Option<ActorRef>>>,
 }
 
