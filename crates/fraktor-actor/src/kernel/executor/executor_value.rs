@@ -426,7 +426,13 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
   /// Restart must not run the default `post_stop`, which would unsubscribe
   /// the listener, so both restart hooks are empty as in Pekko
   /// (`DeadLetterListener.scala:62-67`).
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
 
@@ -4015,10 +4021,7 @@ impl Executor {
     if message.is::<Kill>() {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
-      cell.set_failed_message(Some(FailedMessage {
-        sender: sender.clone(),
-        message_type: core::any::type_name::<Kill>(),
-      }));
+      cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message }));
       let failure = Failure {
         child: cell.self_ref(),
         kind: FailureKind::Killed,
@@ -4045,7 +4048,7 @@ impl Executor {
     let timeout_before = self.receive_timeout_before(key, influences);
     let catcher = self.catcher.clone();
     self.running.push(key);
-    let message_type = message.payload_type_name();
+    let failed_payload = message.clone();
     let (outcome, sender) = cell.receive(self, message, sender, catcher.as_deref());
     self.exit_frame();
     self.receive_timeout_after(key, influences, timeout_before);
@@ -4053,7 +4056,7 @@ impl Executor {
     match outcome {
       | RunOutcome::Completed => Next::Continue,
       | RunOutcome::Failed { message, cause_type } => {
-        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message_type }));
+        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message: failed_payload }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if self.actors.get(&key).is_some_and(|entry| !entry.deferred_replies.is_empty()) {
@@ -4864,7 +4867,7 @@ impl Executor {
     let self_ref = cell.self_ref();
     cell.set_failed_message(Some(FailedMessage {
       sender: failure.child.clone(),
-      message_type: core::any::type_name::<Failure>(),
+      message: Message::new(failure.clone()),
     }));
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
@@ -5381,14 +5384,17 @@ impl Executor {
     let mut old_stack = cell.take_stack();
     self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
+    let failed_message = cell.failed_message();
     let pre_restart_failed = if cell.is_failed_fatally() {
       RunOutcome::Completed
     } else {
       let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack);
       match catcher {
-        | Some(catcher) => catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref())),
+        | Some(catcher) => {
+          catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref()))
+        },
         | None => {
-          cell.pre_restart(&mut context, reason_box.as_ref());
+          cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref());
           RunOutcome::Completed
         },
       }

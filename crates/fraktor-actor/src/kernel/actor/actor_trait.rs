@@ -95,8 +95,10 @@ pub trait Actor: Send {
   /// Mirrors `org.apache.pekko.actor.Actor.preRestart`. Pekko's default stops
   /// the children and then runs `postStop`. The `reason` is
   /// the cause of the failure that triggered the restart, given as the port's
-  /// error event, which an actor can downcast when it needs the cause.
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  /// error event, which an actor can downcast when it needs the cause. The
+  /// `message` is the message whose handling failed, or `None` when no
+  /// message is at fault, as in Pekko's `preRestart(reason, message: Option[Any])`.
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     context.stop_children();
     self.post_stop_with_context(context);
   }
