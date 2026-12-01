@@ -5435,7 +5435,7 @@ mod closed_mailbox_system_messages {
   }
 
   fn closed_cause(id: &'static str) -> RestartCause {
-    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into() }
+    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into(), cause_payload: None }
   }
 
   fn closed_recreate(id: &'static str) -> SystemMessage {
@@ -5786,6 +5786,7 @@ mod closed_mailbox_system_messages {
         cause_name: "RuntimeException",
         message: "stashed failure".into(),
         cause_type: "&str",
+        cause_payload: None,
         restart_cause: None,
         escalation: false,
       })),

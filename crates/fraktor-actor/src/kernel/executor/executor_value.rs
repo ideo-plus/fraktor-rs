@@ -76,7 +76,9 @@ use crate::kernel::{
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic, SmallestMailboxRoutingLogic,
   },
   scheduler::{InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
-  supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
+  supervision::{
+    Directive, ErrorCause, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy,
+  },
   sync::{lock, Arc, LockCell, LockFactory, SpinLockFactory, Weak},
   Clock,
 };
@@ -100,17 +102,11 @@ const DEATH_PACT_CAUSE: &str = "DeathPactException";
 /// The cause name Pekko reports when an actor fails during `preStart`.
 const ACTOR_INITIALIZATION_CAUSE: &str = "ActorInitializationException";
 
-/// The cause name Pekko reports when a message handler throws.
-const RUNTIME_CAUSE: &str = "RuntimeException";
-
 /// The cause name Pekko reports when `pre_restart` throws.
 const PRE_RESTART_CAUSE: &str = "PreRestartException";
 
 /// The cause name Pekko reports when a restart itself fails.
 const POST_RESTART_CAUSE: &str = "PostRestartException";
-
-/// The cause name Pekko reports when `postStop` throws.
-const EXCEPTION_CAUSE: &str = "Exception";
 
 /// The cause name Pekko reports for a rejected timer delay.
 const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
@@ -375,10 +371,22 @@ enum Decision {
   /// field says where the strategy's all-for-one reach came from, when
   /// it has one.
   Apply(Directive, SupervisorStrategy, AllForOne),
-  /// The chosen decider panicked, with the panic's message and the name
-  /// of the type of the value it threw: the deciding actor fails with it.
-  DeciderPanicked { message: String, cause_type: &'static str },
+  /// The chosen decider panicked, with the panic's message, the name of the
+  /// type of the value it threw, and the value itself: the deciding actor
+  /// fails with it.
+  DeciderPanicked { message: String, cause_type: &'static str, payload: FailurePayload },
 }
+
+/// The value a failure raised, as [`RunOutcome`] reports it.
+type FailurePayload = Option<Box<dyn core::any::Any + Send>>;
+
+/// The failure a child-terminated hook raised: the name of its cause, the
+/// name of the type of the value it threw, its message, and the value itself.
+type HookFailure = (&'static str, &'static str, String, FailurePayload);
+
+/// The panic a decider raised: its message, the name of the type of the value
+/// it threw, and the value itself.
+type DeciderFailure = (String, &'static str, FailurePayload);
 
 /// One callback that the executor runs with the handle of a stopped actor.
 type TerminationCallback = Arc<spin::Mutex<Box<dyn Fn(&ActorRef) + Send>>>;
@@ -2003,7 +2011,7 @@ impl SharedTables {
   fn report_receive_timeout_rejection(&self, cell: &ActorCell, message: String) {
     let has_catcher = self.inner.with(|s| s.catcher.is_some());
     if has_catcher {
-      self.publish_child_failure(&cell.self_ref(), ILLEGAL_ARGUMENT_CAUSE, &message);
+      self.publish_child_failure(&cell.self_ref(), ILLEGAL_ARGUMENT_CAUSE, &message, None);
     } else {
       panic!("{message}");
     }
@@ -2762,7 +2770,7 @@ impl SharedTables {
 
   /// Fails `guardian` with `cause_name` and `message`, publishing the
   /// events the original publishes, and stops the guardian.
-  fn guardian_failed(&self, guardian: &ActorRef, cause_name: &str, message: &str) {
+  fn guardian_failed(&self, guardian: &ActorRef, cause_name: &str, message: &str, cause_payload: Option<ErrorCause>) {
     if self.guardian_is_down(guardian) {
       return;
     }
@@ -2773,17 +2781,23 @@ impl SharedTables {
         }
       });
       let text = alloc::format!("guardian Actor[{}] failed, shutting down!", guardian.path());
-      let event = Error::with_cause_name(cause_name, "LocalActorRefProvider".to_string(), ACTOR_LOG_CLASS, &text);
+      let mut event = Error::with_cause_name(cause_name, "LocalActorRefProvider".to_string(), ACTOR_LOG_CLASS, &text);
+      if let Some(cause) = cause_payload {
+        event = event.with_captured_cause(cause);
+      }
       self.publish_failure_event(event);
     } else {
-      let first = Error::with_cause_name(
+      let mut first = Error::with_cause_name(
         cause_name,
         "LocalActorRefProvider".to_string(),
         ACTOR_LOG_CLASS,
         "guardian failed, shutting down system",
       );
+      if let Some(cause) = cause_payload.clone() {
+        first = first.with_captured_cause(cause);
+      }
       self.publish_failure_event(first);
-      self.publish_child_failure(guardian, cause_name, message);
+      self.publish_child_failure(guardian, cause_name, message, cause_payload);
     }
     self.mark_guardian_down(guardian);
     self.stop_guardian(guardian);
@@ -2812,7 +2826,7 @@ impl SharedTables {
       return true;
     }
     if message.is::<Kill>() {
-      self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, ACTOR_KILLED_MESSAGE);
+      self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, ACTOR_KILLED_MESSAGE, None);
       return true;
     }
     if message.is::<PoisonPill>() {
@@ -2832,8 +2846,8 @@ impl SharedTables {
           RunOutcome::Completed
         },
       };
-      if let RunOutcome::Failed { message, .. } = outcome {
-        self.guardian_failed(guardian, RUNTIME_CAUSE, &message);
+      if let RunOutcome::Failed { message, cause_type, payload } = outcome {
+        self.guardian_failed(guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
       }
       return true;
     }
@@ -3768,6 +3782,7 @@ impl SharedTables {
         return RunOutcome::Failed {
           message: "the actor failed to start".to_string(),
           cause_type: core::any::type_name::<ActorInitializationException>(),
+          payload: None,
         };
       }
     }
@@ -3778,6 +3793,7 @@ impl SharedTables {
       | (RunOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
         message: String::from(exception.message()),
         cause_type: core::any::type_name::<DeathPactException>(),
+        payload: Some(Box::new(exception)),
       },
       | (outcome, _) => outcome,
     };
@@ -4095,6 +4111,7 @@ impl SharedTables {
               cause_name: ACTOR_INITIALIZATION_CAUSE,
               message,
               cause_type: core::any::type_name::<ActorInitializationException>(),
+              cause_payload: None,
               restart_cause: None,
               escalation: false,
             };
@@ -4105,7 +4122,7 @@ impl SharedTables {
           }
         },
       },
-      | RunOutcome::Failed { message, .. } => {
+      | RunOutcome::Failed { message, payload, .. } => {
         cell.local.reset_incarnation();
         self.clear_receive_timeout(self_ref.key());
         cell.record_start_failure();
@@ -4115,6 +4132,7 @@ impl SharedTables {
           cause_name: ACTOR_INITIALIZATION_CAUSE,
           message,
           cause_type: core::any::type_name::<ActorInitializationException>(),
+          cause_payload: payload.map(ErrorCause::from_payload),
           restart_cause: None,
           escalation: false,
         };
@@ -4327,11 +4345,16 @@ impl SharedTables {
       return;
     };
     self.tree.remove_cell(&self_ref.path(), child);
-    if let Some((cause_name, cause_type, message)) = self.run_child_terminated_hook(cell, child) {
+    if let Some((cause_name, cause_type, message, cause_payload)) = self.run_child_terminated_hook(cell, child) {
+      // The hook's failure is reported here once, and then fails the
+      // parent in this run with the failure the hook itself raised, so
+      // the decision above the parent reports that failure, and not
+      // this report, a second time.
       self.publish_child_failure(
         &self_ref,
         HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
         HANDLE_CHILD_TERMINATED_FAILED_MESSAGE,
+        None,
       );
       let failure = Failure {
         child: self_ref.clone(),
@@ -4339,6 +4362,7 @@ impl SharedTables {
         cause_name,
         message,
         cause_type,
+        cause_payload: cause_payload.map(ErrorCause::from_payload),
         restart_cause: None,
         escalation: false,
       };
@@ -4352,12 +4376,19 @@ impl SharedTables {
     }
   }
 
-  /// Runs the child-terminated hook of the parent `cell` for `child`.
-  fn run_child_terminated_hook(
-    &self,
-    cell: &mut ActorCell,
-    child: &ActorRef,
-  ) -> Option<(&'static str, &'static str, String)> {
+  /// Runs the child-terminated hook of the parent `cell` for `child`, and
+  /// returns the failure the hook raised when it failed.
+  ///
+  /// Mirrors `FaultHandling.handleChildTerminated`: the parent's strategy hook
+  /// runs with the parent's context, so it may start a replacement child. The
+  /// hook's `sender()` is the sender of the message the parent last handled
+  /// (the failed child, right after the parent decided for it), or dead
+  /// letters when the parent holds no such record. A
+  /// hook that throws fails with the panic it raised; a hook that tries to
+  /// create a child while the parent is terminating fails with the refusal
+  /// Pekko's `attachChild` throws. The hook does not run for a parent that
+  /// never finished starting, matching Pekko's `if (actor != null)` guard.
+  fn run_child_terminated_hook(&self, cell: &mut ActorCell, child: &ActorRef) -> Option<HookFailure> {
     let parent = cell.self_ref();
     if !cell.is_created() {
       return None;
@@ -4394,10 +4425,13 @@ impl SharedTables {
     cell.restore_stack(stack);
     let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, false));
     match outcome {
-      | RunOutcome::Failed { message, cause_type } => Some((RUNTIME_CAUSE, cause_type, message)),
-      | RunOutcome::Completed if refused => {
-        Some((HANDLE_CHILD_TERMINATED_FAILED_CAUSE, core::any::type_name::<&str>(), TERMINATED_MESSAGE.to_string()))
-      },
+      | RunOutcome::Failed { message, cause_type, payload } => Some((cause_type, cause_type, message, payload)),
+      | RunOutcome::Completed if refused => Some((
+        HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
+        core::any::type_name::<&str>(),
+        TERMINATED_MESSAGE.to_string(),
+        None,
+      )),
       | RunOutcome::Completed => None,
     }
   }
@@ -4418,8 +4452,8 @@ impl SharedTables {
           let mut context = ActorContext::new(&self_ref, hook_sender, self, &mut stack, &mut local);
           catcher.run(&mut || cell.post_stop_with_context(&mut context))
         };
-        if let RunOutcome::Failed { message, .. } = ran {
-          self.publish_child_failure(&self_ref, EXCEPTION_CAUSE, &message);
+        if let RunOutcome::Failed { message, cause_type, payload } = ran {
+          self.publish_child_failure(&self_ref, cause_type, &message, payload.map(ErrorCause::from_payload));
         }
       },
       | None => {
@@ -5264,21 +5298,24 @@ impl SharedTables {
     self.fire_due_timers();
     match outcome {
       | RunOutcome::Completed => Next::Continue,
-      | RunOutcome::Failed { message, cause_type } => {
+      | RunOutcome::Failed { message, cause_type, payload } => {
         cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message: failed_payload }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if cell.has_deferred_replies() {
           return Next::Continue;
         }
-        let (kind, cause_name, message, cause_type) = match death_pact {
+        let (kind, cause_name, message, cause_type, cause_payload) = match death_pact {
           | Some(exception) => (
             FailureKind::DeathPact,
             DEATH_PACT_CAUSE,
             String::from(exception.message()),
             core::any::type_name::<DeathPactException>(),
+            Some(ErrorCause::from_payload(Box::new(exception))),
           ),
-          | None => (FailureKind::MessageHandling, RUNTIME_CAUSE, message, cause_type),
+          | None => {
+            (FailureKind::MessageHandling, cause_type, message, cause_type, payload.map(ErrorCause::from_payload))
+          },
         };
         let failure = Failure {
           child: cell.self_ref(),
@@ -5286,6 +5323,7 @@ impl SharedTables {
           cause_name,
           message,
           cause_type,
+          cause_payload,
           restart_cause: None,
           escalation: false,
         };
@@ -5366,6 +5404,7 @@ impl SharedTables {
       cause_name: ACTOR_KILLED_CAUSE,
       message: ACTOR_KILLED_MESSAGE.to_string(),
       cause_type: core::any::type_name::<ActorKilledException>(),
+      cause_payload: None,
       restart_cause: None,
       escalation: false,
     };
@@ -6103,15 +6142,16 @@ impl SharedTables {
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&self_ref), None, &failure, directive, &strategy, all_for_one, cause);
       },
-      | Decision::DeciderPanicked { message, cause_type } => {
+      | Decision::DeciderPanicked { message, cause_type, payload } => {
         self.publish_supervision_failure(&failure);
         let perpetrator = failure.child.clone();
         let own_failure = Failure {
           child: self_ref.clone(),
           kind: FailureKind::MessageHandling,
-          cause_name: RUNTIME_CAUSE,
+          cause_name: cause_type,
           message,
           cause_type,
+          cause_payload: payload.map(ErrorCause::from_payload),
           restart_cause: None,
           escalation: false,
         };
@@ -6160,14 +6200,14 @@ impl SharedTables {
         let cause = RestartCause::of(&failure);
         self.apply_directive(parent.as_ref(), Some(cell), &failure, directive, &strategy, all_for_one, cause);
       },
-      | Decision::DeciderPanicked { message, .. } => {
+      | Decision::DeciderPanicked { message, cause_type, payload } => {
         self.publish_supervision_failure(&failure);
         if under_user_guardian {
           let guardian = self.user_guardian.clone();
-          self.guardian_failed(&guardian, RUNTIME_CAUSE, &message);
+          self.guardian_failed(&guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
           return;
         }
-        self.publish_child_failure(&failure.child, RUNTIME_CAUSE, &message);
+        self.publish_child_failure(&failure.child, cause_type, &message, payload.map(ErrorCause::from_payload));
         if cell.is_created() {
           self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
         }
@@ -6205,7 +6245,7 @@ impl SharedTables {
             let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
             Decision::Apply(directive, spawn.clone(), all_for_one)
           },
-          | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
+          | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
         };
       }
     }
@@ -6215,7 +6255,7 @@ impl SharedTables {
     if let Some(strategy) = all_for_one {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
         | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
-        | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
+        | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
     }
     let mut decider: Option<SupervisorStrategy> = None;
@@ -6235,7 +6275,7 @@ impl SharedTables {
     if let Some(strategy) = decider {
       return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
         | Ok(directive) => Decision::Apply(directive, strategy, AllForOne::None),
-        | Err((message, cause_type)) => Decision::DeciderPanicked { message, cause_type },
+        | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
     }
     let strategy =
@@ -6477,7 +6517,7 @@ impl SharedTables {
     child: &ActorRef,
     restart_count: u32,
     failure: FailureKind,
-  ) -> Result<Directive, (String, &'static str)> {
+  ) -> Result<Directive, DeciderFailure> {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let Some(catcher) = catcher else {
       return Ok(strategy.decide_for_child(child, restart_count, failure));
@@ -6488,7 +6528,7 @@ impl SharedTables {
     });
     match outcome {
       | RunOutcome::Completed => Ok(directive.expect("a completed decider answered for its child")),
-      | RunOutcome::Failed { message, cause_type } => Err((message, cause_type)),
+      | RunOutcome::Failed { message, cause_type, payload } => Err((message, cause_type, payload)),
     }
   }
 
@@ -6553,7 +6593,7 @@ impl SharedTables {
       return;
     }
     self.unstash_cell(cell);
-    let reason = self.failure_reason(&target, cause.cause_name, cause.message.as_str());
+    let reason = self.failure_reason(&target, cause.cause_name, cause.message.as_str(), cause.cause_payload.clone());
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut old_stack = cell.take_stack();
@@ -6578,20 +6618,23 @@ impl SharedTables {
     };
     cell.restore_local_state(local);
     drop(frame);
-    if let RunOutcome::Failed { message, .. } = pre_restart_failed {
+    if let RunOutcome::Failed { message, payload, .. } = pre_restart_failed {
       let message_type = match cell.failed_message_type() {
         | Some(message_type) => alloc::format!("class {message_type}"),
         | None => String::from("None"),
       };
       let cause_message =
         alloc::format!("{}: exception in preRestart(class {}, {})", target.path(), cause.cause_type, message_type);
-      let event = Error::with_cause_and_message(
+      let mut event = Error::with_cause_and_message(
         PRE_RESTART_CAUSE.to_string(),
         cause_message,
         target.path().to_string(),
         ACTOR_LOG_CLASS,
         &message,
       );
+      if let Some(payload) = payload {
+        event = event.with_captured_cause(ErrorCause::from_payload(payload));
+      }
       self.publish_failure_event(event);
     }
     cell.set_failed_message(None);
@@ -6655,6 +6698,7 @@ impl SharedTables {
               cause_name: POST_RESTART_CAUSE,
               message,
               cause_type: core::any::type_name::<String>(),
+              cause_payload: None,
               restart_cause: Some(alloc::boxed::Box::new(cause.clone())),
               escalation: false,
             };
@@ -6664,7 +6708,7 @@ impl SharedTables {
           }
         },
       },
-      | RunOutcome::Failed { message, cause_type } => {
+      | RunOutcome::Failed { message, cause_type, payload } => {
         cell.mark_failed_fatally();
         cell.set_failed_message(None);
         drop(cell.take_stack());
@@ -6674,6 +6718,7 @@ impl SharedTables {
           cause_name: POST_RESTART_CAUSE,
           message,
           cause_type,
+          cause_payload: payload.map(ErrorCause::from_payload),
           restart_cause: Some(alloc::boxed::Box::new(cause.clone())),
           escalation: false,
         };
@@ -6683,26 +6728,51 @@ impl SharedTables {
     drop(old_stack);
   }
 
-  /// Builds an `Error` event with `cause_name` and `message`, raised by `target`.
-  fn failure_reason(&self, target: &ActorRef, cause_name: &str, message: &str) -> Error {
-    if cause_name == ACTOR_INITIALIZATION_CAUSE {
+  /// Builds an `Error` event with `cause_name` and `message`, raised by
+  /// `target`, keeping `cause_payload` as the concrete value when the failure
+  /// has one.
+  fn failure_reason(
+    &self,
+    target: &ActorRef,
+    cause_name: &str,
+    message: &str,
+    cause_payload: Option<ErrorCause>,
+  ) -> Error {
+    let mut event = if cause_name == ACTOR_INITIALIZATION_CAUSE {
       let root = if message.is_empty() { "No message available" } else { message };
       let cause_message =
         alloc::format!("{}: exception during creation, root cause message: [{}]", target.path(), root);
-      return Error::with_cause_and_message(
+      Error::with_cause_and_message(
         cause_name.to_string(),
         cause_message,
         target.path().to_string(),
         ACTOR_LOG_CLASS,
         message,
-      );
+      )
+    } else {
+      Error::with_cause_name(cause_name, target.path().to_string(), ACTOR_LOG_CLASS, message)
+    };
+    if let Some(cause) = cause_payload {
+      event = event.with_captured_cause(cause);
     }
-    Error::with_cause_name(cause_name, target.path().to_string(), ACTOR_LOG_CLASS, message)
+    event
   }
 
   /// Publishes the failure of `target` as an error event.
-  fn publish_child_failure(&self, target: &ActorRef, cause_name: &str, message: &str) {
-    let event = self.failure_reason(target, cause_name, message);
+  ///
+  /// Mirrors `FaultHandling.logFailure`: the parent logs an `Error` for a child
+  /// it restarts or stops, carrying the path of the child as its source. The
+  /// event is built once and published to the system's event stream, which is
+  /// the destination Pekko names; an installed sink is a test-side tap that
+  /// receives the same single event.
+  fn publish_child_failure(
+    &self,
+    target: &ActorRef,
+    cause_name: &str,
+    message: &str,
+    cause_payload: Option<ErrorCause>,
+  ) {
+    let event = self.failure_reason(target, cause_name, message, cause_payload);
     self.publish_failure_event(event);
   }
 
@@ -6728,17 +6798,20 @@ impl SharedTables {
         }
       });
       let cause_message = alloc::format!("{}: exception in postRestart(class {})", failure.child.path(), original_type);
-      let event = Error::with_cause_and_message(
+      let mut event = Error::with_cause_and_message(
         POST_RESTART_CAUSE.to_string(),
         cause_message,
         failure.child.path().to_string(),
         ACTOR_LOG_CLASS,
         &failure.message,
       );
+      if let Some(cause) = failure.cause_payload.clone() {
+        event = event.with_captured_cause(cause);
+      }
       self.publish_failure_event(event);
       return;
     }
-    self.publish_child_failure(&failure.child, failure.cause_name, &failure.message);
+    self.publish_child_failure(&failure.child, failure.cause_name, &failure.message, failure.cause_payload.clone());
   }
 
   /// Publishes one failure `event` to the system's event stream and to an

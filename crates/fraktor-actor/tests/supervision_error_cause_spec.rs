@@ -152,7 +152,11 @@ struct StringPanicActor;
 impl Actor for StringPanicActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      panic!("expected-{}", 7);
+      // A bound argument keeps the panic payload a `String`; rustc 1.100
+      // const-folds a literal argument into a `&'static str`, which would
+      // make this test duplicate R2.
+      let code = 7;
+      panic!("expected-{}", code);
     }
   }
 }
@@ -428,7 +432,7 @@ impl Actor for PreRestartFailActor {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     panic!("pre_restart boom");
   }
 }

@@ -1084,7 +1084,7 @@ struct RecordingSink {
 
 impl EventSink for RecordingSink {
   fn publish(&self, event: &dyn LogEvent) {
-    let cause = event.cause_name().and_then(|cause| known_causes().into_iter().find(|known| *known == cause));
+    let cause = event.cause_name().and_then(|cause| KNOWN_CAUSES.iter().copied().find(|known| *known == cause));
     self.events.lock().unwrap().push((cause, String::from(event.message())));
   }
 
@@ -1095,12 +1095,5 @@ impl EventSink for RecordingSink {
 
 // The cause names the events of this file can carry, as `&'static str` so the
 // recording sink can keep them past the publish call.
-fn known_causes() -> [&'static str; 5] {
-  [
-    "IllegalStateException",
-    core::any::type_name::<&str>(),
-    "ActorInitializationException",
-    "ActorKilledException",
-    core::any::type_name::<String>(),
-  ]
-}
+const KNOWN_CAUSES: [&str; 5] =
+  ["IllegalStateException", "&str", "ActorInitializationException", "ActorKilledException", "alloc::string::String"];

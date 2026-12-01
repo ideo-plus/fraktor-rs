@@ -94,7 +94,7 @@ impl FailureCatcher for ScriptedFailureCatcher {
     let call_index = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
     body();
     if call_index == self.fail_on_call {
-      RunOutcome::Failed { message: String::from("boom"), cause_type: "test::Boom" }
+      RunOutcome::Failed { message: String::from("boom"), cause_type: "test::Boom", payload: None }
     } else {
       RunOutcome::Completed
     }

@@ -258,7 +258,7 @@ fn r5_restarted_live_is_terminated_from_receive_and_concurrent_thread_returns_fa
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let sender = spec.test_actor();
   let target = Arc::new(TestActorRef::new(spec.system_mut(), SnapshotActor::default));
-  let failure = EventFilter::typed("RuntimeException").with_message("expected").with_occurrences(1);
+  let failure = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
 
   failure.intercept(spec.system_mut(), || target.tell("boom", sender.clone()));
   let snapshot = target.underlying_snapshot::<SnapshotActor>();

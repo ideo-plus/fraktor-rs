@@ -538,7 +538,8 @@ mod unwind {
     let fixture = Fixture::new();
     fixture.mailbox.with_cell_mut(|cell| cell.enqueue_during_failure = true).unwrap();
     assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Create).is_ok());
-    let cause = RestartCause { cause_name: "MailboxTail", cause_type: "&str", message: "second old".into() };
+    let cause =
+      RestartCause { cause_name: "MailboxTail", cause_type: "&str", message: "second old".into(), cause_payload: None };
     for cause in [None, Some(cause)] {
       assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Resume { cause }).is_ok());
     }

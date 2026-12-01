@@ -19,7 +19,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
-use core::any::Any;
+use core::any::{Any, TypeId};
 use core::fmt;
 
 use crate::kernel::actor::Logging::empty_mdc;
@@ -27,6 +27,7 @@ use crate::kernel::actor::Logging::log_event::LogEvent;
 use crate::kernel::actor::Logging::log_level::LogLevel;
 use crate::kernel::actor::Logging::LogMarker;
 use crate::kernel::actor::Logging::Mdc;
+use crate::kernel::supervision::ErrorCause;
 use crate::kernel::sync::Arc;
 
 /// An error event.
@@ -40,7 +41,7 @@ use crate::kernel::sync::Arc;
 pub struct Error {
   cause: Option<String>,
   cause_message: Option<String>,
-  shared_cause: Option<Arc<dyn Any + Send + Sync>>,
+  cause_value: Option<ErrorCause>,
   log_source: String,
   log_class: i32,
   message: String,
@@ -63,7 +64,7 @@ impl Error {
     Self {
       cause: None,
       cause_message: None,
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -83,7 +84,7 @@ impl Error {
     Self {
       cause: Some(format!("{:?}", cause)),
       cause_message: None,
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -103,7 +104,7 @@ impl Error {
     Self {
       cause: Some(cause_name.to_string()),
       cause_message: None,
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -129,7 +130,7 @@ impl Error {
     Self {
       cause: Some(cause_name),
       cause_message: Some(cause_message),
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -158,13 +159,26 @@ impl Error {
     Self {
       cause: Some(format!("{:?}", cause)),
       cause_message: Some(format!("{}", cause)),
-      shared_cause: Some(cause as Arc<dyn Any + Send + Sync>),
+      cause_value: Some(ErrorCause::Shared(cause as Arc<dyn Any + Send + Sync>)),
       log_source,
       log_class,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
     }
+  }
+
+  /// Returns this event carrying `cause` as the concrete value the failure
+  /// threw.
+  ///
+  /// Mirrors `Error(cause, logSource, logClass, message)` for a cause that has
+  /// a value: the name of the event's cause stays what the executor reported,
+  /// and the value itself is kept so a subscriber can read it and its
+  /// `TypeId`.
+  #[must_use]
+  pub(crate) fn with_captured_cause(mut self, cause: ErrorCause) -> Self {
+    self.cause_value = Some(cause);
+    self
   }
 
   /// Returns this event carrying `mdc`.
@@ -178,9 +192,32 @@ impl Error {
   ///
   /// Mirrors `LogEventWithCause.cause`: the original compares the delivered
   /// cause with the sent one by identity, so the shared cause is returned
-  /// rather than a copy, and a subscriber downcasts it to the type it sent.
+  /// rather than a copy, and a subscriber downcasts it to the type it sent. A
+  /// cause that is only `Send` has no shared pointer and answers `None`, since
+  /// the event itself must stay `Send + Sync`.
   pub fn cause(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-    self.shared_cause.clone()
+    self.cause_value.as_ref().and_then(ErrorCause::shared)
+  }
+
+  /// Returns whether the cause value of this event has the concrete type `T`.
+  ///
+  /// Mirrors the `throwable.isInstance(cause)` test of Pekko's `ErrorFilter`
+  /// where `T` is the class the filter names: a custom value a failing actor
+  /// threw is matched by the exact type it carries.
+  pub fn is_cause<T: 'static>(&self) -> bool {
+    self.cause_value.as_ref().is_some_and(ErrorCause::is::<T>)
+  }
+
+  /// Borrows the cause value as `&T` when it has the concrete type `T`, and
+  /// calls `f` with it.
+  ///
+  /// Mirrors `LogEventWithCause.cause` for a subscriber that reads the value
+  /// itself rather than its name. A cause that is only `Send` is held behind a
+  /// lock for the call, so `f` must not call back into an accessor of the same
+  /// event (`is_cause`, `with_cause_ref`, or `cause_type_id`): that would lock
+  /// the same cause again, and the lock is not reentrant.
+  pub fn with_cause_ref<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+    self.cause_value.as_ref().and_then(|cause| cause.with_ref::<T, R>(f))
   }
 
   /// Returns the marker this event carries, if any.
@@ -222,8 +259,11 @@ impl LogEvent for Error {
   fn cause_message(&self) -> Option<&str> {
     self.cause_message.as_deref()
   }
-
   fn marker_name(&self) -> Option<&str> {
     self.marker.map(|m| m.name())
+  }
+
+  fn cause_type_id(&self) -> Option<TypeId> {
+    self.cause_value.as_ref().map(ErrorCause::type_id)
   }
 }
