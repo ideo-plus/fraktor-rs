@@ -156,11 +156,11 @@ impl DeadLetterListener {
 
   fn log_line(&self, event: &AnyDeadLetter<'_>, done: &str) -> String {
     let (type_name, wrapped_in) = unwrapped(event.message());
-    let origin = if self.is_real(event.sender()) { format!(" from {}", event.sender().path()) } else { String::new() };
+    let origin = if self.is_real(event.sender()) { format!(" from {}", event.sender()) } else { String::new() };
     let body = match event {
       | AnyDeadLetter::Dropped(dropped) => {
         let destination =
-          if self.is_real(event.recipient()) { format!(" to {}", event.recipient().path()) } else { String::new() };
+          if self.is_real(event.recipient()) { format!(" to {}", event.recipient()) } else { String::new() };
         format!(
           "Message [{type_name}]{wrapped_in}{origin}{destination} was dropped. {}. [{}] dead letters encountered{done}. ",
           dropped.reason(),
@@ -169,7 +169,7 @@ impl DeadLetterListener {
       },
       | AnyDeadLetter::Unhandled(_) => {
         let destination =
-          if self.is_real(event.recipient()) { format!(" to {}", event.recipient().path()) } else { String::new() };
+          if self.is_real(event.recipient()) { format!(" to {}", event.recipient()) } else { String::new() };
         format!(
           "Message [{type_name}]{wrapped_in}{origin}{destination} was unhandled. [{}] dead letters encountered{done}. ",
           self.count
@@ -178,9 +178,9 @@ impl DeadLetterListener {
       | _ => {
         format!(
           "Message [{type_name}]{wrapped_in}{origin} to {} was not delivered. [{}] dead letters encountered{done}. If this is not an expected behavior then {} may have terminated unexpectedly. ",
-          event.recipient().path(),
+          event.recipient(),
           self.count,
-          event.recipient().path()
+          event.recipient()
         )
       },
     };
@@ -190,7 +190,7 @@ impl DeadLetterListener {
   }
 
   fn is_real(&self, reference: &ActorRef) -> bool {
-    reference != &self.dead_letters
+    reference != &self.dead_letters && !reference.is_dead_letters()
   }
 }
 

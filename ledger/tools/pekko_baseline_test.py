@@ -23,7 +23,13 @@ sys.path.insert(0, str(TOOLS))
 
 import pekko_baseline  # noqa: E402
 from ledger_lines import node_span  # noqa: E402
-from ledger_rust_cases import parse_scala_cases  # noqa: E402
+from ledger_case_check import OUTSIDE, NOT_COUNTED, check_node  # noqa: E402
+from ledger_rust_cases import (  # noqa: E402
+    build_module_map,
+    case_from_comments,
+    parse_rust_tests,
+    parse_scala_cases,
+)
 
 CURRENT = "vTEST-2"
 OLD = "vTEST-1"
@@ -348,6 +354,479 @@ def test_issue_414_unlisted_v200_specs_registered_in_ledger() -> None:
     ), f"{dispatch_id}: raw block must contain a #393 reference comment"
 
 
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _make_outside_fixture(root: Path, scala_text: str, main_text: str,
+                          outside_files: dict[str, str], lib_rs: str) -> tuple[Path, Path]:
+    _write(root / "crates/c/Cargo.toml", '[package]\nname = "c"\nversion = "0.1.0"\nedition = "2021"\n')
+    _write(root / "crates/c/src/lib.rs", lib_rs)
+    _write(root / "crates/c/tests/s.rs", main_text)
+    for rel, content in outside_files.items():
+        _write(root / rel, content)
+    pekko = root / "pekko"
+    _write(pekko / "S.scala", scala_text)
+    return root, pekko
+
+
+def test_check_node_allows_do_not_port_and_unstarted_unported_with_null_counts() -> None:
+    """#463 H1 guard: do_not_port(test_file=null, counts=null) と #271 未着手 unported を誤拒否しない。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        dnp = {
+            "id": "Skip.scala", "status": "do_not_port", "verified_against": CURRENT,
+            "rust": {"crate": None, "test_file": None},
+            "cases": {"total": None, "ported": None, "passing": None, "excluded": []},
+        }
+        assert check_node(dnp, root, pekko, True) == [], "do_not_port must remain valid"
+        main = "crates/c/tests/s.rs"
+        _write(root / main, "#[test]\nfn one() {}\n")
+        unstarted = {
+            "id": "Unstarted.scala", "status": "unported",
+            "rust": {"crate": "c", "test_file": main},
+            "cases": {"total": None, "ported": None, "passing": None, "excluded": []},
+        }
+        assert check_node(unstarted, root, pekko, True) == [], "#271 unstarted unported must remain valid"
+
+
+def test_not_counted_reason_accepts_backticked_existing_doc() -> None:
+    """#463 M3c guard: バッククォート付きの実在 docs/ ファイル参照は通過する。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        _write(root / "docs/decisions/ledger-schema-draft.md", "# draft\n")
+        main = "crates/c/tests/s.rs"
+        _write(root / main, "#[test]\nfn a() {}\n#[test]\nfn aux() {}\n")
+        node = {
+            "id": "S.scala", "status": "unported",
+            "rust": {
+                "crate": "c", "test_file": main,
+                NOT_COUNTED: [{
+                    "test": "aux", "kind": "auxiliary",
+                    "reason": "根拠: `docs/decisions/ledger-schema-draft.md`。",
+                }],
+            },
+            "cases": {"total": 1, "ported": 1, "passing": 1, "excluded": []},
+        }
+        assert check_node(node, root, pekko, True) == []
+
+
+def test_check_node_rejects_missing_main_file_null_ported_and_null_total_with_outside() -> None:
+    """#463 A1: test_file null/不在・ported null・outside あり total null を拒否する。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        # A1a: test_file: null かつ status: green, ported: 2
+        n_null_tf = {
+            "id": "NullTf.scala", "status": "green", "verified_against": CURRENT,
+            "rust": {"crate": "c", "test_file": None},
+            "cases": {"total": 2, "ported": 2, "passing": 2, "excluded": []},
+        }
+        assert check_node(n_null_tf, root, pekko, True), "A1a: test_file=null with ported=2 must fail"
+
+        # A1b: test_file 非空だが不在（例外欄なし）
+        n_missing = {
+            "id": "Missing.scala", "status": "green", "verified_against": CURRENT,
+            "rust": {"crate": "c", "test_file": "crates/c/tests/missing.rs"},
+            "cases": {"total": 1, "ported": 1, "passing": 1, "excluded": []},
+        }
+        assert check_node(n_missing, root, pekko, True), "A1b: missing main test_file must fail"
+
+        # A1c: test_file 実在・total=4 だが ported=null（全件数未確定ではない）
+        main = "crates/c/tests/s.rs"
+        _write(root / main, "#[test]\nfn a() {}\n#[test]\nfn b() {}\n")
+        n_null_ported = {
+            "id": "NullPorted.scala", "status": "unported",
+            "rust": {"crate": "c", "test_file": main},
+            "cases": {"total": 4, "ported": None, "passing": None, "excluded": []},
+        }
+        assert check_node(n_null_ported, root, pekko, True), "A1c: ported=null with total=4 must fail"
+
+        # A1d: outside 非空だが total: null
+        scala = 'class S extends PekkoSpec {\n  "A" must {\n    "normal" in {}\n    "overflow" in {}\n  }\n}\n'
+        _make_outside_fixture(
+            root, scala,
+            '// A must: normal\n#[test]\nfn a_normal() {}\n',
+            {"crates/c/src/a_test.rs": '// A must: overflow\n#[test]\nfn a_overflow() {}\n'},
+            "#[cfg(test)]\nmod a_test;\n",
+        )
+        n_outside_null_total = {
+            "id": "S.scala", "status": "unported",
+            "rust": {
+                "crate": "c", "test_file": main,
+                OUTSIDE: [{"case": "A must: overflow", "file": "crates/c/src/a_test.rs", "test": "a_overflow"}],
+            },
+            "cases": {"total": None, "ported": 2, "passing": 2, "excluded": []},
+        }
+        assert check_node(n_outside_null_total, root, pekko, True), "A1d: outside with total=null must fail"
+
+
+def test_check_node_rejects_invalid_not_counted_reasons() -> None:
+    """#463 A2/M3: tests_not_counted.reason の実在確認・docs/ ディレクトリ拒否・deferred/split 検査。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        _write(root / "docs/decisions/ledger-schema-draft.md", "# draft\n")
+        _write(root / "docs/pekko-differences.md", (
+            "# Pekko differences\n\n"
+            "## 一時的な差\n\n"
+            "| 項目 | 内容 | 追跡 |\n"
+            "|---|---|---|\n"
+            "| open diff | temporary | #420 (open) |\n"
+            "| closed diff | resolved | #375 (closed) |\n"
+        ))
+        main = "crates/c/tests/s.rs"
+        _write(root / main, "#[test]\nfn rep_fn() {}\n#[test]\nfn d1() {}\n#[test]\nfn d2() {}\n")
+
+        def run_reason(entries, ported=2):
+            node = {
+                "id": "S.scala", "status": "unported",
+                "rust": {"crate": "c", "test_file": main, NOT_COUNTED: entries},
+                "cases": {"total": 3, "ported": ported, "passing": ported, "excluded": []},
+            }
+            return check_node(node, root, pekko, True)
+
+        assert run_reason([{"test": "d1", "kind": "auxiliary", "reason": "設計"}]), "A2a: bare word '設計'"
+        assert run_reason([{"test": "d1", "kind": "auxiliary", "reason": "docs/design/does-not-exist.md"}]), (
+            "A2b: non-existent docs path"
+        )
+        assert run_reason([{"test": "d1", "kind": "auxiliary", "reason": "docs/"}]), "M3a: directory docs/"
+        assert run_reason([{"test": "d1", "kind": "deferred", "reason": "#999999"}]), "A2c: unknown deferred issue"
+        assert run_reason([{"test": "d1", "kind": "deferred", "reason": "#375"}]), "A2d: closed-only deferred issue"
+        assert run_reason([{"test": "d1", "kind": "split", "reason": "#225 foo::bar"}]), (
+            "A2e: split without real main representative function"
+        )
+        # M3b: split entry 0 names entry 1 (d2), which is also in tests_not_counted (all_deducted)
+        assert run_reason([
+            {"test": "d1", "kind": "split", "reason": "原典 case X は d2 で計上 (#225)"},
+            {"test": "d2", "kind": "auxiliary", "reason": "#225 helper"},
+        ], ported=1), "M3b: split representative function is itself deducted"
+
+
+def test_check_node_normalizes_carried_and_outside_paths() -> None:
+    """#463 A3: ./・../・絶対パスで主ファイル同居や重複をすり抜けさせない。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scala = 'class S extends PekkoSpec {\n  "A" must {\n    "normal" in {}\n    "overflow" in {}\n  }\n}\n'
+        main = "crates/c/tests/s.rs"
+        _, pekko = _make_outside_fixture(
+            root, scala,
+            '// A must: normal\n#[test]\nfn a_normal() {}\n',
+            {"crates/c/src/a_test.rs": '// A must: overflow\n#[test]\nfn a_overflow() {}\n'},
+            "#[cfg(test)]\nmod a_test;\n",
+        )
+        for bad_carried_path in ("./crates/c/tests/s.rs", "crates/c/tests/../tests/s.rs",
+                                 str((root / main).resolve())):
+            node = {
+                "id": "S.scala", "status": "unported",
+                "rust": {"crate": "c", "test_file": main},
+                "cases": {
+                    "total": 2, "ported": 2, "passing": 2, "excluded": [],
+                    "carried": [{
+                        "name": "A must: normal", "from": "Old.scala", "source": "S.scala L1",
+                        "rust_test": bad_carried_path, "verified_against": CURRENT, "evidence": "1 passed",
+                    }],
+                },
+            }
+            assert check_node(node, root, pekko, True), f"A3a/b: {bad_carried_path} must not add +1 or pass"
+
+        # A3c: outside duplicate via ./
+        node_dup = {
+            "id": "S.scala", "status": "unported",
+            "rust": {
+                "crate": "c", "test_file": main,
+                OUTSIDE: [
+                    {"case": "A must: overflow", "file": "crates/c/src/a_test.rs", "test": "a_overflow"},
+                    {"case": "A must: normal", "file": "crates/c/src/./a_test.rs", "test": "a_overflow"},
+                ],
+            },
+            "cases": {"total": 2, "ported": 2, "passing": 2, "excluded": []},
+        }
+        errors = check_node(node_dup, root, pekko, True)
+        assert any("duplicates the function" in e for e in errors), errors
+
+
+def test_rust_parser_handles_block_comments_attrs_char_literals_and_modules() -> None:
+    """#463 A4/B4/B5/M4a: ブロックコメント・同一行属性・空行・文字リテラル・モジュール解決。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        rs = _write(root / "sample.rs", (
+            "/* #[test] fn fake_block() {} */\n"
+            "/* outer /* #[test] fn fake_nested() {} */ still comment */\n"
+            "#[test] fn inline_test() {}\n"
+            "#[test]\n\nfn blank_line_test() {}\n"
+            "const Q: char = '\"';\n"
+            "#[test]\nfn after_char_quote() {}\n"
+            "#[cfg(not(test))]\n"
+            "mod skipped {\n"
+            "    #[test]\n"
+            "    fn skipped_test() {}\n"
+            "}\n"
+        ))
+        names = [t.name for t in parse_rust_tests(rs)]
+        assert "fake_block" not in names and "fake_nested" not in names, names
+        assert "inline_test" in names, names
+        assert "blank_line_test" in names, names
+        assert "after_char_quote" in names, names
+        assert "skipped::skipped_test" not in names, names
+
+        src = root / "crate/src"
+        _write(src / "lib.rs", (
+            "#[cfg(test)] mod a_test;\n"
+            "mod outer {\n"
+            "    mod inner;\n"
+            "}\n"
+            "// #[path = \"fake.rs\"]\n"
+            "mod real_mod;\n"
+        ))
+        _write(src / "main.rs", "mod only_in_main;\n")
+        _write(src / "a_test.rs", "")
+        _write(src / "outer/inner.rs", "")
+        _write(src / "real_mod.rs", "")
+        _write(src / "fake.rs", "")
+        _write(src / "only_in_main.rs", "")
+        mod_map = build_module_map(src)
+        assert mod_map.get(str((src / "a_test.rs").resolve())) == [["a_test"]], mod_map
+        assert mod_map.get(str((src / "outer/inner.rs").resolve())) == [["outer", "inner"]], mod_map
+        assert mod_map.get(str((src / "real_mod.rs").resolve())) == [["real_mod"]], mod_map
+        assert str((src / "fake.rs").resolve()) not in mod_map, mod_map
+        assert str((src / "only_in_main.rs").resolve()) not in mod_map, mod_map
+
+
+def test_comment_attribution_preserves_section_heading_and_rejects_ambiguous_bare_quote() -> None:
+    """#463 A5: 空行を跨ぐ節見出し引き継ぎ・見出し無し引用の拒否・曖昧主テストの拒否。"""
+    assert case_from_comments([' "overflow"']) is None, "A5c: bare quoted comment without heading must return None"
+    scala = (
+        'class S extends PekkoSpec {\n'
+        '  "A" must {\n'
+        '    "normal" in {}\n'
+        '    "overflow" in {}\n'
+        '  }\n'
+        '  "B" must {\n'
+        '    "normal" in {}\n'
+        '    "overflow" in {}\n'
+        '  }\n'
+        '}\n'
+    )
+    outside_files = {
+        "crates/c/src/a_test.rs": '// A must: overflow\n#[test]\nfn a_overflow() {}\n',
+        "crates/c/src/b_test.rs": '// B must: overflow\n#[test]\nfn b_overflow() {}\n',
+    }
+    lib_rs = "#[cfg(test)]\nmod a_test;\n#[cfg(test)]\nmod b_test;\n"
+    node = {
+        "id": "S.scala", "status": "green", "verified_against": CURRENT,
+        "rust": {
+            "crate": "c", "test_file": "crates/c/tests/s.rs",
+            OUTSIDE: [
+                {"case": "A must: overflow", "file": "crates/c/src/a_test.rs", "test": "a_overflow"},
+                {"case": "B must: overflow", "file": "crates/c/src/b_test.rs", "test": "b_overflow"},
+            ],
+        },
+        "cases": {"total": 4, "ported": 4, "passing": 4, "excluded": []},
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        # A5a: section heading followed by blank line resolves ambiguous "normal" under "A must"
+        root_ok = Path(tmp) / "ok"
+        main_ok = (
+            '// --- "A must" ---\n\n'
+            '// "normal"\n#[test]\nfn a_normal() {}\n\n'
+            '// --- "B must" ---\n\n'
+            '// "normal"\n#[test]\nfn b_normal() {}\n'
+        )
+        _, pekko_ok = _make_outside_fixture(root_ok, scala, main_ok, outside_files, lib_rs)
+        assert check_node(node, root_ok, pekko_ok, True) == [], "A5a: section heading across blank line must pass"
+
+        # A5b: bare "normal" without section heading is ambiguous across A must / B must
+        root_bad = Path(tmp) / "bad"
+        main_bad = (
+            '// "normal"\n#[test]\nfn a_normal() {}\n'
+            '// B must: normal\n#[test]\nfn b_normal() {}\n'
+        )
+        _, pekko_bad = _make_outside_fixture(root_bad, scala, main_bad, outside_files, lib_rs)
+        assert check_node(node, root_bad, pekko_bad, True), "A5b: ambiguous bare quote in main file must fail"
+
+
+def test_scala_parser_handles_inline_braces_interpolated_duplicates_helpers_and_headingless() -> None:
+    """#463 A6/M4b: 同一行 } "B" must {・補間文字列・重複・後続ヘルパー・outside 見出しなし。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        inline = _write(root / "Inline.scala", (
+            'class S extends AnyWordSpec {\n'
+            '  "A" must {\n'
+            '    "first" in {}\n'
+            '  } "B" must {\n'
+            '    "second" in {}\n'
+            '  }\n'
+            '}\n'
+        ))
+        cases, accounted = parse_scala_cases(inline)
+        assert accounted and ("B must", "second") in cases, (cases, accounted)
+
+        interp = _write(root / "Interp.scala", 'class S {\n  "A" must {\n    s"case $x" in {}\n  }\n}\n')
+        _, accounted = parse_scala_cases(interp)
+        assert not accounted, "A6b: interpolated s\"...\" in must set accounted=False"
+
+        dup = _write(root / "Dup.scala", 'class S {\n  "A" must {\n    "x" in {}\n    "x" in {}\n  }\n}\n')
+        _, accounted = parse_scala_cases(dup)
+        assert not accounted, "A6d: duplicate Scala case must set accounted=False"
+
+        helper = _write(root / "Helper.scala", (
+            'class S {\n'
+            '  "A" must {\n'
+            '    "x" in {}\n'
+            '    for (i <- 1 to 2) s"h $i" in {}\n'
+            '  }\n'
+            '}\n'
+        ))
+        _, accounted = parse_scala_cases(helper)
+        assert not accounted, "A6e/M4b: loop/helper in { must set accounted=False"
+
+        # A6c: headingless Scala original used with outside must be rejected
+        repo = root / "repo"
+        headingless = 'class S extends PekkoSpec {\n  "one" in {}\n  "two" in {}\n}\n'
+        _, pekko = _make_outside_fixture(
+            repo, headingless,
+            '// "one"\n#[test]\nfn one() {}\n',
+            {"crates/c/src/a_test.rs": '// "two"\n#[test]\nfn two() {}\n'},
+            "#[cfg(test)]\nmod a_test;\n",
+        )
+        node = {
+            "id": "S.scala", "status": "green", "verified_against": CURRENT,
+            "rust": {
+                "crate": "c", "test_file": "crates/c/tests/s.rs",
+                OUTSIDE: [{"case": "two", "file": "crates/c/src/a_test.rs", "test": "two"}],
+            },
+            "cases": {"total": 2, "ported": 2, "passing": 2, "excluded": []},
+        }
+        assert check_node(node, repo, pekko, True), "A6c: headingless original with outside must fail"
+
+
+def test_check_node_rejects_category_overlap_and_non_list_when_unported() -> None:
+    """#463 A7/C4: 非 green・非 completion 行でも承認区分重複と非配列 excluded/not_built を拒否する。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        main = "crates/c/tests/s.rs"
+        _write(root / main, "#[test]\nfn one() {}\n")
+        approval = {"reason": "r", "approved_by": "tester", "approved_at": "2026-11-20"}
+
+        overlap = {
+            "id": "Overlap.scala", "status": "unported",
+            "rust": {"crate": "c", "test_file": main},
+            "cases": {
+                "total": 3, "ported": 1, "passing": 1,
+                "excluded": [{"name": "dup", **approval}],
+                "not_built": [{"name": "dup", "alternative": "type", **approval}],
+            },
+        }
+        assert check_node(overlap, root, pekko, True), "A7: excluded/not_built overlap on unported row must fail"
+
+        for field, bad_val in (("excluded", "bad"), ("not_built", 1)):
+            non_list = {
+                "id": "BadType.scala", "status": "unported",
+                "rust": {"crate": "c", "test_file": main},
+                "cases": {"total": 1, "ported": 1, "passing": 1, "excluded": [], field: bad_val},
+            }
+            assert check_node(non_list, root, pekko, True), f"C4: non-list {field} on unported row must fail"
+
+
+def test_check_node_rejects_outside_duplicate_after_canonicalization() -> None:
+    """#463 B3: outside の重複判定を原典正規化後の識別子（A must: only_in_a と only_in_a）に揃える。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scala = (
+            'class S extends PekkoSpec {\n'
+            '  "A" must {\n'
+            '    "normal" in {}\n'
+            '    "only_in_a" in {}\n'
+            '  }\n'
+            '}\n'
+        )
+        _, pekko = _make_outside_fixture(
+            root, scala,
+            '// A must: normal\n#[test]\nfn a_normal() {}\n',
+            {
+                "crates/c/src/a_test.rs": '// A must: only_in_a\n#[test]\nfn f1() {}\n',
+                "crates/c/src/b_test.rs": '// A must: only_in_a\n#[test]\nfn f2() {}\n',
+            },
+            "#[cfg(test)]\nmod a_test;\n#[cfg(test)]\nmod b_test;\n",
+        )
+        node = {
+            "id": "S.scala", "status": "unported",
+            "rust": {
+                "crate": "c", "test_file": "crates/c/tests/s.rs",
+                OUTSIDE: [
+                    {"case": "A must: only_in_a", "file": "crates/c/src/a_test.rs", "test": "f1"},
+                    {"case": "only_in_a", "file": "crates/c/src/b_test.rs", "test": "f2"},
+                ],
+            },
+            "cases": {"total": 2, "ported": 3, "passing": 3, "excluded": []},
+        }
+        errors = check_node(node, root, pekko, True)
+        assert any("duplicates the case" in e for e in errors), errors
+
+
+def test_open_difference_issues_reads_only_the_issue_column() -> None:
+    """Bugbot #558: a closed issue in the return-step cell is not an open issue."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        _write(root / "docs/pekko-differences.md", (
+            "# Pekko differences\n\n"
+            "| 区分 | 話題 | 原典の行（Pekko v2.0.0） | fraktor の今の振る舞い | issue | 戻す段・入る PR | 状態 |\n"
+            "|:---|:---|:---|:---|:---|:---|:---|\n"
+            "| 一時的（原典どおりに戻す） | open | x | y | #420 | ずれを戻す（#9999 で対応） | open |\n"
+            "| 一時的（原典どおりに戻す） | closed | x | y | #375 | old | closed（#375） |\n"
+        ))
+        main = "crates/c/tests/s.rs"
+        _write(root / main, "#[test]\nfn rep_fn() {}\n#[test]\nfn deferred_fn() {}\n")
+
+        def run_reason(reason):
+            node = {
+                "id": "S.scala", "status": "unported",
+                "rust": {"crate": "c", "test_file": main,
+                         NOT_COUNTED: [{"test": "deferred_fn", "kind": "deferred",
+                                        "reason": reason}]},
+                "cases": {"total": 1, "ported": 1, "passing": 1, "excluded": []},
+            }
+            return check_node(node, root, pekko, True)
+
+        assert run_reason("#420") == [], "the open issue in the issue column must pass"
+        errors = run_reason("#9999")
+        assert any("deferred" in e for e in errors), errors
+
+
+def test_check_node_rejects_headingless_original_with_outside() -> None:
+    """Bugbot #558/A6c: a Scala original without heading blocks must be rejected."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scala = 'class S extends PekkoSpec {\n  "one" in {}\n  "two" in {}\n}\n'
+        _, pekko = _make_outside_fixture(
+            root, scala,
+            '// "one"\n#[test]\nfn one() {}\n',
+            {"crates/c/src/a_test.rs": '// "two"\n#[test]\nfn two() {}\n'},
+            "#[cfg(test)]\nmod a_test;\n",
+        )
+        node = {
+            "id": "S.scala", "status": "unported",
+            "rust": {"crate": "c", "test_file": "crates/c/tests/s.rs",
+                     OUTSIDE: [{"case": "two", "file": "crates/c/src/a_test.rs", "test": "two"}]},
+            "cases": {"total": 2, "ported": None, "passing": None, "excluded": []},
+        }
+        errors = check_node(node, root, pekko, True)
+        assert any("cannot be fully accounted" in error for error in errors), errors
+
+
 def test_outside_cases():
     from outside_cases_test_fixture import check_outside_cases
     check_outside_cases("pekko_baseline")
@@ -357,6 +836,18 @@ def main() -> int:
     tests = [
         test_outside_cases,
         test_parse_scala_cases_keeps_cases_under_consecutive_headings,
+        test_check_node_allows_do_not_port_and_unstarted_unported_with_null_counts,
+        test_not_counted_reason_accepts_backticked_existing_doc,
+        test_check_node_rejects_missing_main_file_null_ported_and_null_total_with_outside,
+        test_check_node_rejects_invalid_not_counted_reasons,
+        test_check_node_normalizes_carried_and_outside_paths,
+        test_rust_parser_handles_block_comments_attrs_char_literals_and_modules,
+        test_comment_attribution_preserves_section_heading_and_rejects_ambiguous_bare_quote,
+        test_scala_parser_handles_inline_braces_interpolated_duplicates_helpers_and_headingless,
+        test_check_node_rejects_category_overlap_and_non_list_when_unported,
+        test_check_node_rejects_outside_duplicate_after_canonicalization,
+        test_open_difference_issues_reads_only_the_issue_column,
+        test_check_node_rejects_headingless_original_with_outside,
         test_load_reads_current_and_historical,
         test_load_rejects_malformed_files,
         test_source_tag_accepts_only_the_current_commit,

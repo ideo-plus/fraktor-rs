@@ -8,7 +8,8 @@ The node checks themselves live in ledger_case_check.
 from pathlib import Path
 
 from ledger_case_check import (NOT_COUNTED, OUTSIDE, _crate_dir, check_nodes,
-                               find_node, load_ledger, node_exceptions)
+                               check_without_pyyaml, find_node, lineage_errors_for_nodes,
+                               load_ledger, node_exceptions)
 from ledger_rust_cases import build_module_map
 
 
@@ -60,7 +61,8 @@ def classify_target(ledger_path, node_id, crate, test_file, repo_root, pekko_roo
     try:
         nodes, error = load_ledger(ledger_path)
     except ImportError:
-        return None, ""
+        detail = check_without_pyyaml(ledger_path, node_id)
+        return ("ledger_rejected", detail) if detail is not None else (None, "")
     if error is not None:
         try:
             text = Path(ledger_path).read_text(encoding="utf-8")
@@ -89,6 +91,7 @@ def classify_target(ledger_path, node_id, crate, test_file, repo_root, pekko_roo
         return "ledger_rejected", (f"{node_id}: response test_file {test_file} does not match "
                                    f"the ledger test_file {rust.get('test_file')}")
     errors = check_nodes([target], repo_root, pekko_root)
+    errors.extend(lineage_errors_for_nodes(ledger_path, nodes, [node_id]))
     if errors:
         return "ledger_rejected", "; ".join(errors)
     if node_exceptions(target):
