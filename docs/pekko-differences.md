@@ -1,7 +1,7 @@
 # Pekko v2.0.0 との差の一覧
 
 原典 Apache Pekko v2.0.0（基準は `docs/baseline/README.md`）から fraktor がずれている点を、
-戻す前提で1か所に集めた一覧である。issue #219・#247・#269・#271・#301・#311・#318・#323・#333・#335・#336・#337・#338・#339・#340・
+戻す前提で1か所に集めた一覧である。issue #219・#247・#256・#269・#271・#301・#311・#318・#323・#333・#335・#336・#337・#338・#339・#340・
 #345・#347・#348・#350・#351・#352・#353・#356・#357・#361・#362・#364・#368・#369・
 #370・#371・#374・#375・#376・#377・#378・#380・#382・#384・#388・#389・#390・#392・
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
@@ -28,6 +28,7 @@
 |:---|:---|:---|:---|:---|:---|:---|
 | 一時的（原典どおりに戻す） | 既定の decider の `DeathPactException` と `Actor.unhandled` の `Terminated` 分岐 | `Actor.scala:658-663`（`unhandled`）、`actor/FaultHandling.scala:221`（既定の decider） | `ActorContext::unhandled`（`actor_context.rs:106-112`）は `Terminated` の分岐を持たず、他のメッセージと同じく `UnhandledMessage` として報告するので、watch した相手を扱わないアクターも生き続ける。`DeathPactException` に当たる失敗の型が無く、既定の decider もそれを Stop にしない | #219 | ずれを戻す列（6c） | open |
 | 一時的（原典どおりに戻す） | dispatcher・mailbox 名の検証と未対応の組み込み設定 | ActorRefProvider.scala:711–725、Mailboxes.scala:184–199,218–232、reference.conf:639–781 | 未定義名は生成時に拒否する。試験用 dispatcher 2名は fixture に定義した。専用の internal・default-blocking-io dispatcher と親継承（..）、設定済み bounded・bounded-capacity:N・bounded-queue-based、deque 系・control-aware 系・logger-queue は組み込みとして同等の実行・配送を提供しない。別の設定表をまたぐ dispatcher 別名と、既定容量の追加適用も未対応。診断の原因例外の差と残差の扱いは[設計](design/issue-247-actor-creation-configuration.md)に記す | #247 | ずれを戻す列（6c） | open |
+| 一時的（原典どおりに戻す） | 既定 `bounded` の `pushTimeOut > 0`（10 秒待機） | `dispatch/Mailbox.scala:581-595,628-653,729-750`、`dispatch/Mailboxes.scala:220`、`reference.conf:689-694` | 公開 API の bounded mailbox は `pushTimeOut = 0`（原典 `bounded-capacity:N` 相当）で即時あふれ → `DeadLetter` 配送のみ対応（#246）。既定 `bounded` の `pushTimeOut > 0`（10 秒待機）は未対応で、`BlockingBoundedQueue` を入れる #256 で対応する | #256 | 段 5（#256） | open |
 | 一時的（原典どおりに戻す） | ルーターの振り分け（Broadcast・RoundRobin・Random・SmallestMailbox・ScatterGatherFirstCompleted） | | ルーターは最小の形（設定の検証と head の生成まで）に留め、routee の生成とメッセージの振り分けが無い。head への送信が `UnhandledMessage` になる（#194 の設計 §1.5・§2.3。振り分けは #234 の設計 §8 の順序に合わせる） | #269 | ずれを戻す列（6c） | open |
 | 一時的（原典どおりに戻す） | システム終了時の終了フックの実行 | `dungeon/FaultHandling.scala:180-211・247-275`、`ActorRefProvider.scala:346-377・620-627` | #271 で戻した。通常終了では user → system → root の順に各 guardian の枝を止める。生きているアクターの `post_stop` は子から親へ各1回走り、所有する function ref はフックの後に閉じる。停止完了まで保留した ask の返事は、系の終了後も受け取れる。watcher には各 guardian の枝が完了した時点で1回ずつ知らせる。台帳の `verify_green` は混在行の完了を原典の件数と対象テストの結果で判定する | #271 | 原典ケース名の別表記の正規化と所属照合は [#463](https://github.com/j5ik2o/fraktor-ng-rs/issues/463) で扱う | closed |
 | 一時的（原典どおりに戻す） | post_restart の失敗の扱い | `dungeon/FaultHandling.scala:286-301・254`、`ActorCell.scala:641-653`、`dungeon/FaultHandling.scala:298-314`、`actor/FaultHandling.scala:565・677`、`dungeon/Children.scala:132-145` | post_restart の失敗でアクターを止める（新しい個体の post_stop を走らせず、監督にも渡さない）。原典は `finishRecreate` で `PostRestartException` を `handleInvokeFailure` から親の戦略に渡し、止めるときは新しい個体の `postStop` が走る。あわせて、#347 のあとも、`finish_recreate`（`executor_value.rs:4434-4438`）は、`post_restart` が失敗した子の実行で親の表に停止の印を付ける。親が子の終わりをまだ処理していなければ、子を残す再起動でもその子を待つ。原典は失敗を親の監督へ渡し、親が停止を決めた時点で `context.stop` が印を付ける（#347 から移した。設計 §11.13.23 の「#301」） | #301 | 段4c（#255）の前後。#336 の設計と境界を合わせる | closed（#301） |
