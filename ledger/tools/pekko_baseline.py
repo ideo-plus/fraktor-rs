@@ -45,10 +45,6 @@ JUDGED_STATUSES = ("green", "do_not_port", "not_built")
 
 FIELD = "verified_against"
 
-from pekko_reverse_coverage import (  # noqa: E402
-    DEFAULT_COVERAGE_MODULES, check_reverse_coverage, find_unlisted_source_tests, has_test_cases, run_check_coverage,
-)
-
 # 現役の経路。ここに過去の基準タグや commit が書かれていたら、旧原典を使う経路が残っている。
 ACTIVE_PATHS = (
     ".takt",
@@ -292,7 +288,9 @@ def cmd_check_ledger(args) -> int:
         if args.list_unverified:
             for n in missing:
                 print(f"  - {n['id']} ({n.get('status')})")
-    errors.extend(check_reverse_coverage(
+    import pekko_reverse_coverage
+
+    errors.extend(pekko_reverse_coverage.check_reverse_coverage(
         args.ledger, nodes, pekko_root, baseline, source_tag, BaselineError, bool(args.pekko),
     ))
     if errors:
@@ -346,7 +344,9 @@ def find_stale_refs(root: Path, baseline: Baseline) -> list[str]:
 
 
 def cmd_check_coverage(args) -> int:
-    return run_check_coverage(args, load, source_root, source_tag, _load_nodes)
+    import pekko_reverse_coverage
+
+    return pekko_reverse_coverage.run_check_coverage(args, load, source_root, source_tag, _load_nodes)
 
 
 def cmd_check_refs(args) -> int:

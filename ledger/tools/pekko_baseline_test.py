@@ -22,6 +22,7 @@ REPO = TOOLS.parents[1]
 sys.path.insert(0, str(TOOLS))
 
 import pekko_baseline  # noqa: E402
+import pekko_reverse_coverage  # noqa: E402
 from ledger_lines import node_span  # noqa: E402
 from ledger_case_check import OUTSIDE, NOT_COUNTED, check_node  # noqa: E402
 from ledger_rust_cases import (  # noqa: E402
@@ -972,14 +973,14 @@ def test_find_unlisted_source_tests_detects_omitted_file_and_ignores_fixtures() 
         _write(pekko / other_module, 'class OtherSpec {\n  "O" must { "skip" in {} }\n}\n')
 
         full_known = {scala_test, scala_fixture_ctx, java_test, retired_test}
-        assert pekko_baseline.find_unlisted_source_tests(pekko, full_known) == []
+        assert pekko_reverse_coverage.find_unlisted_source_tests(pekko, full_known) == []
 
         # 意図的に 1 件抜くと、その 1 件だけが検出される（fixture-context 記法も含む）
         omitted_known = {scala_test, scala_fixture_ctx, retired_test}
-        assert pekko_baseline.find_unlisted_source_tests(pekko, omitted_known) == [java_test]
+        assert pekko_reverse_coverage.find_unlisted_source_tests(pekko, omitted_known) == [java_test]
 
         omitted_fixture_ctx = {scala_test, java_test, retired_test}
-        assert pekko_baseline.find_unlisted_source_tests(pekko, omitted_fixture_ctx) == [scala_fixture_ctx]
+        assert pekko_reverse_coverage.find_unlisted_source_tests(pekko, omitted_fixture_ctx) == [scala_fixture_ctx]
 
 
 def test_check_ledger_and_check_coverage_cli_behavior() -> None:
