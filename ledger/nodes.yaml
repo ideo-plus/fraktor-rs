@@ -2578,7 +2578,7 @@ nodes:
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala
   name: actor-tests:DispatchFailureReportingSpec
   # v2.0.0 追加（#414）。原典 L100 で pekko.jvm-exit-on-fatal-error = off を設定する。
-  # 一時的なずれ #393（jvm-exit-on-fatal-error に当たる公開設定が無い）が open の間は green にしない。
+  # #393（FatalErrorSettings / ShardBoundary::exit_on_fatal_error）は解消済み。本体移植は未着手のため unported のまま。
   kind: test
   pekko:
     module: actor-tests
