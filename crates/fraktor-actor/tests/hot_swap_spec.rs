@@ -385,7 +385,7 @@ impl HotSwapSpecCase {
   // filter also accepts; the port filter compares the cause name exactly, so it
   // names that cause. The message is the one the original throws.
   fn intercept_crash(&mut self, target: &ActorRef) {
-    let filter = EventFilter::typed("RuntimeException").with_message(CRASH_MESSAGE);
+    let filter = EventFilter::typed("RuntimeException").with_message(CRASH_MESSAGE).with_occurrences(1);
     let sender = self.self_actor_ref();
     let system = self.fraktor_spec.system_mut();
     let target = target.clone();

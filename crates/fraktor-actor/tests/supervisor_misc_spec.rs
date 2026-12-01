@@ -400,9 +400,10 @@ impl SupervisorMiscSpecCase {
   // Original: `filterEvents(EventFilter[Exception]("Kill")) { ... }`
   //
   // Each `Kill` publishes one `ActorKilledException` whose message is "Kill".
-  // `filterEvents` only mutes the events; the port's `intercept` also asserts
+  // `filterEvents` only mutes the events; the port's `intercept` can also assert
   // the count, so one interception wraps each Kill, as the actor life cycle
-  // cases do. Four Kills are four interceptions.
+  // cases do. Four Kills are four interceptions. The count is left unchecked
+  // here, as the original passes no `occurrences`.
   fn kill(&mut self, target: &ActorRef) {
     let filter = EventFilter::typed("ActorKilledException").with_message("Kill");
     let sender = self.self_actor_ref();
@@ -462,7 +463,7 @@ fn be_able_to_create_named_children_in_its_constructor() {
   let actor = case.actor_of(Props::new(move || NamedChildInConstructor { test_actor: test_actor.clone() }));
 
   let message = "weird message";
-  let filter = EventFilter::typed("RuntimeException").with_message(message);
+  let filter = EventFilter::typed("RuntimeException").with_message(message).with_occurrences(1);
   let target = actor.clone();
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
@@ -557,7 +558,8 @@ fn be_able_to_create_a_similar_kid_in_the_fault_handling_strategy() {
   // `IllegalStateException("handleChildTerminated failed")` and logs it once.
   // `intercept` lends the system to the body, so the body stops the parent
   // through the non-owning handle of the same system.
-  let filter = EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed");
+  let filter =
+    EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed").with_occurrences(1);
   let downgraded = case.fraktor_spec.system().downgrade();
   let system = case.fraktor_spec.system_mut();
   let target = parent.clone();
@@ -574,7 +576,7 @@ fn have_access_to_the_failing_child_s_reference_in_supervisor_strategy() {
   let test_actor = case.test_actor();
   let parent = case.actor_of(Props::new(move || FailingChildAsSender { test_actor: test_actor.clone() }));
 
-  let filter = EventFilter::typed("ActorKilledException");
+  let filter = EventFilter::typed("ActorKilledException").with_occurrences(1);
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
   let target = parent.clone();
