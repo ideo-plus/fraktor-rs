@@ -667,7 +667,7 @@ pub(crate) struct Executor {
   termination_callbacks: Vec<TerminationCallback>,
   system_termination_callbacks: SystemTerminationCallbacks,
   drained_system_callbacks: Vec<SystemTerminationCallback>,
-  dead_letters: ActorRef,
+  dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
   dead_letter_listener: Option<ActorRef>,
   hook_child_creation_refused: bool,
@@ -767,7 +767,7 @@ impl Executor {
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
-    let dead_letters = Self::create_dead_letters(&root, dead_letters_shared.clone());
+    let dead_letters = Arc::new(Self::create_dead_letters(&root, dead_letters_shared.clone()));
     // The guardians are handles without cells: Pekko's guardians are
     // real actors, but this port keeps no actor behind them, so a
     // message addressed to a guardian path is reported as unhandled
@@ -848,7 +848,7 @@ impl Executor {
       #[cfg(feature = "test-support")]
       sync_frame_stopped: false,
     };
-    executor.function_refs.push(executor.dead_letters.clone());
+    executor.function_refs.push(executor.dead_letters.as_ref().clone());
     executor
   }
 
@@ -941,7 +941,7 @@ impl Executor {
   /// letters, through the one place that decides how such a message is
   /// reported.
   fn route_closed_system_message(&mut self, message: SystemMessage, recipient: ActorRef) {
-    let dead_letters = self.dead_letters.clone();
+    let dead_letters = self.dead_letters.as_ref().clone();
     self.dead_letters_shared.route_system_undeliverable(message, recipient, &dead_letters);
   }
 
@@ -1055,7 +1055,17 @@ impl Executor {
   /// created, below the root path, and answers that same handle for the life
   /// of the system.
   pub(crate) fn dead_letters(&self) -> ActorRef {
-    self.dead_letters.clone()
+    self.dead_letters.as_ref().clone()
+  }
+
+  /// Returns a non-owning handle to the dead letters handle of the system,
+  /// for the system handles to read it without borrowing the executor.
+  ///
+  /// The executor owns the handle for the life of the system, so the weak
+  /// handle upgrades as long as the executor does. The dead letters handler
+  /// holds no strong reference back to the executor, so this adds no cycle.
+  pub(crate) fn dead_letters_weak(&self) -> Weak<ActorRef> {
+    Arc::downgrade(&self.dead_letters)
   }
 
   /// Records the weak handle of the system this executor runs, which
@@ -1077,6 +1087,7 @@ impl Executor {
       self.root.root().name().to_string(),
       handle,
       Arc::downgrade(&self.boundary),
+      self.dead_letters_weak(),
     )
   }
 
@@ -1121,7 +1132,7 @@ impl Executor {
   /// the executor's and walks no way back.
   fn dead_letter_route(&self) -> Arc<dyn Fn(Envelope) + Send + Sync> {
     let shared = self.dead_letters_shared.clone();
-    let dead_letters = self.dead_letters.clone();
+    let dead_letters = self.dead_letters.as_ref().clone();
     let routes_closed = self.routes_closed.clone();
     Arc::new(move |envelope: Envelope| {
       // Once the system has terminated, a refused envelope is discarded.
@@ -1177,7 +1188,7 @@ impl Executor {
   /// (which carries envelopes addressed to it), so it never borrows the
   /// executor when it sends.
   pub(crate) fn actor_selection(&self, path: ActorPath) -> ActorSelection {
-    ActorSelection::new(self.boundary.clone(), self.dead_letters.clone(), path, Arc::downgrade(&self.live))
+    ActorSelection::new(self.boundary.clone(), self.dead_letters.as_ref().clone(), path, Arc::downgrade(&self.live))
   }
 
   /// Starts the dead letter listener with `settings` and returns its
@@ -1193,7 +1204,7 @@ impl Executor {
   /// borrows the executor.
   pub(crate) fn start_dead_letter_listener(&mut self, settings: DeadLetterSettings) -> ActorRef {
     let shared = self.dead_letters_shared.clone();
-    let dead_letters = self.dead_letters.clone();
+    let dead_letters = self.dead_letters.as_ref().clone();
     let clock = self.clock.clone();
     let boundary = self.boundary.clone();
     let bus = self.event_stream.as_ref().map(|stream| stream.downgrade());
@@ -2025,7 +2036,7 @@ impl Executor {
   /// The actor currently running (out of the cell table) resolves too.
   pub(crate) fn resolve_actor_ref(&self, path: &ActorPath) -> ActorRef {
     if path.root() != self.root.root() {
-      return self.dead_letters.clone();
+      return self.dead_letters.as_ref().clone();
     }
     // Whole-path comparison, for the same reason as `guardian_for_path`:
     // `elements` answers one empty element for the root path.
@@ -4376,7 +4387,7 @@ impl Executor {
     if self
       .function_refs
       .iter()
-      .any(|reference| reference != &self.dead_letters && Self::path_under(&reference.path(), guardian))
+      .any(|reference| reference != self.dead_letters.as_ref() && Self::path_under(&reference.path(), guardian))
     {
       return false;
     }
@@ -4699,7 +4710,7 @@ impl Executor {
       if self.handle_guardian_message(&guardian.clone(), message.clone(), sender.clone()) {
         return;
       }
-      let dead_letters = self.dead_letters.clone();
+      let dead_letters = self.dead_letters.as_ref().clone();
       self.publish_unhandled(message, dead_letters, guardian);
       return;
     }
@@ -4886,7 +4897,7 @@ impl Executor {
       if self.handle_guardian_message(&recipient.clone(), message.clone(), sender.clone()) {
         return true;
       }
-      let dead_letters = self.dead_letters.clone();
+      let dead_letters = self.dead_letters.as_ref().clone();
       self.publish_unhandled(message, dead_letters, recipient);
       return true;
     }

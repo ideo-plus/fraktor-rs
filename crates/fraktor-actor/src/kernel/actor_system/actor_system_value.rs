@@ -93,6 +93,7 @@ pub struct ActorSystem {
   name: String,
   executor: Arc<spin::Mutex<Executor>>,
   boundary: Weak<dyn ShardBoundary>,
+  dead_letters: Weak<ActorRef>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
   extensions: BTreeMap<TypeId, ExtensionEntry>,
@@ -122,7 +123,9 @@ impl ActorSystem {
     if let Some(catcher) = boundary_catcher {
       Executor::lend(&executor, |executor| executor.set_failure_catcher(catcher));
     }
-    let system = WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor), boundary_weak.clone());
+    let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
+    let system =
+      WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor), boundary_weak.clone(), dead_letters.clone());
     let self_handle = Arc::downgrade(&executor);
     Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
     let event_stream = EventStream::new(system, false);
@@ -148,6 +151,7 @@ impl ActorSystem {
       name: name.to_string(),
       executor,
       boundary: boundary_weak,
+      dead_letters,
       event_stream,
       setup,
       extensions: BTreeMap::new(),
@@ -550,7 +554,12 @@ impl ActorSystem {
 
   /// Returns a handle that can reach the executor without owning the system.
   pub fn downgrade(&self) -> WeakActorSystem {
-    WeakActorSystem::new(self.name.clone(), Arc::downgrade(&self.executor), self.boundary.clone())
+    WeakActorSystem::new(
+      self.name.clone(),
+      Arc::downgrade(&self.executor),
+      self.boundary.clone(),
+      self.dead_letters.clone(),
+    )
   }
 
   /// Returns the event stream of the system.
@@ -642,7 +651,7 @@ impl ActorSystem {
   /// path; the port makes one when the system is created and answers that same
   /// handle afterwards.
   pub fn dead_letters(&self) -> ActorRef {
-    Executor::lend(&self.executor, |executor| executor.dead_letters())
+    self.dead_letters.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name)).as_ref().clone()
   }
 
   /// Runs every mailbox that has work, and delivers every message waiting at
