@@ -33843,7 +33843,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread を登録したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
+    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread の dispatcher ID を選択したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
