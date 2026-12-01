@@ -289,10 +289,12 @@ where
   }
 
   /// Registers `Display` as the way state names are printed in the
-  /// warning for an unhandled event.
+  /// `"key not found: ..."` failure for an event in an unregistered
+  /// state and in the warning for an unhandled event in a registered
+  /// one.
   ///
   /// Mirrors the `toString` of the original's state names. Without this
-  /// registration the warning names the state by its type name. The
+  /// registration both texts name the state by its type name. The
   /// registration is a separate call, rather than a bound on
   /// [`Fsm`]'s state type, so machines whose states are not `Display`
   /// keep building as they did.
@@ -306,9 +308,15 @@ where
   /// Adds the fallback state function, called when every state function
   /// of the current state answered `None`.
   ///
-  /// Mirrors `FSM.whenUnhandled`. Without one, an unhandled event keeps
-  /// the current state and data, which is what Pekko's default
-  /// `whenUnhandled` does after it logs a warning.
+  /// Mirrors `FSM.whenUnhandled`. Without one, an unhandled event in a
+  /// registered state keeps the current state and data, which is what
+  /// Pekko's default `whenUnhandled` does after it logs a warning.
+  ///
+  /// This function is reached only for a registered state. When the
+  /// current state was never registered with a state function, Pekko
+  /// never consults `whenUnhandled`: the event fails with
+  /// `"key not found: ..."`, which goes to the supervisor. The port
+  /// does the same and calls neither this function nor the warning.
   pub fn when_unhandled<F>(&mut self, function: F)
   where
     F: FnMut(&mut ActorContext<'_>, &FsmView<S>, &Message, &D) -> Option<FsmState<S, D>> + Send + 'static,
@@ -376,8 +384,10 @@ where
     Some(FsmView::with_timers(self.listeners.len(), state.clone(), self.timer_state.clone()))
   }
 
-  /// Returns the text the warning for an unhandled event names `state`
-  /// by: its `Display` when one was registered, else its type name.
+  /// Returns the text the `"key not found: ..."` failure for an event in
+  /// an unregistered state, and the warning for an unhandled event in a
+  /// registered one, names `state` by: its `Display` when one was
+  /// registered, else its type name.
   fn state_text(&self, state: &S) -> String {
     match self.state_display {
       | Some(display) => display(state),
@@ -548,6 +558,9 @@ where
     let view = self.view()?;
     let (state, data) = self.current.as_ref()?;
     let state = state.clone();
+    if !self.has_state(&state) {
+      panic!("key not found: {}", self.state_text(&state));
+    }
     let mut result = None;
     for (_, function) in self.state_functions.iter_mut().filter(|(name, _)| name == &state) {
       if let Some(next) = function(context, &view, event, data) {

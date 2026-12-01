@@ -73,8 +73,10 @@ module test_fsm_ref {
   pure val InitState = 1
   // The states a machine may start in: one with a state function and
   // one without.
-  // From 9, sendEvent models fraktor reaching when_unhandled (#448).
-  // Pekko FSM.scala:864 fails the state-function lookup before that handler.
+  // From 9, sendEvent / acceptNamed / acceptState are disabled because
+  // state-function lookup fails before whenUnhandled (Pekko FSM.scala:864,
+  // #448) and supervision handles the failure (modelled by `restart`).
+  // Stale marks still run dropNamed / dropState, and setState can leave 9.
   pure val StartStates = Set(1, 9)
   pure val InitData = 0
   pure val NoName = "-"
@@ -202,6 +204,7 @@ module test_fsm_ref {
   }
 
   action sendEvent(target: int, nextData: int): bool = all {
+    States.contains(state),
     receiveOrdinary(generation + 1, target, nextData),
     keepTimers,
     keepMarks,
@@ -342,6 +345,7 @@ module test_fsm_ref {
   action acceptNamed(m: NamedMark, target: int, nextData: int): bool = {
     val single = timers.keys().contains(m.name) and not(timers.get(m.name).repeat)
     all {
+      States.contains(state),
       receiveOrdinary(generation + 1, target, nextData),
       timers' = if (single) without(timers, m.name) else timers,
       timerGen' = timerGen,
@@ -386,6 +390,7 @@ module test_fsm_ref {
   action acceptState(m: StateMark, target: int, nextData: int): bool = {
     val moved = moveTo(state, data, target, nextData)
     all {
+      States.contains(state),
       state' = moved._1,
       data' = moved._2,
       snapState' = moved._1,
@@ -814,4 +819,40 @@ module test_fsm_ref {
 
   run queuedOmissionTest = publicOmission(Queued)
   run directOmissionTest = publicOmission(Direct)
+
+  // #448: in state 9 (no state function), ordinary events and live named
+  // timer marks cannot reach a state function, while stale marks are still
+  // dropped and setState into a registered state re-enables sendEvent.
+  run sendEventDisabledInUnregisteredStateTest =
+    initAt(9)
+      .then(sendEvent(1, 1))
+      .fail()
+
+  run acceptNamedDisabledInUnregisteredStateTest =
+    initAt(9)
+      .then(startTimer("a", false))
+      .then(timerDue("a"))
+      .then(receiveNamedMark({ name: "a", gen: 1, eid: 0 }, 1, 1))
+      .fail()
+
+  run dropNamedAndSetStateWorkInUnregisteredStateTest =
+    initAt(9)
+      .then(startTimer("a", false))
+      .then(timerDue("a"))
+      .then(cancelTimer("a"))
+      .then(receiveNamedMark({ name: "a", gen: 1, eid: 0 }, 1, 1))
+      .expect(state == 9 and namedMarks == Set() and lastAction == "dropNamed" and invariant)
+      .then(setState(true, 1, false, 0, false))
+      .expect(state == 1 and invariant)
+      .then(sendEvent(2, 1))
+      .expect(state == 2 and data == 1 and lastAction == "sendEvent" and invariant)
+
+  run dropStateWorksInUnregisteredStateAfterRestartTest =
+    initAt(9)
+      .then(setState(true, 2, false, 0, true))
+      .then(stateTimerDue)
+      .then(restart)
+      .expect(state == 9 and invariant)
+      .then(receiveStateMark({ gen: 0, sid: 0 }, 1, 1))
+      .expect(state == 9 and stateMarks == Set() and lastAction == "dropState" and invariant)
 }
