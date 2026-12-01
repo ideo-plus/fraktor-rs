@@ -21,7 +21,8 @@ use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::{Debug, LogClass, LogEvent, LogLevel, LogPublisher};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, PoolKind, Props, RouterConfig,
+  UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{ActorEventBus, EventClass, EventStream};
@@ -257,7 +258,7 @@ fn stream_watch_unwatch_and_termination_debug_keep_class_zero() {
 
   stream.subscribe(Some(target.clone()), first).unwrap();
   expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {first}"), &watch(&target)]);
-  target.tell("PoisonPill", observer);
+  target.tell(PoisonPill, observer);
   expect_zero_class_logs(&mut spec, &[&terminated, &all, &unwatch]);
 
   stream.subscribe(Some(target.clone()), first).unwrap();
@@ -286,7 +287,7 @@ fn actor_event_bus_watch_removal_and_termination_debug_keep_class_zero() {
   expect_zero_class_logs(&mut spec, &[&unregistered]);
   assert!(bus.subscribe(target.clone(), classifier));
   expect_zero_class_logs(&mut spec, &[&registered]);
-  target.tell("PoisonPill", spec.test_actor());
+  target.tell(PoisonPill, spec.test_actor());
   expect_zero_class_logs(
     &mut spec,
     &[&format!("actor {path} has terminated, unsubscribing it from bus"), &unregistered],
@@ -326,7 +327,7 @@ fn terminated_subscriber_debug_reports_unsubscriber_then_event_stream_then_unwat
   spec.system_mut().run_until_idle();
   spec.test_kit_mut().expect_no_message(Duration::ZERO);
 
-  target.tell("PoisonPill", observer);
+  target.tell(PoisonPill, observer);
   let actual = take_queued_debug_events(&mut spec);
   assert_eq!(
     actual,
@@ -353,7 +354,7 @@ fn terminated_subscriber_emits_no_debug_when_stream_debug_is_disabled() {
 
   assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).unwrap());
   assert!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap());
-  target.tell("PoisonPill", observer);
+  target.tell(PoisonPill, observer);
   assert!(take_queued_debug_events(&mut spec).is_empty());
 
   stream.publish(Debug::new(String::from("manual"), 7, "probe"));

@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
   SuppressedDeadLetter, Terminated, UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
@@ -44,8 +44,6 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
 
-const POISON_PILL: &str = "PoisonPill";
-
 fn no_message_window() -> Duration {
   Duration::from_millis(100)
 }
@@ -57,7 +55,7 @@ fn subscribe(spec: &FraktorSpec, probe: &TestProbe, class: EventClass) {
 fn spawn_stopped_actor(spec: &mut FraktorSpec, sender: &ActorRef) -> ActorRef {
   let dead_actor = spec.system_mut().actor_of(echo_actor_props());
   spec.test_kit_mut().watch(&dead_actor);
-  dead_actor.tell(POISON_PILL, sender.clone());
+  dead_actor.tell(PoisonPill, sender.clone());
   let terminated: Terminated = spec.expect_msg_type();
   assert_eq!(terminated.target(), &dead_actor);
   dead_actor
@@ -330,7 +328,7 @@ fn r6_queued_identify_drained_after_poison_pill_replies_none_without_dead_letter
     .expect("suppressed listener subscribed");
 
   // Enqueue `PoisonPill` followed immediately by `Identify` before driving the executor.
-  target.tell(POISON_PILL, dead_letters.clone());
+  target.tell(PoisonPill, dead_letters.clone());
   target.tell(Identify::new(66_u64), reply_collector);
   system.run_until_idle();
 
@@ -472,7 +470,7 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
     .expect("suppressed listener subscribed");
 
   let user_path = actor_path(system_name, &["user"]);
-  system.actor_selection(&user_path).tell(POISON_PILL, dead_letters.clone());
+  system.actor_selection(&user_path).tell(PoisonPill, dead_letters.clone());
   assert!(system.run_one(), "PoisonPill to /user must be delivered");
   assert!(!system.is_terminated(), "system should still be shutting down while child stops");
 

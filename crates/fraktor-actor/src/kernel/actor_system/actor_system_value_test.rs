@@ -28,6 +28,7 @@ use std::sync::Mutex;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::Kill;
+use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -2865,7 +2866,7 @@ fn guardian_watch_with_and_function_ref_watch_wait_for_termination() {
     }
   }));
   system.run_until_idle();
-  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
   assert!(system.run_one());
   assert!(!system.is_actor_terminated(&child));
   crate::kernel::sync::lock(&system.executor).watch_with(&custom, &guardian, Message::new("guardian stopped"));

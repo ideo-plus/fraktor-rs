@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, NotInfluenceReceiveTimeout, PoolKind, Props,
+  Actor, ActorContext, ActorIdentity, DeadLetter, Identify, NotInfluenceReceiveTimeout, PoisonPill, PoolKind, Props,
   ReceiveTimeout, RouterConfig, UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -276,7 +276,7 @@ fn poison_pill_stops_round_robin_router_head_instead_of_routing_to_one_routee() 
   system.run_until_idle();
   assert_eq!(seen_numbers.lock().unwrap().len(), 2, "both routees must receive traffic before PoisonPill");
 
-  router.tell("PoisonPill", sender);
+  router.tell(PoisonPill, sender);
   system.run_until_idle();
 
   assert!(

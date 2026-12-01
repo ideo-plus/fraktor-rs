@@ -60,7 +60,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
 use fraktor_actor::kernel::message::Message;
@@ -238,7 +238,7 @@ fn runs_or_rejects_termination_callback_when_shutting_down() {
   system.run_until_idle();
 
   let user = system.dead_letters().path().parent().with_child("user");
-  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
   assert!(system.run_one(), "the user guardian takes PoisonPill");
 
   let count = Arc::new(AtomicUsize::new(0));

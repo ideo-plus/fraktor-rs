@@ -31,6 +31,7 @@ use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterTrampoline;
 use crate::kernel::actor::Identify;
+use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -63,16 +64,15 @@ impl DeadLettersShared {
   /// already registered.
   ///
   /// Mirrors the `isSuppressed` knowledge Pekko's dead letter handling
-  /// carries: a `Terminated` notice, the `PoisonPill` control message
-  /// (which the port carries as a string payload, so it is recognised by
-  /// value in [`Self::is_suppressed`]), and the dead letter events
-  /// themselves are never counted as fresh dead letters. `Kill` has no
-  /// place here: Pekko's `Kill` does not mix in `DeadLetterSuppression`
-  /// (`Actor.scala:61`), so an undeliverable `Kill` is published as a
-  /// plain `DeadLetter`.
+  /// carries: a `Terminated` notice, the `PoisonPill` control message, and
+  /// the dead letter events themselves are never counted as fresh dead
+  /// letters. `Kill` has no place here: Pekko's `Kill` does not mix in
+  /// `DeadLetterSuppression` (`Actor.scala:61`), so an undeliverable `Kill`
+  /// is published as a plain `DeadLetter`.
   pub(crate) fn new() -> Self {
     let mut suppression = BTreeSet::new();
     suppression.insert(TypeId::of::<Terminated>());
+    suppression.insert(TypeId::of::<PoisonPill>());
     suppression.insert(TypeId::of::<DeadLetter>());
     suppression.insert(TypeId::of::<SuppressedDeadLetter>());
     Self { bus: spin::Once::new(), suppression: Mutex::new(suppression), trampoline: Mutex::new(None) }
@@ -112,14 +112,10 @@ impl DeadLettersShared {
 
   /// Returns whether the payload of `message` is marked for suppression.
   ///
-  /// The string control message is recognised by value, not by its
-  /// `&str` type: a user message of the same type must still be reported.
+  /// The payload type is looked up in the registered table: a payload that
+  /// merely carries the same text as a control message is an ordinary
+  /// message of its own type and is still reported.
   pub(crate) fn is_suppressed(&self, message: &Message) -> bool {
-    if let Some(text) = message.downcast_ref::<&'static str>() {
-      if *text == "PoisonPill" {
-        return true;
-      }
-    }
     self.suppression.lock().contains(&message.payload_type_id())
   }
 

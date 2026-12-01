@@ -23,6 +23,7 @@ use spin::Mutex;
 use crate::kernel::actor::ActorSelectionMessage;
 use crate::kernel::actor::Identify;
 use crate::kernel::actor::Kill;
+use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::Mailbox;
@@ -33,9 +34,6 @@ use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
 use crate::kernel::sync::Arc;
 
-/// The string control payload currently used for `PoisonPill` in the executor.
-const POISON_PILL: &str = "PoisonPill";
-
 /// Returns whether `message` must be delivered to the router head mailbox
 /// instead of being routed to routees.
 ///
@@ -45,17 +43,11 @@ const POISON_PILL: &str = "PoisonPill";
 /// are delivered to the head. `ReceiveTimeout` and `NotInfluenceReceiveTimeout`
 /// are not `AutoReceivedMessage` and therefore route to routees.
 fn is_management_message(message: &Message) -> bool {
-  is_poison_pill(message)
+  message.is::<PoisonPill>()
     || message.is::<Kill>()
     || message.is::<Identify>()
     || message.is::<Terminated>()
     || message.is::<ActorSelectionMessage>()
-}
-
-/// Detects `PoisonPill` by `&str` value comparison (and leaves a single hook
-/// for a future typed `PoisonPill` message in #403).
-fn is_poison_pill(message: &Message) -> bool {
-  message == POISON_PILL
 }
 
 /// Endpoint of a routed actor handle that bypasses the head mailbox for normal

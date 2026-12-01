@@ -52,7 +52,7 @@ use crate::kernel::{
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook,
+    PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook,
     SchedulerSettings, SharedTrampoline, Terminated, TerminationHook, TerminationHookDone, UnhandledMessage,
   },
   actor_path::ActorPath,
@@ -110,11 +110,6 @@ const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
 
 /// The message a `Kill` carries into the failure of the instance it ends.
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
-
-/// The `PoisonPill` system message, which the executor handles without
-/// delivering it to `receive`. `Kill` is a message of its own type, which
-/// `invoke` recognises by type instead.
-const POISON_PILL: &str = "PoisonPill";
 
 /// The log class the ported tests pass for an event an actor raises.
 const ACTOR_LOG_CLASS: i32 = 3;
@@ -1826,7 +1821,7 @@ impl SharedTables {
       let Some(target) = target else {
         return Ok(());
       };
-      if message == POISON_PILL || message.is::<Kill>() || message.is::<Identify>() {
+      if message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>() {
         let sender = self.dead_letters();
         self.send(sender, &target, message);
         return Ok(());
@@ -2057,14 +2052,14 @@ impl SharedTables {
     };
     if !alive {
       let sender = self.dead_letters();
-      if timer.message == POISON_PILL || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
+      if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
         self.send(sender, &timer.target, timer.message);
       } else {
         self.send(sender, &timer.target, Message::new(mark));
       }
       return true;
     }
-    if timer.message == POISON_PILL || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
+    if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
       let sender = self.dead_letters();
       self.send(sender, &timer.target, timer.message);
       return true;
@@ -2488,7 +2483,7 @@ impl SharedTables {
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, ACTOR_KILLED_MESSAGE);
       return true;
     }
-    if message == POISON_PILL {
+    if message.is::<PoisonPill>() {
       self.guardian_stopped(guardian);
       return true;
     }
@@ -4626,9 +4621,14 @@ impl SharedTables {
         false
       },
     };
+    // Queued work that arrived before the end was reserved still runs
+    // first: a message a sender posted to a guardian that is going down
+    // must reach the dead letter rules while the subscribers that watch
+    // them are still open, as Pekko's mailbox clean-up delivers it before
+    // the branch teardown stops those subscribers.
     let should_terminate = self.inner.with(|s| {
       s.in_run = false;
-      if s.termination_reserved {
+      if s.termination_reserved && self.manual.is_empty() {
         s.termination_reserved = false;
         !s.terminating_system
       } else {
@@ -4715,7 +4715,7 @@ impl SharedTables {
       self.fire_due_timers();
       return Next::Continue;
     }
-    if message == POISON_PILL {
+    if message.is::<PoisonPill>() {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
       mailbox.system_enqueue(SystemMessage::Terminate).ok();

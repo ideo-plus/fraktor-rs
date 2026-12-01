@@ -30,7 +30,7 @@
 // the subscription, so `unsubscribe` answers `false`; the port that keeps it
 // answers `true`. That is the observable this test uses.
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, PoisonPill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::ActorEventBus;
 use fraktor_actor::kernel::message::Message;
@@ -62,7 +62,7 @@ fn g0f_review_f_subscription_of_a_terminated_actor_is_removed() {
   // A subscriber of the same system that is already terminated.
   let subscriber = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   let sender = ImplicitSender::self_actor_ref(&spec);
-  subscriber.tell("PoisonPill", sender);
+  subscriber.tell(PoisonPill, sender);
   spec.system_mut().run_until_idle();
 
   // Subscribe the already-terminated subscriber. The bus accepts the pair as

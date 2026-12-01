@@ -20,7 +20,9 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, ActorIdentity, DeadLetter, FunctionRef, Identify, Props};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorIdentity, DeadLetter, FunctionRef, Identify, PoisonPill, Props,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::EventClass;
@@ -329,8 +331,8 @@ mod stage4c3_tests {
     let sender = spec.system().dead_letters();
     let star_path = parent.path().with_child("*");
     spec.system().actor_selection(&star_path).tell(Ping(55), sender.clone());
-    c1.tell("PoisonPill", sender.clone());
-    c2.tell("PoisonPill", sender);
+    c1.tell(PoisonPill, sender.clone());
+    c2.tell(PoisonPill, sender);
     spec.system_mut().run_until_idle();
 
     let mut received: Vec<(String, u32)> = log.lock().expect("log lock").drain(..).collect();
