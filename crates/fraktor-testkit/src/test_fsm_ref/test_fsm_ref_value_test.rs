@@ -35,7 +35,10 @@ use fraktor_actor::kernel::setup::ActorSystemSetup;
 
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
-use super::{fsm_timer_too_far_message, TestFsmRef, FSM_TIMER_MAX_DELAY};
+use super::{TestFsmRef, FSM_TIMER_MAX_DELAY};
+
+const OVER_LIMIT_MESSAGE: &str =
+  "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds";
 
 fn system_with_calling_thread(name: &str) -> ActorSystem {
   let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
@@ -127,7 +130,7 @@ fn an_over_limit_set_state_keeps_its_result_across_a_valid_call() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
     interleaved_results(1, (None, Some(over)), (Some(1), Some(Duration::from_millis(100)))),
-    [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
+    [Err(OVER_LIMIT_MESSAGE.to_string()), Ok(())]
   );
 }
 
@@ -136,26 +139,18 @@ fn a_valid_set_state_cannot_take_the_other_callers_over_limit_result() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
     interleaved_results(1, (None, Some(Duration::from_millis(100))), (Some(1), Some(over))),
-    [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
+    [Ok(()), Err(OVER_LIMIT_MESSAGE.to_string())]
   );
 }
 
 #[test]
 fn over_limit_default_keeps_its_result_across_a_normal_call() {
-  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  assert_eq!(
-    interleaved_results(1, (Some(2), None), (Some(1), None)),
-    [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
-  );
+  assert_eq!(interleaved_results(1, (Some(2), None), (Some(1), None)), [Err(OVER_LIMIT_MESSAGE.to_string()), Ok(())]);
 }
 
 #[test]
 fn normal_call_cannot_take_the_other_callers_over_limit_default() {
-  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  assert_eq!(
-    interleaved_results(1, (None, None), (Some(2), None)),
-    [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
-  );
+  assert_eq!(interleaved_results(1, (None, None), (Some(2), None)), [Ok(()), Err(OVER_LIMIT_MESSAGE.to_string())]);
 }
 
 #[test]
@@ -200,6 +195,6 @@ fn a_stop_after_receive_preserves_the_callers_result() {
     assert!(system.is_actor_terminated(&fsm.actor_ref()));
     release.send(()).unwrap();
     let panic = caller.join().unwrap().unwrap_err();
-    assert_eq!(*panic.downcast::<String>().unwrap(), fsm_timer_too_far_message("FSM state timeout", over));
+    assert_eq!(*panic.downcast::<String>().unwrap(), OVER_LIMIT_MESSAGE);
   });
 }
