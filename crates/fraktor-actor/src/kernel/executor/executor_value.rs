@@ -719,9 +719,11 @@ struct ExecutorState {
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
+  system_guardian_stopping: bool,
   system_guardian_phase: SystemGuardianPhase,
   termination_hooks: Vec<ActorRef>,
   user_guardian_stopping: bool,
+  termination_order: TerminationOrder,
   termination_reserved: bool,
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
@@ -742,6 +744,18 @@ struct ExecutorState {
   sync_frame_target: Option<ActorKey>,
   #[cfg(feature = "test-support")]
   sync_frame_stopped: bool,
+}
+
+/// The order in which the branches below `/user`, `/system` and the root
+/// guardian are stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminationOrder {
+  /// Ordinary termination and a failure or stop of `/user`: `/user`, then
+  /// `/system`, then the root.
+  UserFirst,
+  /// A failure or stop of `/system` or the root: `/system`, then `/user`,
+  /// then the root.
+  SystemFirst,
 }
 
 impl ExecutorState {
@@ -987,9 +1001,11 @@ impl Executor {
       pending_unsubscriber_debug: None,
       debug_lanes: Vec::new(),
       system_guardian_down: false,
+      system_guardian_stopping: false,
       system_guardian_phase: SystemGuardianPhase::Active,
       termination_hooks: Vec::new(),
       user_guardian_stopping: false,
+      termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
       waiting_function_refs: Vec::new(),
       terminating_system: false,
@@ -2400,10 +2416,36 @@ impl SharedTables {
     }
   }
 
-  /// Marks `guardian` and the guardians that go down with it. When the
-  /// system guardian itself is going down, any registered termination hooks
-  /// are dropped and unwatched so shutdown never stalls waiting on replies
-  /// that a down guardian would route to dead letters.
+  /// Marks the end of the guardian branches at the point one of them has
+  /// finished: `/system` hands the stop to `/user` once its branch is
+  /// complete, and the end of the system is reserved once the user branch
+  /// is empty. Nothing is decided while the ordinary termination already
+  /// drives the branches itself.
+  fn check_guardian_branch_progress(&self) {
+    let (terminating, system_ready, user_stopping) = self.inner.with(|s| {
+      (s.terminating_system, s.system_guardian_stopping && !s.system_guardian_told, s.user_guardian_stopping)
+    });
+    if terminating {
+      return;
+    }
+    if system_ready && self.branch_complete(&self.system_guardian) {
+      let system = self.system_guardian.clone();
+      self.tell_guardian(&system);
+      self.stop_user_guardian();
+      return;
+    }
+    if user_stopping && self.top_level_actors().is_empty() {
+      self.reserve_termination();
+    }
+  }
+
+  /// Marks `guardian` and the guardians that go down with it, following
+  /// the suspends of the original: the root takes both others with it, and
+  /// each of the other two goes down alone, so the branch of the other one
+  /// keeps running until it is asked to stop. When the system guardian
+  /// itself is going down, any registered termination hooks are dropped
+  /// and unwatched so shutdown never stalls waiting on replies that a down
+  /// guardian would route to dead letters.
   fn mark_guardian_down(&self, guardian: &ActorRef) {
     let abandoned_hooks = self.inner.with(|s| {
       if guardian == &self.root_guardian {
@@ -2413,7 +2455,6 @@ impl SharedTables {
         core::mem::take(&mut s.termination_hooks)
       } else if guardian == &self.system_guardian {
         s.system_guardian_down = true;
-        s.user_guardian_down = true;
         core::mem::take(&mut s.termination_hooks)
       } else {
         s.user_guardian_down = true;
@@ -2428,8 +2469,45 @@ impl SharedTables {
     }
   }
 
+  /// Stops the branch below the guardian that failed or stopped, in the
+  /// order the original uses: a failure or stop of `/user` keeps the
+  /// ordinary order even after `/user` has started to go down, and any
+  /// other guardian stops the system branch first.
+  fn stop_guardian(&self, guardian: &ActorRef) {
+    let user_already_stopping = self.inner.with(|s| s.user_guardian_stopping || s.user_guardian_told);
+    if guardian == &self.user_guardian || user_already_stopping {
+      self.stop_user_guardian();
+    } else {
+      self.inner.with(|s| s.termination_order = TerminationOrder::SystemFirst);
+      self.stop_system_guardian();
+    }
+  }
+
+  /// Stops the system guardian: every actor and function reference below
+  /// `/system` is asked to stop, and the user guardian follows once the
+  /// branch has finished. A second call does nothing.
+  fn stop_system_guardian(&self) {
+    let already = self.inner.with(|s| {
+      if s.system_guardian_stopping {
+        return true;
+      }
+      s.system_guardian_stopping = true;
+      s.system_guardian_down = true;
+      false
+    });
+    if already {
+      return;
+    }
+    let system = self.system_guardian.clone();
+    self.stop_branch(&system);
+    if self.branch_complete(&system) {
+      self.tell_guardian(&system);
+      self.stop_user_guardian();
+    }
+  }
+
   /// Fails `guardian` with `cause_name` and `message`, publishing the
-  /// events the original publishes, and stops the user guardian.
+  /// events the original publishes, and stops the guardian.
   fn guardian_failed(&self, guardian: &ActorRef, cause_name: &str, message: &str) {
     if self.guardian_is_down(guardian) {
       return;
@@ -2454,7 +2532,7 @@ impl SharedTables {
       self.publish_child_failure(guardian, cause_name, message);
     }
     self.mark_guardian_down(guardian);
-    self.stop_user_guardian();
+    self.stop_guardian(guardian);
     self.maybe_finish_system_guardian();
   }
 
@@ -2464,7 +2542,7 @@ impl SharedTables {
       return;
     }
     self.mark_guardian_down(guardian);
-    self.stop_user_guardian();
+    self.stop_guardian(guardian);
     self.maybe_finish_system_guardian();
   }
 
@@ -3082,12 +3160,14 @@ impl SharedTables {
     if self.is_terminated() {
       return Err(IllegalStateException::terminating().into());
     }
-    if parent == &self.user_guardian {
-      let (down, guardian_strategy) = self.inner.with(|s| (s.user_guardian_down, s.guardian_strategy.clone()));
-      if down {
+    if self.is_guardian(parent) {
+      if self.guardian_is_down(parent) {
         return Err(IllegalStateException::terminating().into());
       }
-      self.require_restart_clock(&guardian_strategy);
+      if parent == &self.user_guardian {
+        let guardian_strategy = self.inner.with(|s| s.guardian_strategy.clone());
+        self.require_restart_clock(&guardian_strategy);
+      }
     }
     let parent_check = self.inner.with(|s| match s.parent_entry(parent) {
       | Some(entry) => {
@@ -3719,7 +3799,7 @@ impl SharedTables {
     self.run_termination_callbacks(&target);
     self.flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
-    let (removed_entry, removed_parents, user_guardian_down) = self.inner.with(|s| {
+    let (removed_entry, removed_parents) = self.inner.with(|s| {
       let entry = s.actors.remove(&target.key());
       let mut kept = Vec::with_capacity(s.ref_parents.len());
       let mut dropped = Vec::new();
@@ -3731,13 +3811,11 @@ impl SharedTables {
         }
       }
       s.ref_parents = kept;
-      (entry, dropped, s.user_guardian_down)
+      (entry, dropped)
     });
     drop(removed_entry);
     drop(removed_parents);
-    if user_guardian_down && self.top_level_actors().is_empty() {
-      self.reserve_termination();
-    }
+    self.check_guardian_branch_progress();
   }
 
   /// Frees the name of `child` under `parent`, a parent without a mailbox.
@@ -4215,6 +4293,7 @@ impl SharedTables {
         self.finish_function_ref(&owner);
       }
     }
+    self.check_guardian_branch_progress();
   }
 
   /// Ends every function reference `parent` created.
@@ -4409,16 +4488,23 @@ impl SharedTables {
   }
 
   /// Tells `guardian` to its watchers at the point its branch has finished.
+  /// The first call tells the watchers and a later one does nothing.
   fn tell_guardian(&self, guardian: &ActorRef) {
-    self.inner.with(|s| {
-      if guardian == &self.user_guardian {
-        s.user_guardian_told = true;
+    let already_told = self.inner.with(|s| {
+      let told = if guardian == &self.user_guardian {
+        Some(&mut s.user_guardian_told)
       } else if guardian == &self.system_guardian {
-        s.system_guardian_told = true;
+        Some(&mut s.system_guardian_told)
       } else if guardian == &self.root_guardian {
-        s.root_guardian_told = true;
-      }
+        Some(&mut s.root_guardian_told)
+      } else {
+        None
+      };
+      told.is_some_and(|flag| core::mem::replace(flag, true))
     });
+    if already_told {
+      return;
+    }
     self.notify_non_cell_watchers(guardian, true, false);
   }
 
@@ -4908,21 +4994,24 @@ impl SharedTables {
     }
   }
 
-  /// Ends the system the ordinary way, branch by branch.
+  /// Ends the system the ordinary way, branch by branch: the user guardian
+  /// first by default, or the system guardian first after a failure or stop
+  /// of `/system` or the root, and then what is left below the root guardian.
   pub(crate) fn terminate_system(&self) {
     if self.is_terminated() {
       return;
     }
-    let (already, phase, listener, stream) = self.inner.with(|s| {
+    let (already, phase, order, listener, stream) = self.inner.with(|s| {
       if s.terminating_system {
-        return (true, s.system_guardian_phase, None, None);
+        return (true, s.system_guardian_phase, s.termination_order, None, None);
       }
       s.terminating_system = true;
       let phase = s.system_guardian_phase;
+      let order = s.termination_order;
       if phase == SystemGuardianPhase::Active {
-        (false, phase, s.dead_letter_listener.take(), s.event_stream.clone())
+        (false, phase, order, s.dead_letter_listener.take(), s.event_stream.clone())
       } else {
-        (false, phase, None, None)
+        (false, phase, order, None, None)
       }
     });
     if already {
@@ -4937,6 +5026,37 @@ impl SharedTables {
           stream.unsubscribe_all(Some(listener.clone())).ok();
         }
         self.stop(&listener);
+      }
+      if order == TerminationOrder::SystemFirst {
+        let loggers = self
+          .inner
+          .with(|s| {
+            s.system_guardian_phase = SystemGuardianPhase::Stopped;
+            s.system_guardian_down = true;
+            s.event_stream.clone()
+          })
+          .as_ref()
+          .map(EventStream::stop_default_loggers)
+          .unwrap_or_default();
+        for logger in loggers {
+          self.stop(&logger);
+        }
+        let system = self.system_guardian.clone();
+        self.drive_branch(&system);
+        self.tell_guardian(&system);
+        self.deliver_pending_notices();
+        self.inner.with(|s| s.user_guardian_down = true);
+        let user = self.user_guardian.clone();
+        self.drive_branch(&user);
+        self.tell_guardian(&user);
+        self.deliver_pending_notices();
+        self.inner.with(|s| s.root_guardian_down = true);
+        let root = self.root_guardian.clone();
+        self.drive_branch(&root);
+        self.tell_guardian(&root);
+        self.stop_all();
+        self.inner.with(|s| s.terminating_system = false);
+        return;
       }
       self.inner.with(|s| s.user_guardian_down = true);
       let user = self.user_guardian.clone();
