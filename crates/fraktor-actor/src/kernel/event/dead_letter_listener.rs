@@ -22,6 +22,7 @@ mod tests;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::string::ToString;
 use core::time::Duration;
 
 use crate::kernel::actor::AnyDeadLetter;
