@@ -361,11 +361,7 @@ impl Default for ReceiveTimeoutDriver {
 impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
   fn from_driver(driver: &ReceiveTimeoutDriver) -> Result<Self> {
     let alive = driver.executor.is_live(&driver.actor);
-    let setting = if alive {
-      Setting::from_rust(driver.executor.receive_timeout_setting(driver.actor.key()))
-    } else {
-      Setting::Undefined
-    };
+    let setting = Setting::from_rust(driver.executor.receive_timeout_setting(driver.actor.key()));
     Ok(Self {
       setting,
       task: driver.current_task(),

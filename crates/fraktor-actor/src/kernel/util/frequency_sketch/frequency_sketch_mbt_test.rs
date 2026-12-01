@@ -25,11 +25,9 @@ use serde::Deserialize;
 
 use super::super::super::{
   counter_bits::CounterBits, counter_matrix::CounterMatrix, reset_size::ResetSize, sketch_depth::SketchDepth,
-  sketch_width::SketchWidth,
+  sketch_width::SketchWidth, FrequencySketch, FrequencySketchHasher, FrequencySketchSettings, StringHasher,
 };
 use crate::kernel::tests::{pick_i64, pick_value, run_mbt};
-
-const VALUES: [i64; 4] = [0, 1, 2, 3];
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
@@ -91,7 +89,6 @@ impl CounterMatrixCore {
         let place: BTreeMap<(i64, i64), i64> = pick_value(step, "p")?;
         self.matrix = self.shape.build_matrix();
         self.place = place;
-        self.assert_frequency_invariant();
         Ok(())
       },
       | "step" => {
@@ -109,7 +106,6 @@ impl CounterMatrixCore {
         if updated {
           self.matrix.record_update();
         }
-        self.assert_frequency_invariant();
         Ok(())
       },
       | other => Err(std::io::Error::other(format!("unexpected frequency_sketch action `{other}`")).into()),
@@ -132,24 +128,37 @@ impl CounterMatrixCore {
     }
     (counters, row_sizes, i64::from(self.matrix.size()))
   }
+}
 
-  fn assert_frequency_invariant(&self) {
-    if self.matrix.depth() == 0 {
-      return;
-    }
-    for v in VALUES {
-      let mut min_counter = i32::MAX;
-      let mut seen = Vec::with_capacity(self.matrix.depth());
-      for r in 0..self.matrix.depth() {
-        let pos = self.place[&(v, r as i64)] as i32;
-        let c = self.matrix.counter(r, pos);
-        min_counter = min_counter.min(c);
-        seen.push(c);
+/// Exercises `FrequencySketch::frequency` directly on a sketch with unequal row
+/// counters (e.g. `[2, 1]`) and verifies it returns the smallest counter across rows.
+fn assert_frequency_sketch_returns_smallest_counter() {
+  let mut sketch: FrequencySketch<str> = FrequencySketch::new(
+    4,
+    FrequencySketchSettings { depth: 2, width_multiplier: 1, counter_bits: 2, reset_multiplier: 10.0 },
+  )
+  .expect("valid narrow FrequencySketch settings");
+  let keys = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  let mut observed_unequal_rows = false;
+  for k in keys {
+    sketch.increment(k);
+    for probe in keys {
+      let hash = StringHasher::default().hash(probe);
+      let rehash = FrequencySketch::<str>::rehash(hash);
+      let row_counters: Vec<i32> = (0..sketch.counters.depth())
+        .map(|row| sketch.counters.counter(row, FrequencySketch::<str>::row_hash(hash, rehash, row)))
+        .collect();
+      if row_counters.iter().min() != row_counters.iter().max() {
+        observed_unequal_rows = true;
       }
-      assert!(seen.iter().all(|&c| min_counter <= c), "frequency({v}) must not exceed any row counter");
-      assert!(seen.contains(&min_counter), "frequency({v}) must equal at least one row counter");
+      let est = sketch.frequency(probe);
+      assert!(
+        row_counters.iter().all(|&c| est <= c) && row_counters.contains(&est),
+        "FrequencySketch::frequency({probe})={est} must equal the minimum of row counters {row_counters:?}"
+      );
     }
   }
+  assert!(observed_unequal_rows, "expected at least one key with unequal row counters across narrow rows");
 }
 
 struct NarrowDriver(CounterMatrixCore);
@@ -201,6 +210,7 @@ impl Driver for WideDriver {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn frequency_sketch_narrow_mbt() {
+  assert_frequency_sketch_returns_smallest_counter();
   run_mbt(
     "frequency_sketch_narrow_mbt",
     "../../docs/design/specs/frequency_sketch_test.qnt",

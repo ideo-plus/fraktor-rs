@@ -97,11 +97,26 @@ impl Actor for ProbeActor {
   }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct NonSelfPairSet(BTreeSet<(i64, i64)>);
+
+impl<'de> Deserialize<'de> for NonSelfPairSet {
+  fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+  where
+    D: Deserializer<'de>,
+  {
+    let items = BTreeSet::<(i64, i64)>::deserialize(deserializer)?;
+    Ok(Self(items.into_iter().filter(|(w, r)| w != r).collect()))
+  }
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct FunctionRefState {
   registered: BTreeSet<i64>,
   #[serde(rename = "aliveActors")]
   alive_actors: BTreeSet<i64>,
+  #[serde(rename = "deliveryWatchers")]
+  delivery_watchers: NonSelfPairSet,
   watching: BTreeSet<(i64, i64)>,
   #[serde(rename = "terminatedList")]
   terminated_list: PairMultiset,
@@ -238,6 +253,19 @@ impl State<FunctionRefDriver> for FunctionRefState {
       alive_actors.insert(2);
     }
 
+    let mut delivery_watchers = BTreeSet::new();
+    for (r_idx, (_, r_ref)) in driver.frefs.iter().enumerate() {
+      let target = r_ref.as_actor_ref();
+      if driver.executor.is_watching(&driver.probe, &target) {
+        delivery_watchers.insert((PROBE_ID, r_idx as i64));
+      }
+      for (w_idx, (_, w_ref)) in driver.frefs.iter().enumerate() {
+        if w_idx != r_idx && driver.executor.is_watching(&w_ref.as_actor_ref(), &target) {
+          delivery_watchers.insert((w_idx as i64, r_idx as i64));
+        }
+      }
+    }
+
     let mut watching = BTreeSet::new();
     for (w_idx, (_, w_ref)) in driver.frefs.iter().enumerate() {
       for (r_idx, (_, r_ref)) in driver.frefs.iter().enumerate() {
@@ -267,6 +295,7 @@ impl State<FunctionRefDriver> for FunctionRefState {
     Ok(Self {
       registered,
       alive_actors,
+      delivery_watchers: NonSelfPairSet(delivery_watchers),
       watching,
       terminated_list,
       next_ref: driver.frefs.len() as i64,
@@ -291,8 +320,9 @@ impl Driver for FunctionRefDriver {
         let ref_ids = Arc::clone(&self.ref_ids);
         let terminated = Arc::clone(&self.terminated);
         let forwarded = Arc::clone(&self.forwarded);
-        let fref = self.executor.add_function_ref(&parent_ref, move |_sender: &ActorRef, message: Message| {
+        let fref = self.executor.add_function_ref(&parent_ref, move |sender: &ActorRef, message: Message| {
           if let Some(term) = message.downcast_ref::<Terminated>() {
+            assert_eq!(sender, term.target(), "Terminated sender must be the ended FunctionRef itself");
             let target_id = lookup_ref_id(&ref_ids.lock(), term.target());
             terminated.lock().record((new_id, target_id));
           } else if message.is::<Payload>() {
@@ -384,11 +414,19 @@ impl Driver for FunctionRefDriver {
         let watcher = self.frefs[w].1.clone();
         let target = self.frefs[r].1.as_actor_ref();
         let was_ended = !self.is_registered(&target);
+        let pair = (w as i64, r as i64);
+        let before = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
         self.executor.function_ref_watch(&watcher, &target);
-        self.executor.run_until_idle();
         if was_ended {
+          let after_immediate = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
+          assert_eq!(
+            after_immediate,
+            before + 1,
+            "function_ref_watch on an ended ref must deliver Terminated immediately before run_until_idle"
+          );
           self.immediate_ended_watch_hits.fetch_add(1, Ordering::SeqCst);
         }
+        self.executor.run_until_idle();
       },
       | "watchByRefDeliveryStep" => {
         let w = pick_i64(step, "w")? as usize;

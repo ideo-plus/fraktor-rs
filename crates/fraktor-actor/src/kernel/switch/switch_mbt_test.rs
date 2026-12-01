@@ -58,10 +58,13 @@ enum Ack {
   Released,
 }
 
+const ACK_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
+
 struct WorkerHandle {
   cmd_tx: Option<std::sync::mpsc::Sender<Cmd>>,
   ack_rx: std::sync::mpsc::Receiver<Ack>,
   join: Option<std::thread::JoinHandle<()>>,
+  timed_out: bool,
 }
 
 impl WorkerHandle {
@@ -103,7 +106,7 @@ impl WorkerHandle {
         }
       }
     });
-    Self { cmd_tx: Some(cmd_tx), ack_rx, join: Some(join) }
+    Self { cmd_tx: Some(cmd_tx), ack_rx, join: Some(join), timed_out: false }
   }
 
   fn send(&self, cmd: Cmd) -> Result {
@@ -116,11 +119,26 @@ impl WorkerHandle {
     Ok(())
   }
 
+  fn recv_ack(&mut self, cmd_name: &str) -> Result<Ack> {
+    match self.ack_rx.recv_timeout(ACK_TIMEOUT) {
+      | Ok(ack) => Ok(ack),
+      | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+        self.timed_out = true;
+        Err(std::io::Error::other(format!("switch worker timed out waiting for ack of `{cmd_name}`")).into())
+      },
+      | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+        Err(std::io::Error::other(format!("switch worker disconnected while waiting for ack of `{cmd_name}`")).into())
+      },
+    }
+  }
+
   fn stop(&mut self) {
     // Dropping the sender closes the channel so every nested recv() returns Err and exits.
     self.cmd_tx.take();
     if let Some(handle) = self.join.take() {
-      let _ = handle.join();
+      if !self.timed_out {
+        let _ = handle.join();
+      }
     }
   }
 }
@@ -146,8 +164,8 @@ impl Default for SwitchDriver {
 }
 
 impl SwitchDriver {
-  fn worker(&self) -> &WorkerHandle {
-    self.worker.as_ref().expect("switch worker initialized by init")
+  fn worker_mut(&mut self) -> &mut WorkerHandle {
+    self.worker.as_mut().expect("switch worker initialized by init")
   }
 }
 
@@ -182,8 +200,8 @@ impl Driver for SwitchDriver {
         Ok(())
       },
       | "acquire" => {
-        self.worker().send(Cmd::Acquire)?;
-        match self.worker().ack_rx.recv().map_err(std::io::Error::other)? {
+        self.worker_mut().send(Cmd::Acquire)?;
+        match self.worker_mut().recv_ack("acquire")? {
           | Ack::Acquired { on_at_lock } => {
             self.on_at_lock = on_at_lock;
             Ok(())
@@ -192,8 +210,8 @@ impl Driver for SwitchDriver {
         }
       },
       | "flipAndAct" => {
-        self.worker().send(Cmd::FlipAndAct)?;
-        match self.worker().ack_rx.recv().map_err(std::io::Error::other)? {
+        self.worker_mut().send(Cmd::FlipAndAct)?;
+        match self.worker_mut().recv_ack("flipAndAct")? {
           | Ack::Acting { acting_from } => {
             self.acting = true;
             self.acting_from = acting_from;
@@ -203,8 +221,8 @@ impl Driver for SwitchDriver {
         }
       },
       | "actionSucceeds" => {
-        self.worker().send(Cmd::FinishAction(Ok(())))?;
-        match self.worker().ack_rx.recv().map_err(std::io::Error::other)? {
+        self.worker_mut().send(Cmd::FinishAction(Ok(())))?;
+        match self.worker_mut().recv_ack("actionSucceeds")? {
           | Ack::Finished { changed: Ok(true) } => {
             self.acting = false;
             Ok(())
@@ -213,8 +231,8 @@ impl Driver for SwitchDriver {
         }
       },
       | "actionFails" => {
-        self.worker().send(Cmd::FinishAction(Err(())))?;
-        match self.worker().ack_rx.recv().map_err(std::io::Error::other)? {
+        self.worker_mut().send(Cmd::FinishAction(Err(())))?;
+        match self.worker_mut().recv_ack("actionFails")? {
           | Ack::Finished { changed: Err(()) } => {
             self.acting = false;
             Ok(())
@@ -223,8 +241,8 @@ impl Driver for SwitchDriver {
         }
       },
       | "release" => {
-        self.worker().send(Cmd::Release)?;
-        match self.worker().ack_rx.recv().map_err(std::io::Error::other)? {
+        self.worker_mut().send(Cmd::Release)?;
+        match self.worker_mut().recv_ack("release")? {
           | Ack::Released => Ok(()),
           | _ => Err(std::io::Error::other("expected Ack::Released").into()),
         }
