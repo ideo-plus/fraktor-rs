@@ -4641,10 +4641,9 @@ impl Executor {
       None
     };
     drop(guard);
+    let finish_on_drop = FinishOnDrop { pending: pending_completion };
     Self::run_system_termination_callbacks(callbacks, catcher);
-    if let Some((termination, outcome)) = pending_completion {
-      Self::finish_termination(&termination, outcome);
-    }
+    drop(finish_on_drop);
     result
   }
 
@@ -5843,6 +5842,20 @@ impl Drop for Lent<'_> {
       if !executor.running.is_empty() || executor.in_run || executor.terminating_system {
         executor.mark_fatal();
       }
+    }
+  }
+}
+
+// Completes the system's termination future on both normal return and unwind
+// from `register_on_termination` callbacks.
+struct FinishOnDrop {
+  pending: Option<(TerminationFuture, Result<Terminated, TerminationFailure>)>,
+}
+
+impl Drop for FinishOnDrop {
+  fn drop(&mut self) {
+    if let Some((termination, outcome)) = self.pending.take() {
+      Executor::finish_termination(&termination, outcome);
     }
   }
 }

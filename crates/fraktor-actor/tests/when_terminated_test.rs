@@ -24,6 +24,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 use core::time::Duration;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::task::{Wake, Waker};
@@ -325,4 +326,24 @@ fn blocking_wait_drives_system_via_wait_driver_for_success_and_root_failure() {
     .await_result(Duration::from_secs(2))
     .expect_err("root Kill returns Err(TerminationFailure) from await_result");
   assert_killed_root_failure(&failure);
+}
+
+#[test]
+fn when_terminated_completes_even_when_termination_callback_panics_without_catcher() {
+  let mut system = ActorSystem::without_failure_catcher(SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+  let future = system.when_terminated();
+  system
+    .register_on_termination(|| {
+      panic!("termination callback boom");
+    })
+    .expect("live system accepts termination callback");
+
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+    system.terminate();
+  }));
+
+  assert!(outcome.is_err(), "panic must propagate when no FailureCatcher is installed");
+  assert!(future.is_completed(), "when_terminated must still complete after callback unwind");
+  let terminated = future.result().expect("completed after unwind").expect("normal termination succeeds");
+  assert_root_terminated(&terminated);
 }
