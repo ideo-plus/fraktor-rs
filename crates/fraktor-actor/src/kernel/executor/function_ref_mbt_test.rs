@@ -27,9 +27,10 @@ use core::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use quint_connect::{Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
-use super::{death_watch_executor, Actor, ActorContext, ActorRef, Executor, Message, Props};
+use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
 use crate::kernel::{
   actor::{DeadLetter, FunctionRef, Terminated},
+  event::EventClass,
   tests::{pick_i64, pick_value, run_mbt},
 };
 
@@ -113,6 +114,7 @@ struct FunctionRefState {
 
 struct FunctionRefDriver {
   executor: Executor,
+  _dead_letter_bus: EventStreamBus,
   actor1: ActorRef,
   actor2: ActorRef,
   probe: ActorRef,
@@ -129,18 +131,19 @@ struct FunctionRefDriver {
 
 impl FunctionRefDriver {
   fn reset(&mut self) {
-    let mut executor = death_watch_executor();
+    let executor = death_watch_executor();
+    let dead_letter_bus = EventStreamBus::new();
+    executor.set_dead_letter_bus(dead_letter_bus.downgrade());
 
     let dead_messages = Arc::new(AtomicI64::new(0));
     let dead_counter = Arc::clone(&dead_messages);
-    executor.dead_letters =
-      Arc::new(executor.function_ref("mbtFunctionRefDeadLetters", move |_: &ActorRef, message: Message| {
-        if message.is::<Payload>()
-          || message.downcast_ref::<DeadLetter>().is_some_and(|dl| dl.message().is::<Payload>())
-        {
-          dead_counter.fetch_add(1, Ordering::SeqCst);
-        }
-      }));
+    let collector = executor.function_ref("mbtFunctionRefDeadLetters", move |_: &ActorRef, message: Message| {
+      if message.is::<Payload>() || message.downcast_ref::<DeadLetter>().is_some_and(|dl| dl.message().is::<Payload>())
+      {
+        dead_counter.fetch_add(1, Ordering::SeqCst);
+      }
+    });
+    dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
 
     let ref_ids = Arc::new(spin::Mutex::new(Vec::new()));
     let terminated = Arc::new(spin::Mutex::new(PairMultiset::default()));
@@ -166,6 +169,7 @@ impl FunctionRefDriver {
     executor.run_until_idle();
 
     self.executor = executor;
+    self._dead_letter_bus = dead_letter_bus;
     self.actor1 = actor1;
     self.actor2 = actor2;
     self.probe = probe;
@@ -186,14 +190,19 @@ impl FunctionRefDriver {
       | other => Err(std::io::Error::other(format!("unexpected actor id `{other}`")).into()),
     }
   }
+  fn is_registered(&self, target: &ActorRef) -> bool {
+    self.executor.inner.with(|s| s.function_refs.contains(target))
+  }
 }
 
 impl Default for FunctionRefDriver {
   fn default() -> Self {
-    let mut executor = death_watch_executor();
+    let executor = death_watch_executor();
+    let dead_letter_bus = EventStreamBus::new();
     let placeholder = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder");
     let mut driver = Self {
       executor,
+      _dead_letter_bus: dead_letter_bus,
       actor1: placeholder.clone(),
       actor2: placeholder.clone(),
       probe: placeholder,
@@ -216,7 +225,7 @@ impl State<FunctionRefDriver> for FunctionRefState {
   fn from_driver(driver: &FunctionRefDriver) -> Result<Self> {
     let mut registered = BTreeSet::new();
     for (idx, (_, fref)) in driver.frefs.iter().enumerate() {
-      if driver.executor.function_refs.contains(&fref.as_actor_ref()) {
+      if driver.is_registered(&fref.as_actor_ref()) {
         registered.insert(idx as i64);
       }
     }
@@ -309,7 +318,7 @@ impl Driver for FunctionRefDriver {
           .frefs
           .iter()
           .enumerate()
-          .filter(|(_, (_, fref))| self.executor.function_refs.contains(&fref.as_actor_ref()))
+          .filter(|(_, (_, fref))| self.is_registered(&fref.as_actor_ref()))
           .map(|(i, _)| i as i64)
           .collect();
         let cross_pairs: Vec<(i64, i64, i64, i64)> = if both_alive {
@@ -359,10 +368,8 @@ impl Driver for FunctionRefDriver {
             }
           }
         }
-        let stopped_refs: BTreeSet<i64> = live_refs
-          .into_iter()
-          .filter(|&id| !self.executor.function_refs.contains(&self.frefs[id as usize].1.as_actor_ref()))
-          .collect();
+        let stopped_refs: BTreeSet<i64> =
+          live_refs.into_iter().filter(|&id| !self.is_registered(&self.frefs[id as usize].1.as_actor_ref())).collect();
         self.delivery_watchers.retain(|&(w, t)| !stopped_refs.contains(&w) && !stopped_refs.contains(&t));
       },
       | "watchByActorStep" => {
@@ -376,7 +383,7 @@ impl Driver for FunctionRefDriver {
         let r = pick_i64(step, "r")? as usize;
         let watcher = self.frefs[w].1.clone();
         let target = self.frefs[r].1.as_actor_ref();
-        let was_ended = !self.executor.function_refs.contains(&target);
+        let was_ended = !self.is_registered(&target);
         self.executor.function_ref_watch(&watcher, &target);
         self.executor.run_until_idle();
         if was_ended {

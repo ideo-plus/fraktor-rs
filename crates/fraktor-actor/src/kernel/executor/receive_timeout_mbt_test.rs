@@ -28,13 +28,14 @@ use core::{
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use super::{death_watch_executor, Actor, ActorContext, ActorRef, Executor, Message, Props};
+use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
 use crate::{
   adaptor::UnwindCatcher,
   kernel::{
     actor::{DeadLetter, ReceiveTimeout, ReceiveTimeoutSetting},
     clock::Clock,
     dispatch::Mailbox,
+    event::EventClass,
     message::Envelope,
     supervision::SupervisorStrategy,
     tests::{pick_bool, pick_enum, run_mbt},
@@ -188,6 +189,7 @@ struct ReceiveTimeoutModelState {
 
 struct ReceiveTimeoutDriver {
   executor: Executor,
+  _dead_letter_bus: EventStreamBus,
   clock: Arc<MbtClock>,
   actor: ActorRef,
   dead_letters_ref: ActorRef,
@@ -204,7 +206,9 @@ struct ReceiveTimeoutDriver {
 
 impl ReceiveTimeoutDriver {
   fn reset(&mut self) {
-    let mut executor = death_watch_executor();
+    let executor = death_watch_executor();
+    let dead_letter_bus = EventStreamBus::new();
+    executor.set_dead_letter_bus(dead_letter_bus.downgrade());
     let clock = Arc::new(MbtClock::new());
     executor.set_clock(clock.clone());
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
@@ -212,12 +216,11 @@ impl ReceiveTimeoutDriver {
 
     let dropped = Arc::new(AtomicI64::new(0));
     let dropped_counter = Arc::clone(&dropped);
-    let dead_letters_slot: Arc<spin::Mutex<Option<ActorRef>>> = Arc::new(spin::Mutex::new(None));
-    let dl_slot_for_fn = Arc::clone(&dead_letters_slot);
-    let dl_ref = executor.function_ref("mbtReceiveTimeoutDeadLetters", move |_: &ActorRef, message: Message| {
+    let dl_ref = executor.dead_letters();
+    let expected_dl = dl_ref.clone();
+    let collector = executor.function_ref("mbtReceiveTimeoutDeadLetters", move |_: &ActorRef, message: Message| {
       if let Some(dl) = message.downcast_ref::<DeadLetter>() {
         if dl.message().is::<ReceiveTimeout>() {
-          let expected_dl = dl_slot_for_fn.lock().clone().expect("dead letters ref recorded");
           assert_eq!(
             dl.sender(),
             &expected_dl,
@@ -227,8 +230,7 @@ impl ReceiveTimeoutDriver {
         }
       }
     });
-    *dead_letters_slot.lock() = Some(dl_ref.clone());
-    executor.dead_letters = Arc::new(dl_ref.clone());
+    dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
 
     let delivered = Arc::new(AtomicI64::new(0));
     let restarts = Arc::new(AtomicI64::new(0));
@@ -260,6 +262,7 @@ impl ReceiveTimeoutDriver {
     let actor = target_slot.lock().clone().expect("supervisor spawned target actor");
 
     self.executor = executor;
+    self._dead_letter_bus = dead_letter_bus;
     self.clock = clock;
     self.actor = actor;
     self.dead_letters_ref = dl_ref;
@@ -275,7 +278,7 @@ impl ReceiveTimeoutDriver {
   }
 
   fn current_task(&self) -> Task {
-    let Some(state) = self.executor.receive_timeouts.get(&self.actor.key()) else {
+    let Some(state) = self.executor.inner.with(|s| s.receive_timeouts.get(&self.actor.key()).copied()) else {
       return Task::Empty;
     };
     if state.scheduled().is_some() {
@@ -290,21 +293,23 @@ impl ReceiveTimeoutDriver {
   }
 
   fn current_deadline(&self) -> Option<Duration> {
-    self.executor.receive_timeouts.get(&self.actor.key()).and_then(|state| state.scheduled().map(|(d, _)| d))
+    self
+      .executor
+      .inner
+      .with(|s| s.receive_timeouts.get(&self.actor.key()).and_then(|state| state.scheduled().map(|(d, _)| d)))
   }
 
   fn current_version(&self) -> u32 {
-    self.executor.receive_timeouts.get(&self.actor.key()).map_or(0, |state| state.version())
+    self.executor.inner.with(|s| s.receive_timeouts.get(&self.actor.key()).map_or(0, |state| state.version()))
   }
 
   fn queued_count(&self) -> i64 {
-    self.executor.entry(&self.actor).map_or(0, |entry| entry.mailbox.number_of_messages() as i64)
+    self.executor.mailbox_of(&self.actor).map_or(0, |mailbox| mailbox.number_of_messages() as i64)
   }
 
   fn push_front_and_run_one(&mut self, message: Message) -> Result {
-    let mailbox = Arc::clone(
-      &self.executor.entry(&self.actor).ok_or_else(|| std::io::Error::other("target actor entry missing"))?.mailbox,
-    );
+    let mailbox =
+      self.executor.mailbox_of(&self.actor).ok_or_else(|| std::io::Error::other("target actor mailbox missing"))?;
     let envelope = Envelope::new(self.actor.clone(), message, self.dead_letters_ref.clone());
     Mailbox::send_first(&mailbox, vec![envelope])
       .map_err(|_| std::io::Error::other("failed to prepend message to target mailbox"))?;
@@ -329,10 +334,12 @@ impl ReceiveTimeoutDriver {
 
 impl Default for ReceiveTimeoutDriver {
   fn default() -> Self {
-    let mut executor = death_watch_executor();
+    let executor = death_watch_executor();
+    let dead_letter_bus = EventStreamBus::new();
     let placeholder = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder");
     let mut driver = Self {
       executor,
+      _dead_letter_bus: dead_letter_bus,
       clock: Arc::new(MbtClock::new()),
       actor: placeholder.clone(),
       dead_letters_ref: placeholder,
@@ -437,9 +444,8 @@ impl Driver for ReceiveTimeoutDriver {
         let change = pick_bool(step, "change")?;
         let hook_setting: Setting = pick_enum(step, "hookSetting")?;
         *self.pending_hook.lock() = Some(if change { Some(hook_setting) } else { None });
-        let target_mailbox = Arc::clone(
-          &self.executor.entry(&self.actor).ok_or_else(|| std::io::Error::other("target actor entry missing"))?.mailbox,
-        );
+        let target_mailbox =
+          self.executor.mailbox_of(&self.actor).ok_or_else(|| std::io::Error::other("target actor mailbox missing"))?;
         // Suspend target's user mailbox so system messages (DeathWatchNotification)
         // run without consuming any queued ReceiveTimeout user messages.
         target_mailbox.suspend();
@@ -462,9 +468,8 @@ impl Driver for ReceiveTimeoutDriver {
         self.clock.advance(Duration::from_secs(1));
         let before_deadline = self.current_deadline();
         let before_version = self.current_version();
-        let target_mailbox = Arc::clone(
-          &self.executor.entry(&self.actor).ok_or_else(|| std::io::Error::other("target actor entry missing"))?.mailbox,
-        );
+        let target_mailbox =
+          self.executor.mailbox_of(&self.actor).ok_or_else(|| std::io::Error::other("target actor mailbox missing"))?;
         self.push_front_and_run_one(Message::new(FailMsg))?;
         // Hold off queued ReceiveTimeout messages while supervisor Restart + Recreate finish.
         target_mailbox.suspend();
