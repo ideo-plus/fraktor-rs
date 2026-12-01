@@ -266,7 +266,7 @@ impl PostRestartFailure {
     let errors = self.errors.lock().unwrap();
     let from_child: Vec<_> = errors.iter().filter(|error| error.log_source == self.child.path().to_string()).collect();
     assert_eq!(from_child.len(), 2, "{from_child:?}");
-    assert_eq!(from_child[0].cause_name.as_deref(), Some("RuntimeException"));
+    assert_eq!(from_child[0].cause_name.as_deref(), Some(core::any::type_name::<&str>()));
     assert_eq!(from_child[0].message, "receive on instance 1");
     assert_eq!(from_child[1].cause_name.as_deref(), Some("PostRestartException"));
     assert!(from_child[1].message.contains("post_restart on instance 2"));
@@ -382,7 +382,7 @@ fn dying_scenario() -> DyingScenario {
   // scenario leaves out.
   spec.filter_events(
     &[
-      EventFilter::typed("RuntimeException").with_message("Expected").with_occurrences(1),
+      EventFilter::typed(core::any::type_name::<&str>()).with_message("Expected").with_occurrences(1),
       EventFilter::typed(PRE_RESTART_EXCEPTION).with_message("Don't wanna!").with_occurrences(1),
     ],
     |spec| {
@@ -756,7 +756,7 @@ fn factory_failure_on_restart_stops_the_previous_instance_again() {
   let source = child.path().to_string();
   let child_errors: Vec<_> = errors.iter().filter(|error| error.log_source == source).collect();
   assert_eq!(child_errors.len(), 2, "{child_errors:?}");
-  assert_eq!(child_errors[0].cause_name.as_deref(), Some("RuntimeException"));
+  assert_eq!(child_errors[0].cause_name.as_deref(), Some(core::any::type_name::<&str>()));
   assert_eq!(child_errors[1].cause_name.as_deref(), Some("PostRestartException"));
   assert!(child_errors[1].message.contains("factory failed before returning instance 2"));
 }

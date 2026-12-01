@@ -33,9 +33,12 @@ use fraktor_testkit::implicit_sender::ImplicitSender;
 
 const SPEC_SYSTEM_NAME: &str = "Ticket669Spec";
 
-// The cause name the port records for a message-handling panic, which the
-// original's `Exception("test")` becomes; the message is the panic text.
-const CAUSE_NAME: &str = "RuntimeException";
+// The cause name the port records for a formatted message-handling panic
+// (`panic!("{CAUSE_MESSAGE}")`), which carries a `String` payload; the message
+// is the panic text.
+fn cause_name() -> &'static str {
+  core::any::type_name::<String>()
+}
 
 const CAUSE_MESSAGE: &str = "test";
 
@@ -135,7 +138,8 @@ fn run_case(strategy: SupervisorStrategy, expected_reply: &'static str) {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let sink = spec.system().event_sink().expect("the spec system has an event sink");
   let registry = sink.into_any().downcast::<EventSinkRegistry>().expect("the spec uses an EventSinkRegistry");
-  let armed = registry.arm(EventFilter::typed(CAUSE_NAME).with_message(CAUSE_MESSAGE));
+  let expected_cause = cause_name();
+  let armed = registry.arm(EventFilter::typed(expected_cause).with_message(CAUSE_MESSAGE));
   {
     let sender = ImplicitSender::self_actor_ref(&spec);
     let timeout = spec.test_kit_settings().default_timeout().duration();
@@ -150,7 +154,7 @@ fn run_case(strategy: SupervisorStrategy, expected_reply: &'static str) {
   }
   let matched = registry.matched(armed);
   registry.disarm(armed);
-  assert_eq!(matched, 1, "expected exactly one {CAUSE_NAME}({CAUSE_MESSAGE}) event");
+  assert_eq!(matched, 1, "expected exactly one {expected_cause}({CAUSE_MESSAGE}) event");
   spec.terminate();
 }
 

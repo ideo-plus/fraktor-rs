@@ -1773,15 +1773,18 @@ fn strategy_with_a_panicking_decider(
 
 /// Returns how many decider failures the sink recorded.
 ///
-/// A single decider panic must be reported once, as a `RuntimeException` whose
-/// message is the panic text, so a test counts the events with both facts
-/// instead of trusting a substring somewhere in the log.
+/// A single decider panic must be reported once, carrying the panic payload's
+/// type name (`alloc::string::String` for formatted `panic!("{}", ...)`) and
+/// message, so a test counts the events with both facts instead of trusting a
+/// substring somewhere in the log.
 fn decider_failures(events: &Arc<Mutex<Vec<RecordedEvent>>>) -> usize {
   events
     .lock()
     .unwrap()
     .iter()
-    .filter(|(cause, message)| cause.as_deref() == Some("RuntimeException") && message == DECIDER_PANIC_MESSAGE)
+    .filter(|(cause, message)| {
+      cause.as_deref() == Some(core::any::type_name::<String>()) && message == DECIDER_PANIC_MESSAGE
+    })
     .count()
 }
 

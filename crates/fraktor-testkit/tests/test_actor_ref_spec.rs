@@ -541,7 +541,7 @@ fn does_not_throw_when_parent_is_passed_in_the_apply() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let parent = TestProbe::new(spec.system_mut());
   let parent_ref = parent.ref_handle();
-  let filter = EventFilter::typed("RuntimeException").with_message("expected").with_occurrences(1);
+  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
   // `intercept` lends the system, so the child is built first and the body
   // sends it the failing message. The child's start and the failure it raises
   // both go through the mailbox, which `intercept` drives to idle after the
@@ -560,7 +560,7 @@ fn does_not_throw_when_parent_is_passed_in_the_apply() {
 fn does_not_throw_when_child_is_created_through_child_actor_of() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let mut parent = TestProbe::new(spec.system_mut());
-  let filter = EventFilter::typed("RuntimeException").with_message("expected").with_occurrences(1);
+  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").with_occurrences(1);
   let child = parent.child_actor_of_named(Props::new(|| FailsOnOne), "Child");
   let parent_ref = parent.ref_handle();
   filter.intercept(spec.system_mut(), move || {

@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Regression tests R1-R7 for #401: supervision failure `Error` events preserve
+// the concrete thrown cause value and `TypeId` instead of hardcoding
+// `"RuntimeException"` / `"Exception"`.
+//
+// Mirrors Pekko v2.0.0:
+// - `actor/src/main/scala/org/apache/pekko/actor/FaultHandling.scala:418`
+// - `actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala:105-107, 215-234, 254-257, 298-301, 334-339`
+// - `actor/src/main/scala/org/apache/pekko/event/Logging.scala:816-870`
+
+use core::any::{Any, TypeId};
+use core::cell::Cell;
+use core::fmt;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::Logging::{Error, LogClass, LogEvent, LogPublisher};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
+
+fn new_system(name: &str) -> ActorSystem {
+  ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty())
+}
+
+fn subscribe_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<Error>>> {
+  let seen: Arc<Mutex<Vec<Error>>> = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&seen);
+  let listener = system.function_ref("errors", move |_sender: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      sink.lock().unwrap().push(error.clone());
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("the recorder subscribes");
+  seen
+}
+
+fn describe_errors<'a>(errors: impl IntoIterator<Item = &'a Error>) -> Vec<(String, Option<String>, String)> {
+  errors
+    .into_iter()
+    .map(|error| {
+      (String::from(error.log_source()), error.cause_name().map(String::from), String::from(error.message()))
+    })
+    .collect()
+}
+
+struct MyCustomError {
+  code: u32,
+  detail: &'static str,
+}
+
+struct CustomPanicActor;
+
+impl Actor for CustomPanicActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      std::panic::panic_any(MyCustomError { code: 42, detail: "boom" });
+    }
+  }
+}
+
+#[test]
+fn r1_custom_struct_panic_any_preserves_concrete_cause_value_and_type_id() {
+  let mut system = new_system("CauseR1");
+  let errors = subscribe_errors(&mut system);
+  let actor = system.actor_of(Props::new(|| CustomPanicActor));
+  let sender = system.dead_letters();
+
+  actor.tell("fail", sender);
+  system.run_until_idle();
+
+  let recorded = errors.lock().unwrap();
+  let source = actor.path().to_string();
+  let from_actor: Vec<_> = recorded.iter().filter(|error| error.log_source() == source).collect();
+  assert_eq!(
+    from_actor.len(),
+    1,
+    "expected one Error from failing actor: {:?}",
+    describe_errors(from_actor.iter().copied())
+  );
+
+  let error = from_actor[0];
+  assert!(error.is_cause::<MyCustomError>());
+  assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyCustomError>()));
+  assert_eq!(error.with_cause_ref::<MyCustomError, _>(|cause| (cause.code, cause.detail)), Some((42, "boom")));
+  assert_ne!(error.cause_name(), Some("RuntimeException"));
+  assert_eq!(error.cause_name(), Some(core::any::type_name::<Box<dyn Any + Send>>()));
+}
+
+struct StrPanicActor;
+
+impl Actor for StrPanicActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      panic!("expected-str");
+    }
+  }
+}
+
+#[test]
+fn r2_static_str_panic_preserves_cause_value_type_id_and_shared_arc() {
+  let mut system = new_system("CauseR2");
+  let errors = subscribe_errors(&mut system);
+  let actor = system.actor_of(Props::new(|| StrPanicActor));
+  let sender = system.dead_letters();
+
+  actor.tell("fail", sender);
+  system.run_until_idle();
+
+  let recorded = errors.lock().unwrap();
+  let source = actor.path().to_string();
+  let from_actor: Vec<_> = recorded.iter().filter(|error| error.log_source() == source).collect();
+  assert_eq!(
+    from_actor.len(),
+    1,
+    "expected one Error from failing actor: {:?}",
+    describe_errors(from_actor.iter().copied())
+  );
+
+  let error = from_actor[0];
+  assert!(error.is_cause::<&'static str>());
+  assert_eq!(error.cause_type_id(), Some(TypeId::of::<&'static str>()));
+  assert_eq!(error.cause().and_then(|cause| cause.downcast_ref::<&'static str>().copied()), Some("expected-str"));
+  assert_eq!(error.with_cause_ref::<&'static str, _>(|text| *text), Some("expected-str"));
+  assert_eq!(error.cause_name(), Some(core::any::type_name::<&str>()));
+  assert_eq!(error.message(), "expected-str");
+}
+
+struct StringPanicActor;
+
+impl Actor for StringPanicActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      panic!("expected-{}", 7);
+    }
+  }
+}
+
+#[test]
+fn r3_string_panic_preserves_cause_value_type_id_and_shared_arc() {
+  let mut system = new_system("CauseR3");
+  let errors = subscribe_errors(&mut system);
+  let actor = system.actor_of(Props::new(|| StringPanicActor));
+  let sender = system.dead_letters();
+
+  actor.tell("fail", sender);
+  system.run_until_idle();
+
+  let recorded = errors.lock().unwrap();
+  let source = actor.path().to_string();
+  let from_actor: Vec<_> = recorded.iter().filter(|error| error.log_source() == source).collect();
+  assert_eq!(
+    from_actor.len(),
+    1,
+    "expected one Error from failing actor: {:?}",
+    describe_errors(from_actor.iter().copied())
+  );
+
+  let error = from_actor[0];
+  assert!(error.is_cause::<String>());
+  assert_eq!(error.cause_type_id(), Some(TypeId::of::<String>()));
+  assert_eq!(error.cause().and_then(|cause| cause.downcast_ref::<String>().cloned()), Some(String::from("expected-7")));
+  assert_eq!(error.with_cause_ref::<String, _>(|text| text.clone()), Some(String::from("expected-7")));
+  assert_eq!(error.cause_name(), Some(core::any::type_name::<String>()));
+  assert_eq!(error.message(), "expected-7");
+}
+
+struct MyDeciderError(u32);
+
+struct DeciderPanicParent {
+  strategy: SupervisorStrategy,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for DeciderPanicParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let child = context.actor_of(Props::new(|| StrPanicActor), "child").expect("child spawns");
+    *self.child_slot.lock().unwrap() = Some(child);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+}
+
+#[test]
+fn r4_decider_panic_preserves_cause_for_regular_parent_and_guardian() {
+  // Regular parent decider panic.
+  {
+    let mut system = new_system("CauseR4Parent");
+    let errors = subscribe_errors(&mut system);
+    let child_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+    let strategy = SupervisorStrategy::one_for_one(3).with_decider(|_, _| {
+      std::panic::panic_any(MyDeciderError(99));
+    });
+    let parent = system.actor_of(Props::new({
+      let child_slot = Arc::clone(&child_slot);
+      move || DeciderPanicParent { strategy: strategy.clone(), child_slot: Arc::clone(&child_slot) }
+    }));
+    system.run_until_idle();
+
+    let child = child_slot.lock().unwrap().clone().expect("child created");
+    let sender = system.dead_letters();
+    child.tell("fail", sender);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    let parent_source = parent.path().to_string();
+    let decider_errors: Vec<_> = recorded
+      .iter()
+      .filter(|error| error.log_source() == parent_source && error.is_cause::<MyDeciderError>())
+      .collect();
+    assert_eq!(
+      decider_errors.len(),
+      1,
+      "expected one MyDeciderError for parent: {:?}",
+      describe_errors(recorded.iter())
+    );
+    let error = decider_errors[0];
+    assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyDeciderError>()));
+    assert_eq!(error.with_cause_ref::<MyDeciderError, _>(|cause| cause.0), Some(99));
+    assert_ne!(error.cause_name(), Some("RuntimeException"));
+  }
+
+  // Guardian inline_decide panic.
+  {
+    let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(|| {
+      SupervisorStrategy::one_for_one(3).with_decider(|_, _| {
+        std::panic::panic_any(MyDeciderError(77));
+      })
+    }));
+    let mut system = ActorSystem::with_setup("CauseR4Guardian", Arc::new(ChannelBoundary::new()), setup);
+    let errors = subscribe_errors(&mut system);
+    let actor = system.actor_of(Props::new(|| StrPanicActor));
+    let sender = system.dead_letters();
+
+    actor.tell("fail", sender);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    let decider_errors: Vec<_> = recorded.iter().filter(|error| error.is_cause::<MyDeciderError>()).collect();
+    assert!(
+      !decider_errors.is_empty(),
+      "expected MyDeciderError from guardian inline_decide: {:?}",
+      describe_errors(recorded.iter())
+    );
+    for error in decider_errors {
+      assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyDeciderError>()));
+      assert_eq!(error.with_cause_ref::<MyDeciderError, _>(|cause| cause.0), Some(77));
+      assert_ne!(error.cause_name(), Some("RuntimeException"));
+    }
+  }
+}
+
+struct MyHookError(u32);
+
+struct PostStopPanicActor;
+
+impl Actor for PostStopPanicActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn post_stop(&mut self) {
+    std::panic::panic_any(MyHookError(11));
+  }
+}
+
+struct ChildTerminatedHookParent {
+  strategy: SupervisorStrategy,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for ChildTerminatedHookParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let child = context.actor_of(Props::new(|| StrPanicActor), "kid").expect("kid spawns");
+    *self.child_slot.lock().unwrap() = Some(child);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+}
+
+#[test]
+fn r5_post_stop_and_handle_child_terminated_panics_preserve_cause() {
+  // post_stop panic.
+  {
+    let mut system = new_system("CauseR5PostStop");
+    let errors = subscribe_errors(&mut system);
+    let actor = system.actor_of(Props::new(|| PostStopPanicActor));
+    system.run_until_idle();
+
+    system.stop(&actor);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    let source = actor.path().to_string();
+    let from_actor: Vec<_> = recorded.iter().filter(|error| error.log_source() == source).collect();
+    assert_eq!(
+      from_actor.len(),
+      1,
+      "expected one Error from post_stop panic: {:?}",
+      describe_errors(from_actor.iter().copied())
+    );
+    let error = from_actor[0];
+    assert!(error.is_cause::<MyHookError>());
+    assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyHookError>()));
+    assert_eq!(error.with_cause_ref::<MyHookError, _>(|cause| cause.0), Some(11));
+    assert_ne!(error.cause_name(), Some("Exception"));
+    assert_ne!(error.cause_name(), Some("RuntimeException"));
+  }
+
+  // handle_child_terminated panic.
+  {
+    let mut system = new_system("CauseR5ChildTerminated");
+    let errors = subscribe_errors(&mut system);
+    let child_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+    let strategy = SupervisorStrategy::one_for_one(3).with_child_terminated(|_context, _child, _siblings| {
+      std::panic::panic_any(MyHookError(22));
+    });
+    let parent = system.actor_of(Props::new({
+      let child_slot = Arc::clone(&child_slot);
+      move || ChildTerminatedHookParent { strategy: strategy.clone(), child_slot: Arc::clone(&child_slot) }
+    }));
+    system.run_until_idle();
+
+    let kid = child_slot.lock().unwrap().clone().expect("kid created");
+    system.stop(&kid);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    let parent_source = parent.path().to_string();
+    let hook_errors: Vec<_> =
+      recorded.iter().filter(|error| error.log_source() == parent_source && error.is_cause::<MyHookError>()).collect();
+    assert!(
+      !hook_errors.is_empty(),
+      "expected MyHookError from handle_child_terminated panic: {:?}",
+      describe_errors(recorded.iter())
+    );
+    for error in hook_errors {
+      assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyHookError>()));
+      assert_eq!(error.with_cause_ref::<MyHookError, _>(|cause| cause.0), Some(22));
+      assert_ne!(error.cause_name(), Some("RuntimeException"));
+    }
+  }
+}
+
+struct SendOnlyError(Cell<u32>);
+
+struct SendOnlyPanicActor;
+
+impl Actor for SendOnlyPanicActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      std::panic::panic_any(SendOnlyError(Cell::new(123)));
+    }
+  }
+}
+
+#[test]
+fn r6_send_only_non_sync_panic_payload_is_delivered_and_readable() {
+  let mut system = new_system("CauseR6");
+  let errors = subscribe_errors(&mut system);
+  let actor = system.actor_of(Props::new(|| SendOnlyPanicActor));
+  let sender = system.dead_letters();
+
+  actor.tell("fail", sender);
+  system.run_until_idle();
+
+  let recorded = errors.lock().unwrap();
+  let source = actor.path().to_string();
+  let from_actor: Vec<_> = recorded.iter().filter(|error| error.log_source() == source).collect();
+  assert_eq!(
+    from_actor.len(),
+    1,
+    "expected one Error from !Sync panic: {:?}",
+    describe_errors(from_actor.iter().copied())
+  );
+
+  let error = from_actor[0];
+  assert!(error.is_cause::<SendOnlyError>());
+  assert_eq!(error.cause_type_id(), Some(TypeId::of::<SendOnlyError>()));
+  assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Some(123));
+  assert!(error.cause().is_none(), "!Sync payload must not claim a shared Arc<dyn Any + Send + Sync>");
+  assert_ne!(error.cause_name(), Some("RuntimeException"));
+}
+
+struct PreStartFailActor;
+
+impl Actor for PreStartFailActor {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+    panic!("init boom");
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+struct PreRestartFailActor;
+
+impl Actor for PreRestartFailActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      panic!("trigger pre_restart");
+    }
+  }
+
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+    panic!("pre_restart boom");
+  }
+}
+
+struct PostRestartFailActor {
+  starts: Arc<AtomicUsize>,
+}
+
+impl Actor for PostRestartFailActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      panic!("trigger post_restart");
+    }
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    if self.starts.fetch_add(1, Ordering::SeqCst) == 0 {
+      panic!("post_restart boom");
+    }
+  }
+}
+
+#[derive(Debug)]
+struct SharedCause(&'static str);
+
+impl fmt::Display for SharedCause {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str(self.0)
+  }
+}
+
+#[test]
+fn r7_wrapper_exceptions_and_log_publisher_error_do_not_regress() {
+  // Kill -> ActorKilledException.
+  {
+    let mut system = new_system("CauseR7Kill");
+    let errors = subscribe_errors(&mut system);
+    let actor = system.actor_of(Props::new(|| StrPanicActor));
+    let sender = system.dead_letters();
+
+    actor.tell(Kill, sender);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    assert!(
+      recorded.iter().any(|error| error.cause_name() == Some("ActorKilledException")),
+      "Kill must still publish ActorKilledException: {:?}",
+      describe_errors(recorded.iter())
+    );
+  }
+
+  // pre_start panic -> ActorInitializationException.
+  {
+    let mut system = new_system("CauseR7PreStart");
+    let errors = subscribe_errors(&mut system);
+    let _actor = system.actor_of(Props::new(|| PreStartFailActor));
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    assert!(
+      recorded.iter().any(|error| error.cause_name() == Some("ActorInitializationException")),
+      "pre_start panic must still publish ActorInitializationException: {:?}",
+      describe_errors(recorded.iter())
+    );
+  }
+
+  // pre_restart panic -> PreRestartException.
+  {
+    let mut system = new_system("CauseR7PreRestart");
+    let errors = subscribe_errors(&mut system);
+    let actor = system.actor_of(Props::new(|| PreRestartFailActor));
+    let sender = system.dead_letters();
+
+    actor.tell("fail", sender);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    assert!(
+      recorded.iter().any(|error| error.cause_name() == Some("PreRestartException")),
+      "pre_restart panic must still publish PreRestartException: {:?}",
+      describe_errors(recorded.iter())
+    );
+  }
+
+  // post_restart panic -> PostRestartException.
+  {
+    let mut system = new_system("CauseR7PostRestart");
+    let errors = subscribe_errors(&mut system);
+    let starts = Arc::new(AtomicUsize::new(0));
+    let actor = system.actor_of(Props::new({
+      let starts = Arc::clone(&starts);
+      move || PostRestartFailActor { starts: Arc::clone(&starts) }
+    }));
+    let sender = system.dead_letters();
+
+    actor.tell("fail", sender);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    assert!(
+      recorded.iter().any(|error| error.cause_name() == Some("PostRestartException")),
+      "post_restart panic must still publish PostRestartException: {:?}",
+      describe_errors(recorded.iter())
+    );
+  }
+
+  // LogPublisher::error preserves Arc::ptr_eq identity and new cause accessors.
+  {
+    let mut system = new_system("CauseR7LogPublisher");
+    let errors = subscribe_errors(&mut system);
+    let stream = system.event_stream();
+    let publisher = LogPublisher::new(&stream, "CauseR7Source", LogClass::new(0));
+    let sent = Arc::new(SharedCause("shared-boom"));
+
+    publisher.error(Arc::clone(&sent), "published {}", &[&"event"]);
+    system.run_until_idle();
+
+    let recorded = errors.lock().unwrap();
+    assert_eq!(
+      recorded.len(),
+      1,
+      "expected one Error from LogPublisher::error: {:?}",
+      describe_errors(recorded.iter())
+    );
+    let error = &recorded[0];
+    let delivered = error.cause().expect("LogPublisher::error must carry shared Arc cause");
+    let delivered_typed = delivered.downcast::<SharedCause>().expect("cause downcasts to SharedCause");
+    assert!(Arc::ptr_eq(&sent, &delivered_typed), "shared cause identity must match via Arc::ptr_eq");
+    assert!(error.is_cause::<SharedCause>());
+    assert_eq!(error.cause_type_id(), Some(TypeId::of::<SharedCause>()));
+    assert_eq!(error.with_cause_ref::<SharedCause, _>(|cause| cause.0), Some("shared-boom"));
+  }
+}

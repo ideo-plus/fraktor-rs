@@ -469,7 +469,7 @@ fn be_able_to_create_named_children_in_its_constructor() {
   let actor = case.actor_of(Props::new(move || NamedChildInConstructor { test_actor: test_actor.clone() }));
 
   let message = "weird message";
-  let filter = EventFilter::typed("RuntimeException").with_message(message).with_occurrences(1);
+  let filter = EventFilter::typed(core::any::type_name::<String>()).with_message(message).with_occurrences(1);
   let target = actor.clone();
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();

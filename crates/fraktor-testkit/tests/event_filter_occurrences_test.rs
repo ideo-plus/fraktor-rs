@@ -110,7 +110,7 @@ fn default_occurrences_is_usize_max_for_all_constructors() {
   assert_eq!(EventFilter::error().occurrences(), usize::MAX);
   assert_eq!(EventFilter::warning().occurrences(), usize::MAX);
   assert_eq!(EventFilter::info().occurrences(), usize::MAX);
-  assert_eq!(EventFilter::typed("RuntimeException").occurrences(), usize::MAX);
+  assert_eq!(EventFilter::typed(core::any::type_name::<&str>()).occurrences(), usize::MAX);
 }
 
 #[test]

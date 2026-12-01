@@ -911,7 +911,7 @@ fn run_recovery(
     observed
       .events
       .iter()
-      .filter(|(cause, source)| cause == RUNTIME_CAUSE && source == &parent.path().to_string())
+      .filter(|(cause, source)| cause == core::any::type_name::<&str>() && source == &parent.path().to_string())
       .count(),
     decider_failures
   );
@@ -3573,9 +3573,8 @@ mod stage4a {
     let errors = errors.lock().unwrap();
     assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
       && message == "inline child post_restart failed"));
-    assert!(errors
-      .iter()
-      .any(|(cause, message)| cause.as_deref() == Some("RuntimeException") && message == "inline decider panicked"));
+    assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some(core::any::type_name::<&str>())
+      && message == "inline decider panicked"));
     assert!(!system.is_actor_terminated(&child));
     assert_eq!(
       entries(&log),
@@ -3702,7 +3701,7 @@ mod stage4a {
     };
     let causes = resumes_of(&executor, &x);
     let [Some(cause)] = causes.as_slice() else { panic!("the perpetrator `x` needs one caused Resume: {causes:?}") };
-    assert_eq!(cause.cause_name, "RuntimeException");
+    assert_eq!(cause.cause_name, core::any::type_name::<&str>());
     assert_eq!(cause.message, "the decider fails");
     let causes = resumes_of(&executor, &y);
     assert!(matches!(causes.as_slice(), [None]), "`y` must receive one causeless Resume: {causes:?}");
@@ -3756,7 +3755,7 @@ mod stage4a {
       assert!(recorded.iter().any(|event| event == expected), "{recorded:?}");
     }
     assert_eq!(recorded.len(), 5, "Resume must keep the nonfatal instances: {recorded:?}");
-    assert_eq!(with_cause.cause_name, "RuntimeException");
+    assert_eq!(with_cause.cause_name, core::any::type_name::<&str>());
     assert_eq!(with_cause.message, "direct parent's own failure");
   }
 
@@ -3882,7 +3881,7 @@ mod stage4a {
     assert_eq!(
       (*first, *after_first_restart, *after_second_restart, prior.is_some() && prior < original),
       (
-        ("RuntimeException", core::any::type_name::<String>(), "initial receive failure"),
+        (core::any::type_name::<String>(), core::any::type_name::<String>(), "initial receive failure"),
         ("PostRestartException", core::any::type_name::<&str>(), "instance 2 hook failure"),
         ("PostRestartException", core::any::type_name::<String>(), "instance 3 hook failure"),
         true,
