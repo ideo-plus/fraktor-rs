@@ -5731,7 +5731,7 @@ mod actor_creation_configuration {
     assert_eq!(accepted.path().parent(), parent.path());
     assert!(accepted.path().name().starts_with('$'));
     Executor::lend(system.executor_for_test(), |executor| {
-      assert_eq!(executor.children_of(&parent), [accepted.clone()]);
+      assert_eq!(executor.children_of(&parent).as_slice(), core::slice::from_ref(&accepted));
       assert!(executor.entry(&accepted).unwrap().mailbox.has_system_messages(), "success must queue Create");
     });
 
