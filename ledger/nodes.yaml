@@ -33831,7 +33831,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread への差し替えがなく settle を挟む（#420、実行基盤 #259）
+    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread を登録したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -33849,7 +33849,7 @@ nodes:
     tests_not_counted:
     - test: allows_access_to_state_data
       kind: deferred
-      reason: "同期 set_state の期限省略は遷移先の既定値を使う（#375）。原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
+      reason: "原典 :38-40 の tell 直後の読みは、CallingThreadDispatcher の実行基盤（#259）が入るまで settle を挟む。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest
