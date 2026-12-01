@@ -37,8 +37,9 @@
 // - The original waits for `whenTerminated`; the port has no such value and
 //   reads `is_terminated()` after the filter has driven the system.
 // - An `EventFilter` without `occurrences` does not count the events in the
-//   original (`TestEventListener.scala:107-110`, `:199`); the port writes it
-//   as `intercept_any`. `EventFilter[Exception]("hello")` is
+//   original (`TestEventListener.scala:107-110`, `:199`); the port's default
+//   is `usize::MAX`, which likewise leaves the count unchecked, and its
+//   `intercept_any` keeps the mute-only form. `EventFilter[Exception]("hello")` is
 //   `EventFilter::typed("RuntimeException").with_message("hello")`: the port
 //   publishes a panic with the cause name `RuntimeException`.
 // - The original's `ActorSystemSpec$Strategy` escalates every failure; the
@@ -133,6 +134,7 @@ fn allows_configuration_of_the_guardian_supervisor_strategy() {
   let sender = kit.system().dead_letters();
   EventFilter::typed("RuntimeException")
     .with_message("hello")
+    .with_occurrences(1)
     .intercept(kit.system_mut(), move || target.tell("die", sender));
 
   let terminated: Terminated = probe.expect_msg_type();

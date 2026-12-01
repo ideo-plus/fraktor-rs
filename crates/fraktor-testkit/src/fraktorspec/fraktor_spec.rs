@@ -324,7 +324,9 @@ impl FraktorSpec {
   /// Counting is all the sink does with a match: the executor offers
   /// an event to the event stream and to the sink separately, so a
   /// matching event still reaches the stream's subscribers. The
-  /// intercept verifies the count; it does not suppress delivery.
+  /// intercept verifies the count; it does not suppress delivery. A
+  /// filter built without [`with_occurrences`](EventFilter::with_occurrences)
+  /// carries `usize::MAX`, which checks no count.
   ///
   /// The `FraktorSpec` form of [`EventFilter::intercept`]: the body
   /// receives this spec, so it can call `within`, `expect_msg`, and
@@ -334,7 +336,7 @@ impl FraktorSpec {
   /// # Panics
   ///
   /// Panics when the spec's system has no event sink, or when the
-  /// number of matching events after the body differs from the
+  /// number of matching events after the body differs from a finite
   /// filter's occurrences.
   pub fn intercept<R>(&mut self, filter: &EventFilter, body: impl FnOnce(&mut Self) -> R) -> R {
     let registry = self.event_registry();
@@ -343,12 +345,7 @@ impl FraktorSpec {
     let outcome = body(self);
     self.system_mut().run_until_idle();
     let matched = registry.matched(id);
-    assert_eq!(
-      matched,
-      filter.occurrences(),
-      "expected {} event(s) matching {filter:?} but found {matched}",
-      filter.occurrences()
-    );
+    filter.assert_matched(matched);
     outcome
   }
 
@@ -361,12 +358,14 @@ impl FraktorSpec {
   /// Mirrors Pekko's `filterEvents(filters)(block)`: every filter is
   /// armed at once, the body runs on this spec, the system is driven
   /// to idle, and each filter's count is compared with its own
-  /// occurrences before all of them are disarmed.
+  /// occurrences before all of them are disarmed. A filter built
+  /// without [`with_occurrences`](EventFilter::with_occurrences) carries
+  /// `usize::MAX`, which checks no count.
   ///
   /// # Panics
   ///
   /// Panics when the spec's system has no event sink, or when any
-  /// filter's count after the body differs from its occurrences.
+  /// finite filter's count after the body differs from its occurrences.
   pub fn filter_events<R>(&mut self, filters: &[EventFilter], body: impl FnOnce(&mut Self) -> R) -> R {
     let registry = self.event_registry();
     let ids: Vec<usize> = filters.iter().map(|filter| registry.arm(filter.clone())).collect();
@@ -375,12 +374,7 @@ impl FraktorSpec {
     self.system_mut().run_until_idle();
     let matched: Vec<usize> = registry.matched_all(&ids);
     for (filter, count) in filters.iter().zip(matched.iter()) {
-      assert_eq!(
-        *count,
-        filter.occurrences(),
-        "expected {} event(s) matching {filter:?} but found {count}",
-        filter.occurrences()
-      );
+      filter.assert_matched(*count);
     }
     outcome
   }

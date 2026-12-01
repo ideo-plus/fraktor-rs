@@ -21,8 +21,10 @@ use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLettersShared;
+use crate::kernel::actor::Kill;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::SuppressedDeadLetter;
+use crate::kernel::actor::Terminated;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::SystemMessage;
@@ -172,6 +174,93 @@ fn terminate_and_child_terminated_are_suppressed() {
     ],
     "a Terminate and a ChildTerminated are suppressed, naming the dead letters handle"
   );
+}
+
+type DeadLetterBuckets = (Arc<Mutex<Vec<DeadLetter>>>, Arc<Mutex<Vec<SuppressedDeadLetter>>>);
+
+/// Builds the shared state wired to a fresh bus and records every published
+/// `DeadLetter` and `SuppressedDeadLetter` separately.
+fn shared_with_dead_letter_buckets(
+  executor: &mut Executor,
+) -> (Arc<DeadLettersShared>, EventStreamBus, DeadLetterBuckets) {
+  let shared = Arc::new(DeadLettersShared::new());
+  let bus = EventStreamBus::new();
+  shared.set_bus(bus.downgrade());
+  let dead_letters: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
+  let suppressed: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
+  let dead_inbox = dead_letters.clone();
+  let suppressed_inbox = suppressed.clone();
+  let collector = executor.function_ref("deadLetterBucketCollector", move |_: &ActorRef, message: Message| {
+    if let Some(dead) = message.downcast_ref::<DeadLetter>() {
+      dead_inbox.lock().unwrap().push(dead.clone());
+    } else if let Some(event) = message.downcast_ref::<SuppressedDeadLetter>() {
+      suppressed_inbox.lock().unwrap().push(event.clone());
+    }
+  });
+  bus.subscribe(Some(collector), EventClass::any()).expect("the collector");
+  (shared, bus, (dead_letters, suppressed))
+}
+
+// Pekko's `Kill` does not mix in `DeadLetterSuppression` (`Actor.scala:61`),
+// so every dead letter routing path publishes it as `DeadLetter`.
+#[test]
+fn kill_is_not_suppressed_and_routes_as_dead_letter() {
+  let mut executor = new_executor();
+  let (shared, _bus, (dead_events, suppressed_events)) = shared_with_dead_letter_buckets(&mut executor);
+  let sender = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let target = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let empty = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let dead_letters = executor.dead_letters();
+
+  assert!(!shared.is_suppressed(&Message::new(Kill)), "Kill must not be classified as suppressed");
+
+  shared.route_undeliverable(Message::new(Kill), sender.clone(), target.clone(), &dead_letters);
+  shared.route_at_dead_letters(Message::new(Kill), sender.clone(), &dead_letters);
+  shared.route_at_dead_letters(
+    Message::new(DeadLetter::new(Kill, sender.clone(), target.clone())),
+    sender.clone(),
+    &dead_letters,
+  );
+  shared.route_unresolved(Message::new(Kill), sender.clone(), empty.clone());
+
+  assert!(suppressed_events.lock().unwrap().is_empty(), "Kill must never be published as SuppressedDeadLetter");
+
+  let recorded = dead_events.lock().unwrap();
+  assert_eq!(recorded.len(), 4, "all four Kill routing paths must publish DeadLetter");
+  let expected_recipients = [&target, &dead_letters, &target, &empty];
+  for (event, expected_recipient) in recorded.iter().zip(expected_recipients) {
+    assert_eq!(event.message().downcast_ref::<Kill>(), Some(&Kill), "the payload must be Kill");
+    assert_eq!(event.sender(), &sender, "the sender must be preserved");
+    assert_eq!(event.recipient(), expected_recipient, "the recipient must match the routing rule");
+  }
+}
+
+// `PoisonPill` and `Terminated` remain suppressed (`Actor.scala:47`, `:125`).
+#[test]
+fn poison_pill_and_terminated_remain_suppressed() {
+  let mut executor = new_executor();
+  let (shared, _bus, (dead_events, suppressed_events)) = shared_with_dead_letter_buckets(&mut executor);
+  let sender = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let target = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let dead_letters = executor.dead_letters();
+  let terminated = Terminated::new(target.clone(), true, false);
+
+  assert!(shared.is_suppressed(&Message::new("PoisonPill")), "PoisonPill must remain suppressed");
+  assert!(shared.is_suppressed(&Message::new(terminated.clone())), "Terminated must remain suppressed");
+
+  shared.route_undeliverable(Message::new("PoisonPill"), sender.clone(), target.clone(), &dead_letters);
+  shared.route_undeliverable(Message::new(terminated.clone()), sender.clone(), target, &dead_letters);
+
+  assert!(dead_events.lock().unwrap().is_empty(), "suppressed payloads must not publish DeadLetter");
+
+  let recorded = suppressed_events.lock().unwrap();
+  assert_eq!(recorded.len(), 2, "PoisonPill and Terminated must each publish SuppressedDeadLetter");
+  assert_eq!(recorded[0].message().downcast_ref::<&'static str>(), Some(&"PoisonPill"));
+  assert_eq!(recorded[0].sender(), &sender);
+  assert_eq!(recorded[0].recipient(), &dead_letters);
+  assert_eq!(recorded[1].message().downcast_ref::<Terminated>(), Some(&terminated));
+  assert_eq!(recorded[1].sender(), &sender);
+  assert_eq!(recorded[1].recipient(), &dead_letters);
 }
 
 // Keeps `EventStreamBusWeak` in use for the module above when it is compiled
