@@ -43,7 +43,72 @@ pub(crate) enum MetricReading {
   /// An unstopped timer reads as the negation of its start time.
   KnownOpsInTimespanTimer { ops: i64, elapsed_nanos: i64 },
   /// A histogram, with a snapshot of its recorded values and its unit.
-  HdrHistogram { snapshot: hdrhistogram::Histogram<u64>, unit: String },
+  HdrHistogram { snapshot: HistogramSnapshot, unit: String },
+}
+
+/// A compact point-in-time snapshot of a histogram for console reporting:
+/// only its recorded buckets and the metadata the report prints.
+///
+/// Taking this under the lock, instead of cloning the histogram, keeps a
+/// report from copying the histogram's whole `counts` array (about 11 MiB
+/// for the highest trackable value and significant digits MetricsKit
+/// builds). Sparse histograms hold only their recorded buckets.
+pub(crate) struct HistogramSnapshot {
+  min: u64,
+  max: u64,
+  total: u64,
+  mean: f64,
+  stddev: f64,
+  sigfig: u8,
+  buckets: u8,
+  recorded: Vec<(u64, u64)>,
+}
+
+impl HistogramSnapshot {
+  /// Takes the snapshot of `histogram`. The mean and the standard
+  /// deviation are computed from its recorded buckets exactly as the
+  /// report has always computed them, so the printed values do not move.
+  pub(crate) fn from_histogram(histogram: &hdrhistogram::Histogram<u64>) -> Self {
+    let recorded: Vec<(u64, u64)> =
+      histogram.iter_recorded().map(|step| (step.value_iterated_to(), step.count_at_value())).collect();
+    let total = histogram.len();
+    let min = histogram.min();
+    let max = histogram.max();
+    let sigfig = histogram.sigfig();
+    let buckets = histogram.buckets();
+    if total == 0 {
+      return Self { min, max, total, mean: 0.0, stddev: 0.0, sigfig, buckets, recorded };
+    }
+    let mean =
+      recorded.iter().map(|(value, count)| histogram.median_equivalent(*value) as f64 * *count as f64).sum::<f64>()
+        / total as f64;
+    let variance = recorded
+      .iter()
+      .map(|(value, count)| {
+        let deviation = histogram.median_equivalent(*value) as f64 - mean;
+        deviation * deviation * *count as f64
+      })
+      .sum::<f64>()
+      / total as f64;
+    Self { min, max, total, mean, stddev: variance.sqrt(), sigfig, buckets, recorded }
+  }
+
+  /// The value at `percentile`: the upper end of the first bucket whose
+  /// cumulative count reaches the count the percentile asks for.
+  fn value_at_percentile(&self, percentile: f64) -> u64 {
+    if self.total == 0 {
+      return 0;
+    }
+    let needed = (percentile.next_down().clamp(0.0, 100.0) * self.total as f64 / 100.0).ceil().max(1.0) as u64;
+    let mut cumulative = 0_u64;
+    for (value, count) in &self.recorded {
+      cumulative += count;
+      if cumulative >= needed {
+        return *value;
+      }
+    }
+    0
+  }
 }
 
 /// The reading of one file descriptor gauge.
@@ -169,8 +234,10 @@ impl ConsoleReporter {
         let reading = match metric {
           | Metric::AveragingGauge(gauge) => MetricReading::AveragingGauge { value: gauge.value() },
           | Metric::FileDescriptorGauge(gauge) => MetricReading::FileDescriptor(gauge.reading()),
-          | Metric::HdrHistogram(histogram) => histogram
-            .with_snapshot(|snapshot| MetricReading::HdrHistogram { snapshot, unit: histogram.unit().to_owned() }),
+          | Metric::HdrHistogram(histogram) => histogram.with_inner(|snapshot| MetricReading::HdrHistogram {
+            snapshot: HistogramSnapshot::from_histogram(snapshot),
+            unit: histogram.unit().to_owned(),
+          }),
           | Metric::KnownOpsInTimespanTimer(timer) => {
             MetricReading::KnownOpsInTimespanTimer { ops: timer.count(), elapsed_nanos: timer.elapsed() }
           },
@@ -383,105 +450,50 @@ fn render_histograms(
       unreachable!("the histogram section holds only histograms")
     };
     write_line_classified(output, &format!("  {key}"), line_separator)?;
-    let stats = HistogramStats::of(snapshot);
-    write_line_classified(output, &format!("               min = {} {unit}", snapshot.min()), line_separator)?;
-    write_line_classified(output, &format!("               max = {} {unit}", snapshot.max()), line_separator)?;
+    write_line_classified(output, &format!("               min = {} {unit}", snapshot.min), line_separator)?;
+    write_line_classified(output, &format!("               max = {} {unit}", snapshot.max), line_separator)?;
     write_line_classified(
       output,
-      &format!("              mean = {} {unit}", format_fixed(stats.mean, 2, 2)),
+      &format!("              mean = {} {unit}", format_fixed(snapshot.mean, 2, 2)),
       line_separator,
     )?;
     write_line_classified(
       output,
-      &format!("            stddev = {}", format_fixed(stats.stddev, 2, 2)),
+      &format!("            stddev = {}", format_fixed(snapshot.stddev, 2, 2)),
       line_separator,
     )?;
     for (label, percentile) in [("75%", 75.0), ("95%", 95.0), ("98%", 98.0), ("99%", 99.0), ("99.9%", 99.9)] {
-      let value = stats.value_at_percentile(percentile);
+      let value = snapshot.value_at_percentile(percentile);
       write_line_classified(output, &format!("            {label:>5} <= {value} {unit}"), line_separator)?;
     }
     if verbose {
-      write_distribution(snapshot, &stats, output).map_err(ReportFailure::write)?;
+      write_distribution(snapshot, output).map_err(ReportFailure::write)?;
     }
   }
   write_line_classified(output, "", line_separator)
 }
 
-/// The mean, the standard deviation and the recorded buckets of a
-/// histogram snapshot, computed from its recorded buckets as the original
-/// computes them.
-struct HistogramStats {
-  total: u64,
-  mean: f64,
-  stddev: f64,
-  recorded: Vec<(u64, u64)>,
-}
-
-impl HistogramStats {
-  fn of(snapshot: &hdrhistogram::Histogram<u64>) -> Self {
-    let recorded: Vec<(u64, u64)> =
-      snapshot.iter_recorded().map(|step| (step.value_iterated_to(), step.count_at_value())).collect();
-    let total = snapshot.len();
-    if total == 0 {
-      return Self { total, mean: 0.0, stddev: 0.0, recorded };
-    }
-    let mean =
-      recorded.iter().map(|(value, count)| snapshot.median_equivalent(*value) as f64 * *count as f64).sum::<f64>()
-        / total as f64;
-    let variance = recorded
-      .iter()
-      .map(|(value, count)| {
-        let deviation = snapshot.median_equivalent(*value) as f64 - mean;
-        deviation * deviation * *count as f64
-      })
-      .sum::<f64>()
-      / total as f64;
-    Self { total, mean, stddev: variance.sqrt(), recorded }
-  }
-
-  /// The value at `percentile`: the upper end of the first bucket whose
-  /// cumulative count reaches the count the percentile asks for.
-  fn value_at_percentile(&self, percentile: f64) -> u64 {
-    if self.total == 0 {
-      return 0;
-    }
-    let needed = (percentile.next_down().clamp(0.0, 100.0) * self.total as f64 / 100.0).ceil().max(1.0) as u64;
-    let mut cumulative = 0_u64;
-    for (value, count) in &self.recorded {
-      cumulative += count;
-      if cumulative >= needed {
-        return *value;
-      }
-    }
-    0
-  }
-}
-
 /// Writes the percentile distribution of a histogram. Its lines always
 /// end with `\n`, whatever the line separator of the report is.
-fn write_distribution(
-  snapshot: &hdrhistogram::Histogram<u64>,
-  stats: &HistogramStats,
-  output: &mut dyn Write,
-) -> io::Result<()> {
+fn write_distribution(snapshot: &HistogramSnapshot, output: &mut dyn Write) -> io::Result<()> {
   let header = format!("{:>12} {:>14} {:>10} {:>14}", "Value", "Percentile", "TotalCount", "1/(1-Percentile)");
   write_line(output, &header, "\n")?;
   write_line(output, "", "\n")?;
-  if stats.total > 0 {
+  if snapshot.total > 0 {
     let mut cumulative = 0_u64;
     let mut percentile = 0.0_f64;
     let mut last_value = 0_u64;
-    for (value, count) in &stats.recorded {
+    for (value, count) in &snapshot.recorded {
       cumulative += count;
       last_value = *value;
-      let cumulative_percent = 100.0 * cumulative as f64 / stats.total as f64;
-      let is_last = cumulative == stats.total;
+      let cumulative_percent = 100.0 * cumulative as f64 / snapshot.total as f64;
+      let is_last = cumulative == snapshot.total;
       while cumulative_percent >= percentile {
         let fraction = percentile / 100.0;
         let reciprocal = format_fixed(1.0 / (1.0 - fraction), 2, 14);
         let row = format!(
           "{} {} {:>10} {}",
-          format_fixed(*value as f64, snapshot.sigfig() as usize, 12),
+          format_fixed(*value as f64, snapshot.sigfig as usize, 12),
           format_fixed(fraction, 12, 2),
           cumulative,
           reciprocal
@@ -498,19 +510,19 @@ fn write_distribution(
     }
     let row = format!(
       "{} {} {:>10}",
-      format_fixed(last_value as f64, snapshot.sigfig() as usize, 12),
+      format_fixed(last_value as f64, snapshot.sigfig as usize, 12),
       format_fixed(1.0, 12, 2),
-      stats.total
+      snapshot.total
     );
     write_line(output, &row, "\n")?;
   }
-  let mean = format_fixed(stats.mean, snapshot.sigfig() as usize, 12);
-  let stddev = format_fixed(stats.stddev, snapshot.sigfig() as usize, 12);
+  let mean = format_fixed(snapshot.mean, snapshot.sigfig as usize, 12);
+  let stddev = format_fixed(snapshot.stddev, snapshot.sigfig as usize, 12);
   write_line(output, &format!("#[Mean    = {mean}, StdDeviation   = {stddev}]"), "\n")?;
-  let max = format_fixed(snapshot.max() as f64, snapshot.sigfig() as usize, 12);
-  write_line(output, &format!("#[Max     = {max}, Total count    = {:>12}]", stats.total), "\n")?;
-  let sub_buckets = sub_bucket_count(snapshot.sigfig());
-  write_line(output, &format!("#[Buckets = {:>12}, SubBuckets     = {:>12}]", snapshot.buckets(), sub_buckets), "\n")
+  let max = format_fixed(snapshot.max as f64, snapshot.sigfig as usize, 12);
+  write_line(output, &format!("#[Max     = {max}, Total count    = {:>12}]", snapshot.total), "\n")?;
+  let sub_buckets = sub_bucket_count(snapshot.sigfig);
+  write_line(output, &format!("#[Buckets = {:>12}, SubBuckets     = {:>12}]", snapshot.buckets, sub_buckets), "\n")
 }
 
 /// The step from one iterated percentile level to the next, in percent.
