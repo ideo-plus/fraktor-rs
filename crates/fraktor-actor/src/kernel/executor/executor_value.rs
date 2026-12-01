@@ -46,7 +46,7 @@ use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
 use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
-    dispatch_settings::{CapacityLimit, DispatchSettings},
+    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings},
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
@@ -120,6 +120,14 @@ const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
 
 /// The fully qualified built-in name of the unbounded queue mailbox.
 const UNBOUNDED_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-queue-based";
+
+/// Outcome of resolving a dispatcher name across `DispatchSettings` and
+/// `Dispatchers`.
+enum DispatcherLookup<'a> {
+  Configured(&'a str),
+  Undefined,
+  Broken(DispatchResolutionError),
+}
 
 /// Returns the next number from the counter that names children without a name.
 pub(crate) fn next_spawn_name() -> u64 {
@@ -1983,23 +1991,22 @@ impl Executor {
     self.dispatchers = dispatchers;
   }
 
-  /// Returns whether `id` names a configured dispatcher: either the
-  /// registry installed for this system, or a definition (or alias) in
-  /// the system's `DispatchSettings`, whose definitions the ported
-  /// tests configure their dispatchers through. A name whose alias
-  /// chain cannot be resolved is not configured, even when the
-  /// registry table holds the name: creation resolves the same chain
-  /// to find the actor's capacities, so passing verification here
-  /// would only move the failure into creation.
-  fn has_dispatcher(&self, id: &str) -> bool {
+  /// Resolves `id` against `DispatchSettings` (allowing alias chains to
+  /// terminate at a dispatcher registered in `Dispatchers`) and then against
+  /// `Dispatchers` directly.
+  fn resolve_dispatcher_id<'a>(&'a self, id: &'a str) -> DispatcherLookup<'a> {
     if let Some(settings) = &self.dispatch_settings {
-      match settings.resolve_dispatcher(id) {
-        | Ok(Some(_)) => return true,
+      match settings.resolve_dispatcher_with_fallback(id, |target| self.dispatchers.has_dispatcher(target)) {
+        | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
         | Ok(None) => {},
-        | Err(_) => return false,
+        | Err(error) => return DispatcherLookup::Broken(error),
       }
     }
-    self.dispatchers.has_dispatcher(id)
+    if self.dispatchers.has_dispatcher(id) {
+      DispatcherLookup::Configured(id)
+    } else {
+      DispatcherLookup::Undefined
+    }
   }
 
   /// Returns whether `id` names a mailbox this system can provide.
@@ -2022,8 +2029,7 @@ impl Executor {
     matches!(id, DEFAULT_MAILBOX_ID | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID)
   }
 
-  /// Returns whether the dispatcher a recipe names is configured for
-  /// verification.
+  /// Resolves the dispatcher a recipe names for verification.
   ///
   /// An explicit empty name first resolves the raw empty key of the
   /// system's `DispatchSettings`, so a definition or alias registered
@@ -2033,20 +2039,20 @@ impl Executor {
   /// dispatcher". An omitted name uses the default id directly. The
   /// capacity resolution still receives the raw name, so this check
   /// never changes which capacities a valid recipe selects.
-  fn dispatcher_is_configured(&self, id: Option<&str>) -> bool {
+  fn lookup_dispatcher<'a>(&'a self, id: Option<&'a str>) -> DispatcherLookup<'a> {
     match id {
-      | None => self.has_dispatcher(DEFAULT_DISPATCHER_ID),
+      | None => self.resolve_dispatcher_id(DEFAULT_DISPATCHER_ID),
       | Some(id) if id.is_empty() => {
         if let Some(settings) = &self.dispatch_settings {
-          match settings.resolve_dispatcher(id) {
-            | Ok(Some(_)) => return true,
-            | Err(_) => return false,
+          match settings.resolve_dispatcher_with_fallback(id, |target| self.dispatchers.has_dispatcher(target)) {
+            | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
+            | Err(error) => return DispatcherLookup::Broken(error),
             | Ok(None) => {},
           }
         }
-        self.has_dispatcher(DEFAULT_DISPATCHER_ID)
+        self.resolve_dispatcher_id(DEFAULT_DISPATCHER_ID)
       },
-      | Some(id) => self.has_dispatcher(id),
+      | Some(id) => self.resolve_dispatcher_id(id),
     }
   }
 
@@ -2057,6 +2063,26 @@ impl Executor {
       | Some(id) if !id.is_empty() => id,
       | _ => DEFAULT_DISPATCHER_ID,
     }
+  }
+
+  /// Returns the mailbox id a name selects, treating the empty string
+  /// as the default id Pekko uses for an unspecified name.
+  fn effective_mailbox(id: Option<&str>) -> &str {
+    match id {
+      | Some(id) if !id.is_empty() => id,
+      | _ => DEFAULT_MAILBOX_ID,
+    }
+  }
+
+  /// Builds the outer `ConfigurationException` matching
+  /// `ActorRefProvider.scala:723-725` with `inner` attached as its source.
+  fn configuration_problem(path: &ActorPath, dispatcher: &str, mailbox: &str, inner: String) -> ConfigurationException {
+    ConfigurationException::with_source(
+      alloc::format!(
+        "configuration problem while creating [{path}] with dispatcher [{dispatcher}] and mailbox [{mailbox}]"
+      ),
+      ConfigurationException::new(inner),
+    )
   }
 
   /// Verifies the configuration of a creation at `path`, in Pekko's
@@ -2083,41 +2109,64 @@ impl Executor {
   ) -> Result<(), ConfigurationException> {
     let routee = props.dispatcher();
     let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
+    let mailbox = props.mailbox();
+    let mailbox_name = Self::effective_mailbox(mailbox);
     match props.router() {
-      | None => {
-        if !self.dispatcher_is_configured(routee) {
+      | None => match self.lookup_dispatcher(routee) {
+        | DispatcherLookup::Configured(_) => {},
+        | DispatcherLookup::Undefined => {
           return Err(ConfigurationException::new(alloc::format!(
             "Dispatcher [{routee_name}] not configured for path {path}"
           )));
-        }
+        },
+        | DispatcherLookup::Broken(error) => {
+          return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
+        },
       },
       | Some(router) => {
-        if !self.dispatcher_is_configured(routee) {
-          return Err(ConfigurationException::new(alloc::format!(
-            "Dispatcher [{routee_name}] not configured for routees of {path}"
-          )));
+        match self.lookup_dispatcher(routee) {
+          | DispatcherLookup::Configured(_) => {},
+          | DispatcherLookup::Undefined => {
+            return Err(ConfigurationException::new(alloc::format!(
+              "Dispatcher [{routee_name}] not configured for routees of {path}"
+            )));
+          },
+          | DispatcherLookup::Broken(error) => {
+            return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
+          },
         }
         let head = router.router_dispatcher.as_deref();
         let head_dispatcher = Self::effective_dispatcher(head);
-        let head_configured =
-          if system_router_head { self.dispatcher_is_configured(head) } else { self.has_dispatcher(head_dispatcher) };
-        if !head_configured {
-          let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
-          return Err(ConfigurationException::new(alloc::format!(
-            "Dispatcher [{head_name}] not configured for router of {path}"
-          )));
-        }
-        if self.dispatchers.kind_of(head_dispatcher) == Some(DispatcherKind::Balancing) {
+        let head_lookup =
+          if system_router_head { self.lookup_dispatcher(head) } else { self.resolve_dispatcher_id(head_dispatcher) };
+        let resolved_head = match head_lookup {
+          | DispatcherLookup::Configured(resolved) => resolved,
+          | DispatcherLookup::Undefined => {
+            let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+            return Err(ConfigurationException::new(alloc::format!(
+              "Dispatcher [{head_name}] not configured for router of {path}"
+            )));
+          },
+          | DispatcherLookup::Broken(error) => {
+            let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+            return Err(Self::configuration_problem(path, head_name, mailbox_name, error.to_string()));
+          },
+        };
+        if self.dispatchers.kind_of(resolved_head) == Some(DispatcherKind::Balancing) {
           return Err(ConfigurationException::new(alloc::format!(
             "Configuration for {path} is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
           )));
         }
       },
     }
-    let mailbox = props.mailbox();
     if !self.has_mailbox(mailbox) {
       let mailbox = mailbox.unwrap_or_default();
-      return Err(ConfigurationException::new(alloc::format!("Mailbox [{mailbox}] not configured for path {path}")));
+      return Err(Self::configuration_problem(
+        path,
+        Self::effective_dispatcher(routee),
+        mailbox,
+        alloc::format!("Mailbox Type [{mailbox}] not configured"),
+      ));
     }
     Ok(())
   }
@@ -2463,9 +2512,13 @@ impl Executor {
     // original's `ConfigurationException` does, while an undefined name
     // keeps the unlimited behaviour.
     let capacities = match &self.dispatch_settings {
-      | Some(settings) => match settings.resolve_capacities(props.dispatcher(), props.mailbox()) {
-        | Ok(capacities) => capacities,
-        | Err(error) => panic!("{error}"),
+      | Some(settings) => {
+        match settings.resolve_capacities_with_fallback(props.dispatcher(), props.mailbox(), |target| {
+          self.dispatchers.has_dispatcher(target)
+        }) {
+          | Ok(capacities) => capacities,
+          | Err(error) => panic!("{error}"),
+        }
       },
       | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
     };

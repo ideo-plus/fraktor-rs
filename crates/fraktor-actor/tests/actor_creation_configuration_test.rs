@@ -468,6 +468,23 @@ fn undefined_dispatcher_has_no_source_and_preserves_debug_format() {
 }
 
 #[test]
+fn configuration_exception_with_source_preserves_equality_debug_and_error_chain() {
+  let leaf = ConfigurationException::new("leaf".to_string());
+  let wrapped = ConfigurationException::with_source("outer".to_string(), leaf.clone());
+  let plain = ConfigurationException::new("outer".to_string());
+
+  assert_ne!(wrapped, plain);
+  assert_eq!(wrapped.clone(), ConfigurationException::with_source("outer".to_string(), leaf));
+  assert_eq!(wrapped.to_string(), "outer");
+  assert_eq!(wrapped.source().map(ToString::to_string).as_deref(), Some("leaf"));
+  assert_eq!(format!("{plain:?}"), "ConfigurationException(\"outer\")");
+  assert_eq!(format!("{wrapped:?}"), "ConfigurationException(\"outer\", ConfigurationException(\"leaf\"))");
+
+  let creation_error = ActorCreationError::from(wrapped);
+  assert_eq!(creation_error.source().map(ToString::to_string).as_deref(), Some("leaf"));
+}
+
+#[test]
 fn system_actor_of_panics_on_invalid_configuration_without_starting() {
   for (id, invalid, rejected_starts) in invalid_recipes(false) {
     let mut system = system();
