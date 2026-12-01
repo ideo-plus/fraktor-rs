@@ -379,9 +379,14 @@ where
     self.state_functions.iter().any(|(name, _)| name == state)
   }
 
-  fn view(&self) -> Option<FsmView<S>> {
+  fn view(&self, context: &ActorContext<'_>) -> Option<FsmView<S>> {
     let (state, _) = self.current.as_ref()?;
-    Some(FsmView::with_timers(self.listeners.len(), state.clone(), self.timer_state.clone()))
+    Some(FsmView::with_timers(
+      self.listeners.len(),
+      state.clone(),
+      self.timer_state.clone(),
+      Some(context.fsm_clock_source()),
+    ))
   }
 
   /// Returns the text the `"key not found: ..."` failure for an event in
@@ -499,24 +504,32 @@ where
   /// operations and its `whenUnhandled` change are, because the first
   /// answer already decided the move.
   fn offer_event(&mut self, context: &mut ActorContext<'_>, event: &Message, reoffer: bool) -> bool {
-    let Some(handling_state) = self.current.as_ref().map(|(state, _)| state.clone()) else {
+    // The guard flushes the timer operations the handlers queued if one
+    // of them panics, before the executor reads the failure: a cancel
+    // takes effect and a start is scheduled at its call time, as
+    // Pekko's `startTimer` and `cancelTimer` reach the scheduler at
+    // once. The normal path flushes itself, so the guard is disarmed.
+    let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+    let Some(handling_state) = guard.fsm.current.as_ref().map(|(state, _)| state.clone()) else {
+      guard.active = false;
       return false;
     };
-    let sender = context.sender();
-    let next = match self.apply_event(context, event) {
+    let sender = guard.context.sender();
+    let next = match guard.fsm.apply_event(guard.context, event) {
       | Some(next) => next,
       | None => {
-        self.apply_unhandled(context, event);
+        guard.fsm.apply_unhandled(guard.context, event);
+        guard.active = false;
         return false;
       },
     };
     let target = next.target_ref().cloned();
-    let mut final_change = self.apply_next(context, next, sender);
+    let mut final_change = guard.fsm.apply_next(guard.context, next, sender);
     if reoffer {
       if let Some(entered) = target {
         let now_in_entered = entered != handling_state
-          && self.event_names_state(event, &entered)
-          && self.current.as_ref().is_some_and(|(state, _)| state == &entered);
+          && guard.fsm.event_names_state(event, &entered)
+          && guard.fsm.current.as_ref().is_some_and(|(state, _)| state == &entered);
         if now_in_entered {
           // The first answer's `whenUnhandled` change is still held
           // back here: a change takes effect from the next event, so
@@ -525,17 +538,18 @@ where
           // second offer makes are flushed whether it answers or
           // not, and a change the second answer carries replaces the
           // first answer's as the one that takes effect.
-          if let Some(second) = self.apply_event(context, event) {
+          if let Some(second) = guard.fsm.apply_event(guard.context, event) {
             let (_, _, _, _, unhandled) = second.into_parts();
             if unhandled.is_some() {
               final_change = unhandled;
             }
           }
-          self.flush_timer_ops(context);
+          guard.fsm.flush_timer_ops(guard.context);
         }
       }
     }
-    self.apply_unhandled_change(final_change);
+    guard.fsm.apply_unhandled_change(final_change);
+    guard.active = false;
     true
   }
 
@@ -555,7 +569,7 @@ where
   }
 
   fn apply_event(&mut self, context: &mut ActorContext<'_>, event: &Message) -> Option<FsmState<S, D>> {
-    let view = self.view()?;
+    let view = self.view(context)?;
     let (state, data) = self.current.as_ref()?;
     let state = state.clone();
     if !self.has_state(&state) {
@@ -646,14 +660,19 @@ where
   /// as the ordinary path of `receive` does.
   #[cfg(feature = "test-support")]
   fn process_event(&mut self, context: &mut ActorContext<'_>, event: &Message) {
-    let sender = context.sender();
-    match self.apply_event(context, event) {
+    // A timer receipt's event runs through the same guarded path as an
+    // ordinary one, so a handler's panic still reflects the timer
+    // operations it made before it failed.
+    let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+    let sender = guard.context.sender();
+    match guard.fsm.apply_event(guard.context, event) {
       | Some(next) => {
-        let change = self.apply_next(context, next, sender);
-        self.apply_unhandled_change(change);
+        let change = guard.fsm.apply_next(guard.context, next, sender);
+        guard.fsm.apply_unhandled_change(change);
       },
-      | None => self.apply_unhandled(context, event),
+      | None => guard.fsm.apply_unhandled(guard.context, event),
     }
+    guard.active = false;
   }
 
   /// Carries out one control message from the test that drives this
@@ -739,7 +758,7 @@ where
         };
         {
           let mut state = self.timer_state.lock();
-          state.start(name, message.clone(), *delay, mode);
+          state.start(name, message.clone(), *delay, mode, None);
         }
         self.flush_timer_ops(context);
         self.note_processed(*sequence);

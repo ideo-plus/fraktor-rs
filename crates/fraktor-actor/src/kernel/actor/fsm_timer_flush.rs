@@ -90,8 +90,16 @@ where
     };
     for op in ops {
       match op {
-        | FsmTimerOp::Start { name, generation, mode, message, delay } => {
-          match context.schedule_fsm_named_timer(&name, generation, mode, message, delay, self.instance_id) {
+        | FsmTimerOp::Start { name, generation, mode, message, delay, started_at } => {
+          let request = crate::kernel::executor::FsmTimerRequest {
+            mode,
+            message,
+            delay,
+            started_at,
+            instance_id: self.instance_id,
+            generation,
+          };
+          match context.schedule_fsm_named_timer(&name, request) {
             | Ok(()) => {
               failed_names.retain(|used| used != &name);
             },

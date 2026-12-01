@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use crate::kernel::actor::fsm_timer_mark::FsmTimerMode;
+use crate::kernel::executor::FsmClockSource;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
@@ -112,6 +113,10 @@ pub(crate) enum FsmTimerOp {
     message: Message,
     /// The delay or interval of the timer.
     delay: Duration,
+    /// The monotonic time the handler asked for the timer, when it
+    /// could read one: the deadline counts from here, as Pekko arms the
+    /// timer at the call.
+    started_at: Option<Duration>,
   },
   /// Cancel a named timer.
   Cancel {
@@ -150,12 +155,19 @@ impl FsmTimerState {
     Self { timers: Vec::new(), named_timer_gen: 0, pending_ops: Vec::new() }
   }
 
-  pub(crate) fn start(&mut self, name: &str, message: Message, delay: Duration, mode: FsmTimerMode) {
+  pub(crate) fn start(
+    &mut self,
+    name: &str,
+    message: Message,
+    delay: Duration,
+    mode: FsmTimerMode,
+    started_at: Option<Duration>,
+  ) {
     self.named_timer_gen += 1;
     let generation = self.named_timer_gen;
     self.timers.retain(|(used, _)| used != name);
     self.timers.push((name.into(), FsmTimerEntry { generation, mode, message: message.clone() }));
-    self.pending_ops.push(FsmTimerOp::Start { name: name.into(), generation, mode, message, delay });
+    self.pending_ops.push(FsmTimerOp::Start { name: name.into(), generation, mode, message, delay, started_at });
   }
 
   pub(crate) fn cancel(&mut self, name: &str) {
@@ -180,12 +192,18 @@ pub struct FsmView<S> {
   listener_count: usize,
   state_name: S,
   timers: Option<Arc<spin::Mutex<FsmTimerState>>>,
+  clock: Option<FsmClockSource>,
 }
 
 impl<S> FsmView<S> {
   /// Creates a view that shares the machine's live timer table.
-  pub(crate) fn with_timers(listener_count: usize, state_name: S, timers: Arc<spin::Mutex<FsmTimerState>>) -> Self {
-    Self { listener_count, state_name, timers: Some(timers) }
+  pub(crate) fn with_timers(
+    listener_count: usize,
+    state_name: S,
+    timers: Arc<spin::Mutex<FsmTimerState>>,
+    clock: Option<FsmClockSource>,
+  ) -> Self {
+    Self { listener_count, state_name, timers: Some(timers), clock }
   }
 
   /// Returns how many listeners the machine currently reports to.
@@ -217,8 +235,9 @@ impl<S> FsmView<S> {
   /// scheduler rejects such a delay when the timer is armed.
   pub fn start_single_timer(&self, name: &str, message: Message, delay: Duration) {
     check_named_delay(&self.timers, name, delay);
+    let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, delay, FsmTimerMode::Single);
+      timers.lock().start(name, message, delay, FsmTimerMode::Single, started_at);
     }
   }
 
@@ -236,8 +255,9 @@ impl<S> FsmView<S> {
   pub fn start_timer_with_fixed_delay(&self, name: &str, message: Message, delay: Duration) {
     check_named_period(&self.timers, name, delay);
     check_named_delay(&self.timers, name, delay);
+    let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, delay, FsmTimerMode::FixedDelay);
+      timers.lock().start(name, message, delay, FsmTimerMode::FixedDelay, started_at);
     }
   }
 
@@ -255,8 +275,9 @@ impl<S> FsmView<S> {
   pub fn start_timer_at_fixed_rate(&self, name: &str, message: Message, interval: Duration) {
     check_named_period(&self.timers, name, interval);
     check_named_delay(&self.timers, name, interval);
+    let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, interval, FsmTimerMode::FixedRate);
+      timers.lock().start(name, message, interval, FsmTimerMode::FixedRate, started_at);
     }
   }
 

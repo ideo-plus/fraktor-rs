@@ -5551,8 +5551,14 @@ fn cancel_visits(
   }
   for (key, count) in [(target, own_names), (peer, other_names)] {
     for name in 0..count {
-      let request =
-        FsmTimerRequest { mode: FsmTimerMode::Single, message: Message::new(()), delay, instance_id: 1, generation: 1 };
+      let request = FsmTimerRequest {
+        mode: FsmTimerMode::Single,
+        message: Message::new(()),
+        delay,
+        started_at: None,
+        instance_id: 1,
+        generation: 1,
+      };
       executor.schedule_fsm_named_timer(key, &name.to_string(), request).unwrap();
     }
   }
