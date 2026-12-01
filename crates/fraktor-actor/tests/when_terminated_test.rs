@@ -305,7 +305,7 @@ fn blocking_wait_times_out_when_running_and_completes_across_threads() {
 
 #[test]
 fn blocking_wait_drives_system_via_wait_driver_for_success_and_root_failure() {
-  let mut ok_system = new_system(ActorSystemSetup::empty());
+  let ok_system = new_system(ActorSystemSetup::empty());
   attach_wait_driver(&ok_system);
   let ok_future = ok_system.when_terminated();
   tell_guardian(&ok_system, &["user"], Kill);
@@ -316,7 +316,7 @@ fn blocking_wait_drives_system_via_wait_driver_for_success_and_root_failure() {
     .expect("/user Kill completes with Ok");
   assert_root_terminated(&ok_terminated);
 
-  let mut fail_system = new_system(ActorSystemSetup::empty());
+  let fail_system = new_system(ActorSystemSetup::empty());
   attach_wait_driver(&fail_system);
   let fail_future = fail_system.when_terminated();
   tell_guardian(&fail_system, &[], Kill);

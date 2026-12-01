@@ -47,6 +47,7 @@ use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
+use crate::kernel::actor_system::termination_future::TerminationFuture;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
@@ -91,6 +92,7 @@ const LOCAL_PROTOCOL: &str = "pekko";
 pub struct ActorSystem {
   name: String,
   executor: Arc<spin::Mutex<Executor>>,
+  when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
@@ -118,6 +120,7 @@ impl ActorSystem {
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);
     let executor = Arc::new(spin::Mutex::new(Executor::new(Self::root_path(name), boundary)));
+    let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     if let Some(catcher) = boundary_catcher {
       Executor::lend(&executor, |executor| executor.set_failure_catcher(catcher));
     }
@@ -146,6 +149,7 @@ impl ActorSystem {
     let mut system = Self {
       name: name.to_string(),
       executor,
+      when_terminated,
       boundary: boundary_weak,
       event_stream,
       setup,
@@ -740,11 +744,34 @@ impl ActorSystem {
     Executor::lend(&self.executor, |executor| executor.await_envelope(max))
   }
 
-  /// Stops the system. Calling it again is a no-op, as in Pekko.
-  pub fn terminate(&mut self) {
+  /// Returns the end of the system, completing when it terminates.
+  ///
+  /// Mirrors `ActorSystem.whenTerminated` (`ActorSystem.scala:710`): a normal
+  /// end answers `Ok` with the root guardian's [`Terminated`], and a failure
+  /// of the root guardian answers `Err` with its
+  /// [`TerminationFailure`](crate::kernel::actor_system::TerminationFailure).
+  /// A failure of `/user` or `/system` ends the system normally, as the
+  /// original's root guardian strategy stops it without a failure of its own.
+  ///
+  /// The call only copies a handle: it does not borrow the executor, so it
+  /// can be taken from inside `receive` or after the system has been dropped.
+  /// [`Terminated`]: crate::kernel::actor::Terminated
+  pub fn when_terminated(&self) -> TerminationFuture {
+    self.when_terminated.clone()
+  }
+
+  /// Stops the system and returns its end.
+  ///
+  /// Mirrors `ActorSystem.terminate` (`ActorSystem.scala:680`, `:1120-1135`),
+  /// which starts the shutdown and answers its own `whenTerminated` future.
+  /// Calling it again is a no-op that answers the same handle, as in Pekko.
+  /// The returned value is not `#[must_use]`, so an existing call that only
+  /// states the intent keeps compiling.
+  pub fn terminate(&mut self) -> TerminationFuture {
     if !self.is_terminated() {
       Executor::lend(&self.executor, |executor| executor.terminate_system());
     }
+    self.when_terminated.clone()
   }
 
   /// Returns whether the system has been terminated.

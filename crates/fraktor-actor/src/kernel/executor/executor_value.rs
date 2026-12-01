@@ -40,6 +40,7 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
+use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 use crate::kernel::{
@@ -645,6 +646,8 @@ pub(crate) struct Executor {
   root_guardian: ActorRef,
   user_guardian: ActorRef,
   system_guardian: ActorRef,
+  termination: TerminationFuture,
+  termination_cause: Option<TerminationFailure>,
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
@@ -746,6 +749,7 @@ impl Executor {
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
     let manual = Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory));
+    let termination = TerminationFuture::new(key);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let mut executor = Self {
       actors: BTreeMap::new(),
@@ -779,6 +783,8 @@ impl Executor {
       root_guardian,
       user_guardian,
       system_guardian,
+      termination,
+      termination_cause: None,
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
@@ -2111,6 +2117,13 @@ impl Executor {
       return;
     }
     if guardian == &self.root_guardian {
+      // A root guardian failure is the system's own. Keep the first reason,
+      // as the original's `causeOfTermination.tryFailure` does
+      // (`ActorRefProvider.scala:487`), so a later terminate cannot replace
+      // it with a normal completion.
+      if self.termination_cause.is_none() {
+        self.termination_cause = Some(TerminationFailure::new(cause_name, message));
+      }
       let text = alloc::format!("guardian Actor[{}] failed, shutting down!", guardian.path());
       let event = Error::with_cause_name(cause_name, "LocalActorRefProvider".to_string(), ACTOR_LOG_CLASS, &text);
       self.publish_failure_event(event);
@@ -4458,6 +4471,24 @@ impl Executor {
     self.running.clear();
     self.termination_callbacks.clear();
     while self.boundary.poll().is_some() {}
+    self.complete_termination();
+  }
+
+  /// Completes the termination future of the system.
+  ///
+  /// The call sits at the end of [`stop_all`](Self::stop_all), after the
+  /// termination callbacks have been cleared, so a waiter is woken only once
+  /// the system's own end has finished. Keeping it last is what keeps that
+  /// order when a later change adds work to `stop_all`.
+  fn complete_termination(&mut self) {
+    let outcome = match self.termination_cause.clone() {
+      | Some(failure) => Err(failure),
+      | None => Ok(Terminated::new(self.root_guardian.clone(), true, true)),
+    };
+    let wakers = self.termination.complete(outcome);
+    for waker in wakers {
+      waker.wake();
+    }
   }
 
   /// Records that a caller's thread unwound out of the executor: a panic that
@@ -4550,6 +4581,15 @@ impl Executor {
   /// Returns whether the system has been terminated.
   pub(crate) fn is_terminated(&self) -> bool {
     self.routes_closed.load(Ordering::SeqCst)
+  }
+
+  /// Returns a handle that observes the end of this system.
+  ///
+  /// The handle shares the slot the system completes in
+  /// [`complete_termination`](Self::complete_termination), so a caller keeps
+  /// observing the end after the system itself has been dropped.
+  pub(crate) fn termination_future(&self) -> TerminationFuture {
+    self.termination.clone()
   }
 
   /// Returns whether `target` no longer has a running actor behind it.
