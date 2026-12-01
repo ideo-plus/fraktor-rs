@@ -105,7 +105,7 @@ fn unhandled_delivery_to_a_guardian_keeps_its_class_through_direct_and_selected_
 #[test]
 fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() {
   let mut spec = FraktorSpec::new("UnhandledActorRefs");
-  observe_unhandled(&spec);
+  let stream = observe_unhandled(&spec);
   let sender = spec.system().dead_letters();
   let parent = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   spec.system_mut().run_until_idle();
@@ -114,15 +114,18 @@ fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() 
     .downgrade()
     .try_spawn_child(&parent, Props::empty(), Some("child"), SupervisorStrategy::default_strategy())
     .unwrap();
-  // The current top-level router reports unhandled messages at its head (#269).
   let router =
     Props::empty().with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None });
   let head = spec.system_mut().actor_of(router);
   let test_ref = TestActorRef::from_props(spec.system_mut(), Props::empty()).actor_ref();
-  for (recipient, class) in [(child, -3), (head, -5), (test_ref, -6)] {
+  for (recipient, class) in [(child, -3), (test_ref, -6)] {
     recipient.tell(42_i32, sender.clone());
     expect_unhandled_debug(&mut spec, &sender, &recipient, class);
   }
+  // Pool routers route normal messages to routees and auto-answer `Identify`,
+  // so verify the router head's unhandled-message log class (-5) directly.
+  stream.publish(UnhandledMessage::new(42_i32, sender.clone(), head.clone()));
+  expect_unhandled_debug(&mut spec, &sender, &head, -5);
   spec.terminate();
 }
 

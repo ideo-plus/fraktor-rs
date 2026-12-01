@@ -28,7 +28,7 @@ use crate::kernel::actor::fsm_state::UnhandledChange;
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
 #[cfg(feature = "test-support")]
-use crate::kernel::actor::fsm_view::FSM_TIMER_MAX_DELAY;
+use crate::kernel::actor::scheduler_settings::check_max_delay;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmControl;
@@ -250,13 +250,14 @@ where
   /// with a timeout replaces the state's timeout, and one without
   /// keeps it.
   ///
-  /// Registering a timeout does not check it: a timeout over
-  /// [`FSM_TIMER_MAX_DELAY`](crate::kernel::actor::FSM_TIMER_MAX_DELAY)
-  /// panics when a transition enters the state and arms it, as
-  /// Pekko's scheduler rejects it at that point. A registered timeout
-  /// of exactly `i64::MAX` nanoseconds also tries to arm and panics
-  /// when the state is entered, unlike a `for_max` timeout of that
-  /// length, which arms nothing.
+  /// Registering a timeout does not check it: a timeout over the
+  /// scheduler's limit
+  /// ([`FSM_TIMER_MAX_DELAY`](crate::kernel::actor::FSM_TIMER_MAX_DELAY)
+  /// under the default tick) panics when a transition enters the state
+  /// and arms it, as Pekko's scheduler rejects it at that point. A
+  /// registered timeout of exactly `i64::MAX` nanoseconds also tries to
+  /// arm and panics when the state is entered, unlike a `for_max`
+  /// timeout of that length, which arms nothing.
   pub fn when_with_state_timeout<F>(&mut self, state: S, timeout: Option<Duration>, function: F)
   where
     F: FnMut(&mut ActorContext<'_>, &FsmView<S>, &Message, &D) -> Option<FsmState<S, D>> + Send + 'static,
@@ -379,9 +380,15 @@ where
     self.state_functions.iter().any(|(name, _)| name == state)
   }
 
-  fn view(&self) -> Option<FsmView<S>> {
+  fn view(&self, context: &ActorContext<'_>) -> Option<FsmView<S>> {
     let (state, _) = self.current.as_ref()?;
-    Some(FsmView::with_timers(self.listeners.len(), state.clone(), self.timer_state.clone()))
+    Some(FsmView::with_timers(
+      self.listeners.len(),
+      state.clone(),
+      self.timer_state.clone(),
+      Some(context.fsm_clock_source()),
+      context.scheduler_tick_duration(),
+    ))
   }
 
   /// Returns the text the `"key not found: ..."` failure for an event in
@@ -499,24 +506,32 @@ where
   /// operations and its `whenUnhandled` change are, because the first
   /// answer already decided the move.
   fn offer_event(&mut self, context: &mut ActorContext<'_>, event: &Message, reoffer: bool) -> bool {
-    let Some(handling_state) = self.current.as_ref().map(|(state, _)| state.clone()) else {
+    // The guard flushes the timer operations the handlers queued if one
+    // of them panics, before the executor reads the failure: a cancel
+    // takes effect and a start is scheduled at its call time, as
+    // Pekko's `startTimer` and `cancelTimer` reach the scheduler at
+    // once. The normal path flushes itself, so the guard is disarmed.
+    let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+    let Some(handling_state) = guard.fsm.current.as_ref().map(|(state, _)| state.clone()) else {
+      guard.active = false;
       return false;
     };
-    let sender = context.sender();
-    let next = match self.apply_event(context, event) {
+    let sender = guard.context.sender();
+    let next = match guard.fsm.apply_event(guard.context, event) {
       | Some(next) => next,
       | None => {
-        self.apply_unhandled(context, event);
+        guard.fsm.apply_unhandled(guard.context, event);
+        guard.active = false;
         return false;
       },
     };
     let target = next.target_ref().cloned();
-    let mut final_change = self.apply_next(context, next, sender);
+    let mut final_change = guard.fsm.apply_next(guard.context, next, sender);
     if reoffer {
       if let Some(entered) = target {
         let now_in_entered = entered != handling_state
-          && self.event_names_state(event, &entered)
-          && self.current.as_ref().is_some_and(|(state, _)| state == &entered);
+          && guard.fsm.event_names_state(event, &entered)
+          && guard.fsm.current.as_ref().is_some_and(|(state, _)| state == &entered);
         if now_in_entered {
           // The first answer's `whenUnhandled` change is still held
           // back here: a change takes effect from the next event, so
@@ -525,17 +540,18 @@ where
           // second offer makes are flushed whether it answers or
           // not, and a change the second answer carries replaces the
           // first answer's as the one that takes effect.
-          if let Some(second) = self.apply_event(context, event) {
+          if let Some(second) = guard.fsm.apply_event(guard.context, event) {
             let (_, _, _, _, unhandled) = second.into_parts();
             if unhandled.is_some() {
               final_change = unhandled;
             }
           }
-          self.flush_timer_ops(context);
+          guard.fsm.flush_timer_ops(guard.context);
         }
       }
     }
-    self.apply_unhandled_change(final_change);
+    guard.fsm.apply_unhandled_change(final_change);
+    guard.active = false;
     true
   }
 
@@ -555,7 +571,7 @@ where
   }
 
   fn apply_event(&mut self, context: &mut ActorContext<'_>, event: &Message) -> Option<FsmState<S, D>> {
-    let view = self.view()?;
+    let view = self.view(context)?;
     let (state, data) = self.current.as_ref()?;
     let state = state.clone();
     if !self.has_state(&state) {
@@ -646,14 +662,19 @@ where
   /// as the ordinary path of `receive` does.
   #[cfg(feature = "test-support")]
   fn process_event(&mut self, context: &mut ActorContext<'_>, event: &Message) {
-    let sender = context.sender();
-    match self.apply_event(context, event) {
+    // A timer receipt's event runs through the same guarded path as an
+    // ordinary one, so a handler's panic still reflects the timer
+    // operations it made before it failed.
+    let mut guard = TimerFlushGuard { fsm: &mut *self, context: &mut *context, active: true };
+    let sender = guard.context.sender();
+    match guard.fsm.apply_event(guard.context, event) {
       | Some(next) => {
-        let change = self.apply_next(context, next, sender);
-        self.apply_unhandled_change(change);
+        let change = guard.fsm.apply_next(guard.context, next, sender);
+        guard.fsm.apply_unhandled_change(change);
       },
-      | None => self.apply_unhandled(context, event),
+      | None => guard.fsm.apply_unhandled(guard.context, event),
     }
+    guard.active = false;
   }
 
   /// Carries out one control message from the test that drives this
@@ -664,6 +685,7 @@ where
   /// advance the generation.
   #[cfg(feature = "test-support")]
   fn handle_control(&mut self, context: &mut ActorContext<'_>, control: &FsmControl<S, D>) {
+    let tick_duration = context.scheduler_tick_duration();
     match control {
       | FsmControl::SetState { sequence, state, data, timeout } => {
         // Setting the state is a move from inside the machine, so the
@@ -694,7 +716,7 @@ where
           // in the calling test after the transition, and
           // `SomeMaxFiniteDuration` arms nothing at all.
           if let Some(timeout) = timeout {
-            if *timeout != SOME_MAX_FINITE_DURATION && *timeout <= FSM_TIMER_MAX_DELAY {
+            if *timeout != SOME_MAX_FINITE_DURATION && check_max_delay(tick_duration, *timeout).is_ok() {
               self.arm_state_timer_with_context(context, *timeout);
             }
           }
@@ -720,7 +742,7 @@ where
         // Pekko's scheduler throws `checkPeriod` after `startTimer`
         // cancelled the old timer, and the entry stays.
         let invalid_period = matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) && delay.is_zero();
-        if invalid_period || *delay > FSM_TIMER_MAX_DELAY {
+        if invalid_period || check_max_delay(tick_duration, *delay).is_err() {
           {
             let mut state = self.timer_state.lock();
             state.named_timer_gen += 1;
@@ -739,7 +761,7 @@ where
         };
         {
           let mut state = self.timer_state.lock();
-          state.start(name, message.clone(), *delay, mode);
+          state.start(name, message.clone(), *delay, mode, None);
         }
         self.flush_timer_ops(context);
         self.note_processed(*sequence);
@@ -801,6 +823,7 @@ where
   /// with no over-limit report and no default lookup.
   #[cfg(feature = "test-support")]
   fn handle_sync_set_state(&mut self, context: &mut ActorContext<'_>, request: &SyncSetState<S, D>) {
+    let tick_duration = context.scheduler_tick_duration();
     let target = request.state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
     let Some(target) = target else {
       return;
@@ -824,7 +847,7 @@ where
         }),
       };
       if request.timeout.is_none() {
-        if let Some(timeout) = selected.filter(|timeout| *timeout <= FSM_TIMER_MAX_DELAY) {
+        if let Some(timeout) = selected.filter(|timeout| check_max_delay(tick_duration, *timeout).is_ok()) {
           if let Err(message) = self.arm_state_timer_additional_reporting(context, timeout) {
             *request.reply.lock() = SyncSetStateReply::Failed(message);
             return;
@@ -833,7 +856,7 @@ where
       }
       let over = match (request.timeout, selected) {
         | (Some(timeout), _) if timeout == SOME_MAX_FINITE_DURATION => None,
-        | (_, Some(timeout)) if timeout > FSM_TIMER_MAX_DELAY => Some(timeout),
+        | (_, Some(timeout)) if check_max_delay(tick_duration, timeout).is_err() => Some(timeout),
         | (Some(timeout), Some(_)) => {
           self.arm_state_timer_additional_with_context(context, timeout);
           None

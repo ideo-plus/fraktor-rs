@@ -147,6 +147,8 @@ fn test_dead_letters(kit: &mut TestKit, stasher: ActorRef) {
   }
   stasher.tell("world", test_actor.clone());
   expect_dead_letter(kit, "hello1", &test_actor, &stasher);
+  // Single-threaded ManualExecutor with pushTimeOut=0 (#256): drain unstashed messages before PoisonPill.
+  while kit.system_mut().run_one() {}
   stasher.tell(PoisonPill, test_actor.clone());
   for text in &HELLOS[1..11] {
     expect_dead_letter(kit, text, &test_actor, &stasher);

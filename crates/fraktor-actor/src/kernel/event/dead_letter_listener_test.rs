@@ -35,6 +35,8 @@ use crate::kernel::event::{DeadLetterListener, EventClass};
 use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::message::Message;
 
+mod dead_letter_listener_mbt_test;
+
 fn dead_letters_handle() -> ActorRef {
   ActorRef::new(
     0,
