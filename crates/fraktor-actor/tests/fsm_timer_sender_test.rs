@@ -48,7 +48,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{ActorContext, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
+};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
@@ -506,4 +508,202 @@ fn a_state_timeout_mark_queued_at_the_stop_is_a_dead_letter_from_the_machine() {
   assert!(reports.lock().unwrap().is_empty(), "the mark was handled before the stop");
   assert_eq!(letter.sender().path().to_string(), machine.path().to_string());
   assert!(*letter.sender() == machine, "the sender is not the machine itself");
+}
+
+struct ClockAdvancingChild {
+  clock: ManualClock,
+  advance_by: Duration,
+  stopped: Arc<AtomicBool>,
+}
+
+impl Actor for ClockAdvancingChild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn post_stop(&mut self) {
+    self.clock.advance(self.advance_by);
+    self.stopped.store(true, Ordering::SeqCst);
+  }
+}
+
+/// On `Start` state 0 arms both a single named timer and a state timeout with
+/// `delay`, and moves to state 1. State 1 reports any timer message it handles.
+fn named_and_state_timeout_machine(reporter: ActorRef, delay: Duration) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, 0);
+  fsm.when(0, move |_context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<Start>() {
+      view.start_single_timer("tick", Message::new(Tick), delay);
+      return Some(FsmState::goto(1).for_max(FsmTimeout::After(delay)));
+    }
+    None
+  });
+  fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<Tick>() || event.is::<StateTimeout>() {
+      let sender = context.sender();
+      context.tell(&reporter, Processed { sender });
+      return Some(FsmState::stay());
+    }
+    None
+  });
+  fsm
+}
+
+/// On `Start` state 0 spawns a child that advances `clock` by `delay` in its
+/// `post_stop`, arms both a named timer and a state timeout with `delay`, and
+/// moves to state 1.
+fn child_owning_timer_machine(
+  reporter: ActorRef,
+  clock: ManualClock,
+  delay: Duration,
+  child_stopped: Arc<AtomicBool>,
+) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, 0);
+  fsm.when(0, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<Start>() {
+      let child_clock = clock.clone();
+      let stopped = child_stopped.clone();
+      let _child = context
+        .actor_of(
+          Props::new(move || ClockAdvancingChild {
+            clock: child_clock.clone(),
+            advance_by: delay,
+            stopped: stopped.clone(),
+          }),
+          "child",
+        )
+        .expect("the child spawns");
+      view.start_single_timer("tick", Message::new(Tick), delay);
+      return Some(FsmState::goto(1).for_max(FsmTimeout::After(delay)));
+    }
+    None
+  });
+  fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<Tick>() || event.is::<StateTimeout>() {
+      let sender = context.sender();
+      context.tell(&reporter, Processed { sender });
+      return Some(FsmState::stay());
+    }
+    None
+  });
+  fsm
+}
+
+#[derive(Clone, Copy)]
+enum RepeatingMode {
+  FixedDelay,
+  FixedRate,
+}
+
+/// On `Start` state 0 starts a repeating named timer with `delay` in `mode`.
+fn repeating_timer_machine(reporter: ActorRef, delay: Duration, mode: RepeatingMode) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, 0);
+  fsm.when(0, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+    if event.is::<Start>() {
+      match mode {
+        | RepeatingMode::FixedDelay => view.start_timer_with_fixed_delay("tick", Message::new(Tick), delay),
+        | RepeatingMode::FixedRate => view.start_timer_at_fixed_rate("tick", Message::new(Tick), delay),
+      }
+      return Some(FsmState::stay());
+    }
+    if event.is::<Tick>() {
+      let sender = context.sender();
+      context.tell(&reporter, Processed { sender });
+      return Some(FsmState::stay());
+    }
+    None
+  });
+  fsm
+}
+
+fn assert_distinct_named_and_state_dead_letters(world: &World, machine: &ActorRef) {
+  let letters: Vec<DeadLetter> =
+    world.dead_letters().into_iter().filter(|letter| letter.recipient() == machine).collect();
+  assert_eq!(letters.len(), 2, "expected one named mark and one state timeout mark in dead letters");
+  assert!(letters.iter().all(|letter| !letter.message().is::<Start>()), "Start was still queued at the stop");
+
+  let dead_letters = world.system.dead_letters();
+  let from_dead_letters = letters.iter().filter(|letter| *letter.sender() == dead_letters).count();
+  let from_machine = letters.iter().filter(|letter| *letter.sender() == *machine).count();
+  assert_eq!(from_dead_letters, 1, "expected exactly one dead letter with deadLetters as sender");
+  assert_eq!(from_machine, 1, "expected exactly one dead letter with the machine as sender");
+}
+
+#[test]
+fn queued_named_and_state_timeout_marks_keep_distinct_dead_letter_senders_on_stop() {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let machine = world.spawn(move || named_and_state_timeout_machine(reporter.clone(), Duration::ZERO));
+
+  machine.tell(Start, world.requester.clone());
+  assert!(world.system.run_one(), "the start was not delivered");
+  assert!(world.system.await_envelope(Duration::ZERO), "no marks were queued behind the start");
+  assert!(world.dead_letters().is_empty(), "a dead letter came before the stop");
+
+  world.system.stop(&machine);
+  world.system.run_until_idle();
+  assert!(world.system.is_actor_terminated(&machine));
+
+  assert!(reports.lock().unwrap().is_empty(), "a mark was handled before the stop");
+  assert_eq!(world.requester_received(), Vec::<String>::new());
+  assert_distinct_named_and_state_dead_letters(&world, &machine);
+}
+
+#[test]
+fn delayed_marks_firing_while_waiting_for_child_stop_keep_distinct_dead_letter_senders() {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let child_stopped = Arc::new(AtomicBool::new(false));
+  let clock = world.clock.clone();
+  let stopped_for_fsm = child_stopped.clone();
+  let machine =
+    world.spawn(move || child_owning_timer_machine(reporter.clone(), clock.clone(), DELAY, stopped_for_fsm.clone()));
+
+  world.request(&machine, Start);
+  assert!(!child_stopped.load(Ordering::SeqCst), "the child stopped before the parent");
+  assert!(reports.lock().unwrap().is_empty(), "a delayed timer fired before its deadline");
+  assert!(world.dead_letters().is_empty(), "a dead letter came before the stop");
+
+  world.system.stop(&machine);
+  world.system.run_until_idle();
+  assert!(child_stopped.load(Ordering::SeqCst), "the child did not run post_stop");
+  assert!(world.system.is_actor_terminated(&machine));
+
+  assert!(reports.lock().unwrap().is_empty(), "a mark was handled while stopping");
+  assert_eq!(world.requester_received(), Vec::<String>::new());
+  assert_distinct_named_and_state_dead_letters(&world, &machine);
+}
+
+fn assert_repeating_named_mark_dead_letter_sender(mode: RepeatingMode) {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let machine = world.spawn(move || repeating_timer_machine(reporter.clone(), DELAY, mode));
+
+  world.request(&machine, Start);
+  assert!(reports.lock().unwrap().is_empty(), "the repeating timer fired before its deadline");
+  assert!(world.dead_letters().is_empty(), "a dead letter came before the stop");
+
+  world.clock.advance(DELAY);
+  world.system.stop(&machine);
+  world.system.run_until_idle();
+  assert!(world.system.is_actor_terminated(&machine));
+
+  assert!(reports.lock().unwrap().is_empty(), "the queued repeating mark was handled before the stop");
+  assert_eq!(world.requester_received(), Vec::<String>::new());
+  let letters: Vec<DeadLetter> =
+    world.dead_letters().into_iter().filter(|letter| letter.recipient() == &machine).collect();
+  assert_eq!(letters.len(), 1, "the queued repeating mark did not become one dead letter");
+  assert_eq!(letters[0].sender().path().to_string(), world.system.dead_letters().path().to_string());
+  assert!(*letters[0].sender() == world.system.dead_letters(), "the sender is not the dead letters handle");
+}
+
+#[test]
+fn a_fixed_delay_named_mark_queued_before_stop_is_a_dead_letter_from_the_dead_letters() {
+  assert_repeating_named_mark_dead_letter_sender(RepeatingMode::FixedDelay);
+}
+
+#[test]
+fn a_fixed_rate_named_mark_queued_before_stop_is_a_dead_letter_from_the_dead_letters() {
+  assert_repeating_named_mark_dead_letter_sender(RepeatingMode::FixedRate);
 }
