@@ -17,7 +17,7 @@ mod checks;
 mod critical;
 mod mbt_support_test;
 
-pub(crate) use mbt_support_test::{pick_enum, pick_i64, run_mbt};
+pub(crate) use mbt_support_test::{pick_bool, pick_enum, pick_i64, pick_value, run_mbt};
 
 use self::critical::{assert_critical_section, Use};
 use super::id_allocator::{tests::with_read_probe, IdAllocator};
