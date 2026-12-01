@@ -106,11 +106,17 @@ MUTANTS = [
      [("    val x1 = setChildren(x, q, childrenOf(x, q).exclude(Set(c)))\n", "    val x1 = x\n")], 20, 10000, True),
     ("noReceiveWithoutInstance", "receive drops its guard a.suspend == 0", [RECEIVE_GUARD], 20, 10000, True),
     ("noReceiveWhileWaiting", "a Terminate that waits for children adds no suspend",
-     [("toDie: y.children, wait: WTermination, suspend: y.suspend + 1 })",
-       "toDie: y.children, wait: WTermination, suspend: y.suspend })")], 20, 10000, True),
+     [("          wait: WTermination,\n          suspend: y.suspend + 1,",
+       "          wait: WTermination,\n          suspend: y.suspend,")], 20, 10000, True),
+    ("fatalExcludesFailed", "handleTerminate overwrites FailedFatally with FailedRef(self) (#490)",
+     [("          failed: if (md == NoSetFailedOnTerminate or y.fatal) y.failed else n,",
+       "          failed: if (md == NoSetFailedOnTerminate) y.failed else n,")], 30, 20000, True),
+    ("terminatingMarksSelfFailed", "handleTerminate keeps a prior FailedRef instead of overwriting with self (#490)",
+     [("          failed: if (md == NoSetFailedOnTerminate or y.fatal) y.failed else n,",
+       "          failed: if (md == NoSetFailedOnTerminate or y.fatal or y.failed != \"\") y.failed else n,")], 30, 20000, True),
     ("failedStartStaysSuspended", "failActor adds no suspend for a failed start",
-     [("    val x1 = updA(x, n, y => { ...y, suspend: y.suspend + 1, failed:",
-       "    val x1 = updA(x, n, y => { ...y, suspend: if (start) y.suspend else y.suspend + 1, failed:")],
+     [("    val x1 = updA(x0, n, y => { ...y, suspend: y.suspend + 1, failed:",
+       "    val x1 = updA(x0, n, y => { ...y, suspend: if (start) y.suspend else y.suspend + 1, failed:")],
      20, 10000, True),
     ("stashOnlyWhileSuspended", "unstashIfDown never gives back what the run kept aside",
      [("    if (isOpen(x, n) and stateOf(md, a) < before and a.stash.length() > 0)", "    if (false)")],
@@ -190,7 +196,10 @@ def run_one_test(path, name):
 def check_controls(spec, work, args):
     rows = []
     for name, body in runs_of(spec):
-        initializer = re.match(r"\s*initWith(?:RestartBudget)?\(\s*(\w+)\s*,", body)
+        initializer = re.match(
+            r"\s*(?:initWith(?:RestartBudget)?|reachG2Wait|leafPostRestartFails|replaceChildAndDeliverOldFailure)\(\s*(\w+)\s*[,)]",
+            body,
+        )
         if initializer is None:
             raise SpotError(f"unrecognized initializer for {name}")
         mode = initializer.group(1)
@@ -228,6 +237,7 @@ LABELS = '''
     else if (PARENT_OF.get(n) != ROOT) "receive_failTellsTheParent"
     else match rd {
       | DRestart => if (w.b.restarts > 0) "receive_failGuardianRestarts" else "receive_failGuardianOverBudget"
+      | DDefault => if (w.b.restarts > 0) "receive_failGuardianRestarts" else "receive_failGuardianOverBudget"
       | DStop => "receive_failGuardianStops"
       | DEscalate =>
         if (w.fnRoot) "receive_failFunctionRefDeciderFailsResumes" else "receive_failGuardianDeciderFailsGoesDown"
@@ -246,6 +256,8 @@ LABELS = '''
       | Terminate =>
         if (a.wait == WTermination) "sys_terminateAgainStopsTheChildren"
         else if (a.children.size() > 0) "sys_terminateWaits" else "sys_terminateCloses"
+      | SelfStopAfterRestart => "sys_nothing"
+      | SupervisorStop(_) => "sys_supervisorStop"
       | Resume(byFailure) =>
         if (not(a.inst) and a.wait == WTermination) "sys_resumeUndoesAStop"
         else if (not(a.inst)) "sys_resumeWithoutInstance" else if (byFailure) "sys_resumeWithCause" else "sys_resumeWithoutCause"
@@ -262,15 +274,17 @@ LABELS = '''
         else if (not(ok) and w.b.fails > 0) "sys_recreatePostRestartFails" else "sys_recreateAtOnce"
       | Failed(f) =>
         if (not(a.children.contains(f.ref.name) and act(w, f.ref.name).inc == f.ref.inc)) "sys_failedDropped"
-        else match d {
+        else match effectiveDirective(f.kind, d) {
           | DRestart =>
             if (w.b.restarts == 0) "sys_failedRestartOverBudget"
             else if (isAllForOne(w, n)) "sys_failedAllForOneRestart" else "sys_failedRestart"
           | DStop => "sys_failedStop"
           | DEscalate => "sys_failedDeciderFails"
+          | DDefault => "sys_nothing"
         }
       | ChildTerm(r) =>
-        if (a.wait == WNone or a.toDie.exclude(Set(r.name)).size() > 0) "sys_childTerm"
+        if (d == DEscalate and w.b.fails > 0 and a.inst) "sys_childTermHookFails"
+        else if (a.wait == WNone or a.toDie.exclude(Set(r.name)).size() > 0) "sys_childTerm"
         else match a.wait {
           | WTermination => "sys_childTermFinishesTerminate"
           | WCreation => "sys_childTermFinishesCreate"
@@ -326,6 +340,15 @@ DEEP_STATES = {
     # #348: a stop came after the undo (the actor itself or one above it
     # handled a Terminate since), which ends the actor created again.
     "deep_stoppedAfterAnUndoneStop": 'ACTORS.exists(n => act(w, n).undone > 0 and act(w, n).stoppedSinceUndo)',
+    # #490: stale Failed envelope in handleChildTerminated skips Suspend for
+    # the old failed child (allowing unsuspended Recreate), and entering
+    # WTermination sets failed = self (unless cleared by Resume(true)).
+    "deep_staleFailedSkippedChild": 'w.g.staleFailedSkipped.size() > 0',
+    "deep_recreatedUnsuspendedByStaleFailed": 'w.g.recreatedUnsuspended',
+    "deep_terminatingWithSelfFailed":
+        'ACTORS.exists(n => isOpen(w, n) and act(w, n).wait == WTermination and act(w, n).failed == n)',
+    "deep_resumedWhileTerminating":
+        'ACTORS.exists(n => isOpen(w, n) and act(w, n).wait == WTermination and act(w, n).resumedWhileTerminating)',
 }
 
 
