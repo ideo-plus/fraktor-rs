@@ -1287,3 +1287,219 @@ fn init_unsubscriber_on_dropped_debug_stream_returns_false_and_emits_no_debug() 
   assert_eq!(initialized, [false, false]);
   assert!(events.lock().unwrap().is_empty());
 }
+
+#[test]
+fn concurrent_init_unsubscriber_elects_single_winner_and_reports_losers() {
+  const ROUNDS: usize = 24;
+  const THREADS: usize = 8;
+
+  for round in 0..ROUNDS {
+    let mut system = ActorSystem::new("ConcurrentInitUnsubscriber", Arc::new(ChannelBoundary::new()));
+    let stream = EventStream::new(system.downgrade(), true);
+    let (collector, events) = debug_collector(&mut system, "debugCollector");
+    let subject = system.actor_of(echo_actor_props());
+    assert!(stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()).unwrap());
+    assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()).unwrap());
+    system.run_until_idle();
+    events.lock().unwrap().clear();
+
+    let candidates: Vec<_> =
+      (0..THREADS).map(|index| named_termination_recorder(&mut system, &format!("unsubscriber-{index}"))).collect();
+    let barrier = Barrier::new(THREADS);
+    let outcomes: Vec<bool> = std::thread::scope(|scope| {
+      let handles: Vec<_> = candidates
+        .iter()
+        .map(|(candidate, _)| {
+          let stream = stream.clone();
+          let candidate = candidate.clone();
+          let barrier = &barrier;
+          scope.spawn(move || {
+            barrier.wait();
+            stream.init_unsubscriber(candidate)
+          })
+        })
+        .collect();
+      handles.into_iter().map(|handle| handle.join().expect("caller thread panicked")).collect()
+    });
+    system.run_until_idle();
+
+    let winners: Vec<usize> = outcomes.iter().enumerate().filter_map(|(index, &won)| won.then_some(index)).collect();
+    let losers = outcomes.iter().filter(|&&won| !won).count();
+    assert_eq!(
+      (winners.len(), losers),
+      (1, THREADS - 1),
+      "round {round}: expected exactly 1 winner and {} losers, got winners={winners:?}",
+      THREADS - 1,
+    );
+    let winner_idx = winners[0];
+    let winner_ref = &candidates[winner_idx].0;
+
+    let observed = events.lock().unwrap().clone();
+    let init_events: Vec<_> =
+      observed.iter().filter(|(_, _, message)| message.starts_with("initialized unsubscriber to:")).cloned().collect();
+    let expected_init = vec![(
+      String::from("EventStream"),
+      0,
+      format!("initialized unsubscriber to: {}, registering 2 initial subscribers with it", winner_ref.path()),
+    )];
+    assert_eq!(
+      init_events,
+      expected_init,
+      "round {round}: expected exactly 1 initialization Debug event for winner {}",
+      winner_ref.path(),
+    );
+
+    let mut loser_events: Vec<_> =
+      observed.iter().filter(|(_, _, message)| message.starts_with("not using unsubscriber ")).cloned().collect();
+    let mut expected_losers: Vec<_> = candidates
+      .iter()
+      .enumerate()
+      .filter(|(index, _)| *index != winner_idx)
+      .map(|(_, (loser_ref, _))| {
+        (
+          String::from("EventStream"),
+          0,
+          format!(
+            "not using unsubscriber {}, because already initialized with {}",
+            loser_ref.path(),
+            winner_ref.path()
+          ),
+        )
+      })
+      .collect();
+    loser_events.sort();
+    expected_losers.sort();
+    assert_eq!(
+      loser_events,
+      expected_losers,
+      "round {round}: expected exactly {} loser Debug events naming winner {}",
+      THREADS - 1,
+      winner_ref.path(),
+    );
+
+    let mut watching_events: Vec<_> =
+      observed.iter().filter(|(_, _, message)| message.starts_with("watching ")).cloned().collect();
+    let mut expected_watching = vec![
+      (
+        String::from("eventStreamUnsubscriber"),
+        0,
+        format!("watching {} in order to unsubscribe from EventStream when it terminates", collector.path()),
+      ),
+      (
+        String::from("eventStreamUnsubscriber"),
+        0,
+        format!("watching {} in order to unsubscribe from EventStream when it terminates", subject.path()),
+      ),
+    ];
+    watching_events.sort();
+    expected_watching.sort();
+    assert_eq!(
+      watching_events, expected_watching,
+      "round {round}: expected initial subscribers to be watched once each",
+    );
+    assert_eq!(observed.len(), THREADS + 2, "round {round}: unexpected extra Debug events: {observed:?}",);
+
+    system.stop(&subject);
+    system.run_until_idle();
+    for (index, (_, terminated)) in candidates.iter().enumerate() {
+      if index == winner_idx {
+        assert_eq!(
+          terminated.lock().unwrap().as_slice(),
+          std::slice::from_ref(&subject),
+          "round {round}: winner {index} must receive Terminated for subject once",
+        );
+      } else {
+        assert!(terminated.lock().unwrap().is_empty(), "round {round}: loser {index} must not receive Terminated",);
+      }
+    }
+  }
+}
+
+#[test]
+fn second_init_unsubscriber_publishes_not_using_debug_without_watching() {
+  let mut system = ActorSystem::new("SecondInitLoserDebug", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), true);
+  let (collector, events) = debug_collector(&mut system, "debugCollector");
+  let subject = system.actor_of(echo_actor_props());
+  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
+  assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()).unwrap());
+  system.run_until_idle();
+  events.lock().unwrap().clear();
+
+  let (u1, u1_terminated) = named_termination_recorder(&mut system, "unsubscriber-1");
+  assert!(stream.init_unsubscriber(u1.clone()));
+  system.run_until_idle();
+  events.lock().unwrap().clear();
+
+  let (u2, u2_terminated) = named_termination_recorder(&mut system, "unsubscriber-2");
+  assert!(!stream.init_unsubscriber(u2.clone()));
+  system.run_until_idle();
+
+  let observed = events.lock().unwrap().clone();
+  let expected = vec![(
+    String::from("EventStream"),
+    0,
+    format!("not using unsubscriber {}, because already initialized with {}", u2.path(), u1.path()),
+  )];
+  assert_eq!(
+    observed, expected,
+    "second init_unsubscriber must emit exactly 1 loser Debug event and 0 watching Debug events",
+  );
+
+  system.stop(&subject);
+  system.run_until_idle();
+  assert_eq!(*u1_terminated.lock().unwrap(), [subject]);
+  assert!(u2_terminated.lock().unwrap().is_empty());
+}
+
+#[test]
+fn init_unsubscriber_after_start_unsubscriber_publishes_not_using_debug() {
+  const SYSTEM_NAME: &str = "InitAfterStartLoserDebug";
+
+  let mut system = ActorSystem::new(SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), true);
+  let (collector, events) = debug_collector(&mut system, "debugCollector");
+  let subject = system.actor_of(echo_actor_props());
+  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
+  assert!(stream.subscribe(Some(subject.clone()), EventClass::of::<i32>()).unwrap());
+  system.run_until_idle();
+
+  stream.start_unsubscriber();
+  system.run_until_idle();
+  events.lock().unwrap().clear();
+
+  let (u2, u2_terminated) = named_termination_recorder(&mut system, "unsubscriber-2");
+  assert!(!stream.init_unsubscriber(u2.clone()));
+  system.run_until_idle();
+
+  let observed = events.lock().unwrap().clone();
+  assert_eq!(
+    observed.len(),
+    1,
+    "init_unsubscriber after start_unsubscriber must emit exactly 1 loser Debug event and 0 watching events: {observed:?}",
+  );
+  let (source, class, message) = &observed[0];
+  assert_eq!(source, "EventStream");
+  assert_eq!(*class, 0);
+  let prefix = format!(
+    "not using unsubscriber {}, because already initialized with pekko://{SYSTEM_NAME}/system/eventStreamUnsubscriber-",
+    u2.path(),
+  );
+  let suffix = message
+    .strip_prefix(&prefix)
+    .unwrap_or_else(|| panic!("expected loser Debug starting with {prefix:?}, got {message:?}"));
+  assert!(
+    !suffix.is_empty()
+      && suffix.bytes().all(|byte| byte.is_ascii_digit())
+      && suffix.parse::<usize>().is_ok_and(|id| id >= 1),
+    "expected positive numeric unsubscriber id after {prefix:?}, got {message:?}",
+  );
+
+  system.stop(&subject);
+  system.run_until_idle();
+  assert!(u2_terminated.lock().unwrap().is_empty());
+  assert!(
+    stream.subscribe(Some(subject), EventClass::of::<i32>()).unwrap(),
+    "the default unsubscriber must remove the stopped subscriber",
+  );
+}

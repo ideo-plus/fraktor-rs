@@ -21,11 +21,13 @@
 #![cfg(feature = "std")]
 
 use std::process::Command;
+use std::sync::Barrier;
 
 use super::EventStream;
 use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
 fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
@@ -71,4 +73,51 @@ fn unsubscriber_names_start_at_one_and_are_shared_across_systems() {
     paths,
     ["/system/eventStreamUnsubscriber-1", "/system/eventStreamUnsubscriber-2", "/system/eventStreamUnsubscriber-3"]
   );
+}
+
+#[test]
+fn concurrent_init_unsubscriber_succeeds_for_exactly_one_caller() {
+  const THREADS: usize = 8;
+  const ROUNDS: usize = 256;
+
+  let mut system = ActorSystem::new("ConcurrentInitInCrate", Arc::new(ChannelBoundary::new()));
+  let weak = system.downgrade();
+  let candidates: Vec<ActorRef> = (0..THREADS)
+    .map(|index| system.function_ref(&format!("unsubscriber-{index}"), |_: &ActorRef, _: Message| {}))
+    .collect();
+
+  for round in 0..ROUNDS {
+    let stream = EventStream::new(weak.clone(), false);
+    let barrier = Barrier::new(THREADS);
+    let outcomes: Vec<bool> = std::thread::scope(|scope| {
+      let handles: Vec<_> = candidates
+        .iter()
+        .map(|candidate| {
+          let stream = stream.clone();
+          let candidate = candidate.clone();
+          let barrier = &barrier;
+          scope.spawn(move || {
+            barrier.wait();
+            stream.init_unsubscriber(candidate)
+          })
+        })
+        .collect();
+      handles.into_iter().map(|handle| handle.join().expect("caller thread panicked")).collect()
+    });
+
+    let winners: Vec<usize> = outcomes.iter().enumerate().filter_map(|(index, &won)| won.then_some(index)).collect();
+    let losers = outcomes.iter().filter(|&&won| !won).count();
+    let installed = installed_unsubscriber(&stream);
+    assert_eq!(
+      (winners.len(), losers),
+      (1, THREADS - 1),
+      "round {round}: expected exactly 1 winner and {} losers, got winners={winners:?} installed={}",
+      THREADS - 1,
+      installed.path(),
+    );
+    assert_eq!(
+      installed, candidates[winners[0]],
+      "round {round}: stored unsubscriber must match the sole winning caller",
+    );
+  }
 }
