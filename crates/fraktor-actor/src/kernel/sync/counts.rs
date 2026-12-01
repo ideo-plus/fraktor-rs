@@ -36,6 +36,8 @@ pub(crate) struct Counts {
   pub(crate) mailbox_endpoints: u64,
   /// Clones of an endpoint that is a shard boundary.
   pub(crate) boundary_endpoints: u64,
+  /// Clones of an endpoint that routes directly to routees.
+  pub(crate) routed_endpoints: u64,
   /// Mailbox runs made by reserving a mailbox.
   pub(crate) runs: u64,
   /// Walks of a mailbox's `Weak` back to its dispatcher.
@@ -45,7 +47,8 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
-  const ZERO: Self = Self { paths: 0, mailbox_endpoints: 0, boundary_endpoints: 0, runs: 0, upgrades: 0, locks: 0 };
+  const ZERO: Self =
+    Self { paths: 0, mailbox_endpoints: 0, boundary_endpoints: 0, routed_endpoints: 0, runs: 0, upgrades: 0, locks: 0 };
 
   /// Returns the counts since `earlier`.
   pub(crate) fn since(self, earlier: Self) -> Self {
@@ -53,6 +56,7 @@ impl Counts {
       paths: self.paths - earlier.paths,
       mailbox_endpoints: self.mailbox_endpoints - earlier.mailbox_endpoints,
       boundary_endpoints: self.boundary_endpoints - earlier.boundary_endpoints,
+      routed_endpoints: self.routed_endpoints - earlier.routed_endpoints,
       runs: self.runs - earlier.runs,
       upgrades: self.upgrades - earlier.upgrades,
       locks: self.locks - earlier.locks,
@@ -61,7 +65,7 @@ impl Counts {
 
   /// Returns how many `Arc`s were cloned.
   pub(crate) fn arc_clones(self) -> u64 {
-    self.paths + self.mailbox_endpoints + self.boundary_endpoints + self.runs
+    self.paths + self.mailbox_endpoints + self.boundary_endpoints + self.routed_endpoints + self.runs
   }
 
   /// Returns how many atomic increments of a strong count were made: the
@@ -94,6 +98,10 @@ pub(crate) fn count_mailbox_endpoint() {
 
 pub(crate) fn count_boundary_endpoint() {
   bump(|counts| counts.boundary_endpoints += 1);
+}
+
+pub(crate) fn count_routed_endpoint() {
+  bump(|counts| counts.routed_endpoints += 1);
 }
 
 pub(crate) fn count_run() {

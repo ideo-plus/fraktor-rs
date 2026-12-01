@@ -274,3 +274,33 @@ fn control_aware_queue_hands_out_control_messages_first() {
     || ControlAware { control: VecDeque::new(), normal: VecDeque::new() },
   );
 }
+
+#[test]
+fn bounded_queue_enqueue_first_respects_capacity_and_returns_victims_newest_first() {
+  let item = |id: u32| Item { id, class: 0 };
+
+  let queue = BoundedQueue::new(4, &SpinLockFactory);
+  assert!(queue.enqueue(envelope(item(10))).is_ok());
+  assert!(queue.enqueue(envelope(item(11))).is_ok());
+  assert!(queue.enqueue_first(std::vec![envelope(item(1)), envelope(item(2))]).is_ok());
+  let drained: Vec<u32> = queue.drain().iter().map(|e| item_of(e).id).collect();
+  assert_eq!(drained, [1, 2, 10, 11]);
+
+  let queue = BoundedQueue::new(3, &SpinLockFactory);
+  assert!(queue.enqueue(envelope(item(10))).is_ok());
+  assert!(queue.enqueue(envelope(item(11))).is_ok());
+  let victims = queue
+    .enqueue_first(std::vec![envelope(item(0)), envelope(item(1)), envelope(item(2))])
+    .expect_err("partial overflow must return rejected older envelopes");
+  let victim_ids: Vec<u32> = victims.iter().map(|e| item_of(e).id).collect();
+  assert_eq!(victim_ids, [1, 0], "overflow victims must be ordered newest victim first");
+  let drained: Vec<u32> = queue.drain().iter().map(|e| item_of(e).id).collect();
+  assert_eq!(drained, [2, 10, 11]);
+
+  let zero = BoundedQueue::new(0, &SpinLockFactory);
+  let victims =
+    zero.enqueue_first(std::vec![envelope(item(0)), envelope(item(1))]).expect_err("zero capacity rejects all");
+  let victim_ids: Vec<u32> = victims.iter().map(|e| item_of(e).id).collect();
+  assert_eq!(victim_ids, [1, 0]);
+  assert_eq!(zero.number_of_messages(), 0);
+}

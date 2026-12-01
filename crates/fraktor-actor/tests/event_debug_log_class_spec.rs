@@ -21,7 +21,8 @@ use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::{Debug, LogClass, LogEvent, LogLevel, LogPublisher};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Identify, PoolKind, Props, RouterConfig,
+  UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{ActorEventBus, EventClass, EventStream};
@@ -113,15 +114,41 @@ fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() 
     .downgrade()
     .try_spawn_child(&parent, Props::empty(), Some("child"), SupervisorStrategy::default_strategy())
     .unwrap();
-  // The current top-level router reports unhandled messages at its head (#269).
   let router =
     Props::empty().with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None });
   let head = spec.system_mut().actor_of(router);
   let test_ref = TestActorRef::from_props(spec.system_mut(), Props::empty()).actor_ref();
-  for (recipient, class) in [(child, -3), (head, -5), (test_ref, -6)] {
+  for (recipient, class) in [(child, -3), (test_ref, -6)] {
     recipient.tell(42_i32, sender.clone());
     expect_unhandled_debug(&mut spec, &sender, &recipient, class);
   }
+  // Pool routers route normal messages to routees; an unhandled management
+  // message (`Identify`) reaches the router head itself and carries class -5.
+  head.tell(Identify::new(42_i32), sender.clone());
+  let messages = spec.test_kit_mut().receive_n(2, Duration::from_secs(3));
+  assert_eq!(messages.len(), 2);
+  spec.system_mut().run_until_idle();
+  spec.test_kit_mut().expect_no_message(Duration::ZERO);
+  let unhandled = messages
+    .iter()
+    .find_map(|message| message.downcast_ref::<UnhandledMessage>())
+    .expect("the router head unhandled message was not delivered");
+  assert!(unhandled.message().is::<Identify>());
+  assert_eq!(unhandled.sender(), &sender);
+  assert_eq!(unhandled.recipient(), &head);
+  let debug = messages
+    .iter()
+    .find_map(|message| message.downcast_ref::<Debug>())
+    .expect("the router head debug event was not delivered");
+  assert_eq!(debug.level(), LogLevel::Debug);
+  assert!(debug.mdc().is_empty());
+  let expected_path = head.path().to_string();
+  let expected_text = format!("unhandled message from Actor[{}]: <message of an unknown type>", sender.path());
+  assert_eq!(
+    (debug.log_source(), debug.log_class(), debug.message()),
+    (expected_path.as_str(), -5, expected_text.as_str()),
+    "forwarded Debug for router head (path, class -5, text naming sender)"
+  );
   spec.terminate();
 }
 

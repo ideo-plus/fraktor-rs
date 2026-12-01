@@ -2,6 +2,8 @@ use alloc::vec::Vec;
 
 use super::DoubleLinkedList;
 
+mod double_linked_list_mbt_test;
+
 fn values(list: &DoubleLinkedList<&'static str>) -> Vec<&'static str> {
   list.forward_iter().map(|node| list[node]).collect()
 }

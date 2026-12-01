@@ -103,6 +103,13 @@ fn default_strategy_stops_a_kill() {
 }
 
 #[test]
+fn default_strategy_stops_a_death_pact() {
+  let strategy = SupervisorStrategy::default_strategy();
+
+  assert_eq!(strategy.decide(0, FailureKind::DeathPact), Directive::Stop);
+}
+
+#[test]
 fn stopping_strategy_stops() {
   let strategy = SupervisorStrategy::stopping_strategy();
 
@@ -221,13 +228,14 @@ fn a_cloned_strategy_retains_the_child_terminated_capture_until_the_last_drop() 
 fn a_cloned_strategy_preserves_the_decider_and_retry_limit() {
   let child = child_ref("child");
   let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, failure| match failure {
-    | FailureKind::Initialization | FailureKind::PostRestart => Directive::Stop,
+    | FailureKind::Initialization | FailureKind::DeathPact | FailureKind::PostRestart => Directive::Stop,
     | FailureKind::MessageHandling | FailureKind::Killed => Directive::Restart,
   });
   let cloned = strategy.clone();
 
   for (failure, count, expected) in [
     (FailureKind::Initialization, 0, Directive::Stop),
+    (FailureKind::DeathPact, 0, Directive::Stop),
     (FailureKind::PostRestart, 0, Directive::Stop),
     (FailureKind::MessageHandling, 0, Directive::Restart),
     (FailureKind::MessageHandling, 1, Directive::Stop),
@@ -440,4 +448,23 @@ fn all_for_one_30_day_window_reopens_at_int_max_millis_plus_1ns() {
   let strategy = SupervisorStrategy::all_for_one(1, RestartWindow::Within(THIRTY_DAYS));
   let cap = Duration::from_millis(PEKKO_MAX_WINDOW_MILLIS);
   assert_window_pipeline_reopens(&strategy, cap, cap + Duration::from_nanos(1), "all_for_one(1) 30d");
+}
+
+#[test]
+fn decide_for_child_preserves_resume_across_retry_limits_and_strategies() {
+  let child = child_ref("worker");
+
+  let one_for_one_zero = SupervisorStrategy::one_for_one(0).with_decider(|_, _| Directive::Resume);
+  assert_eq!(one_for_one_zero.decide_for_child(&child, 0, FailureKind::MessageHandling), Directive::Resume);
+  assert_eq!(one_for_one_zero.decide_for_child(&child, 5, FailureKind::MessageHandling), Directive::Resume);
+
+  let one_for_one_window =
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::new(0), RestartWindow::Within(Duration::from_secs(1)))
+      .with_decider(|_, _| Directive::Resume);
+  assert_eq!(one_for_one_window.decide_for_child(&child, 0, FailureKind::MessageHandling), Directive::Resume);
+
+  let all_for_one_zero =
+    SupervisorStrategy::all_for_one(0, RestartWindow::Unbounded).with_decider(|_, _| Directive::Resume);
+  assert_eq!(all_for_one_zero.decide_for_child(&child, 0, FailureKind::MessageHandling), Directive::Resume);
+  assert_eq!(all_for_one_zero.decide_for_child(&child, 5, FailureKind::MessageHandling), Directive::Resume);
 }

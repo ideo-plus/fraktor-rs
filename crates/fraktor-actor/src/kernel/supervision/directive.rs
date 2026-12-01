@@ -19,11 +19,16 @@
 /// The action a supervisor takes for a child that threw while handling a
 /// message.
 ///
-/// Mirrors the subset of `org.apache.pekko.actor.SupervisorStrategy.Directive`
-/// that the test probe needs: it restarts the child or stops it. Resuming and
-/// escalating belong to later goals.
+/// Mirrors `org.apache.pekko.actor.SupervisorStrategy.Directive` for the
+/// directives this kernel applies: it resumes the failed child without
+/// recreating it, restarts it, or stops it. Escalating belongs to a later goal.
+///
+/// A resume reaches only the child that failed: its instance and state are
+/// kept, its lifecycle hooks do not run, and the siblings are left alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Directive {
+  /// Resume message processing for the failed child without recreating it.
+  Resume,
   /// Re-create the child from its recipe and run its `post_restart`.
   Restart,
   /// Stop the child and tell its watchers.
