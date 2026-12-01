@@ -136,6 +136,11 @@ impl ActorSystem {
     if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
       Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
     }
+    let scheduler = setup
+      .get::<crate::kernel::actor::SchedulerSettings>()
+      .copied()
+      .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
+    Executor::lend(&executor, |executor| executor.set_scheduler_tick_duration(scheduler.tick_duration()));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
     // channel, as the trait links declare in Pekko.

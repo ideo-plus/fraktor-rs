@@ -219,6 +219,13 @@ impl WeakActorSystem {
     Executor::lend_or_reuse(&self.upgrade(), |executor| executor.dead_letters())
   }
 
+  /// Returns the tick duration of the system's scheduler, as the
+  /// system's `SchedulerSettings` gave it.
+  #[cfg(feature = "test-support")]
+  pub fn scheduler_tick_duration(&self) -> Duration {
+    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.scheduler_tick_duration())
+  }
+
   /// Starts a handle whose shard runs `handler` for each delivered message.
   pub fn function_ref<H>(&self, name: &str, handler: H) -> ActorRef
   where

@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, Ordering};
 
+use crate::kernel::actor::check_max_delay;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
 #[cfg(feature = "test-support")]
@@ -49,8 +50,8 @@ use crate::kernel::{
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
-    Terminated, UnhandledMessage,
+    Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings, SharedTrampoline,
+    StashOverflowException, Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
@@ -94,6 +95,9 @@ const POST_RESTART_CAUSE: &str = "PostRestartException";
 
 /// The cause name Pekko reports when `postStop` throws.
 const EXCEPTION_CAUSE: &str = "Exception";
+
+/// The cause name Pekko reports for a rejected timer delay.
+const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
 
 /// The message a `Kill` carries into the failure of the instance it ends.
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
@@ -640,6 +644,7 @@ pub(crate) struct Executor {
   clock: Option<Arc<dyn Clock>>,
   next_delivery: u64,
   dispatch_settings: Option<DispatchSettings>,
+  scheduler_tick_duration: Duration,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
   root_guardian: ActorRef,
@@ -774,6 +779,7 @@ impl Executor {
       clock: None,
       next_delivery: 0,
       dispatch_settings: None,
+      scheduler_tick_duration: SchedulerSettings::DEFAULT_TICK_DURATION,
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       root_guardian,
@@ -1356,16 +1362,26 @@ impl Executor {
 
   /// Runs `checkReceiveTimeoutIfNeeded` after one handling of `key`'s
   /// actor: the check runs when the actor has timeout state, or when the
-  /// handling changed it.
-  fn receive_timeout_after(&mut self, key: ActorKey, influences: bool, before: u32) {
+  /// handling changed it. A delay the scheduler rejects is returned
+  /// instead of panicking here, so the caller decides how the failure
+  /// reaches the actor's supervisor.
+  fn receive_timeout_after(&mut self, key: ActorKey, influences: bool, before: u32) -> Result<(), String> {
     let changed = self.receive_timeouts.get(&key).map_or(0, |state| state.version()) != before;
     if self.receive_timeouts.contains_key(&key) || changed {
-      self.check_receive_timeout(key, influences || changed);
+      self.check_receive_timeout(key, influences || changed)
+    } else {
+      Ok(())
     }
   }
 
   /// Runs `checkReceiveTimeout` for `key`'s actor.
-  fn check_receive_timeout(&mut self, key: ActorKey, reschedule: bool) {
+  ///
+  /// A finite setting that is about to arm a firing is checked against
+  /// the scheduler's limit first, after the firing that already stood is
+  /// cancelled, as Pekko's `rescheduleReceiveTimeout` cancels the old
+  /// task before its `scheduleOnce` throws. A rejected delay leaves no
+  /// firing scheduled and the version where it was.
+  fn check_receive_timeout(&mut self, key: ActorKey, reschedule: bool) -> Result<(), String> {
     let zero_timeout = matches!(
       self.receive_timeouts.get(&key).map(|state| state.setting()),
       Some(ReceiveTimeoutSetting::Finite(timeout)) if timeout == Duration::ZERO
@@ -1383,7 +1399,7 @@ impl Executor {
           self.send(sender, &target, Message::new(ReceiveTimeout::new(Duration::ZERO)));
         }
       }
-      return;
+      return Ok(());
     }
     let finite =
       matches!(self.receive_timeouts.get(&key).map(|state| state.setting()), Some(ReceiveTimeoutSetting::Finite(_)));
@@ -1395,15 +1411,52 @@ impl Executor {
         // timeout unchecked here instead of panicking: some callers run
         // this check with the actor's cell out of its mailbox, where a
         // panic would lose the cell.
-        | None => return,
+        | None => return Ok(()),
       }
     } else {
       Duration::ZERO
     };
+    let mut rejection = None;
+    let tick_duration = self.scheduler_tick_duration;
+    if let Some(state) = self.receive_timeouts.get_mut(&key) {
+      if state.needs_schedule(reschedule) {
+        state.clear_scheduled();
+        let timeout = match state.setting() {
+          | ReceiveTimeoutSetting::Finite(timeout) => timeout,
+          | _ => Duration::ZERO,
+        };
+        if let Err(message) = check_max_delay(tick_duration, timeout) {
+          rejection = Some(message);
+        }
+      }
+    }
+    if let Some(message) = rejection {
+      self.sync_receive_timeout_index(key);
+      return Err(message);
+    }
     if let Some(state) = self.receive_timeouts.get_mut(&key) {
       state.check(reschedule, now);
     }
     self.sync_receive_timeout_index(key);
+    Ok(())
+  }
+
+  /// Reports a receive timeout the scheduler rejected after `cell` handled
+  /// a message.
+  ///
+  /// With a catcher the rejection goes to the event stream and the actor
+  /// keeps running, as Pekko's mailbox `finally` reports the throwable
+  /// through `Dispatcher.reportFailure` without ending the actor. Without
+  /// one the panic leaves the run, as Pekko's fatal error ends the system.
+  /// A panic here would also unwind through the `Lent` guard, whose drop
+  /// marks the executor fatal, which is why the branch with a catcher
+  /// publishes instead.
+  fn report_receive_timeout_rejection(&mut self, cell: &ActorCell, message: String) {
+    if self.catcher.is_some() {
+      self.publish_child_failure(&cell.self_ref(), ILLEGAL_ARGUMENT_CAUSE, &message);
+    } else {
+      panic!("{message}");
+    }
   }
 
   /// Drops the receive timeout state of `key`'s actor, as `terminate` and
@@ -2019,6 +2072,16 @@ impl Executor {
   /// resolution reads, from the system's [`DispatchSettings`] setup.
   pub(crate) fn set_dispatch_settings(&mut self, settings: DispatchSettings) {
     self.dispatch_settings = Some(settings);
+  }
+
+  /// Installs the scheduler tick duration the system's settings name.
+  pub(crate) fn set_scheduler_tick_duration(&mut self, tick_duration: Duration) {
+    self.scheduler_tick_duration = tick_duration;
+  }
+
+  /// Returns the scheduler tick duration the timers are measured against.
+  pub(crate) fn scheduler_tick_duration(&self) -> Duration {
+    self.scheduler_tick_duration
   }
 
   /// Installs the strategy the user guardian applies to the top-level
@@ -2946,9 +3009,25 @@ impl Executor {
     };
     self.exit_frame();
     match outcome {
-      | RunOutcome::Completed => {
-        self.check_receive_timeout(self_ref.key(), true);
-        cell.restore_stack(stack);
+      | RunOutcome::Completed => match self.check_receive_timeout(self_ref.key(), true) {
+        | Ok(()) => cell.restore_stack(stack),
+        | Err(message) => {
+          if self.catcher.is_some() {
+            self.clear_receive_timeout(self_ref.key());
+            cell.record_start_failure();
+            let failure = Failure {
+              child: self_ref.clone(),
+              kind: FailureKind::Initialization,
+              cause_name: ACTOR_INITIALIZATION_CAUSE,
+              message,
+              cause_type: core::any::type_name::<ActorInitializationException>(),
+              restart_cause: None,
+            };
+            self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
+          } else {
+            panic!("{message}");
+          }
+        },
       },
       | RunOutcome::Failed { message, .. } => {
         self.clear_receive_timeout(self_ref.key());
@@ -3969,7 +4048,9 @@ impl Executor {
         | None => {
           let key = cell.key();
           let timeout_before = self.receive_timeout_before(key, true);
-          self.receive_timeout_after(key, true, timeout_before);
+          if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
+            self.report_receive_timeout_rejection(cell, message);
+          }
           self.fire_due_timers();
           return Next::Continue;
         },
@@ -4008,7 +4089,9 @@ impl Executor {
         let setting = self.receive_timeout_setting(key);
         handle.note_probe(sequence, snapshot, setting);
       }
-      self.receive_timeout_after(key, influences, timeout_before);
+      if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
+        self.report_receive_timeout_rejection(cell, message);
+      }
       self.fire_due_timers();
       return Next::Continue;
     }
@@ -4028,7 +4111,9 @@ impl Executor {
         restart_cause: None,
       };
       self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
-      self.receive_timeout_after(key, true, timeout_before);
+      if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
+        self.report_receive_timeout_rejection(cell, message);
+      }
       self.fire_due_timers();
       return Next::Continue;
     }
@@ -4036,7 +4121,9 @@ impl Executor {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
       mailbox.system_enqueue(SystemMessage::Terminate).ok();
-      self.receive_timeout_after(key, true, timeout_before);
+      if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
+        self.report_receive_timeout_rejection(cell, message);
+      }
       self.fire_due_timers();
       return Next::Continue;
     }
@@ -4048,7 +4135,9 @@ impl Executor {
     let message_type = message.payload_type_name();
     let (outcome, sender) = cell.receive(self, message, sender, catcher.as_deref());
     self.exit_frame();
-    self.receive_timeout_after(key, influences, timeout_before);
+    if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
+      self.report_receive_timeout_rejection(cell, message);
+    }
     self.fire_due_timers();
     match outcome {
       | RunOutcome::Completed => Next::Continue,
@@ -5471,11 +5560,30 @@ impl Executor {
     self.exit_frame();
     cell.restore_stack(stack);
     match restarted {
-      | RunOutcome::Completed => {
-        self.check_receive_timeout(target.key(), true);
-        for child in survivors {
-          self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
-        }
+      | RunOutcome::Completed => match self.check_receive_timeout(target.key(), true) {
+        | Ok(()) => {
+          for child in survivors {
+            self.send_system(&child, SystemMessage::Recreate { cause: cause.clone() });
+          }
+        },
+        | Err(message) => {
+          if self.catcher.is_some() {
+            cell.mark_failed_fatally();
+            cell.set_failed_message(None);
+            drop(cell.take_stack());
+            let failure = Failure {
+              child: target.clone(),
+              kind: FailureKind::PostRestart,
+              cause_name: POST_RESTART_CAUSE,
+              message,
+              cause_type: core::any::type_name::<String>(),
+              restart_cause: Some(alloc::boxed::Box::new(cause.clone())),
+            };
+            self.handle_invoke_failure(cell, mailbox, failure, None, &survivors);
+          } else {
+            panic!("{message}");
+          }
+        },
       },
       | RunOutcome::Failed { message, cause_type } => {
         cell.mark_failed_fatally();
