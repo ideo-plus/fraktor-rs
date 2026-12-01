@@ -1201,6 +1201,82 @@ fn terminate_remains_terminating_while_hook_is_pending_and_completes_on_done_or_
   }
 }
 
+#[test]
+fn down_system_guardian_does_not_hang_termination_hook_wait() {
+  for (name, action) in [("Kill", "kill"), ("PoisonPill", "poison"), ("Stop", "stop")] {
+    let log = Log::default();
+    let mut system = new_system(&format!("SystemDownActive{name}"));
+    let holder = system_function_ref(&mut system, &log);
+    let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+    system.run_until_idle();
+
+    let guardian = system_guardian(&system);
+    match action {
+      | "kill" => guardian.tell(Kill, system.dead_letters()),
+      | "poison" => guardian.tell("PoisonPill", system.dead_letters()),
+      | "stop" => system.stop(&guardian),
+      | _ => unreachable!(),
+    }
+    system.run_until_idle();
+
+    assert!(system.is_terminated(), "{name} on active /system must terminate without hanging on hooks");
+  }
+
+  for (name, action) in [("Kill", "kill"), ("PoisonPill", "poison"), ("Stop", "stop")] {
+    let log = Log::default();
+    let mut system = new_system(&format!("SystemDownTerminating{name}"));
+    let holder = system_function_ref(&mut system, &log);
+    let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+    system.run_until_idle();
+
+    system.terminate();
+    assert!(!system.is_terminated(), "pending hook keeps system in terminating phase before {name}");
+
+    let guardian = system_guardian(&system);
+    match action {
+      | "kill" => guardian.tell(Kill, system.dead_letters()),
+      | "poison" => guardian.tell("PoisonPill", system.dead_letters()),
+      | "stop" => system.stop(&guardian),
+      | _ => unreachable!(),
+    }
+    system.run_until_idle();
+
+    assert!(system.is_terminated(), "{name} on terminating /system must finish without hanging on hooks");
+  }
+}
+
+#[test]
+fn register_termination_hook_from_terminated_sender_is_ignored_without_hanging() {
+  let log = Log::default();
+  let mut system = new_system("TerminatedHookSender");
+  let unhandled_count = Arc::new(AtomicUsize::new(0));
+  let unhandled_counter = Arc::clone(&unhandled_count);
+  let listener = system.function_ref("unhandled-probe", move |_: &ActorRef, message: Message| {
+    if message.is::<UnhandledMessage>() {
+      unhandled_counter.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  system
+    .event_stream()
+    .subscribe(Some(listener), EventClass::of::<UnhandledMessage>())
+    .expect("unhandled subscription succeeds");
+
+  let stopped = start(&mut system, "stopped-hook", &[], &log);
+  system.run_until_idle();
+  system.stop(&stopped);
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&stopped));
+
+  let guardian = system_guardian(&system);
+  guardian.tell(RegisterTerminationHook, stopped);
+  system.run_until_idle();
+
+  assert_eq!(unhandled_count.load(Ordering::SeqCst), 0, "RegisterTerminationHook from a stopped actor is handled");
+
+  system.terminate();
+  assert!(system.is_terminated(), "terminated sender must not be awaited during shutdown");
+}
+
 // ============================================================================
 // Issue #480: ActorSystem::register_on_termination regression tests
 // ============================================================================

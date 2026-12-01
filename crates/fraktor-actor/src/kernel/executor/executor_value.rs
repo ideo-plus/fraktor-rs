@@ -2405,20 +2405,32 @@ impl SharedTables {
     }
   }
 
-  /// Marks `guardian` and the guardians that go down with it.
+  /// Marks `guardian` and the guardians that go down with it. When the
+  /// system guardian itself is going down, any registered termination hooks
+  /// are dropped and unwatched so shutdown never stalls waiting on replies
+  /// that a down guardian would route to dead letters.
   fn mark_guardian_down(&self, guardian: &ActorRef) {
-    self.inner.with(|s| {
+    let abandoned_hooks = self.inner.with(|s| {
       if guardian == &self.root_guardian {
         s.root_guardian_down = true;
         s.system_guardian_down = true;
         s.user_guardian_down = true;
+        core::mem::take(&mut s.termination_hooks)
       } else if guardian == &self.system_guardian {
         s.system_guardian_down = true;
         s.user_guardian_down = true;
+        core::mem::take(&mut s.termination_hooks)
       } else {
         s.user_guardian_down = true;
+        Vec::new()
       }
     });
+    if !abandoned_hooks.is_empty() {
+      let system = self.system_guardian.clone();
+      for hook in &abandoned_hooks {
+        self.unwatch(&system, hook);
+      }
+    }
   }
 
   /// Fails `guardian` with `cause_name` and `message`, publishing the
@@ -2448,6 +2460,7 @@ impl SharedTables {
     }
     self.mark_guardian_down(guardian);
     self.stop_user_guardian();
+    self.maybe_finish_system_guardian();
   }
 
   /// Stops `guardian` without an event, as a `PoisonPill` does.
@@ -2457,6 +2470,7 @@ impl SharedTables {
     }
     self.mark_guardian_down(guardian);
     self.stop_user_guardian();
+    self.maybe_finish_system_guardian();
   }
 
   /// Handles one message addressed to `guardian`, returning whether it
@@ -2497,6 +2511,9 @@ impl SharedTables {
           if sender.is_dead_letters() {
             return false;
           }
+          if !self.can_register_termination_hook(&sender) {
+            return true;
+          }
           self.inner.with(|s| {
             if !s.termination_hooks.contains(&sender) {
               s.termination_hooks.push(sender.clone());
@@ -2529,6 +2546,23 @@ impl SharedTables {
     }
   }
 
+  /// Returns whether `sender` is a live actor that can still answer a
+  /// `TerminationHook` or emit a `Terminated` notice.
+  fn can_register_termination_hook(&self, sender: &ActorRef) -> bool {
+    if sender == &self.system_guardian {
+      return false;
+    }
+    if let Some(mailbox) = sender.mailbox_endpoint() {
+      if mailbox.is_closed() {
+        return false;
+      }
+    }
+    if self.is_local(sender) {
+      return self.is_live(sender) || self.is_untold_guardian(sender);
+    }
+    !sender.is_detached()
+  }
+
   /// Forgets `hook`, whether it answered or died, and stops watching it.
   fn remove_termination_hook(&self, hook: &ActorRef) {
     self.inner.with(|s| s.termination_hooks.retain(|registered| registered != hook));
@@ -2537,12 +2571,14 @@ impl SharedTables {
   }
 
   /// Enters the terminating phase once the user branch has ended, notifying
-  /// every registered hook. With no hook registered the phase becomes stopped
-  /// at once, as Pekko's `stopWhenAllTerminationHooksDone` does.
+  /// every registered hook. With no hook registered or with the system
+  /// guardian already going down, the phase becomes stopped at once, as
+  /// Pekko's `stopWhenAllTerminationHooksDone` does.
   fn begin_system_guardian_terminating(&self) {
     let hooks = self.inner.with(|s| {
-      if s.termination_hooks.is_empty() {
+      if s.system_guardian_down || s.termination_hooks.is_empty() {
         s.system_guardian_phase = SystemGuardianPhase::Stopped;
+        s.termination_hooks.clear();
         return Vec::new();
       }
       s.system_guardian_phase = SystemGuardianPhase::Terminating;
