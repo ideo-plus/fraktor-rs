@@ -104,7 +104,8 @@ MUTANTS = [
          "timers' = timers,")],
         {"staleNamedNeverFires", "gotoNonExistentClearsTimersTest"}),
     Mutant("M17", "arming registers no executor deadline", [
-        ("applyTransitionWith", "liveSid' = if (arms) keptNextSid else -1,", "liveSid' = -1,")],
+        ("applyTransitionWith", "liveSid' = if (arms) keptNextSid else (if (keepsLiveDeadline) keptLiveSid else -1),",
+         "liveSid' = -1,")],
         {"stateTimerFiresOnceTest", "stateTimeoutRearmsWhenTargetHasDefaultTest"}),
     Mutant("M19", "a state timeout mark never keeps the slot", [
         ("applyTransitionWith", "(if (keepsSlot) keptActive else false)", "false")],
@@ -169,7 +170,7 @@ WITNESSES = {
     "wDropNamedAbsent": 'lastAction == "dropNamed:absent"',
     "wDropNamedGeneration": 'lastAction == "dropNamed:gen"',
     "wAcceptStateKeep": 'lastAction == "acceptState" and keptAfterMark and ValidStates.contains(lastTarget)',
-    "wAcceptStateRearm": 'lastAction == "acceptState" and liveSid != -1',
+    "wAcceptStateRearm": 'lastAction == "acceptState" and not(keptAfterMark) and liveSid != -1',
     "wAcceptStateNonexistent": 'lastAction == "acceptState" and not(ValidStates.contains(lastTarget))',
     "wAcceptStateAcrossRestart": 'lastAction == "acceptState" and lastAcceptedStateInst < curInst',
     "wDropStateGeneration": 'lastAction == "dropState:gen"',

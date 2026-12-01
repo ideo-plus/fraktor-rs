@@ -344,6 +344,7 @@ module fsm_timing {
     val keptSid = stSid
     val keptGen = stGen
     val keptIssued = stIssued
+    val keptLiveSid = liveSid
     val keptNextSid = nextSid
     // Whether the transition needs a fresh deadline, worked out from the
     // target and the override alone, independently of `actualArm` (review:
@@ -355,6 +356,12 @@ module fsm_timing {
     // future without resetting it (`FSM.scala:886-888, 939`), so the slot is
     // kept on that path as well (#344: the earlier model cleared it).
     val keepsSlot = fromStateTimeout and not(valid and needsDeadline)
+    // A valid non-arming transition from a state timeout mark does not cancel
+    // a standing unfired executor row (`FSM.scala:818-821, 905-911`,
+    // `fsm.rs:1002-1011, 457-467`), which can exist after #424 when a prior
+    // instance's mark is accepted while `curInst` has its own armed deadline.
+    // A `goto` into a nonexistent state runs `terminate` and cancels the row.
+    val keepsLiveDeadline = keepsSlot and valid and not(keptIssued)
     all {
       state' = if (valid) effTarget else state,
       stateGen' = nextStateGen,
@@ -362,7 +369,7 @@ module fsm_timing {
       stGen' = if (arms) nextStateGen else keptGen,
       stSid' = if (arms) keptNextSid else keptSid,
       stIssued' = if (arms) false else keptIssued,
-      liveSid' = if (arms) keptNextSid else -1,
+      liveSid' = if (arms) keptNextSid else (if (keepsLiveDeadline) keptLiveSid else -1),
       nextSid' = if (arms) keptNextSid + 1 else keptNextSid,
       lastOverride' = effOv,
       lastTarget' = effTarget,
@@ -865,15 +872,19 @@ module fsm_timing {
          // `stateTimeoutToNonExistentKeepsSlotTest` checks that (M25).
          (liveSid == -1 and stActive == keptAfterMark)
        else if (keptAfterMark)
-            // A state timeout mark kept the consumed slot, which is legal
-            // only when the transition needs no fresh deadline: the slot
-            // stays active and no new deadline is armed (`FSM.scala:818-821`).
-            (stActive and liveSid == -1
+            // A state timeout mark kept the standing slot, which is legal
+            // only when the transition needs no fresh deadline: no new
+            // deadline is armed (`FSM.scala:818-821`), and `liveSid` is either
+            // `-1` (already consumed) or `curInst`'s own kept deadline (`stSid`,
+            // preserved when accepting a prior instance's mark under #424).
+            (stActive and (liveSid == -1 or liveSid == stSid)
               and not(lastOverride == OverrideAfter or (lastOverride == NoOverride and defaultHasTimeout(lastTarget))))
           else (stActive == (lastOverride == OverrideAfter or (lastOverride == NoOverride and defaultHasTimeout(lastTarget)))))
 
-  // I1: `forMax(Infinite)` never leaves a live state timer deadline armed.
-  val infiniteNeverArms = (lastOverride == OverrideInfinite) implies (liveSid == -1)
+  // I1: `forMax(Infinite)` never arms a fresh state timer deadline; a
+  // `StateTimeout` receipt that keeps a standing unfired deadline of `curInst`
+  // (`keptAfterMark`) does not cancel it (`FSM.scala:818-821, 905-906`).
+  val infiniteNeverArms = (lastOverride == OverrideInfinite and not(keptAfterMark)) implies (liveSid == -1)
   // I1, I2 (#424): no stale state timeout mark of the current instance is ever accepted.
   val staleStateNeverFires = not(staleStateAccepted)
   // I1, I2 (#341): a queued state timeout mark of the running instance that
@@ -1114,6 +1125,51 @@ module fsm_timing {
         lastAction == "dropState:gen"
           and state == SNoTimeout
           and stateMarks == []
+          and not(staleStateAccepted)
+          and invariant
+      )
+
+  // #424: accepting a prior instance's matching-generation state timeout mark
+  // on a non-arming transition leaves the current instance's standing unfired
+  // state timer alive so `stateTimerDue` can still fire it (`FSM.scala:818-821,
+  // 905-911`, `fsm.rs:1002-1011, 457-467`).
+  run restartAcceptingOldStateMarkKeepsStandingStateDeadlineTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .then(stateTimerDue)
+      .then(restartActor)
+      .expect(curInst == 1 and stateGen == 0 and not(stActive) and invariant)
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .expect(state == SWithTimeoutA and stateGen == 1 and stActive and liveSid == 1 and not(stIssued) and invariant)
+      .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SNoTimeout, NoOverride))
+      .expect(
+        lastAction == "acceptState"
+          and lastAcceptedStateInst == 0
+          and state == SNoTimeout
+          and stateGen == 1
+          and stActive
+          and liveSid == 1
+          and not(stIssued)
+          and liveSids == Set(1)
+          and keptAfterMark
+          and stateMarks == []
+          and not(staleStateAccepted)
+          and invariant
+      )
+      .then(stateTimerDue)
+      .expect(
+        lastAction == "stateDue"
+          and stateMarks == List({ inst: 1, gen: 1, sid: 1 })
+          and stIssued
+          and invariant
+      )
+      .then(receiveStateMark({ inst: 1, gen: 1, sid: 1 }, Goto, SNoTimeout, NoOverride))
+      .expect(
+        lastAction == "acceptState"
+          and lastAcceptedStateInst == 1
+          and stateMarks == []
+          and liveSid == -1
+          and liveSids == Set()
           and not(staleStateAccepted)
           and invariant
       )
