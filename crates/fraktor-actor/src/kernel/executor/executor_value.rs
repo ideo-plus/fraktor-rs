@@ -106,6 +106,15 @@ const POISON_PILL: &str = "PoisonPill";
 /// The log class the ported tests pass for an event an actor raises.
 const ACTOR_LOG_CLASS: i32 = 3;
 
+/// The default mailbox id of Pekko, accepted as an equivalent default.
+const DEFAULT_MAILBOX_ID: &str = "pekko.actor.default-mailbox";
+
+/// The short built-in name of the unbounded mailbox.
+const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
+
+/// The fully qualified built-in name of the unbounded queue mailbox.
+const UNBOUNDED_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-queue-based";
+
 /// Returns the next number from the counter that names children without a name.
 pub(crate) fn next_spawn_name() -> u64 {
   #[cfg(target_has_atomic = "64")]
@@ -1811,14 +1820,44 @@ impl Executor {
     self.dispatchers.has_dispatcher(id)
   }
 
+  /// Returns whether `id` names a mailbox this system can provide.
+  ///
+  /// A mailbox is accepted when the system's `DispatchSettings` define
+  /// it, even without a capacity, or when it is one of the equivalent
+  /// unbounded defaults. An omitted or empty name is no selection and
+  /// is accepted here; the capacity resolution still receives the raw
+  /// name, so this check never changes which capacities an existing
+  /// valid recipe selects.
+  fn has_mailbox(&self, id: Option<&str>) -> bool {
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+      return true;
+    };
+    if let Some(settings) = &self.dispatch_settings {
+      if settings.resolve_mailbox(id).is_ok_and(|definition| definition.is_some()) {
+        return true;
+      }
+    }
+    matches!(id, DEFAULT_MAILBOX_ID | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID)
+  }
+
+  /// Returns the dispatcher id a name selects, treating the empty
+  /// string as the default id Pekko uses for an unspecified name.
+  fn effective_dispatcher(id: Option<&str>) -> &str {
+    match id {
+      | Some(id) if !id.is_empty() => id,
+      | _ => DEFAULT_DISPATCHER_ID,
+    }
+  }
+
   /// Verifies the configuration of a creation at `path`, in Pekko's
-  /// order: without a router, the recipe's dispatcher must be
-  /// configured; with a router, the routees' dispatcher is checked
-  /// first, then the head's, and a balancing head is refused. The head
-  /// message names the head dispatcher; Pekko's body puts the routee
-  /// name there by mistake, and the port does not copy the mistake.
+  /// order: the dispatcher, then the mailbox. Without a router, the
+  /// recipe's dispatcher must be configured; with a router, the
+  /// routees' dispatcher is checked first, then the head's, and a
+  /// balancing head is refused. The head message names the head
+  /// dispatcher; Pekko's body puts the routee name there by mistake,
+  /// and the port does not copy the mistake.
   fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
-    let routee_dispatcher = props.dispatcher().unwrap_or(DEFAULT_DISPATCHER_ID);
+    let routee_dispatcher = Self::effective_dispatcher(props.dispatcher());
     match props.router() {
       | None => {
         if !self.has_dispatcher(routee_dispatcher) {
@@ -1826,7 +1865,6 @@ impl Executor {
             "Dispatcher [{routee_dispatcher}] not configured for path {path}"
           )));
         }
-        Ok(())
       },
       | Some(router) => {
         if !self.has_dispatcher(routee_dispatcher) {
@@ -1834,7 +1872,7 @@ impl Executor {
             "Dispatcher [{routee_dispatcher}] not configured for routees of {path}"
           )));
         }
-        let head_dispatcher = router.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
+        let head_dispatcher = Self::effective_dispatcher(router.router_dispatcher.as_deref());
         if !self.has_dispatcher(head_dispatcher) {
           return Err(ConfigurationException::new(alloc::format!(
             "Dispatcher [{head_dispatcher}] not configured for router of {path}"
@@ -1845,9 +1883,14 @@ impl Executor {
             "Configuration for {path} is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
           )));
         }
-        Ok(())
       },
     }
+    let mailbox = props.mailbox();
+    if !self.has_mailbox(mailbox) {
+      let mailbox = mailbox.unwrap_or_default();
+      return Err(ConfigurationException::new(alloc::format!("Mailbox [{mailbox}] not configured for path {path}")));
+    }
+    Ok(())
   }
 
   /// Resolves `path` to a handle, as `ActorRefProvider.resolveActorRef`
@@ -2110,6 +2153,9 @@ impl Executor {
   /// with the name appended, and a name drawn from a shared counter is used
   /// otherwise. The `strategy` is the caller's own choice and stays with the
   /// child, as `actorOf(props)` under an explicitly chosen strategy does.
+  /// The configuration is verified after the parent's acceptance and before
+  /// a name is drawn or a cell is allocated, so an anonymous creation refuses
+  /// an undefined dispatcher or mailbox without starting.
   pub(crate) fn spawn_child(
     &mut self,
     parent: &ActorRef,
@@ -2118,6 +2164,12 @@ impl Executor {
     strategy: SupervisorStrategy,
   ) -> ActorRef {
     assert!(!self.is_terminating(parent), "{}", InvalidActorNameException::terminating());
+    self.assert_running();
+    // An unnamed child has no path segment yet; the real one is drawn only
+    // after the configuration passes, so the check runs against a placeholder
+    // segment that only an error message would show.
+    let path = parent.path().with_child("$generated");
+    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
     self.spawn_child_with_origin(parent, props, name, strategy, false)
   }
 
@@ -2252,19 +2304,27 @@ impl Executor {
   /// Mirrors `ActorContext.actorOf(props, name)`. A name that a live child of
   /// `parent` already uses is refused with [`InvalidActorNameException`], and a
   /// name is reusable once that child has stopped. A parent that is terminating
-  /// or terminated refuses every child. The name is checked as given; the port
-  /// does not treat any prefix specially, so a caller that wants a generated
-  /// name must generate one, as Pekko's `context.actorOf(props)` does.
+  /// or terminated refuses every child. After the name checks pass, the
+  /// recipe's configuration is verified before the name is reserved or a cell
+  /// is allocated, so a refused recipe leaves the name free for an immediate
+  /// retry. The name is checked as given; the port does not treat any prefix
+  /// specially, so a caller that wants a generated name must generate one, as
+  /// Pekko's `context.actorOf(props)` does.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ActorCreationError`] when the name, the parent's state, or the
+  /// configuration is refused.
   pub(crate) fn spawn_named_child(
     &mut self,
     parent: &ActorRef,
     props: Props,
     name: &str,
-  ) -> Result<ActorRef, InvalidActorNameException> {
+  ) -> Result<ActorRef, ActorCreationError> {
     let Some(strategy) = self.parent_entry(parent).map(|entry| entry.strategy.clone()) else {
-      return Err(InvalidActorNameException::terminating());
+      return Err(InvalidActorNameException::terminating().into());
     };
-    self.spawn_named_child_under(parent, props, name, strategy, true)
+    self.spawn_named_child_under(parent, props, name, strategy, true, false)
   }
 
   /// Starts a named child of `parent` under `strategy`.
@@ -2276,27 +2336,33 @@ impl Executor {
   /// here too; a parent that has no registry yet gets one for its name
   /// bookkeeping. A parent that has already stopped keeps no registry, so a
   /// request against it is refused as terminating instead of reviving it.
+  /// The caller has verified the configuration already, so the shared lower
+  /// function takes it as checked and does not resolve it a second time.
   pub(crate) fn spawn_named_child_with_strategy(
     &mut self,
     parent: &ActorRef,
     props: Props,
     name: &str,
     strategy: SupervisorStrategy,
-  ) -> Result<ActorRef, InvalidActorNameException> {
+  ) -> Result<ActorRef, ActorCreationError> {
     if self.parent_entry(parent).is_none() {
       if !self.is_live(parent) && !self.is_guardian(parent) {
-        return Err(InvalidActorNameException::terminating());
+        return Err(InvalidActorNameException::terminating().into());
       }
       self.insert_parent_entry(ParentEntry::new(parent.clone(), strategy.clone()));
     }
-    self.spawn_named_child_under(parent, props, name, strategy, false)
+    self.spawn_named_child_under(parent, props, name, strategy, false, true)
   }
 
   /// Starts a named child once the checks shared by every named entry pass.
   ///
   /// The name is taken when the child is created and stays taken until the
   /// parent has handled the child's `ChildTerminated` (Pekko's
-  /// `reserveChild`, and `removeChildAndGetStateChange`).
+  /// `reserveChild`, and `removeChildAndGetStateChange`). A configuration
+  /// refusal runs before the child is reserved, so a rejected name can be
+  /// retried at once with a valid recipe; the caller that verified the
+  /// configuration already passes `configuration_checked` to avoid resolving
+  /// it twice.
   fn spawn_named_child_under(
     &mut self,
     parent: &ActorRef,
@@ -2304,17 +2370,21 @@ impl Executor {
     name: &str,
     strategy: SupervisorStrategy,
     strategy_inherited: bool,
-  ) -> Result<ActorRef, InvalidActorNameException> {
+    configuration_checked: bool,
+  ) -> Result<ActorRef, ActorCreationError> {
     let Some(entry) = self.parent_entry(parent) else {
-      return Err(InvalidActorNameException::terminating());
+      return Err(InvalidActorNameException::terminating().into());
     };
     if self.is_terminated() || self.is_terminating(parent) {
       self.hook_child_creation_refused = true;
-      return Err(InvalidActorNameException::terminating());
+      return Err(InvalidActorNameException::terminating().into());
     }
     validate_actor_name(name)?;
     if entry.children.iter().any(|record| record.name == name) {
-      return Err(InvalidActorNameException::name_taken(name));
+      return Err(InvalidActorNameException::name_taken(name).into());
+    }
+    if !configuration_checked {
+      self.verify_configuration(&props, &parent.path().with_child(name))?;
     }
     Ok(self.spawn_child_with_origin(parent, props, Some(name), strategy, strategy_inherited))
   }
@@ -2379,17 +2449,17 @@ impl Executor {
         }
       }
     }
-    // The configuration check reads only the recipe and the path. For
-    // an unnamed child the last path segment is the generated name,
-    // which the creation itself draws, so the check runs against a
-    // placeholder segment that only an error message would show.
-    let path = match name {
-      | Some(name) => parent.path().with_child(name),
-      | None => parent.path().with_child("$generated"),
-    };
-    self.verify_configuration(&props, &path)?;
+    // The configuration check reads only the recipe and the path, and
+    // runs after the name checks and before the child is reserved. A
+    // named child checks here, before the parent entry may be inserted,
+    // so a refusal leaves no entry behind; an unnamed child is checked
+    // inside `spawn_child` against the placeholder segment that only an
+    // error message would show.
     let child = match name {
-      | Some(name) => self.spawn_named_child_with_strategy(parent, props, name, strategy)?,
+      | Some(name) => {
+        self.verify_configuration(&props, &parent.path().with_child(name))?;
+        self.spawn_named_child_with_strategy(parent, props, name, strategy)?
+      },
       | None => self.spawn_child(parent, props, None, strategy),
     };
     // A named child of the user guardian is recorded with the
@@ -2450,7 +2520,7 @@ impl Executor {
     // The dispatcher kind the test reads is the kind the registry
     // resolved for the name the recipe carries (or the default name),
     // taken before the recipe moves into the cell.
-    let dispatcher_name = props.dispatcher().unwrap_or(DEFAULT_DISPATCHER_ID).to_string();
+    let dispatcher_name = Self::effective_dispatcher(props.dispatcher()).to_string();
     let dispatcher_kind = self.dispatchers.kind_of(&dispatcher_name);
     if parent == self.user_guardian {
       let label = match name {
