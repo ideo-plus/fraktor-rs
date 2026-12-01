@@ -18,6 +18,7 @@ use core::time::Duration;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{Debug, Error, EventSink, Info, LogEvent};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props, Terminated};
+use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::{EventClass, EventStream};
@@ -48,6 +49,20 @@ fn info_probe(spec: &mut FraktorSpec) -> TestProbe {
   let probe = TestProbe::new(spec.system_mut());
   spec.system().event_stream().subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).unwrap();
   probe
+}
+
+#[test]
+fn default_listener_resolves_at_its_system_path() {
+  let spec = FraktorSpec::new("DefaultListenerPath");
+  let system = spec.system();
+  let uri = "pekko://DefaultListenerPath/system/deadLetterListener";
+  let path = ActorPath::from_string(uri).unwrap();
+  let listener = system.resolve_actor_ref(&path);
+  assert_eq!(listener, system.resolve_actor_ref(&path), "the default listener is registered at {uri}");
+  assert_eq!(listener.path().to_string(), uri);
+
+  let legacy = ActorPath::from_string("pekko://DefaultListenerPath/system/DeadLetterListener").unwrap();
+  assert_ne!(system.resolve_actor_ref(&legacy), system.resolve_actor_ref(&legacy), "{legacy} must be unregistered");
 }
 
 #[test]
@@ -160,6 +175,23 @@ fn termination_with_pending_mail_emits_no_dead_letter_logs() {
   system.terminate();
   actor.tell(2_i32, sender);
   assert!(!logs.0.lock().unwrap().iter().any(|s| s.contains("dead letters encountered")));
+}
+
+#[test]
+fn replacement_listener_resolves_at_the_same_system_path() {
+  let mut spec = FraktorSpec::new("ReplacementListenerPath");
+  let system = spec.system_mut();
+  let uri = "pekko://ReplacementListenerPath/system/deadLetterListener";
+  let path = ActorPath::from_string(uri).unwrap();
+  let original = system.resolve_actor_ref(&path);
+  let replacement = system.start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None));
+  assert_eq!(replacement.path().to_string(), uri);
+  assert_ne!(original, replacement);
+  assert_eq!(system.resolve_actor_ref(&path), replacement);
+  assert_eq!(system.resolve_actor_ref(&path), replacement);
+
+  let legacy = ActorPath::from_string("pekko://ReplacementListenerPath/system/DeadLetterListener").unwrap();
+  assert_ne!(system.resolve_actor_ref(&legacy), system.resolve_actor_ref(&legacy), "{legacy} must be unregistered");
 }
 
 #[test]
