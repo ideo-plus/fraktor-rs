@@ -55,6 +55,7 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, Identify, NotInfluenceReceiveTimeout, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+  FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
@@ -803,9 +804,9 @@ fn the_last_setting_in_one_handler_wins() {
 
 // P5 (with I8): a zero duration is finite and fires at the next drive of the
 // system, and durations at the edge of the clock's range do not panic: a
-// deadline past the range schedules nothing, even once the clock reaches
-// `Duration::MAX` (a deadline saturated to `Duration::MAX` would fire there),
-// and a deadline inside the range, up to `Duration::MAX` itself, fires at it.
+// delay over the scheduler's limit arms nothing, as Pekko's `checkMaxDelay`
+// rejects it, so a deadline past the range never comes, and a delay inside
+// the limit fires at its deadline.
 #[test]
 fn edge_durations_do_not_panic() {
   let clock_start = Duration::from_secs(10);
@@ -838,6 +839,14 @@ fn edge_durations_do_not_panic() {
         harness.clock.advance(timeout);
         harness.run_until_idle();
         assert_eq!(harness.deliveries(), vec![Delivery { at: clock_start + timeout, timeout }]);
+      } else if timeout > FSM_TIMER_MAX_DELAY {
+        harness.run_until_idle();
+        harness.clock.advance(Duration::MAX - clock_start);
+        harness.run_until_idle_within(1_000);
+        assert!(
+          harness.deliveries().is_empty(),
+          "a delay over the scheduler's limit arms nothing, even at Duration::MAX"
+        );
       } else if clock_start.checked_add(timeout).is_none() {
         harness.run_until_idle();
         harness.clock.advance(Duration::MAX - clock_start);

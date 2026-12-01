@@ -88,8 +88,9 @@ impl<S, D> FsmState<S, D> {
   ///
   /// Mirrors `FSM.State.forMax(timeout)`: a finite duration arms the state
   /// timer for that long, and [`FsmTimeout::Infinite`] disables the state's
-  /// own timeout for this entry. A finite duration over
-  /// `FSM_TIMER_MAX_DELAY` panics when the move arms it, as Pekko's
+  /// own timeout for this entry. A finite duration over the scheduler's
+  /// limit (`FSM_TIMER_MAX_DELAY` under the default tick) panics when
+  /// the move arms it, as Pekko's
   /// scheduler rejects such a delay; a duration of exactly
   /// `i64::MAX` nanoseconds arms nothing and does not panic, as
   /// Pekko's `SomeMaxFiniteDuration` is the value `forMax` carries
