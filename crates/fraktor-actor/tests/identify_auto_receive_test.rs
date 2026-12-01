@@ -595,3 +595,102 @@ fn r10_identify_preserves_receive_timeout_and_function_ref_does_not_auto_reply()
 
   spec.terminate();
 }
+
+// ---------------------------------------------------------------------------
+// R11: A panicking `FunctionRef` reply target on `Identify` auto-reply is
+// caught by `FailureCatcher` and routed through supervision (live actor) or
+// `guardian_failed` (guardian) instead of unwinding out of the executor.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn r11_panicking_function_ref_reply_is_caught_by_supervision_and_guardian_failure() {
+  struct RecordingActor {
+    seen: Arc<Mutex<Vec<String>>>,
+  }
+
+  impl Actor for RecordingActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      self.seen.lock().unwrap().push(message.payload_type_name().to_owned());
+    }
+  }
+
+  // (a) Live actor: panic in synchronous `function_ref` reply is caught and supervised,
+  // keeping the system and sibling actors alive.
+  let mut spec = FraktorSpec::new("IdentifyR11PanickingFunctionRefActor");
+  let seen_by_user = Arc::new(Mutex::new(Vec::<String>::new()));
+  let target = spec.system_mut().actor_of(Props::new({
+    let seen = Arc::clone(&seen_by_user);
+    move || RecordingActor { seen: Arc::clone(&seen) }
+  }));
+  let sibling = spec.system_mut().actor_of(echo_actor_props());
+  let panicking_sender = spec.system_mut().function_ref("r11-panic-actor", |_: &ActorRef, _: Message| {
+    panic!("simulated panic in Identify reply FunctionRef");
+  });
+
+  target.tell(Identify::new(1101_u64), panicking_sender);
+  spec.system_mut().run_until_idle();
+
+  assert!(
+    !spec.system().is_terminated(),
+    "a panicking FunctionRef reply on a live actor must be supervised rather than terminating the system"
+  );
+  assert!(
+    seen_by_user.lock().unwrap().is_empty(),
+    "Identify must still bypass user receive even when its reply FunctionRef panics"
+  );
+
+  let mut probe = TestProbe::new(spec.system_mut());
+  sibling.tell(Identify::new(1102_u64), probe.ref_handle());
+  let sibling_id: ActorIdentity = probe.expect_msg_type();
+  assert_eq!(sibling_id.correlation_id().downcast_ref::<u64>(), Some(&1102_u64));
+  assert_eq!(sibling_id.actor_ref(), Some(&sibling));
+
+  target.tell(Identify::new(1103_u64), probe.ref_handle());
+  let target_id: ActorIdentity = probe.expect_msg_type();
+  assert_eq!(target_id.correlation_id().downcast_ref::<u64>(), Some(&1103_u64));
+  assert_eq!(target_id.actor_ref(), Some(&target));
+
+  spec.terminate();
+
+  // (b) Guardian (`/user`): panic in synchronous `function_ref` reply is caught by
+  // `FailureCatcher` and routed through `guardian_failed` without unwinding.
+  let mut guardian_system =
+    ActorSystem::new("IdentifyR11PanickingFunctionRefGuardian", Arc::new(ChannelBoundary::new()));
+  guardian_system.actor_of_named(Props::new(|| PassiveActor), "child").expect("child starts");
+  guardian_system.run_until_idle();
+  let mut witness = ActorSystem::new("IdentifyR11Witness", Arc::new(ChannelBoundary::new()));
+  let user_path = guardian_system.dead_letters().path().parent().with_child("user");
+  let user_guardian = guardian_system.resolve_actor_ref(&user_path);
+  let panicking_guardian_sender = guardian_system.function_ref("r11-panic-guardian", |_: &ActorRef, _: Message| {
+    panic!("simulated panic in guardian Identify reply FunctionRef");
+  });
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let reply_sink = Arc::clone(&replies);
+  let after_sender = witness.function_ref("r11-after-guardian", move |sender: &ActorRef, message: Message| {
+    if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+      let id = *identity.correlation_id().downcast_ref::<u64>().expect("correlation id is u64");
+      reply_sink.lock().unwrap().push((sender.clone(), id, identity.actor_ref().cloned()));
+    }
+  });
+
+  // Enqueue both messages before driving the boundary: the first triggers
+  // `guardian_failed` without unwinding, and the second observes `/user` down
+  // and receives `ActorIdentity(_, None)` from `dead_letters`.
+  user_guardian.tell(Identify::new(1104_u64), panicking_guardian_sender);
+  user_guardian.tell(Identify::new(1105_u64), after_sender);
+  guardian_system.run_until_idle();
+  assert!(
+    guardian_system.is_terminated(),
+    "panicking FunctionRef reply on /user must trigger guardian_failed and shut down the system cleanly"
+  );
+
+  let dead_letters = guardian_system.dead_letters();
+  assert_eq!(
+    replies.lock().unwrap().as_slice(),
+    &[(dead_letters, 1105_u64, None)],
+    "after guardian_failed, subsequent Identify to /user must reply ActorIdentity(_, None) from dead_letters"
+  );
+
+  witness.terminate();
+  guardian_system.terminate();
+}

@@ -23,8 +23,7 @@ use crate::kernel::message::Message;
 ///
 /// Mirrors `org.apache.pekko.actor.ActorIdentity(correlationId, ref)`: it
 /// carries the identifier the request attached and the actor that answered,
-/// or `None` when no actor was found. It does not influence the receive
-/// timeout.
+/// or `None` when no actor was found.
 #[derive(Clone, Debug)]
 pub struct ActorIdentity {
   correlation_id: Message,

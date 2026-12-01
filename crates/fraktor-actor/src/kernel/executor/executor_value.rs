@@ -2459,8 +2459,21 @@ impl SharedTables {
       return true;
     }
     if let Some(identify) = message.downcast_ref::<Identify>() {
-      let identity = ActorIdentity::from_message(identify.message_id().clone(), Some(guardian.clone()));
-      self.send(guardian.clone(), &sender, Message::new(identity));
+      let mut identity =
+        Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(guardian.clone()))));
+      let catcher = self.inner.with(|s| s.catcher.clone());
+      let outcome = match catcher.as_deref() {
+        | Some(catcher) => catcher.run(&mut || {
+          self.send(guardian.clone(), &sender, identity.take().expect("identify reply is sent once"));
+        }),
+        | None => {
+          self.send(guardian.clone(), &sender, identity.take().expect("identify reply is sent once"));
+          RunOutcome::Completed
+        },
+      };
+      if let RunOutcome::Failed { message, .. } = outcome {
+        self.guardian_failed(guardian, RUNTIME_CAUSE, &message);
+      }
       return true;
     }
     false
@@ -4530,22 +4543,6 @@ impl SharedTables {
       self.fire_due_timers();
       return Next::Continue;
     }
-    if let Some(identify) = message.downcast_ref::<Identify>() {
-      // Pekko's `autoReceiveMessage` answers `Identify` before the
-      // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
-      // deadline as it was.
-      let key = cell.key();
-      let influences = !self.is_not_influence_receive_timeout(&message);
-      let timeout_before = self.receive_timeout_before(key, influences);
-      let target = cell.self_ref();
-      let identity = ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()));
-      self.send(target, &sender, Message::new(identity));
-      if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
-        self.report_receive_timeout_rejection(cell, message);
-      }
-      self.fire_due_timers();
-      return Next::Continue;
-    }
     let key = cell.key();
     let influences = !self.is_not_influence_receive_timeout(&message);
     let timeout_before = self.receive_timeout_before(key, influences);
@@ -4554,7 +4551,26 @@ impl SharedTables {
       s.catcher.clone()
     });
     let message_type = message.payload_type_name();
-    let (outcome, sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
+    let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
+      // Pekko's `autoReceiveMessage` answers `Identify` before the
+      // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
+      // deadline as it was.
+      let target = cell.self_ref();
+      let mut identity =
+        Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
+      let outcome = match catcher.as_deref() {
+        | Some(catcher) => catcher.run(&mut || {
+          self.send(target.clone(), &sender, identity.take().expect("identify reply is sent once"));
+        }),
+        | None => {
+          self.send(target, &sender, identity.take().expect("identify reply is sent once"));
+          RunOutcome::Completed
+        },
+      };
+      (outcome, sender, None)
+    } else {
+      cell.receive(self, message, sender, catcher.as_deref())
+    };
     self.exit_frame();
     if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
       self.report_receive_timeout_rejection(cell, message);
