@@ -46,7 +46,7 @@ use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::Debug as LoggingDebug;
 use fraktor_actor::kernel::actor::Logging::LogEvent;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, PoisonPill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{ActorEventBus, EventClass, LookupEventBus, ScanningEventBus};
 use fraktor_actor::kernel::message::Message;
@@ -911,7 +911,7 @@ fn actor_event_bus_must_unsubscribe_subscriber_when_it_terminates() {
   // Original: `watch(subs); subs ! PoisonPill; expectTerminated(subs)`
   fixture.spec.test_kit_mut().watch(&subs);
   let sender = ImplicitSender::self_actor_ref(&fixture.spec);
-  subs.tell("PoisonPill", sender);
+  subs.tell(PoisonPill, sender);
   fixture.spec.test_kit_mut().expect_msg_terminated(default_timeout());
 
   // Original: `expectUnsubscribedByUnsubscriber(p, subs)`
@@ -946,7 +946,7 @@ fn actor_event_bus_must_keep_subscriber_even_if_its_subscription_actors_have_die
   // Original: `watch(a1); a1 ! PoisonPill; expectTerminated(a1)`
   fixture.spec.test_kit_mut().watch(&a1);
   let sender = ImplicitSender::self_actor_ref(&fixture.spec);
-  a1.tell("PoisonPill", sender);
+  a1.tell(PoisonPill, sender);
   fixture.spec.test_kit_mut().expect_msg_terminated(default_timeout());
 
   // Even though a1 has terminated, classification still applies.

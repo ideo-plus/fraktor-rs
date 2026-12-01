@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
 use fraktor_actor::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, PoisonPill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
@@ -147,7 +147,9 @@ fn test_dead_letters(kit: &mut TestKit, stasher: ActorRef) {
   }
   stasher.tell("world", test_actor.clone());
   expect_dead_letter(kit, "hello1", &test_actor, &stasher);
-  stasher.tell("PoisonPill", test_actor.clone());
+  // Single-threaded ManualExecutor with pushTimeOut=0 (#256): drain unstashed messages before PoisonPill.
+  while kit.system_mut().run_one() {}
+  stasher.tell(PoisonPill, test_actor.clone());
   for text in &HELLOS[1..11] {
     expect_dead_letter(kit, text, &test_actor, &stasher);
   }

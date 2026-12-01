@@ -16,6 +16,8 @@
 
 //! An envelope that binds a message to its recipient and sender.
 
+use alloc::boxed::Box;
+
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::message_value::Message;
 
@@ -27,14 +29,14 @@ use crate::kernel::message::message_value::Message;
 /// is the recipient. An envelope that crosses a shard boundary, or that a
 /// mailbox turned away, carries its recipient.
 pub struct Envelope {
-  recipient: Option<ActorRef>,
+  recipient: Option<Box<ActorRef>>,
   message: Message,
   sender: ActorRef,
 }
 
 impl Envelope {
   pub(crate) fn new(recipient: ActorRef, message: Message, sender: ActorRef) -> Self {
-    Self { recipient: Some(recipient), message, sender }
+    Self { recipient: Some(Box::new(recipient)), message, sender }
   }
 
   /// Creates an envelope for a mailbox, which is its recipient.
@@ -44,7 +46,7 @@ impl Envelope {
 
   /// Returns the envelope addressed to `recipient`.
   pub(crate) fn with_recipient(self, recipient: ActorRef) -> Self {
-    Self { recipient: Some(recipient), ..self }
+    Self { recipient: Some(Box::new(recipient)), ..self }
   }
 
   pub(crate) fn message(&self) -> &Message {
@@ -52,7 +54,7 @@ impl Envelope {
   }
 
   pub(crate) fn into_parts(self) -> (Option<ActorRef>, Message, ActorRef) {
-    (self.recipient, self.message, self.sender)
+    (self.recipient.map(|recipient| *recipient), self.message, self.sender)
   }
 
   /// Returns the message and the sender, dropping the recipient.

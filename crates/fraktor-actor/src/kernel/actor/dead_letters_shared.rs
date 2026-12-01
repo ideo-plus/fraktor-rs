@@ -27,8 +27,11 @@ use core::any::TypeId;
 
 use spin::Mutex;
 
+use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterTrampoline;
+use crate::kernel::actor::Identify;
+use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
@@ -61,16 +64,15 @@ impl DeadLettersShared {
   /// already registered.
   ///
   /// Mirrors the `isSuppressed` knowledge Pekko's dead letter handling
-  /// carries: a `Terminated` notice, the `PoisonPill` control message
-  /// (which the port carries as a string payload, so it is recognised by
-  /// value in [`Self::is_suppressed`]), and the dead letter events
-  /// themselves are never counted as fresh dead letters. `Kill` has no
-  /// place here: Pekko's `Kill` does not mix in `DeadLetterSuppression`
-  /// (`Actor.scala:61`), so an undeliverable `Kill` is published as a
-  /// plain `DeadLetter`.
+  /// carries: a `Terminated` notice, the `PoisonPill` control message, and
+  /// the dead letter events themselves are never counted as fresh dead
+  /// letters. `Kill` has no place here: Pekko's `Kill` does not mix in
+  /// `DeadLetterSuppression` (`Actor.scala:61`), so an undeliverable `Kill`
+  /// is published as a plain `DeadLetter`.
   pub(crate) fn new() -> Self {
     let mut suppression = BTreeSet::new();
     suppression.insert(TypeId::of::<Terminated>());
+    suppression.insert(TypeId::of::<PoisonPill>());
     suppression.insert(TypeId::of::<DeadLetter>());
     suppression.insert(TypeId::of::<SuppressedDeadLetter>());
     Self { bus: spin::Once::new(), suppression: Mutex::new(suppression), trampoline: Mutex::new(None) }
@@ -110,14 +112,10 @@ impl DeadLettersShared {
 
   /// Returns whether the payload of `message` is marked for suppression.
   ///
-  /// The string control message is recognised by value, not by its
-  /// `&str` type: a user message of the same type must still be reported.
+  /// The payload type is looked up in the registered table: a payload that
+  /// merely carries the same text as a control message is an ordinary
+  /// message of its own type and is still reported.
   pub(crate) fn is_suppressed(&self, message: &Message) -> bool {
-    if let Some(text) = message.downcast_ref::<&'static str>() {
-      if *text == "PoisonPill" {
-        return true;
-      }
-    }
     self.suppression.lock().contains(&message.payload_type_id())
   }
 
@@ -153,6 +151,14 @@ impl DeadLettersShared {
       self.publish(DeadLetter::new(suppressed, sender, recipient));
       return;
     }
+    if let Some(identify) = message.downcast_ref::<Identify>() {
+      // `Identify` is not suppressed, but a delivery that found no actor
+      // still answers it as Pekko's empty reference does: the reply names
+      // no actor and is sent from the dead letters handle, and no
+      // `DeadLetter` is published for the request.
+      self.reply_identity(identify, &sender, dead_letters);
+      return;
+    }
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, dead_letters.clone()));
     } else {
@@ -171,6 +177,13 @@ impl DeadLettersShared {
   pub(crate) fn route_at_dead_letters(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
     if let Some(dead) = message.downcast_ref::<DeadLetter>() {
       let dead = dead.clone();
+      if let Some(identify) = dead.message().downcast_ref::<Identify>() {
+        // A mailbox clean-up wraps the message it drains in a `DeadLetter`
+        // before handing it here; an `Identify` in it is still answered,
+        // from the dead letters handle, and not published.
+        self.reply_identity(identify, dead.sender(), dead_letters);
+        return;
+      }
       if self.is_suppressed(dead.message()) {
         self.publish(SuppressedDeadLetter::from_message(
           dead.message().clone(),
@@ -180,6 +193,13 @@ impl DeadLettersShared {
       } else {
         self.publish(dead);
       }
+      return;
+    }
+    if let Some(identify) = message.downcast_ref::<Identify>() {
+      // `DeadLetterActorRef.!` answers `Identify` itself instead of
+      // publishing it, so only the reply can reach the dead letters handle
+      // again, and an `ActorIdentity` is not an `Identify`.
+      self.reply_identity(identify, &sender, dead_letters);
       return;
     }
     if self.is_suppressed(&message) {
@@ -194,8 +214,14 @@ impl DeadLettersShared {
   /// The empty reference for the unresolved path is both the recipient of
   /// a `DeadLetter` and the reference that processed a suppressed payload,
   /// which is why the selection case of `SupressionSpec` compares only the
-  /// message: the reference is freshly made for this delivery.
-  pub(crate) fn route_unresolved(&self, message: Message, sender: ActorRef, empty: ActorRef) {
+  /// message: the reference is freshly made for this delivery. An
+  /// `Identify` for an unresolved path is answered with
+  /// `ActorIdentity(_, None)` from the dead letters handle instead.
+  pub(crate) fn route_unresolved(&self, message: Message, sender: ActorRef, empty: ActorRef, dead_letters: &ActorRef) {
+    if let Some(identify) = message.downcast_ref::<Identify>() {
+      self.reply_identity(identify, &sender, dead_letters);
+      return;
+    }
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, empty));
     } else {
@@ -203,17 +229,26 @@ impl DeadLettersShared {
     }
   }
 
+  /// Answers `identify` with `ActorIdentity(_, None)` from the dead letters
+  /// handle, as Pekko's dead letter and empty references do.
+  fn reply_identity(&self, identify: &Identify, reply_to: &ActorRef, dead_letters: &ActorRef) {
+    reply_to.tell(ActorIdentity::from_message(identify.message_id().clone(), None), dead_letters.clone());
+  }
+
   /// Routes a system message whose delivery met a closed mailbox.
   ///
   /// Mirrors the dead letter mailbox's `systemEnqueue` handing the
   /// message to the dead letters handle, which publishes it under the
-  /// dead letter rules: a suppressed kind (`Terminate`, and the port's
-  /// own `ChildTerminated`, which stands where Pekko's suppressed
-  /// `DeathWatchNotification` stands) as a [`SuppressedDeadLetter`]
-  /// naming the dead letters handle as the reference that processed it,
-  /// and every other kind as a [`DeadLetter`] whose sender and recipient
-  /// are both the closed mailbox's owner, because a system message has
-  /// no sender of its own.
+  /// dead letter rules: a suppressed kind (`Terminate` and
+  /// `DeathWatchNotification`, which is the suppressed kind in Pekko) as
+  /// a [`SuppressedDeadLetter`] naming the dead letters handle as the
+  /// reference that processed it, and every other kind as a
+  /// [`DeadLetter`] whose sender and recipient are both the closed
+  /// mailbox's owner, because a system message has no sender of its own.
+  ///
+  /// `Watch` and `Unwatch` never reach here: the executor answers a
+  /// `Watch` to a closed mailbox with a `DeathWatchNotification` and
+  /// drops an `Unwatch`, so neither becomes a dead letter.
   pub(crate) fn route_system_undeliverable(
     &self,
     message: SystemMessage,
@@ -221,7 +256,7 @@ impl DeadLettersShared {
     dead_letters: &ActorRef,
   ) {
     match message {
-      | SystemMessage::Terminate | SystemMessage::ChildTerminated { .. } => {
+      | SystemMessage::Terminate | SystemMessage::DeathWatchNotification { .. } => {
         self.publish(SuppressedDeadLetter::from_message(Message::new(message), recipient, dead_letters.clone()));
       },
       | _ => {
