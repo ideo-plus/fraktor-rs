@@ -959,6 +959,7 @@ def test_find_unlisted_source_tests_detects_omitted_file_and_ignores_fixtures() 
         retired_test = "actor-tests/src/test/scala/org/apache/pekko/RetiredSpec.scala"
         fixture_file = "actor-tests/src/test/scala/org/apache/pekko/TestFixture.scala"
         commented_file = "actor-tests/src/test/java/org/apache/pekko/CommentedOut.java"
+        string_slash_star = "actor-tests/src/test/java/org/apache/pekko/StringLiteralCommentTest.java"
         other_module = "stream-tests/src/test/scala/org/apache/pekko/OtherSpec.scala"
 
         _write(pekko / scala_test, 'class SampleSpec {\n  "A" must { "work" in { assert(true) } }\n}\n')
@@ -970,17 +971,24 @@ def test_find_unlisted_source_tests_detects_omitted_file_and_ignores_fixtures() 
         _write(pekko / retired_test, 'class RetiredSpec {\n  "R" must { "old" in {} }\n}\n')
         _write(pekko / fixture_file, "abstract class TestFixture {\n  def helper(): Unit = ()\n}\n")
         _write(pekko / commented_file, "public class CommentedOut {\n  // @Test public void a() {}\n  /* @Test public void b() {} */\n}\n")
+        _write(
+            pekko / string_slash_star,
+            'public class StringLiteralCommentTest {\n  String s = "/* not a comment";\n  @Test public void ok() {}\n  String e = "*/";\n}\n',
+        )
         _write(pekko / other_module, 'class OtherSpec {\n  "O" must { "skip" in {} }\n}\n')
 
-        full_known = {scala_test, scala_fixture_ctx, java_test, retired_test}
+        full_known = {scala_test, scala_fixture_ctx, java_test, retired_test, string_slash_star}
         assert pekko_reverse_coverage.find_unlisted_source_tests(pekko, full_known) == []
 
-        # 意図的に 1 件抜くと、その 1 件だけが検出される（fixture-context 記法も含む）
-        omitted_known = {scala_test, scala_fixture_ctx, retired_test}
+        # 意図的に 1 件抜くと、その 1 件だけが検出される（fixture-context・文字列内 /* も含む）
+        omitted_known = {scala_test, scala_fixture_ctx, retired_test, string_slash_star}
         assert pekko_reverse_coverage.find_unlisted_source_tests(pekko, omitted_known) == [java_test]
 
-        omitted_fixture_ctx = {scala_test, java_test, retired_test}
+        omitted_fixture_ctx = {scala_test, java_test, retired_test, string_slash_star}
         assert pekko_reverse_coverage.find_unlisted_source_tests(pekko, omitted_fixture_ctx) == [scala_fixture_ctx]
+
+        omitted_string_comment = {scala_test, scala_fixture_ctx, java_test, retired_test}
+        assert pekko_reverse_coverage.find_unlisted_source_tests(pekko, omitted_string_comment) == [string_slash_star]
 
 
 def test_check_ledger_and_check_coverage_cli_behavior() -> None:
@@ -1023,6 +1031,14 @@ def test_check_ledger_and_check_coverage_cli_behavior() -> None:
         red_cov = run_with_env({}, "check-coverage", "--ledger", str(ledger_omitted), "--pekko", str(pekko))
         assert red_cov.returncode == 1, (red_cov.stdout, red_cov.stderr)
         assert java_test in red_cov.stderr, red_cov.stderr
+
+        # 明示指定した --modules に存在しないモジュールが含まれる場合は黙ってスキップせず失敗する
+        bad_mod = run_with_env(
+            {}, "check-coverage", "--ledger", str(ledger_full), "--pekko", str(pekko),
+            "--modules", "no-such-module",
+        )
+        assert bad_mod.returncode == 1, (bad_mod.stdout, bad_mod.stderr)
+        assert "no-such-module" in bad_mod.stderr, bad_mod.stderr
 
         red_ledger = run_with_env({}, "check-ledger", "--ledger", str(ledger_omitted), "--pekko", str(pekko))
         assert red_ledger.returncode == 1, (red_ledger.stdout, red_ledger.stderr)

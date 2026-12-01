@@ -290,8 +290,9 @@ def cmd_check_ledger(args) -> int:
                 print(f"  - {n['id']} ({n.get('status')})")
     import pekko_reverse_coverage
 
+    verifier = pekko_reverse_coverage.BaselineVerifier(baseline, source_tag, BaselineError)
     errors.extend(pekko_reverse_coverage.check_reverse_coverage(
-        args.ledger, nodes, pekko_root, baseline, source_tag, BaselineError, bool(args.pekko),
+        args.ledger, nodes, pekko_root, verifier, bool(args.pekko),
     ))
     if errors:
         print(f"違反 {len(errors)} 件:", file=sys.stderr)
