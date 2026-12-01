@@ -225,8 +225,7 @@ impl EventStream {
     };
     self.bus.unsubscribe_all(&subscriber);
     if self.debug {
-      let unsubscribing = format!("unsubscribing {} from all channels", subscriber.path());
-      self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &unsubscribing));
+      publish_unsubscribing_from_all_channels(&self.bus, &subscriber);
     }
     self.unregister_if_no_more_subscribed_channels(&subscriber);
     Ok(())
@@ -264,6 +263,10 @@ impl EventStream {
   /// and removes that subscriber from the stream. Creating it borrows
   /// the executor, as creating any function reference does; installing
   /// it and registering the subscribers already present do not.
+  ///
+  /// Following `EventStreamUnsubscriber.scala:60-64`, the record that names
+  /// the termination is published before the removal and the record of the
+  /// removal from all channels after it.
   fn make_unsubscriber_ref(&self) -> ActorRef {
     let bus = self.bus.clone();
     let debug = self.debug;
@@ -273,10 +276,13 @@ impl EventStream {
         return;
       };
       let target = terminated.target().clone();
+      if debug {
+        let unsubscribe = format!("unsubscribe {} from {LOG_SOURCE}, because it was terminated", target.path());
+        bus.publish(Debug::new(String::from(UNSUBSCRIBER_NAME), DEBUG_LOG_CLASS, &unsubscribe));
+      }
       bus.unsubscribe_all(&target);
       if debug {
-        let unsubscribing = format!("unsubscribing {} from all channels", target.path());
-        bus.publish(Debug::new(String::from(UNSUBSCRIBER_NAME), DEBUG_LOG_CLASS, &unsubscribing));
+        publish_unsubscribing_from_all_channels(&bus, &target);
       }
       if debug && !bus.has_subscriptions(&target) {
         let unwatching = format!("unwatching {}, since has no subscriptions", target.path());
@@ -508,6 +514,16 @@ impl EventStream {
     };
     self.notify_unsubscriber(unsubscriber, subscriber, false);
   }
+}
+
+/// Publishes the record that `subscriber` was unsubscribed from all channels.
+///
+/// Shared by [`EventStream::unsubscribe_all`] and the `Terminated` handler of the
+/// unsubscriber so both report the removal the same way, as `EventStream.scala`
+/// does for every full unsubscribe.
+fn publish_unsubscribing_from_all_channels(bus: &EventStreamBus, subscriber: &ActorRef) {
+  let unsubscribing = format!("unsubscribing {} from all channels", subscriber.path());
+  bus.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &unsubscribing));
 }
 
 /// The pieces the stream starts on request, besides its subscribers.
