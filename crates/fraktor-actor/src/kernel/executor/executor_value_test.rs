@@ -21,7 +21,93 @@ use std::sync::Mutex;
 use crate::adaptor::ChannelBoundary;
 use crate::adaptor::UnwindCatcher;
 use crate::kernel::actor::Actor;
+use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
+
+impl crate::kernel::executor::CellLocalState {
+  pub(crate) fn unlimited() -> Self {
+    Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
+  }
+}
+
+impl ActorCell {
+  pub(crate) fn stash(&self) -> &[(u64, Envelope)] {
+    &self.local.stash
+  }
+
+  pub(crate) fn stash_mut(&mut self) -> &mut Vec<(u64, Envelope)> {
+    &mut self.local.stash
+  }
+
+  pub(crate) fn system_stash(&self) -> &alloc::collections::VecDeque<SystemMessage> {
+    &self.system_stash
+  }
+}
+
+impl SharedTables {
+  pub(crate) fn actor_tree(&self) -> Arc<ActorTree> {
+    Arc::clone(&self.tree)
+  }
+
+  fn actor_count(&self) -> usize {
+    self.inner.with(|s| s.actors.len())
+  }
+
+  fn has_parent_entry(&self, parent: &ActorRef) -> bool {
+    self.inner.with(|s| s.parent_entry(parent).is_some())
+  }
+
+  fn with_parent_entry<R>(&self, parent: &ActorRef, f: impl FnOnce(&ParentEntry) -> R) -> Option<R> {
+    self.inner.with(|s| s.parent_entry(parent).map(f))
+  }
+
+  fn queued_to_dead_letters_by_ref(&self, target: &ActorRef) {
+    if let Some(mut cell) = self.take_cell(target) {
+      self.queued_to_dead_letters(&mut cell);
+      self.put_cell(cell);
+    }
+  }
+
+  fn capacities_of(&self, owner: &ActorRef) -> (CapacityLimit, CapacityLimit) {
+    self.with_cell(owner, ActorCell::capacities).unwrap_or((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
+  }
+
+  pub(crate) fn stash(&self, owner: ActorRef, delivery: u64, message: Message, sender: ActorRef) {
+    if let Err(error) = self.try_stash(owner, delivery, message, sender) {
+      panic!("{error}");
+    }
+  }
+
+  pub(crate) fn try_stash(
+    &self,
+    owner: ActorRef,
+    delivery: u64,
+    message: Message,
+    sender: ActorRef,
+  ) -> Result<(), StashOverflowException> {
+    self
+      .with_cell_mut(&owner, |cell| {
+        let (_, stash_capacity) = cell.capacities();
+        assert!(
+          cell.stash().last().is_none_or(|(last, _)| *last != delivery),
+          "Can't stash the same message more than once"
+        );
+        if !stash_capacity.allows(cell.stash().len()) {
+          return Err(StashOverflowException::new(stash_capacity.bound().unwrap_or(0)));
+        }
+        cell.stash_mut().push((delivery, Envelope::without_recipient(message, sender)));
+        Ok(())
+      })
+      .expect("only an actor with a cell stashes")
+  }
+
+  pub(crate) fn unstash_all(&self, owner: &ActorRef, death_watch: &mut DeathWatch) {
+    let Some((capacities, stash)) = self.with_cell_mut(owner, |cell| (cell.capacities(), cell.take_stash())) else {
+      return;
+    };
+    self.unstash_envelopes(owner, death_watch, capacities, stash);
+  }
+}
 
 std::thread_local! {
   static SYSTEM_SENDS: core::cell::RefCell<Option<Vec<(ActorRef, SystemMessage)>>> = const {
@@ -1119,21 +1205,23 @@ type DeadLetterLog = Arc<Mutex<Vec<(ActorRef, &'static str)>>>;
 /// A leftover reaches the dead letters handle wrapped in a `DeadLetter`
 /// that names its original sender and recipient, as the mailbox clean-up
 /// hands it over; the recorder reads the pair back out of the report.
-fn record_dead_letters(executor: &mut Executor) -> DeadLetterLog {
+fn record_dead_letters(executor: &Executor) -> (DeadLetterLog, EventStreamBus) {
+  let bus = EventStreamBus::new();
+  executor.set_dead_letter_bus(bus.downgrade());
   let delivered: DeadLetterLog = Arc::new(Mutex::new(Vec::new()));
   let inbox = delivered.clone();
   let recorded = executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
     let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
     inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
   });
-  executor.set_dead_letters_for_test(recorded);
-  delivered
+  bus.subscribe(Some(recorded), crate::kernel::event::EventClass::of::<crate::kernel::actor::DeadLetter>()).unwrap();
+  (delivered, bus)
 }
 
 #[test]
 fn a_stopped_actor_sends_its_stash_to_dead_letters_with_the_original_senders_in_order() {
-  let mut executor = death_watch_executor();
-  let delivered = record_dead_letters(&mut executor);
+  let executor = death_watch_executor();
+  let (delivered, _bus) = record_dead_letters(&executor);
   let stasher = executor.try_spawn_user(Props::new(|| StashEverything), None).unwrap();
   let first_sender = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let second_sender = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
@@ -1174,8 +1262,8 @@ impl Actor for TextRecorder {
 
 #[test]
 fn a_stash_returned_by_the_stop_hook_reaches_dead_letters_and_other_actors_keep_their_queue() {
-  let mut executor = death_watch_executor();
-  let delivered = record_dead_letters(&mut executor);
+  let executor = death_watch_executor();
+  let (delivered, _bus) = record_dead_letters(&executor);
   let stasher = executor.try_spawn_user(Props::new(|| UnstashOnStop), None).unwrap();
   let received = Arc::new(Mutex::new(Vec::new()));
   let other = executor
@@ -1223,9 +1311,9 @@ impl Actor for FailingRestartStasher {
 
 #[test]
 fn a_stash_returned_by_a_restart_whose_replacement_fails_reaches_dead_letters() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   executor.set_failure_catcher(Arc::new(UnwindCatcher));
-  let delivered = record_dead_letters(&mut executor);
+  let (delivered, _bus) = record_dead_letters(&executor);
   let stasher = executor.try_spawn_user(Props::new(|| FailingRestartStasher), None).unwrap();
   let sender = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   stasher.tell("a", sender.clone());
@@ -5925,7 +6013,7 @@ mod actor_creation_configuration {
       let user = executor.user_guardian.path();
       assert!(!executor.has_parent_entry(&parent));
       assert!(executor.manual.is_empty());
-      (executor.actor_count(), executor.tree.cell_child_count(&user))
+      (executor.actor_count(), executor.tree.children_of(&user).len())
     });
 
     let rejected_starts = Arc::new(Mutex::new(0));
@@ -5943,7 +6031,7 @@ mod actor_creation_configuration {
     Executor::lend(system.executor_for_test(), |executor| {
       let user = executor.user_guardian.path();
       assert!(!executor.has_parent_entry(&parent), "refusal registered the parent or reserved a child name");
-      assert_eq!(executor.tree.cell_child_count(&user), top_level_name_count, "refusal reserved a top-level name");
+      assert_eq!(executor.tree.children_of(&user).len(), top_level_name_count, "refusal reserved a top-level name");
       assert_no_actor_scheduled(executor, actor_count);
     });
 
@@ -6028,7 +6116,7 @@ mod actor_creation_configuration {
       let snapshot = |executor: &mut Executor| {
         let user = executor.user_guardian.path();
         (
-          executor.tree.cell_child_count(&user),
+          executor.tree.children_of(&user).len(),
           executor.has_parent_entry(&parent),
           executor.children_of(&parent).len(),
           executor.actor_count(),
@@ -6578,6 +6666,53 @@ mod stage4c2_tests {
     drop(actor);
 
     assert!(weak_mailbox.upgrade().is_none(), "terminated actor's mailbox must be released without reference cycles");
+  }
+
+  #[test]
+  fn get_single_child_prefers_cell_child_over_same_named_function_ref() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    executor.run_until_idle();
+
+    let fn_ref = executor.add_function_ref(&parent, |_, _| {});
+    let shared_name = fn_ref.path().name().to_string();
+    let tree = executor.actor_tree();
+    assert_eq!(tree.get_single_child(&parent.path(), &shared_name), Some(fn_ref.as_actor_ref()));
+
+    // Insert a cell child with the exact same name after the function ref:
+    // Pekko's getSingleChild always prefers the cell child over the function ref.
+    let cell_child =
+      executor.spawn_child(&parent, Props::empty(), Some(&shared_name), SupervisorStrategy::default_strategy());
+    assert_eq!(tree.get_single_child(&parent.path(), &shared_name), Some(cell_child));
+  }
+
+  #[test]
+  fn concurrent_named_child_spawns_reserve_name_atomically() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    executor.run_until_idle();
+
+    let shared = Arc::clone(&executor.shared);
+    let barrier = std::sync::Barrier::new(4);
+    let outcomes: Vec<Result<ActorRef, ActorCreationError>> = std::thread::scope(|scope| {
+      let mut handles = Vec::new();
+      for _ in 0..4 {
+        let shared = Arc::clone(&shared);
+        let parent = parent.clone();
+        let barrier = &barrier;
+        handles.push(scope.spawn(move || {
+          barrier.wait();
+          shared.spawn_named_child(&parent, Props::empty(), "contested")
+        }));
+      }
+      handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let successes = outcomes.iter().filter(|r| r.is_ok()).count();
+    let name_taken = outcomes.iter().filter(|r| matches!(r, Err(ActorCreationError::InvalidName(_)))).count();
+    assert_eq!(successes, 1, "exactly one concurrent spawn must win the child name: {outcomes:?}");
+    assert_eq!(name_taken, 3, "every losing spawn must fail with InvalidActorNameException: {outcomes:?}");
+    assert_eq!(executor.actor_tree().children_of(&parent.path()).len(), 1);
   }
 
   struct FnActor<F>(F);

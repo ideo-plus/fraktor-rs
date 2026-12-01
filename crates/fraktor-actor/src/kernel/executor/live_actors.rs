@@ -75,6 +75,32 @@ impl ActorTree {
     drop(replaced);
   }
 
+  /// Atomically reserves `name` among cell-backed children of `parent_path`
+  /// and inserts `actor` into both path lookup and the parent's child list.
+  ///
+  /// Returns `Err(actor)` without modifying the tree if a cell child with
+  /// `name` already exists under `parent_path`.
+  pub(crate) fn try_insert_cell(&self, parent_path: &ActorPath, name: String, actor: ActorRef) -> Result<(), ActorRef> {
+    let full_key = actor.path().to_string();
+    let parent_key = parent_path.to_string();
+    let outcome = self.state.with(|state| {
+      let list = state.children.entry(parent_key).or_default();
+      if list.iter().any(|entry| entry.kind == ChildKind::Cell && entry.name == name) {
+        return Err(actor);
+      }
+      let replaced = state.by_path.insert(full_key, actor.clone());
+      list.push(TreeChild { name, actor, kind: ChildKind::Cell });
+      Ok(replaced)
+    });
+    match outcome {
+      | Ok(replaced) => {
+        drop(replaced);
+        Ok(())
+      },
+      | Err(actor) => Err(actor),
+    }
+  }
+
   /// Removes `actor` from exact path lookup when its mailbox closes, keeping
   /// its child name reserved until the parent handles its termination.
   pub(crate) fn remove_from_lookup(&self, actor: &ActorRef) {
@@ -154,8 +180,8 @@ impl ActorTree {
     })
   }
 
-  /// Returns the child of `parent_path` named `name`, matching either a cell
-  /// child or a function reference (Pekko's `getSingleChild`).
+  /// Returns the child of `parent_path` named `name`, matching a cell child
+  /// first and falling back to a function reference (Pekko's `getSingleChild`).
   #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn get_single_child(&self, parent_path: &ActorPath, name: &str) -> Option<ActorRef> {
     let parent_key = parent_path.to_string();
@@ -163,7 +189,12 @@ impl ActorTree {
       state
         .children
         .get(&parent_key)
-        .and_then(|list| list.iter().find(|entry| entry.name == name))
+        .and_then(|list| {
+          list
+            .iter()
+            .find(|entry| entry.kind == ChildKind::Cell && entry.name == name)
+            .or_else(|| list.iter().find(|entry| entry.kind == ChildKind::FunctionRef && entry.name == name))
+        })
         .map(|entry| entry.actor.clone())
     })
   }
@@ -191,16 +222,6 @@ impl ActorTree {
         .children
         .get(&parent_key)
         .is_some_and(|list| list.iter().any(|entry| entry.kind == ChildKind::Cell && entry.name == name))
-    })
-  }
-
-  /// Returns the number of cell children currently registered under
-  /// `parent_path`.
-  #[cfg(test)]
-  pub(crate) fn cell_child_count(&self, parent_path: &ActorPath) -> usize {
-    let parent_key = parent_path.to_string();
-    self.state.with(|state| {
-      state.children.get(&parent_key).map_or(0, |list| list.iter().filter(|e| e.kind == ChildKind::Cell).count())
     })
   }
 

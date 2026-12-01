@@ -74,8 +74,6 @@ use crate::kernel::{
 };
 
 #[cfg(test)]
-use crate::kernel::actor::StashOverflowException;
-#[cfg(test)]
 #[path = "executor_value_test.rs"]
 mod tests;
 
@@ -694,8 +692,6 @@ struct ExecutorState {
   sync_frame_target: Option<ActorKey>,
   #[cfg(feature = "test-support")]
   sync_frame_stopped: bool,
-  #[cfg(test)]
-  dead_letters_override: Option<ActorRef>,
 }
 
 impl ExecutorState {
@@ -962,8 +958,6 @@ impl Executor {
       sync_frame_target: None,
       #[cfg(feature = "test-support")]
       sync_frame_stopped: false,
-      #[cfg(test)]
-      dead_letters_override: None,
     };
     let shared = Arc::new(SharedTables {
       boundary,
@@ -995,12 +989,6 @@ impl Executor {
 }
 
 impl SharedTables {
-  /// Returns the shared actor tree of this system.
-  #[cfg(test)]
-  pub(crate) fn actor_tree(&self) -> Arc<ActorTree> {
-    Arc::clone(&self.tree)
-  }
-
   /// Returns a cloned strong handle to `SharedTables` from its weak self slot.
   fn self_shared(&self) -> Weak<SharedTables> {
     self.inner.with(|s| s.self_shared.clone())
@@ -1328,40 +1316,7 @@ impl SharedTables {
 
   /// Returns the handle that absorbs messages which no actor takes.
   pub(crate) fn dead_letters(&self) -> ActorRef {
-    #[cfg(test)]
-    if let Some(override_ref) = self.inner.with(|s| s.dead_letters_override.clone()) {
-      return override_ref;
-    }
     self.dead_letters.as_ref().clone()
-  }
-
-  #[cfg(test)]
-  fn set_dead_letters_for_test(&self, reference: ActorRef) {
-    let old = self.inner.with(|s| s.dead_letters_override.replace(reference));
-    drop(old);
-  }
-
-  #[cfg(test)]
-  fn actor_count(&self) -> usize {
-    self.inner.with(|s| s.actors.len())
-  }
-
-  #[cfg(test)]
-  fn has_parent_entry(&self, parent: &ActorRef) -> bool {
-    self.inner.with(|s| s.parent_entry(parent).is_some())
-  }
-
-  #[cfg(test)]
-  fn with_parent_entry<R>(&self, parent: &ActorRef, f: impl FnOnce(&ParentEntry) -> R) -> Option<R> {
-    self.inner.with(|s| s.parent_entry(parent).map(f))
-  }
-
-  #[cfg(test)]
-  fn queued_to_dead_letters_by_ref(&self, target: &ActorRef) {
-    if let Some(mut cell) = self.take_cell(target) {
-      self.queued_to_dead_letters(&mut cell);
-      self.put_cell(cell);
-    }
   }
 
   /// Returns a non-owning handle to the dead letters handle of the system,
@@ -2407,11 +2362,6 @@ impl SharedTables {
 
   /// Returns the (mailbox, stash) capacities resolved for `owner` when
   /// it was spawned, both unlimited when no definition applied.
-  #[cfg(test)]
-  fn capacities_of(&self, owner: &ActorRef) -> (CapacityLimit, CapacityLimit) {
-    self.with_cell(owner, ActorCell::capacities).unwrap_or((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
-  }
-
   /// Publishes a [`DeadLetter`] for `message` on the event stream and
   /// hands the message to the dead letters handle.
   fn publish_dead_letter(&self, message: Message, sender: ActorRef, recipient: &ActorRef) {
@@ -2459,7 +2409,7 @@ impl SharedTables {
       },
       | None => props,
     };
-    Ok(self.spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false, kind))
+    self.try_spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false, kind, name.is_some())
   }
 
   /// Starts an actor below `parent`, using `name` when one is given.
@@ -2505,6 +2455,22 @@ impl SharedTables {
     strategy_inherited: bool,
     kind: ActorRefKind,
   ) -> ActorRef {
+    self
+      .try_spawn_at(props, path, parent, strategy, strategy_inherited, kind, false)
+      .expect("anonymous spawn cannot conflict on child name")
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn try_spawn_at(
+    &self,
+    props: Props,
+    path: ActorPath,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    strategy_inherited: bool,
+    kind: ActorRefKind,
+    require_unique_name: bool,
+  ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
     let capacities = self.inner.with(|s| match &s.dispatch_settings {
       | Some(settings) => match settings.resolve_capacities(props.dispatcher(), props.mailbox()) {
@@ -2538,7 +2504,26 @@ impl SharedTables {
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy.clone(), capacities);
     mailbox.put_back_cell(Box::new(cell));
     let entry = ActorEntry { self_ref: self_ref.clone(), mailbox: Arc::clone(&mailbox), supervision: None };
-    let parent_mailbox = self.inner.with(|s| {
+    if require_unique_name {
+      if self.tree.try_insert_cell(&parent_path, label.clone(), self_ref.clone()).is_err() {
+        return Err(InvalidActorNameException::name_taken(&label).into());
+      }
+    } else {
+      self.tree.insert_cell(&parent_path, label.clone(), self_ref.clone());
+    }
+    let commit_result = self.inner.with(|s| {
+      if require_unique_name {
+        if let Some(parent_ref) = parent.as_ref() {
+          if let Some(parent_entry) = s.parent_entry(parent_ref) {
+            if parent_entry.is_terminating() {
+              s.hook_child_creation_refused = true;
+              return Err(IllegalStateException::terminating());
+            }
+          }
+        } else if s.user_guardian_down {
+          return Err(IllegalStateException::terminating());
+        }
+      }
       if let Some(parent_ref) = parent.as_ref() {
         if s.parent_entry(parent_ref).is_none() {
           s.insert_parent_entry(ParentEntry::new(parent_ref.clone(), strategy.clone()));
@@ -2554,9 +2539,15 @@ impl SharedTables {
         }
       }
       s.actors.insert(self_ref.key(), entry);
-      parent.as_ref().and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox)))
+      Ok(parent.as_ref().and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox))))
     });
-    self.tree.insert_cell(&parent_path, label, self_ref.clone());
+    let parent_mailbox = match commit_result {
+      | Ok(parent_mailbox) => parent_mailbox,
+      | Err(error) => {
+        self.tree.remove_cell(&parent_path, &self_ref);
+        return Err(error.into());
+      },
+    };
     Mailbox::system_send(&mailbox, SystemMessage::Create).ok();
     if let Some(parent_mailbox) = parent_mailbox {
       let inherited = parent_mailbox.suspend_count();
@@ -2564,7 +2555,7 @@ impl SharedTables {
         Mailbox::system_send(&mailbox, SystemMessage::Suspend).ok();
       }
     }
-    self_ref
+    Ok(self_ref)
   }
 
   /// Records the strategy `parent` applies to the children it starts.
@@ -2643,7 +2634,9 @@ impl SharedTables {
     if !configuration_checked {
       self.verify_configuration(&props, &parent.path().with_child(name), false)?;
     }
-    Ok(self.spawn_child_with_origin(parent, props, Some(name), strategy, strategy_inherited))
+    self.require_restart_clock(&strategy);
+    let path = parent.path().with_child(name);
+    self.try_spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child, true)
   }
 
   /// Starts a child for a caller that only holds a non-owning handle and
@@ -2750,8 +2743,15 @@ impl SharedTables {
       self.verify_configuration(&props, &path, false)?;
       handle.set_dispatcher_kind(dispatcher_kind);
       handle.set_dead_letters(self.dead_letters());
-      let child =
-        self.spawn_at(props, path, None, SupervisorStrategy::default_strategy(), false, ActorRefKind::TestActor);
+      let child = self.try_spawn_at(
+        props,
+        path,
+        None,
+        SupervisorStrategy::default_strategy(),
+        false,
+        ActorRefKind::TestActor,
+        name.is_some(),
+      )?;
       self.attach_test_handle(&child, handle);
       return Ok(child);
     }
@@ -2819,7 +2819,15 @@ impl SharedTables {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    let child = self.spawn_at(props, path, Some(parent.clone()), strategy, inherited, ActorRefKind::TestActor);
+    let child = self.try_spawn_at(
+      props,
+      path,
+      Some(parent.clone()),
+      strategy,
+      inherited,
+      ActorRefKind::TestActor,
+      name.is_some(),
+    )?;
     self.attach_test_handle(&child, handle);
     Ok(child)
   }
@@ -3460,40 +3468,6 @@ impl SharedTables {
     }
   }
 
-  /// Puts `message` from `sender`, handled in `delivery`, aside in `owner`'s
-  /// cell stash (used by kernel unit tests).
-  #[cfg(test)]
-  pub(crate) fn stash(&self, owner: ActorRef, delivery: u64, message: Message, sender: ActorRef) {
-    if let Err(error) = self.try_stash(owner, delivery, message, sender) {
-      panic!("{error}");
-    }
-  }
-
-  /// Puts `message` aside in `owner`'s cell stash (used by kernel unit tests).
-  #[cfg(test)]
-  pub(crate) fn try_stash(
-    &self,
-    owner: ActorRef,
-    delivery: u64,
-    message: Message,
-    sender: ActorRef,
-  ) -> Result<(), StashOverflowException> {
-    self
-      .with_cell_mut(&owner, |cell| {
-        let (_, stash_capacity) = cell.capacities();
-        assert!(
-          cell.stash().last().is_none_or(|(last, _)| *last != delivery),
-          "Can't stash the same message more than once"
-        );
-        if !stash_capacity.allows(cell.stash().len()) {
-          return Err(StashOverflowException::new(stash_capacity.bound().unwrap_or(0)));
-        }
-        cell.stash_mut().push((delivery, Envelope::without_recipient(message, sender)));
-        Ok(())
-      })
-      .expect("only an actor with a cell stashes")
-  }
-
   /// Publishes every envelope in `envelopes` as a dead letter for
   /// `recipient`, preserving each envelope's original sender.
   fn publish_envelopes_to_dead_letters(&self, envelopes: impl IntoIterator<Item = Envelope>, recipient: &ActorRef) {
@@ -3590,16 +3564,6 @@ impl SharedTables {
       }
     }
     self.publish_envelopes_to_dead_letters(refused, owner);
-  }
-
-  /// Returns `owner`'s stash to the front of its mailbox queue (used by kernel
-  /// unit tests).
-  #[cfg(test)]
-  pub(crate) fn unstash_all(&self, owner: &ActorRef, death_watch: &mut DeathWatch) {
-    let Some((capacities, stash)) = self.with_cell_mut(owner, |cell| (cell.capacities(), cell.take_stash())) else {
-      return;
-    };
-    self.unstash_envelopes(owner, death_watch, capacities, stash);
   }
 
   /// Returns `cell`'s stash to the front of its mailbox queue.

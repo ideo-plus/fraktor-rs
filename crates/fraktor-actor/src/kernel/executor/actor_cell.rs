@@ -53,11 +53,6 @@ impl CellLocalState {
   pub(crate) fn new(capacities: (CapacityLimit, CapacityLimit)) -> Self {
     Self { death_watch: DeathWatch::new(), stash: Vec::new(), capacities, deferred_replies: Vec::new() }
   }
-
-  #[cfg(test)]
-  pub(crate) fn unlimited() -> Self {
-    Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
-  }
 }
 
 /// The key of one watched actor: its identifier, generation, and the address
@@ -190,9 +185,9 @@ pub(crate) struct ActorCell {
   failed_message: Option<FailedMessage>,
   /// Per-actor mutable state lent to `ActorContext` (DeathWatch, stash,
   /// capacities, and deferred stop-and-reply messages).
-  local: CellLocalState,
+  pub(crate) local: CellLocalState,
   /// System messages set aside while suspended or waiting for children.
-  system_stash: VecDeque<SystemMessage>,
+  pub(crate) system_stash: VecDeque<SystemMessage>,
   /// The child whose failure this actor's recorded failure answers for, or
   /// the actor itself for its own failure.
   perpetrator: Option<ActorRef>,
@@ -319,18 +314,6 @@ impl ActorCell {
     self.local.capacities
   }
 
-  /// Returns the stashed envelopes of this cell.
-  #[cfg(test)]
-  pub(crate) fn stash(&self) -> &[(u64, Envelope)] {
-    &self.local.stash
-  }
-
-  /// Returns the stashed envelopes of this cell to change.
-  #[cfg(test)]
-  pub(crate) fn stash_mut(&mut self) -> &mut Vec<(u64, Envelope)> {
-    &mut self.local.stash
-  }
-
   /// Takes every stashed envelope out of this cell.
   pub(crate) fn take_stash(&mut self) -> Vec<(u64, Envelope)> {
     core::mem::take(&mut self.local.stash)
@@ -344,12 +327,6 @@ impl ActorCell {
   /// Takes every deferred reply out of this cell.
   pub(crate) fn take_deferred_replies(&mut self) -> Vec<DeferredReply> {
     core::mem::take(&mut self.local.deferred_replies)
-  }
-
-  /// Returns the stashed system messages of this cell.
-  #[cfg(test)]
-  pub(crate) fn system_stash(&self) -> &VecDeque<SystemMessage> {
-    &self.system_stash
   }
 
   /// Appends a system message to this cell's system stash.
