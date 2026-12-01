@@ -456,6 +456,12 @@ impl<'a> ActorContext<'a> {
     self.executor.publish_warning(&source, message);
   }
 
+  /// Returns the time source a handler reads to record when it asked
+  /// for a timer, so the deadline counts from the call.
+  pub(crate) fn fsm_clock_source(&self) -> crate::kernel::executor::FsmClockSource {
+    self.executor.fsm_clock_source()
+  }
+
   /// Returns the tick duration of the system's scheduler.
   ///
   /// The timers this actor arms are measured against it, as Pekko's
@@ -463,22 +469,19 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn scheduler_tick_duration(&self) -> core::time::Duration {
     self.executor.scheduler_tick_duration()
   }
-
   /// Registers a named FSM timer of this actor with the executor.
+  ///
+  /// The request carries the monotonic time the handler asked for the
+  /// timer, when it recorded it: the deadline counts from there.
   ///
   /// Returns the registration failure (a system with no monotonic
   /// clock) to the caller instead of panicking on it.
   pub(crate) fn schedule_fsm_named_timer(
     &mut self,
     name: &str,
-    generation: u64,
-    mode: crate::kernel::actor::FsmTimerMode,
-    message: Message,
-    delay: core::time::Duration,
-    instance_id: u64,
+    request: crate::kernel::executor::FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
-    let request = crate::kernel::executor::FsmTimerRequest { mode, message, delay, instance_id, generation };
     self.executor.schedule_fsm_named_timer(key, name, request)
   }
 
