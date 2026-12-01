@@ -229,6 +229,78 @@ def _candidate_passing(crate: str, target: dict):
     return passing
 
 
+def _approved_counts(cases, prefix):
+    """Return (approved counts, rejection detail) for excluded and not_built."""
+    counts = {}
+    for kind in ("excluded", "not_built"):
+        names, valid = ledger_case_check._approved_names(cases.get(kind), kind)
+        if not valid:
+            return None, prefix + f"cases.{kind} has an unapproved or duplicate record"
+        counts[kind] = len(names)
+    return counts, None
+
+
+def _completion_payload(verified, passing):
+    return {"node": verified["node"], "source_tag": verified["tag"],
+            "source_commit": verified["commit"], "total": verified["total"],
+            "ported": verified["ported"], "passing": passing}
+
+
+def _green_completion(crate, target, cases, verified, prefix):
+    """Judge a green row from its stored counts and this run's evidence."""
+    ported = verified["ported"]
+    stored = (cases.get("total"), cases.get("ported"), cases.get("passing"))
+    if stored != (verified["total"], ported, ported):
+        return "rejected", (prefix + f"stored counts {stored} do not match the verified "
+                                     f"completion (total={verified['total']}, ported={ported}, "
+                                     f"passing={ported})")
+    try:
+        evidence = _candidate_passing(crate, target)
+    except CandidateRejected as error:
+        return "rejected", str(error)
+    if evidence != ported:
+        return "ordinary", prefix + "the target tests do not supply the passing evidence"
+    return "ok", _completion_payload(verified, ported)
+
+
+def _saved_result_passing(crate, target, verified, prefix):
+    """Return (kind, payload) for the saved already-green result, or ("none", None)."""
+    result_path = Path(".takt/already-green-result.json")
+    if not result_path.is_file():
+        return "none", None
+    try:
+        saved = json.loads(result_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "none", None
+    if not (isinstance(saved, dict) and saved.get("classification") == "already_green"):
+        return "none", None
+    mismatches = []
+    if saved.get("node") != verified["node"]:
+        mismatches.append(f"node is {saved.get('node')}")
+    if saved.get("source_tag") != verified["tag"]:
+        mismatches.append(f"source_tag is {saved.get('source_tag')}")
+    if saved.get("source_commit") != verified["commit"]:
+        mismatches.append(f"source_commit is {saved.get('source_commit')}")
+    if saved.get("original_cases") != verified["total"]:
+        mismatches.append(f"original_cases is {saved.get('original_cases')}, not {verified['total']}")
+    if mismatches:
+        return "rejected", prefix + "the already-green result does not match this row: " \
+            + "; ".join(mismatches)
+    saved_passing = saved.get("passed")
+    if not isinstance(saved_passing, int):
+        return "rejected", prefix + "the already-green result has no passing count"
+    try:
+        current = _candidate_passing(crate, target)
+    except CandidateRejected as error:
+        return "rejected", str(error)
+    if current is None:
+        return "ordinary", prefix + "the target tests do not supply the passing evidence"
+    if current != saved_passing:
+        return "rejected", prefix + "the already-green result does not match this run: " \
+            + f"passed is {saved_passing}, not {current}"
+    return "ok", current
+
+
 def completion_for_single(crate: str, target: dict):
     """Judge one response or ledger-fallback row as a mixed completion.
 
@@ -236,7 +308,6 @@ def completion_for_single(crate: str, target: dict):
     contradiction, or ("ordinary", detail) when the target tests do not
     supply the passing evidence. Nothing is written to the ledger.
     """
-    import ledger_case_check
     import pekko_baseline
 
     node_id = target.get("id")
@@ -258,58 +329,17 @@ def completion_for_single(crate: str, target: dict):
     overlap_errors = category_overlap_errors(cases, prefix)
     if overlap_errors:
         return "rejected", "; ".join(overlap_errors)
-    approved_counts = {}
-    for kind in ("excluded", "not_built"):
-        names, valid = ledger_case_check._approved_names(cases.get(kind), kind)
-        if not valid:
-            return "rejected", prefix + f"cases.{kind} has an unapproved or duplicate record"
-        approved_counts[kind] = len(names)
+    approved_counts, approval_error = _approved_counts(cases, prefix)
+    if approval_error is not None:
+        return "rejected", approval_error
+    verified = {"node": node_id, "tag": tag, "commit": baseline.commit,
+                "total": total, "ported": ported}
     if target.get("status") == "green":
-        stored = (cases.get("total"), cases.get("ported"), cases.get("passing"))
-        if stored != (total, ported, ported):
-            return "rejected", (prefix + f"stored counts {stored} do not match the verified "
-                                         f"completion (total={total}, ported={ported}, passing={ported})")
-        try:
-            evidence = _candidate_passing(crate, target)
-        except CandidateRejected as error:
-            return "rejected", str(error)
-        if evidence != ported:
-            return "ordinary", prefix + "the target tests do not supply the passing evidence"
-        return "ok", {"node": node_id, "source_tag": tag, "source_commit": baseline.commit,
-                      "total": total, "ported": ported, "passing": ported}
-    passing = None
-    result_path = Path(".takt/already-green-result.json")
-    if result_path.is_file():
-        try:
-            saved = json.loads(result_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            saved = None
-        if isinstance(saved, dict) and saved.get("classification") == "already_green":
-            mismatches = []
-            if saved.get("node") != node_id:
-                mismatches.append(f"node is {saved.get('node')}")
-            if saved.get("source_tag") != tag:
-                mismatches.append(f"source_tag is {saved.get('source_tag')}")
-            if saved.get("source_commit") != baseline.commit:
-                mismatches.append(f"source_commit is {saved.get('source_commit')}")
-            if saved.get("original_cases") != total:
-                mismatches.append(f"original_cases is {saved.get('original_cases')}, not {total}")
-            if mismatches:
-                return "rejected", prefix + "the already-green result does not match this row: " \
-                    + "; ".join(mismatches)
-            saved_passing = saved.get("passed")
-            if not isinstance(saved_passing, int):
-                return "rejected", prefix + "the already-green result has no passing count"
-            try:
-                current = _candidate_passing(crate, target)
-            except CandidateRejected as error:
-                return "rejected", str(error)
-            if current is None:
-                return "ordinary", prefix + "the target tests do not supply the passing evidence"
-            if current != saved_passing:
-                return "rejected", prefix + "the already-green result does not match this run: " \
-                    + f"passed is {saved_passing}, not {current}"
-            passing = current
+        return _green_completion(crate, target, cases, verified, prefix)
+    kind, payload = _saved_result_passing(crate, target, verified, prefix)
+    if kind in ("rejected", "ordinary"):
+        return kind, payload
+    passing = payload
     if passing is None:
         try:
             passing = _candidate_passing(crate, target)
@@ -324,7 +354,6 @@ def completion_for_single(crate: str, target: dict):
                                      f"passing={passing}) do not satisfy total == ported + approved "
                                      f"excluded ({approved_counts['excluded']}) + approved "
                                      f"not_built ({approved_counts['not_built']}) with passing == ported")
-    return "ok", {"node": node_id, "source_tag": tag, "source_commit": baseline.commit,
-                  "total": total, "ported": ported, "passing": passing}
+    return "ok", _completion_payload(verified, passing)
 
 
