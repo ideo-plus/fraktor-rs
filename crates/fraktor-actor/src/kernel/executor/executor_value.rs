@@ -1000,10 +1000,15 @@ impl Executor {
       #[cfg(feature = "test-support")]
       sync_frame_stopped: false,
     };
+    let tree = Arc::new(ActorTree::new(&SpinLockFactory));
+    tree.insert_guardian(None, None, root_guardian.clone());
+    tree.insert_guardian(Some(&root), Some(String::from("user")), user_guardian.clone());
+    tree.insert_guardian(Some(&root), Some(String::from("system")), system_guardian.clone());
+    tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
       boundary,
       manual,
-      tree: Arc::new(ActorTree::new(&SpinLockFactory)),
+      tree,
       arrivals,
       root,
       event_sink: Arc::new(spin::Mutex::new(None)),
@@ -1484,7 +1489,13 @@ impl SharedTables {
   /// (which carries envelopes addressed to it), so it never borrows the
   /// executor when it sends.
   pub(crate) fn actor_selection(&self, path: ActorPath) -> ActorSelection {
-    ActorSelection::new(self.boundary.clone(), self.dead_letters.as_ref().clone(), path, Arc::downgrade(&self.tree))
+    ActorSelection::new(
+      self.boundary.clone(),
+      self.dead_letters.as_ref().clone(),
+      self.root_guardian.clone(),
+      path,
+      Arc::downgrade(&self.tree),
+    )
   }
 
   /// Starts the dead letter listener with `settings` and returns its
@@ -2209,12 +2220,7 @@ impl SharedTables {
 
   /// Verifies the configuration of a creation at `path`, in Pekko's
   /// order: the dispatcher, then the mailbox.
-  fn verify_configuration(
-    &self,
-    props: &Props,
-    path: &ActorPath,
-    system_router_head: bool,
-  ) -> Result<(), ConfigurationException> {
+  fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
     self.inner.with(|s| {
       let routee = props.dispatcher();
       let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
@@ -2245,22 +2251,16 @@ impl SharedTables {
             },
           }
           let head = router.router_dispatcher.as_deref();
-          let head_dispatcher = Self::effective_dispatcher(head);
-          let head_lookup = if system_router_head {
-            Self::lookup_dispatcher_in(s, head)
-          } else {
-            Self::resolve_dispatcher_id_in(s, head_dispatcher)
-          };
-          let resolved_head = match head_lookup {
+          let resolved_head = match Self::lookup_dispatcher_in(s, head) {
             | DispatcherLookup::Configured(resolved) => resolved,
             | DispatcherLookup::Undefined => {
-              let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
               return Err(ConfigurationException::new(alloc::format!(
                 "Dispatcher [{head_name}] not configured for router of {path}"
               )));
             },
             | DispatcherLookup::Broken(error) => {
-              let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
               return Err(Self::configuration_problem(path, head_name, mailbox_name, error.to_string()));
             },
           };
@@ -2498,7 +2498,7 @@ impl SharedTables {
     if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
-    self.verify_configuration(&props, &path, true)?;
+    self.verify_configuration(&props, &path)?;
     if props.router().is_some() {
       return self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), false, name.is_some());
     }
@@ -2524,11 +2524,14 @@ impl SharedTables {
     assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
     self.assert_running();
     let path = parent.path().with_child("$generated");
-    self.verify_configuration(&props, &path, false).unwrap_or_else(|error| panic!("{error}"));
+    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
     self.spawn_child_with_origin(parent, props, name, strategy, false)
   }
 
   /// Starts a child, recording whether its strategy is inherited from `parent`.
+  ///
+  /// A router child starts only its minimal head, built the same way
+  /// [`try_spawn_user`](Self::try_spawn_user) builds a top-level one.
   fn spawn_child_with_origin(
     &self,
     parent: &ActorRef,
@@ -2562,11 +2565,7 @@ impl SharedTables {
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
-    let head_dispatcher = match (&parent, router_config.router_dispatcher.as_deref()) {
-      | (Some(_), Some("")) => props.dispatcher().unwrap_or(DEFAULT_DISPATCHER_ID),
-      | (_, Some(name)) => name,
-      | (_, None) => DEFAULT_DISPATCHER_ID,
-    };
+    let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let head_props = Props::new(|| RouterHeadActor { routed: None }).with_dispatcher(head_dispatcher);
       return self.try_spawn_at(
@@ -2864,7 +2863,7 @@ impl SharedTables {
       return Err(InvalidActorNameException::name_taken(name).into());
     }
     if !configuration_checked {
-      self.verify_configuration(&props, &parent.path().with_child(name), false)?;
+      self.verify_configuration(&props, &parent.path().with_child(name))?;
     }
     self.require_restart_clock(&strategy);
     let path = parent.path().with_child(name);
@@ -2930,11 +2929,11 @@ impl SharedTables {
     }
     let child = match name {
       | Some(name) => {
-        self.verify_configuration(&props, &parent.path().with_child(name), false)?;
+        self.verify_configuration(&props, &parent.path().with_child(name))?;
         self.spawn_named_child_with_strategy(parent, props, name, strategy)?
       },
       | None => {
-        self.verify_configuration(&props, &parent.path().with_child("$generated"), false)?;
+        self.verify_configuration(&props, &parent.path().with_child("$generated"))?;
         self.spawn_child_with_origin(parent, props, None, strategy, false)
       },
     };
@@ -2975,7 +2974,7 @@ impl SharedTables {
       if name.is_some() && self.tree.has_child_name(&self.user_guardian.path(), &label) {
         return Err(InvalidActorNameException::name_taken(&label).into());
       }
-      self.verify_configuration(&props, &path, false)?;
+      self.verify_configuration(&props, &path)?;
       handle.set_dispatcher_kind(dispatcher_kind);
       handle.set_dead_letters(self.dead_letters());
       let child = self.try_spawn_at(
@@ -3046,7 +3045,7 @@ impl SharedTables {
       | Some(name) => parent.path().with_child(name),
       | None => parent.path().with_child("$generated"),
     };
-    self.verify_configuration(&props, &path, false)?;
+    self.verify_configuration(&props, &path)?;
     handle.set_dispatcher_kind(dispatcher_kind);
     handle.set_dead_letters(self.dead_letters());
     let label = match name {
@@ -5004,22 +5003,13 @@ impl SharedTables {
     assert!(!self.is_terminated(), "{TERMINATED_MESSAGE}");
   }
 
-  /// Delivers the message a selection envelope carries, resolving its path now.
-  fn deliver_selection(&self, path: &ActorPath, message: Message, sender: ActorRef) {
-    if let Some(target) = self.inner.with(|s| s.function_refs.iter().find(|r| r.has_path(path)).cloned()) {
-      self.send(sender, &target, message);
+  /// Routes an unresolved selection envelope through the dead letter rules.
+  fn deliver_selection(&self, selection: ActorSelectionMessage) {
+    if selection.wildcard_fan_out() {
       return;
     }
-    if let Some(guardian) = self.guardian_for_path(path) {
-      if self.handle_guardian_message(&guardian, message.clone(), sender.clone()) {
-        return;
-      }
-      let dead_letters = self.dead_letters.as_ref().clone();
-      self.publish_unhandled(message, dead_letters, guardian);
-      return;
-    }
-    let empty = next_actor_ref(path.clone(), self.boundary.clone());
-    self.dead_letters_shared.route_unresolved(message, sender, empty);
+    let empty = next_actor_ref(selection.unresolved_path(), self.boundary.clone());
+    self.dead_letters_shared.route_unresolved(selection.message().clone(), selection.sender().clone(), empty);
   }
 
   /// Returns whether `target` can still be watched for its end.
@@ -5145,8 +5135,7 @@ impl SharedTables {
       return self.take_unsubscriber_notice(recipient, message, sender);
     }
     if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
-      let selection = selection.clone();
-      self.deliver_selection(selection.path(), selection.message().clone(), selection.sender().clone());
+      self.deliver_selection(selection.clone());
       return true;
     }
     if let Some(mailbox) = self.mailbox_of(&recipient).filter(|mailbox| mailbox.has_cell()) {
@@ -5211,7 +5200,16 @@ impl SharedTables {
     }
   }
 
-  /// Handles the `Failed` of a child in the run of `cell`, its parent.
+  /// Handles the `Failed` of a child in the run of `cell`, its parent
+  /// (Pekko's `handleFailure`).
+  ///
+  /// A failure of a child that is no longer in the table, under the same
+  /// identifier and generation, is dropped. The strategy is chosen and its
+  /// decider run under the catcher, the failure is published for the chosen
+  /// directive, and the directive is applied: a restart sends the child a
+  /// `Recreate`, a stop sends it a `Terminate`, a resume sends it a `Resume`
+  /// with the failure's cause, and a decider panic publishes the failure and
+  /// fails the parent in this run, with the child as the perpetrator.
   fn handle_failed(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
     cell.set_failed_message(Some(FailedMessage {
@@ -5221,14 +5219,15 @@ impl SharedTables {
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
     }
-    self.publish_supervision_failure(&failure);
     let inputs = self.decision_inputs(&self_ref, &failure, cell.parent().is_some());
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
+        self.log_supervision_failure(&failure, directive);
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&self_ref), None, &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type } => {
+        self.publish_supervision_failure(&failure);
         let perpetrator = failure.child.clone();
         let own_failure = Failure {
           child: self_ref.clone(),
@@ -5244,7 +5243,15 @@ impl SharedTables {
     }
   }
 
-  /// Decides for `failure` on the spot, for a parent that has no mailbox.
+  /// Decides for `failure` on the spot, for a parent that has no mailbox
+  /// of its own to run the decision in (a guardian, a function
+  /// reference).
+  ///
+  /// The strategy is chosen and its decider run, the failure is published for
+  /// the chosen directive, and the directive is applied as a parent's run
+  /// applies it. A decider panic here has no parent run to fail in: the panic
+  /// is published once more, and a child with an instance is resumed with the
+  /// cause of its failure, while a child whose start failed is left as it is.
   fn inline_decide(&self, cell: &mut ActorCell, failure: Failure, parent: Option<ActorRef>) {
     let under_user_guardian = match &parent {
       | None => true,
@@ -5260,7 +5267,6 @@ impl SharedTables {
     if under_user_guardian && user_down {
       return;
     }
-    self.publish_supervision_failure(&failure);
     let inputs = match &parent {
       | Some(parent) => self.decision_inputs(parent, &failure, parent_is_fn),
       | None => DecisionInputs {
@@ -5273,10 +5279,12 @@ impl SharedTables {
     };
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
+        self.log_supervision_failure(&failure, directive);
         let cause = RestartCause::of(&failure);
         self.apply_directive(parent.as_ref(), Some(cell), &failure, directive, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, .. } => {
+        self.publish_supervision_failure(&failure);
         if under_user_guardian {
           let guardian = self.user_guardian.clone();
           self.guardian_failed(&guardian, RUNTIME_CAUSE, &message);
@@ -5359,6 +5367,21 @@ impl SharedTables {
   }
 
   /// Applies a chosen directive for `failure`.
+  ///
+  /// A resume sends the failed child alone a `Resume` with the failure's
+  /// cause, leaving the siblings and the restart records untouched. A restart
+  /// the strategy still has to permit is asked against the child's restart
+  /// record: a granted restart sends the child a `Recreate` with the failure's
+  /// cause, a refused one stops it. A stop sends a `Terminate`. Under an
+  /// all-for-one strategy a restart is granted only when every child in the
+  /// table may still restart, asked in the order the children stand in the
+  /// table and stopping at the first refusal, whose own request is still
+  /// counted: the granted restart suspends every sibling but the failed child
+  /// and recreates them all, and a refused one, like a stop, stops them all.
+  ///
+  /// The record a permission is asked against is the child's record in the
+  /// table of `table_parent`; a decision on the spot for a child with no table
+  /// reads the record its own entry keeps.
   #[allow(clippy::too_many_arguments)]
   fn apply_directive(
     &self,
@@ -5371,9 +5394,17 @@ impl SharedTables {
     cause: RestartCause,
   ) {
     let child = &failure.child;
+    let restart = match directive {
+      | Directive::Resume => {
+        self.send_system(child, SystemMessage::Resume { cause: Some(cause) });
+        return;
+      },
+      | Directive::Restart => true,
+      | Directive::Stop => false,
+    };
     if all_for_one == AllForOne::Governing && (table_parent.is_none() || table_parent == Some(&self.user_guardian)) {
-      let granted = match directive {
-        | Directive::Restart => match strategy.restart_permission() {
+      let granted = if restart {
+        match strategy.restart_permission() {
           | Some((limit, window)) => {
             let mut granted = true;
             for sibling in self.top_level_actors() {
@@ -5395,8 +5426,9 @@ impl SharedTables {
             granted
           },
           | None => true,
-        },
-        | Directive::Stop => false,
+        }
+      } else {
+        false
       };
       if granted {
         for sibling in self.top_level_actors() {
@@ -5421,8 +5453,8 @@ impl SharedTables {
       });
       named_siblings.sort_by(|left, right| left.0.cmp(&right.0));
       let siblings: Vec<ActorRef> = named_siblings.into_iter().map(|(_, child)| child).collect();
-      let granted = match directive {
-        | Directive::Restart => match strategy.restart_permission() {
+      let granted = if restart {
+        match strategy.restart_permission() {
           | Some((limit, window)) => {
             let now = if window.is_some() && !limit.forbids_restart() { self.now() } else { Duration::ZERO };
             self.inner.with(|s| {
@@ -5448,8 +5480,9 @@ impl SharedTables {
             })
           },
           | None => true,
-        },
-        | Directive::Stop => false,
+        }
+      } else {
+        false
       };
       if granted {
         for sibling in &siblings {
@@ -5465,30 +5498,29 @@ impl SharedTables {
       }
       return;
     }
-    match directive {
-      | Directive::Restart => {
-        let permitted = match strategy.restart_permission() {
-          | Some((limit, window)) => self.request_permission_for(table_parent, failing_cell, child, limit, window),
-          | None => {
-            if strategy.records_plain_restart() {
-              self.record_plain_for(table_parent, failing_cell, child);
-            }
-            true
-          },
-        };
-        if permitted {
-          self.send_system(child, SystemMessage::Recreate { cause });
-        } else {
-          match table_parent {
-            | Some(parent) => self.stop_from_context(parent, child),
-            | None => self.stop(child),
+    if restart {
+      let permitted = match strategy.restart_permission() {
+        | Some((limit, window)) => self.request_permission_for(table_parent, failing_cell, child, limit, window),
+        | None => {
+          if strategy.records_plain_restart() {
+            self.record_plain_for(table_parent, failing_cell, child);
           }
+          true
+        },
+      };
+      if permitted {
+        self.send_system(child, SystemMessage::Recreate { cause });
+      } else {
+        match table_parent {
+          | Some(parent) => self.stop_from_context(parent, child),
+          | None => self.stop(child),
         }
-      },
-      | Directive::Stop => match table_parent {
+      }
+    } else {
+      match table_parent {
         | Some(parent) => self.stop_from_context(parent, child),
         | None => self.stop(child),
-      },
+      }
     }
   }
 
@@ -5789,6 +5821,17 @@ impl SharedTables {
   fn publish_child_failure(&self, target: &ActorRef, cause_name: &str, message: &str) {
     let event = self.failure_reason(target, cause_name, message);
     self.publish_failure_event(event);
+  }
+
+  /// Publishes the failure a chosen `directive` answers for.
+  ///
+  /// A resume carries Pekko's warning level, so it is published as a warning;
+  /// a restart and a stop carry the error level.
+  fn log_supervision_failure(&self, failure: &Failure, directive: Directive) {
+    match directive {
+      | Directive::Resume => self.publish_warning(&failure.child, &failure.message),
+      | Directive::Restart | Directive::Stop => self.publish_supervision_failure(failure),
+    }
   }
 
   /// Publishes the failure a parent decides for, as `handle_failed` does.
