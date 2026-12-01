@@ -27,18 +27,22 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::BehaviorStack;
+use crate::kernel::actor::DeathPactException;
 use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::ReceiveTimeoutSetting;
 use crate::kernel::actor::Running;
 use crate::kernel::actor::StashOverflowException;
+use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor_system::WeakActorSystem;
-use crate::kernel::executor::Executor;
+use crate::kernel::dispatch::SystemMessage;
+use crate::kernel::executor::{DeathWatch, Executor};
 use crate::kernel::message::Message;
 use crate::kernel::supervision::SupervisorStrategy;
 use alloc::boxed::Box;
+use alloc::string::String;
 
 /// What an actor may do while it handles a message: address itself, name its
 /// sender, send messages, start children, swap behaviour, and stop itself after
@@ -59,7 +63,9 @@ pub struct ActorContext<'a> {
   sender: ActorRef,
   executor: &'a mut Executor,
   stack: &'a mut BehaviorStack,
+  death_watch: &'a mut DeathWatch,
   current_message: Option<(Message, u64)>,
+  death_pact: Option<DeathPactException>,
 }
 
 impl<'a> ActorContext<'a> {
@@ -68,13 +74,15 @@ impl<'a> ActorContext<'a> {
     sender: ActorRef,
     executor: &'a mut Executor,
     stack: &'a mut BehaviorStack,
+    death_watch: &'a mut DeathWatch,
   ) -> Self {
-    Self { self_ref, sender, executor, stack, current_message: None }
+    Self { self_ref, sender, executor, stack, death_watch, current_message: None, death_pact: None }
   }
 
-  /// Ends the context and gives back the sender it was lent.
-  pub(crate) fn into_sender(self) -> ActorRef {
-    self.sender
+  /// Ends the context and gives back the sender it was lent together with any
+  /// [`DeathPactException`] recorded by [`unhandled`](Self::unhandled).
+  pub(crate) fn into_outcome_parts(self) -> (ActorRef, Option<DeathPactException>) {
+    (self.sender, self.death_pact)
   }
 
   /// Returns a handle to the actor that is handling the message.
@@ -95,21 +103,28 @@ impl<'a> ActorContext<'a> {
   /// Reports `message` as one this actor did not handle.
   ///
   /// Mirrors `org.apache.pekko.actor.Actor.unhandled`, which an actor calls
-  /// from `receive` for a message its behaviour does not cover. Pekko publishes
-  /// `UnhandledMessage(message, sender(), self)` on the event stream, and the
-  /// port does the same through the executor. The executor also offers the
-  /// report to the event sink that stands in for Pekko's `TestEventListener`,
-  /// as a `Warning` reading `unhandled message from <sender>: <message>`.
+  /// from `receive` for a message its behaviour does not cover:
   ///
-  /// Pekko's other branch, which throws `DeathPactException` for a
-  /// [`Terminated`](crate::kernel::actor::Terminated), is not ported yet: it
-  /// needs the exception type and the supervision policy that stops on it.
-  /// Until then a `Terminated` given here is reported like any other message
-  /// and the actor keeps running, so a port of `DeathWatchSpec`'s "fail a
-  /// monitor which does not handle Terminated()" cannot pass. Issue #219
-  /// (<https://github.com/j5ik2o/fraktor-ng-rs/issues/219>) changes this.
+  /// - when `message` is a [`Terminated`](crate::kernel::actor::Terminated), records a
+  ///   [`DeathPactException`] for the terminated actor and unwinds immediately without publishing
+  ///   an [`UnhandledMessage`](crate::kernel::actor::UnhandledMessage), so the supervisor decides
+  ///   with [`FailureKind::DeathPact`](crate::kernel::supervision::FailureKind::DeathPact) (which
+  ///   stops under the default decider);
+  /// - for any other message, publishes `UnhandledMessage(message, sender(), self)` on the event
+  ///   stream through the executor and offers a `Warning` to the event sink.
+  ///
+  /// # Panics
+  ///
+  /// Panics with the [`DeathPactException`] message when `message` is a
+  /// [`Terminated`](crate::kernel::actor::Terminated).
   pub fn unhandled<M: core::any::Any + Send + Sync>(&mut self, message: M) {
     let message = Message::new(message);
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      let exception = DeathPactException::new(terminated.target().clone());
+      let text = String::from(exception.message());
+      self.death_pact = Some(exception);
+      panic!("{text}");
+    }
     let sender = self.sender();
     let recipient = self.self_ref();
     self.executor.publish_unhandled(message, sender, recipient);
@@ -289,7 +304,7 @@ impl<'a> ActorContext<'a> {
   /// handled consumes it and the others are dropped.
   pub fn unstash_all(&mut self) {
     let self_ref = self.self_ref();
-    self.executor.unstash_all(&self_ref);
+    self.executor.unstash_all(&self_ref, self.death_watch);
   }
 
   /// Puts the message being handled aside, as [`stash`](Self::stash)
@@ -444,6 +459,12 @@ impl<'a> ActorContext<'a> {
     self.executor.publish_warning(&source, message);
   }
 
+  /// Returns the time source a handler reads to record when it asked
+  /// for a timer, so the deadline counts from the call.
+  pub(crate) fn fsm_clock_source(&self) -> crate::kernel::executor::FsmClockSource {
+    self.executor.fsm_clock_source()
+  }
+
   /// Returns the tick duration of the system's scheduler.
   ///
   /// The timers this actor arms are measured against it, as Pekko's
@@ -451,22 +472,19 @@ impl<'a> ActorContext<'a> {
   pub(crate) fn scheduler_tick_duration(&self) -> core::time::Duration {
     self.executor.scheduler_tick_duration()
   }
-
   /// Registers a named FSM timer of this actor with the executor.
+  ///
+  /// The request carries the monotonic time the handler asked for the
+  /// timer, when it recorded it: the deadline counts from there.
   ///
   /// Returns the registration failure (a system with no monotonic
   /// clock) to the caller instead of panicking on it.
   pub(crate) fn schedule_fsm_named_timer(
     &mut self,
     name: &str,
-    generation: u64,
-    mode: crate::kernel::actor::FsmTimerMode,
-    message: Message,
-    delay: core::time::Duration,
-    instance_id: u64,
+    request: crate::kernel::executor::FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
     let key = self.self_ref.key();
-    let request = crate::kernel::executor::FsmTimerRequest { mode, message, delay, instance_id, generation };
     self.executor.schedule_fsm_named_timer(key, name, request)
   }
 
@@ -516,10 +534,10 @@ impl<'a> ActorContext<'a> {
   ///
   /// Mirrors `ActorContext.watch(ref)`, which returns `ref` so a caller can
   /// watch and keep the handle in one expression. The watcher receives a
-  /// `Terminated` for `target` once it stops.
+  /// `Terminated` for `target` once it stops. Watching this actor itself does
+  /// nothing, as Pekko's `watch` does.
   pub fn watch(&mut self, target: &ActorRef) -> ActorRef {
-    let watcher = self.self_ref();
-    self.executor.watch(&watcher, target);
+    self.watch_inner(target, None);
     target.clone()
   }
 
@@ -542,17 +560,37 @@ impl<'a> ActorContext<'a> {
   ///
   /// Panics when the pair already carries a different notice.
   pub fn watch_with<M: core::any::Any + Send + Sync>(&mut self, target: &ActorRef, message: M) -> ActorRef {
-    let watcher = self.self_ref();
-    self.executor.watch_with(&watcher, target, Message::new(message));
+    self.watch_inner(target, Some(Message::new(message)));
     target.clone()
+  }
+
+  fn watch_inner(&mut self, target: &ActorRef, message: Option<Message>) {
+    let watcher = self.self_ref();
+    if target == &watcher {
+      return;
+    }
+    let key = target.watch_key();
+    if let Some((_, previous)) = self.death_watch.watching_entry(&key) {
+      match (previous, &message) {
+        | (None, None) => return,
+        | (Some(existing), Some(requested)) if existing.payload_type_id() == requested.payload_type_id() => return,
+        | _ => {
+          panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
+        },
+      }
+    }
+    // The registration goes in before the watch is sent, so a target that
+    // answers at once (a function reference) still finds it and hands the
+    // notice to `receive` instead of dropping it.
+    self.death_watch.insert_watching(key, target.clone(), message);
+    self.executor.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher });
   }
 
   /// Returns whether this actor watches `target`.
   ///
   /// Mirrors `ActorContext.isWatching(ref)`.
   pub fn is_watching(&self, target: &ActorRef) -> bool {
-    let watcher = self.self_ref();
-    self.executor.is_watching(&watcher, target)
+    self.death_watch.is_watching(&target.watch_key())
   }
 
   /// Sends an already-built `message` to `target`, naming `sender`.
@@ -568,7 +606,14 @@ impl<'a> ActorContext<'a> {
   /// to this actor.
   pub fn unwatch(&mut self, target: &ActorRef) -> ActorRef {
     let watcher = self.self_ref();
-    self.executor.unwatch(&watcher, target);
+    if target != &watcher && self.death_watch.remove_watching(&target.watch_key()).is_some() {
+      self.executor.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher });
+    }
+    // Pekko's `unwatch` drops a queued notice unconditionally, even when the
+    // pair was not registered any more.
+    if self.death_watch.remove_terminated(&target.watch_key()) {
+      self.executor.note_notice_cancelled();
+    }
     target.clone()
   }
 
@@ -643,8 +688,13 @@ impl<'a> ActorContext<'a> {
   /// Stops this actor and then sends `message` to `reply_to`.
   ///
   /// Mirrors a `context.stop(self)` followed by a reply piped from a background
-  /// computation: the actor finishes the step it is on, its watchers learn that
-  /// it is gone, and only then does `reply_to` receive the message.
+  /// computation. The sending order is the contract: the actor finishes the
+  /// step it is on, every watcher is sent its `DeathWatchNotification`, then
+  /// the termination callbacks run, and only after them does `reply_to`
+  /// receive the message. The notices are only sent at that point: a cell
+  /// watcher is not guaranteed to have finished handling its `Terminated`
+  /// before or after the reply arrives, because the two run in their own
+  /// mailboxes.
   pub fn stop_and_reply_after_termination<M: core::any::Any + Send + Sync>(&mut self, reply_to: ActorRef, message: M) {
     let self_ref = self.self_ref();
     self.executor.stop_and_reply(&self_ref, reply_to, Message::new(message));
