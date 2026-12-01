@@ -92,6 +92,41 @@ def test_mixed_completion():
     check_mixed_completion()
 
 
+def test_verify_green_lineage_entry_guard():
+    """#463 A7/M1: verify_green の入口で対象ノードの lineage 違反を拒否し、無関係な retired は無視する。"""
+    import yaml
+    from outside_cases_test_fixture import workspace
+
+    # M1 guard: unrelated broken retired entry does not reject a clean target node
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = workspace(root, "omitted")
+        ledger = root / "ledger/nodes.yaml"
+        data = yaml.safe_load(ledger.read_text(encoding="utf-8"))
+        data["retired"] = [{
+            "id": "old/Unrelated.scala", "cases": {"ported": 1},
+            "retired": {"at": "2026-11-20", "reason": "moved", "successor": "missing.scala"},
+        }]
+        write(ledger, yaml.safe_dump(data, sort_keys=False))
+        proc = subprocess.run([sys.executable, str(VERIFY_GREEN), "--response", "response"],
+                              cwd=root, env=env, capture_output=True, text=True, check=True)
+        result = json.loads(proc.stdout)
+        assert result["all_pass"] is True and result.get("ledger_rejected") is False, result
+
+    # A7 RED: target node carrying a case whose retired origin points to another successor must be rejected
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = workspace(root, "carried_main")
+        ledger = root / "ledger/nodes.yaml"
+        data = yaml.safe_load(ledger.read_text(encoding="utf-8"))
+        data["retired"][0]["retired"]["successor"] = "Other.scala"
+        write(ledger, yaml.safe_dump(data, sort_keys=False))
+        proc = subprocess.run([sys.executable, str(VERIFY_GREEN), "--response", "response"],
+                              cwd=root, env=env, capture_output=True, text=True, check=True)
+        result = json.loads(proc.stdout)
+        assert result["all_pass"] is False and result.get("ledger_rejected") is True, result
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary) / "workspace"
@@ -138,6 +173,7 @@ def main() -> int:
         print("   detail:", detail.splitlines()[0][:110])
     test_outside_cases()
     test_mixed_completion()
+    test_verify_green_lineage_entry_guard()
     print("ok")
     return 0
 
