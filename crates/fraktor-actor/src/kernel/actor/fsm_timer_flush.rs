@@ -21,9 +21,8 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use super::fsm::Fsm;
-use crate::kernel::actor::fsm_view::fsm_timer_too_far_message;
 use crate::kernel::actor::fsm_view::FsmTimerOp;
-use crate::kernel::actor::fsm_view::FSM_TIMER_MAX_DELAY;
+use crate::kernel::actor::scheduler_settings::check_max_delay;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmTimerKind;
 #[cfg(feature = "test-support")]
@@ -165,13 +164,15 @@ where
   ///
   /// # Panics
   ///
-  /// Panics when `timeout` is over `FSM_TIMER_MAX_DELAY`, as Pekko's
-  /// scheduler rejects such a delay when the timeout is armed. The
-  /// panic runs after the move that selected the timeout, as Pekko's
-  /// `scheduleTimeout` runs after `makeTransition` has moved.
+  /// Panics when `timeout` is over the limit of the scheduler's tick
+  /// duration, as Pekko's scheduler rejects such a delay when the
+  /// timeout is armed. The panic runs after the move that selected the
+  /// timeout, as Pekko's `scheduleTimeout` runs after `makeTransition`
+  /// has moved.
   pub(super) fn arm_state_timer_with_context(&mut self, context: &mut ActorContext<'_>, timeout: Duration) {
-    if timeout > FSM_TIMER_MAX_DELAY {
-      panic!("{}", fsm_timer_too_far_message("FSM state timeout", timeout));
+    match check_max_delay(context.scheduler_tick_duration(), timeout) {
+      | Ok(()) => {},
+      | Err(message) => panic!("{message}"),
     }
     let generation = self.state_generation;
     match context.schedule_fsm_state_timer(generation, timeout, self.instance_id) {
@@ -188,8 +189,9 @@ where
   /// cancelled nor replaced, and the generation does not advance.
   #[cfg(feature = "test-support")]
   pub(super) fn arm_state_timer_additional_with_context(&mut self, context: &mut ActorContext<'_>, timeout: Duration) {
-    if timeout > FSM_TIMER_MAX_DELAY {
-      panic!("{}", fsm_timer_too_far_message("FSM state timeout", timeout));
+    match check_max_delay(context.scheduler_tick_duration(), timeout) {
+      | Ok(()) => {},
+      | Err(message) => panic!("{message}"),
     }
     let generation = self.state_generation;
     match context.schedule_fsm_state_timer_additional(generation, timeout, self.instance_id) {

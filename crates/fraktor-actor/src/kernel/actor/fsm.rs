@@ -28,7 +28,7 @@ use crate::kernel::actor::fsm_state::UnhandledChange;
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
 #[cfg(feature = "test-support")]
-use crate::kernel::actor::fsm_view::FSM_TIMER_MAX_DELAY;
+use crate::kernel::actor::scheduler_settings::check_max_delay;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::FsmControl;
@@ -250,13 +250,14 @@ where
   /// with a timeout replaces the state's timeout, and one without
   /// keeps it.
   ///
-  /// Registering a timeout does not check it: a timeout over
-  /// [`FSM_TIMER_MAX_DELAY`](crate::kernel::actor::FSM_TIMER_MAX_DELAY)
-  /// panics when a transition enters the state and arms it, as
-  /// Pekko's scheduler rejects it at that point. A registered timeout
-  /// of exactly `i64::MAX` nanoseconds also tries to arm and panics
-  /// when the state is entered, unlike a `for_max` timeout of that
-  /// length, which arms nothing.
+  /// Registering a timeout does not check it: a timeout over the
+  /// scheduler's limit
+  /// ([`FSM_TIMER_MAX_DELAY`](crate::kernel::actor::FSM_TIMER_MAX_DELAY)
+  /// under the default tick) panics when a transition enters the state
+  /// and arms it, as Pekko's scheduler rejects it at that point. A
+  /// registered timeout of exactly `i64::MAX` nanoseconds also tries to
+  /// arm and panics when the state is entered, unlike a `for_max`
+  /// timeout of that length, which arms nothing.
   pub fn when_with_state_timeout<F>(&mut self, state: S, timeout: Option<Duration>, function: F)
   where
     F: FnMut(&mut ActorContext<'_>, &FsmView<S>, &Message, &D) -> Option<FsmState<S, D>> + Send + 'static,
@@ -386,6 +387,7 @@ where
       state.clone(),
       self.timer_state.clone(),
       Some(context.fsm_clock_source()),
+      context.scheduler_tick_duration(),
     ))
   }
 
@@ -683,6 +685,7 @@ where
   /// advance the generation.
   #[cfg(feature = "test-support")]
   fn handle_control(&mut self, context: &mut ActorContext<'_>, control: &FsmControl<S, D>) {
+    let tick_duration = context.scheduler_tick_duration();
     match control {
       | FsmControl::SetState { sequence, state, data, timeout } => {
         // Setting the state is a move from inside the machine, so the
@@ -713,7 +716,7 @@ where
           // in the calling test after the transition, and
           // `SomeMaxFiniteDuration` arms nothing at all.
           if let Some(timeout) = timeout {
-            if *timeout != SOME_MAX_FINITE_DURATION && *timeout <= FSM_TIMER_MAX_DELAY {
+            if *timeout != SOME_MAX_FINITE_DURATION && check_max_delay(tick_duration, *timeout).is_ok() {
               self.arm_state_timer_with_context(context, *timeout);
             }
           }
@@ -739,7 +742,7 @@ where
         // Pekko's scheduler throws `checkPeriod` after `startTimer`
         // cancelled the old timer, and the entry stays.
         let invalid_period = matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) && delay.is_zero();
-        if invalid_period || *delay > FSM_TIMER_MAX_DELAY {
+        if invalid_period || check_max_delay(tick_duration, *delay).is_err() {
           {
             let mut state = self.timer_state.lock();
             state.named_timer_gen += 1;
@@ -820,6 +823,7 @@ where
   /// with no over-limit report and no default lookup.
   #[cfg(feature = "test-support")]
   fn handle_sync_set_state(&mut self, context: &mut ActorContext<'_>, request: &SyncSetState<S, D>) {
+    let tick_duration = context.scheduler_tick_duration();
     let target = request.state.clone().or_else(|| self.current.as_ref().map(|(name, _)| name.clone()));
     let Some(target) = target else {
       return;
@@ -843,7 +847,7 @@ where
         }),
       };
       if request.timeout.is_none() {
-        if let Some(timeout) = selected.filter(|timeout| *timeout <= FSM_TIMER_MAX_DELAY) {
+        if let Some(timeout) = selected.filter(|timeout| check_max_delay(tick_duration, *timeout).is_ok()) {
           if let Err(message) = self.arm_state_timer_additional_reporting(context, timeout) {
             *request.reply.lock() = SyncSetStateReply::Failed(message);
             return;
@@ -852,7 +856,7 @@ where
       }
       let over = match (request.timeout, selected) {
         | (Some(timeout), _) if timeout == SOME_MAX_FINITE_DURATION => None,
-        | (_, Some(timeout)) if timeout > FSM_TIMER_MAX_DELAY => Some(timeout),
+        | (_, Some(timeout)) if check_max_delay(tick_duration, timeout).is_err() => Some(timeout),
         | (Some(timeout), Some(_)) => {
           self.arm_state_timer_additional_with_context(context, timeout);
           None

@@ -450,6 +450,13 @@ impl<'a> ActorContext<'a> {
     self.executor.fsm_clock_source()
   }
 
+  /// Returns the tick duration of the system's scheduler.
+  ///
+  /// The timers this actor arms are measured against it, as Pekko's
+  /// scheduler rejects a delay whose ticks do not fit in an `Int`.
+  pub(crate) fn scheduler_tick_duration(&self) -> core::time::Duration {
+    self.executor.scheduler_tick_duration()
+  }
   /// Registers a named FSM timer of this actor with the executor.
   ///
   /// The request carries the monotonic time the handler asked for the
