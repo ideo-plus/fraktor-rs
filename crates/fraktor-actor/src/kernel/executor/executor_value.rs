@@ -59,9 +59,9 @@ use crate::kernel::{
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
   actor_system::RejectedExecutionException,
   dispatch::{
-    ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
-    UnboundedQueue, DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, BoundedQueue, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
+    ManualExecutor, ManualTask, MessageQueue, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
+    SystemMessage, Throughput, UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{ActorCell, ArrivalNotice, DeathWatch, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
@@ -2629,7 +2629,10 @@ impl Executor {
       },
       | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
     };
-    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+    let queue: Arc<dyn MessageQueue> = match capacities.0 {
+      | CapacityLimit::Unlimited => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      | CapacityLimit::Limited(bound) => Arc::new(BoundedQueue::new(bound.get(), &SpinLockFactory)),
+    };
     let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
@@ -3896,23 +3899,20 @@ impl Executor {
     // everything.
     let remaining = self.discard_stash_overflow(owner, stash);
     let mut envelopes = Vec::with_capacity(remaining.len());
-    let mut terminated_keys = Vec::new();
+    let mut terminated_keys = Vec::with_capacity(remaining.len());
     for envelope in remaining {
       let (message, sender) = envelope.into_message();
-      if let Some(notice) = message.downcast_ref::<Terminated>() {
-        terminated_keys.push(notice.target().watch_key());
-      }
+      terminated_keys.push(message.downcast_ref::<Terminated>().map(|notice| notice.target().watch_key()));
       envelopes.push(Envelope::without_recipient(message, sender));
     }
     let refused = match self.entry(owner) {
       | Some(entry) => Mailbox::send_first(&entry.mailbox, envelopes).err().unwrap_or_default(),
       | None => envelopes,
     };
-    if refused.is_empty() {
-      for key in terminated_keys {
-        if death_watch.queue_terminated(key, None) {
-          self.queued_notices += 1;
-        }
+    let accepted_start = refused.len().min(terminated_keys.len());
+    for key in terminated_keys.into_iter().skip(accepted_start).flatten() {
+      if death_watch.queue_terminated(key, None) {
+        self.queued_notices += 1;
       }
     }
     self.publish_envelopes_to_dead_letters(refused, owner);
