@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2018-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::{
+  adaptor::ChannelBoundary,
+  kernel::{
+    actor::{
+      dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind, MailboxSemantics},
+      Actor, ActorContext, DeadLetter,
+      Logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning},
+      Props,
+    },
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    dispatch::ControlMessage,
+    event::EventClass,
+    message::Message,
+    setup::ActorSystemSetup,
+  },
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ImportantMessage;
+
+impl ControlMessage for ImportantMessage {}
+
+struct SelfSendingControlActor {
+  sink: Arc<Mutex<Vec<String>>>,
+}
+
+impl Actor for SelfSendingControlActor {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let me = context.self_ref().clone();
+    me.tell("test", me.clone());
+    me.tell("test2", me.clone());
+    me.tell(ImportantMessage, me.clone());
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<ImportantMessage>() {
+      self.sink.lock().unwrap().push(String::from("ImportantMessage"));
+    } else if let Some(text) = message.downcast_ref::<&'static str>() {
+      self.sink.lock().unwrap().push((*text).to_string());
+    }
+  }
+}
+
+struct SpawningParent {
+  dispatcher: &'static str,
+  sink: Arc<Mutex<Vec<String>>>,
+}
+
+impl Actor for SpawningParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let sink = Arc::clone(&self.sink);
+    let child_props =
+      Props::new(move || SelfSendingControlActor { sink: Arc::clone(&sink) }).with_dispatcher(self.dispatcher);
+    context.actor_of(child_props, "child").expect("configured control-aware dispatcher must succeed");
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn run_control_aware_dispatcher_case(dispatcher_key: &'static str) {
+  let mut settings = DispatchSettings::new();
+  settings
+    .define_dispatcher("unbounded-control-dispatcher", MailboxDefinition::default())
+    .set_dispatcher_mailbox_kind("unbounded-control-dispatcher", MailboxKind::UnboundedControlAware)
+    .define_dispatcher("bounded-control-dispatcher", MailboxDefinition::default())
+    .set_dispatcher_mailbox_kind("bounded-control-dispatcher", MailboxKind::BoundedControlAware);
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("ControlAwareDispatcherSpec", Arc::new(ChannelBoundary::new()), setup);
+  system.register_control_message::<ImportantMessage>();
+
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&received);
+  system.actor_of(Props::new(move || SpawningParent { dispatcher: dispatcher_key, sink: Arc::clone(&sink) }));
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec!["ImportantMessage", "test", "test2"]);
+}
+
+#[test]
+fn unbounded_control_aware_dispatcher_delivers_control_messages_first() {
+  run_control_aware_dispatcher_case("unbounded-control-dispatcher");
+}
+
+#[test]
+fn bounded_control_aware_dispatcher_delivers_control_messages_first() {
+  run_control_aware_dispatcher_case("bounded-control-dispatcher");
+}
+
+#[test]
+fn builtin_bounded_and_control_aware_mailboxes_enforce_capacity_and_priority() {
+  let mut settings = DispatchSettings::new();
+  settings
+    .define_mailbox("pekko.actor.mailbox.bounded-deque-based", MailboxDefinition::bounded(2, 2))
+    .define_mailbox("pekko.actor.mailbox.bounded-control-aware-queue-based", MailboxDefinition::bounded(2, 0));
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("BuiltinMailboxSemantics", Arc::new(ChannelBoundary::new()), setup);
+  system.register_control_message::<ImportantMessage>();
+
+  let dead_letters = Arc::new(Mutex::new(Vec::<String>::new()));
+  let dl_sink = Arc::clone(&dead_letters);
+  let listener = system.function_ref("dl-listener", move |_sender: &ActorRef, message: Message| {
+    if let Some(dl) = message.downcast_ref::<DeadLetter>() {
+      if let Some(text) = dl.message().downcast_ref::<&'static str>() {
+        dl_sink.lock().unwrap().push((*text).to_string());
+      }
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+
+  let deque_received = Arc::new(Mutex::new(Vec::<String>::new()));
+  let deque_sink = Arc::clone(&deque_received);
+  let deque_actor = system
+    .actor_of_named(
+      Props::new(move || SelfSendingControlActor { sink: Arc::clone(&deque_sink) })
+        .with_mailbox("pekko.actor.mailbox.bounded-deque-based"),
+      "bounded-deque",
+    )
+    .expect("bounded-deque-based must be accepted");
+  // Queue 3 messages before running; capacity 2 drops the 3rd to dead letters.
+  deque_actor.tell("m1", deque_actor.clone());
+  deque_actor.tell("m2", deque_actor.clone());
+  deque_actor.tell("m3", deque_actor.clone());
+  system.run_until_idle();
+  assert!(
+    dead_letters.lock().unwrap().iter().any(|m| m == "m3"),
+    "3rd message must overflow bounded-deque-based to dead letters: {:?}",
+    *dead_letters.lock().unwrap()
+  );
+
+  let control_received = Arc::new(Mutex::new(Vec::<String>::new()));
+  let control_sink = Arc::clone(&control_received);
+  let control_actor = system
+    .actor_of_named(
+      Props::new(move || SelfSendingControlActor { sink: Arc::clone(&control_sink) })
+        .with_mailbox("pekko.actor.mailbox.bounded-control-aware-queue-based"),
+      "bounded-control",
+    )
+    .expect("bounded-control-aware-queue-based must be accepted");
+  control_actor.tell("c1", control_actor.clone());
+  control_actor.tell(ImportantMessage, control_actor.clone());
+  control_actor.tell("overflow", control_actor.clone());
+  system.run_until_idle();
+  assert!(
+    dead_letters.lock().unwrap().iter().any(|m| m == "overflow"),
+    "3rd message must overflow bounded-control-aware-queue-based: {:?}",
+    *dead_letters.lock().unwrap()
+  );
+  assert_eq!(control_received.lock().unwrap().first().map(String::as_str), Some("ImportantMessage"));
+}
+
+#[test]
+fn builtin_logger_queue_flushes_matching_log_events_on_stop_without_dead_letters() {
+  struct Sink(Arc<Mutex<Vec<(LogLevel, String)>>>);
+
+  impl EventSink for Sink {
+    fn publish(&self, event: &dyn LogEvent) {
+      self.0.lock().unwrap().push((event.level(), event.message().to_string()));
+    }
+
+    fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+      self
+    }
+  }
+
+  let mut system = ActorSystem::new("BuiltinLoggerQueue", Arc::new(ChannelBoundary::new()));
+  let flushed = Arc::new(Mutex::new(Vec::new()));
+  system.set_event_sink(Arc::new(Sink(Arc::clone(&flushed))));
+  system.event_stream().set_log_level(LogLevel::Warning);
+
+  let dead_letters = Arc::new(Mutex::new(0usize));
+  let dl_count = Arc::clone(&dead_letters);
+  let listener = system.function_ref("dl-count", move |_sender: &ActorRef, message: Message| {
+    if message.is::<DeadLetter>() {
+      *dl_count.lock().unwrap() += 1;
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+
+  let logger = system
+    .actor_of_named(Props::empty().with_mailbox("pekko.actor.mailbox.logger-queue"), "logger")
+    .expect("logger-queue must be accepted");
+  logger.tell(Error::new(String::from("src"), 0, "err"), logger.clone());
+  logger.tell("non-log", logger.clone());
+  logger.tell(Warning::new(String::from("src"), 0, "warn"), logger.clone());
+  logger.tell(Info::new(String::from("src"), 0, "info"), logger.clone());
+  logger.tell(Debug::new(String::from("src"), 0, "debug"), logger.clone());
+  system.stop(&logger);
+  system.run_until_idle();
+
+  assert_eq!(
+    *flushed.lock().unwrap(),
+    vec![(LogLevel::Error, String::from("err")), (LogLevel::Warning, String::from("warn"))]
+  );
+  assert_eq!(*dead_letters.lock().unwrap(), 0, "logger-queue cleanUp must not route drained messages to dead letters");
+}
+
+#[test]
+fn mailbox_kind_exposes_expected_semantics() {
+  assert_eq!(MailboxKind::Unbounded.semantics(), MailboxSemantics::Unbounded);
+  assert_eq!(MailboxKind::Bounded.semantics(), MailboxSemantics::Bounded);
+  assert_eq!(MailboxKind::UnboundedDeque.semantics(), MailboxSemantics::UnboundedDeque);
+  assert_eq!(MailboxKind::BoundedDeque.semantics(), MailboxSemantics::BoundedDeque);
+  assert_eq!(MailboxKind::UnboundedControlAware.semantics(), MailboxSemantics::UnboundedControlAware);
+  assert_eq!(MailboxKind::BoundedControlAware.semantics(), MailboxSemantics::BoundedControlAware);
+  assert_eq!(MailboxKind::Logger.semantics(), MailboxSemantics::Logger);
+}

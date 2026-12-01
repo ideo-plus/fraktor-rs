@@ -193,6 +193,11 @@ fn system_accepts_dispatcher_definitions_aliases_and_equivalent_defaults() {
       Some("pekko.actor.default-mailbox"),
       Some("unbounded"),
       Some("pekko.actor.mailbox.unbounded-queue-based"),
+      Some("pekko.actor.mailbox.unbounded-deque-based"),
+      Some("pekko.actor.mailbox.bounded-deque-based"),
+      Some("pekko.actor.mailbox.unbounded-control-aware-queue-based"),
+      Some("pekko.actor.mailbox.bounded-control-aware-queue-based"),
+      Some("pekko.actor.mailbox.logger-queue"),
       Some("registered-mailbox"),
     ] {
       let starts = Arc::new(AtomicUsize::new(0));
@@ -225,16 +230,7 @@ fn unsupported_builtin_names_are_configuration_errors() {
   for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
     assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
   }
-  for id in [
-    "bounded",
-    "bounded-capacity:1",
-    "pekko.actor.mailbox.bounded-queue-based",
-    "pekko.actor.mailbox.unbounded-deque-based",
-    "pekko.actor.mailbox.bounded-deque-based",
-    "pekko.actor.mailbox.unbounded-control-aware-queue-based",
-    "pekko.actor.mailbox.bounded-control-aware-queue-based",
-    "pekko.actor.mailbox.logger-queue",
-  ] {
+  for id in ["bounded", "bounded-capacity:1", "pekko.actor.mailbox.bounded-queue-based"] {
     assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
   }
 }
