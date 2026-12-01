@@ -147,6 +147,9 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
       ActorRef::new(100 + index as u64, 0, Arc::new(path.clone()), Arc::new(NoOpBoundary)).with_kind(kind);
     let inner = Dropped::new(SystemMessage::Create, "sample", sender.clone(), sender.clone());
     stream.publish(DeadLetter::new(inner, sender.clone(), recipient));
+    // The listener is a mailbox actor, so its publication runs when the
+    // system is driven, not on the publishing stack.
+    system.run_until_idle();
 
     let mut logs = seen.lock().unwrap();
     assert_eq!(logs.len(), 1, "{kind:?}");

@@ -125,9 +125,25 @@ impl ListenerRestart {
   }
 
   #[track_caller]
-  fn reach_limit(&self) {
+  fn reach_limit(&mut self) {
     let before = self.final_logs.load(Ordering::SeqCst);
     self.kit.system().dead_letters().tell("lost", self.kit.test_actor());
+    // The listener is a mailbox actor now, so its counting and the final
+    // log run when the system is driven, not on the telling stack.
+    self.kit.system_mut().run_until_idle();
+    let delta = self.final_logs.load(Ordering::SeqCst) - before;
+    assert_eq!(delta, 1, "expected one final dead-letter log, observed {delta}");
+  }
+
+  /// Triggers the limit but leaves the listener's own `Terminate` queued,
+  /// so a replacement can be installed before the old listener finishes.
+  #[track_caller]
+  fn reach_limit_without_driving(&mut self) {
+    let before = self.final_logs.load(Ordering::SeqCst);
+    self.kit.system().dead_letters().tell("lost", self.kit.test_actor());
+    // One message step runs the listener's mailbox and its final log; the
+    // `Terminate` it asks for waits for `run_until_idle`.
+    self.kit.system_mut().run_one();
     let delta = self.final_logs.load(Ordering::SeqCst) - before;
     assert_eq!(delta, 1, "expected one final dead-letter log, observed {delta}");
   }
@@ -137,7 +153,10 @@ impl ListenerRestart {
 fn pending_stop_preserves_replacement() {
   let mut test = ListenerRestart::new();
   test.start_listener();
-  test.reach_limit();
+  // Reach the limit but leave the stop pending, so the replacement is
+  // installed while the old listener's `Terminate` still waits: the stop
+  // must not clear the new listener when it finishes.
+  test.reach_limit_without_driving();
   test.start_listener();
   test.kit.system_mut().run_until_idle();
   test.reach_limit();
@@ -146,7 +165,9 @@ fn pending_stop_preserves_replacement() {
 #[test]
 fn pending_setup_stop_preserves_replacement() {
   let mut test = ListenerRestart::new();
-  test.reach_limit();
+  // The setup listener reaches the limit with its stop still pending, and
+  // the explicit listener replaces it before that stop is carried out.
+  test.reach_limit_without_driving();
   test.start_listener();
   test.kit.system_mut().run_until_idle();
   test.reach_limit();

@@ -172,6 +172,11 @@ impl ActorSystem {
         }
       }
     });
+    // The listener is now a real actor, so its initial `Create` waits on
+    // the manual dispatcher. Consume it before the system is published, as
+    // Pekko has its listener started by the time `ActorSystem` returns:
+    // a freshly built system must leave no ready work behind.
+    Executor::lend(&system.executor, |executor| executor.run_until_idle());
     system
   }
 
