@@ -24,6 +24,8 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
 
+mod bounded_stash_mbt_test;
+
 impl crate::kernel::executor::CellLocalState {
   pub(crate) fn unlimited() -> Self {
     Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
@@ -108,7 +110,6 @@ impl SharedTables {
     self.unstash_envelopes(owner, death_watch, capacities, stash);
   }
 }
-
 std::thread_local! {
   static SYSTEM_SENDS: core::cell::RefCell<Option<Vec<(ActorRef, SystemMessage)>>> = const {
     core::cell::RefCell::new(None)
