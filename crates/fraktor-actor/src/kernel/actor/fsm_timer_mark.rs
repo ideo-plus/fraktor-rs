@@ -36,9 +36,15 @@ pub(crate) enum FsmTimerMode {
 /// the name and the generation it was started with, and a state timeout
 /// carries the generation of the state timer that was armed, so a mark
 /// struck for a replaced or cancelled timer never matches the row that
-/// stands in the table now. Every mark also carries the identity of the
-/// machine instance that armed it, so a mark left in a mailbox across a
-/// restart is dropped by the new instance.
+/// stands in the table now.
+///
+/// Both kinds also carry the identity of the machine instance that armed
+/// them, but only a named timer compares it, as the original's
+/// `owner eq this` does. A named mark left in a mailbox across a restart
+/// is therefore dropped by the new instance. A state timeout compares the
+/// generation alone, as the original's `TimeoutMarker` does, so a mark
+/// armed before a restart is accepted when the generation of the new
+/// instance matches.
 #[derive(Clone, Debug)]
 pub(crate) enum FsmTimerMark {
   /// A named timer came due.
@@ -52,7 +58,9 @@ pub(crate) enum FsmTimerMark {
   },
   /// The state timer came due.
   StateTimeout {
-    /// The instance that armed the timer.
+    /// The instance that armed the timer. Not compared on receipt: the
+    /// original's `TimeoutMarker` matches the generation alone.
+    #[allow(dead_code)]
     instance_id: u64,
     /// The generation the state timer was armed with.
     generation: u64,

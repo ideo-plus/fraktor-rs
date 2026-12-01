@@ -28,10 +28,15 @@
 // `receiveStateMark` receive it later. Between the two, `sendEvent`,
 // `setState`, `startTimer`, `cancelTimer`, and `restart` may run, so a
 // mark can arrive after its timer was cancelled, replaced, or outlived
-// by a received message. The receiver judges a mark by its generation
-// only, as the machine does; the entry IDs `eid` and `sid` are the
-// model's own monotonic identifiers, which the invariants use to tell
-// a stale mark from a current one even when generations collide.
+// by a received message. The receiver judges a state timeout mark by its
+// generation only (`FSM.scala:818-821`, #424): after a restart the new
+// instance starts at `generation = 0`, so a queued state mark from an
+// earlier instance whose generation matches is accepted, while a mismatch
+// is dropped. Named timer marks keep `timerGen` monotonic across restarts
+// in this model (abstracting `owner eq this`; same-name/same-generation
+// owner checks across restarts are modelled in `fsm_timing.qnt`). The
+// entry IDs `eid` and `sid` are the model's own monotonic identifiers,
+// which the invariants use to tell a stale mark from a current one.
 //
 // Real time is not modelled: a timer is due whenever the step says so.
 // Names are elements of a set, not strings with contents.
@@ -102,6 +107,8 @@ module test_fsm_ref {
   var deadEids: Set[int]
   // An issued mark older than this boundary predates an ordinary receive.
   var firstLiveSid: int
+  // The `nextSid` boundary when the current actor instance started (#424).
+  var instanceStartSid: int
   var staleNamedAccepted: bool
   var staleStateAccepted: bool
   var acceptedSingle: str
@@ -143,6 +150,7 @@ module test_fsm_ref {
     nextSid' = 0,
     deadEids' = Set(),
     firstLiveSid' = 0,
+    instanceStartSid' = 0,
     staleNamedAccepted' = false,
     staleStateAccepted' = false,
     lastAction' = "init",
@@ -198,6 +206,7 @@ module test_fsm_ref {
 
   action keepGhosts = all {
     nextSid' = nextSid,
+    instanceStartSid' = instanceStartSid,
     staleNamedAccepted' = staleNamedAccepted,
     staleStateAccepted' = staleStateAccepted,
     keepCaller,
@@ -238,6 +247,7 @@ module test_fsm_ref {
       nextSid' = if (arms) nextSid + 1 else nextSid,
       keepTimers,
       keepMarks,
+      instanceStartSid' = instanceStartSid,
       staleNamedAccepted' = staleNamedAccepted,
       staleStateAccepted' = staleStateAccepted,
       lastAction' = match route { Sync => "setState" | Queued => "publicQueue" | Direct => "publicDirect" },
@@ -354,6 +364,7 @@ module test_fsm_ref {
       namedMarks' = namedMarks.exclude(Set(m)),
       stateMarks' = stateMarks,
       nextSid' = nextSid,
+      instanceStartSid' = instanceStartSid,
       staleNamedAccepted' = (
         staleNamedAccepted
           or deadEids.contains(m.eid)
@@ -403,8 +414,9 @@ module test_fsm_ref {
       namedMarks' = namedMarks,
       stateMarks' = stateMarks.exclude(Set(m)),
       nextSid' = nextSid,
+      instanceStartSid' = instanceStartSid,
       staleNamedAccepted' = staleNamedAccepted,
-      staleStateAccepted' = (staleStateAccepted or m.sid < firstLiveSid),
+      staleStateAccepted' = (staleStateAccepted or (m.sid >= instanceStartSid and m.sid < firstLiveSid)),
       lastAction' = "acceptState",
       acceptedSingle' = NoName,
       keepCaller,
@@ -426,16 +438,18 @@ module test_fsm_ref {
     if (m.gen == generation) acceptState(m, target, nextData) else dropState(m),
   }
 
-  // A failure in the state function: the failing message was received
-  // first (the state timer cancelled, the generation raised), then the
-  // new instance starts with the state it was started in and an empty
-  // table. The counters on the handle are not reset (I10, section 3.2).
+  // A failure in the state function: the new instance starts with the state
+  // it was started in, `generation = 0` (`FSM.scala:741`, #424), and an empty
+  // timer table. A queued state timeout mark from a prior instance is
+  // accepted if its generation matches `generation` (generation-only check).
+  // `timerGen` stays monotonic here to abstract named timer `owner eq this`
+  // (same-name/same-generation owner isolation is modelled in `fsm_timing.qnt`).
   action restart = all {
     state' = startState,
     data' = InitData,
     snapState' = startState,
     snapData' = InitData,
-    generation' = generation + 1,
+    generation' = 0,
     stActive' = false,
     eligible' = Set(),
     firstLiveSid' = nextSid,
@@ -444,7 +458,11 @@ module test_fsm_ref {
     nextEid' = nextEid,
     deadEids' = deadEids.union(timers.keys().map(k => timers.get(k).eid)),
     keepMarks,
-    keepGhosts,
+    nextSid' = nextSid,
+    instanceStartSid' = nextSid,
+    staleNamedAccepted' = staleNamedAccepted,
+    staleStateAccepted' = staleStateAccepted,
+    keepCaller,
     lastAction' = "restart",
     acceptedSingle' = NoName,
   }
@@ -507,6 +525,7 @@ module test_fsm_ref {
     keepTimers,
     keepMarks,
     nextSid' = nextSid,
+    instanceStartSid' = instanceStartSid,
     staleNamedAccepted' = staleNamedAccepted,
     staleStateAccepted' = staleStateAccepted,
     lastAction' = "bugQueueSetState",
@@ -686,8 +705,10 @@ module test_fsm_ref {
       .then(receiveNamedMark({ name: "b", gen: 1, eid: 0 }, 1, 0))
       .expect(timers.keys().contains("b") and invariant)
 
-  // I10: after a restart the old marks are dropped, a re-started name
-  // gets a fresh generation, and the state starts over.
+  // I10 (#424): after a restart (`generation = 0`), a prior instance's named
+  // mark is dropped, a re-started name gets a fresh generation, and a prior
+  // instance's queued state mark whose generation matches `generation` (0) is
+  // accepted per Pekko `FSM.scala:818-821`.
   run restartDropsOldMarksTest =
     initAt(InitState)
       .then(setState(true, 2, true, 1, true))
@@ -695,11 +716,28 @@ module test_fsm_ref {
       .then(stateTimerDue)
       .then(timerDue("a"))
       .then(restart)
-      .expect(state == InitState and data == InitData and timers == Map() and invariant)
+      .expect(state == InitState and data == InitData and generation == 0 and timers == Map() and invariant)
       .then(startTimer("a", false))
       .then(receiveNamedMark({ name: "a", gen: 1, eid: 0 }, 2, 1))
+      .expect(
+        lastAction == "dropNamed"
+          and state == InitState
+          and data == InitData
+          and timers.keys().contains("a")
+          and namedMarks == Set()
+          and invariant
+      )
       .then(receiveStateMark({ gen: 0, sid: 0 }, 2, 1))
-      .expect(state == InitState and timers.keys().contains("a") and invariant)
+      .expect(
+        lastAction == "acceptState"
+          and state == 2
+          and data == 1
+          and timers.keys().contains("a")
+          and namedMarks == Set()
+          and stateMarks == Set()
+          and not(staleStateAccepted)
+          and invariant
+      )
 
   run bugStaleStateTimerTest =
     initAt(InitState)
@@ -849,10 +887,12 @@ module test_fsm_ref {
 
   run dropStateWorksInUnregisteredStateAfterRestartTest =
     initAt(9)
-      .then(setState(true, 2, false, 0, true))
+      .then(setState(true, 1, false, 0, false))
+      .then(sendEvent(1, 0))
+      .then(setState(false, 0, false, 0, true))
       .then(stateTimerDue)
       .then(restart)
-      .expect(state == 9 and invariant)
-      .then(receiveStateMark({ gen: 0, sid: 0 }, 1, 1))
+      .expect(state == 9 and generation == 0 and invariant)
+      .then(receiveStateMark({ gen: 1, sid: 0 }, 1, 1))
       .expect(state == 9 and stateMarks == Set() and lastAction == "dropState" and invariant)
 }
