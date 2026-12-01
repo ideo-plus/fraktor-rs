@@ -56,7 +56,10 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Kill, Props, SuppressedDeadLetter, Terminated};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, IllegalStateException,
+  InvalidActorNameException, Kill, PoisonPill, Props, SuppressedDeadLetter, Terminated,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -65,9 +68,6 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 
 const SYSTEM_NAME: &str = "Stop";
-
-/// The message that stops the guardian.
-const POISON_PILL: &str = "PoisonPill";
 
 const ROOT_FAILED: &str = "guardian Actor[pekko://Stop/] failed, shutting down!";
 const GUARDIAN_FAILED: &str = "guardian failed, shutting down system";
@@ -200,6 +200,14 @@ impl World {
     self.system.resolve_actor_ref(&self.path(&["user"]))
   }
 
+  fn system_guardian(&self) -> ActorRef {
+    self.system.resolve_actor_ref(&self.path(&["system"]))
+  }
+
+  fn root_guardian(&self) -> ActorRef {
+    self.system.resolve_actor_ref(&self.path(&[]))
+  }
+
   fn errors(&self) -> Vec<ErrorEvent> {
     self.sink.errors.lock().unwrap().clone()
   }
@@ -227,7 +235,7 @@ fn a_kill_to_the_user_guardian_publishes_the_two_errors_of_a_failed_guardian() {
 #[test]
 fn a_poison_pill_to_the_user_guardian_stops_every_actor_and_ends_the_system() {
   let mut world = World::with_a_and_b();
-  world.tell_guardian(&["user"], POISON_PILL);
+  world.tell_guardian(&["user"], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after /user was stopped");
@@ -263,7 +271,7 @@ fn a_kill_to_the_system_guardian_is_logged_as_a_failed_guardian_and_ends_the_sys
 #[test]
 fn a_poison_pill_to_the_root_guardian_ends_the_system_without_an_error() {
   let mut world = World::with_a();
-  world.tell_guardian(&[], POISON_PILL);
+  world.tell_guardian(&[], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after the root guardian was stopped");
@@ -275,7 +283,7 @@ fn a_poison_pill_to_the_root_guardian_ends_the_system_without_an_error() {
 #[test]
 fn a_poison_pill_to_the_system_guardian_ends_the_system_without_an_error() {
   let mut world = World::with_a();
-  world.tell_guardian(&["system"], POISON_PILL);
+  world.tell_guardian(&["system"], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after /system was stopped");
@@ -297,7 +305,13 @@ fn a_top_level_actor_is_refused_while_the_user_guardian_is_going_down() {
   let refused = world.system.try_actor_of(member("late", None, &world.log), Some("late"));
   match refused {
     | Ok(late) => panic!("{} was started while /user was going down", late.path()),
-    | Err(error) => assert_eq!(error.to_string(), "cannot create children while terminating or terminated"),
+    | Err(error) => {
+      assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
+      assert!(error.is::<IllegalStateException>());
+      assert!(!error.is::<InvalidActorNameException>());
+      assert!(!error.is::<ConfigurationException>());
+      assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
+    },
   }
 
   world.system.run_until_idle();
@@ -418,7 +432,7 @@ fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
   world.tell_guardian(&["user"], Kill);
   assert!(world.system.run_one(), "the Kill was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the PoisonPill");
-  world.tell_guardian(&["user"], POISON_PILL);
+  world.tell_guardian(&["user"], PoisonPill);
   assert!(world.system.run_one(), "the second message was not delivered");
   assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
   world.system.run_until_idle();
@@ -428,7 +442,7 @@ fn a_poison_pill_to_the_user_guardian_going_down_goes_to_dead_letters() {
   assert!(world.system.is_terminated(), "the system did not end after /user stopped");
   let suppressed = suppressed.lock().unwrap();
   let pills: Vec<&SuppressedDeadLetter> =
-    suppressed.iter().filter(|event| event.message().downcast_ref::<&'static str>() == Some(&POISON_PILL)).collect();
+    suppressed.iter().filter(|event| event.message().downcast_ref::<PoisonPill>() == Some(&PoisonPill)).collect();
   assert_eq!(
     pills.len(),
     1,
@@ -635,7 +649,7 @@ fn a_kill_to_the_system_guardian_stops_the_system_branch_before_the_user_branch(
 #[test]
 fn a_poison_pill_to_the_system_guardian_stops_the_system_branch_before_the_user_branch() {
   let (mut world, _outside) = world_with_both_branches();
-  world.tell_guardian(&["system"], POISON_PILL);
+  world.tell_guardian(&["system"], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after /system was stopped");
@@ -657,7 +671,7 @@ fn a_kill_to_the_root_guardian_stops_the_system_branch_before_the_user_branch() 
 #[test]
 fn a_poison_pill_to_the_root_guardian_stops_the_system_branch_before_the_user_branch() {
   let (mut world, _outside) = world_with_both_branches();
-  world.tell_guardian(&[], POISON_PILL);
+  world.tell_guardian(&[], PoisonPill);
   world.system.run_until_idle();
 
   assert!(world.system.is_terminated(), "the system did not end after the root guardian was stopped");
@@ -718,4 +732,236 @@ fn a_kill_to_the_system_guardian_after_user_kill_keeps_the_user_branch_first() {
   let [user_first, user_second] = guardian_failed("user");
   let [system_first, system_second] = guardian_failed("system");
   assert_eq!(world.errors(), [user_first, user_second, system_first, system_second]);
+}
+
+/// An actor that calls `context.stop` on any `ActorRef` message it receives
+/// and records its `post_stop`.
+struct GuardianStopper {
+  name: &'static str,
+  log: Log,
+}
+
+impl Actor for GuardianStopper {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(target) = message.downcast_ref::<ActorRef>() {
+      context.stop(target);
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.lock().unwrap().push(format!("{}:post_stop", self.name));
+  }
+}
+
+fn guardian_stopper(name: &'static str, log: &Log) -> Props {
+  let log = Arc::clone(log);
+  Props::new(move || GuardianStopper { name, log: Arc::clone(&log) })
+}
+
+// #476 (1): `ActorSystem.stop` on `/user` with no children ends the system
+// without publishing an error.
+#[test]
+fn stop_user_guardian_with_no_children_ends_the_system_without_error() {
+  let mut world = World::new();
+  let user = world.user_guardian();
+  world.system.stop(&user);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after ActorSystem.stop(/user)");
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "stopping /user publishes no error");
+}
+
+// #476 (2): `ActorSystem.stop` on `/user` stops top-level actors bottom-up
+// before ending the system without error.
+#[test]
+fn stop_user_guardian_stops_children_bottom_up_and_ends_the_system() {
+  let mut world = World::with_a_and_b();
+  let user = world.user_guardian();
+  world.system.stop(&user);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after ActorSystem.stop(/user)");
+  assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "stopping /user publishes no error");
+}
+
+// #476 (3): `ActorSystem.stop` on `/user` stops an unnamed top-level child and
+// ends the system.
+#[test]
+fn stop_user_guardian_stops_unnamed_top_level_child_and_ends_the_system() {
+  let mut world = World::new();
+  let user = world.user_guardian();
+  let child = world.system.downgrade().spawn_child(
+    &user,
+    member("e", None, &world.log),
+    None,
+    SupervisorStrategy::default_strategy(),
+  );
+  world.system.run_until_idle();
+
+  world.system.stop(&user);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after ActorSystem.stop(/user)");
+  assert_eq!(world.log(), ["e:post_stop"]);
+  assert!(world.system.is_actor_terminated(&child));
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "stopping /user publishes no error");
+}
+
+// #476 (4): while `/user` is going down after `ActorSystem.stop`, starting a
+// new top-level actor is refused with the terminating message.
+#[test]
+fn stop_user_guardian_refuses_new_top_level_actor_while_going_down() {
+  let mut world = World::with_a_and_b();
+  let user = world.user_guardian();
+  world.system.stop(&user);
+  assert!(!world.system.is_terminated(), "the system ended before the top-level actors stopped");
+
+  let refused = world.system.try_actor_of(member("late", None, &world.log), Some("late"));
+  match refused {
+    | Ok(late) => panic!("{} was started while /user was going down", late.path()),
+    | Err(error) => assert_eq!(error.to_string(), "cannot create children while terminating or terminated"),
+  }
+
+  world.system.run_until_idle();
+  assert!(world.system.is_terminated(), "the system did not end after ActorSystem.stop(/user)");
+}
+
+// #476 (5): calling `ActorSystem.stop` on `/user` twice while going down and
+// once after termination is idempotent and publishes no error or DeadLetter.
+#[test]
+fn stop_user_guardian_twice_and_after_termination_is_idempotent() {
+  let mut world = World::with_a_and_b();
+  let dead_letters: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&dead_letters);
+  let listener = world.system.function_ref("dead-letter-listener", move |_, message: Message| {
+    if let Some(event) = message.downcast_ref::<DeadLetter>() {
+      recorded.lock().unwrap().push(event.clone());
+    }
+  });
+  world
+    .system
+    .event_stream()
+    .subscribe(Some(listener), EventClass::of::<DeadLetter>())
+    .expect("the listener is not null");
+
+  let user = world.user_guardian();
+  world.system.stop(&user);
+  assert!(!world.system.is_terminated(), "the system ended before the second stop");
+  world.system.stop(&user);
+  world.system.run_until_idle();
+  world.system.stop(&user);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after ActorSystem.stop(/user)");
+  assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "stopping /user publishes no error");
+  assert!(dead_letters.lock().unwrap().is_empty(), "stopping /user must not publish ordinary DeadLetter");
+}
+
+// #476 (6): `context.stop(&user_guardian)` from inside a child actor stops
+// actors bottom-up and ends the system without error.
+#[test]
+fn context_stop_on_user_guardian_from_child_ends_the_system() {
+  let mut world = World::new();
+  let a = world.system.actor_of_named(member("a", None, &world.log), "a").expect("a is started");
+  let b = world.system.downgrade().spawn_child(
+    &a,
+    guardian_stopper("b", &world.log),
+    Some("b"),
+    SupervisorStrategy::default_strategy(),
+  );
+  world.system.run_until_idle();
+
+  let user = world.user_guardian();
+  b.tell(user, world.system.dead_letters());
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after context.stop(/user)");
+  assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "stopping /user via context.stop publishes no error");
+}
+
+// #476 (7): `WeakActorSystem.stop` on `/user` stops children bottom-up and
+// ends the system without error.
+#[test]
+fn weak_actor_system_stop_on_user_guardian_ends_the_system() {
+  let mut world = World::with_a_and_b();
+  let user = world.user_guardian();
+  world.system.downgrade().stop(&user);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after WeakActorSystem.stop(/user)");
+  assert_eq!(world.log(), ["b:post_stop", "a:post_stop"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "stopping /user publishes no error");
+}
+
+// #476 (8): `ActorSystem.stop` on `/system` and `/` each end the system
+// without error.
+#[test]
+fn stop_system_guardian_and_root_guardian_end_the_system_without_error() {
+  let mut system_world = World::with_a();
+  let system_guardian = system_world.system_guardian();
+  system_world.system.stop(&system_guardian);
+  system_world.system.run_until_idle();
+
+  assert!(system_world.system.is_terminated(), "the system did not end after ActorSystem.stop(/system)");
+  assert_eq!(system_world.log(), ["a:post_stop"]);
+  assert_eq!(system_world.errors(), Vec::<ErrorEvent>::new(), "stopping /system publishes no error");
+
+  let mut root_world = World::with_a();
+  let root_guardian = root_world.root_guardian();
+  root_world.system.stop(&root_guardian);
+  root_world.system.run_until_idle();
+
+  assert!(root_world.system.is_terminated(), "the system did not end after ActorSystem.stop(/)");
+  assert_eq!(root_world.log(), ["a:post_stop"]);
+  assert_eq!(root_world.errors(), Vec::<ErrorEvent>::new(), "stopping / publishes no error");
+}
+
+// #476 (9): a watcher observing a child and `/user` receives
+// `Terminated(child)` before `Terminated(/user)`.
+#[test]
+fn stop_user_guardian_notifies_watchers_after_children() {
+  let mut world = World::new();
+  let child = world.system.actor_of_named(member("child", None, &world.log), "child").expect("child is started");
+  let user = world.user_guardian();
+  let log = Arc::clone(&world.log);
+  let child_ref = child.clone();
+  let user_ref = user.clone();
+  let observer = world.system.function_ref("watcher", move |_: &ActorRef, message: Message| {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      if *terminated.target() == child_ref {
+        log.lock().unwrap().push("terminated:child".to_string());
+      } else if *terminated.target() == user_ref {
+        log.lock().unwrap().push("terminated:user".to_string());
+      }
+    }
+  });
+  world.system.watch(&observer, &user);
+  world.system.watch(&observer, &child);
+  world.system.run_until_idle();
+
+  world.system.stop(&user);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_terminated(), "the system did not end after ActorSystem.stop(/user)");
+  assert_eq!(world.log(), ["child:post_stop", "terminated:child", "terminated:user"]);
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new(), "stopping /user publishes no error");
+}
+
+// #476 (10, boundary guard): passing another system's `/user` handle to
+// `ActorSystem.stop` does not stop this system.
+#[test]
+fn stop_with_another_systems_user_guardian_does_not_stop_this_system() {
+  let mut world = World::with_a();
+  let other = World::new();
+  let other_user = other.user_guardian();
+
+  world.system.stop(&other_user);
+  world.system.run_until_idle();
+
+  assert!(!world.system.is_terminated(), "stopping another system's /user must not end this system");
+  assert!(world.log().is_empty(), "actors in this system must remain running");
+  assert_eq!(world.errors(), Vec::<ErrorEvent>::new());
 }

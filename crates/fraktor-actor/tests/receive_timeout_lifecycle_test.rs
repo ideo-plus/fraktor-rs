@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetter, Fsm, FsmState, Kill, NotInfluenceReceiveTimeout, Props, ReceiveTimeout,
+  Actor, ActorContext, DeadLetter, Fsm, FsmState, Kill, NotInfluenceReceiveTimeout, PoisonPill, Props, ReceiveTimeout,
   ReceiveTimeoutSetting, StateTimeout,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -1120,7 +1120,7 @@ fn poison_pill_fires_the_due_receive_timeout_into_dead_letters() {
     move || PoisonPillTarget { deliveries: Arc::clone(&deliveries) }
   }));
   let no_sender = spec.system().dead_letters();
-  actor.tell("PoisonPill", no_sender);
+  actor.tell(PoisonPill, no_sender);
   spec.system_mut().run_until_idle();
   assert!(spec.system().is_actor_terminated(&actor), "the PoisonPill stopped the actor");
   let dead_letters = dead_listener.receive_while(ReceiveWhile::new().max(millis(3000)).idle(millis(300)), |message| {
@@ -1188,7 +1188,7 @@ fn cancelling_a_zero_fsm_timer_still_delivers_its_poison_pill() {
     machine.when((), |_context, view, message, _data| {
       if message.downcast_ref::<&str>() == Some(&"arm and cancel") {
         // FSM.Timer sends an AutoReceivedMessage itself. Cancellation cannot invalidate it as a stale timer mark.
-        view.start_single_timer("stop", Message::new("PoisonPill"), Duration::ZERO);
+        view.start_single_timer("stop", Message::new(PoisonPill), Duration::ZERO);
         view.cancel_timer("stop");
       }
       Some(FsmState::stay())

@@ -3,6 +3,8 @@
 module system_termination {
   type Request = Idle | Individual | System
   pure val events = Set("leaf", "sibling", "parent", "user", "systemChild", "system", "root")
+  pure val systemEvents = Set("systemChild", "system", "root")
+  pure val allHooks = Set("hookA", "hookB")
   pure def predecessors(e: str): Set[str] =
     Map("parent" -> Set("leaf", "sibling"), "user" -> Set("parent"),
         "systemChild" -> Set("user"), "system" -> Set("systemChild"),
@@ -10,41 +12,88 @@ module system_termination {
 
   var requested: Request
   var log: List[str]
+  var hooks: Set[str]
+  var sgPhase: str
   val closed = log.indices().exists(i => log[i] == "closeRef")
   val hookRan = log.indices().exists(i => log[i] == "postStop")
-  action init = all { requested' = Idle, log' = [] }
-  action request(r: Request): bool = all { requested == Idle, r != Idle, requested' = r, log' = log }
+  val userFinished = log.indices().exists(i => log[i] == "user")
+  action init = all { requested' = Idle, log' = [], hooks' = Set(), sgPhase' = "active" }
+  action request(r: Request): bool = all {
+    requested == Idle, r != Idle,
+    requested' = r, log' = log, hooks' = hooks, sgPhase' = sgPhase,
+  }
   action postStop = all {
     requested != Idle, not(hookRan),
     // An ordinary tell invokes the handler synchronously while the ref is open.
     log' = if (closed) log.append("postStop") else log.append("postStop").append("handler"),
-    requested' = requested,
+    requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
   }
   action closeRef = all {
     requested != Idle, hookRan, not(closed),
-    log' = log.append("closeRef"), requested' = requested,
+    log' = log.append("closeRef"), requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
+  }
+  action registerHook(h: str): bool = all {
+    sgPhase == "active",
+    allHooks.contains(h),
+    hooks' = hooks.union(Set(h)),
+    sgPhase' = sgPhase, requested' = requested, log' = log,
+  }
+  action hookDieBeforeUser(h: str): bool = all {
+    sgPhase == "active",
+    hooks.contains(h),
+    hooks' = hooks.exclude(Set(h)),
+    sgPhase' = sgPhase, requested' = requested, log' = log,
+  }
+  action enterSgTerminating = all {
+    requested == System,
+    userFinished,
+    sgPhase == "active",
+    sgPhase' = if (hooks.size() == 0) "stopped" else "terminating",
+    hooks' = hooks, requested' = requested, log' = log,
+  }
+  action hookFinish(h: str): bool = all {
+    sgPhase == "terminating",
+    hooks.contains(h),
+    hooks' = hooks.exclude(Set(h)),
+    sgPhase' = sgPhase, requested' = requested, log' = log,
+  }
+  action completeSgHooks = all {
+    sgPhase == "terminating",
+    hooks.size() == 0,
+    sgPhase' = "stopped",
+    hooks' = hooks, requested' = requested, log' = log,
   }
   action finish(e: str): bool = all {
     requested == System or (requested == Individual and e == "leaf"),
     e != "leaf" or closed,
+    not(systemEvents.contains(e)) or sgPhase == "stopped",
     not(log.indices().exists(i => log[i] == e)),
     predecessors(e).forall(p => log.indices().exists(i => log[i] == p)),
-    log' = log.append(e), requested' = requested,
+    log' = log.append(e), requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
   }
   action step = any {
     request(Individual), request(System), postStop, closeRef,
+    enterSgTerminating, completeSgHooks,
+    nondet h = allHooks.oneOf()
+    any { registerHook(h), hookDieBeforeUser(h), hookFinish(h) },
     nondet e = events.oneOf()
     finish(e),
   }
-  val invariant = log.indices().forall(i => all {
-    requested != Idle,
-    (0.to(i - 1)).forall(j => log[j] != log[i]),
-    events.contains(log[i]) implies
-      predecessors(log[i]).forall(p => (0.to(i - 1)).exists(j => log[j] == p)),
-    log[i] == "closeRef" implies (0.to(i - 1)).exists(j => log[j] == "handler"),
-    log[i] == "handler" implies (i > 0 and log[i - 1] == "postStop"),
-    log[i] == "leaf" implies (0.to(i - 1)).exists(j => log[j] == "closeRef"),
-  })
+  val invariant = all {
+    sgPhase == "active" or sgPhase == "terminating" or sgPhase == "stopped",
+    sgPhase == "terminating" implies (requested == System and userFinished),
+    sgPhase == "stopped" implies (requested == System and userFinished and hooks.size() == 0),
+    log.indices().forall(i => all {
+      requested != Idle,
+      (0.to(i - 1)).forall(j => log[j] != log[i]),
+      events.contains(log[i]) implies
+        predecessors(log[i]).forall(p => (0.to(i - 1)).exists(j => log[j] == p)),
+      systemEvents.contains(log[i]) implies (sgPhase == "stopped" and hooks.size() == 0),
+      log[i] == "closeRef" implies (0.to(i - 1)).exists(j => log[j] == "handler"),
+      log[i] == "handler" implies (i > 0 and log[i - 1] == "postStop"),
+      log[i] == "leaf" implies (0.to(i - 1)).exists(j => log[j] == "closeRef"),
+    }),
+  }
   val pending = requested != Idle and log.length() == 0
   val complete = log.indices().exists(i => log[i] == "root")
   val individualComplete = requested == Individual and log == ["postStop", "handler", "closeRef", "leaf"]
@@ -53,6 +102,30 @@ module system_termination {
     .then(finish("leaf")).expect(individualComplete and invariant)
   run ordinaryTest = init.then(request(System)).then(postStop).then(closeRef)
     .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
-    .then(finish("user")).then(finish("systemChild")).then(finish("system"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).expect(complete and invariant)
+  run terminationHooksTest = init
+    .then(registerHook("hookA")).then(registerHook("hookB"))
+    .then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(hookFinish("hookA")).then(hookFinish("hookB")).then(completeSgHooks)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).expect(complete and invariant)
+  run hookDiedBeforeUserTest = init
+    .then(registerHook("hookA")).then(hookDieBeforeUser("hookA"))
+    .then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).expect(complete and invariant)
+  run duplicateHookRegistrationTest = init
+    .then(registerHook("hookA")).then(registerHook("hookA"))
+    .then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(hookFinish("hookA")).then(completeSgHooks)
+    .then(finish("systemChild")).then(finish("system"))
     .then(finish("root")).expect(complete and invariant)
 }

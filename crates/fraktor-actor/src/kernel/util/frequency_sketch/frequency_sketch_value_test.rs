@@ -30,6 +30,8 @@
 
 use alloc::{string::ToString, vec::Vec};
 
+mod frequency_sketch_mbt_test;
+
 use super::FrequencySketch;
 use crate::kernel::frequency_sketch::{bits::Bits, FrequencySketchError, FrequencySketchSettings};
 

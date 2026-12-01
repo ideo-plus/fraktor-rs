@@ -20,6 +20,7 @@ use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::mem;
 
 use crate::kernel::{
+  actor_ref::ActorRef,
   dispatch::{
     mailbox_status::MailboxStatus, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue, Next, RunLimits,
     SystemMessage, Throughput,
@@ -72,6 +73,7 @@ pub(crate) struct Mailbox<C> {
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
   refused_route: Arc<dyn Fn(Envelope) + Send + Sync>,
+  refused_system_route: Option<Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>>,
 }
 
 impl<C: MailboxCell> Mailbox<C> {
@@ -113,7 +115,15 @@ impl<C: MailboxCell> Mailbox<C> {
       limits,
       executor,
       refused_route,
+      refused_system_route: None,
     }
+  }
+
+  /// Installs the route that handles a system message this mailbox turns away
+  /// once closed, run on the sender's thread.
+  pub(crate) fn with_refused_system_route(mut self, route: Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>) -> Self {
+    self.refused_system_route = Some(route);
+    self
   }
 
   /// Runs the refused route on this (the sender's) thread. The route is
@@ -121,6 +131,14 @@ impl<C: MailboxCell> Mailbox<C> {
   /// no handle and walks no way back.
   pub(crate) fn route_refused(&self, envelope: Envelope) {
     (self.refused_route)(envelope);
+  }
+
+  /// Runs the refused system-message route on this (the sender's) thread when
+  /// the mailbox is closed.
+  pub(crate) fn route_refused_system(&self, message: SystemMessage, recipient: ActorRef) {
+    if let Some(route) = &self.refused_system_route {
+      route(message, recipient);
+    }
   }
 
   /// Puts a normal message on the queue and, when this send wins the
@@ -160,9 +178,17 @@ impl<C: MailboxCell> Mailbox<C> {
   pub(crate) fn send_first(mailbox: &Arc<Self>, envelopes: Vec<Envelope>) -> Result<(), Vec<Envelope>> {
     let status = &mailbox.status;
     let queue = &mailbox.queue;
-    mailbox.gate.with(|_| if status.is_closed() { Err(envelopes) } else { queue.enqueue_first(envelopes) })?;
-    Self::schedule(mailbox);
-    Ok(())
+    let attempted = envelopes.len();
+    let result =
+      mailbox.gate.with(|_| if status.is_closed() { Err(envelopes) } else { queue.enqueue_first(envelopes) });
+    let should_schedule = match &result {
+      | Ok(()) => true,
+      | Err(refused) => refused.len() < attempted,
+    };
+    if should_schedule {
+      Self::schedule(mailbox);
+    }
+    result
   }
 
   /// Reserves the mailbox and, when this call wins, hands the run to the

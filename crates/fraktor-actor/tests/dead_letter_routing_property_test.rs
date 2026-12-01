@@ -45,6 +45,7 @@ use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor::DeadLetterLogLimit;
 use fraktor_actor::kernel::actor::DeadLetterSettings;
 use fraktor_actor::kernel::actor::DeadLetterSuppression;
+use fraktor_actor::kernel::actor::PoisonPill;
 use fraktor_actor::kernel::actor::Props;
 use fraktor_actor::kernel::actor::SuppressedDeadLetter;
 use fraktor_actor::kernel::actor::Terminated;
@@ -164,7 +165,7 @@ fn routing_matches_the_model_for_random_sequences() {
     let live = spec.system_mut().actor_of(echo_actor_props());
     let stopped = spec.system_mut().actor_of(echo_actor_props());
     spec.test_kit_mut().watch(&stopped);
-    stopped.tell("PoisonPill", sender.clone());
+    stopped.tell(PoisonPill, sender.clone());
     let _: Terminated = spec.expect_msg_type();
 
     let collected = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -329,7 +330,7 @@ fn stopped_subscriber_leaves_the_suppressed_dead_letter_channel() {
   let subscriber = spec.system_mut().actor_of(echo_actor_props());
   let channel = EventClass::of::<SuppressedDeadLetter>();
   assert!(stream.subscribe(Some(subscriber.clone()), channel).unwrap());
-  subscriber.tell("PoisonPill", spec.test_actor());
+  subscriber.tell(PoisonPill, spec.test_actor());
   spec.system_mut().run_until_idle();
   assert!(stream.subscribe(Some(subscriber), channel).unwrap());
 }
@@ -351,10 +352,10 @@ fn suppressed_event_for_a_stopped_subscriber_does_not_circulate() {
   stream.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("the collector is not null");
 
   let subscriber = spec.system_mut().actor_of(echo_actor_props());
-  subscriber.tell("PoisonPill", sender.clone());
+  subscriber.tell(PoisonPill, sender.clone());
 
   let stopped = spec.system_mut().actor_of(echo_actor_props());
-  stopped.tell("PoisonPill", sender.clone());
+  stopped.tell(PoisonPill, sender.clone());
   spec.system_mut().run_until_idle();
 
   // Publish before the unsubscriber gets a turn to remove the stopped actor.
@@ -393,7 +394,7 @@ fn selection_message_is_not_overtaken_by_a_later_direct_send() {
 
   let target = spec.system_mut().actor_of(echo_actor_props());
   spec.system().actor_selection(&target.path()).tell(NormalMsg(1), sender.clone());
-  target.tell("PoisonPill", sender.clone());
+  target.tell(PoisonPill, sender.clone());
   spec.system_mut().run_until_idle();
 
   // The echo actor received the selection message and replied before it
@@ -419,7 +420,7 @@ fn listener_with_no_suspend_duration_stops_itself_at_the_limit() {
   spec.test_kit_mut().watch(&listener);
 
   let stopped = spec.system_mut().actor_of(echo_actor_props());
-  stopped.tell("PoisonPill", sender.clone());
+  stopped.tell(PoisonPill, sender.clone());
   spec.system_mut().run_until_idle();
   for index in 0..3 {
     stopped.tell(NormalMsg(index), sender.clone());

@@ -22,6 +22,7 @@ impl fmt::Display for StatusAskError {
     match self {
       | Self::Ask(AskError::AskTimedOut) => formatter.write_str("ask deadline expired"),
       | Self::Ask(AskError::WaitTimedOut) => formatter.write_str("ask wait limit expired"),
+      | Self::Ask(AskError::Failed(error)) => fmt::Display::fmt(error, formatter),
       | Self::Reply(error) => fmt::Display::fmt(error, formatter),
       | Self::UnexpectedReply => formatter.write_str("expected a status reply"),
     }
@@ -31,6 +32,7 @@ impl fmt::Display for StatusAskError {
 impl Error for StatusAskError {
   fn source(&self) -> Option<&(dyn Error + 'static)> {
     match self {
+      | Self::Ask(AskError::Failed(error)) => Some(error.as_ref()),
       | Self::Reply(error) => Some(error.as_ref()),
       | _ => None,
     }

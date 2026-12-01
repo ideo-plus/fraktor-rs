@@ -44,16 +44,31 @@ use std::sync::Mutex;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::test_support::FsmControl;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
+};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::message::{Envelope, Message};
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, RestartWindow, SupervisorStrategy};
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 
 const SPEC_SYSTEM_NAME: &str = "TestFSMRefRegression";
+
+/// The setup a test system needs so `TestFsmRef` can start its machine on
+/// the calling-thread dispatcher `TestFSMRef` uses.
+fn calling_thread_setup() -> ActorSystemSetup {
+  ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
+    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+    kind: DispatcherKind::CallingThread,
+  }]))
+}
 
 /// How long a case waits for the machine to process what it was sent.
 const SETTLE_MAX: Duration = Duration::from_secs(3);
@@ -174,12 +189,9 @@ const I64_MAX_NANOS: Duration = Duration::from_nanos(i64::MAX as u64);
 /// The state with no state function.
 const NOWHERE: u8 = 9;
 
-// #388: Pekko's message has no prefix. The port puts one in front of it.
-fn too_far(prefix: &str) -> String {
-  format!(
-    "{prefix}: Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] \
-     seconds"
-  )
+fn too_far() -> String {
+  "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds"
+    .to_string()
 }
 
 fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -257,8 +269,12 @@ impl ClockWorld {
   }
 
   fn with_default(destination_default: Option<Duration>) -> Self {
-    let mut system =
-      ActorSystem::with_failure_catcher(CLOCK_SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      CLOCK_SYSTEM_NAME,
+      Arc::new(ChannelBoundary::new()),
+      calling_thread_setup(),
+      Arc::new(UnwindCatcher),
+    );
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));
     let log: Log = Log::default();
@@ -460,7 +476,7 @@ fn a_restarted_machine_reads_its_state_timer_as_inactive() {
 fn set_state_over_the_limit_panics_in_the_caller_after_the_transition() {
   let mut world = ClockWorld::new();
   let panic = world.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER)));
-  assert_eq!(panic, Some(too_far("FSM state timeout")));
+  assert_eq!(panic, Some(too_far()));
 
   world.settle();
   assert_eq!(world.fsm.state_name(), 2);
@@ -514,7 +530,7 @@ fn restarting_a_timer_over_the_limit_cancels_the_old_one_and_panics_in_the_calle
   world.settle();
 
   let panic = world.panic_of(|fsm| fsm.start_single_timer("x", Message::new("tick-x2"), OVER));
-  assert_eq!(panic, Some(too_far("FSM timer x")));
+  assert_eq!(panic, Some(too_far()));
 
   world.settle();
   assert!(world.fsm.is_timer_active("x"), "the entry of x left the table");
@@ -522,6 +538,77 @@ fn restarting_a_timer_over_the_limit_cancels_the_old_one_and_panics_in_the_calle
   world.settle();
   assert_eq!(world.received("tick-x"), 0, "the old timer of x fired");
   assert_eq!(world.received("tick-x2"), 0, "the new timer of x fired");
+  assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
+}
+
+// ---------------------------------------------------------------------------
+// #376: `TestFsmRef` repeating timers with a zero period (`checkPeriod`).
+// ---------------------------------------------------------------------------
+
+fn zero_period(name: &str) -> String {
+  format!(
+    "FSM timer {name}: a repeating timer needs a delay greater than zero (Pekko rejects it as creating an infinite loop)"
+  )
+}
+
+// #376 (s5, FixedDelay): starting the same name with a zero fixed delay
+// panics in the calling test after the machine has cancelled the old timer,
+// whose entry stays in the table (`FSM.scala:599-604`).
+#[test]
+fn restarting_a_timer_with_zero_fixed_delay_cancels_the_old_one_and_panics_in_the_caller() {
+  let mut world = ClockWorld::new();
+  world.fsm.start_single_timer("x", Message::new("tick-x"), Duration::from_secs(1));
+  world.settle();
+
+  let panic = world.panic_of(|fsm| fsm.start_timer_with_fixed_delay("x", Message::new("tick-x2"), Duration::ZERO));
+  assert_eq!(panic, Some(zero_period("x")));
+
+  world.settle();
+  assert!(world.fsm.is_timer_active("x"), "the entry of x left the table");
+  world.clock.advance(Duration::from_secs(1));
+  world.settle();
+  assert_eq!(world.received("tick-x"), 0, "the old timer of x fired");
+  assert_eq!(world.received("tick-x2"), 0, "the new timer of x fired");
+  assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
+}
+
+// #376 (s5, FixedRate): same as above for `start_timer_at_fixed_rate`.
+#[test]
+fn restarting_a_timer_with_zero_fixed_rate_cancels_the_old_one_and_panics_in_the_caller() {
+  let mut world = ClockWorld::new();
+  world.fsm.start_single_timer("x", Message::new("tick-x"), Duration::from_secs(1));
+  world.settle();
+
+  let panic = world.panic_of(|fsm| fsm.start_timer_at_fixed_rate("x", Message::new("tick-x2"), Duration::ZERO));
+  assert_eq!(panic, Some(zero_period("x")));
+
+  world.settle();
+  assert!(world.fsm.is_timer_active("x"), "the entry of x left the table");
+  world.clock.advance(Duration::from_secs(1));
+  world.settle();
+  assert_eq!(world.received("tick-x"), 0, "the old timer of x fired");
+  assert_eq!(world.received("tick-x2"), 0, "the new timer of x fired");
+  assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
+}
+
+// #376 (control): an unregistered name with a zero period panics in the
+// caller without inserting an entry or restarting the machine.
+#[test]
+fn starting_an_absent_timer_with_zero_period_panics_in_the_caller_without_arming_it() {
+  let mut world = ClockWorld::new();
+
+  let delay_panic =
+    world.panic_of(|fsm| fsm.start_timer_with_fixed_delay("absent", Message::new("tick-absent"), Duration::ZERO));
+  assert_eq!(delay_panic, Some(zero_period("absent")));
+  world.settle();
+  assert!(!world.fsm.is_timer_active("absent"), "absent timer became active after zero fixed delay");
+
+  let rate_panic =
+    world.panic_of(|fsm| fsm.start_timer_at_fixed_rate("absent", Message::new("tick-absent"), Duration::ZERO));
+  assert_eq!(rate_panic, Some(zero_period("absent")));
+  world.settle();
+  assert!(!world.fsm.is_timer_active("absent"), "absent timer became active after zero fixed rate");
+
   assert_eq!(world.transitions(), ["T 1->1"], "the machine restarted");
 }
 
@@ -611,8 +698,6 @@ fn a_function_reference_reads_the_machine() {
 }
 
 // TestFSMRef.scala:71 and FSM.scala:886-912: setState transitions before scheduling.
-// The `FSM state timeout: ` prefix expected of the panic over the limit is the
-// port's own (#388).
 fn caller_panic(call: impl FnOnce()) -> String {
   panic_text(catch_unwind(AssertUnwindSafe(call)).expect_err("expected a panic on the calling thread"))
 }
@@ -627,7 +712,7 @@ fn timeout_limit_uses_state_from_the_preceding_set_state() {
     machine
   });
   fsm.set_state(Some(1), None, None);
-  assert_eq!(caller_panic(|| fsm.set_state(None, None, Some(OVER))), too_far("FSM state timeout"));
+  assert_eq!(caller_panic(|| fsm.set_state(None, None, Some(OVER))), too_far());
   assert_eq!(fsm.state_name(), 1);
   assert!(!fsm.is_state_timer_active());
 }
@@ -811,9 +896,10 @@ impl fraktor_actor::kernel::executor::ShardBoundary for Clockless {
 
 fn check_clockless_transition(fail: bool, expected: &str, state: u8) {
   for timeout in [None, Some(OVER)] {
-    let mut system = ActorSystem::with_failure_catcher(
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
       SPEC_SYSTEM_NAME,
       Arc::new(Clockless(ChannelBoundary::new())),
+      calling_thread_setup(),
       Arc::new(UnwindCatcher),
     );
     let fsm = TestFsmRef::new(&mut system, move || {
@@ -849,9 +935,10 @@ fn clockless_timer_preserves_the_transition_failure() {
 // return or after a later `set_state`.
 #[test]
 fn clockless_timer_that_failed_to_register_is_not_active() {
-  let mut system = ActorSystem::with_failure_catcher(
+  let mut system = ActorSystem::with_setup_and_failure_catcher(
     SPEC_SYSTEM_NAME,
     Arc::new(Clockless(ChannelBoundary::new())),
+    calling_thread_setup(),
     Arc::new(UnwindCatcher),
   );
   let fsm = TestFsmRef::new(&mut system, || transition_timer(TimerDeliveries::default(), false));
@@ -898,7 +985,7 @@ fn synchronous_state_timeout_keeps_both_explicit_deadlines() {
 fn synchronous_over_limit_keeps_the_old_deadline() {
   let mut w = ClockWorld::new();
   w.fsm.set_state(Some(1), None, Some(Duration::from_millis(50)));
-  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far("FSM state timeout")));
+  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far()));
   assert_eq!(w.deadline_samples(), [7, 8, 8, 8]);
 }
 
@@ -1022,12 +1109,16 @@ fn check_over_limit_default(default: Duration, expected: String) {
 
 #[test]
 fn default_one_nanosecond_over_the_limit_reports_after_transition() {
-  check_over_limit_default(OVER, too_far("FSM state timeout"));
+  check_over_limit_default(OVER, too_far());
 }
 
 #[test]
 fn registered_max_finite_duration_is_an_over_limit_default() {
-  check_over_limit_default(I64_MAX_NANOS, "FSM state timeout: Task scheduled with [9223372036] seconds delay, which is too far in future, maximum delay is [21474835] seconds".to_owned());
+  check_over_limit_default(
+    I64_MAX_NANOS,
+    "Task scheduled with [9223372036] seconds delay, which is too far in future, maximum delay is [21474835] seconds"
+      .to_owned(),
+  );
 }
 
 #[test]
@@ -1036,7 +1127,7 @@ fn explicit_timeout_takes_precedence_over_the_default_in_both_directions() {
   w.fsm.set_state(Some(2), Some(7), Some(Duration::from_millis(50)));
   assert_eq!(w.deadline_samples(), [7, 8, 8, 8]);
   let mut w = ClockWorld::with_default(Some(Duration::from_millis(50)));
-  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far("FSM state timeout")));
+  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far()));
   assert_eq!(w.deadline_samples(), [7; 4]);
 }
 
@@ -1096,7 +1187,8 @@ fn ordinary_receive_invalidates_the_old_mark_after_default_selection() {
 
 #[test]
 fn clockless_default_reservation_reports_failure_after_the_transition() {
-  let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())));
+  let mut system =
+    ActorSystem::with_setup(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())), calling_thread_setup());
   let fsm = TestFsmRef::new(&mut system, || clock_machine(Log::default(), Some(Duration::from_millis(50))));
   assert_eq!(
     caller_panic(|| fsm.set_state(Some(2), Some(7), None)),
@@ -1166,7 +1258,7 @@ fn stopping_only_the_child_keeps_the_over_limit_result() {
     let child = spawn_child(ctx);
     ctx.stop(&child);
   });
-  assert_eq!(result, too_far("FSM state timeout"));
+  assert_eq!(result, too_far());
 }
 
 #[test]
@@ -1195,7 +1287,8 @@ fn set_state_while_parent_waits_for_child_reports_termination() {
 
 #[test]
 fn clockless_default_failure_precedes_the_same_frames_self_stop() {
-  let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())));
+  let mut system =
+    ActorSystem::with_setup(SPEC_SYSTEM_NAME, Arc::new(Clockless(ChannelBoundary::new())), calling_thread_setup());
   let fsm = TestFsmRef::new(&mut system, || {
     let mut machine = clock_machine(Log::default(), Some(Duration::from_millis(50)));
     machine.on_transition(|ctx, from, to| {
@@ -1209,4 +1302,339 @@ fn clockless_default_failure_precedes_the_same_frames_self_stop() {
     caller_panic(|| fsm.set_state(Some(2), Some(7), None)),
     "FSM timer: a finite FSM timer needs a monotonic clock, but this system has none"
   );
+}
+
+fn check_set_state_transition_timer_deadline_from_call_site(fail: bool) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let system = spec.system_mut();
+  let clock = ManualClock::new();
+  system.set_clock(Arc::new(clock.clone()));
+  let deliveries = TimerDeliveries::default();
+  let log = deliveries.clone();
+  let trans_clock = clock.clone();
+  let fsm = TestFsmRef::new(system, move || {
+    let mut machine = Fsm::new();
+    machine.start_with(1u8, ());
+    for state in [1u8, 2u8] {
+      let deliveries = log.clone();
+      machine.when(state, move |ctx, _, event, _| {
+        if event.downcast_ref::<&str>() == Some(&"tick") {
+          deliveries.lock().unwrap().push(ctx.sender());
+        }
+        Some(FsmState::stay())
+      });
+    }
+    let clock = trans_clock.clone();
+    machine.on_transition_with_view(move |_, view, from, to| {
+      if (*from, *to) == (1, 2) {
+        view.start_single_timer("s", Message::new("tick"), Duration::from_millis(100));
+        clock.advance(Duration::from_millis(60));
+        if fail {
+          panic!("boom after timer");
+        }
+      }
+    });
+    machine
+  });
+  let transition = || fsm.set_state(Some(2), None, None);
+  if fail {
+    assert_eq!(caller_panic(transition), "boom after timer");
+  } else {
+    transition();
+  }
+  assert!(fsm.is_timer_active("s"));
+  assert!(deliveries.lock().unwrap().is_empty());
+
+  clock.advance(Duration::from_millis(39));
+  spec.system_mut().run_until_idle();
+  assert!(deliveries.lock().unwrap().is_empty());
+
+  clock.advance(Duration::from_millis(1));
+  spec.system_mut().run_until_idle();
+  assert_eq!(*deliveries.lock().unwrap(), [spec.system().dead_letters()]);
+}
+
+#[test]
+fn set_state_transition_timer_deadline_starts_at_call_site() {
+  check_set_state_transition_timer_deadline_from_call_site(false);
+}
+
+#[test]
+fn failed_set_state_transition_timer_deadline_starts_at_call_site() {
+  check_set_state_transition_timer_deadline_from_call_site(true);
+}
+
+struct StrategySupervisor {
+  strategy: SupervisorStrategy,
+}
+
+impl Actor for StrategySupervisor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+}
+
+struct NestedParentSpawner {
+  child_strategy: SupervisorStrategy,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for NestedParentSpawner {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let strategy = self.child_strategy.clone();
+    let child = context
+      .actor_of(Props::new(move || StrategySupervisor { strategy: strategy.clone() }), "nested-parent")
+      .expect("nested parent starts");
+    *self.child_slot.lock().expect("slot lock") = Some(child);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+struct IdleActor;
+
+impl Actor for IdleActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn panicking_fsm() -> Fsm<u8, ()> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(1, ());
+  fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+    if event.downcast_ref::<&str>() == Some(&"advance") {
+      return Some(FsmState::goto(2));
+    }
+    if event.downcast_ref::<&str>() == Some(&"boom") {
+      panic!("fsm failure");
+    }
+    Some(FsmState::stay())
+  });
+  fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+    if event.downcast_ref::<&str>() == Some(&"boom") {
+      panic!("fsm failure");
+    }
+    Some(FsmState::stay())
+  });
+  fsm
+}
+
+fn self_stopping_transition_fsm() -> Fsm<u8, ()> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(1, ());
+  fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &()| {
+    Some(FsmState::stay())
+  });
+  fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &()| {
+    Some(FsmState::stay())
+  });
+  fsm.on_transition(|ctx, from, to| {
+    if (*from, *to) == (1, 2) {
+      ctx.stop(&ctx.self_ref());
+    }
+  });
+  fsm
+}
+
+fn spawn_nested_parent(spec: &mut FraktorSpec, strategy: SupervisorStrategy) -> ActorRef {
+  let slot = Arc::new(Mutex::new(None));
+  let slot_for_actor = Arc::clone(&slot);
+  let _grandparent = spec.system_mut().actor_of(Props::new(move || NestedParentSpawner {
+    child_strategy: strategy.clone(),
+    child_slot: Arc::clone(&slot_for_actor),
+  }));
+  spec.system_mut().run_until_idle();
+  let child = slot.lock().expect("slot lock").clone().expect("nested parent started");
+  child
+}
+
+#[test]
+fn supervised_fsm_inherits_top_level_parents_stopping_strategy() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let parent =
+    spec.system_mut().actor_of(Props::new(|| StrategySupervisor { strategy: SupervisorStrategy::stopping_strategy() }));
+  spec.system_mut().run_until_idle();
+
+  let unnamed = TestFsmRef::with_supervisor(spec.system_mut(), panicking_fsm, &parent);
+  let named = TestFsmRef::with_supervisor_and_name(spec.system_mut(), panicking_fsm, &parent, "stopping-child")
+    .expect("the name is free");
+  let dead_letters = spec.system().dead_letters();
+
+  unnamed.tell("boom", dead_letters.clone());
+  named.tell("boom", dead_letters);
+  spec.system_mut().run_until_idle();
+
+  assert!(spec.system().is_actor_terminated(&unnamed.actor_ref()));
+  assert!(spec.system().is_actor_terminated(&named.actor_ref()));
+  spec.terminate();
+}
+
+#[test]
+fn supervised_fsm_inherits_nested_parents_custom_decider_and_all_for_one() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let custom_parent =
+    spawn_nested_parent(&mut spec, SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Stop));
+  let custom_fsm = TestFsmRef::with_supervisor(spec.system_mut(), panicking_fsm, &custom_parent);
+  let dead_letters = spec.system().dead_letters();
+  custom_fsm.tell("boom", dead_letters.clone());
+  spec.system_mut().run_until_idle();
+  assert!(spec.system().is_actor_terminated(&custom_fsm.actor_ref()));
+
+  let all_for_one_parent = spawn_nested_parent(&mut spec, SupervisorStrategy::all_for_one(0, RestartWindow::Unbounded));
+  let failing = TestFsmRef::with_supervisor(spec.system_mut(), panicking_fsm, &all_for_one_parent);
+  let sibling = TestFsmRef::with_supervisor(spec.system_mut(), timer_fsm, &all_for_one_parent);
+  failing.tell("boom", dead_letters);
+  spec.system_mut().run_until_idle();
+  assert!(spec.system().is_actor_terminated(&failing.actor_ref()));
+  assert!(spec.system().is_actor_terminated(&sibling.actor_ref()));
+  spec.terminate();
+}
+
+#[test]
+fn fsm_under_user_guardian_uses_guardian_supervisor_strategy() {
+  let setup = ActorSystemSetup::empty()
+    .and(Dispatchers::new(vec![DispatcherConfig {
+      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+      kind: DispatcherKind::CallingThread,
+    }]))
+    .and(GuardianSupervisorStrategy::new(SupervisorStrategy::stopping_strategy));
+  let mut system = ActorSystem::with_setup_and_failure_catcher(
+    SPEC_SYSTEM_NAME,
+    Arc::new(ChannelBoundary::new()),
+    setup,
+    Arc::new(UnwindCatcher),
+  );
+  let guardian_path =
+    ActorPath::from_string(&format!("pekko://{SPEC_SYSTEM_NAME}")).expect("root path parses").with_child("user");
+  let user_guardian = system.resolve_actor_ref(&guardian_path);
+  let fsm = TestFsmRef::with_supervisor(&mut system, panicking_fsm, &user_guardian);
+  let dead_letters = system.dead_letters();
+  fsm.tell("boom", dead_letters);
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&fsm.actor_ref()));
+  system.terminate();
+}
+
+#[test]
+fn creation_refuses_system_without_calling_thread_dispatcher() {
+  let mut system = ActorSystem::new(SPEC_SYSTEM_NAME, Arc::new(ChannelBoundary::new()));
+  let top_level = TestFsmRef::with_name(&mut system, timer_fsm, "no-ctd-top");
+  match top_level {
+    | Err(ActorCreationError::Configuration(error)) => {
+      assert!(error.to_string().contains(CALLING_THREAD_DISPATCHER_ID), "unexpected error: {error}");
+    },
+    | Err(other) => panic!("expected configuration error, got {other}"),
+    | Ok(_) => panic!("expected configuration error when calling-thread dispatcher is missing"),
+  }
+
+  let parent = system.actor_of(Props::new(|| IdleActor));
+  system.run_until_idle();
+  let child = TestFsmRef::with_supervisor_and_name(&mut system, timer_fsm, &parent, "no-ctd-child");
+  match child {
+    | Err(ActorCreationError::Configuration(error)) => {
+      assert!(error.to_string().contains(CALLING_THREAD_DISPATCHER_ID), "unexpected error: {error}");
+    },
+    | Err(other) => panic!("expected configuration error, got {other}"),
+    | Ok(_) => panic!("expected configuration error when calling-thread dispatcher is missing"),
+  }
+  system.terminate();
+}
+
+#[test]
+fn fsm_uses_calling_thread_dispatcher_and_honors_override() {
+  let mut default_spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let default_fsm = TestFsmRef::new(default_spec.system_mut(), self_stopping_transition_fsm);
+  assert_eq!(caller_panic(|| default_fsm.set_state(Some(2), None, None)), TERMINATED);
+  assert!(default_spec.system().is_actor_terminated(&default_fsm.actor_ref()));
+  default_spec.terminate();
+
+  let mut overridden_spec = FraktorSpec::with_dispatchers(
+    SPEC_SYSTEM_NAME,
+    vec![DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::Pinned }],
+  );
+  let overridden_fsm = TestFsmRef::new(overridden_spec.system_mut(), self_stopping_transition_fsm);
+  assert_eq!(caller_panic(|| overridden_fsm.set_state(Some(2), None, None)), TERMINATED);
+  assert!(!overridden_spec.system().is_actor_terminated(&overridden_fsm.actor_ref()));
+  overridden_spec.system_mut().run_until_idle();
+  assert!(overridden_spec.system().is_actor_terminated(&overridden_fsm.actor_ref()));
+  overridden_spec.terminate();
+}
+
+#[test]
+fn creation_under_unstarted_supervisor_panics_like_test_actor_ref() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let parent = spec.system_mut().actor_of(Props::new(|| IdleActor));
+  let message = caller_panic(|| {
+    let _fsm = TestFsmRef::with_supervisor(spec.system_mut(), timer_fsm, &parent);
+  });
+  assert_eq!(
+    message,
+    "cannot attach a TestActor to an unstarted top-level actor, ensure that it is started by sending a message and observing the reply"
+  );
+  spec.terminate();
+}
+
+#[test]
+fn self_stop_during_set_state_terminates_immediately() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = TestFsmRef::new(spec.system_mut(), self_stopping_transition_fsm);
+  assert_eq!(caller_panic(|| fsm.set_state(Some(2), None, None)), TERMINATED);
+  assert_eq!(
+    caller_panic(|| {
+      let _ = fsm.state_name();
+    }),
+    TERMINATED
+  );
+  spec.terminate();
+}
+
+#[test]
+fn supervised_fsm_restarts_under_default_strategy_parent() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let parent =
+    spec.system_mut().actor_of(Props::new(|| StrategySupervisor { strategy: SupervisorStrategy::default_strategy() }));
+  spec.system_mut().run_until_idle();
+
+  let fsm = TestFsmRef::with_supervisor(spec.system_mut(), panicking_fsm, &parent);
+  let dead_letters = spec.system().dead_letters();
+  fsm.tell("advance", dead_letters.clone());
+  spec.system_mut().run_until_idle();
+  assert_eq!(fsm.state_name(), 2);
+
+  fsm.tell("boom", dead_letters);
+  spec.system_mut().run_until_idle();
+  assert!(!spec.system().is_actor_terminated(&fsm.actor_ref()));
+  assert_eq!(fsm.state_name(), 1);
+  spec.terminate();
+}
+
+#[test]
+fn invalid_and_duplicate_names_return_invalid_name_error() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let parent = spec.system_mut().actor_of(Props::new(|| IdleActor));
+  spec.system_mut().run_until_idle();
+
+  assert!(matches!(TestFsmRef::with_name(spec.system_mut(), timer_fsm, ""), Err(ActorCreationError::InvalidName(_))));
+  assert!(matches!(
+    TestFsmRef::with_name(spec.system_mut(), timer_fsm, "$reserved"),
+    Err(ActorCreationError::InvalidName(_))
+  ));
+  let _first = TestFsmRef::with_name(spec.system_mut(), timer_fsm, "dup-top").expect("first name succeeds");
+  assert!(matches!(
+    TestFsmRef::with_name(spec.system_mut(), timer_fsm, "dup-top"),
+    Err(ActorCreationError::InvalidName(_))
+  ));
+
+  assert!(matches!(
+    TestFsmRef::with_supervisor_and_name(spec.system_mut(), timer_fsm, &parent, ""),
+    Err(ActorCreationError::InvalidName(_))
+  ));
+  let _first_child =
+    TestFsmRef::with_supervisor_and_name(spec.system_mut(), timer_fsm, &parent, "dup-child").expect("first child");
+  assert!(matches!(
+    TestFsmRef::with_supervisor_and_name(spec.system_mut(), timer_fsm, &parent, "dup-child"),
+    Err(ActorCreationError::InvalidName(_))
+  ));
+  spec.terminate();
 }

@@ -55,17 +55,20 @@ use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::test_support::{FsmControl, FsmTimerKind};
 use fraktor_actor::kernel::actor::Logging::{Error, LogEvent, Warning};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
+  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, Props, StateTimeout,
   SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -191,8 +194,16 @@ struct World {
 
 impl World {
   fn new() -> Self {
-    let mut system =
-      ActorSystem::with_failure_catcher(CLOCK_SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+    let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
+      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+      kind: DispatcherKind::CallingThread,
+    }]));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      CLOCK_SYSTEM_NAME,
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      Arc::new(UnwindCatcher),
+    );
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));
     let dead: Log = Log::default();
@@ -321,11 +332,11 @@ fn reason_machine(log: Log) -> Fsm<u8, u32> {
         Some(FsmState::goto(NOWHERE))
       },
       | "arm-x-pp" => {
-        start("x", "PoisonPill", Duration::from_millis(100));
+        view.start_single_timer("x", Message::new(PoisonPill), Duration::from_millis(100));
         Some(FsmState::stay())
       },
       | "arm-x-pp-miss" => {
-        start("x", "PoisonPill", Duration::from_millis(100));
+        view.start_single_timer("x", Message::new(PoisonPill), Duration::from_millis(100));
         Some(FsmState::goto(NOWHERE))
       },
       | "arm-x" => {
@@ -337,7 +348,7 @@ fn reason_machine(log: Log) -> Fsm<u8, u32> {
         panic!("the handler fails after it starts x");
       },
       | "start-x-pp-panic" => {
-        start("x", "PoisonPill", Duration::from_millis(100));
+        view.start_single_timer("x", Message::new(PoisonPill), Duration::from_millis(100));
         panic!("the handler fails after it starts x");
       },
       | "cancel-x-panic" => {
@@ -345,7 +356,7 @@ fn reason_machine(log: Log) -> Fsm<u8, u32> {
         panic!("the handler fails after it cancels x");
       },
       | "arm-p-pp-miss" => {
-        start("p", "PoisonPill", Duration::from_secs(1));
+        view.start_single_timer("p", Message::new(PoisonPill), Duration::from_secs(1));
         Some(FsmState::goto(NOWHERE))
       },
       | "new-arm-p" => {
@@ -813,16 +824,25 @@ fn a_failed_restart_leaves_only_the_timer_the_old_instance_left_with_the_reason_
 }
 
 const RESTART_TIMER: &str = "restart-instance-2-tick";
-const SUPPRESSED_RESTART_TIMER: &str = "PoisonPill";
 const RESTART_TIMER_DELAY: Duration = Duration::from_millis(300);
 
-fn numbered_restart_fsm(log: &Log, number: usize, timer: &'static str) -> Fsm<u8, u32> {
+#[derive(Clone, Copy)]
+enum RestartTimerPayload {
+  Ordinary,
+  PoisonPill,
+}
+
+fn numbered_restart_fsm(log: &Log, number: usize, timer: RestartTimerPayload) -> Fsm<u8, u32> {
   let mut fsm = reason_machine(log.clone());
   let log = log.clone();
   fsm.on_transition_with_view(move |_: &mut ActorContext<'_>, view: &FsmView<u8>, _: &u8, _: &u8| {
     log.lock().unwrap().push(format!("initial transition({number})"));
     if number == 2 {
-      view.start_single_timer("restart-instance-2", Message::new(timer), RESTART_TIMER_DELAY);
+      let message = match timer {
+        | RestartTimerPayload::Ordinary => Message::new(RESTART_TIMER),
+        | RestartTimerPayload::PoisonPill => Message::new(PoisonPill),
+      };
+      view.start_single_timer("restart-instance-2", message, RESTART_TIMER_DELAY);
     }
   });
   fsm
@@ -830,7 +850,11 @@ fn numbered_restart_fsm(log: &Log, number: usize, timer: &'static str) -> Fsm<u8
 
 // The ordinary timer is reported with its named marker. The suppressed
 // control keeps its special payload and names the dead letters handle.
-fn observe_restart_timer(world: &mut World, target: &ActorRef, payload: &'static str) -> Arc<Mutex<(usize, usize)>> {
+fn observe_restart_timer(
+  world: &mut World,
+  target: &ActorRef,
+  payload: RestartTimerPayload,
+) -> Arc<Mutex<(usize, usize)>> {
   let seen = Arc::new(Mutex::new((0, 0)));
   let recorded = Arc::clone(&seen);
   let target = target.clone();
@@ -839,16 +863,20 @@ fn observe_restart_timer(world: &mut World, target: &ActorRef, payload: &'static
     if message.downcast_ref::<DeadLetter>().is_some_and(|letter| {
       letter.recipient() == &target
         && letter.sender() == &dead_letters
-        && if payload == SUPPRESSED_RESTART_TIMER {
-          letter.message() == payload
-        } else {
-          letter.message().payload_type_name().ends_with("::FsmTimerMark")
+        && match payload {
+          | RestartTimerPayload::PoisonPill => letter.message().downcast_ref::<PoisonPill>() == Some(&PoisonPill),
+          | RestartTimerPayload::Ordinary => letter.message().payload_type_name().ends_with("::FsmTimerMark"),
         }
     }) {
       recorded.lock().unwrap().0 += 1;
     }
     if message.downcast_ref::<SuppressedDeadLetter>().is_some_and(|letter| {
-      letter.recipient() == &dead_letters && letter.sender() == &dead_letters && letter.message() == payload
+      letter.recipient() == &dead_letters
+        && letter.sender() == &dead_letters
+        && match payload {
+          | RestartTimerPayload::PoisonPill => letter.message().downcast_ref::<PoisonPill>() == Some(&PoisonPill),
+          | RestartTimerPayload::Ordinary => letter.message() == RESTART_TIMER,
+        }
     }) {
       recorded.lock().unwrap().1 += 1;
     }
@@ -877,7 +905,7 @@ impl Clock for FailClockRead {
   }
 }
 
-fn reserved_timer_reports_after_failed_restart(payload: &'static str) -> (usize, usize) {
+fn reserved_timer_reports_after_failed_restart(payload: RestartTimerPayload) -> (usize, usize) {
   let mut world = World::new();
   let reads_until_failure = Arc::new(Mutex::new(0));
   world.system.set_clock(Arc::new(FailClockRead {
@@ -919,13 +947,13 @@ fn reserved_timer_reports_after_failed_restart(payload: &'static str) -> (usize,
 
 #[test]
 fn issue301_uninstalled_fsm_leaves_its_reserved_timer_to_dead_letters() {
-  assert_eq!(reserved_timer_reports_after_failed_restart(RESTART_TIMER), (1, 0));
+  assert_eq!(reserved_timer_reports_after_failed_restart(RestartTimerPayload::Ordinary), (1, 0));
 }
 
 #[test]
 fn issue301_failed_restart_keeps_the_suppression_of_a_reserved_poison_pill() {
   assert_eq!(
-    reserved_timer_reports_after_failed_restart(SUPPRESSED_RESTART_TIMER),
+    reserved_timer_reports_after_failed_restart(RestartTimerPayload::PoisonPill),
     (0, 1),
     "a stopped actor's reserved PoisonPill must follow normal dead-letter suppression"
   );
@@ -938,7 +966,7 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
   let actor = world.spawn(
     move |log| {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      let mut fsm = numbered_restart_fsm(&log, number, RESTART_TIMER);
+      let mut fsm = numbered_restart_fsm(&log, number, RestartTimerPayload::Ordinary);
       if number == 2 {
         fsm.on_transition(|_: &mut ActorContext<'_>, _: &u8, _: &u8| {
           panic!("instance 2 initialization fails with a timer queued")
@@ -948,7 +976,7 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
     },
     restarting(),
   );
-  let timer = observe_restart_timer(&mut world, &actor, RESTART_TIMER);
+  let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
   world.send(&actor, "fail");
   assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);
   assert!(world.system.is_actor_terminated(&actor));
@@ -990,11 +1018,15 @@ fn issue301_installed_fsm_wrapper_stops_and_cancels_its_reserved_timer() {
   let actor = world.spawn_props(
     Props::new(move || {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      NumberedRestartWrapper { machine: numbered_restart_fsm(&log, number, RESTART_TIMER), number, log: log.clone() }
+      NumberedRestartWrapper {
+        machine: numbered_restart_fsm(&log, number, RestartTimerPayload::Ordinary),
+        number,
+        log: log.clone(),
+      }
     }),
     restarting(),
   );
-  let timer = observe_restart_timer(&mut world, &actor, RESTART_TIMER);
+  let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
 
   world.send(&actor, "fail");
   assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);

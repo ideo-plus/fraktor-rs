@@ -383,6 +383,20 @@ impl EventStream {
     self.setup.lock().log_level = Some(level);
   }
 
+  /// Stops the default loggers the way `LoggingBus.stopDefaultLoggers` does:
+  /// every logger is unsubscribed from each channel and taken out of the setup.
+  ///
+  /// The port has no `StandardOutLogger`, so no stdout logger is set up first.
+  /// Returns the loggers for the caller to stop, since stopping one needs the
+  /// executor that the caller already holds.
+  pub(crate) fn stop_default_loggers(&self) -> Vec<ActorRef> {
+    let loggers = core::mem::take(&mut self.setup.lock().loggers);
+    for logger in &loggers {
+      self.unsubscribe_all(Some(logger.clone())).ok();
+    }
+    loggers
+  }
+
   /// Changes the level that the default loggers listen to.
   ///
   /// Mirrors `LoggingBus.setLogLevel`: a level the loggers did not listen to

@@ -20,6 +20,8 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+mod switch_mbt_test;
+
 use super::super::revert_guard::RevertGuard;
 
 #[test]
