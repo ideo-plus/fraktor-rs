@@ -23,6 +23,8 @@ use crate::adaptor::UnwindCatcher;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor_system::ActorSystem;
 
+mod bounded_stash_mbt_test;
+
 std::thread_local! {
   static SYSTEM_SENDS: core::cell::RefCell<Option<Vec<(ActorRef, SystemMessage)>>> = const {
     core::cell::RefCell::new(None)

@@ -22,11 +22,14 @@ use core::{
   time::Duration,
 };
 
-use quint_connect::{quint_run, Driver, Result, State, Step};
+use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::TokenBucket;
-use crate::kernel::Clock;
+use crate::kernel::{
+  tests::{pick_i64, run_mbt},
+  Clock,
+};
 
 const CAPACITY: i64 = 5;
 const PERIOD: i64 = 3;
@@ -92,12 +95,6 @@ impl State<TokenBucketDriver> for TokenBucketState {
   }
 }
 
-fn pick_i64(step: &Step, name: &str) -> Result<i64> {
-  let pick =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
-  Ok(i64::deserialize(pick.clone())?)
-}
-
 impl Driver for TokenBucketDriver {
   type State = TokenBucketState;
 
@@ -130,8 +127,16 @@ impl Driver for TokenBucketDriver {
   }
 }
 
-#[quint_run(spec = "specs/token_bucket.qnt", seed = "0x12345", max_samples = 50, max_steps = 20)]
+#[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
-fn token_bucket_matches_quint_spec() -> impl Driver {
-  TokenBucketDriver::default()
+fn token_bucket_matches_quint_spec() {
+  run_mbt(
+    stringify!(token_bucket_matches_quint_spec),
+    "specs/token_bucket.qnt",
+    None,
+    "0x12345",
+    50,
+    20,
+    TokenBucketDriver::default(),
+  );
 }
