@@ -1304,6 +1304,66 @@ fn clockless_default_failure_precedes_the_same_frames_self_stop() {
   );
 }
 
+fn check_set_state_transition_timer_deadline_from_call_site(fail: bool) {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let system = spec.system_mut();
+  let clock = ManualClock::new();
+  system.set_clock(Arc::new(clock.clone()));
+  let deliveries = TimerDeliveries::default();
+  let log = deliveries.clone();
+  let trans_clock = clock.clone();
+  let fsm = TestFsmRef::new(system, move || {
+    let mut machine = Fsm::new();
+    machine.start_with(1u8, ());
+    for state in [1u8, 2u8] {
+      let deliveries = log.clone();
+      machine.when(state, move |ctx, _, event, _| {
+        if event.downcast_ref::<&str>() == Some(&"tick") {
+          deliveries.lock().unwrap().push(ctx.sender());
+        }
+        Some(FsmState::stay())
+      });
+    }
+    let clock = trans_clock.clone();
+    machine.on_transition_with_view(move |_, view, from, to| {
+      if (*from, *to) == (1, 2) {
+        view.start_single_timer("s", Message::new("tick"), Duration::from_millis(100));
+        clock.advance(Duration::from_millis(60));
+        if fail {
+          panic!("boom after timer");
+        }
+      }
+    });
+    machine
+  });
+  let transition = || fsm.set_state(Some(2), None, None);
+  if fail {
+    assert_eq!(caller_panic(transition), "boom after timer");
+  } else {
+    transition();
+  }
+  assert!(fsm.is_timer_active("s"));
+  assert!(deliveries.lock().unwrap().is_empty());
+
+  clock.advance(Duration::from_millis(39));
+  spec.system_mut().run_until_idle();
+  assert!(deliveries.lock().unwrap().is_empty());
+
+  clock.advance(Duration::from_millis(1));
+  spec.system_mut().run_until_idle();
+  assert_eq!(*deliveries.lock().unwrap(), [spec.system().dead_letters()]);
+}
+
+#[test]
+fn set_state_transition_timer_deadline_starts_at_call_site() {
+  check_set_state_transition_timer_deadline_from_call_site(false);
+}
+
+#[test]
+fn failed_set_state_transition_timer_deadline_starts_at_call_site() {
+  check_set_state_transition_timer_deadline_from_call_site(true);
+}
+
 struct StrategySupervisor {
   strategy: SupervisorStrategy,
 }

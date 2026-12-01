@@ -755,12 +755,37 @@ enum FsmTimerSlot {
   },
 }
 
+/// The monotonic time source of an executor, read by a handler that
+/// wants to record when it asked for a timer.
+///
+/// It holds only the cloned handles of the executor's clock and
+/// boundary, so reading it takes no lock and needs no `std`. The read
+/// order is the one the executor itself uses when it arms a timer:
+/// the installed clock first, the boundary otherwise, and nothing when
+/// neither exists.
+#[derive(Clone)]
+pub(crate) struct FsmClockSource {
+  clock: Option<Arc<dyn Clock>>,
+  boundary: Arc<dyn ShardBoundary>,
+}
+
+impl FsmClockSource {
+  pub(crate) fn now_opt(&self) -> Option<Duration> {
+    self.clock.as_ref().map(|clock| clock.monotonic()).or_else(|| self.boundary.monotonic_time())
+  }
+}
+
 /// One FSM timer registration, before the executor assigns its
 /// deadline and sequence.
 pub(crate) struct FsmTimerRequest {
   pub(crate) mode: FsmTimerMode,
   pub(crate) message: Message,
   pub(crate) delay: Duration,
+  /// When the handler asked for the timer, when it recorded it: the
+  /// deadline counts from here instead of from the moment the request
+  /// reaches the executor. A state timer arms at once and leaves it
+  /// empty.
+  pub(crate) started_at: Option<Duration>,
   pub(crate) instance_id: u64,
   pub(crate) generation: u64,
 }
@@ -1495,6 +1520,12 @@ impl Executor {
     self.clock.as_ref().map(|clock| clock.monotonic()).or_else(|| self.boundary.monotonic_time())
   }
 
+  /// Returns the time source a handler reads to record when it asked
+  /// for a timer.
+  pub(crate) fn fsm_clock_source(&self) -> FsmClockSource {
+    FsmClockSource { clock: self.clock.clone(), boundary: self.boundary.clone() }
+  }
+
   /// Panics when a finite receive timeout cannot be timed.
   ///
   /// A finite receive timeout is never silently left unfired: without a
@@ -1726,7 +1757,7 @@ impl Executor {
     slot: FsmTimerSlot,
     request: FsmTimerRequest,
   ) -> Result<(), alloc::string::String> {
-    let FsmTimerRequest { mode, message, delay, instance_id, generation } = request;
+    let FsmTimerRequest { mode, message, delay, started_at, instance_id, generation } = request;
     self.remove_fsm_timer(key, &slot);
     // The clock is read once, here, and a system without one reports
     // the failure to the caller instead of panicking: a caller that
@@ -1766,7 +1797,7 @@ impl Executor {
       self.send(sender, &target, Message::new(mark));
       return Ok(());
     }
-    let Some(deadline) = now.checked_add(delay) else {
+    let Some(deadline) = started_at.unwrap_or(now).checked_add(delay) else {
       return Ok(());
     };
     let Some(entry) = self.actors.get(&key) else {
@@ -1809,6 +1840,7 @@ impl Executor {
       mode: FsmTimerMode::Single,
       message: Message::new(crate::kernel::actor::StateTimeout),
       delay,
+      started_at: None,
       instance_id,
       generation,
     };
@@ -1831,6 +1863,7 @@ impl Executor {
       mode: FsmTimerMode::Single,
       message: Message::new(crate::kernel::actor::StateTimeout),
       delay,
+      started_at: None,
       instance_id,
       generation,
     };
