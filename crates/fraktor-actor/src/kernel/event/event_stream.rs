@@ -253,7 +253,9 @@ impl EventStream {
       return;
     }
     let unsubscriber = self.make_unsubscriber_ref();
-    self.activate_unsubscriber(unsubscriber);
+    if let Ok(subscribers) = self.install_unsubscriber_once(unsubscriber.clone()) {
+      self.register_initial_subscribers(unsubscriber, subscribers);
+    }
   }
 
   /// Creates the handle that watches the subscribers of the stream.
@@ -292,15 +294,20 @@ impl EventStream {
   /// no registration notice waiting at its boundary.
   pub(crate) fn start_unsubscriber_at_system_start(&self) -> (ActorRef, Vec<ActorRef>) {
     let unsubscriber = self.make_unsubscriber_ref();
-    let subscribers = self.install_unsubscriber(unsubscriber.clone());
+    let subscribers = self
+      .install_unsubscriber_once(unsubscriber.clone())
+      .expect("system start installs the unsubscriber before the stream is published");
     (unsubscriber, subscribers)
   }
 
   /// Uses `unsubscriber` as the handle that watches subscribers.
   ///
-  /// Mirrors `EventStream.initUnsubscriber`: it answers `true` the first time
-  /// and `false` when a handle is already installed, which is the state the
-  /// double-initialization case observes.
+  /// Mirrors `EventStream.initUnsubscriber`: a handle the check installs
+  /// answers `true`, and a handle refused because another is already
+  /// installed answers `false`. Only the caller that installs publishes
+  /// the initial subscribers and the initialization Debug event; a
+  /// refused caller registers nothing and, with debugging on, publishes
+  /// one Debug event that names the installed handle instead.
   pub fn init_unsubscriber(&self, unsubscriber: ActorRef) -> bool {
     // A stream made from the handle of a system that is already gone
     // has no system: Pekko answers `false` when `sys` is null
@@ -308,20 +315,31 @@ impl EventStream {
     if self.boundary.is_none() {
       return false;
     }
-    if self.setup.lock().unsubscriber.is_some() {
-      return false;
+    match self.install_unsubscriber_once(unsubscriber.clone()) {
+      | Ok(subscribers) => {
+        if self.debug {
+          let initialized = format!(
+            "initialized unsubscriber to: {}, registering {} initial subscribers with it",
+            unsubscriber.path(),
+            subscribers.len()
+          );
+          self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &initialized));
+        }
+        self.register_initial_subscribers(unsubscriber, subscribers);
+        true
+      },
+      | Err(present) => {
+        if self.debug {
+          let ignored = format!(
+            "not using unsubscriber {}, because already initialized with {}",
+            unsubscriber.path(),
+            present.path()
+          );
+          self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &ignored));
+        }
+        false
+      },
     }
-    let subscribers = self.install_unsubscriber(unsubscriber.clone());
-    if self.debug {
-      let initialized = format!(
-        "initialized unsubscriber to: {}, registering {} initial subscribers with it",
-        unsubscriber.path(),
-        subscribers.len()
-      );
-      self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &initialized));
-    }
-    self.register_initial_subscribers(unsubscriber, subscribers);
-    true
   }
 
   /// Starts `loggers` and makes them listen to `level` and every more severe
@@ -417,37 +435,40 @@ impl EventStream {
     self.bus.subscribe(Some(forwarder), EventClass::of::<crate::kernel::actor::UnhandledMessage>()).ok();
   }
 
-  /// Installs `unsubscriber` and registers the subscribers already in
-  /// the table with it, one notice each.
-  ///
-  /// Installing needs no borrow of the executor, so an explicit start
-  /// or initialization from inside an actor registers its initial
-  /// subscribers the same way a later subscription does.
-  fn activate_unsubscriber(&self, unsubscriber: ActorRef) {
-    let subscribers = self.install_unsubscriber(unsubscriber.clone());
-    self.register_initial_subscribers(unsubscriber, subscribers);
-  }
-
   /// Posts the registration notice for each of `subscribers` to
   /// `unsubscriber`, one notice each.
   ///
   /// The table is already read when this is called, so no lock is held
-  /// while the notices are posted.
+  /// while the notices are posted. A subscription that races the read
+  /// can post the same registration twice; registering a subscriber
+  /// twice is harmless, because the executor watches it once and
+  /// [`Self::unsubscribe_all`] removes it once whether the notice
+  /// arrives once or twice. A subscriber that has stopped before its
+  /// notice is delivered converges the same way.
   fn register_initial_subscribers(&self, unsubscriber: ActorRef, subscribers: Vec<ActorRef>) {
     for subscriber in subscribers {
       self.notify_unsubscriber(unsubscriber.clone(), &subscriber, true);
     }
   }
 
-  /// Installs `unsubscriber` as the handle that watches subscribers
-  /// and returns the subscribers present at that moment.
+  /// Installs `unsubscriber` as the handle that watches subscribers and
+  /// returns the subscribers present at that moment.
   ///
-  /// The setup guard is released before the table is read, so the
-  /// caller can go on to the table, a watch, or a post without holding
-  /// it.
-  fn install_unsubscriber(&self, unsubscriber: ActorRef) -> Vec<ActorRef> {
-    self.setup.lock().unsubscriber = Some(unsubscriber);
-    self.bus.subscribers()
+  /// The check for an already installed handle and the write that
+  /// installs this one share a single `setup` guard, so only one caller
+  /// can install a handle even when several call at once. The guard is
+  /// released before the table is read, so this never holds `setup`
+  /// and the subscription table at the same time. An installed handle
+  /// is returned to a refused caller instead of being replaced.
+  fn install_unsubscriber_once(&self, unsubscriber: ActorRef) -> Result<Vec<ActorRef>, ActorRef> {
+    {
+      let mut setup = self.setup.lock();
+      if let Some(present) = setup.unsubscriber.as_ref() {
+        return Err(present.clone());
+      }
+      setup.unsubscriber = Some(unsubscriber);
+    }
+    Ok(self.bus.subscribers())
   }
 
   /// Posts the registration notice for `subscriber` to the boundary.
