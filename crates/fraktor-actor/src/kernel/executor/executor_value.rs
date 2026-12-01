@@ -654,7 +654,9 @@ pub(crate) struct Executor {
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
+  system_guardian_stopping: bool,
   user_guardian_stopping: bool,
+  termination_order: TerminationOrder,
   termination_reserved: bool,
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
@@ -676,6 +678,18 @@ pub(crate) struct Executor {
   sync_frame_target: Option<ActorKey>,
   #[cfg(feature = "test-support")]
   sync_frame_stopped: bool,
+}
+
+/// The order in which the branches below `/user`, `/system` and the root
+/// guardian are stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminationOrder {
+  /// Ordinary termination and a failure or stop of `/user`: `/user`, then
+  /// `/system`, then the root.
+  UserFirst,
+  /// A failure or stop of `/system` or the root: `/system`, then `/user`,
+  /// then the root.
+  SystemFirst,
 }
 
 /// The slot of one FSM timer of one actor in the executor's FSM table.
@@ -788,7 +802,9 @@ impl Executor {
       pending_unsubscriber_debug: None,
       debug_lanes: Vec::new(),
       system_guardian_down: false,
+      system_guardian_stopping: false,
       user_guardian_stopping: false,
+      termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
       waiting_function_refs: Vec::new(),
       terminating_system: false,
@@ -2087,10 +2103,30 @@ impl Executor {
     }
   }
 
+  /// Marks the end of the guardian branches at the point one of them has
+  /// finished: `/system` hands the stop to `/user` once its branch is
+  /// complete, and the end of the system is reserved once the user branch
+  /// is empty. Nothing is decided while the ordinary termination already
+  /// drives the branches itself.
+  fn check_guardian_branch_progress(&mut self) {
+    if self.terminating_system {
+      return;
+    }
+    if self.system_guardian_stopping && !self.system_guardian_told && self.branch_complete(&self.system_guardian) {
+      let system = self.system_guardian.clone();
+      self.tell_guardian(&system);
+      self.stop_user_guardian();
+      return;
+    }
+    if self.user_guardian_stopping && self.top_level_actors().is_empty() {
+      self.reserve_termination();
+    }
+  }
+
   /// Marks `guardian` and the guardians that go down with it, following
-  /// the suspends of the original: the root takes both others with it,
-  /// and the system guardian takes the user guardian with it in this
-  /// port, whose stop runs through the user guardian.
+  /// the suspends of the original: the root takes both others with it, and
+  /// each of the other two goes down alone, so the branch of the other one
+  /// keeps running until it is asked to stop.
   fn mark_guardian_down(&mut self, guardian: &ActorRef) {
     if guardian == &self.root_guardian {
       self.root_guardian_down = true;
@@ -2098,14 +2134,43 @@ impl Executor {
       self.user_guardian_down = true;
     } else if guardian == &self.system_guardian {
       self.system_guardian_down = true;
-      self.user_guardian_down = true;
     } else {
       self.user_guardian_down = true;
     }
   }
 
+  /// Stops the branch below the guardian that failed or stopped, in the
+  /// order the original uses: a failure or stop of `/user` keeps the
+  /// ordinary order even after `/user` has started to go down, and any
+  /// other guardian stops the system branch first.
+  fn stop_guardian(&mut self, guardian: &ActorRef) {
+    if guardian == &self.user_guardian || self.user_guardian_stopping {
+      self.stop_user_guardian();
+    } else {
+      self.termination_order = TerminationOrder::SystemFirst;
+      self.stop_system_guardian();
+    }
+  }
+
+  /// Stops the system guardian: every actor and function reference below
+  /// `/system` is asked to stop, and the user guardian follows once the
+  /// branch has finished. A second call does nothing.
+  fn stop_system_guardian(&mut self) {
+    if self.system_guardian_stopping {
+      return;
+    }
+    self.system_guardian_stopping = true;
+    self.system_guardian_down = true;
+    let system = self.system_guardian.clone();
+    self.stop_branch(&system);
+    if self.branch_complete(&system) {
+      self.tell_guardian(&system);
+      self.stop_user_guardian();
+    }
+  }
+
   /// Fails `guardian` with `cause_name` and `message`, publishing the
-  /// events the original publishes, and stops the user guardian.
+  /// events the original publishes, and stops the guardian.
   fn guardian_failed(&mut self, guardian: &ActorRef, cause_name: &str, message: &str) {
     if self.guardian_is_down(guardian) {
       return;
@@ -2125,17 +2190,16 @@ impl Executor {
       self.publish_child_failure(guardian, cause_name, message);
     }
     self.mark_guardian_down(guardian);
-    self.stop_user_guardian();
+    self.stop_guardian(guardian);
   }
 
-  /// Stops `guardian` without an event, as a `PoisonPill` does, by
-  /// stopping the user guardian.
+  /// Stops `guardian` without an event, as a `PoisonPill` does.
   fn guardian_stopped(&mut self, guardian: &ActorRef) {
     if self.guardian_is_down(guardian) {
       return;
     }
     self.mark_guardian_down(guardian);
-    self.stop_user_guardian();
+    self.stop_guardian(guardian);
   }
 
   /// Handles one message addressed to `guardian`, returning whether it
@@ -2497,12 +2561,14 @@ impl Executor {
     if self.is_terminated() {
       return Err(InvalidActorNameException::terminating().into());
     }
-    if parent == &self.user_guardian {
-      if self.user_guardian_down {
+    if self.is_guardian(parent) {
+      if self.guardian_is_down(parent) {
         return Err(InvalidActorNameException::terminating().into());
       }
-      let guardian_strategy = self.guardian_strategy.clone();
-      self.require_restart_clock(&guardian_strategy);
+      if parent == &self.user_guardian {
+        let guardian_strategy = self.guardian_strategy.clone();
+        self.require_restart_clock(&guardian_strategy);
+      }
     }
     match self.parent_entry(parent) {
       | Some(entry) => {
@@ -3107,9 +3173,7 @@ impl Executor {
       drop(entry);
     }
     self.ref_parents.retain(|entry| entry.parent != target);
-    if self.user_guardian_down && self.top_level_actors().is_empty() {
-      self.reserve_termination();
-    }
+    self.check_guardian_branch_progress();
   }
 
   /// Frees the name of `child` under `parent`, a parent without a mailbox,
@@ -3590,6 +3654,7 @@ impl Executor {
         self.finish_function_ref(&owner.clone());
       }
     }
+    self.check_guardian_branch_progress();
   }
 
   /// Ends every function reference `parent` created, as the parent's
@@ -3718,14 +3783,22 @@ impl Executor {
   /// out, so a watch that a notice handler itself makes on the same
   /// guardian is answered at once, while a watch on a guardian whose
   /// branch is still running stays registered until that guardian's
-  /// own completion point.
+  /// own completion point. The first call tells the watchers and a
+  /// later one does nothing.
   fn tell_guardian(&mut self, guardian: &ActorRef) {
-    if guardian == &self.user_guardian {
-      self.user_guardian_told = true;
+    let told = if guardian == &self.user_guardian {
+      Some(&mut self.user_guardian_told)
     } else if guardian == &self.system_guardian {
-      self.system_guardian_told = true;
+      Some(&mut self.system_guardian_told)
     } else if guardian == &self.root_guardian {
-      self.root_guardian_told = true;
+      Some(&mut self.root_guardian_told)
+    } else {
+      None
+    };
+    if let Some(told) = told {
+      if core::mem::replace(told, true) {
+        return;
+      }
     }
     let guardian = guardian.clone();
     self.notify_watchers(&guardian, true, false);
@@ -4213,9 +4286,11 @@ impl Executor {
   /// handler for every message that reaches its handle after the terminate,
   /// where Pekko's test actor has stopped and its messages are dead letters.
   /// Ends the system the ordinary way, branch by branch: the dead
-  /// letter listener first, then every actor below the user guardian,
-  /// then every actor and function reference below the system guardian,
-  /// then what is left below the root guardian. Each actor finishes
+  /// letter listener first, then the branches in the order the failure
+  /// or stop that started the end asks for - the user guardian first by
+  /// default, or the system guardian first after a failure or stop of
+  /// `/system` or the root - and then what is left below the root
+  /// guardian. Each actor finishes
   /// through the same `finish_terminate` as an individual stop, so its
   /// `post_stop` runs once, after its children. A guardian is told to
   /// its watchers only once its branch has finished. The bulk discard
@@ -4236,16 +4311,29 @@ impl Executor {
       }
       self.stop(&listener);
     }
-    self.user_guardian_down = true;
-    let user = self.user_guardian.clone();
-    self.drive_branch(&user);
-    self.tell_guardian(&user);
-    self.deliver_pending_notices();
-    self.system_guardian_down = true;
-    let system = self.system_guardian.clone();
-    self.drive_branch(&system);
-    self.tell_guardian(&system);
-    self.deliver_pending_notices();
+    if self.termination_order == TerminationOrder::SystemFirst {
+      self.system_guardian_down = true;
+      let system = self.system_guardian.clone();
+      self.drive_branch(&system);
+      self.tell_guardian(&system);
+      self.deliver_pending_notices();
+      self.user_guardian_down = true;
+      let user = self.user_guardian.clone();
+      self.drive_branch(&user);
+      self.tell_guardian(&user);
+      self.deliver_pending_notices();
+    } else {
+      self.user_guardian_down = true;
+      let user = self.user_guardian.clone();
+      self.drive_branch(&user);
+      self.tell_guardian(&user);
+      self.deliver_pending_notices();
+      self.system_guardian_down = true;
+      let system = self.system_guardian.clone();
+      self.drive_branch(&system);
+      self.tell_guardian(&system);
+      self.deliver_pending_notices();
+    }
     self.root_guardian_down = true;
     let root = self.root_guardian.clone();
     self.drive_branch(&root);
