@@ -49,7 +49,8 @@ use crate::kernel::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
-    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
+    DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
+    InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings, SharedTrampoline,
     StashOverflowException, Terminated, UnhandledMessage,
@@ -82,6 +83,9 @@ static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
 
 /// The cause name Pekko reports when `Kill` ends an actor.
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
+
+/// The cause name Pekko reports when an actor leaves `Terminated` unhandled.
+const DEATH_PACT_CAUSE: &str = "DeathPactException";
 
 /// The cause name Pekko reports when an actor fails during `preStart`.
 const ACTOR_INITIALIZATION_CAUSE: &str = "ActorInitializationException";
@@ -3068,7 +3072,14 @@ impl Executor {
     }
     let catcher = self.catcher.clone();
     self.enter_frame(target);
-    let (outcome, _sender) = cell.receive(self, message, sender, catcher.as_deref());
+    let (outcome, _sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
+    let outcome = match (outcome, death_pact) {
+      | (RunOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
+        message: String::from(exception.message()),
+        cause_type: core::any::type_name::<DeathPactException>(),
+      },
+      | (outcome, _) => outcome,
+    };
     self.exit_frame();
     let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
     if kind == Some(DispatcherKind::CallingThread) {
@@ -4607,7 +4618,7 @@ impl Executor {
     let catcher = self.catcher.clone();
     self.running.push(key);
     let message_type = message.payload_type_name();
-    let (outcome, sender) = cell.receive(self, message, sender, catcher.as_deref());
+    let (outcome, sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
     self.exit_frame();
     if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
       self.report_receive_timeout_rejection(cell, message);
@@ -4622,14 +4633,16 @@ impl Executor {
         if self.actors.get(&key).is_some_and(|entry| !entry.deferred_replies.is_empty()) {
           return Next::Continue;
         }
-        let failure = Failure {
-          child: cell.self_ref(),
-          kind: FailureKind::MessageHandling,
-          cause_name: RUNTIME_CAUSE,
-          message,
-          cause_type,
-          restart_cause: None,
+        let (kind, cause_name, message, cause_type) = match death_pact {
+          | Some(exception) => (
+            FailureKind::DeathPact,
+            DEATH_PACT_CAUSE,
+            String::from(exception.message()),
+            core::any::type_name::<DeathPactException>(),
+          ),
+          | None => (FailureKind::MessageHandling, RUNTIME_CAUSE, message, cause_type),
         };
+        let failure = Failure { child: cell.self_ref(), kind, cause_name, message, cause_type, restart_cause: None };
         self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
         Next::Continue
       },

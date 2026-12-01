@@ -27,11 +27,13 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::BehaviorStack;
+use crate::kernel::actor::DeathPactException;
 use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::ReceiveTimeoutSetting;
 use crate::kernel::actor::Running;
 use crate::kernel::actor::StashOverflowException;
+use crate::kernel::actor::Terminated;
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor_system::WeakActorSystem;
@@ -40,6 +42,7 @@ use crate::kernel::executor::{DeathWatch, Executor};
 use crate::kernel::message::Message;
 use crate::kernel::supervision::SupervisorStrategy;
 use alloc::boxed::Box;
+use alloc::string::String;
 
 /// What an actor may do while it handles a message: address itself, name its
 /// sender, send messages, start children, swap behaviour, and stop itself after
@@ -62,6 +65,7 @@ pub struct ActorContext<'a> {
   stack: &'a mut BehaviorStack,
   death_watch: &'a mut DeathWatch,
   current_message: Option<(Message, u64)>,
+  death_pact: Option<DeathPactException>,
 }
 
 impl<'a> ActorContext<'a> {
@@ -72,12 +76,13 @@ impl<'a> ActorContext<'a> {
     stack: &'a mut BehaviorStack,
     death_watch: &'a mut DeathWatch,
   ) -> Self {
-    Self { self_ref, sender, executor, stack, death_watch, current_message: None }
+    Self { self_ref, sender, executor, stack, death_watch, current_message: None, death_pact: None }
   }
 
-  /// Ends the context and gives back the sender it was lent.
-  pub(crate) fn into_sender(self) -> ActorRef {
-    self.sender
+  /// Ends the context and gives back the sender it was lent together with any
+  /// [`DeathPactException`] recorded by [`unhandled`](Self::unhandled).
+  pub(crate) fn into_outcome_parts(self) -> (ActorRef, Option<DeathPactException>) {
+    (self.sender, self.death_pact)
   }
 
   /// Returns a handle to the actor that is handling the message.
@@ -98,21 +103,28 @@ impl<'a> ActorContext<'a> {
   /// Reports `message` as one this actor did not handle.
   ///
   /// Mirrors `org.apache.pekko.actor.Actor.unhandled`, which an actor calls
-  /// from `receive` for a message its behaviour does not cover. Pekko publishes
-  /// `UnhandledMessage(message, sender(), self)` on the event stream, and the
-  /// port does the same through the executor. The executor also offers the
-  /// report to the event sink that stands in for Pekko's `TestEventListener`,
-  /// as a `Warning` reading `unhandled message from <sender>: <message>`.
+  /// from `receive` for a message its behaviour does not cover:
   ///
-  /// Pekko's other branch, which throws `DeathPactException` for a
-  /// [`Terminated`](crate::kernel::actor::Terminated), is not ported yet: it
-  /// needs the exception type and the supervision policy that stops on it.
-  /// Until then a `Terminated` given here is reported like any other message
-  /// and the actor keeps running, so a port of `DeathWatchSpec`'s "fail a
-  /// monitor which does not handle Terminated()" cannot pass. Issue #219
-  /// (<https://github.com/j5ik2o/fraktor-ng-rs/issues/219>) changes this.
+  /// - when `message` is a [`Terminated`](crate::kernel::actor::Terminated), records a
+  ///   [`DeathPactException`] for the terminated actor and unwinds immediately without publishing
+  ///   an [`UnhandledMessage`](crate::kernel::actor::UnhandledMessage), so the supervisor decides
+  ///   with [`FailureKind::DeathPact`](crate::kernel::supervision::FailureKind::DeathPact) (which
+  ///   stops under the default decider);
+  /// - for any other message, publishes `UnhandledMessage(message, sender(), self)` on the event
+  ///   stream through the executor and offers a `Warning` to the event sink.
+  ///
+  /// # Panics
+  ///
+  /// Panics with the [`DeathPactException`] message when `message` is a
+  /// [`Terminated`](crate::kernel::actor::Terminated).
   pub fn unhandled<M: core::any::Any + Send + Sync>(&mut self, message: M) {
     let message = Message::new(message);
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      let exception = DeathPactException::new(terminated.target().clone());
+      let text = String::from(exception.message());
+      self.death_pact = Some(exception);
+      panic!("{text}");
+    }
     let sender = self.sender();
     let recipient = self.self_ref();
     self.executor.publish_unhandled(message, sender, recipient);
