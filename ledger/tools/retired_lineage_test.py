@@ -113,11 +113,12 @@ def test_extract_needs_leaves_retired_nodes_untouched() -> None:
 def test_check_ledger_fails_on_a_case_carried_twice() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
+        (root / "t.rs").write_text("#[test]\nfn case() {}\n", encoding="utf-8")
         for twice, expected in ((False, 0), (True, 1)):
             (root / "nodes.yaml").write_text(ledger(carried_twice=twice), encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(TOOLS / "pekko_baseline.py"), "check-ledger", "--ledger", str(root / "nodes.yaml")],
-                capture_output=True, text=True, cwd=REPO)
+                capture_output=True, text=True, cwd=root)
             assert result.returncode == expected, (twice, result.stdout, result.stderr)
         assert "m/Other.scala" in result.stdout + result.stderr
     print("3. check-ledger fails when a case is carried to a node that is not the successor")

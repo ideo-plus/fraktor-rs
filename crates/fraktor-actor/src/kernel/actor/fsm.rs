@@ -715,7 +715,12 @@ where
         // Pekko's `TestFSMRef` throws in the calling test, after the
         // old timer of the same name has been cancelled in the
         // executor, while its entry stays in the live table.
-        if *delay > FSM_TIMER_MAX_DELAY {
+        //
+        // A repeating timer of zero period is rejected the same way:
+        // Pekko's scheduler throws `checkPeriod` after `startTimer`
+        // cancelled the old timer, and the entry stays.
+        let invalid_period = matches!(kind, FsmTimerKind::FixedDelay | FsmTimerKind::FixedRate) && delay.is_zero();
+        if invalid_period || *delay > FSM_TIMER_MAX_DELAY {
           {
             let mut state = self.timer_state.lock();
             state.named_timer_gen += 1;

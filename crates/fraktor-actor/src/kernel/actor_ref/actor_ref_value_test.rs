@@ -61,6 +61,35 @@ fn equal_references_of_different_paths_still_compare_equal() {
 }
 
 #[test]
+fn display_omits_the_uid_when_it_is_undefined() {
+  let original = reference(3, 0, "child");
+  assert_eq!(original.to_string(), format!("Actor[{}]", original.path()), "an undefined uid leaves the path alone");
+}
+
+#[test]
+fn display_appends_a_positive_uid() {
+  let original = reference(3, 0, "child").with_uid(42);
+  assert_eq!(original.to_string(), format!("Actor[{}#42]", original.path()), "a set uid is appended after the path");
+}
+
+#[test]
+fn display_keeps_the_sign_of_a_negative_uid() {
+  let original = reference(3, 0, "child").with_uid(-42);
+  assert_eq!(
+    original.to_string(),
+    format!("Actor[{}#-42]", original.path()),
+    "the uid is a signed 32-bit number, so a negative one keeps its sign"
+  );
+}
+
+#[test]
+fn a_clone_and_a_detached_noop_keep_the_uid() {
+  let original = reference(9, 3, "child").with_uid(77);
+  assert_eq!(original.clone().to_string(), original.to_string(), "a clone names the same incarnation");
+  assert_eq!(original.detached_noop().to_string(), original.to_string(), "a detached no-op names the same incarnation");
+}
+
+#[test]
 fn a_detached_noop_keeps_the_identity_and_path_over_a_separate_delivery() {
   // The colliding reference the UidClash case watches must collide with the old
   // child (same identifier and generation) and carry its full path, while

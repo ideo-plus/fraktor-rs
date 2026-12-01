@@ -29,14 +29,15 @@
 // #441 (PR #472). The tests that watch a guardian need that change.
 
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, FunctionRef, Props, Terminated};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, FunctionRef, Kill, Props, Terminated};
 use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
+use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 
@@ -726,4 +727,430 @@ fn deferred_reply_is_sent_once_on_individual_stop() {
   system.terminate();
   drop(system);
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+}
+
+// ============================================================================
+// Issue #480: ActorSystem::register_on_termination regression tests
+// ============================================================================
+
+/// Actor that registers a system termination callback from inside `post_stop_with_context`.
+struct RegistersInPostStop {
+  name: &'static str,
+  log: Log,
+  registration_ok: Arc<AtomicBool>,
+}
+
+impl Actor for RegistersInPostStop {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.log.push(format!("post_stop:{}", self.name));
+    let log = self.log.clone();
+    let label = format!("cb:from_post_stop:{}", self.name);
+    let ok = context
+      .system()
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .is_ok();
+    self.registration_ok.store(ok, Ordering::SeqCst);
+  }
+}
+
+/// Actor that panics on `"boom"` so a catcher-less system records a fatal unwind.
+struct PanicsOnBoom;
+
+impl Actor for PanicsOnBoom {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"boom") {
+      panic!("fatal actor panic");
+    }
+  }
+}
+
+/// Actor that re-enters via `WeakActorSystem::receive_directly` (`lend_or_reuse`)
+/// and registers a callback before killing `/user`.
+struct ReentersLendOrReuse {
+  partner: ActorRef,
+  log: Log,
+}
+
+impl Actor for ReentersLendOrReuse {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"trigger") {
+      let weak = context.system();
+      let _outcome = weak.receive_directly(&self.partner, Message::new("ping"), context.self_ref());
+      let log = self.log.clone();
+      weak
+        .register_on_termination(move || {
+          log.push("cb:from_receive");
+        })
+        .expect("registration during active lend must succeed");
+      let user = context.dead_letters().path().parent().with_child("user");
+      let user_ref = weak.resolve_actor_ref(&user);
+      context.tell(&user_ref, Kill);
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push("post_stop:driver");
+  }
+}
+
+// R5: Repeated terminate() and Drop run registered callbacks strictly once.
+#[test]
+fn register_on_termination_runs_once_across_repeated_terminate_and_drop() {
+  let count = Arc::new(AtomicUsize::new(0));
+  let mut system = new_system("CallbacksOnce");
+  let counter = Arc::clone(&count);
+  system
+    .register_on_termination(move || {
+      counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .expect("live system accepts registration");
+
+  system.terminate();
+  assert_eq!(count.load(Ordering::SeqCst), 1);
+
+  system.terminate();
+  drop(system);
+  assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+// R6: Dropping ActorSystem without calling terminate() runs callbacks in reverse order once.
+#[test]
+fn register_on_termination_runs_in_reverse_order_on_drop_without_terminate() {
+  let log = Log::default();
+  let system = new_system("CallbacksDrop");
+  for label in ["cb:1", "cb:2", "cb:3"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  drop(system);
+
+  assert_eq!(log.entries(), ["cb:3", "cb:2", "cb:1"]);
+}
+
+// R7: Automatic shutdown caused by /user failure runs callbacks once in reverse order after all post_stops.
+#[test]
+fn register_on_termination_runs_after_post_stop_when_user_guardian_fails() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksUserFail");
+  start(&mut system, "worker", &[], &log);
+  system.run_until_idle();
+
+  for label in ["cb:1", "cb:2"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  let user = system.dead_letters().path().parent().with_child("user");
+  system.actor_selection(&user).tell(Kill, system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "system must terminate after /user fails");
+  assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
+
+  system.terminate();
+  drop(system);
+  assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
+}
+
+// R8: Re-entrant registration from inside a termination callback is rejected without deadlock.
+#[test]
+fn register_on_termination_reentrant_registration_is_rejected_without_deadlock() {
+  let mut system = new_system("CallbacksReentrant");
+  let weak = system.downgrade();
+  let nested_ran = Arc::new(AtomicBool::new(false));
+  let rejected_message = Arc::new(Mutex::new(None::<String>));
+
+  let nested_ran_for_cb = Arc::clone(&nested_ran);
+  let rejected_for_cb = Arc::clone(&rejected_message);
+  system
+    .register_on_termination(move || {
+      let nested_flag = Arc::clone(&nested_ran_for_cb);
+      let result: Result<(), RejectedExecutionException> = weak.register_on_termination(move || {
+        nested_flag.store(true, Ordering::SeqCst);
+      });
+      let error = result.expect_err("re-entrant registration during callback must be rejected");
+      *rejected_for_cb.lock().expect("rejected slot") = Some(error.to_string());
+    })
+    .expect("live system accepts registration");
+
+  system.terminate();
+
+  assert_eq!(rejected_message.lock().expect("rejected slot").as_deref(), Some("ActorSystem already terminated."));
+  assert!(!nested_ran.load(Ordering::SeqCst), "nested callback must not run");
+}
+
+// R9a (D3): With FailureCatcher installed, a panic in one callback does not prevent earlier callbacks from running.
+#[test]
+fn register_on_termination_continues_remaining_callbacks_when_catcher_is_installed() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksPanicCaught");
+
+  let log1 = log.clone();
+  system
+    .register_on_termination(move || {
+      log1.push("cb:1");
+    })
+    .expect("live system accepts registration");
+
+  let log2 = log.clone();
+  system
+    .register_on_termination(move || {
+      log2.push("cb:2:panic");
+      panic!("boom");
+    })
+    .expect("live system accepts registration");
+
+  let log3 = log.clone();
+  system
+    .register_on_termination(move || {
+      log3.push("cb:3");
+    })
+    .expect("live system accepts registration");
+
+  system.terminate();
+
+  assert!(system.is_terminated(), "system must still finish terminating after caught callback panic");
+  assert_eq!(log.entries(), ["cb:3", "cb:2:panic", "cb:1"]);
+}
+
+// R9b (D3): Without a FailureCatcher, a panic in a callback propagates to the caller.
+#[test]
+fn register_on_termination_propagates_panic_without_failure_catcher() {
+  let log = Log::default();
+  let mut system = ActorSystem::without_failure_catcher("CallbacksPanicUncaught", Arc::new(ChannelBoundary::new()));
+
+  let log1 = log.clone();
+  system
+    .register_on_termination(move || {
+      log1.push("cb:1");
+    })
+    .expect("live system accepts registration");
+
+  let log2 = log.clone();
+  system
+    .register_on_termination(move || {
+      log2.push("cb:2:panic");
+      panic!("boom");
+    })
+    .expect("live system accepts registration");
+
+  let log3 = log.clone();
+  system
+    .register_on_termination(move || {
+      log3.push("cb:3");
+    })
+    .expect("live system accepts registration");
+
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+    system.terminate();
+  }));
+
+  assert!(outcome.is_err(), "panic must propagate when no FailureCatcher is installed");
+  assert_eq!(log.entries(), ["cb:3", "cb:2:panic"]);
+}
+
+// R10: System callbacks run after all actor post_stops and do not interfere with individual actor on_termination.
+#[test]
+fn register_on_termination_runs_after_all_post_stops_and_preserves_actor_on_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksAndActorTermination");
+  let weak = system.downgrade();
+
+  let log_actor_cb = log.clone();
+  weak.on_termination(move |actor| {
+    if actor.path().name() == "solo" {
+      log_actor_cb.push("actor_on_termination:solo");
+    }
+  });
+
+  let solo = start(&mut system, "solo", &[], &log);
+  start(&mut system, "survivor", &["leaf"], &log);
+  system.run_until_idle();
+
+  for label in ["cb:1", "cb:2"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  system.stop(&solo);
+  system.run_until_idle();
+  assert_eq!(log.entries(), ["post_stop:solo", "actor_on_termination:solo"]);
+
+  system.terminate();
+
+  assert_eq!(
+    log.entries(),
+    ["post_stop:solo", "actor_on_termination:solo", "post_stop:leaf", "post_stop:survivor", "cb:2", "cb:1"]
+  );
+}
+
+// D4: Registering a system termination callback during an actor's post_stop is accepted and runs in reverse order.
+#[test]
+fn register_on_termination_during_post_stop_is_accepted_and_runs_in_reverse_order() {
+  let log = Log::default();
+  let registration_ok = Arc::new(AtomicBool::new(false));
+  let mut system = new_system("CallbacksInPostStop");
+
+  let log_before = log.clone();
+  system
+    .register_on_termination(move || {
+      log_before.push("cb:before");
+    })
+    .expect("live system accepts registration");
+
+  let props = Props::new({
+    let log = log.clone();
+    let registration_ok = Arc::clone(&registration_ok);
+    move || RegistersInPostStop { name: "cleanup", log: log.clone(), registration_ok: Arc::clone(&registration_ok) }
+  });
+  system.actor_of_named(props, "cleanup").expect("free name");
+  system.run_until_idle();
+
+  system.terminate();
+
+  assert!(registration_ok.load(Ordering::SeqCst), "registration during post_stop must succeed");
+  assert_eq!(log.entries(), ["post_stop:cleanup", "cb:from_post_stop:cleanup", "cb:before"]);
+}
+
+// D1: WeakActorSystem::register_on_termination registers while live and rejects after termination.
+#[test]
+fn weak_actor_system_register_on_termination_runs_and_rejects_after_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksWeak");
+  let weak = system.downgrade();
+
+  for label in ["weak:1", "weak:2"] {
+    let log = log.clone();
+    weak
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("weak handle registers on live system");
+  }
+
+  system.terminate();
+  assert_eq!(log.entries(), ["weak:2", "weak:1"]);
+
+  let late: Result<(), RejectedExecutionException> = weak.register_on_termination(|| {});
+  let error = late.expect_err("weak handle must reject after termination");
+  assert_eq!(error.to_string(), "ActorSystem already terminated.");
+}
+
+// D5: After a fatal unwind (uncaught panic without FailureCatcher), pending callbacks are discarded and not executed.
+#[test]
+fn register_on_termination_discards_callbacks_after_fatal_unwind() {
+  let ran = Arc::new(AtomicBool::new(false));
+  let mut system = ActorSystem::without_failure_catcher("CallbacksFatalDiscard", Arc::new(ChannelBoundary::new()));
+  let panicker = system.actor_of(Props::new(|| PanicsOnBoom));
+  system.run_until_idle();
+
+  let flag = Arc::clone(&ran);
+  system
+    .register_on_termination(move || {
+      flag.store(true, Ordering::SeqCst);
+    })
+    .expect("live system accepts registration");
+
+  panicker.tell("boom", system.dead_letters());
+  let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
+    system.run_until_idle();
+  }));
+  assert!(unwound.is_err(), "uncaught actor panic must unwind");
+
+  assert!(system.is_terminated(), "next executor borrow settles fatal mark and terminates system");
+  assert!(!ran.load(Ordering::SeqCst), "fatal unwind must discard pending termination callbacks");
+
+  let late = system.register_on_termination(|| {});
+  assert_eq!(
+    late.expect_err("fatal termination must close callback registration").to_string(),
+    "ActorSystem already terminated."
+  );
+
+  system.terminate();
+  drop(system);
+  assert!(!ran.load(Ordering::SeqCst), "discarded callbacks must never run on later terminate or drop");
+}
+
+// try_lend anti-stranding: when termination completes during the try_lend continuation of run_until_idle,
+// registered callbacks must run immediately rather than being left stranded until terminate() or drop().
+#[test]
+fn register_on_termination_does_not_strand_callbacks_on_try_lend_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksTryLend");
+  let stream = EventStream::new(system.downgrade(), true);
+  let worker = start(&mut system, "worker", &[], &log);
+  stream.subscribe(Some(worker.clone()), EventClass::of::<i32>()).expect("subscribe worker");
+  stream.start_unsubscriber();
+  system.run_until_idle();
+
+  for label in ["cb:1", "cb:2"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  poison_user_guardian(&mut system, &worker);
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "system must be terminated after run_until_idle");
+  assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
+}
+
+// lend_or_reuse anti-stranding: when a re-entrant lend_or_reuse call occurs during an active lend that
+// terminates the system, callbacks must flush when the outermost borrow exits and not be stranded.
+#[test]
+fn register_on_termination_does_not_strand_callbacks_on_lend_or_reuse_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksLendOrReuse");
+  let partner = start(&mut system, "partner", &[], &log);
+  let driver = system
+    .actor_of_named(
+      Props::new({
+        let partner = partner.clone();
+        let log = log.clone();
+        move || ReentersLendOrReuse { partner: partner.clone(), log: log.clone() }
+      }),
+      "driver",
+    )
+    .expect("free name");
+  system.run_until_idle();
+
+  let log_init = log.clone();
+  system
+    .register_on_termination(move || {
+      log_init.push("cb:init");
+    })
+    .expect("live system accepts registration");
+
+  driver.tell("trigger", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "system must be terminated after run_until_idle");
+  let entries = log.entries();
+  assert!(
+    entries.ends_with(&["cb:from_receive".to_string(), "cb:init".to_string()]),
+    "callbacks must run in reverse order before run_until_idle returns: {entries:?}"
+  );
+  assert!(entries.iter().any(|entry| entry == "post_stop:driver"));
+  assert!(entries.iter().any(|entry| entry == "post_stop:partner"));
 }

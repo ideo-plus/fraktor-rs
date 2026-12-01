@@ -30,6 +30,7 @@ use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
@@ -239,6 +240,32 @@ impl WeakActorSystem {
     F: Fn(&ActorRef) + Send + 'static,
   {
     Executor::lend(&self.upgrade(), |executor| executor.on_termination(callback));
+  }
+
+  /// Registers `callback` to run once when the system terminates, reached
+  /// through a non-owning handle.
+  ///
+  /// As [`ActorSystem::register_on_termination`](crate::kernel::actor_system::ActorSystem::register_on_termination)
+  /// does, the system runs the accepted callbacks after every actor has
+  /// stopped, once each, in the reverse of the order they were registered.
+  /// The call may be made from inside an actor's `post_stop`, where the
+  /// executor is already lent, or from inside a termination callback, where
+  /// registration has closed and the call is refused.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`RejectedExecutionException`] when the system has already
+  /// terminated or has begun running its callbacks.
+  pub fn register_on_termination<F>(&self, callback: F) -> Result<(), RejectedExecutionException>
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    let executor = self.upgrade();
+    #[cfg(feature = "test-support")]
+    let result = Executor::lend_or_reuse(&executor, |executor| executor.register_system_termination(callback));
+    #[cfg(not(feature = "test-support"))]
+    let result = Executor::lend(&executor, |executor| executor.register_system_termination(callback));
+    result
   }
 
   /// Returns the shard boundary of the system, when the system is

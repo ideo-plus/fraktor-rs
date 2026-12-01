@@ -23,6 +23,34 @@ BROKEN = (
     "excluded_overlap", "not_built_overlap", "carried_overlap", "main_overlap",
     "ported_above_total", "duplicate_key",
 )
+# Guard-specific diagnostic substrings for every BROKEN variant across all 3 entry points (A9/L2).
+BROKEN_EVIDENCE = {
+    "missing_file": ("missing_test.rs", "does not exist"),
+    "duplicate": ("duplicates the case", "duplicates the function"),
+    "ghost": ("ghost", "does not match the comment", "not a case of the original"),
+    "removed": ("cases.ported", "ledger equation"),
+    "main_file": (MAIN, "main test file"),
+    "integer": (OUTSIDE, "must be an array"),
+    "lowered": ("cases.total", "ported + approved excluded + approved not_built"),
+    "ghost_in_comment": ("ghost", "not a case of the original"),
+    "null": (OUTSIDE, "must be an array"),
+    "missing_test_key": (f"rust.{OUTSIDE}[0].test", "non-empty string"),
+    "wrong_heading": ("does not match the comment",),
+    "detached_comment": ("does not match the comment", "None"),
+    "unconnected_module": ("copy_test.rs", "exactly one module path"),
+    "unreported_auxiliary": ("cases.ported", "ledger equation"),
+    "wrong_partial_count": ("cases.ported", "ledger equation"),
+    "duplicate_auxiliary": ("listed twice",),
+    "unknown_auxiliary": ("missing", "does not match exactly one test function"),
+    "missing_reason": ("reason", "decision record"),
+    "integer_deduction": ("tests_not_counted", "must be an array"),
+    "excluded_overlap": ("both", "cases.excluded"),
+    "not_built_overlap": ("both", "cases.not_built"),
+    "carried_overlap": ("both", "cases.carried"),
+    "main_overlap": ("counted in the main file",),
+    "ported_above_total": ("exceeds cases.total",),
+    "duplicate_key": ("duplicate",),
+}
 PLAIN = ("omitted", "empty")
 VALID = ("outside", *PLAIN, "all_in_main", "auxiliary", "carried_external", "carried_main")
 SCALA = '''class S extends PekkoSpec {
@@ -199,6 +227,14 @@ exec "$FIXTURE_CARGO" "$@"
                 PEKKO_ORIGINAL_ROOT=str(root / "pekko"), TAKT_PREVIOUS_RESPONSE_FILE=str(root / "response"))
 
 
+def _assert_broken_diagnostic(test, variant, diagnostic):
+    test.assertEqual(set(BROKEN_EVIDENCE), set(BROKEN))
+    if variant != "duplicate_key":
+        test.assertIn("S.scala", diagnostic)
+    for needle in BROKEN_EVIDENCE[variant]:
+        test.assertIn(needle.lower(), diagnostic.lower(), (variant, needle, diagnostic))
+
+
 def exercise(test, tool, root, variant):
     env = workspace(root, variant)
     ledger = root / "ledger/nodes.yaml"
@@ -213,13 +249,7 @@ def exercise(test, tool, root, variant):
     if tool == "pekko_baseline":
         test.assertEqual(proc.returncode, int(broken), proc.stdout + proc.stderr)
         if broken:
-            diagnostic = proc.stdout + proc.stderr
-            if variant != "duplicate_key":
-                test.assertIn("S.scala", diagnostic)
-            evidence = {"missing_file": "missing_test.rs", "ghost": "ghost", "duplicate": "overflow",
-                        "removed": "ported", "main_file": MAIN, "integer": OUTSIDE, "lowered": "total"}
-            if variant in evidence:
-                test.assertIn(evidence[variant], diagnostic)
+            _assert_broken_diagnostic(test, variant, proc.stdout + proc.stderr)
         return
     test.assertEqual(proc.returncode, 0, proc.stderr)
     result = json.loads(proc.stdout)
@@ -231,12 +261,15 @@ def exercise(test, tool, root, variant):
             classification = "unexpected_pass"
         test.assertEqual(result["classification"], classification)
         test.assertEqual(json.loads(saved.read_text())["classification"], classification)
+        if broken:
+            _assert_broken_diagnostic(test, variant, result.get("detail", ""))
         if classification in ("manual_verification_required", "ledger_rejected"):
             test.assertFalse((root / "cargo.log").exists(), "verify_red ran cargo")
     else:
         test.assertIs(result["all_pass"], not broken)
         if broken:
             test.assertIs(result.get("ledger_rejected"), True, result)
+            _assert_broken_diagnostic(test, variant, result.get("detail", ""))
         else:
             for gate in ("test", "clippy", "fmt", "syn_checker", "aislop"):
                 test.assertEqual(result["gates"][gate]["result"], "pass")
@@ -262,7 +295,7 @@ def check_outside_cases(tool):
             if tool == "verify_green":
                 with self.subTest(variant="similar_names"), tempfile.TemporaryDirectory() as tmp:
                     exercise(self, tool, Path(tmp), "similar_names")
-                for mode in ("node", "crate"):
+                for mode in ("node", "crate", "crate_with_response"):
                     with self.subTest(scope=mode), tempfile.TemporaryDirectory() as tmp:
                         green_scope(self, Path(tmp), mode)
                 for mode in ("missing", "wrong_module", "zero", "ignored", "cargo_failure"):
@@ -320,10 +353,16 @@ def green_scope(test, root, mode):
                               cases=dict(total=1, ported=1, passing=1),
                               rust={"crate": "c", "test_file": "crates/c/tests/broken.rs", OUTSIDE: 2}))
     write(ledger, yaml.safe_dump(data))
-    args = ["--crate", "c"] if mode == "crate" else ["--response", "response"]
+    if mode == "crate":
+        args = ["--crate", "c"]
+    elif mode == "crate_with_response":
+        args = ["--crate", "c", "--response", "response"]
+    else:
+        args = ["--response", "response"]
     proc = subprocess.run([sys.executable, str(TOOLS / "verify_green.py"), *args], cwd=root,
                           env=env, text=True, capture_output=True, check=True)
     result = json.loads(proc.stdout)
-    test.assertIs(result["all_pass"], mode == "node")
-    if mode == "crate":
-        test.assertIs(result.get("ledger_rejected"), True)
+    test.assertIs(result["all_pass"], mode == "node", (mode, result))
+    if mode in ("crate", "crate_with_response"):
+        test.assertIs(result.get("ledger_rejected"), True, (mode, result))
+        test.assertIn("Broken.scala", result.get("detail", ""), (mode, result))
