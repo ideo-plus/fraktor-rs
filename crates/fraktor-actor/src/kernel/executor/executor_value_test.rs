@@ -4797,6 +4797,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
+  use crate::kernel::actor::AllDeadLetters;
   use crate::kernel::actor::AnyDeadLetter;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::DeadLetterSettings;
@@ -4804,6 +4805,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor_path::ActorPath;
   use crate::kernel::actor_ref::ActorRef;
+  use crate::kernel::dispatch::Failure;
   use crate::kernel::dispatch::Mailbox;
   use crate::kernel::dispatch::ManualTask;
   use crate::kernel::dispatch::RestartCause;
@@ -4814,6 +4816,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::executor::Executor;
   use crate::kernel::message::Envelope;
   use crate::kernel::message::Message;
+  use crate::kernel::supervision::FailureKind;
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::{Arc, Weak};
 
@@ -5295,6 +5298,166 @@ mod closed_mailbox_system_messages {
       })),
       "stop routed the Terminate of a closed mailbox as a suppressed dead letter: {seen:?}"
     );
+  }
+
+  // Issue #445 (RED -> GREEN): when an actor terminates mid-replay inside
+  // `Executor::system_invoke`, remaining non-suppressed messages in the local
+  // replay queue must be routed to dead letters in FIFO order with
+  // `dead_letters` as both sender and recipient (Pekko's
+  // `ActorCell.sendAllToDeadLetters`, `ActorCell.scala:506-513, 550`).
+  #[test]
+  fn system_invoke_routes_remaining_replay_messages_to_dead_letters_in_order() {
+    let (mut executor, _bus, reports) = executor_with_reports();
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let dead_letters = executor.dead_letters();
+    executor.run_until_idle();
+
+    executor.send_system(&actor, SystemMessage::Suspend);
+    executor.run_until_idle();
+    assert_eq!(executor.entry(&actor).expect("actor is alive").mailbox.suspend_count(), 1);
+    {
+      let stash = &mut executor.entry_mut(&actor).expect("actor is alive").system_stash;
+      stash.push_back(SystemMessage::Terminate);
+      stash.push_back(SystemMessage::Resume { cause: None });
+      stash.push_back(SystemMessage::Suspend);
+    }
+
+    executor.send_system(&actor, SystemMessage::Resume { cause: None });
+    executor.run_until_idle();
+
+    assert!(executor.entry(&actor).is_none(), "actor must be terminated");
+    let seen = reports.lock().unwrap();
+    assert_eq!(seen.len(), 2, "expected Resume and Suspend in dead letters: {seen:?}");
+
+    let first = seen[0].downcast_ref::<DeadLetter>().expect("first replay tail must be a plain DeadLetter");
+    assert!(matches!(first.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Resume { cause: None })));
+    assert_eq!(first.sender(), &dead_letters);
+    assert_eq!(first.recipient(), &dead_letters);
+
+    let second = seen[1].downcast_ref::<DeadLetter>().expect("second replay tail must be a plain DeadLetter");
+    assert!(matches!(second.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Suspend)));
+    assert_eq!(second.sender(), &dead_letters);
+    assert_eq!(second.recipient(), &dead_letters);
+  }
+
+  // Issue #445 (RED -> GREEN): remaining suppressed system messages
+  // (`Terminate`, `ChildTerminated`) in the local replay queue must be
+  // published as `SuppressedDeadLetter` (and observed via `AllDeadLetters`)
+  // in FIFO order with `dead_letters` as both sender and recipient.
+  #[test]
+  fn system_invoke_routes_remaining_suppressed_replay_messages_as_suppressed_dead_letters() {
+    let (mut executor, bus, reports) = executor_with_reports();
+    bus.declare_subclass(EventClass::of::<SuppressedDeadLetter>(), EventClass::of::<AllDeadLetters>());
+    let all_reports: Reports = Arc::new(Mutex::new(Vec::new()));
+    let all_inbox = Arc::clone(&all_reports);
+    let all_collector = executor.function_ref("allDeadLettersCollector", move |_: &ActorRef, message: Message| {
+      all_inbox.lock().unwrap().push(message);
+    });
+    bus.subscribe(Some(all_collector), EventClass::of::<AllDeadLetters>()).expect("all dead letters collector");
+
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let child = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let dead_letters = executor.dead_letters();
+    executor.run_until_idle();
+
+    executor.send_system(&actor, SystemMessage::Suspend);
+    executor.run_until_idle();
+    assert_eq!(executor.entry(&actor).expect("actor is alive").mailbox.suspend_count(), 1);
+    {
+      let stash = &mut executor.entry_mut(&actor).expect("actor is alive").system_stash;
+      stash.push_back(SystemMessage::Terminate);
+      stash.push_back(SystemMessage::Terminate);
+      stash.push_back(SystemMessage::ChildTerminated { child: child.clone() });
+    }
+
+    executor.send_system(&actor, SystemMessage::Resume { cause: None });
+    executor.run_until_idle();
+
+    assert!(executor.entry(&actor).is_none(), "actor must be terminated");
+    for (label, bucket) in [("SuppressedDeadLetter", &reports), ("AllDeadLetters", &all_reports)] {
+      let seen = bucket.lock().unwrap();
+      assert_eq!(seen.len(), 2, "{label}: expected Terminate and ChildTerminated: {seen:?}");
+
+      let first =
+        seen[0].downcast_ref::<SuppressedDeadLetter>().expect("first replay tail must be a SuppressedDeadLetter");
+      assert!(matches!(first.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)));
+      assert_eq!(first.sender(), &dead_letters);
+      assert_eq!(first.recipient(), &dead_letters);
+
+      let second =
+        seen[1].downcast_ref::<SuppressedDeadLetter>().expect("second replay tail must be a SuppressedDeadLetter");
+      assert!(matches!(
+        second.message().downcast_ref::<SystemMessage>(),
+        Some(SystemMessage::ChildTerminated { child: reported }) if reported == &child
+      ));
+      assert_eq!(second.sender(), &dead_letters);
+      assert_eq!(second.recipient(), &dead_letters);
+    }
+  }
+
+  // Issue #445 (GREEN guard): system messages still in `entry.system_stash`
+  // when `Terminate` closes the actor are discarded with the entry rather
+  // than routed to dead letters (Pekko's `clearFieldsForTermination` calls
+  // `unstashAll()` and drops the result at `ActorCell.scala:742`).
+  #[test]
+  fn terminate_discards_stashed_system_messages_without_dead_letters() {
+    let (mut executor, _bus, reports) = executor_with_reports();
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let child = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    executor.run_until_idle();
+
+    executor.send_system(&actor, SystemMessage::Suspend);
+    executor.run_until_idle();
+    assert_eq!(executor.entry(&actor).expect("actor is alive").mailbox.suspend_count(), 1);
+
+    executor.send_system(
+      &actor,
+      SystemMessage::Failed(Failure {
+        child,
+        kind: FailureKind::MessageHandling,
+        cause_name: "RuntimeException",
+        message: "stashed failure".into(),
+        cause_type: "&str",
+        restart_cause: None,
+      }),
+    );
+    executor.run_until_idle();
+    let stash = &executor.entry(&actor).expect("actor is alive").system_stash;
+    assert_eq!(stash.len(), 1, "Failed must be stashed while suspended");
+    assert!(matches!(stash.front(), Some(SystemMessage::Failed(_))));
+
+    executor.send_system(&actor, SystemMessage::Terminate);
+    executor.run_until_idle();
+
+    assert!(executor.entry(&actor).is_none(), "actor must be terminated");
+    assert!(reports.lock().unwrap().is_empty(), "stashed system messages must be discarded without dead letters");
+  }
+
+  // Issue #445 (GREEN guard): a system message left in the mailbox's acquired
+  // batch after `Terminate` still uses the actor itself as sender and
+  // recipient (Pekko's `Mailbox.scala:322-341`), distinct from the local
+  // replay tail routed with `dead_letters`.
+  #[test]
+  fn mailbox_batch_tail_keeps_actor_self_as_recipient_distinct_from_replay_tail() {
+    let (mut executor, _bus, reports) = executor_with_reports();
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let dead_letters = executor.dead_letters();
+    executor.run_until_idle();
+
+    executor.stop(&actor);
+    let mailbox = executor.entry(&actor).expect("actor is alive").mailbox.clone();
+    assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).is_ok());
+
+    executor.run_until_idle();
+
+    assert!(executor.entry(&actor).is_none(), "actor must be terminated");
+    let seen = reports.lock().unwrap();
+    assert_eq!(seen.len(), 1, "expected one dead letter for the batch tail: {seen:?}");
+    let dead = seen[0].downcast_ref::<DeadLetter>().expect("batch tail Resume must be a plain DeadLetter");
+    assert!(matches!(dead.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Resume { cause: None })));
+    assert_eq!(dead.sender(), &actor);
+    assert_eq!(dead.recipient(), &actor);
+    assert_ne!(dead.recipient(), &dead_letters);
   }
 }
 
