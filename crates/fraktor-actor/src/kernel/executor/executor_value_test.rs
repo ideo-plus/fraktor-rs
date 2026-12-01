@@ -6716,6 +6716,96 @@ mod stage4c2_tests {
     assert_eq!(executor.actor_tree().children_of(&parent.path()).len(), 1);
   }
 
+  struct DropCounter(Arc<AtomicUsize>);
+
+  impl Drop for DropCounter {
+    fn drop(&mut self) {
+      self.0.fetch_add(1, Ordering::SeqCst);
+    }
+  }
+
+  #[test]
+  fn rejected_try_spawn_at_drops_cell_and_mailbox_without_cycle() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    executor.run_until_idle();
+
+    let _existing = executor.spawn_named_child(&parent, Props::empty(), "dup").unwrap();
+
+    // 1. Name conflict path (`name_taken`): stored cell + mailbox must be dropped immediately.
+    let name_taken_drops = Arc::new(AtomicUsize::new(0));
+    let token = DropCounter(Arc::clone(&name_taken_drops));
+    let props = Props::new(move || {
+      let _keep = &token;
+      FnActor(|_ctx: &mut ActorContext<'_>, _msg: Message| {})
+    });
+    let dup_result = executor.try_spawn_at(
+      props,
+      parent.path().with_child("dup"),
+      Some(parent.clone()),
+      SupervisorStrategy::default_strategy(),
+      true,
+      ActorRefKind::Child,
+      true,
+    );
+    assert!(matches!(dup_result, Err(ActorCreationError::InvalidName(_))));
+    assert_eq!(
+      name_taken_drops.load(Ordering::SeqCst),
+      1,
+      "rejected name_taken spawn must break the mailbox <-> cell cycle"
+    );
+
+    // 2. Commit rejection path (terminating / removed parent): stored cell + mailbox must be dropped immediately.
+    executor.stop(&parent);
+    executor.run_until_idle();
+    let commit_reject_drops = Arc::new(AtomicUsize::new(0));
+    let token = DropCounter(Arc::clone(&commit_reject_drops));
+    let props = Props::new(move || {
+      let _keep = &token;
+      FnActor(|_ctx: &mut ActorContext<'_>, _msg: Message| {})
+    });
+    let rejected = executor.try_spawn_at(
+      props,
+      parent.path().with_child("after-stop"),
+      Some(parent.clone()),
+      SupervisorStrategy::default_strategy(),
+      true,
+      ActorRefKind::Child,
+      true,
+    );
+    assert!(matches!(rejected, Err(ActorCreationError::IllegalState(_))));
+    assert_eq!(
+      commit_reject_drops.load(Ordering::SeqCst),
+      1,
+      "commit-rejected spawn must break the mailbox <-> cell cycle"
+    );
+    assert!(executor.actor_tree().child_of(&parent.path(), "after-stop").is_none());
+  }
+
+  #[test]
+  fn try_spawn_at_rejects_named_child_when_parent_entry_was_removed() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    executor.run_until_idle();
+
+    executor.stop(&parent);
+    executor.run_until_idle();
+    assert!(!executor.has_parent_entry(&parent));
+
+    let result = executor.try_spawn_at(
+      Props::empty(),
+      parent.path().with_child("orphan"),
+      Some(parent.clone()),
+      SupervisorStrategy::default_strategy(),
+      true,
+      ActorRefKind::Child,
+      true,
+    );
+    assert!(matches!(result, Err(ActorCreationError::IllegalState(_))));
+    assert!(!executor.has_parent_entry(&parent), "rejected commit must not recreate a deleted ParentEntry");
+    assert!(executor.actor_tree().child_of(&parent.path(), "orphan").is_none());
+  }
+
   struct FnActor<F>(F);
 
   impl<F: FnMut(&mut ActorContext<'_>, Message) + Send + 'static> Actor for FnActor<F> {

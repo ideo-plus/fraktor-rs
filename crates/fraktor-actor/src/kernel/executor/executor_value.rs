@@ -2506,6 +2506,8 @@ impl SharedTables {
     let entry = ActorEntry { self_ref: self_ref.clone(), mailbox: Arc::clone(&mailbox), supervision: None };
     if require_unique_name {
       if self.tree.try_insert_cell(&parent_path, label.clone(), self_ref.clone()).is_err() {
+        drop(mailbox.close());
+        drop(mailbox.take_cell());
         return Err(InvalidActorNameException::name_taken(&label).into());
       }
     } else {
@@ -2517,6 +2519,18 @@ impl SharedTables {
           if let Some(parent_entry) = s.parent_entry(parent_ref) {
             if parent_entry.is_terminating() {
               s.hook_child_creation_refused = true;
+              return Err(IllegalStateException::terminating());
+            }
+          } else {
+            #[cfg(feature = "test-support")]
+            let allow_live_unregistered_parent = kind == ActorRefKind::TestActor;
+            #[cfg(not(feature = "test-support"))]
+            let allow_live_unregistered_parent = false;
+            if !allow_live_unregistered_parent
+              || (!s.actors.contains_key(&parent_ref.key())
+                && !s.function_refs.contains(parent_ref)
+                && !self.is_guardian(parent_ref))
+            {
               return Err(IllegalStateException::terminating());
             }
           }
@@ -2545,6 +2559,8 @@ impl SharedTables {
       | Ok(parent_mailbox) => parent_mailbox,
       | Err(error) => {
         self.tree.remove_cell(&parent_path, &self_ref);
+        drop(mailbox.close());
+        drop(mailbox.take_cell());
         return Err(error.into());
       },
     };
