@@ -2,6 +2,10 @@
 
 use core::time::Duration;
 
+#[cfg(test)]
+#[path = "restart_window_test.rs"]
+mod tests;
+
 /// The largest finite window Pekko accepts, in milliseconds (`i32::MAX`).
 const PEKKO_MAX_WINDOW_MILLIS: u64 = i32::MAX as u64;
 
@@ -36,7 +40,3 @@ impl RestartWindow {
     }
   }
 }
-
-#[cfg(test)]
-#[path = "restart_window_test.rs"]
-mod tests;
