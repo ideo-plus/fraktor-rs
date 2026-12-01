@@ -3470,6 +3470,13 @@ impl SharedTables {
       let before = self.stash_state(cell, mailbox);
       self.handle_system(cell, mailbox, message);
       if !self.has_entry(&self_ref) {
+        // The actor has finished: what it had set aside dies with its
+        // cell (Pekko's `clearFieldsForTermination` calls `unstashAll()`
+        // and discards the result at `ActorCell.scala:742`). The rest of
+        // the local replay queue still goes to dead letters, as Pekko's
+        // `invokeAll` sends the remaining `todo` through
+        // `sendAllToDeadLetters` (`ActorCell.scala:506-513, 550`).
+        self.send_all_system_to_dead_letters(queue);
         return;
       }
       if self.stash_state(cell, mailbox) < before {
@@ -3478,6 +3485,18 @@ impl SharedTables {
           queue.push_front(message);
         }
       }
+    }
+  }
+
+  /// Sends every remaining system message of a terminated actor's local
+  /// replay queue to dead letters in the order they came (Pekko's
+  /// `ActorCell.sendAllToDeadLetters`, `ActorCell.scala:506-513`). Pekko
+  /// has no sender in scope there, so each message reaches the dead letters
+  /// handle as both sender and recipient.
+  fn send_all_system_to_dead_letters(&self, mut messages: VecDeque<SystemMessage>) {
+    let dead_letters = self.dead_letters.as_ref().clone();
+    while let Some(message) = messages.pop_front() {
+      self.route_drained_system_message(message, dead_letters.clone());
     }
   }
 
