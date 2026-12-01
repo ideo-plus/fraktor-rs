@@ -58,9 +58,9 @@ use crate::kernel::{
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
   actor_system::RejectedExecutionException,
   dispatch::{
-    ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
-    UnboundedQueue, DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, BoundedQueue, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
+    ManualExecutor, ManualTask, MessageQueue, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
+    SystemMessage, Throughput, UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{ActorCell, ArrivalNotice, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
@@ -2436,7 +2436,10 @@ impl Executor {
       },
       | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
     };
-    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+    let queue: Arc<dyn MessageQueue> = match capacities.0 {
+      | CapacityLimit::Unlimited => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      | CapacityLimit::Limited(bound) => Arc::new(BoundedQueue::new(bound.get(), &SpinLockFactory)),
+    };
     let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route());
