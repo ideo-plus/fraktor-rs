@@ -1840,6 +1840,34 @@ impl Executor {
     matches!(id, DEFAULT_MAILBOX_ID | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID)
   }
 
+  /// Returns whether the dispatcher a recipe names is configured for
+  /// verification.
+  ///
+  /// An explicit empty name first resolves the raw empty key of the
+  /// system's `DispatchSettings`, so a definition or alias registered
+  /// under the empty key takes precedence even when the default id is
+  /// broken. Only when the empty key is undefined does the name fall
+  /// back to the default id, which is the port's treatment of "no
+  /// dispatcher". An omitted name uses the default id directly. The
+  /// capacity resolution still receives the raw name, so this check
+  /// never changes which capacities a valid recipe selects.
+  fn dispatcher_is_configured(&self, id: Option<&str>) -> bool {
+    match id {
+      | None => self.has_dispatcher(DEFAULT_DISPATCHER_ID),
+      | Some(id) if id.is_empty() => {
+        if let Some(settings) = &self.dispatch_settings {
+          match settings.resolve_dispatcher(id) {
+            | Ok(Some(_)) => return true,
+            | Err(_) => return false,
+            | Ok(None) => {},
+          }
+        }
+        self.has_dispatcher(DEFAULT_DISPATCHER_ID)
+      },
+      | Some(id) => self.has_dispatcher(id),
+    }
+  }
+
   /// Returns the dispatcher id a name selects, treating the empty
   /// string as the default id Pekko uses for an unspecified name.
   fn effective_dispatcher(id: Option<&str>) -> &str {
@@ -1856,20 +1884,28 @@ impl Executor {
   /// balancing head is refused. The head message names the head
   /// dispatcher; Pekko's body puts the routee name there by mistake,
   /// and the port does not copy the mistake.
+  ///
+  /// The routee dispatcher applies the raw-empty rule: an explicit
+  /// empty name resolves the empty key first, then the default id. The
+  /// head dispatcher keeps the port's existing effective-default rule
+  /// for an explicit empty name, so a context router head that was
+  /// accepted before is not narrowed here; changing that rule is a
+  /// separate contract decision.
   fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
-    let routee_dispatcher = Self::effective_dispatcher(props.dispatcher());
+    let routee = props.dispatcher();
+    let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
     match props.router() {
       | None => {
-        if !self.has_dispatcher(routee_dispatcher) {
+        if !self.dispatcher_is_configured(routee) {
           return Err(ConfigurationException::new(alloc::format!(
-            "Dispatcher [{routee_dispatcher}] not configured for path {path}"
+            "Dispatcher [{routee_name}] not configured for path {path}"
           )));
         }
       },
       | Some(router) => {
-        if !self.has_dispatcher(routee_dispatcher) {
+        if !self.dispatcher_is_configured(routee) {
           return Err(ConfigurationException::new(alloc::format!(
-            "Dispatcher [{routee_dispatcher}] not configured for routees of {path}"
+            "Dispatcher [{routee_name}] not configured for routees of {path}"
           )));
         }
         let head_dispatcher = Self::effective_dispatcher(router.router_dispatcher.as_deref());
