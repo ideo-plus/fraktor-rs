@@ -47,6 +47,10 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
+#[cfg(test)]
+#[path = "event_stream_test.rs"]
+mod tests;
+
 /// The source that the stream reports in its own debug events.
 const LOG_SOURCE: &str = "EventStream";
 
@@ -483,59 +487,3 @@ impl StreamSetup {
 
 /// The levels of a log event, from the most severe to the least.
 const LOG_LEVELS: [LogLevel; 4] = [LogLevel::Error, LogLevel::Warning, LogLevel::Info, LogLevel::Debug];
-
-#[cfg(all(test, feature = "std"))]
-mod tests {
-  use std::process::Command;
-
-  use super::EventStream;
-  use crate::adaptor::ChannelBoundary;
-  use crate::kernel::actor_ref::ActorRef;
-  use crate::kernel::actor_system::ActorSystem;
-  use crate::kernel::sync::Arc;
-
-  fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
-    stream.setup.lock().unsubscriber.clone().expect("the stream has an unsubscriber")
-  }
-
-  #[test]
-  fn unsubscriber_names_start_at_one_and_are_shared_across_systems() {
-    const CHILD_ENV: &str = "FRAKTOR_TEST_UNSUBSCRIBER_NAMES_CHILD";
-    if std::env::var_os(CHILD_ENV).is_none() {
-      // Only this test can allocate unsubscriber names in the fresh process.
-      let (_, module) = module_path!().split_once("::").expect("the test module has a crate prefix");
-      let test_name = format!("{module}::unsubscriber_names_start_at_one_and_are_shared_across_systems");
-      let output = Command::new(std::env::current_exe().expect("the test executable is available"))
-        .args(["--exact", &test_name, "--format", "pretty"])
-        .env(CHILD_ENV, "1")
-        .output()
-        .expect("the isolated test process starts");
-      let stdout = String::from_utf8_lossy(&output.stdout);
-      let stderr = String::from_utf8_lossy(&output.stderr);
-      assert!(
-        output.status.success() && stdout.contains(&format!("test {test_name} ... ok")),
-        "isolated test exited with {}\n{stdout}\n{stderr}",
-        output.status
-      );
-      return;
-    }
-
-    let system_a = ActorSystem::new("UnsubscriberNamesA", Arc::new(ChannelBoundary::new()));
-    let default_a = system_a.event_stream();
-    let first = installed_unsubscriber(&default_a);
-    default_a.start_unsubscriber();
-    assert_eq!(installed_unsubscriber(&default_a), first, "restarting keeps the installed unsubscriber");
-
-    let additional_a = EventStream::new(system_a.downgrade(), false);
-    additional_a.start_unsubscriber();
-    let second = installed_unsubscriber(&additional_a);
-
-    let system_b = ActorSystem::new("UnsubscriberNamesB", Arc::new(ChannelBoundary::new()));
-    let third = installed_unsubscriber(&system_b.event_stream());
-    let paths = [first, second, third].map(|actor| actor.path().to_string_without_address());
-    assert_eq!(
-      paths,
-      ["/system/eventStreamUnsubscriber-1", "/system/eventStreamUnsubscriber-2", "/system/eventStreamUnsubscriber-3"]
-    );
-  }
-}
