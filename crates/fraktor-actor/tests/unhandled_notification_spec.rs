@@ -422,7 +422,7 @@ fn an_unhandled_message_is_one_warning_for_event_filter() {
   let empty = spec.system_mut().actor_of(Props::empty());
   let sender = spec.system().dead_letters();
 
-  EventFilter::warning().intercept(spec.system_mut(), || {
+  EventFilter::warning().with_occurrences(1).intercept(spec.system_mut(), || {
     empty.tell(42_i32, sender);
   });
 
