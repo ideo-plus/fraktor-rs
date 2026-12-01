@@ -955,7 +955,7 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
   let actor = world.spawn(
     move |log| {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      let mut fsm = numbered_restart_fsm(&log, number, RESTART_TIMER);
+      let mut fsm = numbered_restart_fsm(&log, number, RestartTimerPayload::Ordinary);
       if number == 2 {
         fsm.on_transition(|_: &mut ActorContext<'_>, _: &u8, _: &u8| {
           panic!("instance 2 initialization fails with a timer queued")
@@ -965,7 +965,7 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
     },
     restarting(),
   );
-  let timer = observe_restart_timer(&mut world, &actor, RESTART_TIMER);
+  let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
   world.send(&actor, "fail");
   assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);
   assert!(world.system.is_actor_terminated(&actor));
@@ -1007,11 +1007,15 @@ fn issue301_installed_fsm_wrapper_stops_and_cancels_its_reserved_timer() {
   let actor = world.spawn_props(
     Props::new(move || {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      NumberedRestartWrapper { machine: numbered_restart_fsm(&log, number, RESTART_TIMER), number, log: log.clone() }
+      NumberedRestartWrapper {
+        machine: numbered_restart_fsm(&log, number, RestartTimerPayload::Ordinary),
+        number,
+        log: log.clone(),
+      }
     }),
     restarting(),
   );
-  let timer = observe_restart_timer(&mut world, &actor, RESTART_TIMER);
+  let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
 
   world.send(&actor, "fail");
   assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);

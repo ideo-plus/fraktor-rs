@@ -49,8 +49,8 @@ use crate::kernel::{
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
     FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
-    Terminated, UnhandledMessage,
+    PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline,
+    StashOverflowException, Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
@@ -97,11 +97,6 @@ const EXCEPTION_CAUSE: &str = "Exception";
 
 /// The message a `Kill` carries into the failure of the instance it ends.
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
-
-/// The `PoisonPill` system message, which the executor handles without
-/// delivering it to `receive`. `Kill` is a message of its own type, which
-/// `invoke` recognises by type instead.
-const POISON_PILL: &str = "PoisonPill";
 
 /// The log class the ported tests pass for an event an actor raises.
 const ACTOR_LOG_CLASS: i32 = 3;
@@ -1479,7 +1474,7 @@ impl Executor {
         return Ok(());
       };
       let target = entry.self_ref.clone();
-      if message == POISON_PILL || message.is::<Kill>() {
+      if message.is::<PoisonPill>() || message.is::<Kill>() {
         let sender = self.dead_letters();
         self.send(sender, &target, message);
         return Ok(());
@@ -1695,7 +1690,7 @@ impl Executor {
       // Pekko's `Timer.schedule` sends with `noSender`, which its
       // `Envelope` turns into `deadLetters`.
       let sender = self.dead_letters();
-      if message == POISON_PILL || message.is::<Kill>() {
+      if message.is::<PoisonPill>() || message.is::<Kill>() {
         self.send(sender, &timer_target, message);
       } else {
         self.send(sender, &timer_target, Message::new(mark));
@@ -1729,7 +1724,7 @@ impl Executor {
       }
     }
     let target = timer_target;
-    if message == POISON_PILL || message.is::<Kill>() {
+    if message.is::<PoisonPill>() || message.is::<Kill>() {
       let sender = self.dead_letters();
       self.send(sender, &target, message);
       return true;
@@ -2151,7 +2146,7 @@ impl Executor {
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, ACTOR_KILLED_MESSAGE);
       return true;
     }
-    if message == POISON_PILL {
+    if message.is::<PoisonPill>() {
       self.guardian_stopped(guardian);
       return true;
     }
@@ -3924,7 +3919,12 @@ impl Executor {
       },
     };
     self.in_run = false;
-    if self.termination_reserved {
+    // Queued work that arrived before the end was reserved still runs
+    // first: a message a sender posted to a guardian that is going down
+    // must reach the dead letter rules while the subscribers that watch
+    // them are still open, as Pekko's mailbox clean-up delivers it before
+    // the branch teardown stops those subscribers.
+    if self.termination_reserved && self.manual.is_empty() {
       self.termination_reserved = false;
       if !self.terminating_system {
         self.terminate_system();
@@ -4032,7 +4032,7 @@ impl Executor {
       self.fire_due_timers();
       return Next::Continue;
     }
-    if message == POISON_PILL {
+    if message.is::<PoisonPill>() {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
       mailbox.system_enqueue(SystemMessage::Terminate).ok();

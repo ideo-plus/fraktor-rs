@@ -21,7 +21,6 @@ use std::sync::Mutex;
 use crate::adaptor::ChannelBoundary;
 use crate::adaptor::UnwindCatcher;
 use crate::kernel::actor::Actor;
-use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor_system::ActorSystem;
 
 std::thread_local! {
@@ -1097,6 +1096,7 @@ mod stage3 {
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::Kill;
+  use crate::kernel::actor::PoisonPill;
   use crate::kernel::actor::Props;
   use crate::kernel::actor_ref::ActorRef;
   use crate::kernel::actor_system::ActorSystem;
@@ -2069,6 +2069,7 @@ mod stage4a {
   use crate::kernel::actor::AllDeadLetters;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::InvalidActorNameException;
+  use crate::kernel::actor::PoisonPill;
   use crate::kernel::actor::Props;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor::Terminated;
