@@ -205,8 +205,8 @@ jobs:
           echo "$EXECUTABLE_SHA256  $DIR/quint_evaluator" | sha256sum -c -
       - name: quint typecheck, test, and a short run
         run: bash scripts/quint-check-specs.sh
-      - name: quint-connect pilot MBT
-        run: PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib token_bucket_mbt -- --ignored
+      - name: quint-connect MBT
+        run: PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
