@@ -37,6 +37,8 @@ pub struct Info {
   log_class: i32,
   message: String,
   marker: Option<LogMarker>,
+  marker_name: Option<&'static str>,
+  marker_property: Option<(&'static str, &'static str)>,
   mdc: Mdc,
 }
 
@@ -45,7 +47,15 @@ impl Info {
   ///
   /// Mirrors `Info(logSource, logClass, message = "")`.
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
-    Self { log_source, log_class, message: message.to_string(), marker: None, mdc: empty_mdc() }
+    Self {
+      log_source,
+      log_class,
+      message: message.to_string(),
+      marker: None,
+      marker_name: None,
+      marker_property: None,
+      mdc: empty_mdc(),
+    }
   }
 
   /// Returns this event carrying `marker`.
@@ -60,6 +70,42 @@ impl Info {
   /// Returns the marker this event carries, if any.
   pub fn marker(&self) -> Option<LogMarker> {
     self.marker
+  }
+
+  /// Returns this event carrying marker metadata outside [`LogMarker`].
+  ///
+  /// The dead letter marker reports a name and one property rather than a
+  /// `LogMarker` value, because the public enum stays exhaustive in this
+  /// milestone. The event keeps `marker()` as `None`.
+  #[must_use]
+  pub(crate) fn with_marker_metadata(
+    mut self,
+    marker_name: &'static str,
+    marker_property: (&'static str, &'static str),
+  ) -> Self {
+    self.marker_name = Some(marker_name);
+    self.marker_property = Some(marker_property);
+    self
+  }
+
+  /// Returns the name of the marker this event carries, if any.
+  ///
+  /// A marker recorded as a [`LogMarker`] reports its own name, so
+  /// `Security` still reports `SECURITY`, while a marker recorded as
+  /// metadata reports the name it was built with.
+  pub fn marker_name(&self) -> Option<&'static str> {
+    match self.marker {
+      | Some(marker) => Some(marker.name()),
+      | None => self.marker_name,
+    }
+  }
+
+  /// Returns the value of the marker property named `key`, if any.
+  ///
+  /// A marker without properties, such as `Security`, returns `None` for
+  /// every key.
+  pub fn marker_property(&self, key: &str) -> Option<&'static str> {
+    self.marker_property.and_then(|(property, value)| (property == key).then_some(value))
   }
 
   /// Returns this event carrying `mdc`.
