@@ -260,7 +260,7 @@ fn death_watch_executor() -> Executor {
 
 #[test]
 fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   let old = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.stop(&old);
@@ -273,7 +273,7 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
 
   assert!(executor.is_watching(&watcher, &detached));
   executor.notify_non_cell_watchers(&old, true, false);
-  assert_eq!(executor.queued_notices, 0);
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 0);
   assert!(executor.is_watching(&watcher, &detached));
 
   executor.unwatch(&watcher, &detached);
@@ -283,7 +283,7 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
 
 #[test]
 fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   let owner = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let watchee_a = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let watchee_b = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
@@ -294,34 +294,46 @@ fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() 
   executor.stash(owner.clone(), 1, Message::new(notice_a.clone()), watchee_a.clone());
   executor.stash(owner.clone(), 2, Message::new(notice_a), watchee_a.clone());
   executor.unstash_all(&owner, &mut death_watch);
-  assert_eq!(executor.queued_notices, 1, "duplicate stashed Terminated for one target must count once");
+  assert_eq!(
+    executor.queued_notices.load(Ordering::Relaxed),
+    1,
+    "duplicate stashed Terminated for one target must count once"
+  );
 
   let notice_b = Terminated::new(watchee_b.clone(), true, false);
   executor.stash(owner.clone(), 3, Message::new(notice_b), watchee_b.clone());
   executor.unstash_all(&owner, &mut death_watch);
-  assert_eq!(executor.queued_notices, 2, "distinct stashed Terminated must increment queued_notices");
+  assert_eq!(
+    executor.queued_notices.load(Ordering::Relaxed),
+    2,
+    "distinct stashed Terminated must increment queued_notices"
+  );
 
   // Once the mailbox is closed, send_first refuses the unstashed envelopes and
   // neither death_watch nor queued_notices may record them.
   let watchee_c = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.run_until_idle();
-  let _ = executor.entry(&owner).unwrap().mailbox.close();
+  let _ = executor.mailbox_of(&owner).unwrap().close();
   let notice_c = Terminated::new(watchee_c.clone(), true, false);
   executor.stash(owner.clone(), 4, Message::new(notice_c), watchee_c.clone());
   executor.unstash_all(&owner, &mut death_watch);
-  assert_eq!(executor.queued_notices, 2, "refused unstash on a closed mailbox must not increment queued_notices");
+  assert_eq!(
+    executor.queued_notices.load(Ordering::Relaxed),
+    2,
+    "refused unstash on a closed mailbox must not increment queued_notices"
+  );
   assert!(death_watch.take_terminated(&watchee_c.watch_key()).is_none());
 }
 
 #[test]
 fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_underflowing() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   let watcher_batch = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let watcher_close = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let live_watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.run_until_idle();
-  assert_eq!(executor.pending_dwms, 0);
+  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 0);
 
   // Path 1: Terminate precedes a DeathWatchNotification in the same system batch,
   // so finish_terminate closes the mailbox and the batch tail routes through
@@ -335,9 +347,13 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
       address_terminated: false,
     },
   );
-  assert_eq!(executor.pending_dwms, 1);
+  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 1);
   executor.run_until_idle();
-  assert_eq!(executor.pending_dwms, 0, "trailing DWN drained after Terminate in the same batch must not leak");
+  assert_eq!(
+    executor.pending_dwms.load(Ordering::Relaxed),
+    0,
+    "trailing DWN drained after Terminate in the same batch must not leak"
+  );
 
   // Path 2: A DWN queued in an open mailbox is drained when queued_to_dead_letters
   // closes the mailbox.
@@ -349,9 +365,13 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
       address_terminated: false,
     },
   );
-  assert_eq!(executor.pending_dwms, 1);
-  executor.queued_to_dead_letters(&watcher_close);
-  assert_eq!(executor.pending_dwms, 0, "DWN drained by mailbox.close() in queued_to_dead_letters must not leak");
+  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 1);
+  executor.queued_to_dead_letters_by_ref(&watcher_close);
+  assert_eq!(
+    executor.pending_dwms.load(Ordering::Relaxed),
+    0,
+    "DWN drained by mailbox.close() in queued_to_dead_letters must not leak"
+  );
 
   // Path 3: Sending a DWN to an already-closed mailbox never incremented
   // pending_dwms and must not decrement another watcher's pending DWN.
@@ -363,14 +383,18 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
       address_terminated: false,
     },
   );
-  assert_eq!(executor.pending_dwms, 1);
+  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 1);
   executor.send_system_message(
     &watcher_batch,
     SystemMessage::DeathWatchNotification { actor: watchee, existence_confirmed: true, address_terminated: false },
   );
-  assert_eq!(executor.pending_dwms, 1, "DWN rejected by an already-closed mailbox must not decrement pending_dwms");
+  assert_eq!(
+    executor.pending_dwms.load(Ordering::Relaxed),
+    1,
+    "DWN rejected by an already-closed mailbox must not decrement pending_dwms"
+  );
   executor.run_until_idle();
-  assert_eq!(executor.pending_dwms, 0);
+  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 0);
 }
 
 fn deliver_subscription_notice(
@@ -429,7 +453,7 @@ impl Actor for TerminationRecorder {
 
 #[test]
 fn unwatch_cancels_the_queued_notice_without_cancelling_a_new_watch() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let received = Arc::new(Mutex::new(Vec::new()));
   let inbox = received.clone();
@@ -467,7 +491,7 @@ impl Actor for UnwatchBeforeDelivery {
 
 #[test]
 fn an_actor_can_unwatch_after_the_target_stops_and_before_its_notice_is_delivered() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let observed = Arc::new(Mutex::new(Vec::new()));
   let trace = observed.clone();
@@ -798,18 +822,11 @@ impl Executor {
   /// count after a spawn-and-stop cycle. This accessor exists only for tests
   /// and is not part of the crate's API.
   pub(crate) fn parent_entry_count(&self) -> usize {
-    self.actors.values().filter(|entry| entry.supervision.is_some()).count() + self.ref_parents.len()
+    self.inner.with(|s| s.actors.values().filter(|entry| entry.supervision.is_some()).count() + s.ref_parents.len())
   }
 
-  /// Returns the suspend count of `target`'s mailbox, or `None` when the actor
-  /// has stopped.
-  ///
-  /// Stage 4b (design of #234, section 11.13.8) makes `suspend_count` a
-  /// production read entry on `Mailbox`; this accessor stands in for it until
-  /// then, so the stage 4b unit tests can read the count without the executor
-  /// exposing its entries.
   pub(crate) fn suspend_count_of(&self, target: &ActorRef) -> Option<usize> {
-    self.entry(target).map(|entry| entry.mailbox.suspend_count())
+    self.mailbox_of(target).map(|mailbox| mailbox.suspend_count())
   }
 }
 
@@ -1036,11 +1053,11 @@ type DeadLetterLog = Arc<Mutex<Vec<(ActorRef, &'static str)>>>;
 fn record_dead_letters(executor: &mut Executor) -> DeadLetterLog {
   let delivered: DeadLetterLog = Arc::new(Mutex::new(Vec::new()));
   let inbox = delivered.clone();
-  executor.dead_letters =
-    Arc::new(executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
-      let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
-      inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
-    }));
+  let recorded = executor.function_ref("recordedDeadLetters", move |_: &ActorRef, message: Message| {
+    let dead = message.downcast_ref::<crate::kernel::actor::DeadLetter>().unwrap();
+    inbox.lock().unwrap().push((dead.sender().clone(), *dead.message().downcast_ref::<&'static str>().unwrap()));
+  });
+  executor.set_dead_letters_for_test(recorded);
   delivered
 }
 
@@ -1060,7 +1077,8 @@ fn a_stopped_actor_sends_its_stash_to_dead_letters_with_the_original_senders_in_
   executor.run_until_idle();
 
   assert_eq!(*delivered.lock().unwrap(), alloc::vec![(first_sender, "a"), (second_sender, "b")]);
-  assert!(executor.actors.values().all(|entry| entry.stash.is_empty()));
+  let mailboxes: Vec<_> = executor.inner.with(|s| s.actors.values().map(|e| Arc::clone(&e.mailbox)).collect());
+  assert!(mailboxes.iter().all(|m| m.with_cell(|c| c.stash().is_empty()).unwrap_or(true)));
 }
 
 // Stashes every message and returns the stash to the mailbox in its stop hook,
@@ -1153,7 +1171,7 @@ fn a_stash_returned_by_a_restart_whose_replacement_fails_reaches_dead_letters() 
 
 #[test]
 fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is_not() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   let owner = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let sender = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.stash(owner.clone(), 1, Message::new("a"), sender.clone());
@@ -1167,7 +1185,7 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
   executor.unstash_all(&owner, &mut death_watch);
   executor.stash(owner.clone(), 2, Message::new("b"), sender);
-  assert_eq!(executor.actors[&owner.key()].stash.len(), 1);
+  assert_eq!(executor.with_cell(&owner, |c| c.stash().len()), Some(1));
 }
 
 // Unit tests for stage 3 of #234 (design, section 11.11.8): the count of
@@ -2349,8 +2367,11 @@ mod stage4a {
 
     fn counts(&self) -> [u32; 2] {
       let executor = self.system.executor_for_test().lock();
-      let parent = executor.parent_entry(&self.parent).expect("the parent has child records");
-      [&self.a, &self.b].map(|child| parent.child_record(child).expect("the child is registered").history.count())
+      executor
+        .with_parent_entry(&self.parent, |parent| {
+          [&self.a, &self.b].map(|child| parent.child_record(child).expect("the child is registered").history.count())
+        })
+        .expect("the parent has child records")
     }
 
     fn decide_after_failure(&mut self, failed: &ActorRef) -> Vec<(&'static str, &'static str)> {
@@ -3435,7 +3456,7 @@ mod stage4a {
     // either child runs: `x` is given the cause, `y` is not.
     let address = crate::kernel::address::Address::new("pekko", "Stage4bResumeCause");
     let root = crate::kernel::actor_path::RootActorPath::new(address);
-    let mut executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
+    let executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     let log = new_log();
     let asked_for_k = Arc::new(AtomicUsize::new(0));
@@ -3455,7 +3476,7 @@ mod stage4a {
     x.tell("boom", x.clone());
     let mut runs = 0;
     while asked_for_k.load(Ordering::SeqCst) == 0
-      || executor.entry(&k).is_some_and(|entry| entry.mailbox.suspend_count() > 0)
+      || executor.mailbox_of(&k).is_some_and(|mailbox| mailbox.suspend_count() > 0)
     {
       let task = executor.manual.pop().expect("a run is left before `k` is resumed");
       executor.run_task(task, None);
@@ -3466,9 +3487,8 @@ mod stage4a {
     assert_eq!(asked_for_k.load(Ordering::SeqCst), 1, "the function reference's decider was not asked once for `k`");
 
     let resumes_of = |executor: &super::Executor, child: &ActorRef| -> Vec<Option<super::RestartCause>> {
-      let entry = executor.entry(child).expect("the child is in the table");
-      entry
-        .mailbox
+      let mailbox = executor.mailbox_of(child).expect("the child is in the table");
+      mailbox
         .close()
         .1
         .into_iter()
@@ -3501,7 +3521,7 @@ mod stage4a {
     );
     system.run_until_idle();
     let (x, y) = {
-      let mut executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().lock();
       let x = executor.spawn_named_child(&k, Node::new("x", &log).failing_on("boom").props(), "x").unwrap();
       let y = executor.spawn_named_child(&k, Node::new("y", &log).props(), "y").unwrap();
       (x, y)
@@ -3617,9 +3637,9 @@ mod stage4a {
     assert!(system.run_one(), "the initial receive failure ran");
     {
       let executor = system.executor_for_test().lock();
-      let entry = executor.entry(&child).unwrap();
-      assert_eq!(entry.perpetrator.as_ref(), Some(&child));
-      assert!(!entry.mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+      let mailbox = executor.mailbox_of(&child).unwrap();
+      assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(child.clone()));
+      assert!(!mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
     }
     child.tell("ping", probe);
     system.run_until_idle();
@@ -3696,9 +3716,9 @@ mod stage4a {
     assert!(system.run_one(), "the ordinary receive failure ran");
     let trace = SYSTEM_SENDS.take().unwrap();
     let executor = system.executor_for_test().lock();
-    let entry = executor.entry(&child).expect("the parent has yet to decide");
-    assert!(entry.mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
-    assert!(entry.mailbox.is_suspended());
+    let mailbox = executor.mailbox_of(&child).expect("the parent has yet to decide");
+    assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+    assert!(mailbox.is_suspended());
     assert_eq!(
       trace.iter().filter(|(target, message)| target == &parent && matches!(message,
         SystemMessage::Failed(failure) if failure.child == child && failure.message == "ordinary failure after successful retry"
@@ -3706,11 +3726,8 @@ mod stage4a {
       1,
       "fatal state does not suppress the subsequent failure notice"
     );
-    assert!(
-      entry.perpetrator.is_none(),
-      "fatal and the ordinary failure reference are exclusive: {:?}",
-      entry.perpetrator
-    );
+    let perpetrator = mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap();
+    assert!(perpetrator.is_none(), "fatal and the ordinary failure reference are exclusive: {perpetrator:?}");
   }
 
   #[test]
@@ -4507,7 +4524,7 @@ mod stage4a {
     let mailbox_for_actor = Arc::clone(&mailbox_slot);
     let observed = Arc::clone(&log);
     let (x, sibling) = {
-      let mut executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().lock();
       let x = executor
         .spawn_named_child(
           &parent,
@@ -4538,9 +4555,9 @@ mod stage4a {
     log.lock().unwrap().clear();
 
     {
-      let mut executor = system.executor_for_test().lock();
-      let mailbox = executor.entry(&x).unwrap().mailbox.clone();
-      let parent_mailbox = executor.entry(&parent).unwrap().mailbox.clone();
+      let executor = system.executor_for_test().lock();
+      let mailbox = executor.mailbox_of(&x).unwrap();
+      let parent_mailbox = executor.mailbox_of(&parent).unwrap();
       let [g] = executor.children_of(&x).try_into().expect("x has only the child it will wait for");
       *mailbox_slot.lock().unwrap() = Arc::downgrade(&mailbox);
       x.tell("boom-x", x.clone());
@@ -4550,7 +4567,7 @@ mod stage4a {
         .find_map(|_| {
           let task = executor.manual.pop().expect("the last-child notification has not been processed");
           let runs_x = matches!(&task, super::ManualTask::Run(run) if run.is_for(&mailbox));
-          if runs_x && executor.entry(&g).is_none() {
+          if runs_x && !executor.has_entry(&g) {
             Some(task)
           } else {
             executor.run_task(task, None);
@@ -4559,10 +4576,14 @@ mod stage4a {
         })
         .expect("x's run after g has stopped");
       assert!(executor.is_waiting(&x), "x still waits for g's notice");
-      let stash = &executor.entry(&x).unwrap().system_stash;
-      assert!(matches!(stash.front(), Some(SystemMessage::Suspend)));
-      assert!(matches!(stash.get(1), Some(SystemMessage::Recreate { .. })));
-      assert_eq!(stash.len(), 2);
+      mailbox
+        .with_cell(|cell| {
+          let stash = cell.system_stash();
+          assert!(matches!(stash.front(), Some(SystemMessage::Suspend)));
+          assert!(matches!(stash.get(1), Some(SystemMessage::Recreate { .. })));
+          assert_eq!(stash.len(), 2);
+        })
+        .unwrap();
       assert_eq!(*decisions.lock().unwrap(), [(x.clone(), Directive::Restart)]);
       let waiting = entries(&log);
       assert!(position(&waiting, "gg:post_stop") < position(&waiting, "g:post_stop"));
@@ -4760,7 +4781,7 @@ mod stage4a {
   fn stopping_parent_of_a_failed_start_on_an_executor(name: &str) -> (super::Executor, Log, ActorRef, ActorRef) {
     let address = crate::kernel::address::Address::new("pekko", name);
     let root = crate::kernel::actor_path::RootActorPath::new(address);
-    let mut executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
+    let executor = super::Executor::new(super::ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     let log = new_log();
     let p = executor.try_spawn_user(StopsItselfThenFailsAndRecords::props(&log), None).expect("`p`");
@@ -4781,7 +4802,7 @@ mod stage4a {
   // answers its `Recreate` with.
   #[test]
   fn a_stopping_parents_resume_reaches_its_failed_start_behind_the_suspend() {
-    let (mut executor, log, _p, c1) = stopping_parent_of_a_failed_start_on_an_executor("Stage4a348R3Queue");
+    let (executor, log, _p, c1) = stopping_parent_of_a_failed_start_on_an_executor("Stage4a348R3Queue");
     // The failed start of `c1`, then the one run of `p`.
     for _ in 0..2 {
       let task = executor.manual.pop().expect("the runs of `c1` and `p`");
@@ -4790,9 +4811,8 @@ mod stage4a {
     assert_eq!(entries(&log), ["c1:pre_start 1"], "the second run was not `p`'s");
 
     let queued: Vec<&str> = executor
-      .entry(&c1)
+      .mailbox_of(&c1)
       .expect("`c1` is in the table")
-      .mailbox
       .close()
       .1
       .iter()
@@ -4812,7 +4832,7 @@ mod stage4a {
   // and one for its stop, and its `Recreate` undid one.
   #[test]
   fn a_failed_start_created_again_keeps_two_suspends_and_its_stopping_parent_one() {
-    let (mut executor, log, p, c1) = stopping_parent_of_a_failed_start_on_an_executor("Stage4a348R3Suspends");
+    let (executor, log, p, c1) = stopping_parent_of_a_failed_start_on_an_executor("Stage4a348R3Suspends");
     executor.run_until_idle();
 
     let recorded = entries(&log);
@@ -4964,7 +4984,7 @@ mod closed_mailbox_system_messages {
   }
 
   fn executor_with_reports() -> (Executor, EventStreamBus, Reports) {
-    let (mut executor, bus) = executor_with_dead_letter_bus();
+    let (executor, bus) = executor_with_dead_letter_bus();
     let delivered: Reports = Arc::new(Mutex::new(Vec::new()));
     let inbox = delivered.clone();
     let collector = executor.function_ref("systemMessageCollector", move |_: &ActorRef, message: Message| {
@@ -4989,8 +5009,8 @@ mod closed_mailbox_system_messages {
     let target = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
     executor.run_until_idle();
     let held = {
-      let entry = executor.entry(&target).expect("the actor is in the table");
-      entry.mailbox.close().1
+      let mailbox = executor.mailbox_of(&target).expect("the actor is in the table");
+      mailbox.close().1
     };
     (target, held)
   }
@@ -5131,7 +5151,7 @@ mod closed_mailbox_system_messages {
   // one-at-a-time dequeue it is still on the queue at close and goes earlier.
   #[test]
   fn issue323_stop_routes_the_acquired_system_tail_after_normal_cleanup() {
-    let (mut executor, _bus, reports) = executor_with_reports();
+    let (executor, _bus, reports) = executor_with_reports();
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher("bounded3", MailboxDefinition::bounded(3, 20));
     executor.set_dispatch_settings(settings);
@@ -5145,7 +5165,7 @@ mod closed_mailbox_system_messages {
     owner.tell("late1", sender.clone());
     owner.tell("late2", sender.clone());
     executor.stop(&owner);
-    let mailbox = executor.entry(&owner).expect("the actor is in the table").mailbox.clone();
+    let mailbox = executor.mailbox_of(&owner).expect("the actor is in the table");
     assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).is_ok());
 
     executor.run_until_idle();
@@ -5198,7 +5218,7 @@ mod closed_mailbox_system_messages {
   }
 
   fn check_mixed_stop(fail_hook: bool, send_during_cleanup: bool) {
-    let (mut executor, bus) = executor_with_dead_letter_bus();
+    let (executor, bus) = executor_with_dead_letter_bus();
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     let failures = Arc::new(Mutex::new(RecoveryObservations::default()));
     executor.set_event_sink(Arc::new(RecoveryEventSink(failures.clone())));
@@ -5223,7 +5243,7 @@ mod closed_mailbox_system_messages {
       .unwrap();
     let sender = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
     executor.run_until_idle();
-    let mailbox = executor.entry(&owner).unwrap().mailbox.clone();
+    let mailbox = executor.mailbox_of(&owner).unwrap();
     assert!(held.set(Arc::downgrade(&mailbox)).is_ok());
 
     // The registered strategy owns this token. A subscriber can therefore
@@ -5307,7 +5327,7 @@ mod closed_mailbox_system_messages {
     assert_eq!(stop_calls.load(Ordering::SeqCst), 1);
     assert_eq!(*received.lock().unwrap(), ["a", "b", "c"]);
     assert_eq!(failures.lock().unwrap().events.len(), usize::from(fail_hook));
-    assert!(executor.entry(&owner).is_none());
+    assert!(!executor.has_entry(&owner));
     let stop_events = observed.lock().unwrap().clone();
     let rejected = Mailbox::system_send(&mailbox, closed_recreate("afterRun")).expect_err("closed after the run");
     executor.route_closed_system_message(rejected, owner);
@@ -5347,13 +5367,13 @@ mod closed_mailbox_system_messages {
   }
 
   fn check_last_child_cleanup(with_tail: bool) {
-    let (mut executor, _bus, reports) = executor_with_reports();
+    let (executor, _bus, reports) = executor_with_reports();
     let parent = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
     let child =
       executor.spawn_child(&parent, Props::new(|| Sink), Some("child"), SupervisorStrategy::default_strategy());
     executor.run_until_idle();
-    let mailbox = executor.entry(&parent).unwrap().mailbox.clone();
-    let child_mailbox = executor.entry(&child).unwrap().mailbox.clone();
+    let mailbox = executor.mailbox_of(&parent).unwrap();
+    let child_mailbox = executor.mailbox_of(&child).unwrap();
 
     executor.stop(&parent);
     assert!(Mailbox::system_send(&mailbox, SystemMessage::Suspend).is_ok());
@@ -5378,7 +5398,7 @@ mod closed_mailbox_system_messages {
     executor.run_until_idle();
 
     assert!(mailbox.is_closed());
-    assert!(executor.entry(&parent).is_none());
+    assert!(!executor.has_entry(&parent));
     let mut expected = std::vec![Step::Text("pending")];
     if with_tail {
       expected.push(Step::System(Kind::Resume));
@@ -5476,7 +5496,7 @@ mod full_bounded_mailbox {
   #[test]
   fn a_full_bounded_mailbox_routes_each_refused_send_to_dead_letters_before_tell_returns() {
     let root = RootActorPath::new(Address::new("pekko", "FullBoundedMailbox"));
-    let mut executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
+    let executor = Executor::new(ActorPath::from_root(root), Arc::new(ChannelBoundary::new()));
     let bus = EventStreamBus::new();
     executor.set_dead_letter_bus(bus.downgrade());
 
@@ -5565,7 +5585,7 @@ fn check_stop_releases_register_sender(same_stream: bool) {
 fn stop_with_debug_in_flight(same_stream: bool) {
   use crate::kernel::event::{EventStreamBus, UnsubscriberNotice};
 
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   let publishing_bus = EventStreamBus::new();
   publishing_bus.set_debug(true);
   let publishing_actor = executor.function_ref("publishing", |_: &ActorRef, _: Message| {});
@@ -5660,7 +5680,7 @@ fn cancel_visits(
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
   let peer = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
   arm(&mut executor, target);
-  let newest = executor.fsm_timer_index.keys().max_by_key(|(_, seq)| *seq).copied();
+  let newest = executor.inner.with(|s| s.fsm_timer_index.keys().max_by_key(|(_, seq)| *seq).copied());
   let delay = Duration::from_secs(60);
   for _ in 0..other_states {
     let other = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
@@ -5679,19 +5699,22 @@ fn cancel_visits(
       executor.schedule_fsm_named_timer(key, &name.to_string(), request).unwrap();
     }
   }
-  let mut expected = executor.fsm_timer_index.clone();
+  let mut expected = executor.inner.with(|s| s.fsm_timer_index.clone());
   if let Some(newest) = newest {
     expected.remove(&newest);
   }
-  executor.fsm_timers.visited.set(0);
+  executor.inner.with(|s| s.fsm_timers.visited.set(0));
   executor.cancel_fsm_state_timer(target);
-  let visited = executor.fsm_timers.visited.get();
-  assert!(executor.fsm_timer_index == expected, "cancel must remove only the newest state reservation for the target");
-  assert_eq!(executor.fsm_timers.len(), expected.len());
-  for ((deadline, seq), key) in expected {
-    let timer = executor.fsm_timers.get(&key).expect("the surviving reservation is still scheduled");
-    assert_eq!((timer.deadline, timer.seq, timer.generation), (deadline, seq, 1));
-  }
+  let visited = executor.inner.with(|s| {
+    let visited = s.fsm_timers.visited.get();
+    assert!(s.fsm_timer_index == expected, "cancel must remove only the newest state reservation for the target");
+    assert_eq!(s.fsm_timers.len(), expected.len());
+    for ((deadline, seq), key) in expected {
+      let timer = s.fsm_timers.get(&key).expect("the surviving reservation is still scheduled");
+      assert_eq!((timer.deadline, timer.seq, timer.generation), (deadline, seq, 1));
+    }
+    visited
+  });
   visited
 }
 
@@ -5743,18 +5766,18 @@ fn cancelling_a_newer_ordinary_state_slot_preserves_the_older_additional_reserva
 #[cfg(feature = "test-support")]
 #[test]
 fn cancelling_after_the_newest_state_deadline_fires_removes_the_newest_survivor() {
-  let mut executor = death_watch_executor();
+  let executor = death_watch_executor();
   executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::ZERO))));
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
   executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(200), 1).unwrap();
   for millis in [150, 50] {
     executor.schedule_fsm_state_timer_additional(target, 1, Duration::from_millis(millis), 1).unwrap();
   }
-  let survivor = *executor.fsm_timer_index.keys().next_back().unwrap();
+  let survivor = executor.inner.with(|s| *s.fsm_timer_index.keys().next_back().unwrap());
   assert_eq!(survivor.0, Duration::from_millis(200));
   assert!(executor.fire_one_fsm_timer(Duration::from_millis(50)));
   executor.cancel_fsm_state_timer(target);
-  assert_eq!(executor.fsm_timer_index.keys().copied().collect::<Vec<_>>(), [survivor]);
+  assert_eq!(executor.inner.with(|s| s.fsm_timer_index.keys().copied().collect::<Vec<_>>()), [survivor]);
 }
 
 mod actor_creation_configuration {
@@ -5765,7 +5788,7 @@ mod actor_creation_configuration {
   };
 
   fn assert_no_actor_scheduled(executor: &Executor, actor_count: usize) {
-    assert_eq!(executor.actors.len(), actor_count, "refusal allocated a cell");
+    assert_eq!(executor.actor_count(), actor_count, "refusal allocated a cell");
     assert!(executor.manual.is_empty(), "refusal left a runnable mailbox");
   }
 
@@ -5774,15 +5797,16 @@ mod actor_creation_configuration {
     let system = ActorSystem::new("TopLevelConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     Executor::lend(system.executor_for_test(), |executor| {
       let name = "candidate";
-      let actor_count = executor.actors.len();
+      let user = executor.user_guardian.path();
+      let actor_count = executor.actor_count();
       let props = Props::empty().with_mailbox("missing-mailbox");
       let result = executor.try_spawn_user(props, Some(name));
-      assert!(!executor.user_children.contains_key(name), "refusal reserved the name");
+      assert!(!executor.tree.has_child_name(&user, name), "refusal reserved the name");
       assert_no_actor_scheduled(executor, actor_count);
       assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
 
       let child = executor.try_spawn_user(Props::empty(), Some(name)).unwrap();
-      assert!(executor.entry(&child).unwrap().mailbox.has_system_messages(), "retry must queue Create");
+      assert!(executor.mailbox_of(&child).unwrap().has_system_messages(), "retry must queue Create");
     });
   }
 
@@ -5791,15 +5815,15 @@ mod actor_creation_configuration {
     let mut system = ActorSystem::new("WeakConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     let parent = system.actor_of(Props::empty());
     Executor::lend(system.executor_for_test(), |executor| {
-      assert!(executor.parent_entry(&parent).is_none(), "the parent has yet to process Create");
-      let actor_count = executor.actors.len();
+      assert!(!executor.has_parent_entry(&parent), "the parent has yet to process Create");
+      let actor_count = executor.actor_count();
 
       let props = Props::empty().with_mailbox("missing-mailbox");
       let result =
         executor.try_spawn_child_from_weak(&parent, props, Some("candidate"), SupervisorStrategy::default_strategy());
-      assert!(executor.parent_entry(&parent).is_none(), "configuration refusal registered the parent");
+      assert!(!executor.has_parent_entry(&parent), "configuration refusal registered the parent");
       assert!(executor.child_of(&parent, "candidate").is_none());
-      assert_eq!(executor.actors.len(), actor_count);
+      assert_eq!(executor.actor_count(), actor_count);
       assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{result:?}");
     });
   }
@@ -5829,9 +5853,10 @@ mod actor_creation_configuration {
     let parent = system.function_ref("parent", |_, _| {});
     let weak = system.downgrade();
     let (actor_count, top_level_name_count) = Executor::lend(system.executor_for_test(), |executor| {
-      assert!(executor.parent_entry(&parent).is_none());
+      let user = executor.user_guardian.path();
+      assert!(!executor.has_parent_entry(&parent));
       assert!(executor.manual.is_empty());
-      (executor.actors.len(), executor.user_children.len())
+      (executor.actor_count(), executor.tree.cell_child_count(&user))
     });
 
     let rejected_starts = Arc::new(Mutex::new(0));
@@ -5847,8 +5872,9 @@ mod actor_creation_configuration {
     let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
 
     Executor::lend(system.executor_for_test(), |executor| {
-      assert!(executor.parent_entry(&parent).is_none(), "refusal registered the parent or reserved a child name");
-      assert_eq!(executor.user_children.len(), top_level_name_count, "refusal reserved a top-level name");
+      let user = executor.user_guardian.path();
+      assert!(!executor.has_parent_entry(&parent), "refusal registered the parent or reserved a child name");
+      assert_eq!(executor.tree.cell_child_count(&user), top_level_name_count, "refusal reserved a top-level name");
       assert_no_actor_scheduled(executor, actor_count);
     });
 
@@ -5862,7 +5888,7 @@ mod actor_creation_configuration {
     assert!(accepted.path().name().starts_with('$'));
     Executor::lend(system.executor_for_test(), |executor| {
       assert_eq!(executor.children_of(&parent).as_slice(), core::slice::from_ref(&accepted));
-      assert!(executor.entry(&accepted).unwrap().mailbox.has_system_messages(), "success must queue Create");
+      assert!(executor.mailbox_of(&accepted).unwrap().has_system_messages(), "success must queue Create");
     });
 
     system.run_until_idle();
@@ -5931,13 +5957,14 @@ mod actor_creation_configuration {
         system.function_ref("parent", |_, _| {})
       };
       let snapshot = |executor: &mut Executor| {
+        let user = executor.user_guardian.path();
         (
-          executor.user_children.len(),
-          executor.parent_entry(&parent).is_some(),
+          executor.tree.cell_child_count(&user),
+          executor.has_parent_entry(&parent),
           executor.children_of(&parent).len(),
-          executor.actors.len(),
+          executor.actor_count(),
           executor.manual.is_empty(),
-          executor.actors.values().filter(|actor| actor.mailbox.has_system_messages()).count(),
+          executor.inner.with(|s| s.actors.values().filter(|actor| actor.mailbox.has_system_messages()).count()),
         )
       };
       let before = Executor::lend(system.executor_for_test(), snapshot);
@@ -5958,17 +5985,16 @@ mod actor_creation_configuration {
         | "weak_none" => weak.try_spawn_child(&parent, props, None, strategy),
         | "context_named" => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
-          let mut death_watch = crate::kernel::executor::DeathWatch::new();
-          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch)
-            .actor_of(props, "candidate")
+          let mut local = crate::kernel::executor::CellLocalState::unlimited();
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, "candidate")
         }),
         #[cfg(feature = "test-support")]
         | "weak_test_actor" => weak.try_spawn_test_actor(Some(&parent), props, Some("candidate"), handle.clone()),
         #[cfg(feature = "test-support")]
         | "context_test_actor" => Executor::lend(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
-          let mut death_watch = crate::kernel::executor::DeathWatch::new();
-          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch).try_spawn_test_actor(
+          let mut local = crate::kernel::executor::CellLocalState::unlimited();
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).try_spawn_test_actor(
             Some(&parent),
             props,
             Some("candidate"),
@@ -6132,14 +6158,20 @@ mod actor_creation_configuration {
       let name = "router";
       // A default system already holds its dead letter listener actor and
       // the system guardian's child table; the refusal must add neither.
-      let (actors_before, parents_before) =
-        Executor::lend(system.executor_for_test(), |executor| (executor.actors.len(), executor.ref_parents.len()));
+      let (actors_before, parents_before) = Executor::lend(system.executor_for_test(), |executor| {
+        (executor.actor_count(), executor.inner.with(|s| s.ref_parents.len()))
+      });
       let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         system.actor_of_named(router_with_dispatcher(Some("")), name)
       }));
       Executor::lend(system.executor_for_test(), |executor| {
-        assert!(!executor.user_children.contains_key(name), "{alias}: refusal reserved the name");
-        assert_eq!(executor.ref_parents.len(), parents_before, "{alias}: refusal registered a parent");
+        let user = executor.user_guardian.path();
+        assert!(!executor.tree.has_child_name(&user, name), "{alias}: refusal reserved the name");
+        assert_eq!(
+          executor.inner.with(|s| s.ref_parents.len()),
+          parents_before,
+          "{alias}: refusal registered a parent"
+        );
         assert_no_actor_scheduled(executor, actors_before);
       });
       assert!(system.actor_of_named(router_with_dispatcher(None), name).is_ok(), "{alias}: valid same-name retry");
@@ -6210,8 +6242,8 @@ mod actor_creation_configuration {
       system.run_until_idle();
       Executor::lend(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
-        let mut death_watch = crate::kernel::executor::DeathWatch::new();
-        let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch)
+        let mut local = crate::kernel::executor::CellLocalState::unlimited();
+        let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local)
           .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee"), "router")
           .unwrap_or_else(|error| panic!("{alias}: context head should be accepted: {error}"));
         assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(7), CapacityLimit::from_count(9)));
@@ -6232,9 +6264,9 @@ mod actor_creation_configuration {
       system.run_until_idle();
       Executor::lend(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
-        let mut death_watch = crate::kernel::executor::DeathWatch::new();
+        let mut local = crate::kernel::executor::CellLocalState::unlimited();
         let result =
-          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch).actor_of(props, "router");
+          ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, "router");
         assert!(matches!(result, Err(ActorCreationError::Configuration(_))), "{alias}: {result:?}");
       });
     }
@@ -6290,24 +6322,24 @@ mod actor_creation_configuration {
     system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
       let name = "candidate";
-      let actor_count = executor.actors.len();
+      let actor_count = executor.actor_count();
       let mut stack = BehaviorStack::new();
-      let mut death_watch = crate::kernel::executor::DeathWatch::new();
+      let mut local = crate::kernel::executor::CellLocalState::unlimited();
       let props = Props::empty().with_dispatcher("missing-dispatcher");
-      let result =
-        ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch).actor_of(props, name);
+      let result = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, name);
       assert!(executor.child_of(&parent, name).is_none(), "configuration refusal registered a child");
       assert_no_actor_scheduled(executor, actor_count);
       assert!(result.is_err(), "{result:?}");
 
-      let child = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut death_watch)
+      let child = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local)
         .actor_of(Props::empty(), name)
         .unwrap();
-      let parent_entry = executor.parent_entry(&parent).unwrap();
-      assert_eq!(parent_entry.children.len(), 1);
-      assert_eq!(parent_entry.children[0].child, child);
-      assert!(parent_entry.children[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
-      assert!(executor.entry(&child).unwrap().mailbox.has_system_messages(), "retry must queue Create");
+      executor.with_parent_entry(&parent, |parent_entry| {
+        assert_eq!(parent_entry.children.len(), 1);
+        assert_eq!(parent_entry.children[0].child, child);
+        assert!(parent_entry.children[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
+      });
+      assert!(executor.mailbox_of(&child).unwrap().has_system_messages(), "retry must queue Create");
     });
   }
 
@@ -6340,6 +6372,150 @@ mod actor_creation_configuration {
       Executor::lend(system.executor_for_test(), |executor| {
         assert_eq!(executor.capacities_of(&actor), expected, "{mailbox:?}");
       });
+    }
+  }
+}
+
+#[cfg(feature = "std")]
+mod stage4c2_tests {
+  use super::*;
+  use crate::kernel::{
+    actor_path::RootActorPath,
+    address::Address,
+    executor::{ActorTree, SharedTables},
+    sync::Weak,
+  };
+
+  fn assert_send_sync<T: Send + Sync>() {}
+
+  fn stage4c2_executor() -> Executor {
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "Stage4c2")));
+    Executor::new(root, Arc::new(ChannelBoundary::new()))
+  }
+
+  #[test]
+  fn shared_tables_and_actor_tree_are_send_and_sync() {
+    assert_send_sync::<SharedTables>();
+    assert_send_sync::<ActorTree>();
+  }
+
+  #[test]
+  fn actor_tree_separates_cell_children_from_function_refs_and_allows_concurrent_reads() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    executor.run_until_idle();
+
+    let cell_a = executor.spawn_named_child(&parent, Props::empty(), "alpha").unwrap();
+    let cell_b = executor.spawn_named_child(&parent, Props::empty(), "beta").unwrap();
+    let fn_ref = executor.add_function_ref(&parent, |_, _| {});
+    let fn_name = fn_ref.path().name().to_string();
+
+    let tree = executor.actor_tree();
+    assert_eq!(tree.children_of(&parent.path()), vec![cell_a.clone(), cell_b.clone()]);
+    assert_eq!(tree.child_of(&parent.path(), "alpha"), Some(cell_a.clone()));
+    assert_eq!(tree.child_of(&parent.path(), "beta"), Some(cell_b.clone()));
+    assert_eq!(tree.child_of(&parent.path(), &fn_name), None);
+    assert_eq!(tree.get_single_child(&parent.path(), "alpha"), Some(cell_a.clone()));
+    assert_eq!(tree.get_single_child(&parent.path(), &fn_name), Some(fn_ref.as_actor_ref()));
+
+    let parent_path = parent.path();
+    let tree_for_thread = Arc::clone(&tree);
+    let expected_children = vec![cell_a.clone(), cell_b.clone()];
+    let expected_fn = fn_ref.as_actor_ref();
+    std::thread::scope(|scope| {
+      scope.spawn(move || {
+        for _ in 0..64 {
+          assert_eq!(tree_for_thread.children_of(&parent_path), expected_children);
+          assert_eq!(tree_for_thread.get_single_child(&parent_path, &fn_name), Some(expected_fn.clone()));
+        }
+      });
+    });
+
+    executor.remove_function_ref(&parent, &fn_ref);
+    assert_eq!(tree.get_single_child(&parent.path(), fn_ref.path().name()), None);
+  }
+
+  #[test]
+  fn actor_tree_unifies_top_level_user_children() {
+    let executor = stage4c2_executor();
+    let user = executor.user_guardian.clone();
+    let top = executor.try_spawn_user(Props::empty(), Some("shared-name")).unwrap();
+    let tree = executor.actor_tree();
+
+    assert!(tree.has_child_name(&user.path(), "shared-name"));
+    assert_eq!(tree.child_of(&user.path(), "shared-name"), Some(top.clone()));
+    assert!(executor
+      .try_spawn_child_from_weak(&user, Props::empty(), Some("shared-name"), SupervisorStrategy::default_strategy())
+      .is_err());
+
+    executor.stop(&top);
+    executor.run_until_idle();
+    assert!(!tree.has_child_name(&user.path(), "shared-name"));
+    assert_eq!(tree.child_of(&user.path(), "shared-name"), None);
+  }
+
+  #[test]
+  fn actor_ref_send_system_message_routes_closed_mailbox_watch_without_executor_borrow() {
+    let executor = stage4c2_executor();
+    let target = executor.try_spawn_user(Props::empty(), Some("closed-target")).unwrap();
+    let seen = Arc::new(spin::Mutex::new(Vec::<(ActorRef, bool, bool)>::new()));
+    let seen_clone = Arc::clone(&seen);
+    let watcher = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let seen = Arc::clone(&seen_clone);
+          FnActor(move |_ctx: &mut ActorContext<'_>, msg: Message| {
+            if let Some(t) = msg.downcast_ref::<Terminated>() {
+              seen.lock().push((t.target().clone(), t.existence_confirmed(), t.address_terminated()));
+            }
+          })
+        }),
+        Some("watcher"),
+      )
+      .unwrap();
+    executor.run_until_idle();
+
+    executor.stop(&target);
+    executor.run_until_idle();
+    assert!(target.mailbox_is_closed());
+
+    // Register watch on watcher cell, then send Watch directly through ActorRef::send_system_message
+    // without touching Executor::send_system_message.
+    executor.mailbox_of(&watcher).unwrap().with_cell_mut(|cell| {
+      cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), None);
+    });
+    assert!(target
+      .send_system_message(SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() })
+      .is_ok());
+    // Unwatch on a closed mailbox is also handled directly and silently.
+    assert!(target
+      .send_system_message(SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() })
+      .is_ok());
+
+    executor.run_until_idle();
+    assert_eq!(*seen.lock(), vec![(target, false, false)]);
+  }
+
+  #[test]
+  fn mailbox_is_released_after_stop_with_refused_system_route() {
+    let executor = stage4c2_executor();
+    let actor = executor.try_spawn_user(Props::empty(), Some("ephemeral")).unwrap();
+    executor.run_until_idle();
+
+    let weak_mailbox: Weak<Mailbox<ActorCell>> =
+      Arc::downgrade(actor.mailbox_endpoint().expect("cell actor has a mailbox"));
+    executor.stop(&actor);
+    executor.run_until_idle();
+    drop(actor);
+
+    assert!(weak_mailbox.upgrade().is_none(), "terminated actor's mailbox must be released without reference cycles");
+  }
+
+  struct FnActor<F>(F);
+
+  impl<F: FnMut(&mut ActorContext<'_>, Message) + Send + 'static> Actor for FnActor<F> {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      (self.0)(context, message);
     }
   }
 }

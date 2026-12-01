@@ -17,19 +17,48 @@
 //! One actor inside the executor, with the behaviour it runs.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::vec::Vec;
 use core::any::Any;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
+  actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
   actor::{Actor, ActorContext, BehaviorStack, Props},
   actor_ref::ActorRef,
-  executor::{Executor, FailedMessage},
-  message::Message,
-  supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
+  dispatch::SystemMessage,
+  executor::{FailedMessage, SharedTables},
+  message::{Envelope, Message},
+  supervision::{FailureCatcher, RestartHistory, RunOutcome, SupervisorStrategy},
 };
+
+/// A reply to send to `reply_to` after the actor it was registered on stops.
+pub(crate) struct DeferredReply {
+  pub(crate) reply_to: ActorRef,
+  pub(crate) message: Message,
+}
+
+/// The per-actor mutable state lent to [`ActorContext`] while a message or
+/// lifecycle hook runs.
+pub(crate) struct CellLocalState {
+  pub(crate) death_watch: DeathWatch,
+  pub(crate) stash: Vec<(u64, Envelope)>,
+  pub(crate) capacities: (CapacityLimit, CapacityLimit),
+  pub(crate) deferred_replies: Vec<DeferredReply>,
+}
+
+impl CellLocalState {
+  pub(crate) fn new(capacities: (CapacityLimit, CapacityLimit)) -> Self {
+    Self { death_watch: DeathWatch::new(), stash: Vec::new(), capacities, deferred_replies: Vec::new() }
+  }
+
+  #[cfg(test)]
+  pub(crate) fn unlimited() -> Self {
+    Self::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
+  }
+}
 
 /// The key of one watched actor: its identifier, generation, and the address
 /// of its delivery endpoint.
@@ -159,8 +188,16 @@ pub(crate) struct ActorCell {
   failed_start: bool,
   failed_fatally: bool,
   failed_message: Option<FailedMessage>,
-  /// The DeathWatch state of this cell (Pekko's `dungeon.DeathWatch`).
-  death_watch: DeathWatch,
+  /// Per-actor mutable state lent to `ActorContext` (DeathWatch, stash,
+  /// capacities, and deferred stop-and-reply messages).
+  local: CellLocalState,
+  /// System messages set aside while suspended or waiting for children.
+  system_stash: VecDeque<SystemMessage>,
+  /// The child whose failure this actor's recorded failure answers for, or
+  /// the actor itself for its own failure.
+  perpetrator: Option<ActorRef>,
+  /// Restarts used when a parent without a child table (guardian) decides.
+  restart_history: RestartHistory,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
 }
@@ -173,6 +210,7 @@ impl ActorCell {
     parent: Option<ActorRef>,
     props: Props,
     strategy: SupervisorStrategy,
+    capacities: (CapacityLimit, CapacityLimit),
   ) -> Self {
     Self {
       behavior: None,
@@ -184,7 +222,10 @@ impl ActorCell {
       failed_start: false,
       failed_fatally: false,
       failed_message: None,
-      death_watch: DeathWatch::new(),
+      local: CellLocalState::new(capacities),
+      system_stash: VecDeque::new(),
+      perpetrator: None,
+      restart_history: RestartHistory::new(),
       #[cfg(feature = "test-support")]
       handle: None,
     }
@@ -251,25 +292,109 @@ impl ActorCell {
     self.stack = stack;
   }
 
-  /// Takes the DeathWatch state out of the cell so the executor can lend it
-  /// to the context while a lifecycle hook runs.
-  pub(crate) fn take_death_watch(&mut self) -> DeathWatch {
-    core::mem::take(&mut self.death_watch)
+  /// Takes the per-actor context state out of the cell so a lifecycle hook
+  /// can lend it to `ActorContext`.
+  pub(crate) fn take_local_state(&mut self) -> CellLocalState {
+    let capacities = self.local.capacities;
+    core::mem::replace(&mut self.local, CellLocalState::new(capacities))
   }
 
-  /// Puts the DeathWatch state back after the hook has run.
-  pub(crate) fn restore_death_watch(&mut self, death_watch: DeathWatch) {
-    self.death_watch = death_watch;
+  /// Puts the per-actor context state back after the hook has run.
+  pub(crate) fn restore_local_state(&mut self, local: CellLocalState) {
+    self.local = local;
   }
 
   /// Returns the DeathWatch state of this cell.
   pub(crate) fn death_watch(&self) -> &DeathWatch {
-    &self.death_watch
+    &self.local.death_watch
   }
 
   /// Returns the DeathWatch state of this cell to change.
   pub(crate) fn death_watch_mut(&mut self) -> &mut DeathWatch {
-    &mut self.death_watch
+    &mut self.local.death_watch
+  }
+
+  /// Returns the stash and mailbox capacity limits of this cell.
+  pub(crate) fn capacities(&self) -> (CapacityLimit, CapacityLimit) {
+    self.local.capacities
+  }
+
+  /// Returns the stashed envelopes of this cell.
+  #[cfg(test)]
+  pub(crate) fn stash(&self) -> &[(u64, Envelope)] {
+    &self.local.stash
+  }
+
+  /// Returns the stashed envelopes of this cell to change.
+  #[cfg(test)]
+  pub(crate) fn stash_mut(&mut self) -> &mut Vec<(u64, Envelope)> {
+    &mut self.local.stash
+  }
+
+  /// Takes every stashed envelope out of this cell.
+  pub(crate) fn take_stash(&mut self) -> Vec<(u64, Envelope)> {
+    core::mem::take(&mut self.local.stash)
+  }
+
+  /// Returns whether this cell has deferred stop-and-reply messages queued.
+  pub(crate) fn has_deferred_replies(&self) -> bool {
+    !self.local.deferred_replies.is_empty()
+  }
+
+  /// Takes every deferred reply out of this cell.
+  pub(crate) fn take_deferred_replies(&mut self) -> Vec<DeferredReply> {
+    core::mem::take(&mut self.local.deferred_replies)
+  }
+
+  /// Returns the stashed system messages of this cell.
+  #[cfg(test)]
+  pub(crate) fn system_stash(&self) -> &VecDeque<SystemMessage> {
+    &self.system_stash
+  }
+
+  /// Appends a system message to this cell's system stash.
+  pub(crate) fn push_system_stash(&mut self, message: SystemMessage) {
+    self.system_stash.push_back(message);
+  }
+
+  /// Drains every stashed system message in FIFO order.
+  pub(crate) fn drain_system_stash(&mut self) -> Vec<SystemMessage> {
+    self.system_stash.drain(..).collect()
+  }
+
+  /// Returns the perpetrator recorded for this cell's current failure.
+  pub(crate) fn perpetrator(&self) -> Option<&ActorRef> {
+    self.perpetrator.as_ref()
+  }
+
+  /// Records or clears the perpetrator of this cell's current failure.
+  pub(crate) fn set_perpetrator(&mut self, perpetrator: Option<ActorRef>) {
+    self.perpetrator = perpetrator;
+  }
+
+  /// Takes the perpetrator recorded for this cell's current failure.
+  pub(crate) fn take_perpetrator(&mut self) -> Option<ActorRef> {
+    self.perpetrator.take()
+  }
+
+  /// Returns whether this cell's recorded failure answers for a child.
+  pub(crate) fn is_escalation(&self) -> bool {
+    self.perpetrator.as_ref().is_some_and(|p| p != &self.self_ref)
+  }
+
+  /// Returns the restart history used when a guardian decides on the spot.
+  pub(crate) fn restart_history(&self) -> RestartHistory {
+    self.restart_history
+  }
+
+  /// Replaces the restart history of this cell.
+  pub(crate) fn set_restart_history(&mut self, history: RestartHistory) {
+    self.restart_history = history;
+  }
+
+  /// Records a plain restart against this cell's restart history.
+  pub(crate) fn record_plain_restart(&mut self) {
+    self.restart_history.record_plain();
   }
 
   /// Builds the behaviour from the recipe and runs its `pre_start`.
@@ -300,13 +425,13 @@ impl ActorCell {
   /// stack in the cell.
   pub(crate) fn receive(
     &mut self,
-    executor: &mut Executor,
+    shared: &SharedTables,
     message: Message,
     sender: ActorRef,
     catcher: Option<&dyn FailureCatcher>,
   ) -> (RunOutcome, ActorRef) {
-    let Self { behavior, stack, self_ref, death_watch, .. } = self;
-    let mut context = ActorContext::new(self_ref, sender, executor, stack, death_watch);
+    let Self { behavior, stack, self_ref, local, .. } = self;
+    let mut context = ActorContext::new(self_ref, sender, shared, stack, local);
     let outcome = match (behavior.as_mut(), catcher) {
       | (Some(behavior), Some(catcher)) => {
         let mut message = Some(message);
