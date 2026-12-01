@@ -45,12 +45,14 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::test_support::FsmControl;
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
+  Actor, ActorContext, ActorCreationError, DeadLetter, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView, Props,
+  StateTimeout, SubscribeTransitionCallBack, Transition,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, RestartWindow, SupervisorStrategy};
@@ -1637,4 +1639,109 @@ fn invalid_and_duplicate_names_return_invalid_name_error() {
     Err(ActorCreationError::InvalidName(_))
   ));
   spec.terminate();
+}
+
+// ---------------------------------------------------------------------------
+// #368: `TestFsmRef::set_state_with_stop_reason`
+// ---------------------------------------------------------------------------
+
+fn subscribe_dead_letters(system: &mut ActorSystem) -> Log {
+  let dead: Log = Log::default();
+  let sink = Arc::clone(&dead);
+  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+    if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+      sink.lock().unwrap().push(letter.sender().path().name().to_string());
+    }
+  });
+  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("collector subscribes");
+  dead
+}
+
+#[test]
+fn issue368_r7_set_state_with_stop_reason_returns_and_stops_without_transition() {
+  let reasons: [(&str, FsmStopReason); 3] = [
+    ("normal", FsmStopReason::Normal),
+    ("shutdown", FsmStopReason::Shutdown),
+    ("failure", FsmStopReason::failure("boom")),
+  ];
+
+  for (label, reason) in reasons {
+    let mut world = ClockWorld::new();
+    let transitions = Arc::new(Mutex::new(Vec::<Transition<u8>>::new()));
+    let sink = Arc::clone(&transitions);
+    let listener = world.system.function_ref("r7-listener", move |_: &ActorRef, message: Message| {
+      if let Some(transition) = message.downcast_ref::<Transition<u8>>() {
+        sink.lock().unwrap().push(transition.clone());
+      }
+    });
+    let dead_letters = world.system.dead_letters();
+    world.fsm.tell(SubscribeTransitionCallBack(listener), dead_letters);
+    world.settle();
+
+    world.fsm.set_state_with_stop_reason(None, None, None, Some(reason));
+    world.settle();
+
+    assert!(world.system.is_actor_terminated(&world.fsm.actor_ref()), "case {label} did not stop");
+    assert_eq!(world.transitions(), vec!["T 1->1"], "case {label} must not fire on_transition");
+    assert!(transitions.lock().unwrap().is_empty(), "case {label} must not notify Transition listeners");
+    assert_eq!(
+      world.panic_of(|fsm| {
+        let _ = fsm.state_name();
+      }),
+      Some(TERMINATED.to_string()),
+      "case {label} state_name after stop"
+    );
+    assert_eq!(
+      world.panic_of(|fsm| fsm.set_state(Some(2), None, None)),
+      Some(TERMINATED.to_string()),
+      "case {label} set_state after stop"
+    );
+  }
+}
+
+#[test]
+fn issue368_r8_set_state_with_stop_reason_ignores_over_limit_timeout_and_missing_state() {
+  let mut world = ClockWorld::new();
+  let dead = subscribe_dead_letters(&mut world.system);
+
+  world.fsm.start_single_timer("existing", Message::new("tick"), Duration::from_millis(100));
+  world.fsm.set_state(None, None, Some(Duration::from_millis(200)));
+  world.settle();
+
+  world.fsm.set_state_with_stop_reason(Some(NOWHERE), Some(77), Some(OVER), Some(FsmStopReason::Normal));
+  world.settle();
+
+  assert!(world.system.is_actor_terminated(&world.fsm.actor_ref()));
+  assert_eq!(world.transitions(), vec!["T 1->1"]);
+
+  world.clock.advance(Duration::from_secs(1));
+  world.settle();
+  assert!(dead.lock().unwrap().is_empty(), "expected no dead letters, got {:?}", dead.lock().unwrap());
+}
+
+#[test]
+fn issue368_r9_set_state_with_stop_reason_preserves_recorded_stop_reason_timer() {
+  let mut world = ClockWorld::new();
+  let dead = subscribe_dead_letters(&mut world.system);
+
+  world.fsm.set_state(Some(NOWHERE), None, None);
+  world.settle();
+  assert!(!world.system.is_actor_terminated(&world.fsm.actor_ref()));
+
+  world.fsm.start_single_timer("t", Message::new("tick"), Duration::from_millis(100));
+  world.fsm.set_state_with_stop_reason(None, None, None, Some(FsmStopReason::Normal));
+  world.settle();
+
+  assert!(world.system.is_actor_terminated(&world.fsm.actor_ref()));
+  world.clock.advance(Duration::from_millis(99));
+  world.settle();
+  assert!(dead.lock().unwrap().is_empty());
+
+  world.clock.advance(Duration::from_millis(1));
+  world.settle();
+  assert_eq!(*dead.lock().unwrap(), vec!["deadLetters".to_string()]);
+
+  world.clock.advance(Duration::from_secs(1));
+  world.settle();
+  assert_eq!(*dead.lock().unwrap(), vec!["deadLetters".to_string()]);
 }

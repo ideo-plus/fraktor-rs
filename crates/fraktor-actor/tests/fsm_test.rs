@@ -55,8 +55,8 @@ use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::test_support::{FsmControl, FsmTimerKind};
 use fraktor_actor::kernel::actor::Logging::{Error, LogEvent, Warning};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, Props, StateTimeout,
-  SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated,
+  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView, PoisonPill, Props,
+  StateTimeout, SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated, Transition, FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -1864,4 +1864,238 @@ fn issue424_stale_named_timer_after_restart_is_still_dropped_despite_matching_na
     10,
     "restarted instance's own timer \"t\" (gen=1) must remain active and fire once"
   );
+}
+
+// ---------------------------------------------------------------------------
+// #368: `FsmState::stop()` / `stop_with_reason` / `stop_with_reason_and_data`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn issue368_r1_fsm_state_stop_terminates_without_transition_or_listener() {
+  let mut world = World::new();
+  let log = world.log.clone();
+  let (child, terminated) = spawn_under_parent(
+    &mut world,
+    stopping(),
+    Props::new(move || {
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+      fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if *event.downcast_ref::<&'static str>()? == "stop" {
+          return Some(FsmState::stop());
+        }
+        Some(FsmState::stay())
+      });
+      let tlog = log.clone();
+      fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &u8, to: &u8| {
+        tlog.lock().unwrap().push(format!("T {from}->{to}"));
+      });
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  let transitions = Arc::new(Mutex::new(Vec::<Transition<u8>>::new()));
+  let sink = Arc::clone(&transitions);
+  let listener = world.system.function_ref("r1-listener", move |_: &ActorRef, message: Message| {
+    if let Some(transition) = message.downcast_ref::<Transition<u8>>() {
+      sink.lock().unwrap().push(transition.clone());
+    }
+  });
+  child.tell(SubscribeTransitionCallBack(listener), world.tester.clone());
+  world.system.run_until_idle();
+
+  world.send(&child, "stop");
+
+  assert!(world.system.is_actor_terminated(&child));
+  assert_eq!(*terminated.lock().unwrap(), vec![child]);
+  assert_eq!(world.transitions(), vec!["T 1->1"]);
+  assert!(transitions.lock().unwrap().is_empty(), "FsmState::stop() must not notify Transition listeners");
+}
+
+#[test]
+fn issue368_r2_stop_with_reason_and_data_and_using_stop_without_transition() {
+  let cases: [(&str, fn() -> FsmState<u8, u32>); 5] = [
+    ("normal", || FsmState::stop_with_reason(FsmStopReason::Normal)),
+    ("shutdown", || FsmState::stop_with_reason(FsmStopReason::Shutdown)),
+    ("failure", || FsmState::stop_with_reason(FsmStopReason::failure("boom"))),
+    ("failure-with-data", || FsmState::stop_with_reason_and_data(FsmStopReason::failure(42u32), 99)),
+    ("stop-using", || FsmState::stop().using(77)),
+  ];
+
+  for (label, build_stop) in cases {
+    let mut world = World::new();
+    let log = world.log.clone();
+    let (child, terminated) = spawn_under_parent(
+      &mut world,
+      stopping(),
+      Props::new(move || {
+        let mut fsm: Fsm<u8, u32> = Fsm::new();
+        fsm.start_with(1, 0);
+        fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+          if *event.downcast_ref::<&'static str>()? == "stop" {
+            return Some(build_stop());
+          }
+          Some(FsmState::stay())
+        });
+        let tlog = log.clone();
+        fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &u8, to: &u8| {
+          tlog.lock().unwrap().push(format!("T {from}->{to}"));
+        });
+        fsm.initialize();
+        fsm
+      }),
+    );
+
+    world.send(&child, "stop");
+
+    assert!(world.system.is_actor_terminated(&child), "case {label} did not stop");
+    assert_eq!(*terminated.lock().unwrap(), vec![child], "case {label} missing Terminated");
+    assert_eq!(world.transitions(), vec!["T 1->1"], "case {label} must not fire on_transition");
+  }
+}
+
+#[test]
+fn issue368_r3_stop_replying_delivers_replies_in_order_before_stopping() {
+  let mut world = World::new();
+  let log = world.log.clone();
+  let (child, terminated) = spawn_under_parent(
+    &mut world,
+    stopping(),
+    Props::new(move || {
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+      fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if *event.downcast_ref::<&'static str>()? == "stop-reply" {
+          return Some(FsmState::stop().replying("r1").replying("r2"));
+        }
+        Some(FsmState::stay())
+      });
+      let tlog = log.clone();
+      fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &u8, to: &u8| {
+        tlog.lock().unwrap().push(format!("T {from}->{to}"));
+      });
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "stop-reply");
+
+  assert_eq!(world.lines("tester "), vec!["tester r1", "tester r2"]);
+  assert!(world.system.is_actor_terminated(&child));
+  assert_eq!(*terminated.lock().unwrap(), vec![child]);
+  assert_eq!(world.transitions(), vec!["T 1->1"]);
+}
+
+#[test]
+fn issue368_r4_stop_cancels_active_and_same_handler_timers_without_dead_letters() {
+  let mut world = World::new();
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    stopping(),
+    Props::new(|| {
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+      fsm.when_with_state_timeout(
+        1,
+        Some(Duration::from_millis(200)),
+        |_context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| match *event
+          .downcast_ref::<&'static str>()?
+        {
+          | "arm" => {
+            view.start_single_timer("existing", Message::new("tick-existing"), Duration::from_millis(150));
+            Some(FsmState::stay())
+          },
+          | "stop-with-timer" => {
+            view.start_single_timer("inline", Message::new("tick-inline"), Duration::from_millis(100));
+            Some(FsmState::stop())
+          },
+          | _ => Some(FsmState::stay()),
+        },
+      );
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "arm");
+  world.send(&child, "stop-with-timer");
+
+  assert!(world.system.is_actor_terminated(&child));
+  world.advance(Duration::from_secs(1));
+  assert!(world.dead_letters().is_empty(), "expected no dead letters, got {:?}", world.dead_letters());
+}
+
+#[test]
+fn issue368_r5_stop_with_recorded_stop_reason_replies_and_leaves_timer_to_dead_letter() {
+  let mut world = World::new();
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    stopping(),
+    Props::new(|| {
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+      fsm.when(1, |_context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+        match *event.downcast_ref::<&'static str>()? {
+          | "nowhere" => Some(FsmState::goto(NOWHERE)),
+          | "arm-and-stop" => {
+            view.start_single_timer("t", Message::new("tick"), Duration::from_millis(100));
+            Some(FsmState::stop().replying("bye"))
+          },
+          | _ => Some(FsmState::stay()),
+        }
+      });
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "nowhere");
+  assert!(!world.system.is_actor_terminated(&child));
+
+  world.send(&child, "arm-and-stop");
+
+  assert_eq!(world.lines("tester "), vec!["tester bye"]);
+  assert!(world.system.is_actor_terminated(&child));
+  world.advance(Duration::from_millis(99));
+  assert!(world.dead_letters().is_empty());
+  world.advance(Duration::from_millis(1));
+  assert_eq!(world.dead_letters(), vec![DEAD_LETTERS_NAME]);
+  world.advance(Duration::from_secs(1));
+  assert_eq!(world.dead_letters(), vec![DEAD_LETTERS_NAME]);
+}
+
+#[test]
+fn issue368_r6_stop_with_over_limit_for_max_does_not_panic() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+  let log = world.log.clone();
+  let (child, terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+      fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if *event.downcast_ref::<&'static str>()? == "stop-over-limit" {
+          return Some(FsmState::stop().for_max(FsmTimeout::After(FSM_TIMER_MAX_DELAY + Duration::from_secs(1))));
+        }
+        Some(FsmState::stay())
+      });
+      let tlog = log.clone();
+      fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &u8, to: &u8| {
+        tlog.lock().unwrap().push(format!("T {from}->{to}"));
+      });
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "stop-over-limit");
+
+  assert!(world.system.is_actor_terminated(&child));
+  assert_eq!(*terminated.lock().unwrap(), vec![child]);
+  assert!(errors.lock().unwrap().is_empty(), "unexpected supervision errors: {:?}", errors.lock().unwrap());
+  assert_eq!(world.transitions(), vec!["T 1->1"]);
 }
