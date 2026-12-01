@@ -25,9 +25,8 @@
 //
 // The original holds one suite, `LoggingAdapterTest`, with four cases. The port
 // keeps all four cases one for one and keeps the original case names as the
-// function names above each test. Each case subscribes a `TestProbe` to the
-// event classes of the system's own event stream, drives the log through the
-// production entry point, and reads the delivered event back from that probe.
+// function names. The three delivery cases subscribe a `TestProbe` to
+// `LogEvent` on the system event stream and read back concrete events.
 //
 // The port takes the logger the original gets from the logging adapter from
 // this crate's logger and its events:
@@ -57,9 +56,6 @@
 // The cause-carrying entry publishes Error events.
 //
 // Differences from the original that need a note:
-//   * The original subscribes to `LogEvent.class`, the common parent of every
-//     log event. The port subscribes to the four concrete classes directly since
-//     implementing LogEvent does not register a class hierarchy in EventStream.
 //   * The original reads the MDC with `log.getMDC().toString()`, which renders
 //     a Scala map as `{messageLength=8}` and an empty map as `{}`. The port
 //     keeps the MDC as a `BTreeMap`, so it compares the map itself: an empty
@@ -79,7 +75,7 @@
 //     passes its name as the log source and does not assert on the log class,
 //     which no case of the original reads.
 
-use core::fmt;
+use core::{fmt, time::Duration};
 
 use std::sync::Arc;
 
@@ -87,7 +83,7 @@ use fraktor_actor::kernel::actor::Logging::{
   empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, Warning,
 };
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_actor::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
@@ -169,14 +165,10 @@ fn must_format_message() {
   let mut spec = FraktorSpec::new("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  // `system.getEventStream().subscribe(getRef(), LogEvent.class)`. The port
-  // subscribes the classes of the four events the case expects; the case drives
-  // one level per call, so no other event reaches the probe.
-  for class in
-    [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]
-  {
-    assert!(stream.subscribe(Some(probe.ref_handle()), class).expect("the probe actor is not null"));
-  }
+  // `system.getEventStream().subscribe(getRef(), LogEvent.class)`.
+  assert!(stream
+    .subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>())
+    .expect("the probe actor is not null"));
   let log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(0));
 
   // `log.error("One arg message: {}", "the arg")`
@@ -309,11 +301,9 @@ fn must_call_mdc_for_every_log() {
   let mut spec = FraktorSpec::new("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  for class in
-    [EventClass::of::<Error>(), EventClass::of::<Warning>(), EventClass::of::<Info>(), EventClass::of::<Debug>()]
-  {
-    assert!(stream.subscribe(Some(probe.ref_handle()), class).expect("the probe actor is not null"));
-  }
+  assert!(stream
+    .subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>())
+    .expect("the probe actor is not null"));
   let adapter = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(0));
   // `system.actorOf(Props.create(ActorWithMDC.class))`: the factory captures a
   // clone of the adapter, and the child started under the probe sends its
@@ -369,7 +359,9 @@ fn must_support_mdc_null() {
   let mut spec = FraktorSpec::new("LoggingAdapterTest");
   let mut probe = TestProbe::new(spec.system_mut());
   let stream = spec.system().event_stream();
-  assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Info>()).expect("the probe actor is not null"));
+  assert!(stream
+    .subscribe(Some(probe.ref_handle()), EventClass::of::<dyn LogEvent>())
+    .expect("the probe actor is not null"));
   let adapter = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(0));
   let ref_handle = probe.child_actor_of(Props::new(move || ActorWithMdc::new(adapter.clone())));
 
@@ -417,4 +409,97 @@ fn must_be_able_to_create_log_events_with_old_constructor() {
   assert_eq!(debug.message(), "The message");
   assert_eq!(debug.level(), LogLevel::Debug);
   assert_eq!(debug.mdc(), &empty_mdc());
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Other(u32);
+
+fn publish_log_events(stream: &EventStream, [error, warning, info, debug]: [&str; 4]) {
+  stream.publish(Error::new(SPEC_CLASS.to_string(), 0, error));
+  stream.publish(Warning::new(SPEC_CLASS.to_string(), 0, warning));
+  stream.publish(Info::new(SPEC_CLASS.to_string(), 0, info));
+  stream.publish(Debug::new(SPEC_CLASS.to_string(), 0, debug));
+}
+
+fn expect_log_events(probe: &mut TestProbe, [error, warning, info, debug]: [&str; 4]) {
+  assert_eq!(probe.expect_msg_type::<Error>().message(), error);
+  expect_non_error_events(probe, [warning, info, debug]);
+}
+
+fn expect_non_error_events(probe: &mut TestProbe, [warning, info, debug]: [&str; 3]) {
+  assert_eq!(probe.expect_msg_type::<Warning>().message(), warning);
+  assert_eq!(probe.expect_msg_type::<Info>().message(), info);
+  assert_eq!(probe.expect_msg_type::<Debug>().message(), debug);
+}
+
+#[test]
+fn log_event_subscription_routes_only_matching_concrete_events() {
+  let mut spec = FraktorSpec::new("LogEventSubscription");
+  let stream = EventStream::new(spec.system().downgrade(), false);
+  let cloned_stream = stream.clone();
+  let mut parent = TestProbe::new(spec.system_mut());
+  let mut direct_error = TestProbe::new(spec.system_mut());
+  let mut overlapping = TestProbe::new(spec.system_mut());
+  let mut any = TestProbe::new(spec.system_mut());
+  let log_event = EventClass::of::<dyn LogEvent>();
+  let error = EventClass::of::<Error>();
+
+  assert!(cloned_stream.subscribe(Some(parent.ref_handle()), log_event).unwrap());
+  assert!(stream.subscribe(Some(direct_error.ref_handle()), error).unwrap());
+  assert!(cloned_stream.subscribe(Some(overlapping.ref_handle()), log_event).unwrap());
+  assert!(!stream.subscribe(Some(overlapping.ref_handle()), log_event).unwrap());
+  let added_overlapping_error = stream.subscribe(Some(overlapping.ref_handle()), error).unwrap();
+  assert!(stream.subscribe(Some(any.ref_handle()), EventClass::any()).unwrap());
+  spec.system_mut().run_until_idle();
+
+  let initial = ["initial error", "initial warning", "initial info", "initial debug"];
+  publish_log_events(&stream, initial);
+  stream.publish(Other(7));
+  spec.system_mut().run_until_idle();
+  expect_log_events(&mut any, initial);
+  assert_eq!(any.expect_msg_type::<Other>(), Other(7));
+  assert_eq!(direct_error.expect_msg_type::<Error>().message(), initial[0]);
+  expect_log_events(&mut parent, initial);
+  expect_log_events(&mut overlapping, initial);
+  assert!(!added_overlapping_error);
+  for probe in [&mut parent, &mut direct_error, &mut overlapping, &mut any] {
+    probe.expect_no_message(Duration::ZERO);
+  }
+
+  assert!(stream.unsubscribe(Some(parent.ref_handle()), error).unwrap());
+  let after_child_removal =
+    ["child removed error", "child removed warning", "child removed info", "child removed debug"];
+  publish_log_events(&cloned_stream, after_child_removal);
+  spec.system_mut().run_until_idle();
+  let [child_error, warning, info, debug] = after_child_removal;
+  expect_non_error_events(&mut parent, [warning, info, debug]);
+  assert_eq!(direct_error.expect_msg_type::<Error>().message(), child_error);
+  expect_log_events(&mut overlapping, after_child_removal);
+  expect_log_events(&mut any, after_child_removal);
+  for probe in [&mut parent, &mut direct_error, &mut overlapping, &mut any] {
+    probe.expect_no_message(Duration::ZERO);
+  }
+
+  assert!(cloned_stream.subscribe(Some(parent.ref_handle()), log_event).unwrap());
+  stream.publish(Error::new(SPEC_CLASS.to_string(), 0, "restored error"));
+  spec.system_mut().run_until_idle();
+  for probe in [&mut parent, &mut direct_error, &mut overlapping, &mut any] {
+    assert_eq!(probe.expect_msg_type::<Error>().message(), "restored error");
+    probe.expect_no_message(Duration::ZERO);
+  }
+
+  assert!(stream.unsubscribe(Some(parent.ref_handle()), log_event).unwrap());
+  assert!(!cloned_stream.unsubscribe(Some(parent.ref_handle()), log_event).unwrap());
+  assert!(cloned_stream.unsubscribe(Some(overlapping.ref_handle()), log_event).unwrap());
+  stream.unsubscribe_all(Some(any.ref_handle())).unwrap();
+  let after_parent_removal =
+    ["parent removed error", "parent removed warning", "parent removed info", "parent removed debug"];
+  publish_log_events(&stream, after_parent_removal);
+  stream.publish(Other(8));
+  spec.system_mut().run_until_idle();
+  assert_eq!(direct_error.expect_msg_type::<Error>().message(), after_parent_removal[0]);
+  for probe in [&mut parent, &mut direct_error, &mut overlapping, &mut any] {
+    probe.expect_no_message(Duration::ZERO);
+  }
+  spec.terminate();
 }
