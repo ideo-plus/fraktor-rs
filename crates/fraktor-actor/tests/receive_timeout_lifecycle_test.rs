@@ -550,7 +550,12 @@ impl Actor for RestartingParent {
     }
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
     if let Some(child) = self.child_slot.lock().unwrap().clone() {
       context.stop(&child);

@@ -126,7 +126,13 @@ impl Actor for SupervisorActor {
     self.strategy.clone()
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
 // Original: the anonymous `Actor` of case 1. Its `postRestart` counts down the

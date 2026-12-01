@@ -421,7 +421,12 @@ impl Actor for RecoveringParent {
     self.observations.lock().unwrap().child = Some(child);
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     let scope = RecoveryScope::enter(&self.observations);
     // The discarded behavior stack outlives child recovery, unlike this hook.
     context.change_behavior(move |_, _| {
@@ -802,7 +807,12 @@ mod uid_clash_restart {
       self.observations.lock().expect("observations are not poisoned").steps.push("grandchild started");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       if let Some(sibling) = &self.sibling {
         context.stop(sibling);
       }
@@ -2185,7 +2195,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       match self.on_pre_restart.clone() {
         | Some(hook) => hook(context),
@@ -2906,7 +2921,13 @@ mod stage4a {
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 
-    fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+    fn pre_restart(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
+    }
 
     fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
       self.restarts.fetch_add(1, Ordering::SeqCst);
@@ -3170,7 +3191,12 @@ mod stage4a {
       self.record("answered");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       self.post_stop_with_context(context);
     }
@@ -3767,7 +3793,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       if self.stops_children_on_restart {
         context.stop_children();
@@ -4110,7 +4141,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       context.stop_children();
     }
@@ -4359,7 +4395,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       context.stop_children();
     }
@@ -4557,7 +4598,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       context.stop_children();
       self.post_stop_with_context(context);

@@ -159,7 +159,12 @@ impl Actor for RestartedActor {
   // children getter. `context.unwatch(child)` drops this actor's watch on the
   // child alone; routing it through `WeakActorSystem::unwatch` would re-borrow
   // the executor the hook is running inside, so it goes through this context.
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     let child = self.child.clone().expect("pre_start created the grandchild");
     *self.shared.old_actor.lock().expect("the old actor slot is not poisoned") = Some(child.clone());
     context.unwatch(&child);
