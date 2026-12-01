@@ -132,8 +132,46 @@ def _crate_dir(repo_root, test_file):
         current = current.parent
 
 
+DIFFERENCE_COLUMNS = ("区分", "話題", "原典の行（Pekko v2.0.0）", "fraktor の今の振る舞い",
+                      "issue", "戻す段・入る PR", "状態")
+TEMPORARY_PREFIX = "一時的"
+CLOSED_PREFIX = "closed"
+ISSUE_CELL = re.compile(r"#(\d+)")
+
+
+def _table_cells(line):
+    """Split one Markdown table row into cells, honoring escaped pipes."""
+    stripped = line.strip()
+    if not stripped.startswith("|"):
+        return None
+    inner = stripped[1:-1] if stripped.endswith("|") else stripped[1:]
+    cells = []
+    current = []
+    index = 0
+    while index < len(inner):
+        char = inner[index]
+        if char == "\\" and index + 1 < len(inner) and inner[index + 1] == "|":
+            current.append("|")
+            index += 2
+            continue
+        if char == "|":
+            cells.append("".join(current).strip())
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
 def _open_difference_issues(repo_root):
-    """Issue numbers of the open temporary differences in docs/pekko-differences.md."""
+    """Issue numbers of the open temporary differences in docs/pekko-differences.md.
+
+    Only the issue column of an open temporary row counts: a closed issue
+    referenced by the "戻す段・入る PR" cell of the same row is not open
+    (issue #463 review).
+    """
     if repo_root is None:
         return set()
     path = Path(repo_root) / "docs" / "pekko-differences.md"
@@ -141,17 +179,40 @@ def _open_difference_issues(repo_root):
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return set()
+    lines = text.splitlines()
+    header = None
+    for index, line in enumerate(lines):
+        cells = _table_cells(line)
+        if cells is not None and tuple(cells) == DIFFERENCE_COLUMNS:
+            header = index
+            break
     issues = set()
-    for line in text.splitlines():
-        if not line.lstrip().startswith("|"):
+    if header is not None:
+        for line in lines[header + 2:]:
+            cells = _table_cells(line)
+            if cells is None:
+                break
+            if len(cells) != len(DIFFERENCE_COLUMNS):
+                continue
+            if not cells[0].startswith(TEMPORARY_PREFIX):
+                continue
+            if cells[6].startswith(CLOSED_PREFIX):
+                continue
+            match = ISSUE_CELL.fullmatch(cells[4])
+            if match:
+                issues.add(int(match.group(1)))
+        return issues
+    # A small fixture table may carry the issue and its status in one cell.
+    for line in lines:
+        cells = _table_cells(line)
+        if not cells:
             continue
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        status = cells[-1] if cells else ""
-        is_open = status.startswith("open") or any(
-            re.search(r"\(\s*open\s*\)", cell) for cell in cells)
-        if not is_open:
+        status = cells[-1]
+        if not (status.startswith("open") or re.search(r"\(\s*open\s*\)", status)):
             continue
-        issues.update(int(number) for number in re.findall(r"#(\d+)", line))
+        match = ISSUE_CELL.search(status)
+        if match:
+            issues.add(int(match.group(1)))
     return issues
 
 
@@ -251,7 +312,7 @@ def _original_cases(node_id, pekko_root, source_verified, prefix, errors):
     if not original_path.is_file():
         errors.append(prefix + f"original source {node_id} is missing")
         return None
-    cases, accounted = parse_scala_cases(original_path)
+    cases, accounted = parse_scala_cases(original_path, require_heading=True)
     if cases is None or not accounted:
         errors.append(prefix + f"original source {node_id} uses a grammar that "
                                "cannot be fully accounted for")
@@ -360,7 +421,8 @@ def _track_carried_test(resolved, entry, seen, index, prefix, errors):
         return
     wanted = parse_case_string(name.strip())
     matches = [test for test in tests
-               if case_from_comments(test.comments, allow_bare_quoted=True) == wanted]
+               if case_from_comments(test.comments, section_heading=test.section_heading,
+                                    allow_bare_quoted=True) == wanted]
     if len(matches) != 1:
         matches = [test for test in tests if test.name.split("::")[-1] == wanted[1]]
     if len(matches) != 1:

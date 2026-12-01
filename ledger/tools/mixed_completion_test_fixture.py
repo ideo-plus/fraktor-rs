@@ -234,6 +234,30 @@ class CarriedExcludedAndNotBuilt(CompletionTest):
         )
         self.assert_rejected(workspace.verify_green(self, *RESPONSE), "carried")
 
+    def test_carried_file_section_heading_is_attributed(self):
+        """Bugbot #558: a carried file's // --- "Heading" --- must reach attribution."""
+        origin = retired()
+        origin["cases"]["ported"] = 1
+        original = (
+            'class S extends PekkoSpec {\n  "A" must {\n'
+            '    "one" in {}\n    "two" in {}\n    "four" in {}\n'
+            "  }\n}\n"
+        )
+        node = row(
+            "red", counts(3, 1, 1),
+            excluded=[excluded("four")],
+            carried=[carried("A must: one", CARRIED_FILE)],
+        )
+        tests = {
+            MAIN: rust_tests("two"),
+            CARRIED_FILE: '// --- "A must" ---\n\n// "one"\n#[test]\nfn carried_one() {}\n',
+        }
+        workspace = self.workspace(
+            nodes=[node], tests=tests, retired_rows=[origin],
+            originals={NODE: original},
+        )
+        self.assert_completed(workspace, workspace.verify_green(self, *RESPONSE), (3, 2, 2))
+
 
 def without(record, key):
     return {name: value for name, value in record.items() if name != key}

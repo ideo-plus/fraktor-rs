@@ -207,7 +207,8 @@ def _candidate_passing(crate: str, target: dict):
                 return None
             wanted = parse_case_string(str(entry.get("name", "")).strip())
             matches = [t for t in file_tests
-                       if case_from_comments(t.comments, allow_bare_quoted=True) == wanted]
+                       if case_from_comments(t.comments, section_heading=t.section_heading,
+                                             allow_bare_quoted=True) == wanted]
             if len(matches) != 1:
                 leaf = str(entry.get("name", "")).strip()
                 matches = [t for t in file_tests if t.name.split("::")[-1] == leaf]

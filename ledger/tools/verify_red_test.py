@@ -2190,7 +2190,20 @@ def test_recorder_rejects_added_cases_outside_test_file():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scenario = _plain_workspace(root)
-        _verify_already_green(scenario)
+        # A6c: an original with cases outside a heading cannot support an
+        # outside entry, so this valid-ledger fixture needs headings.
+        write(root / "pekko" / "S.scala", (
+            'class S extends PekkoSpec {\n  "A" must {\n'
+            + "".join(f'    "{name}" in {{ }}\n' for name in ("one", "two", "three", "four"))
+            + "  }\n}\n"
+        ))
+        prepare_baseline_source(root)
+        write(root / ".takt" / "already-green-result.json", json.dumps({
+            "classification": "already_green", "node": "S.scala",
+            "original_cases": 4, "passed": 4, "excluded": 0,
+            "reason": "already_green: fixture",
+        }, ensure_ascii=False))
+        _stamp_provenance(root, root / "baseline.env")
         moved = rust_test('// "four"', "four")
         main = root / MAIN
         assert moved in main.read_text()

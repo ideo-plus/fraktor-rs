@@ -708,6 +708,58 @@ def test_check_node_rejects_outside_duplicate_after_canonicalization() -> None:
         assert any("duplicates the case" in e for e in errors), errors
 
 
+def test_open_difference_issues_reads_only_the_issue_column() -> None:
+    """Bugbot #558: a closed issue in the return-step cell is not an open issue."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        pekko = root / "pekko"
+        pekko.mkdir()
+        _write(root / "docs/pekko-differences.md", (
+            "# Pekko differences\n\n"
+            "| 区分 | 話題 | 原典の行（Pekko v2.0.0） | fraktor の今の振る舞い | issue | 戻す段・入る PR | 状態 |\n"
+            "|:---|:---|:---|:---|:---|:---|:---|\n"
+            "| 一時的（原典どおりに戻す） | open | x | y | #420 | ずれを戻す（#9999 で対応） | open |\n"
+            "| 一時的（原典どおりに戻す） | closed | x | y | #375 | old | closed（#375） |\n"
+        ))
+        main = "crates/c/tests/s.rs"
+        _write(root / main, "#[test]\nfn rep_fn() {}\n#[test]\nfn deferred_fn() {}\n")
+
+        def run_reason(reason):
+            node = {
+                "id": "S.scala", "status": "unported",
+                "rust": {"crate": "c", "test_file": main,
+                         NOT_COUNTED: [{"test": "deferred_fn", "kind": "deferred",
+                                        "reason": reason}]},
+                "cases": {"total": 1, "ported": 1, "passing": 1, "excluded": []},
+            }
+            return check_node(node, root, pekko, True)
+
+        assert run_reason("#420") == [], "the open issue in the issue column must pass"
+        errors = run_reason("#9999")
+        assert any("deferred" in e for e in errors), errors
+
+
+def test_check_node_rejects_headingless_original_with_outside() -> None:
+    """Bugbot #558/A6c: a Scala original without heading blocks must be rejected."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scala = 'class S extends PekkoSpec {\n  "one" in {}\n  "two" in {}\n}\n'
+        _, pekko = _make_outside_fixture(
+            root, scala,
+            '// "one"\n#[test]\nfn one() {}\n',
+            {"crates/c/src/a_test.rs": '// "two"\n#[test]\nfn two() {}\n'},
+            "#[cfg(test)]\nmod a_test;\n",
+        )
+        node = {
+            "id": "S.scala", "status": "unported",
+            "rust": {"crate": "c", "test_file": "crates/c/tests/s.rs",
+                     OUTSIDE: [{"case": "two", "file": "crates/c/src/a_test.rs", "test": "two"}]},
+            "cases": {"total": 2, "ported": None, "passing": None, "excluded": []},
+        }
+        errors = check_node(node, root, pekko, True)
+        assert any("cannot be fully accounted" in error for error in errors), errors
+
+
 def test_outside_cases():
     from outside_cases_test_fixture import check_outside_cases
     check_outside_cases("pekko_baseline")
@@ -727,6 +779,8 @@ def main() -> int:
         test_scala_parser_handles_inline_braces_interpolated_duplicates_helpers_and_headingless,
         test_check_node_rejects_category_overlap_and_non_list_when_unported,
         test_check_node_rejects_outside_duplicate_after_canonicalization,
+        test_open_difference_issues_reads_only_the_issue_column,
+        test_check_node_rejects_headingless_original_with_outside,
         test_load_reads_current_and_historical,
         test_load_rejects_malformed_files,
         test_source_tag_accepts_only_the_current_commit,
