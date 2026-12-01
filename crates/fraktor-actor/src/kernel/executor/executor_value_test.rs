@@ -25,6 +25,8 @@ use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
 
 mod bounded_stash_mbt_test;
+mod function_ref_mbt_test;
+mod receive_timeout_mbt_test;
 
 impl crate::kernel::executor::CellLocalState {
   pub(crate) fn unlimited() -> Self {

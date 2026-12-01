@@ -79,7 +79,17 @@ pub(crate) fn pick_i64(step: &Step, name: &str) -> Result<i64> {
   Ok(i64::deserialize(pick.clone())?)
 }
 
+pub(crate) fn pick_bool(step: &Step, name: &str) -> Result<bool> {
+  let pick =
+    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
+  Ok(bool::deserialize(pick.clone())?)
+}
+
 pub(crate) fn pick_enum<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
+  pick_value(step, name)
+}
+
+pub(crate) fn pick_value<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
   let pick =
     step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
   Ok(T::deserialize(pick.clone())?)
