@@ -2958,7 +2958,9 @@ impl Executor {
   /// actor that has stopped does nothing. A function reference has no
   /// mailbox, so the executor ends it here: it closes its boundary, which
   /// keeps its handler from running again, stops its children, and tells its
-  /// watchers once the last child has gone.
+  /// watchers once the last child has gone. A guardian has no cell either:
+  /// stopping one starts the guardian shutdown, which ends the actors below
+  /// it and then the system, without an error event.
   pub(crate) fn stop(&mut self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     if self.sync_frame_target == Some(target.key()) {
@@ -2966,6 +2968,12 @@ impl Executor {
     }
     if self.function_refs.contains(target) {
       self.stop_function_ref(target);
+      return;
+    }
+    if self.is_guardian(target) {
+      if !self.is_terminated() {
+        self.guardian_stopped(target);
+      }
       return;
     }
     let Some(entry) = self.entry(target) else {
