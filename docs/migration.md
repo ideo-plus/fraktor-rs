@@ -38,3 +38,13 @@ FailureKind::PostRestart => Directive::Stop,
 ```
 
 再起動失敗も再試行する方針では、この分岐から `Directive::Restart` を返します。その場合も監督戦略の再試行枠が適用されます。`one_for_one_restarting_initialization_failures` が対象にするのは初回開始の失敗です。
+
+## fraktor-actor の dead letter listener の登録パス（#460）
+
+dead letter listener の登録名を Pekko v2.0.0 と同じ `deadLetterListener` に変えました。既定の起動でも `start_dead_letter_listener` による明示の置き換えでも、パスは `/system/deadLetterListener` です。型名の `DeadLetterListener` と設定の `DeadLetterSettings` は変わりません。
+
+旧パス `/system/DeadLetterListener` を直接指定しているコードは、`resolve_actor_ref` と `actor_selection` の宛先を新しいパスへ置き換えてください。未登録のローカルパスを解決しても、指定したパスを持つ新しい参照が返るだけでエラーにはなりません。そのため旧パスのままでも参照は得られますが、リスナーの実体には届きません。`path().name()`、アドレスを除いた全パス、完全な URI を比較する箇所も同じく更新が必要です。
+
+EventStream の debug を有効にしている場合、購読・購読解除・watch の診断文には購読者や対象のパスが入るため、リスナーのパスを条件にした抽出やフィルターは新しい綴りに合わせてください。通常の dead letter の `Info` の `log_source` はイベントの宛先パスであり、リスナーの登録パスではありません。
+
+自前の `function_ref` に `deadLetterListener` という名前を付けている場合は、リスナーと同じ `/system/deadLetterListener` を指す参照が2つ登録されます。解決は先に登録された参照を返すため、どちらが引かれるかは起動順に依存します。この衝突を避けるには、自前の参照を別名に変えてください。旧名 `DeadLetterListener` を使っていた自前の参照は、改名後はリスナーと衝突しません。

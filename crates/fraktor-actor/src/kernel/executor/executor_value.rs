@@ -1100,7 +1100,7 @@ impl Executor {
     let sink = self.event_sink.clone();
     let state = Arc::new(spin::Mutex::new(DeadLetterListener::new(settings, dead_letters.clone())));
     let post_boundary = self.boundary.clone();
-    let listener = self.function_ref("DeadLetterListener", move |_: &ActorRef, message: Message| {
+    let listener = self.function_ref("deadLetterListener", move |_: &ActorRef, message: Message| {
       let Some(event) = AnyDeadLetter::from_message(&message) else {
         return;
       };

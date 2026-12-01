@@ -21,10 +21,11 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{
-  DeadLetterLogLimit, DeadLetterSettings,
+  DeadLetter, DeadLetterLogLimit, DeadLetterSettings, Dropped,
   Logging::{Info, LogEvent},
-  Terminated,
+  Terminated, UnhandledMessage,
 };
+use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
@@ -56,6 +57,30 @@ fn dead_letter_logs(limit: DeadLetterLogLimit, messages: i32) -> Vec<String> {
 #[test]
 fn off_in_setup_disables_the_default_listener() {
   assert!(dead_letter_logs(DeadLetterLogLimit::Off, 1).is_empty());
+}
+
+#[test]
+fn off_in_setup_leaves_the_listener_paths_unregistered() {
+  let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
+  let system = ActorSystem::with_setup("NoListener", Arc::new(ChannelBoundary::new()), setup);
+  for uri in ["pekko://NoListener/system/deadLetterListener", "pekko://NoListener/system/DeadLetterListener"] {
+    let path = ActorPath::from_string(uri).unwrap();
+    assert_ne!(system.resolve_actor_ref(&path), system.resolve_actor_ref(&path), "{uri} must be unregistered");
+  }
+}
+
+#[test]
+fn explicitly_started_off_listener_is_registered_without_subscriptions() {
+  let mut system = ActorSystem::new("ExplicitOffListener", Arc::new(ChannelBoundary::new()));
+  let listener = system.start_dead_letter_listener(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
+  let path = listener.path();
+  assert_eq!(system.resolve_actor_ref(&path), listener);
+  assert_eq!(system.resolve_actor_ref(&path), listener);
+
+  let stream = system.event_stream();
+  for class in [EventClass::of::<DeadLetter>(), EventClass::of::<Dropped>(), EventClass::of::<UnhandledMessage>()] {
+    assert!(!stream.unsubscribe(Some(listener.clone()), class).unwrap(), "the Off listener subscribed to {class}");
+  }
 }
 
 #[test]
