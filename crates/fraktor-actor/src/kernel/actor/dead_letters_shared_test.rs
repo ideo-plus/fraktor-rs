@@ -19,8 +19,10 @@ use std::vec::Vec;
 
 use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::Actor;
+use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLettersShared;
+use crate::kernel::actor::Identify;
 use crate::kernel::actor::Kill;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::SuppressedDeadLetter;
@@ -221,7 +223,7 @@ fn kill_is_not_suppressed_and_routes_as_dead_letter() {
     sender.clone(),
     &dead_letters,
   );
-  shared.route_unresolved(Message::new(Kill), sender.clone(), empty.clone());
+  shared.route_unresolved(Message::new(Kill), sender.clone(), empty.clone(), &dead_letters);
 
   assert!(suppressed_events.lock().unwrap().is_empty(), "Kill must never be published as SuppressedDeadLetter");
 
@@ -261,6 +263,53 @@ fn poison_pill_and_terminated_remain_suppressed() {
   assert_eq!(recorded[1].message().downcast_ref::<Terminated>(), Some(&terminated));
   assert_eq!(recorded[1].sender(), &sender);
   assert_eq!(recorded[1].recipient(), &dead_letters);
+}
+
+// Pekko's `Identify` does not mix in `DeadLetterSuppression` (`Actor.scala:82`),
+// and dead-letter / empty-ref special handling (`ActorRef.scala:672-674`, `:710-711`)
+// replies `ActorIdentity(id, None)` from `dead_letters` without publishing `DeadLetter`
+// or `SuppressedDeadLetter`.
+#[test]
+fn identify_is_not_suppressed_and_replies_none_across_dead_letter_routes() {
+  let mut executor = new_executor();
+  let (shared, _bus, (dead_events, suppressed_events)) = shared_with_dead_letter_buckets(&mut executor);
+  let target = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let empty = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let dead_letters = executor.dead_letters();
+
+  let replies: Arc<Mutex<Vec<(ActorRef, ActorIdentity)>>> = Arc::new(Mutex::new(Vec::new()));
+  let replies_inbox = replies.clone();
+  let sender = executor.function_ref("identifyReplyCollector", move |reply_sender: &ActorRef, message: Message| {
+    if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
+      replies_inbox.lock().unwrap().push((reply_sender.clone(), identity.clone()));
+    }
+  });
+
+  assert!(!shared.is_suppressed(&Message::new(Identify::new(1_u64))), "Identify must not be classified as suppressed");
+
+  shared.route_undeliverable(Message::new(Identify::new(10_u64)), sender.clone(), target.clone(), &dead_letters);
+  shared.route_at_dead_letters(Message::new(Identify::new(20_u64)), sender.clone(), &dead_letters);
+  shared.route_at_dead_letters(
+    Message::new(DeadLetter::new(Identify::new(30_u64), sender.clone(), target)),
+    dead_letters.clone(),
+    &dead_letters,
+  );
+  shared.route_unresolved(Message::new(Identify::new(40_u64)), sender, empty, &dead_letters);
+
+  assert!(dead_events.lock().unwrap().is_empty(), "Identify must not publish DeadLetter on special-handled routes");
+  assert!(
+    suppressed_events.lock().unwrap().is_empty(),
+    "Identify must not publish SuppressedDeadLetter on special-handled routes"
+  );
+
+  let recorded = replies.lock().unwrap();
+  assert_eq!(recorded.len(), 4, "all four Identify dead-letter routes must reply ActorIdentity(_, None)");
+  let expected_ids = [10_u64, 20_u64, 30_u64, 40_u64];
+  for ((reply_sender, identity), expected_id) in recorded.iter().zip(expected_ids) {
+    assert_eq!(reply_sender, &dead_letters, "the reply sender must be dead_letters");
+    assert_eq!(identity.correlation_id().downcast_ref::<u64>(), Some(&expected_id));
+    assert_eq!(identity.actor_ref(), None, "dead-letter Identify reply must carry actor_ref = None");
+  }
 }
 
 // Keeps `EventStreamBusWeak` in use for the module above when it is compiled
