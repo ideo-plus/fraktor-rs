@@ -194,7 +194,9 @@ impl SupervisorStrategy {
   ///
   /// A finite window reads monotonic time from the system boundary or an
   /// installed clock, as the all-for-one strategy does. A child that fails
-  /// while it is being started is stopped, as `one_for_one` does.
+  /// while it is being started is stopped, as `one_for_one` does. The window is
+  /// truncated to whole milliseconds and capped at 2_147_483_647 ms
+  /// (`i32::MAX`), as Pekko's `withinTimeRange` is.
   pub fn one_for_one_with_window(max_retries: RestartLimit, window: RestartWindow) -> Self {
     Self {
       policy: Policy::OneForOne { max_retries, window, restart_initialization_failures: false },
@@ -213,7 +215,9 @@ impl SupervisorStrategy {
   /// permission before any sibling restarts; otherwise all siblings stop.
   /// [`SupervisorStrategy::with_decider`] replaces that decision when needed.
   /// `window` determines when the restart count resets. A finite window
-  /// requires monotonic time from the system boundary or an installed clock.
+  /// requires monotonic time from the system boundary or an installed clock, is
+  /// truncated to whole milliseconds, and is capped at 2_147_483_647 ms
+  /// (`i32::MAX`), as Pekko's `withinTimeRange` is.
   pub fn all_for_one(max_retries: u32, window: RestartWindow) -> Self {
     Self {
       policy: Policy::AllForOne { max_retries: RestartLimit::new(max_retries), window },
@@ -237,7 +241,8 @@ impl SupervisorStrategy {
   /// with no window, whose retry count the directive decision already applies.
   /// A one-for-one without a maximum but with a finite window resolves to one
   /// restart per window, as Pekko's window algorithm defaults the maximum to
-  /// one.
+  /// one. A finite window is reported already truncated to whole milliseconds
+  /// and capped at 2_147_483_647 ms (`i32::MAX`).
   pub(crate) fn restart_permission(&self) -> Option<(RestartLimit, Option<Duration>)> {
     match self.policy {
       | Policy::AllForOne { max_retries, window } => Some((max_retries, window.duration())),
