@@ -54,7 +54,7 @@ fn p3_reads_and_handle_state_across_restarts() {
   let sender = spec.test_actor();
   let reference = TestActorRef::new(spec.system_mut(), RestartingActor::default);
   let handle = &reference.handle;
-  let failure = EventFilter::typed("RuntimeException").with_message("expected");
+  let failure = EventFilter::typed("RuntimeException").with_message("expected").with_occurrences(1);
 
   assert_eq!(handle.generation(), 0);
   assert_eq!(handle.processed_sequence(), 0);

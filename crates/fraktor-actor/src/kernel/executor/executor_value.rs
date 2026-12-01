@@ -53,7 +53,7 @@ use crate::kernel::{
     Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
-  actor_ref::{next_actor_id, next_actor_ref, ActorRef, ActorRefKind},
+  actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
   dispatch::{
     ActorInitializationException, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
     ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
@@ -1169,8 +1169,9 @@ impl Executor {
   {
     self.assert_running();
     let path = self.root.with_child("system").with_child(name);
-    let boundary = self.function_boundary(FunctionBoundary::new(Arc::new(handler)));
-    let reference = next_actor_ref(path, boundary);
+    let dead_letters = self.dead_letters();
+    let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters));
+    let reference = next_actor_ref(path, boundary).with_uid(next_actor_uid());
     self.function_refs.push(reference.clone());
     self.owned_function_keys.insert(reference.key());
     reference
@@ -3483,7 +3484,7 @@ impl Executor {
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
-    let reference = next_actor_ref(path, boundary);
+    let reference = next_actor_ref(path, boundary).with_uid(next_actor_uid());
     self.function_refs.push(reference.clone());
     self.owned_function_keys.insert(reference.key());
     self.function_parents.push((reference.clone(), parent.clone()));

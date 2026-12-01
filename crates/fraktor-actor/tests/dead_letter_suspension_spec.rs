@@ -42,7 +42,6 @@ use fraktor_actor::kernel::actor::DeadLetterSettings;
 use fraktor_actor::kernel::actor::Dropped;
 use fraktor_actor::kernel::actor::Props;
 use fraktor_actor::kernel::actor::Terminated;
-use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::event_filter::EventFilter;
@@ -93,10 +92,6 @@ impl Actor for UnhandledActor {
   }
 }
 
-fn path(reference: &ActorRef) -> String {
-  reference.path().to_string()
-}
-
 // Original: "must suspend dead-letters logging when reaching
 // 'pekko.log-dead-letters', and then re-enable"
 #[test]
@@ -120,44 +115,39 @@ fn suspend_dead_letters_logging_at_the_limit_and_re_enable() {
   let type_name = core::any::type_name::<i32>();
   let dead_expected = |count: u32| {
     format!(
-      "Message [{type_name}] from {} to {} was not delivered. [{count}] dead letters encountered",
-      path(&test_actor),
-      path(&dead_actor)
+      "Message [{type_name}] from {test_actor} to {dead_actor} was not delivered. [{count}] dead letters encountered"
     )
   };
   let dropped_expected = |count: u32| {
     format!(
-      "Message [{type_name}] to {} was dropped. Don't like numbers. [{count}] dead letters encountered",
-      path(&dropping_actor)
+      "Message [{type_name}] to {dropping_actor} was dropped. Don't like numbers. [{count}] dead letters encountered"
     )
   };
   let unhandled_expected = |count: u32| {
     format!(
-      "Message [{type_name}] from {} to {} was unhandled. [{count}] dead letters encountered",
-      path(&test_actor),
-      path(&unhandled_actor)
+      "Message [{type_name}] from {test_actor} to {unhandled_actor} was unhandled. [{count}] dead letters encountered"
     )
   };
 
   let system = spec.system_mut();
-  EventFilter::info().start(&dead_expected(1)).intercept(system, || {
+  EventFilter::info().start(&dead_expected(1)).with_occurrences(1).intercept(system, || {
     dead_actor.tell(1_i32, test_actor.clone());
   });
   let system = spec.system_mut();
-  EventFilter::info().start(&dropped_expected(2)).intercept(system, || {
+  EventFilter::info().start(&dropped_expected(2)).with_occurrences(1).intercept(system, || {
     dropping_actor.tell(2_i32, test_actor.clone());
   });
   let system = spec.system_mut();
-  EventFilter::info().start(&unhandled_expected(3)).intercept(system, || {
+  EventFilter::info().start(&unhandled_expected(3)).with_occurrences(1).intercept(system, || {
     unhandled_actor.tell(3_i32, test_actor.clone());
   });
   let system = spec.system_mut();
-  EventFilter::info().start(&(dead_expected(4) + ", no more dead letters will be logged in next")).intercept(
-    system,
-    || {
+  EventFilter::info()
+    .start(&(dead_expected(4) + ", no more dead letters will be logged in next"))
+    .with_occurrences(1)
+    .intercept(system, || {
       dead_actor.tell(4_i32, test_actor.clone());
-    },
-  );
+    });
 
   dead_actor.tell(5_i32, test_actor.clone());
   dropping_actor.tell(6_i32, test_actor.clone());
@@ -167,13 +157,16 @@ fn suspend_dead_letters_logging_at_the_limit_and_re_enable() {
   clock.advance(Duration::from_millis(2050));
 
   let system = spec.system_mut();
-  EventFilter::info().start(&(dead_expected(7) + ", of which 2 were not logged")).intercept(system, || {
-    dead_actor.tell(7_i32, test_actor.clone());
-  });
+  EventFilter::info().start(&(dead_expected(7) + ", of which 2 were not logged")).with_occurrences(1).intercept(
+    system,
+    || {
+      dead_actor.tell(7_i32, test_actor.clone());
+    },
+  );
 
   // the counter was reset by the resume
   let system = spec.system_mut();
-  EventFilter::info().start(&dead_expected(1)).intercept(system, || {
+  EventFilter::info().start(&dead_expected(1)).with_occurrences(1).intercept(system, || {
     dead_actor.tell(8_i32, test_actor.clone());
   });
 

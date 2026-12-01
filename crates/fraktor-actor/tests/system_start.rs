@@ -65,6 +65,42 @@ fn default_listener_resolves_at_its_system_path() {
   assert_ne!(system.resolve_actor_ref(&legacy), system.resolve_actor_ref(&legacy), "{legacy} must be unregistered");
 }
 
+const DEAD_LETTER_FOOTER: &str = "This logging can be turned off or adjusted with configuration settings \
+  'pekko.log-dead-letters' and 'pekko.log-dead-letters-during-shutdown'.";
+
+fn parse_actor_uid(token: &str, expected_path: &ActorPath) -> i32 {
+  let prefix = format!("Actor[{expected_path}#");
+  let uid_text = token
+    .strip_prefix(&prefix)
+    .and_then(|rest| rest.strip_suffix(']'))
+    .unwrap_or_else(|| panic!("expected Actor[{expected_path}#<non-zero i32>], got {token:?}"));
+  let uid: i32 = uid_text.parse().unwrap_or_else(|err| panic!("expected signed 32-bit uid in {token:?}: {err}"));
+  assert_ne!(uid, 0, "real actor must have a non-zero uid in {token:?}");
+  uid
+}
+
+fn parse_dead_letter_parties<'a>(message: &'a str, type_name: &str, count: u32) -> (Option<&'a str>, &'a str) {
+  let prefix = format!("Message [{type_name}] ");
+  let rest = message.strip_prefix(&prefix).unwrap_or_else(|| panic!("unexpected dead letter prefix: {message:?}"));
+  let (sender_token, rest) = if let Some(after_from) = rest.strip_prefix("from ") {
+    let (sender_token, after_to) =
+      after_from.split_once(" to ").unwrap_or_else(|| panic!("missing recipient separator: {message:?}"));
+    (Some(sender_token), after_to)
+  } else {
+    let after_to = rest.strip_prefix("to ").unwrap_or_else(|| panic!("missing 'to ' clause: {message:?}"));
+    (None, after_to)
+  };
+  let middle =
+    format!(" was not delivered. [{count}] dead letters encountered. If this is not an expected behavior then ");
+  let (recipient_token_1, rest) =
+    rest.split_once(&middle).unwrap_or_else(|| panic!("missing delivery body: {message:?}"));
+  let recipient_token_2 = rest
+    .strip_suffix(&format!(" may have terminated unexpectedly. {DEAD_LETTER_FOOTER}"))
+    .unwrap_or_else(|| panic!("unexpected dead letter suffix: {message:?}"));
+  assert_eq!(recipient_token_1, recipient_token_2, "recipient token must match in both clauses: {message:?}");
+  (sender_token, recipient_token_1)
+}
+
 #[test]
 fn default_listener_publishes_the_dead_letter_text_and_recipient_source() {
   let mut spec = FraktorSpec::new("DefaultDeadLetter");
@@ -75,14 +111,97 @@ fn default_listener_publishes_the_dead_letter_text_and_recipient_source() {
   let info: Info = probe.expect_msg_type();
   let recipient = actor.path();
   assert_eq!(info.log_source(), recipient.to_string());
-  let sender = sender.path();
-  let expected = format!(
-    "Message [i32] from {sender} to {recipient} was not delivered. [1] dead letters encountered. \
-     If this is not an expected behavior then {recipient} may have terminated unexpectedly. \
-     This logging can be turned off or adjusted with configuration settings 'pekko.log-dead-letters' \
-     and 'pekko.log-dead-letters-during-shutdown'."
-  );
-  assert_eq!(info.message(), expected);
+  let (sender_token, recipient_token) = parse_dead_letter_parties(info.message(), "i32", 1);
+  let sender_token = sender_token.expect("real sender must appear in from clause");
+  let sender_uid = parse_actor_uid(sender_token, &sender.path());
+  let recipient_uid = parse_actor_uid(recipient_token, &recipient);
+  assert_ne!(sender_uid, recipient_uid);
+  probe.expect_no_message(Duration::from_millis(50));
+}
+
+#[test]
+fn dead_letter_info_formats_function_ref_with_uid_and_undefined_uid_without_hash() {
+  let mut spec = FraktorSpec::new("DeadLetterUidFormats");
+  let dead_actor = stopped_echo(&mut spec);
+  let mut probe = info_probe(&mut spec);
+
+  // FunctionRef as sender -> stopped ordinary actor as recipient: both carry non-zero #uid.
+  let fn_sender = spec.system_mut().function_ref("fnSender", |_: &ActorRef, _: Message| {});
+  dead_actor.tell(1_i32, fn_sender.clone());
+  let info: Info = probe.expect_msg_type();
+  assert_eq!(info.log_source(), dead_actor.path().to_string());
+  let (sender_token, recipient_token) = parse_dead_letter_parties(info.message(), "i32", 1);
+  let sender_token = sender_token.expect("FunctionRef sender must appear in from clause");
+  let fn_sender_uid = parse_actor_uid(sender_token, &fn_sender.path());
+  let actor_uid = parse_actor_uid(recipient_token, &dead_actor.path());
+  assert_ne!(fn_sender_uid, actor_uid);
+
+  // Stopped FunctionRef as recipient with deadLetters sender: recipient carries non-zero #uid, no from clause.
+  let fn_recipient = spec.system_mut().function_ref("fnRecipient", |_: &ActorRef, _: Message| {});
+  spec.system_mut().stop(&fn_recipient);
+  spec.system_mut().run_until_idle();
+  let dead_letters = spec.system().dead_letters();
+  fn_recipient.tell(2_i32, dead_letters.clone());
+  let info: Info = probe.expect_msg_type();
+  assert_eq!(info.log_source(), fn_recipient.path().to_string());
+  let (sender_token, recipient_token) = parse_dead_letter_parties(info.message(), "i32", 2);
+  assert_eq!(sender_token, None, "deadLetters sender must be omitted");
+  parse_actor_uid(recipient_token, &fn_recipient.path());
+
+  // deadLetters as recipient (uid == 0): formatted as Actor[path] without #uid.
+  dead_letters.tell(3_i32, dead_letters.clone());
+  let info: Info = probe.expect_msg_type();
+  assert_eq!(info.log_source(), dead_letters.path().to_string());
+  let (sender_token, recipient_token) = parse_dead_letter_parties(info.message(), "i32", 3);
+  assert_eq!(sender_token, None, "deadLetters sender must be omitted");
+  assert_eq!(recipient_token, format!("Actor[{}]", dead_letters.path()));
+
+  // Unresolved resolve_actor_ref as recipient (uid == 0): formatted as Actor[path] without #uid.
+  let missing_path = ActorPath::from_string("pekko://DeadLetterUidFormats/user/missing").unwrap();
+  let missing = spec.system().resolve_actor_ref(&missing_path);
+  missing.tell(4_i32, dead_letters);
+  let info: Info = probe.expect_msg_type();
+  assert_eq!(info.log_source(), missing_path.to_string());
+  let (sender_token, recipient_token) = parse_dead_letter_parties(info.message(), "i32", 4);
+  assert_eq!(sender_token, None, "deadLetters sender must be omitted");
+  assert_eq!(recipient_token, format!("Actor[{missing_path}]"));
+  probe.expect_no_message(Duration::from_millis(50));
+}
+
+#[test]
+fn recreated_actor_at_same_path_gets_a_distinct_uid_in_dead_letter_info() {
+  let mut spec = FraktorSpec::new("DeadLetterRebornUid");
+  let mut probe = info_probe(&mut spec);
+  let dead_letters = spec.system().dead_letters();
+
+  let first = spec.system_mut().actor_of_named(echo_actor_props(), "reborn").unwrap();
+  spec.test_kit_mut().watch(&first);
+  first.tell("PoisonPill", spec.test_actor());
+  let terminated: Terminated = spec.expect_msg_type();
+  assert_eq!(terminated.target(), &first);
+
+  first.tell(1_i32, dead_letters.clone());
+  let first_info: Info = probe.expect_msg_type();
+  assert_eq!(first_info.log_source(), first.path().to_string());
+  let (first_sender, first_recipient) = parse_dead_letter_parties(first_info.message(), "i32", 1);
+  assert_eq!(first_sender, None);
+  let first_uid = parse_actor_uid(first_recipient, &first.path());
+
+  let second = spec.system_mut().actor_of_named(echo_actor_props(), "reborn").unwrap();
+  assert_eq!(first.path(), second.path());
+  spec.test_kit_mut().watch(&second);
+  second.tell("PoisonPill", spec.test_actor());
+  let terminated: Terminated = spec.expect_msg_type();
+  assert_eq!(terminated.target(), &second);
+
+  second.tell(2_i32, dead_letters);
+  let second_info: Info = probe.expect_msg_type();
+  assert_eq!(second_info.log_source(), second.path().to_string());
+  let (second_sender, second_recipient) = parse_dead_letter_parties(second_info.message(), "i32", 2);
+  assert_eq!(second_sender, None);
+  let second_uid = parse_actor_uid(second_recipient, &second.path());
+
+  assert_ne!(first_uid, second_uid, "recreated actor at the same path must carry a distinct #uid");
   probe.expect_no_message(Duration::from_millis(50));
 }
 

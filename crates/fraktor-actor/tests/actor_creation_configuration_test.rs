@@ -349,7 +349,8 @@ fn context_actor_of_reports_termination_before_invalid_name_and_configuration() 
   let parent = system.actor_of(parent_props(strategy));
   in_context(system, &parent, |context| context.actor_of(Props::empty(), "child")).unwrap();
   let weak = system.downgrade();
-  let filter = EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed");
+  let filter =
+    EventFilter::typed("IllegalStateException").with_message("handleChildTerminated failed").with_occurrences(1);
   EventFilter::intercept(&filter, system, move || {
     weak.stop(&parent);
     weak.run_until_idle();

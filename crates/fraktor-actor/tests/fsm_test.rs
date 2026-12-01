@@ -52,8 +52,11 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
+use fraktor_actor::kernel::actor::test_support::{FsmControl, FsmTimerKind};
+use fraktor_actor::kernel::actor::Logging::{Error, LogEvent, Warning};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout, SuppressedDeadLetter,
+  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
+  SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -1055,4 +1058,511 @@ fn a_machine_starting_in_a_missing_state_records_the_stop_reason() {
   fsm.set_state(Some(NOWHERE), None, None);
   world.system.run_until_idle();
   assert!(fsm.is_timer_active("x"), "a move with the reason recorded at the start cancelled x");
+}
+
+// ---------------------------------------------------------------------------
+// #448: events in a state with no state function fail to the supervisor
+// before `when_unhandled` or the default unhandled warning.
+// ---------------------------------------------------------------------------
+
+struct UnregisteredStateParent {
+  strategy: SupervisorStrategy,
+  child_props: Option<Props>,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+  terminated: Arc<Mutex<Vec<ActorRef>>>,
+}
+
+impl Actor for UnregisteredStateParent {
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let props = self.child_props.take().expect("parent spawns its child once");
+    let child = context.actor_of(props, "fsm").expect("parent spawns its child");
+    context.watch(&child);
+    *self.child_slot.lock().unwrap() = Some(child);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      self.terminated.lock().unwrap().push(terminated.target().clone());
+    }
+  }
+}
+
+fn spawn_under_parent(
+  world: &mut World,
+  strategy: SupervisorStrategy,
+  child_props: Props,
+) -> (ActorRef, Arc<Mutex<Vec<ActorRef>>>) {
+  let child_slot = Arc::new(Mutex::new(None));
+  let terminated = Arc::new(Mutex::new(Vec::new()));
+  let props_slot = Arc::new(Mutex::new(Some(child_props)));
+  let slot_for_parent = Arc::clone(&child_slot);
+  let terminated_for_parent = Arc::clone(&terminated);
+  let _parent = world.system.actor_of(Props::new(move || UnregisteredStateParent {
+    strategy: strategy.clone(),
+    child_props: props_slot.lock().unwrap().take(),
+    child_slot: Arc::clone(&slot_for_parent),
+    terminated: Arc::clone(&terminated_for_parent),
+  }));
+  world.system.run_until_idle();
+  let child = child_slot.lock().unwrap().clone().expect("parent pre_start spawned the child");
+  (child, terminated)
+}
+
+fn subscribe_log_events(world: &mut World) -> (Log, Log) {
+  let warnings: Log = Log::default();
+  let errors: Log = Log::default();
+  let warning_sink = Arc::clone(&warnings);
+  let error_sink = Arc::clone(&errors);
+  let listener = world.system.function_ref("log-events", move |_: &ActorRef, message: Message| {
+    if let Some(warning) = message.downcast_ref::<Warning>() {
+      warning_sink.lock().unwrap().push(warning.message().to_string());
+    }
+    if let Some(error) = message.downcast_ref::<Error>() {
+      error_sink.lock().unwrap().push(error.message().to_string());
+    }
+  });
+  let stream = world.system.event_stream();
+  stream.subscribe(Some(listener.clone()), EventClass::of::<Warning>()).expect("subscribe Warning");
+  stream.subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error");
+  (warnings, errors)
+}
+
+struct UnregisteredRestartWrapper {
+  machine: Fsm<u8, u32>,
+  post_stop_calls: Arc<AtomicUsize>,
+}
+
+impl Actor for UnregisteredRestartWrapper {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.machine.pre_start(context);
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.machine.receive(context, message);
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.post_stop_calls.fetch_add(1, Ordering::SeqCst);
+    self.machine.post_stop_with_context(context);
+  }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct MissingState;
+
+#[test]
+fn event_in_unregistered_state_with_when_unhandled_fails_to_supervisor_without_calling_when_unhandled() {
+  for call_initialize in [false, true] {
+    let mut world = World::new();
+    let (_warnings, errors) = subscribe_log_events(&mut world);
+    let unhandled_calls = Arc::new(AtomicUsize::new(0));
+    let transitions = Arc::new(AtomicUsize::new(0));
+    let unhandled_for_fsm = Arc::clone(&unhandled_calls);
+    let transitions_for_fsm = Arc::clone(&transitions);
+
+    let (child, terminated) = spawn_under_parent(
+      &mut world,
+      stopping(),
+      Props::new(move || {
+        let mut fsm: Fsm<u8, u32> = Fsm::new();
+        fsm.start_with(NOWHERE, 0);
+        fsm.with_state_display();
+        fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+          Some(FsmState::stay())
+        });
+        let unhandled = Arc::clone(&unhandled_for_fsm);
+        fsm.when_unhandled(
+          move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+            unhandled.fetch_add(1, Ordering::SeqCst);
+            Some(FsmState::goto(1))
+          },
+        );
+        let transition_count = Arc::clone(&transitions_for_fsm);
+        fsm.on_transition(move |_context: &mut ActorContext<'_>, _from: &u8, _to: &u8| {
+          transition_count.fetch_add(1, Ordering::SeqCst);
+        });
+        if call_initialize {
+          fsm.initialize();
+        }
+        fsm
+      }),
+    );
+
+    world.send(&child, "go");
+
+    assert_eq!(
+      unhandled_calls.load(Ordering::SeqCst),
+      0,
+      "when_unhandled must not run in unregistered state (initialize={call_initialize})"
+    );
+    assert_eq!(
+      transitions.load(Ordering::SeqCst),
+      0,
+      "no transition may occur from unregistered state (initialize={call_initialize})"
+    );
+    let recorded_errors = errors.lock().unwrap().clone();
+    assert_eq!(
+      recorded_errors.len(),
+      1,
+      "expected one supervision Error (initialize={call_initialize}), got {recorded_errors:?}"
+    );
+    assert!(
+      recorded_errors[0].contains("key not found: 9"),
+      "expected 'key not found: 9' in supervision Error (initialize={call_initialize}), got {:?}",
+      recorded_errors[0]
+    );
+    assert!(
+      world.system.is_actor_terminated(&child),
+      "parent Stop strategy must stop the FSM child (initialize={call_initialize})"
+    );
+    assert_eq!(
+      *terminated.lock().unwrap(),
+      vec![child],
+      "parent must receive Terminated for the stopped FSM child (initialize={call_initialize})"
+    );
+  }
+}
+
+#[test]
+fn event_in_unregistered_state_without_when_unhandled_fails_without_warning() {
+  let mut world = World::new();
+  let (warnings, errors) = subscribe_log_events(&mut world);
+
+  let (child, terminated) = spawn_under_parent(
+    &mut world,
+    stopping(),
+    Props::new(|| {
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(NOWHERE, 0);
+      fsm.with_state_display();
+      fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+        Some(FsmState::stay())
+      });
+      fsm
+    }),
+  );
+
+  world.send(&child, "go");
+
+  let recorded_warnings = warnings.lock().unwrap().clone();
+  assert!(recorded_warnings.is_empty(), "default unhandled Warning must not be published, got {recorded_warnings:?}");
+  let recorded_errors = errors.lock().unwrap().clone();
+  assert_eq!(recorded_errors.len(), 1, "expected one supervision Error, got {recorded_errors:?}");
+  assert!(
+    recorded_errors[0].contains("key not found: 9"),
+    "expected 'key not found: 9' in supervision Error, got {:?}",
+    recorded_errors[0]
+  );
+  assert!(world.system.is_actor_terminated(&child), "parent Stop strategy must stop the FSM child");
+  assert_eq!(*terminated.lock().unwrap(), vec![child]);
+}
+
+#[test]
+fn event_in_unregistered_state_triggers_supervisor_restart() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+  let creations = Arc::new(AtomicUsize::new(0));
+  let post_stop_calls = Arc::new(AtomicUsize::new(0));
+  let unhandled_calls = Arc::new(AtomicUsize::new(0));
+  let creations_for_factory = Arc::clone(&creations);
+  let post_stop_for_factory = Arc::clone(&post_stop_calls);
+  let unhandled_for_factory = Arc::clone(&unhandled_calls);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    SupervisorStrategy::one_for_one(3),
+    Props::new(move || {
+      creations_for_factory.fetch_add(1, Ordering::SeqCst);
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(NOWHERE, 0);
+      fsm.with_state_display();
+      fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+        Some(FsmState::stay())
+      });
+      let unhandled = Arc::clone(&unhandled_for_factory);
+      fsm.when_unhandled(move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+        unhandled.fetch_add(1, Ordering::SeqCst);
+        Some(FsmState::goto(1))
+      });
+      UnregisteredRestartWrapper { machine: fsm, post_stop_calls: Arc::clone(&post_stop_for_factory) }
+    }),
+  );
+
+  // Arm a timer while `stop_reason_recorded == false` (no `initialize()`), so
+  // `post_stop_with_context` -> `terminate` on restart cancels it.
+  child.tell(
+    FsmControl::<u8, u32>::StartTimer {
+      sequence: 1,
+      name: "pending".to_string(),
+      kind: FsmTimerKind::Single,
+      message: Message::new("tick-pending"),
+      delay: Duration::from_millis(100),
+    },
+    world.tester.clone(),
+  );
+  world.system.run_until_idle();
+
+  world.send(&child, "go");
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor Restart must recreate the FSM");
+  assert_eq!(post_stop_calls.load(Ordering::SeqCst), 1, "old instance must run post_stop_with_context during Restart");
+  assert_eq!(unhandled_calls.load(Ordering::SeqCst), 0, "when_unhandled must not run");
+  let recorded_errors = errors.lock().unwrap().clone();
+  assert_eq!(recorded_errors.len(), 1, "expected one supervision Error, got {recorded_errors:?}");
+  assert!(
+    recorded_errors[0].contains("key not found: 9"),
+    "expected 'key not found: 9' in supervision Error, got {:?}",
+    recorded_errors[0]
+  );
+  assert!(!world.system.is_actor_terminated(&child), "Restart must keep the child alive");
+
+  world.advance(Duration::from_millis(200));
+  assert!(world.dead_letters().is_empty(), "timer started before restart must have been cancelled by terminate");
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "cancelled timer must not fire and trigger another restart");
+  assert_eq!(unhandled_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn event_in_unregistered_state_without_state_display_fails_with_type_name() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+
+  let (child, terminated) = spawn_under_parent(
+    &mut world,
+    stopping(),
+    Props::new(|| {
+      let mut fsm: Fsm<MissingState, u32> = Fsm::new();
+      fsm.start_with(MissingState, 0);
+      fsm
+    }),
+  );
+
+  world.send(&child, "go");
+
+  let recorded_errors = errors.lock().unwrap().clone();
+  assert_eq!(recorded_errors.len(), 1, "expected one supervision Error, got {recorded_errors:?}");
+  assert!(
+    recorded_errors[0].contains("key not found: ")
+      && recorded_errors[0].contains(core::any::type_name::<MissingState>()),
+    "expected 'key not found: {}' in supervision Error, got {:?}",
+    core::any::type_name::<MissingState>(),
+    recorded_errors[0]
+  );
+  assert!(world.system.is_actor_terminated(&child), "parent Stop strategy must stop the FSM child");
+  assert_eq!(*terminated.lock().unwrap(), vec![child]);
+}
+
+#[test]
+fn test_fsm_ref_tell_in_unregistered_state_fails_and_restarts_under_guardian() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+  let creations = Arc::new(AtomicUsize::new(0));
+  let unhandled_calls = Arc::new(AtomicUsize::new(0));
+  let creations_for_factory = Arc::clone(&creations);
+  let unhandled_for_factory = Arc::clone(&unhandled_calls);
+
+  let fsm = TestFsmRef::new(&mut world.system, move || {
+    creations_for_factory.fetch_add(1, Ordering::SeqCst);
+    let mut fsm: Fsm<u8, u32> = Fsm::new();
+    fsm.start_with(NOWHERE, 0);
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+      Some(FsmState::stay())
+    });
+    let unhandled = Arc::clone(&unhandled_for_factory);
+    fsm.when_unhandled(move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+      unhandled.fetch_add(1, Ordering::SeqCst);
+      Some(FsmState::goto(1).using(99))
+    });
+    fsm
+  });
+  world.system.run_until_idle();
+
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("go", dead_letters);
+  world.system.run_until_idle();
+
+  assert_eq!(unhandled_calls.load(Ordering::SeqCst), 0, "when_unhandled must not run");
+  let recorded_errors = errors.lock().unwrap().clone();
+  assert_eq!(recorded_errors.len(), 1, "expected one supervision Error, got {recorded_errors:?}");
+  assert!(
+    recorded_errors[0].contains("key not found: 9"),
+    "expected 'key not found: 9' in supervision Error, got {:?}",
+    recorded_errors[0]
+  );
+  assert_eq!(fsm.state_name(), NOWHERE);
+  assert_eq!(fsm.state_data(), 0);
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "guardian default Restart must recreate the FSM");
+}
+
+#[test]
+fn named_timer_firing_in_unregistered_state_fails_to_supervisor() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+  let unhandled_calls = Arc::new(AtomicUsize::new(0));
+  let unhandled_for_factory = Arc::clone(&unhandled_calls);
+
+  let (child, terminated) = spawn_under_parent(
+    &mut world,
+    stopping(),
+    Props::new(move || {
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(NOWHERE, 0);
+      fsm.with_state_display();
+      fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+        Some(FsmState::stay())
+      });
+      let unhandled = Arc::clone(&unhandled_for_factory);
+      fsm.when_unhandled(move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+        unhandled.fetch_add(1, Ordering::SeqCst);
+        Some(FsmState::goto(1))
+      });
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  child.tell(
+    FsmControl::<u8, u32>::StartTimer {
+      sequence: 1,
+      name: "t".to_string(),
+      kind: FsmTimerKind::Single,
+      message: Message::new("tick-t"),
+      delay: Duration::from_millis(100),
+    },
+    world.tester.clone(),
+  );
+  child.tell(
+    FsmControl::<u8, u32>::StartTimer {
+      sequence: 2,
+      name: "keep".to_string(),
+      kind: FsmTimerKind::Single,
+      message: Message::new("tick-keep"),
+      delay: Duration::from_millis(500),
+    },
+    world.tester.clone(),
+  );
+  world.system.run_until_idle();
+
+  world.advance(Duration::from_millis(100));
+
+  assert_eq!(unhandled_calls.load(Ordering::SeqCst), 0, "when_unhandled must not run on timer firing");
+  let recorded_errors = errors.lock().unwrap().clone();
+  assert_eq!(recorded_errors.len(), 1, "expected one supervision Error, got {recorded_errors:?}");
+  assert!(
+    recorded_errors[0].contains("key not found: 9"),
+    "expected 'key not found: 9' in supervision Error, got {:?}",
+    recorded_errors[0]
+  );
+  assert!(world.system.is_actor_terminated(&child), "parent Stop strategy must stop the FSM child");
+  assert_eq!(*terminated.lock().unwrap(), vec![child]);
+  assert!(world.dead_letters().is_empty(), "single timer 't' was consumed before failing");
+
+  world.advance(Duration::from_millis(500));
+
+  assert_eq!(unhandled_calls.load(Ordering::SeqCst), 0);
+  assert_eq!(errors.lock().unwrap().len(), 1, "consumed timer 't' must not refire");
+  assert_eq!(
+    world.dead_letters(),
+    vec![DEAD_LETTERS_NAME],
+    "only 'keep' should fire into dead letters because initialize() recorded the stop reason"
+  );
+}
+
+#[test]
+fn subscribe_transition_callback_in_unregistered_state_still_replies_current_state() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+  let creations = Arc::new(AtomicUsize::new(0));
+  let creations_for_factory = Arc::clone(&creations);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    SupervisorStrategy::one_for_one(3),
+    Props::new(move || {
+      creations_for_factory.fetch_add(1, Ordering::SeqCst);
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(NOWHERE, 0);
+      fsm.with_state_display();
+      fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+        Some(FsmState::stay())
+      });
+      fsm
+    }),
+  );
+
+  let received = Arc::new(Mutex::new(Vec::<CurrentState<u8>>::new()));
+  let sink = Arc::clone(&received);
+  let listener = world.system.function_ref("listener", move |_: &ActorRef, message: Message| {
+    if let Some(current) = message.downcast_ref::<CurrentState<u8>>() {
+      sink.lock().unwrap().push(current.clone());
+    }
+  });
+
+  child.tell(SubscribeTransitionCallBack(listener), world.tester.clone());
+  world.system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec![CurrentState { fsm: child.clone(), state: NOWHERE }]);
+  assert!(errors.lock().unwrap().is_empty());
+  assert_eq!(creations.load(Ordering::SeqCst), 1);
+  assert!(!world.system.is_actor_terminated(&child));
+}
+
+#[test]
+fn when_unhandled_still_handles_events_in_registered_state() {
+  // With `when_unhandled` registered: falls back to `when_unhandled` and transitions.
+  let mut world = World::new();
+  let (warnings, errors) = subscribe_log_events(&mut world);
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, u32> = Fsm::new();
+    fsm.start_with(1, 0);
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| None);
+    fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+      Some(FsmState::stay())
+    });
+    fsm.when_unhandled(|_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| {
+      Some(FsmState::goto(2).using(42))
+    });
+    fsm
+  });
+  world.system.run_until_idle();
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("unhandled", dead_letters);
+  world.system.run_until_idle();
+
+  assert_eq!(fsm.state_name(), 2);
+  assert_eq!(fsm.state_data(), 42);
+  assert!(warnings.lock().unwrap().is_empty());
+  assert!(errors.lock().unwrap().is_empty());
+
+  // Without `when_unhandled`: publishes a Warning and stays in state 1.
+  let mut world = World::new();
+  let (warnings, errors) = subscribe_log_events(&mut world);
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, u32> = Fsm::new();
+    fsm.start_with(1, 0);
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &u32| None);
+    fsm
+  });
+  world.system.run_until_idle();
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("unhandled", dead_letters);
+  world.system.run_until_idle();
+
+  assert_eq!(fsm.state_name(), 1);
+  assert_eq!(fsm.state_data(), 0);
+  let recorded_warnings = warnings.lock().unwrap().clone();
+  assert_eq!(recorded_warnings.len(), 1, "expected one unhandled Warning, got {recorded_warnings:?}");
+  assert!(
+    recorded_warnings[0].contains("unhandled event") && recorded_warnings[0].contains("in state 1"),
+    "unexpected warning text: {:?}",
+    recorded_warnings[0]
+  );
+  assert!(errors.lock().unwrap().is_empty());
 }

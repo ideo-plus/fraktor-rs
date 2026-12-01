@@ -48,7 +48,9 @@ enum EventFilterText {
 /// number of occurrences the test expects, and its `intercept` mutes the
 /// matching events while the test body runs. The port keeps those parts:
 /// the level, for an error the cause, the source compared whole, one
-/// text restriction, and the expected count, which defaults to one.
+/// text restriction, and the expected count, which defaults to
+/// `usize::MAX` and so is not checked; [`with_occurrences`](Self::with_occurrences)
+/// narrows it to an exact count.
 #[derive(Clone, Debug)]
 pub struct EventFilter {
   level: LogLevel,
@@ -69,7 +71,7 @@ impl EventFilter {
       cause_name: Some(Error::NO_CAUSE_NAME.to_string()),
       source: None,
       text: EventFilterText::Any,
-      occurrences: 1,
+      occurrences: usize::MAX,
     }
   }
 
@@ -77,14 +79,20 @@ impl EventFilter {
   ///
   /// Mirrors `EventFilter.warning()`.
   pub fn warning() -> Self {
-    Self { level: LogLevel::Warning, cause_name: None, source: None, text: EventFilterText::Any, occurrences: 1 }
+    Self {
+      level: LogLevel::Warning,
+      cause_name: None,
+      source: None,
+      text: EventFilterText::Any,
+      occurrences: usize::MAX,
+    }
   }
 
   /// Creates the filter for info events.
   ///
   /// Mirrors `EventFilter.info()`.
   pub fn info() -> Self {
-    Self { level: LogLevel::Info, cause_name: None, source: None, text: EventFilterText::Any, occurrences: 1 }
+    Self { level: LogLevel::Info, cause_name: None, source: None, text: EventFilterText::Any, occurrences: usize::MAX }
   }
 
   /// Creates the error filter narrowed to the cause whose class name is
@@ -98,13 +106,31 @@ impl EventFilter {
       cause_name: Some(cause_name.to_string()),
       source: None,
       text: EventFilterText::Any,
-      occurrences: 1,
+      occurrences: usize::MAX,
     }
   }
 
   /// Returns how many matching events this filter expects.
+  ///
+  /// `usize::MAX` means the count is not checked, which is the default;
+  /// [`with_occurrences`](Self::with_occurrences) narrows it to an exact count.
   pub fn occurrences(&self) -> usize {
     self.occurrences
+  }
+
+  /// Fails when `matched` differs from this filter's expected count.
+  ///
+  /// A count of `usize::MAX` stands for Pekko's `Int.MaxValue`, which
+  /// leaves the number of matching events unasserted; any other count
+  /// must equal `matched` exactly.
+  pub(crate) fn assert_matched(&self, matched: usize) {
+    if self.occurrences != usize::MAX {
+      assert_eq!(
+        matched, self.occurrences,
+        "expected {} event(s) matching {self:?} but found {matched}",
+        self.occurrences
+      );
+    }
   }
 }
 
@@ -203,8 +229,9 @@ impl EventFilter {
   /// Returns this filter expecting `occurrences` matching events.
   ///
   /// Mirrors the `occurrences` argument of Pekko's event filters. The
-  /// port's default is one, which the existing `intercept` call sites
-  /// already rely on.
+  /// port's default is `usize::MAX`, which makes `intercept` check no
+  /// count; passing a finite value here makes `intercept` require that
+  /// exact number.
   pub fn with_occurrences(mut self, occurrences: usize) -> Self {
     self.occurrences = occurrences;
     self
