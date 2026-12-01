@@ -1598,3 +1598,270 @@ fn when_unhandled_still_handles_events_in_registered_state() {
   );
   assert!(errors.lock().unwrap().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// #424: `StateTimeout` mark matches by generation alone (Pekko FSM.scala:818-821),
+// while named timer marks keep `instance_id` (`owner eq this`) matching (:822-823).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn issue424_stale_state_timeout_after_restart_is_accepted_when_generation_matches_one() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let bump_seen = Arc::new(AtomicUsize::new(0));
+  let state_timeouts = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let bump_for_factory = Arc::clone(&bump_seen);
+  let timeouts_for_factory = Arc::clone(&state_timeouts);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      let instance = creations_for_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      let bump_in_one = Arc::clone(&bump_for_factory);
+      let timeouts_in_one = Arc::clone(&timeouts_for_factory);
+      fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_one.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        match event.downcast_ref::<&'static str>().copied() {
+          | Some("arm") => {
+            // Queue "boom" and "bump" before returning so that the Duration::ZERO
+            // StateTimeout(inst=1, gen=1) lands behind them in the mailbox:
+            // [ "boom", "bump", StateTimeout(inst=1, gen=1) ].
+            let self_ref = context.self_ref();
+            self_ref.tell("boom", self_ref.clone());
+            self_ref.tell("bump", self_ref.clone());
+            Some(FsmState::goto(2).for_max(FsmTimeout::After(Duration::ZERO)))
+          },
+          | Some("bump") => {
+            if instance >= 2 {
+              bump_in_one.fetch_add(1, Ordering::SeqCst);
+            }
+            // Advances the restarted instance's generation 0 -> 1 without arming a state timer.
+            Some(FsmState::stay())
+          },
+          | _ => Some(FsmState::stay()),
+        }
+      });
+
+      let timeouts_in_two = Arc::clone(&timeouts_for_factory);
+      fsm.when(2, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_two.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        if event.downcast_ref::<&'static str>() == Some(&"boom") {
+          panic!("trigger restart while StateTimeout(gen=1) is queued");
+        }
+        Some(FsmState::stay())
+      });
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "arm");
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(bump_seen.load(Ordering::SeqCst), 1, "restarted instance must have processed bump (gen 0 -> 1)");
+  assert_eq!(
+    state_timeouts.load(Ordering::SeqCst),
+    1,
+    "queued StateTimeout(gen=1) from prior instance must be accepted when restarted instance has gen == 1"
+  );
+}
+
+#[test]
+fn issue424_stale_state_timeout_after_restart_is_accepted_when_generation_matches_zero() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let state_timeouts = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let timeouts_for_factory = Arc::clone(&state_timeouts);
+
+  let (_child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      let instance = creations_for_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      if instance == 1 {
+        fsm.on_transition(|context: &mut ActorContext<'_>, _from: &u8, _to: &u8| {
+          // Runs during initialize() before the initial state timeout is armed,
+          // so mailbox order is [ "boom", StateTimeout(inst=1, gen=0) ].
+          let self_ref = context.self_ref();
+          self_ref.tell("boom", self_ref.clone());
+        });
+      }
+
+      let timeouts_in_one = Arc::clone(&timeouts_for_factory);
+      let default_timeout = if instance == 1 { Some(Duration::ZERO) } else { None };
+      fsm.when_with_state_timeout(
+        1,
+        default_timeout,
+        move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+          if event.is::<StateTimeout>() {
+            timeouts_in_one.fetch_add(1, Ordering::SeqCst);
+            return Some(FsmState::stay());
+          }
+          if event.downcast_ref::<&'static str>() == Some(&"boom") {
+            panic!("trigger restart while StateTimeout(gen=0) is queued");
+          }
+          Some(FsmState::stay())
+        },
+      );
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(
+    state_timeouts.load(Ordering::SeqCst),
+    1,
+    "queued StateTimeout(gen=0) from prior instance must be accepted by restarted instance at initial gen == 0"
+  );
+}
+
+#[test]
+fn issue424_stale_state_timeout_after_restart_is_dropped_when_generation_differs() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let state_timeouts = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let timeouts_for_factory = Arc::clone(&state_timeouts);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      creations_for_factory.fetch_add(1, Ordering::SeqCst);
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      let timeouts_in_one = Arc::clone(&timeouts_for_factory);
+      fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_one.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        if event.downcast_ref::<&'static str>() == Some(&"arm") {
+          // Mailbox order: [ "boom", StateTimeout(inst=1, gen=1) ].
+          let self_ref = context.self_ref();
+          self_ref.tell("boom", self_ref.clone());
+          return Some(FsmState::goto(2).for_max(FsmTimeout::After(Duration::ZERO)));
+        }
+        Some(FsmState::stay())
+      });
+
+      let timeouts_in_two = Arc::clone(&timeouts_for_factory);
+      fsm.when(2, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_two.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        if event.downcast_ref::<&'static str>() == Some(&"boom") {
+          panic!("trigger restart while StateTimeout(gen=1) is queued");
+        }
+        Some(FsmState::stay())
+      });
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "arm");
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(
+    state_timeouts.load(Ordering::SeqCst),
+    0,
+    "queued StateTimeout(gen=1) must be dropped when restarted instance is at gen == 0"
+  );
+}
+
+#[test]
+fn issue424_stale_named_timer_after_restart_is_still_dropped_despite_matching_name_and_generation() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let ticks = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let ticks_for_factory = Arc::clone(&ticks);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      let instance = creations_for_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      if instance == 2 {
+        // Register the same timer name "t" (gen = 1) on the restarted instance
+        // before the queued Named(inst=1, name="t", gen=1) mark is processed.
+        fsm.on_transition_with_view(|_context: &mut ActorContext<'_>, view: &FsmView<u8>, _from: &u8, _to: &u8| {
+          view.start_single_timer("t", Message::new("new-tick"), Duration::from_secs(60));
+        });
+      }
+
+      let ticks_in_one = Arc::clone(&ticks_for_factory);
+      fsm.when(1, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+        match event.downcast_ref::<&'static str>().copied() {
+          | Some("arm") => {
+            // Queue "boom" before the handler returns so that the flushed
+            // Duration::ZERO Named(inst=1, name="t", gen=1) lands behind it:
+            // [ "boom", Named(inst=1, name="t", gen=1) ].
+            view.start_single_timer("t", Message::new("old-tick"), Duration::ZERO);
+            let self_ref = context.self_ref();
+            self_ref.tell("boom", self_ref.clone());
+            Some(FsmState::stay())
+          },
+          | Some("boom") => panic!("trigger restart while Named(name=\"t\", gen=1) is queued"),
+          | Some("old-tick") => {
+            ticks_in_one.fetch_add(1, Ordering::SeqCst);
+            Some(FsmState::stay())
+          },
+          | Some("new-tick") => {
+            ticks_in_one.fetch_add(10, Ordering::SeqCst);
+            Some(FsmState::stay())
+          },
+          | _ => Some(FsmState::stay()),
+        }
+      });
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "arm");
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(
+    ticks.load(Ordering::SeqCst),
+    0,
+    "queued Named(inst=1, name=\"t\", gen=1) must be dropped by restarted instance despite matching name and gen"
+  );
+
+  world.advance(Duration::from_secs(60));
+  assert_eq!(
+    ticks.load(Ordering::SeqCst),
+    10,
+    "restarted instance's own timer \"t\" (gen=1) must remain active and fire once"
+  );
+}

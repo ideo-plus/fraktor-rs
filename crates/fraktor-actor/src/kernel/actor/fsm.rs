@@ -999,10 +999,7 @@ where
           self.cancel_state_timer_with_context(context);
           self.offer_event(context, &timer_message, false);
         },
-        | FsmTimerMark::StateTimeout { instance_id, generation } => {
-          if instance_id != self.instance_id {
-            return;
-          }
+        | FsmTimerMark::StateTimeout { generation, .. } => {
           if self.state_generation != generation {
             return;
           }
