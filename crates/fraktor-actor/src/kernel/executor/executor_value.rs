@@ -1000,10 +1000,15 @@ impl Executor {
       #[cfg(feature = "test-support")]
       sync_frame_stopped: false,
     };
+    let tree = Arc::new(ActorTree::new(&SpinLockFactory));
+    tree.insert_guardian(None, None, root_guardian.clone());
+    tree.insert_guardian(Some(&root), Some(String::from("user")), user_guardian.clone());
+    tree.insert_guardian(Some(&root), Some(String::from("system")), system_guardian.clone());
+    tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
       boundary,
       manual,
-      tree: Arc::new(ActorTree::new(&SpinLockFactory)),
+      tree,
       arrivals,
       root,
       event_sink: Arc::new(spin::Mutex::new(None)),
@@ -1484,7 +1489,13 @@ impl SharedTables {
   /// (which carries envelopes addressed to it), so it never borrows the
   /// executor when it sends.
   pub(crate) fn actor_selection(&self, path: ActorPath) -> ActorSelection {
-    ActorSelection::new(self.boundary.clone(), self.dead_letters.as_ref().clone(), path, Arc::downgrade(&self.tree))
+    ActorSelection::new(
+      self.boundary.clone(),
+      self.dead_letters.as_ref().clone(),
+      self.root_guardian.clone(),
+      path,
+      Arc::downgrade(&self.tree),
+    )
   }
 
   /// Starts the dead letter listener with `settings` and returns its
@@ -5004,22 +5015,13 @@ impl SharedTables {
     assert!(!self.is_terminated(), "{TERMINATED_MESSAGE}");
   }
 
-  /// Delivers the message a selection envelope carries, resolving its path now.
-  fn deliver_selection(&self, path: &ActorPath, message: Message, sender: ActorRef) {
-    if let Some(target) = self.inner.with(|s| s.function_refs.iter().find(|r| r.has_path(path)).cloned()) {
-      self.send(sender, &target, message);
+  /// Routes an unresolved selection envelope through the dead letter rules.
+  fn deliver_selection(&self, selection: ActorSelectionMessage) {
+    if selection.wildcard_fan_out() {
       return;
     }
-    if let Some(guardian) = self.guardian_for_path(path) {
-      if self.handle_guardian_message(&guardian, message.clone(), sender.clone()) {
-        return;
-      }
-      let dead_letters = self.dead_letters.as_ref().clone();
-      self.publish_unhandled(message, dead_letters, guardian);
-      return;
-    }
-    let empty = next_actor_ref(path.clone(), self.boundary.clone());
-    self.dead_letters_shared.route_unresolved(message, sender, empty);
+    let empty = next_actor_ref(selection.unresolved_path(), self.boundary.clone());
+    self.dead_letters_shared.route_unresolved(selection.message().clone(), selection.sender().clone(), empty);
   }
 
   /// Returns whether `target` can still be watched for its end.
@@ -5145,8 +5147,7 @@ impl SharedTables {
       return self.take_unsubscriber_notice(recipient, message, sender);
     }
     if let Some(selection) = message.downcast_ref::<ActorSelectionMessage>() {
-      let selection = selection.clone();
-      self.deliver_selection(selection.path(), selection.message().clone(), selection.sender().clone());
+      self.deliver_selection(selection.clone());
       return true;
     }
     if let Some(mailbox) = self.mailbox_of(&recipient).filter(|mailbox| mailbox.has_cell()) {

@@ -63,6 +63,26 @@ impl ActorTree {
     Self { state: LockCell::new(locks.new_lock(), ActorTreeState::default()) }
   }
 
+  /// Records a guardian handle in exact path lookup and, when `parent_path`
+  /// and `name` are given, as a child entry under its parent so selection
+  /// traversal can descend from the root guardian.
+  pub(crate) fn insert_guardian(&self, parent_path: Option<&ActorPath>, name: Option<String>, guardian: ActorRef) {
+    let full_key = guardian.path().to_string();
+    let parent_entry = parent_path.zip(name).map(|(path, label)| (path.to_string(), label));
+    let replaced = self.state.with(|state| {
+      let replaced = state.by_path.insert(full_key, guardian.clone());
+      if let Some((parent_key, label)) = parent_entry {
+        state.children.entry(parent_key).or_default().push(TreeChild {
+          name: label,
+          actor: guardian,
+          kind: ChildKind::Cell,
+        });
+      }
+      replaced
+    });
+    drop(replaced);
+  }
+
   /// Records a cell-backed child under its path and under `parent_path`.
   pub(crate) fn insert_cell(&self, parent_path: &ActorPath, name: String, actor: ActorRef) {
     let full_key = actor.path().to_string();
@@ -162,10 +182,29 @@ impl ActorTree {
     drop(removed);
   }
 
-  /// Returns the live cell actor at `path`.
-  pub(crate) fn find(&self, path: &ActorPath) -> Option<ActorRef> {
-    let key = path.to_string();
-    self.state.with(|state| state.by_path.get(&key).cloned())
+  /// Returns the parent of `actor` in this tree, checking exact path lookup
+  /// first and falling back to the grandparent's child table (for terminating
+  /// cells or function reference parents).
+  pub(crate) fn parent_of(&self, actor: &ActorRef) -> Option<ActorRef> {
+    let parent_path = actor.path().parent();
+    let parent_key = parent_path.to_string();
+    let grandparent_key = parent_path.parent().to_string();
+    let parent_name = parent_path.name();
+    self.state.with(|state| {
+      if let Some(parent) = state.by_path.get(&parent_key) {
+        return Some(parent.clone());
+      }
+      state
+        .children
+        .get(&grandparent_key)
+        .and_then(|list| {
+          list
+            .iter()
+            .find(|entry| entry.kind == ChildKind::Cell && entry.name == parent_name)
+            .or_else(|| list.iter().find(|entry| entry.kind == ChildKind::FunctionRef && entry.name == parent_name))
+        })
+        .map(|entry| entry.actor.clone())
+    })
   }
 
   /// Returns the cell child of `parent_path` named `name`, if any.
@@ -182,7 +221,6 @@ impl ActorTree {
 
   /// Returns the child of `parent_path` named `name`, matching a cell child
   /// first and falling back to a function reference (Pekko's `getSingleChild`).
-  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn get_single_child(&self, parent_path: &ActorPath, name: &str) -> Option<ActorRef> {
     let parent_key = parent_path.to_string();
     self.state.with(|state| {
