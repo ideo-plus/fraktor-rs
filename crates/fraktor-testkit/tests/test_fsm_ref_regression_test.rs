@@ -174,12 +174,9 @@ const I64_MAX_NANOS: Duration = Duration::from_nanos(i64::MAX as u64);
 /// The state with no state function.
 const NOWHERE: u8 = 9;
 
-// #388: Pekko's message has no prefix. The port puts one in front of it.
-fn too_far(prefix: &str) -> String {
-  format!(
-    "{prefix}: Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] \
-     seconds"
-  )
+fn too_far() -> String {
+  "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds"
+    .to_string()
 }
 
 fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -460,7 +457,7 @@ fn a_restarted_machine_reads_its_state_timer_as_inactive() {
 fn set_state_over_the_limit_panics_in_the_caller_after_the_transition() {
   let mut world = ClockWorld::new();
   let panic = world.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER)));
-  assert_eq!(panic, Some(too_far("FSM state timeout")));
+  assert_eq!(panic, Some(too_far()));
 
   world.settle();
   assert_eq!(world.fsm.state_name(), 2);
@@ -514,7 +511,7 @@ fn restarting_a_timer_over_the_limit_cancels_the_old_one_and_panics_in_the_calle
   world.settle();
 
   let panic = world.panic_of(|fsm| fsm.start_single_timer("x", Message::new("tick-x2"), OVER));
-  assert_eq!(panic, Some(too_far("FSM timer x")));
+  assert_eq!(panic, Some(too_far()));
 
   world.settle();
   assert!(world.fsm.is_timer_active("x"), "the entry of x left the table");
@@ -682,8 +679,6 @@ fn a_function_reference_reads_the_machine() {
 }
 
 // TestFSMRef.scala:71 and FSM.scala:886-912: setState transitions before scheduling.
-// The `FSM state timeout: ` prefix expected of the panic over the limit is the
-// port's own (#388).
 fn caller_panic(call: impl FnOnce()) -> String {
   panic_text(catch_unwind(AssertUnwindSafe(call)).expect_err("expected a panic on the calling thread"))
 }
@@ -698,7 +693,7 @@ fn timeout_limit_uses_state_from_the_preceding_set_state() {
     machine
   });
   fsm.set_state(Some(1), None, None);
-  assert_eq!(caller_panic(|| fsm.set_state(None, None, Some(OVER))), too_far("FSM state timeout"));
+  assert_eq!(caller_panic(|| fsm.set_state(None, None, Some(OVER))), too_far());
   assert_eq!(fsm.state_name(), 1);
   assert!(!fsm.is_state_timer_active());
 }
@@ -969,7 +964,7 @@ fn synchronous_state_timeout_keeps_both_explicit_deadlines() {
 fn synchronous_over_limit_keeps_the_old_deadline() {
   let mut w = ClockWorld::new();
   w.fsm.set_state(Some(1), None, Some(Duration::from_millis(50)));
-  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far("FSM state timeout")));
+  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far()));
   assert_eq!(w.deadline_samples(), [7, 8, 8, 8]);
 }
 
@@ -1093,12 +1088,16 @@ fn check_over_limit_default(default: Duration, expected: String) {
 
 #[test]
 fn default_one_nanosecond_over_the_limit_reports_after_transition() {
-  check_over_limit_default(OVER, too_far("FSM state timeout"));
+  check_over_limit_default(OVER, too_far());
 }
 
 #[test]
 fn registered_max_finite_duration_is_an_over_limit_default() {
-  check_over_limit_default(I64_MAX_NANOS, "FSM state timeout: Task scheduled with [9223372036] seconds delay, which is too far in future, maximum delay is [21474835] seconds".to_owned());
+  check_over_limit_default(
+    I64_MAX_NANOS,
+    "Task scheduled with [9223372036] seconds delay, which is too far in future, maximum delay is [21474835] seconds"
+      .to_owned(),
+  );
 }
 
 #[test]
@@ -1107,7 +1106,7 @@ fn explicit_timeout_takes_precedence_over_the_default_in_both_directions() {
   w.fsm.set_state(Some(2), Some(7), Some(Duration::from_millis(50)));
   assert_eq!(w.deadline_samples(), [7, 8, 8, 8]);
   let mut w = ClockWorld::with_default(Some(Duration::from_millis(50)));
-  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far("FSM state timeout")));
+  assert_eq!(w.panic_of(|fsm| fsm.set_state(Some(2), Some(7), Some(OVER))), Some(too_far()));
   assert_eq!(w.deadline_samples(), [7; 4]);
 }
 
@@ -1237,7 +1236,7 @@ fn stopping_only_the_child_keeps_the_over_limit_result() {
     let child = spawn_child(ctx);
     ctx.stop(&child);
   });
-  assert_eq!(result, too_far("FSM state timeout"));
+  assert_eq!(result, too_far());
 }
 
 #[test]
