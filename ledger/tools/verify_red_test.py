@@ -298,6 +298,8 @@ def make_scenario(root: Path, *, nodes_yaml: str, cargo_body: str, passed: int,
     - 直前応答ファイル（node/crate/test_file の 3 行）
     """
     write(root / "ledger" / "nodes.yaml", nodes_yaml)
+    if not (root / TEST_FILE).exists():
+        write(root / TEST_FILE, "\n")
     bindir = install_cargo(root, cargo_body, passed)
 
     original_root = root / "pekko"
@@ -559,6 +561,7 @@ def test_mark_red_only_touches_status_line():
     """mark_red は status 行だけを置換し、cases などの他キーを書き換えない。"""
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
+        write(root / TEST_FILE, "".join(f"#[test]\nfn case_{i}() {{}}\n" for i in range(3)))
         nodes_yaml = ledger_yaml([case_block(NODE_ID, 3, 3, 3)])
         scenario = make_scenario(
             root,
@@ -836,6 +839,8 @@ def _run_record_already_green(root: Path, *, current_source: bool = True, prepar
     変更してから記録させるテスト用）。original_root を渡すと PEKKO_ORIGINAL_ROOT にする。
     """
     env = {k: v for k, v in os.environ.items() if k != "PEKKO_ORIGINAL_ROOT"}
+    if not (root / TEST_FILE).exists():
+        write(root / TEST_FILE, "\n")
     if prepare:
         baseline = prepare_baseline_source(root, current=current_source)
         env["PEKKO_BASELINE_FILE"] = str(baseline)
@@ -933,6 +938,8 @@ NO_YAML_LAUNCH = (
 def _record_both_ways(root: Path) -> dict[str, tuple[dict, str]]:
     """同じ台帳で、PyYAML のある起動（CI 相当）と無い起動（TAKT 相当）の record_already_green を走らせる。"""
     original = (root / "ledger" / "nodes.yaml").read_text(encoding="utf-8")
+    if not (root / TEST_FILE).exists():
+        write(root / TEST_FILE, "\n")
     baseline = prepare_baseline_source(root, current=True)
     _stamp_provenance(root, baseline)
     result_json = (root / ".takt" / "already-green-result.json").read_text(encoding="utf-8")
@@ -2303,6 +2310,103 @@ def test_workflow_aborts_on_ledger_rejection():
     assert not failures, failures
 
 
+def test_recorder_without_yaml_rejects_column0_alias_and_broken_ledger():
+    """#463 B1: PyYAML 無し起動の record_already_green は 0 桁目継続値・alias・壊れた台帳を拒否する。"""
+    mutations = {
+        "column0_continuation": lambda text: text.replace(
+            "  rust:\n",
+            "  note: \"line1\ncolumn0_continuation\"\n  rust:\n"
+            "    tests_not_counted:\n      - test: one\n        kind: auxiliary\n        reason: '#225'\n",
+            1,
+        ),
+        "yaml_alias": lambda text: text.replace(
+            "- id: S.scala\n",
+            "- id: S.scala\n  anchor: &a []\n  alias: *a\n",
+            1,
+        ),
+        "broken_yaml": lambda text: text + "broken: [\n",
+    }
+    for label, mutate in mutations.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenario = _plain_workspace(root)
+            _verify_already_green(scenario)
+            ledger = root / "ledger/nodes.yaml"
+            mutated = mutate(ledger.read_text(encoding="utf-8"))
+            write(ledger, mutated)
+            before = ledger.read_bytes()
+            proc = subprocess.run(
+                [sys.executable, "-c", NO_YAML_LAUNCH, str(RECORD_ALREADY_GREEN)],
+                cwd=root, env=scenario["env"], text=True, capture_output=True, check=True,
+            )
+            result = json.loads(proc.stdout)
+            assert result["recorded"] is False and result.get("ledger_rejected") is True, (label, result)
+            assert ledger.read_bytes() == before, label
+
+
+def test_verify_red_without_yaml_rejects_broken_ledger_and_alias():
+    """#463 B1/M4c: PyYAML 無し起動の verify_red も壊れた台帳・alias を ledger_rejected にする。"""
+    mutations = {
+        "broken_yaml": lambda text: text + "broken: [\n",
+        "yaml_alias": lambda text: text.replace(
+            "- id: S.scala\n",
+            "- id: S.scala\n  anchor: &a []\n  alias: *a\n",
+            1,
+        ),
+    }
+    for label, mutate in mutations.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scenario = _plain_workspace(root)
+            ledger = root / "ledger/nodes.yaml"
+            write(ledger, mutate(ledger.read_text(encoding="utf-8")))
+            env = dict(scenario["env"], PYTHONPATH=str(TOOLS))
+            proc = subprocess.run(
+                [sys.executable, "-c", NO_YAML_LAUNCH, str(VERIFY_RED)],
+                cwd=root, env=env, text=True, capture_output=True, check=False,
+            )
+            assert proc.returncode == 0, (label, proc.returncode, proc.stdout, proc.stderr)
+            result = json.loads(proc.stdout)
+            assert result["classification"] == "ledger_rejected", (label, result)
+
+
+def test_verify_red_and_recorder_reject_target_lineage_violation():
+    """#463 A7: 対象ノードの lineage 違反を verify_red と record_already_green の入口で拒否する。"""
+    from outside_cases_test_fixture import MAIN
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        _verify_already_green(scenario)
+        data = ledger_doc(root)
+        data["nodes"][0]["cases"]["carried"] = [{
+            "name": "one", "from": "Old.scala", "source": "S.scala L1",
+            "rust_test": MAIN, "verified_against": BASELINE_TAG, "evidence": "1 passed",
+        }]
+        # retired.successor points to Other.scala instead of S.scala -> lineage violation
+        data["retired"] = [{
+            "id": "Old.scala", "cases": {"ported": 1},
+            "retired": {"at": "2026-11-20", "reason": "moved", "successor": "Other.scala"},
+        }]
+        _save_nodes(root, data)
+        _assert_record_rejected(root)
+        result = run_verify_red(scenario)
+        assert result["classification"] == "ledger_rejected", result
+
+
+def test_verify_red_ignores_unrelated_retired_lineage_problem():
+    """#463 M1 guard: 無関係な retired の不完全行があっても、対象ノードに違反が無ければ通過する。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        scenario = _plain_workspace(root)
+        data = ledger_doc(root)
+        data["retired"] = [{
+            "id": "old/Unrelated.scala", "cases": {"ported": 1},
+            "retired": {"at": "2026-11-20", "reason": "moved", "successor": "missing.scala"},
+        }]
+        _save_nodes(root, data)
+        _verify_already_green(scenario)
+
+
 def test_outside_cases():
     from outside_cases_test_fixture import check_outside_cases
     check_outside_cases("verify_red")
@@ -2312,6 +2416,10 @@ def main() -> int:
     tests = [
         test_outside_cases,
         test_recorder_without_yaml_ignores_other_rows_exceptions,
+        test_recorder_without_yaml_rejects_column0_alias_and_broken_ledger,
+        test_verify_red_without_yaml_rejects_broken_ledger_and_alias,
+        test_verify_red_and_recorder_reject_target_lineage_violation,
+        test_verify_red_ignores_unrelated_retired_lineage_problem,
         test_workflow_installs_pyyaml_for_recorder,
         test_recorder_rejects_added_tests_not_counted,
         test_recorder_rejects_added_cases_outside_test_file,

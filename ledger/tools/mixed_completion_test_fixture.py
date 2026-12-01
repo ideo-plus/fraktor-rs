@@ -139,6 +139,15 @@ class AlreadyGreenAndRedCandidates(CompletionTest):
         env = dict(workspace.env, RUST_TEST_THREADS="1")
         self.assert_ordinary_failure(workspace.verify_green(self, *RESPONSE, env=env))
 
+    def test_should_panic_test_counts_as_passing_evidence(self):
+        """#463 C2: #[should_panic] テストの `- should panic ... ok` を成功証拠として数える。"""
+        panic_main = (
+            rust_tests("one")
+            + '// "two"\n#[test]\n#[should_panic]\nfn two() {\n    panic!("expected");\n}\n'
+        )
+        workspace = self.developed_red(panic_main)
+        self.assert_completed(workspace, workspace.verify_green(self, *RESPONSE), (3, 2, 2))
+
 
 # §5 行 9 の正例。原典 4 件、主 2 件（うち carried 1 件）、excluded 1 件、not_built 1 件。
 STORED = counts(4, 2, 2)
@@ -206,6 +215,25 @@ class CarriedExcludedAndNotBuilt(CompletionTest):
         workspace = self.row_nine("red", PARTIAL, carried_names=("one", " one "))
         self.assert_rejected(workspace.verify_green(self, *RESPONSE), "carried")
 
+    def test_two_carried_entries_resolving_to_same_test_are_rejected(self):
+        """#463 C1/M2: 2 つの carried が同一 (resolved_file, test) に解決される場合は ledger_rejected=True。"""
+        origin = retired()
+        origin["cases"]["ported"] = 2
+        node = row(
+            "red", PARTIAL,
+            excluded=[excluded("four")],
+            carried=[carried("one", CARRIED_FILE), carried("one_alias", CARRIED_FILE)],
+        )
+        tests = {
+            MAIN: rust_tests("two"),
+            CARRIED_FILE: '// "one"\n#[test]\nfn one_alias() {}\n',
+        }
+        workspace = self.workspace(
+            nodes=[node], tests=tests, retired_rows=[origin],
+            originals={NODE: scala("one", "one_alias", "two", "four")},
+        )
+        self.assert_rejected(workspace.verify_green(self, *RESPONSE), "carried")
+
 
 def without(record, key):
     return {name: value for name, value in record.items() if name != key}
@@ -255,6 +283,17 @@ class BrokenCompletion(CompletionTest):
         workspace = self.workspace(nodes=[node], tests={MAIN: rust_tests("one", "two")},
                                    originals={NODE: scala(*FOUR)}, retired_rows=[retired()])
         self.assert_rejected(workspace.verify_green(self, *RESPONSE), "passing")
+
+    def test_red_candidate_with_negative_stored_counts_is_rejected(self):
+        """#463 C3: 完了候補行の保存済み負数（ported/passing）を静的検査で拒否する。"""
+        for label, recorded in (("ported", counts(3, -1, None)), ("passing", counts(3, None, -1))):
+            with self.subTest(field=label):
+                node = row("red", recorded, not_built=[not_built("three")])
+                workspace = self.workspace(
+                    nodes=[node], tests={MAIN: rust_tests("one", "two")},
+                    originals={NODE: scala("one", "two", "three")},
+                )
+                self.assert_rejected(workspace.verify_green(self, *RESPONSE), "negative")
 
 
 def _add_broken_input_tests():
@@ -338,6 +377,17 @@ class OriginalAndScope(CompletionTest):
         result = workspace.verify_green(self, "--crate", "c")
         self.assertIs(result["all_pass"], True, result)
         self.assertIs(result.get("ledger_rejected"), False, result)
+
+    def test_non_list_excluded_or_not_built_on_plain_row_is_rejected(self):
+        """#463 C4: 非混在・非 green 行でも excluded/not_built が配列でないときは静的に拒否する。"""
+        for field, bad_value in (("excluded", "bad"), ("not_built", 1)):
+            with self.subTest(field=field):
+                node = row("unported", counts(2, 2, 2), **{field: bad_value})
+                workspace = self.workspace(
+                    nodes=[node], tests={MAIN: rust_tests("one", "two")},
+                    originals={NODE: scala("one", "two")},
+                )
+                self.assert_rejected(workspace.verify_green(self, *RESPONSE), field)
 
 
 def check_mixed_completion():
