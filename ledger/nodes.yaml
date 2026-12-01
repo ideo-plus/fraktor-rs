@@ -1037,6 +1037,18 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_system_spec.rs
     tests_not_counted:
+    - test: runs_termination_callbacks_in_order
+      kind: deferred
+      reason: "原典215–235行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: completes_termination_after_termination_callbacks
+      kind: deferred
+      reason: "原典237–251行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: rejects_termination_callback_when_already_terminated
+      kind: deferred
+      reason: "原典266–273行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: runs_or_rejects_termination_callback_when_shutting_down
+      kind: deferred
+      reason: "原典275–289行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
     - test: shuts_down_when_user_fails
       kind: deferred
       reason: "原典331–337行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
