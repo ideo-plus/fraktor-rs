@@ -234,6 +234,13 @@ impl WeakActorSystem {
     self.dead_letters.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name)).as_ref().clone()
   }
 
+  /// Returns the tick duration of the system's scheduler, as the
+  /// system's `SchedulerSettings` gave it.
+  #[cfg(feature = "test-support")]
+  pub fn scheduler_tick_duration(&self) -> Duration {
+    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.scheduler_tick_duration())
+  }
+
   /// Starts a handle whose shard runs `handler` for each delivered message.
   pub fn function_ref<H>(&self, name: &str, handler: H) -> ActorRef
   where
