@@ -59,7 +59,7 @@ use crate::kernel::{
     ManualExecutor, ManualTask, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
     UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
-  event::{DeadLetterListener, EventStream, EventStreamBus},
+  event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{ActorCell, ArrivalNotice, FailedMessage, FunctionBoundary, LiveActors, ShardBoundary},
   message::{Envelope, Message},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
@@ -367,17 +367,76 @@ enum Decision {
 /// One callback that the executor runs with the handle of a stopped actor.
 type TerminationCallback = Box<dyn Fn(&ActorRef) + Send>;
 
-/// The notice the dead letter listener's handler posts to the shard
-/// boundary when its state machine stops itself.
+/// The dead letter listener as the system actor Pekko starts below
+/// `/system`.
 ///
-/// The handler runs on a sender's stack and must not borrow the
-/// executor, so it cannot stop its own reference there. It posts this
-/// envelope to the boundary instead, and the delivery of the notice is
-/// what carries the stop out, so a limit reached outside any delivery
-/// (a direct tell to the dead letters handle, a stash a stop releases)
-/// is not lost.
-struct StopDeadLetterListener {
-  generation: u64,
+/// It owns the counting state machine and the stream and sink it
+/// publishes to. Running it as a mailbox actor is what keeps the
+/// `Unlimited` log from cycling: a `DeadLetter` for a stopped `Info`
+/// subscriber that its publication produces is only enqueued here, so
+/// the sender's step returns and the unsubscriber gets its turn before
+/// the next batch runs (Pekko `DeadLetterListener.scala:34-108`,
+/// `Mailbox.scala:262-294`).
+struct DeadLetterListenerActor {
+  listener: DeadLetterListener,
+  shared: Arc<DeadLettersShared>,
+  clock: Option<Arc<dyn Clock>>,
+  boundary: Arc<dyn ShardBoundary>,
+  bus: Option<EventStreamBusWeak>,
+  sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+}
+
+impl DeadLetterListenerActor {
+  /// Returns the time the state machine counts against: the installed
+  /// clock when there is one, otherwise the boundary's monotonic time.
+  fn now(&self) -> Duration {
+    match self.clock.as_ref() {
+      | Some(clock) => clock.monotonic(),
+      | None => self.boundary.monotonic_time().unwrap_or(Duration::ZERO),
+    }
+  }
+}
+
+impl crate::kernel::actor::Actor for DeadLetterListenerActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let Some(event) = AnyDeadLetter::from_message(&message) else {
+      return;
+    };
+    let now = self.now();
+    let shared = self.shared.clone();
+    let text = self.listener.on_event(&event, now, &|candidate: &Message| shared.is_suppressed(candidate));
+    if let Some(text) = text {
+      let info = crate::kernel::event::dead_letter_info(&event, &text);
+      if let Some(bus) = self.bus.as_ref() {
+        bus.publish(info.clone());
+      }
+      let current = self.sink.lock().clone();
+      if let Some(current) = current {
+        current.publish(&info);
+      }
+    }
+    if self.listener.is_stopped() {
+      // Pekko's listener calls `context.stop(self)` when the limit stopped
+      // the machine (`DeadLetterListener.scala:104`).
+      let me = context.self_ref();
+      context.stop(&me);
+    }
+  }
+
+  /// Restart must not run the default `post_stop`, which would unsubscribe
+  /// the listener, so both restart hooks are empty as in Pekko
+  /// (`DeadLetterListener.scala:62-67`).
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
+
+  /// Mirrors `DeadLetterListener.postStop`, which unsubscribes itself
+  /// (`DeadLetterListener.scala:69-70`).
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    if let Some(bus) = self.bus.as_ref().and_then(|bus| bus.upgrade()) {
+      bus.unsubscribe_all(&context.self_ref());
+    }
+  }
 }
 
 /// A DeathWatch notice that can still be cancelled before local delivery.
@@ -576,7 +635,6 @@ pub(crate) struct Executor {
   dead_letters: ActorRef,
   dead_letters_shared: Arc<DeadLettersShared>,
   dead_letter_listener: Option<ActorRef>,
-  dead_letter_listener_generation: u64,
   hook_child_creation_refused: bool,
   routes_closed: Arc<AtomicBool>,
   clock: Option<Arc<dyn Clock>>,
@@ -711,7 +769,6 @@ impl Executor {
       dead_letters,
       dead_letters_shared,
       dead_letter_listener: None,
-      dead_letter_listener_generation: 0,
       hook_child_creation_refused: false,
       routes_closed,
       clock: None,
@@ -1076,64 +1133,32 @@ impl Executor {
   /// handle.
   ///
   /// Mirrors the `DeadLetterListener` a Pekko system starts when
-  /// `pekko.log-dead-letters` is not off: a function reference subscribed
-  /// to the `DeadLetter`, `Dropped`, and `UnhandledMessage` channels,
-  /// whose handler feeds the counting state machine and publishes the
-  /// `Info` it produces to the event stream and the event sink. The
-  /// handler captures the clock, the bus, the sink, and the dead letters
-  /// handle at start, so it never borrows the executor.
+  /// `pekko.log-dead-letters` is not off: an actor below
+  /// `/system/deadLetterListener` subscribed to the `DeadLetter`,
+  /// `Dropped`, and `UnhandledMessage` channels, whose mailbox feeds the
+  /// counting state machine and publishes the `Info` it produces to the
+  /// event stream and the event sink. The actor captures the clock, the
+  /// bus, the sink, and the dead letters handle at start, so it never
+  /// borrows the executor.
   pub(crate) fn start_dead_letter_listener(&mut self, settings: DeadLetterSettings) -> ActorRef {
-    let generation =
-      self.dead_letter_listener_generation.checked_add(1).expect("dead letter listener generation overflow");
-    self.dead_letter_listener_generation = generation;
     let shared = self.dead_letters_shared.clone();
     let dead_letters = self.dead_letters.clone();
     let clock = self.clock.clone();
     let boundary = self.boundary.clone();
-    let now_of = Arc::new(move || -> Duration {
-      match clock.as_ref() {
-        | Some(clock) => clock.monotonic(),
-        | None => boundary.monotonic_time().unwrap_or(Duration::ZERO),
-      }
-    });
     let bus = self.event_stream.as_ref().map(|stream| stream.downgrade());
     let sink = self.event_sink.clone();
-    let state = Arc::new(spin::Mutex::new(DeadLetterListener::new(settings, dead_letters.clone())));
-    let post_boundary = self.boundary.clone();
-    let listener = self.function_ref("deadLetterListener", move |_: &ActorRef, message: Message| {
-      let Some(event) = AnyDeadLetter::from_message(&message) else {
-        return;
-      };
-      let is_suppressed = |candidate: &Message| shared.is_suppressed(candidate);
-      let (text, stopped) = {
-        let mut state = state.lock();
-        let text = state.on_event(&event, now_of(), &is_suppressed);
-        let stopped = text.is_some() && state.is_stopped();
-        (text, stopped)
-      };
-      if let Some(text) = text {
-        let info = crate::kernel::event::dead_letter_info(&event, &text);
-        if let Some(bus) = bus.as_ref() {
-          bus.publish(info.clone());
-        }
-        let current = sink.lock().clone();
-        if let Some(current) = current {
-          current.publish(&info);
-        }
-      }
-      if stopped {
-        // The state machine stopped itself with this event: Pekko's
-        // listener calls `context.stop(self)` here. This handler runs on
-        // a sender's stack and must not borrow the executor, so it posts
-        // the stop notice to the shard boundary instead, and the
-        // delivery of that notice carries the stop out.
-        post_boundary.post(Envelope::new(
-          dead_letters.clone(),
-          Message::new(StopDeadLetterListener { generation }),
-          dead_letters.clone(),
-        ));
-      }
+    let props = Props::new(move || DeadLetterListenerActor {
+      listener: DeadLetterListener::new(settings, dead_letters.clone()),
+      shared: shared.clone(),
+      clock: clock.clone(),
+      boundary: boundary.clone(),
+      bus: bus.clone(),
+      sink: sink.clone(),
     });
+    let path = self.root.with_child("system").with_child("deadLetterListener");
+    let parent = self.system_guardian.clone();
+    let strategy = self.guardian_strategy.clone();
+    let listener = self.spawn_at(props, path, Some(parent), strategy, true, ActorRefKind::Child);
     self.dead_letter_listener = Some(listener.clone());
     listener
   }
@@ -1954,6 +1979,15 @@ impl Executor {
     // `elements` answers one empty element for the root path.
     if let Some(guardian) = self.guardian_for_path(path) {
       return guardian;
+    }
+    // The listener that is current answers its own path before the
+    // table does: while a replaced listener is still finishing its stop,
+    // both are live under the same path, and only the replacement is
+    // what the system resolves.
+    if let Some(listener) =
+      self.dead_letter_listener.as_ref().filter(|listener| listener.has_path(path) && self.is_live(listener))
+    {
+      return listener.clone();
     }
     if let Some(reference) = self.live_actor_at(path) {
       return reference;
@@ -3052,6 +3086,9 @@ impl Executor {
       | None => {},
     }
     let child_path = target.path();
+    if self.dead_letter_listener.as_ref() == Some(&target) {
+      self.dead_letter_listener = None;
+    }
     if self.user_children.get(child_path.name()) == Some(&target) {
       self.user_children.remove(child_path.name());
     }
@@ -4190,6 +4227,12 @@ impl Executor {
     }
     self.terminating_system = true;
     if let Some(listener) = self.dead_letter_listener.take() {
+      // Unsubscribe before the branches run, so the messages the stop
+      // dead-letters below neither log nor make new dead letters, and then
+      // stop the listener itself (Pekko unsubscribes in its `postStop`).
+      if let Some(stream) = self.event_stream.as_ref() {
+        stream.unsubscribe_all(Some(listener.clone())).ok();
+      }
       self.stop(&listener);
     }
     self.user_guardian_down = true;
@@ -4697,18 +4740,6 @@ impl Executor {
   fn deliver(&mut self, envelope: Envelope, budget: Option<Throughput>) -> bool {
     let (recipient, message, sender) = envelope.into_parts();
     let recipient = recipient.expect("an envelope outside a mailbox names its recipient");
-    if let Some(stop) = message.downcast_ref::<StopDeadLetterListener>() {
-      // The dead letter listener's handler posted this notice when its
-      // state machine stopped itself. Carry the stop out here, where the
-      // executor can be borrowed, but only when the notice belongs to
-      // the listener that is current now.
-      if stop.generation == self.dead_letter_listener_generation {
-        if let Some(listener) = self.take_dead_letter_listener() {
-          self.stop(&listener);
-        }
-      }
-      return true;
-    }
     if message.downcast_ref::<crate::kernel::event::UnsubscriberNotice>().is_some() {
       return self.take_unsubscriber_notice(recipient, message, sender);
     }

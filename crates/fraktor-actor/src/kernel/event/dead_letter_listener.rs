@@ -46,12 +46,13 @@ const MESSAGE_CLASS_PROPERTY: &str = "pekkoMessageClass";
 
 /// The counting and suspension state of the dead letter listener.
 ///
-/// Mirrors `org.apache.pekko.event.DeadLetterListener` without the actor
-/// around it: the executor starts a function reference whose handler feeds
-/// every event the listener subscribes to into [`Self::on_event`], and
-/// publishes the `Info` the call returns, if any, to the event stream and
-/// the event sink. Keeping the state machine apart from the handler makes
-/// it testable on its own, which the property tests use.
+/// Mirrors `org.apache.pekko.event.DeadLetterListener` as the state
+/// machine of the system actor below `/system/deadLetterListener`: the
+/// actor's mailbox feeds every event it subscribes to into
+/// [`Self::on_event`] and publishes the `Info` the call returns, if any,
+/// to the event stream and the event sink. Keeping the state machine
+/// apart from the actor makes it testable on its own, which the property
+/// tests use.
 ///
 /// The listener counts `DeadLetter`, `Dropped`, and `UnhandledMessage`
 /// events. It never counts a `SuppressedDeadLetter`, and it does not count
@@ -75,10 +76,9 @@ impl DeadLetterListener {
 
   /// Returns whether the listener has stopped itself: the count reached
   /// the limit while no suspend duration was set, which is where Pekko's
-  /// listener stops its own actor. The handler reads this right after
-  /// feeding the event that stopped the machine and posts the stop
-  /// notice to the shard boundary, because the handler must not borrow
-  /// the executor; the delivery of the notice carries the stop out.
+  /// listener stops its own actor. The actor reads this right after
+  /// feeding the event that stopped the machine and calls
+  /// `context.stop(self)`, as the original does.
   pub fn is_stopped(&self) -> bool {
     self.stopped
   }

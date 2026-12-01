@@ -1374,8 +1374,12 @@ mod stage3 {
     assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
   }
 
+  // The default listener used to be a function reference, so a refused send
+  // cloned its boundary endpoint once more and no mailbox. It is now the
+  // `/system/deadLetterListener` actor, so the same send reaches a mailbox
+  // endpoint instead: 4 path, 3 mailbox, 1 boundary clones per message.
   #[test]
-  fn refused_send_with_default_listener_costs_ten_arc_clones_per_message() {
+  fn refused_send_with_default_listener_costs_eight_arc_clones_per_message() {
     let mut system = system("DefaultRefused");
     let target = system.actor_of(Props::new(|| Sink));
     let sender = system.dead_letters();
@@ -1387,8 +1391,10 @@ mod stage3 {
       target.tell(1_u32, sender.clone());
     }
     let sent = counts::snapshot().since(before);
-    assert_eq!((sent.paths, sent.mailbox_endpoints, sent.boundary_endpoints), (5 * N, N, 4 * N));
-    assert_eq!(sent.arc_clones(), 10 * N);
+    assert_eq!((sent.paths, sent.mailbox_endpoints, sent.boundary_endpoints), (4 * N, 3 * N, N));
+    // Eight per message, plus the one run the first delivery to the then
+    // empty listener mailbox reserves.
+    assert_eq!(sent.arc_clones(), 8 * N + 1);
   }
 
   // ----- condition 4: the mailbox goes once the actor stops, or the system ends
@@ -5976,13 +5982,17 @@ mod actor_creation_configuration {
     for (alias, settings) in broken_empty_router_aliases() {
       let mut system = system_with_dispatch_settings(settings);
       let name = "router";
+      // A default system already holds its dead letter listener actor and
+      // the system guardian's child table; the refusal must add neither.
+      let (actors_before, parents_before) =
+        Executor::lend(system.executor_for_test(), |executor| (executor.actors.len(), executor.ref_parents.len()));
       let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         system.actor_of_named(router_with_dispatcher(Some("")), name)
       }));
       Executor::lend(system.executor_for_test(), |executor| {
         assert!(!executor.user_children.contains_key(name), "{alias}: refusal reserved the name");
-        assert!(executor.ref_parents.is_empty(), "{alias}: refusal registered a parent");
-        assert_no_actor_scheduled(executor, 0);
+        assert_eq!(executor.ref_parents.len(), parents_before, "{alias}: refusal registered a parent");
+        assert_no_actor_scheduled(executor, actors_before);
       });
       assert!(system.actor_of_named(router_with_dispatcher(None), name).is_ok(), "{alias}: valid same-name retry");
       match refused {
