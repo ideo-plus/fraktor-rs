@@ -311,7 +311,16 @@ impl EventStream {
     if self.setup.lock().unsubscriber.is_some() {
       return false;
     }
-    self.activate_unsubscriber(unsubscriber);
+    let subscribers = self.install_unsubscriber(unsubscriber.clone());
+    if self.debug {
+      let initialized = format!(
+        "initialized unsubscriber to: {}, registering {} initial subscribers with it",
+        unsubscriber.path(),
+        subscribers.len()
+      );
+      self.publish(Debug::new(String::from(LOG_SOURCE), DEBUG_LOG_CLASS, &initialized));
+    }
+    self.register_initial_subscribers(unsubscriber, subscribers);
     true
   }
 
@@ -416,6 +425,15 @@ impl EventStream {
   /// subscribers the same way a later subscription does.
   fn activate_unsubscriber(&self, unsubscriber: ActorRef) {
     let subscribers = self.install_unsubscriber(unsubscriber.clone());
+    self.register_initial_subscribers(unsubscriber, subscribers);
+  }
+
+  /// Posts the registration notice for each of `subscribers` to
+  /// `unsubscriber`, one notice each.
+  ///
+  /// The table is already read when this is called, so no lock is held
+  /// while the notices are posted.
+  fn register_initial_subscribers(&self, unsubscriber: ActorRef, subscribers: Vec<ActorRef>) {
     for subscriber in subscribers {
       self.notify_unsubscriber(unsubscriber.clone(), &subscriber, true);
     }
