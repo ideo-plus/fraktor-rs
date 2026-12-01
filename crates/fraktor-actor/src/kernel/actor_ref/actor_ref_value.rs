@@ -28,8 +28,8 @@ use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::Endpoint;
 use crate::kernel::dispatch::Mailbox;
-use crate::kernel::executor::ActorCell;
 use crate::kernel::executor::ShardBoundary;
+use crate::kernel::executor::{ActorCell, WatchKey};
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
@@ -236,6 +236,29 @@ impl ActorRef {
     }
   }
 
+  /// Sends a system message to this actor's mailbox when it has one (Pekko's
+  /// `InternalActorRef.sendSystemMessage`).
+  ///
+  /// Returns `Ok(true)` when the message was enqueued into an open mailbox,
+  /// `Ok(false)` when the mailbox was already closed and its refused system
+  /// route handled the message on the sender's thread, and `Err(message)` when
+  /// this handle targets a boundary without a mailbox.
+  pub(crate) fn send_system_message(
+    &self,
+    message: crate::kernel::dispatch::SystemMessage,
+  ) -> Result<bool, crate::kernel::dispatch::SystemMessage> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => match Mailbox::system_send(mailbox, message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          mailbox.route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
+      | Endpoint::Boundary(_) => Err(message),
+    }
+  }
+
   /// Returns the shard boundary this handle posts to, when it has no
   /// mailbox.
   pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {
@@ -254,6 +277,28 @@ impl ActorRef {
   /// generation.
   pub(crate) fn key(&self) -> (u64, u32) {
     (self.id, self.generation)
+  }
+
+  /// Returns the key of this actor as a watch target: its identity and the
+  /// address of the place its messages go.
+  ///
+  /// The identity keeps the same watched actor recognisable across clones,
+  /// and the endpoint address keeps a detached no-op reference with the same
+  /// identifier and generation distinct from the actor it collides with.
+  pub(crate) fn watch_key(&self) -> WatchKey {
+    let endpoint = match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
+      | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+    };
+    WatchKey::new(self.id, self.generation, endpoint)
+  }
+
+  /// Returns the mailbox this handle posts to, when it has a cell.
+  pub(crate) fn mailbox_endpoint(&self) -> Option<&Arc<Mailbox<ActorCell>>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Some(mailbox),
+      | Endpoint::Boundary(_) => None,
+    }
   }
 
   pub(crate) fn is_detached(&self) -> bool {

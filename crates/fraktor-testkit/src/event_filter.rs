@@ -16,9 +16,11 @@
 
 //! The predicate that a test uses to mute an expected log event.
 
+mod cause_hierarchy;
 mod event_filter_value;
 mod event_sink_registry;
 
+pub use cause_hierarchy::CauseHierarchy;
 pub use event_filter_value::EventFilter;
 pub use event_sink_registry::EventSinkRegistry;
 
