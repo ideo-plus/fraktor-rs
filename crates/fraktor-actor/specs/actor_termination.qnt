@@ -280,6 +280,7 @@ module actor_termination {
     // Pekko's currentMessage when it still holds Envelope(Failed(_, _, _), child, system)
     // after handleFailure (ActorCell.scala:450, FaultHandling.scala:306); "" otherwise.
     staleFailed: str,
+    staleFailedInc: int,
     // True when faultResume(byFailure = true) cleared _failed while waiting in WTermination.
     resumedWhileTerminating: bool,
     // Stage 4a's mark that the parent decided a failed start; only
@@ -379,7 +380,7 @@ module actor_termination {
 
   pure def fresh(inc: int): Actor = {
     phase: Free, inc: inc, inst: false, instance: 0, finalStopInstance: 0, preRestarts: 0, handledCreate: false, children: Set(), toDie: Set(), wait: WNone,
-    sys: [], stash: [], replay: 0, queue: [], suspend: 0, failed: "", staleFailed: "", resumedWhileTerminating: false,
+    sys: [], stash: [], replay: 0, queue: [], suspend: 0, failed: "", staleFailed: "", staleFailedInc: 0, resumedWhileTerminating: false,
     startDecided: false, postStops: 0, restarts: 0,
     pending: NNone, restarting: 0, fatal: false, undone: 0, stoppedSinceUndo: false,
   }
@@ -474,7 +475,7 @@ module actor_termination {
     val closed = {
       ...a, phase: Closed, inst: false, postStops: a.postStops + (if (a.inst) 1 else 0), finalStopInstance: if (a.inst) a.instance else 0, queue: [],
       sys: [], stash: [], replay: 0,
-      toDie: Set(), wait: WNone, failed: "", staleFailed: "", resumedWhileTerminating: false,
+      toDie: Set(), wait: WNone, failed: "", staleFailed: "", staleFailedInc: 0, resumedWhileTerminating: false,
       pending: if (md == WatchersFirst) NParent else NWatchers,
     }
     val x1 = {
@@ -552,10 +553,11 @@ module actor_termination {
   pure def failActor(md: Mode, x: World, n: str, start: bool, rd: Directive, told: bool, fromHandleFailure: bool): World = {
     val a = act(x, n)
     val isFailedNow = a.failed != ""
-    val useStale = not(isFailedNow) and a.staleFailed != "" and (fromHandleFailure or md != IgnoreStaleFailedEnvelope)
+    val staleMatches = if (a.children.contains(a.staleFailed)) act(x, a.staleFailed).inc == a.staleFailedInc else false
+    val useStale = not(isFailedNow) and staleMatches and (fromHandleFailure or md != IgnoreStaleFailedEnvelope)
     val perp = if (useStale) a.staleFailed else n
     val skip = if (useStale and md != SuspendThePerpetrator) Set(a.staleFailed) else Set()
-    val skippedByStale = not(fromHandleFailure) and useStale and md != SuspendThePerpetrator and a.children.contains(a.staleFailed)
+    val skippedByStale = not(fromHandleFailure) and useStale and md != SuspendThePerpetrator
     val x0 = if (skippedByStale)
       { ...x, g: { ...x.g, staleFailedSkipped: x.g.staleFailedSkipped.union(Set(refOf(x, a.staleFailed))) } }
       else x
@@ -636,7 +638,7 @@ module actor_termination {
     })
     if (not(ok) and x2.b.fails > 0) {
       val x3 = updA({ ...x2, b: { ...x2.b, fails: x2.b.fails - 1 } }, n,
-        y => { ...y, fatal: true, suspend: y.suspend + 1, staleFailed: "" })
+        y => { ...y, fatal: true, suspend: y.suspend + 1, staleFailed: "", staleFailedInc: 0 })
       if (md == DirectPostRestartStop) {
         val wrong = { ...x3, g: { ...x3.g, invalidPostRestartStop: true } }
         handleTerminate(md, wrong, n)
@@ -670,7 +672,7 @@ module actor_termination {
     val fatal = not(a.fatal) and not(preOk) and md == PreRestartPanicFatal
     val checked = { ...x0, g: { ...x0.g, preRestartPanicSetFatal: x0.g.preRestartPanicSetFatal or fatal } }
     val x1 = updA(checked, n, y => { ...y, toDie: y.toDie.union(stopping), restarting: y.restarting + 1,
-      fatal: y.fatal or fatal, preRestarts: y.preRestarts + (if (a.fatal) 0 else 1), staleFailed: "" })
+      fatal: y.fatal or fatal, preRestarts: y.preRestarts + (if (a.fatal) 0 else 1), staleFailed: "", staleFailedInc: 0 })
     val x2 = recordAsked(sendTerminateTo(x1, stopping), stopping)
     val dying = act(x2, n).toDie
     if (not(a.fatal) and not(preOk) and md == PreRestartPanicAborts) x2
@@ -765,7 +767,7 @@ module actor_termination {
     // on entry and does not clear it when handleFailure returns.
     val x0 = updA({ ...x, g: { ...x.g, decidedWithoutInstance: x.g.decidedWithoutInstance or (known and not(a.inst)),
       postRestartDecisions: x.g.postRestartDecisions + (if (known and postRestart) 1 else 0) } },
-      n, y => { ...y, staleFailed: c })
+      n, y => { ...y, staleFailed: c, staleFailedInc: f.ref.inc })
     // Pekko's Stop is context.stop on each child it stops (actor/FaultHandling.scala:565
     // and :677), which marks the child in the parent's toDie (dungeon/Children.scala:132-145).
     val allSiblings = isAllForOne(x0, n)
@@ -1019,7 +1021,7 @@ module actor_termination {
       // Pekko ActorCell.scala:572 overwrites currentMessage on invoke entry
       // before user receive runs, so a receive failure never sees a stale Failed envelope.
       val x = updA({ ...w, g: g1, b: if (failNow) { ...w.b, fails: w.b.fails - 1 } else w.b }, n, y => {
-        ...y, queue: y.queue.tail(), staleFailed: "",
+        ...y, queue: y.queue.tail(), staleFailed: "", staleFailedInc: 0,
       })
       setWorld(if (failNow) failActor(mode, x, n, false, rd, true, false) else x),
     }
@@ -2261,4 +2263,23 @@ module actor_termination {
     initWith(NoSetFailedOnTerminate, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
       .then(stop("p")).then(sysStep("p", true))
       .expect(act(w, "p").wait == WTermination and act(w, "p").failed == "" and not(terminatingMarksSelfFailed))
+
+  // Pekko FaultHandling.scala:220-226, Children.scala:209-214: suspendChildren
+  // compares ActorRef (name + uid), so a stale Failed envelope from an older
+  // incarnation of c1 does not skip Suspend for a newer incarnation of c1.
+  run staleFailedEnvelopeDoesNotSkipNewIncarnationTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1")).then(sysStep("c1", true))
+      .then(spawn("c2")).then(sysStep("c2", true))
+      .then(send("c1")).then(receive("c1", true, DRestart))
+      .then(runSys("p", true, DStop, DRestart, false))
+      .then(sysStep("c1", true)).then(tellRest("c1"))
+      .then(sysStep("p", true))
+      .then(spawn("c1")).then(sysStep("c1", true))
+      .expect(act(w, "p").staleFailed == "c1" and act(w, "p").staleFailedInc == 1 and act(w, "c1").inc == 2 and invariant)
+      .then(stop("c2")).then(sysStep("c2", true)).then(tellRest("c2"))
+      .then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .expect(act(w, "p").failed == "p" and act(w, "c1").sys == [Suspend]
+        and w.g.staleFailedSkipped == Set() and invariant)
+      .then(sysStep("p", true)).then(sysStep("c1", true)).then(sysStep("c1", true))
+      .expect(not(w.g.recreatedUnsuspended) and act(w, "c1").restarts == 1 and act(w, "c1").suspend == 0 and invariant)
 }
