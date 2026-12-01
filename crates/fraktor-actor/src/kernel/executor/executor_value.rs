@@ -832,6 +832,7 @@ struct ExecutorState {
   function_refs: Vec<ActorRef>,
   owned_function_keys: alloc::collections::BTreeSet<(u64, u32)>,
   catcher: Option<Arc<dyn FailureCatcher>>,
+  exit_on_fatal_error: bool,
   event_stream: Option<EventStream>,
   running: Vec<ActorKey>,
   termination_callbacks: Vec<TerminationCallback>,
@@ -1153,6 +1154,7 @@ impl Executor {
       function_refs,
       owned_function_keys: alloc::collections::BTreeSet::new(),
       catcher: failure_catcher,
+      exit_on_fatal_error: true,
       event_stream: None,
       running: Vec::new(),
       termination_callbacks: Vec::new(),
@@ -1754,6 +1756,12 @@ impl SharedTables {
     self.scheduler.set_failure_catcher(Some(Arc::clone(&catcher)));
     let previous = self.inner.with(|s| s.catcher.replace(catcher));
     drop(previous);
+  }
+
+  /// Installs what a fatal failure does at the boundary: exit the process
+  /// when `enabled`, or leave the system to terminate on its next call.
+  pub(crate) fn set_exit_on_fatal_error(&self, enabled: bool) {
+    self.inner.with(|s| s.exit_on_fatal_error = enabled);
   }
 
   /// Removes the failure catcher, so the panics of this system's actors
@@ -6977,14 +6985,23 @@ struct Lent {
 impl Drop for Lent {
   fn drop(&mut self) {
     if !self.returned {
-      let (dropped, should_mark_fatal) = self.shared.inner.with(|s| {
+      let (dropped, should_mark_fatal, should_exit) = self.shared.inner.with(|s| {
         let dropped = core::mem::take(&mut s.drained_system_callbacks);
-        let fatal = !s.running.is_empty() || s.in_run || s.terminating_system;
-        (dropped, fatal)
+        // A fatal failure is one that unwound a mailbox run or a boundary
+        // delivery, where a catcher was supposed to catch it. An unwind during
+        // termination with no run and no actor frame on the stack belongs to
+        // the shutdown path, which the next call finishes instead of exiting.
+        let escaped_run_or_delivery = !s.running.is_empty() || s.in_run;
+        let fatal = escaped_run_or_delivery || s.terminating_system;
+        let should_exit = escaped_run_or_delivery && s.exit_on_fatal_error;
+        (dropped, fatal, should_exit)
       });
       drop(dropped);
       if should_mark_fatal {
         self.shared.mark_fatal();
+        if should_exit {
+          self.shared.boundary.exit_on_fatal_error();
+        }
       }
     }
   }

@@ -1,6 +1,7 @@
 //! A shard boundary backed by a standard-library channel.
 
 use core::time::Duration;
+use std::io::Write;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -85,6 +86,18 @@ impl ShardBoundary for ChannelBoundary {
 
   fn monotonic_time(&self) -> Option<Duration> {
     Some(self.clock.monotonic())
+  }
+
+  fn exit_on_fatal_error(&self) {
+    let stderr = std::io::stderr();
+    let mut stderr = stderr.lock();
+    drop(writeln!(
+      stderr,
+      "fraktor: terminating the process because a fatal error escaped the supervisor and \
+       exit-on-fatal-error is enabled"
+    ));
+    drop(stderr.flush());
+    std::process::exit(-1);
   }
 
   fn post(&self, envelope: Envelope) {

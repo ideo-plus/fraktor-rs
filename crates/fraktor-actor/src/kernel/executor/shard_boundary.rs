@@ -60,6 +60,19 @@ pub trait ShardBoundary: Send + Sync {
     None
   }
 
+  /// Ends the process after a fatal failure has escaped the supervisor.
+  ///
+  /// Mirrors the `System.exit(-1)` branch of Pekko's uncaught exception
+  /// handler (`ActorSystem.scala:891-893`), taken when
+  /// `pekko.jvm-exit-on-fatal-error` is `on`. The system calls this only
+  /// after it has already marked itself fatal, so a boundary that does not
+  /// exit still leaves the system terminating on the next call.
+  ///
+  /// The default does nothing: a `no_std` boundary cannot end a process, and a
+  /// custom boundary may keep the port's `terminate()` behavior. The standard
+  /// library boundary exits the process from here.
+  fn exit_on_fatal_error(&self) {}
+
   /// Posts one envelope for another shard to pick up.
   fn post(&self, envelope: Envelope);
 
