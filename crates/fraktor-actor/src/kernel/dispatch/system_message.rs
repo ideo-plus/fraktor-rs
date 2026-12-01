@@ -191,7 +191,7 @@ pub(crate) enum SystemMessage {
     cause: RestartCause,
   },
   /// A child has failed (Pekko's `Failed`).
-  Failed(Failure),
+  Failed(alloc::boxed::Box<Failure>),
   /// Stop the actor (Pekko's `Terminate`).
   Terminate,
   /// Register `watcher` as a watcher of `watchee` (Pekko's `Watch`).

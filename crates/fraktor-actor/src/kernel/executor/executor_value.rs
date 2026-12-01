@@ -52,8 +52,8 @@ use crate::kernel::{
     DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings, SharedTrampoline, Terminated,
-    UnhandledMessage,
+    PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SchedulerSettings, SharedTrampoline,
+    Terminated, UnhandledMessage,
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
@@ -68,6 +68,7 @@ use crate::kernel::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary, ShardBoundary,
   },
   message::{Envelope, Message},
+  routing::{BroadcastRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, LockCell, LockFactory, SpinLockFactory, Weak},
   Clock,
@@ -465,14 +466,46 @@ struct NonCellWatch {
   message: Option<Message>,
 }
 
-/// The head of a minimal router: it has no routees and routes nothing,
-/// so every message it receives is reported as unhandled. Routing itself
-/// is issue #269 (<https://github.com/j5ik2o/fraktor-ng-rs/issues/269>).
-struct RouterHeadActor;
+/// The head actor of a pool router.
+///
+/// Mirrors `org.apache.pekko.routing.RouterActor`: removes terminated routees
+/// from its [`RoutedEndpoint`], stops itself once all routees have been removed
+/// (with `stop_router_when_all_routees_removed` fixed to `true` in Stage 1),
+/// preserves children across restarts, and reports unknown head messages as
+/// unhandled.
+struct RouterHeadActor {
+  routed: Option<Arc<RoutedEndpoint>>,
+}
 
 impl crate::kernel::actor::Actor for RouterHeadActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      if let Some(routed) = &self.routed {
+        let removed = Routee::ActorRef(terminated.target().clone());
+        if routed.remove_routee(&removed) {
+          let self_ref = context.self_ref();
+          context.stop(&self_ref);
+        }
+        return;
+      }
+    }
     context.unhandled(message);
+  }
+
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+}
+
+/// Builds the Stage 1 [`RoutingLogic`] for pool kinds implemented so far.
+fn routing_logic_for_pool(pool: &PoolKind) -> Option<Arc<dyn RoutingLogic>> {
+  match pool {
+    | PoolKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
+    | PoolKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
+    | PoolKind::Random
+    | PoolKind::SmallestMailbox
+    | PoolKind::ScatterGatherFirstCompleted { .. }
+    | PoolKind::Balancing
+    | PoolKind::ConsistentHashing { .. }
+    | PoolKind::TailChopping { .. } => None,
   }
 }
 
@@ -2398,18 +2431,18 @@ impl SharedTables {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
     self.verify_configuration(&props, &path, true)?;
-    let kind = match props.router() {
-      | Some(_) => ActorRefKind::RouterHead,
-      | None => ActorRefKind::TopLevel,
-    };
-    let head_props = match props.router() {
-      | Some(router) => {
-        let head = router.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-        Props::new(|| RouterHeadActor).with_dispatcher(head)
-      },
-      | None => props,
-    };
-    self.try_spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false, kind, name.is_some())
+    if props.router().is_some() {
+      return self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), false, name.is_some());
+    }
+    self.try_spawn_at(
+      props,
+      path,
+      None,
+      SupervisorStrategy::default_strategy(),
+      false,
+      ActorRefKind::TopLevel,
+      name.is_some(),
+    )
   }
 
   /// Starts an actor below `parent`, using `name` when one is given.
@@ -2443,7 +2476,79 @@ impl SharedTables {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
+    if props.router().is_some() {
+      return self
+        .try_spawn_router(props, path, Some(parent.clone()), strategy, strategy_inherited, false)
+        .expect("anonymous router spawn cannot conflict on child name");
+    }
     self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child)
+  }
+
+  fn try_spawn_router(
+    &self,
+    props: Props,
+    path: ActorPath,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    strategy_inherited: bool,
+    require_unique_name: bool,
+  ) -> Result<ActorRef, ActorCreationError> {
+    let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
+    let head_dispatcher = match (&parent, router_config.router_dispatcher.as_deref()) {
+      | (Some(_), Some("")) => props.dispatcher().unwrap_or(DEFAULT_DISPATCHER_ID),
+      | (_, Some(name)) => name,
+      | (_, None) => DEFAULT_DISPATCHER_ID,
+    };
+    let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
+      let head_props = Props::new(|| RouterHeadActor { routed: None }).with_dispatcher(head_dispatcher);
+      return self.try_spawn_at(
+        head_props,
+        path,
+        parent,
+        strategy,
+        strategy_inherited,
+        ActorRefKind::RouterHead,
+        require_unique_name,
+      );
+    };
+    let routee_props = props.without_router();
+    self.assert_running();
+    let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None);
+    let routed =
+      Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
+    let head_props = Props::new({
+      let routed = Arc::clone(&routed);
+      move || RouterHeadActor { routed: Some(Arc::clone(&routed)) }
+    })
+    .with_dispatcher(head_dispatcher);
+    let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed))
+      .with_kind(ActorRefKind::RouterHead);
+    let head_ref = self.install_actor(
+      head_ref,
+      mailbox,
+      path,
+      head_props,
+      parent,
+      strategy,
+      strategy_inherited,
+      ActorRefKind::RouterHead,
+      require_unique_name,
+      capacities,
+    )?;
+    let mut initial_routees = Vec::with_capacity(router_config.nr_of_instances);
+    for _ in 0..router_config.nr_of_instances {
+      let routee_ref = self.spawn_child_with_origin(
+        &head_ref,
+        routee_props.clone(),
+        None,
+        SupervisorStrategy::default_strategy(),
+        true,
+      );
+      self.watch(&head_ref, &routee_ref);
+      initial_routees.push(Routee::ActorRef(routee_ref));
+    }
+    routed.set_routees(initial_routees);
+    Ok(head_ref)
   }
 
   fn spawn_at(
@@ -2472,8 +2577,29 @@ impl SharedTables {
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
+    let (capacities, mailbox) = self.build_actor_mailbox(props.dispatcher(), props.mailbox());
+    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox)).with_kind(kind);
+    self.install_actor(
+      self_ref,
+      mailbox,
+      path,
+      props,
+      parent,
+      strategy,
+      strategy_inherited,
+      kind,
+      require_unique_name,
+      capacities,
+    )
+  }
+
+  fn build_actor_mailbox(
+    &self,
+    dispatcher: Option<&str>,
+    mailbox_name: Option<&str>,
+  ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
     let capacities = self.inner.with(|s| match &s.dispatch_settings {
-      | Some(settings) => match settings.resolve_capacities(props.dispatcher(), props.mailbox()) {
+      | Some(settings) => match settings.resolve_capacities(dispatcher, mailbox_name) {
         | Ok(capacities) => capacities,
         | Err(error) => panic!("{error}"),
       },
@@ -2494,13 +2620,28 @@ impl SharedTables {
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route())
         .with_refused_system_route(refused_system_route);
-    let mailbox = Arc::new(mailbox);
+    (capacities, Arc::new(mailbox))
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn install_actor(
+    &self,
+    self_ref: ActorRef,
+    mailbox: Arc<Mailbox<ActorCell>>,
+    path: ActorPath,
+    props: Props,
+    parent: Option<ActorRef>,
+    strategy: SupervisorStrategy,
+    strategy_inherited: bool,
+    kind: ActorRefKind,
+    require_unique_name: bool,
+    capacities: (CapacityLimit, CapacityLimit),
+  ) -> Result<ActorRef, ActorCreationError> {
     let label = path.name().to_string();
     let parent_path = match parent.as_ref() {
       | Some(parent_ref) => parent_ref.path(),
       | None => path.parent(),
     };
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path), Arc::clone(&mailbox)).with_kind(kind);
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy.clone(), capacities);
     mailbox.put_back_cell(Box::new(cell));
     let entry = ActorEntry { self_ref: self_ref.clone(), mailbox: Arc::clone(&mailbox), supervision: None };
@@ -2525,7 +2666,10 @@ impl SharedTables {
             #[cfg(feature = "test-support")]
             let allow_live_unregistered_parent = kind == ActorRefKind::TestActor;
             #[cfg(not(feature = "test-support"))]
-            let allow_live_unregistered_parent = false;
+            let allow_live_unregistered_parent = {
+              drop(kind);
+              false
+            };
             if !allow_live_unregistered_parent
               || (!s.actors.contains_key(&parent_ref.key())
                 && !s.function_refs.contains(parent_ref)
@@ -2652,6 +2796,9 @@ impl SharedTables {
     }
     self.require_restart_clock(&strategy);
     let path = parent.path().with_child(name);
+    if props.router().is_some() {
+      return self.try_spawn_router(props, path, Some(parent.clone()), strategy, strategy_inherited, true);
+    }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child, true)
   }
 
@@ -3027,7 +3174,7 @@ impl SharedTables {
       | SystemMessage::Suspend => self.fault_suspend(cell, mailbox),
       | SystemMessage::Resume { cause } => self.fault_resume(cell, mailbox, cause),
       | SystemMessage::Recreate { cause } => self.fault_recreate(cell, mailbox, cause),
-      | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, failure),
+      | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, *failure),
       | SystemMessage::Terminate => self.handle_terminate(cell, mailbox),
       | SystemMessage::Watch { watchee, watcher } => self.add_watcher(cell, watchee, watcher),
       | SystemMessage::Unwatch { watchee, watcher } => self.rem_watcher(cell, watchee, watcher),
@@ -4984,7 +5131,7 @@ impl SharedTables {
       | None => self.inline_decide(cell, failure, None),
       | Some(parent) => {
         if self.has_entry(&parent) {
-          self.send_system(&parent, SystemMessage::Failed(failure));
+          self.send_system(&parent, SystemMessage::Failed(Box::new(failure)));
         } else {
           self.inline_decide(cell, failure, Some(parent));
         }

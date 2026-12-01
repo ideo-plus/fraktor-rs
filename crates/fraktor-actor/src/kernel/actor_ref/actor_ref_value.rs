@@ -32,6 +32,7 @@ use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::{ActorCell, WatchKey};
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+use crate::kernel::routing::RoutedEndpoint;
 use crate::kernel::sync::Arc;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
@@ -125,6 +126,19 @@ impl ActorRef {
     }
   }
 
+  /// Creates the handle of a pool router head whose messages route through `routed`.
+  pub(crate) fn for_routed(id: u64, path: Arc<ActorPath>, routed: Arc<RoutedEndpoint>) -> Self {
+    Self {
+      id,
+      generation: 0,
+      uid: next_actor_uid(),
+      path,
+      endpoint: Endpoint::Routed(routed),
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
   /// Returns this handle with its kind recorded as `kind`.
   pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
@@ -168,6 +182,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.is_closed(),
       | Endpoint::Boundary(_) => false,
+      | Endpoint::Routed(routed) => routed.head_mailbox().is_closed(),
     }
   }
 
@@ -233,6 +248,7 @@ impl ActorRef {
         }
       },
       | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
     }
   }
 
@@ -255,6 +271,13 @@ impl ActorRef {
           Ok(false)
         },
       },
+      | Endpoint::Routed(routed) => match Mailbox::system_send(routed.head_mailbox(), message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          routed.head_mailbox().route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
       | Endpoint::Boundary(_) => Err(message),
     }
   }
@@ -263,7 +286,7 @@ impl ActorRef {
   /// mailbox.
   pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {
     match &self.endpoint {
-      | Endpoint::Mailbox(_) => None,
+      | Endpoint::Mailbox(_) | Endpoint::Routed(_) => None,
       | Endpoint::Boundary(boundary) => Some(boundary),
     }
   }
@@ -289,6 +312,7 @@ impl ActorRef {
     let endpoint = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => Arc::as_ptr(routed) as usize,
     };
     WatchKey::new(self.id, self.generation, endpoint)
   }
@@ -297,6 +321,7 @@ impl ActorRef {
   pub(crate) fn mailbox_endpoint(&self) -> Option<&Arc<Mailbox<ActorCell>>> {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Some(mailbox),
+      | Endpoint::Routed(routed) => Some(routed.head_mailbox()),
       | Endpoint::Boundary(_) => None,
     }
   }
@@ -341,6 +366,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().map_or(0, |executor| executor.key()),
     }
   }
 }
