@@ -731,9 +731,11 @@ fn context_actor_of_accepts_non_balancing_routee_router_and_non_router_balancing
   assert_eq!(balancing_starts.load(Ordering::SeqCst), 1);
 }
 
+type RouterCaseProps = fn(&Arc<AtomicUsize>) -> Props;
+
 #[test]
 fn anonymous_and_weak_child_entries_enforce_router_configuration_rules() {
-  let cases: [(&str, fn(&Arc<AtomicUsize>) -> Props); 3] = [
+  let cases: [(&str, RouterCaseProps); 3] = [
     ("BalancingDispatcher", |starts| {
       counting_props(starts).with_router(router_config(PoolKind::RoundRobin, Some("balancing-dispatcher")))
     }),

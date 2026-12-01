@@ -1981,20 +1981,12 @@ impl Executor {
   /// dispatcher; Pekko's body puts the routee name there by mistake,
   /// and the port does not copy the mistake.
   ///
-  /// The routee dispatcher and a system router head apply the
-  /// raw-empty rule: an explicit empty name resolves the empty key
-  /// first, then the default id. The system router head is the one
-  /// whose dispatcher becomes the started actor's own dispatcher, so
-  /// its empty name must be a real definition or a resolvable alias.
-  /// A head below a context keeps the port's existing effective-default
-  /// rule for an explicit empty name, so a context router head that was
-  /// accepted before is not narrowed here.
-  fn verify_configuration(
-    &self,
-    props: &Props,
-    path: &ActorPath,
-    system_router_head: bool,
-  ) -> Result<(), ConfigurationException> {
+  /// The routee dispatcher and the router head apply the raw-empty
+  /// rule: an explicit empty name resolves the empty key first, then
+  /// the default id. The head dispatcher becomes the started actor's
+  /// own dispatcher, so its empty name must be a real definition or a
+  /// resolvable alias, whichever entry the head is created through.
+  fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
     let routee = props.dispatcher();
     let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
     match props.router() {
@@ -2013,10 +2005,8 @@ impl Executor {
         }
         let head = router.router_dispatcher.as_deref();
         let head_dispatcher = Self::effective_dispatcher(head);
-        let head_configured =
-          if system_router_head { self.dispatcher_is_configured(head) } else { self.has_dispatcher(head_dispatcher) };
-        if !head_configured {
-          let head_name = if system_router_head { head.unwrap_or(DEFAULT_DISPATCHER_ID) } else { head_dispatcher };
+        if !self.dispatcher_is_configured(head) {
+          let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
           return Err(ConfigurationException::new(alloc::format!(
             "Dispatcher [{head_name}] not configured for router of {path}"
           )));
@@ -2260,6 +2250,22 @@ impl Executor {
     self.send(sender, &dead_letters, Message::new(wrapped));
   }
 
+  /// Chooses the recipe and kind a creation starts with.
+  ///
+  /// A router starts only its minimal head: verification has passed, no
+  /// routees are created, and a message to the head is reported as
+  /// unhandled. Every entry that starts an actor builds that head here,
+  /// so a router child is a head rather than its routee actor.
+  fn prepare_spawn_props(props: Props, default_kind: ActorRefKind) -> (Props, ActorRefKind) {
+    match props.router() {
+      | Some(router) => {
+        let head = router.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
+        (Props::new(|| RouterHeadActor).with_dispatcher(head), ActorRefKind::RouterHead)
+      },
+      | None => (props, default_kind),
+    }
+  }
+
   /// Starts a top-level actor after both the name checks and the
   /// configuration checks, as `ActorSystem.actorOf` does in Pekko,
   /// which throws both refusal kinds from the one call.
@@ -2291,19 +2297,9 @@ impl Executor {
     if name.is_some() && self.user_children.contains_key(&label) {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
-    self.verify_configuration(&props, &path, true)?;
-    let kind = match props.router() {
-      | Some(_) => ActorRefKind::RouterHead,
-      | None => ActorRefKind::TopLevel,
-    };
-    let head_props = match props.router() {
-      | Some(router) => {
-        let head = router.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
-        Props::new(|| RouterHeadActor).with_dispatcher(head)
-      },
-      | None => props,
-    };
-    Ok(self.spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false, kind))
+    self.verify_configuration(&props, &path)?;
+    let (spawn_props, kind) = Self::prepare_spawn_props(props, ActorRefKind::TopLevel);
+    Ok(self.spawn_at(spawn_props, path, None, SupervisorStrategy::default_strategy(), false, kind))
   }
 
   /// Starts an actor below `parent`, using `name` when one is given.
@@ -2328,11 +2324,14 @@ impl Executor {
     // after the configuration passes, so the check runs against a placeholder
     // segment that only an error message would show.
     let path = parent.path().with_child("$generated");
-    self.verify_configuration(&props, &path, false).unwrap_or_else(|error| panic!("{error}"));
+    self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
     self.spawn_child_with_origin(parent, props, name, strategy, false)
   }
 
   /// Starts a child, recording whether its strategy is inherited from `parent`.
+  ///
+  /// A router child starts only its minimal head, built the same way
+  /// [`try_spawn_user`](Self::try_spawn_user) builds a top-level one.
   fn spawn_child_with_origin(
     &mut self,
     parent: &ActorRef,
@@ -2348,7 +2347,8 @@ impl Executor {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child)
+    let (spawn_props, kind) = Self::prepare_spawn_props(props, ActorRefKind::Child);
+    self.spawn_at(spawn_props, path, Some(parent.clone()), strategy, strategy_inherited, kind)
   }
 
   fn spawn_at(
@@ -2543,7 +2543,7 @@ impl Executor {
       return Err(InvalidActorNameException::name_taken(name).into());
     }
     if !configuration_checked {
-      self.verify_configuration(&props, &parent.path().with_child(name), false)?;
+      self.verify_configuration(&props, &parent.path().with_child(name))?;
     }
     Ok(self.spawn_child_with_origin(parent, props, Some(name), strategy, strategy_inherited))
   }
@@ -2616,11 +2616,11 @@ impl Executor {
     // refusal is a placeholder.
     let child = match name {
       | Some(name) => {
-        self.verify_configuration(&props, &parent.path().with_child(name), false)?;
+        self.verify_configuration(&props, &parent.path().with_child(name))?;
         self.spawn_named_child_with_strategy(parent, props, name, strategy)?
       },
       | None => {
-        self.verify_configuration(&props, &parent.path().with_child("$generated"), false)?;
+        self.verify_configuration(&props, &parent.path().with_child("$generated"))?;
         self.spawn_child_with_origin(parent, props, None, strategy, false)
       },
     };
@@ -2693,7 +2693,7 @@ impl Executor {
       if name.is_some() && self.user_children.contains_key(&label) {
         return Err(InvalidActorNameException::name_taken(&label).into());
       }
-      self.verify_configuration(&props, &path, false)?;
+      self.verify_configuration(&props, &path)?;
       handle.set_dispatcher_kind(dispatcher_kind);
       handle.set_dead_letters(self.dead_letters());
       let child =
@@ -2745,7 +2745,7 @@ impl Executor {
       | Some(name) => parent.path().with_child(name),
       | None => parent.path().with_child("$generated"),
     };
-    self.verify_configuration(&props, &path, false)?;
+    self.verify_configuration(&props, &path)?;
     handle.set_dispatcher_kind(dispatcher_kind);
     handle.set_dead_letters(self.dead_letters());
     let label = match name {

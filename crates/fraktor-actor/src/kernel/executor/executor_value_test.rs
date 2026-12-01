@@ -6102,7 +6102,7 @@ mod actor_creation_configuration {
     let mut settings = router_capacity_settings();
     settings.alias_dispatcher("", "head").alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default");
     let mut system = system_with_dispatch_settings(settings);
-    let parent = system.actor_of(Props::empty());
+    let parent = system.actor_of(Props::empty().with_dispatcher("head"));
     system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
       let mut stack = BehaviorStack::new();
