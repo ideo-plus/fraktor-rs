@@ -22,6 +22,7 @@ pub mod Logging;
 
 mod actor_context;
 mod actor_creation_error;
+mod actor_identity;
 mod actor_killed_exception;
 mod actor_selection;
 mod actor_trait;
@@ -71,6 +72,7 @@ mod unsubscribe_transition_call_back;
 
 pub use actor_context::ActorContext;
 pub use actor_creation_error::ActorCreationError;
+pub use actor_identity::ActorIdentity;
 pub use actor_killed_exception::ActorKilledException;
 pub use actor_selection::ActorSelection;
 pub(crate) use actor_selection::ActorSelectionMessage;

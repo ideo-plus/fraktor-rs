@@ -45,9 +45,9 @@ use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
-    ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
-    BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
-    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
+    ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
+    AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
+    DeadLettersShared, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
@@ -1530,7 +1530,7 @@ impl Executor {
         return Ok(());
       };
       let target = entry.self_ref.clone();
-      if message == POISON_PILL || message.is::<Kill>() {
+      if message == POISON_PILL || message.is::<Kill>() || message.is::<Identify>() {
         let sender = self.dead_letters();
         self.send(sender, &target, message);
         return Ok(());
@@ -1746,7 +1746,7 @@ impl Executor {
       // Pekko's `Timer.schedule` sends with `noSender`, which its
       // `Envelope` turns into `deadLetters`.
       let sender = self.dead_letters();
-      if message == POISON_PILL || message.is::<Kill>() {
+      if message == POISON_PILL || message.is::<Kill>() || message.is::<Identify>() {
         self.send(sender, &timer_target, message);
       } else {
         self.send(sender, &timer_target, Message::new(mark));
@@ -1780,7 +1780,7 @@ impl Executor {
       }
     }
     let target = timer_target;
-    if message == POISON_PILL || message.is::<Kill>() {
+    if message == POISON_PILL || message.is::<Kill>() || message.is::<Identify>() {
       let sender = self.dead_letters();
       self.send(sender, &target, message);
       return true;
@@ -2204,6 +2204,11 @@ impl Executor {
     }
     if message == POISON_PILL {
       self.guardian_stopped(guardian);
+      return true;
+    }
+    if let Some(identify) = message.downcast_ref::<Identify>() {
+      let identity = ActorIdentity::from_message(identify.message_id().clone(), Some(guardian.clone()));
+      self.send(guardian.clone(), &sender, Message::new(identity));
       return true;
     }
     false
@@ -4091,6 +4096,20 @@ impl Executor {
       self.fire_due_timers();
       return Next::Continue;
     }
+    if let Some(identify) = message.downcast_ref::<Identify>() {
+      // Pekko's `autoReceiveMessage` answers `Identify` before the
+      // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
+      // deadline as it was.
+      let key = cell.key();
+      let influences = !self.is_not_influence_receive_timeout(&message);
+      let timeout_before = self.receive_timeout_before(key, influences);
+      let target = cell.self_ref();
+      let identity = ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()));
+      self.send(target, &sender, Message::new(identity));
+      self.receive_timeout_after(key, influences, timeout_before);
+      self.fire_due_timers();
+      return Next::Continue;
+    }
     let key = cell.key();
     let influences = !self.is_not_influence_receive_timeout(&message);
     let timeout_before = self.receive_timeout_before(key, influences);
@@ -4704,7 +4723,7 @@ impl Executor {
       return;
     }
     let empty = next_actor_ref(path.clone(), self.boundary.clone());
-    self.dead_letters_shared.route_unresolved(message, sender, empty);
+    self.dead_letters_shared.route_unresolved(message, sender, empty, &self.dead_letters);
   }
 
   /// Returns whether `target` can still be watched for its end.

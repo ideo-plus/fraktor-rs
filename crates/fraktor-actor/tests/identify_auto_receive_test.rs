@@ -432,10 +432,16 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
   system.actor_of_named(Props::new(|| PassiveActor), "child").expect("child starts");
   system.run_until_idle();
 
+  // The system under test stops every function reference it owns before the
+  // answer to this `Identify` is produced, so the witnesses live in a second
+  // system that stays alive: its function references run on the thread that
+  // posts to them, and so record the reply and the events the target
+  // publishes while it terminates.
+  let mut witness = ActorSystem::new("IdentifyR9Witness", Arc::new(ChannelBoundary::new()));
   let dead_letters = system.dead_letters();
   let replies: Arc<Mutex<Vec<(ActorRef, ActorIdentity)>>> = Arc::new(Mutex::new(Vec::new()));
   let replies_inbox = Arc::clone(&replies);
-  let reply_collector = system.function_ref("r9-reply-collector", move |sender: &ActorRef, message: Message| {
+  let reply_collector = witness.function_ref("r9-reply-collector", move |sender: &ActorRef, message: Message| {
     if let Some(identity) = message.downcast_ref::<ActorIdentity>() {
       replies_inbox.lock().unwrap().push((sender.clone(), identity.clone()));
     }
@@ -443,7 +449,7 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
 
   let dead_events: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let dead_inbox = Arc::clone(&dead_events);
-  let dead_listener = system.function_ref("r9-dead-listener", move |_, message: Message| {
+  let dead_listener = witness.function_ref("r9-dead-listener", move |_, message: Message| {
     if let Some(event) = message.downcast_ref::<DeadLetter>() {
       dead_inbox.lock().unwrap().push(event.clone());
     }
@@ -455,7 +461,7 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
 
   let suppressed_events: Arc<Mutex<Vec<SuppressedDeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
   let suppressed_inbox = Arc::clone(&suppressed_events);
-  let suppressed_listener = system.function_ref("r9-suppressed-listener", move |_, message: Message| {
+  let suppressed_listener = witness.function_ref("r9-suppressed-listener", move |_, message: Message| {
     if let Some(event) = message.downcast_ref::<SuppressedDeadLetter>() {
       suppressed_inbox.lock().unwrap().push(event.clone());
     }
@@ -480,12 +486,17 @@ fn r9_down_user_guardian_replies_none_without_dead_letter() {
   assert_eq!(recorded_replies[0].1.correlation_id().downcast_ref::<u64>(), Some(&99_u64));
   assert_eq!(recorded_replies[0].1.actor_ref(), None);
 
-  let identify_dead_letters: Vec<&DeadLetter> =
-    dead_events.lock().unwrap().iter().filter(|e| e.message().is::<Identify>()).collect();
+  let dead_guard = dead_events.lock().unwrap();
+  let identify_dead_letters: Vec<&DeadLetter> = dead_guard.iter().filter(|e| e.message().is::<Identify>()).collect();
   assert!(identify_dead_letters.is_empty(), "Identify to down /user must not publish DeadLetter");
+  let suppressed_guard = suppressed_events.lock().unwrap();
   let identify_suppressed: Vec<&SuppressedDeadLetter> =
-    suppressed_events.lock().unwrap().iter().filter(|e| e.message().is::<Identify>()).collect();
+    suppressed_guard.iter().filter(|e| e.message().is::<Identify>()).collect();
   assert!(identify_suppressed.is_empty(), "Identify to down /user must not publish SuppressedDeadLetter");
+  drop(recorded_replies);
+  drop(dead_guard);
+  drop(suppressed_guard);
+  witness.terminate();
 }
 
 // R10: (a) `Identify` does not reset a finite `ReceiveTimeout` while still auto-replying
@@ -539,6 +550,10 @@ fn r10_identify_preserves_receive_timeout_and_function_ref_does_not_auto_reply()
   let target = spec
     .system_mut()
     .actor_of(Props::new(move || TimeoutWatcher { timeout: Duration::from_millis(1000), notify: notify_ref.clone() }));
+  // The port starts an actor on its own run, so the clock is advanced only
+  // after `pre_start` has set the timeout, as Pekko's `actorOf` would have
+  // done before the first advance.
+  spec.system_mut().run_until_idle();
   let mut id_probe = TestProbe::new(spec.system_mut());
 
   clock.advance(Duration::from_millis(400));
@@ -565,7 +580,7 @@ fn r10_identify_preserves_receive_timeout_and_function_ref_does_not_auto_reply()
   // (b) `FunctionRef` forwards `Identify` straight to its handler without auto-replying.
   let seen_by_fref: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
   let seen_inbox = Arc::clone(&seen_by_fref);
-  let fref = spec.system().function_ref("r10-fref", move |_: &ActorRef, message: Message| {
+  let fref = spec.system_mut().function_ref("r10-fref", move |_: &ActorRef, message: Message| {
     if let Some(identify) = message.downcast_ref::<Identify>() {
       if let Some(id) = identify.message_id().downcast_ref::<u64>() {
         seen_inbox.lock().unwrap().push(*id);
