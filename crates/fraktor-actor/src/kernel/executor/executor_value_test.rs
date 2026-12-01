@@ -1374,10 +1374,8 @@ mod stage3 {
     assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
   }
 
-  // The default listener used to be a function reference, so a refused send
-  // cloned its boundary endpoint once more and no mailbox. It is now the
-  // `/system/deadLetterListener` actor, so the same send reaches a mailbox
-  // endpoint instead: 4 path, 3 mailbox, 1 boundary clones per message.
+  // A refused send reaches the `/system/deadLetterListener` actor mailbox:
+  // 4 path, 3 mailbox, and 1 boundary endpoint clone per message.
   #[test]
   fn refused_send_with_default_listener_costs_eight_arc_clones_per_message() {
     let mut system = system("DefaultRefused");
