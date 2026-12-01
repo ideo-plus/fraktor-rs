@@ -1136,3 +1136,154 @@ fn run_one_resuming_debug_returns_while_a_second_driver_holds_the_executor() {
     assert_eq!(results, [Some(false); 2], "strong and weak run_one must return without a delivery");
   });
 }
+
+type RecordedDebug = (String, i32, String);
+
+fn debug_collector(system: &mut ActorSystem, name: &str) -> (ActorRef, Arc<Mutex<Vec<RecordedDebug>>>) {
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let recorded = events.clone();
+  let collector = system.function_ref(name, move |_: &ActorRef, message: Message| {
+    if let Some(event) = message.downcast_ref::<Debug>() {
+      recorded.lock().unwrap().push((event.log_source().to_owned(), event.log_class(), event.message().to_owned()));
+    }
+  });
+  (collector, events)
+}
+
+fn named_termination_recorder(system: &mut ActorSystem, name: &str) -> (ActorRef, Arc<Mutex<Vec<ActorRef>>>) {
+  let targets = Arc::new(Mutex::new(Vec::new()));
+  let recorded = targets.clone();
+  let observer = system.function_ref(name, move |_: &ActorRef, message: Message| {
+    if let Some(termination) = message.downcast_ref::<Terminated>() {
+      recorded.lock().unwrap().push(termination.target().clone());
+    }
+  });
+  (observer, targets)
+}
+
+#[test]
+fn init_unsubscriber_publishes_debug_before_watching_initial_subscribers() {
+  let mut system = ActorSystem::new("InitUnsubscriberDebug", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), true);
+  let (collector, events) = debug_collector(&mut system, "debugCollector");
+  let actor = system.actor_of(echo_actor_props());
+  assert!(stream.subscribe(Some(collector.clone()), EventClass::of::<Debug>()).unwrap());
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<bool>()).unwrap());
+  system.run_until_idle();
+  events.lock().unwrap().clear();
+
+  let (u1, u1_terminated) = named_termination_recorder(&mut system, "unsubscriber-1");
+  assert!(stream.init_unsubscriber(u1.clone()));
+  system.run_until_idle();
+
+  let observed = events.lock().unwrap().clone();
+  let expected_init = (
+    String::from("EventStream"),
+    0,
+    format!("initialized unsubscriber to: {}, registering 2 initial subscribers with it", u1.path()),
+  );
+  assert_eq!(
+    observed.first(),
+    Some(&expected_init),
+    "init_unsubscriber must publish the initialization Debug event first (observed {} events: {observed:?})",
+    observed.len(),
+  );
+  assert_eq!(observed.len(), 3, "expected 1 initialization and 2 watching Debug events: {observed:?}");
+
+  let mut actual_watching = observed[1..].to_vec();
+  let mut expected_watching = vec![
+    (
+      String::from("eventStreamUnsubscriber"),
+      0,
+      format!("watching {} in order to unsubscribe from EventStream when it terminates", collector.path()),
+    ),
+    (
+      String::from("eventStreamUnsubscriber"),
+      0,
+      format!("watching {} in order to unsubscribe from EventStream when it terminates", actor.path()),
+    ),
+  ];
+  actual_watching.sort();
+  expected_watching.sort();
+  assert_eq!(actual_watching, expected_watching);
+
+  events.lock().unwrap().clear();
+  let (u2, u2_terminated) = named_termination_recorder(&mut system, "unsubscriber-2");
+  assert!(!stream.init_unsubscriber(u2));
+  system.run_until_idle();
+  let second_init_events = events.lock().unwrap().clone();
+  assert!(
+    !second_init_events
+      .iter()
+      .any(|(_, _, message)| message.starts_with("initialized unsubscriber to:") || message.starts_with("watching ")),
+    "second init_unsubscriber must not emit initialized or watching Debug events: {second_init_events:?}",
+  );
+
+  system.stop(&actor);
+  system.run_until_idle();
+  assert_eq!(*u1_terminated.lock().unwrap(), [actor]);
+  assert!(u2_terminated.lock().unwrap().is_empty());
+}
+
+#[test]
+fn init_unsubscriber_with_debug_disabled_emits_no_debug_events_and_watches_subscribers() {
+  let mut system = ActorSystem::new("InitUnsubscriberNoDebug", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), false);
+  let (collector, events) = debug_collector(&mut system, "debugCollector");
+  let actor = system.actor_of(echo_actor_props());
+  assert!(stream.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<i32>()).unwrap());
+  assert!(stream.subscribe(Some(actor.clone()), EventClass::of::<bool>()).unwrap());
+
+  stream.publish(Debug::new(String::from("Probe"), 7, "debug-channel-alive"));
+  system.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), [(String::from("Probe"), 7, String::from("debug-channel-alive"))]);
+  events.lock().unwrap().clear();
+
+  let (u1, u1_terminated) = named_termination_recorder(&mut system, "unsubscriber-1");
+  assert!(stream.init_unsubscriber(u1));
+  system.run_until_idle();
+  assert!(events.lock().unwrap().is_empty());
+
+  system.stop(&actor);
+  system.run_until_idle();
+  assert_eq!(*u1_terminated.lock().unwrap(), [actor]);
+}
+
+#[test]
+fn init_unsubscriber_on_empty_debug_stream_succeeds_once_without_panicking() {
+  let mut system = ActorSystem::new("InitUnsubscriberEmptyDebug", Arc::new(ChannelBoundary::new()));
+  let stream = EventStream::new(system.downgrade(), true);
+  let (u1, _) = named_termination_recorder(&mut system, "unsubscriber-1");
+  let (u2, _) = named_termination_recorder(&mut system, "unsubscriber-2");
+  assert!(stream.init_unsubscriber(u1));
+  system.run_until_idle();
+  assert!(!stream.init_unsubscriber(u2));
+  system.run_until_idle();
+}
+
+#[test]
+fn init_unsubscriber_on_dropped_debug_stream_returns_false_and_emits_no_debug() {
+  let mut dropped_system = ActorSystem::new("DroppedDebugStream", Arc::new(ChannelBoundary::new()));
+  let weak = dropped_system.downgrade();
+  let subscriber = dropped_system.actor_of(echo_actor_props());
+  let unsubscriber = dropped_system.function_ref("unsubscriber", |_: &ActorRef, _: Message| {});
+  drop(dropped_system);
+
+  let mut observer_system = ActorSystem::new("DroppedDebugObserver", Arc::new(ChannelBoundary::new()));
+  let (collector, events) = debug_collector(&mut observer_system, "debugCollector");
+
+  let empty = EventStream::new(weak.clone(), true);
+  let subscribed = EventStream::new(weak, true);
+  assert!(subscribed.subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
+  assert!(subscribed.subscribe(Some(subscriber), EventClass::of::<i32>()).unwrap());
+  observer_system.run_until_idle();
+  assert!(!events.lock().unwrap().is_empty(), "debug collector must observe publications on the dropped-system stream");
+  events.lock().unwrap().clear();
+
+  let initialized = [empty.init_unsubscriber(unsubscriber.clone()), subscribed.init_unsubscriber(unsubscriber)];
+  observer_system.run_until_idle();
+  assert_eq!(initialized, [false, false]);
+  assert!(events.lock().unwrap().is_empty());
+}
