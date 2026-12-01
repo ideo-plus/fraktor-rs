@@ -2452,15 +2452,18 @@ impl Executor {
     // The configuration check reads only the recipe and the path, and
     // runs after the name checks and before the child is reserved. A
     // named child checks here, before the parent entry may be inserted,
-    // so a refusal leaves no entry behind; an unnamed child is checked
-    // inside `spawn_child` against the placeholder segment that only an
-    // error message would show.
+    // so a refusal leaves no entry behind. An unnamed child draws its
+    // real name only after the check passes; the segment shown in a
+    // refusal is a placeholder.
     let child = match name {
       | Some(name) => {
         self.verify_configuration(&props, &parent.path().with_child(name))?;
         self.spawn_named_child_with_strategy(parent, props, name, strategy)?
       },
-      | None => self.spawn_child(parent, props, None, strategy),
+      | None => {
+        self.verify_configuration(&props, &parent.path().with_child("$generated"))?;
+        self.spawn_child_with_origin(parent, props, None, strategy, false)
+      },
     };
     // A named child of the user guardian is recorded with the
     // top-level actors, as `try_spawn_user` records its own: the name
