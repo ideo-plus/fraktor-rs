@@ -288,6 +288,12 @@ def cmd_check_ledger(args) -> int:
         if args.list_unverified:
             for n in missing:
                 print(f"  - {n['id']} ({n.get('status')})")
+    import pekko_reverse_coverage
+
+    verifier = pekko_reverse_coverage.BaselineVerifier(baseline, source_tag, BaselineError)
+    errors.extend(pekko_reverse_coverage.check_reverse_coverage(
+        args.ledger, nodes, pekko_root, verifier, bool(args.pekko),
+    ))
     if errors:
         print(f"違反 {len(errors)} 件:", file=sys.stderr)
         for e in errors:
@@ -338,6 +344,12 @@ def find_stale_refs(root: Path, baseline: Baseline) -> list[str]:
     return hits
 
 
+def cmd_check_coverage(args) -> int:
+    import pekko_reverse_coverage
+
+    return pekko_reverse_coverage.run_check_coverage(args, load, source_root, source_tag, _load_nodes)
+
+
 def cmd_check_refs(args) -> int:
     baseline = load()
     hits = find_stale_refs(Path(args.root), baseline)
@@ -360,9 +372,14 @@ def main() -> int:
     p.set_defaults(func=cmd_source_root)
     p = sub.add_parser("check-ledger", help="台帳の verified_against を検査して集計する")
     p.add_argument("--ledger", default="ledger/nodes.yaml")
-    p.add_argument("--pekko", default=None, help="現行の原典。ノードのファイルの有無も数える")
+    p.add_argument("--pekko", default=None, help="現行の原典。ノードのファイルの有無と逆方向網羅も検査する")
     p.add_argument("--list-unverified", action="store_true")
     p.set_defaults(func=cmd_check_ledger)
+    p = sub.add_parser("check-coverage", help="原典のテストファイルが台帳から漏れていないか逆方向網羅検査する")
+    p.add_argument("--ledger", default="ledger/nodes.yaml")
+    p.add_argument("--pekko", default=None, help="既定は PEKKO_ORIGINAL_ROOT、無ければ pekko")
+    p.add_argument("--modules", default=None, help="カンマ区切りの対象モジュール（既定は監査済み 4 モジュール）")
+    p.set_defaults(func=cmd_check_coverage)
     p = sub.add_parser("check-refs", help="現役の経路に過去の基準が残っていないか調べる")
     p.add_argument("--root", default=str(REPO))
     p.set_defaults(func=cmd_check_refs)

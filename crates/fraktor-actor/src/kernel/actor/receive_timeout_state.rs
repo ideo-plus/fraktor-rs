@@ -95,6 +95,22 @@ impl ReceiveTimeoutState {
     }
   }
 
+  /// Clears the scheduled firing without advancing the version, as
+  /// `rescheduleReceiveTimeout` cancels `data.task` before it arms the
+  /// next one, and only the arm that succeeds advances `version`.
+  pub(crate) fn clear_scheduled(&mut self) {
+    if let ReceiveTimeoutTask::Scheduled { .. } = self.task {
+      self.task = ReceiveTimeoutTask::Empty;
+    }
+  }
+
+  /// Returns whether a check asked to reschedule `reschedule` arms a
+  /// new firing: a finite setting reschedules when asked to, or when
+  /// nothing is scheduled.
+  pub(crate) fn needs_schedule(&self, reschedule: bool) -> bool {
+    matches!(self.timeout, ReceiveTimeoutSetting::Finite(_)) && (reschedule || self.task == ReceiveTimeoutTask::Empty)
+  }
+
   /// Runs `checkReceiveTimeout`: with a finite setting, reschedule when
   /// asked to or when nothing is scheduled; with any other setting,
   /// cancel what is scheduled. A deadline past the clock's range

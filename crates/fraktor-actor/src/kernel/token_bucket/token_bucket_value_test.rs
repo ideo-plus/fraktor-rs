@@ -32,6 +32,8 @@ use core::{
 use super::{TokenBucket, TokenBucketError};
 use crate::kernel::Clock;
 
+mod token_bucket_mbt_test;
+
 // A manual clock that can be cloned, so the test keeps a handle to move the
 // time while the bucket holds the other clone (design re-review N2). The
 // nanoseconds are kept as the bits of an `i64`, so negative times and times

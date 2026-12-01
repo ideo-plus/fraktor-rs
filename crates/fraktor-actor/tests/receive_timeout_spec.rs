@@ -305,8 +305,8 @@ fn gets_timeout_while_receiving_not_influence_messages() {
   let timeout_latch = new_latch(&spec, 1);
   let latch = timeout_latch.clone();
 
-  // The test actor ignores `Identify`: the port has no automatic
-  // `ActorIdentity` reply yet, and the original does not look at it.
+  // `Identify` is auto-handled before user `receive` and does not influence
+  // `ReceiveTimeout`; this test only waits for `ReceiveTimeout` to fire.
   let timeout_actor =
     spec.system_mut().actor_of(anonymous(set_in_start(finite(millis(1000))), move |_context, message| {
       if is_receive_timeout(message) {

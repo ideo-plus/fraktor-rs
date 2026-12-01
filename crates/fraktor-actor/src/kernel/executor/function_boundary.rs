@@ -52,12 +52,13 @@ pub(crate) struct FunctionBoundary {
   handler: Handler,
   open: AtomicBool,
   dead_letters: Option<ActorRef>,
+  name_recipient: bool,
   arrivals: Option<Arc<ArrivalNotice>>,
 }
 
 impl FunctionBoundary {
   pub(crate) fn new(handler: Handler) -> Self {
-    Self { handler, open: AtomicBool::new(true), dead_letters: None, arrivals: None }
+    Self { handler, open: AtomicBool::new(true), dead_letters: None, name_recipient: false, arrivals: None }
   }
 
   /// Returns the boundary that tells `arrivals` each time its handler has
@@ -73,14 +74,36 @@ impl FunctionBoundary {
   /// function reference. The route is fixed at creation and read
   /// without a lock, so the post path stays lock-free.
   pub(crate) fn new_with_dead_letters(handler: Handler, dead_letters: ActorRef) -> Self {
-    Self { handler, open: AtomicBool::new(true), dead_letters: Some(dead_letters), arrivals: None }
+    Self {
+      handler,
+      open: AtomicBool::new(true),
+      dead_letters: Some(dead_letters),
+      name_recipient: false,
+      arrivals: None,
+    }
+  }
+
+  /// Creates a boundary that, once closed, hands every later post to
+  /// `dead_letters` as a [`DeadLetter`] naming the reference the message
+  /// was addressed to. A top-level function reference is addressed
+  /// directly, so its path and `uid` stand in as the recipient; a function
+  /// reference owned by an actor hands the raw message over instead, and
+  /// the dead letters handle names itself.
+  pub(crate) fn new_naming_recipient(handler: Handler, dead_letters: ActorRef) -> Self {
+    Self {
+      handler,
+      open: AtomicBool::new(true),
+      dead_letters: Some(dead_letters),
+      name_recipient: true,
+      arrivals: None,
+    }
   }
 }
 
 impl ShardBoundary for FunctionBoundary {
   fn post(&self, envelope: Envelope) {
     if !self.open.load(Ordering::Acquire) {
-      let (_, message, sender) = envelope.into_parts();
+      let (recipient, message, sender) = envelope.into_parts();
       // A dead letter that cannot be delivered is dropped, as the
       // dead letters route itself drops one: wrapping it again and
       // handing it back would make a stopped subscriber of
@@ -88,13 +111,24 @@ impl ShardBoundary for FunctionBoundary {
       if message.downcast_ref::<DeadLetter>().is_some() || message.downcast_ref::<SuppressedDeadLetter>().is_some() {
         return;
       }
-      if let Some(dead_letters) = &self.dead_letters {
-        // The raw message goes to the dead letters handle, as Pekko's
-        // `deadLetterMessageHandler` tells `system.deadLetters` the
-        // message itself: the dead letters route then wraps it naming
-        // the handle itself as the recipient, not the stopped function
-        // reference.
-        dead_letters.send_message(message, sender);
+      let Some(dead_letters) = &self.dead_letters else {
+        return;
+      };
+      match (self.name_recipient, recipient) {
+        | (true, Some(recipient)) => {
+          // A top-level function reference names itself, so the letter keeps
+          // the path and `uid` the sender addressed.
+          let letter = Message::new(DeadLetter::from_message(message, sender.clone(), recipient));
+          dead_letters.send_message(letter, sender);
+        },
+        | _ => {
+          // Otherwise the raw message goes to the dead letters handle, as
+          // Pekko's `deadLetterMessageHandler` tells `system.deadLetters` the
+          // message itself: the dead letters route then wraps it naming
+          // the handle itself as the recipient, not the stopped function
+          // reference.
+          dead_letters.send_message(message, sender);
+        },
       }
       return;
     }

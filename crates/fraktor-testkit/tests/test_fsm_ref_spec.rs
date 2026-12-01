@@ -230,6 +230,7 @@ fn allows_creation_with_a_specified_name() {
 fn allows_creation_with_a_specified_supervisor() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let parent = spec.system_mut().actor_of(Props::new(|| Idle));
+  spec.system_mut().run_until_idle();
   let seen = SeenSelf::default();
   let fsm = TestFsmRef::with_supervisor(spec.system_mut(), test_fsm_actor_factory(&seen), &parent);
   let name = fsm.name().to_string();
@@ -243,6 +244,7 @@ fn allows_creation_with_a_specified_supervisor() {
 fn allows_creation_with_a_specified_supervisor_and_a_name() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let parent = spec.system_mut().actor_of(Props::new(|| Idle));
+  spec.system_mut().run_until_idle();
   let seen = SeenSelf::default();
   let fsm = TestFsmRef::with_supervisor_and_name(
     spec.system_mut(),

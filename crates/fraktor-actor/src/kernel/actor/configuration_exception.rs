@@ -16,6 +16,7 @@
 
 //! The error raised when a configuration fails verification.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
@@ -29,12 +30,18 @@ use core::fmt;
 #[derive(Clone, PartialEq, Eq)]
 pub struct ConfigurationException {
   cause: String,
+  source: Option<Box<ConfigurationException>>,
 }
 
 impl ConfigurationException {
   /// Creates the error with its message.
   pub fn new(message: String) -> Self {
-    Self { cause: message }
+    Self { cause: message, source: None }
+  }
+
+  /// Creates the error with its message and inner cause.
+  pub fn with_source(message: String, source: ConfigurationException) -> Self {
+    Self { cause: message, source: Some(Box::new(source)) }
   }
 }
 
@@ -46,8 +53,15 @@ impl fmt::Display for ConfigurationException {
 
 impl fmt::Debug for ConfigurationException {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    formatter.debug_tuple("ConfigurationException").field(&self.cause).finish()
+    match &self.source {
+      | None => formatter.debug_tuple("ConfigurationException").field(&self.cause).finish(),
+      | Some(source) => formatter.debug_tuple("ConfigurationException").field(&self.cause).field(source).finish(),
+    }
   }
 }
 
-impl core::error::Error for ConfigurationException {}
+impl core::error::Error for ConfigurationException {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    self.source.as_deref().map(|source| source as &(dyn core::error::Error + 'static))
+  }
+}

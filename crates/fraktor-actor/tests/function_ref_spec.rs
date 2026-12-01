@@ -34,7 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, FunctionRef, Props, Terminated};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, FunctionRef, PoisonPill, Props, Terminated};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
@@ -176,7 +176,7 @@ fn function_ref_created_by_a_toplevel_actor_terminates_when_its_parent_terminate
   let forwarder = get_forwarder(&mut kit, &s);
   kit.watch(&forwarder.as_actor_ref());
   let test_actor = kit.test_actor();
-  s.tell("PoisonPill", test_actor);
+  s.tell(PoisonPill, test_actor);
   expect_terminated(&mut kit, &forwarder);
 }
 
@@ -233,7 +233,7 @@ fn function_ref_created_by_a_non_toplevel_actor_terminates_when_its_parent_termi
   let forwarder = get_forwarder(&mut kit, &s);
   kit.watch(&forwarder.as_actor_ref());
   let test_actor = kit.test_actor();
-  s.tell("PoisonPill", test_actor);
+  s.tell(PoisonPill, test_actor);
   expect_terminated(&mut kit, &forwarder);
 }
 
@@ -269,7 +269,7 @@ fn function_ref_created_in_post_stop_ends_with_its_parent() {
     let created = created.clone();
     move || PostStopCreator { probe: probe.clone(), created: created.clone() }
   }));
-  actor.tell("PoisonPill", test_actor.clone());
+  actor.tell(PoisonPill, test_actor.clone());
   let fref = kit.expect_msg_type::<FunctionRef>();
   assert!(created.lock().expect("created slot").is_some(), "the hook recorded the ref it created");
   fref.tell("hello", test_actor.clone());

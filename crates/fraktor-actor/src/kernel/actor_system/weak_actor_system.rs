@@ -30,6 +30,7 @@ use crate::kernel::actor::test_support::SyncSetStateReply;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
@@ -62,11 +63,17 @@ pub struct WeakActorSystem {
   name: String,
   executor: Weak<spin::Mutex<Executor>>,
   boundary: Weak<dyn ShardBoundary>,
+  dead_letters: Weak<ActorRef>,
 }
 
 impl WeakActorSystem {
-  pub(crate) fn new(name: String, executor: Weak<spin::Mutex<Executor>>, boundary: Weak<dyn ShardBoundary>) -> Self {
-    Self { name, executor, boundary }
+  pub(crate) fn new(
+    name: String,
+    executor: Weak<spin::Mutex<Executor>>,
+    boundary: Weak<dyn ShardBoundary>,
+    dead_letters: Weak<ActorRef>,
+  ) -> Self {
+    Self { name, executor, boundary, dead_letters }
   }
 
   fn upgrade(&self) -> Arc<spin::Mutex<Executor>> {
@@ -214,9 +221,24 @@ impl WeakActorSystem {
   /// Returns the handle that absorbs messages which no actor takes,
   /// as [`ActorSystem::dead_letters`](crate::kernel::actor_system::ActorSystem::dead_letters)
   /// does, reached through a non-owning handle.
+  ///
+  /// The handle is an immutable value owned by the executor and was taken
+  /// through a weak edge when the system was created, so this call never
+  /// borrows the executor. A caller on another thread, or inside an actor,
+  /// can take it while the executor is lent elsewhere; the upgrade of the
+  /// executor only keeps the owned handle alive for the duration of the
+  /// call, which is what makes the answer valid without a borrow.
   #[cfg(feature = "test-support")]
   pub fn dead_letters(&self) -> ActorRef {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.dead_letters())
+    let _executor = self.upgrade();
+    self.dead_letters.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name)).as_ref().clone()
+  }
+
+  /// Returns the tick duration of the system's scheduler, as the
+  /// system's `SchedulerSettings` gave it.
+  #[cfg(feature = "test-support")]
+  pub fn scheduler_tick_duration(&self) -> Duration {
+    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.scheduler_tick_duration())
   }
 
   /// Starts a handle whose shard runs `handler` for each delivered message.
@@ -239,6 +261,32 @@ impl WeakActorSystem {
     F: Fn(&ActorRef) + Send + 'static,
   {
     Executor::lend(&self.upgrade(), |executor| executor.on_termination(callback));
+  }
+
+  /// Registers `callback` to run once when the system terminates, reached
+  /// through a non-owning handle.
+  ///
+  /// As [`ActorSystem::register_on_termination`](crate::kernel::actor_system::ActorSystem::register_on_termination)
+  /// does, the system runs the accepted callbacks after every actor has
+  /// stopped, once each, in the reverse of the order they were registered.
+  /// The call may be made from inside an actor's `post_stop`, where the
+  /// executor is already lent, or from inside a termination callback, where
+  /// registration has closed and the call is refused.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`RejectedExecutionException`] when the system has already
+  /// terminated or has begun running its callbacks.
+  pub fn register_on_termination<F>(&self, callback: F) -> Result<(), RejectedExecutionException>
+  where
+    F: FnOnce() + Send + 'static,
+  {
+    let executor = self.upgrade();
+    #[cfg(feature = "test-support")]
+    let result = Executor::lend_or_reuse(&executor, |executor| executor.register_system_termination(callback));
+    #[cfg(not(feature = "test-support"))]
+    let result = Executor::lend(&executor, |executor| executor.register_system_termination(callback));
+    result
   }
 
   /// Returns the shard boundary of the system, when the system is
@@ -380,6 +428,11 @@ impl WeakActorSystem {
 
 impl Clone for WeakActorSystem {
   fn clone(&self) -> Self {
-    Self { name: self.name.clone(), executor: self.executor.clone(), boundary: self.boundary.clone() }
+    Self {
+      name: self.name.clone(),
+      executor: self.executor.clone(),
+      boundary: self.boundary.clone(),
+      dead_letters: self.dead_letters.clone(),
+    }
   }
 }
