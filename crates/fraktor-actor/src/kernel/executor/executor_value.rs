@@ -47,7 +47,7 @@ use crate::kernel::{
     dispatch_settings::{CapacityLimit, DispatchSettings},
     ActorContext, ActorCreationError, ActorKilledException, ActorSelection, ActorSelectionMessage, AnyDeadLetter,
     BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline, DeadLettersShared,
-    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, InvalidActorNameException, Kill,
+    FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException, InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
     Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, SharedTrampoline, StashOverflowException,
     Terminated, UnhandledMessage,
@@ -2164,10 +2164,10 @@ impl Executor {
       validate_actor_name(name)?;
     }
     if self.is_terminated() {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     if self.user_guardian_down {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     let guardian_strategy = self.guardian_strategy.clone();
     self.require_restart_clock(&guardian_strategy);
@@ -2210,7 +2210,7 @@ impl Executor {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> ActorRef {
-    assert!(!self.is_terminating(parent), "{}", InvalidActorNameException::terminating());
+    assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
     self.assert_running();
     // An unnamed child has no path segment yet; the real one is drawn only
     // after the configuration passes, so the check runs against a placeholder
@@ -2369,7 +2369,7 @@ impl Executor {
     name: &str,
   ) -> Result<ActorRef, ActorCreationError> {
     let Some(strategy) = self.parent_entry(parent).map(|entry| entry.strategy.clone()) else {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     };
     self.spawn_named_child_under(parent, props, name, strategy, true, false)
   }
@@ -2394,7 +2394,7 @@ impl Executor {
   ) -> Result<ActorRef, ActorCreationError> {
     if self.parent_entry(parent).is_none() {
       if !self.is_live(parent) && !self.is_guardian(parent) {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       self.insert_parent_entry(ParentEntry::new(parent.clone(), strategy.clone()));
     }
@@ -2420,11 +2420,11 @@ impl Executor {
     configuration_checked: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     let Some(entry) = self.parent_entry(parent) else {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     };
     if self.is_terminated() || self.is_terminating(parent) {
       self.hook_child_creation_refused = true;
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     validate_actor_name(name)?;
     if entry.children.iter().any(|record| record.name == name) {
@@ -2460,11 +2460,11 @@ impl Executor {
       validate_actor_name(name)?;
     }
     if self.is_terminated() {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     if parent == &self.user_guardian {
       if self.user_guardian_down {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       let guardian_strategy = self.guardian_strategy.clone();
       self.require_restart_clock(&guardian_strategy);
@@ -2472,7 +2472,7 @@ impl Executor {
     match self.parent_entry(parent) {
       | Some(entry) => {
         if entry.is_terminating() {
-          return Err(InvalidActorNameException::terminating().into());
+          return Err(IllegalStateException::terminating().into());
         }
         if let Some(name) = name {
           if entry.children.iter().any(|record| record.name == name) {
@@ -2482,7 +2482,7 @@ impl Executor {
       },
       | None => {
         if !self.is_live(parent) && !self.is_guardian(parent) {
-          return Err(InvalidActorNameException::terminating().into());
+          return Err(IllegalStateException::terminating().into());
         }
       },
     }
@@ -2557,12 +2557,12 @@ impl Executor {
       validate_actor_name(name)?;
     }
     if self.is_terminated() {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     let parent = supervisor.cloned().unwrap_or_else(|| self.user_guardian.clone());
     if parent == self.user_guardian {
       if self.user_guardian_down {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       let guardian_strategy = self.guardian_strategy.clone();
       self.require_restart_clock(&guardian_strategy);
@@ -2591,7 +2591,7 @@ impl Executor {
     }
     if let Some(entry) = self.parent_entry(&parent) {
       if entry.is_terminating() {
-        return Err(InvalidActorNameException::terminating().into());
+        return Err(IllegalStateException::terminating().into());
       }
       if let Some(name) = name {
         if entry.children.iter().any(|record| record.name == name) {
@@ -2599,10 +2599,10 @@ impl Executor {
         }
       }
     } else if !self.is_live(&parent) && !self.is_guardian(&parent) {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     if self.is_terminating(&parent) {
-      return Err(InvalidActorNameException::terminating().into());
+      return Err(IllegalStateException::terminating().into());
     }
     let is_function_ref = self.function_refs.contains(&parent);
     let (strategy, inherited) = if is_function_ref {
