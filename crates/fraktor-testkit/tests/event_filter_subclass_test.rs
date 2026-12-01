@@ -279,3 +279,23 @@ fn r5_cycle_declarations_terminate_safely() {
   assert!(EventFilter::typed("CycleB").apply_with_hierarchy(&event, &hierarchy));
   assert!(!EventFilter::typed("Unrelated").apply_with_hierarchy(&event, &hierarchy));
 }
+
+#[test]
+fn builtin_no_stack_trace_mixins_match_no_stack_trace_filter() {
+  for cause in ["ActorKilledException", "DeathPactException", "JavaSerializationException", "NoMatchException"] {
+    let event = error_with_cause(cause);
+    assert!(
+      EventFilter::typed("NoStackTrace").apply(&event),
+      "EventFilter::typed(\"NoStackTrace\") must match {cause}"
+    );
+    assert!(EventFilter::typed("Throwable").apply(&event), "EventFilter::typed(\"Throwable\") must match {cause}");
+  }
+
+  for cause in ["InvalidMessageException", "IllegalActorStateException", "ActorInitializationException"] {
+    let event = error_with_cause(cause);
+    assert!(
+      !EventFilter::typed("NoStackTrace").apply(&event),
+      "EventFilter::typed(\"NoStackTrace\") must not match {cause}"
+    );
+  }
+}
