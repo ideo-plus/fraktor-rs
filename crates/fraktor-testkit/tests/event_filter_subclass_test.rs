@@ -21,8 +21,11 @@
 
 use fraktor_actor::kernel::actor::Kill;
 use fraktor_actor::kernel::actor::Logging;
+use fraktor_actor::kernel::actor::Logging::EventSink;
 use fraktor_actor::kernel::actor::Props;
+use fraktor_testkit::event_filter::CauseHierarchy;
 use fraktor_testkit::event_filter::EventFilter;
+use fraktor_testkit::event_filter::EventSinkRegistry;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 const LOG_SOURCE: &str = "pekko://EventFilterSubclassTest/user/test";
@@ -212,4 +215,67 @@ fn r9_actor_kill_is_intercepted_by_supertype_exception_filter() {
   harness.spec.intercept(&filter, |_| {
     child.tell(Kill, sender.clone());
   });
+}
+
+#[test]
+fn r4_custom_subclass_hierarchy_matches_transitively() {
+  let mut hierarchy = CauseHierarchy::with_builtin();
+  hierarchy.declare_subclass("SubError", "AnError");
+  hierarchy.declare_subclass("AnError", "Exception");
+
+  let event = error_with_cause("SubError");
+  for expected in ["SubError", "AnError", "Exception", "Throwable"] {
+    let filter = EventFilter::typed(expected);
+    assert!(
+      filter.apply_with_hierarchy(&event, &hierarchy),
+      "EventFilter::typed({expected:?}) must match custom cause SubError"
+    );
+  }
+  assert!(!EventFilter::typed("AnotherError").apply_with_hierarchy(&event, &hierarchy));
+  assert!(!EventFilter::typed("RuntimeException").apply_with_hierarchy(&event, &hierarchy));
+
+  let mut empty = CauseHierarchy::new();
+  empty.declare_subclass("SubError", "AnError");
+  assert!(empty.is_instance("SubError", "AnError"));
+  assert!(!empty.is_instance("SubError", "Throwable"));
+
+  let registry = EventSinkRegistry::new();
+  registry.declare_cause_subclass("SubError", "AnError");
+  registry.declare_cause_subclass("AnError", "Exception");
+  let id = registry.arm(EventFilter::typed("Throwable").with_occurrences(1));
+  registry.publish(&event);
+  assert_eq!(registry.matched(id), 1);
+  registry.disarm(id);
+
+  let mut harness = SpecHarness::new("EventFilterCustomSubclass");
+  harness.spec.declare_cause_subclass("SubError", "AnError");
+  harness.spec.declare_cause_subclass("AnError", "Exception");
+
+  let filters = [
+    EventFilter::typed("AnotherError").with_occurrences(0),
+    EventFilter::typed("Exception").with_occurrences(1),
+    EventFilter::typed("AnError").with_occurrences(1),
+  ];
+  harness.spec.filter_events(&filters, |spec| {
+    publish_error(spec, "SubError");
+    publish_error(spec, "Exception");
+  });
+}
+
+#[test]
+fn r5_cycle_declarations_terminate_safely() {
+  let mut hierarchy = CauseHierarchy::new();
+  hierarchy.declare_subclass("CycleA", "CycleB");
+  hierarchy.declare_subclass("CycleB", "CycleA");
+  hierarchy.declare_subclass("SelfCycle", "SelfCycle");
+
+  assert!(hierarchy.is_instance("CycleA", "CycleA"));
+  assert!(hierarchy.is_instance("CycleA", "CycleB"));
+  assert!(hierarchy.is_instance("CycleB", "CycleA"));
+  assert!(!hierarchy.is_instance("CycleA", "Unrelated"));
+  assert!(!hierarchy.is_instance("SelfCycle", "Unrelated"));
+
+  let event = error_with_cause("CycleA");
+  assert!(EventFilter::typed("CycleB").apply_with_hierarchy(&event, &hierarchy));
+  assert!(!EventFilter::typed("Unrelated").apply_with_hierarchy(&event, &hierarchy));
 }

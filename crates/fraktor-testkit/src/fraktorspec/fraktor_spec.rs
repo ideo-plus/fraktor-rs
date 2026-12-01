@@ -324,8 +324,11 @@ impl FraktorSpec {
   /// Counting is all the sink does with a match: the executor offers
   /// an event to the event stream and to the sink separately, so a
   /// matching event still reaches the stream's subscribers. The
-  /// intercept verifies the count; it does not suppress delivery. A
-  /// filter built without [`with_occurrences`](EventFilter::with_occurrences)
+  /// intercept verifies the count; it does not suppress delivery. When
+  /// intercepts are nested, filters are checked in LIFO order (inner
+  /// before outer) and only the first matching filter counts each
+  /// event, mirroring Pekko's `TestEventListener.filter`. A filter
+  /// built without [`with_occurrences`](EventFilter::with_occurrences)
   /// carries `usize::MAX`, which checks no count.
   ///
   /// The `FraktorSpec` form of [`EventFilter::intercept`]: the body
@@ -349,17 +352,19 @@ impl FraktorSpec {
     outcome
   }
 
-  /// Runs `body` while the spec's sink counts the events every
-  /// filter in `filters` matches, then checks that each filter matched
-  /// its occurrences. As with [`intercept`](Self::intercept), a match
-  /// is only counted; the event still reaches the event stream's
-  /// subscribers.
+  /// Runs `body` while the spec's sink counts the events matched by
+  /// `filters`, then checks that each filter matched its occurrences.
+  /// As with [`intercept`](Self::intercept), a match is only counted;
+  /// the event still reaches the event stream's subscribers.
   ///
   /// Mirrors Pekko's `filterEvents(filters)(block)`: every filter is
-  /// armed at once, the body runs on this spec, the system is driven
-  /// to idle, and each filter's count is compared with its own
-  /// occurrences before all of them are disarmed. A filter built
-  /// without [`with_occurrences`](EventFilter::with_occurrences) carries
+  /// armed in slice order and evaluated in reverse (LIFO) order, with
+  /// only the first matching filter counting each event (later filters
+  /// in `filters` take precedence over earlier ones). The body runs on
+  /// this spec, the system is driven to idle, and each filter's count
+  /// is compared with its own occurrences before all of them are
+  /// disarmed. A filter built without
+  /// [`with_occurrences`](EventFilter::with_occurrences) carries
   /// `usize::MAX`, which checks no count.
   ///
   /// # Panics
@@ -377,6 +382,12 @@ impl FraktorSpec {
       filter.assert_matched(*count);
     }
     outcome
+  }
+
+  /// Declares that exception type `child` is a subtype of `parent` for
+  /// `EventFilter` cause matching on this spec's event sink registry.
+  pub fn declare_cause_subclass(&self, child: impl Into<String>, parent: impl Into<String>) {
+    self.event_registry().declare_cause_subclass(child, parent);
   }
 
   /// Returns the event sink registry this spec's system publishes to.
