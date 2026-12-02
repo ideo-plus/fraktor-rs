@@ -92,33 +92,37 @@ impl DispatchSettings {
   /// whose target is not defined, or a chain longer than 20. A name
   /// that is neither defined nor an alias resolves to `Ok(None)`.
   pub fn resolve_dispatcher(&self, name: &str) -> Result<Option<MailboxDefinition>, DispatchResolutionError> {
-    Self::resolve(&self.dispatchers, &self.dispatcher_aliases, name)
+    self
+      .resolve_dispatcher_with_fallback(name, |_| false)
+      .map(|resolved| resolved.and_then(|(_, definition)| definition))
   }
 
-  /// Resolves the mailbox `name` to its definition.
+  /// Resolves the dispatcher `name`, following aliases and accepting a
+  /// terminal target recognized by `fallback_exists` (such as the
+  /// system's `Dispatchers` table).
   ///
-  /// Unlike [`resolve_dispatcher`](Self::resolve_dispatcher), no
-  /// aliases are followed: the original has aliases only for
-  /// dispatchers (`Dispatchers.getConfig`), and a mailbox name that
-  /// is not defined resolves to `Ok(None)`.
-  pub fn resolve_mailbox(&self, name: &str) -> Result<Option<MailboxDefinition>, DispatchResolutionError> {
-    Ok(self.mailboxes.get(name).copied())
-  }
-
-  fn resolve(
-    definitions: &BTreeMap<String, MailboxDefinition>,
-    aliases: &BTreeMap<String, String>,
-    name: &str,
-  ) -> Result<Option<MailboxDefinition>, DispatchResolutionError> {
+  /// Returns `Ok(None)` when `name` is neither defined nor an alias in
+  /// this table. When `name` resolves to a local definition, returns
+  /// `Ok(Some((terminal_id, Some(definition))))`. When an alias chain
+  /// terminates at a name accepted by `fallback_exists`, returns
+  /// `Ok(Some((terminal_id, None)))`.
+  pub(crate) fn resolve_dispatcher_with_fallback<'a>(
+    &'a self,
+    name: &'a str,
+    fallback_exists: impl Fn(&str) -> bool,
+  ) -> Result<Option<(&'a str, Option<MailboxDefinition>)>, DispatchResolutionError> {
     let mut current = name;
     let mut visited: alloc::vec::Vec<&str> = alloc::vec![name];
     loop {
-      if let Some(definition) = definitions.get(current) {
-        return Ok(Some(*definition));
+      if let Some(definition) = self.dispatchers.get(current) {
+        return Ok(Some((current, Some(*definition))));
       }
-      let Some(target) = aliases.get(current) else {
+      let Some(target) = self.dispatcher_aliases.get(current) else {
         if current == name {
           return Ok(None);
+        }
+        if fallback_exists(current) {
+          return Ok(Some((current, None)));
         }
         return Err(DispatchResolutionError::AliasTargetUnknown { name: String::from(current) });
       };
@@ -129,8 +133,18 @@ impl DispatchSettings {
         return Err(DispatchResolutionError::AliasCycle { name: String::from(name) });
       }
       visited.push(target.as_str());
-      current = target;
+      current = target.as_str();
     }
+  }
+
+  /// Resolves the mailbox `name` to its definition.
+  ///
+  /// Unlike [`resolve_dispatcher`](Self::resolve_dispatcher), no
+  /// aliases are followed: the original has aliases only for
+  /// dispatchers (`Dispatchers.getConfig`), and a mailbox name that
+  /// is not defined resolves to `Ok(None)`.
+  pub fn resolve_mailbox(&self, name: &str) -> Result<Option<MailboxDefinition>, DispatchResolutionError> {
+    Ok(self.mailboxes.get(name).copied())
   }
 
   /// Resolves the two capacities that govern one actor spawned with
@@ -154,8 +168,19 @@ impl DispatchSettings {
     dispatcher: Option<&str>,
     mailbox: Option<&str>,
   ) -> Result<(CapacityLimit, CapacityLimit), DispatchResolutionError> {
+    self.resolve_capacities_with_fallback(dispatcher, mailbox, |_| false)
+  }
+
+  pub(crate) fn resolve_capacities_with_fallback(
+    &self,
+    dispatcher: Option<&str>,
+    mailbox: Option<&str>,
+    fallback_exists: impl Fn(&str) -> bool,
+  ) -> Result<(CapacityLimit, CapacityLimit), DispatchResolutionError> {
     let dispatcher_definition = match dispatcher {
-      | Some(name) => self.resolve_dispatcher(name)?,
+      | Some(name) => {
+        self.resolve_dispatcher_with_fallback(name, fallback_exists)?.and_then(|(_, definition)| definition)
+      },
       | None => None,
     };
     let mailbox_definition = match mailbox {

@@ -63,7 +63,7 @@ use fraktor_actor::kernel::{
   actor::{
     Actor, ActorContext, DeadLetter, Kill,
     Logging::{Error, LogEvent},
-    Props, Terminated,
+    PoisonPill, Props, Terminated,
   },
   actor_path::ActorPath,
   actor_ref::ActorRef,
@@ -879,7 +879,7 @@ fn returns_an_empty_local_actor_ref_for_a_path_that_is_not_in_the_hierarchy() {
   let non_existing = spec.system_mut().actor_of_named(reply_actor_props(), "non-existing").expect("the name is free");
   let mut probe = TestProbe::new(spec.system_mut());
   probe.watch(&non_existing);
-  non_existing.tell("PoisonPill", sender(&spec));
+  non_existing.tell(PoisonPill, sender(&spec));
   probe.expect_msg_terminated_within(millis(1000));
   // ① the resolved handle keeps the path.
   let path = non_existing.path();
@@ -1103,7 +1103,7 @@ fn stops_when_sent_a_poison_pill() {
   probe.watch(&actor);
   assert_eq!(actor.ask(5).await_result(millis(1000)).downcast_ref::<&'static str>().copied(), Some("five"));
   assert_eq!(actor.ask(0).await_result(millis(1000)).downcast_ref::<&'static str>().copied(), Some("null"));
-  actor.tell("PoisonPill", spec.test_actor());
+  actor.tell(PoisonPill, spec.test_actor());
   let terminated: Terminated = probe.expect_msg_type();
   assert_eq!(terminated.target(), &actor, "the poisoned actor stopped");
   spec.terminate();

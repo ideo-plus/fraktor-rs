@@ -19,6 +19,7 @@
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::executor::ActorCell;
 use crate::kernel::executor::ShardBoundary;
+use crate::kernel::routing::RoutedEndpoint;
 use crate::kernel::sync::Arc;
 
 /// Where the messages of one handle go.
@@ -30,6 +31,9 @@ pub(crate) enum Endpoint {
   /// A shard boundary: a function reference, a no-op handle, a guardian, or
   /// a path that resolved to no actor.
   Boundary(Arc<dyn ShardBoundary>),
+  /// A pool router endpoint: management messages go to the head mailbox and
+  /// normal messages route directly to routees.
+  Routed(Arc<RoutedEndpoint>),
 }
 
 impl Endpoint {
@@ -38,6 +42,7 @@ impl Endpoint {
     match (self, other) {
       | (Self::Mailbox(mine), Self::Mailbox(theirs)) => Arc::ptr_eq(mine, theirs),
       | (Self::Boundary(mine), Self::Boundary(theirs)) => Arc::ptr_eq(mine, theirs),
+      | (Self::Routed(mine), Self::Routed(theirs)) => Arc::ptr_eq(mine, theirs),
       | _ => false,
     }
   }
@@ -58,6 +63,12 @@ impl Clone for Endpoint {
         #[cfg(test)]
         crate::kernel::sync::counts::count_boundary_endpoint();
         Self::Boundary(Arc::clone(boundary))
+      },
+      | Self::Routed(routed) => {
+        // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナーの許可 2026-11-27、元帥の項目472）
+        #[cfg(test)]
+        crate::kernel::sync::counts::count_routed_endpoint();
+        Self::Routed(Arc::clone(routed))
       },
     }
   }

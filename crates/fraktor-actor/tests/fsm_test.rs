@@ -55,17 +55,20 @@ use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::test_support::{FsmControl, FsmTimerKind};
 use fraktor_actor::kernel::actor::Logging::{Error, LogEvent, Warning};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
+  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, Props, StateTimeout,
   SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
+use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -191,8 +194,16 @@ struct World {
 
 impl World {
   fn new() -> Self {
-    let mut system =
-      ActorSystem::with_failure_catcher(CLOCK_SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+    let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
+      id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+      kind: DispatcherKind::CallingThread,
+    }]));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      CLOCK_SYSTEM_NAME,
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      Arc::new(UnwindCatcher),
+    );
     let clock = ManualClock::new();
     system.set_clock(Arc::new(clock.clone()));
     let dead: Log = Log::default();
@@ -321,11 +332,11 @@ fn reason_machine(log: Log) -> Fsm<u8, u32> {
         Some(FsmState::goto(NOWHERE))
       },
       | "arm-x-pp" => {
-        start("x", "PoisonPill", Duration::from_millis(100));
+        view.start_single_timer("x", Message::new(PoisonPill), Duration::from_millis(100));
         Some(FsmState::stay())
       },
       | "arm-x-pp-miss" => {
-        start("x", "PoisonPill", Duration::from_millis(100));
+        view.start_single_timer("x", Message::new(PoisonPill), Duration::from_millis(100));
         Some(FsmState::goto(NOWHERE))
       },
       | "arm-x" => {
@@ -337,7 +348,7 @@ fn reason_machine(log: Log) -> Fsm<u8, u32> {
         panic!("the handler fails after it starts x");
       },
       | "start-x-pp-panic" => {
-        start("x", "PoisonPill", Duration::from_millis(100));
+        view.start_single_timer("x", Message::new(PoisonPill), Duration::from_millis(100));
         panic!("the handler fails after it starts x");
       },
       | "cancel-x-panic" => {
@@ -345,7 +356,7 @@ fn reason_machine(log: Log) -> Fsm<u8, u32> {
         panic!("the handler fails after it cancels x");
       },
       | "arm-p-pp-miss" => {
-        start("p", "PoisonPill", Duration::from_secs(1));
+        view.start_single_timer("p", Message::new(PoisonPill), Duration::from_secs(1));
         Some(FsmState::goto(NOWHERE))
       },
       | "new-arm-p" => {
@@ -813,16 +824,25 @@ fn a_failed_restart_leaves_only_the_timer_the_old_instance_left_with_the_reason_
 }
 
 const RESTART_TIMER: &str = "restart-instance-2-tick";
-const SUPPRESSED_RESTART_TIMER: &str = "PoisonPill";
 const RESTART_TIMER_DELAY: Duration = Duration::from_millis(300);
 
-fn numbered_restart_fsm(log: &Log, number: usize, timer: &'static str) -> Fsm<u8, u32> {
+#[derive(Clone, Copy)]
+enum RestartTimerPayload {
+  Ordinary,
+  PoisonPill,
+}
+
+fn numbered_restart_fsm(log: &Log, number: usize, timer: RestartTimerPayload) -> Fsm<u8, u32> {
   let mut fsm = reason_machine(log.clone());
   let log = log.clone();
   fsm.on_transition_with_view(move |_: &mut ActorContext<'_>, view: &FsmView<u8>, _: &u8, _: &u8| {
     log.lock().unwrap().push(format!("initial transition({number})"));
     if number == 2 {
-      view.start_single_timer("restart-instance-2", Message::new(timer), RESTART_TIMER_DELAY);
+      let message = match timer {
+        | RestartTimerPayload::Ordinary => Message::new(RESTART_TIMER),
+        | RestartTimerPayload::PoisonPill => Message::new(PoisonPill),
+      };
+      view.start_single_timer("restart-instance-2", message, RESTART_TIMER_DELAY);
     }
   });
   fsm
@@ -830,7 +850,11 @@ fn numbered_restart_fsm(log: &Log, number: usize, timer: &'static str) -> Fsm<u8
 
 // The ordinary timer is reported with its named marker. The suppressed
 // control keeps its special payload and names the dead letters handle.
-fn observe_restart_timer(world: &mut World, target: &ActorRef, payload: &'static str) -> Arc<Mutex<(usize, usize)>> {
+fn observe_restart_timer(
+  world: &mut World,
+  target: &ActorRef,
+  payload: RestartTimerPayload,
+) -> Arc<Mutex<(usize, usize)>> {
   let seen = Arc::new(Mutex::new((0, 0)));
   let recorded = Arc::clone(&seen);
   let target = target.clone();
@@ -839,16 +863,20 @@ fn observe_restart_timer(world: &mut World, target: &ActorRef, payload: &'static
     if message.downcast_ref::<DeadLetter>().is_some_and(|letter| {
       letter.recipient() == &target
         && letter.sender() == &dead_letters
-        && if payload == SUPPRESSED_RESTART_TIMER {
-          letter.message() == payload
-        } else {
-          letter.message().payload_type_name().ends_with("::FsmTimerMark")
+        && match payload {
+          | RestartTimerPayload::PoisonPill => letter.message().downcast_ref::<PoisonPill>() == Some(&PoisonPill),
+          | RestartTimerPayload::Ordinary => letter.message().payload_type_name().ends_with("::FsmTimerMark"),
         }
     }) {
       recorded.lock().unwrap().0 += 1;
     }
     if message.downcast_ref::<SuppressedDeadLetter>().is_some_and(|letter| {
-      letter.recipient() == &dead_letters && letter.sender() == &dead_letters && letter.message() == payload
+      letter.recipient() == &dead_letters
+        && letter.sender() == &dead_letters
+        && match payload {
+          | RestartTimerPayload::PoisonPill => letter.message().downcast_ref::<PoisonPill>() == Some(&PoisonPill),
+          | RestartTimerPayload::Ordinary => letter.message() == RESTART_TIMER,
+        }
     }) {
       recorded.lock().unwrap().1 += 1;
     }
@@ -877,7 +905,7 @@ impl Clock for FailClockRead {
   }
 }
 
-fn reserved_timer_reports_after_failed_restart(payload: &'static str) -> (usize, usize) {
+fn reserved_timer_reports_after_failed_restart(payload: RestartTimerPayload) -> (usize, usize) {
   let mut world = World::new();
   let reads_until_failure = Arc::new(Mutex::new(0));
   world.system.set_clock(Arc::new(FailClockRead {
@@ -919,13 +947,13 @@ fn reserved_timer_reports_after_failed_restart(payload: &'static str) -> (usize,
 
 #[test]
 fn issue301_uninstalled_fsm_leaves_its_reserved_timer_to_dead_letters() {
-  assert_eq!(reserved_timer_reports_after_failed_restart(RESTART_TIMER), (1, 0));
+  assert_eq!(reserved_timer_reports_after_failed_restart(RestartTimerPayload::Ordinary), (1, 0));
 }
 
 #[test]
 fn issue301_failed_restart_keeps_the_suppression_of_a_reserved_poison_pill() {
   assert_eq!(
-    reserved_timer_reports_after_failed_restart(SUPPRESSED_RESTART_TIMER),
+    reserved_timer_reports_after_failed_restart(RestartTimerPayload::PoisonPill),
     (0, 1),
     "a stopped actor's reserved PoisonPill must follow normal dead-letter suppression"
   );
@@ -938,7 +966,7 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
   let actor = world.spawn(
     move |log| {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      let mut fsm = numbered_restart_fsm(&log, number, RESTART_TIMER);
+      let mut fsm = numbered_restart_fsm(&log, number, RestartTimerPayload::Ordinary);
       if number == 2 {
         fsm.on_transition(|_: &mut ActorContext<'_>, _: &u8, _: &u8| {
           panic!("instance 2 initialization fails with a timer queued")
@@ -948,7 +976,7 @@ fn issue301_failed_restart_flushes_a_timer_queued_by_bare_fsm_initialization() {
     },
     restarting(),
   );
-  let timer = observe_restart_timer(&mut world, &actor, RESTART_TIMER);
+  let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
   world.send(&actor, "fail");
   assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);
   assert!(world.system.is_actor_terminated(&actor));
@@ -990,11 +1018,15 @@ fn issue301_installed_fsm_wrapper_stops_and_cancels_its_reserved_timer() {
   let actor = world.spawn_props(
     Props::new(move || {
       let number = instances.fetch_add(1, Ordering::SeqCst) + 1;
-      NumberedRestartWrapper { machine: numbered_restart_fsm(&log, number, RESTART_TIMER), number, log: log.clone() }
+      NumberedRestartWrapper {
+        machine: numbered_restart_fsm(&log, number, RestartTimerPayload::Ordinary),
+        number,
+        log: log.clone(),
+      }
     }),
     restarting(),
   );
-  let timer = observe_restart_timer(&mut world, &actor, RESTART_TIMER);
+  let timer = observe_restart_timer(&mut world, &actor, RestartTimerPayload::Ordinary);
 
   world.send(&actor, "fail");
   assert_eq!(world.lines("initial transition"), ["initial transition(1)", "initial transition(2)"]);
@@ -1565,4 +1597,271 @@ fn when_unhandled_still_handles_events_in_registered_state() {
     recorded_warnings[0]
   );
   assert!(errors.lock().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// #424: `StateTimeout` mark matches by generation alone (Pekko FSM.scala:818-821),
+// while named timer marks keep `instance_id` (`owner eq this`) matching (:822-823).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn issue424_stale_state_timeout_after_restart_is_accepted_when_generation_matches_one() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let bump_seen = Arc::new(AtomicUsize::new(0));
+  let state_timeouts = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let bump_for_factory = Arc::clone(&bump_seen);
+  let timeouts_for_factory = Arc::clone(&state_timeouts);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      let instance = creations_for_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      let bump_in_one = Arc::clone(&bump_for_factory);
+      let timeouts_in_one = Arc::clone(&timeouts_for_factory);
+      fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_one.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        match event.downcast_ref::<&'static str>().copied() {
+          | Some("arm") => {
+            // Queue "boom" and "bump" before returning so that the Duration::ZERO
+            // StateTimeout(inst=1, gen=1) lands behind them in the mailbox:
+            // [ "boom", "bump", StateTimeout(inst=1, gen=1) ].
+            let self_ref = context.self_ref();
+            self_ref.tell("boom", self_ref.clone());
+            self_ref.tell("bump", self_ref.clone());
+            Some(FsmState::goto(2).for_max(FsmTimeout::After(Duration::ZERO)))
+          },
+          | Some("bump") => {
+            if instance >= 2 {
+              bump_in_one.fetch_add(1, Ordering::SeqCst);
+            }
+            // Advances the restarted instance's generation 0 -> 1 without arming a state timer.
+            Some(FsmState::stay())
+          },
+          | _ => Some(FsmState::stay()),
+        }
+      });
+
+      let timeouts_in_two = Arc::clone(&timeouts_for_factory);
+      fsm.when(2, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_two.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        if event.downcast_ref::<&'static str>() == Some(&"boom") {
+          panic!("trigger restart while StateTimeout(gen=1) is queued");
+        }
+        Some(FsmState::stay())
+      });
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "arm");
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(bump_seen.load(Ordering::SeqCst), 1, "restarted instance must have processed bump (gen 0 -> 1)");
+  assert_eq!(
+    state_timeouts.load(Ordering::SeqCst),
+    1,
+    "queued StateTimeout(gen=1) from prior instance must be accepted when restarted instance has gen == 1"
+  );
+}
+
+#[test]
+fn issue424_stale_state_timeout_after_restart_is_accepted_when_generation_matches_zero() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let state_timeouts = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let timeouts_for_factory = Arc::clone(&state_timeouts);
+
+  let (_child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      let instance = creations_for_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      if instance == 1 {
+        fsm.on_transition(|context: &mut ActorContext<'_>, _from: &u8, _to: &u8| {
+          // Runs during initialize() before the initial state timeout is armed,
+          // so mailbox order is [ "boom", StateTimeout(inst=1, gen=0) ].
+          let self_ref = context.self_ref();
+          self_ref.tell("boom", self_ref.clone());
+        });
+      }
+
+      let timeouts_in_one = Arc::clone(&timeouts_for_factory);
+      let default_timeout = if instance == 1 { Some(Duration::ZERO) } else { None };
+      fsm.when_with_state_timeout(
+        1,
+        default_timeout,
+        move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+          if event.is::<StateTimeout>() {
+            timeouts_in_one.fetch_add(1, Ordering::SeqCst);
+            return Some(FsmState::stay());
+          }
+          if event.downcast_ref::<&'static str>() == Some(&"boom") {
+            panic!("trigger restart while StateTimeout(gen=0) is queued");
+          }
+          Some(FsmState::stay())
+        },
+      );
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(
+    state_timeouts.load(Ordering::SeqCst),
+    1,
+    "queued StateTimeout(gen=0) from prior instance must be accepted by restarted instance at initial gen == 0"
+  );
+}
+
+#[test]
+fn issue424_stale_state_timeout_after_restart_is_dropped_when_generation_differs() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let state_timeouts = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let timeouts_for_factory = Arc::clone(&state_timeouts);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      creations_for_factory.fetch_add(1, Ordering::SeqCst);
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      let timeouts_in_one = Arc::clone(&timeouts_for_factory);
+      fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_one.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        if event.downcast_ref::<&'static str>() == Some(&"arm") {
+          // Mailbox order: [ "boom", StateTimeout(inst=1, gen=1) ].
+          let self_ref = context.self_ref();
+          self_ref.tell("boom", self_ref.clone());
+          return Some(FsmState::goto(2).for_max(FsmTimeout::After(Duration::ZERO)));
+        }
+        Some(FsmState::stay())
+      });
+
+      let timeouts_in_two = Arc::clone(&timeouts_for_factory);
+      fsm.when(2, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
+        if event.is::<StateTimeout>() {
+          timeouts_in_two.fetch_add(1, Ordering::SeqCst);
+          return Some(FsmState::stay());
+        }
+        if event.downcast_ref::<&'static str>() == Some(&"boom") {
+          panic!("trigger restart while StateTimeout(gen=1) is queued");
+        }
+        Some(FsmState::stay())
+      });
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "arm");
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(
+    state_timeouts.load(Ordering::SeqCst),
+    0,
+    "queued StateTimeout(gen=1) must be dropped when restarted instance is at gen == 0"
+  );
+}
+
+#[test]
+fn issue424_stale_named_timer_after_restart_is_still_dropped_despite_matching_name_and_generation() {
+  let mut world = World::new();
+  let creations = Arc::new(AtomicUsize::new(0));
+  let ticks = Arc::new(AtomicUsize::new(0));
+
+  let creations_for_factory = Arc::clone(&creations);
+  let ticks_for_factory = Arc::clone(&ticks);
+
+  let (child, _terminated) = spawn_under_parent(
+    &mut world,
+    restarting(),
+    Props::new(move || {
+      let instance = creations_for_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      let mut fsm: Fsm<u8, u32> = Fsm::new();
+      fsm.start_with(1, 0);
+
+      if instance == 2 {
+        // Register the same timer name "t" (gen = 1) on the restarted instance
+        // before the queued Named(inst=1, name="t", gen=1) mark is processed.
+        fsm.on_transition_with_view(|_context: &mut ActorContext<'_>, view: &FsmView<u8>, _from: &u8, _to: &u8| {
+          view.start_single_timer("t", Message::new("new-tick"), Duration::from_secs(60));
+        });
+      }
+
+      let ticks_in_one = Arc::clone(&ticks_for_factory);
+      fsm.when(1, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, _data: &u32| {
+        match event.downcast_ref::<&'static str>().copied() {
+          | Some("arm") => {
+            // Queue "boom" before the handler returns so that the flushed
+            // Duration::ZERO Named(inst=1, name="t", gen=1) lands behind it:
+            // [ "boom", Named(inst=1, name="t", gen=1) ].
+            view.start_single_timer("t", Message::new("old-tick"), Duration::ZERO);
+            let self_ref = context.self_ref();
+            self_ref.tell("boom", self_ref.clone());
+            Some(FsmState::stay())
+          },
+          | Some("boom") => panic!("trigger restart while Named(name=\"t\", gen=1) is queued"),
+          | Some("old-tick") => {
+            ticks_in_one.fetch_add(1, Ordering::SeqCst);
+            Some(FsmState::stay())
+          },
+          | Some("new-tick") => {
+            ticks_in_one.fetch_add(10, Ordering::SeqCst);
+            Some(FsmState::stay())
+          },
+          | _ => Some(FsmState::stay()),
+        }
+      });
+
+      fsm.initialize();
+      fsm
+    }),
+  );
+
+  world.send(&child, "arm");
+
+  assert_eq!(creations.load(Ordering::SeqCst), 2, "supervisor must have restarted the FSM");
+  assert_eq!(
+    ticks.load(Ordering::SeqCst),
+    0,
+    "queued Named(inst=1, name=\"t\", gen=1) must be dropped by restarted instance despite matching name and gen"
+  );
+
+  world.advance(Duration::from_secs(60));
+  assert_eq!(
+    ticks.load(Ordering::SeqCst),
+    10,
+    "restarted instance's own timer \"t\" (gen=1) must remain active and fire once"
+  );
 }

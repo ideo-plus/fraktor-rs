@@ -52,27 +52,29 @@ MUTANTS = [
         {"currentGenStateMarkIsLive", "namedMarkRearmDropsOldStateMarkTest",
          "namedTimerMarkCancelsStateTimerTest"}),
     Mutant("G1", "the guard on the slot that #356 removes from production (fsm.rs:965 before #356, stActive "
-           "for state_timer_armed), alone; hides bugNamedMarkKeepsGenerationTest", [
-        ("receiveStateMark", "if (m.inst == curInst and m.gen == stateGen)",
-         "if (m.inst == curInst and stActive and m.gen == stateGen)")],
-        equivalent=True),
+           "for state_timer_armed), alone; drops matching-gen state marks across restart (#424) and hides "
+           "bugNamedMarkKeepsGenerationTest", [
+        ("receiveStateMark", "if (m.gen == stateGen)",
+         "if (stActive and m.gen == stateGen)")],
+        {"restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest"}),
     Mutant("G1M05", "the guard #356 removes, with M05: the guard drops the stale mark, and both case 8 runs "
            "still fail through their invariant expectations", [
-        ("receiveStateMark", "if (m.inst == curInst and m.gen == stateGen)",
-         "if (m.inst == curInst and stActive and m.gen == stateGen)"),
+        ("receiveStateMark", "if (m.gen == stateGen)",
+         "if (stActive and m.gen == stateGen)"),
         ("receiveNamedMark", "acceptNamedWith(stateGen + 1, m, kind, target, ov)",
          "acceptNamedWith(stateGen, m, kind, target, ov)")],
         {"currentGenStateMarkIsLive", "namedMarkRearmDropsOldStateMarkTest",
-         "namedTimerMarkCancelsStateTimerTest"}),
-    Mutant("M06", "a state mark of an earlier instance is accepted", [
-        ("receiveStateMark", "if (m.inst == curInst and m.gen == stateGen)", "if (m.gen == stateGen)")],
-        {"staleStateNeverFires", "restartInstanceIdDropsOldMarksTest"}),
+         "namedTimerMarkCancelsStateTimerTest",
+         "restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest"}),
+    Mutant("M06", "a state mark of an earlier instance is dropped even when generation matches (#424 regression)", [
+        ("receiveStateMark", "if (m.gen == stateGen)", "if (m.inst == curInst and m.gen == stateGen)")],
+        {"restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest"}),
     Mutant("M07", "a named mark of an older generation is accepted", [
         ("namedMarkMatches", " and table.get(m.name).gen == m.gen", "")],
         {"staleNamedNeverFires", "cancelledTimerQueuedMarkDroppedTest"}),
     Mutant("M08", "a named mark of an earlier instance is accepted", [
         ("namedMarkMatches", "m.inst == inst and ", "")],
-        {"staleNamedNeverFires", "restartInstanceIdDropsOldMarksTest"}),
+        {"staleNamedNeverFires", "restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest"}),
     Mutant("M09", "cancel leaves the timer in the table", [
         ("cancelNamedTimer", "timers' = without(timers, name),", "timers' = timers,")],
         {"staleNamedNeverFires", "repeatedTimerKeepsFiringUntilCancelledTest"}),
@@ -102,14 +104,15 @@ MUTANTS = [
          "timers' = timers,")],
         {"staleNamedNeverFires", "gotoNonExistentClearsTimersTest"}),
     Mutant("M17", "arming registers no executor deadline", [
-        ("applyTransitionWith", "liveSid' = if (arms) keptNextSid else -1,", "liveSid' = -1,")],
+        ("applyTransitionWith", "liveSid' = if (arms) keptNextSid else (if (keepsLiveDeadline) keptLiveSid else -1),",
+         "liveSid' = -1,")],
         {"stateTimerFiresOnceTest", "stateTimeoutRearmsWhenTargetHasDefaultTest"}),
     Mutant("M19", "a state timeout mark never keeps the slot", [
         ("applyTransitionWith", "(if (keepsSlot) keptActive else false)", "false")],
         {"armedMatchesSelection", "forMaxAfterOverridesNoDefaultTest"}),
     Mutant("M20", "restart keeps the instance id", [
         ("restartActor", "restartWith(nextInst, nextInst + 1)", "restartWith(curInst, nextInst)")],
-        {"staleNamedNeverFires", "restartInstanceIdDropsOldMarksTest"}),
+        {"staleNamedNeverFires", "restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest"}),
     Mutant("M21", "the executor fires one arming twice (#342)", [
         ("stateTimerDue", "stateTimerDueWith(true)", "stateTimerDueWith(false)")],
         {"stateTimerFiresOnce", "currentGenStateMarkIsLive", "staleStateNeverFires", "stateTimerFiresOnceTest"}),
@@ -167,9 +170,9 @@ WITNESSES = {
     "wDropNamedAbsent": 'lastAction == "dropNamed:absent"',
     "wDropNamedGeneration": 'lastAction == "dropNamed:gen"',
     "wAcceptStateKeep": 'lastAction == "acceptState" and keptAfterMark and ValidStates.contains(lastTarget)',
-    "wAcceptStateRearm": 'lastAction == "acceptState" and liveSid != -1',
+    "wAcceptStateRearm": 'lastAction == "acceptState" and not(keptAfterMark) and liveSid != -1',
     "wAcceptStateNonexistent": 'lastAction == "acceptState" and not(ValidStates.contains(lastTarget))',
-    "wDropStateInstance": 'lastAction == "dropState:inst"',
+    "wAcceptStateAcrossRestart": 'lastAction == "acceptState" and lastAcceptedStateInst < curInst',
     "wDropStateGeneration": 'lastAction == "dropState:gen"',
     "wRestart": 'lastAction == "restart"',
     "wStop": 'lastAction == "stop"',

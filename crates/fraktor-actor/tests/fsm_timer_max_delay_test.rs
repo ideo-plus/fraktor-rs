@@ -43,7 +43,7 @@ use std::sync::Mutex;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::{
-  ActorContext, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout, FSM_TIMER_MAX_DELAY,
+  ActorContext, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, Props, StateTimeout, FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -60,12 +60,10 @@ const OVER: Duration = FSM_TIMER_MAX_DELAY.checked_add(Duration::from_nanos(1)).
 /// `Long.MaxValue` nanoseconds, Pekko's `SomeMaxFiniteDuration`.
 const I64_MAX_NANOS: Duration = Duration::from_nanos(i64::MAX as u64);
 
-/// The Pekko text of `checkMaxDelay` for a delay that rounds up to
-/// `seconds`, after the prefix the port puts before it.
-fn too_far(prefix: &str, seconds: u128) -> String {
+/// The Pekko text of `checkMaxDelay` for a delay that rounds up to `seconds`.
+fn too_far(seconds: u128) -> String {
   format!(
-    "{prefix}: Task scheduled with [{seconds}] seconds delay, which is too far in future, maximum delay is [21474835] \
-     seconds"
+    "Task scheduled with [{seconds}] seconds delay, which is too far in future, maximum delay is [21474835] seconds"
   )
 }
 
@@ -192,9 +190,9 @@ fn limit_machine(log: Log) -> Fsm<u8, u32> {
       | "far-rounded" => view.start_single_timer("far", Message::new("far"), Duration::from_millis(21_474_836_995)),
       | "far-max" => view.start_single_timer("far", Message::new("far"), Duration::MAX),
       | "miss" => return Some(FsmState::goto(9)),
-      | "arm-p-pp" => view.start_single_timer("p", Message::new("PoisonPill"), Duration::from_secs(1)),
+      | "arm-p-pp" => view.start_single_timer("p", Message::new(PoisonPill), Duration::from_secs(1)),
       | "arm-p-pp-miss" => {
-        view.start_single_timer("p", Message::new("PoisonPill"), Duration::from_secs(1));
+        view.start_single_timer("p", Message::new(PoisonPill), Duration::from_secs(1));
         return Some(FsmState::goto(9));
       },
       | "over-rearm-p" => view.start_single_timer("p", Message::new("tick-p"), OVER),
@@ -287,7 +285,7 @@ fn a_fixed_rate_timer_one_nanosecond_over_the_limit_fails_the_state_function() {
 fn the_panic_text_of_a_named_timer_is_pekkos() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "far-over"), too_far("FSM timer far", 21_474_836));
+  assert_eq!(world.panic_text_of(&actor, "far-over"), too_far(21_474_836));
 }
 
 // i1: the seconds are those of the delay rounded up to the 10 ms tick, as
@@ -296,21 +294,21 @@ fn the_panic_text_of_a_named_timer_is_pekkos() {
 fn the_panic_text_rounds_the_delay_up_to_the_tick() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "far-rounded"), too_far("FSM timer far", 21_474_837));
+  assert_eq!(world.panic_text_of(&actor, "far-rounded"), too_far(21_474_837));
 }
 
 #[test]
 fn the_panic_text_of_the_largest_duration_does_not_overflow() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "far-max"), too_far("FSM timer far", 18_446_744_073_709_551_616));
+  assert_eq!(world.panic_text_of(&actor, "far-max"), too_far(18_446_744_073_709_551_616));
 }
 
 #[test]
 fn the_panic_text_of_a_state_timeout_is_pekkos() {
   let mut world = World::new(false);
   let actor = world.spawn();
-  assert_eq!(world.panic_text_of(&actor, "for-max-over"), too_far("FSM state timeout", 21_474_836));
+  assert_eq!(world.panic_text_of(&actor, "for-max-over"), too_far(21_474_836));
 }
 
 // e1: with the stop reason recorded, a restart of `p` over the limit

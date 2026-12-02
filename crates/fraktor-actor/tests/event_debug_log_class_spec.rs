@@ -21,7 +21,8 @@ use core::time::Duration;
 
 use fraktor_actor::kernel::actor::Logging::{Debug, LogClass, LogEvent, LogLevel, LogPublisher};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoolKind, Props, RouterConfig, UnhandledMessage,
+  Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, PoisonPill, PoolKind, Props, RouterConfig,
+  UnhandledMessage,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::{ActorEventBus, EventClass, EventStream};
@@ -104,7 +105,7 @@ fn unhandled_delivery_to_a_guardian_keeps_its_class_through_direct_and_selected_
 #[test]
 fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() {
   let mut spec = FraktorSpec::new("UnhandledActorRefs");
-  observe_unhandled(&spec);
+  let stream = observe_unhandled(&spec);
   let sender = spec.system().dead_letters();
   let parent = spec.system_mut().actor_of(Props::new(|| IgnoringActor));
   spec.system_mut().run_until_idle();
@@ -113,15 +114,18 @@ fn unhandled_delivery_distinguishes_children_router_heads_and_test_actor_refs() 
     .downgrade()
     .try_spawn_child(&parent, Props::empty(), Some("child"), SupervisorStrategy::default_strategy())
     .unwrap();
-  // The current top-level router reports unhandled messages at its head (#269).
   let router =
     Props::empty().with_router(RouterConfig { pool: PoolKind::Broadcast, nr_of_instances: 2, router_dispatcher: None });
   let head = spec.system_mut().actor_of(router);
   let test_ref = TestActorRef::from_props(spec.system_mut(), Props::empty()).actor_ref();
-  for (recipient, class) in [(child, -3), (head, -5), (test_ref, -6)] {
+  for (recipient, class) in [(child, -3), (test_ref, -6)] {
     recipient.tell(42_i32, sender.clone());
     expect_unhandled_debug(&mut spec, &sender, &recipient, class);
   }
+  // Pool routers route normal messages to routees and auto-answer `Identify`,
+  // so verify the router head's unhandled-message log class (-5) directly.
+  stream.publish(UnhandledMessage::new(42_i32, sender.clone(), head.clone()));
+  expect_unhandled_debug(&mut spec, &sender, &head, -5);
   spec.terminate();
 }
 
@@ -254,7 +258,7 @@ fn stream_watch_unwatch_and_termination_debug_keep_class_zero() {
 
   stream.subscribe(Some(target.clone()), first).unwrap();
   expect_zero_class_logs(&mut spec, &[&format!("subscribing {path} to channel {first}"), &watch(&target)]);
-  target.tell("PoisonPill", observer);
+  target.tell(PoisonPill, observer);
   expect_zero_class_logs(&mut spec, &[&terminated, &all, &unwatch]);
 
   stream.subscribe(Some(target.clone()), first).unwrap();
@@ -283,7 +287,7 @@ fn actor_event_bus_watch_removal_and_termination_debug_keep_class_zero() {
   expect_zero_class_logs(&mut spec, &[&unregistered]);
   assert!(bus.subscribe(target.clone(), classifier));
   expect_zero_class_logs(&mut spec, &[&registered]);
-  target.tell("PoisonPill", spec.test_actor());
+  target.tell(PoisonPill, spec.test_actor());
   expect_zero_class_logs(
     &mut spec,
     &[&format!("actor {path} has terminated, unsubscribing it from bus"), &unregistered],
@@ -323,7 +327,7 @@ fn terminated_subscriber_debug_reports_unsubscriber_then_event_stream_then_unwat
   spec.system_mut().run_until_idle();
   spec.test_kit_mut().expect_no_message(Duration::ZERO);
 
-  target.tell("PoisonPill", observer);
+  target.tell(PoisonPill, observer);
   let actual = take_queued_debug_events(&mut spec);
   assert_eq!(
     actual,
@@ -350,7 +354,7 @@ fn terminated_subscriber_emits_no_debug_when_stream_debug_is_disabled() {
 
   assert!(stream.subscribe(Some(observer.clone()), EventClass::of::<Debug>()).unwrap());
   assert!(stream.subscribe(Some(target.clone()), EventClass::of::<i32>()).unwrap());
-  target.tell("PoisonPill", observer);
+  target.tell(PoisonPill, observer);
   assert!(take_queued_debug_events(&mut spec).is_empty());
 
   stream.publish(Debug::new(String::from("manual"), 7, "probe"));

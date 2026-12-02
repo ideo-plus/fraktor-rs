@@ -114,6 +114,7 @@ impl ActorRef {
   pub(crate) fn mailbox_weak(&self) -> crate::kernel::sync::Weak<Mailbox<ActorCell>> {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Arc::downgrade(mailbox),
+      | Endpoint::Routed(routed) => Arc::downgrade(routed.head_mailbox()),
       | Endpoint::Boundary(_) => panic!("{self:?} has no mailbox"),
     }
   }
@@ -123,6 +124,7 @@ impl ActorRef {
   pub(crate) fn mailbox_strong_count(&self) -> usize {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Arc::strong_count(mailbox),
+      | Endpoint::Routed(routed) => Arc::strong_count(routed.head_mailbox()),
       | Endpoint::Boundary(_) => panic!("{self:?} has no mailbox"),
     }
   }

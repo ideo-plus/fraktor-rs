@@ -23,6 +23,8 @@ use fraktor_actor::kernel::actor::Logging::Error;
 use fraktor_actor::kernel::actor::Logging::LogEvent;
 use fraktor_actor::kernel::actor::Logging::LogLevel;
 
+use crate::event_filter::CauseHierarchy;
+
 /// How a filter's text narrows the events it matches.
 ///
 /// Mirrors the one text a Pekko `EventFilter` carries: a `message` is
@@ -135,15 +137,29 @@ impl EventFilter {
 }
 
 impl EventFilter {
-  /// Returns whether `event` is the kind of event this filter expects.
+  /// Returns whether `event` is the kind of event this filter expects,
+  /// matching error causes against the built-in JVM/Pekko exception
+  /// hierarchy.
   ///
-  /// Mirrors `EventFilter.apply` with its `matches`. The level must
-  /// agree; a named source must equal the event's source whole; an
-  /// error's cause name must agree, unless the filter names
-  /// `Error.NoCause`, which any cause satisfies. The text is compared
+  /// Mirrors `EventFilter.apply` with its `matches`. Delegates to
+  /// [`apply_with_hierarchy`](Self::apply_with_hierarchy) using the
+  /// static built-in [`CauseHierarchy`].
+  pub fn apply(&self, event: &dyn LogEvent) -> bool {
+    self.apply_with_hierarchy(event, CauseHierarchy::builtin())
+  }
+
+  /// Returns whether `event` is the kind of event this filter expects,
+  /// matching error causes against `hierarchy`.
+  ///
+  /// Mirrors `EventFilter.apply` with `ErrorFilter.matches`. The level
+  /// must agree; a named source must equal the event's source whole; an
+  /// error's cause satisfies the filter when the filter names
+  /// `Error.NoCause` (which matches any cause) or when `hierarchy`
+  /// reports the event's cause (treating `None` as `Error.NoCause`) as
+  /// an instance of the filter's cause type. The text is compared
   /// against the event's message and, for an error, also against its
   /// cause's message, as Pekko's `ErrorFilter` matches either.
-  pub fn apply(&self, event: &dyn LogEvent) -> bool {
+  pub fn apply_with_hierarchy(&self, event: &dyn LogEvent, hierarchy: &CauseHierarchy) -> bool {
     if event.level() != self.level {
       return false;
     }
@@ -154,8 +170,11 @@ impl EventFilter {
     }
     if self.level == LogLevel::Error {
       if let Some(cause_name) = &self.cause_name {
-        if cause_name != Error::NO_CAUSE_NAME && event.cause_name() != Some(cause_name.as_str()) {
-          return false;
+        if cause_name != Error::NO_CAUSE_NAME {
+          let actual = event.cause_name().unwrap_or(Error::NO_CAUSE_NAME);
+          if !hierarchy.is_instance(actual, cause_name.as_str()) {
+            return false;
+          }
         }
       }
     }

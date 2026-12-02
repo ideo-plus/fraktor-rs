@@ -17,18 +17,153 @@
 //! One actor inside the executor, with the behaviour it runs.
 
 use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::vec::Vec;
 use core::any::Any;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
+  actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
-  actor::{Actor, ActorContext, BehaviorStack, Props},
+  actor::{Actor, ActorContext, BehaviorStack, DeathPactException, Props},
   actor_ref::ActorRef,
-  executor::{Executor, FailedMessage},
-  message::Message,
-  supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
+  dispatch::SystemMessage,
+  executor::{FailedMessage, SharedTables},
+  message::{Envelope, Message},
+  supervision::{FailureCatcher, RestartHistory, RunOutcome, SupervisorStrategy},
 };
+
+/// A reply to send to `reply_to` after the actor it was registered on stops.
+pub(crate) struct DeferredReply {
+  pub(crate) reply_to: ActorRef,
+  pub(crate) message: Message,
+}
+
+/// The per-actor mutable state lent to [`ActorContext`] while a message or
+/// lifecycle hook runs.
+pub(crate) struct CellLocalState {
+  pub(crate) death_watch: DeathWatch,
+  pub(crate) stash: Vec<(u64, Envelope)>,
+  pub(crate) capacities: (CapacityLimit, CapacityLimit),
+  pub(crate) deferred_replies: Vec<DeferredReply>,
+}
+
+impl CellLocalState {
+  pub(crate) fn new(capacities: (CapacityLimit, CapacityLimit)) -> Self {
+    Self { death_watch: DeathWatch::new(), stash: Vec::new(), capacities, deferred_replies: Vec::new() }
+  }
+}
+
+/// The key of one watched actor: its identifier, generation, and the address
+/// of its delivery endpoint.
+///
+/// The endpoint identity keeps a detached no-op reference with the same
+/// identifier and generation as a stopped actor distinct from the stopped
+/// actor itself, which is what the UID-clash case needs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub(crate) struct WatchKey(u64, u32, usize);
+
+impl WatchKey {
+  /// Builds the key of one watched actor.
+  pub(crate) fn new(id: u64, generation: u32, endpoint: usize) -> Self {
+    Self(id, generation, endpoint)
+  }
+}
+
+/// The DeathWatch state of one cell (Pekko's `dungeon.DeathWatch`).
+///
+/// `watching` and `terminated_queued` belong to the watcher: they carry the
+/// custom notice and the notices already on their way. `watched_by` belongs
+/// to the watchee: it names the actors to tell when this cell stops.
+#[derive(Default)]
+pub(crate) struct DeathWatch {
+  /// Pekko's `watching`: watched actor to its handle and optional custom
+  /// notice.
+  watching: BTreeMap<WatchKey, (ActorRef, Option<Message>)>,
+  /// Pekko's `watchedBy`: the watchers of this cell.
+  watched_by: BTreeMap<WatchKey, ActorRef>,
+  /// Pekko's `terminatedQueued`: a notice already queued, with the custom
+  /// message the watcher asked for.
+  terminated_queued: BTreeMap<WatchKey, Option<Message>>,
+}
+
+impl DeathWatch {
+  pub(crate) fn new() -> Self {
+    Self::default()
+  }
+
+  /// Returns the registration for `key`, when this actor watches it.
+  pub(crate) fn watching_entry(&self, key: &WatchKey) -> Option<&(ActorRef, Option<Message>)> {
+    self.watching.get(key)
+  }
+
+  /// Registers `reference` as watched with `message`, replacing any existing
+  /// registration for the key.
+  pub(crate) fn insert_watching(&mut self, key: WatchKey, reference: ActorRef, message: Option<Message>) {
+    self.watching.insert(key, (reference, message));
+  }
+
+  /// Returns whether this actor watches `key`.
+  pub(crate) fn is_watching(&self, key: &WatchKey) -> bool {
+    self.watching.contains_key(key)
+  }
+
+  /// Removes the registration for `key`, returning the watched handle and
+  /// its custom notice.
+  pub(crate) fn remove_watching(&mut self, key: &WatchKey) -> Option<(ActorRef, Option<Message>)> {
+    self.watching.remove(key)
+  }
+
+  /// Takes every registration, leaving this actor watching nothing.
+  pub(crate) fn take_watching(&mut self) -> alloc::vec::Vec<(ActorRef, Option<Message>)> {
+    core::mem::take(&mut self.watching).into_values().collect()
+  }
+
+  /// Records `watcher` as watching this cell.
+  pub(crate) fn insert_watched_by(&mut self, key: WatchKey, watcher: ActorRef) {
+    self.watched_by.insert(key, watcher);
+  }
+
+  /// Removes `key` from the watchers of this cell.
+  pub(crate) fn remove_watched_by(&mut self, key: &WatchKey) {
+    self.watched_by.remove(key);
+  }
+
+  /// Takes every watcher, leaving none.
+  pub(crate) fn take_watchers(&mut self) -> alloc::vec::Vec<ActorRef> {
+    core::mem::take(&mut self.watched_by).into_values().collect()
+  }
+
+  /// Queues the notice of `key` unless one already waits, returning whether
+  /// a new entry was added.
+  pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: Option<Message>) -> bool {
+    match self.terminated_queued.entry(key) {
+      | alloc::collections::btree_map::Entry::Vacant(slot) => {
+        slot.insert(message);
+        true
+      },
+      | alloc::collections::btree_map::Entry::Occupied(_) => false,
+    }
+  }
+
+  /// Takes the queued notice of `key`, when one waits.
+  pub(crate) fn take_terminated(&mut self, key: &WatchKey) -> Option<Option<Message>> {
+    self.terminated_queued.remove(key)
+  }
+
+  /// Removes the queued notice of `key`, returning whether one waited.
+  pub(crate) fn remove_terminated(&mut self, key: &WatchKey) -> bool {
+    self.terminated_queued.remove(key).is_some()
+  }
+
+  /// Clears every queued notice and returns how many there were.
+  pub(crate) fn clear_terminated(&mut self) -> usize {
+    let count = self.terminated_queued.len();
+    self.terminated_queued.clear();
+    count
+  }
+}
 
 /// An actor that the executor owns and drives.
 ///
@@ -48,6 +183,16 @@ pub(crate) struct ActorCell {
   failed_start: bool,
   failed_fatally: bool,
   failed_message: Option<FailedMessage>,
+  /// Per-actor mutable state lent to `ActorContext` (DeathWatch, stash,
+  /// capacities, and deferred stop-and-reply messages).
+  pub(crate) local: CellLocalState,
+  /// System messages set aside while suspended or waiting for children.
+  pub(crate) system_stash: VecDeque<SystemMessage>,
+  /// The child whose failure this actor's recorded failure answers for, or
+  /// the actor itself for its own failure.
+  perpetrator: Option<ActorRef>,
+  /// Restarts used when a parent without a child table (guardian) decides.
+  restart_history: RestartHistory,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
 }
@@ -60,6 +205,7 @@ impl ActorCell {
     parent: Option<ActorRef>,
     props: Props,
     strategy: SupervisorStrategy,
+    capacities: (CapacityLimit, CapacityLimit),
   ) -> Self {
     Self {
       behavior: None,
@@ -71,6 +217,10 @@ impl ActorCell {
       failed_start: false,
       failed_fatally: false,
       failed_message: None,
+      local: CellLocalState::new(capacities),
+      system_stash: VecDeque::new(),
+      perpetrator: None,
+      restart_history: RestartHistory::new(),
       #[cfg(feature = "test-support")]
       handle: None,
     }
@@ -137,6 +287,93 @@ impl ActorCell {
     self.stack = stack;
   }
 
+  /// Takes the per-actor context state out of the cell so a lifecycle hook
+  /// can lend it to `ActorContext`.
+  pub(crate) fn take_local_state(&mut self) -> CellLocalState {
+    let capacities = self.local.capacities;
+    core::mem::replace(&mut self.local, CellLocalState::new(capacities))
+  }
+
+  /// Puts the per-actor context state back after the hook has run.
+  pub(crate) fn restore_local_state(&mut self, local: CellLocalState) {
+    self.local = local;
+  }
+
+  /// Returns the DeathWatch state of this cell.
+  pub(crate) fn death_watch(&self) -> &DeathWatch {
+    &self.local.death_watch
+  }
+
+  /// Returns the DeathWatch state of this cell to change.
+  pub(crate) fn death_watch_mut(&mut self) -> &mut DeathWatch {
+    &mut self.local.death_watch
+  }
+
+  /// Returns the stash and mailbox capacity limits of this cell.
+  pub(crate) fn capacities(&self) -> (CapacityLimit, CapacityLimit) {
+    self.local.capacities
+  }
+
+  /// Takes every stashed envelope out of this cell.
+  pub(crate) fn take_stash(&mut self) -> Vec<(u64, Envelope)> {
+    core::mem::take(&mut self.local.stash)
+  }
+
+  /// Returns whether this cell has deferred stop-and-reply messages queued.
+  pub(crate) fn has_deferred_replies(&self) -> bool {
+    !self.local.deferred_replies.is_empty()
+  }
+
+  /// Takes every deferred reply out of this cell.
+  pub(crate) fn take_deferred_replies(&mut self) -> Vec<DeferredReply> {
+    core::mem::take(&mut self.local.deferred_replies)
+  }
+
+  /// Appends a system message to this cell's system stash.
+  pub(crate) fn push_system_stash(&mut self, message: SystemMessage) {
+    self.system_stash.push_back(message);
+  }
+
+  /// Drains every stashed system message in FIFO order.
+  pub(crate) fn drain_system_stash(&mut self) -> Vec<SystemMessage> {
+    self.system_stash.drain(..).collect()
+  }
+
+  /// Returns the perpetrator recorded for this cell's current failure.
+  pub(crate) fn perpetrator(&self) -> Option<&ActorRef> {
+    self.perpetrator.as_ref()
+  }
+
+  /// Records or clears the perpetrator of this cell's current failure.
+  pub(crate) fn set_perpetrator(&mut self, perpetrator: Option<ActorRef>) {
+    self.perpetrator = perpetrator;
+  }
+
+  /// Takes the perpetrator recorded for this cell's current failure.
+  pub(crate) fn take_perpetrator(&mut self) -> Option<ActorRef> {
+    self.perpetrator.take()
+  }
+
+  /// Returns whether this cell's recorded failure answers for a child.
+  pub(crate) fn is_escalation(&self) -> bool {
+    self.perpetrator.as_ref().is_some_and(|p| p != &self.self_ref)
+  }
+
+  /// Returns the restart history used when a guardian decides on the spot.
+  pub(crate) fn restart_history(&self) -> RestartHistory {
+    self.restart_history
+  }
+
+  /// Replaces the restart history of this cell.
+  pub(crate) fn set_restart_history(&mut self, history: RestartHistory) {
+    self.restart_history = history;
+  }
+
+  /// Records a plain restart against this cell's restart history.
+  pub(crate) fn record_plain_restart(&mut self) {
+    self.restart_history.record_plain();
+  }
+
   /// Builds the behaviour from the recipe and runs its `pre_start`.
   ///
   /// The stack starts empty, so a `change_behavior` in `pre_start` installs the
@@ -165,13 +402,13 @@ impl ActorCell {
   /// stack in the cell.
   pub(crate) fn receive(
     &mut self,
-    executor: &mut Executor,
+    shared: &SharedTables,
     message: Message,
     sender: ActorRef,
     catcher: Option<&dyn FailureCatcher>,
-  ) -> (RunOutcome, ActorRef) {
-    let Self { behavior, stack, self_ref, .. } = self;
-    let mut context = ActorContext::new(self_ref, sender, executor, stack);
+  ) -> (RunOutcome, ActorRef, Option<DeathPactException>) {
+    let Self { behavior, stack, self_ref, local, .. } = self;
+    let mut context = ActorContext::new(self_ref, sender, shared, stack, local);
     let outcome = match (behavior.as_mut(), catcher) {
       | (Some(behavior), Some(catcher)) => {
         let mut message = Some(message);
@@ -187,7 +424,8 @@ impl ActorCell {
       },
       | (None, _) => RunOutcome::Completed,
     };
-    (outcome, context.into_sender())
+    let (sender, death_pact) = context.into_outcome_parts();
+    (outcome, sender, death_pact)
   }
 
   /// Runs `pre_restart` on the current behaviour.

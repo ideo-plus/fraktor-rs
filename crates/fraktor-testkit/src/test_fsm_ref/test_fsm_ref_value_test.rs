@@ -29,9 +29,24 @@ use std::sync::Arc;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmView};
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
 
-use super::{fsm_timer_too_far_message, TestFsmRef, FSM_TIMER_MAX_DELAY};
+use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
+
+use super::{TestFsmRef, FSM_TIMER_MAX_DELAY};
+
+const OVER_LIMIT_MESSAGE: &str =
+  "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds";
+
+fn system_with_calling_thread(name: &str) -> ActorSystem {
+  let setup = ActorSystemSetup::empty().and(Dispatchers::new(vec![DispatcherConfig {
+    id: CALLING_THREAD_DISPATCHER_ID.to_string(),
+    kind: DispatcherKind::CallingThread,
+  }]));
+  ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), setup)
+}
 
 fn timer_fsm() -> Fsm<i32, ()> {
   let mut fsm = Fsm::new();
@@ -47,7 +62,7 @@ fn timer_fsm() -> Fsm<i32, ()> {
 
 #[test]
 fn the_timer_driver_ends_when_the_machine_stops_for_good() {
-  let mut system = ActorSystem::new("TestFsmRefDriverStop", Arc::new(ChannelBoundary::new()));
+  let mut system = system_with_calling_thread("TestFsmRefDriverStop");
   let fsm = TestFsmRef::new(&mut system, timer_fsm);
   let target = fsm.actor_ref();
   system.stop(&target);
@@ -80,7 +95,7 @@ fn interleaved_results(
   first: (Option<i32>, Option<Duration>),
   second: (Option<i32>, Option<Duration>),
 ) -> [Result<(), String>; 2] {
-  let mut system = ActorSystem::new("SetStateResults", Arc::new(ChannelBoundary::new()));
+  let mut system = system_with_calling_thread("SetStateResults");
   let fsm = TestFsmRef::new(&mut system, move || {
     let mut machine = timer_fsm();
     machine.start_with(initial, ());
@@ -115,7 +130,7 @@ fn an_over_limit_set_state_keeps_its_result_across_a_valid_call() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
     interleaved_results(1, (None, Some(over)), (Some(1), Some(Duration::from_millis(100)))),
-    [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
+    [Err(OVER_LIMIT_MESSAGE.to_string()), Ok(())]
   );
 }
 
@@ -124,26 +139,18 @@ fn a_valid_set_state_cannot_take_the_other_callers_over_limit_result() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
     interleaved_results(1, (None, Some(Duration::from_millis(100))), (Some(1), Some(over))),
-    [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
+    [Ok(()), Err(OVER_LIMIT_MESSAGE.to_string())]
   );
 }
 
 #[test]
 fn over_limit_default_keeps_its_result_across_a_normal_call() {
-  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  assert_eq!(
-    interleaved_results(1, (Some(2), None), (Some(1), None)),
-    [Err(fsm_timer_too_far_message("FSM state timeout", over)), Ok(())]
-  );
+  assert_eq!(interleaved_results(1, (Some(2), None), (Some(1), None)), [Err(OVER_LIMIT_MESSAGE.to_string()), Ok(())]);
 }
 
 #[test]
 fn normal_call_cannot_take_the_other_callers_over_limit_default() {
-  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  assert_eq!(
-    interleaved_results(1, (None, None), (Some(2), None)),
-    [Ok(()), Err(fsm_timer_too_far_message("FSM state timeout", over))]
-  );
+  assert_eq!(interleaved_results(1, (None, None), (Some(2), None)), [Ok(()), Err(OVER_LIMIT_MESSAGE.to_string())]);
 }
 
 #[test]
@@ -154,7 +161,7 @@ fn missing_state_result_survives_a_later_registered_transition() {
 
 #[test]
 fn unwinding_after_receive_discards_only_this_callers_result() {
-  let mut system = ActorSystem::new("UnwindSetState", Arc::new(ChannelBoundary::new()));
+  let mut system = system_with_calling_thread("UnwindSetState");
   let fsm = TestFsmRef::new(&mut system, timer_fsm);
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   for delay in [Some(over), None] {
@@ -171,7 +178,7 @@ fn unwinding_after_receive_discards_only_this_callers_result() {
 
 #[test]
 fn a_stop_after_receive_preserves_the_callers_result() {
-  let mut system = ActorSystem::new("StoppedAfterSetState", Arc::new(ChannelBoundary::new()));
+  let mut system = system_with_calling_thread("StoppedAfterSetState");
   let fsm = TestFsmRef::new(&mut system, timer_fsm);
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   std::thread::scope(|scope| {
@@ -188,6 +195,6 @@ fn a_stop_after_receive_preserves_the_callers_result() {
     assert!(system.is_actor_terminated(&fsm.actor_ref()));
     release.send(()).unwrap();
     let panic = caller.join().unwrap().unwrap_err();
-    assert_eq!(*panic.downcast::<String>().unwrap(), fsm_timer_too_far_message("FSM state timeout", over));
+    assert_eq!(*panic.downcast::<String>().unwrap(), OVER_LIMIT_MESSAGE);
   });
 }

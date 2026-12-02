@@ -33,8 +33,9 @@ use crate::kernel::supervision::SupervisorStrategy;
 ///
 /// The lifecycle hooks mirror `Actor.preStart`, `Actor.postStop`,
 /// `Actor.preRestart`, and `Actor.postRestart`. Pekko's defaults are kept:
-/// `pre_restart` stops all children and runs `post_stop` unless an actor overrides it, and
-/// `post_restart` runs `pre_start` unless an actor overrides it.
+/// `pre_restart` unwatches every child and then stops it, runs `post_stop`, unless
+/// an actor overrides it, and `post_restart` runs `pre_start` unless an actor
+/// overrides it.
 /// The token that keeps [`Actor::initialize_before_install`] an
 /// internal entry of the kernel.
 ///
@@ -92,14 +93,19 @@ pub trait Actor: Send {
 
   /// Runs on the old instance before it is replaced by a restart.
   ///
-  /// Mirrors `org.apache.pekko.actor.Actor.preRestart`. Pekko's default stops
-  /// the children and then runs `postStop`. The `reason` is
+  /// Mirrors `org.apache.pekko.actor.Actor.preRestart`. Pekko's default
+  /// unwatches every child and then stops it, and then runs `postStop`; the
+  /// unwatching is what keeps the old children's `Terminated` notices from
+  /// reaching the restarted instance. The `reason` is
   /// the cause of the failure that triggered the restart, given as the port's
   /// error event, which an actor can downcast when it needs the cause. The
   /// `message` is the message whose handling failed, or `None` when no
   /// message is at fault, as in Pekko's `preRestart(reason, message: Option[Any])`.
   fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
-    context.stop_children();
+    for child in context.children_snapshot() {
+      context.unwatch(&child);
+      context.stop(&child);
+    }
     self.post_stop_with_context(context);
   }
 
