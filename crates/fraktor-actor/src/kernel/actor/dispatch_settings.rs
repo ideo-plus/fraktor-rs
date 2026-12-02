@@ -25,8 +25,12 @@ mod capacity_limit;
 mod dispatch_resolution_error;
 mod dispatch_settings_value;
 mod mailbox_definition;
+mod mailbox_kind;
+mod mailbox_semantics;
 
 pub use capacity_limit::CapacityLimit;
 pub use dispatch_resolution_error::DispatchResolutionError;
 pub use dispatch_settings_value::DispatchSettings;
 pub use mailbox_definition::MailboxDefinition;
+pub use mailbox_kind::MailboxKind;
+pub use mailbox_semantics::MailboxSemantics;

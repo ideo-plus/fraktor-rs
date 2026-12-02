@@ -640,6 +640,16 @@ impl ActorSystem {
     });
   }
 
+  /// Registers `T` as a control message prioritized by control-aware
+  /// mailboxes.
+  ///
+  /// Mirrors the run-time half of Pekko's `ControlMessage` marker trait: Rust
+  /// cannot test trait membership at run time, so the system records the
+  /// type's identity in the table control-aware mailboxes read.
+  pub fn register_control_message<T: core::any::Any + crate::kernel::dispatch::ControlMessage>(&self) {
+    Executor::lend(&self.executor, |executor| executor.register_control_message(core::any::TypeId::of::<T>()));
+  }
+
   /// Returns whether `message` does not influence the receive timeout.
   ///
   /// Test-only view of the classification, mirroring the `private[pekko]`
