@@ -26,7 +26,9 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
   actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
-  actor::{Actor, ActorContext, BehaviorStack, DeathPactException, Props},
+  actor::{
+    Actor, ActorContext, BehaviorStack, DeathPactException, Props, TimerMsgHeader, TimerScheduler, TimerSchedulerImpl,
+  },
   actor_ref::ActorRef,
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
@@ -47,11 +49,28 @@ pub(crate) struct CellLocalState {
   pub(crate) stash: Vec<(u64, Envelope)>,
   pub(crate) capacities: (CapacityLimit, CapacityLimit),
   pub(crate) deferred_replies: Vec<DeferredReply>,
+  pub(crate) timers: Option<TimerSchedulerImpl>,
 }
 
 impl CellLocalState {
   pub(crate) fn new(capacities: (CapacityLimit, CapacityLimit)) -> Self {
-    Self { death_watch: DeathWatch::new(), stash: Vec::new(), capacities, deferred_replies: Vec::new() }
+    Self { death_watch: DeathWatch::new(), stash: Vec::new(), capacities, deferred_replies: Vec::new(), timers: None }
+  }
+
+  pub(crate) fn cancel_all_timers(&mut self) {
+    if let Some(timers) = self.timers.as_mut() {
+      timers.cancel_all();
+    }
+  }
+
+  pub(crate) fn reset_timers(&mut self) {
+    if let Some(mut timers) = self.timers.take() {
+      timers.cancel_all();
+    }
+  }
+
+  pub(crate) fn intercept_timer_msg(&mut self, header: &TimerMsgHeader) -> Option<Message> {
+    self.timers.as_mut().and_then(|timers| timers.intercept_timer_msg(header))
   }
 }
 
@@ -327,6 +346,12 @@ impl ActorCell {
   /// Takes every deferred reply out of this cell.
   pub(crate) fn take_deferred_replies(&mut self) -> Vec<DeferredReply> {
     core::mem::take(&mut self.local.deferred_replies)
+  }
+
+  /// Validates an incoming timer header against this cell's active timer
+  /// scheduler and unwraps the original user message when still valid.
+  pub(crate) fn intercept_timer_msg(&mut self, header: &TimerMsgHeader) -> Option<Message> {
+    self.local.intercept_timer_msg(header)
   }
 
   /// Appends a system message to this cell's system stash.

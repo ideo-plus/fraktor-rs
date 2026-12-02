@@ -34,6 +34,8 @@ use crate::kernel::actor::ReceiveTimeoutSetting;
 use crate::kernel::actor::Running;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor::Terminated;
+use crate::kernel::actor::TimerScheduler;
+use crate::kernel::actor::TimerSchedulerImpl;
 use crate::kernel::actor_ref::ActorRef;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor_system::WeakActorSystem;
@@ -649,6 +651,26 @@ impl<'a> ActorContext<'a> {
   /// Returns the default task executor for scheduled tasks on this system.
   pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
     self.shared.default_task_executor()
+  }
+
+  /// Returns this actor's timer scheduler.
+  ///
+  /// Mirrors `org.apache.pekko.actor.Timers.timers`. Timers scheduled through
+  /// this handle are cancelled automatically before `pre_restart` and
+  /// `post_stop`, and stale deliveries from superseded generations or prior
+  /// actor incarnations are discarded before reaching `receive`.
+  pub fn timers(&mut self) -> &mut dyn TimerScheduler {
+    let self_ref = self.self_ref.clone();
+    let shared = self.shared;
+    self.local.timers.get_or_insert_with(|| {
+      TimerSchedulerImpl::new(
+        self_ref,
+        shared.dead_letters(),
+        shared.scheduler(),
+        shared.default_task_executor(),
+        shared.not_influence_check(),
+      )
+    })
   }
 
   /// Returns whether `target` no longer has a running actor behind it.

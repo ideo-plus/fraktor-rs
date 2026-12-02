@@ -2,10 +2,6 @@ name: Quint Verify
 
 on:
   pull_request:
-    paths:
-      - "**/*.qnt"
-      - "quint-verify.json"
-      - ".github/workflows/quint-verify.yml"
   schedule:
     # Weekly Sunday 03:00 JST (Saturday 18:00 UTC).
     - cron: "0 18 * * 6"
@@ -15,20 +11,78 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect Quint Changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.filter.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Quint-related changes
+        id: filter
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE_SHA" ]]; then
+            echo "::error::BASE_SHA is empty"
+            exit 1
+          fi
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
+          changed_files=$(git -c core.quotepath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
+          should_run=false
+          while IFS= read -r path; do
+            case "$path" in
+              *.qnt|quint-verify.json|.github/workflows/quint-verify.yml)
+                should_run=true
+                break
+                ;;
+            esac
+          done <<< "$changed_files"
+          echo "should_run=$should_run" >> "$GITHUB_OUTPUT"
+
   quint-verify-pr:
     name: Quint Verify (PR)
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: j5ik2o/ci/actions/quint-verify@266c5d85424b0d7e8f9b978adf0bc5144bcb950e
+      - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
         with:
           manifest: quint-verify.json
           mode: pr
           working-directory: .
+
+  gate:
+    name: Quint Verify Gate
+    needs: [changes, quint-verify-pr]
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require Quint Verify success
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          VERIFY_RESULT: ${{ needs.quint-verify-pr.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != success ]]; then
+            printf 'Quint change detection returned %s\n' "${CHANGES_RESULT:-<missing>}" >&2
+            exit 1
+          fi
+          if [[ "$VERIFY_RESULT" != success && "$VERIFY_RESULT" != skipped ]]; then
+            printf 'Quint Verify (PR) returned %s\n' "${VERIFY_RESULT:-<missing>}" >&2
+            exit 1
+          fi
 
   quint-verify-full:
     name: Quint Verify (Full)
@@ -37,7 +91,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: j5ik2o/ci/actions/quint-verify@266c5d85424b0d7e8f9b978adf0bc5144bcb950e
+      - uses: j5ik2o/ci/actions/quint-verify@e6ce08875c4739bdb65e8cb88fa7e376c135471a
         with:
           manifest: quint-verify.json
           mode: full

@@ -43,7 +43,6 @@ type NotInfluenceCheck = Arc<dyn Fn(&Message) -> bool + Send + Sync>;
 /// parameter corresponds to Pekko's actor-specific `ctx.dispatcher`, ensuring
 /// scheduled deliveries enqueue onto the owning actor's mailbox via its
 /// dispatcher.
-#[allow(dead_code)] // Consumed by ActorContext / Executor wiring in Slice B.
 pub(crate) struct TimerSchedulerImpl {
   owner: TimerOwnerId,
   self_ref: ActorRef,
@@ -55,7 +54,6 @@ pub(crate) struct TimerSchedulerImpl {
   timer_gen: u64,
 }
 
-#[allow(dead_code)] // Consumed by ActorContext / Executor wiring in Slice B.
 impl TimerSchedulerImpl {
   /// Creates a new timer scheduler with a fresh monotonic [`TimerOwnerId`].
   ///
@@ -81,6 +79,7 @@ impl TimerSchedulerImpl {
   }
 
   /// Returns the unique identity of this scheduler incarnation.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) const fn owner(&self) -> TimerOwnerId {
     self.owner
   }
