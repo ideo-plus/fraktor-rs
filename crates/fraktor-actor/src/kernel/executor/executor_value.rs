@@ -1119,7 +1119,7 @@ impl SharedTables {
   /// Returns every child in the table of `parent`, in the order they were
   /// created, from its creation until `parent` has handled its
   /// `ChildTerminated` (Pekko's `children`).
-  fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
+  pub(crate) fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
     self.tree.children_of(&parent.path())
   }
 
@@ -3713,7 +3713,11 @@ impl SharedTables {
     !children.is_empty()
   }
 
-  /// Asks every child of `parent` to stop (`ActorContext.stop` on each).
+  /// Asks every child of `parent` to stop (`ActorContext.stop` on each),
+  /// without unwatching any of them. The tests that check
+  /// `ActorContext::stop_children` call it; the default restart hook unwatches
+  /// each child and stops it itself.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn stop_children_of(&self, parent: &ActorRef) {
     for child in self.children_of(parent) {
       self.stop_from_context(parent, &child);
@@ -3721,6 +3725,17 @@ impl SharedTables {
   }
 
   /// Asks the actor or function reference `target` to stop.
+  ///
+  /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
+  /// on its system queue, which its own run handles, and no table is marked.
+  /// Marking a child that is to die is `stop_from_context`. An actor of this
+  /// system that has already stopped gets its `Terminate` routed to the dead
+  /// letters as a suppressed letter, as Pekko's closed mailbox hands the
+  /// message to `system.deadLetters`. A target outside this system does
+  /// nothing. A function reference has no mailbox, so the executor ends it
+  /// here: it closes its boundary, which keeps its handler from running
+  /// again, stops its children, and tells its watchers once the last child
+  /// has gone.
   pub(crate) fn stop(&self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     self.inner.with(|s| {
@@ -3740,6 +3755,11 @@ impl SharedTables {
       return;
     }
     let Some(mailbox) = self.mailbox_of(target) else {
+      if self.is_local(target) && target.mailbox_is_closed() {
+        #[cfg(all(test, feature = "std"))]
+        tests::record_system_send(target, &SystemMessage::Terminate);
+        self.route_closed_system_message(SystemMessage::Terminate, target.clone());
+      }
       return;
     };
     #[cfg(all(test, feature = "std"))]
