@@ -300,6 +300,60 @@ class CheckPekkoDifferencesTest(unittest.TestCase):
         self.assertIn("の一時的なずれ: 1 件", stdout)
         self.assertIn("食い違い: 0 件", stdout)
 
+    def test_duplicate_open_temporary_entry_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            table = root / "differences.md"
+            table.write_text(
+                differences(
+                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
+                    row("一時的（原典どおりに戻す）", "#311", "sender", state="open"),
+                ),
+                encoding="utf-8",
+            )
+            ledger = root / "nodes.yaml"
+            ledger.write_text("nodes: []\n", encoding="utf-8")
+
+            code, _, stderr = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("#311", stderr)
+        self.assertIn("closed（#PR）", stderr)
+
+    def test_invalid_temporary_state_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            table = root / "differences.md"
+            table.write_text(
+                differences(row("一時的（原典どおりに戻す）", "#311", "sender", state="resolved")),
+                encoding="utf-8",
+            )
+            ledger = root / "nodes.yaml"
+            ledger.write_text("nodes: []\n", encoding="utf-8")
+
+            code, _, stderr = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("open", stderr)
+        self.assertIn("closed（#PR）", stderr)
+
+    def test_conflict_output_includes_actionable_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            table = root / "differences.md"
+            table.write_text(
+                differences(row("一時的（原典どおりに戻す）", "#311", "sender", state="open")),
+                encoding="utf-8",
+            )
+            ledger = root / "nodes.yaml"
+            ledger.write_text("nodes:\n" + node("conflict-node", "green", "直すのは #311") + "\n", encoding="utf-8")
+
+            code, stdout, _ = run_quietly(["--differences", str(table), "--ledger", str(ledger)])
+
+        self.assertEqual(code, 1)
+        self.assertIn("hint:", stdout)
+        self.assertIn("closed（#PR）", stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
