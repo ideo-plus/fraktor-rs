@@ -65,6 +65,15 @@ impl SharedTables {
     self.inner.with(|s| s.parent_entry(parent).map(f))
   }
 
+  fn put_cell(&self, cell: Box<ActorCell>) {
+    let key = cell.key();
+    let mailbox = self
+      .inner
+      .with(|s| s.actors.get(&key).map(|entry| Arc::clone(&entry.mailbox)))
+      .expect("an actor keeps its entry until it stops");
+    mailbox.put_back_cell(cell);
+  }
+
   fn queued_to_dead_letters_by_ref(&self, target: &ActorRef) {
     if let Some(mut cell) = self.take_cell(target) {
       self.queued_to_dead_letters(&mut cell);
@@ -7700,7 +7709,8 @@ mod stage4c2_tests {
       )
       .unwrap();
 
-    let shared_for_a = Arc::clone(&shared);
+    let shared_weak = Arc::downgrade(&shared);
+    let shared_for_a = Weak::clone(&shared_weak);
     let actor_b_for_a = actor_b.clone();
     let ack_b_for_a = std::sync::Arc::clone(&ack_b);
     let reply_b_for_a = Arc::clone(&reply_b);
@@ -7710,7 +7720,7 @@ mod stage4c2_tests {
     let actor_a = executor
       .try_spawn_user(
         Props::new(move || {
-          let shared_for_a = Arc::clone(&shared_for_a);
+          let shared_for_a = Weak::clone(&shared_for_a);
           let actor_b_for_a = actor_b_for_a.clone();
           let ack_b_for_a = std::sync::Arc::clone(&ack_b_for_a);
           let reply_b_for_a = Arc::clone(&reply_b_for_a);
@@ -7720,6 +7730,7 @@ mod stage4c2_tests {
             // sync set_state on actor B which must not overwrite A's frame state.
             let self_ref = ctx.self_ref();
             ctx.stop(&self_ref);
+            let shared_for_a = shared_for_a.upgrade().expect("SharedTables must remain live during sync_set_state");
             let inner = shared_for_a.receive_sync_set_state(
               &actor_b_for_a,
               &ack_b_for_a,
@@ -7738,6 +7749,9 @@ mod stage4c2_tests {
 
     let result = shared.receive_sync_set_state(&actor_a, &ack_a, Message::new("outer-set-state"), Arc::clone(&reply_a));
     assert!(result.is_err(), "outer sync_set_state must report termination: {result:?}");
+
+    drop((actor_a, actor_b, shared, executor));
+    assert!(shared_weak.upgrade().is_none(), "SharedTables must not leak via Arc cycle");
   }
 
   #[cfg(feature = "test-support")]

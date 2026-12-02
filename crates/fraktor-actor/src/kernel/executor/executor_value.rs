@@ -1281,17 +1281,6 @@ impl SharedTables {
     self.mailbox_of(target)?.try_take_cell()
   }
 
-  /// Puts a cell the executor took out back into its mailbox.
-  #[cfg(test)]
-  fn put_cell(&self, cell: Box<ActorCell>) {
-    let key = cell.key();
-    let mailbox = self
-      .inner
-      .with(|s| s.actors.get(&key).map(|entry| Arc::clone(&entry.mailbox)))
-      .expect("an actor keeps its entry until it stops");
-    mailbox.put_back_cell(cell);
-  }
-
   /// Reads the cell of `target` while it is in its mailbox.
   fn with_cell<R>(&self, target: &ActorRef, read: impl FnOnce(&ActorCell) -> R) -> Option<R> {
     self.mailbox_of(target)?.with_cell(read)
