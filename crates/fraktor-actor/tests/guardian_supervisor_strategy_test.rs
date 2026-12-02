@@ -24,10 +24,9 @@
 // `pekko.actor.guardian-supervisor-strategy`: Pekko creates `/user` with the
 // strategy its configurator creates (`ActorRefProvider.scala:517-520`, `:534`,
 // `:580`), and `/user` decides the failure of every top-level actor with it
-// (`dungeon/FaultHandling.scala:305-325`). A strategy whose decider panics
-// is the port's `Escalate` (design 11.13.4): `/user` fails with it and the
-// system ends (`dungeon/FaultHandling.scala:314`,
-// `ActorRefProvider.scala:525-529`).
+// (`dungeon/FaultHandling.scala:305-325`). A strategy whose decider returns
+// `Directive::Escalate` fails `/user` with the child's cause and ends the
+// system (`dungeon/FaultHandling.scala:314`, `ActorRefProvider.scala:525-529`).
 //
 // Every system is built on a boundary that supplies the standard failure
 // catcher, so a panic is a failure the executor decides.
@@ -50,7 +49,7 @@ use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{
-  FailureCatcher, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
+  Directive, FailureCatcher, GuardianSupervisorStrategy, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 use fraktor_actor::kernel::Clock;
 
@@ -147,10 +146,9 @@ fn user_guardian(system: &ActorSystem) -> ActorRef {
   system.resolve_actor_ref(&path)
 }
 
-/// A `/user` strategy that escalates every failure, the port's
-/// `Escalate` being a decider that panics.
+/// A `/user` strategy that escalates every failure.
 fn escalating_strategy() -> SupervisorStrategy {
-  SupervisorStrategy::default_strategy().with_decider(|_, _| panic!("hello"))
+  SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Escalate)
 }
 
 /// The windowed `/user` strategy of T7b.
@@ -266,7 +264,7 @@ fn a_windowed_user_guardian_strategy_with_a_clock_set_after_the_system_takes_the
 
 // T8 (second half): a child started under `/user` with a stopping strategy
 // is decided by the `/user` strategy's decider (rule 3 (b) of design
-// 11.13.4); when that decider panics, `/user` fails and the system ends.
+// 11.13.4); when that decider escalates, `/user` fails and the system ends.
 // The first half, where the `/user` strategy is the default, is in
 // `guardian_failure_test.rs`.
 #[test]

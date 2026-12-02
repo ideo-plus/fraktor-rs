@@ -899,13 +899,18 @@ fn run_recovery(
   assert!(observed.terminated.iter().all(|notice| notice == &child || parent_stopped));
   let initialization_failures = observed.attempts.min(failures);
   let decider_failures = if later_decision.is_some() { 1 } else { initialization_failures };
+  // A decider panic publishes no error for the failure it panicked on: the
+  // child whose start failed is not logged, and the panic is logged once for
+  // the parent instead. Only the failures the decider decided after that first
+  // panic reach the event stream.
+  let published_initialization_failures = initialization_failures - decider_failures;
   assert_eq!(
     observed
       .events
       .iter()
       .filter(|(cause, source)| cause == ACTOR_INITIALIZATION_CAUSE && source == &child.path().to_string())
       .count(),
-    initialization_failures
+    published_initialization_failures
   );
   assert_eq!(
     observed
@@ -915,7 +920,7 @@ fn run_recovery(
       .count(),
     decider_failures
   );
-  assert_eq!(observed.events.len(), initialization_failures + decider_failures);
+  assert_eq!(observed.events.len(), published_initialization_failures + decider_failures);
   std::eprintln!("failures={failures} limit={max_retries} attempts={} restarts={} depth={depth} parent_stopped={parent_stopped} child_stopped={child_stopped} notices={}", observed.attempts, observed.restarts, observed.terminated.len());
   (observed.attempts, observed.restarts, depth, parent_stopped, child_stopped, child_notices)
 }
@@ -3571,7 +3576,7 @@ mod stage4a {
     assert!(resume.contains("PostRestartException") && resume.contains("inline child post_restart failed"), "{resume}");
     assert!(!resume.contains("inline decider panicked"), "{resume}");
     let errors = errors.lock().unwrap();
-    assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
+    assert!(!errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
       && message == "inline child post_restart failed"));
     assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some(core::any::type_name::<&str>())
       && message == "inline decider panicked"));
@@ -4476,6 +4481,7 @@ mod stage4a {
         | Directive::Resume => "decide:resume",
         | Directive::Restart => "decide:restart",
         | Directive::Stop => "decide:stop",
+        | Directive::Escalate => "decide:escalate",
       };
       log.lock().unwrap().push(String::from(decision));
       directive

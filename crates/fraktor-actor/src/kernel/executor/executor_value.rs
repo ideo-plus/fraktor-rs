@@ -394,6 +394,22 @@ type HookFailure = (&'static str, &'static str, String, FailurePayload);
 /// it threw, and the value itself.
 type DeciderFailure = (String, &'static str, FailurePayload);
 
+/// The directives [`SharedTables::apply_directive`] applies.
+///
+/// [`Directive::Escalate`] never reaches the function: its caller escalates the
+/// failure instead of applying a local action. Keeping the three local
+/// directives in their own enum makes that split a type, so the match inside
+/// `apply_directive` stays exhaustive without an unreachable arm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalDirective {
+  /// Resume message processing for the failed child without recreating it.
+  Resume,
+  /// Re-create the child from its recipe and run its `post_restart`.
+  Restart,
+  /// Stop the child and tell its watchers.
+  Stop,
+}
+
 /// One callback that the executor runs with the handle of a stopped actor.
 type TerminationCallback = Arc<spin::Mutex<Box<dyn Fn(&ActorRef) + Send>>>;
 
@@ -870,6 +886,11 @@ struct ExecutorState {
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
+  /// The sender of the failure `/user` last decided for, which the
+  /// guardian's child-terminated hook reports as its `sender()` while
+  /// the child that failed is stopping (Pekko's `currentMessage`
+  /// sender). Taken when that child terminates.
+  user_guardian_last_sender: Option<ActorRef>,
   user_guardian_told: bool,
   system_guardian_told: bool,
   root_guardian_told: bool,
@@ -1191,6 +1212,7 @@ impl Executor {
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
+      user_guardian_last_sender: None,
       user_guardian_told: false,
       system_guardian_told: false,
       root_guardian_told: false,
@@ -2780,6 +2802,50 @@ impl SharedTables {
     if self.guardian_is_down(guardian) {
       return;
     }
+    self.publish_guardian_failure(guardian, cause_name, message, cause_payload, None);
+    self.mark_guardian_down(guardian);
+    self.stop_guardian(guardian);
+    self.maybe_finish_system_guardian();
+  }
+
+  /// Fails `guardian` with the cause of `failure`, keeping the wrapper a
+  /// failure of a restart itself carries, and stops the guardian.
+  ///
+  /// This is the `Directive::Escalate` path of `/user`: the guardian fails
+  /// with the child's original cause, as Pekko's root guardian logs the
+  /// `PostRestartException` its `/user` rethrows rather than a message of
+  /// its own.
+  fn guardian_failed_with_failure(&self, guardian: &ActorRef, failure: &Failure) {
+    if self.guardian_is_down(guardian) {
+      return;
+    }
+    let post_restart = if failure.kind == FailureKind::PostRestart { Some(failure) } else { None };
+    self.publish_guardian_failure(
+      guardian,
+      failure.cause_name,
+      &failure.message,
+      failure.cause_payload.clone(),
+      post_restart,
+    );
+    self.mark_guardian_down(guardian);
+    self.stop_guardian(guardian);
+    self.maybe_finish_system_guardian();
+  }
+
+  /// Publishes the events a failing `guardian` raises: the shutdown notice
+  /// of the provider, and the guardian's own failure.
+  ///
+  /// The second event is the `PostRestartException` wrapper when
+  /// `post_restart` names one, so a guardian that fails on a restart keeps
+  /// the wrapper's cause name and cause message.
+  fn publish_guardian_failure(
+    &self,
+    guardian: &ActorRef,
+    cause_name: &str,
+    message: &str,
+    cause_payload: Option<ErrorCause>,
+    post_restart: Option<&Failure>,
+  ) {
     if guardian == &self.root_guardian {
       self.inner.with(|s| {
         if s.termination_cause.is_none() {
@@ -2792,22 +2858,22 @@ impl SharedTables {
         event = event.with_captured_cause(cause);
       }
       self.publish_failure_event(event);
-    } else {
-      let mut first = Error::with_cause_name(
-        cause_name,
-        "LocalActorRefProvider".to_string(),
-        ACTOR_LOG_CLASS,
-        "guardian failed, shutting down system",
-      );
-      if let Some(cause) = cause_payload.clone() {
-        first = first.with_captured_cause(cause);
-      }
-      self.publish_failure_event(first);
-      self.publish_child_failure(guardian, cause_name, message, cause_payload);
+      return;
     }
-    self.mark_guardian_down(guardian);
-    self.stop_guardian(guardian);
-    self.maybe_finish_system_guardian();
+    let mut first = Error::with_cause_name(
+      cause_name,
+      "LocalActorRefProvider".to_string(),
+      ACTOR_LOG_CLASS,
+      "guardian failed, shutting down system",
+    );
+    if let Some(cause) = cause_payload.clone() {
+      first = first.with_captured_cause(cause);
+    }
+    self.publish_failure_event(first);
+    match post_restart {
+      | Some(failure) => self.publish_post_restart_failure(guardian, failure),
+      | None => self.publish_child_failure(guardian, cause_name, message, cause_payload),
+    }
   }
 
   /// Stops `guardian` without an event, as a `PoisonPill` does.
@@ -3068,6 +3134,7 @@ impl SharedTables {
     strategy: SupervisorStrategy,
   ) -> ActorRef {
     assert!(!self.is_terminating(parent), "{TERMINATED_MESSAGE}");
+    assert!(!(parent == &self.user_guardian && self.inner.with(|s| s.user_guardian_down)), "{TERMINATED_MESSAGE}");
     self.assert_running();
     let path = parent.path().with_child("$generated");
     self.verify_configuration(&props, &path).unwrap_or_else(|error| panic!("{error}"));
@@ -3500,6 +3567,21 @@ impl SharedTables {
     props: Props,
     name: &str,
   ) -> Result<ActorRef, ActorCreationError> {
+    // The user guardian keeps no table of its own for the actor handle it
+    // is, so a named child it starts is a top-level actor and goes through
+    // the top-level entry point. A guardian that is stopping, or that is
+    // already down, refuses the child as `attachChild` does; the refusal is
+    // recorded so a child-terminated hook that tried it fails the guardian.
+    if parent == &self.user_guardian {
+      let user_down = self.inner.with(|s| s.user_guardian_down);
+      if self.is_terminated() || user_down {
+        self.inner.with(|s| s.hook_child_creation_refused = true);
+        return Err(IllegalStateException::terminating().into());
+      }
+      let guardian_strategy = self.inner.with(|s| s.guardian_strategy.clone());
+      self.require_restart_clock(&guardian_strategy);
+      return self.try_spawn_user(props, Some(name));
+    }
     let Some(strategy) = self.inner.with(|s| s.parent_entry(parent).map(|entry| entry.strategy.clone())) else {
       return Err(IllegalStateException::terminating().into());
     };
@@ -4249,11 +4331,17 @@ impl SharedTables {
   fn finish_terminate(&self, cell: &mut ActorCell) {
     let target = cell.self_ref();
     let sender = cell.failed_sender();
+    let parent = cell.parent();
+    // Every actor without a parent in this port is a top-level actor, so
+    // its parent is the user guardian; the children spawned under the
+    // guardian handle itself are top-level actors too. Both are the
+    // children Pekko's `/user` cell sees in its own table.
+    let under_user_guardian = parent.as_ref().is_none_or(|parent| parent == &self.user_guardian);
     self.run_post_stop(cell, sender);
     target.clear_routed_routees();
     self.stop_function_refs_of(&target);
     self.queued_to_dead_letters(cell);
-    let parent_notified_via_dwn = match cell.parent() {
+    let parent_notified_via_dwn = match parent {
       | Some(parent) => {
         if self.has_entry(&parent) {
           self.send_system_message(
@@ -4283,6 +4371,14 @@ impl SharedTables {
       }
     });
     drop(cleared_listener);
+    // The table has freed the name first, as `removeChildAndGetStateChange`
+    // does, so the guardian's hook sees the remaining siblings without this
+    // child and can start a successor under the freed name. The hook runs
+    // before the watchers are told of the end, as `finishTerminate` orders
+    // the parent's `ChildTerminated` before `tellWatchersWeDied`.
+    if under_user_guardian {
+      self.run_user_guardian_child_terminated_hook(&target);
+    }
     #[cfg(feature = "test-support")]
     if let Some(handle) = cell.handle() {
       handle.mark_terminated();
@@ -4442,6 +4538,71 @@ impl SharedTables {
       )),
       | RunOutcome::Completed => None,
     }
+  }
+
+  /// Runs the user guardian's child-terminated hook for `child`.
+  ///
+  /// Mirrors `FaultHandling.handleChildTerminated` for Pekko's `/user`
+  /// guardian, whose strategy is user-configurable. The child's name has
+  /// already left both top-level tables, so the hook sees the remaining
+  /// top-level actors as its siblings and may start a successor under the
+  /// freed name. Its `sender()` is the failing child when the guardian
+  /// recorded a failure for it and dead letters otherwise; the record is
+  /// taken here, so an ordinary stop after a failure does not inherit the
+  /// old sender. A hook that throws, or that tries to start a child while
+  /// the guardian is stopping, publishes `handleChildTerminated failed`
+  /// and fails the guardian, which shuts the system down through the
+  /// guardian failure path unless the guardian is already down.
+  fn run_user_guardian_child_terminated_hook(&self, child: &ActorRef) {
+    let (recorded_sender, strategy, catcher) = self.inner.with(|s| {
+      let recorded_sender = match s.user_guardian_last_sender.as_ref() {
+        | Some(sender) if sender == child => s.user_guardian_last_sender.take(),
+        | _ => None,
+      };
+      if !s.guardian_strategy.has_child_terminated() {
+        return (recorded_sender, None, None);
+      }
+      s.hook_child_creation_refused = false;
+      (recorded_sender, Some(s.guardian_strategy.clone()), s.catcher.clone())
+    });
+    let Some(strategy) = strategy else {
+      return;
+    };
+    let siblings: Vec<ActorRef> =
+      self.top_level_actors().into_iter().filter(|sibling| self.has_cell(sibling)).collect();
+    let user = self.user_guardian.clone();
+    let mut stack = BehaviorStack::new();
+    let mut local = super::actor_cell::CellLocalState::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited));
+    let frame = self.enter_frame(&user);
+    let hook_sender = recorded_sender.unwrap_or_else(|| self.dead_letters());
+    let outcome = {
+      let mut context = ActorContext::new(&user, hook_sender, self, &mut stack, &mut local);
+      match catcher {
+        | Some(catcher) => catcher.run(&mut || strategy.handle_child_terminated(&mut context, child, &siblings)),
+        | None => {
+          strategy.handle_child_terminated(&mut context, child, &siblings);
+          RunOutcome::Completed
+        },
+      }
+    };
+    drop(frame);
+    let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, false));
+    let (cause_name, message, cause_payload) = match outcome {
+      | RunOutcome::Failed { message, cause_type, payload } => {
+        (cause_type, message, payload.map(ErrorCause::from_payload))
+      },
+      | RunOutcome::Completed if refused => {
+        (HANDLE_CHILD_TERMINATED_FAILED_CAUSE, TERMINATED_MESSAGE.to_string(), None)
+      },
+      | RunOutcome::Completed => return,
+    };
+    self.publish_child_failure(
+      &user,
+      HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
+      HANDLE_CHILD_TERMINATED_FAILED_MESSAGE,
+      cause_payload.clone(),
+    );
+    self.guardian_failed(&user, cause_name, &message, cause_payload);
   }
 
   /// Runs `postStop` on the behaviour of `cell`, publishing an error when it
@@ -6132,8 +6293,8 @@ impl SharedTables {
   /// decider run under the catcher, the failure is published for the chosen
   /// directive, and the directive is applied: a restart sends the child a
   /// `Recreate`, a stop sends it a `Terminate`, a resume sends it a `Resume`
-  /// with the failure's cause, and a decider panic publishes the failure and
-  /// fails the parent in this run, with the child as the perpetrator.
+  /// with the failure's cause, and a decider panic fails the parent in this
+  /// run with the child as the perpetrator.
   fn handle_failed(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
     cell.set_failed_message(Some(FailedMessage {
@@ -6146,12 +6307,26 @@ impl SharedTables {
     let inputs = self.decision_inputs(&self_ref, &failure, cell.parent().is_some());
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
-        self.log_supervision_failure(&failure, directive);
+        let local = match directive {
+          | Directive::Escalate => {
+            // The deciding parent takes no local action and logs nothing,
+            // as Pekko's `handleFailure` returns `false` for `Escalate`
+            // before `logFailure` is reached. It fails in this run so the
+            // child's original cause reaches its own parent unchanged.
+            let perpetrator = failure.child.clone();
+            let escalated = Failure { child: self_ref.clone(), ..failure };
+            self.handle_invoke_failure(cell, mailbox, escalated, Some(perpetrator), &[]);
+            return;
+          },
+          | Directive::Resume => LocalDirective::Resume,
+          | Directive::Restart => LocalDirective::Restart,
+          | Directive::Stop => LocalDirective::Stop,
+        };
+        self.log_supervision_failure(&failure, local);
         let cause = RestartCause::of(&failure);
-        self.apply_directive(Some(&self_ref), None, &failure, directive, &strategy, all_for_one, cause);
+        self.apply_directive(Some(&self_ref), None, &failure, local, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
-        self.publish_supervision_failure(&failure);
         let perpetrator = failure.child.clone();
         let own_failure = Failure {
           child: self_ref.clone(),
@@ -6172,11 +6347,15 @@ impl SharedTables {
   /// of its own to run the decision in (a guardian, a function
   /// reference).
   ///
-  /// The strategy is chosen and its decider run, the failure is published for
-  /// the chosen directive, and the directive is applied as a parent's run
-  /// applies it. A decider panic here has no parent run to fail in: the panic
-  /// is published once more, and a child with an instance is resumed with the
-  /// cause of its failure, while a child whose start failed is left as it is.
+  /// The directive is applied as a parent's run applies it, and the
+  /// failure is published only for a local `Resume`, `Restart`, or `Stop`.
+  /// An `Escalate` publishes nothing: under `/user` the guardian fails with
+  /// the child's original cause and ends the system, and under a function
+  /// reference the created child is resumed with the cause of its
+  /// failure while a child whose start failed is left as it is. A decider
+  /// panic here has no parent run to fail in: the panic is published, and
+  /// a child with an instance is resumed with the cause of its failure,
+  /// while a child whose start failed is left as it is.
   fn inline_decide(&self, cell: &mut ActorCell, failure: Failure, parent: Option<ActorRef>) {
     let under_user_guardian = match &parent {
       | None => true,
@@ -6192,6 +6371,14 @@ impl SharedTables {
     if under_user_guardian && user_down {
       return;
     }
+    if under_user_guardian {
+      // Pekko's `/user` handles the child's `Failed` while its
+      // `currentMessage` is the failing child's envelope, so the
+      // child-terminated hook of that child reports the child as its
+      // sender. The record is taken by the hook once that child stops.
+      let previous_sender = self.inner.with(|s| s.user_guardian_last_sender.replace(failure.child.clone()));
+      drop(previous_sender);
+    }
     let inputs = match &parent {
       | Some(parent) => self.decision_inputs(parent, &failure, parent_is_fn),
       | None => DecisionInputs {
@@ -6204,12 +6391,30 @@ impl SharedTables {
     };
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
-        self.log_supervision_failure(&failure, directive);
+        let local = match directive {
+          | Directive::Escalate => {
+            // No error is published for `Escalate` itself. Under `/user`
+            // the guardian fails with the child's cause, as Pekko's
+            // rootGuarded `/user` does when its strategy escalates; a
+            // function reference has no actor to fail, so a created child
+            // resumes with the cause and keeps its messages.
+            if under_user_guardian {
+              let guardian = self.user_guardian.clone();
+              self.guardian_failed_with_failure(&guardian, &failure);
+            } else if cell.is_created() {
+              self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
+            }
+            return;
+          },
+          | Directive::Resume => LocalDirective::Resume,
+          | Directive::Restart => LocalDirective::Restart,
+          | Directive::Stop => LocalDirective::Stop,
+        };
+        self.log_supervision_failure(&failure, local);
         let cause = RestartCause::of(&failure);
-        self.apply_directive(parent.as_ref(), Some(cell), &failure, directive, &strategy, all_for_one, cause);
+        self.apply_directive(parent.as_ref(), Some(cell), &failure, local, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
-        self.publish_supervision_failure(&failure);
         if under_user_guardian {
           let guardian = self.user_guardian.clone();
           self.guardian_failed(&guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
@@ -6313,19 +6518,19 @@ impl SharedTables {
     table_parent: Option<&ActorRef>,
     mut failing_cell: Option<&mut ActorCell>,
     failure: &Failure,
-    directive: Directive,
+    directive: LocalDirective,
     strategy: &SupervisorStrategy,
     all_for_one: AllForOne,
     cause: RestartCause,
   ) {
     let child = &failure.child;
     let restart = match directive {
-      | Directive::Resume => {
+      | LocalDirective::Resume => {
         self.send_system(child, SystemMessage::Resume { cause: Some(cause) });
         return;
       },
-      | Directive::Restart => true,
-      | Directive::Stop => false,
+      | LocalDirective::Restart => true,
+      | LocalDirective::Stop => false,
     };
     if all_for_one == AllForOne::Governing && (table_parent.is_none() || table_parent == Some(&self.user_guardian)) {
       let granted = if restart {
@@ -6789,38 +6994,48 @@ impl SharedTables {
   ///
   /// A resume carries Pekko's warning level, so it is published as a warning;
   /// a restart and a stop carry the error level.
-  fn log_supervision_failure(&self, failure: &Failure, directive: Directive) {
+  fn log_supervision_failure(&self, failure: &Failure, directive: LocalDirective) {
     match directive {
-      | Directive::Resume => self.publish_warning(&failure.child, &failure.message),
-      | Directive::Restart | Directive::Stop => self.publish_supervision_failure(failure),
+      | LocalDirective::Resume => self.publish_warning(&failure.child, &failure.message),
+      | LocalDirective::Restart | LocalDirective::Stop => self.publish_supervision_failure(failure),
     }
   }
 
   /// Publishes the failure a parent decides for, as `handle_failed` does.
   fn publish_supervision_failure(&self, failure: &Failure) {
     if failure.kind == FailureKind::PostRestart {
-      let original_type = failure.restart_cause.as_ref().map_or(failure.cause_type, |cause| {
-        if cause.cause_name == POST_RESTART_CAUSE {
-          cause.cause_name
-        } else {
-          cause.cause_type
-        }
-      });
-      let cause_message = alloc::format!("{}: exception in postRestart(class {})", failure.child.path(), original_type);
-      let mut event = Error::with_cause_and_message(
-        POST_RESTART_CAUSE.to_string(),
-        cause_message,
-        failure.child.path().to_string(),
-        ACTOR_LOG_CLASS,
-        &failure.message,
-      );
-      if let Some(cause) = failure.cause_payload.clone() {
-        event = event.with_captured_cause(cause);
-      }
-      self.publish_failure_event(event);
+      self.publish_post_restart_failure(&failure.child, failure);
       return;
     }
     self.publish_child_failure(&failure.child, failure.cause_name, &failure.message, failure.cause_payload.clone());
+  }
+
+  /// Publishes the failure of `target` as the wrapper Pekko builds for a
+  /// failure of a restart itself, with `target` as the event's source.
+  ///
+  /// The cause is named `PostRestartException`, its cause message is the
+  /// wrapper's text naming the original cause, and the event message is the
+  /// failing recipe's or hook's own message.
+  fn publish_post_restart_failure(&self, target: &ActorRef, failure: &Failure) {
+    let original_type = failure.restart_cause.as_ref().map_or(failure.cause_type, |cause| {
+      if cause.cause_name == POST_RESTART_CAUSE {
+        cause.cause_name
+      } else {
+        cause.cause_type
+      }
+    });
+    let cause_message = alloc::format!("{}: exception in postRestart(class {})", failure.child.path(), original_type);
+    let mut event = Error::with_cause_and_message(
+      POST_RESTART_CAUSE.to_string(),
+      cause_message,
+      target.path().to_string(),
+      ACTOR_LOG_CLASS,
+      &failure.message,
+    );
+    if let Some(cause) = failure.cause_payload.clone() {
+      event = event.with_captured_cause(cause);
+    }
+    self.publish_failure_event(event);
   }
 
   /// Publishes one failure `event` to the system's event stream and to an
