@@ -725,3 +725,87 @@ fn a_fixed_delay_named_mark_queued_before_stop_is_a_dead_letter_from_the_dead_le
 fn a_fixed_rate_named_mark_queued_before_stop_is_a_dead_letter_from_the_dead_letters() {
   assert_repeating_named_mark_dead_letter_sender(RepeatingMode::FixedRate);
 }
+
+// ---------------------------------------------------------------------------
+// Timers that fire after the actor has stopped (#562): a state timeout was
+// scheduled with implicit `self` (`FSM.scala:901-904`, `Actor.scala:518`), so
+// its `DeadLetter` carries the machine as sender; a named timer was scheduled
+// without a sender (`FSM.scala:141-151`), so its `DeadLetter` carries
+// `deadLetters` as sender and a repeating named timer does not reschedule.
+// ---------------------------------------------------------------------------
+
+/// Wraps an `Fsm` and forwards `pre_start` and `receive` without forwarding
+/// `post_stop_with_context`, mirroring a Pekko subclass that overrides
+/// `postStop()` without calling `super.postStop()` (`FSM.scala:917-931`).
+struct UnforwardedPostStopWrapper {
+  fsm: Fsm<u8, u32>,
+}
+
+impl Actor for UnforwardedPostStopWrapper {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.fsm.pre_start(context);
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.fsm.receive(context, message);
+  }
+}
+
+#[test]
+fn post_stop_firing_state_and_named_timers_keep_distinct_dead_letter_senders() {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let actor = world.system.actor_of(Props::new(move || UnforwardedPostStopWrapper {
+    fsm: named_and_state_timeout_machine(reporter.clone(), DELAY),
+  }));
+  world.system.run_until_idle();
+
+  world.request(&actor, Start);
+  assert!(reports.lock().unwrap().is_empty(), "a delayed timer fired before its deadline");
+  assert!(world.dead_letters().is_empty(), "a dead letter came before the stop");
+
+  world.system.stop(&actor);
+  world.system.run_until_idle();
+  assert!(world.system.is_actor_terminated(&actor));
+  assert!(world.dead_letters().is_empty(), "a dead letter came before the deadlines elapsed");
+
+  world.advance(DELAY);
+
+  assert!(reports.lock().unwrap().is_empty(), "a timer fired into a stopped actor");
+  assert_eq!(world.requester_received(), Vec::<String>::new());
+  assert_distinct_named_and_state_dead_letters(&world, &actor);
+}
+
+fn assert_post_stop_repeating_named_timer_delivers_once_from_dead_letters(mode: RepeatingMode) {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let actor = world.system.actor_of(Props::new(move || UnforwardedPostStopWrapper {
+    fsm: repeating_timer_machine(reporter.clone(), DELAY, mode),
+  }));
+  world.system.run_until_idle();
+
+  world.request(&actor, Start);
+  world.system.stop(&actor);
+  world.system.run_until_idle();
+  assert!(world.system.is_actor_terminated(&actor));
+  assert!(world.dead_letters().is_empty(), "a dead letter came before the deadline elapsed");
+
+  world.advance(DELAY);
+  world.advance(DELAY);
+
+  assert!(reports.lock().unwrap().is_empty(), "the repeating timer ran after stop");
+  let letters: Vec<DeadLetter> =
+    world.dead_letters().into_iter().filter(|letter| letter.recipient() == &actor).collect();
+  assert_eq!(letters.len(), 1, "a repeating timer rescheduled after stop");
+  assert!(*letters[0].sender() == world.system.dead_letters(), "the sender is not the dead letters handle");
+}
+
+#[test]
+fn post_stop_firing_fixed_delay_named_timer_delivers_once_from_dead_letters() {
+  assert_post_stop_repeating_named_timer_delivers_once_from_dead_letters(RepeatingMode::FixedDelay);
+}
+
+#[test]
+fn post_stop_firing_fixed_rate_named_timer_delivers_once_from_dead_letters() {
+  assert_post_stop_repeating_named_timer_delivers_once_from_dead_letters(RepeatingMode::FixedRate);
+}
