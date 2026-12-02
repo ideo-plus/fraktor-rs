@@ -46,7 +46,7 @@ use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
 use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
-    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings},
+    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -59,16 +59,21 @@ use crate::kernel::{
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
   actor_system::RejectedExecutionException,
   dispatch::{
-    ActorInitializationException, BoundedQueue, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, MessageQueue, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
-    SystemMessage, Throughput, UnboundedQueue, DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
+    Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
+    Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UnboundedQueue,
+    DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary, ShardBoundary,
   },
   message::{Envelope, Message},
-  routing::{BroadcastRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic},
+  routing::{
+    BroadcastRoutingLogic, RandomRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic,
+    SmallestMailboxRoutingLogic,
+  },
+  scheduler::{InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, LockCell, LockFactory, SpinLockFactory, Weak},
   Clock,
@@ -122,6 +127,25 @@ const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
 
 /// The fully qualified built-in name of the unbounded queue mailbox.
 const UNBOUNDED_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-queue-based";
+
+/// The built-in name of the unbounded deque-based mailbox.
+const UNBOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-deque-based";
+
+/// The built-in name of the bounded deque-based mailbox.
+const BOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-deque-based";
+
+/// The built-in name of the unbounded control-aware mailbox.
+const UNBOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
+
+/// The built-in name of the bounded control-aware mailbox.
+const BOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
+
+/// The built-in name of the logger queue mailbox.
+const LOGGER_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.logger-queue";
+
+/// Default capacity of bounded mailboxes from Pekko's `reference.conf:689`
+/// (`pekko.actor.default-mailbox.mailbox-capacity = 1000`).
+const DEFAULT_BOUNDED_MAILBOX_CAPACITY: usize = 1000;
 
 /// Outcome of resolving a dispatcher name across `DispatchSettings` and
 /// `Dispatchers`.
@@ -448,7 +472,13 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
   /// Restart must not run the default `post_stop`, which would unsubscribe
   /// the listener, so both restart hooks are empty as in Pekko
   /// (`DeadLetterListener.scala:62-67`).
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
 
@@ -507,16 +537,22 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
     context.unhandled(message);
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
-/// Builds the Stage 1 [`RoutingLogic`] for pool kinds implemented so far.
+/// Builds the [`RoutingLogic`] for pool kinds implemented so far.
 fn routing_logic_for_pool(pool: &PoolKind) -> Option<Arc<dyn RoutingLogic>> {
   match pool {
     | PoolKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
     | PoolKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
-    | PoolKind::Random
-    | PoolKind::SmallestMailbox
+    | PoolKind::Random => Some(Arc::new(RandomRoutingLogic::new())),
+    | PoolKind::SmallestMailbox => Some(Arc::new(SmallestMailboxRoutingLogic::new())),
     | PoolKind::ScatterGatherFirstCompleted { .. }
     | PoolKind::Balancing
     | PoolKind::ConsistentHashing { .. }
@@ -719,9 +755,11 @@ struct ExecutorState {
   pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
+  system_guardian_stopping: bool,
   system_guardian_phase: SystemGuardianPhase,
   termination_hooks: Vec<ActorRef>,
   user_guardian_stopping: bool,
+  termination_order: TerminationOrder,
   termination_reserved: bool,
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
@@ -742,6 +780,18 @@ struct ExecutorState {
   sync_frame_target: Option<ActorKey>,
   #[cfg(feature = "test-support")]
   sync_frame_stopped: bool,
+}
+
+/// The order in which the branches below `/user`, `/system` and the root
+/// guardian are stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminationOrder {
+  /// Ordinary termination and a failure or stop of `/user`: `/user`, then
+  /// `/system`, then the root.
+  UserFirst,
+  /// A failure or stop of `/system` or the root: `/system`, then `/user`,
+  /// then the root.
+  SystemFirst,
 }
 
 impl ExecutorState {
@@ -818,6 +868,21 @@ impl ExecutorState {
 
 /// Thread-safe shared tables of one actor system, lent by shared reference to
 /// [`ActorContext`] and [`MailboxCell`] so an actor run does not hold `&mut Executor`.
+struct SystemSchedulerClock {
+  installed: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
+  boundary: Arc<dyn ShardBoundary>,
+}
+
+impl Clock for SystemSchedulerClock {
+  fn monotonic(&self) -> Duration {
+    let clock = self.installed.lock().clone();
+    match clock {
+      | Some(clock) => clock.monotonic(),
+      | None => self.boundary.monotonic_time().unwrap_or(Duration::ZERO),
+    }
+  }
+}
+
 pub(crate) struct SharedTables {
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
@@ -825,8 +890,12 @@ pub(crate) struct SharedTables {
   arrivals: Option<Arc<ArrivalNotice>>,
   root: ActorPath,
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  control_messages: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
+  scheduler_clock_slot: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
+  scheduler: Arc<LightArrayRevolverScheduler>,
+  default_task_executor: Arc<dyn TaskExecutor>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   #[cfg(target_has_atomic = "64")]
@@ -935,7 +1004,17 @@ struct FsmScheduledTimer {
 }
 
 impl Executor {
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
+    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None)
+  }
+
+  pub(crate) fn new_with_scheduler(
+    root: ActorPath,
+    boundary: Arc<dyn ShardBoundary>,
+    scheduler_settings: SchedulerSettings,
+    failure_catcher: Option<Arc<dyn FailureCatcher>>,
+  ) -> Self {
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
     let dead_letters = Arc::new(SharedTables::create_dead_letters(&root, dead_letters_shared.clone()));
@@ -955,6 +1034,15 @@ impl Executor {
     let termination = TerminationFuture::new(key);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
+    let scheduler_clock_slot = Arc::new(spin::Mutex::new(None));
+    let scheduler_clock: Arc<dyn Clock> =
+      Arc::new(SystemSchedulerClock { installed: Arc::clone(&scheduler_clock_slot), boundary: Arc::clone(&boundary) });
+    let scheduler = Arc::new(LightArrayRevolverScheduler::new_with_catcher(
+      scheduler_settings,
+      scheduler_clock,
+      failure_catcher.clone(),
+    ));
+    let default_task_executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -963,7 +1051,7 @@ impl Executor {
       non_cell_watched_by: Vec::new(),
       function_refs,
       owned_function_keys: alloc::collections::BTreeSet::new(),
-      catcher: None,
+      catcher: failure_catcher,
       event_stream: None,
       running: Vec::new(),
       termination_callbacks: Vec::new(),
@@ -974,7 +1062,7 @@ impl Executor {
       hook_child_creation_refused: false,
       clock: None,
       dispatch_settings: None,
-      scheduler_tick_duration: SchedulerSettings::DEFAULT_TICK_DURATION,
+      scheduler_tick_duration: scheduler_settings.tick_duration(),
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
@@ -987,9 +1075,11 @@ impl Executor {
       pending_unsubscriber_debug: None,
       debug_lanes: Vec::new(),
       system_guardian_down: false,
+      system_guardian_stopping: false,
       system_guardian_phase: SystemGuardianPhase::Active,
       termination_hooks: Vec::new(),
       user_guardian_stopping: false,
+      termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
       waiting_function_refs: Vec::new(),
       terminating_system: false,
@@ -1023,8 +1113,12 @@ impl Executor {
       arrivals,
       root,
       event_sink: Arc::new(spin::Mutex::new(None)),
+      control_messages: Arc::new(spin::Mutex::new(BTreeSet::new())),
       dead_letters,
       dead_letters_shared,
+      scheduler_clock_slot,
+      scheduler,
+      default_task_executor,
       routes_closed,
       fatal: AtomicBool::new(false),
       #[cfg(target_has_atomic = "64")]
@@ -1100,7 +1194,7 @@ impl SharedTables {
   /// Returns every child in the table of `parent`, in the order they were
   /// created, from its creation until `parent` has handled its
   /// `ChildTerminated` (Pekko's `children`).
-  fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
+  pub(crate) fn children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
     self.tree.children_of(&parent.path())
   }
 
@@ -1399,6 +1493,8 @@ impl SharedTables {
       handle,
       Arc::downgrade(&self.boundary),
       self.dead_letters_weak(),
+      self.scheduler_weak(),
+      self.default_task_executor_weak(),
     )
   }
 
@@ -1553,6 +1649,7 @@ impl SharedTables {
   }
 
   pub(crate) fn set_failure_catcher(&self, catcher: Arc<dyn FailureCatcher>) {
+    self.scheduler.set_failure_catcher(Some(Arc::clone(&catcher)));
     let previous = self.inner.with(|s| s.catcher.replace(catcher));
     drop(previous);
   }
@@ -1561,6 +1658,7 @@ impl SharedTables {
   /// unwind to the caller instead of reaching a supervisor.
   #[cfg(feature = "test-support")]
   pub(crate) fn clear_failure_catcher(&self) {
+    self.scheduler.set_failure_catcher(None);
     let previous = self.inner.with(|s| s.catcher.take());
     drop(previous);
   }
@@ -1573,6 +1671,8 @@ impl SharedTables {
   pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
     let previous_now = self.now_opt();
     let installed_now = clock.monotonic();
+    *self.scheduler_clock_slot.lock() = Some(Arc::clone(&clock));
+    self.scheduler.rebase_clock(previous_now.unwrap_or(Duration::ZERO), installed_now);
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
       let mut dropped = Vec::new();
@@ -1662,6 +1762,11 @@ impl SharedTables {
     self.inner.with(|s| {
       s.not_influence_receive_timeout.insert(id);
     });
+  }
+
+  /// Registers a payload type prioritized by control-aware mailboxes.
+  pub(crate) fn register_control_message(&self, id: core::any::TypeId) {
+    self.control_messages.lock().insert(id);
   }
 
   /// Returns whether `message` does not influence the receive timeout.
@@ -2161,6 +2266,18 @@ impl SharedTables {
     }
   }
 
+  fn builtin_mailbox_kind(id: &str) -> Option<MailboxKind> {
+    match id {
+      | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID => Some(MailboxKind::Unbounded),
+      | UNBOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::UnboundedDeque),
+      | BOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::BoundedDeque),
+      | UNBOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::UnboundedControlAware),
+      | BOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::BoundedControlAware),
+      | LOGGER_QUEUE_MAILBOX_ID => Some(MailboxKind::Logger),
+      | _ => None,
+    }
+  }
+
   fn has_mailbox_in(state: &ExecutorState, id: Option<&str>) -> bool {
     let Some(id) = id.filter(|id| !id.is_empty()) else {
       return true;
@@ -2170,7 +2287,7 @@ impl SharedTables {
         return true;
       }
     }
-    matches!(id, DEFAULT_MAILBOX_ID | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID)
+    id == DEFAULT_MAILBOX_ID || Self::builtin_mailbox_kind(id).is_some()
   }
 
   /// Resolves the dispatcher a recipe names for verification.
@@ -2336,14 +2453,36 @@ impl SharedTables {
     drop(previous);
   }
 
-  /// Installs the scheduler tick duration the system's settings name.
-  pub(crate) fn set_scheduler_tick_duration(&self, tick_duration: Duration) {
-    self.inner.with(|s| s.scheduler_tick_duration = tick_duration);
-  }
-
   /// Returns the scheduler tick duration the timers are measured against.
   pub(crate) fn scheduler_tick_duration(&self) -> Duration {
     self.inner.with(|s| s.scheduler_tick_duration)
+  }
+
+  /// Returns the system's scheduler trait object.
+  pub(crate) fn scheduler(&self) -> Arc<dyn Scheduler> {
+    Arc::clone(&self.scheduler) as Arc<dyn Scheduler>
+  }
+
+  /// Returns the system's concrete revolving-wheel scheduler.
+  pub(crate) fn revolver_scheduler(&self) -> Arc<LightArrayRevolverScheduler> {
+    Arc::clone(&self.scheduler)
+  }
+
+  /// Returns a weak handle to the system's scheduler.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn scheduler_weak(&self) -> Weak<LightArrayRevolverScheduler> {
+    Arc::downgrade(&self.scheduler)
+  }
+
+  /// Returns the system's default task executor for scheduled tasks.
+  pub(crate) fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    Arc::clone(&self.default_task_executor)
+  }
+
+  /// Returns a weak handle to the system's default task executor.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn default_task_executor_weak(&self) -> Weak<dyn TaskExecutor> {
+    Arc::downgrade(&self.default_task_executor)
   }
 
   /// Installs the strategy the user guardian applies to the top-level actors.
@@ -2400,10 +2539,36 @@ impl SharedTables {
     }
   }
 
-  /// Marks `guardian` and the guardians that go down with it. When the
-  /// system guardian itself is going down, any registered termination hooks
-  /// are dropped and unwatched so shutdown never stalls waiting on replies
-  /// that a down guardian would route to dead letters.
+  /// Marks the end of the guardian branches at the point one of them has
+  /// finished: `/system` hands the stop to `/user` once its branch is
+  /// complete, and the end of the system is reserved once the user branch
+  /// is empty. Nothing is decided while the ordinary termination already
+  /// drives the branches itself.
+  fn check_guardian_branch_progress(&self) {
+    let (terminating, system_ready, user_stopping) = self.inner.with(|s| {
+      (s.terminating_system, s.system_guardian_stopping && !s.system_guardian_told, s.user_guardian_stopping)
+    });
+    if terminating {
+      return;
+    }
+    if system_ready && self.branch_complete(&self.system_guardian) {
+      let system = self.system_guardian.clone();
+      self.tell_guardian(&system);
+      self.stop_user_guardian();
+      return;
+    }
+    if user_stopping && self.top_level_actors().is_empty() {
+      self.reserve_termination();
+    }
+  }
+
+  /// Marks `guardian` and the guardians that go down with it, following
+  /// the suspends of the original: the root takes both others with it, and
+  /// each of the other two goes down alone, so the branch of the other one
+  /// keeps running until it is asked to stop. When the system guardian
+  /// itself is going down, any registered termination hooks are dropped
+  /// and unwatched so shutdown never stalls waiting on replies that a down
+  /// guardian would route to dead letters.
   fn mark_guardian_down(&self, guardian: &ActorRef) {
     let abandoned_hooks = self.inner.with(|s| {
       if guardian == &self.root_guardian {
@@ -2413,7 +2578,6 @@ impl SharedTables {
         core::mem::take(&mut s.termination_hooks)
       } else if guardian == &self.system_guardian {
         s.system_guardian_down = true;
-        s.user_guardian_down = true;
         core::mem::take(&mut s.termination_hooks)
       } else {
         s.user_guardian_down = true;
@@ -2428,8 +2592,45 @@ impl SharedTables {
     }
   }
 
+  /// Stops the branch below the guardian that failed or stopped, in the
+  /// order the original uses: a failure or stop of `/user` keeps the
+  /// ordinary order even after `/user` has started to go down, and any
+  /// other guardian stops the system branch first.
+  fn stop_guardian(&self, guardian: &ActorRef) {
+    let user_already_stopping = self.inner.with(|s| s.user_guardian_stopping || s.user_guardian_told);
+    if guardian == &self.user_guardian || user_already_stopping {
+      self.stop_user_guardian();
+    } else {
+      self.inner.with(|s| s.termination_order = TerminationOrder::SystemFirst);
+      self.stop_system_guardian();
+    }
+  }
+
+  /// Stops the system guardian: every actor and function reference below
+  /// `/system` is asked to stop, and the user guardian follows once the
+  /// branch has finished. A second call does nothing.
+  fn stop_system_guardian(&self) {
+    let already = self.inner.with(|s| {
+      if s.system_guardian_stopping {
+        return true;
+      }
+      s.system_guardian_stopping = true;
+      s.system_guardian_down = true;
+      false
+    });
+    if already {
+      return;
+    }
+    let system = self.system_guardian.clone();
+    self.stop_branch(&system);
+    if self.branch_complete(&system) {
+      self.tell_guardian(&system);
+      self.stop_user_guardian();
+    }
+  }
+
   /// Fails `guardian` with `cause_name` and `message`, publishing the
-  /// events the original publishes, and stops the user guardian.
+  /// events the original publishes, and stops the guardian.
   fn guardian_failed(&self, guardian: &ActorRef, cause_name: &str, message: &str) {
     if self.guardian_is_down(guardian) {
       return;
@@ -2454,7 +2655,7 @@ impl SharedTables {
       self.publish_child_failure(guardian, cause_name, message);
     }
     self.mark_guardian_down(guardian);
-    self.stop_user_guardian();
+    self.stop_guardian(guardian);
     self.maybe_finish_system_guardian();
   }
 
@@ -2464,7 +2665,7 @@ impl SharedTables {
       return;
     }
     self.mark_guardian_down(guardian);
-    self.stop_user_guardian();
+    self.stop_guardian(guardian);
     self.maybe_finish_system_guardian();
   }
 
@@ -2859,20 +3060,62 @@ impl SharedTables {
     dispatcher: Option<&str>,
     mailbox_name: Option<&str>,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
-    let capacities = self.inner.with(|s| match &s.dispatch_settings {
-      | Some(settings) => {
-        match settings
-          .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
-        {
-          | Ok(capacities) => capacities,
-          | Err(error) => panic!("{error}"),
+    let (mut capacities, kind) = self.inner.with(|s| {
+      let capacities = match &s.dispatch_settings {
+        | Some(settings) => {
+          match settings
+            .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
+          {
+            | Ok(capacities) => capacities,
+            | Err(error) => panic!("{error}"),
+          }
+        },
+        | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
+      };
+      let kind = Self::resolve_mailbox_kind_in(s, dispatcher, mailbox_name, capacities.0);
+      (capacities, kind)
+    });
+    let bounded_capacity = match capacities.0 {
+      | CapacityLimit::Limited(bound) => bound.get(),
+      | CapacityLimit::Unlimited => DEFAULT_BOUNDED_MAILBOX_CAPACITY,
+    };
+    match &kind {
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware => {
+        if capacities.0 == CapacityLimit::Unlimited {
+          capacities.0 = CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY);
         }
       },
-      | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
-    });
-    let queue: Arc<dyn MessageQueue> = match capacities.0 {
-      | CapacityLimit::Unlimited => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
-      | CapacityLimit::Limited(bound) => Arc::new(BoundedQueue::new(bound.get(), &SpinLockFactory)),
+      | MailboxKind::Unbounded
+      | MailboxKind::UnboundedDeque
+      | MailboxKind::UnboundedControlAware
+      | MailboxKind::Logger => {
+        capacities.0 = CapacityLimit::Unlimited;
+      },
+      | MailboxKind::Custom(_, _) => {},
+    }
+    let is_logger_queue = matches!(kind, MailboxKind::Logger);
+    let queue: Arc<dyn MessageQueue> = match kind {
+      | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
+        Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
+      },
+      | MailboxKind::UnboundedControlAware => {
+        let table = Arc::clone(&self.control_messages);
+        Arc::new(ControlAwareQueue::new(
+          move |message| table.lock().contains(&message.payload_type_id()),
+          &SpinLockFactory,
+        ))
+      },
+      | MailboxKind::BoundedControlAware => {
+        let table = Arc::clone(&self.control_messages);
+        Arc::new(BoundedControlAwareQueue::new(
+          bounded_capacity,
+          move |message| table.lock().contains(&message.payload_type_id()),
+          &SpinLockFactory,
+        ))
+      },
+      | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
+      | MailboxKind::Custom(factory, _) => factory.create_queue(&SpinLockFactory),
     };
     let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
     let weak_shared = self.self_shared();
@@ -2884,8 +3127,35 @@ impl SharedTables {
       });
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route())
-        .with_refused_system_route(refused_system_route);
+        .with_refused_system_route(refused_system_route)
+        .with_logger_queue(is_logger_queue);
     (capacities, Arc::new(mailbox))
+  }
+
+  fn resolve_mailbox_kind_in(
+    state: &ExecutorState,
+    dispatcher: Option<&str>,
+    mailbox_name: Option<&str>,
+    mailbox_capacity: CapacityLimit,
+  ) -> MailboxKind {
+    if let Some(name) = mailbox_name.filter(|name| !name.is_empty()) {
+      if let Some(kind) = state.dispatch_settings.as_ref().and_then(|settings| settings.mailbox_kind(name)) {
+        return kind.clone();
+      }
+      if let Some(kind) = Self::builtin_mailbox_kind(name) {
+        return kind;
+      }
+    } else if let Some(settings) = &state.dispatch_settings {
+      if let DispatcherLookup::Configured(terminal) = Self::lookup_dispatcher_in(state, dispatcher) {
+        if let Some(kind) = settings.dispatcher_mailbox_kind(terminal) {
+          return kind.clone();
+        }
+      }
+    }
+    match mailbox_capacity {
+      | CapacityLimit::Unlimited => MailboxKind::Unbounded,
+      | CapacityLimit::Limited(_) => MailboxKind::Bounded,
+    }
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -3082,12 +3352,14 @@ impl SharedTables {
     if self.is_terminated() {
       return Err(IllegalStateException::terminating().into());
     }
-    if parent == &self.user_guardian {
-      let (down, guardian_strategy) = self.inner.with(|s| (s.user_guardian_down, s.guardian_strategy.clone()));
-      if down {
+    if self.is_guardian(parent) {
+      if self.guardian_is_down(parent) {
         return Err(IllegalStateException::terminating().into());
       }
-      self.require_restart_clock(&guardian_strategy);
+      if parent == &self.user_guardian {
+        let guardian_strategy = self.inner.with(|s| s.guardian_strategy.clone());
+        self.require_restart_clock(&guardian_strategy);
+      }
     }
     let parent_check = self.inner.with(|s| match s.parent_entry(parent) {
       | Some(entry) => {
@@ -3390,6 +3662,13 @@ impl SharedTables {
       let before = self.stash_state(cell, mailbox);
       self.handle_system(cell, mailbox, message);
       if !self.has_entry(&self_ref) {
+        // The actor has finished: what it had set aside dies with its
+        // cell (Pekko's `clearFieldsForTermination` calls `unstashAll()`
+        // and discards the result at `ActorCell.scala:742`). The rest of
+        // the local replay queue still goes to dead letters, as Pekko's
+        // `invokeAll` sends the remaining `todo` through
+        // `sendAllToDeadLetters` (`ActorCell.scala:506-513, 550`).
+        self.send_all_system_to_dead_letters(queue);
         return;
       }
       if self.stash_state(cell, mailbox) < before {
@@ -3398,6 +3677,18 @@ impl SharedTables {
           queue.push_front(message);
         }
       }
+    }
+  }
+
+  /// Sends every remaining system message of a terminated actor's local
+  /// replay queue to dead letters in the order they came (Pekko's
+  /// `ActorCell.sendAllToDeadLetters`, `ActorCell.scala:506-513`). Pekko
+  /// has no sender in scope there, so each message reaches the dead letters
+  /// handle as both sender and recipient.
+  fn send_all_system_to_dead_letters(&self, mut messages: VecDeque<SystemMessage>) {
+    let dead_letters = self.dead_letters.as_ref().clone();
+    while let Some(message) = messages.pop_front() {
+      self.route_drained_system_message(message, dead_letters.clone());
     }
   }
 
@@ -3611,7 +3902,11 @@ impl SharedTables {
     !children.is_empty()
   }
 
-  /// Asks every child of `parent` to stop (`ActorContext.stop` on each).
+  /// Asks every child of `parent` to stop (`ActorContext.stop` on each),
+  /// without unwatching any of them. The tests that check
+  /// `ActorContext::stop_children` call it; the default restart hook unwatches
+  /// each child and stops it itself.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn stop_children_of(&self, parent: &ActorRef) {
     for child in self.children_of(parent) {
       self.stop_from_context(parent, &child);
@@ -3619,6 +3914,17 @@ impl SharedTables {
   }
 
   /// Asks the actor or function reference `target` to stop.
+  ///
+  /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
+  /// on its system queue, which its own run handles, and no table is marked.
+  /// Marking a child that is to die is `stop_from_context`. An actor of this
+  /// system that has already stopped gets its `Terminate` routed to the dead
+  /// letters as a suppressed letter, as Pekko's closed mailbox hands the
+  /// message to `system.deadLetters`. A target outside this system does
+  /// nothing. A function reference has no mailbox, so the executor ends it
+  /// here: it closes its boundary, which keeps its handler from running
+  /// again, stops its children, and tells its watchers once the last child
+  /// has gone.
   pub(crate) fn stop(&self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     self.inner.with(|s| {
@@ -3638,6 +3944,11 @@ impl SharedTables {
       return;
     }
     let Some(mailbox) = self.mailbox_of(target) else {
+      if self.is_local(target) && target.mailbox_is_closed() {
+        #[cfg(all(test, feature = "std"))]
+        tests::record_system_send(target, &SystemMessage::Terminate);
+        self.route_closed_system_message(SystemMessage::Terminate, target.clone());
+      }
       return;
     };
     #[cfg(all(test, feature = "std"))]
@@ -3719,7 +4030,7 @@ impl SharedTables {
     self.run_termination_callbacks(&target);
     self.flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
-    let (removed_entry, removed_parents, user_guardian_down) = self.inner.with(|s| {
+    let (removed_entry, removed_parents) = self.inner.with(|s| {
       let entry = s.actors.remove(&target.key());
       let mut kept = Vec::with_capacity(s.ref_parents.len());
       let mut dropped = Vec::new();
@@ -3731,13 +4042,11 @@ impl SharedTables {
         }
       }
       s.ref_parents = kept;
-      (entry, dropped, s.user_guardian_down)
+      (entry, dropped)
     });
     drop(removed_entry);
     drop(removed_parents);
-    if user_guardian_down && self.top_level_actors().is_empty() {
-      self.reserve_termination();
-    }
+    self.check_guardian_branch_progress();
   }
 
   /// Frees the name of `child` under `parent`, a parent without a mailbox.
@@ -3956,9 +4265,15 @@ impl SharedTables {
       self.route_drained_system_message(message, target.clone());
     }
     self.publish_envelopes_to_dead_letters(remaining, &target);
-    for envelope in envelopes {
-      let (message, sender) = envelope.into_message();
-      self.publish_dead_letter(message, sender, &target);
+    if mailbox.is_logger_queue() {
+      let log_level = self.inner.with(|s| s.event_stream.clone()).and_then(|stream| stream.log_level());
+      let sink = self.event_sink();
+      LoggerQueue::flush_envelopes(envelopes, log_level, sink.as_deref());
+    } else {
+      for envelope in envelopes {
+        let (message, sender) = envelope.into_message();
+        self.publish_dead_letter(message, sender, &target);
+      }
     }
   }
 
@@ -4215,6 +4530,7 @@ impl SharedTables {
         self.finish_function_ref(&owner);
       }
     }
+    self.check_guardian_branch_progress();
   }
 
   /// Ends every function reference `parent` created.
@@ -4409,16 +4725,23 @@ impl SharedTables {
   }
 
   /// Tells `guardian` to its watchers at the point its branch has finished.
+  /// The first call tells the watchers and a later one does nothing.
   fn tell_guardian(&self, guardian: &ActorRef) {
-    self.inner.with(|s| {
-      if guardian == &self.user_guardian {
-        s.user_guardian_told = true;
+    let already_told = self.inner.with(|s| {
+      let told = if guardian == &self.user_guardian {
+        Some(&mut s.user_guardian_told)
       } else if guardian == &self.system_guardian {
-        s.system_guardian_told = true;
+        Some(&mut s.system_guardian_told)
       } else if guardian == &self.root_guardian {
-        s.root_guardian_told = true;
-      }
+        Some(&mut s.root_guardian_told)
+      } else {
+        None
+      };
+      told.is_some_and(|flag| core::mem::replace(flag, true))
     });
+    if already_told {
+      return;
+    }
     self.notify_non_cell_watchers(guardian, true, false);
   }
 
@@ -4695,10 +5018,7 @@ impl SharedTables {
     if message.is::<Kill>() {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
-      cell.set_failed_message(Some(FailedMessage {
-        sender: sender.clone(),
-        message_type: core::any::type_name::<Kill>(),
-      }));
+      cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message }));
       let failure = Failure {
         child: cell.self_ref(),
         kind: FailureKind::Killed,
@@ -4732,7 +5052,7 @@ impl SharedTables {
       s.running.push(key);
       s.catcher.clone()
     });
-    let message_type = message.payload_type_name();
+    let failed_payload = message.clone();
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
       // Pekko's `autoReceiveMessage` answers `Identify` before the
       // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
@@ -4761,7 +5081,7 @@ impl SharedTables {
     match outcome {
       | RunOutcome::Completed => Next::Continue,
       | RunOutcome::Failed { message, cause_type } => {
-        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message_type }));
+        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message: failed_payload }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if cell.has_deferred_replies() {
@@ -4908,21 +5228,24 @@ impl SharedTables {
     }
   }
 
-  /// Ends the system the ordinary way, branch by branch.
+  /// Ends the system the ordinary way, branch by branch: the user guardian
+  /// first by default, or the system guardian first after a failure or stop
+  /// of `/system` or the root, and then what is left below the root guardian.
   pub(crate) fn terminate_system(&self) {
     if self.is_terminated() {
       return;
     }
-    let (already, phase, listener, stream) = self.inner.with(|s| {
+    let (already, phase, order, listener, stream) = self.inner.with(|s| {
       if s.terminating_system {
-        return (true, s.system_guardian_phase, None, None);
+        return (true, s.system_guardian_phase, s.termination_order, None, None);
       }
       s.terminating_system = true;
       let phase = s.system_guardian_phase;
+      let order = s.termination_order;
       if phase == SystemGuardianPhase::Active {
-        (false, phase, s.dead_letter_listener.take(), s.event_stream.clone())
+        (false, phase, order, s.dead_letter_listener.take(), s.event_stream.clone())
       } else {
-        (false, phase, None, None)
+        (false, phase, order, None, None)
       }
     });
     if already {
@@ -4937,6 +5260,37 @@ impl SharedTables {
           stream.unsubscribe_all(Some(listener.clone())).ok();
         }
         self.stop(&listener);
+      }
+      if order == TerminationOrder::SystemFirst {
+        let loggers = self
+          .inner
+          .with(|s| {
+            s.system_guardian_phase = SystemGuardianPhase::Stopped;
+            s.system_guardian_down = true;
+            s.event_stream.clone()
+          })
+          .as_ref()
+          .map(EventStream::stop_default_loggers)
+          .unwrap_or_default();
+        for logger in loggers {
+          self.stop(&logger);
+        }
+        let system = self.system_guardian.clone();
+        self.drive_branch(&system);
+        self.tell_guardian(&system);
+        self.deliver_pending_notices();
+        self.inner.with(|s| s.user_guardian_down = true);
+        let user = self.user_guardian.clone();
+        self.drive_branch(&user);
+        self.tell_guardian(&user);
+        self.deliver_pending_notices();
+        self.inner.with(|s| s.root_guardian_down = true);
+        let root = self.root_guardian.clone();
+        self.drive_branch(&root);
+        self.tell_guardian(&root);
+        self.stop_all();
+        self.inner.with(|s| s.terminating_system = false);
+        return;
       }
       self.inner.with(|s| s.user_guardian_down = true);
       let user = self.user_guardian.clone();
@@ -5108,6 +5462,7 @@ impl SharedTables {
       unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
     self.routes_closed.store(true, Ordering::SeqCst);
+    self.scheduler.close();
     self.boundary.close();
     for reference in &fn_refs {
       if let Some(boundary) = reference.boundary() {
@@ -5444,7 +5799,7 @@ impl SharedTables {
     let self_ref = cell.self_ref();
     cell.set_failed_message(Some(FailedMessage {
       sender: failure.child.clone(),
-      message_type: core::any::type_name::<Failure>(),
+      message: Message::new(failure.clone()),
     }));
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
@@ -5912,14 +6267,17 @@ impl SharedTables {
     let mut local = cell.take_local_state();
     self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
+    let failed_message = cell.failed_message();
     let pre_restart_failed = if cell.is_failed_fatally() {
       RunOutcome::Completed
     } else {
       let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack, &mut local);
       match catcher {
-        | Some(catcher) => catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref())),
+        | Some(catcher) => {
+          catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref()))
+        },
         | None => {
-          cell.pre_restart(&mut context, reason_box.as_ref());
+          cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref());
           RunOutcome::Completed
         },
       }

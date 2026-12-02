@@ -19,7 +19,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 
-use super::{CapacityLimit, DispatchResolutionError, MailboxDefinition};
+use super::{CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind};
 use crate::kernel::setup::Setup;
 
 #[cfg(test)]
@@ -42,6 +42,8 @@ pub struct DispatchSettings {
   dispatchers: BTreeMap<String, MailboxDefinition>,
   mailboxes: BTreeMap<String, MailboxDefinition>,
   dispatcher_aliases: BTreeMap<String, String>,
+  dispatcher_mailbox_kinds: BTreeMap<String, MailboxKind>,
+  mailbox_kinds: BTreeMap<String, MailboxKind>,
 }
 
 impl DispatchSettings {
@@ -80,8 +82,40 @@ impl DispatchSettings {
   /// the later registration wins.
   pub fn alias_dispatcher(&mut self, alias: &str, target: &str) -> &mut Self {
     self.dispatchers.remove(alias);
+    self.dispatcher_mailbox_kinds.remove(alias);
     self.dispatcher_aliases.insert(String::from(alias), String::from(target));
     self
+  }
+
+  /// Sets the [`MailboxKind`] for mailbox `name`.
+  ///
+  /// Ensures `name` is registered in the mailbox table (preserving any
+  /// existing [`MailboxDefinition`]) and records `kind` as its queue type.
+  pub fn set_mailbox_kind(&mut self, name: &str, kind: MailboxKind) -> &mut Self {
+    self.mailboxes.entry(String::from(name)).or_default();
+    self.mailbox_kinds.insert(String::from(name), kind);
+    self
+  }
+
+  /// Sets the [`MailboxKind`] for dispatcher `name` (mirrors a dispatcher
+  /// section's `mailbox-type`).
+  ///
+  /// Drops any alias of the same name, ensures `name` is registered in the
+  /// dispatcher table (preserving any existing [`MailboxDefinition`]), and
+  /// records `kind` as its queue type.
+  pub fn set_dispatcher_mailbox_kind(&mut self, name: &str, kind: MailboxKind) -> &mut Self {
+    self.dispatcher_aliases.remove(name);
+    self.dispatchers.entry(String::from(name)).or_default();
+    self.dispatcher_mailbox_kinds.insert(String::from(name), kind);
+    self
+  }
+
+  pub(crate) fn mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
+    self.mailbox_kinds.get(name)
+  }
+
+  pub(crate) fn dispatcher_mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
+    self.dispatcher_mailbox_kinds.get(name)
   }
 
   /// Resolves the dispatcher `name`, following aliases.

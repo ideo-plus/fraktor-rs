@@ -1157,7 +1157,12 @@ impl Actor for CountsLifecycleHooks {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.pre_restarts.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -1787,7 +1792,13 @@ struct CountsSupervisorRestarts {
 }
 
 impl Actor for CountsSupervisorRestarts {
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.downcast_ref::<&'static str>() == Some(&"ping") {
@@ -2235,7 +2246,12 @@ impl Actor for ChangesBehaviorBeforeRestart {
     context.sender().tell("initial", context.self_ref());
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     context.change_behavior(|context, _message| {
       context.sender().tell("old hook", context.self_ref());
     });
@@ -2288,7 +2304,13 @@ impl Actor for KeepsChildrenOnRestart {
     *self.failed_child.lock().unwrap() = Some(child);
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
     self.restarts.fetch_add(1, Ordering::SeqCst);
@@ -2559,7 +2581,13 @@ struct ChangesStrategyOnRestart {
 }
 
 impl Actor for ChangesStrategyOnRestart {
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 
   fn pre_start(&mut self, context: &mut ActorContext<'_>) {
     let post_restarts = Arc::clone(&self.kid_post_restarts);

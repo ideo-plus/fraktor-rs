@@ -40,9 +40,12 @@ use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
+use crate::kernel::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::sync::Arc;
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// What an actor may do while it handles a message: address itself, name its
 /// sender, send messages, start children, swap behaviour, and stop itself after
@@ -636,6 +639,18 @@ impl<'a> ActorContext<'a> {
     self.shared.stopped_noop_ref(old)
   }
 
+  /// Returns the scheduler of the actor system this actor runs in.
+  ///
+  /// Mirrors `ActorContext.system.scheduler`.
+  pub fn scheduler(&self) -> Arc<dyn Scheduler> {
+    self.shared.scheduler()
+  }
+
+  /// Returns the default task executor for scheduled tasks on this system.
+  pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    self.shared.default_task_executor()
+  }
+
   /// Returns whether `target` no longer has a running actor behind it.
   ///
   /// Mirrors `ActorRef.isTerminated` from inside an actor: a handle reports
@@ -679,11 +694,22 @@ impl<'a> ActorContext<'a> {
     self.shared.receive_timeout_setting(self.self_ref.key())
   }
 
-  /// Asks every child to stop, as the default restart hook does before it
-  /// runs `post_stop`. The children stop later, in their own runs, and a
-  /// restart runs `post_restart` once they have gone.
+  /// Asks every child to stop, without unwatching any of them. The tests that
+  /// check how a watching parent learns of its children's ends call it; the
+  /// default restart hook unwatches each child and stops it itself.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn stop_children(&mut self) {
     self.shared.stop_children_of(self.self_ref);
+  }
+
+  /// Returns every child of this actor as an owned snapshot, in the order they
+  /// were created and before any of them finishes its stop.
+  ///
+  /// Mirrors `ActorContext.children` as the default `pre_restart` reads it: a
+  /// child that is already stopping stays in the snapshot, and a copy is
+  /// needed because `unwatch` and `stop` borrow the context mutably.
+  pub(crate) fn children_snapshot(&self) -> Vec<ActorRef> {
+    self.shared.children_of(self.self_ref)
   }
 
   /// Records the strategy this actor applies to its children.

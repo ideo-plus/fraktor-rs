@@ -1,0 +1,44 @@
+name: Quint Verify
+
+on:
+  pull_request:
+    paths:
+      - "**/*.qnt"
+      - "quint-verify.json"
+      - ".github/workflows/quint-verify.yml"
+  schedule:
+    # Weekly Sunday 03:00 JST (Saturday 18:00 UTC).
+    - cron: "0 18 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quint-verify-pr:
+    name: Quint Verify (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: j5ik2o/ci/actions/quint-verify@266c5d85424b0d7e8f9b978adf0bc5144bcb950e
+        with:
+          manifest: quint-verify.json
+          mode: pr
+          working-directory: .
+
+  quint-verify-full:
+    name: Quint Verify (Full)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: j5ik2o/ci/actions/quint-verify@266c5d85424b0d7e8f9b978adf0bc5144bcb950e
+        with:
+          manifest: quint-verify.json
+          mode: full
+          working-directory: .

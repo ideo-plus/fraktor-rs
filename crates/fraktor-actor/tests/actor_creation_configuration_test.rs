@@ -193,6 +193,11 @@ fn system_accepts_dispatcher_definitions_aliases_and_equivalent_defaults() {
       Some("pekko.actor.default-mailbox"),
       Some("unbounded"),
       Some("pekko.actor.mailbox.unbounded-queue-based"),
+      Some("pekko.actor.mailbox.unbounded-deque-based"),
+      Some("pekko.actor.mailbox.bounded-deque-based"),
+      Some("pekko.actor.mailbox.unbounded-control-aware-queue-based"),
+      Some("pekko.actor.mailbox.bounded-control-aware-queue-based"),
+      Some("pekko.actor.mailbox.logger-queue"),
       Some("registered-mailbox"),
     ] {
       let starts = Arc::new(AtomicUsize::new(0));
@@ -225,16 +230,7 @@ fn unsupported_builtin_names_are_configuration_errors() {
   for id in ["pekko.actor.internal-dispatcher", "pekko.actor.default-blocking-io-dispatcher", ".."] {
     assert_configuration(system.actor_of_named(Props::empty().with_dispatcher(id), "candidate"), id);
   }
-  for id in [
-    "bounded",
-    "bounded-capacity:1",
-    "pekko.actor.mailbox.bounded-queue-based",
-    "pekko.actor.mailbox.unbounded-deque-based",
-    "pekko.actor.mailbox.bounded-deque-based",
-    "pekko.actor.mailbox.unbounded-control-aware-queue-based",
-    "pekko.actor.mailbox.bounded-control-aware-queue-based",
-    "pekko.actor.mailbox.logger-queue",
-  ] {
+  for id in ["bounded", "bounded-capacity:1", "pekko.actor.mailbox.bounded-queue-based"] {
     assert_configuration(system.actor_of_named(Props::empty().with_mailbox(id), "candidate"), id);
   }
 }
@@ -1085,7 +1081,7 @@ fn context_actor_of_valid_router_child_runs_router_head_and_reports_unhandled_me
     received: Arc::clone(&received_for_props),
   })
   .with_dispatcher("pinned-dispatcher")
-  .with_router(router_config(PoolKind::Random, None));
+  .with_router(router_config(PoolKind::ConsistentHashing { virtual_nodes_factor: 10 }, None));
 
   let router = in_context(&mut system, &parent, move |context| context.actor_of(router_props.clone(), "router"))
     .expect("valid child router must be created");

@@ -19,6 +19,8 @@
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use core::mem;
 
+use portable_atomic::{AtomicBool, Ordering};
+
 use crate::kernel::{
   actor_ref::ActorRef,
   dispatch::{
@@ -66,9 +68,11 @@ mod tests;
 // classify an envelope before the gate is taken (invariant I16).
 pub(crate) struct Mailbox<C> {
   status: MailboxStatus,
+  processing: AtomicBool,
   gate: LockCell<VecDeque<SystemMessage>>,
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
+  is_logger_queue: bool,
   cell: LockCell<Option<Box<C>>>,
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
@@ -108,9 +112,11 @@ impl<C: MailboxCell> Mailbox<C> {
   ) -> Self {
     Self {
       status: MailboxStatus::new(),
+      processing: AtomicBool::new(false),
       gate: LockCell::new(locks.new_lock(), VecDeque::new()),
       queue,
       shares_queue,
+      is_logger_queue: false,
       cell: LockCell::new(locks.new_lock(), cell),
       limits,
       executor,
@@ -313,6 +319,18 @@ impl<C: MailboxCell> Mailbox<C> {
     self.status.resume()
   }
 
+  /// Marks whether this mailbox is backed by a logger queue whose drained
+  /// messages flush to the event sink on close instead of dead letters.
+  pub(crate) fn with_logger_queue(mut self, is_logger_queue: bool) -> Self {
+    self.is_logger_queue = is_logger_queue;
+    self
+  }
+
+  /// Returns whether this mailbox is backed by a logger queue.
+  pub(crate) fn is_logger_queue(&self) -> bool {
+    self.is_logger_queue
+  }
+
   /// Closes the mailbox and returns what it held: the normal messages (none
   /// when the queue is shared) and the system messages, in order. The caller
   /// sends both to dead letters, after this returns and outside every lock.
@@ -353,6 +371,18 @@ impl<C: MailboxCell> Mailbox<C> {
   /// Returns whether the mailbox is closed.
   pub(crate) fn is_closed(&self) -> bool {
     self.status.is_closed()
+  }
+
+  /// Returns whether the queue of normal messages holds a message. For a
+  /// shared queue, the messages may be for any member of the team.
+  pub(crate) fn has_messages(&self) -> bool {
+    self.queue.has_messages()
+  }
+
+  /// Returns whether this mailbox is currently scheduled and actively invoking
+  /// a normal message (Pekko's `isScheduled && currentMessage != null`).
+  pub(crate) fn is_processing_message(&self) -> bool {
+    self.status.is_scheduled() && self.processing.load(Ordering::Acquire)
   }
 
   /// Returns how many normal messages the queue holds.
@@ -514,7 +544,10 @@ impl<C: MailboxCell> Mailbox<C> {
     let mut delivered = 0;
     while self.status.should_process_message() {
       let Some(envelope) = self.queue.dequeue() else { break };
-      let next = cell.invoke(env, self, envelope);
+      let next = {
+        let _processing = ProcessingGuard::enter(&self.processing);
+        cell.invoke(env, self, envelope)
+      };
       delivered += 1;
       self.process_all_system_messages(cell, env);
       if next == Next::Yield {
@@ -590,5 +623,20 @@ impl<C: MailboxCell> Drop for SystemBatchGuard<'_, C> {
     } else {
       self.mailbox.restore_system_batch(tail);
     }
+  }
+}
+
+struct ProcessingGuard<'a>(&'a AtomicBool);
+
+impl<'a> ProcessingGuard<'a> {
+  fn enter(flag: &'a AtomicBool) -> Self {
+    flag.store(true, Ordering::Release);
+    Self(flag)
+  }
+}
+
+impl Drop for ProcessingGuard<'_> {
+  fn drop(&mut self) {
+    self.0.store(false, Ordering::Release);
   }
 }

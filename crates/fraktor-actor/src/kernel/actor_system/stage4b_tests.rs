@@ -127,7 +127,12 @@ impl Actor for Worker {
     self.log.lock().unwrap().push(std::format!("{}:pre_start", self.name));
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
   }
 
@@ -168,7 +173,12 @@ impl Actor for Parent {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(std::format!("{}:pre_restart", self.name));
   }
 
@@ -720,7 +730,12 @@ impl Actor for WaitsForItsChild {
     self.log.lock().unwrap().push(String::from("child:pre_start"));
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(String::from("child:pre_restart"));
     if let Some(grandchild) = self.child.lock().unwrap().clone() {
       context.stop(&grandchild);
@@ -805,7 +820,12 @@ struct KeepsItsChild {
 }
 
 impl Actor for KeepsItsChild {
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
   }
 
@@ -866,7 +886,12 @@ struct CreatesFromPreRestart {
 }
 
 impl Actor for CreatesFromPreRestart {
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
     if let Ok(late) = context.actor_of(worker("late", &self.log), "late") {
       *self.created.lock().unwrap() = Some(late);

@@ -54,9 +54,11 @@
 //   (`isStateTimerActive`, `FSM.scala:636`) stays true.
 //
 // Differences from Pekko (design section 6 has the table):
-// - A state timeout mark also carries the `instance_id` and is dropped when it
-//   belongs to an earlier instance. Pekko's `TimeoutMarker(gen)` carries no
-//   owner (`FSM.scala:818`); the check is design M1, stronger than Pekko.
+// - Named timer marks keep `instance_id` (`owner eq this`, `FSM.scala:822-823`).
+//   State timeout marks are matched by `stateGen` alone (`FSM.scala:818-821`,
+//   #424), so a queued state timeout mark from an earlier instance is accepted
+//   after restart when its generation equals the new instance's `stateGen` and
+//   dropped otherwise.
 // - Every `goto` into a nonexistent state, every stop, and every restart
 //   clears the timers (`restartWith` empties the table and kills the old
 //   instance's executor rows).
@@ -74,12 +76,14 @@
 //   the new instance, which this model cannot show.
 // - The production machine (`fsm.rs:965` before #356) also dropped a state
 //   timeout mark unless `state_timer_armed == Some(generation)`. Pekko has no
-//   such guard and this model does not either: `currentGenStateMarkIsLive`
-//   shows it is redundant, and with it a missing generation bump stays hidden
-//   on the path of Pekko's case 8. #356 removes the guard from the production
-//   machine. The script `scripts/quint_fsm_timing_mutants.py` keeps the
-//   guarded form as mutant G1 (with `stActive` standing for
-//   `state_timer_armed`), so that bringing the guard back is caught.
+//   such guard and this model does not either: across a restart a prior
+//   instance's queued state mark can arrive with `m.gen == stateGen` while
+//   `stActive` is false, so adding `stActive` (`G1`) violates `FSM.scala:818-821`
+//   (in addition to hiding a missing generation bump on Pekko's case 8). #356
+//   removes the guard from the production machine. The script
+//   `scripts/quint_fsm_timing_mutants.py` keeps the guarded form as mutant G1
+//   (with `stActive` standing for `state_timer_armed`), killed by
+//   `restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest`.
 // - A `Single` may fire more than once while it is in the table
 //   (`namedTimerDue` only needs the row). Pekko's scheduler fires it once.
 //   This is wider than Pekko; the extra marks are dropped after the first
@@ -146,6 +150,12 @@ module fsm_timing {
   pure def gotoNonExistent(kind: TransitionKind, target: int): bool =
     kind == Goto and not(ValidStates.contains(target))
 
+  pure def transitionArms(curState: int, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = {
+    val effTarget = if (kind == Goto) target else curState
+    val effOv = if (kind == Unhandled) NoOverride else ov
+    ValidStates.contains(effTarget) and selectionShouldArm(effTarget, effOv)
+  }
+
   // Actor lifecycle and instance identity.
   var alive: bool
   var curInst: int
@@ -199,6 +209,11 @@ module fsm_timing {
   // Model-only ghost state for invariants.
   var nextEid: int
   var nextSid: int
+  // Unconsumed state timer deadlines armed by `curInst` at the current
+  // `stateGen`. Separate from `liveSid` because accepting a prior instance's
+  // `StateTimeout` (#424) does not advance `stateGen` (`FSM.scala:818-821`)
+  // and does not consume an already-queued mark of `(curInst, stateGen)`.
+  var liveSids: Set[int]
   var deadEids: Set[int]
   var lastOverride: TimeoutOverride
   var lastTarget: int
@@ -225,6 +240,8 @@ module fsm_timing {
   var lastAction: str
   // Recipients and senders of the payload dispatched by the FSM core this step.
   var namedDispatch: List[(Endpoint, Endpoint)]
+  // Instance id of the state timeout mark accepted on the last step (-1 otherwise, #424).
+  var lastAcceptedStateInst: int
 
   action init = all {
     alive' = true,
@@ -242,6 +259,7 @@ module fsm_timing {
     stateMarks' = List(),
     nextEid' = 0,
     nextSid' = 0,
+    liveSids' = Set(),
     deadEids' = Set(),
     liveSid' = -1,
     lastOverride' = NoOverride,
@@ -255,6 +273,7 @@ module fsm_timing {
     stateFires' = Map(),
     firedAfterStop' = false,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = "init",
   }
 
@@ -285,6 +304,7 @@ module fsm_timing {
     stIssued' = stIssued,
     nextSid' = nextSid,
     liveSid' = liveSid,
+    liveSids' = liveSids,
     lastOverride' = lastOverride,
     lastTarget' = lastTarget,
     keptAfterMark' = keptAfterMark,
@@ -324,6 +344,7 @@ module fsm_timing {
     val keptSid = stSid
     val keptGen = stGen
     val keptIssued = stIssued
+    val keptLiveSid = liveSid
     val keptNextSid = nextSid
     // Whether the transition needs a fresh deadline, worked out from the
     // target and the override alone, independently of `actualArm` (review:
@@ -335,6 +356,12 @@ module fsm_timing {
     // future without resetting it (`FSM.scala:886-888, 939`), so the slot is
     // kept on that path as well (#344: the earlier model cleared it).
     val keepsSlot = fromStateTimeout and not(valid and needsDeadline)
+    // A valid non-arming transition from a state timeout mark does not cancel
+    // a standing unfired executor row (`FSM.scala:818-821, 905-911`,
+    // `fsm.rs:1002-1011, 457-467`), which can exist after #424 when a prior
+    // instance's mark is accepted while `curInst` has its own armed deadline.
+    // A `goto` into a nonexistent state runs `terminate` and cancels the row.
+    val keepsLiveDeadline = keepsSlot and valid and not(keptIssued)
     all {
       state' = if (valid) effTarget else state,
       stateGen' = nextStateGen,
@@ -342,11 +369,11 @@ module fsm_timing {
       stGen' = if (arms) nextStateGen else keptGen,
       stSid' = if (arms) keptNextSid else keptSid,
       stIssued' = if (arms) false else keptIssued,
-      liveSid' = if (arms) keptNextSid else -1,
+      liveSid' = if (arms) keptNextSid else (if (keepsLiveDeadline) keptLiveSid else -1),
       nextSid' = if (arms) keptNextSid + 1 else keptNextSid,
       lastOverride' = effOv,
       lastTarget' = effTarget,
-      keptAfterMark' = keepsSlot,
+      keptAfterMark' = (keepsSlot and keptActive),
     }
   }
 
@@ -369,6 +396,7 @@ module fsm_timing {
   action receiveOrdinaryWith(nextStateGen: int, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = all {
     alive,
     applyTransition(nextStateGen, kind, target, ov, false),
+    liveSids' = if (transitionArms(state, kind, target, ov)) Set(nextSid) else Set(),
     keepLifecycle,
     timers' = if (gotoNonExistent(kind, target)) Map() else timers,
     deadEids' = if (gotoNonExistent(kind, target)) deadEids.union(eidsOf(timers)) else deadEids,
@@ -381,6 +409,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = "ordinary",
   }
 
@@ -405,6 +434,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = if (timers.keys().contains(name)) "start:replace" else "start:new",
   }
 
@@ -424,6 +454,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = if (timers.keys().contains(name)) "cancel:present" else "cancel:absent",
   }
 
@@ -451,6 +482,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = "namedDue",
   }
 
@@ -471,6 +503,7 @@ module fsm_timing {
     stSid' = stSid,
     nextSid' = nextSid,
     liveSid' = liveSid,
+    liveSids' = liveSids,
     lastOverride' = lastOverride,
     lastTarget' = lastTarget,
     keptAfterMark' = keptAfterMark,
@@ -483,6 +516,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = "stateDue",
   }
 
@@ -501,6 +535,7 @@ module fsm_timing {
     val clears = gotoNonExistent(kind, target)
     all {
       applyTransition(nextStateGen, kind, target, ov, false),
+      liveSids' = if (transitionArms(state, kind, target, ov)) Set(nextSid) else Set(),
       timers' = if (clears) Map() else if (single) without(timers, m.name) else timers,
       namedGen' = namedGen,
       nextEid' = nextEid,
@@ -523,6 +558,7 @@ module fsm_timing {
         else acceptedSingles,
       acceptedRepeat' = if (single or clears) NoName else m.name,
       namedDispatch' = [(Machine, m.sender)],
+      lastAcceptedStateInst' = -1,
       lastAction' = "acceptNamed",
     }
   }
@@ -539,6 +575,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' =
       if (m.inst != curInst) "dropNamed:inst"
       else if (not(timers.keys().contains(m.name))) "dropNamed:absent"
@@ -560,6 +597,9 @@ module fsm_timing {
 
   action acceptState(m: StateMark, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = all {
     applyTransition(stateGen, kind, target, ov, true),
+    liveSids' =
+      if (transitionArms(state, kind, target, ov)) liveSids.exclude(Set(m.sid)).union(Set(nextSid))
+      else liveSids.exclude(Set(m.sid)),
     stateMarks' = dropFirst(stateMarks, m),
     namedMarks' = namedMarks,
     keepLifecycle,
@@ -569,11 +609,12 @@ module fsm_timing {
     nextEid' = nextEid,
     keepFireLog,
     staleNamedAccepted' = staleNamedAccepted,
-    staleStateAccepted' = (staleStateAccepted or m.sid != liveSid),
+    staleStateAccepted' = (staleStateAccepted or (m.inst == curInst and not(liveSids.contains(m.sid)))),
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = if (gotoNonExistent(kind, target)) NoName else acceptedRepeat,
     namedDispatch' = [],
+    lastAcceptedStateInst' = m.inst,
     lastAction' = "acceptState",
   }
 
@@ -589,24 +630,27 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
     namedDispatch' = [],
-    lastAction' = if (m.inst != curInst) "dropState:inst" else "dropState:gen",
+    lastAcceptedStateInst' = -1,
+    lastAction' = "dropState:gen",
   }
 
-  // State timeout mark reception (Pekko FSM.scala:818-821): the generation is
-  // Pekko's only check, and the instance is design M1. The production machine
-  // checked `state_timer_armed` as well until #356; see the header.
+  // State timeout mark reception (Pekko FSM.scala:818-821, #424): generation
+  // is the only check. The production machine checked `state_timer_armed`
+  // until #356 and `instance_id` until #424; see the header.
   action receiveStateMark(m: StateMark, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = all {
     alive,
     stateMarks.indices().exists(i => stateMarks[i] == m),
-    if (m.inst == curInst and m.gen == stateGen)
+    if (m.gen == stateGen)
       acceptState(m, kind, target, ov)
     else
       dropState(m),
   }
 
   // Restart builds a fresh `Fsm` instance: local counters restart at 0, while
-  // `curInst` advances to a globally unique `instance_id` (M1). Old marks in
-  // the mailbox remain in `namedMarks`/`stateMarks` to prove they are dropped.
+  // `curInst` advances to a globally unique `instance_id` (`owner eq this` for
+  // named timers, `FSM.scala:822-823`). Old marks remain in the mailbox: named
+  // marks from earlier instances are dropped by `instance_id`, while state
+  // timeout marks are matched by `stateGen` alone (`FSM.scala:818-821`, #424).
   action restartWith(newInst: int, newNextInst: int): bool = all {
     alive,
     alive' = true,
@@ -624,6 +668,7 @@ module fsm_timing {
     deadEids' = deadEids.union(timers.keys().map(k => timers.get(k).eid)),
     nextSid' = nextSid,
     liveSid' = -1,
+    liveSids' = Set(),
     lastOverride' = NoOverride,
     lastTarget' = 0,
     keptAfterMark' = false,
@@ -634,6 +679,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = "restart",
   }
 
@@ -659,6 +705,7 @@ module fsm_timing {
     deadEids' = deadEids.union(timers.keys().map(k => timers.get(k).eid)),
     nextSid' = nextSid,
     liveSid' = -1,
+    liveSids' = Set(),
     lastOverride' = NoOverride,
     lastTarget' = 0,
     keptAfterMark' = false,
@@ -669,6 +716,7 @@ module fsm_timing {
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = NoName,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = "stop",
   }
 
@@ -687,10 +735,12 @@ module fsm_timing {
     keepMarks,
     keepStaleFlags,
     keepFireLog,
+    liveSids' = Set(),
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
     acceptedRepeat' = acceptedRepeat,
     namedDispatch' = [],
+    lastAcceptedStateInst' = -1,
     lastAction' = "bug",
   }
 
@@ -751,8 +801,8 @@ module fsm_timing {
   action bugStayKeepsOldTimer = receiveOrdinaryWith(stateGen, Stay, state, NoOverride)
 
   // Defect 6: restart resets local counters to 0 without changing `instance_id`
-  // (review M1), allowing an old instance's queued mark to match the new
-  // instance's generation 1.
+  // (`owner eq this`, `FSM.scala:822-823`), allowing an old instance's queued
+  // named timer mark to collide with the new instance's same-name generation 1.
   action bugRestartReusesInstanceId = restartWith(curInst, nextInst)
 
   // Defect 9 (#341, the M05 mutation): an accepted named mark does not advance
@@ -822,16 +872,20 @@ module fsm_timing {
          // `stateTimeoutToNonExistentKeepsSlotTest` checks that (M25).
          (liveSid == -1 and stActive == keptAfterMark)
        else if (keptAfterMark)
-            // A state timeout mark kept the consumed slot, which is legal
-            // only when the transition needs no fresh deadline: the slot
-            // stays active and no new deadline is armed (`FSM.scala:818-821`).
-            (stActive and liveSid == -1
+            // A state timeout mark kept the standing slot, which is legal
+            // only when the transition needs no fresh deadline: no new
+            // deadline is armed (`FSM.scala:818-821`), and `liveSid` is either
+            // `-1` (already consumed) or `curInst`'s own kept deadline (`stSid`,
+            // preserved when accepting a prior instance's mark under #424).
+            (stActive and (liveSid == -1 or liveSid == stSid)
               and not(lastOverride == OverrideAfter or (lastOverride == NoOverride and defaultHasTimeout(lastTarget))))
           else (stActive == (lastOverride == OverrideAfter or (lastOverride == NoOverride and defaultHasTimeout(lastTarget)))))
 
-  // I1: `forMax(Infinite)` never leaves a live state timer deadline armed.
-  val infiniteNeverArms = (lastOverride == OverrideInfinite) implies (liveSid == -1)
-  // I1, I2, M1: no stale state timeout mark is ever accepted.
+  // I1: `forMax(Infinite)` never arms a fresh state timer deadline; a
+  // `StateTimeout` receipt that keeps a standing unfired deadline of `curInst`
+  // (`keptAfterMark`) does not cancel it (`FSM.scala:818-821, 905-906`).
+  val infiniteNeverArms = (lastOverride == OverrideInfinite and not(keptAfterMark)) implies (liveSid == -1)
+  // I1, I2 (#424): no stale state timeout mark of the current instance is ever accepted.
   val staleStateNeverFires = not(staleStateAccepted)
   // I1, I2 (#341): a queued state timeout mark of the running instance that
   // carries the current generation comes from the deadline that is armed now.
@@ -841,7 +895,7 @@ module fsm_timing {
   // whatever the target arms and whether or not the mark is received later.
   val currentGenStateMarkIsLive =
     alive implies stateMarks.indices().forall(i =>
-      (stateMarks[i].inst == curInst and stateMarks[i].gen == stateGen) implies stateMarks[i].sid == liveSid)
+      (stateMarks[i].inst == curInst and stateMarks[i].gen == stateGen) implies liveSids.contains(stateMarks[i].sid))
   // I2, I3, M1: no stale named timer mark is ever accepted.
   val staleNamedNeverFires = not(staleNamedAccepted)
   // I4: a stopped actor has no live state timer deadline and an empty named
@@ -1017,20 +1071,108 @@ module fsm_timing {
       .expect(timers == Map() and invariant)
       .then(namedTimerDue("a").fail())
 
-  run restartInstanceIdDropsOldMarksTest =
+  // #424: across a restart, a prior instance's named mark is dropped by
+  // `instance_id` (`owner eq this`, `FSM.scala:822-823`), while a prior
+  // instance's queued state timeout mark is accepted when `m.gen == stateGen`
+  // (`FSM.scala:818-821`), even when the restarted instance has `stActive == false`
+  // (which also kills mutant G1).
+  run restartDropsOldNamedMarkAndAcceptsMatchingStateMarkTest =
     init
       .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
       .then(startNamedTimer("a", false))
       .then(stateTimerDue)
       .then(namedTimerDue("a"))
       .then(restartActor)
-      .expect(curInst == 1 and stateGen == 0 and namedGen == 0 and invariant)
-      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .expect(curInst == 1 and stateGen == 0 and namedGen == 0 and not(stActive) and invariant)
+      .then(receiveOrdinary(Goto, SNoTimeout, NoOverride))
       .then(startNamedTimer("a", false))
-      .expect(stateGen == 1 and namedGen == 1)
-      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SNoTimeout, NoOverride))
+      .expect(state == SNoTimeout and stateGen == 1 and namedGen == 1 and not(stActive) and invariant)
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SWithTimeoutA, NoOverride))
+      .expect(
+        lastAction == "dropNamed:inst"
+          and state == SNoTimeout
+          and timers.keys().contains("a")
+          and stateGen == 1
+          and not(stActive)
+          and namedMarks == []
+          and invariant
+      )
+      .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SWithTimeoutB, OverrideInfinite))
+      .expect(
+        lastAction == "acceptState"
+          and lastAcceptedStateInst == 0
+          and state == SWithTimeoutB
+          and stateGen == 1
+          and not(stActive)
+          and liveSid == -1
+          and namedMarks == []
+          and stateMarks == []
+          and timers.keys().contains("a")
+          and not(staleStateAccepted)
+          and invariant
+      )
+
+  // #424 control: a prior instance's queued state timeout mark with a
+  // different generation (`1 != 0`) is dropped after restart.
+  run restartDropsOldStateMarkWhenGenDiffersTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .then(stateTimerDue)
+      .then(restartActor)
+      .expect(curInst == 1 and stateGen == 0 and not(stActive) and invariant)
+      .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SWithTimeoutA, NoOverride))
+      .expect(
+        lastAction == "dropState:gen"
+          and state == SNoTimeout
+          and stateMarks == []
+          and not(staleStateAccepted)
+          and invariant
+      )
+
+  // #424: accepting a prior instance's matching-generation state timeout mark
+  // on a non-arming transition leaves the current instance's standing unfired
+  // state timer alive so `stateTimerDue` can still fire it (`FSM.scala:818-821,
+  // 905-911`, `fsm.rs:1002-1011, 457-467`).
+  run restartAcceptingOldStateMarkKeepsStandingStateDeadlineTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .then(stateTimerDue)
+      .then(restartActor)
+      .expect(curInst == 1 and stateGen == 0 and not(stActive) and invariant)
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .expect(state == SWithTimeoutA and stateGen == 1 and stActive and liveSid == 1 and not(stIssued) and invariant)
       .then(receiveStateMark({ inst: 0, gen: 1, sid: 0 }, Goto, SNoTimeout, NoOverride))
-      .expect(state == SWithTimeoutA and timers.keys().contains("a") and invariant)
+      .expect(
+        lastAction == "acceptState"
+          and lastAcceptedStateInst == 0
+          and state == SNoTimeout
+          and stateGen == 1
+          and stActive
+          and liveSid == 1
+          and not(stIssued)
+          and liveSids == Set(1)
+          and keptAfterMark
+          and stateMarks == []
+          and not(staleStateAccepted)
+          and invariant
+      )
+      .then(stateTimerDue)
+      .expect(
+        lastAction == "stateDue"
+          and stateMarks == List({ inst: 1, gen: 1, sid: 1 })
+          and stIssued
+          and invariant
+      )
+      .then(receiveStateMark({ inst: 1, gen: 1, sid: 1 }, Goto, SNoTimeout, NoOverride))
+      .expect(
+        lastAction == "acceptState"
+          and lastAcceptedStateInst == 1
+          and stateMarks == []
+          and liveSid == -1
+          and liveSids == Set()
+          and not(staleStateAccepted)
+          and invariant
+      )
 
   run stopClearsAllTimersTest =
     init
