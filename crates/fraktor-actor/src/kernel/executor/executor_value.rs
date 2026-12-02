@@ -46,6 +46,7 @@ use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
 use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
+    deploy::GroupKind,
     dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
@@ -69,8 +70,8 @@ use crate::kernel::{
   },
   message::{Envelope, Message},
   routing::{
-    BroadcastRoutingLogic, RandomRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic,
-    SmallestMailboxRoutingLogic,
+    AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee,
+    RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic, SmallestMailboxRoutingLogic,
   },
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, LockCell, LockFactory, SpinLockFactory, Weak},
@@ -490,27 +491,104 @@ enum SystemGuardianPhase {
   Stopped,
 }
 
-/// The head actor of a pool router.
+/// Mode of a [`RouterHeadActor`]: pool routers own child routees and handle
+/// [`AdjustPoolSize`], while group routers address external routees and report
+/// [`AdjustPoolSize`] as unhandled.
+enum RouterHeadMode {
+  Pool { routee_props: Props },
+  Group,
+}
+
+/// Sends [`PoisonPill`] to `routee` only when it is a direct child of the
+/// router head actor.
 ///
-/// Mirrors `org.apache.pekko.routing.RouterActor`: removes terminated routees
-/// from its [`RoutedEndpoint`], stops itself once all routees have been removed
-/// (with `stop_router_when_all_routees_removed` fixed to `true` in Stage 1),
+/// Mirrors `RoutedActorCell.stopIfChild`.
+fn stop_if_child(context: &mut ActorContext<'_>, routee: &Routee) {
+  if let Routee::ActorRef(actor_ref) = routee {
+    if context.child(actor_ref.path().name()).as_ref() == Some(actor_ref) {
+      context.tell(actor_ref, PoisonPill);
+    }
+  }
+}
+
+/// The head actor of a pool or group router.
+///
+/// Mirrors `org.apache.pekko.routing.RouterActor` and `RouterPoolActor`:
+/// handles `GetRoutees`, `AddRoutee`, `RemoveRoutee`, `AdjustPoolSize` (pool
+/// only), and `Terminated`, stops itself once all routees have been removed,
 /// preserves children across restarts, and reports unknown head messages as
 /// unhandled.
 struct RouterHeadActor {
   routed: Option<Arc<RoutedEndpoint>>,
+  mode: RouterHeadMode,
 }
 
 impl crate::kernel::actor::Actor for RouterHeadActor {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      if let Some(routed) = &self.routed {
+    if let Some(routed) = &self.routed {
+      if message.is::<GetRoutees>() {
+        let sender = context.sender();
+        context.tell(&sender, Routees::new(routed.routees()));
+        return;
+      }
+      if let Some(add) = message.downcast_ref::<AddRoutee>() {
+        let routee = add.routee().clone();
+        if let Routee::ActorRef(actor_ref) = &routee {
+          context.watch(actor_ref);
+        }
+        routed.add_routee(routee);
+        return;
+      }
+      if let Some(remove) = message.downcast_ref::<RemoveRoutee>() {
+        let routee = remove.routee().clone();
+        if let Routee::ActorRef(actor_ref) = &routee {
+          context.unwatch(actor_ref);
+        }
+        let empty = routed.remove_routee(&routee);
+        stop_if_child(context, &routee);
+        if empty {
+          let self_ref = context.self_ref();
+          context.stop(&self_ref);
+        }
+        return;
+      }
+      if let Some(terminated) = message.downcast_ref::<Terminated>() {
         let removed = Routee::ActorRef(terminated.target().clone());
         if routed.remove_routee(&removed) {
           let self_ref = context.self_ref();
           context.stop(&self_ref);
         }
         return;
+      }
+      if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
+        if let RouterHeadMode::Pool { routee_props } = &self.mode {
+          let current = routed.routees();
+          let current_size = current.len() as isize;
+          let target_size = current_size.saturating_add(adjust.change() as isize).max(1);
+          let effective = target_size - current_size;
+          if effective > 0 {
+            let mut added = Vec::with_capacity(effective as usize);
+            for _ in 0..effective {
+              let child = context.actor_of_with_strategy(routee_props.clone(), SupervisorStrategy::default_strategy());
+              context.watch(&child);
+              added.push(Routee::ActorRef(child));
+            }
+            routed.add_routees(added);
+          } else if effective < 0 {
+            let keep_len = (current_size + effective) as usize;
+            let abandon = &current[keep_len..];
+            for routee in abandon {
+              if let Routee::ActorRef(actor_ref) = routee {
+                context.unwatch(actor_ref);
+              }
+            }
+            routed.remove_routees(abandon);
+            for routee in abandon {
+              stop_if_child(context, routee);
+            }
+          }
+          return;
+        }
       }
     }
     context.unhandled(message);
@@ -536,6 +614,18 @@ fn routing_logic_for_pool(pool: &PoolKind) -> Option<Arc<dyn RoutingLogic>> {
     | PoolKind::Balancing
     | PoolKind::ConsistentHashing { .. }
     | PoolKind::TailChopping { .. } => None,
+  }
+}
+
+/// Builds the [`RoutingLogic`] for group kinds implemented so far.
+fn routing_logic_for_group(kind: &GroupKind) -> Option<Arc<dyn RoutingLogic>> {
+  match kind {
+    | GroupKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
+    | GroupKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
+    | GroupKind::Random => Some(Arc::new(RandomRoutingLogic::new())),
+    | GroupKind::ScatterGatherFirstCompleted { .. }
+    | GroupKind::TailChopping { .. }
+    | GroupKind::ConsistentHashing { .. } => None,
   }
 }
 
@@ -2268,8 +2358,8 @@ impl SharedTables {
       let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
       let mailbox = props.mailbox();
       let mailbox_name = Self::effective_mailbox(mailbox);
-      match props.router() {
-        | None => match Self::lookup_dispatcher_in(s, routee) {
+      match (props.router(), props.group_router()) {
+        | (None, None) => match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
           | DispatcherLookup::Undefined => {
             return Err(ConfigurationException::new(alloc::format!(
@@ -2280,7 +2370,7 @@ impl SharedTables {
             return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
           },
         },
-        | Some(router) => {
+        | (Some(router), _) => {
           match Self::lookup_dispatcher_in(s, routee) {
             | DispatcherLookup::Configured(_) => {},
             | DispatcherLookup::Undefined => {
@@ -2293,6 +2383,27 @@ impl SharedTables {
             },
           }
           let head = router.router_dispatcher.as_deref();
+          let resolved_head = match Self::lookup_dispatcher_in(s, head) {
+            | DispatcherLookup::Configured(resolved) => resolved,
+            | DispatcherLookup::Undefined => {
+              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
+              return Err(ConfigurationException::new(alloc::format!(
+                "Dispatcher [{head_name}] not configured for router of {path}"
+              )));
+            },
+            | DispatcherLookup::Broken(error) => {
+              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
+              return Err(Self::configuration_problem(path, head_name, mailbox_name, error.to_string()));
+            },
+          };
+          if s.dispatchers.kind_of(resolved_head) == Some(DispatcherKind::Balancing) {
+            return Err(ConfigurationException::new(alloc::format!(
+              "Configuration for {path} is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
+            )));
+          }
+        },
+        | (None, Some(group)) => {
+          let head = group.router_dispatcher.as_deref();
           let resolved_head = match Self::lookup_dispatcher_in(s, head) {
             | DispatcherLookup::Configured(resolved) => resolved,
             | DispatcherLookup::Undefined => {
@@ -2786,7 +2897,7 @@ impl SharedTables {
       return Err(InvalidActorNameException::name_taken(&label).into());
     }
     self.verify_configuration(&props, &path)?;
-    if props.router().is_some() {
+    if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, None, SupervisorStrategy::default_strategy(), false, name.is_some());
     }
     self.try_spawn_at(
@@ -2834,12 +2945,31 @@ impl SharedTables {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    if props.router().is_some() {
+    if props.router().is_some() || props.group_router().is_some() {
       return self
         .try_spawn_router(props, path, Some(parent.clone()), strategy, strategy_inherited, false)
         .expect("anonymous router spawn cannot conflict on child name");
     }
     self.spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child)
+  }
+
+  fn actor_selection_for_group(&self, head_ref: &ActorRef, path_str: &str) -> ActorSelection {
+    if let Some(parsed) = ActorPath::from_string(path_str) {
+      return self.actor_selection(parsed);
+    }
+    let elements: Vec<String> = path_str.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
+    let actor_path = ActorPath::new(self.root.root().clone(), elements);
+    if path_str.starts_with('/') {
+      self.actor_selection(actor_path)
+    } else {
+      ActorSelection::new(
+        self.boundary.clone(),
+        self.dead_letters.as_ref().clone(),
+        head_ref.clone(),
+        actor_path,
+        Arc::downgrade(&self.tree),
+      )
+    }
   }
 
   fn try_spawn_router(
@@ -2851,10 +2981,62 @@ impl SharedTables {
     strategy_inherited: bool,
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
+    if let Some(group_config) = props.group_router().cloned() {
+      let head_dispatcher = group_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
+      let Some(logic) = routing_logic_for_group(&group_config.kind) else {
+        let head_props =
+          Props::new(|| RouterHeadActor { routed: None, mode: RouterHeadMode::Group }).with_dispatcher(head_dispatcher);
+        return self.try_spawn_at(
+          head_props,
+          path,
+          parent,
+          strategy,
+          strategy_inherited,
+          ActorRefKind::RouterHead,
+          require_unique_name,
+        );
+      };
+      self.assert_running();
+      let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None);
+      let routed =
+        Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
+      let head_props = Props::new({
+        let routed = Arc::clone(&routed);
+        move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
+      })
+      .with_dispatcher(head_dispatcher);
+      let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed))
+        .with_kind(ActorRefKind::RouterHead);
+      let head_ref = self.install_actor(
+        head_ref,
+        mailbox,
+        path,
+        head_props,
+        parent,
+        strategy,
+        strategy_inherited,
+        ActorRefKind::RouterHead,
+        require_unique_name,
+        capacities,
+      )?;
+      let initial_routees = group_config
+        .paths
+        .iter()
+        .map(|path_str| Routee::ActorSelection(self.actor_selection_for_group(&head_ref, path_str)))
+        .collect();
+      routed.set_routees(initial_routees);
+      return Ok(head_ref);
+    }
+
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
+    let routee_props = props.without_router();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
-      let head_props = Props::new(|| RouterHeadActor { routed: None }).with_dispatcher(head_dispatcher);
+      let head_props = Props::new(move || RouterHeadActor {
+        routed: None,
+        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+      })
+      .with_dispatcher(head_dispatcher);
       return self.try_spawn_at(
         head_props,
         path,
@@ -2865,14 +3047,17 @@ impl SharedTables {
         require_unique_name,
       );
     };
-    let routee_props = props.without_router();
     self.assert_running();
     let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None);
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = Props::new({
       let routed = Arc::clone(&routed);
-      move || RouterHeadActor { routed: Some(Arc::clone(&routed)) }
+      let routee_props = routee_props.clone();
+      move || RouterHeadActor {
+        routed: Some(Arc::clone(&routed)),
+        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+      }
     })
     .with_dispatcher(head_dispatcher);
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed))
@@ -3154,7 +3339,7 @@ impl SharedTables {
     }
     self.require_restart_clock(&strategy);
     let path = parent.path().with_child(name);
-    if props.router().is_some() {
+    if props.router().is_some() || props.group_router().is_some() {
       return self.try_spawn_router(props, path, Some(parent.clone()), strategy, strategy_inherited, true);
     }
     self.try_spawn_at(props, path, Some(parent.clone()), strategy, strategy_inherited, ActorRefKind::Child, true)

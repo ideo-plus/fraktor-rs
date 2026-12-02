@@ -49,6 +49,7 @@ mod fsm_timer_mark;
 mod fsm_transition;
 mod fsm_view;
 mod function_ref;
+mod group_router_config;
 mod identify;
 mod illegal_state_exception;
 mod influence_receive_timeout_timer_msg;
@@ -118,6 +119,7 @@ pub(crate) use fsm_timer_mark::FsmTimerMode;
 pub use fsm_view::FsmView;
 pub use fsm_view::FSM_TIMER_MAX_DELAY;
 pub use function_ref::FunctionRef;
+pub use group_router_config::GroupRouterConfig;
 pub use identify::Identify;
 pub use illegal_state_exception::IllegalStateException;
 #[allow(unused_imports)] // Consumed by Executor wiring in Slice B.

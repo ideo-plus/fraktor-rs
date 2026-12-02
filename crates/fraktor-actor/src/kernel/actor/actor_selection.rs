@@ -20,6 +20,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
+use core::fmt;
 
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
@@ -112,6 +113,15 @@ impl ActorSelectionMessage {
   }
 }
 
+struct ActorSelectionInner {
+  boundary: Arc<dyn ShardBoundary>,
+  carrier: ActorRef,
+  anchor: ActorRef,
+  path: ActorPath,
+  elements: Vec<SelectionPathElement>,
+  actors: Weak<ActorTree>,
+}
+
 /// An address that names its target by path.
 ///
 /// Mirrors `org.apache.pekko.actor.ActorSelection` for the local scope of
@@ -127,12 +137,7 @@ impl ActorSelectionMessage {
 /// posted to the shard boundary so the dead letter rules route it with an
 /// empty reference for that path as the recipient.
 pub struct ActorSelection {
-  boundary: Arc<dyn ShardBoundary>,
-  carrier: ActorRef,
-  anchor: ActorRef,
-  path: ActorPath,
-  elements: Vec<SelectionPathElement>,
-  actors: Weak<ActorTree>,
+  inner: Arc<ActorSelectionInner>,
 }
 
 impl ActorSelection {
@@ -144,29 +149,34 @@ impl ActorSelection {
     actors: Weak<ActorTree>,
   ) -> Self {
     let elements = parse_elements(&path);
-    Self { boundary, carrier, anchor, path, elements, actors }
+    Self { inner: Arc::new(ActorSelectionInner { boundary, carrier, anchor, path, elements, actors }) }
   }
 
   /// Returns the path this selection resolves.
   pub fn path(&self) -> ActorPath {
-    self.path.clone()
+    self.inner.path.clone()
   }
 
   /// Sends `message` to the actor(s) this selection resolves to, naming
   /// `sender` as the sender.
   pub fn tell<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
-    let message = Message::new(message);
-    if self.path.root() != self.anchor.path().root() {
-      let root_path = ActorPath::from_root(self.path.root().clone());
-      self.post_unresolved(root_path, self.elements.clone(), message, sender, false);
+    self.send_message(Message::new(message), sender);
+  }
+
+  /// Sends an already-boxed `message` to the actor(s) this selection resolves
+  /// to, naming `sender` as the sender.
+  pub(crate) fn send_message(&self, message: Message, sender: ActorRef) {
+    if self.inner.path.root() != self.inner.anchor.path().root() {
+      let root_path = ActorPath::from_root(self.inner.path.root().clone());
+      self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
       return;
     }
-    let Some(actors) = self.actors.upgrade() else {
-      let root_path = ActorPath::from_root(self.path.root().clone());
-      self.post_unresolved(root_path, self.elements.clone(), message, sender, false);
+    let Some(actors) = self.inner.actors.upgrade() else {
+      let root_path = ActorPath::from_root(self.inner.path.root().clone());
+      self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
       return;
     };
-    self.deliver_selection(&actors, self.anchor.clone(), &self.elements, message, sender, false);
+    self.deliver_selection(&actors, self.inner.anchor.clone(), &self.inner.elements, message, sender, false);
   }
 
   fn deliver_selection(
@@ -251,7 +261,27 @@ impl ActorSelection {
     wildcard_fan_out: bool,
   ) {
     let selection = ActorSelectionMessage { anchor_path, elements, message, sender, wildcard_fan_out };
-    let envelope = Envelope::new(self.carrier.clone(), Message::new(selection), self.carrier.clone());
-    self.boundary.post(envelope);
+    let envelope = Envelope::new(self.inner.carrier.clone(), Message::new(selection), self.inner.carrier.clone());
+    self.inner.boundary.post(envelope);
   }
 }
+
+impl Clone for ActorSelection {
+  fn clone(&self) -> Self {
+    Self { inner: Arc::clone(&self.inner) }
+  }
+}
+
+impl fmt::Debug for ActorSelection {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("ActorSelection").field("anchor", &self.inner.anchor).field("path", &self.inner.path).finish()
+  }
+}
+
+impl PartialEq for ActorSelection {
+  fn eq(&self, other: &Self) -> bool {
+    self.inner.anchor == other.inner.anchor && self.inner.path == other.inner.path
+  }
+}
+
+impl Eq for ActorSelection {}

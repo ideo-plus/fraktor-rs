@@ -18,17 +18,20 @@
 
 use alloc::vec::Vec;
 
+use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
 /// A destination selected by a [`RoutingLogic`](crate::kernel::routing::RoutingLogic).
 ///
-/// Mirrors `org.apache.pekko.routing.Routee`, `ActorRefRoutee`, `SeveralRoutees`,
-/// and `NoRoutee`.
+/// Mirrors `org.apache.pekko.routing.Routee`, `ActorRefRoutee`,
+/// `ActorSelectionRoutee`, `SeveralRoutees`, and `NoRoutee`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Routee {
   /// Sends messages directly to one [`ActorRef`].
   ActorRef(ActorRef),
+  /// Sends messages via an [`ActorSelection`].
+  ActorSelection(ActorSelection),
   /// Sends a clone of each message to every contained [`Routee`].
   Several(Vec<Routee>),
   /// Represents the absence of any available routee.
@@ -38,11 +41,13 @@ pub enum Routee {
 impl Routee {
   /// Delivers `message` from `sender` to this routee.
   ///
-  /// Mirrors `Routee.send`: `ActorRef` forwards to the actor, `Several`
-  /// delivers to each entry in order, and `NoRoutee` drops the message.
+  /// Mirrors `Routee.send`: `ActorRef` forwards to the actor, `ActorSelection`
+  /// delivers through the selection, `Several` delivers to each entry in order,
+  /// and `NoRoutee` drops the message.
   pub fn send(&self, message: Message, sender: ActorRef) {
     match self {
       | Self::ActorRef(actor_ref) => actor_ref.send_message(message, sender),
+      | Self::ActorSelection(selection) => selection.send_message(message, sender),
       | Self::Several(routees) => {
         for routee in routees {
           routee.send(message.clone(), sender.clone());
