@@ -267,3 +267,48 @@ fn non_user_guardian_failure_between_cause_read_and_arm_does_not_replace_the_sna
   );
   assert!(future.result().unwrap().is_ok());
 }
+
+#[test]
+fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification() {
+  for under_system in [true, false] {
+    let executor = death_watch_executor();
+    let guardian = if under_system { &executor.system_guardian } else { &executor.root_guardian };
+    let strategy = SupervisorStrategy::all_for_one(3, crate::kernel::supervision::RestartWindow::Unbounded)
+      .with_decider(|_, _| Directive::Escalate);
+    let child =
+      executor.try_spawn_child_from_weak(guardian, Props::new(|| Guardian), Some("failed"), strategy).unwrap();
+    let sibling = executor
+      .try_spawn_child_from_weak(
+        guardian,
+        Props::new(|| Guardian),
+        Some("sibling"),
+        SupervisorStrategy::default_strategy(),
+      )
+      .unwrap();
+    let other_branch = executor.try_spawn_user(Props::new(|| Guardian), Some("other")).unwrap();
+    executor.run_until_idle();
+    let trace = Arc::new(ProviderTrace {
+      on_first: Some(Box::new(|| {
+        SYSTEM_SENDS.with_borrow(|sends| {
+          assert!(sends.as_ref().unwrap().iter().all(|(_, message)| {
+            !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. } | SystemMessage::Terminate)
+          }));
+        });
+      })),
+      ..ProviderTrace::default()
+    });
+    executor.set_event_sink(trace.clone());
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    child.tell(Kill, executor.dead_letters());
+    drain_shutdown(&executor);
+    let sends = SYSTEM_SENDS.take().unwrap();
+    assert!(sends
+      .iter()
+      .all(|(_, message)| !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. })));
+    assert_eq!(trace.messages.lock().unwrap().len(), 1);
+    for actor in [child, sibling, other_branch] {
+      assert!(sends.iter().any(|(target, message)| target == &actor && matches!(message, SystemMessage::Terminate)));
+      assert!(executor.is_actor_terminated(&actor));
+    }
+  }
+}

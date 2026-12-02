@@ -23,7 +23,7 @@ use fraktor_actor::{
   adaptor::ChannelBoundary,
   kernel::{
     actor::{
-      Actor, ActorContext,
+      Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings,
       Logging::{Error, EventSink, LogEvent, LogLevel},
       Props,
     },
@@ -32,6 +32,7 @@ use fraktor_actor::{
     actor_system::ActorSystem,
     event::EventClass,
     message::Message,
+    setup::ActorSystemSetup,
     supervision::{Directive, FailureKind, RestartWindow, SupervisorStrategy},
   },
 };
@@ -226,6 +227,9 @@ fn exercise(system_branch: bool, relay: bool, initialize: bool) {
       error.cause_name() == Some("ActorInitializationException")
         && error.cause_message().is_some_and(|message| message.contains(&path))
     }));
+  } else if !system_branch {
+    let path = failing.path().to_string();
+    assert!(provider_error.cause_message().is_some_and(|message| message.starts_with(&format!("{path}:"))));
   }
 }
 
@@ -260,4 +264,94 @@ fn root_relay_receive() {
 #[test]
 fn root_relay_initialization() {
   exercise(false, true, true);
+}
+
+struct FailsAfterRestart(Arc<Mutex<Option<FailureSentinel>>>);
+
+impl Actor for FailsAfterRestart {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message == "restart" {
+      panic!("start a restart");
+    }
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    let cause = self.0.lock().unwrap().take();
+    if let Some(cause) = cause {
+      std::panic::panic_any(cause);
+    }
+  }
+}
+
+fn exercise_post_restart(system_branch: bool) {
+  let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(DeadLetterLogLimit::Off, None));
+  let mut system = ActorSystem::with_setup("PostRestartEscalate", Arc::new(ChannelBoundary::new()), setup);
+  let root = ActorPath::from_string("pekko://PostRestartEscalate").unwrap();
+  let guardian = system.resolve_actor_ref(&if system_branch { root.with_child("system") } else { root });
+  let errors = Arc::new(Mutex::new(Vec::<Error>::new()));
+  let captured = errors.clone();
+  let listener = system.function_ref("restartErrors", move |_sender: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      captured.lock().unwrap().push(error.clone());
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).unwrap());
+
+  let trace = Trace::default();
+  let selected = trace.clone();
+  // Without a dead-letter listener, the first child installs the governing strategy.
+  let strategy = SupervisorStrategy::one_for_one(3).with_decider(move |child, kind| {
+    record(&selected, format!("{kind:?} {}", child.path()));
+    if kind == FailureKind::PostRestart {
+      Directive::Escalate
+    } else {
+      Directive::Restart
+    }
+  });
+  let token = FailureSentinel(Arc::new(()));
+  let payload = Arc::new(Mutex::new(Some(token.clone())));
+  let child = system
+    .downgrade()
+    .try_spawn_child(&guardian, Props::new(move || FailsAfterRestart(payload.clone())), Some("child"), strategy)
+    .unwrap();
+  system.run_until_idle();
+  child.tell("restart", system.dead_letters());
+  system.run_until_idle();
+
+  let path = child.path().to_string();
+  assert_eq!(*trace.lock().unwrap(), [format!("MessageHandling {path}"), format!("PostRestart {path}")]);
+  let errors = errors.lock().unwrap();
+  eprintln!(
+    "branch={system_branch} PostRestart selected; terminal={}; provider={:?}",
+    system.is_terminated(),
+    errors
+      .iter()
+      .filter(|error| error.log_source() == "LocalActorRefProvider")
+      .map(LogEvent::cause_message)
+      .collect::<Vec<_>>()
+  );
+  assert!(system.is_actor_terminated(&child));
+  assert_eq!(system.when_terminated().result().expect("upper stop finished").is_ok(), system_branch);
+  let provider = errors.iter().filter(|error| error.log_source() == "LocalActorRefProvider").collect::<Vec<_>>();
+  assert_eq!(provider.len(), 1);
+  assert_eq!(
+    provider[0].with_cause_ref::<FailureSentinel, _>(|failure| Arc::ptr_eq(&token.0, &failure.0)),
+    Ok(Some(true)),
+  );
+  assert!(errors.iter().any(|error| {
+    error.cause_name() == Some("PostRestartException")
+      && error
+        .cause_message()
+        .is_some_and(|message| message.contains(&path) && message.contains("exception in postRestart(class &str)"))
+  }));
+}
+
+#[test]
+fn system_post_restart() {
+  exercise_post_restart(true);
+}
+
+#[test]
+fn root_post_restart() {
+  exercise_post_restart(false);
 }
