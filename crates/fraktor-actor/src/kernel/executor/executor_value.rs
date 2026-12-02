@@ -52,8 +52,9 @@ use crate::kernel::{
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook,
-    SchedulerSettings, SharedTrampoline, Terminated, TerminationHook, TerminationHookDone, UnhandledMessage,
+    NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+    ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline, Terminated, TerminationHook,
+    TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
@@ -744,7 +745,6 @@ struct ExecutorState {
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
   dispatchers: Dispatchers,
-  not_influence_receive_timeout: BTreeSet<core::any::TypeId>,
   self_handle: Option<Weak<spin::Mutex<Executor>>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
@@ -875,6 +875,7 @@ pub(crate) struct SharedTables {
   scheduler_clock_slot: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
+  not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   #[cfg(target_has_atomic = "64")]
@@ -1063,7 +1064,6 @@ impl Executor {
       waiting_function_refs: Vec::new(),
       terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
-      not_influence_receive_timeout: BTreeSet::new(),
       self_handle: None,
       self_shared: Weak::new(),
       receive_timeouts: BTreeMap::new(),
@@ -1097,6 +1097,7 @@ impl Executor {
       scheduler_clock_slot,
       scheduler,
       default_task_executor,
+      not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
       routes_closed,
       fatal: AtomicBool::new(false),
       #[cfg(target_has_atomic = "64")]
@@ -1737,15 +1738,25 @@ impl SharedTables {
   /// Registers a payload type whose messages do not influence the receive
   /// timeout, as `register_dead_letter_suppression` does for its table.
   pub(crate) fn register_not_influence_receive_timeout(&self, id: core::any::TypeId) {
-    self.inner.with(|s| {
-      s.not_influence_receive_timeout.insert(id);
-    });
+    self.not_influence_receive_timeout.lock().insert(id);
   }
 
   /// Returns whether `message` does not influence the receive timeout.
   pub(crate) fn is_not_influence_receive_timeout(&self, message: &Message) -> bool {
     message.is::<Identify>()
-      || self.inner.with(|s| s.not_influence_receive_timeout.contains(&message.payload_type_id()))
+      || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
+      || self.not_influence_receive_timeout.lock().contains(&message.payload_type_id())
+  }
+
+  /// Returns a shared predicate checking whether a user message does not
+  /// influence the receive timeout.
+  pub(crate) fn not_influence_check(&self) -> Arc<dyn Fn(&Message) -> bool + Send + Sync> {
+    let registry = Arc::clone(&self.not_influence_receive_timeout);
+    Arc::new(move |message: &Message| {
+      message.is::<Identify>()
+        || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
+        || registry.lock().contains(&message.payload_type_id())
+    })
   }
 
   /// Records the receive timeout `key`'s actor set last.
@@ -4064,6 +4075,7 @@ impl SharedTables {
     let hook_sender = sender.unwrap_or_else(|| self.dead_letters());
     let mut stack = BehaviorStack::new();
     let mut local = cell.take_local_state();
+    local.cancel_all_timers();
     self.enter_frame(&self_ref);
     let catcher = self.inner.with(|s| s.catcher.clone());
     match catcher {
@@ -4081,6 +4093,7 @@ impl SharedTables {
         cell.post_stop_with_context(&mut context);
       },
     }
+    local.reset_timers();
     cell.restore_local_state(local);
     self.exit_frame();
   }
@@ -4869,11 +4882,28 @@ impl SharedTables {
 
   /// Hands one normal message to the actor of `cell` (Pekko's `ActorCell.invoke`).
   fn invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
-    let (message, sender) = envelope.into_message();
+    let (mut message, mut sender) = envelope.into_message();
     cell.set_failed_message(None);
-    let Some(message) = self.prepare_terminated_message(cell, message) else {
+    let Some(prepared) = self.prepare_terminated_message(cell, message) else {
       return Next::Continue;
     };
+    message = prepared;
+    if let Some(header) = TimerSchedulerImpl::extract_timer_msg(&message).cloned() {
+      let Some(unwrapped) = cell.intercept_timer_msg(&header) else {
+        let key = cell.key();
+        let influences = !self.is_not_influence_receive_timeout(&message);
+        let timeout_before = self.receive_timeout_before(key, influences);
+        if let Err(err_message) = self.receive_timeout_after(key, influences, timeout_before) {
+          self.report_receive_timeout_rejection(cell, err_message);
+        }
+        self.fire_due_timers();
+        return Next::Continue;
+      };
+      if unwrapped.is::<PoisonPill>() || unwrapped.is::<Kill>() || unwrapped.is::<Identify>() {
+        sender = cell.self_ref();
+      }
+      message = unwrapped;
+    }
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
       let sequence = control.sequence;
@@ -6151,6 +6181,7 @@ impl SharedTables {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
+    local.cancel_all_timers();
     self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let failed_message = cell.failed_message();
@@ -6210,6 +6241,7 @@ impl SharedTables {
     cell.set_perpetrator(None);
     let old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
+    local.reset_timers();
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut stack = BehaviorStack::new();
     self.enter_frame(&target);
