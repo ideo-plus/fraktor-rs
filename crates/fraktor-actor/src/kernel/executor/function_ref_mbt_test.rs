@@ -18,10 +18,7 @@
 //! [`FunctionRef`](crate::kernel::actor::FunctionRef) and
 //! [`Executor`](super::super::Executor) via `quint-connect`.
 
-use alloc::{
-  collections::{BTreeMap, BTreeSet},
-  sync::Arc,
-};
+use alloc::collections::{BTreeMap, BTreeSet};
 use core::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use quint_connect::{Driver, Result, State, Step};
@@ -31,6 +28,7 @@ use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus,
 use crate::kernel::{
   actor::{DeadLetter, FunctionRef, Terminated},
   event::EventClass,
+  sync::Arc,
   tests::{pick_i64, pick_value, run_mbt},
 };
 

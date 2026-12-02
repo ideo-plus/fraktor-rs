@@ -18,7 +18,6 @@
 //! [`Executor`](super::super::Executor)'s bounded stash and mailbox paths
 //! via `quint-connect`.
 
-use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use quint_connect::{Driver, Result, State, Step};
@@ -30,6 +29,7 @@ use crate::kernel::{
     dispatch_settings::{DispatchSettings, MailboxDefinition},
     DeadLetter,
   },
+  sync::Arc,
   tests::run_mbt,
 };
 

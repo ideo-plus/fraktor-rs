@@ -36,7 +36,9 @@ impl Rule for CfgStdForbid {
       return;
     }
 
-    let mut visitor = Visitor { findings: Vec::new(), allow_std: ast.attrs.iter().any(attr_is_cfg_test) };
+    let check_alloc_arc = matches!(cx.layout, Layout::Ng) && !is_kernel_sync_file(file.path());
+    let mut visitor =
+      Visitor { findings: Vec::new(), allow_std: ast.attrs.iter().any(attr_is_cfg_test), check_alloc_arc };
     visitor.visit_file(ast);
     for (at, kind) in visitor.findings {
       sink.report(at, kind.message(cx.layout));
@@ -48,6 +50,8 @@ struct Visitor {
   findings: Vec<(Position, Violation)>,
   /// Inside an item, or after an attribute, that `cfg(test)` guards.
   allow_std: bool,
+  /// Whether to also forbid direct `use alloc::sync::{Arc, Weak}` in ng kernel files.
+  check_alloc_arc: bool,
 }
 
 impl<'ast> Visit<'ast> for Visitor {
@@ -62,9 +66,12 @@ impl<'ast> Visit<'ast> for Visitor {
     self.allow_std = prev || ast::item_attrs(item).iter().any(attr_is_cfg_test);
     if !self.allow_std
       && let Item::Use(item_use) = item
-      && use_tree_contains_std(item_use)
     {
-      self.findings.push((ast::start(item_use), Violation::UseStd));
+      if use_tree_contains_std(item_use) {
+        self.findings.push((ast::start(item_use), Violation::UseStd));
+      } else if self.check_alloc_arc && use_tree_contains_alloc_sync_arc(item_use) {
+        self.findings.push((ast::start(item_use), Violation::UseAllocSyncArc));
+      }
     }
     visit::visit_item(self, item);
     self.allow_std = prev;
@@ -74,6 +81,7 @@ impl<'ast> Visit<'ast> for Visitor {
 enum Violation {
   CfgStd,
   UseStd,
+  UseAllocSyncArc,
 }
 
 impl Violation {
@@ -89,6 +97,9 @@ impl Violation {
       | Self::UseStd => format!(
         "`use std::...` の使用が検出されました。std のアイテムに依存するコードは{destination}へ移すか、`core` や `alloc` の代替を使ってください"
       ),
+      | Self::UseAllocSyncArc => {
+        "`use alloc::sync::{Arc, Weak}` の直接使用が検出されました。thumbv6m（`portable_atomic_util`）互換を保つため `crate::kernel::sync::{Arc, Weak}` を使ってください（trait object 化は `Arc::from(Box::new(v) as Box<dyn ...>)`）".to_string()
+      },
     }
   }
 }
@@ -288,4 +299,36 @@ fn use_tree_contains_std(item_use: &ItemUse) -> bool {
     }
   }
   tree_contains(&item_use.tree)
+}
+
+fn is_kernel_sync_file(path: &Path) -> bool {
+  let parts: Vec<&str> = path.components().filter_map(|component| component.as_os_str().to_str()).collect();
+  parts.windows(2).any(|window| window == ["kernel", "sync.rs"])
+}
+
+fn use_tree_contains_alloc_sync_arc(item_use: &ItemUse) -> bool {
+  fn under_sync(tree: &UseTree) -> bool {
+    match tree {
+      | UseTree::Name(name) => name.ident == "Arc" || name.ident == "Weak",
+      | UseTree::Rename(rename) => rename.ident == "Arc" || rename.ident == "Weak",
+      | UseTree::Glob(_) => true,
+      | UseTree::Group(group) => group.items.iter().any(under_sync),
+      | UseTree::Path(path) => path.ident == "Arc" || path.ident == "Weak" || under_sync(&path.tree),
+    }
+  }
+  fn under_alloc(tree: &UseTree) -> bool {
+    match tree {
+      | UseTree::Path(path) if path.ident == "sync" => under_sync(&path.tree),
+      | UseTree::Group(group) => group.items.iter().any(under_alloc),
+      | _ => false,
+    }
+  }
+  fn walk(tree: &UseTree) -> bool {
+    match tree {
+      | UseTree::Path(path) if path.ident == "alloc" => under_alloc(&path.tree),
+      | UseTree::Group(group) => group.items.iter().any(walk),
+      | _ => false,
+    }
+  }
+  walk(&item_use.tree)
 }

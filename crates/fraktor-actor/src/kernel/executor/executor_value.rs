@@ -4045,7 +4045,7 @@ impl SharedTables {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
-    local.reset_timers();
+    local.reset_incarnation();
     self.enter_frame(&self_ref);
     let dead_letters = self.dead_letters();
     let outcome = {
@@ -4066,7 +4066,7 @@ impl SharedTables {
         | Err(message) => {
           let has_catcher = self.inner.with(|s| s.catcher.is_some());
           if has_catcher {
-            cell.local.reset_timers();
+            cell.local.reset_incarnation();
             self.clear_receive_timeout(self_ref.key());
             cell.record_start_failure();
             let failure = Failure {
@@ -4080,13 +4080,13 @@ impl SharedTables {
             };
             self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
           } else {
-            cell.local.reset_timers();
+            cell.local.reset_incarnation();
             panic!("{message}");
           }
         },
       },
       | RunOutcome::Failed { message, .. } => {
-        cell.local.reset_timers();
+        cell.local.reset_incarnation();
         self.clear_receive_timeout(self_ref.key());
         cell.record_start_failure();
         let failure = Failure {
@@ -4404,7 +4404,7 @@ impl SharedTables {
         cell.post_stop_with_context(&mut context);
       },
     }
-    local.reset_timers();
+    local.reset_incarnation();
     cell.restore_local_state(local);
     self.exit_frame();
   }
@@ -6499,7 +6499,7 @@ impl SharedTables {
 
   /// Retries the start of `cell`, which has no instance (Pekko's `faultCreate`).
   fn fault_create(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
-    cell.local.reset_timers();
+    cell.local.reset_incarnation();
     let self_ref = cell.self_ref();
     if self.stop_children_and_wait(&self_ref, WaitReason::Creation) {
       return;
@@ -6593,7 +6593,7 @@ impl SharedTables {
     cell.set_perpetrator(None);
     let old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
-    local.reset_timers();
+    local.reset_incarnation();
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut stack = BehaviorStack::new();
     self.enter_frame(&target);
