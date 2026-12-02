@@ -35,6 +35,8 @@ use crate::kernel::{
 pub(crate) struct Failure {
   /// The child that failed.
   pub(crate) child: ActorRef,
+  /// The actor where the failure began if supervision has changed the child.
+  pub(crate) original_actor: Option<ActorPath>,
   /// The kind of the failure.
   pub(crate) kind: FailureKind,
   /// The name of the cause the failure is reported under.

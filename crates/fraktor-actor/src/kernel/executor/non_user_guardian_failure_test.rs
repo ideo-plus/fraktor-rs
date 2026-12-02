@@ -58,6 +58,7 @@ fn failure(child: &ActorRef, message: &str, payload: Option<ErrorCause>) -> Fail
     cause_type: "EscalationProbe",
     message: message.to_string(),
     cause_payload: payload,
+    original_actor: None,
     initialization_path: None,
     restart_cause: None,
     escalation: true,
