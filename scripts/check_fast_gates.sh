@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Runs all non-Cargo CI gates locally and in GitHub Actions with identical commands:
+#   1. Prerequisite self-check (uv, node_modules, pekko/ source)
+#   2. Python unit tests (ledger/tools, tools/*, scripts/*)
+#   3. Pekko baseline & differences checks
+#   4. License header check
+#   5. Source hygiene check (scripts/check_src_hygiene.py)
+#   6. AI-slop check (npm run check:aislop)
+#
+# Usage:
+#   bash scripts/check_fast_gates.sh
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$repo_root"
+
+skip_aislop=0
+for arg in "$@"; do
+  case "$arg" in
+    --skip-aislop) skip_aislop=1 ;;
+    *)
+      echo "usage: bash scripts/check_fast_gates.sh [--skip-aislop]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# --- Prerequisite self-check (absorbs local vs CI setup differences) ---
+if ! command -v uv >/dev/null 2>&1; then
+  echo "error: 'uv' is required to run Python gates. Install uv (https://docs.astral.sh/uv/) and rerun: bash scripts/check_fast_gates.sh" >&2
+  exit 2
+fi
+
+if [ "$skip_aislop" -eq 0 ]; then
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "error: 'npm' (Node 22+) is required to run check:aislop. Install Node.js and run 'npm ci'." >&2
+    exit 2
+  fi
+
+  if [ ! -d "$repo_root/node_modules" ]; then
+    echo "error: node_modules/ is missing. Run 'npm ci' first so check:aislop can resolve oxlint/@biomejs/biome/knip, then rerun: bash scripts/check_fast_gates.sh" >&2
+    exit 2
+  fi
+fi
+
+if [ ! -d "$repo_root/pekko/.git" ] && [ ! -f "$repo_root/pekko/.git" ]; then
+  echo "info: pekko/ baseline source not found; preparing via tools/pekko-source/prepare_pekko_source.sh" >&2
+  bash tools/pekko-source/prepare_pekko_source.sh
+fi
+
+echo "==> [1/5] python tests"
+uv run --with pyyaml python3 ledger/tools/goal_complete_gate_test.py
+uv run --with pyyaml python3 ledger/tools/verify_red_test.py
+uv run --with pyyaml python3 ledger/tools/verify_green_test.py
+uv run --with pyyaml python3 ledger/tools/verify_green_test_aislop.py
+uv run --with pyyaml python3 ledger/tools/verify_green_test_crate.py
+uv run --with pyyaml python3 ledger/tools/pekko_baseline_test.py
+uv run --with pyyaml python3 ledger/tools/retired_lineage_test.py
+uv run --with pyyaml python3 ledger/tools/reverify_against_test.py
+uv run --with pyyaml python3 ledger/tools/relocate_nodes_test.py
+uv run --with pyyaml python3 ledger/tools/report_ledger_1to1_test.py
+uv run --with pyyaml python3 tools/license-headers/classify_file_origin_test.py
+uv run --with pyyaml python3 tools/license-headers/license_headers_test.py
+uv run --with pyyaml python3 tools/pekko-source/prepare_pekko_source_test.py
+uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py
+uv run python3 scripts/check_src_hygiene_test.py
+uv run python3 scripts/pub_api_diff_test.py
+uv run --with pyyaml python3 scripts/check_pekko_differences_test.py
+
+echo "==> [2/5] Pekko baseline & differences"
+uv run --with pyyaml python3 ledger/tools/pekko_baseline.py check-ledger --ledger ledger/nodes.yaml
+uv run python3 ledger/tools/pekko_baseline.py check-refs
+uv run --with pyyaml python3 ledger/tools/relocate_nodes.py check
+uv run --with pyyaml python3 ledger/tools/report_ledger_1to1.py check
+uv run --with pyyaml python3 scripts/check_pekko_differences.py
+
+echo "==> [3/5] License headers"
+uv run python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv
+
+echo "==> [4/5] src hygiene"
+uv run python3 scripts/check_src_hygiene.py
+
+if [ "$skip_aislop" -eq 0 ]; then
+  echo "==> [5/5] check:aislop"
+  npm run check:aislop
+fi
+
+echo "fast gates: ALL PASS"
