@@ -19,7 +19,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
-use core::any::Any;
+use core::any::{Any, TypeId};
 use core::fmt;
 
 use crate::kernel::actor::Logging::empty_mdc;
@@ -27,20 +27,22 @@ use crate::kernel::actor::Logging::log_event::LogEvent;
 use crate::kernel::actor::Logging::log_level::LogLevel;
 use crate::kernel::actor::Logging::LogMarker;
 use crate::kernel::actor::Logging::Mdc;
+use crate::kernel::supervision::{CauseReadBusy, ErrorCause};
 use crate::kernel::sync::Arc;
 
 /// An error event.
 ///
 /// Mirrors `org.apache.pekko.event.Logging.Error`. Pekko keeps the cause as a
-/// `Throwable`; the port keeps its name, because a filter compares the kind of
-/// the cause and never the cause itself. An event without a cause carries
-/// `Error.NoCause`, whose name [`Error::NO_CAUSE_NAME`] makes visible to a
-/// filter, as Pekko's `Error.NoCause.getClass` does.
+/// `Throwable`; the port keeps the name the executor reports and, when the
+/// failure raised one, the concrete value itself. A payload that is only
+/// `Send` stays with the event and is lent out one reader at a time, so a
+/// subscriber can tell an absent value and a value of another type apart from
+/// one that is in use.
 #[derive(Clone)]
 pub struct Error {
   cause: Option<String>,
   cause_message: Option<String>,
-  shared_cause: Option<Arc<dyn Any + Send + Sync>>,
+  cause_value: Option<ErrorCause>,
   log_source: String,
   log_class: i32,
   message: String,
@@ -63,7 +65,7 @@ impl Error {
     Self {
       cause: None,
       cause_message: None,
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -83,7 +85,7 @@ impl Error {
     Self {
       cause: Some(format!("{:?}", cause)),
       cause_message: None,
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -103,7 +105,7 @@ impl Error {
     Self {
       cause: Some(cause_name.to_string()),
       cause_message: None,
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -129,7 +131,7 @@ impl Error {
     Self {
       cause: Some(cause_name),
       cause_message: Some(cause_message),
-      shared_cause: None,
+      cause_value: None,
       log_source,
       log_class,
       message: message.to_string(),
@@ -158,13 +160,26 @@ impl Error {
     Self {
       cause: Some(format!("{:?}", cause)),
       cause_message: Some(format!("{}", cause)),
-      shared_cause: Some(cause as Arc<dyn Any + Send + Sync>),
+      cause_value: Some(ErrorCause::Shared(cause as Arc<dyn Any + Send + Sync>)),
       log_source,
       log_class,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
     }
+  }
+
+  /// Returns this event carrying `cause` as the concrete value the failure
+  /// threw.
+  ///
+  /// Mirrors `Error(cause, logSource, logClass, message)` for a cause that has
+  /// a value: the name of the event's cause stays what the executor reported,
+  /// and the value itself is kept so a subscriber can read it and its
+  /// `TypeId`.
+  #[must_use]
+  pub(crate) fn with_captured_cause(mut self, cause: ErrorCause) -> Self {
+    self.cause_value = Some(cause);
+    self
   }
 
   /// Returns this event carrying `mdc`.
@@ -178,9 +193,45 @@ impl Error {
   ///
   /// Mirrors `LogEventWithCause.cause`: the original compares the delivered
   /// cause with the sent one by identity, so the shared cause is returned
-  /// rather than a copy, and a subscriber downcasts it to the type it sent.
+  /// rather than a copy, and a subscriber downcasts it to the type it sent. A
+  /// cause that is only `Send` has no shared pointer and answers `None`, since
+  /// the event itself must stay `Send + Sync`.
   pub fn cause(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-    self.shared_cause.clone()
+    self.cause_value.as_ref().and_then(ErrorCause::shared)
+  }
+
+  /// Returns whether the cause value of this event has the concrete type `T`.
+  ///
+  /// Mirrors the `throwable.isInstance(cause)` test of Pekko's `ErrorFilter`
+  /// where `T` is the class the filter names: a custom value a failing actor
+  /// threw is matched by the exact type it carries. The type is captured with
+  /// the value, so this answers while another call holds the value.
+  pub fn is_cause<T: 'static>(&self) -> bool {
+    self.cause_value.as_ref().is_some_and(ErrorCause::is::<T>)
+  }
+
+  /// Borrows the cause value as `&T` when it has the concrete type `T`, and
+  /// calls `f` with it.
+  ///
+  /// Mirrors `LogEventWithCause.cause` for a subscriber that reads the value
+  /// itself rather than its name, and tells the states Rust adds to the
+  /// original apart:
+  ///
+  /// - `Ok(None)` when the event carries no value, or a value of another type.
+  /// - `Err(CauseReadBusy)` when a value of type `T` is present but another
+  ///   call already holds it.
+  /// - `Ok(Some(r))` with what `f` returned, once the value is put back.
+  ///
+  /// A cause that is only `Send` is taken out of its slot for the call, so `f`
+  /// runs outside the lock. A read made from inside `f` on this event or on a
+  /// clone answers `Ok(None)` for another type and `Err(CauseReadBusy)` for
+  /// `T`; `is_cause` and `cause_type_id` keep answering from the captured
+  /// type.
+  pub fn with_cause_ref<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, CauseReadBusy> {
+    match &self.cause_value {
+      | Some(cause) => cause.with_ref::<T, R>(f),
+      | None => Ok(None),
+    }
   }
 
   /// Returns the marker this event carries, if any.
@@ -222,8 +273,11 @@ impl LogEvent for Error {
   fn cause_message(&self) -> Option<&str> {
     self.cause_message.as_deref()
   }
-
   fn marker_name(&self) -> Option<&str> {
     self.marker.map(|m| m.name())
+  }
+
+  fn cause_type_id(&self) -> Option<TypeId> {
+    self.cause_value.as_ref().map(ErrorCause::type_id)
   }
 }

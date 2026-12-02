@@ -16,9 +16,10 @@
 
 //! The messages between actors that the kernel itself sends.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 
-use crate::kernel::{actor_ref::ActorRef, supervision::FailureKind};
+use crate::kernel::{actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind};
 
 /// A failure of one actor, which the `Failed` system message carries to
 /// its parent.
@@ -42,6 +43,9 @@ pub(crate) struct Failure {
   /// `core::any::type_name` names it: where Pekko keeps the class of the
   /// original cause.
   pub(crate) cause_type: &'static str,
+  /// The value that caused the failure, when the work raised one: where Pekko
+  /// keeps the `Throwable` itself.
+  pub(crate) cause_payload: Option<ErrorCause>,
   /// The cause of the restart that failed, when this failure is the
   /// failure of a restart itself ([`FailureKind::PostRestart`]): the
   /// wrapper a re-failure builds names this cause as its original
@@ -66,6 +70,9 @@ pub(crate) struct RestartCause {
   /// The name of the type of the value that caused the failure, as
   /// `core::any::type_name` names it.
   pub(crate) cause_type: &'static str,
+  /// The value that caused the failure, carried across the restart the way
+  /// Pekko's `Recreate` carries the `Throwable` it answered.
+  pub(crate) cause_payload: Option<ErrorCause>,
 }
 
 impl RestartCause {
@@ -82,6 +89,7 @@ impl RestartCause {
         cause_name: original.cause_name,
         message: CauseMessage::new(original.message.as_str().into()),
         cause_type: original.cause_type,
+        cause_payload: original.cause_payload.clone(),
       });
       caused_by.extend(original.message.caused_by.iter().cloned());
     }
@@ -89,6 +97,7 @@ impl RestartCause {
       cause_name: failure.cause_name,
       message: CauseMessage { text: failure.message.clone(), caused_by },
       cause_type: failure.cause_type,
+      cause_payload: failure.cause_payload.clone(),
     }
   }
 }
@@ -191,7 +200,11 @@ pub(crate) enum SystemMessage {
     cause: RestartCause,
   },
   /// A child has failed (Pekko's `Failed`).
-  Failed(alloc::boxed::Box<Failure>),
+  ///
+  /// The failure is boxed because the message is a value a mailbox returns
+  /// when it is closed, and the failure itself is much larger than the other
+  /// kinds (a child, a message, and the cause it carries).
+  Failed(Box<Failure>),
   /// Stop the actor (Pekko's `Terminate`).
   Terminate,
   /// Register `watcher` as a watcher of `watchee` (Pekko's `Watch`).

@@ -496,7 +496,7 @@ fn not_invoke_pre_restart_and_post_restart_when_never_restarted_using_one_for_on
 fn log_failures_in_post_stop() {
   let mut case = ActorLifeCycleSpecCase::new();
   let actor = case.system().actor_of(Props::new(|| PostStopThrowingActor));
-  let filter = EventFilter::typed("Exception").with_message("hurrah").with_occurrences(1);
+  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("hurrah").with_occurrences(1);
 
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
@@ -526,7 +526,7 @@ fn clear_the_behavior_stack_upon_restart() {
   actor.tell("hello", case.self_actor_ref());
   case.expect_int(43);
 
-  let filter = EventFilter::typed("RuntimeException").with_message("buh").with_occurrences(1);
+  let filter = EventFilter::typed(core::any::type_name::<&str>()).with_message("buh").with_occurrences(1);
   let sender = case.self_actor_ref();
   let system = case.fraktor_spec.system_mut();
   EventFilter::intercept(&filter, system, || {

@@ -911,7 +911,7 @@ fn run_recovery(
     observed
       .events
       .iter()
-      .filter(|(cause, source)| cause == RUNTIME_CAUSE && source == &parent.path().to_string())
+      .filter(|(cause, source)| cause == core::any::type_name::<&str>() && source == &parent.path().to_string())
       .count(),
     decider_failures
   );
@@ -3573,9 +3573,8 @@ mod stage4a {
     let errors = errors.lock().unwrap();
     assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
       && message == "inline child post_restart failed"));
-    assert!(errors
-      .iter()
-      .any(|(cause, message)| cause.as_deref() == Some("RuntimeException") && message == "inline decider panicked"));
+    assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some(core::any::type_name::<&str>())
+      && message == "inline decider panicked"));
     assert!(!system.is_actor_terminated(&child));
     assert_eq!(
       entries(&log),
@@ -3702,7 +3701,7 @@ mod stage4a {
     };
     let causes = resumes_of(&executor, &x);
     let [Some(cause)] = causes.as_slice() else { panic!("the perpetrator `x` needs one caused Resume: {causes:?}") };
-    assert_eq!(cause.cause_name, "RuntimeException");
+    assert_eq!(cause.cause_name, core::any::type_name::<&str>());
     assert_eq!(cause.message, "the decider fails");
     let causes = resumes_of(&executor, &y);
     assert!(matches!(causes.as_slice(), [None]), "`y` must receive one causeless Resume: {causes:?}");
@@ -3756,7 +3755,7 @@ mod stage4a {
       assert!(recorded.iter().any(|event| event == expected), "{recorded:?}");
     }
     assert_eq!(recorded.len(), 5, "Resume must keep the nonfatal instances: {recorded:?}");
-    assert_eq!(with_cause.cause_name, "RuntimeException");
+    assert_eq!(with_cause.cause_name, core::any::type_name::<&str>());
     assert_eq!(with_cause.message, "direct parent's own failure");
   }
 
@@ -3882,7 +3881,7 @@ mod stage4a {
     assert_eq!(
       (*first, *after_first_restart, *after_second_restart, prior.is_some() && prior < original),
       (
-        ("RuntimeException", core::any::type_name::<String>(), "initial receive failure"),
+        (core::any::type_name::<String>(), core::any::type_name::<String>(), "initial receive failure"),
         ("PostRestartException", core::any::type_name::<&str>(), "instance 2 hook failure"),
         ("PostRestartException", core::any::type_name::<String>(), "instance 3 hook failure"),
         true,
@@ -5436,7 +5435,7 @@ mod closed_mailbox_system_messages {
   }
 
   fn closed_cause(id: &'static str) -> RestartCause {
-    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into() }
+    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into(), cause_payload: None }
   }
 
   fn closed_recreate(id: &'static str) -> SystemMessage {
@@ -5787,6 +5786,7 @@ mod closed_mailbox_system_messages {
         cause_name: "RuntimeException",
         message: "stashed failure".into(),
         cause_type: "&str",
+        cause_payload: None,
         restart_cause: None,
         escalation: false,
       })),
@@ -7817,5 +7817,44 @@ mod stage4c2_tests {
     assert!(matches!(outcome, RunOutcome::Completed));
     assert!(dropped.load(Ordering::SeqCst), "cell must be dropped when mailbox closed during receive_directly");
     assert!(!mailbox.has_cell(), "closed mailbox must not retain the cell");
+  }
+
+  struct LockDropProbe(std::sync::Arc<AtomicUsize>);
+
+  impl Drop for LockDropProbe {
+    fn drop(&mut self) {
+      let state = if crate::kernel::sync::counts::inside_lock() { 2 } else { 1 };
+      self.0.store(state, Ordering::SeqCst);
+    }
+  }
+
+  #[test]
+  fn stopping_a_parent_replaces_its_restart_wait_reason_and_drops_the_payload_outside_the_lock() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    executor.run_until_idle();
+
+    let state = std::sync::Arc::new(AtomicUsize::new(0));
+    let failure = Failure {
+      child: parent.clone(),
+      kind: crate::kernel::supervision::FailureKind::MessageHandling,
+      cause_name: "RuntimeException",
+      message: String::from("boom"),
+      cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
+      cause_payload: Some(ErrorCause::from_payload(Box::new(LockDropProbe(std::sync::Arc::clone(&state))))),
+      restart_cause: None,
+      escalation: false,
+    };
+    let cause = RestartCause::of(&failure);
+    drop(failure);
+    executor.inner.with(|s| {
+      s.insert_parent_entry(ParentEntry::new(parent.clone(), SupervisorStrategy::one_for_one(3)));
+      let entry = s.parent_entry_mut(&parent).expect("parent entry");
+      entry.waiting = Some(WaitReason::Recreation(cause));
+    });
+
+    let stopped = executor.stop_children_and_wait(&parent, WaitReason::Termination);
+    assert!(!stopped, "a parent without children does not wait for them");
+    assert_eq!(state.load(Ordering::SeqCst), 1, "the payload was not dropped, or was dropped under the state lock");
   }
 }

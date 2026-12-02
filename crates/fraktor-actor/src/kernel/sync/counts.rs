@@ -25,6 +25,31 @@ use std::cell::Cell;
 
 std::thread_local! {
   static COUNTS: Cell<Counts> = const { Cell::new(Counts::ZERO) };
+  static LOCK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Marks one kernel lock section on this thread while it runs.
+///
+/// The tests that check a value is dropped outside every lock read
+/// [`inside_lock`] from a probe's `Drop`.
+pub(crate) struct LockDepthGuard;
+
+impl LockDepthGuard {
+  fn enter() -> Self {
+    LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    Self
+  }
+}
+
+impl Drop for LockDepthGuard {
+  fn drop(&mut self) {
+    LOCK_DEPTH.with(|depth| depth.set(depth.get() - 1));
+  }
+}
+
+/// Returns whether this thread is inside a kernel lock section.
+pub(crate) fn inside_lock() -> bool {
+  LOCK_DEPTH.with(|depth| depth.get() > 0)
 }
 
 /// The counts of one thread since it started.
@@ -112,6 +137,7 @@ pub(crate) fn count_upgrade() {
   bump(|counts| counts.upgrades += 1);
 }
 
-pub(crate) fn count_lock() {
+pub(crate) fn count_lock() -> LockDepthGuard {
   bump(|counts| counts.locks += 1);
+  LockDepthGuard::enter()
 }

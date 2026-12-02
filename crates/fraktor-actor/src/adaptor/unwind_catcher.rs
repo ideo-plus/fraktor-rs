@@ -44,8 +44,10 @@ impl FailureCatcher for UnwindCatcher {
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
     match std::panic::catch_unwind(AssertUnwindSafe(body)) {
       | Ok(()) => RunOutcome::Completed,
-      | Err(payload) => {
-        RunOutcome::Failed { message: panic_message(payload.as_ref()), cause_type: panic_cause_type(payload.as_ref()) }
+      | Err(payload) => RunOutcome::Failed {
+        message: panic_message(payload.as_ref()),
+        cause_type: panic_cause_type(payload.as_ref()),
+        payload: Some(payload),
       },
     }
   }

@@ -690,9 +690,12 @@ fn p5_a_read_after_the_stop_ends_at_once() {
         assert_snapshot_ends_at_stop(&reference, &spec, case);
       },
       | P5Stop::AfterRestart => {
-        EventFilter::typed("RuntimeException").with_message("expected").intercept_any(spec.system_mut(), || {
-          reference.tell("boom", sender.clone());
-        });
+        EventFilter::typed(core::any::type_name::<&str>()).with_message("expected").intercept_any(
+          spec.system_mut(),
+          || {
+            reference.tell("boom", sender.clone());
+          },
+        );
         assert!(reference.underlying_snapshot::<bool>(), "seed {SEED:#x} case {case}: the actor did not restart");
         reference.tell(PoisonPill, sender.clone());
       },

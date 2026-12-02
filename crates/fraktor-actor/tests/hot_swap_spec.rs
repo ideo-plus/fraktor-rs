@@ -380,12 +380,12 @@ impl HotSwapSpecCase {
   // ! "crash" }`
   //
   // Pekko's `new Exception("Crash (expected)!")` matched by `EventFilter[Exception]`
-  // because the cause is an `Exception`. The port maps a throw inside `receive`
-  // to the `RuntimeException` cause, whose `Exception` parent the original
-  // filter also accepts; the port filter compares the cause name exactly, so it
-  // names that cause. The message is the one the original throws.
+  // because the cause is an `Exception`. The port publishes a panic with the
+  // concrete payload type name (`String` for formatted `panic!("{CRASH_MESSAGE}")`);
+  // the port filter compares the cause name exactly, so it names that type.
+  // The message is the one the original throws.
   fn intercept_crash(&mut self, target: &ActorRef) {
-    let filter = EventFilter::typed("RuntimeException").with_message(CRASH_MESSAGE).with_occurrences(1);
+    let filter = EventFilter::typed(core::any::type_name::<String>()).with_message(CRASH_MESSAGE).with_occurrences(1);
     let sender = self.self_actor_ref();
     let system = self.fraktor_spec.system_mut();
     let target = target.clone();

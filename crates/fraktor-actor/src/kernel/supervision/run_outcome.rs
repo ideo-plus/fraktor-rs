@@ -16,7 +16,9 @@
 
 //! The outcome of running a unit of work that may fail.
 
+use alloc::boxed::Box;
 use alloc::string::String;
+use core::any::Any;
 
 /// What running a piece of actor work produced.
 ///
@@ -37,5 +39,13 @@ pub enum RunOutcome {
     /// `core::any::type_name` names it: the class of the original cause
     /// where Pekko's `getClass` would stand.
     cause_type: &'static str,
+    /// The value the work threw, kept as the panic payload Pekko keeps as the
+    /// cause of the failure, or `None` when the work failed without raising a
+    /// panic.
+    ///
+    /// Mirrors `Failed(self, t, uid)`, which carries the thrown `Throwable`
+    /// on to the parent: the payload is the value itself, so a subscriber can
+    /// read it and its exact `TypeId` instead of only the name of its type.
+    payload: Option<Box<dyn Any + Send>>,
   },
 }

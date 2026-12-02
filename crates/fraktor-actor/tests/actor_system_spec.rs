@@ -46,8 +46,8 @@
 //   original (`TestEventListener.scala:107-110`, `:199`); the port's default
 //   is `usize::MAX`, which likewise leaves the count unchecked, and its
 //   `intercept_any` keeps the mute-only form. `EventFilter[Exception]("hello")` is
-//   `EventFilter::typed("RuntimeException").with_message("hello")`: the port
-//   publishes a panic with the cause name `RuntimeException`.
+//   `EventFilter::typed(core::any::type_name::<&str>()).with_message("hello")`: the
+//   port publishes a literal panic with the `&str` payload type name.
 // - The original's `ActorSystemSpec$Strategy` escalates every failure; the
 //   port has no `Escalate` directive and writes it as a decider that panics
 //   (design 11.13.4). Its message is "hello", the message the original's
@@ -139,7 +139,7 @@ fn allows_configuration_of_the_guardian_supervisor_strategy() {
 
   let target = a.clone();
   let sender = kit.system().dead_letters();
-  EventFilter::typed("RuntimeException")
+  EventFilter::typed(core::any::type_name::<&str>())
     .with_message("hello")
     .with_occurrences(1)
     .intercept(kit.system_mut(), move || target.tell("die", sender));
@@ -161,7 +161,7 @@ fn shuts_down_when_user_escalates() {
   let a = kit.system_mut().actor_of(dying(&stopped));
   let sender = kit.system().dead_letters();
 
-  EventFilter::typed("RuntimeException")
+  EventFilter::typed(core::any::type_name::<&str>())
     .with_message("hello")
     .intercept_any(kit.system_mut(), move || a.tell("die", sender));
 

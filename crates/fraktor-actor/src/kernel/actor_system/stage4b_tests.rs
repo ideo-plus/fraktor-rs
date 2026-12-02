@@ -1096,4 +1096,4 @@ impl EventSink for RecordingSink {
 // The cause names the events of this file can carry, as `&'static str` so the
 // recording sink can keep them past the publish call.
 const KNOWN_CAUSES: [&str; 5] =
-  ["IllegalStateException", "RuntimeException", "ActorInitializationException", "ActorKilledException", "Exception"];
+  ["IllegalStateException", "&str", "ActorInitializationException", "ActorKilledException", "alloc::string::String"];

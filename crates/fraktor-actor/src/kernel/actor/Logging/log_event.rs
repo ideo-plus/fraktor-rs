@@ -55,7 +55,6 @@ pub trait LogEvent {
   fn cause_message(&self) -> Option<&str> {
     None
   }
-
   /// Returns the name of the marker this event carries, if any.
   ///
   /// Mirrors `LogEventWithMarker.marker.name`. The default is `None`, so an
@@ -69,6 +68,18 @@ pub trait LogEvent {
   /// Mirrors `LogEventWithMarker.marker.properties.get(key)`. The default is
   /// `None`.
   fn marker_property(&self, _key: &str) -> Option<&str> {
+    None
+  }
+
+  /// Returns the `TypeId` of the concrete cause value, when the event carries
+  /// one.
+  ///
+  /// Pekko's `LogEventWithCause.cause` is a `Throwable`, so a filter compares
+  /// the runtime class of the cause (`ClassTag.runtimeClass`). The port keeps
+  /// the cause value itself, and this answers with its exact type. The default
+  /// is `None`, so an event kind that carries no cause value answers as it did
+  /// before.
+  fn cause_type_id(&self) -> Option<core::any::TypeId> {
     None
   }
 }
