@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use super::*;
+
+fn registered_watchers(executor: &Executor, target: &ActorRef) -> Vec<ActorRef> {
+  executor.with_cell_mut(target, |cell| cell.death_watch_mut().take_watchers()).unwrap()
+}
+
+#[test]
+fn user_guardian_watch_keeps_the_incoming_direction_during_shutdown() {
+  let executor = death_watch_executor();
+  let user = executor.user_guardian.clone();
+  let target = executor.try_spawn_user(Props::new(|| Guardian), Some("watchee")).unwrap();
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let inbox = received.clone();
+  let watcher = executor
+    .try_spawn_child_from_weak(
+      &executor.system_guardian,
+      Props::new(move || TerminationRecorder(inbox.clone())),
+      Some("observer"),
+      SupervisorStrategy::default_strategy(),
+    )
+    .unwrap();
+  executor.run_until_idle();
+  executor.watch(&watcher, &user);
+  executor.watch(&user, &target);
+  executor.run_until_idle();
+  assert!(executor.is_watching(&watcher, &user));
+  assert!(executor.is_watching(&user, &target));
+
+  executor.stop(&target);
+  executor.run_until_idle();
+  assert!(executor.is_terminated());
+  assert_eq!(*received.lock().unwrap(), [user]);
+}
+
+#[test]
+fn user_guardian_watch_does_not_deliver_a_duplicate_or_stale_ticket() {
+  let executor = death_watch_executor();
+  let user = executor.user_guardian.clone();
+  let old = executor.try_spawn_user(Props::new(|| Guardian), Some("same")).unwrap();
+  executor.run_until_idle();
+  executor.watch_with(&user, &old, Message::new(PoisonPill));
+  executor.run_until_idle();
+  executor.stop(&old);
+  // Finish the old cell and leave the ordinary notice on the boundary.
+  let task = executor.manual.pop().unwrap();
+  executor.run_task(task, None);
+  let old_delivery = executor.boundary.poll().unwrap();
+  let duplicate = old_delivery.message().downcast_ref::<UserGuardianWatchDelivery>().unwrap();
+  assert_eq!(duplicate.notice.target(), &old);
+
+  executor.deliver_non_cell_notice(&user, &old, true, false);
+  assert!(executor.boundary.poll().is_none());
+  executor.unwatch(&user, &old);
+  let replacement = executor.try_spawn_user(Props::new(|| Guardian), Some("same")).unwrap();
+  executor.watch(&user, &replacement);
+  executor.run_until_idle();
+  assert!(executor.is_watching(&user, &replacement));
+
+  executor.watch_with(&user, &old, Message::new(PoisonPill));
+  let fresh = executor.boundary.poll().unwrap();
+  let fresh_delivery = fresh.message().downcast_ref::<UserGuardianWatchDelivery>().unwrap();
+  assert_eq!(fresh_delivery.notice.target(), &old);
+  assert!(!fresh_delivery.notice.existence_confirmed());
+  assert_ne!(duplicate.serial, fresh_delivery.serial);
+
+  executor.receive_user_guardian_watch_delivery(duplicate, old.clone());
+  assert!(executor.inner.with(|s| s.user_guardian_pending_watches.contains_key(&old.watch_key())));
+  executor.receive_user_guardian_watch_delivery(fresh_delivery, old.clone());
+  executor.receive_user_guardian_watch_delivery(fresh_delivery, old.clone());
+  assert!(executor.inner.with(|s| s.user_guardian_pending_watches.is_empty()));
+  assert!(executor.is_watching(&user, &replacement));
+  assert!(!executor.guardian_is_down(&user), "a substituted PoisonPill is an ordinary custom value");
+  executor.unwatch(&user, &replacement);
+}
+
+struct RewatchOnDrop {
+  shared: Weak<SharedTables>,
+  target: ActorRef,
+}
+
+impl Drop for RewatchOnDrop {
+  fn drop(&mut self) {
+    if let Some(shared) = self.shared.upgrade() {
+      shared.watch(&shared.user_guardian, &self.target);
+    }
+  }
+}
+
+#[test]
+fn user_guardian_watch_reentrant_drop_preserves_target_side_command_order() {
+  let executor = death_watch_executor();
+  let user = executor.user_guardian.clone();
+  let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let shared = Arc::downgrade(&executor.shared);
+  executor.run_until_idle();
+  SYSTEM_SENDS.set(Some(Vec::new()));
+  executor.watch_with(&user, &target, Message::new(RewatchOnDrop { shared: shared.clone(), target: target.clone() }));
+  executor.unwatch(&user, &target);
+  executor.run_until_idle();
+
+  let sends = SYSTEM_SENDS.take().unwrap();
+  assert!(matches!(&sends[..], [
+    (first, SystemMessage::Watch { .. }),
+    (second, SystemMessage::Unwatch { .. }),
+    (third, SystemMessage::Watch { .. }),
+  ] if first == &target && second == &target && third == &target));
+  assert!(executor.is_watching(&user, &target));
+  executor.unwatch(&user, &target);
+  executor.run_until_idle();
+  assert!(registered_watchers(&executor, &target).is_empty());
+  drop(executor);
+  assert!(shared.upgrade().is_none());
+}
+
+#[test]
+fn user_guardian_watch_closes_on_every_down_path_and_refuses_drop_reentry() {
+  let exits: [fn(&Executor); 6] = [
+    |executor| executor.stop_user_guardian(),
+    |executor| executor.mark_guardian_down(&executor.user_guardian),
+    |executor| executor.mark_guardian_down(&executor.root_guardian),
+    |executor| executor.terminate_system(),
+    |executor| {
+      executor.inner.with(|state| state.termination_order = TerminationOrder::SystemFirst);
+      executor.terminate_system();
+    },
+    |executor| {
+      executor.fatal.store(true, Ordering::Release);
+      executor.stop_all();
+    },
+  ];
+  for exit in exits {
+    let executor = death_watch_executor();
+    let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let pending = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let user = executor.user_guardian.clone();
+    executor.run_until_idle();
+    executor.watch_with(
+      &user,
+      &target,
+      Message::new(RewatchOnDrop { shared: Arc::downgrade(&executor.shared), target: target.clone() }),
+    );
+    executor.watch(&user, &pending);
+    executor.run_until_idle();
+    let queued = executor.prepare_user_guardian_watch_delivery(Terminated::new(pending.clone(), true, false)).unwrap();
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    exit(&executor);
+    let sends = SYSTEM_SENDS.take().unwrap();
+    let unwatch_count = sends
+      .iter()
+      .filter(|(recipient, message)| {
+        recipient == &target && matches!(message, SystemMessage::Unwatch { watcher, .. } if watcher == &user)
+      })
+      .count();
+    assert_eq!(unwatch_count, 1);
+    assert!(executor.guardian_is_down(&user));
+    assert!(!executor.is_watching(&user, &target));
+    assert!(executor.inner.with(|s| s.user_guardian_pending_watches.is_empty()));
+    executor.receive_user_guardian_watch_delivery(&queued, pending);
+    executor.run_until_idle();
+    if !executor.is_actor_terminated(&target) {
+      assert!(registered_watchers(&executor, &target).is_empty());
+    }
+  }
+}

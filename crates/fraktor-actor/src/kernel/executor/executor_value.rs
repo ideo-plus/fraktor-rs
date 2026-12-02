@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
 use crate::kernel::actor::check_max_delay;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorControl;
@@ -69,6 +70,7 @@ use crate::kernel::{
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary, ShardBoundary,
+    WatchKey,
   },
   message::{Envelope, Message},
   routing::{
@@ -886,6 +888,10 @@ struct ExecutorState {
   guardian_strategy: SupervisorStrategy,
   root_guardian_down: bool,
   user_guardian_down: bool,
+  user_guardian_pending_watches: BTreeMap<WatchKey, (u64, Option<Message>)>,
+  user_guardian_watch_serial: u64,
+  user_guardian_watch_commands: VecDeque<(ActorRef, SystemMessage)>,
+  draining_user_guardian_watch_commands: bool,
   /// The sender of the failure `/user` last decided for, which the
   /// guardian's child-terminated hook reports as its `sender()` while
   /// the child that failed is stopping (Pekko's `currentMessage`
@@ -1212,6 +1218,10 @@ impl Executor {
       guardian_strategy: SupervisorStrategy::default_strategy(),
       root_guardian_down: false,
       user_guardian_down: false,
+      user_guardian_pending_watches: BTreeMap::new(),
+      user_guardian_watch_serial: 0,
+      user_guardian_watch_commands: VecDeque::new(),
+      draining_user_guardian_watch_commands: false,
       user_guardian_last_sender: None,
       user_guardian_told: false,
       system_guardian_told: false,
@@ -1519,6 +1529,13 @@ impl SharedTables {
     existence_confirmed: bool,
     address_terminated: bool,
   ) {
+    if self.is_user_guardian(target) {
+      let notice = Terminated::new(actor.clone(), existence_confirmed, address_terminated);
+      if let Some(delivery) = self.prepare_user_guardian_watch_delivery(notice) {
+        self.post_user_guardian_watch_delivery(delivery);
+      }
+      return;
+    }
     let (through_function_table, registration) = self.inner.with(|s| {
       let through_function_table =
         s.function_watching.iter().any(|(held, watched)| held == target && Self::same_watch_target(watched, actor));
@@ -1539,6 +1556,152 @@ impl SharedTables {
       .message
       .unwrap_or_else(|| Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)));
     target.send_message(message, actor.clone());
+  }
+
+  /// Identifies the /user handle by its identity and delivery endpoint.
+  pub(crate) fn is_user_guardian(&self, actor: &ActorRef) -> bool {
+    Self::same_watch_target(actor, &self.user_guardian)
+  }
+
+  /// Holds the watch beyond this invocation of the guardian's hook.
+  pub(crate) fn watch_as_user_guardian(&self, target: &ActorRef, mut message: Option<Message>) {
+    if self.is_user_guardian(target) {
+      return;
+    }
+    let conflict = self.inner.with(|s| {
+      if s.user_guardian_down {
+        return false;
+      }
+      if let Some(previous) = s
+        .non_cell_watching
+        .iter()
+        .find(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target))
+      {
+        let payload_type = |value: &Message| value.payload_type_id();
+        return previous.message.as_ref().map(payload_type) != message.as_ref().map(payload_type);
+      }
+      let watcher = self.user_guardian.clone();
+      s.non_cell_watching.push(NonCellWatch {
+        watcher: watcher.clone(),
+        watchee: target.clone(),
+        message: message.take(),
+      });
+      s.user_guardian_watch_commands
+        .push_back((target.clone(), SystemMessage::Watch { watchee: target.clone(), watcher }));
+      false
+    });
+    assert!(
+      !conflict,
+      "watching {} with a different termination message is not allowed; unwatch it first",
+      target.path()
+    );
+    self.drain_user_guardian_watch_commands();
+  }
+
+  fn unwatch_as_user_guardian(&self, target: &ActorRef) {
+    let detached = self.inner.with(|s| {
+      let pending = s.user_guardian_pending_watches.remove(&target.watch_key());
+      let position = s
+        .non_cell_watching
+        .iter()
+        .position(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target));
+      let registration = position.map(|index| s.non_cell_watching.remove(index));
+      if registration.is_some() {
+        self.queue_user_guardian_unwatch(s, target);
+      }
+      (pending, registration)
+    });
+    drop(detached);
+    self.drain_user_guardian_watch_commands();
+  }
+
+  fn queue_user_guardian_unwatch(&self, state: &mut ExecutorState, watchee: &ActorRef) {
+    state.user_guardian_watch_commands.push_back((
+      watchee.clone(),
+      SystemMessage::Unwatch { watchee: watchee.clone(), watcher: self.user_guardian.clone() },
+    ));
+  }
+
+  /// Serializes the target-side sends even when a removed custom value or an
+  /// immediate DWN reenters the guardian's DeathWatch path.
+  fn drain_user_guardian_watch_commands(&self) {
+    let already_draining = self.inner.with(|s| core::mem::replace(&mut s.draining_user_guardian_watch_commands, true));
+    if already_draining {
+      return;
+    }
+    while let Some((target, message)) = self.inner.with(|s| {
+      let next = s.user_guardian_watch_commands.pop_front();
+      if next.is_none() {
+        s.draining_user_guardian_watch_commands = false;
+      }
+      next
+    }) {
+      self.send_system_message(&target, message);
+    }
+  }
+
+  fn prepare_user_guardian_watch_delivery(&self, notice: Terminated) -> Option<UserGuardianWatchDelivery> {
+    let target = notice.target();
+    let key = target.watch_key();
+    let (serial, detached) = self.inner.with(|s| {
+      if s.user_guardian_down {
+        return (None, None);
+      }
+      let position = s
+        .non_cell_watching
+        .iter()
+        .position(|entry| self.is_user_guardian(&entry.watcher) && Self::same_watch_target(&entry.watchee, target));
+      let Some(mut registration) = position.map(|index| s.non_cell_watching.remove(index)) else {
+        return (None, None);
+      };
+      let entry = s.user_guardian_pending_watches.entry(key);
+      let alloc::collections::btree_map::Entry::Vacant(entry) = entry else {
+        return (None, Some(registration));
+      };
+      s.user_guardian_watch_serial += 1;
+      let serial = s.user_guardian_watch_serial;
+      entry.insert((serial, registration.message.take()));
+      (Some(serial), Some(registration))
+    });
+    drop(detached);
+    serial.map(|serial| UserGuardianWatchDelivery { notice, serial })
+  }
+
+  fn post_user_guardian_watch_delivery(&self, delivery: UserGuardianWatchDelivery) {
+    let sender = delivery.notice.target().clone();
+    self.user_guardian.send_message(Message::new(delivery), sender);
+  }
+
+  fn receive_user_guardian_watch_delivery(&self, delivery: &UserGuardianWatchDelivery, sender: ActorRef) {
+    let key = delivery.notice.target().watch_key();
+    let pending = self.inner.with(|s| {
+      let serial_matches =
+        s.user_guardian_pending_watches.get(&key).is_some_and(|(serial, _)| *serial == delivery.serial);
+      if serial_matches {
+        s.user_guardian_pending_watches.remove(&key)
+      } else {
+        None
+      }
+    });
+    match pending {
+      | Some((_, Some(custom))) => self.publish_unhandled(custom, sender, self.user_guardian.clone()),
+      | Some((_, None)) => self.guardian_stopped(&self.user_guardian),
+      | None => {},
+    }
+  }
+
+  /// Closes the outgoing watches without removing any watcher of /user.
+  fn close_user_guardian_watch(&self) {
+    let detached = self.inner.with(|s| {
+      s.user_guardian_down = true;
+      let watches: Vec<_> = s.non_cell_watching.extract_if(.., |entry| self.is_user_guardian(&entry.watcher)).collect();
+      for watch in &watches {
+        self.queue_user_guardian_unwatch(s, &watch.watchee);
+      }
+      (watches, core::mem::take(&mut s.user_guardian_pending_watches))
+    });
+    drop(detached);
+    self.drain_user_guardian_watch_commands();
   }
 
   /// Installs the trampoline the dead letter routing rules publish
@@ -2690,12 +2853,12 @@ impl SharedTables {
         return true;
       }
       s.user_guardian_stopping = true;
-      s.user_guardian_down = true;
       false
     });
     if already {
       return;
     }
+    self.close_user_guardian_watch();
     let actors = self.top_level_actors();
     if actors.is_empty() {
       self.reserve_termination();
@@ -2741,16 +2904,17 @@ impl SharedTables {
       if guardian == &self.root_guardian {
         s.root_guardian_down = true;
         s.system_guardian_down = true;
-        s.user_guardian_down = true;
         core::mem::take(&mut s.termination_hooks)
       } else if guardian == &self.system_guardian {
         s.system_guardian_down = true;
         core::mem::take(&mut s.termination_hooks)
       } else {
-        s.user_guardian_down = true;
         Vec::new()
       }
     });
+    if guardian == &self.root_guardian || self.is_user_guardian(guardian) {
+      self.close_user_guardian_watch();
+    }
     if !abandoned_hooks.is_empty() {
       let system = self.system_guardian.clone();
       for hook in &abandoned_hooks {
@@ -2891,6 +3055,12 @@ impl SharedTables {
   /// phases: hooks register while the user guardian runs, and the
   /// guardian waits for them while terminating.
   fn handle_guardian_message(&self, guardian: &ActorRef, message: Message, sender: ActorRef) -> bool {
+    if let Some(delivery) =
+      message.downcast_ref::<UserGuardianWatchDelivery>().filter(|_| self.is_user_guardian(guardian))
+    {
+      self.receive_user_guardian_watch_delivery(delivery, sender);
+      return true;
+    }
     if self.guardian_is_down(guardian) {
       self.route_undeliverable(message, sender, guardian.clone());
       return true;
@@ -4377,13 +4547,17 @@ impl SharedTables {
     // before the watchers are told of the end, as `finishTerminate` orders
     // the parent's `ChildTerminated` before `tellWatchersWeDied`.
     if under_user_guardian {
+      let delivery = self.prepare_user_guardian_watch_delivery(Terminated::new(target.clone(), true, false));
       self.run_user_guardian_child_terminated_hook(&target);
+      if let Some(delivery) = delivery {
+        self.post_user_guardian_watch_delivery(delivery);
+      }
     }
     #[cfg(feature = "test-support")]
     if let Some(handle) = cell.handle() {
       handle.mark_terminated();
     }
-    self.tell_watchers_we_died(cell, parent_notified_via_dwn);
+    self.tell_watchers_we_died(cell, parent_notified_via_dwn, under_user_guardian);
     self.unwatch_watched_actors(cell);
     self.run_termination_callbacks(&target);
     self.flush_deferred_replies(cell);
@@ -5052,6 +5226,10 @@ impl SharedTables {
   }
 
   fn add_external_watch(&self, watcher: &ActorRef, target: &ActorRef, message: Option<Message>) {
+    if self.is_user_guardian(watcher) {
+      self.watch_as_user_guardian(target, message);
+      return;
+    }
     if watcher == target {
       return;
     }
@@ -5190,7 +5368,6 @@ impl SharedTables {
 
   /// Returns whether `watcher` watches `target`, reading the watcher's own
   /// `watching` table.
-  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn is_watching(&self, watcher: &ActorRef, target: &ActorRef) -> bool {
     if let Some(watching) = watcher
       .mailbox_endpoint()
@@ -5207,6 +5384,10 @@ impl SharedTables {
 
   /// Stops `watcher` from receiving the notice of `target`.
   pub(crate) fn unwatch(&self, watcher: &ActorRef, target: &ActorRef) {
+    if self.is_user_guardian(watcher) {
+      self.unwatch_as_user_guardian(target);
+      return;
+    }
     if self.is_local(watcher) {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
@@ -5792,7 +5973,7 @@ impl SharedTables {
         self.drive_branch(&system);
         self.tell_guardian(&system);
         self.deliver_pending_notices();
-        self.inner.with(|s| s.user_guardian_down = true);
+        self.close_user_guardian_watch();
         let user = self.user_guardian.clone();
         self.drive_branch(&user);
         self.tell_guardian(&user);
@@ -5806,7 +5987,7 @@ impl SharedTables {
         fatal.disarm();
         return;
       }
-      self.inner.with(|s| s.user_guardian_down = true);
+      self.close_user_guardian_watch();
       let user = self.user_guardian.clone();
       self.drive_branch(&user);
       self.tell_guardian(&user);
@@ -5953,6 +6134,7 @@ impl SharedTables {
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
+    self.close_user_guardian_watch();
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries) = self.inner.with(|s| {
       s.terminating_system = false;
       let pending = s.system_termination_callbacks.close_and_take();
@@ -7149,12 +7331,12 @@ impl SharedTables {
   }
 
   /// Tells the watchers of the stopping `cell` that it died.
-  fn tell_watchers_we_died(&self, cell: &mut ActorCell, parent_notified_via_dwn: bool) {
+  fn tell_watchers_we_died(&self, cell: &mut ActorCell, parent_notified_via_dwn: bool, user_parent_notified: bool) {
     let target = cell.self_ref();
     let told = self.notify_function_watchers(&target, true, false);
     let parent = if parent_notified_via_dwn { cell.parent() } else { None };
     for watcher in cell.death_watch_mut().take_watchers() {
-      if parent.as_ref() == Some(&watcher) {
+      if parent.as_ref() == Some(&watcher) || (user_parent_notified && self.is_user_guardian(&watcher)) {
         continue;
       }
       if told.contains(&watcher) {

@@ -1,4 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
 
 use std::sync::{Arc, Mutex};
 
@@ -30,9 +44,8 @@ impl Actor for Child {
   }
 
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    match message.downcast_ref::<&str>() {
-      | Some(&"ping") => record(&self.trace, format!("ping {}", context.self_ref().path())),
-      | _ => {},
+    if message == "ping" {
+      record(&self.trace, format!("ping {}", context.self_ref().path()));
     }
   }
 
@@ -46,8 +59,8 @@ fn child_props(trace: &Trace) -> Props {
 }
 struct Observer {
   target: ActorRef,
-  user:   ActorRef,
-  trace:  Trace,
+  user: ActorRef,
+  trace: Trace,
   notice: Option<Terminated>,
 }
 impl Actor for Observer {
@@ -114,8 +127,8 @@ fn watch_probe(unwatch: bool) {
       &system_guardian,
       Props::new(move || Observer {
         target: held_c.clone(),
-        user:   user_guardian.clone(),
-        trace:  held_trace.clone(),
+        user: user_guardian.clone(),
+        trace: held_trace.clone(),
         notice: None,
       }),
       Some("notice-observer"),
