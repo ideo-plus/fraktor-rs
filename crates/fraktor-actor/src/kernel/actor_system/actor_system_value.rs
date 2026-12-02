@@ -248,6 +248,7 @@ impl ActorSystem {
   /// turns its catching off; the counterpart of
   /// `jvm-exit-on-fatal-error` is still missing.
   #[cfg(feature = "test-support")]
+  #[doc(hidden)]
   pub fn without_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
     let system = Self::new(name, boundary);
     Executor::lend(&system.executor, |executor| executor.clear_failure_catcher());
@@ -660,6 +661,7 @@ impl ActorSystem {
   /// Test-only view of the classification, mirroring the `private[pekko]`
   /// `ReceiveTimeoutCompat`. Not a public API promise.
   #[cfg(feature = "test-support")]
+  #[doc(hidden)]
   pub fn is_not_influence_receive_timeout(&self, message: &crate::kernel::message::Message) -> bool {
     Executor::lend(&self.executor, |executor| executor.is_not_influence_receive_timeout(message))
   }

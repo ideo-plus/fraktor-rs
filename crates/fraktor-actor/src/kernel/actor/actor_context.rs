@@ -37,7 +37,6 @@ use crate::kernel::actor::Terminated;
 use crate::kernel::actor::TimerScheduler;
 use crate::kernel::actor::TimerSchedulerImpl;
 use crate::kernel::actor_ref::ActorRef;
-#[cfg(feature = "test-support")]
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
@@ -146,10 +145,14 @@ impl<'a> ActorContext<'a> {
 
   /// Returns the system this actor runs in, as a non-owning handle.
   ///
-  /// Mirrors `ActorContext.system`. An actor that builds a
-  /// `TestActorRef` while it runs hands the handle to that reference,
-  /// which a test reads from its own thread afterwards.
-  #[cfg(feature = "test-support")]
+  /// Mirrors `ActorContext.system`, which Pekko keeps available to every
+  /// actor whatever test kit the build depends on. An actor may read the
+  /// system's dead letters or resolve a path through the handle, or hand it
+  /// to a `TestActorRef` that a test reads from its own thread afterwards.
+  ///
+  /// The context itself is lent for one `receive` call, so unlike Pekko's
+  /// thread-safe `ActorContext.system`, the handle is taken on the actor's
+  /// thread. The handle it returns is `Send + Sync` and may be kept.
   pub fn system(&self) -> WeakActorSystem {
     self.shared.weak_system()
   }
@@ -157,6 +160,7 @@ impl<'a> ActorContext<'a> {
   /// Resolves `path` to a handle, as the system's own resolution
   /// does, reached from inside an actor that is running in the system.
   #[cfg(feature = "test-support")]
+  #[doc(hidden)]
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
     self.shared.resolve_actor_ref(path)
   }
@@ -179,6 +183,7 @@ impl<'a> ActorContext<'a> {
   ///
   /// Panics when the supervisor is an actor that has not started yet.
   #[cfg(feature = "test-support")]
+  #[doc(hidden)]
   pub fn try_spawn_test_actor(
     &mut self,
     supervisor: Option<&ActorRef>,

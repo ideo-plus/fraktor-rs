@@ -77,6 +77,7 @@ mod terminated;
 mod termination_hook;
 mod termination_hook_done;
 #[cfg(feature = "test-support")]
+#[doc(hidden)]
 pub mod test_support;
 mod timer_entry;
 mod timer_mode;
