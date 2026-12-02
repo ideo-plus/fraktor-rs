@@ -24,13 +24,14 @@
 //! contract (`on`, `hasOwner`, `acting`, `actingFrom`, `onAtLock`), not
 //! multi-thread S5 contention.
 
-use alloc::sync::Arc;
-
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::Switch;
-use crate::kernel::tests::{pick_bool, run_mbt};
+use crate::kernel::{
+  sync::Arc,
+  tests::{pick_bool, run_mbt},
+};
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct SwitchState {
