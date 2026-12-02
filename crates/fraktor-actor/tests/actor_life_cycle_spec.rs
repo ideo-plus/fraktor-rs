@@ -157,7 +157,7 @@ impl Actor for RestartReportingActor {
     self.inner.post_stop();
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     self.inner.report("preRestart");
   }
 

@@ -98,8 +98,10 @@ pub trait Actor: Send {
   /// unwatching is what keeps the old children's `Terminated` notices from
   /// reaching the restarted instance. The `reason` is
   /// the cause of the failure that triggered the restart, given as the port's
-  /// error event, which an actor can downcast when it needs the cause.
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  /// error event, which an actor can downcast when it needs the cause. The
+  /// `message` is the message whose handling failed, or `None` when no
+  /// message is at fault, as in Pekko's `preRestart(reason, message: Option[Any])`.
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     for child in context.children_snapshot() {
       context.unwatch(&child);
       context.stop(&child);

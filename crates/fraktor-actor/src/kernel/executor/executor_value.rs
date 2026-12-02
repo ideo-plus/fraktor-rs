@@ -448,7 +448,13 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
   /// Restart must not run the default `post_stop`, which would unsubscribe
   /// the listener, so both restart hooks are empty as in Pekko
   /// (`DeadLetterListener.scala:62-67`).
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {}
 
@@ -507,7 +513,13 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
     context.unhandled(message);
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
 /// Builds the Stage 1 [`RoutingLogic`] for pool kinds implemented so far.
@@ -4820,10 +4832,7 @@ impl SharedTables {
     if message.is::<Kill>() {
       let key = cell.key();
       let timeout_before = self.receive_timeout_before(key, true);
-      cell.set_failed_message(Some(FailedMessage {
-        sender: sender.clone(),
-        message_type: core::any::type_name::<Kill>(),
-      }));
+      cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message }));
       let failure = Failure {
         child: cell.self_ref(),
         kind: FailureKind::Killed,
@@ -4857,7 +4866,7 @@ impl SharedTables {
       s.running.push(key);
       s.catcher.clone()
     });
-    let message_type = message.payload_type_name();
+    let failed_payload = message.clone();
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
       // Pekko's `autoReceiveMessage` answers `Identify` before the
       // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
@@ -4886,7 +4895,7 @@ impl SharedTables {
     match outcome {
       | RunOutcome::Completed => Next::Continue,
       | RunOutcome::Failed { message, cause_type } => {
-        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message_type }));
+        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message: failed_payload }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if cell.has_deferred_replies() {
@@ -5603,7 +5612,7 @@ impl SharedTables {
     let self_ref = cell.self_ref();
     cell.set_failed_message(Some(FailedMessage {
       sender: failure.child.clone(),
-      message_type: core::any::type_name::<Failure>(),
+      message: Message::new(failure.clone()),
     }));
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
@@ -6071,14 +6080,17 @@ impl SharedTables {
     let mut local = cell.take_local_state();
     self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
+    let failed_message = cell.failed_message();
     let pre_restart_failed = if cell.is_failed_fatally() {
       RunOutcome::Completed
     } else {
       let mut context = ActorContext::new(&target, hook_sender, self, &mut old_stack, &mut local);
       match catcher {
-        | Some(catcher) => catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref())),
+        | Some(catcher) => {
+          catcher.run(&mut || cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref()))
+        },
         | None => {
-          cell.pre_restart(&mut context, reason_box.as_ref());
+          cell.pre_restart(&mut context, reason_box.as_ref(), failed_message.as_ref());
           RunOutcome::Completed
         },
       }
