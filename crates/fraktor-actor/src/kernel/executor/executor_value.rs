@@ -3087,11 +3087,9 @@ impl SharedTables {
       self.guardian_stopped(guardian);
       return true;
     }
-    if let Some(stop_child) = message.downcast_ref::<StopChild>() {
-      if guardian == &self.user_guardian || guardian == &self.system_guardian {
-        self.stop_from_context(guardian, &stop_child.child);
-        return true;
-      }
+    if let Some(stop_child) = message.downcast_ref::<StopChild>().filter(|_| guardian == &self.user_guardian) {
+      self.stop_from_context(guardian, &stop_child.child);
+      return true;
     }
     if let Some(identify) = message.downcast_ref::<Identify>() {
       let mut identity =
@@ -3126,6 +3124,10 @@ impl SharedTables {
     let phase = self.inner.with(|s| s.system_guardian_phase);
     match phase {
       | SystemGuardianPhase::Active => {
+        if let Some(stop_child) = message.downcast_ref::<StopChild>() {
+          self.stop_from_context(&self.system_guardian, &stop_child.child);
+          return true;
+        }
         if message.is::<RegisterTerminationHook>() {
           if sender.is_dead_letters() {
             return false;
@@ -4499,11 +4501,11 @@ impl SharedTables {
   /// Mirrors `ActorSystem.scala:970-979`: a top-level child (`/user/*` or
   /// `/system/*`) is stopped by its guardian, which takes a [`StopChild`] as
   /// an ordinary message, so a message the child already holds runs first and
-  /// a guardian that has stopped answers with a `DeadLetter` instead. Every
-  /// other target, the guardians themselves included, gets `Terminate`
-  /// directly, as `case _` does. A `/system/<name>` function reference has no
-  /// mailbox and is closed here and now, as `stop` does, because fraktor has
-  /// no counterpart of that cell.
+  /// a guardian that has stopped answers with a `DeadLetter` instead. While
+  /// the system guardian waits for termination hooks, it leaves `StopChild`
+  /// unhandled. Every other target, the guardians themselves included, gets
+  /// `Terminate` directly, as `case _` does. A `/system/<name>` function
+  /// reference has no mailbox and is closed here and now, as `stop` does.
   pub(crate) fn stop_from_system(&self, target: &ActorRef) {
     if self.inner.with(|s| s.function_refs.contains(target)) {
       self.stop(target);

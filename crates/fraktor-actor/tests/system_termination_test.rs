@@ -780,6 +780,32 @@ fn subscribe_dead_letters(system: &mut ActorSystem, outside: &mut ActorSystem) -
   recorded
 }
 
+fn guardian_dead_letter_count(letters: &DeadLetters, sender: &ActorRef, guardian: &ActorRef) -> usize {
+  letters.lock().expect("dead letters").iter().filter(|(from, to, _)| from == sender && to == guardian).count()
+}
+
+fn subscribe_guardian_unhandled(
+  system: &ActorSystem,
+  outside: &mut ActorSystem,
+  guardian: &ActorRef,
+) -> Arc<AtomicUsize> {
+  let unhandled = Arc::new(AtomicUsize::new(0));
+  let listener = outside.function_ref("unhandled", {
+    let unhandled = unhandled.clone();
+    let sender = system.dead_letters();
+    let guardian = guardian.clone();
+    move |_: &ActorRef, message: Message| {
+      if let Some(event) = message.downcast_ref::<UnhandledMessage>() {
+        if event.sender() == &sender && event.recipient() == &guardian {
+          unhandled.fetch_add(1, Ordering::SeqCst);
+        }
+      }
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>()).expect("subscribe unhandled");
+  unhandled
+}
+
 // R1: `ActorSystem::stop` on a `/user/*` top-level actor sends `StopChild` to
 // `/user` instead of enqueuing `Terminate` directly on the actor, so a normal
 // message queued on the actor before `stop` is processed on the first `run_one`.
@@ -924,6 +950,37 @@ fn system_stop_top_level_user_actor_after_guardian_down_dead_letters_stop_child(
     1,
     "expected 1 DeadLetter(StopChild) to user_guardian from dead_letters, got: {guardian_dead_letters:?}"
   );
+}
+
+#[test]
+fn system_and_weak_stop_dead_letter_stop_child_when_system_guardian_is_down() {
+  let log = Log::default();
+  let mut system = new_system("StopChildSystemDown");
+  let mut outside = new_system("StopChildSystemDownOutside");
+  let guardian = system_guardian(&system);
+  let sender = system.dead_letters();
+  let dead_letters = subscribe_dead_letters(&mut system, &mut outside);
+  let unhandled = subscribe_guardian_unhandled(&system, &mut outside, &guardian);
+  let actor = start_below(&system, &guardian, "child", &log);
+  let weak = system.downgrade();
+  let counts = || (guardian_dead_letter_count(&dead_letters, &sender, &guardian), unhandled.load(Ordering::SeqCst));
+  system.run_until_idle();
+
+  system.stop(&actor);
+  system.stop(&guardian);
+  assert!(!system.is_terminated());
+  assert_eq!(counts(), (0, 0), "the first StopChild is still queued");
+
+  system.run_until_idle();
+  assert!(system.is_terminated());
+  assert_eq!(counts(), (1, 0), "delivery to the down guardian publishes one DeadLetter");
+
+  system.stop(&actor);
+  assert_eq!(counts(), (2, 0), "ActorSystem::stop publishes one DeadLetter before polling");
+  weak.stop(&actor);
+  assert_eq!(counts(), (3, 0), "WeakActorSystem::stop publishes one DeadLetter before polling");
+  system.run_until_idle();
+  assert_eq!(counts(), (3, 0));
 }
 
 // R4 (GREEN guard): Non-top-level child `/user/parent/child` bypasses
@@ -1176,6 +1233,60 @@ fn system_guardian_waits_for_termination_hook_done_before_stopping_system_branch
       "terminated:root",
     ]
   );
+}
+
+#[test]
+fn system_and_weak_stop_leave_system_children_alive_while_waiting_for_a_hook() {
+  let log = Log::default();
+  let mut system = new_system("StopChildDuringHook");
+  let guardian = system_guardian(&system);
+  let holder = system_function_ref(&mut system, &log);
+  let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+  let direct = start_below(&system, &guardian, "direct", &log);
+  let weak = start_below(&system, &guardian, "weak", &log);
+  let mut outside = new_system("StopChildDuringHookOutside");
+  let dead_letters = subscribe_dead_letters(&mut system, &mut outside);
+  let unhandled = subscribe_guardian_unhandled(&system, &mut outside, &guardian);
+  system.run_until_idle();
+
+  system.terminate();
+
+  assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
+  assert!(hook.sender_was_system_guardian.load(Ordering::SeqCst));
+  assert!(!system.is_terminated());
+  assert_eq!(log.entries(), ["hook:received:hook"]);
+  assert_eq!(unhandled.load(Ordering::SeqCst), 0);
+
+  system.stop(&direct);
+  system.run_until_idle();
+  let after_direct =
+    (guardian_dead_letter_count(&dead_letters, &system.dead_letters(), &guardian), unhandled.load(Ordering::SeqCst));
+
+  system.downgrade().stop(&weak);
+  system.run_until_idle();
+
+  assert_eq!(
+    (system.is_actor_terminated(&direct), system.is_actor_terminated(&weak)),
+    (false, false),
+    "both children stay alive until the hook answers"
+  );
+  assert!(!system.is_terminated());
+  assert_eq!(log.entries(), ["hook:received:hook"]);
+  assert_eq!(after_direct, (0, 1));
+  assert_eq!(unhandled.load(Ordering::SeqCst), 2);
+  assert_eq!(guardian_dead_letter_count(&dead_letters, &system.dead_letters(), &guardian), 0);
+
+  hook.actor.tell("flush_done", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert!(system.is_actor_terminated(&direct));
+  assert!(system.is_actor_terminated(&weak));
+  let entries = log.entries();
+  assert_eq!(entries[1], "hook:done");
+  for stopped in ["post_stop:direct", "post_stop:weak"] {
+    assert_eq!(entries.iter().filter(|entry| entry.as_str() == stopped).count(), 1);
+  }
 }
 
 #[test]

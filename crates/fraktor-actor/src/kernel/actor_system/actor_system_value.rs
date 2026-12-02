@@ -513,8 +513,9 @@ impl ActorSystem {
   /// `/system/*`) is stopped by its guardian, which takes a `StopChild` as an
   /// ordinary message (`ActorSystem.scala:970-979`), so the message the child
   /// already holds runs first and a guardian that has stopped reports the
-  /// stop as a `DeadLetter`. Every other target gets `Terminate` directly, and
-  /// a `/system/<name>` function reference closes at once.
+  /// stop as a `DeadLetter`. The system guardian leaves `StopChild` unhandled
+  /// while it waits for termination hooks. Every other target gets `Terminate`
+  /// directly, and a `/system/<name>` function reference closes at once.
   pub fn stop(&mut self, target: &ActorRef) {
     Executor::lend(&self.executor, |executor| executor.stop_from_system(target));
   }
