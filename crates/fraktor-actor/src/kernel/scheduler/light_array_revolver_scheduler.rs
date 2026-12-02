@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Hashed-wheel [`Scheduler`](super::Scheduler) implementation mirroring
+//! Apache Pekko's `LightArrayRevolverScheduler`.
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use core::time::Duration;
+use portable_atomic::{AtomicBool, AtomicI64, Ordering};
+use spin::Mutex;
+
+use super::wheel_state::WheelState;
+use super::{
+  round_up, AtomicCancellable, Cancellable, NotCancellable, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
+  TaskHolder, TickOutcome,
+};
+use crate::kernel::actor::{check_max_delay, SchedulerSettings};
+use crate::kernel::supervision::{FailureCatcher, RunOutcome};
+use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::Clock;
+
+#[cfg(test)]
+#[path = "light_array_revolver_scheduler_test.rs"]
+mod tests;
+
+const SHUTDOWN_MESSAGE: &str = "cannot enqueue after timer shutdown";
+
+struct SchedulerInner {
+  tick_duration: Duration,
+  clock: Arc<dyn Clock>,
+  failure_catcher: Option<Arc<dyn FailureCatcher>>,
+  stopped: AtomicBool,
+  queue: Mutex<VecDeque<Arc<TaskHolder>>>,
+  wheel: Mutex<WheelState>,
+}
+
+impl SchedulerInner {
+  fn new(
+    settings: SchedulerSettings,
+    clock: Arc<dyn Clock>,
+    start_tick: i32,
+    failure_catcher: Option<Arc<dyn FailureCatcher>>,
+  ) -> Self {
+    let tick_duration = settings.tick_duration();
+    let tick_nanos = i64::try_from(tick_duration.as_nanos()).expect("tick_duration fits in i64 nanos");
+    let wheel_size = settings.ticks_per_wheel() as usize;
+    let start_nanos = clock.monotonic().as_nanos() as i64;
+    Self {
+      tick_duration,
+      clock,
+      failure_catcher,
+      stopped: AtomicBool::new(false),
+      queue: Mutex::new(VecDeque::new()),
+      wheel: Mutex::new(WheelState::new(wheel_size, tick_nanos, start_nanos, start_tick)),
+    }
+  }
+
+  fn clock_nanos(&self) -> i64 {
+    self.clock.monotonic().as_nanos() as i64
+  }
+
+  fn is_closed(&self) -> bool {
+    self.stopped.load(Ordering::Acquire)
+  }
+
+  fn check_period(period: Duration) -> Result<(), ScheduleError> {
+    if period.is_zero() {
+      return Err(ScheduleError::InvalidPeriod(alloc::format!(
+        "Task scheduled with [{}] seconds delay, which means creating an infinite loop. \
+         The expected delay must be greater than 0.",
+        period.as_secs()
+      )));
+    }
+    Ok(())
+  }
+
+  fn run_with_catcher(&self, task: &Arc<dyn SchedulerTask>, executor: &Arc<dyn TaskExecutor>) -> bool {
+    if let Some(ref catcher) = self.failure_catcher {
+      match catcher.run(&mut || task.run()) {
+        | RunOutcome::Completed => false,
+        | RunOutcome::Failed { message, .. } => {
+          executor.report_failure(&message);
+          true
+        },
+      }
+    } else {
+      task.run();
+      false
+    }
+  }
+
+  fn schedule_raw(
+    &self,
+    delay: Duration,
+    task: Arc<dyn SchedulerTask>,
+    executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    if delay.is_zero() {
+      if self.is_closed() {
+        return Err(ScheduleError::SchedulerShutDown(String::from(SHUTDOWN_MESSAGE)));
+      }
+      executor.execute(Box::new(move || {
+        task.run();
+      }));
+      return Ok(Arc::new(NotCancellable::new()));
+    }
+    if self.is_closed() {
+      return Err(ScheduleError::SchedulerShutDown(String::from(SHUTDOWN_MESSAGE)));
+    }
+
+    check_max_delay(self.tick_duration, delay).map_err(ScheduleError::DelayTooLong)?;
+    let ticks = (delay.as_nanos() / self.tick_duration.as_nanos()) as i32;
+    let holder = Arc::new(TaskHolder::new(task, ticks, executor));
+    self.queue.lock().push_back(Arc::clone(&holder));
+
+    if self.is_closed() && holder.cancel() {
+      return Err(ScheduleError::SchedulerShutDown(String::from(SHUTDOWN_MESSAGE)));
+    }
+    Ok(holder)
+  }
+
+  #[cfg_attr(not(test), allow(dead_code))] // Consumed by RevolverSchedulerDriver in Slice C.
+  fn next_tick(&self) -> TickOutcome {
+    if self.is_closed() {
+      return TickOutcome::Stopped;
+    }
+    let now_nanos = self.clock_nanos();
+    let (sleep_nanos, tasks_to_run) = {
+      let mut wheel = self.wheel.lock();
+      let sleep_time = wheel.sleep_time_nanos(now_nanos);
+      if sleep_time > 0 {
+        let immediate = {
+          let mut queue = self.queue.lock();
+          wheel.ingest_queue(&mut queue, now_nanos)
+        };
+        (Some(sleep_time), immediate)
+      } else {
+        let due = wheel.advance_bucket();
+        (None, due)
+      }
+    };
+
+    for holder in tasks_to_run {
+      holder.execute_task();
+    }
+
+    if self.is_closed() {
+      return TickOutcome::Stopped;
+    }
+
+    match sleep_nanos {
+      | Some(nanos) => TickOutcome::Sleep(Duration::from_nanos(nanos as u64)),
+      | None => TickOutcome::Advanced,
+    }
+  }
+
+  fn close(&self) {
+    if self.stopped.swap(true, Ordering::AcqRel) {
+      return;
+    }
+    let drained = {
+      let mut wheel = self.wheel.lock();
+      let mut queue = self.queue.lock();
+      wheel.clear_all(&mut queue)
+    };
+    for holder in drained {
+      if holder.runs_on_close() {
+        holder.run_on_close_with_catcher(self.failure_catcher.as_ref());
+      } else {
+        holder.discard();
+      }
+    }
+  }
+
+  fn discard_all(&self) {
+    let drained = {
+      let mut wheel = self.wheel.lock();
+      let mut queue = self.queue.lock();
+      wheel.clear_all(&mut queue)
+    };
+    for holder in drained {
+      holder.discard();
+    }
+  }
+}
+
+struct FixedDelayTask {
+  scheduler: Weak<SchedulerInner>,
+  delay: Duration,
+  task: Arc<dyn SchedulerTask>,
+  executor: Arc<dyn TaskExecutor>,
+  handle: Arc<AtomicCancellable>,
+}
+
+impl Clone for FixedDelayTask {
+  fn clone(&self) -> Self {
+    Self {
+      scheduler: self.scheduler.clone(),
+      delay: self.delay,
+      task: Arc::clone(&self.task),
+      executor: Arc::clone(&self.executor),
+      handle: Arc::clone(&self.handle),
+    }
+  }
+}
+
+impl SchedulerTask for FixedDelayTask {
+  fn run(&self) {
+    let Some(scheduler) = self.scheduler.upgrade() else {
+      return;
+    };
+    let aborted = scheduler.run_with_catcher(&self.task, &self.executor);
+    if !aborted && !self.handle.is_cancelled() {
+      let next_delay = round_up(self.delay, scheduler.tick_duration);
+      let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
+      if let Ok(next_cancellable) = scheduler.schedule_raw(next_delay, next_task, Arc::clone(&self.executor)) {
+        self.handle.swap(next_cancellable);
+      }
+    }
+  }
+
+  fn cancelled(&self) {
+    self.task.cancelled();
+  }
+
+  fn runs_on_close(&self) -> bool {
+    self.task.runs_on_close()
+  }
+}
+
+struct FixedRateTask {
+  scheduler: Weak<SchedulerInner>,
+  interval_nanos: i64,
+  next_run_nanos: Arc<AtomicI64>,
+  task: Arc<dyn SchedulerTask>,
+  executor: Arc<dyn TaskExecutor>,
+  handle: Arc<AtomicCancellable>,
+}
+
+impl Clone for FixedRateTask {
+  fn clone(&self) -> Self {
+    Self {
+      scheduler: self.scheduler.clone(),
+      interval_nanos: self.interval_nanos,
+      next_run_nanos: Arc::clone(&self.next_run_nanos),
+      task: Arc::clone(&self.task),
+      executor: Arc::clone(&self.executor),
+      handle: Arc::clone(&self.handle),
+    }
+  }
+}
+
+impl SchedulerTask for FixedRateTask {
+  fn run(&self) {
+    let Some(scheduler) = self.scheduler.upgrade() else {
+      return;
+    };
+    let aborted = scheduler.run_with_catcher(&self.task, &self.executor);
+    let prev_expected = self.next_run_nanos.fetch_add(self.interval_nanos, Ordering::AcqRel);
+    let drift_nanos = scheduler.clock_nanos().wrapping_sub(prev_expected);
+    if !aborted && !self.handle.is_cancelled() {
+      let next_delay_nanos = self.interval_nanos.saturating_sub(drift_nanos).max(1) as u64;
+      let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
+      if let Ok(next_cancellable) =
+        scheduler.schedule_raw(Duration::from_nanos(next_delay_nanos), next_task, Arc::clone(&self.executor))
+      {
+        self.handle.swap(next_cancellable);
+      }
+    }
+  }
+
+  fn cancelled(&self) {
+    self.task.cancelled();
+  }
+
+  fn runs_on_close(&self) -> bool {
+    self.task.runs_on_close()
+  }
+}
+
+/// Hashed-wheel [`Scheduler`] implementation driven by a monotonic [`Clock`].
+///
+/// Mirrors Apache Pekko's `LightArrayRevolverScheduler` in pure `no_std + alloc`
+/// code. One-shot and fixed-delay schedules round positive delays up to full
+/// multiples of `tick_duration` to prevent premature firing; fixed-rate
+/// schedules compensate for clock and execution drift without rounding up
+/// subsequent delays.
+pub struct LightArrayRevolverScheduler {
+  inner: Arc<SchedulerInner>,
+}
+
+impl LightArrayRevolverScheduler {
+  /// Creates a new revolving-wheel scheduler configured by `settings` and timed
+  /// by `clock`.
+  pub fn new(settings: SchedulerSettings, clock: Arc<dyn Clock>) -> Self {
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, 0, None)) }
+  }
+
+  /// Creates a new scheduler starting at an explicit `start_tick` for testing
+  /// 32-bit tick wrap-around.
+  #[cfg(any(test, feature = "test-support"))]
+  #[doc(hidden)]
+  pub fn with_start_tick(settings: SchedulerSettings, clock: Arc<dyn Clock>, start_tick: i32) -> Self {
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, None)) }
+  }
+
+  /// Attaches a [`FailureCatcher`] used to catch task failures and abort
+  /// repeating schedules on [`RunOutcome::Failed`].
+  #[cfg(any(test, feature = "test-support"))]
+  #[doc(hidden)]
+  pub fn with_failure_catcher(self, catcher: Arc<dyn FailureCatcher>) -> Self {
+    let (wheel_size, start_tick) = {
+      let wheel = self.inner.wheel.lock();
+      (wheel.wheel_size() as u32, wheel.current_tick())
+    };
+    let settings = SchedulerSettings::new(self.inner.tick_duration).with_ticks_per_wheel(wheel_size);
+    let clock = Arc::clone(&self.inner.clock);
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, Some(catcher))) }
+  }
+
+  /// Advances the scheduler by a single step: ingests queued tasks and reports
+  /// the remaining sleep duration when ahead of the clock, or executes one
+  /// wheel bucket and increments the tick counter when due.
+  #[cfg_attr(not(test), allow(dead_code))] // Consumed by RevolverSchedulerDriver in Slice C.
+  pub(crate) fn next_tick(&self) -> TickOutcome {
+    self.inner.next_tick()
+  }
+
+  /// Closes the scheduler idempotently, rejecting any future schedules and
+  /// synchronously executing pending tasks whose
+  /// [`SchedulerTask::runs_on_close`] returns `true`.
+  pub fn close(&self) {
+    self.inner.close();
+  }
+
+  /// Returns `true` once [`close`](Self::close) has been called.
+  pub fn is_closed(&self) -> bool {
+    self.inner.is_closed()
+  }
+
+  /// Returns the configured tick duration.
+  pub fn tick_duration(&self) -> Duration {
+    self.inner.tick_duration
+  }
+
+  /// Returns the number of wheel buckets.
+  #[cfg(any(test, feature = "test-support"))]
+  #[doc(hidden)]
+  pub fn wheel_size(&self) -> usize {
+    self.inner.wheel.lock().wheel_size()
+  }
+}
+
+impl Drop for LightArrayRevolverScheduler {
+  fn drop(&mut self) {
+    self.inner.discard_all();
+  }
+}
+
+impl Scheduler for LightArrayRevolverScheduler {
+  fn schedule_once(
+    &self,
+    delay: Duration,
+    task: Arc<dyn SchedulerTask>,
+    executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    let rounded = round_up(delay, self.inner.tick_duration);
+    self.inner.schedule_raw(rounded, task, executor)
+  }
+
+  fn schedule_with_fixed_delay(
+    &self,
+    initial_delay: Duration,
+    delay: Duration,
+    task: Arc<dyn SchedulerTask>,
+    executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    SchedulerInner::check_period(delay)?;
+    let rounded_delay = round_up(delay, self.inner.tick_duration);
+    check_max_delay(self.inner.tick_duration, rounded_delay).map_err(ScheduleError::DelayTooLong)?;
+
+    let handle = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));
+    let repeating = Arc::new(FixedDelayTask {
+      scheduler: Arc::downgrade(&self.inner),
+      delay,
+      task,
+      executor: Arc::clone(&executor),
+      handle: Arc::clone(&handle),
+    });
+    let rounded_initial = round_up(initial_delay, self.inner.tick_duration);
+    let first = self.inner.schedule_raw(rounded_initial, repeating, executor)?;
+    handle.swap_if_unswapped(first);
+    Ok(handle)
+  }
+
+  fn schedule_at_fixed_rate(
+    &self,
+    initial_delay: Duration,
+    interval: Duration,
+    task: Arc<dyn SchedulerTask>,
+    executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    SchedulerInner::check_period(interval)?;
+    let rounded_interval = round_up(interval, self.inner.tick_duration);
+    check_max_delay(self.inner.tick_duration, rounded_interval).map_err(ScheduleError::DelayTooLong)?;
+
+    let interval_nanos = i64::try_from(interval.as_nanos()).unwrap_or(i64::MAX);
+    let initial_run_nanos = self.inner.clock_nanos().wrapping_add(initial_delay.as_nanos() as i64);
+    let next_run_nanos = Arc::new(AtomicI64::new(initial_run_nanos));
+
+    let handle = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));
+    let repeating = Arc::new(FixedRateTask {
+      scheduler: Arc::downgrade(&self.inner),
+      interval_nanos,
+      next_run_nanos,
+      task,
+      executor: Arc::clone(&executor),
+      handle: Arc::clone(&handle),
+    });
+    let rounded_initial = round_up(initial_delay, self.inner.tick_duration);
+    let first = self.inner.schedule_raw(rounded_initial, repeating, executor)?;
+    handle.swap_if_unswapped(first);
+    Ok(handle)
+  }
+
+  fn max_frequency(&self) -> f64 {
+    1.0 / self.inner.tick_duration.as_secs_f64()
+  }
+}

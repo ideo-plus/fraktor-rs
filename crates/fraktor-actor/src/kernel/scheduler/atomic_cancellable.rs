@@ -26,6 +26,11 @@ use crate::kernel::sync::Arc;
 #[path = "atomic_cancellable_test.rs"]
 mod tests;
 
+struct SlotState {
+  current: Option<Arc<dyn Cancellable>>,
+  swapped: bool,
+}
+
 /// A [`Cancellable`] whose inner handle can be swapped atomically for repeated
 /// scheduling.
 ///
@@ -38,14 +43,14 @@ mod tests;
 /// [`cancel`]: Cancellable::cancel
 /// [`swap`]: Self::swap
 pub struct AtomicCancellable {
-  slot: Mutex<Option<Arc<dyn Cancellable>>>,
+  slot: Mutex<SlotState>,
   cancelled: AtomicBool,
 }
 
 impl AtomicCancellable {
   /// Creates an active wrapper holding `initial`.
   pub fn new(initial: Arc<dyn Cancellable>) -> Self {
-    Self { slot: Mutex::new(Some(initial)), cancelled: AtomicBool::new(false) }
+    Self { slot: Mutex::new(SlotState { current: Some(initial), swapped: false }), cancelled: AtomicBool::new(false) }
   }
 
   /// Replaces the active inner handle with `next`, or immediately cancels
@@ -54,11 +59,37 @@ impl AtomicCancellable {
     let mut replaced = None;
     let cancel_incoming = {
       let mut guard = self.slot.lock();
-      if let Some(current) = guard.as_mut() {
+      if let Some(current) = guard.current.as_mut() {
         replaced = Some(core::mem::replace(current, next));
+        guard.swapped = true;
         None
       } else {
         Some(next)
+      }
+    };
+    drop(replaced);
+    if let Some(incoming) = cancel_incoming {
+      incoming.cancel();
+    }
+  }
+
+  /// Installs the first scheduled handle only if no subsequent iteration has
+  /// already swapped in a newer handle; cancels `next` if already cancelled.
+  pub(crate) fn swap_if_unswapped(&self, next: Arc<dyn Cancellable>) {
+    let mut replaced = None;
+    let cancel_incoming = {
+      let mut guard = self.slot.lock();
+      if guard.current.is_none() {
+        Some(next)
+      } else if !guard.swapped {
+        if let Some(current) = guard.current.as_mut() {
+          replaced = Some(core::mem::replace(current, next));
+          guard.swapped = true;
+        }
+        None
+      } else {
+        replaced = Some(next);
+        None
       }
     };
     drop(replaced);
@@ -72,7 +103,7 @@ impl Cancellable for AtomicCancellable {
   fn cancel(&self) -> bool {
     let previous = {
       let mut guard = self.slot.lock();
-      let taken = guard.take();
+      let taken = guard.current.take();
       if taken.is_some() {
         self.cancelled.store(true, Ordering::Release);
       }
