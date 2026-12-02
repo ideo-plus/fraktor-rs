@@ -89,7 +89,7 @@ impl Actor for SupervisorActor {
     self.strategy.clone()
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {}
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
 }
 
 fn supervisor_props(strategy: SupervisorStrategy) -> Props {
@@ -133,7 +133,7 @@ impl Actor for CounterWorker {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     self.counts.pre_restart.fetch_add(1, Ordering::SeqCst);
   }
 
@@ -237,7 +237,7 @@ impl Actor for FlakyPostRestartWorker {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     self.counts.pre_restart.fetch_add(1, Ordering::SeqCst);
   }
 

@@ -71,7 +71,12 @@ impl Actor for TreeLinkActor {
   // The override does not call `super.preRestart`, so the default hook that
   // stops the children does not run and a surviving child stays alive across the
   // restart. The port keeps that by not calling `stop_children` here.
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     let path = context.self_ref().path();
     self.test_actor.tell(path, self.test_actor.clone());
   }

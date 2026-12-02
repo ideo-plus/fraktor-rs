@@ -69,7 +69,13 @@ impl Actor for SupervisorActor {
 
   // Original: `override def preRestart(cause: Throwable, msg: Option[Any]): Unit
   // = {}` — the supervisor keeps its children around when it restarts.
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
 // Original: the `Supervised` actor of `Ticket669Spec` (object, `:63–77`). It
@@ -88,7 +94,12 @@ impl Actor for SupervisedActor {
   // The original's override does not call `super.preRestart`; the port keeps
   // that by not stopping the children here. `sender()` in the original is the
   // actor that sent the failing message; the port lends it as `context.sender()`.
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     context.sender().tell("failure1", context.self_ref());
   }
 

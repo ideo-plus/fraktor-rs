@@ -37,7 +37,12 @@ impl Actor for FailsTwice {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(String::from("p:pre_restart"));
   }
 
@@ -140,7 +145,12 @@ impl Actor for WaitsInItsRestart {
     *self.waited_for.lock().unwrap() = Some(x);
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
     self.marker.tell("tick", context.self_ref());
     if let Some(x) = self.waited_for.lock().unwrap().take() {
@@ -312,7 +322,12 @@ impl Actor for StartsChildFromTheHook {
     }
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.log.lock().unwrap().push(String::from("parent:pre_restart"));
     let stopped = self.children.lock().unwrap().clone();
     for x in &stopped {

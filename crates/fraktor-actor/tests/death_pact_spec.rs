@@ -132,7 +132,7 @@ impl Actor for Supervisor {
     self.strategy.clone()
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {}
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
 }
 
 fn start_supervisor(spec: &mut FraktorSpec, strategy: SupervisorStrategy) -> ActorRef {
@@ -242,7 +242,7 @@ impl Actor for RestartCountingMonitor {
     context.unhandled(message);
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     self.pre_restarts.fetch_add(1, Ordering::SeqCst);
   }
 

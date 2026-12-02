@@ -429,9 +429,14 @@ impl ActorCell {
   }
 
   /// Runs `pre_restart` on the current behaviour.
-  pub(crate) fn pre_restart(&mut self, context: &mut ActorContext<'_>, reason: &(dyn Any + Send)) {
+  pub(crate) fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    reason: &(dyn Any + Send),
+    message: Option<&Message>,
+  ) {
     if let Some(behavior) = self.behavior.as_mut() {
-      behavior.pre_restart(context, reason);
+      behavior.pre_restart(context, reason, message);
     }
   }
 
@@ -521,12 +526,18 @@ impl ActorCell {
     self.failed_message.as_ref().map(|failed| failed.sender.clone())
   }
 
+  /// Returns the message whose handling failed, which `pre_restart` receives
+  /// as its `message` argument (Pekko's `optionalMessage` of `faultRecreate`).
+  pub(crate) fn failed_message(&self) -> Option<Message> {
+    self.failed_message.as_ref().map(|failed| failed.message.clone())
+  }
+
   /// Returns the name of the type of the message whose handling failed,
   /// which a `PreRestartException` names beside the original cause
   /// (Pekko's `optionalMessage` of `faultRecreate`). Kept in the same
   /// record as [`failed_sender`](Self::failed_sender).
   pub(crate) fn failed_message_type(&self) -> Option<&'static str> {
-    self.failed_message.as_ref().map(|failed| failed.message_type)
+    self.failed_message.as_ref().map(|failed| failed.message.payload_type_name())
   }
 
   /// Records or clears the failed message as one record.

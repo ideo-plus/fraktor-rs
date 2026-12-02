@@ -400,7 +400,7 @@ struct RestartCountingChild {
 }
 
 impl Actor for RestartCountingChild {
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     self.pre_restarts.fetch_add(1, Ordering::SeqCst);
   }
 
