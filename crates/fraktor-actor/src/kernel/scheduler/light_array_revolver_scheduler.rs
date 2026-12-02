@@ -41,10 +41,29 @@ mod tests;
 
 const SHUTDOWN_MESSAGE: &str = "cannot enqueue after timer shutdown";
 
+#[derive(Clone, Copy)]
+struct ClockCorrection(i64);
+
+impl ClockCorrection {
+  const ZERO: Self = Self(0);
+
+  fn between(previous_now: Duration, installed_now: Duration) -> Self {
+    Self((previous_now.as_nanos() as i64).wrapping_sub(installed_now.as_nanos() as i64))
+  }
+
+  fn compose(self, shift: Self) -> Self {
+    Self(self.0.wrapping_add(shift.0))
+  }
+
+  fn apply(self, now: Duration) -> i64 {
+    (now.as_nanos() as i64).wrapping_add(self.0)
+  }
+}
+
 #[derive(Clone)]
 struct InstalledClock {
   clock: Arc<dyn Clock>,
-  correction_nanos: i64,
+  correction: ClockCorrection,
 }
 
 #[derive(Clone)]
@@ -54,14 +73,14 @@ enum SchedulerClock {
 }
 
 impl SchedulerClock {
-  fn sample(&self) -> (Duration, i64) {
+  fn sample(&self) -> (Duration, ClockCorrection) {
     match self {
-      | Self::Standalone(clock) => (clock.monotonic(), 0),
+      | Self::Standalone(clock) => (clock.monotonic(), ClockCorrection::ZERO),
       | Self::System { boundary, installed } => {
         let sample = installed.lock().clone();
         match sample {
-          | Some(sample) => (sample.clock.monotonic(), sample.correction_nanos),
-          | None => (boundary.monotonic_time().unwrap_or(Duration::ZERO), 0),
+          | Some(sample) => (sample.clock.monotonic(), sample.correction),
+          | None => (boundary.monotonic_time().unwrap_or(Duration::ZERO), ClockCorrection::ZERO),
         }
       },
     }
@@ -71,11 +90,11 @@ impl SchedulerClock {
     let Self::System { installed, .. } = self else {
       unreachable!("only an actor system replaces its scheduler clock");
     };
-    let shift = (previous_now.as_nanos() as i64).wrapping_sub(installed_now.as_nanos() as i64);
+    let shift = ClockCorrection::between(previous_now, installed_now);
     let old = {
       let mut installed = installed.lock();
-      let prior = installed.as_ref().map_or(0, |clock| clock.correction_nanos);
-      installed.replace(InstalledClock { clock, correction_nanos: prior.wrapping_add(shift) })
+      let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
+      installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
     };
     drop(old);
   }
@@ -132,7 +151,7 @@ impl SchedulerInner {
 
   fn fixed_rate_clock_nanos(&self) -> i64 {
     let (now, correction) = self.clock.sample();
-    (now.as_nanos() as i64).wrapping_add(correction)
+    correction.apply(now)
   }
 
   fn is_closed(&self) -> bool {
