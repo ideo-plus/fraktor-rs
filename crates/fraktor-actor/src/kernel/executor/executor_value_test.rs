@@ -7101,6 +7101,31 @@ mod stage4c2_tests {
   }
 
   #[test]
+  fn user_guardian_hook_includes_a_sibling_whose_cell_is_checked_out() {
+    let executor = stage4c2_executor();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let hook_calls = Arc::clone(&calls);
+    executor.set_guardian_strategy(SupervisorStrategy::default_strategy().with_child_terminated(
+      move |_, child, siblings| {
+        hook_calls.lock().unwrap().push((child.clone(), siblings.to_vec()));
+      },
+    ));
+    let child = executor.try_spawn_user(Props::empty(), Some("child")).unwrap();
+    let sibling = executor.try_spawn_user(Props::empty(), Some("sibling")).unwrap();
+    executor.run_until_idle();
+
+    let mailbox = executor.mailbox_of(&sibling).unwrap();
+    let cell = executor.take_cell(&sibling).expect("the sibling is registered and has a cell");
+    assert!(!mailbox.has_cell());
+
+    executor.stop(&child);
+    executor.run_until_idle();
+    assert!(mailbox.release_cell(cell).is_none());
+
+    assert_eq!(calls.lock().unwrap().as_slice(), &[(child, vec![sibling])]);
+  }
+
+  #[test]
   fn actor_tree_separates_cell_children_from_function_refs_and_allows_concurrent_reads() {
     let executor = stage4c2_executor();
     let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
