@@ -624,7 +624,8 @@ fn issue368_r10_fsm_state_stop_ending_follows_recorded_stop_reason() {
     model.apply(stop, w.clock.now());
     assert!(w.system.is_actor_terminated(&w.actor), "seed {seed}");
     let before = w.dead.load(Ordering::SeqCst);
-    w.advance(9);
+    let wait = model.named.map_or(DEFAULT_TICK_MS, |t| t - w.clock.now());
+    w.advance(wait - 1);
     assert_eq!(w.dead.load(Ordering::SeqCst), before, "seed {seed}");
     w.advance(1);
     assert_eq!(w.dead.load(Ordering::SeqCst), before + u64::from(model.named.is_some()), "seed {seed}");
