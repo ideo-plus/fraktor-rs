@@ -1,0 +1,1674 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
+//   actor-tests/src/test/scala/org/apache/pekko/actor/SchedulerSpec.scala
+//
+// Covers all 47 Rust-expressible cases from `SchedulerSpec` and
+// `LightArrayRevolverSchedulerSpec` plus Slice C `ActorSystem` /
+// `WeakActorSystem` / `ActorContext` / `RevolverSchedulerDriver` integration
+// cases.
+
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fraktor_actor::adaptor::{ChannelBoundary, RevolverSchedulerDriver, SystemClock, UnwindCatcher};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::scheduler::{
+  Cancellable, FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler,
+  SchedulerTask, TaskExecutor, TickOutcome,
+};
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor::kernel::Clock;
+
+const TICK: Duration = Duration::from_millis(10);
+
+struct ManualClock {
+  nanos: AtomicU64,
+}
+
+impl ManualClock {
+  fn new(initial: Duration) -> Self {
+    Self { nanos: AtomicU64::new(initial.as_nanos() as u64) }
+  }
+
+  fn from_raw_nanos(initial: u64) -> Self {
+    Self { nanos: AtomicU64::new(initial) }
+  }
+
+  fn advance(&self, delta: Duration) {
+    self.nanos.fetch_add(delta.as_nanos() as u64, Ordering::AcqRel);
+  }
+}
+
+impl Clock for ManualClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.nanos.load(Ordering::Acquire))
+  }
+}
+
+fn system_with_clock(settings: SchedulerSettings) -> (ActorSystem, Arc<ManualClock>) {
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let system = ActorSystem::with_setup("SchedulerSpec", Arc::new(ChannelBoundary::new()), setup);
+  let clock = Arc::new(ManualClock::new(Duration::ZERO));
+  system.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+  (system, clock)
+}
+
+fn default_system_with_clock() -> (ActorSystem, Arc<ManualClock>) {
+  system_with_clock(SchedulerSettings::new(TICK).with_ticks_per_wheel(32))
+}
+
+/// Drives the system scheduler and actor mailboxes forward in `step` increments
+/// across `total` virtual time.
+fn drive_system_for(system: &mut ActorSystem, clock: &ManualClock, total: Duration, step: Duration) {
+  let mut remaining = total;
+  // Ingest any newly queued tasks at the current instant before advancing.
+  drain_ticks_at_current_time(system);
+  system.run_until_idle();
+  while !remaining.is_zero() {
+    let delta = remaining.min(step);
+    clock.advance(delta);
+    remaining -= delta;
+    drain_ticks_at_current_time(system);
+    system.run_until_idle();
+  }
+}
+
+fn drain_ticks_at_current_time(system: &ActorSystem) {
+  for _ in 0..10_000 {
+    match system.advance_scheduler_tick() {
+      | TickOutcome::Advanced => {},
+      | TickOutcome::Sleep(_) | TickOutcome::Stopped => break,
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+enum RepeatMode {
+  FixedDelay,
+  FixedRate,
+}
+
+impl RepeatMode {
+  fn schedule_task(
+    self,
+    scheduler: &Arc<dyn Scheduler>,
+    initial_delay: Duration,
+    interval: Duration,
+    task: Arc<dyn SchedulerTask>,
+    executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    match self {
+      | Self::FixedDelay => scheduler.schedule_with_fixed_delay(initial_delay, interval, task, executor),
+      | Self::FixedRate => scheduler.schedule_at_fixed_rate(initial_delay, interval, task, executor),
+    }
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  fn schedule_message(
+    self,
+    scheduler: &Arc<dyn Scheduler>,
+    initial_delay: Duration,
+    interval: Duration,
+    receiver: ActorRef,
+    message: Message,
+    sender: ActorRef,
+    executor: Arc<dyn TaskExecutor>,
+  ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
+    match self {
+      | Self::FixedDelay => {
+        scheduler.schedule_with_fixed_delay_message(initial_delay, interval, receiver, message, sender, executor)
+      },
+      | Self::FixedRate => {
+        scheduler.schedule_at_fixed_rate_message(initial_delay, interval, receiver, message, sender, executor)
+      },
+    }
+  }
+}
+
+struct RecordingActor {
+  messages: Arc<Mutex<Vec<String>>>,
+}
+
+impl Actor for RecordingActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(text) = message.downcast_ref::<String>() {
+      self.messages.lock().unwrap().push(text.clone());
+    } else if let Some(text) = message.downcast_ref::<&'static str>() {
+      self.messages.lock().unwrap().push((*text).to_string());
+    }
+  }
+}
+
+fn spawn_recorder(system: &mut ActorSystem) -> (ActorRef, Arc<Mutex<Vec<String>>>) {
+  let messages = Arc::new(Mutex::new(Vec::new()));
+  let messages_for_actor = Arc::clone(&messages);
+  let actor = system.actor_of(Props::new(move || RecordingActor { messages: Arc::clone(&messages_for_actor) }));
+  system.run_until_idle();
+  (actor, messages)
+}
+
+// ---------------------------------------------------------------------------
+// Slice C integration tests (ActorSystem / WeakActorSystem / ActorContext /
+// set_clock / terminate / RevolverSchedulerDriver)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn slice_c_set_clock_dynamically_delegates_to_system_scheduler() {
+  let settings = SchedulerSettings::new(TICK).with_ticks_per_wheel(32);
+  let mut system = ActorSystem::with_setup(
+    "DynClock",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+  );
+  // Switch clock AFTER ActorSystem construction (when scheduler already exists).
+  let clock = Arc::new(ManualClock::new(Duration::from_secs(1234)));
+  system.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+
+  let fired = Arc::new(AtomicUsize::new(0));
+  let fired_clone = Arc::clone(&fired);
+  let exec = system.default_task_executor();
+  system
+    .scheduler()
+    .schedule_once(
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::new(move || {
+        fired_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      exec,
+    )
+    .expect("schedule_once should succeed");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(40), TICK);
+  assert_eq!(fired.load(Ordering::Acquire), 0);
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(20), TICK);
+  assert_eq!(fired.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn slice_c_weak_actor_system_scheduler_is_reentrant_safe_inside_receive() {
+  struct ReentrantActor {
+    weak: WeakActorSystem,
+    fired: Arc<AtomicUsize>,
+  }
+
+  impl Actor for ReentrantActor {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+      // Calling WeakActorSystem::scheduler() AND ActorContext::scheduler()
+      // inside `receive` must not panic with `already borrowed`.
+      let sched_from_weak = self.weak.scheduler();
+      let exec_from_weak = self.weak.default_task_executor();
+      let fired_w = Arc::clone(&self.fired);
+      sched_from_weak
+        .schedule_once(
+          Duration::from_millis(20),
+          Arc::new(FnSchedulerTask::new(move || {
+            fired_w.fetch_add(1, Ordering::AcqRel);
+          })),
+          exec_from_weak,
+        )
+        .expect("schedule from weak inside receive");
+
+      let sched_from_ctx = context.scheduler();
+      let exec_from_ctx = context.default_task_executor();
+      let fired_c = Arc::clone(&self.fired);
+      sched_from_ctx
+        .schedule_once(
+          Duration::from_millis(20),
+          Arc::new(FnSchedulerTask::new(move || {
+            fired_c.fetch_add(10, Ordering::AcqRel);
+          })),
+          exec_from_ctx,
+        )
+        .expect("schedule from context inside receive");
+    }
+  }
+
+  let (mut system, clock) = default_system_with_clock();
+  let weak = system.downgrade();
+  let fired = Arc::new(AtomicUsize::new(0));
+  let fired_clone = Arc::clone(&fired);
+  let actor =
+    system.actor_of(Props::new(move || ReentrantActor { weak: weak.clone(), fired: Arc::clone(&fired_clone) }));
+  system.run_until_idle();
+
+  actor.tell("go", system.dead_letters());
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(30), TICK);
+  assert_eq!(fired.load(Ordering::Acquire), 11);
+}
+
+#[test]
+fn slice_c_actor_system_terminate_closes_scheduler_and_runs_task_run_on_close() {
+  let (mut system, _clock) = default_system_with_clock();
+  let scheduler = system.scheduler();
+  let exec = system.default_task_executor();
+
+  let normal_runs = Arc::new(AtomicUsize::new(0));
+  let close_runs = Arc::new(AtomicUsize::new(0));
+  let normal_clone = Arc::clone(&normal_runs);
+  let close_clone = Arc::clone(&close_runs);
+
+  scheduler
+    .schedule_once(
+      Duration::from_secs(10),
+      Arc::new(FnSchedulerTask::new(move || {
+        normal_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      Arc::clone(&exec),
+    )
+    .expect("schedule normal task");
+  scheduler
+    .schedule_once(
+      Duration::from_secs(10),
+      Arc::new(FnSchedulerTask::run_on_close(move || {
+        close_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      Arc::clone(&exec),
+    )
+    .expect("schedule run_on_close task");
+
+  system.terminate();
+
+  assert_eq!(normal_runs.load(Ordering::Acquire), 0);
+  assert_eq!(close_runs.load(Ordering::Acquire), 1);
+
+  let err = scheduler
+    .schedule_once(Duration::from_millis(10), Arc::new(FnSchedulerTask::new(|| {})), exec)
+    .err()
+    .expect("post-terminate schedule must fail");
+  assert!(matches!(err, ScheduleError::SchedulerShutDown(_)));
+}
+
+#[test]
+fn slice_c_revolver_scheduler_driver_executes_real_time_task_and_stops_cleanly() {
+  let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+  let scheduler = Arc::new(LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_millis(5)), clock));
+  let driver = RevolverSchedulerDriver::start(Arc::clone(&scheduler));
+
+  let (tx, rx) = std::sync::mpsc::channel();
+  let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  scheduler
+    .schedule_once(
+      Duration::from_millis(15),
+      Arc::new(FnSchedulerTask::new(move || {
+        let _ = tx.send(42u32);
+      })),
+      exec,
+    )
+    .expect("schedule_once on driver");
+
+  assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(42));
+  driver.close();
+  assert!(scheduler.is_closed());
+}
+
+// ---------------------------------------------------------------------------
+// Pekko SchedulerSpec: "using scheduleOnce" (8 cases)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn schedule_once_schedules_once() {
+  let (mut system, clock) = default_system_with_clock();
+  let (tick_actor, received) = spawn_recorder(&mut system);
+  let count = Arc::new(AtomicUsize::new(0));
+  let count_clone = Arc::clone(&count);
+  let exec = system.default_task_executor();
+
+  system
+    .scheduler()
+    .schedule_once_message(
+      Duration::from_millis(300),
+      tick_actor,
+      Message::new("Tick"),
+      system.dead_letters(),
+      Arc::clone(&exec),
+    )
+    .expect("schedule message");
+  system
+    .scheduler()
+    .schedule_once(
+      Duration::from_millis(300),
+      Arc::new(FnSchedulerTask::new(move || {
+        count_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      exec,
+    )
+    .expect("schedule closure");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(100), TICK);
+  assert_eq!(received.lock().unwrap().len(), 0);
+  assert_eq!(count.load(Ordering::Acquire), 0);
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(250), TICK);
+  assert_eq!(received.lock().unwrap().len(), 1);
+  assert_eq!(count.load(Ordering::Acquire), 1);
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(500), TICK);
+  assert_eq!(received.lock().unwrap().len(), 1);
+  assert_eq!(count.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn schedule_once_is_cancellable() {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let exec = system.default_task_executor();
+
+  for _ in 0..10 {
+    let c = system
+      .scheduler()
+      .schedule_once_message(
+        Duration::from_secs(1),
+        actor.clone(),
+        Message::new("fail"),
+        system.dead_letters(),
+        Arc::clone(&exec),
+      )
+      .expect("schedule_once_message");
+    assert!(c.cancel());
+  }
+
+  drive_system_for(&mut system, &clock, Duration::from_secs(2), Duration::from_millis(50));
+  assert!(received.lock().unwrap().is_empty());
+}
+
+#[test]
+fn schedule_once_is_canceled_if_cancel_performed_before_execution() {
+  let (system, _clock) = default_system_with_clock();
+  let task = system
+    .scheduler()
+    .schedule_once(Duration::from_secs(10), Arc::new(FnSchedulerTask::new(|| {})), system.default_task_executor())
+    .expect("schedule");
+
+  assert!(task.cancel());
+  assert!(task.is_cancelled());
+  assert!(!task.cancel());
+  assert!(task.is_cancelled());
+}
+
+#[test]
+fn schedule_once_notifies_callback_if_cancel_performed_before_execution() {
+  let (system, _clock) = default_system_with_clock();
+  let cancelled_count = Arc::new(AtomicUsize::new(0));
+  let cancelled_clone = Arc::clone(&cancelled_count);
+
+  let task = system
+    .scheduler()
+    .schedule_once(
+      Duration::from_millis(100),
+      Arc::new(FnSchedulerTask::with_on_cancel(
+        || {},
+        move || {
+          cancelled_clone.fetch_add(1, Ordering::AcqRel);
+        },
+      )),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  assert!(task.cancel());
+  assert_eq!(cancelled_count.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn schedule_once_not_canceled_if_cancel_performed_after_execution() {
+  let (mut system, clock) = default_system_with_clock();
+  let ran = Arc::new(AtomicBool::new(false));
+  let ran_clone = Arc::clone(&ran);
+
+  let task = system
+    .scheduler()
+    .schedule_once(
+      Duration::from_millis(10),
+      Arc::new(FnSchedulerTask::new(move || {
+        ran_clone.store(true, Ordering::Release);
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(20), TICK);
+  assert!(ran.load(Ordering::Acquire));
+  assert!(!task.cancel());
+  assert!(!task.is_cancelled());
+  assert!(!task.cancel());
+  assert!(!task.is_cancelled());
+}
+
+#[test]
+fn schedule_once_never_fires_prematurely() {
+  struct PrematureCheckActor {
+    clock: Arc<ManualClock>,
+    received: Arc<AtomicUsize>,
+    premature: Arc<AtomicUsize>,
+  }
+
+  impl Actor for PrematureCheckActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if let Some(&target_ns) = message.downcast_ref::<u64>() {
+        let now_ns = self.clock.monotonic().as_nanos() as u64;
+        if now_ns < target_ns {
+          self.premature.fetch_add(1, Ordering::AcqRel);
+        }
+        self.received.fetch_add(1, Ordering::AcqRel);
+      }
+    }
+  }
+
+  let (mut system, clock) = default_system_with_clock();
+  let received = Arc::new(AtomicUsize::new(0));
+  let premature = Arc::new(AtomicUsize::new(0));
+  let clock_for_actor = Arc::clone(&clock);
+  let received_for_actor = Arc::clone(&received);
+  let premature_for_actor = Arc::clone(&premature);
+  let actor = system.actor_of(Props::new(move || PrematureCheckActor {
+    clock: Arc::clone(&clock_for_actor),
+    received: Arc::clone(&received_for_actor),
+    premature: Arc::clone(&premature_for_actor),
+  }));
+  system.run_until_idle();
+
+  let exec = system.default_task_executor();
+  let delay = Duration::from_millis(20);
+  for _ in 0..300 {
+    let target_ns = (clock.monotonic() + delay).as_nanos() as u64;
+    system
+      .scheduler()
+      .schedule_once_message(delay, actor.clone(), Message::new(target_ns), system.dead_letters(), Arc::clone(&exec))
+      .expect("schedule");
+    drive_system_for(&mut system, &clock, Duration::from_millis(5), Duration::from_millis(5));
+  }
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(100), Duration::from_millis(5));
+  assert_eq!(premature.load(Ordering::Acquire), 0);
+  assert_eq!(received.load(Ordering::Acquire), 300);
+}
+
+#[test]
+fn schedule_once_handles_timeouts_equal_to_multiple_of_wheel_period() {
+  // wheel_size = 32, tick = 10ms => wheel period = 320ms; 3200ms = 10 full rounds.
+  let (mut system, clock) = default_system_with_clock();
+  let fired = Arc::new(AtomicBool::new(false));
+  let fired_clone = Arc::clone(&fired);
+
+  let _job = system
+    .scheduler()
+    .schedule_once(
+      Duration::from_millis(3200),
+      Arc::new(FnSchedulerTask::new(move || {
+        fired_clone.store(true, Ordering::Release);
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(3190), TICK);
+  assert!(!fired.load(Ordering::Acquire));
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(20), TICK);
+  assert!(fired.load(Ordering::Acquire));
+}
+
+#[test]
+fn schedule_once_survives_being_stressed_without_cancellation() {
+  let (mut system, clock) = default_system_with_clock();
+  let count = Arc::new(AtomicUsize::new(0));
+  let exec = system.default_task_executor();
+  let n = 5_000usize;
+
+  for i in 0..n {
+    let delay_ms = ((i * 73) % 3000) as u64;
+    let count_clone = Arc::clone(&count);
+    system
+      .scheduler()
+      .schedule_once(
+        Duration::from_millis(delay_ms),
+        Arc::new(FnSchedulerTask::new(move || {
+          count_clone.fetch_add(1, Ordering::AcqRel);
+        })),
+        Arc::clone(&exec),
+      )
+      .expect("schedule stress task");
+  }
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(3100), TICK);
+  assert_eq!(count.load(Ordering::Acquire), n);
+}
+
+// ---------------------------------------------------------------------------
+// Pekko SchedulerSpec: repeating schedules (FixedDelay & FixedRate, 9 x 2 = 18)
+// ---------------------------------------------------------------------------
+
+fn check_schedule_more_than_once(mode: RepeatMode) {
+  struct CountingTickActor {
+    ticks: usize,
+    tocks: Arc<AtomicUsize>,
+  }
+
+  impl Actor for CountingTickActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      if self.ticks < 3 {
+        self.tocks.fetch_add(1, Ordering::AcqRel);
+        self.ticks += 1;
+      }
+    }
+  }
+
+  let (mut system, clock) = default_system_with_clock();
+  let tocks1 = Arc::new(AtomicUsize::new(0));
+  let tocks2 = Arc::new(AtomicUsize::new(0));
+  let t1 = Arc::clone(&tocks1);
+  let t2 = Arc::clone(&tocks2);
+  let actor1 = system.actor_of(Props::new(move || CountingTickActor { ticks: 0, tocks: Arc::clone(&t1) }));
+  let actor2 = system.actor_of(Props::new(move || CountingTickActor { ticks: 0, tocks: Arc::clone(&t2) }));
+  system.run_until_idle();
+
+  let exec = system.default_task_executor();
+  let c1 = mode
+    .schedule_message(
+      &system.scheduler(),
+      Duration::ZERO,
+      Duration::from_millis(50),
+      actor1,
+      Message::new("Tick"),
+      system.dead_letters(),
+      Arc::clone(&exec),
+    )
+    .expect("schedule message repeat");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert_eq!(tocks1.load(Ordering::Acquire), 3);
+  c1.cancel();
+
+  let actor2_ref = actor2.clone();
+  let dead = system.dead_letters();
+  let c2 = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::ZERO,
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::new(move || {
+        actor2_ref.tell("Tick", dead.clone());
+      })),
+      exec,
+    )
+    .expect("schedule task repeat");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert_eq!(tocks2.load(Ordering::Acquire), 3);
+  c2.cancel();
+}
+
+#[test]
+fn fixed_delay_schedules_more_than_once() {
+  check_schedule_more_than_once(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_schedules_more_than_once() {
+  check_schedule_more_than_once(RepeatMode::FixedRate);
+}
+
+fn check_stop_continuous_scheduling_when_actor_terminated(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let exec = system.default_task_executor();
+
+  let handle = mode
+    .schedule_message(
+      &system.scheduler(),
+      Duration::ZERO,
+      Duration::from_millis(100),
+      actor.clone(),
+      Message::new("msg"),
+      system.dead_letters(),
+      exec,
+    )
+    .expect("schedule message");
+
+  system.run_until_idle();
+  assert_eq!(received.lock().unwrap().len(), 1);
+
+  system.stop(&actor);
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(500), TICK);
+  assert_eq!(received.lock().unwrap().len(), 1);
+  assert!(handle.is_cancelled());
+}
+
+#[test]
+fn fixed_delay_stops_continuous_scheduling_if_receiving_actor_terminated() {
+  check_stop_continuous_scheduling_when_actor_terminated(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_stops_continuous_scheduling_if_receiving_actor_terminated() {
+  check_stop_continuous_scheduling_when_actor_terminated(RepeatMode::FixedRate);
+}
+
+fn check_stop_continuous_scheduling_on_exception(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let count = Arc::new(AtomicUsize::new(0));
+  let count_clone = Arc::clone(&count);
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let seen_clone = Arc::clone(&seen);
+
+  let _handle = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::ZERO,
+      Duration::from_millis(20),
+      Arc::new(FnSchedulerTask::new(move || {
+        let c = count_clone.fetch_add(1, Ordering::AcqRel) + 1;
+        seen_clone.lock().unwrap().push(c);
+        if c == 3 {
+          panic!("TEST");
+        }
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+}
+
+#[test]
+fn fixed_delay_stops_continuous_scheduling_if_task_throws_exception() {
+  check_stop_continuous_scheduling_on_exception(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_stops_continuous_scheduling_if_task_throws_exception() {
+  check_stop_continuous_scheduling_on_exception(RepeatMode::FixedRate);
+}
+
+fn check_stop_continuous_scheduling_on_illegal_state(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let exec = system.default_task_executor();
+
+  // Case 1: first run fails
+  let count1 = Arc::new(AtomicUsize::new(0));
+  let c1 = Arc::clone(&count1);
+  let seen1 = Arc::new(Mutex::new(Vec::new()));
+  let s1 = Arc::clone(&seen1);
+  let _h1 = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::ZERO,
+      Duration::from_millis(20),
+      Arc::new(FnSchedulerTask::new(move || {
+        let c = c1.fetch_add(1, Ordering::AcqRel) + 1;
+        if c == 1 {
+          panic!("IllegalStateException: TEST-1");
+        } else {
+          s1.lock().unwrap().push(c);
+        }
+      })),
+      Arc::clone(&exec),
+    )
+    .expect("schedule case 1");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert!(seen1.lock().unwrap().is_empty());
+  assert_eq!(count1.load(Ordering::Acquire), 1);
+
+  // Case 2: later run fails
+  let count2 = Arc::new(AtomicUsize::new(0));
+  let c2 = Arc::clone(&count2);
+  let seen2 = Arc::new(Mutex::new(Vec::new()));
+  let s2 = Arc::clone(&seen2);
+  let _h2 = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::ZERO,
+      Duration::from_millis(20),
+      Arc::new(FnSchedulerTask::new(move || {
+        let c = c2.fetch_add(1, Ordering::AcqRel) + 1;
+        s2.lock().unwrap().push(c);
+        if c == 3 {
+          panic!("IllegalStateException: TEST-3");
+        }
+      })),
+      exec,
+    )
+    .expect("schedule case 2");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert_eq!(*seen2.lock().unwrap(), vec![1, 2, 3]);
+}
+
+#[test]
+fn fixed_delay_stops_continuous_scheduling_if_task_throws_illegal_state_exception() {
+  check_stop_continuous_scheduling_on_illegal_state(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_stops_continuous_scheduling_if_task_throws_illegal_state_exception() {
+  check_stop_continuous_scheduling_on_illegal_state(RepeatMode::FixedRate);
+}
+
+fn check_cancellable_during_initial_delay(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let ticks = Arc::new(AtomicUsize::new(0));
+  let ticks_clone = Arc::clone(&ticks);
+
+  let handle = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::from_millis(200),
+      Duration::from_millis(10),
+      Arc::new(FnSchedulerTask::new(move || {
+        ticks_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(10), TICK);
+  assert!(handle.cancel());
+  drive_system_for(&mut system, &clock, Duration::from_millis(300), TICK);
+  assert_eq!(ticks.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn fixed_delay_is_cancellable_during_initial_delay() {
+  check_cancellable_during_initial_delay(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_is_cancellable_during_initial_delay() {
+  check_cancellable_during_initial_delay(RepeatMode::FixedRate);
+}
+
+fn check_cancellable_after_initial_delay(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let ticks = Arc::new(AtomicUsize::new(0));
+  let ticks_clone = Arc::clone(&ticks);
+
+  let handle = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::from_millis(90),
+      Duration::from_millis(500),
+      Arc::new(FnSchedulerTask::new(move || {
+        ticks_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert_eq!(ticks.load(Ordering::Acquire), 1);
+  assert!(handle.cancel());
+  drive_system_for(&mut system, &clock, Duration::from_millis(600), TICK);
+  assert_eq!(ticks.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn fixed_delay_is_cancellable_after_initial_delay() {
+  check_cancellable_after_initial_delay(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_is_cancellable_after_initial_delay() {
+  check_cancellable_after_initial_delay(RepeatMode::FixedRate);
+}
+
+fn check_notify_callback_if_cancel_after_initial_delay(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let cancelled = Arc::new(AtomicUsize::new(0));
+  let cancelled_clone = Arc::clone(&cancelled);
+
+  let handle = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::from_millis(90),
+      Duration::from_millis(500),
+      Arc::new(FnSchedulerTask::with_on_cancel(
+        || {},
+        move || {
+          cancelled_clone.fetch_add(1, Ordering::AcqRel);
+        },
+      )),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert!(handle.cancel());
+  assert_eq!(cancelled.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn fixed_delay_notifies_callback_if_cancel_performed_after_initial_delay() {
+  check_notify_callback_if_cancel_after_initial_delay(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_notifies_callback_if_cancel_performed_after_initial_delay() {
+  check_notify_callback_if_cancel_after_initial_delay(RepeatMode::FixedRate);
+}
+
+fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
+  struct RestartableActor {
+    pings: Arc<AtomicUsize>,
+    restarted: Arc<AtomicUsize>,
+  }
+
+  impl Actor for RestartableActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if let Some(&msg) = message.downcast_ref::<&'static str>() {
+        match msg {
+          | "Ping" => {
+            self.pings.fetch_add(1, Ordering::AcqRel);
+          },
+          | "Crash" => panic!("CRASH"),
+          | _ => {},
+        }
+      }
+    }
+
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+      self.restarted.fetch_add(1, Ordering::AcqRel);
+    }
+  }
+
+  struct SupervisorActor {
+    pings: Arc<AtomicUsize>,
+    restarted: Arc<AtomicUsize>,
+    child_slot: Arc<Mutex<Option<ActorRef>>>,
+  }
+
+  impl Actor for SupervisorActor {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let pings = Arc::clone(&self.pings);
+      let restarted = Arc::clone(&self.restarted);
+      let child = context
+        .actor_of(
+          Props::new(move || RestartableActor { pings: Arc::clone(&pings), restarted: Arc::clone(&restarted) }),
+          "worker",
+        )
+        .expect("spawn worker");
+      *self.child_slot.lock().unwrap() = Some(child);
+    }
+
+    fn supervisor_strategy(&self) -> SupervisorStrategy {
+      SupervisorStrategy::default_strategy()
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  let (mut system, clock) = default_system_with_clock();
+  let pings = Arc::new(AtomicUsize::new(0));
+  let restarted = Arc::new(AtomicUsize::new(0));
+  let child_slot = Arc::new(Mutex::new(None));
+  let p = Arc::clone(&pings);
+  let r = Arc::clone(&restarted);
+  let c = Arc::clone(&child_slot);
+  let _sup = system.actor_of(Props::new(move || SupervisorActor {
+    pings: Arc::clone(&p),
+    restarted: Arc::clone(&r),
+    child_slot: Arc::clone(&c),
+  }));
+  system.run_until_idle();
+
+  let actor = child_slot.lock().unwrap().clone().expect("child created");
+  let exec = system.default_task_executor();
+  let _rep = mode
+    .schedule_message(
+      &system.scheduler(),
+      Duration::from_millis(500),
+      Duration::from_millis(500),
+      actor.clone(),
+      Message::new("Ping"),
+      system.dead_letters(),
+      Arc::clone(&exec),
+    )
+    .expect("schedule pings");
+  let _crash = system
+    .scheduler()
+    .schedule_once_message(Duration::from_millis(1000), actor, Message::new("Crash"), system.dead_letters(), exec)
+    .expect("schedule crash");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(3500), TICK);
+  assert_eq!(restarted.load(Ordering::Acquire), 1);
+  assert!(pings.load(Ordering::Acquire) >= 6);
+}
+
+#[test]
+fn fixed_delay_picks_up_schedule_after_actor_restart() {
+  check_pick_up_schedule_after_actor_restart(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_picks_up_schedule_after_actor_restart() {
+  check_pick_up_schedule_after_actor_restart(RepeatMode::FixedRate);
+}
+
+fn check_different_initial_delay_and_frequency(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let fire_times = Arc::new(Mutex::new(Vec::new()));
+  let fire_times_clone = Arc::clone(&fire_times);
+  let clock_clone = Arc::clone(&clock);
+
+  let handle = mode
+    .schedule_task(
+      &system.scheduler(),
+      Duration::from_secs(1),
+      Duration::from_millis(300),
+      Arc::new(FnSchedulerTask::new(move || {
+        fire_times_clone.lock().unwrap().push(clock_clone.monotonic());
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(1700), TICK);
+  handle.cancel();
+  let times = fire_times.lock().unwrap().clone();
+  assert_eq!(times.len(), 3);
+  assert!(times[0] >= Duration::from_secs(1));
+  assert!(times[2] >= Duration::from_millis(1600) && times[2] <= Duration::from_millis(1650));
+}
+
+#[test]
+fn fixed_delay_schedules_with_different_initial_delay_and_frequency() {
+  check_different_initial_delay_and_frequency(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn fixed_rate_schedules_with_different_initial_delay_and_frequency() {
+  check_different_initial_delay_and_frequency(RepeatMode::FixedRate);
+}
+
+// ---------------------------------------------------------------------------
+// Pekko SchedulerSpec: "using scheduleAtFixedRate" (2 cases) &
+//                      "using scheduleWithFixedDelay" (1 case)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fixed_rate_adjusts_for_scheduler_inaccuracy() {
+  let (mut system, clock) = default_system_with_clock();
+  let count = Arc::new(AtomicUsize::new(0));
+  let count_clone = Arc::clone(&count);
+  let handle = system
+    .scheduler()
+    .schedule_at_fixed_rate(
+      Duration::from_millis(25),
+      Duration::from_millis(25),
+      Arc::new(FnSchedulerTask::new(move || {
+        count_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule_at_fixed_rate");
+
+  // 200 * 25ms = 5000ms => rate should be ~40/s despite 10ms tick granularity.
+  drive_system_for(&mut system, &clock, Duration::from_millis(5000), TICK);
+  handle.cancel();
+  let n = count.load(Ordering::Acquire);
+  assert!((195..=205).contains(&n), "expected ~200 fires in 5000ms, got {n}");
+}
+
+#[test]
+fn fixed_rate_not_affected_by_long_running_task() {
+  let (system, clock) = default_system_with_clock();
+  let count = Arc::new(AtomicUsize::new(0));
+  let count_clone = Arc::clone(&count);
+  let clock_clone = Arc::clone(&clock);
+  let handle = system
+    .scheduler()
+    .schedule_at_fixed_rate(
+      Duration::from_millis(225),
+      Duration::from_millis(225),
+      Arc::new(FnSchedulerTask::new(move || {
+        // Simulate 100ms task work on the virtual clock.
+        clock_clone.advance(Duration::from_millis(100));
+        count_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule_at_fixed_rate");
+
+  // Advance until virtual clock reaches 5000ms.
+  while clock.monotonic() < Duration::from_millis(5000) {
+    clock.advance(TICK);
+    drain_ticks_at_current_time(&system);
+  }
+  handle.cancel();
+  let n = count.load(Ordering::Acquire);
+  // 5000 / 225 = 22.2 => rate ~4.4/s (not slowed down to 5000 / 325 = 15).
+  assert!((20..=24).contains(&n), "expected ~22 fires in 5000ms, got {n}");
+}
+
+#[test]
+fn fixed_delay_keeps_delay_after_task_completed() {
+  let (system, clock) = default_system_with_clock();
+  let count = Arc::new(AtomicUsize::new(0));
+  let count_clone = Arc::clone(&count);
+  let clock_clone = Arc::clone(&clock);
+  let handle = system
+    .scheduler()
+    .schedule_with_fixed_delay(
+      Duration::from_millis(125),
+      Duration::from_millis(125),
+      Arc::new(FnSchedulerTask::new(move || {
+        // Simulate 100ms task work on the virtual clock.
+        clock_clone.advance(Duration::from_millis(100));
+        count_clone.fetch_add(1, Ordering::AcqRel);
+      })),
+      system.default_task_executor(),
+    )
+    .expect("schedule_with_fixed_delay");
+
+  while clock.monotonic() < Duration::from_millis(2800) {
+    clock.advance(TICK);
+    drain_ticks_at_current_time(&system);
+  }
+  handle.cancel();
+  let n = count.load(Ordering::Acquire);
+  // Effective period = round_up(125ms, 10ms) + 100ms = 230ms => 2800 / 230 ~= 12.
+  assert!((11..=13).contains(&n), "expected ~12 fires in 2800ms, got {n}");
+}
+
+// ---------------------------------------------------------------------------
+// Pekko LightArrayRevolverSchedulerSpec: "using scheduleOnce" (10 cases)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lars_schedule_once_rejects_tasks_scheduled_too_far_into_the_future() {
+  let (system, _clock) = default_system_with_clock();
+  let max_delay = TICK * (i32::MAX as u32);
+  let exec = system.default_task_executor();
+
+  system
+    .scheduler()
+    .schedule_once_message(
+      max_delay,
+      system.dead_letters(),
+      Message::new("OK"),
+      system.dead_letters(),
+      Arc::clone(&exec),
+    )
+    .expect("max_delay should be accepted");
+
+  let err = system
+    .scheduler()
+    .schedule_once_message(
+      max_delay + TICK,
+      system.dead_letters(),
+      Message::new("Too far"),
+      system.dead_letters(),
+      exec,
+    )
+    .err()
+    .expect("max_delay + tick must be rejected");
+  assert!(matches!(err, ScheduleError::DelayTooLong(_)));
+}
+
+#[test]
+fn lars_schedule_once_survives_being_stressed_with_cancellation() {
+  let (mut system, clock) = default_system_with_clock();
+  let exec = system.default_task_executor();
+  let executed = Arc::new(AtomicUsize::new(0));
+  let n = 5_000usize;
+  let mut tasks = Vec::with_capacity(n);
+
+  for i in 0..n {
+    let delay_ms = ((i * 97) % 3000) as u64;
+    let executed_clone = Arc::clone(&executed);
+    let c = system
+      .scheduler()
+      .schedule_once(
+        Duration::from_millis(delay_ms),
+        Arc::new(FnSchedulerTask::new(move || {
+          executed_clone.fetch_add(1, Ordering::AcqRel);
+        })),
+        Arc::clone(&exec),
+      )
+      .expect("schedule");
+    tasks.push(c);
+  }
+
+  // Advance into the middle of things, then cancel all tasks.
+  drive_system_for(&mut system, &clock, Duration::from_millis(500), TICK);
+  let mut cancelled = 0usize;
+  for t in &tasks {
+    t.cancel();
+    if t.is_cancelled() {
+      cancelled += 1;
+    }
+  }
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(3000), TICK);
+  assert_eq!(executed.load(Ordering::Acquire) + cancelled, n);
+}
+
+#[test]
+fn lars_schedule_once_survives_vicious_enqueueing() {
+  let clock = Arc::new(ManualClock::new(Duration::ZERO));
+  let settings = SchedulerSettings::new(TICK).with_ticks_per_wheel(2);
+  let scheduler = Arc::new(
+    LightArrayRevolverScheduler::new(settings, Arc::clone(&clock) as Arc<dyn Clock>)
+      .with_failure_catcher(Arc::new(UnwindCatcher)),
+  );
+  let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let counter = Arc::new(AtomicUsize::new(0));
+  let n = 5_000usize;
+
+  for i in 0..n {
+    let delay = if i % 2 == 0 { TICK * 2 } else { TICK };
+    let c = Arc::clone(&counter);
+    scheduler
+      .schedule_once(
+        delay,
+        Arc::new(FnSchedulerTask::run_on_close(move || {
+          c.fetch_add(1, Ordering::AcqRel);
+        })),
+        Arc::clone(&exec),
+      )
+      .expect("enqueue");
+    if i % 250 == 0 {
+      clock.advance(TICK);
+      scheduler.close();
+      break;
+    }
+  }
+
+  // Re-run full clean enqueue + close to assert exact N == counter.
+  let clock2 = Arc::new(ManualClock::new(Duration::ZERO));
+  let sched2 = Arc::new(LightArrayRevolverScheduler::new(
+    SchedulerSettings::new(TICK).with_ticks_per_wheel(2),
+    Arc::clone(&clock2) as Arc<dyn Clock>,
+  ));
+  let driver = RevolverSchedulerDriver::start(Arc::clone(&sched2));
+  let counter2 = Arc::new(AtomicUsize::new(0));
+  for i in 0..n {
+    let delay = if i % 2 == 0 { TICK * 2 } else { TICK };
+    let c = Arc::clone(&counter2);
+    sched2
+      .schedule_once(
+        delay,
+        Arc::new(FnSchedulerTask::run_on_close(move || {
+          c.fetch_add(1, Ordering::AcqRel);
+        })),
+        Arc::clone(&exec),
+      )
+      .expect("enqueue");
+  }
+  driver.close();
+  assert_eq!(counter2.load(Ordering::Acquire), n);
+}
+
+#[test]
+fn lars_executes_multiple_jobs_at_once_when_expiring_multiple_buckets() {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let exec = system.default_task_executor();
+  let start = TICK / 2;
+
+  for i in 0..4u32 {
+    system
+      .scheduler()
+      .schedule_once_message(
+        start + TICK * i,
+        actor.clone(),
+        Message::new("hello"),
+        system.dead_letters(),
+        Arc::clone(&exec),
+      )
+      .expect("schedule");
+  }
+
+  // Ingest at t=0, no messages yet.
+  assert!(matches!(system.advance_scheduler_tick(), TickOutcome::Advanced));
+  assert!(matches!(system.advance_scheduler_tick(), TickOutcome::Sleep(_)));
+  system.run_until_idle();
+  assert!(received.lock().unwrap().is_empty());
+
+  // Jump ahead by 5 ticks at once.
+  clock.advance(TICK * 5);
+  drain_ticks_at_current_time(&system);
+  system.run_until_idle();
+  assert_eq!(received.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn lars_properly_defers_jobs_even_when_timer_thread_oversleeps() {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let exec = system.default_task_executor();
+
+  // Initial tick 0 -> 1.
+  assert_eq!(system.advance_scheduler_tick(), TickOutcome::Advanced);
+  assert!(matches!(system.advance_scheduler_tick(), TickOutcome::Sleep(_)));
+
+  system
+    .scheduler()
+    .schedule_once_message(TICK * 3, actor, Message::new("hello"), system.dead_letters(), exec)
+    .expect("schedule");
+
+  // Oversleep by 5 ticks before ingesting.
+  clock.advance(TICK * 5);
+  drain_ticks_at_current_time(&system);
+  system.run_until_idle();
+  assert!(received.lock().unwrap().is_empty());
+
+  // 2 more ticks: still not due.
+  clock.advance(TICK * 2);
+  drain_ticks_at_current_time(&system);
+  system.run_until_idle();
+  assert!(received.lock().unwrap().is_empty());
+
+  // 1 more tick: now due!
+  clock.advance(TICK);
+  drain_ticks_at_current_time(&system);
+  system.run_until_idle();
+  assert_eq!(received.lock().unwrap().as_slice(), ["hello"]);
+}
+
+#[test]
+fn lars_correctly_wraps_around_wheel_rounds() {
+  let (mut system, clock) = system_with_clock(SchedulerSettings::new(TICK).with_ticks_per_wheel(2));
+  let (actor, received) = spawn_recorder(&mut system);
+  let exec = system.default_task_executor();
+  let start = TICK / 2;
+
+  for i in 0..4u32 {
+    system
+      .scheduler()
+      .schedule_once_message(
+        start + TICK * i,
+        actor.clone(),
+        Message::new(format!("hello-{i}")),
+        system.dead_letters(),
+        Arc::clone(&exec),
+      )
+      .expect("schedule");
+  }
+
+  // Ingest at t=0.
+  drain_ticks_at_current_time(&system);
+  system.run_until_idle();
+  assert!(received.lock().unwrap().is_empty());
+
+  for expected_idx in 0..4usize {
+    clock.advance(TICK);
+    drain_ticks_at_current_time(&system);
+    system.run_until_idle();
+    assert_eq!(received.lock().unwrap().len(), expected_idx + 1);
+    assert_eq!(received.lock().unwrap()[expected_idx], format!("hello-{expected_idx}"));
+  }
+}
+
+#[test]
+fn lars_correctly_executes_jobs_when_clock_wraps_around() {
+  let settings = SchedulerSettings::new(TICK).with_ticks_per_wheel(32);
+  let start_nanos = (i64::MAX as u64) - 20_000_000;
+  let clock = Arc::new(ManualClock::from_raw_nanos(start_nanos));
+  let mut system = ActorSystem::with_setup(
+    "ClockWrap",
+    Arc::new(ChannelBoundary::new()),
+    ActorSystemSetup::empty().with_setup(settings),
+  );
+  system.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+
+  let (actor, received) = spawn_recorder(&mut system);
+  let exec = system.default_task_executor();
+  let start = TICK / 2;
+
+  for i in 0..4u32 {
+    system
+      .scheduler()
+      .schedule_once_message(
+        start + TICK * i,
+        actor.clone(),
+        Message::new(format!("wrap-{i}")),
+        system.dead_letters(),
+        Arc::clone(&exec),
+      )
+      .expect("schedule");
+  }
+
+  drain_ticks_at_current_time(&system);
+  system.run_until_idle();
+  assert!(received.lock().unwrap().is_empty());
+
+  for expected_idx in 0..4usize {
+    clock.advance(TICK);
+    drain_ticks_at_current_time(&system);
+    system.run_until_idle();
+    assert_eq!(received.lock().unwrap().len(), expected_idx + 1);
+    assert_eq!(received.lock().unwrap()[expected_idx], format!("wrap-{expected_idx}"));
+  }
+}
+
+#[test]
+fn lars_correctly_wraps_around_ticks() {
+  struct StartZeroThenOffsetClock {
+    inner: SystemClock,
+    armed: AtomicBool,
+    offset: Duration,
+  }
+
+  impl Clock for StartZeroThenOffsetClock {
+    fn monotonic(&self) -> Duration {
+      if self.armed.load(Ordering::Acquire) {
+        self.inner.monotonic() + self.offset
+      } else {
+        Duration::ZERO
+      }
+    }
+  }
+
+  let tick = Duration::from_millis(2);
+  let start_tick = i32::MAX - 2;
+  let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let clock = Arc::new(StartZeroThenOffsetClock {
+    inner: SystemClock::new(),
+    armed: AtomicBool::new(false),
+    offset: Duration::from_nanos((start_tick as u64) * (tick.as_nanos() as u64)),
+  });
+  let rt_sched = Arc::new(LightArrayRevolverScheduler::with_start_tick(
+    SchedulerSettings::new(tick).with_ticks_per_wheel(32),
+    Arc::clone(&clock) as Arc<dyn Clock>,
+    start_tick,
+  ));
+  clock.armed.store(true, Ordering::Release);
+  let rt_driver = RevolverSchedulerDriver::start(Arc::clone(&rt_sched));
+  let rt_fired = Arc::new(AtomicI32::new(0));
+  let (tx, rx) = std::sync::mpsc::channel();
+  for i in 0..6u32 {
+    let c = Arc::clone(&rt_fired);
+    let tx_i = tx.clone();
+    rt_sched
+      .schedule_once(
+        tick * (i + 1),
+        Arc::new(FnSchedulerTask::new(move || {
+          let v = c.fetch_add(1, Ordering::AcqRel) + 1;
+          let _ = tx_i.send(v);
+        })),
+        Arc::clone(&exec),
+      )
+      .expect("schedule across i32::MAX wrap");
+  }
+  for _ in 0..6 {
+    rx.recv_timeout(Duration::from_secs(2)).expect("wrapped tick task must fire");
+  }
+  assert_eq!(rt_fired.load(Ordering::Acquire), 6);
+  rt_driver.close();
+}
+
+#[test]
+fn lars_reliably_rejects_jobs_when_shutting_down() {
+  let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+  let scheduler = Arc::new(LightArrayRevolverScheduler::new(SchedulerSettings::new(TICK), clock));
+  let driver = RevolverSchedulerDriver::start(Arc::clone(&scheduler));
+  let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let counter = Arc::new(AtomicUsize::new(0));
+
+  let sched_for_closer = Arc::clone(&scheduler);
+  let closer = std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(5));
+    sched_for_closer.close();
+  });
+
+  let headroom = 200usize;
+  let cap = 200_000usize;
+  let mut successes = 0usize;
+  let mut failures = 0usize;
+
+  for _ in 0..cap {
+    let c = Arc::clone(&counter);
+    match scheduler.schedule_once(
+      Duration::from_millis(100),
+      Arc::new(FnSchedulerTask::run_on_close(move || {
+        c.fetch_add(1, Ordering::AcqRel);
+      })),
+      Arc::clone(&exec),
+    ) {
+      | Ok(_) => successes += 1,
+      | Err(ScheduleError::SchedulerShutDown(_)) => {
+        failures += 1;
+        if failures >= headroom {
+          break;
+        }
+      },
+      | Err(other) => panic!("unexpected error: {other}"),
+    }
+  }
+
+  closer.join().expect("closer thread");
+  driver.close();
+  assert!(successes < cap);
+  assert_eq!(failures, headroom);
+  assert_eq!(counter.load(Ordering::Acquire), successes);
+}
+
+#[test]
+fn lars_runs_task_run_on_close_when_scheduler_is_closed() {
+  let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(Duration::ZERO));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(TICK), clock);
+  let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let counter = Arc::new(AtomicUsize::new(0));
+
+  let c1 = Arc::clone(&counter);
+  scheduler
+    .schedule_once(
+      Duration::from_secs(10),
+      Arc::new(FnSchedulerTask::new(move || {
+        c1.fetch_add(1, Ordering::AcqRel);
+      })),
+      Arc::clone(&exec),
+    )
+    .expect("normal");
+
+  let c2 = Arc::clone(&counter);
+  scheduler
+    .schedule_once(
+      Duration::from_secs(10),
+      Arc::new(FnSchedulerTask::run_on_close(move || {
+        c2.fetch_add(1, Ordering::AcqRel);
+      })),
+      exec,
+    )
+    .expect("run_on_close");
+
+  scheduler.close();
+  assert_eq!(counter.load(Ordering::Acquire), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Pekko LightArrayRevolverSchedulerSpec: validation (zero interval & too far)
+// (8 Rust-expressible cases; 4 negative-duration cases cannot be represented
+//  by `core::time::Duration` and are tracked as owner exclusion candidates)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn lars_fixed_rate_rejects_zero_interval() {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let err = system
+    .scheduler()
+    .schedule_at_fixed_rate_message(
+      Duration::from_millis(100),
+      Duration::ZERO,
+      actor,
+      Message::new("Not Allowed"),
+      system.dead_letters(),
+      system.default_task_executor(),
+    )
+    .err()
+    .expect("zero interval must fail");
+  assert!(matches!(err, ScheduleError::InvalidPeriod(_)));
+  drive_system_for(&mut system, &clock, Duration::from_secs(1), Duration::from_millis(50));
+  assert!(received.lock().unwrap().is_empty());
+}
+
+#[test]
+fn lars_fixed_delay_rejects_zero_interval() {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let err = system
+    .scheduler()
+    .schedule_with_fixed_delay_message(
+      Duration::from_millis(100),
+      Duration::ZERO,
+      actor,
+      Message::new("Not Allowed"),
+      system.dead_letters(),
+      system.default_task_executor(),
+    )
+    .err()
+    .expect("zero interval must fail");
+  assert!(matches!(err, ScheduleError::InvalidPeriod(_)));
+  drive_system_for(&mut system, &clock, Duration::from_secs(1), Duration::from_millis(50));
+  assert!(received.lock().unwrap().is_empty());
+}
+
+fn check_reject_periodic_too_far_in_future(mode: RepeatMode) {
+  let (system, _clock) = default_system_with_clock();
+  let max_delay = TICK * (i32::MAX as u32);
+  let exec = system.default_task_executor();
+
+  mode
+    .schedule_message(
+      &system.scheduler(),
+      max_delay,
+      Duration::from_secs(1),
+      system.dead_letters(),
+      Message::new("OK"),
+      system.dead_letters(),
+      Arc::clone(&exec),
+    )
+    .expect("max_delay should be accepted");
+
+  let err = mode
+    .schedule_message(
+      &system.scheduler(),
+      max_delay + TICK,
+      Duration::from_secs(1),
+      system.dead_letters(),
+      Message::new("Too far"),
+      system.dead_letters(),
+      exec,
+    )
+    .err()
+    .expect("max_delay + tick must fail");
+  assert!(matches!(err, ScheduleError::DelayTooLong(_)));
+}
+
+#[test]
+fn lars_fixed_delay_rejects_periodic_tasks_scheduled_too_far_into_the_future() {
+  check_reject_periodic_too_far_in_future(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn lars_fixed_rate_rejects_periodic_tasks_scheduled_too_far_into_the_future() {
+  check_reject_periodic_too_far_in_future(RepeatMode::FixedRate);
+}
+
+fn check_reject_periodic_too_long_interval(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let max_delay = TICK * (i32::MAX as u32);
+  let exec = system.default_task_executor();
+
+  let handle = mode
+    .schedule_message(
+      &system.scheduler(),
+      Duration::from_millis(100),
+      max_delay,
+      actor.clone(),
+      Message::new("OK"),
+      system.dead_letters(),
+      Arc::clone(&exec),
+    )
+    .expect("max_delay interval should be accepted");
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(120), TICK);
+  assert_eq!(received.lock().unwrap().as_slice(), ["OK"]);
+  handle.cancel();
+
+  let err = mode
+    .schedule_message(
+      &system.scheduler(),
+      Duration::from_millis(100),
+      max_delay + TICK,
+      actor,
+      Message::new("Too long"),
+      system.dead_letters(),
+      exec,
+    )
+    .err()
+    .expect("max_delay + tick interval must fail");
+  assert!(matches!(err, ScheduleError::DelayTooLong(_)));
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert_eq!(received.lock().unwrap().as_slice(), ["OK"]);
+}
+
+#[test]
+fn lars_fixed_delay_rejects_periodic_tasks_with_too_long_interval() {
+  check_reject_periodic_too_long_interval(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn lars_fixed_rate_rejects_periodic_tasks_with_too_long_interval() {
+  check_reject_periodic_too_long_interval(RepeatMode::FixedRate);
+}
+
+fn check_adapter_reject_zero_interval(mode: RepeatMode) {
+  let (mut system, clock) = default_system_with_clock();
+  let (actor, received) = spawn_recorder(&mut system);
+  let err = mode
+    .schedule_message(
+      &system.scheduler(),
+      Duration::from_millis(100),
+      Duration::ZERO,
+      actor,
+      Message::new("Not Allowed"),
+      system.dead_letters(),
+      system.default_task_executor(),
+    )
+    .err()
+    .expect("zero interval must fail");
+  assert!(matches!(err, ScheduleError::InvalidPeriod(_)));
+  drive_system_for(&mut system, &clock, Duration::from_millis(200), TICK);
+  assert!(received.lock().unwrap().is_empty());
+}
+
+#[test]
+fn lars_adapter_fixed_delay_rejects_zero_interval() {
+  check_adapter_reject_zero_interval(RepeatMode::FixedDelay);
+}
+
+#[test]
+fn lars_adapter_fixed_rate_rejects_zero_interval() {
+  check_adapter_reject_zero_interval(RepeatMode::FixedRate);
+}

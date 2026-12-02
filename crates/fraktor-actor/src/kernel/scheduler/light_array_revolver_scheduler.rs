@@ -43,7 +43,7 @@ const SHUTDOWN_MESSAGE: &str = "cannot enqueue after timer shutdown";
 struct SchedulerInner {
   tick_duration: Duration,
   clock: Arc<dyn Clock>,
-  failure_catcher: Option<Arc<dyn FailureCatcher>>,
+  failure_catcher: Mutex<Option<Arc<dyn FailureCatcher>>>,
   stopped: AtomicBool,
   queue: Mutex<VecDeque<Arc<TaskHolder>>>,
   wheel: Mutex<WheelState>,
@@ -55,19 +55,34 @@ impl SchedulerInner {
     clock: Arc<dyn Clock>,
     start_tick: i32,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
+    lazy_start: bool,
   ) -> Self {
     let tick_duration = settings.tick_duration();
     let tick_nanos = i64::try_from(tick_duration.as_nanos()).expect("tick_duration fits in i64 nanos");
     let wheel_size = settings.ticks_per_wheel() as usize;
-    let start_nanos = clock.monotonic().as_nanos() as i64;
+    let start_nanos = if lazy_start { None } else { Some(clock.monotonic().as_nanos() as i64) };
     Self {
       tick_duration,
       clock,
-      failure_catcher,
+      failure_catcher: Mutex::new(failure_catcher),
       stopped: AtomicBool::new(false),
       queue: Mutex::new(VecDeque::new()),
       wheel: Mutex::new(WheelState::new(wheel_size, tick_nanos, start_nanos, start_tick)),
     }
+  }
+
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    self.failure_catcher.lock().clone()
+  }
+
+  fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
+    *self.failure_catcher.lock() = catcher;
+  }
+
+  fn rebase_clock(&self, previous_now: Duration, installed_now: Duration) {
+    let prev_nanos = previous_now.as_nanos() as i64;
+    let next_nanos = installed_now.as_nanos() as i64;
+    self.wheel.lock().rebase_clock(prev_nanos, next_nanos);
   }
 
   fn clock_nanos(&self) -> i64 {
@@ -138,7 +153,7 @@ impl SchedulerInner {
     Ok(holder)
   }
 
-  #[cfg_attr(not(test), allow(dead_code))] // Consumed by RevolverSchedulerDriver in Slice C.
+  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   fn next_tick(&self) -> TickOutcome {
     if self.is_closed() {
       return TickOutcome::Stopped;
@@ -182,9 +197,10 @@ impl SchedulerInner {
       let mut queue = self.queue.lock();
       wheel.clear_all(&mut queue)
     };
+    let catcher = self.failure_catcher();
     for holder in drained {
       if holder.runs_on_close() {
-        holder.run_on_close_with_catcher(self.failure_catcher.as_ref());
+        holder.run_on_close_with_catcher(catcher.as_ref());
       } else {
         holder.discard();
       }
@@ -314,7 +330,29 @@ impl LightArrayRevolverScheduler {
   /// Creates a new revolving-wheel scheduler configured by `settings` and timed
   /// by `clock`.
   pub fn new(settings: SchedulerSettings, clock: Arc<dyn Clock>) -> Self {
-    Self { inner: Arc::new(SchedulerInner::new(settings, clock, 0, None)) }
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, 0, None, false)) }
+  }
+
+  /// Creates a new revolving-wheel scheduler with an optional [`FailureCatcher`]
+  /// whose wheel origin is captured lazily on first use, avoiding eager clock
+  /// reads during [`ActorSystem`](crate::kernel::actor_system::ActorSystem)
+  /// construction.
+  pub(crate) fn new_with_catcher(
+    settings: SchedulerSettings,
+    clock: Arc<dyn Clock>,
+    failure_catcher: Option<Arc<dyn FailureCatcher>>,
+  ) -> Self {
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, 0, failure_catcher, true)) }
+  }
+
+  /// Updates the [`FailureCatcher`] used to catch repeating task panics.
+  pub(crate) fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
+    self.inner.set_failure_catcher(catcher);
+  }
+
+  /// Rebases the wheel origin when the system installs a new monotonic clock.
+  pub(crate) fn rebase_clock(&self, previous_now: Duration, installed_now: Duration) {
+    self.inner.rebase_clock(previous_now, installed_now);
   }
 
   /// Creates a new scheduler starting at an explicit `start_tick` for testing
@@ -322,7 +360,7 @@ impl LightArrayRevolverScheduler {
   #[cfg(any(test, feature = "test-support"))]
   #[doc(hidden)]
   pub fn with_start_tick(settings: SchedulerSettings, clock: Arc<dyn Clock>, start_tick: i32) -> Self {
-    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, None)) }
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, None, false)) }
   }
 
   /// Attaches a [`FailureCatcher`] used to catch task failures and abort
@@ -336,13 +374,13 @@ impl LightArrayRevolverScheduler {
     };
     let settings = SchedulerSettings::new(self.inner.tick_duration).with_ticks_per_wheel(wheel_size);
     let clock = Arc::clone(&self.inner.clock);
-    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, Some(catcher))) }
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, Some(catcher), false)) }
   }
 
   /// Advances the scheduler by a single step: ingests queued tasks and reports
   /// the remaining sleep duration when ahead of the clock, or executes one
   /// wheel bucket and increments the tick counter when due.
-  #[cfg_attr(not(test), allow(dead_code))] // Consumed by RevolverSchedulerDriver in Slice C.
+  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn next_tick(&self) -> TickOutcome {
     self.inner.next_tick()
   }
@@ -406,7 +444,7 @@ impl Scheduler for LightArrayRevolverScheduler {
       delay,
       task,
       executor: Arc::clone(&executor),
-      failure_catcher: self.inner.failure_catcher.clone(),
+      failure_catcher: self.inner.failure_catcher(),
       handle: Arc::clone(&handle),
     });
     let rounded_initial = round_up(initial_delay, self.inner.tick_duration);
@@ -437,7 +475,7 @@ impl Scheduler for LightArrayRevolverScheduler {
       next_run_nanos,
       task,
       executor: Arc::clone(&executor),
-      failure_catcher: self.inner.failure_catcher.clone(),
+      failure_catcher: self.inner.failure_catcher(),
       handle: Arc::clone(&handle),
     });
     let rounded_initial = round_up(initial_delay, self.inner.tick_duration);

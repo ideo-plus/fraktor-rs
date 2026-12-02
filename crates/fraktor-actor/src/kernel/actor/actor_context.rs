@@ -40,7 +40,9 @@ use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
+use crate::kernel::scheduler::{Scheduler, TaskExecutor};
 use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::sync::Arc;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -635,6 +637,18 @@ impl<'a> ActorContext<'a> {
   /// Panics if `old` is live or does not address an actor on this shard.
   pub fn stopped_noop_ref(&self, old: &ActorRef) -> ActorRef {
     self.shared.stopped_noop_ref(old)
+  }
+
+  /// Returns the scheduler of the actor system this actor runs in.
+  ///
+  /// Mirrors `ActorContext.system.scheduler`.
+  pub fn scheduler(&self) -> Arc<dyn Scheduler> {
+    self.shared.scheduler()
+  }
+
+  /// Returns the default task executor for scheduled tasks on this system.
+  pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    self.shared.default_task_executor()
   }
 
   /// Returns whether `target` no longer has a running actor behind it.

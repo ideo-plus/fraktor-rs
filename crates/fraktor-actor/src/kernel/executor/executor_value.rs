@@ -72,6 +72,7 @@ use crate::kernel::{
     BroadcastRoutingLogic, RandomRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic,
     SmallestMailboxRoutingLogic,
   },
+  scheduler::{InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, LockCell, LockFactory, SpinLockFactory, Weak},
   Clock,
@@ -847,6 +848,21 @@ impl ExecutorState {
 
 /// Thread-safe shared tables of one actor system, lent by shared reference to
 /// [`ActorContext`] and [`MailboxCell`] so an actor run does not hold `&mut Executor`.
+struct SystemSchedulerClock {
+  installed: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
+  boundary: Arc<dyn ShardBoundary>,
+}
+
+impl Clock for SystemSchedulerClock {
+  fn monotonic(&self) -> Duration {
+    let clock = self.installed.lock().clone();
+    match clock {
+      | Some(clock) => clock.monotonic(),
+      | None => self.boundary.monotonic_time().unwrap_or(Duration::ZERO),
+    }
+  }
+}
+
 pub(crate) struct SharedTables {
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
@@ -856,6 +872,9 @@ pub(crate) struct SharedTables {
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
+  scheduler_clock_slot: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
+  scheduler: Arc<LightArrayRevolverScheduler>,
+  default_task_executor: Arc<dyn TaskExecutor>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   #[cfg(target_has_atomic = "64")]
@@ -964,7 +983,17 @@ struct FsmScheduledTimer {
 }
 
 impl Executor {
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
+    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None)
+  }
+
+  pub(crate) fn new_with_scheduler(
+    root: ActorPath,
+    boundary: Arc<dyn ShardBoundary>,
+    scheduler_settings: SchedulerSettings,
+    failure_catcher: Option<Arc<dyn FailureCatcher>>,
+  ) -> Self {
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
     let dead_letters = Arc::new(SharedTables::create_dead_letters(&root, dead_letters_shared.clone()));
@@ -984,6 +1013,15 @@ impl Executor {
     let termination = TerminationFuture::new(key);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
+    let scheduler_clock_slot = Arc::new(spin::Mutex::new(None));
+    let scheduler_clock: Arc<dyn Clock> =
+      Arc::new(SystemSchedulerClock { installed: Arc::clone(&scheduler_clock_slot), boundary: Arc::clone(&boundary) });
+    let scheduler = Arc::new(LightArrayRevolverScheduler::new_with_catcher(
+      scheduler_settings,
+      scheduler_clock,
+      failure_catcher.clone(),
+    ));
+    let default_task_executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
@@ -992,7 +1030,7 @@ impl Executor {
       non_cell_watched_by: Vec::new(),
       function_refs,
       owned_function_keys: alloc::collections::BTreeSet::new(),
-      catcher: None,
+      catcher: failure_catcher,
       event_stream: None,
       running: Vec::new(),
       termination_callbacks: Vec::new(),
@@ -1003,7 +1041,7 @@ impl Executor {
       hook_child_creation_refused: false,
       clock: None,
       dispatch_settings: None,
-      scheduler_tick_duration: SchedulerSettings::DEFAULT_TICK_DURATION,
+      scheduler_tick_duration: scheduler_settings.tick_duration(),
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
@@ -1056,6 +1094,9 @@ impl Executor {
       event_sink: Arc::new(spin::Mutex::new(None)),
       dead_letters,
       dead_letters_shared,
+      scheduler_clock_slot,
+      scheduler,
+      default_task_executor,
       routes_closed,
       fatal: AtomicBool::new(false),
       #[cfg(target_has_atomic = "64")]
@@ -1430,6 +1471,8 @@ impl SharedTables {
       handle,
       Arc::downgrade(&self.boundary),
       self.dead_letters_weak(),
+      self.scheduler_weak(),
+      self.default_task_executor_weak(),
     )
   }
 
@@ -1584,6 +1627,7 @@ impl SharedTables {
   }
 
   pub(crate) fn set_failure_catcher(&self, catcher: Arc<dyn FailureCatcher>) {
+    self.scheduler.set_failure_catcher(Some(Arc::clone(&catcher)));
     let previous = self.inner.with(|s| s.catcher.replace(catcher));
     drop(previous);
   }
@@ -1592,6 +1636,7 @@ impl SharedTables {
   /// unwind to the caller instead of reaching a supervisor.
   #[cfg(feature = "test-support")]
   pub(crate) fn clear_failure_catcher(&self) {
+    self.scheduler.set_failure_catcher(None);
     let previous = self.inner.with(|s| s.catcher.take());
     drop(previous);
   }
@@ -1604,6 +1649,8 @@ impl SharedTables {
   pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
     let previous_now = self.now_opt();
     let installed_now = clock.monotonic();
+    *self.scheduler_clock_slot.lock() = Some(Arc::clone(&clock));
+    self.scheduler.rebase_clock(previous_now.unwrap_or(Duration::ZERO), installed_now);
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
       let mut dropped = Vec::new();
@@ -2367,14 +2414,36 @@ impl SharedTables {
     drop(previous);
   }
 
-  /// Installs the scheduler tick duration the system's settings name.
-  pub(crate) fn set_scheduler_tick_duration(&self, tick_duration: Duration) {
-    self.inner.with(|s| s.scheduler_tick_duration = tick_duration);
-  }
-
   /// Returns the scheduler tick duration the timers are measured against.
   pub(crate) fn scheduler_tick_duration(&self) -> Duration {
     self.inner.with(|s| s.scheduler_tick_duration)
+  }
+
+  /// Returns the system's scheduler trait object.
+  pub(crate) fn scheduler(&self) -> Arc<dyn Scheduler> {
+    Arc::clone(&self.scheduler) as Arc<dyn Scheduler>
+  }
+
+  /// Returns the system's concrete revolving-wheel scheduler.
+  pub(crate) fn revolver_scheduler(&self) -> Arc<LightArrayRevolverScheduler> {
+    Arc::clone(&self.scheduler)
+  }
+
+  /// Returns a weak handle to the system's scheduler.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn scheduler_weak(&self) -> Weak<LightArrayRevolverScheduler> {
+    Arc::downgrade(&self.scheduler)
+  }
+
+  /// Returns the system's default task executor for scheduled tasks.
+  pub(crate) fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    Arc::clone(&self.default_task_executor)
+  }
+
+  /// Returns a weak handle to the system's default task executor.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn default_task_executor_weak(&self) -> Weak<dyn TaskExecutor> {
+    Arc::downgrade(&self.default_task_executor)
   }
 
   /// Installs the strategy the user guardian applies to the top-level actors.
@@ -5279,6 +5348,7 @@ impl SharedTables {
       unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
     self.routes_closed.store(true, Ordering::SeqCst);
+    self.scheduler.close();
     self.boundary.close();
     for reference in &fn_refs {
       if let Some(boundary) = reference.boundary() {

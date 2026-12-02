@@ -45,4 +45,8 @@ pub use scheduler_task::SchedulerTask;
 pub use scheduler_trait::Scheduler;
 pub use task_executor::TaskExecutor;
 pub(crate) use task_holder::TaskHolder;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use tick_outcome::TickOutcome;
+#[cfg(not(feature = "test-support"))]
 pub(crate) use tick_outcome::TickOutcome;

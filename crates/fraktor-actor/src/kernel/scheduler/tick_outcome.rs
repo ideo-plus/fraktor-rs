@@ -22,8 +22,8 @@ use core::time::Duration;
 /// Outcome of a single [`LightArrayRevolverScheduler::next_tick`](super::LightArrayRevolverScheduler::next_tick)
 /// call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))] // Consumed by RevolverSchedulerDriver in Slice C.
-pub(crate) enum TickOutcome {
+#[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
+pub enum TickOutcome {
   /// Pending queue was ingested and the next tick lies `Duration` in the future.
   Sleep(Duration),
   /// One wheel bucket was processed and the tick counter advanced by one.
