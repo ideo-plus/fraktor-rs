@@ -7818,4 +7818,43 @@ mod stage4c2_tests {
     assert!(dropped.load(Ordering::SeqCst), "cell must be dropped when mailbox closed during receive_directly");
     assert!(!mailbox.has_cell(), "closed mailbox must not retain the cell");
   }
+
+  struct LockDropProbe(std::sync::Arc<AtomicUsize>);
+
+  impl Drop for LockDropProbe {
+    fn drop(&mut self) {
+      let state = if crate::kernel::sync::counts::inside_lock() { 2 } else { 1 };
+      self.0.store(state, Ordering::SeqCst);
+    }
+  }
+
+  #[test]
+  fn stopping_a_parent_replaces_its_restart_wait_reason_and_drops_the_payload_outside_the_lock() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    executor.run_until_idle();
+
+    let state = std::sync::Arc::new(AtomicUsize::new(0));
+    let failure = Failure {
+      child: parent.clone(),
+      kind: crate::kernel::supervision::FailureKind::MessageHandling,
+      cause_name: "RuntimeException",
+      message: String::from("boom"),
+      cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
+      cause_payload: Some(ErrorCause::from_payload(Box::new(LockDropProbe(std::sync::Arc::clone(&state))))),
+      restart_cause: None,
+      escalation: false,
+    };
+    let cause = RestartCause::of(&failure);
+    drop(failure);
+    executor.inner.with(|s| {
+      s.insert_parent_entry(ParentEntry::new(parent.clone(), SupervisorStrategy::one_for_one(3)));
+      let entry = s.parent_entry_mut(&parent).expect("parent entry");
+      entry.waiting = Some(WaitReason::Recreation(cause));
+    });
+
+    let stopped = executor.stop_children_and_wait(&parent, WaitReason::Termination);
+    assert!(!stopped, "a parent without children does not wait for them");
+    assert_eq!(state.load(Ordering::SeqCst), 1, "the payload was not dropped, or was dropped under the state lock");
+  }
 }

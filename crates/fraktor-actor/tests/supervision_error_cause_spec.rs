@@ -38,7 +38,7 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor::kernel::supervision::{CauseReadBusy, GuardianSupervisorStrategy, SupervisorStrategy};
 
 fn new_system(name: &str) -> ActorSystem {
   ActorSystem::with_setup(name, Arc::new(ChannelBoundary::new()), ActorSystemSetup::empty())
@@ -103,7 +103,7 @@ fn r1_custom_struct_panic_any_preserves_concrete_cause_value_and_type_id() {
   let error = from_actor[0];
   assert!(error.is_cause::<MyCustomError>());
   assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyCustomError>()));
-  assert_eq!(error.with_cause_ref::<MyCustomError, _>(|cause| (cause.code, cause.detail)), Some((42, "boom")));
+  assert_eq!(error.with_cause_ref::<MyCustomError, _>(|cause| (cause.code, cause.detail)), Ok(Some((42, "boom"))));
   assert_ne!(error.cause_name(), Some("RuntimeException"));
   assert_eq!(error.cause_name(), Some(core::any::type_name::<Box<dyn Any + Send>>()));
 }
@@ -142,7 +142,7 @@ fn r2_static_str_panic_preserves_cause_value_type_id_and_shared_arc() {
   assert!(error.is_cause::<&'static str>());
   assert_eq!(error.cause_type_id(), Some(TypeId::of::<&'static str>()));
   assert_eq!(error.cause().and_then(|cause| cause.downcast_ref::<&'static str>().copied()), Some("expected-str"));
-  assert_eq!(error.with_cause_ref::<&'static str, _>(|text| *text), Some("expected-str"));
+  assert_eq!(error.with_cause_ref::<&'static str, _>(|text| *text), Ok(Some("expected-str")));
   assert_eq!(error.cause_name(), Some(core::any::type_name::<&str>()));
   assert_eq!(error.message(), "expected-str");
 }
@@ -185,7 +185,7 @@ fn r3_string_panic_preserves_cause_value_type_id_and_shared_arc() {
   assert!(error.is_cause::<String>());
   assert_eq!(error.cause_type_id(), Some(TypeId::of::<String>()));
   assert_eq!(error.cause().and_then(|cause| cause.downcast_ref::<String>().cloned()), Some(String::from("expected-7")));
-  assert_eq!(error.with_cause_ref::<String, _>(|text| text.clone()), Some(String::from("expected-7")));
+  assert_eq!(error.with_cause_ref::<String, _>(|text| text.clone()), Ok(Some(String::from("expected-7"))));
   assert_eq!(error.cause_name(), Some(core::any::type_name::<String>()));
   assert_eq!(error.message(), "expected-7");
 }
@@ -245,7 +245,7 @@ fn r4_decider_panic_preserves_cause_for_regular_parent_and_guardian() {
     );
     let error = decider_errors[0];
     assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyDeciderError>()));
-    assert_eq!(error.with_cause_ref::<MyDeciderError, _>(|cause| cause.0), Some(99));
+    assert_eq!(error.with_cause_ref::<MyDeciderError, _>(|cause| cause.0), Ok(Some(99)));
     assert_ne!(error.cause_name(), Some("RuntimeException"));
   }
 
@@ -273,7 +273,7 @@ fn r4_decider_panic_preserves_cause_for_regular_parent_and_guardian() {
     );
     for error in decider_errors {
       assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyDeciderError>()));
-      assert_eq!(error.with_cause_ref::<MyDeciderError, _>(|cause| cause.0), Some(77));
+      assert_eq!(error.with_cause_ref::<MyDeciderError, _>(|cause| cause.0), Ok(Some(77)));
       assert_ne!(error.cause_name(), Some("RuntimeException"));
     }
   }
@@ -333,7 +333,7 @@ fn r5_post_stop_and_handle_child_terminated_panics_preserve_cause() {
     let error = from_actor[0];
     assert!(error.is_cause::<MyHookError>());
     assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyHookError>()));
-    assert_eq!(error.with_cause_ref::<MyHookError, _>(|cause| cause.0), Some(11));
+    assert_eq!(error.with_cause_ref::<MyHookError, _>(|cause| cause.0), Ok(Some(11)));
     assert_ne!(error.cause_name(), Some("Exception"));
     assert_ne!(error.cause_name(), Some("RuntimeException"));
   }
@@ -367,7 +367,7 @@ fn r5_post_stop_and_handle_child_terminated_panics_preserve_cause() {
     );
     for error in hook_errors {
       assert_eq!(error.cause_type_id(), Some(TypeId::of::<MyHookError>()));
-      assert_eq!(error.with_cause_ref::<MyHookError, _>(|cause| cause.0), Some(22));
+      assert_eq!(error.with_cause_ref::<MyHookError, _>(|cause| cause.0), Ok(Some(22)));
       assert_ne!(error.cause_name(), Some("RuntimeException"));
     }
     // The hook's own log carries the thrown value too, not only the failure
@@ -418,7 +418,7 @@ fn r6_send_only_non_sync_panic_payload_is_delivered_and_readable() {
   let error = from_actor[0];
   assert!(error.is_cause::<SendOnlyError>());
   assert_eq!(error.cause_type_id(), Some(TypeId::of::<SendOnlyError>()));
-  assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Some(123));
+  assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Ok(Some(123)));
   assert!(error.cause().is_none(), "!Sync payload must not claim a shared Arc<dyn Any + Send + Sync>");
   assert_ne!(error.cause_name(), Some("RuntimeException"));
 }
@@ -573,6 +573,198 @@ fn r7_wrapper_exceptions_and_log_publisher_error_do_not_regress() {
     assert!(Arc::ptr_eq(&sent, &delivered_typed), "shared cause identity must match via Arc::ptr_eq");
     assert!(error.is_cause::<SharedCause>());
     assert_eq!(error.cause_type_id(), Some(TypeId::of::<SharedCause>()));
-    assert_eq!(error.with_cause_ref::<SharedCause, _>(|cause| cause.0), Some("shared-boom"));
+    assert_eq!(error.with_cause_ref::<SharedCause, _>(|cause| cause.0), Ok(Some("shared-boom")));
   }
+}
+
+struct OtherCause;
+
+#[test]
+fn r8_captured_loan_reports_busy_and_keeps_type_queries_stable() {
+  let mut system = new_system("CauseR8");
+  let errors = subscribe_errors(&mut system);
+  let actor = system.actor_of(Props::new(|| SendOnlyPanicActor));
+  let sender = system.dead_letters();
+  actor.tell("fail", sender);
+  system.run_until_idle();
+
+  let error = {
+    let recorded = errors.lock().unwrap();
+    let source = actor.path().to_string();
+    recorded.iter().find(|error| error.log_source() == source).cloned().expect("one Error from the !Sync panic")
+  };
+
+  // A value-less event answers Ok(None) and carries no type.
+  let bare = Error::new(String::from("bare"), 0, "no cause");
+  assert_eq!(bare.with_cause_ref::<SendOnlyError, _>(|_| ()), Ok(None));
+  assert!(bare.cause_type_id().is_none());
+  assert!(!bare.is_cause::<SendOnlyError>());
+
+  // A type mismatch answers Ok(None) and never runs the callback.
+  let mut ran = false;
+  assert_eq!(
+    error.with_cause_ref::<OtherCause, _>(|_| {
+      ran = true;
+    }),
+    Ok(None)
+  );
+  assert!(!ran);
+
+  // Same-thread reentry through a clone gets Busy, and the outer call returns it.
+  let clone = error.clone();
+  let nested =
+    error.with_cause_ref::<SendOnlyError, _>(|_| clone.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()));
+  assert_eq!(nested, Ok(Some(Err(CauseReadBusy))));
+  assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Ok(Some(123)));
+
+  // Another thread's loan is visible as Busy while type queries stay stable.
+  let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+  let (release_tx, release_rx) = std::sync::mpsc::channel();
+  let holder_event = error.clone();
+  let holder = std::thread::spawn(move || {
+    holder_event.with_cause_ref::<SendOnlyError, _>(|cause| {
+      entered_tx.send(()).expect("the reader is waiting");
+      release_rx.recv().expect("the reader releases the value");
+      cause.0.get()
+    })
+  });
+  if entered_rx.recv_timeout(std::time::Duration::from_secs(30)).is_err() {
+    drop(release_tx);
+    holder.join().ok();
+    panic!("the holder did not enter the callback");
+  }
+  assert!(error.is_cause::<SendOnlyError>());
+  assert_eq!(error.cause_type_id(), Some(TypeId::of::<SendOnlyError>()));
+  assert_eq!(error.with_cause_ref::<OtherCause, _>(|_| ()), Ok(None));
+  assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Err(CauseReadBusy));
+  release_tx.send(()).expect("the holder is waiting");
+  assert_eq!(holder.join().expect("the holder returns"), Ok(Some(123)));
+  assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Ok(Some(123)));
+}
+
+struct DropProbe {
+  value: Cell<u32>,
+  drops: Arc<AtomicUsize>,
+}
+
+impl Drop for DropProbe {
+  fn drop(&mut self) {
+    self.drops.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+struct ReaderPanic;
+
+struct DropProbeActor {
+  drops: Arc<AtomicUsize>,
+}
+
+impl Actor for DropProbeActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"fail") {
+      std::panic::panic_any(DropProbe { value: Cell::new(1), drops: Arc::clone(&self.drops) });
+    }
+  }
+}
+
+#[test]
+fn r9_unwind_restores_the_same_value_and_drops_it_once() {
+  let mut system = new_system("CauseR9");
+  let errors = subscribe_errors(&mut system);
+  let drops = Arc::new(AtomicUsize::new(0));
+  let actor = system.actor_of(Props::new({
+    let drops = Arc::clone(&drops);
+    move || DropProbeActor { drops: Arc::clone(&drops) }
+  }));
+  let sender = system.dead_letters();
+  actor.tell("fail", sender);
+  system.run_until_idle();
+
+  let error = {
+    let recorded = errors.lock().unwrap();
+    let source = actor.path().to_string();
+    recorded.iter().find(|error| error.log_source() == source).cloned().expect("one Error from the DropProbe panic")
+  };
+  assert_eq!(drops.load(Ordering::SeqCst), 0, "the event must own the value");
+
+  let mut address = 0usize;
+  let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    error.with_cause_ref::<DropProbe, _>(|cause| {
+      address = cause as *const DropProbe as usize;
+      cause.value.set(7);
+      std::panic::panic_any(ReaderPanic);
+    });
+  }));
+  assert!(panicked.is_err(), "the reader panic must reach the caller");
+  assert_eq!(drops.load(Ordering::SeqCst), 0, "the value must survive the unwind");
+  let reread = error.with_cause_ref::<DropProbe, _>(|cause| (cause as *const DropProbe as usize, cause.value.get()));
+  assert_eq!(reread, Ok(Some((address, 7))));
+
+  drop(error);
+  drop(errors);
+  drop(system);
+  assert_eq!(drops.load(Ordering::SeqCst), 1, "the value must be dropped exactly once");
+}
+
+#[test]
+fn r10_shared_cause_reads_concurrently_without_a_loan() {
+  let mut system = new_system("CauseR10");
+  let errors = subscribe_errors(&mut system);
+  let stream = system.event_stream();
+  let publisher = LogPublisher::new(&stream, "CauseR10Source", LogClass::new(0));
+  let sent = Arc::new(SharedCause("shared-parallel"));
+
+  publisher.error(Arc::clone(&sent), "published {}", &[&"event"]);
+  system.run_until_idle();
+
+  let error = {
+    let recorded = errors.lock().unwrap();
+    assert_eq!(
+      recorded.len(),
+      1,
+      "expected one Error from LogPublisher::error: {:?}",
+      describe_errors(recorded.iter())
+    );
+    recorded[0].clone()
+  };
+
+  let (entered_a_tx, entered_a_rx) = std::sync::mpsc::channel();
+  let (release_a_tx, release_a_rx) = std::sync::mpsc::channel();
+  let (entered_b_tx, entered_b_rx) = std::sync::mpsc::channel();
+  let (release_b_tx, release_b_rx) = std::sync::mpsc::channel();
+
+  let a_event = error.clone();
+  let a = std::thread::spawn(move || {
+    a_event.with_cause_ref::<SharedCause, _>(|cause| {
+      entered_a_tx.send(()).expect("reader A is waiting");
+      release_a_rx.recv().expect("reader A releases");
+      cause.0
+    })
+  });
+  let b_event = error.clone();
+  let b = std::thread::spawn(move || {
+    b_event.with_cause_ref::<SharedCause, _>(|cause| {
+      entered_b_tx.send(()).expect("reader B is waiting");
+      release_b_rx.recv().expect("reader B releases");
+      cause.0
+    })
+  });
+
+  let entered = entered_a_rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok()
+    && entered_b_rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok();
+  if !entered {
+    drop(release_a_tx);
+    drop(release_b_tx);
+    a.join().ok();
+    b.join().ok();
+    panic!("a shared reader did not enter the callback");
+  }
+  release_a_tx.send(()).expect("reader A is waiting");
+  release_b_tx.send(()).expect("reader B is waiting");
+  assert_eq!(a.join().expect("reader A returns"), Ok(Some("shared-parallel")));
+  assert_eq!(b.join().expect("reader B returns"), Ok(Some("shared-parallel")));
+
+  let delivered = error.cause().expect("the shared cause is kept");
+  let typed = delivered.downcast::<SharedCause>().expect("the shared cause downcasts");
+  assert!(Arc::ptr_eq(&sent, &typed), "the shared allocation must be the one the logger sent");
 }

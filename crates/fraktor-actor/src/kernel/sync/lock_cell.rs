@@ -57,6 +57,8 @@ impl<T> LockCell<T> {
     // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
     #[cfg(test)]
     crate::kernel::sync::counts::count_lock();
+    #[cfg(test)]
+    let _depth = crate::kernel::sync::counts::LockDepthGuard::enter();
     let mut f = Some(f);
     let mut result = None;
     let value = self.value.get();
