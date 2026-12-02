@@ -25,10 +25,6 @@
 //   decision E). The cases guard the meaning — a balancing dispatcher
 //   cannot head a router, and an unknown dispatcher name is refused —
 //   not the class-name loading itself.
-// - The head-of-router message in Pekko's body carries the routee
-//   dispatcher name by mistake. The port does not copy that mistake:
-//   the head message names the head dispatcher. The shape of the
-//   message (`not configured for router of`) is kept.
 // - A dispatcher defined through `DispatchSettings` (the capacity
 //   definitions) also counts as configured, because the existing ported
 //   tests define their dispatchers that way; its kind is not balancing.
@@ -162,9 +158,28 @@ fn fails_verification_if_the_dispatcher_cannot_be_found_for_the_head_of_a_router
   let props = Props::empty().with_router(router(PoolKind::RoundRobin, Some("does not exist")));
   let error = expect_configuration_error(system.try_actor_of(props, None));
   assert!(
-    error.to_string().contains("Dispatcher [does not exist] not configured for router of"),
+    error.to_string().contains("Dispatcher [pekko.actor.default-dispatcher] not configured for router of"),
     "unexpected message: {error}"
   );
+  assert!(!error.to_string().contains("does not exist"), "unexpected message: {error}");
+  system.terminate();
+}
+
+// Regression (#421): matches Pekko ActorRefProvider.scala:737 where the
+// head-of-router error message interpolates `p.dispatcher` (the routee
+// dispatcher), not `r.routerDispatcher`.
+#[test]
+fn head_dispatcher_not_found_message_names_explicit_routee_dispatcher() {
+  let mut system = system_with_dispatchers();
+  let props = Props::empty()
+    .with_dispatcher("pinned-dispatcher")
+    .with_router(router(PoolKind::RoundRobin, Some("does not exist")));
+  let error = expect_configuration_error(system.try_actor_of(props, None));
+  assert!(
+    error.to_string().contains("Dispatcher [pinned-dispatcher] not configured for router of"),
+    "unexpected message: {error}"
+  );
+  assert!(!error.to_string().contains("does not exist"), "unexpected message: {error}");
   system.terminate();
 }
 
