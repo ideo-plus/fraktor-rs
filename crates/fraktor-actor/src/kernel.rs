@@ -36,6 +36,7 @@ pub mod index;
 pub mod io;
 pub mod message;
 pub mod routing;
+pub mod scheduler;
 pub mod setup;
 pub mod supervision;
 pub mod switch;
