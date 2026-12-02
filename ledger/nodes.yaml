@@ -5899,7 +5899,7 @@ nodes:
       reason: "#600 と #293 の接続を確かめる補助回帰テスト（NotInfluenceReceiveTimeoutTimerMsg が ReceiveTimeout をリセットしないこと）。"
     - test: timers_discard_timers_from_failed_pre_start_after_initialization_restart
       kind: auxiliary
-      reason: "pre_start 失敗後の Initialization Restart で旧試行のタイマーが取消・新 TimerOwnerId へリセットされることを確かめる補助回帰テスト。"
+      reason: "#600 の補助回帰テスト（pre_start 失敗後の Initialization Restart で旧試行のタイマーが取消・新 TimerOwnerId へリセットされること）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/TokenBucketSpec.scala
   name: actor-tests:TokenBucketSpec
