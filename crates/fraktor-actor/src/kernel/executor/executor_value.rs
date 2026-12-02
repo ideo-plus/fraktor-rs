@@ -53,8 +53,9 @@ use crate::kernel::{
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
-    PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting, ReceiveTimeoutState, RegisterTerminationHook,
-    SchedulerSettings, SharedTrampoline, Terminated, TerminationHook, TerminationHookDone, UnhandledMessage,
+    NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+    ReceiveTimeoutState, RegisterTerminationHook, SchedulerSettings, SharedTrampoline, Terminated, TerminationHook,
+    TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
   },
   actor_path::ActorPath,
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
@@ -863,7 +864,6 @@ struct ExecutorState {
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
   dispatchers: Dispatchers,
-  not_influence_receive_timeout: BTreeSet<core::any::TypeId>,
   self_handle: Option<Weak<spin::Mutex<Executor>>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
@@ -995,6 +995,7 @@ pub(crate) struct SharedTables {
   scheduler_clock_slot: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
+  not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
   #[cfg(target_has_atomic = "64")]
@@ -1183,7 +1184,6 @@ impl Executor {
       waiting_function_refs: Vec::new(),
       terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
-      not_influence_receive_timeout: BTreeSet::new(),
       self_handle: None,
       self_shared: Weak::new(),
       receive_timeouts: BTreeMap::new(),
@@ -1218,6 +1218,7 @@ impl Executor {
       scheduler_clock_slot,
       scheduler,
       default_task_executor,
+      not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
       routes_closed,
       fatal: AtomicBool::new(false),
       #[cfg(target_has_atomic = "64")]
@@ -1858,9 +1859,7 @@ impl SharedTables {
   /// Registers a payload type whose messages do not influence the receive
   /// timeout, as `register_dead_letter_suppression` does for its table.
   pub(crate) fn register_not_influence_receive_timeout(&self, id: core::any::TypeId) {
-    self.inner.with(|s| {
-      s.not_influence_receive_timeout.insert(id);
-    });
+    self.not_influence_receive_timeout.lock().insert(id);
   }
 
   /// Registers a payload type prioritized by control-aware mailboxes.
@@ -1871,7 +1870,19 @@ impl SharedTables {
   /// Returns whether `message` does not influence the receive timeout.
   pub(crate) fn is_not_influence_receive_timeout(&self, message: &Message) -> bool {
     message.is::<Identify>()
-      || self.inner.with(|s| s.not_influence_receive_timeout.contains(&message.payload_type_id()))
+      || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
+      || self.not_influence_receive_timeout.lock().contains(&message.payload_type_id())
+  }
+
+  /// Returns a shared predicate checking whether a user message does not
+  /// influence the receive timeout.
+  pub(crate) fn not_influence_check(&self) -> Arc<dyn Fn(&Message) -> bool + Send + Sync> {
+    let registry = Arc::clone(&self.not_influence_receive_timeout);
+    Arc::new(move |message: &Message| {
+      message.is::<Identify>()
+        || message.is::<NotInfluenceReceiveTimeoutTimerMsg>()
+        || registry.lock().contains(&message.payload_type_id())
+    })
   }
 
   /// Records the receive timeout `key`'s actor set last.
@@ -4030,6 +4041,7 @@ impl SharedTables {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
+    local.reset_timers();
     self.enter_frame(&self_ref);
     let dead_letters = self.dead_letters();
     let outcome = {
@@ -4050,6 +4062,7 @@ impl SharedTables {
         | Err(message) => {
           let has_catcher = self.inner.with(|s| s.catcher.is_some());
           if has_catcher {
+            cell.local.reset_timers();
             self.clear_receive_timeout(self_ref.key());
             cell.record_start_failure();
             let failure = Failure {
@@ -4063,11 +4076,13 @@ impl SharedTables {
             };
             self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
           } else {
+            cell.local.reset_timers();
             panic!("{message}");
           }
         },
       },
       | RunOutcome::Failed { message, .. } => {
+        cell.local.reset_timers();
         self.clear_receive_timeout(self_ref.key());
         cell.record_start_failure();
         let failure = Failure {
@@ -4367,6 +4382,7 @@ impl SharedTables {
     let hook_sender = sender.unwrap_or_else(|| self.dead_letters());
     let mut stack = BehaviorStack::new();
     let mut local = cell.take_local_state();
+    local.cancel_all_timers();
     self.enter_frame(&self_ref);
     let catcher = self.inner.with(|s| s.catcher.clone());
     match catcher {
@@ -4384,6 +4400,7 @@ impl SharedTables {
         cell.post_stop_with_context(&mut context);
       },
     }
+    local.reset_timers();
     cell.restore_local_state(local);
     self.exit_frame();
   }
@@ -5183,62 +5200,18 @@ impl SharedTables {
     let Some(message) = self.prepare_terminated_message(cell, message) else {
       return Next::Continue;
     };
+    let Some((message, sender)) = self.prepare_timer_message(cell, message, sender) else {
+      return Next::Continue;
+    };
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
-      let sequence = control.sequence;
-      let key = cell.key();
-      let influences = !self.is_not_influence_receive_timeout(&message);
-      let timeout_before = self.receive_timeout_before(key, influences);
-      if let Some(handle) = cell.handle().cloned() {
-        let catcher = self.inner.with(|s| s.catcher.clone());
-        let snapshot = match catcher {
-          | Some(catcher) => {
-            let mut taken = None;
-            match catcher.run(&mut || taken = cell.probe_snapshot()) {
-              | RunOutcome::Completed => taken,
-              | RunOutcome::Failed { .. } => None,
-            }
-          },
-          | None => cell.probe_snapshot(),
-        };
-        let setting = self.receive_timeout_setting(key);
-        handle.note_probe(sequence, snapshot, setting);
-      }
-      if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
-        self.report_receive_timeout_rejection(cell, message);
-      }
-      self.fire_due_timers();
-      return Next::Continue;
+      return self.invoke_actor_control(cell, &message, control.sequence);
     }
     if message.is::<Kill>() {
-      let key = cell.key();
-      let timeout_before = self.receive_timeout_before(key, true);
-      cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message }));
-      let failure = Failure {
-        child: cell.self_ref(),
-        kind: FailureKind::Killed,
-        cause_name: ACTOR_KILLED_CAUSE,
-        message: ACTOR_KILLED_MESSAGE.to_string(),
-        cause_type: core::any::type_name::<ActorKilledException>(),
-        restart_cause: None,
-        escalation: false,
-      };
-      self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
-      if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-        self.report_receive_timeout_rejection(cell, message);
-      }
-      self.fire_due_timers();
-      return Next::Continue;
+      return self.invoke_kill(cell, mailbox, message, sender);
     }
     if message.is::<PoisonPill>() {
-      let key = cell.key();
-      let timeout_before = self.receive_timeout_before(key, true);
-      mailbox.system_enqueue(SystemMessage::Terminate).ok();
-      if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
-        self.report_receive_timeout_rejection(cell, message);
-      }
-      self.fire_due_timers();
-      return Next::Continue;
+      return self.invoke_poison_pill(cell, mailbox);
     }
     let key = cell.key();
     let influences = !self.is_not_influence_receive_timeout(&message);
@@ -5249,22 +5222,7 @@ impl SharedTables {
     });
     let failed_payload = message.clone();
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
-      // Pekko's `autoReceiveMessage` answers `Identify` before the
-      // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
-      // deadline as it was.
-      let target = cell.self_ref();
-      let mut identity =
-        Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
-      let outcome = match catcher.as_deref() {
-        | Some(catcher) => catcher.run(&mut || {
-          self.send(target.clone(), &sender, identity.take().expect("identify reply is sent once"));
-        }),
-        | None => {
-          self.send(target, &sender, identity.take().expect("identify reply is sent once"));
-          RunOutcome::Completed
-        },
-      };
-      (outcome, sender, None)
+      self.invoke_identify(cell, identify, sender, catcher.as_deref())
     } else {
       cell.receive(self, message, sender, catcher.as_deref())
     };
@@ -5304,6 +5262,124 @@ impl SharedTables {
         Next::Continue
       },
     }
+  }
+
+  /// Intercepts an internal timer envelope, discarding stale deliveries and
+  /// unwrapping valid ones (re-targeting `sender` to `self` for auto-received
+  /// messages as in Pekko's `Timers.aroundReceive`).
+  fn prepare_timer_message(
+    &self,
+    cell: &mut ActorCell,
+    message: Message,
+    mut sender: ActorRef,
+  ) -> Option<(Message, ActorRef)> {
+    let Some(header) = TimerSchedulerImpl::extract_timer_msg(&message).cloned() else {
+      return Some((message, sender));
+    };
+    let Some(unwrapped) = cell.intercept_timer_msg(&header) else {
+      let key = cell.key();
+      let influences = !self.is_not_influence_receive_timeout(&message);
+      let timeout_before = self.receive_timeout_before(key, influences);
+      if let Err(err_message) = self.receive_timeout_after(key, influences, timeout_before) {
+        self.report_receive_timeout_rejection(cell, err_message);
+      }
+      self.fire_due_timers();
+      return None;
+    };
+    if unwrapped.is::<PoisonPill>() || unwrapped.is::<Kill>() || unwrapped.is::<Identify>() {
+      sender = cell.self_ref();
+    }
+    Some((unwrapped, sender))
+  }
+
+  #[cfg(feature = "test-support")]
+  fn invoke_actor_control(&self, cell: &mut ActorCell, message: &Message, sequence: u64) -> Next {
+    let key = cell.key();
+    let influences = !self.is_not_influence_receive_timeout(message);
+    let timeout_before = self.receive_timeout_before(key, influences);
+    if let Some(handle) = cell.handle().cloned() {
+      let catcher = self.inner.with(|s| s.catcher.clone());
+      let snapshot = match catcher {
+        | Some(catcher) => {
+          let mut taken = None;
+          match catcher.run(&mut || taken = cell.probe_snapshot()) {
+            | RunOutcome::Completed => taken,
+            | RunOutcome::Failed { .. } => None,
+          }
+        },
+        | None => cell.probe_snapshot(),
+      };
+      let setting = self.receive_timeout_setting(key);
+      handle.note_probe(sequence, snapshot, setting);
+    }
+    if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
+      self.report_receive_timeout_rejection(cell, message);
+    }
+    self.fire_due_timers();
+    Next::Continue
+  }
+
+  fn invoke_kill(
+    &self,
+    cell: &mut ActorCell,
+    mailbox: &Mailbox<ActorCell>,
+    message: Message,
+    sender: ActorRef,
+  ) -> Next {
+    let key = cell.key();
+    let timeout_before = self.receive_timeout_before(key, true);
+    cell.set_failed_message(Some(FailedMessage { sender, message }));
+    let failure = Failure {
+      child: cell.self_ref(),
+      kind: FailureKind::Killed,
+      cause_name: ACTOR_KILLED_CAUSE,
+      message: ACTOR_KILLED_MESSAGE.to_string(),
+      cause_type: core::any::type_name::<ActorKilledException>(),
+      restart_cause: None,
+      escalation: false,
+    };
+    self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
+    if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
+      self.report_receive_timeout_rejection(cell, message);
+    }
+    self.fire_due_timers();
+    Next::Continue
+  }
+
+  fn invoke_poison_pill(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) -> Next {
+    let key = cell.key();
+    let timeout_before = self.receive_timeout_before(key, true);
+    mailbox.system_enqueue(SystemMessage::Terminate).ok();
+    if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
+      self.report_receive_timeout_rejection(cell, message);
+    }
+    self.fire_due_timers();
+    Next::Continue
+  }
+
+  fn invoke_identify(
+    &self,
+    cell: &ActorCell,
+    identify: &Identify,
+    sender: ActorRef,
+    catcher: Option<&dyn FailureCatcher>,
+  ) -> (RunOutcome, ActorRef, Option<DeathPactException>) {
+    // Pekko's `autoReceiveMessage` answers `Identify` before the
+    // behaviour sees it, and `NotInfluenceReceiveTimeout` keeps the
+    // deadline as it was.
+    let target = cell.self_ref();
+    let mut identity =
+      Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
+    let outcome = match catcher {
+      | Some(catcher) => catcher.run(&mut || {
+        self.send(target.clone(), &sender, identity.take().expect("identify reply is sent once"));
+      }),
+      | None => {
+        self.send(target, &sender, identity.take().expect("identify reply is sent once"));
+        RunOutcome::Completed
+      },
+    };
+    (outcome, sender, None)
   }
 
   /// Resolves an incoming `Terminated` against the cell's queued death-watch
@@ -6427,6 +6503,7 @@ impl SharedTables {
 
   /// Retries the start of `cell`, which has no instance (Pekko's `faultCreate`).
   fn fault_create(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    cell.local.reset_timers();
     let self_ref = cell.self_ref();
     if self.stop_children_and_wait(&self_ref, WaitReason::Creation) {
       return;
@@ -6460,6 +6537,7 @@ impl SharedTables {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
+    local.cancel_all_timers();
     self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let failed_message = cell.failed_message();
@@ -6519,6 +6597,7 @@ impl SharedTables {
     cell.set_perpetrator(None);
     let old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
+    local.reset_timers();
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut stack = BehaviorStack::new();
     self.enter_frame(&target);

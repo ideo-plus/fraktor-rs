@@ -5208,10 +5208,10 @@ nodes:
     module: actor-tests
     class: SchedulerSpec
     test_cases_approx: 2
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "partial 47/52（+4 excluded = 51/52）: SchedulerSpec / LightArrayRevolverSchedulerSpec の Rust で表現可能な 47 件を #601 で移植済み（全 47 件 pass）。負の Duration 4 件（L714-721, L734-741, L776-783 x2）は元帥項目 1328（e25500）でオーナー承認済みの除外。残る LightArrayRevolverSchedulerAdjustConfigSpec 1 件（L870）は未移植のまま partial 維持。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'event-filter', 'test-latch', 'within', 'await-assert', 'await-cond']
     premise_flags: ['thread-sleep', 'nano-time']
@@ -5219,13 +5219,42 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
-    excluded: []
+    total: 52
+    ported: 47
+    passing: 47
+    excluded:
+    - name: "fixed rate reject periodic tasks scheduled with negative interval"
+      reason: "v2.0.0 の SchedulerSpec.scala L714-721。Rust の core::time::Duration は非負であり負の interval を型の上で表現できない。承認：オーナー本人（j5ik2o）が元帥項目 1328（e25500）で除外を承認した。"
+      approved_by: j5ik2o
+      approved_at: 2026-12-02
+    - name: "fixed delay reject periodic tasks scheduled with negative interval"
+      reason: "v2.0.0 の SchedulerSpec.scala L734-741。Rust の core::time::Duration は非負であり負の interval を型の上で表現できない。承認：オーナー本人（j5ik2o）が元帥項目 1328（e25500）で除外を承認した。"
+      approved_by: j5ik2o
+      approved_at: 2026-12-02
+    - name: "using ScheduleWithFixedDelayAdapter: reject periodic tasks scheduled with negative interval"
+      reason: "v2.0.0 の SchedulerSpec.scala L776-783（ScheduleWithFixedDelayAdapter）。Rust の core::time::Duration は非負であり負の interval を型の上で表現できない。承認：オーナー本人（j5ik2o）が元帥項目 1328（e25500）で除外を承認した。"
+      approved_by: j5ik2o
+      approved_at: 2026-12-02
+    - name: "using ScheduleAtFixedRateAdapter: reject periodic tasks scheduled with negative interval"
+      reason: "v2.0.0 の SchedulerSpec.scala L776-783（ScheduleAtFixedRateAdapter）。Rust の core::time::Duration は非負であり負の interval を型の上で表現できない。承認：オーナー本人（j5ik2o）が元帥項目 1328（e25500）で除外を承認した。"
+      approved_by: j5ik2o
+      approved_at: 2026-12-02
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/scheduler_spec.rs
+    tests_not_counted:
+    - test: slice_c_set_clock_dynamically_delegates_to_system_scheduler
+      kind: auxiliary
+      reason: "#601 Slice C の ActorSystem::set_clock 動的委譲を検証する補助統合テスト。"
+    - test: slice_c_weak_actor_system_scheduler_is_reentrant_safe_inside_receive
+      kind: auxiliary
+      reason: "#601 Slice C の WeakActorSystem::scheduler 再入安全性を検証する補助統合テスト。"
+    - test: slice_c_actor_system_terminate_closes_scheduler_and_runs_task_run_on_close
+      kind: auxiliary
+      reason: "#601 Slice C の ActorSystem::terminate による scheduler 閉鎖と TaskRunOnClose 実行を検証する補助統合テスト。"
+    - test: slice_c_revolver_scheduler_driver_executes_real_time_task_and_stops_cleanly
+      kind: auxiliary
+      reason: "#601 Slice C の RevolverSchedulerDriver 実時間駆動と停止を検証する補助統合テスト。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala
   name: actor-tests:SegmentedRecencyListSpec
@@ -5846,10 +5875,10 @@ nodes:
     module: actor-tests
     class: TimerSpec
     test_cases_approx: 3
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: "partial 13/22: 一般 Timers 13 件（TimerSpec 9 + TimersAndSupervisionSpec 1 + TimersAndStashSpec 3）を #600 で移植済み（全 13 件 pass）。残る FsmTimerSpec 9 件は FSM タイマ系（#471）の範囲のため未移植のまま維持する（11/26 オーナー決定）。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'test-latch', 'within']
     premise_flags: []
@@ -5857,13 +5886,20 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 22
+    ported: 13
+    passing: 13
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/timer_spec.rs
+    tests_not_counted:
+    - test: timers_not_influence_receive_timeout_message_does_not_reset_receive_timeout
+      kind: auxiliary
+      reason: "#600 と #293 の接続を確かめる補助回帰テスト（NotInfluenceReceiveTimeoutTimerMsg が ReceiveTimeout をリセットしないこと）。"
+    - test: timers_discard_timers_from_failed_pre_start_after_initialization_restart
+      kind: auxiliary
+      reason: "#600 の補助回帰テスト（pre_start 失敗後の Initialization Restart で旧試行のタイマーが取消・新 TimerOwnerId へリセットされること）。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/TokenBucketSpec.scala
   name: actor-tests:TokenBucketSpec

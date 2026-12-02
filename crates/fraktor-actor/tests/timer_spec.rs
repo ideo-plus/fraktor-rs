@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2017-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
+//   actor-tests/src/test/scala/org/apache/pekko/actor/TimerSpec.scala
+//
+// Covers all 13 general `Timers` cases from `TimerSpec` (9),
+// `TimersAndSupervisionSpec` (1), and `TimersAndStashSpec` (3), plus an
+// auxiliary regression test verifying `NotInfluenceReceiveTimeout` timer
+// delivery does not reset `ReceiveTimeout`.
+// `FsmTimerSpec` (9 cases) belongs to `#471` and is tracked separately.
+
+use std::any::Any;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
+use fraktor_actor::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, NotInfluenceReceiveTimeout, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+  SchedulerSettings, Terminated,
+};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::scheduler::TickOutcome;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor::kernel::Clock;
+
+const TICK: Duration = Duration::from_millis(10);
+const INTERVAL: Duration = Duration::from_millis(200);
+
+struct ManualClock {
+  nanos: AtomicU64,
+}
+
+impl ManualClock {
+  fn new(initial: Duration) -> Self {
+    Self { nanos: AtomicU64::new(initial.as_nanos() as u64) }
+  }
+
+  fn advance(&self, delta: Duration) {
+    self.nanos.fetch_add(delta.as_nanos() as u64, Ordering::AcqRel);
+  }
+}
+
+impl Clock for ManualClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.nanos.load(Ordering::Acquire))
+  }
+}
+
+fn system_with_clock(setup: ActorSystemSetup) -> (ActorSystem, Arc<ManualClock>) {
+  let setup = setup.with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
+  let system = ActorSystem::with_setup_and_failure_catcher(
+    "TimerSpec",
+    Arc::new(ChannelBoundary::new()),
+    setup,
+    Arc::new(UnwindCatcher),
+  );
+  let clock = Arc::new(ManualClock::new(Duration::ZERO));
+  system.set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+  (system, clock)
+}
+
+fn default_system() -> (ActorSystem, Arc<ManualClock>) {
+  system_with_clock(ActorSystemSetup::empty())
+}
+
+fn drain_ticks_at_current_time(system: &ActorSystem) {
+  for _ in 0..10_000 {
+    match system.advance_scheduler_tick() {
+      | TickOutcome::Advanced => {},
+      | TickOutcome::Sleep(_) | TickOutcome::Stopped => break,
+    }
+  }
+}
+
+fn advance_scheduler_only(system: &ActorSystem, clock: &ManualClock, total: Duration, step: Duration) {
+  let mut remaining = total;
+  drain_ticks_at_current_time(system);
+  while !remaining.is_zero() {
+    let delta = remaining.min(step);
+    clock.advance(delta);
+    remaining -= delta;
+    drain_ticks_at_current_time(system);
+  }
+}
+
+fn drive_system_for(system: &mut ActorSystem, clock: &ManualClock, total: Duration, step: Duration) {
+  let mut remaining = total;
+  drain_ticks_at_current_time(system);
+  system.run_until_idle();
+  while !remaining.is_zero() {
+    let delta = remaining.min(step);
+    clock.advance(delta);
+    remaining -= delta;
+    drain_ticks_at_current_time(system);
+    system.run_until_idle();
+  }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Tick(i32);
+
+#[derive(Clone, Copy, Debug)]
+struct Bump;
+
+#[derive(Clone, Copy, Debug)]
+struct End;
+
+#[derive(Clone, Copy, Debug)]
+struct Throw;
+
+#[derive(Clone, Copy, Debug)]
+struct Cancel;
+
+#[derive(Clone, Copy, Debug)]
+struct AutoReceive;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Event {
+  Tock(i32),
+  GotPreRestart(bool),
+  GotPostStop(bool),
+}
+
+struct EventProbe {
+  events: Arc<Mutex<Vec<Event>>>,
+}
+
+impl Actor for EventProbe {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(event) = message.downcast_ref::<Event>() {
+      self.events.lock().unwrap().push(event.clone());
+    }
+  }
+}
+
+fn spawn_event_probe(system: &mut ActorSystem) -> (ActorRef, Arc<Mutex<Vec<Event>>>) {
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let probe_events = Arc::clone(&events);
+  let probe = system.actor_of(Props::new(move || EventProbe { events: Arc::clone(&probe_events) }));
+  system.run_until_idle();
+  (probe, events)
+}
+
+fn take_events(events: &Arc<Mutex<Vec<Event>>>) -> Vec<Event> {
+  core::mem::take(&mut *events.lock().unwrap())
+}
+
+struct Watcher {
+  target: ActorRef,
+  saw_terminated: Arc<AtomicBool>,
+}
+
+impl Actor for Watcher {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.watch(&self.target);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<Terminated>() {
+      self.saw_terminated.store(true, Ordering::Release);
+    }
+  }
+}
+
+fn spawn_watcher(system: &mut ActorSystem, target: &ActorRef) -> Arc<AtomicBool> {
+  let saw_terminated = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&saw_terminated);
+  let watched = target.clone();
+  let _watcher =
+    system.actor_of(Props::new(move || Watcher { target: watched.clone(), saw_terminated: Arc::clone(&flag) }));
+  system.run_until_idle();
+  saw_terminated
+}
+
+struct Target {
+  monitor: ActorRef,
+  interval: Duration,
+  repeat: bool,
+  bump_count: i32,
+}
+
+impl Target {
+  fn props<F>(monitor: ActorRef, interval: Duration, repeat: bool, initial: F) -> Props
+  where
+    F: Fn() -> i32 + Send + Sync + 'static,
+  {
+    let initial = Arc::new(initial);
+    Props::new(move || Self { monitor: monitor.clone(), interval, repeat, bump_count: initial() })
+  }
+
+  fn bump(&mut self, context: &mut ActorContext<'_>) {
+    self.bump_count += 1;
+    context.timers().start_timer_with_fixed_delay("T", Message::new(Tick(self.bump_count)), self.interval);
+  }
+}
+
+impl Actor for Target {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    if self.repeat {
+      context.timers().start_timer_with_fixed_delay("T", Message::new(Tick(self.bump_count)), self.interval);
+    } else {
+      context.timers().start_single_timer("T", Message::new(Tick(self.bump_count)), self.interval);
+    }
+  }
+
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+    let active = context.timers().is_timer_active("T");
+    context.tell(&self.monitor, Event::GotPreRestart(active));
+  }
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    let active = context.timers().is_timer_active("T");
+    context.tell(&self.monitor, Event::GotPostStop(active));
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(Tick(n)) = message.downcast_ref::<Tick>() {
+      context.tell(&self.monitor, Event::Tock(*n));
+    } else if message.is::<Bump>() {
+      self.bump(context);
+    } else if message.is::<End>() {
+      let self_ref = context.self_ref();
+      context.stop(&self_ref);
+    } else if message.is::<Cancel>() {
+      context.timers().cancel("T");
+    } else if message.is::<Throw>() {
+      panic!("simulated exc");
+    } else if message.is::<AutoReceive>() {
+      context.timers().start_single_timer("A", Message::new(PoisonPill), self.interval);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TimerSpec (9 cases, T1-T8)
+// ---------------------------------------------------------------------------
+
+// Pekko TimerSpec: "schedule non-repeated ticks"
+#[test]
+fn timers_schedule_non_repeated_ticks() {
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, Duration::from_millis(10), false, || 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(20), TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(1)]);
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(100), TICK);
+  assert!(take_events(&events).is_empty());
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "schedule repeated ticks"
+#[test]
+fn timers_schedule_repeated_ticks() {
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, INTERVAL * 3 + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(1), Event::Tock(1), Event::Tock(1)]);
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "replace timer"
+#[test]
+fn timers_replace_timer() {
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(1)]);
+
+  // Enqueue Bump first, then let the scheduler fire the old-generation Tick(1)
+  // into the mailbox before draining it. The stale Tick(1) must be discarded.
+  target.tell(Bump, no_sender.clone());
+  advance_scheduler_only(&system, &clock, INTERVAL + TICK, TICK);
+  system.run_until_idle();
+  assert!(take_events(&events).is_empty());
+
+  drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(2)]);
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "cancel timer"
+#[test]
+fn timers_cancel_timer() {
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(1)]);
+
+  target.tell(Cancel, no_sender.clone());
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, INTERVAL + Duration::from_millis(100), TICK);
+  assert!(take_events(&events).is_empty());
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "cancel timers when restarted"
+#[test]
+fn timers_cancel_timers_when_restarted() {
+  let (mut system, _clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  target.tell(Throw, no_sender.clone());
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPreRestart(false)]);
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "discard timers from old incarnation after restart, alt 1"
+#[test]
+fn timers_discard_timers_from_old_incarnation_after_restart_alt_1() {
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let start_counter = Arc::new(AtomicI32::new(0));
+  let counter = Arc::clone(&start_counter);
+  let target =
+    system.actor_of(Target::props(probe, INTERVAL, true, move || counter.fetch_add(1, Ordering::AcqRel) + 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(1)]);
+
+  // Enqueue Throw, then let the scheduler enqueue the old incarnation's next
+  // Tick(1) behind it. After restart, the stale Tick(1) must be discarded.
+  target.tell(Throw, no_sender.clone());
+  advance_scheduler_only(&system, &clock, INTERVAL + TICK, TICK);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPreRestart(false)]);
+
+  drive_system_for(&mut system, &clock, INTERVAL / 2, TICK);
+  assert!(take_events(&events).is_empty());
+
+  drive_system_for(&mut system, &clock, INTERVAL / 2 + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(2)]);
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "discard timers from old incarnation after restart, alt 2"
+#[test]
+fn timers_discard_timers_from_old_incarnation_after_restart_alt_2() {
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(1)]);
+
+  target.tell(Bump, no_sender.clone());
+  drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(2)]);
+
+  // Enqueue Throw, then let the scheduler enqueue the old incarnation's next
+  // Tick(2) behind it. After restart, the stale Tick(2) must be discarded and
+  // the new incarnation must emit Tock(1).
+  target.tell(Throw, no_sender.clone());
+  advance_scheduler_only(&system, &clock, INTERVAL + TICK, TICK);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPreRestart(false)]);
+
+  drive_system_for(&mut system, &clock, INTERVAL + TICK, TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(1)]);
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "cancel timers when stopped"
+#[test]
+fn timers_cancel_timers_when_stopped() {
+  let (mut system, _clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, INTERVAL, true, || 1));
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  target.tell(End, no_sender);
+  system.run_until_idle();
+  assert_eq!(take_events(&events), vec![Event::GotPostStop(false)]);
+}
+
+// Pekko TimerSpec: "handle AutoReceivedMessages automatically"
+#[test]
+fn timers_handle_auto_received_messages_automatically() {
+  let (mut system, clock) = default_system();
+  let (probe, _events) = spawn_event_probe(&mut system);
+  let target = system.actor_of(Target::props(probe, Duration::from_millis(10), false, || 1));
+  let no_sender = system.dead_letters();
+  let saw_terminated = spawn_watcher(&mut system, &target);
+
+  target.tell(AutoReceive, no_sender);
+  drive_system_for(&mut system, &clock, Duration::from_millis(30), TICK);
+  assert!(saw_terminated.load(Ordering::Acquire));
+}
+
+// ---------------------------------------------------------------------------
+// TimersAndSupervisionSpec (1 case, T9)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct StartTimer;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scheduled;
+
+struct FailingTimerActor {
+  observed: Arc<Mutex<Vec<Option<Scheduled>>>>,
+}
+
+impl Actor for FailingTimerActor {
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), message: Option<&Message>) {
+    let extracted = message.and_then(|msg| msg.downcast_ref::<Scheduled>().copied());
+    self.observed.lock().unwrap().push(extracted);
+    self.post_stop_with_context(context);
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<StartTimer>() {
+      context.timers().start_single_timer("key", Message::new(Scheduled), Duration::from_millis(10));
+    } else if message.is::<Scheduled>() {
+      panic!("simulated exc");
+    }
+  }
+}
+
+// Pekko TimersAndSupervisionSpec:
+// "pass the unwrapped timer message to preRestart for non-stash actors"
+#[test]
+fn timers_combined_with_supervision_pass_unwrapped_timer_message_to_pre_restart() {
+  let (mut system, clock) = default_system();
+  let observed = Arc::new(Mutex::new(Vec::new()));
+  let obs = Arc::clone(&observed);
+  let actor = system.actor_of(Props::new(move || FailingTimerActor { observed: Arc::clone(&obs) }));
+  let no_sender = system.dead_letters();
+  let saw_terminated = spawn_watcher(&mut system, &actor);
+
+  actor.tell(StartTimer, no_sender);
+  drive_system_for(&mut system, &clock, Duration::from_millis(30), TICK);
+
+  assert_eq!(*observed.lock().unwrap(), vec![Some(Scheduled)]);
+
+  system.stop(&actor);
+  system.run_until_idle();
+  assert!(saw_terminated.load(Ordering::Acquire));
+}
+
+// ---------------------------------------------------------------------------
+// TimersAndStashSpec (3 cases, T10a-T10c)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct StopStashing;
+
+struct ActorWithTimerAndStash {
+  log: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Actor for ActorWithTimerAndStash {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.timers().start_single_timer("key", Message::new("scheduled"), Duration::from_millis(50));
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<StopStashing>() {
+      let log = Arc::clone(&self.log);
+      context.change_behavior(move |_ctx, msg| {
+        if let Some(text) = msg.downcast_ref::<&'static str>() {
+          log.lock().unwrap().push(*text);
+        }
+      });
+      context.unstash_all();
+    } else if message.downcast_ref::<&'static str>() == Some(&"scheduled") {
+      self.log.lock().unwrap().push("saw-scheduled");
+      context.stash();
+    }
+  }
+}
+
+fn run_timer_stash_case(props: Props, setup: ActorSystemSetup) {
+  let (mut system, clock) = system_with_clock(setup);
+  let actor = system.actor_of(props);
+  let no_sender = system.dead_letters();
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(60), TICK);
+  actor.tell(StopStashing, no_sender);
+  system.run_until_idle();
+}
+
+// Pekko TimersAndStashSpec: "work"
+#[test]
+fn timers_combined_with_stashing_work() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let actor_log = Arc::clone(&log);
+  run_timer_stash_case(
+    Props::new(move || ActorWithTimerAndStash { log: Arc::clone(&actor_log) }),
+    ActorSystemSetup::empty(),
+  );
+  assert_eq!(*log.lock().unwrap(), vec!["saw-scheduled", "scheduled"]);
+}
+
+// Pekko TimersAndStashSpec: "work with UnboundedStash (#3258)"
+#[test]
+fn timers_combined_with_stashing_work_with_unbounded_stash() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let actor_log = Arc::clone(&log);
+  let mut dispatch = DispatchSettings::new();
+  dispatch.define_mailbox("unbounded-stash-mailbox", MailboxDefinition::new(None, None));
+  run_timer_stash_case(
+    Props::new(move || ActorWithTimerAndStash { log: Arc::clone(&actor_log) }).with_mailbox("unbounded-stash-mailbox"),
+    ActorSystemSetup::empty().with_setup(dispatch),
+  );
+  assert_eq!(*log.lock().unwrap(), vec!["saw-scheduled", "scheduled"]);
+}
+
+// Pekko TimersAndStashSpec: "work with UnrestrictedStash (#3258)"
+#[test]
+fn timers_combined_with_stashing_work_with_unrestricted_stash() {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let actor_log = Arc::clone(&log);
+  let mut dispatch = DispatchSettings::new();
+  dispatch.define_mailbox("pekko.actor.mailbox.unbounded-deque-based", MailboxDefinition::new(None, None));
+  run_timer_stash_case(
+    Props::new(move || ActorWithTimerAndStash { log: Arc::clone(&actor_log) })
+      .with_mailbox("pekko.actor.mailbox.unbounded-deque-based"),
+    ActorSystemSetup::empty().with_setup(dispatch),
+  );
+  assert_eq!(*log.lock().unwrap(), vec!["saw-scheduled", "scheduled"]);
+}
+
+// ---------------------------------------------------------------------------
+// Auxiliary regression test (#293 readiness)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct TransparentTimerTick;
+
+impl NotInfluenceReceiveTimeout for TransparentTimerTick {}
+
+struct ReceiveTimeoutTimerActor {
+  saw_timeout: Arc<AtomicBool>,
+  ticks: Arc<AtomicI32>,
+}
+
+impl Actor for ReceiveTimeoutTimerActor {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_millis(100)));
+    context.timers().start_timer_with_fixed_delay(
+      "transparent",
+      Message::new(TransparentTimerTick),
+      Duration::from_millis(30),
+    );
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<TransparentTimerTick>() {
+      self.ticks.fetch_add(1, Ordering::AcqRel);
+    } else if message.is::<ReceiveTimeout>() {
+      self.saw_timeout.store(true, Ordering::Release);
+    }
+  }
+}
+
+#[test]
+fn timers_not_influence_receive_timeout_message_does_not_reset_receive_timeout() {
+  let (mut system, clock) = default_system();
+  system.register_not_influence_receive_timeout::<TransparentTimerTick>();
+  let saw_timeout = Arc::new(AtomicBool::new(false));
+  let ticks = Arc::new(AtomicI32::new(0));
+  let timeout_flag = Arc::clone(&saw_timeout);
+  let tick_count = Arc::clone(&ticks);
+  let _actor = system.actor_of(Props::new(move || ReceiveTimeoutTimerActor {
+    saw_timeout: Arc::clone(&timeout_flag),
+    ticks: Arc::clone(&tick_count),
+  }));
+  system.run_until_idle();
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(150), TICK);
+
+  assert!(ticks.load(Ordering::Acquire) >= 3, "expected transparent timer ticks to be delivered");
+  assert!(
+    saw_timeout.load(Ordering::Acquire),
+    "ReceiveTimeout must fire despite NotInfluenceReceiveTimeout timer ticks"
+  );
+}
+
+#[test]
+fn timers_discard_timers_from_failed_pre_start_after_initialization_restart() {
+  struct FlakyStartChild {
+    attempts: Arc<AtomicI32>,
+    probe: ActorRef,
+    saw_active_on_retry: Arc<AtomicBool>,
+  }
+
+  impl Actor for FlakyStartChild {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let attempt = self.attempts.fetch_add(1, Ordering::AcqRel) + 1;
+      if attempt == 1 {
+        context.timers().start_single_timer("stale-only", Message::new(Tick(99)), Duration::from_millis(20));
+        context.timers().start_single_timer("T", Message::new(Tick(1)), Duration::from_millis(10));
+        panic!("simulated pre_start failure");
+      }
+      if context.timers().is_timer_active("stale-only") || context.timers().is_timer_active("T") {
+        self.saw_active_on_retry.store(true, Ordering::Release);
+      }
+      context.timers().start_single_timer("T", Message::new(Tick(2)), Duration::from_millis(50));
+    }
+
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if let Some(Tick(n)) = message.downcast_ref::<Tick>() {
+        context.tell(&self.probe, Event::Tock(*n));
+      }
+    }
+  }
+
+  struct RestartingParent {
+    attempts: Arc<AtomicI32>,
+    probe: ActorRef,
+    saw_active_on_retry: Arc<AtomicBool>,
+  }
+
+  impl Actor for RestartingParent {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let attempts = Arc::clone(&self.attempts);
+      let probe = self.probe.clone();
+      let saw_active_on_retry = Arc::clone(&self.saw_active_on_retry);
+      let _child = context.actor_of_with_strategy(
+        Props::new(move || FlakyStartChild {
+          attempts: Arc::clone(&attempts),
+          probe: probe.clone(),
+          saw_active_on_retry: Arc::clone(&saw_active_on_retry),
+        }),
+        SupervisorStrategy::one_for_one_restarting_initialization_failures(3),
+      );
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let attempts = Arc::new(AtomicI32::new(0));
+  let saw_active_on_retry = Arc::new(AtomicBool::new(false));
+  let parent_attempts = Arc::clone(&attempts);
+  let parent_flag = Arc::clone(&saw_active_on_retry);
+  let _parent = system.actor_of(Props::new(move || RestartingParent {
+    attempts: Arc::clone(&parent_attempts),
+    probe: probe.clone(),
+    saw_active_on_retry: Arc::clone(&parent_flag),
+  }));
+  system.run_until_idle();
+
+  assert_eq!(attempts.load(Ordering::Acquire), 2, "child must restart after pre_start failure");
+  assert!(
+    !saw_active_on_retry.load(Ordering::Acquire),
+    "timers started in failed pre_start must be cleared before initialization retry"
+  );
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(100), TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(2)]);
+}
