@@ -172,23 +172,26 @@ pub(crate) struct ReportFailure {
   pub(crate) source: ReportErrorSource,
   /// The original error at that place.
   pub(crate) error: io::Error,
+  /// Whether the snapshot also carries a gauge reading or timer formatting
+  /// failure that prevents `report_and_clear_metrics` from clearing.
+  pub(crate) has_metric_failure: bool,
 }
 
 impl ReportFailure {
   fn gauge(error: io::Error) -> Self {
-    Self { source: ReportErrorSource::Gauge, error }
+    Self { source: ReportErrorSource::Gauge, error, has_metric_failure: true }
   }
 
   fn write(error: io::Error) -> Self {
-    Self { source: ReportErrorSource::Write, error }
+    Self { source: ReportErrorSource::Write, error, has_metric_failure: false }
   }
 
   fn flush(error: io::Error) -> Self {
-    Self { source: ReportErrorSource::Flush, error }
+    Self { source: ReportErrorSource::Flush, error, has_metric_failure: false }
   }
 
   fn formatting(error: io::Error) -> Self {
-    Self { source: ReportErrorSource::Formatting, error }
+    Self { source: ReportErrorSource::Formatting, error, has_metric_failure: true }
   }
 }
 
@@ -277,6 +280,19 @@ fn sorted(
   section
 }
 
+/// Reports whether `readings` contains a gauge reading or timer formatting
+/// failure that would have aborted the report if an earlier write had not
+/// stopped output first.
+fn readings_have_metric_failure(readings: &[(String, MetricReading)]) -> bool {
+  readings.iter().any(|(_, reading)| match reading {
+    | MetricReading::FileDescriptor(
+      FileDescriptorReading::Open(None) | FileDescriptorReading::Max(None) | FileDescriptorReading::Failed { .. },
+    ) => true,
+    | MetricReading::KnownOpsInTimespanTimer { ops, elapsed_nanos } => average_nanos(*elapsed_nanos, *ops) == i64::MIN,
+    | _ => false,
+  })
+}
+
 /// Writes the report of `readings` to `output`, classifying failures.
 pub(crate) fn render_classified(
   readings: &[(String, MetricReading)],
@@ -284,12 +300,23 @@ pub(crate) fn render_classified(
   line_separator: &str,
   output: &mut dyn Write,
 ) -> Result<(), ReportFailure> {
-  render_gauges(readings, line_separator, output)?;
-  render_timers(readings, line_separator, output)?;
-  render_histograms(readings, verbose, line_separator, output)?;
-  render_averaging_gauges(readings, line_separator, output)?;
-  write_line_classified(output, "", line_separator)?;
-  output.flush().map_err(ReportFailure::flush)
+  let result = (|| {
+    render_gauges(readings, line_separator, output)?;
+    render_timers(readings, line_separator, output)?;
+    render_histograms(readings, verbose, line_separator, output)?;
+    render_averaging_gauges(readings, line_separator, output)?;
+    write_line_classified(output, "", line_separator)?;
+    output.flush().map_err(ReportFailure::flush)
+  })();
+  match result {
+    | Ok(()) => Ok(()),
+    | Err(mut failure) => {
+      if failure.source == ReportErrorSource::Write && readings_have_metric_failure(readings) {
+        failure.has_metric_failure = true;
+      }
+      Err(failure)
+    },
+  }
 }
 
 /// The gauge section: averaging gauges and file descriptor gauges, each

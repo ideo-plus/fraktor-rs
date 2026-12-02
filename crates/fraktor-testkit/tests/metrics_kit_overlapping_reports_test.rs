@@ -28,58 +28,71 @@ use std::{
 use fraktor_testkit::metrics_kit::{AveragingGauge, MetricKey, MetricsError, MetricsKit, MetricsKitSettings};
 
 const DEADLINE: Duration = Duration::from_secs(10);
+const NL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
-enum FlushResult {
-  Success,
-  Failure,
+enum PauseAction {
+  Continue,
   Panic,
 }
 
-struct Flush {
+struct Pause {
   text: String,
-  release: mpsc::Sender<FlushResult>,
+  release: mpsc::Sender<PauseAction>,
 }
 
-impl Flush {
-  fn finish(self, result: FlushResult) {
-    self.release.send(result).expect("release the writer");
+impl Pause {
+  fn resume(self) {
+    self.release.send(PauseAction::Continue).expect("release the writer");
+  }
+
+  fn panic(self) {
+    self.release.send(PauseAction::Panic).expect("panic the writer");
   }
 }
 
 struct Writer {
   bytes: Vec<u8>,
-  flushing: mpsc::Sender<Flush>,
+  pause_suffix: String,
+  paused: mpsc::Sender<Pause>,
+}
+
+impl Writer {
+  fn pause(&mut self) -> io::Result<()> {
+    let (release, action) = mpsc::channel();
+    let text = String::from_utf8(std::mem::take(&mut self.bytes)).expect("UTF-8 output");
+    self.paused.send(Pause { text, release }).expect("observe the writer");
+    match action.recv_timeout(DEADLINE).expect("test releases the writer") {
+      | PauseAction::Continue => Ok(()),
+      | PauseAction::Panic => panic!("injected writer panic"),
+    }
+  }
 }
 
 impl Write for Writer {
   fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
     self.bytes.extend_from_slice(bytes);
+    if self.bytes.ends_with(self.pause_suffix.as_bytes()) {
+      self.pause()?;
+    }
     Ok(bytes.len())
   }
 
   fn flush(&mut self) -> io::Result<()> {
-    let (release, result) = mpsc::channel();
-    let text = String::from_utf8(std::mem::take(&mut self.bytes)).expect("UTF-8 output");
-    self.flushing.send(Flush { text, release }).expect("observe the writer");
-    match result.recv_timeout(DEADLINE).expect("test releases the writer") {
-      | FlushResult::Success => Ok(()),
-      | FlushResult::Failure => Err(io::Error::new(io::ErrorKind::BrokenPipe, "injected flush failure")),
-      | FlushResult::Panic => panic!("injected writer panic"),
-    }
+    self.pause()
   }
 }
 
 struct Reports {
   kit: Arc<MetricsKit>,
-  flushing: mpsc::Receiver<Flush>,
+  paused: mpsc::Receiver<Pause>,
 }
 
 impl Reports {
   fn new() -> Self {
-    let (sender, flushing) = mpsc::channel();
-    let writer = Writer { bytes: Vec::new(), flushing: sender };
+    let (sender, paused) = mpsc::channel();
+    let writer = Writer { bytes: Vec::new(), pause_suffix: format!("ops/s = -0.00{NL}"), paused: sender };
     let kit = Arc::new(MetricsKit::with_output(MetricsKitSettings::default(), Box::new(writer)));
-    Self { kit, flushing }
+    Self { kit, paused }
   }
 
   fn average(&self, name: &str) -> AveragingGauge {
@@ -96,8 +109,21 @@ impl Reports {
     result
   }
 
-  fn next_flush(&self) -> Flush {
-    self.flushing.recv_timeout(DEADLINE).expect("writer reached flush")
+  fn start_failing(&self, timer_key: &str) -> mpsc::Receiver<thread::Result<()>> {
+    let kit = Arc::clone(&self.kit);
+    let key = MetricKey::from_string(timer_key);
+    let (done, result) = mpsc::channel();
+    thread::spawn(move || {
+      let result = catch_unwind(AssertUnwindSafe(|| {
+        kit.timed_with_known_ops(&key, 0, || kit.report_and_clear_metrics()).expect("register failing timer");
+      }));
+      let _ = done.send(result);
+    });
+    result
+  }
+
+  fn next_pause(&self) -> Pause {
+    self.paused.recv_timeout(DEADLINE).expect("writer reached pause")
   }
 
   fn wait_until_taken(&self, key: &str) {
@@ -117,14 +143,22 @@ fn panic_text(error: &(dyn Any + Send)) -> &str {
   error.downcast_ref::<String>().map(String::as_str).or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or("")
 }
 
-fn average_in(text: &str, name: &str) -> Option<f64> {
+fn line_value_in(text: &str, name: &str, prefix: &str) -> Option<f64> {
   text
     .lines()
     .map(str::trim)
     .zip(text.lines().map(str::trim).skip(1))
     .filter(|(key, _)| *key == name)
-    .find_map(|(_, value)| value.strip_prefix("avg = "))
-    .map(|value| value.parse().expect("reported average"))
+    .find_map(|(_, value)| value.strip_prefix(prefix))
+    .map(|value| value.parse().expect("reported metric value"))
+}
+
+fn average_in(text: &str, name: &str) -> Option<f64> {
+  line_value_in(text, name, "avg = ")
+}
+
+fn gauge_value_in(text: &str, name: &str) -> Option<f64> {
+  line_value_in(text, name, "value = ")
 }
 
 #[test]
@@ -133,12 +167,12 @@ fn earlier_success_invalidates_waiting_report_lookup_but_keeps_its_snapshot() {
   let first = reports.average("first");
   first.add(11);
   let first_done = reports.start();
-  let first_flush = reports.next_flush();
+  let first_pause = reports.next_pause();
 
   let second = reports.average("second");
   second.add(11);
   reports.average("second-only").add(44);
-  let second_done = reports.start();
+  let second_done = reports.start_failing("z-fail-second");
   reports.wait_until_taken("second");
   let first_again = reports.average("first");
   let second_again = reports.average("second");
@@ -148,22 +182,22 @@ fn earlier_success_invalidates_waiting_report_lookup_but_keeps_its_snapshot() {
   let while_waiting = (first.value(), first_again.value(), second.value(), second_again.value());
   reports.average("current-only").add(55);
 
-  assert_eq!(average_in(&first_flush.text, "first"), Some(11.0));
-  first_flush.finish(FlushResult::Success);
-  let second_flush = reports.next_flush();
+  assert_eq!(average_in(&first_pause.text, "first"), Some(11.0));
+  first_pause.resume();
+  let second_pause = reports.next_pause();
   finished(first_done);
   assert!(reports.kit.registered_metrics().is_empty());
   let replacement = reports.average("second");
   assert!(replacement.value().is_nan(), "the successful clear invalidates the second report's lookup");
   replacement.add(77);
-  let reported_second = average_in(&second_flush.text, "second");
-  assert_eq!(average_in(&second_flush.text, "second-only"), Some(44.0));
-  assert_eq!(average_in(&second_flush.text, "first"), None);
-  assert_eq!(average_in(&second_flush.text, "current-only"), None);
-  second_flush.finish(FlushResult::Failure);
+  let reported_second = gauge_value_in(&second_pause.text, "second");
+  assert_eq!(gauge_value_in(&second_pause.text, "second-only"), Some(44.0));
+  assert_eq!(gauge_value_in(&second_pause.text, "first"), None);
+  assert_eq!(gauge_value_in(&second_pause.text, "current-only"), None);
+  second_pause.resume();
   finished(second_done);
   let registered = reports.kit.registered_metrics();
-  assert_eq!(registered.keys().map(String::as_str).collect::<Vec<_>>(), ["second", "second-only"]);
+  assert_eq!(registered.keys().map(String::as_str).collect::<Vec<_>>(), ["second", "second-only", "z-fail-second"]);
   assert_eq!(reports.average("second").value(), 77.0);
   assert_eq!(reports.average("second-only").value(), 44.0);
 
@@ -177,24 +211,24 @@ fn earlier_success_invalidates_waiting_report_lookup_but_keeps_its_snapshot() {
 fn earlier_failure_leaves_the_later_reports_lookup_available() {
   let reports = Reports::new();
   reports.average("first").add(11);
-  let first_done = reports.start();
-  let first_flush = reports.next_flush();
+  let first_done = reports.start_failing("z-fail-first");
+  let first_pause = reports.next_pause();
 
   let second = reports.average("second");
   second.add(11);
-  let second_done = reports.start();
+  let second_done = reports.start_failing("z-fail-second");
   reports.wait_until_taken("second");
-  first_flush.finish(FlushResult::Failure);
-  let second_flush = reports.next_flush();
+  first_pause.resume();
+  let second_pause = reports.next_pause();
   finished(first_done);
 
   assert_eq!(reports.average("first").value(), 11.0);
   let second_again = reports.average("second");
   second_again.add(33);
   let during = (second.value(), second_again.value());
-  assert_eq!(average_in(&second_flush.text, "first"), None);
-  assert_eq!(average_in(&second_flush.text, "second"), Some(11.0));
-  second_flush.finish(FlushResult::Failure);
+  assert_eq!(gauge_value_in(&second_pause.text, "first"), None);
+  assert_eq!(gauge_value_in(&second_pause.text, "second"), Some(11.0));
+  second_pause.resume();
   finished(second_done);
   let restored = reports.average("second").value();
 
@@ -208,13 +242,13 @@ fn explicit_clear_invalidates_overlapping_lookups_but_both_failures_can_restore(
   let first = reports.average("first");
   first.add(11);
   reports.average("first-only").add(22);
-  let first_done = reports.start();
-  let first_flush = reports.next_flush();
+  let first_done = reports.start_failing("z-fail-first");
+  let first_pause = reports.next_pause();
 
   let second = reports.average("second");
   second.add(44);
   reports.average("second-only").add(55);
-  let second_done = reports.start();
+  let second_done = reports.start_failing("z-fail-second");
   reports.wait_until_taken("second");
   reports.average("current-only").add(99);
   reports.kit.clear_metrics();
@@ -225,12 +259,12 @@ fn explicit_clear_invalidates_overlapping_lookups_but_both_failures_can_restore(
   new_first.add(33);
   new_second.add(66);
 
-  first_flush.finish(FlushResult::Failure);
-  let second_flush = reports.next_flush();
+  first_pause.resume();
+  let second_pause = reports.next_pause();
   finished(first_done);
-  assert_eq!(average_in(&second_flush.text, "second"), Some(44.0));
-  assert_eq!(average_in(&second_flush.text, "first"), None);
-  second_flush.finish(FlushResult::Failure);
+  assert_eq!(gauge_value_in(&second_pause.text, "second"), Some(44.0));
+  assert_eq!(gauge_value_in(&second_pause.text, "first"), None);
+  second_pause.resume();
   finished(second_done);
 
   assert_eq!((first.value(), second.value()), (11.0, 44.0));
@@ -247,24 +281,23 @@ fn a_newer_different_kind_does_not_expose_an_older_average_gauge() {
   let key = base.child("hdr-histogram");
   let original = reports.kit.average_gauge(&key).expect("original gauge");
   original.add(11);
-  let first_done = reports.start();
-  let first_flush = reports.next_flush();
+  let first_done = reports.start_failing("z-fail-first");
+  let first_pause = reports.next_pause();
 
   let histogram = reports.kit.hdr_histogram(&base, 100, 2, "ms").expect("register a different metric kind");
   histogram.update(42).expect("record a histogram value");
   assert!(matches!(reports.kit.average_gauge(&key), Err(MetricsError::KindConflict { .. })));
-  let second_done = reports.start();
+  let second_done = reports.start_failing("z-fail-second");
   reports.wait_until_taken(key.as_str());
 
   let replacement = reports.kit.average_gauge(&key).expect("replacement gauge");
   assert!(replacement.value().is_nan(), "the newer histogram blocks lookup of the older average");
   replacement.add(33);
-  first_flush.finish(FlushResult::Failure);
-  let second_flush = reports.next_flush();
+  first_pause.resume();
+  let second_pause = reports.next_pause();
   finished(first_done);
-  assert!(second_flush.text.lines().any(|line| line.trim() == key.as_str()));
-  assert_eq!(average_in(&second_flush.text, key.as_str()), None);
-  second_flush.finish(FlushResult::Failure);
+  assert_eq!(gauge_value_in(&second_pause.text, key.as_str()), None);
+  second_pause.resume();
   finished(second_done);
 
   assert_eq!(original.value(), 11.0);
@@ -288,23 +321,23 @@ fn a_structured_key_and_its_flattened_spelling_stay_independent_during_a_failed_
 
   let structured = gauge(&structured_key);
   structured.add(11);
-  let done = reports.start();
-  let flush = reports.next_flush();
+  let done = reports.start_failing("z-fail");
+  let pause = reports.next_pause();
   let structured_again = gauge(&structured_key);
   structured_again.add(33);
   let flattened = gauge(&flattened_key);
   flattened.add(55);
   let during = (structured.value(), structured_again.value(), flattened.value());
 
-  assert_eq!(average_in(&flush.text, structured_key.as_str()), Some(11.0));
-  assert_eq!(average_in(&flush.text, flattened_key.as_str()), None);
-  flush.finish(FlushResult::Failure);
+  assert_eq!(gauge_value_in(&pause.text, structured_key.as_str()), Some(11.0));
+  assert_eq!(gauge_value_in(&pause.text, flattened_key.as_str()), None);
+  pause.resume();
   finished(done);
 
   let keys: Vec<_> = reports.kit.registered_metrics().into_keys().collect();
   assert_eq!(
     (during, keys),
-    ((22.0, 22.0, 55.0), vec!["a-b".to_owned(), "a.b".to_owned()]),
+    ((22.0, 22.0, 55.0), vec!["a-b".to_owned(), "a.b".to_owned(), "z-fail".to_owned()]),
     "the exact lookup shares its gauge, and the distinct key registers and survives restoration"
   );
   assert_eq!((gauge(&structured_key).value(), gauge(&flattened_key).value()), (22.0, 55.0));
@@ -318,26 +351,26 @@ fn a_later_report_with_a_distinct_key_does_not_hide_an_earlier_exact_match() {
   let gauge = |key| reports.kit.average_gauge(key).expect("average gauge");
   let earlier = gauge(&flattened_key);
   earlier.add(11);
-  let first_done = reports.start();
-  let first_flush = reports.next_flush();
+  let first_done = reports.start_failing("z-fail-first");
+  let first_pause = reports.next_pause();
 
   let later = gauge(&structured_key);
   later.add(55);
-  let second_done = reports.start();
+  let second_done = reports.start_failing("z-fail-second");
   reports.wait_until_taken(structured_key.as_str());
   let earlier_again = gauge(&flattened_key);
   earlier_again.add(33);
   let during = (earlier.value(), earlier_again.value(), later.value());
   let registered_while_waiting = reports.kit.registered_metrics();
 
-  assert_eq!(average_in(&first_flush.text, flattened_key.as_str()), Some(11.0));
-  assert_eq!(average_in(&first_flush.text, structured_key.as_str()), None);
-  first_flush.finish(FlushResult::Failure);
-  let second_flush = reports.next_flush();
+  assert_eq!(gauge_value_in(&first_pause.text, flattened_key.as_str()), Some(11.0));
+  assert_eq!(gauge_value_in(&first_pause.text, structured_key.as_str()), None);
+  first_pause.resume();
+  let second_pause = reports.next_pause();
   finished(first_done);
-  let second_value = average_in(&second_flush.text, structured_key.as_str());
-  assert_eq!(average_in(&second_flush.text, flattened_key.as_str()), None);
-  second_flush.finish(FlushResult::Failure);
+  let second_value = gauge_value_in(&second_pause.text, structured_key.as_str());
+  assert_eq!(gauge_value_in(&second_pause.text, flattened_key.as_str()), None);
+  second_pause.resume();
   finished(second_done);
 
   assert_eq!(during, (22.0, 22.0, 55.0), "the later key does not shadow the earlier exact match");
@@ -352,14 +385,14 @@ fn writer_unwind_and_waiting_report_poison_drop_their_lookups() {
   let first = reports.average("first");
   first.add(11);
   let first_done = reports.start();
-  let first_flush = reports.next_flush();
+  let first_pause = reports.next_pause();
 
   let waiting = reports.average("waiting");
   waiting.add(22);
   let waiting_done = reports.start();
   reports.wait_until_taken("waiting");
 
-  first_flush.finish(FlushResult::Panic);
+  first_pause.panic();
   let writer_panic = first_done.recv_timeout(DEADLINE).expect("writer unwind").expect_err("writer panicked");
   assert_eq!(panic_text(&*writer_panic), "injected writer panic");
   let poison = waiting_done.recv_timeout(DEADLINE).expect("waiting report unwind").expect_err("output is poisoned");

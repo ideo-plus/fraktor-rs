@@ -224,12 +224,58 @@ fn flush_failure_preserves_the_full_report_and_the_original_error() {
 }
 
 #[test]
-fn failed_write_keeps_the_shared_average_gauge() {
+fn report_and_clear_clears_after_write_failure_and_omits_key_on_next_report() {
+  let output = Output::with_fault(FailOnce::WriteAt(0));
+  let captured = Arc::clone(&output.capture);
+  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  register_average(&kit, "healthy", 42);
+
+  kit.report_and_clear_metrics();
+
+  {
+    let mut capture = captured.lock().expect("write failure capture");
+    assert!(capture.bytes.is_empty());
+    assert_eq!(capture.flushes, 0);
+    capture.bytes.clear();
+  }
+  assert!(kit.registered_metrics().is_empty(), "write failure must clear the registry");
+  kit.report_metrics().expect("next report after write failure");
+  let capture = captured.lock().expect("next report capture");
+  assert_eq!(capture.bytes, NL.as_bytes(), "cleared key must not appear on the next report");
+  assert_eq!(capture.flushes, 1);
+}
+
+#[test]
+fn report_and_clear_clears_after_flush_failure_and_omits_key_on_next_report() {
+  let output = Output::with_fault(FailOnce::Flush);
+  let captured = Arc::clone(&output.capture);
+  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(output));
+  register_average(&kit, "healthy", 42);
+  let mut whole = Vec::new();
+  ConsoleReporter::new(false).report(&kit.registered_metrics(), &mut whole).expect("uninterrupted report");
+
+  kit.report_and_clear_metrics();
+
+  {
+    let mut capture = captured.lock().expect("flush failure capture");
+    assert_eq!(capture.bytes, whole);
+    assert_eq!(capture.flushes, 1);
+    capture.bytes.clear();
+  }
+  assert!(kit.registered_metrics().is_empty(), "flush failure must clear the registry");
+  kit.report_metrics().expect("next report after flush failure");
+  let capture = captured.lock().expect("next report capture");
+  assert_eq!(capture.bytes, NL.as_bytes(), "cleared key must not appear on the next report");
+  assert_eq!(capture.flushes, 2);
+}
+
+#[test]
+fn failed_write_shares_the_gauge_and_clears_after_output_failure() {
   assert_report_and_clear_shares_the_gauge(Some(FailOnce::WriteAt(0)));
 }
 
 #[test]
-fn failed_flush_keeps_the_shared_average_gauge() {
+fn failed_flush_shares_the_gauge_and_clears_after_output_failure() {
   assert_report_and_clear_shares_the_gauge(Some(FailOnce::Flush));
 }
 
@@ -287,38 +333,41 @@ fn assert_report_and_clear_shares_the_gauge(fault: Option<FailOnce>) {
 
   assert_eq!(during, (22.0, 22.0), "same-key lookup must share state while the writer is running");
   assert_eq!((original.value(), again.value()), (22.0, 22.0));
-  if fault.is_none() {
-    assert!(kit.registered_metrics().is_empty());
-    kit.report_metrics().expect("report after successful clear");
-    assert_eq!(capture.lock().expect("empty report").bytes, NL.as_bytes());
-    return;
-  }
-  assert_average(&kit, "same", 22.0);
-  assert_average(&kit, "old-only", 22.0);
-  assert_average(&kit, "late", 44.0);
-  kit.report_metrics().expect("retry report");
-  {
-    let capture = capture.lock().expect("retry capture");
-    let report = std::str::from_utf8(&capture.bytes).expect("metrics output is UTF-8");
-    for (key, value) in [("same", 22), ("old-only", 22), ("late", 44)] {
-      assert!(report.contains(&format!("  {key}{NL}             value = {value}.0{NL}")), "{report}");
-      assert!(report.contains(&format!("  {key}{NL}                avg = {value}.00{NL}")), "{report}");
-    }
-  }
-
-  // The restored registry must retain the same state, even after the report returns.
-  original.add(44);
-  assert_eq!(again.value(), (11.0 + 33.0 + 44.0) / 3.0);
-  assert_average(&kit, "same", again.value());
-  kit.report_and_clear_metrics();
   assert!(kit.registered_metrics().is_empty());
+  kit.report_metrics().expect("report after clear");
+  assert_eq!(capture.lock().expect("empty report").bytes, NL.as_bytes());
 }
 
 #[test]
-fn failed_clear_restores_old_values_and_keeps_an_explicit_replacement() {
+fn output_failure_during_clear_removes_explicit_replacement_too() {
   for fault in [FailOnce::WriteAt(0), FailOnce::Flush] {
-    let kit = assert_failed_clear_keeps_replacement(Some(fault), MetricsKit::report_and_clear_metrics);
+    let (writing_tx, writing_rx) = mpsc::channel();
+    let (registered_tx, registered_rx) = mpsc::channel();
+    let kit = Arc::new(MetricsKit::with_output(
+      MetricsKitSettings::default(),
+      Box::new(Output {
+        on_write: Some(Box::new(move || {
+          writing_tx.send(()).expect("first write");
+          registered_rx.recv_timeout(DEADLINE).expect("registration during the report");
+        })),
+        fail_once: Some(fault),
+        ..Output::default()
+      }),
+    ));
+    let original = kit.average_gauge(&MetricKey::from_string("same")).expect("original gauge");
+    original.add(11);
+    register_average(&kit, "old-only", 22);
+    let registering_kit = Arc::clone(&kit);
+    let registering = std::thread::spawn(move || {
+      writing_rx.recv_timeout(DEADLINE).expect("report entered writer");
+      registering_kit.clear_metrics();
+      register_average(&registering_kit, "same", 33);
+      registered_tx.send(()).expect("new gauge registered");
+    });
+
     kit.report_and_clear_metrics();
+    registering.join().expect("registration thread");
+    assert_eq!(original.value(), 11.0);
     assert!(kit.registered_metrics().is_empty());
   }
 }
@@ -357,16 +406,6 @@ fn assert_failed_clear_keeps_replacement(fault: Option<FailOnce>, clear: impl Fn
   assert_average(&kit, "old-only", 22.0);
 
   kit
-}
-
-#[test]
-fn failed_flush_restores_the_metrics_taken_by_clear() {
-  let kit = MetricsKit::with_output(MetricsKitSettings::default(), Box::new(Output::with_fault(FailOnce::Flush)));
-  register_average(&kit, "old-only", 22);
-
-  kit.report_and_clear_metrics();
-
-  assert_average(&kit, "old-only", 22.0);
 }
 
 #[test]
@@ -604,6 +643,27 @@ mod child {
       kit.report_metrics().expect("manual reporting suppresses the earlier write failure");
       assert_same_prefix(&captured.lock().expect("manual capture"), prefix);
       assert_eq!(kit.registered_metrics().len(), 3);
+    });
+  }
+
+  #[test]
+  fn write_error_before_failed_fd_gauge_preserves_registration_on_clear() {
+    in_child("child::write_error_before_failed_fd_gauge_preserves_registration_on_clear", || {
+      let full_prefix = fd_failure_prefix();
+      let key_prefix = full_prefix.strip_suffix(NL).expect("the complete key line ends with a newline");
+      let _restore = RestoreLimit::exhaust();
+
+      for (offset, expected_prefix) in [(0, ""), (key_prefix.len(), key_prefix)] {
+        let output = Output::with_fault(FailOnce::WriteAt(offset));
+        let captured = Arc::clone(&output.capture);
+        let kit = fd_kit(output, MetricsKitSettings::default());
+
+        kit.report_and_clear_metrics();
+
+        assert_same_prefix(&captured.lock().expect("clear capture"), expected_prefix);
+        let keys: Vec<_> = kit.registered_metrics().into_keys().collect();
+        assert_eq!(keys, [FD_MAX, FD_OPEN, FD_RATIO], "offset {offset} must keep FD gauges registered");
+      }
     });
   }
 
