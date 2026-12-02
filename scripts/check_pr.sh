@@ -6,6 +6,7 @@
 #   bash scripts/check_pr.sh
 #   FRAKTOR_JOBS=2 bash scripts/check_pr.sh
 set -euo pipefail
+unset CDPATH
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"

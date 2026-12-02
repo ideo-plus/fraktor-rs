@@ -40,13 +40,14 @@ LINE_RULES = (
 )
 
 ALLOW_DEAD_OR_UNUSED_RULE = "allow-dead-or-unused"
+ATTR_START_RE = re.compile(r"#!?\s*\[")
 ALLOW_DEAD_OR_UNUSED_RE = re.compile(
-    r"#!?\s*\[\s*allow\s*\([^)]*\b(?:dead_code|unused_imports)\b[^)]*\)\s*\]"
+    r"^#!?\s*\[\s*allow\s*\([^)]*\b(?:dead_code|unused_imports)\b[^)]*\)\s*\]$"
 )
 
 CFG_ATTR_ALLOW_RULE = "cfg-attr-allow-dead-or-unused"
 CFG_ATTR_ALLOW_RE = re.compile(
-    r"#!?\s*\[\s*cfg_attr\s*\([^]]*?,\s*allow\s*\([^)]*\b(?:dead_code|unused_imports)\b[^)]*\)[^]]*\)\s*\]"
+    r"^#!?\s*\[\s*cfg_attr\s*\([^]]*?,\s*allow\s*\([^)]*\b(?:dead_code|unused_imports)\b[^)]*\)[^]]*\)\s*\]$"
 )
 
 RULE_HINTS = {
@@ -92,6 +93,100 @@ def collapse_snippet(raw: str) -> str:
     return " ".join(raw.split())
 
 
+def skip_quoted_string(text: str, pos: int) -> int:
+    """Advances past a standard `"..."` Rust string literal starting at `pos`."""
+    index = pos + 1
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if ch == "\\":
+            index += 2
+            continue
+        if ch == '"':
+            return index + 1
+        index += 1
+    return length
+
+
+def skip_raw_string(text: str, pos: int) -> int | None:
+    """If `pos` starts a Rust raw string (`r"..."` or `r#"..."#`), returns end index."""
+    if text[pos] != "r":
+        return None
+    length = len(text)
+    hashes = 0
+    index = pos + 1
+    while index < length and text[index] == "#":
+        hashes += 1
+        index += 1
+    if index >= length or text[index] != '"':
+        return None
+    closing = '"' + ("#" * hashes)
+    end = text.find(closing, index + 1)
+    return length if end == -1 else end + len(closing)
+
+
+def scan_attribute_end(text: str, bracket_pos: int) -> int | None:
+    """Finds the matching `]` for `[` at `bracket_pos`, skipping Rust string literals."""
+    depth = 0
+    index = bracket_pos
+    length = len(text)
+    while index < length:
+        ch = text[index]
+        if ch == '"':
+            index = skip_quoted_string(text, index)
+            continue
+        if ch == "r":
+            raw_end = skip_raw_string(text, index)
+            if raw_end is not None:
+                index = raw_end
+                continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return None
+
+
+def strip_string_literals(attr: str) -> str:
+    """Replaces Rust normal and raw string literals inside an attribute with `\"\"`."""
+    out: list[str] = []
+    index = 0
+    length = len(attr)
+    while index < length:
+        ch = attr[index]
+        if ch == '"':
+            out.append('""')
+            index = skip_quoted_string(attr, index)
+            continue
+        if ch == "r":
+            raw_end = skip_raw_string(attr, index)
+            if raw_end is not None:
+                out.append('""')
+                index = raw_end
+                continue
+        out.append(ch)
+        index += 1
+    return "".join(out)
+
+
+def iter_attributes(text: str) -> list[tuple[int, str]]:
+    """Extracts `(start_offset, raw_attr)` for every balanced `#[...]` / `#![...]` in `text`."""
+    attrs: list[tuple[int, str]] = []
+    pos = 0
+    for match in ATTR_START_RE.finditer(text):
+        if match.start() < pos:
+            continue
+        end = scan_attribute_end(text, match.end() - 1)
+        if end is None:
+            continue
+        attrs.append((match.start(), text[match.start() : end]))
+        pos = end
+    return attrs
+
+
 def check_source(
     display_path: str,
     text: str,
@@ -104,20 +199,15 @@ def check_source(
             if pattern.search(line):
                 violations.append(Violation(display_path, number, rule, line.strip()))
 
-    for match in ALLOW_DEAD_OR_UNUSED_RE.finditer(text):
-        violations.append(
-            Violation(
-                display_path,
-                line_number_at(text, match.start()),
-                ALLOW_DEAD_OR_UNUSED_RULE,
-                collapse_snippet(match.group(0)),
-            )
-        )
+    cfg_attr_hits: list[tuple[int, str]] = []
+    for start, raw_attr in iter_attributes(text):
+        stripped = strip_string_literals(raw_attr)
+        line_no = line_number_at(text, start)
+        if ALLOW_DEAD_OR_UNUSED_RE.match(stripped):
+            violations.append(Violation(display_path, line_no, ALLOW_DEAD_OR_UNUSED_RULE, collapse_snippet(raw_attr)))
+        elif CFG_ATTR_ALLOW_RE.match(stripped):
+            cfg_attr_hits.append((line_no, collapse_snippet(raw_attr)))
 
-    cfg_attr_hits = [
-        (line_number_at(text, match.start()), collapse_snippet(match.group(0)))
-        for match in CFG_ATTR_ALLOW_RE.finditer(text)
-    ]
     allowed = (cfg_attr_baseline or {}).get(display_path, 0)
     if len(cfg_attr_hits) > allowed:
         for number, snippet in cfg_attr_hits[allowed:]:

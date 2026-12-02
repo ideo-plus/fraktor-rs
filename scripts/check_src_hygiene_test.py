@@ -167,6 +167,28 @@ class AllowDeadOrUnusedTest(unittest.TestCase):
             [(8, CFG_ATTR_ALLOW_RULE), (8, CFG_ATTR_ALLOW_RULE)],
         )
 
+    def test_flags_attributes_with_parentheses_or_brackets_in_reason_strings(self) -> None:
+        text = "\n".join(
+            [
+                '#[allow(dead_code, reason = "called by Foo::bar() later")]',
+                "fn a() {}",
+                '#[allow(dead_code, reason = r#"calls Foo::bar() and [idx]"#)]',
+                "fn b() {}",
+                '#[cfg_attr(not(test), allow(dead_code, reason = "foo()"))]',
+                "fn c() {}",
+                '#[allow(clippy::too_many_arguments, reason = "mentions dead_code in string")]',
+                "fn d() {}",
+            ]
+        )
+        self.assertEqual(
+            rules_by_line(text, {}),
+            [
+                (1, "allow-dead-or-unused"),
+                (3, "allow-dead-or-unused"),
+                (5, CFG_ATTR_ALLOW_RULE),
+            ],
+        )
+
     def test_violation_output_includes_actionable_hint(self) -> None:
         violations = check_source("demo.rs", "#[allow(dead_code)]\n")
         formatted = format_violation(violations[0])

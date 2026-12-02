@@ -11,6 +11,7 @@
 # Usage:
 #   bash scripts/check_fast_gates.sh
 set -euo pipefail
+unset CDPATH
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$repo_root"
