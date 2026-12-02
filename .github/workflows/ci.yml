@@ -71,6 +71,16 @@ jobs:
         run: |
           rustup target add thumbv7em-none-eabihf
           cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
+      # The actor-core API must not depend on test-support (#440). The verify
+      # crate sits outside the workspace so fraktor-testkit's dev-dependency
+      # does not unify the feature; it checks the public system API under
+      # no_std, exercises it under std, and compares both feature settings.
+      - name: no-test-support verify (#440)
+        run: |
+          cargo check -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --no-default-features
+          cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml
+          cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --features with-test-support
+          cargo check -j2 -p fraktor-actor --no-default-features --features test-support
       # The checker's own tests, the public API lister's among them (#279).
       - name: syn-check tests
         run: cargo test --quiet --locked --manifest-path tools/syn-check/Cargo.toml

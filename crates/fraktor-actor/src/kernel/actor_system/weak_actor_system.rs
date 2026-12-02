@@ -60,6 +60,13 @@ use crate::kernel::sync::Weak;
 /// with the same cause as `ActorSystem::actor_of`, because the executor owns
 /// that state. Pekko's `attachChild` refuses a defunct guardian for the same
 /// reason (`pekko/actor/.../dungeon/Children.scala:313-314`).
+///
+/// With `std`, the entries reached from inside an actor's `receive` or
+/// `post_stop` reuse the lend that is already active on the thread, through
+/// [`Executor::lend_or_reuse`]. Without `std` that thread-local record does
+/// not exist, so the entries fall back to [`Executor::lend`]: only calls
+/// that do not re-enter an active lend are guaranteed, and re-entry from
+/// inside an actor remains #392's scope.
 pub struct WeakActorSystem {
   name: String,
   executor: Weak<spin::Mutex<Executor>>,
@@ -162,6 +169,7 @@ impl WeakActorSystem {
   ///
   /// Panics when the supervisor is an actor that has not started yet.
   #[cfg(feature = "test-support")]
+  #[doc(hidden)]
   pub fn try_spawn_test_actor(
     &self,
     supervisor: Option<&ActorRef>,
@@ -183,6 +191,7 @@ impl WeakActorSystem {
   ///
   /// Panics when the actor has stopped.
   #[cfg(feature = "test-support")]
+  #[doc(hidden)]
   pub fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
     Executor::lend_or_reuse(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
   }
@@ -211,6 +220,7 @@ impl WeakActorSystem {
   /// whose children Pekko's `TestActor` places under a stopping
   /// strategy by delegation.
   #[cfg(feature = "test-support")]
+  #[doc(hidden)]
   pub fn register_supervisor_strategy(&self, target: &ActorRef, strategy: SupervisorStrategy) {
     Executor::lend_or_reuse(&self.upgrade(), |executor| executor.register_parent_strategy(target.clone(), strategy));
   }
@@ -218,7 +228,11 @@ impl WeakActorSystem {
   /// Resolves `path` to a handle, as
   /// [`ActorSystem::resolve_actor_ref`](crate::kernel::actor_system::ActorSystem::resolve_actor_ref)
   /// does, reached through a non-owning handle.
-  #[cfg(feature = "test-support")]
+  ///
+  /// The call reuses the lend that is active on the calling thread when one
+  /// is, so it may be made from inside an actor with `std`. Without `std`, or
+  /// from another thread, the call takes the executor lock; see the type
+  /// documentation for the guaranteed cases.
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
     Executor::lend_or_reuse(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
@@ -233,7 +247,6 @@ impl WeakActorSystem {
   /// can take it while the executor is lent elsewhere; the upgrade of the
   /// executor only keeps the owned handle alive for the duration of the
   /// call, which is what makes the answer valid without a borrow.
-  #[cfg(feature = "test-support")]
   pub fn dead_letters(&self) -> ActorRef {
     let _executor = self.upgrade();
     self.dead_letters.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name)).as_ref().clone()
@@ -290,9 +303,10 @@ impl WeakActorSystem {
   /// As [`ActorSystem::register_on_termination`](crate::kernel::actor_system::ActorSystem::register_on_termination)
   /// does, the system runs the accepted callbacks after every actor has
   /// stopped, once each, in the reverse of the order they were registered.
-  /// The call may be made from inside an actor's `post_stop`, where the
-  /// executor is already lent, or from inside a termination callback, where
-  /// registration has closed and the call is refused.
+  /// The call may be made with `std` from inside an actor's `post_stop`,
+  /// where the executor is already lent; without `std` it takes the lock,
+  /// so it is refused while a lend is active. From inside a termination
+  /// callback registration has closed and the call is refused.
   ///
   /// # Errors
   ///
@@ -302,12 +316,7 @@ impl WeakActorSystem {
   where
     F: FnOnce() + Send + 'static,
   {
-    let executor = self.upgrade();
-    #[cfg(feature = "test-support")]
-    let result = Executor::lend_or_reuse(&executor, |executor| executor.register_system_termination(callback));
-    #[cfg(not(feature = "test-support"))]
-    let result = Executor::lend(&executor, |executor| executor.register_system_termination(callback));
-    result
+    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.register_system_termination(callback))
   }
 
   /// Returns the shard boundary of the system, when the system is

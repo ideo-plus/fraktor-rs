@@ -1801,7 +1801,11 @@ impl SharedTables {
   }
 
   /// Returns a non-owning handle to the system this executor runs.
-  #[cfg(feature = "test-support")]
+  ///
+  /// # Panics
+  ///
+  /// Panics when the system never handed its handle in, which no
+  /// system built through `ActorSystem` does.
   pub(crate) fn weak_system(&self) -> crate::kernel::actor_system::WeakActorSystem {
     let handle =
       self.inner.with(|s| s.self_handle.clone()).expect("the actor system handed its handle to its executor");
@@ -2817,7 +2821,6 @@ impl SharedTables {
   }
 
   /// Returns a weak handle to the system's scheduler.
-  #[cfg(feature = "test-support")]
   pub(crate) fn scheduler_weak(&self) -> Weak<LightArrayRevolverScheduler> {
     Arc::downgrade(&self.scheduler)
   }
@@ -2828,7 +2831,6 @@ impl SharedTables {
   }
 
   /// Returns a weak handle to the system's default task executor.
-  #[cfg(feature = "test-support")]
   pub(crate) fn default_task_executor_weak(&self) -> Weak<dyn TaskExecutor> {
     Arc::downgrade(&self.default_task_executor)
   }
@@ -7535,10 +7537,8 @@ impl Executor {
       guard.terminate_system();
     }
     let result = {
-      #[cfg(feature = "test-support")]
       let registration = crate::adaptor::LentRegistration::register(executor, &mut guard);
       let result = work(&mut guard);
-      #[cfg(feature = "test-support")]
       drop(registration);
       result
     };
@@ -7585,9 +7585,24 @@ impl Executor {
     }
   }
 
-  /// Runs `work` on the executor behind `executor`, reusing an active lend on
-  /// the same thread.
-  #[cfg(feature = "test-support")]
+  /// Runs `work` on the executor behind `executor`, as [`lend`](Self::lend)
+  /// does, except that a call made from inside a lend of the same executor
+  /// on the same thread reuses that lend instead of locking again.
+  ///
+  /// A test's entry reached from inside an actor — a `TestActorRef`
+  /// built from `context.system()` while the actor runs — arrives while
+  /// the executor is already lent to the run that is handling the
+  /// actor, and the lock would refuse the re-entry as a concurrent use.
+  /// The reuse is sound because the registered pointer names the
+  /// executor of the lend this call stack is inside: it stays alive,
+  /// unmoved, and exclusively borrowed by this thread until that lend
+  /// returns, and the registration is removed when it does.
+  ///
+  /// The record of the lends is a thread local from the standard library,
+  /// so a `no_std` build has none and the lookup always answers `None`. The
+  /// call then takes the same lock [`lend`](Self::lend) does, and only calls
+  /// that do not re-enter an active lend are guaranteed; re-entry from
+  /// inside an actor's `receive` or `post_stop` remains #392's scope.
   pub(crate) fn lend_or_reuse<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
     if let Some(pointer) = crate::adaptor::active_lent_executor(executor) {
       // SAFETY: the pointer was registered by the lend of this same
