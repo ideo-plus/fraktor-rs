@@ -63,7 +63,11 @@ impl CellLocalState {
     }
   }
 
-  pub(crate) fn reset_timers(&mut self) {
+  /// Resets all per-incarnation state owned by the cell at lifecycle
+  /// boundaries (`create_now`, `fault_create`, `finish_recreate`, `run_post_stop`).
+  /// Add any new incarnation-scoped field cleanup here so every transition
+  /// clears it consistently.
+  pub(crate) fn reset_incarnation(&mut self) {
     if let Some(mut timers) = self.timers.take() {
       timers.cancel_all();
     }
