@@ -89,8 +89,12 @@ impl SchedulerInner {
     Ok(())
   }
 
-  fn run_with_catcher(&self, task: &Arc<dyn SchedulerTask>, executor: &Arc<dyn TaskExecutor>) -> bool {
-    if let Some(ref catcher) = self.failure_catcher {
+  fn run_task_with_catcher(
+    failure_catcher: Option<&Arc<dyn FailureCatcher>>,
+    task: &Arc<dyn SchedulerTask>,
+    executor: &Arc<dyn TaskExecutor>,
+  ) -> bool {
+    if let Some(catcher) = failure_catcher {
       match catcher.run(&mut || task.run()) {
         | RunOutcome::Completed => false,
         | RunOutcome::Failed { message, .. } => {
@@ -204,6 +208,7 @@ struct FixedDelayTask {
   delay: Duration,
   task: Arc<dyn SchedulerTask>,
   executor: Arc<dyn TaskExecutor>,
+  failure_catcher: Option<Arc<dyn FailureCatcher>>,
   handle: Arc<AtomicCancellable>,
 }
 
@@ -214,6 +219,7 @@ impl Clone for FixedDelayTask {
       delay: self.delay,
       task: Arc::clone(&self.task),
       executor: Arc::clone(&self.executor),
+      failure_catcher: self.failure_catcher.clone(),
       handle: Arc::clone(&self.handle),
     }
   }
@@ -221,15 +227,14 @@ impl Clone for FixedDelayTask {
 
 impl SchedulerTask for FixedDelayTask {
   fn run(&self) {
-    let Some(scheduler) = self.scheduler.upgrade() else {
-      return;
-    };
-    let aborted = scheduler.run_with_catcher(&self.task, &self.executor);
+    let aborted = SchedulerInner::run_task_with_catcher(self.failure_catcher.as_ref(), &self.task, &self.executor);
     if !aborted && !self.handle.is_cancelled() {
-      let next_delay = round_up(self.delay, scheduler.tick_duration);
-      let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
-      if let Ok(next_cancellable) = scheduler.schedule_raw(next_delay, next_task, Arc::clone(&self.executor)) {
-        self.handle.swap(next_cancellable);
+      if let Some(scheduler) = self.scheduler.upgrade() {
+        let next_delay = round_up(self.delay, scheduler.tick_duration);
+        let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
+        if let Ok(next_cancellable) = scheduler.schedule_raw(next_delay, next_task, Arc::clone(&self.executor)) {
+          self.handle.swap(next_cancellable);
+        }
       }
     }
   }
@@ -249,6 +254,7 @@ struct FixedRateTask {
   next_run_nanos: Arc<AtomicI64>,
   task: Arc<dyn SchedulerTask>,
   executor: Arc<dyn TaskExecutor>,
+  failure_catcher: Option<Arc<dyn FailureCatcher>>,
   handle: Arc<AtomicCancellable>,
 }
 
@@ -260,6 +266,7 @@ impl Clone for FixedRateTask {
       next_run_nanos: Arc::clone(&self.next_run_nanos),
       task: Arc::clone(&self.task),
       executor: Arc::clone(&self.executor),
+      failure_catcher: self.failure_catcher.clone(),
       handle: Arc::clone(&self.handle),
     }
   }
@@ -267,19 +274,18 @@ impl Clone for FixedRateTask {
 
 impl SchedulerTask for FixedRateTask {
   fn run(&self) {
-    let Some(scheduler) = self.scheduler.upgrade() else {
-      return;
-    };
-    let aborted = scheduler.run_with_catcher(&self.task, &self.executor);
+    let aborted = SchedulerInner::run_task_with_catcher(self.failure_catcher.as_ref(), &self.task, &self.executor);
     let prev_expected = self.next_run_nanos.fetch_add(self.interval_nanos, Ordering::AcqRel);
-    let drift_nanos = scheduler.clock_nanos().wrapping_sub(prev_expected);
     if !aborted && !self.handle.is_cancelled() {
-      let next_delay_nanos = self.interval_nanos.saturating_sub(drift_nanos).max(1) as u64;
-      let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
-      if let Ok(next_cancellable) =
-        scheduler.schedule_raw(Duration::from_nanos(next_delay_nanos), next_task, Arc::clone(&self.executor))
-      {
-        self.handle.swap(next_cancellable);
+      if let Some(scheduler) = self.scheduler.upgrade() {
+        let drift_nanos = scheduler.clock_nanos().wrapping_sub(prev_expected);
+        let next_delay_nanos = self.interval_nanos.saturating_sub(drift_nanos).max(1) as u64;
+        let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
+        if let Ok(next_cancellable) =
+          scheduler.schedule_raw(Duration::from_nanos(next_delay_nanos), next_task, Arc::clone(&self.executor))
+        {
+          self.handle.swap(next_cancellable);
+        }
       }
     }
   }
@@ -400,6 +406,7 @@ impl Scheduler for LightArrayRevolverScheduler {
       delay,
       task,
       executor: Arc::clone(&executor),
+      failure_catcher: self.inner.failure_catcher.clone(),
       handle: Arc::clone(&handle),
     });
     let rounded_initial = round_up(initial_delay, self.inner.tick_duration);
@@ -430,6 +437,7 @@ impl Scheduler for LightArrayRevolverScheduler {
       next_run_nanos,
       task,
       executor: Arc::clone(&executor),
+      failure_catcher: self.inner.failure_catcher.clone(),
       handle: Arc::clone(&handle),
     });
     let rounded_initial = round_up(initial_delay, self.inner.tick_duration);

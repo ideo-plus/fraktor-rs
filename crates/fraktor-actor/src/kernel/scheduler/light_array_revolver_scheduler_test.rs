@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -832,4 +833,118 @@ fn max_frequency_and_tick_duration_reflect_settings() {
   let s20 = LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_millis(20)), clock);
   assert_eq!(s20.tick_duration(), Duration::from_millis(20));
   assert!((s20.max_frequency() - 50.0).abs() < 1e-9);
+}
+
+struct DeferredExecutor {
+  queued: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+}
+
+impl DeferredExecutor {
+  fn new() -> Self {
+    Self { queued: Mutex::new(VecDeque::new()) }
+  }
+
+  fn pending_count(&self) -> usize {
+    self.queued.lock().len()
+  }
+
+  fn run_next(&self) -> bool {
+    let next = self.queued.lock().pop_front();
+    if let Some(task) = next {
+      task();
+      true
+    } else {
+      false
+    }
+  }
+}
+
+impl TaskExecutor for DeferredExecutor {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    self.queued.lock().push_back(task);
+  }
+}
+
+#[test]
+fn fixed_delay_dispatched_iteration_still_runs_after_scheduler_drop() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor = Arc::new(DeferredExecutor::new());
+  let ran = Arc::new(AtomicUsize::new(0));
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let _handle = scheduler
+    .schedule_with_fixed_delay(
+      step,
+      step,
+      Arc::new(FnSchedulerTask::new({
+        let r = Arc::clone(&ran);
+        move || {
+          r.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+    )
+    .expect("schedule_with_fixed_delay");
+
+  // Ingest at t=10ms, then dispatch first iteration at t=20ms into DeferredExecutor.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 0);
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 1);
+  assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+  // Drop the scheduler before the executor runs the dispatched closure.
+  drop(scheduler);
+
+  assert!(executor.run_next());
+  assert_eq!(ran.load(Ordering::SeqCst), 1);
+  assert_eq!(executor.pending_count(), 0);
+}
+
+#[test]
+fn fixed_rate_dispatched_iteration_still_runs_after_scheduler_drop() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor = Arc::new(DeferredExecutor::new());
+  let ran = Arc::new(AtomicUsize::new(0));
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let _handle = scheduler
+    .schedule_at_fixed_rate(
+      step,
+      step,
+      Arc::new(FnSchedulerTask::new({
+        let r = Arc::clone(&ran);
+        move || {
+          r.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+    )
+    .expect("schedule_at_fixed_rate");
+
+  // Ingest at t=10ms, then dispatch first iteration at t=20ms into DeferredExecutor.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 0);
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 1);
+  assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+  // Drop the scheduler before the executor runs the dispatched closure.
+  drop(scheduler);
+
+  assert!(executor.run_next());
+  assert_eq!(ran.load(Ordering::SeqCst), 1);
+  assert_eq!(executor.pending_count(), 0);
 }
