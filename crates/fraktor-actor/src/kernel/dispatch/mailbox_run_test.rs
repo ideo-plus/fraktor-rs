@@ -80,8 +80,8 @@ impl MailboxCell for Recorder {
         if self.enqueue_during_terminate {
           assert!(mailbox.system_enqueue(SystemMessage::Create).is_ok());
         }
-        let (messages, system) = mailbox.close();
-        format!("terminate, {} and {} to dead letters", messages.len(), system.len())
+        let drain = mailbox.close();
+        format!("terminate, {} and {} to dead letters", drain.messages.len(), drain.system.len())
       },
       | other => format!("{other:?}"),
     };
@@ -569,14 +569,15 @@ mod unwind {
     let fixture = Fixture::new();
     fixture.send(1);
     let run = fixture.take_run();
-    let (held, _) = fixture.mailbox.close();
-    assert_eq!(held.len(), 1);
+    let drain = fixture.mailbox.close();
+    assert_eq!(drain.messages.len(), 1);
+    assert!(drain.cell.is_some(), "closing a parked mailbox drains its cell");
 
     let report = run.run(&mut (), None);
 
     assert!(matches!(report.outcome, RunOutcome::Idle));
     assert_eq!(report.delivered, 0);
-    assert!(fixture.mailbox.has_cell(), "the run took the actor out of a closed mailbox");
+    assert!(!fixture.mailbox.has_cell());
     assert!(fixture.seen.lock().unwrap().is_empty());
   }
 
@@ -632,13 +633,14 @@ mod single_system {
           assert!(mailbox.system_enqueue(SystemMessage::Resume { cause: None }).is_ok());
           assert!(!mailbox.reserve(), "the run still owns the reservation");
           if matches!(self.0, DuringInvoke::Close | DuringInvoke::UnwindClosed) {
-            let (normal, system) = mailbox.close();
-            assert_eq!(normal.len(), 1);
-            assert!(matches!(system.as_slice(), [SystemMessage::Suspend, SystemMessage::Resume { cause: None }]));
+            let drain = mailbox.close();
+            assert_eq!(drain.messages.len(), 1);
+            assert!(matches!(drain.system.as_slice(), [SystemMessage::Suspend, SystemMessage::Resume { cause: None }]));
             events.push("close");
             assert!(matches!(mailbox.system_enqueue(SystemMessage::Terminate), Err(SystemMessage::Terminate)));
             events.push("rejected");
-            assert!(matches!(mailbox.close(), (normal, system) if normal.is_empty() && system.is_empty()));
+            let second_close = mailbox.close();
+            assert!(second_close.messages.is_empty() && second_close.system.is_empty() && second_close.cell.is_none());
           }
           if matches!(self.0, DuringInvoke::UnwindOpen | DuringInvoke::UnwindClosed) {
             panic::panic_any(InvocationPanicked);
@@ -936,5 +938,201 @@ mod single_system_allocation {
     assert_eq!(measured.reserve.alloc, 0);
     assert_eq!(measured.run.alloc, 0);
     assert_eq!(measured.enqueue.alloc, 0, "warmed single-message enqueue allocations");
+  }
+}
+
+mod close_cell_race {
+  use std::boxed::Box;
+  use std::sync::atomic::{AtomicBool, Ordering};
+  use std::sync::{Arc as StdArc, Mutex};
+  use std::vec::Vec;
+
+  use super::*;
+  use crate::kernel::dispatch::{ManualExecutor, UnboundedQueue};
+  use crate::kernel::sync::{LockFactory, RawLock, SpinLockFactory};
+
+  type HookSlot = StdArc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+  struct HookedLockFactory {
+    hooks: Mutex<Vec<HookSlot>>,
+  }
+
+  impl HookedLockFactory {
+    fn new() -> Self {
+      Self { hooks: Mutex::new(Vec::new()) }
+    }
+
+    fn arm_last_lock(&self, hook: impl FnOnce() + Send + 'static) {
+      let slot = self.hooks.lock().unwrap().last().cloned().expect("at least one lock was created");
+      *slot.lock().unwrap() = Some(Box::new(hook));
+    }
+  }
+
+  struct HookedRawLock {
+    inner: Mutex<()>,
+    hook: HookSlot,
+  }
+
+  // SAFETY: `std::sync::Mutex` enforces mutual exclusion and acquire/release
+  // visibility across threads; poisoning is ignored per `RawLock`'s contract.
+  unsafe impl RawLock for HookedRawLock {
+    fn lock(&self, section: &mut dyn FnMut()) {
+      let hook = self.hook.lock().unwrap_or_else(|e| e.into_inner()).take();
+      if let Some(hook) = hook {
+        hook();
+      }
+      let _guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+      section();
+    }
+  }
+
+  impl LockFactory for HookedLockFactory {
+    fn new_lock(&self) -> Box<dyn RawLock> {
+      let hook: HookSlot = StdArc::new(Mutex::new(None));
+      self.hooks.lock().unwrap().push(StdArc::clone(&hook));
+      Box::new(HookedRawLock { inner: Mutex::new(()), hook })
+    }
+  }
+
+  struct TrackedCell {
+    dropped: StdArc<AtomicBool>,
+    on_invoke: Option<Box<dyn FnMut() + Send>>,
+  }
+
+  impl Drop for TrackedCell {
+    fn drop(&mut self) {
+      self.dropped.store(true, Ordering::SeqCst);
+    }
+  }
+
+  impl MailboxCell for TrackedCell {
+    type Env = ();
+
+    fn invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, _envelope: Envelope) -> Next {
+      if let Some(hook) = self.on_invoke.as_mut() {
+        hook();
+      }
+      Next::Continue
+    }
+
+    fn system_invoke(&mut self, _env: &mut (), _mailbox: &Mailbox<Self>, _message: SystemMessage) {}
+  }
+
+  fn fatal_close_on_other_thread(mailbox: &Arc<Mailbox<TrackedCell>>) {
+    let target = Arc::clone(mailbox);
+    std::thread::spawn(move || {
+      let drained = target.close();
+      let cell = target.try_take_cell();
+      drop(cell);
+      drop(drained);
+    })
+    .join()
+    .expect("closer thread must not panic");
+  }
+
+  #[test]
+  fn concurrent_close_before_cell_acquire_does_not_panic() {
+    let factory = StdArc::new(HookedLockFactory::new());
+    let executor = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+    let mailbox = Arc::new(Mailbox::for_actor(
+      queue,
+      RunLimits::new(Throughput::new(5)),
+      factory.as_ref(),
+      Arc::downgrade(&executor),
+      Arc::new(|_| {}),
+    ));
+    let dropped = StdArc::new(AtomicBool::new(false));
+    mailbox.put_back_cell(Box::new(TrackedCell { dropped: StdArc::clone(&dropped), on_invoke: None }));
+    assert!(mailbox.enqueue(envelope(1)).is_ok());
+    let run = Mailbox::try_schedule(&mailbox).expect("work is queued");
+
+    let target = Arc::clone(&mailbox);
+    factory.arm_last_lock(move || {
+      fatal_close_on_other_thread(&target);
+    });
+
+    let report = run.run(&mut (), None);
+    assert!(matches!(report.outcome, RunOutcome::Idle));
+    assert_eq!(report.delivered, 0);
+    assert!(mailbox.is_closed());
+    assert!(!mailbox.has_cell());
+    assert!(dropped.load(Ordering::SeqCst), "the cell must be dropped when closed");
+  }
+
+  #[test]
+  fn concurrent_close_before_cell_return_does_not_reinsert_cell() {
+    let factory = StdArc::new(HookedLockFactory::new());
+    let executor = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+    let mailbox = Arc::new(Mailbox::for_actor(
+      queue,
+      RunLimits::new(Throughput::new(5)),
+      factory.as_ref(),
+      Arc::downgrade(&executor),
+      Arc::new(|_| {}),
+    ));
+    let dropped = StdArc::new(AtomicBool::new(false));
+    let factory_for_invoke = StdArc::clone(&factory);
+    let mailbox_for_invoke = Arc::clone(&mailbox);
+    mailbox.put_back_cell(Box::new(TrackedCell {
+      dropped: StdArc::clone(&dropped),
+      on_invoke: Some(Box::new(move || {
+        let target = Arc::clone(&mailbox_for_invoke);
+        factory_for_invoke.arm_last_lock(move || {
+          fatal_close_on_other_thread(&target);
+        });
+      })),
+    }));
+    assert!(mailbox.enqueue(envelope(1)).is_ok());
+    let run = Mailbox::try_schedule(&mailbox).expect("work is queued");
+
+    let report = run.run(&mut (), None);
+    assert!(matches!(report.outcome, RunOutcome::Idle));
+    assert_eq!(report.delivered, 1);
+    assert!(mailbox.is_closed());
+    assert!(!mailbox.has_cell(), "a closed mailbox must never accept a returned cell");
+    assert!(dropped.load(Ordering::SeqCst), "the returned cell must be dropped outside the lock");
+  }
+
+  #[test]
+  fn reservation_tracker_distinguishes_schedule_clone_from_again_move_and_drop() {
+    use crate::kernel::dispatch::ReservationTracker;
+
+    let tracker = Arc::new(ReservationTracker::new());
+    let executor = Arc::new(ManualExecutor::new(0, None, &SpinLockFactory));
+    let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
+    let mailbox = Arc::new(
+      Mailbox::for_actor(
+        queue,
+        RunLimits::new(Throughput::new(1)),
+        &SpinLockFactory,
+        Arc::downgrade(&executor),
+        Arc::new(|_| {}),
+      )
+      .with_reservations(Arc::clone(&tracker)),
+    );
+    let dropped = StdArc::new(AtomicBool::new(false));
+    mailbox.put_back_cell(Box::new(TrackedCell { dropped, on_invoke: None }));
+    assert!(mailbox.enqueue(envelope(1)).is_ok());
+    assert!(mailbox.enqueue(envelope(2)).is_ok());
+
+    assert_eq!(tracker.active_count(), 0);
+    let run = Mailbox::try_schedule(&mailbox).expect("work is queued");
+    assert_eq!(tracker.active_count(), 1, "try_schedule acquires one reservation");
+    assert!(Mailbox::try_schedule(&mailbox).is_none());
+    assert_eq!(tracker.active_count(), 1, "a failed try_schedule must not leak a reservation");
+
+    let report = run.run(&mut (), None);
+    let RunOutcome::Again(again) = report.outcome else {
+      panic!("second message must keep the reservation via Again move");
+    };
+    assert_eq!(report.delivered, 1);
+    assert_eq!(tracker.active_count(), 1, "Again moves the existing reservation without changing the count");
+
+    let final_report = again.run(&mut (), None);
+    assert!(matches!(final_report.outcome, RunOutcome::Idle));
+    assert_eq!(final_report.delivered, 1);
+    assert_eq!(tracker.active_count(), 0, "Idle drops the reservation and returns count to zero");
   }
 }

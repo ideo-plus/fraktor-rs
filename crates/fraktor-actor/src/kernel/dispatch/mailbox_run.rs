@@ -18,6 +18,7 @@
 
 use alloc::boxed::Box;
 
+use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::RunOutcome;
@@ -81,16 +82,26 @@ impl<C: MailboxCell> MailboxRun<C> {
   pub(crate) fn run(self, env: &mut C::Env, budget: Option<Throughput>) -> RunReport<C> {
     let mailbox = &*self.mailbox;
     let mut delivered = 0;
-    if !mailbox.is_closed() {
-      let mut guard = RunGuard { mailbox: &self.mailbox, cell: Some(mailbox.take_cell()), finished: false };
-      let cell = guard.cell.as_mut().expect("the guard holds the cell until it is dropped");
-      mailbox.process_all_system_messages(cell, env);
-      delivered = mailbox.process_mailbox(cell, env, budget);
-      guard.finished = true;
+    match mailbox.acquire_cell_for_run() {
+      | AcquireCell::Acquired(cell) => {
+        let mut guard = RunGuard { mailbox: &self.mailbox, cell: Some(cell), finished: false };
+        let cell = guard.cell.as_mut().expect("the guard holds the cell until it is dropped");
+        mailbox.process_all_system_messages(cell, env);
+        delivered = mailbox.process_mailbox(cell, env, budget);
+        guard.finished = true;
+      },
+      | AcquireCell::Closed => {},
+      | AcquireCell::Occupied => panic!("two runs of one mailbox at once (invariant I1)"),
     }
     mailbox.set_as_idle();
     let outcome = if mailbox.reserve() { RunOutcome::Again(self) } else { RunOutcome::Idle };
     RunReport { outcome, delivered }
+  }
+}
+
+impl<C> Drop for MailboxRun<C> {
+  fn drop(&mut self) {
+    self.mailbox.release_reservation();
   }
 }
 
@@ -107,11 +118,7 @@ struct RunGuard<'a, C: MailboxCell> {
 impl<C: MailboxCell> Drop for RunGuard<'_, C> {
   fn drop(&mut self) {
     if let Some(cell) = self.cell.take() {
-      if self.mailbox.is_closed() {
-        drop(cell);
-      } else {
-        self.mailbox.put_back_cell(cell);
-      }
+      drop(self.mailbox.release_cell(cell));
     }
     if !self.finished {
       self.mailbox.raise_system_flag_if_queued();

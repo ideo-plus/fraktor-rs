@@ -402,10 +402,15 @@ fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() 
   // neither death_watch nor queued_notices may record them.
   let watchee_c = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.run_until_idle();
-  let _ = executor.mailbox_of(&owner).unwrap().close();
+  let drain = executor.mailbox_of(&owner).unwrap().close();
+  let capacities = drain.cell.expect("parked cell drained on close").capacities();
   let notice_c = Terminated::new(watchee_c.clone(), true, false);
-  executor.stash(owner.clone(), 4, Message::new(notice_c), watchee_c.clone());
-  executor.unstash_all(&owner, &mut death_watch);
+  executor.unstash_envelopes(
+    &owner,
+    &mut death_watch,
+    capacities,
+    vec![(4, Envelope::without_recipient(Message::new(notice_c), watchee_c.clone()))],
+  );
   assert_eq!(
     executor.queued_notices.load(Ordering::Relaxed),
     2,
@@ -3678,7 +3683,7 @@ mod stage4a {
       let mailbox = executor.mailbox_of(child).expect("the child is in the table");
       mailbox
         .close()
-        .1
+        .system
         .into_iter()
         .filter_map(|message| match message {
           | super::SystemMessage::Resume { cause } => Some(cause),
@@ -5023,7 +5028,7 @@ mod stage4a {
       .mailbox_of(&c1)
       .expect("`c1` is in the table")
       .close()
-      .1
+      .system
       .iter()
       .map(|message| match message {
         | SystemMessage::Terminate => "Terminate",
@@ -5222,7 +5227,7 @@ mod closed_mailbox_system_messages {
     executor.run_until_idle();
     let held = {
       let mailbox = executor.mailbox_of(&target).expect("the actor is in the table");
-      mailbox.close().1
+      mailbox.close().system
     };
     (target, held)
   }
@@ -7381,5 +7386,122 @@ mod stage4c2_tests {
     fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
       (self.0)(context, message);
     }
+  }
+
+  struct BlockingDropActor {
+    entered: std::sync::Arc<std::sync::Barrier>,
+    release: std::sync::Arc<std::sync::Barrier>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+  }
+
+  impl Drop for BlockingDropActor {
+    fn drop(&mut self) {
+      self.dropped.store(true, Ordering::SeqCst);
+    }
+  }
+
+  impl Actor for BlockingDropActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      self.entered.wait();
+      self.release.wait();
+    }
+  }
+
+  struct WakeCounter(std::sync::atomic::AtomicUsize);
+
+  impl std::task::Wake for WakeCounter {
+    fn wake(self: std::sync::Arc<Self>) {
+      self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+      self.0.fetch_add(1, Ordering::SeqCst);
+    }
+  }
+
+  #[test]
+  fn fatal_stop_all_publishes_termination_once_after_last_reservation_drops() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    let executor = stage4c2_executor();
+    let entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let release = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let e = std::sync::Arc::clone(&entered);
+    let r = std::sync::Arc::clone(&release);
+    let d = std::sync::Arc::clone(&dropped);
+    let actor = executor
+      .try_spawn_user(
+        Props::new(move || BlockingDropActor {
+          entered: std::sync::Arc::clone(&e),
+          release: std::sync::Arc::clone(&r),
+          dropped: std::sync::Arc::clone(&d),
+        }),
+        Some("blocking"),
+      )
+      .unwrap();
+    executor.run_until_idle();
+
+    let mailbox = executor.mailbox_of(&actor).expect("live actor has mailbox");
+    let shared = executor.shared_arc();
+    let mut future = shared.termination_future();
+    let counter = std::sync::Arc::new(WakeCounter(std::sync::atomic::AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(std::sync::Arc::clone(&counter));
+    let mut cx = Context::from_waker(&waker);
+    assert!(matches!(Pin::new(&mut future).poll(&mut cx), Poll::Pending));
+
+    actor.tell(1_u32, executor.dead_letters());
+
+    let runner_shared = Arc::clone(&shared);
+    let runner = std::thread::spawn(move || {
+      assert!(runner_shared.run_one());
+    });
+
+    entered.wait();
+    shared.mark_fatal();
+    shared.stop_all();
+
+    assert!(shared.is_terminated(), "fatal stop_all must close routes immediately");
+    assert!(
+      !future.is_completed(),
+      "fatal termination must not publish completion while a reservation is still active"
+    );
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+
+    release.wait();
+    runner.join().expect("runner thread must not panic");
+
+    assert!(dropped.load(Ordering::SeqCst), "active cell must be dropped outside locks when closed");
+    assert!(!mailbox.has_cell(), "closed mailbox must not retain the cell");
+    assert!(future.is_completed(), "termination must publish once the last reservation drops");
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1, "termination waker must fire exactly once");
+  }
+
+  #[test]
+  fn normal_termination_publishes_once_with_zero_active_reservations() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    let executor = stage4c2_executor();
+    let actor = executor.try_spawn_user(Props::empty(), Some("normal-stop")).unwrap();
+    executor.run_until_idle();
+    actor.tell(1_u32, executor.dead_letters());
+    executor.run_until_idle();
+
+    let mut future = executor.termination_future();
+    let counter = std::sync::Arc::new(WakeCounter(std::sync::atomic::AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(std::sync::Arc::clone(&counter));
+    let mut cx = Context::from_waker(&waker);
+    assert!(matches!(Pin::new(&mut future).poll(&mut cx), Poll::Pending));
+
+    executor.terminate_system();
+
+    assert!(executor.is_terminated());
+    assert!(future.is_completed());
+    assert_eq!(executor.reservations.active_count(), 0);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
   }
 }
