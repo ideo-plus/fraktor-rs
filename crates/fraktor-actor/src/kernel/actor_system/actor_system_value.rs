@@ -56,6 +56,9 @@ use crate::kernel::event::EventStream;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup};
+#[cfg(feature = "test-support")]
+use crate::kernel::scheduler::TickOutcome;
+use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::sync::Arc;
@@ -96,6 +99,8 @@ pub struct ActorSystem {
   when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
+  scheduler: Arc<LightArrayRevolverScheduler>,
+  default_task_executor: Arc<dyn TaskExecutor>,
   event_stream: EventStream,
   setup: ActorSystemSetup,
   extensions: BTreeMap<TypeId, ExtensionEntry>,
@@ -121,14 +126,28 @@ impl ActorSystem {
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);
-    let executor = Arc::new(spin::Mutex::new(Executor::new(Self::root_path(name), boundary)));
+    let scheduler_settings = setup
+      .get::<crate::kernel::actor::SchedulerSettings>()
+      .copied()
+      .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
+    let executor = Arc::new(spin::Mutex::new(Executor::new_with_scheduler(
+      Self::root_path(name),
+      boundary,
+      scheduler_settings,
+      boundary_catcher,
+    )));
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
-    if let Some(catcher) = boundary_catcher {
-      Executor::lend(&executor, |executor| executor.set_failure_catcher(catcher));
-    }
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
-    let system =
-      WeakActorSystem::new(name.to_string(), Arc::downgrade(&executor), boundary_weak.clone(), dead_letters.clone());
+    let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());
+    let default_task_executor = Executor::lend(&executor, |executor| executor.default_task_executor());
+    let system = WeakActorSystem::new(
+      name.to_string(),
+      Arc::downgrade(&executor),
+      boundary_weak.clone(),
+      dead_letters.clone(),
+      Arc::downgrade(&scheduler),
+      Arc::downgrade(&default_task_executor),
+    );
     let self_handle = Arc::downgrade(&executor);
     Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
     let event_stream = EventStream::new(system, false);
@@ -143,11 +162,6 @@ impl ActorSystem {
     if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
       Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
     }
-    let scheduler = setup
-      .get::<crate::kernel::actor::SchedulerSettings>()
-      .copied()
-      .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    Executor::lend(&executor, |executor| executor.set_scheduler_tick_duration(scheduler.tick_duration()));
     Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
     // channel, as the trait links declare in Pekko.
@@ -161,6 +175,8 @@ impl ActorSystem {
       when_terminated,
       boundary: boundary_weak,
       dead_letters,
+      scheduler,
+      default_task_executor,
       event_stream,
       setup,
       extensions: BTreeMap::new(),
@@ -568,7 +584,28 @@ impl ActorSystem {
       Arc::downgrade(&self.executor),
       self.boundary.clone(),
       self.dead_letters.clone(),
+      Arc::downgrade(&self.scheduler),
+      Arc::downgrade(&self.default_task_executor),
     )
+  }
+
+  /// Returns the scheduler of the system.
+  ///
+  /// Mirrors `ActorSystem.scheduler`.
+  pub fn scheduler(&self) -> Arc<dyn Scheduler> {
+    Arc::clone(&self.scheduler) as Arc<dyn Scheduler>
+  }
+
+  /// Returns the default task executor used for scheduled tasks on this system.
+  pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    Arc::clone(&self.default_task_executor)
+  }
+
+  /// Advances the system's scheduler by a single deterministic tick step.
+  #[cfg(feature = "test-support")]
+  #[doc(hidden)]
+  pub fn advance_scheduler_tick(&self) -> TickOutcome {
+    self.scheduler.next_tick()
   }
 
   /// Returns the event stream of the system.
