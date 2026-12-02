@@ -41,7 +41,10 @@ cargo test -j "$jobs" --quiet --locked --manifest-path tools/syn-check/Cargo.tom
 
 echo "==> [rust 6/6] syn checker"
 for dir in crates/*/; do
-  cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}" > /dev/null
+  if ! output="$(cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}" 2>&1)"; then
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
 done
 
 echo "pre-PR gates: ALL PASS"

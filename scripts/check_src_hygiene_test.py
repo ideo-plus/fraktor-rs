@@ -127,6 +127,46 @@ class AllowDeadOrUnusedTest(unittest.TestCase):
             [(1, CFG_ATTR_ALLOW_RULE), (3, CFG_ATTR_ALLOW_RULE)],
         )
 
+    def test_flags_multiline_and_same_line_attributes(self) -> None:
+        multiline_allow = "\n".join(
+            [
+                "#[allow(",
+                "  dead_code,",
+                ")]",
+                "fn a() {}",
+                "#[allow(dead_code)] #[allow(unused_imports)]",
+                "fn b() {}",
+            ]
+        )
+        self.assertEqual(
+            rules_by_line(multiline_allow),
+            [
+                (1, "allow-dead-or-unused"),
+                (5, "allow-dead-or-unused"),
+                (5, "allow-dead-or-unused"),
+            ],
+        )
+
+        multiline_cfg_attr = "\n".join(
+            [
+                "#[cfg_attr(",
+                "  not(test),",
+                "  allow(",
+                "    dead_code",
+                "  )",
+                ")]",
+                "fn c() {}",
+                "#[cfg_attr(not(test), allow(dead_code))] #[cfg_attr(not(test), allow(dead_code))]",
+                "fn d() {}",
+            ]
+        )
+        self.assertEqual(rules_by_line(multiline_cfg_attr, {"demo.rs": 3}), [])
+        self.assertEqual(rules_by_line(multiline_cfg_attr, {"demo.rs": 2}), [(8, CFG_ATTR_ALLOW_RULE)])
+        self.assertEqual(
+            rules_by_line(multiline_cfg_attr, {"demo.rs": 1}),
+            [(8, CFG_ATTR_ALLOW_RULE), (8, CFG_ATTR_ALLOW_RULE)],
+        )
+
     def test_violation_output_includes_actionable_hint(self) -> None:
         violations = check_source("demo.rs", "#[allow(dead_code)]\n")
         formatted = format_violation(violations[0])

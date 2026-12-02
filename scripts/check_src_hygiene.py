@@ -37,15 +37,16 @@ LINE_RULES = (
         re.compile(r"re-review|design of #|\bitem [0-9]+\b|再レビュー|項目\s*[0-9]+", re.IGNORECASE),
     ),
     ("let-underscore", re.compile(r"\blet\s+_\s*[=:]")),
-    (
-        "allow-dead-or-unused",
-        re.compile(r"#!?\s*\[\s*allow\([^)]*\b(?:dead_code|unused_imports)\b"),
-    ),
+)
+
+ALLOW_DEAD_OR_UNUSED_RULE = "allow-dead-or-unused"
+ALLOW_DEAD_OR_UNUSED_RE = re.compile(
+    r"#!?\s*\[\s*allow\s*\([^)]*\b(?:dead_code|unused_imports)\b[^)]*\)\s*\]"
 )
 
 CFG_ATTR_ALLOW_RULE = "cfg-attr-allow-dead-or-unused"
 CFG_ATTR_ALLOW_RE = re.compile(
-    r"#!?\s*\[\s*cfg_attr\([^]]*,\s*allow\([^)]*\b(?:dead_code|unused_imports)\b"
+    r"#!?\s*\[\s*cfg_attr\s*\([^]]*?,\s*allow\s*\([^)]*\b(?:dead_code|unused_imports)\b[^)]*\)[^]]*\)\s*\]"
 )
 
 RULE_HINTS = {
@@ -81,6 +82,16 @@ def load_cfg_attr_baseline(path: Path) -> dict[str, int]:
     return {str(k): int(v["max_count"] if isinstance(v, dict) else v) for k, v in files.items()}
 
 
+def line_number_at(text: str, offset: int) -> int:
+    """Returns the 1-based line number for byte/char `offset` in `text`."""
+    return text.count("\n", 0, offset) + 1
+
+
+def collapse_snippet(raw: str) -> str:
+    """Collapses multi-line attribute text into a compact single-line snippet."""
+    return " ".join(raw.split())
+
+
 def check_source(
     display_path: str,
     text: str,
@@ -88,14 +99,25 @@ def check_source(
 ) -> list[Violation]:
     """Returns the violations of one file's text, in line order."""
     violations: list[Violation] = []
-    cfg_attr_hits: list[tuple[int, str]] = []
     for number, line in enumerate(text.splitlines(), start=1):
         for rule, pattern in LINE_RULES:
             if pattern.search(line):
                 violations.append(Violation(display_path, number, rule, line.strip()))
-        if CFG_ATTR_ALLOW_RE.search(line):
-            cfg_attr_hits.append((number, line.strip()))
 
+    for match in ALLOW_DEAD_OR_UNUSED_RE.finditer(text):
+        violations.append(
+            Violation(
+                display_path,
+                line_number_at(text, match.start()),
+                ALLOW_DEAD_OR_UNUSED_RULE,
+                collapse_snippet(match.group(0)),
+            )
+        )
+
+    cfg_attr_hits = [
+        (line_number_at(text, match.start()), collapse_snippet(match.group(0)))
+        for match in CFG_ATTR_ALLOW_RE.finditer(text)
+    ]
     allowed = (cfg_attr_baseline or {}).get(display_path, 0)
     if len(cfg_attr_hits) > allowed:
         for number, snippet in cfg_attr_hits[allowed:]:
