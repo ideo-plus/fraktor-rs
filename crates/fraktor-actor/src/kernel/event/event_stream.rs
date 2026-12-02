@@ -424,6 +424,11 @@ impl EventStream {
     self.setup.lock().log_level = Some(level);
   }
 
+  /// Returns the current log level of the default loggers, if set.
+  pub(crate) fn log_level(&self) -> Option<LogLevel> {
+    self.setup.lock().log_level
+  }
+
   /// Starts the handle that turns unhandled messages into debug events.
   ///
   /// Mirrors the `UnhandledMessageForwarder` that

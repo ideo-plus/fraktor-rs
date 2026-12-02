@@ -21,12 +21,15 @@ use std::collections::VecDeque;
 use std::vec::Vec;
 
 use super::MessageQueue;
+use crate::kernel::actor::Logging::{Debug, Error, EventSink, Info, LogEvent, LogLevel, Warning};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::address::Address;
+use crate::kernel::dispatch::BoundedControlAwareQueue;
 use crate::kernel::dispatch::BoundedQueue;
 use crate::kernel::dispatch::ControlAwareQueue;
+use crate::kernel::dispatch::LoggerQueue;
 use crate::kernel::dispatch::MessagePriority;
 use crate::kernel::dispatch::PriorityQueue;
 use crate::kernel::dispatch::UnboundedQueue;
@@ -158,10 +161,14 @@ impl Model for Priority {
 struct ControlAware {
   control: VecDeque<Item>,
   normal: VecDeque<Item>,
+  capacity: Option<usize>,
 }
 
 impl Model for ControlAware {
   fn enqueue(&mut self, item: Item) -> bool {
+    if self.capacity.is_some_and(|capacity| self.len() >= capacity) {
+      return false;
+    }
     if item.class == 0 {
       self.control.push_back(item)
     } else {
@@ -271,8 +278,77 @@ fn control_aware_queue_hands_out_control_messages_first() {
     "control-aware",
     7,
     || ControlAwareQueue::new(|message| class_of(message) == 0, &SpinLockFactory),
-    || ControlAware { control: VecDeque::new(), normal: VecDeque::new() },
+    || ControlAware { control: VecDeque::new(), normal: VecDeque::new(), capacity: None },
   );
+}
+
+#[test]
+fn bounded_control_aware_queue_delivers_control_messages_first_and_never_exceeds_its_capacity() {
+  for capacity in 0..=3 {
+    check_queue(
+      &format!("bounded control-aware {capacity}"),
+      capacity + 4,
+      || BoundedControlAwareQueue::new(capacity, |message| class_of(message) == 0, &SpinLockFactory),
+      || ControlAware { control: VecDeque::new(), normal: VecDeque::new(), capacity: Some(capacity) },
+    );
+  }
+  let queue = BoundedControlAwareQueue::new(2, |message| class_of(message) == 0, &SpinLockFactory);
+  let refused = queue
+    .enqueue_first(std::vec![envelope(Item { id: 1, class: 0 })])
+    .expect_err("control-aware queue is not deque-based");
+  assert_eq!(refused.len(), 1);
+}
+
+#[test]
+fn logger_queue_clean_up_emits_only_log_events_within_level() {
+  struct RecordingSink(spin::Mutex<Vec<(LogLevel, std::string::String)>>);
+
+  impl EventSink for RecordingSink {
+    fn publish(&self, event: &dyn LogEvent) {
+      self.0.lock().push((event.level(), std::string::String::from(event.message())));
+    }
+
+    fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+      self
+    }
+  }
+
+  fn raw_envelope(message: Message) -> Envelope {
+    let root = RootActorPath::new(Address::new("fraktor", "logger-queue-test"));
+    let actor = next_actor_ref(ActorPath::from_root(root), Arc::new(NoOpBoundary));
+    Envelope::new(actor.clone(), message, actor)
+  }
+
+  let queue = LoggerQueue::new(&SpinLockFactory);
+  assert!(queue.enqueue(raw_envelope(Message::new(Error::new(std::string::String::from("src"), 0, "err")))).is_ok());
+  assert!(queue.enqueue(raw_envelope(Message::new("not-a-log-event"))).is_ok());
+  assert!(queue.enqueue(raw_envelope(Message::new(Warning::new(std::string::String::from("src"), 0, "warn")))).is_ok());
+  assert!(queue.enqueue(raw_envelope(Message::new(Info::new(std::string::String::from("src"), 0, "info")))).is_ok());
+  assert!(queue.enqueue(raw_envelope(Message::new(Debug::new(std::string::String::from("src"), 0, "debug")))).is_ok());
+  assert_eq!(queue.number_of_messages(), 5);
+
+  let sink = RecordingSink(spin::Mutex::new(Vec::new()));
+  queue.clean_up(Some(LogLevel::Warning), Some(&sink));
+  assert!(!queue.has_messages());
+  assert_eq!(
+    *sink.0.lock(),
+    std::vec![
+      (LogLevel::Error, std::string::String::from("err")),
+      (LogLevel::Warning, std::string::String::from("warn")),
+    ]
+  );
+
+  assert!(queue
+    .enqueue(raw_envelope(Message::new(Error::new(std::string::String::from("src"), 0, "skipped-when-off"))))
+    .is_ok());
+  let off_sink = RecordingSink(spin::Mutex::new(Vec::new()));
+  queue.clean_up(None, Some(&off_sink));
+  assert!(!queue.has_messages());
+  assert!(off_sink.0.lock().is_empty());
+
+  let refused =
+    queue.enqueue_first(std::vec![raw_envelope(Message::new("x"))]).expect_err("logger queue is not deque-based");
+  assert_eq!(refused.len(), 1);
 }
 
 #[test]

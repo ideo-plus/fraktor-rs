@@ -21,7 +21,7 @@
 
 use core::num::NonZeroUsize;
 
-use super::super::{CapacityLimit, DispatchResolutionError, MailboxDefinition};
+use super::super::{CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxSemantics};
 use super::DispatchSettings;
 
 fn limited(bound: usize) -> CapacityLimit {
@@ -112,4 +112,29 @@ fn later_registration_wins_between_definition_and_alias() {
   settings.define_mailbox("m", MailboxDefinition::bounded(7, 7));
   assert_eq!(settings.resolve_mailbox("m"), Ok(Some(MailboxDefinition::bounded(7, 7))));
   assert_eq!(settings.resolve_mailbox("t"), Ok(None));
+}
+
+#[test]
+fn mailbox_kinds_follow_dispatcher_aliases_and_preserve_definitions() {
+  let mut settings = DispatchSettings::new();
+  settings
+    .define_dispatcher("d1", MailboxDefinition::bounded(4, 8))
+    .set_dispatcher_mailbox_kind("d1", MailboxKind::BoundedControlAware)
+    .alias_dispatcher("a1", "d1")
+    .set_mailbox_kind("m1", MailboxKind::UnboundedDeque)
+    .define_mailbox("m1", MailboxDefinition::bounded(5, 6));
+
+  assert_eq!(settings.resolve_dispatcher("d1"), Ok(Some(MailboxDefinition::bounded(4, 8))));
+  assert_eq!(settings.resolve_mailbox("m1"), Ok(Some(MailboxDefinition::bounded(5, 6))));
+  assert_eq!(settings.mailbox_kind("m1").map(MailboxKind::semantics), Some(MailboxSemantics::UnboundedDeque));
+  let (terminal, _) = settings.resolve_dispatcher_with_fallback("a1", |_| false).unwrap().unwrap();
+  assert_eq!(
+    settings.dispatcher_mailbox_kind(terminal).map(MailboxKind::semantics),
+    Some(MailboxSemantics::BoundedControlAware)
+  );
+
+  // Aliasing drops a previously registered dispatcher mailbox kind.
+  settings.define_dispatcher("d2", MailboxDefinition::default()).alias_dispatcher("d1", "d2");
+  let (terminal, _) = settings.resolve_dispatcher_with_fallback("d1", |_| false).unwrap().unwrap();
+  assert!(settings.dispatcher_mailbox_kind(terminal).is_none());
 }

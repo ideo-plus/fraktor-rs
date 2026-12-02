@@ -72,6 +72,7 @@ pub(crate) struct Mailbox<C> {
   gate: LockCell<VecDeque<SystemMessage>>,
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
+  is_logger_queue: bool,
   cell: LockCell<Option<Box<C>>>,
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
@@ -115,6 +116,7 @@ impl<C: MailboxCell> Mailbox<C> {
       gate: LockCell::new(locks.new_lock(), VecDeque::new()),
       queue,
       shares_queue,
+      is_logger_queue: false,
       cell: LockCell::new(locks.new_lock(), cell),
       limits,
       executor,
@@ -315,6 +317,18 @@ impl<C: MailboxCell> Mailbox<C> {
   /// calls it.
   pub(crate) fn resume(&self) -> bool {
     self.status.resume()
+  }
+
+  /// Marks whether this mailbox is backed by a logger queue whose drained
+  /// messages flush to the event sink on close instead of dead letters.
+  pub(crate) fn with_logger_queue(mut self, is_logger_queue: bool) -> Self {
+    self.is_logger_queue = is_logger_queue;
+    self
+  }
+
+  /// Returns whether this mailbox is backed by a logger queue.
+  pub(crate) fn is_logger_queue(&self) -> bool {
+    self.is_logger_queue
   }
 
   /// Closes the mailbox and returns what it held: the normal messages (none
