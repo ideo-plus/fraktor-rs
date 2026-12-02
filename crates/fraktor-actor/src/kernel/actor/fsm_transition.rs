@@ -29,13 +29,19 @@ use crate::kernel::actor::Transition;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
 
+pub(super) enum Termination {
+  Stop(FsmStopReason),
+  FailedTransition(FsmStopReason),
+}
+
 impl<S, D> Fsm<S, D>
 where
   S: Clone + PartialEq + Send + Sync + 'static,
   D: Send + 'static,
 {
   /// Ends the machine's timers as Pekko's `terminate` does: it works
-  /// only while no stop reason is recorded. It records the reason,
+  /// only while no stop reason is recorded. It logs a missing-state
+  /// failure before cancelling timers. It records the reason,
   /// cancels every named timer (the live table, the executor's rows,
   /// and the test handle's records) and the state timer's executor
   /// row, and keeps the state and data the stopping state carries. The
@@ -47,11 +53,25 @@ where
     context: &mut ActorContext<'_>,
     target: Option<S>,
     data: Option<D>,
-    reason: FsmStopReason,
+    termination: Termination,
   ) {
     if self.stop_reason.is_some() {
       return;
     }
+    let reason = match termination {
+      | Termination::Stop(reason) => reason,
+      | Termination::FailedTransition(reason) => {
+        // A failed move with a current state can only be a missing target.
+        let message = match (&self.current, &reason) {
+          | (Some(_), FsmStopReason::Failure(cause)) => cause.downcast_ref::<String>(),
+          | _ => None,
+        };
+        if let Some(message) = message {
+          context.publish_error(message);
+        }
+        reason
+      },
+    };
     self.stop_reason = Some(reason);
     let names: Vec<String> = self.timer_state.lock().timers.iter().map(|(name, _)| name.clone()).collect();
     self.timer_state.lock().timers.clear();
@@ -94,9 +114,8 @@ where
   /// A `goto` into a state with no state function keeps the current state and
   /// data, tells no handler, notifies no listener, and sends no reply.
   /// Pekko's `makeTransition` records the failure
-  /// `Next state %s does not exist` through `terminate`, which logs it and runs
-  /// `onTermination`, but does not stop the actor; the port has no
-  /// `onTermination` hook, so only the unchanged state remains.
+  /// `Next state %s does not exist` through `terminate`, which logs it
+  /// and ends the timers while the actor continues running.
   ///
   /// When the move happens, the replies recorded with `replying` are
   /// sent to the event's sender first, then the handlers run, then the
