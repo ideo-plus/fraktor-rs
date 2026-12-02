@@ -28,7 +28,7 @@
 
 use std::io;
 
-use super::{render_classified, FileDescriptorReading, MetricReading};
+use super::{render_classified, FileDescriptorReading, HistogramSnapshot, MetricReading};
 
 const AVERAGING_GAUGE_BANNER: &str = "-- AveragingGauge --------------------------------------------------------------";
 const FILE_DESCRIPTOR_OPEN_BANNER: &str =
@@ -59,15 +59,15 @@ fn rendered(readings: Vec<(&str, MetricReading)>, verbose: bool, separator: &str
   (String::from_utf8(output).expect("the report is UTF-8"), result)
 }
 
-/// A histogram built as `HdrHistogram::new(100_000_000, 4, ..)` builds
-/// its own, holding `values`.
-fn snapshot_of(values: &[u64]) -> hdrhistogram::Histogram<u64> {
+/// A snapshot of the histogram `HdrHistogram::new(100_000_000, 4, ..)`
+/// builds, holding `values`.
+fn snapshot_of(values: &[u64]) -> HistogramSnapshot {
   let mut histogram =
     hdrhistogram::Histogram::<u64>::new_with_bounds(1, 100_000_000, 4).expect("valid histogram bounds");
   for value in values {
     histogram.record(*value).expect("a trackable value");
   }
-  histogram
+  HistogramSnapshot::from_histogram(&histogram)
 }
 
 fn averaging_gauge(value: f64) -> MetricReading {
@@ -500,4 +500,20 @@ fn r21_a_crlf_separator_ends_every_line_but_the_distribution() {
     "\n",
   ) + &text(&["", ""], "\r\n");
   assert_eq!(output, expected);
+}
+
+// R1
+#[test]
+fn r1_a_snapshot_holds_only_its_recorded_buckets() {
+  let sparse = snapshot_of(&[10, 1_000, 50_000_000]);
+  assert_eq!(sparse.recorded.len(), 3, "a sparse histogram records only its recorded buckets");
+  assert!(
+    sparse.recorded.capacity() * core::mem::size_of::<(u64, u64)>() < 4096,
+    "a sparse snapshot must not hold the full counts array"
+  );
+  assert_eq!(sparse.total, 3);
+
+  let empty = snapshot_of(&[]);
+  assert!(empty.recorded.is_empty());
+  assert_eq!(empty.recorded.capacity(), 0, "an empty histogram allocates no bucket storage");
 }
