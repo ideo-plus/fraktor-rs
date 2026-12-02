@@ -7504,4 +7504,278 @@ mod stage4c2_tests {
     assert_eq!(executor.reservations.active_count(), 0);
     assert_eq!(counter.0.load(Ordering::SeqCst), 1);
   }
+
+  #[test]
+  fn nested_run_task_does_not_clobber_outer_in_run_or_trigger_early_termination() {
+    let executor = stage4c2_executor();
+    let shared = executor.shared_arc();
+    let terminated_during_outer_receive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inner_delivered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let inner_flag = std::sync::Arc::clone(&inner_delivered);
+    let actor_b = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let inner_flag = std::sync::Arc::clone(&inner_flag);
+          FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
+            inner_flag.store(true, Ordering::SeqCst);
+          })
+        }),
+        Some("inner-b"),
+      )
+      .unwrap();
+
+    let shared_for_a = Arc::clone(&shared);
+    let term_flag = std::sync::Arc::clone(&terminated_during_outer_receive);
+    let actor_a = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let shared_for_a = Arc::clone(&shared_for_a);
+          let term_flag = std::sync::Arc::clone(&term_flag);
+          FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
+            shared_for_a.reserve_termination();
+            assert!(shared_for_a.run_one());
+            term_flag.store(shared_for_a.is_terminated(), Ordering::SeqCst);
+          })
+        }),
+        Some("outer-a"),
+      )
+      .unwrap();
+
+    executor.run_until_idle();
+
+    let dead_letters = executor.dead_letters();
+    actor_a.tell("go-a", dead_letters.clone());
+    actor_b.tell("go-b", dead_letters);
+
+    assert!(shared.run_one());
+    assert!(inner_delivered.load(Ordering::SeqCst), "nested run_one must deliver actor B's message");
+    assert!(
+      !terminated_during_outer_receive.load(Ordering::SeqCst),
+      "nested run_task must not trigger terminate_system while outer run_task is still active"
+    );
+    assert!(shared.is_terminated(), "outer run_task exit must consume termination_reserved when depth reaches 0");
+  }
+
+  #[test]
+  fn concurrent_out_of_order_frames_remove_their_own_actor_key() {
+    let executor = stage4c2_executor();
+    let shared = executor.shared_arc();
+    let a_entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let a_release = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let b_entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let b_release = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+    let ae = std::sync::Arc::clone(&a_entered);
+    let ar = std::sync::Arc::clone(&a_release);
+    let actor_a = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let ae = std::sync::Arc::clone(&ae);
+          let ar = std::sync::Arc::clone(&ar);
+          FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
+            ae.wait();
+            ar.wait();
+          })
+        }),
+        Some("frame-a"),
+      )
+      .unwrap();
+
+    let be = std::sync::Arc::clone(&b_entered);
+    let br = std::sync::Arc::clone(&b_release);
+    let actor_b = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let be = std::sync::Arc::clone(&be);
+          let br = std::sync::Arc::clone(&br);
+          FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
+            be.wait();
+            br.wait();
+          })
+        }),
+        Some("frame-b"),
+      )
+      .unwrap();
+
+    executor.run_until_idle();
+
+    let dead_letters = executor.dead_letters();
+    actor_a.tell("go-a", dead_letters.clone());
+    let shared_a = Arc::clone(&shared);
+    let thread_a = std::thread::spawn(move || {
+      assert!(shared_a.run_one());
+    });
+    a_entered.wait();
+
+    actor_b.tell("go-b", dead_letters);
+    let shared_b = Arc::clone(&shared);
+    let thread_b = std::thread::spawn(move || {
+      assert!(shared_b.run_one());
+    });
+    b_entered.wait();
+
+    // Actor A exits first while Actor B is still running.
+    a_release.wait();
+    thread_a.join().expect("thread A must finish cleanly");
+
+    assert!(!shared.is_running(&actor_a), "exited actor A must no longer be marked running");
+    assert!(shared.is_running(&actor_b), "still-active actor B must remain marked running after A exits");
+
+    b_release.wait();
+    thread_b.join().expect("thread B must finish cleanly");
+    assert!(!shared.is_running(&actor_a));
+    assert!(!shared.is_running(&actor_b));
+  }
+
+  #[test]
+  fn api_refusal_panic_while_another_frame_runs_does_not_mark_system_fatal() {
+    let executor_mutex = spin::Mutex::new(stage4c2_executor());
+    let (shared, actor) = Executor::lend(&executor_mutex, |exec| {
+      let entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+      let release = std::sync::Arc::new(std::sync::Barrier::new(2));
+      let e = std::sync::Arc::clone(&entered);
+      let r = std::sync::Arc::clone(&release);
+      let actor = exec
+        .try_spawn_user(
+          Props::new(move || {
+            let e = std::sync::Arc::clone(&e);
+            let r = std::sync::Arc::clone(&r);
+            FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
+              e.wait();
+              r.wait();
+            })
+          }),
+          Some("active-worker"),
+        )
+        .unwrap();
+      exec.run_until_idle();
+      ((exec.shared_arc(), entered, release), actor)
+    });
+    let (shared, entered, release) = shared;
+
+    actor.tell("hold", shared.dead_letters());
+    let runner_shared = Arc::clone(&shared);
+    let runner = std::thread::spawn(move || {
+      assert!(runner_shared.run_one());
+    });
+    entered.wait();
+
+    // Simulate an API refusal panic (not inside run_task/terminate_system) while
+    // another thread holds an active actor frame on the same SharedTables.
+    let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+      Executor::lend(&executor_mutex, |_exec| {
+        panic!("simulated API refusal");
+      });
+    }));
+    assert!(panic_result.is_err());
+
+    release.wait();
+    runner.join().expect("runner must complete cleanly");
+
+    let terminated = Executor::lend(&executor_mutex, |exec| exec.is_terminated());
+    assert!(!terminated, "API refusal panic on another call must not falsely mark the system fatal");
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn nested_sync_set_state_frames_preserve_outer_stop_observation() {
+    use crate::kernel::actor::test_support::SyncSetStateReply;
+
+    let executor = stage4c2_executor();
+    let shared = executor.shared_arc();
+
+    let ack_b = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
+    let reply_b = Arc::new(spin::Mutex::new(SyncSetStateReply::Unprocessed));
+    let reply_b_for_actor = Arc::clone(&reply_b);
+    let actor_b = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let reply_b_for_actor = Arc::clone(&reply_b_for_actor);
+          FnActor(move |_ctx: &mut ActorContext<'_>, _msg: Message| {
+            *reply_b_for_actor.lock() = SyncSetStateReply::Processed(None);
+          })
+        }),
+        Some("sync-b"),
+      )
+      .unwrap();
+
+    let shared_for_a = Arc::clone(&shared);
+    let actor_b_for_a = actor_b.clone();
+    let ack_b_for_a = std::sync::Arc::clone(&ack_b);
+    let reply_b_for_a = Arc::clone(&reply_b);
+    let ack_a = std::sync::Arc::new(portable_atomic::AtomicBool::new(true));
+    let reply_a = Arc::new(spin::Mutex::new(SyncSetStateReply::Unprocessed));
+    let reply_a_for_actor = Arc::clone(&reply_a);
+    let actor_a = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let shared_for_a = Arc::clone(&shared_for_a);
+          let actor_b_for_a = actor_b_for_a.clone();
+          let ack_b_for_a = std::sync::Arc::clone(&ack_b_for_a);
+          let reply_b_for_a = Arc::clone(&reply_b_for_a);
+          let reply_a_for_actor = Arc::clone(&reply_a_for_actor);
+          FnActor(move |ctx: &mut ActorContext<'_>, _msg: Message| {
+            // Mark outer actor A's sync frame stopped via stop(self), then run a nested
+            // sync set_state on actor B which must not overwrite A's frame state.
+            let self_ref = ctx.self_ref();
+            ctx.stop(&self_ref);
+            let inner = shared_for_a.receive_sync_set_state(
+              &actor_b_for_a,
+              &ack_b_for_a,
+              Message::new("inner-set-state"),
+              Arc::clone(&reply_b_for_a),
+            );
+            assert!(inner.is_ok(), "nested sync_set_state on B must succeed: {inner:?}");
+            *reply_a_for_actor.lock() = SyncSetStateReply::Processed(None);
+          })
+        }),
+        Some("sync-a"),
+      )
+      .unwrap();
+
+    executor.run_until_idle();
+
+    let result = shared.receive_sync_set_state(&actor_a, &ack_a, Message::new("outer-set-state"), Arc::clone(&reply_a));
+    assert!(result.is_err(), "outer sync_set_state must report termination: {result:?}");
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn receive_directly_releases_cell_outside_locks_when_closed_during_receive() {
+    let executor = stage4c2_executor();
+    let entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let release = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let e = std::sync::Arc::clone(&entered);
+    let r = std::sync::Arc::clone(&release);
+    let d = std::sync::Arc::clone(&dropped);
+    let actor = executor
+      .try_spawn_user(
+        Props::new(move || BlockingDropActor {
+          entered: std::sync::Arc::clone(&e),
+          release: std::sync::Arc::clone(&r),
+          dropped: std::sync::Arc::clone(&d),
+        }),
+        Some("direct-close"),
+      )
+      .unwrap();
+    executor.run_until_idle();
+
+    let mailbox = executor.mailbox_of(&actor).expect("live actor has mailbox");
+    let shared = executor.shared_arc();
+    let dead_letters = shared.dead_letters();
+    let runner_shared = Arc::clone(&shared);
+    let runner_actor = actor.clone();
+    let runner =
+      std::thread::spawn(move || runner_shared.receive_directly(&runner_actor, Message::new("go"), dead_letters));
+
+    entered.wait();
+    shared.stop_all();
+    release.wait();
+    let outcome = runner.join().expect("receive_directly must not panic when mailbox closes mid-run");
+    assert!(matches!(outcome, RunOutcome::Completed));
+    assert!(dropped.load(Ordering::SeqCst), "cell must be dropped when mailbox closed during receive_directly");
+    assert!(!mailbox.has_cell(), "closed mailbox must not retain the cell");
+  }
 }
