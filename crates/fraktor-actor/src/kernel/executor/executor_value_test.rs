@@ -7397,6 +7397,187 @@ mod stage4c2_tests {
     }
   }
 
+  #[test]
+  fn issue392_public_run_one_reenters_during_receive() {
+    let mut system = ActorSystem::new("NestedRun", Arc::new(ChannelBoundary::new()));
+    let weak = system.downgrade();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let inner_log = observed.clone();
+    let inner = system.actor_of(Props::new(move || {
+      let log = inner_log.clone();
+      FnActor(move |_: &mut ActorContext<'_>, _| log.lock().unwrap().push("inner"))
+    }));
+    let outer_log = observed.clone();
+    let outer = system.actor_of(Props::new(move || {
+      let (inner, log, weak) = (inner.clone(), outer_log.clone(), weak.clone());
+      FnActor(move |ctx: &mut ActorContext<'_>, _| {
+        inner.tell("go", ctx.self_ref());
+        if weak.run_one() {
+          log.lock().unwrap().push("outer resumed");
+        }
+      })
+    }));
+    system.run_until_idle();
+    outer.tell("go", system.dead_letters());
+    system.run_until_idle();
+    assert_eq!(*observed.lock().unwrap(), ["inner", "outer resumed"]);
+  }
+
+  #[test]
+  fn issue392_boundary_envelope_reaches_an_open_mailbox_with_its_cell_out() {
+    let executor = stage4c2_executor();
+    let (dead, _bus) = record_dead_letters(&executor);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let received = observed.clone();
+    let shared = Arc::downgrade(&executor.shared_arc());
+    let actor = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let (shared, received) = (shared.clone(), received.clone());
+          FnActor(move |ctx: &mut ActorContext<'_>, message: Message| {
+            let tag = *message.downcast_ref::<&str>().unwrap();
+            received.lock().unwrap().push(tag);
+            if tag == "hold" {
+              let shared = shared.upgrade().unwrap();
+              let target = ctx.self_ref();
+              let mailbox = shared.mailbox_of(&target).unwrap();
+              assert!(!mailbox.is_closed() && !mailbox.has_cell());
+              let sender = shared.dead_letters();
+              target.tell("mailbox-control", sender.clone());
+              boundary_alias(&shared, &target).tell("busy-boundary", sender);
+              assert!(shared.run_one(), "the nested driver must consume the boundary envelope");
+            }
+          })
+        }),
+        Some("busy-target"),
+      )
+      .unwrap();
+    executor.run_until_idle();
+    let alias = boundary_alias(&executor, &actor);
+    let sender = executor.dead_letters();
+    alias.tell("idle-boundary", sender.clone());
+    executor.run_until_idle();
+    actor.tell("hold", sender.clone());
+    executor.run_until_idle();
+    executor.stop(&actor);
+    executor.run_until_idle();
+    alias.tell("closed-boundary", sender);
+    executor.run_until_idle();
+
+    let dead: Vec<_> = dead.lock().unwrap().iter().map(|(_, tag)| *tag).collect();
+    assert_eq!(
+      (observed.lock().unwrap().as_slice(), dead.as_slice()),
+      (&["idle-boundary", "hold", "mailbox-control", "busy-boundary"][..], &["closed-boundary"][..]),
+    );
+  }
+
+  fn boundary_alias(executor: &SharedTables, actor: &ActorRef) -> ActorRef {
+    let (id, generation) = actor.key();
+    ActorRef::new(id, generation, Arc::new(actor.path()), executor.boundary.clone())
+  }
+
+  #[test]
+  fn issue392_reserved_termination_preserves_already_queued_delivery() {
+    let mut system = ActorSystem::new("ReservedTermination", Arc::new(ChannelBoundary::new()));
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let log = received.clone();
+    let actor = system.actor_of(Props::new(move || {
+      let log = log.clone();
+      FnActor(move |_: &mut ActorContext<'_>, _| log.lock().unwrap().push("queued"))
+    }));
+    system.run_until_idle();
+    actor.tell("go", system.dead_letters());
+    Executor::lend(system.executor_for_test(), |executor| executor.reserve_termination());
+    system.run_until_idle();
+    assert_eq!(received.lock().unwrap().as_slice(), ["queued"]);
+    assert!(system.when_terminated().is_completed());
+  }
+
+  #[test]
+  fn issue392_concurrent_named_spawn_returns_one_name_conflict_during_receive() {
+    let mut system = ActorSystem::new("NamedSpawn", Arc::new(ChannelBoundary::new()));
+    let weak = system.downgrade();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let results = observed.clone();
+    let parent = system.actor_of(Props::new(move || {
+      let (weak, results) = (weak.clone(), results.clone());
+      FnActor(move |ctx: &mut ActorContext<'_>, _| {
+        let parent = ctx.self_ref();
+        let start = std::sync::Barrier::new(2);
+        let create = || {
+          start.wait();
+          let spawn =
+            || weak.try_spawn_child(&parent, Props::empty(), Some("same"), SupervisorStrategy::default_strategy());
+          match std::panic::catch_unwind(std::panic::AssertUnwindSafe(spawn)) {
+            | Ok(Ok(_)) => "created",
+            | Ok(Err(ActorCreationError::InvalidName(_))) => "name conflict",
+            | Ok(Err(_)) => "other creation error",
+            | Err(_) => "executor panicked",
+          }
+        };
+        std::thread::scope(|scope| {
+          let first = scope.spawn(&create);
+          let second = create();
+          results.lock().unwrap().extend([first.join().unwrap(), second]);
+        });
+      })
+    }));
+    system.run_until_idle();
+    parent.tell("spawn", system.dead_letters());
+    system.run_until_idle();
+    let mut results = observed.lock().unwrap();
+    results.sort_unstable();
+    assert_eq!(results.as_slice(), ["created", "name conflict"]);
+  }
+
+  struct InterruptClose {
+    channel: ChannelBoundary,
+    attempted: AtomicBool,
+  }
+
+  impl ShardBoundary for InterruptClose {
+    fn post(&self, envelope: Envelope) {
+      self.channel.post(envelope);
+    }
+
+    fn poll(&self) -> Option<Envelope> {
+      self.channel.poll()
+    }
+
+    fn poll_within(&self, max: Duration) -> Option<Envelope> {
+      self.channel.poll_within(max)
+    }
+
+    fn has_pending(&self) -> bool {
+      self.channel.has_pending()
+    }
+
+    fn close(&self) {
+      if !self.attempted.swap(true, Ordering::SeqCst) {
+        panic!("close interrupted");
+      }
+      self.channel.close();
+    }
+  }
+
+  #[test]
+  fn issue392_later_driver_finishes_fatal_recovery_interrupted_by_close() {
+    let boundary = Arc::new(InterruptClose { channel: ChannelBoundary::new(), attempted: AtomicBool::new(false) });
+    let mut system = ActorSystem::new("InterruptedFatalRecovery", boundary);
+    let actor = system.actor_of(Props::new(|| FnActor(|_: &mut ActorContext<'_>, _| panic!("actor failed"))));
+    system.run_until_idle();
+    let future = system.when_terminated();
+    actor.tell("fail", system.dead_letters());
+
+    for expected in ["actor failed", "close interrupted"] {
+      let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| system.run_until_idle())).unwrap_err();
+      assert_eq!(panic.downcast_ref::<&str>(), Some(&expected));
+      assert!(!future.is_completed());
+    }
+    system.run_until_idle();
+    assert_eq!((actor.mailbox_is_closed(), future.is_completed()), (true, true));
+  }
+
   const RECEIVE_ENTER_TIMEOUT: Duration = Duration::from_secs(5);
 
   struct ReceiveGate {
@@ -7856,5 +8037,41 @@ mod stage4c2_tests {
     let stopped = executor.stop_children_and_wait(&parent, WaitReason::Termination);
     assert!(!stopped, "a parent without children does not wait for them");
     assert_eq!(state.load(Ordering::SeqCst), 1, "the payload was not dropped, or was dropped under the state lock");
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn issue392_future_waits_for_direct_receive_to_return_its_cell() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    let executor = stage4c2_executor();
+    let (gate, entered, release) = ReceiveGate::pair();
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drop_flag = dropped.clone();
+    let actor = executor
+      .try_spawn_user(Props::new(move || BlockingDropActor { gate: gate.clone(), dropped: drop_flag.clone() }), None)
+      .unwrap();
+    executor.run_until_idle();
+    let mailbox = executor.mailbox_of(&actor).unwrap();
+    let mut future = executor.termination_future();
+    let counter = std::sync::Arc::new(WakeCounter(std::sync::atomic::AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(counter.clone());
+    assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    let shared = executor.shared_arc();
+    let runner = std::thread::spawn(move || shared.receive_directly(&actor, Message::new("go"), shared.dead_letters()));
+
+    entered.recv_timeout(RECEIVE_ENTER_TIMEOUT).expect("the direct receiver must hold the cell");
+    executor.mark_fatal();
+    executor.stop_all();
+    let before_return = (future.is_completed(), counter.0.load(Ordering::SeqCst));
+    release.send(()).unwrap();
+    assert!(matches!(runner.join().unwrap(), RunOutcome::Completed));
+    assert!(dropped.load(Ordering::SeqCst));
+    assert!(!mailbox.has_cell());
+    assert!(future.is_completed());
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    assert_eq!(before_return, (false, 0), "completion and wake must follow the direct cell return");
   }
 }
