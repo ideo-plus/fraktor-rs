@@ -115,7 +115,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Arc::downgrade(mailbox),
       | Endpoint::Routed(routed) => Arc::downgrade(routed.head_mailbox()),
-      | Endpoint::Boundary(_) => panic!("{self:?} has no mailbox"),
+      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => panic!("{self:?} has no mailbox"),
     }
   }
 
@@ -125,7 +125,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Arc::strong_count(mailbox),
       | Endpoint::Routed(routed) => Arc::strong_count(routed.head_mailbox()),
-      | Endpoint::Boundary(_) => panic!("{self:?} has no mailbox"),
+      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => panic!("{self:?} has no mailbox"),
     }
   }
 }

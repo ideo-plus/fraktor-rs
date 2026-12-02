@@ -16,7 +16,7 @@
 
 //! The future that an `ask` completes and the `ask` that creates it.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use core::error::Error;
 use core::fmt;
 use core::sync::atomic::AtomicU64;
@@ -27,10 +27,10 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use crate::adaptor::AskError;
-use crate::kernel::actor::Status;
+use crate::kernel::actor::{Status, Terminated};
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::next_actor_ref;
-use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::actor_ref::{next_actor_ref, ActorRef, SystemRoute};
+use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
@@ -43,6 +43,12 @@ mod tests;
 /// The counter that names each temporary reply handle apart from the next.
 static NEXT_REPLIER: AtomicU64 = AtomicU64::new(0);
 
+/// `(watchee, watcher)` pairs registered on an active ask replier.
+type AskWatchers = Vec<(ActorRef, ActorRef)>;
+
+/// The piped recipients and forwarded payload produced by the first reply.
+type CompletedAsk = (Vec<PipedRecipient>, Message);
+
 /// Owns the ask deadline, its terminal result, and pending success recipients.
 ///
 /// Keeping them under one lock is what makes `pipe_to` and the
@@ -52,6 +58,8 @@ struct AskState {
   deadline: AskDeadline,
   outcome: Option<AskOutcome>,
   pending: Vec<PipedRecipient>,
+  watchers: Option<Vec<(ActorRef, ActorRef)>>,
+  boundary: Weak<FunctionBoundary>,
 }
 
 #[derive(Clone, Copy)]
@@ -84,24 +92,52 @@ struct PipedRecipient {
 
 impl AskState {
   fn new(deadline: AskDeadline) -> Self {
-    Self { deadline, outcome: None, pending: Vec::new() }
+    Self { deadline, outcome: None, pending: Vec::new(), watchers: Some(Vec::new()), boundary: Weak::new() }
   }
 
-  fn outcome_at(&mut self, now: Instant) -> Option<&AskOutcome> {
+  fn close_watchers(&mut self) -> Vec<(ActorRef, ActorRef)> {
+    if let Some(boundary) = self.boundary.upgrade() {
+      boundary.close();
+    }
+    self.watchers.take().unwrap_or_default()
+  }
+
+  fn expire_if_due(&mut self, now: Instant) -> Vec<(ActorRef, ActorRef)> {
     if self.outcome.is_none() && self.deadline.instant().is_some_and(|deadline| now >= deadline) {
       self.outcome = Some(AskOutcome::TimedOut);
       self.pending.clear();
+      return self.close_watchers();
     }
-    self.outcome.as_ref()
+    Vec::new()
+  }
+
+  fn add_watcher(&mut self, watchee: ActorRef, watcher: ActorRef) -> bool {
+    let Some(watchers) = &mut self.watchers else {
+      return true;
+    };
+    if !watchers.iter().any(|(held_watchee, held_watcher)| held_watchee == &watchee && held_watcher == &watcher) {
+      watchers.push((watchee, watcher));
+    }
+    false
+  }
+
+  fn remove_watcher(&mut self, watchee: &ActorRef, watcher: &ActorRef) {
+    if let Some(watchers) = &mut self.watchers {
+      watchers.retain(|(held_watchee, held_watcher)| !(held_watchee == watchee && held_watcher == watcher));
+    }
   }
 
   fn wait_deadline(&self, outer: Instant) -> Instant {
     self.deadline.instant().map_or(outer, |deadline| deadline.min(outer))
   }
 
-  fn result_for_wait(&mut self, outer: Instant) -> Option<Result<Message, AskError>> {
+  fn result_for_wait(&mut self, outer: Instant) -> (Option<Result<Message, AskError>>, AskWatchers) {
     let deadline = self.deadline;
-    match self.outcome_at(Instant::now())? {
+    let expired = self.expire_if_due(Instant::now());
+    let Some(outcome) = self.outcome.as_ref() else {
+      return (None, expired);
+    };
+    let result = match outcome {
       // A single driver step can overrun both deadlines. Preserve which
       // deadline came first without changing the ask's terminal result.
       | AskOutcome::TimedOut if deadline.instant().is_some_and(|deadline| outer < deadline) => {
@@ -117,7 +153,8 @@ impl AskState {
       },
       | AskOutcome::Reply { message, .. } => Some(Ok(message.clone())),
       | AskOutcome::Failed { cause, .. } => Some(Err(AskError::Failed(Arc::clone(cause)))),
-    }
+    };
+    (result, expired)
   }
 
   /// Records the first reply and returns the recipients waiting for it.
@@ -126,10 +163,11 @@ impl AskState {
   /// `Status::failure` completes it with the original cause, as
   /// `AskSupport.scala:621-629` does. Later replies are dropped, matching
   /// Pekko's future, which completes once.
-  fn complete(&mut self, message: Message) -> Option<(Vec<PipedRecipient>, Message)> {
+  fn complete(&mut self, message: Message) -> (Option<CompletedAsk>, AskWatchers) {
     let received_at = Instant::now();
-    if self.outcome_at(received_at).is_some() {
-      return None;
+    let expired = self.expire_if_due(received_at);
+    if self.outcome.is_some() {
+      return (None, expired);
     }
     let (outcome, forwarded) = match message.downcast_ref::<Status>() {
       | Some(status) => match status.result() {
@@ -139,12 +177,14 @@ impl AskState {
       | None => (AskOutcome::Reply { message: message.clone(), received_at }, message),
     };
     self.outcome = Some(outcome);
-    Some((core::mem::take(&mut self.pending), forwarded))
+    let watchers = self.close_watchers();
+    (Some((core::mem::take(&mut self.pending), forwarded)), watchers)
   }
 
   /// Returns the reply if it has already arrived, otherwise queues `recipient`.
-  fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> Option<Message> {
-    match self.outcome_at(Instant::now()) {
+  fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> (Option<Message>, Vec<(ActorRef, ActorRef)>) {
+    let expired = self.expire_if_due(Instant::now());
+    let message = match self.outcome.as_ref() {
       | Some(AskOutcome::Reply { message, .. }) => Some(message.clone()),
       | Some(AskOutcome::Failed { cause, .. }) => Some(Message::new(Status::from_cause_arc(Arc::clone(cause)))),
       | Some(AskOutcome::TimedOut) => None,
@@ -152,6 +192,19 @@ impl AskState {
         self.pending.push(PipedRecipient { recipient, sender });
         None
       },
+    };
+    (message, expired)
+  }
+}
+
+fn notify_ask_watchers(watchers: Vec<(ActorRef, ActorRef)>) {
+  for (watchee, watcher) in watchers {
+    if !watcher.is_dead_letters() {
+      drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+        actor: watchee,
+        existence_confirmed: true,
+        address_terminated: false,
+      }));
     }
   }
 }
@@ -176,7 +229,13 @@ impl AskFuture {
 
   /// Returns whether a reply or the ask's own deadline has completed the ask.
   pub fn is_completed(&self) -> bool {
-    lock(&self.slot.0).outcome_at(Instant::now()).is_some()
+    let (completed, expired) = {
+      let mut guard = lock(&self.slot.0);
+      let expired = guard.expire_if_due(Instant::now());
+      (guard.outcome.is_some(), expired)
+    };
+    notify_ask_watchers(expired);
+    completed
   }
 
   /// Waits for the reply using `max` as the waiting limit.
@@ -205,19 +264,24 @@ impl AskFuture {
       deadline.saturating_duration_since(Instant::now()),
       || self.is_completed(),
     );
-    let mut guard = lock(&self.slot.0);
-    loop {
-      if let Some(result) = guard.result_for_wait(deadline) {
-        return result;
+    let (result, expired) = {
+      let mut guard = lock(&self.slot.0);
+      loop {
+        let (result, expired) = guard.result_for_wait(deadline);
+        if let Some(result) = result {
+          break (result, expired);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+          break (Err(AskError::WaitTimedOut), expired);
+        }
+        let remaining = guard.wait_deadline(deadline).saturating_duration_since(now);
+        let (next, _) = self.slot.1.wait_timeout(guard, remaining).unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard = next;
       }
-      let now = Instant::now();
-      if now >= deadline {
-        return Err(AskError::WaitTimedOut);
-      }
-      let remaining = guard.wait_deadline(deadline).saturating_duration_since(now);
-      let (next, _) = self.slot.1.wait_timeout(guard, remaining).unwrap_or_else(|poisoned| poisoned.into_inner());
-      guard = next;
-    }
+    };
+    notify_ask_watchers(expired);
+    result
   }
 
   /// Sends the reply to `recipient` once it arrives.
@@ -229,7 +293,8 @@ impl AskFuture {
   /// port uses a no-op reference for the same effect.
   pub fn pipe_to(&self, recipient: ActorRef) {
     let sender = recipient.replier("pipe", |_sender: &ActorRef, _message: Message| {});
-    let message = lock(&self.slot.0).pipe(recipient.clone(), sender.clone());
+    let (message, expired) = lock(&self.slot.0).pipe(recipient.clone(), sender.clone());
+    notify_ask_watchers(expired);
     if let Some(message) = message {
       recipient.tell(message, sender);
     }
@@ -274,19 +339,66 @@ impl ActorRef {
     let slot = Arc::new((Mutex::new(AskState::new(deadline)), Condvar::new()));
     let reply = slot.clone();
     let handler = move |_sender: &ActorRef, reply_message: Message| {
-      let completed = {
+      let (completed, watchers) = {
         let mut guard = lock(&reply.0);
-        let completed = guard.complete(reply_message);
+        let outcome = guard.complete(reply_message);
         reply.1.notify_all();
-        completed
+        outcome
       };
+      notify_ask_watchers(watchers);
       if let Some((pending, forwarded)) = completed {
         for PipedRecipient { recipient, sender } in pending {
           recipient.tell(forwarded.clone(), sender);
         }
       }
     };
-    let replier = self.replier("ask", handler);
+    let name = alloc::format!("ask-${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
+    let root = self.path().root().clone();
+    let path = ActorPath::from_root(root).with_child("temp").with_child(&name);
+    let fn_boundary = Arc::new(FunctionBoundary::new(Arc::new(handler)));
+    lock(&slot.0).boundary = Arc::downgrade(&fn_boundary);
+    let watch_slot = slot.clone();
+    let system_route: SystemRoute = Arc::new(move |sys_message, recipient| match sys_message {
+      | SystemMessage::Watch { watchee, watcher } => {
+        if watchee == recipient && watcher != recipient {
+          let (expired, already_closed) = {
+            let mut guard = lock(&watch_slot.0);
+            let expired = guard.expire_if_due(Instant::now());
+            let already_closed = guard.add_watcher(watchee.clone(), watcher.clone());
+            (expired, already_closed)
+          };
+          notify_ask_watchers(expired);
+          if already_closed && !watcher.is_dead_letters() {
+            drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+              actor: watchee,
+              existence_confirmed: true,
+              address_terminated: false,
+            }));
+          }
+        }
+      },
+      | SystemMessage::Unwatch { watchee, watcher } => {
+        if watchee == recipient && watcher != recipient {
+          lock(&watch_slot.0).remove_watcher(&watchee, &watcher);
+        }
+      },
+      | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
+        recipient
+          .send_message(Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)), actor);
+      },
+      | SystemMessage::Terminate => {
+        let watchers = {
+          let mut guard = lock(&watch_slot.0);
+          let watchers = guard.close_watchers();
+          watch_slot.1.notify_all();
+          watchers
+        };
+        notify_ask_watchers(watchers);
+      },
+      | _ => {},
+    });
+    let boundary: Arc<dyn ShardBoundary> = fn_boundary;
+    let replier = next_actor_ref(path, boundary).with_system_route(system_route);
     let driver_key = self.system_key();
     self.tell(Message::new(message), replier);
     AskFuture::new(slot, driver_key)

@@ -16,11 +16,23 @@
 
 //! Where a handle sends its messages.
 
-use crate::kernel::dispatch::Mailbox;
+use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::ActorCell;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::routing::RoutedEndpoint;
 use crate::kernel::sync::Arc;
+
+/// System-message handler attached to a boundary-backed handle (function
+/// reference, guardian, or temporary ask replier).
+pub(crate) type SystemRoute = Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>;
+
+/// A shard boundary paired with a system-message route (function references,
+/// guardians, and temporary ask repliers).
+pub(crate) struct RoutedBoundary {
+  pub(crate) boundary: Arc<dyn ShardBoundary>,
+  pub(crate) system_route: SystemRoute,
+}
 
 /// Where the messages of one handle go.
 pub(crate) enum Endpoint {
@@ -28,22 +40,36 @@ pub(crate) enum Endpoint {
   /// queue, as in Pekko, where an `ActorRef` reaches its `ActorCell`'s
   /// mailbox.
   Mailbox(Arc<Mailbox<ActorCell>>),
-  /// A shard boundary: a function reference, a no-op handle, a guardian, or
-  /// a path that resolved to no actor.
+  /// A shard boundary without a system-message route: a no-op handle, dead
+  /// letters, or a path that resolved to no actor.
   Boundary(Arc<dyn ShardBoundary>),
+  /// A shard boundary with a system-message route: a function reference, a
+  /// guardian, or a temporary ask replier.
+  RoutedBoundary(Arc<RoutedBoundary>),
   /// A pool router endpoint: management messages go to the head mailbox and
   /// normal messages route directly to routees.
   Routed(Arc<RoutedEndpoint>),
 }
 
 impl Endpoint {
+  /// Returns the underlying shard boundary when this endpoint posts to one.
+  pub(crate) fn boundary_ref(&self) -> Option<&Arc<dyn ShardBoundary>> {
+    match self {
+      | Self::Boundary(boundary) => Some(boundary),
+      | Self::RoutedBoundary(routed) => Some(&routed.boundary),
+      | Self::Mailbox(_) | Self::Routed(_) => None,
+    }
+  }
+
   /// Returns whether `self` and `other` send to the same place.
   pub(crate) fn same_as(&self, other: &Self) -> bool {
     match (self, other) {
       | (Self::Mailbox(mine), Self::Mailbox(theirs)) => Arc::ptr_eq(mine, theirs),
-      | (Self::Boundary(mine), Self::Boundary(theirs)) => Arc::ptr_eq(mine, theirs),
       | (Self::Routed(mine), Self::Routed(theirs)) => Arc::ptr_eq(mine, theirs),
-      | _ => false,
+      | _ => match (self.boundary_ref(), other.boundary_ref()) {
+        | (Some(mine), Some(theirs)) => Arc::ptr_eq(mine, theirs),
+        | _ => false,
+      },
     }
   }
 }
@@ -51,6 +77,11 @@ impl Endpoint {
 // Written by hand, so that a test can count the clones.
 impl Clone for Endpoint {
   fn clone(&self) -> Self {
+    // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
+    #[cfg(test)]
+    if self.boundary_ref().is_some() {
+      crate::kernel::sync::counts::count_boundary_endpoint();
+    }
     match self {
       | Self::Mailbox(mailbox) => {
         // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
@@ -58,12 +89,8 @@ impl Clone for Endpoint {
         crate::kernel::sync::counts::count_mailbox_endpoint();
         Self::Mailbox(Arc::clone(mailbox))
       },
-      | Self::Boundary(boundary) => {
-        // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
-        #[cfg(test)]
-        crate::kernel::sync::counts::count_boundary_endpoint();
-        Self::Boundary(Arc::clone(boundary))
-      },
+      | Self::Boundary(boundary) => Self::Boundary(Arc::clone(boundary)),
+      | Self::RoutedBoundary(routed) => Self::RoutedBoundary(Arc::clone(routed)),
       | Self::Routed(routed) => {
         // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
         #[cfg(test)]

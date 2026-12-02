@@ -230,7 +230,13 @@ impl<C: MailboxCell> Mailbox<C> {
   /// Hands the message back when [`system_enqueue`](Self::system_enqueue)
   /// does.
   pub(crate) fn system_send(mailbox: &Arc<Self>, message: SystemMessage) -> Result<(), SystemMessage> {
+    let is_dwn = matches!(&message, SystemMessage::DeathWatchNotification { .. });
     mailbox.system_enqueue(message)?;
+    if is_dwn {
+      if let Some(executor) = mailbox.executor() {
+        executor.inc_pending_dwms();
+      }
+    }
     Self::schedule(mailbox);
     Ok(())
   }

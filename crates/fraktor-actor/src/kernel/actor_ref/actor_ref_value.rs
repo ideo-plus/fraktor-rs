@@ -26,8 +26,8 @@ use portable_atomic::{AtomicI32, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::Endpoint;
-use crate::kernel::dispatch::Mailbox;
+use crate::kernel::actor_ref::{Endpoint, RoutedBoundary, SystemRoute};
+use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::{ActorCell, WatchKey};
 use crate::kernel::message::Envelope;
@@ -113,6 +113,14 @@ impl ActorRef {
     }
   }
 
+  /// Attaches a system-message route to a boundary-backed handle.
+  pub(crate) fn with_system_route(mut self, route: SystemRoute) -> Self {
+    if let Some(boundary) = self.endpoint.boundary_ref().cloned() {
+      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route }));
+    }
+    self
+  }
+
   /// Creates the handle of an actor whose messages go to `mailbox`.
   pub(crate) fn for_mailbox(id: u64, path: Arc<ActorPath>, mailbox: Arc<Mailbox<ActorCell>>) -> Self {
     Self {
@@ -181,7 +189,7 @@ impl ActorRef {
   pub(crate) fn mailbox_is_closed(&self) -> bool {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.is_closed(),
-      | Endpoint::Boundary(_) => false,
+      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => false,
       | Endpoint::Routed(routed) => routed.head_mailbox().is_closed(),
     }
   }
@@ -270,21 +278,20 @@ impl ActorRef {
         }
       },
       | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::RoutedBoundary(routed) => routed.boundary.post(Envelope::new(self.clone(), message, sender)),
       | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
     }
   }
 
-  /// Sends a system message to this actor's mailbox when it has one (Pekko's
-  /// `InternalActorRef.sendSystemMessage`).
+  /// Sends a system message to this actor's mailbox or boundary system route
+  /// (Pekko's `InternalActorRef.sendSystemMessage`).
   ///
   /// Returns `Ok(true)` when the message was enqueued into an open mailbox,
-  /// `Ok(false)` when the mailbox was already closed and its refused system
-  /// route handled the message on the sender's thread, and `Err(message)` when
-  /// this handle targets a boundary without a mailbox.
-  pub(crate) fn send_system_message(
-    &self,
-    message: crate::kernel::dispatch::SystemMessage,
-  ) -> Result<bool, crate::kernel::dispatch::SystemMessage> {
+  /// `Ok(false)` when handled immediately (closed mailbox refused route,
+  /// boundary system route, or DeathWatch reply on an unrouted boundary), and
+  /// `Err(message)` when an unrouted boundary leaves a non-DeathWatch system
+  /// message to the caller's dead-letter route.
+  pub(crate) fn send_system_message(&self, message: SystemMessage) -> Result<bool, SystemMessage> {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => match Mailbox::system_send(mailbox, message) {
         | Ok(()) => Ok(true),
@@ -300,17 +307,36 @@ impl ActorRef {
           Ok(false)
         },
       },
-      | Endpoint::Boundary(_) => Err(message),
+      | Endpoint::RoutedBoundary(routed) => {
+        (routed.system_route)(message, self.clone());
+        Ok(false)
+      },
+      | Endpoint::Boundary(_) => {
+        if self.detached {
+          return Ok(false);
+        }
+        match message {
+          | SystemMessage::Watch { watchee, watcher } => {
+            if !self.is_dead_letters() && !watchee.is_dead_letters() && !watcher.is_dead_letters() {
+              drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+                actor: watchee,
+                existence_confirmed: false,
+                address_terminated: false,
+              }));
+            }
+            Ok(false)
+          },
+          | SystemMessage::Unwatch { .. } | SystemMessage::DeathWatchNotification { .. } => Ok(false),
+          | other => Err(other),
+        }
+      },
     }
   }
 
   /// Returns the shard boundary this handle posts to, when it has no
   /// mailbox.
   pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {
-    match &self.endpoint {
-      | Endpoint::Mailbox(_) | Endpoint::Routed(_) => None,
-      | Endpoint::Boundary(boundary) => Some(boundary),
-    }
+    self.endpoint.boundary_ref()
   }
 
   /// Returns whether the actor's path is `path`, without copying it.
@@ -334,6 +360,7 @@ impl ActorRef {
     let endpoint = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
       | Endpoint::Routed(routed) => Arc::as_ptr(routed) as usize,
     };
     WatchKey::new(self.id, self.generation, endpoint)
@@ -344,7 +371,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Some(mailbox),
       | Endpoint::Routed(routed) => Some(routed.head_mailbox()),
-      | Endpoint::Boundary(_) => None,
+      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => None,
     }
   }
 
@@ -397,6 +424,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().map_or(0, |executor| executor.key()),
     }
   }
