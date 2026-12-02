@@ -821,10 +821,17 @@ impl FsmTimerStorage for Executor {
 /// Methods on `ExecutorState` never touch [`ActorTree`], [`Mailbox`],
 /// [`ActorRef`] sending, event publication, or user callbacks, so holding the
 /// lock across those operations is prevented by construction.
+#[cfg(feature = "test-support")]
+struct SyncFrameEntry {
+  id: u64,
+  target: ActorKey,
+  stopped: bool,
+}
+
 struct ExecutorState {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
-  in_run: bool,
+  in_run_depth: usize,
   /// The registrations of watchers without a cell: their `watching` table.
   non_cell_watching: Vec<NonCellWatch>,
   /// The watchers of a watched actor without a cell: its `watched_by` table.
@@ -876,9 +883,9 @@ struct ExecutorState {
   #[cfg(feature = "test-support")]
   next_fsm_state_extra: u64,
   #[cfg(feature = "test-support")]
-  sync_frame_target: Option<ActorKey>,
+  sync_frame_seq: u64,
   #[cfg(feature = "test-support")]
-  sync_frame_stopped: bool,
+  sync_frames: Vec<SyncFrameEntry>,
 }
 
 /// The order in which the branches below `/user`, `/system` and the root
@@ -1147,7 +1154,7 @@ impl Executor {
     let state = ExecutorState {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
-      in_run: false,
+      in_run_depth: 0,
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
       function_refs,
@@ -1197,9 +1204,9 @@ impl Executor {
       #[cfg(feature = "test-support")]
       next_fsm_state_extra: 0,
       #[cfg(feature = "test-support")]
-      sync_frame_target: None,
+      sync_frame_seq: 0,
       #[cfg(feature = "test-support")]
-      sync_frame_stopped: false,
+      sync_frames: Vec::new(),
     };
     let tree = Arc::new(ActorTree::new(&SpinLockFactory));
     tree.insert_guardian(None, None, root_guardian.clone());
@@ -1269,18 +1276,9 @@ impl SharedTables {
   }
 
   /// Takes the cell of `target` out of its mailbox, when it is there.
+  #[cfg(any(test, feature = "test-support"))]
   fn take_cell(&self, target: &ActorRef) -> Option<Box<ActorCell>> {
     self.mailbox_of(target)?.try_take_cell()
-  }
-
-  /// Puts a cell the executor took out back into its mailbox.
-  fn put_cell(&self, cell: Box<ActorCell>) {
-    let key = cell.key();
-    let mailbox = self
-      .inner
-      .with(|s| s.actors.get(&key).map(|entry| Arc::clone(&entry.mailbox)))
-      .expect("an actor keeps its entry until it stops");
-    mailbox.put_back_cell(cell);
   }
 
   /// Reads the cell of `target` while it is in its mailbox.
@@ -3756,14 +3754,16 @@ impl SharedTables {
     }
     let mailbox = self.mailbox_of(target);
     let mut cell = self.take_cell(target).expect("the actor that receives directly is in its mailbox");
+    let fatal = FatalOnUnwind::new(self);
     if !cell.is_created() {
       if let Some(mailbox) = &mailbox {
         self.handle_create(&mut cell, mailbox);
       }
       if !cell.is_created() {
-        if self.mailbox_of(target).is_some_and(|mailbox| !mailbox.has_cell()) {
-          self.put_cell(cell);
+        if let Some(mailbox) = &mailbox {
+          drop(mailbox.release_cell(cell));
         }
+        fatal.disarm();
         self.finish_run();
         return RunOutcome::Failed {
           message: "the actor failed to start".to_string(),
@@ -3772,7 +3772,7 @@ impl SharedTables {
       }
     }
     let catcher = self.inner.with(|s| s.catcher.clone());
-    self.enter_frame(target);
+    let frame = self.enter_frame(target);
     let (outcome, _sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
     let outcome = match (outcome, death_pact) {
       | (RunOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
@@ -3781,7 +3781,7 @@ impl SharedTables {
       },
       | (outcome, _) => outcome,
     };
-    self.exit_frame();
+    drop(frame);
     let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
     if kind == Some(DispatcherKind::CallingThread) {
       if let Some(mailbox) = &mailbox {
@@ -3789,9 +3789,10 @@ impl SharedTables {
         mailbox.process_all_system_messages(&mut cell, &mut env);
       }
     }
-    if self.mailbox_of(target).is_some_and(|mailbox| !mailbox.has_cell()) {
-      self.put_cell(cell);
+    if let Some(mailbox) = &mailbox {
+      drop(mailbox.release_cell(cell));
     }
+    fatal.disarm();
     self.finish_run();
     outcome
   }
@@ -3813,15 +3814,9 @@ impl SharedTables {
       return Err(String::from("the machine did not acknowledge what was sent before this call"));
     }
     let sender = self.dead_letters();
-    self.inner.with(|s| {
-      s.sync_frame_target = Some(target.key());
-      s.sync_frame_stopped = false;
-    });
+    let sync_frame = self.enter_sync_frame(target.key());
     let outcome = self.receive_directly(target, message, sender);
-    let frame_stopped = self.inner.with(|s| {
-      s.sync_frame_target = None;
-      core::mem::replace(&mut s.sync_frame_stopped, false)
-    });
+    let frame_stopped = sync_frame.finish();
     if let RunOutcome::Failed { message, .. } = outcome {
       return Err(message);
     }
@@ -3847,15 +3842,31 @@ impl SharedTables {
     }
   }
 
-  /// Marks the start of one actor execution frame.
-  fn enter_frame(&self, target: &ActorRef) {
-    self.inner.with(|s| s.running.push(target.key()));
+  /// Marks the start of one synchronous `set_state` frame for `target`.
+  #[cfg(feature = "test-support")]
+  fn enter_sync_frame(&self, target: ActorKey) -> SyncFrameGuard<'_> {
+    let id = self.inner.with(|s| {
+      s.sync_frame_seq = s.sync_frame_seq.wrapping_add(1);
+      let id = s.sync_frame_seq;
+      s.sync_frames.push(SyncFrameEntry { id, target, stopped: false });
+      id
+    });
+    SyncFrameGuard { shared: self, id, finished: false }
   }
 
-  /// Marks the end of one actor execution frame.
-  fn exit_frame(&self) {
+  /// Marks the start of one actor execution frame.
+  fn enter_frame(&self, target: &ActorRef) -> FrameGuard<'_> {
+    let key = target.key();
+    self.inner.with(|s| s.running.push(key));
+    FrameGuard { shared: self, key }
+  }
+
+  /// Marks the end of one actor execution frame for `key`.
+  fn exit_frame(&self, key: ActorKey) {
     self.inner.with(|s| {
-      s.running.pop();
+      if let Some(position) = s.running.iter().rposition(|&held| held == key) {
+        s.running.remove(position);
+      }
     });
   }
 
@@ -4055,7 +4066,7 @@ impl SharedTables {
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
     local.reset_incarnation();
-    self.enter_frame(&self_ref);
+    let frame = self.enter_frame(&self_ref);
     let dead_letters = self.dead_letters();
     let outcome = {
       let mut context = ActorContext::new(&self_ref, dead_letters, self, &mut stack, &mut local);
@@ -4068,7 +4079,7 @@ impl SharedTables {
       }
     };
     cell.restore_local_state(local);
-    self.exit_frame();
+    drop(frame);
     match outcome {
       | RunOutcome::Completed => match self.check_receive_timeout(self_ref.key(), true) {
         | Ok(()) => cell.restore_stack(stack),
@@ -4150,8 +4161,11 @@ impl SharedTables {
   pub(crate) fn stop(&self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     self.inner.with(|s| {
-      if s.sync_frame_target == Some(target.key()) {
-        s.sync_frame_stopped = true;
+      let key = target.key();
+      for frame in &mut s.sync_frames {
+        if frame.target == key {
+          frame.stopped = true;
+        }
       }
     });
     let is_function_ref = self.inner.with(|s| s.function_refs.contains(target));
@@ -4363,7 +4377,7 @@ impl SharedTables {
       s.hook_child_creation_refused = false;
       s.catcher.clone()
     });
-    self.enter_frame(&parent);
+    let frame = self.enter_frame(&parent);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let outcome = {
       let mut context = ActorContext::new(&parent, hook_sender, self, &mut stack, &mut local);
@@ -4376,7 +4390,7 @@ impl SharedTables {
       }
     };
     cell.restore_local_state(local);
-    self.exit_frame();
+    drop(frame);
     cell.restore_stack(stack);
     let refused = self.inner.with(|s| core::mem::replace(&mut s.hook_child_creation_refused, false));
     match outcome {
@@ -4396,7 +4410,7 @@ impl SharedTables {
     let mut stack = BehaviorStack::new();
     let mut local = cell.take_local_state();
     local.cancel_all_timers();
-    self.enter_frame(&self_ref);
+    let frame = self.enter_frame(&self_ref);
     let catcher = self.inner.with(|s| s.catcher.clone());
     match catcher {
       | Some(catcher) => {
@@ -4415,7 +4429,7 @@ impl SharedTables {
     }
     local.reset_incarnation();
     cell.restore_local_state(local);
-    self.exit_frame();
+    drop(frame);
   }
 
   /// Returns a number that tells one delivery apart from every other.
@@ -5156,7 +5170,8 @@ impl SharedTables {
   /// Runs one piece of work and returns whether it handed a normal message to
   /// an actor or delivered an envelope.
   fn run_task(&self, task: ManualTask<ActorCell>, budget: Option<Throughput>) -> bool {
-    self.inner.with(|s| s.in_run = true);
+    let fatal = FatalOnUnwind::new(self);
+    let in_run = InRunGuard::enter(self);
     let delivered = match task {
       | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
@@ -5170,14 +5185,14 @@ impl SharedTables {
         false
       },
     };
+    drop(in_run);
     // Queued work that arrived before the end was reserved still runs
     // first: a message a sender posted to a guardian that is going down
     // must reach the dead letter rules while the subscribers that watch
     // them are still open, as Pekko's mailbox clean-up delivers it before
     // the branch teardown stops those subscribers.
     let should_terminate = self.inner.with(|s| {
-      s.in_run = false;
-      if s.termination_reserved && self.manual.is_empty() {
+      if s.termination_reserved && s.in_run_depth == 0 && self.manual.is_empty() {
         s.termination_reserved = false;
         !s.terminating_system
       } else {
@@ -5188,6 +5203,7 @@ impl SharedTables {
       self.terminate_system();
     }
     self.maybe_finish_system_guardian();
+    fatal.disarm();
     delivered
   }
 
@@ -5234,13 +5250,14 @@ impl SharedTables {
       s.running.push(key);
       s.catcher.clone()
     });
+    let frame = FrameGuard { shared: self, key };
     let failed_payload = message.clone();
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
       self.invoke_identify(cell, identify, sender, catcher.as_deref())
     } else {
       cell.receive(self, message, sender, catcher.as_deref())
     };
-    self.exit_frame();
+    drop(frame);
     if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
       self.report_receive_timeout_rejection(cell, message);
     }
@@ -5536,6 +5553,7 @@ impl SharedTables {
     if already {
       return;
     }
+    let fatal = FatalOnUnwind::new(self);
     if phase == SystemGuardianPhase::Active {
       if let Some(listener) = listener {
         // Unsubscribe before the branches run, so the messages the stop
@@ -5575,6 +5593,7 @@ impl SharedTables {
         self.tell_guardian(&root);
         self.stop_all();
         self.inner.with(|s| s.terminating_system = false);
+        fatal.disarm();
         return;
       }
       self.inner.with(|s| s.user_guardian_down = true);
@@ -5591,6 +5610,7 @@ impl SharedTables {
       self.finish_system_guardian();
     }
     self.inner.with(|s| s.terminating_system = false);
+    fatal.disarm();
   }
 
   /// Returns whether `path` stands below `guardian`'s path.
@@ -5774,7 +5794,7 @@ impl SharedTables {
     self.pending_dwms.store(0, Ordering::Relaxed);
     let (dropped_rest, complete_now) = self.inner.with(|s| {
       let ref_parents = core::mem::take(&mut s.ref_parents);
-      s.in_run = false;
+      s.in_run_depth = 0;
       let nc_watching = core::mem::take(&mut s.non_cell_watching);
       let nc_watched_by = core::mem::take(&mut s.non_cell_watched_by);
       let receive_timeouts = core::mem::take(&mut s.receive_timeouts);
@@ -5818,11 +5838,7 @@ impl SharedTables {
   /// Records that a caller's thread unwound out of the executor.
   fn mark_fatal(&self) {
     self.fatal.store(true, Ordering::Release);
-    let dropped = self.inner.with(|s| {
-      s.running.clear();
-      s.in_run = false;
-      core::mem::take(&mut s.drained_system_callbacks)
-    });
+    let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
     drop(dropped);
   }
 
@@ -6543,7 +6559,7 @@ impl SharedTables {
     let mut old_stack = cell.take_stack();
     let mut local = cell.take_local_state();
     local.cancel_all_timers();
-    self.enter_frame(&target);
+    let frame = self.enter_frame(&target);
     let hook_sender = cell.failed_sender().unwrap_or_else(|| self.dead_letters());
     let failed_message = cell.failed_message();
     let pre_restart_failed = if cell.is_failed_fatally() {
@@ -6561,7 +6577,7 @@ impl SharedTables {
       }
     };
     cell.restore_local_state(local);
-    self.exit_frame();
+    drop(frame);
     if let RunOutcome::Failed { message, .. } = pre_restart_failed {
       let message_type = match cell.failed_message_type() {
         | Some(message_type) => alloc::format!("class {message_type}"),
@@ -6605,7 +6621,7 @@ impl SharedTables {
     local.reset_incarnation();
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut stack = BehaviorStack::new();
-    self.enter_frame(&target);
+    let frame = self.enter_frame(&target);
     let dead_letters = self.dead_letters();
     let restarted = {
       let mut context = ActorContext::new(&target, dead_letters, self, &mut stack, &mut local);
@@ -6618,7 +6634,7 @@ impl SharedTables {
       }
     };
     cell.restore_local_state(local);
-    self.exit_frame();
+    drop(frame);
     cell.restore_stack(stack);
     match restarted {
       | RunOutcome::Completed => match self.check_receive_timeout(target.key(), true) {
@@ -6889,7 +6905,7 @@ impl Executor {
       guard.stop_all();
     }
     let should_terminate = guard.inner.with(|s| {
-      if s.termination_reserved {
+      if s.termination_reserved && s.in_run_depth == 0 {
         s.termination_reserved = false;
         !s.terminating_system
       } else {
@@ -6900,11 +6916,9 @@ impl Executor {
       guard.terminate_system();
     }
     let result = {
-      let mut lent = Lent { shared: Arc::clone(&guard.shared), returned: false };
       #[cfg(feature = "test-support")]
       let registration = crate::adaptor::LentRegistration::register(executor, &mut guard);
       let result = work(&mut guard);
-      lent.returned = true;
       #[cfg(feature = "test-support")]
       drop(registration);
       result
@@ -6967,25 +6981,89 @@ impl Executor {
   }
 }
 
-// Marks the shared tables fatal via an `AtomicBool` when the work they were
-// lent to unwinds.
-struct Lent {
-  shared: Arc<SharedTables>,
-  returned: bool,
+struct InRunGuard<'a> {
+  shared: &'a SharedTables,
 }
 
-impl Drop for Lent {
+impl<'a> InRunGuard<'a> {
+  fn enter(shared: &'a SharedTables) -> Self {
+    shared.inner.with(|s| s.in_run_depth += 1);
+    Self { shared }
+  }
+}
+
+impl Drop for InRunGuard<'_> {
   fn drop(&mut self) {
-    if !self.returned {
-      let (dropped, should_mark_fatal) = self.shared.inner.with(|s| {
-        let dropped = core::mem::take(&mut s.drained_system_callbacks);
-        let fatal = !s.running.is_empty() || s.in_run || s.terminating_system;
-        (dropped, fatal)
-      });
-      drop(dropped);
-      if should_mark_fatal {
-        self.shared.mark_fatal();
+    self.shared.inner.with(|s| {
+      s.in_run_depth = s.in_run_depth.saturating_sub(1);
+    });
+  }
+}
+
+struct FrameGuard<'a> {
+  shared: &'a SharedTables,
+  key: ActorKey,
+}
+
+impl Drop for FrameGuard<'_> {
+  fn drop(&mut self) {
+    self.shared.exit_frame(self.key);
+  }
+}
+
+#[cfg(feature = "test-support")]
+struct SyncFrameGuard<'a> {
+  shared: &'a SharedTables,
+  id: u64,
+  finished: bool,
+}
+
+#[cfg(feature = "test-support")]
+impl SyncFrameGuard<'_> {
+  fn finish(mut self) -> bool {
+    self.finished = true;
+    self.shared.inner.with(|s| {
+      if let Some(position) = s.sync_frames.iter().rposition(|frame| frame.id == self.id) {
+        s.sync_frames.remove(position).stopped
+      } else {
+        false
       }
+    })
+  }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for SyncFrameGuard<'_> {
+  fn drop(&mut self) {
+    if !self.finished {
+      self.shared.inner.with(|s| {
+        if let Some(position) = s.sync_frames.iter().rposition(|frame| frame.id == self.id) {
+          s.sync_frames.remove(position);
+        }
+      });
+    }
+  }
+}
+
+struct FatalOnUnwind<'a> {
+  shared: &'a SharedTables,
+  armed: bool,
+}
+
+impl<'a> FatalOnUnwind<'a> {
+  fn new(shared: &'a SharedTables) -> Self {
+    Self { shared, armed: true }
+  }
+
+  fn disarm(mut self) {
+    self.armed = false;
+  }
+}
+
+impl Drop for FatalOnUnwind<'_> {
+  fn drop(&mut self) {
+    if self.armed {
+      self.shared.mark_fatal();
     }
   }
 }
