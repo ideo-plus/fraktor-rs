@@ -4569,8 +4569,7 @@ impl SharedTables {
     let Some(strategy) = strategy else {
       return;
     };
-    let siblings: Vec<ActorRef> =
-      self.top_level_actors().into_iter().filter(|sibling| self.has_cell(sibling)).collect();
+    let siblings = self.top_level_actors();
     let user = self.user_guardian.clone();
     let mut stack = BehaviorStack::new();
     let mut local = super::actor_cell::CellLocalState::new((CapacityLimit::Unlimited, CapacityLimit::Unlimited));
