@@ -895,3 +895,79 @@ fn overlapping_self_stop_keeps_guardian_sender_for_both_hooks() {
 fn overlapping_public_stop_clears_guardian_sender_for_both_hooks() {
   assert_overlapping_stop_senders(true);
 }
+
+fn resumed_failure_system(calls: &HookLog) -> (ActorSystem, ActorRef, ActorRef) {
+  let captured = Arc::clone(calls);
+  let mut system = system_with_guardian_strategy(move || {
+    let captured = Arc::clone(&captured);
+    SupervisorStrategy::default_strategy()
+      .with_decider(|_, _| Directive::Resume)
+      .with_child_terminated(move |context, child, siblings| record_call(&captured, context, child, siblings))
+  });
+  let user = guardian_ref(&system, "user");
+  let a = system.actor_of_named(worker_props(), "a").expect("A starts");
+  system.run_until_idle();
+  a.tell("die", system.dead_letters());
+  system.run_until_idle();
+  assert!(!system.is_actor_terminated(&a), "Resume keeps A and the guardian's failure sender");
+  (system, user, a)
+}
+
+#[test]
+fn identify_user_receive_clears_resumed_failure_sender() {
+  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let dead_letters = system.dead_letters();
+  let identities = Arc::new(Mutex::new(Vec::new()));
+  let replies = Arc::clone(&identities);
+  let probe = system.function_ref("identify-probe", move |sender, message| {
+    let identity = message.downcast_ref::<ActorIdentity>().expect("/user answers Identify");
+    replies.lock().unwrap().push((sender.clone(), identity.actor_ref().cloned()));
+  });
+  system.run_until_idle();
+
+  user.tell(Identify::new(1_u64), probe);
+  system.run_until_idle();
+  assert_eq!(identities.lock().unwrap().as_slice(), &[(user.clone(), Some(user.clone()))]);
+
+  a.tell("stop-self", dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: dead_letters, child: a, siblings: Vec::new() }],
+    "/user completed Identify after deciding A's failure"
+  );
+}
+
+#[test]
+fn poison_pill_user_receive_clears_resumed_failure_sender() {
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let dead_letters = system.dead_letters();
+
+  user.tell(PoisonPill, dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: dead_letters, child: a, siblings: Vec::new() }],
+    "/user completed PoisonPill before its children stopped"
+  );
+}
+
+#[test]
+fn resumed_failure_sender_stays_without_a_user_receive() {
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+
+  a.tell("stop-self", system.dead_letters());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: a.clone(), child: a, siblings: Vec::new() }]
+  );
+}

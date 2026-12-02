@@ -7941,3 +7941,31 @@ fn user_guardian_receive_keeps_a_newer_failure_sender_of_the_same_child() {
   executor.complete_user_guardian_receive(executor.user_guardian_sender_record());
   assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), None);
 }
+
+#[test]
+fn a_valid_user_guardian_watch_delivery_clears_the_failure_sender() {
+  let executor = death_watch_executor();
+  executor.set_guardian_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Resume));
+  let user = executor.user_guardian.clone();
+  let failing = executor.try_spawn_user(Props::new(|| Guardian), Some("failing")).unwrap();
+  let target = executor.try_spawn_user(Props::new(|| Guardian), Some("target")).unwrap();
+  executor.run_until_idle();
+  failing.tell(Kill, executor.dead_letters());
+  executor.run_until_idle();
+  assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), Some(failing.clone()));
+  executor.stop(&target);
+  executor.run_until_idle();
+  assert!(executor.is_actor_terminated(&target));
+
+  executor.watch_with(&user, &target, Message::new("custom-notice"));
+  let delivery = executor.boundary.poll().unwrap();
+  assert!(delivery.message().downcast_ref::<UserGuardianWatchDelivery>().is_some());
+  assert!(executor.deliver(delivery, None));
+  assert!(executor.inner.with(|s| s.user_guardian_pending_watches.is_empty()));
+  assert_eq!(
+    executor.inner.with(|s| s.user_guardian_last_sender.clone()),
+    None,
+    "/user completed a valid watch notice after deciding the failure"
+  );
+  assert!(!executor.guardian_is_down(&user));
+}
