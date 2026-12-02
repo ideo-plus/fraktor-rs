@@ -27,16 +27,17 @@ use crate::kernel::actor::Logging::log_event::LogEvent;
 use crate::kernel::actor::Logging::log_level::LogLevel;
 use crate::kernel::actor::Logging::LogMarker;
 use crate::kernel::actor::Logging::Mdc;
-use crate::kernel::supervision::ErrorCause;
+use crate::kernel::supervision::{CauseReadBusy, ErrorCause};
 use crate::kernel::sync::Arc;
 
 /// An error event.
 ///
 /// Mirrors `org.apache.pekko.event.Logging.Error`. Pekko keeps the cause as a
-/// `Throwable`; the port keeps its name, because a filter compares the kind of
-/// the cause and never the cause itself. An event without a cause carries
-/// `Error.NoCause`, whose name [`Error::NO_CAUSE_NAME`] makes visible to a
-/// filter, as Pekko's `Error.NoCause.getClass` does.
+/// `Throwable`; the port keeps the name the executor reports and, when the
+/// failure raised one, the concrete value itself. A payload that is only
+/// `Send` stays with the event and is lent out one reader at a time, so a
+/// subscriber can tell an absent value and a value of another type apart from
+/// one that is in use.
 #[derive(Clone)]
 pub struct Error {
   cause: Option<String>,
@@ -203,7 +204,8 @@ impl Error {
   ///
   /// Mirrors the `throwable.isInstance(cause)` test of Pekko's `ErrorFilter`
   /// where `T` is the class the filter names: a custom value a failing actor
-  /// threw is matched by the exact type it carries.
+  /// threw is matched by the exact type it carries. The type is captured with
+  /// the value, so this answers while another call holds the value.
   pub fn is_cause<T: 'static>(&self) -> bool {
     self.cause_value.as_ref().is_some_and(ErrorCause::is::<T>)
   }
@@ -212,12 +214,24 @@ impl Error {
   /// calls `f` with it.
   ///
   /// Mirrors `LogEventWithCause.cause` for a subscriber that reads the value
-  /// itself rather than its name. A cause that is only `Send` is held behind a
-  /// lock for the call, so `f` must not call back into an accessor of the same
-  /// event (`is_cause`, `with_cause_ref`, or `cause_type_id`): that would lock
-  /// the same cause again, and the lock is not reentrant.
-  pub fn with_cause_ref<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
-    self.cause_value.as_ref().and_then(|cause| cause.with_ref::<T, R>(f))
+  /// itself rather than its name, and tells the states Rust adds to the
+  /// original apart:
+  ///
+  /// - `Ok(None)` when the event carries no value, or a value of another type.
+  /// - `Err(CauseReadBusy)` when a value of type `T` is present but another
+  ///   call already holds it.
+  /// - `Ok(Some(r))` with what `f` returned, once the value is put back.
+  ///
+  /// A cause that is only `Send` is taken out of its slot for the call, so `f`
+  /// runs outside the lock. A read made from inside `f` on this event or on a
+  /// clone answers `Ok(None)` for another type and `Err(CauseReadBusy)` for
+  /// `T`; `is_cause` and `cause_type_id` keep answering from the captured
+  /// type.
+  pub fn with_cause_ref<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, CauseReadBusy> {
+    match &self.cause_value {
+      | Some(cause) => cause.with_ref::<T, R>(f),
+      | None => Ok(None),
+    }
   }
 
   /// Returns the marker this event carries, if any.

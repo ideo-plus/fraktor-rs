@@ -16,6 +16,7 @@
 
 //! What a parent does with a child that fails.
 
+mod cause_read_busy;
 mod directive;
 mod error_cause;
 mod failure_catcher;
@@ -27,6 +28,7 @@ mod restart_window;
 mod run_outcome;
 mod supervisor_strategy;
 
+pub use cause_read_busy::CauseReadBusy;
 pub use directive::Directive;
 pub(crate) use error_cause::ErrorCause;
 pub use failure_catcher::FailureCatcher;

@@ -21,7 +21,11 @@ use alloc::string::String;
 use core::any::{Any, TypeId};
 use core::fmt;
 
-use crate::kernel::sync::{lock, Arc};
+use crate::kernel::supervision::CauseReadBusy;
+use crate::kernel::sync::{Arc, LockCell, LockFactory, SpinLockFactory};
+
+/// The boxed panic payload the catcher hands over.
+type Payload = Box<dyn Any + Send>;
 
 /// The value a failure threw.
 ///
@@ -29,21 +33,30 @@ use crate::kernel::sync::{lock, Arc};
 /// publishes, so a subscriber reads the value itself and the runtime class of
 /// the cause. The port keeps the panic payload here instead. A `&'static str`
 /// and a `String` are `Sync` and are shared as they are, the same way the
-/// logger shares a cause; any other payload only promises `Send`, so it is
-/// kept behind a lock to keep the event `Send + Sync` without losing the value
-/// or its exact [`TypeId`].
+/// logger shares a cause; any other payload only promises `Send`, so it lives
+/// in a single slot that one reader takes it out of and puts it back into.
+/// That keeps the event `Send + Sync` and lets a type query answer even while
+/// the value is lent out.
 #[derive(Clone)]
 pub(crate) enum ErrorCause {
   /// A payload that is `Send + Sync`, shared the way the logger shares a cause.
   Shared(Arc<dyn Any + Send + Sync>),
-  /// A payload that is only known to be `Send`, behind a lock.
-  Captured(Arc<spin::Mutex<Box<dyn Any + Send>>>),
+  /// A payload that is only known to be `Send`, in a slot a reader lends it out
+  /// of.
+  Captured {
+    /// The concrete type, read once when the payload is captured so that
+    /// [`is`](Self::is) and [`type_id`](Self::type_id) never need the slot.
+    type_id: TypeId,
+    /// The slot the payload is kept in. It is empty only while one reader
+    /// holds the value.
+    slot: Arc<LockCell<Option<Payload>>>,
+  },
 }
 
 impl ErrorCause {
   /// Keeps `payload`, sharing it when its concrete type is one the logger can
-  /// share and locking it otherwise.
-  pub(crate) fn from_payload(payload: Box<dyn Any + Send>) -> Self {
+  /// share and giving it a slot otherwise.
+  pub(crate) fn from_payload(payload: Payload) -> Self {
     if let Some(text) = payload.downcast_ref::<&'static str>().copied() {
       return Self::Shared(Arc::new(text));
     }
@@ -51,40 +64,51 @@ impl ErrorCause {
       let text: String = text.clone();
       return Self::Shared(Arc::new(text));
     }
-    Self::Captured(Arc::new(spin::Mutex::new(payload)))
+    let type_id = payload.as_ref().type_id();
+    Self::Captured { type_id, slot: Arc::new(LockCell::new(SpinLockFactory.new_lock(), Some(payload))) }
   }
 
   /// Returns the `TypeId` of the value, whatever kind of payload it is.
+  ///
+  /// A captured payload answers from the type read when it was captured, so
+  /// this never takes the slot and may be called while the value is lent out.
   pub(crate) fn type_id(&self) -> TypeId {
     match self {
       | Self::Shared(cause) => {
         let value: &(dyn Any + Send + Sync) = cause.as_ref();
         value.type_id()
       },
-      | Self::Captured(cause) => {
-        let guard = lock(cause);
-        let value: &(dyn Any + Send) = &**guard;
-        value.type_id()
-      },
+      | Self::Captured { type_id, .. } => *type_id,
     }
   }
 
   /// Returns whether the value has the concrete type `T`.
   pub(crate) fn is<T: 'static>(&self) -> bool {
-    self.with_ref::<T, _>(|_| ()).is_some()
+    self.type_id() == TypeId::of::<T>()
   }
 
   /// Borrows the value as `&T` when it has the concrete type `T`.
   ///
-  /// A captured payload is locked for the call. `f` must not call back into
-  /// an accessor of the same failure event: the lock is not reentrant.
-  pub(crate) fn with_ref<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+  /// A shared value is read without a lock. A captured value is taken out of
+  /// its slot inside the lock, `f` runs outside the lock, and the value is put
+  /// back when this returns. A value of another type answers `Ok(None)`, and a
+  /// value of the requested type that another call holds answers
+  /// [`CauseReadBusy`].
+  pub(crate) fn with_ref<T: 'static, R>(&self, f: impl FnOnce(&T) -> R) -> Result<Option<R>, CauseReadBusy> {
     match self {
-      | Self::Shared(cause) => cause.as_ref().downcast_ref::<T>().map(f),
-      | Self::Captured(cause) => {
-        let guard = lock(cause);
-        let value: &(dyn Any + Send) = &**guard;
-        value.downcast_ref::<T>().map(f)
+      | Self::Shared(cause) => Ok(cause.as_ref().downcast_ref::<T>().map(f)),
+      | Self::Captured { type_id, slot } => {
+        if *type_id != TypeId::of::<T>() {
+          return Ok(None);
+        }
+        let Some(payload) = slot.with(Option::take) else {
+          return Err(CauseReadBusy);
+        };
+        let loan = CauseLoan { slot, payload: Some(payload) };
+        let target = loan.value::<T>().expect("the captured value matches the type read at construction");
+        let result = f(target);
+        drop(loan);
+        Ok(Some(result))
       },
     }
   }
@@ -94,8 +118,34 @@ impl ErrorCause {
   pub(crate) fn shared(&self) -> Option<Arc<dyn Any + Send + Sync>> {
     match self {
       | Self::Shared(cause) => Some(Arc::clone(cause)),
-      | Self::Captured(_) => None,
+      | Self::Captured { .. } => None,
     }
+  }
+}
+
+/// A payload a reader has taken out of its slot.
+///
+/// The slot is empty for as long as this lives, and the payload goes back when
+/// it drops, including when `f` unwinds. The caller runs its callback and
+/// drops the callback's captures, its result, and any final `Arc` outside the
+/// slot's lock.
+struct CauseLoan<'a> {
+  slot: &'a LockCell<Option<Payload>>,
+  payload: Option<Payload>,
+}
+
+impl CauseLoan<'_> {
+  fn value<T: 'static>(&self) -> Option<&T> {
+    self.payload.as_deref()?.downcast_ref::<T>()
+  }
+}
+
+impl Drop for CauseLoan<'_> {
+  fn drop(&mut self) {
+    // The slot holds nothing while the loan lives, so the swap puts the
+    // payload back and leaves this field empty. The swap never drops an
+    // external value under the lock.
+    self.slot.with(|slot| core::mem::swap(slot, &mut self.payload));
   }
 }
 

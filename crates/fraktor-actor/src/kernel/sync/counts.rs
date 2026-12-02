@@ -35,7 +35,7 @@ std::thread_local! {
 pub(crate) struct LockDepthGuard;
 
 impl LockDepthGuard {
-  pub(crate) fn enter() -> Self {
+  fn enter() -> Self {
     LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
     Self
   }
@@ -137,6 +137,7 @@ pub(crate) fn count_upgrade() {
   bump(|counts| counts.upgrades += 1);
 }
 
-pub(crate) fn count_lock() {
+pub(crate) fn count_lock() -> LockDepthGuard {
   bump(|counts| counts.locks += 1);
+  LockDepthGuard::enter()
 }

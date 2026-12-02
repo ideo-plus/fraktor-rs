@@ -689,7 +689,7 @@ fn r9_unwind_restores_the_same_value_and_drops_it_once() {
 
   let mut address = 0usize;
   let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    error.with_cause_ref::<DropProbe, _>(|cause| {
+    let _read = error.with_cause_ref::<DropProbe, _>(|cause| {
       address = cause as *const DropProbe as usize;
       cause.value.set(7);
       std::panic::panic_any(ReaderPanic);

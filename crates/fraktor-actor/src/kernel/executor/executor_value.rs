@@ -303,21 +303,27 @@ impl ParentEntry {
   }
 
   /// Asks every child to die and waits for them for `reason`. A parent that
-  /// stops is marked stopping even without children. Returns the children.
-  fn wait_for_all_children(&mut self, reason: WaitReason) -> Vec<ActorRef> {
+  /// stops is marked stopping even without children. Returns the children and
+  /// the reason this replaced, so the caller drops that reason outside the
+  /// executor lock.
+  fn wait_for_all_children(&mut self, reason: WaitReason) -> (Vec<ActorRef>, Option<WaitReason>) {
     let children: Vec<ActorRef> = self.children.iter().map(|record| record.child.clone()).collect();
-    if matches!(reason, WaitReason::Termination) || !children.is_empty() {
+    let displaced = if matches!(reason, WaitReason::Termination) || !children.is_empty() {
       self.dying = children.clone();
-      self.waiting = Some(reason);
-    }
-    children
+      self.waiting.replace(reason)
+    } else {
+      None
+    };
+    (children, displaced)
   }
 
   /// Takes `child` out of the table once it has ended (Pekko's
   /// `removeChildAndGetStateChange`). Returns `None` when the table does not
   /// hold that handle, which leaves the table as it was. Otherwise returns
   /// what the parent waited for when `child` was the last dying child: the
-  /// wait ends there, except a stop, which stays marked while it finishes.
+  /// wait ends there, except a stop, which stays marked while it finishes. The
+  /// returned reason is taken out, so the caller drops it outside the executor
+  /// lock.
   fn remove_child(&mut self, child: &ActorRef) -> Option<Option<WaitReason>> {
     let index = self.children.iter().position(|record| &record.child == child)?;
     self.children.remove(index);
@@ -325,9 +331,9 @@ impl ParentEntry {
     if !self.dying.is_empty() {
       return Some(None);
     }
-    let ended = self.waiting.clone();
-    if !matches!(ended, Some(WaitReason::Termination) | None) {
-      self.waiting = None;
+    let ended = self.waiting.take();
+    if matches!(&ended, Some(WaitReason::Termination)) {
+      self.waiting = Some(WaitReason::Termination);
     }
     Some(ended)
   }
@@ -4144,9 +4150,10 @@ impl SharedTables {
   /// Asks every child of `parent` to stop and records that `parent` waits for
   /// them for `reason`.
   fn stop_children_and_wait(&self, parent: &ActorRef, reason: WaitReason) -> bool {
-    let children = self
+    let (children, displaced) = self
       .inner
       .with(|s| s.parent_entry_mut(parent).map(|entry| entry.wait_for_all_children(reason)).unwrap_or_default());
+    drop(displaced);
     for child in &children {
       self.stop(child);
     }
@@ -6640,15 +6647,16 @@ impl SharedTables {
     }
     cell.set_failed_message(None);
     cell.restore_stack(old_stack);
-    let waits = self.inner.with(|s| {
+    let (waits, displaced) = self.inner.with(|s| {
       let waits = s.parent_entry(&target).is_some_and(|entry| !entry.dying.is_empty());
-      if waits {
-        if let Some(entry) = s.parent_entry_mut(&target) {
-          entry.waiting = Some(WaitReason::Recreation(cause.clone()));
-        }
-      }
-      waits
+      let displaced = if waits {
+        s.parent_entry_mut(&target).and_then(|entry| entry.waiting.replace(WaitReason::Recreation(cause.clone())))
+      } else {
+        None
+      };
+      (waits, displaced)
     });
+    drop(displaced);
     if !waits {
       self.finish_recreate(cell, mailbox, cause);
     }
