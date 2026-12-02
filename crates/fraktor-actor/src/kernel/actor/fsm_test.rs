@@ -195,7 +195,7 @@ fn sync_probe_late_delivery_cannot_authorize_another_request_or_disturb_the_mach
   clock.advance(Duration::from_millis(23)); // Restarting the timer here would move its deadline.
   let unacknowledged = "the machine did not acknowledge what was sent before this call";
   for consume_previous in [false, true] {
-    let result = handle.set_state_on_caller(&weak, Some(2), Some("changed".to_string()), None, |ready| {
+    let result = handle.set_state_on_caller(&weak, Some(2), Some("changed".to_string()), None, None, |ready| {
       assert!(!ready());
       if consume_previous {
         assert!(weak.run_one()); // Only the first call's probe has reached the FSM.
@@ -214,7 +214,7 @@ fn sync_probe_late_delivery_cannot_authorize_another_request_or_disturb_the_mach
   system.run_until_idle();
   assert_eq!(events.load(Ordering::Relaxed), 1);
   assert_eq!(handle.state_data().as_deref(), Some("fired"));
-  let result = handle.set_state_on_caller(&weak, Some(2), Some("after".to_string()), None, |ready| {
+  let result = handle.set_state_on_caller(&weak, Some(2), Some("after".to_string()), None, None, |ready| {
     assert!(weak.run_one());
     assert!(ready());
   });
@@ -257,7 +257,7 @@ fn check_discarded_sync_reply(fail_after_write: bool, expected_error: &str) {
   let handle = FsmHandle::<u8, String>::new();
   handle.set_actor_ref(actor);
   let weak = system.downgrade();
-  let result = handle.set_state_on_caller(&weak, None, None, None, |ready| {
+  let result = handle.set_state_on_caller(&weak, None, None, None, None, |ready| {
     assert!(weak.run_one());
     assert!(ready());
   });

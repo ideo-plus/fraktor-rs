@@ -354,6 +354,7 @@ enum Transition {
   Stay,
   Goto(u8),
   Unhandled,
+  Stop,
 }
 #[derive(Debug, Clone, Copy)]
 enum Timeout {
@@ -402,6 +403,7 @@ fn states(clock: ManualClock, trace: Trace) -> Fsm<u8, ()> {
           | Transition::Stay => FsmState::stay(),
           | Transition::Goto(target) => FsmState::goto(target),
           | Transition::Unhandled => return None,
+          | Transition::Stop => FsmState::stop(),
         };
         Some(match cmd.timeout {
           | Timeout::Default => next,
@@ -430,6 +432,13 @@ impl StateModel {
     self.timeout = None;
     if let Some(delay) = cmd.named {
       self.named = Some(now + delay);
+    }
+    if matches!(cmd.transition, Transition::Stop) {
+      if !self.reason {
+        self.named = None;
+      }
+      self.reason = true;
+      return;
     }
     if let Transition::Goto(target) = cmd.transition {
       if target == MISSING {
@@ -530,5 +539,56 @@ fn selected_state_timeouts_and_stop_reason_follow_transitions() {
     w.advance(10001);
     assert_eq!(w.dead.load(Ordering::SeqCst), before + u64::from(model.named.is_some()));
     assert_eq!(*w.trace.lock().unwrap(), model.expected);
+  }
+}
+
+#[test]
+fn issue368_r10_fsm_state_stop_ending_follows_recorded_stop_reason() {
+  for seed in 1..=32 {
+    let mut rng = SplitMix64::new(seed);
+    let mut w = World::new(states);
+    let mut model = StateModel::default();
+    for step in 0..96 {
+      let transition = match rng.below(6) {
+        | 0 => Transition::Unhandled,
+        | 1 => Transition::Stay,
+        | n => Transition::Goto((n - 2) as u8),
+      };
+      let delay = [1, 10, 100, 300, 10000][rng.below(5) as usize];
+      let timeout = match rng.below(3) {
+        | 0 => Timeout::Default,
+        | 1 => Timeout::After(delay),
+        | _ => Timeout::Infinite,
+      };
+      let named = (rng.below(3) == 0).then_some(delay);
+      let cmd = Move { transition, timeout, named, stop: false };
+      let by = [0, 1, 50, 100, 301, 10001][rng.below(6) as usize];
+      w.queue(cmd);
+      w.advance(0);
+      model.apply(cmd, w.clock.now());
+      model.advance(&mut w, by, seed, step);
+    }
+    let prep = Move {
+      transition: if seed % 2 == 0 { Transition::Goto(MISSING) } else { Transition::Stay },
+      timeout: Timeout::Infinite,
+      named: None,
+      stop: false,
+    };
+    w.queue(prep);
+    w.advance(0);
+    model.apply(prep, w.clock.now());
+    let stop = Move { transition: Transition::Stop, timeout: Timeout::After(5), named: Some(10), stop: false };
+    w.queue(stop);
+    w.advance(0);
+    model.apply(stop, w.clock.now());
+    assert!(w.system.is_actor_terminated(&w.actor), "seed {seed}");
+    let before = w.dead.load(Ordering::SeqCst);
+    w.advance(9);
+    assert_eq!(w.dead.load(Ordering::SeqCst), before, "seed {seed}");
+    w.advance(1);
+    assert_eq!(w.dead.load(Ordering::SeqCst), before + u64::from(model.named.is_some()), "seed {seed}");
+    w.advance(10001);
+    assert_eq!(w.dead.load(Ordering::SeqCst), before + u64::from(model.named.is_some()), "seed {seed}");
+    assert_eq!(*w.trace.lock().unwrap(), model.expected, "seed {seed}");
   }
 }

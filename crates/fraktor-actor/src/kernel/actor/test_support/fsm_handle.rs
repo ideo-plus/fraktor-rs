@@ -29,6 +29,7 @@ use crate::kernel::actor::test_support::FsmSyncProbe;
 use crate::kernel::actor::test_support::FsmTimerRecord;
 use crate::kernel::actor::test_support::SyncSetState;
 use crate::kernel::actor::test_support::SyncSetStateReply;
+use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::message::Message;
@@ -305,6 +306,12 @@ impl<S, D> FsmHandle<S, D> {
   /// selected timeout is armed or reported over the limit in the
   /// same way.
   ///
+  /// A `stop_reason` names the reason the move stops the machine
+  /// instead: the move is Pekko's `applyState` on a state that carries
+  /// the reason, so no transition is reported, the machine records the
+  /// reason, ends its timers, and asks its actor to stop, and the call
+  /// returns `Ok(None)` rather than failing on the stop it caused.
+  ///
   /// `drive_until` drives the machine, outside any borrow of the
   /// executor, until the predicate it is handed reads true; the
   /// predicate reports this call's own acknowledgement from the
@@ -324,6 +331,7 @@ impl<S, D> FsmHandle<S, D> {
     state: Option<S>,
     data: Option<D>,
     timeout: Option<Duration>,
+    stop_reason: Option<FsmStopReason>,
     drive_until: impl FnOnce(&dyn Fn() -> bool),
   ) -> Result<Option<Duration>, String>
   where
@@ -338,8 +346,13 @@ impl<S, D> FsmHandle<S, D> {
     let predicate = move || acknowledged.load(portable_atomic::Ordering::Acquire);
     drive_until(&predicate);
     let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
-    let request =
-      SyncSetState { state, data: data.map(|data| Arc::new(Mutex::new(Some(data)))), timeout, reply: reply.clone() };
+    let request = SyncSetState {
+      state,
+      data: data.map(|data| Arc::new(Mutex::new(Some(data)))),
+      timeout,
+      stop_reason,
+      reply: reply.clone(),
+    };
     system.run_sync_set_state(&actor_ref, &ack, Message::new(request), reply)
   }
 
