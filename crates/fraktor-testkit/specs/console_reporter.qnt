@@ -4,9 +4,10 @@
 //
 // Building the kit starts the thread only when Console is among the reporters
 // and the interval is above zero. The thread waits on a Condvar paired with
-// the stop flag; on waking it reads the flag under the stop lock and either
-// leaves (the flag is set) or releases the lock and then reports (the flag is
-// clear), so the stop side can set the flag while a report is printing.
+// the stop flag; on waking it reads the flag under the stop lock, releases the
+// lock, and either prints one final report and leaves (the flag is set) or
+// prints a scheduled report and waits again (the flag is clear), so the stop
+// side can set the flag while a report is printing.
 //
 // Every stop (shutdown_metrics from any thread, or the drop) runs the same
 // steps: take the stop lock, set the flag, release it, notify, then look at
@@ -34,7 +35,7 @@
 // show the deadlocks it prevents); `deadlocked` is a cycle of waits, defined
 // apart from the guards.
 module console_reporter {
-  type Thread = NotStarted | Waiting | Reporting | Finished
+  type Thread = NotStarted | Waiting | Reporting | FinalReporting | Finished
   // The reporter-thread state of the implementation (ReporterThreadState).
   type Handle = Running | Joining | Joined
   type Call = Idle | Flagging | Flagged | Joiner | WaitingForTheJoin | Returned
@@ -198,14 +199,17 @@ module console_reporter {
   }
 
   // The writes go through the writer's lock, then report_snapshot releases
-  // the output Mutex; the thread goes back to waiting.
+  // the output Mutex; a scheduled report goes back to waiting, while the
+  // final report on stop exits the thread.
   action finishPrinting(x: str): bool = all {
     printing.get(x) == HasTheOutput,
     outputMutex == HeldBy(x),
     canWrite(x),
     outputMutex' = Free,
     printing' = printing.set(x, NoPrint),
-    thread' = if (x == ReporterThread) Waiting else thread,
+    thread' = if (x == ReporterThread) {
+      if (thread == FinalReporting) Finished else Waiting
+    } else thread,
     printedAfterTheFlag' = (printedAfterTheFlag or (x == ReporterThread and stopFlag)),
     console' = console, positiveInterval' = positiveInterval, writer' = writer, contract' = contract,
     constructed' = constructed, handle' = handle, stopFlag' = stopFlag, stopLock' = stopLock,
@@ -241,18 +245,20 @@ module console_reporter {
     reports' = reports, printedAfterTheFlag' = printedAfterTheFlag,
   }
 
-  // The notify (or any wake) with the flag set: the thread leaves at once,
-  // however long the interval is.
+  // The notify (or any wake) with the flag set: the thread releases the stop
+  // lock and begins its final report before leaving, however long the interval is.
   action wakeToStop = all {
     thread == Waiting,
     stopLock == Free,
     stopFlag,
-    thread' = Finished,
+    thread' = FinalReporting,
+    printing' = printing.set(ReporterThread, WantsTheOutput),
+    reports' = reports + 1,
     console' = console, positiveInterval' = positiveInterval, writer' = writer, contract' = contract,
     constructed' = constructed, handle' = handle, stopFlag' = stopFlag, stopLock' = stopLock,
     outputMutex' = outputMutex, writerLock' = writerLock, writerHolds' = writerHolds,
-    printing' = printing, calls' = calls, shutdownCalls' = shutdownCalls,
-    callerReports' = callerReports, joins' = joins, dropped' = dropped, reports' = reports,
+    calls' = calls, shutdownCalls' = shutdownCalls,
+    callerReports' = callerReports, joins' = joins, dropped' = dropped,
     printedAfterTheFlag' = printedAfterTheFlag,
   }
 
@@ -369,7 +375,7 @@ module console_reporter {
   val threadOnlyWithConsoleAndInterval =
     not(console and positiveInterval) implies (thread == NotStarted and reports == 0)
   val flagOnlyAfterAStopBegins = stopFlag implies Callers.exists(c => calls.get(c) != Idle)
-  val leavesOnlyOnTheFlag = thread == Finished implies stopFlag
+  val leavesOnlyOnTheFlag = (thread == FinalReporting or thread == Finished) implies stopFlag
   val stopLockOnlyAroundTheFlag =
     Callers.forall(c => stopLock == HeldBy(c) implies calls.get(c) == Flagging)
   // The boundary of the guarantee: once any call has returned, no report of
@@ -386,7 +392,7 @@ module console_reporter {
   // Only a report that is printing holds the output Mutex.
   val theOutputIsHeldOnlyToPrint =
     Actors.forall(x => outputMutex == HeldBy(x) implies printing.get(x) == HasTheOutput)
-      and (printing.get(ReporterThread) != NoPrint implies thread == Reporting)
+      and (printing.get(ReporterThread) != NoPrint implies (thread == Reporting or thread == FinalReporting))
   // What the contract is for: no cycle of waits.
   val noDeadlock = not(deadlocked)
   val invariant = threadOnlyWithConsoleAndInterval and flagOnlyAfterAStopBegins
@@ -396,6 +402,8 @@ module console_reporter {
 
   // The thread's report, from the wake to the wait.
   action reportOnce = wakeToReport.then(takeTheOutput(ReporterThread)).then(finishPrinting(ReporterThread))
+  // The thread's final report on stop, from waking on the flag to exiting.
+  action finalReport = wakeToStop.then(takeTheOutput(ReporterThread)).then(finishPrinting(ReporterThread))
 
   run zeroIntervalStartsNoThreadTest =
     initWith(true, false, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
@@ -417,48 +425,49 @@ module console_reporter {
   run reportThenShutdownTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(reportOnce)
       .then(beginShutdown("A")).then(setTheFlag("A")).then(lookAtTheThread("A"))
-      .then(wakeToStop).then(joinReturn("A"))
-      .expect(thread == Finished and reports == 1 and joins == 1 and calls.get("A") == Returned
-        and not(printedAfterTheFlag))
+      .then(finalReport).then(joinReturn("A"))
+      .expect(thread == Finished and reports == 2 and joins == 1 and calls.get("A") == Returned
+        and printedAfterTheFlag)
 
   run shutdownDuringALongWaitTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
-      .then(wakeToStop).then(lookAtTheThread("A")).then(joinReturn("A"))
-      .expect(thread == Finished and reports == 0 and calls.get("A") == Returned)
+      .then(finalReport).then(lookAtTheThread("A")).then(joinReturn("A"))
+      .expect(thread == Finished and reports == 1 and calls.get("A") == Returned)
 
   // The stop lock is free while the report prints: the stop side sets the
-  // flag and goes on to join, and the report still prints before join returns.
+  // flag and goes on to join, and the in-flight report and final report both
+  // print before join returns.
   run theFlagIsSetWhileAReportPrintsTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(wakeToReport).then(beginShutdown("A"))
       .then(setTheFlag("A")).then(lookAtTheThread("A"))
       .expect(stopFlag and thread == Reporting and calls.get("A") == Joiner and waitsFor("A") == Set("T"))
-      .then(takeTheOutput("T")).then(finishPrinting("T")).then(wakeToStop).then(joinReturn("A"))
-      .expect(printedAfterTheFlag and reports == 1 and calls.get("A") == Returned)
+      .then(takeTheOutput("T")).then(finishPrinting("T")).then(finalReport).then(joinReturn("A"))
+      .expect(printedAfterTheFlag and reports == 2 and calls.get("A") == Returned)
 
   run concurrentShutdownWaitsForTheJoinTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
       .then(lookAtTheThread("A")).then(beginShutdown("B")).then(setTheFlag("B"))
       .then(lookAtTheThread("B"))
       .expect(calls.get("A") == Joiner and calls.get("B") == WaitingForTheJoin and waitsFor("B") == Set("A"))
-      .then(wakeToStop).then(joinReturn("A")).then(waitReturn("B"))
-      .expect(joins == 1 and calls.get("B") == Returned)
+      .then(finalReport).then(joinReturn("A")).then(waitReturn("B"))
+      .expect(joins == 1 and reports == 1 and calls.get("B") == Returned)
 
   run secondShutdownDoesNothingTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
-      .then(wakeToStop).then(lookAtTheThread("A")).then(joinReturn("A"))
+      .then(finalReport).then(lookAtTheThread("A")).then(joinReturn("A"))
       .then(beginShutdown("A")).then(setTheFlag("A")).then(lookAtTheThread("A"))
-      .expect(shutdownCalls == 2 and joins == 1 and calls.get("A") == Returned)
+      .expect(shutdownCalls == 2 and joins == 1 and reports == 1 and calls.get("A") == Returned)
 
   run dropWithoutShutdownStopsTheThreadTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginDrop).then(setTheFlag(Drop))
-      .then(wakeToStop).then(lookAtTheThread(Drop)).then(joinReturn(Drop))
-      .expect(dropped and thread == Finished and joins == 1 and shutdownCalls == 0)
+      .then(finalReport).then(lookAtTheThread(Drop)).then(joinReturn(Drop))
+      .expect(dropped and thread == Finished and joins == 1 and reports == 1 and shutdownCalls == 0)
 
   run dropAfterShutdownDoesNothingTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
-      .then(wakeToStop).then(lookAtTheThread("A")).then(joinReturn("A"))
+      .then(finalReport).then(lookAtTheThread("A")).then(joinReturn("A"))
       .then(beginDrop).then(setTheFlag(Drop)).then(lookAtTheThread(Drop))
-      .expect(dropped and joins == 1 and calls.get(Drop) == Returned)
+      .expect(dropped and joins == 1 and reports == 1 and calls.get(Drop) == Returned)
 
   // A caller's report waits for the thread's report, then prints.
   run aCallerReportWaitsForTheThreadsReportTest =
@@ -477,7 +486,7 @@ module console_reporter {
       .then(beginDrop).then(setTheFlag(Drop)).then(lookAtTheThread(Drop)).then(takeTheOutput("T"))
       .expect(calls.get(Drop) == Joiner and waitsFor(Drop) == Set("T") and waitsFor("T") == Set("A")
         and waitsFor("A") == Set() and not(deadlocked))
-      .then(releaseTheWriter("A")).then(finishPrinting("T")).then(wakeToStop).then(joinReturn(Drop))
+      .then(releaseTheWriter("A")).then(finishPrinting("T")).then(finalReport).then(joinReturn(Drop))
       .expect(calls.get(Drop) == Returned and joins == 1 and writerLock == Free)
 
   // The same for a shutdown_metrics on another thread.
@@ -485,13 +494,13 @@ module console_reporter {
     initWith(true, true, ReentrantLock, true).then(construct).then(wakeToReport).then(holdTheWriter("B"))
       .then(beginShutdown("A")).then(setTheFlag("A")).then(lookAtTheThread("A")).then(takeTheOutput("T"))
       .expect(calls.get("A") == Joiner and waitsFor("T") == Set("B") and not(deadlocked))
-      .then(releaseTheWriter("B")).then(finishPrinting("T")).then(wakeToStop).then(joinReturn("A"))
+      .then(releaseTheWriter("B")).then(finishPrinting("T")).then(finalReport).then(joinReturn("A"))
       .expect(calls.get("A") == Returned and joins == 1 and writerLock == Free)
 
   // A caller that released the writer's lock first stops as usual.
   run releasingTheWriterBeforeTheStopTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(holdTheWriter("A")).then(releaseTheWriter("A"))
-      .then(beginShutdown("A")).then(setTheFlag("A")).then(wakeToStop).then(lookAtTheThread("A"))
+      .then(beginShutdown("A")).then(setTheFlag("A")).then(finalReport).then(lookAtTheThread("A"))
       .then(joinReturn("A"))
       .expect(calls.get("A") == Returned and joins == 1)
 
@@ -521,6 +530,14 @@ module console_reporter {
     initWith(true, true, PlainLock, false).then(construct).then(wakeToReport).then(holdTheWriter("A"))
       .then(takeTheOutput("T")).then(beginShutdown("A")).then(setTheFlag("A")).then(lookAtTheThread("A"))
       .expect(deadlocked and not(noStopOrReportHoldsTheWriter))
+
+  // Even without an in-flight scheduled report, the final report on stop
+  // deadlocks if the stopper holds the writer's lock.
+  run theStopperHoldingTheWriterDeadlocksOnFinalReportTest =
+    initWith(true, true, PlainLock, false).then(construct).then(holdTheWriter("A"))
+      .then(beginShutdown("A")).then(setTheFlag("A")).then(lookAtTheThread("A"))
+      .then(wakeToStop).then(takeTheOutput("T"))
+      .expect(deadlocked and waitsFor("A") == Set("T") and waitsFor("T") == Set("A"))
 
   // No stop at all: a caller holding the StdoutLock calls report_metrics
   // while the thread holds the output Mutex and waits for the StdoutLock.
@@ -563,12 +580,16 @@ module console_reporter {
   run noReportAfterTheReturnTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(wakeToReport).then(beginShutdown("A"))
       .then(setTheFlag("A")).then(lookAtTheThread("A")).then(takeTheOutput("T")).then(finishPrinting("T"))
-      .then(wakeToStop)
+      .then(finalReport)
       .then(joinReturn("A")).then(wakeToReport).fail()
 
   run joinCannotReturnWhileAReportPrintsTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(wakeToReport).then(beginShutdown("A"))
       .then(setTheFlag("A")).then(lookAtTheThread("A")).then(joinReturn("A")).fail()
+
+  run joinCannotReturnWhileTheFinalReportPrintsTest =
+    initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
+      .then(lookAtTheThread("A")).then(wakeToStop).then(joinReturn("A")).fail()
 
   run joinCannotReturnBeforeTheThreadLeavesTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
@@ -577,7 +598,7 @@ module console_reporter {
   run aWaitingCallerCannotReturnBeforeTheJoinTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
       .then(lookAtTheThread("A")).then(beginShutdown("B")).then(setTheFlag("B"))
-      .then(lookAtTheThread("B")).then(wakeToStop).then(waitReturn("B")).fail()
+      .then(lookAtTheThread("B")).then(finalReport).then(waitReturn("B")).fail()
 
   // The flag is already set, so only the stop lock (held by B) keeps the
   // thread from leaving; the twin below shows the same step goes through once
@@ -589,7 +610,7 @@ module console_reporter {
   run theThreadWakesToStopOnceTheStopLockIsFreeTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
       .then(beginShutdown("B")).then(setTheFlag("B")).then(wakeToStop)
-      .expect(thread == Finished and stopLock == Free)
+      .expect(thread == FinalReporting and stopLock == Free and printing.get(ReporterThread) == WantsTheOutput)
 
   // The flag is still clear, so only the stop lock (held by A) keeps the
   // thread from reporting; the twin below shows the same step goes through
@@ -606,12 +627,12 @@ module console_reporter {
   // secondShutdownDoesNothingTest) is impossible after it.
   run noShutdownAfterTheDropTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginShutdown("A")).then(setTheFlag("A"))
-      .then(wakeToStop).then(lookAtTheThread("A")).then(joinReturn("A"))
+      .then(finalReport).then(lookAtTheThread("A")).then(joinReturn("A"))
       .then(beginDrop).then(setTheFlag(Drop)).then(lookAtTheThread(Drop))
       .then(beginShutdown("A")).fail()
 
   run noShutdownAfterADropWithoutShutdownTest =
     initWith(true, true, ReentrantLock, true).then(construct).then(beginDrop).then(setTheFlag(Drop))
-      .then(wakeToStop).then(lookAtTheThread(Drop)).then(joinReturn(Drop))
+      .then(finalReport).then(lookAtTheThread(Drop)).then(joinReturn(Drop))
       .then(beginShutdown("A")).fail()
 }
