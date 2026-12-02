@@ -159,12 +159,13 @@ impl HdrHistogram {
     self.inner.lock().expect("histogram lock").max()
   }
 
-  /// Calls `f` with a snapshot of the recorded values. The snapshot is
-  /// made under the lock and `f` runs after the lock is released, so a
-  /// report reads and prints one state of the histogram without holding
-  /// the lock while it writes.
-  pub(crate) fn with_snapshot<T>(&self, f: impl FnOnce(hdrhistogram::Histogram<u64>) -> T) -> T {
-    let snapshot = self.inner.lock().expect("histogram lock").clone();
-    f(snapshot)
+  /// Calls `f` with a borrow of the histogram while the lock is held.
+  ///
+  /// A report copies only the values it prints into `f`, so this never
+  /// clones the histogram's `counts` array. `f` must not perform I/O: a
+  /// report takes its reading here and releases the lock before writing.
+  pub(crate) fn with_inner<T>(&self, f: impl FnOnce(&hdrhistogram::Histogram<u64>) -> T) -> T {
+    let inner = self.inner.lock().expect("histogram lock");
+    f(&inner)
   }
 }
