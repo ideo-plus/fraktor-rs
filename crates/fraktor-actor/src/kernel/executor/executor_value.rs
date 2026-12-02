@@ -427,6 +427,20 @@ struct SystemTerminationCallbacks {
   pending: Option<Vec<SystemTerminationCallback>>,
 }
 
+/// The message a guardian takes to stop one of its own children.
+///
+/// Mirrors Pekko's `private[pekko] final case class StopChild(child: ActorRef)`
+/// (`ActorRefProvider.scala:297`). `ActorSystem::stop` on a top-level child
+/// sends it to that child's guardian as an ordinary message, and the guardian
+/// stops the child in the order its own queue holds, as
+/// `ActorRefProvider.scala:328` and `:357` do. Nothing outside this module can
+/// make one, and no actor receives it: `handle_guardian_message` takes it
+/// before a guardian would report the message unhandled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StopChild {
+  child: ActorRef,
+}
+
 impl SystemTerminationCallbacks {
   fn new() -> Self {
     Self { pending: Some(Vec::new()) }
@@ -3101,6 +3115,12 @@ impl SharedTables {
       self.guardian_stopped(guardian);
       return true;
     }
+    if let Some(stop_child) = message.downcast_ref::<StopChild>() {
+      if guardian == &self.user_guardian || guardian == &self.system_guardian {
+        self.stop_from_context(guardian, &stop_child.child);
+        return true;
+      }
+    }
     if let Some(identify) = message.downcast_ref::<Identify>() {
       let mut identity =
         Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(guardian.clone()))));
@@ -4499,6 +4519,46 @@ impl SharedTables {
     if let Err(message) = Mailbox::system_send(&mailbox, SystemMessage::Terminate) {
       self.route_closed_system_message(message, target.clone());
     }
+  }
+
+  /// Asks `target` to stop on behalf of the system, as `ActorSystem::stop`
+  /// does.
+  ///
+  /// Mirrors `ActorSystem.scala:970-979`: a top-level child (`/user/*` or
+  /// `/system/*`) is stopped by its guardian, which takes a [`StopChild`] as
+  /// an ordinary message, so a message the child already holds runs first and
+  /// a guardian that has stopped answers with a `DeadLetter` instead. Every
+  /// other target, the guardians themselves included, gets `Terminate`
+  /// directly, as `case _` does. A `/system/<name>` function reference has no
+  /// mailbox and is closed here and now, as `stop` does, because fraktor has
+  /// no counterpart of that cell.
+  pub(crate) fn stop_from_system(&self, target: &ActorRef) {
+    if self.inner.with(|s| s.function_refs.contains(target)) {
+      self.stop(target);
+      return;
+    }
+    let parent = target.path().parent();
+    let guardian = if parent == self.user_guardian.path() {
+      Some(self.user_guardian.clone())
+    } else if parent == self.system_guardian.path() {
+      Some(self.system_guardian.clone())
+    } else {
+      None
+    };
+    if let Some(guardian) = guardian {
+      let sender = self.dead_letters();
+      let message = Message::new(StopChild { child: target.clone() });
+      // A guardian that has stopped takes the message as a `DeadLetter` the
+      // way a closed mailbox does, at the send, so the stop is reported even
+      // when the system ends before the boundary is polled again.
+      if self.guardian_is_down(&guardian) {
+        self.route_undeliverable(message, sender, guardian);
+        return;
+      }
+      self.send(sender, &guardian, message);
+      return;
+    }
+    self.stop(target);
   }
 
   /// Asks `target` to stop on behalf of `owner`, marking it in `owner`'s

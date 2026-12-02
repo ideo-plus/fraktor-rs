@@ -732,6 +732,267 @@ fn deferred_reply_is_sent_once_on_individual_stop() {
   drop(system);
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
 }
+// Issue #437 regression tests: ActorSystem::stop / WeakActorSystem::stop
+// routes top-level children (`/user/*`, `/system/*`) via guardian `StopChild`,
+// while non-top-level actors and `/system/<name>` function refs bypass it.
+// ============================================================================
+
+struct ReceiveAndStop {
+  name: &'static str,
+  log: Log,
+}
+
+impl Actor for ReceiveAndStop {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(text) = message.downcast_ref::<&'static str>() {
+      self.log.push(format!("receive:{}:{text}", self.name));
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push(format!("post_stop:{}", self.name));
+  }
+}
+
+fn receive_and_stop(name: &'static str, log: &Log) -> Props {
+  let log = log.clone();
+  Props::new(move || ReceiveAndStop { name, log: log.clone() })
+}
+
+type DeadLetters = Arc<Mutex<Vec<(ActorRef, ActorRef, Option<&'static str>)>>>;
+
+fn subscribe_dead_letters(system: &mut ActorSystem, outside: &mut ActorSystem) -> DeadLetters {
+  let recorded: DeadLetters = Arc::new(Mutex::new(Vec::new()));
+  let sink = {
+    let recorded = recorded.clone();
+    outside.function_ref("dead-letter-recorder", move |_: &ActorRef, message: Message| {
+      if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
+        let text = dead_letter.message().downcast_ref::<&'static str>().copied();
+        recorded.lock().expect("dead letters").push((
+          dead_letter.sender().clone(),
+          dead_letter.recipient().clone(),
+          text,
+        ));
+      }
+    })
+  };
+  system.event_stream().subscribe(Some(sink), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
+  recorded
+}
+
+// R1: `ActorSystem::stop` on a `/user/*` top-level actor sends `StopChild` to
+// `/user` instead of enqueuing `Terminate` directly on the actor, so a normal
+// message queued on the actor before `stop` is processed on the first `run_one`.
+#[test]
+fn system_stop_top_level_user_actor_routes_via_stop_child_after_queued_message() {
+  let log = Log::default();
+  let mut system = new_system("StopChildR1");
+  let mut outside = new_system("StopChildR1Outside");
+  let dead_letters = subscribe_dead_letters(&mut system, &mut outside);
+  let actor = system.actor_of(receive_and_stop("a", &log));
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  actor.tell("hello", system.dead_letters());
+  system.stop(&actor);
+
+  assert!(system.run_one(), "first step delivers the queued normal message to the actor");
+  assert_eq!(log.entries(), ["receive:a:hello"]);
+  assert!(!system.is_actor_terminated(&actor), "Terminate has not run yet");
+
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&actor), "StopChild stops the top-level actor");
+  assert_eq!(log.entries(), ["receive:a:hello", "post_stop:a"]);
+  let recorded = dead_letters.lock().expect("dead letters");
+  assert!(
+    !recorded.iter().any(|(_, recipient, text)| recipient == &actor && *text == Some("hello")),
+    "hello must not become a dead letter: {recorded:?}"
+  );
+}
+
+// R1b: `WeakActorSystem::stop` routes both `/user/*` and `/system/*` regular
+// top-level actors through their guardians via `StopChild`.
+#[test]
+fn weak_system_stop_top_level_user_and_system_actors_route_via_stop_child() {
+  let log = Log::default();
+  let mut system = new_system("StopChildWeak");
+  let system_guardian = guardians(&system).swap_remove(1).0;
+  let user_actor = system.actor_of(receive_and_stop("user_a", &log));
+  let sys_actor = system
+    .downgrade()
+    .try_spawn_child(
+      &system_guardian,
+      receive_and_stop("sys_a", &log),
+      Some("sys_a"),
+      SupervisorStrategy::default_strategy(),
+    )
+    .expect("spawn child under /system");
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  let weak = system.downgrade();
+  user_actor.tell("hello-user", system.dead_letters());
+  weak.stop(&user_actor);
+
+  assert!(system.run_one(), "first step delivers hello-user before StopChild stops user_a");
+  assert_eq!(log.entries(), ["receive:user_a:hello-user"]);
+  assert!(!system.is_actor_terminated(&user_actor));
+
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&user_actor));
+  assert_eq!(log.entries(), ["receive:user_a:hello-user", "post_stop:user_a"]);
+
+  sys_actor.tell("hello-sys", system.dead_letters());
+  weak.stop(&sys_actor);
+
+  assert!(system.run_one(), "first step delivers hello-sys before StopChild stops sys_a");
+  assert_eq!(log.entries(), ["receive:user_a:hello-user", "post_stop:user_a", "receive:sys_a:hello-sys"]);
+  assert!(!system.is_actor_terminated(&sys_actor));
+
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&sys_actor));
+  assert_eq!(
+    log.entries(),
+    ["receive:user_a:hello-user", "post_stop:user_a", "receive:sys_a:hello-sys", "post_stop:sys_a"]
+  );
+}
+
+// R2: `ActorSystem::stop` on `/user/*` follows `/user` guardian's FIFO order
+// behind an earlier normal message sent to `/user`.
+#[test]
+fn system_stop_top_level_user_actor_preserves_guardian_fifo_order() {
+  let log = Log::default();
+  let mut system = new_system("StopChildR2");
+  let mut outside = new_system("StopChildR2Outside");
+  let unhandled_sink = {
+    let log = log.clone();
+    outside.function_ref("unhandled-recorder", move |_: &ActorRef, message: Message| {
+      if let Some(unhandled) = message.downcast_ref::<UnhandledMessage>() {
+        if let Some(text) = unhandled.message().downcast_ref::<&'static str>() {
+          log.push(format!("unhandled:{text}"));
+        }
+      }
+    })
+  };
+  system
+    .event_stream()
+    .subscribe(Some(unhandled_sink), EventClass::of::<UnhandledMessage>())
+    .expect("subscribe unhandled");
+  let actor = system.actor_of(receive_and_stop("a", &log));
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  let user_guardian = system.resolve_actor_ref(&actor.path().parent());
+  user_guardian.tell("ping", system.dead_letters());
+  system.stop(&actor);
+
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&actor));
+  assert_eq!(log.entries(), ["unhandled:ping", "post_stop:a"]);
+}
+
+// R3: Once `/user` guardian is down (`PoisonPill` handled), `ActorSystem::stop`
+// on a `/user/*` actor emits one `DeadLetter` addressed to `/user` from
+// `dead_letters` (the undelivered `StopChild`).
+#[test]
+fn system_stop_top_level_user_actor_after_guardian_down_dead_letters_stop_child() {
+  let log = Log::default();
+  let mut system = new_system("StopChildR3");
+  let mut outside = new_system("StopChildR3Outside");
+  let dead_letters = subscribe_dead_letters(&mut system, &mut outside);
+  let actor = system.actor_of(receive_and_stop("a", &log));
+  let user_guardian = system.resolve_actor_ref(&actor.path().parent());
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  poison_user_guardian(&mut system, &actor);
+  system.stop(&actor);
+  system.run_until_idle();
+
+  let dead_letter_sender = system.dead_letters();
+  let guardian_dead_letters: Vec<_> = dead_letters
+    .lock()
+    .expect("dead letters")
+    .iter()
+    .filter(|(sender, recipient, _)| recipient == &user_guardian && sender == &dead_letter_sender)
+    .cloned()
+    .collect();
+  assert_eq!(
+    guardian_dead_letters.len(),
+    1,
+    "expected 1 DeadLetter(StopChild) to user_guardian from dead_letters, got: {guardian_dead_letters:?}"
+  );
+}
+
+// R4 (GREEN guard): Non-top-level child `/user/parent/child` bypasses
+// `StopChild` and receives `Terminate` directly (`ActorSystem.scala:977`).
+#[test]
+fn system_stop_non_top_level_child_sends_direct_terminate_without_stop_child() {
+  let log = Log::default();
+  let mut system = new_system("StopChildR4");
+  let mut outside = new_system("StopChildR4Outside");
+  let dead_letters = subscribe_dead_letters(&mut system, &mut outside);
+  let parent = system.actor_of(receive_and_stop("parent", &log));
+  let child = system
+    .downgrade()
+    .try_spawn_child(&parent, receive_and_stop("child", &log), Some("child"), SupervisorStrategy::default_strategy())
+    .expect("spawn child");
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+
+  child.tell("hello", system.dead_letters());
+  system.stop(&child);
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&child));
+  assert_eq!(log.entries(), ["post_stop:child"], "direct Terminate preempts normal message hello");
+  let recorded = dead_letters.lock().expect("dead letters");
+  assert!(
+    recorded.iter().any(|(_, recipient, text)| recipient == &child && *text == Some("hello")),
+    "hello must become a dead letter for child: {recorded:?}"
+  );
+}
+
+// H1 (GREEN guard): `/system/<name>` function references are closed
+// synchronously by `ActorSystem::stop` and `WeakActorSystem::stop`, without
+// routing through `/system` guardian's `StopChild` queue.
+#[test]
+fn system_stop_and_weak_stop_close_system_function_ref_synchronously() {
+  let log = Log::default();
+  let mut system = new_system("StopChildH1");
+  let mut outside = new_system("StopChildH1Outside");
+  let dead_letters = subscribe_dead_letters(&mut system, &mut outside);
+  let system_guardian = guardians(&system).swap_remove(1).0;
+  let ref_direct = {
+    let log = log.clone();
+    system.function_ref("sync-direct", move |_: &ActorRef, _: Message| log.push("handler:direct"))
+  };
+  let ref_weak = {
+    let log = log.clone();
+    system.function_ref("sync-weak", move |_: &ActorRef, _: Message| log.push("handler:weak"))
+  };
+  assert_eq!(ref_direct.path().parent(), system_guardian.path());
+  assert_eq!(ref_weak.path().parent(), system_guardian.path());
+  system.run_until_idle();
+
+  system.stop(&ref_direct);
+  ref_direct.tell("late-direct", system.dead_letters());
+  assert!(log.entries().is_empty(), "ActorSystem::stop must close function ref before run_one");
+
+  system.downgrade().stop(&ref_weak);
+  ref_weak.tell("late-weak", system.dead_letters());
+  assert!(log.entries().is_empty(), "WeakActorSystem::stop must close function ref before run_one");
+
+  system.run_until_idle();
+  assert!(log.entries().is_empty());
+  let recorded = dead_letters.lock().expect("dead letters");
+  assert!(
+    !recorded.iter().any(|(_, recipient, _)| recipient == &system_guardian),
+    "stopping function refs must not dead-letter to system_guardian: {recorded:?}"
+  );
+}
 
 #[derive(Clone)]
 enum HookMode {
