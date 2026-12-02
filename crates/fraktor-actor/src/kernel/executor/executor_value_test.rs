@@ -2130,7 +2130,11 @@ mod stage3 {
     let waiting = Executor::lend(system.executor_for_test(), |executor| !executor.manual.is_empty());
     assert!(waiting, "the send left no run");
 
-    system.stop(&actor);
+    // `ActorSystem::stop` on a top-level actor goes through `/user`'s
+    // `StopChild` (`ActorSystem.scala:970-979`), so this rule is reached
+    // through the executor's own stop, which is what the guardians and
+    // `ActorContext::stop` use.
+    Executor::lend(system.executor_for_test(), |executor| executor.stop(&actor));
 
     // The `Terminate` joins the run that waits (Pekko's `systemDispatch`
     // finds the mailbox scheduled): that run handles it before the message,
@@ -2382,6 +2386,7 @@ mod stage4a {
   use crate::kernel::actor_system::ActorSystem;
   use crate::kernel::dispatch::SystemMessage;
   use crate::kernel::event::EventClass;
+  use crate::kernel::executor::Executor;
   use crate::kernel::message::Message;
   use crate::kernel::supervision::Directive;
   use crate::kernel::supervision::RestartLimit;
@@ -2792,7 +2797,10 @@ mod stage4a {
     actor.tell("hello", actor.clone());
     system.run_until_idle();
 
-    assert_eq!(entries(&log), ["a:pre_start", "a:post_stop"]);
+    // The stop of a top-level actor is a `StopChild` on `/user`'s queue
+    // (`ActorSystem.scala:970-979`), so the message that follows it reaches
+    // the actor before the guardian stops it, and the start still comes first.
+    assert_eq!(entries(&log), ["a:pre_start", "a:hello", "a:post_stop"]);
     assert!(system.is_actor_terminated(&actor));
   }
 
@@ -2830,7 +2838,10 @@ mod stage4a {
     );
     system.run_until_idle();
 
+    // The guardian takes the `StopChild` first (`ActorSystem.scala:970-979`),
+    // so the message below lands while the parent is already stopping.
     system.stop(&parent);
+    system.run_one();
     parent.tell("during", parent.clone());
     system.run_until_idle();
 
@@ -5126,8 +5137,13 @@ mod stage4a {
     log.lock().unwrap().clear();
     let reports = all_dead_letters_of(&mut system);
 
-    system.stop(&q);
-    system.stop(&q);
+    // `system.stop` on the top-level `q` would reach it through `/user`'s
+    // `StopChild` (`ActorSystem.scala:970-979`), and the moment that arrives
+    // is a scheduling matter. The rule under test is the one `stop` applies,
+    // which the guardians and `ActorContext::stop` call, so it is reached
+    // here directly.
+    Executor::lend(system.executor_for_test(), |executor| executor.stop(&q));
+    Executor::lend(system.executor_for_test(), |executor| executor.stop(&q));
     system.run_until_idle();
 
     assert_eq!(entries(&log), ["kk:post_stop", "k:post_stop", "q:post_stop"]);

@@ -31,6 +31,7 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
@@ -292,7 +293,21 @@ fn full_bounded_mailbox_still_accepts_stop_system_message_and_cleans_up() {
   let mut system = system_with_settings(settings);
   let dead_letters = subscribe_dead_letters(&mut system);
   let received = Arc::new(Mutex::new(Vec::new()));
-  let target = system.actor_of(recording_props(&received).with_dispatcher("bounded-d"));
+  // `system.stop` on a top-level actor goes through `/user`'s `StopChild`
+  // (`ActorSystem.scala:970-979`), so the queued messages would run before the
+  // stop. Spawn the target under a top-level parent so the stop is the direct
+  // `Terminate` of an inner actor (`:977`), which is the mailbox rule here.
+  let parent = system.actor_of(Props::empty());
+  let target = system
+    .downgrade()
+    .try_spawn_child(
+      &parent,
+      recording_props(&received).with_dispatcher("bounded-d"),
+      Some("bounded-d"),
+      SupervisorStrategy::default_strategy(),
+    )
+    .expect("the bounded target is spawned under the parent");
+  system.run_until_idle();
   let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
 
   target.tell("m1", sender.clone());

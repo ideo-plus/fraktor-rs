@@ -661,7 +661,14 @@ fn stopping_a_parent_stops_its_child_first_and_tells_the_child_watcher() {
     }
   });
 
+  // The stop of a top-level actor goes to `/user` as a `StopChild`, so the
+  // guardian has to take it before the parent gets its `Terminate`
+  // (`ActorSystem.scala:970-979`). The actors start first, then one step
+  // carries the guardian's message, so a message sent after it reaches the
+  // child while the parent's stop is already on its way.
+  system.run_until_idle();
   system.stop(&parent);
+  system.run_one();
   child.tell("late", parent.clone());
   system.run_until_idle();
 

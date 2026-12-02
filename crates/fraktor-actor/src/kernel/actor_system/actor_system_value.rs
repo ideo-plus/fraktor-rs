@@ -505,10 +505,15 @@ impl ActorSystem {
   /// Asks `target` to stop. Its watchers are told once it has stopped.
   ///
   /// Mirrors `org.apache.pekko.actor.ActorSystem.stop`, which is
-  /// asynchronous: the target gets a `Terminate` and stops in its own run,
-  /// so the stop takes effect once the dispatcher has run it.
+  /// asynchronous: the target stops in its own run, so the stop takes effect
+  /// once the dispatcher has run it. A top-level child (`/user/*` or
+  /// `/system/*`) is stopped by its guardian, which takes a `StopChild` as an
+  /// ordinary message (`ActorSystem.scala:970-979`), so the message the child
+  /// already holds runs first and a guardian that has stopped reports the
+  /// stop as a `DeadLetter`. Every other target gets `Terminate` directly, and
+  /// a `/system/<name>` function reference closes at once.
   pub fn stop(&mut self, target: &ActorRef) {
-    Executor::lend(&self.executor, |executor| executor.stop(target));
+    Executor::lend(&self.executor, |executor| executor.stop_from_system(target));
   }
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.

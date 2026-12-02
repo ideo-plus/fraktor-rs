@@ -31,6 +31,7 @@ use fraktor_actor::{
     event::EventClass,
     message::Message,
     setup::ActorSystemSetup,
+    supervision::SupervisorStrategy,
   },
 };
 
@@ -195,9 +196,22 @@ fn builtin_logger_queue_flushes_matching_log_events_on_stop_without_dead_letters
   });
   system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
 
+  let parent = system.actor_of(Props::empty());
+  // `system.stop` on a top-level actor goes through `/user`'s `StopChild`
+  // (`ActorSystem.scala:970-979`), so the logger queue would deliver its
+  // messages before the stop. Spawn it under a top-level parent so the stop is
+  // the direct `Terminate` of an inner actor (`:977`) and the queue's
+  // `cleanUp` still runs with the messages queued.
   let logger = system
-    .actor_of_named(Props::empty().with_mailbox("pekko.actor.mailbox.logger-queue"), "logger")
+    .downgrade()
+    .try_spawn_child(
+      &parent,
+      Props::empty().with_mailbox("pekko.actor.mailbox.logger-queue"),
+      Some("logger"),
+      SupervisorStrategy::default_strategy(),
+    )
     .expect("logger-queue must be accepted");
+  system.run_until_idle();
   logger.tell(Error::new(String::from("src"), 0, "err"), logger.clone());
   logger.tell("non-log", logger.clone());
   logger.tell(Warning::new(String::from("src"), 0, "warn"), logger.clone());

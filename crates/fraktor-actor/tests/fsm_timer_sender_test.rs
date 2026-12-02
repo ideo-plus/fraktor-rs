@@ -55,6 +55,7 @@ use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_actor::kernel::Clock;
 
 const SPEC_SYSTEM_NAME: &str = "FsmTimerSenderTest";
@@ -128,6 +129,23 @@ impl World {
     F: Fn() -> Fsm<u8, u32> + Send + Sync + 'static,
   {
     let machine = self.system.actor_of(Props::new(factory));
+    self.system.run_until_idle();
+    machine
+  }
+
+  /// Spawns the machine under a top-level parent, so a stop of it is the
+  /// direct `Terminate` of an inner actor (`ActorSystem.scala:977`) and
+  /// reaches the mailbox before the mark that waits there.
+  fn spawn_child<F>(&mut self, factory: F) -> ActorRef
+  where
+    F: Fn() -> Fsm<u8, u32> + Send + Sync + 'static,
+  {
+    let parent = self.system.actor_of(Props::empty());
+    let machine = self
+      .system
+      .downgrade()
+      .try_spawn_child(&parent, Props::new(factory), None, SupervisorStrategy::default_strategy())
+      .expect("the machine is spawned under the parent");
     self.system.run_until_idle();
     machine
   }
@@ -488,7 +506,7 @@ fn dead_letter_of_the_queued_mark(world: &mut World, machine: &ActorRef) -> Dead
 fn a_named_mark_queued_at_the_stop_is_a_dead_letter_from_the_dead_letters() {
   let mut world = World::new();
   let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
-  let machine = world.spawn(move || reporting_machine(reporter.clone(), Duration::ZERO));
+  let machine = world.spawn_child(move || reporting_machine(reporter.clone(), Duration::ZERO));
 
   let letter = dead_letter_of_the_queued_mark(&mut world, &machine);
 
@@ -501,7 +519,7 @@ fn a_named_mark_queued_at_the_stop_is_a_dead_letter_from_the_dead_letters() {
 fn a_state_timeout_mark_queued_at_the_stop_is_a_dead_letter_from_the_machine() {
   let mut world = World::new();
   let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
-  let machine = world.spawn(move || state_timeout_machine(reporter.clone(), Duration::ZERO));
+  let machine = world.spawn_child(move || state_timeout_machine(reporter.clone(), Duration::ZERO));
 
   let letter = dead_letter_of_the_queued_mark(&mut world, &machine);
 
@@ -634,7 +652,7 @@ fn assert_distinct_named_and_state_dead_letters(world: &World, machine: &ActorRe
 fn queued_named_and_state_timeout_marks_keep_distinct_dead_letter_senders_on_stop() {
   let mut world = World::new();
   let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
-  let machine = world.spawn(move || named_and_state_timeout_machine(reporter.clone(), Duration::ZERO));
+  let machine = world.spawn_child(move || named_and_state_timeout_machine(reporter.clone(), Duration::ZERO));
 
   machine.tell(Start, world.requester.clone());
   assert!(world.system.run_one(), "the start was not delivered");
@@ -678,7 +696,7 @@ fn delayed_marks_firing_while_waiting_for_child_stop_keep_distinct_dead_letter_s
 fn assert_repeating_named_mark_dead_letter_sender(mode: RepeatingMode) {
   let mut world = World::new();
   let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
-  let machine = world.spawn(move || repeating_timer_machine(reporter.clone(), DELAY, mode));
+  let machine = world.spawn_child(move || repeating_timer_machine(reporter.clone(), DELAY, mode));
 
   world.request(&machine, Start);
   assert!(reports.lock().unwrap().is_empty(), "the repeating timer fired before its deadline");
