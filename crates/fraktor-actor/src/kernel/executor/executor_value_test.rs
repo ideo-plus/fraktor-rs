@@ -7329,6 +7329,52 @@ mod stage4c2_tests {
     assert!(executor.actor_tree().child_of(&parent.path(), "orphan").is_none());
   }
 
+  #[test]
+  fn relative_path_group_router_releases_endpoint_and_mailbox_after_stop() {
+    use crate::kernel::actor::deploy::GroupKind;
+    use crate::kernel::actor::GroupRouterConfig;
+
+    let mut system = ActorSystem::new("RelativeGroupCycleRelease", Arc::new(ChannelBoundary::new()));
+    let received = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let _worker = system
+      .actor_of_named(
+        Props::new({
+          let received = Arc::clone(&received);
+          move || {
+            let received = Arc::clone(&received);
+            FnActor(move |_ctx: &mut ActorContext<'_>, message: Message| {
+              if let Some(&text) = message.downcast_ref::<&'static str>() {
+                received.lock().unwrap().push(text);
+              }
+            })
+          }
+        }),
+        "w1",
+      )
+      .expect("worker spawns");
+
+    let router = system.actor_of(Props::empty().with_group_router(GroupRouterConfig {
+      kind: GroupKind::RoundRobin,
+      paths: vec!["../w1".into()],
+      router_dispatcher: None,
+    }));
+    let weak_mailbox = router.mailbox_weak();
+
+    let dead_letters = system.dead_letters();
+    router.tell("while-running", dead_letters.clone());
+    system.run_until_idle();
+    assert_eq!(received.lock().unwrap().as_slice(), &["while-running"]);
+
+    router.tell(PoisonPill, dead_letters);
+    system.run_until_idle();
+    drop(router);
+
+    assert!(
+      weak_mailbox.upgrade().is_none(),
+      "stopped relative-path group router must break the RoutedEndpoint -> routees -> anchor cycle"
+    );
+  }
+
   struct FnActor<F>(F);
 
   impl<F: FnMut(&mut ActorContext<'_>, Message) + Send + 'static> Actor for FnActor<F> {

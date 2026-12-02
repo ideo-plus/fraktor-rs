@@ -618,6 +618,12 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
     context.unhandled(message);
   }
 
+  fn post_stop(&mut self) {
+    if let Some(routed) = &self.routed {
+      routed.set_routees(Vec::new());
+    }
+  }
+
   fn pre_restart(
     &mut self,
     _context: &mut ActorContext<'_>,
@@ -4177,6 +4183,7 @@ impl SharedTables {
     let target = cell.self_ref();
     let sender = cell.failed_sender();
     self.run_post_stop(cell, sender);
+    target.clear_routed_routees();
     self.stop_function_refs_of(&target);
     self.queued_to_dead_letters(cell);
     let parent_notified_via_dwn = match cell.parent() {

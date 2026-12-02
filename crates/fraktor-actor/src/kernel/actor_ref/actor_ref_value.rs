@@ -348,6 +348,15 @@ impl ActorRef {
     }
   }
 
+  /// Clears the routee table when this handle wraps a routed endpoint,
+  /// breaking any `RoutedEndpoint -> routees -> ActorSelection -> anchor`
+  /// strong reference cycle upon termination.
+  pub(crate) fn clear_routed_routees(&self) {
+    if let Endpoint::Routed(routed) = &self.endpoint {
+      routed.set_routees(alloc::vec::Vec::new());
+    }
+  }
+
   pub(crate) fn is_detached(&self) -> bool {
     self.detached
   }
