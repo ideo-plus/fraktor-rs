@@ -450,7 +450,7 @@ fn r5_escalate_preserves_initialization_killed_and_post_restart_failure_kinds() 
     let parent =
       spawn_child_under(&mut system, &grandparent, "parent-init", supervisor_props("parent", parent_strategy, &log));
     let init_log = Arc::clone(&log);
-    let _child = spawn_child_under(
+    let child = spawn_child_under(
       &mut system,
       &parent,
       "failing-init",
@@ -462,6 +462,11 @@ fn r5_escalate_preserves_initialization_killed_and_post_restart_failure_kinds() 
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].source, parent.path().to_string());
     assert_eq!(errors[0].cause_name.as_deref(), Some("ActorInitializationException"));
+    assert_eq!(
+      errors[0].cause_message,
+      Some(format!("{}: exception during creation, root cause message: [init-boom]", child.path()))
+    );
+    assert_eq!(errors[0].cause_type_id, Some(core::any::TypeId::of::<&str>()));
     system.terminate();
   }
 
@@ -566,6 +571,29 @@ fn r6_user_guardian_escalate_publishes_two_errors_with_child_cause_and_terminate
   assert_eq!(errors[1].cause_name.as_deref(), Some(core::any::type_name::<String>()));
   assert_eq!(errors[1].message, "boom");
   assert!(errors.iter().all(|error| error.cause_type_id == Some(core::any::TypeId::of::<String>())));
+}
+
+#[test]
+fn user_guardian_escalation_keeps_the_initialization_failure_origin() {
+  let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(|| {
+    SupervisorStrategy::one_for_one(3).with_decider(|_, _| Directive::Escalate)
+  }));
+  let (mut system, sink) = system_with_sink(setup);
+  let log = new_log();
+  let child =
+    system.actor_of_named(Props::new(move || FailingStartLeaf { log: Arc::clone(&log) }), "failing-start").unwrap();
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  let errors = sink.snapshot();
+  assert_eq!(errors.len(), 2, "the child's failure must not be published before Escalate: {errors:?}");
+  assert_eq!(errors[1].source, user_path());
+  assert_eq!(errors[1].cause_name.as_deref(), Some("ActorInitializationException"));
+  assert_eq!(
+    errors[1].cause_message,
+    Some(format!("{}: exception during creation, root cause message: [init-boom]", child.path()))
+  );
+  assert!(errors.iter().all(|error| error.cause_type_id == Some(core::any::TypeId::of::<&str>())));
 }
 
 // R6 (PostRestart): `/user` guardian escalating a `FailureKind::PostRestart`
