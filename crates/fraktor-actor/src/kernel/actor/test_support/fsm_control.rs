@@ -24,6 +24,7 @@ use portable_atomic::Ordering;
 use spin::Mutex;
 
 use crate::kernel::actor::test_support::FsmTimerKind;
+use crate::kernel::actor::FsmStopReason;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
@@ -129,6 +130,8 @@ pub(crate) enum SyncSetStateReply {
   Unprocessed,
   Processed(Option<Duration>),
   Failed(String),
+  /// The request carried a stop reason and the machine carried it out.
+  Stopped,
 }
 
 /// One synchronous `set_state` request, carried to the machine by a
@@ -139,5 +142,6 @@ pub(crate) struct SyncSetState<S, D> {
   pub(crate) state: Option<S>,
   pub(crate) data: Option<Arc<Mutex<Option<D>>>>,
   pub(crate) timeout: Option<Duration>,
+  pub(crate) stop_reason: Option<FsmStopReason>,
   pub(crate) reply: Arc<Mutex<SyncSetStateReply>>,
 }

@@ -19,6 +19,7 @@
 use alloc::boxed::Box;
 
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::FsmStopReason;
 use crate::kernel::actor::FsmTimeout;
 use crate::kernel::actor::FsmView;
 use crate::kernel::message::Message;
@@ -31,9 +32,15 @@ pub(crate) type UnhandledFunction<S, D> =
 /// machine applies it.
 /// The pieces [`FsmState::into_parts`] hands back: the target state,
 /// the replacement data, the replies, the per-transition timeout
-/// override, and the `whenUnhandled` change.
-pub(crate) type FsmStateParts<S, D> =
-  (Option<S>, Option<D>, alloc::vec::Vec<Message>, Option<FsmTimeout>, Option<UnhandledChange<S, D>>);
+/// override, the stop reason, and the `whenUnhandled` change.
+pub(crate) type FsmStateParts<S, D> = (
+  Option<S>,
+  Option<D>,
+  alloc::vec::Vec<Message>,
+  Option<FsmTimeout>,
+  Option<FsmStopReason>,
+  Option<UnhandledChange<S, D>>,
+);
 
 pub(crate) enum UnhandledChange<S, D> {
   /// Replace the unhandled function.
@@ -55,6 +62,7 @@ pub struct FsmState<S, D> {
   data: Option<D>,
   replies: alloc::vec::Vec<Message>,
   timeout: Option<FsmTimeout>,
+  stop_reason: Option<FsmStopReason>,
   unhandled: Option<UnhandledChange<S, D>>,
 }
 
@@ -64,7 +72,14 @@ impl<S, D> FsmState<S, D> {
   ///
   /// Mirrors `FSM.goto(nextStateName)`, whose state notifies the handlers.
   pub fn goto(state: S) -> Self {
-    Self { target: Some(state), data: None, replies: alloc::vec::Vec::new(), timeout: None, unhandled: None }
+    Self {
+      target: Some(state),
+      data: None,
+      replies: alloc::vec::Vec::new(),
+      timeout: None,
+      stop_reason: None,
+      unhandled: None,
+    }
   }
 
   /// Keeps the current state without telling the transition handlers.
@@ -72,7 +87,50 @@ impl<S, D> FsmState<S, D> {
   /// Mirrors `FSM.stay()`, which is `goto(stateName)` with the notification
   /// switched off.
   pub fn stay() -> Self {
-    Self { target: None, data: None, replies: alloc::vec::Vec::new(), timeout: None, unhandled: None }
+    Self {
+      target: None,
+      data: None,
+      replies: alloc::vec::Vec::new(),
+      timeout: None,
+      stop_reason: None,
+      unhandled: None,
+    }
+  }
+
+  /// Stops the machine with `Normal` as the reason, keeping the current
+  /// state and data.
+  ///
+  /// Mirrors `FSM.stop()`, which is `stop(Normal)`. The move does not go
+  /// through the transition handlers or the listeners: the replies recorded
+  /// with [`replying`](Self::replying) are sent, the machine records the
+  /// reason, ends its timers, and asks its actor to stop.
+  pub fn stop() -> Self {
+    Self::stop_with_reason(FsmStopReason::Normal)
+  }
+
+  /// Stops the machine with `reason`, keeping the current state and data.
+  ///
+  /// Mirrors `FSM.stop(reason)`, which is `stop(reason, stateData)`.
+  pub fn stop_with_reason(reason: FsmStopReason) -> Self {
+    Self::stay().with_stop_reason(reason)
+  }
+
+  /// Stops the machine with `reason` and replaces the data it keeps.
+  ///
+  /// Mirrors `FSM.stop(reason, stateData)`, which is
+  /// `stay().using(stateData).withStopReason(reason)`.
+  pub fn stop_with_reason_and_data(reason: FsmStopReason, data: D) -> Self {
+    Self::stop_with_reason(reason).using(data)
+  }
+
+  /// Records why the machine stops when it applies this state.
+  ///
+  /// Mirrors `FSM.State.withStopReason`, which is `private[pekko]` in the
+  /// original and stays non-public here for the same reason: the three
+  /// `stop` constructors are the ways a state asks for a stop.
+  pub(crate) fn with_stop_reason(mut self, reason: FsmStopReason) -> Self {
+    self.stop_reason = Some(reason);
+    self
   }
 
   /// Replaces the data the machine keeps in the next state.
@@ -143,6 +201,6 @@ impl<S, D> FsmState<S, D> {
   }
 
   pub(crate) fn into_parts(self) -> FsmStateParts<S, D> {
-    (self.target, self.data, self.replies, self.timeout, self.unhandled)
+    (self.target, self.data, self.replies, self.timeout, self.stop_reason, self.unhandled)
   }
 }

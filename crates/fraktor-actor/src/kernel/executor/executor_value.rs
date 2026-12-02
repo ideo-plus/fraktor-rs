@@ -3823,12 +3823,21 @@ impl SharedTables {
     if let SyncSetStateReply::Failed(message) = reply.lock().clone() {
       return Err(message);
     }
+    // A stop this request asked for is not the frame's failure: the
+    // machine carried the call out and the caller learns the stop only
+    // from later calls, as Pekko's `setState(stopReason = Some(_))`
+    // returns normally. This check stands before the frame's own stop
+    // report below for that reason.
+    if matches!(reply.lock().clone(), SyncSetStateReply::Stopped) {
+      return Ok(None);
+    }
     if frame_stopped || self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
       return Err(String::from("underlying actor is terminated"));
     }
     match reply.lock().clone() {
       | SyncSetStateReply::Processed(over) => Ok(over),
       | SyncSetStateReply::Failed(message) => Err(message),
+      | SyncSetStateReply::Stopped => Ok(None),
       | SyncSetStateReply::Unprocessed => Err(String::from("the machine did not carry out the synchronous set_state")),
     }
   }
