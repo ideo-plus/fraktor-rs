@@ -45,6 +45,7 @@ pub struct Props {
   dispatcher: Option<Arc<str>>,
   mailbox: Option<Arc<str>>,
   router: Option<crate::kernel::actor::RouterConfig>,
+  group_router: Option<crate::kernel::actor::GroupRouterConfig>,
 }
 
 /// The actor that [`Props::empty`] builds.
@@ -91,7 +92,13 @@ impl Props {
     F: Fn() -> A + Send + Sync + 'static,
     A: Actor + 'static,
   {
-    Self { factory: Arc::new(move || Box::new(factory())), dispatcher: None, mailbox: None, router: None }
+    Self {
+      factory: Arc::new(move || Box::new(factory())),
+      dispatcher: None,
+      mailbox: None,
+      router: None,
+      group_router: None,
+    }
   }
 
   /// Records the name of the dispatcher the actor should run on.
@@ -150,6 +157,7 @@ impl Props {
   /// issue #269 (<https://github.com/j5ik2o/fraktor-ng-rs/issues/269>).
   pub fn with_router(mut self, router: crate::kernel::actor::RouterConfig) -> Self {
     self.router = Some(router);
+    self.group_router = None;
     self
   }
 
@@ -161,6 +169,21 @@ impl Props {
     self.router.as_ref()
   }
 
+  /// Records the group router this recipe's actor heads, clearing any pool
+  /// router configuration previously set on this recipe.
+  ///
+  /// Mirrors `Props.withRouter(group)`.
+  pub fn with_group_router(mut self, router: crate::kernel::actor::GroupRouterConfig) -> Self {
+    self.group_router = Some(router);
+    self.router = None;
+    self
+  }
+
+  /// Returns the group router the recipe records, when one was set.
+  pub fn group_router(&self) -> Option<&crate::kernel::actor::GroupRouterConfig> {
+    self.group_router.as_ref()
+  }
+
   /// Returns a copy of this recipe with any router configuration removed, for
   /// spawning individual routees under a router head.
   pub(crate) fn without_router(&self) -> Self {
@@ -169,6 +192,7 @@ impl Props {
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
       router: None,
+      group_router: None,
     }
   }
 
@@ -184,6 +208,7 @@ impl Clone for Props {
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
       router: self.router.clone(),
+      group_router: self.group_router.clone(),
     }
   }
 }

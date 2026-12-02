@@ -30,6 +30,10 @@ use crate::kernel::dispatch::Mailbox;
 use crate::kernel::executor::ActorCell;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+use crate::kernel::routing::AddRoutee;
+use crate::kernel::routing::AdjustPoolSize;
+use crate::kernel::routing::GetRoutees;
+use crate::kernel::routing::RemoveRoutee;
 use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
 use crate::kernel::sync::Arc;
@@ -40,14 +44,19 @@ use crate::kernel::sync::Arc;
 /// Mirrors Pekko v2.0.0 `RouterConfig.isManagementMessage`: only
 /// `AutoReceivedMessage` (`PoisonPill`, `Kill`, `Identify`, `Terminated`,
 /// `AddressTerminated`, `ActorSelectionMessage`) and router management messages
-/// are delivered to the head. `ReceiveTimeout` and `NotInfluenceReceiveTimeout`
-/// are not `AutoReceivedMessage` and therefore route to routees.
+/// (`GetRoutees`, `AddRoutee`, `RemoveRoutee`, `AdjustPoolSize`) are delivered
+/// to the head. `ReceiveTimeout` and `NotInfluenceReceiveTimeout` are not
+/// `AutoReceivedMessage` and therefore route to routees.
 fn is_management_message(message: &Message) -> bool {
   message.is::<PoisonPill>()
     || message.is::<Kill>()
     || message.is::<Identify>()
     || message.is::<Terminated>()
     || message.is::<ActorSelectionMessage>()
+    || message.is::<GetRoutees>()
+    || message.is::<AddRoutee>()
+    || message.is::<RemoveRoutee>()
+    || message.is::<AdjustPoolSize>()
 }
 
 /// Endpoint of a routed actor handle that bypasses the head mailbox for normal
@@ -72,13 +81,34 @@ impl RoutedEndpoint {
     &self.head_mailbox
   }
 
+  /// Returns a snapshot of the router's current routees.
+  pub(crate) fn routees(&self) -> Vec<Routee> {
+    let guard = self.router.lock();
+    guard.routees().to_vec()
+  }
+
   /// Replaces the router's routees with `routees`.
   pub(crate) fn set_routees(&self, routees: Vec<Routee>) {
     let mut guard = self.router.lock();
     *guard = guard.with_routees(routees);
   }
 
-  /// Removes `routee` from the router and returns whether no routees remain.
+  /// Appends `routee` to the router without deduplication.
+  pub(crate) fn add_routee(&self, routee: Routee) {
+    let mut guard = self.router.lock();
+    *guard = guard.add_routee(routee);
+  }
+
+  /// Appends all `routees` to the router without deduplication.
+  pub(crate) fn add_routees(&self, routees: Vec<Routee>) {
+    let mut guard = self.router.lock();
+    let mut combined = guard.routees().to_vec();
+    combined.extend(routees);
+    *guard = guard.with_routees(combined);
+  }
+
+  /// Removes all entries equal to `routee` from the router and returns whether
+  /// no routees remain.
   pub(crate) fn remove_routee(&self, routee: &Routee) -> bool {
     let mut guard = self.router.lock();
     let updated = guard.remove_routee(routee);
