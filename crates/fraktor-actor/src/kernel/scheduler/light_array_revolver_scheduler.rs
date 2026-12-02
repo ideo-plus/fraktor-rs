@@ -30,6 +30,7 @@ use super::{
   TaskHolder, TickOutcome,
 };
 use crate::kernel::actor::{check_max_delay, SchedulerSettings};
+use crate::kernel::executor::ShardBoundary;
 use crate::kernel::supervision::{FailureCatcher, RunOutcome};
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::Clock;
@@ -40,9 +41,68 @@ mod tests;
 
 const SHUTDOWN_MESSAGE: &str = "cannot enqueue after timer shutdown";
 
+#[derive(Clone, Copy)]
+struct ClockCorrection(i64);
+
+impl ClockCorrection {
+  const ZERO: Self = Self(0);
+
+  fn between(previous_now: Duration, installed_now: Duration) -> Self {
+    Self((previous_now.as_nanos() as i64).wrapping_sub(installed_now.as_nanos() as i64))
+  }
+
+  fn compose(self, shift: Self) -> Self {
+    Self(self.0.wrapping_add(shift.0))
+  }
+
+  fn apply(self, now: Duration) -> i64 {
+    (now.as_nanos() as i64).wrapping_add(self.0)
+  }
+}
+
+#[derive(Clone)]
+struct InstalledClock {
+  clock: Arc<dyn Clock>,
+  correction: ClockCorrection,
+}
+
+#[derive(Clone)]
+enum SchedulerClock {
+  Standalone(Arc<dyn Clock>),
+  System { boundary: Arc<dyn ShardBoundary>, installed: Arc<Mutex<Option<InstalledClock>>> },
+}
+
+impl SchedulerClock {
+  fn sample(&self) -> (Duration, ClockCorrection) {
+    match self {
+      | Self::Standalone(clock) => (clock.monotonic(), ClockCorrection::ZERO),
+      | Self::System { boundary, installed } => {
+        let sample = installed.lock().clone();
+        match sample {
+          | Some(sample) => (sample.clock.monotonic(), sample.correction),
+          | None => (boundary.monotonic_time().unwrap_or(Duration::ZERO), ClockCorrection::ZERO),
+        }
+      },
+    }
+  }
+
+  fn replace(&self, clock: Arc<dyn Clock>, previous_now: Duration, installed_now: Duration) {
+    let Self::System { installed, .. } = self else {
+      unreachable!("only an actor system replaces its scheduler clock");
+    };
+    let shift = ClockCorrection::between(previous_now, installed_now);
+    let old = {
+      let mut installed = installed.lock();
+      let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
+      installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
+    };
+    drop(old);
+  }
+}
+
 struct SchedulerInner {
   tick_duration: Duration,
-  clock: Arc<dyn Clock>,
+  clock: SchedulerClock,
   failure_catcher: Mutex<Option<Arc<dyn FailureCatcher>>>,
   stopped: AtomicBool,
   queue: Mutex<VecDeque<Arc<TaskHolder>>>,
@@ -52,7 +112,7 @@ struct SchedulerInner {
 impl SchedulerInner {
   fn new(
     settings: SchedulerSettings,
-    clock: Arc<dyn Clock>,
+    clock: SchedulerClock,
     start_tick: i32,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     lazy_start: bool,
@@ -60,7 +120,7 @@ impl SchedulerInner {
     let tick_duration = settings.tick_duration();
     let tick_nanos = i64::try_from(tick_duration.as_nanos()).expect("tick_duration fits in i64 nanos");
     let wheel_size = settings.ticks_per_wheel() as usize;
-    let start_nanos = if lazy_start { None } else { Some(clock.monotonic().as_nanos() as i64) };
+    let start_nanos = if lazy_start { None } else { Some(clock.sample().0.as_nanos() as i64) };
     Self {
       tick_duration,
       clock,
@@ -86,7 +146,12 @@ impl SchedulerInner {
   }
 
   fn clock_nanos(&self) -> i64 {
-    self.clock.monotonic().as_nanos() as i64
+    self.clock.sample().0.as_nanos() as i64
+  }
+
+  fn fixed_rate_clock_nanos(&self) -> i64 {
+    let (now, correction) = self.clock.sample();
+    correction.apply(now)
   }
 
   fn is_closed(&self) -> bool {
@@ -294,7 +359,7 @@ impl SchedulerTask for FixedRateTask {
     let prev_expected = self.next_run_nanos.fetch_add(self.interval_nanos, Ordering::AcqRel);
     if !aborted && !self.handle.is_cancelled() {
       if let Some(scheduler) = self.scheduler.upgrade() {
-        let drift_nanos = scheduler.clock_nanos().wrapping_sub(prev_expected);
+        let drift_nanos = scheduler.fixed_rate_clock_nanos().wrapping_sub(prev_expected);
         let next_delay_nanos = self.interval_nanos.saturating_sub(drift_nanos).max(1) as u64;
         let next_task: Arc<dyn SchedulerTask> = Arc::new(self.clone());
         if let Ok(next_cancellable) =
@@ -330,7 +395,7 @@ impl LightArrayRevolverScheduler {
   /// Creates a new revolving-wheel scheduler configured by `settings` and timed
   /// by `clock`.
   pub fn new(settings: SchedulerSettings, clock: Arc<dyn Clock>) -> Self {
-    Self { inner: Arc::new(SchedulerInner::new(settings, clock, 0, None, false)) }
+    Self { inner: Arc::new(SchedulerInner::new(settings, SchedulerClock::Standalone(clock), 0, None, false)) }
   }
 
   /// Creates a new revolving-wheel scheduler with an optional [`FailureCatcher`]
@@ -339,9 +404,10 @@ impl LightArrayRevolverScheduler {
   /// construction.
   pub(crate) fn new_with_catcher(
     settings: SchedulerSettings,
-    clock: Arc<dyn Clock>,
+    boundary: Arc<dyn ShardBoundary>,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
   ) -> Self {
+    let clock = SchedulerClock::System { boundary, installed: Arc::new(Mutex::new(None)) };
     Self { inner: Arc::new(SchedulerInner::new(settings, clock, 0, failure_catcher, true)) }
   }
 
@@ -350,8 +416,9 @@ impl LightArrayRevolverScheduler {
     self.inner.set_failure_catcher(catcher);
   }
 
-  /// Rebases the wheel origin when the system installs a new monotonic clock.
-  pub(crate) fn rebase_clock(&self, previous_now: Duration, installed_now: Duration) {
+  /// Installs the system clock and preserves its wheel and fixed-rate time bases.
+  pub(crate) fn replace_clock(&self, clock: Arc<dyn Clock>, previous_now: Duration, installed_now: Duration) {
+    self.inner.clock.replace(clock, previous_now, installed_now);
     self.inner.rebase_clock(previous_now, installed_now);
   }
 
@@ -360,6 +427,7 @@ impl LightArrayRevolverScheduler {
   #[cfg(any(test, feature = "test-support"))]
   #[doc(hidden)]
   pub fn with_start_tick(settings: SchedulerSettings, clock: Arc<dyn Clock>, start_tick: i32) -> Self {
+    let clock = SchedulerClock::Standalone(clock);
     Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, None, false)) }
   }
 
@@ -373,7 +441,7 @@ impl LightArrayRevolverScheduler {
       (wheel.wheel_size() as u32, wheel.current_tick())
     };
     let settings = SchedulerSettings::new(self.inner.tick_duration).with_ticks_per_wheel(wheel_size);
-    let clock = Arc::clone(&self.inner.clock);
+    let clock = self.inner.clock.clone();
     Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, Some(catcher), false)) }
   }
 
@@ -465,7 +533,7 @@ impl Scheduler for LightArrayRevolverScheduler {
     check_max_delay(self.inner.tick_duration, rounded_interval).map_err(ScheduleError::DelayTooLong)?;
 
     let interval_nanos = i64::try_from(interval.as_nanos()).unwrap_or(i64::MAX);
-    let initial_run_nanos = self.inner.clock_nanos().wrapping_add(initial_delay.as_nanos() as i64);
+    let initial_run_nanos = self.inner.fixed_rate_clock_nanos().wrapping_add(initial_delay.as_nanos() as i64);
     let next_run_nanos = Arc::new(AtomicI64::new(initial_run_nanos));
 
     let handle = Arc::new(AtomicCancellable::new(Arc::new(NotCancellable::new())));

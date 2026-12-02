@@ -1031,21 +1031,6 @@ impl ExecutorState {
 
 /// Thread-safe shared tables of one actor system, lent by shared reference to
 /// [`ActorContext`] and [`MailboxCell`] so an actor run does not hold `&mut Executor`.
-struct SystemSchedulerClock {
-  installed: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
-  boundary: Arc<dyn ShardBoundary>,
-}
-
-impl Clock for SystemSchedulerClock {
-  fn monotonic(&self) -> Duration {
-    let clock = self.installed.lock().clone();
-    match clock {
-      | Some(clock) => clock.monotonic(),
-      | None => self.boundary.monotonic_time().unwrap_or(Duration::ZERO),
-    }
-  }
-}
-
 pub(crate) struct SharedTables {
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
@@ -1056,7 +1041,6 @@ pub(crate) struct SharedTables {
   control_messages: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
-  scheduler_clock_slot: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
   scheduler: Arc<LightArrayRevolverScheduler>,
   default_task_executor: Arc<dyn TaskExecutor>,
   not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
@@ -1199,12 +1183,9 @@ impl Executor {
     let termination = TerminationFuture::new(key);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
-    let scheduler_clock_slot = Arc::new(spin::Mutex::new(None));
-    let scheduler_clock: Arc<dyn Clock> =
-      Arc::new(SystemSchedulerClock { installed: Arc::clone(&scheduler_clock_slot), boundary: Arc::clone(&boundary) });
     let scheduler = Arc::new(LightArrayRevolverScheduler::new_with_catcher(
       scheduler_settings,
-      scheduler_clock,
+      Arc::clone(&boundary),
       failure_catcher.clone(),
     ));
     let default_task_executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
@@ -1287,7 +1268,6 @@ impl Executor {
       control_messages: Arc::new(spin::Mutex::new(BTreeSet::new())),
       dead_letters,
       dead_letters_shared,
-      scheduler_clock_slot,
       scheduler,
       default_task_executor,
       not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
@@ -1992,8 +1972,7 @@ impl SharedTables {
   pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
     let previous_now = self.now_opt();
     let installed_now = clock.monotonic();
-    *self.scheduler_clock_slot.lock() = Some(Arc::clone(&clock));
-    self.scheduler.rebase_clock(previous_now.unwrap_or(Duration::ZERO), installed_now);
+    self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
       let mut dropped = Vec::new();

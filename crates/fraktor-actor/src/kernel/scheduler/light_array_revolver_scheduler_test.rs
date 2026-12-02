@@ -22,6 +22,7 @@ use core::time::Duration;
 use portable_atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
+use super::ClockCorrection;
 use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
 use crate::kernel::actor_system::ActorSystem;
@@ -32,6 +33,19 @@ use crate::kernel::scheduler::{
 use crate::kernel::supervision::{FailureCatcher, RunOutcome};
 use crate::kernel::sync::Arc;
 use crate::kernel::Clock;
+
+#[test]
+fn clock_correction_preserves_wrapped_time_across_replacements() {
+  let last_positive = Duration::from_nanos(i64::MAX as u64);
+  let one_nanosecond = Duration::from_nanos(1);
+  let first = ClockCorrection::ZERO.compose(ClockCorrection::between(last_positive, Duration::ZERO));
+  assert_eq!(first.apply(Duration::ZERO), i64::MAX);
+  assert_eq!(first.apply(one_nanosecond), i64::MIN);
+
+  let second = first.compose(ClockCorrection::between(one_nanosecond, Duration::ZERO));
+  assert_eq!(second.apply(Duration::ZERO), i64::MIN);
+  assert_eq!(second.apply(one_nanosecond), i64::MIN + 1);
+}
 
 struct ManualClock {
   nanos: AtomicU64,
