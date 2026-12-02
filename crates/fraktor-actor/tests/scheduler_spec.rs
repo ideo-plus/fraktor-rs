@@ -23,7 +23,8 @@
 // cases.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::{ChannelBoundary, RevolverSchedulerDriver, SystemClock, UnwindCatcher};
@@ -307,6 +308,106 @@ fn schedule_counted_task(system: &ActorSystem, mode: Option<RepeatMode>) -> (Arc
   }
   .expect("the task should be scheduled");
   (fired, handle)
+}
+
+const CLOCK_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct ClockReadPause {
+  reader: ThreadId,
+  captured: mpsc::Sender<Duration>,
+  resume: mpsc::Receiver<()>,
+}
+
+struct PausableClock {
+  time: ManualClock,
+  pause: Mutex<Option<ClockReadPause>>,
+}
+
+impl Clock for PausableClock {
+  fn monotonic(&self) -> Duration {
+    let now = self.time.monotonic();
+    let pause = {
+      let mut pending = self.pause.lock().expect("lock clock pause");
+      if pending.as_ref().is_some_and(|pause| pause.reader == thread::current().id()) {
+        pending.take()
+      } else {
+        None
+      }
+    };
+
+    let Some(pause) = pause else {
+      return now;
+    };
+    if pause.captured.send(now).is_ok() {
+      match pause.resume.recv_timeout(CLOCK_READ_TIMEOUT) {
+        | Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {},
+        | Err(mpsc::RecvTimeoutError::Timeout) => panic!("the clock read was not released"),
+      }
+    }
+    now
+  }
+}
+
+#[test]
+fn clock_switch_during_tick_backwards_does_not_fire_early() {
+  let counts = clock_switch_during_tick_fire_counts(Duration::from_millis(10_090), Some(Duration::from_secs(1)));
+  assert_eq!(counts, [0, 1], "a backwards clock switch should preserve the last tick of delay");
+}
+
+#[test]
+fn clock_switch_during_tick_forwards_fires_on_the_due_tick() {
+  let counts = clock_switch_during_tick_fire_counts(Duration::from_millis(10_100), Some(Duration::from_secs(100)));
+  assert_eq!(counts, [1, 1], "a due task should fire on the first tick across a forwards clock switch");
+}
+
+#[test]
+fn clock_switch_during_tick_control_without_a_switch() {
+  let before_due = clock_switch_during_tick_fire_counts(Duration::from_millis(10_090), None);
+  let at_due = clock_switch_during_tick_fire_counts(Duration::from_millis(10_100), None);
+  assert_eq!(before_due, [0, 1]);
+  assert_eq!(at_due, [1, 1]);
+}
+
+fn clock_switch_during_tick_fire_counts(old_now: Duration, replacement_time: Option<Duration>) -> [usize; 2] {
+  let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK).with_ticks_per_wheel(32));
+  let system = ActorSystem::with_setup("ClockSwitchDuringTick", Arc::new(ChannelBoundary::new()), setup);
+  let old_clock = Arc::new(PausableClock { time: ManualClock::new(Duration::from_secs(10)), pause: Mutex::new(None) });
+  system.set_clock(Arc::clone(&old_clock) as Arc<dyn Clock>);
+  let (fired, handle) = schedule_counted_task(&system, None);
+  drain_ticks_at_current_time(&system);
+  let before_due = Duration::from_millis(10_090);
+  let deadline = before_due + TICK;
+  old_clock.time.advance(Duration::from_millis(90));
+  drain_ticks_at_current_time(&system);
+  assert_eq!(fired.load(Ordering::Acquire), 0);
+  old_clock.time.advance(old_now - before_due);
+
+  let replacement = replacement_time.map(|time| Arc::new(ManualClock::new(time)));
+  thread::scope(|scope| {
+    let (captured, captured_rx) = mpsc::channel();
+    let (resume_tx, resume) = mpsc::channel();
+    let tick_system = &system;
+    let tick_clock = &old_clock;
+    let tick = scope.spawn(move || {
+      let pause = ClockReadPause { reader: thread::current().id(), captured, resume };
+      *tick_clock.pause.lock().expect("arm clock pause") = Some(pause);
+      tick_system.advance_scheduler_tick()
+    });
+
+    assert_eq!(captured_rx.recv_timeout(CLOCK_READ_TIMEOUT).expect("tick did not read the old clock"), old_now);
+    if let Some(clock) = &replacement {
+      system.set_clock(Arc::clone(clock) as Arc<dyn Clock>);
+    }
+    resume_tx.send(()).expect("tick stopped waiting before the clock switch completed");
+    let _outcome = tick.join().expect("paused tick panicked");
+  });
+
+  let after_paused_tick = fired.load(Ordering::Acquire);
+  replacement.as_deref().unwrap_or(&old_clock.time).advance(deadline - old_now);
+  drain_ticks_at_current_time(&system);
+  let after_due_tick = fired.load(Ordering::Acquire);
+  handle.cancel();
+  [after_paused_tick, after_due_tick]
 }
 
 #[test]
