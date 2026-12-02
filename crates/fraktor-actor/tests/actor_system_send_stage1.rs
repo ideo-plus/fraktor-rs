@@ -24,11 +24,6 @@
 // Rc<RefCell<..>> and the actor traits carry no Send bound. After the stage
 // they compile, and the existing tests must pass unchanged.
 //
-// The re-entry test is the runtime half of the stage (design review M3 and
-// decision D5): calling back into the system from inside `receive` through a
-// WeakActorSystem must return with a panic, as the RefCell double borrow did,
-// and must not hang on the spin lock that replaces it.
-
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -56,25 +51,25 @@ fn actor_system_handles_are_send_and_sync() {
 /// while the executor is delivering a message to it.
 struct Reentering {
   system: WeakActorSystem,
+  returned: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Actor for Reentering {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
-    // Any call that reaches the executor re-enters the lock the delivery
-    // already holds, so this call must panic instead of returning or hanging.
-    let _ = self.system.run_one();
+    assert!(!self.system.run_one());
+    self.returned.store(true, std::sync::atomic::Ordering::SeqCst);
   }
 }
 
-/// Runs without a catcher so the reentry panic reaches the caller, the
-/// port's counterpart of Pekko's fatal path; #392 will let it re-enter.
 #[test]
-#[should_panic(expected = "already borrowed")]
-fn reentering_the_system_from_receive_panics_instead_of_hanging() {
+fn reentering_the_system_from_receive_returns_when_no_other_work_is_ready() {
   let mut system = ActorSystem::without_failure_catcher("Stage1Reentry", Arc::new(ChannelBoundary::new()));
   let weak = system.downgrade();
-  let actor = system.actor_of(Props::new(move || Reentering { system: weak.clone() }));
+  let returned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let signal = returned.clone();
+  let actor = system.actor_of(Props::new(move || Reentering { system: weak.clone(), returned: signal.clone() }));
   let sender = system.dead_letters();
   actor.tell("go", sender);
   system.run_until_idle();
+  assert!(returned.load(std::sync::atomic::Ordering::SeqCst));
 }

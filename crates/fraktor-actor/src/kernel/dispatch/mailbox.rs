@@ -50,6 +50,7 @@ enum CellSlot<C> {
 struct MailboxGate<C> {
   system: VecDeque<SystemMessage>,
   cell: CellSlot<C>,
+  direct_receive: bool,
 }
 
 /// The outcome of acquiring a cell at the start of a [`MailboxRun`].
@@ -58,6 +59,8 @@ pub(crate) enum AcquireCell<C> {
   Acquired(Box<C>),
   /// The mailbox has closed; the run exits cleanly without panicking.
   Closed,
+  /// A direct receive owns the cell and will reschedule queued work.
+  DirectReceive,
   /// The mailbox is open but the slot is empty (concurrent run violation).
   Occupied,
 }
@@ -167,7 +170,7 @@ impl<C: MailboxCell> Mailbox<C> {
     Self {
       status: MailboxStatus::new(),
       processing: AtomicBool::new(false),
-      gate: LockCell::new(locks.new_lock(), MailboxGate { system: VecDeque::new(), cell: slot }),
+      gate: LockCell::new(locks.new_lock(), MailboxGate { system: VecDeque::new(), cell: slot, direct_receive: false }),
       queue,
       shares_queue,
       is_logger_queue: false,
@@ -472,6 +475,10 @@ impl<C: MailboxCell> Mailbox<C> {
         gate.cell = CellSlot::Closed;
         AcquireCell::Closed
       },
+      | CellSlot::Empty if gate.direct_receive => {
+        self.status.set_as_idle();
+        AcquireCell::DirectReceive
+      },
       | CellSlot::Empty => AcquireCell::Occupied,
     })
   }
@@ -482,6 +489,7 @@ impl<C: MailboxCell> Mailbox<C> {
   pub(crate) fn release_cell(&self, cell: Box<C>) -> Option<Box<C>> {
     self.gate.with(|gate| match gate.cell {
       | CellSlot::Empty => {
+        gate.direct_receive = false;
         gate.cell = CellSlot::Present(cell);
         None
       },
@@ -493,16 +501,20 @@ impl<C: MailboxCell> Mailbox<C> {
     })
   }
 
-  /// Takes the actor out, or returns `None` while a run or the executor has
-  /// it out, before it has been built, or after the mailbox has closed.
-  pub(crate) fn try_take_cell(&self) -> Option<Box<C>> {
-    self.gate.with(|gate| match mem::replace(&mut gate.cell, CellSlot::Empty) {
-      | CellSlot::Present(cell) => Some(cell),
-      | CellSlot::Closed => {
-        gate.cell = CellSlot::Closed;
-        None
-      },
-      | CellSlot::Empty => None,
+  /// Borrows a parked cell while allowing queued runs to defer to its return.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn try_take_direct_cell(&self) -> Option<Box<C>> {
+    self.gate.with(|gate| {
+      if !matches!(gate.cell, CellSlot::Present(_)) {
+        return None;
+      }
+      match mem::replace(&mut gate.cell, CellSlot::Empty) {
+        | CellSlot::Present(cell) => {
+          gate.direct_receive = true;
+          Some(cell)
+        },
+        | _ => unreachable!("the gate still owns the parked cell"),
+      }
     })
   }
 
@@ -618,7 +630,7 @@ impl<C: MailboxCell> Mailbox<C> {
   pub(crate) fn process_all_system_messages(&self, cell: &mut C, env: &mut C::Env) {
     loop {
       // Return without locking the system queue.
-      if self.status.is_closed() || !self.status.has_system_messages() {
+      if self.status.is_closed() || !self.status.has_system_messages() || !C::admits_invocation(env) {
         return;
       }
       let batch = self.take_system_batch();
@@ -626,7 +638,8 @@ impl<C: MailboxCell> Mailbox<C> {
         return;
       }
       let mut guard = SystemBatchGuard { mailbox: self, batch };
-      while let Some(message) = guard.batch.pop_front() {
+      while C::admits_invocation(env) {
+        let Some(message) = guard.batch.pop_front() else { break };
         cell.system_invoke(env, self, message);
         if self.status.is_closed() {
           let tail = guard.batch.take_tail();
@@ -650,7 +663,7 @@ impl<C: MailboxCell> Mailbox<C> {
     let mut left = budget.unwrap_or(self.limits.throughput()).messages();
     let deadline = self.limits.deadline_from_now();
     let mut delivered = 0;
-    while self.status.should_process_message() {
+    while self.status.should_process_message() && C::admits_invocation(env) {
       let Some(envelope) = self.queue.dequeue() else { break };
       let next = {
         let _processing = ProcessingGuard::enter(&self.processing);

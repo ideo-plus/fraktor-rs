@@ -160,7 +160,8 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
     SupervisorStrategy::default_strategy(),
   );
   system.run_until_idle();
-  let child = crate::kernel::sync::lock(&system.executor)
+  let child = system
+    .executor
     .spawn_named_child(&parent, Props::new(|| Failing), "c")
     .expect("the parent takes a child that inherits its strategy");
   system.run_until_idle();

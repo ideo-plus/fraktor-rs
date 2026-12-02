@@ -79,23 +79,17 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// actor, and terminating the system. Dispatchers and guardians belong to
 /// later goals.
 ///
-/// The executor sits behind an `Arc<spin::Mutex<..>>` so that a
-/// [`WeakActorSystem`] can reach it after the guardian is gone. A `Weak` is
-/// the only shared pointer here; the executor stays singly owned by the
-/// system while the system is alive.
+/// The system shares its executor with upgraded weak handles. Each mailbox
+/// owns one actor cell, so a handler can call back into the system and drive
+/// other ready actors while its own cell is out of the mailbox.
 ///
-/// The system is `Send + Sync` from stage 1 of #234, but the executor is
-/// still guarded by one lock that a call takes with `try_lock`: before
-/// stage 5, using the system from several threads at the same time panics
-/// with "already borrowed: re-entrant or concurrent use", as a call from
-/// inside `receive` does.
 ///
 /// Whether the system has been terminated is kept by the executor, so a handle
 /// that reaches the system by its weak reference is refused in exactly the same
 /// way as this value.
 pub struct ActorSystem {
   name: String,
-  executor: Arc<spin::Mutex<Executor>>,
+  executor: Arc<Executor>,
   when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
@@ -130,16 +124,12 @@ impl ActorSystem {
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    let executor = Arc::new(spin::Mutex::new(Executor::new_with_scheduler(
-      Self::root_path(name),
-      boundary,
-      scheduler_settings,
-      boundary_catcher,
-    )));
-    let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
-    let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
-    let scheduler = Executor::lend(&executor, |executor| executor.revolver_scheduler());
-    let default_task_executor = Executor::lend(&executor, |executor| executor.default_task_executor());
+    let executor =
+      Arc::new(Executor::new_with_scheduler(Self::root_path(name), boundary, scheduler_settings, boundary_catcher));
+    let when_terminated = Executor::enter(&executor, |executor| executor.termination_future());
+    let dead_letters = Executor::enter(&executor, |executor| executor.dead_letters_weak());
+    let scheduler = Executor::enter(&executor, |executor| executor.revolver_scheduler());
+    let default_task_executor = Executor::enter(&executor, |executor| executor.default_task_executor());
     let system = WeakActorSystem::new(
       name.to_string(),
       Arc::downgrade(&executor),
@@ -149,20 +139,20 @@ impl ActorSystem {
       Arc::downgrade(&default_task_executor),
     );
     let self_handle = Arc::downgrade(&executor);
-    Executor::lend(&executor, |executor| executor.set_self_handle(self_handle));
+    Executor::enter(&executor, |executor| executor.set_self_handle(self_handle));
     let event_stream = EventStream::new(system, false);
-    Executor::lend(&executor, |executor| executor.set_event_stream(event_stream.clone()));
+    Executor::enter(&executor, |executor| executor.set_event_stream(event_stream.clone()));
     if let Some(settings) = setup.get::<DispatchSettings>() {
-      Executor::lend(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
+      Executor::enter(&executor, |executor| executor.set_dispatch_settings(settings.clone()));
     }
     if let Some(guardian_strategy) = setup.get::<crate::kernel::supervision::GuardianSupervisorStrategy>() {
       let created = guardian_strategy.create();
-      Executor::lend(&executor, |executor| executor.set_guardian_strategy(created));
+      Executor::enter(&executor, |executor| executor.set_guardian_strategy(created));
     }
     if let Some(dispatchers) = setup.get::<crate::kernel::dispatch::Dispatchers>() {
-      Executor::lend(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
+      Executor::enter(&executor, |executor| executor.set_dispatchers(dispatchers.clone()));
     }
-    Executor::lend(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
+    Executor::enter(&executor, |executor| executor.set_dead_letter_bus(event_stream.downgrade()));
     // The four dead letter classes are subclasses of the AllDeadLetters
     // channel, as the trait links declare in Pekko.
     event_stream.declare_subclass::<DeadLetter, AllDeadLetters>();
@@ -194,7 +184,7 @@ impl ActorSystem {
     // left at the boundary of a freshly created system.
     let (unsubscriber, subscribers) = system.event_stream.start_unsubscriber_at_system_start();
     let bus = system.event_stream.downgrade();
-    Executor::lend(&system.executor, |executor| {
+    Executor::enter(&system.executor, |executor| {
       for subscriber in &subscribers {
         let subscribed = bus.upgrade().is_some_and(|bus| bus.has_subscriptions(subscriber));
         if subscribed && executor.owns(subscriber) {
@@ -206,7 +196,7 @@ impl ActorSystem {
     // the manual dispatcher. Consume it before the system is published, as
     // Pekko has its listener started by the time `ActorSystem` returns:
     // a freshly built system must leave no ready work behind.
-    Executor::lend(&system.executor, |executor| executor.run_until_idle());
+    Executor::enter(&system.executor, |executor| executor.run_until_idle());
     system
   }
 
@@ -221,7 +211,7 @@ impl ActorSystem {
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
     let system = Self::with_setup(name, boundary, setup);
-    Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
+    Executor::enter(&system.executor, |executor| executor.set_failure_catcher(catcher));
     system
   }
 
@@ -235,7 +225,7 @@ impl ActorSystem {
   /// out. This entry replaces that starting catcher with `catcher`.
   pub fn with_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>, catcher: Arc<dyn FailureCatcher>) -> Self {
     let system = Self::new(name, boundary);
-    Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
+    Executor::enter(&system.executor, |executor| executor.set_failure_catcher(catcher));
     system
   }
 
@@ -250,7 +240,7 @@ impl ActorSystem {
   #[cfg(feature = "test-support")]
   pub fn without_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
     let system = Self::new(name, boundary);
-    Executor::lend(&system.executor, |executor| executor.clear_failure_catcher());
+    Executor::enter(&system.executor, |executor| executor.clear_failure_catcher());
     system
   }
 
@@ -274,7 +264,7 @@ impl ActorSystem {
   /// standard-library trampoline keeps its queue on the sender's thread
   /// instead, shared by every system on that thread that installed it.
   pub fn set_dead_letter_trampoline(&self, trampoline: Arc<dyn DeadLetterTrampoline>) {
-    Executor::lend(&self.executor, |executor| executor.set_dead_letter_trampoline(trampoline));
+    Executor::enter(&self.executor, |executor| executor.set_dead_letter_trampoline(trampoline));
   }
 
   /// Installs `sink`, which receives the log events the system raises.
@@ -287,7 +277,7 @@ impl ActorSystem {
   /// way. A sink outside tests therefore sees one warning per unhandled
   /// message. A system created without a sink drops the events.
   pub fn set_event_sink(&self, sink: Arc<dyn crate::kernel::actor::Logging::EventSink>) {
-    Executor::lend(&self.executor, |executor| executor.set_event_sink(sink));
+    Executor::enter(&self.executor, |executor| executor.set_event_sink(sink));
   }
 
   /// Installs the monotonic clock a time-windowed supervisor strategy reads.
@@ -297,7 +287,7 @@ impl ActorSystem {
   /// its own time, or the caller can install this override before starting
   /// actors supervised with a finite window.
   pub fn set_clock(&self, clock: Arc<dyn crate::kernel::Clock>) {
-    Executor::lend(&self.executor, |executor| executor.set_clock(clock));
+    Executor::enter(&self.executor, |executor| executor.set_clock(clock));
   }
 
   fn root_path(name: &str) -> ActorPath {
@@ -396,7 +386,7 @@ impl ActorSystem {
     props: Props,
     name: Option<&str>,
   ) -> Result<ActorRef, crate::kernel::actor::ActorCreationError> {
-    Executor::lend(&self.executor, |executor| executor.try_spawn_user(props, name))
+    Executor::enter(&self.executor, |executor| executor.try_spawn_user(props, name))
   }
 
   /// Resolves `path` to a handle, as `ActorRefProvider.resolveActorRef`
@@ -408,7 +398,7 @@ impl ActorSystem {
   /// answers nothing (Pekko's `EmptyLocalActorRef`); a path whose root
   /// belongs to another system resolves to the dead letters.
   pub fn resolve_actor_ref(&self, path: &ActorPath) -> ActorRef {
-    Executor::lend(&self.executor, |executor| executor.resolve_actor_ref(path))
+    Executor::enter(&self.executor, |executor| executor.resolve_actor_ref(path))
   }
 
   /// Creates a running actor system as [`new`](Self::new) does, and then
@@ -508,7 +498,7 @@ impl ActorSystem {
   /// asynchronous: the target gets a `Terminate` and stops in its own run,
   /// so the stop takes effect once the dispatcher has run it.
   pub fn stop(&mut self, target: &ActorRef) {
-    Executor::lend(&self.executor, |executor| executor.stop(target));
+    Executor::enter(&self.executor, |executor| executor.stop(target));
   }
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
@@ -520,7 +510,7 @@ impl ActorSystem {
   /// reply address of an `ask`, is reported at once with `existence_confirmed =
   /// false`; no later notice arrives for it, even if it stops afterwards.
   pub fn watch(&mut self, watcher: &ActorRef, target: &ActorRef) {
-    Executor::lend(&self.executor, |executor| executor.watch(watcher, target));
+    Executor::enter(&self.executor, |executor| executor.watch(watcher, target));
   }
 
   /// Returns whether `target` no longer has a running actor behind it.
@@ -533,7 +523,7 @@ impl ActorSystem {
   /// address of an `ask`, has no cell here and reports true, the same limit
   /// `watch` documents.
   pub fn is_actor_terminated(&self, target: &ActorRef) -> bool {
-    Executor::lend(&self.executor, |executor| executor.is_actor_terminated(target))
+    Executor::enter(&self.executor, |executor| executor.is_actor_terminated(target))
   }
 
   /// Starts a handle whose shard runs `handler` for each delivered message.
@@ -550,7 +540,7 @@ impl ActorSystem {
   where
     H: Fn(&ActorRef, crate::kernel::message::Message) + Send + Sync + 'static,
   {
-    Executor::lend(&self.executor, |executor| executor.function_ref(name, handler))
+    Executor::enter(&self.executor, |executor| executor.function_ref(name, handler))
   }
 
   /// Registers the function reference `watcher` to receive the
@@ -559,14 +549,14 @@ impl ActorSystem {
   /// Mirrors `FunctionRef.watch`, lent through the system because the
   /// handle itself holds no executor reference.
   pub fn function_ref_watch(&mut self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
-    Executor::lend(&self.executor, |executor| executor.function_ref_watch(watcher, target))
+    Executor::enter(&self.executor, |executor| executor.function_ref_watch(watcher, target))
   }
 
   /// Stops the function reference `watcher` from watching `target`.
   ///
   /// Mirrors `FunctionRef.unwatch`, which is idempotent.
   pub fn function_ref_unwatch(&mut self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
-    Executor::lend(&self.executor, |executor| executor.function_ref_unwatch(watcher, target))
+    Executor::enter(&self.executor, |executor| executor.function_ref_unwatch(watcher, target))
   }
 
   /// Returns whether the function reference `watcher` watches `target`.
@@ -574,7 +564,7 @@ impl ActorSystem {
   /// Mirrors `FunctionRef.isWatching`: the registration survives the
   /// target's end until the reference unwatches or stops.
   pub fn function_ref_is_watching(&self, watcher: &FunctionRef, target: &ActorRef) -> bool {
-    Executor::lend(&self.executor, |executor| executor.function_ref_is_watching(watcher, target))
+    Executor::enter(&self.executor, |executor| executor.function_ref_is_watching(watcher, target))
   }
 
   /// Returns a handle that can reach the executor without owning the system.
@@ -626,7 +616,7 @@ impl ActorSystem {
   /// as a `SuppressedDeadLetter` and never counted by the dead letter
   /// listener.
   pub fn register_dead_letter_suppression<T: core::any::Any + DeadLetterSuppression>(&self) {
-    Executor::lend(&self.executor, |executor| executor.register_dead_letter_suppression(core::any::TypeId::of::<T>()));
+    Executor::enter(&self.executor, |executor| executor.register_dead_letter_suppression(core::any::TypeId::of::<T>()));
   }
 
   /// Registers `T` as a message type that does not influence the receive
@@ -635,7 +625,7 @@ impl ActorSystem {
   /// Mirrors the marker trait `NotInfluenceReceiveTimeout` in Pekko. Call
   /// before the first message is delivered in this system.
   pub fn register_not_influence_receive_timeout<T: core::any::Any + NotInfluenceReceiveTimeout>(&self) {
-    Executor::lend(&self.executor, |executor| {
+    Executor::enter(&self.executor, |executor| {
       executor.register_not_influence_receive_timeout(core::any::TypeId::of::<T>())
     });
   }
@@ -647,7 +637,7 @@ impl ActorSystem {
   /// cannot test trait membership at run time, so the system records the
   /// type's identity in the table control-aware mailboxes read.
   pub fn register_control_message<T: core::any::Any + crate::kernel::dispatch::ControlMessage>(&self) {
-    Executor::lend(&self.executor, |executor| executor.register_control_message(core::any::TypeId::of::<T>()));
+    Executor::enter(&self.executor, |executor| executor.register_control_message(core::any::TypeId::of::<T>()));
   }
 
   /// Returns whether `message` does not influence the receive timeout.
@@ -656,7 +646,7 @@ impl ActorSystem {
   /// `ReceiveTimeoutCompat`. Not a public API promise.
   #[cfg(feature = "test-support")]
   pub fn is_not_influence_receive_timeout(&self, message: &crate::kernel::message::Message) -> bool {
-    Executor::lend(&self.executor, |executor| executor.is_not_influence_receive_timeout(message))
+    Executor::enter(&self.executor, |executor| executor.is_not_influence_receive_timeout(message))
   }
 
   /// Starts the dead letter listener with `settings` and returns its
@@ -679,12 +669,12 @@ impl ActorSystem {
     // with dead letter logging off never receives an event, so the handle
     // is created and returned without a subscription.
     let limit = settings.limit();
-    let previous = Executor::lend(&self.executor, |executor| executor.take_dead_letter_listener());
+    let previous = Executor::enter(&self.executor, |executor| executor.take_dead_letter_listener());
     if let Some(previous) = previous {
       self.event_stream.unsubscribe_all(Some(previous.clone())).ok();
-      Executor::lend(&self.executor, |executor| executor.stop(&previous));
+      Executor::enter(&self.executor, |executor| executor.stop(&previous));
     }
-    let listener = Executor::lend(&self.executor, |executor| executor.start_dead_letter_listener(settings));
+    let listener = Executor::enter(&self.executor, |executor| executor.start_dead_letter_listener(settings));
     if limit != DeadLetterLogLimit::Off {
       self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<DeadLetter>()).ok();
       self.event_stream.subscribe(Some(listener.clone()), EventClass::of::<Dropped>()).ok();
@@ -698,7 +688,7 @@ impl ActorSystem {
   /// Mirrors `ActorSystem.actorSelection`. The selection captures the
   /// shard boundary, so it never borrows the executor when it sends.
   pub fn actor_selection(&self, path: &ActorPath) -> ActorSelection {
-    Executor::lend(&self.executor, |executor| executor.actor_selection(path.clone()))
+    Executor::enter(&self.executor, |executor| executor.actor_selection(path.clone()))
   }
 
   /// Returns the handle that absorbs messages which no actor takes.
@@ -714,25 +704,7 @@ impl ActorSystem {
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
   pub fn run_until_idle(&mut self) {
-    // A drain can leave an unsubscriber debug event waiting: publish
-    // it with no borrow of the executor held, then resume the drain,
-    // so the notices that follow are delivered after it, in order.
-    let drain = |executor: &mut Executor| {
-      executor.run_until_idle();
-      executor.take_unsubscriber_debug()
-    };
-    let mut pending = Executor::lend(&self.executor, drain);
-    while let Some(publication) = pending {
-      // A publication that could not finish under a fresh borrow
-      // leaves its completion to the next driver; this drain stops
-      // here instead of borrowing against the driver that holds the
-      // executor. A drain that resumes borrows without waiting too,
-      // for the same reason.
-      if !publication.publish(Some(&self.executor)) {
-        return;
-      }
-      pending = Executor::try_lend(&self.executor, drain).flatten();
-    }
+    Executor::drive_until_idle(&self.executor);
   }
 
   /// Delivers at most one message of the manually driven dispatcher and
@@ -759,42 +731,7 @@ impl ActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&mut self) -> bool {
-    // A publication this call leaves is sent before the call goes
-    // on. A publication that only resumes an earlier notice does not
-    // count as this call's delivery, so the call then tries the work
-    // that is already ready, without polling the boundary again. The
-    // continuation borrows without waiting: when another driver
-    // holds the executor - the publication has left its completion
-    // to that driver - the call returns what it delivered and stops.
-    let mut delivered = false;
-    let mut first = true;
-    loop {
-      let step = if first {
-        Some(Executor::lend(&self.executor, |executor| {
-          let step_delivered = executor.run_one();
-          (step_delivered, executor.take_unsubscriber_debug())
-        }))
-      } else {
-        Executor::try_lend(&self.executor, |executor| {
-          let step_delivered = executor.run_one_without_poll();
-          (step_delivered, executor.take_unsubscriber_debug())
-        })
-      };
-      first = false;
-      let Some((step_delivered, publication)) = step else {
-        return delivered;
-      };
-      delivered = delivered || step_delivered;
-      match publication {
-        | Some(publication) => {
-          publication.publish(Some(&self.executor));
-          if delivered {
-            return true;
-          }
-        },
-        | None => return delivered,
-      }
-    }
+    Executor::drive_one(&self.executor)
   }
 
   /// Waits at most `max` for work for the system: a mailbox with a message
@@ -803,7 +740,7 @@ impl ActorSystem {
   /// without delivering anything; call `run_one` or `run_until_idle` to
   /// deliver it.
   pub fn await_envelope(&mut self, max: Duration) -> bool {
-    Executor::lend(&self.executor, |executor| executor.await_envelope(max))
+    Executor::enter(&self.executor, |executor| executor.await_envelope(max))
   }
 
   /// Returns the end of the system, completing when it terminates.
@@ -830,9 +767,7 @@ impl ActorSystem {
   /// The returned value is not `#[must_use]`, so an existing call that only
   /// states the intent keeps compiling.
   pub fn terminate(&mut self) -> TerminationFuture {
-    if !self.is_terminated() {
-      Executor::lend(&self.executor, |executor| executor.terminate_system());
-    }
+    Executor::enter(&self.executor, |executor| executor.terminate_system());
     self.when_terminated.clone()
   }
 
@@ -852,12 +787,12 @@ impl ActorSystem {
   where
     F: FnOnce() + Send + 'static,
   {
-    Executor::lend(&self.executor, |executor| executor.register_system_termination(callback))
+    Executor::enter(&self.executor, |executor| executor.register_system_termination(callback))
   }
 
   /// Returns whether the system has been terminated.
   pub fn is_terminated(&self) -> bool {
-    Executor::lend(&self.executor, |executor| executor.is_terminated())
+    Executor::enter(&self.executor, |executor| executor.is_terminated())
   }
 
   /// Returns the identity of the shard boundary this system posts to.
@@ -865,7 +800,7 @@ impl ActorSystem {
   /// A waiting `ask` uses the same identity, taken from the recipient handle,
   /// to find the step that drives this system.
   pub fn shard_key(&self) -> usize {
-    Executor::lend(&self.executor, |executor| executor.boundary_key())
+    Executor::enter(&self.executor, |executor| executor.boundary_key())
   }
 
   /// Returns the event sink the system publishes to, if one was installed.
@@ -873,7 +808,7 @@ impl ActorSystem {
   /// The test kit reads it back to arm an `EventFilter` for the duration of an
   /// `intercept`.
   pub fn event_sink(&self) -> Option<Arc<dyn crate::kernel::actor::Logging::EventSink>> {
-    Executor::lend(&self.executor, |executor| executor.event_sink())
+    Executor::enter(&self.executor, |executor| executor.event_sink())
   }
 }
 

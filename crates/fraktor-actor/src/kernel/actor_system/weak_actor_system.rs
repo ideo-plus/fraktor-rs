@@ -50,11 +50,8 @@ use crate::kernel::sync::Weak;
 /// is gone panics, so a probe used after its spec has been torn down fails
 /// loudly instead of silently doing nothing.
 ///
-/// The handle is `Send + Sync` from stage 1 of #234, but the executor is
-/// still guarded by one lock that a call takes with `try_lock`: before
-/// stage 5, using the system from several threads at the same time panics
-/// with "already borrowed: re-entrant or concurrent use", as a call from
-/// inside `receive` does.
+/// The handle can be used inside an actor or passed to another thread.
+///
 ///
 /// Once the system has been terminated, `spawn_child` and `function_ref` panic
 /// with the same cause as `ActorSystem::actor_of`, because the executor owns
@@ -62,7 +59,7 @@ use crate::kernel::sync::Weak;
 /// reason (`pekko/actor/.../dungeon/Children.scala:313-314`).
 pub struct WeakActorSystem {
   name: String,
-  executor: Weak<spin::Mutex<Executor>>,
+  executor: Weak<Executor>,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
   scheduler: Weak<LightArrayRevolverScheduler>,
@@ -72,7 +69,7 @@ pub struct WeakActorSystem {
 impl WeakActorSystem {
   pub(crate) fn new(
     name: String,
-    executor: Weak<spin::Mutex<Executor>>,
+    executor: Weak<Executor>,
     boundary: Weak<dyn ShardBoundary>,
     dead_letters: Weak<ActorRef>,
     scheduler: Weak<LightArrayRevolverScheduler>,
@@ -81,7 +78,7 @@ impl WeakActorSystem {
     Self { name, executor, boundary, dead_letters, scheduler, default_task_executor }
   }
 
-  fn upgrade(&self) -> Arc<spin::Mutex<Executor>> {
+  fn upgrade(&self) -> Arc<Executor> {
     self.executor.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
   }
 
@@ -142,7 +139,7 @@ impl WeakActorSystem {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> Result<ActorRef, ActorCreationError> {
-    Executor::lend(&self.upgrade(), |executor| executor.try_spawn_child_from_weak(parent, props, name, strategy))
+    Executor::enter(&self.upgrade(), |executor| executor.try_spawn_child_from_weak(parent, props, name, strategy))
   }
 
   /// Starts an actor a test wraps, attaching `handle` to its cell.
@@ -169,7 +166,7 @@ impl WeakActorSystem {
     name: Option<&str>,
     handle: ActorHandle,
   ) -> Result<ActorRef, ActorCreationError> {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.try_spawn_test_actor(supervisor, props, name, handle))
+    Executor::enter(&self.upgrade(), |executor| executor.try_spawn_test_actor(supervisor, props, name, handle))
   }
 
   /// Runs `target`'s behaviour once with `message`, outside its
@@ -184,7 +181,7 @@ impl WeakActorSystem {
   /// Panics when the actor has stopped.
   #[cfg(feature = "test-support")]
   pub fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
+    Executor::enter(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
   }
 
   /// Runs one synchronous `set_state` request on `target` in a single
@@ -200,7 +197,7 @@ impl WeakActorSystem {
     message: Message,
     reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
-    Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
+    Executor::enter(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
   }
 
   /// Records `strategy` as the one `target` applies to the children it
@@ -212,7 +209,7 @@ impl WeakActorSystem {
   /// strategy by delegation.
   #[cfg(feature = "test-support")]
   pub fn register_supervisor_strategy(&self, target: &ActorRef, strategy: SupervisorStrategy) {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.register_parent_strategy(target.clone(), strategy));
+    Executor::enter(&self.upgrade(), |executor| executor.register_parent_strategy(target.clone(), strategy));
   }
 
   /// Resolves `path` to a handle, as
@@ -220,7 +217,7 @@ impl WeakActorSystem {
   /// does, reached through a non-owning handle.
   #[cfg(feature = "test-support")]
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
+    Executor::enter(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
 
   /// Returns the handle that absorbs messages which no actor takes,
@@ -229,10 +226,7 @@ impl WeakActorSystem {
   ///
   /// The handle is an immutable value owned by the executor and was taken
   /// through a weak edge when the system was created, so this call never
-  /// borrows the executor. A caller on another thread, or inside an actor,
-  /// can take it while the executor is lent elsewhere; the upgrade of the
-  /// executor only keeps the owned handle alive for the duration of the
-  /// call, which is what makes the answer valid without a borrow.
+  /// takes an executor lock, and only keeps the executor alive while copying the handle.
   #[cfg(feature = "test-support")]
   pub fn dead_letters(&self) -> ActorRef {
     let _executor = self.upgrade();
@@ -243,7 +237,7 @@ impl WeakActorSystem {
   /// system's `SchedulerSettings` gave it.
   #[cfg(feature = "test-support")]
   pub fn scheduler_tick_duration(&self) -> Duration {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.scheduler_tick_duration())
+    Executor::enter(&self.upgrade(), |executor| executor.scheduler_tick_duration())
   }
 
   /// Returns the scheduler of the system, reached through a non-owning handle.
@@ -267,7 +261,7 @@ impl WeakActorSystem {
   where
     H: Fn(&ActorRef, Message) + Send + Sync + 'static,
   {
-    Executor::lend(&self.upgrade(), |executor| executor.function_ref(name, handler))
+    Executor::enter(&self.upgrade(), |executor| executor.function_ref(name, handler))
   }
 
   /// Registers `callback` to run with the handle of every actor that stops.
@@ -281,7 +275,7 @@ impl WeakActorSystem {
   where
     F: Fn(&ActorRef) + Send + 'static,
   {
-    Executor::lend(&self.upgrade(), |executor| executor.on_termination(callback));
+    Executor::enter(&self.upgrade(), |executor| executor.on_termination(callback));
   }
 
   /// Registers `callback` to run once when the system terminates, reached
@@ -290,9 +284,8 @@ impl WeakActorSystem {
   /// As [`ActorSystem::register_on_termination`](crate::kernel::actor_system::ActorSystem::register_on_termination)
   /// does, the system runs the accepted callbacks after every actor has
   /// stopped, once each, in the reverse of the order they were registered.
-  /// The call may be made from inside an actor's `post_stop`, where the
-  /// executor is already lent, or from inside a termination callback, where
-  /// registration has closed and the call is refused.
+  /// The call may be made from inside an actor's `post_stop`. Registration
+  /// is closed by the time termination callbacks run.
   ///
   /// # Errors
   ///
@@ -302,12 +295,7 @@ impl WeakActorSystem {
   where
     F: FnOnce() + Send + 'static,
   {
-    let executor = self.upgrade();
-    #[cfg(feature = "test-support")]
-    let result = Executor::lend_or_reuse(&executor, |executor| executor.register_system_termination(callback));
-    #[cfg(not(feature = "test-support"))]
-    let result = Executor::lend(&executor, |executor| executor.register_system_termination(callback));
-    result
+    Executor::enter(&self.upgrade(), |executor| executor.register_system_termination(callback))
   }
 
   /// Returns the shard boundary of the system, when the system is
@@ -315,8 +303,8 @@ impl WeakActorSystem {
   ///
   /// The boundary was handed to this handle in weak form when the
   /// system was created, so taking it never borrows the executor: a
-  /// caller on another thread, or inside an actor, can take it while
-  /// the executor is lent elsewhere. It answers `None` once the system
+  /// caller on another thread, or inside an actor, can take it. It answers
+  /// `None` once the system
   /// is gone, which is how a stream made from the handle of a dropped
   /// system knows it has no system.
   pub(crate) fn shard_boundary(&self) -> Option<Arc<dyn ShardBoundary>> {
@@ -326,14 +314,14 @@ impl WeakActorSystem {
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
   pub fn watch(&self, watcher: &ActorRef, target: &ActorRef) {
-    Executor::lend(&self.upgrade(), |executor| executor.watch(watcher, target));
+    Executor::enter(&self.upgrade(), |executor| executor.watch(watcher, target));
   }
 
   /// Stops `watcher` from receiving the notice of `target`.
   ///
   /// Mirrors `ActorContext.unwatch` reached through a non-owning handle.
   pub fn unwatch(&self, watcher: &ActorRef, target: &ActorRef) {
-    Executor::lend(&self.upgrade(), |executor| executor.unwatch(watcher, target));
+    Executor::enter(&self.upgrade(), |executor| executor.unwatch(watcher, target));
   }
 
   /// Asks `target` to stop. Its watchers are told once it has stopped.
@@ -342,7 +330,7 @@ impl WeakActorSystem {
   /// how a probe or a test that only holds a `Weak` back-edge stops an actor.
   /// The stop takes effect once the dispatcher has run the target.
   pub fn stop(&self, target: &ActorRef) {
-    Executor::lend(&self.upgrade(), |executor| executor.stop(target));
+    Executor::enter(&self.upgrade(), |executor| executor.stop(target));
   }
 
   /// Returns whether `target` no longer has a running actor behind it.
@@ -353,29 +341,14 @@ impl WeakActorSystem {
   /// runs and true once the actor has stopped. The scope and its limits are the
   /// ones `watch` documents.
   pub fn is_actor_terminated(&self, target: &ActorRef) -> bool {
-    Executor::lend(&self.upgrade(), |executor| executor.is_actor_terminated(target))
+    Executor::enter(&self.upgrade(), |executor| executor.is_actor_terminated(target))
   }
 
   /// Runs every mailbox that has work, and delivers every message waiting at
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
   pub fn run_until_idle(&self) {
-    // The upgraded executor is held for the whole call: a drain can
-    // leave an unsubscriber debug event waiting, and its publication
-    // can outlive the strong system handle, which the publisher is
-    // allowed to drop from a subscriber's handler.
-    let executor = self.upgrade();
-    let drain = |executor: &mut Executor| {
-      executor.run_until_idle();
-      executor.take_unsubscriber_debug()
-    };
-    let mut pending = Executor::lend(&executor, drain);
-    while let Some(publication) = pending {
-      if !publication.publish(Some(&executor)) {
-        return;
-      }
-      pending = Executor::try_lend(&executor, drain).flatten();
-    }
+    Executor::drive_until_idle(&self.upgrade());
   }
 
   /// Delivers at most one message of the manually driven dispatcher and
@@ -402,39 +375,7 @@ impl WeakActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&self) -> bool {
-    // The upgraded executor is held for the whole call, as in
-    // `run_until_idle`: the publication of a held debug event can
-    // outlive the strong system handle.
-    let executor = self.upgrade();
-    let mut delivered = false;
-    let mut first = true;
-    loop {
-      let step = if first {
-        Some(Executor::lend(&executor, |executor| {
-          let step_delivered = executor.run_one();
-          (step_delivered, executor.take_unsubscriber_debug())
-        }))
-      } else {
-        Executor::try_lend(&executor, |executor| {
-          let step_delivered = executor.run_one_without_poll();
-          (step_delivered, executor.take_unsubscriber_debug())
-        })
-      };
-      first = false;
-      let Some((step_delivered, publication)) = step else {
-        return delivered;
-      };
-      delivered = delivered || step_delivered;
-      match publication {
-        | Some(publication) => {
-          publication.publish(Some(&executor));
-          if delivered {
-            return true;
-          }
-        },
-        | None => return delivered,
-      }
-    }
+    Executor::drive_one(&self.upgrade())
   }
 
   /// Waits at most `max` for work for the system: a mailbox with a message
@@ -443,7 +384,7 @@ impl WeakActorSystem {
   /// without delivering anything; call `run_one` or `run_until_idle` to
   /// deliver it.
   pub fn await_envelope(&self, max: Duration) -> bool {
-    Executor::lend(&self.upgrade(), |executor| executor.await_envelope(max))
+    Executor::enter(&self.upgrade(), |executor| executor.await_envelope(max))
   }
 }
 

@@ -21,7 +21,7 @@
 
 use std::vec::Vec;
 
-use super::Mailbox;
+use super::{CellSlot, Mailbox};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
@@ -41,6 +41,7 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
+use core::mem;
 
 // A cell that keeps the numbers of the messages it handled.
 #[derive(Default)]
@@ -534,8 +535,111 @@ impl<C: MailboxCell> Mailbox<C> {
     self.status.has_system_messages()
   }
 
+  /// Takes the actor out, or returns `None` while a run or the executor has
+  /// it out, before it has been built, or after the mailbox has closed.
+  pub(crate) fn try_take_cell(&self) -> Option<Box<C>> {
+    self.gate.with(|gate| match mem::replace(&mut gate.cell, CellSlot::Empty) {
+      | CellSlot::Present(cell) => Some(cell),
+      | CellSlot::Closed => {
+        gate.cell = CellSlot::Closed;
+        None
+      },
+      | CellSlot::Empty => None,
+    })
+  }
+
   /// Takes the actor out of its slot, panicking when it is absent.
   pub(crate) fn take_cell(&self) -> std::boxed::Box<C> {
     self.try_take_cell().expect("two runs of one mailbox at once (invariant I1)")
   }
+}
+
+struct PausedQueue {
+  queue: UnboundedQueue,
+  entered: std::sync::mpsc::Sender<()>,
+  resume: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl MessageQueue for PausedQueue {
+  fn enqueue_classified(&self, envelope: crate::kernel::dispatch::ClassifiedEnvelope) -> Result<(), Envelope> {
+    self.entered.send(()).unwrap();
+    self.resume.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    self.queue.enqueue_classified(envelope)
+  }
+
+  fn dequeue(&self) -> Option<Envelope> {
+    self.queue.dequeue()
+  }
+
+  fn has_messages(&self) -> bool {
+    self.queue.has_messages()
+  }
+
+  fn number_of_messages(&self) -> usize {
+    self.queue.number_of_messages()
+  }
+
+  fn drain(&self) -> Vec<Envelope> {
+    self.queue.drain()
+  }
+}
+
+struct ContentionProbe(std::sync::mpsc::Sender<()>);
+
+struct ObservedGate {
+  mutex: spin::Mutex<()>,
+  contended: std::sync::mpsc::Sender<()>,
+}
+
+impl crate::kernel::sync::LockFactory for ContentionProbe {
+  fn new_lock(&self) -> std::boxed::Box<dyn crate::kernel::sync::RawLock> {
+    std::boxed::Box::new(ObservedGate { mutex: spin::Mutex::new(()), contended: self.0.clone() })
+  }
+}
+
+// SAFETY: both paths hold the same mutex for the entire section.
+unsafe impl crate::kernel::sync::RawLock for ObservedGate {
+  fn lock(&self, section: &mut dyn FnMut()) {
+    let _guard = match self.mutex.try_lock() {
+      | Some(guard) => guard,
+      | None => {
+        self.contended.send(()).unwrap();
+        self.mutex.lock()
+      },
+    };
+    section();
+  }
+}
+
+#[test]
+fn issue392_owned_queue_drains_an_admitted_enqueue_once_and_refuses_later_sends() {
+  let limit = std::time::Duration::from_secs(5);
+  let (entered, enqueue_started) = std::sync::mpsc::channel();
+  let (resume, enqueue_resume) = std::sync::mpsc::channel();
+  let (contended, close_waiting) = std::sync::mpsc::channel();
+  let queue = Arc::new(PausedQueue {
+    queue: UnboundedQueue::new(&SpinLockFactory),
+    entered,
+    resume: std::sync::Mutex::new(enqueue_resume),
+  });
+  let mailbox =
+    Mailbox::new(Keeper::default(), queue.clone(), RunLimits::new(Throughput::new(5)), &ContentionProbe(contended));
+
+  let closed = std::thread::scope(|scope| {
+    let sending = scope.spawn(|| mailbox.enqueue(envelope(41)));
+    enqueue_started.recv_timeout(limit).expect("enqueue reached the queue");
+    let closing = scope.spawn(|| mailbox.close());
+    let attempted_close = close_waiting.recv_timeout(limit);
+    resume.send(()).unwrap();
+    assert!(sending.join().unwrap().is_ok());
+    let closed = closing.join().unwrap();
+    attempted_close.expect("close must wait for the admitted enqueue");
+    closed
+  });
+
+  assert_eq!(closed.messages.iter().map(number).collect::<Vec<_>>(), [41]);
+  assert_eq!(number(&mailbox.enqueue(envelope(42)).unwrap_err()), 42);
+  assert!(mailbox.close().messages.is_empty());
+  assert!(!queue.has_messages());
+  assert!(enqueue_started.try_recv().is_err(), "the closed mailbox never calls the queue");
 }

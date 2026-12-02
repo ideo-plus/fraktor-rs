@@ -35,7 +35,6 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
 
 const SPEC_SYSTEM_NAME: &str = "TestActorRefLockFreeTest";
-const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const UNDERLYING_TERMINATED: &str = "underlying actor is terminated";
 
 type TerminatedLog = Arc<Mutex<Vec<Result<bool, String>>>>;
@@ -121,10 +120,10 @@ impl Actor for ProbeAccessorObserver {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
     let call = || match self.accessor {
       | ProbeAccessor::UnderlyingSnapshot => catch_panic_text(|| {
-        let _ = self.target.underlying_snapshot::<SnapshotActor>();
+        assert_eq!(self.target.underlying_snapshot::<SnapshotActor>().counter, 0);
       }),
       | ProbeAccessor::ReceiveTimeout => catch_panic_text(|| {
-        let _ = self.target.receive_timeout();
+        assert_eq!(self.target.receive_timeout(), fraktor_actor::kernel::actor::ReceiveTimeoutSetting::Undefined);
       }),
     };
     let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(call).join().unwrap()) } else { call() };
@@ -285,16 +284,15 @@ fn r6_pre_start_failure_panics_via_wait_for_start() {
   spec.terminate();
 }
 
-// R7 (#392 boundary pin): live underlying_snapshot() and receive_timeout() still hit
-// Executor::lend in sync_with_probe()'s run_one() when called from receive or another thread.
+// Both probe accessors must finish before the enclosing receive returns.
 #[test]
-fn r7_live_probe_accessors_during_receive_pin_issue_392_boundary() {
+fn r7_live_probe_accessors_return_values_during_receive() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = Arc::new(TestActorRef::new(spec.system_mut(), SnapshotActor::default));
 
   for accessor in [ProbeAccessor::UnderlyingSnapshot, ProbeAccessor::ReceiveTimeout] {
     for concurrent in [false, true] {
-      assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, concurrent), Some(ALREADY_BORROWED.to_string()),);
+      assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, concurrent), None,);
     }
   }
 

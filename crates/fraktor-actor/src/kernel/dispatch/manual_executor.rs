@@ -20,6 +20,8 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use crate::kernel::dispatch::Mailbox;
+use portable_atomic::{AtomicBool, Ordering};
+
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
 use crate::kernel::dispatch::WakeSignal;
@@ -39,6 +41,7 @@ use crate::kernel::sync::LockFactory;
 pub(crate) struct ManualExecutor<C> {
   tasks: LockCell<Option<VecDeque<ManualTask<C>>>>,
   signal: Option<Arc<dyn WakeSignal>>,
+  deferred_notification: AtomicBool,
   key: usize,
 }
 
@@ -47,7 +50,12 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// `signal`, when given, is raised whenever the list of work stops being
   /// empty.
   pub(crate) fn new(key: usize, signal: Option<Arc<dyn WakeSignal>>, locks: &dyn LockFactory) -> Self {
-    Self { tasks: LockCell::new(locks.new_lock(), Some(VecDeque::new())), signal, key }
+    Self {
+      tasks: LockCell::new(locks.new_lock(), Some(VecDeque::new())),
+      signal,
+      deferred_notification: AtomicBool::new(false),
+      key,
+    }
   }
 
   /// Returns the shard key of the system this dispatcher belongs to.
@@ -63,6 +71,15 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// takes its runs under the same lock, so a run reserved before the close
   /// and handed over after it cannot stay behind.
   pub(crate) fn submit(&self, task: ManualTask<C>) {
+    self.submit_task(task, false);
+  }
+
+  /// Queues work from an unwind guard without running a wake callback.
+  pub(crate) fn submit_after_unwind(&self, task: ManualTask<C>) {
+    self.submit_task(task, true);
+  }
+
+  fn submit_task(&self, task: ManualTask<C>, defer_notification: bool) {
     let refused = self.tasks.with(|tasks| match tasks {
       | Some(_) if matches!(&task, ManualTask::Run(run) if run.mailbox_is_closed()) => Err(task),
       | Some(tasks) => {
@@ -73,36 +90,41 @@ impl<C: MailboxCell> ManualExecutor<C> {
       | None => Err(task),
     });
     match refused {
-      | Ok(true) => {
-        if let Some(signal) = &self.signal {
-          signal.notify();
-        }
-      },
+      | Ok(true) if defer_notification => self.defer_notification(),
+      | Ok(true) => self.notify_ready(),
       | Ok(false) => {},
       | Err(task) => drop(task),
     }
   }
 
-  /// Puts `task` at the front of the list, ahead of the work that
-  /// already waits. After the system has terminated, the task is
-  /// dropped, outside the lock.
-  pub(crate) fn prepend(&self, task: ManualTask<C>) {
-    let refused = self.tasks.with(|tasks| match tasks {
+  pub(crate) fn defer_notification(&self) {
+    self.deferred_notification.store(true, Ordering::Release);
+  }
+
+  pub(crate) fn flush_notification(&self) {
+    if self.deferred_notification.swap(false, Ordering::AcqRel) {
+      self.notify_ready();
+    }
+  }
+
+  /// Puts tasks ahead of the queue in iteration order, without notifying a driver.
+  pub(crate) fn prepend_quiet(&self, mut work: VecDeque<ManualTask<C>>) -> Result<bool, VecDeque<ManualTask<C>>> {
+    self.tasks.with(|tasks| match tasks {
       | Some(tasks) => {
-        let was_empty = tasks.is_empty();
-        tasks.push_front(task);
-        Ok(was_empty)
-      },
-      | None => Err(task),
-    });
-    match refused {
-      | Ok(true) => {
-        if let Some(signal) = &self.signal {
-          signal.notify();
+        let notify = tasks.is_empty() && !work.is_empty();
+        while let Some(task) = work.pop_back() {
+          tasks.push_front(task);
         }
+        Ok(notify)
       },
-      | Ok(false) => {},
-      | Err(task) => drop(task),
+      | None => Err(work),
+    })
+  }
+
+  /// Notifies a driver after queue and executor locks have been released.
+  pub(crate) fn notify_ready(&self) {
+    if let Some(signal) = &self.signal {
+      signal.notify();
     }
   }
 

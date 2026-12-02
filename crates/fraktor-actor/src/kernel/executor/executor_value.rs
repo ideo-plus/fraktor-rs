@@ -79,7 +79,7 @@ use crate::kernel::{
   supervision::{
     Directive, ErrorCause, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy,
   },
-  sync::{lock, Arc, LockCell, LockFactory, SpinLockFactory, Weak},
+  sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak},
   Clock,
 };
 
@@ -716,6 +716,7 @@ type ReceiveTimeoutIndexed = BTreeMap<ActorKey, (Duration, u64)>;
 /// that moment: a subscription made after the notice was delivered
 /// keeps the watch its own register earned, and a registration whose
 /// subscription is already gone earns no watch.
+#[derive(Clone)]
 pub(crate) struct UnsubscriberFollowUp {
   bus: EventStreamBus,
   unsubscriber: ActorRef,
@@ -739,84 +740,47 @@ struct DebugLane {
   recipients: DebugRecipients,
 }
 
-/// A `watching` or `unwatching` debug event one unsubscriber is
-/// publishing, recipient by recipient, outside any borrow of the
-/// executor.
-///
-/// Publishing delivers to the stream's subscribers at once, and a
-/// subscriber's handler can reach back into the same system - making
-/// a function reference, for one - which borrows the executor again.
-/// Sending the event outside the borrow keeps that re-entry outside
-/// it, the way Pekko's unsubscriber is a separate actor whose
-/// publication never runs inside the registration it answers. The
-/// recipients are the ones the bus would reach, taken when the
-/// notice was delivered; the dispatcher is held weakly, so a
-/// publication outlives neither the system nor its own sending.
+/// A claimed debug publication and its remaining recipients.
 pub(crate) struct PendingUnsubscriberDebug {
-  manual: Weak<ManualExecutor<ActorCell>>,
-  unsubscriber: ActorRef,
   recipients: DebugRecipients,
   event: Message,
 }
 
-/// What a publication leaves behind when it cannot finish on the
-/// spot: an unwind out of a subscriber's handler, or an executor
-/// another driver holds, puts the remaining work at the head of the
-/// dispatcher - the completion when every recipient was sent, the
-/// unsent rest otherwise - for the next driver to take up.
-struct PublicationGuard(Option<PendingUnsubscriberDebug>);
+struct PublicationGuard<'a> {
+  shared: &'a SharedTables,
+  pending: Option<PendingUnsubscriberDebug>,
+}
 
-impl Drop for PublicationGuard {
+impl Drop for PublicationGuard<'_> {
   fn drop(&mut self) {
-    let Some(work) = self.0.take() else {
-      return;
-    };
-    if let Some(manual) = work.manual.upgrade() {
-      if work.recipients.lock().len() == 0 {
-        manual.prepend(ManualTask::CompleteDebug(work.unsubscriber.clone()));
-      } else {
-        manual.prepend(ManualTask::ResumeDebug(work));
+    let Some(work) = self.pending.take() else { return };
+    let refused = self.shared.inner.with(|s| {
+      if self.shared.is_terminated()
+        || !s.debug_lanes.iter().any(|lane| Arc::ptr_eq(&lane.recipients, &work.recipients))
+      {
+        return Err(VecDeque::from([ManualTask::ResumeDebug(work)]));
       }
+      self.shared.manual.prepend_quiet(VecDeque::from([ManualTask::ResumeDebug(work)]))
+    });
+    if let Ok(true) = refused {
+      self.shared.manual.defer_notification();
     }
   }
 }
 
 impl PendingUnsubscriberDebug {
-  /// Sends the event to the recipients that remain, one at a time,
-  /// holding no lock while a recipient's handler runs, and then
-  /// finishes the publication under a fresh borrow of `executor`
-  /// when it can be borrowed at once.
-  ///
-  /// The unsubscriber of the original publishes `watching` before it
-  /// watches (EventStreamUnsubscriber.scala:40-47), and a watch on a
-  /// target that has already ended tells the unsubscriber at once,
-  /// whose own publications would overtake this one if the watch went
-  /// first; the watch change therefore applies only after the last
-  /// recipient. Returns whether the publication finished here: when
-  /// another driver holds the executor, the guard above leaves the
-  /// completion at the head of the dispatcher and the caller stops
-  /// driving. A recipient that panics unwinds to the caller, with
-  /// the unsent recipients left for the next driver.
-  pub(crate) fn publish(self, executor: Option<&spin::Mutex<Executor>>) -> bool {
-    let mut guard = PublicationGuard(Some(self));
-    if let Some(work) = guard.0.as_ref() {
+  fn publish(self, executor: &Executor) {
+    let mut guard = PublicationGuard { shared: executor, pending: Some(self) };
+    if let Some(work) = guard.pending.as_ref() {
       loop {
         let recipient = work.recipients.lock().next();
-        let Some(recipient) = recipient else {
-          break;
-        };
+        let Some(recipient) = recipient else { break };
         recipient.tell(work.event.clone(), recipient.clone());
       }
     }
-    if let Some(executor) = executor {
-      return Executor::try_lend(executor, |lent| {
-        if let Some(work) = guard.0.take() {
-          lent.complete_debug(&work.unsubscriber);
-        }
-      })
-      .is_some();
+    if let Some(work) = guard.pending.take() {
+      executor.complete_debug(&work.recipients);
     }
-    false
   }
 }
 
@@ -859,6 +823,10 @@ struct ExecutorState {
   system_termination_callbacks: SystemTerminationCallbacks,
   drained_system_callbacks: Vec<SystemTerminationCallback>,
   pending_termination_completion: bool,
+  completion_ready: bool,
+  closing_routes: bool,
+  boundary_close_attempted: bool,
+  routes_drained: bool,
   dead_letter_listener: Option<ActorRef>,
   hook_child_creation_refused: bool,
   clock: Option<Arc<dyn Clock>>,
@@ -873,7 +841,7 @@ struct ExecutorState {
   user_guardian_told: bool,
   system_guardian_told: bool,
   root_guardian_told: bool,
-  pending_unsubscriber_debug: Option<PendingUnsubscriberDebug>,
+  pending_unsubscriber_debug: VecDeque<PendingUnsubscriberDebug>,
   debug_lanes: Vec<DebugLane>,
   system_guardian_down: bool,
   system_guardian_stopping: bool,
@@ -882,10 +850,11 @@ struct ExecutorState {
   user_guardian_stopping: bool,
   termination_order: TerminationOrder,
   termination_reserved: bool,
+  termination_requested: bool,
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
   dispatchers: Dispatchers,
-  self_handle: Option<Weak<spin::Mutex<Executor>>>,
+  self_handle: Option<Weak<Executor>>,
   self_shared: Weak<SharedTables>,
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
@@ -1180,6 +1149,10 @@ impl Executor {
       system_termination_callbacks: SystemTerminationCallbacks::new(),
       drained_system_callbacks: Vec::new(),
       pending_termination_completion: false,
+      completion_ready: false,
+      closing_routes: false,
+      boundary_close_attempted: false,
+      routes_drained: false,
       dead_letter_listener: None,
       hook_child_creation_refused: false,
       clock: None,
@@ -1194,7 +1167,7 @@ impl Executor {
       user_guardian_told: false,
       system_guardian_told: false,
       root_guardian_told: false,
-      pending_unsubscriber_debug: None,
+      pending_unsubscriber_debug: VecDeque::new(),
       debug_lanes: Vec::new(),
       system_guardian_down: false,
       system_guardian_stopping: false,
@@ -1203,6 +1176,7 @@ impl Executor {
       user_guardian_stopping: false,
       termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
+      termination_requested: false,
       waiting_function_refs: Vec::new(),
       terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
@@ -1287,12 +1261,6 @@ impl SharedTables {
   /// not stopped, and neither a run nor the executor has the cell out.
   fn has_cell(&self, target: &ActorRef) -> bool {
     self.mailbox_of(target).is_some_and(|mailbox| mailbox.has_cell())
-  }
-
-  /// Takes the cell of `target` out of its mailbox, when it is there.
-  #[cfg(any(test, feature = "test-support"))]
-  fn take_cell(&self, target: &ActorRef) -> Option<Box<ActorCell>> {
-    self.mailbox_of(target)?.try_take_cell()
   }
 
   /// Reads the cell of `target` while it is in its mailbox.
@@ -1592,7 +1560,7 @@ impl SharedTables {
 
   /// Records the weak handle of the system this executor runs, which
   /// the system hands in once it has built the executor's shared cell.
-  pub(crate) fn set_self_handle(&self, handle: Weak<spin::Mutex<Executor>>) {
+  pub(crate) fn set_self_handle(&self, handle: Weak<Executor>) {
     let previous = self.inner.with(|s| s.self_handle.replace(handle));
     drop(previous);
   }
@@ -1754,11 +1722,7 @@ impl SharedTables {
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters));
     let reference = next_actor_ref(path, boundary).with_uid(next_actor_uid());
-    self.inner.with(|s| {
-      s.function_refs.push(reference.clone());
-      s.owned_function_keys.insert(reference.key());
-    });
-    self.tree.insert_function_ref(&self.system_guardian.path(), name.to_string(), reference.clone());
+    self.register_function_ref(&reference, &self.system_guardian, name.to_string(), false);
     reference
   }
 
@@ -1778,14 +1742,16 @@ impl SharedTables {
   }
 
   pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
-    *self.event_sink.lock() = Some(sink);
+    let previous = self.event_sink.lock().replace(sink);
+    drop(previous);
   }
 
   /// Installs the monotonic clock that a time-windowed strategy reads.
   pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
     let previous_now = self.now_opt();
     let installed_now = clock.monotonic();
-    *self.scheduler_clock_slot.lock() = Some(Arc::clone(&clock));
+    let previous = self.scheduler_clock_slot.lock().replace(Arc::clone(&clock));
+    drop(previous);
     self.scheduler.rebase_clock(previous_now.unwrap_or(Duration::ZERO), installed_now);
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
@@ -2807,7 +2773,6 @@ impl SharedTables {
     }
     self.mark_guardian_down(guardian);
     self.stop_guardian(guardian);
-    self.maybe_finish_system_guardian();
   }
 
   /// Stops `guardian` without an event, as a `PoisonPill` does.
@@ -2817,7 +2782,6 @@ impl SharedTables {
     }
     self.mark_guardian_down(guardian);
     self.stop_guardian(guardian);
-    self.maybe_finish_system_guardian();
   }
 
   /// Handles one message addressed to `guardian`, returning whether it
@@ -2963,10 +2927,10 @@ impl SharedTables {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
       self.take_one_from_boundary();
-      let Some(task) = self.manual.pop() else {
+      let Some(task) = self.pop_task(true) else {
         return;
       };
-      self.run_task(task, None);
+      self.run_active_task(task, None);
     }
     self.inner.with(|s| s.system_guardian_phase = SystemGuardianPhase::Stopped);
   }
@@ -2992,19 +2956,6 @@ impl SharedTables {
     self.drive_branch(&root);
     self.tell_guardian(&root);
     self.stop_all();
-  }
-
-  /// Takes the stopped phase once the last hook is gone, for a notice that
-  /// arrives outside a `terminate` call.
-  fn maybe_finish_system_guardian(&self) {
-    let ready = self.inner.with(|s| {
-      s.system_guardian_phase == SystemGuardianPhase::Terminating
-        && s.termination_hooks.is_empty()
-        && !s.terminating_system
-    });
-    if ready && !self.is_terminated() {
-      self.finish_system_guardian();
-    }
   }
 
   /// Returns the (mailbox, stash) capacities resolved for `owner` when
@@ -3415,7 +3366,7 @@ impl SharedTables {
       self.tree.insert_cell(&parent_path, label.clone(), self_ref.clone());
     }
     let commit_result = self.inner.with(|s| {
-      if self.is_terminated() {
+      if self.is_terminated() || self.fatal.load(Ordering::Acquire) || s.termination_requested {
         return Err(IllegalStateException::terminating());
       }
       if require_unique_name {
@@ -3772,19 +3723,43 @@ impl SharedTables {
     if self.is_actor_terminated(target) {
       panic!("underlying actor is terminated");
     }
-    let mailbox = self.mailbox_of(target);
-    let mut cell = self.take_cell(target).expect("the actor that receives directly is in its mailbox");
-    let fatal = FatalOnUnwind::new(self);
-    if !cell.is_created() {
-      if let Some(mailbox) = &mailbox {
-        self.handle_create(&mut cell, mailbox);
-      }
-      if !cell.is_created() {
-        if let Some(mailbox) = &mailbox {
-          drop(mailbox.release_cell(cell));
+    let in_run = self
+      .inner
+      .with(|s| {
+        if self.is_terminated() || self.fatal.load(Ordering::Acquire) || s.termination_requested {
+          return None;
         }
-        fatal.disarm();
-        self.finish_run();
+        s.in_run_depth += 1;
+        Some(InRunGuard { shared: self })
+      })
+      .expect("underlying actor is terminated");
+    let mailbox = self.mailbox_of(target).expect("underlying actor is terminated");
+    let cell = mailbox.try_take_direct_cell().expect("the actor that receives directly is in its mailbox");
+    let fatal = FatalOnUnwind::new(self);
+    let mut held = DirectCell { mailbox: &mailbox, cell: Some(cell) };
+    let outcome = self.invoke_direct(target, message, sender, &mailbox, held.cell.as_mut().expect("held cell"));
+    drop(held);
+    fatal.disarm();
+    Mailbox::schedule(&mailbox);
+    drop(in_run);
+    self.publish_completion();
+    self.consume_termination();
+    self.finish_run();
+    outcome
+  }
+
+  #[cfg(feature = "test-support")]
+  fn invoke_direct(
+    &self,
+    target: &ActorRef,
+    message: Message,
+    sender: ActorRef,
+    mailbox: &Mailbox<ActorCell>,
+    cell: &mut ActorCell,
+  ) -> RunOutcome {
+    if !cell.is_created() {
+      self.handle_create(cell, mailbox);
+      if !cell.is_created() {
         return RunOutcome::Failed {
           message: "the actor failed to start".to_string(),
           cause_type: core::any::type_name::<ActorInitializationException>(),
@@ -3795,28 +3770,19 @@ impl SharedTables {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let frame = self.enter_frame(target);
     let (outcome, _sender, death_pact) = cell.receive(self, message, sender, catcher.as_deref());
-    let outcome = match (outcome, death_pact) {
+    drop(frame);
+    if cell.handle().and_then(|handle| handle.dispatcher_kind()) == Some(DispatcherKind::CallingThread) {
+      let mut env = self.shared_arc();
+      mailbox.process_all_system_messages(cell, &mut env);
+    }
+    match (outcome, death_pact) {
       | (RunOutcome::Failed { .. }, Some(exception)) => RunOutcome::Failed {
         message: String::from(exception.message()),
         cause_type: core::any::type_name::<DeathPactException>(),
         payload: Some(Box::new(exception)),
       },
       | (outcome, _) => outcome,
-    };
-    drop(frame);
-    let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
-    if kind == Some(DispatcherKind::CallingThread) {
-      if let Some(mailbox) = &mailbox {
-        let mut env = self.shared_arc();
-        mailbox.process_all_system_messages(&mut cell, &mut env);
-      }
     }
-    if let Some(mailbox) = &mailbox {
-      drop(mailbox.release_cell(cell));
-    }
-    fatal.disarm();
-    self.finish_run();
-    outcome
   }
 
   /// Runs one synchronous `set_state` request on `target` and settles
@@ -4620,13 +4586,28 @@ impl SharedTables {
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
     let reference = next_actor_ref(path, boundary).with_uid(next_actor_uid());
-    self.inner.with(|s| {
+    self.register_function_ref(&reference, parent, name, true);
+    FunctionRef::new(reference)
+  }
+
+  fn register_function_ref(&self, reference: &ActorRef, parent: &ActorRef, name: String, owned_by_actor: bool) {
+    let parent_path = parent.path();
+    let admitted = self.inner.with(|s| {
+      if self.is_terminated() || self.fatal.load(Ordering::Acquire) || s.termination_requested {
+        return false;
+      }
       s.function_refs.push(reference.clone());
       s.owned_function_keys.insert(reference.key());
-      s.function_parents.push((reference.clone(), parent.clone()));
+      if owned_by_actor {
+        s.function_parents.push((reference.clone(), parent.clone()));
+      }
+      true
     });
-    self.tree.insert_function_ref(&parent.path(), name, reference.clone());
-    FunctionRef::new(reference)
+    assert!(admitted, "{TERMINATED_MESSAGE}");
+    self.tree.insert_function_ref(&parent_path, name, reference.clone());
+    if !self.inner.with(|s| s.function_refs.contains(reference)) {
+      self.tree.remove_function_ref(&parent_path, reference);
+    }
   }
 
   /// Removes the function reference `target` that `parent` created.
@@ -4897,25 +4878,31 @@ impl SharedTables {
     if self.is_local(watcher) {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
-        let existing = mailbox.with_cell(|cell| cell.death_watch().watching_entry(&target.watch_key()).cloned());
-        let Some(existing) = existing else {
-          self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
-          return;
-        };
-        if let Some((_, previous)) = existing {
-          match (&previous, &message) {
-            | (None, None) => return,
-            | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => {
-              return;
-            },
-            | _ => {
-              panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
-            },
+        let update = mailbox.with_cell_mut(|cell| {
+          if let Some((_, previous)) = cell.death_watch().watching_entry(&target.watch_key()) {
+            return match (previous, &message) {
+              | (None, None) => Ok(false),
+              | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => {
+                Ok(false)
+              },
+              | _ => Err(()),
+            };
           }
-        }
-        mailbox.with_cell_mut(|cell| {
-          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), message);
+          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), message.clone());
+          Ok(true)
         });
+        match update {
+          | None => {
+            self
+              .send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
+            return;
+          },
+          | Some(Ok(false)) => return,
+          | Some(Err(())) => {
+            panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
+          },
+          | Some(Ok(true)) => {},
+        }
         if !self.register_target_side_now(target, watcher) {
           self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
         }
@@ -5136,11 +5123,11 @@ impl SharedTables {
     loop {
       self.fire_due_timers();
       self.take_one_from_boundary();
-      let Some(task) = self.manual.pop() else {
+      let Some(task) = self.pop_task(false) else {
         return;
       };
-      self.run_task(task, None);
-      if self.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
+      self.run_active_task(task, None);
+      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
         return;
       }
     }
@@ -5148,22 +5135,28 @@ impl SharedTables {
 
   /// Takes the unsubscriber debug event waiting to be published, if one is waiting.
   pub(crate) fn take_unsubscriber_debug(&self) -> Option<PendingUnsubscriberDebug> {
-    self.inner.with(|s| s.pending_unsubscriber_debug.take())
+    self.inner.with(|s| s.pending_unsubscriber_debug.pop_front())
   }
 
-  /// Completes the debug publication of `unsubscriber`.
-  fn complete_debug(&self, unsubscriber: &ActorRef) {
-    let lane = self.inner.with(|s| {
-      s.debug_lanes
-        .iter()
-        .position(|lane| &lane.follow_up.unsubscriber == unsubscriber)
-        .map(|pos| s.debug_lanes.remove(pos))
+  fn resume_debug(&self, work: PendingUnsubscriberDebug) {
+    let rejected = self.inner.with(|s| {
+      if self.is_terminated() || !s.debug_lanes.iter().any(|lane| Arc::ptr_eq(&lane.recipients, &work.recipients)) {
+        return Some(work);
+      }
+      s.pending_unsubscriber_debug.push_back(work);
+      None
     });
-    let Some(lane) = lane else {
-      return;
-    };
+    drop(rejected);
+  }
+
+  /// Applies the watch change before releasing the following notices.
+  fn complete_debug(&self, recipients: &DebugRecipients) {
+    let follow_up = self.inner.with(|s| {
+      s.debug_lanes.iter().find(|lane| Arc::ptr_eq(&lane.recipients, recipients)).map(|lane| lane.follow_up.clone())
+    });
+    let Some(follow_up) = follow_up else { return };
+    let fatal = FatalOnUnwind::new(self);
     if !self.is_terminated() {
-      let follow_up = &lane.follow_up;
       let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
       if follow_up.register {
         if follow_up.owned && subscribed {
@@ -5173,8 +5166,15 @@ impl SharedTables {
         self.unwatch(&follow_up.unsubscriber, &follow_up.subscriber);
       }
     }
-    for envelope in lane.waiting.into_iter().rev() {
-      self.manual.prepend(ManualTask::Envelope(envelope));
+    let drained = self.inner.with(|s| {
+      let index = s.debug_lanes.iter().position(|lane| Arc::ptr_eq(&lane.recipients, recipients))?;
+      let mut lane = s.debug_lanes.remove(index);
+      let waiting = core::mem::take(&mut lane.waiting).into_iter().map(ManualTask::Envelope).collect();
+      Some((lane, self.manual.prepend_quiet(waiting)))
+    });
+    fatal.disarm();
+    if let Some((_lane, Ok(true))) = drained {
+      self.manual.notify_ready();
     }
   }
 
@@ -5192,11 +5192,11 @@ impl SharedTables {
   }
 
   fn run_one_ready(&self) -> bool {
-    while let Some(task) = self.manual.pop() {
-      if self.run_task(task, Some(Throughput::new(1))) {
+    while let Some(task) = self.pop_task(false) {
+      if self.run_active_task(task, Some(Throughput::new(1))) {
         return true;
       }
-      if self.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
+      if self.inner.with(|s| !s.pending_unsubscriber_debug.is_empty()) {
         return false;
       }
     }
@@ -5204,26 +5204,41 @@ impl SharedTables {
   }
 
   fn take_one_from_boundary(&self) {
+    if self.is_terminated() || self.fatal.load(Ordering::Acquire) {
+      return;
+    }
     if let Some(envelope) = self.boundary.poll() {
       self.manual.submit(ManualTask::Envelope(envelope));
     }
   }
 
-  /// Runs one piece of work and returns whether it handed a normal message to
-  /// an actor or delivered an envelope.
-  fn run_task(&self, task: ManualTask<ActorCell>, budget: Option<Throughput>) -> bool {
+  fn pop_task(&self, shutdown_driver: bool) -> Option<(ManualTask<ActorCell>, InRunGuard<'_>)> {
+    self.inner.with(|s| {
+      if self.fatal.load(Ordering::Acquire)
+        || self.is_terminated()
+        || s.termination_requested
+        || (s.terminating_system && !shutdown_driver)
+      {
+        return None;
+      }
+      let task = self.manual.pop()?;
+      s.in_run_depth += 1;
+      Some((task, InRunGuard { shared: self }))
+    })
+  }
+
+  /// Runs one piece of work and returns whether it delivered a message.
+  fn run_active_task(
+    &self,
+    (task, in_run): (ManualTask<ActorCell>, InRunGuard<'_>),
+    budget: Option<Throughput>,
+  ) -> bool {
     let fatal = FatalOnUnwind::new(self);
-    let in_run = InRunGuard::enter(self);
     let delivered = match task {
       | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
       | ManualTask::ResumeDebug(work) => {
-        let old = self.inner.with(|s| s.pending_unsubscriber_debug.replace(work));
-        drop(old);
-        false
-      },
-      | ManualTask::CompleteDebug(unsubscriber) => {
-        self.complete_debug(&unsubscriber);
+        self.resume_debug(work);
         false
       },
     };
@@ -5233,20 +5248,41 @@ impl SharedTables {
     // must reach the dead letter rules while the subscribers that watch
     // them are still open, as Pekko's mailbox clean-up delivers it before
     // the branch teardown stops those subscribers.
-    let should_terminate = self.inner.with(|s| {
-      if s.termination_reserved && s.in_run_depth == 0 && self.manual.is_empty() {
-        s.termination_reserved = false;
-        !s.terminating_system
-      } else {
-        false
-      }
-    });
-    if should_terminate {
-      self.terminate_system();
-    }
-    self.maybe_finish_system_guardian();
+    self.consume_termination();
     fatal.disarm();
+    self.publish_completion();
     delivered
+  }
+
+  fn consume_termination(&self) {
+    let plan = self.inner.with(|s| {
+      if s.terminating_system || s.in_run_depth != 0 || self.is_terminated() || self.fatal.load(Ordering::Acquire) {
+        return None;
+      }
+      let hooks_finished =
+        s.system_guardian_phase == SystemGuardianPhase::Terminating && s.termination_hooks.is_empty();
+      if !s.termination_requested && !hooks_finished && !(s.termination_reserved && self.manual.is_empty()) {
+        return None;
+      }
+      s.termination_reserved = false;
+      s.termination_requested = false;
+      s.terminating_system = true;
+      let phase = s.system_guardian_phase;
+      let (listener, stream) = if phase == SystemGuardianPhase::Active {
+        (s.dead_letter_listener.take(), s.event_stream.clone())
+      } else {
+        (None, None)
+      };
+      Some((phase, s.termination_order, listener, stream))
+    });
+    if let Some((phase, order, listener, stream)) = plan {
+      let owner = StopOwner { shared: self, closing: false };
+      let fatal = FatalOnUnwind::new(self);
+      self.drive_shutdown(phase, order, listener, stream);
+      fatal.disarm();
+      drop(owner);
+      self.recover_fatal();
+    }
   }
 
   /// Runs one mailbox, then does what the run left.
@@ -5581,26 +5617,21 @@ impl SharedTables {
   /// first by default, or the system guardian first after a failure or stop
   /// of `/system` or the root, and then what is left below the root guardian.
   pub(crate) fn terminate_system(&self) {
-    if self.is_terminated() {
-      return;
-    }
-    let (already, phase, order, listener, stream) = self.inner.with(|s| {
-      if s.terminating_system {
-        return (true, s.system_guardian_phase, s.termination_order, None, None);
-      }
-      s.terminating_system = true;
-      let phase = s.system_guardian_phase;
-      let order = s.termination_order;
-      if phase == SystemGuardianPhase::Active {
-        (false, phase, order, s.dead_letter_listener.take(), s.event_stream.clone())
-      } else {
-        (false, phase, order, None, None)
+    self.inner.with(|s| {
+      if !s.terminating_system && !self.is_terminated() {
+        s.termination_requested = true;
       }
     });
-    if already {
-      return;
-    }
-    let fatal = FatalOnUnwind::new(self);
+    self.consume_termination();
+  }
+
+  fn drive_shutdown(
+    &self,
+    phase: SystemGuardianPhase,
+    order: TerminationOrder,
+    listener: Option<ActorRef>,
+    stream: Option<EventStream>,
+  ) {
     if phase == SystemGuardianPhase::Active {
       if let Some(listener) = listener {
         // Unsubscribe before the branches run, so the messages the stop
@@ -5639,8 +5670,6 @@ impl SharedTables {
         self.drive_branch(&root);
         self.tell_guardian(&root);
         self.stop_all();
-        self.inner.with(|s| s.terminating_system = false);
-        fatal.disarm();
         return;
       }
       self.inner.with(|s| s.user_guardian_down = true);
@@ -5656,8 +5685,6 @@ impl SharedTables {
     if self.inner.with(|s| s.system_guardian_phase) == SystemGuardianPhase::Stopped {
       self.finish_system_guardian();
     }
-    self.inner.with(|s| s.terminating_system = false);
-    fatal.disarm();
   }
 
   /// Returns whether `path` stands below `guardian`'s path.
@@ -5746,10 +5773,10 @@ impl SharedTables {
     while !self.branch_complete(guardian) {
       self.fire_due_timers();
       self.take_one_from_boundary();
-      match self.manual.pop() {
+      match self.pop_task(true) {
         | Some(task) => {
           idle_rounds = 0;
-          self.run_task(task, None);
+          self.run_active_task(task, None);
         },
         | None => {
           idle_rounds += 1;
@@ -5769,10 +5796,10 @@ impl SharedTables {
     while self.queued_notices.load(Ordering::Relaxed) > 0 || self.pending_dwms.load(Ordering::Relaxed) > 0 {
       self.fire_due_timers();
       self.take_one_from_boundary();
-      match self.manual.pop() {
+      match self.pop_task(true) {
         | Some(task) => {
           idle_rounds = 0;
-          self.run_task(task, None);
+          self.run_active_task(task, None);
         },
         | None => {
           idle_rounds += 1;
@@ -5788,34 +5815,65 @@ impl SharedTables {
   }
 
   pub(crate) fn stop_all(&self) {
-    let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
-    self.routes_closed.store(true, Ordering::SeqCst);
-    let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries) = self.inner.with(|s| {
-      s.terminating_system = false;
-      let pending = s.system_termination_callbacks.close_and_take();
-      let dropped_pending = if was_fatal {
-        pending
-      } else {
-        if let Some(callbacks) = pending {
-          s.drained_system_callbacks.extend(callbacks);
-        }
-        None
-      };
-      let lanes = core::mem::take(&mut s.debug_lanes);
-      s.termination_reserved = false;
-      let waiting_fn = core::mem::take(&mut s.waiting_function_refs);
-      let fn_refs = core::mem::take(&mut s.function_refs);
-      let fn_parents = core::mem::take(&mut s.function_parents);
-      let fn_watching = core::mem::take(&mut s.function_watching);
-      let entries = core::mem::take(&mut s.actors);
-      (dropped_pending, lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries)
-    });
+    let Some(owner) = self.claim_close() else { return };
+    let fatal = FatalOnUnwind::new(self);
+    self.close_owned_routes();
+    self.inner.with(|s| s.routes_drained = true);
+    fatal.disarm();
+    drop(owner);
+    self.publish_completion();
+  }
+
+  fn claim_close(&self) -> Option<StopOwner<'_>> {
+    self.inner.with(|s| {
+      if s.closing_routes || s.routes_drained {
+        return None;
+      }
+      s.closing_routes = true;
+      self.routes_closed.store(true, Ordering::SeqCst);
+      Some(StopOwner { shared: self, closing: true })
+    })
+  }
+
+  fn close_owned_routes(&self) {
+    self.scheduler.close();
+    let close_boundary = self.inner.with(|s| !core::mem::replace(&mut s.boundary_close_attempted, true));
+    if close_boundary {
+      self.boundary.close();
+    }
+    self.drain_owned_routes();
+    while self.boundary.poll().is_some() {}
+    self.prepare_completion();
+  }
+
+  fn drain_owned_routes(&self) {
+    let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries, publications) =
+      self.inner.with(|s| {
+        let pending = s.system_termination_callbacks.close_and_take();
+        let dropped_pending = if self.fatal.load(Ordering::Acquire) {
+          let mut discarded = core::mem::take(&mut s.drained_system_callbacks);
+          discarded.extend(pending.into_iter().flatten());
+          Some(discarded)
+        } else {
+          if let Some(callbacks) = pending {
+            s.drained_system_callbacks.extend(callbacks);
+          }
+          None
+        };
+        let lanes = core::mem::take(&mut s.debug_lanes);
+        let publications = core::mem::take(&mut s.pending_unsubscriber_debug);
+        s.termination_reserved = false;
+        let waiting_fn = core::mem::take(&mut s.waiting_function_refs);
+        let fn_refs = core::mem::take(&mut s.function_refs);
+        let fn_parents = core::mem::take(&mut s.function_parents);
+        let fn_watching = core::mem::take(&mut s.function_watching);
+        let entries = core::mem::take(&mut s.actors);
+        (dropped_pending, lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries, publications)
+      });
     let mut unsent = Vec::with_capacity(lanes.len());
     for lane in &mut lanes {
       unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
-    self.scheduler.close();
-    self.boundary.close();
     for reference in &fn_refs {
       if let Some(boundary) = reference.boundary() {
         boundary.close();
@@ -5835,13 +5893,13 @@ impl SharedTables {
     drop(tasks);
     drop(unsent);
     drop(lanes);
+    drop(publications);
     drop(entries);
     self.tree.clear();
     self.queued_notices.store(0, Ordering::Relaxed);
     self.pending_dwms.store(0, Ordering::Relaxed);
-    let (dropped_rest, complete_now) = self.inner.with(|s| {
+    let dropped_rest = self.inner.with(|s| {
       let ref_parents = core::mem::take(&mut s.ref_parents);
-      s.in_run_depth = 0;
       let nc_watching = core::mem::take(&mut s.non_cell_watching);
       let nc_watched_by = core::mem::take(&mut s.non_cell_watched_by);
       let receive_timeouts = core::mem::take(&mut s.receive_timeouts);
@@ -5850,28 +5908,30 @@ impl SharedTables {
       let fsm_timers = core::mem::take(&mut s.fsm_timers);
       s.fsm_timer_index.clear();
       s.fsm_state_extra_slots.clear();
-      s.running.clear();
       let callbacks = core::mem::take(&mut s.termination_callbacks);
-      let complete_now = if s.drained_system_callbacks.is_empty() {
-        true
-      } else {
-        s.pending_termination_completion = true;
-        false
-      };
-      ((ref_parents, nc_watching, nc_watched_by, receive_timeouts, fsm_timers, callbacks), complete_now)
+      (ref_parents, nc_watching, nc_watched_by, receive_timeouts, fsm_timers, callbacks)
     });
     drop(dropped_rest);
-    while self.boundary.poll().is_some() {}
-    if complete_now {
-      self.complete_termination();
-    }
   }
 
-  /// Arms completion of the system's termination future, publishing once the
-  /// last active mailbox reservation drops.
-  fn complete_termination(&self) {
-    let outcome = self.termination_outcome();
-    self.reservations.arm_completion(self.termination.clone(), outcome);
+  fn prepare_completion(&self) {
+    self.inner.with(|s| {
+      s.pending_termination_completion = !s.drained_system_callbacks.is_empty();
+      s.completion_ready = !s.pending_termination_completion;
+    });
+  }
+
+  fn publish_completion(&self) {
+    let ready = self.inner.with(|s| {
+      if s.routes_drained && s.in_run_depth == 0 {
+        core::mem::take(&mut s.completion_ready)
+      } else {
+        false
+      }
+    });
+    if ready {
+      self.reservations.arm_completion(self.termination.clone(), self.termination_outcome());
+    }
   }
 
   fn termination_outcome(&self) -> TerminationOutcome {
@@ -5884,9 +5944,17 @@ impl SharedTables {
 
   /// Records that a caller's thread unwound out of the executor.
   fn mark_fatal(&self) {
-    self.fatal.store(true, Ordering::Release);
-    let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
-    drop(dropped);
+    self.inner.with(|s| {
+      if !s.routes_drained && !self.fatal.load(Ordering::Relaxed) {
+        self.fatal.store(true, Ordering::Release);
+      }
+    });
+  }
+
+  fn recover_fatal(&self) {
+    if self.fatal.load(Ordering::Acquire) && !self.inner.with(|s| s.terminating_system) {
+      self.stop_all();
+    }
   }
 
   /// Returns whether the system has been terminated.
@@ -5939,7 +6007,7 @@ impl SharedTables {
 
   /// Returns whether `target` can still be watched for its end.
   fn is_live(&self, target: &ActorRef) -> bool {
-    if self.has_cell(target) {
+    if self.mailbox_of(target).is_some_and(|mailbox| !mailbox.is_closed()) {
       return true;
     }
     let key = target.key();
@@ -5961,7 +6029,10 @@ impl SharedTables {
         .map(|entry| (entry.self_ref.clone(), Arc::clone(&entry.mailbox), s.running.contains(&entry.self_ref.key())))
         .collect()
     });
-    candidates.into_iter().find(|(_, mailbox, running)| *running || mailbox.has_cell()).map(|(self_ref, _, _)| self_ref)
+    candidates
+      .into_iter()
+      .find(|(_, mailbox, running)| *running || !mailbox.is_closed())
+      .map(|(self_ref, _, _)| self_ref)
   }
 
   /// Returns whether `target` is one of the system's guardians.
@@ -6011,7 +6082,7 @@ impl SharedTables {
             register: true,
             owned,
           };
-          self.hold_unsubscriber_debug(bus, watching, follow_up);
+          return self.hold_unsubscriber_debug(bus, watching, follow_up, Envelope::new(recipient, message, sender));
         }
       } else if owned && subscribed {
         self.watch(&notice.unsubscriber, &notice.subscriber);
@@ -6027,7 +6098,7 @@ impl SharedTables {
             register: false,
             owned,
           };
-          self.hold_unsubscriber_debug(bus, unwatching, follow_up);
+          return self.hold_unsubscriber_debug(bus, unwatching, follow_up, Envelope::new(recipient, message, sender));
         }
       } else {
         self.unwatch(&notice.unsubscriber, &notice.subscriber);
@@ -6036,21 +6107,38 @@ impl SharedTables {
     true
   }
 
-  /// Holds one unsubscriber debug event for publication once the borrow ends.
-  fn hold_unsubscriber_debug(&self, bus: EventStreamBus, text: String, follow_up: UnsubscriberFollowUp) {
+  /// Assigns a debug event to its lane or defers the notice behind that lane.
+  fn hold_unsubscriber_debug(
+    &self,
+    bus: EventStreamBus,
+    text: String,
+    follow_up: UnsubscriberFollowUp,
+    envelope: Envelope,
+  ) -> bool {
     let recipients: DebugRecipients = Arc::new(spin::Mutex::new(bus.debug_recipients().into_iter()));
-    let unsubscriber = follow_up.unsubscriber.clone();
     let pending = PendingUnsubscriberDebug {
-      manual: Arc::downgrade(&self.manual),
-      unsubscriber,
       recipients: recipients.clone(),
       event: Message::new(Debug::new(String::from("eventStreamUnsubscriber"), 0, &text)),
     };
-    let old = self.inner.with(|s| {
-      s.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients });
-      s.pending_unsubscriber_debug.replace(pending)
+    let mut deferred = Some(envelope);
+    let mut lane_work = Some((follow_up, pending, recipients));
+    let installed = self.inner.with(|s| {
+      if self.is_terminated() {
+        return false;
+      }
+      let Some((follow_up, pending, recipients)) = lane_work.take() else { return false };
+      if let Some(lane) = s.debug_lanes.iter_mut().find(|lane| lane.follow_up.unsubscriber == follow_up.unsubscriber) {
+        lane_work = Some((follow_up, pending, recipients));
+        lane.waiting.extend(deferred.take());
+        false
+      } else {
+        s.debug_lanes.push(DebugLane { follow_up, waiting: Vec::new(), recipients });
+        s.pending_unsubscriber_debug.push_back(pending);
+        true
+      }
     });
-    drop(old);
+    drop((lane_work, deferred));
+    installed
   }
 
   fn deliver(&self, envelope: Envelope, budget: Option<Throughput>) -> bool {
@@ -6063,7 +6151,7 @@ impl SharedTables {
       self.deliver_selection(selection.clone());
       return true;
     }
-    if let Some(mailbox) = self.mailbox_of(&recipient).filter(|mailbox| mailbox.has_cell()) {
+    if let Some(mailbox) = self.mailbox_of(&recipient) {
       match mailbox.enqueue(Envelope::without_recipient(message, sender)) {
         | Ok(()) => {
           if let Some(run) = Mailbox::try_schedule(&mailbox) {
@@ -6967,64 +7055,25 @@ impl SharedTables {
 }
 
 impl Executor {
-  /// Lends the executor behind `executor` to `work`.
-  pub(crate) fn lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
-    Self::with_guard(executor, lock(executor), work)
-  }
-
-  /// Runs `work` on the executor behind `executor` when it can be borrowed at once.
-  pub(crate) fn try_lend<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> Option<R> {
-    let guard = executor.try_lock()?;
-    Some(Self::with_guard(executor, guard, work))
-  }
-
-  fn with_guard<R>(
-    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))] executor: &spin::Mutex<Executor>,
-    mut guard: spin::MutexGuard<'_, Executor>,
-    work: impl FnOnce(&mut Executor) -> R,
-  ) -> R {
-    if guard.fatal.load(Ordering::Acquire) {
-      guard.stop_all();
-    }
-    let should_terminate = guard.inner.with(|s| {
-      if s.termination_reserved && s.in_run_depth == 0 {
-        s.termination_reserved = false;
-        !s.terminating_system
-      } else {
-        false
+  /// Runs an operation through the shared executor.
+  pub(crate) fn enter<R>(executor: &Self, work: impl FnOnce(&Self) -> R) -> R {
+    executor.recover_fatal();
+    executor.consume_termination();
+    executor.manual.flush_notification();
+    let result = work(executor);
+    let (callbacks, catcher, pending_completion) = executor.inner.with(|s| {
+      if !s.routes_drained || s.in_run_depth != 0 || !s.pending_termination_completion {
+        return (Vec::new(), None, false);
       }
-    });
-    if should_terminate {
-      guard.terminate_system();
-    }
-    let result = {
-      #[cfg(feature = "test-support")]
-      let registration = crate::adaptor::LentRegistration::register(executor, &mut guard);
-      let result = work(&mut guard);
-      #[cfg(feature = "test-support")]
-      drop(registration);
-      result
-    };
-    let (callbacks, catcher, pending_completion) = guard.inner.with(|s| {
       let callbacks = core::mem::take(&mut s.drained_system_callbacks);
       let catcher = s.catcher.clone();
-      let pending_completion = if s.pending_termination_completion {
-        s.pending_termination_completion = false;
-        true
-      } else {
-        false
-      };
-      (callbacks, catcher, pending_completion)
+      s.pending_termination_completion = false;
+      (callbacks, catcher, true)
     });
-    let pending_completion = if pending_completion {
-      Some((Arc::clone(&guard.reservations), guard.termination.clone(), guard.termination_outcome()))
-    } else {
-      None
-    };
-    drop(guard);
-    let finish_on_drop = FinishOnDrop { pending: pending_completion };
+    let finish_on_drop = FinishOnDrop { shared: executor, pending: pending_completion };
     Self::run_system_termination_callbacks(callbacks, catcher);
     drop(finish_on_drop);
+    executor.publish_completion();
     result
   }
 
@@ -7048,30 +7097,51 @@ impl Executor {
     }
   }
 
-  /// Runs `work` on the executor behind `executor`, reusing an active lend on
-  /// the same thread.
-  #[cfg(feature = "test-support")]
-  pub(crate) fn lend_or_reuse<R>(executor: &spin::Mutex<Executor>, work: impl FnOnce(&mut Executor) -> R) -> R {
-    if let Some(pointer) = crate::adaptor::active_lent_executor(executor) {
-      // SAFETY: the pointer was registered by the lend of this same
-      // mutex that is active on this thread, so the executor it
-      // names is exclusively borrowed by this call stack and
-      // outlives the call.
-      return work(unsafe { &mut *pointer });
+  pub(crate) fn drive_until_idle(executor: &Self) {
+    loop {
+      let publication = Self::enter(executor, |shared| {
+        shared.run_until_idle();
+        shared.take_unsubscriber_debug()
+      });
+      let Some(publication) = publication else { return };
+      publication.publish(executor);
     }
-    Self::lend(executor, work)
+  }
+
+  pub(crate) fn drive_one(executor: &Self) -> bool {
+    let mut poll = true;
+    loop {
+      let (delivered, publication) = Self::enter(executor, |shared| {
+        let delivered = if poll { shared.run_one() } else { shared.run_one_without_poll() };
+        (delivered, shared.take_unsubscriber_debug())
+      });
+      let Some(publication) = publication else { return delivered };
+      publication.publish(executor);
+      if delivered {
+        return true;
+      }
+      poll = false;
+    }
+  }
+}
+
+#[cfg(feature = "test-support")]
+struct DirectCell<'a> {
+  mailbox: &'a Mailbox<ActorCell>,
+  cell: Option<Box<ActorCell>>,
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for DirectCell<'_> {
+  fn drop(&mut self) {
+    if let Some(cell) = self.cell.take() {
+      drop(self.mailbox.release_cell(cell));
+    }
   }
 }
 
 struct InRunGuard<'a> {
   shared: &'a SharedTables,
-}
-
-impl<'a> InRunGuard<'a> {
-  fn enter(shared: &'a SharedTables) -> Self {
-    shared.inner.with(|s| s.in_run_depth += 1);
-    Self { shared }
-  }
 }
 
 impl Drop for InRunGuard<'_> {
@@ -7152,20 +7222,43 @@ impl Drop for FatalOnUnwind<'_> {
 
 // Completes the system's termination future on both normal return and unwind
 // from `register_on_termination` callbacks.
-struct FinishOnDrop {
-  pending: Option<(Arc<ReservationTracker>, TerminationFuture, TerminationOutcome)>,
+struct FinishOnDrop<'a> {
+  shared: &'a SharedTables,
+  pending: bool,
 }
 
-impl Drop for FinishOnDrop {
+impl Drop for FinishOnDrop<'_> {
   fn drop(&mut self) {
-    if let Some((reservations, termination, outcome)) = self.pending.take() {
-      reservations.arm_completion(termination, outcome);
+    if self.pending {
+      self.shared.inner.with(|s| s.completion_ready = true);
+      self.shared.publish_completion();
     }
+  }
+}
+
+struct StopOwner<'a> {
+  shared: &'a SharedTables,
+  closing: bool,
+}
+
+impl Drop for StopOwner<'_> {
+  fn drop(&mut self) {
+    self.shared.inner.with(|s| {
+      if self.closing {
+        s.closing_routes = false;
+      } else {
+        s.terminating_system = false;
+      }
+    });
   }
 }
 
 impl MailboxCell for ActorCell {
   type Env = Arc<SharedTables>;
+
+  fn admits_invocation(shared: &Self::Env) -> bool {
+    !shared.fatal.load(Ordering::Acquire) && !shared.is_terminated()
+  }
 
   fn invoke(&mut self, shared: &mut Arc<SharedTables>, mailbox: &Mailbox<Self>, envelope: Envelope) -> Next {
     shared.invoke(self, mailbox, envelope)

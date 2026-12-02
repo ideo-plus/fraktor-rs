@@ -91,6 +91,7 @@ impl<C: MailboxCell> MailboxRun<C> {
         guard.finished = true;
       },
       | AcquireCell::Closed => {},
+      | AcquireCell::DirectReceive => return RunReport { outcome: RunOutcome::Idle, delivered: 0 },
       | AcquireCell::Occupied => panic!("two runs of one mailbox at once (invariant I1)"),
     }
     mailbox.set_as_idle();
@@ -123,7 +124,11 @@ impl<C: MailboxCell> Drop for RunGuard<'_, C> {
     if !self.finished {
       self.mailbox.raise_system_flag_if_queued();
       self.mailbox.set_as_idle();
-      Mailbox::schedule(self.mailbox);
+      if let Some(executor) = self.mailbox.executor() {
+        if let Some(run) = Mailbox::try_schedule(self.mailbox) {
+          executor.submit_after_unwind(crate::kernel::dispatch::ManualTask::Run(run));
+        }
+      }
     }
   }
 }

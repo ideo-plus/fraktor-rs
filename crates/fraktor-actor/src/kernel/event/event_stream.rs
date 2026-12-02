@@ -71,9 +71,8 @@ const UNHANDLED_FORWARDER_NAME: &str = "UnhandledMessageForwarder";
 /// subscriber, delivered through the shard boundary.
 ///
 /// The stream posts this instead of watching at once, so subscribing
-/// never borrows the executor: a subscription made from inside an actor,
-/// or from another thread while the executor is lent, cannot panic on
-/// the borrow. The executor reads the subscription table again when the
+/// can be posted from inside an actor or from another thread. The executor
+/// reads the subscription table again when the
 /// notice is delivered and only then watches or unwatches.
 pub(crate) struct UnsubscriberNotice {
   /// The unsubscriber that watches the subscriber.

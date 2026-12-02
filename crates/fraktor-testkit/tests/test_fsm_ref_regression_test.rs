@@ -832,8 +832,7 @@ fn failed_transition_preserves_its_single_timer() {
   check_transition_timer(true, false);
 }
 
-// #392: the executor is already borrowed throughout receive. Joining inside
-// receive keeps that borrow live until the call on the other thread finishes.
+// The setter must finish while the outer receive still owns its cell.
 struct StateWriter {
   target: Arc<TestFsmRef<i32, ()>>,
   concurrent: bool,
@@ -853,23 +852,25 @@ fn check_writer_during_receive(concurrent: bool) {
   let target = Arc::new(TestFsmRef::new(spec.system_mut(), timer_fsm));
   let observed = Log::default();
   let log = observed.clone();
+  let writer_target = target.clone();
   let actor = spec.system_mut().actor_of(Props::new(move || StateWriter {
-    target: target.clone(),
+    target: writer_target.clone(),
     concurrent,
     observed: log.clone(),
   }));
   actor.tell("write", spec.system().dead_letters());
   spec.system_mut().run_until_idle();
-  assert_eq!(*observed.lock().unwrap(), ["already borrowed: re-entrant or concurrent use"]);
+  assert!(observed.lock().unwrap().is_empty());
+  assert_eq!(target.state_name(), 1);
 }
 
 #[test]
-fn set_state_during_receive_reports_reentry() {
+fn set_state_during_receive_returns_the_new_state() {
   check_writer_during_receive(false);
 }
 
 #[test]
-fn set_state_while_another_thread_runs_receive_reports_contention() {
+fn set_state_while_another_thread_runs_receive_returns_the_new_state() {
   check_writer_during_receive(true);
 }
 

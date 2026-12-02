@@ -53,20 +53,20 @@ impl TerminationSlot {
     self.outcome.clone()
   }
 
-  fn complete(&mut self, outcome: TerminationOutcome) -> Vec<Waker> {
+  fn complete(&mut self, outcome: &mut Option<TerminationOutcome>) -> Vec<Waker> {
     if self.outcome.is_some() {
       return Vec::new();
     }
-    self.outcome = Some(outcome);
+    self.outcome = outcome.take();
     core::mem::take(&mut self.wakers)
   }
 
-  fn register(&mut self, waker: &Waker) -> Option<TerminationOutcome> {
+  fn register(&mut self, waker: &mut Option<Waker>) -> Option<TerminationOutcome> {
     if let Some(outcome) = &self.outcome {
       return Some(outcome.clone());
     }
-    if !self.wakers.iter().any(|registered| registered.will_wake(waker)) {
-      self.wakers.push(waker.clone());
+    if waker.as_ref().is_some_and(|waker| !self.wakers.iter().any(|registered| registered.will_wake(waker))) {
+      self.wakers.extend(waker.take());
     }
     None
   }
@@ -115,7 +115,10 @@ impl TerminationFuture {
   /// Idempotent: a second call keeps the outcome recorded first, so a
   /// failure reported before a later `terminate` is never overwritten.
   pub(crate) fn complete(&self, outcome: TerminationOutcome) -> Vec<Waker> {
-    self.slot.lock().complete(outcome)
+    let mut pending = Some(outcome);
+    let wakers = self.slot.lock().complete(&mut pending);
+    drop(pending);
+    wakers
   }
 
   /// Returns the identity of the shard a blocking wait drives.
@@ -128,7 +131,9 @@ impl Future for TerminationFuture {
   type Output = TerminationOutcome;
 
   fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-    match self.slot.lock().register(context.waker()) {
+    let mut waker = Some(context.waker().clone());
+    let outcome = self.slot.lock().register(&mut waker);
+    match outcome {
       | Some(outcome) => Poll::Ready(outcome),
       | None => Poll::Pending,
     }

@@ -231,14 +231,9 @@ impl ActorRef {
   /// run on another thread that is already running the queue, while the
   /// standard-library sender-thread trampoline delivers what was queued
   /// on the thread that raised the outermost delivery, once that
-  /// delivery returns. A handler must not call back into the same
-  /// system's driving calls (spawning, stopping, or running the system,
-  /// or waiting for an `ask` to answer): the executor is lent for the
-  /// duration of a run and those calls would wait for it. On a system
-  /// whose dead letters run through the sender-thread trampoline, a
-  /// handler must not drive another system either, waiting for its
-  /// `ask` included: that system's dead letters are delivered only once
-  /// the handler returns.
+  /// delivery returns. A handler must not wait for a result that depends on
+  /// a dead letter queued behind the handler, including on another system
+  /// when it uses the sender-thread trampoline.
   ///
   /// [`ActorSystem::new`]: crate::kernel::actor_system::ActorSystem::new
   pub fn tell<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {

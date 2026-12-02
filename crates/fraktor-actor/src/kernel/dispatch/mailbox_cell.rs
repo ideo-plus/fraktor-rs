@@ -31,11 +31,15 @@ use crate::kernel::message::Envelope;
 /// it when the actor stops.
 ///
 /// A run lends the cell what it needs to handle a message, as `env`: the
-/// executor of the actor system, while one lock still guards it (design of
-/// #234, section 11.11.2).
+/// shared executor of the actor system.
 pub(crate) trait MailboxCell: Send + Sized {
   /// What a run lends the cell while it handles messages.
   type Env: ?Sized;
+
+  /// Returns whether the system still admits another invocation.
+  fn admits_invocation(_env: &Self::Env) -> bool {
+    true
+  }
 
   /// Handles one normal message and says whether the run may take the next.
   fn invoke(&mut self, env: &mut Self::Env, mailbox: &Mailbox<Self>, envelope: Envelope) -> Next;

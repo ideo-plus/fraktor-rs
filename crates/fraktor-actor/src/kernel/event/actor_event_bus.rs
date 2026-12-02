@@ -30,7 +30,6 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::event::EventStream;
 use crate::kernel::message::Message;
-use crate::kernel::sync::lock;
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -108,13 +107,13 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
         let Some(event_stream) = event_stream.upgrade() else {
           return;
         };
-        if !lock(&shared).unwatch(target) {
+        if !shared.lock().unwatch(target) {
           return;
         }
         if debug {
           publish_detach_debug(|event| event_stream.publish(event), &name, target);
         }
-        lock(&shared).pending_removals.push(target.clone());
+        shared.lock().pending_removals.push(target.clone());
         removal_pending.store(true, Ordering::Release);
       }
     };
@@ -142,10 +141,11 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.subscriptions.add(&to, &subscriber) {
       return false;
     }
-    if lock(&self.shared).watch(&subscriber) {
+    let added_watch = self.shared.lock().watch(&subscriber);
+    if added_watch {
       if self.system.is_actor_terminated(&subscriber) {
         self.subscriptions.remove_all(&subscriber);
-        lock(&self.shared).unwatch(&subscriber);
+        self.shared.lock().unwatch(&subscriber);
         if self.debug {
           publish_detach_debug(|event| self.event_stream.publish(event), &self.name, &subscriber);
         }
@@ -168,7 +168,7 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
     if !self.subscriptions.remove(from, subscriber) {
       return false;
     }
-    let unwatched = !self.subscriptions.holds_subscription_of(subscriber) && lock(&self.shared).unwatch(subscriber);
+    let unwatched = !self.subscriptions.holds_subscription_of(subscriber) && self.shared.lock().unwatch(subscriber);
     if unwatched && self.debug {
       let unregistered = format!("unregistered watch of {} in {}", subscriber.path(), self.name);
       self.event_stream.publish(Debug::new(self.name.clone(), DEBUG_LOG_CLASS, &unregistered));
@@ -205,7 +205,7 @@ impl<E: Clone + Send + Sync + 'static> ActorEventBus<E> {
       return;
     }
     let pending = {
-      let mut shared = lock(&self.shared);
+      let mut shared = self.shared.lock();
       let pending = core::mem::take(&mut shared.pending_removals);
       self.removal_pending.store(false, Ordering::Release);
       pending

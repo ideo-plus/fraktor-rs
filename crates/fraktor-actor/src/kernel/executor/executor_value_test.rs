@@ -49,6 +49,17 @@ impl ActorCell {
 }
 
 impl SharedTables {
+  /// Takes the cell of `target` out of its mailbox, when it is there.
+  fn take_cell(&self, target: &ActorRef) -> Option<Box<ActorCell>> {
+    self.mailbox_of(target)?.try_take_cell()
+  }
+
+  fn run_task(&self, task: ManualTask<ActorCell>, budget: Option<Throughput>) -> bool {
+    self.inner.with(|s| s.in_run_depth += 1);
+    let active = InRunGuard { shared: self };
+    self.run_active_task((task, active), budget)
+  }
+
   pub(crate) fn actor_tree(&self) -> Arc<ActorTree> {
     Arc::clone(&self.tree)
   }
@@ -2120,7 +2131,7 @@ mod stage3 {
     let actor = system.actor_of(Props::new(|| Sink));
     system.run_until_idle();
     actor.tell("queued", actor.clone());
-    let waiting = Executor::lend(system.executor_for_test(), |executor| !executor.manual.is_empty());
+    let waiting = Executor::enter(system.executor_for_test(), |executor| !executor.manual.is_empty());
     assert!(waiting, "the send left no run");
 
     system.stop(&actor);
@@ -2128,11 +2139,11 @@ mod stage3 {
     // The `Terminate` joins the run that waits (Pekko's `systemDispatch`
     // finds the mailbox scheduled): that run handles it before the message,
     // and the message goes to dead letters as the mailbox closes.
-    let run = Executor::lend(system.executor_for_test(), |executor| executor.manual.pop());
+    let run = Executor::enter(system.executor_for_test(), |executor| executor.manual.pop());
     let Some(ManualTask::Run(run)) = run else { panic!("the run of the actor no longer waits") };
-    let waiting = Executor::lend(system.executor_for_test(), |executor| !executor.manual.is_empty());
+    let waiting = Executor::enter(system.executor_for_test(), |executor| !executor.manual.is_empty());
     assert!(!waiting, "the stop left a second run");
-    Executor::lend(system.executor_for_test(), |executor| executor.run_mailbox(run, None));
+    Executor::enter(system.executor_for_test(), |executor| executor.run_mailbox(run, None));
     assert!(system.is_actor_terminated(&actor));
     assert_eq!(entries(&dead), ["queued"]);
   }
@@ -2557,7 +2568,7 @@ mod stage4a {
     }
 
     fn counts(&self) -> [u32; 2] {
-      let executor = self.system.executor_for_test().lock();
+      let executor = self.system.executor_for_test();
       executor
         .with_parent_entry(&self.parent, |parent| {
           [&self.a, &self.b].map(|child| parent.child_record(child).expect("the child is registered").history.count())
@@ -2718,7 +2729,7 @@ mod stage4a {
   fn issue333_ordinary_parent_stop_keeps_registration_order() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
     {
-      let executor = siblings.system.executor_for_test().lock();
+      let executor = siblings.system.executor_for_test();
       assert_eq!(executor.children_of(&siblings.parent), [siblings.b.clone(), siblings.a.clone()]);
     }
     SYSTEM_SENDS.set(Some(Vec::new()));
@@ -2736,7 +2747,7 @@ mod stage4a {
     system.run_until_idle();
     assert_eq!(system.resolve_actor_ref(&a.path()), a);
     assert_eq!(system.resolve_actor_ref(&b.path()), b);
-    assert_eq!(system.executor_for_test().lock().top_level_actors(), [a, b]);
+    assert_eq!(system.executor_for_test().top_level_actors(), [a, b]);
   }
 
   // A strategy whose decider panics, and counts how often it was asked.
@@ -3635,7 +3646,7 @@ mod stage4a {
 
     // A received Resume still retries Create, even though the failed-start
     // cell's own inline decider did not send one.
-    system.executor_for_test().lock().send_system(&child, resume.clone());
+    system.executor_for_test().send_system(&child, resume.clone());
     child.tell("ping", child.clone());
     system.run_until_idle();
     assert_eq!(entries(&log), ["live:pre_start", "live:ping", "retried:pre_start", "retried:ping"]);
@@ -3722,7 +3733,7 @@ mod stage4a {
     );
     system.run_until_idle();
     let (x, y) = {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test();
       let x = executor.spawn_named_child(&k, Node::new("x", &log).failing_on("boom").props(), "x").unwrap();
       let y = executor.spawn_named_child(&k, Node::new("y", &log).props(), "y").unwrap();
       (x, y)
@@ -3816,7 +3827,6 @@ mod stage4a {
     let instances = AtomicUsize::new(0);
     let child = system
       .executor_for_test()
-      .lock()
       .spawn_named_child(
         &parent,
         Props::new(move || CascadingRestartFailures { number: instances.fetch_add(1, Ordering::SeqCst) + 1 }),
@@ -3837,7 +3847,7 @@ mod stage4a {
     child.tell("first failure", probe.clone());
     assert!(system.run_one(), "the initial receive failure ran");
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test();
       let mailbox = executor.mailbox_of(&child).unwrap();
       assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(child.clone()));
       assert!(!mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
@@ -3916,7 +3926,7 @@ mod stage4a {
     child.tell("later failure", child.clone());
     assert!(system.run_one(), "the ordinary receive failure ran");
     let trace = SYSTEM_SENDS.take().unwrap();
-    let executor = system.executor_for_test().lock();
+    let executor = system.executor_for_test();
     let mailbox = executor.mailbox_of(&child).expect("the parent has yet to decide");
     assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
     assert!(mailbox.is_suspended());
@@ -4741,7 +4751,7 @@ mod stage4a {
     let mailbox_for_actor = Arc::clone(&mailbox_slot);
     let observed = Arc::clone(&log);
     let (x, sibling) = {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test();
       let x = executor
         .spawn_named_child(
           &parent,
@@ -4772,7 +4782,7 @@ mod stage4a {
     log.lock().unwrap().clear();
 
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test();
       let mailbox = executor.mailbox_of(&x).unwrap();
       let parent_mailbox = executor.mailbox_of(&parent).unwrap();
       let [g] = executor.children_of(&x).try_into().expect("x has only the child it will wait for");
@@ -6191,7 +6201,7 @@ mod actor_creation_configuration {
   #[test]
   fn top_level_configuration_refusal_leaves_no_name_cell_or_create() {
     let system = ActorSystem::new("TopLevelConfigurationRefusal", Arc::new(ChannelBoundary::new()));
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       let name = "candidate";
       let user = executor.user_guardian.path();
       let actor_count = executor.actor_count();
@@ -6210,7 +6220,7 @@ mod actor_creation_configuration {
   fn weak_configuration_refusal_does_not_insert_a_parent_entry() {
     let mut system = ActorSystem::new("WeakConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     let parent = system.actor_of(Props::empty());
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       assert!(!executor.has_parent_entry(&parent), "the parent has yet to process Create");
       let actor_count = executor.actor_count();
 
@@ -6248,7 +6258,7 @@ mod actor_creation_configuration {
     let mut system = ActorSystem::new("WeakAnonymousConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     let parent = system.function_ref("parent", |_, _| {});
     let weak = system.downgrade();
-    let (actor_count, top_level_name_count) = Executor::lend(system.executor_for_test(), |executor| {
+    let (actor_count, top_level_name_count) = Executor::enter(system.executor_for_test(), |executor| {
       let user = executor.user_guardian.path();
       assert!(!executor.has_parent_entry(&parent));
       assert!(executor.manual.is_empty());
@@ -6267,7 +6277,7 @@ mod actor_creation_configuration {
     // Inspect the refusal and run the valid control even if the call unwinds.
     let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(invalid)));
 
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       let user = executor.user_guardian.path();
       assert!(!executor.has_parent_entry(&parent), "refusal registered the parent or reserved a child name");
       assert_eq!(executor.tree.children_of(&user).len(), top_level_name_count, "refusal reserved a top-level name");
@@ -6282,7 +6292,7 @@ mod actor_creation_configuration {
     .expect("valid anonymous creation succeeds after refusal");
     assert_eq!(accepted.path().parent(), parent.path());
     assert!(accepted.path().name().starts_with('$'));
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       assert_eq!(executor.children_of(&parent).as_slice(), core::slice::from_ref(&accepted));
       assert!(executor.mailbox_of(&accepted).unwrap().has_system_messages(), "success must queue Create");
     });
@@ -6352,7 +6362,7 @@ mod actor_creation_configuration {
       } else {
         system.function_ref("parent", |_, _| {})
       };
-      let snapshot = |executor: &mut Executor| {
+      let snapshot = |executor: &Executor| {
         let user = executor.user_guardian.path();
         (
           executor.tree.children_of(&user).len(),
@@ -6363,7 +6373,7 @@ mod actor_creation_configuration {
           executor.inner.with(|s| s.actors.values().filter(|actor| actor.mailbox.has_system_messages()).count()),
         )
       };
-      let before = Executor::lend(system.executor_for_test(), snapshot);
+      let before = Executor::enter(system.executor_for_test(), snapshot);
       let weak = system.downgrade();
       #[cfg(feature = "test-support")]
       let handle = ActorHandle::new();
@@ -6379,7 +6389,7 @@ mod actor_creation_configuration {
         | "system_try_none" => system.try_actor_of(props, None),
         | "weak_named" => weak.try_spawn_child(&parent, props, Some("candidate"), strategy),
         | "weak_none" => weak.try_spawn_child(&parent, props, None, strategy),
-        | "context_named" => Executor::lend(system.executor_for_test(), |executor| {
+        | "context_named" => Executor::enter(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
           let mut local = crate::kernel::executor::CellLocalState::unlimited();
           ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, "candidate")
@@ -6387,7 +6397,7 @@ mod actor_creation_configuration {
         #[cfg(feature = "test-support")]
         | "weak_test_actor" => weak.try_spawn_test_actor(Some(&parent), props, Some("candidate"), handle.clone()),
         #[cfg(feature = "test-support")]
-        | "context_test_actor" => Executor::lend(system.executor_for_test(), |executor| {
+        | "context_test_actor" => Executor::enter(system.executor_for_test(), |executor| {
           let mut stack = BehaviorStack::new();
           let mut local = crate::kernel::executor::CellLocalState::unlimited();
           ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local).try_spawn_test_actor(
@@ -6399,7 +6409,7 @@ mod actor_creation_configuration {
         }),
         | _ => unreachable!(),
       }));
-      let after = Executor::lend(system.executor_for_test(), snapshot);
+      let after = Executor::enter(system.executor_for_test(), snapshot);
       if !matches!(outcome, Ok(Err(ActorCreationError::Configuration(_)))) {
         failures.push(format!("{entry}: wanted Configuration, got {outcome:?}"));
       }
@@ -6433,7 +6443,7 @@ mod actor_creation_configuration {
       ),
     ] {
       let actor = system.try_actor_of(props, None).unwrap();
-      Executor::lend(system.executor_for_test(), |executor| {
+      Executor::enter(system.executor_for_test(), |executor| {
         assert_eq!(executor.capacities_of(&actor), expected);
       });
     }
@@ -6469,7 +6479,7 @@ mod actor_creation_configuration {
       (Props::empty().with_dispatcher("").with_mailbox(""), (unlimited, limit(5))),
     ] {
       let actor = system.try_actor_of(props, None).expect("valid empty key takes precedence over the broken default");
-      Executor::lend(system.executor_for_test(), |executor| {
+      Executor::enter(system.executor_for_test(), |executor| {
         assert_eq!(executor.capacities_of(&actor), expected);
       });
     }
@@ -6554,13 +6564,13 @@ mod actor_creation_configuration {
       let name = "router";
       // A default system already holds its dead letter listener actor and
       // the system guardian's child table; the refusal must add neither.
-      let (actors_before, parents_before) = Executor::lend(system.executor_for_test(), |executor| {
+      let (actors_before, parents_before) = Executor::enter(system.executor_for_test(), |executor| {
         (executor.actor_count(), executor.inner.with(|s| s.ref_parents.len()))
       });
       let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         system.actor_of_named(router_with_dispatcher(Some("")), name)
       }));
-      Executor::lend(system.executor_for_test(), |executor| {
+      Executor::enter(system.executor_for_test(), |executor| {
         let user = executor.user_guardian.path();
         assert!(!executor.tree.has_child_name(&user, name), "{alias}: refusal reserved the name");
         assert_eq!(
@@ -6601,7 +6611,7 @@ mod actor_creation_configuration {
         "router",
       )
       .expect("valid empty head alias takes precedence over the broken default");
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
     });
   }
@@ -6619,12 +6629,12 @@ mod actor_creation_configuration {
     ] {
       let mut system = system_with_dispatch_settings(settings.clone());
       let router = system.try_actor_of(router_with_dispatcher(head), None).unwrap();
-      Executor::lend(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
+      Executor::enter(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
     }
     settings.alias_dispatcher("", "head");
     let mut system = system_with_dispatch_settings(settings);
     let router = system.try_actor_of(router_with_dispatcher(Some("")), None).unwrap();
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       assert_eq!(executor.capacities_of(&router), (limit(3), limit(5)));
     });
   }
@@ -6636,7 +6646,7 @@ mod actor_creation_configuration {
       let mut system = system_with_dispatch_settings(settings);
       let parent = system.actor_of(Props::empty());
       system.run_until_idle();
-      Executor::lend(system.executor_for_test(), |executor| {
+      Executor::enter(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
         let mut local = crate::kernel::executor::CellLocalState::unlimited();
         let mut context = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local);
@@ -6658,7 +6668,7 @@ mod actor_creation_configuration {
     let mut system = system_with_dispatch_settings(settings);
     let parent = system.actor_of(Props::empty().with_dispatcher("head"));
     system.run_until_idle();
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       let mut stack = BehaviorStack::new();
       let mut local = crate::kernel::executor::CellLocalState::unlimited();
       let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local)
@@ -6679,7 +6689,7 @@ mod actor_creation_configuration {
       );
       let parent = system.actor_of(Props::empty());
       system.run_until_idle();
-      Executor::lend(system.executor_for_test(), |executor| {
+      Executor::enter(system.executor_for_test(), |executor| {
         let mut stack = BehaviorStack::new();
         let mut local = crate::kernel::executor::CellLocalState::unlimited();
         let result =
@@ -6725,7 +6735,7 @@ mod actor_creation_configuration {
       .try_spawn_test_actor(Some(&parent), Props::empty().with_dispatcher(""), Some("child"), handle.clone())
       .unwrap();
     assert_eq!(handle.dispatcher_kind(), Some(DispatcherKind::Default));
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       assert_eq!(executor.capacities_of(&actor), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
     });
     system.run_until_idle();
@@ -6737,7 +6747,7 @@ mod actor_creation_configuration {
     let mut system = ActorSystem::new("ContextConfigurationRefusal", Arc::new(ChannelBoundary::new()));
     let parent = system.actor_of(Props::empty());
     system.run_until_idle();
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       let name = "candidate";
       let actor_count = executor.actor_count();
       let mut stack = BehaviorStack::new();
@@ -6786,7 +6796,7 @@ mod actor_creation_configuration {
         props = props.with_mailbox(mailbox);
       }
       let actor = system.actor_of(props);
-      Executor::lend(system.executor_for_test(), |executor| {
+      Executor::enter(system.executor_for_test(), |executor| {
         assert_eq!(executor.capacities_of(&actor), expected, "{mailbox:?}");
       });
     }
@@ -6902,7 +6912,7 @@ mod issue_444_stop_closed_child {
   }
 
   fn spawn_child(system: &ActorSystem, parent: &ActorRef, name: &str) -> ActorRef {
-    Executor::lend(system.executor_for_test(), |executor| {
+    Executor::enter(system.executor_for_test(), |executor| {
       executor.spawn_child(parent, Props::new(|| Sink), Some(name), SupervisorStrategy::default_strategy())
     })
   }
@@ -6972,7 +6982,7 @@ mod issue_444_stop_closed_child {
     let collectors = DeadLetterCollectors::subscribe(&mut system);
 
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test();
       let q_mailbox = executor.mailbox_of(&q).expect("q is active");
 
       executor.stop(&k);
@@ -7487,7 +7497,7 @@ mod stage4c2_tests {
     }));
     system.run_until_idle();
     actor.tell("go", system.dead_letters());
-    Executor::lend(system.executor_for_test(), |executor| executor.reserve_termination());
+    Executor::enter(system.executor_for_test(), |executor| executor.reserve_termination());
     system.run_until_idle();
     assert_eq!(received.lock().unwrap().as_slice(), ["queued"]);
     assert!(system.when_terminated().is_completed());
@@ -7516,7 +7526,7 @@ mod stage4c2_tests {
           }
         };
         std::thread::scope(|scope| {
-          let first = scope.spawn(&create);
+          let first = scope.spawn(create);
           let second = create();
           results.lock().unwrap().extend([first.join().unwrap(), second]);
         });
@@ -7844,8 +7854,8 @@ mod stage4c2_tests {
 
   #[test]
   fn api_refusal_panic_while_another_frame_runs_does_not_mark_system_fatal() {
-    let executor_mutex = spin::Mutex::new(stage4c2_executor());
-    let (shared, actor) = Executor::lend(&executor_mutex, |exec| {
+    let executor_mutex = stage4c2_executor();
+    let (shared, actor) = Executor::enter(&executor_mutex, |exec| {
       let (gate, entered_rx, release_tx) = ReceiveGate::pair();
       let actor = exec
         .try_spawn_user(
@@ -7876,7 +7886,7 @@ mod stage4c2_tests {
     // Simulate an API refusal panic (not inside run_task/terminate_system) while
     // another thread holds an active actor frame on the same SharedTables.
     let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      Executor::lend(&executor_mutex, |_exec| {
+      Executor::enter(&executor_mutex, |_exec| {
         panic!("simulated API refusal");
       });
     }));
@@ -7885,7 +7895,7 @@ mod stage4c2_tests {
     release_tx.send(()).expect("active worker must be waiting for release");
     runner.join().expect("runner must complete cleanly");
 
-    let terminated = Executor::lend(&executor_mutex, |exec| exec.is_terminated());
+    let terminated = Executor::enter(&executor_mutex, |exec| exec.is_terminated());
     assert!(!terminated, "API refusal panic on another call must not falsely mark the system fatal");
   }
 
@@ -8037,6 +8047,42 @@ mod stage4c2_tests {
     let stopped = executor.stop_children_and_wait(&parent, WaitReason::Termination);
     assert!(!stopped, "a parent without children does not wait for them");
     assert_eq!(state.load(Ordering::SeqCst), 1, "the payload was not dropped, or was dropped under the state lock");
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn issue392_scheduled_run_defers_to_the_direct_receiver() {
+    let executor = stage4c2_executor();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let observed = received.clone();
+    let shared = Arc::downgrade(&executor.shared_arc());
+    let actor = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let (shared, observed) = (shared.clone(), observed.clone());
+          FnActor(move |ctx: &mut ActorContext<'_>, message: Message| {
+            let tag = *message.downcast_ref::<&str>().unwrap();
+            if tag == "direct" {
+              let shared = shared.upgrade().unwrap();
+              let target = ctx.self_ref();
+              target.tell("queued", shared.dead_letters());
+              assert!(!shared.run_one(), "the queued run cannot acquire the borrowed cell");
+            }
+            observed.lock().unwrap().push(tag);
+          })
+        }),
+        None,
+      )
+      .unwrap();
+    executor.run_until_idle();
+    assert!(matches!(
+      executor.receive_directly(&actor, Message::new("direct"), executor.dead_letters()),
+      RunOutcome::Completed
+    ));
+    assert_eq!(received.lock().unwrap().as_slice(), ["direct"]);
+    executor.run_until_idle();
+    assert_eq!(received.lock().unwrap().as_slice(), ["direct", "queued"]);
+    assert_eq!(executor.reservations.active_count(), 0);
   }
 
   #[cfg(feature = "test-support")]
