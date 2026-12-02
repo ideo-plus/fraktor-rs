@@ -7917,3 +7917,27 @@ mod stage4c2_tests {
     assert_eq!(state.load(Ordering::SeqCst), 1, "the payload was not dropped, or was dropped under the state lock");
   }
 }
+
+#[test]
+fn user_guardian_receive_keeps_a_newer_failure_sender_of_the_same_child() {
+  let executor = death_watch_executor();
+  executor.set_guardian_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Resume));
+  let child = executor.try_spawn_user(Props::new(|| Guardian), Some("child")).unwrap();
+  executor.run_until_idle();
+  child.tell(Kill, executor.dead_letters());
+  executor.run_until_idle();
+  assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), Some(child.clone()));
+
+  let started_with = executor.user_guardian_sender_record();
+  child.tell(Kill, executor.dead_letters());
+  executor.run_until_idle();
+  executor.complete_user_guardian_receive(started_with);
+  assert_eq!(
+    executor.inner.with(|s| s.user_guardian_last_sender.clone()),
+    Some(child.clone()),
+    "the same child failing again during the receive leaves a newer record"
+  );
+
+  executor.complete_user_guardian_receive(executor.user_guardian_sender_record());
+  assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), None);
+}
