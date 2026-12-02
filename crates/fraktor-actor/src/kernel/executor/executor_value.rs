@@ -68,7 +68,10 @@ use crate::kernel::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary, ShardBoundary,
   },
   message::{Envelope, Message},
-  routing::{BroadcastRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic},
+  routing::{
+    BroadcastRoutingLogic, RandomRoutingLogic, RoundRobinRoutingLogic, RoutedEndpoint, Routee, Router, RoutingLogic,
+    SmallestMailboxRoutingLogic,
+  },
   supervision::{Directive, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy},
   sync::{lock, Arc, LockCell, LockFactory, SpinLockFactory, Weak},
   Clock,
@@ -510,13 +513,13 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
   fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
 }
 
-/// Builds the Stage 1 [`RoutingLogic`] for pool kinds implemented so far.
+/// Builds the [`RoutingLogic`] for pool kinds implemented so far.
 fn routing_logic_for_pool(pool: &PoolKind) -> Option<Arc<dyn RoutingLogic>> {
   match pool {
     | PoolKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
     | PoolKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
-    | PoolKind::Random
-    | PoolKind::SmallestMailbox
+    | PoolKind::Random => Some(Arc::new(RandomRoutingLogic::new())),
+    | PoolKind::SmallestMailbox => Some(Arc::new(SmallestMailboxRoutingLogic::new())),
     | PoolKind::ScatterGatherFirstCompleted { .. }
     | PoolKind::Balancing
     | PoolKind::ConsistentHashing { .. }
