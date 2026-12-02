@@ -112,34 +112,34 @@ fn score_routee(target: &Routee, deep: bool) -> i64 {
 fn is_terminated(routee: &Routee) -> bool {
   match routee {
     | Routee::ActorRef(actor_ref) => actor_ref.mailbox_is_closed(),
-    | Routee::Several(_) | Routee::NoRoutee => false,
+    | Routee::ActorSelection(_) | Routee::Several(_) | Routee::NoRoutee => false,
   }
 }
 
 fn is_suspended(routee: &Routee) -> bool {
   match routee {
     | Routee::ActorRef(actor_ref) => actor_ref.is_mailbox_suspended() || actor_ref.mailbox_is_closed(),
-    | Routee::Several(_) | Routee::NoRoutee => false,
+    | Routee::ActorSelection(_) | Routee::Several(_) | Routee::NoRoutee => false,
   }
 }
 
 fn is_processing_message(routee: &Routee) -> bool {
   match routee {
     | Routee::ActorRef(actor_ref) => actor_ref.is_processing_message(),
-    | Routee::Several(_) | Routee::NoRoutee => false,
+    | Routee::ActorSelection(_) | Routee::Several(_) | Routee::NoRoutee => false,
   }
 }
 
 fn has_messages(routee: &Routee) -> bool {
   match routee {
     | Routee::ActorRef(actor_ref) => actor_ref.has_mailbox_messages(),
-    | Routee::Several(_) | Routee::NoRoutee => false,
+    | Routee::ActorSelection(_) | Routee::Several(_) | Routee::NoRoutee => false,
   }
 }
 
 fn number_of_messages(routee: &Routee) -> i64 {
   match routee {
     | Routee::ActorRef(actor_ref) => i64::try_from(actor_ref.mailbox_message_count()).unwrap_or(i64::MAX - 3),
-    | Routee::Several(_) | Routee::NoRoutee => 0,
+    | Routee::ActorSelection(_) | Routee::Several(_) | Routee::NoRoutee => 0,
   }
 }

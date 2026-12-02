@@ -18,22 +18,32 @@
 //!
 //! Mirrors the core types of `org.apache.pekko.routing`.
 
+mod add_routee;
+mod adjust_pool_size;
 mod broadcast;
 mod broadcast_routing_logic;
+mod get_routees;
 mod random_routing_logic;
+mod remove_routee;
 mod round_robin_routing_logic;
 mod routed_endpoint;
 mod routee;
+mod routees;
 mod router;
 mod routing_logic;
 mod smallest_mailbox_routing_logic;
 
+pub use add_routee::AddRoutee;
+pub use adjust_pool_size::AdjustPoolSize;
 pub use broadcast::Broadcast;
 pub use broadcast_routing_logic::BroadcastRoutingLogic;
+pub use get_routees::GetRoutees;
 pub use random_routing_logic::RandomRoutingLogic;
+pub use remove_routee::RemoveRoutee;
 pub use round_robin_routing_logic::RoundRobinRoutingLogic;
 pub(crate) use routed_endpoint::RoutedEndpoint;
 pub use routee::Routee;
+pub use routees::Routees;
 pub use router::Router;
 pub use routing_logic::RoutingLogic;
 pub use smallest_mailbox_routing_logic::SmallestMailboxRoutingLogic;
