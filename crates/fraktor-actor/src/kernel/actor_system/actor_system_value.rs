@@ -110,7 +110,9 @@ impl ActorSystem {
   /// Creates a running actor system with the given name, whose actors share
   /// `boundary` as the edge of their shard.
   ///
-  /// The system holds an empty [`ActorSystemSetup`].
+  /// The actors run under the panic catcher `boundary.failure_catcher()`
+  /// returns, when it returns one, as [`with_setup`](Self::with_setup) wires
+  /// it. The system holds an empty [`ActorSystemSetup`].
   pub fn new(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
     Self::with_setup(name, boundary, ActorSystemSetup::empty())
   }

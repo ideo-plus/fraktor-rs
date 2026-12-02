@@ -4800,7 +4800,7 @@ impl SharedTables {
       | RunOutcome::Failed { message, cause_type, payload } => Some((cause_type, cause_type, message, payload)),
       | RunOutcome::Completed if refused => Some((
         HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
-        core::any::type_name::<&str>(),
+        core::any::type_name::<IllegalStateException>(),
         TERMINATED_MESSAGE.to_string(),
         None,
       )),
