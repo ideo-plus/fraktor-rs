@@ -117,14 +117,6 @@ impl RoutedEndpoint {
     empty
   }
 
-  /// Removes all entries matching any element of `to_remove` from the router.
-  pub(crate) fn remove_routees(&self, to_remove: &[Routee]) {
-    let mut guard = self.router.lock();
-    let mut remaining = guard.routees().to_vec();
-    remaining.retain(|candidate| !to_remove.iter().any(|target| target == candidate));
-    *guard = guard.with_routees(remaining);
-  }
-
   /// Routes `message` from `sender`, forwarding management messages (and all
   /// traffic after the head mailbox has closed) to `head_mailbox`, and routing
   /// normal messages directly after releasing the router lock.

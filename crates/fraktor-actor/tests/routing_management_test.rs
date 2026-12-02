@@ -466,3 +466,108 @@ fn group_router_rejects_undefined_head_dispatcher() {
   );
   assert!(matches!(result, Err(ActorCreationError::Configuration(_))));
 }
+
+#[test]
+fn empty_pool_adjust_pool_size_zero_and_negative_do_not_spawn_routees() {
+  let mut system = new_system("EmptyPoolAdjustZeroNeg");
+  let counts = Arc::new(Mutex::new(BTreeMap::new()));
+  let stopped = Arc::new(Mutex::new(Vec::new()));
+
+  let router = system.actor_of(
+    Props::new({
+      let counts = Arc::clone(&counts);
+      let stopped = Arc::clone(&stopped);
+      move || RecordingActor { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
+    })
+    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 0, router_dispatcher: None }),
+  );
+  let dead_letters = system.dead_letters();
+
+  router.tell(AdjustPoolSize::new(0), dead_letters.clone());
+  let ask0 = router.ask(GetRoutees);
+  system.run_until_idle();
+  assert_eq!(
+    ask0.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    0
+  );
+
+  router.tell(AdjustPoolSize::new(-1), dead_letters.clone());
+  let ask_neg = router.ask(GetRoutees);
+  system.run_until_idle();
+  assert_eq!(
+    ask_neg.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    0
+  );
+
+  router.tell(AdjustPoolSize::new(i32::MIN), dead_letters.clone());
+  let ask_min = router.ask(GetRoutees);
+  system.run_until_idle();
+  assert_eq!(
+    ask_min.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    0
+  );
+
+  router.tell(AdjustPoolSize::new(2), dead_letters);
+  let ask_grow = router.ask(GetRoutees);
+  system.run_until_idle();
+  assert_eq!(
+    ask_grow.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    2
+  );
+}
+
+#[test]
+fn adjust_pool_size_shrink_is_positional_and_preserves_prefix_duplicates() {
+  let mut system = new_system("PositionalShrinkDuplicates");
+  let counts = Arc::new(Mutex::new(BTreeMap::new()));
+  let stopped = Arc::new(Mutex::new(Vec::new()));
+
+  let router = system.actor_of(
+    Props::new({
+      let counts = Arc::clone(&counts);
+      let stopped = Arc::clone(&stopped);
+      move || RecordingActor { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }
+    })
+    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 1, router_dispatcher: None }),
+  );
+  let dead_letters = system.dead_letters();
+
+  let ask_init = router.ask(GetRoutees);
+  system.run_until_idle();
+  let initial = ask_init.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().clone();
+  assert_eq!(initial.routees().len(), 1);
+  let child = initial.routees()[0].clone();
+
+  router.tell(AddRoutee::new(child.clone()), dead_letters.clone());
+  router.tell(AddRoutee::new(child.clone()), dead_letters.clone());
+  let ask_dup = router.ask(GetRoutees);
+  system.run_until_idle();
+  assert_eq!(
+    ask_dup.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    3
+  );
+
+  // Positional shrink by 1 keeps 2 entries and does not stop or unwatch the still-kept child.
+  router.tell(AdjustPoolSize::new(-1), dead_letters.clone());
+  let ask_after_one = router.ask(GetRoutees);
+  system.run_until_idle();
+  assert_eq!(
+    ask_after_one.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    2
+  );
+  assert!(stopped.lock().unwrap().is_empty(), "kept duplicate child must not be stopped");
+
+  // Shrinking further clamps at 1 and keeps the single remaining child alive.
+  router.tell(AdjustPoolSize::new(-10), dead_letters.clone());
+  let ask_clamped = router.ask(GetRoutees);
+  system.run_until_idle();
+  assert_eq!(
+    ask_clamped.try_await_result(Duration::from_secs(1)).unwrap().downcast_ref::<Routees>().unwrap().routees().len(),
+    1
+  );
+  assert!(stopped.lock().unwrap().is_empty(), "clamped remaining child must not be stopped");
+
+  router.tell(42u32, dead_letters);
+  system.run_until_idle();
+  assert_eq!(counts.lock().unwrap().values().sum::<usize>(), 1);
+}

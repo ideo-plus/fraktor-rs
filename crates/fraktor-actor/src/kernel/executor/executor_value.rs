@@ -563,29 +563,32 @@ impl crate::kernel::actor::Actor for RouterHeadActor {
       }
       if let Some(adjust) = message.downcast_ref::<AdjustPoolSize>() {
         if let RouterHeadMode::Pool { routee_props } = &self.mode {
-          let current = routed.routees();
-          let current_size = current.len() as isize;
-          let target_size = current_size.saturating_add(adjust.change() as isize).max(1);
-          let effective = target_size - current_size;
-          if effective > 0 {
-            let mut added = Vec::with_capacity(effective as usize);
-            for _ in 0..effective {
+          let change = adjust.change();
+          if change > 0 {
+            let add_count = change as usize;
+            let mut added = Vec::with_capacity(add_count);
+            for _ in 0..add_count {
               let child = context.actor_of_with_strategy(routee_props.clone(), SupervisorStrategy::default_strategy());
               context.watch(&child);
               added.push(Routee::ActorRef(child));
             }
             routed.add_routees(added);
-          } else if effective < 0 {
-            let keep_len = (current_size + effective) as usize;
-            let abandon = &current[keep_len..];
-            for routee in abandon {
-              if let Routee::ActorRef(actor_ref) = routee {
-                context.unwatch(actor_ref);
+          } else if change < 0 {
+            let current = routed.routees();
+            let current_size = current.len();
+            if current_size > 1 {
+              let keep_len = current_size.saturating_sub(change.unsigned_abs() as usize).max(1);
+              let kept = current[..keep_len].to_vec();
+              let abandon = &current[keep_len..];
+              routed.set_routees(kept.clone());
+              for (idx, routee) in abandon.iter().enumerate() {
+                if !kept.contains(routee) && !abandon[..idx].contains(routee) {
+                  if let Routee::ActorRef(actor_ref) = routee {
+                    context.unwatch(actor_ref);
+                  }
+                  stop_if_child(context, routee);
+                }
               }
-            }
-            routed.remove_routees(abandon);
-            for routee in abandon {
-              stop_if_child(context, routee);
             }
           }
           return;
