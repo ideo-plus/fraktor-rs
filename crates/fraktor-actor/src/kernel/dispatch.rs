@@ -20,12 +20,15 @@
 //! Every actor of a system has a mailbox, which the dispatcher its caller
 //! drives by hand runs.
 
+mod bounded_control_aware_queue;
 mod bounded_queue;
 mod classified_envelope;
 mod control_aware_queue;
+mod control_message;
 mod dispatcher_config;
 mod dispatcher_kind;
 mod dispatchers;
+mod logger_queue;
 mod mailbox;
 mod mailbox_cell;
 mod mailbox_run;
@@ -46,12 +49,15 @@ mod throughput_deadline;
 mod unbounded_queue;
 mod wake_signal;
 
+pub use bounded_control_aware_queue::BoundedControlAwareQueue;
 pub use bounded_queue::BoundedQueue;
 pub use classified_envelope::ClassifiedEnvelope;
 pub use control_aware_queue::ControlAwareQueue;
+pub use control_message::ControlMessage;
 pub use dispatcher_config::DispatcherConfig;
 pub use dispatcher_kind::DispatcherKind;
 pub use dispatchers::{Dispatchers, DEFAULT_DISPATCHER_ID};
+pub use logger_queue::LoggerQueue;
 pub(crate) use mailbox::Mailbox;
 pub(crate) use mailbox_cell::MailboxCell;
 pub(crate) use mailbox_run::MailboxRun;

@@ -55,4 +55,20 @@ pub trait LogEvent {
   fn cause_message(&self) -> Option<&str> {
     None
   }
+
+  /// Returns the name of the marker this event carries, if any.
+  ///
+  /// Mirrors `LogEventWithMarker.marker.name`. The default is `None`, so an
+  /// unmarked event kind or external implementor answers as it did before.
+  fn marker_name(&self) -> Option<&str> {
+    None
+  }
+
+  /// Returns the value of the marker property named `key`, if any.
+  ///
+  /// Mirrors `LogEventWithMarker.marker.properties.get(key)`. The default is
+  /// `None`.
+  fn marker_property(&self, _key: &str) -> Option<&str> {
+    None
+  }
 }

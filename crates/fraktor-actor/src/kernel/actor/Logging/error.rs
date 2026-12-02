@@ -222,4 +222,8 @@ impl LogEvent for Error {
   fn cause_message(&self) -> Option<&str> {
     self.cause_message.as_deref()
   }
+
+  fn marker_name(&self) -> Option<&str> {
+    self.marker.map(|m| m.name())
+  }
 }

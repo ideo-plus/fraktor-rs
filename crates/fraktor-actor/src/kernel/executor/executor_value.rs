@@ -46,7 +46,7 @@ use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
 use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
-    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings},
+    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind},
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -60,9 +60,10 @@ use crate::kernel::{
   actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
   actor_system::RejectedExecutionException,
   dispatch::{
-    ActorInitializationException, BoundedQueue, DispatcherKind, Dispatchers, Failure, Mailbox, MailboxCell, MailboxRun,
-    ManualExecutor, ManualTask, MessageQueue, Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
-    SystemMessage, Throughput, UnboundedQueue, DEFAULT_DISPATCHER_ID,
+    ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
+    Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
+    Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UnboundedQueue,
+    DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -127,6 +128,25 @@ const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
 
 /// The fully qualified built-in name of the unbounded queue mailbox.
 const UNBOUNDED_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-queue-based";
+
+/// The built-in name of the unbounded deque-based mailbox.
+const UNBOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-deque-based";
+
+/// The built-in name of the bounded deque-based mailbox.
+const BOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-deque-based";
+
+/// The built-in name of the unbounded control-aware mailbox.
+const UNBOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
+
+/// The built-in name of the bounded control-aware mailbox.
+const BOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
+
+/// The built-in name of the logger queue mailbox.
+const LOGGER_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.logger-queue";
+
+/// Default capacity of bounded mailboxes from Pekko's `reference.conf:689`
+/// (`pekko.actor.default-mailbox.mailbox-capacity = 1000`).
+const DEFAULT_BOUNDED_MAILBOX_CAPACITY: usize = 1000;
 
 /// Outcome of resolving a dispatcher name across `DispatchSettings` and
 /// `Dispatchers`.
@@ -870,6 +890,7 @@ pub(crate) struct SharedTables {
   arrivals: Option<Arc<ArrivalNotice>>,
   root: ActorPath,
   event_sink: Arc<spin::Mutex<Option<Arc<dyn EventSink>>>>,
+  control_messages: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   dead_letters: Arc<ActorRef>,
   dead_letters_shared: Arc<DeadLettersShared>,
   scheduler_clock_slot: Arc<spin::Mutex<Option<Arc<dyn Clock>>>>,
@@ -1092,6 +1113,7 @@ impl Executor {
       arrivals,
       root,
       event_sink: Arc::new(spin::Mutex::new(None)),
+      control_messages: Arc::new(spin::Mutex::new(BTreeSet::new())),
       dead_letters,
       dead_letters_shared,
       scheduler_clock_slot,
@@ -1741,6 +1763,11 @@ impl SharedTables {
     self.not_influence_receive_timeout.lock().insert(id);
   }
 
+  /// Registers a payload type prioritized by control-aware mailboxes.
+  pub(crate) fn register_control_message(&self, id: core::any::TypeId) {
+    self.control_messages.lock().insert(id);
+  }
+
   /// Returns whether `message` does not influence the receive timeout.
   pub(crate) fn is_not_influence_receive_timeout(&self, message: &Message) -> bool {
     message.is::<Identify>()
@@ -2250,6 +2277,18 @@ impl SharedTables {
     }
   }
 
+  fn builtin_mailbox_kind(id: &str) -> Option<MailboxKind> {
+    match id {
+      | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID => Some(MailboxKind::Unbounded),
+      | UNBOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::UnboundedDeque),
+      | BOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::BoundedDeque),
+      | UNBOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::UnboundedControlAware),
+      | BOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::BoundedControlAware),
+      | LOGGER_QUEUE_MAILBOX_ID => Some(MailboxKind::Logger),
+      | _ => None,
+    }
+  }
+
   fn has_mailbox_in(state: &ExecutorState, id: Option<&str>) -> bool {
     let Some(id) = id.filter(|id| !id.is_empty()) else {
       return true;
@@ -2259,7 +2298,7 @@ impl SharedTables {
         return true;
       }
     }
-    matches!(id, DEFAULT_MAILBOX_ID | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID)
+    id == DEFAULT_MAILBOX_ID || Self::builtin_mailbox_kind(id).is_some()
   }
 
   /// Resolves the dispatcher a recipe names for verification.
@@ -3032,20 +3071,62 @@ impl SharedTables {
     dispatcher: Option<&str>,
     mailbox_name: Option<&str>,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
-    let capacities = self.inner.with(|s| match &s.dispatch_settings {
-      | Some(settings) => {
-        match settings
-          .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
-        {
-          | Ok(capacities) => capacities,
-          | Err(error) => panic!("{error}"),
+    let (mut capacities, kind) = self.inner.with(|s| {
+      let capacities = match &s.dispatch_settings {
+        | Some(settings) => {
+          match settings
+            .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
+          {
+            | Ok(capacities) => capacities,
+            | Err(error) => panic!("{error}"),
+          }
+        },
+        | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
+      };
+      let kind = Self::resolve_mailbox_kind_in(s, dispatcher, mailbox_name, capacities.0);
+      (capacities, kind)
+    });
+    let bounded_capacity = match capacities.0 {
+      | CapacityLimit::Limited(bound) => bound.get(),
+      | CapacityLimit::Unlimited => DEFAULT_BOUNDED_MAILBOX_CAPACITY,
+    };
+    match &kind {
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware => {
+        if capacities.0 == CapacityLimit::Unlimited {
+          capacities.0 = CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY);
         }
       },
-      | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
-    });
-    let queue: Arc<dyn MessageQueue> = match capacities.0 {
-      | CapacityLimit::Unlimited => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
-      | CapacityLimit::Limited(bound) => Arc::new(BoundedQueue::new(bound.get(), &SpinLockFactory)),
+      | MailboxKind::Unbounded
+      | MailboxKind::UnboundedDeque
+      | MailboxKind::UnboundedControlAware
+      | MailboxKind::Logger => {
+        capacities.0 = CapacityLimit::Unlimited;
+      },
+      | MailboxKind::Custom(_, _) => {},
+    }
+    let is_logger_queue = matches!(kind, MailboxKind::Logger);
+    let queue: Arc<dyn MessageQueue> = match kind {
+      | MailboxKind::Unbounded | MailboxKind::UnboundedDeque => Arc::new(UnboundedQueue::new(&SpinLockFactory)),
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque => {
+        Arc::new(BoundedQueue::new(bounded_capacity, &SpinLockFactory))
+      },
+      | MailboxKind::UnboundedControlAware => {
+        let table = Arc::clone(&self.control_messages);
+        Arc::new(ControlAwareQueue::new(
+          move |message| table.lock().contains(&message.payload_type_id()),
+          &SpinLockFactory,
+        ))
+      },
+      | MailboxKind::BoundedControlAware => {
+        let table = Arc::clone(&self.control_messages);
+        Arc::new(BoundedControlAwareQueue::new(
+          bounded_capacity,
+          move |message| table.lock().contains(&message.payload_type_id()),
+          &SpinLockFactory,
+        ))
+      },
+      | MailboxKind::Logger => Arc::new(LoggerQueue::new(&SpinLockFactory)),
+      | MailboxKind::Custom(factory, _) => factory.create_queue(&SpinLockFactory),
     };
     let limits = RunLimits::new(Throughput::new(MANUAL_THROUGHPUT));
     let weak_shared = self.self_shared();
@@ -3057,8 +3138,35 @@ impl SharedTables {
       });
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route())
-        .with_refused_system_route(refused_system_route);
+        .with_refused_system_route(refused_system_route)
+        .with_logger_queue(is_logger_queue);
     (capacities, Arc::new(mailbox))
+  }
+
+  fn resolve_mailbox_kind_in(
+    state: &ExecutorState,
+    dispatcher: Option<&str>,
+    mailbox_name: Option<&str>,
+    mailbox_capacity: CapacityLimit,
+  ) -> MailboxKind {
+    if let Some(name) = mailbox_name.filter(|name| !name.is_empty()) {
+      if let Some(kind) = state.dispatch_settings.as_ref().and_then(|settings| settings.mailbox_kind(name)) {
+        return kind.clone();
+      }
+      if let Some(kind) = Self::builtin_mailbox_kind(name) {
+        return kind;
+      }
+    } else if let Some(settings) = &state.dispatch_settings {
+      if let DispatcherLookup::Configured(terminal) = Self::lookup_dispatcher_in(state, dispatcher) {
+        if let Some(kind) = settings.dispatcher_mailbox_kind(terminal) {
+          return kind.clone();
+        }
+      }
+    }
+    match mailbox_capacity {
+      | CapacityLimit::Unlimited => MailboxKind::Unbounded,
+      | CapacityLimit::Limited(_) => MailboxKind::Bounded,
+    }
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -4170,9 +4278,15 @@ impl SharedTables {
       self.route_drained_system_message(message, target.clone());
     }
     self.publish_envelopes_to_dead_letters(remaining, &target);
-    for envelope in envelopes {
-      let (message, sender) = envelope.into_message();
-      self.publish_dead_letter(message, sender, &target);
+    if mailbox.is_logger_queue() {
+      let log_level = self.inner.with(|s| s.event_stream.clone()).and_then(|stream| stream.log_level());
+      let sink = self.event_sink();
+      LoggerQueue::flush_envelopes(envelopes, log_level, sink.as_deref());
+    } else {
+      for envelope in envelopes {
+        let (message, sender) = envelope.into_message();
+        self.publish_dead_letter(message, sender, &target);
+      }
     }
   }
 
