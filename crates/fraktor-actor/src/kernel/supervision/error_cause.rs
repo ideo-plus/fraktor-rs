@@ -60,12 +60,13 @@ impl ErrorCause {
     if let Some(text) = payload.downcast_ref::<&'static str>().copied() {
       return Self::Shared(Arc::new(text));
     }
-    if let Some(text) = payload.downcast_ref::<String>() {
-      let text: String = text.clone();
-      return Self::Shared(Arc::new(text));
+    match payload.downcast::<String>() {
+      | Ok(text) => Self::Shared(Arc::new(*text)),
+      | Err(payload) => {
+        let type_id = payload.as_ref().type_id();
+        Self::Captured { type_id, slot: Arc::new(LockCell::new(SpinLockFactory.new_lock(), Some(payload))) }
+      },
     }
-    let type_id = payload.as_ref().type_id();
-    Self::Captured { type_id, slot: Arc::new(LockCell::new(SpinLockFactory.new_lock(), Some(payload))) }
   }
 
   /// Returns the `TypeId` of the value, whatever kind of payload it is.

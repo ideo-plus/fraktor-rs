@@ -28,7 +28,9 @@ use core::cell::Cell;
 use core::fmt;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{Error, LogClass, LogEvent, LogPublisher};
@@ -147,16 +149,16 @@ fn r2_static_str_panic_preserves_cause_value_type_id_and_shared_arc() {
   assert_eq!(error.message(), "expected-str");
 }
 
-struct StringPanicActor;
+struct StringPanicActor {
+  payload_address: Arc<AtomicUsize>,
+}
 
 impl Actor for StringPanicActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if message.downcast_ref::<&'static str>() == Some(&"fail") {
-      // A bound argument keeps the panic payload a `String`; rustc 1.100
-      // const-folds a literal argument into a `&'static str`, which would
-      // make this test duplicate R2.
-      let code = 7;
-      panic!("expected-{}", code);
+      let payload = String::from("expected-7");
+      self.payload_address.store(payload.as_ptr() as usize, Ordering::SeqCst);
+      std::panic::panic_any(payload);
     }
   }
 }
@@ -165,7 +167,11 @@ impl Actor for StringPanicActor {
 fn r3_string_panic_preserves_cause_value_type_id_and_shared_arc() {
   let mut system = new_system("CauseR3");
   let errors = subscribe_errors(&mut system);
-  let actor = system.actor_of(Props::new(|| StringPanicActor));
+  let payload_address = Arc::new(AtomicUsize::new(0));
+  let actor = system.actor_of(Props::new({
+    let payload_address = Arc::clone(&payload_address);
+    move || StringPanicActor { payload_address: Arc::clone(&payload_address) }
+  }));
   let sender = system.dead_letters();
 
   actor.tell("fail", sender);
@@ -186,6 +192,10 @@ fn r3_string_panic_preserves_cause_value_type_id_and_shared_arc() {
   assert_eq!(error.cause_type_id(), Some(TypeId::of::<String>()));
   assert_eq!(error.cause().and_then(|cause| cause.downcast_ref::<String>().cloned()), Some(String::from("expected-7")));
   assert_eq!(error.with_cause_ref::<String, _>(|text| text.clone()), Ok(Some(String::from("expected-7"))));
+  assert_eq!(
+    error.with_cause_ref::<String, _>(|text| text.as_ptr() as usize),
+    Ok(Some(payload_address.load(Ordering::SeqCst)))
+  );
   assert_eq!(error.cause_name(), Some(core::any::type_name::<String>()));
   assert_eq!(error.message(), "expected-7");
 }
@@ -611,34 +621,46 @@ fn r8_captured_loan_reports_busy_and_keeps_type_queries_stable() {
   assert!(!ran);
 
   // Same-thread reentry through a clone gets Busy, and the outer call returns it.
-  let clone = error.clone();
-  let nested =
-    error.with_cause_ref::<SendOnlyError, _>(|_| clone.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()));
+  let timeout = Duration::from_secs(30);
+  let (nested_tx, nested_rx) = mpsc::channel();
+  let reentrant = error.clone();
+  thread::spawn(move || {
+    let clone = reentrant.clone();
+    let nested =
+      reentrant.with_cause_ref::<SendOnlyError, _>(|_| clone.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()));
+    nested_tx.send(nested).expect("the caller is waiting for the nested read");
+  });
+  let nested = nested_rx.recv_timeout(timeout).expect("the nested read must return");
   assert_eq!(nested, Ok(Some(Err(CauseReadBusy))));
   assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Ok(Some(123)));
 
   // Another thread's loan is visible as Busy while type queries stay stable.
-  let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-  let (release_tx, release_rx) = std::sync::mpsc::channel();
+  let (entered_tx, entered_rx) = mpsc::channel();
+  let (release_tx, release_rx) = mpsc::channel();
+  let (held_tx, held_rx) = mpsc::channel();
   let holder_event = error.clone();
-  let holder = std::thread::spawn(move || {
-    holder_event.with_cause_ref::<SendOnlyError, _>(|cause| {
+  thread::spawn(move || {
+    let held = holder_event.with_cause_ref::<SendOnlyError, _>(|cause| {
       entered_tx.send(()).expect("the reader is waiting");
-      release_rx.recv().expect("the reader releases the value");
+      release_rx.recv().ok();
       cause.0.get()
-    })
+    });
+    held_tx.send(held).ok();
   });
-  if entered_rx.recv_timeout(std::time::Duration::from_secs(30)).is_err() {
-    drop(release_tx);
-    holder.join().ok();
-    panic!("the holder did not enter the callback");
-  }
-  assert!(error.is_cause::<SendOnlyError>());
-  assert_eq!(error.cause_type_id(), Some(TypeId::of::<SendOnlyError>()));
-  assert_eq!(error.with_cause_ref::<OtherCause, _>(|_| ()), Ok(None));
-  assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Err(CauseReadBusy));
+  entered_rx.recv_timeout(timeout).expect("the holder must enter the callback");
+  let (contended_tx, contended_rx) = mpsc::channel();
+  let contender = error.clone();
+  thread::spawn(move || {
+    assert!(contender.is_cause::<SendOnlyError>());
+    assert_eq!(contender.cause_type_id(), Some(TypeId::of::<SendOnlyError>()));
+    assert_eq!(contender.with_cause_ref::<OtherCause, _>(|_| ()), Ok(None));
+    let contended = contender.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get());
+    contended_tx.send(contended).ok();
+  });
+  let contended = contended_rx.recv_timeout(timeout).expect("the contended read must return");
+  assert_eq!(contended, Err(CauseReadBusy));
   release_tx.send(()).expect("the holder is waiting");
-  assert_eq!(holder.join().expect("the holder returns"), Ok(Some(123)));
+  assert_eq!(held_rx.recv_timeout(timeout).expect("the holder must return"), Ok(Some(123)));
   assert_eq!(error.with_cause_ref::<SendOnlyError, _>(|cause| cause.0.get()), Ok(Some(123)));
 }
 
@@ -695,7 +717,8 @@ fn r9_unwind_restores_the_same_value_and_drops_it_once() {
       std::panic::panic_any(ReaderPanic);
     });
   }));
-  assert!(panicked.is_err(), "the reader panic must reach the caller");
+  let thrown = panicked.expect_err("the reader panic must reach the caller");
+  assert!(thrown.is::<ReaderPanic>());
   assert_eq!(drops.load(Ordering::SeqCst), 0, "the value must survive the unwind");
   let reread = error.with_cause_ref::<DropProbe, _>(|cause| (cause as *const DropProbe as usize, cause.value.get()));
   assert_eq!(reread, Ok(Some((address, 7))));
