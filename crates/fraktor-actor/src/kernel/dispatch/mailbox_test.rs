@@ -525,12 +525,6 @@ impl<C: MailboxCell> Mailbox<C> {
     })
   }
 
-  /// Returns whether the queue of normal messages holds a message. For a
-  /// shared queue, the messages may be for any member of the team.
-  pub(crate) fn has_messages(&self) -> bool {
-    self.queue.has_messages()
-  }
-
   /// Returns whether a system message is waiting.
   pub(crate) fn has_system_messages(&self) -> bool {
     self.has_queued_system_messages()
