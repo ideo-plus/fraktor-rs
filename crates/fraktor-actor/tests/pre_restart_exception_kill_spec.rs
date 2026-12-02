@@ -114,7 +114,13 @@ impl Actor for Supervisor {
   }
 
   // Original: `override def preRestart(cause: Throwable, msg: Option[Any]): Unit = {}`
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
 // Answers `Ping`, reports its `pre_restart` and `post_stop`, and panics in
@@ -130,7 +136,12 @@ impl Actor for Killed {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.probe.tell("pre_restart", self.probe.clone());
     panic!("Don't wanna!");
   }
