@@ -1179,6 +1179,66 @@ fn system_guardian_waits_for_termination_hook_done_before_stopping_system_branch
 }
 
 #[test]
+fn system_and_weak_stop_leave_system_children_alive_while_waiting_for_a_hook() {
+  let log = Log::default();
+  let mut system = new_system("StopChildDuringHook");
+  let guardian = system_guardian(&system);
+  let holder = system_function_ref(&mut system, &log);
+  let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+  let direct = start_below(&system, &guardian, "direct", &log);
+  let weak = start_below(&system, &guardian, "weak", &log);
+  let mut outside = new_system("StopChildDuringHookOutside");
+  let unhandled = Arc::new(AtomicUsize::new(0));
+  let listener = outside.function_ref("unhandled", {
+    let unhandled = unhandled.clone();
+    let sender = system.dead_letters();
+    let guardian = guardian.clone();
+    move |_: &ActorRef, message: Message| {
+      if let Some(event) = message.downcast_ref::<UnhandledMessage>() {
+        if event.sender() == &sender && event.recipient() == &guardian {
+          unhandled.fetch_add(1, Ordering::SeqCst);
+        }
+      }
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<UnhandledMessage>()).expect("subscribe unhandled");
+  system.run_until_idle();
+
+  system.terminate();
+
+  assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
+  assert!(hook.sender_was_system_guardian.load(Ordering::SeqCst));
+  assert!(!system.is_terminated());
+  assert_eq!(log.entries(), ["hook:received:hook"]);
+  assert_eq!(unhandled.load(Ordering::SeqCst), 0);
+
+  system.stop(&direct);
+  system.downgrade().stop(&weak);
+  system.run_until_idle();
+
+  assert_eq!(
+    (system.is_actor_terminated(&direct), system.is_actor_terminated(&weak)),
+    (false, false),
+    "both children stay alive until the hook answers"
+  );
+  assert!(!system.is_terminated());
+  assert_eq!(log.entries(), ["hook:received:hook"]);
+  assert_eq!(unhandled.load(Ordering::SeqCst), 2);
+
+  hook.actor.tell("flush_done", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert!(system.is_actor_terminated(&direct));
+  assert!(system.is_actor_terminated(&weak));
+  let entries = log.entries();
+  assert_eq!(entries[1], "hook:done");
+  for stopped in ["post_stop:direct", "post_stop:weak"] {
+    assert_eq!(entries.iter().filter(|entry| entry.as_str() == stopped).count(), 1);
+  }
+}
+
+#[test]
 fn system_guardian_async_flush_hook_completes_during_terminate() {
   let log = Log::default();
   let mut system = new_system("HookAsyncFlush");
