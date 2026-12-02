@@ -2819,13 +2819,12 @@ impl SharedTables {
     if self.guardian_is_down(guardian) {
       return;
     }
-    let post_restart = if failure.kind == FailureKind::PostRestart { Some(failure) } else { None };
     self.publish_guardian_failure(
       guardian,
       failure.cause_name,
       &failure.message,
       failure.cause_payload.clone(),
-      post_restart,
+      Some(failure),
     );
     self.mark_guardian_down(guardian);
     self.stop_guardian(guardian);
@@ -2835,16 +2834,15 @@ impl SharedTables {
   /// Publishes the events a failing `guardian` raises: the shutdown notice
   /// of the provider, and the guardian's own failure.
   ///
-  /// The second event is the `PostRestartException` wrapper when
-  /// `post_restart` names one, so a guardian that fails on a restart keeps
-  /// the wrapper's cause name and cause message.
+  /// When a child failure was escalated, the second event keeps the
+  /// exception wrapper of that failure.
   fn publish_guardian_failure(
     &self,
     guardian: &ActorRef,
     cause_name: &str,
     message: &str,
     cause_payload: Option<ErrorCause>,
-    post_restart: Option<&Failure>,
+    failure: Option<&Failure>,
   ) {
     if guardian == &self.root_guardian {
       self.inner.with(|s| {
@@ -2870,8 +2868,8 @@ impl SharedTables {
       first = first.with_captured_cause(cause);
     }
     self.publish_failure_event(first);
-    match post_restart {
-      | Some(failure) => self.publish_post_restart_failure(guardian, failure),
+    match failure {
+      | Some(failure) => self.publish_supervision_failure(guardian, failure),
       | None => self.publish_child_failure(guardian, cause_name, message, cause_payload),
     }
   }
@@ -4200,6 +4198,7 @@ impl SharedTables {
               message,
               cause_type: core::any::type_name::<ActorInitializationException>(),
               cause_payload: None,
+              initialization_path: Some(Arc::new(self_ref.path())),
               restart_cause: None,
               escalation: false,
             };
@@ -4221,6 +4220,7 @@ impl SharedTables {
           message,
           cause_type: core::any::type_name::<ActorInitializationException>(),
           cause_payload: payload.map(ErrorCause::from_payload),
+          initialization_path: Some(Arc::new(self_ref.path())),
           restart_cause: None,
           escalation: false,
         };
@@ -4467,6 +4467,7 @@ impl SharedTables {
         message,
         cause_type,
         cause_payload,
+        initialization_path: None,
         restart_cause: None,
         escalation: false,
       };
@@ -5493,6 +5494,7 @@ impl SharedTables {
           message,
           cause_type,
           cause_payload,
+          initialization_path: None,
           restart_cause: None,
           escalation: false,
         };
@@ -5574,6 +5576,7 @@ impl SharedTables {
       message: ACTOR_KILLED_MESSAGE.to_string(),
       cause_type: core::any::type_name::<ActorKilledException>(),
       cause_payload: None,
+      initialization_path: None,
       restart_cause: None,
       escalation: false,
     };
@@ -6335,6 +6338,7 @@ impl SharedTables {
           message,
           cause_type,
           cause_payload: payload.map(ErrorCause::from_payload),
+          initialization_path: None,
           restart_cause: None,
           escalation: false,
         };
@@ -6806,7 +6810,13 @@ impl SharedTables {
       return;
     }
     self.unstash_cell(cell);
-    let reason = self.failure_reason(&target, cause.cause_name, cause.message.as_str(), cause.cause_payload.clone());
+    let reason = self.failure_reason(
+      &target,
+      cause.cause_name,
+      cause.message.as_str(),
+      cause.cause_payload.clone(),
+      cause.initialization_path.as_deref(),
+    );
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
     let catcher = self.inner.with(|s| s.catcher.clone());
     let mut old_stack = cell.take_stack();
@@ -6913,6 +6923,7 @@ impl SharedTables {
               message,
               cause_type: core::any::type_name::<String>(),
               cause_payload: None,
+              initialization_path: None,
               restart_cause: Some(Box::new((target.path(), cause.clone()))),
               escalation: false,
             };
@@ -6933,6 +6944,7 @@ impl SharedTables {
           message,
           cause_type,
           cause_payload: payload.map(ErrorCause::from_payload),
+          initialization_path: None,
           restart_cause: Some(Box::new((target.path(), cause.clone()))),
           escalation: false,
         };
@@ -6951,11 +6963,13 @@ impl SharedTables {
     cause_name: &str,
     message: &str,
     cause_payload: Option<ErrorCause>,
+    initialization_path: Option<&ActorPath>,
   ) -> Error {
     let mut event = if cause_name == ACTOR_INITIALIZATION_CAUSE {
       let root = if message.is_empty() { "No message available" } else { message };
-      let cause_message =
-        alloc::format!("{}: exception during creation, root cause message: [{}]", target.path(), root);
+      let target_path = target.path();
+      let origin = initialization_path.unwrap_or(&target_path);
+      let cause_message = alloc::format!("{origin}: exception during creation, root cause message: [{root}]");
       Error::with_cause_and_message(
         cause_name.to_string(),
         cause_message,
@@ -6986,7 +7000,7 @@ impl SharedTables {
     message: &str,
     cause_payload: Option<ErrorCause>,
   ) {
-    let event = self.failure_reason(target, cause_name, message, cause_payload);
+    let event = self.failure_reason(target, cause_name, message, cause_payload, None);
     self.publish_failure_event(event);
   }
 
@@ -6997,17 +7011,24 @@ impl SharedTables {
   fn log_supervision_failure(&self, failure: &Failure, directive: LocalDirective) {
     match directive {
       | LocalDirective::Resume => self.publish_warning(&failure.child, &failure.message),
-      | LocalDirective::Restart | LocalDirective::Stop => self.publish_supervision_failure(failure),
+      | LocalDirective::Restart | LocalDirective::Stop => self.publish_supervision_failure(&failure.child, failure),
     }
   }
 
   /// Publishes the failure a parent decides for, as `handle_failed` does.
-  fn publish_supervision_failure(&self, failure: &Failure) {
+  fn publish_supervision_failure(&self, target: &ActorRef, failure: &Failure) {
     if failure.kind == FailureKind::PostRestart {
-      self.publish_post_restart_failure(&failure.child, failure);
+      self.publish_post_restart_failure(target, failure);
       return;
     }
-    self.publish_child_failure(&failure.child, failure.cause_name, &failure.message, failure.cause_payload.clone());
+    let event = self.failure_reason(
+      target,
+      failure.cause_name,
+      &failure.message,
+      failure.cause_payload.clone(),
+      failure.initialization_path.as_deref(),
+    );
+    self.publish_failure_event(event);
   }
 
   /// Publishes the failure of `target` as the wrapper Pekko builds for a

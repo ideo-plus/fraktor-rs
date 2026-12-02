@@ -19,7 +19,9 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
-use crate::kernel::{actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind};
+use crate::kernel::{
+  actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
+};
 
 /// A failure of one actor, which the `Failed` system message carries to
 /// its parent.
@@ -46,6 +48,8 @@ pub(crate) struct Failure {
   /// The value that caused the failure, when the work raised one: where Pekko
   /// keeps the `Throwable` itself.
   pub(crate) cause_payload: Option<ErrorCause>,
+  /// The original actor's path when the cause is an initialization exception.
+  pub(crate) initialization_path: Option<Arc<ActorPath>>,
   /// The actor path and cause of a failed restart ([`FailureKind::PostRestart`]).
   /// The path belongs to the actor whose restart failed, even when escalation
   /// changes the child that the next supervisor decides for.
@@ -71,6 +75,8 @@ pub(crate) struct RestartCause {
   /// The value that caused the failure, carried across the restart the way
   /// Pekko's `Recreate` carries the `Throwable` it answered.
   pub(crate) cause_payload: Option<ErrorCause>,
+  /// The original actor's path when the cause is an initialization exception.
+  pub(crate) initialization_path: Option<Arc<ActorPath>>,
 }
 
 impl RestartCause {
@@ -88,6 +94,7 @@ impl RestartCause {
         message: CauseMessage::new(original.message.as_str().into()),
         cause_type: original.cause_type,
         cause_payload: original.cause_payload.clone(),
+        initialization_path: original.initialization_path.clone(),
       });
       caused_by.extend(original.message.caused_by.iter().cloned());
     }
@@ -96,6 +103,7 @@ impl RestartCause {
       message: CauseMessage { text: failure.message.clone(), caused_by },
       cause_type: failure.cause_type,
       cause_payload: failure.cause_payload.clone(),
+      initialization_path: failure.initialization_path.clone(),
     }
   }
 }

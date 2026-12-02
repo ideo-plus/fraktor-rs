@@ -5441,7 +5441,13 @@ mod closed_mailbox_system_messages {
   }
 
   fn closed_cause(id: &'static str) -> RestartCause {
-    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into(), cause_payload: None }
+    RestartCause {
+      cause_name: "ClosedMailbox",
+      cause_type: "&str",
+      message: id.into(),
+      cause_payload: None,
+      initialization_path: None,
+    }
   }
 
   fn closed_recreate(id: &'static str) -> SystemMessage {
@@ -5793,6 +5799,7 @@ mod closed_mailbox_system_messages {
         message: "stashed failure".into(),
         cause_type: "&str",
         cause_payload: None,
+        initialization_path: None,
         restart_cause: None,
         escalation: false,
       })),
@@ -7873,6 +7880,7 @@ mod stage4c2_tests {
       message: String::from("boom"),
       cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
       cause_payload: Some(ErrorCause::from_payload(Box::new(LockDropProbe(std::sync::Arc::clone(&state))))),
+      initialization_path: None,
       restart_cause: None,
       escalation: false,
     };
