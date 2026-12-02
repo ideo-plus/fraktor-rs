@@ -206,6 +206,64 @@ fn slice_c_set_clock_dynamically_delegates_to_system_scheduler() {
 }
 
 #[test]
+fn clock_switch_keeps_fixed_rate_deadlines() {
+  assert_eq!(clock_switch_fire_counts(Some(RepeatMode::FixedRate), true), [0, 0, 1, 1, 1, 2]);
+}
+
+#[test]
+fn clock_switch_control_fixed_rate_without_a_switch() {
+  assert_eq!(clock_switch_fire_counts(Some(RepeatMode::FixedRate), false), [0, 0, 1, 1, 1, 2]);
+}
+
+#[test]
+fn clock_switch_control_one_shot() {
+  assert_eq!(clock_switch_fire_counts(None, true), [0, 0, 1, 1, 1, 1]);
+}
+
+#[test]
+fn clock_switch_control_fixed_delay() {
+  assert_eq!(clock_switch_fire_counts(Some(RepeatMode::FixedDelay), true), [0, 0, 1, 1, 1, 2]);
+}
+
+fn clock_switch_fire_counts(mode: Option<RepeatMode>, switch_clock: bool) -> [usize; 6] {
+  let (system, original_clock) = default_system_with_clock();
+  original_clock.advance(Duration::from_secs(10));
+  let scheduler = system.scheduler();
+  let fired = Arc::new(AtomicUsize::new(0));
+  let observer = Arc::clone(&fired);
+  let task = Arc::new(FnSchedulerTask::new(move || {
+    observer.fetch_add(1, Ordering::AcqRel);
+  }));
+  let delay = Duration::from_millis(100);
+  let executor = system.default_task_executor();
+  let handle = match mode {
+    | Some(mode) => mode.schedule_task(&scheduler, delay, delay, task, executor),
+    | None => scheduler.schedule_once(delay, task, executor),
+  }
+  .expect("the task should be scheduled");
+  drain_ticks_at_current_time(&system);
+  original_clock.advance(Duration::from_millis(20));
+  drain_ticks_at_current_time(&system);
+
+  let clock = if switch_clock {
+    let replacement = Arc::new(ManualClock::new(Duration::from_secs(100)));
+    system.set_clock(Arc::clone(&replacement) as Arc<dyn Clock>);
+    replacement
+  } else {
+    original_clock
+  };
+
+  // Sample at the swap, one tick before each deadline, and twice at the first deadline.
+  let counts = [0, 70, 10, 0, 90, 10].map(|delta_ms| {
+    clock.advance(Duration::from_millis(delta_ms));
+    drain_ticks_at_current_time(&system);
+    fired.load(Ordering::Acquire)
+  });
+  handle.cancel();
+  counts
+}
+
+#[test]
 fn slice_c_weak_actor_system_scheduler_is_reentrant_safe_inside_receive() {
   struct ReentrantActor {
     weak: WeakActorSystem,
