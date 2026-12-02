@@ -39,6 +39,7 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::scheduler::TickOutcome;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_actor::kernel::Clock;
 
 const TICK: Duration = Duration::from_millis(10);
@@ -640,4 +641,80 @@ fn timers_not_influence_receive_timeout_message_does_not_reset_receive_timeout()
     saw_timeout.load(Ordering::Acquire),
     "ReceiveTimeout must fire despite NotInfluenceReceiveTimeout timer ticks"
   );
+}
+
+#[test]
+fn timers_discard_timers_from_failed_pre_start_after_initialization_restart() {
+  struct FlakyStartChild {
+    attempts: Arc<AtomicI32>,
+    probe: ActorRef,
+    saw_active_on_retry: Arc<AtomicBool>,
+  }
+
+  impl Actor for FlakyStartChild {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let attempt = self.attempts.fetch_add(1, Ordering::AcqRel) + 1;
+      if attempt == 1 {
+        context.timers().start_single_timer("stale-only", Message::new(Tick(99)), Duration::from_millis(20));
+        context.timers().start_single_timer("T", Message::new(Tick(1)), Duration::from_millis(10));
+        panic!("simulated pre_start failure");
+      }
+      if context.timers().is_timer_active("stale-only") || context.timers().is_timer_active("T") {
+        self.saw_active_on_retry.store(true, Ordering::Release);
+      }
+      context.timers().start_single_timer("T", Message::new(Tick(2)), Duration::from_millis(50));
+    }
+
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if let Some(Tick(n)) = message.downcast_ref::<Tick>() {
+        context.tell(&self.probe, Event::Tock(*n));
+      }
+    }
+  }
+
+  struct RestartingParent {
+    attempts: Arc<AtomicI32>,
+    probe: ActorRef,
+    saw_active_on_retry: Arc<AtomicBool>,
+  }
+
+  impl Actor for RestartingParent {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      let attempts = Arc::clone(&self.attempts);
+      let probe = self.probe.clone();
+      let saw_active_on_retry = Arc::clone(&self.saw_active_on_retry);
+      let _child = context.actor_of_with_strategy(
+        Props::new(move || FlakyStartChild {
+          attempts: Arc::clone(&attempts),
+          probe: probe.clone(),
+          saw_active_on_retry: Arc::clone(&saw_active_on_retry),
+        }),
+        SupervisorStrategy::one_for_one_restarting_initialization_failures(3),
+      );
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  let (mut system, clock) = default_system();
+  let (probe, events) = spawn_event_probe(&mut system);
+  let attempts = Arc::new(AtomicI32::new(0));
+  let saw_active_on_retry = Arc::new(AtomicBool::new(false));
+  let parent_attempts = Arc::clone(&attempts);
+  let parent_flag = Arc::clone(&saw_active_on_retry);
+  let _parent = system.actor_of(Props::new(move || RestartingParent {
+    attempts: Arc::clone(&parent_attempts),
+    probe: probe.clone(),
+    saw_active_on_retry: Arc::clone(&parent_flag),
+  }));
+  system.run_until_idle();
+
+  assert_eq!(attempts.load(Ordering::Acquire), 2, "child must restart after pre_start failure");
+  assert!(
+    !saw_active_on_retry.load(Ordering::Acquire),
+    "timers started in failed pre_start must be cleared before initialization retry"
+  );
+
+  drive_system_for(&mut system, &clock, Duration::from_millis(100), TICK);
+  assert_eq!(take_events(&events), vec![Event::Tock(2)]);
 }
