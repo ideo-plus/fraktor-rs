@@ -2449,12 +2449,12 @@ impl SharedTables {
           }
         }
       }
-      Some(Some((slot, timer, alive)))
+      Some(Some((slot, timer)))
     });
     let Some(entry) = outcome else {
       return false;
     };
-    let Some((slot, timer, alive)) = entry else {
+    let Some((slot, timer)) = entry else {
       return true;
     };
     let mark = match &slot {
@@ -2465,15 +2465,6 @@ impl SharedTables {
         FsmTimerMark::Named { instance_id: timer.instance_id, name: name.clone(), generation: timer.generation }
       },
     };
-    if !alive {
-      let sender = self.dead_letters();
-      if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
-        self.send(sender, &timer.target, timer.message);
-      } else {
-        self.send(sender, &timer.target, Message::new(mark));
-      }
-      return true;
-    }
     if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
       let sender = self.dead_letters();
       self.send(sender, &timer.target, timer.message);

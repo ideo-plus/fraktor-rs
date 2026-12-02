@@ -1749,3 +1749,125 @@ fn issue368_r9_set_state_with_stop_reason_preserves_recorded_stop_reason_timer()
   world.settle();
   assert_eq!(*dead.lock().unwrap(), vec!["deadLetters".to_string()]);
 }
+
+struct StoppedFsmStateTimers {
+  spec: FraktorSpec,
+  clock: ManualClock,
+  actor: ActorRef,
+  dead_letters: Arc<Mutex<Vec<DeadLetter>>>,
+}
+
+// #562: `set_state` leaves earlier state timer reservations standing beside
+// the newest one (`FsmTimerSlot::State` and `FsmTimerSlot::StateExtra`), so
+// `terminate` cancels only the newest reservation (`FSM.scala:939`). Every
+// surviving state timeout that fires after stop must still carry the machine
+// itself as `DeadLetter.sender` (`FSM.scala:901-904`, `Actor.scala:518`).
+fn stop_fsm_with_pending_state_timers() -> StoppedFsmStateTimers {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let clock = ManualClock::new();
+  spec.system_mut().set_clock(Arc::new(clock.clone()));
+
+  let dead_letters: Arc<Mutex<Vec<DeadLetter>>> = Arc::new(Mutex::new(Vec::new()));
+  let sink = dead_letters.clone();
+  let collector = spec.system_mut().function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+    if let Some(letter) = message.downcast_ref::<DeadLetter>() {
+      sink.lock().unwrap().push(letter.clone());
+    }
+  });
+  spec
+    .system_mut()
+    .event_stream()
+    .subscribe(Some(collector), EventClass::of::<DeadLetter>())
+    .expect("subscribe to DeadLetter");
+
+  let fsm = TestFsmRef::new(spec.system_mut(), || {
+    let mut machine = Fsm::new();
+    machine.start_with(0u8, ());
+    machine.when(0, |_, _, event, _| {
+      if event.downcast_ref::<&str>() == Some(&"arm") {
+        return Some(FsmState::goto(1).for_max(FsmTimeout::After(Duration::from_millis(40))));
+      }
+      Some(FsmState::stay())
+    });
+    machine.when(1, |_, _, _, _| Some(FsmState::stay()));
+    machine
+  });
+  let actor = fsm.actor_ref();
+
+  // Step 1: ordinary message transition arms `FsmTimerSlot::State` at +40ms.
+  fsm.tell("arm", spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(fsm.state_name(), 1);
+
+  // Step 2 & 3: synchronous `set_state` adds `StateExtra` at +60ms and +80ms.
+  fsm.set_state(Some(1), None, Some(Duration::from_millis(60)));
+  fsm.set_state(Some(1), None, Some(Duration::from_millis(80)));
+
+  // Step 4: stop cancels only the latest reservation (+80ms), leaving +40ms
+  // (`State`) and +60ms (`StateExtra`) to fire after stop.
+  spec.system_mut().stop(&actor);
+  spec.system_mut().run_until_idle();
+  assert!(spec.system().is_actor_terminated(&actor));
+  StoppedFsmStateTimers { spec, clock, actor, dead_letters }
+}
+
+#[test]
+fn post_stop_firing_surviving_set_state_timers_use_fsm_as_dead_letter_sender() {
+  let StoppedFsmStateTimers { mut spec, clock, actor, dead_letters } = stop_fsm_with_pending_state_timers();
+  let letters_for_actor = || -> Vec<DeadLetter> {
+    dead_letters.lock().unwrap().iter().filter(|letter| letter.recipient() == &actor).cloned().collect()
+  };
+  assert!(letters_for_actor().is_empty(), "unexpected dead letter before deadlines elapsed");
+
+  clock.advance(Duration::from_millis(40));
+  spec.system_mut().run_until_idle();
+  let after_state = letters_for_actor();
+  assert_eq!(after_state.len(), 1, "surviving State timer did not fire after stop");
+  assert_eq!(*after_state[0].sender(), actor, "State timer DeadLetter sender must be fsm_self");
+
+  clock.advance(Duration::from_millis(20));
+  spec.system_mut().run_until_idle();
+  let after_extra = letters_for_actor();
+  assert_eq!(after_extra.len(), 2, "surviving StateExtra timer did not fire after stop");
+  assert_eq!(*after_extra[1].sender(), actor, "StateExtra timer DeadLetter sender must be fsm_self");
+
+  clock.advance(Duration::from_millis(20));
+  spec.system_mut().run_until_idle();
+  assert_eq!(letters_for_actor().len(), 2, "cancelled latest StateExtra timer fired after stop");
+
+  spec.terminate();
+}
+
+#[test]
+fn post_stop_firing_surviving_state_timers_keeps_deadlines_and_senders_across_clock_swaps() {
+  let StoppedFsmStateTimers { mut spec, clock, actor, dead_letters } = stop_fsm_with_pending_state_timers();
+
+  clock.advance(Duration::from_millis(10));
+  let intermediate_clock = ManualClock::new();
+  intermediate_clock.advance(Duration::from_secs(9));
+  spec.system().set_clock(Arc::new(intermediate_clock.clone()));
+  intermediate_clock.advance(Duration::from_millis(10));
+  spec.system_mut().run_until_idle();
+  assert!(
+    !dead_letters.lock().unwrap().iter().any(|letter| letter.recipient() == &actor),
+    "a state timer fired before its deadline on the intermediate clock"
+  );
+
+  let final_clock = ManualClock::new();
+  spec.system().set_clock(Arc::new(final_clock.clone()));
+
+  // Both swaps occurred before the first deadline. The remaining delays are
+  // 20 ms for State and 40 ms for StateExtra. At 60 ms the cancelled
+  // reservation would have expired. Each sample checks newly arrived letters.
+  for (delta, fires) in [(19, false), (1, true), (19, false), (1, true), (19, false), (1, false)] {
+    final_clock.advance(Duration::from_millis(delta));
+    spec.system_mut().run_until_idle();
+    let letters = core::mem::take(&mut *dead_letters.lock().unwrap());
+    let senders: Vec<_> =
+      letters.into_iter().filter(|letter| letter.recipient() == &actor).map(|letter| letter.sender().clone()).collect();
+    let expected = if fires { core::slice::from_ref(&actor) } else { &[] };
+    assert_eq!(senders.as_slice(), expected, "wrong new DeadLetter senders at {:?}", final_clock.monotonic());
+  }
+
+  spec.terminate();
+}
