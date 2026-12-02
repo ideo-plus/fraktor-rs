@@ -41,7 +41,7 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
-use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
+use crate::kernel::actor_system::{TerminationFailure, TerminationFuture, TerminationOutcome};
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 use crate::kernel::{
@@ -63,8 +63,8 @@ use crate::kernel::{
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
-    Next, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput, UnboundedQueue,
-    DEFAULT_DISPATCHER_ID,
+    Next, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
+    UnboundedQueue, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -1012,6 +1012,7 @@ pub(crate) struct SharedTables {
   user_guardian: ActorRef,
   system_guardian: ActorRef,
   termination: TerminationFuture,
+  reservations: Arc<ReservationTracker>,
   inner: LockCell<ExecutorState>,
 }
 
@@ -1231,6 +1232,7 @@ impl Executor {
       user_guardian,
       system_guardian,
       termination,
+      reservations: Arc::new(ReservationTracker::new()),
       inner: LockCell::new(SpinLockFactory.new_lock(), state),
     });
     let weak_shared = Arc::downgrade(&shared);
@@ -3332,6 +3334,7 @@ impl SharedTables {
       });
     let mailbox =
       Mailbox::for_actor(queue, limits, &SpinLockFactory, Arc::downgrade(&self.manual), self.dead_letter_route())
+        .with_reservations(Arc::clone(&self.reservations))
         .with_refused_system_route(refused_system_route)
         .with_logger_queue(is_logger_queue);
     (capacities, Arc::new(mailbox))
@@ -3388,13 +3391,15 @@ impl SharedTables {
     if require_unique_name {
       if self.tree.try_insert_cell(&parent_path, label.clone(), self_ref.clone()).is_err() {
         drop(mailbox.close());
-        drop(mailbox.take_cell());
         return Err(InvalidActorNameException::name_taken(&label).into());
       }
     } else {
       self.tree.insert_cell(&parent_path, label.clone(), self_ref.clone());
     }
     let commit_result = self.inner.with(|s| {
+      if self.is_terminated() {
+        return Err(IllegalStateException::terminating());
+      }
       if require_unique_name {
         if let Some(parent_ref) = parent.as_ref() {
           if let Some(parent_entry) = s.parent_entry(parent_ref) {
@@ -3444,7 +3449,6 @@ impl SharedTables {
       | Err(error) => {
         self.tree.remove_cell(&parent_path, &self_ref);
         drop(mailbox.close());
-        drop(mailbox.take_cell());
         return Err(error.into());
       },
     };
@@ -4470,19 +4474,20 @@ impl SharedTables {
     let (overflow, remaining) = Self::split_stash_overflow(cell.capacities(), stash, backlog);
     self.publish_envelopes_to_dead_letters(overflow, &target);
     self.tree.remove_from_lookup(&target);
-    let (envelopes, system) = mailbox.close();
+    let drain = mailbox.close();
     let runs = self.manual.take_runs_of(&mailbox);
     drop(runs);
-    for message in system {
+    drop(drain.cell);
+    for message in drain.system {
       self.route_drained_system_message(message, target.clone());
     }
     self.publish_envelopes_to_dead_letters(remaining, &target);
     if mailbox.is_logger_queue() {
       let log_level = self.inner.with(|s| s.event_stream.clone()).and_then(|stream| stream.log_level());
       let sink = self.event_sink();
-      LoggerQueue::flush_envelopes(envelopes, log_level, sink.as_deref());
+      LoggerQueue::flush_envelopes(drain.messages, log_level, sink.as_deref());
     } else {
-      for envelope in envelopes {
+      for envelope in drain.messages {
         let (message, sender) = envelope.into_message();
         self.publish_dead_letter(message, sender, &target);
       }
@@ -5708,6 +5713,7 @@ impl SharedTables {
 
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
+    self.routes_closed.store(true, Ordering::SeqCst);
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries) = self.inner.with(|s| {
       s.terminating_system = false;
       let pending = s.system_termination_callbacks.close_and_take();
@@ -5732,7 +5738,6 @@ impl SharedTables {
     for lane in &mut lanes {
       unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
-    self.routes_closed.store(true, Ordering::SeqCst);
     self.scheduler.close();
     self.boundary.close();
     for reference in &fn_refs {
@@ -5740,11 +5745,9 @@ impl SharedTables {
         boundary.close();
       }
     }
-    let mut cells = Vec::with_capacity(entries.len());
     let mut held = Vec::with_capacity(entries.len());
     for entry in entries.values() {
       held.push(entry.mailbox.close());
-      cells.push(entry.mailbox.try_take_cell());
     }
     let tasks = self.manual.close();
     drop(pending);
@@ -5752,7 +5755,6 @@ impl SharedTables {
     drop(fn_refs);
     drop(fn_parents);
     drop(fn_watching);
-    drop(cells);
     drop(held);
     drop(tasks);
     drop(unsent);
@@ -5789,24 +5791,18 @@ impl SharedTables {
     }
   }
 
-  /// Completes the termination future of the system.
+  /// Arms completion of the system's termination future, publishing once the
+  /// last active mailbox reservation drops.
   fn complete_termination(&self) {
     let outcome = self.termination_outcome();
-    Self::finish_termination(&self.termination, outcome);
+    self.reservations.arm_completion(self.termination.clone(), outcome);
   }
 
-  fn termination_outcome(&self) -> Result<Terminated, TerminationFailure> {
+  fn termination_outcome(&self) -> TerminationOutcome {
     let cause = self.inner.with(|s| s.termination_cause.clone());
     match cause {
       | Some(failure) => Err(failure),
       | None => Ok(Terminated::new(self.root_guardian.clone(), true, true)),
-    }
-  }
-
-  fn finish_termination(termination: &TerminationFuture, outcome: Result<Terminated, TerminationFailure>) {
-    let wakers = termination.complete(outcome);
-    for waker in wakers {
-      waker.wake();
     }
   }
 
@@ -6915,8 +6911,11 @@ impl Executor {
       };
       (callbacks, catcher, pending_completion)
     });
-    let pending_completion =
-      if pending_completion { Some((guard.termination.clone(), guard.termination_outcome())) } else { None };
+    let pending_completion = if pending_completion {
+      Some((Arc::clone(&guard.reservations), guard.termination.clone(), guard.termination_outcome()))
+    } else {
+      None
+    };
     drop(guard);
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
     Self::run_system_termination_callbacks(callbacks, catcher);
@@ -6985,13 +6984,13 @@ impl Drop for Lent {
 // Completes the system's termination future on both normal return and unwind
 // from `register_on_termination` callbacks.
 struct FinishOnDrop {
-  pending: Option<(TerminationFuture, Result<Terminated, TerminationFailure>)>,
+  pending: Option<(Arc<ReservationTracker>, TerminationFuture, TerminationOutcome)>,
 }
 
 impl Drop for FinishOnDrop {
   fn drop(&mut self) {
-    if let Some((termination, outcome)) = self.pending.take() {
-      SharedTables::finish_termination(&termination, outcome);
+    if let Some((reservations, termination, outcome)) = self.pending.take() {
+      reservations.arm_completion(termination, outcome);
     }
   }
 }

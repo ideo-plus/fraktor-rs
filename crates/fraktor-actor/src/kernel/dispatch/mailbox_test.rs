@@ -19,7 +19,6 @@
 //! queued, or a dead letter. A queue shared by a team stays when one member
 //! closes.
 
-use std::collections::VecDeque;
 use std::vec::Vec;
 
 use super::Mailbox;
@@ -164,21 +163,21 @@ fn check(ops: &[Op], shared: bool) {
         }
       },
       | Op::SystemTake(member) => {
-        if members[member].gate.with(VecDeque::pop_front).is_some() {
+        if members[member].gate.with(|gate| gate.system.pop_front()).is_some() {
           tally.system_handled[member] += 1;
         }
       },
       | Op::Close(member) => {
         let was_closed = members[member].is_closed();
-        let (messages, system) = members[member].close();
+        let drain = members[member].close();
         if was_closed || shared {
-          assert!(messages.is_empty(), "closing gives no normal messages: {context}");
+          assert!(drain.messages.is_empty(), "closing gives no normal messages: {context}");
         }
         if was_closed {
-          assert!(system.is_empty(), "closing twice gives nothing: {context}");
+          assert!(drain.system.is_empty(), "closing twice gives nothing: {context}");
         }
-        tally.dead += messages.len();
-        tally.system_dead[member] += system.len();
+        tally.dead += drain.messages.len();
+        tally.system_dead[member] += drain.system.len();
         assert!(members[member].is_closed(), "{context}");
       },
     }
@@ -189,7 +188,7 @@ fn check(ops: &[Op], shared: bool) {
       assert_eq!(tally.dead, 0, "a team's queue never sends messages to dead letters: {context}");
     }
     for member in 0..2 {
-      let system_queued = members[member].gate.with(|system| system.len());
+      let system_queued = members[member].gate.with(|gate| gate.system.len());
       assert_eq!(
         tally.system_sent[member],
         tally.system_handled[member] + system_queued + tally.system_dead[member],
@@ -242,8 +241,8 @@ fn closing_one_member_leaves_the_shared_queue_to_the_other() {
     assert!(first.enqueue(envelope(value)).is_ok(), "a team's queue takes the message");
   }
 
-  let (messages, system) = first.close();
-  assert!(messages.is_empty() && system.is_empty());
+  let drain = first.close();
+  assert!(drain.messages.is_empty() && drain.system.is_empty());
   assert!(first.enqueue(envelope(4)).is_ok(), "a message for a closed member still goes to the team's queue");
   assert_eq!(queue.number_of_messages(), 4);
   assert!(Mailbox::try_schedule(&first).is_none(), "a closed member is never scheduled");
@@ -262,10 +261,10 @@ fn closing_a_mailbox_with_its_own_queue_hands_back_what_it_held() {
   mailbox.system_enqueue(SystemMessage::Resume { cause: None }).expect("open");
   mailbox.system_enqueue(SystemMessage::Create).expect("open");
 
-  let (messages, system) = mailbox.close();
+  let drain = mailbox.close();
 
-  assert_eq!(messages.iter().map(number).collect::<Vec<_>>(), [1, 2]);
-  assert!(matches!(system.as_slice(), [SystemMessage::Resume { cause: None }, SystemMessage::Create]));
+  assert_eq!(drain.messages.iter().map(number).collect::<Vec<_>>(), [1, 2]);
+  assert!(matches!(drain.system.as_slice(), [SystemMessage::Resume { cause: None }, SystemMessage::Create]));
   assert_eq!(number(&mailbox.enqueue(envelope(3)).expect_err("closed")), 3);
   assert!(matches!(mailbox.system_enqueue(SystemMessage::Create), Err(SystemMessage::Create)));
   assert!(!mailbox.has_messages() && !mailbox.has_system_messages());
@@ -317,7 +316,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   }
   mailbox.system_enqueue(SystemMessage::Create).expect("open");
   Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).expect("open");
-  let burst_capacity = mailbox.gate.with(|system| system.capacity());
+  let burst_capacity = mailbox.gate.with(|gate| gate.system.capacity());
   assert!(burst_capacity >= BURST_SIZE);
 
   let mut seen = (0, 0);
@@ -330,7 +329,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   assert!(!mailbox.is_closed());
   assert!(mailbox.has_cell());
   assert!(mailbox.status_has_system_flag());
-  assert_eq!(mailbox.gate.with(|system| (system.len(), system.capacity())), (1, burst_capacity));
+  assert_eq!(mailbox.gate.with(|gate| (gate.system.len(), gate.system.capacity())), (1, burst_capacity));
 
   let Some(ManualTask::Run(run)) = executor.pop() else { panic!("the tail should be rescheduled") };
   assert!(executor.is_empty(), "only one run should be rescheduled");
@@ -341,7 +340,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   assert!(executor.is_empty());
   assert!(Mailbox::try_schedule(&mailbox).is_none());
 
-  let retained_capacity = mailbox.gate.with(|system| system.capacity());
+  let retained_capacity = mailbox.gate.with(|gate| gate.system.capacity());
   assert!(
     retained_capacity <= MAX_RETAINED_CAPACITY,
     "empty system queue retained {retained_capacity} slots after draining the tail of the {burst_capacity}-slot batch"
@@ -533,5 +532,10 @@ impl<C: MailboxCell> Mailbox<C> {
   /// Returns whether the "has system messages" flag is up.
   pub(crate) fn status_has_system_flag(&self) -> bool {
     self.status.has_system_messages()
+  }
+
+  /// Takes the actor out of its slot, panicking when it is absent.
+  pub(crate) fn take_cell(&self) -> std::boxed::Box<C> {
+    self.try_take_cell().expect("two runs of one mailbox at once (invariant I1)")
   }
 }

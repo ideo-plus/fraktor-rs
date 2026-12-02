@@ -24,8 +24,8 @@ use portable_atomic::{AtomicBool, Ordering};
 use crate::kernel::{
   actor_ref::ActorRef,
   dispatch::{
-    mailbox_status::MailboxStatus, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue, Next, RunLimits,
-    SystemMessage, Throughput,
+    mailbox_status::MailboxStatus, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue, Next,
+    ReservationTracker, RunLimits, SystemMessage, Throughput,
   },
   message::Envelope,
   sync::{Arc, LockCell, LockFactory, Weak},
@@ -34,6 +34,47 @@ use crate::kernel::{
 #[cfg(test)]
 #[path = "mailbox_test.rs"]
 mod tests;
+
+/// The state of an actor cell slot guarded by the mailbox gate.
+enum CellSlot<C> {
+  /// The mailbox is open and no cell is currently parked in the slot.
+  Empty,
+  /// The mailbox is open and the cell is parked in the slot.
+  Present(Box<C>),
+  /// The mailbox is closed; no cell may ever be acquired or reinserted.
+  Closed,
+}
+
+/// The state guarded by the mailbox's single gate lock: queued system messages
+/// and the actor cell slot.
+struct MailboxGate<C> {
+  system: VecDeque<SystemMessage>,
+  cell: CellSlot<C>,
+}
+
+/// The outcome of acquiring a cell at the start of a [`MailboxRun`].
+pub(crate) enum AcquireCell<C> {
+  /// The mailbox is open and the cell was moved out for this run.
+  Acquired(Box<C>),
+  /// The mailbox has closed; the run exits cleanly without panicking.
+  Closed,
+  /// The mailbox is open but the slot is empty (concurrent run violation).
+  Occupied,
+}
+
+/// Everything drained from a mailbox when it closes, to be routed or dropped
+/// outside every lock.
+pub(crate) struct CloseDrain<C> {
+  pub(crate) messages: Vec<Envelope>,
+  pub(crate) system: Vec<SystemMessage>,
+  pub(crate) cell: Option<Box<C>>,
+}
+
+impl<C> CloseDrain<C> {
+  fn empty() -> Self {
+    Self { messages: Vec::new(), system: Vec::new(), cell: None }
+  }
+}
 
 /// The mailbox of one actor: its status, the gate, its queue of normal
 /// messages, its queue of system messages, and the actor itself.
@@ -69,15 +110,24 @@ mod tests;
 pub(crate) struct Mailbox<C> {
   status: MailboxStatus,
   processing: AtomicBool,
-  gate: LockCell<VecDeque<SystemMessage>>,
+  gate: LockCell<MailboxGate<C>>,
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
   is_logger_queue: bool,
-  cell: LockCell<Option<Box<C>>>,
   limits: RunLimits,
   executor: Weak<ManualExecutor<C>>,
+  reservations: Option<Arc<ReservationTracker>>,
   refused_route: Arc<dyn Fn(Envelope) + Send + Sync>,
   refused_system_route: Option<Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>>,
+}
+
+impl<C> Mailbox<C> {
+  /// Releases one active reservation tracked by this mailbox's system.
+  pub(crate) fn release_reservation(&self) {
+    if let Some(reservations) = &self.reservations {
+      reservations.release();
+    }
+  }
 }
 
 impl<C: MailboxCell> Mailbox<C> {
@@ -110,19 +160,30 @@ impl<C: MailboxCell> Mailbox<C> {
     executor: Weak<ManualExecutor<C>>,
     refused_route: Arc<dyn Fn(Envelope) + Send + Sync>,
   ) -> Self {
+    let slot = match cell {
+      | Some(cell) => CellSlot::Present(cell),
+      | None => CellSlot::Empty,
+    };
     Self {
       status: MailboxStatus::new(),
       processing: AtomicBool::new(false),
-      gate: LockCell::new(locks.new_lock(), VecDeque::new()),
+      gate: LockCell::new(locks.new_lock(), MailboxGate { system: VecDeque::new(), cell: slot }),
       queue,
       shares_queue,
       is_logger_queue: false,
-      cell: LockCell::new(locks.new_lock(), cell),
       limits,
       executor,
+      reservations: None,
       refused_route,
       refused_system_route: None,
     }
+  }
+
+  /// Attaches the system-wide reservation tracker to this mailbox at actor
+  /// creation time.
+  pub(crate) fn with_reservations(mut self, reservations: Arc<ReservationTracker>) -> Self {
+    self.reservations = Some(reservations);
+    self
   }
 
   /// Installs the route that handles a system message this mailbox turns away
@@ -256,11 +317,11 @@ impl<C: MailboxCell> Mailbox<C> {
   /// (Pekko's `Mailbox.systemEnqueue`, invariant I12).
   pub(crate) fn system_enqueue(&self, message: SystemMessage) -> Result<(), SystemMessage> {
     let status = &self.status;
-    self.gate.with(|system| {
+    self.gate.with(|gate| {
       if status.is_closed() {
         Err(message)
       } else {
-        system.push_back(message);
+        gate.system.push_back(message);
         status.raise_system_flag();
         Ok(())
       }
@@ -276,13 +337,22 @@ impl<C: MailboxCell> Mailbox<C> {
   /// going, so the run returned may find nothing to do. Pekko has the same
   /// empty run, and the user never sees it.
   pub(crate) fn try_schedule(mailbox: &Arc<Self>) -> Option<MailboxRun<C>> {
-    if mailbox.reserve() {
+    if !mailbox.can_be_scheduled() {
+      return None;
+    }
+    if let Some(reservations) = &mailbox.reservations {
+      if !reservations.try_acquire() {
+        return None;
+      }
+    }
+    if mailbox.status.set_as_scheduled() {
       // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナーの許可
       // 2026-11-27、元帥の項目472）
       #[cfg(test)]
       crate::kernel::sync::counts::count_run();
       Some(MailboxRun::new(Arc::clone(mailbox)))
     } else {
+      mailbox.release_reservation();
       None
     }
   }
@@ -302,7 +372,7 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 
   fn has_queued_system_messages(&self) -> bool {
-    self.gate.with(|system| !system.is_empty())
+    self.gate.with(|gate| !gate.system.is_empty())
   }
 
   /// Adds one to the suspend count and returns whether the mailbox was not
@@ -332,28 +402,33 @@ impl<C: MailboxCell> Mailbox<C> {
   }
 
   /// Closes the mailbox and returns what it held: the normal messages (none
-  /// when the queue is shared) and the system messages, in order. The caller
-  /// sends both to dead letters, after this returns and outside every lock.
-  /// Closing a closed mailbox returns nothing.
-  pub(crate) fn close(&self) -> (Vec<Envelope>, Vec<SystemMessage>) {
+  /// when the queue is shared), the system messages in order, and the parked
+  /// cell if it was in its slot. The caller routes or drops them outside every
+  /// lock. Closing a closed mailbox returns empty.
+  pub(crate) fn close(&self) -> CloseDrain<C> {
     // Draining inside the gate means that nobody sees the mailbox closed
-    // with messages still in its own queue, and that a second `close` cannot
-    // return before the first has taken everything. Nothing is dropped
+    // with messages or a cell still in its slot, and that a second `close`
+    // cannot return before the first has taken everything. Nothing is dropped
     // inside: what was held is moved out and returned.
     let status = &self.status;
     let queue = &self.queue;
     let shares_queue = self.shares_queue;
-    let held = self.gate.with(|system| {
+    let held = self.gate.with(|gate| {
       if status.become_closed() {
         let messages = if shares_queue { Vec::new() } else { queue.drain() };
-        Some((messages, mem::take(system)))
+        let system = mem::take(&mut gate.system);
+        let cell = match mem::replace(&mut gate.cell, CellSlot::Closed) {
+          | CellSlot::Present(cell) => Some(cell),
+          | CellSlot::Empty | CellSlot::Closed => None,
+        };
+        Some((messages, system, cell))
       } else {
         None
       }
     });
     match held {
-      | None => (Vec::new(), Vec::new()),
-      | Some((messages, system)) => (messages, Vec::from(system)),
+      | None => CloseDrain::empty(),
+      | Some((messages, system, cell)) => CloseDrain { messages, system: Vec::from(system), cell },
     }
   }
 
@@ -390,42 +465,77 @@ impl<C: MailboxCell> Mailbox<C> {
     self.queue.number_of_messages()
   }
 
-  /// Takes the actor out for a run. The actor sits in a box, so a run moves
-  /// a pointer, not the actor. Panics when it is not there: another
-  /// thread is running the same actor, which breaks invariant I1.
-  pub(crate) fn take_cell(&self) -> Box<C> {
-    self.try_take_cell().expect("two runs of one mailbox at once (invariant I1)")
+  /// Acquires the actor cell for a run under the same gate lock that decides
+  /// closure, distinguishing a closed mailbox from an invariant I1 collision.
+  pub(crate) fn acquire_cell_for_run(&self) -> AcquireCell<C> {
+    self.gate.with(|gate| match mem::replace(&mut gate.cell, CellSlot::Empty) {
+      | CellSlot::Present(cell) => AcquireCell::Acquired(cell),
+      | CellSlot::Closed => {
+        gate.cell = CellSlot::Closed;
+        AcquireCell::Closed
+      },
+      | CellSlot::Empty => AcquireCell::Occupied,
+    })
+  }
+
+  /// Returns the actor cell to its slot under the gate lock. If the mailbox
+  /// closed while the cell was out, leaves the slot closed and hands the cell
+  /// back so the caller drops it outside the lock.
+  pub(crate) fn release_cell(&self, cell: Box<C>) -> Option<Box<C>> {
+    self.gate.with(|gate| match gate.cell {
+      | CellSlot::Empty => {
+        gate.cell = CellSlot::Present(cell);
+        None
+      },
+      | CellSlot::Closed => Some(cell),
+      | CellSlot::Present(_) => {
+        debug_assert!(false, "the cell was put back twice");
+        Some(cell)
+      },
+    })
   }
 
   /// Takes the actor out, or returns `None` while a run or the executor has
-  /// it out, or before it has been built.
+  /// it out, before it has been built, or after the mailbox has closed.
   pub(crate) fn try_take_cell(&self) -> Option<Box<C>> {
-    self.cell.with(Option::take)
+    self.gate.with(|gate| match mem::replace(&mut gate.cell, CellSlot::Empty) {
+      | CellSlot::Present(cell) => Some(cell),
+      | CellSlot::Closed => {
+        gate.cell = CellSlot::Closed;
+        None
+      },
+      | CellSlot::Empty => None,
+    })
   }
 
   /// Returns whether the actor is in its slot.
   pub(crate) fn has_cell(&self) -> bool {
-    self.cell.with(|slot| slot.is_some())
+    self.gate.with(|gate| matches!(gate.cell, CellSlot::Present(_)))
   }
 
-  /// Reads the actor in its slot, or returns `None` when it is out. `read`
-  /// runs inside the slot's lock and must not run user code (invariant I16).
+  /// Reads the actor in its slot, or returns `None` when it is out or closed.
+  /// `read` runs inside the gate's lock and must not run user code (invariant I16).
   pub(crate) fn with_cell<R>(&self, read: impl FnOnce(&C) -> R) -> Option<R> {
-    self.cell.with(|slot| slot.as_deref().map(read))
+    self.gate.with(|gate| match &gate.cell {
+      | CellSlot::Present(cell) => Some(read(cell)),
+      | CellSlot::Empty | CellSlot::Closed => None,
+    })
   }
 
-  /// Changes the actor in its slot, or returns `None` when it is out.
-  /// `change` runs inside the slot's lock and must not run user code
+  /// Changes the actor in its slot, or returns `None` when it is out or closed.
+  /// `change` runs inside the gate's lock and must not run user code
   /// (invariant I16).
   pub(crate) fn with_cell_mut<R>(&self, change: impl FnOnce(&mut C) -> R) -> Option<R> {
-    self.cell.with(|slot| slot.as_deref_mut().map(change))
+    self.gate.with(|gate| match &mut gate.cell {
+      | CellSlot::Present(cell) => Some(change(cell)),
+      | CellSlot::Empty | CellSlot::Closed => None,
+    })
   }
 
-  /// Puts the actor back after a run, before the scheduled bit is cleared.
+  /// Puts the actor back after a run, or drops it outside the lock if the
+  /// mailbox has closed.
   pub(crate) fn put_back_cell(&self, cell: Box<C>) {
-    let previous = self.cell.with(|slot| slot.replace(cell));
-    debug_assert!(previous.is_none(), "the cell was put back twice");
-    drop(previous);
+    drop(self.release_cell(cell));
   }
 
   pub(crate) fn set_as_idle(&self) {
@@ -436,8 +546,8 @@ impl<C: MailboxCell> Mailbox<C> {
   // it again while a message is left, so the next run does not skip it.
   pub(crate) fn raise_system_flag_if_queued(&self) {
     let status = &self.status;
-    self.gate.with(|system| {
-      if !system.is_empty() {
+    self.gate.with(|gate| {
+      if !gate.system.is_empty() {
         status.raise_system_flag();
       }
     });
@@ -457,15 +567,15 @@ impl<C: MailboxCell> Mailbox<C> {
   fn take_system_batch(&self) -> SystemBatch {
     const MAX_REUSED_CAPACITY: usize = 8;
     let status = &self.status;
-    self.gate.with(|system| {
+    self.gate.with(|gate| {
       if status.is_closed() {
         SystemBatch::Empty
       } else {
         status.clear_system_flag();
-        match system.len() {
+        match gate.system.len() {
           | 0 => SystemBatch::Empty,
-          | 1 if system.capacity() <= MAX_REUSED_CAPACITY => SystemBatch::Single(system.pop_front()),
-          | _ => SystemBatch::Batch(mem::take(system)),
+          | 1 if gate.system.capacity() <= MAX_REUSED_CAPACITY => SystemBatch::Single(gate.system.pop_front()),
+          | _ => SystemBatch::Batch(mem::take(&mut gate.system)),
         }
       }
     })
@@ -481,14 +591,14 @@ impl<C: MailboxCell> Mailbox<C> {
       return;
     }
     let status = &self.status;
-    let refused = self.gate.with(|system| {
+    let refused = self.gate.with(|gate| {
       if status.is_closed() {
         Some(tail)
       } else {
         let mut restored = tail;
-        let mut queued = mem::take(system);
+        let mut queued = mem::take(&mut gate.system);
         restored.append(&mut queued);
-        *system = restored;
+        gate.system = restored;
         status.raise_system_flag();
         None
       }

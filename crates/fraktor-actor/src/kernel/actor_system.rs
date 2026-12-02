@@ -29,4 +29,5 @@ pub use actor_system_value::ActorSystem;
 pub use rejected_execution_exception::RejectedExecutionException;
 pub use termination_failure::TerminationFailure;
 pub use termination_future::TerminationFuture;
+pub(crate) use termination_future::TerminationOutcome;
 pub use weak_actor_system::WeakActorSystem;
