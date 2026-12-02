@@ -1,0 +1,950 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::time::Duration;
+use portable_atomic::{AtomicU64, AtomicUsize, Ordering};
+use spin::Mutex;
+
+use crate::adaptor::ChannelBoundary;
+use crate::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
+use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::message::Message;
+use crate::kernel::scheduler::{
+  FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler, TaskExecutor, TickOutcome,
+};
+use crate::kernel::supervision::{FailureCatcher, RunOutcome};
+use crate::kernel::sync::Arc;
+use crate::kernel::Clock;
+
+struct ManualClock {
+  nanos: AtomicU64,
+}
+
+impl ManualClock {
+  fn new(initial_nanos: u64) -> Self {
+    Self { nanos: AtomicU64::new(initial_nanos) }
+  }
+
+  fn advance(&self, by: Duration) {
+    let delta = u64::try_from(by.as_nanos()).expect("advance fits in u64 nanos");
+    self.nanos.fetch_add(delta, Ordering::SeqCst);
+  }
+}
+
+impl Clock for ManualClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.nanos.load(Ordering::SeqCst))
+  }
+}
+
+struct RecordingExecutor {
+  failures: Mutex<Vec<String>>,
+}
+
+impl RecordingExecutor {
+  fn new() -> Self {
+    Self { failures: Mutex::new(Vec::new()) }
+  }
+
+  fn failures(&self) -> Vec<String> {
+    self.failures.lock().clone()
+  }
+}
+
+impl TaskExecutor for RecordingExecutor {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    task();
+  }
+
+  fn report_failure(&self, message: &str) {
+    self.failures.lock().push(String::from(message));
+  }
+}
+
+struct ScriptedFailureCatcher {
+  fail_on_call: usize,
+  calls: AtomicUsize,
+}
+
+impl ScriptedFailureCatcher {
+  fn fail_on(fail_on_call: usize) -> Self {
+    Self { fail_on_call, calls: AtomicUsize::new(0) }
+  }
+}
+
+impl FailureCatcher for ScriptedFailureCatcher {
+  fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
+    let call_index = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+    body();
+    if call_index == self.fail_on_call {
+      RunOutcome::Failed { message: String::from("boom"), cause_type: "test::Boom" }
+    } else {
+      RunOutcome::Completed
+    }
+  }
+}
+
+fn drain_until_sleep(scheduler: &LightArrayRevolverScheduler) -> Duration {
+  loop {
+    match scheduler.next_tick() {
+      | TickOutcome::Advanced => {},
+      | TickOutcome::Sleep(duration) => return duration,
+      | TickOutcome::Stopped => panic!("unexpected Stopped while draining ticks"),
+    }
+  }
+}
+
+struct SinkActor {
+  received: Arc<AtomicUsize>,
+}
+
+impl Actor for SinkActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.received.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+#[test]
+fn schedule_once_zero_delay_executes_immediately_and_is_not_cancellable() {
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::defaults(), clock);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let ran = Arc::new(AtomicUsize::new(0));
+  let ran_clone = Arc::clone(&ran);
+
+  let cancellable = scheduler
+    .schedule_once(
+      Duration::ZERO,
+      Arc::new(FnSchedulerTask::new(move || {
+        ran_clone.fetch_add(1, Ordering::SeqCst);
+      })),
+      executor,
+    )
+    .expect("zero delay succeeds");
+
+  assert_eq!(ran.load(Ordering::SeqCst), 1);
+  assert!(!cancellable.cancel());
+  assert!(!cancellable.is_cancelled());
+}
+
+#[test]
+fn schedule_once_never_fires_prematurely() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  // Initial tick 0 -> sleep 10ms.
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let fired_at = Arc::new(Mutex::new(Vec::<(u32, Duration)>::new()));
+  for (id, delay) in [(1, Duration::from_millis(5)), (2, Duration::from_millis(15)), (3, Duration::from_millis(25))] {
+    let fired_clone = Arc::clone(&fired_at);
+    let clock_clone = Arc::clone(&clock);
+    let _ = scheduler
+      .schedule_once(
+        delay,
+        Arc::new(FnSchedulerTask::new(move || {
+          fired_clone.lock().push((id, clock_clone.monotonic()));
+        })),
+        Arc::clone(&executor),
+      )
+      .expect("schedule_once");
+  }
+
+  // Advance to 10ms: check_queue runs at 10ms, tasks are placed at 20ms, 30ms, 40ms.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert!(fired_at.lock().is_empty());
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(fired_at.lock().as_slice(), &[(1, Duration::from_millis(20))]);
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(fired_at.lock().as_slice(), &[(1, Duration::from_millis(20)), (2, Duration::from_millis(30))]);
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(
+    fired_at.lock().as_slice(),
+    &[(1, Duration::from_millis(20)), (2, Duration::from_millis(30)), (3, Duration::from_millis(40))]
+  );
+}
+
+#[test]
+fn schedule_once_cancel_before_and_after_execution() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let cancelled_ran = Arc::new(AtomicUsize::new(0));
+  let cancelled_cb = Arc::new(AtomicUsize::new(0));
+  let c1 = scheduler
+    .schedule_once(
+      step,
+      Arc::new(FnSchedulerTask::with_on_cancel(
+        {
+          let r = Arc::clone(&cancelled_ran);
+          move || {
+            r.fetch_add(1, Ordering::SeqCst);
+          }
+        },
+        {
+          let cb = Arc::clone(&cancelled_cb);
+          move || {
+            cb.fetch_add(1, Ordering::SeqCst);
+          }
+        },
+      )),
+      Arc::clone(&executor),
+    )
+    .expect("schedule c1");
+
+  let executed_ran = Arc::new(AtomicUsize::new(0));
+  let executed_cb = Arc::new(AtomicUsize::new(0));
+  let c2 = scheduler
+    .schedule_once(
+      step,
+      Arc::new(FnSchedulerTask::with_on_cancel(
+        {
+          let r = Arc::clone(&executed_ran);
+          move || {
+            r.fetch_add(1, Ordering::SeqCst);
+          }
+        },
+        {
+          let cb = Arc::clone(&executed_cb);
+          move || {
+            cb.fetch_add(1, Ordering::SeqCst);
+          }
+        },
+      )),
+      executor,
+    )
+    .expect("schedule c2");
+
+  // Cancel c1 before execution.
+  assert!(c1.cancel());
+  assert!(!c1.cancel());
+  assert!(c1.is_cancelled());
+  assert_eq!(cancelled_cb.load(Ordering::SeqCst), 1);
+
+  // Ingest and fire c2.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  assert_eq!(cancelled_ran.load(Ordering::SeqCst), 0);
+  assert_eq!(executed_ran.load(Ordering::SeqCst), 1);
+  assert!(!c2.cancel());
+  assert!(!c2.is_cancelled());
+  assert_eq!(executed_cb.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn schedule_with_fixed_delay_repeats_and_stops_on_cancel() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let count = Arc::new(AtomicUsize::new(0));
+  let on_cancel = Arc::new(AtomicUsize::new(0));
+  let handle = scheduler
+    .schedule_with_fixed_delay(
+      step,
+      Duration::from_millis(20),
+      Arc::new(FnSchedulerTask::with_on_cancel(
+        {
+          let c = Arc::clone(&count);
+          move || {
+            c.fetch_add(1, Ordering::SeqCst);
+          }
+        },
+        {
+          let cb = Arc::clone(&on_cancel);
+          move || {
+            cb.fetch_add(1, Ordering::SeqCst);
+          }
+        },
+      )),
+      executor,
+    )
+    .expect("schedule_with_fixed_delay");
+
+  // Advance 10ms (ingest) -> 20ms (1st fire, schedules 2nd at +20ms) -> 40ms (2nd fire).
+  for _ in 0..4 {
+    clock.advance(step);
+    let _ = drain_until_sleep(&scheduler);
+  }
+  assert_eq!(count.load(Ordering::SeqCst), 2);
+
+  assert!(handle.cancel());
+  assert!(handle.is_cancelled());
+  assert_eq!(on_cancel.load(Ordering::SeqCst), 1);
+
+  for _ in 0..5 {
+    clock.advance(step);
+    let _ = drain_until_sleep(&scheduler);
+  }
+  assert_eq!(count.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn schedule_with_fixed_delay_zero_initial_delay_remains_cancellable() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let count = Arc::new(AtomicUsize::new(0));
+  let handle = scheduler
+    .schedule_with_fixed_delay(
+      Duration::ZERO,
+      Duration::from_millis(20),
+      Arc::new(FnSchedulerTask::new({
+        let c = Arc::clone(&count);
+        move || {
+          c.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      executor,
+    )
+    .expect("zero initial delay");
+
+  assert_eq!(count.load(Ordering::SeqCst), 1);
+  assert!(handle.cancel());
+  assert!(handle.is_cancelled());
+
+  for _ in 0..5 {
+    clock.advance(step);
+    let _ = drain_until_sleep(&scheduler);
+  }
+  assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn schedule_at_fixed_rate_compensates_for_drift() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  // Move to tick 1, sleep 10ms.
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let fires = Arc::new(Mutex::new(Vec::<Duration>::new()));
+  let handle = scheduler
+    .schedule_at_fixed_rate(
+      Duration::from_millis(20),
+      Duration::from_millis(20),
+      Arc::new(FnSchedulerTask::new({
+        let fires_clone = Arc::clone(&fires);
+        let clock_clone = Arc::clone(&clock);
+        move || {
+          let now = clock_clone.monotonic();
+          fires_clone.lock().push(now);
+          // On first execution, simulate long-running work (+15ms) so drift = 15ms.
+          if fires_clone.lock().len() == 1 {
+            clock_clone.advance(Duration::from_millis(15));
+          }
+        }
+      })),
+      executor,
+    )
+    .expect("schedule_at_fixed_rate");
+
+  // Ingest at t=10ms -> placed at tick 3 (t=30ms).
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert!(fires.lock().is_empty());
+
+  // Advance to t=20ms: tick 2.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert!(fires.lock().is_empty());
+
+  // Advance to t=30ms: tick 3 fires 1st run (advances clock to 45ms -> drift = 45 - 20 = 25ms -> next delay = 1ns -> ticks = 0).
+  // Next call to drain_until_sleep advances tick 4 (40ms <= 45ms), then at tick 5 (50ms > 45ms) check_queue sees ticks == 0 and fires 2nd run immediately!
+  clock.advance(step);
+  let sleep = drain_until_sleep(&scheduler);
+  assert_eq!(sleep, Duration::from_millis(5));
+  assert_eq!(fires.lock().as_slice(), &[Duration::from_millis(30), Duration::from_millis(45)]);
+
+  handle.cancel();
+}
+
+#[test]
+fn oversleep_defers_pending_tasks_instead_of_firing_immediately() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let ran = Arc::new(AtomicUsize::new(0));
+  let _ = scheduler
+    .schedule_once(
+      step * 3,
+      Arc::new(FnSchedulerTask::new({
+        let r = Arc::clone(&ran);
+        move || {
+          r.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      executor,
+    )
+    .expect("schedule_once");
+
+  // Oversleep by 5 * step (50ms): task must be deferred, not fired immediately.
+  clock.advance(step * 5);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+  // Advance 2 * step (70ms): still not fired.
+  clock.advance(step * 2);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+  // Advance 1 * step (80ms): fires now.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(ran.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn wheel_wrap_around_executes_tasks_across_multiple_rounds() {
+  let step = Duration::from_millis(10);
+  let settings = SchedulerSettings::new(step).with_ticks_per_wheel(2);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(settings, Arc::clone(&clock) as Arc<dyn Clock>);
+  assert_eq!(scheduler.wheel_size(), 2);
+
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let order = Arc::new(Mutex::new(Vec::<u32>::new()));
+  let half = step / 2;
+  for i in 0u32..4 {
+    let order_clone = Arc::clone(&order);
+    let _ = scheduler
+      .schedule_once(
+        half + step * i,
+        Arc::new(FnSchedulerTask::new(move || {
+          order_clone.lock().push(i);
+        })),
+        Arc::clone(&executor),
+      )
+      .expect("schedule_once");
+  }
+
+  // Ingest at t = 10ms.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert!(order.lock().is_empty());
+
+  for expected in 0u32..4 {
+    clock.advance(step);
+    assert_eq!(drain_until_sleep(&scheduler), step);
+    let recorded = order.lock().clone();
+    assert_eq!(recorded.last().copied(), Some(expected));
+  }
+  assert_eq!(order.lock().as_slice(), &[0, 1, 2, 3]);
+}
+
+#[test]
+fn clock_wrap_around_executes_scheduled_tasks() {
+  let step = Duration::from_millis(10);
+  let start_nanos = (i64::MAX as u64) - 20_000_000;
+  let clock = Arc::new(ManualClock::new(start_nanos));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let order = Arc::new(Mutex::new(Vec::<u32>::new()));
+  let half = step / 2;
+  for i in 0u32..4 {
+    let order_clone = Arc::clone(&order);
+    let _ = scheduler
+      .schedule_once(
+        half + step * i,
+        Arc::new(FnSchedulerTask::new(move || {
+          order_clone.lock().push(i);
+        })),
+        Arc::clone(&executor),
+      )
+      .expect("schedule_once");
+  }
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert!(order.lock().is_empty());
+
+  for expected in 0u32..4 {
+    clock.advance(step);
+    assert_eq!(drain_until_sleep(&scheduler), step);
+    let recorded = order.lock().clone();
+    assert_eq!(recorded.last().copied(), Some(expected));
+  }
+  assert_eq!(order.lock().as_slice(), &[0, 1, 2, 3]);
+}
+
+#[test]
+fn tick_wrap_around_executes_scheduled_tasks() {
+  let step = Duration::from_millis(10);
+  let start_tick = i32::MAX - 5;
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::with_start_tick(
+    SchedulerSettings::new(step),
+    Arc::clone(&clock) as Arc<dyn Clock>,
+    start_tick,
+  );
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  // Advance clock to align with start_tick so tick is right before i32::MAX wrap.
+  let jump = Duration::from_nanos((start_tick as u64) * (step.as_nanos() as u64));
+  clock.advance(jump);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let order = Arc::new(Mutex::new(Vec::<u32>::new()));
+  let half = step / 2;
+  for i in 0u32..12 {
+    let order_clone = Arc::clone(&order);
+    let _ = scheduler
+      .schedule_once(
+        half + step * i,
+        Arc::new(FnSchedulerTask::new(move || {
+          order_clone.lock().push(i);
+        })),
+        Arc::clone(&executor),
+      )
+      .expect("schedule_once");
+  }
+
+  // Ingest at start_tick + 1.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert!(order.lock().is_empty());
+
+  for expected in 0u32..12 {
+    clock.advance(step);
+    assert_eq!(drain_until_sleep(&scheduler), step);
+    let recorded = order.lock().clone();
+    assert_eq!(recorded.last().copied(), Some(expected));
+  }
+  let expected_all: Vec<u32> = (0u32..12).collect();
+  assert_eq!(*order.lock(), expected_all);
+}
+
+#[test]
+fn close_runs_only_task_run_on_close_and_rejects_new_tasks() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let normal_ran = Arc::new(AtomicUsize::new(0));
+  let on_close_wheel_ran = Arc::new(AtomicUsize::new(0));
+  let on_close_queue_ran = Arc::new(AtomicUsize::new(0));
+  let on_close_cancelled_ran = Arc::new(AtomicUsize::new(0));
+
+  // Scheduled and moved into wheel.
+  let _ = scheduler
+    .schedule_once(
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::new({
+        let c = Arc::clone(&normal_ran);
+        move || {
+          c.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor),
+    )
+    .expect("normal in wheel");
+
+  let _ = scheduler
+    .schedule_once(
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::run_on_close({
+        let c = Arc::clone(&on_close_wheel_ran);
+        move || {
+          c.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor),
+    )
+    .expect("run_on_close in wheel");
+
+  let cancelled_on_close = scheduler
+    .schedule_once(
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::run_on_close({
+        let c = Arc::clone(&on_close_cancelled_ran);
+        move || {
+          c.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor),
+    )
+    .expect("cancelled run_on_close");
+
+  // Move above tasks into the wheel.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert!(cancelled_on_close.cancel());
+
+  // Leave this run_on_close task in the pending queue.
+  let _ = scheduler
+    .schedule_once(
+      Duration::from_millis(50),
+      Arc::new(FnSchedulerTask::run_on_close({
+        let c = Arc::clone(&on_close_queue_ran);
+        move || {
+          c.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor),
+    )
+    .expect("run_on_close in queue");
+
+  assert!(!scheduler.is_closed());
+  scheduler.close();
+  assert!(scheduler.is_closed());
+  assert_eq!(scheduler.next_tick(), TickOutcome::Stopped);
+
+  assert_eq!(normal_ran.load(Ordering::SeqCst), 0);
+  assert_eq!(on_close_wheel_ran.load(Ordering::SeqCst), 1);
+  assert_eq!(on_close_queue_ran.load(Ordering::SeqCst), 1);
+  assert_eq!(on_close_cancelled_ran.load(Ordering::SeqCst), 0);
+
+  // Calling close() again is idempotent.
+  scheduler.close();
+  assert_eq!(on_close_wheel_ran.load(Ordering::SeqCst), 1);
+  assert_eq!(on_close_queue_ran.load(Ordering::SeqCst), 1);
+
+  // New schedules after close are rejected with SchedulerShutDown.
+  let noop = Arc::new(FnSchedulerTask::new(|| {}));
+  assert!(matches!(
+    scheduler.schedule_once(Duration::ZERO, Arc::clone(&noop) as _, Arc::clone(&executor)),
+    Err(ScheduleError::SchedulerShutDown(_))
+  ));
+  assert!(matches!(
+    scheduler.schedule_once(step, Arc::clone(&noop) as _, Arc::clone(&executor)),
+    Err(ScheduleError::SchedulerShutDown(_))
+  ));
+  assert!(matches!(
+    scheduler.schedule_with_fixed_delay(step, step, Arc::clone(&noop) as _, Arc::clone(&executor)),
+    Err(ScheduleError::SchedulerShutDown(_))
+  ));
+  assert!(matches!(
+    scheduler.schedule_at_fixed_rate(step, step, noop, executor),
+    Err(ScheduleError::SchedulerShutDown(_))
+  ));
+}
+
+#[test]
+fn validation_rejects_zero_period_and_excessive_delay() {
+  let step = Duration::from_millis(20);
+  let settings = SchedulerSettings::new(step);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(settings, clock);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let noop = Arc::new(FnSchedulerTask::new(|| {}));
+
+  assert!(matches!(
+    scheduler.schedule_with_fixed_delay(step, Duration::ZERO, Arc::clone(&noop) as _, Arc::clone(&executor)),
+    Err(ScheduleError::InvalidPeriod(_))
+  ));
+  assert!(matches!(
+    scheduler.schedule_at_fixed_rate(step, Duration::ZERO, Arc::clone(&noop) as _, Arc::clone(&executor)),
+    Err(ScheduleError::InvalidPeriod(_))
+  ));
+
+  let over_max = settings.max_delay() + Duration::from_nanos(1);
+  let err =
+    scheduler.schedule_once(over_max, Arc::clone(&noop) as _, Arc::clone(&executor)).err().expect("over_max must fail");
+  assert_eq!(
+    err,
+    ScheduleError::DelayTooLong(String::from(
+      "Task scheduled with [42949672] seconds delay, which is too far in future, maximum delay is [42949671] seconds"
+    ))
+  );
+
+  assert!(matches!(
+    scheduler.schedule_with_fixed_delay(step, over_max, Arc::clone(&noop) as _, Arc::clone(&executor)),
+    Err(ScheduleError::DelayTooLong(_))
+  ));
+  assert!(matches!(
+    scheduler.schedule_at_fixed_rate(step, over_max, noop, executor),
+    Err(ScheduleError::DelayTooLong(_))
+  ));
+}
+
+#[test]
+fn repeating_tasks_abort_on_failure_catcher_error() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>)
+    .with_failure_catcher(Arc::new(ScriptedFailureCatcher::fail_on(2)));
+  let executor = Arc::new(RecordingExecutor::new());
+  let executor_trait: Arc<dyn TaskExecutor> = Arc::clone(&executor) as _;
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let delay_runs = Arc::new(AtomicUsize::new(0));
+  let _ = scheduler
+    .schedule_with_fixed_delay(
+      step,
+      step,
+      Arc::new(FnSchedulerTask::new({
+        let c = Arc::clone(&delay_runs);
+        move || {
+          c.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor_trait),
+    )
+    .expect("schedule_with_fixed_delay");
+
+  for _ in 0..8 {
+    clock.advance(step);
+    let _ = drain_until_sleep(&scheduler);
+  }
+  assert_eq!(delay_runs.load(Ordering::SeqCst), 2);
+  assert_eq!(executor.failures(), alloc::vec![String::from("boom")]);
+
+  // Also verify FixedRate aborts on FailureCatcher error.
+  let clock2 = Arc::new(ManualClock::new(0));
+  let scheduler2 =
+    LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock2) as Arc<dyn Clock>)
+      .with_failure_catcher(Arc::new(ScriptedFailureCatcher::fail_on(2)));
+  let executor2 = Arc::new(RecordingExecutor::new());
+  let executor2_trait: Arc<dyn TaskExecutor> = Arc::clone(&executor2) as _;
+
+  assert_eq!(drain_until_sleep(&scheduler2), step);
+
+  let rate_runs = Arc::new(AtomicUsize::new(0));
+  let _ = scheduler2
+    .schedule_at_fixed_rate(
+      step,
+      step,
+      Arc::new(FnSchedulerTask::new({
+        let c = Arc::clone(&rate_runs);
+        move || {
+          c.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      executor2_trait,
+    )
+    .expect("schedule_at_fixed_rate");
+
+  for _ in 0..8 {
+    clock2.advance(step);
+    let _ = drain_until_sleep(&scheduler2);
+  }
+  assert_eq!(rate_runs.load(Ordering::SeqCst), 2);
+  assert_eq!(executor2.failures(), alloc::vec![String::from("boom")]);
+}
+
+#[test]
+fn repeating_message_stops_when_receiver_mailbox_is_closed() {
+  let mut system = ActorSystem::new("LarsS3StopTest", Arc::new(ChannelBoundary::new()));
+  let received = Arc::new(AtomicUsize::new(0));
+  let target = system.actor_of(Props::new({
+    let r = Arc::clone(&received);
+    move || SinkActor { received: Arc::clone(&r) }
+  }));
+  let sender = system.dead_letters();
+
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let handle = scheduler
+    .schedule_with_fixed_delay_message(step, step, target.clone(), Message::new("ping"), sender, executor)
+    .expect("schedule_with_fixed_delay_message");
+
+  // First fire while actor is alive.
+  for _ in 0..2 {
+    clock.advance(step);
+    let _ = drain_until_sleep(&scheduler);
+  }
+  assert!(!handle.is_cancelled());
+
+  // Stop actor and drain until mailbox closes.
+  system.stop(&target);
+  system.run_until_idle();
+  assert!(target.mailbox_is_closed());
+
+  // Next fire sees mailbox_is_closed() and cancels the repeating schedule.
+  for _ in 0..4 {
+    clock.advance(step);
+    let _ = drain_until_sleep(&scheduler);
+  }
+  assert!(handle.is_cancelled());
+
+  system.terminate();
+}
+
+#[test]
+fn max_frequency_and_tick_duration_reflect_settings() {
+  let clock = Arc::new(ManualClock::new(0));
+  let s10 = LightArrayRevolverScheduler::new(
+    SchedulerSettings::new(Duration::from_millis(10)),
+    Arc::clone(&clock) as Arc<dyn Clock>,
+  );
+  assert_eq!(s10.tick_duration(), Duration::from_millis(10));
+  assert!((s10.max_frequency() - 100.0).abs() < 1e-9);
+
+  let s20 = LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_millis(20)), clock);
+  assert_eq!(s20.tick_duration(), Duration::from_millis(20));
+  assert!((s20.max_frequency() - 50.0).abs() < 1e-9);
+}
+
+struct DeferredExecutor {
+  queued: Mutex<VecDeque<Box<dyn FnOnce() + Send>>>,
+}
+
+impl DeferredExecutor {
+  fn new() -> Self {
+    Self { queued: Mutex::new(VecDeque::new()) }
+  }
+
+  fn pending_count(&self) -> usize {
+    self.queued.lock().len()
+  }
+
+  fn run_next(&self) -> bool {
+    let next = self.queued.lock().pop_front();
+    if let Some(task) = next {
+      task();
+      true
+    } else {
+      false
+    }
+  }
+}
+
+impl TaskExecutor for DeferredExecutor {
+  fn execute(&self, task: Box<dyn FnOnce() + Send>) {
+    self.queued.lock().push_back(task);
+  }
+}
+
+#[test]
+fn fixed_delay_dispatched_iteration_still_runs_after_scheduler_drop() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor = Arc::new(DeferredExecutor::new());
+  let ran = Arc::new(AtomicUsize::new(0));
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let _handle = scheduler
+    .schedule_with_fixed_delay(
+      step,
+      step,
+      Arc::new(FnSchedulerTask::new({
+        let r = Arc::clone(&ran);
+        move || {
+          r.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+    )
+    .expect("schedule_with_fixed_delay");
+
+  // Ingest at t=10ms, then dispatch first iteration at t=20ms into DeferredExecutor.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 0);
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 1);
+  assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+  // Drop the scheduler before the executor runs the dispatched closure.
+  drop(scheduler);
+
+  assert!(executor.run_next());
+  assert_eq!(ran.load(Ordering::SeqCst), 1);
+  assert_eq!(executor.pending_count(), 0);
+}
+
+#[test]
+fn fixed_rate_dispatched_iteration_still_runs_after_scheduler_drop() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(ManualClock::new(0));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor = Arc::new(DeferredExecutor::new());
+  let ran = Arc::new(AtomicUsize::new(0));
+
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  let _handle = scheduler
+    .schedule_at_fixed_rate(
+      step,
+      step,
+      Arc::new(FnSchedulerTask::new({
+        let r = Arc::clone(&ran);
+        move || {
+          r.fetch_add(1, Ordering::SeqCst);
+        }
+      })),
+      Arc::clone(&executor) as Arc<dyn TaskExecutor>,
+    )
+    .expect("schedule_at_fixed_rate");
+
+  // Ingest at t=10ms, then dispatch first iteration at t=20ms into DeferredExecutor.
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 0);
+
+  clock.advance(step);
+  assert_eq!(drain_until_sleep(&scheduler), step);
+  assert_eq!(executor.pending_count(), 1);
+  assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+  // Drop the scheduler before the executor runs the dispatched closure.
+  drop(scheduler);
+
+  assert!(executor.run_next());
+  assert_eq!(ran.load(Ordering::SeqCst), 1);
+  assert_eq!(executor.pending_count(), 0);
+}

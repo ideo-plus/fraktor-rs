@@ -21,6 +21,7 @@ use portable_atomic::{AtomicI32, AtomicU8, Ordering};
 use spin::Mutex;
 
 use super::{Cancellable, SchedulerTask, TaskExecutor};
+use crate::kernel::supervision::{FailureCatcher, RunOutcome};
 use crate::kernel::sync::Arc;
 
 #[cfg(test)]
@@ -39,6 +40,7 @@ const STATE_CANCELLED: u8 = 2;
 /// dispatches it.
 pub(crate) struct TaskHolder {
   state: AtomicU8,
+  #[cfg_attr(not(test), allow(dead_code))] // Read by WheelState::ingest_queue/advance_bucket via next_tick in Slice C.
   ticks: AtomicI32,
   task: Mutex<Option<Arc<dyn SchedulerTask>>>,
   executor: Arc<dyn TaskExecutor>,
@@ -59,11 +61,13 @@ impl TaskHolder {
   }
 
   /// Returns the remaining tick count for this holder.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn ticks(&self) -> i32 {
     self.ticks.load(Ordering::Acquire)
   }
 
   /// Updates the remaining tick count for this holder.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn set_ticks(&self, ticks: i32) {
     self.ticks.store(ticks, Ordering::Release);
   }
@@ -75,6 +79,7 @@ impl TaskHolder {
 
   /// Attempts to transition `Pending -> Executed` and submit the task to its
   /// [`TaskExecutor`]. Returns `true` only if this call won the transition.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn execute_task(&self) -> bool {
     if self.state.compare_exchange(STATE_PENDING, STATE_EXECUTED, Ordering::AcqRel, Ordering::Acquire).is_err() {
       return false;
@@ -92,7 +97,14 @@ impl TaskHolder {
 
   /// Synchronously runs the task during scheduler shutdown if and only if
   /// `runs_on_close` is `true` and the holder is still `Pending`.
+  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn run_on_close_directly(&self) -> bool {
+    self.run_on_close_with_catcher(None)
+  }
+
+  /// Synchronously runs the task during scheduler shutdown, routing panics
+  /// through `catcher` when supplied so subsequent close tasks still execute.
+  pub(crate) fn run_on_close_with_catcher(&self, catcher: Option<&Arc<dyn FailureCatcher>>) -> bool {
     if !self.runs_on_close {
       return false;
     }
@@ -101,11 +113,24 @@ impl TaskHolder {
     }
     let task = self.task.lock().take();
     if let Some(task) = task {
-      task.run();
+      if let Some(catcher) = catcher {
+        if let RunOutcome::Failed { message, .. } = catcher.run(&mut || task.run()) {
+          self.executor.report_failure(&message);
+        }
+      } else {
+        task.run();
+      }
       true
     } else {
       false
     }
+  }
+
+  /// Drops any pending task reference during shutdown or drop without running
+  /// the task or its cancellation callback, breaking reference cycles.
+  pub(crate) fn discard(&self) {
+    let dropped = self.task.lock().take();
+    drop(dropped);
   }
 }
 

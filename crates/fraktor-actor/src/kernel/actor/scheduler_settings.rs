@@ -19,6 +19,10 @@
 use alloc::string::String;
 use core::time::Duration;
 
+#[cfg(test)]
+#[path = "scheduler_settings_test.rs"]
+mod tests;
+
 /// The values the scheduler runs with.
 ///
 /// Mirrors the scheduler section of Pekko's configuration: the port has
@@ -35,6 +39,8 @@ use core::time::Duration;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SchedulerSettings {
   tick_duration: Duration,
+  ticks_per_wheel: u32,
+  shutdown_timeout: Duration,
 }
 
 impl crate::kernel::setup::Setup for SchedulerSettings {}
@@ -43,9 +49,21 @@ impl SchedulerSettings {
   /// The tick duration Pekko's `reference.conf` gives by default: 10 ms.
   pub const DEFAULT_TICK_DURATION: Duration = Duration::from_millis(10);
 
-  /// Returns the settings with [`DEFAULT_TICK_DURATION`](Self::DEFAULT_TICK_DURATION).
+  /// The number of wheel buckets Pekko's `reference.conf` gives by default: 512.
+  pub const DEFAULT_TICKS_PER_WHEEL: u32 = 512;
+
+  /// The shutdown timeout Pekko's `reference.conf` gives by default: 5 s.
+  pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+  /// Returns the settings with [`DEFAULT_TICK_DURATION`](Self::DEFAULT_TICK_DURATION),
+  /// [`DEFAULT_TICKS_PER_WHEEL`](Self::DEFAULT_TICKS_PER_WHEEL), and
+  /// [`DEFAULT_SHUTDOWN_TIMEOUT`](Self::DEFAULT_SHUTDOWN_TIMEOUT).
   pub fn defaults() -> Self {
-    Self { tick_duration: Self::DEFAULT_TICK_DURATION }
+    Self {
+      tick_duration: Self::DEFAULT_TICK_DURATION,
+      ticks_per_wheel: Self::DEFAULT_TICKS_PER_WHEEL,
+      shutdown_timeout: Self::DEFAULT_SHUTDOWN_TIMEOUT,
+    }
   }
 
   /// Creates settings whose scheduler ticks every `tick_duration`.
@@ -63,12 +81,48 @@ impl SchedulerSettings {
     } else if tick_duration < Duration::from_millis(1) {
       panic!("requirement failed: minimum supported pekko.scheduler.tick-duration is 1ms");
     }
-    Self { tick_duration }
+    Self {
+      tick_duration,
+      ticks_per_wheel: Self::DEFAULT_TICKS_PER_WHEEL,
+      shutdown_timeout: Self::DEFAULT_SHUTDOWN_TIMEOUT,
+    }
+  }
+
+  /// Returns a copy of these settings with `ticks_per_wheel` buckets in the
+  /// revolving wheel.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `ticks_per_wheel` is not a positive power of two, matching
+  /// Pekko's `LightArrayRevolverScheduler` requirement.
+  pub fn with_ticks_per_wheel(mut self, ticks_per_wheel: u32) -> Self {
+    if !ticks_per_wheel.is_power_of_two() {
+      panic!("ticks-per-wheel must be a power of 2");
+    }
+    self.ticks_per_wheel = ticks_per_wheel;
+    self
+  }
+
+  /// Returns a copy of these settings with `shutdown_timeout` as the shutdown
+  /// wait limit.
+  pub fn with_shutdown_timeout(mut self, shutdown_timeout: Duration) -> Self {
+    self.shutdown_timeout = shutdown_timeout;
+    self
   }
 
   /// Returns the tick duration.
   pub fn tick_duration(&self) -> Duration {
     self.tick_duration
+  }
+
+  /// Returns the number of buckets in the revolving wheel.
+  pub fn ticks_per_wheel(&self) -> u32 {
+    self.ticks_per_wheel
+  }
+
+  /// Returns the shutdown timeout.
+  pub fn shutdown_timeout(&self) -> Duration {
+    self.shutdown_timeout
   }
 
   /// Returns the longest delay the scheduler arms: the tick duration
