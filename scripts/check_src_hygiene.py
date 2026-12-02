@@ -1,37 +1,61 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Forbids review-process wording and `let _ =` in the non-test code of crates/*/src (#279).
+"""Forbids review-process wording, `let _ =`, and dead/unused `#[allow]` in crates/*/src (#279).
 
-Rules, applied to every line of every checked file, comments and doc
-comments included:
-  review-comment  `re-review`, `design of #`, or `item <number>`, in any case.
-                  The review history belongs in the design documents and the
-                  PR, not in the code.
-  let-underscore  `let _ =` or `let _: T =`. Drop the value with a plain
-                  statement, `.ok()`, or `drop(..)`; prefix an unused
-                  parameter with `_`; keep a guard alive with a named
-                  binding such as `let _guard =`.
+Rules, applied to non-test files under crates/*/src:
+  review-comment          `re-review`, `design of #`, `item <N>`, `再レビュー`, or `項目<N>`.
+                          Review history belongs in docs/design/ or the PR, not in code.
+  let-underscore          `let _ =` or `let _: T =`. Drop with a plain statement, `.ok()`,
+                          `drop(..)`, or keep a guard alive with a named binding (`let _guard =`).
+  allow-dead-or-unused    Plain `#[allow(...dead_code|unused_imports...)]`. Use
+                          `#[expect(..., reason = "...")]` so `cargo clippy -- -D warnings`
+                          fails automatically once the item is wired.
+  cfg-attr-allow-dead-or-unused
+                          `#[cfg_attr(..., allow(...dead_code|unused_imports...))]`.
+                          Existing occurrences are capped per file in
+                          `scripts/src-hygiene-allow-baseline.json`; adding new ones fails.
 
 Checked files: crates/*/src/**/*.rs, except test files: `tests.rs`,
 `*_test.rs`, `*_tests.rs`, and any file under a `tests/` directory.
-There is no suppression comment; a change to the rules is the owner's call.
 
 Usage:
-    python3 scripts/check_src_hygiene.py [--root DIR] [PATH ...]
+    python3 scripts/check_src_hygiene.py [--root DIR] [--baseline FILE] [PATH ...]
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-RULES = (
-    ("review-comment", re.compile(r"re-review|design of #|\bitem [0-9]+\b", re.IGNORECASE)),
+LINE_RULES = (
+    (
+        "review-comment",
+        re.compile(r"re-review|design of #|\bitem [0-9]+\b|再レビュー|項目\s*[0-9]+", re.IGNORECASE),
+    ),
     ("let-underscore", re.compile(r"\blet\s+_\s*[=:]")),
+    (
+        "allow-dead-or-unused",
+        re.compile(r"#!?\s*\[\s*allow\([^)]*\b(?:dead_code|unused_imports)\b"),
+    ),
 )
+
+CFG_ATTR_ALLOW_RULE = "cfg-attr-allow-dead-or-unused"
+CFG_ATTR_ALLOW_RE = re.compile(
+    r"#!?\s*\[\s*cfg_attr\([^]]*,\s*allow\([^)]*\b(?:dead_code|unused_imports)\b"
+)
+
+RULE_HINTS = {
+    "review-comment": "Move review/process tracking wording to docs/design/ or the PR description; keep only technical rationale in crates/*/src.",
+    "let-underscore": "Replace `let _ =` with a plain statement, `.ok()`, `drop(..)`, or a named guard (`let _guard =`).",
+    "allow-dead-or-unused": "Remove stale #[allow(...)] or use #[expect(dead_code, reason = \"...\")] / #[expect(unused_imports, reason = \"...\")] so `cargo clippy -- -D warnings` fails once used.",
+    CFG_ATTR_ALLOW_RULE: "Do not add new #[cfg_attr(..., allow(dead_code|unused_imports))]; use #[cfg_attr(..., expect(..., reason = \"...\"))] or remove dead code. Existing counts are capped in scripts/src-hygiene-allow-baseline.json.",
+}
+
+DEFAULT_BASELINE_REL = Path("scripts/src-hygiene-allow-baseline.json")
 
 
 @dataclass(frozen=True)
@@ -48,14 +72,42 @@ def is_test_file(relative: Path) -> bool:
     return name == "tests.rs" or name.endswith(("_test.rs", "_tests.rs")) or "tests" in relative.parts[:-1]
 
 
-def check_source(display_path: str, text: str) -> list[Violation]:
+def load_cfg_attr_baseline(path: Path) -> dict[str, int]:
+    """Loads per-file max allowed counts for cfg_attr(..., allow(dead_code|unused_imports))."""
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    files = raw.get("files", {}) if isinstance(raw, dict) else {}
+    return {str(k): int(v["max_count"] if isinstance(v, dict) else v) for k, v in files.items()}
+
+
+def check_source(
+    display_path: str,
+    text: str,
+    cfg_attr_baseline: dict[str, int] | None = None,
+) -> list[Violation]:
     """Returns the violations of one file's text, in line order."""
-    return [
-        Violation(display_path, number, rule, line.strip())
-        for number, line in enumerate(text.splitlines(), start=1)
-        for rule, pattern in RULES
-        if pattern.search(line)
-    ]
+    violations: list[Violation] = []
+    cfg_attr_hits: list[tuple[int, str]] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        for rule, pattern in LINE_RULES:
+            if pattern.search(line):
+                violations.append(Violation(display_path, number, rule, line.strip()))
+        if CFG_ATTR_ALLOW_RE.search(line):
+            cfg_attr_hits.append((number, line.strip()))
+
+    allowed = (cfg_attr_baseline or {}).get(display_path, 0)
+    if len(cfg_attr_hits) > allowed:
+        for number, snippet in cfg_attr_hits[allowed:]:
+            violations.append(
+                Violation(
+                    display_path,
+                    number,
+                    CFG_ATTR_ALLOW_RULE,
+                    f"{snippet} (count {len(cfg_attr_hits)} exceeds baseline {allowed})",
+                )
+            )
+    return sorted(violations, key=lambda item: (item.line, item.rule))
 
 
 def discover_targets(root: Path, paths: list[str]) -> list[Path]:
@@ -71,26 +123,39 @@ def discover_targets(root: Path, paths: list[str]) -> list[Path]:
     return sorted(file for file in files if file.suffix == ".rs" and not is_test_file(file.relative_to(root)))
 
 
+def format_violation(violation: Violation) -> str:
+    hint = RULE_HINTS.get(violation.rule, "")
+    suffix = f"\n  hint: {hint}" if hint else ""
+    return f"{violation.path}:{violation.line}: [{violation.rule}] {violation.snippet}{suffix}"
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Check crates/*/src for review-process wording and `let _ =`.")
+    parser = argparse.ArgumentParser(description="Check crates/*/src for hygiene violations.")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="repository root")
+    parser.add_argument("--baseline", type=Path, default=None, help="JSON baseline file for cfg_attr allow counts")
     parser.add_argument("paths", nargs="*", help="files or directories under the root to check instead of crates/*/src")
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    baseline_path = args.baseline.resolve() if args.baseline is not None else (root / DEFAULT_BASELINE_REL)
     try:
         targets = discover_targets(root, args.paths)
-    except FileNotFoundError as error:
-        print(f"error: path not found: {error}", file=sys.stderr)
+        baseline = load_cfg_attr_baseline(baseline_path)
+    except (FileNotFoundError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        sys.stderr.write(f"error: {error}\n")
         return 2
 
     violations = [
         violation
         for target in targets
-        for violation in check_source(target.relative_to(root).as_posix(), target.read_text(encoding="utf-8"))
+        for violation in check_source(
+            target.relative_to(root).as_posix(),
+            target.read_text(encoding="utf-8"),
+            baseline,
+        )
     ]
     for violation in violations:
-        print(f"{violation.path}:{violation.line}: [{violation.rule}] {violation.snippet}", file=sys.stderr)
-    print(f"src hygiene: checked {len(targets)} file(s), {len(violations)} violation(s)")
+        sys.stderr.write(f"{format_violation(violation)}\n")
+    sys.stdout.write(f"src hygiene: checked {len(targets)} file(s), {len(violations)} violation(s)\n")
     return 1 if violations else 0
 
 

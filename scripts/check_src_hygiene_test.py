@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -17,20 +18,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_src_hygiene import check_source, discover_targets, is_test_file, main  # noqa: E402
+from check_src_hygiene import (  # noqa: E402
+    CFG_ATTR_ALLOW_RULE,
+    check_source,
+    discover_targets,
+    format_violation,
+    is_test_file,
+    main,
+)
 
 
-def rules_by_line(text: str) -> list[tuple[int, str]]:
-    return [(violation.line, violation.rule) for violation in check_source("demo.rs", text)]
+def rules_by_line(text: str, baseline: dict[str, int] | None = None) -> list[tuple[int, str]]:
+    return [(violation.line, violation.rule) for violation in check_source("demo.rs", text, baseline)]
 
 
-def run_quietly(argv: list[str]) -> int:
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        return main(argv)
+def run_captured(argv: list[str]) -> tuple[int, str, str]:
+    out = io.StringIO()
+    err = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = main(argv)
+    return code, out.getvalue(), err.getvalue()
 
 
 class ReviewCommentTest(unittest.TestCase):
-    def test_flags_each_review_word_in_any_case(self) -> None:
+    def test_flags_english_and_japanese_review_words(self) -> None:
         text = "\n".join(
             [
                 "// Clean technical comment.",
@@ -39,11 +50,22 @@ class ReviewCommentTest(unittest.TestCase):
                 "// Matches item 441 of the audit.",
                 "//! Re-Review in mixed case.",
                 "// subitem 12 and items 3 are other words.",
+                "// 再レビューで追加した注記",
+                "// syn-check: allow(ambiguous-suffix) -- 項目919",
+                "// 項目 472 の確認メモ",
             ]
         )
         self.assertEqual(
             rules_by_line(text),
-            [(2, "review-comment"), (3, "review-comment"), (4, "review-comment"), (5, "review-comment")],
+            [
+                (2, "review-comment"),
+                (3, "review-comment"),
+                (4, "review-comment"),
+                (5, "review-comment"),
+                (7, "review-comment"),
+                (8, "review-comment"),
+                (9, "review-comment"),
+            ],
         )
 
 
@@ -68,6 +90,50 @@ class LetUnderscoreTest(unittest.TestCase):
         self.assertEqual(rules_by_line("/// let _ = x;"), [(1, "let-underscore")])
 
 
+class AllowDeadOrUnusedTest(unittest.TestCase):
+    def test_flags_plain_allow_and_permits_expect(self) -> None:
+        text = "\n".join(
+            [
+                "#[expect(dead_code, reason = \"kept for diagnostics\")]",
+                "#[expect(unused_imports, reason = \"wired later\")]",
+                "#[allow(clippy::too_many_arguments)]",
+                "#[allow(dead_code)]",
+                "#[allow(unused_imports)]",
+                "#[allow(clippy::foo, dead_code)]",
+            ]
+        )
+        self.assertEqual(
+            rules_by_line(text),
+            [
+                (4, "allow-dead-or-unused"),
+                (5, "allow-dead-or-unused"),
+                (6, "allow-dead-or-unused"),
+            ],
+        )
+
+    def test_cfg_attr_allow_enforces_zero_growth_baseline(self) -> None:
+        text = "\n".join(
+            [
+                "#[cfg_attr(not(test), allow(dead_code))]",
+                "fn a() {}",
+                "#[cfg_attr(not(any(test, feature = \"std\")), allow(dead_code))]",
+                "fn b() {}",
+            ]
+        )
+        self.assertEqual(rules_by_line(text, {"demo.rs": 2}), [])
+        self.assertEqual(rules_by_line(text, {"demo.rs": 1}), [(3, CFG_ATTR_ALLOW_RULE)])
+        self.assertEqual(
+            rules_by_line(text, {}),
+            [(1, CFG_ATTR_ALLOW_RULE), (3, CFG_ATTR_ALLOW_RULE)],
+        )
+
+    def test_violation_output_includes_actionable_hint(self) -> None:
+        violations = check_source("demo.rs", "#[allow(dead_code)]\n")
+        formatted = format_violation(violations[0])
+        self.assertIn("hint:", formatted)
+        self.assertIn("#[expect(dead_code", formatted)
+
+
 class TargetsTest(unittest.TestCase):
     def test_test_files_are_not_checked(self) -> None:
         for path in ["crates/a/src/tests.rs", "crates/a/src/foo_test.rs", "crates/a/src/foo_tests.rs", "crates/a/tests/spec.rs", "crates/a/src/x/tests/y.rs"]:
@@ -75,20 +141,35 @@ class TargetsTest(unittest.TestCase):
         for path in ["crates/a/src/test_kit.rs", "crates/a/src/tests_support.rs", "crates/a/src/lib.rs"]:
             self.assertFalse(is_test_file(Path(path)), path)
 
-    def test_cli_passes_clean_code_and_fails_on_an_injected_word_and_let(self) -> None:
+    def test_cli_passes_clean_code_and_fails_on_injected_violations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "tests" / "repo"  # a `tests` above the root must not exclude anything
             src = root / "crates" / "demo" / "src"
             src.mkdir(parents=True)
-            (src / "lib.rs").write_text("pub fn ok(_x: i32) {}\n", encoding="utf-8")
+            baseline = root / "scripts" / "src-hygiene-allow-baseline.json"
+            baseline.parent.mkdir(parents=True)
+            baseline.write_text(json.dumps({"files": {"crates/demo/src/lib.rs": {"max_count": 1}}}), encoding="utf-8")
+
+            (src / "lib.rs").write_text(
+                "#[cfg_attr(not(test), allow(dead_code))]\npub fn ok(_x: i32) {}\n",
+                encoding="utf-8",
+            )
             (src / "lib_test.rs").write_text("// design of #999\nfn t() { let _ = 1; }\n", encoding="utf-8")
             self.assertEqual(discover_targets(root, []), [src / "lib.rs"])
-            self.assertEqual(run_quietly(["--root", str(root)]), 0)
+            code, _, _ = run_captured(["--root", str(root)])
+            self.assertEqual(code, 0)
 
-            (src / "bad.rs").write_text("// re-review item 441\npub fn f() { let _ = 1; }\n", encoding="utf-8")
-            self.assertEqual(run_quietly(["--root", str(root)]), 1)
-            self.assertEqual(run_quietly(["--root", str(root), "crates/demo/src/lib.rs"]), 0)
-            self.assertEqual(run_quietly(["--root", str(root), "crates/nowhere"]), 2)
+            (src / "bad.rs").write_text(
+                "// 項目919\n#[allow(dead_code)]\npub fn f() { let _ = 1; }\n",
+                encoding="utf-8",
+            )
+            code, _, err = run_captured(["--root", str(root)])
+            self.assertEqual(code, 1)
+            self.assertIn("hint:", err)
+            code, _, _ = run_captured(["--root", str(root), "crates/demo/src/lib.rs"])
+            self.assertEqual(code, 0)
+            code, _, _ = run_captured(["--root", str(root), "crates/nowhere"])
+            self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

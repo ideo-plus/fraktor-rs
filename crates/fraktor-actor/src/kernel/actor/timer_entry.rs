@@ -21,7 +21,6 @@ use crate::kernel::scheduler::Cancellable;
 use crate::kernel::sync::Arc;
 
 /// Stored state for one active timer registration.
-#[allow(dead_code)] // Consumed by ActorContext / Executor wiring in Slice B.
 pub(crate) struct TimerEntry {
   /// User message delivered when the timer fires.
   pub(crate) message: Message,

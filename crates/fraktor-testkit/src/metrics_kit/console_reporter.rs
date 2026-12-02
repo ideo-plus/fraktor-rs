@@ -210,22 +210,6 @@ fn sorted(
   section
 }
 
-/// Writes the report of `readings` to `output`.
-///
-/// The readings are printed as gauges, then timers, then histograms, then
-/// averaging gauges again, each section headed by a banner naming its
-/// first entry and followed by an empty line, and one more empty line
-/// ends the report.
-#[allow(dead_code)]
-pub(crate) fn render(
-  readings: &[(String, MetricReading)],
-  verbose: bool,
-  line_separator: &str,
-  output: &mut dyn Write,
-) -> io::Result<()> {
-  render_classified(readings, verbose, line_separator, output).map_err(|failure| failure.error)
-}
-
 /// Writes the report of `readings` to `output`, classifying failures.
 pub(crate) fn render_classified(
   readings: &[(String, MetricReading)],

@@ -122,12 +122,10 @@ pub use function_ref::FunctionRef;
 pub use group_router_config::GroupRouterConfig;
 pub use identify::Identify;
 pub use illegal_state_exception::IllegalStateException;
-#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
 pub(crate) use influence_receive_timeout_timer_msg::InfluenceReceiveTimeoutTimerMsg;
 pub use invalid_actor_name_exception::InvalidActorNameException;
 pub use kill::Kill;
 pub use not_influence_receive_timeout::NotInfluenceReceiveTimeout;
-#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
 pub(crate) use not_influence_receive_timeout_timer_msg::NotInfluenceReceiveTimeoutTimerMsg;
 pub use poison_pill::PoisonPill;
 pub use pool_kind::PoolKind;
@@ -152,16 +150,11 @@ pub use suppressed_dead_letter::SuppressedDeadLetter;
 pub use terminated::Terminated;
 pub use termination_hook::TerminationHook;
 pub use termination_hook_done::TerminationHookDone;
-#[allow(unused_imports)] // Consumed by TimerSchedulerImpl and Slice B wiring.
 pub(crate) use timer_entry::TimerEntry;
-#[allow(unused_imports)] // Consumed by TimerSchedulerImpl.
 pub(crate) use timer_mode::TimerMode;
-#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
 pub(crate) use timer_msg_header::TimerMsgHeader;
-#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
 pub(crate) use timer_owner_id::TimerOwnerId;
 pub use timer_scheduler::TimerScheduler;
-#[allow(unused_imports)] // Consumed by ActorContext / Executor wiring in Slice B.
 pub(crate) use timer_scheduler_impl::TimerSchedulerImpl;
 pub use transition::Transition;
 pub use unhandled_message::UnhandledMessage;
