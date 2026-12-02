@@ -6964,6 +6964,25 @@ mod actor_creation_configuration {
   }
 
   #[test]
+  fn default_dispatcher_mailbox_kind_applies_to_omitted_props_but_not_to_the_dead_letter_listener() {
+    let mut settings = DispatchSettings::new();
+    settings.set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, MailboxKind::BoundedControlAware);
+    let mut system = system_with_dispatch_settings(settings);
+    let actor = system.try_actor_of(Props::empty(), None).unwrap();
+    Executor::lend(system.executor_for_test(), |executor| {
+      // A bounded kind on an unlimited recipe takes the default bound, so
+      // the capacity shows which kind built the mailbox.
+      assert_eq!(
+        executor.capacities_of(&actor),
+        (CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY), CapacityLimit::Unlimited)
+      );
+      let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
+      assert!(executor.with_cell(&listener, |_| ()).is_some(), "the listener has no cell to read");
+      assert_eq!(executor.capacities_of(&listener), (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
+    });
+  }
+
+  #[test]
   fn empty_dispatcher_valid_alias_preserves_capacities_even_with_broken_default() {
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher("actual", MailboxDefinition::bounded(3, 5)).alias_dispatcher("", "actual");
