@@ -19,12 +19,15 @@
 /// The action a supervisor takes for a child that threw while handling a
 /// message.
 ///
-/// Mirrors `org.apache.pekko.actor.SupervisorStrategy.Directive` for the
-/// directives this kernel applies: it resumes the failed child without
-/// recreating it, restarts it, or stops it. Escalating belongs to a later goal.
+/// Mirrors `org.apache.pekko.actor.SupervisorStrategy.Directive`: it resumes
+/// the failed child without recreating it, restarts it, stops it, or escalates
+/// the failure to the deciding parent's own parent.
 ///
 /// A resume reaches only the child that failed: its instance and state are
 /// kept, its lifecycle hooks do not run, and the siblings are left alone.
+/// An escalation carries the child's original failure, and the deciding parent
+/// publishes no error for it; its parent publishes the error when it resumes,
+/// restarts, or stops it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Directive {
   /// Resume message processing for the failed child without recreating it.
@@ -33,4 +36,7 @@ pub enum Directive {
   Restart,
   /// Stop the child and tell its watchers.
   Stop,
+  /// Hand the child's failure to the deciding parent's own parent, which
+  /// decides for the deciding parent with the child's original cause.
+  Escalate,
 }

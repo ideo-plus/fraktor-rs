@@ -19,7 +19,9 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
-use crate::kernel::{actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind};
+use crate::kernel::{
+  actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
+};
 
 /// A failure of one actor, which the `Failed` system message carries to
 /// its parent.
@@ -33,6 +35,8 @@ use crate::kernel::{actor_ref::ActorRef, supervision::ErrorCause, supervision::F
 pub(crate) struct Failure {
   /// The child that failed.
   pub(crate) child: ActorRef,
+  /// The actor where the failure began if supervision has changed the child.
+  pub(crate) original_actor: Option<ActorPath>,
   /// The kind of the failure.
   pub(crate) kind: FailureKind,
   /// The name of the cause the failure is reported under.
@@ -46,12 +50,12 @@ pub(crate) struct Failure {
   /// The value that caused the failure, when the work raised one: where Pekko
   /// keeps the `Throwable` itself.
   pub(crate) cause_payload: Option<ErrorCause>,
-  /// The cause of the restart that failed, when this failure is the
-  /// failure of a restart itself ([`FailureKind::PostRestart`]): the
-  /// wrapper a re-failure builds names this cause as its original
-  /// cause, so the chain back to the first failure stays traceable.
-  /// Every other failure carries none.
-  pub(crate) restart_cause: Option<alloc::boxed::Box<RestartCause>>,
+  /// The original actor's path when the cause is an initialization exception.
+  pub(crate) initialization_path: Option<Arc<ActorPath>>,
+  /// The actor path and cause of a failed restart ([`FailureKind::PostRestart`]).
+  /// The path belongs to the actor whose restart failed, even when escalation
+  /// changes the child that the next supervisor decides for.
+  pub(crate) restart_cause: Option<Box<(ActorPath, RestartCause)>>,
   /// Whether this failure answers for one of the child's own children
   /// (its supervisor decider panicked on a child's `Failed`).
   pub(crate) escalation: bool,
@@ -73,6 +77,8 @@ pub(crate) struct RestartCause {
   /// The value that caused the failure, carried across the restart the way
   /// Pekko's `Recreate` carries the `Throwable` it answered.
   pub(crate) cause_payload: Option<ErrorCause>,
+  /// The original actor's path when the cause is an initialization exception.
+  pub(crate) initialization_path: Option<Arc<ActorPath>>,
 }
 
 impl RestartCause {
@@ -84,12 +90,13 @@ impl RestartCause {
   /// to this restart stays traceable from the latest cause.
   pub(crate) fn of(failure: &Failure) -> Self {
     let mut caused_by = alloc::vec::Vec::new();
-    if let Some(original) = &failure.restart_cause {
+    if let Some((_, original)) = failure.restart_cause.as_deref() {
       caused_by.push(Self {
         cause_name: original.cause_name,
         message: CauseMessage::new(original.message.as_str().into()),
         cause_type: original.cause_type,
         cause_payload: original.cause_payload.clone(),
+        initialization_path: original.initialization_path.clone(),
       });
       caused_by.extend(original.message.caused_by.iter().cloned());
     }
@@ -98,6 +105,7 @@ impl RestartCause {
       message: CauseMessage { text: failure.message.clone(), caused_by },
       cause_type: failure.cause_type,
       cause_payload: failure.cause_payload.clone(),
+      initialization_path: failure.initialization_path.clone(),
     }
   }
 }

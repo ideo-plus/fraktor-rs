@@ -26,7 +26,9 @@ use crate::kernel::actor_system::ActorSystem;
 
 mod bounded_stash_mbt_test;
 mod function_ref_mbt_test;
+mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
+mod user_guardian_watch_test;
 
 impl crate::kernel::executor::CellLocalState {
   pub(crate) fn unlimited() -> Self {
@@ -899,13 +901,18 @@ fn run_recovery(
   assert!(observed.terminated.iter().all(|notice| notice == &child || parent_stopped));
   let initialization_failures = observed.attempts.min(failures);
   let decider_failures = if later_decision.is_some() { 1 } else { initialization_failures };
+  // A decider panic publishes no error for the failure it panicked on: the
+  // child whose start failed is not logged, and the panic is logged once for
+  // the parent instead. Only the failures the decider decided after that first
+  // panic reach the event stream.
+  let published_initialization_failures = initialization_failures - decider_failures;
   assert_eq!(
     observed
       .events
       .iter()
       .filter(|(cause, source)| cause == ACTOR_INITIALIZATION_CAUSE && source == &child.path().to_string())
       .count(),
-    initialization_failures
+    published_initialization_failures
   );
   assert_eq!(
     observed
@@ -915,7 +922,7 @@ fn run_recovery(
       .count(),
     decider_failures
   );
-  assert_eq!(observed.events.len(), initialization_failures + decider_failures);
+  assert_eq!(observed.events.len(), published_initialization_failures + decider_failures);
   std::eprintln!("failures={failures} limit={max_retries} attempts={} restarts={} depth={depth} parent_stopped={parent_stopped} child_stopped={child_stopped} notices={}", observed.attempts, observed.restarts, observed.terminated.len());
   (observed.attempts, observed.restarts, depth, parent_stopped, child_stopped, child_notices)
 }
@@ -3571,7 +3578,7 @@ mod stage4a {
     assert!(resume.contains("PostRestartException") && resume.contains("inline child post_restart failed"), "{resume}");
     assert!(!resume.contains("inline decider panicked"), "{resume}");
     let errors = errors.lock().unwrap();
-    assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
+    assert!(!errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
       && message == "inline child post_restart failed"));
     assert!(errors.iter().any(|(cause, message)| cause.as_deref() == Some(core::any::type_name::<&str>())
       && message == "inline decider panicked"));
@@ -4476,6 +4483,7 @@ mod stage4a {
         | Directive::Resume => "decide:resume",
         | Directive::Restart => "decide:restart",
         | Directive::Stop => "decide:stop",
+        | Directive::Escalate => "decide:escalate",
       };
       log.lock().unwrap().push(String::from(decision));
       directive
@@ -5435,7 +5443,13 @@ mod closed_mailbox_system_messages {
   }
 
   fn closed_cause(id: &'static str) -> RestartCause {
-    RestartCause { cause_name: "ClosedMailbox", cause_type: "&str", message: id.into(), cause_payload: None }
+    RestartCause {
+      cause_name: "ClosedMailbox",
+      cause_type: "&str",
+      message: id.into(),
+      cause_payload: None,
+      initialization_path: None,
+    }
   }
 
   fn closed_recreate(id: &'static str) -> SystemMessage {
@@ -5787,6 +5801,8 @@ mod closed_mailbox_system_messages {
         message: "stashed failure".into(),
         cause_type: "&str",
         cause_payload: None,
+        original_actor: None,
+        initialization_path: None,
         restart_cause: None,
         escalation: false,
       })),
@@ -7095,6 +7111,31 @@ mod stage4c2_tests {
   }
 
   #[test]
+  fn user_guardian_hook_includes_a_sibling_whose_cell_is_checked_out() {
+    let executor = stage4c2_executor();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let hook_calls = Arc::clone(&calls);
+    executor.set_guardian_strategy(SupervisorStrategy::default_strategy().with_child_terminated(
+      move |_, child, siblings| {
+        hook_calls.lock().unwrap().push((child.clone(), siblings.to_vec()));
+      },
+    ));
+    let child = executor.try_spawn_user(Props::empty(), Some("child")).unwrap();
+    let sibling = executor.try_spawn_user(Props::empty(), Some("sibling")).unwrap();
+    executor.run_until_idle();
+
+    let mailbox = executor.mailbox_of(&sibling).unwrap();
+    let cell = executor.take_cell(&sibling).expect("the sibling is registered and has a cell");
+    assert!(!mailbox.has_cell());
+
+    executor.stop(&child);
+    executor.run_until_idle();
+    assert!(mailbox.release_cell(cell).is_none());
+
+    assert_eq!(calls.lock().unwrap().as_slice(), &[(child, vec![sibling])]);
+  }
+
+  #[test]
   fn actor_tree_separates_cell_children_from_function_refs_and_allows_concurrent_reads() {
     let executor = stage4c2_executor();
     let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
@@ -7842,6 +7883,8 @@ mod stage4c2_tests {
       message: String::from("boom"),
       cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
       cause_payload: Some(ErrorCause::from_payload(Box::new(LockDropProbe(std::sync::Arc::clone(&state))))),
+      original_actor: None,
+      initialization_path: None,
       restart_cause: None,
       escalation: false,
     };

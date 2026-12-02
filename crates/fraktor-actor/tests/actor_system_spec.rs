@@ -49,9 +49,9 @@
 //   `EventFilter::typed(core::any::type_name::<&str>()).with_message("hello")`: the
 //   port publishes a literal panic with the `&str` payload type name.
 // - The original's `ActorSystemSpec$Strategy` escalates every failure; the
-//   port has no `Escalate` directive and writes it as a decider that panics
-//   (design 11.13.4). Its message is "hello", the message the original's
-//   `/user` fails with when it rethrows the child's cause.
+//   port returns `Directive::Escalate` directly (#398, #395), so `/user` fails
+//   with the child's cause ("hello") without publishing the child's failure a
+//   second time.
 // - "shut down when /user escalates" also checks that the top-level actor
 //   ran `post_stop`, which the original does not check.
 
@@ -65,7 +65,7 @@ use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
 
@@ -111,7 +111,7 @@ fn dying(stopped: &Arc<AtomicUsize>) -> Props {
 /// The original's `ActorSystemSpec$Strategy`: a one-for-one strategy that
 /// escalates every failure.
 fn escalating_strategy() -> SupervisorStrategy {
-  SupervisorStrategy::default_strategy().with_decider(|_, _| panic!("hello"))
+  SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Escalate)
 }
 
 // Original: "shut down when /user fails"
@@ -163,7 +163,8 @@ fn shuts_down_when_user_escalates() {
 
   EventFilter::typed(core::any::type_name::<&str>())
     .with_message("hello")
-    .intercept_any(kit.system_mut(), move || a.tell("die", sender));
+    .with_occurrences(1)
+    .intercept(kit.system_mut(), move || a.tell("die", sender));
 
   assert!(kit.system().is_terminated(), "the system did not end after /user escalated");
   assert_eq!(stopped.load(Ordering::SeqCst), 1, "the top-level actor did not run post_stop once");

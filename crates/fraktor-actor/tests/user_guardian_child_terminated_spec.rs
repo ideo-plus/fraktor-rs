@@ -1,0 +1,715 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Regression tests for #396: `/user` guardian strategy's `handleChildTerminated`
+// hook (R1-R8 plus M1 mixed failure-then-normal-stop sender non-leak test).
+//
+// Mirrors Pekko v2.0.0 `ActorRefProvider.scala` (`:517-529`, `:534`, `:539`,
+// `:565-606`) and `dungeon/FaultHandling.scala` (`:205`, `:247-276`, `:306`,
+// `:327-351`).
+
+use core::any::Any;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, PoisonPill, Props};
+use fraktor_actor::kernel::actor_path::ActorPath;
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
+
+const SYSTEM_NAME: &str = "UserGuardianHook";
+const HOOK_FAILED_CAUSE: &str = "IllegalStateException";
+const HOOK_FAILED_MESSAGE: &str = "handleChildTerminated failed";
+const GUARDIAN_FAILED_MESSAGE: &str = "guardian failed, shutting down system";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HookCall {
+  self_ref: ActorRef,
+  sender: ActorRef,
+  child: ActorRef,
+  siblings: Vec<ActorRef>,
+}
+
+type HookLog = Arc<Mutex<Vec<HookCall>>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ErrorRecord {
+  source: String,
+  cause: String,
+  cause_type_id: Option<core::any::TypeId>,
+  message: String,
+}
+
+#[derive(Default)]
+struct ErrorSink {
+  errors: Mutex<Vec<ErrorRecord>>,
+}
+
+impl ErrorSink {
+  fn snapshot(&self) -> Vec<ErrorRecord> {
+    self.errors.lock().unwrap().clone()
+  }
+}
+
+impl EventSink for ErrorSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.level() == LogLevel::Error {
+      self.errors.lock().unwrap().push(ErrorRecord {
+        source: event.log_source().to_string(),
+        cause: event.cause_name().unwrap_or("").to_string(),
+        cause_type_id: event.cause_type_id(),
+        message: event.message().to_string(),
+      });
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+    self
+  }
+}
+
+struct Worker {
+  pings: Arc<AtomicUsize>,
+}
+
+impl Actor for Worker {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(cmd) = message.downcast_ref::<&'static str>() {
+      match *cmd {
+        | "stop-self" => context.stop(&context.self_ref()),
+        | "die" => panic!("worker boom"),
+        | "ping" => {
+          self.pings.fetch_add(1, Ordering::SeqCst);
+        },
+        | _ => {},
+      }
+    }
+  }
+}
+
+fn worker_props() -> Props {
+  let pings = Arc::new(AtomicUsize::new(0));
+  Props::new(move || Worker { pings: Arc::clone(&pings) })
+}
+
+fn counting_worker_props(pings: &Arc<AtomicUsize>) -> Props {
+  let pings = Arc::clone(pings);
+  Props::new(move || Worker { pings: Arc::clone(&pings) })
+}
+
+struct FailingStartWorker;
+
+impl Actor for FailingStartWorker {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+    panic!("pre_start boom");
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+struct ParentActor {
+  strategy: SupervisorStrategy,
+  spawned: Arc<Mutex<Vec<ActorRef>>>,
+}
+
+impl Actor for ParentActor {
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(name) = message.downcast_ref::<&'static str>() {
+      let child = context.actor_of(worker_props(), name).expect("parent spawns child");
+      self.spawned.lock().unwrap().push(child);
+    }
+  }
+}
+
+fn system_with_guardian_strategy<F>(create: F) -> ActorSystem
+where
+  F: Fn() -> SupervisorStrategy + Send + Sync + 'static,
+{
+  let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new(create));
+  ActorSystem::with_setup(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), setup)
+}
+
+fn guardian_ref(system: &ActorSystem, name: &str) -> ActorRef {
+  let path = ActorPath::from_string(&format!("pekko://{SYSTEM_NAME}")).expect("root path parses").with_child(name);
+  system.resolve_actor_ref(&path)
+}
+
+fn record_call(log: &HookLog, context: &ActorContext<'_>, child: &ActorRef, siblings: &[ActorRef]) {
+  log.lock().unwrap().push(HookCall {
+    self_ref: context.self_ref(),
+    sender: context.sender(),
+    child: child.clone(),
+    siblings: siblings.to_vec(),
+  });
+}
+
+// R1: normal stop of a top-level actor (both `ActorSystem::stop` and self-stop)
+// invokes `/user`'s `handleChildTerminated` hook once with `self=/user`,
+// `child`, empty `siblings`, and `sender=dead_letters`.
+#[test]
+fn r1_user_guardian_child_terminated_hook_runs_on_normal_stop() {
+  for self_stop in [false, true] {
+    let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&calls);
+    let mut system = system_with_guardian_strategy(move || {
+      let captured = Arc::clone(&captured);
+      SupervisorStrategy::default_strategy().with_child_terminated(move |context, child, siblings| {
+        record_call(&captured, context, child, siblings);
+      })
+    });
+    let user = guardian_ref(&system, "user");
+    let dead_letters = system.dead_letters();
+    let a = system.actor_of_named(worker_props(), "a").expect("a starts");
+    system.run_until_idle();
+
+    if self_stop {
+      a.tell("stop-self", dead_letters.clone());
+    } else {
+      system.stop(&a);
+    }
+    system.run_until_idle();
+
+    assert!(system.is_actor_terminated(&a), "a did not terminate (self_stop={self_stop})");
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(
+      recorded,
+      vec![HookCall { self_ref: user, sender: dead_letters, child: a, siblings: Vec::new() }],
+      "unexpected hook calls (self_stop={self_stop})"
+    );
+  }
+}
+
+// R2: sequential termination of multiple top-level children created via both
+// `try_spawn_user` (`a`, `b`) and `WeakActorSystem::spawn_child(&user, ...)` (`c`)
+// passes remaining siblings in name order without the terminated child.
+#[test]
+fn r2_user_guardian_siblings_exclude_stopped_child_and_are_sorted_across_both_tables() {
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&calls);
+  let mut system = system_with_guardian_strategy(move || {
+    let captured = Arc::clone(&captured);
+    SupervisorStrategy::default_strategy().with_child_terminated(move |context, child, siblings| {
+      record_call(&captured, context, child, siblings);
+    })
+  });
+  let user = guardian_ref(&system, "user");
+  let a = system.actor_of_named(worker_props(), "a").expect("a starts");
+  let b = system.actor_of_named(worker_props(), "b").expect("b starts");
+  let c = system.downgrade().spawn_child(&user, worker_props(), Some("c"), SupervisorStrategy::default_strategy());
+  system.run_until_idle();
+
+  system.stop(&a);
+  system.run_until_idle();
+  system.stop(&b);
+  system.run_until_idle();
+  system.stop(&c);
+  system.run_until_idle();
+
+  let recorded = calls.lock().unwrap().clone();
+  assert_eq!(recorded.len(), 3, "expected 3 hook invocations: {recorded:?}");
+  assert_eq!(recorded[0].child, a);
+  assert_eq!(recorded[0].siblings, vec![b.clone(), c.clone()]);
+  assert_eq!(recorded[1].child, b);
+  assert_eq!(recorded[1].siblings, vec![c.clone()]);
+  assert_eq!(recorded[2].child, c);
+  assert!(recorded[2].siblings.is_empty(), "expected no siblings after last child stopped");
+}
+
+// R3: supervision `Stop` (both message-handling failure with `Stop` decider and
+// `pre_start` failure) invokes `/user`'s hook with `sender() == failed_child`.
+#[test]
+fn r3_user_guardian_hook_runs_on_supervision_stop_with_failed_child_as_sender() {
+  // (a) Message-handling failure decided as Stop
+  {
+    let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&calls);
+    let mut system = system_with_guardian_strategy(move || {
+      let captured = Arc::clone(&captured);
+      SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Stop).with_child_terminated(
+        move |context, child, siblings| {
+          record_call(&captured, context, child, siblings);
+        },
+      )
+    });
+    let user = guardian_ref(&system, "user");
+    let failing = system.actor_of_named(worker_props(), "failing").expect("failing starts");
+    system.run_until_idle();
+
+    failing.tell("die", system.dead_letters());
+    system.run_until_idle();
+
+    assert!(system.is_actor_terminated(&failing));
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(
+      recorded,
+      vec![HookCall { self_ref: user, sender: failing.clone(), child: failing, siblings: Vec::new() }],
+      "message failure Stop should pass failed child as sender"
+    );
+  }
+
+  // (b) `pre_start` failure decided as Stop
+  {
+    let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&calls);
+    let mut system = system_with_guardian_strategy(move || {
+      let captured = Arc::clone(&captured);
+      SupervisorStrategy::default_strategy().with_child_terminated(move |context, child, siblings| {
+        record_call(&captured, context, child, siblings);
+      })
+    });
+    let user = guardian_ref(&system, "user");
+    let failing = system.actor_of_named(Props::new(|| FailingStartWorker), "init-fail").expect("init-fail spawns");
+    system.run_until_idle();
+
+    assert!(system.is_actor_terminated(&failing));
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(
+      recorded,
+      vec![HookCall { self_ref: user, sender: failing.clone(), child: failing, siblings: Vec::new() }],
+      "pre_start failure Stop should pass failed child as sender"
+    );
+  }
+}
+
+// M1 (independent design review finding): after a top-level child `a` is
+// stopped by supervision failure (setting `sender` to `a`), a subsequent
+// normal stop of another top-level child `b` must see `dead_letters` as
+// `sender()`, not the stale `a`.
+#[test]
+fn m1_normal_stop_after_supervision_stop_does_not_leak_previous_failed_sender() {
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&calls);
+  let mut system = system_with_guardian_strategy(move || {
+    let captured = Arc::clone(&captured);
+    SupervisorStrategy::stopping_strategy().with_child_terminated(move |context, child, siblings| {
+      record_call(&captured, context, child, siblings);
+    })
+  });
+  let user = guardian_ref(&system, "user");
+  let dead_letters = system.dead_letters();
+  let a = system.actor_of_named(worker_props(), "a").expect("a starts");
+  let b = system.actor_of_named(worker_props(), "b").expect("b starts");
+  system.run_until_idle();
+
+  a.tell("die", dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+
+  system.stop(&b);
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&b));
+
+  let recorded = calls.lock().unwrap().clone();
+  assert_eq!(
+    recorded,
+    vec![
+      HookCall { self_ref: user.clone(), sender: a.clone(), child: a, siblings: vec![b.clone()] },
+      HookCall { self_ref: user, sender: dead_letters, child: b, siblings: Vec::new() },
+    ],
+    "normal stop after supervision stop leaked stale failed sender"
+  );
+}
+
+// R4: inside `/user`'s hook, the stopped child's name is already released so
+// `context.actor_of(props, same_name)` succeeds, the successor runs, and
+// `context.child(sibling_name)` returns `Some(sibling)`.
+#[test]
+fn r4_user_guardian_hook_can_spawn_same_name_successor_and_lookup_sibling() {
+  let successor_pings = Arc::new(AtomicUsize::new(0));
+  let pings_for_hook = Arc::clone(&successor_pings);
+  let spawned_once = Arc::new(AtomicBool::new(false));
+  let spawned_flag = Arc::clone(&spawned_once);
+  let observed_self_lookup: Arc<Mutex<Option<Option<ActorRef>>>> = Arc::new(Mutex::new(None));
+  let observed_sibling_lookup: Arc<Mutex<Option<Option<ActorRef>>>> = Arc::new(Mutex::new(None));
+  let replacement_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+
+  let self_lookup_for_hook = Arc::clone(&observed_self_lookup);
+  let sibling_lookup_for_hook = Arc::clone(&observed_sibling_lookup);
+  let replacement_for_hook = Arc::clone(&replacement_slot);
+
+  let mut system = system_with_guardian_strategy(move || {
+    let pings_for_hook = Arc::clone(&pings_for_hook);
+    let spawned_flag = Arc::clone(&spawned_flag);
+    let self_lookup_for_hook = Arc::clone(&self_lookup_for_hook);
+    let sibling_lookup_for_hook = Arc::clone(&sibling_lookup_for_hook);
+    let replacement_for_hook = Arc::clone(&replacement_for_hook);
+    SupervisorStrategy::default_strategy().with_child_terminated(move |context, child, _siblings| {
+      if child.path().name() == "a" && !spawned_flag.swap(true, Ordering::SeqCst) {
+        *self_lookup_for_hook.lock().unwrap() = Some(context.child("a"));
+        *sibling_lookup_for_hook.lock().unwrap() = Some(context.child("b"));
+        let replacement = context
+          .actor_of(counting_worker_props(&pings_for_hook), "a")
+          .expect("same-name successor spawns inside /user hook");
+        *replacement_for_hook.lock().unwrap() = Some(replacement);
+      }
+    })
+  });
+
+  let a = system.actor_of_named(worker_props(), "a").expect("a starts");
+  let b = system.actor_of_named(worker_props(), "b").expect("b starts");
+  system.run_until_idle();
+
+  system.stop(&a);
+  system.run_until_idle();
+
+  assert_eq!(*observed_self_lookup.lock().unwrap(), Some(None), "stopped child must be removed before hook");
+  assert_eq!(*observed_sibling_lookup.lock().unwrap(), Some(Some(b)), "context.child must find remaining sibling");
+
+  let replacement = replacement_slot.lock().unwrap().clone().expect("successor was spawned");
+  assert_ne!(replacement, a, "successor must be a new actor instance");
+  replacement.tell("ping", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(successor_pings.load(Ordering::SeqCst), 1, "successor did not process messages");
+}
+
+// R5: panicking inside `/user`'s hook while `/user` is alive publishes the 3
+// expected `Error` events in order, stops remaining top-level children, and
+// terminates the system.
+#[test]
+fn r5_panic_in_user_guardian_hook_logs_three_errors_and_shuts_down_system() {
+  let mut system = system_with_guardian_strategy(|| {
+    SupervisorStrategy::default_strategy().with_child_terminated(|_context, child, _siblings| {
+      if child.path().name() == "a" {
+        panic!("hook boom");
+      }
+    })
+  });
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+
+  let user = guardian_ref(&system, "user");
+  let a = system.actor_of_named(worker_props(), "a").expect("a starts");
+  let b = system.actor_of_named(worker_props(), "b").expect("b starts");
+  system.run_until_idle();
+
+  system.stop(&a);
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&a), "a did not terminate");
+  assert!(system.is_actor_terminated(&b), "remaining sibling b did not stop after /user failed");
+  assert!(system.is_terminated(), "system did not terminate after /user hook panicked");
+
+  let expected = vec![
+    ErrorRecord {
+      source: user.path().to_string(),
+      cause: HOOK_FAILED_CAUSE.to_string(),
+      cause_type_id: Some(core::any::TypeId::of::<&str>()),
+      message: HOOK_FAILED_MESSAGE.to_string(),
+    },
+    ErrorRecord {
+      source: "LocalActorRefProvider".to_string(),
+      cause: core::any::type_name::<&str>().to_string(),
+      cause_type_id: Some(core::any::TypeId::of::<&str>()),
+      message: GUARDIAN_FAILED_MESSAGE.to_string(),
+    },
+    ErrorRecord {
+      source: user.path().to_string(),
+      cause: core::any::type_name::<&str>().to_string(),
+      cause_type_id: Some(core::any::TypeId::of::<&str>()),
+      message: "hook boom".to_string(),
+    },
+  ];
+  assert_eq!(sink.snapshot(), expected);
+}
+
+// R6: during system termination (`ActorSystem::terminate` or `PoisonPill` to
+// `/user`), the hook still runs for each stopping child; a panic or refused
+// `context.actor_of` inside the hook publishes `handleChildTerminated failed`
+// without double-failing `/user`, creates no new child, and lets termination
+// complete.
+#[test]
+fn r6_hook_runs_during_system_termination_and_failures_do_not_double_fail_guardian() {
+  // (a) `ActorSystem::terminate` with panicking hook
+  {
+    let hook_count = Arc::new(AtomicUsize::new(0));
+    let count_for_hook = Arc::clone(&hook_count);
+    let mut system = system_with_guardian_strategy(move || {
+      let count_for_hook = Arc::clone(&count_for_hook);
+      SupervisorStrategy::default_strategy().with_child_terminated(move |_context, _child, _siblings| {
+        count_for_hook.fetch_add(1, Ordering::SeqCst);
+        panic!("terminating hook boom");
+      })
+    });
+    let sink = Arc::new(ErrorSink::default());
+    system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+
+    let user = guardian_ref(&system, "user");
+    let _a = system.actor_of_named(worker_props(), "a").expect("a starts");
+    let _b = system.actor_of_named(worker_props(), "b").expect("b starts");
+    system.run_until_idle();
+
+    system.terminate();
+    system.run_until_idle();
+
+    assert!(system.is_terminated(), "system did not terminate");
+    assert_eq!(hook_count.load(Ordering::SeqCst), 2, "hook should run for each stopping child");
+    let errors = sink.snapshot();
+    assert_eq!(
+      errors.iter().filter(|e| e.source == user.path().to_string() && e.message == HOOK_FAILED_MESSAGE).count(),
+      2,
+      "expected handleChildTerminated failed for each child: {errors:?}"
+    );
+    assert_eq!(
+      errors.iter().filter(|e| e.message == GUARDIAN_FAILED_MESSAGE).count(),
+      0,
+      "guardian must not double-fail during termination: {errors:?}"
+    );
+  }
+
+  // (b) `PoisonPill` to `/user` with `context.actor_of` refused during termination
+  {
+    let hook_count = Arc::new(AtomicUsize::new(0));
+    let count_for_hook = Arc::clone(&hook_count);
+    let spawn_errors = Arc::new(AtomicUsize::new(0));
+    let spawn_errors_for_hook = Arc::clone(&spawn_errors);
+    let mut system = system_with_guardian_strategy(move || {
+      let count_for_hook = Arc::clone(&count_for_hook);
+      let spawn_errors_for_hook = Arc::clone(&spawn_errors_for_hook);
+      SupervisorStrategy::default_strategy().with_child_terminated(move |context, _child, _siblings| {
+        count_for_hook.fetch_add(1, Ordering::SeqCst);
+        if context.actor_of(worker_props(), "late").is_err() {
+          spawn_errors_for_hook.fetch_add(1, Ordering::SeqCst);
+        }
+      })
+    });
+    let sink = Arc::new(ErrorSink::default());
+    system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+
+    let user = guardian_ref(&system, "user");
+    let _a = system.actor_of_named(worker_props(), "a").expect("a starts");
+    system.run_until_idle();
+
+    user.tell(PoisonPill, system.dead_letters());
+    system.run_until_idle();
+
+    assert!(system.is_terminated(), "system did not terminate after PoisonPill to /user");
+    assert_eq!(hook_count.load(Ordering::SeqCst), 1, "hook should run when /user stops via PoisonPill");
+    assert_eq!(spawn_errors.load(Ordering::SeqCst), 1, "context.actor_of must be refused while /user terminates");
+    let errors = sink.snapshot();
+    assert_eq!(
+      errors.iter().filter(|e| e.source == user.path().to_string() && e.message == HOOK_FAILED_MESSAGE).count(),
+      1,
+      "refused child creation during termination should publish handleChildTerminated failed: {errors:?}"
+    );
+    assert_eq!(
+      errors.iter().filter(|e| e.message == GUARDIAN_FAILED_MESSAGE).count(),
+      0,
+      "guardian must not emit guardian failed during PoisonPill termination: {errors:?}"
+    );
+  }
+}
+
+// R7: `/user`'s `handleChildTerminated` hook must never fire for `/system`
+// children or grandchildren under a top-level actor.
+#[test]
+fn r7_user_guardian_hook_does_not_fire_for_system_children_or_grandchildren() {
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&calls);
+  let mut system = system_with_guardian_strategy(move || {
+    let captured = Arc::clone(&captured);
+    SupervisorStrategy::default_strategy().with_child_terminated(move |context, child, siblings| {
+      record_call(&captured, context, child, siblings);
+    })
+  });
+  let sys_guardian = guardian_ref(&system, "system");
+  let spawned = Arc::new(Mutex::new(Vec::new()));
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let spawned = Arc::clone(&spawned);
+        move || ParentActor { strategy: SupervisorStrategy::default_strategy(), spawned: Arc::clone(&spawned) }
+      }),
+      "parent",
+    )
+    .expect("parent starts");
+  let sys_child = system.downgrade().spawn_child(
+    &sys_guardian,
+    worker_props(),
+    Some("sys-child"),
+    SupervisorStrategy::default_strategy(),
+  );
+  system.run_until_idle();
+
+  parent.tell("grandchild", system.dead_letters());
+  system.run_until_idle();
+  let grandchild = spawned.lock().unwrap().pop().expect("grandchild spawned");
+
+  system.stop(&grandchild);
+  system.stop(&sys_child);
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&grandchild));
+  assert!(system.is_actor_terminated(&sys_child));
+  assert!(
+    calls.lock().unwrap().is_empty(),
+    "/user hook must not fire for /system children or grandchildren: {:?}",
+    calls.lock().unwrap()
+  );
+}
+
+// R8: non-regression for regular parents: `handleChildTerminated` fires with
+// sorted remaining siblings, and a panicking hook fails the regular parent.
+#[test]
+fn r8_regular_parent_child_terminated_hook_non_regression() {
+  // (a) Hook fires with sorted remaining siblings
+  {
+    let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&calls);
+    let mut system = system_with_guardian_strategy(SupervisorStrategy::default_strategy);
+    let dead_letters = system.dead_letters();
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let parent = system
+      .actor_of_named(
+        Props::new({
+          let spawned = Arc::clone(&spawned);
+          move || ParentActor {
+            strategy: SupervisorStrategy::default_strategy().with_child_terminated({
+              let captured = Arc::clone(&captured);
+              move |context, child, siblings| record_call(&captured, context, child, siblings)
+            }),
+            spawned: Arc::clone(&spawned),
+          }
+        }),
+        "parent",
+      )
+      .expect("parent starts");
+    system.run_until_idle();
+
+    parent.tell("a", dead_letters.clone());
+    parent.tell("b", dead_letters.clone());
+    system.run_until_idle();
+    let children = spawned.lock().unwrap().clone();
+    assert_eq!(children.len(), 2);
+    let (a, b) = (children[0].clone(), children[1].clone());
+
+    system.stop(&a);
+    system.run_until_idle();
+
+    assert!(system.is_actor_terminated(&a));
+    assert_eq!(
+      calls.lock().unwrap().clone(),
+      vec![HookCall { self_ref: parent, sender: dead_letters, child: a, siblings: vec![b] }]
+    );
+  }
+
+  // (b) Panicking hook fails the regular parent
+  {
+    let mut system = system_with_guardian_strategy(SupervisorStrategy::stopping_strategy);
+    let sink = Arc::new(ErrorSink::default());
+    system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let parent = system
+      .actor_of_named(
+        Props::new({
+          let spawned = Arc::clone(&spawned);
+          move || ParentActor {
+            strategy: SupervisorStrategy::default_strategy().with_child_terminated(|_, _, _| {
+              panic!("parent hook boom");
+            }),
+            spawned: Arc::clone(&spawned),
+          }
+        }),
+        "failing-parent",
+      )
+      .expect("parent starts");
+    system.run_until_idle();
+
+    parent.tell("child", system.dead_letters());
+    system.run_until_idle();
+    let child = spawned.lock().unwrap().pop().expect("child spawned");
+
+    system.stop(&child);
+    system.run_until_idle();
+
+    assert!(system.is_actor_terminated(&child));
+    assert!(system.is_actor_terminated(&parent), "regular parent should fail and stop when its hook panics");
+    let errors = sink.snapshot();
+    assert!(
+      errors.iter().any(|e| {
+        e.source == parent.path().to_string() && e.cause == HOOK_FAILED_CAUSE && e.message == HOOK_FAILED_MESSAGE
+      }),
+      "expected handleChildTerminated failed error for regular parent: {errors:?}"
+    );
+  }
+}
+
+#[test]
+fn reordered_normal_stop_does_not_consume_the_failed_child_sender() {
+  struct FailingParent;
+
+  impl Actor for FailingParent {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      context.actor_of(worker_props(), "holds-a-open").expect("A starts its child");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      panic!("A fails");
+    }
+  }
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let decisions = Arc::new(Mutex::new(Vec::<ActorRef>::new()));
+  let hook_log = Arc::clone(&calls);
+  let decision_log = Arc::clone(&decisions);
+  let mut system = system_with_guardian_strategy(move || {
+    let hook_log = Arc::clone(&hook_log);
+    let decision_log = Arc::clone(&decision_log);
+    SupervisorStrategy::stopping_strategy()
+      .with_decider(move |child, _| {
+        decision_log.lock().unwrap().push(child.clone());
+        Directive::Stop
+      })
+      .with_child_terminated(move |context, child, siblings| {
+        record_call(&hook_log, context, child, siblings);
+      })
+  });
+  let user = guardian_ref(&system, "user");
+  let dead_letters = system.dead_letters();
+  let a = system.actor_of_named(Props::new(|| FailingParent), "a").expect("A starts");
+  let b = system.actor_of_named(worker_props(), "b").expect("B starts");
+  system.run_until_idle();
+
+  a.tell("die", dead_letters.clone());
+  assert!(system.run_one(), "A handles the failing message");
+  assert_eq!(decisions.lock().unwrap().as_slice(), std::slice::from_ref(&a));
+  assert!(!system.is_actor_terminated(&a), "A waits for its own child");
+  assert!(calls.lock().unwrap().is_empty());
+
+  b.tell("stop-self", dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&b));
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(decisions.lock().unwrap().as_slice(), std::slice::from_ref(&a));
+
+  let recorded = calls.lock().unwrap();
+  assert_eq!(recorded.len(), 2);
+  assert_eq!(recorded[0].self_ref, user);
+  assert_eq!(recorded[1].self_ref, user);
+  assert_eq!(recorded[0].child, b, "B finishes first");
+  assert_eq!(recorded[1].child, a, "A finishes after B");
+  assert_eq!(recorded[0].sender, dead_letters, "B is a normal stop under the approved #396 behavior");
+  assert_eq!(recorded[1].sender, a, "B must not discard the pending sender for A");
+}

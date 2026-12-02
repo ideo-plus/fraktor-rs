@@ -242,6 +242,8 @@ fn r4_decider_panic_preserves_cause_for_regular_parent_and_guardian() {
     system.run_until_idle();
 
     let recorded = errors.lock().unwrap();
+    let child_source = child.path().to_string();
+    assert!(recorded.iter().all(|error| error.log_source() != child_source));
     let parent_source = parent.path().to_string();
     let decider_errors: Vec<_> = recorded
       .iter()
@@ -275,9 +277,12 @@ fn r4_decider_panic_preserves_cause_for_regular_parent_and_guardian() {
     system.run_until_idle();
 
     let recorded = errors.lock().unwrap();
+    let child_source = actor.path().to_string();
+    assert!(recorded.iter().all(|error| error.log_source() != child_source));
     let decider_errors: Vec<_> = recorded.iter().filter(|error| error.is_cause::<MyDeciderError>()).collect();
-    assert!(
-      !decider_errors.is_empty(),
+    assert_eq!(
+      decider_errors.len(),
+      2,
       "expected MyDeciderError from guardian inline_decide: {:?}",
       describe_errors(recorded.iter())
     );
