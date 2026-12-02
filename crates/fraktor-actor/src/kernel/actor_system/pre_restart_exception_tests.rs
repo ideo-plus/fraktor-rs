@@ -96,13 +96,20 @@ impl Actor for Guardian {
 /// `pre_restart` records `sender()` and then panics.
 struct Escalating {
   seen_sender: Arc<Mutex<Option<ActorRef>>>,
+  seen_failure_message: Arc<Mutex<Option<bool>>>,
 }
 
 impl Actor for Escalating {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    message: Option<&Message>,
+  ) {
     *self.seen_sender.lock().unwrap() = Some(context.sender());
+    *self.seen_failure_message.lock().unwrap() = Some(message.is_some_and(|msg| msg.is::<Failure>()));
     panic!("Don't wanna!");
   }
 
@@ -138,11 +145,16 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
   system.set_event_sink(Arc::new(RecordingSink { errors: Arc::clone(&errors) }));
   let guardian = system.actor_of(Props::new(|| Guardian));
   let seen_sender = Arc::new(Mutex::new(None));
+  let seen_failure_message = Arc::new(Mutex::new(None));
   let parent = system.downgrade().spawn_child(
     &guardian,
     Props::new({
       let seen_sender = Arc::clone(&seen_sender);
-      move || Escalating { seen_sender: Arc::clone(&seen_sender) }
+      let seen_failure_message = Arc::clone(&seen_failure_message);
+      move || Escalating {
+        seen_sender: Arc::clone(&seen_sender),
+        seen_failure_message: Arc::clone(&seen_failure_message),
+      }
     }),
     Some("p"),
     SupervisorStrategy::default_strategy(),
@@ -175,5 +187,10 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
     seen.map(|sender| sender.path().to_string()),
     Some(child.path().to_string()),
     "`sender()` in the parent's `pre_restart` is not the failed child"
+  );
+  assert_eq!(
+    *seen_failure_message.lock().unwrap(),
+    Some(true),
+    "`message` in the parent's `pre_restart` is not `Some(Failure)`"
   );
 }

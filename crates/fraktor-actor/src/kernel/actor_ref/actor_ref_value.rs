@@ -196,6 +196,28 @@ impl ActorRef {
     self.mailbox_is_closed()
   }
 
+  /// Returns whether this handle's mailbox is currently suspended.
+  pub(crate) fn is_mailbox_suspended(&self) -> bool {
+    self.mailbox_endpoint().is_some_and(|mailbox| mailbox.is_suspended())
+  }
+
+  /// Returns whether the actor behind this handle is currently processing a
+  /// normal message.
+  pub(crate) fn is_processing_message(&self) -> bool {
+    self.mailbox_endpoint().is_some_and(|mailbox| mailbox.is_processing_message())
+  }
+
+  /// Returns whether this handle's mailbox currently holds any pending normal
+  /// messages.
+  pub(crate) fn has_mailbox_messages(&self) -> bool {
+    self.mailbox_endpoint().is_some_and(|mailbox| mailbox.has_messages())
+  }
+
+  /// Returns how many pending normal messages this handle's mailbox holds.
+  pub(crate) fn mailbox_message_count(&self) -> usize {
+    self.mailbox_endpoint().map_or(0, |mailbox| mailbox.number_of_messages())
+  }
+
   /// Sends a message to the actor, naming `sender` as the sender.
   ///
   /// If the actor has stopped, the message goes to dead letters, and a

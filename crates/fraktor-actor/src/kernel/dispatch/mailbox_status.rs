@@ -58,6 +58,11 @@ impl MailboxStatus {
     self.load() & CLOSED != 0
   }
 
+  /// Returns whether the scheduled bit is set (Pekko's `isScheduled`).
+  pub(crate) fn is_scheduled(&self) -> bool {
+    self.load() & SCHEDULED != 0
+  }
+
   /// Returns whether the "has system messages" flag is up.
   pub(crate) fn has_system_messages(&self) -> bool {
     self.load() & HAS_SYSTEM_MESSAGES != 0

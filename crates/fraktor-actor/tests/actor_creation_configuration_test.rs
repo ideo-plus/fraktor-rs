@@ -1081,7 +1081,7 @@ fn context_actor_of_valid_router_child_runs_router_head_and_reports_unhandled_me
     received: Arc::clone(&received_for_props),
   })
   .with_dispatcher("pinned-dispatcher")
-  .with_router(router_config(PoolKind::Random, None));
+  .with_router(router_config(PoolKind::ConsistentHashing { virtual_nodes_factor: 10 }, None));
 
   let router = in_context(&mut system, &parent, move |context| context.actor_of(router_props.clone(), "router"))
     .expect("valid child router must be created");

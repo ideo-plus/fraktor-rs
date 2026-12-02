@@ -148,7 +148,13 @@ impl Actor for Supervisor {
   }
 
   // Original: `override def preRestart(cause: Throwable, msg: Option[Any]): Unit = {}`
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
 fn start_supervisor(spec: &mut FraktorSpec, strategy: SupervisorStrategy) -> ActorRef {
@@ -196,7 +202,12 @@ impl Actor for FailsSecondPostRestart {
     }
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self.hooks.lock().unwrap().push(RestartHook::BeforeRestart(self.instance));
     // The child owns no children, so the default hook only runs post_stop.
     self.post_stop_with_context(context);
@@ -330,7 +341,12 @@ impl Actor for Dying {
   }
 
   // Original: `if (init % 3 == 0) throw new IllegalStateException("Don't wanna!")`.
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     if self.init.is_multiple_of(3) {
       panic!("Don't wanna!");
     }
@@ -435,7 +451,13 @@ impl Actor for Perpetrator {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
 // The sibling the all-for-one strategy restarts with the perpetrator. It has
@@ -453,7 +475,12 @@ impl Actor for Sibling {
     }
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     panic!("Don't wanna!");
   }
 
@@ -528,7 +555,12 @@ impl Actor for KidParent {
     }
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     if let Some(kid) = context.child("kid") {
       context.unwatch(&kid);
       context.stop(&kid);

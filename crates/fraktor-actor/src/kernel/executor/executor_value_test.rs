@@ -696,7 +696,12 @@ impl Actor for RecoveringParent {
     self.observations.lock().unwrap().child = Some(child);
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     let scope = RecoveryScope::enter(&self.observations);
     // The discarded behavior stack outlives child recovery, unlike this hook.
     context.change_behavior(move |_, _| {
@@ -1070,7 +1075,12 @@ mod uid_clash_restart {
       self.observations.lock().expect("observations are not poisoned").steps.push("grandchild started");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       if let Some(sibling) = &self.sibling {
         context.stop(sibling);
       }
@@ -2460,7 +2470,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       match self.on_pre_restart.clone() {
         | Some(hook) => hook(context),
@@ -3184,7 +3199,13 @@ mod stage4a {
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 
-    fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+    fn pre_restart(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
+    }
 
     fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
       self.restarts.fetch_add(1, Ordering::SeqCst);
@@ -3448,7 +3469,12 @@ mod stage4a {
       self.record("answered");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       self.post_stop_with_context(context);
     }
@@ -4041,7 +4067,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       if self.stops_children_on_restart {
         context.stop_children();
@@ -4384,7 +4415,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       context.stop_children();
     }
@@ -4634,7 +4670,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       context.stop_children();
     }
@@ -4842,7 +4883,12 @@ mod stage4a {
       self.record("post_stop");
     }
 
-    fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+    fn pre_restart(
+      &mut self,
+      context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
       self.record("pre_restart");
       context.stop_children();
       self.post_stop_with_context(context);
@@ -5085,6 +5131,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
+  use crate::kernel::actor::AllDeadLetters;
   use crate::kernel::actor::AnyDeadLetter;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::DeadLetterSettings;
@@ -5093,6 +5140,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::actor::Terminated;
   use crate::kernel::actor_path::ActorPath;
   use crate::kernel::actor_ref::ActorRef;
+  use crate::kernel::dispatch::Failure;
   use crate::kernel::dispatch::Mailbox;
   use crate::kernel::dispatch::ManualTask;
   use crate::kernel::dispatch::RestartCause;
@@ -5103,6 +5151,7 @@ mod closed_mailbox_system_messages {
   use crate::kernel::executor::Executor;
   use crate::kernel::message::Envelope;
   use crate::kernel::message::Message;
+  use crate::kernel::supervision::FailureKind;
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::{Arc, Weak};
 
@@ -5599,6 +5648,176 @@ mod closed_mailbox_system_messages {
       })),
       "stop routed the Terminate of a closed mailbox as a suppressed dead letter: {seen:?}"
     );
+  }
+
+  // Issue #445 (RED -> GREEN): when an actor terminates mid-replay inside
+  // `Executor::system_invoke`, remaining non-suppressed messages in the local
+  // replay queue must be routed to dead letters in FIFO order with
+  // `dead_letters` as both sender and recipient (Pekko's
+  // `ActorCell.sendAllToDeadLetters`, `ActorCell.scala:506-513, 550`).
+  #[test]
+  fn system_invoke_routes_remaining_replay_messages_to_dead_letters_in_order() {
+    let (executor, _bus, reports) = executor_with_reports();
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let dead_letters = executor.dead_letters();
+    executor.run_until_idle();
+
+    executor.send_system(&actor, SystemMessage::Suspend);
+    executor.run_until_idle();
+    assert_eq!(executor.mailbox_of(&actor).expect("actor is alive").suspend_count(), 1);
+    executor
+      .with_cell_mut(&actor, |cell| {
+        cell.push_system_stash(SystemMessage::Terminate);
+        cell.push_system_stash(SystemMessage::Resume { cause: None });
+        cell.push_system_stash(SystemMessage::Suspend);
+      })
+      .expect("actor is alive");
+
+    executor.send_system(&actor, SystemMessage::Resume { cause: None });
+    executor.run_until_idle();
+
+    assert!(!executor.has_entry(&actor), "actor must be terminated");
+    let seen = reports.lock().unwrap();
+    assert_eq!(seen.len(), 2, "expected Resume and Suspend in dead letters: {seen:?}");
+
+    let first = seen[0].downcast_ref::<DeadLetter>().expect("first replay tail must be a plain DeadLetter");
+    assert!(matches!(first.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Resume { cause: None })));
+    assert_eq!(first.sender(), &dead_letters);
+    assert_eq!(first.recipient(), &dead_letters);
+
+    let second = seen[1].downcast_ref::<DeadLetter>().expect("second replay tail must be a plain DeadLetter");
+    assert!(matches!(second.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Suspend)));
+    assert_eq!(second.sender(), &dead_letters);
+    assert_eq!(second.recipient(), &dead_letters);
+  }
+
+  // Issue #445 (RED -> GREEN): remaining suppressed system messages
+  // (`Terminate`, `DeathWatchNotification`) in the local replay queue must be
+  // published as `SuppressedDeadLetter` (and observed via `AllDeadLetters`)
+  // in FIFO order with `dead_letters` as both sender and recipient.
+  #[test]
+  fn system_invoke_routes_remaining_suppressed_replay_messages_as_suppressed_dead_letters() {
+    let (executor, bus, reports) = executor_with_reports();
+    bus.declare_subclass(EventClass::of::<SuppressedDeadLetter>(), EventClass::of::<AllDeadLetters>());
+    let all_reports: Reports = Arc::new(Mutex::new(Vec::new()));
+    let all_inbox = Arc::clone(&all_reports);
+    let all_collector = executor.function_ref("allDeadLettersCollector", move |_: &ActorRef, message: Message| {
+      all_inbox.lock().unwrap().push(message);
+    });
+    bus.subscribe(Some(all_collector), EventClass::of::<AllDeadLetters>()).expect("all dead letters collector");
+
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let child = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let dead_letters = executor.dead_letters();
+    executor.run_until_idle();
+
+    executor.send_system(&actor, SystemMessage::Suspend);
+    executor.run_until_idle();
+    assert_eq!(executor.mailbox_of(&actor).expect("actor is alive").suspend_count(), 1);
+    executor
+      .with_cell_mut(&actor, |cell| {
+        cell.push_system_stash(SystemMessage::Terminate);
+        cell.push_system_stash(SystemMessage::Terminate);
+        cell.push_system_stash(SystemMessage::DeathWatchNotification {
+          actor: child.clone(),
+          existence_confirmed: true,
+          address_terminated: false,
+        });
+      })
+      .expect("actor is alive");
+
+    executor.send_system(&actor, SystemMessage::Resume { cause: None });
+    executor.run_until_idle();
+
+    assert!(!executor.has_entry(&actor), "actor must be terminated");
+    for (label, bucket) in [("SuppressedDeadLetter", &reports), ("AllDeadLetters", &all_reports)] {
+      let seen = bucket.lock().unwrap();
+      assert_eq!(seen.len(), 2, "{label}: expected Terminate and DeathWatchNotification: {seen:?}");
+
+      let first =
+        seen[0].downcast_ref::<SuppressedDeadLetter>().expect("first replay tail must be a SuppressedDeadLetter");
+      assert!(matches!(first.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)));
+      assert_eq!(first.sender(), &dead_letters);
+      assert_eq!(first.recipient(), &dead_letters);
+
+      let second =
+        seen[1].downcast_ref::<SuppressedDeadLetter>().expect("second replay tail must be a SuppressedDeadLetter");
+      let notice =
+        second.message().downcast_ref::<Terminated>().expect("DeathWatchNotification surfaces as Terminated");
+      assert_eq!(notice.target(), &child);
+      assert_eq!(second.sender(), &dead_letters);
+      assert_eq!(second.recipient(), &dead_letters);
+    }
+  }
+
+  // Issue #445 (GREEN guard): system messages still in `cell.system_stash`
+  // when `Terminate` closes the actor are discarded with the cell rather
+  // than routed to dead letters (Pekko's `clearFieldsForTermination` calls
+  // `unstashAll()` and drops the result at `ActorCell.scala:742`).
+  #[test]
+  fn terminate_discards_stashed_system_messages_without_dead_letters() {
+    let (executor, _bus, reports) = executor_with_reports();
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let child = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    executor.run_until_idle();
+
+    executor.send_system(&actor, SystemMessage::Suspend);
+    executor.run_until_idle();
+    assert_eq!(executor.mailbox_of(&actor).expect("actor is alive").suspend_count(), 1);
+
+    executor.send_system(
+      &actor,
+      SystemMessage::Failed(Box::new(Failure {
+        child,
+        kind: FailureKind::MessageHandling,
+        cause_name: "RuntimeException",
+        message: "stashed failure".into(),
+        cause_type: "&str",
+        restart_cause: None,
+        escalation: false,
+      })),
+    );
+    executor.run_until_idle();
+    executor
+      .with_cell(&actor, |cell| {
+        let stash = cell.system_stash();
+        assert_eq!(stash.len(), 1, "Failed must be stashed while suspended");
+        assert!(matches!(stash.front(), Some(SystemMessage::Failed(_))));
+      })
+      .expect("actor is alive");
+
+    executor.send_system(&actor, SystemMessage::Terminate);
+    executor.run_until_idle();
+
+    assert!(!executor.has_entry(&actor), "actor must be terminated");
+    assert!(reports.lock().unwrap().is_empty(), "stashed system messages must be discarded without dead letters");
+  }
+
+  // Issue #445 (GREEN guard): a system message left in the mailbox's acquired
+  // batch after `Terminate` still uses the actor itself as sender and
+  // recipient (Pekko's `Mailbox.scala:322-341`), distinct from the local
+  // replay tail routed with `dead_letters`.
+  #[test]
+  fn mailbox_batch_tail_keeps_actor_self_as_recipient_distinct_from_replay_tail() {
+    let (executor, _bus, reports) = executor_with_reports();
+    let actor = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+    let dead_letters = executor.dead_letters();
+    executor.run_until_idle();
+
+    executor.stop(&actor);
+    let mailbox = executor.mailbox_of(&actor).expect("actor is alive");
+    assert!(Mailbox::system_send(&mailbox, SystemMessage::Resume { cause: None }).is_ok());
+
+    executor.run_until_idle();
+
+    assert!(!executor.has_entry(&actor), "actor must be terminated");
+    let seen = reports.lock().unwrap();
+    assert_eq!(seen.len(), 1, "expected one dead letter for the batch tail: {seen:?}");
+    let dead = seen[0].downcast_ref::<DeadLetter>().expect("batch tail Resume must be a plain DeadLetter");
+    assert!(matches!(dead.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Resume { cause: None })));
+    assert_eq!(dead.sender(), &actor);
+    assert_eq!(dead.recipient(), &actor);
+    assert_ne!(dead.recipient(), &dead_letters);
   }
 }
 
@@ -6557,6 +6776,284 @@ mod actor_creation_configuration {
         assert_eq!(executor.capacities_of(&actor), expected, "{mailbox:?}");
       });
     }
+  }
+}
+
+mod issue_444_stop_closed_child {
+  use std::string::String;
+  use std::sync::Mutex;
+  use std::vec::Vec;
+
+  use crate::adaptor::ChannelBoundary;
+  use crate::kernel::actor::Actor;
+  use crate::kernel::actor::ActorContext;
+  use crate::kernel::actor::AllDeadLetters;
+  use crate::kernel::actor::DeadLetter;
+  use crate::kernel::actor::Props;
+  use crate::kernel::actor::SuppressedDeadLetter;
+  use crate::kernel::actor_path::ActorPath;
+  use crate::kernel::actor_ref::ActorRef;
+  use crate::kernel::actor_system::ActorSystem;
+  use crate::kernel::dispatch::ManualTask;
+  use crate::kernel::dispatch::SystemMessage;
+  use crate::kernel::event::EventClass;
+  use crate::kernel::executor::Executor;
+  use crate::kernel::message::Message;
+  use crate::kernel::supervision::SupervisorStrategy;
+  use crate::kernel::sync::Arc;
+
+  struct Sink;
+
+  impl Actor for Sink {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  struct StopTarget(ActorRef);
+
+  struct StopTargetActor;
+
+  impl Actor for StopTargetActor {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if let Some(StopTarget(target)) = message.downcast_ref::<StopTarget>() {
+        context.stop(target);
+      }
+    }
+  }
+
+  #[derive(Clone, Debug, PartialEq, Eq)]
+  enum DeadLetterEntry {
+    SuppressedTerminate { sender: ActorRef, recipient: ActorRef },
+    Other(String),
+  }
+
+  struct DeadLetterCollectors {
+    dead_letters: Arc<Mutex<Vec<String>>>,
+    suppressed: Arc<Mutex<Vec<DeadLetterEntry>>>,
+    all: Arc<Mutex<Vec<DeadLetterEntry>>>,
+  }
+
+  impl DeadLetterCollectors {
+    fn subscribe(system: &mut ActorSystem) -> Self {
+      let dead_letters = Arc::new(Mutex::new(Vec::new()));
+      let suppressed = Arc::new(Mutex::new(Vec::new()));
+      let all = Arc::new(Mutex::new(Vec::new()));
+
+      let dl_sink = Arc::clone(&dead_letters);
+      let dl_ref = system.function_ref("issue444-dead-letters", move |_: &ActorRef, message: Message| {
+        dl_sink.lock().unwrap().push(std::format!("{message:?}"));
+      });
+      system.event_stream().subscribe(Some(dl_ref), EventClass::of::<DeadLetter>()).expect("subscribe DeadLetter");
+
+      let sup_sink = Arc::clone(&suppressed);
+      let sup_ref = system.function_ref("issue444-suppressed", move |_: &ActorRef, message: Message| {
+        sup_sink.lock().unwrap().push(classify_suppressed(&message));
+      });
+      system
+        .event_stream()
+        .subscribe(Some(sup_ref), EventClass::of::<SuppressedDeadLetter>())
+        .expect("subscribe SuppressedDeadLetter");
+
+      let all_sink = Arc::clone(&all);
+      let all_ref = system.function_ref("issue444-all-dead-letters", move |_: &ActorRef, message: Message| {
+        all_sink.lock().unwrap().push(classify_suppressed(&message));
+      });
+      system
+        .event_stream()
+        .subscribe(Some(all_ref), EventClass::of::<AllDeadLetters>())
+        .expect("subscribe AllDeadLetters");
+
+      Self { dead_letters, suppressed, all }
+    }
+
+    fn dead_letters(&self) -> Vec<String> {
+      self.dead_letters.lock().unwrap().clone()
+    }
+
+    fn suppressed(&self) -> Vec<DeadLetterEntry> {
+      self.suppressed.lock().unwrap().clone()
+    }
+
+    fn all(&self) -> Vec<DeadLetterEntry> {
+      self.all.lock().unwrap().clone()
+    }
+  }
+
+  fn classify_suppressed(message: &Message) -> DeadLetterEntry {
+    match message.downcast_ref::<SuppressedDeadLetter>() {
+      | Some(letter) if matches!(letter.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate)) => {
+        DeadLetterEntry::SuppressedTerminate { sender: letter.sender().clone(), recipient: letter.recipient().clone() }
+      },
+      | _ => DeadLetterEntry::Other(std::format!("{message:?}")),
+    }
+  }
+
+  fn spawn_child(system: &ActorSystem, parent: &ActorRef, name: &str) -> ActorRef {
+    Executor::lend(system.executor_for_test(), |executor| {
+      executor.spawn_child(parent, Props::new(|| Sink), Some(name), SupervisorStrategy::default_strategy())
+    })
+  }
+
+  // R1: Resending `system.stop` to a terminated actor publishes one
+  // `SuppressedDeadLetter(Terminate, sender = actor, recipient = dead_letters)`
+  // and no plain `DeadLetter`.
+  #[test]
+  fn r1_system_stop_on_terminated_actor_publishes_suppressed_terminate() {
+    let mut system = ActorSystem::new("Issue444R1", Arc::new(ChannelBoundary::new()));
+    let actor = system.actor_of(Props::new(|| Sink));
+    system.run_until_idle();
+
+    system.stop(&actor);
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&actor));
+
+    let collectors = DeadLetterCollectors::subscribe(&mut system);
+    system.stop(&actor);
+    system.run_until_idle();
+
+    let expected = DeadLetterEntry::SuppressedTerminate { sender: actor, recipient: system.dead_letters() };
+    assert!(collectors.dead_letters().is_empty(), "DeadLetter must be empty: {:?}", collectors.dead_letters());
+    assert_eq!(collectors.suppressed(), core::slice::from_ref(&expected));
+    assert_eq!(collectors.all(), core::slice::from_ref(&expected));
+  }
+
+  // R2: Resending `context.stop` from a parent to a terminated child publishes
+  // one `SuppressedDeadLetter(Terminate, sender = child, recipient = dead_letters)`
+  // and no plain `DeadLetter`.
+  #[test]
+  fn r2_context_stop_on_terminated_child_publishes_suppressed_terminate() {
+    let mut system = ActorSystem::new("Issue444R2", Arc::new(ChannelBoundary::new()));
+    let parent = system.actor_of(Props::new(|| StopTargetActor));
+    system.run_until_idle();
+    let child = spawn_child(&system, &parent, "c");
+    system.run_until_idle();
+
+    system.stop(&child);
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&child));
+
+    let collectors = DeadLetterCollectors::subscribe(&mut system);
+    parent.tell(StopTarget(child.clone()), system.dead_letters());
+    system.run_until_idle();
+
+    let expected = DeadLetterEntry::SuppressedTerminate { sender: child, recipient: system.dead_letters() };
+    assert!(collectors.dead_letters().is_empty(), "DeadLetter must be empty: {:?}", collectors.dead_letters());
+    assert_eq!(collectors.suppressed(), core::slice::from_ref(&expected));
+    assert_eq!(collectors.all(), core::slice::from_ref(&expected));
+  }
+
+  // R3: `q > k > kk > kkk` — when `k` has finished terminating (closed mailbox
+  // and removed from `actors`) while `q` has two `Terminate` messages queued
+  // ahead of `ChildTerminated(k)`, `q` resends `stop(k)` twice and publishes
+  // two `SuppressedDeadLetter(Terminate, sender = k, recipient = dead_letters)`.
+  #[test]
+  fn r3_parent_resending_terminate_twice_to_closed_child_publishes_two_suppressed_terminates() {
+    let mut system = ActorSystem::new("Issue444R3", Arc::new(ChannelBoundary::new()));
+    let q = system.actor_of(Props::new(|| Sink));
+    system.run_until_idle();
+    let k = spawn_child(&system, &q, "k");
+    let kk = spawn_child(&system, &k, "kk");
+    let kkk = spawn_child(&system, &kk, "kkk");
+    system.run_until_idle();
+
+    let collectors = DeadLetterCollectors::subscribe(&mut system);
+
+    {
+      let executor = system.executor_for_test().lock();
+      let q_mailbox = executor.mailbox_of(&q).expect("q is active");
+
+      executor.stop(&k);
+      executor.stop(&q);
+      executor.stop(&q);
+
+      let mut deferred_q = None;
+      while let Some(task) = executor.manual.pop() {
+        if matches!(&task, ManualTask::Run(run) if run.is_for(&q_mailbox)) {
+          assert!(deferred_q.is_none(), "q should only be scheduled once while deferred");
+          deferred_q = Some(task);
+        } else {
+          executor.run_task(task, None);
+        }
+      }
+
+      assert!(!executor.has_entry(&k), "k has finished terminating and left the actor table");
+      assert!(k.mailbox_is_closed(), "k's mailbox is closed");
+      assert!(
+        executor.children_of(&q).contains(&k),
+        "q still holds k in its child table before processing ChildTerminated(k)"
+      );
+
+      let q_run = deferred_q.expect("q's scheduled run was deferred");
+      executor.run_task(q_run, None);
+      executor.run_until_idle();
+    }
+
+    for actor in [&q, &k, &kk, &kkk] {
+      assert!(system.is_actor_terminated(actor), "{actor:?} should be terminated");
+    }
+    let expected = DeadLetterEntry::SuppressedTerminate { sender: k, recipient: system.dead_letters() };
+    assert!(collectors.dead_letters().is_empty(), "DeadLetter must be empty: {:?}", collectors.dead_letters());
+    assert_eq!(collectors.suppressed(), [expected.clone(), expected.clone()]);
+    assert_eq!(collectors.all(), [expected.clone(), expected]);
+  }
+
+  // R4: First `system.stop` on a live actor publishes no dead letters.
+  #[test]
+  fn r4_first_stop_of_live_actor_publishes_no_dead_letters() {
+    let mut system = ActorSystem::new("Issue444R4", Arc::new(ChannelBoundary::new()));
+    let actor = system.actor_of(Props::new(|| Sink));
+    system.run_until_idle();
+
+    let collectors = DeadLetterCollectors::subscribe(&mut system);
+    system.stop(&actor);
+    system.run_until_idle();
+
+    assert!(system.is_actor_terminated(&actor));
+    assert!(collectors.dead_letters().is_empty());
+    assert!(collectors.suppressed().is_empty());
+    assert!(collectors.all().is_empty());
+  }
+
+  // R5: Boundary guard — stopping a foreign terminated actor (from a live or
+  // dropped system), the user guardian, dead letters, or a stopped function ref
+  // publishes no dead letters on the local system.
+  #[test]
+  fn r5_stop_on_foreign_actor_guardian_dead_letters_and_stopped_function_ref_publishes_no_dead_letters() {
+    let mut system = ActorSystem::new("Issue444R5Local", Arc::new(ChannelBoundary::new()));
+    let mut other_system = ActorSystem::new("Issue444R5Foreign", Arc::new(ChannelBoundary::new()));
+    let foreign_live_sys = other_system.actor_of(Props::new(|| Sink));
+    other_system.run_until_idle();
+    other_system.stop(&foreign_live_sys);
+    other_system.run_until_idle();
+    assert!(other_system.is_actor_terminated(&foreign_live_sys));
+
+    let foreign_dropped_sys = {
+      let mut transient = ActorSystem::new("Issue444R5Dropped", Arc::new(ChannelBoundary::new()));
+      let actor = transient.actor_of(Props::new(|| Sink));
+      transient.run_until_idle();
+      transient.stop(&actor);
+      transient.run_until_idle();
+      assert!(transient.is_actor_terminated(&actor));
+      actor
+    };
+
+    let user_guardian =
+      system.resolve_actor_ref(&ActorPath::from_string("pekko://Issue444R5Local").expect("root").with_child("user"));
+    let dead_letters = system.dead_letters();
+    let stopped_fn = system.function_ref("issue444-stopped-fn", |_: &ActorRef, _: Message| {});
+    system.stop(&stopped_fn);
+    system.run_until_idle();
+
+    let collectors = DeadLetterCollectors::subscribe(&mut system);
+    system.stop(&foreign_live_sys);
+    system.stop(&foreign_dropped_sys);
+    system.stop(&user_guardian);
+    system.stop(&dead_letters);
+    system.stop(&stopped_fn);
+    system.run_until_idle();
+
+    assert!(collectors.dead_letters().is_empty());
+    assert!(collectors.suppressed().is_empty());
+    assert!(collectors.all().is_empty());
   }
 }
 

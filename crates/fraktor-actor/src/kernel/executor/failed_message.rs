@@ -17,17 +17,19 @@
 //! The message whose handling failed, kept as one record.
 
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::message::Message;
 
 /// The failed message an actor cell keeps while a failure is handled.
 ///
 /// Mirrors Pekko's `currentMessage`: the envelope whose handling failed,
-/// whose sender lifecycle hooks see as `sender()` and whose type a
-/// `PreRestartException` names. The sender and the type live in one value
-/// so neither can be written or left behind on its own.
+/// whose sender lifecycle hooks see as `sender()`, whose payload
+/// `pre_restart` receives, and whose type a `PreRestartException` names.
+/// The sender and the message live in one value so neither can be written
+/// or left behind on its own.
 #[derive(Clone)]
 pub(crate) struct FailedMessage {
   /// The sender of the failed message.
   pub(crate) sender: ActorRef,
-  /// The name of the type of the failed message.
-  pub(crate) message_type: &'static str,
+  /// The message whose handling failed.
+  pub(crate) message: Message,
 }

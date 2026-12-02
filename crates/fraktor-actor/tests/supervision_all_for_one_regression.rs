@@ -74,7 +74,13 @@ impl Actor for SupervisorActor {
     self.strategy.clone()
   }
 
-  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {}
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+  }
 }
 
 // Records in `reports` the handle its stop hook saw as `sender()`, then fails
@@ -165,7 +171,12 @@ impl Actor for CountingWorker {
     context.sender().tell(self.generation, context.self_ref());
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     self
       .restart_senders
       .lock()
@@ -541,7 +552,12 @@ struct StopsSiblingDuringRestart(Arc<Mutex<Option<ActorRef>>>);
 impl Actor for StopsSiblingDuringRestart {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     context.stop(self.0.lock().unwrap().as_ref().unwrap());
   }
 }
@@ -553,7 +569,12 @@ impl Actor for ReplyOnFailure {
     panic!("boom");
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     context.sender().tell("restarting", context.self_ref());
   }
 
@@ -707,7 +728,12 @@ impl Actor for Hooked {
     context.sender().tell("pong", context.self_ref());
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn core::any::Any + Send)) {
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
     record_hook(&self.records, context, "pre_restart");
     match self.script.pre_restart {
       | PreRestart::Record => {},

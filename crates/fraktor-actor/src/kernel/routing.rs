@@ -20,16 +20,20 @@
 
 mod broadcast;
 mod broadcast_routing_logic;
+mod random_routing_logic;
 mod round_robin_routing_logic;
 mod routed_endpoint;
 mod routee;
 mod router;
 mod routing_logic;
+mod smallest_mailbox_routing_logic;
 
 pub use broadcast::Broadcast;
 pub use broadcast_routing_logic::BroadcastRoutingLogic;
+pub use random_routing_logic::RandomRoutingLogic;
 pub use round_robin_routing_logic::RoundRobinRoutingLogic;
 pub(crate) use routed_endpoint::RoutedEndpoint;
 pub use routee::Routee;
 pub use router::Router;
 pub use routing_logic::RoutingLogic;
+pub use smallest_mailbox_routing_logic::SmallestMailboxRoutingLogic;
