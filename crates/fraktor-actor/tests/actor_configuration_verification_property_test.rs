@@ -127,9 +127,8 @@ fn verification_matches_the_table_for_every_combination() {
   }
   system.terminate();
 }
-// The head of a verified router reports a message sent to it as
-// unhandled, as the design's condition (a) for the minimal router
-// decides; routing itself is issue #269.
+// A verified Broadcast(5) router routes `"hello"` to all 5 `Props::empty()`
+// routees, each of which reports it as unhandled (#269 Stage 1).
 #[test]
 fn router_head_reports_messages_as_unhandled() {
   let mut spec = fraktor_testkit::fraktorspec::FraktorSpec::new("ActorConfigurationVerificationTable");
@@ -143,7 +142,7 @@ fn router_head_reports_messages_as_unhandled() {
   let message = "hello";
   let filter = fraktor_testkit::event_filter::EventFilter::warning()
     .with_message(&format!("unhandled message from Actor[{}]: {message}", dead_letters.path()))
-    .with_occurrences(1);
+    .with_occurrences(5);
   let from = dead_letters.clone();
   fraktor_testkit::event_filter::EventFilter::intercept(&filter, spec.system_mut(), move || {
     head.tell(message, from);

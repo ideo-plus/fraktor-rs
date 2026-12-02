@@ -46,12 +46,13 @@ const MESSAGE_CLASS_PROPERTY: &str = "pekkoMessageClass";
 
 /// The counting and suspension state of the dead letter listener.
 ///
-/// Mirrors `org.apache.pekko.event.DeadLetterListener` without the actor
-/// around it: the executor starts a function reference whose handler feeds
-/// every event the listener subscribes to into [`Self::on_event`], and
-/// publishes the `Info` the call returns, if any, to the event stream and
-/// the event sink. Keeping the state machine apart from the handler makes
-/// it testable on its own, which the property tests use.
+/// Mirrors `org.apache.pekko.event.DeadLetterListener` as the state
+/// machine of the system actor below `/system/deadLetterListener`: the
+/// actor's mailbox feeds every event it subscribes to into
+/// [`Self::on_event`] and publishes the `Info` the call returns, if any,
+/// to the event stream and the event sink. Keeping the state machine
+/// apart from the actor makes it testable on its own, which the property
+/// tests use.
 ///
 /// The listener counts `DeadLetter`, `Dropped`, and `UnhandledMessage`
 /// events. It never counts a `SuppressedDeadLetter`, and it does not count
@@ -75,10 +76,9 @@ impl DeadLetterListener {
 
   /// Returns whether the listener has stopped itself: the count reached
   /// the limit while no suspend duration was set, which is where Pekko's
-  /// listener stops its own actor. The handler reads this right after
-  /// feeding the event that stopped the machine and posts the stop
-  /// notice to the shard boundary, because the handler must not borrow
-  /// the executor; the delivery of the notice carries the stop out.
+  /// listener stops its own actor. The actor reads this right after
+  /// feeding the event that stopped the machine and calls
+  /// `context.stop(self)`, as the original does.
   pub fn is_stopped(&self) -> bool {
     self.stopped
   }
@@ -156,11 +156,11 @@ impl DeadLetterListener {
 
   fn log_line(&self, event: &AnyDeadLetter<'_>, done: &str) -> String {
     let (type_name, wrapped_in) = unwrapped(event.message());
-    let origin = if self.is_real(event.sender()) { format!(" from {}", event.sender().path()) } else { String::new() };
+    let origin = if self.is_real(event.sender()) { format!(" from {}", event.sender()) } else { String::new() };
     let body = match event {
       | AnyDeadLetter::Dropped(dropped) => {
         let destination =
-          if self.is_real(event.recipient()) { format!(" to {}", event.recipient().path()) } else { String::new() };
+          if self.is_real(event.recipient()) { format!(" to {}", event.recipient()) } else { String::new() };
         format!(
           "Message [{type_name}]{wrapped_in}{origin}{destination} was dropped. {}. [{}] dead letters encountered{done}. ",
           dropped.reason(),
@@ -169,7 +169,7 @@ impl DeadLetterListener {
       },
       | AnyDeadLetter::Unhandled(_) => {
         let destination =
-          if self.is_real(event.recipient()) { format!(" to {}", event.recipient().path()) } else { String::new() };
+          if self.is_real(event.recipient()) { format!(" to {}", event.recipient()) } else { String::new() };
         format!(
           "Message [{type_name}]{wrapped_in}{origin}{destination} was unhandled. [{}] dead letters encountered{done}. ",
           self.count
@@ -178,9 +178,9 @@ impl DeadLetterListener {
       | _ => {
         format!(
           "Message [{type_name}]{wrapped_in}{origin} to {} was not delivered. [{}] dead letters encountered{done}. If this is not an expected behavior then {} may have terminated unexpectedly. ",
-          event.recipient().path(),
+          event.recipient(),
           self.count,
-          event.recipient().path()
+          event.recipient()
         )
       },
     };
@@ -190,7 +190,7 @@ impl DeadLetterListener {
   }
 
   fn is_real(&self, reference: &ActorRef) -> bool {
-    reference != &self.dead_letters
+    reference != &self.dead_letters && !reference.is_dead_letters()
   }
 }
 

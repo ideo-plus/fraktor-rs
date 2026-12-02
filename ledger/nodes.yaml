@@ -264,6 +264,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/JUnitJupiterTestKitBuilderSpec.scala
+  name: actor-testkit-typed:JUnitJupiterTestKitBuilderSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-testkit-typed
+    class: JUnitJupiterTestKitBuilderSpec
+    test_cases_approx: 5
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-testkit-typed/src/test/java/jdocs/org/apache/pekko/actor/testkit/typed/javadsl/JunitIntegrationExampleTest.java
   name: actor-testkit-typed:JunitIntegrationExampleTest
   kind: test
@@ -394,6 +421,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/ManualTimeSpec.scala
+  name: actor-testkit-typed:ManualTimeSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-testkit-typed
+    class: ManualTimeSpec
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'log-capturing', 'manual-time']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-testkit-typed/src/test/scala/docs/org/apache/pekko/actor/testkit/typed/scaladsl/ManualTimerExampleSpec.scala
   name: actor-testkit-typed:ManualTimerExampleSpec
   kind: test
@@ -460,6 +514,33 @@ nodes:
     reason: null
   needs:
     testkit: ['actor-test-kit', 'expect-message', 'log-capturing']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-testkit-typed/src/test/scala/org/apache/pekko/actor/testkit/typed/scaladsl/ScalaTestWithActorTestKitSpec.scala
+  name: actor-testkit-typed:ScalaTestWithActorTestKitSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-testkit-typed
+    class: ScalaTestWithActorTestKitSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['actor-test-kit', 'default-timeout']
     premise_flags: []
   depends_on_impl:
     modules: []
@@ -591,6 +672,60 @@ nodes:
     reason: null
   needs:
     testkit: ['expect-no-message', 'test-probe', 'within', 'await-assert', 'fish-for-message', 'expect-message', 'receive-message', 'log-capturing']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/actor/AbstractActorPreRestartFinalSpec.scala
+  name: actor-tests:AbstractActorPreRestartFinalSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: AbstractActorPreRestartFinalSpec
+    test_cases_approx: 6
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg', 'test-probe']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/java/org/apache/pekko/actor/AbstractActorPreRestartFinalTest.java
+  name: actor-tests:AbstractActorPreRestartFinalTest
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: AbstractActorPreRestartFinalTest
+    test_cases_approx: 6
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
     premise_flags: []
   depends_on_impl:
     modules: []
@@ -744,10 +879,10 @@ nodes:
     module: actor-tests
     class: ActorLifeCycleSpec
     test_cases_approx: 7
-  status: unported
+  status: green
   triage:
     kind: pending
-    reason: 原典 :193-230 は停止のあとに Future が context から得た口を別のスレッドで使う。移植は字面の "pong" を返すだけで、その経路を確かめていない（#430）
+    reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'expect-terminated', 'event-filter']
     premise_flags: ['thread-sleep']
@@ -756,17 +891,15 @@ nodes:
     coverage: approx
   cases:
     total: 7
-    ported: 6
-    passing: 6
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_life_cycle_spec.rs
-    tests_not_counted:
-    - test: have_a_non_null_context_after_termination
-      kind: deferred
-      reason: "#430 停止後に別スレッドから context を使う経路を検証していない。"
+    tests_not_counted: []
   goal: G0d
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorMailboxSpec.scala
   name: actor-tests:ActorMailboxSpec
   kind: test
@@ -1037,15 +1170,27 @@ nodes:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_system_spec.rs
     tests_not_counted:
+    - test: runs_termination_callbacks_in_order
+      kind: deferred
+      reason: "原典215–235行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: completes_termination_after_termination_callbacks
+      kind: deferred
+      reason: "原典237–251行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: rejects_termination_callback_when_already_terminated
+      kind: deferred
+      reason: "原典266–273行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+    - test: runs_or_rejects_termination_callback_when_shutting_down
+      kind: deferred
+      reason: "原典275–289行（#480）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
     - test: shuts_down_when_user_fails
       kind: deferred
-      reason: "原典331–337行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+      reason: "原典331–337行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
     - test: allows_configuration_of_the_guardian_supervisor_strategy
       kind: deferred
-      reason: "原典353–374行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
+      reason: "原典353–374行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。"
     - test: shuts_down_when_user_escalates
       kind: deferred
-      reason: "原典376–392行。台帳設計の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。 #398 では Escalate を decider の panic で代用している。"
+      reason: "原典376–392行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。 #398 では Escalate を decider の panic で代用している。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -1745,7 +1890,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典246件を7群に分けて移植する（docs/design/issue-190-bytestring.md）。群1の43件のうち、L2280（#428）を除く42件を移した。群2〜6と、群7のうち直列化以外の26件は未移植。群7の Java 直列化7件（ByteStringSpec.scala 2461-2527行）は除外にせず数からも外さず、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）。L2280 は原典の !isReadOnly を確かめていない（#428）
+    reason: 原典246件を7群に分けて移植する（docs/design/issue-190-bytestring.md）。群1の43件を移した（L2280 の !isReadOnly は環境の違いとして整理済み、#428）。群2〜6と、群7のうち直列化以外の26件は未移植。群7の Java 直列化7件（ByteStringSpec.scala 2461-2527行）は除外にせず数からも外さず、#190 を閉じるときに後続の issue へ分ける（actor-tests:PrimitivesSerializationSpec の移植の前提）
   needs:
     testkit: []
     premise_flags: ['java-serialization']
@@ -1754,8 +1899,8 @@ nodes:
     coverage: approx
   cases:
     total: 246
-    ported: 42
-    passing: 42
+    ported: 43
+    passing: 43
     excluded: []
   rust:
     crate: fraktor-actor
@@ -1818,9 +1963,6 @@ nodes:
     - test: group1_properties::decode_string_of_an_empty_value_is_empty
       kind: auxiliary
       reason: "#190 設計 §4.3 の群1を補うプロパティテスト。"
-    - test: a_byte_string::behave_as_expected::as_byte_buffers_unsafe
-      kind: deferred
-      reason: "#428 原典2280行の !isReadOnly を検証していない。"
   goal: G0issue190
 - id: actor-tests/src/test/java/org/apache/pekko/util/ByteStringTest.java
   name: actor-tests:ByteStringTest
@@ -2110,6 +2252,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/routing/ConsistentHashSpec.scala
+  name: actor-tests:ConsistentHashSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: ConsistentHashSpec
+    test_cases_approx: 7
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/ConsistentHashingRouterSpec.scala
   name: actor-tests:ConsistentHashingRouterSpec
   kind: test
@@ -2203,6 +2372,33 @@ nodes:
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'receive-n']
     premise_flags: ['thread-sleep', 'current-time-millis']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/event/DeadLetterListenerShutdownSpec.scala
+  name: actor-tests:DeadLetterListenerShutdownSpec
+  # v2.0.0 追加（#414）。終了中の dead letter ログ 4 ケース（#271 は closed、CoordinatedShutdown 未移植）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: DeadLetterListenerShutdownSpec
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe']
+    premise_flags: []
   depends_on_impl:
     modules: []
     coverage: approx
@@ -2366,6 +2562,34 @@ nodes:
     reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg', 'expect-no-message', 'event-filter']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/dispatch/DispatchFailureReportingSpec.scala
+  name: actor-tests:DispatchFailureReportingSpec
+  # v2.0.0 追加（#414）。原典 L100 で pekko.jvm-exit-on-fatal-error = off を設定する。
+  # 一時的なずれ #393（jvm-exit-on-fatal-error に当たる公開設定が無い）が open の間は green にしない。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: DispatchFailureReportingSpec
+    test_cases_approx: 5
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'expect-msg', 'test-probe', 'await-assert']
     premise_flags: []
   depends_on_impl:
     modules: []
@@ -3062,6 +3286,33 @@ nodes:
       test: fast_frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_arithmetic
   goal: G0issue177
   verified_against: v2.0.0
+- id: actor-tests/src/test/java/org/apache/pekko/japi/FunctionLawTest.java
+  name: actor-tests:FunctionLawTest
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: FunctionLawTest
+    test_cases_approx: 5
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FunctionRefSpec.scala
   name: actor-tests:FunctionRefSpec
   kind: test
@@ -3104,6 +3355,33 @@ nodes:
       reason: "#192 で追加した FunctionRef の補助テスト。"
   goal: G0issue192
   verified_against: v2.0.0
+- id: actor-tests/src/test/scala/org/apache/pekko/dataflow/Future2Actor.scala
+  name: actor-tests:Future2Actor
+  # v1.7.1 由来（非 Spec/Test 命名）（#556）。クラス名は Future2ActorSpec（4 ケース）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: Future2Actor
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg', 'last-sender']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/GlobSpec.scala
   name: actor-tests:GlobSpec
   kind: test
@@ -3131,6 +3409,33 @@ nodes:
     test_file: crates/fraktor-actor/tests/glob_spec.rs
   goal: G0issue186
   verified_against: v2.0.0
+- id: actor-tests/src/test/scala/org/apache/pekko/util/HashCodeSpec.scala
+  name: actor-tests:HashCodeSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: HashCodeSpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/HotSwapSpec.scala
   name: actor-tests:HotSwapSpec
   kind: test
@@ -3285,6 +3590,114 @@ nodes:
     test_file: null
   goal: null
   verified_against: v2.0.0
+- id: actor-tests/src/test/scala/org/apache/pekko/io/InetSocketOptionSpec.scala
+  name: actor-tests:InetSocketOptionSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: InetSocketOptionSpec
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/dispatch/InstrumentationPointsSpec.scala
+  name: actor-tests:InstrumentationPointsSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: InstrumentationPointsSpec
+    test_cases_approx: 6
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/java/org/apache/pekko/actor/JavaAPI.java
+  name: actor-tests:JavaAPI
+  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: JavaAPI
+    test_cases_approx: 9
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['pekko-spec', 'expect-msg', 'test-probe']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/java/org/apache/pekko/japi/JavaAPITestBase.java
+  name: actor-tests:JavaAPITestBase
+  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: JavaAPITestBase
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: ['java-serialization']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/util/JavaConverterScala3InlineTest.java
   name: actor-tests:JavaConverterScala3InlineTest
   kind: test
@@ -3312,6 +3725,60 @@ nodes:
     test_file: null
   goal: null
   verified_against: v2.0.0
+- id: actor-tests/src/test/java/org/apache/pekko/util/JavaDuration.java
+  name: actor-tests:JavaDuration
+  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: JavaDuration
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/java/org/apache/pekko/actor/JavaExtension.java
+  name: actor-tests:JavaExtension
+  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: JavaExtension
+    test_cases_approx: 2
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/dispatch/JavaFutureTests.java
   name: actor-tests:JavaFutureTests
   kind: test
@@ -3417,6 +3884,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/util/LineNumbersConstantPoolSpec.scala
+  name: actor-tests:LineNumbersConstantPoolSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: LineNumbersConstantPoolSpec
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/routing/ListenerSpec.scala
   name: actor-tests:ListenerSpec
   kind: test
@@ -3477,6 +3971,33 @@ nodes:
     - test: rejects_a_null_actor_name_with_a_suitable_message
       kind: split
       reason: "原典167行の malformed names は rejects_malformed_actor_names_with_suitable_messages で計上する（#225 設計表）。"
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/event/LogSourceSpec.scala
+  name: actor-tests:LogSourceSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: LogSourceSpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/event/LoggerSpec.scala
   name: actor-tests:LoggerSpec
@@ -3563,6 +4084,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-tests/src/test/java/org/apache/pekko/actor/LoggingVariantActorsTest.java
+  name: actor-tests:LoggingVariantActorsTest
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: LoggingVariantActorsTest
+    test_cases_approx: 22
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'expect-no-message', 'test-probe', 'event-filter']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/MailboxConfigSpec.scala
   name: actor-tests:MailboxConfigSpec
   kind: test
@@ -3576,6 +4124,33 @@ nodes:
     reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-terminated', 'event-filter', 'within', 'await-cond']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/dispatch/MailboxTaskSubmissionSpec.scala
+  name: actor-tests:MailboxTaskSubmissionSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: MailboxTaskSubmissionSpec
+    test_cases_approx: 4
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'await-assert']
     premise_flags: []
   depends_on_impl:
     modules: []
@@ -4492,6 +5067,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/util/SWARUtilSpec.scala
+  name: actor-tests:SWARUtilSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: SWARUtilSpec
+    test_cases_approx: 18
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/SameThreadExecutionContextSpec.scala
   name: actor-tests:SameThreadExecutionContextSpec
   kind: test
@@ -4559,6 +5161,33 @@ nodes:
     reason: null
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'test-probe', 'test-latch']
+    premise_flags: ['thread-sleep']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/util/ScheduledClockSpec.scala
+  name: actor-tests:ScheduledClockSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: ScheduledClockSpec
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
     premise_flags: ['thread-sleep']
   depends_on_impl:
     modules: []
@@ -4743,6 +5372,33 @@ nodes:
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'default-timeout', 'expect-msg']
     premise_flags: ['random']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/java/org/apache/pekko/actor/StashJavaAPI.java
+  name: actor-tests:StashJavaAPI
+  # v1.7.1 由来（非 Spec/Test 命名）（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: StashJavaAPI
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe']
+    premise_flags: []
   depends_on_impl:
     modules: []
     coverage: approx
@@ -5103,6 +5759,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-tests/src/test/scala-jdk21-only/org/apache/pekko/dispatch/ThreadPoolVirtualThreadSpec.scala
+  name: actor-tests:ThreadPoolVirtualThreadSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: ThreadPoolVirtualThreadSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'expect-msg']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/japi/ThrowablesTest.java
   name: actor-tests:ThrowablesTest
   kind: test
@@ -5377,6 +6060,33 @@ nodes:
     test_file: crates/fraktor-actor/tests/unsynchronized_byte_array_input_stream_spec.rs
   goal: G0issue147
   verified_against: v2.0.0
+- id: actor-tests/src/test/java-jdk21-only/org/apache/pekko/actor/UntypedStashJavaAPI.java
+  name: actor-tests:UntypedStashJavaAPI
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: UntypedStashJavaAPI
+    test_cases_approx: 3
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['expect-msg', 'test-probe']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/VersionSpec.scala
   name: actor-tests:VersionSpec
   kind: test
@@ -5465,6 +6175,33 @@ nodes:
     module: actor-tests
     class: WireConfigSpec
     test_cases_approx: 7
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['extends-pekko-spec', 'pekko-spec']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-tests/src/test/scala/org/apache/pekko/serialization/WireManifestClassLoadingSpec.scala
+  name: actor-tests:WireManifestClassLoadingSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-tests
+    class: WireManifestClassLoadingSpec
+    test_cases_approx: 3
   status: unported
   triage:
     kind: pending
@@ -6169,6 +6906,33 @@ nodes:
     crate: null
     test_file: null
   goal: null
+- id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/CancelReceiveTimeoutSpec.scala
+  name: actor-typed-tests:CancelReceiveTimeoutSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-typed-tests
+    class: CancelReceiveTimeoutSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['actor-test-kit', 'test-probe', 'expect-message', 'receive-message', 'log-capturing']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/coexistence/ClassicSupervisingTypedSpec.scala
   name: actor-typed-tests:ClassicSupervisingTypedSpec
   kind: test
@@ -6794,6 +7558,33 @@ nodes:
   needs:
     testkit: ['actor-test-kit', 'expect-message', 'receive-message']
     premise_flags: ['eventually']
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-typed-tests/src/test/java/org/apache/pekko/actor/typed/javadsl/FunctionWildcardBoundsTest.java
+  name: actor-typed-tests:FunctionWildcardBoundsTest
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-typed-tests
+    class: FunctionWildcardBoundsTest
+    test_cases_approx: 6
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: ['actor-test-kit', 'test-probe', 'fish-for-message', 'expect-message', 'receive-message']
+    premise_flags: []
   depends_on_impl:
     modules: []
     coverage: approx
@@ -8106,6 +8897,33 @@ nodes:
     reason: null
   needs:
     testkit: ['actor-test-kit', 'test-probe', 'receive-message', 'behavior-test-kit', 'test-inbox', 'log-capturing']
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
+- id: actor-typed-tests/src/test/scala/org/apache/pekko/actor/typed/internal/StashBufferInstrumentationPointsSpec.scala
+  name: actor-typed-tests:StashBufferInstrumentationPointsSpec
+  # v2.0.0 追加（#556）。
+  kind: test
+  pekko:
+    module: actor-typed-tests
+    class: StashBufferInstrumentationPointsSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
     premise_flags: []
   depends_on_impl:
     modules: []
@@ -33555,6 +34373,33 @@ nodes:
     test_file: crates/fraktor-testkit/tests/explicitly_triggered_scheduler_spec.rs
   goal: G0issue119
   verified_against: v2.0.0
+- id: testkit/src/test/scala/org/apache/pekko/testkit/metrics/FileDescriptorMetricSetSpec.scala
+  name: testkit:FileDescriptorMetricSetSpec
+  # v2.0.0 追加（#414）。非 Unix では cancel する 1 ケース（関連の #338・#353 は #454 / PR #528 で closed）。
+  kind: test
+  pekko:
+    module: testkit
+    class: FileDescriptorMetricSetSpec
+    test_cases_approx: 1
+  status: unported
+  triage:
+    kind: pending
+    reason: null
+  needs:
+    testkit: []
+    premise_flags: []
+  depends_on_impl:
+    modules: []
+    coverage: approx
+  cases:
+    total: null
+    ported: null
+    passing: null
+    excluded: []
+  rust:
+    crate: null
+    test_file: null
+  goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/ImplicitSenderSpec.scala
   name: testkit:ImplicitSenderSpec
   kind: test
@@ -33752,7 +34597,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: 原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread への差し替えがなく settle を挟む（#420、実行基盤 #259）
+    reason: "原典 :38-40 は tell のすぐ次で状態を読む。移植は CallingThread の dispatcher ID を選択したうえで通常の tell を運転まで待つため settle を挟む（実行基盤 #259）"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'within', 'await-cond', 'test-fsm-ref']
     premise_flags: []
@@ -33770,7 +34615,7 @@ nodes:
     tests_not_counted:
     - test: allows_access_to_state_data
       kind: deferred
-      reason: "同期 set_state の期限省略は遷移先の既定値を使う（#375）。原典 :38-40 の tell 直後の読みには CallingThread への差し替え（#420）とその実行基盤（#259）が要る。"
+      reason: "原典 :38-40 の tell 直後の読みは、CallingThreadDispatcher の実行基盤（#259）が入るまで settle を挟む。"
   goal: G0issue181
 - id: testkit/src/test/java/org/apache/pekko/testkit/javadsl/TestKitApiTest.java
   name: testkit:TestKitApiTest

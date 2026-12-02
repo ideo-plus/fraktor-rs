@@ -21,16 +21,18 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 
 #[cfg(target_has_atomic = "64")]
-use portable_atomic::{AtomicU64, Ordering};
+use portable_atomic::AtomicU64;
+use portable_atomic::{AtomicI32, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::Endpoint;
 use crate::kernel::dispatch::Mailbox;
-use crate::kernel::executor::ActorCell;
 use crate::kernel::executor::ShardBoundary;
+use crate::kernel::executor::{ActorCell, WatchKey};
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
+use crate::kernel::routing::RoutedEndpoint;
 use crate::kernel::sync::Arc;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
@@ -71,6 +73,14 @@ impl ActorRefKind {
   }
 }
 
+/// The `uid` of a reference that names no incarnation of an actor.
+///
+/// Mirrors `ActorCell.undefinedUid` in Pekko: zero means "no incarnation"
+/// and is left out of the `Actor[path#uid]` text, so guardians, dead
+/// letters, temporary repliers and unresolved references name their path
+/// alone.
+pub(crate) const UNDEFINED_UID: i32 = 0;
+
 /// A handle that lets a caller address one actor.
 ///
 /// Mirrors `org.apache.pekko.actor.ActorRef`. It carries an identifier, a
@@ -83,6 +93,7 @@ impl ActorRefKind {
 pub struct ActorRef {
   id: u64,
   generation: u32,
+  uid: i32,
   path: Arc<ActorPath>,
   endpoint: Endpoint,
   detached: bool,
@@ -94,6 +105,7 @@ impl ActorRef {
     Self {
       id,
       generation,
+      uid: UNDEFINED_UID,
       path,
       endpoint: Endpoint::Boundary(boundary),
       detached: false,
@@ -106,8 +118,22 @@ impl ActorRef {
     Self {
       id,
       generation: 0,
+      uid: next_actor_uid(),
       path,
       endpoint: Endpoint::Mailbox(mailbox),
+      detached: false,
+      kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  /// Creates the handle of a pool router head whose messages route through `routed`.
+  pub(crate) fn for_routed(id: u64, path: Arc<ActorPath>, routed: Arc<RoutedEndpoint>) -> Self {
+    Self {
+      id,
+      generation: 0,
+      uid: next_actor_uid(),
+      path,
+      endpoint: Endpoint::Routed(routed),
       detached: false,
       kind: ActorRefKind::Unclassified,
     }
@@ -117,6 +143,26 @@ impl ActorRef {
   pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
     self
+  }
+
+  /// Returns this handle with `uid` recorded as the incarnation it names.
+  ///
+  /// Mirrors the `uid` Pekko's `ActorCell.newUid` assigns to a local actor.
+  /// A reference created through [`ActorRef::new`] starts at
+  /// [`UNDEFINED_UID`]; the executor sets a fresh one for each function
+  /// reference, and [`ActorRef::for_mailbox`] already carries one.
+  pub(crate) fn with_uid(mut self, uid: i32) -> Self {
+    self.uid = uid;
+    self
+  }
+
+  /// Returns whether this handle names a dead letter reference.
+  ///
+  /// Mirrors `isInstanceOf[DeadLetterActorRef]` in Pekko's
+  /// `DeadLetterListener.isReal`: a dead letter reference of any system is
+  /// not a real sender or recipient, not just the listener's own.
+  pub(crate) fn is_dead_letters(&self) -> bool {
+    self.kind == ActorRefKind::DeadLetters
   }
 
   /// Returns the log class the unhandled-message forwarder publishes
@@ -136,6 +182,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.is_closed(),
       | Endpoint::Boundary(_) => false,
+      | Endpoint::Routed(routed) => routed.head_mailbox().is_closed(),
     }
   }
 
@@ -201,6 +248,37 @@ impl ActorRef {
         }
       },
       | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
+    }
+  }
+
+  /// Sends a system message to this actor's mailbox when it has one (Pekko's
+  /// `InternalActorRef.sendSystemMessage`).
+  ///
+  /// Returns `Ok(true)` when the message was enqueued into an open mailbox,
+  /// `Ok(false)` when the mailbox was already closed and its refused system
+  /// route handled the message on the sender's thread, and `Err(message)` when
+  /// this handle targets a boundary without a mailbox.
+  pub(crate) fn send_system_message(
+    &self,
+    message: crate::kernel::dispatch::SystemMessage,
+  ) -> Result<bool, crate::kernel::dispatch::SystemMessage> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => match Mailbox::system_send(mailbox, message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          mailbox.route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
+      | Endpoint::Routed(routed) => match Mailbox::system_send(routed.head_mailbox(), message) {
+        | Ok(()) => Ok(true),
+        | Err(refused) => {
+          routed.head_mailbox().route_refused_system(refused, self.clone());
+          Ok(false)
+        },
+      },
+      | Endpoint::Boundary(_) => Err(message),
     }
   }
 
@@ -208,7 +286,7 @@ impl ActorRef {
   /// mailbox.
   pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {
     match &self.endpoint {
-      | Endpoint::Mailbox(_) => None,
+      | Endpoint::Mailbox(_) | Endpoint::Routed(_) => None,
       | Endpoint::Boundary(boundary) => Some(boundary),
     }
   }
@@ -222,6 +300,30 @@ impl ActorRef {
   /// generation.
   pub(crate) fn key(&self) -> (u64, u32) {
     (self.id, self.generation)
+  }
+
+  /// Returns the key of this actor as a watch target: its identity and the
+  /// address of the place its messages go.
+  ///
+  /// The identity keeps the same watched actor recognisable across clones,
+  /// and the endpoint address keeps a detached no-op reference with the same
+  /// identifier and generation distinct from the actor it collides with.
+  pub(crate) fn watch_key(&self) -> WatchKey {
+    let endpoint = match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
+      | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => Arc::as_ptr(routed) as usize,
+    };
+    WatchKey::new(self.id, self.generation, endpoint)
+  }
+
+  /// Returns the mailbox this handle posts to, when it has a cell.
+  pub(crate) fn mailbox_endpoint(&self) -> Option<&Arc<Mailbox<ActorCell>>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Some(mailbox),
+      | Endpoint::Routed(routed) => Some(routed.head_mailbox()),
+      | Endpoint::Boundary(_) => None,
+    }
   }
 
   pub(crate) fn is_detached(&self) -> bool {
@@ -243,6 +345,7 @@ impl ActorRef {
     Self {
       id: self.id,
       generation: self.generation,
+      uid: self.uid,
       path: Arc::clone(&self.path),
       endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
       detached: true,
@@ -263,6 +366,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().map_or(0, |executor| executor.key()),
     }
   }
 }
@@ -292,6 +396,28 @@ pub(crate) fn next_actor_id() -> u64 {
   }
 }
 
+/// The counter the fresh incarnations take their `uid` from.
+///
+/// Mirrors `ActorCell.newUid`: a signed 32-bit number that starts away from
+/// zero and wraps through the whole range. [`UNDEFINED_UID`] is skipped, so
+/// a returned `uid` always names an incarnation. `portable-atomic` serves
+/// both the 32-bit atomic and its critical-section fallback on `no_std`
+/// targets such as `thumbv7em-none-eabihf`.
+static NEXT_UID: AtomicI32 = AtomicI32::new(1);
+
+/// Returns the `uid` the next fresh incarnation carries.
+///
+/// The add wraps in two's complement, as Pekko's `Int` arithmetic does, and
+/// a wrapped `0` is skipped and numbered again.
+pub(crate) fn next_actor_uid() -> i32 {
+  loop {
+    let uid = NEXT_UID.fetch_add(1, Ordering::Relaxed);
+    if uid != UNDEFINED_UID {
+      return uid;
+    }
+  }
+}
+
 /// Creates one handle with a fresh identifier and generation zero.
 pub(crate) fn next_actor_ref(path: ActorPath, boundary: Arc<dyn ShardBoundary>) -> ActorRef {
   ActorRef::new(next_actor_id(), 0, Arc::new(path), boundary)
@@ -305,6 +431,7 @@ impl Clone for ActorRef {
     Self {
       id: self.id,
       generation: self.generation,
+      uid: self.uid,
       path: Arc::clone(&self.path),
       endpoint: self.endpoint.clone(),
       detached: self.detached,
@@ -331,5 +458,19 @@ impl Hash for ActorRef {
 impl fmt::Debug for ActorRef {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(formatter, "ActorRef({}, generation {})", self.id, self.generation)
+  }
+}
+
+/// Mirrors `org.apache.pekko.actor.ActorRef.toString`, which writes the path
+/// and adds `#<uid>` only when the reference names an incarnation. A `uid`
+/// of [`UNDEFINED_UID`] names none, so guardians, dead letters, temporary
+/// repliers and unresolved references render as `Actor[<path>]`.
+impl fmt::Display for ActorRef {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if self.uid == UNDEFINED_UID {
+      write!(formatter, "Actor[{}]", self.path)
+    } else {
+      write!(formatter, "Actor[{}#{}]", self.path, self.uid)
+    }
   }
 }

@@ -1,10 +1,35 @@
 //! Failures observed when waiting for an ask.
 
+use alloc::sync::Arc;
+use core::error::Error;
+use core::fmt;
+
 /// Distinguishes an ask's own deadline from the limit of one wait.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum AskError {
   /// The ask expired without a reply and its result is final.
   AskTimedOut,
   /// This wait expired. The ask retains its own result.
   WaitTimedOut,
+  /// The recipient replied with a failed [`Status`](crate::kernel::actor::Status).
+  Failed(Arc<dyn Error + Send + Sync>),
+}
+
+impl fmt::Display for AskError {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      | Self::AskTimedOut => formatter.write_str("ask deadline expired"),
+      | Self::WaitTimedOut => formatter.write_str("ask wait limit expired"),
+      | Self::Failed(cause) => fmt::Display::fmt(cause, formatter),
+    }
+  }
+}
+
+impl Error for AskError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    match self {
+      | Self::Failed(cause) => Some(cause.as_ref()),
+      | Self::AskTimedOut | Self::WaitTimedOut => None,
+    }
+  }
 }

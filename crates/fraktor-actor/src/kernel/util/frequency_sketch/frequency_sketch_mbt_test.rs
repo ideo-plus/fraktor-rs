@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Model-based tests that replay `docs/design/specs/frequency_sketch_test.qnt`
+//! (`main = "narrow"` and `main = "wide"`) traces against
+//! [`CounterMatrix`](super::super::counter_matrix::CounterMatrix) via `quint-connect`.
+
+use alloc::collections::BTreeMap;
+
+use quint_connect::{Driver, Result, State, Step};
+use serde::Deserialize;
+
+use super::super::super::{
+  counter_bits::CounterBits, counter_matrix::CounterMatrix, reset_size::ResetSize, sketch_depth::SketchDepth,
+  sketch_width::SketchWidth, FrequencySketch, FrequencySketchHasher, FrequencySketchSettings, StringHasher,
+};
+use crate::kernel::tests::{pick_i64, pick_value, run_mbt};
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct NarrowState {
+  #[serde(rename = "narrow::frequency_sketch::counters")]
+  counters: Vec<Vec<i64>>,
+  #[serde(rename = "narrow::frequency_sketch::rowSizes")]
+  row_sizes: Vec<i64>,
+  #[serde(rename = "narrow::frequency_sketch::updatedSize")]
+  updated_size: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct WideState {
+  #[serde(rename = "wide::frequency_sketch::counters")]
+  counters: Vec<Vec<i64>>,
+  #[serde(rename = "wide::frequency_sketch::rowSizes")]
+  row_sizes: Vec<i64>,
+  #[serde(rename = "wide::frequency_sketch::updatedSize")]
+  updated_size: i64,
+}
+
+#[derive(Clone, Copy)]
+struct MatrixShape {
+  depth: i32,
+  width: i32,
+  counter_bits: i32,
+  reset_size: i32,
+  cells: usize,
+}
+
+impl MatrixShape {
+  const NARROW: Self = Self { depth: 2, width: 4, counter_bits: 2, reset_size: 10, cells: 32 };
+  const WIDE: Self = Self { depth: 3, width: 32, counter_bits: 8, reset_size: 12, cells: 32 };
+
+  fn build_matrix(self) -> CounterMatrix {
+    CounterMatrix::new(
+      SketchDepth::parse(self.depth).expect("valid depth"),
+      SketchWidth::of(self.width, 1).expect("valid width"),
+      CounterBits::parse(self.counter_bits).expect("valid counter bits"),
+      ResetSize::of(self.reset_size, 1.0),
+    )
+  }
+}
+
+struct CounterMatrixCore {
+  shape: MatrixShape,
+  matrix: CounterMatrix,
+  place: BTreeMap<(i64, i64), i64>,
+}
+
+impl CounterMatrixCore {
+  fn new(shape: MatrixShape) -> Self {
+    Self { shape, matrix: shape.build_matrix(), place: BTreeMap::new() }
+  }
+
+  fn apply_step(&mut self, step: &Step) -> Result {
+    match step.action_taken.as_str() {
+      | "init" => {
+        let place: BTreeMap<(i64, i64), i64> = pick_value(step, "p")?;
+        self.matrix = self.shape.build_matrix();
+        self.place = place;
+        Ok(())
+      },
+      | "step" => {
+        let v = pick_i64(step, "v")?;
+        let mut updated = false;
+        for r in 0..self.matrix.depth() {
+          let pos = *self
+            .place
+            .get(&(v, r as i64))
+            .ok_or_else(|| std::io::Error::other(format!("missing placement for ({v}, {r})")))?;
+          if self.matrix.increment(r, pos as i32) {
+            updated = true;
+          }
+        }
+        if updated {
+          self.matrix.record_update();
+        }
+        Ok(())
+      },
+      | other => Err(std::io::Error::other(format!("unexpected frequency_sketch action `{other}`")).into()),
+    }
+  }
+
+  fn snapshot(&self) -> (Vec<Vec<i64>>, Vec<i64>, i64) {
+    let mut counters = Vec::with_capacity(self.matrix.depth());
+    let mut row_sizes = Vec::with_capacity(self.matrix.depth());
+    for r in 0..self.matrix.depth() {
+      let mut row = Vec::with_capacity(self.shape.cells);
+      let mut sum = 0_i64;
+      for pos in 0..self.shape.cells {
+        let c = i64::from(self.matrix.counter(r, pos as i32));
+        sum += c;
+        row.push(c);
+      }
+      counters.push(row);
+      row_sizes.push(sum);
+    }
+    (counters, row_sizes, i64::from(self.matrix.size()))
+  }
+}
+
+/// Exercises `FrequencySketch::frequency` directly on a sketch with unequal row
+/// counters (e.g. `[2, 1]`) and verifies it returns the smallest counter across rows.
+fn assert_frequency_sketch_returns_smallest_counter() {
+  let mut sketch: FrequencySketch<str> = FrequencySketch::new(
+    4,
+    FrequencySketchSettings { depth: 2, width_multiplier: 1, counter_bits: 2, reset_multiplier: 10.0 },
+  )
+  .expect("valid narrow FrequencySketch settings");
+  let keys = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  let mut observed_unequal_rows = false;
+  for k in keys {
+    sketch.increment(k);
+    for probe in keys {
+      let hash = StringHasher::default().hash(probe);
+      let rehash = FrequencySketch::<str>::rehash(hash);
+      let row_counters: Vec<i32> = (0..sketch.counters.depth())
+        .map(|row| sketch.counters.counter(row, FrequencySketch::<str>::row_hash(hash, rehash, row)))
+        .collect();
+      if row_counters.iter().min() != row_counters.iter().max() {
+        observed_unequal_rows = true;
+      }
+      let est = sketch.frequency(probe);
+      assert!(
+        row_counters.iter().all(|&c| est <= c) && row_counters.contains(&est),
+        "FrequencySketch::frequency({probe})={est} must equal the minimum of row counters {row_counters:?}"
+      );
+    }
+  }
+  assert!(observed_unequal_rows, "expected at least one key with unequal row counters across narrow rows");
+}
+
+struct NarrowDriver(CounterMatrixCore);
+
+impl Default for NarrowDriver {
+  fn default() -> Self {
+    Self(CounterMatrixCore::new(MatrixShape::NARROW))
+  }
+}
+
+impl State<NarrowDriver> for NarrowState {
+  fn from_driver(driver: &NarrowDriver) -> Result<Self> {
+    let (counters, row_sizes, updated_size) = driver.0.snapshot();
+    Ok(Self { counters, row_sizes, updated_size })
+  }
+}
+
+impl Driver for NarrowDriver {
+  type State = NarrowState;
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.0.apply_step(step)
+  }
+}
+
+struct WideDriver(CounterMatrixCore);
+
+impl Default for WideDriver {
+  fn default() -> Self {
+    Self(CounterMatrixCore::new(MatrixShape::WIDE))
+  }
+}
+
+impl State<WideDriver> for WideState {
+  fn from_driver(driver: &WideDriver) -> Result<Self> {
+    let (counters, row_sizes, updated_size) = driver.0.snapshot();
+    Ok(Self { counters, row_sizes, updated_size })
+  }
+}
+
+impl Driver for WideDriver {
+  type State = WideState;
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.0.apply_step(step)
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn frequency_sketch_narrow_mbt() {
+  assert_frequency_sketch_returns_smallest_counter();
+  run_mbt(
+    "frequency_sketch_narrow_mbt",
+    "../../docs/design/specs/frequency_sketch_test.qnt",
+    Some("narrow"),
+    "0x2a01",
+    40,
+    25,
+    NarrowDriver::default(),
+  );
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn frequency_sketch_wide_mbt() {
+  run_mbt(
+    "frequency_sketch_wide_mbt",
+    "../../docs/design/specs/frequency_sketch_test.qnt",
+    Some("wide"),
+    "0x2a02",
+    40,
+    25,
+    WideDriver::default(),
+  );
+}

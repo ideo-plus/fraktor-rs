@@ -161,6 +161,17 @@ impl Props {
     self.router.as_ref()
   }
 
+  /// Returns a copy of this recipe with any router configuration removed, for
+  /// spawning individual routees under a router head.
+  pub(crate) fn without_router(&self) -> Self {
+    Self {
+      factory: Arc::clone(&self.factory),
+      dispatcher: self.dispatcher.clone(),
+      mailbox: self.mailbox.clone(),
+      router: None,
+    }
+  }
+
   pub(crate) fn create_actor(&self) -> Box<dyn Actor> {
     (self.factory)()
   }

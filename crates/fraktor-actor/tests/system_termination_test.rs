@@ -29,14 +29,19 @@
 // #441 (PR #472). The tests that watch a guardian need that change.
 
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, FunctionRef, Props, Terminated};
+use fraktor_actor::kernel::actor::Logging::{Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, DeadLetter, FunctionRef, Kill, PoisonPill, Props, RegisterTerminationHook, Terminated,
+  TerminationHook, TerminationHookDone, UnhandledMessage,
+};
 use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
+use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 
@@ -432,7 +437,7 @@ fn function_ref_created_in_post_stop_ends_with_its_parent_on_terminate() {
 /// to handle its stop.
 fn poison_user_guardian(system: &mut ActorSystem, child: &ActorRef) {
   let user = system.dead_letters().path().parent().with_child("user");
-  system.actor_selection(&user).tell("PoisonPill", system.dead_letters());
+  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
   assert!(system.run_one(), "the guardian takes the PoisonPill");
   assert!(!system.is_actor_terminated(child), "the last child still runs");
 }
@@ -726,4 +731,974 @@ fn deferred_reply_is_sent_once_on_individual_stop() {
   system.terminate();
   drop(system);
   assert_eq!(log.entries(), HOOKS_THEN_REPLY);
+}
+
+#[derive(Clone)]
+enum HookMode {
+  WaitForRelease,
+  StopSelf,
+  AsyncFlush(ActorRef),
+}
+
+struct HookActor {
+  name: &'static str,
+  system_guardian: ActorRef,
+  register_times: usize,
+  mode: HookMode,
+  log: Log,
+  hook_count: Arc<AtomicUsize>,
+  sender_was_system_guardian: Arc<AtomicBool>,
+}
+
+impl Actor for HookActor {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    for _ in 0..self.register_times {
+      context.tell(&self.system_guardian, RegisterTerminationHook);
+    }
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<TerminationHook>() {
+      self.hook_count.fetch_add(1, Ordering::SeqCst);
+      if context.sender() == self.system_guardian {
+        self.sender_was_system_guardian.store(true, Ordering::SeqCst);
+      }
+      match &self.mode {
+        | HookMode::WaitForRelease => {
+          self.log.push(format!("hook:received:{}", self.name));
+        },
+        | HookMode::StopSelf => {
+          self.log.push(format!("hook:stopping:{}", self.name));
+          let self_ref = context.self_ref();
+          context.stop(&self_ref);
+        },
+        | HookMode::AsyncFlush(store) => {
+          self.log.push("hook:start");
+          context.tell(store, "flush");
+        },
+      }
+      return;
+    }
+    if message == "flushed" || message == "flush_done" || message == "release" {
+      self.log.push("hook:done");
+      context.tell(&self.system_guardian, TerminationHookDone);
+      return;
+    }
+    if message == "register_now" {
+      context.tell(&self.system_guardian, RegisterTerminationHook);
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push(format!("post_stop:{}", self.name));
+  }
+}
+
+struct StoreActor {
+  log: Log,
+}
+
+impl Actor for StoreActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message == "flush" {
+      self.log.push("store:flushed");
+      let sender = context.sender();
+      context.tell(&sender, "flushed");
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push("post_stop:store");
+  }
+}
+
+struct RecordingLogger {
+  log: Log,
+}
+
+impl Actor for RecordingLogger {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<InitializeLogger>() {
+      let sender = context.sender();
+      context.tell(&sender, LoggerInitialized);
+      return;
+    }
+    if let Some(info) = message.downcast_ref::<Info>() {
+      self.log.push(format!("log:{}", info.message()));
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push("post_stop:logger");
+  }
+}
+
+fn system_guardian(system: &ActorSystem) -> ActorRef {
+  let root = system.dead_letters().path().parent();
+  system.resolve_actor_ref(&root.with_child("system"))
+}
+
+fn spawn_below_with_props(system: &ActorSystem, parent: &ActorRef, name: &'static str, props: Props) -> ActorRef {
+  system
+    .downgrade()
+    .try_spawn_child(parent, props, Some(name), SupervisorStrategy::default_strategy())
+    .expect("a live parent takes a child")
+}
+
+struct HookHandle {
+  actor: ActorRef,
+  hook_count: Arc<AtomicUsize>,
+  sender_was_system_guardian: Arc<AtomicBool>,
+}
+
+fn spawn_hook(
+  system: &ActorSystem,
+  parent: &ActorRef,
+  name: &'static str,
+  register_times: usize,
+  mode: HookMode,
+  log: &Log,
+) -> HookHandle {
+  let sg = system_guardian(system);
+  let hook_count = Arc::new(AtomicUsize::new(0));
+  let sender_was_system_guardian = Arc::new(AtomicBool::new(false));
+  let props = Props::new({
+    let log = log.clone();
+    let hook_count = hook_count.clone();
+    let sender_was_system_guardian = sender_was_system_guardian.clone();
+    move || HookActor {
+      name,
+      system_guardian: sg.clone(),
+      register_times,
+      mode: mode.clone(),
+      log: log.clone(),
+      hook_count: hook_count.clone(),
+      sender_was_system_guardian: sender_was_system_guardian.clone(),
+    }
+  });
+  let actor = spawn_below_with_props(system, parent, name, props);
+  HookHandle { actor, hook_count, sender_was_system_guardian }
+}
+
+#[test]
+fn system_guardian_waits_for_termination_hook_done_before_stopping_system_branch() {
+  let log = Log::default();
+  let mut system = new_system("HookWaitsForDone");
+  let worker = start(&mut system, "worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+  let _outside = watch_guardians_from_outside(&mut system, &log);
+  system.run_until_idle();
+
+  poison_user_guardian(&mut system, &worker);
+  system.run_until_idle();
+
+  assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
+  assert!(hook.sender_was_system_guardian.load(Ordering::SeqCst));
+  assert!(!system.is_actor_terminated(&hook.actor));
+  assert!(!system.is_terminated());
+  assert_eq!(log.entries(), ["post_stop:worker", "terminated:user", "hook:received:hook"]);
+
+  hook.actor.tell("flush_done", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert_eq!(
+    log.entries(),
+    [
+      "post_stop:worker",
+      "terminated:user",
+      "hook:received:hook",
+      "hook:done",
+      "post_stop:hook",
+      "terminated:system",
+      "terminated:root",
+    ]
+  );
+}
+
+#[test]
+fn system_guardian_async_flush_hook_completes_during_terminate() {
+  let log = Log::default();
+  let mut system = new_system("HookAsyncFlush");
+  start(&mut system, "user_worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  let store = spawn_below_with_props(
+    &system,
+    &holder,
+    "store",
+    Props::new({
+      let log = log.clone();
+      move || StoreActor { log: log.clone() }
+    }),
+  );
+  let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::AsyncFlush(store), &log);
+  let _outside = watch_guardians_from_outside(&mut system, &log);
+  system.run_until_idle();
+
+  system.terminate();
+
+  assert!(system.is_terminated());
+  let entries = log.entries();
+  assert_eq!(&entries[..5], ["post_stop:user_worker", "terminated:user", "hook:start", "store:flushed", "hook:done"]);
+  assert_eq!(&entries[7..], ["terminated:system", "terminated:root"]);
+  assert!(
+    entries[5..7] == ["post_stop:hook", "post_stop:store"] || entries[5..7] == ["post_stop:store", "post_stop:hook"],
+    "both system actors stop after hook:done and before terminated:system: {entries:?}"
+  );
+}
+
+#[test]
+fn system_guardian_proceeds_when_registered_hook_terminates_without_done() {
+  let log = Log::default();
+  let mut system = new_system("HookStopsSelf");
+  let worker = start(&mut system, "worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  let hook1 = spawn_hook(&system, &holder, "hook1", 1, HookMode::WaitForRelease, &log);
+  let hook2 = spawn_hook(&system, &holder, "hook2", 1, HookMode::StopSelf, &log);
+  let _outside = watch_guardians_from_outside(&mut system, &log);
+  system.run_until_idle();
+
+  poison_user_guardian(&mut system, &worker);
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&hook2.actor));
+  assert!(!system.is_actor_terminated(&hook1.actor));
+  assert!(!system.is_terminated());
+  let mid = log.entries();
+  assert!(mid.iter().any(|entry| entry == "post_stop:hook2"), "hook2 stopped itself: {mid:?}");
+  assert!(!mid.iter().any(|entry| entry == "terminated:system"), "system guardian still waits for hook1: {mid:?}");
+
+  hook1.actor.tell("release", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  let final_entries = log.entries();
+  let hook1_stop = final_entries.iter().position(|entry| entry == "post_stop:hook1").expect("hook1 stopped");
+  let system_term = final_entries.iter().position(|entry| entry == "terminated:system").expect("system terminated");
+  let root_term = final_entries.iter().position(|entry| entry == "terminated:root").expect("root terminated");
+  assert!(hook1_stop < system_term && system_term < root_term, "unexpected order: {final_entries:?}");
+}
+
+#[test]
+fn hook_terminated_before_user_shutdown_is_removed_and_not_awaited() {
+  let log = Log::default();
+  let mut system = new_system("HookDiedEarly");
+  let holder = system_function_ref(&mut system, &log);
+  let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+  let dead_hook_notifications = Arc::new(AtomicUsize::new(0));
+  let mut outside = new_system("Outside");
+  let dead_letter_listener = outside.function_ref("dead_letters", {
+    let hook_ref = hook.actor.clone();
+    let dead_hook_notifications = dead_hook_notifications.clone();
+    move |_: &ActorRef, message: Message| {
+      if let Some(dead_letter) = message.downcast_ref::<DeadLetter>() {
+        if *dead_letter.recipient() == hook_ref && dead_letter.message().is::<TerminationHook>() {
+          dead_hook_notifications.fetch_add(1, Ordering::SeqCst);
+        }
+      }
+    }
+  });
+  system
+    .event_stream()
+    .subscribe(Some(dead_letter_listener), EventClass::of::<DeadLetter>())
+    .expect("dead letter subscription succeeds");
+  system.run_until_idle();
+
+  system.stop(&hook.actor);
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&hook.actor));
+
+  system.terminate();
+
+  assert!(system.is_terminated());
+  assert_eq!(hook.hook_count.load(Ordering::SeqCst), 0);
+  assert_eq!(dead_hook_notifications.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn duplicate_hook_registration_notifies_once_and_needs_one_done() {
+  let log = Log::default();
+  let mut system = new_system("HookDuplicate");
+  let worker = start(&mut system, "worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  let hook = spawn_hook(&system, &holder, "hook", 2, HookMode::WaitForRelease, &log);
+  system.run_until_idle();
+
+  poison_user_guardian(&mut system, &worker);
+  system.run_until_idle();
+
+  assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
+  assert!(!system.is_terminated());
+
+  hook.actor.tell("flush_done", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn register_from_dead_letters_and_late_register_during_terminating_are_unhandled() {
+  let log = Log::default();
+  let mut system = new_system("HookUnhandled");
+  let sg = system_guardian(&system);
+  let worker = start(&mut system, "worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+  let late_hook = spawn_hook(&system, &holder, "late_hook", 0, HookMode::WaitForRelease, &log);
+  let unhandled = Arc::new(Mutex::new(Vec::<(ActorRef, ActorRef)>::new()));
+  let mut outside = new_system("Outside");
+  let unhandled_listener = outside.function_ref("unhandled", {
+    let unhandled = unhandled.clone();
+    move |_: &ActorRef, message: Message| {
+      if let Some(event) = message.downcast_ref::<UnhandledMessage>() {
+        if event.message().is::<RegisterTerminationHook>() {
+          unhandled.lock().expect("unhandled log").push((event.sender().clone(), event.recipient().clone()));
+        }
+      }
+    }
+  });
+  system
+    .event_stream()
+    .subscribe(Some(unhandled_listener), EventClass::of::<UnhandledMessage>())
+    .expect("unhandled subscription succeeds");
+  system.run_until_idle();
+
+  sg.tell(RegisterTerminationHook, system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(unhandled.lock().expect("unhandled log").as_slice(), &[(system.dead_letters(), sg.clone())]);
+
+  poison_user_guardian(&mut system, &worker);
+  system.run_until_idle();
+  assert!(!system.is_terminated());
+
+  late_hook.actor.tell("register_now", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(late_hook.hook_count.load(Ordering::SeqCst), 0);
+  assert_eq!(
+    unhandled.lock().expect("unhandled log").as_slice(),
+    &[(system.dead_letters(), sg.clone()), (late_hook.actor.clone(), sg)]
+  );
+
+  hook.actor.tell("flush_done", system.dead_letters());
+  system.run_until_idle();
+  assert!(system.is_terminated());
+}
+
+#[test]
+fn default_loggers_are_stopped_after_all_termination_hooks_done() {
+  let log = Log::default();
+  let mut system = new_system("HookDefaultLoggers");
+  let worker = start(&mut system, "worker", &[], &log);
+  let holder = system_function_ref(&mut system, &log);
+  let logger = spawn_below_with_props(
+    &system,
+    &holder,
+    "logger",
+    Props::new({
+      let log = log.clone();
+      move || RecordingLogger { log: log.clone() }
+    }),
+  );
+  let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+  let _outside = watch_guardians_from_outside(&mut system, &log);
+  system.event_stream().start_default_loggers(core::slice::from_ref(&logger), LogLevel::Info);
+  system.run_until_idle();
+
+  poison_user_guardian(&mut system, &worker);
+  system.run_until_idle();
+
+  assert!(!system.is_actor_terminated(&logger));
+  assert!(!system.is_terminated());
+  system.event_stream().publish(Info::new("test".to_string(), 0, "during-hook"));
+  system.run_until_idle();
+  assert!(log.entries().iter().any(|entry| entry == "log:during-hook"));
+
+  hook.actor.tell("flush_done", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated());
+  assert!(system.is_actor_terminated(&logger));
+  let entries = log.entries();
+  let hook_done = entries.iter().position(|entry| entry == "hook:done").expect("hook finished");
+  let logger_stop = entries.iter().position(|entry| entry == "post_stop:logger").expect("logger stopped");
+  let system_term = entries.iter().position(|entry| entry == "terminated:system").expect("system terminated");
+  let root_term = entries.iter().position(|entry| entry == "terminated:root").expect("root terminated");
+  assert!(
+    hook_done < logger_stop && logger_stop < system_term && system_term < root_term,
+    "default logger must stop after hooks complete and before system guardian terminates: {entries:?}"
+  );
+
+  system.event_stream().publish(Info::new("test".to_string(), 0, "after-stop"));
+  system.run_until_idle();
+  assert!(!log.entries().iter().any(|entry| entry == "log:after-stop"));
+}
+
+#[test]
+fn terminate_remains_terminating_while_hook_is_pending_and_completes_on_done_or_drop() {
+  {
+    let log = Log::default();
+    let mut system = new_system("PendingHookDone");
+    let holder = system_function_ref(&mut system, &log);
+    let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+    let _outside = watch_guardians_from_outside(&mut system, &log);
+    system.run_until_idle();
+
+    system.terminate();
+
+    assert!(!system.is_terminated());
+    assert!(!system.is_actor_terminated(&hook.actor));
+    assert_eq!(hook.hook_count.load(Ordering::SeqCst), 1);
+    assert!(!log.entries().iter().any(|entry| entry == "terminated:system"));
+
+    hook.actor.tell("flush_done", system.dead_letters());
+    system.run_until_idle();
+
+    assert!(system.is_terminated());
+    assert_eq!(
+      log.entries(),
+      ["terminated:user", "hook:received:hook", "hook:done", "post_stop:hook", "terminated:system", "terminated:root"]
+    );
+  }
+
+  {
+    let log = Log::default();
+    let mut system = new_system("PendingHookTerminated");
+    let holder = system_function_ref(&mut system, &log);
+    let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+    let _outside = watch_guardians_from_outside(&mut system, &log);
+    system.run_until_idle();
+
+    system.terminate();
+
+    assert!(!system.is_terminated());
+    assert!(!system.is_actor_terminated(&hook.actor));
+    assert!(!log.entries().iter().any(|entry| entry == "terminated:system"));
+
+    system.stop(&hook.actor);
+    system.run_until_idle();
+
+    assert!(system.is_terminated());
+    assert_eq!(
+      log.entries(),
+      ["terminated:user", "hook:received:hook", "post_stop:hook", "terminated:system", "terminated:root"]
+    );
+  }
+
+  {
+    let log = Log::default();
+    let mut system = new_system("PendingHookDrop");
+    let holder = system_function_ref(&mut system, &log);
+    let hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+    system.run_until_idle();
+
+    system.terminate();
+
+    assert!(!system.is_terminated());
+    assert!(!system.is_actor_terminated(&hook.actor));
+    drop(system);
+  }
+}
+
+#[test]
+fn down_system_guardian_does_not_hang_termination_hook_wait() {
+  for (name, action) in [("Kill", "kill"), ("PoisonPill", "poison"), ("Stop", "stop")] {
+    let log = Log::default();
+    let mut system = new_system(&format!("SystemDownActive{name}"));
+    let holder = system_function_ref(&mut system, &log);
+    let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+    system.run_until_idle();
+
+    let guardian = system_guardian(&system);
+    match action {
+      | "kill" => guardian.tell(Kill, system.dead_letters()),
+      | "poison" => guardian.tell(PoisonPill, system.dead_letters()),
+      | "stop" => system.stop(&guardian),
+      | _ => unreachable!(),
+    }
+    system.run_until_idle();
+
+    assert!(system.is_terminated(), "{name} on active /system must terminate without hanging on hooks");
+  }
+
+  for (name, action) in [("Kill", "kill"), ("PoisonPill", "poison"), ("Stop", "stop")] {
+    let log = Log::default();
+    let mut system = new_system(&format!("SystemDownTerminating{name}"));
+    let holder = system_function_ref(&mut system, &log);
+    let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
+    system.run_until_idle();
+
+    system.terminate();
+    assert!(!system.is_terminated(), "pending hook keeps system in terminating phase before {name}");
+
+    let guardian = system_guardian(&system);
+    match action {
+      | "kill" => guardian.tell(Kill, system.dead_letters()),
+      | "poison" => guardian.tell(PoisonPill, system.dead_letters()),
+      | "stop" => system.stop(&guardian),
+      | _ => unreachable!(),
+    }
+    system.run_until_idle();
+
+    assert!(system.is_terminated(), "{name} on terminating /system must finish without hanging on hooks");
+  }
+}
+
+#[test]
+fn register_termination_hook_from_terminated_sender_is_ignored_without_hanging() {
+  let log = Log::default();
+  let mut system = new_system("TerminatedHookSender");
+  let unhandled_count = Arc::new(AtomicUsize::new(0));
+  let unhandled_counter = Arc::clone(&unhandled_count);
+  let listener = system.function_ref("unhandled-probe", move |_: &ActorRef, message: Message| {
+    if message.is::<UnhandledMessage>() {
+      unhandled_counter.fetch_add(1, Ordering::SeqCst);
+    }
+  });
+  system
+    .event_stream()
+    .subscribe(Some(listener), EventClass::of::<UnhandledMessage>())
+    .expect("unhandled subscription succeeds");
+
+  let stopped = start(&mut system, "stopped-hook", &[], &log);
+  system.run_until_idle();
+  system.stop(&stopped);
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&stopped));
+
+  let guardian = system_guardian(&system);
+  guardian.tell(RegisterTerminationHook, stopped);
+  system.run_until_idle();
+
+  assert_eq!(unhandled_count.load(Ordering::SeqCst), 0, "RegisterTerminationHook from a stopped actor is handled");
+
+  system.terminate();
+  assert!(system.is_terminated(), "terminated sender must not be awaited during shutdown");
+}
+
+// ============================================================================
+// Issue #480: ActorSystem::register_on_termination regression tests
+// ============================================================================
+
+/// Actor that registers a system termination callback from inside `post_stop_with_context`.
+struct RegistersInPostStop {
+  name: &'static str,
+  log: Log,
+  registration_ok: Arc<AtomicBool>,
+}
+
+impl Actor for RegistersInPostStop {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    self.log.push(format!("post_stop:{}", self.name));
+    let log = self.log.clone();
+    let label = format!("cb:from_post_stop:{}", self.name);
+    let ok = context
+      .system()
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .is_ok();
+    self.registration_ok.store(ok, Ordering::SeqCst);
+  }
+}
+
+/// Actor that panics on `"boom"` so a catcher-less system records a fatal unwind.
+struct PanicsOnBoom;
+
+impl Actor for PanicsOnBoom {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"boom") {
+      panic!("fatal actor panic");
+    }
+  }
+}
+
+/// Actor that re-enters via `WeakActorSystem::receive_directly` (`lend_or_reuse`)
+/// and registers a callback before killing `/user`.
+struct ReentersLendOrReuse {
+  partner: ActorRef,
+  log: Log,
+}
+
+impl Actor for ReentersLendOrReuse {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"trigger") {
+      let weak = context.system();
+      let _outcome = weak.receive_directly(&self.partner, Message::new("ping"), context.self_ref());
+      let log = self.log.clone();
+      weak
+        .register_on_termination(move || {
+          log.push("cb:from_receive");
+        })
+        .expect("registration during active lend must succeed");
+      let user = context.dead_letters().path().parent().with_child("user");
+      let user_ref = weak.resolve_actor_ref(&user);
+      context.tell(&user_ref, Kill);
+    }
+  }
+
+  fn post_stop(&mut self) {
+    self.log.push("post_stop:driver");
+  }
+}
+
+// R5: Repeated terminate() and Drop run registered callbacks strictly once.
+#[test]
+fn register_on_termination_runs_once_across_repeated_terminate_and_drop() {
+  let count = Arc::new(AtomicUsize::new(0));
+  let mut system = new_system("CallbacksOnce");
+  let counter = Arc::clone(&count);
+  system
+    .register_on_termination(move || {
+      counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .expect("live system accepts registration");
+
+  system.terminate();
+  assert_eq!(count.load(Ordering::SeqCst), 1);
+
+  system.terminate();
+  drop(system);
+  assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+// R6: Dropping ActorSystem without calling terminate() runs callbacks in reverse order once.
+#[test]
+fn register_on_termination_runs_in_reverse_order_on_drop_without_terminate() {
+  let log = Log::default();
+  let system = new_system("CallbacksDrop");
+  for label in ["cb:1", "cb:2", "cb:3"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  drop(system);
+
+  assert_eq!(log.entries(), ["cb:3", "cb:2", "cb:1"]);
+}
+
+// R7: Automatic shutdown caused by /user failure runs callbacks once in reverse order after all post_stops.
+#[test]
+fn register_on_termination_runs_after_post_stop_when_user_guardian_fails() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksUserFail");
+  start(&mut system, "worker", &[], &log);
+  system.run_until_idle();
+
+  for label in ["cb:1", "cb:2"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  let user = system.dead_letters().path().parent().with_child("user");
+  system.actor_selection(&user).tell(Kill, system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "system must terminate after /user fails");
+  assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
+
+  system.terminate();
+  drop(system);
+  assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
+}
+
+// R8: Re-entrant registration from inside a termination callback is rejected without deadlock.
+#[test]
+fn register_on_termination_reentrant_registration_is_rejected_without_deadlock() {
+  let mut system = new_system("CallbacksReentrant");
+  let weak = system.downgrade();
+  let nested_ran = Arc::new(AtomicBool::new(false));
+  let rejected_message = Arc::new(Mutex::new(None::<String>));
+
+  let nested_ran_for_cb = Arc::clone(&nested_ran);
+  let rejected_for_cb = Arc::clone(&rejected_message);
+  system
+    .register_on_termination(move || {
+      let nested_flag = Arc::clone(&nested_ran_for_cb);
+      let result: Result<(), RejectedExecutionException> = weak.register_on_termination(move || {
+        nested_flag.store(true, Ordering::SeqCst);
+      });
+      let error = result.expect_err("re-entrant registration during callback must be rejected");
+      *rejected_for_cb.lock().expect("rejected slot") = Some(error.to_string());
+    })
+    .expect("live system accepts registration");
+
+  system.terminate();
+
+  assert_eq!(rejected_message.lock().expect("rejected slot").as_deref(), Some("ActorSystem already terminated."));
+  assert!(!nested_ran.load(Ordering::SeqCst), "nested callback must not run");
+}
+
+// R9a (D3): With FailureCatcher installed, a panic in one callback does not prevent earlier callbacks from running.
+#[test]
+fn register_on_termination_continues_remaining_callbacks_when_catcher_is_installed() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksPanicCaught");
+
+  let log1 = log.clone();
+  system
+    .register_on_termination(move || {
+      log1.push("cb:1");
+    })
+    .expect("live system accepts registration");
+
+  let log2 = log.clone();
+  system
+    .register_on_termination(move || {
+      log2.push("cb:2:panic");
+      panic!("boom");
+    })
+    .expect("live system accepts registration");
+
+  let log3 = log.clone();
+  system
+    .register_on_termination(move || {
+      log3.push("cb:3");
+    })
+    .expect("live system accepts registration");
+
+  system.terminate();
+
+  assert!(system.is_terminated(), "system must still finish terminating after caught callback panic");
+  assert_eq!(log.entries(), ["cb:3", "cb:2:panic", "cb:1"]);
+}
+
+// R9b (D3): Without a FailureCatcher, a panic in a callback propagates to the caller.
+#[test]
+fn register_on_termination_propagates_panic_without_failure_catcher() {
+  let log = Log::default();
+  let mut system = ActorSystem::without_failure_catcher("CallbacksPanicUncaught", Arc::new(ChannelBoundary::new()));
+
+  let log1 = log.clone();
+  system
+    .register_on_termination(move || {
+      log1.push("cb:1");
+    })
+    .expect("live system accepts registration");
+
+  let log2 = log.clone();
+  system
+    .register_on_termination(move || {
+      log2.push("cb:2:panic");
+      panic!("boom");
+    })
+    .expect("live system accepts registration");
+
+  let log3 = log.clone();
+  system
+    .register_on_termination(move || {
+      log3.push("cb:3");
+    })
+    .expect("live system accepts registration");
+
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+    system.terminate();
+  }));
+
+  assert!(outcome.is_err(), "panic must propagate when no FailureCatcher is installed");
+  assert_eq!(log.entries(), ["cb:3", "cb:2:panic"]);
+}
+
+// R10: System callbacks run after all actor post_stops and do not interfere with individual actor on_termination.
+#[test]
+fn register_on_termination_runs_after_all_post_stops_and_preserves_actor_on_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksAndActorTermination");
+  let weak = system.downgrade();
+
+  let log_actor_cb = log.clone();
+  weak.on_termination(move |actor| {
+    if actor.path().name() == "solo" {
+      log_actor_cb.push("actor_on_termination:solo");
+    }
+  });
+
+  let solo = start(&mut system, "solo", &[], &log);
+  start(&mut system, "survivor", &["leaf"], &log);
+  system.run_until_idle();
+
+  for label in ["cb:1", "cb:2"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  system.stop(&solo);
+  system.run_until_idle();
+  assert_eq!(log.entries(), ["post_stop:solo", "actor_on_termination:solo"]);
+
+  system.terminate();
+
+  assert_eq!(
+    log.entries(),
+    ["post_stop:solo", "actor_on_termination:solo", "post_stop:leaf", "post_stop:survivor", "cb:2", "cb:1"]
+  );
+}
+
+// D4: Registering a system termination callback during an actor's post_stop is accepted and runs in reverse order.
+#[test]
+fn register_on_termination_during_post_stop_is_accepted_and_runs_in_reverse_order() {
+  let log = Log::default();
+  let registration_ok = Arc::new(AtomicBool::new(false));
+  let mut system = new_system("CallbacksInPostStop");
+
+  let log_before = log.clone();
+  system
+    .register_on_termination(move || {
+      log_before.push("cb:before");
+    })
+    .expect("live system accepts registration");
+
+  let props = Props::new({
+    let log = log.clone();
+    let registration_ok = Arc::clone(&registration_ok);
+    move || RegistersInPostStop { name: "cleanup", log: log.clone(), registration_ok: Arc::clone(&registration_ok) }
+  });
+  system.actor_of_named(props, "cleanup").expect("free name");
+  system.run_until_idle();
+
+  system.terminate();
+
+  assert!(registration_ok.load(Ordering::SeqCst), "registration during post_stop must succeed");
+  assert_eq!(log.entries(), ["post_stop:cleanup", "cb:from_post_stop:cleanup", "cb:before"]);
+}
+
+// D1: WeakActorSystem::register_on_termination registers while live and rejects after termination.
+#[test]
+fn weak_actor_system_register_on_termination_runs_and_rejects_after_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksWeak");
+  let weak = system.downgrade();
+
+  for label in ["weak:1", "weak:2"] {
+    let log = log.clone();
+    weak
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("weak handle registers on live system");
+  }
+
+  system.terminate();
+  assert_eq!(log.entries(), ["weak:2", "weak:1"]);
+
+  let late: Result<(), RejectedExecutionException> = weak.register_on_termination(|| {});
+  let error = late.expect_err("weak handle must reject after termination");
+  assert_eq!(error.to_string(), "ActorSystem already terminated.");
+}
+
+// D5: After a fatal unwind (uncaught panic without FailureCatcher), pending callbacks are discarded and not executed.
+#[test]
+fn register_on_termination_discards_callbacks_after_fatal_unwind() {
+  let ran = Arc::new(AtomicBool::new(false));
+  let mut system = ActorSystem::without_failure_catcher("CallbacksFatalDiscard", Arc::new(ChannelBoundary::new()));
+  let panicker = system.actor_of(Props::new(|| PanicsOnBoom));
+  system.run_until_idle();
+
+  let flag = Arc::clone(&ran);
+  system
+    .register_on_termination(move || {
+      flag.store(true, Ordering::SeqCst);
+    })
+    .expect("live system accepts registration");
+
+  panicker.tell("boom", system.dead_letters());
+  let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
+    system.run_until_idle();
+  }));
+  assert!(unwound.is_err(), "uncaught actor panic must unwind");
+
+  assert!(system.is_terminated(), "next executor borrow settles fatal mark and terminates system");
+  assert!(!ran.load(Ordering::SeqCst), "fatal unwind must discard pending termination callbacks");
+
+  let late = system.register_on_termination(|| {});
+  assert_eq!(
+    late.expect_err("fatal termination must close callback registration").to_string(),
+    "ActorSystem already terminated."
+  );
+
+  system.terminate();
+  drop(system);
+  assert!(!ran.load(Ordering::SeqCst), "discarded callbacks must never run on later terminate or drop");
+}
+
+// try_lend anti-stranding: when termination completes during the try_lend continuation of run_until_idle,
+// registered callbacks must run immediately rather than being left stranded until terminate() or drop().
+#[test]
+fn register_on_termination_does_not_strand_callbacks_on_try_lend_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksTryLend");
+  let stream = EventStream::new(system.downgrade(), true);
+  let worker = start(&mut system, "worker", &[], &log);
+  stream.subscribe(Some(worker.clone()), EventClass::of::<i32>()).expect("subscribe worker");
+  stream.start_unsubscriber();
+  system.run_until_idle();
+
+  for label in ["cb:1", "cb:2"] {
+    let log = log.clone();
+    system
+      .register_on_termination(move || {
+        log.push(label);
+      })
+      .expect("live system accepts registration");
+  }
+
+  poison_user_guardian(&mut system, &worker);
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "system must be terminated after run_until_idle");
+  assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
+}
+
+// lend_or_reuse anti-stranding: when a re-entrant lend_or_reuse call occurs during an active lend that
+// terminates the system, callbacks must flush when the outermost borrow exits and not be stranded.
+#[test]
+fn register_on_termination_does_not_strand_callbacks_on_lend_or_reuse_termination() {
+  let log = Log::default();
+  let mut system = new_system("CallbacksLendOrReuse");
+  let partner = start(&mut system, "partner", &[], &log);
+  let driver = system
+    .actor_of_named(
+      Props::new({
+        let partner = partner.clone();
+        let log = log.clone();
+        move || ReentersLendOrReuse { partner: partner.clone(), log: log.clone() }
+      }),
+      "driver",
+    )
+    .expect("free name");
+  system.run_until_idle();
+
+  let log_init = log.clone();
+  system
+    .register_on_termination(move || {
+      log_init.push("cb:init");
+    })
+    .expect("live system accepts registration");
+
+  driver.tell("trigger", system.dead_letters());
+  system.run_until_idle();
+
+  assert!(system.is_terminated(), "system must be terminated after run_until_idle");
+  let entries = log.entries();
+  assert!(
+    entries.ends_with(&["cb:from_receive".to_string(), "cb:init".to_string()]),
+    "callbacks must run in reverse order before run_until_idle returns: {entries:?}"
+  );
+  assert!(entries.iter().any(|entry| entry == "post_stop:driver"));
+  assert!(entries.iter().any(|entry| entry == "post_stop:partner"));
 }

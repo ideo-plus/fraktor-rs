@@ -21,44 +21,27 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use crate::kernel::actor::fsm_timer_mark::FsmTimerMode;
+use crate::kernel::executor::FsmClockSource;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
-/// The longest delay an FSM timer or state timeout may be armed with.
+/// The longest delay an FSM timer or state timeout may be armed with
+/// under the default scheduler settings.
 ///
 /// Mirrors Pekko's `LightArrayRevolverScheduler.checkMaxDelay` at the
 /// scheduler's default tick of 10 ms: a delay whose ticks do not fit in
 /// an `Int` is rejected, so the limit is 10 ms times `i32::MAX` (about
-/// 248 days). Fraktor has no tick setting, so the limit is fixed at
-/// Pekko's default tick. Arming a timer or a state timeout with a
-/// longer delay panics when it is armed.
+/// 248 days). A [`SchedulerSettings`](crate::kernel::actor::SchedulerSettings)
+/// placed in the system's setup changes the tick and with it the limit;
+/// this constant states the limit of the default tick. Arming a timer or
+/// a state timeout with a longer delay panics when it is armed.
 pub const FSM_TIMER_MAX_DELAY: Duration = Duration::from_millis(21_474_836_470);
 
-/// Returns the panic text Pekko's `checkMaxDelay` throws for `delay`,
-/// behind `prefix`: the seconds are those of the delay rounded up to
-/// the 10 ms tick, as Pekko's `roundUp` runs before the text is made.
-///
-/// The rounding is computed in `u128` nanoseconds, so even
-/// `Duration::MAX` makes its text without overflowing.
-#[doc(hidden)]
-pub fn fsm_timer_too_far_message(prefix: &str, delay: Duration) -> alloc::string::String {
-  let tick_nanos: u128 = 10_000_000;
-  let nanos = delay.as_nanos();
-  let ticks = nanos.div_ceil(tick_nanos);
-  let seconds = ticks / 100;
-  alloc::format!(
-    "{prefix}: Task scheduled with [{seconds}] seconds delay, which is too far in future, maximum delay is [21474835] seconds"
-  )
-}
-
-/// Panics with Pekko's `checkMaxDelay` text when `delay` is over
-/// [`FSM_TIMER_MAX_DELAY`], after cancelling the executor row of a
-/// timer of `name` that already runs, as Pekko's `startTimer` cancels
-/// the old timer before its `schedule` throws.
-fn check_named_delay(timers: &Option<Arc<spin::Mutex<FsmTimerState>>>, name: &str, delay: Duration) {
-  if delay <= FSM_TIMER_MAX_DELAY {
-    return;
-  }
+/// Cancels the executor row of a timer of `name` that already runs and
+/// moves the named-timer generation on, before a start is rejected: as
+/// Pekko's `startTimer` cancels the old timer before its `schedule`
+/// throws, while the live table's entry stays.
+fn cancel_before_reject(timers: &Option<Arc<spin::Mutex<FsmTimerState>>>, name: &str) {
   if let Some(timers) = timers {
     let mut state = timers.lock();
     state.named_timer_gen += 1;
@@ -66,7 +49,38 @@ fn check_named_delay(timers: &Option<Arc<spin::Mutex<FsmTimerState>>>, name: &st
       state.pending_ops.push(FsmTimerOp::CancelExecutorOnly { name: name.into() });
     }
   }
-  panic!("{}", fsm_timer_too_far_message(&alloc::format!("FSM timer {name}"), delay));
+}
+
+/// Panics with the rejection text for a repeating timer of zero period,
+/// as Pekko's `checkPeriod` throws, after cancelling the executor row of
+/// a timer of `name` that already runs.
+fn check_named_period(timers: &Option<Arc<spin::Mutex<FsmTimerState>>>, name: &str, period: Duration) {
+  if !period.is_zero() {
+    return;
+  }
+  cancel_before_reject(timers, name);
+  panic!(
+    "FSM timer {name}: a repeating timer needs a delay greater than zero (Pekko rejects it as creating an infinite loop)"
+  );
+}
+
+/// Panics with Pekko's `checkMaxDelay` text when `delay` is over the
+/// limit of `tick_duration`, after cancelling the executor row of a
+/// timer of `name` that already runs, as Pekko's `startTimer` cancels
+/// the old timer before its `schedule` throws.
+fn check_named_delay(
+  timers: &Option<Arc<spin::Mutex<FsmTimerState>>>,
+  name: &str,
+  delay: Duration,
+  tick_duration: Duration,
+) {
+  match crate::kernel::actor::scheduler_settings::check_max_delay(tick_duration, delay) {
+    | Ok(()) => {},
+    | Err(message) => {
+      cancel_before_reject(timers, name);
+      panic!("{message}");
+    },
+  }
 }
 
 /// One named timer in the live table a view shares with its machine.
@@ -91,6 +105,10 @@ pub(crate) enum FsmTimerOp {
     message: Message,
     /// The delay or interval of the timer.
     delay: Duration,
+    /// The monotonic time the handler asked for the timer, when it
+    /// could read one: the deadline counts from here, as Pekko arms the
+    /// timer at the call.
+    started_at: Option<Duration>,
   },
   /// Cancel a named timer.
   Cancel {
@@ -129,12 +147,19 @@ impl FsmTimerState {
     Self { timers: Vec::new(), named_timer_gen: 0, pending_ops: Vec::new() }
   }
 
-  pub(crate) fn start(&mut self, name: &str, message: Message, delay: Duration, mode: FsmTimerMode) {
+  pub(crate) fn start(
+    &mut self,
+    name: &str,
+    message: Message,
+    delay: Duration,
+    mode: FsmTimerMode,
+    started_at: Option<Duration>,
+  ) {
     self.named_timer_gen += 1;
     let generation = self.named_timer_gen;
     self.timers.retain(|(used, _)| used != name);
     self.timers.push((name.into(), FsmTimerEntry { generation, mode, message: message.clone() }));
-    self.pending_ops.push(FsmTimerOp::Start { name: name.into(), generation, mode, message, delay });
+    self.pending_ops.push(FsmTimerOp::Start { name: name.into(), generation, mode, message, delay, started_at });
   }
 
   pub(crate) fn cancel(&mut self, name: &str) {
@@ -159,12 +184,21 @@ pub struct FsmView<S> {
   listener_count: usize,
   state_name: S,
   timers: Option<Arc<spin::Mutex<FsmTimerState>>>,
+  clock: Option<FsmClockSource>,
+  tick_duration: Duration,
 }
 
 impl<S> FsmView<S> {
-  /// Creates a view that shares the machine's live timer table.
-  pub(crate) fn with_timers(listener_count: usize, state_name: S, timers: Arc<spin::Mutex<FsmTimerState>>) -> Self {
-    Self { listener_count, state_name, timers: Some(timers) }
+  /// Creates a view that shares the machine's live timer table and
+  /// judges timer delays against `tick_duration`.
+  pub(crate) fn with_timers(
+    listener_count: usize,
+    state_name: S,
+    timers: Arc<spin::Mutex<FsmTimerState>>,
+    clock: Option<FsmClockSource>,
+    tick_duration: Duration,
+  ) -> Self {
+    Self { listener_count, state_name, timers: Some(timers), clock, tick_duration }
   }
 
   /// Returns how many listeners the machine currently reports to.
@@ -192,12 +226,15 @@ impl<S> FsmView<S> {
   ///
   /// # Panics
   ///
-  /// Panics when `delay` is over [`FSM_TIMER_MAX_DELAY`], as Pekko's
-  /// scheduler rejects such a delay when the timer is armed.
+  /// Panics when `delay` is over the limit of the scheduler's tick
+  /// duration, as Pekko's scheduler rejects such a delay when the timer
+  /// is armed; the limit is [`FSM_TIMER_MAX_DELAY`] under the default
+  /// tick.
   pub fn start_single_timer(&self, name: &str, message: Message, delay: Duration) {
-    check_named_delay(&self.timers, name, delay);
+    check_named_delay(&self.timers, name, delay, self.tick_duration);
+    let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, delay, FsmTimerMode::Single);
+      timers.lock().start(name, message, delay, FsmTimerMode::Single, started_at);
     }
   }
 
@@ -210,16 +247,15 @@ impl<S> FsmView<S> {
   ///
   /// Panics when `delay` is zero, as Pekko's scheduler rejects a
   /// repeating timer whose period is not positive, and when `delay`
-  /// is over [`FSM_TIMER_MAX_DELAY`], as Pekko's scheduler rejects
-  /// such a delay when the timer is armed.
+  /// is over the limit of the scheduler's tick duration, as Pekko's
+  /// scheduler rejects such a delay when the timer is armed; the limit
+  /// is [`FSM_TIMER_MAX_DELAY`] under the default tick.
   pub fn start_timer_with_fixed_delay(&self, name: &str, message: Message, delay: Duration) {
-    assert!(
-      !delay.is_zero(),
-      "FSM timer {name}: a repeating timer needs a delay greater than zero (Pekko rejects it as creating an infinite loop)"
-    );
-    check_named_delay(&self.timers, name, delay);
+    check_named_period(&self.timers, name, delay);
+    check_named_delay(&self.timers, name, delay, self.tick_duration);
+    let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, delay, FsmTimerMode::FixedDelay);
+      timers.lock().start(name, message, delay, FsmTimerMode::FixedDelay, started_at);
     }
   }
 
@@ -232,16 +268,15 @@ impl<S> FsmView<S> {
   ///
   /// Panics when `interval` is zero, as Pekko's scheduler rejects a
   /// repeating timer whose period is not positive, and when
-  /// `interval` is over [`FSM_TIMER_MAX_DELAY`], as Pekko's scheduler
-  /// rejects such a delay when the timer is armed.
+  /// `interval` is over the limit of the scheduler's tick duration, as
+  /// Pekko's scheduler rejects such a delay when the timer is armed;
+  /// the limit is [`FSM_TIMER_MAX_DELAY`] under the default tick.
   pub fn start_timer_at_fixed_rate(&self, name: &str, message: Message, interval: Duration) {
-    assert!(
-      !interval.is_zero(),
-      "FSM timer {name}: a repeating timer needs a delay greater than zero (Pekko rejects it as creating an infinite loop)"
-    );
-    check_named_delay(&self.timers, name, interval);
+    check_named_period(&self.timers, name, interval);
+    check_named_delay(&self.timers, name, interval, self.tick_duration);
+    let started_at = self.clock.as_ref().and_then(FsmClockSource::now_opt);
     if let Some(timers) = &self.timers {
-      timers.lock().start(name, message, interval, FsmTimerMode::FixedRate);
+      timers.lock().start(name, message, interval, FsmTimerMode::FixedRate, started_at);
     }
   }
 
