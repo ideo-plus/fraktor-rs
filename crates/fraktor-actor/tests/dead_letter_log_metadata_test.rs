@@ -14,7 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use fraktor_actor::kernel::actor::Logging::{Info, LogClass, LogEvent, LogLevel, LogMarker, LogMarkerAdapter};
+use std::any::Any;
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::kernel::actor::Logging::{
+  Debug, Error, EventSink, Info, LogClass, LogEvent, LogLevel, LogMarker, LogMarkerAdapter, Warning,
+};
 use fraktor_actor::kernel::actor::{DeadLetter, Dropped, Props};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -94,5 +99,131 @@ fn ordinary_and_security_info_keep_their_marker_contract() {
   assert_eq!(security.marker(), Some(LogMarker::Security));
   assert_eq!(security.marker_name(), Some("SECURITY"));
   assert_eq!(security.marker_property(MESSAGE_CLASS), None);
+  spec.terminate();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RecordedLogEvent {
+  level: LogLevel,
+  log_source: String,
+  log_class: i32,
+  marker_name: Option<String>,
+  message_class: Option<String>,
+  unknown_property: Option<String>,
+}
+
+struct RecordingEventSink {
+  events: Mutex<Vec<RecordedLogEvent>>,
+}
+
+impl RecordingEventSink {
+  fn new() -> Self {
+    Self { events: Mutex::new(Vec::new()) }
+  }
+
+  fn take(&self) -> Vec<RecordedLogEvent> {
+    core::mem::take(&mut *self.events.lock().unwrap())
+  }
+}
+
+impl EventSink for RecordingEventSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    self.events.lock().unwrap().push(RecordedLogEvent {
+      level: event.level(),
+      log_source: event.log_source().to_owned(),
+      log_class: event.log_class(),
+      marker_name: event.marker_name().map(str::to_owned),
+      message_class: event.marker_property(MESSAGE_CLASS).map(str::to_owned),
+      unknown_property: event.marker_property("unknown").map(str::to_owned),
+    });
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+    self
+  }
+}
+
+#[test]
+fn event_sink_observes_dead_letter_marker_and_log_class_through_log_event() {
+  let mut spec = FraktorSpec::new("DeadLetterEventSinkMetadata");
+  let sink = Arc::new(RecordingEventSink::new());
+  spec.system().set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+
+  let dead_letters = spec.system().dead_letters();
+  let sender = spec.system_mut().actor_of(Props::empty());
+  dead_letters.tell(42_i32, sender.clone());
+  spec.system_mut().run_until_idle();
+
+  let top_level = spec.system_mut().actor_of(Props::empty());
+  spec.system().event_stream().publish(DeadLetter::new(42_i32, sender, top_level.clone()));
+  spec.system_mut().run_until_idle();
+
+  let recorded = sink.take();
+  assert_eq!(recorded.len(), 2);
+  assert_eq!(
+    recorded[0],
+    RecordedLogEvent {
+      level: LogLevel::Info,
+      log_source: dead_letters.path().to_string(),
+      log_class: -1,
+      marker_name: Some("pekkoDeadLetter".to_owned()),
+      message_class: Some("i32".to_owned()),
+      unknown_property: None,
+    }
+  );
+  assert_eq!(
+    recorded[1],
+    RecordedLogEvent {
+      level: LogLevel::Info,
+      log_source: top_level.path().to_string(),
+      log_class: -2,
+      marker_name: Some("pekkoDeadLetter".to_owned()),
+      message_class: Some("i32".to_owned()),
+      unknown_property: None,
+    }
+  );
+  spec.terminate();
+}
+
+#[test]
+fn dyn_log_event_reports_marker_consistently_for_ordinary_security_and_error_events() {
+  let mut spec = FraktorSpec::new("DeadLetterDynLogEventControls");
+  let stream = spec.system().event_stream();
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Info>()).unwrap());
+  assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Error>()).unwrap());
+
+  let ordinary_info = Info::new("ordinary".to_string(), 17, "sample");
+  let ordinary_dyn: &dyn LogEvent = &ordinary_info;
+  assert_eq!(ordinary_dyn.marker_name(), None);
+  assert_eq!(ordinary_dyn.marker_property(MESSAGE_CLASS), None);
+
+  let adapter = LogMarkerAdapter::new(stream.clone(), "security", LogClass::new(23));
+  adapter.info(LogMarker::Security, "sample info");
+  let security_info: Info = spec.expect_msg_type();
+  let security_info_dyn: &dyn LogEvent = &security_info;
+  assert_eq!(security_info_dyn.marker_name(), Some("SECURITY"));
+  assert_eq!(security_info_dyn.marker_property(MESSAGE_CLASS), None);
+
+  adapter.error(LogMarker::Security, "boom", "sample error");
+  let security_error: Error = spec.expect_msg_type();
+  let security_error_dyn: &dyn LogEvent = &security_error;
+  assert_eq!(security_error_dyn.marker_name(), Some("SECURITY"));
+  assert_eq!(security_error_dyn.marker_property(MESSAGE_CLASS), None);
+
+  let plain_error = Error::new("plain-error".to_string(), 5, "sample");
+  let plain_error_dyn: &dyn LogEvent = &plain_error;
+  assert_eq!(plain_error_dyn.marker_name(), None);
+  assert_eq!(plain_error_dyn.marker_property(MESSAGE_CLASS), None);
+
+  let debug = Debug::new("debug".to_string(), 7, "sample");
+  let debug_dyn: &dyn LogEvent = &debug;
+  assert_eq!(debug_dyn.marker_name(), None);
+  assert_eq!(debug_dyn.marker_property(MESSAGE_CLASS), None);
+
+  let warning = Warning::new("warning".to_string(), 11, "sample");
+  let warning_dyn: &dyn LogEvent = &warning;
+  assert_eq!(warning_dyn.marker_name(), None);
+  assert_eq!(warning_dyn.marker_property(MESSAGE_CLASS), None);
+
   spec.terminate();
 }

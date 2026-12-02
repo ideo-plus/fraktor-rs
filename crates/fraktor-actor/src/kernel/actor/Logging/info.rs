@@ -140,4 +140,12 @@ impl LogEvent for Info {
   fn cause_name(&self) -> Option<&str> {
     None
   }
+
+  fn marker_name(&self) -> Option<&str> {
+    Info::marker_name(self)
+  }
+
+  fn marker_property(&self, key: &str) -> Option<&str> {
+    Info::marker_property(self, key)
+  }
 }
