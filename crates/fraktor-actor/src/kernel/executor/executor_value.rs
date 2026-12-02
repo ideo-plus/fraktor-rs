@@ -999,6 +999,10 @@ pub(crate) struct SharedTables {
   not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
+  /// Set by a fatal unwind that asks the boundary to end the process. The hook
+  /// runs from `Executor::with_guard` once the executor borrow is released, so
+  /// a boundary that re-enters the system does not meet a borrow it still holds.
+  fatal_exit_pending: AtomicBool,
   #[cfg(target_has_atomic = "64")]
   next_delivery: AtomicU64,
   #[cfg(not(target_has_atomic = "64"))]
@@ -1224,6 +1228,7 @@ impl Executor {
       not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
       routes_closed,
       fatal: AtomicBool::new(false),
+      fatal_exit_pending: AtomicBool::new(false),
       #[cfg(target_has_atomic = "64")]
       next_delivery: AtomicU64::new(0),
       #[cfg(not(target_has_atomic = "64"))]
@@ -5834,6 +5839,20 @@ impl SharedTables {
     drop(dropped);
   }
 
+  /// Records that a fatal unwind asked the boundary to end the process.
+  ///
+  /// The request is kept outside the executor borrow, so the hook can run from
+  /// [`FatalExitHook`] after the borrow is released.
+  fn request_fatal_exit(&self) {
+    self.fatal_exit_pending.store(true, Ordering::Release);
+  }
+
+  /// Returns whether a fatal unwind asked for a process exit, clearing the
+  /// request so the hook runs at most once.
+  fn take_fatal_exit(&self) -> bool {
+    self.fatal_exit_pending.swap(false, Ordering::AcqRel)
+  }
+
   /// Returns whether the system has been terminated.
   pub(crate) fn is_terminated(&self) -> bool {
     self.routes_closed.load(Ordering::SeqCst)
@@ -6890,6 +6909,21 @@ impl Executor {
 
   fn with_guard<R>(
     #[cfg_attr(not(feature = "test-support"), allow(unused_variables))] executor: &spin::Mutex<Executor>,
+    guard: spin::MutexGuard<'_, Executor>,
+    work: impl FnOnce(&mut Executor) -> R,
+  ) -> R {
+    // The hook lives in this frame so it drops after `with_guard_borrowed` has
+    // released the borrow, on the way out and on the way through a panic. A
+    // custom boundary may re-enter the system from its hook, and AGENTS.md
+    // forbids running an external callback while a lock is held.
+    let exit = FatalExitHook { shared: Arc::clone(&guard.shared) };
+    let result = Self::with_guard_borrowed(executor, guard, work);
+    drop(exit);
+    result
+  }
+
+  fn with_guard_borrowed<R>(
+    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))] executor: &spin::Mutex<Executor>,
     mut guard: spin::MutexGuard<'_, Executor>,
     work: impl FnOnce(&mut Executor) -> R,
   ) -> R {
@@ -6982,6 +7016,20 @@ struct Lent {
   returned: bool,
 }
 
+/// Ends the process from outside the executor borrow once a fatal unwind has
+/// asked for it through [`SharedTables::request_fatal_exit`].
+struct FatalExitHook {
+  shared: Arc<SharedTables>,
+}
+
+impl Drop for FatalExitHook {
+  fn drop(&mut self) {
+    if self.shared.take_fatal_exit() {
+      self.shared.boundary.exit_on_fatal_error();
+    }
+  }
+}
+
 impl Drop for Lent {
   fn drop(&mut self) {
     if !self.returned {
@@ -7000,7 +7048,7 @@ impl Drop for Lent {
       if should_mark_fatal {
         self.shared.mark_fatal();
         if should_exit {
-          self.shared.boundary.exit_on_fatal_error();
+          self.shared.request_fatal_exit();
         }
       }
     }

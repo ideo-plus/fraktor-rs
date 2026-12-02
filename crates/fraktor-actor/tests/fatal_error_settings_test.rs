@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_system::{ActorSystem, FatalErrorSettings};
+use fraktor_actor::kernel::actor_system::{ActorSystem, FatalErrorSettings, WeakActorSystem};
 use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::{ActorSystemSetup, Setup};
@@ -384,4 +384,81 @@ fn r7_default_noop_exit_hook_and_setup_traits() {
   assert!(unwound.is_err(), "uncaught actor panic must unwind on default no-op boundary");
   assert!(system.is_terminated());
   assert!(system.exit_on_fatal_error());
+}
+
+// A boundary whose hook drives the system again. Before the hook moved out of
+// the executor borrow, this re-entry met the borrow it still held and the
+// second panic aborted the process instead of reaching the assertions.
+struct ReenteringExitBoundary {
+  queue: Mutex<VecDeque<Envelope>>,
+  open: Mutex<bool>,
+  system: Mutex<Option<WeakActorSystem>>,
+  reentered: Arc<AtomicUsize>,
+}
+
+impl ReenteringExitBoundary {
+  fn new(reentered: Arc<AtomicUsize>) -> Self {
+    Self { queue: Mutex::new(VecDeque::new()), open: Mutex::new(true), system: Mutex::new(None), reentered }
+  }
+
+  fn attach(&self, system: WeakActorSystem) {
+    *self.system.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(system);
+  }
+}
+
+impl ShardBoundary for ReenteringExitBoundary {
+  fn post(&self, envelope: Envelope) {
+    let open = self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !*open {
+      return;
+    }
+    self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push_back(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).pop_front()
+  }
+
+  fn poll_within(&self, _max: Duration) -> Option<Envelope> {
+    self.poll()
+  }
+
+  fn has_pending(&self) -> bool {
+    !self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+  }
+
+  fn close(&self) {
+    *self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+  }
+
+  fn exit_on_fatal_error(&self) {
+    let system = self.system.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+    if let Some(system) = system {
+      system.run_until_idle();
+      self.reentered.fetch_add(1, Ordering::SeqCst);
+      *self.system.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(system);
+    }
+  }
+}
+
+// R8: The fatal-error hook runs after the executor borrow is released, so a
+// boundary that re-enters the system from it does not hit `already borrowed`.
+#[test]
+fn r8_exit_hook_can_reenter_the_system() {
+  let reentered = Arc::new(AtomicUsize::new(0));
+  let boundary = Arc::new(ReenteringExitBoundary::new(Arc::clone(&reentered)));
+  let handle: Arc<dyn ShardBoundary> = boundary.clone();
+  let mut system = ActorSystem::new("FatalReentering", handle);
+  boundary.attach(system.downgrade());
+
+  let actor = system.actor_of(Props::new(PanicsOnBoom::new));
+  system.run_until_idle();
+  actor.tell("boom", system.dead_letters());
+
+  let unwound = panic::catch_unwind(AssertUnwindSafe(|| {
+    system.run_until_idle();
+  }));
+  assert!(unwound.is_err(), "uncaught actor panic must unwind without a catcher");
+  assert_eq!(reentered.load(Ordering::SeqCst), 1, "the hook must re-enter the system and finish");
+  assert!(system.is_terminated());
 }
