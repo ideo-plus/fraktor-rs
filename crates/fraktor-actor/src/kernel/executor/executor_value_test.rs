@@ -1041,10 +1041,10 @@ mod uid_clash_restart {
   use crate::kernel::supervision::SupervisorStrategy;
 
   /// A system whose actors run under the real panic catcher and a boundary that
-  /// keeps messages queued until `run_until_idle` drains them. `ActorSystem::new`
-  /// neither catches a failing hook nor keeps a queue, so the restart cases need
-  /// both the catcher (to turn a hook panic into a supervision event) and the
-  /// queue (so the post_restart self send is delivered, not dropped).
+  /// keeps messages queued until `run_until_idle` drains them. The helper wires
+  /// `ChannelBoundary` (for the queue, so the `post_restart` self send is
+  /// delivered rather than dropped) and `UnwindCatcher` (to turn a hook panic
+  /// into a supervision event) explicitly.
   fn system(name: &str) -> ActorSystem {
     let boundary: Arc<dyn ShardBoundary> = Arc::new(ChannelBoundary::new());
     ActorSystem::with_failure_catcher(name, boundary, Arc::new(UnwindCatcher))

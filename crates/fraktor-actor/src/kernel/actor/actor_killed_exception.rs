@@ -30,7 +30,18 @@ pub struct ActorKilledException {
 
 impl ActorKilledException {
   /// Creates the exception with `message`.
-  pub fn new(message: &str) -> Self {
+  ///
+  /// Pekko keeps this constructor `private[pekko]` (`Actor.scala:177`), so the
+  /// crate keeps it off the public surface; only the crate's tests build the
+  /// value, and the port names the class through `type_name` instead.
+  #[cfg_attr(
+    not(test),
+    expect(
+      dead_code,
+      reason = "only the crate's tests build ActorKilledException; the port names the class through type_name"
+    )
+  )]
+  pub(crate) fn new(message: &str) -> Self {
     Self { message: String::from(message) }
   }
 

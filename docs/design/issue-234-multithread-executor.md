@@ -4300,6 +4300,7 @@ publish する `Error` は、cause が `PreRestartException`、log source が失
 | `receive`・子の終了のフック・decider の panic | payload の downcast：`&'static str` なら `type_name::<&str>()`（`&str`）、`String` なら `type_name::<String>()`（`alloc::string::String`）、ほかは `type_name::<Box<dyn Any + Send>>()`（`alloc::boxed::Box<dyn core::any::Any + core::marker::Send>`） | 投げた例外のクラス |
 | `Kill` | `type_name::<ActorKilledException>()` | `ActorCell.scala:594` |
 | 開始の失敗（all-for-one で巻き込まれた兄弟の原因になる） | crate の中の印の型 `ActorInitializationException`（`pub(crate)`。公開の型は足さない）の `type_name` | `ActorCell.scala:676-700`（`create` が `ActorInitializationException` に包む） |
+| 子の終了のフックで停止中の親が子生成を拒否 | `type_name::<IllegalStateException>()`（`fraktor_actor::kernel::actor::IllegalStateException`、#410 で導入・#413 で統一） | `dungeon/Children.scala:313-314`、`dungeon/FaultHandling.scala:335-338` |
 
 {メッセージ} の型は、`receive` の失敗なら受けたメッセージの `Message::payload_type_name`（`message/message_value.rs:227`）、`Kill` なら
 `type_name::<Kill>()`、escalation と `Failed` の判断のあとなら `type_name::<Failure>()`（`fraktor_actor::kernel::dispatch::system_message::Failure`。

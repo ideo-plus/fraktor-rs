@@ -40,7 +40,7 @@ use crate::{
   adaptor::{ChannelBoundary, UnwindCatcher},
   kernel::{
     actor::{
-      Actor, ActorContext,
+      Actor, ActorContext, ActorKilledException, IllegalStateException,
       Logging::{EventSink, LogEvent},
       Props,
     },
@@ -48,7 +48,7 @@ use crate::{
     actor_system::ActorSystem,
     dispatch::Failure,
     message::Message,
-    supervision::SupervisorStrategy,
+    supervision::{RestartWindow, SupervisorStrategy},
     sync::Arc,
   },
 };
@@ -193,4 +193,117 @@ fn a_parent_restarted_by_an_escalation_sees_the_failure_as_its_message_and_the_c
     Some(true),
     "`message` in the parent's `pre_restart` is not `Some(Failure)`"
   );
+}
+
+/// An all-for-one guardian that restarts all children when one fails.
+struct AllForOneGuardian;
+
+impl Actor for AllForOneGuardian {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::all_for_one(3, RestartWindow::Unbounded)
+  }
+}
+
+/// A leaf actor that does nothing.
+struct Leaf;
+
+impl Actor for Leaf {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+/// A parent whose child-terminated hook tries to spawn a replacement child
+/// while the parent is terminating, ignores the `Err`, and returns normally.
+struct RefusingHookParent;
+
+impl Actor for RefusingHookParent {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one(3).with_child_terminated(|context, _child, _siblings| {
+      let _ = context.actor_of(Props::new(|| Leaf), "replacement");
+    })
+  }
+}
+
+/// A sibling whose `pre_restart` panics so `PreRestartException` exposes the
+/// `cause_type` carried by the all-for-one restart.
+struct FailingPreRestartSibling;
+
+impl Actor for FailingPreRestartSibling {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+    panic!("sibling pre_restart boom");
+  }
+}
+
+#[test]
+fn child_terminated_hook_refusal_reports_illegal_state_exception_as_cause_type() {
+  // #413: when a terminating parent's `handleChildTerminated` hook attempts to
+  // create a child and returns normally after the refusal, the failure
+  // escalated to the grandparent must carry `IllegalStateException` as its
+  // `cause_type` (matching Pekko's `Children.attachChild` + `FaultHandling`),
+  // not `&str`.
+  let errors: RecordedErrors = Arc::new(Mutex::new(alloc::vec::Vec::new()));
+  let mut system = ActorSystem::with_failure_catcher(
+    "ChildTerminatedHookRefusalCauseType",
+    Arc::new(ChannelBoundary::new()),
+    Arc::new(UnwindCatcher),
+  );
+  system.set_event_sink(Arc::new(RecordingSink { errors: Arc::clone(&errors) }));
+
+  let grandfather = system.actor_of(Props::new(|| AllForOneGuardian));
+  system.run_until_idle();
+
+  let (parent, sibling) = {
+    let executor = crate::kernel::sync::lock(&system.executor);
+    let parent = executor
+      .spawn_named_child(&grandfather, Props::new(|| RefusingHookParent), "p")
+      .expect("grandfather accepts parent");
+    let sibling = executor
+      .spawn_named_child(&grandfather, Props::new(|| FailingPreRestartSibling), "s")
+      .expect("grandfather accepts sibling");
+    (parent, sibling)
+  };
+  system.run_until_idle();
+
+  let _grandchild = crate::kernel::sync::lock(&system.executor)
+    .spawn_named_child(&parent, Props::new(|| Leaf), "c")
+    .expect("parent accepts grandchild");
+  system.run_until_idle();
+
+  system.stop(&parent);
+  system.run_until_idle();
+
+  let recorded = errors.lock().unwrap().clone();
+  let hook_errors: alloc::vec::Vec<&RecordedError> = recorded
+    .iter()
+    .filter(|error| {
+      error.cause_name.as_deref() == Some("IllegalStateException") && error.message == "handleChildTerminated failed"
+    })
+    .collect();
+  assert_eq!(hook_errors.len(), 1, "{recorded:?}");
+
+  let pre_restart: alloc::vec::Vec<&RecordedError> =
+    recorded.iter().filter(|error| error.cause_name.as_deref() == Some("PreRestartException")).collect();
+  assert_eq!(pre_restart.len(), 1, "{recorded:?}");
+  let expected =
+    alloc::format!("{}: exception in preRestart(class {}, None)", sibling.path(), type_name::<IllegalStateException>());
+  assert_eq!(pre_restart[0].cause_message.as_deref(), Some(expected.as_str()));
+  assert_eq!(pre_restart[0].log_source, sibling.path().to_string());
+  assert_eq!(pre_restart[0].message, "sibling pre_restart boom");
+}
+
+#[test]
+fn actor_killed_exception_preserves_message_and_display() {
+  let error = ActorKilledException::new("Kill");
+  assert_eq!(error.message(), "Kill");
+  assert_eq!(error.to_string(), "Kill");
 }
