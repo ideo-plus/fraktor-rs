@@ -4350,11 +4350,12 @@ impl SharedTables {
       // parent in this run with the failure the hook itself raised, so
       // the decision above the parent reports that failure, and not
       // this report, a second time.
+      let cause_payload = cause_payload.map(ErrorCause::from_payload);
       self.publish_child_failure(
         &self_ref,
         HANDLE_CHILD_TERMINATED_FAILED_CAUSE,
         HANDLE_CHILD_TERMINATED_FAILED_MESSAGE,
-        None,
+        cause_payload.clone(),
       );
       let failure = Failure {
         child: self_ref.clone(),
@@ -4362,7 +4363,7 @@ impl SharedTables {
         cause_name,
         message,
         cause_type,
-        cause_payload: cause_payload.map(ErrorCause::from_payload),
+        cause_payload,
         restart_cause: None,
         escalation: false,
       };

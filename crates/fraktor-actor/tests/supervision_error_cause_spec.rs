@@ -370,6 +370,16 @@ fn r5_post_stop_and_handle_child_terminated_panics_preserve_cause() {
       assert_eq!(error.with_cause_ref::<MyHookError, _>(|cause| cause.0), Some(22));
       assert_ne!(error.cause_name(), Some("RuntimeException"));
     }
+    // The hook's own log carries the thrown value too, not only the failure
+    // the parent reports afterwards.
+    let hook_log = recorded
+      .iter()
+      .find(|error| error.log_source() == parent_source && error.cause_name() == Some("IllegalStateException"));
+    assert!(
+      hook_log.is_some_and(|error| error.is_cause::<MyHookError>()),
+      "expected the handleChildTerminated log to carry the thrown value: {:?}",
+      describe_errors(recorded.iter())
+    );
   }
 }
 
