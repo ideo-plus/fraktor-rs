@@ -2221,7 +2221,7 @@ impl SharedTables {
 
   fn builtin_mailbox_kind(id: &str) -> Option<MailboxKind> {
     match id {
-      | DEFAULT_MAILBOX_ID | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID => Some(MailboxKind::Unbounded),
+      | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID => Some(MailboxKind::Unbounded),
       | UNBOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::UnboundedDeque),
       | BOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::BoundedDeque),
       | UNBOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::UnboundedControlAware),
@@ -2240,7 +2240,7 @@ impl SharedTables {
         return true;
       }
     }
-    Self::builtin_mailbox_kind(id).is_some()
+    id == DEFAULT_MAILBOX_ID || Self::builtin_mailbox_kind(id).is_some()
   }
 
   /// Resolves the dispatcher a recipe names for verification.
@@ -3010,10 +3010,19 @@ impl SharedTables {
       | CapacityLimit::Limited(bound) => bound.get(),
       | CapacityLimit::Unlimited => DEFAULT_BOUNDED_MAILBOX_CAPACITY,
     };
-    if matches!(kind, MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware)
-      && capacities.0 == CapacityLimit::Unlimited
-    {
-      capacities.0 = CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY);
+    match &kind {
+      | MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware => {
+        if capacities.0 == CapacityLimit::Unlimited {
+          capacities.0 = CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY);
+        }
+      },
+      | MailboxKind::Unbounded
+      | MailboxKind::UnboundedDeque
+      | MailboxKind::UnboundedControlAware
+      | MailboxKind::Logger => {
+        capacities.0 = CapacityLimit::Unlimited;
+      },
+      | MailboxKind::Custom(_, _) => {},
     }
     let is_logger_queue = matches!(kind, MailboxKind::Logger);
     let queue: Arc<dyn MessageQueue> = match kind {

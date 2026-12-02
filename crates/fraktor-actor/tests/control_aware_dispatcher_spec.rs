@@ -223,3 +223,108 @@ fn mailbox_kind_exposes_expected_semantics() {
   assert_eq!(MailboxKind::BoundedControlAware.semantics(), MailboxSemantics::BoundedControlAware);
   assert_eq!(MailboxKind::Logger.semantics(), MailboxSemantics::Logger);
 }
+
+#[test]
+fn unbounded_mailbox_kind_with_finite_capacity_unstashes_without_dead_letters() {
+  struct StashingActor {
+    stashing: bool,
+    delivered: Arc<Mutex<Vec<String>>>,
+  }
+
+  impl Actor for StashingActor {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      let Some(text) = message.downcast_ref::<&'static str>() else {
+        return;
+      };
+      if *text == "flush" {
+        self.stashing = false;
+        context.unstash_all();
+      } else if self.stashing {
+        context.stash();
+      } else {
+        self.delivered.lock().unwrap().push((*text).to_string());
+      }
+    }
+  }
+
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("pekko.actor.mailbox.unbounded-deque-based", MailboxDefinition::bounded(1, 10));
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("UnboundedKindNormalizesCapacity", Arc::new(ChannelBoundary::new()), setup);
+
+  let dead_letters = Arc::new(Mutex::new(Vec::<String>::new()));
+  let dl_sink = Arc::clone(&dead_letters);
+  let listener = system.function_ref("dl-listener", move |_sender: &ActorRef, message: Message| {
+    if let Some(dl) = message.downcast_ref::<DeadLetter>() {
+      if let Some(text) = dl.message().downcast_ref::<&'static str>() {
+        dl_sink.lock().unwrap().push((*text).to_string());
+      }
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+
+  let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+  let sink = Arc::clone(&delivered);
+  let actor = system
+    .actor_of_named(
+      Props::new(move || StashingActor { stashing: true, delivered: Arc::clone(&sink) })
+        .with_mailbox("pekko.actor.mailbox.unbounded-deque-based"),
+      "stashing",
+    )
+    .expect("unbounded-deque-based must be accepted");
+
+  actor.tell("s1", actor.clone());
+  actor.tell("s2", actor.clone());
+  actor.tell("s3", actor.clone());
+  actor.tell("flush", actor.clone());
+  system.run_until_idle();
+
+  assert_eq!(*delivered.lock().unwrap(), vec!["s1", "s2", "s3"]);
+  assert!(dead_letters.lock().unwrap().is_empty(), "unbounded kind must not drop unstashed messages to dead letters");
+}
+
+#[test]
+fn default_mailbox_with_bounded_definition_enforces_capacity_without_explicit_kind() {
+  struct RecordingActor(Arc<Mutex<Vec<String>>>);
+
+  impl Actor for RecordingActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if let Some(text) = message.downcast_ref::<&'static str>() {
+        self.0.lock().unwrap().push((*text).to_string());
+      }
+    }
+  }
+
+  let mut settings = DispatchSettings::new();
+  settings.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(2, 2));
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("DefaultMailboxBounded", Arc::new(ChannelBoundary::new()), setup);
+
+  let dead_letters = Arc::new(Mutex::new(Vec::<String>::new()));
+  let dl_sink = Arc::clone(&dead_letters);
+  let listener = system.function_ref("dl-listener", move |_sender: &ActorRef, message: Message| {
+    if let Some(dl) = message.downcast_ref::<DeadLetter>() {
+      if let Some(text) = dl.message().downcast_ref::<&'static str>() {
+        dl_sink.lock().unwrap().push((*text).to_string());
+      }
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+
+  let received = Arc::new(Mutex::new(Vec::<String>::new()));
+  let sink = Arc::clone(&received);
+  let actor = system
+    .actor_of_named(
+      Props::new(move || RecordingActor(Arc::clone(&sink))).with_mailbox("pekko.actor.default-mailbox"),
+      "bounded-default",
+    )
+    .expect("default-mailbox must be accepted");
+
+  actor.tell("m1", actor.clone());
+  actor.tell("m2", actor.clone());
+  actor.tell("m3", actor.clone());
+  system.run_until_idle();
+
+  assert_eq!(*received.lock().unwrap(), vec!["m1", "m2"]);
+  assert_eq!(*dead_letters.lock().unwrap(), vec!["m3"]);
+}
