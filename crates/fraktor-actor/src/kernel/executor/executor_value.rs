@@ -6913,7 +6913,7 @@ impl SharedTables {
               message,
               cause_type: core::any::type_name::<String>(),
               cause_payload: None,
-              restart_cause: Some(alloc::boxed::Box::new(cause.clone())),
+              restart_cause: Some(Box::new((target.path(), cause.clone()))),
               escalation: false,
             };
             self.handle_invoke_failure(cell, mailbox, failure, None, &survivors);
@@ -6933,7 +6933,7 @@ impl SharedTables {
           message,
           cause_type,
           cause_payload: payload.map(ErrorCause::from_payload),
-          restart_cause: Some(alloc::boxed::Box::new(cause.clone())),
+          restart_cause: Some(Box::new((target.path(), cause.clone()))),
           escalation: false,
         };
         self.handle_invoke_failure(cell, mailbox, failure, None, &survivors);
@@ -7017,14 +7017,16 @@ impl SharedTables {
   /// wrapper's text naming the original cause, and the event message is the
   /// failing recipe's or hook's own message.
   fn publish_post_restart_failure(&self, target: &ActorRef, failure: &Failure) {
-    let original_type = failure.restart_cause.as_ref().map_or(failure.cause_type, |cause| {
+    let restart = failure.restart_cause.as_deref();
+    let original_type = restart.map_or(failure.cause_type, |(_, cause)| {
       if cause.cause_name == POST_RESTART_CAUSE {
         cause.cause_name
       } else {
         cause.cause_type
       }
     });
-    let cause_message = alloc::format!("{}: exception in postRestart(class {})", failure.child.path(), original_type);
+    let actor_path = restart.map_or_else(|| failure.child.path(), |(path, _)| path.clone());
+    let cause_message = alloc::format!("{actor_path}: exception in postRestart(class {original_type})");
     let mut event = Error::with_cause_and_message(
       POST_RESTART_CAUSE.to_string(),
       cause_message,
