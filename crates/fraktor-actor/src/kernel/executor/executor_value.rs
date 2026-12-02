@@ -3763,8 +3763,8 @@ impl SharedTables {
         if let Some(mailbox) = &mailbox {
           drop(mailbox.release_cell(cell));
         }
-        self.finish_run();
         fatal.disarm();
+        self.finish_run();
         return RunOutcome::Failed {
           message: "the actor failed to start".to_string(),
           cause_type: core::any::type_name::<ActorInitializationException>(),
@@ -3792,8 +3792,8 @@ impl SharedTables {
     if let Some(mailbox) = &mailbox {
       drop(mailbox.release_cell(cell));
     }
-    self.finish_run();
     fatal.disarm();
+    self.finish_run();
     outcome
   }
 
