@@ -61,12 +61,11 @@ use crate::kernel::sync::Weak;
 /// that state. Pekko's `attachChild` refuses a defunct guardian for the same
 /// reason (`pekko/actor/.../dungeon/Children.scala:313-314`).
 ///
-/// With `std`, the entries reached from inside an actor's `receive` or
-/// `post_stop` reuse the lend that is already active on the thread, through
-/// [`Executor::lend_or_reuse`]. Without `std` that thread-local record does
-/// not exist, so the entries fall back to [`Executor::lend`]: only calls
-/// that do not re-enter an active lend are guaranteed, and re-entry from
-/// inside an actor remains #392's scope.
+/// With `std`, [`Executor::lend_or_reuse`] reuses a lend only when it is
+/// registered on the calling thread for the same executor. Otherwise it
+/// tries to acquire the executor lock. This includes `no_std` builds and
+/// reserved termination that runs before lend registration. Re-entry in
+/// those cases remains in #392's scope.
 pub struct WeakActorSystem {
   name: String,
   executor: Weak<spin::Mutex<Executor>>,
@@ -229,10 +228,9 @@ impl WeakActorSystem {
   /// [`ActorSystem::resolve_actor_ref`](crate::kernel::actor_system::ActorSystem::resolve_actor_ref)
   /// does, reached through a non-owning handle.
   ///
-  /// The call reuses the lend that is active on the calling thread when one
-  /// is, so it may be made from inside an actor with `std`. Without `std`, or
-  /// from another thread, the call takes the executor lock; see the type
-  /// documentation for the guaranteed cases.
+  /// With `std`, the call reuses a lend registered for the same executor
+  /// on the calling thread. Otherwise it tries to acquire the executor
+  /// lock. See the type documentation for the re-entry boundary.
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
     Executor::lend_or_reuse(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
@@ -303,10 +301,10 @@ impl WeakActorSystem {
   /// As [`ActorSystem::register_on_termination`](crate::kernel::actor_system::ActorSystem::register_on_termination)
   /// does, the system runs the accepted callbacks after every actor has
   /// stopped, once each, in the reverse of the order they were registered.
-  /// The call may be made with `std` from inside an actor's `post_stop`,
-  /// where the executor is already lent; without `std` it takes the lock,
-  /// so it is refused while a lend is active. From inside a termination
-  /// callback registration has closed and the call is refused.
+  /// A call from `post_stop` reuses the lend when `std` has registered it
+  /// for the same executor on the calling thread. Reserved termination
+  /// may run `post_stop` before that registration. A call from a
+  /// termination callback is rejected because registration has closed.
   ///
   /// # Errors
   ///
