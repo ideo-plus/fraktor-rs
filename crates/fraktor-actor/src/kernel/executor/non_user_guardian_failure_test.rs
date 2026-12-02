@@ -16,6 +16,7 @@
 
 use super::*;
 
+#[cfg(test)]
 use std::{sync::mpsc, thread};
 
 use crate::kernel::actor::Logging::LogEvent;
