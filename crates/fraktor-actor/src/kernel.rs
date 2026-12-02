@@ -43,7 +43,7 @@ pub mod switch;
 pub mod sync;
 pub mod timeout;
 pub mod token_bucket;
-// syn-check: allow(ambiguous-suffix) -- Pekko の util 名前空間に合わせた公開モジュール名（項目919）
+// syn-check: allow(ambiguous-suffix) -- Pekko の util 名前空間に合わせた公開モジュール名
 pub mod util;
 pub mod version;
 pub mod wildcard_index;

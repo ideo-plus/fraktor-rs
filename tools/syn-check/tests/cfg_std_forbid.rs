@@ -102,3 +102,11 @@ fn ng_sibling_test_hook_files_are_exempt() {
   // cfg(test) の無い `#[path]` 宣言は例外にならない。
   assert_eq!(lines(Layout::Ng, "crates/actor/src/kernel/ungated_test.rs"), vec![1]);
 }
+
+#[test]
+fn ng_forbids_direct_alloc_sync_arc_in_kernel_except_sync_rs() {
+  let found = violations(Layout::Ng, "crates/actor/src/kernel/bad_arc.rs");
+  assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), vec![3, 4]);
+  assert!(found[0].1.contains("crate::kernel::sync::{Arc, Weak}"), "{}", found[0].1);
+  assert_eq!(lines(Layout::Ng, "crates/actor/src/kernel/sync.rs"), Vec::<usize>::new());
+}

@@ -18,7 +18,6 @@
 //! [`ReceiveTimeoutState`](crate::kernel::actor::ReceiveTimeoutState) and
 //! [`Executor`](super::super::Executor) via `quint-connect`.
 
-use alloc::sync::Arc;
 use core::{
   any::TypeId,
   sync::atomic::{AtomicI64, Ordering},
@@ -38,6 +37,7 @@ use crate::{
     event::EventClass,
     message::Envelope,
     supervision::SupervisorStrategy,
+    sync::Arc,
     tests::{pick_bool, pick_enum, run_mbt},
   },
 };

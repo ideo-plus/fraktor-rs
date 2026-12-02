@@ -127,10 +127,11 @@ impl MetricsKitShared {
   }
 
   /// Stops the scheduled report thread, if any. Every caller waits until
-  /// the thread has ended; calls after that do nothing. A report the
-  /// thread had already started when the stop was requested can still
-  /// finish before this returns, so the boundary of the guarantee is
-  /// this method returning, not the stop being requested.
+  /// the thread has ended; calls after that do nothing. A started
+  /// reporter prints one final report before its thread ends. A report
+  /// the thread had already started when the stop was requested can
+  /// still finish before this returns, so the boundary of the guarantee
+  /// is this method returning, not the stop being requested.
   fn stop_reporter_thread(&self) {
     {
       let mut stop_requested = self.stop_requested.lock().expect("stop lock");
@@ -302,6 +303,8 @@ impl MetricsKit {
           .wait_timeout_while(stop_requested, thread_shared.scheduled_report_interval, |stop| !*stop)
           .expect("stop condvar");
         if *stop_requested {
+          drop(stop_requested);
+          drop(thread_shared.report_once());
           break;
         }
         drop(stop_requested);
@@ -509,7 +512,8 @@ impl MetricsKit {
 
   /// Stops the scheduled reports and waits until the reporter thread has
   /// ended, also when another caller is already stopping it. Calls after
-  /// the thread has ended do nothing.
+  /// the thread has ended do nothing. A started reporter prints one final
+  /// report on the first stop.
   ///
   /// A thread that holds the writer's lock must release it before
   /// calling this method; see the output lock contract on [`MetricsKit`].

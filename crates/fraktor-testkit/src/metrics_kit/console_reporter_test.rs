@@ -28,7 +28,7 @@
 
 use std::io;
 
-use super::{render, FileDescriptorReading, HistogramSnapshot, MetricReading};
+use super::{render_classified, FileDescriptorReading, HistogramSnapshot, MetricReading};
 
 const AVERAGING_GAUGE_BANNER: &str = "-- AveragingGauge --------------------------------------------------------------";
 const FILE_DESCRIPTOR_OPEN_BANNER: &str =
@@ -55,7 +55,7 @@ fn rendered(readings: Vec<(&str, MetricReading)>, verbose: bool, separator: &str
   let readings: Vec<(String, MetricReading)> =
     readings.into_iter().map(|(key, reading)| (key.to_owned(), reading)).collect();
   let mut output = Vec::new();
-  let result = render(&readings, verbose, separator, &mut output);
+  let result = render_classified(&readings, verbose, separator, &mut output).map_err(|failure| failure.error);
   (String::from_utf8(output).expect("the report is UTF-8"), result)
 }
 

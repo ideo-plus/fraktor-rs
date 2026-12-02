@@ -456,7 +456,7 @@ pub(crate) fn next_actor_ref(path: ActorPath, boundary: Arc<dyn ShardBoundary>) 
 
 impl Clone for ActorRef {
   fn clone(&self) -> Self {
-    // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナーの許可 2026-11-27、元帥の項目472）
+    // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
     #[cfg(test)]
     crate::kernel::sync::counts::count_path();
     Self {

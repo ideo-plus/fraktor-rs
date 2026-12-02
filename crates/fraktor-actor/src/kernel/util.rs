@@ -16,7 +16,7 @@
 
 //! Platform-independent utility values and collections that the kernel shares.
 
-// syn-check: allow(ambiguous-suffix) -- util.rs のファイル名診断がこの先頭宣言の位置に付くため、この宣言だけに限る（項目919）
+// syn-check: allow(ambiguous-suffix) -- util.rs のファイル名診断がこの先頭宣言の位置に付くため、この宣言だけに限る
 pub mod byte_iterator;
 pub mod byte_string;
 pub mod double_linked_list;

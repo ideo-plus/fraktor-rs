@@ -104,6 +104,7 @@ def parse_temporary_issues(text: str) -> list[tuple[int, str]]:
         raise InputError("差の一覧の表の見出しの次の行が区切りの行になっていない")
 
     temporary: list[tuple[int, str]] = []
+    seen_entries: set[tuple[int, str]] = set()
     for line in lines[header_index + 2 :]:
         cells = split_row(line)
         if cells is None:
@@ -114,14 +115,28 @@ def parse_temporary_issues(text: str) -> list[tuple[int, str]]:
             raise InputError(f"表の行の区分が空: {line}")
         if not cells[0].startswith(TEMPORARY_PREFIX):
             continue
+        state = cells[6]
         # 状態が `closed` で始まる行（`closed`・`closed（#385）`）は、ずれが戻った行なので数えない。
         # 一時的でない行は、これまでどおり区分だけで外す（状態は見ない）。
-        if cells[6].startswith(CLOSED_STATUS_PREFIX):
+        if state.startswith(CLOSED_STATUS_PREFIX):
             continue
+        if not state.startswith("open"):
+            raise InputError(
+                f"「一時的」の行の状態が `open` または `closed...` でない（状態={state!r}。"
+                f"未解消なら `open`、解消済みなら `closed（#PR）` へ修正してください）: {line}"
+            )
         match = ISSUE_CELL.fullmatch(cells[4])
         if match is None:
             raise InputError(f"「一時的」の行の issue の欄が #N でない: {line}")
-        temporary.append((int(match.group(1)), cells[1]))
+        issue_number = int(match.group(1))
+        entry = (issue_number, cells[1])
+        if entry in seen_entries:
+            raise InputError(
+                f"「一時的」の未解決行に同じ issue #{issue_number}・話題が重複している"
+                f"（docs/pekko-differences.md で 1 行に統合するか、解消済み行の状態を `closed（#PR）` へ更新してください）: {line}"
+            )
+        seen_entries.add(entry)
+        temporary.append(entry)
     return temporary
 
 
@@ -240,6 +255,11 @@ def run(differences: Path, ledger: Path) -> int:
     print(f"食い違い: {len(conflicts)} 件（移植済みのノードが一時的なずれの issue を参照している）")
     for issue, topic, node_id in conflicts:
         print(f"  - issue #{issue}（{topic}）: {node_id}")
+    print(
+        "  hint: 差異を解消済みなら docs/pekko-differences.md の状態を `closed（#PR）` へ更新し、"
+        "未解消なら ledger/nodes.yaml の status / 参照を見直してください。"
+        "再確認: uv run --with pyyaml python3 scripts/check_pekko_differences.py"
+    )
     return 1
 
 

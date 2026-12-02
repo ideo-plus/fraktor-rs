@@ -19,7 +19,6 @@
 use core::time::Duration;
 
 /// Scheduling cadence for a timer registered with `TimerSchedulerImpl`.
-#[allow(dead_code)] // Consumed by ActorContext / Executor wiring in Slice B.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TimerMode {
   /// Fires once after the requested timeout.

@@ -60,7 +60,7 @@ pub(crate) enum FsmTimerMark {
   StateTimeout {
     /// The instance that armed the timer. Not compared on receipt: the
     /// original's `TimeoutMarker` matches the generation alone.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Pekko TimeoutMarker matches generation alone; field kept for diagnostics")]
     instance_id: u64,
     /// The generation the state timer was armed with.
     generation: u64,
