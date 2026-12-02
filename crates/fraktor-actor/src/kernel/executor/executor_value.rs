@@ -79,7 +79,10 @@ use crate::kernel::{
     AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee,
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic, SmallestMailboxRoutingLogic,
   },
-  scheduler::{InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
+  scheduler::{
+    fixed_rate_next_deadline, wheel_deadline_rounded, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
+    TaskExecutor,
+  },
   supervision::{
     Directive, ErrorCause, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy,
   },
@@ -904,6 +907,7 @@ struct ExecutorState {
   clock: Option<Arc<dyn Clock>>,
   dispatch_settings: Option<DispatchSettings>,
   scheduler_tick_duration: Duration,
+  timer_wheel_origin: Option<i128>,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
@@ -994,6 +998,10 @@ impl ExecutorState {
       | Some(entry) => entry.supervision = Some(record),
       | None => self.ref_parents.push(record),
     }
+  }
+
+  fn ensure_timer_wheel_origin(&mut self, at: Duration) -> i128 {
+    *self.timer_wheel_origin.get_or_insert(at.as_nanos() as i128)
   }
 
   fn sync_receive_timeout_index(&mut self, key: ActorKey) {
@@ -1152,6 +1160,7 @@ pub(crate) struct FsmTimerRequest {
 struct FsmScheduledTimer {
   deadline: Duration,
   delay: Duration,
+  expected_run_nanos: i128,
   seq: u64,
   mode: FsmTimerMode,
   message: Message,
@@ -1250,6 +1259,7 @@ impl Executor {
       clock: None,
       dispatch_settings: None,
       scheduler_tick_duration: scheduler_settings.tick_duration(),
+      timer_wheel_origin: None,
       debug_lifecycle: false,
       function_parents: Vec::new(),
       function_watching: Vec::new(),
@@ -2053,7 +2063,13 @@ impl SharedTables {
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
       let mut dropped = Vec::new();
-      if let Some(previous_now) = previous_now {
+      if s.receive_timeout_indexed.is_empty() && s.fsm_timers.is_empty() {
+        s.timer_wheel_origin = None;
+      } else if let Some(previous_now) = previous_now {
+        let delta_nanos = (installed_now.as_nanos() as i128).saturating_sub(previous_now.as_nanos() as i128);
+        if let Some(origin) = &mut s.timer_wheel_origin {
+          *origin = origin.saturating_add(delta_nanos);
+        }
         let keys: alloc::vec::Vec<ActorKey> = s.receive_timeout_indexed.keys().copied().collect();
         for key in keys {
           let moved = match s.receive_timeouts.get_mut(&key) {
@@ -2083,6 +2099,7 @@ impl SharedTables {
               s.fsm_timer_index.remove(&(deadline, seq));
               if let Some(timer) = s.fsm_timers.get_mut(&(key, slot.clone())) {
                 timer.deadline = new_deadline;
+                timer.expected_run_nanos = timer.expected_run_nanos.saturating_add(delta_nanos);
               }
               s.fsm_timer_index.insert((new_deadline, seq), (key, slot));
             },
@@ -2250,6 +2267,7 @@ impl SharedTables {
     };
     self.inner.with(|s| {
       let mut rejection = None;
+      let mut scheduled_timeout = None;
       let tick_duration = s.scheduler_tick_duration;
       if let Some(state) = s.receive_timeouts.get_mut(&key) {
         if state.needs_schedule(reschedule) {
@@ -2260,6 +2278,8 @@ impl SharedTables {
           };
           if let Err(message) = check_max_delay(tick_duration, timeout) {
             rejection = Some(message);
+          } else {
+            scheduled_timeout = Some(timeout);
           }
         }
       }
@@ -2267,8 +2287,12 @@ impl SharedTables {
         s.sync_receive_timeout_index(key);
         return Err(message);
       }
+      let deadline = scheduled_timeout.and_then(|timeout| {
+        let origin = s.ensure_timer_wheel_origin(now);
+        wheel_deadline_rounded(origin, now, timeout, tick_duration)
+      });
       if let Some(state) = s.receive_timeouts.get_mut(&key) {
-        state.check(reschedule, now);
+        state.check(reschedule, deadline);
       }
       s.sync_receive_timeout_index(key);
       Ok(())
@@ -2331,17 +2355,18 @@ impl SharedTables {
       target.send_message(Message::new(mark), sender);
       return Ok(());
     }
-    let Some(deadline) = started_at.unwrap_or(now).checked_add(delay) else {
-      return Ok(());
-    };
+    let base_time = started_at.unwrap_or(now);
+    let expected_run_nanos = (base_time.as_nanos() as i128).saturating_add(delay.as_nanos() as i128);
     let replaced = self.inner.with(|s| {
       let entry = s.actors.get(&key)?;
       let target = entry.self_ref.clone();
+      let origin = s.ensure_timer_wheel_origin(base_time);
+      let deadline = wheel_deadline_rounded(origin, base_time, delay, s.scheduler_tick_duration)?;
       s.timer_seq += 1;
       let seq = s.timer_seq;
       let prev = s.fsm_timers.insert(
         (key, slot.clone()),
-        FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, target },
+        FsmScheduledTimer { deadline, delay, expected_run_nanos, seq, mode, message, instance_id, generation, target },
       );
       s.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
@@ -2499,12 +2524,18 @@ impl SharedTables {
       }
       let alive = s.actors.contains_key(&key);
       if alive {
-        let next_deadline = match timer.mode {
+        let origin = s.ensure_timer_wheel_origin(now);
+        let tick_duration = s.scheduler_tick_duration;
+        let next_schedule = match timer.mode {
           | FsmTimerMode::Single => None,
-          | FsmTimerMode::FixedDelay => now.checked_add(timer.delay),
-          | FsmTimerMode::FixedRate => deadline.checked_add(timer.delay),
+          | FsmTimerMode::FixedDelay => {
+            wheel_deadline_rounded(origin, now, timer.delay, tick_duration).map(|d| (d, timer.expected_run_nanos))
+          },
+          | FsmTimerMode::FixedRate => {
+            fixed_rate_next_deadline(origin, now, timer.delay, timer.expected_run_nanos, tick_duration)
+          },
         };
-        if let Some(next) = next_deadline {
+        if let Some((next, next_expected_run_nanos)) = next_schedule {
           s.timer_seq += 1;
           let new_seq = s.timer_seq;
           s.fsm_timer_index.insert((next, new_seq), (key, slot.clone()));
@@ -2513,6 +2544,7 @@ impl SharedTables {
             FsmScheduledTimer {
               deadline: next,
               delay: timer.delay,
+              expected_run_nanos: next_expected_run_nanos,
               seq: new_seq,
               mode: timer.mode,
               message: timer.message.clone(),
