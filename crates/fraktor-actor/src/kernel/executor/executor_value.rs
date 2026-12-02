@@ -3722,6 +3722,17 @@ impl SharedTables {
   }
 
   /// Asks the actor or function reference `target` to stop.
+  ///
+  /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
+  /// on its system queue, which its own run handles, and no table is marked.
+  /// Marking a child that is to die is `stop_from_context`. An actor of this
+  /// system that has already stopped gets its `Terminate` routed to the dead
+  /// letters as a suppressed letter, as Pekko's closed mailbox hands the
+  /// message to `system.deadLetters`. A target outside this system does
+  /// nothing. A function reference has no mailbox, so the executor ends it
+  /// here: it closes its boundary, which keeps its handler from running
+  /// again, stops its children, and tells its watchers once the last child
+  /// has gone.
   pub(crate) fn stop(&self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     self.inner.with(|s| {
@@ -3741,6 +3752,11 @@ impl SharedTables {
       return;
     }
     let Some(mailbox) = self.mailbox_of(target) else {
+      if self.is_local(target) && target.mailbox_is_closed() {
+        #[cfg(all(test, feature = "std"))]
+        tests::record_system_send(target, &SystemMessage::Terminate);
+        self.route_closed_system_message(SystemMessage::Terminate, target.clone());
+      }
       return;
     };
     #[cfg(all(test, feature = "std"))]
