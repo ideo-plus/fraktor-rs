@@ -523,6 +523,12 @@ fn r5_escalate_preserves_initialization_killed_and_post_restart_failure_kinds() 
       "escalated PostRestart must keep its cause_message wrapper: {:?}",
       errors[1]
     );
+    let expected_path = format!("{}: exception in postRestart(", child.path());
+    assert!(
+      errors[1].cause_message.as_deref().is_some_and(|message| message.starts_with(&expected_path)),
+      "the PostRestart cause must name the restarting child, whose path differs from the event source: {:?}",
+      errors[1]
+    );
     system.terminate();
   }
 }
