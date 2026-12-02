@@ -51,9 +51,11 @@ mod fsm_view;
 mod function_ref;
 mod identify;
 mod illegal_state_exception;
+mod influence_receive_timeout_timer_msg;
 mod invalid_actor_name_exception;
 mod kill;
 mod not_influence_receive_timeout;
+mod not_influence_receive_timeout_timer_msg;
 mod poison_pill;
 mod pool_kind;
 mod props;
@@ -74,6 +76,12 @@ mod termination_hook;
 mod termination_hook_done;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+mod timer_entry;
+mod timer_mode;
+mod timer_msg_header;
+mod timer_owner_id;
+mod timer_scheduler;
+mod timer_scheduler_impl;
 mod transition;
 mod unhandled_message;
 mod unsubscribe_transition_call_back;
@@ -112,9 +120,13 @@ pub use fsm_view::FSM_TIMER_MAX_DELAY;
 pub use function_ref::FunctionRef;
 pub use identify::Identify;
 pub use illegal_state_exception::IllegalStateException;
+#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
+pub(crate) use influence_receive_timeout_timer_msg::InfluenceReceiveTimeoutTimerMsg;
 pub use invalid_actor_name_exception::InvalidActorNameException;
 pub use kill::Kill;
 pub use not_influence_receive_timeout::NotInfluenceReceiveTimeout;
+#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
+pub(crate) use not_influence_receive_timeout_timer_msg::NotInfluenceReceiveTimeoutTimerMsg;
 pub use poison_pill::PoisonPill;
 pub use pool_kind::PoolKind;
 pub use props::Props;
@@ -138,6 +150,17 @@ pub use suppressed_dead_letter::SuppressedDeadLetter;
 pub use terminated::Terminated;
 pub use termination_hook::TerminationHook;
 pub use termination_hook_done::TerminationHookDone;
+#[allow(unused_imports)] // Consumed by TimerSchedulerImpl and Slice B wiring.
+pub(crate) use timer_entry::TimerEntry;
+#[allow(unused_imports)] // Consumed by TimerSchedulerImpl.
+pub(crate) use timer_mode::TimerMode;
+#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
+pub(crate) use timer_msg_header::TimerMsgHeader;
+#[allow(unused_imports)] // Consumed by Executor wiring in Slice B.
+pub(crate) use timer_owner_id::TimerOwnerId;
+pub use timer_scheduler::TimerScheduler;
+#[allow(unused_imports)] // Consumed by ActorContext / Executor wiring in Slice B.
+pub(crate) use timer_scheduler_impl::TimerSchedulerImpl;
 pub use transition::Transition;
 pub use unhandled_message::UnhandledMessage;
 pub use unsubscribe_transition_call_back::UnsubscribeTransitionCallBack;
