@@ -380,22 +380,78 @@ fn a_histogram_rejects_bounds_and_digits_the_original_rejects() {
 
 // --- file descriptors ------------------------------------------------------------
 
+fn assert_metric_already_exists(result: Result<(), MetricsError>, key: &str) {
+  let expected = format!("A metric named {key} already exists");
+  let Err(error) = result else {
+    panic!("expected {key} to fail as already registered");
+  };
+  let MetricsError::InvalidArgument { ref reason } = error else {
+    panic!("expected InvalidArgument for {key}, got: {error:?}");
+  };
+  assert_eq!(reason, &expected);
+  assert_eq!(error.to_string(), expected);
+}
+
 #[test]
-fn measuring_file_descriptors_registers_all_or_nothing() {
+fn measuring_file_descriptors_stops_at_open_conflict_and_matches_pekko_message() {
   let kit = MetricsKit::new(MetricsKitSettings::default());
   let key = kit_key().child("file-desc");
-  ok(kit.average_gauge(&key.child("file-descriptors").child("file-descriptors.max")));
+  let prefix = key.child("file-descriptors");
+  let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
+  ok(kit.average_gauge(&prefix.child("file-descriptors.open")));
 
-  assert!(kit.measure_file_descriptors(&key).is_err(), "one of the three keys is taken");
+  assert_metric_already_exists(kit.measure_file_descriptors(&key), open_key);
 
-  assert_eq!(keys(&kit), ["metrics-kit.file-desc.file-descriptors.file-descriptors-max"]);
+  assert_eq!(keys(&kit), [open_key]);
+  let metrics = kit.registered_metrics();
+  assert!(matches!(metrics.get(open_key), Some(Metric::AveragingGauge(_))), "the existing open gauge stays registered");
+}
+
+#[test]
+fn measuring_file_descriptors_keeps_open_when_max_conflicts() {
+  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let key = kit_key().child("file-desc");
+  let prefix = key.child("file-descriptors");
+  let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
+  let max_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-max";
+  ok(kit.average_gauge(&prefix.child("file-descriptors.max")));
+
+  assert_metric_already_exists(kit.measure_file_descriptors(&key), max_key);
+
+  assert_eq!(keys(&kit), [max_key, open_key]);
   let metrics = kit.registered_metrics();
   assert!(
-    matches!(
-      metrics.get("metrics-kit.file-desc.file-descriptors.file-descriptors-max"),
-      Some(Metric::AveragingGauge(_))
-    ),
-    "the gauge stays registered"
+    matches!(metrics.get(open_key), Some(Metric::FileDescriptorGauge(_))),
+    "open registered before max conflicts stays in the registry"
+  );
+  assert!(matches!(metrics.get(max_key), Some(Metric::AveragingGauge(_))), "the existing max gauge stays registered");
+}
+
+#[test]
+fn measuring_file_descriptors_keeps_open_and_max_when_ratio_conflicts() {
+  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let key = kit_key().child("file-desc");
+  let prefix = key.child("file-descriptors");
+  let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
+  let max_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-max";
+  let ratio_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-ratio";
+  ok(kit.average_gauge(&prefix.child("file-descriptors.ratio")));
+
+  assert_metric_already_exists(kit.measure_file_descriptors(&key), ratio_key);
+
+  assert_eq!(keys(&kit), [max_key, open_key, ratio_key]);
+  let metrics = kit.registered_metrics();
+  assert!(
+    matches!(metrics.get(open_key), Some(Metric::FileDescriptorGauge(_))),
+    "open registered before ratio conflicts stays in the registry"
+  );
+  assert!(
+    matches!(metrics.get(max_key), Some(Metric::FileDescriptorGauge(_))),
+    "max registered before ratio conflicts stays in the registry"
+  );
+  assert!(
+    matches!(metrics.get(ratio_key), Some(Metric::AveragingGauge(_))),
+    "the existing ratio gauge stays registered"
   );
 }
 
@@ -403,14 +459,39 @@ fn measuring_file_descriptors_registers_all_or_nothing() {
 fn measuring_file_descriptors_twice_under_one_key_fails_and_keeps_the_first_registration() {
   let kit = MetricsKit::new(MetricsKitSettings::default());
   let key = kit_key().child("file-desc");
+  let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
   ok(kit.measure_file_descriptors(&key));
   let first = keys(&kit);
 
-  assert!(kit.measure_file_descriptors(&key).is_err(), "registerAll does not reuse existing gauges");
+  assert_metric_already_exists(kit.measure_file_descriptors(&key), open_key);
 
   assert_eq!(keys(&kit), first);
   ok(kit.measure_file_descriptors(&kit_key().child("other")));
   assert_eq!(kit.registered_metrics().len(), 6, "another key registers three more gauges");
+}
+
+#[test]
+fn measuring_file_descriptors_after_partial_registration_fails_on_existing_open_gauge() {
+  let kit = MetricsKit::new(MetricsKitSettings::default());
+  let key = kit_key().child("file-desc");
+  let prefix = key.child("file-descriptors");
+  let open_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-open";
+  let max_key = "metrics-kit.file-desc.file-descriptors.file-descriptors-max";
+  ok(kit.average_gauge(&prefix.child("file-descriptors.max")));
+
+  assert_metric_already_exists(kit.measure_file_descriptors(&key), max_key);
+  let after_first = keys(&kit);
+  assert_eq!(after_first, [max_key, open_key]);
+
+  assert_metric_already_exists(kit.measure_file_descriptors(&key), open_key);
+
+  assert_eq!(keys(&kit), after_first);
+  let metrics = kit.registered_metrics();
+  assert!(
+    matches!(metrics.get(open_key), Some(Metric::FileDescriptorGauge(_))),
+    "the previously registered open file descriptor gauge stays in the registry"
+  );
+  assert!(matches!(metrics.get(max_key), Some(Metric::AveragingGauge(_))), "the existing max gauge stays registered");
 }
 
 // --- clear and report ------------------------------------------------------------

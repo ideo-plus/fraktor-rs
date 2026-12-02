@@ -17,6 +17,7 @@
 //! The registry of metrics and its reporters.
 
 use core::time::Duration;
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
@@ -426,7 +427,14 @@ impl MetricsKit {
   }
 
   /// Registers the three file descriptor gauges under
-  /// `key / "file-descriptors"`, all or none.
+  /// `key / "file-descriptors"`, one at a time, in the order
+  /// `open` → `max` → `ratio`.
+  ///
+  /// The gauges are registered as each one is reached, with no check of
+  /// all three keys first. When a derived key is registered already, the
+  /// gauges registered before it stay in the registry, and the call
+  /// returns [`MetricsError::InvalidArgument`] with the original's message
+  /// `"A metric named <key> already exists"`.
   ///
   /// # Errors
   ///
@@ -435,16 +443,18 @@ impl MetricsKit {
     let prefix = key.child("file-descriptors");
     let gauges = FileDescriptorMetricSet::new().gauges();
     let mut state = self.shared.registry.lock().expect("registry lock");
-    for (name, _) in &gauges {
-      let derived_key = prefix.child(name);
-      if state.metrics.contains_key(derived_key.as_str()) {
-        return Err(MetricsError::InvalidArgument {
-          reason: format!("key {} is already registered", derived_key.as_str()),
-        });
-      }
-    }
     for (name, gauge) in gauges {
-      state.metrics.insert(prefix.child(name).as_str().to_owned(), Metric::FileDescriptorGauge(gauge));
+      let derived_key = prefix.child(name).as_str().to_owned();
+      match state.metrics.entry(derived_key) {
+        | Entry::Occupied(entry) => {
+          return Err(MetricsError::InvalidArgument {
+            reason: format!("A metric named {} already exists", entry.key()),
+          });
+        },
+        | Entry::Vacant(entry) => {
+          entry.insert(Metric::FileDescriptorGauge(gauge));
+        },
+      }
     }
     Ok(())
   }
