@@ -1,0 +1,103 @@
+{
+  "specs": [
+    {
+      "spec": "crates/fraktor-actor/specs/switch.qnt",
+      "main": "switch",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-testkit/specs/watch_handle.qnt",
+      "main": "watch_handle",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-testkit/specs/receive_while.qnt",
+      "main": "receive_while",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-testkit/specs/test_latch.qnt",
+      "main": "test_latch",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/bounded_stash.qnt",
+      "main": "bounded_stash",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 6,
+      "full_timeout_sec": 120
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/dead_letter_listener.qnt",
+      "main": "dead_letter_listener",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/fsm_transition.qnt",
+      "main": "fsm_transition",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/mailbox_close_drain.qnt",
+      "main": "mailbox_close_drain",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 120
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/post_restart_supervision.qnt",
+      "main": "post_restart_supervision",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 120
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/death_pact_supervision.qnt",
+      "main": "death_pact_supervision",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/receive_timeout.qnt",
+      "main": "receive_timeout",
+      "invariant": "invariant",
+      "max_steps": 5,
+      "timeout_sec": 60,
+      "full_max_steps": 8,
+      "full_timeout_sec": 90
+    }
+  ]
+}

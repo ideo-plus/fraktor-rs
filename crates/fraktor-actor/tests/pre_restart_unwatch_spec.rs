@@ -287,7 +287,7 @@ impl Actor for OverriddenPreRestartWithoutUnwatchParent {
     self.child = Some(child);
   }
 
-  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send)) {
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
     if let Some(child) = self.child.take() {
       context.stop(&child);
     }
