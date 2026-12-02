@@ -34,6 +34,7 @@ use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
+use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 #[cfg(feature = "test-support")]
 use crate::kernel::supervision::RunOutcome;
 use crate::kernel::supervision::SupervisorStrategy;
@@ -64,6 +65,8 @@ pub struct WeakActorSystem {
   executor: Weak<spin::Mutex<Executor>>,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
+  scheduler: Weak<LightArrayRevolverScheduler>,
+  default_task_executor: Weak<dyn TaskExecutor>,
 }
 
 impl WeakActorSystem {
@@ -72,8 +75,10 @@ impl WeakActorSystem {
     executor: Weak<spin::Mutex<Executor>>,
     boundary: Weak<dyn ShardBoundary>,
     dead_letters: Weak<ActorRef>,
+    scheduler: Weak<LightArrayRevolverScheduler>,
+    default_task_executor: Weak<dyn TaskExecutor>,
   ) -> Self {
-    Self { name, executor, boundary, dead_letters }
+    Self { name, executor, boundary, dead_letters, scheduler, default_task_executor }
   }
 
   fn upgrade(&self) -> Arc<spin::Mutex<Executor>> {
@@ -239,6 +244,22 @@ impl WeakActorSystem {
   #[cfg(feature = "test-support")]
   pub fn scheduler_tick_duration(&self) -> Duration {
     Executor::lend_or_reuse(&self.upgrade(), |executor| executor.scheduler_tick_duration())
+  }
+
+  /// Returns the scheduler of the system, reached through a non-owning handle.
+  ///
+  /// The scheduler handle is held weakly alongside the executor, so calling
+  /// this from inside an actor's `receive` or from another thread never borrows
+  /// the executor lock and cannot trigger a re-entrant borrow panic.
+  pub fn scheduler(&self) -> Arc<dyn Scheduler> {
+    let _executor = self.upgrade();
+    self.scheduler.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
+  }
+
+  /// Returns the default task executor for scheduled tasks on this system.
+  pub fn default_task_executor(&self) -> Arc<dyn TaskExecutor> {
+    let _executor = self.upgrade();
+    self.default_task_executor.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
   }
 
   /// Starts a handle whose shard runs `handler` for each delivered message.
@@ -433,6 +454,8 @@ impl Clone for WeakActorSystem {
       executor: self.executor.clone(),
       boundary: self.boundary.clone(),
       dead_letters: self.dead_letters.clone(),
+      scheduler: self.scheduler.clone(),
+      default_task_executor: self.default_task_executor.clone(),
     }
   }
 }
