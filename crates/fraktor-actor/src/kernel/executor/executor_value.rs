@@ -907,7 +907,6 @@ struct ExecutorState {
   clock: Option<Arc<dyn Clock>>,
   dispatch_settings: Option<DispatchSettings>,
   scheduler_tick_duration: Duration,
-  timer_wheel_origin: Option<i128>,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
@@ -998,10 +997,6 @@ impl ExecutorState {
       | Some(entry) => entry.supervision = Some(record),
       | None => self.ref_parents.push(record),
     }
-  }
-
-  fn ensure_timer_wheel_origin(&mut self, at: Duration) -> i128 {
-    *self.timer_wheel_origin.get_or_insert(at.as_nanos() as i128)
   }
 
   fn sync_receive_timeout_index(&mut self, key: ActorKey) {
@@ -1259,7 +1254,6 @@ impl Executor {
       clock: None,
       dispatch_settings: None,
       scheduler_tick_duration: scheduler_settings.tick_duration(),
-      timer_wheel_origin: None,
       debug_lifecycle: false,
       function_parents: Vec::new(),
       function_watching: Vec::new(),
@@ -2059,17 +2053,13 @@ impl SharedTables {
   pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
     let previous_now = self.now_opt();
     let installed_now = clock.monotonic();
-    self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
-    let dropped_timers = self.inner.with(|s| {
+    let retired = self.inner.with(|s| {
+      let old_scheduler_clock =
+        self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
       let old_clock = s.clock.replace(clock);
       let mut dropped = Vec::new();
-      if s.receive_timeout_indexed.is_empty() && s.fsm_timers.is_empty() {
-        s.timer_wheel_origin = None;
-      } else if let Some(previous_now) = previous_now {
+      if let Some(previous_now) = previous_now {
         let delta_nanos = (installed_now.as_nanos() as i128).saturating_sub(previous_now.as_nanos() as i128);
-        if let Some(origin) = &mut s.timer_wheel_origin {
-          *origin = origin.saturating_add(delta_nanos);
-        }
         let keys: alloc::vec::Vec<ActorKey> = s.receive_timeout_indexed.keys().copied().collect();
         for key in keys {
           let moved = match s.receive_timeouts.get_mut(&key) {
@@ -2111,9 +2101,9 @@ impl SharedTables {
           }
         }
       }
-      (old_clock, dropped)
+      (old_clock, old_scheduler_clock, dropped)
     });
-    drop(dropped_timers);
+    drop(retired);
   }
 
   /// Returns the monotonic time that a finite restart window uses.
@@ -2288,7 +2278,7 @@ impl SharedTables {
         return Err(message);
       }
       let deadline = scheduled_timeout.and_then(|timeout| {
-        let origin = s.ensure_timer_wheel_origin(now);
+        let origin = self.scheduler.wheel_origin_nanos(now);
         wheel_deadline_rounded(origin, now, timeout, tick_duration)
       });
       if let Some(state) = s.receive_timeouts.get_mut(&key) {
@@ -2360,7 +2350,7 @@ impl SharedTables {
     let replaced = self.inner.with(|s| {
       let entry = s.actors.get(&key)?;
       let target = entry.self_ref.clone();
-      let origin = s.ensure_timer_wheel_origin(base_time);
+      let origin = self.scheduler.wheel_origin_nanos(base_time);
       let deadline = wheel_deadline_rounded(origin, base_time, delay, s.scheduler_tick_duration)?;
       s.timer_seq += 1;
       let seq = s.timer_seq;
@@ -2524,7 +2514,7 @@ impl SharedTables {
       }
       let alive = s.actors.contains_key(&key);
       if alive {
-        let origin = s.ensure_timer_wheel_origin(now);
+        let origin = self.scheduler.wheel_origin_nanos(now);
         let tick_duration = s.scheduler_tick_duration;
         let next_schedule = match timer.mode {
           | FsmTimerMode::Single => None,

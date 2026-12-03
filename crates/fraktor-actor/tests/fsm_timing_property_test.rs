@@ -151,6 +151,7 @@ fn timers(clock: ManualClock, trace: Trace) -> Fsm<u8, ()> {
 }
 
 const DEFAULT_TICK_MS: u64 = 10;
+const NANOS_PER_MS: u64 = 1_000_000;
 
 fn wheel_deadline_ms(origin: &mut Option<u64>, at: u64, delay: u64) -> u64 {
   let start = *origin.get_or_insert(at);
@@ -163,12 +164,15 @@ fn wheel_deadline_ms(origin: &mut Option<u64>, at: u64, delay: u64) -> u64 {
   start + (base_tick + ticks) * DEFAULT_TICK_MS
 }
 
-fn fixed_rate_next_ms(origin: &mut Option<u64>, now: u64, period: u64, prev_expected_ms: u64) -> (u64, u64) {
+fn fixed_rate_next_nanos(origin: &mut Option<u64>, now: u64, period: u64, prev_expected_ms: u64) -> (u64, u64) {
   let start = *origin.get_or_insert(now);
   let next_expected_ms = prev_expected_ms + period;
-  let drift_ms = (now as i128) - (prev_expected_ms as i128);
-  let raw_next_delay_nanos = ((period as i128 * 1_000_000) - (drift_ms * 1_000_000)).max(1) as u128;
-  let ticks = (raw_next_delay_nanos / (DEFAULT_TICK_MS as u128 * 1_000_000)) as u64;
+  if period < DEFAULT_TICK_MS {
+    let first_later_reading = now * NANOS_PER_MS + 1;
+    return ((next_expected_ms * NANOS_PER_MS).max(first_later_reading), next_expected_ms);
+  }
+  let remaining_ms = next_expected_ms.saturating_sub(now);
+  let ticks = remaining_ms / DEFAULT_TICK_MS;
   let due = if ticks == 0 {
     now
   } else {
@@ -176,12 +180,12 @@ fn fixed_rate_next_ms(origin: &mut Option<u64>, now: u64, period: u64, prev_expe
     let base_tick = elapsed.div_ceil(DEFAULT_TICK_MS);
     start + (base_tick + ticks) * DEFAULT_TICK_MS
   };
-  (due, next_expected_ms)
+  (due * NANOS_PER_MS, next_expected_ms)
 }
 
 #[derive(Clone, Copy)]
 struct Reservation {
-  due: u64,
+  due_nanos: u64,
   expected_run: u64,
   seq: usize,
   period: u64,
@@ -214,8 +218,8 @@ fn named_timer_deliveries_follow_due_time_then_reservation_order() {
         | TimerOp::Start(slot, mode, period, id) => {
           seq += 1;
           let at = world.clock.now();
-          let due = wheel_deadline_ms(&mut origin, at, period);
-          rows[slot] = Some(Reservation { due, expected_run: at + period, seq, mode, period, id });
+          let due_nanos = wheel_deadline_ms(&mut origin, at, period) * NANOS_PER_MS;
+          rows[slot] = Some(Reservation { due_nanos, expected_run: at + period, seq, mode, period, id });
         },
         | TimerOp::Ping => {},
       }
@@ -225,20 +229,20 @@ fn named_timer_deliveries_follow_due_time_then_reservation_order() {
         .iter()
         .enumerate()
         .filter_map(|(i, r)| r.map(|r| (i, r)))
-        .filter(|(_, r)| r.due <= now)
-        .min_by_key(|(_, r)| (r.due, r.seq))
+        .filter(|(_, r)| r.due_nanos <= now * NANOS_PER_MS)
+        .min_by_key(|(_, r)| (r.due_nanos, r.seq))
       {
         expected.push((now, row.id));
         seq += 1;
         rows[slot] = match row.mode {
           | Mode::Single => None,
           | Mode::Delay => {
-            let due = wheel_deadline_ms(&mut origin, now, row.period);
-            Some(Reservation { due, seq, ..row })
+            let due_nanos = wheel_deadline_ms(&mut origin, now, row.period) * NANOS_PER_MS;
+            Some(Reservation { due_nanos, seq, ..row })
           },
           | Mode::Rate => {
-            let (due, expected_run) = fixed_rate_next_ms(&mut origin, now, row.period, row.expected_run);
-            Some(Reservation { due, expected_run, seq, ..row })
+            let (due_nanos, expected_run) = fixed_rate_next_nanos(&mut origin, now, row.period, row.expected_run);
+            Some(Reservation { due_nanos, expected_run, seq, ..row })
           },
         };
       }
