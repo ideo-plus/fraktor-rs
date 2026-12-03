@@ -24,6 +24,8 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
 
+#[cfg(feature = "test-support")]
+mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
@@ -590,17 +592,22 @@ mod death_watch_delivery_order {
     }
   }
 
-  struct ObservedBoundary {
+  pub(super) struct ObservedBoundary {
     channel: ChannelBoundary,
     polls: AtomicUsize,
     signal: Arc<ReenterOnNotify>,
   }
 
   impl ObservedBoundary {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
       let channel = ChannelBoundary::new();
       let signal = Arc::new(ReenterOnNotify { inner: channel.wake_signal().unwrap(), next: Mutex::new(None) });
       Self { channel, polls: AtomicUsize::new(0), signal }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn reenter_on_next_schedule(&self, system: WeakActorSystem) {
+      *self.signal.next.lock().unwrap() = Some(system);
     }
   }
 
@@ -698,13 +705,34 @@ mod death_watch_delivery_order {
   }
 
   #[cfg(feature = "test-support")]
-  struct RecordsMessages(Arc<Mutex<Vec<&'static str>>>);
+  pub(super) struct RecordsMessages(pub(super) Arc<Mutex<Vec<&'static str>>>);
 
   #[cfg(feature = "test-support")]
   impl Actor for RecordsMessages {
     fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
       self.0.lock().unwrap().push(*message.downcast_ref::<&'static str>().unwrap());
     }
+  }
+
+  #[cfg(feature = "test-support")]
+  pub(super) fn queue_watch_for_direct_receive(
+    executor: &Executor,
+    watcher: &ActorRef,
+    watchee: &ActorRef,
+    value: Message,
+  ) {
+    let handle = ActorHandle::new();
+    handle.set_dispatcher_kind(Some(DispatcherKind::CallingThread));
+    executor.attach_test_handle(watcher, handle);
+    executor.watch_with(watcher, watchee, value);
+
+    // Let the direct receive drain the queued system message instead of the reserved run.
+    let mailbox = executor.mailbox_of(watcher).unwrap();
+    let runs = executor.manual.take_runs_of(&mailbox);
+    assert_eq!(runs.len(), 1);
+    drop(runs);
+    mailbox.set_as_idle();
+    assert!(executor.manual.is_empty());
   }
 
   #[cfg(feature = "test-support")]
@@ -720,22 +748,11 @@ mod death_watch_delivery_order {
     system.stop(&watchee);
     system.run_until_idle();
     Executor::lend(system.executor_for_test(), |executor| {
-      let handle = ActorHandle::new();
-      handle.set_dispatcher_kind(Some(DispatcherKind::CallingThread));
-      executor.attach_test_handle(&watcher, handle);
-      executor.watch_with(&watcher, &watchee, Message::new("notice"));
-
-      // Let the direct receive drain the queued system message instead of the reserved run.
-      let mailbox = executor.mailbox_of(&watcher).unwrap();
-      let runs = executor.manual.take_runs_of(&mailbox);
-      assert_eq!(runs.len(), 1);
-      drop(runs);
-      mailbox.set_as_idle();
-      assert!(executor.manual.is_empty());
+      queue_watch_for_direct_receive(executor, &watcher, &watchee, Message::new("notice"));
     });
 
     let weak = system.downgrade();
-    *boundary.signal.next.lock().unwrap() = Some(weak.clone());
+    boundary.reenter_on_next_schedule(weak.clone());
     assert!(matches!(
       weak.receive_directly(&watcher, Message::new("direct"), system.dead_letters()),
       RunOutcome::Completed
