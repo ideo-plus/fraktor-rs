@@ -112,20 +112,12 @@ impl ActorRef {
   /// Returns a weak handle to the actor's mailbox, for a test that the
   /// mailbox goes away.
   pub(crate) fn mailbox_weak(&self) -> crate::kernel::sync::Weak<Mailbox<ActorCell>> {
-    match &self.endpoint {
-      | Endpoint::Mailbox(mailbox) => Arc::downgrade(mailbox),
-      | Endpoint::Routed(routed) => Arc::downgrade(routed.head_mailbox()),
-      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => panic!("{self:?} has no mailbox"),
-    }
+    Arc::downgrade(self.mailbox_endpoint().unwrap_or_else(|| panic!("{self:?} has no mailbox")))
   }
 
   /// Returns how many strong handles the actor's mailbox has, for a test
   /// that no clone leaks.
   pub(crate) fn mailbox_strong_count(&self) -> usize {
-    match &self.endpoint {
-      | Endpoint::Mailbox(mailbox) => Arc::strong_count(mailbox),
-      | Endpoint::Routed(routed) => Arc::strong_count(routed.head_mailbox()),
-      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => panic!("{self:?} has no mailbox"),
-    }
+    Arc::strong_count(self.mailbox_endpoint().unwrap_or_else(|| panic!("{self:?} has no mailbox")))
   }
 }

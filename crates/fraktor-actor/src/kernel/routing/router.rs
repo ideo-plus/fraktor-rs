@@ -81,11 +81,7 @@ impl Router {
   /// forwarded to `dead_letters` when selection yields [`Routee::NoRoutee`].
   pub fn route(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
     let (target, unwrapped, forward_empty_to_dead_letters) = self.select_delivery(message);
-    if target == Routee::NoRoutee && forward_empty_to_dead_letters {
-      dead_letters.send_message(unwrapped, sender);
-    } else {
-      target.send(unwrapped, sender);
-    }
+    Self::deliver(target, unwrapped, sender, dead_letters, forward_empty_to_dead_letters);
   }
 
   /// Selects the target [`Routee`] and unwraps router envelopes without
@@ -98,6 +94,21 @@ impl Router {
     let target = self.logic.select(&message, &self.routees);
     let unwrapped = Self::unwrap(message);
     (target, unwrapped, true)
+  }
+
+  /// Delivers a selection after the caller releases the router lock.
+  pub(crate) fn deliver(
+    target: Routee,
+    message: Message,
+    sender: ActorRef,
+    dead_letters: &ActorRef,
+    report_empty: bool,
+  ) {
+    match target {
+      | Routee::NoRoutee if report_empty => dead_letters.send_message(message, sender),
+      | Routee::ActorRef(actor_ref) => actor_ref.send_to_routee(message, sender, dead_letters),
+      | routee => routee.send(message, sender),
+    }
   }
 
   fn unwrap(message: Message) -> Message {

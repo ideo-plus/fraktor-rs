@@ -244,23 +244,16 @@ fn notify_ask_watchers(closed: AskWatchers) {
   }
   if let Some(watchee) = closed.replier {
     for watcher in closed.watchers {
-      notify_ask_watcher(watchee.clone(), &watcher);
+      notify_ask_watcher(&watchee, &watcher);
     }
   }
   drop(closed.discarded);
 }
 
-fn notify_ask_watcher(watchee: ActorRef, watcher: &ActorRef) {
-  if watcher.is_dead_letters() {
-    return;
-  }
+fn notify_ask_watcher(watchee: &ActorRef, watcher: &ActorRef) {
   // A function watcher can call user code on this thread.
   drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
-      actor: watchee,
-      existence_confirmed: true,
-      address_terminated: false,
-    }));
+    watchee.notify_temporary_reply_termination(watcher);
   })));
 }
 
@@ -485,7 +478,7 @@ impl ActorRef {
           };
           notify_ask_watchers(expired);
           if already_closed {
-            notify_ask_watcher(watchee, &watcher);
+            notify_ask_watcher(&watchee, &watcher);
           }
         }
       },

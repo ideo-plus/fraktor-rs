@@ -54,6 +54,7 @@ use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStream;
 use crate::kernel::executor::Executor;
+use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
 #[cfg(feature = "test-support")]
@@ -79,23 +80,25 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// actor, and terminating the system. Dispatchers and guardians belong to
 /// later goals.
 ///
-/// The executor sits behind an `Arc<spin::Mutex<..>>` so that a
-/// [`WeakActorSystem`] can reach it after the guardian is gone. A `Weak` is
-/// the only shared pointer here; the executor stays singly owned by the
-/// system while the system is alive.
+/// The executor sits behind an `Arc` so that a [`WeakActorSystem`] can
+/// reach it after the guardian is gone. A `Weak` is the only shared pointer
+/// here; the executor stays singly owned by the system while the system is
+/// alive.
 ///
-/// The system is `Send + Sync` from stage 1 of #234, but the executor is
-/// still guarded by one lock that a call takes with `try_lock`: before
-/// stage 5, using the system from several threads at the same time panics
-/// with "already borrowed: re-entrant or concurrent use", as a call from
-/// inside `receive` does.
+/// The system is `Send + Sync` from stage 1 of #234. A call takes the
+/// system's execution permit for its duration. A call made from inside
+/// `receive` on the same thread reuses the permit, as Pekko lets an actor
+/// call its system. Before stage 5, a call from another thread while the
+/// permit is held panics with "already borrowed: re-entrant or concurrent
+/// use". With `no_std`, a call from inside `receive` is refused in the same
+/// way (#689).
 ///
 /// Whether the system has been terminated is kept by the executor, so a handle
 /// that reaches the system by its weak reference is refused in exactly the same
 /// way as this value.
 pub struct ActorSystem {
   name: String,
-  executor: Arc<spin::Mutex<Executor>>,
+  executor: Arc<GatedExecutor>,
   when_terminated: TerminationFuture,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
@@ -153,7 +156,7 @@ impl ActorSystem {
       .get::<crate::kernel::actor::SchedulerSettings>()
       .copied()
       .unwrap_or_else(crate::kernel::actor::SchedulerSettings::defaults);
-    let executor = Arc::new(spin::Mutex::new(Executor::new_with_scheduler(
+    let executor = Arc::new(GatedExecutor::new(Executor::new_with_scheduler(
       Self::root_path(name),
       boundary,
       scheduler_settings,
@@ -766,7 +769,7 @@ impl ActorSystem {
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.
-    let drain = |executor: &mut Executor| {
+    let drain = |executor: &Executor| {
       executor.run_until_idle();
       executor.take_unsubscriber_debug()
     };

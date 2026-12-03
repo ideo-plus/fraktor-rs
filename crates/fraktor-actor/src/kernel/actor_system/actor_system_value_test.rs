@@ -48,7 +48,7 @@ use crate::adaptor::ChannelBoundary;
 /// production entry, 11.13.8) reaches the executor through the private
 /// `executor` field, which only this module may read.
 fn stage4b_suspend_counts(system: &mut ActorSystem, targets: &[&ActorRef]) -> Vec<Option<usize>> {
-  let executor = crate::kernel::sync::lock(&system.executor);
+  let executor = system.executor.executor();
   targets.iter().map(|target| executor.suspend_count_of(target)).collect()
 }
 
@@ -1922,7 +1922,7 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
   let mut system = with_catcher("PekkoCustomSpec");
   // The default dead letter listener is a system actor, so the guardians
   // already hold their parent entries; only the stopped supervisor must go.
-  let baseline_parent_entries = crate::kernel::sync::lock(&system.executor).parent_entry_count();
+  let baseline_parent_entries = system.executor.executor().parent_entry_count();
   system.set_event_sink(Arc::new(RecordingSink { events: Arc::clone(&events) }));
   let grandparent = system.actor_of(Props::new({
     let supervisor = Arc::clone(&supervisor_handle);
@@ -1957,7 +1957,7 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
     "the supervising parent was not stopped by the grandparent's strategy"
   );
   assert_eq!(
-    crate::kernel::sync::lock(&system.executor).parent_entry_count(),
+    system.executor.executor().parent_entry_count(),
     baseline_parent_entries + 1,
     "a stopped supervisor left an entry in the parent registry"
   );
@@ -2409,7 +2409,7 @@ fn an_empty_pre_restart_keeps_the_children_but_the_survivors_are_recreated_after
     2,
     "the failed child's start was attempted at spawn and again by the recreate"
   );
-  let duplicate = crate::kernel::sync::lock(&system.executor).spawn_named_child(&parent, Props::new(|| NoOp), "bob");
+  let duplicate = system.executor.executor().spawn_named_child(&parent, Props::new(|| NoOp), "bob");
   assert!(duplicate.is_err(), "a recovered live child must still reserve bob");
 }
 
@@ -2548,7 +2548,7 @@ fn a_stopped_actor_leaves_no_parent_entry_behind() {
   // A default system already holds the guardians' entries because the dead
   // letter listener is a system actor; this test is about the actors it
   // starts and stops itself.
-  let baseline_parent_entries = crate::kernel::sync::lock(&system.executor).parent_entry_count();
+  let baseline_parent_entries = system.executor.executor().parent_entry_count();
   for _ in 0..3 {
     let actor = system.actor_of(Props::new(|| NoOp));
     // The actor registers as a parent in its own run (Pekko's `Create`),
@@ -2559,7 +2559,7 @@ fn a_stopped_actor_leaves_no_parent_entry_behind() {
   system.run_until_idle();
 
   assert_eq!(
-    crate::kernel::sync::lock(&system.executor).parent_entry_count(),
+    system.executor.executor().parent_entry_count(),
     baseline_parent_entries,
     "the parent registry kept stopped actors"
   );
@@ -2921,7 +2921,7 @@ fn named_top_level_creation_on_terminated_system_returns_error() {
 // What the tests of stage 3 read of a system (#252).
 impl ActorSystem {
   /// Returns the executor, for a test that looks inside it.
-  pub(crate) fn executor_for_test(&self) -> &spin::Mutex<crate::kernel::executor::Executor> {
+  pub(crate) fn executor_for_test(&self) -> &crate::kernel::executor::GatedExecutor {
     &self.executor
   }
 }
@@ -2951,7 +2951,7 @@ fn guardian_watch_with_and_function_ref_watch_wait_for_termination() {
   system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
   assert!(system.run_one());
   assert!(!system.is_actor_terminated(&child));
-  crate::kernel::sync::lock(&system.executor).watch_with(&custom, &guardian, Message::new("guardian stopped"));
+  system.executor.executor().watch_with(&custom, &guardian, Message::new("guardian stopped"));
   system.function_ref_watch(&function, &guardian);
   let read = || [counts[0].load(Ordering::Relaxed), counts[1].load(Ordering::Relaxed)];
   let before = read();
