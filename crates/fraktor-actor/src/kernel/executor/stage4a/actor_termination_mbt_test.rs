@@ -438,6 +438,7 @@ impl World {
         }
       }
     });
+    system.watch(&recorder, &user);
     system.run_until_idle();
     Self {
       system,
@@ -554,7 +555,10 @@ impl World {
     Observed {
       actors,
       root_children: held_by(ROOT),
-      guardian_down: self.root.is_none() && self.system.is_actor_terminated(&self.user),
+      // The handle of `/user` reports itself ended, so the outside watcher's
+      // notice tells whether the guardian has gone down.
+      guardian_down: self.root.is_none()
+        && self.notices.lock().unwrap().iter().any(|target| target.path() == self.user.path()),
       notices,
     }
   }
