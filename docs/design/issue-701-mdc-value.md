@@ -1,6 +1,6 @@
-# #701：MDC の値の型（設計のみ、裁定待ち）
+# #701：MDC の値の型
 
-> 状態：設計案。既存の公開シグネチャ4件を変えるので、元帥の裁定を待っている。裁定が出るまで製品コードは変えない。副元帥は案 A（`MdcValue`）を第一候補にした。
+> 状態：オーナーが案 A（`Mdc` を `BTreeMap<String, MdcValue>` に置き換える）を採用した（2026-12-04、項目1796）。案 A と案 B の比較の試作は使い捨てのブランチ `proto/issue-701-a`・`proto/issue-701-b` にあり、push していない。
 
 [Issue #701](https://github.com/j5ik2o/fraktor-ng-rs/issues/701)
 
@@ -51,6 +51,8 @@ impl MdcValue {
 - 比較と `Debug` は、作るときに型ごとの関数ポインタを覚えておく。`dyn Any` からは比較も表示もできないためである。関数ポインタは `Send + Sync` なので、境界は増えない。
 
 ### (2) 比較や `Debug` が使えない型の扱い
+
+- 試作で、比較が対称でないことが見つかった。`new(1_i32) == opaque(1_i32)` が真で、逆順が偽になった。比較の方式を左辺の値だけで選んでいたためである。本実装では、比較の方式（値か同一性か）を値ごとに持ち、方式が違えば常に偽にする。方式が同じなら、`new` は同じ型の `PartialEq` で、`opaque` は同じ割り当てかどうかで比べる。対称律と推移律は、`opaque` では常に成り立ち、`new` では中の型の `PartialEq` が満たす範囲で成り立つ。回帰試験は `tests/mdc_value_test.rs` にある。
 
 - `MdcValue::new` は `T: PartialEq + Debug` を求める。型が同じで値が等しいときに等しい。表示は `T` の `Debug` である。
 - `MdcValue::opaque` は、比較も `Debug` も持たない型のための入口である。原典の `Any` に入る値のうち、`equals` も `toString` も上書きしないクラスに当たる。比較は参照の同一性（`Arc::ptr_eq`）にする。Java の `Object.equals` の既定が同一性だからである。表示は `core::any::type_name::<T>()` にする。`Object.toString` の既定がクラス名を出すのに合わせる。

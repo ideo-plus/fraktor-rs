@@ -17,8 +17,11 @@
 //! The events an actor logs, mirroring `org.apache.pekko.event.Logging`.
 
 /// Mapped Diagnostic Context map carried by log events, mirroring
-/// `org.apache.pekko.event.Logging.MDC`.
-pub type Mdc = alloc::collections::BTreeMap<alloc::string::String, alloc::string::String>;
+/// `org.apache.pekko.event.Logging.MDC`, which is `Map[String, Any]`.
+///
+/// Each value is an [`MdcValue`] that keeps its own type, so a context can
+/// carry the integer `1`, the string `"1"`, and a type of the caller's own.
+pub type Mdc = alloc::collections::BTreeMap<alloc::string::String, MdcValue>;
 
 mod debug;
 mod error;
@@ -32,6 +35,7 @@ mod log_marker;
 mod log_marker_adapter;
 mod log_publisher;
 mod logger_initialized;
+mod mdc_value;
 mod warning;
 
 pub use debug::Debug;
@@ -46,6 +50,7 @@ pub use log_marker::LogMarker;
 pub use log_marker_adapter::LogMarkerAdapter;
 pub use log_publisher::LogPublisher;
 pub use logger_initialized::LoggerInitialized;
+pub use mdc_value::MdcValue;
 pub use warning::Warning;
 
 /// Returns the empty diagnostic context that an event without one carries.

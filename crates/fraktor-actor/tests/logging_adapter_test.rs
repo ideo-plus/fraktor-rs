@@ -60,10 +60,8 @@
 //     a Scala map as `{messageLength=8}` and an empty map as `{}`. The port
 //     keeps the MDC as a `BTreeMap`, so it compares the map itself: an empty
 //     map is `Mdc::new()`, and a non-empty one holds `messageLength` as its one
-//     entry. Pekko stores the `Int` length; the port's MDC is a
-//     `BTreeMap<String, String>`, so the length is the string form of the same
-//     value, and `"8"`, `"9"`, `"9"`, `"29"` stand for the original's `8`, `9`,
-//     `9`, `29`.
+//     entry. Pekko stores the `Int` length, and so does the port: the value is
+//     an `MdcValue` holding the integers `8`, `9`, `9` and `29` (#701).
 //   * The original passes the `Date` and the `UUID` and expects their
 //     `toString()`. The port passes values whose `Display` is the text the
 //     original reads; it keeps the argument types distinct (a string, a time
@@ -80,7 +78,7 @@ use core::{fmt, time::Duration};
 use std::sync::Arc;
 
 use fraktor_actor::kernel::actor::Logging::{
-  empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, Warning,
+  empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning,
 };
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor::kernel::event::{EventClass, EventStream};
@@ -238,10 +236,12 @@ impl Log {
 }
 
 // Returns the MDC the actor sets for a message whose length is `length`, which
-// is the one-entry map Pekko renders as `{messageLength=<length>}`.
-fn length_mdc(length: &str) -> Mdc {
+// is the one-entry map Pekko renders as `{messageLength=<length>}`. The
+// original puts the `int` that `String.length()` returns, so the value is an
+// integer, not its text.
+fn length_mdc(length: i32) -> Mdc {
   let mut mdc = Mdc::new();
-  mdc.insert("messageLength".to_string(), length.to_string());
+  mdc.insert("messageLength".to_string(), MdcValue::from(length));
   mdc
 }
 
@@ -286,7 +286,7 @@ impl Actor for ActorWithMdc {
       // `null`: no context at all.
       self.adapter.set_mdc(None);
     } else {
-      self.adapter.set_mdc(Some(&length_mdc(&log.message.chars().count().to_string())));
+      self.adapter.set_mdc(Some(&length_mdc(i32::try_from(log.message.chars().count()).unwrap())));
     }
 
     self.adapter.log(log.level, log.message.as_str(), &[] as &[&str]);
@@ -328,17 +328,17 @@ fn must_call_mdc_for_every_log() {
   let an_error: Error = probe.expect_msg_type();
   assert_eq!(an_error.message(), "An Error");
   assert_eq!(an_error.level(), LogLevel::Error);
-  assert_eq!(an_error.mdc(), &length_mdc("8"));
+  assert_eq!(an_error.mdc(), &length_mdc(8));
 
   let a_warning: Warning = probe.expect_msg_type();
   assert_eq!(a_warning.message(), "A Warning");
   assert_eq!(a_warning.level(), LogLevel::Warning);
-  assert_eq!(a_warning.mdc(), &length_mdc("9"));
+  assert_eq!(a_warning.mdc(), &length_mdc(9));
 
   let some_info: Info = probe.expect_msg_type();
   assert_eq!(some_info.message(), "Some Info");
   assert_eq!(some_info.level(), LogLevel::Info);
-  assert_eq!(some_info.mdc(), &length_mdc("9"));
+  assert_eq!(some_info.mdc(), &length_mdc(9));
 
   let no_mdc: Debug = probe.expect_msg_type();
   assert_eq!(no_mdc.message(), "No MDC for 4th call");
@@ -348,7 +348,7 @@ fn must_call_mdc_for_every_log() {
   let with_mdc: Debug = probe.expect_msg_type();
   assert_eq!(with_mdc.message(), "And now yes, a debug with MDC");
   assert_eq!(with_mdc.level(), LogLevel::Debug);
-  assert_eq!(with_mdc.mdc(), &length_mdc("29"));
+  assert_eq!(with_mdc.mdc(), &length_mdc(29));
 
   spec.terminate();
 }

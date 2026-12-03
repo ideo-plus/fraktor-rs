@@ -32,7 +32,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fraktor_actor::kernel::actor::Logging::{Debug, Error, LogClass, LogEvent, LogLevel, LogPublisher, Mdc};
+use fraktor_actor::kernel::actor::Logging::{Debug, Error, LogClass, LogEvent, LogLevel, LogPublisher, Mdc, MdcValue};
 use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
@@ -101,7 +101,7 @@ fn clearing_diagnostic_context_removes_it_from_later_events() {
   let stream = spec.system().event_stream();
   assert!(stream.subscribe(Some(probe.ref_handle()), EventClass::of::<Debug>()).expect("the probe actor is not null"));
   let mut log = LogPublisher::new(&stream, SPEC_CLASS, LogClass::new(SPEC_LOG_CLASS));
-  let mdc = Mdc::from([("messageLength".to_owned(), "3".to_owned())]);
+  let mdc = Mdc::from([("messageLength".to_owned(), MdcValue::from(3_i32))]);
 
   log.set_mdc(Some(&mdc));
   log.log(LogLevel::Debug, "abc", &[] as &[&str]);
