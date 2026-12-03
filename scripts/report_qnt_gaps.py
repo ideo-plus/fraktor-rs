@@ -77,15 +77,18 @@ def base_targets(root, ref):
     return json_object(git(root, "show", f"{commit}:{TARGETS}"))["targets"]
 
 
-def replay_gap(root, replay, run):
+def replay_gap(root, replays, target):
+    if target.spec not in replays:
+        return "対応表に仕様の登録がない"
+    replay = replays[target.spec].get(target.replay)
     if replay is None:
-        return "対応表に再生の登録がない"
+        return f"対応表に再生 ID `{target.replay}` がない"
     tests = parse_rust_tests(root / replay["source"])
     if tests is None or replay["test"] not in {test.name for test in tests}:
         return f"`{replay['source']}` の `#[test]` に `{replay['test']}` が見つからない"
     fixture = root / replay["fixture"]
-    if not fixture.is_file() or run not in read_json(fixture):
-        return f"`{replay['fixture']}` に `{run}` の fixture がない"
+    if not fixture.is_file() or target.run not in read_json(fixture):
+        return f"`{replay['fixture']}` に `{target.run}` の fixture がない"
     return None
 
 
@@ -99,7 +102,7 @@ def target_sections(root, specs, replays, targets):
         elif target.run not in module_runs(specs[target.spec].read_text(encoding="utf-8"), target.module):
             sections["期待する run の欠落"].append(detail)
         else:
-            gap = replay_gap(root, replays.get(target.spec, {}).get(target.replay), target.run)
+            gap = replay_gap(root, replays, target)
             if gap is None:
                 sections["照合済みの対象"].append(detail)
             else:

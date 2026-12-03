@@ -57,7 +57,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn(f"## 期待する .qnt の欠落 (1)\n\n- `bug-708` (#708) `{RECEIVE_SPEC}`", report)
 
         self.copy_replay(RECEIVE_SPEC, PR_820)
-        self.assertIn(f"## 未登録の .qnt (1)\n\n- `{RECEIVE_SPEC}`", self.report())
+        report = self.report()
+        self.assertIn(f"## 未登録の .qnt (1)\n\n- `{RECEIVE_SPEC}`", report)
+        self.assertIn("対応表に仕様の登録がない", report)
+        self.edit_json(REPLAYS, lambda replays: replays.update({RECEIVE_SPEC: {}}))
+        self.assertIn("対応表に再生 ID `terminate-from-receive` がない", self.report())
         shutil.copyfile(ROOT / REPLAYS, self.root / REPLAYS)
         report = self.report()
         self.assertIn("## 期待する .qnt の欠落 (0)", report)
