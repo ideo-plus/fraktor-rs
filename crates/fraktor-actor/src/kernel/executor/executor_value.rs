@@ -119,7 +119,7 @@ const ILLEGAL_ARGUMENT_CAUSE: &str = "IllegalArgumentException";
 const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
 /// The log class the ported tests pass for an event an actor raises.
-const ACTOR_LOG_CLASS: i32 = 3;
+pub(crate) const ACTOR_LOG_CLASS: i32 = 3;
 
 /// The short built-in name of the unbounded mailbox.
 const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
@@ -1947,6 +1947,11 @@ impl SharedTables {
   /// the type's identity here.
   pub(crate) fn register_dead_letter_suppression(&self, id: core::any::TypeId) {
     self.dead_letters_shared.register_suppression(id);
+  }
+
+  /// Returns the event stream of the system, if one is set.
+  pub(crate) fn event_stream(&self) -> Option<EventStream> {
+    self.inner.with(|s| s.event_stream.clone())
   }
 
   /// Publishes `event` on the event stream of the system, if one is set.

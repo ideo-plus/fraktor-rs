@@ -20,7 +20,7 @@
 // 3671 sets a new MDC on every message, so it cannot tell whether the MDC is
 // cleared; these cases pin the lifetime around it (#700).
 
-use fraktor_actor::kernel::actor::Logging::{LogLevel, LogPublisher, Mdc, Warning};
+use fraktor_actor::kernel::actor::Logging::{LogEvent, LogLevel, LogPublisher, Mdc, Warning};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::EventClass;
@@ -126,9 +126,6 @@ fn a_failed_delivery_still_clears_the_mdc() {
   let mut spec = FraktorSpec::new("DiagnosticFailure");
   let actor = start(&mut spec);
   actor.tell("boom", spec.system().dead_letters());
-  let warning = spec.fish_for_specific_message(std::time::Duration::from_secs(3), |message| {
-    message.downcast_ref::<Warning>().filter(|warning| warning.message() == "post_stop").cloned()
-  });
-  assert!(warning.mdc().is_empty(), "{:?}", warning.mdc());
+  expect_warning(&mut spec, "post_stop", None);
   spec.terminate();
 }
