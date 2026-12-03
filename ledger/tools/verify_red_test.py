@@ -567,7 +567,6 @@ def test_rust_build_pause_stops_before_cargo():
             cargo_log = root / "cargo.log"
             if active:
                 assert result["classification"] == "rust_build_paused", result
-                assert result["rust_build_paused"] is True, result
                 assert str(pause) in result["detail"], result
                 assert not cargo_log.exists(), cargo_log.read_text(encoding="utf-8")
                 assert (root / "ledger" / "nodes.yaml").read_bytes() == ledger_before

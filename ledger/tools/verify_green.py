@@ -24,11 +24,9 @@ workflow が渡す `.takt/port-test-response.txt` が今回のノードの応答
 `crate`／`response`／previous_response／ledger のいずれかで載る。応答由来か
 台帳由来かを出力から判別できるようにするためである。
 
-ローカルの Rust ビルドの停止中（scripts/local_rust_pause_guard.py の判定）は、
-最初の cargo の前で止め、all_pass=false、rust_build_paused=true と理由を出す。
-ゲートはどれも実行せず、gates も出さない（issue #817）。ゲートまで進んだ出力と、
-完了判定で止まった出力は rust_build_paused=false を持つ。workflow の when() は
-無い鍵を読むと失敗するためである。
+ローカルの Rust ビルドの停止中（scripts/local_rust_pause_guard.py、#817）は、最初の cargo の前で
+all_pass=false・rust_build_paused=true と理由を出して止める（gates 無し）。ゲートと完了判定まで
+進んだ出力も rust_build_paused=false を持つ。workflow の when() は無い鍵を読むと失敗するため。
 
 機械ゲートをすべて実行して結果を JSON で出す。
 終了コードは常に 0 で、合否は JSON の all_pass が持つ。
@@ -55,7 +53,6 @@ from pathlib import Path
 
 SYN_CHECK_MANIFEST = Path(__file__).resolve().parents[2] / "tools" / "syn-check" / "Cargo.toml"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from local_rust_pause_guard import pause_reason  # noqa: E402
 
@@ -333,58 +330,12 @@ def _static_targets(argv: list[str], crate: str, crate_source: str | None):
 
 
 def _outside_evidence(crate: str, targets: list[dict]) -> tuple[bool, bool, str]:
-    """Run the --exact evidence for cases outside the main test file.
-
-    Returns (ok, ledger_rejected, detail). A test that is not listed, is
-    listed under a different module, or is listed more than once is a
-    ledger mismatch (ledger_rejected). A listed test that does not pass
-    exactly once is an ordinary failure.
-    """
+    """Delegate to outside_evidence (kept in its own module for size)."""
     try:
-        import ledger_case_targets
+        import outside_evidence
     except ImportError:
         return True, False, ""
-    names = []
-    for target in targets:
-        full, errors = ledger_case_targets.full_names_for_outside(target, Path.cwd())
-        if errors:
-            return False, True, "; ".join(errors)
-        names.extend(full)
-    if not names:
-        return True, False, ""
-    try:
-        proc = subprocess.run(["cargo", "test", "-p", crate, "--lib", "--", "--list"],
-                              capture_output=True, text=True, timeout=540)
-    except Exception as error:  # noqa: BLE001
-        return False, False, f"cargo --list failed: {error}"
-    if proc.returncode != 0:
-        return False, False, "cargo --list failed: " + (proc.stdout + proc.stderr)[-800:]
-    listed = []
-    for line in (proc.stdout + proc.stderr).splitlines():
-        entry = line.strip()
-        if entry.endswith(": test"):
-            listed.append(entry[: -len(": test")])
-    for name in names:
-        matches = [entry for entry in listed if entry.split("::") == name.split("::")]
-        if len(matches) != 1:
-            return False, True, (f"{name}: expected exactly one --list entry with "
-                                 f"that fully qualified name, found {len(matches)}")
-    for name in names:
-        try:
-            proc = subprocess.run(["cargo", "test", "-p", crate, "--lib", name, "--", "--exact"],
-                                  capture_output=True, text=True, timeout=540)
-        except Exception as error:  # noqa: BLE001
-            return False, False, f"cargo --exact failed for {name}: {error}"
-        out = proc.stdout + proc.stderr
-        results = re.findall(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
-                             r"(\d+) ignored;", out, re.MULTILINE)
-        if proc.returncode != 0 or not results or any(
-                status != "ok" or int(passed) != 1 or int(failed) != 0 or int(ignored) != 0
-                for status, passed, failed, ignored in results) or len(results) != 1:
-            return False, False, (f"{name}: --exact did not report exactly one passed "
-                                  f"test: {out[-300:]}")
-    return True, False, ""
-
+    return outside_evidence.check(crate, targets)
 
 
 def _completion_for_single(crate: str, target: dict):
@@ -401,11 +352,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"all_pass": False,
                           "detail": "cannot determine target crate: " + notes}))
         return 0
-    paused = pause_reason(os.environ)
-    if paused is not None:
-        print(json.dumps({"all_pass": False, "rust_build_paused": True, "ledger_rejected": False,
-                          "crate": crate, "crate_source": crate_source, "detail": paused},
-                         ensure_ascii=False))
+    if (paused := pause_reason(os.environ)) is not None:
+        print(json.dumps({"all_pass": False, "rust_build_paused": True, "ledger_rejected": False, "crate": crate,
+                          "crate_source": crate_source, "detail": paused}, ensure_ascii=False))
         return 0
 
     ledger_rejected, static_detail, targets, _completion_ids, single = _static_targets(
