@@ -53,10 +53,11 @@ use std::sync::Mutex;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::UnwindCatcher;
 use fraktor_actor::kernel::actor::test_support::{FsmControl, FsmTimerKind};
-use fraktor_actor::kernel::actor::Logging::{Error, LogEvent, Warning};
+use fraktor_actor::kernel::actor::Logging::{Error, EventSink, LogEvent, LogLevel, Warning};
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView, PoisonPill, Props,
-  StateTimeout, SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated, Transition, FSM_TIMER_MAX_DELAY,
+  Actor, ActorContext, CurrentState, DeadLetter, DebugSettings, Fsm, FsmState, FsmStopReason, FsmTimeout, FsmView,
+  PoisonPill, Props, StateTimeout, SubscribeTransitionCallBack, SuppressedDeadLetter, Terminated, Transition,
+  FSM_TIMER_MAX_DELAY,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -2468,4 +2469,88 @@ fn explicit_failure_stop_after_recovery_publishes_its_own_error() {
       (expected_source, "boom".to_string(), None),
     ]
   );
+}
+
+// Explicit `Failure` stop of a machine that has a child, with
+// `pekko.actor.debug.lifecycle` on: the Error comes from `terminate` while the
+// handler runs, and the `Debug("stopping")` comes later, when the executor
+// starts the stop that waits for the child. Both reach the event sink once, in
+// that order, and neither path publishes the other's event.
+
+type LogRecord = (LogLevel, String, String);
+
+struct OrderedLogSink {
+  records: Arc<Mutex<Vec<LogRecord>>>,
+}
+
+impl EventSink for OrderedLogSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if matches!(event.level(), LogLevel::Error | LogLevel::Debug) {
+      let record = (event.level(), event.log_source().to_string(), event.message().to_string());
+      self.records.lock().unwrap().push(record);
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    self
+  }
+}
+
+struct IdleChild;
+
+impl Actor for IdleChild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn machine_with_child(reason: fn() -> FsmStopReason) -> Fsm<u8, ()> {
+  let mut fsm: Fsm<u8, ()> = Fsm::new();
+  fsm.start_with(1, ());
+  fsm.when(1, move |context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+    match event.downcast_ref::<&'static str>().copied() {
+      | Some("spawn") => {
+        context.actor_of(Props::new(|| IdleChild), "child").expect("the child spawns");
+        Some(FsmState::stay())
+      },
+      | Some("stop") => Some(FsmState::stop_with_reason(reason())),
+      | _ => None,
+    }
+  });
+  fsm.initialize();
+  fsm
+}
+
+/// Stops a machine that has a child and returns the Error and Debug events
+/// the event sink received from the machine itself, in order.
+fn stop_machine_with_child(lifecycle: bool, reason: fn() -> FsmStopReason) -> Vec<(LogLevel, String)> {
+  let setup = ActorSystemSetup::empty().and(DebugSettings::defaults().with_lifecycle(lifecycle));
+  let mut system = ActorSystem::with_setup("FsmFailureStoppingDebug", Arc::new(ChannelBoundary::new()), setup);
+  let records: Arc<Mutex<Vec<LogRecord>>> = Arc::new(Mutex::new(Vec::new()));
+  system.set_event_sink(Arc::new(OrderedLogSink { records: Arc::clone(&records) }));
+  let fsm =
+    system.actor_of_named(Props::new(move || machine_with_child(reason)), "machine").expect("the machine spawns");
+  system.run_until_idle();
+
+  let dead_letters = system.dead_letters();
+  fsm.tell("spawn", dead_letters.clone());
+  system.run_until_idle();
+  fsm.tell("stop", dead_letters);
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&fsm), "the machine must stop once its child has stopped");
+  let source = fsm.path().to_string();
+  let recorded = records.lock().unwrap().clone();
+  recorded.into_iter().filter(|(_, from, _)| *from == source).map(|(level, _, message)| (level, message)).collect()
+}
+
+#[test]
+fn explicit_failure_stop_with_child_publishes_error_then_stopping_debug() {
+  let failure_with_lifecycle = stop_machine_with_child(true, || FsmStopReason::failure("boom"));
+  let expected = vec![(LogLevel::Error, "boom".to_string()), (LogLevel::Debug, "stopping".to_string())];
+  assert_eq!(failure_with_lifecycle, expected, "Error from terminate first, then the stopping Debug");
+
+  let failure_without_lifecycle = stop_machine_with_child(false, || FsmStopReason::failure("boom"));
+  assert_eq!(failure_without_lifecycle, vec![(LogLevel::Error, "boom".to_string())]);
+
+  let normal_with_lifecycle = stop_machine_with_child(true, || FsmStopReason::Normal);
+  assert_eq!(normal_with_lifecycle, vec![(LogLevel::Debug, "stopping".to_string())]);
 }
