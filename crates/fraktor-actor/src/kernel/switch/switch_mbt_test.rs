@@ -30,7 +30,7 @@ use serde::Deserialize;
 use super::super::Switch;
 use crate::kernel::{
   sync::Arc,
-  tests::{pick_bool, run_mbt},
+  tests::{assert_rejects_mutants, pick_bool, run_mbt},
 };
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -257,4 +257,24 @@ impl Driver for SwitchDriver {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn switch_mbt() {
   run_mbt("switch_mbt", "specs/switch.qnt", None, "0x2a03", 50, 25, SwitchDriver::default());
+}
+
+// Negative controls (#739): each mutant breaks one rule of the model, and
+// the real switch rejects its traces at the first state that differs.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn switch_mbt_rejects_each_mutant() {
+  assert_rejects_mutants(
+    "switch_mbt",
+    "specs/switch.qnt",
+    None,
+    ("0x2a03", 50, 25),
+    &[
+      // A failing action leaves the switch flipped.
+      ("failure-keeps-the-flip", "acting' = false,\n    on' = actingFrom,", "acting' = false,\n    on' = on,"),
+      // The holder of the lock reads the opposite of the state.
+      ("lock-reads-the-opposite", "onAtLock' = on,", "onAtLock' = not(on),"),
+    ],
+    SwitchDriver::default,
+  );
 }

@@ -27,7 +27,7 @@ use serde::Deserialize;
 
 use super::super::TokenBucket;
 use crate::kernel::{
-  tests::{pick_i64, run_mbt},
+  tests::{assert_rejects_mutants, pick_i64, run_mbt},
   Clock,
 };
 
@@ -138,5 +138,27 @@ fn token_bucket_matches_quint_spec() {
     50,
     20,
     TokenBucketDriver::default(),
+  );
+}
+
+// Negative controls (#739): the offers of the model take one of the bugs the
+// spec names, and the real bucket rejects their traces.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn token_bucket_rejects_each_mutant() {
+  assert_rejects_mutants(
+    stringify!(token_bucket_matches_quint_spec),
+    "specs/token_bucket.qnt",
+    None,
+    ("0x12345", 50, 20),
+    &[
+      // The tokens that arrive are not capped at the capacity.
+      ("no-cap", "offerWith(\"none\", cost)", "offerWith(\"nocap\", cost)"),
+      // The delay ignores the time already spent towards the next token.
+      ("naive-delay", "offerWith(\"none\", cost)", "offerWith(\"naive\", cost)"),
+      // The delay waits one period too long.
+      ("extra-period", "offerWith(\"none\", cost)", "offerWith(\"extra\", cost)"),
+    ],
+    TokenBucketDriver::default,
   );
 }
