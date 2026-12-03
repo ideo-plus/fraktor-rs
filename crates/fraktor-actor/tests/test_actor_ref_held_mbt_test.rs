@@ -14,8 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Replays `specs/test_actor_ref_held.qnt` against a real `TestActorRef`
-//! through `quint-connect`.
+//! Replays the traces of `specs/test_actor_ref_held.qnt` against a real
+//! `TestActorRef`.
 //!
 //! The model says what Pekko's `underlyingActor` returns while a failure in
 //! the supervision chain above the read actor waits for a decision, and how
@@ -31,8 +31,12 @@
 //!   except that a restart of `c` whose `post_restart` fails stops at the
 //!   second failure, before its decision.
 //!
-//! The helper below follows `run_mbt` in `kernel::tests`, which an
-//! integration test cannot reach.
+//! The traces sit in `tests/fixtures/test_actor_ref_held/<seed>.json`, one
+//! file per seed whose `#meta` names the model run they come from, so the
+//! test needs no quint. After a change to the model,
+//! `python3 scripts/test_actor_ref_held_fixtures.py` writes them again from
+//! the model with the pinned quint, and its `--check` fails while one is
+//! stale.
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -45,58 +49,14 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
-use quint_connect::runner::{run_test, Config, RunConfig};
-use quint_connect::{Driver, Result, State, Step};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+
+type Result<T = ()> = std::result::Result<T, String>;
 
 const SPEC_SYSTEM_NAME: &str = "TestActorRefHeldMbt";
 
 const RESTART: u8 = 0;
 const STOP: u8 = 1;
-
-fn resolve_seed(default_seed: &str) -> String {
-  match std::env::var("QUINT_SEED") {
-    | Ok(value) if !value.is_empty() => value,
-    | _ => default_seed.to_string(),
-  }
-}
-
-fn run_mbt<D: Driver>(
-  test_name: &str,
-  spec: &str,
-  main: Option<&str>,
-  default_seed: &str,
-  max_samples: usize,
-  max_steps: usize,
-  driver: D,
-) {
-  let config = Config {
-    test_name: test_name.to_string(),
-    gen_config: RunConfig {
-      spec: spec.to_string(),
-      main: main.map(str::to_string),
-      init: None,
-      step: None,
-      max_samples: Some(max_samples),
-      max_steps: Some(max_steps),
-      seed: resolve_seed(default_seed),
-    },
-  };
-  if let Err(err) = run_test(driver, config) {
-    panic!("{err}");
-  }
-}
-
-fn pick<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
-  let pick =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
-  Ok(T::deserialize(pick.clone())?)
-}
-
-fn other(message: String) -> std::io::Error {
-  std::io::Error::other(message)
-}
 
 /// What every actor of one trace shares with the driver.
 #[derive(Default)]
@@ -265,13 +225,13 @@ impl World {
       | "c" => self.c.tell(Fail, sender),
       | "a" | "b" => {
         let slot = if who == "a" { &self.shared.a } else { &self.shared.b };
-        let node = slot.lock().unwrap().clone().ok_or_else(|| other(format!("{who} is not published")))?;
+        let node = slot.lock().unwrap().clone().ok_or_else(|| format!("{who} is not published"))?;
         node.tell(Fail, sender);
       },
-      | _ => return Err(other(format!("unknown actor `{who}`")).into()),
+      | _ => return Err(format!("unknown actor `{who}`")),
     }
     if !self.spec.system_mut().run_one() {
-      return Err(other(format!("{who} did not take its failing message")).into());
+      return Err(format!("{who} did not take its failing message"));
     }
     self.pending = Some(who.to_string());
     Ok(())
@@ -289,7 +249,7 @@ impl World {
           .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_string()))
           .unwrap_or_default();
         if !message.contains("underlying actor is terminated") {
-          return Err(other(format!("the read panicked: {message}")).into());
+          return Err(format!("the read panicked: {message}"));
         }
         ReadView { kind: String::from("terminated"), gen: 0, failures: 0, count: 0 }
       },
@@ -302,17 +262,17 @@ impl World {
   fn step(&mut self) -> Result {
     self.step_boundary.tell((), self.spec.system().dead_letters());
     if !self.spec.system_mut().run_one() {
-      return Err(other(String::from("the idle actor did not take the step message")).into());
+      return Err(String::from("the idle actor did not take the step message"));
     }
     Ok(())
   }
 
   fn decide(&mut self, directive: &str) -> Result {
-    let pending = self.pending.take().ok_or_else(|| other(String::from("decide without a pending failure")))?;
+    let pending = self.pending.take().ok_or_else(|| String::from("decide without a pending failure"))?;
     let restart = match directive {
       | "Restart" => true,
       | "Stop" => false,
-      | _ => return Err(other(format!("unknown directive `{directive}`")).into()),
+      | _ => return Err(format!("unknown directive `{directive}`")),
     };
     self.shared.directive.store(if restart { RESTART } else { STOP }, Ordering::Relaxed);
     let before = self.decisions();
@@ -325,97 +285,157 @@ impl World {
         self.step()?;
       }
       if !self.shared.fatal_fired.load(Ordering::Relaxed) || self.decisions() != before + 1 {
-        return Err(other(String::from("the restart of c did not stop at its failed post_restart")).into());
+        return Err(String::from("the restart of c did not stop at its failed post_restart"));
       }
       self.pending = Some(pending);
     } else {
       self.spec.system_mut().run_until_idle();
       if self.decisions() != before + 1 {
-        return Err(other(format!("expected one decision on {pending}, saw {}", self.decisions() - before)).into());
+        return Err(format!("expected one decision on {pending}, saw {}", self.decisions() - before));
       }
     }
     Ok(())
   }
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-struct HeldState {
-  #[serde(rename = "cAlive")]
+/// The variables of the model the replay compares after every step.
+#[derive(Debug, PartialEq, Eq)]
+struct Observed {
   c_alive: bool,
-  #[serde(rename = "cGen")]
   c_gen: i64,
-  #[serde(rename = "cFailures")]
   c_failures: i64,
-  #[serde(rename = "cCount")]
   c_count: i64,
   decisions: i64,
-  #[serde(rename = "lastRead")]
   last_read: ReadView,
 }
 
-impl State<HeldDriver> for HeldState {
-  fn from_driver(driver: &HeldDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| other(String::from("no world before init")))?;
-    let current = *world.shared.current.lock().unwrap();
-    Ok(Self {
-      c_alive: !world.c.is_terminated(),
+impl World {
+  fn observe(&self) -> Observed {
+    let current = *self.shared.current.lock().unwrap();
+    Observed {
+      c_alive: !self.c.is_terminated(),
       c_gen: current.gen,
       c_failures: current.failures,
       c_count: current.count,
-      decisions: i64::try_from(world.decisions()).map_err(|error| other(error.to_string()))?,
-      last_read: world.last_read.clone(),
-    })
-  }
-}
-
-#[derive(Default)]
-struct HeldDriver {
-  world: Option<World>,
-}
-
-impl HeldDriver {
-  fn world(&mut self) -> Result<&mut World> {
-    Ok(self.world.as_mut().ok_or_else(|| other(String::from("no world before init")))?)
-  }
-}
-
-impl Driver for HeldDriver {
-  type State = HeldState;
-
-  fn step(&mut self, step: &Step) -> Result {
-    match step.action_taken.as_str() {
-      | "init" => {
-        if let Some(mut old) = self.world.take() {
-          old.spec.terminate();
-        }
-        self.world = Some(World::new());
-      },
-      | "raise" => {
-        let who = pick::<String>(step, "who")?.to_lowercase();
-        let fatal_restart = pick::<bool>(step, "fatalRestart")?;
-        self.world()?.raise(&who, fatal_restart)?;
-      },
-      | "sendUser" => {
-        let world = self.world()?;
-        world.c.tell(UserMsg, world.spec.system().dead_letters());
-      },
-      | "read" => self.world()?.read()?,
-      | "decide" => {
-        let directive = pick::<String>(step, "directive")?;
-        self.world()?.decide(&directive)?;
-      },
-      | action => return Err(other(format!("unexpected test_actor_ref_held action `{action}`")).into()),
+      decisions: i64::try_from(self.decisions()).expect("the decision count fits an i64"),
+      last_read: self.last_read.clone(),
     }
-    Ok(())
   }
 }
 
-/// Seed 0xa1737 with 150 samples of at most 12 steps reads `c` while a
-/// failure of `a`, of `b` and of `c` waits, after a failed `post_restart`,
-/// and while running with queued messages, before and after a fatal
-/// restart. `QUINT_SEED` replaces the seed.
+#[derive(Deserialize)]
+struct Fixture {
+  traces: Vec<Trace>,
+}
+
+#[derive(Deserialize)]
+struct Trace {
+  states: Vec<FixtureState>,
+}
+
+/// One state of a fixture trace: the action that led to it, the picks it
+/// made, and the state the model reached.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FixtureState {
+  #[serde(rename = "mbt::actionTaken")]
+  action: String,
+  #[serde(rename = "mbt::nondetPicks", default)]
+  picks: Picks,
+  c_alive: bool,
+  c_gen: i64,
+  c_failures: i64,
+  c_count: i64,
+  decisions: i64,
+  last_read: ReadView,
+}
+
+impl FixtureState {
+  fn expected(&self) -> Observed {
+    Observed {
+      c_alive: self.c_alive,
+      c_gen: self.c_gen,
+      c_failures: self.c_failures,
+      c_count: self.c_count,
+      decisions: self.decisions,
+      last_read: self.last_read.clone(),
+    }
+  }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Picks {
+  who: Option<String>,
+  fatal_restart: Option<bool>,
+  directive: Option<String>,
+}
+
+fn apply(world: &mut Option<World>, state: &FixtureState) -> Result {
+  if state.action == "init" {
+    *world = Some(World::new());
+    return Ok(());
+  }
+  let world = world.as_mut().ok_or_else(|| String::from("a step before init"))?;
+  let picks = &state.picks;
+  match state.action.as_str() {
+    | "raise" => match (&picks.who, picks.fatal_restart) {
+      | (Some(who), Some(fatal_restart)) => world.raise(&who.to_lowercase(), fatal_restart),
+      | _ => Err(String::from("raise without its who and fatalRestart picks")),
+    },
+    | "sendUser" => {
+      world.c.tell(UserMsg, world.spec.system().dead_letters());
+      Ok(())
+    },
+    | "read" => world.read(),
+    | "decide" => {
+      world.decide(picks.directive.as_deref().ok_or_else(|| String::from("decide without its directive pick"))?)
+    },
+    | action => Err(format!("unexpected test_actor_ref_held action `{action}`")),
+  }
+}
+
+/// Replays every trace of one fixture and stops at the first step whose
+/// action fails or whose state differs from the model's.
+fn replay(seed: &str, json: &str) {
+  let fixture: Fixture =
+    itf::from_str(json).unwrap_or_else(|error| panic!("seed {seed}: the fixture decodes: {error}"));
+  assert!(!fixture.traces.is_empty(), "seed {seed}: the fixture holds traces");
+  for (trace, Trace { states }) in fixture.traces.iter().enumerate().map(|(index, trace)| (index + 1, trace)) {
+    assert_eq!(
+      states.first().map(|state| state.action.as_str()),
+      Some("init"),
+      "seed {seed}, trace {trace} starts at init"
+    );
+    let mut world = None;
+    for (step, state) in states.iter().enumerate() {
+      let at = format!("seed {seed}, trace {trace}, step {step} ({})", state.action);
+      apply(&mut world, state).unwrap_or_else(|error| panic!("{at}: {error}"));
+      let observed = world.as_ref().map(World::observe);
+      assert_eq!(observed, Some(state.expected()), "{at}: the model and the port diverge");
+    }
+    if let Some(mut last) = world.take() {
+      last.spec.terminate();
+    }
+  }
+}
+
 #[test]
-#[ignore = "requires quint CLI on PATH; run via quint job"]
-fn test_actor_ref_held_mbt() {
-  run_mbt("test_actor_ref_held_mbt", "specs/test_actor_ref_held.qnt", None, "0xa1737", 150, 12, HeldDriver::default());
+fn replays_the_model_traces_of_seed_0xa1737() {
+  replay("0xa1737", include_str!("fixtures/test_actor_ref_held/0xa1737.json"));
+}
+
+#[test]
+fn replays_the_model_traces_of_seed_0x1737() {
+  replay("0x1737", include_str!("fixtures/test_actor_ref_held/0x1737.json"));
+}
+
+#[test]
+fn replays_the_model_traces_of_seed_0x17370() {
+  replay("0x17370", include_str!("fixtures/test_actor_ref_held/0x17370.json"));
+}
+
+#[test]
+fn replays_the_model_traces_of_seed_0x5eed1737() {
+  replay("0x5eed1737", include_str!("fixtures/test_actor_ref_held/0x5eed1737.json"));
 }
