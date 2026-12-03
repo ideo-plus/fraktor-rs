@@ -1120,9 +1120,8 @@ impl HeldDecision {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let decisions = Arc::new(AtomicUsize::new(0));
     let parent_decisions = decisions.clone();
-    let parent = spec
-      .system_mut()
-      .actor_of(Props::new(move || DecidingParent { decisions: parent_decisions.clone(), directive }));
+    let parent =
+      spec.system_mut().actor_of(Props::new(move || DecidingParent { decisions: parent_decisions.clone(), directive }));
     spec.system_mut().run_until_idle();
     let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let child_raised = raised.clone();
