@@ -520,13 +520,10 @@ where
       return false;
     };
     let sender = guard.context.sender();
-    let next = match guard.fsm.apply_event(guard.context, event) {
-      | Some(next) => next,
-      | None => {
-        guard.fsm.apply_unhandled(guard.context, event);
-        guard.active = false;
-        return false;
-      },
+    let Some(next) = guard.fsm.apply_event(guard.context, event) else {
+      guard.fsm.apply_unhandled(guard.context, event);
+      guard.active = false;
+      return false;
     };
     let target = next.target_ref().cloned();
     let mut final_change = guard.fsm.apply_next(guard.context, next, sender);

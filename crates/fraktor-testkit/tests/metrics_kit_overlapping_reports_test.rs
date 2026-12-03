@@ -57,12 +57,12 @@ struct Writer {
 }
 
 impl Writer {
-  fn pause(&mut self) -> io::Result<()> {
+  fn pause(&mut self) {
     let (release, action) = mpsc::channel();
     let text = String::from_utf8(std::mem::take(&mut self.bytes)).expect("UTF-8 output");
     self.paused.send(Pause { text, release }).expect("observe the writer");
     match action.recv_timeout(DEADLINE).expect("test releases the writer") {
-      | PauseAction::Continue => Ok(()),
+      | PauseAction::Continue => (),
       | PauseAction::Panic => panic!("injected writer panic"),
     }
   }
@@ -72,13 +72,14 @@ impl Write for Writer {
   fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
     self.bytes.extend_from_slice(bytes);
     if self.bytes.ends_with(self.pause_suffix.as_bytes()) {
-      self.pause()?;
+      self.pause();
     }
     Ok(bytes.len())
   }
 
   fn flush(&mut self) -> io::Result<()> {
-    self.pause()
+    self.pause();
+    Ok(())
   }
 }
 
