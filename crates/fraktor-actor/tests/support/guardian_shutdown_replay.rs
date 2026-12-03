@@ -57,12 +57,7 @@ struct Traces {
 }
 
 fn traces() -> Traces {
-  // Probe (do not merge): each run of the spec is the run of its mutant.
-  Traces {
-    overlapping_stop_test: traces_from(include_str!("../guardian_delivery_root_leaves_system_traces.json"))
-      .overlapping_stop_test,
-    down_root_test: traces_from(include_str!("../guardian_delivery_down_root_drops_traces.json")).down_root_test,
-  }
+  traces_from(include_str!("../guardian_delivery_traces.json"))
 }
 
 fn traces_from(text: &str) -> Traces {
