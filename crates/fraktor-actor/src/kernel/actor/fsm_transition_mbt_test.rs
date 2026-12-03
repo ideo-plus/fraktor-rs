@@ -408,8 +408,10 @@ fn fsm_transition_matches_quint_spec() {
     "specs/fsm_transition.qnt",
     None,
     "0x194",
-    50,
-    20,
+    // 50 traces of 20 steps never resubscribe a listener whose notice was
+    // processed; 200 of 30 do so 17 times with this seed.
+    200,
+    30,
     FsmTransitionDriver::default(),
   );
 }
