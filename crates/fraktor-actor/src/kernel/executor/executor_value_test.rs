@@ -28,6 +28,7 @@ mod bounded_stash_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
+mod scatter_gather_reply_mbt_test;
 mod user_guardian_watch_test;
 
 impl crate::kernel::executor::CellLocalState {
