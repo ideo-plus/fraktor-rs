@@ -612,7 +612,6 @@ fn an_end_started_from_a_termination_callback_completes_after_the_callback_retur
   assert_eq!(*observed.wakes.0.lock().unwrap(), 1);
 }
 
-
 /// Calls `terminate` on the system it shares with the test from its
 /// `receive`, and records what it sees.
 struct TerminatesFromReceive {
