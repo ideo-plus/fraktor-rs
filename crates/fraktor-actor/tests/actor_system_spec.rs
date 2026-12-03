@@ -76,8 +76,9 @@
 //   count.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -93,6 +94,15 @@ use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
 
 const SYSTEM_NAME: &str = "Stop";
+
+// Measurement for #813, not to be merged: the phase timings of case 11,
+// written straight to stderr so that the test harness does not capture them.
+static CASE11_START: OnceLock<Instant> = OnceLock::new();
+
+fn mark(label: &str, n: usize) {
+  let elapsed = CASE11_START.get().map(Instant::elapsed).unwrap_or_default();
+  let _ = writeln!(std::io::stderr(), "[case11] {:>9.3}s {label} {n}", elapsed.as_secs_f64());
+}
 
 /// The limit the port puts on a wait the original makes with
 /// `Duration.Inf`: a test that would hang fails instead.
@@ -337,7 +347,10 @@ impl Actor for Terminator {
   }
 
   fn post_stop(&mut self) {
-    self.stopped.fetch_add(1, Ordering::SeqCst);
+    let n = self.stopped.fetch_add(1, Ordering::SeqCst) + 1;
+    if n % 10_000 == 0 {
+      mark("stopped", n);
+    }
   }
 }
 
@@ -365,6 +378,7 @@ impl Actor for Waves {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(&count) = message.downcast_ref::<i32>() {
       self.master = Some(context.sender());
+      mark("wave receive begins, created so far", self.counts.created.load(Ordering::SeqCst));
       let system = context.system();
       let user = system.resolve_actor_ref(&context.self_ref().path().parent());
       for _ in 0..count {
@@ -375,13 +389,22 @@ impl Actor for Waves {
           None,
           SupervisorStrategy::default_strategy(),
         );
-        self.counts.created.fetch_add(1, Ordering::SeqCst);
+        let n = self.counts.created.fetch_add(1, Ordering::SeqCst) + 1;
+        if n % 10_000 == 0 {
+          mark("created", n);
+        }
         context.watch(&man);
         man.tell("run", context.self_ref());
         self.terminators.insert(man);
       }
+      mark("wave receive ends, created so far", self.counts.created.load(Ordering::SeqCst));
     } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
-      if self.terminators.remove(terminated.target()) && self.terminators.is_empty() {
+      let removed = self.terminators.remove(terminated.target());
+      if removed && self.terminators.len() % 10_000 == 0 {
+        mark("a wave's Terminated left", self.terminators.len());
+      }
+      if removed && self.terminators.is_empty() {
+        mark("wave answers done, stopped so far", self.counts.stopped.load(Ordering::SeqCst));
         if let Some(master) = &self.master {
           master.tell("done", context.self_ref());
         }
@@ -421,6 +444,8 @@ fn reliably_creates_waves_of_actors() {
   let timeout = Timeout::new(Duration::from_secs(20));
   let counts = WaveCounts::default();
   let started = Instant::now();
+  let _ = CASE11_START.set(started);
+  mark("start", 0);
   let waves: Vec<_> = (0..3)
     .map(|_| {
       let counts = counts.clone();
@@ -436,7 +461,9 @@ fn reliably_creates_waves_of_actors() {
     .enumerate()
     .map(|(index, wave)| {
       let left = deadline.saturating_duration_since(Instant::now());
-      wave.try_await_result(left).unwrap_or_else(|error| {
+      let answer = wave.try_await_result(left);
+      mark("ask answered or failed, wave", index);
+      answer.unwrap_or_else(|error| {
         panic!(
           "wave {index} did not answer in time after {:?}: {error:?} ({} Terminators created, {} stopped)",
           started.elapsed(),
@@ -448,4 +475,5 @@ fn reliably_creates_waves_of_actors() {
     .collect();
   assert!(answers.iter().all(|answer| *answer == "done"), "every wave must answer done: {answers:?}");
   kit.system_mut().terminate();
+  mark("terminate returned", 0);
 }
