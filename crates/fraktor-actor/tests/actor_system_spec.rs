@@ -32,6 +32,13 @@
 // RejectedExecutionException when shutdown", and "throw
 // RejectedExecutionException or run termination callback when shutting down".
 //
+// Cases 8 and 11 (#729, a child of #201; design
+// docs/design/issue-201-actor-system-spec.md) were added, and cases 7, 10, 14
+// and 18 were brought back to the original's observations, while the Rust
+// build was paused; these changes have not been compiled yet: "return
+// isTerminated status correctly" (lines 253-264) and "reliably create waves of
+// actors" (lines 291-296).
+//
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
 //   way `FraktorSpec` builds its system (design 11.13.21, decision 5): a
@@ -40,8 +47,13 @@
 //   `pekko.actor.guardian-supervisor-strategy` is the typed
 //   `GuardianSupervisorStrategy` setup, which holds the function that
 //   creates the strategy, as the original's configurator class does.
-// - The original waits for `whenTerminated`; the port has no such value and
-//   reads `is_terminated()` after the filter has driven the system.
+// - The original waits for `whenTerminated` (cases 7, 10, 14 and 18); the port
+//   waits for `when_terminated()` with the same limit, or with
+//   `TERMINATION_WAIT` where the original waits without one.
+// - Case 7: the original's scheduler calls `terminate()` on another thread
+//   200 ms later. A system is driven from one thread until stage 5 of #234
+//   (#256), so the test calls `terminate()` itself and checks the order the
+//   original checks: the callback has run before `whenTerminated` completes.
 // - An `EventFilter` without `occurrences` does not count the events in the
 //   original (`TestEventListener.scala:107-110`, `:199`); the port's default
 //   is `usize::MAX`, which likewise leaves the count unchecked, and its
@@ -55,21 +67,28 @@
 // - "shut down when /user escalates" also checks that the top-level actor
 //   ran `post_stop`, which the original does not check.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
+use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor::kernel::timeout::Timeout;
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
 
 const SYSTEM_NAME: &str = "Stop";
+
+/// The limit the port puts on a wait the original makes with
+/// `Duration.Inf`: a test that would hang fails instead.
+const TERMINATION_WAIT: Duration = Duration::from_secs(10);
 
 /// The system of a case, built as `FraktorSpec` builds its own. The
 /// `ChannelBoundary` supplies the standard failure catcher, so a panic is a
@@ -123,7 +142,11 @@ fn shuts_down_when_user_fails() {
 
   EventFilter::typed("ActorKilledException").intercept_any(kit.system_mut(), move || user.tell(Kill, sender));
 
-  assert!(kit.system().is_terminated(), "the system did not end after /user failed");
+  // Original: `Await.ready(system.whenTerminated, Duration.Inf)`.
+  assert!(
+    kit.system().when_terminated().try_await_result(TERMINATION_WAIT).is_ok(),
+    "the system did not end after /user failed"
+  );
 }
 
 // Original: "allow configuration of guardian supervisor strategy"
@@ -166,7 +189,11 @@ fn shuts_down_when_user_escalates() {
     .with_occurrences(1)
     .intercept(kit.system_mut(), move || a.tell("die", sender));
 
-  assert!(kit.system().is_terminated(), "the system did not end after /user escalated");
+  // Original: `Await.ready(system.whenTerminated, Duration.Inf)`.
+  assert!(
+    kit.system().when_terminated().try_await_result(TERMINATION_WAIT).is_ok(),
+    "the system did not end after /user escalated"
+  );
   assert_eq!(stopped.load(Ordering::SeqCst), 1, "the top-level actor did not run post_stop once");
 }
 
@@ -194,12 +221,16 @@ fn runs_termination_callbacks_in_order() {
 #[test]
 fn completes_termination_after_termination_callbacks() {
   let mut system = ActorSystem::new("TerminationCallbacksAwait", Arc::new(ChannelBoundary::new()));
+  let when_terminated = system.when_terminated();
   let callback_was_run = Arc::new(AtomicBool::new(false));
+  let completed_during_callback = Arc::new(AtomicBool::new(true));
   let flag = Arc::clone(&callback_was_run);
+  let seen = Arc::clone(&completed_during_callback);
+  let future = when_terminated.clone();
 
   system
     .register_on_termination(move || {
-      std::thread::sleep(Duration::from_millis(20));
+      seen.store(future.is_completed(), Ordering::SeqCst);
       flag.store(true, Ordering::SeqCst);
     })
     .expect("live system accepts termination callback");
@@ -207,8 +238,13 @@ fn completes_termination_after_termination_callbacks() {
   assert!(!callback_was_run.load(Ordering::SeqCst));
   system.terminate();
 
-  assert!(callback_was_run.load(Ordering::SeqCst), "termination callback must finish before terminate returns");
-  assert!(system.is_terminated(), "system must report terminated after terminate returns");
+  // Original: `Await.ready(system2.whenTerminated, 5.seconds)`.
+  assert!(when_terminated.try_await_result(Duration::from_secs(5)).is_ok(), "the system did not end in time");
+  assert!(callback_was_run.load(Ordering::SeqCst), "whenTerminated completed before the callback ran");
+  assert!(
+    !completed_during_callback.load(Ordering::SeqCst),
+    "whenTerminated was already complete while the callback ran"
+  );
 }
 
 // Original: "throw RejectedExecutionException when shutdown" (ActorSystemSpec.scala:266-273, R3/P3)
@@ -231,18 +267,15 @@ fn rejects_termination_callback_when_already_terminated() {
 
 // Original: "throw RejectedExecutionException or run termination callback when shutting down"
 // (ActorSystemSpec.scala:275-289, R4/P4)
+//
+// As in the original, the callback is registered right after `terminate()`:
+// it is either rejected or run, and either way exactly once.
 #[test]
 fn runs_or_rejects_termination_callback_when_shutting_down() {
-  let mut system = ActorSystem::new("TerminationCallbacksShuttingDown", Arc::new(ChannelBoundary::new()));
-  let stopped = Arc::new(AtomicUsize::new(0));
-  let _child = system.actor_of(dying(&stopped));
-  system.run_until_idle();
-
-  let user = system.dead_letters().path().parent().with_child("user");
-  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
-  assert!(system.run_one(), "the user guardian takes PoisonPill");
-
+  let mut system = ActorSystem::new("RejectedExecution-2", Arc::new(ChannelBoundary::new()));
   let count = Arc::new(AtomicUsize::new(0));
+
+  system.terminate();
   let ran = Arc::clone(&count);
   match system.register_on_termination(move || {
     ran.fetch_add(1, Ordering::SeqCst);
@@ -254,7 +287,122 @@ fn runs_or_rejects_termination_callback_when_shutting_down() {
     },
   }
 
-  system.terminate();
-
+  // Original: `Await.ready(system2.whenTerminated, 10.seconds)`.
+  assert!(system.when_terminated().try_await_result(Duration::from_secs(10)).is_ok(), "the system did not end in time");
   assert_eq!(count.load(Ordering::SeqCst), 1, "callback must either run once or be rejected once");
+}
+
+/// The original's `ActorSystemSpec.Terminator`: stops itself on "run".
+struct Terminator;
+
+impl Actor for Terminator {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message == "run" {
+      let me = context.self_ref();
+      context.stop(&me);
+    }
+  }
+}
+
+/// The original's `ActorSystemSpec.Waves`. On a number `n` it creates `n`
+/// top-level `Terminator`s from inside `receive`, watches them, and answers
+/// "done" to the asker once every one of them has stopped.
+///
+/// The original calls `context.system.actorOf`; the port creates the
+/// top-level actor through the system handle with `/user` as the parent,
+/// which #688 made callable from `receive` on the same thread.
+#[derive(Default)]
+struct Waves {
+  master: Option<ActorRef>,
+  terminators: HashSet<ActorRef>,
+}
+
+impl Actor for Waves {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(&count) = message.downcast_ref::<i32>() {
+      self.master = Some(context.sender());
+      let system = context.system();
+      let user = system.resolve_actor_ref(&context.self_ref().path().parent());
+      for _ in 0..count {
+        let man = system.spawn_child(&user, Props::new(|| Terminator), None, SupervisorStrategy::default_strategy());
+        context.watch(&man);
+        man.tell("run", context.self_ref());
+        self.terminators.insert(man);
+      }
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      if self.terminators.remove(terminated.target()) && self.terminators.is_empty() {
+        if let Some(master) = &self.master {
+          master.tell("done", context.self_ref());
+        }
+        let me = context.self_ref();
+        context.stop(&me);
+      }
+    }
+  }
+
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    reason: &(dyn core::any::Any + Send),
+    message: Option<&Message>,
+  ) {
+    if let Some(master) = &self.master {
+      let cause = reason
+        .downcast_ref::<&'static str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| reason.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "<panic>".to_string());
+      master.tell(format!("failed with {cause} while processing {message:?}"), context.self_ref());
+    }
+    let me = context.self_ref();
+    context.stop(&me);
+  }
+}
+
+// Original: "return isTerminated status correctly" (ActorSystemSpec.scala:253-264)
+//
+// The same observation is in `when_terminated_test.rs`; the node keeps one
+// file, so the case is here as well. `theSameInstanceAs` is the equality of
+// the two `Terminated` values.
+#[test]
+fn returns_is_terminated_status_correctly() {
+  let mut system = ActorSystem::new("IsTerminatedStatus", Arc::new(ChannelBoundary::new()));
+  let root = ActorPath::from_string("pekko://IsTerminatedStatus").expect("the root path parses");
+  let wt = system.when_terminated();
+  assert!(!wt.is_completed(), "the end must not be complete while the system runs");
+
+  let f = system.terminate();
+  let terminated = wt.result().expect("the system has terminated").expect("a normal end");
+  assert!(system.when_terminated().is_completed());
+  assert_eq!(terminated.target().path(), root);
+  assert!(terminated.address_terminated());
+  assert!(terminated.existence_confirmed());
+  let from_terminate = f.result().expect("terminate answers the same end").expect("a normal end");
+  assert_eq!(terminated, from_terminate);
+}
+
+// Original: "reliably create waves of actors" (ActorSystemSpec.scala:291-296)
+//
+// Three waves of 50000 top-level actors each, as in the original. The asks
+// expire after 20 seconds and the test waits 25 seconds in all, as the
+// original's `timeout.duration + 5.seconds` does.
+#[test]
+fn reliably_creates_waves_of_actors() {
+  let mut kit = kit(ActorSystemSetup::empty());
+  let timeout = Timeout::new(Duration::from_secs(20));
+  let waves: Vec<_> = (0..3)
+    .map(|_| kit.system_mut().actor_of(Props::new(Waves::default)).ask_with_timeout(50_000_i32, timeout))
+    .collect();
+
+  // One deadline for all three answers, as the original awaits the sequence once.
+  let deadline = Instant::now() + timeout.duration() + Duration::from_secs(5);
+  let answers: Vec<Message> = waves
+    .iter()
+    .map(|wave| {
+      let left = deadline.saturating_duration_since(Instant::now());
+      wave.try_await_result(left).expect("every wave answers in time")
+    })
+    .collect();
+  assert!(answers.iter().all(|answer| *answer == "done"), "every wave must answer done: {answers:?}");
+  kit.system_mut().terminate();
 }
