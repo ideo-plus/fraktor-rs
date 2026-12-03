@@ -7162,15 +7162,24 @@ mod actor_creation_configuration {
   fn system_router_head_preserves_capacity_controls() {
     let mut settings = router_capacity_settings();
     let limit = CapacityLimit::from_count;
-    for (head, expected) in [
-      (Some(""), (limit(11), limit(13))),
-      (None, (limit(11), limit(13))),
-      (Some(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
-      (Some("head"), (limit(3), limit(5))),
-    ] {
-      let mut system = system_with_dispatch_settings(settings.clone());
-      let router = system.try_actor_of(router_with_dispatcher(head), None).unwrap();
-      Executor::lend(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
+    // An unregistered "" head is accepted under the port's empty-name
+    // contract; the original refuses it (`hasDispatcher("")` raises
+    // `ConfigException.BadPath`).
+    let mut with_default_mailbox = settings.clone();
+    with_default_mailbox.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(30, 40));
+    for (settings, empty_head) in
+      [(settings.clone(), (CapacityLimit::Unlimited, limit(13))), (with_default_mailbox, (limit(30), limit(13)))]
+    {
+      for (head, expected) in [
+        (Some(""), empty_head),
+        (None, (limit(11), limit(13))),
+        (Some(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
+        (Some("head"), (limit(3), limit(5))),
+      ] {
+        let mut system = system_with_dispatch_settings(settings.clone());
+        let router = system.try_actor_of(router_with_dispatcher(head), None).unwrap();
+        Executor::lend(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
+      }
     }
     settings.alias_dispatcher("", "head");
     let mut system = system_with_dispatch_settings(settings);
