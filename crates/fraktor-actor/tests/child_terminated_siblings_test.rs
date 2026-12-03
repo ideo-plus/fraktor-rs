@@ -23,7 +23,13 @@
 // (`removeChildAndGetStateChange`, `FaultHandling.scala:328`). Whether the
 // child is running a message, or has already stopped and its notice is still
 // queued, does not matter. Design: docs/design/issue-709-child-terminated-siblings.md.
+//
+// The last two tests replay the runs of
+// crates/fraktor-actor/specs/child_terminated_siblings.qnt from the fixture
+// child_terminated_siblings_traces.json, which
+// scripts/child_terminated_siblings_traces.py writes.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -38,6 +44,7 @@ use fraktor_actor::kernel::supervision::SupervisorStrategy;
 type HookCall = (String, Vec<String>);
 type HookLog = Arc<Mutex<Vec<HookCall>>>;
 type Children = Arc<Mutex<Vec<ActorRef>>>;
+type Starter = Arc<dyn Fn(&mut ActorContext<'_>) -> Vec<ActorRef> + Send + Sync>;
 
 fn calls(log: &HookLog) -> Vec<HookCall> {
   log.lock().unwrap().clone()
@@ -70,7 +77,7 @@ impl Actor for StopAndDrive {
 struct Parent {
   strategy: SupervisorStrategy,
   children: Children,
-  start: fn(&mut ActorContext<'_>) -> Vec<ActorRef>,
+  start: Starter,
 }
 
 impl Actor for Parent {
@@ -86,10 +93,10 @@ impl Actor for Parent {
   }
 }
 
-fn parent_props(log: &HookLog, children: &Children, start: fn(&mut ActorContext<'_>) -> Vec<ActorRef>) -> Props {
+fn parent_props(log: &HookLog, children: &Children, start: Starter) -> Props {
   let strategy = recording_strategy(log);
   let children = Arc::clone(children);
-  Props::new(move || Parent { strategy: strategy.clone(), children: Arc::clone(&children), start })
+  Props::new(move || Parent { strategy: strategy.clone(), children: Arc::clone(&children), start: Arc::clone(&start) })
 }
 
 fn start_driver_and_target(context: &mut ActorContext<'_>) -> Vec<ActorRef> {
@@ -113,7 +120,7 @@ fn the_hook_lists_a_sibling_that_is_running_its_receive() {
   let mut system = ActorSystem::new("ChildTerminatedRunningSibling", Arc::new(ChannelBoundary::new()));
   let log: HookLog = HookLog::default();
   let children: Children = Children::default();
-  system.actor_of(parent_props(&log, &children, start_driver_and_target));
+  system.actor_of(parent_props(&log, &children, Arc::new(start_driver_and_target)));
   system.run_until_idle();
   let driver = children.lock().unwrap()[0].clone();
 
@@ -131,7 +138,7 @@ fn the_hook_lists_a_stopped_sibling_whose_notice_is_still_queued() {
   let mut system = ActorSystem::new("ChildTerminatedQueuedSibling", Arc::new(ChannelBoundary::new()));
   let log: HookLog = HookLog::default();
   let children: Children = Children::default();
-  system.actor_of(parent_props(&log, &children, start_two_idle_children));
+  system.actor_of(parent_props(&log, &children, Arc::new(start_two_idle_children)));
   system.run_until_idle();
   let started = children.lock().unwrap().clone();
 
@@ -142,4 +149,170 @@ fn the_hook_lists_a_stopped_sibling_whose_notice_is_still_queued() {
   assert!(system.is_actor_terminated(&started[0]));
   assert!(system.is_actor_terminated(&started[1]));
   assert_eq!(calls(&log), [("a".to_string(), vec!["b".to_string()]), ("b".to_string(), Vec::new())]);
+}
+
+/// One hook call in the model: the child whose notice the parent handled, and
+/// the children the hook was given.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+struct ModelCall {
+  child: String,
+  siblings: BTreeSet<String>,
+}
+
+#[derive(serde::Deserialize, Clone, Debug)]
+struct Step {
+  input: String,
+  target: String,
+  calls: Vec<ModelCall>,
+}
+
+// Written by scripts/child_terminated_siblings_traces.py.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Traces {
+  running_sibling_test: Vec<Step>,
+  queued_sibling_test: Vec<Step>,
+}
+
+fn traces() -> Traces {
+  itf::from_str(include_str!("child_terminated_siblings_traces.json")).expect("decode the child-terminated traces")
+}
+
+type Script = Arc<Mutex<Vec<Step>>>;
+type Mismatches = Arc<Mutex<Vec<String>>>;
+
+fn observed(log: &HookLog) -> Vec<ModelCall> {
+  calls(log)
+    .into_iter()
+    .map(|(child, siblings)| ModelCall { child, siblings: siblings.into_iter().collect() })
+    .collect()
+}
+
+fn child_named(children: &Children, name: &str) -> ActorRef {
+  let children = children.lock().unwrap();
+  children.iter().find(|child| child.path().name() == name).cloned().unwrap_or_else(|| panic!("no child named {name}"))
+}
+
+/// A child that, on its next message, runs the steps the model takes while
+/// it runs that message, driving the system from inside its `receive`. A
+/// difference from the model is written to `mismatches`, since a panic here
+/// would be a failure the parent decides.
+struct Scripted {
+  script: Script,
+  children: Children,
+  log: HookLog,
+  mismatches: Mismatches,
+}
+
+impl Actor for Scripted {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let system = context.system();
+    let steps = core::mem::take(&mut *self.script.lock().unwrap());
+    for step in steps {
+      match step.input.as_str() {
+        | "stop" => system.stop(&child_named(&self.children, &step.target)),
+        | "parent_run" => system.run_until_idle(),
+        | input => {
+          self.mismatches.lock().unwrap().push(format!("no nested replay for {input}"));
+          return;
+        },
+      }
+      let seen = observed(&self.log);
+      if seen != step.calls {
+        let entry = format!("{} {}: hook calls {seen:?}, model {:?}", step.input, step.target, step.calls);
+        self.mismatches.lock().unwrap().push(entry);
+      }
+    }
+  }
+}
+
+fn assert_handled_children_stopped(system: &ActorSystem, children: &Children, step: &Step) {
+  for call in &step.calls {
+    let child = child_named(children, &call.child);
+    assert!(system.is_actor_terminated(&child), "{} {}: {} has not stopped", step.input, step.target, call.child);
+  }
+}
+
+/// Replays one run of child_terminated_siblings.qnt on a parent with the
+/// children `a` and `b`, and compares the hook calls after every step.
+fn replay(name: &str, steps: Vec<Step>) {
+  let mut system = ActorSystem::new(name, Arc::new(ChannelBoundary::new()));
+  let log: HookLog = HookLog::default();
+  let children: Children = Children::default();
+  let mismatches: Mismatches = Mismatches::default();
+  let scripts: BTreeMap<&str, Script> = [("a", Script::default()), ("b", Script::default())].into_iter().collect();
+  let start: Starter = {
+    let (scripts, children, log, mismatches) =
+      (scripts.clone(), Arc::clone(&children), Arc::clone(&log), Arc::clone(&mismatches));
+    Arc::new(move |context: &mut ActorContext<'_>| {
+      scripts
+        .iter()
+        .map(|(name, script)| {
+          let (script, children, log, mismatches) =
+            (Arc::clone(script), Arc::clone(&children), Arc::clone(&log), Arc::clone(&mismatches));
+          let props = Props::new(move || Scripted {
+            script: Arc::clone(&script),
+            children: Arc::clone(&children),
+            log: Arc::clone(&log),
+            mismatches: Arc::clone(&mismatches),
+          });
+          context.actor_of(props, name).expect("the parent starts its child")
+        })
+        .collect()
+    })
+  };
+  system.actor_of(parent_props(&log, &children, start));
+  system.run_until_idle();
+
+  let mut steps = steps.into_iter();
+  while let Some(step) = steps.next() {
+    match step.input.as_str() {
+      | "ready" => {},
+      | "stop" => system.stop(&child_named(&children, &step.target)),
+      | "parent_run" => system.run_until_idle(),
+      | "begin_receive" => {
+        assert_eq!(observed(&log), step.calls, "begin_receive {}", step.target);
+        let mut nested = Vec::new();
+        let end = loop {
+          let next = steps.next().expect("the run ends the receive it began");
+          if next.input == "end_receive" {
+            break next;
+          }
+          nested.push(next);
+        };
+        assert_eq!(end.target, step.target, "the run ends the receive it began");
+        *scripts[step.target.as_str()].lock().unwrap() = nested;
+        child_named(&children, &step.target).tell("go", system.dead_letters());
+        system.run_until_idle();
+        assert_eq!(
+          mismatches.lock().unwrap().as_slice(),
+          &[] as &[String],
+          "steps inside the receive of {}",
+          step.target
+        );
+        assert_eq!(observed(&log), end.calls, "end_receive {}", end.target);
+        assert_handled_children_stopped(&system, &children, &end);
+        continue;
+      },
+      | input => panic!("unknown input {input}"),
+    }
+    assert_eq!(observed(&log), step.calls, "{} {}", step.input, step.target);
+    assert_handled_children_stopped(&system, &children, &step);
+  }
+}
+
+#[test]
+fn replay_running_sibling_test() {
+  let steps = traces().running_sibling_test;
+  let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
+  assert_eq!(inputs, ["ready", "begin_receive", "stop", "parent_run", "end_receive"]);
+  replay("ChildTerminatedReplayRunning", steps);
+}
+
+#[test]
+fn replay_queued_sibling_test() {
+  let steps = traces().queued_sibling_test;
+  let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
+  assert_eq!(inputs, ["ready", "stop", "stop", "parent_run"]);
+  replay("ChildTerminatedReplayQueued", steps);
 }
