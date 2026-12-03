@@ -28,15 +28,17 @@
 // runs it: `beginStop` takes the parent's references in one snapshot
 // (`pending`, as Pekko's `stopFunctionRefs` takes the map at once,
 // `dungeon/Children.scala:115-119`), `stopNextRef` ends them one at a
-// time, and between two of them a termination callback may stop another
-// reference (`removeRef`) or fail (`callbackFails`). A reference ends
+// time in registration order, and between two of them a termination
+// callback may stop another reference (`removeRef`) or fail
+// (`callbackFails`); nothing else happens while the stop runs. A reference ends
 // only if it is still registered, as `sendTerminated` empties
 // `_watchedBy` once (`ActorRef.scala:899-927`). A failure does not cut
 // the stop short: `finishStop` still ends the parent, and the failure
 // leaves (`escape`) only afterwards, as the `try`/`finally` chain of
 // `finishTerminate` does (`dungeon/FaultHandling.scala:247-276`). The
 // Rust tests for these runs are the `issue637_` tests in
-// `tests/system_termination_test.rs`.
+// `tests/system_termination_test.rs`; `function_ref_mbt_test.rs` replays
+// the traces, the stepped stop included.
 module function_ref {
   var registered: Set[int]
   var parentOf: Set[(int, int)]
@@ -155,7 +157,7 @@ module function_ref {
 
   action addRef(parent: int): bool = all {
     keepStopVars,
-    parent != stopper,
+    stopper == -1,
     aliveActors.contains(parent),
     registered' = registered.union(Set(nextRef)),
     parentOf' = parentOf.union(Set((nextRef, parent))),
@@ -248,6 +250,7 @@ module function_ref {
 
   action watchByActor(r: int): bool = all {
     keepStopVars,
+    stopper == -1,
     registered.contains(r),
     deliveryWatchers' = deliveryWatchers.union(Set((Probe, r))),
     registered' = registered,
@@ -280,6 +283,7 @@ module function_ref {
   // (re-review 2, low 3 of #192).
   action watchByRefDelivery(w: int, r: int): bool = all {
     keepStopVars,
+    stopper == -1,
     registered.contains(w),
     registered.contains(r),
     deliveryWatchers' = deliveryWatchers.union(Set((w, r))),
@@ -309,6 +313,7 @@ module function_ref {
   // ended answers with a notice at once, as the code does.
   action watchByRef(w: int, r: int): bool = all {
     keepStopVars,
+    stopper == -1,
     registered.contains(w),
     watching' = if (registered.contains(r)) watching.union(Set((w, r))) else watching,
     terminatedList' = if (registered.contains(r)) terminatedList else terminatedList.append((w, r)),
@@ -335,6 +340,7 @@ module function_ref {
 
   action unwatchByRef(w: int, r: int): bool = all {
     keepStopVars,
+    stopper == -1,
     watching' = watching.filter(p => p != (w, r)),
     mustStayWatching' = mustStayWatching.filter(p => p != (w, r)),
     registered' = registered,
@@ -363,6 +369,7 @@ module function_ref {
   // can compare a run against the ref's end.
   action sendTo(r: int): bool = all {
     keepStopVars,
+    stopper == -1,
     forwarded' = if (registered.contains(r)) forwarded + 1 else forwarded,
     deadMessages' = if (registered.contains(r)) deadMessages else deadMessages + 1,
     runLog' = if (registered.contains(r)) runLog.append((clock, r)) else runLog,
@@ -458,7 +465,8 @@ module function_ref {
     stopper == -1,
     aliveActors.contains(a),
     aliveActors.forall(x => parentOfRef(actorParent, x) != a),
-    pending' = registered.filter(r => parentOfRef(parentOf, r) == a).fold([], (acc, r) => acc.append(r)),
+    pending' = range(0, nextRef).foldl([], (acc, r) =>
+      if (registered.contains(r) and parentOfRef(parentOf, r) == a) acc.append(r) else acc),
     stopper' = a,
     // A failure that has left belonged to an earlier outermost call; one
     // that has not left yet is still kept by the current one.
@@ -561,6 +569,14 @@ module function_ref {
   action step = any {
     init, addRefStep, removeRefStep, stopActorStep,
     watchByActorStep, watchByRefStep, watchByRefDeliveryStep, unwatchByRefStep, sendToStep,
+    beginStopStep, stopNextRef, callbackFails, finishStop, escape,
+  }
+
+  // The steps `function_ref_stepped_stop_mbt` replays: references, the two
+  // kinds of watch, and the stepped stop of a parent, so that a callback
+  // stopping a sibling and a callback failing come up often.
+  action stoppingStep = any {
+    addRefStep, watchByRefStep, watchByActorStep, removeRefStep,
     beginStopStep, stopNextRef, callbackFails, finishStop, escape,
   }
 

@@ -17,8 +17,17 @@
 //! Model-based tests that replay `specs/function_ref.qnt` traces against
 //! [`FunctionRef`](crate::kernel::actor::FunctionRef) and
 //! [`Executor`](super::super::Executor) via `quint-connect`.
+//!
+//! The stepped stop of a parent (#637) is one call to the implementation:
+//! its references end inside that call, and a termination callback is the
+//! only place where something else can happen between two of them. So the
+//! driver keeps the steps the model takes between `beginStopStep` and
+//! `finishStop` as a script, runs the real stop at `finishStop` with
+//! termination callbacks that play the script back, and compares the
+//! states only once the stop has ended.
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use quint_connect::{Driver, Result, State, Step};
@@ -28,13 +37,59 @@ use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus,
 use crate::kernel::{
   actor::{DeadLetter, FunctionRef, Terminated},
   event::EventClass,
-  sync::Arc,
-  tests::{pick_i64, pick_value, run_mbt},
+  executor::GatedExecutor,
+  sync::{Arc, Weak},
+  tests::{pick_i64, pick_value, run_mbt, run_mbt_with_step},
 };
 
 const PROBE_ID: i64 = 999;
 
 struct Payload;
+
+/// The value a termination callback panics with when the model's
+/// `callbackFails` asks it to.
+struct CallbackFailure;
+
+/// What the termination callbacks do while the real stop of a parent runs.
+struct StopScript {
+  /// The references a callback stops right after the given reference ends.
+  after: Vec<(ActorRef, Vec<(ActorRef, FunctionRef)>)>,
+  /// The handle whose end makes a callback panic.
+  fail_at: Option<ActorRef>,
+}
+
+impl StopScript {
+  fn take_after(&mut self, stopped: &ActorRef) -> Vec<(ActorRef, FunctionRef)> {
+    let index = self.after.iter().position(|(ended, _)| ended == stopped);
+    index.map(|index| self.after.remove(index).1).unwrap_or_default()
+  }
+
+  fn take_failure(&mut self, stopped: &ActorRef) -> bool {
+    if self.fail_at.as_ref() == Some(stopped) {
+      self.fail_at = None;
+      return true;
+    }
+    false
+  }
+}
+
+/// The model's stepped stop of a parent, from `beginStopStep` to
+/// `finishStop`.
+struct SteppedStop {
+  actor: i64,
+  /// The parent's references the stop has not reached yet, in registration
+  /// order (the model's `pending`).
+  pending: Vec<i64>,
+  /// The references the stop itself ended so far, in order.
+  ended: Vec<i64>,
+  /// The references a callback stops before any of the parent's ended.
+  before: Vec<i64>,
+  /// The references a callback stops right after the given one ended.
+  after: Vec<(i64, Vec<i64>)>,
+  /// Every reference a callback stopped during this stop.
+  removed: BTreeSet<i64>,
+  fails: bool,
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct PairMultiset(BTreeMap<(i64, i64), usize>);
@@ -108,7 +163,7 @@ impl<'de> Deserialize<'de> for NonSelfPairSet {
   }
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct FunctionRefState {
   registered: BTreeSet<i64>,
   #[serde(rename = "aliveActors")]
@@ -123,10 +178,37 @@ struct FunctionRefState {
   forwarded: i64,
   #[serde(rename = "deadMessages")]
   dead_messages: i64,
+  pending: Vec<i64>,
+  stopper: i64,
+  failed: bool,
+  escaped: bool,
+}
+
+/// Compares only the progress of a stepped stop while it runs: the
+/// implementation's stop is one call, so its references, notices, and the
+/// parent itself are compared once the model's `finishStop` has run it.
+impl PartialEq for FunctionRefState {
+  fn eq(&self, other: &Self) -> bool {
+    let progress = self.pending == other.pending
+      && self.stopper == other.stopper
+      && self.failed == other.failed
+      && self.escaped == other.escaped;
+    if !progress || self.stopper != -1 {
+      return progress;
+    }
+    self.registered == other.registered
+      && self.alive_actors == other.alive_actors
+      && self.delivery_watchers == other.delivery_watchers
+      && self.watching == other.watching
+      && self.terminated_list == other.terminated_list
+      && self.next_ref == other.next_ref
+      && self.forwarded == other.forwarded
+      && self.dead_messages == other.dead_messages
+  }
 }
 
 struct FunctionRefDriver {
-  executor: Executor,
+  gate: Arc<GatedExecutor>,
   _dead_letter_bus: EventStreamBus,
   actor1: ActorRef,
   actor2: ActorRef,
@@ -140,6 +222,11 @@ struct FunctionRefDriver {
   forwarded: Arc<AtomicI64>,
   dead_messages: Arc<AtomicI64>,
   immediate_ended_watch_hits: Arc<AtomicUsize>,
+  stop: Option<SteppedStop>,
+  script: Arc<spin::Mutex<Option<StopScript>>>,
+  failed: bool,
+  escaped: bool,
+  caught_failure: bool,
 }
 
 impl FunctionRefDriver {
@@ -181,7 +268,16 @@ impl FunctionRefDriver {
       .expect("spawn probe actor");
     executor.run_until_idle();
 
-    self.executor = executor;
+    let gate = Arc::new(GatedExecutor::new(executor));
+    let script = Arc::new(spin::Mutex::new(None));
+    install_stop_script(&gate, &script);
+
+    self.gate = gate;
+    self.script = script;
+    self.stop = None;
+    self.failed = false;
+    self.escaped = false;
+    self.caught_failure = false;
     self._dead_letter_bus = dead_letter_bus;
     self.actor1 = actor1;
     self.actor2 = actor2;
@@ -196,6 +292,10 @@ impl FunctionRefDriver {
     self.dead_messages = dead_messages;
   }
 
+  fn executor(&self) -> &Executor {
+    self.gate.executor()
+  }
+
   fn actor_ref(&self, id: i64) -> Result<&ActorRef> {
     match id {
       | 1 => Ok(&self.actor1),
@@ -204,8 +304,100 @@ impl FunctionRefDriver {
     }
   }
   fn is_registered(&self, target: &ActorRef) -> bool {
-    self.executor.inner.with(|s| s.function_refs.contains(target))
+    self.executor().inner.with(|s| s.function_refs.contains(target))
   }
+
+  fn remove_ref_now(&mut self, r: usize) -> Result {
+    let (parent_id, fref) = self.frefs[r].clone();
+    let parent_ref = self.actor_ref(parent_id)?.clone();
+    self.executor().remove_function_ref(&parent_ref, &fref);
+    self.executor().run_until_idle();
+    let r_id = r as i64;
+    self.delivery_watchers.retain(|&(w, t)| w != r_id && t != r_id);
+    Ok(())
+  }
+
+  fn stepped_stop(&mut self) -> Result<&mut SteppedStop> {
+    self.stop.as_mut().ok_or_else(|| std::io::Error::other("a stepped-stop action outside a stepped stop").into())
+  }
+
+  /// Runs the real stop of the parent with the script the model built, and
+  /// keeps the callback's failure if it reaches this caller.
+  fn finish_stop(&mut self) -> Result {
+    let stop = self.stop.take().ok_or_else(|| std::io::Error::other("finishStop outside a stepped stop"))?;
+    for &r in &stop.before {
+      self.remove_ref_now(r as usize)?;
+    }
+    let mut after = Vec::with_capacity(stop.after.len());
+    for (ended, stopped) in &stop.after {
+      let mut targets = Vec::with_capacity(stopped.len());
+      for &r in stopped {
+        let (parent_id, fref) = self.frefs[r as usize].clone();
+        targets.push((self.actor_ref(parent_id)?.clone(), fref));
+      }
+      after.push((self.frefs[*ended as usize].1.as_actor_ref(), targets));
+    }
+    let target = self.actor_ref(stop.actor)?.clone();
+    let fail_at = match stop.ended.first() {
+      | Some(&first) => self.frefs[first as usize].1.as_actor_ref(),
+      | None => target.clone(),
+    };
+    *self.script.lock() = Some(StopScript { after, fail_at: stop.fails.then_some(fail_at) });
+    let gate = Arc::clone(&self.gate);
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+      Executor::lend(&gate, |executor| {
+        executor.stop(&target);
+        executor.run_until_idle();
+      });
+    }));
+    *self.script.lock() = None;
+    if let Err(payload) = outcome {
+      if !payload.is::<CallbackFailure>() {
+        std::panic::resume_unwind(payload);
+      }
+      self.caught_failure = true;
+    }
+    self.executor().run_until_idle();
+    let live: BTreeSet<i64> = self
+      .frefs
+      .iter()
+      .enumerate()
+      .filter(|(_, (_, fref))| self.is_registered(&fref.as_actor_ref()))
+      .map(|(i, _)| i as i64)
+      .collect();
+    self.delivery_watchers.retain(|(w, t)| live.contains(w) && live.contains(t));
+    Ok(())
+  }
+}
+
+/// Registers the termination callbacks that play a [`StopScript`] back:
+/// the first stops the scripted references once the given one has ended,
+/// and the second panics on the scripted end. Outside a stepped stop the
+/// script is empty and both do nothing.
+fn install_stop_script(gate: &Arc<GatedExecutor>, script: &Arc<spin::Mutex<Option<StopScript>>>) {
+  let weak_gate: Weak<GatedExecutor> = Arc::downgrade(gate);
+  let stops = Arc::clone(script);
+  gate.executor().on_termination(move |stopped: &ActorRef| {
+    let targets = stops.lock().as_mut().map(|script| script.take_after(stopped)).unwrap_or_default();
+    if targets.is_empty() {
+      return;
+    }
+    let Some(gate) = weak_gate.upgrade() else {
+      return;
+    };
+    Executor::lend(&gate, |executor| {
+      for (parent, reference) in &targets {
+        executor.remove_function_ref(parent, reference);
+      }
+    });
+  });
+  let failures = Arc::clone(script);
+  gate.executor().on_termination(move |stopped: &ActorRef| {
+    let fails = failures.lock().as_mut().is_some_and(|script| script.take_failure(stopped));
+    if fails {
+      std::panic::panic_any(CallbackFailure);
+    }
+  });
 }
 
 impl Default for FunctionRefDriver {
@@ -214,7 +406,7 @@ impl Default for FunctionRefDriver {
     let dead_letter_bus = EventStreamBus::new();
     let placeholder = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder");
     let mut driver = Self {
-      executor,
+      gate: Arc::new(GatedExecutor::new(executor)),
       _dead_letter_bus: dead_letter_bus,
       actor1: placeholder.clone(),
       actor2: placeholder.clone(),
@@ -228,6 +420,11 @@ impl Default for FunctionRefDriver {
       forwarded: Arc::new(AtomicI64::new(0)),
       dead_messages: Arc::new(AtomicI64::new(0)),
       immediate_ended_watch_hits: Arc::new(AtomicUsize::new(0)),
+      stop: None,
+      script: Arc::new(spin::Mutex::new(None)),
+      failed: false,
+      escaped: false,
+      caught_failure: false,
     };
     driver.reset();
     driver
@@ -244,21 +441,21 @@ impl State<FunctionRefDriver> for FunctionRefState {
     }
 
     let mut alive_actors = BTreeSet::new();
-    if driver.executor.is_live(&driver.actor1) {
+    if driver.executor().is_live(&driver.actor1) {
       alive_actors.insert(1);
     }
-    if driver.executor.is_live(&driver.actor2) {
+    if driver.executor().is_live(&driver.actor2) {
       alive_actors.insert(2);
     }
 
     let mut delivery_watchers = BTreeSet::new();
     for (r_idx, (_, r_ref)) in driver.frefs.iter().enumerate() {
       let target = r_ref.as_actor_ref();
-      if driver.executor.is_watching(&driver.probe, &target) {
+      if driver.executor().is_watching(&driver.probe, &target) {
         delivery_watchers.insert((PROBE_ID, r_idx as i64));
       }
       for (w_idx, (_, w_ref)) in driver.frefs.iter().enumerate() {
-        if w_idx != r_idx && driver.executor.is_watching(&w_ref.as_actor_ref(), &target) {
+        if w_idx != r_idx && driver.executor().is_watching(&w_ref.as_actor_ref(), &target) {
           delivery_watchers.insert((w_idx as i64, r_idx as i64));
         }
       }
@@ -267,7 +464,7 @@ impl State<FunctionRefDriver> for FunctionRefState {
     let mut watching = BTreeSet::new();
     for (w_idx, (_, w_ref)) in driver.frefs.iter().enumerate() {
       for (r_idx, (_, r_ref)) in driver.frefs.iter().enumerate() {
-        if driver.executor.function_ref_is_watching(w_ref, &r_ref.as_actor_ref()) {
+        if driver.executor().function_ref_is_watching(w_ref, &r_ref.as_actor_ref()) {
           watching.insert((w_idx as i64, r_idx as i64));
         }
       }
@@ -299,6 +496,10 @@ impl State<FunctionRefDriver> for FunctionRefState {
       next_ref: driver.frefs.len() as i64,
       forwarded: driver.forwarded.load(Ordering::SeqCst),
       dead_messages: driver.dead_messages.load(Ordering::SeqCst),
+      pending: driver.stop.as_ref().map(|stop| stop.pending.clone()).unwrap_or_default(),
+      stopper: driver.stop.as_ref().map_or(-1, |stop| stop.actor),
+      failed: driver.failed,
+      escaped: driver.escaped,
     })
   }
 }
@@ -318,7 +519,7 @@ impl Driver for FunctionRefDriver {
         let ref_ids = Arc::clone(&self.ref_ids);
         let terminated = Arc::clone(&self.terminated);
         let forwarded = Arc::clone(&self.forwarded);
-        let fref = self.executor.add_function_ref(&parent_ref, move |sender: &ActorRef, message: Message| {
+        let fref = self.executor().add_function_ref(&parent_ref, move |sender: &ActorRef, message: Message| {
           if let Some(term) = message.downcast_ref::<Terminated>() {
             assert_eq!(sender, term.target(), "Terminated sender must be the ended FunctionRef itself");
             let target_id = lookup_ref_id(&ref_ids.lock(), term.target());
@@ -331,17 +532,60 @@ impl Driver for FunctionRefDriver {
         self.frefs.push((parent_id, fref));
       },
       | "removeRefStep" => {
-        let r = pick_i64(step, "r")? as usize;
-        let (parent_id, fref) = self.frefs[r].clone();
-        let parent_ref = self.actor_ref(parent_id)?.clone();
-        self.executor.remove_function_ref(&parent_ref, &fref);
-        self.executor.run_until_idle();
-        let r_id = r as i64;
-        self.delivery_watchers.retain(|&(w, t)| w != r_id && t != r_id);
+        let r = pick_i64(step, "r")?;
+        match self.stop.as_mut() {
+          | Some(stop) => {
+            stop.removed.insert(r);
+            match stop.ended.last().copied() {
+              | Some(ended) => match stop.after.iter().position(|(after, _)| *after == ended) {
+                | Some(index) => stop.after[index].1.push(r),
+                | None => stop.after.push((ended, alloc::vec![r])),
+              },
+              | None => stop.before.push(r),
+            }
+          },
+          | None => self.remove_ref_now(r as usize)?,
+        }
+      },
+      | "beginStopStep" => {
+        let a = pick_i64(step, "a")?;
+        let pending: Vec<i64> = self
+          .frefs
+          .iter()
+          .enumerate()
+          .filter(|(_, (parent, fref))| *parent == a && self.is_registered(&fref.as_actor_ref()))
+          .map(|(i, _)| i as i64)
+          .collect();
+        self.failed = self.failed && !self.escaped;
+        self.escaped = false;
+        self.stop = Some(SteppedStop {
+          actor: a,
+          pending,
+          ended: Vec::new(),
+          before: Vec::new(),
+          after: Vec::new(),
+          removed: BTreeSet::new(),
+          fails: false,
+        });
+      },
+      | "stopNextRef" => {
+        let stop = self.stepped_stop()?;
+        let head = stop.pending.remove(0);
+        if !stop.removed.contains(&head) {
+          stop.ended.push(head);
+        }
+      },
+      | "callbackFails" => {
+        self.stepped_stop()?.fails = true;
+        self.failed = true;
+      },
+      | "finishStop" => self.finish_stop()?,
+      | "escape" => {
+        self.escaped = core::mem::take(&mut self.caught_failure);
       },
       | "stopActorStep" => {
         let a = pick_i64(step, "a")?;
-        let both_alive = a == 1 && self.executor.is_live(&self.actor1) && self.executor.is_live(&self.actor2);
+        let both_alive = a == 1 && self.executor().is_live(&self.actor1) && self.executor().is_live(&self.actor2);
         let live_refs: BTreeSet<i64> = self
           .frefs
           .iter()
@@ -378,8 +622,8 @@ impl Driver for FunctionRefDriver {
           .map(|&(w, r, _, _)| ((w, r), self.terminated.lock().0.get(&(w, r)).copied().unwrap_or(0)))
           .collect();
         let target = self.actor_ref(a)?.clone();
-        self.executor.stop(&target);
-        self.executor.run_until_idle();
+        self.executor().stop(&target);
+        self.executor().run_until_idle();
         for (&(w, r, pw, pr), &(_, before)) in cross_pairs.iter().zip(before_counts.iter()) {
           let after = self.terminated.lock().0.get(&(w, r)).copied().unwrap_or(0);
           if pw == 1 && pr == 2 {
@@ -403,8 +647,8 @@ impl Driver for FunctionRefDriver {
       | "watchByActorStep" => {
         let r = pick_i64(step, "r")? as usize;
         let target = self.frefs[r].1.as_actor_ref();
-        self.executor.watch(&self.probe, &target);
-        self.executor.run_until_idle();
+        self.executor().watch(&self.probe, &target);
+        self.executor().run_until_idle();
       },
       | "watchByRefStep" => {
         let w = pick_i64(step, "w")? as usize;
@@ -414,7 +658,7 @@ impl Driver for FunctionRefDriver {
         let was_ended = !self.is_registered(&target);
         let pair = (w as i64, r as i64);
         let before = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
-        self.executor.function_ref_watch(&watcher, &target);
+        self.executor().function_ref_watch(&watcher, &target);
         if was_ended {
           let after_immediate = self.terminated.lock().0.get(&pair).copied().unwrap_or(0);
           assert_eq!(
@@ -424,29 +668,29 @@ impl Driver for FunctionRefDriver {
           );
           self.immediate_ended_watch_hits.fetch_add(1, Ordering::SeqCst);
         }
-        self.executor.run_until_idle();
+        self.executor().run_until_idle();
       },
       | "watchByRefDeliveryStep" => {
         let w = pick_i64(step, "w")? as usize;
         let r = pick_i64(step, "r")? as usize;
         let watcher = self.frefs[w].1.as_actor_ref();
         let target = self.frefs[r].1.as_actor_ref();
-        self.executor.watch(&watcher, &target);
-        self.executor.run_until_idle();
+        self.executor().watch(&watcher, &target);
+        self.executor().run_until_idle();
         self.delivery_watchers.insert((w as i64, r as i64));
       },
       | "unwatchByRefStep" => {
         let (w, r): (i64, i64) = pick_value(step, "p")?;
         let watcher = self.frefs[w as usize].1.clone();
         let target = self.frefs[r as usize].1.as_actor_ref();
-        self.executor.function_ref_unwatch(&watcher, &target);
-        self.executor.run_until_idle();
+        self.executor().function_ref_unwatch(&watcher, &target);
+        self.executor().run_until_idle();
       },
       | "sendToStep" => {
         let r = pick_i64(step, "r")? as usize;
-        let no_sender = self.executor.dead_letters();
+        let no_sender = self.executor().dead_letters();
         self.frefs[r].1.tell(Payload, no_sender);
-        self.executor.run_until_idle();
+        self.executor().run_until_idle();
       },
       | other => {
         return Err(std::io::Error::other(format!("unexpected function_ref action `{other}`")).into());
@@ -468,4 +712,22 @@ fn function_ref_mbt() {
       "watchByRefStep must exercise immediate Terminated notice on an already-ended ref"
     );
   }
+}
+
+// #637: replays `stoppingStep`, which keeps to references, watches, and the
+// stepped stop of a parent, so that a termination callback stopping a
+// sibling the stop has not reached yet, and a callback that fails, both come
+// up in the traces.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn function_ref_stepped_stop_mbt() {
+  run_mbt_with_step(
+    "function_ref_stepped_stop_mbt",
+    "specs/function_ref.qnt",
+    "stoppingStep",
+    "0x637",
+    200,
+    30,
+    FunctionRefDriver::default(),
+  );
 }

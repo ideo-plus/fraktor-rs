@@ -73,6 +73,35 @@ pub(crate) fn run_mbt<D: Driver>(
   }
 }
 
+/// Runs `driver` against the traces of `spec` that take `step` instead of the
+/// spec's own `step` action, for a spec that keeps a narrower step for the
+/// model-based test of one behavior.
+pub(crate) fn run_mbt_with_step<D: Driver>(
+  test_name: &str,
+  spec: &str,
+  step: &str,
+  default_seed: &str,
+  max_samples: usize,
+  max_steps: usize,
+  driver: D,
+) {
+  let config = Config {
+    test_name: test_name.to_string(),
+    gen_config: RunConfig {
+      spec: spec.to_string(),
+      main: None,
+      init: None,
+      step: Some(step.to_string()),
+      max_samples: Some(max_samples),
+      max_steps: Some(max_steps),
+      seed: resolve_seed(default_seed),
+    },
+  };
+  if let Err(err) = run_test(driver, config) {
+    panic!("{err}");
+  }
+}
+
 pub(crate) fn pick_i64(step: &Step, name: &str) -> Result<i64> {
   let pick =
     step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
