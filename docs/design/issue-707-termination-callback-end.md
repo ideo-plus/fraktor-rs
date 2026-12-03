@@ -89,11 +89,11 @@
 
 **負の対照**
 
-- 仕様（実測）：`step` の `nestedRun` を `nestedRunBugEnds` に替えると、`quint run --invariant=invariant`（20 手、1 万本）が違反を見つけた。`completedOnlyAfterTheCallbacks` だけ、`everyAcceptedNoticeRuns` だけを見張らせても、それぞれ違反を見つけた。Apalache（`quint verify --max-steps=6`、Quint Verify Gate と同じ形）も違反を見つけた。修正版は、模擬が違反なし、Apalache が 5・6・8 手で違反なし。
+- 仕様（実測）：`step` の `nestedRun` を `nestedRunBugEnds` に替えると、`quint run --invariant=invariant`（20 手、1 万本）が違反を見つけた。`completedOnlyAfterTheCallbacks` だけ、`everyAcceptedNoticeRuns` だけを見張らせても、それぞれ違反を見つけた。Apalache（`quint verify --max-steps=6`、Quint Verify Gate と同じ形）も違反を見つけた。修正版は、模擬が違反なし、Apalache が 5・6・8 手で違反なし（Quint 0.35.0 と Apalache 0.62.4 でも 5・6 手で違反なし）。
 - 仕様の `drive` は、callback の外ならいつでも取れる手にした（することがなければ何も変えない）。こうしないと、終わったあとに打つ手がなくなり、Apalache が 6 手で deadlock として落とす。
 - Rust（ビルドの再開後に測る）：上の本番の修正を外す（`settle_after_run` と `maybe_finish_system_guardian` の条件から `!s.driving_termination_callbacks` を除き、駆動の末尾の `settle_after_run` を消す）。そのうえで `cargo test -p fraktor-actor --test termination_callback_end_replay_test` を流すと、`end_from_a_callback` と `end_from_a_callback_without_a_sibling` が、`run` の照合（`run: the end completed`）で落ちるはず。`no_end` と `end_on_the_next_drive` は、修正の前後とも通るはず（対照）。`system_reentry_test` の RED 2 件も、同じく落ちるはず。
 
-**ついでに直したもの**：`function_ref.qnt`（#736）の `beginStop` の `failed' = failed and not(escaped)` は、`(failed' = failed) and not(escaped)` と読まれていた。そのため、callback の失敗が一度外へ出たあとは `beginStop` が選ばれず、そのあとの停止を模擬も MBT も試していなかった。括弧を付けて直した。直したあとは、`stoppingStep` のトレース 200 本に、失敗が外へ出たあとの停止が 69 回出る。
+**`function_ref.qnt` の `beginStop` について**：`failed' = failed and not(escaped)` は Quint 0.32 で `(failed' = failed) and not(escaped)` と読まれていた。この PR の途中で括弧を付けて直したが、main の #812 が Quint 0.35 に上げるときに、0.32 の読み方のまま 2 つの条件に書き分けた。意図との違いは #819 で扱うので、この PR からは外した。
 
 ## #637 との関係
 

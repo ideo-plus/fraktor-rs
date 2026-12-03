@@ -62,6 +62,8 @@ jobs:
         with:
           manifest: quint-verify.json
           mode: pr
+          quint-version: "0.35.0"
+          apalache-version: "0.62.4"
           base-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           working-directory: .
 
@@ -98,4 +100,6 @@ jobs:
         with:
           manifest: quint-verify.json
           mode: full
+          quint-version: "0.35.0"
+          apalache-version: "0.62.4"
           working-directory: .
