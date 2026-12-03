@@ -2687,8 +2687,9 @@ impl SharedTables {
   /// under the empty key takes precedence even when the default id is
   /// broken. Only when the empty key is undefined does the name fall
   /// back to the default id, which is the port's treatment of "no
-  /// dispatcher". An omitted name uses the default id directly. Capacity
-  /// resolution follows the same fallback rule.
+  /// dispatcher". An omitted name uses the default id directly. The
+  /// capacity resolution still receives the raw name, so this check
+  /// never changes which capacities a valid recipe selects.
   fn lookup_dispatcher_in<'a>(state: &'a ExecutorState, id: Option<&'a str>) -> DispatcherLookup<'a> {
     match id {
       | None => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
