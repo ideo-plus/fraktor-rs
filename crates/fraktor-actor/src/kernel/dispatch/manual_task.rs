@@ -16,8 +16,15 @@
 
 //! One piece of work that waits for the dispatcher a test drives by hand.
 
+use alloc::boxed::Box;
+
+use portable_atomic::{AtomicBool, Ordering};
+
+use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::dispatch::Failure;
 use crate::kernel::dispatch::MailboxRun;
 use crate::kernel::message::Envelope;
+use crate::kernel::sync::Arc;
 
 /// What waits in a [`ManualExecutor`](super::ManualExecutor).
 pub(crate) enum ManualTask<C> {
@@ -31,6 +38,8 @@ pub(crate) enum ManualTask<C> {
   /// envelopes go to dead letters on the sender's thread instead (issue
   /// #286).
   Envelope(Envelope),
+  /// A top-level child's Failed message, eligible after its run returns the cell.
+  UserGuardianFailure { failure: Box<Failure>, table_parent: Option<ActorRef>, after_run: Arc<AtomicBool> },
   /// The completion of an unsubscriber debug publication whose driver
   /// could not finish it under a fresh borrow: the next driver applies
   /// the publication's watch change and releases the subscription
@@ -40,4 +49,21 @@ pub(crate) enum ManualTask<C> {
   /// subscriber's panic interrupted: the next driver sends it to the
   /// recipients that remain and then completes it.
   ResumeDebug(crate::kernel::executor::PendingUnsubscriberDebug),
+}
+
+impl<C> ManualTask<C> {
+  pub(super) fn is_user_turn(&self, guardian: Option<(u64, u32)>) -> bool {
+    match self {
+      | Self::UserGuardianFailure { .. } => true,
+      | Self::Envelope(envelope) => envelope.recipient().is_some_and(|recipient| Some(recipient.key()) == guardian),
+      | _ => false,
+    }
+  }
+
+  pub(super) fn is_ready(&self) -> bool {
+    match self {
+      | Self::UserGuardianFailure { after_run, .. } => after_run.load(Ordering::Relaxed),
+      | _ => true,
+    }
+  }
 }

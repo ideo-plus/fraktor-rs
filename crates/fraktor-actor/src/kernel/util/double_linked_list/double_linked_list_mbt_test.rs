@@ -24,7 +24,7 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::{DoubleLinkedList, NodeId};
-use crate::kernel::tests::{pick_enum, pick_i64, run_mbt};
+use crate::kernel::tests::{pick_enum, pick_i64, replay_mbt, run_mbt, ModelEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
@@ -359,4 +359,47 @@ fn double_linked_list_matches_quint_spec() {
     20,
     DoubleLinkedListDriver::default(),
   );
+}
+
+// The model `docs/design/specs/double_linked_list.qnt` on its own (#739, item
+// 29), instantiated as the `fixed` module of `double_linked_list_test.qnt`
+// does, from a seed of its own.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn double_linked_list_model_matches_rust() {
+  let entry = ModelEntry::new("double_linked_list", "fixed", "IgnoreList = false", None);
+  replay_mbt(
+    "double_linked_list_model_matches_rust",
+    entry.spec(),
+    Some("fixed"),
+    "0x29",
+    50,
+    20,
+    DoubleLinkedListDriver::default(),
+  )
+  .expect("the list follows the model");
+}
+
+// Negative control: a copy of the model whose `append` puts the new node first
+// in the ghost order.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_a_model_whose_append_puts_the_node_first() {
+  let entry = ModelEntry::new(
+    "double_linked_list",
+    "fixed",
+    "IgnoreList = false",
+    Some(("ghost.get(l).append({ h: made.h, v: v })", "List({ h: made.h, v: v }).concat(ghost.get(l))")),
+  );
+  let error = replay_mbt(
+    "double_linked_list_append_first",
+    entry.spec(),
+    Some("fixed"),
+    "0x29",
+    50,
+    20,
+    DoubleLinkedListDriver::default(),
+  )
+  .expect_err("the real append puts the node last");
+  assert_eq!(error.to_string(), "State invariant failed");
 }

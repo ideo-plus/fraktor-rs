@@ -34,7 +34,7 @@ use crate::kernel::{
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
   message::{Envelope, Message},
-  supervision::{FailureCatcher, RestartHistory, RunOutcome, SupervisorStrategy},
+  supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
 };
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
@@ -95,11 +95,28 @@ impl WatchKey {
   }
 }
 
+/// The first termination value for a watched actor and its delivery state.
+pub(crate) enum TerminatedNotice {
+  Rejected(Option<Message>),
+  Queued(Option<Message>),
+}
+
+impl TerminatedNotice {
+  pub(crate) fn is_queued(&self) -> bool {
+    matches!(self, Self::Queued(_))
+  }
+
+  pub(crate) fn into_custom(self) -> Option<Message> {
+    match self {
+      | Self::Rejected(custom) | Self::Queued(custom) => custom,
+    }
+  }
+}
+
 /// The DeathWatch state of one cell (Pekko's `dungeon.DeathWatch`).
 ///
-/// `watching` and `terminated_queued` belong to the watcher: they carry the
-/// custom notice and the notices already on their way. `watched_by` belongs
-/// to the watchee: it names the actors to tell when this cell stops.
+/// The watcher keeps its registrations and the first termination values.
+/// The watchee keeps the actors to tell when it stops.
 #[derive(Default)]
 pub(crate) struct DeathWatch {
   /// Pekko's `watching`: watched actor to its handle and optional custom
@@ -107,9 +124,8 @@ pub(crate) struct DeathWatch {
   watching: BTreeMap<WatchKey, (ActorRef, Option<Message>)>,
   /// Pekko's `watchedBy`: the watchers of this cell.
   watched_by: BTreeMap<WatchKey, ActorRef>,
-  /// Pekko's `terminatedQueued`: a notice already queued, with the custom
-  /// message the watcher asked for.
-  terminated_queued: BTreeMap<WatchKey, Option<Message>>,
+  /// Pekko's `terminatedQueued` with the mailbox acceptance recorded.
+  terminated_notices: BTreeMap<WatchKey, TerminatedNotice>,
 }
 
 impl DeathWatch {
@@ -159,33 +175,38 @@ impl DeathWatch {
     core::mem::take(&mut self.watched_by).into_values().collect()
   }
 
-  /// Queues the notice of `key` unless one already waits, returning whether
-  /// a new entry was added.
-  pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: Option<Message>) -> bool {
-    match self.terminated_queued.entry(key) {
+  /// Keeps the first value for `key` when the mailbox refuses its notice.
+  pub(crate) fn retain_rejected(&mut self, key: WatchKey, message: &mut Option<Message>) {
+    self.terminated_notices.entry(key).or_insert_with(|| TerminatedNotice::Rejected(message.take()));
+  }
+
+  /// Records acceptance and returns whether this key now counts as queued.
+  /// Keeps the first value and leaves any unused message with the caller.
+  pub(crate) fn queue_terminated(&mut self, key: WatchKey, message: &mut Option<Message>) -> bool {
+    match self.terminated_notices.entry(key) {
       | alloc::collections::btree_map::Entry::Vacant(slot) => {
-        slot.insert(message);
+        slot.insert(TerminatedNotice::Queued(message.take()));
         true
       },
-      | alloc::collections::btree_map::Entry::Occupied(_) => false,
+      | alloc::collections::btree_map::Entry::Occupied(mut slot) => {
+        let TerminatedNotice::Rejected(custom) = slot.get_mut() else {
+          return false;
+        };
+        let custom = custom.take();
+        slot.insert(TerminatedNotice::Queued(custom));
+        true
+      },
     }
   }
 
-  /// Takes the queued notice of `key`, when one waits.
-  pub(crate) fn take_terminated(&mut self, key: &WatchKey) -> Option<Option<Message>> {
-    self.terminated_queued.remove(key)
+  /// Takes the first value of `key` and its delivery state.
+  pub(crate) fn take_terminated(&mut self, key: &WatchKey) -> Option<TerminatedNotice> {
+    self.terminated_notices.remove(key)
   }
 
-  /// Removes the queued notice of `key`, returning whether one waited.
-  pub(crate) fn remove_terminated(&mut self, key: &WatchKey) -> bool {
-    self.terminated_queued.remove(key).is_some()
-  }
-
-  /// Clears every queued notice and returns how many there were.
-  pub(crate) fn clear_terminated(&mut self) -> usize {
-    let count = self.terminated_queued.len();
-    self.terminated_queued.clear();
-    count
+  /// Takes every termination record for accounting and disposal.
+  pub(crate) fn take_terminated_notices(&mut self) -> BTreeMap<WatchKey, TerminatedNotice> {
+    core::mem::take(&mut self.terminated_notices)
   }
 }
 
@@ -216,7 +237,6 @@ pub(crate) struct ActorCell {
   /// the actor itself for its own failure.
   perpetrator: Option<ActorRef>,
   /// Restarts used when a parent without a child table (guardian) decides.
-  restart_history: RestartHistory,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
 }
@@ -244,7 +264,6 @@ impl ActorCell {
       local: CellLocalState::new(capacities),
       system_stash: VecDeque::new(),
       perpetrator: None,
-      restart_history: RestartHistory::new(),
       #[cfg(feature = "test-support")]
       handle: None,
     }
@@ -387,21 +406,6 @@ impl ActorCell {
   /// Returns whether this cell's recorded failure answers for a child.
   pub(crate) fn is_escalation(&self) -> bool {
     self.perpetrator.as_ref().is_some_and(|p| p != &self.self_ref)
-  }
-
-  /// Returns the restart history used when a guardian decides on the spot.
-  pub(crate) fn restart_history(&self) -> RestartHistory {
-    self.restart_history
-  }
-
-  /// Replaces the restart history of this cell.
-  pub(crate) fn set_restart_history(&mut self, history: RestartHistory) {
-    self.restart_history = history;
-  }
-
-  /// Records a plain restart against this cell's restart history.
-  pub(crate) fn record_plain_restart(&mut self) {
-    self.restart_history.record_plain();
   }
 
   /// Builds the behaviour from the recipe and runs its `pre_start`.

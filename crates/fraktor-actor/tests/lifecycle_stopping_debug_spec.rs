@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use core::any::Any;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -471,6 +472,72 @@ fn function_ref_release_on_owner_stop_keeps_stopping_debug_to_the_child_wait() {
     assert_eq!(*handler_calls.lock().unwrap(), 1, "{name}");
     system.actor_of_named(Props::new(|| LeafActor), "owner").expect("the owner finished its stop");
   }
+}
+
+#[test]
+fn parent_stop_before_supervise_releases_child_reservation_and_function_ref() {
+  let setup = setup_with_debug(DebugSettings::defaults().with_lifecycle(true));
+  let mut system = new_system("StoppingDebugPendingChildAndFunctionRef", Some(setup));
+  let (stream_events, sink_events) = attach_debug_observers(&mut system);
+  let supervisor = system.actor_of_named(Props::empty(), "supervisor").unwrap();
+  let weak = system.downgrade();
+  let strategy = SupervisorStrategy::default_strategy();
+  let function_slot = Arc::new(Mutex::new(None));
+  let handler_calls = Arc::new(Mutex::new(0_usize));
+  let owner_props = Props::new({
+    let function_slot = Arc::clone(&function_slot);
+    let handler_calls = Arc::clone(&handler_calls);
+    move || FunctionRefOwner {
+      with_child: false,
+      function_slot: Arc::clone(&function_slot),
+      handler_calls: Arc::clone(&handler_calls),
+    }
+  });
+  let owner = weak.try_spawn_child(&supervisor, owner_props, Some("owner"), strategy.clone()).unwrap();
+  system.run_until_idle();
+  let function_ref = function_slot.lock().unwrap().take().expect("the owner created a function ref");
+  let seen = Arc::new(Mutex::new(Vec::new()));
+  let recorder_props = Props::new({
+    let target = function_ref.clone();
+    let seen = Arc::clone(&seen);
+    move || TerminatedRecorder { target: target.clone(), seen: Arc::clone(&seen) }
+  });
+  system.actor_of_named(recorder_props, "recorder").unwrap();
+  function_ref.tell("live", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(*handler_calls.lock().unwrap(), 1);
+  assert_eq!(system.resolve_actor_ref(&function_ref.path()), function_ref);
+
+  let child_constructed = Arc::new(AtomicBool::new(false));
+  let child_props = Props::new({
+    let child_constructed = Arc::clone(&child_constructed);
+    move || {
+      child_constructed.store(true, Ordering::Relaxed);
+      LeafActor
+    }
+  });
+  // Stopping the nested owner queues Terminate before the spawn queues Supervise.
+  system.stop(&owner);
+  let child = weak.try_spawn_child(&owner, child_props, Some("child"), strategy.clone()).unwrap();
+  assert_eq!(system.resolve_actor_ref(&child.path()), child);
+  system.run_until_idle();
+
+  assert!(system.is_actor_terminated(&owner));
+  assert!(system.is_actor_terminated(&child));
+  assert!(!child_constructed.load(Ordering::Relaxed), "the reserved child's factory ran");
+  assert_ne!(system.resolve_actor_ref(&function_ref.path()), function_ref);
+  for events in [stream_events, sink_events] {
+    assert!(events.lock().unwrap().iter().all(|event| event.message != "stopping"));
+  }
+
+  let successor = weak.try_spawn_child(&supervisor, Props::empty(), Some("owner"), strategy.clone()).unwrap();
+  let replacement =
+    weak.try_spawn_child(&successor, Props::empty(), Some("child"), strategy).expect("the child name was released");
+  function_ref.tell("late", system.dead_letters());
+  system.run_until_idle();
+  assert!(!system.is_actor_terminated(&replacement));
+  assert_eq!(*handler_calls.lock().unwrap(), 1);
+  assert_eq!(*seen.lock().unwrap(), vec![function_ref]);
 }
 
 #[test]

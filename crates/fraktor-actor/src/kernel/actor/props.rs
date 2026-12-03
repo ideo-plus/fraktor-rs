@@ -170,11 +170,8 @@ impl Props {
 
   /// Records the router this recipe's actor would head.
   ///
-  /// Mirrors `Props.withRouter(router)`. The router of this port is
-  /// minimal: at creation the configuration is verified and the head
-  /// is started, but no routees are created and no routing happens, so
-  /// a message to the head is reported as unhandled. Routing itself is
-  /// issue #269 (<https://github.com/j5ik2o/fraktor-ng-rs/issues/269>).
+  /// Mirrors `Props.withRouter(router)`. A supported pool creates a router
+  /// head and uses this recipe to create its child routees.
   pub fn with_router(mut self, router: crate::kernel::actor::RouterConfig) -> Self {
     self.router = Some(router);
     self.group_router = None;

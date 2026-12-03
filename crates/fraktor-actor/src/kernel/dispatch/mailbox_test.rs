@@ -320,7 +320,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   assert!(burst_capacity >= BURST_SIZE);
 
   let mut seen = (0, 0);
-  let Some(ManualTask::Run(run)) = executor.pop() else { panic!("the burst should be scheduled") };
+  let Some((ManualTask::Run(run), None)) = executor.pop() else { panic!("the burst should be scheduled") };
   let Err(error) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.run(&mut seen, None))) else {
     panic!("the penultimate message should unwind");
   };
@@ -331,7 +331,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   assert!(mailbox.status_has_system_flag());
   assert_eq!(mailbox.gate.with(|gate| (gate.system.len(), gate.system.capacity())), (1, burst_capacity));
 
-  let Some(ManualTask::Run(run)) = executor.pop() else { panic!("the tail should be rescheduled") };
+  let Some((ManualTask::Run(run), None)) = executor.pop() else { panic!("the tail should be rescheduled") };
   assert!(executor.is_empty(), "only one run should be rescheduled");
   assert!(matches!(run.run(&mut seen, None).outcome, RunOutcome::Idle));
   assert_eq!(seen, (BURST_SIZE, 1));
@@ -468,6 +468,189 @@ fn send_first_schedules_mailbox_on_partial_bounded_enqueue_and_skips_when_all_re
     Mailbox::send_first(&mailbox_full, std::vec![envelope(1), envelope(2)]).expect_err("full queue refuses all");
   assert_eq!(refused_all.iter().map(number).collect::<Vec<_>>(), [2, 1]);
   assert!(manual_full.pop().is_none(), "send_first must not schedule when nothing was enqueued");
+}
+
+mod routed_startup_mbt_test {
+  use portable_atomic::{AtomicBool, Ordering};
+  use quint_connect::{
+    runner::{run_test, Config, RunConfig},
+    Driver, Result, State, Step,
+  };
+  use serde::Deserialize;
+
+  use super::*;
+
+  #[derive(Clone, Copy, PartialEq, Eq)]
+  enum Mode {
+    Current,
+    IgnoreCreate,
+    StaleBufferChoice,
+  }
+
+  struct StartupDriver {
+    dispatcher: Arc<ManualExecutor<Keeper>>,
+    head: Arc<Mailbox<Keeper>>,
+    buffering: AtomicBool,
+    pending: Option<Envelope>,
+    delivered: Vec<u32>,
+    mode: Mode,
+  }
+
+  impl StartupDriver {
+    fn new(mode: Mode) -> Self {
+      let dispatcher = Arc::new(ManualExecutor::new(1, None, &SpinLockFactory));
+      let head = Mailbox::for_actor(
+        unbounded(),
+        RunLimits::new(Throughput::new(5)),
+        &SpinLockFactory,
+        Arc::downgrade(&dispatcher),
+        Mailbox::<Keeper>::recording_refused_route(),
+      )
+      .with_deferred_start(true);
+      head.put_back_cell(Box::new(Keeper::default()));
+      Self {
+        dispatcher,
+        head: Arc::new(head),
+        buffering: AtomicBool::new(true),
+        pending: None,
+        delivered: Vec::new(),
+        mode,
+      }
+    }
+
+    fn send(&mut self, value: u32) -> Result<()> {
+      let envelope = envelope(value);
+      let outcome = if self.mode == Mode::IgnoreCreate && value == 1 {
+        assert!(self.head.is_started() && !self.head.has_messages() && !self.head.status.is_scheduled());
+        self.buffering.store(false, Ordering::Release);
+        Ok(Some(envelope))
+      } else {
+        Mailbox::send_for_routing(&self.head, &self.buffering, envelope)
+      };
+      self.record(outcome)
+    }
+
+    fn drain_head(&mut self) {
+      let (ManualTask::Run(run), _) = self.dispatcher.pop().expect("the head is scheduled") else {
+        panic!("expected a head run");
+      };
+      assert!(matches!(run.run(&mut (), None).outcome, RunOutcome::Idle));
+      let delivered = self.head.with_cell_mut(|cell| core::mem::take(&mut cell.handled)).expect("head cell");
+      self.delivered.extend(delivered);
+    }
+
+    fn finish_send(&mut self) -> Result<()> {
+      let envelope = self.pending.take().expect("a sender has reached the buffering path");
+      let outcome = if self.mode == Mode::StaleBufferChoice {
+        Mailbox::send(&self.head, envelope).map(|()| None)
+      } else {
+        Mailbox::send_after_routing_check(&self.head, &self.buffering, envelope)
+      };
+      self.record(outcome)
+    }
+
+    fn record(&mut self, outcome: core::result::Result<Option<Envelope>, Envelope>) -> Result<()> {
+      if let Some(routed) = outcome.map_err(|_| std::io::Error::other("head refused a message"))? {
+        self.delivered.push(number(&routed));
+      }
+      Ok(())
+    }
+  }
+
+  #[derive(Debug, Deserialize, PartialEq, Eq)]
+  struct Snapshot {
+    router: RouterState,
+    pending: bool,
+  }
+
+  #[derive(Debug, Deserialize, PartialEq, Eq)]
+  struct RouterState {
+    pointed: bool,
+    creating: bool,
+    open: bool,
+    buffered: usize,
+    delivered: Vec<u32>,
+  }
+
+  impl State<StartupDriver> for Snapshot {
+    fn from_driver(driver: &StartupDriver) -> Result<Self> {
+      Ok(Self {
+        router: RouterState {
+          pointed: driver.head.is_started(),
+          creating: driver.head.has_system_messages(),
+          open: !driver.buffering.load(Ordering::Acquire),
+          buffered: driver.head.number_of_messages(),
+          delivered: driver.delivered.clone(),
+        },
+        pending: driver.pending.is_some(),
+      })
+    }
+  }
+
+  impl Driver for StartupDriver {
+    type State = Snapshot;
+
+    fn step(&mut self, step: &Step) -> Result<()> {
+      match step.action_taken.as_str() {
+        | "init" => *self = Self::new(self.mode),
+        | "beginSend" => {
+          assert!(!self.head.is_started());
+          self.pending = Some(envelope(3));
+        },
+        | "point" => assert!(self.head.point()),
+        | "sendBeforeCreate" => self.send(1)?,
+        | "drainHead" => self.drain_head(),
+        | "sendAfterDrain" => self.send(2)?,
+        | "finishSend" => self.finish_send()?,
+        | action => return Err(std::io::Error::other(format!("unexpected action {action}")).into()),
+      }
+      Ok(())
+    }
+  }
+
+  fn replay(mode: Mode) -> Result<()> {
+    run_test(
+      StartupDriver::new(mode),
+      Config {
+        test_name: "startupHandoffTest".into(),
+        gen_config: RunConfig {
+          spec: "specs/routed_startup.qnt".into(),
+          main: None,
+          init: None,
+          step: None,
+          max_samples: Some(1),
+          max_steps: Some(6),
+          seed: "0x483".into(),
+        },
+      },
+    )
+  }
+
+  #[test]
+  fn enqueue_before_scheduling_invalidates_an_older_empty_observation() {
+    let mut driver = StartupDriver::new(Mode::Current);
+    Mailbox::point_and_enqueue_create(&driver.head);
+    driver.drain_head();
+    let empty_at = driver.head.empty_routing_queue_at(&driver.buffering).expect("empty started head");
+    assert!(driver.head.enqueue(envelope(1)).is_ok());
+    assert!(!driver.head.status.is_scheduled());
+    assert!(!driver.head.open_routing_at(&driver.buffering, empty_at));
+  }
+
+  #[test]
+  #[ignore = "requires quint CLI on PATH; run via quint job"]
+  fn routed_startup_matches_quint() -> Result<()> {
+    replay(Mode::Current)
+  }
+
+  #[test]
+  #[ignore = "requires quint CLI on PATH; run via quint job"]
+  fn routed_startup_detects_both_pre_fix_paths() {
+    for mode in [Mode::IgnoreCreate, Mode::StaleBufferChoice] {
+      let error = replay(mode).expect_err("the pre-fix path must diverge from the trace");
+      assert_eq!(error.to_string(), "State invariant failed");
+    }
+  }
 }
 
 // The ways the tests make and read a mailbox. A mailbox of an actor is made
