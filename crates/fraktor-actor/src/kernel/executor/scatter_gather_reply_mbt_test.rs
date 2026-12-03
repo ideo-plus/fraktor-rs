@@ -16,7 +16,9 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::executor::SharedTables;
 use crate::kernel::message::Message;
-use crate::kernel::routing::AskTimeoutException;
+use crate::kernel::routing::{
+  AskTimeoutException, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
+};
 use crate::kernel::tests::pick_i64;
 use crate::kernel::Clock;
 
@@ -33,14 +35,22 @@ enum WatchCommand {
   Unwatch(ActorRef),
 }
 
-struct Routee {
+struct ReplyAt {
+  clock: Arc<ManualClock>,
+  now: Duration,
+}
+
+struct ProbeRoutee {
   asked: Arc<Mutex<Option<(ActorRef, ActorRef)>>>,
   notices: Arc<Mutex<Vec<Terminated>>>,
 }
 
-impl Actor for Routee {
+impl Actor for ProbeRoutee {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if let Some(notice) = message.downcast_ref::<Terminated>() {
+    if let Some(reply) = message.downcast_ref::<ReplyAt>() {
+      *reply.clock.0.lock().unwrap() = reply.now;
+      context.sender().tell("reply", context.self_ref());
+    } else if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().unwrap().push(notice.clone());
     } else if let Some(command) = message.downcast_ref::<WatchCommand>() {
       match command {
@@ -59,6 +69,7 @@ enum Outcome {
   Pending,
   Replied,
   TimedOut,
+  NoRoutees,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -73,19 +84,24 @@ struct ReplyState {
   notices: usize,
 }
 
+enum InitialRoutees {
+  Pool,
+  Several,
+  NoRoutee,
+}
+
 struct Fixture {
   system: ActorSystem,
   shared: Arc<SharedTables>,
   clock: Arc<ManualClock>,
-  routee: ActorRef,
-  replier: ActorRef,
-  initial_key: u64,
+  ask: Option<(ActorRef, ActorRef)>,
+  initial_key: Option<u64>,
   replies: Arc<Mutex<Vec<Message>>>,
   notices: Arc<Mutex<Vec<Terminated>>>,
 }
 
 impl Fixture {
-  fn start() -> Result<Self> {
+  fn start(initial_routees: InitialRoutees) -> Result<Self> {
     let mut system = ActorSystem::new("ScatterGatherMBT", Arc::new(ChannelBoundary::new()));
     let clock = Arc::new(ManualClock(Mutex::new(Duration::from_secs(10))));
     system.set_clock(clock.clone());
@@ -105,18 +121,39 @@ impl Fixture {
     let props = {
       let asked = asked.clone();
       let notices = notices.clone();
-      Props::new(move || Routee { asked: asked.clone(), notices: notices.clone() })
+      Props::new(move || ProbeRoutee { asked: asked.clone(), notices: notices.clone() })
     };
-    let pool = system.actor_of(props.with_router(RouterConfig {
-      pool: PoolKind::ScatterGatherFirstCompleted { within: Duration::from_secs(5) },
-      nr_of_instances: 1,
-      router_dispatcher: None,
-    }));
-    pool.tell("question", sender);
+    let within = Duration::from_secs(5);
+    match initial_routees {
+      | InitialRoutees::Pool => {
+        let pool = system.actor_of(props.with_router(RouterConfig {
+          pool: PoolKind::ScatterGatherFirstCompleted { within },
+          nr_of_instances: 1,
+          router_dispatcher: None,
+        }));
+        pool.tell("question", sender);
+      },
+      | InitialRoutees::Several | InitialRoutees::NoRoutee => {
+        let routee = if matches!(initial_routees, InitialRoutees::Several) {
+          Routee::Several(vec![Routee::ActorRef(system.actor_of(props))])
+        } else {
+          Routee::NoRoutee
+        };
+        let router = Router::new(Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(within)), vec![routee]);
+        router.route(Message::new("question"), sender, &dead_letters);
+      },
+    }
     system.run_until_idle();
-    let (routee, replier) = asked.lock().unwrap().take().ok_or_else(|| io::Error::other("routee was not asked"))?;
-    let (_, initial_key) = timer(&shared)?.ok_or_else(|| io::Error::other("gather timer was not armed"))?;
-    Ok(Self { system, shared, clock, routee, replier, initial_key, replies, notices })
+    let ask = asked.lock().unwrap().take();
+    let initial_key = timer(&shared)?.map(|(_, key)| key);
+    if matches!(initial_routees, InitialRoutees::Pool) && (ask.is_none() || initial_key.is_none()) {
+      return Err(io::Error::other("gather did not start a routee ask and timer").into());
+    }
+    Ok(Self { system, shared, clock, ask, initial_key, replies, notices })
+  }
+
+  fn ask(&self) -> Result<&(ActorRef, ActorRef)> {
+    self.ask.as_ref().ok_or_else(|| io::Error::other("no routee was asked").into())
   }
 
   fn step(&mut self, step: &Step) -> Result {
@@ -129,9 +166,24 @@ impl Fixture {
         self.clock = Arc::new(ManualClock(Mutex::new(reading)));
         self.system.set_clock(self.clock.clone());
       },
-      | "Reply" => self.replier.tell("reply", self.routee.clone()),
-      | "Watch" => self.routee.tell(WatchCommand::Watch(self.replier.clone()), self.system.dead_letters()),
-      | "Unwatch" => self.routee.tell(WatchCommand::Unwatch(self.replier.clone()), self.system.dead_letters()),
+      | "Reply" => {
+        let (routee, replier) = self.ask()?;
+        replier.tell("reply", routee.clone());
+      },
+      | "ReplyAt" => {
+        let now = Duration::from_secs(pick_i64(step, "reading")?.try_into()?);
+        let (routee, replier) = self.ask()?;
+        routee.tell(ReplyAt { clock: self.clock.clone(), now }, replier.clone());
+      },
+      | "Watch" | "Unwatch" => {
+        let (routee, replier) = self.ask()?;
+        let command = if step.action_taken == "Watch" {
+          WatchCommand::Watch(replier.clone())
+        } else {
+          WatchCommand::Unwatch(replier.clone())
+        };
+        routee.tell(command, self.system.dead_letters());
+      },
       | other => return Err(io::Error::other(format!("unexpected scatter-gather action {other}")).into()),
     }
     self.system.run_until_idle();
@@ -166,11 +218,14 @@ impl Driver for ReplyDriver {
   }
 
   fn step(&mut self, step: &Step) -> Result {
-    if step.action_taken == "Start" {
-      self.0 = Some(Fixture::start()?);
-      return Ok(());
-    }
-    self.0.as_mut().ok_or_else(|| io::Error::other("trace has not started"))?.step(step)
+    let routees = match step.action_taken.as_str() {
+      | "Start" => InitialRoutees::Pool,
+      | "StartSeveral" => InitialRoutees::Several,
+      | "StartNoRoutee" => InitialRoutees::NoRoutee,
+      | _ => return self.0.as_mut().ok_or_else(|| io::Error::other("trace has not started"))?.step(step),
+    };
+    self.0 = Some(Fixture::start(routees)?);
+    Ok(())
   }
 }
 
@@ -178,9 +233,9 @@ impl State<ReplyDriver> for ReplyState {
   fn from_driver(driver: &ReplyDriver) -> Result<Self> {
     let fixture = driver.fixture()?;
     let (deadline, timer_key) = match timer(&fixture.shared)? {
-      | Some((deadline, key)) if key == fixture.initial_key => (deadline.as_secs(), 1),
+      | Some((deadline, key)) if Some(key) == fixture.initial_key => (deadline.as_secs(), 1),
       | Some((_, key)) => {
-        return Err(io::Error::other(format!("cancel key changed from {} to {key}", fixture.initial_key)).into());
+        return Err(io::Error::other(format!("cancel key changed from {:?} to {key}", fixture.initial_key)).into());
       },
       | None => (0, 0),
     };
@@ -196,11 +251,21 @@ impl State<ReplyDriver> for ReplyState {
       {
         Outcome::TimedOut
       },
+      | [message]
+        if message.downcast_ref::<Status>().and_then(Status::cause).is_some_and(|cause| {
+          cause.downcast_ref::<TimeoutException>().is_some_and(|cause| cause.message() == "Timeout due to no routees")
+        }) =>
+      {
+        Outcome::NoRoutees
+      },
       | _ => return Err(io::Error::other(format!("unexpected gather results: {replies:?}")).into()),
     };
     let notices = fixture.notices.lock().unwrap();
     for notice in notices.iter() {
-      if notice.target() != &fixture.replier || !notice.existence_confirmed() || notice.address_terminated() {
+      if fixture.ask.as_ref().is_none_or(|(_, replier)| notice.target() != replier)
+        || !notice.existence_confirmed()
+        || notice.address_terminated()
+      {
         return Err(io::Error::other(format!("unexpected DeathWatch notification: {notice:?}")).into());
       }
     }
@@ -210,7 +275,7 @@ impl State<ReplyDriver> for ReplyState {
       timer_key,
       outcome,
       replies: replies.len(),
-      watching: fixture.shared.is_watching(&fixture.routee, &fixture.replier),
+      watching: fixture.ask.as_ref().is_some_and(|(routee, replier)| fixture.shared.is_watching(routee, replier)),
       notices: notices.len(),
     })
   }
@@ -237,6 +302,19 @@ fn replay(test: &str) {
 fn clock_rebase_mbt() {
   replay("clockExpiresTest");
   replay("clockCancelsTest");
+  replay("replyAtDeadlineTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn no_routee_mbt() {
+  replay("onlyNoRouteeTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn several_routees_mbt() {
+  replay("onlySeveralRouteesTest");
 }
 
 #[test]

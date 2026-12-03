@@ -1,15 +1,19 @@
-// Observable lifecycle of one routee's scatter-gather ask and one watcher.
+// Observable lifecycle of a scatter-gather request with one askable routee
+// and one watcher, or with no askable routees.
 // The sandbox drains actor work between actions. The clock is manual, with
 // integral seconds. Replacing it changes the clock domain, not elapsed time.
+// ReplyAt advances the clock inside a routee before it sends its reply.
 // Based on the pending/completed ask, deadline and cancellation behavior in
 // the approved scatter_gather.qnt (SHA-256
 // 0fbdef3f9d878b3b5510189e4784ca1eebb0abb833ade9b8b593d107f896ea07).
 // The added actions are clock replacement, time advance, Watch, Unwatch and
 // reply. Aggregate races between routees are covered by the original model.
 module scatter_gather_reply {
-  type Outcome = Pending | Replied | TimedOut
+  type Outcome = Pending | Replied | TimedOut | NoRoutees
 
-  type Action = Start | Advance({ reading: int }) | ReplaceClock({ reading: int }) | Watch | Unwatch | Reply
+  type Action =
+    Start | StartSeveral | StartNoRoutee | Advance({ reading: int }) | ReplaceClock({ reading: int })
+    | Watch | Unwatch | Reply | ReplyAt({ reading: int })
 
   type ReplyState = {
     now: int,
@@ -30,10 +34,18 @@ module scatter_gather_reply {
     replies: 0, watching: false, notices: 0
   }
 
+  pure val noRoutees = { ...start, deadline: 0, timerKey: 0, outcome: NoRoutees, replies: 1 }
+
   action init: bool = all {
     s' = start,
     before' = start,
     lastAction' = Start,
+  }
+
+  action startWithoutAsk(kind: Action): bool = all {
+    s' = noRoutees,
+    before' = noRoutees,
+    lastAction' = kind,
   }
 
   action transition(updated: ReplyState, label: Action): bool = all {
@@ -67,6 +79,13 @@ module scatter_gather_reply {
   action reply: bool =
     transition(if (s.outcome == Pending) complete(s, Replied) else s, Reply)
 
+  action replyAt(reading: int): bool = all {
+    reading >= s.now,
+    val moved = { ...s, now: reading }
+    val outcome = if (reading >= s.deadline) TimedOut else Replied
+    transition(if (s.outcome == Pending) complete(moved, outcome) else moved, ReplyAt({ reading: reading })),
+  }
+
   action watch: bool = {
     val updated = if (s.outcome == Pending) { ...s, watching: true }
                   else { ...s, notices: s.notices + 1 }
@@ -84,6 +103,10 @@ module scatter_gather_reply {
       nondet delta = Set(0, 1, 2, 5).oneOf()
       advance(s.now + delta)
     },
+    all {
+      nondet delta = Set(0, 1, 2, 5).oneOf()
+      replyAt(s.now + delta)
+    },
     reply,
     watch,
     unwatch,
@@ -97,6 +120,8 @@ module scatter_gather_reply {
 
   val transitionInvariant: bool = match lastAction {
     | Start => s == start
+    | StartSeveral => s == noRoutees
+    | StartNoRoutee => s == noRoutees
     | ReplaceClock(_) => all {
         s.timerKey == before.timerKey,
         s.outcome == before.outcome,
@@ -109,6 +134,10 @@ module scatter_gather_reply {
     | Watch => s.watching == (before.outcome == Pending) and s.outcome == before.outcome
     | Unwatch => not(s.watching) and s.outcome == before.outcome
     | Reply => s.outcome == (if (before.outcome == Pending) Replied else before.outcome)
+    | ReplyAt(pick) =>
+        if (before.outcome == Pending)
+          s.outcome == (if (pick.reading >= before.deadline) TimedOut else Replied)
+        else s.outcome == before.outcome
   }
 
   val noticeInvariant: bool = {
@@ -133,6 +162,19 @@ module scatter_gather_reply {
     .then(replaceClock(100)).expect(s.deadline == 103 and s.timerKey == 1)
     .then(reply).expect(s.outcome == Replied and s.timerKey == 0)
     .then(advance(104)).expect(s.replies == 1 and invariant)
+
+  run replyAtDeadlineTest = init
+    .then(advance(12))
+    .then(watch)
+    .then(replaceClock(100)).expect(s.deadline == 103)
+    .then(replyAt(103)).expect(s.outcome == TimedOut and s.notices == 1 and invariant)
+    .then(reply).expect(s.replies == 1 and s.notices == 1 and invariant)
+
+  run onlySeveralRouteesTest = startWithoutAsk(StartSeveral)
+    .then(advance(15)).expect(s.outcome == NoRoutees and invariant)
+
+  run onlyNoRouteeTest = startWithoutAsk(StartNoRoutee)
+    .then(advance(15)).expect(s.outcome == NoRoutees and invariant)
 
   run watchReplyTest = init
     .then(watch).expect(s.watching and s.notices == 0)
