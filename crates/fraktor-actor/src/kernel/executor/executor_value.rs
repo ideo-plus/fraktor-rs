@@ -3827,10 +3827,12 @@ impl SharedTables {
         return kind;
       }
     } else if let Some(settings) = &state.dispatch_settings {
-      if let DispatcherLookup::Configured(terminal) = Self::lookup_dispatcher_in(state, dispatcher) {
-        if let Some(kind) = settings.dispatcher_mailbox_kind(terminal) {
-          return kind.clone();
-        }
+      let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
+        | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),
+        | _ => None,
+      });
+      if let Some(kind) = dispatcher_kind.or_else(|| settings.mailbox_kind(DEFAULT_MAILBOX_ID)) {
+        return kind.clone();
       }
     }
     match mailbox_capacity {
