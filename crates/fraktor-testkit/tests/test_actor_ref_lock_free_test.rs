@@ -21,7 +21,8 @@
 //! Scenarios R1-R7 cover re-entrant calls from another actor's `receive`,
 //! concurrent calls from another thread while `Executor` is borrowed,
 //! normal stop, `system.terminate()`, restart, `pre_start` failure, and
-//! the `#392` boundary on live probe-backed accessors.
+//! live probe-backed accessors, which run on the same thread and are
+//! refused from another thread until stage 5 (#688, #256).
 
 use core::any::Any;
 

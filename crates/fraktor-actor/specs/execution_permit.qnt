@@ -115,24 +115,32 @@ module execution_permit {
 
   val invariant = oneDriver and holderMatchesStacks and reuseAboveTake and emptyStackHoldsNothing
 
-  // Reentry from receive on the same thread is reused.
+  // Each run below has a Rust counterpart in
+  // crates/fraktor-actor/tests/system_reentry_test.rs that drives the real
+  // executor through the same steps.
+
+  // Reentry from receive on the same thread is reused
+  // (`run_one_from_receive_delivers_to_another_actor_before_the_receive_returns`).
   run sameThreadReentryIsReusedTest =
     init.then(call(TA, S1)).expect(last == Taken)
       .then(call(TA, S1)).expect(last == Reused)
       .then(leave(TA)).expect(holder.get(S1) == Set(TA))
       .then(leave(TA)).expect(holder.get(S1) == Set())
 
-  // Another thread is refused while the first one drives the system.
+  // Another thread is refused while the first one drives the system
+  // (`another_thread_is_refused_while_a_receive_drives_the_system`).
   run anotherThreadIsRefusedTest =
     init.then(call(TA, S1))
       .then(call(TB, S1)).expect(last == Refused and holder.get(S1) == Set(TA) and stacks.get(TB) == List())
 
-  // A call through another system reaches the first system again.
+  // A call through another system reaches the first system again
+  // (`reentry_through_another_system_reaches_the_first_system_again`).
   run reentryThroughAnotherSystemTest =
     init.then(call(TA, S1)).then(call(TA, S2)).expect(last == Taken)
       .then(call(TA, S1)).expect(last == Reused and holder.get(S1) == Set(TA) and holder.get(S2) == Set(TA))
 
-  // An unwind gives every permit back, so another thread can take it.
+  // An unwind gives every permit back, so another thread can take it
+  // (`the_system_is_free_again_after_a_nested_call_unwinds`).
   run unwindReturnsThePermitTest =
     init.then(call(TA, S1)).then(call(TA, S1)).then(call(TA, S2))
       .then(unwindAll(TA)).expect(holder.get(S1) == Set() and holder.get(S2) == Set())
