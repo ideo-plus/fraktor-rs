@@ -145,4 +145,6 @@ PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib child_orde
 
 どちらの変異でも、状態 0 と 1 はモデルと一致した。不一致は状態 2 で初めて出た。
 
+実行したコマンド、ログの抜粋、観測した値、変異の差分は [evidence-683.md](issue-333/evidence-683.md) に残した。
+
 対象は通常の親の兄弟の順と短絡だけである。ガーディアンの専用経路、送信の順、終了フックの引数、時間窓は、上の既存の Rust 試験が見る範囲で、このモデルは扱わない。
