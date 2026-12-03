@@ -54,6 +54,20 @@ MUTANTS_BY_SPEC = {
             "if (s.rootDown) s",
         ),
     },
+    "user_guardian_supervision": {
+        # /user decides on the failure within the child's turn (#861).
+        "decided_in_child_turn": (
+            'state\' = { ...state, input: "fail_child", failedPending: true }',
+            'state\' = { ...state, input: "fail_child", failedPending: true, decided: true }',
+        ),
+        # A granted restart does not run the child's preRestart.
+        "restart_skips_pre_restart": ('input: "drain_restart", preRestart: true', 'input: "drain_restart", preRestart: false'),
+        # A Kill that /user handles before the failure does not stop it.
+        "kill_leaves_user_running": (
+            'input: "receive_kill", killPending: false, userStopping: true',
+            'input: "receive_kill", killPending: false, userStopping: false',
+        ),
+    },
 }
 
 

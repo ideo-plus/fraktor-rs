@@ -577,19 +577,64 @@ fn replay_user_guardian_supervision(steps: Vec<SupervisionStep>) {
   }
 }
 
+// Written by scripts/guardian_delivery_traces.py.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SupervisionTraces {
+  deferred_decision_test: Vec<SupervisionStep>,
+  queued_kill_test: Vec<SupervisionStep>,
+}
+
+fn supervision_traces(fixture: &str) -> SupervisionTraces {
+  itf::from_str(fixture).expect("decode Quint traces")
+}
+
 #[test]
 fn user_guardian_supervision_replays_quint_traces() {
-  #[derive(serde::Deserialize)]
-  #[serde(rename_all = "camelCase")]
-  struct Traces {
-    deferred_decision_test: Vec<SupervisionStep>,
-    queued_kill_test: Vec<SupervisionStep>,
-  }
-
-  let traces: Traces =
-    itf::from_str(include_str!("user_guardian_supervision_traces.json")).expect("decode Quint traces");
+  let traces = supervision_traces(include_str!("user_guardian_supervision_traces.json"));
   replay_user_guardian_supervision(traces.deferred_decision_test);
   replay_user_guardian_supervision(traces.queued_kill_test);
+}
+
+/// Replays a mutant's run and returns the message of the check that
+/// rejected it.
+fn supervision_rejection(steps: Vec<SupervisionStep>) -> String {
+  let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay_user_guardian_supervision(steps)))
+    .expect_err("the real /user replays the mutant's run");
+  error.downcast_ref::<String>().cloned().unwrap_or_default()
+}
+
+// Negative controls (#861): each mutant, written by
+// scripts/guardian_delivery_traces.py, breaks one rule of
+// specs/user_guardian_supervision.qnt, and the real /user rejects its run at
+// the check of that rule.
+#[test]
+fn user_guardian_supervision_rejects_each_mutant() {
+  for (variant, fixture, queued_kill, rejected_at) in [
+    (
+      "decided_in_child_turn",
+      include_str!("user_guardian_supervision_decided_in_child_turn_traces.json"),
+      true,
+      "fail_child: /user decisions",
+    ),
+    (
+      "restart_skips_pre_restart",
+      include_str!("user_guardian_supervision_restart_skips_pre_restart_traces.json"),
+      false,
+      "drain_restart: pre_restart calls",
+    ),
+    (
+      "kill_leaves_user_running",
+      include_str!("user_guardian_supervision_kill_leaves_user_running_traces.json"),
+      true,
+      "receive_kill: /user stops after Kill",
+    ),
+  ] {
+    let traces = supervision_traces(fixture);
+    let steps = if queued_kill { traces.queued_kill_test } else { traces.deferred_decision_test };
+    let message = supervision_rejection(steps);
+    assert!(message.contains(rejected_at), "{variant}: {message}");
+  }
 }
 
 #[test]

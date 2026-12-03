@@ -215,6 +215,9 @@ jobs:
       # script (#739); a spec change without a new fixture fails here.
       - name: quint run fixtures match the specs
         run: |
+          python3 scripts/child_terminated_siblings_traces.py --check
+          python3 scripts/guardian_delivery_traces.py --check
+          python3 scripts/test_actor_ref_held_fixtures.py --check
           python3 scripts/quint_run_fixtures.py --check
           python3 scripts/mailbox_selection_fixtures.py --check
 

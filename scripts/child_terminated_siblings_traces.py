@@ -6,8 +6,13 @@ in package-lock.json. The fixture maps each run to its states, keeping only the
 fields its replay in crates/fraktor-actor/tests/child_terminated_siblings_test.rs
 reads, in ITF encoding.
 
-    python3 scripts/child_terminated_siblings_traces.py          # rewrite the fixture
-    python3 scripts/child_terminated_siblings_traces.py --check  # fail if it differs
+    python3 scripts/child_terminated_siblings_traces.py          # rewrite the fixtures
+    python3 scripts/child_terminated_siblings_traces.py --check  # fail if one differs
+
+A mutant (#856) is a copy of the spec with one change. Its runs go to
+child_terminated_siblings_<mutant>_traces.json, for the negative controls of
+the replay; they fail their own `expect`, and their states are written all the
+same.
 """
 
 from __future__ import annotations
@@ -24,13 +29,36 @@ FIXTURE = ROOT / "crates/fraktor-actor/tests/child_terminated_siblings_traces.js
 SEED = "0x709"
 FIELDS = ("input", "target", "calls")
 RUNS = ("runningSiblingTest", "queuedSiblingTest")
+MUTANTS = {
+    # A child that is running a message is left out of the hook's children.
+    "running_sibling_left_out": (
+        "val handled = handleAll(state.container, state.notices, state.calls)",
+        "val handled = handleAll(state.container.exclude(state.running), state.notices, state.calls)",
+    ),
+    # A stopped child whose notice is still queued is left out of them.
+    "queued_sibling_left_out": (
+        "(rest, acc._2.append({ child: child, siblings: rest }))",
+        "(rest, acc._2.append({ child: child, siblings: rest.exclude(notices.foldl(Set(), (s, c) => s.union(Set(c)))) }))",
+    ),
+    # The hook gets the child that terminated among its children.
+    "terminated_child_kept": (
+        "(rest, acc._2.append({ child: child, siblings: rest }))",
+        "(rest, acc._2.append({ child: child, siblings: acc._1 }))",
+    ),
+}
 
 
-def generate() -> str:
+def generate(source: str | None = None) -> str:
+    """The fixture of the runs; `source`, when given, replaces the spec's text."""
     with tempfile.TemporaryDirectory() as out:
+        spec = SPEC
+        if source is not None:
+            spec = str(Path(out, Path(SPEC).name))
+            Path(spec).write_text(source)
         subprocess.run(
-            [str(ROOT / "node_modules/.bin/quint"), "test", f"--seed={SEED}", f"--out-itf={out}/{{test}}.itf.json", SPEC],
-            cwd=ROOT, check=True, stdout=subprocess.DEVNULL,
+            [str(ROOT / "node_modules/.bin/quint"), "test", f"--seed={SEED}", f"--out-itf={out}/{{test}}.itf.json", spec],
+            cwd=ROOT, check=source is None, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL if source is not None else None,
         )
         traces = {}
         for run in RUNS:
@@ -41,16 +69,29 @@ def generate() -> str:
 
 
 def main() -> int:
-    fixture = generate()
-    if sys.argv[1:] == ["--check"]:
-        if FIXTURE.read_text() != fixture:
-            print(f"{FIXTURE.relative_to(ROOT)} differs from {SPEC}; rerun scripts/child_terminated_siblings_traces.py", file=sys.stderr)
-            return 1
-        return 0
-    if sys.argv[1:]:
+    args = sys.argv[1:]
+    if args not in ([], ["--check"]):
         print("usage: python3 scripts/child_terminated_siblings_traces.py [--check]", file=sys.stderr)
         return 2
-    FIXTURE.write_text(fixture)
+    outputs = {FIXTURE: generate()}
+    source = (ROOT / SPEC).read_text()
+    for mutant, (before, after) in MUTANTS.items():
+        if source.count(before) != 1:
+            print(f"mutant {mutant} must match {SPEC} exactly once", file=sys.stderr)
+            return 1
+        outputs[FIXTURE.with_name(f"child_terminated_siblings_{mutant}_traces.json")] = generate(
+            source.replace(before, after, 1)
+        )
+    for fixture, generated in outputs.items():
+        if args:
+            if not fixture.exists() or fixture.read_text() != generated:
+                print(
+                    f"{fixture.relative_to(ROOT)} differs from {SPEC}; rerun scripts/child_terminated_siblings_traces.py",
+                    file=sys.stderr,
+                )
+                return 1
+        else:
+            fixture.write_text(generated)
     return 0
 
 
