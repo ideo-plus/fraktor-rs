@@ -398,3 +398,23 @@ fn a_start_failure_under_the_user_guardian_going_down_is_not_decided() {
   let x = started.lock().unwrap().clone().expect("t started x");
   assert!(system.is_actor_terminated(&x), "x was left running");
 }
+
+#[test]
+fn an_all_for_one_user_guardian_strategy_without_a_limit_or_window_restarts_top_level_actors_without_limit() {
+  let log = new_log();
+  let mut system =
+    system(|| SupervisorStrategy::all_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded));
+  let a = system.try_actor_of(member("a", &log), Some("a")).expect("a is started");
+  let c = system.try_actor_of(member("c", &log), Some("c")).expect("c is started");
+  system.run_until_idle();
+
+  for round in 1..=5 {
+    a.tell("die", system.dead_letters());
+    system.run_until_idle();
+    for (name, actor) in [("a", &a), ("c", &c)] {
+      assert_eq!(counted(&log, &format!("{name}:post_restart")), round, "{name} did not restart in round {round}");
+      assert!(!system.is_actor_terminated(actor), "{name} was stopped in round {round}");
+    }
+  }
+  assert!(!system.is_terminated(), "the system ended under an unlimited all-for-one guardian strategy");
+}

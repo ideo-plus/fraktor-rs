@@ -59,3 +59,27 @@ fn an_expired_window_reopens_and_allows() {
   assert!(!history.request_permission(RestartLimit::new(1), Some(window), window));
   assert!(history.request_permission(RestartLimit::new(1), Some(window), window + Duration::from_secs(1)));
 }
+
+// Mirrors `(None, _) => true`: omitting both the retry limit and the window
+// grants every restart without incrementing the restart count.
+#[test]
+fn an_omitted_limit_without_a_window_permits_without_recording() {
+  let mut history = RestartHistory::new();
+  for _ in 0..3 {
+    assert!(history.request_permission(RestartLimit::unlimited(), None, Duration::ZERO));
+    assert_eq!(history.count(), 0);
+  }
+  assert!(history.request_permission(RestartLimit::new(1), None, Duration::ZERO));
+  assert!(!history.request_permission(RestartLimit::new(1), None, Duration::ZERO));
+}
+
+// Mirrors `(None, Some(window)) => retriesInWindowOkay(1, window)`: omitting
+// the retry limit inside a finite window allows one restart per window.
+#[test]
+fn an_omitted_limit_with_a_finite_window_allows_one_restart_per_window() {
+  let window = Duration::from_secs(10);
+  let mut history = RestartHistory::new();
+  assert!(history.request_permission(RestartLimit::unlimited(), Some(window), Duration::ZERO));
+  assert!(!history.request_permission(RestartLimit::unlimited(), Some(window), window));
+  assert!(history.request_permission(RestartLimit::unlimited(), Some(window), window + Duration::from_secs(1)));
+}

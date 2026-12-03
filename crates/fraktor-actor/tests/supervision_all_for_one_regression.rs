@@ -38,7 +38,7 @@ use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::{Directive, FailureKind, RestartWindow, SupervisorStrategy};
+use fraktor_actor::kernel::supervision::{Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy};
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
@@ -1166,4 +1166,67 @@ fn the_child_terminated_hook_of_an_idle_parent_sees_dead_letters() {
   assert!(spec.system().is_actor_terminated(&child));
   assert_eq!(senders_of(&records, &parent, "child_terminated"), vec![dead_letters]);
   spec.terminate();
+}
+
+#[test]
+fn an_all_for_one_without_a_maximum_or_window_restarts_all_siblings_without_limit() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let supervisor = spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::all_for_one_with_window(
+    RestartLimit::unlimited(),
+    RestartWindow::Unbounded,
+  )));
+  let failing_generations = Arc::new(AtomicUsize::new(0));
+  let sibling_generations = Arc::new(AtomicUsize::new(0));
+  let failing =
+    child_under(&supervisor, counting_props(Arc::clone(&failing_generations), Arc::new(Mutex::new(Vec::new())), false));
+  let sibling =
+    child_under(&supervisor, counting_props(Arc::clone(&sibling_generations), Arc::new(Mutex::new(Vec::new())), false));
+
+  for round in 1..=5 {
+    failing.tell("boom", spec.test_actor());
+    spec.system_mut().run_until_idle();
+    assert!(!spec.system().is_actor_terminated(&failing));
+    assert!(!spec.system().is_actor_terminated(&sibling));
+    assert_eq!(failing_generations.load(Ordering::SeqCst), round + 1);
+    assert_eq!(sibling_generations.load(Ordering::SeqCst), round + 1);
+  }
+  spec.terminate();
+}
+
+#[test]
+fn an_all_for_one_with_a_finite_window_and_omitted_limit_allows_one_restart_per_window() {
+  for elapsed in [10, 11] {
+    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let clock = Arc::new(ControlledClock(AtomicUsize::new(0)));
+    spec.system().set_clock(clock.clone());
+    let supervisor = spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::all_for_one_with_window(
+      RestartLimit::unlimited(),
+      RestartWindow::Within(Duration::from_secs(10)),
+    )));
+    let failing_generations = Arc::new(AtomicUsize::new(0));
+    let sibling_generations = Arc::new(AtomicUsize::new(0));
+    let failing = child_under(
+      &supervisor,
+      counting_props(Arc::clone(&failing_generations), Arc::new(Mutex::new(Vec::new())), false),
+    );
+    let sibling = child_under(
+      &supervisor,
+      counting_props(Arc::clone(&sibling_generations), Arc::new(Mutex::new(Vec::new())), false),
+    );
+
+    failing.tell("boom", spec.test_actor());
+    spec.system_mut().run_until_idle();
+    assert_eq!(failing_generations.load(Ordering::SeqCst), 2);
+    assert_eq!(sibling_generations.load(Ordering::SeqCst), 2);
+
+    clock.0.store(elapsed, Ordering::SeqCst);
+    failing.tell("boom", spec.test_actor());
+    spec.system_mut().run_until_idle();
+    assert_eq!(spec.system().is_actor_terminated(&failing), elapsed == 10);
+    assert_eq!(spec.system().is_actor_terminated(&sibling), elapsed == 10);
+    let expected = if elapsed == 10 { 2 } else { 3 };
+    assert_eq!(failing_generations.load(Ordering::SeqCst), expected);
+    assert_eq!(sibling_generations.load(Ordering::SeqCst), expected);
+    spec.terminate();
+  }
 }
