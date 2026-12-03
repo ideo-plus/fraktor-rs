@@ -4292,6 +4292,157 @@ mod stage4a {
   }
 
   #[test]
+  fn issue482_stale_failed_records_old_child_as_perpetrator() {
+    let mut system = with_catcher("Issue482ExecutorChecks");
+    let log = new_log();
+    let guardian = system.actor_of(Node::new("g", &log).props());
+    let marker = system.actor_of(Node::new("marker", &log).props());
+    let marker_for_hook = marker.clone();
+    let hook_parent = spawn(
+      &system,
+      &guardian,
+      &Node::new("p", &log).supervising_with(SupervisorStrategy::one_for_one(3).with_child_terminated(
+        move |context, _child, _siblings| {
+          marker_for_hook.tell("tick", context.self_ref());
+          panic!("simulated hook failure");
+        },
+      )),
+      SupervisorStrategy::default_strategy(),
+    );
+    let c1 =
+      spawn(&system, &hook_parent, &Node::new("c1", &log).failing_on("boom"), SupervisorStrategy::default_strategy());
+    let c2 = spawn(&system, &hook_parent, &Node::new("c2", &log), SupervisorStrategy::default_strategy());
+    let c3 = spawn(&system, &hook_parent, &Node::new("c3", &log), SupervisorStrategy::default_strategy());
+    system.run_until_idle();
+
+    // `c1` fails and is restarted by `p`, retaining `Failed(c1)` while `p` is not failed.
+    c1.tell("boom", guardian.clone());
+    system.run_until_idle();
+
+    // Stopping `c2` triggers `p`'s hook (which queues `"tick"` to `marker` and panics).
+    // `run_one()` stops when `marker` handles `"tick"`, right after `p`'s `handle_invoke_failure`
+    // and before `guardian` processes `Failed(p)`.
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    system.stop(&c2);
+    assert!(system.run_one(), "marker did not stop run_one after hook failure");
+    let hook_trace = SYSTEM_SENDS.take().unwrap();
+    {
+      let executor = system.executor_for_test().lock();
+      let parent_mailbox = executor.mailbox_of(&hook_parent).expect("parent mailbox exists");
+      let perpetrator = parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap();
+      assert_eq!(perpetrator, Some(c1.clone()), "stale Failed(c1) must be recorded as perpetrator");
+      assert_eq!(
+        hook_trace.iter().filter(|(target, msg)| target == &c1 && matches!(msg, SystemMessage::Suspend)).count(),
+        0,
+        "`c1` must be skipped from Suspend: {hook_trace:?}"
+      );
+      assert_eq!(
+        hook_trace.iter().filter(|(target, msg)| target == &c3 && matches!(msg, SystemMessage::Suspend)).count(),
+        1,
+        "`c3` must be suspended: {hook_trace:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn issue482_fatal_decider_panic_skips_child_and_preserves_fatal_state() {
+    // Fatal + `handle_failed` (DeciderPanicked): Pekko keeps `FailedFatally`
+    // (`perpetrator == None`) while still skipping the failed child from `Suspend`.
+    struct FatalOnceParent {
+      number: usize,
+      marker: ActorRef,
+    }
+    impl Actor for FatalOnceParent {
+      fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+        if message.downcast_ref::<&str>() == Some(&"boom") {
+          panic!("initial parent failure");
+        }
+      }
+
+      fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+        if self.number == 2 {
+          panic!("post_restart failure marks fatal");
+        }
+      }
+
+      fn supervisor_strategy(&self) -> SupervisorStrategy {
+        let marker = self.marker.clone();
+        SupervisorStrategy::one_for_one(3).with_decider(move |child, _| {
+          marker.tell("tick", child.clone());
+          panic!("simulated decider panic");
+        })
+      }
+    }
+
+    let mut fatal_system = with_catcher("Issue482FatalDeciderPanic");
+    let fatal_log = new_log();
+    let fatal_guardian = fatal_system.actor_of(
+      Node::new("fg", &fatal_log)
+        .supervising_with(SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Restart))
+        .props(),
+    );
+    let fatal_marker = fatal_system.actor_of(Node::new("fmarker", &fatal_log).props());
+    fatal_system.run_until_idle();
+    let instances = AtomicUsize::new(0);
+    let fatal_parent = fatal_system.executor_for_test().lock().spawn_child(
+      &fatal_guardian,
+      Props::new(move || FatalOnceParent {
+        number: instances.fetch_add(1, Ordering::SeqCst) + 1,
+        marker: fatal_marker.clone(),
+      }),
+      Some("fp"),
+      SupervisorStrategy::one_for_one(5),
+    );
+    fatal_system.run_until_idle();
+
+    // Trigger initial failure -> instance 2 panics in `post_restart` (marks `failed_fatally`)
+    // -> instance 3 succeeds, leaving `fatal_parent` alive with `is_failed_fatally == true` and `perpetrator == None`.
+    fatal_parent.tell("boom", fatal_guardian.clone());
+    fatal_system.run_until_idle();
+
+    let fc1 = fatal_system
+      .executor_for_test()
+      .lock()
+      .spawn_named_child(&fatal_parent, Node::new("fc1", &fatal_log).failing_on("boom").props(), "fc1")
+      .expect("spawn fc1");
+    let fc2 = fatal_system
+      .executor_for_test()
+      .lock()
+      .spawn_named_child(&fatal_parent, Node::new("fc2", &fatal_log).props(), "fc2")
+      .expect("spawn fc2");
+    fatal_system.run_until_idle();
+
+    {
+      let executor = fatal_system.executor_for_test().lock();
+      let mailbox = executor.mailbox_of(&fatal_parent).expect("fatal parent mailbox exists");
+      assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap(), "setup did not mark parent fatal");
+      assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), None);
+    }
+
+    SYSTEM_SENDS.set(Some(Vec::new()));
+    fc1.tell("boom", fatal_guardian.clone());
+    assert!(fatal_system.run_one());
+    assert!(fatal_system.run_one());
+    let trace = SYSTEM_SENDS.take().unwrap();
+    {
+      let executor = fatal_system.executor_for_test().lock();
+      let parent_mailbox = executor.mailbox_of(&fatal_parent).expect("fatal parent mailbox exists");
+      assert!(parent_mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+      assert_eq!(parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), None);
+      assert_eq!(
+        trace.iter().filter(|(target, msg)| target == &fc1 && matches!(msg, SystemMessage::Suspend)).count(),
+        0,
+        "fatal parent decider panic must skip suspending the failed child `fc1`: {trace:?}"
+      );
+      assert_eq!(
+        trace.iter().filter(|(target, msg)| target == &fc2 && matches!(msg, SystemMessage::Suspend)).count(),
+        1,
+        "fatal parent decider panic must still suspend sibling `fc2`: {trace:?}"
+      );
+    }
+  }
+
+  #[test]
   fn a_held_failure_of_a_child_that_has_left_the_table_is_dropped() {
     let mut system = with_catcher("Stage4aDroppedDecision");
     let log = new_log();

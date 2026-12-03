@@ -4511,7 +4511,7 @@ impl SharedTables {
               restart_cause: None,
               escalation: false,
             };
-            self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
+            self.handle_invoke_failure(cell, mailbox, failure, &[]);
           } else {
             cell.local.reset_incarnation();
             panic!("{message}");
@@ -4534,7 +4534,7 @@ impl SharedTables {
           restart_cause: None,
           escalation: false,
         };
-        self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
+        self.handle_invoke_failure(cell, mailbox, failure, &[]);
       },
     }
   }
@@ -4829,7 +4829,7 @@ impl SharedTables {
         restart_cause: None,
         escalation: false,
       };
-      self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
+      self.handle_invoke_failure(cell, mailbox, failure, &[]);
     }
     match next {
       | Some(WaitReason::Termination) => self.finish_terminate(cell),
@@ -5875,7 +5875,11 @@ impl SharedTables {
     match outcome {
       | RunOutcome::Completed => Next::Continue,
       | RunOutcome::Failed { message, cause_type, payload } => {
-        cell.set_failed_message(Some(FailedMessage { sender: sender.clone(), message: failed_payload }));
+        cell.set_failed_message(Some(FailedMessage {
+          sender: sender.clone(),
+          message: failed_payload,
+          is_child_failure: false,
+        }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if cell.has_deferred_replies() {
@@ -5905,7 +5909,7 @@ impl SharedTables {
           restart_cause: None,
           escalation: false,
         };
-        self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
+        self.handle_invoke_failure(cell, mailbox, failure, &[]);
         Next::Continue
       },
     }
@@ -5975,7 +5979,7 @@ impl SharedTables {
   ) -> Next {
     let key = cell.key();
     let timeout_before = self.receive_timeout_before(key, true);
-    cell.set_failed_message(Some(FailedMessage { sender, message }));
+    cell.set_failed_message(Some(FailedMessage { sender, message, is_child_failure: false }));
     let failure = Failure {
       child: cell.self_ref(),
       kind: FailureKind::Killed,
@@ -5988,7 +5992,7 @@ impl SharedTables {
       restart_cause: None,
       escalation: false,
     };
-    self.handle_invoke_failure(cell, mailbox, failure, None, &[]);
+    self.handle_invoke_failure(cell, mailbox, failure, &[]);
     if let Err(message) = self.receive_timeout_after(key, true, timeout_before) {
       self.report_receive_timeout_rejection(cell, message);
     }
@@ -6667,22 +6671,22 @@ impl SharedTables {
     cell: &mut ActorCell,
     mailbox: &Mailbox<ActorCell>,
     mut failure: Failure,
-    perpetrator: Option<ActorRef>,
     suspend_exclusions: &[ActorRef],
   ) {
     let self_ref = cell.self_ref();
     mailbox.suspend();
-    let already_recorded = cell.perpetrator().is_some();
-    let recorded_here = if already_recorded || cell.is_failed_fatally() {
-      None
+    let skip_child = if cell.perpetrator().is_none() {
+      let failed_child = cell.failed_envelope_child();
+      if !cell.is_failed_fatally() {
+        cell.set_perpetrator(Some(failed_child.clone().unwrap_or_else(|| self_ref.clone())));
+      }
+      failed_child
     } else {
-      let perpetrator = perpetrator.unwrap_or_else(|| self_ref.clone());
-      cell.set_perpetrator(Some(perpetrator.clone()));
-      Some(perpetrator)
+      None
     };
     failure.escalation = cell.is_escalation();
     for child in self.children_of(&self_ref) {
-      if recorded_here.as_ref() != Some(&child) && !suspend_exclusions.contains(&child) {
+      if skip_child.as_ref() != Some(&child) && !suspend_exclusions.contains(&child) {
         self.send_system(&child, SystemMessage::Suspend);
       }
     }
@@ -6707,12 +6711,13 @@ impl SharedTables {
   /// directive, and the directive is applied: a restart sends the child a
   /// `Recreate`, a stop sends it a `Terminate`, a resume sends it a `Resume`
   /// with the failure's cause, and a decider panic fails the parent in this
-  /// run with the child as the perpetrator.
+  /// run using the retained failure envelope.
   fn handle_failed(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, failure: Failure) {
     let self_ref = cell.self_ref();
     cell.set_failed_message(Some(FailedMessage {
       sender: failure.child.clone(),
       message: Message::new(failure.clone()),
+      is_child_failure: true,
     }));
     if !self.is_child_in_table(&self_ref, &failure.child) {
       return;
@@ -6726,10 +6731,9 @@ impl SharedTables {
             // as Pekko's `handleFailure` returns `false` for `Escalate`
             // before `logFailure` is reached. It fails in this run so the
             // child's original cause reaches its own parent unchanged.
-            let perpetrator = failure.child.clone();
-            let original_actor = Some(failure.original_actor.unwrap_or_else(|| perpetrator.path()));
+            let original_actor = Some(failure.original_actor.unwrap_or_else(|| failure.child.path()));
             let escalated = Failure { child: self_ref.clone(), original_actor, ..failure };
-            self.handle_invoke_failure(cell, mailbox, escalated, Some(perpetrator), &[]);
+            self.handle_invoke_failure(cell, mailbox, escalated, &[]);
             return;
           },
           | Directive::Resume => LocalDirective::Resume,
@@ -6741,7 +6745,6 @@ impl SharedTables {
         self.apply_directive(Some(&self_ref), None, &failure, local, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
-        let perpetrator = failure.child.clone();
         let own_failure = Failure {
           child: self_ref.clone(),
           kind: FailureKind::MessageHandling,
@@ -6754,7 +6757,7 @@ impl SharedTables {
           restart_cause: None,
           escalation: false,
         };
-        self.handle_invoke_failure(cell, mailbox, own_failure, Some(perpetrator), &[]);
+        self.handle_invoke_failure(cell, mailbox, own_failure, &[]);
       },
     }
   }
@@ -7339,7 +7342,7 @@ impl SharedTables {
               restart_cause: Some(Box::new((target.path(), cause.clone()))),
               escalation: false,
             };
-            self.handle_invoke_failure(cell, mailbox, failure, None, &survivors);
+            self.handle_invoke_failure(cell, mailbox, failure, &survivors);
           } else {
             panic!("{message}");
           }
@@ -7361,7 +7364,7 @@ impl SharedTables {
           restart_cause: Some(Box::new((target.path(), cause.clone()))),
           escalation: false,
         };
-        self.handle_invoke_failure(cell, mailbox, failure, None, &survivors);
+        self.handle_invoke_failure(cell, mailbox, failure, &survivors);
       },
     }
     drop(old_stack);
