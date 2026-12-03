@@ -530,3 +530,57 @@ fn the_unsubscriber_debug_events_of_a_stop_from_receive_are_published_once_befor
     ]
   );
 }
+
+/// Calls `terminate` on the system it shares with the test from its
+/// `receive`, and records what it sees.
+struct TerminatesFromReceive {
+  system: Arc<Mutex<Option<ActorSystem>>>,
+  log: Log,
+}
+
+impl Actor for TerminatesFromReceive {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let future = self.system.lock().unwrap().as_mut().expect("the shared system").terminate();
+    record(&self.log, format!("receive returns, terminated {}", future.is_completed()));
+  }
+
+  fn post_stop(&mut self) {
+    record(&self.log, "post_stop");
+  }
+}
+
+// #708: Pekko's `terminate()` only starts the end (`ActorSystem.scala:1120-1148`,
+// `finalTerminate` stops the user guardian), so the `receive` that called it
+// goes on, the actor's `postStop` runs after it returns, and `whenTerminated`
+// completes once, after that.
+#[test]
+fn terminate_from_receive_runs_the_callers_post_stop_before_the_end() {
+  let shared: Arc<Mutex<Option<ActorSystem>>> =
+    Arc::new(Mutex::new(Some(ActorSystem::new("ReentryTerminateFromReceive", Arc::new(ChannelBoundary::new())))));
+  let log: Log = Log::default();
+  let (weak, future, dead_letters, actor) = {
+    let mut guard = shared.lock().unwrap();
+    let system = guard.as_mut().expect("the shared system");
+    let props = Props::new({
+      let shared = Arc::clone(&shared);
+      let log = log.clone();
+      move || TerminatesFromReceive { system: Arc::clone(&shared), log: log.clone() }
+    });
+    let actor = system.actor_of(props);
+    (system.downgrade(), system.when_terminated(), system.dead_letters(), actor)
+  };
+  let wakes = Arc::new(WakeCount::default());
+  let waker = Waker::from(wakes.clone());
+  let mut polled = future.clone();
+  weak.run_until_idle();
+  assert!(matches!(std::pin::Pin::new(&mut polled).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+
+  actor.tell("terminate", dead_letters);
+  weak.run_until_idle();
+
+  assert_eq!(entries(&log), ["receive returns, terminated false", "post_stop"]);
+  assert!(future.is_completed());
+  assert_eq!(*wakes.0.lock().unwrap(), 1);
+  let system = shared.lock().unwrap().take();
+  drop(system);
+}
