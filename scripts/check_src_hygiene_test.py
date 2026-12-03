@@ -224,9 +224,13 @@ class AllowDeadOrUnusedTest(unittest.TestCase):
                 "fn f<'a>(x: &'a str) -> &'a str { x }",
                 "#[allow(dead_code)]",
                 "fn real() {}",
+                "// mentions #[allow(dead_code)] and an unbalanced \" quote",
+                "/* it's #[allow(unused_imports)] */",
+                "#[allow(unused_imports)]",
+                "use real::Import;",
             ]
         )
-        self.assertEqual(rules_by_line(text, {}), [(7, "allow-dead-or-unused")])
+        self.assertEqual(rules_by_line(text, {}), [(7, "allow-dead-or-unused"), (11, "allow-dead-or-unused")])
 
     def test_violation_output_includes_actionable_hint(self) -> None:
         violations = check_source("demo.rs", "#[allow(dead_code)]\n")
