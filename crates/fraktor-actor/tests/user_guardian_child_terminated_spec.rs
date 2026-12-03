@@ -981,6 +981,22 @@ fn kill_user_receive_keeps_its_sender_for_termination_hooks() {
 
 #[test]
 fn guardian_delivery_replay_m1() {
+  replay_direct_user(include_str!("guardian_delivery_traces.json"));
+}
+
+// Negative control (#739): the direct-user run of a copy of the spec in which
+// the direct Kill does not stop /user, written by
+// scripts/guardian_delivery_traces.py. The real guardian must not replay it.
+#[test]
+fn guardian_delivery_replay_m1_rejects_a_direct_kill_that_leaves_user_running() {
+  let replayed =
+    std::panic::catch_unwind(|| replay_direct_user(include_str!("guardian_delivery_no_user_stop_traces.json")));
+  assert!(replayed.is_err(), "the guardian replays the mutant's direct-user run");
+}
+
+/// Replays the direct-user run of `fixture` and fails at the first step whose
+/// state differs.
+fn replay_direct_user(fixture: &str) {
   use fraktor_actor::kernel::actor::Kill;
 
   #[derive(serde::Deserialize)]
@@ -997,9 +1013,7 @@ fn guardian_delivery_replay_m1() {
     direct_user_test: Vec<Step>,
   }
 
-  let steps = itf::from_str::<Traces>(include_str!("guardian_delivery_traces.json"))
-    .expect("decode the guardian delivery traces")
-    .direct_user_test;
+  let steps = itf::from_str::<Traces>(fixture).expect("decode the guardian delivery traces").direct_user_test;
   let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
   assert_eq!(inputs, ["ready", "kill_user_direct", "drain"]);
 
