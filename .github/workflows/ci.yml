@@ -222,6 +222,7 @@ jobs:
           python3 scripts/mailbox_selection_fixtures.py --check
           python3 scripts/boundary_close_traces.py --check
           python3 scripts/bounded_death_watch_traces.py --check
+          python3 scripts/executor_timer_deadline_traces.py --check
           python3 scripts/terminate_from_receive_traces.py --check
 
   # The no_std re-entry of #689. The verify crate sits outside the workspace,
