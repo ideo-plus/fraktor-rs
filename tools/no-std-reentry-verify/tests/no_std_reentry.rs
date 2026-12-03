@@ -17,8 +17,14 @@
 //!
 //! Run with `cargo test --manifest-path tools/no-std-reentry-verify/Cargo.toml`
 //! for the `no_std` build. `--features std` runs the same tests against the
-//! `std` build, where the permit is already reused on the same thread for
-//! `resolve_actor_ref` (and for every entry once #688 lands).
+//! `std` build, which reuses the permit on the same thread (#688) whatever
+//! the boundary names. The boundary of the two calls back from `receive`
+//! names the host thread as the caller's execution context, as a board's
+//! adaptor names its own.
+
+mod support {
+  pub mod host;
+}
 
 use std::{
   panic::{catch_unwind, AssertUnwindSafe},
@@ -31,6 +37,7 @@ use fraktor_actor::kernel::actor::ActorContext;
 use no_std_reentry_verify::{
   drive_outside_receive, on_receive, resolve_from_receive, run_one_from_receive, system, Log,
 };
+use support::host::context;
 
 const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const HANG_LIMIT: Duration = Duration::from_secs(10);
@@ -60,14 +67,14 @@ fn driving_the_system_outside_receive_delivers() {
 #[test]
 fn run_one_from_receive_delivers_to_another_actor_before_the_receive_returns() {
   let log = Log::default();
-  run_without_panic(|| run_one_from_receive(&log));
+  run_without_panic(|| run_one_from_receive(&log, context));
   assert_eq!(log.entries(), ["inner got go", "outer resumed after run_one true"]);
 }
 
 #[test]
 fn resolve_actor_ref_from_receive_returns_the_actor_itself() {
   let log = Log::default();
-  run_without_panic(|| resolve_from_receive(&log));
+  run_without_panic(|| resolve_from_receive(&log, context));
   assert_eq!(log.entries(), ["resolved itself true"]);
 }
 

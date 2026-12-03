@@ -20,6 +20,13 @@ spin = { version = "0.9", default-features = false, features = ["mutex", "spin_m
 # The host's critical-section provider, as a board's HAL supplies one on
 # a target.
 critical-section = { version = "1.2", features = ["std"] }
+# Reads the Quint traces of tests/execution_permit_traces.json.
+itf = "0.4.0"
+serde = { version = "1.0", features = ["derive"] }
+
+# The Cortex-M example of naming the execution context (src/lib.rs).
+[target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
+cortex-m = "0.7"
 
 # Keep this crate outside the root workspace so fraktor-actor's
 # dev-dependencies (fraktor-testkit pulls fraktor-actor with its default
