@@ -279,6 +279,8 @@ enum Control {
   SetState,
   /// `start_single_timer("other", ..)`.
   StartSingleTimer,
+  /// `cancel_timer("named")`.
+  CancelTimer,
 }
 
 impl Control {
@@ -286,6 +288,7 @@ impl Control {
     match self {
       | Control::SetState => fsm.set_state(Some(1), None, None),
       | Control::StartSingleTimer => fsm.start_single_timer("other", Message::new("tick"), NEVER),
+      | Control::CancelTimer => fsm.cancel_timer("named"),
     }
   }
 
@@ -294,6 +297,9 @@ impl Control {
     match self {
       | Control::SetState => ControlReads { reads: Reads { state_name: 1, ..failed_instance() }, other_timer: false },
       | Control::StartSingleTimer => ControlReads { reads: failed_instance(), other_timer: true },
+      | Control::CancelTimer => {
+        ControlReads { reads: Reads { named_timer: false, ..failed_instance() }, other_timer: false }
+      },
     }
   }
 }
@@ -396,6 +402,24 @@ fn start_single_timer_while_held_leaves_the_decision_pending_and_a_resume_keeps_
   check_resume_after(Control::StartSingleTimer);
 }
 
+// `TestFSMRef.cancelTimer` removes the name on the retained instance as well
+// (`fsm.cancelTimer`, `TestFSMRef.scala:95`, `FSM.scala:611-617`).
+
+#[test]
+fn cancel_timer_while_held_leaves_the_decision_pending_and_a_restart_replaces_it() {
+  check_restart_after(Control::CancelTimer);
+}
+
+#[test]
+fn cancel_timer_while_held_leaves_the_decision_pending_and_a_stop_ends_it() {
+  check_stop_after(Control::CancelTimer);
+}
+
+#[test]
+fn cancel_timer_while_held_leaves_the_decision_pending_and_a_resume_keeps_it() {
+  check_resume_after(Control::CancelTimer);
+}
+
 // Controls: the same calls made after the parent has decided, so no
 // decision is held. They hold before and after a fix of the held path.
 
@@ -432,6 +456,12 @@ fn advanced_restarted_instance(control: Control) -> ControlReads {
     | Control::StartSingleTimer => ControlReads {
       reads: Reads { state_name: 2, state_data: advanced, named_timer: false, state_timer: false },
       other_timer: true,
+    },
+    // The restarted instance holds no named timer, so this pins only the
+    // order, not the cancel.
+    | Control::CancelTimer => ControlReads {
+      reads: Reads { state_name: 2, state_data: advanced, named_timer: false, state_timer: false },
+      other_timer: false,
     },
   }
 }
@@ -485,4 +515,19 @@ fn start_single_timer_on_a_resumed_machine_applies_to_it() {
 #[test]
 fn start_single_timer_on_a_stopped_machine_reports_the_terminated_machine() {
   check_control_on_a_stopped_machine(Control::StartSingleTimer);
+}
+
+#[test]
+fn cancel_timer_on_a_running_machine_follows_the_mailbox() {
+  check_control_on_a_running_machine(Control::CancelTimer);
+}
+
+#[test]
+fn cancel_timer_on_a_resumed_machine_applies_to_it() {
+  check_control_on_a_resumed_machine(Control::CancelTimer);
+}
+
+#[test]
+fn cancel_timer_on_a_stopped_machine_reports_the_terminated_machine() {
+  check_control_on_a_stopped_machine(Control::CancelTimer);
 }
