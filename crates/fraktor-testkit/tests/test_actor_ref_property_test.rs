@@ -52,6 +52,7 @@ use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, DEFAULT_DISPATCHER_ID};
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_actor::kernel::Clock;
 use fraktor_testkit::default_timeout::DefaultTimeout;
 use fraktor_testkit::event_filter::EventFilter;
@@ -1048,5 +1049,150 @@ fn i3_started_read_preserves_one_already_queued_timeout() {
   assert_eq!(world.deliveries.load(Ordering::Relaxed), 0);
   world.spec.system_mut().run_until_idle();
   assert_eq!(world.deliveries.load(Ordering::Relaxed), 1);
+  world.spec.terminate();
+}
+
+// ---------------------------------------------------------------------------
+// I12 (item 1737, a label outside the design doc) reads an actor whose parent
+// has not decided on its failure yet. Pekko's underlyingActor returns the
+// retained instance directly: a failure suspends the mailbox and sends Failed
+// to the parent but keeps the actor field
+// (FaultHandling.scala:215-233, ActorCell.scala:737-740), so the read needs no
+// turn of the parent (TestActorRef.scala:124-131). The parent is a started
+// actor, because the guardian decides inline (#488) and leaves no window.
+
+#[derive(Clone, Debug, PartialEq)]
+struct Instance {
+  generation: usize,
+  failures: usize,
+}
+
+struct Fail;
+
+struct FailingChild {
+  instance: Instance,
+  raised: Arc<AtomicUsize>,
+}
+
+impl Actor for FailingChild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<Fail>() {
+      self.instance.failures += 1;
+      self.raised.fetch_add(1, Ordering::Relaxed);
+      panic!("held decision");
+    }
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new(self.instance.clone()))
+  }
+}
+
+struct DecidingParent {
+  decisions: Arc<AtomicUsize>,
+  directive: Directive,
+}
+
+impl Actor for DecidingParent {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    let (decisions, directive) = (self.decisions.clone(), self.directive);
+    SupervisorStrategy::one_for_one(10)
+      .with_decider(move |_, _| {
+        decisions.fetch_add(1, Ordering::Relaxed);
+        directive
+      })
+      .with_logging_enabled(false)
+  }
+}
+
+struct HeldDecision {
+  spec: FraktorSpec,
+  decisions: Arc<AtomicUsize>,
+  child: TestActorRef,
+}
+
+impl HeldDecision {
+  /// Fails the child once and stops before its parent runs, so the
+  /// parent's `Failed` is queued and the decider has not been called.
+  fn new(directive: Directive) -> Self {
+    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let decisions = Arc::new(AtomicUsize::new(0));
+    let parent_decisions = decisions.clone();
+    let parent = spec
+      .system_mut()
+      .actor_of(Props::new(move || DecidingParent { decisions: parent_decisions.clone(), directive }));
+    spec.system_mut().run_until_idle();
+    let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let child_raised = raised.clone();
+    let props = Props::new(move || FailingChild {
+      instance: Instance { generation: generations.fetch_add(1, Ordering::Relaxed) + 1, failures: 0 },
+      raised: child_raised.clone(),
+    });
+    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
+    assert_eq!(child.underlying_snapshot::<Instance>(), Instance { generation: 1, failures: 0 });
+    spec.system_mut().run_until_idle();
+    child.tell(Fail, spec.system().dead_letters());
+    assert!(spec.system_mut().run_one(), "the child handles its failing message");
+    assert_eq!(raised.load(Ordering::Relaxed), 1, "fixed input: the child has failed");
+    assert_eq!(decisions.load(Ordering::Relaxed), 0, "fixed input: the parent's decision is still pending");
+    assert!(!child.is_terminated(), "fixed input: the failed child is suspended, not stopped");
+    Self { spec, decisions, child }
+  }
+
+  fn decisions(&self) -> usize {
+    self.decisions.load(Ordering::Relaxed)
+  }
+}
+
+#[test]
+fn i12_snapshot_read_while_the_parent_decision_is_held_returns_the_failed_instance() {
+  let mut world = HeldDecision::new(Directive::Restart);
+  let read = panic::catch_unwind(AssertUnwindSafe(|| world.child.underlying_snapshot::<Instance>()))
+    .map_err(|error| panic_message(&error));
+  let decisions_after_read = world.decisions();
+  assert_eq!(
+    (read, decisions_after_read),
+    (Ok(Instance { generation: 1, failures: 1 }), 0),
+    "Pekko returns the failed instance and leaves the parent's decision pending"
+  );
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.decisions(), 1);
+  world.spec.terminate();
+}
+
+#[test]
+fn i12_receive_timeout_read_while_the_parent_decision_is_held_leaves_it_pending() {
+  let mut world = HeldDecision::new(Directive::Restart);
+  let read =
+    panic::catch_unwind(AssertUnwindSafe(|| world.child.receive_timeout())).map_err(|error| panic_message(&error));
+  let decisions_after_read = world.decisions();
+  assert_eq!(
+    (read, decisions_after_read),
+    (Ok(ReceiveTimeoutSetting::Undefined), 0),
+    "Pekko reads context.receiveTimeout off the failed instance without a parent turn"
+  );
+  world.spec.terminate();
+}
+
+#[test]
+fn i12_read_after_a_restart_decision_returns_the_new_instance() {
+  let mut world = HeldDecision::new(Directive::Restart);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.decisions(), 1);
+  assert_eq!(world.child.underlying_snapshot::<Instance>(), Instance { generation: 2, failures: 0 });
+  world.spec.terminate();
+}
+
+#[test]
+fn i12_read_after_a_stop_decision_reports_the_terminated_actor() {
+  let mut world = HeldDecision::new(Directive::Stop);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.decisions(), 1);
+  assert!(world.child.is_terminated());
+  let error = panic::catch_unwind(AssertUnwindSafe(|| world.child.underlying_snapshot::<Instance>()))
+    .expect_err("reading a stopped actor panics");
+  assert!(panic_message(&error).contains("underlying actor is terminated"), "{}", panic_message(&error));
   world.spec.terminate();
 }
