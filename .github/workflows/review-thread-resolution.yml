@@ -1,6 +1,12 @@
 name: Review Thread Resolution
 
 on:
+  # A push that draws no review comment still needs the required status on
+  # its new head. `edited` is left out on purpose: a title or body edit does
+  # not change the review state (#694).
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   pull_request_review:
     types: [submitted, edited, dismissed]
   pull_request_review_comment:
@@ -34,7 +40,10 @@ jobs:
       issues: read
       pull-requests: read
     with:
-      pr_number: ${{ inputs.pr_number }}
+      # Event refresh mode: the newest run for a PR cancels the older ones and
+      # publishes on the head it evaluates. The job succeeds even with
+      # unresolved review state; the commit status carries the result.
+      pr_number: ${{ inputs.pr_number || github.event.pull_request.number }}
       wait_for_other_checks: ${{ inputs.wait_for_other_checks }}
       base_branch: main
       required_context: Check unresolved comments

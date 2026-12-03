@@ -85,7 +85,10 @@ use crate::kernel::{
     RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
     ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
-  scheduler::{InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
+  scheduler::{
+    fixed_rate_next_deadline, wheel_deadline_rounded, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
+    TaskExecutor,
+  },
   supervision::{
     Directive, ErrorCause, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy,
   },
@@ -250,10 +253,11 @@ struct ParentEntry {
   strategy: SupervisorStrategy,
   /// Every child, named or not, from its creation until the parent has
   /// handled its `ChildTerminated` (Pekko's `ChildrenContainer`).
-  children: Vec<ChildRecord>,
-  /// The children asked to stop that have not ended yet (Pekko's
-  /// `shallDie`).
-  dying: Vec<ActorRef>,
+  children: ChildTable,
+  /// The children asked to stop that have not ended yet, by the key of
+  /// their handle (Pekko's `shallDie`, which adds to the `toDie` set of
+  /// `TerminatingChildrenContainer`).
+  dying: BTreeSet<ActorKey>,
   /// What the parent waits for its dying children for (Pekko's
   /// `TerminatingChildrenContainer`).
   waiting: Option<WaitReason>,
@@ -275,25 +279,105 @@ struct ChildRecord {
   spawn_strategy: Option<SupervisorStrategy>,
 }
 
+/// The children of one parent, in the order they were created, found by
+/// their handle and by their name without walking the table.
+///
+/// Pekko's `ChildrenContainer` keeps the children in an immutable `TreeMap`
+/// by name (`dungeon/ChildrenContainer.scala:120-125`), so adding, finding and
+/// removing one child costs a logarithm of their number. The port reads the
+/// children in the order they were created, so it keeps that order by a
+/// number handed out at creation and finds a child through two indexes, by
+/// the key of its handle and by its name.
+///
+/// A handle is in the table at most once: every child is recorded once, at
+/// its creation, under a handle with a new identifier.
+#[derive(Default)]
+struct ChildTable {
+  /// The number the next child is recorded under.
+  next: u64,
+  /// The records, by the number of their creation.
+  records: BTreeMap<u64, ChildRecord>,
+  /// The number of each child's record, by the key of its handle.
+  by_ref: BTreeMap<ActorKey, u64>,
+  /// How many children hold each name.
+  names: BTreeMap<String, usize>,
+}
+
+impl ChildTable {
+  /// Records `record` after every child already in the table.
+  fn push(&mut self, record: ChildRecord) {
+    let number = self.next;
+    self.next += 1;
+    debug_assert!(!self.by_ref.contains_key(&record.child.key()), "a child is recorded once");
+    self.by_ref.insert(record.child.key(), number);
+    *self.names.entry(record.name.clone()).or_insert(0) += 1;
+    self.records.insert(number, record);
+  }
+
+  /// Returns whether the table holds `child`.
+  fn contains(&self, child: &ActorRef) -> bool {
+    self.by_ref.contains_key(&child.key())
+  }
+
+  /// Returns whether a child in the table holds `name`.
+  fn has_name(&self, name: &str) -> bool {
+    self.names.contains_key(name)
+  }
+
+  /// Returns whether the table holds no child.
+  fn is_empty(&self) -> bool {
+    self.records.is_empty()
+  }
+
+  /// Returns the record of `child`, when the table holds it.
+  fn get(&self, child: &ActorRef) -> Option<&ChildRecord> {
+    self.by_ref.get(&child.key()).and_then(|number| self.records.get(number))
+  }
+
+  /// Returns the record of `child` to change, when the table holds it.
+  fn get_mut(&mut self, child: &ActorRef) -> Option<&mut ChildRecord> {
+    let number = self.by_ref.get(&child.key())?;
+    self.records.get_mut(number)
+  }
+
+  /// Takes the record of `child` out of the table, when the table holds it.
+  fn remove(&mut self, child: &ActorRef) -> Option<ChildRecord> {
+    let number = self.by_ref.remove(&child.key())?;
+    let record = self.records.remove(&number)?;
+    if let Some(count) = self.names.get_mut(&record.name) {
+      *count -= 1;
+      if *count == 0 {
+        self.names.remove(&record.name);
+      }
+    }
+    Some(record)
+  }
+
+  /// Returns the records in the order the children were created.
+  fn iter(&self) -> impl Iterator<Item = &ChildRecord> {
+    self.records.values()
+  }
+}
+
 impl ParentEntry {
   fn new(parent: ActorRef, strategy: SupervisorStrategy) -> Self {
-    Self { parent, strategy, children: Vec::new(), dying: Vec::new(), waiting: None }
+    Self { parent, strategy, children: ChildTable::default(), dying: BTreeSet::new(), waiting: None }
   }
 
   /// Returns whether `child` is in the table, by the identifier and the
   /// generation of its handle (Pekko's `getChildByRef`).
   fn holds(&self, child: &ActorRef) -> bool {
-    self.children.iter().any(|record| &record.child == child)
+    self.children.contains(child)
   }
 
   /// Returns the record of `child`, when the table holds it.
   fn child_record(&self, child: &ActorRef) -> Option<&ChildRecord> {
-    self.children.iter().find(|record| &record.child == child)
+    self.children.get(child)
   }
 
   /// Returns the record of `child` to change, when the table holds it.
   fn child_record_mut(&mut self, child: &ActorRef) -> Option<&mut ChildRecord> {
-    self.children.iter_mut().find(|record| &record.child == child)
+    self.children.get_mut(child)
   }
 
   /// Returns whether the parent stops (Pekko's `isTerminating`).
@@ -313,8 +397,8 @@ impl ParentEntry {
   /// Counts `child` among the children that are to die, when the table holds
   /// it (Pekko's `Children.stop`, which calls `shallDie` for a child only).
   fn mark_dying(&mut self, child: &ActorRef) {
-    if self.holds(child) && !self.dying.contains(child) {
-      self.dying.push(child.clone());
+    if self.holds(child) {
+      self.dying.insert(child.key());
     }
   }
 
@@ -322,7 +406,7 @@ impl ParentEntry {
   /// the caller to drop outside the executor lock.
   fn wait_for_children(&mut self, reason: WaitReason, dying: Vec<ActorRef>) -> Option<WaitReason> {
     if matches!(reason, WaitReason::Termination) || !dying.is_empty() {
-      self.dying = dying;
+      self.dying = dying.iter().map(ActorRef::key).collect();
       self.waiting.replace(reason)
     } else {
       None
@@ -337,9 +421,8 @@ impl ParentEntry {
   /// caller drops the removed child record and its strategy outside the executor
   /// lock, together with any returned wait reason.
   fn remove_child(&mut self, child: &ActorRef) -> Option<(ChildRecord, Option<WaitReason>)> {
-    let index = self.children.iter().position(|record| &record.child == child)?;
-    let record = self.children.remove(index);
-    self.dying.retain(|held| held != child);
+    let record = self.children.remove(child)?;
+    self.dying.remove(&child.key());
     if !self.dying.is_empty() {
       return Some((record, None));
     }
@@ -1243,6 +1326,7 @@ pub(crate) struct FsmTimerRequest {
 struct FsmScheduledTimer {
   deadline: Duration,
   delay: Duration,
+  expected_run_nanos: i128,
   seq: u64,
   mode: FsmTimerMode,
   message: Message,
@@ -2167,12 +2251,14 @@ impl SharedTables {
   pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
     let previous_now = self.now_opt();
     let installed_now = clock.monotonic();
-    self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
-    let dropped_timers = self.inner.with(|s| {
+    let retired = self.inner.with(|s| {
+      let old_scheduler_clock =
+        self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
       let old_clock = s.clock.replace(clock);
       s.clock_generation.advance();
       let mut dropped = Vec::new();
       if let Some(previous_now) = previous_now {
+        let delta_nanos = (installed_now.as_nanos() as i128).saturating_sub(previous_now.as_nanos() as i128);
         let keys: alloc::vec::Vec<ActorKey> = s.receive_timeout_indexed.keys().copied().collect();
         for key in keys {
           let moved = match s.receive_timeouts.get_mut(&key) {
@@ -2202,6 +2288,7 @@ impl SharedTables {
               s.fsm_timer_index.remove(&(deadline, seq));
               if let Some(timer) = s.fsm_timers.get_mut(&(key, slot.clone())) {
                 timer.deadline = new_deadline;
+                timer.expected_run_nanos = timer.expected_run_nanos.saturating_add(delta_nanos);
               }
               s.fsm_timer_index.insert((new_deadline, seq), (key, slot));
             },
@@ -2214,9 +2301,9 @@ impl SharedTables {
         }
         s.rebase_scatter_gather_timeouts(previous_now, installed_now);
       }
-      (old_clock, dropped)
+      (old_clock, old_scheduler_clock, dropped)
     });
-    drop(dropped_timers);
+    drop(retired);
   }
 
   /// Returns the monotonic time that a finite restart window uses.
@@ -2374,6 +2461,7 @@ impl SharedTables {
     };
     self.inner.with(|s| {
       let mut rejection = None;
+      let mut scheduled_timeout = None;
       let tick_duration = s.scheduler_tick_duration;
       if let Some(state) = s.receive_timeouts.get_mut(&key) {
         if state.needs_schedule(reschedule) {
@@ -2384,6 +2472,8 @@ impl SharedTables {
           };
           if let Err(message) = check_max_delay(tick_duration, timeout) {
             rejection = Some(message);
+          } else {
+            scheduled_timeout = Some(timeout);
           }
         }
       }
@@ -2391,8 +2481,12 @@ impl SharedTables {
         s.sync_receive_timeout_index(key);
         return Err(message);
       }
+      let deadline = scheduled_timeout.and_then(|timeout| {
+        let origin = self.scheduler.wheel_origin_nanos(now);
+        wheel_deadline_rounded(origin, now, timeout, tick_duration)
+      });
       if let Some(state) = s.receive_timeouts.get_mut(&key) {
-        state.check(reschedule, now);
+        state.check(reschedule, deadline);
       }
       s.sync_receive_timeout_index(key);
       Ok(())
@@ -2455,17 +2549,18 @@ impl SharedTables {
       target.send_message(Message::new(mark), sender);
       return Ok(());
     }
-    let Some(deadline) = started_at.unwrap_or(now).checked_add(delay) else {
-      return Ok(());
-    };
+    let base_time = started_at.unwrap_or(now);
+    let expected_run_nanos = (base_time.as_nanos() as i128).saturating_add(delay.as_nanos() as i128);
     let replaced = self.inner.with(|s| {
       let entry = s.actors.get(&key)?;
       let target = entry.self_ref.clone();
+      let origin = self.scheduler.wheel_origin_nanos(base_time);
+      let deadline = wheel_deadline_rounded(origin, base_time, delay, s.scheduler_tick_duration)?;
       s.timer_seq += 1;
       let seq = s.timer_seq;
       let prev = s.fsm_timers.insert(
         (key, slot.clone()),
-        FsmScheduledTimer { deadline, delay, seq, mode, message, instance_id, generation, target },
+        FsmScheduledTimer { deadline, delay, expected_run_nanos, seq, mode, message, instance_id, generation, target },
       );
       s.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
@@ -2681,12 +2776,18 @@ impl SharedTables {
       }
       let alive = s.actors.contains_key(&key);
       if alive {
-        let next_deadline = match timer.mode {
+        let origin = self.scheduler.wheel_origin_nanos(now);
+        let tick_duration = s.scheduler_tick_duration;
+        let next_schedule = match timer.mode {
           | FsmTimerMode::Single => None,
-          | FsmTimerMode::FixedDelay => now.checked_add(timer.delay),
-          | FsmTimerMode::FixedRate => deadline.checked_add(timer.delay),
+          | FsmTimerMode::FixedDelay => {
+            wheel_deadline_rounded(origin, now, timer.delay, tick_duration).map(|d| (d, timer.expected_run_nanos))
+          },
+          | FsmTimerMode::FixedRate => {
+            fixed_rate_next_deadline(origin, now, timer.delay, timer.expected_run_nanos, tick_duration)
+          },
         };
-        if let Some(next) = next_deadline {
+        if let Some((next, next_expected_run_nanos)) = next_schedule {
           s.timer_seq += 1;
           let new_seq = s.timer_seq;
           s.fsm_timer_index.insert((next, new_seq), (key, slot.clone()));
@@ -2695,6 +2796,7 @@ impl SharedTables {
             FsmScheduledTimer {
               deadline: next,
               delay: timer.delay,
+              expected_run_nanos: next_expected_run_nanos,
               seq: new_seq,
               mode: timer.mode,
               message: timer.message.clone(),
@@ -3167,7 +3269,7 @@ impl SharedTables {
       self.stop_user_guardian();
       return;
     }
-    if user_stopping && self.top_level_actors().is_empty() {
+    if user_stopping && !self.tree.has_cell_children(&self.user_guardian.path()) {
       self.reserve_termination();
     }
   }
@@ -4127,6 +4229,16 @@ impl SharedTables {
     Ok(self_ref)
   }
 
+  /// Ensures `parent` has a parent table entry before its constructor runs so
+  /// `ActorContext::actor_of` can create children during construction.
+  pub(crate) fn ensure_parent_entry(&self, parent: ActorRef) {
+    self.inner.with(|s| {
+      if s.parent_entry(&parent).is_none() {
+        s.insert_parent_entry(ParentEntry::new(parent, SupervisorStrategy::default_strategy()));
+      }
+    });
+  }
+
   /// Records the strategy `parent` applies to the children it starts.
   pub(crate) fn register_parent_strategy(&self, parent: ActorRef, strategy: SupervisorStrategy) {
     self.require_restart_clock(&strategy);
@@ -4178,7 +4290,7 @@ impl SharedTables {
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
     let (has_entry, parent_terminating, name_taken_in_parent) = self.inner.with(|s| match s.parent_entry(parent) {
-      | Some(entry) => (true, entry.is_terminating(), entry.children.iter().any(|record| record.name == name)),
+      | Some(entry) => (true, entry.is_terminating(), entry.children.has_name(name)),
       | None => (false, false, false),
     });
     if !has_entry && origin != SpawnOrigin::External {
@@ -4232,7 +4344,7 @@ impl SharedTables {
         if entry.is_terminating() {
           Some(Err(IllegalStateException::terminating().into()))
         } else if let Some(name) = name {
-          if entry.children.iter().any(|record| record.name == name) {
+          if entry.children.has_name(name) {
             Some(Err(InvalidActorNameException::name_taken(name).into()))
           } else {
             Some(Ok(()))
@@ -4331,7 +4443,7 @@ impl SharedTables {
         if entry.is_terminating() {
           Some(Err(IllegalStateException::terminating().into()))
         } else if let Some(name) = name {
-          if entry.children.iter().any(|record| record.name == name) {
+          if entry.children.has_name(name) {
             Some(Err(InvalidActorNameException::name_taken(name).into()))
           } else {
             Some(Ok(()))
@@ -5657,7 +5769,7 @@ impl SharedTables {
     });
     for held in owned {
       let active = self.inner.with(|s| s.function_refs.contains(&held) || s.waiting_function_refs.contains(&held));
-      if active || !self.children_of(&held).is_empty() {
+      if active || self.tree.has_cell_children(&held.path()) {
         return true;
       }
     }
@@ -5710,7 +5822,7 @@ impl SharedTables {
     drop(dropped_ref_parents);
     if let Some(owner) = owner {
       let owner_waiting = self.inner.with(|s| s.waiting_function_refs.contains(&owner));
-      if owner_waiting && self.children_of(&owner).is_empty() && !self.owned_refs_pending(&owner) {
+      if owner_waiting && !self.tree.has_cell_children(&owner.path()) && !self.owned_refs_pending(&owner) {
         self.finish_function_ref(&owner);
       }
     }
@@ -6774,15 +6886,26 @@ impl SharedTables {
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
-    // Each pending reply address ends before its timeout state goes, and its
-    // watchers are told outside the executor's lock, as Pekko's
-    // `PromiseActorRef.stop` tells them (`pattern/AskSupport.scala` L654-678).
-    let timeouts = self.inner.with(|state| {
+    // Each pending reply address ends before its timeout state goes: outside
+    // the executor's lock, its ask fails with "Stopped" and its watchers are
+    // told, as Pekko's `PromiseActorRef.stop` does (`pattern/AskSupport.scala`
+    // L654-678). The catcher keeps an asker that panics from cutting the rest
+    // of the termination short.
+    let (timeouts, catcher) = self.inner.with(|state| {
       state.scatter_gather_timeout_deadlines.clear();
-      core::mem::take(&mut state.scatter_gather_timeouts)
+      (core::mem::take(&mut state.scatter_gather_timeouts), state.catcher.clone())
     });
     for (_, end) in timeouts {
-      end(ScatterGatherTimeoutEnd::Closed);
+      let mut end = Some(end);
+      let mut close = || {
+        if let Some(end) = end.take() {
+          end(ScatterGatherTimeoutEnd::Closed);
+        }
+      };
+      match &catcher {
+        | Some(catcher) => drop(catcher.run(&mut close)),
+        | None => close(),
+      }
     }
     self.close_user_guardian_watch();
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {

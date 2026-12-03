@@ -14,15 +14,17 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// Regression tests for #705: terminating a system that holds pending
-// scatter-gather replies must end each temporary reply address and tell its
-// watchers, instead of dropping the timeout state.
+// Regression tests for #705 and #772: terminating a system that holds pending
+// scatter-gather replies must end each temporary reply address, fail its ask
+// for the asker, and tell its watchers, instead of dropping the timeout state.
 //
 // Verified against Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
-// `pattern/AskSupport.scala` L654-678. A `PromiseActorRef` that stops sends
-// each watcher `DeathWatchNotification(this, existenceConfirmed = true,
-// addressTerminated = false)`, which the watcher receives as `Terminated`;
-// a `Watch` that reaches a stopped one is answered the same way (L635-641).
+// `pattern/AskSupport.scala` L654-678. A `PromiseActorRef` that stops completes
+// its promise with `ActorKilledException("Stopped")` and sends each watcher
+// `DeathWatchNotification(this, existenceConfirmed = true, addressTerminated =
+// false)`, which the watcher receives as `Terminated`; a `Watch` that reaches a
+// stopped one is answered the same way (L635-641). ScatterGatherFirstCompleted
+// pipes the failed future to the asker as `Status.Failure`.
 // These cases are not ported from a single Pekko spec file and are not counted
 // in the ledger.
 
@@ -31,7 +33,9 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Terminated};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorKilledException, PoolKind, Props, RouterConfig, Status, Terminated,
+};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
@@ -51,6 +55,7 @@ impl Clock for ManualClock {
 
 type Repliers = Arc<Mutex<Vec<ActorRef>>>;
 type Notices = Arc<Mutex<Vec<Terminated>>>;
+type Replies = Arc<Mutex<Vec<Message>>>;
 
 enum WatchAgain {
   Watch(ActorRef),
@@ -84,10 +89,12 @@ struct Fixture {
   routee: ActorRef,
   replier: ActorRef,
   notices: Notices,
+  replies: Replies,
 }
 
 // Starts a scatter-gather pool in one system whose only routee lives in
 // another system and watches the reply address of the question it receives.
+// The asker lives in the other system too, so it outlives the gathering one.
 fn start() -> Fixture {
   let mut gather_system = ActorSystem::new("ScatterGatherTerminationGather", Arc::new(ChannelBoundary::new()));
   let clock = Arc::new(ManualClock::default());
@@ -107,7 +114,11 @@ fn start() -> Fixture {
     nr_of_instances: 0,
     router_dispatcher: None,
   }));
-  let asker = gather_system.function_ref("asker", |_, _| {});
+  let replies = Replies::default();
+  let asker = routee_system.function_ref("asker", {
+    let replies = replies.clone();
+    move |_, message| replies.lock().unwrap().push(message)
+  });
   pool.tell(AddRoutee::new(Routee::ActorRef(routee.clone())), asker.clone());
   gather_system.run_until_idle();
   pool.tell("work", asker);
@@ -116,7 +127,8 @@ fn start() -> Fixture {
 
   let replier = repliers.lock().unwrap().pop().expect("the routee in the other system received the question");
   assert!(notices.lock().unwrap().is_empty(), "the reply address is alive while the question is pending");
-  Fixture { gather_system, routee_system, clock, routee, replier, notices }
+  assert!(replies.lock().unwrap().is_empty(), "the asker has no answer while the question is pending");
+  Fixture { gather_system, routee_system, clock, routee, replier, notices, replies }
 }
 
 fn assert_terminated_once(notices: &Notices, replier: &ActorRef) {
@@ -125,6 +137,29 @@ fn assert_terminated_once(notices: &Notices, replier: &ActorRef) {
   assert_eq!(notices[0].target(), replier);
   assert!(notices[0].existence_confirmed());
   assert!(!notices[0].address_terminated());
+}
+
+fn assert_stopped_once(replies: &Replies) {
+  let replies = core::mem::take(&mut *replies.lock().unwrap());
+  assert_eq!(replies.len(), 1, "the asker gets exactly one answer");
+  let cause = replies[0].downcast_ref::<Status>().and_then(Status::cause).expect("the ask fails");
+  let cause = cause.downcast_ref::<ActorKilledException>().expect("the ask fails as stopped");
+  assert_eq!(cause.message(), "Stopped");
+}
+
+#[test]
+fn terminating_the_gathering_system_fails_the_pending_ask_as_stopped() {
+  let mut fixture = start();
+
+  drop(fixture.gather_system.terminate());
+  fixture.routee_system.run_until_idle();
+  assert_stopped_once(&fixture.replies);
+
+  // The deadline that was pending does not answer again.
+  *fixture.clock.0.lock().unwrap() = WITHIN + Duration::from_secs(1);
+  fixture.routee_system.run_until_idle();
+  assert!(fixture.replies.lock().unwrap().is_empty(), "the asker is answered once");
+  drop(fixture.routee_system.terminate());
 }
 
 #[test]
