@@ -348,7 +348,7 @@ impl Actor for Terminator {
 
   fn post_stop(&mut self) {
     let n = self.stopped.fetch_add(1, Ordering::SeqCst) + 1;
-    if n % 10_000 == 0 {
+    if n.is_multiple_of(10_000) {
       mark("stopped", n);
     }
   }
@@ -390,7 +390,7 @@ impl Actor for Waves {
           SupervisorStrategy::default_strategy(),
         );
         let n = self.counts.created.fetch_add(1, Ordering::SeqCst) + 1;
-        if n % 10_000 == 0 {
+        if n.is_multiple_of(10_000) {
           mark("created", n);
         }
         context.watch(&man);
@@ -400,7 +400,7 @@ impl Actor for Waves {
       mark("wave receive ends, created so far", self.counts.created.load(Ordering::SeqCst));
     } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let removed = self.terminators.remove(terminated.target());
-      if removed && self.terminators.len() % 10_000 == 0 {
+      if removed && self.terminators.len().is_multiple_of(10_000) {
         mark("a wave's Terminated left", self.terminators.len());
       }
       if removed && self.terminators.is_empty() {
