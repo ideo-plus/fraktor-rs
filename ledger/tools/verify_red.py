@@ -48,8 +48,7 @@ import excluded_approvals
 from ledger_lines import (  # noqa: F401  (台帳の行単位の書き換え。以前からの名前を残す)
     _insert_after_key, _is_empty_reason, _is_filler, _set_top_level_key, _yaml_scalar, node_span)
 import pekko_baseline
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
-from local_rust_pause_guard import pause_reason  # noqa: E402
+from rust_build_pause import pause_reason
 
 LEDGER = "ledger/nodes.yaml"
 
