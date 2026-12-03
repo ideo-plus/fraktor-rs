@@ -904,7 +904,18 @@ impl ActorSystem {
 
 impl Drop for ActorSystem {
   fn drop(&mut self) {
-    self.terminate();
+    // A dropped system gets no later call, so when its end unwinds, the drop
+    // drives it once more after the unwinding has ended. The termination
+    // callbacks the end has taken run then, as the next drive would run them.
+    let executor = Arc::clone(&self.executor);
+    crate::adaptor::settle_unwind(
+      || {
+        self.terminate();
+      },
+      || {
+        let _settled = Executor::try_lend(&executor, |_| ());
+      },
+    );
   }
 }
 

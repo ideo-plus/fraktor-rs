@@ -46,5 +46,5 @@ pub use system_host_dns_configuration::SystemHostDnsConfiguration;
 pub use termination_wait_error::TerminationWaitError;
 pub use unsupported_host_dns_platform_error::UnsupportedHostDnsPlatformError;
 pub use unsupported_id_generator_policy_error::UnsupportedIdGeneratorPolicyError;
+pub(crate) use unwind_catcher::settle_unwind;
 pub use unwind_catcher::UnwindCatcher;
-pub(crate) use unwind_catcher::{catch_outermost, resume_outermost};

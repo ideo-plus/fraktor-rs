@@ -80,16 +80,15 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
   String::from(UNKNOWN_FAILURE_MESSAGE)
 }
 
-/// What a panic that unwound out of an outermost call into a system carries.
-pub(crate) type OutermostPanic = Box<dyn Any + Send>;
-
-/// Runs `body`, the outermost call into a system, and catches the panic
-/// that unwinds out of it so the system can settle before it goes on.
-pub(crate) fn catch_outermost<R>(body: impl FnOnce() -> R) -> Result<R, OutermostPanic> {
-  std::panic::catch_unwind(AssertUnwindSafe(body))
-}
-
-/// Resumes unwinding with the panic [`catch_outermost`] caught.
-pub(crate) fn resume_outermost(payload: OutermostPanic) -> ! {
-  std::panic::resume_unwind(payload)
+/// Runs `body`, an outermost call into a system. When a panic unwinds out of
+/// it, runs `settle` once the unwinding has ended, and then resumes the
+/// unwinding with the same payload.
+pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, settle: impl FnOnce()) -> R {
+  match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+    | Ok(result) => result,
+    | Err(payload) => {
+      settle();
+      std::panic::resume_unwind(payload)
+    },
+  }
 }

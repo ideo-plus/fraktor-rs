@@ -43,13 +43,9 @@ mod adaptor {
   }
 
   /// Runs the outermost call into a system. A `no_std` build cannot catch
-  /// a panic, so it unwinds or aborts as the target decides.
-  pub(crate) fn catch_outermost<R>(body: impl FnOnce() -> R) -> Result<R, core::convert::Infallible> {
-    Ok(body())
-  }
-
-  /// Never called: a `no_std` build catches no panic to resume.
-  pub(crate) fn resume_outermost(payload: core::convert::Infallible) -> ! {
-    match payload {}
+  /// a panic, so it unwinds or aborts as the target decides, and `settle`
+  /// never runs.
+  pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, _settle: impl FnOnce()) -> R {
+    body()
   }
 }
