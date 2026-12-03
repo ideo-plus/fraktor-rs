@@ -71,7 +71,7 @@ use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
-use crate::kernel::tests::{pick_i64, run_mbt};
+use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt};
 
 /// The listener ids of the model.
 const LISTENERS: [i64; 2] = [1, 2];
@@ -551,4 +551,28 @@ fn a_resubscribed_stopped_listener_leaves_when_its_notice_is_processed() {
 
   let after_notice = observe_after(&[&resubscribed[..], &[Tick, ProcessNotice]].concat());
   assert_eq!(after_notice.listener_count, 0, "{after_notice:?}");
+}
+
+// Negative controls (#739): each mutant puts one of the defects the spec
+// names in place of the action it breaks, and the real FSM rejects its traces.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn fsm_transition_rejects_each_mutant() {
+  assert_rejects_mutants(
+    "fsm_transition_matches_quint_spec",
+    "specs/fsm_transition.qnt",
+    None,
+    ("0x194", 200, 30),
+    &[
+      // A stay notifies the listeners as a transition does.
+      ("stay-notifies", "action stay = all {", "action stay = stayBugNotifies\n  action stayFixed = all {"),
+      // The notice of a stopped listener leaves it subscribed.
+      (
+        "notice-keeps-the-listener",
+        "action processNotice = all {",
+        "action processNotice = processNoticeBugKeeps\n  action processNoticeFixed = all {",
+      ),
+    ],
+    FsmTransitionDriver::default,
+  );
 }
