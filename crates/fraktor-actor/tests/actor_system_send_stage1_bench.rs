@@ -189,6 +189,7 @@ fn bench_control() -> f64 {
 
 #[test]
 #[ignore = "speed measurement of design section 7.5; run it through scripts/stage1-bench.sh"]
+#[expect(clippy::print_stdout, reason = "scripts/stage1-bench.sh parses BENCH records to compare send costs")]
 fn stage1_bench_s1_to_s7() {
   println!("BENCH CONTROL {:.3}", bench_control());
   println!("BENCH S1 {:.3}", bench_s1());
