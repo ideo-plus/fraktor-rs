@@ -40,7 +40,7 @@ use crate::kernel::{
   event::EventClass,
   executor::GatedExecutor,
   sync::{Arc, Weak},
-  tests::{pick_i64, pick_value, run_mbt, run_mbt_with_step},
+  tests::{assert_rejects_mutants, pick_i64, pick_value, run_mbt, run_mbt_with_step},
 };
 
 const PROBE_ID: i64 = 999;
@@ -735,5 +735,47 @@ fn function_ref_stepped_stop_mbt() {
     200,
     30,
     FunctionRefDriver::default(),
+  );
+}
+
+// Negative controls (#739): each mutant puts one of the defects the spec
+// names in place of the action it breaks, and the real function references
+// reject its traces. The defects of the stepped stop (`stoppingStep`) are not
+// among them: their traces take a step of their own.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn function_ref_rejects_each_mutant() {
+  assert_rejects_mutants(
+    "function_ref_mbt",
+    "specs/function_ref.qnt",
+    None,
+    ("0x2a05", 120, 30),
+    &[
+      // Stopping an actor leaves its references registered.
+      (
+        "orphan-refs",
+        "action stopActor(a: int): bool = all {",
+        "action stopActor(a: int): bool = stopActorBugOrphan(a)\n  action stopActorFixed(a: int): bool = all {",
+      ),
+      // A message to an ended reference still runs its handler.
+      (
+        "runs-ended",
+        "action sendTo(r: int): bool = all {",
+        "action sendTo(r: int): bool = sendToBugRunsEnded(r)\n  action sendToFixed(r: int): bool = all {",
+      ),
+      // Removing a reference notifies its watchers twice.
+      (
+        "double-notify",
+        "action removeRef(r: int): bool = all {",
+        "action removeRef(r: int): bool = removeRefBugDoubleNotify(r)\n  action removeRefFixed(r: int): bool = all {",
+      ),
+      // Removing a reference also drops the watches it holds.
+      (
+        "auto-unwatch",
+        "action removeRef(r: int): bool = all {",
+        "action removeRef(r: int): bool = removeRefBugAutoUnwatch(r)\n  action removeRefFixed(r: int): bool = all {",
+      ),
+    ],
+    FunctionRefDriver::default,
   );
 }

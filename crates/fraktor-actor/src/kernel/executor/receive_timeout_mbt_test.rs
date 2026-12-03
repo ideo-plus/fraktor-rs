@@ -38,7 +38,7 @@ use crate::{
     message::Envelope,
     supervision::SupervisorStrategy,
     sync::Arc,
-    tests::{pick_bool, pick_enum, run_mbt},
+    tests::{assert_rejects_mutants, pick_bool, pick_enum, run_mbt},
   },
 };
 
@@ -504,4 +504,51 @@ impl Driver for ReceiveTimeoutDriver {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn receive_timeout_mbt() {
   run_mbt("receive_timeout_mbt", "specs/receive_timeout.qnt", None, "0x2a04", 40, 25, ReceiveTimeoutDriver::default());
+}
+
+// Negative controls (#739): each mutant puts one of the defects the spec
+// names in place of the action it breaks, and the real receive timeout
+// rejects its traces.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_rejects_each_mutant() {
+  assert_rejects_mutants(
+    "receive_timeout_mbt",
+    "specs/receive_timeout.qnt",
+    None,
+    ("0x2a04", 40, 25),
+    &[
+      // A ReceiveTimeout that arrives is discarded instead of handled.
+      (
+        "discards-on-receipt",
+        "action processReceiveTimeout: bool = {",
+        "action processReceiveTimeout: bool = processReceiveTimeoutBugDiscards\n  action processReceiveTimeoutFixed: bool = {",
+      ),
+      // A deadline that fires stays in place.
+      (
+        "keeps-the-deadline",
+        "action deadlineComes: bool = fireWith(NoSender)",
+        "action deadlineComes: bool = deadlineComesBugKeeps",
+      ),
+      // A deadline fires with the actor itself as the sender.
+      (
+        "self-sender",
+        "action deadlineComes: bool = fireWith(NoSender)",
+        "action deadlineComes: bool = deadlineComesBugSelfSender",
+      ),
+      // A message that does not influence the timeout cancels it.
+      (
+        "not-influencing-cancels",
+        "action processNotInfluencing: bool = {",
+        "action processNotInfluencing: bool = processNotInfluencingBugCancels\n  action processNotInfluencingFixed: bool = {",
+      ),
+      // The child-terminated hook reschedules or cancels by what it checks.
+      (
+        "hook-checks",
+        "action childTerminated(change: bool, s: Setting): bool = {",
+        "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  action childTerminatedFixed(change: bool, s: Setting): bool = {",
+      ),
+    ],
+    ReceiveTimeoutDriver::default,
+  );
 }
