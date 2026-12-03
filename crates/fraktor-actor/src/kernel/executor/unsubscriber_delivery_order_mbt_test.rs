@@ -22,7 +22,10 @@ use serde::Deserialize;
 use super::{
   death_watch_executor, deliver_subscription_notice, Envelope, EventStreamBus, Executor, Kill, ManualTask, Message,
 };
-use crate::kernel::{event::UnsubscriberNotice, tests::run_mbt};
+use crate::kernel::{
+  event::UnsubscriberNotice,
+  tests::{assert_rejects_mutants, run_mbt},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct DeliveryOrder {
@@ -100,5 +103,20 @@ fn unsubscriber_delivery_order_matches_quint_spec() {
     1,
     3,
     driver,
+  );
+}
+
+// Negative control (#860): the Kill queued behind the Register is taken
+// first, and the real unsubscriber rejects that trace.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn unsubscriber_delivery_order_rejects_each_mutant() {
+  assert_rejects_mutants(
+    "unsubscriber_delivery_order_matches_quint_spec",
+    "specs/unsubscriber_delivery_order.qnt",
+    None,
+    ("0x488", 1, 3),
+    &[("kill-overtakes-register", "pending' = [\"register\", \"kill\"],", "pending' = [\"kill\", \"register\"],")],
+    || DeliveryOrderDriver { executor: death_watch_executor(), observed: DeliveryOrder { first: "none".into() } },
   );
 }

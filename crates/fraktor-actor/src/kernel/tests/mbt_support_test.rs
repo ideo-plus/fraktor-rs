@@ -33,7 +33,7 @@ use core::{
 use std::path::PathBuf;
 
 use quint_connect::{
-  runner::{run_test, Config, RunConfig},
+  runner::{run_test, Config, RunConfig, TestConfig},
   Driver, Result, Step,
 };
 use serde::{de::DeserializeOwned, Deserialize};
@@ -176,6 +176,74 @@ pub(crate) fn assert_rejects_mutants<D: Driver>(
     let _ = std::fs::remove_dir_all(&dir);
     let error = result.expect_err("the implementation rejects the mutant's traces");
     assert_eq!(error.to_string(), "State invariant failed", "{test_name} {variant}");
+  }
+}
+
+/// `source` without the `.expect(...)` of its runs. A mutant breaks what the
+/// runs expect, and `quint test` writes no trace for a run that fails.
+pub(crate) fn without_expects(source: &str) -> String {
+  let mut kept = String::new();
+  let mut rest = source;
+  while let Some(at) = rest.find(".expect(") {
+    kept.push_str(&rest[..at]);
+    let mut depth = 0_usize;
+    let mut end = rest.len();
+    for (offset, ch) in rest[at..].char_indices() {
+      match ch {
+        | '(' => depth += 1,
+        | ')' => {
+          depth -= 1;
+          if depth == 0 {
+            end = at + offset + 1;
+            break;
+          }
+        },
+        | _ => {},
+      }
+    }
+    rest = &rest[end..];
+  }
+  kept.push_str(rest);
+  kept
+}
+
+/// Asserts that `driver` rejects one named run of each mutant of `spec`, the
+/// way [`assert_rejects_mutants`] does for random traces: each mutant is a
+/// copy of the spec with `from` replaced by `to` and without the `.expect(...)`
+/// of its runs, and its run `test` is replayed with `seed` (#739).
+pub(crate) fn assert_rejects_run_mutants<D: Driver>(
+  spec: &str,
+  seed: &str,
+  mutants: &[(&str, &str, &str, &str)],
+  driver: impl Fn() -> D,
+) {
+  static NEXT: AtomicUsize = AtomicUsize::new(0);
+  let source = std::fs::read_to_string(spec).expect("read the spec");
+  let file = std::path::Path::new(spec).file_name().expect("a spec file").to_owned();
+  for &(variant, from, to, test) in mutants {
+    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in {spec}");
+    let dir = std::env::temp_dir().join(format!(
+      "fraktor-actor-run-mutant-{}-{variant}-{}",
+      std::process::id(),
+      NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("create the mutant directory");
+    let mutant = dir.join(&file);
+    std::fs::write(&mutant, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
+    let config = Config {
+      test_name: format!("{test} {variant}"),
+      gen_config: TestConfig {
+        spec: mutant.to_str().expect("a UTF-8 temporary path").to_string(),
+        main: None,
+        test: test.to_string(),
+        max_samples: Some(1),
+        seed: seed.to_string(),
+      },
+    };
+    let result = run_test(driver(), config);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = result.expect_err("the implementation rejects the mutant's run");
+    assert_eq!(error.to_string(), "State invariant failed", "{test} {variant}");
   }
 }
 

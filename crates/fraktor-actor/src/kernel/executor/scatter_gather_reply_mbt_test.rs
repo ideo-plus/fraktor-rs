@@ -21,7 +21,7 @@ use crate::kernel::routing::{
   AddRoutee, AskTimeoutException, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
 };
 use crate::kernel::sync::{Arc, Weak};
-use crate::kernel::tests::pick_i64;
+use crate::kernel::tests::{assert_rejects_run_mutants, pick_i64};
 use crate::kernel::Clock;
 
 struct ManualClock(Mutex<Duration>);
@@ -432,69 +432,35 @@ fn stopping_the_reply_address_fails_the_ask_mbt() {
   replay("stopReplyAfterTimeoutTest");
 }
 
-/// `source` without the `.expect(...)` of its runs. A mutant breaks what the
-/// runs expect, and `quint test` writes no trace for a run that fails.
-fn without_expects(source: &str) -> String {
-  let mut kept = String::new();
-  let mut rest = source;
-  while let Some(at) = rest.find(".expect(") {
-    kept.push_str(&rest[..at]);
-    let mut depth = 0_usize;
-    let mut end = rest.len();
-    for (offset, ch) in rest[at..].char_indices() {
-      match ch {
-        | '(' => depth += 1,
-        | ')' => {
-          depth -= 1;
-          if depth == 0 {
-            end = at + offset + 1;
-            break;
-          }
-        },
-        | _ => {},
-      }
-    }
-    rest = &rest[end..];
-  }
-  kept.push_str(rest);
-  kept
-}
-
 // Negative controls (#739): each mutant breaks one rule of the model, and the
 // real reply address rejects the run it changes, at the first state that
 // differs. The mutant's runs keep their steps without their expectations.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn scatter_gather_reply_rejects_each_mutant() {
-  let source = std::fs::read_to_string(SPEC).expect("read the spec");
-  for (variant, from, to, test) in [
-    // Watching an address that has ended gives no notice.
-    ("watch-after-end-silent", "else { ...s, notices: s.notices + 1 }", "else s", "watchReplyTest"),
-    // A stop leaves a pending ask as it is.
-    ("stop-keeps-pending", "if (r.outcome == Pending) complete(r, Closed) else r", "r", "stopFromSystemTest"),
-    // A new clock keeps the old deadline.
-    (
-      "rebase-keeps-deadline",
-      "val deadline = if (s.outcome == Pending) reading + (s.deadline - s.now) else 0",
-      "val deadline = s.deadline",
-      "clockExpiresTest",
-    ),
-    // Unwatch keeps the watch.
-    (
-      "unwatch-keeps-watching",
-      "transition({ ...s, watching: false }, Unwatch)",
-      "transition(s, Unwatch)",
-      "unwatchBeforeReplyTest",
-    ),
-  ] {
-    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in the spec");
-    let dir = std::env::temp_dir().join(format!("fraktor-scatter-gather-mutant-{}-{variant}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create the mutant directory");
-    let mutant = dir.join("scatter_gather_reply.qnt");
-    std::fs::write(&mutant, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
-    let result = replay_from(mutant.to_str().expect("a UTF-8 temporary path"), test);
-    let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the real reply address rejects the mutant's run");
-    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
-  }
+  assert_rejects_run_mutants(
+    SPEC,
+    "0x269671",
+    &[
+      // Watching an address that has ended gives no notice.
+      ("watch-after-end-silent", "else { ...s, notices: s.notices + 1 }", "else s", "watchReplyTest"),
+      // A stop leaves a pending ask as it is.
+      ("stop-keeps-pending", "if (r.outcome == Pending) complete(r, Closed) else r", "r", "stopFromSystemTest"),
+      // A new clock keeps the old deadline.
+      (
+        "rebase-keeps-deadline",
+        "val deadline = if (s.outcome == Pending) reading + (s.deadline - s.now) else 0",
+        "val deadline = s.deadline",
+        "clockExpiresTest",
+      ),
+      // Unwatch keeps the watch.
+      (
+        "unwatch-keeps-watching",
+        "transition({ ...s, watching: false }, Unwatch)",
+        "transition(s, Unwatch)",
+        "unwatchBeforeReplyTest",
+      ),
+    ],
+    ReplyDriver::default,
+  );
 }
