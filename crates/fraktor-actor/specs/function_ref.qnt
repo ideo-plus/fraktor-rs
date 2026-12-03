@@ -470,7 +470,11 @@ module function_ref {
     stopper' = a,
     // A failure that has left belonged to an earlier outermost call; one
     // that has not left yet is still kept by the current one.
-    failed' = failed and not(escaped),
+    // Quint 0.32 read the former `failed' = failed and not(escaped)` as these
+    // two conjuncts; 0.35 rejects that form, so they are written apart (#781).
+    // Whether the intent was `failed' = (failed and not(escaped))` is #819.
+    not(escaped),
+    failed' = failed,
     escaped' = false,
     keepRefVars,
   }
