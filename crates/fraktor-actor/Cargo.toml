@@ -41,5 +41,6 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }
 fraktor-testkit = { path = "../fraktor-testkit" }
+itf = "0.4.0"
 quint-connect = "0.1.2"
 serde = { version = "1.0", features = ["derive"] }

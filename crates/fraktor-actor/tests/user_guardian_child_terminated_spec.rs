@@ -976,6 +976,56 @@ fn kill_user_receive_keeps_its_sender_for_termination_hooks() {
 }
 
 #[test]
+fn guardian_delivery_replay_m1() {
+  use fraktor_actor::kernel::actor::Kill;
+
+  #[derive(serde::Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  struct Step {
+    input: String,
+    child_stopped: bool,
+    hook_senders: Vec<String>,
+  }
+  // Written by scripts/guardian_delivery_traces.py.
+  #[derive(serde::Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  struct Traces {
+    direct_user_test: Vec<Step>,
+  }
+
+  let steps = itf::from_str::<Traces>(include_str!("guardian_delivery_traces.json"))
+    .expect("decode the guardian delivery traces")
+    .direct_user_test;
+  let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
+  assert_eq!(inputs, ["ready", "kill_user_direct", "drain"]);
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let dead_letters = system.dead_letters();
+  for step in steps {
+    match step.input.as_str() {
+      | "ready" => {},
+      | "kill_user_direct" => {
+        user.tell(Kill, dead_letters.clone());
+        assert!(system.run_one(), "the direct Kill did not enter the executor");
+      },
+      | "drain" => system.run_until_idle(),
+      | input => panic!("unknown direct-user input {input}"),
+    }
+    assert_eq!(system.is_actor_terminated(&a), step.child_stopped, "{}: child stopped", step.input);
+    let expected: Vec<_> = step
+      .hook_senders
+      .iter()
+      .map(|sender| {
+        assert_eq!(sender, "deadLetters");
+        HookCall { self_ref: user.clone(), sender: dead_letters.clone(), child: a.clone(), siblings: Vec::new() }
+      })
+      .collect();
+    assert_eq!(calls.lock().unwrap().as_slice(), expected.as_slice(), "{}: termination hook", step.input);
+  }
+}
+
+#[test]
 fn failed_identify_user_receive_keeps_its_sender_for_termination_hooks() {
   use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
 
