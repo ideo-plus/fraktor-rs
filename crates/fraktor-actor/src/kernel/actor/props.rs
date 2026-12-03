@@ -174,6 +174,7 @@ impl Props {
   /// definition for mailbox capacity. A bounded built-in mailbox inherits
   /// capacity from `default-mailbox` when its own capacity is unset. The stash
   /// capacity can fall back to the dispatcher's definition.
+  /// A router uses this mailbox for its head and, for a pool, its routees.
   pub fn with_mailbox(mut self, name: &str) -> Self {
     self.mailbox = Some(Arc::from(name));
     self
@@ -221,6 +222,17 @@ impl Props {
   /// Returns the group router the recipe records, when one was set.
   pub fn group_router(&self) -> Option<&crate::kernel::actor::GroupRouterConfig> {
     self.group_router.as_ref()
+  }
+
+  /// Builds head props with the original mailbox and the head's dispatcher.
+  pub(crate) fn for_router_head<F, A>(&self, dispatcher: &str, factory: F) -> Self
+  where
+    F: Fn() -> A + Send + Sync + 'static,
+    A: Actor + 'static,
+  {
+    let mut head = Self::new(factory).with_dispatcher(dispatcher);
+    head.mailbox.clone_from(&self.mailbox);
+    head
   }
 
   /// Returns a copy of this recipe with any router configuration removed, for

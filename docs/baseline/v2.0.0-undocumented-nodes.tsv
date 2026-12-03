@@ -40,6 +40,8 @@ actor-tests/src/test/scala/org/apache/pekko/io/dns/NameserverAddressParserSpec.s
 actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/DomainNameSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/MessageSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/io/dns/internal/ResolvConfParserSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/pattern/PipeToSpec.scala	no-report
+actor-tests/src/test/scala/org/apache/pekko/pattern/RetrySpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/pattern/StatusReplySpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala	no-report
 actor-tests/src/test/scala/org/apache/pekko/routing/ScatterGatherFirstCompletedSpec.scala	no-report

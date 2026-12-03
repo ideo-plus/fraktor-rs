@@ -33,6 +33,7 @@ mod execution_permit_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
+mod router_mailbox_selection_mbt_test;
 mod scatter_gather_reply_mbt_test;
 mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
@@ -7928,8 +7929,16 @@ mod actor_creation_configuration {
     settings
   }
 
+  fn assert_explicit_pool_capacities(executor: &Executor, router: &ActorRef) {
+    let expected = (CapacityLimit::from_count(17), CapacityLimit::from_count(19));
+    assert_eq!(executor.capacities_of(router), expected, "router head");
+    let routees = executor.children_of(router);
+    assert_eq!(routees.len(), 1);
+    assert_eq!(executor.capacities_of(&routees[0]), expected, "pool routee");
+  }
+
   #[test]
-  fn system_router_head_keeps_empty_alias_capacities_even_with_broken_default() {
+  fn system_pool_uses_explicit_mailbox_even_with_broken_default_dispatcher() {
     let mut settings = router_capacity_settings();
     settings.alias_dispatcher("", "head").alias_dispatcher(DEFAULT_DISPATCHER_ID, "missing-default");
     let mut system = system_with_dispatch_settings(settings);
@@ -7940,7 +7949,7 @@ mod actor_creation_configuration {
       )
       .expect("valid empty head alias takes precedence over the broken default");
     Executor::lend(system.executor_for_test(), |executor| {
-      assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
+      assert_explicit_pool_capacities(executor, &router);
     });
   }
 
@@ -8010,7 +8019,7 @@ mod actor_creation_configuration {
       let router = ActorContext::new(&parent, parent.clone(), executor, &mut stack, &mut local)
         .actor_of(router_with_dispatcher(Some("")).with_dispatcher("routee").with_mailbox("routee-mailbox"), "router")
         .expect("valid empty head alias takes precedence over the broken default");
-      assert_eq!(executor.capacities_of(&router), (CapacityLimit::from_count(3), CapacityLimit::from_count(5)));
+      assert_explicit_pool_capacities(executor, &router);
     });
   }
 
