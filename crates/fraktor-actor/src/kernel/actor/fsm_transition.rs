@@ -143,7 +143,7 @@ where
     }
     let self_ref = context.self_ref();
     for reply in replies {
-      context.tell_message(&sender, reply, self_ref.clone());
+      sender.send_message(reply, self_ref.clone());
     }
     let reported = notifies || current_state != next_state;
     if reported {

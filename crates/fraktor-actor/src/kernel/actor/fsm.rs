@@ -438,7 +438,7 @@ where
     if let Some(reason) = stop_reason {
       let self_ref = context.self_ref();
       for reply in replies {
-        context.tell_message(&sender, reply, self_ref.clone());
+        sender.send_message(reply, self_ref.clone());
       }
       self.terminate(context, target, data, Termination::Stop(reason));
       let self_ref = context.self_ref();
