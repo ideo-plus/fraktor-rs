@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
 use crate::kernel::actor::check_max_delay;
 #[cfg(feature = "test-support")]
@@ -383,6 +384,19 @@ enum Decision {
   /// type of the value it threw, and the value itself: the deciding actor
   /// fails with it.
   DeciderPanicked { message: String, cause_type: &'static str, payload: FailurePayload },
+}
+
+/// How a guardian took one ordinary message.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardianReceipt {
+  /// The guardian received the message and its handling returned normally.
+  Completed,
+  /// The guardian has no handling for the message, which is reported as
+  /// unhandled.
+  Unhandled,
+  /// The message was consumed without a completed receive: it went to dead
+  /// letters, was a stale internal delivery, or failed the guardian.
+  Discarded,
 }
 
 /// The value a failure raised, as [`RunOutcome`] reports it.
@@ -908,11 +922,10 @@ struct ExecutorState {
   user_guardian_watch_serial: u64,
   user_guardian_watch_commands: VecDeque<(ActorRef, SystemMessage)>,
   draining_user_guardian_watch_commands: bool,
-  /// The sender of the failure `/user` last decided for, which the
-  /// guardian's child-terminated hook reports as its `sender()` while
-  /// the child that failed is stopping (Pekko's `currentMessage`
-  /// sender). Taken when that child terminates.
+  /// The sender of the last failure `/user` handled or incurred. Its
+  /// child-terminated hooks read it as Pekko reads `currentMessage`.
   user_guardian_last_sender: Option<ActorRef>,
+  user_guardian_sender_generation: UserGuardianSenderGeneration,
   user_guardian_told: bool,
   system_guardian_told: bool,
   root_guardian_told: bool,
@@ -958,6 +971,11 @@ enum TerminationOrder {
 }
 
 impl ExecutorState {
+  fn replace_user_guardian_failure_sender(&mut self, sender: &ActorRef) -> Option<ActorRef> {
+    self.user_guardian_sender_generation.advance();
+    self.user_guardian_last_sender.replace(sender.clone())
+  }
+
   fn entry(&self, target: &ActorRef) -> Option<&ActorEntry> {
     self.actors.get(&target.key())
   }
@@ -1222,6 +1240,7 @@ impl Executor {
       user_guardian_watch_commands: VecDeque::new(),
       draining_user_guardian_watch_commands: false,
       user_guardian_last_sender: None,
+      user_guardian_sender_generation: UserGuardianSenderGeneration::initial(),
       user_guardian_told: false,
       system_guardian_told: false,
       root_guardian_told: false,
@@ -1670,7 +1689,7 @@ impl SharedTables {
     self.user_guardian.send_message(Message::new(delivery), sender);
   }
 
-  fn receive_user_guardian_watch_delivery(&self, delivery: &UserGuardianWatchDelivery, sender: ActorRef) {
+  fn receive_user_guardian_watch_delivery(&self, delivery: &UserGuardianWatchDelivery, sender: ActorRef) -> bool {
     let key = delivery.notice.target().watch_key();
     let pending = self.inner.with(|s| {
       let serial_matches =
@@ -1684,8 +1703,9 @@ impl SharedTables {
     match pending {
       | Some((_, Some(custom))) => self.publish_unhandled(custom, sender, self.user_guardian.clone()),
       | Some((_, None)) => self.guardian_stopped(&self.user_guardian),
-      | None => {},
+      | None => return false,
     }
+    true
   }
 
   /// Closes the outgoing watches without removing any watcher of /user.
@@ -3062,34 +3082,43 @@ impl SharedTables {
     self.maybe_finish_system_guardian();
   }
 
-  /// Handles one message addressed to `guardian`, returning whether it
-  /// was handled: a message for a guardian that is going down goes to
-  /// dead letters, a `Kill` fails the guardian, and a `PoisonPill`
-  /// stops it. A message for the system guardian is handed to its own
-  /// phases: hooks register while the user guardian runs, and the
-  /// guardian waits for them while terminating.
-  fn handle_guardian_message(&self, guardian: &ActorRef, message: Message, sender: ActorRef) -> bool {
+  /// Handles one message addressed to `guardian` and says how it was
+  /// taken: a message for a guardian that is going down goes to dead
+  /// letters, a `Kill` fails the guardian, and a `PoisonPill` stops it. A
+  /// message for the system guardian is handed to its own phases: hooks
+  /// register while the user guardian runs, and the guardian waits for
+  /// them while terminating.
+  fn handle_guardian_message(
+    &self,
+    guardian: &ActorRef,
+    message: Message,
+    sender: ActorRef,
+    started_with: Option<UserGuardianSenderGeneration>,
+  ) -> GuardianReceipt {
     if let Some(delivery) =
       message.downcast_ref::<UserGuardianWatchDelivery>().filter(|_| self.is_user_guardian(guardian))
     {
-      self.receive_user_guardian_watch_delivery(delivery, sender);
-      return true;
+      if self.receive_user_guardian_watch_delivery(delivery, sender) {
+        return GuardianReceipt::Completed;
+      }
+      return GuardianReceipt::Discarded;
     }
     if self.guardian_is_down(guardian) {
       self.route_undeliverable(message, sender, guardian.clone());
-      return true;
+      return GuardianReceipt::Discarded;
     }
     if message.is::<Kill>() {
+      self.record_user_guardian_receive_failure(started_with, &sender);
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, ACTOR_KILLED_MESSAGE, None);
-      return true;
+      return GuardianReceipt::Discarded;
     }
     if message.is::<PoisonPill>() {
       self.guardian_stopped(guardian);
-      return true;
+      return GuardianReceipt::Completed;
     }
     if let Some(stop_child) = message.downcast_ref::<StopChild>().filter(|_| guardian == &self.user_guardian) {
       self.stop_from_context(guardian, &stop_child.child);
-      return true;
+      return GuardianReceipt::Completed;
     }
     if let Some(identify) = message.downcast_ref::<Identify>() {
       let mut identity =
@@ -3105,14 +3134,51 @@ impl SharedTables {
         },
       };
       if let RunOutcome::Failed { message, cause_type, payload } = outcome {
+        self.record_user_guardian_receive_failure(started_with, &sender);
         self.guardian_failed(guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
+        return GuardianReceipt::Discarded;
       }
-      return true;
+      return GuardianReceipt::Completed;
     }
-    if guardian == &self.system_guardian {
-      return self.handle_system_guardian_message(message, sender);
+    if guardian == &self.system_guardian && self.handle_system_guardian_message(message, sender) {
+      return GuardianReceipt::Completed;
     }
-    false
+    GuardianReceipt::Unhandled
+  }
+
+  /// Reads which failure sender `/user` holds as it starts a receive.
+  fn user_guardian_sender_generation(&self) -> UserGuardianSenderGeneration {
+    self.inner.with(|s| s.user_guardian_sender_generation)
+  }
+
+  /// Keeps the failed receive's sender unless the receive recorded a newer failure.
+  fn record_user_guardian_receive_failure(
+    &self,
+    started_with: Option<UserGuardianSenderGeneration>,
+    sender: &ActorRef,
+  ) {
+    let Some(started_with) = started_with else {
+      return;
+    };
+    let previous_sender = self.inner.with(|s| {
+      if s.user_guardian_sender_generation.matches(started_with) {
+        s.replace_user_guardian_failure_sender(sender)
+      } else {
+        None
+      }
+    });
+    drop(previous_sender);
+  }
+
+  /// Ends the failure sender `/user` held when a receive started, as Pekko
+  /// clears `currentMessage` once an ordinary receive returns. A failure
+  /// recorded during the receive, even for the same child, is kept.
+  fn complete_user_guardian_receive(&self, started_with: UserGuardianSenderGeneration) {
+    let finished = self.inner.with(|s| {
+      let unchanged = s.user_guardian_sender_generation.matches(started_with);
+      s.user_guardian_last_sender.take_if(|_| unchanged)
+    });
+    drop(finished);
   }
 
   /// Handles one message the system guardian receives, as Pekko's
@@ -4786,24 +4852,19 @@ impl SharedTables {
   /// guardian, whose strategy is user-configurable. The child's name has
   /// already left both top-level tables, so the hook sees the remaining
   /// top-level actors as its siblings and may start a successor under the
-  /// freed name. Its `sender()` is the failing child when the guardian
-  /// recorded a failure for it and dead letters otherwise; the record is
-  /// taken here, so an ordinary stop after a failure does not inherit the
-  /// old sender. A hook that throws, or that tries to start a child while
-  /// the guardian is stopping, publishes `handleChildTerminated failed`
-  /// and fails the guardian, which shuts the system down through the
-  /// guardian failure path unless the guardian is already down.
+  /// freed name. Its `sender()` reads the failure sender the guardian holds
+  /// without clearing it, or uses dead letters when the guardian holds none.
+  /// A hook that throws, or that tries to start a child while the guardian
+  /// is stopping, publishes `handleChildTerminated failed` and fails the
+  /// guardian, which shuts the system down through the guardian failure
+  /// path unless the guardian is already down.
   fn run_user_guardian_child_terminated_hook(&self, child: &ActorRef) {
     let (recorded_sender, strategy, catcher) = self.inner.with(|s| {
-      let recorded_sender = match s.user_guardian_last_sender.as_ref() {
-        | Some(sender) if sender == child => s.user_guardian_last_sender.take(),
-        | _ => None,
-      };
       if !s.guardian_strategy.has_child_terminated() {
-        return (recorded_sender, None, None);
+        return (None, None, None);
       }
       s.hook_child_creation_refused = false;
-      (recorded_sender, Some(s.guardian_strategy.clone()), s.catcher.clone())
+      (s.user_guardian_last_sender.clone(), Some(s.guardian_strategy.clone()), s.catcher.clone())
     });
     let Some(strategy) = strategy else {
       return;
@@ -6489,10 +6550,14 @@ impl SharedTables {
       return true;
     }
     if recipient == self.root_guardian || recipient == self.user_guardian || recipient == self.system_guardian {
-      if self.handle_guardian_message(&recipient, message.clone(), sender.clone()) {
-        return true;
+      let started_with = self.is_user_guardian(&recipient).then(|| self.user_guardian_sender_generation());
+      let receipt = self.handle_guardian_message(&recipient, message.clone(), sender.clone(), started_with);
+      if receipt == GuardianReceipt::Unhandled {
+        self.publish_unhandled(message, sender, recipient);
       }
-      self.publish_unhandled(message, sender, recipient);
+      if let Some(started_with) = started_with.filter(|_| receipt != GuardianReceipt::Discarded) {
+        self.complete_user_guardian_receive(started_with);
+      }
       return true;
     }
     self.route_undeliverable(message, sender, recipient);
@@ -6627,10 +6692,10 @@ impl SharedTables {
     }
     if under_user_guardian {
       // Pekko's `/user` handles the child's `Failed` while its
-      // `currentMessage` is the failing child's envelope, so the
-      // child-terminated hook of that child reports the child as its
-      // sender. The record is taken by the hook once that child stops.
-      let previous_sender = self.inner.with(|s| s.user_guardian_last_sender.replace(failure.child.clone()));
+      // `currentMessage` holds the failing child's envelope. Child
+      // termination hooks read that sender until `/user` completes an
+      // ordinary receive.
+      let previous_sender = self.inner.with(|s| s.replace_user_guardian_failure_sender(&failure.child));
       drop(previous_sender);
     }
     let inputs = match &parent {

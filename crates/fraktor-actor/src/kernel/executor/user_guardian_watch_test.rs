@@ -79,7 +79,17 @@ fn user_guardian_watch_does_not_deliver_a_duplicate_or_stale_ticket() {
   assert!(!fresh_delivery.notice.existence_confirmed());
   assert_ne!(duplicate.serial, fresh_delivery.serial);
 
-  executor.receive_user_guardian_watch_delivery(duplicate, old.clone());
+  executor.set_guardian_strategy(SupervisorStrategy::default_strategy().with_decider(|_, _| Directive::Resume));
+  replacement.tell(Kill, executor.dead_letters());
+  executor.run_until_idle();
+  assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), Some(replacement.clone()));
+
+  assert!(executor.deliver(old_delivery, None));
+  assert_eq!(
+    executor.inner.with(|s| s.user_guardian_last_sender.clone()),
+    Some(replacement.clone()),
+    "a stale watch delivery is consumed without clearing the failure sender"
+  );
   assert!(executor.inner.with(|s| s.user_guardian_pending_watches.contains_key(&old.watch_key())));
   executor.receive_user_guardian_watch_delivery(fresh_delivery, old.clone());
   executor.receive_user_guardian_watch_delivery(fresh_delivery, old.clone());
