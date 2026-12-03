@@ -8,10 +8,13 @@ state 0 is the run's first action (its `init`), and every state keeps the
 action that produced it under `action` and the spec variables the replay
 reads, in ITF encoding.
 
-A fixture can also name mutants: one textual change each to a copy of the
-spec. The same runs of each mutant go to `<fixture>_<mutant>_traces.json`, so
-the replay can show that the real implementation rejects them. A mutant's
-runs may fail their own `expect`; their states are written all the same.
+A fixture can also name mutants: a copy of the spec with textual edits, each
+of which must match exactly once. The same runs of each mutant go to
+`<fixture>_<mutant>_traces.json`, so the replay can show that the real
+implementation rejects them. A mutant's runs may fail their own `expect`;
+their states are written all the same. Where the copy cannot take a step of a
+run, the mutant names it as skipped; the copy's run is the same chain without
+those steps, so it reaches the same inputs its own way.
 
     python3 scripts/quint_run_fixtures.py                 # rewrite every fixture
     python3 scripts/quint_run_fixtures.py --check         # fail if one differs
@@ -36,13 +39,37 @@ SEED = "0x739"
 
 
 @dataclass(frozen=True)
+class Mutant:
+    name: str
+    edits: tuple[tuple[str, str], ...]
+    # The runs of the mutant; the default is all of the fixture's runs.
+    runs: tuple[str, ...] = ()
+    # (run, steps): the steps of that run the copy does not take.
+    skips: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    def apply(self, spec: str, source: str) -> str:
+        for before, after in self.edits:
+            if source.count(before) != 1:
+                raise SystemExit(f"mutant {self.name} of {spec} must match {before!r} exactly once")
+            source = source.replace(before, after, 1)
+        for run, steps in self.skips:
+            start, end = run_span(source, run)
+            body = source[start:end]
+            for step in steps:
+                if body.count(f".then({step})") != 1:
+                    raise SystemExit(f"mutant {self.name}: {run} must take {step} exactly once")
+                body = body.replace(f".then({step})", "", 1)
+            source = source[:start] + body + source[end:]
+        return source
+
+
+@dataclass(frozen=True)
 class Fixture:
     spec: str
     out: str
     runs: tuple[str, ...]
     fields: tuple[str, ...]
-    # (name, text, replacement, runs); the runs default to all of `runs`.
-    mutants: tuple[tuple[str, str, str, tuple[str, ...]], ...] = ()
+    mutants: tuple[Mutant, ...] = ()
     # Keeps the parts of a field the replay reads, to keep the fixture small.
     project: Callable[[str, object], object] | None = None
 
@@ -50,11 +77,9 @@ class Fixture:
         """Each fixture file with its spec source, its runs, and, for a mutant, its name."""
         source = (ROOT / self.spec).read_text()
         files = [(ROOT / self.out, source, self.runs, None)]
-        for name, before, after, runs in self.mutants:
-            if source.count(before) != 1:
-                raise SystemExit(f"mutant {name} of {self.spec} must match exactly once")
-            out = ROOT / self.out.replace("_traces.json", f"_{name}_traces.json")
-            files.append((out, source.replace(before, after, 1), runs or self.runs, name))
+        for mutant in self.mutants:
+            out = ROOT / self.out.replace("_traces.json", f"_{mutant.name}_traces.json")
+            files.append((out, mutant.apply(self.spec, source), mutant.runs or self.runs, mutant.name))
         return files
 
 
@@ -97,10 +122,53 @@ FIXTURES = {
             "terminationHooksTest",
             "hookDiedBeforeUserTest",
             "duplicateHookRegistrationTest",
+            "stopChildWhileWaitingTest",
         ),
         fields=("requested", "log", "hooks", "sgPhase"),
-        # postStop no longer reaches the function ref: it is closed first.
-        mutants=(("no_handler", 'log.append("postStop").append("handler")', 'log.append("postStop")', ()),),
+        mutants=(
+            # postStop no longer reaches the function ref: it is closed first.
+            Mutant("no_handler", (('log.append("postStop").append("handler")', 'log.append("postStop")'),)),
+            # The system ends its actors without their postStop (#271); the
+            # leaf's function ref closes with it, unanswered.
+            Mutant(
+                "no_post_stop",
+                (("requested != Idle, not(hookRan),", "requested == Individual, not(hookRan),"),
+                 ("requested != Idle, hookRan, not(closed),", "requested != Idle, hookRan or requested == System, not(closed),")),
+                ("ordinaryTest", "terminationHooksTest"),
+                (("ordinaryTest", ("postStop",)), ("terminationHooksTest", ("postStop",))),
+            ),
+            # The system guardian stops as soon as /user has ended, without
+            # telling the hooks or waiting for them (#481); the hooks are left
+            # unanswered, so the copy ends with no release.
+            Mutant(
+                "no_wait",
+                (('sgPhase\' = if (hooks.size() == 0) "stopped" else "terminating",', 'sgPhase\' = "stopped",'),),
+                ("terminationHooksTest",),
+                (("terminationHooksTest", ('hookFinish("hookA")', 'hookFinish("hookB")', "completeSgHooks")),),
+            ),
+            # A hook that stops before /user ends stays registered (#481): the
+            # system guardian waits for it at the end, and never stops.
+            Mutant(
+                "dead_hook_kept",
+                (('sgPhase == "active",\n    hooks.contains(h),\n    hooks\' = hooks.exclude(Set(h)),',
+                  'sgPhase == "active",\n    hooks.contains(h),\n    hooks\' = hooks,'),),
+                ("hookDiedBeforeUserTest",),
+                (("hookDiedBeforeUserTest", ('finish("systemChild")', 'finish("system")', 'finish("root")')),),
+            ),
+            # The system guardian stops its child while it waits for the hooks
+            # (#634): the child ends with the hook below it, and the system
+            # ends without the hook's answer.
+            Mutant(
+                "stop_child_while_waiting",
+                (("""    sgPhase == "terminating",
+    hooks' = hooks, sgPhase' = sgPhase, requested' = requested, log' = log, dead' = dead,""",
+                  """    sgPhase == "terminating",
+    hooks' = Set(), sgPhase' = sgPhase, requested' = requested, log' = log.append("systemChild"),
+    dead' = dead.union(hooks),"""),),
+                ("stopChildWhileWaitingTest",),
+                (("stopChildWhileWaitingTest", ('hookFinish("hookA")', 'finish("systemChild")')),),
+            ),
+        ),
     ),
     # The runs from `init` that leave nothing pending before each input and at
     # the end, so the system can run until idle between inputs.
@@ -111,8 +179,8 @@ FIXTURES = {
         fields=("w",),
         project=lambda field, value: project_actor_termination(value),
         mutants=tuple(
-            (name, ACTOR_TERMINATION_INIT, ACTOR_TERMINATION_INIT.replace("initWithRoot(md,", f"initWithRoot({mode},"),
-             runs)
+            Mutant(name, ((ACTOR_TERMINATION_INIT,
+                           ACTOR_TERMINATION_INIT.replace("initWithRoot(md,", f"initWithRoot({mode},")),), runs)
             for name, mode, runs in (
                 ("notify_before_post_stop", "NotifyBeforePostStop",
                  ("aWatchingParentLearnsOfItsChildFirstTest", "aFailingGuardianDeciderStopsTheGuardianTest")),
@@ -143,7 +211,7 @@ FIXTURES = {
         # Each mutant runs `init` in one of the spec's broken modes, for the
         # runs whose hooks or instance that mode changes.
         mutants=tuple(
-            (name, "action init = initWith(Fixed)", f"action init = initWith({mode})", runs)
+            Mutant(name, (("action init = initWith(Fixed)", f"action init = initWith({mode})"),), runs)
             for name, mode, runs in (
                 ("clears_fatal", "ClearsFatalOnSuccess", ("fatalSurvivesSuccessAndNextReceiveFailureTest",)),
                 ("overwrites_fatal", "OverwritesFatalOnFailure", ("fatalSurvivesSuccessAndNextReceiveFailureTest",)),
@@ -170,20 +238,26 @@ FIXTURES = {
         runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest"),
         fields=("phase", "watching", "childHeld", "delivered", "deadLetters"),
         mutants=(
-            ("ignore_dwn_if_not_watching", "action init = initWith(Ok)", "action init = initWith(IgnoreDWNIfNotWatching)",
-             ("parentNotWatchingWitnessTest",)),
+            Mutant("ignore_dwn_if_not_watching",
+                   (("action init = initWith(Ok)", "action init = initWith(IgnoreDWNIfNotWatching)"),),
+                   ("parentNotWatchingWitnessTest",)),
         ),
     ),
 }
 
 
-def run_body(source: str, run: str) -> str:
+def run_span(source: str, run: str) -> tuple[int, int]:
+    """The start and end in `source` of the run's chain, after its `=`."""
     match = re.search(rf"\brun\s+{re.escape(run)}\s*=", source)
     if match is None:
         raise SystemExit(f"run {run} not found")
-    rest = source[match.end():]
-    end = re.search(r"\n\s*(run|val|def|pure|action|var|type|temporal)\b|\n}", rest)
-    return rest[: end.start()] if end else rest
+    end = re.search(r"\n\s*(run|val|def|pure|action|var|type|temporal)\b|\n}", source[match.end():])
+    return match.end(), match.end() + end.start() if end else len(source)
+
+
+def run_body(source: str, run: str) -> str:
+    start, end = run_span(source, run)
+    return source[start:end]
 
 
 def balanced(text: str, start: int) -> int:
