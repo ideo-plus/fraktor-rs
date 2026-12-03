@@ -278,6 +278,12 @@ where
   /// sentinel is not sent and the control runs on the failed instance
   /// at once, without a turn of the parent.
   ///
+  /// `control` carries sequence 0, which never raises
+  /// `processed_sequence`: the control runs outside the mailbox, so it
+  /// must not acknowledge a sentinel still queued there. On the path that
+  /// waits, the sentinel waited for has already raised the number past
+  /// anything the control could note.
+  ///
   /// # Panics
   ///
   /// Panics with `underlying actor is terminated` once the machine
@@ -538,8 +544,7 @@ where
 
   fn start_timer(&self, name: &str, message: Message, delay: Duration, kind: FsmTimerKind) {
     self.check_not_terminated();
-    let sequence = self.handle.allocate_sequence();
-    self.run_on_caller(FsmControl::StartTimer { sequence, name: name.to_string(), kind, message, delay });
+    self.run_on_caller(FsmControl::StartTimer { sequence: 0, name: name.to_string(), kind, message, delay });
     // The machine took the call and, as Pekko's `startTimer`, cancelled the
     // old timer of the same name before its scheduler threw. A repeating
     // timer of zero period is rejected here, in the calling test, after that
@@ -578,8 +583,7 @@ where
   /// call has not been processed in time.
   pub fn cancel_timer(&self, name: &str) {
     self.check_not_terminated();
-    let sequence = self.handle.allocate_sequence();
-    self.run_on_caller(FsmControl::CancelTimer { sequence, name: name.to_string() });
+    self.run_on_caller(FsmControl::CancelTimer { sequence: 0, name: name.to_string() });
   }
 
   /// Returns whether a timer of this name stands in the machine's
