@@ -112,14 +112,14 @@ impl ReceiveTimeoutState {
   }
 
   /// Runs `checkReceiveTimeout`: with a finite setting, reschedule when
-  /// asked to or when nothing is scheduled; with any other setting,
-  /// cancel what is scheduled. A deadline past the clock's range
-  /// schedules nothing.
-  pub(crate) fn check(&mut self, reschedule: bool, now: Duration) {
+  /// asked to or when nothing is scheduled using the wheel-aligned `deadline`;
+  /// with any other setting, cancel what is scheduled. A `None` deadline
+  /// (past the clock's range) schedules nothing.
+  pub(crate) fn check(&mut self, reschedule: bool, deadline: Option<Duration>) {
     match self.timeout {
       | ReceiveTimeoutSetting::Finite(timeout) => {
         if reschedule || self.task == ReceiveTimeoutTask::Empty {
-          self.task = match now.checked_add(timeout) {
+          self.task = match deadline {
             | Some(deadline) => ReceiveTimeoutTask::Scheduled { deadline, timeout },
             | None => ReceiveTimeoutTask::Empty,
           };

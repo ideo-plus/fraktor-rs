@@ -27,6 +27,7 @@ use crate::kernel::actor_system::ActorSystem;
 #[cfg(feature = "test-support")]
 mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
+mod constructor_children_mbt_test;
 mod execution_permit_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
@@ -261,6 +262,40 @@ fn replying_to_a_gather_cancels_its_timeout_after_the_clock_moves_either_way() {
     assert!(executor.earliest_timer_deadline().is_none(), "reply removed the rebased timer");
     assert!(pending.upgrade().is_none(), "the replier no longer holds the request");
   }
+}
+
+// Pekko's `PromiseActorRef.stop` completes the ask with
+// `ActorKilledException("Stopped")` (`pattern/AskSupport.scala` L654-678), and
+// ScatterGatherFirstCompleted pipes that failure to the asker (#772).
+#[test]
+fn stopping_a_gather_reply_address_fails_the_ask_as_stopped_once() {
+  use crate::kernel::actor::{ActorKilledException, Status};
+  use crate::kernel::dispatch::SystemMessage;
+  use crate::kernel::routing::{ScatterGatherReply, ScatterGatherRequest};
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(10)))));
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let asker = executor.function_ref("asker", {
+    let replies = replies.clone();
+    move |_: &ActorRef, message: Message| replies.lock().unwrap().push(message)
+  });
+  let request = Arc::new(ScatterGatherRequest::new(executor.dead_letters()));
+  let within = Duration::from_secs(5);
+  let replier =
+    ScatterGatherReply::start(&executor.shared_arc(), &request, within, String::from("worker"), "work").unwrap();
+  request.pipe_to(asker);
+  drop(request);
+
+  drop(replier.send_system_message(SystemMessage::Terminate));
+  assert!(executor.earliest_timer_deadline().is_none(), "stopping removed the timer");
+  drop(replier.send_system_message(SystemMessage::Terminate));
+  replier.tell("late", executor.dead_letters());
+
+  let replies = core::mem::take(&mut *replies.lock().unwrap());
+  assert_eq!(replies.len(), 1, "the asker is answered once");
+  let cause = replies[0].downcast_ref::<Status>().and_then(Status::cause).expect("the ask fails");
+  assert_eq!(cause.downcast_ref::<ActorKilledException>().map(ActorKilledException::message), Some("Stopped"));
 }
 
 mod initialization_restart_window {
@@ -963,6 +998,98 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
   );
   executor.run_until_idle();
   assert_eq!(executor.manual.pending_dwms(), 0);
+}
+
+#[test]
+fn external_child_releases_its_pending_death_watch_notification_on_start_or_abort() {
+  for stop_parent in [false, true] {
+    let executor = death_watch_executor();
+    let parent = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let other_watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    executor.stop(&watchee);
+    executor.run_until_idle();
+
+    if stop_parent {
+      executor.stop(&parent);
+    }
+    let child = executor
+      .try_spawn_child_from_weak(
+        &parent,
+        Props::new(|| Guardian),
+        Some("child"),
+        SupervisorStrategy::default_strategy(),
+      )
+      .unwrap();
+    executor.watch(&child, &watchee);
+    assert_eq!(executor.manual.pending_dwms(), 1);
+
+    // Keep a second notice pending without scheduling its mailbox. It makes
+    // an extra decrement visible even though the counter saturates at zero.
+    let other_mailbox = executor.mailbox_of(&other_watcher).unwrap();
+    other_mailbox
+      .system_enqueue(SystemMessage::DeathWatchNotification {
+        actor: watchee,
+        existence_confirmed: true,
+        address_terminated: false,
+      })
+      .unwrap();
+    assert_eq!(executor.manual.pending_dwms(), 2);
+    executor.run_until_idle();
+
+    assert_eq!(executor.has_entry(&child), !stop_parent);
+    assert_eq!(executor.manual.pending_dwms(), 1);
+    executor.stop(&other_watcher);
+    executor.run_until_idle();
+    assert_eq!(executor.manual.pending_dwms(), 0);
+  }
+}
+
+#[test]
+fn external_child_starts_under_a_suspended_parent_and_inherits_both_suspends() {
+  struct Child(Arc<Mutex<Vec<&'static str>>>);
+
+  impl Actor for Child {
+    fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+      self.0.lock().unwrap().push("started");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      self.0.lock().unwrap().push("received");
+    }
+  }
+
+  let executor = death_watch_executor();
+  let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+  let marker = executor.try_spawn_user(Props::empty(), Some("marker")).unwrap();
+  executor.run_until_idle();
+  executor.send_system(&parent, SystemMessage::Suspend);
+  executor.send_system(&parent, SystemMessage::Suspend);
+  executor.run_until_idle();
+
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let child_events = Arc::clone(&events);
+  let child = executor
+    .try_spawn_child_from_weak(
+      &parent,
+      Props::new(move || Child(Arc::clone(&child_events))),
+      None,
+      SupervisorStrategy::default_strategy(),
+    )
+    .unwrap();
+  child.tell("buffered", executor.dead_letters());
+  marker.tell("step", executor.dead_letters());
+  assert!(executor.run_one());
+  assert_eq!(*events.lock().unwrap(), Vec::<&str>::new());
+
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started"]);
+  executor.send_system(&parent, SystemMessage::Resume { cause: None });
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started"]);
+  executor.send_system(&parent, SystemMessage::Resume { cause: None });
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started", "received"]);
 }
 
 fn deliver_subscription_notice(
@@ -6243,6 +6370,7 @@ mod closed_mailbox_system_messages {
     Recreate,
     Failed,
     Terminate,
+    Supervise,
     Watch,
     Unwatch,
     DeathWatchNotification,
@@ -6256,6 +6384,7 @@ mod closed_mailbox_system_messages {
       | SystemMessage::Recreate { .. } => Kind::Recreate,
       | SystemMessage::Failed(_) => Kind::Failed,
       | SystemMessage::Terminate => Kind::Terminate,
+      | SystemMessage::Supervise { .. } => Kind::Supervise,
       | SystemMessage::Watch { .. } => Kind::Watch,
       | SystemMessage::Unwatch { .. } => Kind::Unwatch,
       | SystemMessage::DeathWatchNotification { .. } => Kind::DeathWatchNotification,
@@ -7892,9 +8021,10 @@ mod actor_creation_configuration {
         .actor_of(Props::empty(), name)
         .unwrap();
       executor.with_parent_entry(&parent, |parent_entry| {
-        assert_eq!(parent_entry.children.len(), 1);
-        assert_eq!(parent_entry.children[0].child, child);
-        assert!(parent_entry.children[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
+        let records: Vec<_> = parent_entry.children.iter().collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].child, child);
+        assert!(records[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
       });
       assert!(executor.mailbox_of(&child).unwrap().has_system_messages(), "retry must queue Create");
     });
@@ -8480,7 +8610,7 @@ mod stage4c2_tests {
       parent.path().with_child("dup"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8505,7 +8635,7 @@ mod stage4c2_tests {
       parent.path().with_child("after-stop"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8533,7 +8663,7 @@ mod stage4c2_tests {
       parent.path().with_child("orphan"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -9042,6 +9172,33 @@ mod stage4c2_tests {
   }
 
   #[test]
+  fn aborting_an_external_child_unwatches_live_targets_and_releases_its_decider() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    let watchee = executor.try_spawn_user(Props::empty(), Some("watchee")).unwrap();
+    executor.run_until_idle();
+
+    let reentered = Arc::new(portable_atomic::AtomicBool::new(false));
+    let capture = Arc::new(DeciderCapture { tables: executor.self_shared(), reentered: Arc::clone(&reentered) });
+    let weak_capture = Arc::downgrade(&capture);
+    let strategy = SupervisorStrategy::default_strategy().with_decider(move |_, _| {
+      assert!(capture.tables.upgrade().is_some());
+      Directive::Stop
+    });
+    executor.stop(&parent);
+    let child = executor.try_spawn_child_from_weak(&parent, Props::empty(), Some("child"), strategy).unwrap();
+    let weak_child = child.mailbox_weak();
+    executor.watch(&child, &watchee);
+    executor.run_until_idle();
+    assert!(executor.is_actor_terminated(&child));
+    drop(child);
+
+    assert!(weak_child.upgrade().is_none());
+    assert!(weak_capture.upgrade().is_none());
+    assert!(reentered.load(Ordering::SeqCst));
+  }
+
+  #[test]
   fn an_explicit_decider_runs_and_releases_its_capture_outside_the_lock() {
     let executor = stage4c2_executor();
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
@@ -9304,4 +9461,77 @@ fn a_failed_delayed_restart_drops_the_old_frame_before_the_original_cause() {
     traces.push(log.lock().unwrap().clone());
   }
   assert_eq!(traces, [["frame", "cause"], ["frame", "cause"]]);
+}
+
+/// The holder of a permit that the gate records for the execution context
+/// a `no_std` boundary names (#689). The tests pass the context to
+/// `with_permit` directly: a `std` build never reads it from the boundary.
+mod issue_689_declared_holder {
+  use std::panic::{catch_unwind, AssertUnwindSafe};
+
+  use super::*;
+
+  fn gate() -> GatedExecutor {
+    let root = ActorPath::from_root(crate::kernel::actor_path::RootActorPath::new(
+      crate::kernel::address::Address::new("pekko", "Issue689"),
+    ));
+    GatedExecutor::new(Executor::new(root, Arc::new(ChannelBoundary::new())))
+  }
+
+  #[test]
+  fn the_declared_holder_is_recorded_while_held_and_cleared_on_return() {
+    let gate = gate();
+    let seen = Executor::with_permit(&gate, gate.take_permit(), Some(7), |_| {
+      (gate.is_held_by(Some(7)), gate.is_held_by(Some(8)), gate.is_held_by(None))
+    });
+    assert_eq!(seen, (true, false, false));
+    assert!(!gate.is_held_by(Some(7)));
+    assert!(gate.try_take_permit().is_some());
+  }
+
+  #[test]
+  fn the_declared_holder_is_cleared_when_the_call_unwinds() {
+    let gate = gate();
+    let fail: fn(&Executor) = |_| panic!("receive failed");
+    let unwound = catch_unwind(AssertUnwindSafe(|| Executor::with_permit(&gate, gate.take_permit(), Some(7), fail)));
+    assert!(unwound.is_err());
+    assert!(!gate.is_held_by(Some(7)));
+    assert!(gate.try_take_permit().is_some());
+  }
+
+  #[test]
+  fn the_declared_holder_is_cleared_when_the_call_terminates_the_system() {
+    let gate = gate();
+    Executor::with_permit(&gate, gate.take_permit(), Some(7), |executor| executor.terminate_system());
+    assert!(gate.executor().is_terminated());
+    assert!(!gate.is_held_by(Some(7)));
+    assert!(gate.try_take_permit().is_some());
+  }
+
+  #[test]
+  fn no_declaration_records_no_holder() {
+    let gate = gate();
+    let seen = Executor::with_permit(&gate, gate.take_permit(), None, |_| gate.is_held_by(None));
+    assert!(!seen);
+  }
+
+  /// `usize::MAX` is the value of an empty record, so it names no context:
+  /// it never matches a free gate, and is never recorded.
+  #[test]
+  fn usize_max_names_no_context() {
+    let gate = gate();
+    assert!(!gate.is_held_by(Some(usize::MAX)));
+    let seen =
+      Executor::with_permit(&gate, gate.take_permit(), Some(usize::MAX), |_| gate.is_held_by(Some(usize::MAX)));
+    assert!(!seen);
+    assert!(!gate.is_held_by(Some(usize::MAX)));
+  }
+
+  /// A `std` build ignores the boundary's context: a constant names no
+  /// context there, so it cannot let another thread through (D5, #256).
+  #[test]
+  fn a_std_build_ignores_the_boundary_context() {
+    let gate = gate();
+    assert_eq!(gate.declared_context(), None);
+  }
 }

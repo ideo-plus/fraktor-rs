@@ -57,7 +57,6 @@ impl WheelState {
   }
 
   /// Ensures `start_nanos` is initialized, capturing `now_nanos` on first use.
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn ensure_started(&mut self, now_nanos: i64) -> i64 {
     *self.start_nanos.get_or_insert(now_nanos)
   }
@@ -74,20 +73,12 @@ impl WheelState {
     self.tick
   }
 
-  /// Rebases `start_nanos` when the system switches clocks so elapsed time
-  /// stays continuous across `ActorSystem::set_clock`. When the wheel has not
-  /// yet started or ticked and holds no tasks, aligns `start_nanos` directly to
-  /// the newly installed clock so deterministic clocks start with zero jitter.
+  /// Keeps the elapsed time of the shared wheel origin across a clock switch.
   pub(crate) fn rebase_clock(&mut self, previous_now_nanos: i64, installed_now_nanos: i64) {
-    let Some(start) = self.start_nanos else {
-      return;
-    };
-    if self.total_tick == i64::from(self.tick) && self.total_tick == 0 && self.wheel.iter().all(VecDeque::is_empty) {
-      self.start_nanos = Some(installed_now_nanos);
-      return;
+    if let Some(start) = &mut self.start_nanos {
+      let elapsed = previous_now_nanos.wrapping_sub(*start);
+      *start = installed_now_nanos.wrapping_sub(elapsed);
     }
-    let elapsed = previous_now_nanos.wrapping_sub(start);
-    self.start_nanos = Some(installed_now_nanos.wrapping_sub(elapsed));
   }
 
   /// Computes `start + (total_tick * tick_nanos) - now` using wrapping 64-bit
@@ -129,7 +120,7 @@ impl WheelState {
 
   /// Processes the current bucket, deferring tasks with remaining rounds
   /// (`ticks >= wheel_size`), advancing `tick` and `total_tick`, and returning
-  /// the due tasks to execute outside the lock.
+  /// the due and cancelled tasks to execute or drop outside the lock.
   #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn advance_bucket(&mut self) -> Vec<Arc<TaskHolder>> {
     let wheel_size = self.wheel.len() as i32;
@@ -139,14 +130,12 @@ impl WheelState {
     let mut due = Vec::new();
 
     while let Some(holder) = tasks.pop_front() {
-      if !holder.is_cancelled() {
-        let remaining = holder.ticks();
-        if remaining >= wheel_size {
-          holder.set_ticks(remaining - wheel_size);
-          put_back.push_back(holder);
-        } else {
-          due.push(holder);
-        }
+      let remaining = holder.ticks();
+      if remaining >= wheel_size && !holder.is_cancelled() {
+        holder.set_ticks(remaining - wheel_size);
+        put_back.push_back(holder);
+      } else {
+        due.push(holder);
       }
     }
 
