@@ -155,8 +155,7 @@ impl PartialEq for EventStreamUnsubscriberState {
       && self.alive == other.alive
       && self.watched == other.watched
       && self.pending == other.pending
-      && self.quiescent == other.quiescent
-      && (!self.quiescent || self.subscribed == other.subscribed)
+      && (!(self.quiescent && other.quiescent) || self.subscribed == other.subscribed)
   }
 }
 
