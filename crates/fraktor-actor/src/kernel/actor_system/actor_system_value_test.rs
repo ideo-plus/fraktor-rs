@@ -219,7 +219,8 @@ const HALLO_WELT_REFUSED: &str =
 /// is called (#730).
 #[test]
 fn every_constructor_refuses_an_invalid_name_with_the_original_message() {
-  let constructors: [(&str, fn(&str) -> ActorSystem); 5] = [
+  type Constructor = fn(&str) -> ActorSystem;
+  let constructors: [(&str, Constructor); 5] = [
     ("new", system),
     ("with_setup", |name| ActorSystem::with_setup(name, Arc::new(QueueBoundary::new()), ActorSystemSetup::empty())),
     ("with_failure_catcher", |name| {
