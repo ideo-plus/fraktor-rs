@@ -28,6 +28,7 @@ mod bounded_stash_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
+mod scatter_gather_reply_mbt_test;
 mod user_guardian_watch_test;
 
 impl crate::kernel::executor::CellLocalState {
@@ -203,6 +204,59 @@ struct ControlledClock(Mutex<Duration>);
 impl Clock for ControlledClock {
   fn monotonic(&self) -> Duration {
     *self.0.lock().unwrap()
+  }
+}
+
+#[test]
+fn cancelling_a_rebased_scatter_gather_timeout_releases_its_captures() {
+  struct ReenterOnDrop {
+    executor: Weak<SharedTables>,
+    cancelled: Arc<AtomicBool>,
+  }
+
+  impl Drop for ReenterOnDrop {
+    fn drop(&mut self) {
+      if let Some(executor) = self.executor.upgrade() {
+        self.cancelled.store(executor.earliest_timer_deadline().is_none(), Ordering::Release);
+      }
+    }
+  }
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(10)))));
+  let cancelled = Arc::new(AtomicBool::new(false));
+  let capture = Arc::new(ReenterOnDrop { executor: executor.self_shared(), cancelled: cancelled.clone() });
+  let captured = Arc::downgrade(&capture);
+  let key = executor
+    .arm_scatter_gather_timeout(Duration::from_secs(5), Box::new(move || drop(capture)))
+    .expect("gather timer starts");
+
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(100)))));
+  assert_eq!(executor.earliest_timer_deadline(), Some(Duration::from_secs(105)));
+  executor.cancel_scatter_gather_timeout(key);
+  assert!(captured.upgrade().is_none(), "cancellation drops the callback captures");
+  assert!(cancelled.load(Ordering::Acquire), "a capture can reenter the executor after removal");
+}
+
+#[test]
+fn replying_to_a_gather_cancels_its_timeout_after_the_clock_moves_either_way() {
+  use crate::kernel::routing::{ScatterGatherReply, ScatterGatherRequest};
+
+  for installed in [Duration::from_secs(100), Duration::from_secs(1)] {
+    let executor = death_watch_executor();
+    executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(10)))));
+    let request = Arc::new(ScatterGatherRequest::new(executor.dead_letters()));
+    let pending = Arc::downgrade(&request);
+    let within = Duration::from_secs(5);
+    let replier =
+      ScatterGatherReply::start(&executor.shared_arc(), &request, within, String::from("worker"), "work").unwrap();
+    drop(request);
+
+    executor.set_clock(Arc::new(ControlledClock(Mutex::new(installed))));
+    assert_eq!(executor.earliest_timer_deadline(), Some(installed + within));
+    replier.tell("result", executor.dead_letters());
+    assert!(executor.earliest_timer_deadline().is_none(), "reply removed the rebased timer");
+    assert!(pending.upgrade().is_none(), "the replier no longer holds the request");
   }
 }
 

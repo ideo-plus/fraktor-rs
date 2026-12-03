@@ -25,6 +25,7 @@ use crate::kernel::routing::Routee;
 pub trait RoutingLogic: Send + Sync {
   /// Selects the [`Routee`] that should receive `message`.
   ///
-  /// Implementations return [`Routee::NoRoutee`] when no routee is available.
+  /// A selection of [`Routee::NoRoutee`] lets the router forward the message
+  /// to dead letters.
   fn select(&self, message: &Message, routees: &[Routee]) -> Routee;
 }

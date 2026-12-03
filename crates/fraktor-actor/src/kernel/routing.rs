@@ -20,6 +20,7 @@
 
 mod add_routee;
 mod adjust_pool_size;
+mod ask_timeout_exception;
 mod broadcast;
 mod broadcast_routing_logic;
 mod get_routees;
@@ -31,10 +32,16 @@ mod routee;
 mod routees;
 mod router;
 mod routing_logic;
+mod scatter_gather_first_completed_routing_logic;
+mod scatter_gather_reply;
+mod scatter_gather_request;
+mod scatter_gather_routees;
 mod smallest_mailbox_routing_logic;
+mod timeout_exception;
 
 pub use add_routee::AddRoutee;
 pub use adjust_pool_size::AdjustPoolSize;
+pub use ask_timeout_exception::AskTimeoutException;
 pub use broadcast::Broadcast;
 pub use broadcast_routing_logic::BroadcastRoutingLogic;
 pub use get_routees::GetRoutees;
@@ -46,4 +53,9 @@ pub use routee::Routee;
 pub use routees::Routees;
 pub use router::Router;
 pub use routing_logic::RoutingLogic;
+pub use scatter_gather_first_completed_routing_logic::ScatterGatherFirstCompletedRoutingLogic;
+pub(crate) use scatter_gather_reply::ScatterGatherReply;
+pub(crate) use scatter_gather_request::ScatterGatherRequest;
+pub(crate) use scatter_gather_routees::ScatterGatherRoutees;
 pub use smallest_mailbox_routing_logic::SmallestMailboxRoutingLogic;
+pub use timeout_exception::TimeoutException;

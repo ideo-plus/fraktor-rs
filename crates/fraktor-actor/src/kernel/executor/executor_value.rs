@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::clock_generation::ClockGeneration;
 use super::executor_id::ExecutorId;
 use super::gated_executor::GatedExecutor;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
@@ -62,7 +63,9 @@ use crate::kernel::{
     TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
   },
   actor_path::ActorPath,
-  actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, SystemRoute},
+  actor_ref::{
+    next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, DeadLettersEndpoint, SystemRoute,
+  },
   actor_system::RejectedExecutionException,
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
@@ -72,13 +75,14 @@ use crate::kernel::{
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
-    ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary, ShardBoundary,
-    WatchKey,
+    ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary,
+    ScatterGatherTimeoutKey, ShardBoundary, WatchKey,
   },
   message::{Envelope, Message},
   routing::{
     AddRoutee, AdjustPoolSize, BroadcastRoutingLogic, GetRoutees, RandomRoutingLogic, RemoveRoutee,
-    RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic, SmallestMailboxRoutingLogic,
+    RoundRobinRoutingLogic, RoutedEndpoint, Routee, Routees, Router, RoutingLogic,
+    ScatterGatherFirstCompletedRoutingLogic, SmallestMailboxRoutingLogic,
   },
   scheduler::{InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, TaskExecutor},
   supervision::{
@@ -707,10 +711,10 @@ fn routing_logic_for_pool(pool: &PoolKind) -> Option<Arc<dyn RoutingLogic>> {
     | PoolKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
     | PoolKind::Random => Some(Arc::new(RandomRoutingLogic::new())),
     | PoolKind::SmallestMailbox => Some(Arc::new(SmallestMailboxRoutingLogic::new())),
-    | PoolKind::ScatterGatherFirstCompleted { .. }
-    | PoolKind::Balancing
-    | PoolKind::ConsistentHashing { .. }
-    | PoolKind::TailChopping { .. } => None,
+    | PoolKind::ScatterGatherFirstCompleted { within } => {
+      Some(Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(*within)))
+    },
+    | PoolKind::Balancing | PoolKind::ConsistentHashing { .. } | PoolKind::TailChopping { .. } => None,
   }
 }
 
@@ -720,9 +724,10 @@ fn routing_logic_for_group(kind: &GroupKind) -> Option<Arc<dyn RoutingLogic>> {
     | GroupKind::Broadcast => Some(Arc::new(BroadcastRoutingLogic::new())),
     | GroupKind::RoundRobin => Some(Arc::new(RoundRobinRoutingLogic::new())),
     | GroupKind::Random => Some(Arc::new(RandomRoutingLogic::new())),
-    | GroupKind::ScatterGatherFirstCompleted { .. }
-    | GroupKind::TailChopping { .. }
-    | GroupKind::ConsistentHashing { .. } => None,
+    | GroupKind::ScatterGatherFirstCompleted { within } => {
+      Some(Arc::new(ScatterGatherFirstCompletedRoutingLogic::new(*within)))
+    },
+    | GroupKind::TailChopping { .. } | GroupKind::ConsistentHashing { .. } => None,
   }
 }
 
@@ -914,6 +919,7 @@ struct ExecutorState {
   dead_letter_listener: Option<ActorRef>,
   hook_child_creation_refused: bool,
   clock: Option<Arc<dyn Clock>>,
+  clock_generation: ClockGeneration,
   dispatch_settings: Option<DispatchSettings>,
   scheduler_tick_duration: Duration,
   debug_lifecycle: bool,
@@ -956,6 +962,8 @@ struct ExecutorState {
   fsm_timers: <Executor as FsmTimerStorage>::Table,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
+  scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), Box<dyn FnOnce() + Send>>,
+  scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
   timer_seq: u64,
   #[cfg(feature = "test-support")]
   next_fsm_state_extra: u64,
@@ -977,7 +985,48 @@ enum TerminationOrder {
   SystemFirst,
 }
 
+#[derive(Clone, Copy)]
+enum ExecutorTimer {
+  ReceiveTimeout,
+  Fsm,
+  ScatterGather(ScatterGatherTimeoutKey),
+}
+
 impl ExecutorState {
+  fn next_timer(&self) -> Option<(Duration, ExecutorTimer)> {
+    [
+      self.receive_timeout_index.keys().next().map(|&key| (key, ExecutorTimer::ReceiveTimeout)),
+      self.fsm_timer_index.keys().next().map(|&key| (key, ExecutorTimer::Fsm)),
+      self
+        .scatter_gather_timeouts
+        .keys()
+        .next()
+        .map(|&(deadline, key)| ((deadline, key.sequence()), ExecutorTimer::ScatterGather(key))),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by_key(|&(order, _)| order)
+    .map(|((deadline, _), timer)| (deadline, timer))
+  }
+
+  fn rebase_scatter_gather_timeouts(&mut self, previous_now: Duration, installed_now: Duration) {
+    for ((deadline, key), expire) in core::mem::take(&mut self.scatter_gather_timeouts) {
+      let remaining = deadline.saturating_sub(previous_now);
+      let deadline = installed_now.saturating_add(remaining);
+      self.scatter_gather_timeout_deadlines.insert(key, deadline);
+      self.scatter_gather_timeouts.insert((deadline, key), expire);
+    }
+  }
+
+  fn remove_scatter_gather_timeout(
+    &mut self,
+    key: (Duration, ScatterGatherTimeoutKey),
+  ) -> Option<Box<dyn FnOnce() + Send>> {
+    let expire = self.scatter_gather_timeouts.remove(&key)?;
+    self.scatter_gather_timeout_deadlines.remove(&key.1);
+    Some(expire)
+  }
+
   fn replace_user_guardian_failure_sender(&mut self, sender: &ActorRef) -> Option<ActorRef> {
     self.user_guardian_sender_generation.advance();
     self.user_guardian_last_sender.replace(sender.clone())
@@ -1203,16 +1252,16 @@ impl Executor {
   ) -> Self {
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
-    let dead_letters = Arc::new(SharedTables::create_dead_letters(&root, dead_letters_shared.clone()));
+    let owner: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());
+    let dead_letters = Arc::new(SharedTables::create_dead_letters(&root, dead_letters_shared.clone(), owner.clone()));
     // The guardians are handles without cells: Pekko's guardians are
     // real actors, but this port keeps no actor behind them, so a
     // message addressed to a guardian path is reported as unhandled
     // (see `deliver` and `deliver_selection`). The top-level names
     // register in the shared `ActorTree`, apart from the parent registry,
     // whose entries belong to actors that can stop.
-    let guardian_shared: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());
     let guardian_route: SystemRoute = {
-      let slot = Arc::clone(&guardian_shared);
+      let slot = Arc::clone(&owner);
       Arc::new(move |message, recipient| {
         if let Some(shared) = slot.get().and_then(Weak::upgrade) {
           shared.route_non_cell_system_message(&recipient, message);
@@ -1262,6 +1311,7 @@ impl Executor {
       dead_letter_listener: None,
       hook_child_creation_refused: false,
       clock: None,
+      clock_generation: ClockGeneration::initial(),
       dispatch_settings: None,
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       debug_lifecycle: false,
@@ -1302,6 +1352,8 @@ impl Executor {
       fsm_timers: Default::default(),
       fsm_timer_index: BTreeMap::new(),
       fsm_state_extra_slots: BTreeMap::new(),
+      scatter_gather_timeouts: BTreeMap::new(),
+      scatter_gather_timeout_deadlines: BTreeMap::new(),
       timer_seq: 0,
       #[cfg(feature = "test-support")]
       next_fsm_state_extra: 0,
@@ -1344,7 +1396,7 @@ impl Executor {
       inner: LockCell::new(SpinLockFactory.new_lock(), state),
     });
     let weak_shared = Arc::downgrade(&shared);
-    guardian_shared.call_once(|| weak_shared.clone());
+    owner.call_once(|| weak_shared.clone());
     shared.inner.with(|s| s.self_shared = weak_shared);
     Self { shared }
   }
@@ -1879,7 +1931,11 @@ impl SharedTables {
     )
   }
 
-  fn create_dead_letters(root: &ActorPath, shared: Arc<DeadLettersShared>) -> ActorRef {
+  fn create_dead_letters(
+    root: &ActorPath,
+    shared: Arc<DeadLettersShared>,
+    owner: Arc<spin::Once<Weak<SharedTables>>>,
+  ) -> ActorRef {
     let path = root.with_child("deadLetters");
     // The handler routes through the shared state, which the executor fills
     // with the event stream's table once the system is built. The routing
@@ -1891,24 +1947,24 @@ impl SharedTables {
     // slot is filled in once, here, so it sits in a `spin::Once` that the
     // handler reads without a lock, and it holds the path in an `Arc`, so
     // rebuilding the handle for one message clones no path.
-    type HandleParts = (u64, Arc<ActorPath>, Weak<dyn crate::kernel::executor::ShardBoundary>);
+    type HandleParts = (u64, Arc<ActorPath>, Weak<DeadLettersEndpoint>);
     let slot: Arc<spin::Once<HandleParts>> = Arc::new(spin::Once::new());
     let slot_in_handler = slot.clone();
     let handler = Arc::new(move |sender: &ActorRef, message: Message| {
-      if let Some((id, path, boundary)) = slot_in_handler.get() {
-        if let Some(boundary) = boundary.upgrade() {
-          let dead_letters = ActorRef::new(*id, 0, path.clone(), boundary).with_kind(ActorRefKind::DeadLetters);
+      if let Some((id, path, endpoint)) = slot_in_handler.get() {
+        if let Some(endpoint) = endpoint.upgrade() {
+          let dead_letters = ActorRef::for_dead_letters(*id, path.clone(), endpoint);
           shared.route_at_dead_letters(message, sender.clone(), &dead_letters);
         }
       }
     });
     let boundary: Arc<dyn crate::kernel::executor::ShardBoundary> =
       Arc::new(crate::kernel::executor::FunctionBoundary::new(handler));
+    let endpoint = Arc::new(DeadLettersEndpoint { boundary, owner });
     let id = next_actor_id();
     let path = Arc::new(path);
-    let reference = ActorRef::new(id, 0, path.clone(), boundary.clone()).with_kind(ActorRefKind::DeadLetters);
-    slot.call_once(|| (id, path, Arc::downgrade(&boundary)));
-    reference
+    slot.call_once(|| (id, path.clone(), Arc::downgrade(&endpoint)));
+    ActorRef::for_dead_letters(id, path, endpoint)
   }
 
   /// Builds the route a refused envelope takes (issue #286): the dead
@@ -2046,6 +2102,10 @@ impl SharedTables {
     drop(previous);
   }
 
+  pub(crate) fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    self.inner.with(|state| state.catcher.clone())
+  }
+
   /// Removes the failure catcher, so the panics of this system's actors
   /// unwind to the caller instead of reaching a supervisor.
   #[cfg(feature = "test-support")]
@@ -2066,6 +2126,7 @@ impl SharedTables {
     self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
+      s.clock_generation.advance();
       let mut dropped = Vec::new();
       if let Some(previous_now) = previous_now {
         let keys: alloc::vec::Vec<ActorKey> = s.receive_timeout_indexed.keys().copied().collect();
@@ -2107,6 +2168,7 @@ impl SharedTables {
             },
           }
         }
+        s.rebase_scatter_gather_timeouts(previous_now, installed_now);
       }
       (old_clock, dropped)
     });
@@ -2130,7 +2192,11 @@ impl SharedTables {
   /// boundary when no clock is installed, or `None` when neither exists.
   fn now_opt(&self) -> Option<Duration> {
     let clock = self.inner.with(|s| s.clock.clone());
-    clock.as_ref().map(|clock| clock.monotonic()).or_else(|| self.boundary.monotonic_time())
+    self.clock_now(clock.as_deref())
+  }
+
+  fn clock_now(&self, clock: Option<&dyn Clock>) -> Option<Duration> {
+    clock.map(Clock::monotonic).or_else(|| self.boundary.monotonic_time())
   }
 
   /// Returns the time source a handler reads to record when it asked
@@ -2449,48 +2515,106 @@ impl SharedTables {
     drop(removed);
   }
 
-  /// Returns the earliest scheduled FSM timer deadline.
-  fn earliest_fsm_timer_deadline(&self) -> Option<Duration> {
-    self.inner.with(|s| s.fsm_timer_index.keys().next().map(|(deadline, _)| *deadline))
+  /// Arms a one-shot deadline and returns its clock-independent cancellation key.
+  pub(crate) fn arm_scatter_gather_timeout(
+    &self,
+    within: Duration,
+    expire: Box<dyn FnOnce() + Send>,
+  ) -> Option<ScatterGatherTimeoutKey> {
+    let mut expire = Some(expire);
+    while !self.routes_closed.load(Ordering::Acquire) {
+      let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
+      let deadline = self.clock_now(clock.as_deref())?.saturating_add(within);
+      let armed = self.inner.with(|state| {
+        if state.clock_generation != generation || self.routes_closed.load(Ordering::Acquire) {
+          return None;
+        }
+        state.timer_seq += 1;
+        let key = ScatterGatherTimeoutKey::new(state.timer_seq);
+        state.scatter_gather_timeout_deadlines.insert(key, deadline);
+        let dropped = state
+          .scatter_gather_timeouts
+          .insert((deadline, key), expire.take().expect("the callback has not been registered"));
+        Some((key, dropped))
+      });
+      let Some((key, dropped)) = armed else {
+        continue;
+      };
+      drop(dropped);
+      if let Some(arrivals) = &self.arrivals {
+        arrivals.notify();
+      }
+      return Some(key);
+    }
+    None
   }
 
-  /// Returns the earliest deadline of a receive timeout or an FSM timer.
+  /// Cancels an unexpired deadline. Fires an overdue timeout and returns false.
+  pub(crate) fn cancel_scatter_gather_timeout(&self, key: ScatterGatherTimeoutKey) -> bool {
+    loop {
+      let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
+      let Some(now) = self.clock_now(clock.as_deref()) else {
+        return false;
+      };
+      let removed = self.inner.with(|state| {
+        if state.clock_generation != generation {
+          return Err(());
+        }
+        let Some(&deadline) = state.scatter_gather_timeout_deadlines.get(&key) else {
+          return Ok(None);
+        };
+        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| (deadline, expire)))
+      });
+      let Ok(removed) = removed else {
+        continue;
+      };
+      let Some((deadline, expire)) = removed else {
+        return false;
+      };
+      if deadline <= now {
+        expire();
+        return false;
+      }
+      drop(expire);
+      return true;
+    }
+  }
+
   fn earliest_timer_deadline(&self) -> Option<Duration> {
-    match (self.earliest_receive_timeout_deadline(), self.earliest_fsm_timer_deadline()) {
-      | (Some(a), Some(b)) => Some(a.min(b)),
-      | (Some(a), None) => Some(a),
-      | (None, Some(b)) => Some(b),
-      | (None, None) => None,
-    }
+    self.inner.with(|state| state.next_timer().map(|(deadline, _)| deadline))
   }
 
-  /// Fires the receive timeouts and the FSM timers that are due.
+  /// Fires the actor and scatter-gather timers that are due.
   fn fire_due_timers(&self) {
-    let empty = self.inner.with(|s| s.receive_timeout_index.is_empty() && s.fsm_timer_index.is_empty());
-    if empty {
+    let Some(mut next) = self.inner.with(|state| state.next_timer()) else {
       return;
-    }
+    };
     let Some(now) = self.now_opt() else {
       return;
     };
     loop {
-      let fire_receive = self.inner.with(|s| {
-        let receive_next = s.receive_timeout_index.iter().next().map(|(&(deadline, seq), _)| (deadline, seq));
-        let fsm_next = s.fsm_timer_index.iter().next().map(|(&(deadline, seq), _)| (deadline, seq));
-        match (receive_next, fsm_next) {
-          | (Some(receive), Some(fsm)) => Some(receive <= fsm),
-          | (Some(_), None) => Some(true),
-          | (None, Some(_)) => Some(false),
-          | (None, None) => None,
-        }
-      });
-      let Some(fire_receive) = fire_receive else {
-        return;
-      };
-      let progressed = if fire_receive { self.fire_one_receive_timeout(now) } else { self.fire_one_fsm_timer(now) };
-      if !progressed {
+      let (deadline, kind) = next;
+      if deadline > now {
         return;
       }
+      match kind {
+        | ExecutorTimer::ReceiveTimeout => {
+          self.fire_one_receive_timeout(now);
+        },
+        | ExecutorTimer::Fsm => {
+          self.fire_one_fsm_timer(now);
+        },
+        | ExecutorTimer::ScatterGather(key) => {
+          let expire = self.inner.with(|state| state.remove_scatter_gather_timeout((deadline, key)));
+          if let Some(expire) = expire {
+            expire();
+          }
+        },
+      }
+      let Some(timer) = self.inner.with(|state| state.next_timer()) else {
+        return;
+      };
+      next = timer;
     }
   }
 
@@ -2611,11 +2735,6 @@ impl SharedTables {
   /// Returns the live child of `parent` named `name`, if any.
   pub(crate) fn child_of(&self, parent: &ActorRef, name: &str) -> Option<ActorRef> {
     self.tree.child_of(&parent.path(), name)
-  }
-
-  /// Returns the earliest scheduled receive timeout deadline.
-  fn earliest_receive_timeout_deadline(&self) -> Option<Duration> {
-    self.inner.with(|s| s.receive_timeout_index.keys().next().map(|(deadline, _)| *deadline))
   }
 
   /// Fires the earliest receive timeout when its deadline has come by `now`.
@@ -3514,8 +3633,7 @@ impl SharedTables {
 
   /// Starts a child, recording whether its strategy is inherited from `parent`.
   ///
-  /// A router child starts only its minimal head, built the same way
-  /// [`try_spawn_user`](Self::try_spawn_user) builds a top-level one.
+  /// A router child uses the same creation path as a top-level router.
   fn spawn_child_with_origin(
     &self,
     parent: &ActorRef,
@@ -6528,6 +6646,11 @@ impl SharedTables {
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
+    let timeouts = self.inner.with(|state| {
+      state.scatter_gather_timeout_deadlines.clear();
+      core::mem::take(&mut state.scatter_gather_timeouts)
+    });
+    drop(timeouts);
     self.close_user_guardian_watch();
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
       s.terminating_system = false;
