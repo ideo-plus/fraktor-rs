@@ -1,6 +1,6 @@
 # 設計：#201 ActorSystemSpec（対応表と移せるまとまり）
 
-状態：第1段（読み取りと文書、未コンパイルの RED 試験）。容量対応で Rust のビルドを止めている間に書いた。cargo は動かしていない。§9 の論点は Home が判断した（2026-12-04）。結果と、起票した子 issue（#729〜#735）は §12 にまとめた。§3〜§5 の「案」「提案」は、§12 の判断で読み替える。
+状態：第1段（読み取りと文書、未コンパイルの RED 試験）。容量対応で Rust のビルドを止めている間に書いた。cargo は動かしていない。§9 の論点は Home が判断した（2026-12-04）。結果と、起票した子 issue（#729〜#735）は §12 にまとめた。子 B（#730）の実装は §12 の末尾に書いた。§3〜§5 の「案」「提案」は、§12 の判断で読み替える。
 
 [Issue #201](https://github.com/ideo-plus/fraktor-rs/issues/201) の設計の記録である。Pekko v2.0.0 の actor-tests にある `ActorSystemSpec` を Rust へ移すため、ケースごとの対応表と、移せるまとまり（子 issue の案）を書く。
 
@@ -67,21 +67,21 @@
 
 | # | 原典のケース（行） | Rust のテスト名 | 使う口・足す口 | まとまり | 区分 |
 |:-:|:---|:---|:---|:-:|:---|
-| 1 | reject common invalid names（`:138`） | `rejects_common_invalid_names` | 足す：`ActorSystem::try_new`、`InvalidActorSystemNameException` | B | 公開面を足せば移せる（RED を書いた） |
-| 2 | reject all invalid names（`:155`） | `rejects_all_invalid_names` | 同上と `SplitMix64` | B | 同上（RED を書いた。注 1） |
-| 3 | allow valid names（`:163`） | `allows_valid_names` | 同上 | B | 同上（RED を書いた） |
+| 1 | reject common invalid names（`:138`） | `rejects_common_invalid_names` | 足す：`ActorSystem::try_new`、`InvalidActorSystemNameException` | B | #730 で移した（未コンパイル） |
+| 2 | reject all invalid names（`:155`） | `rejects_all_invalid_names` | 同上と `SplitMix64` | B | 同上（注 1） |
+| 3 | allow valid names（`:163`） | `allows_valid_names` | 同上 | B | 同上 |
 | 4 | log dead letters（`:167`） | `logs_dead_letters` | 既存の `FraktorSpec::intercept`、`EventFilter`。testkit に dead letter の警告を足す | C | 公開面を足せば移せる（RED を書いた。注 2） |
 | 5 | log dead letters sent without sender reference（`:191`） | `logs_dead_letters_sent_without_sender_reference` | 同上 | C | 同上（RED を書いた。注 2） |
 | 6 | run termination callbacks in order（`:215`） | `runs_termination_callbacks_in_order` | 既存 | 移植済み | 移植済み。差は小さい（§3-2） |
 | 7 | awaitTermination after termination callbacks（`:237`） | `completes_termination_after_termination_callbacks` | 既存 | 移植済み → A | 移植済み。見直しを勧める（§3-2） |
 | 8 | return isTerminated status correctly（`:253`） | `returns_is_terminated_status_correctly` | 既存の `when_terminated`、`terminate`、`TerminationFuture::result` | A | 今の公開面で移せる（試験を書いた。注 3） |
-| 9 | throw RejectedExecutionException when shutdown（`:266`） | `rejects_termination_callback_when_already_terminated` | 既存 | 移植済み | 移植済み。`close()` が入ったら `close()` に替える（§3-2） |
+| 9 | throw RejectedExecutionException when shutdown（`:266`） | `rejects_termination_callback_when_already_terminated` | 既存と `close()` | 移植済み → B | 移植済み。#730 で原典どおり `close()` の後の登録に替えた（§3-2） |
 | 10 | throw RejectedExecutionException or run termination callback when shutting down（`:275`） | `runs_or_rejects_termination_callback_when_shutting_down` | 既存 | 移植済み → A | 移植済み。場面が原典と違う（§3-2） |
 | 11 | reliably create waves of actors（`:291`） | `reliably_creates_waves_of_actors` | 既存の `try_spawn_child`（親は `/user`）、`ActorRef::ask_with_timeout`、`AskFuture::try_await_result` | A | 今の公開面で移せる（試験を書いた。注 4） |
 | 12 | find actors that just have been created（`:298`） | （名前を付けない） | 足りない：dispatcher の差し替え、受信の中の `actorSelection` | E | 前提不足。除外の提案になりうる（§5-1） |
 | 13 | reliable deny creation of actors while shutting down（`:303`） | `reliably_denies_creation_of_actors_while_shutting_down` | 既存の `try_actor_of` と、写し方しだいで `WeakActorSystem::terminate` を足す | D | Home の裁定が要る（§5-2） |
 | 14 | shut down when /user fails（`:331`） | `shuts_down_when_user_fails` | 既存 | 移植済み → A | 移植済み。`is_terminated` で読んでいる（§3-2） |
-| 15 | close method terminates ActorSystem（`:339`） | `close_method_terminates_actor_system` | 足す：`close()`（§9 Q3） | B | 公開面を足せば移せる |
+| 15 | close method terminates ActorSystem（`:339`） | `close_method_terminates_actor_system` | 足す：`close()`（§9 Q3） | B | #730 で移した（未コンパイル） |
 | 16 | Scala's Using automatically terminates ActorSystem（`:345`） | `leaving_scope_terminates_the_actor_system`（別ファイル） | 既存の `Drop` | 移植済み | 移植済み（`carried`） |
 | 17 | allow configuration of guardian supervisor strategy（`:353`） | `allows_configuration_of_the_guardian_supervisor_strategy` | 既存 | 移植済み | 移植済み。差は無い |
 | 18 | shut down when /user escalates（`:376`） | `shuts_down_when_user_escalates` | 既存 | 移植済み → A | 移植済み。`is_terminated` で読んでいる（§3-2） |
@@ -116,7 +116,7 @@
 |:-:|:---|:---|:---|
 | 6 | 10 個の callback を登録し、`terminate` の後に順を見る | 原典は callback の中で `Thread.sleep(i % 3)` し、ラッチで待つ。fraktor では callback が `terminate` の中で同じスレッドで走るので、眠りもラッチも要らない | このままでよい |
 | 7 | callback の中で 20ms 眠り、`terminate` が戻った後に旗を見る | 原典は、スケジューラが 200ms 後に別のスレッドで `terminate` を呼び、`whenTerminated` の完了を待つ。今の写しは future を見ない。ファイルの冒頭の注釈「the port has no such value」は、`when_terminated` が入った今は誤りである | callback の中で `when_terminated().is_completed()` が偽であることを確かめ、`terminate` の後に future が完了していることを確かめる（`tests/system_reentry_test.rs:221-260` の形）。スケジューラから止める部分は `WeakActorSystem::terminate` が無いので写せない。写さないことを差として書く。20ms の眠りは観察に効かないので外す |
-| 9 | `terminate` の後に登録して拒まれる | 原典は `close()` の後に登録する | B で `close()` が入ったら `close()` に替える |
+| 9 | `terminate` の後に登録して拒まれる | 原典は `close()` の後に登録する | B で `close()` が入ったら `close()` に替える（#730 で替えた） |
 | 10 | `/user` を `PoisonPill` で止め、1 歩だけ回してから登録し、その後 `terminate` する | 原典は `terminate()` の直後に登録する（終了の途中と競う）。テストのスレッドから呼んだ `terminate` は、既存の試験（`tests/when_terminated_test.rs:117-135`、本ファイルの `completes_termination_after_termination_callbacks`）では戻った時点で終了が完了している。その場合、原典の並びをそのまま書くと登録は必ず拒まれる。ただし #702 では、キューに仕事が残っているときと受信の中から呼んだときは、終了の確定が次の run の終わりまで待つ。作っただけで一度も回していないアクターがあるときにどちらになるかは、読み取りでは確かめきれなかった（ビルドの再開後に確かめる）。「終了の途中」に登録する場面は、#702 で `post_stop` から登録できるようになった（`tests/system_reentry_test.rs:383-408`） | 原典の並び（`terminate` の直後に登録）を主にし、終了の途中の場面として `post_stop` からの登録を足す。今の `PoisonPill` の場面は原典に無いので外す。どれにするかは Home が決める（§9 Q6） |
 | 14 | `Kill` を `/user` へ送り、`is_terminated()` を見る | 原典は `whenTerminated` を待つ。冒頭の注釈は `when_terminated` が無かった頃のもの | `when_terminated().result()` で、正常な終了で完了したことを確かめる |
 | 16 | 別ファイル（`carried`） | 無い | このまま |
@@ -292,3 +292,31 @@ PR #741 の CI（debug ビルド、単一スレッド）で、ケース 11 を�
 - 文書の例（`///` の中）と、`pekko://<name>` のパスの文字列にも、規則に合わない名前は無い
 
 したがって、既存の呼び出しが壊れる見込みは無い。ただし読み取りの調べなので、B の実装の後に全試験で確かめる。
+
+### 子 B（#730）の実装
+
+ブランチは `j5ik2o/issue-730-system-name-close`（基点は main `8edd2fe12`）である。Rust のビルドを止めている間に書いたので、未コンパイルで、試験も流していない。流したのは rustfmt（stable）と、cargo を呼ばない検査だけである。コンパイルと試験は PR の CI で確かめる。`j5ik2o/auk-201-b` の RED はそのまま積まず、ケース 1〜3 と補助関数を今の main の試験ファイルへ手で写した。
+
+足した公開面：
+
+- `InvalidActorSystemNameException`（`kernel/actor_system/invalid_actor_system_name_exception.rs`）。拒んだ名前を `name()` で返す。`Display` は原典の文言（`ActorSystem.scala:837-840`）である。判定は原典の正規表現 `^[a-zA-Z0-9][a-zA-Z0-9-_]*$` を ASCII の文字の判定で書いた（Java の文字クラスは ASCII だけ）。no_std のまま使える。
+- `ActorSystem::try_new(name, boundary) -> Result<ActorSystem, InvalidActorSystemNameException>`。名前を検査してから `new` を呼ぶ。
+- 既存の生成の口は、どれも `with_setup` を通る。`with_setup` の先頭（executor を作る前）で名前を検査し、不正なら原典の文言で panic する。`new`、`with_failure_catcher`、`without_failure_catcher`、`with_extensions`、`with_setup_and_failure_catcher`、`with_dead_letter_trampoline` は、`new` か `with_setup` を呼ぶので、同じように拒む。`FraktorSpec` も `with_setup_and_failure_catcher` を通る。
+- `ActorSystem::close(&mut self) -> Result<(), TerminationWaitError>`（std だけ。`adaptor/termination_wait_error.rs` に置いた）。原典（`ActorSystem.scala:1137-1141`）どおり、`terminate()` の後に `whenTerminated` を待つ。待ちは `TerminationFuture::try_await_result` と同じもので、上限は原典の `pekko.coordinated-shutdown.close-actor-system-timeout` の既定値の 60 秒（`reference.conf:1309`）に固定した。時間切れの形は、panic する `await_result` ではなく、`Result` を返す `try_await_result` に合わせた。原典は `TimeoutException` を投げる。root guardian の失敗で終わった系も「終わった」ので `Ok` を返す（原典の `whenTerminated` はどちらでも完了する）。
+
+原典との差（報告して判断を仰ぐ点）：
+
+- `close()` の待ちの上限は設定で変えられない（fraktor は HOCON の設定体系を作らない）。値は原典の既定値と同じである。
+- `close()` は std の口で、no_std の kernel には無い。no_std には止まって待つ手段が無いためである。
+- 差の一覧（`docs/pekko-differences.md`）には載せていない。載せるかどうかと issue を立てるかは、Home が決める。
+
+試験：
+
+- `tests/actor_system_spec.rs` にケース 1・2・3・15 を足した。ケース 2 は `SplitMix64`（種は固定）で 1000 個の不正な名前を作る。ASCII の英数字、区切りの 2 文字、記号、空白、制御文字、ASCII の外の文字（アラビア数字の `١` を含む）を混ぜ、合う名前は数えずに捨てる。ケース 15 の原典の `ActorSystem()` は、名前が `default`（`ActorSystem.scala:262`）である。
+- ケース 9 は、原典どおり `close()` の後に登録する形に替えた。
+- `kernel/actor_system/actor_system_value_test.rs` に、5 つの生成の口が不正な名前を原典の文言の panic で拒むことを確かめる試験を足した。
+- 台帳の `tests_not_counted` に、足した 4 件を `deferred` で記録した。部分引き継ぎの規則で、ノードの数え方（`ported: 1`）は変えていない。
+
+既存の呼び出しへの影響（今の main `8edd2fe12` で調べ直した）：`crates/` の生成の呼び出しで、名前を直書きしたもの 447 件に、規則に合わない名前は 0 件だった。`*NAME` の定数、補助関数に渡す直書き、MBT の試行の名前（`individualTest` など）、`format!` で作る名前（`{name}Outside` など）も、どれも規則に合う。
+
+状態遷移との関係：名前の検査は系の状態を作る前に終わり、`close()` は既存の `terminate()` と終了の future の待ちを通るだけである。新しい状態や遷移は無いので、既存の `.qnt`（`system_termination.qnt` ほか）と MBT は変えていない。

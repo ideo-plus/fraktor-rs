@@ -14,7 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The blocking wait a `std` caller adds to a [`TerminationFuture`].
+//! The blocking wait a `std` caller adds to a [`TerminationFuture`], and the
+//! `close` of an [`ActorSystem`] that is built on it.
 
 use alloc::sync::Arc;
 use core::error::Error;
@@ -30,11 +31,18 @@ use std::task::Wake;
 use std::time::Instant;
 
 use crate::kernel::actor::Terminated;
-use crate::kernel::actor_system::{TerminationFailure, TerminationFuture};
+use crate::kernel::actor_system::{ActorSystem, TerminationFailure, TerminationFuture};
 
 #[cfg(test)]
 #[path = "termination_wait_error_test.rs"]
 mod tests;
+
+/// How long [`ActorSystem::close`] waits for the system to end.
+///
+/// The default of Pekko's `pekko.coordinated-shutdown.close-actor-system-timeout`
+/// (`actor/src/main/resources/reference.conf:1309`). The port has no
+/// configuration layer, so the value is fixed.
+const CLOSE_ACTOR_SYSTEM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The reason a blocking wait for a terminated system returned nothing.
 ///
@@ -159,5 +167,30 @@ impl TerminationFuture {
       }
       signal.wait(deadline.saturating_duration_since(now));
     }
+  }
+}
+
+impl ActorSystem {
+  /// Terminates the system and waits for it to end.
+  ///
+  /// Mirrors `ActorSystem.close` (`ActorSystem.scala:1137-1141`), the
+  /// `AutoCloseable` side of the system: `terminate()`, and then a wait of at
+  /// most `pekko.coordinated-shutdown.close-actor-system-timeout` (60 seconds
+  /// by default) for `whenTerminated`. Once it returns `Ok`, the future of
+  /// [`when_terminated`](ActorSystem::when_terminated) is complete. A system
+  /// that ended because its root guardian failed has ended too, so `close`
+  /// answers `Ok` for it, as the original's `whenTerminated` completes in
+  /// either case.
+  ///
+  /// The wait is the one of [`TerminationFuture::try_await_result`]: it drives
+  /// the system when a wait driver is registered for its shard. Dropping the
+  /// system only terminates it, as before.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TerminationWaitError::WaitTimedOut`] when the system has not
+  /// ended within the limit, where the original throws `TimeoutException`.
+  pub fn close(&mut self) -> Result<(), TerminationWaitError> {
+    self.terminate().try_await_result(CLOSE_ACTOR_SYSTEM_TIMEOUT).map(|_outcome| ())
   }
 }

@@ -40,6 +40,12 @@
 // start under a parent with many children independent of their number
 // (design docs/design/issue-753-top-level-actor-waves.md).
 //
+// Cases 1 to 3, "reject common invalid names" (lines 138-153), "reject all
+// invalid names" (lines 155-161) and "allow valid names" (lines 163-165), and
+// case 15, "close method terminates ActorSystem" (lines 339-343), were added
+// with the check of the system name and `close()` (#730, a child of #201).
+// Case 9 now closes its system with `close()`, as the original does.
+//
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
 //   way `FraktorSpec` builds its system (design 11.13.21, decision 5): a
@@ -74,6 +80,22 @@
 //   original. A failed wait also reports how long the waves took and how
 //   many `Terminator`s were created and stopped, which the original does not
 //   count.
+// - Cases 1 to 3: the original's `ActorSystem(name)` throws
+//   `IllegalArgumentException`; the port calls `ActorSystem::try_new`, which
+//   returns `InvalidActorSystemNameException` with the original's message.
+//   Case 2 is ScalaCheck's `forAll` over arbitrary strings; the port draws
+//   1000 names from `SplitMix64` with a fixed seed, mixing ASCII word
+//   characters, punctuation, whitespace, control characters and characters
+//   outside ASCII, and skips a valid name as the original's `whenever` does.
+// - Cases 9 and 15: `close()` returns `Err` when the wait of 60 seconds
+//   expires, where the original throws `TimeoutException`, so the port
+//   expects `Ok`.
+
+mod support {
+  mod split_mix64;
+
+  pub(super) use split_mix64::SplitMix64;
+}
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -84,13 +106,14 @@ use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
+use fraktor_actor::kernel::actor_system::{ActorSystem, InvalidActorSystemNameException, RejectedExecutionException};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor::kernel::timeout::Timeout;
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
+use support::SplitMix64;
 
 const SYSTEM_NAME: &str = "Stop";
 
@@ -259,7 +282,7 @@ fn completes_termination_after_termination_callbacks() {
 #[test]
 fn rejects_termination_callback_when_already_terminated() {
   let mut system = ActorSystem::new("TerminationCallbacksShutdown", Arc::new(ChannelBoundary::new()));
-  system.terminate();
+  system.close().expect("close ends the system");
 
   let ran = Arc::new(AtomicBool::new(false));
   let flag = Arc::clone(&ran);
@@ -448,4 +471,115 @@ fn reliably_creates_waves_of_actors() {
     .collect();
   assert!(answers.iter().all(|answer| *answer == "done"), "every wave must answer done: {answers:?}");
   kit.system_mut().terminate();
+}
+
+/// The tail of the message Pekko throws for an invalid system name
+/// (`ActorSystem.scala:837-840`).
+const INVALID_NAME_TAIL: &str = "], must contain only word characters (i.e. [a-zA-Z0-9] plus non-leading '-' or '_')";
+
+/// The number of generated invalid names, more than ScalaCheck's default
+/// of 100 successful tries.
+const GENERATED_NAMES: usize = 1_000;
+
+/// Whether `name` matches the original's `^[a-zA-Z0-9][a-zA-Z0-9-_]*$`. The
+/// Java character classes are ASCII only.
+fn is_valid_system_name(name: &str) -> bool {
+  let mut chars = name.chars();
+  match chars.next() {
+    | Some(first) if first.is_ascii_alphanumeric() => chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+    | _ => false,
+  }
+}
+
+fn assert_name_rejected(name: &str) {
+  match ActorSystem::try_new(name, Arc::new(ChannelBoundary::new())) {
+    | Ok(mut system) => {
+      system.terminate();
+      panic!("the invalid name {name:?} was accepted");
+    },
+    | Err(error) => {
+      let _: &InvalidActorSystemNameException = &error;
+      assert_eq!(error.name(), name);
+      assert_eq!(error.to_string(), format!("invalid ActorSystem name [{name}{INVALID_NAME_TAIL}"));
+    },
+  }
+}
+
+/// A string of up to 16 characters drawn from ASCII letters and digits, the
+/// two separators, ASCII punctuation, whitespace, control characters and
+/// characters outside ASCII, as ScalaCheck's arbitrary strings mix them.
+fn arbitrary_name(random: &mut SplitMix64) -> String {
+  const POOLS: [&str; 6] = [
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "-_",
+    "!\"#$%&'()*+,./:;<=>?@[\\]^`{|}~",
+    " \t\n\r",
+    "\u{0}\u{1}\u{1b}\u{7f}",
+    "äßéñ漢字ŁΩ€😀١",
+  ];
+  let length = random.below(17) as usize;
+  (0..length)
+    .map(|_| {
+      let pool: Vec<char> = POOLS[random.below(POOLS.len() as u64) as usize].chars().collect();
+      pool[random.below(pool.len() as u64) as usize]
+    })
+    .collect()
+}
+
+// Original: "reject common invalid names" (ActorSystemSpec.scala:138-153)
+#[test]
+fn rejects_common_invalid_names() {
+  for name in [
+    "-hallowelt",
+    "_hallowelt",
+    "hallo welt",
+    "hallo*welt",
+    "hallo@welt",
+    "hallo#welt",
+    "hallo$welt",
+    "hallo%welt",
+    "hallo/welt",
+  ] {
+    assert_name_rejected(name);
+  }
+}
+
+// Original: "reject all invalid names" (ActorSystemSpec.scala:155-161)
+//
+// ScalaCheck's `forAll` over arbitrary strings with `whenever`: a generated
+// name that is valid is not a case and is skipped. The seed is fixed so a
+// failure names the input that broke it.
+#[test]
+fn rejects_all_invalid_names() {
+  let mut random = SplitMix64::new(0x2010_0155);
+  let mut checked = 0;
+  while checked < GENERATED_NAMES {
+    let name = arbitrary_name(&mut random);
+    if is_valid_system_name(&name) {
+      continue;
+    }
+    assert_name_rejected(&name);
+    checked += 1;
+  }
+}
+
+// Original: "allow valid names" (ActorSystemSpec.scala:163-165)
+#[test]
+fn allows_valid_names() {
+  let mut system = ActorSystem::try_new(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_",
+    Arc::new(ChannelBoundary::new()),
+  )
+  .expect("a name of word characters is valid");
+  system.close().expect("the system ends");
+}
+
+// Original: "close method terminates ActorSystem" (ActorSystemSpec.scala:339-343)
+//
+// The original's `ActorSystem()` is named `default` (`ActorSystem.scala:262`).
+#[test]
+fn close_method_terminates_actor_system() {
+  let mut system = ActorSystem::new("default", Arc::new(ChannelBoundary::new()));
+  system.close().expect("close ends the system");
+  assert!(system.when_terminated().is_completed());
 }

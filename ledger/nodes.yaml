@@ -1201,6 +1201,18 @@ nodes:
     - test: reliably_creates_waves_of_actors
       kind: deferred
       reason: "原典291–296行（#729、#753）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-753-top-level-actor-waves.md`。"
+    - test: rejects_common_invalid_names
+      kind: deferred
+      reason: "原典138–153行（#730、#201 の子 B）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-201-actor-system-spec.md`。"
+    - test: rejects_all_invalid_names
+      kind: deferred
+      reason: "原典155–161行（#730、#201 の子 B）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-201-actor-system-spec.md`。"
+    - test: allows_valid_names
+      kind: deferred
+      reason: "原典163–165行（#730、#201 の子 B）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-201-actor-system-spec.md`。"
+    - test: close_method_terminates_actor_system
+      kind: deferred
+      reason: "原典339–343行（#730、#201 の子 B）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-201-actor-system-spec.md`。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest

@@ -209,6 +209,45 @@ fn starts_running_with_the_given_name() {
   assert!(!system.is_terminated());
 }
 
+/// The message Pekko's `ActorSystemImpl` throws for the name `hallo welt`
+/// (`ActorSystem.scala:837-840`).
+const HALLO_WELT_REFUSED: &str =
+  "invalid ActorSystem name [hallo welt], must contain only word characters (i.e. [a-zA-Z0-9] plus non-leading '-' or '_')";
+
+/// Every constructor that takes a name refuses an invalid one with the
+/// original's message, as `ActorSystem(name)` throws whichever overload
+/// is called (#730).
+#[test]
+fn every_constructor_refuses_an_invalid_name_with_the_original_message() {
+  let constructors: [(&str, fn(&str) -> ActorSystem); 5] = [
+    ("new", system),
+    ("with_setup", |name| ActorSystem::with_setup(name, Arc::new(QueueBoundary::new()), ActorSystemSetup::empty())),
+    ("with_failure_catcher", |name| {
+      ActorSystem::with_failure_catcher(name, Arc::new(QueueBoundary::new()), Arc::new(crate::adaptor::UnwindCatcher))
+    }),
+    ("with_setup_and_failure_catcher", |name| {
+      ActorSystem::with_setup_and_failure_catcher(
+        name,
+        Arc::new(QueueBoundary::new()),
+        ActorSystemSetup::empty(),
+        Arc::new(crate::adaptor::UnwindCatcher),
+      )
+    }),
+    ("with_dead_letter_trampoline", |name| {
+      ActorSystem::with_dead_letter_trampoline(
+        name,
+        Arc::new(QueueBoundary::new()),
+        Arc::new(crate::adaptor::SenderThreadTrampoline::new()),
+      )
+    }),
+  ];
+  for (entry, construct) in constructors {
+    let refused = std::panic::catch_unwind(|| construct("hallo welt")).expect_err(entry);
+    let message = refused.downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+    assert_eq!(message, HALLO_WELT_REFUSED, "{entry}");
+  }
+}
+
 #[derive(Debug, PartialEq)]
 struct NamedSetup(&'static str);
 
