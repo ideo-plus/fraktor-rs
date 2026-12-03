@@ -1,0 +1,82 @@
+name: Main PR base change
+run-name: >-
+  ${{ github.event.changes.base
+    && format('Main PR base change #{0} base={1} head={2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.head.sha)
+    || format('Main PR text edit #{0}, no CI', github.event.pull_request.number) }}
+
+# A PR retargeted to main runs CI on its new test merge here (#785). This is
+# a separate workflow so that the check suite a title or body edit leaves on
+# the head does not hide Main PR CI's Fraktor CI Gate: GitHub reads that
+# check from the newest suite of each workflow, and every job here is
+# skipped on a text edit.
+#
+# The result goes to the head as a commit status named Fraktor CI Gate. The
+# required check then needs both the check run from Main PR CI and this
+# status to pass, so a success on the old base cannot satisfy it. A status,
+# unlike a check run, is not hidden by the suites that later text edits leave.
+on:
+  pull_request:
+    branches: [main]
+    types: [edited]
+
+# A newer base change cancels the run for the older one. Text edits get a
+# group of their own, so they never cancel a base change.
+concurrency:
+  group: ${{ github.event.changes.base && format('main-pr-base-change-{0}', github.event.pull_request.number) || format('text-edit-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  pending:
+    name: Mark Fraktor CI Gate pending
+    if: ${{ github.event.changes.base }}
+    permissions:
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post pending status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state=pending -f context='Fraktor CI Gate' \
+            -f description='CI on the new base is running' -f target_url="$RUN_URL"
+
+  ci:
+    name: Run CI on new base
+    if: ${{ github.event.changes.base }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  report:
+    name: Report Fraktor CI Gate
+    needs: [pending, ci]
+    if: ${{ !cancelled() && github.event.changes.base }}
+    permissions:
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post CI result status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CI_RESULT: ${{ needs.ci.result }}
+          CHECK_RESULT: ${{ needs.ci.outputs.check-result }}
+        run: |
+          if [[ "$CI_RESULT" == success && "$CHECK_RESULT" == success ]]; then
+            state=success description='CI on the new base passed'
+          else
+            state=failure
+            description="CI on the new base returned workflow=${CI_RESULT:-<missing>}, check=${CHECK_RESULT:-<missing>}"
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$state" -f context='Fraktor CI Gate' \
+            -f description="$description" -f target_url="$RUN_URL"
+          [[ "$state" == success ]]
