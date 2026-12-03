@@ -46,6 +46,12 @@
 // with the check of the system name and `close()` (#730, a child of #201).
 // Case 9 now closes its system with `close()`, as the original does.
 //
+// Cases 4 and 5 (#731, a child of #201), "log dead letters" (lines 167-189)
+// and "log dead letters sent without sender reference" (lines 191-213), were
+// added with the dead letter warning of the original's `TestEventListener`
+// (`TestEventListener.scala:572-580`), which the test kit's
+// `EventSinkRegistry` raises for each dead letter the system hands it.
+//
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
 //   way `FraktorSpec` builds its system (design 11.13.21, decision 5): a
@@ -90,6 +96,13 @@
 // - Cases 9 and 15: `close()` returns `Err` when the wait of 60 seconds
 //   expires, where the original throws `TimeoutException`, so the port
 //   expects `Ok`.
+// - Cases 4 and 5: the original's patterns are regular expressions; the port
+//   knows the exact display of both handles and matches the start or the
+//   whole of the text instead, which checks more than the pattern does. The
+//   original builds its own system with `pekko.loglevel=INFO` and the test
+//   configuration; the port builds a `FraktorSpec`, whose system logs dead
+//   letters at that level. `probe.expectTerminated(a)` is a `Terminated`
+//   that names `a`.
 
 mod support {
   mod split_mix64;
@@ -112,6 +125,7 @@ use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
 use fraktor_actor::kernel::timeout::Timeout;
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
+use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
 use support::SplitMix64;
 
@@ -226,6 +240,67 @@ fn shuts_down_when_user_escalates() {
     "the system did not end after /user escalated"
   );
   assert_eq!(stopped.load(Ordering::SeqCst), 1, "the top-level actor did not run post_stop once");
+}
+
+/// Starts a `Terminator` and waits until "run" has stopped it, as both dead
+/// letter cases do before they send to it (ActorSystemSpec.scala:172-176,
+/// :196-200).
+fn stopped_terminator(spec: &mut FraktorSpec, probe: &mut TestProbe) -> ActorRef {
+  let stopped = Arc::new(AtomicUsize::new(0));
+  let a = spec.system_mut().actor_of(Props::new(move || Terminator { stopped: Arc::clone(&stopped) }));
+  probe.watch(&a);
+  a.tell("run", probe.ref_handle());
+  let terminated: Terminated = probe.expect_msg_type();
+  assert_eq!(terminated.target(), &a);
+  a
+}
+
+// Original: "log dead letters" (ActorSystemSpec.scala:167-189)
+//
+// The INFO line comes from the system's dead letter listener; the WARNING
+// from the test kit's `TestEventListener` port, which names the sender.
+#[test]
+fn logs_dead_letters() {
+  let mut spec = FraktorSpec::new("LogDeadLetters");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let a = stopped_terminator(&mut spec, &mut probe);
+
+  let probe_ref = probe.ref_handle();
+  let info = EventFilter::info()
+    .start(&format!("Message [{}] from {probe_ref} to {a} was not delivered.", core::any::type_name::<&str>()))
+    .with_occurrences(1);
+  let warning = EventFilter::warning().start(&format!("received dead letter from {probe_ref}")).with_occurrences(1);
+  spec.intercept(&info, |spec| {
+    spec.intercept(&warning, |_| {
+      a.tell("boom", probe_ref.clone());
+    });
+  });
+  spec.terminate();
+}
+
+// Original: "log dead letters sent without sender reference" (ActorSystemSpec.scala:191-213)
+//
+// `ActorRef.noSender` becomes the system's dead letters handle in the
+// original's dead letter, and the port sends with that handle. Neither line
+// names it as the sender, and the warning prints the message as
+// `String.toString` does, without quotes.
+#[test]
+fn logs_dead_letters_sent_without_sender_reference() {
+  let mut spec = FraktorSpec::new("LogDeadLetters");
+  let mut probe = TestProbe::new(spec.system_mut());
+  let a = stopped_terminator(&mut spec, &mut probe);
+
+  let no_sender = spec.system().dead_letters();
+  let info = EventFilter::info()
+    .start(&format!("Message [{}] to {a} was not delivered.", core::any::type_name::<&str>()))
+    .with_occurrences(1);
+  let warning = EventFilter::warning().with_message("received dead letter: boom").with_occurrences(1);
+  spec.intercept(&info, |spec| {
+    spec.intercept(&warning, |_| {
+      a.tell("boom", no_sender.clone());
+    });
+  });
+  spec.terminate();
 }
 
 // Original: "run termination callbacks in order" (ActorSystemSpec.scala:215-235, R1/P1)

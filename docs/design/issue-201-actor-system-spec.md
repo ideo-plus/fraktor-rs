@@ -41,7 +41,7 @@
 |:---|:---|
 | 系の名前の検査 | 無い。`ActorSystem::new` ほか生成の口はどれも `Self` を返し、名前を検査しない。`crates/` の試験に書かれた系の名前の文字列は、どれも原典の正規表現 `^[a-zA-Z0-9][a-zA-Z0-9-_]*$` を満たしている（`format!` で作る名前は確かめていない） |
 | 系の起動時の dead letter のリスナー | ある。`ActorSystem::with_setup` が起動時に始める（#431、#472）。文言は `Message [<型名>] from <送り手> to <宛先> was not delivered. ...`（`kernel/event/dead_letter_listener.rs:180`） |
-| testkit の dead letter の警告（`TestEventListener` の `received dead letter ...`） | 無い。`crates/` に `received dead letter` は 0 件 |
+| testkit の dead letter の警告（`TestEventListener` の `received dead letter ...`） | 無い。`crates/` に `received dead letter` は 0 件（#731 で足した。§13） |
 | `EventFilter` の正規表現 `pattern` | 無い。代わりに `with_message`（全文）、`start`（前方一致）、`contains`（部分一致）がある（`fraktor-testkit/src/event_filter/event_filter_value.rs:25-45`、`:236-245`） |
 | `&str` のメッセージの文字列化 | `Message` の `Debug` は `&str` を引用符つき（`"boom"`）で書く（`kernel/message/message_value.rs:237-245`）。原典の `boom` とは違う |
 | `ActorRef` の表示 | `Actor[<path>#<uid>]`（`kernel/actor_ref/actor_ref_value.rs:598-606`）。TestProbe の ref は `function_ref` で、パスは `<root>/system/testProbe...` |
@@ -327,3 +327,57 @@ PR #741 の CI（debug ビルド、単一スレッド）で、ケース 11 を�
 既存の呼び出しへの影響（今の main `2e1786860` で調べ直した）：`crates/` の生成の呼び出しで、名前を直書きしたもの 449 件に、規則に合わない名前は 0 件だった。`*NAME` の定数、補助関数に渡す直書き、MBT の試行の名前（`individualTest` など）、`format!` で作る名前（`{name}Outside` など）も、どれも規則に合う。
 
 状態遷移との関係：名前の検査は系の状態を作る前に終わり、`close()` は既存の `terminate()` と終了の future の待ちを通るだけである。新しい状態や遷移は無いので、既存の `.qnt`（`system_termination.qnt` ほか）と MBT は変えていない。
+
+## 13. 子 C（#731）の実装：dead letter の警告
+
+原典の `TestEventListener` が dead letter を見て出す警告（`TestEventListener.scala:572-580`）を、testkit の `EventSinkRegistry` に足した。ケース 4・5 は `crates/fraktor-actor/tests/actor_system_spec.rs` に移した。どちらも未コンパイルで、試験は CI で確かめる（ビルドの停止中）。
+
+### 警告を registry に届ける口
+
+原典の `TestEventListener` は、ロガーのアクターとして event stream の `DeadLetter` を購読する。同じ形として、`FraktorSpec` が系を作るときに `function_ref` を `DeadLetter` に購読させる案を読んだ。採らなかった理由は次の 2 つである。
+
+- `EventStream::subscribe` は、unsubscriber が動いていれば登録のメッセージを unsubscriber の宛先に投函する（`event_stream.rs:183-194`、`:509-532`）。`FraktorSpec` で作る系すべてで、作った直後にキューが 1 件増える
+- `function_ref` は `/system` の子として木に入る（`executor_value.rs:2210-2225`）。`/system` の子を数えたり並べたりする試験に影響しうる
+
+どちらも、`FraktorSpec` を使う既存の試験すべての手順を変えうる。ビルドの停止中は全試験で確かめられないので、カーネルから port に渡す形にした。
+
+- `EventSink` に既定で何もしない `publish_dead_letter(&DeadLetter)` を足した。`DeadLettersShared` が `DeadLetter` を event stream に出すとき、同じジョブ（同じ trampoline）の中で、stream の直後に sink に渡す。カーネルが `DeadLetter` を出す経路は `DeadLettersShared` の 6 か所だけなので、カーネルの出す dead letter は stream と sink の両方に届く。`Terminate` は原典どおり渡さない（`:573`）
+- `ActorSystem::set_event_sink` は、executor の sink に加えて `DeadLettersShared` にも同じ sink を入れる
+- 既定の実装は何もしないので、`EventSinkRegistry` 以外の sink（各試験の `RecordingSink` など）は変わらない
+
+警告の文言と、フィルタとの突き合わせは testkit が持つ（`event_sink_registry.rs`）。カーネルが持つのは、渡す口だけである。
+
+### 警告の作り方
+
+原典どおり 2 段で突き合わせる。
+
+1. 文面がメッセージそのものの `Warning(<宛先のパス>, <class>, <msg>)` をフィルタに当てる。どれかに当たれば、そこで数えて終わる
+2. 当たらなければ、`<前置き>: <msg>` の `Warning` を当てる。前置きは、システムメッセージなら `received dead system message`、送り手が dead letters なら `received dead letter`、それ以外は `received dead letter from <送り手>` である
+
+`<msg>` は `Message::display_text()`（原典の `toString` にあたる。`&str` と `String` は引用符なし）で書く（§12 の Q4）。送り手の表示は `ActorRef` の `Display`（`Actor[<パス>#<uid>]`）で、原典の `ActorRef.toString` と同じ形である。原典はどのフィルタにも当たらない警告を出力する。registry はイベントを出力しないので捨てる。
+
+testkit から見えるように、カーネルの公開面を 2 つ足した。
+
+- `DeadLetter::carries_system_message()`：原典の `msg.isInstanceOf[SystemMessage]`。`SystemMessage` はカーネルの外に見えないので、ここで答える
+- `ActorRef::is_dead_letters()` を `pub(crate)` から `pub` にした：原典の `snd eq context.system.deadLetters`
+
+### 原典との差（Home へ報告する）
+
+- 送り手の判定：原典は自分の系の `deadLetters` と比べる。port の `is_dead_letters()` は、ほかの系の dead letters の handle でも真になる。1 つの系の中では違いは出ない
+- 利用者が出した `DeadLetter`：原典の購読者は、試験のコードが `eventStream.publish` で直に出した `DeadLetter` にも警告を出す。port の sink に渡るのはカーネルが出したものだけである。今の試験に `received dead ...` を数えるフィルタは無いので、数は変わらない
+- システムメッセージの `<msg>`：原典は case class の `toString`（例：`Create(None)`）で書く。port のシステムメッセージは `display_text` に自分の文字列を持たないので、型の名前（`fraktor_actor::kernel::dispatch::system_message::SystemMessage`）になる。ケース 4・5 はシステムメッセージを使わない
+
+`docs/pekko-differences.md` の決まり（新しいずれは issue を立てて一覧に足してから）に従い、この 3 件は起票と一覧への記載を Home に頼む。
+
+### 警告の数を確かめる既存の試験
+
+`crates/` の `EventFilter::warning()` で数を確かめる試験を、すべて読んだ。
+
+- 文面が `unhandled message from ...` のもの（`local_actor_ref_provider_spec.rs:103`、`actor_configuration_verification_property_test.rs:143`）と、FSM の `unhandled event ...` のもの（`fsm_timing_spec.rs:518-526`）：1 段目の文面はメッセージそのもの（`hello` など）、2 段目は `received dead ...` で始まるので、どちらにも当たらない
+- 文面の無いもの（`unhandled_notification_spec.rs:425`、`event_filter_occurrences_test.rs:118-152`）：本体は生きている `Props::empty()` のアクターへ送り、unhandled になる。dead letter は出ない
+- `actor_timeout_spec.rs:72` の文面の無いフィルタは数を確かめない
+- registry の数を直接読む試験（`actor_ref_spec.rs:645`、`supervisor_tree_spec.rs:127`、`ticket669_spec.rs:155`）は error のフィルタなので、警告は当たらない
+
+### Quint と MBT
+
+`crates/*/specs/` に、`EventSinkRegistry` や `DeadLettersShared` から sink に渡す流れを表す `.qnt` は無い。`dead_letter_listener.qnt` はリスナーの数え方と停止、`event_stream_unsubscriber.qnt` と `unsubscriber_delivery_order.qnt` は unsubscriber を表す。今回の変更は、リスナーにも unsubscriber にも触れない（購読を足す案を採らなかったのは、このためでもある）。状態遷移は足していないので、MBT の対応は変わらない。

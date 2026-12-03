@@ -235,8 +235,11 @@ impl ActorRef {
   ///
   /// Mirrors `isInstanceOf[DeadLetterActorRef]` in Pekko's
   /// `DeadLetterListener.isReal`: a dead letter reference of any system is
-  /// not a real sender or recipient, not just the listener's own.
-  pub(crate) fn is_dead_letters(&self) -> bool {
+  /// not a real sender or recipient, not just the listener's own. The
+  /// test kit's dead letter warning asks it too, for the
+  /// `snd eq context.system.deadLetters` test of Pekko's
+  /// `TestEventListener`.
+  pub fn is_dead_letters(&self) -> bool {
     self.kind == ActorRefKind::DeadLetters
   }
 

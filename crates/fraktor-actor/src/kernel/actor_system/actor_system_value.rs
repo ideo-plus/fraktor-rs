@@ -333,7 +333,12 @@ impl ActorSystem {
   /// actor reports through `ActorContext::unhandled`, in the place of Pekko's
   /// `TestEventListener`; the event stream gets the `UnhandledMessage` either
   /// way. A sink outside tests therefore sees one warning per unhandled
-  /// message. A system created without a sink drops the events.
+  /// message. The sink is also handed every `DeadLetter` the event stream
+  /// gets ([`EventSink::publish_dead_letter`]), so the test kit can warn
+  /// about it as `TestEventListener` does. A system created without a sink
+  /// drops the events.
+  ///
+  /// [`EventSink::publish_dead_letter`]: crate::kernel::actor::Logging::EventSink::publish_dead_letter
   pub fn set_event_sink(&self, sink: Arc<dyn crate::kernel::actor::Logging::EventSink>) {
     Executor::lend(&self.executor, |executor| executor.set_event_sink(sink));
   }

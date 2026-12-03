@@ -19,6 +19,7 @@
 use core::any::Any;
 
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 
 /// The event that reports a message which was not delivered.
@@ -62,5 +63,15 @@ impl DeadLetter {
   /// Returns the actor the message was addressed to.
   pub fn recipient(&self) -> &ActorRef {
     &self.recipient
+  }
+
+  /// Returns whether the message that was not delivered is a system message.
+  ///
+  /// Mirrors the `msg.isInstanceOf[SystemMessage]` test of Pekko's
+  /// `TestEventListener` (`TestEventListener.scala:576`), which warns about
+  /// such a dead letter as a dead system message. The port's system
+  /// messages are internal to the kernel, so a sink outside it asks here.
+  pub fn carries_system_message(&self) -> bool {
+    self.message.is::<SystemMessage>()
   }
 }

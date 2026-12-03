@@ -16,6 +16,7 @@
 
 //! The port that an executor publishes log events to.
 
+use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::Logging::LogEvent;
 use crate::kernel::sync::Arc;
 
@@ -30,6 +31,18 @@ use crate::kernel::sync::Arc;
 pub trait EventSink: Send + Sync {
   /// Publishes `event`.
   fn publish(&self, event: &dyn LogEvent);
+
+  /// Receives a dead letter the system has published to its event stream.
+  ///
+  /// Mirrors the `DeadLetter` case of
+  /// `org.apache.pekko.testkit.TestEventListener` (`TestEventListener.scala:572-580`),
+  /// the test logger that subscribes to dead letters and warns about each
+  /// one. The kernel hands the dead letter to the port instead of adding a
+  /// subscriber to every system, which would add a `/system` child and a
+  /// registration with the unsubscriber to each of them. It never hands
+  /// over a `Terminate`, which the listener skips. The default ignores the
+  /// dead letter.
+  fn publish_dead_letter(&self, _dead_letter: &DeadLetter) {}
 
   /// Returns the sink as a shared `Any`, so its owner can recover the concrete
   /// type with `Arc::downcast`.
