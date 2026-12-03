@@ -49,7 +49,7 @@
 // Cases 4 and 5 (#731, a child of #201), "log dead letters" (lines 167-189)
 // and "log dead letters sent without sender reference" (lines 191-213), were
 // added with the dead letter warning of the original's `TestEventListener`
-// (`TestEventListener.scala:572-580`), which the test kit's
+// (`TestEventListener.scala:570-580`), which the test kit's
 // `EventSinkRegistry` raises for each dead letter the system hands it.
 //
 // Differences from the original:

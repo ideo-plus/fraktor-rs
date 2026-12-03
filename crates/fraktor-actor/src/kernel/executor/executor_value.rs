@@ -2244,6 +2244,7 @@ impl SharedTables {
   }
 
   pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
+    #[cfg(feature = "test-support")]
     self.dead_letters_shared.set_event_sink(sink.clone());
     *self.event_sink.lock() = Some(sink);
   }

@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::vec::Vec;
 
+use fraktor_actor::kernel::actor::test_support::DeadLetterKind;
 use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor::Logging::EventSink;
 use fraktor_actor::kernel::actor::Logging::LogEvent;
@@ -46,10 +47,9 @@ const DEAD_LETTER_LOG_CLASS: i32 = 3;
 /// recently armed matching filter consumes the event and counts it once.
 ///
 /// It also mirrors the listener's `DeadLetter` case
-/// (`TestEventListener.scala:572-580`): the system hands the registry each
-/// dead letter it publishes, and the registry raises the warning the
-/// listener raises for it. See
-/// [`publish_dead_letter`](EventSink::publish_dead_letter).
+/// (`TestEventListener.scala:570-580`): the system hands the registry each
+/// dead letter it publishes, with the kind the kernel has classified it
+/// as, and the registry raises the warning the listener raises for it.
 ///
 /// A spec hands an `Arc` of this to its system; a test arms filters on it for
 /// the duration of `intercept` or `filter_events` and reads the counts
@@ -159,34 +159,32 @@ impl EventSink for EventSinkRegistry {
   ///
   /// As the original does, the registry first offers a warning whose text
   /// is the message itself; only when no filter matches it does it offer
-  /// the warning that names the dead letter: `received dead system
-  /// message: <msg>` for a system message, `received dead letter: <msg>`
-  /// when the sender is a dead letters handle, and `received dead letter
-  /// from <sender>: <msg>` otherwise. `<msg>` is the message's
+  /// the warning that names the dead letter by its `kind`, which the
+  /// kernel has classified: `received dead system message: <msg>` for a
+  /// system message, `received dead letter: <msg>` when the sender is a
+  /// dead letters handle, and `received dead letter from <sender>: <msg>`
+  /// otherwise. `<msg>` is the message's
   /// [`display_text`](fraktor_actor::kernel::message::Message::display_text),
   /// the port's `toString`, so a string is written without quotes. The
   /// original prints a warning that no filter matched; the registry,
   /// which prints no event, drops it.
   ///
-  /// Differences from the original: the sender test is
-  /// [`is_dead_letters`](fraktor_actor::kernel::actor_ref::ActorRef::is_dead_letters),
-  /// which also holds for the dead letters handle of another system,
-  /// where the original compares with its own system's `deadLetters`.
-  /// A system message is written as the kernel's type name, because the
-  /// port's system messages have no text of their own.
-  fn publish_dead_letter(&self, dead_letter: &DeadLetter) {
+  /// Differences from the original (`docs/pekko-differences.md`): the
+  /// kernel's sender test also holds for the dead letters handle of
+  /// another system, where the original compares with its own system's
+  /// `deadLetters`. A system message is written as the kernel's type
+  /// name, because the port's system messages have no text of their own.
+  fn publish_dead_letter(&self, dead_letter: &DeadLetter, kind: DeadLetterKind) {
     let source = dead_letter.recipient().path().to_string();
     let text = dead_letter.message().display_text();
     let mut state = self.lock();
     if state.filter(&Warning::new(source.clone(), DEAD_LETTER_LOG_CLASS, &text)) {
       return;
     }
-    let prefix = if dead_letter.carries_system_message() {
-      String::from("received dead system message")
-    } else if dead_letter.sender().is_dead_letters() {
-      String::from("received dead letter")
-    } else {
-      format!("received dead letter from {}", dead_letter.sender())
+    let prefix = match kind {
+      | DeadLetterKind::SystemMessage => String::from("received dead system message"),
+      | DeadLetterKind::WithoutSender => String::from("received dead letter"),
+      | DeadLetterKind::WithSender => format!("received dead letter from {}", dead_letter.sender()),
     };
     state.filter(&Warning::new(source, DEAD_LETTER_LOG_CLASS, &format!("{prefix}: {text}")));
   }

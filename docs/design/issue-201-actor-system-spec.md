@@ -330,44 +330,72 @@ PR #741 の CI（debug ビルド、単一スレッド）で、ケース 11 を�
 
 ## 13. 子 C（#731）の実装：dead letter の警告
 
-原典の `TestEventListener` が dead letter を見て出す警告（`TestEventListener.scala:572-580`）を、testkit の `EventSinkRegistry` に足した。ケース 4・5 は `crates/fraktor-actor/tests/actor_system_spec.rs` に移した。どちらも未コンパイルで、試験は CI で確かめる（ビルドの停止中）。
+原典の `TestEventListener` が dead letter を見て出す警告（`TestEventListener.scala:570-580`）を、testkit の `EventSinkRegistry` に足した。ケース 4・5 は `crates/fraktor-actor/tests/actor_system_spec.rs` に移した。どちらも未コンパイルで、試験は CI で確かめる（ビルドの停止中）。
+
+カーネルとの接続の形は、副元帥の裁定（案 A）に従う。分類はカーネルの中に置き、crate をまたぐ口は既存の `test-support` の feature の下だけに置く。
 
 ### 警告を registry に届ける口
 
-原典の `TestEventListener` は、ロガーのアクターとして event stream の `DeadLetter` を購読する。同じ形として、`FraktorSpec` が系を作るときに `function_ref` を `DeadLetter` に購読させる案を読んだ。採らなかった理由は次の 2 つである。
+原典の `TestEventListener` は、ロガーのアクターとして event stream の `DeadLetter` を購読する（`:564-565`）。同じ形として、`FraktorSpec` が系を作るときに `function_ref` を `DeadLetter` に購読させる案を読んだ。採らなかった理由は次の 2 つである。
 
 - `EventStream::subscribe` は、unsubscriber が動いていれば登録のメッセージを unsubscriber の宛先に投函する（`event_stream.rs:183-194`、`:509-532`）。`FraktorSpec` で作る系すべてで、作った直後にキューが 1 件増える
 - `function_ref` は `/system` の子として木に入る（`executor_value.rs:2210-2225`）。`/system` の子を数えたり並べたりする試験に影響しうる
 
 どちらも、`FraktorSpec` を使う既存の試験すべての手順を変えうる。ビルドの停止中は全試験で確かめられないので、カーネルから port に渡す形にした。
 
-- `EventSink` に既定で何もしない `publish_dead_letter(&DeadLetter)` を足した。`DeadLettersShared` が `DeadLetter` を event stream に出すとき、同じジョブ（同じ trampoline）の中で、stream の直後に sink に渡す。カーネルが `DeadLetter` を出す経路は `DeadLettersShared` の 6 か所だけなので、カーネルの出す dead letter は stream と sink の両方に届く。`Terminate` は原典どおり渡さない（`:573`）
-- `ActorSystem::set_event_sink` は、executor の sink に加えて `DeadLettersShared` にも同じ sink を入れる
-- 既定の実装は何もしないので、`EventSinkRegistry` 以外の sink（各試験の `RecordingSink` など）は変わらない
+- `EventSink` に `publish_dead_letter(&DeadLetter, DeadLetterKind)` を足した。既定の実装は何もしない。`#[cfg(feature = "test-support")]` と `#[doc(hidden)]` の下にあり、feature なしでは存在しない
+- `DeadLettersShared` が `DeadLetter` を event stream に出すとき、同じジョブ（同じ trampoline）の中で、stream の直後に sink に渡す。カーネルが `DeadLetter` を出す経路は `DeadLettersShared` の 6 か所だけなので、カーネルの出す dead letter は stream と sink の両方に届く。`Terminate` は原典どおり渡さない（`:571`）
+- `ActorSystem::set_event_sink` は、executor の sink に加えて `DeadLettersShared` にも同じ sink を入れる。この 1 行と、`DeadLettersShared` の sink の欄・入れる関数・渡す分岐は、どれも `test-support` の下にある
 
-警告の文言と、フィルタとの突き合わせは testkit が持つ（`event_sink_registry.rs`）。カーネルが持つのは、渡す口だけである。
+警告の文言と、フィルタとの突き合わせは testkit が持つ（`event_sink_registry.rs`）。カーネルが持つのは、分類と渡す口だけである。
+
+### 分類はカーネルの中に置く
+
+原典は、system message かどうか（`:575`）と、送り手が自分の系の `deadLetters` かどうか（`:576`）で前置きを選ぶ。どちらもカーネルの中の事実なので、カーネルが分類して、結果だけを渡す。
+
+- `DeadLetterKind`（`kernel/actor/test_support/dead_letter_kind.rs`）：`SystemMessage`・`WithoutSender`・`WithSender` の 3 つ。`DeadLetterKind::of(&DeadLetter)` は `pub(crate)` で、system message を先に見る（原典と同じ順）
+- `DeadLetter::carries_system_message()`：`pub(crate)`。`DeadLetterKind::of` だけが使うので、`test-support` の下に置いた（feature なしでは使われず、clippy の `dead_code` に当たるため）
+- `ActorRef::is_dead_letters()`：`pub(crate)` のまま（前のコミットで `pub` にしたのを戻した）
+
+testkit は `DeadLetterKind` を `match` して前置きを選ぶ。カーネルの判定そのものは testkit から見えない。
+
+### feature なしの公開面と、既存の EventSink の実装
+
+`pub_api_diff` はビルドの停止中は流せないので、`git diff` で `crates/fraktor-actor/src` の `pub` の増減を読んだ。
+
+- feature なしの公開面は変わらない。`actor_ref_value.rs` と `actor_system_value.rs` は、このブランチの元（`2e1786860`）と差分が無い。足した `pub` は `DeadLetterKind` と、その `pub use` の 2 つだけで、どちらも `#[cfg(feature = "test-support")] #[doc(hidden)] pub mod test_support` の中にある。`EventSink::publish_dead_letter` も `test-support` と `#[doc(hidden)]` の下にある
+- feature なしの dead letter の経路は、元のコードと同じである。`DeadLettersShared::publish` は元のまま。feature なしの `publish_dead_letter` は `publish` を呼ぶだけである
+- 既存の `EventSink` の実装（`crates/` に `EventSinkRegistry` のほか 23 個。どれも試験の中の `RecordingSink`・`ErrorSink` など）は変えなくてよい。feature なしでは trait が元と同じで、feature ありでも足したのは既定の実装を持つメソッドだけである
+
+`DeadLettersShared` は sink を強い参照で持つ。sink はもともと executor の欄（`SharedTables::event_sink`）も強い参照で持っているので、所有の向きは変わらない。dead letters の handle の clone が系より長く残ると、sink もそれだけ長く残る。`crates/` の sink（`EventSinkRegistry` と試験の 23 個）は、どれも `ActorRef`・`ActorSystem`・`Weak` を持たないので、循環にはならない。sink や系の `strong_count` を確かめる試験も無い。AGENTS.md の Arc の行が求めるリーク検証と Drop 再入の試験は足していない。
+
+feature を有効にしたときに見える `EventSink::publish_dead_letter` と `kernel::actor::test_support::DeadLetterKind` は、testkit のための接続である。通常の利用者向けの API としては扱わない（rustdoc にも出さない）。testkit は `fraktor-actor` を `test-support` つきで使う（`fraktor-testkit/Cargo.toml`）ので、testkit に依存する試験の系では、この口が有効になる。
 
 ### 警告の作り方
 
 原典どおり 2 段で突き合わせる。
 
 1. 文面がメッセージそのものの `Warning(<宛先のパス>, <class>, <msg>)` をフィルタに当てる。どれかに当たれば、そこで数えて終わる
-2. 当たらなければ、`<前置き>: <msg>` の `Warning` を当てる。前置きは、システムメッセージなら `received dead system message`、送り手が dead letters なら `received dead letter`、それ以外は `received dead letter from <送り手>` である
+2. 当たらなければ、`<前置き>: <msg>` の `Warning` を当てる。前置きは、`DeadLetterKind` が `SystemMessage` なら `received dead system message`、`WithoutSender` なら `received dead letter`、`WithSender` なら `received dead letter from <送り手>` である
 
-`<msg>` は `Message::display_text()`（原典の `toString` にあたる。`&str` と `String` は引用符なし）で書く（§12 の Q4）。送り手の表示は `ActorRef` の `Display`（`Actor[<パス>#<uid>]`）で、原典の `ActorRef.toString` と同じ形である。原典はどのフィルタにも当たらない警告を出力する。registry はイベントを出力しないので捨てる。
+`<msg>` は `Message::display_text()`（原典の `toString` にあたる。`&str` と `String` は引用符なし）で書く（§12 の Q4）。送り手の表示は `ActorRef` の `Display`（`Actor[<パス>#<uid>]`）で、原典の `ActorRef.toString` と同じ形である。
 
-testkit から見えるように、カーネルの公開面を 2 つ足した。
+### ケース 4・5
 
-- `DeadLetter::carries_system_message()`：原典の `msg.isInstanceOf[SystemMessage]`。`SystemMessage` はカーネルの外に見えないので、ここで答える
-- `ActorRef::is_dead_letters()` を `pub(crate)` から `pub` にした：原典の `snd eq context.system.deadLetters`
+原典どおり、次のとおりにした。
 
-### 原典との差（Home へ報告する）
+- 送り手あり（ケース 4）：`probe.ref` から送る。Info は `Message [&str] from <probe> to <a> was not delivered.` で始まる 1 件、Warning は `received dead letter from <probe>` で始まる 1 件
+- 送り手なし（ケース 5）：`ActorRef.noSender` の代わりに、系の dead letters の handle から送る（原典でも、送り手なしの `DeadLetter` の送り手は `deadLetters` になる）。Info は `Message [&str] to <a> was not delivered.` で始まる 1 件（送り手を書かない）、Warning は全文が `received dead letter: boom` の 1 件（引用符なし）
 
-- 送り手の判定：原典は自分の系の `deadLetters` と比べる。port の `is_dead_letters()` は、ほかの系の dead letters の handle でも真になる。1 つの系の中では違いは出ない
-- 利用者が出した `DeadLetter`：原典の購読者は、試験のコードが `eventStream.publish` で直に出した `DeadLetter` にも警告を出す。port の sink に渡るのはカーネルが出したものだけである。今の試験に `received dead ...` を数えるフィルタは無いので、数は変わらない
-- システムメッセージの `<msg>`：原典は case class の `toString`（例：`Create(None)`）で書く。port のシステムメッセージは `display_text` に自分の文字列を持たないので、型の名前（`fraktor_actor::kernel::dispatch::system_message::SystemMessage`）になる。ケース 4・5 はシステムメッセージを使わない
+Info を出すリスナーは、`FraktorSpec` が使う `ActorSystem::with_setup` が、既定の設定（上限 10 件）で系の起動のときに始める（`actor_system_value.rs:199-204`）。リスナーの Info は event stream と sink の両方に出る。文面の形は、`dead_letter_suspension_spec.rs:116-120` が同じ書き方（`FraktorSpec` と `EventFilter::info().start`）で確かめている（ただしこの試験はリスナーを自分で始め直す）。`[&str]` は `Message::payload_type_name`（`core::any::type_name::<M>()`）なので、試験の `core::any::type_name::<&str>()` と同じ文字列になる。送り手を書かないのは、リスナーの `is_real`（`dead_letter_listener.rs:159`・`:192-194`）が dead letters の handle を外すためである。
 
-`docs/pekko-differences.md` の決まり（新しいずれは issue を立てて一覧に足してから）に従い、この 3 件は起票と一覧への記載を Home に頼む。
+### 原典との差（一時的な行を差の一覧に足した）
+
+- 送り手の判定：原典は自分の系の `deadLetters` と比べる。`DeadLetterKind::of` が使う `is_dead_letters()` は、ほかの系の dead letters の handle でも真になる。1 つの系の中では違いは出ない。ケース 4 の送り手は probe、ケース 5 の送り手は自分の系の dead letters なので、どちらも原典と同じ前置きになる
+- 試験のコードが出した `DeadLetter`：原典の購読者は、試験のコードが `eventStream.publish` で直に出した `DeadLetter` にも警告を出す。port の sink に渡るのはカーネルが出したものだけである。ケース 4・5 の dead letter はカーネルが出すので、影響しない
+- システムメッセージの `<msg>`：原典は case class の `toString`（例：`Create(None)`）で書く。port のシステムメッセージは `display_text` に自分の文字列を持たないので、型の名前になる。ケース 4・5 はシステムメッセージを使わない
+
+3 件とも、既存の issue は無かった（2026-12-04、413 件のタイトルと本文を照合）。`docs/pekko-differences.md` に一時的な行を足し、issue の欄には仮に #731 を入れた。個別の issue は起票待ちに回し、起票したら issue の欄を差し替える。
 
 ### 警告の数を確かめる既存の試験
 
@@ -376,7 +404,10 @@ testkit から見えるように、カーネルの公開面を 2 つ足した。
 - 文面が `unhandled message from ...` のもの（`local_actor_ref_provider_spec.rs:103`、`actor_configuration_verification_property_test.rs:143`）と、FSM の `unhandled event ...` のもの（`fsm_timing_spec.rs:518-526`）：1 段目の文面はメッセージそのもの（`hello` など）、2 段目は `received dead ...` で始まるので、どちらにも当たらない
 - 文面の無いもの（`unhandled_notification_spec.rs:425`、`event_filter_occurrences_test.rs:118-152`）：本体は生きている `Props::empty()` のアクターへ送り、unhandled になる。dead letter は出ない
 - `actor_timeout_spec.rs:72` の文面の無いフィルタは数を確かめない
-- registry の数を直接読む試験（`actor_ref_spec.rs:645`、`supervisor_tree_spec.rs:127`、`ticket669_spec.rs:155`）は error のフィルタなので、警告は当たらない
+- registry の数を直接読む試験（`actor_ref_spec.rs:645`、`supervisor_tree_spec.rs:127`、`ticket669_spec.rs:155`、`event_filter_subclass_test.rs:247`）は error のフィルタなので、警告は当たらない
+- `EventFilter::typed` は error のフィルタ、`EventFilter::info` は info のフィルタなので、警告は当たらない
+
+`EventSinkRegistry` を系に入れるのは、`FraktorSpec`（`fraktor_spec.rs:132`）と `actor_system_spec.rs:120` の `kit` だけである。`kit` を使うケースのフィルタは `EventFilter::typed` だけなので、結論は変わらない。
 
 ### Quint と MBT
 

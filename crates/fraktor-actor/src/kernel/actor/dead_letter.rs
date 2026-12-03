@@ -19,6 +19,7 @@
 use core::any::Any;
 
 use crate::kernel::actor_ref::ActorRef;
+#[cfg(feature = "test-support")]
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 
@@ -68,10 +69,13 @@ impl DeadLetter {
   /// Returns whether the message that was not delivered is a system message.
   ///
   /// Mirrors the `msg.isInstanceOf[SystemMessage]` test of Pekko's
-  /// `TestEventListener` (`TestEventListener.scala:576`), which warns about
+  /// `TestEventListener` (`TestEventListener.scala:575`), which warns about
   /// such a dead letter as a dead system message. The port's system
-  /// messages are internal to the kernel, so a sink outside it asks here.
-  pub fn carries_system_message(&self) -> bool {
+  /// messages are internal to the kernel, so the kernel classifies the
+  /// dead letter it hands to an event sink
+  /// ([`DeadLetterKind`](crate::kernel::actor::test_support::DeadLetterKind)).
+  #[cfg(feature = "test-support")]
+  pub(crate) fn carries_system_message(&self) -> bool {
     self.message.is::<SystemMessage>()
   }
 }
