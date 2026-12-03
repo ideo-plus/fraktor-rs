@@ -6884,12 +6884,22 @@ impl SharedTables {
   /// Ends the system the ordinary way, branch by branch: the user guardian
   /// first by default, or the system guardian first after a failure or stop
   /// of `/system` or the root, and then what is left below the root guardian.
+  ///
+  /// A call made inside a run, as from an actor's `receive`, only reserves
+  /// the end, which the outermost run takes once that actor is back in its
+  /// mailbox. Pekko's `terminate()` likewise only starts the end
+  /// (`ActorSystem.scala:1120-1148`), so the caller's `postStop` runs after
+  /// its `receive` returns.
   pub(crate) fn terminate_system(&self) {
     if self.is_terminated() {
       return;
     }
     let (already, phase, order, listener, stream) = self.inner.with(|s| {
       if s.terminating_system {
+        return (true, s.system_guardian_phase, s.termination_order, None, None);
+      }
+      if s.in_run_depth > 0 {
+        s.termination_reserved = true;
         return (true, s.system_guardian_phase, s.termination_order, None, None);
       }
       s.terminating_system = true;
