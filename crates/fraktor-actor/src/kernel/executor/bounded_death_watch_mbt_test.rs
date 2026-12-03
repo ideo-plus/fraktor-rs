@@ -1,3 +1,5 @@
+use alloc::{format, string::String, vec::Vec};
+
 use serde::Deserialize;
 use spin::Mutex;
 
@@ -101,36 +103,90 @@ impl Replay {
     assert!(matches!(outcome, RunOutcome::Completed));
   }
 
-  fn check(&self, trace: &str, step: &Checkpoint) {
+  /// Applies `step` and returns how the real system differs from it.
+  fn check(&self, trace: &str, step: &Checkpoint) -> Result<(), String> {
     Executor::lend(self.system.executor_for_test(), |executor| {
       self.advance(executor, &step.input);
       let input = &step.input;
-      assert_eq!(self.refused.load(Ordering::Relaxed), step.refused, "{trace} {input}: refused notices");
-      assert_eq!(
-        executor.queued_notices.load(Ordering::Relaxed),
-        step.queued_notices,
-        "{trace} {input}: queued notices"
-      );
-      let expected: Vec<_> = step.received.iter().map(String::as_str).collect();
-      assert_eq!(*self.received.lock(), expected, "{trace} {input}: received messages");
-    });
+      let refused = self.refused.load(Ordering::Relaxed);
+      if refused != step.refused {
+        return Err(format!("{trace} {input}: refused notices {refused}, the model has {}", step.refused));
+      }
+      let queued = executor.queued_notices.load(Ordering::Relaxed);
+      if queued != step.queued_notices {
+        return Err(format!("{trace} {input}: queued notices {queued}, the model has {}", step.queued_notices));
+      }
+      let received = self.received.lock().clone();
+      if received != step.received.iter().map(String::as_str).collect::<Vec<_>>() {
+        return Err(format!("{trace} {input}: received messages {received:?}, the model has {:?}", step.received));
+      }
+      Ok(())
+    })
   }
+}
+
+fn runs(fixture: &str) -> [(&'static str, Vec<Checkpoint>); 3] {
+  let traces: Traces = itf::from_str(fixture).expect("decode the bounded DeathWatch traces");
+  [
+    ("retainsOldValueTest", traces.retains_old_value_test),
+    ("unwatchClearsOldValueTest", traces.unwatch_clears_old_value_test),
+    ("callingThreadDeliversTest", traces.calling_thread_delivers_test),
+  ]
+}
+
+/// Replays `steps` on a new system and returns the first step where the
+/// real system differs, or `None` when it follows every step.
+fn first_difference(trace: &str, steps: &[Checkpoint]) -> Option<String> {
+  assert!(steps.len() > 1);
+  let replay = Replay::new();
+  steps.iter().find_map(|step| replay.check(trace, step).err())
 }
 
 #[test]
 #[ignore = "model replay runs in the quint CI job"]
 fn replays_admission_after_bounded_death_watch_refusal() {
-  let traces: Traces = itf::from_str(include_str!("../../../tests/bounded_death_watch_traces.json"))
-    .expect("decode the bounded DeathWatch traces");
-  for (name, steps) in [
-    ("retainsOldValueTest", traces.retains_old_value_test),
-    ("unwatchClearsOldValueTest", traces.unwatch_clears_old_value_test),
-    ("callingThreadDeliversTest", traces.calling_thread_delivers_test),
-  ] {
-    assert!(steps.len() > 1);
-    let replay = Replay::new();
-    for step in steps {
-      replay.check(name, &step);
+  for (name, steps) in runs(include_str!("../../../tests/bounded_death_watch_traces.json")) {
+    if let Some(difference) = first_difference(name, &steps) {
+      panic!("{difference}");
     }
+  }
+}
+
+// Negative controls (#855): each mutant breaks one rule of the spec, written by
+// scripts/bounded_death_watch_traces.py, and the real system rejects the run
+// it changes at the check of that rule.
+#[test]
+#[ignore = "model replay runs in the quint CI job"]
+fn rejects_each_bounded_death_watch_mutant() {
+  for (variant, fixture, run, rejected_at) in [
+    (
+      "refusal_unreported",
+      include_str!("../../../tests/bounded_death_watch_refusal_unreported_traces.json"),
+      "retainsOldValueTest",
+      "retainsOldValueTest refuse: refused notices",
+    ),
+    (
+      "new_value_replaces_old",
+      include_str!("../../../tests/bounded_death_watch_new_value_replaces_old_traces.json"),
+      "retainsOldValueTest",
+      "retainsOldValueTest consume_notice: received messages",
+    ),
+    (
+      "unwatch_keeps_old",
+      include_str!("../../../tests/bounded_death_watch_unwatch_keeps_old_traces.json"),
+      "unwatchClearsOldValueTest",
+      "unwatchClearsOldValueTest consume_notice: received messages",
+    ),
+    (
+      "notice_before_direct",
+      include_str!("../../../tests/bounded_death_watch_notice_before_direct_traces.json"),
+      "callingThreadDeliversTest",
+      "callingThreadDeliversTest calling_thread: received messages",
+    ),
+  ] {
+    let (name, steps) =
+      runs(fixture).into_iter().find(|(name, _)| *name == run).expect("the mutant's fixture has the run");
+    let difference = first_difference(name, &steps).unwrap_or_else(|| panic!("the real system replays {variant}"));
+    assert!(difference.starts_with(rejected_at), "{variant}: {difference}");
   }
 }

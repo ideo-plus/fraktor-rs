@@ -51,8 +51,8 @@ struct Traces {
   terminate_from_receive_test: Vec<State>,
 }
 
-fn traces() -> Traces {
-  itf::from_str(include_str!("terminate_from_receive_traces.json")).expect("decode the terminate from receive traces")
+fn states(fixture: &str) -> Vec<State> {
+  itf::from_str::<Traces>(fixture).expect("decode the terminate from receive traces").terminate_from_receive_test
 }
 
 /// Records each completion of `whenTerminated` it is woken for.
@@ -83,9 +83,9 @@ impl Actor for TerminatesFromReceive {
   }
 }
 
-#[test]
-fn terminate_from_receive_replay() {
-  let states = traces().terminate_from_receive_test;
+/// Runs an actor that calls `terminate()` from its `receive` and returns
+/// what the observer saw, in order.
+fn observe() -> Vec<String> {
   let log: Log = Log::default();
   let shared: Arc<Mutex<Option<ActorSystem>>> =
     Arc::new(Mutex::new(Some(ActorSystem::new("TerminateFromReceiveReplay", Arc::new(ChannelBoundary::new())))));
@@ -108,12 +108,44 @@ fn terminate_from_receive_replay() {
   actor.tell("terminate", dead_letters);
   weak.run_until_idle();
 
-  let seen = log.lock().unwrap().clone();
-  for state in &states {
-    assert!(seen.starts_with(&state.log), "the trace state {:?} is not what happened first: {seen:?}", state.log);
-  }
-  assert_eq!(seen, states.last().expect("the run has states").log);
   assert!(future.is_completed());
+  let seen = log.lock().unwrap().clone();
   let system = shared.lock().unwrap().take();
   drop(system);
+  seen
+}
+
+/// How what the observer saw differs from the run's states, or `None`. Each
+/// state is what had happened by then, so each is a prefix of `seen`, and the
+/// last is all of it.
+fn difference(seen: &[String], states: &[State]) -> Option<String> {
+  if let Some(state) = states.iter().find(|state| !seen.starts_with(&state.log)) {
+    return Some(format!("the trace state {:?} is not what happened first: {seen:?}", state.log));
+  }
+  let last = &states.last().expect("the run has states").log;
+  (seen != last.as_slice()).then(|| format!("the run ends at {last:?}, the system at {seen:?}"))
+}
+
+#[test]
+fn terminate_from_receive_replay() {
+  let seen = observe();
+  if let Some(difference) = difference(&seen, &states(include_str!("terminate_from_receive_traces.json"))) {
+    panic!("{difference}");
+  }
+}
+
+// Negative controls (#858): each mutant, written by
+// scripts/terminate_from_receive_traces.py, breaks one rule of the spec, and
+// what the real system does is not its run.
+#[test]
+fn terminate_from_receive_replay_rejects_each_mutant() {
+  let seen = observe();
+  for (variant, fixture) in [
+    ("terminate_completes_at_once", include_str!("terminate_from_receive_terminate_completes_at_once_traces.json")),
+    ("no_post_stop", include_str!("terminate_from_receive_no_post_stop_traces.json")),
+    ("completes_twice", include_str!("terminate_from_receive_completes_twice_traces.json")),
+  ] {
+    let difference = difference(&seen, &states(fixture));
+    assert!(difference.as_deref().is_some_and(|text| text.starts_with("the trace state")), "{variant}: {difference:?}");
+  }
 }

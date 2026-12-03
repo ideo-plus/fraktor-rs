@@ -337,3 +337,54 @@ fn boundary_close_replay_dropped_uncaught_failure() {
 fn boundary_close_replay_dropped_caught_failure() {
   replay(traces().dropped_caught_failure_test, &["ready", "configure", "register_callback", "drop"]);
 }
+
+// The runs of a mutant, written by scripts/boundary_close_traces.py; a mutant
+// names only the runs it changes.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MutantTraces {
+  #[serde(default)]
+  close_returns_test: Vec<Step>,
+  #[serde(default)]
+  caught_failure_test: Vec<Step>,
+}
+
+/// Replays a mutant's run and returns the message of the check that rejected
+/// it. Every mutant here differs at `terminate`, after the close was tried, so
+/// the system that the panic drops does not try it again.
+fn rejection(steps: Vec<Step>, expected_inputs: &[&str]) -> String {
+  assert!(!steps.is_empty(), "the mutant's fixture has the run");
+  let error = catch_unwind(AssertUnwindSafe(|| replay(steps, expected_inputs)))
+    .expect_err("the real system replays the mutant's run");
+  error.downcast_ref::<String>().cloned().unwrap_or_default()
+}
+
+fn mutant(fixture: &str) -> MutantTraces {
+  itf::from_str(fixture).expect("decode the mutant's traces")
+}
+
+// Negative controls (#854): each mutant breaks one rule of the spec, and the
+// real system rejects its run at the check of that rule.
+#[test]
+fn boundary_close_replay_rejects_a_catcher_that_lets_the_panic_through() {
+  let steps = mutant(include_str!("boundary_close_catcher_unwinds_traces.json")).caught_failure_test;
+  let message =
+    rejection(steps, &["ready", "configure", "register_callback", "send_before", "terminate", "send_after", "drop"]);
+  assert!(message.contains("terminate: the panic reached the caller"), "{message}");
+}
+
+#[test]
+fn boundary_close_replay_rejects_a_caught_failure_that_is_not_logged() {
+  let steps = mutant(include_str!("boundary_close_failure_unlogged_traces.json")).caught_failure_test;
+  let message =
+    rejection(steps, &["ready", "configure", "register_callback", "send_before", "terminate", "send_after", "drop"]);
+  assert!(message.contains("terminate: close failures logged"), "{message}");
+}
+
+#[test]
+fn boundary_close_replay_rejects_an_end_that_skips_its_callback() {
+  let steps = mutant(include_str!("boundary_close_callback_skipped_traces.json")).close_returns_test;
+  let message =
+    rejection(steps, &["ready", "configure", "register_callback", "send_before", "terminate", "send_after", "drop"]);
+  assert!(message.contains("terminate: callback runs"), "{message}");
+}
