@@ -308,6 +308,7 @@ PR #741 の CI（debug ビルド、単一スレッド）で、ケース 11 を�
 
 - `close()` の待ちの上限は設定で変えられない（fraktor は HOCON の設定体系を作らない）。値は原典の既定値と同じである。
 - `close()` は std の口で、no_std の kernel には無い。no_std には止まって待つ手段が無いためである。
+- `terminate()` の中で終わり切らない系では、`close()` は wait driver が無いと自分では駆動せず、60 秒待って `Err` を返す。テストのスレッドから呼んだ `terminate()` は、`/user` と `/system` の枝を同期で駆動する（`executor_value.rs` の `terminate_system`、`drive_branch`）。ただし、終了のフックが残っていて実行できる仕事が無いと、`drive_termination_hooks` はそこで戻り、future は完了しない（たとえばフックが先の時刻のタイマーを待つとき）。原典では別のスレッドが終了を進めるので、`close()` は普通に戻る。`attach_wait_driver` を付けた系なら、待ちが系を駆動する（`try_await_result` と同じ）。`close()` の中で `run_one` などを呼んで自分で駆動する案は、未コンパイルのまま入れるには危ないので採らなかった。CI が見るのは、空の系を閉じる場面（ケース 9・15、`allows_valid_names`）だけである。
 - 差の一覧（`docs/pekko-differences.md`）には載せていない。載せるかどうかと issue を立てるかは、Home が決める。
 
 試験：
