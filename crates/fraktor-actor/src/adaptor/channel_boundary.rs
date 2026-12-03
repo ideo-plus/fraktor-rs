@@ -1,6 +1,7 @@
 //! A shard boundary backed by a standard-library channel.
 
 use core::time::Duration;
+use std::io::{self, Write};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -81,6 +82,13 @@ impl Default for ChannelBoundary {
 impl ShardBoundary for ChannelBoundary {
   fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
     Some(Arc::new(UnwindCatcher))
+  }
+
+  fn exit_on_fatal_error(&self) {
+    let mut stderr = io::stderr().lock();
+    drop(writeln!(stderr, "fraktor: exiting the process after a fatal actor system failure"));
+    drop(stderr.flush());
+    std::process::exit(-1);
   }
 
   fn monotonic_time(&self) -> Option<Duration> {

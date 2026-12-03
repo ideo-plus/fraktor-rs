@@ -79,3 +79,16 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
   }
   String::from(UNKNOWN_FAILURE_MESSAGE)
 }
+
+/// Runs `body`, an outermost call into a system. When a panic unwinds out of
+/// it, runs `settle` once the unwinding has ended, and then resumes the
+/// unwinding with the same payload.
+pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, settle: impl FnOnce()) -> R {
+  match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+    | Ok(result) => result,
+    | Err(payload) => {
+      settle();
+      std::panic::resume_unwind(payload)
+    },
+  }
+}

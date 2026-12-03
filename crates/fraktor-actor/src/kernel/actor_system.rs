@@ -19,6 +19,7 @@
 mod actor_name_arg;
 mod actor_name_arg_seal;
 mod actor_system_value;
+mod fatal_error_settings;
 mod rejected_execution_exception;
 mod termination_failure;
 mod termination_future;
@@ -26,6 +27,7 @@ mod weak_actor_system;
 
 pub use actor_name_arg::ActorNameArg;
 pub use actor_system_value::ActorSystem;
+pub use fatal_error_settings::FatalErrorSettings;
 pub use rejected_execution_exception::RejectedExecutionException;
 pub use termination_failure::TerminationFailure;
 pub use termination_future::TerminationFuture;
