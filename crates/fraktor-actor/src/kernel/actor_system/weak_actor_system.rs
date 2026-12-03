@@ -32,6 +32,7 @@ use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::executor::Executor;
+use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
@@ -50,25 +51,22 @@ use crate::kernel::sync::Weak;
 /// is gone panics, so a probe used after its spec has been torn down fails
 /// loudly instead of silently doing nothing.
 ///
-/// The handle is `Send + Sync` from stage 1 of #234, but the executor is
-/// still guarded by one lock that a call takes with `try_lock`: before
-/// stage 5, using the system from several threads at the same time panics
-/// with "already borrowed: re-entrant or concurrent use", as a call from
-/// inside `receive` does.
+/// The handle is `Send + Sync` from stage 1 of #234. A call takes the
+/// system's execution permit for its duration, and a call made from inside
+/// `receive` on the same thread reuses it, as Pekko lets an actor call its
+/// system. Before stage 5, a call from another thread while the permit is
+/// held panics with "already borrowed: re-entrant or concurrent use".
 ///
 /// Once the system has been terminated, `spawn_child` and `function_ref` panic
 /// with the same cause as `ActorSystem::actor_of`, because the executor owns
 /// that state. Pekko's `attachChild` refuses a defunct guardian for the same
 /// reason (`pekko/actor/.../dungeon/Children.scala:313-314`).
 ///
-/// With `std`, [`Executor::lend_or_reuse`] reuses a lend only when it is
-/// registered on the calling thread for the same executor. Otherwise it
-/// tries to acquire the executor lock. This includes `no_std` builds and
-/// reserved termination that runs before lend registration. Re-entry in
-/// those cases remains in #392's scope.
+/// With `no_std`, a call from inside `receive` takes the permit again and
+/// is refused in the same way (#689).
 pub struct WeakActorSystem {
   name: String,
-  executor: Weak<spin::Mutex<Executor>>,
+  executor: Weak<GatedExecutor>,
   boundary: Weak<dyn ShardBoundary>,
   dead_letters: Weak<ActorRef>,
   scheduler: Weak<LightArrayRevolverScheduler>,
@@ -78,7 +76,7 @@ pub struct WeakActorSystem {
 impl WeakActorSystem {
   pub(crate) fn new(
     name: String,
-    executor: Weak<spin::Mutex<Executor>>,
+    executor: Weak<GatedExecutor>,
     boundary: Weak<dyn ShardBoundary>,
     dead_letters: Weak<ActorRef>,
     scheduler: Weak<LightArrayRevolverScheduler>,
@@ -87,7 +85,7 @@ impl WeakActorSystem {
     Self { name, executor, boundary, dead_letters, scheduler, default_task_executor }
   }
 
-  fn upgrade(&self) -> Arc<spin::Mutex<Executor>> {
+  fn upgrade(&self) -> Arc<GatedExecutor> {
     self.executor.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
   }
 
@@ -176,7 +174,7 @@ impl WeakActorSystem {
     name: Option<&str>,
     handle: ActorHandle,
   ) -> Result<ActorRef, ActorCreationError> {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.try_spawn_test_actor(supervisor, props, name, handle))
+    Executor::lend(&self.upgrade(), |executor| executor.try_spawn_test_actor(supervisor, props, name, handle))
   }
 
   /// Runs `target`'s behaviour once with `message`, outside its
@@ -192,7 +190,7 @@ impl WeakActorSystem {
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
   pub fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
+    Executor::lend(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
   }
 
   /// Runs one synchronous `set_state` request on `target` in a single
@@ -221,18 +219,18 @@ impl WeakActorSystem {
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
   pub fn register_supervisor_strategy(&self, target: &ActorRef, strategy: SupervisorStrategy) {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.register_parent_strategy(target.clone(), strategy));
+    Executor::lend(&self.upgrade(), |executor| executor.register_parent_strategy(target.clone(), strategy));
   }
 
   /// Resolves `path` to a handle, as
   /// [`ActorSystem::resolve_actor_ref`](crate::kernel::actor_system::ActorSystem::resolve_actor_ref)
   /// does, reached through a non-owning handle.
   ///
-  /// With `std`, the call reuses a lend registered for the same executor
-  /// on the calling thread. Otherwise it tries to acquire the executor
-  /// lock. See the type documentation for the re-entry boundary.
+  /// A call from inside `receive` on the same thread reuses that call's
+  /// permit with `std`. See the type documentation for the re-entry
+  /// boundary.
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
+    Executor::lend(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
 
   /// Returns the handle that absorbs messages which no actor takes,
@@ -254,14 +252,14 @@ impl WeakActorSystem {
   /// system's `SchedulerSettings` gave it.
   #[cfg(feature = "test-support")]
   pub fn scheduler_tick_duration(&self) -> Duration {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.scheduler_tick_duration())
+    Executor::lend(&self.upgrade(), |executor| executor.scheduler_tick_duration())
   }
 
   /// Returns the scheduler of the system, reached through a non-owning handle.
   ///
   /// The scheduler handle is held weakly alongside the executor, so calling
-  /// this from inside an actor's `receive` or from another thread never borrows
-  /// the executor lock and cannot trigger a re-entrant borrow panic.
+  /// this from inside an actor's `receive` or from another thread never takes
+  /// the execution permit and cannot be refused as a concurrent use.
   pub fn scheduler(&self) -> Arc<dyn Scheduler> {
     let _executor = self.upgrade();
     self.scheduler.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
@@ -286,8 +284,10 @@ impl WeakActorSystem {
   /// Mirrors the notification that Pekko's `ActorClassificationUnsubscriber`
   /// receives for the actors it watches. A component that is not an actor, such
   /// as an event bus, has no mailbox to receive a `Terminated` notice, so it
-  /// registers here instead. The callback must not lock the executor, which
-  /// is already locked while it runs.
+  /// registers here instead. The callback runs outside every lock of the
+  /// executor, on the thread that drives the stop, and may call back into
+  /// the system on that thread; a stop it causes is reported once the
+  /// running callback returns.
   pub fn on_termination<F>(&self, callback: F)
   where
     F: Fn(&ActorRef) + Send + 'static,
@@ -301,10 +301,10 @@ impl WeakActorSystem {
   /// As [`ActorSystem::register_on_termination`](crate::kernel::actor_system::ActorSystem::register_on_termination)
   /// does, the system runs the accepted callbacks after every actor has
   /// stopped, once each, in the reverse of the order they were registered.
-  /// A call from `post_stop` reuses the lend when `std` has registered it
-  /// for the same executor on the calling thread. Reserved termination
-  /// may run `post_stop` before that registration. A call from a
-  /// termination callback is rejected because registration has closed.
+  /// A call from `post_stop` on the thread that drives the end of the
+  /// system reuses that call's permit with `std`, the end reserved by a
+  /// stopped guardian included. A call from a termination callback is
+  /// rejected because registration has closed.
   ///
   /// # Errors
   ///
@@ -314,7 +314,7 @@ impl WeakActorSystem {
   where
     F: FnOnce() + Send + 'static,
   {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.register_system_termination(callback))
+    Executor::lend(&self.upgrade(), |executor| executor.register_system_termination(callback))
   }
 
   /// Returns the shard boundary of the system, when the system is
@@ -377,7 +377,7 @@ impl WeakActorSystem {
     // can outlive the strong system handle, which the publisher is
     // allowed to drop from a subscriber's handler.
     let executor = self.upgrade();
-    let drain = |executor: &mut Executor| {
+    let drain = |executor: &Executor| {
       executor.run_until_idle();
       executor.take_unsubscriber_debug()
     };
