@@ -1,0 +1,13 @@
+name: Main PR base change
+# PROBE for #785: a separate workflow subscribed to edited. Text edits skip its job.
+on:
+  pull_request:
+    branches: [main]
+    types: [edited]
+jobs:
+  base-change:
+    name: Main PR base change
+    if: ${{ github.event.changes.base }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo base changed
