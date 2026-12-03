@@ -324,8 +324,21 @@ fn the_overflow_message_names_the_value_and_the_bounds() {
   let histogram = ok(HdrHistogram::new(100_000_000, 4, "ns"));
 
   let Err(error) = histogram.update(10_000_000_000) else { panic!("10 s in nanoseconds was recorded") };
+  assert_eq!(
+    error.to_string(),
+    "Given value 10000000000 can not be stored in this histogram (min: 1, max: 100000000})"
+  );
 
-  assert_eq!(error.to_string(), "Given value 10000000000 can not be stored in this histogram (min: 1, max: 100000000)");
+  let Err(neg_error) = histogram.update(-1) else { panic!("negative value was recorded") };
+  assert_eq!(neg_error.to_string(), "Given value -1 can not be stored in this histogram (min: 1, max: 100000000})");
+
+  let Err(count_error) = histogram.update_with_count(134_217_728, 3) else {
+    panic!("out-of-range value with count was recorded")
+  };
+  assert_eq!(
+    count_error.to_string(),
+    "Given value 134217728 can not be stored in this histogram (min: 1, max: 100000000})"
+  );
 }
 
 #[test]

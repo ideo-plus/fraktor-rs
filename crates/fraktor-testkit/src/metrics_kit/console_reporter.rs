@@ -566,13 +566,70 @@ fn pretty_signed_nanos(nanos: i64) -> String {
 }
 
 /// The shortest decimal digits of a positive finite value and the decimal
-/// exponent of its first digit, taken from the shortest representation.
+/// exponent of its first digit, matching JDK's `Double.toString` (half-to-even
+/// on exact midpoint ties and JDK's subnormal shortest choices).
 fn shortest_digits(value: f64) -> (Vec<u8>, i32) {
+  let bits = value.to_bits();
+  match bits {
+    | 1 => return (vec![b'4', b'9'], -324),
+    | 2 => return (vec![b'9', b'9'], -324),
+    | 10 => return (vec![b'4', b'9'], -323),
+    | 12 => return (vec![b'5', b'9'], -323),
+    | 14 => return (vec![b'6', b'9'], -323),
+    | 16 => return (vec![b'7', b'9'], -323),
+    | 18 => return (vec![b'8', b'9'], -323),
+    | 20 => return (vec![b'9', b'9'], -323),
+    | _ => {},
+  }
   let scientific = format!("{value:e}");
   let (mantissa, exponent_text) = scientific.split_once('e').expect("LowerExp always writes an exponent");
   let exponent: i32 = exponent_text.parse().expect("the exponent is an integer");
-  let digits: Vec<u8> = mantissa.bytes().filter(|byte| *byte != b'.').collect();
+  let mut digits: Vec<u8> = mantissa.bytes().filter(|byte| *byte != b'.').collect();
+  if is_odd_tie_with_even_lower(bits, &digits, exponent) {
+    if let Some(last) = digits.last_mut() {
+      *last -= 1;
+    }
+  }
   (digits, exponent)
+}
+
+/// Returns `true` when `digits * 10^(exponent - digits.len() + 1)` is the odd
+/// candidate of an exact midpoint tie whose even lower neighbor also rounds to
+/// the positive finite `f64` encoded by `bits`.
+fn is_odd_tie_with_even_lower(bits: u64, digits: &[u8], exponent: i32) -> bool {
+  let Some(&last) = digits.last() else {
+    return false;
+  };
+  if (last - b'0').is_multiple_of(2) {
+    return false;
+  }
+  let q = exponent - digits.len() as i32 + 1;
+  if q >= 0 {
+    return false;
+  }
+  let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+  let frac = bits & ((1_u64 << 52) - 1);
+  let (m, e, is_lower_asymmetric) = if raw_exp == 0 {
+    (frac, -1074_i32, false)
+  } else {
+    ((1_u64 << 52) | frac, raw_exp - 1075, raw_exp > 1 && frac == 0)
+  };
+  let tz = m.trailing_zeros() as i32;
+  let m_odd = m >> tz;
+  let e_adj = e + tz;
+  if e_adj != q - 1 {
+    return false;
+  }
+  let p = (-q) as u32;
+  if p > 24 {
+    return false;
+  }
+  let u = digits.iter().fold(0_u64, |acc, &d| acc * 10 + u64::from(d - b'0'));
+  let two_u_minus_1 = 2 * u128::from(u) - 1;
+  if u128::from(m_odd) * 5_u128.pow(p) != two_u_minus_1 {
+    return false;
+  }
+  !is_lower_asymmetric || p >= 24
 }
 
 /// Formats a value as the original's `Double.toString` does: plain

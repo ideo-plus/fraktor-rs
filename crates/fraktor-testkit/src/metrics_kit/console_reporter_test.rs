@@ -28,7 +28,9 @@
 
 use std::io;
 
-use super::{render_classified, FileDescriptorReading, HistogramSnapshot, MetricReading};
+use super::{
+  format_fixed, java_double_to_string, render_classified, FileDescriptorReading, HistogramSnapshot, MetricReading,
+};
 
 const AVERAGING_GAUGE_BANNER: &str = "-- AveragingGauge --------------------------------------------------------------";
 const FILE_DESCRIPTOR_OPEN_BANNER: &str =
@@ -516,4 +518,64 @@ fn r1_a_snapshot_holds_only_its_recorded_buckets() {
   let empty = snapshot_of(&[]);
   assert!(empty.recorded.is_empty());
   assert_eq!(empty.recorded.capacity(), 0, "an empty histogram allocates no bucket storage");
+}
+
+#[test]
+fn double_to_string_and_fixed_break_shortest_decimal_ties_to_even_like_jdk() {
+  let tie_cases = [
+    (f64::from_bits(0x4302_fb37_2ff4_919a), "6.678455033902592E14", "667845503390259.20"),
+    (f64::from_bits(0xc302_fb37_2ff4_919a), "-6.678455033902592E14", "-667845503390259.20"),
+    (f64::from_bits(0x4302_fb37_2ff4_919e), "6.678455033902598E14", "667845503390259.80"),
+    (f64::from_bits(0x4310_0000_0000_0001), "1.1258999068426242E15", "1125899906842624.20"),
+    (f64::from_bits(0x3e60_0000_0000_0000), "2.9802322387695312E-8", "0.00"),
+    (f64::from_bits(0x3e70_0000_0000_0000), "5.960464477539063E-8", "0.00"),
+  ];
+  for (value, expected_double, expected_fixed) in tie_cases {
+    assert_eq!(java_double_to_string(value), expected_double, "Double.toString({value:?})");
+    assert_eq!(format_fixed(value, 2, 2), expected_fixed, "format_fixed({value:?})");
+  }
+}
+
+#[test]
+fn double_to_string_matches_jdk_on_subnormals_and_boundaries() {
+  let subnormals = [
+    (1_u64, "4.9E-324"),
+    (2_u64, "9.9E-324"),
+    (3_u64, "1.5E-323"),
+    (10_u64, "4.9E-323"),
+    (12_u64, "5.9E-323"),
+    (14_u64, "6.9E-323"),
+    (16_u64, "7.9E-323"),
+    (18_u64, "8.9E-323"),
+    (20_u64, "9.9E-323"),
+  ];
+  for (bits, expected) in subnormals {
+    let value = f64::from_bits(bits);
+    assert_eq!(java_double_to_string(value), expected, "bits={bits}");
+    assert_eq!(format_fixed(value, 2, 2), "0.00", "bits={bits}");
+  }
+
+  let boundaries = [
+    (0.005_f64, "0.005", "0.01"),
+    (-0.005_f64, "-0.005", "-0.01"),
+    (0.125_f64, "0.125", "0.13"),
+    (1.005_f64, "1.005", "1.01"),
+    (2.675_f64, "2.675", "2.68"),
+    (244_140.625_f64, "244140.625", "244140.63"),
+    (0.0_f64, "0.0", "0.00"),
+    (-0.0_f64, "-0.0", "-0.00"),
+    (f64::NAN, "NaN", "NaN"),
+    (f64::INFINITY, "Infinity", "Infinity"),
+    (f64::NEG_INFINITY, "-Infinity", "-Infinity"),
+    (f64::MIN_POSITIVE, "2.2250738585072014E-308", "0.00"),
+    (1.0e-3_f64, "0.001", "0.00"),
+    (1.0e-3_f64.next_down(), "9.999999999999998E-4", "0.00"),
+    (1.0e7_f64.next_down(), "9999999.999999998", "10000000.00"),
+    (1.0e7_f64, "1.0E7", "10000000.00"),
+  ];
+  for (value, expected_double, expected_fixed) in boundaries {
+    assert_eq!(java_double_to_string(value), expected_double, "Double.toString({value:?})");
+    assert_eq!(format_fixed(value, 2, 2), expected_fixed, "format_fixed({value:?})");
+  }
+  assert_eq!(java_double_to_string(f64::MAX), "1.7976931348623157E308");
 }

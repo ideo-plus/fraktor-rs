@@ -854,3 +854,33 @@ fn r23_a_failing_output_fails_the_report() {
 
   assert!(result.is_err());
 }
+
+#[test]
+fn averaging_gauge_tie_rounds_to_even_in_value_and_avg_lines() {
+  let metrics = BTreeMap::from([
+    ("metrics-kit.a-pos-tie".to_owned(), gauge_of(&[2_671_382_013_561_037, 0, 0, 0])),
+    ("metrics-kit.b-neg-tie".to_owned(), gauge_of(&[-2_671_382_013_561_037, 0, 0, 0])),
+  ]);
+
+  let (output, result) = report(&metrics, false);
+
+  assert!(result.is_ok(), "{result:?}");
+  assert_eq!(
+    output,
+    text(&[
+      AVERAGING_GAUGE_BANNER,
+      "  metrics-kit.a-pos-tie",
+      "             value = 6.678455033902592E14",
+      "  metrics-kit.b-neg-tie",
+      "             value = -6.678455033902592E14",
+      "",
+      AVERAGING_GAUGE_BANNER,
+      "  metrics-kit.a-pos-tie",
+      "                avg = 667845503390259.20",
+      "  metrics-kit.b-neg-tie",
+      "                avg = -667845503390259.20",
+      "",
+      "",
+    ])
+  );
+}
