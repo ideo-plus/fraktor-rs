@@ -40,6 +40,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use fraktor_actor::kernel::actor::FsmStopReason;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmView, Props};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
@@ -530,4 +531,72 @@ fn cancel_timer_on_a_resumed_machine_applies_to_it() {
 #[test]
 fn cancel_timer_on_a_stopped_machine_reports_the_terminated_machine() {
   check_control_on_a_stopped_machine(Control::CancelTimer);
+}
+
+// A held `set_state` whose own move fails. Pekko's `setState` runs
+// `applyState` on the caller's thread, not through the actor's invoke
+// (`TestFSMRef.scala:66-71`), so the transition handler's exception reaches
+// only the caller. `currentState` is assigned after `handleTransition`
+// (`FSM.scala:893-899`), so the failed instance keeps its state. The mailbox
+// is not suspended again and the parent gets no second `Failed`: its
+// decision on the first failure stands, and a resume reopens the mailbox.
+
+#[test]
+fn a_failing_set_state_while_held_reaches_only_the_caller_and_a_resume_reopens_the_mailbox() {
+  let mut world = HeldDecision::new(Directive::Resume, FailIn::StateFunction);
+  let applied = panic::catch_unwind(AssertUnwindSafe(|| world.fsm.set_state(Some(3), None, None)))
+    .map_err(|error| panic_message(&error));
+  let decisions_after_call = world.decisions();
+  assert!(
+    applied.as_ref().is_err_and(|error| error.contains("held decision in the transition handler")),
+    "Pekko throws the transition handler's failure to the caller: {applied:?}"
+  );
+  assert_eq!(
+    (decisions_after_call, read(&world.fsm)),
+    (0, Ok(failed_instance())),
+    "the failing call leaves the failed instance as it was and the parent's decision pending"
+  );
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.decisions(), 1, "the parent decides once, on the first failure only");
+  assert_eq!(read(&world.fsm), Ok(failed_instance()), "the resume keeps the failed instance");
+  world.fsm.tell("fail-in-state", world.spec.system().dead_letters());
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.decisions(), 2, "the resumed mailbox processes the next message, which fails again");
+  world.spec.terminate();
+}
+
+// A held `set_state` that names a stop reason. Pekko's `applyState` runs
+// `terminate` on the failed instance and then `context.stop(self)`
+// (`FSM.scala:874-883`). The parent keeps the child as known until it
+// handles the child's `DeathWatchNotification`, and the `Failed` queued at
+// the failure comes before it, so the decider still runs once
+// (`FaultHandling.scala:305-325`); a restart then reaches only the dead
+// child. Pekko's calling-thread dispatcher ends the machine before `setState`
+// returns. Here it ends on the next run, as the cases without a held decision
+// read it after settling (`test_fsm_ref_regression_test.rs`), so this case
+// reads it after the run.
+
+#[test]
+fn set_state_with_stop_reason_while_held_stops_the_machine_and_the_parent_still_decides() {
+  let mut world = HeldDecision::new(Directive::Restart, FailIn::StateFunction);
+  let applied = panic::catch_unwind(AssertUnwindSafe(|| {
+    world.fsm.set_state_with_stop_reason(None, None, None, Some(FsmStopReason::Normal))
+  }))
+  .map_err(|error| panic_message(&error));
+  let decisions_after_call = world.decisions();
+  assert_eq!(
+    (applied, decisions_after_call),
+    (Ok(()), 0),
+    "Pekko applies the stop on the failed instance and leaves the parent's decision pending"
+  );
+  world.spec.system_mut().run_until_idle();
+  let terminated = world.spec.system().is_actor_terminated(&world.fsm.actor_ref());
+  assert_eq!(
+    (terminated, world.decisions()),
+    (true, 1),
+    "the machine stays stopped and the parent still decides on the Failed it got first"
+  );
+  let error = read(&world.fsm).expect_err("reading a stopped machine panics");
+  assert!(error.contains("underlying actor is terminated"), "{error}");
+  world.spec.terminate();
 }
