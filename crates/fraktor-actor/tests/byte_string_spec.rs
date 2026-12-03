@@ -19,10 +19,8 @@
 // Original test names are kept as comments next to the ported cases, with the
 // line of the original.
 //
-// Design: docs/design/issue-190-bytestring.md. This file holds group 1, the 43
-// cases of the first half of "A ByteString" (original L2140-L2459), and the
-// properties of group 1 (design section 4.3) after them. The other groups are
-// added as modules later.
+// Design: docs/design/issue-190-bytestring.md. The group 1 cases and properties
+// are followed by the fixed cases listed in docs/design/issue-190-bytestring-cases.md.
 //
 // The original's ScalaCheck `check` runs each property on 1000 inputs
 // (`minSuccessful = 1000`, L40-L41). The port runs each one on 1000 inputs from
@@ -1771,5 +1769,404 @@ mod group1_properties {
       assert_eq!(empty.decode_string(), "");
     }
     assert_eq!(copy_of(&[]).decode_string(), "");
+  }
+}
+
+mod fixed_cases {
+  use super::{copy_of, shared, ByteString};
+
+  fn sliced(bytes: &[u8]) -> ByteString {
+    let mut padded = vec![0x7f; bytes.len() + 3];
+    padded[2..2 + bytes.len()].copy_from_slice(bytes);
+    ByteString::from_shared_range(padded.into(), 2, bytes.len())
+  }
+
+  fn whole(bytes: &[u8]) -> ByteString {
+    ByteString::from_shared(shared(bytes))
+  }
+
+  fn join(parts: impl IntoIterator<Item = ByteString>) -> ByteString {
+    parts.into_iter().fold(ByteString::empty(), |joined, part| joined.concat(&part))
+  }
+
+  fn join_slices<const N: usize>(parts: [&[u8]; N]) -> ByteString {
+    join(parts.map(sliced))
+  }
+
+  // Negative counts and bounds in the original clamp to zero.
+  fn check_counts(input: &ByteString, operation: fn(&ByteString, usize) -> ByteString, cases: &[(usize, &[u8])]) {
+    for &(count, expected) in cases {
+      assert_eq!(operation(input, count).to_vec(), expected, "input={input}, count={count}");
+    }
+  }
+
+  fn check_drop(make: fn(&[u8]) -> ByteString) {
+    check_counts(&make(b""), ByteString::drop, &[(0, b""), (1, b"")]);
+    check_counts(&make(b"a"), ByteString::drop, &[(0, b"a"), (1, b""), (2, b"")]);
+    check_counts(&make(b"abc"), ByteString::drop, &[(0, b"abc"), (1, b"bc"), (2, b"c"), (3, b""), (4, b"")]);
+    let digits = make(b"0123456789");
+    assert_eq!(digits.drop(1).take(2).to_vec(), b"12");
+    assert_eq!(digits.drop(5).take(4).drop(1).take(2).to_vec(), b"67");
+  }
+
+  fn check_drop_right(make: fn(&[u8]) -> ByteString) {
+    check_counts(&make(b""), ByteString::drop_right, &[(0, b""), (1, b"")]);
+    check_counts(&make(b"a"), ByteString::drop_right, &[(0, b"a"), (1, b""), (2, b"")]);
+    check_counts(&make(b"abc"), ByteString::drop_right, &[(0, b"abc"), (1, b"ab"), (2, b"a"), (3, b""), (4, b"")]);
+    let digits = make(b"0123456789");
+    assert_eq!(digits.drop_right(1).take(2).to_vec(), b"01");
+    assert_eq!(digits.drop_right(5).take(4).drop(1).take(2).to_vec(), b"12");
+  }
+
+  fn check_copy_to_array(input: &ByteString, [a, b, c]: [u8; 3]) {
+    for (start, len, expected) in [
+      (0, 1, [a, 0, 0]),
+      (1, 1, [0, a, 0]),
+      (2, 1, [0, 0, a]),
+      (3, 1, [0, 0, 0]),
+      (0, 2, [a, b, 0]),
+      (1, 2, [0, a, b]),
+      (2, 2, [0, 0, a]),
+      (3, 2, [0, 0, 0]),
+      (0, 3, [a, b, c]),
+      (1, 3, [0, a, b]),
+      (2, 3, [0, 0, a]),
+      (3, 3, [0, 0, 0]),
+    ] {
+      let mut dest = [0; 3];
+      input.copy_to_array(&mut dest, start, len);
+      assert_eq!(dest, expected, "start={start}, len={len}");
+    }
+  }
+
+  // "ByteString1" must (L372)
+  mod byte_string1 {
+    use super::{check_copy_to_array, check_counts, check_drop, check_drop_right, shared, sliced, ByteString};
+
+    // "drop" (L373)
+    #[test]
+    fn drops() {
+      check_drop(sliced);
+    }
+
+    // "dropRight" (L390)
+    #[test]
+    fn drops_from_right() {
+      check_drop_right(sliced);
+    }
+
+    // "take" (L407)
+    #[test]
+    fn takes() {
+      check_counts(&sliced(b""), ByteString::take, &[(0, b""), (1, b"")]);
+      assert_eq!(sliced(b"a").take(1).to_vec(), b"a");
+      check_counts(&sliced(b"ab"), ByteString::take, &[(0, b""), (1, b"a"), (2, b"ab"), (3, b"ab")]);
+      let digits = sliced(b"0123456789");
+      assert_eq!(digits.take(3).drop(1).to_vec(), b"12");
+      assert_eq!(digits.take(10).take(8).drop(3).take(5).to_vec(), b"34567");
+    }
+
+    // "copyToArray" (L420)
+    #[test]
+    fn copies_to_array() {
+      let input = ByteString::from_shared_range(shared(&[1, 2, 3, 4, 5]), 1, 3);
+      check_copy_to_array(&input, [2, 3, 4]);
+    }
+  }
+
+  // "ByteString1C" must (L442)
+  mod byte_string1c {
+    use super::{check_copy_to_array, check_drop, check_drop_right, sliced, whole};
+
+    // "drop" (L443)
+    #[test]
+    fn drops() {
+      check_drop(whole);
+    }
+
+    // "dropRight" (L460)
+    #[test]
+    fn drops_from_right() {
+      check_drop_right(whole);
+    }
+
+    // "take" (L477) uses ByteString1.fromString in the original.
+    #[test]
+    fn takes_after_dropping_from_a_slice() {
+      let input = sliced(b"abcdefg");
+      assert!(input.drop(1).take(0).is_empty());
+      assert_eq!(input.drop(2).to_vec(), b"cdefg");
+      assert_eq!(input.drop(2).take(1).to_vec(), b"c");
+    }
+
+    // "copyToArray" (L484)
+    #[test]
+    fn copies_to_array() {
+      check_copy_to_array(&whole(&[1, 2, 3]), [1, 2, 3]);
+    }
+  }
+
+  // "CompactByteString.apply(IterableOnce[Byte])" must (L506)
+  mod compact_from_iterator {
+    use std::{cell::Cell, collections::LinkedList, iter, slice};
+
+    use super::ByteString;
+
+    struct CountingBytes<'a> {
+      bytes: &'a [u8],
+      traversals: Cell<usize>,
+    }
+
+    impl<'a> IntoIterator for &CountingBytes<'a> {
+      type Item = u8;
+      type IntoIter = iter::Copied<slice::Iter<'a, u8>>;
+
+      fn into_iter(self) -> Self::IntoIter {
+        self.traversals.set(self.traversals.get() + 1);
+        self.bytes.iter().copied()
+      }
+    }
+
+    fn assert_empty(value: ByteString) {
+      assert_eq!(value, ByteString::empty());
+      assert!(value.is_empty());
+      assert!(value.is_compact());
+      assert_eq!(value.as_non_empty_byte_slices().count(), 0);
+    }
+
+    // "return empty for an empty collection" (L507)
+    #[test]
+    fn returns_empty_for_an_empty_collection() {
+      assert_empty(ByteString::from_iterator([]));
+      assert_empty(ByteString::from_iterator(LinkedList::new()));
+      assert_empty(ByteString::from_iterator(iter::empty()));
+    }
+
+    // "return the correct bytes for a non-empty collection" (L512)
+    #[test]
+    fn returns_bytes_from_a_non_empty_collection() {
+      assert_eq!(ByteString::from_iterator([1, 2, 3]).to_vec(), [1, 2, 3]);
+      assert_eq!(ByteString::from_iterator(LinkedList::from([10, 20])).to_vec(), [10, 20]);
+      assert_eq!(ByteString::from_iterator(iter::once(42)).to_vec(), [42]);
+    }
+
+    // "return a CompactByteString" (L517)
+    #[test]
+    fn returns_a_compact_value() {
+      assert!(ByteString::from_iterator([1, 2]).is_compact());
+    }
+
+    // "traverse the iterator only once" (L520)
+    #[test]
+    fn obtains_the_iterator_once() {
+      let input = CountingBytes { bytes: &[1, 2, 3], traversals: Cell::new(0) };
+      let value = ByteString::from_iterator(&input);
+      assert_eq!(input.traversals.get(), 1);
+      assert_eq!(value.to_vec(), [1, 2, 3]);
+    }
+
+    // "traverse an empty single-use IterableOnce only once" (L532)
+    #[test]
+    fn obtains_the_empty_iterator_once() {
+      let input = CountingBytes { bytes: &[], traversals: Cell::new(0) };
+      let value = ByteString::from_iterator(&input);
+      assert_eq!(input.traversals.get(), 1);
+      assert_empty(value);
+    }
+  }
+
+  // "ByteStrings" must (L545)
+  mod byte_strings {
+    use super::{check_copy_to_array, check_counts, copy_of, join, join_slices, sliced, whole, ByteString};
+
+    // "drop" (L546)
+    #[test]
+    fn drops() {
+      check_counts(&join_slices([b"", b""]), ByteString::drop, &[(0, b""), (1, b""), (usize::MAX, b"")]);
+      for singleton in [join_slices([b"a", b""]), join_slices([b"", b"a"])] {
+        check_counts(&singleton, ByteString::drop, &[(0, b"a"), (1, b""), (2, b""), (usize::MAX, b"")]);
+      }
+      check_counts(
+        &join_slices([b"a", b"bc", b"def"]),
+        ByteString::drop,
+        &[
+          (0, b"abcdef"),
+          (1, b"bcdef"),
+          (2, b"cdef"),
+          (3, b"def"),
+          (4, b"ef"),
+          (5, b"f"),
+          (6, b""),
+          (7, b""),
+          (usize::MAX, b""),
+        ],
+      );
+      let digits = copy_of(b"0123456789");
+      assert_eq!(digits.drop(5).take(2).to_vec(), b"56");
+      assert_eq!(digits.drop(5).drop(3).take(1).to_vec(), b"8");
+      assert_eq!(whole(b"a").concat(&sliced(b"bc")).drop(2).to_vec(), b"c");
+    }
+
+    // "dropRight" (L588)
+    #[test]
+    fn drops_from_right() {
+      check_counts(&join_slices([b"", b""]), ByteString::drop_right, &[(0, b""), (1, b""), (usize::MAX, b"")]);
+      for singleton in [join_slices([b"a", b""]), join_slices([b"", b"a"])] {
+        check_counts(&singleton, ByteString::drop_right, &[(0, b"a"), (1, b""), (2, b""), (usize::MAX, b"")]);
+      }
+      check_counts(
+        &join_slices([b"a", b"bc", b"def"]),
+        ByteString::drop_right,
+        &[
+          (0, b"abcdef"),
+          (1, b"abcde"),
+          (2, b"abcd"),
+          (3, b"abc"),
+          (4, b"ab"),
+          (5, b"a"),
+          (6, b""),
+          (7, b""),
+          (usize::MAX, b""),
+        ],
+      );
+      let digits = copy_of(b"0123456789");
+      assert_eq!(digits.drop_right(5).take(2).to_vec(), b"01");
+      assert_eq!(digits.drop_right(5).drop(3).take(1).to_vec(), b"3");
+      assert_eq!(whole(b"a").concat(&sliced(b"bc")).drop_right(2).to_vec(), b"a");
+    }
+
+    fn check_slices(input: &ByteString, cases: &[(usize, usize, &[u8])]) {
+      for &(from, until, expected) in cases {
+        assert_eq!(input.slice(from, until).to_vec(), expected, "input={input}, from={from}, until={until}");
+      }
+    }
+
+    // "slice" (L634)
+    #[test]
+    fn slices() {
+      assert!(join_slices([b"", b"a"]).slice(1, 1).is_empty());
+      check_slices(&join_slices([b"a", b""]), &[(0, 10, b"a"), (0, 0, b""), (0, 1, b"a"), (1, 10, b""), (1, 0, b"")]);
+      check_slices(
+        &join_slices([b"ab", b"cd"]),
+        &[
+          (2, 2, b""),
+          (2, 3, b"c"),
+          (2, 4, b"cd"),
+          (3, 4, b"d"),
+          (0, 10, b"abcd"),
+          (0, 0, b""),
+          (0, 4, b"abcd"),
+          (1, 0, b""),
+          (4, 0, b""),
+        ],
+      );
+      check_slices(&sliced(b"cd"), &[(100, 10, b""), (100, 1000, b""), (0, 0, b""), (0, 1, b"c")]);
+      assert!(sliced(b"abcd").slice(1, 0).is_empty());
+    }
+
+    // "take" (L683)
+    #[test]
+    fn takes() {
+      check_counts(&ByteString::empty(), ByteString::take, &[(0, b""), (1, b"")]);
+      let input = join_slices([b"a", b"bc"]);
+      assert!(input.drop(1).take(0).is_empty());
+      assert_eq!(input.concat(&sliced(b"defg")).drop(2).to_vec(), b"cdefg");
+      assert_eq!(input.drop(2).take(1).to_vec(), b"c");
+      assert_eq!(input.take(100).to_vec(), b"abc");
+      assert_eq!(input.drop(1).take(100).to_vec(), b"bc");
+    }
+
+    // "copyToArray" (L1216)
+    #[test]
+    fn copies_to_array() {
+      let input = join([copy_of(&[1, 2]), copy_of(&[3]), copy_of(&[4])]);
+      check_copy_to_array(&input, [1, 2, 3]);
+    }
+  }
+
+  // "ByteString equality" must (L1926)
+  mod equality {
+    use super::{copy_of, join, sliced, whole, ByteString};
+
+    const SIZES: [usize; 17] = [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127, 128, 1000];
+
+    fn sample(size: usize) -> Vec<u8> {
+      (0..size).map(|index| ((index * 31 + 7) % 251) as u8).collect()
+    }
+
+    fn representations(bytes: &[u8]) -> Vec<(&'static str, ByteString)> {
+      let full = whole(bytes);
+      let mut values = vec![("compact", full.compact()), ("whole", full)];
+      if !bytes.is_empty() {
+        values.push(("sliced", sliced(bytes)));
+        values.push(("per-byte rope", join(bytes.chunks(1).map(copy_of))));
+      }
+      if bytes.len() >= 2 {
+        values.push(("two fragments", join([copy_of(&bytes[..1]), copy_of(&bytes[1..])])));
+      }
+      if bytes.len() >= 4 {
+        let quarter = bytes.len() / 4;
+        let quarters =
+          [&bytes[..quarter], &bytes[quarter..2 * quarter], &bytes[2 * quarter..3 * quarter], &bytes[3 * quarter..]];
+        values.push(("four fragments", join(quarters.map(copy_of))));
+        values.push(("uneven fragments", join([copy_of(&bytes[..1]), copy_of(&bytes[1..3]), copy_of(&bytes[3..])])));
+      }
+      values
+    }
+
+    fn check_equality(left: &[(&str, ByteString)], right: &[(&str, ByteString)], expected: bool) {
+      for (left_name, left) in left {
+        for (right_name, right) in right {
+          assert_eq!(
+            (left == right, right == left),
+            (expected, expected),
+            "size {} {left_name} vs size {} {right_name}",
+            left.len(),
+            right.len(),
+          );
+        }
+      }
+    }
+
+    // "hold between all internal representations of the same content" (L1954)
+    #[test]
+    fn holds_between_all_representations_of_the_same_content() {
+      for size in SIZES {
+        let bytes = sample(size);
+        check_equality(&representations(&bytes), &representations(&bytes), true);
+      }
+    }
+
+    fn check_changed_byte(index: fn(usize) -> usize) {
+      for size in SIZES.into_iter().filter(|&size| size > 0) {
+        let bytes = sample(size);
+        let mut changed = bytes.clone();
+        changed[index(size)] ^= 0xff;
+        check_equality(&representations(&bytes), &representations(&changed), false);
+      }
+    }
+
+    // "distinguish content that differs in the first byte" (L1977)
+    #[test]
+    fn distinguishes_content_that_differs_in_the_first_byte() {
+      check_changed_byte(|_| 0);
+    }
+
+    // "distinguish content that differs in the last byte" (L1992)
+    #[test]
+    fn distinguishes_content_that_differs_in_the_last_byte() {
+      check_changed_byte(|size| size - 1);
+    }
+
+    // "distinguish content of different lengths" (L2006)
+    #[test]
+    fn distinguishes_content_of_different_lengths() {
+      for size in SIZES {
+        let bytes = sample(size);
+        let mut longer = bytes.clone();
+        longer.push(1);
+        check_equality(&representations(&bytes), &[("whole", whole(&longer))], false);
+      }
+    }
   }
 }
