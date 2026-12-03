@@ -1097,13 +1097,42 @@ impl Actor for DecidingParent {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
-    let (decisions, directive) = (self.decisions.clone(), self.directive);
-    SupervisorStrategy::one_for_one(10)
-      .with_decider(move |_, _| {
-        decisions.fetch_add(1, Ordering::Relaxed);
-        directive
-      })
-      .with_logging_enabled(false)
+    counting_strategy(&self.decisions, self.directive)
+  }
+}
+
+/// Answers `directive` to every failure and counts the decisions.
+fn counting_strategy(decisions: &Arc<AtomicUsize>, directive: Directive) -> SupervisorStrategy {
+  let decisions = decisions.clone();
+  SupervisorStrategy::one_for_one(10)
+    .with_decider(move |_, _| {
+      decisions.fetch_add(1, Ordering::Relaxed);
+      directive
+    })
+    .with_logging_enabled(false)
+}
+
+/// Starts a [`FailingChild`] as an ordinary actor, with no test handle,
+/// and publishes its reference.
+struct PlainChildParent {
+  decisions: Arc<AtomicUsize>,
+  raised: Arc<AtomicUsize>,
+  child: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for PlainChildParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let raised = self.raised.clone();
+    let props =
+      Props::new(move || FailingChild { instance: Instance { generation: 1, failures: 0 }, raised: raised.clone() });
+    let child = context.actor_of(props, "plain").expect("the plain child starts");
+    *self.child.lock().unwrap() = Some(child);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    counting_strategy(&self.decisions, Directive::Restart)
   }
 }
 
@@ -1173,6 +1202,42 @@ fn i12_receive_timeout_read_while_the_parent_decision_is_held_leaves_it_pending(
     "Pekko reads context.receiveTimeout off the failed instance without a parent turn"
   );
   world.spec.terminate();
+}
+
+#[test]
+fn i12_direct_read_of_an_actor_without_a_test_handle_reads_nothing() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (decisions, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+  let slot = Arc::new(Mutex::new(None));
+  let (parent_decisions, parent_raised, parent_slot) = (decisions.clone(), raised.clone(), slot.clone());
+  spec.system_mut().actor_of(Props::new(move || PlainChildParent {
+    decisions: parent_decisions.clone(),
+    raised: parent_raised.clone(),
+    child: parent_slot.clone(),
+  }));
+  spec.system_mut().run_until_idle();
+  let child = slot.lock().unwrap().clone().expect("fixed input: the parent published its child");
+  child.tell(Fail, spec.system().dead_letters());
+  assert!(spec.system_mut().run_one(), "the child handles its failing message");
+  assert_eq!(raised.load(Ordering::Relaxed), 1, "fixed input: the child has failed");
+  assert_eq!(decisions.load(Ordering::Relaxed), 0, "fixed input: the parent's decision is still pending");
+
+  let read = spec.system().downgrade().read_failed_directly(&child);
+  assert_eq!(
+    (read, decisions.load(Ordering::Relaxed)),
+    (false, 0),
+    "a reference without a test handle has nowhere to write the read"
+  );
+
+  spec.system_mut().run_until_idle();
+  child.tell(Fail, spec.system().dead_letters());
+  spec.system_mut().run_until_idle();
+  assert_eq!(
+    (decisions.load(Ordering::Relaxed), raised.load(Ordering::Relaxed)),
+    (2, 2),
+    "the cell went back to its mailbox: the restarted child runs and fails again"
+  );
+  spec.terminate();
 }
 
 #[test]
