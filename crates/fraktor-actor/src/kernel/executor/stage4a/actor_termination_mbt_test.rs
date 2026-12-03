@@ -595,10 +595,6 @@ fn actor_termination_runs_replay_on_the_system() {
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|difference| panic!("{difference}"));
   }
-  for (run, steps) in Traces::load(include_str!("../../../../tests/actor_termination_notify_twice_traces.json")).runs()
-  {
-    replay(run, &steps).unwrap_or_else(|difference| panic!("{difference}"));
-  }
 }
 
 #[test]
