@@ -173,12 +173,18 @@ module fsm_transition {
     stayLast' = false,
   }
 
-  action step = any {
-    init,
-    subscribe(1), subscribe(2),
-    unsubscribe(1), unsubscribe(2),
-    stopListener(1), stopListener(2),
-    processNotice, tick, stay,
+  // The listener is a nondet pick so that an `--mbt` trace names it
+  // (`mbt::nondetPicks`); the successors are the same as listing
+  // `subscribe(1), subscribe(2), ...` one by one.
+  action step = {
+    nondet l = allListeners.oneOf()
+    any {
+      init,
+      subscribe(l),
+      unsubscribe(l),
+      stopListener(l),
+      processNotice, tick, stay,
+    }
   }
 
   // F2/F4: a reported transition reaches exactly the live listeners.
