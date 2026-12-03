@@ -106,6 +106,18 @@ def project_actor_termination(world: dict) -> dict:
     return {"actors": {"#map": actors}, "notices": notices, **kept}
 
 
+# The order of the runs of system_termination.qnt after a failure of the root
+# guardian or of /system, and the order its user_first_on_failure mutant takes.
+SYSTEM_TERMINATION_FAILURE_ORDER = """    .then(finish("systemChild")).then(finish("system"))
+    .then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(finish("root"))"""
+SYSTEM_TERMINATION_USER_FIRST_ORDER = """    .then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(finish("systemChild")).then(finish("system")).then(finish("root"))"""
+SYSTEM_TERMINATION_REVERSED = "callbacks.foldl([], (reversed, c) => [c].concat(reversed))"
+
+
 FIXTURES = {
     "test_fsm_ref_decision": Fixture(
         spec="crates/fraktor-actor/specs/test_fsm_ref_decision.qnt",
@@ -123,8 +135,10 @@ FIXTURES = {
             "hookDiedBeforeUserTest",
             "duplicateHookRegistrationTest",
             "stopChildWhileWaitingTest",
+            "systemFailureTest",
+            "rootFailureTest",
         ),
-        fields=("requested", "log", "hooks", "sgPhase"),
+        fields=("requested", "log", "hooks", "sgPhase", "outcome"),
         mutants=(
             # postStop no longer reaches the function ref: it is closed first.
             Mutant("no_handler", (('log.append("postStop").append("handler")', 'log.append("postStop")'),)),
@@ -153,7 +167,8 @@ FIXTURES = {
                 (('sgPhase == "active",\n    hooks.contains(h),\n    hooks\' = hooks.exclude(Set(h)),',
                   'sgPhase == "active",\n    hooks.contains(h),\n    hooks\' = hooks,'),),
                 ("hookDiedBeforeUserTest",),
-                (("hookDiedBeforeUserTest", ('finish("systemChild")', 'finish("system")', 'finish("root")')),),
+                (("hookDiedBeforeUserTest", ('finish("systemChild")', 'finish("system")', 'finish("root")', "runCallbacks",
+                                             "completeWhenTerminated")),),
             ),
             # The system guardian stops its child while it waits for the hooks
             # (#634): the child ends with the hook below it, and the system
@@ -167,6 +182,46 @@ FIXTURES = {
     dead' = dead.union(hooks),"""),),
                 ("stopChildWhileWaitingTest",),
                 (("stopChildWhileWaitingTest", ('hookFinish("hookA")', 'finish("systemChild")')),),
+            ),
+            # whenTerminated completes normally after a failure of the root
+            # guardian (#408).
+            Mutant(
+                "root_failure_succeeds",
+                (('outcome\' = if (requested == RootFailure) "failed" else "ok",', 'outcome\' = "ok",'),),
+                ("rootFailureTest",),
+            ),
+            # A failure of the root guardian or of /system stops /user first
+            # (#409).
+            Mutant(
+                "user_first_on_failure",
+                (("pure def systemFirst(r: Request): bool = failure(r)", "pure def systemFirst(r: Request): bool = false"),
+                 *((f".then(request({request}))\n{SYSTEM_TERMINATION_FAILURE_ORDER}",
+                    f".then(request({request}))\n{SYSTEM_TERMINATION_USER_FIRST_ORDER}")
+                   for request in ("SystemFailure", "RootFailure"))),
+                ("systemFailureTest", "rootFailureTest"),
+            ),
+            # The termination callbacks run in the order they were registered
+            # (#480).
+            Mutant(
+                "callbacks_in_registration_order",
+                ((SYSTEM_TERMINATION_REVERSED, "callbacks"),),
+                ("ordinaryTest",),
+            ),
+            # The termination callbacks run twice (#480).
+            Mutant(
+                "callbacks_twice",
+                ((f"log.concat({SYSTEM_TERMINATION_REVERSED})",
+                  f"log.concat({SYSTEM_TERMINATION_REVERSED}).concat({SYSTEM_TERMINATION_REVERSED})"),),
+                ("ordinaryTest",),
+            ),
+            # whenTerminated completes before the termination callbacks run
+            # (#480, #741).
+            Mutant(
+                "completes_before_callbacks",
+                (("    callbacksRan, outcome == \"\",", "    logged(log, \"root\"), outcome == \"\","),
+                 (".then(runCallbacks).then(completeWhenTerminated)\n    .then(registerCallback(\"cbC\"))",
+                  ".then(completeWhenTerminated).then(runCallbacks)\n    .then(registerCallback(\"cbC\"))")),
+                ("ordinaryTest",),
             ),
         ),
     ),

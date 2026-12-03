@@ -19,20 +19,27 @@
 // The traces come from `system_termination_traces.json`, written by
 // `scripts/quint_run_fixtures.py`; each state keeps the action that led to it.
 // The inputs of the model are driven here: `request(Individual)` stops the
-// leaf, `request(System)` ends the system, the hook actions register, stop, or
-// release a termination hook, and `stopSystemChild` stops the child of
-// `/system` through `ActorSystem::stop`. Everything else the model does
-// (`postStop`, `closeRef`, `finish`, and the phases of the system guardian)
-// is the system's own work, so the replay compares the model with the system
-// wherever the system has nothing left to do: before each input and at the
-// end of the run.
+// leaf, `request(System)` ends the system, `request(SystemFailure)` and
+// `request(RootFailure)` send `Kill` to `/system` and to the root guardian, the
+// hook actions register, stop, or release a termination hook,
+// `stopSystemChild` stops the child of `/system` through `ActorSystem::stop`,
+// and `registerCallback` registers a termination callback. Everything else the
+// model does (`postStop`, `closeRef`, `finish`, the phases of the system
+// guardian, the callbacks and the completion of `whenTerminated`) is the
+// system's own work, so the replay compares the model with the system wherever
+// the system has nothing left to do: before each input and at the end of the
+// run.
 //
 // What is compared: the log of the model, recorded in the same words by the
 // leaf's `post_stop_with_context`, the handler of its function ref, and a
 // recorder in a second system that watches the function ref and each actor
 // of the log; the hooks that received `TerminationHook`, which in the model
 // are the hooks registered when the system guardian starts to terminate; and
-// whether the system has ended, which in the model is the end of the root.
+// whether the system has ended, which in the model is the end of the root;
+// and the outcome of `when_terminated`. Each termination callback records its
+// name in the log, a refused registration records `refused:` and the name, and
+// a waker registered on `when_terminated` records `whenTerminated` when the
+// future completes.
 // The sources in Pekko v2.0.0 are the ones `system_termination_test.rs`
 // names: `FaultHandling.scala:180-266` and `ActorRefProvider.scala:346-377`.
 //
@@ -40,12 +47,17 @@
 // `scripts/quint_run_fixtures.py` writes (#882), and check where the system
 // rejects each one.
 
+use core::future::Future;
+use core::pin::Pin;
+use core::task::Context;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::task::{Wake, Waker};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, FunctionRef, Props, RegisterTerminationHook, Terminated, TerminationHook, TerminationHookDone,
+  Actor, ActorContext, FunctionRef, Kill, Props, RegisterTerminationHook, Terminated, TerminationHook,
+  TerminationHookDone,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -73,6 +85,7 @@ struct Step {
   log: Vec<String>,
   hooks: std::collections::BTreeSet<String>,
   sg_phase: String,
+  outcome: String,
 }
 
 // Written by scripts/quint_run_fixtures.py. A mutant's fixture holds only
@@ -86,6 +99,8 @@ struct Traces {
   hook_died_before_user_test: Vec<Step>,
   duplicate_hook_registration_test: Vec<Step>,
   stop_child_while_waiting_test: Vec<Step>,
+  system_failure_test: Vec<Step>,
+  root_failure_test: Vec<Step>,
 }
 
 impl Traces {
@@ -101,6 +116,8 @@ impl Traces {
       ("hookDiedBeforeUserTest", self.hook_died_before_user_test),
       ("duplicateHookRegistrationTest", self.duplicate_hook_registration_test),
       ("stopChildWhileWaitingTest", self.stop_child_while_waiting_test),
+      ("systemFailureTest", self.system_failure_test),
+      ("rootFailureTest", self.root_failure_test),
     ]
     .into_iter()
     .filter(|(_, steps)| !steps.is_empty())
@@ -114,6 +131,7 @@ struct Observed {
   log: Vec<String>,
   notified: BTreeMap<String, usize>,
   terminated: bool,
+  outcome: Option<&'static str>,
 }
 
 impl Observed {
@@ -122,6 +140,7 @@ impl Observed {
       ("log", self.log != other.log),
       ("notified", self.notified != other.notified),
       ("terminated", self.terminated != other.terminated),
+      ("outcome", self.outcome != other.outcome),
     ]
     .into_iter()
     .filter_map(|(field, differs)| differs.then_some(field))
@@ -217,6 +236,15 @@ impl Actor for Hook {
   }
 }
 
+/// Records `whenTerminated` in the log when the system's end completes.
+struct CompletionWaker(Log);
+
+impl Wake for CompletionWaker {
+  fn wake(self: Arc<Self>) {
+    self.0.push("whenTerminated");
+  }
+}
+
 struct World {
   system: ActorSystem,
   // Keeps the recorder's system running while `system` ends.
@@ -244,6 +272,9 @@ impl World {
       .expect("the parent's name is free");
     let root = system.dead_letters().path().parent();
     let system_guardian = system.resolve_actor_ref(&root.with_child("system"));
+    let waker = Waker::from(Arc::new(CompletionWaker(log.clone())));
+    let mut end = system.when_terminated();
+    assert!(Pin::new(&mut end).poll(&mut Context::from_waker(&waker)).is_pending());
     // A child of `/system` whose end comes after the termination hooks; the
     // hooks run below it. `ActorSystem::stop` sends it `StopChild` through
     // `/system`.
@@ -321,6 +352,20 @@ impl World {
       | "request(System)" => {
         self.system.terminate();
       },
+      | "request(SystemFailure)" | "request(RootFailure)" => {
+        let root = self.system.dead_letters().path().parent();
+        let guardian = if action == "request(RootFailure)" { root } else { root.with_child("system") };
+        self.system.actor_selection(&guardian).tell(Kill, self.system.dead_letters());
+        self.system.run_until_idle();
+      },
+      | _ if action.starts_with("registerCallback(") => {
+        let name = action.split('"').nth(1).unwrap_or_else(|| panic!("no callback named in {action}")).to_string();
+        let log = self.log.clone();
+        let entry = name.clone();
+        if self.system.register_on_termination(move || log.push(entry)).is_err() {
+          self.log.push(format!("refused:{name}"));
+        }
+      },
       | _ if action.starts_with("registerHook(") => {
         self.hook(action).tell("register", self.system.dead_letters());
         self.system.run_until_idle();
@@ -338,7 +383,13 @@ impl World {
         self.system.stop(&self.system_child);
         self.system.run_until_idle();
       },
-      | "init" | "postStop" | "closeRef" | "enterSgTerminating" | "completeSgHooks" => return false,
+      | "init"
+      | "postStop"
+      | "closeRef"
+      | "enterSgTerminating"
+      | "completeSgHooks"
+      | "runCallbacks"
+      | "completeWhenTerminated" => return false,
       | _ if action.starts_with("finish(") => return false,
       | _ => panic!("unknown system termination action {action}"),
     }
@@ -355,6 +406,7 @@ impl World {
         .filter(|&(_, count)| count > 0)
         .collect(),
       terminated: self.system.is_terminated(),
+      outcome: self.system.when_terminated().result().map(|outcome| if outcome.is_ok() { "ok" } else { "failed" }),
     }
   }
 }
@@ -365,6 +417,7 @@ fn is_input(action: &str) -> bool {
     || action.starts_with("hookDieBeforeUser(")
     || action.starts_with("hookFinish(")
     || action == "stopSystemChild"
+    || action.starts_with("registerCallback(")
 }
 
 /// Replays one run and returns the first point where the system and the model
@@ -385,6 +438,12 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
         log: step.log.clone(),
         notified: notified.clone(),
         terminated: step.log.iter().any(|e| e == "root"),
+        outcome: match step.outcome.as_str() {
+          | "" => None,
+          | "ok" => Some("ok"),
+          | "failed" => Some("failed"),
+          | other => panic!("unknown outcome {other}"),
+        },
       };
       let system = world.observe();
       let fields = model.differing(&system);
@@ -399,7 +458,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
 #[test]
 fn system_termination_runs_replay_on_the_system() {
   let runs = Traces::load(include_str!("system_termination_traces.json")).runs();
-  assert_eq!(runs.len(), 6, "every replayed run is in the fixture");
+  assert_eq!(runs.len(), 8, "every replayed run is in the fixture");
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|difference| panic!("{run}, {difference}"));
   }
@@ -424,7 +483,7 @@ fn assert_rejects(fixture: &str, expected: &[(&str, &str, &[&str])]) {
 fn system_termination_replay_rejects_the_no_handler_mutant() {
   let mutant = Traces::load(include_str!("system_termination_no_handler_traces.json"));
   let runs = mutant.runs();
-  assert_eq!(runs.len(), 6);
+  assert_eq!(runs.len(), 8);
   for (run, steps) in runs {
     let difference = replay(run, &steps).expect_err("the system rejects the mutant's run");
     assert_eq!(difference.fields, ["log"], "{run} differs in the handler: {difference}");
@@ -437,7 +496,7 @@ fn system_termination_replay_rejects_the_no_handler_mutant() {
 fn system_termination_replay_rejects_the_no_post_stop_mutant() {
   assert_rejects(
     include_str!("system_termination_no_post_stop_traces.json"),
-    &[("ordinaryTest", "finish(\"root\")", &["log"]), ("terminationHooksTest", "enterSgTerminating", &["log"])],
+    &[("ordinaryTest", "completeWhenTerminated", &["log"]), ("terminationHooksTest", "enterSgTerminating", &["log"])],
   );
 }
 
@@ -447,7 +506,7 @@ fn system_termination_replay_rejects_the_no_post_stop_mutant() {
 fn system_termination_replay_rejects_the_no_wait_mutant() {
   assert_rejects(
     include_str!("system_termination_no_wait_traces.json"),
-    &[("terminationHooksTest", "finish(\"root\")", &["log", "notified", "terminated"])],
+    &[("terminationHooksTest", "completeWhenTerminated", &["log", "notified", "terminated", "outcome"])],
   );
 }
 
@@ -457,7 +516,7 @@ fn system_termination_replay_rejects_the_no_wait_mutant() {
 fn system_termination_replay_rejects_the_dead_hook_kept_mutant() {
   assert_rejects(
     include_str!("system_termination_dead_hook_kept_traces.json"),
-    &[("hookDiedBeforeUserTest", "enterSgTerminating", &["log", "notified", "terminated"])],
+    &[("hookDiedBeforeUserTest", "enterSgTerminating", &["log", "notified", "terminated", "outcome"])],
   );
 }
 
@@ -467,6 +526,58 @@ fn system_termination_replay_rejects_the_dead_hook_kept_mutant() {
 fn system_termination_replay_rejects_the_stop_child_while_waiting_mutant() {
   assert_rejects(
     include_str!("system_termination_stop_child_while_waiting_traces.json"),
-    &[("stopChildWhileWaitingTest", "finish(\"root\")", &["log", "terminated"])],
+    &[("stopChildWhileWaitingTest", "completeWhenTerminated", &["log", "terminated", "outcome"])],
+  );
+}
+
+// Negative control (#408): a copy whose `whenTerminated` completes normally
+// after the root guardian failed.
+#[test]
+fn system_termination_replay_rejects_the_root_failure_succeeds_mutant() {
+  assert_rejects(
+    include_str!("system_termination_root_failure_succeeds_traces.json"),
+    &[("rootFailureTest", "completeWhenTerminated", &["outcome"])],
+  );
+}
+
+// Negative control (#409): a copy that stops /user before /system when the
+// root guardian or /system fails.
+#[test]
+fn system_termination_replay_rejects_the_user_first_on_failure_mutant() {
+  assert_rejects(
+    include_str!("system_termination_user_first_on_failure_traces.json"),
+    &[
+      ("systemFailureTest", "completeWhenTerminated", &["log"]),
+      ("rootFailureTest", "completeWhenTerminated", &["log"]),
+    ],
+  );
+}
+
+// Negative control (#480): a copy that runs the termination callbacks in the
+// order they were registered.
+#[test]
+fn system_termination_replay_rejects_the_callbacks_in_registration_order_mutant() {
+  assert_rejects(
+    include_str!("system_termination_callbacks_in_registration_order_traces.json"),
+    &[("ordinaryTest", "completeWhenTerminated", &["log"])],
+  );
+}
+
+// Negative control (#480): a copy that runs the termination callbacks twice.
+#[test]
+fn system_termination_replay_rejects_the_callbacks_twice_mutant() {
+  assert_rejects(
+    include_str!("system_termination_callbacks_twice_traces.json"),
+    &[("ordinaryTest", "completeWhenTerminated", &["log"])],
+  );
+}
+
+// Negative control (#480): a copy whose `whenTerminated` completes before the
+// termination callbacks run.
+#[test]
+fn system_termination_replay_rejects_the_completes_before_callbacks_mutant() {
+  assert_rejects(
+    include_str!("system_termination_completes_before_callbacks_traces.json"),
+    &[("ordinaryTest", "runCallbacks", &["log"])],
   );
 }
