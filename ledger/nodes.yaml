@@ -5276,6 +5276,15 @@ nodes:
     - test: clock_switch_twice_keeps_existing_and_new_fixed_rate_deadlines
       kind: auxiliary
       reason: "#639 二回の時計差し替えをまたぐ固定レートと、差し替え後の新規予約の期限を検証する回帰テスト。"
+    - test: clock_switch_during_tick_backwards_does_not_fire_early
+      kind: auxiliary
+      reason: "#639 手動 tick の時計読み取り中の並行操作で、時計を戻しても単発予約が期限前に発火しないことを検証する。"
+    - test: clock_switch_during_tick_forwards_fires_on_the_due_tick
+      kind: auxiliary
+      reason: "#639 手動 tick の時計読み取り中の並行操作で、時計を進めても期限に達した単発予約が同じ tick で発火することを検証する。"
+    - test: clock_switch_during_tick_control_without_a_switch
+      kind: auxiliary
+      reason: "#639 手動 tick の時計読み取り中の並行操作で、時計を交換しない場合の単発予約の発火時刻を検証する。"
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/util/SegmentedRecencyListSpec.scala
   name: actor-tests:SegmentedRecencyListSpec

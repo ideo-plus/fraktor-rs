@@ -21,7 +21,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use core::time::Duration;
-use portable_atomic::{AtomicBool, AtomicI64, Ordering};
+use portable_atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use spin::Mutex;
 
 use super::wheel_state::WheelState;
@@ -86,17 +86,14 @@ impl SchedulerClock {
     }
   }
 
-  fn replace(&self, clock: Arc<dyn Clock>, previous_now: Duration, installed_now: Duration) {
+  fn replace(&self, clock: Arc<dyn Clock>, previous_now: Duration, installed_now: Duration) -> Option<InstalledClock> {
     let Self::System { installed, .. } = self else {
       unreachable!("only an actor system replaces its scheduler clock");
     };
     let shift = ClockCorrection::between(previous_now, installed_now);
-    let old = {
-      let mut installed = installed.lock();
-      let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
-      installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
-    };
-    drop(old);
+    let mut installed = installed.lock();
+    let prior = installed.as_ref().map_or(ClockCorrection::ZERO, |clock| clock.correction);
+    installed.replace(InstalledClock { clock, correction: prior.compose(shift) })
   }
 }
 
@@ -107,6 +104,7 @@ struct SchedulerInner {
   stopped: AtomicBool,
   queue: Mutex<VecDeque<Arc<TaskHolder>>>,
   wheel: Mutex<WheelState>,
+  clock_generation: AtomicU64,
 }
 
 impl SchedulerInner {
@@ -127,6 +125,7 @@ impl SchedulerInner {
       failure_catcher: Mutex::new(failure_catcher),
       stopped: AtomicBool::new(false),
       queue: Mutex::new(VecDeque::new()),
+      clock_generation: AtomicU64::new(0),
       wheel: Mutex::new(WheelState::new(wheel_size, tick_nanos, start_nanos, start_tick)),
     }
   }
@@ -137,12 +136,6 @@ impl SchedulerInner {
 
   fn set_failure_catcher(&self, catcher: Option<Arc<dyn FailureCatcher>>) {
     *self.failure_catcher.lock() = catcher;
-  }
-
-  fn rebase_clock(&self, previous_now: Duration, installed_now: Duration) {
-    let prev_nanos = previous_now.as_nanos() as i64;
-    let next_nanos = installed_now.as_nanos() as i64;
-    self.wheel.lock().rebase_clock(prev_nanos, next_nanos);
   }
 
   fn clock_nanos(&self) -> i64 {
@@ -223,19 +216,23 @@ impl SchedulerInner {
     if self.is_closed() {
       return TickOutcome::Stopped;
     }
-    let now_nanos = self.clock_nanos();
-    let (sleep_nanos, tasks_to_run) = {
+    let (sleep_nanos, tasks_to_run) = loop {
+      let generation = self.clock_generation.load(Ordering::Acquire);
+      let now_nanos = self.clock_nanos();
       let mut wheel = self.wheel.lock();
+      if generation != self.clock_generation.load(Ordering::Relaxed) {
+        continue;
+      }
       let sleep_time = wheel.sleep_time_nanos(now_nanos);
       if sleep_time > 0 {
         let immediate = {
           let mut queue = self.queue.lock();
           wheel.ingest_queue(&mut queue, now_nanos)
         };
-        (Some(sleep_time), immediate)
+        break (Some(sleep_time), immediate);
       } else {
         let due = wheel.advance_bucket();
-        (None, due)
+        break (None, due);
       }
     };
 
@@ -418,8 +415,14 @@ impl LightArrayRevolverScheduler {
 
   /// Installs the system clock and preserves its wheel and fixed-rate time bases.
   pub(crate) fn replace_clock(&self, clock: Arc<dyn Clock>, previous_now: Duration, installed_now: Duration) {
-    self.inner.clock.replace(clock, previous_now, installed_now);
-    self.inner.rebase_clock(previous_now, installed_now);
+    let old = {
+      let mut wheel = self.inner.wheel.lock();
+      let old = self.inner.clock.replace(clock, previous_now, installed_now);
+      wheel.rebase_clock(previous_now.as_nanos() as i64, installed_now.as_nanos() as i64);
+      self.inner.clock_generation.fetch_add(1, Ordering::Release);
+      old
+    };
+    drop(old);
   }
 
   /// Creates a new scheduler starting at an explicit `start_tick` for testing
