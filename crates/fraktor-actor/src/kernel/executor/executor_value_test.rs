@@ -8606,6 +8606,55 @@ mod stage4c2_tests {
     }
   }
 
+  struct DeciderCapture {
+    tables: Weak<SharedTables>,
+    reentered: Arc<portable_atomic::AtomicBool>,
+  }
+
+  impl Drop for DeciderCapture {
+    fn drop(&mut self) {
+      if !crate::kernel::sync::counts::inside_lock() {
+        let read_actor_table = self.tables.upgrade().is_some_and(|tables| tables.actor_count() > 0);
+        self.reentered.store(read_actor_table, Ordering::SeqCst);
+      }
+    }
+  }
+
+  #[test]
+  fn an_explicit_decider_runs_and_releases_its_capture_outside_the_lock() {
+    let executor = stage4c2_executor();
+    executor.set_failure_catcher(Arc::new(UnwindCatcher));
+    let top = executor.try_spawn_user(Props::empty(), Some("top")).unwrap();
+    let parent = executor.spawn_child(&top, Props::empty(), Some("parent"), SupervisorStrategy::default_strategy());
+    executor.run_until_idle();
+
+    let function_parent = executor.function_ref("function-parent", |_, _| {});
+    executor.register_parent_strategy(function_parent.clone(), SupervisorStrategy::default_strategy());
+    for parent in [parent, function_parent] {
+      let reentered = Arc::new(portable_atomic::AtomicBool::new(false));
+      let capture = Arc::new(DeciderCapture { tables: executor.self_shared(), reentered: Arc::clone(&reentered) });
+      let weak_capture = Arc::downgrade(&capture);
+      let calls = Arc::new(AtomicUsize::new(0));
+      let called = Arc::clone(&calls);
+      let strategy = SupervisorStrategy::default_strategy().with_decider(move |child, kind| {
+        assert!(!crate::kernel::sync::counts::inside_lock());
+        assert_eq!(kind, FailureKind::Killed);
+        assert!(capture.tables.upgrade().unwrap().has_entry(child));
+        called.fetch_add(1, Ordering::SeqCst);
+        Directive::Stop
+      });
+      let child = executor.spawn_child(&parent, Props::empty(), Some("child"), strategy);
+      executor.run_until_idle();
+      child.tell(Kill, executor.dead_letters());
+      executor.run_until_idle();
+
+      assert_eq!(calls.load(Ordering::SeqCst), 1);
+      assert!(executor.is_actor_terminated(&child));
+      assert!(weak_capture.upgrade().is_none());
+      assert!(reentered.load(Ordering::SeqCst));
+    }
+  }
+
   #[test]
   fn stopping_a_parent_replaces_its_restart_wait_reason_and_drops_the_payload_outside_the_lock() {
     let executor = stage4c2_executor();
@@ -8689,4 +8738,56 @@ fn a_valid_user_guardian_watch_delivery_clears_the_failure_sender() {
     "/user completed a valid watch notice after deciding the failure"
   );
   assert!(!executor.guardian_is_down(&user));
+}
+
+#[test]
+fn a_failed_delayed_restart_drops_the_old_frame_before_the_original_cause() {
+  struct Mark(&'static str, Arc<Mutex<Vec<&'static str>>>);
+  impl Mark {
+    fn fail(&self) {
+      std::panic::panic_any(Self("cause", Arc::clone(&self.1)));
+    }
+  }
+  impl Drop for Mark {
+    fn drop(&mut self) {
+      self.1.lock().unwrap().push(self.0);
+    }
+  }
+
+  struct FailsOnRestart {
+    reject_timeout: bool,
+    log: Arc<Mutex<Vec<&'static str>>>,
+  }
+  impl Actor for FailsOnRestart {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      context.actor_of(Props::empty(), "child").unwrap();
+      let frame = Mark("frame", Arc::clone(&self.log));
+      context.change_behavior(move |_, _| frame.fail());
+    }
+    fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+      if self.reject_timeout {
+        context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::from_secs(100_000_000)));
+      } else {
+        panic!("postRestart");
+      }
+    }
+  }
+
+  let mut traces = Vec::new();
+  for reject_timeout in [false, true] {
+    let executor = death_watch_executor();
+    executor.set_failure_catcher(Arc::new(UnwindCatcher));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::clone(&log);
+    let actor = executor
+      .try_spawn_user(Props::new(move || FailsOnRestart { reject_timeout, log: Arc::clone(&events) }), Some("actor"))
+      .unwrap();
+    executor.run_until_idle();
+    actor.tell("fail", executor.dead_letters());
+    executor.run_until_idle();
+    assert!(executor.is_actor_terminated(&actor));
+    traces.push(log.lock().unwrap().clone());
+  }
+  assert_eq!(traces, [["frame", "cause"], ["frame", "cause"]]);
 }

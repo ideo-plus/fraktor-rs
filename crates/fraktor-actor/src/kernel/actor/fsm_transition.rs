@@ -17,6 +17,8 @@
 //! The move to the next state, the notices that report it, and the stop
 //! that ends the machine.
 
+#![cfg_attr(not(test), deny(clippy::expect_used))]
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -130,7 +132,7 @@ where
     replies: Vec<Message>,
     sender: ActorRef,
   ) -> bool {
-    let Some((current_state, _)) = self.current.as_ref() else {
+    let Some((current_state, current_data)) = self.current.as_ref() else {
       return false;
     };
     let current_state = current_state.clone();
@@ -148,11 +150,7 @@ where
       for handler in &mut self.transition_handlers {
         match handler {
           | TransitionHandler::Plain(handler) => {
-            let current_data_ref = &self.current.as_ref().expect("the current state stands").1;
-            match &data {
-              | Some(next_data) => handler(context, &current_state, &next_state, current_data_ref, next_data),
-              | None => handler(context, &current_state, &next_state, current_data_ref, current_data_ref),
-            }
+            handler(context, &current_state, &next_state, current_data, data.as_ref().unwrap_or(current_data));
           },
           | TransitionHandler::WithView(handler) => {
             let view = FsmView::with_timers(
