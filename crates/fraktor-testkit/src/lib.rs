@@ -21,6 +21,8 @@
 //! trait, the `ImplicitSender` sender, and the `FraktorSpec` base that owns an
 //! actor system and its test actor.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 pub mod coroner;
 pub mod default_timeout;
 pub mod event_filter;
