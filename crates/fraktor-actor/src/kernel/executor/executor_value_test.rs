@@ -29,6 +29,7 @@ mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
 mod scatter_gather_reply_mbt_test;
+mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
 
 impl crate::kernel::executor::CellLocalState {
@@ -727,27 +728,6 @@ fn deliver_subscription_notice(
     bus: bus.downgrade(),
   };
   executor.deliver(Envelope::new(watcher.clone(), Message::new(notice), watcher.clone()), None);
-}
-
-#[test]
-fn deferred_subscription_notice_returns_ahead_of_later_user_turn() {
-  use crate::kernel::event::UnsubscriberNotice;
-
-  let mut executor = death_watch_executor();
-  let guardian = executor.user_guardian.clone();
-  let subscriber = executor.dead_letters();
-  let bus = EventStreamBus::new();
-  bus.set_debug(true);
-  deliver_subscription_notice(&mut executor, &guardian, &subscriber, true, &bus);
-  assert!(executor.take_unsubscriber_debug().is_some());
-  deliver_subscription_notice(&mut executor, &guardian, &subscriber, true, &bus);
-
-  executor.manual.submit(ManualTask::Envelope(Envelope::new(guardian.clone(), Message::new(Kill), subscriber)));
-  executor.complete_debug(&guardian);
-
-  let (task, _) = executor.manual.pop().expect("a user turn is ready");
-  let ManualTask::Envelope(envelope) = task else { panic!("expected an envelope to /user") };
-  assert!(envelope.message().downcast_ref::<UnsubscriberNotice>().is_some(), "the restored notice must precede Kill");
 }
 
 #[test]

@@ -519,8 +519,16 @@ fn queued_kill_to_user_guardian_runs_before_deferred_child_failure() {
   assert_eq!(entries(&log), ["a:post_stop"]);
 }
 
-#[test]
-fn queued_kill_to_user_guardian_runs_before_the_prioritized_restart() {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SupervisionStep {
+  input: String,
+  decided: bool,
+  pre_restart: bool,
+  user_stopping: bool,
+}
+
+fn replay_user_guardian_supervision(steps: Vec<SupervisionStep>) {
   struct FailingParent(Arc<AtomicUsize>);
 
   impl Actor for FailingParent {
@@ -535,20 +543,53 @@ fn queued_kill_to_user_guardian_runs_before_the_prioritized_restart() {
     fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &(dyn Any + Send), _: Option<&Message>) {
       self.0.fetch_add(1, Ordering::Relaxed);
     }
+
+    fn post_restart(&mut self, _: &mut ActorContext<'_>) {}
   }
 
+  let decisions = Arc::new(AtomicUsize::new(0));
   let restarts = Arc::new(AtomicUsize::new(0));
-  let observed = Arc::clone(&restarts);
-  let mut system = system(|| SupervisorStrategy::one_for_one(1));
-  let parent = system.actor_of(Props::new(move || FailingParent(Arc::clone(&observed))));
+  let strategy = counting_restart(SupervisorStrategy::one_for_one(1), &decisions);
+  let mut system = system(move || strategy.clone());
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+  let recorded_restarts = Arc::clone(&restarts);
+  let parent = system.actor_of(Props::new(move || FailingParent(Arc::clone(&recorded_restarts))));
   system.run_until_idle();
 
-  parent.tell("die", system.dead_letters());
-  assert!(system.run_one(), "the parent failed");
-  user_guardian(&system).tell(Kill, system.dead_letters());
+  for step in steps {
+    let input = step.input.as_str();
+    match input {
+      | "ready" => {},
+      | "fail_child" => {
+        parent.tell("die", system.dead_letters());
+        assert!(system.run_one(), "the parent failed");
+      },
+      | "queue_kill" => user_guardian(&system).tell(Kill, system.dead_letters()),
+      | "receive_kill" => assert!(system.run_one(), "Kill reached /user"),
+      | "drain_restart" => system.run_until_idle(),
+      | _ => panic!("unknown guardian supervision input {input}"),
+    }
+    let user_stopping = sink.errors.lock().unwrap().iter().any(|(_, message)| message == GUARDIAN_FAILED);
+    assert_eq!(decisions.load(Ordering::Relaxed), usize::from(step.decided), "{input}: /user decisions");
+    assert_eq!(restarts.load(Ordering::Relaxed), usize::from(step.pre_restart), "{input}: pre_restart calls");
+    assert_eq!(user_stopping, step.user_stopping, "{input}: /user stops after Kill");
+  }
+}
 
-  assert!(system.run_one(), "Kill reached /user");
-  assert_eq!(restarts.load(Ordering::Relaxed), 0, "the parent began restarting before the queued Kill");
+#[test]
+fn user_guardian_supervision_replays_quint_traces() {
+  #[derive(serde::Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  struct Traces {
+    deferred_decision_test: Vec<SupervisionStep>,
+    queued_kill_test: Vec<SupervisionStep>,
+  }
+
+  let traces: Traces =
+    itf::from_str(include_str!("user_guardian_supervision_traces.json")).expect("decode Quint traces");
+  replay_user_guardian_supervision(traces.deferred_decision_test);
+  replay_user_guardian_supervision(traces.queued_kill_test);
 }
 
 #[test]
