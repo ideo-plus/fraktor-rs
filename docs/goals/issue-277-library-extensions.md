@@ -77,9 +77,11 @@ ESP32 と RISC-V の link.x は確かめていない。
 3. 登録の書き方。答え：`fraktor_actor::library_extension!` のマクロ案。
 4. 設計の独立レビュー。答え：オーナーの指示で行わない。設計と差分は実装した者が照らし合わせる。
 
-## 7. 人間の判断が要る1行
+## 7. 抑制の1行と別の crate からの展開
 
-linkme の再公開 `pub use linkme;`（`crates/fraktor-actor/src/lib.rs`）は、syn-check の module-wiring が外部クレートの再エクスポートとして違反にする。マクロの展開から linkme を参照する経路はほかに無いため、抑制コメントを1行置く。抑制は人間の承認が要るので、Home を通して元帥に上げた。
+linkme の再公開 `pub use linkme;`（`crates/fraktor-actor/src/lib.rs`）は、syn-check の module-wiring が外部クレートの再エクスポートとして違反にする。マクロの展開から linkme を参照する経路はほかに無いため、抑制コメントを1行置いた。オーナーが「1行だけ許可」と承認した（元帥の項目1797 e34765）。抑制が効くのはこの1文だけであることを syn-check で確かめた。直後に外部クレートの再エクスポートをもう1文置くとその文は違反になり、コメントを外すと元の文が違反になる。
+
+linkme に依存しない別の crate（fraktor-testkit）から実際にマクロを展開する試験 `crates/fraktor-testkit/tests/library_extension_from_another_crate_test.rs` を置いた。展開は fraktor-actor が再公開した linkme を通るときだけコンパイルでき、登録が何も渡さない系に届くことを確かめる。ローカルの Rust ビルドを止めていた間に書いたため、この試験の実行は GitHub の CI で確かめる。
 
 ## 8. 設計と差分の照合、確かめたこと
 

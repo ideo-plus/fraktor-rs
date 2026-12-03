@@ -9,6 +9,12 @@ extern crate alloc;
 pub mod adaptor;
 pub mod kernel;
 
+// syn-check: allow(module-wiring) -- library_extension! を展開した先から fraktor_actor 経由で linkme を参照するため（#277、オーナー承認 項目1797 e34765）
+/// The link-time collection `library_extension!` expands to. Not part of
+/// the API: a registering crate does not depend on linkme itself.
+#[doc(hidden)]
+pub use linkme;
+
 /// The hooks a `no_std` build leaves unused.
 ///
 /// The adaptor's record of the executors lent on a thread is a thread local
