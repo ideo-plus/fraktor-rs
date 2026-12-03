@@ -27,8 +27,11 @@ use crate::kernel::supervision::RestartLimit;
 fn a_bounded_count_allows_up_to_the_limit_without_a_window() {
   let mut history = RestartHistory::new();
   assert!(history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert_eq!(history.count(), 1);
   assert!(history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert_eq!(history.count(), 2);
   assert!(!history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert_eq!(history.count(), 3);
 }
 
 // Mirrors `(Some(retries), _) if retries < 1 => false`: a non-positive limit
@@ -37,6 +40,7 @@ fn a_bounded_count_allows_up_to_the_limit_without_a_window() {
 fn a_zero_limit_denies_at_once() {
   let mut history = RestartHistory::new();
   assert!(!history.request_permission(RestartLimit::new(0), None, Duration::ZERO));
+  assert_eq!(history.count(), 0);
 }
 
 // The first request opens the window at `now`, and the window stays open for

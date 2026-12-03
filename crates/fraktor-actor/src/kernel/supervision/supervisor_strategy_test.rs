@@ -487,3 +487,20 @@ fn decide_for_child_preserves_resume_across_retry_limits_and_strategies() {
   assert_eq!(all_for_one_zero.decide_for_child(&child, 0, FailureKind::MessageHandling), Directive::Resume);
   assert_eq!(all_for_one_zero.decide_for_child(&child, 5, FailureKind::MessageHandling), Directive::Resume);
 }
+
+#[test]
+fn unwindowed_finite_one_for_one_delegates_permission_to_history_and_counts_refusal() {
+  for strategy in
+    [SupervisorStrategy::one_for_one(1), SupervisorStrategy::one_for_one_restarting_initialization_failures(1)]
+  {
+    let (limit, window) = strategy
+      .restart_permission()
+      .expect("unwindowed finite one-for-one delegates restart permission to RestartHistory");
+    assert!(window.is_none());
+    let mut history = RestartHistory::new();
+    assert!(history.request_permission(limit, window, Duration::ZERO));
+    assert_eq!(history.count(), 1);
+    assert!(!history.request_permission(limit, window, Duration::ZERO));
+    assert_eq!(history.count(), 2);
+  }
+}
