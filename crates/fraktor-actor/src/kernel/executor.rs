@@ -2,12 +2,15 @@
 
 mod actor_cell;
 mod arrival_notice;
+mod clock_generation;
 mod executor_id;
 mod executor_value;
 mod failed_message;
 mod function_boundary;
+mod gated_executor;
 mod live_actors;
 mod noop_boundary;
+mod scatter_gather_timeout_key;
 mod shard_boundary;
 mod user_guardian_sender_generation;
 mod user_guardian_watch_delivery;
@@ -20,6 +23,8 @@ pub(crate) use executor_value::{
 };
 pub(crate) use failed_message::FailedMessage;
 pub(crate) use function_boundary::FunctionBoundary;
+pub(crate) use gated_executor::GatedExecutor;
 pub(crate) use live_actors::ActorTree;
 pub(crate) use noop_boundary::NoOpBoundary;
+pub(crate) use scatter_gather_timeout_key::ScatterGatherTimeoutKey;
 pub use shard_boundary::ShardBoundary;

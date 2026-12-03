@@ -33,7 +33,7 @@ use std::sync::Mutex;
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, UnwindCatcher};
 use fraktor_actor::kernel::actor::Logging::{Error, LogEvent};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
@@ -1076,21 +1076,25 @@ fn pre_start_run_by_the_default_post_restart_sees_dead_letters() {
   assert_eq!(senders.get(1), Some(&dead_letters), "pre_start senders {senders:?}, parent {parent}");
 }
 
-// Starts a child on a `Props` (watching it when `watches`) and records the
-// sender of its strategy's child-terminated hook and of its `post_stop`. The
-// hook unwatches the child when `watches`, which withdraws a queued
-// `Terminated` (`dungeon/DeathWatch.scala:68-80`).
+// Starts a child on a `Props`, fails on "boom", and records the sender in
+// `post_stop`, `post_restart`, and its strategy's child-terminated hook.
+// When `watches` is set, the parent watches new children and unwatches them
+// in the hook to withdraw queued `Terminated` messages (`dungeon/DeathWatch.scala:68-80`).
 struct HookedParent {
   records: HookRecords,
   watches: bool,
+  created: u32,
 }
 
 impl Actor for HookedParent {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    assert!(message != "boom", "boom");
     let Some(props) = message.downcast_ref::<Props>() else {
       return;
     };
-    let child = context.actor_of(props.clone(), "child").expect("the parent starts its child");
+    let name = format!("child-{}", self.created);
+    self.created += 1;
+    let child = context.actor_of(props.clone(), &name).expect("the parent starts its child");
     if self.watches {
       context.watch(&child);
     }
@@ -1111,11 +1115,15 @@ impl Actor for HookedParent {
   fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
     record_hook(&self.records, context, "post_stop");
   }
+
+  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    record_hook(&self.records, context, "post_restart");
+  }
 }
 
-fn hooked_parent(spec: &mut FraktorSpec, records: &HookRecords, watches: bool) -> ActorRef {
+fn hooked_parent_props(records: &HookRecords, watches: bool) -> Props {
   let records = Arc::clone(records);
-  spec.system_mut().actor_of(Props::new(move || HookedParent { records: Arc::clone(&records), watches }))
+  Props::new(move || HookedParent { records: Arc::clone(&records), watches, created: 0 })
 }
 
 // R16 (H). P watches its child C under a stopping strategy. C fails; P's
@@ -1130,7 +1138,7 @@ fn the_child_terminated_hook_sees_the_failed_child_and_a_withdrawn_terminated_cl
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let dead_letters = dead_letters_path(&spec);
   let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
-  let parent = hooked_parent(&mut spec, &records, true);
+  let parent = spec.system_mut().actor_of(hooked_parent_props(&records, true));
   let child = child_under(&parent, hooked_props(&records, RECORD));
   spec.system_mut().run_until_idle();
 
@@ -1156,7 +1164,7 @@ fn the_child_terminated_hook_of_an_idle_parent_sees_dead_letters() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let dead_letters = dead_letters_path(&spec);
   let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
-  let parent = hooked_parent(&mut spec, &records, false);
+  let parent = spec.system_mut().actor_of(hooked_parent_props(&records, false));
   let child = child_under(&parent, hooked_props(&records, RECORD));
   spec.system_mut().run_until_idle();
 
@@ -1165,6 +1173,94 @@ fn the_child_terminated_hook_of_an_idle_parent_sees_dead_letters() {
 
   assert!(spec.system().is_actor_terminated(&child));
   assert_eq!(senders_of(&records, &parent, "child_terminated"), vec![dead_letters]);
+  spec.terminate();
+}
+
+#[test]
+fn the_child_terminated_hook_during_a_parents_restart_sees_dead_letters() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let dead_letters = dead_letters_path(&spec);
+  let sender = spec.test_actor();
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let supervisor = spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::one_for_one(3)));
+  let parent = child_under(&supervisor, hooked_parent_props(&records, false));
+  let first = child_under(&parent, hooked_props(&records, RECORD));
+  let second = child_under(&parent, hooked_props(&records, RECORD));
+  spec.system_mut().run_until_idle();
+
+  parent.tell("boom", sender.clone());
+  spec.system_mut().run_until_idle();
+
+  // The default pre_restart stops both children. The first half clears the
+  // failed message before either termination hook (Pekko FaultHandling.scala:110,335).
+  assert!(spec.system().is_actor_terminated(&first));
+  assert!(spec.system().is_actor_terminated(&second));
+  assert_eq!(
+    hooks_of(&records, &parent),
+    vec![
+      ("post_stop", sender.path().to_string()),
+      ("child_terminated", dead_letters.clone()),
+      ("child_terminated", dead_letters.clone()),
+      ("post_restart", dead_letters),
+    ]
+  );
+  spec.terminate();
+}
+
+#[test]
+fn the_child_terminated_hook_for_a_sibling_keeps_the_failed_sender() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let records: HookRecords = Arc::new(Mutex::new(Vec::new()));
+  let parent = spec.system_mut().actor_of(hooked_parent_props(&records, false));
+  let failed = child_under(&parent, hooked_props(&records, RECORD));
+  let sibling = child_under(&parent, hooked_props(&records, RECORD));
+  spec.system_mut().run_until_idle();
+
+  failed.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+  assert!(spec.system().is_actor_terminated(&failed));
+  let failed_sender = failed.path().to_string();
+  assert_eq!(senders_of(&records, &parent, "child_terminated"), vec![failed_sender.clone()]);
+
+  // Only the sibling receives PoisonPill. The parent still holds the sender
+  // from its Failed system message (Pekko FaultHandling.scala:306,335).
+  sibling.tell(PoisonPill, spec.test_actor());
+  spec.system_mut().run_until_idle();
+
+  assert!(spec.system().is_actor_terminated(&sibling));
+  assert_eq!(senders_of(&records, &parent, "child_terminated"), vec![failed_sender.clone(), failed_sender]);
+  spec.terminate();
+}
+
+#[test]
+fn the_child_terminated_hook_keeps_the_failed_sender_while_the_failed_child_waits() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let calls = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&calls);
+  let strategy = SupervisorStrategy::stopping_strategy().with_child_terminated(move |context, child, siblings| {
+    let siblings: Vec<_> = siblings.iter().map(ActorRef::path).collect();
+    let call = (child.path(), context.sender().path(), siblings);
+    captured.lock().expect("the hook-record lock is not poisoned").push(call);
+  });
+  let parent = spec.system_mut().actor_of(supervisor_props(strategy));
+  let worker = hooked_props(&Arc::new(Mutex::new(Vec::new())), RECORD);
+  let failed = child_under(&parent, worker.clone());
+  let sibling = child_under(&parent, worker.clone());
+  let middle = child_under(&failed, worker);
+  let sibling_to_stop = sibling.clone();
+  // The leaf queues the sibling's stop before notifying `middle`. The sibling's
+  // hook runs before `failed` gets the termination notice from `middle`.
+  child_under(&middle, Props::new(move || StopFromHook(sibling_to_stop.clone())));
+  spec.system_mut().run_until_idle();
+
+  failed.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+
+  let failed_path = failed.path();
+  assert_eq!(
+    calls.lock().expect("the hook-record lock is not poisoned").as_slice(),
+    &[(sibling.path(), failed_path.clone(), vec![failed_path.clone()]), (failed_path.clone(), failed_path, Vec::new())]
+  );
   spec.terminate();
 }
 

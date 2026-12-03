@@ -13,8 +13,12 @@
 // pending, while `sentToStopped` records that the send happened.
 //
 // Subscribing a listener that has already stopped enqueues its notice
-// at once (the port's `watch` does), so `subscribe` of a gone listener
-// adds it to the pending set instead of the listener set.
+// at once (the port's `watch` does). The listener still enters the set,
+// as Pekko v2.0.0's `addListener` adds it before it watches
+// (FSM.scala 790-808, 834-848), and leaves it when that notice is
+// processed. Until then a transition is sent to it and goes to dead
+// letters. A subscribe answers with `CurrentState`; only a listener that
+// has not stopped receives it, so `currentSent` records live replies.
 module fsm_transition {
   var state: int
   var listeners: Set[int]
@@ -45,14 +49,17 @@ module fsm_transition {
   }
 
   action subscribe(l: int): bool = all {
+    listeners' = listeners.union(Set(l)),
     if (gone.contains(l)) all {
-      // Already stopped: the notice is enqueued at once and the
-      // listener never enters the set.
-      listeners' = listeners,
+      // Already stopped and its notice processed: watching it again
+      // enqueues a new notice at once, and the reply is dead-lettered.
       pending' = pending.union(Set(l)),
       currentSent' = currentSent,
+    } else if (pending.contains(l)) all {
+      // Stopped, notice not yet processed: the reply is dead-lettered.
+      pending' = pending,
+      currentSent' = currentSent,
     } else all {
-      listeners' = listeners.union(Set(l)),
       pending' = pending,
       currentSent' = currentSent.union(Set(l)),
     },
@@ -173,12 +180,18 @@ module fsm_transition {
     stayLast' = false,
   }
 
-  action step = any {
-    init,
-    subscribe(1), subscribe(2),
-    unsubscribe(1), unsubscribe(2),
-    stopListener(1), stopListener(2),
-    processNotice, tick, stay,
+  // The listener is a nondet pick so that an `--mbt` trace names it
+  // (`mbt::nondetPicks`); the successors are the same as listing
+  // `subscribe(1), subscribe(2), ...` one by one.
+  action step = {
+    nondet l = allListeners.oneOf()
+    any {
+      init,
+      subscribe(l),
+      unsubscribe(l),
+      stopListener(l),
+      processNotice, tick, stay,
+    }
   }
 
   // F2/F4: a reported transition reaches exactly the live listeners.
@@ -216,13 +229,20 @@ module fsm_transition {
       .then(stay)
       .expect(liveNotified == Set() and lastFrom == 0 and lastTo == 0)
 
+  // The boundary a resubscribed stopped listener leaves open: it is in
+  // the set while its new notice waits, a transition is only sent to it,
+  // and processing the notice takes it out.
   run subscribeStoppedListenerTest =
     init
       .then(subscribe(1))
       .then(stopListener(1))
       .then(processNotice)
       .then(subscribe(1))
-      .expect(listeners == Set() and pending == Set(1))
+      .expect(listeners == Set(1) and pending == Set(1))
+      .then(tick)
+      .expect(liveNotified == Set() and sentToStopped == Set(1))
+      .then(processNotice)
+      .expect(listeners == Set() and pending == Set())
 
   run bugStayNotifiesTest =
     init
