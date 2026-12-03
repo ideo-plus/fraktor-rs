@@ -23,8 +23,8 @@
 //! as a concurrent use (#688). The record holds only the identity of each
 //! permit: the executor itself is lent as a shared reference. It is a
 //! thread local, so it lives in the adaptor: the kernel cannot use the
-//! standard library. A `no_std` build has no record, and a call there
-//! always tries to take the permit (#689).
+//! standard library. A `no_std` build has no record: it tells execution
+//! contexts apart by the one the boundary names instead (#689).
 
 use std::cell::RefCell;
 
@@ -69,4 +69,12 @@ pub(crate) fn holds_permit(gate: &GatedExecutor) -> bool {
 /// Returns whether this thread holds no permit of any system.
 pub(crate) fn holds_no_permit() -> bool {
   HELD_PERMITS.with(|held| held.borrow().is_empty())
+}
+
+/// Returns no execution context: a `std` build ignores the one the boundary
+/// names (`ShardBoundary::reentry_context_id`) and never reads it, since
+/// the record above tells threads apart (#688). A boundary that names one
+/// context for every thread therefore cannot let another thread through.
+pub(crate) fn declared_context(_declare: impl FnOnce() -> Option<usize>) -> Option<usize> {
+  None
 }

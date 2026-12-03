@@ -26,7 +26,11 @@
 //! - `"random"`: draws a fresh random hex seed via `std::collections::hash_map::RandomState`;
 //! - any other value: passes that seed directly to `quint run`.
 
-use core::hash::BuildHasher;
+use core::{
+  hash::BuildHasher,
+  sync::atomic::{AtomicUsize, Ordering},
+};
+use std::path::PathBuf;
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -56,6 +60,22 @@ pub(crate) fn run_mbt<D: Driver>(
   max_steps: usize,
   driver: D,
 ) {
+  if let Err(err) = replay_mbt(test_name, spec, main, &resolve_seed(default_seed), max_samples, max_steps, driver) {
+    panic!("{err}");
+  }
+}
+
+/// Replays traces of `spec` from `seed` and answers the outcome, so that a
+/// negative control can expect the replay to fail.
+pub(crate) fn replay_mbt<D: Driver>(
+  test_name: &str,
+  spec: &str,
+  main: Option<&str>,
+  seed: &str,
+  max_samples: usize,
+  max_steps: usize,
+  driver: D,
+) -> Result {
   let config = Config {
     test_name: test_name.to_string(),
     gen_config: RunConfig {
@@ -65,11 +85,55 @@ pub(crate) fn run_mbt<D: Driver>(
       step: None,
       max_samples: Some(max_samples),
       max_steps: Some(max_steps),
-      seed: resolve_seed(default_seed),
+      seed: seed.to_string(),
     },
   };
-  if let Err(err) = run_test(driver, config) {
-    panic!("{err}");
+  run_test(driver, config)
+}
+
+/// A parameterised model of `docs/design/specs` run on its own: a copy of
+/// `<model>.qnt`, with `from` replaced by `to` when a mutation is given, next
+/// to a module `main` that imports it with `params`. Both live in a temporary
+/// directory that is removed on drop. quint resolves an import relative to the
+/// importing file, so the model is copied next to the module.
+pub(crate) struct ModelEntry {
+  dir: PathBuf,
+  spec: String,
+}
+
+impl ModelEntry {
+  pub(crate) fn new(model: &str, main: &str, params: &str, mutation: Option<(&str, &str)>) -> Self {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let source = std::fs::read_to_string(format!("../../docs/design/specs/{model}.qnt")).expect("read the model");
+    let text = match mutation {
+      | Some((from, to)) => {
+        assert_eq!(source.matches(from).count(), 1, "the mutation names one place in {model}.qnt");
+        source.replace(from, to)
+      },
+      | None => source,
+    };
+    let dir = std::env::temp_dir().join(format!(
+      "fraktor-actor-mbt-{}-{model}-{}",
+      std::process::id(),
+      NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("create the model directory");
+    std::fs::write(dir.join(format!("{model}.qnt")), text).expect("copy the model");
+    let entry = dir.join("entry.qnt");
+    std::fs::write(&entry, format!("module {main} {{\n  import {model}({params}).* from \"./{model}\"\n}}\n"))
+      .expect("write the entry module");
+    let spec = entry.to_str().expect("a UTF-8 temporary path").to_string();
+    Self { dir, spec }
+  }
+
+  pub(crate) fn spec(&self) -> &str {
+    &self.spec
+  }
+}
+
+impl Drop for ModelEntry {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.dir);
   }
 }
 

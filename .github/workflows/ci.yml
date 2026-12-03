@@ -199,10 +199,41 @@ jobs:
           echo "$EXECUTABLE_SHA256  $DIR/quint_evaluator" | sha256sum -c -
       - name: quint typecheck, test, and a short run
         run: bash scripts/quint-check-specs.sh
+      # The fixture that tools/no-std-reentry-verify replays (#689) is the
+      # output of execution_permit.qnt's runs.
+      - name: execution permit traces are current
+        run: python3 scripts/execution_permit_traces.py --check
       - name: quint-connect MBT
         run: |
           PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored
           PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
+      # The integration tests replay named runs from fixtures written by this
+      # script (#739); a spec change without a new fixture fails here.
+      - name: quint run fixtures match the specs
+        run: python3 scripts/quint_run_fixtures.py --check
+
+  # The no_std re-entry of #689. The verify crate sits outside the workspace,
+  # so fraktor-actor is built without std there: the default run is the
+  # no_std build and `--features std` the std one, each running the
+  # scenarios, the declared execution contexts and the replay of
+  # execution_permit.qnt's traces. The thumbv7em check builds the scenarios,
+  # the boundary written before `reentry_context_id` and the Cortex-M
+  # example for a board. It is its own job so the check job keeps its time.
+  no-std-reentry:
+    runs-on: ubuntu-latest
+    # A first measured run sets a tighter bound (#221).
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/no-std-reentry-verify
+      - name: no-std reentry verify (#689)
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
+          cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
+          cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.

@@ -150,9 +150,43 @@ fn timers(clock: ManualClock, trace: Trace) -> Fsm<u8, ()> {
   fsm
 }
 
+const DEFAULT_TICK_MS: u64 = 10;
+const NANOS_PER_MS: u64 = 1_000_000;
+
+fn wheel_deadline_ms(origin: &mut Option<u64>, at: u64, delay: u64) -> u64 {
+  let start = *origin.get_or_insert(at);
+  if delay == 0 {
+    return at;
+  }
+  let ticks = delay.div_ceil(DEFAULT_TICK_MS);
+  let elapsed = at - start;
+  let base_tick = elapsed.div_ceil(DEFAULT_TICK_MS);
+  start + (base_tick + ticks) * DEFAULT_TICK_MS
+}
+
+fn fixed_rate_next_nanos(origin: &mut Option<u64>, now: u64, period: u64, prev_expected_ms: u64) -> (u64, u64) {
+  let start = *origin.get_or_insert(now);
+  let next_expected_ms = prev_expected_ms + period;
+  if period < DEFAULT_TICK_MS {
+    let first_later_reading = now * NANOS_PER_MS + 1;
+    return ((next_expected_ms * NANOS_PER_MS).max(first_later_reading), next_expected_ms);
+  }
+  let remaining_ms = next_expected_ms.saturating_sub(now);
+  let ticks = remaining_ms / DEFAULT_TICK_MS;
+  let due = if ticks == 0 {
+    now
+  } else {
+    let elapsed = now - start;
+    let base_tick = elapsed.div_ceil(DEFAULT_TICK_MS);
+    start + (base_tick + ticks) * DEFAULT_TICK_MS
+  };
+  (due * NANOS_PER_MS, next_expected_ms)
+}
+
 #[derive(Clone, Copy)]
 struct Reservation {
-  due: u64,
+  due_nanos: u64,
+  expected_run: u64,
   seq: usize,
   period: u64,
   mode: Mode,
@@ -164,6 +198,7 @@ fn named_timer_deliveries_follow_due_time_then_reservation_order() {
     let mut rng = SplitMix64::new(seed);
     let mut world = World::new(timers);
     let mut rows: [Option<Reservation>; 4] = [None; 4];
+    let mut origin: Option<u64> = None;
     let mut seq = 0;
     let mut expected = Vec::new();
     for step in 0..128 {
@@ -182,7 +217,9 @@ fn named_timer_deliveries_follow_due_time_then_reservation_order() {
         | TimerOp::Cancel(slot) => rows[slot] = None,
         | TimerOp::Start(slot, mode, period, id) => {
           seq += 1;
-          rows[slot] = Some(Reservation { due: world.clock.now() + period, seq, mode, period, id });
+          let at = world.clock.now();
+          let due_nanos = wheel_deadline_ms(&mut origin, at, period) * NANOS_PER_MS;
+          rows[slot] = Some(Reservation { due_nanos, expected_run: at + period, seq, mode, period, id });
         },
         | TimerOp::Ping => {},
       }
@@ -192,15 +229,21 @@ fn named_timer_deliveries_follow_due_time_then_reservation_order() {
         .iter()
         .enumerate()
         .filter_map(|(i, r)| r.map(|r| (i, r)))
-        .filter(|(_, r)| r.due <= now)
-        .min_by_key(|(_, r)| (r.due, r.seq))
+        .filter(|(_, r)| r.due_nanos <= now * NANOS_PER_MS)
+        .min_by_key(|(_, r)| (r.due_nanos, r.seq))
       {
         expected.push((now, row.id));
         seq += 1;
         rows[slot] = match row.mode {
           | Mode::Single => None,
-          | Mode::Delay => Some(Reservation { due: now + row.period, seq, ..row }),
-          | Mode::Rate => Some(Reservation { due: row.due + row.period, seq, ..row }),
+          | Mode::Delay => {
+            let due_nanos = wheel_deadline_ms(&mut origin, now, row.period) * NANOS_PER_MS;
+            Some(Reservation { due_nanos, seq, ..row })
+          },
+          | Mode::Rate => {
+            let (due_nanos, expected_run) = fixed_rate_next_nanos(&mut origin, now, row.period, row.expected_run);
+            Some(Reservation { due_nanos, expected_run, seq, ..row })
+          },
         };
       }
       world.advance(by);
@@ -219,7 +262,7 @@ fn named_timer_deliveries_follow_due_time_then_reservation_order() {
 fn queued_marks_do_not_survive_cancel_replace_or_restart() {
   for (cancel, restart) in [(true, false), (false, false), (false, true)] {
     let mut w = World::new(timers);
-    w.queue(TimerOp::Start(0, Mode::Single, 1, 1));
+    w.queue(TimerOp::Start(0, Mode::Single, 10, 1));
     w.advance(0);
     if restart {
       w.queue(TimerOp::Crash);
@@ -227,12 +270,12 @@ fn queued_marks_do_not_survive_cancel_replace_or_restart() {
     if cancel {
       w.queue(TimerOp::Cancel(0));
     } else {
-      w.queue(TimerOp::Start(0, Mode::Single, 2, 2));
+      w.queue(TimerOp::Start(0, Mode::Single, 20, 2));
     }
-    w.advance(1);
+    w.advance(10);
     assert!(w.trace.lock().unwrap().is_empty());
-    w.advance(2);
-    let expected = if cancel { vec![] } else { vec![(3, 2)] };
+    w.advance(20);
+    let expected = if cancel { vec![] } else { vec![(30, 2)] };
     assert_eq!(*w.trace.lock().unwrap(), expected);
   }
 }
@@ -334,11 +377,11 @@ fn named_and_receive_timeouts_share_deadline_order() {
       fsm
     });
     for step in 0..32 {
-      let named = 1 + rng.below(3);
-      let receive = 1 + rng.below(3);
+      let named = (1 + rng.below(3)) * DEFAULT_TICK_MS;
+      let receive = (1 + rng.below(3)) * DEFAULT_TICK_MS;
       w.queue((named, receive));
       w.advance(0);
-      w.advance(3);
+      w.advance(3 * DEFAULT_TICK_MS);
       let now = w.clock.now();
       // Both marks are queued before dispatch. The receive timeout is
       // reserved after the invoking message's state handler has completed.
@@ -423,6 +466,7 @@ fn states(clock: ManualClock, trace: Trace) -> Fsm<u8, ()> {
 struct StateModel {
   current: u8,
   reason: bool,
+  origin: Option<u64>,
   named: Option<u64>,
   timeout: Option<u64>,
   expected: Vec<(u64, u32)>,
@@ -431,7 +475,7 @@ impl StateModel {
   fn apply(&mut self, cmd: Move, now: u64) {
     self.timeout = None;
     if let Some(delay) = cmd.named {
-      self.named = Some(now + delay);
+      self.named = Some(wheel_deadline_ms(&mut self.origin, now, delay));
     }
     if matches!(cmd.transition, Transition::Stop) {
       if !self.reason {
@@ -457,7 +501,7 @@ impl StateModel {
       | Timeout::After(ms) => Some(ms),
       | Timeout::Infinite => None,
     };
-    self.timeout = delay.map(|ms| now + ms);
+    self.timeout = delay.map(|ms| wheel_deadline_ms(&mut self.origin, now, ms));
   }
 
   // Stop immediately before each expected deadline so early, missing, and
@@ -471,7 +515,7 @@ impl StateModel {
         self.expected.push((t, 10 + u32::from(self.current)));
         self.named = None;
         self.current = B;
-        self.timeout = Some(t + 300);
+        self.timeout = Some(wheel_deadline_ms(&mut self.origin, t, 300));
       } else {
         self.expected.push((t, u32::from(self.current)));
         self.current = 0;
@@ -532,7 +576,8 @@ fn selected_state_timeouts_and_stop_reason_follow_transitions() {
     w.advance(0);
     model.apply(stop, w.clock.now());
     let before = w.dead.load(Ordering::SeqCst);
-    w.advance(9);
+    let wait = model.named.map_or(DEFAULT_TICK_MS, |t| t - w.clock.now());
+    w.advance(wait - 1);
     assert_eq!(w.dead.load(Ordering::SeqCst), before);
     w.advance(1);
     assert_eq!(w.dead.load(Ordering::SeqCst), before + u64::from(model.named.is_some()), "seed {seed}");
@@ -583,7 +628,8 @@ fn issue368_r10_fsm_state_stop_ending_follows_recorded_stop_reason() {
     model.apply(stop, w.clock.now());
     assert!(w.system.is_actor_terminated(&w.actor), "seed {seed}");
     let before = w.dead.load(Ordering::SeqCst);
-    w.advance(9);
+    let wait = model.named.map_or(DEFAULT_TICK_MS, |t| t - w.clock.now());
+    w.advance(wait - 1);
     assert_eq!(w.dead.load(Ordering::SeqCst), before, "seed {seed}");
     w.advance(1);
     assert_eq!(w.dead.load(Ordering::SeqCst), before + u64::from(model.named.is_some()), "seed {seed}");

@@ -63,8 +63,10 @@ use crate::kernel::sync::Weak;
 /// that state. Pekko's `attachChild` refuses a defunct guardian for the same
 /// reason (`pekko/actor/.../dungeon/Children.scala:313-314`).
 ///
-/// With `no_std`, a call from inside `receive` takes the permit again and
-/// is refused in the same way (#689).
+/// With `no_std`, a call from inside `receive` reuses the permit only when
+/// the boundary names the caller's execution context
+/// (`ShardBoundary::reentry_context_id`); otherwise it takes the permit
+/// again and is refused in the same way (#689).
 pub struct WeakActorSystem {
   name: String,
   executor: Weak<GatedExecutor>,
@@ -358,12 +360,12 @@ impl WeakActorSystem {
   ///
   /// Mirrors `ActorSystem.stop` reached through a non-owning handle, which is
   /// how a probe or a test that only holds a `Weak` back-edge stops an actor.
-  /// The stop takes effect once the dispatcher has run the target. As in
+  /// An actor with a mailbox stops in its own run. As in
   /// `ActorSystem.scala:970-979`, a top-level child (`/user/*` or `/system/*`)
   /// is stopped by its guardian through `StopChild`. The system guardian
   /// leaves `StopChild` unhandled while it waits for termination hooks. Every
-  /// other target gets `Terminate` directly, and a `/system/<name>` function
-  /// reference closes at once.
+  /// other target gets `Terminate` directly. A temporary ask or scatter-gather
+  /// reply address and a `/system/<name>` function reference stop immediately.
   pub fn stop(&self, target: &ActorRef) {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
   }

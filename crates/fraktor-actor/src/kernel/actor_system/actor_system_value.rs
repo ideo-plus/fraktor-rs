@@ -91,8 +91,10 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// `receive` on the same thread reuses the permit, as Pekko lets an actor
 /// call its system. Before stage 5, a call from another thread while the
 /// permit is held panics with "already borrowed: re-entrant or concurrent
-/// use". With `no_std`, a call from inside `receive` is refused in the same
-/// way (#689).
+/// use". With `no_std`, a call from inside `receive` reuses the permit only
+/// when the boundary names the caller's execution context
+/// (`ShardBoundary::reentry_context_id`), and is refused in the same way
+/// otherwise (#689).
 ///
 /// Whether the system has been terminated is kept by the executor, so a handle
 /// that reaches the system by its weak reference is refused in exactly the same
@@ -526,15 +528,15 @@ impl ActorSystem {
 
   /// Asks `target` to stop. Its watchers are told once it has stopped.
   ///
-  /// Mirrors `org.apache.pekko.actor.ActorSystem.stop`, which is
-  /// asynchronous: the target stops in its own run, so the stop takes effect
-  /// once the dispatcher has run it. A top-level child (`/user/*` or
+  /// Mirrors `org.apache.pekko.actor.ActorSystem.stop`. An actor with a mailbox
+  /// stops in its own run. A top-level child (`/user/*` or
   /// `/system/*`) is stopped by its guardian, which takes a `StopChild` as an
   /// ordinary message (`ActorSystem.scala:970-979`), so the message the child
   /// already holds runs first and a guardian that has stopped reports the
   /// stop as a `DeadLetter`. The system guardian leaves `StopChild` unhandled
   /// while it waits for termination hooks. Every other target gets `Terminate`
-  /// directly, and a `/system/<name>` function reference closes at once.
+  /// directly. A temporary ask or scatter-gather reply address and a
+  /// `/system/<name>` function reference stop immediately.
   pub fn stop(&mut self, target: &ActorRef) {
     Executor::lend(&self.executor, |executor| executor.stop_from_system(target));
   }

@@ -91,7 +91,8 @@
 // - Not modelled: real time and the order of deadlines, `FixedDelay` versus
 //   `FixedRate` (both are `repeat`), replies (`replying`), transition
 //   notifications, `whenUnhandled` swaps, the initial state's timeout armed by
-//   `initialize()`, and subscriptions. Tests own those (design section 6).
+//   `initialize()`, and subscriptions. The deadline model for short-period
+//   FixedRate is in executor_timer_deadline.qnt. See design section 6 for tests.
 //
 // Single-file spec checked by `scripts/quint-check-specs.sh`.
 module fsm_timing {

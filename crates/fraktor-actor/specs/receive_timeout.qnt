@@ -15,7 +15,8 @@
 // forever. Eventual delivery is checked by the tests, against the
 // reference model (design section 6, P3).
 //
-// Time is not modelled: `deadlineComes` is the scheduled deadline being
+// The wheel phase is modelled in executor_timer_deadline.qnt.
+// Time is not modelled here: `deadlineComes` is the scheduled deadline being
 // reached. Durations are not modelled either: a setting is only
 // `Undefined`, `Infinite`, or `Finite`. A message other than
 // `ReceiveTimeout` is handled in one action; the handled
