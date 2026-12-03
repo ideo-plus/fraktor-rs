@@ -17,6 +17,7 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 // actor-tests/src/test/scala/org/apache/pekko/util/BoundedBlockingQueueSpec.scala
 
+use std::any::Any;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
@@ -59,7 +60,7 @@ impl EnvelopeProbe {
     Self { system, boundary, recipient, messages }
   }
 
-  fn envelope(&self, payload: &'static str) -> Envelope {
+  fn envelope(&self, payload: impl Any + Send + Sync) -> Envelope {
     self.recipient.tell(payload, self.system.dead_letters());
     self.boundary.poll().expect("tell posted the envelope")
   }
@@ -115,6 +116,22 @@ fn poll_returns_the_first_message_inserted() {
   assert_eq!(probe.payload(queue.dequeue().expect("the head of the queue")), "Hello");
   assert_eq!(probe.payload(queue.dequeue().expect("the remaining message")), "World");
   assert!(queue.dequeue().is_none());
+}
+
+// clear must: remove all elements from the backing queue
+#[test]
+fn clear_discards_all_queued_messages() {
+  let probe = EnvelopeProbe::new();
+  let queue = BoundedQueue::new(2, &SpinLockFactory);
+  let message = Arc::new("Hello");
+  let queued_message = Arc::downgrade(&message);
+  assert!(queue.enqueue(probe.envelope(message)).is_ok());
+  assert!(queued_message.upgrade().is_some(), "the queued envelope holds the message");
+
+  drop(queue.drain());
+
+  assert_eq!(queue.number_of_messages(), 0);
+  assert!(queued_message.upgrade().is_none(), "clearing the queue releases the message");
 }
 
 // drainTo must: remove all elements from the queue

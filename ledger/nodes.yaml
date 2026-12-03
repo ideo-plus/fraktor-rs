@@ -1674,7 +1674,7 @@ nodes:
   status: red
   triage:
     kind: adapt
-    reason: "Pekko v2.0.0 の全 62 件のうち、既存の BoundedQueue で即時の投入・取得・排出を検証する 6 件を移植した。残る 56 件の前提は docs/design/issue-189-bounded-queue-test-cases.md に記録した。"
+    reason: "Pekko v2.0.0 の全 62 件のうち、既存の BoundedQueue で即時の投入・取得・排出と全件消去を検証する 7 件を移植した。残る 55 件の前提は docs/design/issue-189-bounded-queue-test-cases.md に記録した。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1683,8 +1683,8 @@ nodes:
     coverage: approx
   cases:
     total: 62
-    ported: 6
-    passing: 6
+    ported: 7
+    passing: 7
     excluded: []
   rust:
     crate: fraktor-actor
