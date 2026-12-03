@@ -4285,27 +4285,33 @@ impl SharedTables {
   /// Reads `target`'s retained instance into its handle while the actor
   /// waits for its parent's decision on a failure, as Pekko's
   /// `underlyingActor` returns the failed instance without a turn of
-  /// the parent. An actor whose parent has failed and waits for the
-  /// grandparent's decision is read the same way: the parent's failure
-  /// suspends it and keeps its instance. Answers `true` only when it
-  /// wrote the handle, and `false`, reading nothing, when neither the
-  /// actor nor its parent awaits a decision, the actor has no instance or
-  /// no test handle, or a run has its cell out; the caller then reads
-  /// through a probe. The read sends no probe, fires no timer
+  /// the parent. Two more held instances are read the same way: an
+  /// actor below a failed ancestor that waits for a decision, which the
+  /// ancestor's failure suspends with the whole subtree, and a suspended
+  /// actor whose restart failed fatally, which keeps the fresh instance.
+  /// Answers `true` only when it wrote the handle, and `false`, reading
+  /// nothing, when neither the actor nor an ancestor awaits a decision,
+  /// the actor has no instance or no test handle, or a run has its cell
+  /// out; the caller then reads through a probe. The read sends no probe, fires no timer
   /// and leaves the receive timeout deadline alone.
   #[cfg(feature = "test-support")]
   pub(crate) fn read_failed_directly(&self, target: &ActorRef) -> bool {
     let Some(mailbox) = self.mailbox_of(target) else {
       return false;
     };
-    let awaits_decision = |cell: &ActorCell| cell.perpetrator().is_some() && cell.is_created();
+    // A fatal restart failure records no perpetrator and its mark stays
+    // after a later restart, so only the suspended mailbox tells that the
+    // fresh instance waits for a decision.
+    let awaits_decision = |cell: &ActorCell| {
+      cell.is_created() && (cell.perpetrator().is_some() || (cell.is_failed_fatally() && mailbox.is_suspended()))
+    };
     let Some((own, parent)) = mailbox.with_cell(|cell| (awaits_decision(cell), cell.parent())) else {
       return false;
     };
-    // A parent's failure suspends this actor and keeps its instance until
-    // the grandparent decides. The parent's cell is read outside this
-    // actor's gate lock.
-    let parent_held = || parent.as_ref().is_some_and(|parent| self.awaits_failure_decision(parent));
+    // A failure suspends the whole subtree below the failed actor and keeps
+    // its instances until the decision. The ancestors' cells are read
+    // outside this actor's gate lock.
+    let parent_held = || self.ancestor_awaits_failure_decision(parent.clone());
     if !own && !parent_held() {
       return false;
     }
@@ -4327,12 +4333,25 @@ impl SharedTables {
     true
   }
 
-  /// Returns whether `actor` has failed and waits for its parent's
-  /// decision with its instance in place, not for children it stops.
+  /// Returns whether the nearest ancestor from `parent` upwards that has
+  /// recorded a failure waits for its own parent's decision with its
+  /// instance in place, not for children it stops. An ancestor whose
+  /// cell a run has out ends the search with `false`.
   #[cfg(feature = "test-support")]
-  fn awaits_failure_decision(&self, actor: &ActorRef) -> bool {
-    self.with_cell(actor, |cell| cell.perpetrator().is_some() && cell.is_created()) == Some(true)
-      && !self.is_waiting(actor)
+  fn ancestor_awaits_failure_decision(&self, parent: Option<ActorRef>) -> bool {
+    let mut next = parent;
+    while let Some(actor) = next {
+      let Some((failed, parent)) =
+        self.with_cell(&actor, |cell| (cell.perpetrator().is_some() && cell.is_created(), cell.parent()))
+      else {
+        return false;
+      };
+      if failed {
+        return !self.is_waiting(&actor);
+      }
+      next = parent;
+    }
+    false
   }
 
   /// Runs one synchronous `set_state` request on `target` and settles
