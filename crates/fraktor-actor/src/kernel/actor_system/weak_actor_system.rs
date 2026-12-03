@@ -202,7 +202,7 @@ impl WeakActorSystem {
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
   pub fn read_failed_directly(&self, target: &ActorRef) -> bool {
-    Executor::lend_or_reuse(&self.upgrade(), |executor| executor.read_failed_directly(target))
+    Executor::lend(&self.upgrade(), |executor| executor.read_failed_directly(target))
   }
 
   /// Runs one synchronous `set_state` request on `target` in a single
