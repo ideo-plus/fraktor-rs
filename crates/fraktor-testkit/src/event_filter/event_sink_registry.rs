@@ -16,6 +16,10 @@
 
 //! The sink that a spec attaches to its system, and the filters a test arms.
 
+#[cfg(test)]
+#[path = "event_sink_registry_test.rs"]
+mod tests;
+
 use std::string::String;
 use std::string::ToString;
 use std::sync::Arc;
@@ -126,6 +130,22 @@ impl EventSinkRegistry {
       .collect()
   }
 
+  fn unfiltered_dead_letter_warning(&self, dead_letter: &DeadLetter, kind: DeadLetterKind) -> Option<Warning> {
+    let source = dead_letter.recipient().path().to_string();
+    let text = dead_letter.message().display_text();
+    let mut state = self.lock();
+    if state.filter(&Warning::new(source.clone(), DEAD_LETTER_LOG_CLASS, &text)) {
+      return None;
+    }
+    let prefix = match kind {
+      | DeadLetterKind::SystemMessage => String::from("received dead system message"),
+      | DeadLetterKind::WithoutSender => String::from("received dead letter"),
+      | DeadLetterKind::WithSender => format!("received dead letter from {}", dead_letter.sender()),
+    };
+    let warning = Warning::new(source, DEAD_LETTER_LOG_CLASS, &format!("{prefix}: {text}"));
+    (!state.filter(&warning)).then_some(warning)
+  }
+
   fn lock(&self) -> MutexGuard<'_, RegistryState> {
     self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
@@ -175,18 +195,7 @@ impl EventSink for EventSinkRegistry {
   /// `deadLetters`. A system message is written as the kernel's type
   /// name, because the port's system messages have no text of their own.
   fn publish_dead_letter(&self, dead_letter: &DeadLetter, kind: DeadLetterKind) {
-    let source = dead_letter.recipient().path().to_string();
-    let text = dead_letter.message().display_text();
-    let mut state = self.lock();
-    if state.filter(&Warning::new(source.clone(), DEAD_LETTER_LOG_CLASS, &text)) {
-      return;
-    }
-    let prefix = match kind {
-      | DeadLetterKind::SystemMessage => String::from("received dead system message"),
-      | DeadLetterKind::WithoutSender => String::from("received dead letter"),
-      | DeadLetterKind::WithSender => format!("received dead letter from {}", dead_letter.sender()),
-    };
-    state.filter(&Warning::new(source, DEAD_LETTER_LOG_CLASS, &format!("{prefix}: {text}")));
+    drop(self.unfiltered_dead_letter_warning(dead_letter, kind));
   }
 
   fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
