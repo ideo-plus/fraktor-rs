@@ -296,14 +296,33 @@ fn one_for_one_finite_window_reports_its_limit_and_window() {
   assert_eq!(unspecified_permission.1, Some(window));
 }
 
+#[test]
+fn all_for_one_without_a_maximum_and_no_window_defers_no_history_check() {
+  let strategy = SupervisorStrategy::all_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded);
+
+  assert!(strategy.restart_permission().is_none(), "omitted limit without window skips history tracking");
+}
+
+#[test]
+fn all_for_one_finite_window_without_a_maximum_defaults_to_one_restart_per_window() {
+  let window = Duration::from_secs(1);
+  let strategy = SupervisorStrategy::all_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Within(window));
+  let (limit, reported_window) = strategy.restart_permission().expect("a finite window is checked against the history");
+
+  assert!(limit.permits(1));
+  assert!(!limit.permits(2), "the omitted maximum defaults to one inside the window");
+  assert_eq!(reported_window, Some(window));
+}
+
 const PEKKO_MAX_WINDOW_MILLIS: u64 = i32::MAX as u64;
 const THIRTY_DAYS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-fn windowed_strategies(window: RestartWindow) -> [(&'static str, SupervisorStrategy); 3] {
+fn windowed_strategies(window: RestartWindow) -> [(&'static str, SupervisorStrategy); 4] {
   [
     ("one_for_one(1)", SupervisorStrategy::one_for_one_with_window(RestartLimit::new(1), window)),
     ("one_for_one(unlimited)", SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), window)),
     ("all_for_one(1)", SupervisorStrategy::all_for_one(1, window)),
+    ("all_for_one(unlimited)", SupervisorStrategy::all_for_one_with_window(RestartLimit::unlimited(), window)),
   ]
 }
 

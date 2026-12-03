@@ -240,8 +240,34 @@ impl SupervisorStrategy {
   /// truncated to whole milliseconds, and is capped at 2_147_483_647 ms
   /// (`i32::MAX`), as Pekko's `withinTimeRange` is.
   pub fn all_for_one(max_retries: u32, window: RestartWindow) -> Self {
+    Self::all_for_one_with_window(RestartLimit::new(max_retries), window)
+  }
+
+  /// Returns the all-for-one strategy with an optional retry maximum and a
+  /// time window, mirroring `AllForOneStrategy(maxNrOfRetries, withinTimeRange)(List(classOf[Exception]))`.
+  ///
+  /// `max_retries` is the number of restarts allowed per sibling. Use
+  /// [`RestartLimit::unlimited`] to omit the maximum. `window` is the time
+  /// range the requests are counted in, as Pekko's `withinTimeRange`. The two
+  /// parameters resolve as `ChildRestartStats.requestRestartPermission` does:
+  ///
+  /// - an omitted maximum with no window grants every restart request without counting it;
+  /// - an omitted maximum with a finite window allows one restart per window, because a missing
+  ///   maximum defaults to one inside the window algorithm;
+  /// - a finite maximum with no window counts the restarts over each sibling's lifetime;
+  /// - a finite maximum with a finite window counts them inside the window and reopens the count
+  ///   once the window has expired.
+  ///
+  /// The installed decider requests a restart for message-handling,
+  /// initialization, and killed exceptions. Every sibling must grant restart
+  /// permission before any sibling restarts; otherwise all siblings stop.
+  /// [`SupervisorStrategy::with_decider`] replaces that decision when needed.
+  /// A finite window requires monotonic time from the system boundary or an
+  /// installed clock, is truncated to whole milliseconds, and is capped at
+  /// 2_147_483_647 ms (`i32::MAX`), as Pekko's `withinTimeRange` is.
+  pub fn all_for_one_with_window(max_retries: RestartLimit, window: RestartWindow) -> Self {
     Self {
-      policy: Policy::AllForOne { max_retries: RestartLimit::new(max_retries), window },
+      policy: Policy::AllForOne { max_retries, window },
       decider: Some(Arc::new(restart_on_exception)),
       decider_custom: false,
       child_terminated: None,
@@ -256,17 +282,23 @@ impl SupervisorStrategy {
   /// Returns the per-child restart limit and time window a strategy checks
   /// against a child's [`RestartHistory`](crate::kernel::supervision).
   ///
-  /// Returns `Some` for an all-for-one strategy and for a one-for-one strategy
-  /// with a finite window; the pair is what the history is asked to permit
-  /// against. Returns `None` for the other strategies, including a one-for-one
+  /// Returns `Some` for an all-for-one strategy that has a finite limit or a
+  /// finite window, and for a one-for-one strategy with a finite window; the
+  /// pair is what the history is asked to permit against. Returns `None` for
+  /// an unlimited all-for-one with no window (which permits restarts without
+  /// updating history) and for the other strategies, including a one-for-one
   /// with no window, whose retry count the directive decision already applies.
-  /// A one-for-one without a maximum but with a finite window resolves to one
-  /// restart per window, as Pekko's window algorithm defaults the maximum to
-  /// one. A finite window is reported already truncated to whole milliseconds
-  /// and capped at 2_147_483_647 ms (`i32::MAX`).
+  /// An omitted maximum with a finite window resolves to one restart per
+  /// window, as Pekko's window algorithm defaults the maximum to one. A finite
+  /// window is reported already truncated to whole milliseconds and capped at
+  /// 2_147_483_647 ms (`i32::MAX`).
   pub(crate) fn restart_permission(&self) -> Option<(RestartLimit, Option<Duration>)> {
     match self.policy {
-      | Policy::AllForOne { max_retries, window } => Some((max_retries, window.duration())),
+      | Policy::AllForOne { max_retries, window } => match window.duration() {
+        | Some(duration) => Some((max_retries.for_window(), Some(duration))),
+        | None if max_retries.is_unlimited() => None,
+        | None => Some((max_retries, None)),
+      },
       | Policy::OneForOne { max_retries, window, .. } => {
         window.duration().map(|duration| (max_retries.for_window(), Some(duration)))
       },

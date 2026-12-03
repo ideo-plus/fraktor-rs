@@ -60,22 +60,25 @@ impl RestartHistory {
 
   /// Answers whether one more restart is allowed and updates the history.
   ///
-  /// Mirrors `ChildRestartStats.requestRestartPermission` for a finite limit.
-  /// `window` is `None` for no time range. A zero limit denies at once.
-  /// With a window, the history opens it at `now`
-  /// the first time, allows restarts while `now` is at most `window` past the
-  /// start (the boundary counts), and otherwise closes the window and opens a
-  /// new one with a count of one, which always allows the next restart.
+  /// Mirrors all four branches of `ChildRestartStats.requestRestartPermission`:
+  /// a zero limit denies at once; an omitted limit with no window permits
+  /// without updating the history; a finite limit with no window increments
+  /// the count and compares against the limit; and a finite window opens at
+  /// `now` the first time (defaulting an omitted limit to one), allows
+  /// restarts while `now` is at most `window` past the start (the boundary
+  /// counts), and otherwise closes the window and opens a new one with a count
+  /// of one, which always allows the next restart.
   pub(crate) fn request_permission(&mut self, limit: RestartLimit, window: Option<Duration>, now: Duration) -> bool {
     if limit.forbids_restart() {
       return false;
     }
     match window {
+      | None if limit.is_unlimited() => true,
       | None => {
         self.record_plain();
         limit.permits(self.count)
       },
-      | Some(window) => self.retries_in_window_okay(limit, window, now),
+      | Some(window) => self.retries_in_window_okay(limit.for_window(), window, now),
     }
   }
 
