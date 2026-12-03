@@ -818,6 +818,10 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_configuration_verification_spec.rs
+    tests_not_counted:
+    - test: head_dispatcher_not_found_message_names_explicit_routee_dispatcher
+      kind: auxiliary
+      reason: "#421 で追加した、明示した routee dispatcher 名がエラー文面に現れることを確認する補助試験。"
   goal: G0issue194
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorCreationPerfSpec.scala
