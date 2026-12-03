@@ -35,4 +35,21 @@ mod adaptor {
   pub(crate) fn holds_permit(_gate: &GatedExecutor) -> bool {
     false
   }
+
+  /// Returns whether this thread holds no permit, which a `no_std` build
+  /// cannot tell, so a fatal delivery waits for the next call.
+  pub(crate) fn holds_no_permit() -> bool {
+    false
+  }
+
+  /// Runs the outermost call into a system. A `no_std` build cannot catch
+  /// a panic, so it unwinds or aborts as the target decides.
+  pub(crate) fn catch_outermost<R>(body: impl FnOnce() -> R) -> Result<R, core::convert::Infallible> {
+    Ok(body())
+  }
+
+  /// Never called: a `no_std` build catches no panic to resume.
+  pub(crate) fn resume_outermost(payload: core::convert::Infallible) -> ! {
+    match payload {}
+  }
 }

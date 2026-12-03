@@ -49,6 +49,7 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor_system::termination_future::TerminationFuture;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
+use crate::kernel::actor_system::FatalErrorSettings;
 use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
@@ -129,6 +130,7 @@ impl ActorSystem {
   /// executor, whose spawn-time resolution then bounds the stash and
   /// mailbox capacities of the actors it names.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
+    let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup
@@ -140,6 +142,7 @@ impl ActorSystem {
       boundary,
       scheduler_settings,
       boundary_catcher,
+      fatal_error_settings,
     )));
     let when_terminated = Executor::lend(&executor, |executor| executor.termination_future());
     let dead_letters = Executor::lend(&executor, |executor| executor.dead_letters_weak());
@@ -253,14 +256,14 @@ impl ActorSystem {
   /// its boundary supplies one.
   ///
   /// Test support only: a panic of an actor of this system unwinds to the
-  /// caller and the next call terminates the system, which is the port's
-  /// counterpart of Pekko's fatal path. Pekko has no public setting that
-  /// turns its catching off; the counterpart of
-  /// `jvm-exit-on-fatal-error` is still missing.
+  /// caller. This constructor disables process exit through
+  /// [`FatalErrorSettings`], so the outermost call terminates the system
+  /// before the panic reaches the caller.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
   pub fn without_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
-    let system = Self::new(name, boundary);
+    let setup = ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(false));
+    let system = Self::with_setup(name, boundary, setup);
     Executor::lend(&system.executor, |executor| executor.clear_failure_catcher());
     system
   }
@@ -328,6 +331,14 @@ impl ActorSystem {
   /// [`new`](Self::new) returns an empty setup.
   pub fn setup(&self) -> &ActorSystemSetup {
     &self.setup
+  }
+
+  /// Returns whether the system enables process exit on fatal errors.
+  ///
+  /// Mirrors `ActorSystem.Settings.JvmExitOnFatalError`. This reads the
+  /// setting fixed at construction, including after the system terminates.
+  pub fn exit_on_fatal_error(&self) -> bool {
+    self.executor.executor().exit_on_fatal_error()
   }
 
   /// Starts the actor a recipe describes and returns a handle to it.

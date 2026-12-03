@@ -65,3 +65,8 @@ pub(crate) fn holds_permit(gate: &GatedExecutor) -> bool {
   let wanted = identity(gate);
   HELD_PERMITS.with(|held| held.borrow().contains(&wanted))
 }
+
+/// Returns whether this thread holds no permit of any system.
+pub(crate) fn holds_no_permit() -> bool {
+  HELD_PERMITS.with(|held| held.borrow().is_empty())
+}
