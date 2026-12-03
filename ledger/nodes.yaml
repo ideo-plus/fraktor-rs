@@ -5206,6 +5206,12 @@ nodes:
     - test: unwatching_a_gather_replier_suppresses_its_termination_notice
       kind: auxiliary
       reason: "#671 の一時返信先で Unwatch 後に通知しないことを検証する。"
+    - test: scatter_gather_reply_notifies_watchers_when_the_sender_panics
+      kind: auxiliary
+      reason: "#671 の返信を受ける送信元が panic しても一時返信先の終了通知が届くことを検証する。"
+    - test: scatter_gather_timeout_notifies_watchers_when_the_sender_panics
+      kind: auxiliary
+      reason: "#671 の期限切れを受ける送信元が panic しても一時返信先の終了通知が届くことを検証する。"
   goal: G0issue269
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/ScheduledClockSpec.scala

@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use core::time::Duration;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::{AskError, ChannelBoundary};
@@ -408,6 +409,55 @@ fn watching_a_gather_replier_notifies_once_after_reply_or_timeout() {
     world.system.run_until_idle();
     assert_terminated_once(&notices, &replier);
   }
+}
+
+fn assert_watch_survives_a_panicking_sender(reply_before_timeout: bool) {
+  let mut world = World::new();
+  let replies = world.replies.clone();
+  world.probe = world.system.function_ref("panicking-sender", move |sender, message| {
+    replies.lock().unwrap().push((sender.clone(), message));
+    panic!("gather sender failed");
+  });
+  let notices = Arc::new(Mutex::new(Vec::new()));
+  let (routee, replier) = start_watched_gather(&mut world, &notices);
+  let panicking_watcher = world.system.function_ref("panicking-watcher", |_, _| panic!("gather watcher failed"));
+  world.system.watch(&panicking_watcher, &replier);
+  assert!(notices.lock().unwrap().is_empty());
+
+  let failure = catch_unwind(AssertUnwindSafe(|| {
+    if reply_before_timeout {
+      replier.tell("done", routee.clone());
+    } else {
+      world.advance_to(WITHIN);
+    }
+  }))
+  .expect_err("the sender callback panics");
+  assert_eq!(failure.downcast_ref::<&str>(), Some(&"gather sender failed"));
+  world.system.run_until_idle();
+  let replies = world.take_replies();
+  assert_eq!(replies.len(), 1);
+  if reply_before_timeout {
+    assert_eq!(replies[0].1.downcast_ref::<&str>(), Some(&"done"));
+  } else {
+    let cause = replies[0].1.downcast_ref::<Status>().and_then(Status::cause).expect("timeout failure");
+    assert!(cause.is::<AskTimeoutException>());
+  }
+  assert_terminated_once(&notices, &replier);
+
+  replier.tell("duplicate", routee);
+  world.advance_to(WITHIN + Duration::from_secs(1));
+  assert!(notices.lock().unwrap().is_empty());
+  assert!(world.take_replies().is_empty());
+}
+
+#[test]
+fn scatter_gather_reply_notifies_watchers_when_the_sender_panics() {
+  assert_watch_survives_a_panicking_sender(true);
+}
+
+#[test]
+fn scatter_gather_timeout_notifies_watchers_when_the_sender_panics() {
+  assert_watch_survives_a_panicking_sender(false);
 }
 
 #[test]
