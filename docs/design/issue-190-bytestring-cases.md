@@ -1,8 +1,8 @@
 # ByteStringSpec のケースと公開 API の対応
 
-Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安で、群1の43件は #290 で移植済みである。候補の22件を移植すると65件になり、181件が残る。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
+Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件を移植し、残りは181件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
 
-## 次に移植する候補（22件）
+## #704 で移植した22件
 
 `ByteString` を既存 API から作り、固定入力で断片の切り出し、配列へのコピー、値の等価性を検証する。`ByteString1` の部分配列は `from_shared_range`、`ByteString1C` の配列全体は `from_shared`、複数断片は `concat` で作る。負の件数と範囲端は、原典がゼロに丸める入力なので `usize` の `0` に対応する。空の参照同一性は、空の値との等価性、コンパクト性、非空断片が0個であることを確かめる。[既存設計 §4.2・§5.2](issue-190-bytestring.md)
 
@@ -52,7 +52,7 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 2399、2406 | `iterator().for_each(…)`、`iterator().fold(…)` |
 | 2411、2417、2428、2439、2447 | `to_vec`、`slice`、`take`、`drop`、`grouped`、`copy_to_array` |
 
-## 候補22件を移植したあとの181件
+## 未移植の181件
 
 ### 範囲操作、等価性、要素取得（群2の残り23件）
 
