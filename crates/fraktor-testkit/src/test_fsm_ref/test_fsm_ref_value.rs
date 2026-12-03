@@ -282,10 +282,9 @@ where
   /// Processes everything sent to the machine before this call, then
   /// runs `control` on the machine on the calling thread. The wait
   /// stands in for the calling-thread dispatcher until that dispatcher
-  /// and its execution base land, and is revisited with them. While the
-  /// machine waits for its parent's decision on a failure, the handle's
-  /// sentinel is not sent and the control runs on the failed instance
-  /// at once, without a turn of the parent.
+  /// and its execution base land. If the machine is suspended with a
+  /// retained instance, the control runs on that instance without driving
+  /// the supervisor or the child whose termination the machine awaits.
   ///
   /// `control` carries [`DIRECT_CONTROL_SEQUENCE`].
   ///
@@ -372,11 +371,11 @@ where
   /// with `already borrowed`. The timer starters and `cancel_timer`
   /// run on the calling thread in the same way.
   ///
-  /// While the machine waits for its parent's decision on a failure,
-  /// the move is made on the failed instance at once, as Pekko's
-  /// `setState` applies it on `underlyingActor`: nothing sent before is
-  /// processed first and the parent's decision stays pending. The timer
-  /// starters and `cancel_timer` take effect on it in the same way.
+  /// While the machine is suspended with a retained instance, the move
+  /// takes effect on that instance immediately, as Pekko's `setState`
+  /// applies it on `underlyingActor`. The call leaves any pending
+  /// supervision decision or child termination notice to the mailbox.
+  /// The timer starters and `cancel_timer` take effect in the same way.
   ///
   /// Mirrors `TestFSMRef.setState`.
   ///

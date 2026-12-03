@@ -93,7 +93,7 @@ impl<S, D> FsmShared<S, D> {
   /// Returns the snapshot a reader sees: none once the instance has
   /// stopped and the actor's mailbox has closed.
   fn readable_snapshot(&self) -> Option<&(S, D)> {
-    let stopped = self.snapshot_released && self.actor_ref.as_ref().is_some_and(ActorRef::is_mailbox_closed);
+    let stopped = self.snapshot_released && self.actor_ref.as_ref().is_none_or(ActorRef::is_mailbox_closed);
     if stopped {
       return None;
     }
@@ -180,27 +180,24 @@ impl<S, D> FsmHandle<S, D> {
   /// reaches the returned number, the machine has processed everything
   /// sent before the sentinel as well, because its mailbox is in order.
   ///
-  /// While the machine waits for its parent's decision on a failure,
-  /// its suspended mailbox processes nothing before the parent runs, and
-  /// Pekko's `TestFSMRef` acts on `underlyingActor` without that turn.
-  /// Nothing is sent then, and the number already reached is returned,
-  /// so a wait on it ends at once and leaves the decision pending.
+  /// If the mailbox is suspended and retains an instance, the number
+  /// already reached is returned. The caller can act on the retained
+  /// instance without driving the supervisor or waiting for children.
   pub fn send_sentinel(&self) -> u64
   where
     S: Send + Sync + 'static,
     D: Send + 'static,
   {
-    let awaits_decision = self.actor_ref().is_some_and(|actor| {
-      actor
-        .mailbox_endpoint()
-        .and_then(|mailbox| mailbox.with_cell(|cell| cell.perpetrator().is_some() && cell.is_created()))
-        == Some(true)
-    });
-    if awaits_decision {
+    let actor = self.actor_ref();
+    if actor
+      .as_ref()
+      .and_then(ActorRef::mailbox_endpoint)
+      .is_some_and(|mailbox| mailbox.is_suspended() && mailbox.with_cell(|cell| cell.is_created()) == Some(true))
+    {
       return self.processed_sequence();
     }
     let sequence = self.allocate_sequence();
-    if let Some(actor) = self.actor_ref() {
+    if let Some(actor) = actor {
       actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.clone());
     }
     sequence
@@ -352,12 +349,10 @@ impl<S, D> FsmHandle<S, D> {
   /// reason, ends its timers, and asks its actor to stop, and the call
   /// returns `Ok(None)` rather than failing on the stop it caused.
   ///
-  /// While the machine waits for its parent's decision on a failure,
-  /// the move is made on the retained instance at once, as Pekko's
-  /// `TestFSMRef.setState` applies the state on `underlyingActor`:
-  /// nothing is sent, `drive_until` is not called, and the parent does
-  /// not run. Otherwise `drive_until` drives the machine, outside any
-  /// borrow of the executor, until the predicate it is handed reads
+  /// While the machine is suspended, the move is made on its retained
+  /// instance at once, as Pekko's `TestFSMRef.setState` applies the
+  /// state on `underlyingActor`. Otherwise `drive_until` drives the machine
+  /// outside any borrow of the executor until the predicate reads
   /// true; the predicate reports this call's own acknowledgement from
   /// the machine. The call re-checks the acknowledgement itself after
   /// `drive_until` returns, so a driver that returns early makes no
@@ -367,8 +362,8 @@ impl<S, D> FsmHandle<S, D> {
   ///
   /// Returns the failure's message when the machine's handlers fail
   /// during the move, `underlying actor is terminated` when the
-  /// machine has stopped or is stopping, and an error when the
-  /// machine did not acknowledge or did not carry out this call.
+  /// machine has stopped or a transition handler requests a stop, and an
+  /// error when the machine did not acknowledge or carry out this call.
   pub fn set_state_on_caller(
     &self,
     system: &WeakActorSystem,
@@ -391,7 +386,7 @@ impl<S, D> FsmHandle<S, D> {
       stop_reason,
       reply: reply.clone(),
     });
-    let request = match system.run_sync_set_state_on_held(&actor_ref, request, reply.clone()) {
+    let request = match system.run_sync_set_state_on_suspended(&actor_ref, request, reply.clone()) {
       | Ok(result) => return result,
       | Err(request) => request,
     };

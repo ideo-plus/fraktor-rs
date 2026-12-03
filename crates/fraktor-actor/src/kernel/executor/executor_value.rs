@@ -4240,23 +4240,17 @@ impl SharedTables {
     self.receive_taken(target, mailbox, cell, message, sender)
   }
 
-  /// Takes `target`'s cell out of its mailbox when the actor waits for
-  /// its parent's decision on a failure: the cell carries a perpetrator
-  /// and has an instance. A cell that does not wait is never taken, so
-  /// a run of an actor in its normal state finds its cell in place. The
-  /// gate is read again on the taken cell, as a run on another thread
-  /// may have handled the decision between the two locks. Returns
-  /// `None`, leaving the cell in place, when no decision is held or a
-  /// run has the cell out.
+  /// Takes an existing instance while its mailbox is suspended. This includes
+  /// a stop or restart waiting for children. The normal mailbox turn keeps
+  /// ownership of a cell that cannot take a direct call.
   #[cfg(feature = "test-support")]
-  fn take_held_cell(&self, target: &ActorRef) -> Option<(Arc<Mailbox<ActorCell>>, Box<ActorCell>)> {
-    let awaits_decision = |cell: &ActorCell| cell.perpetrator().is_some() && cell.is_created();
+  fn take_suspended_cell(&self, target: &ActorRef) -> Option<(Arc<Mailbox<ActorCell>>, Box<ActorCell>)> {
     let mailbox = self.mailbox_of(target)?;
-    if mailbox.with_cell(awaits_decision) != Some(true) {
+    if !mailbox.is_suspended() || mailbox.with_cell(ActorCell::is_created) != Some(true) {
       return None;
     }
     let cell = mailbox.try_take_cell()?;
-    if awaits_decision(&cell) {
+    if mailbox.is_suspended() && cell.is_created() {
       return Some((mailbox, cell));
     }
     drop(mailbox.release_cell(cell));
@@ -4305,8 +4299,10 @@ impl SharedTables {
       | (outcome, _) => outcome,
     };
     drop(frame);
-    let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
-    if kind == Some(DispatcherKind::CallingThread) {
+    // A direct call on an instance waiting for children must leave any
+    // queued DeathWatchNotification for the actor's own mailbox turn.
+    let kind = cell.handle().and_then(ActorHandle::dispatcher_kind);
+    if kind == Some(DispatcherKind::CallingThread) && !self.is_waiting(target) {
       if let Some(mailbox) = &mailbox {
         let mut env = self.shared_arc();
         mailbox.process_all_system_messages(&mut cell, &mut env);
@@ -4330,7 +4326,7 @@ impl SharedTables {
     message: Message,
     reply: Arc<spin::Mutex<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
-    if self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
+    if self.is_actor_terminated(target) {
       return Err(String::from("underlying actor is terminated"));
     }
     if !ack.load(portable_atomic::Ordering::Acquire) {
@@ -4342,27 +4338,21 @@ impl SharedTables {
     self.settle_sync_set_state(target, sync_frame, outcome, &reply)
   }
 
-  /// Runs one synchronous `set_state` request on `target`'s retained
-  /// instance while the machine waits for its parent's decision on a
-  /// failure, and settles its result in this borrow, as Pekko's
-  /// `TestFSMRef.setState` applies the state on `underlyingActor`
-  /// without a turn of the parent. No probe is needed: the suspended
-  /// mailbox runs nothing before the request. A failure of the request
-  /// is returned to the caller and does not reach the supervisor, whose
-  /// pending decision on the first failure stands. Hands `message` back,
-  /// running nothing, when no decision is held or a run has the cell
-  /// out; the caller then goes through the probe.
+  /// Runs `set_state` on the suspended machine's retained instance, as
+  /// Pekko's `TestFSMRef.setState` applies it on `underlyingActor`. A failure
+  /// goes to the caller. Returns the untouched request when there is no
+  /// suspended instance available, so the caller can use the mailbox probe.
   #[cfg(feature = "test-support")]
-  pub(crate) fn receive_sync_set_state_on_held(
+  pub(crate) fn receive_sync_set_state_on_suspended(
     &self,
     target: &ActorRef,
     message: Message,
     reply: Arc<spin::Mutex<SyncSetStateReply>>,
   ) -> Result<Result<Option<Duration>, String>, Message> {
-    if self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
-      return Err(message);
+    if self.is_actor_terminated(target) {
+      return Ok(Err(String::from("underlying actor is terminated")));
     }
-    let Some((mailbox, cell)) = self.take_held_cell(target) else {
+    let Some((mailbox, cell)) = self.take_suspended_cell(target) else {
       return Err(message);
     };
     let sender = self.dead_letters();
@@ -4385,24 +4375,13 @@ impl SharedTables {
     if let RunOutcome::Failed { message, .. } = outcome {
       return Err(message);
     }
-    if let SyncSetStateReply::Failed(message) = reply.lock().clone() {
-      return Err(message);
-    }
-    // A stop this request asked for is not the frame's failure: the
-    // machine carried the call out and the caller learns the stop only
-    // from later calls, as Pekko's `setState(stopReason = Some(_))`
-    // returns normally. This check stands before the frame's own stop
-    // report below for that reason.
-    if matches!(reply.lock().clone(), SyncSetStateReply::Stopped) {
-      return Ok(None);
-    }
-    if frame_stopped || self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
-      return Err(String::from("underlying actor is terminated"));
-    }
-    match reply.lock().clone() {
-      | SyncSetStateReply::Processed(over) => Ok(over),
+    let reply = reply.lock().clone();
+    match reply {
       | SyncSetStateReply::Failed(message) => Err(message),
+      // Pekko's setState with an explicit stop reason returns normally.
       | SyncSetStateReply::Stopped => Ok(None),
+      | _ if frame_stopped || self.is_actor_terminated(target) => Err(String::from("underlying actor is terminated")),
+      | SyncSetStateReply::Processed(over) => Ok(over),
       | SyncSetStateReply::Unprocessed => Err(String::from("the machine did not carry out the synchronous set_state")),
     }
   }
@@ -4707,6 +4686,31 @@ impl SharedTables {
     !children.is_empty()
   }
 
+  /// Completes system work for calling-thread children that a calling-thread
+  /// parent is stopping. Their termination notices return to the parent's
+  /// active mailbox run. Children on other dispatchers keep their queued turns.
+  /// This is the child-stop path of Pekko's `CallingThreadDispatcher.systemDispatch`.
+  #[cfg(feature = "test-support")]
+  fn run_calling_thread_child_stops(&self, parent: &ActorCell) {
+    if parent.handle().and_then(ActorHandle::dispatcher_kind) != Some(DispatcherKind::CallingThread) {
+      return;
+    }
+    let target = parent.self_ref();
+    let children = self.inner.with(|s| s.parent_entry(&target).map(|entry| entry.dying.clone()).unwrap_or_default());
+    let mut env = self.shared_arc();
+    for child in children {
+      let Some(mailbox) = self.mailbox_of(&child) else { continue };
+      let kind = mailbox.with_cell(|cell| cell.handle().and_then(ActorHandle::dispatcher_kind)).flatten();
+      if kind != Some(DispatcherKind::CallingThread) {
+        continue;
+      }
+      if let Some(mut cell) = mailbox.try_take_cell() {
+        mailbox.process_all_system_messages(&mut cell, &mut env);
+        mailbox.put_back_cell(cell);
+      }
+    }
+  }
+
   /// Asks every child of `parent` to stop (`ActorContext.stop` on each),
   /// without unwatching any of them. The tests that check
   /// `ActorContext::stop_children` call it; the default restart hook unwatches
@@ -4833,6 +4837,8 @@ impl SharedTables {
           self.publish_debug(&self_ref, "stopping");
         }
       }
+      #[cfg(feature = "test-support")]
+      self.run_calling_thread_child_stops(cell);
       return;
     }
     self.finish_terminate(cell);
@@ -7451,7 +7457,10 @@ impl SharedTables {
       (waits, displaced)
     });
     drop(displaced);
-    if !waits {
+    if waits {
+      #[cfg(feature = "test-support")]
+      self.run_calling_thread_child_stops(cell);
+    } else {
       self.finish_recreate(cell, mailbox, cause);
     }
   }
