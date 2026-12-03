@@ -5394,17 +5394,19 @@ impl SharedTables {
   }
 
   /// Removes `target` from the live function reference table and closes
-  /// its boundary.
-  fn close_function_ref(&self, target: &ActorRef) {
+  /// its boundary. Returns `false` when another stop took it first.
+  fn close_function_ref(&self, target: &ActorRef) -> bool {
     let reference = self.inner.with(|s| {
       s.function_refs.iter().position(|reference| reference == target).map(|index| s.function_refs.remove(index))
     });
+    let Some(reference) = reference else {
+      return false;
+    };
     self.tree.remove_function_ref(&target.path().parent(), target);
-    if let Some(reference) = reference {
-      if let Some(boundary) = reference.boundary() {
-        boundary.close();
-      }
+    if let Some(boundary) = reference.boundary() {
+      boundary.close();
     }
+    true
   }
 
   /// Clears every watch the cell `cell` holds as a watcher.
@@ -5514,8 +5516,15 @@ impl SharedTables {
   }
 
   /// Ends one live function reference.
+  ///
+  /// Only the stop that takes `target` out of the live table goes on, as
+  /// Pekko's `sendTerminated` empties `_watchedBy` once
+  /// (`ActorRef.scala:899-927`): a parent's stop that reaches a reference a
+  /// termination callback already stopped tells nobody again.
   fn stop_function_ref(&self, target: &ActorRef) {
-    self.close_function_ref(target);
+    if !self.close_function_ref(target) {
+      return;
+    }
     self.stop_function_refs_of(target);
     self.unwatch_non_cell(target);
     if self.stop_children_and_wait(target, WaitReason::Termination) || self.owned_refs_pending(target) {
