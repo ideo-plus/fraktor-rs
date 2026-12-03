@@ -6882,15 +6882,26 @@ impl SharedTables {
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
-    // Each pending reply address ends before its timeout state goes, and its
-    // watchers are told outside the executor's lock, as Pekko's
-    // `PromiseActorRef.stop` tells them (`pattern/AskSupport.scala` L654-678).
-    let timeouts = self.inner.with(|state| {
+    // Each pending reply address ends before its timeout state goes: outside
+    // the executor's lock, its ask fails with "Stopped" and its watchers are
+    // told, as Pekko's `PromiseActorRef.stop` does (`pattern/AskSupport.scala`
+    // L654-678). The catcher keeps an asker that panics from cutting the rest
+    // of the termination short.
+    let (timeouts, catcher) = self.inner.with(|state| {
       state.scatter_gather_timeout_deadlines.clear();
-      core::mem::take(&mut state.scatter_gather_timeouts)
+      (core::mem::take(&mut state.scatter_gather_timeouts), state.catcher.clone())
     });
     for (_, end) in timeouts {
-      end(ScatterGatherTimeoutEnd::Closed);
+      let mut end = Some(end);
+      let mut close = || {
+        if let Some(end) = end.take() {
+          end(ScatterGatherTimeoutEnd::Closed);
+        }
+      };
+      match &catcher {
+        | Some(catcher) => drop(catcher.run(&mut close)),
+        | None => close(),
+      }
     }
     self.close_user_guardian_watch();
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
