@@ -71,7 +71,9 @@
 //   creates the top-level actor through the system handle with `/user` as
 //   the parent, which #688 made callable from `receive` on the same thread.
 //   The asks wait 20 seconds and the test 25 seconds in all, as in the
-//   original; a failed wait also reports how long the waves took.
+//   original. A failed wait also reports how long the waves took and how
+//   many `Terminator`s were created and stopped, which the original does not
+//   count.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -321,7 +323,10 @@ fn returns_is_terminated_status_correctly() {
 }
 
 /// The original's `ActorSystemSpec.Terminator`: stops itself on "run".
-struct Terminator;
+/// The port also counts its stop, for the report of a failed wait.
+struct Terminator {
+  stopped: Arc<AtomicUsize>,
+}
 
 impl Actor for Terminator {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
@@ -330,6 +335,17 @@ impl Actor for Terminator {
       context.stop(&me);
     }
   }
+
+  fn post_stop(&mut self) {
+    self.stopped.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+/// How many `Terminator`s the waves have created and how many have stopped.
+#[derive(Clone, Default)]
+struct WaveCounts {
+  created: Arc<AtomicUsize>,
+  stopped: Arc<AtomicUsize>,
 }
 
 /// The original's `ActorSystemSpec.Waves`. On a number `n` it creates `n`
@@ -339,10 +355,10 @@ impl Actor for Terminator {
 /// The original calls `context.system.actorOf`; the port creates the
 /// top-level actor through the system handle with `/user` as the parent,
 /// which #688 made callable from `receive` on the same thread.
-#[derive(Default)]
 struct Waves {
   master: Option<ActorRef>,
   terminators: HashSet<ActorRef>,
+  counts: WaveCounts,
 }
 
 impl Actor for Waves {
@@ -352,7 +368,14 @@ impl Actor for Waves {
       let system = context.system();
       let user = system.resolve_actor_ref(&context.self_ref().path().parent());
       for _ in 0..count {
-        let man = system.spawn_child(&user, Props::new(|| Terminator), None, SupervisorStrategy::default_strategy());
+        let stopped = Arc::clone(&self.counts.stopped);
+        let man = system.spawn_child(
+          &user,
+          Props::new(move || Terminator { stopped: Arc::clone(&stopped) }),
+          None,
+          SupervisorStrategy::default_strategy(),
+        );
+        self.counts.created.fetch_add(1, Ordering::SeqCst);
         context.watch(&man);
         man.tell("run", context.self_ref());
         self.terminators.insert(man);
@@ -396,9 +419,14 @@ impl Actor for Waves {
 fn reliably_creates_waves_of_actors() {
   let mut kit = kit(ActorSystemSetup::empty());
   let timeout = Timeout::new(Duration::from_secs(20));
+  let counts = WaveCounts::default();
   let started = Instant::now();
   let waves: Vec<_> = (0..3)
-    .map(|_| kit.system_mut().actor_of(Props::new(Waves::default)).ask_with_timeout(50_000_i32, timeout))
+    .map(|_| {
+      let counts = counts.clone();
+      let props = Props::new(move || Waves { master: None, terminators: HashSet::new(), counts: counts.clone() });
+      kit.system_mut().actor_of(props).ask_with_timeout(50_000_i32, timeout)
+    })
     .collect();
 
   // One deadline for all three answers, as the original awaits the sequence once.
@@ -408,9 +436,14 @@ fn reliably_creates_waves_of_actors() {
     .enumerate()
     .map(|(index, wave)| {
       let left = deadline.saturating_duration_since(Instant::now());
-      wave
-        .try_await_result(left)
-        .unwrap_or_else(|error| panic!("wave {index} did not answer in time after {:?}: {error:?}", started.elapsed()))
+      wave.try_await_result(left).unwrap_or_else(|error| {
+        panic!(
+          "wave {index} did not answer in time after {:?}: {error:?} ({} Terminators created, {} stopped)",
+          started.elapsed(),
+          counts.created.load(Ordering::SeqCst),
+          counts.stopped.load(Ordering::SeqCst),
+        )
+      })
     })
     .collect();
   assert!(answers.iter().all(|answer| *answer == "done"), "every wave must answer done: {answers:?}");
