@@ -26,8 +26,7 @@ use crate::kernel::{
   actor::{
     deploy::GroupKind,
     dispatch_settings::{
-      CapacityLimit, DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
-      DEFAULT_MAILBOX_ID,
+      DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics, DEFAULT_MAILBOX_ID,
     },
     ActorCreationError, ActorIdentity, BehaviorStack, GroupRouterConfig, Identify, PoolKind, RouterConfig,
   },
