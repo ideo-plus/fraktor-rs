@@ -5,10 +5,16 @@
   "license": "Apache-2.0",
   "scripts": {
     "check:aislop": "node scripts/aislop-check-bootstrap.mjs check",
-    "test:aislop": "node scripts/aislop-check-bootstrap.mjs test"
+    "test:aislop": "node scripts/aislop-check-bootstrap.mjs test",
+    "postinstall": "patch-package"
   },
   "devDependencies": {
     "@informalsystems/quint": "0.35.0",
-    "aislop": "0.22.2"
+    "aislop": "0.22.2",
+    "patch-package": "8.0.1"
+  },
+  "//overrides": "tar は修正済みの 8 に寄せる（#782）。Quint と aislop はまだ tar@^7 を要求する。Quint の download.js は tar 8 の extract を stream として使うので、patches/ で await tar.extract({ file }) に直している。Quint と aislop が tar 8 に移ったら、この overrides と patches/ を外す（#809）。",
+  "overrides": {
+    "tar": "^8.0.2"
   }
 }
