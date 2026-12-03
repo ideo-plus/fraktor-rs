@@ -306,10 +306,11 @@ impl Actor for NestedInContext {
 /// the test that reads it.
 type ConstructionLog = Arc<Mutex<Vec<&'static str>>>;
 
-/// Original: the anonymous actor of case 1 as the original writes it, with
-/// the nested `TestActorRef` built in the constructor. The factory is a
-/// `Props::with_context` factory (#487), so the constructor has the context
-/// and builds the nested actor as its own child under the name `nested`.
+/// Not an original fixture: a #487 regression. Like the actor of case 1, it
+/// builds a nested `TestActorRef` in its constructor, but the factory is a
+/// `Props::with_context` factory and the nested actor is started as this
+/// actor's own child under the name `nested`, where the original's nested
+/// actor goes below the guardian.
 struct NestedInConstructor {
   nested: TestActorRef,
   log: ConstructionLog,
@@ -448,9 +449,9 @@ fn supports_nested_actor_creation_with_actor_ref() {
   spec.terminate();
 }
 
-// Original: "A TestActorRef should be an ActorRef, hence it must support
-// nested Actor creation when used with TestActorRef", with the nested actor
-// built in the constructor as the original does (#487).
+// Not an original case: a #487 regression, counted in the ledger as
+// auxiliary. A `Props::with_context` constructor builds a nested
+// `TestActorRef` as its own child before `pre_start` runs.
 #[test]
 fn supports_nested_actor_creation_with_test_actor_ref_in_the_constructor() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);

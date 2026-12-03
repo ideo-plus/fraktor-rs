@@ -34641,6 +34641,10 @@ nodes:
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_actor_ref_spec.rs
+    tests_not_counted:
+    - test: supports_nested_actor_creation_with_test_actor_ref_in_the_constructor
+      kind: auxiliary
+      reason: "#487 で追加した、Props::with_context のコンストラクタが TestActorRef::in_context で自身の子を pre_start より前に作れることを確認する補助試験。原典ケース1の nested はガーディアン配下なので、原典20件のどれにも対応しない。"
   goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala
   name: testkit:TestActorsSpec
