@@ -373,6 +373,9 @@ fn without_a_catcher_an_envelope_accepted_before_the_close_waits_for_the_next_dr
   let (mut system, boundary) = system_closing_with("UncaughtCloseKeepsAccepted", ALWAYS);
   let ended = system.when_terminated();
   let handles = BoundaryHandles::of(&mut system);
+  // Leave nothing at the boundary but the envelope below, so the drive that
+  // takes one envelope takes it.
+  system.run_until_idle();
   let (accepted, released) = payload();
   handles.selection.tell(accepted, handles.sender.clone());
 
