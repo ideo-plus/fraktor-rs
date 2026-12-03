@@ -1195,3 +1195,15 @@ fn i12_read_after_a_stop_decision_reports_the_terminated_actor() {
   assert!(panic_message(&error).contains("underlying actor is terminated"), "{}", panic_message(&error));
   world.spec.terminate();
 }
+
+#[test]
+fn i12_read_after_a_resume_decision_follows_the_mailbox_again() {
+  let mut world = HeldDecision::new(Directive::Resume);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.decisions(), 1);
+  world.child.tell(Fail, world.spec.system().dead_letters());
+  let read = panic::catch_unwind(AssertUnwindSafe(|| world.child.underlying_snapshot::<Instance>()))
+    .map_err(|error| panic_message(&error));
+  assert_eq!(read, Ok(Instance { generation: 1, failures: 2 }), "the read waits behind the queued failing message");
+  world.spec.terminate();
+}
