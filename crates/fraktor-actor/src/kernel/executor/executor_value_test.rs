@@ -659,6 +659,98 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
   assert_eq!(executor.manual.pending_dwms(), 0);
 }
 
+#[test]
+fn external_child_releases_its_pending_death_watch_notification_on_start_or_abort() {
+  for stop_parent in [false, true] {
+    let executor = death_watch_executor();
+    let parent = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let other_watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    executor.stop(&watchee);
+    executor.run_until_idle();
+
+    if stop_parent {
+      executor.stop(&parent);
+    }
+    let child = executor
+      .try_spawn_child_from_weak(
+        &parent,
+        Props::new(|| Guardian),
+        Some("child"),
+        SupervisorStrategy::default_strategy(),
+      )
+      .unwrap();
+    executor.watch(&child, &watchee);
+    assert_eq!(executor.manual.pending_dwms(), 1);
+
+    // Keep a second notice pending without scheduling its mailbox. It makes
+    // an extra decrement visible even though the counter saturates at zero.
+    let other_mailbox = executor.mailbox_of(&other_watcher).unwrap();
+    other_mailbox
+      .system_enqueue(SystemMessage::DeathWatchNotification {
+        actor: watchee,
+        existence_confirmed: true,
+        address_terminated: false,
+      })
+      .unwrap();
+    assert_eq!(executor.manual.pending_dwms(), 2);
+    executor.run_until_idle();
+
+    assert_eq!(executor.has_entry(&child), !stop_parent);
+    assert_eq!(executor.manual.pending_dwms(), 1);
+    executor.stop(&other_watcher);
+    executor.run_until_idle();
+    assert_eq!(executor.manual.pending_dwms(), 0);
+  }
+}
+
+#[test]
+fn external_child_starts_under_a_suspended_parent_and_inherits_both_suspends() {
+  struct Child(Arc<Mutex<Vec<&'static str>>>);
+
+  impl Actor for Child {
+    fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+      self.0.lock().unwrap().push("started");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      self.0.lock().unwrap().push("received");
+    }
+  }
+
+  let executor = death_watch_executor();
+  let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+  let marker = executor.try_spawn_user(Props::empty(), Some("marker")).unwrap();
+  executor.run_until_idle();
+  executor.send_system(&parent, SystemMessage::Suspend);
+  executor.send_system(&parent, SystemMessage::Suspend);
+  executor.run_until_idle();
+
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let child_events = Arc::clone(&events);
+  let child = executor
+    .try_spawn_child_from_weak(
+      &parent,
+      Props::new(move || Child(Arc::clone(&child_events))),
+      None,
+      SupervisorStrategy::default_strategy(),
+    )
+    .unwrap();
+  child.tell("buffered", executor.dead_letters());
+  marker.tell("step", executor.dead_letters());
+  assert!(executor.run_one());
+  assert_eq!(*events.lock().unwrap(), Vec::<&str>::new());
+
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started"]);
+  executor.send_system(&parent, SystemMessage::Resume { cause: None });
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started"]);
+  executor.send_system(&parent, SystemMessage::Resume { cause: None });
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started", "received"]);
+}
+
 fn deliver_subscription_notice(
   executor: &mut Executor,
   watcher: &ActorRef,
@@ -5937,6 +6029,7 @@ mod closed_mailbox_system_messages {
     Recreate,
     Failed,
     Terminate,
+    Supervise,
     Watch,
     Unwatch,
     DeathWatchNotification,
@@ -5950,6 +6043,7 @@ mod closed_mailbox_system_messages {
       | SystemMessage::Recreate { .. } => Kind::Recreate,
       | SystemMessage::Failed(_) => Kind::Failed,
       | SystemMessage::Terminate => Kind::Terminate,
+      | SystemMessage::Supervise { .. } => Kind::Supervise,
       | SystemMessage::Watch { .. } => Kind::Watch,
       | SystemMessage::Unwatch { .. } => Kind::Unwatch,
       | SystemMessage::DeathWatchNotification { .. } => Kind::DeathWatchNotification,
@@ -8174,7 +8268,7 @@ mod stage4c2_tests {
       parent.path().with_child("dup"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8199,7 +8293,7 @@ mod stage4c2_tests {
       parent.path().with_child("after-stop"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8227,7 +8321,7 @@ mod stage4c2_tests {
       parent.path().with_child("orphan"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8733,6 +8827,33 @@ mod stage4c2_tests {
         self.reentered.store(read_actor_table, Ordering::SeqCst);
       }
     }
+  }
+
+  #[test]
+  fn aborting_an_external_child_unwatches_live_targets_and_releases_its_decider() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    let watchee = executor.try_spawn_user(Props::empty(), Some("watchee")).unwrap();
+    executor.run_until_idle();
+
+    let reentered = Arc::new(portable_atomic::AtomicBool::new(false));
+    let capture = Arc::new(DeciderCapture { tables: executor.self_shared(), reentered: Arc::clone(&reentered) });
+    let weak_capture = Arc::downgrade(&capture);
+    let strategy = SupervisorStrategy::default_strategy().with_decider(move |_, _| {
+      assert!(capture.tables.upgrade().is_some());
+      Directive::Stop
+    });
+    executor.stop(&parent);
+    let child = executor.try_spawn_child_from_weak(&parent, Props::empty(), Some("child"), strategy).unwrap();
+    let weak_child = child.mailbox_weak();
+    executor.watch(&child, &watchee);
+    executor.run_until_idle();
+    assert!(executor.is_actor_terminated(&child));
+    drop(child);
+
+    assert!(weak_child.upgrade().is_none());
+    assert!(weak_capture.upgrade().is_none());
+    assert!(reentered.load(Ordering::SeqCst));
   }
 
   #[test]
