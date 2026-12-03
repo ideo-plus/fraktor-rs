@@ -7641,9 +7641,10 @@ mod actor_creation_configuration {
         .actor_of(Props::empty(), name)
         .unwrap();
       executor.with_parent_entry(&parent, |parent_entry| {
-        assert_eq!(parent_entry.children.len(), 1);
-        assert_eq!(parent_entry.children[0].child, child);
-        assert!(parent_entry.children[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
+        let records: Vec<&ChildRecord> = parent_entry.children.iter().collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].child, child);
+        assert!(records[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
       });
       assert!(executor.mailbox_of(&child).unwrap().has_system_messages(), "retry must queue Create");
     });

@@ -36,7 +36,9 @@
 // and cases 7, 10, 14 and 18 were brought back to the original's
 // observations (#729, a child of #201; design
 // docs/design/issue-201-actor-system-spec.md). Case 11, "reliably create
-// waves of actors" (lines 291-296), waits for #753.
+// waves of actors" (lines 291-296), was added once #753 made a stop and a
+// start under a parent with many children independent of their number
+// (design docs/design/issue-753-top-level-actor-waves.md).
 //
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
@@ -65,18 +67,26 @@
 //   second time.
 // - "shut down when /user escalates" also checks that the top-level actor
 //   ran `post_stop`, which the original does not check.
+// - Case 11: the original's `Waves` calls `context.system.actorOf`; the port
+//   creates the top-level actor through the system handle with `/user` as
+//   the parent, which #688 made callable from `receive` on the same thread.
+//   The asks wait 20 seconds and the test 25 seconds in all, as in the
+//   original; a failed wait also reports how long the waves took.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
+use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::{Directive, GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor::kernel::timeout::Timeout;
 use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
 
@@ -308,4 +318,101 @@ fn returns_is_terminated_status_correctly() {
   assert!(terminated.existence_confirmed());
   let from_terminate = f.result().expect("terminate answers the same end").expect("a normal end");
   assert_eq!(terminated, from_terminate);
+}
+
+/// The original's `ActorSystemSpec.Terminator`: stops itself on "run".
+struct Terminator;
+
+impl Actor for Terminator {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message == "run" {
+      let me = context.self_ref();
+      context.stop(&me);
+    }
+  }
+}
+
+/// The original's `ActorSystemSpec.Waves`. On a number `n` it creates `n`
+/// top-level `Terminator`s from inside `receive`, watches them, and answers
+/// "done" to the asker once every one of them has stopped.
+///
+/// The original calls `context.system.actorOf`; the port creates the
+/// top-level actor through the system handle with `/user` as the parent,
+/// which #688 made callable from `receive` on the same thread.
+#[derive(Default)]
+struct Waves {
+  master: Option<ActorRef>,
+  terminators: HashSet<ActorRef>,
+}
+
+impl Actor for Waves {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(&count) = message.downcast_ref::<i32>() {
+      self.master = Some(context.sender());
+      let system = context.system();
+      let user = system.resolve_actor_ref(&context.self_ref().path().parent());
+      for _ in 0..count {
+        let man = system.spawn_child(&user, Props::new(|| Terminator), None, SupervisorStrategy::default_strategy());
+        context.watch(&man);
+        man.tell("run", context.self_ref());
+        self.terminators.insert(man);
+      }
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      if self.terminators.remove(terminated.target()) && self.terminators.is_empty() {
+        if let Some(master) = &self.master {
+          master.tell("done", context.self_ref());
+        }
+        let me = context.self_ref();
+        context.stop(&me);
+      }
+    }
+  }
+
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    reason: &(dyn core::any::Any + Send),
+    message: Option<&Message>,
+  ) {
+    if let Some(master) = &self.master {
+      let cause = reason
+        .downcast_ref::<&'static str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| reason.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "<panic>".to_string());
+      master.tell(format!("failed with {cause} while processing {message:?}"), context.self_ref());
+    }
+    let me = context.self_ref();
+    context.stop(&me);
+  }
+}
+
+// Original: "reliably create waves of actors" (ActorSystemSpec.scala:291-296)
+//
+// Three waves of 50000 top-level actors each, as in the original. The asks
+// expire after 20 seconds and the test waits 25 seconds in all, as the
+// original's `timeout.duration + 5.seconds` does.
+#[test]
+fn reliably_creates_waves_of_actors() {
+  let mut kit = kit(ActorSystemSetup::empty());
+  let timeout = Timeout::new(Duration::from_secs(20));
+  let started = Instant::now();
+  let waves: Vec<_> = (0..3)
+    .map(|_| kit.system_mut().actor_of(Props::new(Waves::default)).ask_with_timeout(50_000_i32, timeout))
+    .collect();
+
+  // One deadline for all three answers, as the original awaits the sequence once.
+  let deadline = started + timeout.duration() + Duration::from_secs(5);
+  let answers: Vec<Message> = waves
+    .iter()
+    .enumerate()
+    .map(|(index, wave)| {
+      let left = deadline.saturating_duration_since(Instant::now());
+      wave
+        .try_await_result(left)
+        .unwrap_or_else(|error| panic!("wave {index} did not answer in time after {:?}: {error:?}", started.elapsed()))
+    })
+    .collect();
+  assert!(answers.iter().all(|answer| *answer == "done"), "every wave must answer done: {answers:?}");
+  kit.system_mut().terminate();
 }
