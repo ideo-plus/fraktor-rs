@@ -1671,10 +1671,10 @@ nodes:
     module: actor-tests
     class: BoundedBlockingQueueSpec
     test_cases_approx: 52
-  status: unported
+  status: red
   triage:
-    kind: pending
-    reason: null
+    kind: adapt
+    reason: "Pekko v2.0.0 の全 62 件のうち、既存の BoundedQueue で即時の投入・取得・排出を検証する 6 件を移植した。残る 56 件の前提は docs/design/issue-189-bounded-queue-test-cases.md に記録した。"
   needs:
     testkit: []
     premise_flags: ['thread-sleep']
@@ -1682,13 +1682,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 62
+    ported: 6
+    passing: 6
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/bounded_queue_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/BroadcastSpec.scala
   name: actor-tests:BroadcastSpec
