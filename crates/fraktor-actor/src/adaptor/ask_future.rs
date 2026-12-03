@@ -24,16 +24,20 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Condvar;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::time::Instant;
 
-use crate::adaptor::AskError;
-use crate::kernel::actor::{Status, Terminated};
+use crate::adaptor::{AskError, RevolverSchedulerDriver, SystemClock};
+use crate::kernel::actor::{SchedulerSettings, Status, Terminated};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_ref, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
+use crate::kernel::scheduler::{
+  Cancellable, FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
+};
 use crate::kernel::timeout::Timeout;
 
 #[cfg(test)]
@@ -43,8 +47,33 @@ mod tests;
 /// The counter that names each temporary reply handle apart from the next.
 static NEXT_REPLIER: AtomicU64 = AtomicU64::new(0);
 
-/// `(watchee, watcher)` pairs registered on an active ask replier.
-type AskWatchers = Vec<(ActorRef, ActorRef)>;
+type AskSlot = (Mutex<AskState>, Condvar);
+type AskSystemHandler = dyn Fn(SystemMessage, ActorRef) + Send + Sync;
+
+/// Details needed to refer to the replier without owning its reply slot.
+struct AskReplier {
+  key: (u64, u32),
+  path: Arc<ActorPath>,
+  boundary: Weak<FunctionBoundary>,
+  route: Weak<AskSystemHandler>,
+}
+
+impl AskReplier {
+  fn upgrade(&self) -> Option<ActorRef> {
+    let boundary = self.boundary.upgrade()?;
+    let route = self.route.upgrade()?;
+    Some(ActorRef::new(self.key.0, self.key.1, self.path.clone(), boundary).with_system_route(route))
+  }
+}
+
+/// Work to finish after releasing the reply slot lock.
+#[derive(Default)]
+struct AskWatchers {
+  replier: Option<ActorRef>,
+  watchers: Vec<ActorRef>,
+  discarded: Vec<PipedRecipient>,
+  timeout: Option<Arc<dyn Cancellable>>,
+}
 
 /// The piped recipients and forwarded payload produced by the first reply.
 type CompletedAsk = (Vec<PipedRecipient>, Message);
@@ -58,8 +87,9 @@ struct AskState {
   deadline: AskDeadline,
   outcome: Option<AskOutcome>,
   pending: Vec<PipedRecipient>,
-  watchers: Option<Vec<(ActorRef, ActorRef)>>,
-  boundary: Weak<FunctionBoundary>,
+  watchers: Option<Vec<ActorRef>>,
+  replier: Option<AskReplier>,
+  watch_timeout: Option<Arc<dyn Cancellable>>,
 }
 
 #[derive(Clone, Copy)]
@@ -92,39 +122,49 @@ struct PipedRecipient {
 
 impl AskState {
   fn new(deadline: AskDeadline) -> Self {
-    Self { deadline, outcome: None, pending: Vec::new(), watchers: Some(Vec::new()), boundary: Weak::new() }
+    Self {
+      deadline,
+      outcome: None,
+      pending: Vec::new(),
+      watchers: Some(Vec::new()),
+      replier: None,
+      watch_timeout: None,
+    }
   }
 
-  fn close_watchers(&mut self) -> Vec<(ActorRef, ActorRef)> {
-    if let Some(boundary) = self.boundary.upgrade() {
+  fn close_watchers(&mut self) -> AskWatchers {
+    if let Some(boundary) = self.replier.as_ref().and_then(|replier| replier.boundary.upgrade()) {
       boundary.close();
     }
-    self.watchers.take().unwrap_or_default()
+    let watchers = self.watchers.take().unwrap_or_default();
+    let replier = if watchers.is_empty() { None } else { self.replier.as_ref().and_then(AskReplier::upgrade) };
+    AskWatchers { replier, watchers, timeout: self.watch_timeout.take(), ..AskWatchers::default() }
   }
 
-  fn expire_if_due(&mut self, now: Instant) -> Vec<(ActorRef, ActorRef)> {
+  fn expire_if_due(&mut self, now: Instant) -> AskWatchers {
     if self.outcome.is_none() && self.deadline.instant().is_some_and(|deadline| now >= deadline) {
       self.outcome = Some(AskOutcome::TimedOut);
-      self.pending.clear();
-      return self.close_watchers();
+      let mut closed = self.close_watchers();
+      closed.discarded = core::mem::take(&mut self.pending);
+      return closed;
     }
-    Vec::new()
+    AskWatchers::default()
   }
 
-  fn add_watcher(&mut self, watchee: ActorRef, watcher: ActorRef) -> bool {
+  fn add_watcher(&mut self, watcher: ActorRef) -> bool {
     let Some(watchers) = &mut self.watchers else {
       return true;
     };
-    if !watchers.iter().any(|(held_watchee, held_watcher)| held_watchee == &watchee && held_watcher == &watcher) {
-      watchers.push((watchee, watcher));
+    if !watchers.contains(&watcher) {
+      watchers.push(watcher);
     }
     false
   }
 
-  fn remove_watcher(&mut self, watchee: &ActorRef, watcher: &ActorRef) {
-    if let Some(watchers) = &mut self.watchers {
-      watchers.retain(|(held_watchee, held_watcher)| !(held_watchee == watchee && held_watcher == watcher));
-    }
+  fn remove_watcher(&mut self, watcher: &ActorRef) -> Option<ActorRef> {
+    let watchers = self.watchers.as_mut()?;
+    let index = watchers.iter().position(|registered| registered == watcher)?;
+    Some(watchers.remove(index))
   }
 
   fn wait_deadline(&self, outer: Instant) -> Instant {
@@ -182,7 +222,7 @@ impl AskState {
   }
 
   /// Returns the reply if it has already arrived, otherwise queues `recipient`.
-  fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> (Option<Message>, Vec<(ActorRef, ActorRef)>) {
+  fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> (Option<Message>, AskWatchers) {
     let expired = self.expire_if_due(Instant::now());
     let message = match self.outcome.as_ref() {
       | Some(AskOutcome::Reply { message, .. }) => Some(message.clone()),
@@ -197,16 +237,55 @@ impl AskState {
   }
 }
 
-fn notify_ask_watchers(watchers: Vec<(ActorRef, ActorRef)>) {
-  for (watchee, watcher) in watchers {
-    if !watcher.is_dead_letters() {
-      drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
-        actor: watchee,
-        existence_confirmed: true,
-        address_terminated: false,
-      }));
+fn notify_ask_watchers(closed: AskWatchers) {
+  if let Some(timeout) = closed.timeout {
+    timeout.cancel();
+  }
+  if let Some(watchee) = closed.replier {
+    for watcher in closed.watchers {
+      if !watcher.is_dead_letters() {
+        drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+          actor: watchee.clone(),
+          existence_confirmed: true,
+          address_terminated: false,
+        }));
+      }
     }
   }
+  drop(closed.discarded);
+}
+
+fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Cancellable> {
+  static SCHEDULER: OnceLock<(Arc<LightArrayRevolverScheduler>, RevolverSchedulerDriver)> = OnceLock::new();
+  let settings = SchedulerSettings::defaults();
+  let (scheduler, _) = SCHEDULER.get_or_init(|| {
+    let scheduler = Arc::new(LightArrayRevolverScheduler::new(settings, Arc::new(SystemClock::new())));
+    (scheduler.clone(), RevolverSchedulerDriver::start(scheduler))
+  });
+  // A positive delay keeps scheduling from running the callback inline under the slot lock.
+  let delay = deadline.saturating_duration_since(Instant::now()).clamp(settings.tick_duration(), settings.max_delay());
+  let slot = Arc::downgrade(slot);
+  let task = FnSchedulerTask::new(move || {
+    if let Some(slot) = slot.upgrade() {
+      let (expired, previous_timeout) = {
+        let mut state = lock(&slot.0);
+        let expired = state.expire_if_due(Instant::now());
+        let previous = if state.outcome.is_none() && state.watchers.is_some() {
+          state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline))
+        } else {
+          None
+        };
+        slot.1.notify_all();
+        (expired, previous)
+      };
+      drop(previous_timeout);
+      // A calling-thread watcher can run user code here.
+      drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notify_ask_watchers(expired))));
+    }
+  });
+  scheduler
+    .schedule_once(delay, Arc::new(task), Arc::new(InlineTaskExecutor::new()))
+    .expect("the ask timeout scheduler is live and the delay fits its range")
 }
 
 /// The outcome of an `ask`, readable from the thread that waits for it.
@@ -218,12 +297,12 @@ fn notify_ask_watchers(watchers: Vec<(ActorRef, ActorRef)>) {
 /// because waiting across threads needs `Mutex` and `Condvar`, which the
 /// kernel may not use.
 pub struct AskFuture {
-  slot: Arc<(Mutex<AskState>, Condvar)>,
+  slot: Arc<AskSlot>,
   driver_key: usize,
 }
 
 impl AskFuture {
-  fn new(slot: Arc<(Mutex<AskState>, Condvar)>, driver_key: usize) -> Self {
+  fn new(slot: Arc<AskSlot>, driver_key: usize) -> Self {
     Self { slot, driver_key }
   }
 
@@ -356,7 +435,6 @@ impl ActorRef {
     let root = self.path().root().clone();
     let path = ActorPath::from_root(root).with_child("temp").with_child(&name);
     let fn_boundary = Arc::new(FunctionBoundary::new(Arc::new(handler)));
-    lock(&slot.0).boundary = Arc::downgrade(&fn_boundary);
     let watch_slot = slot.clone();
     let system_route: SystemRoute = Arc::new(move |sys_message, recipient| match sys_message {
       | SystemMessage::Watch { watchee, watcher } => {
@@ -364,7 +442,12 @@ impl ActorRef {
           let (expired, already_closed) = {
             let mut guard = lock(&watch_slot.0);
             let expired = guard.expire_if_due(Instant::now());
-            let already_closed = guard.add_watcher(watchee.clone(), watcher.clone());
+            let already_closed = guard.add_watcher(watcher.clone());
+            if !already_closed && guard.watch_timeout.is_none() {
+              if let Some(deadline) = guard.deadline.instant() {
+                guard.watch_timeout = Some(schedule_watch_timeout(&watch_slot, deadline));
+              }
+            }
             (expired, already_closed)
           };
           notify_ask_watchers(expired);
@@ -379,7 +462,8 @@ impl ActorRef {
       },
       | SystemMessage::Unwatch { watchee, watcher } => {
         if watchee == recipient && watcher != recipient {
-          lock(&watch_slot.0).remove_watcher(&watchee, &watcher);
+          let removed = lock(&watch_slot.0).remove_watcher(&watcher);
+          drop(removed);
         }
       },
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
@@ -397,8 +481,10 @@ impl ActorRef {
       },
       | _ => {},
     });
-    let boundary: Arc<dyn ShardBoundary> = fn_boundary;
-    let replier = next_actor_ref(path, boundary).with_system_route(system_route);
+    let boundary = Arc::downgrade(&fn_boundary);
+    let route = Arc::downgrade(&system_route);
+    let replier = next_actor_ref(path, fn_boundary).with_system_route(system_route);
+    lock(&slot.0).replier = Some(AskReplier { key: replier.key(), path: Arc::new(replier.path()), boundary, route });
     let driver_key = self.system_key();
     self.tell(Message::new(message), replier);
     AskFuture::new(slot, driver_key)

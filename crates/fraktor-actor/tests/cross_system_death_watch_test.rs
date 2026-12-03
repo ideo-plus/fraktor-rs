@@ -431,11 +431,13 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
   let target_b = sys_b.actor_of(Props::new(|| Passive));
   let fref_a_seen = Arc::new(Mutex::new(Vec::<ObservedTerminated>::new()));
   let fref_a_sink = Arc::clone(&fref_a_seen);
+  let fref_a_slot = Arc::new(Mutex::new(None));
+  let fref_a_out = Arc::clone(&fref_a_slot);
   let target_b_for_a = target_b.clone();
   struct FunctionWatcherHost {
     target: ActorRef,
     sink: Arc<Mutex<Vec<ObservedTerminated>>>,
-    held: Option<FunctionRef>,
+    out: Arc<Mutex<Option<FunctionRef>>>,
   }
   impl Actor for FunctionWatcherHost {
     fn pre_start(&mut self, context: &mut ActorContext<'_>) {
@@ -450,14 +452,14 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
         }
       });
       context.function_ref_watch(&fref, &self.target);
-      self.held = Some(fref);
+      *self.out.lock().unwrap() = Some(fref);
     }
     fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
   }
   let _host_a = sys_a.actor_of(Props::new(move || FunctionWatcherHost {
     target: target_b_for_a.clone(),
     sink: Arc::clone(&fref_a_sink),
-    held: None,
+    out: Arc::clone(&fref_a_out),
   }));
   sys_a.run_until_idle();
   sys_b.run_until_idle();
@@ -469,6 +471,21 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
   assert_eq!(
     *fref_a_seen.lock().unwrap(),
     vec![ObservedTerminated { target: target_b, existence_confirmed: true, address_terminated: false }]
+  );
+
+  let fref_a = fref_a_slot.lock().unwrap().take().expect("watching function ref");
+  let dual_target_b = sys_b.actor_of(Props::new(|| Passive));
+  fref_a_seen.lock().unwrap().clear();
+  sys_a.watch(&fref_a.as_actor_ref(), &dual_target_b);
+  sys_a.function_ref_watch(&fref_a, &dual_target_b);
+  sys_b.run_until_idle();
+  sys_b.stop(&dual_target_b);
+  sys_b.run_until_idle();
+  sys_a.run_until_idle();
+  assert_eq!(
+    *fref_a_seen.lock().unwrap(),
+    vec![ObservedTerminated { target: dual_target_b, existence_confirmed: true, address_terminated: false }],
+    "the two watch APIs deliver a single cross-system notice"
   );
 
   // Terminate SysB -> watcher_a gets Terminated(user_guardian_b, true, false).
@@ -538,18 +555,17 @@ fn r8_watch_ask_temporary_replier_on_reply_after_reply_and_on_timeout() {
   let obs2 = probe_a.expect_msg_type::<ObservedTerminated>();
   assert_eq!(obs2, ObservedTerminated { target: replier1, existence_confirmed: true, address_terminated: false });
 
-  // (c) Watch ask_with_timeout replier -> expires -> observed timeout notifies watcher.
-  let fut3 = responder_b.ask_with_timeout("hold", Timeout::new(Duration::from_millis(20)));
+  // (c) The timeout notifies the watcher before any caller observes the future.
+  let fut3 = responder_b.ask_with_timeout("hold", Timeout::new(Duration::from_millis(100)));
   sys_b.run_until_idle();
   let replier3 = captured.lock().unwrap().take().expect("replier3 captured");
 
   watcher_a.tell(WatchCmd::Watch(replier3.clone()), sys_a.dead_letters());
   sys_a.run_until_idle();
-  std::thread::sleep(Duration::from_millis(40));
-  assert!(fut3.is_completed(), "ask deadline must have expired");
-  sys_a.run_until_idle();
-  let obs3 = probe_a.expect_msg_type::<ObservedTerminated>();
+  let obs3 =
+    probe_a.fish_for_specific_message(WAIT_TIMEOUT, |message| message.downcast_ref::<ObservedTerminated>().cloned());
   assert_eq!(obs3, ObservedTerminated { target: replier3, existence_confirmed: true, address_terminated: false });
+  assert!(fut3.is_completed(), "the notice follows the ask deadline");
 
   sys_a.terminate();
   sys_b.terminate();

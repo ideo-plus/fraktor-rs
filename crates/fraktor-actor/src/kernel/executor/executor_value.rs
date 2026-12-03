@@ -1598,7 +1598,8 @@ impl SharedTables {
       (is_live_function, through_function_table, registration)
     });
     if let Some(registration) = registration {
-      if through_function_table {
+      // Only a local target can notify this system's dedicated function table directly.
+      if through_function_table && self.owns(actor) {
         return;
       }
       let message = registration

@@ -11,6 +11,7 @@ use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
 use crate::kernel::timeout::Timeout;
 
@@ -62,6 +63,53 @@ impl AskSender {
 
 fn system() -> ActorSystem {
   ActorSystem::new("AskFutureSpec", Arc::new(ChannelBoundary::new()))
+}
+
+#[test]
+fn dropping_unanswered_watched_ask_releases_the_reply_slot() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
+  let watcher = system.function_ref("watcher", |_: &ActorRef, _: Message| {});
+
+  let future = responder.ask("question");
+  let weak_slot = Arc::downgrade(&future.slot);
+  let replier = ask_sender.sender.lock().unwrap().take().expect("captured ask replier");
+  drop(replier.send_system_message(SystemMessage::Watch { watchee: replier.clone(), watcher }));
+
+  drop(future);
+  drop(replier);
+  assert!(weak_slot.upgrade().is_none(), "the watched ask kept its reply slot alive");
+}
+
+#[test]
+fn ask_timeout_drops_pending_recipient_outside_the_reply_slot_lock() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = responder.ask_with_timeout("question", Timeout::new(Duration::from_millis(100)));
+  let slot = Arc::downgrade(&future.slot);
+  let result = Arc::new(Mutex::new(None));
+  let recorded = result.clone();
+
+  struct OnDrop<F: Fn()>(F);
+  impl<F: Fn()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+      self.0();
+    }
+  }
+
+  let detector = OnDrop(move || {
+    let slot = slot.upgrade().expect("the future still owns the slot");
+    *recorded.lock().unwrap() = Some(slot.0.try_lock().is_ok());
+  });
+  let recipient = responder.replier("pending", move |_sender: &ActorRef, _message: Message| {
+    std::hint::black_box(&detector);
+  });
+  future.pipe_to(recipient);
+
+  assert!(matches!(future.try_await_result(Duration::from_secs(1)), Err(AskError::AskTimedOut)));
+  assert_eq!(*result.lock().unwrap(), Some(true), "recipient drop must be able to reenter the ask");
 }
 
 #[test]
