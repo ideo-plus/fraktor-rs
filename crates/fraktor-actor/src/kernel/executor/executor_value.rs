@@ -4924,11 +4924,13 @@ impl SharedTables {
   /// returns the failure the hook raised when it failed.
   ///
   /// Mirrors `FaultHandling.handleChildTerminated`: the parent's strategy hook
-  /// runs with the parent's context, so it may start a replacement child. The
-  /// hook's `sender()` is the sender of the message the parent last handled
-  /// (the failed child, right after the parent decided for it), or dead
-  /// letters when the parent holds no such record. A
-  /// hook that throws fails with the panic it raised; a hook that tries to
+  /// runs with the parent's context, so it may start a replacement child.
+  /// Its `sender()` comes from the parent's retained [`FailedMessage`]. A
+  /// child's `Failed` records that child as the sender even when a different
+  /// child terminates. The hook sees dead letters when the record is empty,
+  /// including while the parent waits for children during restart.
+  ///
+  /// A hook that throws fails with the panic it raised; a hook that tries to
   /// create a child while the parent is terminating fails with the refusal
   /// Pekko's `attachChild` throws. The hook does not run for a parent that
   /// never finished starting, matching Pekko's `if (actor != null)` guard.
@@ -7290,6 +7292,10 @@ impl SharedTables {
   }
 
   /// Runs the first half of a restart of `cell` in its own run (Pekko's `faultRecreate`).
+  ///
+  /// `pre_restart` sees the sender in the cell's [`FailedMessage`], or dead
+  /// letters if the cell has no record. The first half clears the record
+  /// before waiting for children to stop, as Pekko's `clearActorFields` does.
   fn fault_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
     debug_assert!(mailbox.is_suspended(), "a Recreate answers a suspend");
     if !cell.is_created() {
@@ -7371,6 +7377,10 @@ impl SharedTables {
   }
 
   /// Runs the second half of a restart of `cell` (Pekko's `finishRecreate`).
+  ///
+  /// Releases one mailbox suspension and clears the perpetrator before
+  /// creating the new instance. The first half clears the [`FailedMessage`],
+  /// so `post_restart` sees dead letters as its `sender()`.
   fn finish_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
     let target = cell.self_ref();
     let survivors: Vec<ActorRef> = self.children_of(&target);

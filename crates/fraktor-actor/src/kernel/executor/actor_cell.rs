@@ -548,9 +548,11 @@ impl ActorCell {
     core::mem::take(&mut self.failed_start)
   }
 
-  /// Returns the sender of the message whose handling failed, which
-  /// `post_stop` and `pre_restart` see as `sender()` (Pekko's
-  /// `currentMessage`, which a failure leaves on the failed envelope).
+  /// Returns the sender stored in the cell's [`FailedMessage`], if any.
+  ///
+  /// A child's `Failed` system message records the child as the sender.
+  /// The contexts for `pre_restart`, `post_stop`, and the child-terminated
+  /// hook use this sender.
   pub(crate) fn failed_sender(&self) -> Option<ActorRef> {
     self.failed_message.as_ref().map(|failed| failed.sender.clone())
   }
