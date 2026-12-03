@@ -211,3 +211,80 @@ fn stopping_an_ask_reply_address_mbt() {
     }
   }
 }
+
+/// `source` without the `.expect(...)` of its runs. A mutant breaks what the
+/// runs expect, and `quint test` writes no trace for a run that fails. The
+/// adaptor cannot reach the kernel's test helpers, so this copies
+/// `kernel::tests::without_expects`.
+fn without_expects(source: &str) -> String {
+  let mut kept = String::new();
+  let mut rest = source;
+  while let Some(at) = rest.find(".expect(") {
+    kept.push_str(&rest[..at]);
+    let mut depth = 0_usize;
+    let mut end = rest.len();
+    for (offset, ch) in rest[at..].char_indices() {
+      match ch {
+        | '(' => depth += 1,
+        | ')' => {
+          depth -= 1;
+          if depth == 0 {
+            end = at + offset + 1;
+            break;
+          }
+        },
+        | _ => {},
+      }
+    }
+    rest = &rest[end..];
+  }
+  kept.push_str(rest);
+  kept
+}
+
+// Negative controls (#853): each mutant breaks one rule of the model, and the
+// real ask reply address rejects the run it changes, at the first state that
+// differs. The mutant's runs keep their steps without their expectations.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn stopping_an_ask_reply_address_rejects_each_mutant() {
+  let source = std::fs::read_to_string("specs/ask_reply.qnt").expect("read the spec");
+  for (variant, from, to, test) in [
+    // A stop from the system leaves the ask pending.
+    (
+      "system-stop-keeps-pending",
+      "action stopFromSystem: bool = transition(complete(s, Stopped), StopFromSystem)",
+      "action stopFromSystem: bool = transition(s, StopFromSystem)",
+      "stopFromSystemTest",
+    ),
+    // Watching an address that has ended gives no notice.
+    ("watch-after-end-silent", "else { ...s, notices: s.notices + 1 }", "else s", "stopFromContextTest"),
+    // Unwatch keeps the watch.
+    (
+      "unwatch-keeps-watching",
+      "action unwatch: bool = transition({ ...s, watching: false }, Unwatch)",
+      "action unwatch: bool = transition(s, Unwatch)",
+      "unwatchBeforeStopTest",
+    ),
+  ] {
+    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in the spec");
+    let dir = std::env::temp_dir().join(format!("fraktor-ask-reply-mutant-{}-{variant}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the mutant directory");
+    let mutant = dir.join("ask_reply.qnt");
+    std::fs::write(&mutant, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
+    let config = TestRunner {
+      test_name: format!("{test} {variant}"),
+      gen_config: TestConfig {
+        spec: mutant.to_str().expect("a UTF-8 temporary path").to_string(),
+        main: None,
+        test: test.to_string(),
+        max_samples: Some(1),
+        seed: "0x775".to_string(),
+      },
+    };
+    let result = run_test(ReplyDriver::default(), config);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = result.expect_err("the real ask reply address rejects the mutant's run");
+    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
+  }
+}

@@ -11,7 +11,7 @@ use crate::{
     message::Message,
     supervision::SupervisorStrategy,
     sync::Arc,
-    tests::{pick_bool, run_mbt},
+    tests::{assert_rejects_mutants, pick_bool, run_mbt},
   },
 };
 
@@ -212,4 +212,38 @@ impl Driver for Replay {
 #[ignore = "requires the Quint CLI"]
 fn replays_constructor_children() {
   run_mbt("constructor_children", "specs/constructor_children.qnt", None, "0x487", 64, 8, Replay::new());
+}
+
+// Negative controls (#857): the completion of the model takes one of the
+// defects the spec names, and the real system rejects its traces.
+#[test]
+#[ignore = "requires the Quint CLI"]
+fn constructor_children_rejects_each_mutant() {
+  assert_rejects_mutants(
+    "constructor_children",
+    "specs/constructor_children.qnt",
+    None,
+    ("0x487", 64, 8),
+    &[
+      // The parent's constructor cannot create its first child.
+      (
+        "reject-first-child",
+        "action complete = completeUsing(Fixed)",
+        "action complete = completeUsing(RejectFirstChild)",
+      ),
+      // A failed start that is stopped leaves its child behind.
+      (
+        "skip-stop-cleanup",
+        "action complete = completeUsing(Fixed)",
+        "action complete = completeUsing(SkipStopCleanup)",
+      ),
+      // A retried start runs before the failed attempt's child has gone.
+      (
+        "retry-before-cleanup",
+        "action complete = completeUsing(Fixed)",
+        "action complete = completeUsing(RetryBeforeCleanup)",
+      ),
+    ],
+    Replay::new,
+  );
 }
