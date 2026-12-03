@@ -1264,7 +1264,7 @@ fn stopping_only_the_child_keeps_the_over_limit_result() {
 }
 
 #[test]
-fn set_state_while_parent_waits_for_child_reports_termination() {
+fn set_state_after_self_stop_with_a_calling_thread_child_reports_termination() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let system = spec.system_mut();
   let parent = TestFsmRef::new(system, || {
@@ -1282,8 +1282,8 @@ fn set_state_while_parent_waits_for_child_reports_termination() {
   system.run_until_idle();
   parent.tell("stop", system.dead_letters());
   assert!(system.run_one());
-  assert!(!system.is_actor_terminated(&child.actor_ref()));
-  assert!(!system.is_actor_terminated(&parent.actor_ref()));
+  assert!(system.is_actor_terminated(&child.actor_ref()));
+  assert!(system.is_actor_terminated(&parent.actor_ref()));
   assert_eq!(caller_panic(|| parent.set_state(None, None, Some(OVER))), TERMINATED);
 }
 

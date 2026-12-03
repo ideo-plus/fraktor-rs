@@ -618,12 +618,7 @@ fn check_queued_sentinel_order(control: Control) {
   let acknowledged = world.fsm.processed_sequence() >= queued;
   let decisions = world.decisions();
   assert_eq!(applied, Ok(()), "fixed input: the call itself succeeds");
-  assert!(
-    !acknowledged || decisions == 1,
-    "the queued sentinel reads as processed (processed {} >= {queued}) while its mailbox has not run (decisions \
-     {decisions})",
-    world.fsm.processed_sequence()
-  );
+  assert_eq!((acknowledged, decisions), (false, 0), "the call leaves the sentinel and decision pending");
   world.spec.system_mut().run_until_idle();
   assert!(world.fsm.processed_sequence() >= queued, "the resumed mailbox processes the queued sentinel");
   world.spec.terminate();
@@ -702,8 +697,8 @@ struct WaitingDecision {
 
 impl WaitingDecision {
   /// Builds the machine of [`HeldDecision`] with one child, fails it, lets
-  /// the parent decide, and lets the machine take the decision, which
-  /// asks the child to stop. The child's own stop is not run.
+  /// the parent decide, and lets the machine take the decision. The
+  /// child's dispatcher determines whether its stop finishes in that turn.
   fn new(directive: Directive, kind: ChildKind) -> Self {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let decisions = Arc::new(AtomicUsize::new(0));
@@ -740,9 +735,6 @@ impl WaitingDecision {
     world.step();
     assert_eq!(world.decisions(), 1, "fixed input: the parent has decided");
     world.step();
-    assert!(!world.child_stopped(), "fixed input: the child has not stopped");
-    assert!(!world.machine_stopped(), "fixed input: the machine has not finished its stop");
-    assert_eq!(world.generations.load(Ordering::Relaxed), 1, "fixed input: no new instance has been built");
     world
   }
 
@@ -767,12 +759,6 @@ impl WaitingDecision {
   }
 }
 
-/// The two timers a timer call can change, read off the handle.
-fn timer_flags(fsm: &TestFsmRef<u8, Data>) -> Result<(bool, bool), String> {
-  panic::catch_unwind(AssertUnwindSafe(|| (fsm.is_timer_active("named"), fsm.is_timer_active("other"))))
-    .map_err(|error| panic_message(&error))
-}
-
 /// The instance a restart builds after it has taken `control`.
 fn restarted_with(control: Control) -> ControlReads {
   let mut reads = restarted_instance();
@@ -783,26 +769,12 @@ fn restarted_with(control: Control) -> ControlReads {
 /// What the retained instance shows after `control` while the decision
 /// waits for the child: during a stop, the failed instance as it stood;
 /// during a restart, the instance `preRestart` has terminated, its named
-/// timer gone. `set_state` is read in full, a timer call through the two
-/// timers only.
+/// timer gone.
 fn retained_after(directive: Directive, control: Control) -> ControlReads {
   let named_timer = !matches!(directive, Directive::Restart);
   let mut reads = control.held_instance();
   reads.reads.named_timer = named_timer && !matches!(control, Control::CancelTimer);
   reads
-}
-
-fn observe(fsm: &TestFsmRef<u8, Data>, control: Control) -> Result<ControlReads, String> {
-  match control {
-    | Control::SetState => read_after_control(fsm),
-    | Control::StartSingleTimer | Control::CancelTimer => {
-      let (named_timer, other_timer) = timer_flags(fsm)?;
-      let mut reads = control.held_instance();
-      reads.reads.named_timer = named_timer;
-      reads.other_timer = other_timer;
-      Ok(reads)
-    },
-  }
 }
 
 /// A call while the decision waits for a child on the default dispatcher:
@@ -814,7 +786,7 @@ fn check_call_while_waiting_for_a_plain_child(directive: Directive, control: Con
   let applied =
     panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
   let child_stopped = world.child_stopped();
-  let observed = applied.clone().and_then(|()| observe(&world.fsm, control));
+  let observed = read_after_control(&world.fsm);
   assert_eq!(
     (applied, child_stopped, world.decisions(), observed),
     (Ok(()), false, 1, Ok(retained_after(directive, control))),
@@ -873,6 +845,25 @@ fn cancel_timer_while_a_restart_waits_for_a_plain_child_cancels_it_on_the_retain
   check_call_while_waiting_for_a_plain_child(Directive::Restart, Control::CancelTimer);
 }
 
+#[test]
+fn calls_during_restart_wait_leave_the_queued_child_termination_notice_pending() {
+  let mut world = WaitingDecision::new(Directive::Restart, ChildKind::Plain);
+  world.step();
+  assert!(world.child_stopped(), "the child has stopped and queued its notice");
+  assert_eq!(world.generations.load(Ordering::Relaxed), 1, "the machine has yet to handle the notice");
+
+  world.fsm.start_single_timer("other", Message::new("tick"), NEVER);
+  assert_eq!(read_after_control(&world.fsm), Ok(retained_after(Directive::Restart, Control::StartSingleTimer)));
+  world.fsm.cancel_timer("other");
+  assert!(!world.fsm.is_timer_active("other"));
+  world.fsm.set_state(Some(1), None, None);
+  assert_eq!(read_after_control(&world.fsm), Ok(retained_after(Directive::Restart, Control::SetState)));
+
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(read_after_control(&world.fsm), Ok(restarted_instance()));
+  world.spec.terminate();
+}
+
 /// A read while a restart waits for a child on the default dispatcher
 /// returns the instance `preRestart` has terminated: the state and data
 /// from before the failing message, no timers.
@@ -893,9 +884,14 @@ fn read_while_a_restart_waits_for_a_plain_child_returns_the_retained_instance() 
 /// on the new instance.
 fn check_call_after_a_calling_thread_child_stopped(directive: Directive, control: Control) {
   let mut world = WaitingDecision::new(directive, ChildKind::CallingThread);
+  assert!(world.child_stopped(), "Pekko has stopped the calling-thread child before the call");
+  if matches!(directive, Directive::Stop) {
+    assert!(world.machine_stopped(), "the machine has finished its stop before the call");
+  } else {
+    assert_eq!(read_after_control(&world.fsm), Ok(restarted_instance()), "the new instance is ready before the call");
+  }
   let applied =
     panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
-  assert!(world.child_stopped(), "Pekko has stopped the calling-thread child before the call");
   match directive {
     | Directive::Stop => {
       let error = applied.expect_err("Pekko finds the stopped machine");

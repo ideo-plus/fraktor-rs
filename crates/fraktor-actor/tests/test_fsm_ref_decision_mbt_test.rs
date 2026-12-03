@@ -14,8 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Replays `specs/test_fsm_ref_decision.qnt` against a real `TestFsmRef`
-//! through `quint-connect`.
+//! Replays fixed traces of `specs/test_fsm_ref_decision.qnt` against a real `TestFsmRef`.
 //!
 //! The model says what Pekko's `TestFSMRef` observes while a failed
 //! machine's parent decides, and while the decision's stop or restart
@@ -26,13 +25,13 @@
 //!
 //! - `init`: the fixture of `WaitingDecision` up to the failure, with the
 //!   parent's directive and the child's dispatcher picked by the model;
-//! - `decide`: the parent's turn, then the machine's turn on the decision,
-//!   each up to a step boundary, so the child's own stop is not run;
+//! - `decide`: the parent's turn, then the machine's turn on the decision.
+//!   A calling-thread child processes its stop in that turn. A child on
+//!   the default dispatcher is still waiting to run;
 //! - `childStops`: the rest of the system's work;
 //! - `setStateStep`, `startTimer`, `cancelTimer`: the `TestFsmRef` calls.
 //!
-//! The helper below follows `run_mbt` in `kernel::tests`, which an
-//! integration test cannot reach.
+//! Regenerate the fixture with `python3 scripts/test_fsm_ref_decision_fixtures.py`.
 
 use core::time::Duration;
 use std::any::Any;
@@ -46,54 +45,12 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
-use quint_connect::runner::{run_test, Config, RunConfig};
-use quint_connect::{Driver, Result, State, Step};
-use serde::de::DeserializeOwned;
-use serde::Deserialize;
 
 const SPEC_SYSTEM_NAME: &str = "TestFSMRefDecisionMbt";
+const FIXTURE: &str = include_str!("fixtures/test_fsm_ref_decision/0x1756.txt");
 
 /// Long enough that no timer fires while a trace runs.
 const NEVER: Duration = Duration::from_secs(600);
-
-fn resolve_seed(default_seed: &str) -> String {
-  match std::env::var("QUINT_SEED") {
-    | Ok(value) if !value.is_empty() => value,
-    | _ => default_seed.to_string(),
-  }
-}
-
-fn run_mbt<D: Driver>(
-  test_name: &str,
-  spec: &str,
-  main: Option<&str>,
-  default_seed: &str,
-  max_samples: usize,
-  max_steps: usize,
-  driver: D,
-) {
-  let config = Config {
-    test_name: test_name.to_string(),
-    gen_config: RunConfig {
-      spec: spec.to_string(),
-      main: main.map(str::to_string),
-      init: None,
-      step: None,
-      max_samples: Some(max_samples),
-      max_steps: Some(max_steps),
-      seed: resolve_seed(default_seed),
-    },
-  };
-  if let Err(err) = run_test(driver, config) {
-    panic!("{err}");
-  }
-}
-
-fn pick<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
-  let pick =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
-  Ok(T::deserialize(pick.clone())?)
-}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Data {
@@ -205,159 +162,148 @@ impl World {
   }
 
   /// Makes a `TestFsmRef` call and names how it ended, as the model does.
-  fn call(&self, call: impl FnOnce(&TestFsmRef<u8, Data>)) -> String {
+  fn call(&self, call: impl FnOnce(&TestFsmRef<u8, Data>)) -> CallOutcome {
     match panic::catch_unwind(AssertUnwindSafe(|| call(&self.fsm))) {
-      | Ok(()) => String::from("applied"),
-      | Err(error) => {
-        let message = panic_message(&error);
-        if message.contains("underlying actor is terminated") {
-          String::from("terminated")
-        } else {
-          format!("failed: {message}")
-        }
-      },
+      | Ok(()) => CallOutcome::Applied,
+      | Err(error) if panic_message(error.as_ref()) == "underlying actor is terminated" => CallOutcome::Terminated,
+      | Err(error) => panic::resume_unwind(error),
     }
   }
 
   fn observed(&self) -> Observed {
     let read = panic::catch_unwind(AssertUnwindSafe(|| Observed {
       readable: true,
-      state: i64::from(self.fsm.state_name()),
-      data_gen: self.fsm.state_data().generation as i64,
+      state: self.fsm.state_name(),
+      data_gen: self.fsm.state_data().generation,
       named: self.fsm.is_timer_active("named"),
       other: self.fsm.is_timer_active("other"),
     }));
-    read.unwrap_or(Observed { readable: false, state: 0, data_gen: 0, named: false, other: false })
+    match read {
+      | Ok(observed) => observed,
+      | Err(error) if panic_message(error.as_ref()) == "underlying actor is terminated" => {
+        Observed { readable: false, state: 0, data_gen: 0, named: false, other: false }
+      },
+      | Err(error) => panic::resume_unwind(error),
+    }
+  }
+
+  fn state(&self, last_call: CallOutcome) -> DecisionState {
+    DecisionState {
+      decisions: self.decisions.load(Ordering::Relaxed),
+      generation: self.generations.load(Ordering::Relaxed),
+      child_stopped: self.spec.system().is_actor_terminated(&self.child),
+      observed: self.observed(),
+      last_call,
+    }
+  }
+
+  fn apply(&mut self, action: [&str; 4]) -> CallOutcome {
+    match action {
+      | ["decide", "-", "-", "-"] => {
+        self.step();
+        self.step();
+        CallOutcome::None
+      },
+      | ["childStops", "-", "-", "-"] => {
+        self.spec.system_mut().run_until_idle();
+        CallOutcome::None
+      },
+      | ["setStateStep", "-", "-", target] => self.call(|fsm| fsm.set_state(Some(target.parse().unwrap()), None, None)),
+      | ["startTimer", "-", "-", "-"] => self.call(|fsm| fsm.start_single_timer("other", Message::new("tick"), NEVER)),
+      | ["cancelTimer", "-", "-", "-"] => self.call(|fsm| fsm.cancel_timer("named")),
+      | _ => panic!("unexpected action {action:?}"),
+    }
   }
 }
 
-fn panic_message(payload: &Box<dyn Any + Send>) -> String {
-  if let Some(text) = payload.downcast_ref::<String>() {
-    return text.clone();
-  }
-  if let Some(text) = payload.downcast_ref::<&'static str>() {
-    return (*text).to_string();
-  }
-  String::from("non-string panic")
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+  payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("")
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq)]
 struct Observed {
   readable: bool,
-  state: i64,
-  #[serde(rename = "dataGen")]
-  data_gen: i64,
+  state: u8,
+  data_gen: usize,
   named: bool,
   other: bool,
 }
 
-/// The part of the model's machine the test can observe.
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-struct MachineView {
-  generation: i64,
-  #[serde(rename = "childStopped")]
-  child_stopped: bool,
+#[derive(Debug, PartialEq, Eq)]
+enum CallOutcome {
+  None,
+  Applied,
+  Terminated,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, PartialEq, Eq)]
 struct DecisionState {
-  decisions: i64,
-  machine: MachineView,
+  decisions: usize,
+  generation: usize,
+  child_stopped: bool,
   observed: Observed,
-  #[serde(rename = "lastCall")]
-  last_call: String,
+  last_call: CallOutcome,
 }
 
-impl State<DecisionDriver> for DecisionState {
-  fn from_driver(driver: &DecisionDriver) -> Result<Self> {
-    let world = driver.world.as_ref().ok_or_else(|| std::io::Error::other("no world before init"))?;
-    Ok(Self {
-      decisions: world.decisions.load(Ordering::Relaxed) as i64,
-      machine: MachineView {
-        generation: world.generations.load(Ordering::Relaxed) as i64,
-        child_stopped: world.spec.system().is_actor_terminated(&world.child),
-      },
-      observed: world.observed(),
-      last_call: driver.last_call.clone(),
-    })
-  }
+fn parse_step(line: &str) -> ([&str; 4], DecisionState) {
+  let fields: Vec<_> = line.split_ascii_whitespace().collect();
+  let [action, directive, child, target, decisions, generation, child_stopped, readable, state, data_gen, named, other, last_call] =
+    fields.as_slice()
+  else {
+    panic!("invalid fixture step {line:?}");
+  };
+  let last_call = match *last_call {
+    | "none" => CallOutcome::None,
+    | "applied" => CallOutcome::Applied,
+    | "terminated" => CallOutcome::Terminated,
+    | _ => panic!("unknown call outcome {last_call:?}"),
+  };
+  let expected = DecisionState {
+    decisions: decisions.parse().unwrap(),
+    generation: generation.parse().unwrap(),
+    child_stopped: child_stopped.parse().unwrap(),
+    observed: Observed {
+      readable: readable.parse().unwrap(),
+      state: state.parse().unwrap(),
+      data_gen: data_gen.parse().unwrap(),
+      named: named.parse().unwrap(),
+      other: other.parse().unwrap(),
+    },
+    last_call,
+  };
+  ([action, directive, child, target], expected)
 }
 
-#[derive(Default)]
-struct DecisionDriver {
-  world: Option<World>,
-  last_call: String,
+fn start_world(action: [&str; 4]) -> World {
+  let ["init", directive, child, "-"] = action else {
+    panic!("expected init, got {action:?}");
+  };
+  let directive = match directive {
+    | "resume" => Directive::Resume,
+    | "restart" => Directive::Restart,
+    | "stop" => Directive::Stop,
+    | _ => panic!("unknown directive {directive:?}"),
+  };
+  let calling_thread_child = match child {
+    | "plain" => false,
+    | "callingThread" => true,
+    | _ => panic!("unknown child dispatcher {child:?}"),
+  };
+  World::new(directive, calling_thread_child)
 }
 
-impl DecisionDriver {
-  fn world(&mut self) -> Result<&mut World> {
-    self.world.as_mut().ok_or_else(|| std::io::Error::other("no world before init").into())
-  }
-}
-
-impl Driver for DecisionDriver {
-  type State = DecisionState;
-
-  fn step(&mut self, step: &Step) -> Result {
-    match step.action_taken.as_str() {
-      | "init" => {
-        let directive = match pick::<String>(step, "d")?.as_str() {
-          | "resume" => Directive::Resume,
-          | "restart" => Directive::Restart,
-          | "stop" => Directive::Stop,
-          | other => return Err(std::io::Error::other(format!("unknown directive `{other}`")).into()),
-        };
-        let calling_thread_child = pick::<String>(step, "k")? == "callingThread";
-        if let Some(mut previous) = self.world.take() {
-          previous.spec.terminate();
-        }
-        self.world = Some(World::new(directive, calling_thread_child));
-        self.last_call = String::from("none");
-      },
-      | "decide" => {
-        let world = self.world()?;
-        world.step();
-        world.step();
-        self.last_call = String::from("none");
-      },
-      | "childStops" => {
-        self.world()?.spec.system_mut().run_until_idle();
-        self.last_call = String::from("none");
-      },
-      | "setStateStep" => {
-        let target = u8::try_from(pick::<i64>(step, "target")?).map_err(std::io::Error::other)?;
-        let outcome = self.world()?.call(|fsm| fsm.set_state(Some(target), None, None));
-        self.last_call = outcome;
-      },
-      | "startTimer" => {
-        let outcome = self.world()?.call(|fsm| fsm.start_single_timer("other", Message::new("tick"), NEVER));
-        self.last_call = outcome;
-      },
-      | "cancelTimer" => {
-        let outcome = self.world()?.call(|fsm| fsm.cancel_timer("named"));
-        self.last_call = outcome;
-      },
-      | other => {
-        return Err(std::io::Error::other(format!("unexpected test_fsm_ref_decision action `{other}`")).into());
-      },
-    }
-    Ok(())
-  }
-}
-
-/// Seed 0x1756 with 3 samples of at most 6 steps gives the three traces
-/// kept as the fixed inputs (a resume, a restart and a stop, each with a
-/// child on another dispatcher). `QUINT_SEED` replaces the seed.
 #[test]
-#[ignore = "requires quint CLI on PATH; run via quint job"]
 fn test_fsm_ref_decision_mbt() {
-  run_mbt(
-    "test_fsm_ref_decision_mbt",
-    "specs/test_fsm_ref_decision.qnt",
-    None,
-    "0x1756",
-    3,
-    6,
-    DecisionDriver::default(),
-  );
+  for (trace, steps) in FIXTURE.trim_end().split("\n\n").enumerate() {
+    let mut steps = steps.lines().filter(|line| !line.starts_with('#'));
+    let (init, expected) = parse_step(steps.next().expect("each trace starts with init"));
+    let mut world = start_world(init);
+    assert_eq!(world.state(CallOutcome::None), expected, "trace {trace}: {init:?}");
+    for (index, line) in steps.enumerate() {
+      let (action, expected) = parse_step(line);
+      let outcome = world.apply(action);
+      assert_eq!(world.state(outcome), expected, "trace {trace}, step {}: {action:?}", index + 1);
+    }
+    world.spec.terminate();
+  }
 }
