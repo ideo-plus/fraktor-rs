@@ -809,3 +809,80 @@ fn post_stop_firing_fixed_delay_named_timer_delivers_once_from_dead_letters() {
 fn post_stop_firing_fixed_rate_named_timer_delivers_once_from_dead_letters() {
   assert_post_stop_repeating_named_timer_delivers_once_from_dead_letters(RepeatingMode::FixedRate);
 }
+
+// ---------------------------------------------------------------------------
+// #492: repeating named timers keep the dead letters as sender after re-arming.
+// ---------------------------------------------------------------------------
+
+/// On `Start` state 0 starts a repeating named timer with `delay` in `mode`,
+/// reports `context.sender()` on each `Tick`, and cancels the timer on the
+/// third `Tick`.
+fn cancelling_repeating_timer_machine(reporter: ActorRef, delay: Duration, mode: RepeatingMode) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, 0);
+  fsm.when(0, move |context: &mut ActorContext<'_>, view: &FsmView<u8>, event: &Message, data: &u32| {
+    if event.is::<Start>() {
+      match mode {
+        | RepeatingMode::FixedDelay => view.start_timer_with_fixed_delay("tick", Message::new(Tick), delay),
+        | RepeatingMode::FixedRate => view.start_timer_at_fixed_rate("tick", Message::new(Tick), delay),
+      }
+      return Some(FsmState::stay());
+    }
+    if event.is::<Tick>() {
+      let sender = context.sender();
+      context.tell(&reporter, Processed { sender });
+      let count = data + 1;
+      if count >= 3 {
+        view.cancel_timer("tick");
+      }
+      return Some(FsmState::stay().using(count));
+    }
+    None
+  });
+  fsm
+}
+
+fn assert_repeating_named_timer_keeps_dead_letters_sender(mode: RepeatingMode) {
+  let mut world = World::new();
+  let (reporter, reports) = recorder::<Processed>(&mut world.system, "reporter");
+  let machine = world.spawn(move || cancelling_repeating_timer_machine(reporter.clone(), DELAY, mode));
+  let dead_letters = world.system.dead_letters();
+
+  world.request(&machine, Start);
+  assert!(reports.lock().unwrap().is_empty(), "the repeating timer fired before its first deadline");
+
+  for expected_count in 1..=3 {
+    world.advance(DELAY);
+    let snapshot = reports.lock().unwrap().clone();
+    assert_eq!(snapshot.len(), expected_count, "expected {expected_count} reports after {expected_count} intervals");
+    let sender = &snapshot[expected_count - 1].sender;
+    assert_eq!(
+      sender.path().to_string(),
+      dead_letters.path().to_string(),
+      "tick #{expected_count} saw another sender() for the repeating named timer"
+    );
+    assert!(*sender == dead_letters, "tick #{expected_count} sender() is not the dead letters handle");
+  }
+
+  world.advance(DELAY);
+  world.advance(DELAY);
+  assert_eq!(reports.lock().unwrap().len(), 3, "the repeating timer kept firing after cancellation");
+  assert_eq!(
+    world.requester_received(),
+    Vec::<String>::new(),
+    "the requester was sent the repeating named timer's message"
+  );
+  let ticks_from_the_machine =
+    world.dead_letters().iter().filter(|letter| letter.sender() == &machine && letter.message().is::<Tick>()).count();
+  assert_eq!(ticks_from_the_machine, 0, "the machine sent a repeating timer Tick to the dead letters");
+}
+
+#[test]
+fn a_fixed_delay_named_timer_keeps_the_dead_letters_as_its_sender_after_rearming() {
+  assert_repeating_named_timer_keeps_dead_letters_sender(RepeatingMode::FixedDelay);
+}
+
+#[test]
+fn a_fixed_rate_named_timer_keeps_the_dead_letters_as_its_sender_after_rearming() {
+  assert_repeating_named_timer_keeps_dead_letters_sender(RepeatingMode::FixedRate);
+}
