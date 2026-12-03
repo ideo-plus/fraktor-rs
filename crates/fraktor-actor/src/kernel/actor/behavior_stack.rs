@@ -16,6 +16,8 @@
 
 //! The stack of behaviours an actor installs with `become`.
 
+#![cfg_attr(not(test), deny(clippy::expect_used))]
+
 use alloc::{boxed::Box, vec::Vec};
 
 use crate::kernel::{actor::ActorContext, message::Message};
@@ -96,12 +98,9 @@ impl BehaviorStack {
   /// `change`/`push`/`pop` it calls operate on the same list Pekko holds. An
   /// empty stack runs the initial `receive`.
   pub(crate) fn take_running(&mut self) -> Running {
-    match self.frames.last_mut() {
-      | Some(slot @ Some(_)) => {
-        let frame = slot.take().expect("the head slot held a frame");
-        Running::Frame { index: self.frames.len() - 1, frame }
-      },
-      | _ => Running::Receive,
+    match self.frames.last_mut().and_then(Option::take) {
+      | Some(frame) => Running::Frame { index: self.frames.len() - 1, frame },
+      | None => Running::Receive,
     }
   }
 
