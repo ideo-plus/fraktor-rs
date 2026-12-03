@@ -6758,9 +6758,9 @@ impl SharedTables {
   /// (Pekko's `handleFailure`).
   ///
   /// A failure of a child that is no longer in the table, under the same
-  /// identifier and generation, is dropped. The strategy is chosen and its
-  /// decider run under the catcher, the failure is published for the chosen
-  /// directive, and the directive is applied: a restart sends the child a
+  /// identifier and generation, is dropped. The decider runs under the
+  /// catcher. The chosen strategy controls whether the failure is logged.
+  /// The directive is applied: a restart sends the child a
   /// `Recreate`, a stop sends it a `Terminate`, a resume sends it a `Resume`
   /// with the failure's cause, and a decider panic fails the parent in this
   /// run using the retained failure envelope.
@@ -6792,7 +6792,9 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        self.log_supervision_failure(&failure, local);
+        if strategy.is_logging_enabled() {
+          self.log_supervision_failure(&failure, local);
+        }
         let cause = RestartCause::of(&failure);
         self.apply_directive(Some(&self_ref), None, &failure, local, &strategy, all_for_one, cause);
       },
@@ -6818,8 +6820,8 @@ impl SharedTables {
   /// of its own to run the decision in (a guardian, a function
   /// reference).
   ///
-  /// The directive is applied as a parent's run applies it, and the
-  /// failure is published only for a local `Resume`, `Restart`, or `Stop`.
+  /// Applies the directive as a parent's run does. When logging is enabled,
+  /// a local `Resume`, `Restart`, or `Stop` also publishes the failure.
   /// A guardian that selects `Escalate` takes no local action and passes
   /// the original failure to its supervisor. Under a function reference
   /// the created child is resumed with the cause of its
@@ -6879,7 +6881,9 @@ impl SharedTables {
           | Directive::Restart => LocalDirective::Restart,
           | Directive::Stop => LocalDirective::Stop,
         };
-        self.log_supervision_failure(&failure, local);
+        if strategy.is_logging_enabled() {
+          self.log_supervision_failure(&failure, local);
+        }
         let cause = RestartCause::of(&failure);
         self.apply_directive(parent.as_ref(), Some(cell), &failure, local, &strategy, all_for_one, cause);
       },
