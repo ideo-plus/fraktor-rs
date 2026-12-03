@@ -55,7 +55,7 @@ use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStream;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup};
+use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
 #[cfg(feature = "test-support")]
 use crate::kernel::scheduler::TickOutcome;
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
@@ -113,6 +113,17 @@ impl ActorSystem {
   /// The actors run under the panic catcher `boundary.failure_catcher()`
   /// returns, when it returns one, as [`with_setup`](Self::with_setup) wires
   /// it. The system holds an empty [`ActorSystemSetup`].
+  ///
+  /// The system creates the extensions libraries registered with
+  /// [`library_extension!`](crate::library_extension) before it returns,
+  /// as every constructor does.
+  ///
+  /// # Panics
+  ///
+  /// Panics, after terminating the half-started system, when a registered
+  /// extension fails to be created or the registrations cannot be read.
+  /// [`with_extensions`](Self::with_extensions) returns that failure
+  /// instead.
   pub fn new(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
     Self::with_setup(name, boundary, ActorSystemSetup::empty())
   }
@@ -125,7 +136,17 @@ impl ActorSystem {
   /// runs: a [`DispatchSettings`] in the setup is installed on the
   /// executor, whose spawn-time resolution then bounds the stash and
   /// mailbox capacities of the actors it names.
+  ///
+  /// # Panics
+  ///
+  /// Panics as [`new`](Self::new) does.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
+    Self::start(name, boundary, setup).with_library_extensions()
+  }
+
+  /// Starts the system without creating any extension. Every public
+  /// constructor creates the library extensions after this.
+  fn start(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);
     let scheduler_settings = setup
@@ -217,6 +238,16 @@ impl ActorSystem {
     system
   }
 
+  /// Creates the extensions libraries registered at link time, or
+  /// terminates the system and panics with the failure.
+  fn with_library_extensions(mut self) -> Self {
+    if let Err(error) = LibraryExtension::load_all_into(&mut self) {
+      self.terminate();
+      panic!("the library extensions failed to load: {error}");
+    }
+    self
+  }
+
   /// Creates a running actor system with `setup`, as
   /// [`with_setup`](Self::with_setup) does, that also reports a failing
   /// actor to `catcher`, as
@@ -227,9 +258,9 @@ impl ActorSystem {
     setup: ActorSystemSetup,
     catcher: Arc<dyn FailureCatcher>,
   ) -> Self {
-    let system = Self::with_setup(name, boundary, setup);
+    let system = Self::start(name, boundary, setup);
     Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
-    system
+    system.with_library_extensions()
   }
 
   /// Creates a running actor system that reports a failing actor to `catcher`.
@@ -241,9 +272,7 @@ impl ActorSystem {
   /// panic as Pekko does, while a boundary that supplies none lets a panic
   /// out. This entry replaces that starting catcher with `catcher`.
   pub fn with_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>, catcher: Arc<dyn FailureCatcher>) -> Self {
-    let system = Self::new(name, boundary);
-    Executor::lend(&system.executor, |executor| executor.set_failure_catcher(catcher));
-    system
+    Self::with_setup_and_failure_catcher(name, boundary, ActorSystemSetup::empty(), catcher)
   }
 
   /// Creates a running actor system with no failure catcher, even when
@@ -257,9 +286,9 @@ impl ActorSystem {
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
   pub fn without_failure_catcher(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
-    let system = Self::new(name, boundary);
+    let system = Self::start(name, boundary, ActorSystemSetup::empty());
     Executor::lend(&system.executor, |executor| executor.clear_failure_catcher());
-    system
+    system.with_library_extensions()
   }
 
   /// Creates a running actor system whose dead letter publications run
@@ -269,9 +298,9 @@ impl ActorSystem {
     boundary: Arc<dyn ShardBoundary>,
     trampoline: Arc<dyn DeadLetterTrampoline>,
   ) -> Self {
-    let system = Self::new(name, boundary);
+    let system = Self::start(name, boundary, ActorSystemSetup::empty());
     system.set_dead_letter_trampoline(trampoline);
-    system
+    system.with_library_extensions()
   }
 
   /// Installs the trampoline the system's dead letter publications run
@@ -423,16 +452,25 @@ impl ActorSystem {
   /// creates the extensions `startup` lists, the library column first.
   ///
   /// Mirrors a Pekko system whose configuration lists extensions in
-  /// `pekko.extensions` and `pekko.library-extensions`: a failure to
-  /// create any of them fails the system's creation, so the half-started
-  /// system is terminated and the failure is returned as `Err`.
+  /// `pekko.extensions` and `pekko.library-extensions`. The extensions
+  /// libraries registered with
+  /// [`library_extension!`](crate::library_extension) come before both
+  /// columns, as the `reference.conf` entries of the libraries are part
+  /// of `pekko.library-extensions`.
+  ///
+  /// # Errors
+  ///
+  /// A failure to create any of the extensions, or to read the link-time
+  /// registrations, fails the system's creation: the half-started system
+  /// is terminated and the failure is returned.
   pub fn with_extensions(
     name: &str,
     boundary: Arc<dyn ShardBoundary>,
     startup: ExtensionStartup,
   ) -> Result<Self, ExtensionError> {
-    let mut system = Self::new(name, boundary);
-    if let Err(error) = startup.run(&mut system) {
+    let mut system = Self::start(name, boundary, ActorSystemSetup::empty());
+    let created = LibraryExtension::load_all_into(&mut system).and_then(|()| startup.run(&mut system));
+    if let Err(error) = created {
       system.terminate();
       return Err(error);
     }

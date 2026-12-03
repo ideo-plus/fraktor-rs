@@ -3014,10 +3014,10 @@ nodes:
     module: actor-tests
     class: ExtensionSpec
     test_cases_approx: 8
-  status: red
+  status: green
   triage:
     kind: pending
-    reason: 移植5件は成功している。作らない区分の2件は、オーナーが 2026-11-26 に承認した（元帥の項目441の問い1）。ケース5は、オーナーがもう少し調査するとしたため判断待ちであり、承認済みとも除外とも記録しない（元帥の項目441の問い3）
+    reason: 移植6件は成功している。ケース5（自動の読み込み）とケース6（重複しても1回だけ作る）は、#277 で library_extension! によるリンク時の登録の形にした（docs/goals/issue-277-library-extensions.md）。作らない区分の2件は、オーナーが 2026-11-26 に承認した（元帥の項目441の問い1）
   needs:
     testkit: ['test-kit', 'event-filter']
     premise_flags: []
@@ -3026,8 +3026,8 @@ nodes:
     coverage: approx
   cases:
     total: 8
-    ported: 5
-    passing: 5
+    ported: 6
+    passing: 6
     excluded: []
     not_built:
     - name: log an error if an extension listed in pekko.extensions cannot be loaded
@@ -3043,7 +3043,8 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/extension_spec.rs
-  goal: G0issue193
+  goal: G0issue277
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FSMActorSpec.scala
   name: actor-tests:FSMActorSpec
   kind: test
