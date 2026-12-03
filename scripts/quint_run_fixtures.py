@@ -101,6 +101,14 @@ FIXTURES = {
             )
         ),
     ),
+    # currentOrderTest is the model's own record of the order before #323; the
+    # replay must reject it.
+    "mailbox_close_drain": Fixture(
+        spec="crates/fraktor-actor/specs/mailbox_close_drain.qnt",
+        out="crates/fraktor-actor/tests/mailbox_close_drain_traces.json",
+        runs=("sameDrainTest", "twoListsAndClosedSendTest", "nonFatalHookTest", "childWaitTest", "currentOrderTest"),
+        fields=("s",),
+    ),
 }
 
 
