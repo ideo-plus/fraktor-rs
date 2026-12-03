@@ -13,6 +13,9 @@ aislop の結果は `node scripts/aislop-check-bootstrap.mjs check` が決める
                                         （組み込み未完の状態を合格にしない）
   4. node が無い環境                    aislop は not_installed ではなく fail
                                         （実行物が無い状態を合格にしない）
+  5. ローカルの Rust ビルドの停止中      cargo も bootstrap も起動せず、all_pass=false、
+                                        rust_build_paused=true、gates 無し（issue #817）
+1〜4 では、停止の状態を動いていない側に固定する。
 cargo を使わないよう、対象クレートは決め打ちせず、`test`/`clippy`/`fmt` を
 走らせない配置（`cargo` を PATH から外す）で aislop ゲートだけを観測する。
 """
@@ -25,6 +28,7 @@ import tempfile
 from pathlib import Path
 
 VERIFY_GREEN = Path(__file__).resolve().parent / "verify_green.py"
+GUARD = Path(__file__).resolve().parents[2] / "scripts" / "local_rust_pause_guard.py"
 
 # 偽の bootstrap: 本物の bootstrap は正本の check-aislop.mjs を取り寄せて起動する。
 # ここでは bootstrap 自体も検証しない（正本の契約は、正本の check-aislop.test.mjs が確かめる）。
@@ -51,6 +55,8 @@ def make_workspace(root: Path, with_script: bool) -> None:
     write(root / "Cargo.toml", '[workspace]\nmembers = []\nresolver = "3"\n')
     (root / "ledger" / "tools").mkdir(parents=True, exist_ok=True)
     shutil.copy(VERIFY_GREEN, root / "ledger" / "tools" / "verify_green.py")
+    (root / "scripts").mkdir(exist_ok=True)
+    shutil.copy(GUARD, root / "scripts" / GUARD.name)
     if with_script:
         write(root / "scripts" / "aislop-check-bootstrap.mjs", FAKE_CHECK_AISLOP, 0o755)
 
@@ -58,8 +64,10 @@ def make_workspace(root: Path, with_script: bool) -> None:
 def run_verify(root: Path, crate: str, check_exit: int, hide: tuple[str, ...] = ("cargo",)) -> dict:
     response = root / "previous-response.txt"
     response.write_text(f"crate: {crate}\n", encoding="utf-8")
+    not_paused = root / "rust-build-pause.json"
+    write(not_paused, '{"active": false}')
     env = dict(os.environ, TAKT_PREVIOUS_RESPONSE_FILE=str(response),
-               FAKE_CHECK_AISLOP_EXIT=str(check_exit))
+               FAKE_CHECK_AISLOP_EXIT=str(check_exit), FRAKTOR_LOCAL_RUST_PAUSE_FILE=str(not_paused))
     # 隠す実行物だけを外した PATH を作る。実行物のあるディレクトリごと外すと、
     # 同じディレクトリにある別の実行物（例えば /usr/bin の cargo と node）まで
     # 消えてしまうため、残す実行物へのシンボリックリンクだけを置いた専用の
@@ -79,6 +87,30 @@ def run_verify(root: Path, crate: str, check_exit: int, hide: tuple[str, ...] = 
     return json.loads(proc.stdout)
 
 
+def run_paused(root: Path) -> tuple[dict, Path, Path]:
+    """停止中に verify_green.py を走らせる。cargo と bootstrap は、起動されたら記録するスタブにする。"""
+    make_workspace(root, with_script=False)
+    started = root / "started.log"
+    write(root / "scripts" / "aislop-check-bootstrap.mjs",
+          'import { appendFileSync } from "node:fs";\n'
+          f'appendFileSync({json.dumps(str(started))}, "bootstrap\\n");\n')
+    bindir = root / "test-bin"
+    write(bindir / "cargo", f'#!/bin/sh\necho "cargo $*" >> "{started}"\n', 0o755)
+    node = shutil.which("node")
+    if node:
+        (bindir / "node").symlink_to(node)
+    pause = root / "rust-build-pause.json"
+    write(pause, '{"active": true}')
+    response = root / "previous-response.txt"
+    write(response, "crate: stub-clean\n")
+    env = dict(os.environ, TAKT_PREVIOUS_RESPONSE_FILE=str(response), PATH=str(bindir),
+               FRAKTOR_LOCAL_RUST_PAUSE_FILE=str(pause))
+    proc = subprocess.run([sys.executable, str(root / "ledger" / "tools" / "verify_green.py")],
+                          cwd=root, env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout), pause, started
+
+
 def gate_results(result: dict) -> dict:
     return {name: gate["result"] for name, gate in result["gates"].items()}
 
@@ -92,6 +124,8 @@ def main() -> int:
         ok = run_verify(passing, "stub-clean", check_exit=0)
         results = gate_results(ok)
         assert results["aislop"] == "pass", ok
+        # workflow の when() は無い鍵を読むと失敗するので、ゲートまで進んだ出力も鍵を持つ。
+        assert ok["rust_build_paused"] is False, ok
         print("1. check-aislop passes:", results)
 
         failing = temporary / "failing"
@@ -119,6 +153,14 @@ def main() -> int:
         assert results["aislop"] != "not_installed", without_node
         assert "node" in without_node["gates"]["aislop"]["detail"], without_node["gates"]["aislop"]
         print("4. no node:", results)
+
+        paused, pause, started = run_paused(temporary / "paused")
+        assert paused["all_pass"] is False, paused
+        assert paused["rust_build_paused"] is True, paused
+        assert "gates" not in paused, paused
+        assert str(pause) in paused["detail"], paused
+        assert not started.exists(), started.read_text(encoding="utf-8")
+        print("5. paused:", paused["detail"])
     print("ok")
     return 0
 

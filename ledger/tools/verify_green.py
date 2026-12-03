@@ -24,6 +24,12 @@ workflow が渡す `.takt/port-test-response.txt` が今回のノードの応答
 `crate`／`response`／previous_response／ledger のいずれかで載る。応答由来か
 台帳由来かを出力から判別できるようにするためである。
 
+ローカルの Rust ビルドの停止中（scripts/local_rust_pause_guard.py の判定）は、
+最初の cargo の前で止め、all_pass=false、rust_build_paused=true と理由を出す。
+ゲートはどれも実行せず、gates も出さない（issue #817）。ゲートまで進んだ出力と、
+完了判定で止まった出力は rust_build_paused=false を持つ。workflow の when() は
+無い鍵を読むと失敗するためである。
+
 機械ゲートをすべて実行して結果を JSON で出す。
 終了コードは常に 0 で、合否は JSON の all_pass が持つ。
 
@@ -49,6 +55,9 @@ from pathlib import Path
 
 SYN_CHECK_MANIFEST = Path(__file__).resolve().parents[2] / "tools" / "syn-check" / "Cargo.toml"
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from local_rust_pause_guard import pause_reason  # noqa: E402
 
 
 def crate_from_response(path: str, notes: list[str]) -> str | None:
@@ -392,6 +401,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"all_pass": False,
                           "detail": "cannot determine target crate: " + notes}))
         return 0
+    paused = pause_reason(os.environ)
+    if paused is not None:
+        print(json.dumps({"all_pass": False, "rust_build_paused": True, "ledger_rejected": False,
+                          "crate": crate, "crate_source": crate_source, "detail": paused},
+                         ensure_ascii=False))
+        return 0
 
     ledger_rejected, static_detail, targets, _completion_ids, single = _static_targets(
         argv, crate, crate_source)
@@ -414,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
         kind, payload = _completion_for_single(crate, target)
         if kind != "ok":
             print(json.dumps({"all_pass": False, "ledger_rejected": kind == "rejected",
+                              "rust_build_paused": False,
                               "crate": crate, "crate_source": crate_source, "detail": payload},
                              ensure_ascii=False))
             return 0
@@ -427,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     all_pass = evidence_ok and all(g["result"] in ("pass", "not_installed") for g in gates.values())
     result = {"all_pass": all_pass, "crate": crate, "crate_source": crate_source,
-              "ledger_rejected": False, "gates": gates}
+              "ledger_rejected": False, "rust_build_paused": False, "gates": gates}
     if completion is not None:
         result.update(completion)
     if not evidence_ok:

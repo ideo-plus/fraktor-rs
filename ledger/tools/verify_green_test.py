@@ -21,6 +21,7 @@ import tempfile
 from pathlib import Path
 
 VERIFY_GREEN = Path(__file__).resolve().parent / "verify_green.py"
+GUARD = Path(__file__).resolve().parents[2] / "scripts" / "local_rust_pause_guard.py"
 
 # aislop ゲートは `node scripts/aislop-check-bootstrap.mjs check` の終了コードで合否を決める。
 # このテストは syn_checker の挙動を見るものなので、aislop は常に通す偽の
@@ -152,6 +153,7 @@ def main() -> int:
         lonely.parent.mkdir(parents=True)
         shutil.copy(VERIFY_GREEN, lonely)
         write(lonely.parents[2] / "scripts" / "aislop-check-bootstrap.mjs", PASSING_CHECK_AISLOP)
+        shutil.copy(GUARD, lonely.parents[2] / "scripts" / GUARD.name)
         absent = run_verify(lonely, workspace, "stub-dirty")
         assert gate_results(absent)["syn_checker"] == "not_installed", absent
         assert absent["all_pass"] is True, absent
