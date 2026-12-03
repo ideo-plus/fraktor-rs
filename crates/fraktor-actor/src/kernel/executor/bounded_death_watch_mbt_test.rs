@@ -1,6 +1,5 @@
-use std::sync::Mutex;
-
 use serde::Deserialize;
+use spin::Mutex;
 
 use super::{
   death_watch_delivery_order::{queue_watch_for_direct_receive, ObservedBoundary, RecordsMessages},
@@ -113,7 +112,7 @@ impl Replay {
         "{trace} {input}: queued notices"
       );
       let expected: Vec<_> = step.received.iter().map(String::as_str).collect();
-      assert_eq!(*self.received.lock().unwrap(), expected, "{trace} {input}: received messages");
+      assert_eq!(*self.received.lock(), expected, "{trace} {input}: received messages");
     });
   }
 }

@@ -705,12 +705,12 @@ mod death_watch_delivery_order {
   }
 
   #[cfg(feature = "test-support")]
-  pub(super) struct RecordsMessages(pub(super) Arc<Mutex<Vec<&'static str>>>);
+  pub(super) struct RecordsMessages(pub(super) Arc<spin::Mutex<Vec<&'static str>>>);
 
   #[cfg(feature = "test-support")]
   impl Actor for RecordsMessages {
     fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
-      self.0.lock().unwrap().push(*message.downcast_ref::<&'static str>().unwrap());
+      self.0.lock().push(*message.downcast_ref::<&'static str>().unwrap());
     }
   }
 
@@ -740,7 +740,7 @@ mod death_watch_delivery_order {
   fn a_calling_thread_notice_can_run_on_the_schedule_signal() {
     let boundary = Arc::new(ObservedBoundary::new());
     let mut system = ActorSystem::with_failure_catcher("DeathWatchWake", boundary.clone(), Arc::new(UnwindCatcher));
-    let received = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::new(spin::Mutex::new(Vec::new()));
     let log = Arc::clone(&received);
     let watcher = system.actor_of(Props::new(move || RecordsMessages(Arc::clone(&log))));
     let watchee = system.actor_of(Props::new(|| Guardian));
@@ -757,7 +757,7 @@ mod death_watch_delivery_order {
       weak.receive_directly(&watcher, Message::new("direct"), system.dead_letters()),
       RunOutcome::Completed
     ));
-    assert_eq!(*received.lock().unwrap(), ["direct", "notice"]);
+    assert_eq!(*received.lock(), ["direct", "notice"]);
     assert!(!weak.run_one());
   }
 }
