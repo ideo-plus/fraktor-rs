@@ -959,6 +959,81 @@ fn poison_pill_user_receive_clears_resumed_failure_sender() {
 }
 
 #[test]
+fn kill_user_receive_keeps_its_sender_for_termination_hooks() {
+  use fraktor_actor::kernel::actor::Kill;
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let dead_letters = system.dead_letters();
+
+  user.tell(Kill, dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: dead_letters, child: a, siblings: Vec::new() }]
+  );
+}
+
+#[test]
+fn failed_identify_user_receive_keeps_its_sender_for_termination_hooks() {
+  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let replied = Arc::new(AtomicBool::new(false));
+  let observed = Arc::clone(&replied);
+  let probe = system.function_ref("panicking-identify-probe", move |_, message| {
+    observed.store(message.is::<ActorIdentity>(), Ordering::SeqCst);
+    panic!("Identify reply failed");
+  });
+  system.run_until_idle();
+
+  user.tell(Identify::new(1_u64), probe.clone());
+  system.run_until_idle();
+  assert!(replied.load(Ordering::SeqCst));
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: probe, child: a, siblings: Vec::new() }]
+  );
+}
+
+#[cfg(all(feature = "std", feature = "test-support"))]
+#[test]
+fn failed_identify_user_receive_keeps_a_newer_failure_recorded_in_the_reply() {
+  use fraktor_actor::kernel::actor::test_support::ActorHandle;
+  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+  use fraktor_actor::kernel::supervision::RunOutcome;
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let failed_child = Arc::new(Mutex::new(None));
+  let observed = Arc::clone(&failed_child);
+  let weak = system.downgrade();
+  let dead_letters = system.dead_letters();
+  let probe = system.function_ref("fail-during-identify-reply", move |_, message| {
+    assert!(message.is::<ActorIdentity>());
+    let b = weak
+      .try_spawn_test_actor(None, Props::new(|| FailingStartWorker), Some("b"), ActorHandle::new())
+      .expect("B is scheduled for creation");
+    let outcome = weak.receive_directly(&b, Message::new("init"), dead_letters.clone());
+    assert!(matches!(outcome, RunOutcome::Failed { .. }));
+    *observed.lock().unwrap() = Some(b);
+    panic!("Identify reply failed after B failed to start");
+  });
+  system.run_until_idle();
+
+  user.tell(Identify::new(1_u64), probe);
+  system.run_until_idle();
+  let b = failed_child.lock().unwrap().take().expect("B failed during the reply");
+  assert!(system.is_actor_terminated(&a));
+  let recorded = calls.lock().unwrap();
+  let a_hook = recorded.iter().find(|call| call.child == a).expect("A's termination hook ran");
+  assert_eq!(a_hook.sender, b);
+}
+
+#[test]
 fn resumed_failure_sender_stays_without_a_user_receive() {
   let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
   let (mut system, user, a) = resumed_failure_system(&calls);
