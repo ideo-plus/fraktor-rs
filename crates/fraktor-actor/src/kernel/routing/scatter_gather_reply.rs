@@ -14,26 +14,76 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use alloc::{boxed::Box, format, string::String};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::time::Duration;
 
-use portable_atomic::{AtomicBool, Ordering};
-
-use crate::kernel::actor::{DeadLetter, IllegalStateException, Status, SuppressedDeadLetter};
+use crate::kernel::actor::{DeadLetter, IllegalStateException, Status, SuppressedDeadLetter, Terminated};
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{next_actor_id, ActorRef};
+use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
+use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{ShardBoundary, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::routing::{AskTimeoutException, ScatterGatherRequest};
-use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak};
+
+type ReplyWatchers = Vec<(ActorRef, ActorRef)>;
+
+/// Owned by the deadline until reply, expiry, or close. The addresses held
+/// by the watch registrations only refer back to this state weakly.
+struct PendingReply {
+  request: Arc<ScatterGatherRequest>,
+  watchers: LockCell<Option<ReplyWatchers>>,
+}
+
+impl PendingReply {
+  fn new(request: Arc<ScatterGatherRequest>) -> Self {
+    Self { request, watchers: LockCell::new(SpinLockFactory.new_lock(), Some(Vec::new())) }
+  }
+
+  fn take_watchers(&self) -> Option<ReplyWatchers> {
+    self.watchers.with(Option::take)
+  }
+
+  fn add_watcher(&self, watchee: &ActorRef, watcher: &ActorRef) -> bool {
+    self.watchers.with(|pending| {
+      let Some(watchers) = pending else {
+        return false;
+      };
+      if !watchers.iter().any(|(_, registered)| registered == watcher) {
+        watchers.push((watchee.clone(), watcher.clone()));
+      }
+      true
+    })
+  }
+
+  fn remove_watcher(&self, watcher: &ActorRef) {
+    let removed = self.watchers.with(|pending| {
+      let watchers = pending.as_mut()?;
+      let index = watchers.iter().position(|(_, registered)| registered == watcher)?;
+      Some(watchers.remove(index))
+    });
+    drop(removed);
+  }
+
+  fn expire(&self, within: Duration, target: &str, message_type: &'static str) {
+    if let Some(watchers) = self.take_watchers() {
+      let millis = within.as_millis();
+      let cause = AskTimeoutException::new(format!(
+        "Ask timed out on [{target}] after [{millis} ms]. Message of type [{message_type}]. \
+         A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
+      ));
+      self.request.complete(Message::new(Status::failure(cause)));
+      notify_watchers(watchers);
+    }
+  }
+}
 
 /// A routee's temporary reply address. Its ask completes independently of
 /// other routees' asks, even when the shared request already has a winner.
 pub(crate) struct ScatterGatherReply {
-  completed: Arc<AtomicBool>,
-  request: Weak<ScatterGatherRequest>,
+  pending: Weak<PendingReply>,
   system: Weak<SharedTables>,
-  deadline: (Duration, u64),
+  timeout_key: u64,
   dead_letters: ActorRef,
 }
 
@@ -45,22 +95,12 @@ impl ScatterGatherReply {
     target: String,
     message_type: &'static str,
   ) -> Option<ActorRef> {
-    let completed = Arc::new(AtomicBool::new(false));
+    let pending = Arc::new(PendingReply::new(request.clone()));
     let expire = {
-      let request = request.clone();
-      let completed = completed.clone();
-      Box::new(move || {
-        if !completed.swap(true, Ordering::AcqRel) {
-          let millis = within.as_millis();
-          let cause = AskTimeoutException::new(format!(
-            "Ask timed out on [{target}] after [{millis} ms]. Message of type [{message_type}]. \
-             A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
-          ));
-          request.complete(Message::new(Status::failure(cause)));
-        }
-      })
+      let pending = pending.clone();
+      Box::new(move || pending.expire(within, &target, message_type))
     };
-    let Some(deadline) = system.arm_scatter_gather_timeout(within, expire) else {
+    let Some(timeout_key) = system.arm_scatter_gather_timeout(within, expire) else {
       let cause = IllegalStateException::new(String::from("Scatter-gather requires a running system with a clock"));
       request.complete(Message::new(Status::failure(cause)));
       return None;
@@ -69,37 +109,64 @@ impl ScatterGatherReply {
     let id = next_actor_id();
     let path =
       ActorPath::from_root(dead_letters.path().root().clone()).with_child("temp").with_child(&format!("ask-${id}"));
-    let boundary: Box<dyn ShardBoundary> = Box::new(Self {
-      completed,
-      request: Arc::downgrade(request),
-      system: Arc::downgrade(system),
-      deadline,
-      dead_letters,
-    });
-    Some(ActorRef::new(id, 0, Arc::new(path), Arc::from(boundary)))
+    let pending = Arc::downgrade(&pending);
+    let boundary: Box<dyn ShardBoundary> =
+      Box::new(Self { pending: pending.clone(), system: Arc::downgrade(system), timeout_key, dead_letters });
+    let route: Box<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
+      Box::new(move |message, recipient| Self::route_system_message(&pending, message, recipient));
+    let route: SystemRoute = Arc::from(route);
+    Some(ActorRef::new(id, 0, Arc::new(path), Arc::from(boundary)).with_system_route(route))
+  }
+
+  fn route_system_message(pending: &Weak<PendingReply>, message: SystemMessage, recipient: ActorRef) {
+    match message {
+      | SystemMessage::Watch { watchee, watcher } if watchee == recipient && watcher != recipient => {
+        if !pending.upgrade().is_some_and(|pending| pending.add_watcher(&watchee, &watcher)) {
+          watchee.notify_temporary_reply_termination(&watcher);
+        }
+      },
+      | SystemMessage::Unwatch { watchee, watcher } if watchee == recipient && watcher != recipient => {
+        if let Some(pending) = pending.upgrade() {
+          pending.remove_watcher(&watcher);
+        }
+      },
+      | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
+        recipient
+          .send_message(Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)), actor);
+      },
+      | SystemMessage::Terminate => {
+        if let Some(boundary) = recipient.boundary() {
+          boundary.close();
+        }
+      },
+      | _ => {},
+    }
+  }
+
+  fn finish(&self) -> Option<(Arc<PendingReply>, ReplyWatchers)> {
+    let pending = self.pending.upgrade()?;
+    let watchers = pending.take_watchers()?;
+    if let Some(system) = self.system.upgrade() {
+      system.cancel_scatter_gather_timeout(self.timeout_key);
+    }
+    Some((pending, watchers))
   }
 }
 
 impl ShardBoundary for ScatterGatherReply {
   fn post(&self, envelope: Envelope) {
     let (recipient, message, sender) = envelope.into_parts();
-    // The timer may own the last strong reference to the request.
-    let request = self.request.upgrade();
-    if self.completed.swap(true, Ordering::AcqRel) {
-      if message.is::<DeadLetter>() || message.is::<SuppressedDeadLetter>() {
-        return;
-      }
-      if let Some(recipient) = recipient {
-        self.dead_letters.tell(DeadLetter::from_message(message, sender, recipient), self.dead_letters.clone());
-      }
+    if let Some((pending, watchers)) = self.finish() {
+      let success = message.downcast_ref::<Status>().and_then(Status::value).cloned();
+      pending.request.complete(success.unwrap_or(message));
+      notify_watchers(watchers);
       return;
     }
-    if let Some(system) = self.system.upgrade() {
-      system.cancel_scatter_gather_timeout(self.deadline);
+    if message.is::<DeadLetter>() || message.is::<SuppressedDeadLetter>() {
+      return;
     }
-    if let Some(request) = request {
-      let success = message.downcast_ref::<Status>().and_then(Status::value).cloned();
-      request.complete(success.unwrap_or(message));
+    if let Some(recipient) = recipient {
+      self.dead_letters.tell(DeadLetter::from_message(message, sender, recipient), self.dead_letters.clone());
     }
   }
 
@@ -116,6 +183,14 @@ impl ShardBoundary for ScatterGatherReply {
   }
 
   fn close(&self) {
-    self.completed.store(true, Ordering::Release);
+    if let Some((_, watchers)) = self.finish() {
+      notify_watchers(watchers);
+    }
+  }
+}
+
+fn notify_watchers(watchers: ReplyWatchers) {
+  for (watchee, watcher) in watchers {
+    watchee.notify_temporary_reply_termination(&watcher);
   }
 }

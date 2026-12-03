@@ -385,6 +385,17 @@ impl ActorRef {
     }
   }
 
+  /// Reports that this temporary reply address has completed.
+  pub(crate) fn notify_temporary_reply_termination(&self, watcher: &Self) {
+    if !watcher.is_dead_letters() {
+      drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+        actor: self.clone(),
+        existence_confirmed: true,
+        address_terminated: false,
+      }));
+    }
+  }
+
   /// Returns the shard boundary this handle posts to, when it has no
   /// mailbox.
   pub(crate) fn boundary(&self) -> Option<&Arc<dyn ShardBoundary>> {

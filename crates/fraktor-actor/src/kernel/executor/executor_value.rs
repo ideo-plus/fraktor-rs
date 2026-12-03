@@ -906,6 +906,7 @@ struct ExecutorState {
   dead_letter_listener: Option<ActorRef>,
   hook_child_creation_refused: bool,
   clock: Option<Arc<dyn Clock>>,
+  clock_generation: u64,
   dispatch_settings: Option<DispatchSettings>,
   scheduler_tick_duration: Duration,
   debug_lifecycle: bool,
@@ -949,6 +950,7 @@ struct ExecutorState {
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   scatter_gather_timeouts: BTreeMap<(Duration, u64), Box<dyn FnOnce() + Send>>,
+  scatter_gather_timeout_deadlines: BTreeMap<u64, Duration>,
   timer_seq: u64,
   #[cfg(feature = "test-support")]
   next_fsm_state_extra: u64,
@@ -987,6 +989,21 @@ impl ExecutorState {
     .into_iter()
     .flatten()
     .min_by_key(|&(key, _)| key)
+  }
+
+  fn rebase_scatter_gather_timeouts(&mut self, previous_now: Duration, installed_now: Duration) {
+    for ((deadline, sequence), expire) in core::mem::take(&mut self.scatter_gather_timeouts) {
+      let remaining = deadline.saturating_sub(previous_now);
+      let deadline = installed_now.saturating_add(remaining);
+      self.scatter_gather_timeout_deadlines.insert(sequence, deadline);
+      self.scatter_gather_timeouts.insert((deadline, sequence), expire);
+    }
+  }
+
+  fn remove_scatter_gather_timeout(&mut self, key: (Duration, u64)) -> Option<Box<dyn FnOnce() + Send>> {
+    let expire = self.scatter_gather_timeouts.remove(&key)?;
+    self.scatter_gather_timeout_deadlines.remove(&key.1);
+    Some(expire)
   }
 
   fn replace_user_guardian_failure_sender(&mut self, sender: &ActorRef) -> Option<ActorRef> {
@@ -1271,6 +1288,7 @@ impl Executor {
       dead_letter_listener: None,
       hook_child_creation_refused: false,
       clock: None,
+      clock_generation: 0,
       dispatch_settings: None,
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       debug_lifecycle: false,
@@ -1312,6 +1330,7 @@ impl Executor {
       fsm_timer_index: BTreeMap::new(),
       fsm_state_extra_slots: BTreeMap::new(),
       scatter_gather_timeouts: BTreeMap::new(),
+      scatter_gather_timeout_deadlines: BTreeMap::new(),
       timer_seq: 0,
       #[cfg(feature = "test-support")]
       next_fsm_state_extra: 0,
@@ -2080,6 +2099,7 @@ impl SharedTables {
     self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
+      s.clock_generation = s.clock_generation.wrapping_add(1);
       let mut dropped = Vec::new();
       if let Some(previous_now) = previous_now {
         let keys: alloc::vec::Vec<ActorKey> = s.receive_timeout_indexed.keys().copied().collect();
@@ -2121,6 +2141,7 @@ impl SharedTables {
             },
           }
         }
+        s.rebase_scatter_gather_timeouts(previous_now, installed_now);
       }
       (old_clock, dropped)
     });
@@ -2144,7 +2165,11 @@ impl SharedTables {
   /// boundary when no clock is installed, or `None` when neither exists.
   fn now_opt(&self) -> Option<Duration> {
     let clock = self.inner.with(|s| s.clock.clone());
-    clock.as_ref().map(|clock| clock.monotonic()).or_else(|| self.boundary.monotonic_time())
+    self.clock_now(clock.as_deref())
+  }
+
+  fn clock_now(&self, clock: Option<&dyn Clock>) -> Option<Duration> {
+    clock.map(Clock::monotonic).or_else(|| self.boundary.monotonic_time())
   }
 
   /// Returns the time source a handler reads to record when it asked
@@ -2463,33 +2488,42 @@ impl SharedTables {
     drop(removed);
   }
 
-  /// Arms a one-shot deadline on the same clock as the actor timers.
-  pub(crate) fn arm_scatter_gather_timeout(
-    &self,
-    within: Duration,
-    expire: Box<dyn FnOnce() + Send>,
-  ) -> Option<(Duration, u64)> {
-    let deadline = self.now_opt()?.saturating_add(within);
-    let (key, dropped) = self.inner.with(|state| {
-      if self.routes_closed.load(Ordering::Acquire) {
-        return (None, Some(expire));
-      }
-      state.timer_seq += 1;
-      let key = (deadline, state.timer_seq);
-      (Some(key), state.scatter_gather_timeouts.insert(key, expire))
-    });
-    drop(dropped);
-    if key.is_some() {
+  /// Arms a one-shot deadline and returns its clock-independent cancellation key.
+  pub(crate) fn arm_scatter_gather_timeout(&self, within: Duration, expire: Box<dyn FnOnce() + Send>) -> Option<u64> {
+    let mut expire = Some(expire);
+    while !self.routes_closed.load(Ordering::Acquire) {
+      let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
+      let deadline = self.clock_now(clock.as_deref())?.saturating_add(within);
+      let armed = self.inner.with(|state| {
+        if state.clock_generation != generation || self.routes_closed.load(Ordering::Acquire) {
+          return None;
+        }
+        state.timer_seq += 1;
+        let sequence = state.timer_seq;
+        state.scatter_gather_timeout_deadlines.insert(sequence, deadline);
+        let dropped = state
+          .scatter_gather_timeouts
+          .insert((deadline, sequence), expire.take().expect("the callback has not been registered"));
+        Some((sequence, dropped))
+      });
+      let Some((sequence, dropped)) = armed else {
+        continue;
+      };
+      drop(dropped);
       if let Some(arrivals) = &self.arrivals {
         arrivals.notify();
       }
+      return Some(sequence);
     }
-    key
+    None
   }
 
   /// Cancels a deadline whose routee has replied, dropping its captures outside the lock.
-  pub(crate) fn cancel_scatter_gather_timeout(&self, key: (Duration, u64)) {
-    let removed = self.inner.with(|state| state.scatter_gather_timeouts.remove(&key));
+  pub(crate) fn cancel_scatter_gather_timeout(&self, sequence: u64) {
+    let removed = self.inner.with(|state| {
+      let deadline = *state.scatter_gather_timeout_deadlines.get(&sequence)?;
+      state.remove_scatter_gather_timeout((deadline, sequence))
+    });
     drop(removed);
   }
 
@@ -2518,7 +2552,7 @@ impl SharedTables {
           self.fire_one_fsm_timer(now);
         },
         | ExecutorTimer::ScatterGather => {
-          let expire = self.inner.with(|state| state.scatter_gather_timeouts.remove(&key));
+          let expire = self.inner.with(|state| state.remove_scatter_gather_timeout(key));
           if let Some(expire) = expire {
             expire();
           }
@@ -6487,7 +6521,10 @@ impl SharedTables {
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
-    let timeouts = self.inner.with(|state| core::mem::take(&mut state.scatter_gather_timeouts));
+    let timeouts = self.inner.with(|state| {
+      state.scatter_gather_timeout_deadlines.clear();
+      core::mem::take(&mut state.scatter_gather_timeouts)
+    });
     drop(timeouts);
     self.close_user_guardian_watch();
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
