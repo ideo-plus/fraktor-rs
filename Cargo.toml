@@ -1,3 +1,8 @@
 [workspace]
 members = ["crates/fraktor-actor", "crates/fraktor-testkit"]
 resolver = "2"
+
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
