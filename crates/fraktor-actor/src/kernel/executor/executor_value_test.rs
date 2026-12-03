@@ -29,6 +29,7 @@ mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
 mod scatter_gather_reply_mbt_test;
+mod unsubscriber_delivery_order_mbt_test;
 mod user_guardian_watch_test;
 
 impl crate::kernel::executor::CellLocalState {
@@ -1997,10 +1998,12 @@ mod stage3 {
     assert!(system.run_one(), "the failing message");
     other.tell("x", other.clone());
 
-    // The failing actor's Resume waits first; its run hands no message on.
+    // The guardian's turn handles only the failure, so this call still
+    // reaches the other actor's normal message.
     assert!(system.run_one(), "run_one stopped at a run of system messages only");
-    assert_eq!(entries(&log), ["boom", "restarted", "other:x"]);
+    assert_eq!(entries(&log), ["boom", "other:x"]);
     assert!(!system.run_one());
+    assert_eq!(entries(&log), ["boom", "other:x", "restarted"]);
   }
 
   // ----- the work a run leaves (design of #234, section 11.11.2)
@@ -2294,7 +2297,7 @@ mod stage3 {
     // finds the mailbox scheduled): that run handles it before the message,
     // and the message goes to dead letters as the mailbox closes.
     let run = Executor::lend(system.executor_for_test(), |executor| executor.manual.pop());
-    let Some(ManualTask::Run(run)) = run else { panic!("the run of the actor no longer waits") };
+    let Some((ManualTask::Run(run), None)) = run else { panic!("the run of the actor no longer waits") };
     let waiting = Executor::lend(system.executor_for_test(), |executor| !executor.manual.is_empty());
     assert!(!waiting, "the stop left a second run");
     Executor::lend(system.executor_for_test(), |executor| executor.run_mailbox(run, None));
@@ -2965,20 +2968,17 @@ mod stage4a {
 
     child.tell("boom", child.clone());
     system.run_until_idle();
-    let after_first = system
-      .executor_for_test()
-      .executor()
-      .with_cell_mut(&child, |cell| cell.restart_history().count())
-      .expect("the top-level actor is still alive after its first restart");
+    let executor = system.executor_for_test().executor();
+    let after_first = executor.inner.with(|state| state.entry(&child).unwrap().restart_history.count());
     assert_eq!(after_first, 1);
 
     child.tell("boom", child.clone());
     assert!(system.run_one(), "the top-level actor ran its second failing message");
-    let after_refusal = system
-      .executor_for_test()
-      .executor()
-      .with_cell_mut(&child, |cell| cell.restart_history().count())
-      .expect("the top-level cell stays registered while waiting for its grandchild to stop");
+    let executor = system.executor_for_test().executor();
+    let decision = executor.manual.pop().expect("the top-level failure awaits /user");
+    assert!(matches!(decision.0, super::ManualTask::UserGuardianFailure { .. }));
+    executor.run_task(decision, None);
+    let after_refusal = executor.inner.with(|state| state.entry(&child).unwrap().restart_history.count());
     system.run_until_idle();
     assert!(system.is_actor_terminated(&child));
     assert_eq!(after_refusal, 2);
@@ -4378,7 +4378,7 @@ mod stage4a {
       let Some(task) = executor.manual.pop() else {
         break;
       };
-      let is_parent_turn = matches!(&task, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
+      let is_parent_turn = matches!(&task.0, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
       if is_parent_turn {
         SYSTEM_SENDS.set(Some(Vec::new()));
       }
@@ -4545,7 +4545,7 @@ mod stage4a {
       let Some(task) = executor.manual.pop() else {
         break;
       };
-      let is_parent_turn = matches!(&task, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
+      let is_parent_turn = matches!(&task.0, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
       if is_parent_turn {
         SYSTEM_SENDS.set(Some(Vec::new()));
       }
@@ -5590,7 +5590,7 @@ mod stage4a {
       let completion = (0..24)
         .find_map(|_| {
           let task = executor.manual.pop().expect("the last-child notification has not been processed");
-          let runs_x = matches!(&task, super::ManualTask::Run(run) if run.is_for(&mailbox));
+          let runs_x = matches!(&task.0, super::ManualTask::Run(run) if run.is_for(&mailbox));
           if runs_x && !executor.has_entry(&g) {
             Some(task)
           } else {
@@ -5637,7 +5637,7 @@ mod stage4a {
       let supervisor_run = (0..24)
         .find_map(|_| {
           let task = executor.manual.pop().expect("the parent has not handled Failed");
-          if matches!(&task, super::ManualTask::Run(run) if run.is_for(&parent_mailbox)) {
+          if matches!(&task.0, super::ManualTask::Run(run) if run.is_for(&parent_mailbox)) {
             Some(task)
           } else {
             executor.run_task(task, None);
@@ -5832,12 +5832,13 @@ mod stage4a {
   #[test]
   fn a_stopping_parents_resume_reaches_its_failed_start_behind_the_suspend() {
     let (executor, log, _p, c1) = stopping_parent_of_a_failed_start_on_an_executor("Stage4a348R3Queue");
-    // The failed start of `c1`, then the one run of `p`.
-    for _ in 0..2 {
-      let task = executor.manual.pop().expect("the runs of `c1` and `p`");
+    // The failed start of `c1`, the failing run of `p`, the guardian decision,
+    // and the resulting Recreate in `p`'s mailbox.
+    for _ in 0..4 {
+      let task = executor.manual.pop().expect("the child, parent and guardian turns");
       executor.run_task(task, None);
     }
-    assert_eq!(entries(&log), ["c1:pre_start 1"], "the second run was not `p`'s");
+    assert_eq!(entries(&log), ["c1:pre_start 1"], "no further hook has run");
 
     let queued: Vec<&str> = executor
       .mailbox_of(&c1)
@@ -6420,17 +6421,17 @@ mod closed_mailbox_system_messages {
 
     executor.stop(&parent);
     assert!(Mailbox::system_send(&mailbox, SystemMessage::Suspend).is_ok());
-    let Some(ManualTask::Run(parent_run)) = executor.manual.pop() else { panic!("parent stop is scheduled") };
+    let Some((ManualTask::Run(parent_run), None)) = executor.manual.pop() else { panic!("parent stop is scheduled") };
     assert!(parent_run.is_for(&mailbox));
-    executor.run_task(ManualTask::Run(parent_run), None);
+    executor.run_task((ManualTask::Run(parent_run), None), None);
     assert!(!mailbox.is_closed());
     assert_eq!(mailbox.suspend_count(), 2, "the system message after Terminate was invoked");
     assert!(executor.is_terminating(&parent));
     assert!(stop_steps(&reports, Some(&parent)).is_empty());
 
-    let Some(ManualTask::Run(child_run)) = executor.manual.pop() else { panic!("child stop is scheduled") };
+    let Some((ManualTask::Run(child_run), None)) = executor.manual.pop() else { panic!("child stop is scheduled") };
     assert!(child_run.is_for(&child_mailbox));
-    executor.run_task(ManualTask::Run(child_run), None);
+    executor.run_task((ManualTask::Run(child_run), None), None);
     assert!(child_mailbox.is_closed());
     assert!(!mailbox.is_closed());
     assert!(mailbox.has_system_messages(), "the last child's notification is queued");
@@ -7902,7 +7903,7 @@ mod issue_444_stop_closed_child {
 
       let mut deferred_q = None;
       while let Some(task) = executor.manual.pop() {
-        if matches!(&task, ManualTask::Run(run) if run.is_for(&q_mailbox)) {
+        if matches!(&task.0, ManualTask::Run(run) if run.is_for(&q_mailbox)) {
           assert!(deferred_q.is_none(), "q should only be scheduled once while deferred");
           deferred_q = Some(task);
         } else {

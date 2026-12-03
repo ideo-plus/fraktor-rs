@@ -398,7 +398,7 @@ fn m1_normal_stop_after_supervision_stop_does_not_leak_previous_failed_sender() 
 
 #[cfg(all(feature = "std", feature = "test-support"))]
 #[test]
-fn unhandled_user_completion_preserves_failure_recorded_in_callback() {
+fn failure_in_an_unhandled_callback_is_decided_after_the_guardians_receive() {
   use fraktor_actor::kernel::actor::test_support::ActorHandle;
   use fraktor_actor::kernel::actor::UnhandledMessage;
   use fraktor_actor::kernel::event::EventClass;
@@ -447,7 +447,7 @@ fn unhandled_user_completion_preserves_failure_recorded_in_callback() {
       .expect("B is scheduled for creation");
     let outcome = weak.receive_directly(&b, Message::new("init"), sender.clone());
     assert!(matches!(outcome, RunOutcome::Failed { .. }));
-    assert_eq!(decided.lock().unwrap().last(), Some(&(b.clone(), FailureKind::Initialization)));
+    assert_eq!(decided.lock().unwrap().len(), 1, "B's failure waits for /user's next turn");
     assert!(observed.lock().unwrap().replace(b).is_none(), "the callback runs once");
   });
   assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<UnhandledMessage>()).unwrap());
@@ -456,18 +456,19 @@ fn unhandled_user_completion_preserves_failure_recorded_in_callback() {
   user.tell("start-b-in-callback", dead_letters);
   assert!(system.run_one(), "/user receives the ordinary message");
   let b = created_in_callback.lock().unwrap().take().expect("B failed before the callback returned");
+  assert_eq!(decisions.lock().unwrap().as_slice(), &[(a.clone(), FailureKind::MessageHandling)]);
+  assert!(calls.lock().unwrap().is_empty(), "B's termination is still queued");
+
+  system.run_until_idle();
   assert_eq!(
     decisions.lock().unwrap().as_slice(),
     &[(a.clone(), FailureKind::MessageHandling), (b.clone(), FailureKind::Initialization)]
   );
-  assert!(calls.lock().unwrap().is_empty(), "B's termination is still queued");
-
-  system.run_until_idle();
   assert!(system.is_actor_terminated(&b));
   assert_eq!(
     calls.lock().unwrap().as_slice(),
     &[HookCall { self_ref: user, sender: b.clone(), child: b, siblings: vec![a] }],
-    "the outer receive must leave the newer failure sender for B's hook"
+    "B's hook sees the sender recorded by the next guardian turn"
   );
 }
 
@@ -853,8 +854,11 @@ fn assert_overlapping_stop_senders(public_stop: bool) {
 
   a.tell("die", dead_letters.clone());
   assert!(system.run_one(), "A handles the failing message");
+  assert!(decisions.lock().unwrap().is_empty());
+  b.tell("ping", dead_letters.clone());
+  assert!(system.run_one(), "the guardian decides before B receives the ping");
   assert_eq!(decisions.lock().unwrap().as_slice(), std::slice::from_ref(&a));
-  assert!(!system.is_actor_terminated(&a), "A waits for its own child");
+  assert!(!system.is_actor_terminated(&a), "A's branch is still present");
   assert!(calls.lock().unwrap().is_empty());
 
   let expected_sender = if public_stop {
@@ -1051,7 +1055,7 @@ fn failed_identify_user_receive_keeps_its_sender_for_termination_hooks() {
 
 #[cfg(all(feature = "std", feature = "test-support"))]
 #[test]
-fn failed_identify_user_receive_keeps_a_newer_failure_recorded_in_the_reply() {
+fn failed_identify_keeps_its_sender_when_the_child_failure_is_still_queued() {
   use fraktor_actor::kernel::actor::test_support::ActorHandle;
   use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
   use fraktor_actor::kernel::supervision::RunOutcome;
@@ -1074,13 +1078,14 @@ fn failed_identify_user_receive_keeps_a_newer_failure_recorded_in_the_reply() {
   });
   system.run_until_idle();
 
-  user.tell(Identify::new(1_u64), probe);
+  user.tell(Identify::new(1_u64), probe.clone());
   system.run_until_idle();
   let b = failed_child.lock().unwrap().take().expect("B failed during the reply");
   assert!(system.is_actor_terminated(&a));
+  assert!(system.is_actor_terminated(&b));
   let recorded = calls.lock().unwrap();
   let a_hook = recorded.iter().find(|call| call.child == a).expect("A's termination hook ran");
-  assert_eq!(a_hook.sender, b);
+  assert_eq!(a_hook.sender, probe);
 }
 
 #[test]
