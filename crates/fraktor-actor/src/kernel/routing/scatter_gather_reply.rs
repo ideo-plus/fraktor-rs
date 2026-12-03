@@ -17,7 +17,9 @@
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::time::Duration;
 
-use crate::kernel::actor::{DeadLetter, IllegalStateException, Status, SuppressedDeadLetter, Terminated};
+use crate::kernel::actor::{
+  ActorKilledException, DeadLetter, IllegalStateException, Status, SuppressedDeadLetter, Terminated,
+};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
@@ -76,12 +78,20 @@ impl PendingReply {
     }
   }
 
-  /// Ends the reply address without an answer and tells its watchers, as
-  /// Pekko's `PromiseActorRef.stop` does when its system stops first.
+  /// Ends the reply address when its system stops first.
   fn close(&self) {
     if let Some(watchers) = self.take_watchers() {
-      self.notify_watchers(watchers);
+      self.stop(watchers);
     }
+  }
+
+  /// Fails the ask with `ActorKilledException("Stopped")` and tells the
+  /// watchers, as Pekko's `PromiseActorRef.stop` completes its promise with
+  /// `ActorStopResult` and notifies its watchers (`pattern/AskSupport.scala`
+  /// L654-678).
+  fn stop(&self, watchers: ReplyWatchers) {
+    let cause = ActorKilledException::new("Stopped");
+    self.complete(Message::new(Status::failure(cause)), watchers);
   }
 
   fn complete(&self, message: Message, watchers: ReplyWatchers) {
@@ -217,7 +227,7 @@ impl ShardBoundary for ScatterGatherReply {
 
   fn close(&self) {
     if let Some((pending, watchers)) = self.finish() {
-      pending.notify_watchers(watchers);
+      pending.stop(watchers);
     }
   }
 }
