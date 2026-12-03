@@ -51,7 +51,7 @@ jobs:
     if: ${{ github.event.changes.base }}
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/ci-probe-stub.yml
 
   report:
     name: Report Fraktor CI Gate

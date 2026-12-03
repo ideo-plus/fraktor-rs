@@ -1,0 +1,80 @@
+name: CI probe stub (#785, do not merge)
+
+on:
+  workflow_call:
+    outputs:
+      check-result:
+        description: Outcome of the last required CI step
+        value: ${{ jobs.check.outputs.last-step-result }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # About 3x the slowest recent successful run. This bounds the job's run time
+    # instead of the 6-hour default; a test that runs out of memory before then
+    # is still killed with exit code 137 (#221).
+    timeout-minutes: 18
+    outputs:
+      last-step-result: ${{ steps.syn_checker.outcome }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify PR test merge parents
+        if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash scripts/verify_pr_test_merge.sh "$GITHUB_SHA" "$GITHUB_BASE_REF" "$BASE_SHA" "$HEAD_SHA"
+          bash scripts/verify_pr_test_merge_test.sh
+      # The base must be on the first-parent chain of the merge group head,
+      # not only its direct parent, so that an entry built on earlier queue
+      # entries, or a group of several rebased commits, also passes.
+      - name: Verify merge group parents
+        if: ${{ github.event_name == 'merge_group' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          checkout_sha=$(git rev-parse --verify HEAD)
+          printf 'Checkout SHA: %s\nEvent base SHA: %s\nEvent head SHA: %s\n' \
+            "$checkout_sha" "$BASE_SHA" "$HEAD_SHA"
+          if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" || "$checkout_sha" != "$HEAD_SHA" ]]; then
+            echo '::error::The checkout is not the merge group head.'
+            exit 1
+          fi
+          git fetch --no-tags --depth=100 origin "$HEAD_SHA"
+          first_parents=$(git rev-list --first-parent --skip=1 "$HEAD_SHA")
+          printf 'First parent: %s\n' "$(head -n 1 <<< "$first_parents")"
+          if ! grep -qx "$BASE_SHA" <<< "$first_parents"; then
+            echo '::error::The merge group base is not on the first-parent chain of the merge group head.'
+            exit 1
+          fi
+      # PROBE #785: the expensive steps of ci.yml are removed; checkout and
+      # the test merge guards above are the real ones. Never passes merge_group.
+      - name: syn checker
+        id: syn_checker
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          [[ "$EVENT" != merge_group ]] || { echo 'probe never passes merge_group'; exit 1; }
+          file=ci-785-probe-result
+          [[ "$ACTION" != edited ]] || file=ci-785-probe-base-result
+          result=$(cat "$file")
+          printf 'event=%s action=%s %s=%s HEAD=%s\n' "$EVENT" "$ACTION" "$file" "$result" "$(git rev-parse HEAD)"
+          git log -1 --format='parents: %P'
+          [[ "$result" == success ]]
+
+  quint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo 'probe stub'
+
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo 'probe stub'
