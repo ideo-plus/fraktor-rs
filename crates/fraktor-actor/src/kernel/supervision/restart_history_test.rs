@@ -21,14 +21,24 @@ use core::time::Duration;
 use crate::kernel::supervision::RestartHistory;
 use crate::kernel::supervision::RestartLimit;
 
+impl RestartHistory {
+  /// Returns the number of restart requests recorded in the current window.
+  pub(crate) fn count(&self) -> u32 {
+    self.count
+  }
+}
+
 // Mirrors `ChildRestartStats.requestRestartPermission` for `(Some(retries), None)`:
 // every request counts and is allowed until the count passes the limit.
 #[test]
 fn a_bounded_count_allows_up_to_the_limit_without_a_window() {
   let mut history = RestartHistory::new();
   assert!(history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert_eq!(history.count(), 1);
   assert!(history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert_eq!(history.count(), 2);
   assert!(!history.request_permission(RestartLimit::new(2), None, Duration::ZERO));
+  assert_eq!(history.count(), 3);
 }
 
 // Mirrors `(Some(retries), _) if retries < 1 => false`: a non-positive limit
@@ -37,6 +47,7 @@ fn a_bounded_count_allows_up_to_the_limit_without_a_window() {
 fn a_zero_limit_denies_at_once() {
   let mut history = RestartHistory::new();
   assert!(!history.request_permission(RestartLimit::new(0), None, Duration::ZERO));
+  assert_eq!(history.count(), 0);
 }
 
 // The first request opens the window at `now`, and the window stays open for

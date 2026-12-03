@@ -340,8 +340,8 @@ impl ParentEntry {
 }
 
 /// What a decision for one failure is made from: the strategies that may
-/// decide for it, the restarts the failed child has used, and the two
-/// facts that say which strategy's decider may speak for it.
+/// decide for it and the two facts that say which strategy's decider may
+/// speak for it.
 struct DecisionInputs {
   /// The strategy the deciding parent applies to its children, when it
   /// keeps a table.
@@ -349,8 +349,6 @@ struct DecisionInputs {
   /// The strategy the failed child was started under, or `None` when it
   /// inherits the deciding parent's.
   spawn_strategy: Option<SupervisorStrategy>,
-  /// The restarts the failed child has already used.
-  count: u32,
   /// Whether the failed child's recorded failure answers for one of its
   /// own children (its decider panicked on a child's `Failed`).
   escalation: bool,
@@ -6865,7 +6863,6 @@ impl SharedTables {
       | None => DecisionInputs {
         governing: Some(guardian_strategy),
         spawn_strategy: None,
-        count: cell.restart_history().count(),
         escalation: failure.escalation,
         parent_not_top: false,
       },
@@ -6917,12 +6914,11 @@ impl SharedTables {
       } else {
         s.parent_entry(table_parent).map(|entry| entry.strategy.clone())
       };
-      let (count, spawn_strategy) =
-        match s.parent_entry(table_parent).and_then(|entry| entry.child_record(&failure.child)) {
-          | Some(record) => (record.history.count(), record.spawn_strategy.clone()),
-          | None => (0, None),
-        };
-      DecisionInputs { governing, spawn_strategy, count, escalation: failure.escalation, parent_not_top }
+      let spawn_strategy = s
+        .parent_entry(table_parent)
+        .and_then(|entry| entry.child_record(&failure.child))
+        .and_then(|record| record.spawn_strategy.clone());
+      DecisionInputs { governing, spawn_strategy, escalation: failure.escalation, parent_not_top }
     })
   }
 
@@ -6933,7 +6929,7 @@ impl SharedTables {
     let spawn_strategy = if post_restart { None } else { inputs.spawn_strategy.clone() };
     if inputs.parent_not_top {
       if let Some(spawn) = spawn_strategy.clone() {
-        return match self.decide_catching(spawn.clone(), child, inputs.count, kind) {
+        return match self.decide_catching(spawn.clone(), child, kind) {
           | Ok(directive) => {
             let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
             Decision::Apply(directive, spawn.clone(), all_for_one)
@@ -6946,7 +6942,7 @@ impl SharedTables {
     let all_for_one_origin = if governing_afo.is_some() { AllForOne::Governing } else { AllForOne::Spawned };
     let all_for_one = governing_afo.or_else(|| spawn_strategy.clone().filter(|strategy| strategy.is_all_for_one()));
     if let Some(strategy) = all_for_one {
-      return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
+      return match self.decide_catching(strategy.clone(), child, kind) {
         | Ok(directive) => Decision::Apply(directive, strategy, all_for_one_origin),
         | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
@@ -6966,14 +6962,14 @@ impl SharedTables {
       }
     }
     if let Some(strategy) = decider {
-      return match self.decide_catching(strategy.clone(), child, inputs.count, kind) {
+      return match self.decide_catching(strategy.clone(), child, kind) {
         | Ok(directive) => Decision::Apply(directive, strategy, AllForOne::None),
         | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
       };
     }
     let strategy =
       spawn_strategy.clone().or_else(|| inputs.governing.clone()).unwrap_or_else(SupervisorStrategy::default_strategy);
-    Decision::Apply(strategy.decide(inputs.count, kind), strategy, AllForOne::None)
+    Decision::Apply(strategy.decide(kind), strategy, AllForOne::None)
   }
 
   /// Applies a chosen directive for `failure`.
@@ -7208,16 +7204,15 @@ impl SharedTables {
     &self,
     strategy: SupervisorStrategy,
     child: &ActorRef,
-    restart_count: u32,
     failure: FailureKind,
   ) -> Result<Directive, DeciderFailure> {
     let catcher = self.inner.with(|s| s.catcher.clone());
     let Some(catcher) = catcher else {
-      return Ok(strategy.decide_for_child(child, restart_count, failure));
+      return Ok(strategy.decide_for_child(child, failure));
     };
     let mut directive = None;
     let outcome = catcher.run(&mut || {
-      directive = Some(strategy.decide_for_child(child, restart_count, failure));
+      directive = Some(strategy.decide_for_child(child, failure));
     });
     match outcome {
       | RunOutcome::Completed => Ok(directive.expect("a completed decider answered for its child")),

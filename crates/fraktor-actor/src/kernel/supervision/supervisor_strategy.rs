@@ -282,25 +282,19 @@ impl SupervisorStrategy {
   /// Returns the per-child restart limit and time window a strategy checks
   /// against a child's [`RestartHistory`](crate::kernel::supervision).
   ///
-  /// Returns `Some` for an all-for-one strategy that has a finite limit or a
-  /// finite window, and for a one-for-one strategy with a finite window; the
-  /// pair is what the history is asked to permit against. Returns `None` for
-  /// an unlimited all-for-one with no window (which permits restarts without
-  /// updating history) and for the other strategies, including a one-for-one
-  /// with no window, whose retry count the directive decision already applies.
-  /// An omitted maximum with a finite window resolves to one restart per
-  /// window, as Pekko's window algorithm defaults the maximum to one. A finite
-  /// window is reported already truncated to whole milliseconds and capped at
+  /// Both all-for-one and one-for-one check the history when either the
+  /// maximum or the window is finite. With neither, restarts leave the history
+  /// unchanged. A finite window with an omitted maximum allows one restart.
+  /// The reported window is truncated to whole milliseconds and capped at
   /// 2_147_483_647 ms (`i32::MAX`).
   pub(crate) fn restart_permission(&self) -> Option<(RestartLimit, Option<Duration>)> {
     match self.policy {
-      | Policy::AllForOne { max_retries, window } => match window.duration() {
-        | Some(duration) => Some((max_retries.for_window(), Some(duration))),
-        | None if max_retries.is_unlimited() => None,
-        | None => Some((max_retries, None)),
-      },
-      | Policy::OneForOne { max_retries, window, .. } => {
-        window.duration().map(|duration| (max_retries.for_window(), Some(duration)))
+      | Policy::AllForOne { max_retries, window } | Policy::OneForOne { max_retries, window, .. } => {
+        match window.duration() {
+          | Some(duration) => Some((max_retries.for_window(), Some(duration))),
+          | None if max_retries.is_unlimited() => None,
+          | None => Some((max_retries, None)),
+        }
       },
       | Policy::RestartAlways | Policy::StopAlways => None,
     }
@@ -358,11 +352,11 @@ impl SupervisorStrategy {
 
   /// Returns the action to take for a failed child.
   ///
-  /// `restart_count` is the number of restart requests this child has already
-  /// made. `failure` is the kind of failure the child raised. Mirrors
-  /// `FaultHandling.requestRestartPermission`: the request adds one and is
-  /// allowed while the result does not exceed the maximum.
-  pub(crate) fn decide(&self, restart_count: u32, failure: FailureKind) -> Directive {
+  /// `failure` is the kind of failure the child raised. Restart limits and time
+  /// windows are enforced afterwards through [`Self::restart_permission`] and
+  /// [`RestartHistory::request_permission`](crate::kernel::supervision::RestartHistory::request_permission),
+  /// matching Pekko's split between `decider` and `processFailure`.
+  pub(crate) fn decide(&self, failure: FailureKind) -> Directive {
     match self.policy {
       | Policy::RestartAlways => default_directive(failure),
       | Policy::StopAlways => Directive::Stop,
@@ -370,24 +364,14 @@ impl SupervisorStrategy {
         | FailureKind::PostRestart => Directive::Stop,
         | _ => Directive::Restart,
       },
-      | Policy::OneForOne { max_retries, window, restart_initialization_failures } => {
+      | Policy::OneForOne { restart_initialization_failures, .. } => {
         if failure == FailureKind::PostRestart {
           return Directive::Stop;
         }
         if failure == FailureKind::Initialization && !restart_initialization_failures {
           return Directive::Stop;
         }
-        // A finite window is checked against the child's history after the
-        // restart is chosen, so the cumulative count must not pre-empt it.
-        if window.duration().is_some() {
-          return Directive::Restart;
-        }
-        let count = restart_count.saturating_add(1);
-        if max_retries.permits(count) {
-          Directive::Restart
-        } else {
-          Directive::Stop
-        }
+        Directive::Restart
       },
     }
   }
@@ -397,33 +381,12 @@ impl SupervisorStrategy {
   /// Applies the installed [`Decider`] when there is one, so the decider sees
   /// the failing child's handle, and falls back to [`SupervisorStrategy::decide`]
   /// otherwise. Mirrors a Pekko `Decider`, whose `sender()` is the failing
-  /// child.
-  ///
-  /// A `Restart` the decider chooses still needs the permission of a
-  /// `one_for_one` strategy, as Pekko's `requestRestartPermission` checks it
-  /// after the decider has answered; a restart beyond `max_retries` therefore
-  /// becomes `Stop`. `RestartAlways` and `StopAlways` have no limit to enforce
-  /// and keep the decider's answer as it is.
-  pub(crate) fn decide_for_child(&self, child: &ActorRef, restart_count: u32, failure: FailureKind) -> Directive {
+  /// child. Restart limits are checked afterwards via [`Self::restart_permission`].
+  pub(crate) fn decide_for_child(&self, child: &ActorRef, failure: FailureKind) -> Directive {
     let Some(decider) = &self.decider else {
-      return self.decide(restart_count, failure);
+      return self.decide(failure);
     };
-    let directive = decider(child, failure);
-    match self.policy {
-      | Policy::OneForOne { max_retries, window, .. } => {
-        // A finite window is checked against the child's history after the
-        // restart is chosen, so the cumulative count must not pre-empt it.
-        if window.duration().is_some() {
-          return directive;
-        }
-        if directive == Directive::Restart && !max_retries.permits(restart_count.saturating_add(1)) {
-          Directive::Stop
-        } else {
-          directive
-        }
-      },
-      | Policy::AllForOne { .. } | Policy::RestartAlways | Policy::StopAlways => directive,
-    }
+    decider(child, failure)
   }
 
   /// Runs the child-terminated hook, if one is installed.
