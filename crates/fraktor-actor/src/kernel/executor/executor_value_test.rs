@@ -512,6 +512,60 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
 }
 
 #[test]
+fn a_refused_termination_notice_is_counted_only_after_acceptance() {
+  use crate::kernel::actor::dispatch_settings::MailboxDefinition;
+  use crate::kernel::actor::SuppressedDeadLetter;
+  use crate::kernel::event::EventClass;
+
+  let executor = death_watch_executor();
+  let mut settings = DispatchSettings::new();
+  settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
+  executor.set_dispatch_settings(settings);
+  let watcher = executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded-one"), None).unwrap();
+  let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+
+  let bus = EventStreamBus::new();
+  executor.set_dead_letter_bus(bus.downgrade());
+  let rejected = Arc::new(Mutex::new(Vec::new()));
+  let observed = Arc::clone(&rejected);
+  let subscriber = executor.function_ref("refusedNotices", move |_: &ActorRef, message: Message| {
+    if let Some(notice) =
+      message.downcast_ref::<SuppressedDeadLetter>().and_then(|letter| letter.message().downcast_ref::<Terminated>())
+    {
+      observed.lock().unwrap().push(notice.target().clone());
+    }
+  });
+  bus.subscribe(Some(subscriber), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+
+  let value = Arc::new(());
+  let retained = Arc::downgrade(&value);
+  executor.watch_with(&watcher, &watchee, Message::new(value));
+  executor.run_until_idle();
+  executor.stop(&watchee);
+  watcher.tell("filler", watcher.clone());
+  executor.run_until_idle();
+
+  assert_eq!(rejected.lock().unwrap().as_slice(), core::slice::from_ref(&watchee));
+  assert_eq!(executor.manual.pending_dwms(), 0);
+  assert!(retained.upgrade().is_some(), "the refused value must still be available for a rewatch");
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 0, "a refusal has no notice to deliver");
+
+  let mailbox = executor.mailbox_of(&watcher).unwrap();
+  assert!(mailbox.suspend());
+  executor.watch_with(&watcher, &watchee, Message::new("NEW"));
+  executor.run_until_idle();
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 1);
+  assert!(retained.upgrade().is_some());
+
+  assert!(mailbox.resume());
+  Mailbox::schedule(&mailbox);
+  executor.deliver_pending_notices();
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 0);
+  assert!(retained.upgrade().is_none());
+}
+
+#[test]
 fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() {
   let executor = death_watch_executor();
   let owner = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
