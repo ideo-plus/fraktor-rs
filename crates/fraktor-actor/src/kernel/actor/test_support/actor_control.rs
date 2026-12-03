@@ -27,5 +27,7 @@
 pub(crate) struct ActorControl {
   /// The number the handle assigned to this probe.
   pub(crate) sequence: u64,
+  /// Whether processing the probe cancels and rearms the receive
+  /// timeout, as a received message does.
   pub(crate) check_receive_timeout: bool,
 }

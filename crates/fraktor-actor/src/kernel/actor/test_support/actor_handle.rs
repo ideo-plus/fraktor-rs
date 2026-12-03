@@ -102,13 +102,16 @@ impl ActorHandle {
   /// Sends the next probe to `target` and returns its number. The probe
   /// names the dead letters handle as its sender, as the port's
   /// convention for a message with no real sender; the probe's
-  /// processing does not read the sender.
+  /// processing does not read the sender. The probe rearms the receive
+  /// timeout as any received message does.
   pub fn send_probe(&self, target: &ActorRef) -> u64 {
     self.enqueue_probe(target, false)
   }
 
-  /// Sends a probe for a TestActorRef getter and returns its number.
-  /// Reads sent before initial startup participate in receive-timeout checks.
+  /// Sends the probe a `TestActorRef` getter uses and returns its number.
+  /// Once the actor has started, the probe leaves the receive timeout
+  /// deadline in place, as Pekko reads an initialized actor directly;
+  /// before that it rearms the deadline as `InternalGetActor` does.
   #[doc(hidden)]
   pub fn send_read_probe(&self, target: &ActorRef) -> u64 {
     self.enqueue_probe(target, true)
