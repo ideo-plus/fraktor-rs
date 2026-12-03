@@ -730,6 +730,27 @@ fn deliver_subscription_notice(
 }
 
 #[test]
+fn deferred_subscription_notice_returns_ahead_of_later_user_turn() {
+  use crate::kernel::event::UnsubscriberNotice;
+
+  let mut executor = death_watch_executor();
+  let guardian = executor.user_guardian.clone();
+  let subscriber = executor.dead_letters();
+  let bus = EventStreamBus::new();
+  bus.set_debug(true);
+  deliver_subscription_notice(&mut executor, &guardian, &subscriber, true, &bus);
+  assert!(executor.take_unsubscriber_debug().is_some());
+  deliver_subscription_notice(&mut executor, &guardian, &subscriber, true, &bus);
+
+  executor.manual.submit(ManualTask::Envelope(Envelope::new(guardian.clone(), Message::new(Kill), subscriber)));
+  executor.complete_debug(&guardian);
+
+  let (task, _) = executor.manual.pop().expect("a user turn is ready");
+  let ManualTask::Envelope(envelope) = task else { panic!("expected an envelope to /user") };
+  assert!(envelope.message().downcast_ref::<UnsubscriberNotice>().is_some(), "the restored notice must precede Kill");
+}
+
+#[test]
 fn stale_unregister_preserves_a_live_subscription_watch() {
   let mut executor = death_watch_executor();
   let watcher = executor.function_ref("unsubscriber", |_, _| panic!("notice reached the actor"));

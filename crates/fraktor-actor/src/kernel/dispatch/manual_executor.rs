@@ -113,9 +113,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
       | Some(_) if matches!(&task, ManualTask::Run(run) if run.mailbox_is_closed()) => Err(task),
       | Some(queue) => {
         let was_ready = queue.runnable_index(self.user_guardian).is_some();
-        if first && task.is_user_turn(self.user_guardian) {
-          queue.insert_user_task(task, self.user_guardian);
-        } else if first {
+        if first {
           queue.tasks.push_front(task);
         } else {
           queue.tasks.push_back(task);
@@ -187,14 +185,18 @@ impl<C: MailboxCell> ManualExecutor<C> {
     self.tasks.with(|tasks| tasks.as_ref().is_none_or(|queue| queue.tasks.is_empty()))
   }
 
-  /// Moves the run of a restarting parent ahead of its children's queued stops.
+  /// Gives a restarting parent's run priority behind earlier `/user` turns.
   pub(crate) fn prioritize_run(&self, mailbox: &Mailbox<C>) {
     self.tasks.with(|tasks| {
-      if let Some(queue) = tasks.as_mut().filter(|_| !mailbox.is_closed()) {
-        let position = queue.tasks.iter().position(|task| matches!(task, ManualTask::Run(run) if run.is_for(mailbox)));
-        if let Some(task) = position.and_then(|index| queue.tasks.remove(index)) {
-          queue.tasks.push_front(task);
-        }
+      let Some(queue) = tasks.as_mut().filter(|_| !mailbox.is_closed()) else { return };
+      let Some(index) = queue.tasks.iter().position(|task| matches!(task, ManualTask::Run(run) if run.is_for(mailbox)))
+      else {
+        return;
+      };
+      let first =
+        queue.tasks.range(..index).rposition(|task| task.is_user_turn(self.user_guardian)).map_or(0, |i| i + 1);
+      if let Some(task) = queue.tasks.remove(index) {
+        queue.tasks.insert(first, task);
       }
     });
   }

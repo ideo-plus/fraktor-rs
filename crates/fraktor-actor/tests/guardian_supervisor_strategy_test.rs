@@ -520,6 +520,38 @@ fn queued_kill_to_user_guardian_runs_before_deferred_child_failure() {
 }
 
 #[test]
+fn queued_kill_to_user_guardian_runs_before_the_prioritized_restart() {
+  struct FailingParent(Arc<AtomicUsize>);
+
+  impl Actor for FailingParent {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      context.actor_of(Props::empty(), "child").expect("the child starts");
+    }
+
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+      panic!("the parent fails");
+    }
+
+    fn pre_restart(&mut self, _: &mut ActorContext<'_>, _: &(dyn Any + Send), _: Option<&Message>) {
+      self.0.fetch_add(1, Ordering::Relaxed);
+    }
+  }
+
+  let restarts = Arc::new(AtomicUsize::new(0));
+  let observed = Arc::clone(&restarts);
+  let mut system = system(|| SupervisorStrategy::one_for_one(1));
+  let parent = system.actor_of(Props::new(move || FailingParent(Arc::clone(&observed))));
+  system.run_until_idle();
+
+  parent.tell("die", system.dead_letters());
+  assert!(system.run_one(), "the parent failed");
+  user_guardian(&system).tell(Kill, system.dead_letters());
+
+  assert!(system.run_one(), "Kill reached /user");
+  assert_eq!(restarts.load(Ordering::Relaxed), 0, "the parent began restarting before the queued Kill");
+}
+
+#[test]
 fn spawn_child_under_user_guardian_defers_decision_to_guardians_turn() {
   let log = new_log();
   let calls = Arc::new(AtomicUsize::new(0));
