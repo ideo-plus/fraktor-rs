@@ -641,13 +641,12 @@ impl<'a> ActorContext<'a> {
       self.shared.unwatch(&watcher, target);
       return target.clone();
     }
-    if target != &watcher && self.local.death_watch.remove_watching(&target.watch_key()).is_some() {
+    let key = target.watch_key();
+    let watching = (target != &watcher).then(|| self.local.death_watch.remove_watching(&key)).flatten();
+    let notice = self.local.death_watch.take_terminated(&key);
+    self.shared.account_for_removed_notice(notice.as_ref());
+    if watching.is_some() {
       self.shared.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher });
-    }
-    // Pekko's `unwatch` drops a queued notice unconditionally, even when the
-    // pair was not registered any more.
-    if self.local.death_watch.remove_terminated(&target.watch_key()) {
-      self.shared.note_notice_cancelled();
     }
     target.clone()
   }

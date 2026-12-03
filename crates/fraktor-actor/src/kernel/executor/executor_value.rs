@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::boundary_gate::BoundaryGate;
 use super::clock_generation::ClockGeneration;
 use super::executor_id::ExecutorId;
 use super::gated_executor::GatedExecutor;
@@ -76,7 +77,7 @@ use crate::kernel::{
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary,
-    ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, WatchKey,
+    ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, TerminatedNotice, WatchKey,
   },
   message::{Envelope, Message},
   routing::{
@@ -1036,6 +1037,9 @@ struct ExecutorState {
   user_guardian_stopping: bool,
   termination_order: TerminationOrder,
   termination_reserved: bool,
+  // Set before the system first asks its boundary to close, so the
+  // boundary's `close` is tried once and an unwind out of it is not fatal.
+  boundary_close_attempted: bool,
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
   dispatchers: Dispatchers,
@@ -1362,16 +1366,23 @@ impl Executor {
         }
       })
     };
+    // The guardians post to the boundary the system was created with, so
+    // their sends pass the system's gate: once the system has terminated,
+    // a send is dropped whatever the boundary's own `close` did.
+    let routes_closed = Arc::new(AtomicBool::new(false));
+    let gate = BoundaryGate::new(Arc::clone(&routes_closed));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
+      .with_boundary_gate(gate.clone())
       .with_system_route(Arc::clone(&guardian_route));
     let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone())
       .with_kind(ActorRefKind::Child)
+      .with_boundary_gate(gate.clone())
       .with_system_route(Arc::clone(&guardian_route));
     let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone())
       .with_kind(ActorRefKind::Child)
+      .with_boundary_gate(gate)
       .with_system_route(guardian_route);
-    let routes_closed = Arc::new(AtomicBool::new(false));
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
     let manual =
@@ -1435,6 +1446,7 @@ impl Executor {
       user_guardian_stopping: false,
       termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
+      boundary_close_attempted: false,
       waiting_function_refs: Vec::new(),
       terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
@@ -2129,6 +2141,7 @@ impl SharedTables {
   pub(crate) fn actor_selection(&self, path: ActorPath) -> ActorSelection {
     ActorSelection::new(
       self.boundary.clone(),
+      self.boundary_gate(),
       self.dead_letters.as_ref().clone(),
       self.root_guardian.clone(),
       path,
@@ -3082,7 +3095,7 @@ impl SharedTables {
     if let Some(reference) = self.inner.with(|s| s.function_refs.iter().find(|r| r.has_path(path)).cloned()) {
       return reference;
     }
-    next_actor_ref(path.clone(), self.boundary.clone())
+    next_actor_ref(path.clone(), self.boundary.clone()).with_boundary_gate(self.boundary_gate())
   }
 
   /// Returns the guardian handle for a guardian `path`, when it is one.
@@ -3765,6 +3778,7 @@ impl SharedTables {
     } else {
       ActorSelection::new(
         self.boundary.clone(),
+        self.boundary_gate(),
         self.dead_letters.as_ref().clone(),
         head_ref.clone(),
         actor_path,
@@ -4522,15 +4536,17 @@ impl SharedTables {
       | (outcome, _) => outcome,
     };
     drop(frame);
-    let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
-    if kind == Some(DispatcherKind::CallingThread) {
-      if let Some(mailbox) = &mailbox {
+    if let Some(mailbox) = &mailbox {
+      let calling_thread =
+        cell.handle().and_then(|handle| handle.dispatcher_kind()) == Some(DispatcherKind::CallingThread);
+      if calling_thread {
         let mut env = self.shared_arc();
         mailbox.process_all_system_messages(&mut cell, &mut env);
       }
-    }
-    if let Some(mailbox) = &mailbox {
       drop(mailbox.release_cell(cell));
+      if calling_thread {
+        Mailbox::schedule(mailbox);
+      }
     }
     fatal.disarm();
     self.finish_run();
@@ -4757,15 +4773,18 @@ impl SharedTables {
   /// Removes `cell`'s watch on `watchee` and sends the `Unwatch`.
   fn cell_unwatch(&self, cell: &mut ActorCell, watchee: &ActorRef) {
     let self_ref = cell.self_ref();
-    if watchee != &self_ref && cell.death_watch_mut().remove_watching(&watchee.watch_key()).is_some() {
+    let key = watchee.watch_key();
+    let watching = (watchee != &self_ref).then(|| cell.death_watch_mut().remove_watching(&key)).flatten();
+    let notice = cell.death_watch_mut().take_terminated(&key);
+    self.account_for_removed_notice(notice.as_ref());
+    if watching.is_some() {
       self.send_system_message(watchee, SystemMessage::Unwatch { watchee: watchee.clone(), watcher: self_ref });
-    }
-    if cell.death_watch_mut().remove_terminated(&watchee.watch_key()) {
-      self.note_notice_cancelled();
     }
   }
 
-  /// Handles `DeathWatchNotification` in the run of `cell`.
+  /// Handles `DeathWatchNotification` while the caller owns the cell.
+  /// The current mailbox run can deliver accepted notices. A CallingThread
+  /// direct receive schedules them after returning the cell.
   fn watched_actor_terminated(
     &self,
     cell: &mut ActorCell,
@@ -4776,13 +4795,24 @@ impl SharedTables {
   ) {
     let self_ref = cell.self_ref();
     self.manual.dec_pending_dwms();
-    if let Some((_, custom)) = cell.death_watch_mut().remove_watching(&actor.watch_key()) {
+    let key = actor.watch_key();
+    if let Some((_, mut custom)) = cell.death_watch_mut().remove_watching(&key) {
       if !self.is_terminating(&self_ref) {
         let notice = Terminated::new(actor.clone(), existence_confirmed, address_terminated);
-        if cell.death_watch_mut().queue_terminated(actor.watch_key(), custom) {
-          self.queued_notices.fetch_add(1, Ordering::Relaxed);
+        let envelope = Envelope::without_recipient(Message::new(notice), actor.clone());
+        match mailbox.enqueue(envelope) {
+          | Ok(()) => {
+            if cell.death_watch_mut().queue_terminated(key, &mut custom) {
+              self.queued_notices.fetch_add(1, Ordering::Relaxed);
+            }
+          },
+          | Err(refused) => {
+            if !mailbox.is_closed() {
+              cell.death_watch_mut().retain_rejected(key, &mut custom);
+            }
+            mailbox.route_refused(refused.with_recipient(self_ref.clone()));
+          },
         }
-        self_ref.send_message(Message::new(notice), actor.clone());
       }
     }
     if self.is_child_in_table(&self_ref, &actor) {
@@ -5436,7 +5466,7 @@ impl SharedTables {
     };
     let accepted_start = refused.len().min(terminated_keys.len());
     for key in terminated_keys.into_iter().skip(accepted_start).flatten() {
-      if death_watch.queue_terminated(key, None) {
+      if death_watch.queue_terminated(key, &mut None) {
         self.queued_notices.fetch_add(1, Ordering::Relaxed);
       }
     }
@@ -5515,14 +5545,13 @@ impl SharedTables {
   /// Clears every watch the cell `cell` holds as a watcher.
   fn unwatch_watched_actors(&self, cell: &mut ActorCell) {
     let watcher = cell.self_ref();
+    let notices = cell.death_watch_mut().take_terminated_notices();
+    self.subtract_queued_notices(notices.values().filter(|notice| notice.is_queued()).count());
     for (watchee, _) in cell.death_watch_mut().take_watching() {
       let target_ref = watchee.clone();
       self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: watcher.clone() });
     }
-    let queued = cell.death_watch_mut().clear_terminated();
-    if queued > 0 {
-      self.queued_notices.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(queued))).ok();
-    }
+    drop(notices);
     let dropped: Vec<(ActorRef, ActorRef)> = self.inner.with(|s| {
       let mut kept = Vec::with_capacity(s.function_watching.len());
       let mut dropped = Vec::new();
@@ -5990,16 +6019,16 @@ impl SharedTables {
     if self.is_local(watcher) {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
+        let key = target.watch_key();
         let removed = mailbox.with_cell_mut(|cell| {
-          let removed = cell.death_watch_mut().remove_watching(&target.watch_key()).is_some();
-          let cancelled = cell.death_watch_mut().remove_terminated(&target.watch_key());
-          (removed, cancelled)
+          let watching = cell.death_watch_mut().remove_watching(&key);
+          let notice = cell.death_watch_mut().take_terminated(&key);
+          (watching, notice)
         });
-        if let Some((_removed, cancelled)) = removed {
-          if cancelled {
-            self.note_notice_cancelled();
-          }
+        if let Some((watching, notice)) = removed {
+          self.account_for_removed_notice(notice.as_ref());
           self.remove_target_side_now(target, watcher);
+          drop((watching, notice));
           return;
         }
         self.send_system_message(watcher, SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() });
@@ -6451,13 +6480,9 @@ impl SharedTables {
         self.fire_due_timers();
         None
       },
-      | Some(None) => {
-        self.note_notice_cancelled();
-        Some(message)
-      },
-      | Some(Some(custom)) => {
-        self.note_notice_cancelled();
-        Some(custom)
+      | Some(notice) => {
+        self.account_for_removed_notice(Some(&notice));
+        Some(notice.into_custom().unwrap_or(message))
       },
     }
   }
@@ -6803,7 +6828,6 @@ impl SharedTables {
       unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
     self.scheduler.close();
-    self.boundary.close();
     for reference in &fn_refs {
       if let Some(boundary) = reference.boundary() {
         boundary.close();
@@ -6850,9 +6874,48 @@ impl SharedTables {
       ((ref_parents, nc_watched_by, receive_timeouts, fsm_timers, callbacks), complete_now)
     });
     drop(dropped_rest);
+    // The boundary's own code (`close`, `poll`, and the `Drop` of what
+    // `poll` returns) runs last: every table is already closed and released
+    // and the gate already turns new sends away, so an unwind out of it
+    // leaves nothing half done. On such an unwind the end still completes,
+    // but the boundary is not polled again: a `poll` or an envelope's `Drop`
+    // that panicked during the unwind would abort the process.
+    let finish = CompleteOnUnwind { shared: self, armed: complete_now };
+    self.close_boundary_once();
     while self.boundary.poll().is_some() {}
+    finish.disarm();
     if complete_now {
       self.complete_termination();
+    }
+  }
+
+  /// Asks the boundary the system was created with to close, once.
+  ///
+  /// Pekko closes its scheduler from a termination callback, which runs
+  /// once, and a callback that throws is logged without keeping the system
+  /// from ending (`ActorSystem.scala:1093`, `ActorSystem.scala:1354`). A
+  /// system with a catcher runs the boundary's `close` under it, so a panic
+  /// becomes an `Error` on the event stream and the end goes on. A system
+  /// without one (the `no_std` kernel) cannot catch it, so the panic reaches
+  /// the caller; the mark set before the call keeps a later recovery from
+  /// trying again and keeps the unwind from counting as fatal.
+  fn close_boundary_once(&self) {
+    let (first, catcher) =
+      self.inner.with(|s| (!core::mem::replace(&mut s.boundary_close_attempted, true), s.catcher.clone()));
+    if !first {
+      return;
+    }
+    let boundary = &self.boundary;
+    let outcome = match catcher.as_deref() {
+      | Some(catcher) => catcher.run(&mut || boundary.close()),
+      | None => {
+        boundary.close();
+        RunOutcome::Completed
+      },
+    };
+    if let RunOutcome::Failed { message, .. } = outcome {
+      let error = alloc::format!("the shard boundary failed to close: {message}");
+      self.publish_error(&self.root_guardian, &error);
     }
   }
 
@@ -6872,7 +6935,17 @@ impl SharedTables {
   }
 
   /// Records that a caller's thread unwound out of the executor.
+  ///
+  /// An unwind out of the boundary's own code at the end of `stop_all` (its
+  /// `close`, its `poll`, or the `Drop` of an envelope) is not fatal: the
+  /// system reaches that code only after it has closed and released
+  /// everything it holds, so its state is whole, the end completes as the
+  /// unwind passes, and the termination callbacks it has taken still run on
+  /// the next drive.
   fn mark_fatal(&self) {
+    if self.inner.with(|s| s.boundary_close_attempted) {
+      return;
+    }
     self.fatal.store(true, Ordering::Release);
     let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
     drop(dropped);
@@ -6881,6 +6954,12 @@ impl SharedTables {
   /// Returns whether the system has been terminated.
   pub(crate) fn is_terminated(&self) -> bool {
     self.routes_closed.load(Ordering::SeqCst)
+  }
+
+  /// Returns the gate a handle checks before it posts to the boundary the
+  /// system was created with.
+  pub(crate) fn boundary_gate(&self) -> BoundaryGate {
+    BoundaryGate::new(Arc::clone(&self.routes_closed))
   }
 
   /// Returns a handle that observes the end of this system.
@@ -8083,9 +8162,15 @@ impl SharedTables {
     drop(dropped);
   }
 
-  /// Records that a queued notice was cancelled.
-  pub(crate) fn note_notice_cancelled(&self) {
-    self.queued_notices.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).ok();
+  /// Releases the delivery count for an accepted notice that was removed.
+  pub(crate) fn account_for_removed_notice(&self, notice: Option<&TerminatedNotice>) {
+    self.subtract_queued_notices(usize::from(notice.is_some_and(TerminatedNotice::is_queued)));
+  }
+
+  fn subtract_queued_notices(&self, count: usize) {
+    if count != 0 {
+      self.queued_notices.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(count))).ok();
+    }
   }
 
   /// The original and a detached reference can compare equal while addressing
@@ -8301,6 +8386,28 @@ impl Drop for SyncFrameGuard<'_> {
           s.sync_frames.remove(position);
         }
       });
+    }
+  }
+}
+
+// Completes the system's termination future when the boundary's own code
+// (`close`, `poll`, or the `Drop` of an envelope it returns) unwinds out of
+// the end of `stop_all`, without polling the boundary during the unwind.
+struct CompleteOnUnwind<'a> {
+  shared: &'a SharedTables,
+  armed: bool,
+}
+
+impl CompleteOnUnwind<'_> {
+  fn disarm(mut self) {
+    self.armed = false;
+  }
+}
+
+impl Drop for CompleteOnUnwind<'_> {
+  fn drop(&mut self) {
+    if self.armed {
+      self.shared.complete_termination();
     }
   }
 }

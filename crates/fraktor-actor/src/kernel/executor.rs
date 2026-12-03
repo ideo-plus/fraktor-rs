@@ -2,6 +2,7 @@
 
 mod actor_cell;
 mod arrival_notice;
+mod boundary_gate;
 mod clock_generation;
 mod executor_id;
 mod executor_value;
@@ -16,8 +17,9 @@ mod shard_boundary;
 mod user_guardian_sender_generation;
 mod user_guardian_watch_delivery;
 
-pub(crate) use actor_cell::{ActorCell, CellLocalState, DeathWatch, DeferredReply, WatchKey};
+pub(crate) use actor_cell::{ActorCell, CellLocalState, DeathWatch, DeferredReply, TerminatedNotice, WatchKey};
 pub(crate) use arrival_notice::ArrivalNotice;
+pub(crate) use boundary_gate::BoundaryGate;
 pub(crate) use executor_id::ExecutorId;
 pub(crate) use executor_value::{Executor, FsmClockSource, FsmTimerRequest, PendingUnsubscriberDebug, SharedTables};
 pub(crate) use failed_message::FailedMessage;
