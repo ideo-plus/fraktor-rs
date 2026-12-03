@@ -206,6 +206,10 @@ fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
   let mutant = Mutant::new(variant, mutation);
   for failing in [Failing::A, Failing::B] {
     let (result, replayed) = replay(&mutant.spec(), failing);
+    // Probe (do not merge): replays the mutant as if it were the spec.
+    if let Err(error) = &result {
+      panic!("{variant}, failing {failing:?}: {error}");
+    }
     let error = result.expect_err("the real executor rejects the mutant's trace");
     assert_eq!(error.to_string(), "State invariant failed", "{variant}, failing {failing:?}");
     // The run stops at the first diverging state, so three observed states
