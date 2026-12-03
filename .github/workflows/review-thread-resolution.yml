@@ -7,6 +7,8 @@ on:
     types: [created, edited, deleted]
   issue_comment:
     types: [created, edited, deleted]
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "17 18 * * *"
   workflow_dispatch:
@@ -23,6 +25,7 @@ on:
 
 jobs:
   refresh:
+    if: ${{ github.event_name != 'merge_group' }}
     uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
     permissions:
       contents: read
@@ -42,3 +45,80 @@ jobs:
         cursor	Bugbot couldn't run - usage limit reached
         chatgpt-codex-connector	Codex Review Summary
       ci_ref: v1
+
+  # The queue tests a merge group commit, which has no review threads of its
+  # own. The PR number comes from the queue branch name
+  # (gh-readonly-queue/main/pr-<number>-<sha>), its review state is evaluated
+  # in CI gate mode, and the result is published on the merge group head, so
+  # a PR with unresolved review state leaves the queue.
+  merge-group-pr:
+    name: Resolve queued PR
+    if: ${{ github.event_name == 'merge_group' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      number: ${{ steps.parse.outputs.number }}
+    steps:
+      - name: Parse PR number from the merge group ref
+        id: parse
+        env:
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          if [[ ! "$HEAD_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]+$ ]]; then
+            printf '::error::Unexpected merge group ref: %s\n' "$HEAD_REF"
+            exit 1
+          fi
+          echo "number=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+  merge-group-review:
+    needs: merge-group-pr
+    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
+    permissions:
+      contents: read
+      checks: write
+      statuses: write
+      issues: read
+      pull-requests: read
+    with:
+      pr_number: ${{ needs.merge-group-pr.outputs.number }}
+      wait_for_other_checks: "false"
+      base_branch: main
+      required_context: Check unresolved comments
+      skip_status_for_dependabot: "false"
+      extra_ignored_auto_report_author_patterns: |
+        coderabbitai	Review limit reached
+        cursor	Bugbot couldn't run - usage limit reached
+        chatgpt-codex-connector	Codex Review Summary
+      ci_ref: v1
+
+  merge-group-status:
+    name: Publish merge group status
+    needs: [merge-group-pr, merge-group-review]
+    if: ${{ always() && github.event_name == 'merge_group' }}
+    permissions:
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish Check unresolved comments on the merge group head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_RESULT: ${{ needs.merge-group-review.result }}
+          PR_NUMBER: ${{ needs.merge-group-pr.outputs.number }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ "$REVIEW_RESULT" == success ]]; then
+            state=success
+            description="PR #${PR_NUMBER} has no unresolved review state."
+          else
+            state=failure
+            description="PR #${PR_NUMBER:-?} review-state check returned ${REVIEW_RESULT:-<missing>}."
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$state" \
+            -f context='Check unresolved comments' \
+            -f description="$description" \
+            -f target_url="$RUN_URL" >/dev/null
+          printf 'Published %s on %s\n' "$state" "$HEAD_SHA"
