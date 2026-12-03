@@ -3961,6 +3961,336 @@ mod stage4a {
     assert!(perpetrator.is_none(), "fatal and the ordinary failure reference are exclusive: {perpetrator:?}");
   }
 
+  fn run_one_task(system: &ActorSystem) -> bool {
+    let executor = system.executor_for_test().lock();
+    let Some(task) = executor.manual.pop() else {
+      return false;
+    };
+    executor.run_task(task, None);
+    true
+  }
+
+  #[test]
+  fn issue486_entering_termination_wait_records_self_as_perpetrator_and_finishes_on_child_end() {
+    let mut system = with_catcher("Issue486EnteringTerminationWait");
+    let log = new_log();
+    let parent = system.actor_of(Node::new("parent", &log).props());
+    let child = spawn(&system, &parent, &Node::new("child", &log), SupervisorStrategy::default_strategy());
+    let _grandchild = spawn(&system, &child, &Node::new("grandchild", &log), SupervisorStrategy::default_strategy());
+    system.run_until_idle();
+
+    system.stop(&parent);
+    assert!(system.run_one(), "the user guardian forwards StopChild as Terminate");
+    assert!(run_one_task(&system), "parent runs its first Terminate");
+    let parent_mailbox = {
+      let executor = system.executor_for_test().lock();
+      let mailbox = executor.mailbox_of(&parent).expect("parent is waiting for its child");
+      assert!(executor.is_terminating(&parent));
+      assert_eq!(mailbox.suspend_count(), 1);
+      assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(parent.clone()));
+      assert!(!mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+      mailbox
+    };
+
+    // A duplicate Terminate while already waiting must neither suspend again
+    // nor clear or alter the recorded self perpetrator.
+    assert!(super::Mailbox::system_send(&parent_mailbox, SystemMessage::Terminate).is_ok());
+    assert!(run_one_task(&system), "child enters termination wait for grandchild");
+    assert!(run_one_task(&system), "parent handles duplicate Terminate while still waiting");
+    {
+      let executor = system.executor_for_test().lock();
+      assert!(executor.is_terminating(&parent));
+      assert_eq!(parent_mailbox.suspend_count(), 1);
+      assert_eq!(parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(parent.clone()));
+    }
+
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&parent));
+    assert!(parent_mailbox.is_closed());
+  }
+
+  #[test]
+  fn issue486_entering_termination_wait_overwrites_prior_child_perpetrator_for_resume() {
+    let mut system = with_catcher("Issue486OverwritesPriorFailedRef");
+    let log = new_log();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let stop_all = SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Stop);
+    let grandparent = system.actor_of(Node::new("grandparent", &log).supervising_with(stop_all.clone()).props());
+    let parent =
+      spawn(&system, &grandparent, &Node::new("parent", &log).supervising_with(panicking_decider(&asked)), stop_all);
+    let c1 = spawn(&system, &parent, &Node::new("c1", &log).failing_on("boom"), panicking_decider(&asked));
+    let _gc1 = spawn(&system, &c1, &Node::new("gc1", &log), SupervisorStrategy::default_strategy());
+    let _c2 = spawn(&system, &parent, &Node::new("c2", &log), SupervisorStrategy::default_strategy());
+    system.run_until_idle();
+
+    c1.tell("boom", c1.clone());
+    for _ in 0..8 {
+      let recorded = system
+        .executor_for_test()
+        .lock()
+        .mailbox_of(&parent)
+        .and_then(|mailbox| mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap());
+      if recorded.as_ref() == Some(&c1) {
+        break;
+      }
+      assert!(run_one_task(&system), "expected parent decider panic to record c1 as perpetrator");
+    }
+    let parent_mailbox = {
+      let executor = system.executor_for_test().lock();
+      let mailbox = executor.mailbox_of(&parent).expect("parent is still live");
+      assert!(!executor.is_terminating(&parent));
+      assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(c1.clone()));
+      assert!(!mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+      mailbox
+    };
+
+    // Drive until grandparent's Stop directive delivers Terminate to parent.
+    for _ in 0..16 {
+      let is_terminating = system.executor_for_test().lock().is_terminating(&parent);
+      if is_terminating {
+        break;
+      }
+      assert!(run_one_task(&system), "expected parent to enter termination wait");
+    }
+    {
+      let executor = system.executor_for_test().lock();
+      assert!(executor.is_terminating(&parent));
+      assert_eq!(
+        parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(),
+        Some(parent.clone()),
+        "entering termination wait must overwrite prior FailedRef(c1) with FailedRef(parent)"
+      );
+    }
+
+    // Directly exercise fault_resume with a cause while parent waits for its
+    // children: because setFailed(self) overwrote FailedRef(c1), c1 must not
+    // receive the cause, and parent's perpetrator is cleared.
+    let synthetic_cause = super::RestartCause {
+      cause_name: "RuntimeException",
+      cause_type: "RuntimeException",
+      message: String::from("synthetic resume during termination").into(),
+      cause_payload: None,
+      initialization_path: None,
+    };
+    assert!(
+      super::Mailbox::system_send(&parent_mailbox, SystemMessage::Resume { cause: Some(synthetic_cause) }).is_ok()
+    );
+    assert!(super::Mailbox::system_send(&parent_mailbox, SystemMessage::Terminate).is_ok());
+    let mut parent_resumed = false;
+    let mut trace = Vec::new();
+    for _ in 0..16 {
+      let executor = system.executor_for_test().lock();
+      let Some(task) = executor.manual.pop() else {
+        break;
+      };
+      let is_parent_turn = matches!(&task, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
+      if is_parent_turn {
+        SYSTEM_SENDS.set(Some(Vec::new()));
+      }
+      executor.run_task(task, None);
+      if is_parent_turn {
+        trace = SYSTEM_SENDS.take().unwrap();
+        parent_resumed = true;
+        break;
+      }
+    }
+    assert!(parent_resumed, "parent must process the queued Resume while waiting");
+    let c1_resumes: Vec<_> = trace
+      .iter()
+      .filter_map(|(target, message)| match message {
+        | SystemMessage::Resume { cause } if target == &c1 => Some(cause.as_ref()),
+        | _ => None,
+      })
+      .collect();
+    assert!(
+      matches!(c1_resumes.as_slice(), [None]),
+      "c1 must receive a causeless Resume because parent overwrote FailedRef(c1): {c1_resumes:?}"
+    );
+    assert!(system.executor_for_test().lock().is_terminating(&parent));
+    assert_eq!(
+      parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(),
+      None,
+      "a repeated Terminate must leave the failure reference cleared by Resume"
+    );
+
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&parent));
+  }
+
+  struct FatalPostRestartParent {
+    number: usize,
+  }
+
+  impl Actor for FatalPostRestartParent {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+      if message == "boom" {
+        panic!("initial failure");
+      }
+    }
+
+    fn pre_restart(
+      &mut self,
+      _context: &mut ActorContext<'_>,
+      _reason: &(dyn core::any::Any + Send),
+      _message: Option<&Message>,
+    ) {
+      // Keep children alive across the restart so Terminate enters termination wait.
+    }
+
+    fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+      if self.number == 2 {
+        panic!("fatal post_restart failure");
+      }
+    }
+  }
+
+  #[test]
+  fn issue486_entering_termination_wait_preserves_failed_fatally() {
+    let mut system = with_catcher("Issue486PreservesFailedFatally");
+    let log = new_log();
+    let failures = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&failures);
+    let strategy = SupervisorStrategy::one_for_one(5).with_decider(move |_, _| {
+      if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+        Directive::Restart
+      } else {
+        Directive::Stop
+      }
+    });
+    let grandparent = system.actor_of(Node::new("grandparent", &log).supervising_with(strategy).props());
+    system.run_until_idle();
+    let instances = Arc::new(AtomicUsize::new(0));
+    let parent = system
+      .executor_for_test()
+      .lock()
+      .spawn_named_child(
+        &grandparent,
+        Props::new({
+          let instances = Arc::clone(&instances);
+          move || FatalPostRestartParent { number: instances.fetch_add(1, Ordering::SeqCst) + 1 }
+        }),
+        "parent",
+      )
+      .unwrap();
+    let _child = spawn(&system, &parent, &Node::new("child", &log), SupervisorStrategy::default_strategy());
+    system.run_until_idle();
+
+    parent.tell("boom", parent.clone());
+    for _ in 0..24 {
+      let is_terminating = system.executor_for_test().lock().is_terminating(&parent);
+      if is_terminating {
+        break;
+      }
+      assert!(run_one_task(&system), "expected fatally failed parent to enter termination wait");
+    }
+    {
+      let executor = system.executor_for_test().lock();
+      let mailbox = executor.mailbox_of(&parent).expect("parent is waiting for child");
+      assert!(executor.is_terminating(&parent));
+      assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
+      assert_eq!(
+        mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(),
+        None,
+        "entering termination wait must preserve FailedFatally without setting FailedRef"
+      );
+    }
+
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&parent));
+  }
+
+  #[test]
+  fn issue486_failure_while_terminating_suspends_failing_child_and_keeps_self_perpetrator() {
+    let mut system = with_catcher("Issue486FailureWhileTerminating");
+    let log = new_log();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let stop_all = SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Stop);
+    let grandparent = system.actor_of(Node::new("grandparent", &log).supervising_with(stop_all).props());
+    let parent = spawn(
+      &system,
+      &grandparent,
+      &Node::new("parent", &log).supervising_with(panicking_decider(&asked)),
+      SupervisorStrategy::one_for_one(5).with_decider(|_, _| Directive::Stop),
+    );
+    let c1 = spawn(&system, &parent, &Node::new("c1", &log), panicking_decider(&asked));
+    let _gc1 = spawn(&system, &c1, &Node::new("gc1", &log), SupervisorStrategy::default_strategy());
+    let _c2 = spawn(&system, &parent, &Node::new("c2", &log), SupervisorStrategy::default_strategy());
+    system.run_until_idle();
+
+    system.stop(&parent);
+    assert!(run_one_task(&system), "parent enters termination wait");
+    let parent_mailbox = {
+      let executor = system.executor_for_test().lock();
+      assert!(executor.is_terminating(&parent));
+      executor.mailbox_of(&parent).expect("parent is waiting for children")
+    };
+
+    let child_failure = super::Failure {
+      child: c1.clone(),
+      original_actor: None,
+      kind: super::FailureKind::MessageHandling,
+      cause_name: "RuntimeException",
+      message: String::from("child failed during parent shutdown"),
+      cause_type: "RuntimeException",
+      cause_payload: None,
+      initialization_path: None,
+      restart_cause: None,
+      escalation: false,
+    };
+    // While suspended in termination wait, Failed(c1) is stashed; a causeless
+    // Resume lifts the suspend without clearing perpetrator, letting parent
+    // invoke handle_failed(c1) while still terminating.
+    assert!(super::Mailbox::system_send(&parent_mailbox, SystemMessage::Failed(Box::new(child_failure))).is_ok());
+    assert!(super::Mailbox::system_send(&parent_mailbox, SystemMessage::Resume { cause: None }).is_ok());
+
+    let mut parent_failed_turn = Vec::new();
+    let mut handled = false;
+    for _ in 0..16 {
+      let executor = system.executor_for_test().lock();
+      let Some(task) = executor.manual.pop() else {
+        break;
+      };
+      let is_parent_turn = matches!(&task, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
+      if is_parent_turn {
+        SYSTEM_SENDS.set(Some(Vec::new()));
+      }
+      executor.run_task(task, None);
+      if is_parent_turn {
+        parent_failed_turn = SYSTEM_SENDS.take().unwrap();
+        handled = true;
+        break;
+      }
+    }
+    assert!(handled, "parent must handle Failed(c1) while waiting for children");
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "parent decider must run for c1");
+    assert_eq!(
+      parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(),
+      Some(parent.clone()),
+      "perpetrator must remain parent rather than switching to c1"
+    );
+    assert!(
+      parent_failed_turn.iter().any(|(target, message)| target == &c1 && matches!(message, SystemMessage::Suspend)),
+      "c1 must also receive Suspend because parent was already marked failed on termination wait: {parent_failed_turn:?}"
+    );
+    let escalated: Vec<bool> = parent_failed_turn
+      .iter()
+      .filter_map(|(target, message)| match message {
+        | SystemMessage::Failed(failure) if target == &grandparent && failure.child == parent => {
+          Some(failure.escalation)
+        },
+        | _ => None,
+      })
+      .collect();
+    assert_eq!(
+      escalated,
+      [false],
+      "parent failure during shutdown must not be flagged as escalation: {parent_failed_turn:?}"
+    );
+
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&parent));
+  }
+
   #[test]
   fn a_held_failure_of_a_child_that_has_left_the_table_is_dropped() {
     let mut system = with_catcher("Stage4aDroppedDecision");

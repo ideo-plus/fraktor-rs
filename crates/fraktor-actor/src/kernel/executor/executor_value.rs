@@ -4671,6 +4671,9 @@ impl SharedTables {
     if self.stop_children_and_wait(&self_ref, WaitReason::Termination) {
       if !was_terminating {
         mailbox.suspend();
+        if !cell.is_failed_fatally() {
+          cell.set_perpetrator(Some(self_ref));
+        }
       }
       return;
     }
