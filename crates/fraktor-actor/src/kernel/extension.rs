@@ -28,11 +28,15 @@ mod extension_error;
 mod extension_id;
 mod extension_startup;
 mod extension_trait;
+mod library_extension;
 
 pub use extension_error::ExtensionError;
 pub use extension_id::ExtensionId;
 pub use extension_startup::ExtensionStartup;
 pub use extension_trait::Extension;
+pub use library_extension::LibraryExtension;
+#[doc(hidden)]
+pub use library_extension::LIBRARY_EXTENSIONS;
 
 pub(crate) use extension_entry::ExtensionEntry;
 

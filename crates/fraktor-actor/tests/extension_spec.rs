@@ -17,13 +17,10 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 //   actor-tests/src/test/scala/org/apache/pekko/actor/ExtensionSpec.scala
 //
-// Five of the original's eight cases are kept as one test each, named after
-// the case, with the original name as a comment. The remaining three are not
+// Six of the original's eight cases are kept as one test each, named after
+// the case, with the original name as a comment. The remaining two are not
 // in this file:
 //
-// - "allow for auto-loading of library-extensions from reference.conf" is
-//   awaiting the owner's decision on its weakened form (marshal's item 441,
-//   question 3) and is added once that decision arrives.
 // - "log an error if an extension listed in pekko.extensions cannot be
 //   loaded" and "fail the actor system if a library-extension cannot be
 //   loaded" are proposed as not built: the original loads extensions by
@@ -55,16 +52,24 @@
 //   error and that creation ran only once. The original does not count
 //   creations; the port does, because "a failed creation is not retried" is
 //   the property of the case and the count is its direct observation.
+// - The original's `reference.conf` adds `InstanceCountingExtension` to
+//   `pekko.library-extensions`, so every system of the test run creates it.
+//   The port registers it at link time with `library_extension!`, which a
+//   system collects when it starts (#277, docs/goals/issue-277-library-
+//   extensions.md). The registration is global to this test binary, as the
+//   original's `reference.conf` is global to its run.
 // - `InstanceCountingExtension.createCount` is a global `AtomicInteger` in
-//   the original, which assumes its tests do not run in parallel. The port
-//   carries the counter inside the id value (`Arc<AtomicUsize>`), so the
-//   parallel tests of one binary do not contaminate each other.
+//   the original, which assumes its tests do not run in parallel. The
+//   link-time registration cannot carry a counter in the id value, so the
+//   port counts creations per system name, and the two counting tests use a
+//   system name no other test uses.
 // - `shutdownActorSystem(system)` is `terminate`, and the system's `Drop`
 //   terminates it on a failed assertion.
 // - The port does not use the testkit (`FraktorSpec`, `EventFilter`) that
 //   the ledger's `needs` lists for this node; the error-log case those
 //   entries belong to is the not-built proposal above.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -140,31 +145,35 @@ struct InstanceCountingExtension;
 
 impl Extension for InstanceCountingExtension {}
 
-/// The id of [`InstanceCountingExtension`]. The counter travels in the id
-/// value, not in a global, so parallel tests do not contaminate each other.
+/// The creations of [`InstanceCountingExtension`], per system name.
+static INSTANCE_COUNTING_CREATIONS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+/// The id of [`InstanceCountingExtension`]. A unit value, so the link-time
+/// registration below can hold it.
 #[derive(Clone)]
-struct InstanceCountingExtensionId {
-  count: Arc<AtomicUsize>,
-}
+struct InstanceCountingExtensionId;
 
 impl InstanceCountingExtensionId {
-  fn new() -> Self {
-    Self { count: Arc::new(AtomicUsize::new(0)) }
-  }
-
-  fn count(&self) -> usize {
-    self.count.load(Ordering::SeqCst)
+  fn creations_in(system_name: &str) -> usize {
+    INSTANCE_COUNTING_CREATIONS.lock().expect("the creations").get(system_name).copied().unwrap_or(0)
   }
 }
 
 impl ExtensionId for InstanceCountingExtensionId {
   type Ext = InstanceCountingExtension;
 
-  fn create_extension(&self, _system: &mut ActorSystem) -> Result<InstanceCountingExtension, ExtensionError> {
-    self.count.fetch_add(1, Ordering::SeqCst);
+  fn create_extension(&self, system: &mut ActorSystem) -> Result<InstanceCountingExtension, ExtensionError> {
+    *INSTANCE_COUNTING_CREATIONS.lock().expect("the creations").entry(system.name().to_string()).or_insert(0) += 1;
     Ok(InstanceCountingExtension)
   }
 }
+
+// The original's `reference.conf` entry
+// `pekko.library-extensions += "org.apache.pekko.actor.InstanceCountingExtension"`.
+fraktor_actor::library_extension!(InstanceCountingExtensionId);
+// The original's case 6 lists the extension three times; the second offer
+// is a second link-time registration of the same id.
+fraktor_actor::library_extension!(InstanceCountingExtensionId);
 
 /// The start and the stop of the actor [`StartingExtensionId`] starts, in
 /// order.
@@ -267,18 +276,32 @@ fn fails_the_actor_system_if_a_listed_extension_fails_to_start() {
   assert_eq!(*lifecycle.lock().expect("the lifecycle"), ["pre_start", "post_stop"]);
 }
 
+// "allow for auto-loading of library-extensions from reference.conf"
+#[test]
+fn allows_auto_loading_of_library_extensions() {
+  // The user hands the system nothing: the extension a library registered
+  // is created when the system starts.
+  let mut system = ActorSystem::new("auto-loading", boundary());
+
+  assert_eq!(InstanceCountingExtensionId::creations_in("auto-loading"), 1);
+  assert!(system.has_extension(&InstanceCountingExtensionId));
+
+  system.terminate();
+}
+
 // "not create duplicate instances when auto-loading of library-extensions"
 #[test]
 fn does_not_create_duplicate_instances_when_auto_loading_library_extensions() {
-  let id = InstanceCountingExtensionId::new();
-  // The same extension is offered three times in the library column, as the
-  // original lists it three times (once with a `$` suffix) in its config.
+  // Three offers of one extension, as the original lists it three times
+  // (once with a `$` suffix): two link-time registrations and the library
+  // column of the startup value, plus the listed column on top.
   let startup =
-    ExtensionStartup::new().library_extension(id.clone()).library_extension(id.clone()).library_extension(id.clone());
-  let mut system = ActorSystem::with_extensions("extensions", boundary(), startup).expect("startup succeeds");
+    ExtensionStartup::new().library_extension(InstanceCountingExtensionId).extension(InstanceCountingExtensionId);
+  let mut system =
+    ActorSystem::with_extensions("auto-loading-duplicates", boundary(), startup).expect("startup succeeds");
 
-  assert_eq!(id.count(), 1);
-  assert!(system.has_extension(&id));
+  assert_eq!(InstanceCountingExtensionId::creations_in("auto-loading-duplicates"), 1);
+  assert!(system.has_extension(&InstanceCountingExtensionId));
 
   system.terminate();
 }
