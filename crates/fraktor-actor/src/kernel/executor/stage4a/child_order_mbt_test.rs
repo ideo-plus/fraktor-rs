@@ -25,15 +25,8 @@
 //! a Recreate to both is a permitted restart, a Terminate to both a refusal.
 //! `round` and the initial `granted` are the driver's own bookkeeping.
 
-use std::{
-  cell::RefCell,
-  collections::BTreeMap,
-  path::{Path, PathBuf},
-  process::Command,
-  rc::Rc,
-  string::String,
-  vec::Vec,
-};
+use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
+use core::cell::RefCell;
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -138,8 +131,8 @@ impl Driver for ChildOrderDriver {
   }
 }
 
-fn design_spec() -> PathBuf {
-  Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/issue-333/child_order.qnt")
+fn design_spec() -> std::path::PathBuf {
+  std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/issue-333/child_order.qnt")
 }
 
 // The model's whole trace: both permitted at round 1, then a refused first
@@ -154,7 +147,7 @@ fn expected() -> Vec<ChildOrderState> {
 
 // A copy of the design model with one substitution, under its own directory so
 // that quint still takes `child_order` as the main module.
-fn mutant(variant: &str, (from, to): (&str, &str)) -> PathBuf {
+fn mutant(variant: &str, (from, to): (&str, &str)) -> std::path::PathBuf {
   let source = std::fs::read_to_string(design_spec()).expect("the design model is readable");
   assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
   let dir = std::env::temp_dir().join(format!("fraktor-child-order-{}-{variant}", std::process::id()));
@@ -164,7 +157,7 @@ fn mutant(variant: &str, (from, to): (&str, &str)) -> PathBuf {
   path
 }
 
-fn remove_mutant(path: &Path) {
+fn remove_mutant(path: &std::path::Path) {
   if let Some(dir) = path.parent() {
     let _ = std::fs::remove_dir_all(dir);
   }
@@ -172,7 +165,7 @@ fn remove_mutant(path: &Path) {
 
 // Replays one trace of `spec` on the real executor and returns quint-connect's
 // verdict with every state the driver observed, in order.
-fn replay(spec: &Path, failing: Failing) -> (Result, Vec<ChildOrderState>) {
+fn replay(spec: &std::path::Path, failing: Failing) -> (Result, Vec<ChildOrderState>) {
   let replayed = Rc::new(RefCell::new(Vec::new()));
   let config = Config {
     test_name: format!("child_order {} failing {failing:?}", spec.display()),
@@ -204,8 +197,8 @@ fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
   remove_mutant(&spec);
 }
 
-fn quint_history(spec: &Path) -> Option<i32> {
-  Command::new("quint")
+fn quint_history(spec: &std::path::Path) -> Option<i32> {
+  std::process::Command::new("quint")
     .arg("run")
     .arg(spec)
     .args(["--main", MAIN, "--invariant=history", "--max-steps=2", "--max-samples=1", "--seed=333", "--verbosity=0"])
