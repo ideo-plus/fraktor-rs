@@ -36,9 +36,10 @@
 //   `Arc<Mutex<Option<ThreadId>>>` record, and takes
 //   `std::thread::current()` at its start (section 1, "shared state").
 // - The original builds nested actors inside the actor's constructor. The
-//   port builds them from `pre_start`, because a Rust actor's factory has no
-//   context: case 1 uses `TestActorRef::in_context`, case 2 uses
-//   `ActorContext::actor_of` (section 1, note 1).
+//   port builds them from `pre_start`, because the `Props::new` factory used
+//   here takes no context (`Props::with_context`, #487, passes one): case 1
+//   uses `TestActorRef::in_context`, case 2 uses `ActorContext::actor_of`
+//   (section 1, note 1).
 // - The original reads `underlyingActor` directly. The port does not hand
 //   out the actor; a case reads a snapshot the actor publishes through
 //   `Actor::underlying_snapshot`, taken by a probe that goes through the
@@ -301,6 +302,44 @@ impl Actor for NestedInContext {
   }
 }
 
+/// The order in which `NestedInConstructor` reaches each step, shared with
+/// the test that reads it.
+type ConstructionLog = Arc<Mutex<Vec<&'static str>>>;
+
+/// Not an original fixture: a #487 regression. Like the actor of case 1, it
+/// builds a nested `TestActorRef` in its constructor, but the factory is a
+/// `Props::with_context` factory and the nested actor is started as this
+/// actor's own child under the name `nested`, where the original's nested
+/// actor goes below the guardian.
+struct NestedInConstructor {
+  nested: TestActorRef,
+  log: ConstructionLog,
+}
+
+impl NestedInConstructor {
+  fn props(log: ConstructionLog) -> Props {
+    Props::with_context(move |context| {
+      log.lock().unwrap().push("constructor");
+      let parent = context.self_ref();
+      let nested = TestActorRef::in_context(context, Props::new(|| Idle), Some(&parent), Some("nested"))
+        .expect("the nested actor starts");
+      log.lock().unwrap().push("nested-created");
+      NestedInConstructor { nested, log: log.clone() }
+    })
+  }
+}
+
+impl Actor for NestedInConstructor {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+    self.log.lock().unwrap().push("pre-start");
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    let sender = context.sender();
+    context.tell(&sender, self.nested.actor_ref());
+  }
+}
+
 /// Original: the anonymous actor of case 2, whose constructor calls
 /// `context.actorOf`. The port calls `ActorContext::actor_of` in `pre_start`.
 struct NestedInActorOf {
@@ -407,6 +446,28 @@ fn supports_nested_actor_creation_with_actor_ref() {
     .cloned()
     .expect("the reply is an ActorRef");
   assert_ne!(a_ref, nested, "the nested actor is a different reference");
+  spec.terminate();
+}
+
+// Not an original case: a #487 regression, counted in the ledger as
+// auxiliary. A `Props::with_context` constructor builds a nested
+// `TestActorRef` as its own child before `pre_start` runs.
+#[test]
+fn supports_nested_actor_creation_with_test_actor_ref_in_the_constructor() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let log: ConstructionLog = Arc::new(Mutex::new(Vec::new()));
+  let a = TestActorRef::from_props(spec.system_mut(), NestedInConstructor::props(log.clone()));
+  let a_ref = a.actor_ref();
+  let nested = a_ref
+    .ask("any")
+    .await_result(default_timeout(&spec))
+    .downcast_ref::<ActorRef>()
+    .cloned()
+    .expect("the reply is an ActorRef");
+  assert_ne!(a_ref, nested, "the nested actor is a different reference");
+  assert_eq!(nested.path().parent(), a_ref.path(), "the nested actor is a child of the constructing actor");
+  assert_eq!(nested.path().name(), "nested");
+  assert_eq!(*log.lock().unwrap(), ["constructor", "nested-created", "pre-start"]);
   spec.terminate();
 }
 
