@@ -3511,6 +3511,33 @@ impl SharedTables {
     }
   }
 
+  /// Returns the dispatcher a router head names. The original copies
+  /// `routerDispatcher` into the head's deploy
+  /// (`ActorRefProvider.scala:739-742`) and defaults it to the default
+  /// dispatcher id (`RoundRobin.scala:87・150`), so a head always names a
+  /// dispatcher. Under this port's empty-name contract a registered `""`
+  /// stays as given and an unregistered `""` names the default id.
+  fn router_head_dispatcher<'a>(&self, head: Option<&'a str>) -> &'a str {
+    match head {
+      | Some("") => {
+        let registered = self.inner.with(|s| {
+          let Some(settings) = &s.dispatch_settings else {
+            return false;
+          };
+          let resolved = settings.resolve_dispatcher_with_fallback("", |target| s.dispatchers.has_dispatcher(target));
+          !matches!(resolved, Ok(None))
+        });
+        if registered {
+          ""
+        } else {
+          DEFAULT_DISPATCHER_ID
+        }
+      },
+      | Some(name) => name,
+      | None => DEFAULT_DISPATCHER_ID,
+    }
+  }
+
   fn try_spawn_router(
     &self,
     props: Props,
@@ -3521,7 +3548,7 @@ impl SharedTables {
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     if let Some(group_config) = props.group_router().cloned() {
-      let head_dispatcher = group_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
+      let head_dispatcher = self.router_head_dispatcher(group_config.router_dispatcher.as_deref());
       let Some(logic) = routing_logic_for_group(&group_config.kind) else {
         let head_props =
           Props::new(|| RouterHeadActor { routed: None, mode: RouterHeadMode::Group }).with_dispatcher(head_dispatcher);
@@ -3568,7 +3595,7 @@ impl SharedTables {
     }
 
     let router_config = props.router().cloned().expect("try_spawn_router requires a router config");
-    let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
+    let head_dispatcher = self.router_head_dispatcher(router_config.router_dispatcher.as_deref());
     let routee_props = props.without_router();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
       let head_props = Props::new(move || RouterHeadActor {
