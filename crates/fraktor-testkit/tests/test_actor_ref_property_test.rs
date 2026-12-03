@@ -36,7 +36,7 @@
 
 use core::any::Any;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -1270,5 +1270,168 @@ fn i12_read_after_a_resume_decision_follows_the_mailbox_again() {
   let read = panic::catch_unwind(AssertUnwindSafe(|| world.child.underlying_snapshot::<Instance>()))
     .map_err(|error| panic_message(&error));
   assert_eq!(read, Ok(Instance { generation: 1, failures: 2 }), "the read waits behind the queued failing message");
+  world.spec.terminate();
+}
+
+// A stop or a restart that must wait for children keeps the instance. Pekko's
+// underlyingActor throws only when the mailbox is closed and otherwise
+// returns the actor field as it stands (TestActorRef.scala:124-133,
+// dungeon/Dispatch.scala:71). The field is cleared only by a failed creation
+// and at the end of finishTerminate, not by clearActorFields
+// (ActorCell.scala:661-666, 737-745; dungeon/FaultHandling.scala:247-276),
+// and finishRecreate replaces it only once the children are gone
+// (dungeon/FaultHandling.scala:92-117, 278-286). The three states are:
+// - held decision: the failed instance, without a turn of the parent (above);
+// - instance retained while a stop or a restart waits for children: that
+//   instance, without a turn of the grandchild;
+// - instance discarded: the new one after the restart, and "underlying actor
+//   is terminated" after the stop.
+
+/// Records its own stop: the grandchild a stop or a restart waits for.
+struct Grandchild {
+  stopped: Arc<AtomicBool>,
+}
+
+impl Actor for Grandchild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn post_stop(&mut self) {
+    self.stopped.store(true, Ordering::Relaxed);
+  }
+}
+
+/// A [`FailingChild`] that starts one grandchild and counts its
+/// `pre_restart` runs.
+struct ParentingChild {
+  failing: FailingChild,
+  pre_restarts: Arc<AtomicUsize>,
+  grandchild_stopped: Arc<AtomicBool>,
+}
+
+impl Actor for ParentingChild {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let stopped = self.grandchild_stopped.clone();
+    let grandchild = Props::new(move || Grandchild { stopped: stopped.clone() });
+    context.actor_of(grandchild, "grandchild").expect("the grandchild starts");
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.failing.receive(context, message);
+  }
+
+  fn pre_restart(&mut self, context: &mut ActorContext<'_>, reason: &(dyn Any + Send), message: Option<&Message>) {
+    self.pre_restarts.fetch_add(1, Ordering::Relaxed);
+    self.failing.pre_restart(context, reason, message);
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    self.failing.underlying_snapshot()
+  }
+}
+
+struct WaitingForGrandchild {
+  spec: FraktorSpec,
+  decisions: Arc<AtomicUsize>,
+  pre_restarts: Arc<AtomicUsize>,
+  grandchild_stopped: Arc<AtomicBool>,
+  step_boundary: ActorRef,
+  child: TestActorRef,
+}
+
+impl WaitingForGrandchild {
+  /// Starts a child with one grandchild under a parent that restarts it.
+  fn new() -> Self {
+    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let decisions = Arc::new(AtomicUsize::new(0));
+    let parent_decisions = decisions.clone();
+    let directive = Directive::Restart;
+    let parent =
+      spec.system_mut().actor_of(Props::new(move || DecidingParent { decisions: parent_decisions.clone(), directive }));
+    let step_boundary = spec.system_mut().actor_of(Props::new(|| Idle));
+    spec.system_mut().run_until_idle();
+    let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (pre_restarts, grandchild_stopped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (child_pre_restarts, child_grandchild_stopped) = (pre_restarts.clone(), grandchild_stopped.clone());
+    let props = Props::new(move || ParentingChild {
+      failing: FailingChild {
+        instance: Instance { generation: generations.fetch_add(1, Ordering::Relaxed) + 1, failures: 0 },
+        raised: raised.clone(),
+      },
+      pre_restarts: child_pre_restarts.clone(),
+      grandchild_stopped: child_grandchild_stopped.clone(),
+    });
+    let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
+    spec.system_mut().run_until_idle();
+    Self { spec, decisions, pre_restarts, grandchild_stopped, step_boundary, child }
+  }
+
+  /// Runs the system turns queued so far and stops at the idle actor's
+  /// message: `run_one` skips system-only turns, so without this message
+  /// it would also run the grandchild's stop.
+  fn step(&mut self) {
+    self.step_boundary.tell((), self.spec.system().dead_letters());
+    assert!(self.spec.system_mut().run_one(), "the idle actor takes the step message");
+  }
+
+  fn grandchild_stopped(&self) -> bool {
+    self.grandchild_stopped.load(Ordering::Relaxed)
+  }
+}
+
+#[test]
+fn i12_read_while_a_restart_waits_for_children_returns_the_retained_instance() {
+  let mut world = WaitingForGrandchild::new();
+  world.child.tell(Fail, world.spec.system().dead_letters());
+  assert!(world.spec.system_mut().run_one(), "the child handles its failing message");
+  world.step();
+  assert_eq!(world.decisions.load(Ordering::Relaxed), 1, "fixed input: the parent has decided on a restart");
+  world.step();
+  assert_eq!(world.pre_restarts.load(Ordering::Relaxed), 1, "fixed input: pre_restart has run on the old instance");
+  assert!(!world.grandchild_stopped(), "fixed input: the restart waits for the grandchild");
+
+  let read = panic::catch_unwind(AssertUnwindSafe(|| world.child.underlying_snapshot::<Instance>()))
+    .map_err(|error| panic_message(&error));
+  assert_eq!(
+    (read, world.grandchild_stopped()),
+    (Ok(Instance { generation: 1, failures: 1 }), false),
+    "Pekko returns the old instance it keeps until finishRecreate, without a turn of the grandchild"
+  );
+
+  world.spec.system_mut().run_until_idle();
+  assert!(world.grandchild_stopped(), "fixed input: the grandchild has stopped and the restart has finished");
+  assert_eq!(
+    world.child.underlying_snapshot::<Instance>(),
+    Instance { generation: 2, failures: 0 },
+    "once the old instance is replaced, the read finds the new one"
+  );
+  world.spec.terminate();
+}
+
+#[test]
+fn i12_read_while_a_stop_waits_for_children_returns_the_retained_instance() {
+  let mut world = WaitingForGrandchild::new();
+  let child = world.child.actor_ref();
+  world.spec.system_mut().stop(&child);
+  world.step();
+  assert!(!world.grandchild_stopped(), "fixed input: the stop waits for the grandchild");
+  assert!(!world.child.is_terminated(), "fixed input: the child has not finished its stop");
+
+  let read = panic::catch_unwind(AssertUnwindSafe(|| world.child.underlying_snapshot::<Instance>()))
+    .map_err(|error| panic_message(&error));
+  assert_eq!(
+    (read, world.grandchild_stopped(), world.child.is_terminated()),
+    (Ok(Instance { generation: 1, failures: 0 }), false, false),
+    "Pekko returns the instance it keeps until finishTerminate, without a turn of the grandchild"
+  );
+
+  world.spec.system_mut().run_until_idle();
+  assert!(world.child.is_terminated(), "fixed input: the stop has finished and discarded the instance");
+  let read = panic::catch_unwind(AssertUnwindSafe(|| world.child.underlying_snapshot::<Instance>()))
+    .map_err(|error| panic_message(&error));
+  assert!(
+    read.as_ref().is_err_and(|message| message.contains("underlying actor is terminated")),
+    "a closed mailbox reports the terminated actor: {read:?}"
+  );
+  assert_eq!(world.pre_restarts.load(Ordering::Relaxed), 0);
   world.spec.terminate();
 }
