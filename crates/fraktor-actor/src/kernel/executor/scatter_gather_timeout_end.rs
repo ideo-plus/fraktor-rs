@@ -14,7 +14,6 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-
 /// How a scatter-gather timeout leaves the executor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScatterGatherTimeoutEnd {

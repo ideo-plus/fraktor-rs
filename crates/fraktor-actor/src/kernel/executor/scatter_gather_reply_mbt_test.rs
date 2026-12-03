@@ -220,7 +220,13 @@ impl Fixture {
         } else {
           WatchCommand::Unwatch(replier.clone())
         };
-        routee.tell(command, self.system.dead_letters());
+        // The routee may outlive the gathering system, so its own system
+        // supplies the sender once the gathering one has terminated.
+        let sender = match self.routee_system.as_ref() {
+          | Some(other) => other.dead_letters(),
+          | None => self.system.dead_letters(),
+        };
+        routee.tell(command, sender);
       },
       | "Terminate" => {
         drop(self.system.terminate());
