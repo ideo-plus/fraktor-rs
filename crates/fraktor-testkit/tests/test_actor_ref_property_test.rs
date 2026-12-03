@@ -1378,6 +1378,49 @@ impl WaitingForGrandchild {
   }
 }
 
+// A child suspended because its parent failed keeps its instance too: the
+// parent's handleInvokeFailure suspends its children and leaves their actor
+// field alone (dungeon/FaultHandling.scala:124-128, 215-235), so Pekko's
+// underlyingActor returns the child at once while the grandparent has not
+// decided (TestActorRef.scala:124-133). The port reads such a child through a
+// probe, because no failure is recorded on the child itself; the probe drives
+// the grandparent's restart, whose pre_restart stops the child.
+#[test]
+fn i12_read_of_a_child_suspended_by_its_failed_parent_returns_the_instance() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (decisions, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+  let slot = Arc::new(Mutex::new(None));
+  let (grandparent_decisions, parent_raised, parent_slot) = (decisions.clone(), raised.clone(), slot.clone());
+  spec.system_mut().actor_of(Props::new(move || PlainChildParent {
+    decisions: grandparent_decisions.clone(),
+    raised: parent_raised.clone(),
+    child: parent_slot.clone(),
+  }));
+  spec.system_mut().run_until_idle();
+  let parent = slot.lock().unwrap().clone().expect("fixed input: the grandparent published the parent");
+  let child_raised = Arc::new(AtomicUsize::new(0));
+  let props = Props::new(move || FailingChild {
+    instance: Instance { generation: 7, failures: 0 },
+    raised: child_raised.clone(),
+  });
+  let child = TestActorRef::from_props_with_supervisor(spec.system_mut(), props, &parent);
+  spec.system_mut().run_until_idle();
+  parent.tell(Fail, spec.system().dead_letters());
+  assert!(spec.system_mut().run_one(), "the parent handles its failing message");
+  assert_eq!(raised.load(Ordering::Relaxed), 1, "fixed input: the parent has failed");
+  assert_eq!(decisions.load(Ordering::Relaxed), 0, "fixed input: the grandparent's decision is still pending");
+  assert!(!child.is_terminated(), "fixed input: the child is suspended, not stopped");
+
+  let read = panic::catch_unwind(AssertUnwindSafe(|| child.underlying_snapshot::<Instance>()))
+    .map_err(|error| panic_message(&error));
+  assert_eq!(
+    (read, decisions.load(Ordering::Relaxed)),
+    (Ok(Instance { generation: 7, failures: 0 }), 0),
+    "Pekko returns the suspended child's instance without a turn of the grandparent"
+  );
+  spec.terminate();
+}
+
 #[test]
 fn i12_read_while_a_restart_waits_for_children_returns_the_retained_instance() {
   let mut world = WaitingForGrandchild::new();
