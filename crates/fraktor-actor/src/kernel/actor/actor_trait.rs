@@ -56,6 +56,23 @@ impl BeforeInstallToken {
   }
 }
 
+/// The token that keeps [`Actor::enter_delivery`] and
+/// [`Actor::leave_delivery`] internal entries of the kernel.
+///
+/// Like [`BeforeInstallToken`], the type is private to the crate, so code
+/// outside the crate can neither call these hooks nor override them. The cell
+/// that hands a message to the behaviour is the only caller.
+pub(crate) struct DeliveryToken {
+  _private: (),
+}
+
+impl DeliveryToken {
+  /// Returns a token for the delivery that is about to start or has ended.
+  pub(crate) fn new() -> Self {
+    Self { _private: () }
+  }
+}
+
 pub trait Actor: Send {
   /// Handles one message.
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message);
@@ -136,6 +153,29 @@ pub trait Actor: Send {
   /// the hook nor override it.
   #[allow(private_interfaces)]
   fn initialize_before_install(&mut self, _context: &mut ActorContext<'_>, _token: BeforeInstallToken) {}
+
+  /// Runs before the behaviour handles `message`, whether the initial
+  /// `receive` or a frame that `push_behavior` or `change_behavior` installed
+  /// answers it.
+  ///
+  /// Mirrors the part of Pekko's `aroundReceive` that runs before
+  /// `super.aroundReceive(receive, msg)`. The default does nothing.
+  /// `DiagnosticActorLogging` uses it to install `mdc(msg)` on the actor's
+  /// log. The hook is an internal entry of the kernel: its last parameter is
+  /// a [`DeliveryToken`], a type private to the crate.
+  #[allow(private_interfaces)]
+  fn enter_delivery(&mut self, _context: &mut ActorContext<'_>, _message: &Message, _token: DeliveryToken) {}
+
+  /// Runs after the behaviour has handled a message, also when the delivery
+  /// failed.
+  ///
+  /// Mirrors the `finally` of Pekko's `aroundReceive`: it runs on a normal
+  /// return, after a panic the failure catcher stopped, and after
+  /// [`Actor::enter_delivery`] itself panicked. The default does nothing.
+  /// The hook is an internal entry of the kernel, like
+  /// [`Actor::enter_delivery`].
+  #[allow(private_interfaces)]
+  fn leave_delivery(&mut self, _token: DeliveryToken) {}
 
   /// Returns the strategy this actor applies to the children it starts.
   ///

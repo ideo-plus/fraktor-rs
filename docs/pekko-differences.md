@@ -7,7 +7,7 @@
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
 #420・#421・#422・#423・#424・#425・#426・#428・#430・#431・#432・#437・#438・#440・#441・#444・#445・#446・
 #448・#449・#456・#457・#458・#459・#460・#461・#462・#465・
-#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#508・#515・#577・#578・#600・#601・#630・#634・#635 と、設計
+#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#508・#515・#577・#578・#600・#601・#630・#634・#635・#700・#701・#703 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -151,3 +151,6 @@
 | 一時的（原典どおりに戻す） | 受理済みタイマーの配達期限を設定 tick へ切り上げる原典との差 | `LightArrayRevolverScheduler.scala:93-97・181-186`、`dungeon/ReceiveTimeout.scala:74-78`、`FSM.scala:141-151・901-912` | `#601` の `LightArrayRevolverScheduler` に加え、`Executor` 内 `ReceiveTimeout` / `FSM` タイマー（単発・状態・`FixedDelay`・`FixedRate` 初回）も共通純粋関数 `wheel_deadline_rounded` で正の遅延を tick 倍数へ切り上げ、ゼロ遅延の即時配達を維持するように揃えた | #526 | ずれを戻す列（6c） | closed |
 | 一時的（原典どおりに戻す） | タイマー予約時の基準時刻を wheel の tick 位相境界へ揃える原典との差 | `LightArrayRevolverScheduler.scala:218・285-305` | 公開 scheduler と Executor の ReceiveTimeout・FSM タイマーが `WheelState` の同じ起点を使う。最初の wheel 駆動または Executor の正の予約で起点を初期化し、時計交換では経過時間を保つ。期限は `ceil((at - origin) / tick) + ticks` で求める | #587 | ずれを戻す列（6c） | closed |
 | 一時的（原典どおりに戻す） | `FixedRate` タイマーの sub-tick ドリフト補償 | `LightArrayRevolverScheduler.scala:143-170・234・289` | Executor の FSM でも予定時刻を発火ごとに 1 周期進め、`max(period - drift, 1 ns)` で次の間隔を求める。設定した周期が tick 以上なら原典と同じく tick 数へ切り捨てる。周期が tick 未満の場合は、同期駆動で同じ時刻に配送が重ならないよう、算出した正の間隔を次回の期限に使う。遅れた分は時計の次の読み取り以降に配送する | #588 | ずれを戻す列（6c） | closed |
+| 一時的（原典どおりに戻す） | `DiagnosticActorLogging` が無く、メッセージごとの MDC をアクターが自分で入れ直す | `actor/Actor.scala:372-384`、`LoggerSpec.scala:133-150・241-281` | 戻した。`DiagnosticActorLogging`（`log`・`mdc`）と `Props::diagnostic` を足した。受信のたびに `mdc(msg)` をアクターの log に入れ、受信の後に消す。become で積んだ振る舞いも同じ文脈で走り、受信が panic したときも消す（`actor_context.rs` の `run_behavior`、`actor_cell.rs` の `receive`）。log source はアクターのパス。log class だけは整数 `3` で、#703 に分けた | #700 | 戻した（`diagnostic_actor_logging_test.rs`） | closed |
+| 一時的（原典どおりに戻す） | `Mdc` の値が文字列に限られる | `event/Logging.scala:1176`、`LoggerSpec.scala:241-281` | 原典の `MDC` は `Map[String, Any]` で、Ticket 3671 は `requestId` を整数 1、`currentMsgLength` を整数 22 と照合する。fraktor の `Mdc` は `BTreeMap<String, String>`（`Logging.rs:21`）で、整数は文字列の "1"・"22" として持ち、値の型を区別できない | #701 | 文字列以外の値を型つきで持てる MDC にする（`no_std` の kernel に置けること） | open |
+| 一時的（原典どおりに戻す） | `DiagnosticActorLogging` の log class がアクターの型でない | `actor/Actor.scala:374`、`event/Logging.scala:293・334-337・655-659` | 原典の `Logging(this)` は log class をアクターのクラス（`getClass`）にする。fraktor の log class は `i32` で、`Props::diagnostic` の log は executor がアクターのイベントに付ける `3`（`ACTOR_LOG_CLASS`）を使う。log source（アクターのパス）は原典どおり | #703 | log class がアクターの型を表せるようにする。直さない場合は 119 行目と同じ環境の違いとして閉じる（オーナーの判断） | open |

@@ -22,6 +22,9 @@ use alloc::boxed::Box;
 
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::DiagnosticActorAdapter;
+use crate::kernel::actor::DiagnosticActorLogging;
+use crate::kernel::actor::Logging::LogPublisher;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
@@ -117,6 +120,23 @@ impl Props {
       router: None,
       group_router: None,
     }
+  }
+
+  /// Creates a recipe for an actor that mixes in `DiagnosticActorLogging`.
+  ///
+  /// Mirrors `Props[A]` for a class that extends `DiagnosticActorLogging`.
+  /// Rust cannot override `aroundReceive` through a trait, so the recipe is
+  /// where the actor states it: `factory` receives the actor's log, which the
+  /// actor returns from [`DiagnosticActorLogging::log`]. The system binds the
+  /// log to its event stream and the actor's path when the instance starts,
+  /// and installs [`DiagnosticActorLogging::mdc`] of each message on it while
+  /// the behaviour handles that message.
+  pub fn diagnostic<F, A>(factory: F) -> Self
+  where
+    F: Fn(LogPublisher) -> A + Send + Sync + 'static,
+    A: DiagnosticActorLogging + 'static,
+  {
+    Self::new(move || DiagnosticActorAdapter::new(factory(LogPublisher::unbound())))
   }
 
   /// Records the name of the dispatcher the actor should run on.
