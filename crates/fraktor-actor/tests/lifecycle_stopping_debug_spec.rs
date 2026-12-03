@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{Debug, EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, DebugSettings, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DebugSettings, Props, Terminated};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
@@ -163,6 +163,57 @@ impl Actor for RestartingGrandparent {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+/// Owns a function reference, and optionally a child whose `post_stop` sends
+/// the owner a second `Terminate` before its exit reaches the owner.
+struct FunctionRefOwner {
+  with_child: bool,
+  function_slot: Arc<Mutex<Option<ActorRef>>>,
+  handler_calls: Arc<Mutex<usize>>,
+}
+
+impl Actor for FunctionRefOwner {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let handler_calls = Arc::clone(&self.handler_calls);
+    let function_ref = context.add_function_ref(move |_: &ActorRef, _: Message| {
+      *handler_calls.lock().unwrap() += 1;
+    });
+    *self.function_slot.lock().unwrap() = Some(function_ref.as_actor_ref());
+    if self.with_child {
+      let parent = context.self_ref();
+      context
+        .actor_of(
+          Props::new(move || StopParentOnPostStopChild {
+            parent: parent.clone(),
+            stop_parent: true,
+            observation: None,
+          }),
+          "child",
+        )
+        .unwrap();
+    }
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+/// Watches `target` from `pre_start` and records every `Terminated` it gets.
+struct TerminatedRecorder {
+  target: ActorRef,
+  seen: Arc<Mutex<Vec<ActorRef>>>,
+}
+
+impl Actor for TerminatedRecorder {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.watch(&self.target);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      self.seen.lock().unwrap().push(terminated.target().clone());
+    }
+  }
 }
 
 fn setup_with_debug(settings: DebugSettings) -> ActorSystemSetup {
@@ -353,4 +404,86 @@ fn terminate_during_recreation_child_wait_publishes_stopping_debug_once() {
     sink_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
   assert_eq!(stream_stopping, vec![expected.clone()]);
   assert_eq!(sink_stopping, vec![expected]);
+}
+
+// The stop of an actor that owns a function reference ends that reference in
+// `finish_terminate` (#665). The `stopping` Debug belongs to the child wait in
+// `terminate` alone (FaultHandling.scala:200-206): a function reference is not
+// a child in `childrenRefs`, so owning one neither makes the owner wait nor
+// adds a `stopping`, and the owner's child wait still publishes exactly one.
+#[test]
+fn function_ref_release_on_owner_stop_keeps_stopping_debug_to_the_child_wait() {
+  for (name, with_child) in [("StoppingDebugFunctionRefWithChild", true), ("StoppingDebugFunctionRefOnly", false)] {
+    let settings = DebugSettings::defaults().with_lifecycle(true);
+    let mut system = new_system(name, Some(setup_with_debug(settings)));
+    let (stream_events, sink_events) = attach_debug_observers(&mut system);
+    let function_slot = Arc::new(Mutex::new(None));
+    let handler_calls = Arc::new(Mutex::new(0_usize));
+    let owner = system
+      .actor_of_named(
+        Props::new({
+          let function_slot = Arc::clone(&function_slot);
+          let handler_calls = Arc::clone(&handler_calls);
+          move || FunctionRefOwner {
+            with_child,
+            function_slot: Arc::clone(&function_slot),
+            handler_calls: Arc::clone(&handler_calls),
+          }
+        }),
+        "owner",
+      )
+      .unwrap();
+    system.run_until_idle();
+    let function_ref = function_slot.lock().unwrap().clone().expect("the owner created its function ref");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    system
+      .actor_of_named(
+        Props::new({
+          let target = function_ref.clone();
+          let seen = Arc::clone(&seen);
+          move || TerminatedRecorder { target: target.clone(), seen: Arc::clone(&seen) }
+        }),
+        "recorder",
+      )
+      .unwrap();
+    system.run_until_idle();
+    function_ref.tell("live", system.dead_letters());
+    system.run_until_idle();
+    assert_eq!(*handler_calls.lock().unwrap(), 1, "{name}");
+
+    system.stop(&owner);
+    system.run_until_idle();
+
+    let stream_stopping: Vec<_> =
+      stream_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+    let sink_stopping: Vec<_> =
+      sink_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+    let expected: Vec<_> = if with_child {
+      vec![CapturedDebug { source: owner.path().to_string(), class: ACTOR_LOG_CLASS, message: "stopping".to_string() }]
+    } else {
+      Vec::new()
+    };
+    assert_eq!(stream_stopping, expected, "{name}");
+    assert_eq!(sink_stopping, expected, "{name}");
+    assert_eq!(*seen.lock().unwrap(), vec![function_ref.clone()], "{name}");
+    function_ref.tell("late", system.dead_letters());
+    system.run_until_idle();
+    assert_eq!(*handler_calls.lock().unwrap(), 1, "{name}");
+    system.actor_of_named(Props::new(|| LeafActor), "owner").expect("the owner finished its stop");
+  }
+}
+
+#[test]
+fn stopping_a_function_ref_directly_does_not_publish_stopping_debug() {
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  let mut system = new_system("StoppingDebugDirectFunctionRef", Some(setup_with_debug(settings)));
+  let (stream_events, sink_events) = attach_debug_observers(&mut system);
+  let function_ref = system.function_ref("direct", |_: &ActorRef, _: Message| {});
+  system.run_until_idle();
+
+  system.stop(&function_ref);
+  system.run_until_idle();
+
+  assert!(stream_events.lock().unwrap().iter().all(|event| event.message != "stopping"));
+  assert!(sink_events.lock().unwrap().iter().all(|event| event.message != "stopping"));
 }
