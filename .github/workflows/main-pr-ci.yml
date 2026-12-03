@@ -1,4 +1,5 @@
 name: Main PR CI
+run-name: "Main PR CI #${{ github.event.pull_request.number }} base=${{ github.event.pull_request.base.sha }} head=${{ github.event.pull_request.head.sha }}"
 
 on:
   pull_request:
