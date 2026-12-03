@@ -25,22 +25,27 @@ if ! rustup target list --installed | grep -qx 'thumbv7em-none-eabihf'; then
   exit 2
 fi
 
-echo "==> [rust 1/6] cargo fmt --check"
+echo "==> [rust 1/7] cargo fmt --check"
 cargo fmt --all -- --check
 
-echo "==> [rust 2/6] cargo clippy"
+echo "==> [rust 2/7] cargo clippy"
 cargo clippy -j "$jobs" --workspace --all-targets -- -D warnings
 
-echo "==> [rust 3/6] cargo test"
+echo "==> [rust 3/7] cargo test"
 cargo test -j "$jobs" --workspace
 
-echo "==> [rust 4/6] cargo check (no_std, thumbv7em)"
+echo "==> [rust 4/7] cargo check (no_std, thumbv7em)"
 cargo check -j "$jobs" -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
 
-echo "==> [rust 5/6] syn-check tests"
+echo "==> [rust 5/7] no-std reentry verify (#689)"
+cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
+cargo test -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
+cargo check -j "$jobs" --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+
+echo "==> [rust 6/7] syn-check tests"
 cargo test -j "$jobs" --quiet --locked --manifest-path tools/syn-check/Cargo.toml
 
-echo "==> [rust 6/6] syn checker"
+echo "==> [rust 7/7] syn checker"
 for dir in crates/*/; do
   if ! output="$(cargo run -j "$jobs" --quiet --release --locked --manifest-path tools/syn-check/Cargo.toml -- --format json "${dir%/}" 2>&1)"; then
     printf '%s\n' "$output" >&2

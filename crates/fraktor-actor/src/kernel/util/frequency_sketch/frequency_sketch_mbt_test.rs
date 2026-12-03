@@ -27,7 +27,7 @@ use super::super::super::{
   counter_bits::CounterBits, counter_matrix::CounterMatrix, reset_size::ResetSize, sketch_depth::SketchDepth,
   sketch_width::SketchWidth, FrequencySketch, FrequencySketchHasher, FrequencySketchSettings, StringHasher,
 };
-use crate::kernel::tests::{pick_i64, pick_value, run_mbt};
+use crate::kernel::tests::{pick_i64, pick_value, replay_mbt, run_mbt, ModelEntry};
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
@@ -234,4 +234,50 @@ fn frequency_sketch_wide_mbt() {
     25,
     WideDriver::default(),
   );
+}
+
+/// The parameters of the `narrow` module of `frequency_sketch_test.qnt`, with
+/// the model's `Bug` switch.
+fn narrow_params(bug: &str) -> String {
+  format!("Depth = 2, Width = 4, Slots = 32, MaxCount = 3, ResetSize = 10, Bug = \"{bug}\"")
+}
+
+// The model `docs/design/specs/frequency_sketch.qnt` on its own (#739, item
+// 31), with the `narrow` parameters, from a seed of its own.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn frequency_sketch_model_matches_rust() {
+  let entry = ModelEntry::new("frequency_sketch", "narrow", &narrow_params("none"), None);
+  replay_mbt(
+    "frequency_sketch_model_matches_rust",
+    entry.spec(),
+    Some("narrow"),
+    "0x31",
+    40,
+    25,
+    NarrowDriver::default(),
+  )
+  .expect("the counter matrix follows the model");
+}
+
+// Negative controls: the model's own broken variants whose counters or sizes
+// leave the fixed model within these traces. `maxFrequency` changes only the
+// frequency the model reads, which the compared state does not hold.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_the_broken_counter_models() {
+  for bug in ["noOddAdjust", "noSaturation", "staleSize", "firstRowSize"] {
+    let entry = ModelEntry::new("frequency_sketch", "narrow", &narrow_params(bug), None);
+    let error = replay_mbt(
+      "frequency_sketch_broken_model",
+      entry.spec(),
+      Some("narrow"),
+      "0x2a01",
+      40,
+      25,
+      NarrowDriver::default(),
+    )
+    .expect_err("the real counter matrix is not broken");
+    assert_eq!(error.to_string(), "State invariant failed", "{bug}");
+  }
 }
