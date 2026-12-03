@@ -154,9 +154,9 @@ jobs:
           fi
           version=$(node -p "require('@informalsystems/quint/dist/src/rust/binaryManager.js').QUINT_EVALUATOR_VERSION")
           case $version in
-            v0.6.0)
-              archive_sha256=61755a09d5052d93a4e75e840059edfd0d3674aeda164b9d2464be3d6e21b1c2
-              executable_sha256=b2efdeac5713d153e41bf2143b94ed75d888fdd5637f4a5d61a04c695313510a
+            v0.8.0)
+              archive_sha256=774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
+              executable_sha256=e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0
               ;;
             *)
               echo "::error::no pinned digests for Rust evaluator $version; add them to ci.yml"
