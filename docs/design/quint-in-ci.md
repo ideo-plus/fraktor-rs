@@ -7,7 +7,7 @@
 
 | ファイル | 変更 |
 |:---|:---|
-| `package.json` / `package-lock.json` | `@informalsystems/quint` を `0.32.0` に固定して devDependencies へ足す（`npm ci` で再現） |
+| `package.json` / `package-lock.json` | `@informalsystems/quint` を `0.35.0` に固定して devDependencies へ足す（`npm ci` で再現） |
 | `.github/workflows/ci.yml` | `quint` ジョブを足す。`check` とは別ジョブで並行に走らせる |
 | `scripts/quint-check-specs.sh` | 仕様を検査する本体。ジョブはこれを呼ぶだけ。手元でもリポジトリ直下で `bash scripts/quint-check-specs.sh` で同じものが流れる |
 | `docs/design/quint-in-ci.md` | この文書 |
@@ -121,7 +121,7 @@ quint 0.32.0 の既定の評価器（Rust、`v0.6.0`）は npm の包みに入�
 
 ## 守る不変条件
 
-- 版は `package-lock.json` の `quint 0.32.0` だけを使う（`./node_modules/.bin/quint` を直接呼び、
+- 版は `package-lock.json` の `quint 0.35.0` だけを使う（`./node_modules/.bin/quint` を直接呼び、
   `npx` のように別版を取りに行く経路を使わない）
 - 検査を弱めない：`typecheck` の失敗、`test` の失敗、`run` の不変条件違反は、どれもジョブを
   非ゼロで終わらせる
