@@ -7290,6 +7290,10 @@ impl SharedTables {
   }
 
   /// Runs the first half of a restart of `cell` in its own run (Pekko's `faultRecreate`).
+  ///
+  /// `pre_restart` sees the sender in the cell's [`FailedMessage`], or dead
+  /// letters if the cell has no record. The first half clears the record
+  /// before waiting for children to stop, as Pekko's `clearActorFields` does.
   fn fault_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
     debug_assert!(mailbox.is_suspended(), "a Recreate answers a suspend");
     if !cell.is_created() {
@@ -7371,6 +7375,10 @@ impl SharedTables {
   }
 
   /// Runs the second half of a restart of `cell` (Pekko's `finishRecreate`).
+  ///
+  /// Releases one mailbox suspension and clears the perpetrator before
+  /// creating the new instance. The first half clears the [`FailedMessage`],
+  /// so `post_restart` sees dead letters as its `sender()`.
   fn finish_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
     let target = cell.self_ref();
     let survivors: Vec<ActorRef> = self.children_of(&target);
