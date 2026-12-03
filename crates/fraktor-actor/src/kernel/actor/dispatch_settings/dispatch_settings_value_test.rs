@@ -141,27 +141,65 @@ fn mailbox_kinds_follow_dispatcher_aliases_and_preserve_definitions() {
 }
 
 #[test]
-fn omitted_and_empty_dispatcher_resolve_default_dispatcher_capacities() {
+fn omitted_and_empty_dispatcher_take_stash_from_default_dispatcher_and_mailbox_capacity_from_default_mailbox() {
   let mut settings = DispatchSettings::new();
   settings.define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13));
-  for dispatcher in [None, Some(""), Some(DEFAULT_DISPATCHER_ID)] {
-    assert_eq!(settings.resolve_capacities(dispatcher, None), Ok((limited(11), limited(13))), "{dispatcher:?}");
+  for dispatcher in [None, Some("")] {
+    assert_eq!(
+      settings.resolve_capacities(dispatcher, None),
+      Ok((CapacityLimit::Unlimited, limited(13))),
+      "{dispatcher:?}"
+    );
   }
+  assert_eq!(settings.resolve_capacities(Some(DEFAULT_DISPATCHER_ID), None), Ok((limited(11), limited(13))));
+
+  let mut with_default_mailbox = settings.clone();
+  with_default_mailbox.define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(30, 40));
+  for dispatcher in [None, Some("")] {
+    for mailbox in [None, Some(""), Some(DEFAULT_MAILBOX_ID)] {
+      assert_eq!(
+        with_default_mailbox.resolve_capacities(dispatcher, mailbox),
+        Ok((limited(30), limited(13))),
+        "{dispatcher:?}, {mailbox:?}"
+      );
+    }
+  }
+  assert_eq!(
+    with_default_mailbox.resolve_capacities(Some(DEFAULT_DISPATCHER_ID), None),
+    Ok((limited(11), limited(13)))
+  );
+  assert_eq!(
+    with_default_mailbox.resolve_capacities(Some(DEFAULT_DISPATCHER_ID), Some(DEFAULT_MAILBOX_ID)),
+    Ok((limited(30), limited(13)))
+  );
 
   let mut aliased = DispatchSettings::new();
   aliased
     .define_dispatcher("target", MailboxDefinition::bounded(17, 19))
     .alias_dispatcher(DEFAULT_DISPATCHER_ID, "target");
-  for dispatcher in [None, Some(""), Some(DEFAULT_DISPATCHER_ID)] {
-    assert_eq!(aliased.resolve_capacities(dispatcher, None), Ok((limited(17), limited(19))), "{dispatcher:?}");
+  for dispatcher in [None, Some("")] {
+    assert_eq!(
+      aliased.resolve_capacities(dispatcher, None),
+      Ok((CapacityLimit::Unlimited, limited(19))),
+      "{dispatcher:?}"
+    );
   }
+  assert_eq!(aliased.resolve_capacities(Some(DEFAULT_DISPATCHER_ID), None), Ok((limited(17), limited(19))));
+}
 
-  let mut empty_override = DispatchSettings::new();
-  empty_override
+#[test]
+fn registered_empty_dispatcher_counts_as_a_named_dispatcher() {
+  // The port's contract for a registered "" name, not the original's.
+  let mut settings = DispatchSettings::new();
+  settings
     .define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13))
     .define_dispatcher("", MailboxDefinition::bounded(3, 5));
-  assert_eq!(empty_override.resolve_capacities(Some(""), None), Ok((limited(3), limited(5))));
-  assert_eq!(empty_override.resolve_capacities(None, None), Ok((limited(11), limited(13))));
+  assert_eq!(settings.resolve_capacities(Some(""), None), Ok((limited(3), limited(5))));
+  assert_eq!(settings.resolve_capacities(None, None), Ok((CapacityLimit::Unlimited, limited(13))));
+
+  let mut aliased = DispatchSettings::new();
+  aliased.define_dispatcher("head", MailboxDefinition::bounded(3, 5)).alias_dispatcher("", "head");
+  assert_eq!(aliased.resolve_capacities(Some(""), None), Ok((limited(3), limited(5))));
 }
 
 #[test]

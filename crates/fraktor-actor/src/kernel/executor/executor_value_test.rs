@@ -6944,31 +6944,40 @@ mod actor_creation_configuration {
   }
 
   #[test]
-  fn omitted_and_empty_dispatcher_without_a_definition_resolve_default_dispatcher_capacities() {
+  fn omitted_and_empty_dispatcher_take_stash_from_default_dispatcher_and_mailbox_capacity_from_default_mailbox() {
+    let limit = CapacityLimit::from_count;
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13));
-    let mut system = system_with_dispatch_settings(settings);
-    let expected = (CapacityLimit::from_count(11), CapacityLimit::from_count(13));
-    for props in
-      [Props::empty(), Props::empty().with_dispatcher(""), Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID)]
+    let mut with_default_mailbox = settings.clone();
+    with_default_mailbox.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(30, 40));
+    for (settings, omitted) in
+      [(settings, (CapacityLimit::Unlimited, limit(13))), (with_default_mailbox, (limit(30), limit(13)))]
     {
-      let actor = system.try_actor_of(props, None).unwrap();
+      let mut system = system_with_dispatch_settings(settings);
+      for (props, expected) in [
+        (Props::empty(), omitted),
+        (Props::empty().with_dispatcher(""), omitted),
+        (Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
+      ] {
+        let actor = system.try_actor_of(props, None).unwrap();
+        Executor::lend(system.executor_for_test(), |executor| {
+          assert_eq!(executor.capacities_of(&actor), expected);
+        });
+      }
       Executor::lend(system.executor_for_test(), |executor| {
-        assert_eq!(executor.capacities_of(&actor), expected);
+        let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
+        assert_eq!(executor.capacities_of(&listener), (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
       });
     }
-    Executor::lend(system.executor_for_test(), |executor| {
-      let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
-      assert_eq!(executor.capacities_of(&listener), (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
-    });
   }
 
   #[test]
-  fn default_dispatcher_mailbox_kind_applies_to_omitted_props_but_not_to_the_dead_letter_listener() {
+  fn default_dispatcher_mailbox_kind_applies_to_an_explicit_default_dispatcher_but_not_to_the_dead_letter_listener() {
+    // The kind an omitted dispatcher selects belongs to #578's `getMailboxType` scope.
     let mut settings = DispatchSettings::new();
     settings.set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, MailboxKind::BoundedControlAware);
     let mut system = system_with_dispatch_settings(settings);
-    let actor = system.try_actor_of(Props::empty(), None).unwrap();
+    let actor = system.try_actor_of(Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID), None).unwrap();
     Executor::lend(system.executor_for_test(), |executor| {
       // A bounded kind on an unlimited recipe takes the default bound, so
       // the capacity shows which kind built the mailbox.
