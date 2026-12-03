@@ -376,9 +376,30 @@ impl Envelope {
   }
 }
 
+const DEFAULT_TICK_NANOS: i128 = 10_000_000;
+const NANOS_PER_SEC: u128 = 1_000_000_000;
+
+fn model_wheel_deadline(origin_nanos: i128, now: Duration, timeout: Duration) -> Option<Duration> {
+  if timeout.is_zero() {
+    return Some(now);
+  }
+  let ticks = timeout.as_nanos().div_ceil(DEFAULT_TICK_NANOS as u128);
+  let at_nanos = i128::try_from(now.as_nanos()).ok()?;
+  let elapsed = at_nanos.checked_sub(origin_nanos)?;
+  let base_tick =
+    elapsed.div_euclid(DEFAULT_TICK_NANOS).checked_add(i128::from(elapsed.rem_euclid(DEFAULT_TICK_NANOS) != 0))?;
+  let future_tick = base_tick.checked_add(i128::try_from(ticks).ok()?)?;
+  let deadline_nanos = origin_nanos.checked_add(future_tick.checked_mul(DEFAULT_TICK_NANOS)?)?;
+  let nanos_u128 = u128::try_from(deadline_nanos).ok()?;
+  let secs = u64::try_from(nanos_u128 / NANOS_PER_SEC).ok()?;
+  let subsec_nanos = (nanos_u128 % NANOS_PER_SEC) as u32;
+  Some(Duration::new(secs, subsec_nanos))
+}
+
 struct Model {
   data: Option<State>,
   now: Duration,
+  wheel_origin: Option<i128>,
   mailbox: VecDeque<Envelope>,
   deliveries: Vec<Delivery>,
   stopped: bool,
@@ -388,7 +409,8 @@ impl Model {
   // `ActorCell.create`: the constructor (here `pre_start`) runs, then
   // `checkReceiveTimeout(reschedule = true)`.
   fn start(initial: Option<ReceiveTimeoutSetting>, now: Duration) -> Self {
-    let mut model = Self { data: None, now, mailbox: VecDeque::new(), deliveries: Vec::new(), stopped: false };
+    let mut model =
+      Self { data: None, now, wheel_origin: None, mailbox: VecDeque::new(), deliveries: Vec::new(), stopped: false };
     if let Some(setting) = initial {
       model.set_receive_timeout(setting);
     }
@@ -427,8 +449,9 @@ impl Model {
   // A deadline past the clock's range schedules nothing (design section 5).
   fn reschedule_receive_timeout(&mut self, timeout: Duration) {
     let now = self.now;
+    let origin = *self.wheel_origin.get_or_insert(now.as_nanos() as i128);
     let data = self.data.as_mut().expect("rescheduling needs timeout data");
-    data.task = match now.checked_add(timeout) {
+    data.task = match model_wheel_deadline(origin, now, timeout) {
       | Some(deadline) => Task::Scheduled { deadline, timeout },
       | None => Task::Empty,
     };
@@ -699,7 +722,8 @@ fn not_influence_messages_never_move_the_deadline() {
     let clock_start = Duration::from_millis(rng.below(5_000));
     let mut harness = Harness::start(Some(ReceiveTimeoutSetting::Finite(timeout)), clock_start);
     harness.run_until_idle();
-    let deadline = clock_start + timeout;
+    let deadline = model_wheel_deadline(clock_start.as_nanos() as i128, clock_start, timeout)
+      .expect("finite test duration fits within Duration");
     let mut now = clock_start;
     loop {
       let left = deadline - now;
@@ -745,7 +769,10 @@ fn a_fired_receive_timeout_is_delivered_once_and_always() {
     let mut harness = Harness::start(Some(ReceiveTimeoutSetting::Finite(timeout)), clock_start);
     harness.run_until_idle();
 
-    let overshoot = timeout * (1 + rng.below(20) as u32);
+    let deadline = model_wheel_deadline(clock_start.as_nanos() as i128, clock_start, timeout)
+      .expect("finite test duration fits within Duration");
+    let rounded = deadline - clock_start;
+    let overshoot = rounded * (1 + rng.below(20) as u32);
     harness.clock.advance(overshoot);
     let ahead = match rng.below(5) {
       | 0 => Message::new(Transparent(vec![ReceiveTimeoutSetting::Undefined])),
@@ -836,9 +863,13 @@ fn edge_durations_do_not_panic() {
         harness.send(Influencing(vec![ReceiveTimeoutSetting::Undefined]));
         harness.run_until_idle();
       } else if timeout == Duration::from_nanos(1) {
+        let tick = Duration::from_nanos(DEFAULT_TICK_NANOS as u64);
         harness.clock.advance(timeout);
         harness.run_until_idle();
-        assert_eq!(harness.deliveries(), vec![Delivery { at: clock_start + timeout, timeout }]);
+        assert!(harness.deliveries().is_empty(), "sub-tick delay must not fire before one tick");
+        harness.clock.advance(tick - timeout);
+        harness.run_until_idle();
+        assert_eq!(harness.deliveries(), vec![Delivery { at: clock_start + tick, timeout }]);
       } else if timeout > FSM_TIMER_MAX_DELAY {
         harness.run_until_idle();
         harness.clock.advance(Duration::MAX - clock_start);

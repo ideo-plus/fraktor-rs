@@ -25,6 +25,7 @@ use core::fmt;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::ActorTree;
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::glob::GlobPattern;
 use crate::kernel::message::Envelope;
@@ -115,6 +116,7 @@ impl ActorSelectionMessage {
 
 struct ActorSelectionInner {
   boundary: Arc<dyn ShardBoundary>,
+  gate: BoundaryGate,
   carrier: ActorRef,
   anchor: ActorRef,
   path: ActorPath,
@@ -143,13 +145,14 @@ pub struct ActorSelection {
 impl ActorSelection {
   pub(crate) fn new(
     boundary: Arc<dyn ShardBoundary>,
+    gate: BoundaryGate,
     carrier: ActorRef,
     anchor: ActorRef,
     path: ActorPath,
     actors: Weak<ActorTree>,
   ) -> Self {
     let elements = parse_elements(&path);
-    Self { inner: Arc::new(ActorSelectionInner { boundary, carrier, anchor, path, elements, actors }) }
+    Self { inner: Arc::new(ActorSelectionInner { boundary, gate, carrier, anchor, path, elements, actors }) }
   }
 
   /// Returns the path this selection resolves.
@@ -262,7 +265,7 @@ impl ActorSelection {
   ) {
     let selection = ActorSelectionMessage { anchor_path, elements, message, sender, wildcard_fan_out };
     let envelope = Envelope::new(self.inner.carrier.clone(), Message::new(selection), self.inner.carrier.clone());
-    self.inner.boundary.post(envelope);
+    self.inner.gate.post(&*self.inner.boundary, envelope);
   }
 }
 

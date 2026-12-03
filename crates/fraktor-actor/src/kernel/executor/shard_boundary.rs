@@ -60,6 +60,50 @@ pub trait ShardBoundary: Send + Sync {
     None
   }
 
+  /// Names the execution context the caller runs on, so that a `no_std`
+  /// system can tell a call back from the context that drives it, as an
+  /// actor's `receive` makes, from a call by another context (#689).
+  ///
+  /// A system calls this on every call into it, from whichever context makes
+  /// the call. A call reuses the system's execution permit only when the
+  /// value equals the one recorded when the permit was taken, that is, when
+  /// the same context holds the permit of the same system further out on its
+  /// call stack. Any other call takes the permit or is refused at once with
+  /// "already borrowed: re-entrant or concurrent use", as design decision D5
+  /// fixes until stage 5 (#256).
+  ///
+  /// The value must follow this contract:
+  ///
+  /// - Two contexts that can be live at once never get the same value. They
+  ///   are live at once when one can preempt the other or both can run in
+  ///   parallel: an interrupt handler and the code it interrupted, two tasks
+  ///   of an RTOS, two cores.
+  /// - The value of a context stays the same for as long as the context can
+  ///   hold the permit: it does not change in the middle of a handler, nor
+  ///   while a task is preempted. A value may be reused after its context
+  ///   has ended.
+  /// - `usize::MAX` names no context: it is treated as `None`.
+  ///
+  /// On a single core without an RTOS, the active exception (0 in thread
+  /// mode, the exception number in a handler) meets this contract, since an
+  /// exception never preempts itself. With an RTOS, the value must also
+  /// name the task; with more cores, the core. A boundary that cannot tell
+  /// the contexts apart returns `None`, the default: a call back from
+  /// `receive` is then refused as before. A constant declares that one
+  /// context alone ever drives the system; when another context drives it
+  /// anyway, the early refusal of D5 is lost.
+  ///
+  /// The call must be cheap and must not call back into the system. A
+  /// boundary that wraps another and delegates to it forwards this method
+  /// too; otherwise it names no context and the call back is refused.
+  ///
+  /// A `std` build never calls this: it tells threads apart by the permits
+  /// each thread holds (#688), whatever the boundary names, so D5 holds
+  /// there even for a boundary that returns a constant.
+  fn reentry_context_id(&self) -> Option<usize> {
+    None
+  }
+
   /// Posts one envelope for another shard to pick up.
   fn post(&self, envelope: Envelope);
 

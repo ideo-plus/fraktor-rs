@@ -42,6 +42,7 @@ use crate::kernel::event::event_stream_bus::EventStreamBusWeak;
 use crate::kernel::event::EventClass;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::event::NullSubscriber;
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
@@ -113,6 +114,7 @@ pub struct EventStream {
   bus: EventStreamBus,
   debug: bool,
   boundary: Option<Arc<dyn ShardBoundary>>,
+  gate: Option<BoundaryGate>,
   setup: Arc<spin::Mutex<StreamSetup>>,
 }
 
@@ -135,9 +137,11 @@ impl EventStream {
     // whose system goes away keeps the boundary it took, whose posts
     // are discarded once the boundary is closed.
     let boundary = system.shard_boundary();
+    let gate = system.boundary_gate();
     let bus = EventStreamBus::new();
     bus.set_debug(debug);
-    let stream = Self { system, bus, debug, boundary, setup: Arc::new(spin::Mutex::new(StreamSetup::new())) };
+    let setup = Arc::new(spin::Mutex::new(StreamSetup::new()));
+    let stream = Self { system, bus, debug, boundary, gate, setup };
     // The four log levels are subclasses of the `dyn LogEvent` channel, as
     // Pekko's `Logging` class hierarchy declares. Registering them here gives
     // both a system-owned stream and a directly made one the same links before
@@ -512,7 +516,11 @@ impl EventStream {
       register,
       bus: self.bus.downgrade(),
     };
-    boundary.post(Envelope::new(unsubscriber.clone(), Message::new(notice), unsubscriber));
+    let envelope = Envelope::new(unsubscriber.clone(), Message::new(notice), unsubscriber);
+    match &self.gate {
+      | Some(gate) => gate.post(&**boundary, envelope),
+      | None => boundary.post(envelope),
+    }
   }
 
   fn register_with_unsubscriber(&self, subscriber: &ActorRef) {
