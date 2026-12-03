@@ -41,7 +41,8 @@ mod tests;
 ///
 /// The default of Pekko's `pekko.coordinated-shutdown.close-actor-system-timeout`
 /// (`actor/src/main/resources/reference.conf:1309`). The port has no
-/// configuration layer, so the value is fixed.
+/// setting for it yet, so the value is fixed: a temporary difference that
+/// #849 tracks.
 const CLOSE_ACTOR_SYSTEM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The reason a blocking wait for a terminated system returned nothing.
@@ -183,8 +184,12 @@ impl ActorSystem {
   /// either case.
   ///
   /// The wait is the one of [`TerminationFuture::try_await_result`]: it drives
-  /// the system when a wait driver is registered for its shard. Dropping the
-  /// system only terminates it, as before.
+  /// the system when a wait driver is registered for its shard. Without one,
+  /// a system whose end `terminate()` does not finish, such as one whose
+  /// termination hook answers later, needs another driver, where the
+  /// original's dispatcher threads finish the termination: a temporary
+  /// difference that #849 tracks. Dropping the system only terminates it, as
+  /// before.
   ///
   /// # Errors
   ///

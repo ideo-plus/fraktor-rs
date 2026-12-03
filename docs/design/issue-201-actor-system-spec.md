@@ -295,7 +295,7 @@ PR #741 の CI（debug ビルド、単一スレッド）で、ケース 11 を�
 
 ### 子 B（#730）の実装
 
-ブランチは `j5ik2o/issue-730-system-name-close`（基点は main `8edd2fe12`）である。Rust のビルドを止めている間に書いたので、未コンパイルで、試験も流していない。流したのは rustfmt（stable）と、cargo を呼ばない検査だけである。コンパイルと試験は PR の CI で確かめる。`j5ik2o/auk-201-b` の RED はそのまま積まず、ケース 1〜3 と補助関数を今の main の試験ファイルへ手で写した。
+ブランチは `j5ik2o/issue-730-system-name-close`（基点は main `2e1786860`）である。Rust のビルドを止めている間に書いたので、未コンパイルで、試験も流していない。流したのは rustfmt（stable）と、cargo を呼ばない検査だけである。コンパイルと試験は PR の CI で確かめる。`j5ik2o/auk-201-b` の RED はそのまま積まず、ケース 1〜3 と補助関数を今の main の試験ファイルへ手で写した。
 
 足した公開面：
 
@@ -304,12 +304,18 @@ PR #741 の CI（debug ビルド、単一スレッド）で、ケース 11 を�
 - 既存の生成の口は、どれも `with_setup` を通る。`with_setup` の先頭（executor を作る前）で名前を検査し、不正なら原典の文言で panic する。`new`、`with_failure_catcher`、`without_failure_catcher`、`with_extensions`、`with_setup_and_failure_catcher`、`with_dead_letter_trampoline` は、`new` か `with_setup` を呼ぶので、同じように拒む。`FraktorSpec` も `with_setup_and_failure_catcher` を通る。
 - `ActorSystem::close(&mut self) -> Result<(), TerminationWaitError>`（std だけ。`adaptor/termination_wait_error.rs` に置いた）。原典（`ActorSystem.scala:1137-1141`）どおり、`terminate()` の後に `whenTerminated` を待つ。待ちは `TerminationFuture::try_await_result` と同じもので、上限は原典の `pekko.coordinated-shutdown.close-actor-system-timeout` の既定値の 60 秒（`reference.conf:1309`）に固定した。時間切れの形は、panic する `await_result` ではなく、`Result` を返す `try_await_result` に合わせた。原典は `TimeoutException` を投げる。root guardian の失敗で終わった系も「終わった」ので `Ok` を返す（原典の `whenTerminated` はどちらでも完了する）。
 
-原典との差（報告して判断を仰ぐ点）：
+原典との差（元帥の判断、2026-12-04）：
 
-- `close()` の待ちの上限は設定で変えられない（fraktor は HOCON の設定体系を作らない）。値は原典の既定値と同じである。
-- `close()` は std の口で、no_std の kernel には無い。no_std には止まって待つ手段が無いためである。
-- `terminate()` の中で終わり切らない系では、`close()` は wait driver が無いと自分では駆動せず、60 秒待って `Err` を返す。テストのスレッドから呼んだ `terminate()` は、`/user` と `/system` の枝を同期で駆動する（`executor_value.rs` の `terminate_system`、`drive_branch`）。ただし、終了のフックが残っていて実行できる仕事が無いと、`drive_termination_hooks` はそこで戻り、future は完了しない（たとえばフックが先の時刻のタイマーを待つとき）。原典では別のスレッドが終了を進めるので、`close()` は普通に戻る。`attach_wait_driver` を付けた系なら、待ちが系を駆動する（`try_await_result` と同じ）。`close()` の中で `run_one` などを呼んで自分で駆動する案は、未コンパイルのまま入れるには危ないので採らなかった。CI が見るのは、空の系を閉じる場面（ケース 9・15、`allows_valid_names`）だけである。
-- 差の一覧（`docs/pekko-differences.md`）には載せていない。載せるかどうかと issue を立てるかは、Home が決める。
+- `close()` の待ちの上限は、原典の既定値の 60 秒に固定したままにする。原典の `close-actor-system-timeout` に当たる設定は無い。
+- `terminate()` の中で終わり切らない系では、`close()` の待ちは自分では駆動しない。wait driver が無いと、60 秒待って `Err` を返す。
+  - テストのスレッドから呼んだ `terminate()` は、`/user` と `/system` の枝を同期で駆動する（`executor_value.rs` の `terminate_system`、`drive_branch`）。
+  - ただし、終了のフックが残っていて実行できる仕事が無いと、`drive_termination_hooks` はそこで戻り、future は完了しない（フックがあとから届くメッセージを待つときなど）。
+  - 原典では別のスレッドが終了を進めるので、`close()` は普通に戻る。`attach_wait_driver` を付けた系なら、待ちが系を駆動する（`try_await_result` と同じ）。
+  - CI が見るのは、空の系を閉じる場面（ケース 9・15、`allows_valid_names`）だけである。
+- 上の 2 つは、差の一覧（`docs/pekko-differences.md`）に std の一時的な差として 2 行で載せた。追うのは #849 である。
+  - #730 の作業の中で、2 つとも直す形を試作した。1 つは型付きの設定 `CoordinatedShutdownSettings` から上限を読む形、もう 1 つは `close()` が待つ間に `run_one` で系を駆動する形である。
+  - 元帥の指示で、#730 には入れなかった。試作の中身は #849 の「直すこと」に書いた。
+- `close()` は std の口で、no_std の kernel には無い（no_std には止まって待つ手段が無い）。この扱いは元帥の項目 1849 で追う。回答が出るまでは一時的な差とする。
 
 試験：
 
@@ -318,6 +324,6 @@ PR #741 の CI（debug ビルド、単一スレッド）で、ケース 11 を�
 - `kernel/actor_system/actor_system_value_test.rs` に、5 つの生成の口が不正な名前を原典の文言の panic で拒むことを確かめる試験を足した。
 - 台帳の `tests_not_counted` に、足した 4 件を `deferred` で記録した。部分引き継ぎの規則で、ノードの数え方（`ported: 1`）は変えていない。
 
-既存の呼び出しへの影響（今の main `8edd2fe12` で調べ直した）：`crates/` の生成の呼び出しで、名前を直書きしたもの 447 件に、規則に合わない名前は 0 件だった。`*NAME` の定数、補助関数に渡す直書き、MBT の試行の名前（`individualTest` など）、`format!` で作る名前（`{name}Outside` など）も、どれも規則に合う。
+既存の呼び出しへの影響（今の main `2e1786860` で調べ直した）：`crates/` の生成の呼び出しで、名前を直書きしたもの 449 件に、規則に合わない名前は 0 件だった。`*NAME` の定数、補助関数に渡す直書き、MBT の試行の名前（`individualTest` など）、`format!` で作る名前（`{name}Outside` など）も、どれも規則に合う。
 
 状態遷移との関係：名前の検査は系の状態を作る前に終わり、`close()` は既存の `terminate()` と終了の future の待ちを通るだけである。新しい状態や遷移は無いので、既存の `.qnt`（`system_termination.qnt` ほか）と MBT は変えていない。
