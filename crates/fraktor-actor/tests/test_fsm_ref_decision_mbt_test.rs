@@ -28,10 +28,12 @@
 //! - `decide`: the parent's turn, then the machine's turn on the decision.
 //!   A calling-thread child processes its stop in that turn. A child on
 //!   the default dispatcher is still waiting to run;
+//! - `queueDecision`, `receiveDecision`: the two turns driven separately;
 //! - `childStops`: the rest of the system's work;
 //! - `setStateStep`, `startTimer`, `cancelTimer`: the `TestFsmRef` calls.
 //!
-//! Regenerate the fixture with `python3 scripts/test_fsm_ref_decision_fixtures.py`.
+//! Regenerate the sampled traces with `python3 scripts/test_fsm_ref_decision_fixtures.py`.
+//! Regenerate the queued restart with `python3 scripts/quint_run_fixtures.py test_fsm_ref_decision`.
 
 use core::time::Duration;
 use std::any::Any;
@@ -48,6 +50,7 @@ use fraktor_testkit::test_fsm_ref::TestFsmRef;
 
 const SPEC_SYSTEM_NAME: &str = "TestFSMRefDecisionMbt";
 const FIXTURE: &str = include_str!("fixtures/test_fsm_ref_decision/0x1756.txt");
+const QUEUED_RESTART_TRACE: &str = include_str!("fixtures/test_fsm_ref_decision/queued_restart_traces.json");
 
 /// Long enough that no timer fires while a trace runs.
 const NEVER: Duration = Duration::from_secs(600);
@@ -204,6 +207,10 @@ impl World {
         self.step();
         CallOutcome::None
       },
+      | ["queueDecision" | "receiveDecision", "-", "-", "-"] => {
+        self.step();
+        CallOutcome::None
+      },
       | ["childStops", "-", "-", "-"] => {
         self.spec.system_mut().run_until_idle();
         CallOutcome::None
@@ -220,7 +227,8 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
   payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("")
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
   readable: bool,
   state: u8,
@@ -229,7 +237,8 @@ struct Observed {
   other: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum CallOutcome {
   None,
   Applied,
@@ -306,4 +315,75 @@ fn test_fsm_ref_decision_mbt() {
     }
     world.spec.terminate();
   }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelMachine {
+  generation: usize,
+  child_stopped: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueuedRestartStep {
+  action: String,
+  decisions: usize,
+  machine: ModelMachine,
+  observed: Observed,
+  last_call: CallOutcome,
+}
+
+#[derive(serde::Deserialize)]
+struct QueuedRestartTrace {
+  #[serde(rename = "queuedRestartLetsDirectCallsFinishTest")]
+  steps: Vec<QueuedRestartStep>,
+}
+
+fn replay_queued_restart(before_read: impl Fn(&mut World, &str)) -> Result<(), String> {
+  let trace: QueuedRestartTrace = itf::from_str(QUEUED_RESTART_TRACE).expect("decode the queued restart trace");
+  let mut world = World::new(Directive::Restart, true);
+  for step in trace.steps {
+    let action = step.action.as_str();
+    let outcome = match action {
+      | "initWith(\"restart\", \"callingThread\")" => CallOutcome::None,
+      | "setState(1)" => world.apply(["setStateStep", "-", "-", "1"]),
+      | _ => world.apply([action, "-", "-", "-"]),
+    };
+    before_read(&mut world, action);
+    let expected = DecisionState {
+      decisions: step.decisions,
+      generation: step.machine.generation,
+      child_stopped: step.machine.child_stopped,
+      observed: step.observed,
+      last_call: step.last_call,
+    };
+    let observed = world.state(outcome);
+    if observed != expected {
+      world.spec.terminate();
+      return Err(format!("{action}: model {expected:?}, system {observed:?}"));
+    }
+  }
+  world.spec.terminate();
+  Ok(())
+}
+
+#[test]
+fn queued_restart_replays_on_the_retained_instance() {
+  replay_queued_restart(|_, _| {}).unwrap_or_else(|difference| panic!("{difference}"));
+}
+
+#[test]
+fn queued_restart_replay_rejects_an_early_mailbox_turn() {
+  let difference = replay_queued_restart(|world, action| {
+    if action == "setState(1)" {
+      world.step();
+    }
+  })
+  .expect_err("taking Recreate before reading set_state must differ from the model");
+  assert!(
+    difference.starts_with("setState(1):")
+      && difference.contains("system DecisionState { decisions: 1, generation: 2,"),
+    "{difference}"
+  );
 }

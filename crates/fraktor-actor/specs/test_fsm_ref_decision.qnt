@@ -15,8 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 // Issue #1756: a `TestFsmRef` whose machine has failed, while its parent's
-// decision is pending and while the decision's stop or restart waits for
-// the machine's one child. The state is what the test can observe of the
+// decision is pending or queued and while a stop or restart waits for the
+// machine's one child. The state is what the test can observe of the
 // instance Pekko's `underlyingActor` returns, not the executor's tables.
 //
 // Pekko v2.0.0 keeps the failed instance in the actor field until
@@ -38,6 +38,8 @@
 //
 // `decide` is the parent's decision together with the machine's handling
 // of it, which Pekko runs as one dispatch on the calling-thread dispatcher.
+// `queueDecision` and `receiveDecision` let the replay pause between the
+// parent's send and the machine's turn.
 // `childStops` is the end of the wait.
 module test_fsm_ref_decision {
   type Machine = {
@@ -100,17 +102,31 @@ module test_fsm_ref_decision {
     childKind' = childKind,
   }
 
+  pure def afterDecision(m: Machine, d: str, k: str): Machine = {
+    val waits = k == "plain"
+    if (d == "resume") { ...m, phase: "running" }
+    else if (d == "stop")
+      if (waits) { ...m, phase: "stopWait" } else { ...m, phase: "stopped", childStopped: true }
+    else if (waits) { ...m, phase: "restartWait", named: false, other: false }
+    else rebuilt(m)
+  }
+
   action decide: bool = all {
     machine.phase == "held",
     decisions' = decisions + 1,
-    val waits = childKind == "plain"
-    val after =
-      if (directive == "resume") { ...machine, phase: "running" }
-      else if (directive == "stop")
-        if (waits) { ...machine, phase: "stopWait" } else { ...machine, phase: "stopped", childStopped: true }
-      else if (waits) { ...machine, phase: "restartWait", named: false, other: false }
-      else rebuilt(machine)
-    moveTo(after, "none"),
+    moveTo(afterDecision(machine, directive, childKind), "none"),
+  }
+
+  action queueDecision: bool = all {
+    machine.phase == "held",
+    decisions' = decisions + 1,
+    moveTo({ ...machine, phase: "decisionQueued" }, "none"),
+  }
+
+  action receiveDecision: bool = all {
+    machine.phase == "decisionQueued",
+    decisions' = decisions,
+    moveTo(afterDecision(machine, directive, childKind), "none"),
   }
 
   action childStops: bool = all {
@@ -152,6 +168,8 @@ module test_fsm_ref_decision {
   val restartWaitHasNoNamedTimer = machine.phase == "restartWait" implies not(machine.named)
   // D6: at most one new instance.
   val atMostOneRestart = machine.generation <= 2
+  val queuedDecisionKeepsTheFailedInstance =
+    machine.phase == "decisionQueued" implies (decisions == 1 and machine.generation == 1 and not(machine.childStopped))
 
   val invariant = decidesOnce
     and heldBeforeDecision
@@ -159,6 +177,7 @@ module test_fsm_ref_decision {
     and readableUnlessStopped
     and restartWaitHasNoNamedTimer
     and atMostOneRestart
+    and queuedDecisionKeepsTheFailedInstance
 
   // ---- Runs. ----
 
@@ -235,4 +254,18 @@ module test_fsm_ref_decision {
         and not(machine.childStopped) and invariant)
       .then(childStops)
       .fail()
+
+  run queuedRestartLetsDirectCallsFinishTest =
+    initWith("restart", "callingThread")
+      .then(queueDecision)
+      .expect(invariant)
+      .then(setState(1))
+      .expect(machine.phase == "decisionQueued" and observed.state == 1 and observed.dataGen == 1 and invariant)
+      .then(startTimer)
+      .expect(machine.phase == "decisionQueued" and observed.other and invariant)
+      .then(cancelTimer)
+      .expect(machine.phase == "decisionQueued" and not(observed.named) and observed.other and invariant)
+      .then(receiveDecision)
+      .expect(machine.childStopped and observed == { readable: true, state: 1, dataGen: 2, named: false, other: false }
+        and invariant)
 }
