@@ -260,3 +260,229 @@ fn read_after_a_resume_decision_keeps_the_failed_instance() {
   assert_eq!(read(&world.fsm), Ok(failed_instance()));
   world.spec.terminate();
 }
+
+// ---------------------------------------------------------------------------
+// Item 1756: calls that act on the machine while the parent's decision is
+// held. Pekko's `TestFSMRef.setState` applies the state on the retained
+// instance (`fsm.applyState`, `TestFSMRef.scala:66-71`, `FSM.scala:874`), and
+// `startSingleTimer` starts the timer on it (`fsm.startSingleTimer`,
+// `TestFSMRef.scala:89-90`, `FSM.scala:593-605`). Neither needs a turn of the
+// parent: the failed instance takes the call and the decision stays pending.
+// A restart then replaces that instance, a resume keeps it, and a stop ends
+// it.
+
+/// A call made on the machine while the parent's decision is held.
+#[derive(Clone, Copy)]
+enum Control {
+  /// `set_state(Some(1), None, None)`. State 1 registers no timeout, so no
+  /// state timer is armed, and the data stays as it is.
+  SetState,
+  /// `start_single_timer("other", ..)`.
+  StartSingleTimer,
+}
+
+impl Control {
+  fn apply(self, fsm: &TestFsmRef<u8, Data>) {
+    match self {
+      | Control::SetState => fsm.set_state(Some(1), None, None),
+      | Control::StartSingleTimer => fsm.start_single_timer("other", Message::new("tick"), NEVER),
+    }
+  }
+
+  /// The failed instance after it has taken the call.
+  fn held_instance(self) -> ControlReads {
+    match self {
+      | Control::SetState => ControlReads { reads: Reads { state_name: 1, ..failed_instance() }, other_timer: false },
+      | Control::StartSingleTimer => ControlReads { reads: failed_instance(), other_timer: true },
+    }
+  }
+}
+
+#[derive(Debug, PartialEq)]
+struct ControlReads {
+  reads: Reads,
+  other_timer: bool,
+}
+
+fn read_after_control(fsm: &TestFsmRef<u8, Data>) -> Result<ControlReads, String> {
+  let reads = read(fsm)?;
+  let other_timer =
+    panic::catch_unwind(AssertUnwindSafe(|| fsm.is_timer_active("other"))).map_err(|error| panic_message(&error))?;
+  Ok(ControlReads { reads, other_timer })
+}
+
+/// The instance a restart builds: its starting state, no timers.
+fn restarted_instance() -> ControlReads {
+  ControlReads {
+    reads: Reads {
+      state_name: 1,
+      state_data: Data { generation: 2, label: "initial" },
+      named_timer: false,
+      state_timer: false,
+    },
+    other_timer: false,
+  }
+}
+
+/// Makes `control` while the parent's decision is held and checks that the
+/// failed instance took it and the decision is still pending.
+fn held_control(control: Control, directive: Directive) -> HeldDecision {
+  let world = HeldDecision::new(directive, FailIn::StateFunction);
+  let applied =
+    panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
+  let decisions_after_call = world.decisions();
+  let reads = read_after_control(&world.fsm);
+  assert_eq!(
+    (applied, decisions_after_call, reads),
+    (Ok(()), 0, Ok(control.held_instance())),
+    "Pekko applies the call to the failed instance and leaves the parent's decision pending"
+  );
+  world
+}
+
+/// Lets the parent decide and reads the machine afterwards.
+fn decide(mut world: HeldDecision) -> (usize, Result<ControlReads, String>) {
+  world.spec.system_mut().run_until_idle();
+  let after = (world.decisions(), read_after_control(&world.fsm));
+  world.spec.terminate();
+  after
+}
+
+fn check_restart_after(control: Control) {
+  let world = held_control(control, Directive::Restart);
+  assert_eq!(decide(world), (1, Ok(restarted_instance())), "the restart replaces the instance that took the call");
+}
+
+fn check_stop_after(control: Control) {
+  let world = held_control(control, Directive::Stop);
+  let (decisions, reads) = decide(world);
+  assert_eq!(decisions, 1);
+  let error = reads.expect_err("reading a stopped machine panics");
+  assert!(error.contains("underlying actor is terminated"), "{error}");
+}
+
+fn check_resume_after(control: Control) {
+  let world = held_control(control, Directive::Resume);
+  assert_eq!(decide(world), (1, Ok(control.held_instance())), "the resume keeps the instance that took the call");
+}
+
+#[test]
+fn set_state_while_held_leaves_the_decision_pending_and_a_restart_replaces_it() {
+  check_restart_after(Control::SetState);
+}
+
+#[test]
+fn set_state_while_held_leaves_the_decision_pending_and_a_stop_ends_it() {
+  check_stop_after(Control::SetState);
+}
+
+#[test]
+fn set_state_while_held_leaves_the_decision_pending_and_a_resume_keeps_it() {
+  check_resume_after(Control::SetState);
+}
+
+#[test]
+fn start_single_timer_while_held_leaves_the_decision_pending_and_a_restart_replaces_it() {
+  check_restart_after(Control::StartSingleTimer);
+}
+
+#[test]
+fn start_single_timer_while_held_leaves_the_decision_pending_and_a_stop_ends_it() {
+  check_stop_after(Control::StartSingleTimer);
+}
+
+#[test]
+fn start_single_timer_while_held_leaves_the_decision_pending_and_a_resume_keeps_it() {
+  check_resume_after(Control::StartSingleTimer);
+}
+
+// Controls: the same calls made after the parent has decided, so no
+// decision is held. They hold before and after a fix of the held path.
+
+/// Lets the parent decide, makes `control`, and reads the machine. The
+/// decision count must stay 1 across the call.
+fn control_after_decision(
+  directive: Directive,
+  control: Control,
+  queued: Option<&'static str>,
+) -> Result<ControlReads, String> {
+  let mut world = HeldDecision::new(directive, FailIn::StateFunction);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.decisions(), 1, "fixed input: the parent has decided");
+  if let Some(message) = queued {
+    world.fsm.tell(message, world.spec.system().dead_letters());
+  }
+  let applied =
+    panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
+  let reads = applied.and_then(|()| read_after_control(&world.fsm));
+  assert_eq!(world.decisions(), 1, "a call with no held decision makes no decision");
+  world.spec.terminate();
+  reads
+}
+
+/// The restarted instance after it has processed the queued `advance`
+/// and then taken the call.
+fn advanced_restarted_instance(control: Control) -> ControlReads {
+  let advanced = Data { generation: 2, label: "advanced" };
+  match control {
+    | Control::SetState => ControlReads {
+      reads: Reads { state_name: 1, state_data: advanced, named_timer: false, state_timer: false },
+      other_timer: false,
+    },
+    | Control::StartSingleTimer => ControlReads {
+      reads: Reads { state_name: 2, state_data: advanced, named_timer: false, state_timer: false },
+      other_timer: true,
+    },
+  }
+}
+
+fn check_control_on_a_running_machine(control: Control) {
+  assert_eq!(
+    control_after_decision(Directive::Restart, control, Some("advance")),
+    Ok(advanced_restarted_instance(control)),
+    "a running machine processes what was sent before the call, then takes it"
+  );
+}
+
+fn check_control_on_a_resumed_machine(control: Control) {
+  assert_eq!(
+    control_after_decision(Directive::Resume, control, None),
+    Ok(control.held_instance()),
+    "a resumed machine is the failed instance, and it takes the call"
+  );
+}
+
+fn check_control_on_a_stopped_machine(control: Control) {
+  let error = control_after_decision(Directive::Stop, control, None).expect_err("a call on a stopped machine panics");
+  assert!(error.contains("underlying actor is terminated"), "{error}");
+}
+
+#[test]
+fn set_state_on_a_running_machine_follows_the_mailbox() {
+  check_control_on_a_running_machine(Control::SetState);
+}
+
+#[test]
+fn set_state_on_a_resumed_machine_applies_to_it() {
+  check_control_on_a_resumed_machine(Control::SetState);
+}
+
+#[test]
+fn set_state_on_a_stopped_machine_reports_the_terminated_machine() {
+  check_control_on_a_stopped_machine(Control::SetState);
+}
+
+#[test]
+fn start_single_timer_on_a_running_machine_follows_the_mailbox() {
+  check_control_on_a_running_machine(Control::StartSingleTimer);
+}
+
+#[test]
+fn start_single_timer_on_a_resumed_machine_applies_to_it() {
+  check_control_on_a_resumed_machine(Control::StartSingleTimer);
+}
+
+#[test]
+fn start_single_timer_on_a_stopped_machine_reports_the_terminated_machine() {
+  check_control_on_a_stopped_machine(Control::StartSingleTimer);
+}
