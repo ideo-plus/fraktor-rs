@@ -17,9 +17,9 @@
 //! Replays Quint router creation traces through both actor creation entry points.
 
 use core::any::TypeId;
-use std::sync::Mutex;
 
 use serde::Deserialize;
+use spin::Mutex;
 
 use super::{Actor, ActorContext, ActorRef, ActorSystem, ChannelBoundary, Executor, Message, Props};
 use crate::kernel::{
@@ -166,9 +166,9 @@ fn observe_mailboxes(system: &mut ActorSystem, head: ActorRef) -> Vec<MailboxObs
   let sink = Arc::clone(&delivered);
   let probe = system.function_ref("mailbox-replies", move |_, message| {
     if message.is::<Routees>() {
-      sink.lock().unwrap().push(String::from("control"));
+      sink.lock().push(String::from("control"));
     } else if let Some(reply) = message.downcast_ref::<ActorIdentity>().filter(|reply| reply.actor_ref().is_some()) {
-      sink.lock().unwrap().push(String::from(*reply.correlation_id().downcast_ref::<&'static str>().unwrap()));
+      sink.lock().push(String::from(*reply.correlation_id().downcast_ref::<&'static str>().unwrap()));
     }
   });
   core::iter::once(head)
@@ -182,7 +182,7 @@ fn observe_mailboxes(system: &mut ActorSystem, head: ActorRef) -> Vec<MailboxObs
       MailboxObservation {
         mailbox_capacity: capacity.bound().unwrap_or_default(),
         stash_capacity: stash.bound().unwrap_or_default(),
-        delivered: core::mem::take(&mut *delivered.lock().unwrap()),
+        delivered: core::mem::take(&mut *delivered.lock()),
       }
     })
     .collect()
