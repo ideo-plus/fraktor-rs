@@ -42,9 +42,9 @@ use fraktor_actor::kernel::{
 #[cfg(not(feature = "std"))]
 use no_std_reentry_verify::system;
 use no_std_reentry_verify::{compat, on_receive, recorder, system_declaring, system_declaring_with_poll_hook, Log};
+use support::host::{context, outcome, panic_text, HANG_LIMIT};
 #[cfg(not(feature = "std"))]
 use support::host::{in_interrupt, FIRST_IRQ};
-use support::host::{context, outcome, panic_text, HANG_LIMIT};
 
 /// Drives `system` with an actor that waits in `receive`, and returns what
 /// a call from another thread made meanwhile.
@@ -157,12 +157,15 @@ fn an_interrupt_during_receive_is_refused_and_the_preempted_context_still_reente
   system.run_until_idle();
   outer.tell("go", system.dead_letters());
   system.run_until_idle();
-  assert_eq!(log.entries(), [
-    "interrupt on the held system refused",
-    "other system got go",
-    "interrupt on another system returned true",
-    "preempted context returned false",
-  ]);
+  assert_eq!(
+    log.entries(),
+    [
+      "interrupt on the held system refused",
+      "other system got go",
+      "interrupt on another system returned true",
+      "preempted context returned false",
+    ]
+  );
 }
 
 /// A context whose earlier call returned does not keep the permit: its next

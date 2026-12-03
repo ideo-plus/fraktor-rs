@@ -148,10 +148,10 @@ enum Exit {
 /// of its calls: `frames[system][depth]`.
 struct Worker {
   commands: Receiver<Command>,
-  seen:     Sender<Seen>,
-  systems:  Vec<WeakActorSystem>,
-  frames:   Vec<Vec<ActorRef>>,
-  depth:    Cell<usize>,
+  seen: Sender<Seen>,
+  systems: Vec<WeakActorSystem>,
+  frames: Vec<Vec<ActorRef>>,
+  depth: Cell<usize>,
 }
 
 thread_local! {
@@ -255,19 +255,6 @@ impl Worker {
   }
 }
 
-/// What the implementation must show for `step`, seen as `seen`: a call the
-/// model takes or reuses enters its frame, or returns when it holds none; a
-/// call the model refuses is refused at once.
-fn expected(step: Step, seen: &Seen) -> Seen {
-  match step {
-    | Step::Call { entered: false, .. } => Seen::Refused,
-    | Step::Call { entered: true, .. } if *seen == Seen::Returned => Seen::Returned,
-    | Step::Call { entered: true, .. } => Seen::Entered,
-    | Step::Leave { .. } => Seen::Left,
-    | Step::Unwind { .. } => Seen::Unwound,
-  }
-}
-
 /// Replays `states` and fails at the first step whose thread saw something
 /// other than what the model says.
 fn check(name: &str, states: &[State]) {
@@ -301,24 +288,26 @@ fn check(name: &str, states: &[State]) {
   let mut index = 0;
   while index < steps.len() {
     let step = steps[index];
-    let command = match step {
+    // What the thread is asked to do, and what it must see: a call the model
+    // takes or reuses enters its frame, or returns when it holds none; a
+    // call the model refuses is refused at once.
+    let (command, wanted) = match step {
       | Step::Call { thread, system, entered: true } => match steps.get(index + 1) {
         // A call left right away, or by the end of the run, needs no frame
         // on the stack: the leave is folded into it.
         | Some(next) if *next == (Step::Leave { thread }) => {
           index += 1;
-          Command::Probe(system)
+          (Command::Probe(system), Seen::Returned)
         },
-        | Some(_) => Command::Enter(system),
-        | None => Command::Probe(system),
+        | Some(_) => (Command::Enter(system), Seen::Entered),
+        | None => (Command::Probe(system), Seen::Returned),
       },
-      | Step::Call { system, entered: false, .. } => Command::Probe(system),
-      | Step::Leave { .. } => Command::Leave,
-      | Step::Unwind { .. } => Command::Unwind,
+      | Step::Call { system, entered: false, .. } => (Command::Probe(system), Seen::Refused),
+      | Step::Leave { .. } => (Command::Leave, Seen::Left),
+      | Step::Unwind { .. } => (Command::Unwind, Seen::Unwound),
     };
     commands[step.thread()].send(command).expect("the worker serves until Finish");
     let reply = seen.recv_timeout(HANG_LIMIT).unwrap_or_else(|_| panic!("{name}: {step:?} hung; so far {observed:?}"));
-    let wanted = expected(step, &reply);
     observed.push((step, reply));
     assert_eq!(observed.last().map(|(_, seen)| seen), Some(&wanted), "{name}: {step:?}; replay so far {observed:?}");
     index += 1;

@@ -80,9 +80,9 @@ pub fn system(name: &str) -> ActorSystem {
 /// runs `on_poll`, when given, whenever the system polls it, which the
 /// system does while it holds its execution permit.
 pub struct DeclaringBoundary {
-  probe:   fn() -> usize,
+  probe: fn() -> usize,
   on_poll: Option<fn()>,
-  queue:   spin::Mutex<(bool, VecDeque<Envelope>)>,
+  queue: spin::Mutex<(bool, VecDeque<Envelope>)>,
 }
 
 impl DeclaringBoundary {
@@ -157,7 +157,7 @@ impl Log {
 
 struct Recorder {
   name: &'static str,
-  log:  Log,
+  log: Log,
 }
 
 impl Actor for Recorder {
@@ -191,7 +191,8 @@ where
 /// Props of an actor that runs `body` on its first message.
 pub fn on_receive<F>(body: F) -> Props
 where
-  F: FnOnce(&mut ActorContext<'_>) + Clone + Send + Sync + 'static, {
+  F: FnOnce(&mut ActorContext<'_>) + Clone + Send + Sync + 'static,
+{
   Props::new(move || OnReceive(Some(body.clone())))
 }
 
