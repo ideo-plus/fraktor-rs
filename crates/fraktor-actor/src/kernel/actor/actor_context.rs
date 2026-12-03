@@ -476,6 +476,16 @@ impl<'a> ActorContext<'a> {
     self.shared.publish_warning(&source, message);
   }
 
+  /// Publishes an error without a cause that names this actor as its source.
+  ///
+  /// Mirrors `log.error(...)` of an FSM subclass: the executor builds
+  /// an `Error` without a cause (`Error.NoCause`) whose source is this
+  /// actor's path and offers it to the event stream and the event sink.
+  pub(crate) fn publish_error(&self, message: &str) {
+    let source = self.self_ref();
+    self.shared.publish_error(&source, message);
+  }
+
   /// Returns the time source a handler reads to record when it asked
   /// for a timer, so the deadline counts from the call.
   pub(crate) fn fsm_clock_source(&self) -> crate::kernel::executor::FsmClockSource {

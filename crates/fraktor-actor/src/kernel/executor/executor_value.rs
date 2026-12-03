@@ -2559,6 +2559,19 @@ impl SharedTables {
     }
   }
 
+  /// Publishes an error without a cause that names `source` as its source.
+  pub(crate) fn publish_error(&self, source: &ActorRef, message: &str) {
+    let error = Error::new(source.path().to_string(), ACTOR_LOG_CLASS, message);
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    if let Some(stream) = stream {
+      stream.publish(error.clone());
+    }
+    let sink = self.event_sink.lock().clone();
+    if let Some(sink) = sink {
+      sink.publish(&error);
+    }
+  }
+
   /// Returns the live child of `parent` named `name`, if any.
   pub(crate) fn child_of(&self, parent: &ActorRef, name: &str) -> Option<ActorRef> {
     self.tree.child_of(&parent.path(), name)
