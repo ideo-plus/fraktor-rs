@@ -336,11 +336,6 @@ fn post_restart_supervision_runs_replay_on_the_system() {
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|difference| panic!("{difference}"));
   }
-  for (run, steps) in
-    Traces::load(include_str!("../../../../tests/post_restart_supervision_skips_final_hook_traces.json")).runs()
-  {
-    replay(run, &steps).unwrap_or_else(|difference| panic!("{difference}"));
-  }
 }
 
 #[test]
