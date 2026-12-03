@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::boundary_gate::BoundaryGate;
 use super::clock_generation::ClockGeneration;
 use super::executor_id::ExecutorId;
 use super::gated_executor::GatedExecutor;
@@ -951,6 +952,9 @@ struct ExecutorState {
   user_guardian_stopping: bool,
   termination_order: TerminationOrder,
   termination_reserved: bool,
+  // Set before the system first asks its boundary to close, so the
+  // boundary's `close` is tried once and an unwind out of it is not fatal.
+  boundary_close_attempted: bool,
   waiting_function_refs: Vec<ActorRef>,
   terminating_system: bool,
   dispatchers: Dispatchers,
@@ -1270,16 +1274,23 @@ impl Executor {
         }
       })
     };
+    // The guardians post to the boundary the system was created with, so
+    // their sends pass the system's gate: once the system has terminated,
+    // a send is dropped whatever the boundary's own `close` did.
+    let routes_closed = Arc::new(AtomicBool::new(false));
+    let gate = BoundaryGate::new(Arc::clone(&routes_closed));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
-      .with_system_route(Arc::clone(&guardian_route));
+      .with_system_route(Arc::clone(&guardian_route))
+      .with_boundary_gate(gate.clone());
     let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone())
       .with_kind(ActorRefKind::Child)
-      .with_system_route(Arc::clone(&guardian_route));
+      .with_system_route(Arc::clone(&guardian_route))
+      .with_boundary_gate(gate.clone());
     let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone())
       .with_kind(ActorRefKind::Child)
-      .with_system_route(guardian_route);
-    let routes_closed = Arc::new(AtomicBool::new(false));
+      .with_system_route(guardian_route)
+      .with_boundary_gate(gate);
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
     let manual = Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory));
@@ -1341,6 +1352,7 @@ impl Executor {
       user_guardian_stopping: false,
       termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
+      boundary_close_attempted: false,
       waiting_function_refs: Vec::new(),
       terminating_system: false,
       dispatchers: Dispatchers::with_defaults(),
@@ -2035,6 +2047,7 @@ impl SharedTables {
   pub(crate) fn actor_selection(&self, path: ActorPath) -> ActorSelection {
     ActorSelection::new(
       self.boundary.clone(),
+      self.boundary_gate(),
       self.dead_letters.as_ref().clone(),
       self.root_guardian.clone(),
       path,
@@ -2988,7 +3001,7 @@ impl SharedTables {
     if let Some(reference) = self.inner.with(|s| s.function_refs.iter().find(|r| r.has_path(path)).cloned()) {
       return reference;
     }
-    next_actor_ref(path.clone(), self.boundary.clone())
+    next_actor_ref(path.clone(), self.boundary.clone()).with_boundary_gate(self.boundary_gate())
   }
 
   /// Returns the guardian handle for a guardian `path`, when it is one.
@@ -3668,6 +3681,7 @@ impl SharedTables {
     } else {
       ActorSelection::new(
         self.boundary.clone(),
+        self.boundary_gate(),
         self.dead_letters.as_ref().clone(),
         head_ref.clone(),
         actor_path,
@@ -6678,7 +6692,6 @@ impl SharedTables {
       unsent.push(core::mem::replace(&mut *lane.recipients.lock(), alloc::vec::Vec::new().into_iter()));
     }
     self.scheduler.close();
-    self.boundary.close();
     for reference in &fn_refs {
       if let Some(boundary) = reference.boundary() {
         boundary.close();
@@ -6725,9 +6738,48 @@ impl SharedTables {
       ((ref_parents, nc_watched_by, receive_timeouts, fsm_timers, callbacks), complete_now)
     });
     drop(dropped_rest);
+    // The boundary's own `close` is foreign code, so it runs last: every
+    // table is already closed and released and the gate already turns new
+    // sends away, so an unwind out of it leaves nothing half done. On such
+    // an unwind the end still completes, but the boundary is not polled:
+    // a `poll` or an envelope's `Drop` that panicked during the unwind
+    // would abort the process.
+    let finish = CompleteOnUnwind { shared: self, armed: complete_now };
+    self.close_boundary_once();
+    finish.disarm();
     while self.boundary.poll().is_some() {}
     if complete_now {
       self.complete_termination();
+    }
+  }
+
+  /// Asks the boundary the system was created with to close, once.
+  ///
+  /// Pekko closes its scheduler from a termination callback, which runs
+  /// once, and a callback that throws is logged without keeping the system
+  /// from ending (`ActorSystem.scala:1093`, `ActorSystem.scala:1354`). A
+  /// system with a catcher runs the boundary's `close` under it, so a panic
+  /// becomes an `Error` on the event stream and the end goes on. A system
+  /// without one (the `no_std` kernel) cannot catch it, so the panic reaches
+  /// the caller; the mark set before the call keeps a later recovery from
+  /// trying again and keeps the unwind from counting as fatal.
+  fn close_boundary_once(&self) {
+    let (first, catcher) =
+      self.inner.with(|s| (!core::mem::replace(&mut s.boundary_close_attempted, true), s.catcher.clone()));
+    if !first {
+      return;
+    }
+    let boundary = &self.boundary;
+    let outcome = match catcher.as_deref() {
+      | Some(catcher) => catcher.run(&mut || boundary.close()),
+      | None => {
+        boundary.close();
+        RunOutcome::Completed
+      },
+    };
+    if let RunOutcome::Failed { message, .. } = outcome {
+      let error = alloc::format!("the shard boundary failed to close: {message}");
+      self.publish_error(&self.root_guardian, &error);
     }
   }
 
@@ -6747,7 +6799,15 @@ impl SharedTables {
   }
 
   /// Records that a caller's thread unwound out of the executor.
+  ///
+  /// An unwind out of the boundary's own `close` is not fatal: the system
+  /// tries that `close` only after it has closed and released everything it
+  /// holds, so its state is whole, and the termination callbacks it has
+  /// taken still run on the next drive.
   fn mark_fatal(&self) {
+    if self.inner.with(|s| s.boundary_close_attempted) {
+      return;
+    }
     self.fatal.store(true, Ordering::Release);
     let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
     drop(dropped);
@@ -6756,6 +6816,12 @@ impl SharedTables {
   /// Returns whether the system has been terminated.
   pub(crate) fn is_terminated(&self) -> bool {
     self.routes_closed.load(Ordering::SeqCst)
+  }
+
+  /// Returns the gate a handle checks before it posts to the boundary the
+  /// system was created with.
+  pub(crate) fn boundary_gate(&self) -> BoundaryGate {
+    BoundaryGate::new(Arc::clone(&self.routes_closed))
   }
 
   /// Returns a handle that observes the end of this system.
@@ -8156,6 +8222,27 @@ impl Drop for SyncFrameGuard<'_> {
           s.sync_frames.remove(position);
         }
       });
+    }
+  }
+}
+
+// Completes the system's termination future when the boundary's own `close`
+// unwinds out of `stop_all`, without polling the boundary during the unwind.
+struct CompleteOnUnwind<'a> {
+  shared: &'a SharedTables,
+  armed: bool,
+}
+
+impl CompleteOnUnwind<'_> {
+  fn disarm(mut self) {
+    self.armed = false;
+  }
+}
+
+impl Drop for CompleteOnUnwind<'_> {
+  fn drop(&mut self) {
+    if self.armed {
+      self.shared.complete_termination();
     }
   }
 }

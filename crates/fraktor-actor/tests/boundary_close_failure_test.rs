@@ -25,19 +25,29 @@
 // and its `close` panics before it closes the transport for a set number of
 // attempts. A payload counts its own drop, so a test sees whether a message
 // is released or kept without reading the boundary's internals.
+//
+// A system whose boundary supplies the standard catcher catches the panic,
+// logs it as an `Error` and ends within `terminate`, as Pekko does. A system
+// without a catcher, as on the `no_std` kernel, cannot catch it: the panic
+// reaches the caller, the system still ends, and it skips polling the
+// boundary during the unwind, so an envelope the boundary took before the
+// end stays there until the next drive (an environment difference in
+// docs/pekko-differences.md).
 
 use core::time::Duration;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, ActorSelection, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};
+use fraktor_actor::kernel::supervision::FailureCatcher;
 
 const ALWAYS: usize = usize::MAX;
 
@@ -45,6 +55,7 @@ struct CloseFailingBoundary {
   transport: ChannelBoundary,
   attempts: AtomicUsize,
   failing_attempts: usize,
+  catches: bool,
 }
 
 impl CloseFailingBoundary {
@@ -60,6 +71,14 @@ impl CloseFailingBoundary {
 impl ShardBoundary for CloseFailingBoundary {
   fn monotonic_time(&self) -> Option<Duration> {
     self.transport.monotonic_time()
+  }
+
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    if self.catches {
+      self.transport.failure_catcher()
+    } else {
+      None
+    }
   }
 
   fn post(&self, envelope: Envelope) {
@@ -107,14 +126,61 @@ impl Actor for Idle {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 }
 
-fn system_closing_with(name: &str, failing_attempts: usize) -> (ActorSystem, Arc<CloseFailingBoundary>) {
+fn system_on(name: &str, failing_attempts: usize, catches: bool) -> (ActorSystem, Arc<CloseFailingBoundary>) {
   let boundary = Arc::new(CloseFailingBoundary {
     transport: ChannelBoundary::new(),
     attempts: AtomicUsize::new(0),
     failing_attempts,
+    catches,
   });
   let system = ActorSystem::new(name, boundary.clone());
   (system, boundary)
+}
+
+// A system without a catcher, as on the `no_std` kernel: the boundary's
+// panic reaches the caller.
+fn system_closing_with(name: &str, failing_attempts: usize) -> (ActorSystem, Arc<CloseFailingBoundary>) {
+  system_on(name, failing_attempts, false)
+}
+
+// A system with the standard catcher, as `ChannelBoundary` supplies on std.
+fn system_catching_with(name: &str, failing_attempts: usize) -> (ActorSystem, Arc<CloseFailingBoundary>) {
+  system_on(name, failing_attempts, true)
+}
+
+// Counts the callbacks registered with `register_on_termination` that ran.
+fn count_termination_callbacks(system: &ActorSystem) -> Arc<AtomicUsize> {
+  let runs = Arc::new(AtomicUsize::new(0));
+  let counter = Arc::clone(&runs);
+  system
+    .register_on_termination(move || {
+      counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .expect("a running system accepts a termination callback");
+  runs
+}
+
+#[derive(Default)]
+struct ErrorSink {
+  errors: Mutex<Vec<String>>,
+}
+
+impl ErrorSink {
+  fn errors(&self) -> Vec<String> {
+    self.errors.lock().expect("the sink lock is not poisoned").clone()
+  }
+}
+
+impl EventSink for ErrorSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.level() == LogLevel::Error {
+      self.errors.lock().expect("the sink lock is not poisoned").push(event.message().to_string());
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+    self
+  }
 }
 
 // Terminates the system and drives it once more, letting the boundary's
@@ -199,7 +265,7 @@ fn a_message_sent_after_an_interrupted_close_is_not_kept() {
 
 #[test]
 fn an_envelope_accepted_before_an_interrupted_close_is_released() {
-  let (mut system, _boundary) = system_closing_with("InterruptedCloseReleasesAccepted", ALWAYS);
+  let (mut system, _boundary) = system_catching_with("InterruptedCloseReleasesAccepted", ALWAYS);
   let handles = BoundaryHandles::of(&mut system);
   let (accepted, released) = payload();
   handles.selection.tell(accepted, handles.sender.clone());
@@ -241,13 +307,7 @@ fn an_interrupted_close_is_not_attempted_again() {
 #[test]
 fn a_termination_callback_runs_although_close_is_interrupted() {
   let (mut system, _boundary) = system_closing_with("InterruptedCloseRunsCallbacks", 1);
-  let runs = Arc::new(AtomicUsize::new(0));
-  let counter = Arc::clone(&runs);
-  system
-    .register_on_termination(move || {
-      counter.fetch_add(1, Ordering::SeqCst);
-    })
-    .expect("a running system accepts a termination callback");
+  let runs = count_termination_callbacks(&system);
 
   terminate_and_drive(&mut system);
 
@@ -256,6 +316,79 @@ fn a_termination_callback_runs_although_close_is_interrupted() {
     1,
     "a registered callback runs once although the boundary's close unwound, as Pekko's callbacks run past one that throws"
   );
+  drop_system(system);
+}
+
+#[test]
+fn a_caught_close_failure_ends_the_system_within_terminate() {
+  let (mut system, boundary) = system_catching_with("CaughtCloseEnds", ALWAYS);
+  let runs = count_termination_callbacks(&system);
+
+  let returned = catch_unwind(AssertUnwindSafe(|| system.terminate()));
+
+  let ended = returned.expect("a caught close failure does not reach the caller of terminate");
+  assert!(ended.is_completed(), "the end completes within terminate, with no further drive");
+  assert_eq!(runs.load(Ordering::SeqCst), 1, "the termination callback runs within terminate");
+  assert_eq!(boundary.attempts(), 1);
+  drop_system(system);
+  assert_eq!(boundary.attempts(), 1);
+}
+
+#[test]
+fn a_caught_close_failure_is_logged_as_an_error() {
+  let (mut system, _boundary) = system_catching_with("CaughtCloseLogged", ALWAYS);
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(sink.clone());
+
+  catch_unwind(AssertUnwindSafe(|| {
+    system.terminate();
+  }))
+  .expect("a caught close failure does not reach the caller of terminate");
+
+  let errors: Vec<String> =
+    sink.errors().into_iter().filter(|error| error.contains("the shard boundary failed to close")).collect();
+  assert_eq!(errors.len(), 1, "the close failure is logged once as an Error: {errors:?}");
+  assert!(errors[0].contains("the boundary's close is interrupted (attempt 0)"), "the log names the panic: {errors:?}");
+  drop_system(system);
+}
+
+#[test]
+fn dropping_a_system_whose_close_fails_under_a_catcher_ends_it() {
+  let (system, boundary) = system_catching_with("DroppedCaughtClose", ALWAYS);
+  let ended = system.when_terminated();
+  let runs = count_termination_callbacks(&system);
+
+  catch_unwind(AssertUnwindSafe(move || drop(system))).expect("a caught close failure does not unwind out of drop");
+
+  assert!(ended.is_completed());
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+  assert_eq!(boundary.attempts(), 1);
+}
+
+// Pins the environment difference: without a catcher the system skips
+// polling the boundary while the close unwinds, so an envelope the boundary
+// took before the end stays there until the next drive takes it and drops it.
+#[test]
+fn without_a_catcher_an_envelope_accepted_before_the_close_waits_for_the_next_drive() {
+  let (mut system, boundary) = system_closing_with("UncaughtCloseKeepsAccepted", ALWAYS);
+  let ended = system.when_terminated();
+  let handles = BoundaryHandles::of(&mut system);
+  let (accepted, released) = payload();
+  handles.selection.tell(accepted, handles.sender.clone());
+
+  let unwound = catch_unwind(AssertUnwindSafe(|| {
+    system.terminate();
+  }));
+
+  assert!(unwound.is_err(), "without a catcher the boundary's panic reaches the caller");
+  assert!(ended.is_completed(), "the end completes although the close unwound");
+  assert_eq!(released.load(Ordering::SeqCst), 0, "the unwind does not poll the boundary");
+  assert!(boundary.has_pending());
+
+  catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).expect("a later drive does not try the close again");
+
+  assert_eq!(released.load(Ordering::SeqCst), 1, "the next drive takes the envelope and drops it");
+  assert_eq!(boundary.attempts(), 1);
   drop_system(system);
 }
 

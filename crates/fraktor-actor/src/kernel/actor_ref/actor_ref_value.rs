@@ -28,6 +28,7 @@ use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, RoutedBoundary, SystemRoute};
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::{ActorCell, SharedTables, WatchKey};
@@ -100,6 +101,7 @@ pub struct ActorRef {
   owner_executor: Option<ExecutorId>,
   detached: bool,
   kind: ActorRefKind,
+  boundary_gate: Option<BoundaryGate>,
 }
 
 impl ActorRef {
@@ -117,6 +119,7 @@ impl ActorRef {
       owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
+      boundary_gate: None,
     }
   }
 
@@ -154,6 +157,7 @@ impl ActorRef {
       owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
+      boundary_gate: None,
     }
   }
 
@@ -168,6 +172,7 @@ impl ActorRef {
       owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
+      boundary_gate: None,
     }
   }
 
@@ -175,6 +180,21 @@ impl ActorRef {
   pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
     self
+  }
+
+  /// Returns this handle with its posts to its system's shard boundary
+  /// checked by `gate`, so a send made after the system has terminated is
+  /// dropped instead of being handed to the boundary.
+  pub(crate) fn with_boundary_gate(mut self, gate: BoundaryGate) -> Self {
+    self.boundary_gate = Some(gate);
+    self
+  }
+
+  fn post_to(&self, boundary: &dyn ShardBoundary, envelope: Envelope) {
+    match &self.boundary_gate {
+      | Some(gate) => gate.post(boundary, envelope),
+      | None => boundary.post(envelope),
+    }
   }
 
   /// Returns this handle with `owner` recorded as the executor that created
@@ -316,8 +336,10 @@ impl ActorRef {
           mailbox.route_refused(refused.with_recipient(self.clone()));
         }
       },
-      | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
-      | Endpoint::RoutedBoundary(routed) => routed.boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::Boundary(boundary) => self.post_to(&**boundary, Envelope::new(self.clone(), message, sender)),
+      | Endpoint::RoutedBoundary(routed) => {
+        self.post_to(&*routed.boundary, Envelope::new(self.clone(), message, sender));
+      },
       | Endpoint::DeadLetters(dead_letters) => dead_letters.boundary.post(Envelope::new(self.clone(), message, sender)),
       | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
       | Endpoint::ScatterGather(routees) => {
@@ -476,6 +498,7 @@ impl ActorRef {
       owner_executor: None,
       detached: true,
       kind: ActorRefKind::Unclassified,
+      boundary_gate: None,
     }
   }
 
@@ -566,6 +589,7 @@ impl Clone for ActorRef {
       owner_executor: self.owner_executor,
       detached: self.detached,
       kind: self.kind,
+      boundary_gate: self.boundary_gate.clone(),
     }
   }
 }
