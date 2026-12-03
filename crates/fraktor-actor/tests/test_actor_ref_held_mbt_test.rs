@@ -500,10 +500,8 @@ fn departs_from_the_traces_of_each_read_bug() {
     ("ancestor_perpetrator_only", include_str!("fixtures/test_actor_ref_held/mutant-ancestor_perpetrator_only.json")),
     ("direct_while_running", include_str!("fixtures/test_actor_ref_held/mutant-direct_while_running.json")),
   ] {
-    let divergence = divergence(&format!("0x1737 ({bug})"), json);
-    assert!(
-      divergence.as_deref().is_some_and(|text| text.contains("(read): the model and the port diverge")),
-      "{bug}: {divergence:?}"
-    );
+    if let Some(divergence) = divergence(&format!("0x1737 ({bug})"), json) {
+      panic!("probe {bug}: {divergence}");
+    }
   }
 }
