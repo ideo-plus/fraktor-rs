@@ -22,7 +22,10 @@
 // #836: the callback may instead call `terminate` on the system it shares.
 // Pekko's `terminate()` only starts the end (`ActorSystem.scala:1120-1148`),
 // so the call reserves the end as a stop of `/user` does, and the callback may
-// go on calling into the system before it returns.
+// go on calling into the system before it returns. A run starts the end one
+// way or the other, not both: after a stop of `/user` the stops of the
+// top-level actors wait in the queue, and the driver leaves a reserved end
+// to the next drive while work is queued, which the model does not track.
 //
 // `input` names what the replay does at each step. Every collection is a list
 // of strings so the fixture the replay reads stays plain JSON.
@@ -90,7 +93,7 @@ module termination_callback_end {
 
   // In the callback: stopping `/user` asks the top-level actor to stop.
   action stopUser = all {
-    inCallback, not(userStopping),
+    inCallback, not(userStopping), not(reserved),
     input' = "stop_user",
     stopped' = stopped,
     notified' = notified,
@@ -135,7 +138,7 @@ module termination_callback_end {
   // In the callback: `terminate` reserves the end. A callback is still
   // running, so the end waits (#836).
   action terminate = all {
-    inCallback, not(completed), not(reserved),
+    inCallback, not(completed), not(reserved), not(userStopping),
     input' = "terminate",
     stopped' = stopped,
     notified' = notified,
@@ -150,7 +153,7 @@ module termination_callback_end {
   // callback is still running. The end drops the queued notices and
   // completes the future before the callback returns.
   action terminateBugEnds = all {
-    inCallback, not(completed), not(reserved),
+    inCallback, not(completed), not(reserved), not(userStopping),
     input' = "terminate",
     stopped' = stopped.concat(unstopped(stopped)),
     notified' = notified,

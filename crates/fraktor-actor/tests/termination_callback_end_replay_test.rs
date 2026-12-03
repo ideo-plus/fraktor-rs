@@ -182,7 +182,7 @@ impl Drop for World {
   /// Takes the system out of the lock and drops it outside, which also
   /// breaks the cycle through the callback that holds the lock.
   fn drop(&mut self) {
-    let system = self.shared.lock().map(|mut guard| guard.take()).ok().flatten();
+    let system = self.shared.lock().ok().and_then(|mut guard| guard.take());
     drop(system);
   }
 }
