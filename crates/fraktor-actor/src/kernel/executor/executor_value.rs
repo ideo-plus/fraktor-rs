@@ -5783,10 +5783,12 @@ impl SharedTables {
     }
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
     let catcher = self.inner.with(|s| s.catcher.clone());
+    let mut outside_every_run = false;
     while let Some((target, callbacks)) = self.inner.with(|s| {
       let next = s.termination_callback_queue.pop_front();
       if next.is_none() {
         s.driving_termination_callbacks = false;
+        outside_every_run = s.in_run_depth == 0;
       }
       next
     }) {
@@ -5813,7 +5815,7 @@ impl SharedTables {
     // have run (`ActorSystem.scala:1335-1363`). An end that a callback
     // reserved while it ran, outside every actor's run, is taken here, now
     // that the queued notices have run too (#707).
-    if self.inner.with(|s| s.in_run_depth == 0) {
+    if outside_every_run {
       self.settle_after_run();
     }
   }
