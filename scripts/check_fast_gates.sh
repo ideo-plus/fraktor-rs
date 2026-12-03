@@ -8,8 +8,14 @@
 #   5. Source hygiene check (scripts/check_src_hygiene.py)
 #   6. AI-slop check (npm run check:aislop)
 #
+# While the local Rust build is paused, scripts/local_rust_pause_guard.py stops
+# here before any gate, with or without --skip-aislop: some Python tests start
+# cargo, and aislop runs cargo clippy (#817). It prints cargo-free commands to run
+# instead.
+#
 # Usage:
 #   bash scripts/check_fast_gates.sh
+#   bash scripts/check_fast_gates.sh --skip-aislop
 set -euo pipefail
 unset CDPATH
 
@@ -26,6 +32,8 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+python3 scripts/local_rust_pause_guard.py
 
 # --- Prerequisite self-check (absorbs local vs CI setup differences) ---
 if ! command -v uv >/dev/null 2>&1; then
@@ -66,6 +74,7 @@ uv run --with pyyaml python3 tools/license-headers/license_headers_test.py
 uv run --with pyyaml python3 tools/pekko-source/prepare_pekko_source_test.py
 uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py
 uv run python3 scripts/check_src_hygiene_test.py
+uv run python3 scripts/local_rust_pause_guard_test.py
 uv run python3 scripts/pub_api_diff_test.py
 uv run --with pyyaml python3 scripts/check_pekko_differences_test.py
 

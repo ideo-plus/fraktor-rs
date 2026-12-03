@@ -316,6 +316,11 @@ def make_scenario(root: Path, *, nodes_yaml: str, cargo_body: str, passed: int,
     # 原典を変更のない現行の基準 commit にする（verify_red は原典を検査してから数える）
     env["PEKKO_BASELINE_FILE"] = str(prepare_baseline_source(root))
     env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+    # 停止の状態は、動いていない側に固定する（cargo はスタブ）。停止中の止まり方は
+    # test_rust_build_pause_stops_before_cargo が確かめる（issue #817）。
+    not_paused = root / "rust-build-pause.json"
+    write(not_paused, '{"active": false}')
+    env["FRAKTOR_LOCAL_RUST_PAUSE_FILE"] = str(not_paused)
     return {"root": root, "env": env}
 
 
@@ -538,6 +543,55 @@ def test_expected_compile_error_marks_red():
         assert result["red_recorded"] is True, result
         assert node_entry(root)["status"] == "red", node_entry(root)
         print("5. expected_compile_error → red:", result["classification"])
+
+
+def test_rust_build_pause_stops_before_cargo():
+    """停止中は cargo を起動せず、台帳も書かずに rust_build_paused を返す。
+    停止を外すと、同じ配置で cargo のスタブに届く（issue #817）。"""
+    recording_cargo = CARGO_STUB_COMPILE_ERROR.replace(
+        "#!/bin/sh\n", '#!/bin/sh\necho "$*" >> "$PWD/cargo.log"\n', 1)
+    for active in (True, False):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scenario = make_scenario(
+                root,
+                nodes_yaml=ledger_yaml([case_block(NODE_ID, None, None, None)]),
+                cargo_body=recording_cargo, passed=0,
+                original_cases=1, with_original=True,
+            )
+            pause = root / "pause.json"
+            write(pause, json.dumps({"active": active}))
+            scenario["env"]["FRAKTOR_LOCAL_RUST_PAUSE_FILE"] = str(pause)
+            ledger_before = (root / "ledger" / "nodes.yaml").read_bytes()
+            result = run_verify_red(scenario)
+            cargo_log = root / "cargo.log"
+            if active:
+                assert result["classification"] == "rust_build_paused", result
+                assert str(pause) in result["detail"], result
+                assert not cargo_log.exists(), cargo_log.read_text(encoding="utf-8")
+                assert (root / "ledger" / "nodes.yaml").read_bytes() == ledger_before
+            else:
+                assert result["classification"] == "expected_compile_error", result
+                assert cargo_log.read_text(encoding="utf-8").startswith("test -p "), result
+    print("5b. paused → rust_build_paused without cargo; not paused → reaches the cargo stub")
+
+
+def test_workflow_aborts_when_rust_build_is_paused():
+    """verify_red と verify_green は、停止中の結果を、ABORT 以外へ進む規則より前で ABORT にする（issue #817）。
+
+    verify_red はいつもある classification で受ける。when() は無い鍵を読むと失敗するため。
+    """
+    import yaml
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    conditions = {
+        "verify_red": 'when(context.verify_red.result.json.classification == "rust_build_paused")',
+        "verify_green": "when(context.verify_green.result.json.rust_build_paused == true)",
+    }
+    for name, condition in conditions.items():
+        rules = next(s for s in doc["steps"] if s["name"] == name)["rules"]
+        index = next(i for i, r in enumerate(rules) if r["condition"] == condition)
+        assert all(r["next"] == "ABORT" for r in rules[:index + 1]), rules
+    print("5c. workflow aborts verify_red and verify_green on rust_build_paused")
 
 
 def test_expected_assertion_marks_red():
@@ -2457,6 +2511,8 @@ def main() -> int:
         test_unexpected_pass_when_case_count_mismatch,
         test_unexpected_pass_when_zero_cases_pass,
         test_expected_compile_error_marks_red,
+        test_rust_build_pause_stops_before_cargo,
+        test_workflow_aborts_when_rust_build_is_paused,
         test_expected_assertion_marks_red,
         test_mark_red_only_touches_status_line,
         test_already_green_leaves_ledger_untouched,
