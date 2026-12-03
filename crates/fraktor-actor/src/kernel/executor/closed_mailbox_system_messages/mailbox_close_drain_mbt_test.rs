@@ -235,8 +235,9 @@ fn model_id(event: &AnyDeadLetter) -> String {
 }
 
 fn run_next(executor: &Executor) {
-  let Some(ManualTask::Run(run)) = executor.manual.pop() else { panic!("a run is scheduled") };
-  executor.run_task(ManualTask::Run(run), None);
+  let task = executor.manual.pop().expect("a run is scheduled");
+  assert!(matches!(task.0, ManualTask::Run(_)), "a run is scheduled");
+  executor.run_task(task, None);
 }
 
 fn replay(setup: &Setup) -> Outcome {
@@ -315,11 +316,8 @@ fn replay(setup: &Setup) -> Outcome {
   executor.run_until_idle();
 
   let observed = observed.lock().unwrap().clone();
-  Outcome {
-    observed,
-    hook_failed: !failures.lock().unwrap().events.is_empty(),
-    stop_hooks: stop_hooks.load(Ordering::SeqCst),
-  }
+  let hook_failed = !failures.lock().unwrap().events.is_empty();
+  Outcome { observed, hook_failed, stop_hooks: stop_hooks.load(Ordering::SeqCst) }
 }
 
 #[test]
