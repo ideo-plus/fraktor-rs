@@ -102,6 +102,7 @@ pub struct SupervisorStrategy {
   decider: Option<Arc<Decider>>,
   decider_custom: bool,
   child_terminated: Option<Arc<ChildTerminated>>,
+  logging_enabled: bool,
 }
 
 /// The internal decision rule of a [`SupervisorStrategy`].
@@ -157,7 +158,13 @@ impl SupervisorStrategy {
   /// Returns the strategy that restarts a failed child, corresponding to
   /// `SupervisorStrategy.defaultStrategy`.
   pub fn default_strategy() -> Self {
-    Self { policy: Policy::RestartAlways, decider: None, decider_custom: false, child_terminated: None }
+    Self {
+      policy: Policy::RestartAlways,
+      decider: None,
+      decider_custom: false,
+      child_terminated: None,
+      logging_enabled: true,
+    }
   }
 
   /// Returns the strategy that stops a failed child, corresponding to
@@ -165,7 +172,13 @@ impl SupervisorStrategy {
   ///
   /// `TestProbe.childActorOf(props)` uses it, as Pekko does.
   pub fn stopping_strategy() -> Self {
-    Self { policy: Policy::StopAlways, decider: None, decider_custom: false, child_terminated: None }
+    Self {
+      policy: Policy::StopAlways,
+      decider: None,
+      decider_custom: false,
+      child_terminated: None,
+      logging_enabled: true,
+    }
   }
 
   /// Returns the one-for-one strategy that restarts a failed child at most
@@ -194,6 +207,7 @@ impl SupervisorStrategy {
       decider: None,
       decider_custom: false,
       child_terminated: None,
+      logging_enabled: true,
     }
   }
 
@@ -224,6 +238,7 @@ impl SupervisorStrategy {
       decider: None,
       decider_custom: false,
       child_terminated: None,
+      logging_enabled: true,
     }
   }
 
@@ -271,6 +286,7 @@ impl SupervisorStrategy {
       decider: Some(Arc::new(restart_on_exception)),
       decider_custom: false,
       child_terminated: None,
+      logging_enabled: true,
     }
   }
 
@@ -348,6 +364,20 @@ impl SupervisorStrategy {
   {
     self.child_terminated = Some(Arc::new(hook));
     self
+  }
+
+  /// Controls supervision failure logging for `Resume`, `Restart`, and `Stop`.
+  ///
+  /// Mirrors `SupervisorStrategy.loggingEnabled` (default `true`). The
+  /// strategy applies the chosen directive regardless of this setting.
+  pub fn with_logging_enabled(mut self, logging_enabled: bool) -> Self {
+    self.logging_enabled = logging_enabled;
+    self
+  }
+
+  /// Returns whether failure logging is enabled for this strategy.
+  pub fn is_logging_enabled(&self) -> bool {
+    self.logging_enabled
   }
 
   /// Returns the action to take for a failed child.

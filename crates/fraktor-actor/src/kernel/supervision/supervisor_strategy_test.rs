@@ -534,3 +534,42 @@ fn unwindowed_finite_one_for_one_delegates_permission_to_history_and_counts_refu
     assert_eq!(history.count(), 2);
   }
 }
+
+#[test]
+fn all_constructors_enable_logging_by_default() {
+  let constructors = [
+    ("default_strategy", SupervisorStrategy::default_strategy()),
+    ("stopping_strategy", SupervisorStrategy::stopping_strategy()),
+    ("one_for_one", SupervisorStrategy::one_for_one(3)),
+    (
+      "one_for_one_restarting_initialization_failures",
+      SupervisorStrategy::one_for_one_restarting_initialization_failures(3),
+    ),
+    (
+      "one_for_one_with_window",
+      SupervisorStrategy::one_for_one_with_window(RestartLimit::new(2), RestartWindow::Within(Duration::from_secs(1))),
+    ),
+    ("all_for_one", SupervisorStrategy::all_for_one(2, RestartWindow::Unbounded)),
+    (
+      "all_for_one_with_window",
+      SupervisorStrategy::all_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded),
+    ),
+  ];
+  for (name, strategy) in constructors {
+    assert!(strategy.is_logging_enabled(), "{name} must enable logging by default");
+  }
+}
+
+#[test]
+fn with_logging_enabled_toggles_and_survives_clone_and_chaining() {
+  let disabled = SupervisorStrategy::one_for_one(3)
+    .with_logging_enabled(false)
+    .with_decider(|_, _| Directive::Restart)
+    .with_child_terminated(|_, _, _| {});
+  assert!(!disabled.is_logging_enabled());
+  assert!(!disabled.clone().is_logging_enabled());
+
+  let reenabled = disabled.with_logging_enabled(true);
+  assert!(reenabled.is_logging_enabled());
+  assert!(reenabled.clone().is_logging_enabled());
+}
