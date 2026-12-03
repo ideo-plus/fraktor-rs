@@ -24,16 +24,11 @@
 //! reads, from the outside, which permits are taken (`try_take_permit`), and,
 //! from each worker, which permits its thread record holds (`holds_permit`).
 
-use std::{
+use alloc::collections::{BTreeMap, BTreeSet};
+use core::{
   cell::Cell,
-  collections::{BTreeMap, BTreeSet},
-  panic::{catch_unwind, panic_any, resume_unwind, AssertUnwindSafe},
-  sync::{
-    atomic::{AtomicUsize, Ordering},
-    mpsc::{channel, Receiver, RecvTimeoutError, Sender},
-    Arc,
-  },
-  thread::JoinHandle,
+  panic::AssertUnwindSafe,
+  sync::atomic::{AtomicUsize, Ordering},
   time::Duration,
 };
 
@@ -48,6 +43,7 @@ use crate::{
   adaptor::holds_permit,
   kernel::{
     executor::{Executor, GatedExecutor},
+    sync::Arc,
     tests::{pick_i64, run_mbt},
   },
 };
@@ -139,8 +135,8 @@ enum Exit {
 
 struct Worker<'a> {
   gates: &'a Gates,
-  commands: &'a Receiver<Cmd>,
-  acks: &'a Sender<Ack>,
+  commands: &'a std::sync::mpsc::Receiver<Cmd>,
+  acks: &'a std::sync::mpsc::Sender<Ack>,
   depth: &'a Cell<i64>,
 }
 
@@ -163,11 +159,11 @@ impl Worker<'_> {
           depth: self.depth.get(),
         }),
         | Cmd::Leave => return Exit::Leave,
-        | Cmd::UnwindAll => panic_any(UnwindAll),
+        | Cmd::UnwindAll => std::panic::panic_any(UnwindAll),
         | Cmd::Call(system) => {
           let reused = holds_permit(gate(self.gates, system));
           let entered = Cell::new(false);
-          let outcome = catch_unwind(AssertUnwindSafe(|| {
+          let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
             Executor::lend(gate(self.gates, system), |_| {
               entered.set(true);
               self.depth.set(self.depth.get() + 1);
@@ -187,7 +183,7 @@ impl Worker<'_> {
               self.ack(Ack::Refused);
             },
             // `unwindAll` unwinds through every call of this thread.
-            | Err(payload) => resume_unwind(payload),
+            | Err(payload) => std::panic::resume_unwind(payload),
           }
         },
       }
@@ -204,21 +200,21 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 struct WorkerHandle {
-  commands: Option<Sender<Cmd>>,
-  acks: Receiver<Ack>,
-  join: Option<JoinHandle<()>>,
+  commands: Option<std::sync::mpsc::Sender<Cmd>>,
+  acks: std::sync::mpsc::Receiver<Ack>,
+  join: Option<std::thread::JoinHandle<()>>,
   timed_out: bool,
 }
 
 impl WorkerHandle {
   fn spawn(gates: Gates) -> Self {
-    let (cmd_tx, cmd_rx) = channel::<Cmd>();
-    let (ack_tx, ack_rx) = channel::<Ack>();
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel::<Ack>();
     let join = std::thread::spawn(move || {
       let depth = Cell::new(0);
       let worker = Worker { gates: &gates, commands: &cmd_rx, acks: &ack_tx, depth: &depth };
       loop {
-        match catch_unwind(AssertUnwindSafe(|| worker.serve())) {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| worker.serve())) {
           | Ok(Exit::Stop) => break,
           | Ok(Exit::Leave) => panic!("`leave` with no call on the stack"),
           | Err(payload) => {
@@ -241,11 +237,11 @@ impl WorkerHandle {
       .map_err(std::io::Error::other)?;
     match self.acks.recv_timeout(ACK_TIMEOUT) {
       | Ok(ack) => Ok(ack),
-      | Err(RecvTimeoutError::Timeout) => {
+      | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
         self.timed_out = true;
         Err(std::io::Error::other(format!("worker timed out on `{name}`")).into())
       },
-      | Err(RecvTimeoutError::Disconnected) => {
+      | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
         Err(std::io::Error::other(format!("worker disconnected on `{name}`")).into())
       },
     }
@@ -285,7 +281,13 @@ struct PermitDriver {
 
 impl Default for PermitDriver {
   fn default() -> Self {
-    Self { gates: new_gates(), workers: Vec::new(), last: NONE, observed: None, outcomes: Arc::default() }
+    Self {
+      gates: new_gates(),
+      workers: Vec::new(),
+      last: NONE,
+      observed: None,
+      outcomes: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+    }
   }
 }
 
