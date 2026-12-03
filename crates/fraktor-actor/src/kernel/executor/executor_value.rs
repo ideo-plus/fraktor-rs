@@ -5067,8 +5067,10 @@ impl SharedTables {
     let target = parent.self_ref();
     let children = self.inner.with(|s| s.parent_entry(&target).map(|entry| entry.dying.clone()).unwrap_or_default());
     let mut env = self.shared_arc();
-    for child in children {
-      let Some(mailbox) = self.mailbox_of(&child) else { continue };
+    for child_key in children {
+      let Some(mailbox) = self.inner.with(|s| s.actors.get(&child_key).map(|entry| Arc::clone(&entry.mailbox))) else {
+        continue;
+      };
       let kind = mailbox.with_cell(|cell| cell.handle().and_then(ActorHandle::dispatcher_kind)).flatten();
       if kind != Some(DispatcherKind::CallingThread) {
         continue;
