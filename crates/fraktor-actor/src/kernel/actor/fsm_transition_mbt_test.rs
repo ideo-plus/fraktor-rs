@@ -47,8 +47,9 @@
 //! dead-letters a `Transition` fails the step. `tickLast`, `stayLast`, and the
 //! split of the stopped listeners into `pending` and `gone` are not compared.
 
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use alloc::collections::BTreeSet;
+
+use spin::Mutex;
 
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
@@ -103,7 +104,7 @@ fn notice_of(message: &Message) -> Option<Notice> {
 fn machine(log: Arc<Mutex<Log>>) -> Fsm<i32, i32> {
   let mut fsm = Fsm::new();
   fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &i32, to: &i32| {
-    log.lock().unwrap().reported.push((*from, *to));
+    log.lock().reported.push((*from, *to));
   });
   fsm.start_with(0, 0);
   for state in [0, 1] {
@@ -138,7 +139,7 @@ impl World {
       let inbox = log.clone();
       system.function_ref(&format!("listener-{}", index + 1), move |_: &ActorRef, message: Message| {
         if let Some(notice) = notice_of(&message) {
-          inbox.lock().unwrap().inbox[index].push(notice);
+          inbox.lock().inbox[index].push(notice);
         }
       })
     });
@@ -152,14 +153,14 @@ impl World {
         return;
       };
       if let Some(index) = watched.iter().position(|listener| listener == letter.recipient()) {
-        dead.lock().unwrap().dead[index].push(notice);
+        dead.lock().dead[index].push(notice);
       }
     });
     assert!(system.event_stream().subscribe(Some(dead_letters), EventClass::of::<DeadLetter>()).unwrap());
     let answers = log.clone();
     let prober = system.function_ref("prober", move |_: &ActorRef, message: Message| {
       if let Some(answer) = message.downcast_ref::<(i32, usize)>() {
-        answers.lock().unwrap().probe = Some(*answer);
+        answers.lock().probe = Some(*answer);
       }
     });
     let machine_log = log.clone();
@@ -319,7 +320,7 @@ impl FsmTransitionDriver {
     let mut live = BTreeSet::new();
     let mut dead = BTreeSet::new();
     {
-      let log = self.world.log.lock().unwrap();
+      let log = self.world.log.lock();
       for (index, l) in LISTENERS.iter().enumerate() {
         let (inbox_read, dead_read) = self.read[index];
         for notice in &log.inbox[index][inbox_read..] {
@@ -356,7 +357,7 @@ impl FsmTransitionDriver {
 
     let prober = self.world.prober.clone();
     self.world.direct("probe", prober);
-    let mut log = self.world.log.lock().unwrap();
+    let mut log = self.world.log.lock();
     let (state, count) =
       log.probe.take().ok_or_else(|| std::io::Error::other(format!("no probe answer after {action:?}")))?;
     self.observed.state = i64::from(state);
@@ -461,12 +462,22 @@ fn a_processed_notice_removes_the_stopped_listener() {
   assert_eq!(observed.stopped, set(&[1]));
 }
 
-// The input of the model's `subscribeStoppedListenerTest`.
+// The input of the model's `subscribeStoppedListenerTest`: a stopped
+// listener subscribed again stays in the set until its new notice is
+// processed, and a tick meanwhile is only dead-lettered to it.
 #[test]
-fn subscribing_a_stopped_listener_reaches_it_with_no_live_notice() {
+fn a_resubscribed_stopped_listener_leaves_when_its_notice_is_processed() {
   use Action::*;
-  let observed = observe_after(&[Init, Subscribe(1), StopListener(1), ProcessNotice, Subscribe(1)]);
-  assert_eq!(observed.current_sent, set(&[1]), "only the first, live subscribe answered: {observed:?}");
+  let resubscribed = [Init, Subscribe(1), StopListener(1), ProcessNotice, Subscribe(1)];
+  let observed = observe_after(&resubscribed);
+  assert_eq!(observed.current_sent, set(&[1]), "only the first, live subscribe was answered: {observed:?}");
   assert_eq!(observed.stopped, set(&[1]));
-  assert_eq!(observed.listener_count, 0, "the model keeps a stopped listener out of the set: {observed:?}");
+  assert_eq!(observed.listener_count, 1, "{observed:?}");
+
+  let after_tick = observe_after(&[&resubscribed[..], &[Tick]].concat());
+  assert_eq!(after_tick.live_notified, set(&[]));
+  assert_eq!(after_tick.sent_to_stopped, set(&[1]));
+
+  let after_notice = observe_after(&[&resubscribed[..], &[Tick, ProcessNotice]].concat());
+  assert_eq!(after_notice.listener_count, 0, "{after_notice:?}");
 }
