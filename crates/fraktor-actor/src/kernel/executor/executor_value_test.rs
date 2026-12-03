@@ -2931,6 +2931,8 @@ mod stage4a {
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::Weak;
 
+  // Replays specs/actor_termination.qnt on an actor tree (#739).
+  mod actor_termination_mbt_test;
   // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
   mod child_order_mbt_test;
   // Replays specs/post_restart_supervision.qnt on a parent and its child (#739).
