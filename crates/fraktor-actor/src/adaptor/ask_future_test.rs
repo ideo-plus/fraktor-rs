@@ -153,7 +153,7 @@ fn a_blocked_ask_watcher_does_not_delay_another_ask_deadline() {
   let released = Mutex::new(released);
   let blocker = system.function_ref("blocker", move |_: &ActorRef, _: Message| {
     entered.send(()).unwrap();
-    drop(released.lock().unwrap().recv_timeout(Duration::from_secs(4)));
+    released.lock().unwrap().recv_timeout(Duration::from_secs(4)).expect("the test releases the blocked watcher");
   });
   let quiet = system.function_ref("quiet", |_: &ActorRef, _: Message| {});
   let timeout = Timeout::new(Duration::from_millis(100));
@@ -170,7 +170,7 @@ fn a_blocked_ask_watcher_does_not_delay_another_ask_deadline() {
     second.slot.1.wait_timeout_while(state, Duration::from_millis(700), |state| state.outcome.is_none()).unwrap();
   let expired = matches!(state.outcome, Some(super::AskOutcome::TimedOut));
   drop(state);
-  drop(release);
+  release.send(()).expect("release the first watcher");
 
   assert!(expired, "a blocked watcher prevented another deadline from expiring");
 }
