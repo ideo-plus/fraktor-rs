@@ -138,11 +138,12 @@ mod imp {
       let nanos = nanos.load(Ordering::Relaxed);
       let count = count.load(Ordering::Relaxed);
       let mean = if count == 0 { 0.0 } else { nanos as f64 / count as f64 / 1000.0 };
-      let _ = writeln!(
+      writeln!(
         out,
         "[probe813] {name:<42} count {count:>9} total {:>10.3} ms mean {mean:>9.3} us",
         nanos as f64 / 1_000_000.0
-      );
+      )
+      .ok();
     }
     out
   }
