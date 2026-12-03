@@ -23,7 +23,7 @@ on のフックが戻る場合と off の場合は、同じ終了要求を残す
 
 ## no_std に残る差
 
-`catch_unwind` が捕まえるのは std の巻き戻しである。`panic = "abort"` では巻き戻しによる `Drop` が走らない。巻き戻せる環境でも、`Drop` の中で境界フックや別の actor の終了処理が panic すると二重 panic になる。#759 の `reentry_context_id` は実行許可の再入を見分けるためのものである。no_std バイナリ全体の `#[panic_handler]` はアプリ側が決める。fraktor がサポートする stable の no_std では、漏れた配送 panic を捕まえて系の処理を始められる保証がない。#737 の差異表では引き続き「一時的」として扱う。[Rust の `catch_unwind`](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html) · [Rust Reference の panic](https://doc.rust-lang.org/reference/panic.html#unwinding)
+`catch_unwind` が捕まえるのは std の巻き戻しである。`panic = "abort"` では巻き戻しによる `Drop` が走らない。巻き戻せる環境でも、`Drop` の中で境界フックや別の actor の終了処理が panic すると二重 panic になる。#759 の `reentry_context_id` は実行許可の再入を見分けるためのものである。no_std バイナリ全体の `#[panic_handler]` はアプリ側が決める。安定版 Rust の `no_std` 環境で、アプリや実行基盤が panic を捕まえる手段を提供しない場合、配送 panic が漏れた時点での境界フックの呼び出しや系の終了開始は保証できない。#737 では、この構成に残る差を「環境の違い」として扱う。[差異表](../pekko-differences.md#一覧) · [Rust の `catch_unwind`](https://doc.rust-lang.org/std/panic/fn.catch_unwind.html) · [Rust Reference の panic](https://doc.rust-lang.org/reference/panic.html#unwinding)
 
 ## モデルと再生
 
