@@ -7,8 +7,10 @@
 // apart by the one the boundary names (`ShardBoundary::reentry_context_id`):
 // the gate records that context as the holder while it holds the permit,
 // and a call reuses the permit only when its context is the holder. Both
-// keep `takenAt` below; the traces of the runs are replayed against both
-// builds by tools/no-std-reentry-verify/tests/execution_permit_mbt.rs.
+// keep `takenAt` below. The runs are replayed against both builds by
+// tools/no-std-reentry-verify/tests/execution_permit_mbt.rs, and random
+// traces of `step` against the `std` build by
+// crates/fraktor-actor/src/kernel/executor/execution_permit_mbt_test.rs.
 //
 // Each system has one permit. A thread that calls into a system either
 // takes the permit, reuses the permit it already holds further out on its
@@ -39,7 +41,6 @@ module execution_permit {
   pure val REUSED = 2
   pure val REFUSED = 3
   pure val RETURNED = 4
-  pure val UNWOUND = 5
 
   var depth: int -> int
   var frameSys: (int, int) -> int
@@ -47,8 +48,9 @@ module execution_permit {
   var takenAt: (int, int) -> int
   var owner: int -> int
   var last: int
-  // The thread and the system of the last step, for the replay: 0 when
-  // the step names none.
+  // The thread and the system of the last step, for the replay of
+  // tools/no-std-reentry-verify: 0 when the step names none. An unwind
+  // returns like a leave and names no system.
   var lastThread: int
   var lastSystem: int
 
@@ -124,7 +126,7 @@ module execution_permit {
     frameTake' = frameTake,
     takenAt' = tuples(threads, systems).mapBy(p => if (p._1 == t) NOT_HELD else takenAt.get(p)),
     owner' = systems.mapBy(s => if (held(t, s)) 0 else owner.get(s)),
-    last' = UNWOUND,
+    last' = RETURNED,
     lastThread' = t,
     lastSystem' = 0,
   }

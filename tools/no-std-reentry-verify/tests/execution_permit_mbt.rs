@@ -54,7 +54,6 @@ const TAKEN: i64 = 1;
 const REUSED: i64 = 2;
 const REFUSED: i64 = 3;
 const RETURNED: i64 = 4;
-const UNWOUND: i64 = 5;
 
 const THREADS: usize = 2;
 const SYSTEMS: usize = 2;
@@ -99,8 +98,9 @@ impl Step {
     match state.last {
       | TAKEN | REUSED => Self::Call { thread, system: index(state.last_system), entered: true },
       | REFUSED => Self::Call { thread, system: index(state.last_system), entered: false },
+      // An unwind returns like a leave, and names no system.
+      | RETURNED if state.last_system == 0 => Self::Unwind { thread },
       | RETURNED => Self::Leave { thread },
-      | UNWOUND => Self::Unwind { thread },
       | other => panic!("no step leads to last = {other}"),
     }
   }
