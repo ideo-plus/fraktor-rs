@@ -320,7 +320,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   assert!(burst_capacity >= BURST_SIZE);
 
   let mut seen = (0, 0);
-  let Some(ManualTask::Run(run)) = executor.pop() else { panic!("the burst should be scheduled") };
+  let Some((ManualTask::Run(run), None)) = executor.pop() else { panic!("the burst should be scheduled") };
   let Err(error) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.run(&mut seen, None))) else {
     panic!("the penultimate message should unwind");
   };
@@ -331,7 +331,7 @@ fn issue533_open_unwind_releases_the_large_buffer_after_its_last_message() {
   assert!(mailbox.status_has_system_flag());
   assert_eq!(mailbox.gate.with(|gate| (gate.system.len(), gate.system.capacity())), (1, burst_capacity));
 
-  let Some(ManualTask::Run(run)) = executor.pop() else { panic!("the tail should be rescheduled") };
+  let Some((ManualTask::Run(run), None)) = executor.pop() else { panic!("the tail should be rescheduled") };
   assert!(executor.is_empty(), "only one run should be rescheduled");
   assert!(matches!(run.run(&mut seen, None).outcome, RunOutcome::Idle));
   assert_eq!(seen, (BURST_SIZE, 1));
