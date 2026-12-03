@@ -6763,6 +6763,37 @@ fn stop_all_releases_another_streams_register_during_debug_publication() {
   check_stop_releases_register_sender(false);
 }
 
+#[test]
+fn owns_recognizes_stopped_function_refs_and_rejects_foreign_dead_letters_and_dropped_system() {
+  let executor = death_watch_executor();
+  let other = death_watch_executor();
+  let dead_letters = executor.dead_letters();
+
+  let top_level = executor.function_ref("topLevel", |_: &ActorRef, _: Message| {});
+  let parent = executor.try_spawn_user(Props::empty(), None).unwrap();
+  let child_fref = executor.add_function_ref(&parent, |_: &ActorRef, _: Message| {});
+  let child_actor_ref = child_fref.as_actor_ref();
+  let foreign = other.function_ref("foreign", |_: &ActorRef, _: Message| {});
+
+  assert!(executor.owns(&top_level));
+  assert!(executor.owns(&child_actor_ref));
+  assert!(!executor.owns(&dead_letters));
+  assert!(!executor.owns(&foreign));
+
+  executor.stop(&top_level);
+  executor.remove_function_ref(&parent, &child_fref);
+  assert!(executor.owns(&top_level), "stopped top-level function ref must stay owned");
+  assert!(executor.owns(&child_actor_ref), "removed child function ref must stay owned");
+
+  let from_dropped = {
+    let transient = death_watch_executor();
+    let fref = transient.function_ref("transient", |_: &ActorRef, _: Message| {});
+    transient.stop(&fref);
+    fref
+  };
+  assert!(!executor.owns(&from_dropped), "function ref from a dropped executor must not be owned");
+}
+
 // Count the rows yielded by the table before the caller filters them. A keyed
 // removal uses the underlying map directly and visits no candidate rows.
 type FsmTimerKey = (ActorKey, FsmTimerSlot);

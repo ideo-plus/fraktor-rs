@@ -28,11 +28,12 @@ use alloc::{
   string::{String, ToString},
   vec::Vec,
 };
+use core::num::NonZeroU32;
 use core::time::Duration;
 
 #[cfg(target_has_atomic = "64")]
 use portable_atomic::AtomicU64;
-use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
+use portable_atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
@@ -95,6 +96,17 @@ static NEXT_SPAWN: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(not(target_has_atomic = "64"))]
 static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
+
+static NEXT_EXECUTOR_ID: AtomicU32 = AtomicU32::new(1);
+
+fn next_executor_id() -> NonZeroU32 {
+  loop {
+    let id = NEXT_EXECUTOR_ID.fetch_add(1, Ordering::Relaxed);
+    if let Some(id) = NonZeroU32::new(id) {
+      return id;
+    }
+  }
+}
 
 /// The cause name Pekko reports when `Kill` ends an actor.
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
@@ -891,7 +903,6 @@ struct ExecutorState {
   /// The watchers of a watched actor without a cell: its `watched_by` table.
   non_cell_watched_by: Vec<(ActorRef, ActorRef)>,
   function_refs: Vec<ActorRef>,
-  owned_function_keys: alloc::collections::BTreeSet<(u64, u32)>,
   catcher: Option<Arc<dyn FailureCatcher>>,
   event_stream: Option<EventStream>,
   running: Vec<ActorKey>,
@@ -1044,6 +1055,7 @@ impl ExecutorState {
 /// Thread-safe shared tables of one actor system, lent by shared reference to
 /// [`ActorContext`] and [`MailboxCell`] so an actor run does not hold `&mut Executor`.
 pub(crate) struct SharedTables {
+  id: NonZeroU32,
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
@@ -1236,7 +1248,6 @@ impl Executor {
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
       function_refs,
-      owned_function_keys: alloc::collections::BTreeSet::new(),
       catcher: failure_catcher,
       event_stream: None,
       running: Vec::new(),
@@ -1300,6 +1311,7 @@ impl Executor {
     tree.insert_guardian(Some(&root), Some(String::from("system")), system_guardian.clone());
     tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
+      id: next_executor_id(),
       boundary,
       manual,
       tree,
@@ -1786,10 +1798,11 @@ impl SharedTables {
     target.system_key() == self.manual.key()
   }
 
-  /// Returns whether `target` is an actor or a function reference this
-  /// executor created.
+  /// Returns whether this executor created `target`.
+  ///
+  /// A stopped function reference still carries its creator's identifier.
   pub(crate) fn owns(&self, target: &ActorRef) -> bool {
-    self.is_local(target) || self.inner.with(|s| s.owned_function_keys.contains(&target.key()))
+    self.is_local(target) || target.owner_executor() == Some(self.id)
   }
 
   /// Takes the running dead letter listener, if there is one, leaving
@@ -2013,12 +2026,11 @@ impl SharedTables {
     let path = self.root.with_child("system").with_child(name);
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters));
-    let reference =
-      next_actor_ref(path, boundary).with_uid(next_actor_uid()).with_system_route(self.non_cell_system_route());
-    self.inner.with(|s| {
-      s.function_refs.push(reference.clone());
-      s.owned_function_keys.insert(reference.key());
-    });
+    let reference = next_actor_ref(path, boundary)
+      .with_uid(next_actor_uid())
+      .with_owner_executor(self.id)
+      .with_system_route(self.non_cell_system_route());
+    self.inner.with(|s| s.function_refs.push(reference.clone()));
     self.tree.insert_function_ref(&self.system_guardian.path(), name.to_string(), reference.clone());
     reference
   }
@@ -5185,11 +5197,12 @@ impl SharedTables {
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
-    let reference =
-      next_actor_ref(path, boundary).with_uid(next_actor_uid()).with_system_route(self.non_cell_system_route());
+    let reference = next_actor_ref(path, boundary)
+      .with_uid(next_actor_uid())
+      .with_owner_executor(self.id)
+      .with_system_route(self.non_cell_system_route());
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
-      s.owned_function_keys.insert(reference.key());
       s.function_parents.push((reference.clone(), parent.clone()));
     });
     self.tree.insert_function_ref(&parent.path(), name, reference.clone());
@@ -5258,41 +5271,27 @@ impl SharedTables {
   }
 
   /// Clears every watch a watcher without a cell holds, sending `Unwatch` for each.
-  fn unwatch_non_cell(&self, target: &ActorRef) {
-    let (watched, dropped_watches, dropped_fn) = self.inner.with(|s| {
-      let mut kept_nc = Vec::with_capacity(s.non_cell_watching.len());
-      let mut watched = Vec::new();
-      let mut dropped_nc = Vec::new();
-      for entry in core::mem::take(&mut s.non_cell_watching) {
-        if &entry.watcher == target {
-          watched.push(entry.watchee.clone());
-          dropped_nc.push(entry);
-        } else {
-          kept_nc.push(entry);
-        }
-      }
-      s.non_cell_watching = kept_nc;
-      let mut kept_fn = Vec::with_capacity(s.function_watching.len());
-      let mut dropped_fn = Vec::new();
-      for pair in core::mem::take(&mut s.function_watching) {
-        if &pair.0 == target {
-          dropped_fn.push(pair);
-        } else {
-          kept_fn.push(pair);
-        }
-      }
-      s.function_watching = kept_fn;
-      (watched, dropped_nc, dropped_fn)
+  fn unwatch_non_cell(&self, watcher: &ActorRef) {
+    let (ordinary, functions) = self.inner.with(|s| {
+      let ordinary = s.non_cell_watching.extract_if(.., |entry| &entry.watcher == watcher).collect();
+      let functions = s.function_watching.extract_if(.., |(held, _)| held == watcher).collect();
+      (ordinary, functions)
     });
-    drop(dropped_watches);
-    for watchee in watched {
-      let target_ref = watchee.clone();
-      self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: target.clone() });
+    self.release_non_cell_watches(ordinary, functions);
+  }
+
+  /// Releases the target-side registration shared by both watch APIs.
+  fn release_non_cell_watches(&self, ordinary: Vec<NonCellWatch>, functions: Vec<(ActorRef, ActorRef)>) {
+    let mut released = BTreeSet::new();
+    for NonCellWatch { watcher, watchee, message } in ordinary {
+      if released.insert((watcher.watch_key(), watchee.watch_key())) {
+        self.remove_target_side_now(&watchee, &watcher);
+      }
+      drop(message);
     }
-    for (held_watcher, watchee) in dropped_fn {
-      if !self.owns(&watchee) && !watchee.is_detached() {
-        let target_ref = watchee.clone();
-        self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: held_watcher });
+    for (watcher, watchee) in functions {
+      if !self.owns(&watchee) && released.insert((watcher.watch_key(), watchee.watch_key())) {
+        self.remove_target_side_now(&watchee, &watcher);
       }
     }
   }
@@ -5413,20 +5412,22 @@ impl SharedTables {
     let watcher = watcher.as_actor_ref();
     if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       self.inner.with(|s| {
-        if !s
-          .function_watching
-          .iter()
-          .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
+        if s.function_refs.contains(&watcher)
+          && !s
+            .function_watching
+            .iter()
+            .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
         {
           s.function_watching.push((watcher, target.clone()));
         }
       });
     } else if !self.owns(target) {
       let inserted = self.inner.with(|s| {
-        if s
-          .function_watching
-          .iter()
-          .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
+        if !s.function_refs.contains(&watcher)
+          || s
+            .function_watching
+            .iter()
+            .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
         {
           false
         } else {
@@ -5532,6 +5533,9 @@ impl SharedTables {
       }
     }
     let conflict = self.inner.with(|s| {
+      if watcher.owner_executor() == Some(self.id) && !s.function_refs.contains(watcher) {
+        return Some(false);
+      }
       let existing = s
         .non_cell_watching
         .iter()
@@ -6419,7 +6423,7 @@ impl SharedTables {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
     self.close_user_guardian_watch();
-    let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries) = self.inner.with(|s| {
+    let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
       s.terminating_system = false;
       let pending = s.system_termination_callbacks.close_and_take();
       let dropped_pending = if was_fatal {
@@ -6436,8 +6440,9 @@ impl SharedTables {
       let fn_refs = core::mem::take(&mut s.function_refs);
       let fn_parents = core::mem::take(&mut s.function_parents);
       let fn_watching = core::mem::take(&mut s.function_watching);
+      let nc_watching = core::mem::take(&mut s.non_cell_watching);
       let entries = core::mem::take(&mut s.actors);
-      (dropped_pending, lanes, waiting_fn, fn_refs, fn_parents, fn_watching, entries)
+      (dropped_pending, lanes, waiting_fn, fn_refs, fn_parents, (nc_watching, fn_watching), entries)
     });
     let mut unsent = Vec::with_capacity(lanes.len());
     for lane in &mut lanes {
@@ -6459,7 +6464,8 @@ impl SharedTables {
     drop(waiting_fn);
     drop(fn_refs);
     drop(fn_parents);
-    drop(fn_watching);
+    let (nc_watching, fn_watching) = watches;
+    self.release_non_cell_watches(nc_watching, fn_watching);
     drop(held);
     drop(tasks);
     drop(unsent);
@@ -6471,7 +6477,6 @@ impl SharedTables {
     let (dropped_rest, complete_now) = self.inner.with(|s| {
       let ref_parents = core::mem::take(&mut s.ref_parents);
       s.in_run_depth = 0;
-      let nc_watching = core::mem::take(&mut s.non_cell_watching);
       let nc_watched_by = core::mem::take(&mut s.non_cell_watched_by);
       let receive_timeouts = core::mem::take(&mut s.receive_timeouts);
       s.receive_timeout_index.clear();
@@ -6487,7 +6492,7 @@ impl SharedTables {
         s.pending_termination_completion = true;
         false
       };
-      ((ref_parents, nc_watching, nc_watched_by, receive_timeouts, fsm_timers, callbacks), complete_now)
+      ((ref_parents, nc_watched_by, receive_timeouts, fsm_timers, callbacks), complete_now)
     });
     drop(dropped_rest);
     while self.boundary.poll().is_some() {}
