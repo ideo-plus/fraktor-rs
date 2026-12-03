@@ -1,6 +1,7 @@
 //! Actor core for fraktor-ng-rs.
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 extern crate alloc;
 
