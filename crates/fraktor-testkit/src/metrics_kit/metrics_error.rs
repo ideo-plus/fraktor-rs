@@ -55,7 +55,7 @@ impl fmt::Display for MetricsError {
       | Self::HistogramValueOutOfRange { value, lowest_discernible_value, highest_trackable_value } => {
         write!(
           f,
-          "Given value {value} can not be stored in this histogram (min: {lowest_discernible_value}, max: {highest_trackable_value})"
+          "Given value {value} can not be stored in this histogram (min: {lowest_discernible_value}, max: {highest_trackable_value}}})"
         )
       },
       | Self::InvalidArgument { reason } => f.write_str(reason),
