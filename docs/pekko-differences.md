@@ -1,7 +1,7 @@
 # Pekko v2.0.0 との差の一覧
 
 原典 Apache Pekko v2.0.0（基準は `docs/baseline/README.md`）から fraktor がずれている点を、
-戻す前提で1か所に集めた一覧である。issue #219・#246・#247・#256・#269・#271・#301・#311・#318・#323・#333・#335・#336・#337・#338・#339・#340・
+戻す前提で1か所に集めた一覧である。issue #219・#246・#247・#256・#269・#271・#277・#301・#311・#318・#323・#333・#335・#336・#337・#338・#339・#340・
 #345・#347・#348・#350・#351・#352・#353・#356・#357・#361・#362・#364・#368・#369・
 #370・#371・#374・#375・#376・#377・#378・#380・#382・#384・#388・#389・#390・#392・
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
@@ -159,3 +159,4 @@
 | 一時的（原典どおりに戻す） | `Mdc` の値が文字列に限られる | `event/Logging.scala:1176`、`LoggerSpec.scala:241-281` | 戻した。`Mdc` は `BTreeMap<String, MdcValue>`（`Logging.rs`）で、`MdcValue`（`Logging/mdc_value.rs`）は値の型を保つ。`new` は中の型の `PartialEq` で比べ、`opaque` は同一性で比べ、両者は常に等しくない。Ticket 3671 は `requestId` 1〜4 と `currentMsgLength` 22 を整数として照合する（`logger_spec.rs`、`mdc_value_test.rs`） | #701 | 戻した | closed |
 | 一時的（原典どおりに戻す） | `DiagnosticActorLogging` の log class がアクターの型でない | `actor/Actor.scala:374`、`event/Logging.scala:293・334-337・655-659` | 原典の `Logging(this)` は log class をアクターのクラス（`getClass`）にする。fraktor の log class は `i32` で、`Props::diagnostic` の log は executor がアクターのイベントに付ける `3`（`ACTOR_LOG_CLASS`）を使う。log source（アクターのパス）は原典どおり | #703 | log class がアクターの型を表せるようにする。直さない場合は 119 行目と同じ環境の違いとして閉じる（オーナーの判断） | open |
 | 一時的（原典どおりに戻す） | 終了 callback の中から呼んだ `terminate` が、callback が戻る前に系を終わらせる | `actor/ActorSystem.scala:1120-1148`（`terminate` は `finalTerminate` で終了を始めるだけ）、`:1031-1033`・`:1335-1363`（`whenTerminated` は終了 callback がすべて走ってから完了する） | 戻した。終了 callback（`WeakActorSystem::on_termination`）が動いている間に `ActorSystem::terminate` を呼ぶと、`terminate_system`（`executor_value.rs`）は終了を予約するだけにした。callback の駆動が、待たせていた通知を走らせてから、駆動の末尾で終了を確定する（#821 と同じ場所）。終了 future は callback が戻ってから一度だけ完了する。直す前は、run の外の callback から呼ぶとその場で `stop_all` まで進み、callback が戻る前に future が完了して、待たせていた通知が捨てられた | #836 | 予約の判定に駆動中の終了 callback を足し、#821 の駆動の末尾の確定に任せる | closed（#836） |
+| 環境の違い（JVM 固有。写していないのではない） | `pekko.library-extensions` の自動の読み込みの仕組み | `reference.conf:70-78`（`library-extensions`）、`ActorSystem.scala:1261-1291`（`loadExtensions`） | 原典はクラスパス上の jar の `reference.conf` を合成し、列に書かれた完全修飾クラス名を反射で読み込む。fraktor は、ライブラリの crate が `fraktor_actor::library_extension!` でリンク時に登録し（linkme の分散スライス）、系はすべての構築子で開始のときに集める。集めた登録は `ExtensionStartup` のライブラリの列と通常の列より先に作る。①登録はその crate が最終のバイナリにリンクされたときだけ入るため、どの記号も使わない crate には `use その_crate as _;` が要る。②登録どうしの順序はリンクの順序で決まり、保証しない（原典も設定の合成の順に依る）。③組み込み（`cortex-m-rt`）の最終のバイナリは `-Tfraktor-ext.x` を1行足す。無いと登録が起動時に初期化されない RAM に置かれ、系の開始が印の検査で失敗する（`with_extensions` は `Err`、ほかの構築子は panic）。[設計](goals/issue-277-library-extensions.md) | #277 | 直さない（環境の違い） | — |

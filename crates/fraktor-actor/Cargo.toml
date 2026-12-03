@@ -16,6 +16,8 @@ test-support = []
 
 [dependencies]
 getrandom = { version = "0.3", optional = true }
+# Collects the extensions libraries register at link time (#277).
+linkme = "0.3.38"
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
 spin = { version = "0.9", default-features = false, features = ["spin_mutex", "once", "portable_atomic"] }
 
