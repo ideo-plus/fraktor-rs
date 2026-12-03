@@ -42,6 +42,7 @@ use std::sync::Arc;
 
 use fraktor_actor::kernel::actor::FsmStopReason;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Fsm, FsmState, FsmView, Props};
+use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::{Directive, SupervisorStrategy};
 use fraktor_testkit::fraktorspec::FraktorSpec;
@@ -641,4 +642,305 @@ fn start_single_timer_while_held_does_not_acknowledge_a_queued_sentinel() {
 #[test]
 fn cancel_timer_while_held_does_not_acknowledge_a_queued_sentinel() {
   check_queued_sentinel_order(Control::CancelTimer);
+}
+
+// ---------------------------------------------------------------------------
+// The decision on a failure is a stop or a restart that must wait for the
+// machine's child. Pekko keeps the failed instance in the actor field until
+// finishTerminate clears it or finishRecreate replaces it: clearActorFields
+// clears only the current message and the behaviour stack
+// (ActorCell.scala:737-745, dungeon/FaultHandling.scala:92-117, 247-286), and
+// TestActorRef.underlyingActor returns that field while the mailbox is open
+// (TestActorRef.scala:124-133). TestFSMRef's setState, startSingleTimer and
+// cancelTimer act on it (TestFSMRef.scala:66-95). A restart has already run
+// preRestart on it, whose postStop runs terminate(Shutdown): its named timers
+// are gone (Actor.scala:627-633, FSM.scala:924-947), and a setState still
+// moves it (makeTransition assigns currentState, FSM.scala:886-899).
+//
+// The wait exists in Pekko only while the child stops on another dispatcher.
+// A child on the calling-thread dispatcher, which TestFsmRef gives its
+// machines, stops inside the Terminate it gets, so its parent's stop or
+// restart ends before the decision's run returns
+// (CallingThreadDispatcher.scala:223-282): a call then finds the stopped
+// machine, or the new instance.
+
+/// Takes no message: the plain child a stop or a restart waits for, on
+/// the default dispatcher, and the actor whose message marks a step.
+struct Idle;
+
+impl Actor for Idle {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+/// How the machine's child is run.
+#[derive(Clone, Copy)]
+enum ChildKind {
+  /// On the default dispatcher: the stop or the restart waits for it.
+  Plain,
+  /// A `TestFsmRef` on the calling-thread dispatcher: Pekko stops it at once.
+  CallingThread,
+}
+
+fn idle_fsm() -> Fsm<u8, ()> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(0, ());
+  fsm.when(0, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &()| {
+    Some(FsmState::stay())
+  });
+  fsm
+}
+
+struct WaitingDecision {
+  spec: FraktorSpec,
+  decisions: Arc<AtomicUsize>,
+  generations: Arc<AtomicUsize>,
+  step_boundary: ActorRef,
+  child: ActorRef,
+  _calling_thread_child: Option<TestFsmRef<u8, ()>>,
+  fsm: TestFsmRef<u8, Data>,
+}
+
+impl WaitingDecision {
+  /// Builds the machine of [`HeldDecision`] with one child, fails it, lets
+  /// the parent decide, and lets the machine take the decision, which
+  /// asks the child to stop. The child's own stop is not run.
+  fn new(directive: Directive, kind: ChildKind) -> Self {
+    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let decisions = Arc::new(AtomicUsize::new(0));
+    let parent_decisions = decisions.clone();
+    let parent =
+      spec.system_mut().actor_of(Props::new(move || DecidingParent { decisions: parent_decisions.clone(), directive }));
+    let step_boundary = spec.system_mut().actor_of(Props::new(|| Idle));
+    spec.system_mut().run_until_idle();
+    let (generations, raised) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (machine_generations, machine_raised) = (generations.clone(), raised.clone());
+    let factory = move || failing_fsm(machine_generations.fetch_add(1, Ordering::Relaxed) + 1, machine_raised.clone());
+    let fsm = TestFsmRef::with_supervisor(spec.system_mut(), factory, &parent);
+    let (child, calling_thread_child) = match kind {
+      | ChildKind::Plain => {
+        let strategy = SupervisorStrategy::one_for_one(10).with_logging_enabled(false);
+        (spec.system().downgrade().spawn_child(&fsm.actor_ref(), Props::new(|| Idle), Some("child"), strategy), None)
+      },
+      | ChildKind::CallingThread => {
+        let child = TestFsmRef::with_supervisor(spec.system_mut(), idle_fsm, &fsm.actor_ref());
+        (child.actor_ref(), Some(child))
+      },
+    };
+    spec.system_mut().run_until_idle();
+    let dead_letters = spec.system().dead_letters();
+    fsm.tell("advance", dead_letters.clone());
+    spec.system_mut().run_until_idle();
+    fsm.start_single_timer("named", Message::new("tick"), NEVER);
+    fsm.set_state(None, None, Some(NEVER));
+    fsm.tell("fail-in-state", dead_letters);
+    assert!(spec.system_mut().run_one(), "the machine handles its failing message");
+    assert_eq!(raised.load(Ordering::Relaxed), 1, "fixed input: the machine has failed");
+    let mut world =
+      Self { spec, decisions, generations, step_boundary, child, _calling_thread_child: calling_thread_child, fsm };
+    world.step();
+    assert_eq!(world.decisions(), 1, "fixed input: the parent has decided");
+    world.step();
+    assert!(!world.child_stopped(), "fixed input: the child has not stopped");
+    assert!(!world.machine_stopped(), "fixed input: the machine has not finished its stop");
+    assert_eq!(world.generations.load(Ordering::Relaxed), 1, "fixed input: no new instance has been built");
+    world
+  }
+
+  /// Runs the system turns queued so far and stops at the idle actor's
+  /// message: `run_one` skips system-only turns, so without this message
+  /// it would also run the child's stop.
+  fn step(&mut self) {
+    self.step_boundary.tell((), self.spec.system().dead_letters());
+    assert!(self.spec.system_mut().run_one(), "the idle actor takes the step message");
+  }
+
+  fn decisions(&self) -> usize {
+    self.decisions.load(Ordering::Relaxed)
+  }
+
+  fn child_stopped(&self) -> bool {
+    self.spec.system().is_actor_terminated(&self.child)
+  }
+
+  fn machine_stopped(&self) -> bool {
+    self.spec.system().is_actor_terminated(&self.fsm.actor_ref())
+  }
+}
+
+/// The two timers a timer call can change, read off the handle.
+fn timer_flags(fsm: &TestFsmRef<u8, Data>) -> Result<(bool, bool), String> {
+  panic::catch_unwind(AssertUnwindSafe(|| (fsm.is_timer_active("named"), fsm.is_timer_active("other"))))
+    .map_err(|error| panic_message(&error))
+}
+
+/// The instance a restart builds after it has taken `control`.
+fn restarted_with(control: Control) -> ControlReads {
+  let mut reads = restarted_instance();
+  reads.other_timer = matches!(control, Control::StartSingleTimer);
+  reads
+}
+
+/// What the retained instance shows after `control` while the decision
+/// waits for the child: during a stop, the failed instance as it stood;
+/// during a restart, the instance `preRestart` has terminated, its named
+/// timer gone. `set_state` is read in full, a timer call through the two
+/// timers only.
+fn retained_after(directive: Directive, control: Control) -> ControlReads {
+  let named_timer = !matches!(directive, Directive::Restart);
+  let mut reads = control.held_instance();
+  reads.reads.named_timer = named_timer && !matches!(control, Control::CancelTimer);
+  reads
+}
+
+fn observe(fsm: &TestFsmRef<u8, Data>, control: Control) -> Result<ControlReads, String> {
+  match control {
+    | Control::SetState => read_after_control(fsm),
+    | Control::StartSingleTimer | Control::CancelTimer => {
+      let (named_timer, other_timer) = timer_flags(fsm)?;
+      let mut reads = control.held_instance();
+      reads.reads.named_timer = named_timer;
+      reads.other_timer = other_timer;
+      Ok(reads)
+    },
+  }
+}
+
+/// A call while the decision waits for a child on the default dispatcher:
+/// it takes effect on the retained instance and runs nothing, so the child
+/// is still stopping. Once the wait ends, the stop has ended the machine
+/// and the restart has replaced the instance.
+fn check_call_while_waiting_for_a_plain_child(directive: Directive, control: Control) {
+  let mut world = WaitingDecision::new(directive, ChildKind::Plain);
+  let applied =
+    panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
+  let child_stopped = world.child_stopped();
+  let observed = applied.clone().and_then(|()| observe(&world.fsm, control));
+  assert_eq!(
+    (applied, child_stopped, world.decisions(), observed),
+    (Ok(()), false, 1, Ok(retained_after(directive, control))),
+    "Pekko applies the call to the retained instance without a turn of the child"
+  );
+  world.spec.system_mut().run_until_idle();
+  assert!(world.child_stopped(), "fixed input: the child has stopped and the wait has ended");
+  let again =
+    panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
+  match directive {
+    | Directive::Stop => {
+      assert!(world.machine_stopped(), "the stop has ended the machine");
+      let error = again.expect_err("a call after the stop panics");
+      assert!(error.contains("underlying actor is terminated"), "{error}");
+    },
+    | _ => {
+      assert_eq!(world.generations.load(Ordering::Relaxed), 2, "the restart has built the new instance");
+      assert_eq!(
+        (again, read_after_control(&world.fsm)),
+        (Ok(()), Ok(restarted_with(control))),
+        "after the restart the call takes effect on the new instance"
+      );
+    },
+  }
+  assert_eq!(world.decisions(), 1, "the parent decides once");
+  world.spec.terminate();
+}
+
+#[test]
+fn set_state_while_a_stop_waits_for_a_plain_child_moves_the_retained_instance() {
+  check_call_while_waiting_for_a_plain_child(Directive::Stop, Control::SetState);
+}
+
+#[test]
+fn start_single_timer_while_a_stop_waits_for_a_plain_child_starts_it_on_the_retained_instance() {
+  check_call_while_waiting_for_a_plain_child(Directive::Stop, Control::StartSingleTimer);
+}
+
+#[test]
+fn cancel_timer_while_a_stop_waits_for_a_plain_child_cancels_it_on_the_retained_instance() {
+  check_call_while_waiting_for_a_plain_child(Directive::Stop, Control::CancelTimer);
+}
+
+#[test]
+fn set_state_while_a_restart_waits_for_a_plain_child_moves_the_retained_instance() {
+  check_call_while_waiting_for_a_plain_child(Directive::Restart, Control::SetState);
+}
+
+#[test]
+fn start_single_timer_while_a_restart_waits_for_a_plain_child_starts_it_on_the_retained_instance() {
+  check_call_while_waiting_for_a_plain_child(Directive::Restart, Control::StartSingleTimer);
+}
+
+#[test]
+fn cancel_timer_while_a_restart_waits_for_a_plain_child_cancels_it_on_the_retained_instance() {
+  check_call_while_waiting_for_a_plain_child(Directive::Restart, Control::CancelTimer);
+}
+
+/// A read while a restart waits for a child on the default dispatcher
+/// returns the instance `preRestart` has terminated: the state and data
+/// from before the failing message, no timers.
+#[test]
+fn read_while_a_restart_waits_for_a_plain_child_returns_the_retained_instance() {
+  let mut world = WaitingDecision::new(Directive::Restart, ChildKind::Plain);
+  assert_eq!(
+    (read(&world.fsm), world.child_stopped()),
+    (Ok(Reads { named_timer: false, ..failed_instance() }), false),
+    "Pekko reads the instance it keeps until finishRecreate"
+  );
+  world.spec.terminate();
+}
+
+/// A call after the decision on a machine whose only child runs on the
+/// calling-thread dispatcher: Pekko has already stopped the child and
+/// ended the wait, so the call finds the stopped machine, or takes effect
+/// on the new instance.
+fn check_call_after_a_calling_thread_child_stopped(directive: Directive, control: Control) {
+  let mut world = WaitingDecision::new(directive, ChildKind::CallingThread);
+  let applied =
+    panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
+  assert!(world.child_stopped(), "Pekko has stopped the calling-thread child before the call");
+  match directive {
+    | Directive::Stop => {
+      let error = applied.expect_err("Pekko finds the stopped machine");
+      assert!(error.contains("underlying actor is terminated"), "{error}");
+    },
+    | _ => {
+      assert_eq!(
+        (applied, read_after_control(&world.fsm)),
+        (Ok(()), Ok(restarted_with(control))),
+        "Pekko takes the call on the new instance"
+      );
+      world.spec.system_mut().run_until_idle();
+      assert_eq!(read_after_control(&world.fsm), Ok(restarted_with(control)), "the new instance keeps the call");
+    },
+  }
+  assert_eq!(world.decisions(), 1, "the parent decides once");
+  world.spec.terminate();
+}
+
+#[test]
+fn set_state_after_a_stop_ended_with_a_calling_thread_child_reports_the_terminated_machine() {
+  check_call_after_a_calling_thread_child_stopped(Directive::Stop, Control::SetState);
+}
+
+#[test]
+fn start_single_timer_after_a_stop_ended_with_a_calling_thread_child_reports_the_terminated_machine() {
+  check_call_after_a_calling_thread_child_stopped(Directive::Stop, Control::StartSingleTimer);
+}
+
+#[test]
+fn cancel_timer_after_a_stop_ended_with_a_calling_thread_child_reports_the_terminated_machine() {
+  check_call_after_a_calling_thread_child_stopped(Directive::Stop, Control::CancelTimer);
+}
+
+#[test]
+fn set_state_after_a_restart_ended_with_a_calling_thread_child_applies_to_the_new_instance() {
+  check_call_after_a_calling_thread_child_stopped(Directive::Restart, Control::SetState);
+}
+
+#[test]
+fn start_single_timer_after_a_restart_ended_with_a_calling_thread_child_applies_to_the_new_instance() {
+  check_call_after_a_calling_thread_child_stopped(Directive::Restart, Control::StartSingleTimer);
+}
+
+#[test]
+fn cancel_timer_after_a_restart_ended_with_a_calling_thread_child_applies_to_the_new_instance() {
+  check_call_after_a_calling_thread_child_stopped(Directive::Restart, Control::CancelTimer);
 }
