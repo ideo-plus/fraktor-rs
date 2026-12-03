@@ -34,6 +34,7 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
 use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
+use crate::adaptor::UnwindCatcher;
 use crate::kernel::{
   actor::{DeadLetter, FunctionRef, Terminated},
   event::EventClass,
@@ -232,6 +233,9 @@ struct FunctionRefDriver {
 impl FunctionRefDriver {
   fn reset(&mut self) {
     let executor = death_watch_executor();
+    // The model is the contract of a system with a catcher: a termination
+    // callback that fails does not cut the stop short (#637).
+    executor.set_failure_catcher(Arc::new(UnwindCatcher));
     let dead_letter_bus = EventStreamBus::new();
     executor.set_dead_letter_bus(dead_letter_bus.downgrade());
 
@@ -509,7 +513,9 @@ impl Driver for FunctionRefDriver {
 
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
-      | "init" => {
+      // A trace generated with a step that leaves `init` out may name its
+      // initial state after that step.
+      | "init" | "stoppingStep" => {
         self.reset();
       },
       | "addRefStep" => {
