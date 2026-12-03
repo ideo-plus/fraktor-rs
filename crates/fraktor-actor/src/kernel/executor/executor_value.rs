@@ -1576,12 +1576,6 @@ impl SharedTables {
     self.tree.children_of(&parent.path())
   }
 
-  /// Returns the children of `parent` whose cell is in its mailbox: the ones
-  /// that have not closed.
-  fn open_children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
-    self.children_of(parent).into_iter().filter(|child| self.has_cell(child)).collect()
-  }
-
   /// Returns whether `child` is in the table of `parent`, by the identifier
   /// and the generation of its handle (Pekko's `getChildByRef`).
   fn is_child_in_table(&self, parent: &ActorRef, child: &ActorRef) -> bool {
@@ -5308,6 +5302,9 @@ impl SharedTables {
   ///
   /// Mirrors `FaultHandling.handleChildTerminated`: the parent's strategy hook
   /// runs with the parent's context, so it may start a replacement child.
+  /// The hook gets every child the parent still holds (Pekko's `children`),
+  /// including a child that is running a message and a child that has stopped
+  /// but whose notice the parent has not handled yet.
   /// Its `sender()` comes from the parent's retained [`FailedMessage`]. A
   /// child's `Failed` records that child as the sender even when a different
   /// child terminates. The hook sees dead letters when the record is empty,
@@ -5329,7 +5326,7 @@ impl SharedTables {
       }
       Some(entry.strategy.clone())
     })?;
-    let mut siblings = self.open_children_of(&parent);
+    let mut siblings = self.children_of(&parent);
     siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();
