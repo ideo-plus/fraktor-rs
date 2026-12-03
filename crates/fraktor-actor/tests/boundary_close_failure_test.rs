@@ -238,6 +238,27 @@ fn an_interrupted_close_is_not_attempted_again() {
   );
 }
 
+#[test]
+fn a_termination_callback_runs_although_close_is_interrupted() {
+  let (mut system, _boundary) = system_closing_with("InterruptedCloseRunsCallbacks", 1);
+  let runs = Arc::new(AtomicUsize::new(0));
+  let counter = Arc::clone(&runs);
+  system
+    .register_on_termination(move || {
+      counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .expect("a running system accepts a termination callback");
+
+  terminate_and_drive(&mut system);
+
+  assert_eq!(
+    runs.load(Ordering::SeqCst),
+    1,
+    "a registered callback runs once although the boundary's close unwound, as Pekko's callbacks run past one that throws"
+  );
+  drop_system(system);
+}
+
 // The controls below pass before the fix and must keep passing after it.
 
 #[test]
@@ -285,7 +306,13 @@ fn a_close_interrupted_once_ends_the_system_by_the_next_drive() {
 fn mailbox_and_function_ref_sends_after_an_interrupted_close_are_released() {
   let (mut system, _boundary) = system_closing_with("InterruptedCloseOwnRoutes", ALWAYS);
   let actor = system.actor_of(Props::new(|| Idle));
-  let function = system.function_ref("function", |_reference, _message| {});
+  let handled = Arc::new(AtomicUsize::new(0));
+  let counter = Arc::clone(&handled);
+  let function = system.function_ref("function", move |_reference, message| {
+    if message.downcast_ref::<Released>().is_some() {
+      counter.fetch_add(1, Ordering::SeqCst);
+    }
+  });
   let sender = system.dead_letters();
 
   terminate_and_drive(&mut system);
@@ -296,6 +323,7 @@ fn mailbox_and_function_ref_sends_after_an_interrupted_close_are_released() {
   function.tell(to_function, sender);
   assert_eq!(actor_released.load(Ordering::SeqCst), 1, "a mailbox send after the end is released");
   assert_eq!(function_released.load(Ordering::SeqCst), 1, "a function reference send after the end is released");
+  assert_eq!(handled.load(Ordering::SeqCst), 0, "a function reference does not handle a send after the end");
   drop_system(system);
 }
 
