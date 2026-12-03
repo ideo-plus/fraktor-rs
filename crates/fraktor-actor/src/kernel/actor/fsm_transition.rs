@@ -42,8 +42,9 @@ where
   D: Send + 'static,
 {
   /// Ends the machine's timers as Pekko's `terminate` does: it works
-  /// only while no stop reason is recorded. It logs a missing-state
-  /// failure before cancelling timers. It records the reason,
+  /// only while no stop reason is recorded. It logs a failure reason,
+  /// a missing state or an explicit `Failure` stop, before cancelling
+  /// timers. It records the reason,
   /// cancels every named timer (the live table, the executor's rows,
   /// and the test handle's records) and the state timer's executor
   /// row, and keeps the state and data the stopping state carries. The
@@ -61,7 +62,14 @@ where
       return;
     }
     let reason = match termination {
-      | Termination::Stop(reason) => reason,
+      | Termination::Stop(reason) => {
+        // Pekko's `logTermination` publishes `log.error(msg.toString)` for a
+        // failure cause and nothing for `Normal` or `Shutdown`.
+        if let FsmStopReason::Failure(cause) = &reason {
+          context.publish_error(&cause.display_text());
+        }
+        reason
+      },
       | Termination::FailedTransition(reason) => {
         // A failed move with a current state can only be a missing target.
         let message = match (&self.current, &reason) {
