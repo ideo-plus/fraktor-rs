@@ -133,7 +133,7 @@ PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib child_orde
 
 ### 実測（#683）
 
-試験のコミット `6358217d4` で、専用の target ディレクトリを使い `--locked -j2` で次を流した。4 件の MBT は成功した。CI の入口 `_mbt_test:: -- --ignored` では、既存の MBT と合わせて 13 件が成功した。既存の `issue333` の 10 件も成功した。
+試験のコミット `9a5ce2514` で、専用の target ディレクトリを使い `--locked -j2` で次を流した。4 件の MBT は成功した。CI の入口 `_mbt_test:: -- --ignored` では、既存の MBT と合わせて 13 件が成功した。既存の `issue333` の 10 件も成功した。
 
 実装側の負対照は、使い捨てのコピーで `executor_value.rs` の all-for-one の判断に置き換えを 1 つだけ入れ、`rust_matches_the_model_trace_for_either_failing_child` を流して確かめた。
 
