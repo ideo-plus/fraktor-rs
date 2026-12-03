@@ -1,6 +1,13 @@
-# #303 の PipeToSpec と RetrySpec
+# ゴール G0issue303：PipeToSpec と RetrySpec
 
 Pekko v2.0.0 (`9fbd2283b1cf701c90a1223bf621942c191db61f`) の `actor-tests/.../pattern/PipeToSpec.scala` 10件と `RetrySpec.scala` 12件を移す。すべて現行のアクター実行器と Rust の `Future` で検証できる。#234 の後の段を待つケースはない。
+
+## 対象ノード
+
+| id | Rust | 原典のケース数 |
+| --- | --- | ---: |
+| `actor-tests/src/test/scala/org/apache/pekko/pattern/PipeToSpec.scala` | `crates/fraktor-actor/tests/pipe_to_spec.rs` | 10 |
+| `actor-tests/src/test/scala/org/apache/pekko/pattern/RetrySpec.scala` | `crates/fraktor-actor/tests/retry_spec.rs` | 12 |
 
 ## Rust の API
 
@@ -19,7 +26,7 @@ Pekko v2.0.0 (`9fbd2283b1cf701c90a1223bf621942c191db61f`) の `actor-tests/.../p
 | PipeTo / pick up an implicit sender() | `pipe_to_actor_keeps_sender` | `42` と `testActor` が届く |
 | PipeTo / work in Java form | `java_form_pipes_to_actor` | `42` が届く |
 | PipeTo / work in Java form with sender() | `java_form_pipes_to_actor_with_sender` | `42` と `testActor` が届く |
-| PipeToSelection / work | `pipe_to_selection_sends_value` | パスから選んだ Probe に `42` が届く |
+| PipeToSelection / work | `pipe_to_selection_sends_value` | 待機中に作った子へ配信し、Probe に `42` が届く |
 | PipeToSelection / signal failure | `pipe_to_selection_sends_failure` | 選択先の `Status` に元のエラー型と `failed` が残る |
 | PipeToSelection / pick up an implicit sender() | `pipe_to_selection_keeps_sender` | 選択先へ `42` と `testActor` が届く |
 | PipeToSelection / work in Java form | `java_form_pipes_to_selection` | 選択先へ `42` が届く |
@@ -29,7 +36,7 @@ Pekko v2.0.0 (`9fbd2283b1cf701c90a1223bf621942c191db61f`) の `actor-tests/.../p
 | Retry / eventually return a failure for a Future that will never succeed | `always_failing_future_returns_failure` | 6回目のエラー `Mexico` を返す |
 | Retry / return a success for a Future that succeeds eventually | `eventual_success_is_returned` | 5回失敗した後に `5` を返す |
 | Retry / return a failure when additional attempts are exhausted | `exhaustion_returns_last_failure` | 6回試行してエラー `6` を返す |
-| Retry / exhaust additional attempts with delay function | `delay_function_receives_each_retry_number` | 待機番号は1から5。期限を過ぎてから次に進み、エラー `6` を返す |
+| Retry / exhaust additional attempts with delay function | `delay_function_receives_each_retry_number` | 待機番号は1から5。各期限に達すると次に進み、エラー `6` を返す |
 | Retry / retry can be attempted without any delay | `no_delay_runs_all_attempts_on_first_poll` | 時計の進行なしで1000回試行し、エラー `1000` を返す |
 | Retry / make one attempt when no additional attempts are configured | `zero_additional_attempts_still_run_once` | `1` を返し、試行は1回 |
 | Retry / not make an additional attempt when none are configured | `zero_additional_attempts_return_first_failure` | エラー `1` を返し、試行は1回 |
@@ -41,4 +48,8 @@ Pekko v2.0.0 (`9fbd2283b1cf701c90a1223bf621942c191db61f`) の `actor-tests/.../p
 
 除外は0件。Java の `pipe(...).to(...)` と Scala の暗黙の送り手は、Rust の同じ関数呼び出しで配信と送り手を検証する。`RetrySpec` の `NonFatal` は回復可能なエラーを明示する `Result` に写す。`no delay` の原典は実時間100ミリ秒を上限とする。Rust では最初の poll が時計を進めずに完了することを調べ、ホストの負荷が検証結果を変えないようにする。
 
-`crates/*/specs` の再試行モデルはアクターの監督と再起動を扱っている。`pattern.retry` に対応する `crates/fraktor-actor/specs/retry.qnt` を追加する。初回、遅延開始、期限到達、完了、drop をモデル化する。不変条件は初回に遅延がないこと、追加回数を超えないこと、期限前に再試行しないことを確かめる。完了後と drop 後の停止はシナリオで確かめる。
+## Quint と Rust の照合
+
+`crates/fraktor-actor/specs/retry.qnt` は追加試行が0〜2回の `retry_with` をモデル化する。各待機は時計が2刻み進むと完了する。不変条件は、初回の即時開始、追加回数の上限、待機期限、1から始まる再試行番号を検査する。完了後と drop 後に遷移できないことはシナリオで確かめる。
+
+Rust の `retry_mbt_test` はモデルの操作を実際の `retry_with` に再生し、試行の開始時刻、待機関数への引数、最終結果、drop による Future の解放を照合する。待機時間が変わる場合、遅延なしの連続試行、試行を作る関数が返す `Err` は `retry_spec.rs` で検証する。

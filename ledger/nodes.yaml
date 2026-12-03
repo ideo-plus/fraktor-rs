@@ -4545,7 +4545,7 @@ nodes:
     module: actor-tests
     class: PipeToSpec
     test_cases_approx: 10
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -4556,14 +4556,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 10
+    ported: 10
+    passing: 10
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/pipe_to_spec.rs
+  goal: G0issue303
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/PrettyDurationSpec.scala
   name: actor-tests:PrettyDurationSpec
   kind: test
@@ -4974,7 +4975,7 @@ nodes:
     module: actor-tests
     class: RetrySpec
     test_cases_approx: 12
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -4985,14 +4986,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 12
+    ported: 12
+    passing: 12
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/retry_spec.rs
+  goal: G0issue303
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/RoundRobinSpec.scala
   name: actor-tests:RoundRobinSpec
   kind: test
