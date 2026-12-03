@@ -5031,18 +5031,17 @@ impl SharedTables {
     }
   }
 
-  /// Asks the actor or function reference `target` to stop.
+  /// Asks the actor, function reference, or temporary reply address to stop.
   ///
   /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
   /// on its system queue, which its own run handles, and no table is marked.
   /// Marking a child that is to die is `stop_from_context`. An actor of this
   /// system that has already stopped gets its `Terminate` routed to the dead
   /// letters as a suppressed letter, as Pekko's closed mailbox hands the
-  /// message to `system.deadLetters`. A target outside this system does
-  /// nothing. A function reference has no mailbox, so the executor ends it
-  /// here: it closes its boundary, which keeps its handler from running
-  /// again, stops its children, and tells its watchers once the last child
-  /// has gone.
+  /// message to `system.deadLetters`. A temporary reply address handles
+  /// `Terminate` on its own route. The executor closes a local function
+  /// reference's boundary, stops its children, and tells its watchers once
+  /// the last child has gone.
   pub(crate) fn stop(&self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     self.inner.with(|s| {
@@ -5053,6 +5052,10 @@ impl SharedTables {
         }
       }
     });
+    if target.is_temporary_reply() {
+      self.send_system_message(target, SystemMessage::Terminate);
+      return;
+    }
     let is_function_ref = self.inner.with(|s| s.function_refs.contains(target));
     if is_function_ref {
       self.stop_function_ref(target);

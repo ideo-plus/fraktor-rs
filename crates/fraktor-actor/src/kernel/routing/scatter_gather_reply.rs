@@ -158,7 +158,7 @@ impl ScatterGatherReply {
     let route: Box<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
       Box::new(move |message, recipient| Self::route_system_message(&pending, message, recipient));
     let route: SystemRoute = Arc::from(route);
-    Some(ActorRef::new(id, 0, Arc::new(path), Arc::from(boundary)).with_system_route(route))
+    Some(ActorRef::for_temporary_reply(id, Arc::new(path), Arc::from(boundary), route))
   }
 
   fn route_system_message(pending: &Weak<PendingReply>, message: SystemMessage, recipient: ActorRef) {
