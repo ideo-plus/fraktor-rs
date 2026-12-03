@@ -1035,6 +1035,7 @@ struct ExecutorState {
   user_guardian_stopping: bool,
   termination_order: TerminationOrder,
   termination_reserved: bool,
+  fatal_delivery: FatalDelivery,
   // Set before the system first asks its boundary to close, so the
   // boundary's `close` is tried once and an unwind out of it is not fatal.
   boundary_close_attempted: bool,
@@ -1060,6 +1061,15 @@ struct ExecutorState {
   sync_frames: Vec<SyncFrameEntry>,
 }
 
+/// Tracks the first delivery failure through its exit hook and shutdown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FatalDelivery {
+  Idle,
+  Escaped,
+  Handling,
+  ShutdownRequested,
+}
+
 /// The order in which the branches below `/user`, `/system` and the root
 /// guardian are stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1080,6 +1090,10 @@ enum ExecutorTimer {
 }
 
 impl ExecutorState {
+  fn can_settle_termination(&self) -> bool {
+    self.in_run_depth == 0 && !self.driving_termination_callbacks
+  }
+
   fn next_timer(&self) -> Option<(Duration, ExecutorTimer)> {
     [
       self.receive_timeout_index.keys().next().map(|&key| (key, ExecutorTimer::ReceiveTimeout)),
@@ -1215,9 +1229,6 @@ pub(crate) struct SharedTables {
   not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
-  /// Set when an outermost ordinary mailbox delivery unwound, so the
-  /// outermost call that holds the permit escalates the failure.
-  fatal_delivery: AtomicBool,
   fatal_error_settings: FatalErrorSettings,
   #[cfg(target_has_atomic = "64")]
   next_delivery: AtomicU64,
@@ -1451,6 +1462,7 @@ impl Executor {
       user_guardian_stopping: false,
       termination_order: TerminationOrder::UserFirst,
       termination_reserved: false,
+      fatal_delivery: FatalDelivery::Idle,
       boundary_close_attempted: false,
       waiting_function_refs: Vec::new(),
       terminating_system: false,
@@ -1494,7 +1506,6 @@ impl Executor {
       not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
       routes_closed,
       fatal: AtomicBool::new(false),
-      fatal_delivery: AtomicBool::new(false),
       fatal_error_settings,
       #[cfg(target_has_atomic = "64")]
       next_delivery: AtomicU64::new(0),
@@ -3678,11 +3689,10 @@ impl SharedTables {
       s.system_guardian_phase == SystemGuardianPhase::Terminating
         && s.termination_hooks.is_empty()
         && !s.terminating_system
-        && s.in_run_depth == 0
-        && !s.driving_termination_callbacks
+        && s.can_settle_termination()
     });
     if ready && !self.is_terminated() {
-      self.finish_system_guardian();
+      self.terminate_system();
     }
   }
 
@@ -6524,23 +6534,30 @@ impl SharedTables {
   /// leaves them to the callback driver, which settles once the running
   /// callbacks have returned (#707).
   fn settle_after_run(&self) {
+    self.run_reserved_termination();
+    self.maybe_finish_system_guardian();
+  }
+
+  fn run_reserved_termination(&self) {
     // Queued work that arrived before the end was reserved still runs
     // first: a message a sender posted to a guardian that is going down
     // must reach the dead letter rules while the subscribers that watch
     // them are still open, as Pekko's mailbox clean-up delivers it before
     // the branch teardown stops those subscribers.
-    let should_terminate = self.inner.with(|s| {
-      if s.termination_reserved && s.in_run_depth == 0 && !s.driving_termination_callbacks && self.manual.is_empty() {
+    let (fatal_shutdown, should_terminate) = self.inner.with(|s| {
+      let can_settle = s.can_settle_termination();
+      let reserved = can_settle && s.termination_reserved && self.manual.is_empty();
+      if reserved {
         s.termination_reserved = false;
-        !s.terminating_system
-      } else {
-        false
       }
+      let fatal_shutdown = can_settle && s.fatal_delivery == FatalDelivery::ShutdownRequested;
+      (fatal_shutdown && !s.terminating_system, reserved && !s.terminating_system)
     });
-    if should_terminate {
+    if fatal_shutdown {
+      self.finish_fatal_termination();
+    } else if should_terminate {
       self.terminate_system();
     }
-    self.maybe_finish_system_guardian();
   }
 
   /// Runs one mailbox, then does what the run left.
@@ -7105,7 +7122,6 @@ impl SharedTables {
 
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
-    self.fatal_delivery.store(false, Ordering::Release);
     self.routes_closed.store(true, Ordering::SeqCst);
     // Each pending reply address ends before its timeout state goes: outside
     // the executor's lock, its ask fails with "Stopped" and its watchers are
@@ -7142,6 +7158,7 @@ impl SharedTables {
       };
       let lanes = core::mem::take(&mut s.debug_lanes);
       s.termination_reserved = false;
+      s.fatal_delivery = FatalDelivery::Idle;
       let waiting_fn = core::mem::take(&mut s.waiting_function_refs);
       let fn_refs = core::mem::take(&mut s.function_refs);
       let fn_parents = core::mem::take(&mut s.function_parents);
@@ -7278,20 +7295,66 @@ impl SharedTables {
     drop(dropped);
   }
 
-  /// Records that an ordinary mailbox delivery unwound out of the
-  /// outermost run before the system started to terminate. A delivery
-  /// during termination, such as the one that answers a termination hook,
-  /// leaves the failure to the next call.
+  /// Records a delivery panic which has not yet reached an executor caller.
   fn mark_fatal_delivery(&self) {
-    let outermost = self.inner.with(|s| {
-      s.in_run_depth == 0
-        && !s.terminating_system
-        && !s.termination_reserved
-        && s.system_guardian_phase == SystemGuardianPhase::Active
+    self.inner.with(|s| {
+      if s.fatal_delivery == FatalDelivery::Idle && !self.is_terminated() {
+        s.fatal_delivery = FatalDelivery::Escaped;
+      }
     });
-    if outermost {
-      self.fatal_delivery.store(true, Ordering::Release);
+  }
+
+  /// Applies the failing system's policy before resuming the panic. A
+  /// reentrant drive leaves the shutdown request to the turn holding its cell.
+  fn request_fatal_termination(&self) -> bool {
+    let state = self.inner.with(|s| {
+      let previous = s.fatal_delivery;
+      if previous == FatalDelivery::Escaped {
+        s.fatal_delivery = FatalDelivery::Handling;
+      }
+      previous
+    });
+    if state != FatalDelivery::Escaped {
+      return state == FatalDelivery::ShutdownRequested;
     }
+    if self.exit_on_fatal_error() {
+      crate::adaptor::ignore_unwind(|| self.boundary.exit_on_fatal_error());
+    }
+    self.inner.with(|s| {
+      if s.fatal_delivery == FatalDelivery::Handling {
+        s.fatal_delivery = FatalDelivery::ShutdownRequested;
+      }
+    });
+    true
+  }
+
+  /// Drives the reserved fatal shutdown once the actor has returned its
+  /// cell and the termination callbacks have returned. If the shutdown
+  /// driver unwound, close its routes and run callbacks without repeating
+  /// interrupted actor hooks.
+  fn finish_fatal_termination(&self) {
+    let interrupted = self.inner.with(|s| {
+      if s.fatal_delivery != FatalDelivery::ShutdownRequested || !s.can_settle_termination() {
+        return None;
+      }
+      s.fatal_delivery = FatalDelivery::Handling;
+      Some(s.terminating_system)
+    });
+    let Some(interrupted) = interrupted else { return };
+    self.fatal.store(false, Ordering::Release);
+    let close_now = if interrupted {
+      true
+    } else if let Err(payload) = crate::adaptor::catch_unwind(|| self.terminate_system()) {
+      crate::adaptor::ignore_unwind(|| drop(payload));
+      !self.is_terminated()
+    } else {
+      false
+    };
+    if close_now {
+      self.fatal.store(false, Ordering::Release);
+      crate::adaptor::ignore_unwind(|| self.stop_all());
+    }
+    self.inner.with(|s| s.fatal_delivery = FatalDelivery::Idle);
   }
 
   /// Returns whether the system enables process exit on fatal errors.
@@ -8554,9 +8617,9 @@ impl Executor {
   pub(crate) fn lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
     let declared = gate.declared_context();
     if crate::adaptor::holds_permit(gate) || gate.is_held_by(declared) {
-      return work(gate.executor());
+      return Self::with_reused_permit(gate.executor(), work);
     }
-    Self::outermost(gate, gate.take_permit(), declared, work)
+    Self::with_permit(gate, gate.take_permit(), declared, work)
   }
 
   /// Runs `work` on the executor behind `gate` when no other thread holds
@@ -8564,51 +8627,20 @@ impl Executor {
   pub(crate) fn try_lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
     let declared = gate.declared_context();
     if crate::adaptor::holds_permit(gate) || gate.is_held_by(declared) {
-      return Some(work(gate.executor()));
+      return Some(Self::with_reused_permit(gate.executor(), work));
     }
     let permit = gate.try_take_permit()?;
-    Some(Self::outermost(gate, permit, declared, work))
+    Some(Self::with_permit(gate, permit, declared, work))
   }
 
-  /// Runs `work` as the outermost call into the system behind `gate`, and
-  /// settles a panic that unwinds out of it once the unwinding has ended.
-  ///
-  /// The panic is caught only to finish the fatal escalation of an ordinary
-  /// mailbox delivery (`ActorSystem.scala:875-896`) before it reaches the
-  /// caller. It then resumes unwinding with its own payload. User code runs
-  /// only after the unwinding has ended, so a second panic cannot abort the
-  /// process.
-  fn outermost<R>(
-    gate: &GatedExecutor,
-    permit: spin::MutexGuard<'_, ()>,
-    declared: Option<usize>,
-    work: impl FnOnce(&Executor) -> R,
-  ) -> R {
+  /// Escalates the delivery before it reaches the outer actor's catcher.
+  fn with_reused_permit<R>(executor: &Executor, work: impl FnOnce(&Executor) -> R) -> R {
     crate::adaptor::settle_unwind(
-      || Self::with_permit(gate, permit, declared, work),
-      || Self::settle_after_unwind(gate),
+      || work(executor),
+      || {
+        executor.request_fatal_termination();
+      },
     )
-  }
-
-  /// Settles a call into the system behind `gate` that has unwound, when
-  /// the thread holds no permit of any system any more.
-  ///
-  /// A fatal delivery calls the boundary's hook with `exit_on_fatal_error`
-  /// on, and terminates the system as `terminate()` does with it off or
-  /// when the hook returns. A thread that still holds another system's
-  /// permit leaves the failure to the next call into this system.
-  fn settle_after_unwind(gate: &GatedExecutor) {
-    let executor = gate.executor();
-    if !crate::adaptor::holds_no_permit() || !executor.fatal_delivery.swap(false, Ordering::AcqRel) {
-      return;
-    }
-    if executor.exit_on_fatal_error() {
-      executor.boundary.exit_on_fatal_error();
-    }
-    if let Some(permit) = gate.try_take_permit() {
-      executor.fatal.store(false, Ordering::Release);
-      Self::with_permit(gate, permit, gate.declared_context(), |executor| executor.terminate_system());
-    }
   }
 
   /// Runs `work` as the outermost call that holds the permit.
@@ -8631,21 +8663,17 @@ impl Executor {
     let held = crate::adaptor::HeldPermit::register(gate);
     let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor };
     let holder = gate.record_holder(declared);
-    if executor.fatal.load(Ordering::Acquire) {
-      executor.stop_all();
-    }
-    let should_terminate = executor.inner.with(|s| {
-      if s.termination_reserved && s.in_run_depth == 0 && executor.manual.is_empty() {
-        s.termination_reserved = false;
-        !s.terminating_system
-      } else {
-        false
+    let result = match crate::adaptor::catch_unwind(|| {
+      if executor.fatal.load(Ordering::Acquire) {
+        executor.stop_all();
       }
-    });
-    if should_terminate {
-      executor.terminate_system();
-    }
-    let result = work(executor);
+      executor.run_reserved_termination();
+      work(executor)
+    }) {
+      | Err(payload) if !executor.request_fatal_termination() => crate::adaptor::resume_panic(payload),
+      | result => result,
+    };
+    executor.finish_fatal_termination();
     drop(holder);
     drop(held);
     let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
@@ -8668,7 +8696,19 @@ impl Executor {
     };
     drop(permit);
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
-    Self::run_system_termination_callbacks(callbacks, catcher);
+    let run_callbacks = || Self::run_system_termination_callbacks(callbacks, catcher);
+    let result = match result {
+      | Ok(value) => {
+        run_callbacks();
+        value
+      },
+      | Err(payload) => {
+        crate::adaptor::ignore_unwind(run_callbacks);
+        crate::adaptor::ignore_unwind(|| drop(finish_on_drop));
+        crate::adaptor::ignore_unwind(|| drop(callback_failure));
+        crate::adaptor::resume_panic(payload);
+      },
+    };
     drop(finish_on_drop);
     if let Some(payload) = callback_failure {
       crate::adaptor::resume_panic(payload);
@@ -8857,8 +8897,7 @@ impl<'a> FatalOnUnwind<'a> {
     Self { shared, armed: true, delivery: false }
   }
 
-  /// Guards an ordinary mailbox delivery, whose unwind out of the outermost
-  /// run is escalated by `Executor::settle_after_unwind`.
+  /// Guards a delivery whose panic is escalated before its drive returns.
   fn delivery(shared: &'a SharedTables) -> Self {
     Self { shared, armed: true, delivery: true }
   }

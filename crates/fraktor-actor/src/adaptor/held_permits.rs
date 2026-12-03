@@ -66,11 +66,6 @@ pub(crate) fn holds_permit(gate: &GatedExecutor) -> bool {
   HELD_PERMITS.with(|held| held.borrow().contains(&wanted))
 }
 
-/// Returns whether this thread holds no permit of any system.
-pub(crate) fn holds_no_permit() -> bool {
-  HELD_PERMITS.with(|held| held.borrow().is_empty())
-}
-
 /// Returns no execution context: a `std` build ignores the one the boundary
 /// names (`ShardBoundary::reentry_context_id`) and never reads it, since
 /// the record above tells threads apart (#688). A boundary that names one

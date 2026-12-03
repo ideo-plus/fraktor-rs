@@ -42,7 +42,7 @@ pub struct UnwindCatcher;
 
 impl FailureCatcher for UnwindCatcher {
   fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
-    match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+    match catch_unwind(body) {
       | Ok(()) => RunOutcome::Completed,
       | Err(payload) => RunOutcome::Failed {
         message: panic_message(payload.as_ref()),
@@ -80,11 +80,23 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
   String::from(UNKNOWN_FAILURE_MESSAGE)
 }
 
-/// Runs `body`, an outermost call into a system. When a panic unwinds out of
-/// it, runs `settle` once the unwinding has ended, and then resumes the
-/// unwinding with the same payload.
+pub(crate) fn catch_unwind<R>(body: impl FnOnce() -> R) -> Result<R, Box<dyn Any + Send>> {
+  std::panic::catch_unwind(AssertUnwindSafe(body))
+}
+
+/// Runs cleanup after a fatal delivery, keeping its original panic as the
+/// one the caller receives. A cleanup panic's payload can also panic in `Drop`.
+pub(crate) fn ignore_unwind(body: impl FnOnce()) {
+  if let Err(payload) = catch_unwind(body) {
+    if let Err(drop_failure) = catch_unwind(|| drop(payload)) {
+      core::mem::forget(drop_failure);
+    }
+  }
+}
+
+/// Runs `settle` after `body` unwinds, then resumes the original panic.
 pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, settle: impl FnOnce()) -> R {
-  match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+  match catch_unwind(body) {
     | Ok(result) => result,
     | Err(payload) => {
       settle();
