@@ -26,7 +26,10 @@
 //! `round` and the initial `granted` are the driver's own bookkeeping.
 
 use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
-use core::cell::RefCell;
+use core::{
+  cell::RefCell,
+  sync::atomic::{AtomicUsize, Ordering},
+};
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -145,21 +148,36 @@ fn expected() -> Vec<ChildOrderState> {
   ])
 }
 
-// A copy of the design model with one substitution, under its own directory so
-// that quint still takes `child_order` as the main module.
-fn mutant(variant: &str, (from, to): (&str, &str)) -> std::path::PathBuf {
-  let source = std::fs::read_to_string(design_spec()).expect("the design model is readable");
-  assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
-  let dir = std::env::temp_dir().join(format!("fraktor-child-order-{}-{variant}", std::process::id()));
-  std::fs::create_dir_all(&dir).expect("a directory for the mutant");
-  let path = dir.join("child_order.qnt");
-  std::fs::write(&path, source.replacen(from, to, 1)).expect("the mutant is written");
-  path
+static NEXT_MUTANT: AtomicUsize = AtomicUsize::new(0);
+
+// A copy of the design model with one substitution. Each call gets a new
+// directory, so tests running at the same time never share or remove each
+// other's copy, and quint still takes `child_order` as the main module.
+// Dropping it removes only that directory.
+struct Mutant {
+  dir: std::path::PathBuf,
 }
 
-fn remove_mutant(path: &std::path::Path) {
-  if let Some(dir) = path.parent() {
-    let _ = std::fs::remove_dir_all(dir);
+impl Mutant {
+  fn new(variant: &str, (from, to): (&str, &str)) -> Self {
+    let source = std::fs::read_to_string(design_spec()).expect("the design model is readable");
+    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
+    let call = NEXT_MUTANT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("fraktor-child-order-{}-{call}-{variant}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a new directory for this mutant");
+    let mutant = Self { dir };
+    std::fs::write(mutant.spec(), source.replacen(from, to, 1)).expect("the mutant is written");
+    mutant
+  }
+
+  fn spec(&self) -> std::path::PathBuf {
+    self.dir.join("child_order.qnt")
+  }
+}
+
+impl Drop for Mutant {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.dir);
   }
 }
 
@@ -185,16 +203,15 @@ fn replay(spec: &std::path::Path, failing: Failing) -> (Result, Vec<ChildOrderSt
 }
 
 fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
-  let spec = mutant(variant, mutation);
+  let mutant = Mutant::new(variant, mutation);
   for failing in [Failing::A, Failing::B] {
-    let (result, replayed) = replay(&spec, failing);
+    let (result, replayed) = replay(&mutant.spec(), failing);
     let error = result.expect_err("the real executor rejects the mutant's trace");
     assert_eq!(error.to_string(), "State invariant failed", "{variant}, failing {failing:?}");
     // The run stops at the first diverging state, so three observed states
     // mean that states 0 and 1 matched and the mutant's state 2 did not.
     assert_eq!(replayed, expected(), "{variant}, failing {failing:?}");
   }
-  remove_mutant(&spec);
 }
 
 fn quint_history(spec: &std::path::Path) -> Option<i32> {
@@ -212,9 +229,8 @@ fn quint_history(spec: &std::path::Path) -> Option<i32> {
 fn model_history_holds_and_its_order_and_short_circuit_mutants_violate_it() {
   assert_eq!(quint_history(&design_spec()), Some(0), "the design model keeps history");
   for (variant, mutation) in [("reversed", REVERSED), ("eager", EAGER)] {
-    let spec = mutant(variant, mutation);
-    assert_eq!(quint_history(&spec), Some(1), "the {variant} mutant violates history");
-    remove_mutant(&spec);
+    let mutant = Mutant::new(variant, mutation);
+    assert_eq!(quint_history(&mutant.spec()), Some(1), "the {variant} mutant violates history");
   }
 }
 
