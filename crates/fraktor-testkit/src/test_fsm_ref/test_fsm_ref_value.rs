@@ -67,6 +67,15 @@ pub struct TestFsmRef<S, D> {
 /// for the machine to process that, the test kit's default timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The sequence a timer control run on the calling thread carries. It
+/// never raises `processed_sequence`, which only the machine's mailbox
+/// raises in order (the sentinels of [`TestFsmRef::send_sentinel`] and of
+/// the handle, and queued numbered controls): a control that runs outside
+/// the mailbox, as one does while the parent's decision is held, must not
+/// acknowledge a sentinel still queued there. On the path that waits, the
+/// sentinel waited for has already raised the number past it.
+const DIRECT_CONTROL_SEQUENCE: u64 = 0;
+
 impl<S, D> Drop for TestFsmRef<S, D> {
   fn drop(&mut self) {
     self.stop_driver.store(true, Ordering::Relaxed);
@@ -278,11 +287,7 @@ where
   /// sentinel is not sent and the control runs on the failed instance
   /// at once, without a turn of the parent.
   ///
-  /// `control` carries sequence 0, which never raises
-  /// `processed_sequence`: the control runs outside the mailbox, so it
-  /// must not acknowledge a sentinel still queued there. On the path that
-  /// waits, the sentinel waited for has already raised the number past
-  /// anything the control could note.
+  /// `control` carries [`DIRECT_CONTROL_SEQUENCE`].
   ///
   /// # Panics
   ///
@@ -544,7 +549,13 @@ where
 
   fn start_timer(&self, name: &str, message: Message, delay: Duration, kind: FsmTimerKind) {
     self.check_not_terminated();
-    self.run_on_caller(FsmControl::StartTimer { sequence: 0, name: name.to_string(), kind, message, delay });
+    self.run_on_caller(FsmControl::StartTimer {
+      sequence: DIRECT_CONTROL_SEQUENCE,
+      name: name.to_string(),
+      kind,
+      message,
+      delay,
+    });
     // The machine took the call and, as Pekko's `startTimer`, cancelled the
     // old timer of the same name before its scheduler threw. A repeating
     // timer of zero period is rejected here, in the calling test, after that
@@ -583,7 +594,7 @@ where
   /// call has not been processed in time.
   pub fn cancel_timer(&self, name: &str) {
     self.check_not_terminated();
-    self.run_on_caller(FsmControl::CancelTimer { sequence: 0, name: name.to_string() });
+    self.run_on_caller(FsmControl::CancelTimer { sequence: DIRECT_CONTROL_SEQUENCE, name: name.to_string() });
   }
 
   /// Returns whether a timer of this name stands in the machine's
