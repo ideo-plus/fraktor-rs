@@ -31,7 +31,7 @@ mod mailbox_semantics;
 pub use capacity_limit::CapacityLimit;
 pub use dispatch_resolution_error::DispatchResolutionError;
 pub use dispatch_settings_value::DispatchSettings;
-pub(crate) use dispatch_settings_value::DEFAULT_MAILBOX_ID;
+pub(crate) use dispatch_settings_value::{DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID};
 pub use mailbox_definition::MailboxDefinition;
 pub use mailbox_kind::MailboxKind;
 pub use mailbox_semantics::MailboxSemantics;

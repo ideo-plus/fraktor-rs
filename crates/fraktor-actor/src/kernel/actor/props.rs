@@ -149,11 +149,9 @@ impl Props {
   /// only: the executor resolves it against the system's
   /// [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings) when
   /// the actor is spawned. Naming a mailbox selects that mailbox's
-  /// definition: its mailbox capacity is the definition's value, or
-  /// unlimited when the definition leaves it open or the name is not
-  /// defined at all — the dispatcher's mailbox capacity does not carry
-  /// over to a named mailbox. Only the stash capacity falls back to
-  /// the dispatcher's definition.
+  /// definition for mailbox capacity. A bounded built-in mailbox inherits
+  /// capacity from `default-mailbox` when its own capacity is unset. The stash
+  /// capacity can fall back to the dispatcher's definition.
   pub fn with_mailbox(mut self, name: &str) -> Self {
     self.mailbox = Some(Arc::from(name));
     self

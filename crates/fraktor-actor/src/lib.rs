@@ -51,6 +51,13 @@ mod adaptor {
     body()
   }
 
+  /// Raises a panic for the value a catcher kept. A `no_std` build cannot
+  /// raise the value itself, so it raises a panic that names where it came
+  /// from.
+  pub(crate) fn resume_panic(_payload: alloc::boxed::Box<dyn core::any::Any + Send>) -> ! {
+    panic!("a termination callback panicked")
+  }
+
   /// Returns the execution context `declare` reads from the boundary,
   /// which is how a `no_std` build tells contexts apart.
   pub(crate) fn declared_context(declare: impl FnOnce() -> Option<usize>) -> Option<usize> {
