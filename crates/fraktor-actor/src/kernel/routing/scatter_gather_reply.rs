@@ -17,11 +17,13 @@
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::time::Duration;
 
-use crate::kernel::actor::{DeadLetter, IllegalStateException, Status, SuppressedDeadLetter, Terminated};
+use crate::kernel::actor::{
+  ActorKilledException, DeadLetter, IllegalStateException, Status, SuppressedDeadLetter, Terminated,
+};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
-use crate::kernel::executor::{ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
+use crate::kernel::executor::{ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::routing::{AskTimeoutException, ScatterGatherRequest};
 use crate::kernel::sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak};
@@ -76,6 +78,22 @@ impl PendingReply {
     }
   }
 
+  /// Ends the reply address when its system stops first.
+  fn close(&self) {
+    if let Some(watchers) = self.take_watchers() {
+      self.stop(watchers);
+    }
+  }
+
+  /// Fails the ask with `ActorKilledException("Stopped")` and tells the
+  /// watchers, as Pekko's `PromiseActorRef.stop` completes its promise with
+  /// `ActorStopResult` and notifies its watchers (`pattern/AskSupport.scala`
+  /// L654-678).
+  fn stop(&self, watchers: ReplyWatchers) {
+    let cause = ActorKilledException::new("Stopped");
+    self.complete(Message::new(Status::failure(cause)), watchers);
+  }
+
   fn complete(&self, message: Message, watchers: ReplyWatchers) {
     self.request.complete_with(message, || self.notify_watchers(watchers));
   }
@@ -120,7 +138,10 @@ impl ScatterGatherReply {
     let pending = Arc::new(PendingReply::new(request.clone()));
     let expire = {
       let pending = pending.clone();
-      Box::new(move || pending.expire(within, &target, message_type))
+      Box::new(move |end: ScatterGatherTimeoutEnd| match end {
+        | ScatterGatherTimeoutEnd::Expired => pending.expire(within, &target, message_type),
+        | ScatterGatherTimeoutEnd::Closed => pending.close(),
+      })
     };
     let Some(timeout_key) = system.arm_scatter_gather_timeout(within, expire) else {
       let cause = IllegalStateException::new(String::from("Scatter-gather requires a running system with a clock"));
@@ -137,7 +158,7 @@ impl ScatterGatherReply {
     let route: Box<dyn Fn(SystemMessage, ActorRef) + Send + Sync> =
       Box::new(move |message, recipient| Self::route_system_message(&pending, message, recipient));
     let route: SystemRoute = Arc::from(route);
-    Some(ActorRef::new(id, 0, Arc::new(path), Arc::from(boundary)).with_system_route(route))
+    Some(ActorRef::for_temporary_reply(id, Arc::new(path), Arc::from(boundary), route))
   }
 
   fn route_system_message(pending: &Weak<PendingReply>, message: SystemMessage, recipient: ActorRef) {
@@ -206,7 +227,7 @@ impl ShardBoundary for ScatterGatherReply {
 
   fn close(&self) {
     if let Some((pending, watchers)) = self.finish() {
-      pending.notify_watchers(watchers);
+      pending.stop(watchers);
     }
   }
 }

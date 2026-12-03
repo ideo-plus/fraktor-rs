@@ -11,7 +11,8 @@ pub enum AskError {
   AskTimedOut,
   /// This wait expired. The ask retains its own result.
   WaitTimedOut,
-  /// The recipient replied with a failed [`Status`](crate::kernel::actor::Status).
+  /// The ask completed with a failure, such as a failed [`Status`](crate::kernel::actor::Status)
+  /// or a stopped reply address.
   Failed(Arc<dyn Error + Send + Sync>),
 }
 

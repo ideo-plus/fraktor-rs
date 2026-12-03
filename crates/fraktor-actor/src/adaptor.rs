@@ -1,5 +1,6 @@
 //! Standard-library backed implementations.
 
+mod actor_not_found;
 mod ask_driver;
 mod ask_error;
 mod ask_future;
@@ -8,6 +9,8 @@ mod condvar_signal;
 mod error_message;
 mod held_permits;
 mod random_id_generator;
+mod resolve_one_future;
+mod resume_panic;
 mod revolver_scheduler_driver;
 mod sender_thread_trampoline;
 mod status_ask_error;
@@ -24,15 +27,19 @@ mod unwind_catcher;
 mod windows_adapter;
 mod windows_ip_helper;
 
+pub use actor_not_found::ActorNotFound;
 pub use ask_driver::attach_wait_driver;
 pub use ask_error::AskError;
 pub use ask_future::AskFuture;
 pub use channel_boundary::ChannelBoundary;
 pub use condvar_signal::CondvarSignal;
 pub use error_message::ErrorMessage;
+pub(crate) use held_permits::declared_context;
 pub(crate) use held_permits::holds_permit;
 pub(crate) use held_permits::HeldPermit;
 pub use random_id_generator::RandomIdGenerator;
+pub use resolve_one_future::ResolveOneFuture;
+pub(crate) use resume_panic::resume_panic;
 pub use revolver_scheduler_driver::RevolverSchedulerDriver;
 pub use sender_thread_trampoline::SenderThreadTrampoline;
 pub use status_ask_error::StatusAskError;
@@ -46,3 +53,4 @@ pub use termination_wait_error::TerminationWaitError;
 pub use unsupported_host_dns_platform_error::UnsupportedHostDnsPlatformError;
 pub use unsupported_id_generator_policy_error::UnsupportedIdGeneratorPolicyError;
 pub use unwind_catcher::UnwindCatcher;
+pub(crate) use unwind_catcher::{catch_unwind, ignore_unwind, settle_unwind};

@@ -28,6 +28,7 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::BehaviorStack;
 use crate::kernel::actor::DeathPactException;
+use crate::kernel::actor::DeliveryToken;
 use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::ReceiveTimeoutSetting;
@@ -39,6 +40,7 @@ use crate::kernel::actor::TimerSchedulerImpl;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
+use crate::kernel::event::EventStream;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::scheduler::{Scheduler, TaskExecutor};
@@ -203,6 +205,11 @@ impl<'a> ActorContext<'a> {
     self.shared.publish_event(event);
   }
 
+  /// Returns the event stream of the system, if one is set.
+  pub(crate) fn event_stream(&self) -> Option<EventStream> {
+    self.shared.event_stream()
+  }
+
   /// Replaces the current behaviour with `behavior`; the frames below it stay.
   ///
   /// Mirrors `context.become(behavior, discardOld = true)`, which is
@@ -246,6 +253,7 @@ impl<'a> ActorContext<'a> {
   /// one Pekko holds after the same calls.
   pub(crate) fn run_behavior(&mut self, initial: &mut dyn Actor, message: Message) {
     self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
+    initial.enter_delivery(self, &message, DeliveryToken::new());
     let running = self.stack.take_running();
     // The taken frame goes back even when the behaviour panics: a
     // failure of one delivery must not silently drop the behaviour the
@@ -641,13 +649,12 @@ impl<'a> ActorContext<'a> {
       self.shared.unwatch(&watcher, target);
       return target.clone();
     }
-    if target != &watcher && self.local.death_watch.remove_watching(&target.watch_key()).is_some() {
+    let key = target.watch_key();
+    let watching = (target != &watcher).then(|| self.local.death_watch.remove_watching(&key)).flatten();
+    let notice = self.local.death_watch.take_terminated(&key);
+    self.shared.account_for_removed_notice(notice.as_ref());
+    if watching.is_some() {
       self.shared.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher });
-    }
-    // Pekko's `unwatch` drops a queued notice unconditionally, even when the
-    // pair was not registered any more.
-    if self.local.death_watch.remove_terminated(&target.watch_key()) {
-      self.shared.note_notice_cancelled();
     }
     target.clone()
   }
@@ -709,13 +716,12 @@ impl<'a> ActorContext<'a> {
 
   /// Asks `target` to stop.
   ///
-  /// Mirrors `ActorContext.stop(ref)`. Pekko's stop is asynchronous: the
-  /// target keeps running until the message that asked for the stop returns,
-  /// so a child stopped here is still alive for the rest of the current
-  /// delivery and a new child of the same name is refused until the stop has
-  /// finished. The port puts a `Terminate` on the target's system queue, and
-  /// the target's own run handles it. Only a target that is a child of this
-  /// actor is marked in this actor's table as a child that is to die.
+  /// Mirrors `ActorContext.stop(ref)`. An actor with a mailbox processes
+  /// `Terminate` in its own run, after its current message. A child stopped
+  /// here is still alive for the rest of the current delivery and its name
+  /// stays reserved until it stops. This actor marks its own children in its
+  /// table when asking them to stop. A temporary ask or scatter-gather reply
+  /// address handles `Terminate` immediately.
   pub fn stop(&mut self, target: &ActorRef) {
     self.shared.stop_from_context(self.self_ref, target);
   }
@@ -755,6 +761,12 @@ impl<'a> ActorContext<'a> {
   /// needed because `unwatch` and `stop` borrow the context mutably.
   pub(crate) fn children_snapshot(&self) -> Vec<ActorRef> {
     self.shared.children_of(self.self_ref)
+  }
+
+  /// Ensures this actor has a parent table entry before its constructor runs.
+  pub(crate) fn ensure_parent_entry(&self) {
+    let self_ref = self.self_ref();
+    self.shared.ensure_parent_entry(self_ref);
   }
 
   /// Records the strategy this actor applies to its children.

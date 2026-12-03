@@ -25,6 +25,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll};
 use core::time::Duration;
 use std::panic::{self, AssertUnwindSafe};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::task::{Wake, Waker};
@@ -33,10 +34,13 @@ use std::thread;
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, TerminationWaitError};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFailure, TerminationFuture};
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::actor_system::{
+  ActorSystem, FatalErrorSettings, TerminationFailure, TerminationFuture, WeakActorSystem,
+};
+use fraktor_actor::kernel::executor::ShardBoundary;
+use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{GuardianSupervisorStrategy, SupervisorStrategy};
+use fraktor_actor::kernel::supervision::{FailureCatcher, GuardianSupervisorStrategy, RunOutcome, SupervisorStrategy};
 
 const SYSTEM_NAME: &str = "TerminationSpec";
 
@@ -345,4 +349,234 @@ fn when_terminated_completes_even_when_termination_callback_panics_without_catch
   assert!(future.is_completed(), "when_terminated must still complete after callback unwind");
   let terminated = future.result().expect("completed after unwind").expect("normal termination succeeds");
   assert_root_terminated(&terminated);
+}
+
+struct PassThroughCatcher;
+
+impl FailureCatcher for PassThroughCatcher {
+  fn run(&self, body: &mut dyn FnMut()) -> RunOutcome {
+    body();
+    RunOutcome::Completed
+  }
+}
+
+// Pekko v2.0.0 ConfigSpec.scala:60 and ActorSystem.scala:469.
+#[test]
+fn fatal_error_exit_setting_defaults_to_on_and_can_be_disabled() {
+  let default_system = new_system(ActorSystemSetup::empty());
+  assert!(default_system.exit_on_fatal_error());
+
+  let mut system = new_system(ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(false)));
+  assert!(!system.exit_on_fatal_error());
+  system.terminate();
+  assert!(!system.exit_on_fatal_error());
+}
+
+// Pekko v2.0.0 ActorSystem.scala:894-896.
+#[test]
+fn uncaught_delivery_completes_system_termination_when_exit_is_disabled() {
+  let setup = ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(false));
+  let mut system = ActorSystem::with_setup_and_failure_catcher(
+    SYSTEM_NAME,
+    Arc::new(ChannelBoundary::new()),
+    setup,
+    Arc::new(PassThroughCatcher),
+  );
+  let child = system.actor_of(Props::new(|| DyingActor));
+  system.run_until_idle();
+  let future = system.when_terminated();
+  child.tell("die", system.dead_letters());
+
+  let panic = panic::catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).expect_err("actor panic propagated");
+
+  assert_eq!(panic.downcast_ref::<&str>(), Some(&"hello"));
+  let terminated = future.result().expect("the failing drive must terminate the system").expect("system terminated");
+  assert_root_terminated(&terminated);
+}
+
+// Pekko v2.0.0 reference.conf:88-90 and ActorSystem.scala:891-896.
+#[test]
+fn uncaught_delivery_exits_process_by_default() {
+  const CHILD_ENV: &str = "FRAKTOR_UNCAUGHT_DELIVERY_CHILD";
+  if std::env::var_os(CHILD_ENV).is_some() {
+    let mut system =
+      ActorSystem::with_failure_catcher(SYSTEM_NAME, Arc::new(ChannelBoundary::new()), Arc::new(PassThroughCatcher));
+    let child = system.actor_of(Props::new(|| DyingActor));
+    system.run_until_idle();
+    child.tell("die", system.dead_letters());
+    system.run_until_idle();
+    return;
+  }
+
+  let output = Command::new(std::env::current_exe().expect("test executable"))
+    .args(["--exact", "uncaught_delivery_exits_process_by_default", "--nocapture"])
+    .env(CHILD_ENV, "1")
+    .output()
+    .expect("run fatal delivery in a child process");
+  let expected = if cfg!(windows) { -1 } else { 255 };
+  assert_eq!(
+    output.status.code(),
+    Some(expected),
+    "fatal delivery should exit with -1\nchild stdout\n{}\nchild stderr\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr),
+  );
+}
+
+/// A standard boundary whose fatal error hook only counts its calls.
+struct CountingExitBoundary {
+  transport: ChannelBoundary,
+  exits: Arc<AtomicUsize>,
+}
+
+impl CountingExitBoundary {
+  fn new(exits: &Arc<AtomicUsize>) -> Self {
+    Self { transport: ChannelBoundary::new(), exits: Arc::clone(exits) }
+  }
+}
+
+impl ShardBoundary for CountingExitBoundary {
+  fn monotonic_time(&self) -> Option<Duration> {
+    self.transport.monotonic_time()
+  }
+
+  fn exit_on_fatal_error(&self) {
+    self.exits.fetch_add(1, Ordering::SeqCst);
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.transport.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.transport.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.transport.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.transport.has_pending()
+  }
+
+  fn close(&self) {
+    self.transport.close();
+  }
+}
+
+// Pekko v2.0.0 ActorSystem.scala:891-896.
+#[test]
+fn a_fatal_error_hook_that_returns_leaves_the_system_terminated() {
+  let exits = Arc::new(AtomicUsize::new(0));
+  let mut system = ActorSystem::with_failure_catcher(
+    SYSTEM_NAME,
+    Arc::new(CountingExitBoundary::new(&exits)),
+    Arc::new(PassThroughCatcher),
+  );
+  let child = system.actor_of(Props::new(|| DyingActor));
+  system.run_until_idle();
+  let future = system.when_terminated();
+  child.tell("die", system.dead_letters());
+
+  let panic = panic::catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).expect_err("actor panic propagated");
+
+  assert_eq!(panic.downcast_ref::<&str>(), Some(&"hello"));
+  assert_eq!(exits.load(Ordering::SeqCst), 1);
+  let terminated = future.result().expect("the failing drive must terminate the system").expect("system terminated");
+  assert_root_terminated(&terminated);
+}
+
+struct DrivesAnotherSystem {
+  other: WeakActorSystem,
+}
+
+impl Actor for DrivesAnotherSystem {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.other.run_until_idle();
+  }
+}
+
+// A system applies its own fatal policy even while its caller drives another system.
+#[test]
+fn a_fatal_delivery_nested_in_another_systems_drive_terminates_its_own_system() {
+  let exits = Arc::new(AtomicUsize::new(0));
+  let mut inner = ActorSystem::with_failure_catcher(
+    "Inner",
+    Arc::new(CountingExitBoundary::new(&exits)),
+    Arc::new(PassThroughCatcher),
+  );
+  let dying = inner.actor_of(Props::new(|| DyingActor));
+  inner.run_until_idle();
+  let inner_future = inner.when_terminated();
+  let mut outer = new_system(ActorSystemSetup::empty());
+  let other = inner.downgrade();
+  let driver = outer.actor_of(Props::new(move || DrivesAnotherSystem { other: other.clone() }));
+  outer.run_until_idle();
+  dying.tell("die", inner.dead_letters());
+  driver.tell("drive", outer.dead_letters());
+
+  outer.run_until_idle();
+
+  assert_eq!(exits.load(Ordering::SeqCst), 1);
+  assert!(inner_future.is_completed());
+  assert!(inner.is_terminated());
+  assert!(!outer.is_terminated());
+}
+
+/// A standard boundary whose first `close` unwinds before it closes.
+struct CloseUnwindsOnce {
+  transport: ChannelBoundary,
+  closes: AtomicUsize,
+}
+
+impl ShardBoundary for CloseUnwindsOnce {
+  fn monotonic_time(&self) -> Option<Duration> {
+    self.transport.monotonic_time()
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.transport.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.transport.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.transport.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.transport.has_pending()
+  }
+
+  fn close(&self) {
+    if self.closes.fetch_add(1, Ordering::SeqCst) == 0 {
+      panic!("the boundary's close is interrupted");
+    }
+    self.transport.close();
+  }
+}
+
+// #635: a system ended only by its drop gets no later call, so the callback
+// it drained before the boundary's close unwound runs once after the
+// unwinding ends (Pekko runs every callback past one that throws,
+// ActorSystem.scala:1354).
+#[test]
+fn dropping_a_system_whose_close_unwinds_runs_its_termination_callback_once() {
+  let boundary = Arc::new(CloseUnwindsOnce { transport: ChannelBoundary::new(), closes: AtomicUsize::new(0) });
+  let system = ActorSystem::new("DropCloseUnwinds", boundary);
+  let runs = Arc::new(AtomicUsize::new(0));
+  let counter = Arc::clone(&runs);
+  system
+    .register_on_termination(move || {
+      counter.fetch_add(1, Ordering::SeqCst);
+    })
+    .expect("a running system accepts a termination callback");
+
+  let unwound = panic::catch_unwind(AssertUnwindSafe(move || drop(system)));
+
+  assert!(unwound.is_err(), "the boundary's panic reaches the caller");
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
 }

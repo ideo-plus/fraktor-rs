@@ -57,7 +57,16 @@ struct Traces {
 }
 
 fn traces() -> Traces {
-  itf::from_str(include_str!("../guardian_delivery_traces.json")).expect("decode the guardian delivery traces")
+  traces_from(include_str!("../guardian_delivery_traces.json"))
+}
+
+fn traces_from(text: &str) -> Traces {
+  itf::from_str(text).expect("decode the guardian delivery traces")
+}
+
+/// Whether replaying `steps` fails one of its comparisons.
+fn replay_fails(steps: Vec<Step>, expected_inputs: &[&str]) -> bool {
+  std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(steps, expected_inputs))).is_err()
 }
 
 fn observe_kills(world: &mut World) -> (ActorSystem, mpsc::Receiver<(ActorRef, ActorRef)>) {
@@ -135,4 +144,22 @@ fn guardian_delivery_replay_m2() {
 #[test]
 fn guardian_delivery_replay_m14() {
   replay(traces().down_root_test, &["ready", "kill_root_selected", "kill_root_direct", "drain"]);
+}
+
+// Negative controls (#739): the same runs of a copy of the spec with one
+// change, written by scripts/guardian_delivery_traces.py. The real guardians
+// must not replay them.
+#[test]
+fn guardian_delivery_replay_m2_rejects_a_root_stop_that_leaves_system_up() {
+  let mutant = traces_from(include_str!("../guardian_delivery_root_leaves_system_traces.json"));
+  assert!(replay_fails(
+    mutant.overlapping_stop_test,
+    &["ready", "poison_user_selected", "kill_root_selected", "kill_system_selected", "drain"],
+  ));
+}
+
+#[test]
+fn guardian_delivery_replay_m14_rejects_a_down_root_that_drops_kill() {
+  let mutant = traces_from(include_str!("../guardian_delivery_down_root_drops_traces.json"));
+  assert!(replay_fails(mutant.down_root_test, &["ready", "kill_root_selected", "kill_root_direct", "drain"]));
 }

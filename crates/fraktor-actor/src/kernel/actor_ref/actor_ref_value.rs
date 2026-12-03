@@ -26,8 +26,9 @@ use portable_atomic::{AtomicI32, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, RoutedBoundary, SystemRoute};
+use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::{ActorCell, SharedTables, WatchKey};
@@ -42,9 +43,7 @@ use crate::kernel::IdAllocator;
 #[path = "actor_ref_value_test.rs"]
 mod tests;
 
-/// The kind of actor a handle was created for, recorded when the handle
-/// is made so the unhandled-message forwarder can name the recipient's
-/// class without looking the handle up anywhere.
+/// The kind of actor a handle was created for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ActorRefKind {
   DeadLetters,
@@ -52,6 +51,7 @@ pub(crate) enum ActorRefKind {
   Child,
   RootGuardian,
   RouterHead,
+  TemporaryReply,
   #[cfg(feature = "test-support")]
   TestActor,
   Unclassified,
@@ -69,7 +69,7 @@ impl ActorRefKind {
       | Self::RouterHead => -5,
       #[cfg(feature = "test-support")]
       | Self::TestActor => -6,
-      | Self::Unclassified => 0,
+      | Self::TemporaryReply | Self::Unclassified => 0,
     }
   }
 }
@@ -128,6 +128,21 @@ impl ActorRef {
     Self::at_endpoint(next_actor_id(), 0, Arc::new(path), Endpoint::ScatterGather(Arc::new(routees)))
   }
 
+  /// Creates an ask reply address that handles its own stop and DeathWatch messages.
+  pub(crate) fn for_temporary_reply(
+    id: u64,
+    path: Arc<ActorPath>,
+    boundary: Arc<dyn ShardBoundary>,
+    route: SystemRoute,
+  ) -> Self {
+    Self::new(id, 0, path, boundary).with_system_route(route).with_kind(ActorRefKind::TemporaryReply)
+  }
+
+  /// Returns whether this handle is an ask reply address with its own stop route.
+  pub(crate) fn is_temporary_reply(&self) -> bool {
+    self.kind == ActorRefKind::TemporaryReply
+  }
+
   pub(crate) fn dead_letters_owner(&self) -> Option<&Weak<SharedTables>> {
     match &self.endpoint {
       | Endpoint::DeadLetters(dead_letters) => dead_letters.owner.get(),
@@ -138,7 +153,8 @@ impl ActorRef {
   /// Attaches a system-message route to a boundary-backed handle.
   pub(crate) fn with_system_route(mut self, route: SystemRoute) -> Self {
     if let Some(boundary) = self.endpoint.boundary_ref().cloned() {
-      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route }));
+      let gate = self.endpoint.gate().cloned();
+      self.endpoint = Endpoint::RoutedBoundary(Arc::new(RoutedBoundary { boundary, system_route: route, gate }));
     }
     self
   }
@@ -174,6 +190,20 @@ impl ActorRef {
   /// Returns this handle with its kind recorded as `kind`.
   pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
+    self
+  }
+
+  /// Returns this handle with its posts to its system's shard boundary
+  /// checked by `gate`, so a send made after the system has terminated is
+  /// dropped instead of being handed to the boundary.
+  ///
+  /// It applies to a handle that posts to a boundary without a system
+  /// route; a system route attached afterwards keeps the gate.
+  pub(crate) fn with_boundary_gate(mut self, gate: BoundaryGate) -> Self {
+    if let Endpoint::Boundary(boundary) = &self.endpoint {
+      let boundary = Arc::clone(boundary);
+      self.endpoint = Endpoint::GatedBoundary(Arc::new(GatedBoundary { boundary, gate }));
+    }
     self
   }
 
@@ -226,9 +256,11 @@ impl ActorRef {
   pub(crate) fn mailbox_is_closed(&self) -> bool {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.is_closed(),
-      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
-        false
-      },
+      | Endpoint::Boundary(_)
+      | Endpoint::GatedBoundary(_)
+      | Endpoint::RoutedBoundary(_)
+      | Endpoint::DeadLetters(_)
+      | Endpoint::ScatterGather(_) => false,
       | Endpoint::Routed(routed) => routed.head_mailbox().is_closed(),
     }
   }
@@ -317,7 +349,10 @@ impl ActorRef {
         }
       },
       | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
-      | Endpoint::RoutedBoundary(routed) => routed.boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::GatedBoundary(gated) => {
+        gated.gate.post(&*gated.boundary, Envelope::new(self.clone(), message, sender))
+      },
+      | Endpoint::RoutedBoundary(routed) => routed.post(Envelope::new(self.clone(), message, sender)),
       | Endpoint::DeadLetters(dead_letters) => dead_letters.boundary.post(Envelope::new(self.clone(), message, sender)),
       | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
       | Endpoint::ScatterGather(routees) => {
@@ -363,7 +398,7 @@ impl ActorRef {
         (routed.system_route)(message, self.clone());
         Ok(false)
       },
-      | Endpoint::Boundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+      | Endpoint::Boundary(_) | Endpoint::GatedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
         if self.detached {
           return Ok(false);
         }
@@ -423,6 +458,7 @@ impl ActorRef {
     let endpoint = match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::GatedBoundary(gated) => Arc::as_ptr(&gated.boundary) as *const () as usize,
       | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
       | Endpoint::DeadLetters(dead_letters) => Arc::as_ptr(&dead_letters.boundary) as *const () as usize,
       | Endpoint::Routed(routed) => Arc::as_ptr(routed) as usize,
@@ -436,9 +472,11 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Some(mailbox),
       | Endpoint::Routed(routed) => Some(routed.head_mailbox()),
-      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
-        None
-      },
+      | Endpoint::Boundary(_)
+      | Endpoint::GatedBoundary(_)
+      | Endpoint::RoutedBoundary(_)
+      | Endpoint::DeadLetters(_)
+      | Endpoint::ScatterGather(_) => None,
     }
   }
 
@@ -492,6 +530,7 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
+      | Endpoint::GatedBoundary(gated) => Arc::as_ptr(&gated.boundary) as *const () as usize,
       | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
       | Endpoint::DeadLetters(dead_letters) => Arc::as_ptr(&dead_letters.boundary) as *const () as usize,
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().map_or(0, |executor| executor.key()),

@@ -34,8 +34,9 @@ use fraktor_actor::kernel::actor::{
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
 use fraktor_actor::kernel::event::{EventClass, EventStream};
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor::kernel::executor::ShardBoundary;
+use fraktor_actor::kernel::message::{Envelope, Message};
+use fraktor_actor::kernel::supervision::{FailureCatcher, SupervisorStrategy};
 
 const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const HANG_LIMIT: Duration = Duration::from_secs(10);
@@ -153,6 +154,59 @@ fn spawn_and_stop_from_receive_take_effect_before_the_receive_returns() {
 #[test]
 fn another_thread_is_refused_while_a_receive_drives_the_system() {
   let mut system = ActorSystem::new("ReentryOtherThread", Arc::new(ChannelBoundary::new()));
+  let log: Log = Log::default();
+  let outer_log = log.clone();
+  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
+    let system = context.system();
+    let refused = std::thread::scope(|scope| {
+      scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)).join().unwrap()
+    });
+    record(&outer_log, refused.unwrap_or_else(|| "accepted".to_string()));
+  }));
+  system.run_until_idle();
+  outer.tell("go", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(entries(&log), [ALREADY_BORROWED]);
+}
+
+/// A boundary that names one execution context for every caller (#689).
+struct OneContextBoundary(ChannelBoundary);
+
+impl ShardBoundary for OneContextBoundary {
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    self.0.failure_catcher()
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.0.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.0.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.0.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.0.has_pending()
+  }
+
+  fn close(&self) {
+    self.0.close();
+  }
+
+  fn reentry_context_id(&self) -> Option<usize> {
+    Some(7)
+  }
+}
+
+/// The `std` build ignores the context a boundary names: a constant does
+/// not let another thread through (#689), and D5 holds until stage 5 (#256).
+#[test]
+fn a_boundary_naming_one_context_does_not_let_another_thread_through() {
+  let mut system = ActorSystem::new("ReentryOneContext", Arc::new(OneContextBoundary(ChannelBoundary::new())));
   let log: Log = Log::default();
   let outer_log = log.clone();
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
@@ -343,9 +397,8 @@ impl Actor for FailingReleasedHook {
   }
 }
 
-// #636: without a catcher, the receive that answered the last hook unwinds
-// after its nested run; the end of the system is still published once, by
-// the next call that drives the system.
+// The receive that answered the last hook unwinds after its nested run.
+// The same drive publishes the end of the system once (#636, #737).
 #[test]
 fn the_end_is_published_once_after_the_last_hook_unwinds_from_receive() {
   let mut system = ActorSystem::without_failure_catcher("ReentryHookUnwind", Arc::new(ChannelBoundary::new()));
@@ -372,10 +425,9 @@ fn the_end_is_published_once_after_the_last_hook_unwinds_from_receive() {
   hook.tell("release", system.dead_letters());
   let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).err().map(panic_text);
   assert_eq!(unwound.as_deref(), Some("hook failed after answering"));
-  let before_next_drive = (future.is_completed(), *wakes.0.lock().unwrap());
-  system.run_until_idle();
-  assert_eq!(before_next_drive, (false, 0));
   assert!(future.is_completed());
+  assert_eq!(*wakes.0.lock().unwrap(), 1);
+  system.run_until_idle();
   assert_eq!(*wakes.0.lock().unwrap(), 1);
 }
 
@@ -475,4 +527,245 @@ fn the_unsubscriber_debug_events_of_a_stop_from_receive_are_published_once_befor
       "outer resumed".to_string(),
     ]
   );
+}
+
+/// What a termination callback observed when it stopped another function
+/// reference, ended the system, and drove it, all before returning.
+struct EndFromCallback {
+  log: Log,
+  future: TerminationFuture,
+  wakes: Arc<WakeCount>,
+}
+
+/// Stops `first`, whose termination callback stops `second`, stops `/user`
+/// while an ordinary top-level actor is still running, and calls
+/// `run_until_idle`. The callback runs outside every actor's run, so only
+/// the callback itself stands between the nested run and the end of the
+/// system (#707).
+fn end_the_system_from_a_termination_callback() -> EndFromCallback {
+  let (done, finished) = mpsc::channel();
+  std::thread::spawn(move || {
+    let mut system = ActorSystem::new("ReentryCallbackEnd", Arc::new(ChannelBoundary::new()));
+    let log: Log = Log::default();
+    let worker = system.actor_of(recorder("worker", &log));
+    system.run_until_idle();
+    let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
+    let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+    let future = system.when_terminated();
+    let wakes = Arc::new(WakeCount::default());
+    let waker = Waker::from(wakes.clone());
+    let mut polled = future.clone();
+    assert!(matches!(std::pin::Pin::new(&mut polled).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    let weak = system.downgrade();
+    let user_guardian = weak.resolve_actor_ref(&worker.path().parent());
+    let callback_log = log.clone();
+    let (first_seen, second_seen) = (first.clone(), second.clone());
+    let (callback_future, callback_wakes) = (future.clone(), wakes.clone());
+    system.downgrade().on_termination(move |stopped: &ActorRef| {
+      if stopped == &first_seen {
+        weak.stop(&second_seen);
+        weak.stop(&user_guardian);
+        weak.run_until_idle();
+        record(
+          &callback_log,
+          format!(
+            "first returns with future completed {} after {} wakes",
+            callback_future.is_completed(),
+            callback_wakes.0.lock().unwrap()
+          ),
+        );
+      } else if stopped == &second_seen {
+        record(&callback_log, format!("second ended with future completed {}", callback_future.is_completed()));
+      }
+    });
+    system.stop(&first);
+    system.run_until_idle();
+    done.send(EndFromCallback { log, future, wakes }).unwrap();
+  });
+  finished.recv_timeout(HANG_LIMIT).expect("a callback that ends the system must return")
+}
+
+// #707: the end of the system must not drop the notice of `second`, which
+// the running callback queued by stopping it. The callback contract runs
+// every registered callback for every stopped reference, once.
+#[test]
+fn ending_the_system_from_a_termination_callback_keeps_the_notices_it_queued() {
+  let observed = end_the_system_from_a_termination_callback();
+  let seconds = entries(&observed.log).into_iter().filter(|entry| entry.starts_with("second ended")).count();
+  assert_eq!(seconds, 1, "the queued notice of second must run once: {:?}", entries(&observed.log));
+}
+
+// #707: Pekko completes `whenTerminated` only after the termination callbacks
+// have run (`ActorSystem.scala:1335-1363`). An end started from a running
+// termination callback must wait until that callback returns: the future is
+// still pending with no wake when it returns, and completes once afterwards.
+#[test]
+fn an_end_started_from_a_termination_callback_completes_after_the_callback_returns() {
+  let observed = end_the_system_from_a_termination_callback();
+  assert_eq!(
+    entries(&observed.log),
+    ["first returns with future completed false after 0 wakes", "second ended with future completed false"]
+  );
+  assert!(observed.future.is_completed());
+  assert_eq!(*observed.wakes.0.lock().unwrap(), 1);
+}
+
+/// Calls `terminate` on the system it shares with the test from its
+/// `receive`, and records what it sees.
+struct TerminatesFromReceive {
+  system: Arc<Mutex<Option<ActorSystem>>>,
+  log: Log,
+}
+
+impl Actor for TerminatesFromReceive {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let future = self.system.lock().unwrap().as_mut().expect("the shared system").terminate();
+    record(&self.log, format!("receive returns, terminated {}", future.is_completed()));
+  }
+
+  fn post_stop(&mut self) {
+    record(&self.log, "post_stop");
+  }
+}
+
+// #708: Pekko's `terminate()` only starts the end (`ActorSystem.scala:1120-1148`,
+// `finalTerminate` stops the user guardian), so the `receive` that called it
+// goes on, the actor's `postStop` runs after it returns, and `whenTerminated`
+// completes once, after that.
+#[test]
+fn terminate_from_receive_runs_the_callers_post_stop_before_the_end() {
+  let shared: Arc<Mutex<Option<ActorSystem>>> =
+    Arc::new(Mutex::new(Some(ActorSystem::new("ReentryTerminateFromReceive", Arc::new(ChannelBoundary::new())))));
+  let log: Log = Log::default();
+  let (weak, future, dead_letters, actor) = {
+    let mut guard = shared.lock().unwrap();
+    let system = guard.as_mut().expect("the shared system");
+    let props = Props::new({
+      let shared = Arc::clone(&shared);
+      let log = log.clone();
+      move || TerminatesFromReceive { system: Arc::clone(&shared), log: log.clone() }
+    });
+    let actor = system.actor_of(props);
+    (system.downgrade(), system.when_terminated(), system.dead_letters(), actor)
+  };
+  let wakes = Arc::new(WakeCount::default());
+  let waker = Waker::from(wakes.clone());
+  let mut polled = future.clone();
+  weak.run_until_idle();
+  assert!(matches!(std::pin::Pin::new(&mut polled).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+
+  actor.tell("terminate", dead_letters);
+  weak.run_until_idle();
+
+  assert_eq!(entries(&log), ["receive returns, terminated false", "post_stop"]);
+  assert!(future.is_completed());
+  assert_eq!(*wakes.0.lock().unwrap(), 1);
+  let system = shared.lock().unwrap().take();
+  drop(system);
+}
+
+/// Where a termination callback calls `terminate` among its other calls into
+/// the system.
+#[derive(Clone, Copy)]
+enum TerminateInCallback {
+  /// Stops `second`, then calls `terminate`.
+  AfterStoppingSecond,
+  /// Calls `terminate`, then stops `second` and drives the system.
+  BeforeStoppingSecond,
+}
+
+/// Stops `first` from outside every run. Its termination callback calls
+/// `terminate` on the system it shares with the test and stops `second`, in
+/// the given order. The callback runs outside every actor's run, so only the
+/// callback itself stands between `terminate` and the end of the system
+/// (#836).
+fn terminate_the_system_from_a_termination_callback(order: TerminateInCallback) -> EndFromCallback {
+  let (done, finished) = mpsc::channel();
+  std::thread::spawn(move || {
+    let shared: Arc<Mutex<Option<ActorSystem>>> =
+      Arc::new(Mutex::new(Some(ActorSystem::new("ReentryCallbackTerminate", Arc::new(ChannelBoundary::new())))));
+    let log: Log = Log::default();
+    let (weak, first, second, future) = {
+      let mut guard = shared.lock().unwrap();
+      let system = guard.as_mut().expect("the shared system");
+      system.actor_of(recorder("worker", &log));
+      let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
+      let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+      (system.downgrade(), first, second, system.when_terminated())
+    };
+    weak.run_until_idle();
+    let wakes = Arc::new(WakeCount::default());
+    let waker = Waker::from(wakes.clone());
+    let mut polled = future.clone();
+    assert!(matches!(std::pin::Pin::new(&mut polled).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    let callback_log = log.clone();
+    let (callback_shared, callback_weak) = (Arc::clone(&shared), weak.clone());
+    let (first_seen, second_seen) = (first.clone(), second.clone());
+    let (callback_future, callback_wakes) = (future.clone(), wakes.clone());
+    weak.on_termination(move |stopped: &ActorRef| {
+      let terminate = || {
+        callback_shared.lock().unwrap().as_mut().expect("the shared system").terminate();
+      };
+      if stopped == &first_seen {
+        match order {
+          | TerminateInCallback::AfterStoppingSecond => {
+            callback_weak.stop(&second_seen);
+            terminate();
+          },
+          | TerminateInCallback::BeforeStoppingSecond => {
+            terminate();
+            callback_weak.stop(&second_seen);
+            callback_weak.run_until_idle();
+          },
+        }
+        record(
+          &callback_log,
+          format!(
+            "first returns with future completed {} after {} wakes",
+            callback_future.is_completed(),
+            callback_wakes.0.lock().unwrap()
+          ),
+        );
+      } else if stopped == &second_seen {
+        record(&callback_log, format!("second ended with future completed {}", callback_future.is_completed()));
+      }
+    });
+    weak.stop(&first);
+    weak.run_until_idle();
+    let system = shared.lock().unwrap().take();
+    drop(system);
+    done.send(EndFromCallback { log, future, wakes }).unwrap();
+  });
+  finished.recv_timeout(HANG_LIMIT).expect("a callback that terminates the system must return")
+}
+
+// #836: Pekko's `terminate()` only starts the end (`ActorSystem.scala:1120-1148`),
+// and `whenTerminated` completes after the termination callbacks have run
+// (`:1031-1033`, `:1335-1363`). A `terminate` called from a running
+// termination callback, outside every actor's run, must leave the future
+// pending with no wake until the callback returns, keep the notice of
+// `second` the callback queued, and complete once afterwards.
+#[test]
+fn terminate_from_a_termination_callback_completes_after_the_callback_returns() {
+  let observed = terminate_the_system_from_a_termination_callback(TerminateInCallback::AfterStoppingSecond);
+  assert_eq!(
+    entries(&observed.log),
+    ["first returns with future completed false after 0 wakes", "second ended with future completed false"]
+  );
+  assert!(observed.future.is_completed());
+  assert_eq!(*observed.wakes.0.lock().unwrap(), 1);
+}
+
+// #836: the same, when the callback goes on calling into the system after
+// `terminate`: stopping `second` and driving the system neither end it nor
+// drop the notice while the callback still runs.
+#[test]
+fn terminate_from_a_termination_callback_lets_the_callback_go_on_calling_the_system() {
+  let observed = terminate_the_system_from_a_termination_callback(TerminateInCallback::BeforeStoppingSecond);
+  assert_eq!(
+    entries(&observed.log),
+    ["first returns with future completed false after 0 wakes", "second ended with future completed false"]
+  );
+  assert!(observed.future.is_completed());
+  assert_eq!(*observed.wakes.0.lock().unwrap(), 1);
 }

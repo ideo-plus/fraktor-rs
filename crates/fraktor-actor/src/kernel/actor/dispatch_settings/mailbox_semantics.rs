@@ -18,6 +18,8 @@
 
 use alloc::borrow::Cow;
 
+use super::MailboxRequirement;
+
 /// The message-queue semantics produced by a mailbox type.
 ///
 /// Mirrors Pekko's `ProducesMessageQueue[T]` marker hierarchy across the
@@ -44,4 +46,20 @@ pub enum MailboxSemantics {
   Logger,
   /// Custom queue semantics identified by its configuration key.
   Custom(Cow<'static, str>),
+}
+
+impl MailboxSemantics {
+  pub(crate) fn satisfies(&self, requirement: &MailboxRequirement) -> bool {
+    match requirement {
+      | MailboxRequirement::Semantics(required) if self == required => true,
+      | MailboxRequirement::Semantics(Self::Unbounded) => {
+        matches!(self, Self::UnboundedDeque | Self::UnboundedControlAware | Self::Logger)
+      },
+      | MailboxRequirement::Semantics(Self::Bounded) => matches!(self, Self::BoundedDeque | Self::BoundedControlAware),
+      | MailboxRequirement::Semantics(_) => false,
+      | MailboxRequirement::Deque => matches!(self, Self::UnboundedDeque | Self::BoundedDeque),
+      | MailboxRequirement::ControlAware => matches!(self, Self::UnboundedControlAware | Self::BoundedControlAware),
+      | MailboxRequirement::MultipleConsumer => !matches!(self, Self::Custom(_)),
+    }
+  }
 }

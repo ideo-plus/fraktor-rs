@@ -31,6 +31,7 @@ use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::RejectedExecutionException;
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
@@ -62,8 +63,10 @@ use crate::kernel::sync::Weak;
 /// that state. Pekko's `attachChild` refuses a defunct guardian for the same
 /// reason (`pekko/actor/.../dungeon/Children.scala:313-314`).
 ///
-/// With `no_std`, a call from inside `receive` takes the permit again and
-/// is refused in the same way (#689).
+/// With `no_std`, a call from inside `receive` reuses the permit only when
+/// the boundary names the caller's execution context
+/// (`ShardBoundary::reentry_context_id`); otherwise it takes the permit
+/// again and is refused in the same way (#689).
 pub struct WeakActorSystem {
   name: String,
   executor: Weak<GatedExecutor>,
@@ -193,6 +196,15 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
   }
 
+  /// Reads `target`'s retained instance into its test handle while the
+  /// actor waits for its parent's decision on a failure, and returns
+  /// whether it did. A `false` means the read must go through a probe.
+  #[cfg(feature = "test-support")]
+  #[doc(hidden)]
+  pub fn read_failed_directly(&self, target: &ActorRef) -> bool {
+    Executor::lend(&self.upgrade(), |executor| executor.read_failed_directly(target))
+  }
+
   /// Runs one synchronous `set_state` request on `target` in a single
   /// borrow of the executor: the borrow checks that the machine has
   /// not stopped and that this call's own probe was acknowledged, runs
@@ -207,6 +219,18 @@ impl WeakActorSystem {
     reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
   ) -> Result<Option<Duration>, String> {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
+  }
+
+  /// Borrows the executor to run `set_state` on a suspended instance.
+  /// Returns the untouched request when the caller needs the mailbox probe.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn run_sync_set_state_on_suspended(
+    &self,
+    target: &ActorRef,
+    message: Message,
+    reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
+  ) -> Result<Result<Option<Duration>, String>, Message> {
+    Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state_on_suspended(target, message, reply))
   }
 
   /// Records `strategy` as the one `target` applies to the children it
@@ -288,6 +312,21 @@ impl WeakActorSystem {
   /// executor, on the thread that drives the stop, and may call back into
   /// the system on that thread; a stop it causes is reported once the
   /// running callback returns.
+  ///
+  /// A callback that panics in a system with a `FailureCatcher` does not cut
+  /// the stop short: the stop finishes, the other callbacks and the stops
+  /// they cause are reported, and the first panic is raised again when the
+  /// outermost call into the system on that thread returns. The system keeps
+  /// running. Without a catcher the panic unwinds out of the stop at once.
+  ///
+  /// An end of the system that a callback starts, by stopping `/user` and
+  /// driving the system or by calling
+  /// [`ActorSystem::terminate`](crate::kernel::actor_system::ActorSystem::terminate),
+  /// waits for the callbacks: the stops the callback caused are reported
+  /// first, and the end and its future complete once the running callback has
+  /// returned, as Pekko completes `whenTerminated` after its termination
+  /// callbacks. Work still queued in the system then holds the end until the
+  /// next drive, as at the end of a run.
   pub fn on_termination<F>(&self, callback: F)
   where
     F: Fn(&ActorRef) + Send + 'static,
@@ -331,6 +370,16 @@ impl WeakActorSystem {
     self.boundary.upgrade()
   }
 
+  /// Returns the gate the system checks before it posts to its shard
+  /// boundary, when the system is still there.
+  ///
+  /// Like [`shard_boundary`](Self::shard_boundary), it reads the executor
+  /// without taking its permit, so a stream made while the executor is lent
+  /// elsewhere cannot panic on the borrow.
+  pub(crate) fn boundary_gate(&self) -> Option<BoundaryGate> {
+    self.executor.upgrade().map(|gated| gated.executor().boundary_gate())
+  }
+
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
   pub fn watch(&self, watcher: &ActorRef, target: &ActorRef) {
     Executor::lend(&self.upgrade(), |executor| executor.watch(watcher, target));
@@ -347,12 +396,12 @@ impl WeakActorSystem {
   ///
   /// Mirrors `ActorSystem.stop` reached through a non-owning handle, which is
   /// how a probe or a test that only holds a `Weak` back-edge stops an actor.
-  /// The stop takes effect once the dispatcher has run the target. As in
+  /// An actor with a mailbox stops in its own run. As in
   /// `ActorSystem.scala:970-979`, a top-level child (`/user/*` or `/system/*`)
   /// is stopped by its guardian through `StopChild`. The system guardian
   /// leaves `StopChild` unhandled while it waits for termination hooks. Every
-  /// other target gets `Terminate` directly, and a `/system/<name>` function
-  /// reference closes at once.
+  /// other target gets `Terminate` directly. A temporary ask or scatter-gather
+  /// reply address and a `/system/<name>` function reference stop immediately.
   pub fn stop(&self, target: &ActorRef) {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
   }

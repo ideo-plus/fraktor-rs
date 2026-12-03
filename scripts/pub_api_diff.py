@@ -6,12 +6,18 @@ Uses `tools/syn-check`'s `pub_api_list` binary to extract canonical public API
 items for each crate under `crates/*/src` without requiring nightly rustdoc.
 Intended for PR `$GITHUB_STEP_SUMMARY` reports and local checks; never fails
 the build because of API additions.
+
+While the local Rust build is paused (scripts/local_rust_pause_guard.py), it stops
+before extracting any API, because `pub_api_list` is built with `cargo run --release`
+(#817). It then reports "not run" with the reason (stdout and --summary) and exits 1,
+so the result cannot be read as a run that found no additions.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -19,6 +25,10 @@ import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from local_rust_pause_guard import pause_reason  # noqa: E402
 
 WORKTREE_SENTINEL = "WORKTREE"
 MAX_ITEMS_PER_CRATE = 200
@@ -183,6 +193,27 @@ def render_markdown(diffs: list[CrateDiff], base_label: str, head_label: str) ->
     return "\n".join(lines)
 
 
+def render_not_run(reason: str) -> str:
+    """The report for a run that extracted nothing: it must not read as zero additions."""
+    return "\n".join([
+        "## Public API Additions (未実施)",
+        "",
+        f"- **未実施**：{reason}",
+        "- pub_api_diff.py は tools/syn-check を cargo run --release でビルドするため、API を抽出せずに止めました。",
+        "- 差分が 0 件だったのではなく、調べていません。公開 API の差分は、PR の CI の要約で確かめてください。",
+        "",
+    ])
+
+
+def write_report(report: str, summary: Path | None) -> None:
+    print(report, end="")
+    if summary is not None and str(summary):
+        with summary.open("a", encoding="utf-8") as handle:
+            handle.write(report)
+            if not report.endswith("\n"):
+                handle.write("\n")
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     repo_default = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="List newly added `pub` items between two git refs.")
@@ -199,6 +230,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    paused = pause_reason(os.environ)
+    if paused is not None:
+        print(f"error: {paused}", file=sys.stderr)
+        write_report(render_not_run(paused), args.summary)
+        return 1
     root = args.root.resolve()
     try:
         base_ref = args.base or detect_default_base(root)
@@ -219,13 +255,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diffs = compute_diffs(base_api, head_api)
     report = render_markdown(diffs, short_ref_label(root, base_ref), short_ref_label(root, head_ref))
-    print(report, end="")
-
-    if args.summary is not None and str(args.summary):
-        with args.summary.open("a", encoding="utf-8") as handle:
-            handle.write(report)
-            if not report.endswith("\n"):
-                handle.write("\n")
+    write_report(report, args.summary)
     return 0
 
 

@@ -12,6 +12,7 @@
   unexpected_pass         最初から通ったが、移植の正しさを確かめられない
   unclassifiable          機械分類できない（軽量モデルの判定ステップへ）
   source_rejected         原典が変更のない現行の基準 commit でない（cargo も台帳も触らず止める）
+  rust_build_paused       ローカルの Rust ビルドの停止中（#817）。cargo も台帳も触らず止める（ABORT）
 
 already_green は「移植の正しさ（原典 Pekko のケース数と、人間が承認した除外と作らない
 区分の件数の和が、通過したケース数に一致し、1 件以上通っている）」と「前提の実装が契約を
@@ -47,6 +48,7 @@ import excluded_approvals
 from ledger_lines import (  # noqa: F401  (台帳の行単位の書き換え。以前からの名前を残す)
     _insert_after_key, _is_empty_reason, _is_filler, _set_top_level_key, _yaml_scalar, node_span)
 import pekko_baseline
+from rust_build_pause import pause_reason
 
 LEDGER = "ledger/nodes.yaml"
 
@@ -360,6 +362,8 @@ def main() -> int:
     node = info.get("node")
     crate = info.get("crate")
     test_file = info.get("test_file")
+    if (paused := pause_reason(os.environ)) is not None:
+        return _emit_result({"classification": "rust_build_paused", "node": node, "detail": paused})
 
     # 原典が変更のない現行の基準でなければ、ケース数も分類も信用できない。台帳を書かずに止める
     # （workflow は source_rejected を when(true) の ABORT で受ける）。原典には触れない。

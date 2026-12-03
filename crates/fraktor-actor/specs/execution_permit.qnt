@@ -1,6 +1,16 @@
-// The execution permit of a system (#688;
+// The execution permit of a system (#688, #689;
 // crates/fraktor-actor/src/kernel/executor/gated_executor.rs and
 // crates/fraktor-actor/src/adaptor/held_permits.rs).
+//
+// A thread here is an execution context. A `std` build tells threads apart
+// by the thread local of `held_permits.rs`. A `no_std` build tells contexts
+// apart by the one the boundary names (`ShardBoundary::reentry_context_id`):
+// the gate records that context as the holder while it holds the permit,
+// and a call reuses the permit only when its context is the holder. Both
+// keep `takenAt` below. The runs are replayed against both builds by
+// tools/no-std-reentry-verify/tests/execution_permit_mbt.rs, and random
+// traces of `step` against the `std` build by
+// crates/fraktor-actor/src/kernel/executor/execution_permit_mbt_test.rs.
 //
 // Each system has one permit. A thread that calls into a system either
 // takes the permit, reuses the permit it already holds further out on its
@@ -38,6 +48,11 @@ module execution_permit {
   var takenAt: (int, int) -> int
   var owner: int -> int
   var last: int
+  // The thread and the system of the last step, for the replay of
+  // tools/no-std-reentry-verify: 0 when the step names none. An unwind
+  // returns like a leave and names no system.
+  var lastThread: int
+  var lastSystem: int
 
   pure val NOT_HELD = maxDepth
 
@@ -50,6 +65,8 @@ module execution_permit {
     takenAt' = tuples(threads, systems).mapBy(_ => NOT_HELD),
     owner' = systems.mapBy(_ => 0),
     last' = 0,
+    lastThread' = 0,
+    lastSystem' = 0,
   }
 
   action push(t: int, s: int, take: bool): bool = all {
@@ -61,6 +78,8 @@ module execution_permit {
   // A call into `s` from thread `t` (`Executor::lend`).
   action call(t: int, s: int): bool = all {
     depth.get(t) < maxDepth,
+    lastThread' = t,
+    lastSystem' = s,
     if (held(t, s)) all {
       push(t, s, false),
       takenAt' = takenAt,
@@ -94,6 +113,8 @@ module execution_permit {
       takenAt' = if (took) takenAt.set((t, s), NOT_HELD) else takenAt,
       owner' = if (took) owner.set(s, 0) else owner,
       last' = RETURNED,
+      lastThread' = t,
+      lastSystem' = s,
     },
   }
 
@@ -106,6 +127,8 @@ module execution_permit {
     takenAt' = tuples(threads, systems).mapBy(p => if (p._1 == t) NOT_HELD else takenAt.get(p)),
     owner' = systems.mapBy(s => if (held(t, s)) 0 else owner.get(s)),
     last' = RETURNED,
+    lastThread' = t,
+    lastSystem' = 0,
   }
 
   action step = {
@@ -136,7 +159,10 @@ module execution_permit {
 
   // Each run below has a Rust counterpart in
   // crates/fraktor-actor/tests/system_reentry_test.rs that drives the real
-  // executor through the same steps.
+  // executor through the same steps, and every run is replayed step by step
+  // against both builds from the fixture
+  // tools/no-std-reentry-verify/tests/execution_permit_traces.json
+  // (scripts/execution_permit_traces.py).
 
   // Reentry from receive on the same thread is reused
   // (`run_one_from_receive_delivers_to_another_actor_before_the_receive_returns`).
@@ -164,4 +190,23 @@ module execution_permit {
     init.then(call(1, 1)).then(call(1, 1)).then(call(1, 2))
       .then(unwindAll(1)).expect(owner.get(1) == 0 and owner.get(2) == 0)
       .then(call(2, 1)).expect(last == TAKEN)
+
+  // Two threads, each inside its own calls, meet on both systems: a permit
+  // given back by a return is taken by the other thread, and each thread
+  // keeps reusing only the permits it holds
+  // (`the_hold_ends_when_the_call_returns` and
+  // `another_context_is_refused_while_a_receive_runs` in
+  // tools/no-std-reentry-verify/tests/declared_context.rs).
+  run interleavedThreadsTest =
+    init.then(call(1, 1)).expect(last == TAKEN)
+      .then(call(1, 2)).expect(last == TAKEN)
+      .then(call(2, 2)).expect(last == REFUSED)
+      .then(call(2, 1)).expect(last == REFUSED)
+      .then(leave(1)).expect(owner.get(2) == 0)
+      .then(call(2, 2)).expect(last == TAKEN)
+      .then(call(1, 1)).expect(last == REUSED)
+      .then(call(1, 2)).expect(last == REFUSED)
+      .then(call(2, 2)).expect(last == REUSED)
+      .then(leave(2)).then(leave(2)).expect(owner.get(2) == 0)
+      .then(call(1, 2)).expect(last == TAKEN and owner.get(1) == 1 and owner.get(2) == 1 and invariant)
 }

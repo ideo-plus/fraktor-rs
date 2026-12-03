@@ -19,8 +19,10 @@
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::ActorCell;
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::SharedTables;
+use crate::kernel::message::Envelope;
 use crate::kernel::routing::{RoutedEndpoint, ScatterGatherRoutees};
 use crate::kernel::sync::{Arc, Weak};
 
@@ -33,6 +35,28 @@ pub(crate) type SystemRoute = Arc<dyn Fn(SystemMessage, ActorRef) + Send + Sync>
 pub(crate) struct RoutedBoundary {
   pub(crate) boundary: Arc<dyn ShardBoundary>,
   pub(crate) system_route: SystemRoute,
+  /// The system's gate, when the boundary is the one the system was created
+  /// with (a guardian).
+  pub(crate) gate: Option<BoundaryGate>,
+}
+
+impl RoutedBoundary {
+  /// Posts `envelope` to the boundary, through the system's gate when the
+  /// handle has one.
+  pub(crate) fn post(&self, envelope: Envelope) {
+    match &self.gate {
+      | Some(gate) => gate.post(&*self.boundary, envelope),
+      | None => self.boundary.post(envelope),
+    }
+  }
+}
+
+/// The boundary a system was created with, behind the system's gate: the
+/// endpoint of a path that resolved to no actor, whose sends stop reaching
+/// the boundary once the system has terminated.
+pub(crate) struct GatedBoundary {
+  pub(crate) boundary: Arc<dyn ShardBoundary>,
+  pub(crate) gate: BoundaryGate,
 }
 
 pub(crate) struct DeadLettersEndpoint {
@@ -49,6 +73,9 @@ pub(crate) enum Endpoint {
   /// A shard boundary without a system-message route: a no-op handle or a
   /// path that resolved to no actor.
   Boundary(Arc<dyn ShardBoundary>),
+  /// The boundary the system was created with, behind the system's gate,
+  /// without a system-message route: a path that resolved to no actor.
+  GatedBoundary(Arc<GatedBoundary>),
   /// A shard boundary with a system-message route: a function reference, a
   /// guardian, or a temporary ask replier.
   RoutedBoundary(Arc<RoutedBoundary>),
@@ -66,9 +93,19 @@ impl Endpoint {
   pub(crate) fn boundary_ref(&self) -> Option<&Arc<dyn ShardBoundary>> {
     match self {
       | Self::Boundary(boundary) => Some(boundary),
+      | Self::GatedBoundary(gated) => Some(&gated.boundary),
       | Self::RoutedBoundary(routed) => Some(&routed.boundary),
       | Self::DeadLetters(dead_letters) => Some(&dead_letters.boundary),
       | Self::Mailbox(_) | Self::Routed(_) | Self::ScatterGather(_) => None,
+    }
+  }
+
+  /// Returns the system's gate this endpoint posts through, when it has one.
+  pub(crate) fn gate(&self) -> Option<&BoundaryGate> {
+    match self {
+      | Self::GatedBoundary(gated) => Some(&gated.gate),
+      | Self::RoutedBoundary(routed) => routed.gate.as_ref(),
+      | Self::Mailbox(_) | Self::Boundary(_) | Self::DeadLetters(_) | Self::Routed(_) | Self::ScatterGather(_) => None,
     }
   }
 
@@ -102,6 +139,7 @@ impl Clone for Endpoint {
         Self::Mailbox(Arc::clone(mailbox))
       },
       | Self::Boundary(boundary) => Self::Boundary(Arc::clone(boundary)),
+      | Self::GatedBoundary(gated) => Self::GatedBoundary(Arc::clone(gated)),
       | Self::RoutedBoundary(routed) => Self::RoutedBoundary(Arc::clone(routed)),
       | Self::DeadLetters(dead_letters) => Self::DeadLetters(Arc::clone(dead_letters)),
       | Self::Routed(routed) => {

@@ -25,6 +25,7 @@ use core::fmt;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::executor::ActorTree;
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::glob::GlobPattern;
 use crate::kernel::message::Envelope;
@@ -115,6 +116,7 @@ impl ActorSelectionMessage {
 
 struct ActorSelectionInner {
   boundary: Arc<dyn ShardBoundary>,
+  gate: BoundaryGate,
   carrier: ActorRef,
   anchor: ActorRef,
   path: ActorPath,
@@ -143,18 +145,24 @@ pub struct ActorSelection {
 impl ActorSelection {
   pub(crate) fn new(
     boundary: Arc<dyn ShardBoundary>,
+    gate: BoundaryGate,
     carrier: ActorRef,
     anchor: ActorRef,
     path: ActorPath,
     actors: Weak<ActorTree>,
   ) -> Self {
     let elements = parse_elements(&path);
-    Self { inner: Arc::new(ActorSelectionInner { boundary, carrier, anchor, path, elements, actors }) }
+    Self { inner: Arc::new(ActorSelectionInner { boundary, gate, carrier, anchor, path, elements, actors }) }
   }
 
   /// Returns the path this selection resolves.
   pub fn path(&self) -> ActorPath {
     self.inner.path.clone()
+  }
+
+  /// Returns the local anchor reference for this selection.
+  pub(crate) fn anchor(&self) -> &ActorRef {
+    &self.inner.anchor
   }
 
   /// Sends `message` to the actor(s) this selection resolves to, naming
@@ -166,7 +174,7 @@ impl ActorSelection {
   /// Sends an already-boxed `message` to the actor(s) this selection resolves
   /// to, naming `sender` as the sender.
   pub(crate) fn send_message(&self, message: Message, sender: ActorRef) {
-    if self.inner.path.root() != self.inner.anchor.path().root() {
+    if self.inner.path.root() != self.anchor().path().root() {
       let root_path = ActorPath::from_root(self.inner.path.root().clone());
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
       return;
@@ -176,7 +184,7 @@ impl ActorSelection {
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
       return;
     };
-    self.deliver_selection(&actors, self.inner.anchor.clone(), &self.inner.elements, message, sender, false);
+    self.deliver_selection(&actors, self.anchor().clone(), &self.inner.elements, message, sender, false);
   }
 
   fn deliver_selection(
@@ -262,7 +270,7 @@ impl ActorSelection {
   ) {
     let selection = ActorSelectionMessage { anchor_path, elements, message, sender, wildcard_fan_out };
     let envelope = Envelope::new(self.inner.carrier.clone(), Message::new(selection), self.inner.carrier.clone());
-    self.inner.boundary.post(envelope);
+    self.inner.gate.post(&*self.inner.boundary, envelope);
   }
 }
 

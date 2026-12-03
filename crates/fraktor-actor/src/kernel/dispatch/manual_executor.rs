@@ -16,10 +16,10 @@
 
 //! The dispatcher that runs mailboxes when a caller drives it by hand.
 
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
-use portable_atomic::{AtomicUsize, Ordering};
+use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
@@ -39,7 +39,8 @@ use crate::kernel::sync::LockFactory;
 /// back-edge (condition 2 of the ownership model's revision). Once its system
 /// terminates, it takes no more work.
 pub(crate) struct ManualExecutor<C> {
-  tasks: LockCell<Option<VecDeque<ManualTask<C>>>>,
+  tasks: LockCell<Option<ManualQueue<C>>>,
+  user_guardian: Option<(u64, u32)>,
   signal: Option<Arc<dyn WakeSignal>>,
   key: usize,
   pending_dwms: AtomicUsize,
@@ -51,11 +52,17 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// empty.
   pub(crate) fn new(key: usize, signal: Option<Arc<dyn WakeSignal>>, locks: &dyn LockFactory) -> Self {
     Self {
-      tasks: LockCell::new(locks.new_lock(), Some(VecDeque::new())),
+      tasks: LockCell::new(locks.new_lock(), Some(ManualQueue::new())),
+      user_guardian: None,
       signal,
       key,
       pending_dwms: AtomicUsize::new(0),
     }
+  }
+
+  pub(crate) fn with_user_guardian(mut self, guardian: (u64, u32)) -> Self {
+    self.user_guardian = Some(guardian);
+    self
   }
 
   /// Returns the shard key of the system this dispatcher belongs to.
@@ -91,67 +98,122 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// takes its runs under the same lock, so a run reserved before the close
   /// and handed over after it cannot stay behind.
   pub(crate) fn submit(&self, task: ManualTask<C>) {
-    let refused = self.tasks.with(|tasks| match tasks {
-      | Some(_) if matches!(&task, ManualTask::Run(run) if run.mailbox_is_closed()) => Err(task),
-      | Some(tasks) => {
-        let was_empty = tasks.is_empty();
-        tasks.push_back(task);
-        Ok(was_empty)
-      },
-      | None => Err(task),
-    });
-    match refused {
-      | Ok(true) => {
-        if let Some(signal) = &self.signal {
-          signal.notify();
-        }
-      },
-      | Ok(false) => {},
-      | Err(task) => drop(task),
-    }
+    self.enqueue(task, false);
   }
 
   /// Puts `task` at the front of the list, ahead of the work that
   /// already waits. After the system has terminated, the task is
   /// dropped, outside the lock.
   pub(crate) fn prepend(&self, task: ManualTask<C>) {
+    self.enqueue(task, true);
+  }
+
+  fn enqueue(&self, task: ManualTask<C>, first: bool) {
     let refused = self.tasks.with(|tasks| match tasks {
-      | Some(tasks) => {
-        let was_empty = tasks.is_empty();
-        tasks.push_front(task);
-        Ok(was_empty)
+      | Some(_) if matches!(&task, ManualTask::Run(run) if run.mailbox_is_closed()) => Err(task),
+      | Some(queue) => {
+        let was_ready = queue.runnable_index(self.user_guardian).is_some();
+        queue.push(task, first);
+        Ok(!was_ready && queue.runnable_index(self.user_guardian).is_some())
       },
       | None => Err(task),
     });
     match refused {
-      | Ok(true) => {
-        if let Some(signal) = &self.signal {
-          signal.notify();
-        }
-      },
+      | Ok(true) => self.notify(),
       | Ok(false) => {},
       | Err(task) => drop(task),
     }
   }
 
-  /// Takes the oldest task.
-  pub(crate) fn pop(&self) -> Option<ManualTask<C>> {
-    self.tasks.with(|tasks| tasks.as_mut().and_then(VecDeque::pop_front))
+  /// Inserts a failed child's notice at its place among the guardian's turns.
+  pub(crate) fn enqueue_user_failure(&self, task: ManualTask<C>) -> Option<ManualTask<C>> {
+    self.tasks.with(|tasks| match tasks {
+      | Some(queue) => {
+        queue.insert_user_task(task, self.user_guardian);
+        None
+      },
+      | None => Some(task),
+    })
+  }
+
+  /// Takes the first runnable task and reserves the guardian's turn, if needed.
+  pub(crate) fn pop(self: &Arc<Self>) -> Option<ReadyTask<C>> {
+    let (task, is_user_turn) = self.tasks.with(|tasks| {
+      let queue = tasks.as_mut()?;
+      let index = queue.runnable_index(self.user_guardian)?;
+      let task = queue.remove(index)?;
+      let is_user_turn = task.is_user_turn(self.user_guardian);
+      queue.user_busy |= is_user_turn;
+      Some((task, is_user_turn))
+    })?;
+    Some((task, is_user_turn.then(|| UserTurn(Some(Arc::clone(self))))))
+  }
+
+  pub(crate) fn has_runnable(&self) -> bool {
+    self.tasks.with(|tasks| tasks.as_ref().is_some_and(|queue| queue.runnable_index(self.user_guardian).is_some()))
+  }
+
+  pub(crate) fn return_run(&self, returned: &AtomicBool) -> bool {
+    self.update_readiness(|_| returned.store(true, Ordering::Relaxed))
+  }
+
+  fn finish_user_turn(&self) -> bool {
+    self.update_readiness(|queue| queue.user_busy = false)
+  }
+
+  fn update_readiness(&self, update: impl FnOnce(&mut ManualQueue<C>)) -> bool {
+    self.tasks.with(|tasks| {
+      let Some(queue) = tasks else { return false };
+      let was_ready = queue.runnable_index(self.user_guardian).is_some();
+      update(queue);
+      !was_ready && queue.runnable_index(self.user_guardian).is_some()
+    })
+  }
+
+  pub(crate) fn notify(&self) {
+    if let Some(signal) = &self.signal {
+      signal.notify();
+    }
   }
 
   /// Returns whether no task waits.
   pub(crate) fn is_empty(&self) -> bool {
-    self.tasks.with(|tasks| tasks.as_ref().is_none_or(VecDeque::is_empty))
+    self.tasks.with(|tasks| tasks.as_ref().is_none_or(|queue| queue.tasks.is_empty()))
+  }
+
+  /// Gives a restarting parent's run priority behind earlier `/user` turns.
+  pub(crate) fn prioritize_run(&self, mailbox: &Mailbox<C>) {
+    self.tasks.with(|tasks| {
+      let Some(queue) = tasks.as_mut().filter(|_| !mailbox.is_closed()) else { return };
+      let Some(index) = queue.tasks.iter().position(|task| matches!(task, ManualTask::Run(run) if run.is_for(mailbox)))
+      else {
+        return;
+      };
+      let first =
+        queue.tasks.range(..index).rposition(|task| task.is_user_turn(self.user_guardian)).map_or(0, |i| i + 1);
+      if let Some(task) = queue.tasks.remove(index) {
+        queue.tasks.insert(first, task);
+      }
+    });
   }
 
   /// Takes the runs of `mailbox` that wait, for a mailbox that has closed.
   /// The caller drops them outside the lock.
+  ///
+  /// The list is searched only when it holds a run of `mailbox`. An actor
+  /// usually stops inside its own run, whose reservation is out of the list
+  /// while it runs, so most stops find nothing to take and leave the list as
+  /// it is without walking it.
   pub(crate) fn take_runs_of(&self, mailbox: &Mailbox<C>) -> Vec<ManualTask<C>> {
     self.tasks.with(|tasks| {
       let mut taken = Vec::new();
-      let Some(tasks) = tasks else {
+      let Some(queue) = tasks else {
         return taken;
       };
+      if queue.queued_runs.remove(&mailbox_address(mailbox)).is_none() {
+        return taken;
+      }
+      let tasks = &mut queue.tasks;
       let mut kept = VecDeque::with_capacity(tasks.len());
       for task in tasks.drain(..) {
         match &task {
@@ -167,6 +229,93 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// Takes every task and refuses any later one, for a system that
   /// terminates. The caller drops them outside the lock.
   pub(crate) fn close(&self) -> VecDeque<ManualTask<C>> {
-    self.tasks.with(Option::take).unwrap_or_default()
+    self.tasks.with(Option::take).map(|queue| queue.tasks).unwrap_or_default()
+  }
+}
+
+/// Returns the address of `mailbox`, which tells it apart from every other
+/// mailbox while a run in the list holds it alive.
+fn mailbox_address<C>(mailbox: &Mailbox<C>) -> usize {
+  core::ptr::from_ref(mailbox) as usize
+}
+
+struct ManualQueue<C> {
+  tasks: VecDeque<ManualTask<C>>,
+  user_busy: bool,
+  /// How many runs of each mailbox the list holds, by the mailbox's
+  /// address, so that a closing mailbox without a waiting run is told so
+  /// without walking the list.
+  queued_runs: BTreeMap<usize, usize>,
+}
+
+impl<C: MailboxCell> ManualQueue<C> {
+  fn new() -> Self {
+    Self { tasks: VecDeque::new(), user_busy: false, queued_runs: BTreeMap::new() }
+  }
+
+  /// Puts `task` at the front of the list when `first` holds, at the back
+  /// otherwise.
+  fn push(&mut self, task: ManualTask<C>, first: bool) {
+    self.count_in(&task);
+    if first {
+      self.tasks.push_front(task);
+    } else {
+      self.tasks.push_back(task);
+    }
+  }
+
+  /// Takes the task at `index` out of the list.
+  fn remove(&mut self, index: usize) -> Option<ManualTask<C>> {
+    let task = self.tasks.remove(index)?;
+    if let ManualTask::Run(run) = &task {
+      let address = run.mailbox_address();
+      if let Some(count) = self.queued_runs.get_mut(&address) {
+        *count -= 1;
+        if *count == 0 {
+          self.queued_runs.remove(&address);
+        }
+      }
+    }
+    Some(task)
+  }
+
+  fn count_in(&mut self, task: &ManualTask<C>) {
+    if let ManualTask::Run(run) = task {
+      *self.queued_runs.entry(run.mailbox_address()).or_insert(0) += 1;
+    }
+  }
+
+  fn insert_user_task(&mut self, task: ManualTask<C>, guardian: Option<(u64, u32)>) {
+    let index = self.tasks.iter().rposition(|waiting| waiting.is_user_turn(guardian)).map_or(0, |i| i + 1);
+    self.count_in(&task);
+    self.tasks.insert(index, task);
+  }
+
+  fn runnable_index(&self, guardian: Option<(u64, u32)>) -> Option<usize> {
+    let first = self.tasks.front()?;
+    if !first.is_user_turn(guardian) || (!self.user_busy && first.is_ready()) {
+      Some(0)
+    } else {
+      self.tasks.iter().position(|task| !task.is_user_turn(guardian))
+    }
+  }
+}
+
+pub(crate) type ReadyTask<C> = (ManualTask<C>, Option<UserTurn<C>>);
+
+/// Keeps a nested drive from taking a second /user turn while this one runs.
+pub(crate) struct UserTurn<C: MailboxCell>(Option<Arc<ManualExecutor<C>>>);
+
+impl<C: MailboxCell> UserTurn<C> {
+  pub(crate) fn finish(mut self) -> bool {
+    self.0.take().is_some_and(|manual| manual.finish_user_turn())
+  }
+}
+
+impl<C: MailboxCell> Drop for UserTurn<C> {
+  fn drop(&mut self) {
+    if let Some(manual) = self.0.take() {
+      manual.finish_user_turn();
+    }
   }
 }
