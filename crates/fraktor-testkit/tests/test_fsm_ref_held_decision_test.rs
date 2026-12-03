@@ -600,3 +600,45 @@ fn set_state_with_stop_reason_while_held_stops_the_machine_and_the_parent_still_
   assert!(error.contains("underlying actor is terminated"), "{error}");
   world.spec.terminate();
 }
+
+// A sentinel sent while the decision is held stays queued in the suspended
+// mailbox. `TestFsmRef::send_sentinel` promises that once
+// `processed_sequence` reaches its number, the machine has processed it and
+// everything sent before it, so a call made meanwhile must not move
+// `processed_sequence` past it before the mailbox runs. The mailbox runs only
+// after the parent's decision, so the number may read as reached only once
+// the decider has been called.
+
+fn check_queued_sentinel_order(control: Control) {
+  let mut world = HeldDecision::new(Directive::Resume, FailIn::StateFunction);
+  let queued = world.fsm.send_sentinel();
+  let applied =
+    panic::catch_unwind(AssertUnwindSafe(|| control.apply(&world.fsm))).map_err(|error| panic_message(&error));
+  let acknowledged = world.fsm.processed_sequence() >= queued;
+  let decisions = world.decisions();
+  assert_eq!(applied, Ok(()), "fixed input: the call itself succeeds");
+  assert!(
+    !acknowledged || decisions == 1,
+    "the queued sentinel reads as processed (processed {} >= {queued}) while its mailbox has not run (decisions \
+     {decisions})",
+    world.fsm.processed_sequence()
+  );
+  world.spec.system_mut().run_until_idle();
+  assert!(world.fsm.processed_sequence() >= queued, "the resumed mailbox processes the queued sentinel");
+  world.spec.terminate();
+}
+
+#[test]
+fn set_state_while_held_does_not_acknowledge_a_queued_sentinel() {
+  check_queued_sentinel_order(Control::SetState);
+}
+
+#[test]
+fn start_single_timer_while_held_does_not_acknowledge_a_queued_sentinel() {
+  check_queued_sentinel_order(Control::StartSingleTimer);
+}
+
+#[test]
+fn cancel_timer_while_held_does_not_acknowledge_a_queued_sentinel() {
+  check_queued_sentinel_order(Control::CancelTimer);
+}
