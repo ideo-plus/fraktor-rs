@@ -41,8 +41,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+  Actor, ActorContext, ActorCreationError, DeadLetter, Kill, NotInfluenceReceiveTimeout, PoisonPill, Props,
+  ReceiveTimeout, ReceiveTimeoutSetting,
 };
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -848,10 +850,11 @@ fn p6_a_direct_receive_that_stops_the_actor_ends_it() {
 }
 
 // ---------------------------------------------------------------------------
-// I3 covers the ActorControl probe that Rust's receive_timeout() sends even
-// after startup. Pekko v2.0.0 returns the initialized actor directly, and
-// reading context.receiveTimeout leaves its deadline in place (TestActorRef.scala:124-131,
-// dungeon/ReceiveTimeout.scala:36-37). Only the null branch sends InternalGetActor.
+// I3 distinguishes ordinary reads from probes that participate in timeout
+// classification. Pekko reads an initialized actor directly and only sends
+// InternalGetActor when the actor is not initialized (TestActorRef.scala:124-131).
+
+const TEN_SECONDS: ReceiveTimeoutSetting = ReceiveTimeoutSetting::Finite(Duration::from_secs(10));
 
 #[derive(Default)]
 struct SecondsClock(AtomicU64);
@@ -862,39 +865,188 @@ impl Clock for SecondsClock {
   }
 }
 
-struct TimeoutCounter(Arc<AtomicUsize>);
+struct AdvanceClock;
+
+impl NotInfluenceReceiveTimeout for AdvanceClock {}
+
+struct TimeoutCounter {
+  clock: Arc<SecondsClock>,
+  starts: Arc<AtomicUsize>,
+  deliveries: Arc<AtomicUsize>,
+  initial: ReceiveTimeoutSetting,
+}
 
 impl Actor for TimeoutCounter {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.starts.fetch_add(1, Ordering::Relaxed);
+    context.set_receive_timeout(self.initial);
+  }
+
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(setting) = message.downcast_ref::<ReceiveTimeoutSetting>() {
       context.set_receive_timeout(*setting);
+    } else if message.is::<AdvanceClock>() {
+      self.clock.0.store(5, Ordering::Relaxed);
     } else if message.is::<ReceiveTimeout>() {
-      self.0.fetch_add(1, Ordering::Relaxed);
+      self.deliveries.fetch_add(1, Ordering::Relaxed);
+      context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
     }
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new(73u32))
+  }
+}
+
+struct ReadDeadlines {
+  spec: FraktorSpec,
+  clock: Arc<SecondsClock>,
+  starts: Arc<AtomicUsize>,
+  deliveries: Arc<AtomicUsize>,
+}
+
+impl ReadDeadlines {
+  fn new() -> Self {
+    let spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let clock = Arc::new(SecondsClock::default());
+    spec.system().set_clock(clock.clone());
+    Self { spec, clock, starts: Arc::default(), deliveries: Arc::default() }
+  }
+
+  fn props(&self, initial: ReceiveTimeoutSetting) -> Props {
+    let (clock, starts, deliveries) = (self.clock.clone(), self.starts.clone(), self.deliveries.clone());
+    Props::new(move || TimeoutCounter {
+      clock: clock.clone(),
+      starts: starts.clone(),
+      deliveries: deliveries.clone(),
+      initial,
+    })
+  }
+
+  fn started(&mut self, initial: ReceiveTimeoutSetting) -> TestActorRef {
+    let props = self.props(initial);
+    TestActorRef::from_props(self.spec.system_mut(), props)
+  }
+
+  fn advance_to(&self, second: u64) {
+    self.clock.0.store(second, Ordering::Relaxed);
+  }
+
+  fn assert_deliveries(&mut self, expected: [usize; 4]) {
+    let observed = [9, 10, 14, 15].map(|second| {
+      self.advance_to(second);
+      self.spec.system_mut().run_until_idle();
+      self.deliveries.load(Ordering::Relaxed)
+    });
+    assert_eq!(observed, expected, "cumulative ReceiveTimeout deliveries at [9, 10, 14, 15] seconds");
+    self.advance_to(25);
+    self.spec.system_mut().run_until_idle();
+    assert_eq!(self.deliveries.load(Ordering::Relaxed), 1, "the first timeout was delivered exactly once");
+    self.spec.terminate();
+  }
+
+  fn queue_start_and_clock_advance(&self) -> TestActorRef {
+    self.spec.system().register_not_influence_receive_timeout::<AdvanceClock>();
+    let reference = TestActorRef::from_props(self.spec.system().downgrade(), self.props(TEN_SECONDS));
+    reference.tell(AdvanceClock, self.spec.system().dead_letters());
+    assert_eq!(self.starts.load(Ordering::Relaxed), 0);
+    assert_eq!(self.clock.monotonic(), Duration::ZERO);
+    reference
   }
 }
 
 #[test]
-fn i3_rust_receive_timeout_probe_rearms_the_deadline() {
-  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let clock = Arc::new(SecondsClock::default());
-  spec.system().set_clock(clock.clone());
-  let deliveries = Arc::new(AtomicUsize::new(0));
-  let counter = deliveries.clone();
-  let reference = TestActorRef::new(spec.system_mut(), move || TimeoutCounter(counter.clone()));
-  assert_eq!(reference.receive_timeout(), ReceiveTimeoutSetting::Undefined, "a fresh actor has no receive timeout");
+fn i3_started_receive_timeout_read_keeps_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started(TEN_SECONDS);
+  world.advance_to(5);
+  assert_eq!(reference.receive_timeout(), TEN_SECONDS);
+  world.assert_deliveries([0, 1, 1, 1]);
+}
 
-  let setting = ReceiveTimeoutSetting::Finite(Duration::from_secs(10));
-  reference.tell(setting, spec.system().dead_letters());
-  spec.system_mut().run_until_idle();
-  clock.0.store(5, Ordering::Relaxed);
+#[test]
+fn i3_started_underlying_snapshot_read_keeps_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started(TEN_SECONDS);
+  world.advance_to(5);
+  assert_eq!(reference.underlying_snapshot::<u32>(), 73);
+  world.assert_deliveries([0, 1, 1, 1]);
+}
+
+#[test]
+fn i3_explicit_probe_rearms_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let handle = ActorHandle::new();
+  let target = world
+    .spec
+    .system()
+    .downgrade()
+    .try_spawn_test_actor(
+      None,
+      world.props(ReceiveTimeoutSetting::Undefined).with_dispatcher(CALLING_THREAD_DISPATCHER_ID),
+      None,
+      handle.clone(),
+    )
+    .unwrap();
+  world.spec.system_mut().run_until_idle();
+  assert!(handle.has_started());
+
+  let first = handle.send_probe(&target);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(handle.processed_sequence(), first);
+  assert_eq!(handle.receive_timeout(), ReceiveTimeoutSetting::Undefined);
+
+  target.tell(TEN_SECONDS, world.spec.system().dead_letters());
+  world.spec.system_mut().run_until_idle();
+  world.advance_to(5);
+  let second = handle.send_probe(&target);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(second, first + 1);
+  assert_eq!(handle.processed_sequence(), second);
+  assert_eq!(handle.receive_timeout(), TEN_SECONDS);
+  assert_eq!(handle.read_snapshot::<u32>(), Some(73));
+  world.assert_deliveries([0, 0, 0, 1]);
+}
+
+#[test]
+fn i3_clock_advance_without_read_keeps_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let _reference = world.queue_start_and_clock_advance();
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
+  world.assert_deliveries([0, 1, 1, 1]);
+}
+
+#[test]
+fn i3_unstarted_receive_timeout_read_rearms_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.queue_start_and_clock_advance();
+  assert_eq!(reference.receive_timeout(), TEN_SECONDS);
+  assert_eq!(world.starts.load(Ordering::Relaxed), 1);
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
+  world.assert_deliveries([0, 0, 0, 1]);
+}
+
+#[test]
+fn i3_unstarted_underlying_snapshot_read_rearms_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.queue_start_and_clock_advance();
+  assert_eq!(reference.underlying_snapshot::<u32>(), 73);
+  assert_eq!(world.starts.load(Ordering::Relaxed), 1);
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
+  world.assert_deliveries([0, 0, 0, 1]);
+}
+
+#[test]
+fn i3_started_read_preserves_one_already_queued_timeout() {
+  let mut world = ReadDeadlines::new();
+  let reference = world.started(ReceiveTimeoutSetting::Undefined);
+  let setting = ReceiveTimeoutSetting::Finite(Duration::ZERO);
+  // The earlier command queues the immediate notification behind the getter's probe.
+  reference.tell(setting, world.spec.system().dead_letters());
   assert_eq!(reference.receive_timeout(), setting);
-
-  // Observe deliveries without reading the actor again: each read sends another probe.
-  for (second, expected) in [(10, 0), (14, 0), (15, 1)] {
-    clock.0.store(second, Ordering::Relaxed);
-    spec.system_mut().run_until_idle();
-    assert_eq!(deliveries.load(Ordering::Relaxed), expected, "timeouts delivered by second {second}");
-  }
-  spec.terminate();
+  assert_eq!(world.deliveries.load(Ordering::Relaxed), 0);
+  world.spec.system_mut().run_until_idle();
+  assert_eq!(world.deliveries.load(Ordering::Relaxed), 1);
+  world.spec.terminate();
 }

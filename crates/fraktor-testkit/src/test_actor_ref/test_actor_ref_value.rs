@@ -501,7 +501,7 @@ impl TestActorRef {
     if self.actor_gone() {
       panic!("underlying actor is terminated");
     }
-    let sequence = self.handle.send_probe(&self.actor_ref);
+    let sequence = self.handle.send_read_probe(&self.actor_ref);
     if self.actor_gone() {
       panic!("underlying actor is terminated");
     }

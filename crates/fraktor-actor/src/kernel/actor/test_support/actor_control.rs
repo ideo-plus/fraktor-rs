@@ -16,7 +16,7 @@
 
 //! The probe a test sends to read the actor it wraps.
 
-/// The numbered probe a read of the underlying actor sends.
+/// A numbered probe of the underlying actor.
 ///
 /// Mirrors `InternalGetActor`, which `TestActorRef.underlyingActor` asks
 /// the actor when the instance is not already visible: the probe travels
@@ -27,4 +27,7 @@
 pub(crate) struct ActorControl {
   /// The number the handle assigned to this probe.
   pub(crate) sequence: u64,
+  /// Whether processing the probe cancels and rearms the receive
+  /// timeout, as a received message does.
+  pub(crate) check_receive_timeout: bool,
 }

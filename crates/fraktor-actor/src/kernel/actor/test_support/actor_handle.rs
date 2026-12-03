@@ -102,14 +102,31 @@ impl ActorHandle {
   /// Sends the next probe to `target` and returns its number. The probe
   /// names the dead letters handle as its sender, as the port's
   /// convention for a message with no real sender; the probe's
-  /// processing does not read the sender.
+  /// processing does not read the sender. The probe rearms the receive
+  /// timeout as any received message does.
   pub fn send_probe(&self, target: &ActorRef) -> u64 {
-    let (sequence, sender) = {
+    self.enqueue_probe(target, false)
+  }
+
+  /// Sends the probe a `TestActorRef` getter uses and returns its number.
+  /// Once the actor has started, the probe leaves the receive timeout
+  /// deadline in place, as Pekko reads an initialized actor directly;
+  /// before that it rearms the deadline as `InternalGetActor` does.
+  #[doc(hidden)]
+  pub fn send_read_probe(&self, target: &ActorRef) -> u64 {
+    self.enqueue_probe(target, true)
+  }
+
+  fn enqueue_probe(&self, target: &ActorRef, is_read: bool) -> u64 {
+    let (control, sender) = {
       let mut shared = self.shared.lock();
       shared.next_sequence += 1;
-      (shared.next_sequence, shared.dead_letters.clone().unwrap_or_else(|| target.clone()))
+      let control =
+        ActorControl { sequence: shared.next_sequence, check_receive_timeout: !is_read || !shared.has_started };
+      (control, shared.dead_letters.clone().unwrap_or_else(|| target.clone()))
     };
-    target.tell(ActorControl { sequence }, sender);
+    let sequence = control.sequence;
+    target.tell(control, sender);
     sequence
   }
 
