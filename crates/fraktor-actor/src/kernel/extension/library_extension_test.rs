@@ -25,18 +25,16 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{LibraryExtension, EXPECTED_FROM_FRAKTOR, FRAKTOR_MARK, LIBRARY_EXTENSIONS, LIBRARY_MARK, SENTINEL};
+use super::{
+  LibraryExtension, RegisterFn, EXPECTED_FROM_FRAKTOR, FRAKTOR_MARK, LIBRARY_EXTENSIONS, LIBRARY_MARK, SENTINEL,
+};
 use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::extension::ExtensionError;
 
-/// The steps [`counts_a_step`] has run. Only one test runs that step.
+/// The steps the counting step of `entries_that_pass_the_check_all_run`
+/// has run. Only that test runs it.
 static STEPS_RUN: AtomicUsize = AtomicUsize::new(0);
-
-fn counts_a_step(_system: &mut ActorSystem) -> Result<(), ExtensionError> {
-  STEPS_RUN.fetch_add(1, Ordering::SeqCst);
-  Ok(())
-}
 
 fn must_not_run(_system: &mut ActorSystem) -> Result<(), ExtensionError> {
   panic!("a registration step ran after the check failed");
@@ -95,6 +93,12 @@ fn a_missing_registration_of_fraktor_is_refused() {
 
 #[test]
 fn entries_that_pass_the_check_all_run() {
+  // A registration step has the fallible signature, and this one never
+  // fails: a non-capturing closure gives it that signature.
+  let counts_a_step: RegisterFn = |_system| {
+    STEPS_RUN.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+  };
   let entries = [
     LibraryExtension { mark: FRAKTOR_MARK, register: counts_a_step },
     LibraryExtension { mark: LIBRARY_MARK, register: counts_a_step },
