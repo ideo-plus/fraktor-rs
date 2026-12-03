@@ -394,7 +394,8 @@ impl Driver for PermitDriver {
 fn execution_permit_mbt() {
   let driver = PermitDriver::default();
   let outcomes = Arc::clone(&driver.outcomes);
-  run_mbt("execution_permit_mbt", SPEC, None, SEED, SAMPLES, STEPS, driver);
+  let mutant = Mutant::new("refuses-reentry", REFUSES_REENTRY);
+  run_mbt("execution_permit_mbt", mutant.spec().to_str().unwrap(), None, SEED, SAMPLES, STEPS, driver);
   if std::env::var("QUINT_SEED").is_err() {
     let outcomes = outcomes.lock().expect("the outcome counts");
     for (outcome, name) in [(TAKEN, "TAKEN"), (REUSED, "REUSED"), (REFUSED, "REFUSED"), (RETURNED, "RETURNED")] {
