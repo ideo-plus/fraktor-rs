@@ -2276,3 +2276,196 @@ fn transition_to_nonexistent_state_is_captured_by_event_filter_error() {
   });
   spec.terminate();
 }
+
+// Explicit `stop(Failure(...))`: Pekko's `terminate` calls `logTermination`
+// (`FSM.scala:933-956`), which publishes `log.error(msg.toString)` for a
+// non-`Throwable` cause and nothing for `Normal` or `Shutdown`.
+
+type ErrorRecord = (String, String, Option<String>);
+
+fn subscribe_error_records(world: &mut World) -> Arc<Mutex<Vec<ErrorRecord>>> {
+  let recorded: Arc<Mutex<Vec<ErrorRecord>>> = Arc::new(Mutex::new(Vec::new()));
+  let recorded_sink = Arc::clone(&recorded);
+  let listener = world.system.function_ref("error-records", move |_: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      recorded_sink.lock().unwrap().push((
+        error.log_source().to_string(),
+        error.message().to_string(),
+        error.cause_name().map(ToString::to_string),
+      ));
+    }
+  });
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error");
+  recorded
+}
+
+struct DisplayedCause;
+
+impl core::fmt::Display for DisplayedCause {
+  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    formatter.write_str("displayed cause")
+  }
+}
+
+#[test]
+fn explicit_failure_stop_publishes_one_error_without_cause() {
+  type FailureCase = (&'static str, fn() -> FsmStopReason);
+  let cases: [FailureCase; 4] = [
+    ("boom", || FsmStopReason::failure("boom")),
+    ("owned text", || FsmStopReason::failure(String::from("owned text"))),
+    ("42", || FsmStopReason::failure(42u32)),
+    ("displayed cause", || FsmStopReason::Failure(Message::with_display(DisplayedCause))),
+  ];
+
+  for (expected_message, build_reason) in cases {
+    let mut world = World::new();
+    let recorded = subscribe_error_records(&mut world);
+    let fsm = TestFsmRef::new(&mut world.system, move || {
+      let mut fsm: Fsm<u8, ()> = Fsm::new();
+      fsm.start_with(1, ());
+      fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+        if event.downcast_ref::<&'static str>() == Some(&"fail") {
+          return Some(FsmState::stop_with_reason(build_reason()));
+        }
+        None
+      });
+      fsm.initialize();
+      fsm
+    });
+    world.system.run_until_idle();
+
+    let dead_letters = world.system.dead_letters();
+    fsm.tell("fail", dead_letters);
+    world.system.run_until_idle();
+
+    assert!(world.system.is_actor_terminated(&fsm.actor_ref()), "case {expected_message} did not stop");
+    let expected_source = fsm.actor_ref().path().to_string();
+    assert_eq!(
+      *recorded.lock().unwrap(),
+      vec![(expected_source, expected_message.to_string(), None)],
+      "case {expected_message}: one Error without a cause, and post_stop's Shutdown must not add another"
+    );
+  }
+}
+
+#[test]
+fn set_state_with_failure_stop_reason_publishes_one_error() {
+  let mut world = World::new();
+  let recorded = subscribe_error_records(&mut world);
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, ()> = Fsm::new();
+    fsm.start_with(1, ());
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &()| None);
+    fsm.initialize();
+    fsm
+  });
+  world.system.run_until_idle();
+
+  fsm.set_state_with_stop_reason(None, None, None, Some(FsmStopReason::failure("boom")));
+  world.system.run_until_idle();
+
+  assert!(world.system.is_actor_terminated(&fsm.actor_ref()));
+  let expected_source = fsm.actor_ref().path().to_string();
+  assert_eq!(*recorded.lock().unwrap(), vec![(expected_source, "boom".to_string(), None)]);
+}
+
+#[test]
+fn explicit_normal_and_shutdown_stop_publish_no_error() {
+  type StopCase = (&'static str, fn() -> FsmStopReason);
+  let cases: [StopCase; 2] = [("normal", || FsmStopReason::Normal), ("shutdown", || FsmStopReason::Shutdown)];
+
+  for (label, build_reason) in cases {
+    let mut world = World::new();
+    let recorded = subscribe_error_records(&mut world);
+    let fsm = TestFsmRef::new(&mut world.system, move || {
+      let mut fsm: Fsm<u8, ()> = Fsm::new();
+      fsm.start_with(1, ());
+      fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+        if event.downcast_ref::<&'static str>() == Some(&"stop") {
+          return Some(FsmState::stop_with_reason(build_reason()));
+        }
+        None
+      });
+      fsm.initialize();
+      fsm
+    });
+    world.system.run_until_idle();
+
+    let dead_letters = world.system.dead_letters();
+    fsm.tell("stop", dead_letters);
+    world.system.run_until_idle();
+
+    assert!(world.system.is_actor_terminated(&fsm.actor_ref()), "case {label} did not stop");
+    assert!(recorded.lock().unwrap().is_empty(), "case {label} must not publish an Error");
+  }
+}
+
+#[test]
+fn explicit_failure_stop_after_missing_state_keeps_the_first_error_only() {
+  let mut world = World::new();
+  let recorded = subscribe_error_records(&mut world);
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, ()> = Fsm::new();
+    fsm.start_with(1, ());
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+      match event.downcast_ref::<&'static str>().copied() {
+        | Some("missing") => Some(FsmState::goto(2)),
+        | Some("fail") => Some(FsmState::stop_with_reason(FsmStopReason::failure("boom"))),
+        | _ => None,
+      }
+    });
+    fsm.initialize();
+    fsm
+  });
+  world.system.run_until_idle();
+
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("missing", dead_letters.clone());
+  fsm.tell("fail", dead_letters);
+  world.system.run_until_idle();
+
+  // The recorded missing-state reason keeps `terminate` from running again,
+  // so the explicit failure stops the actor without a second Error.
+  assert!(world.system.is_actor_terminated(&fsm.actor_ref()));
+  let expected_source = fsm.actor_ref().path().to_string();
+  assert_eq!(*recorded.lock().unwrap(), vec![(expected_source, "Next state 2 does not exist".to_string(), None)]);
+}
+
+#[test]
+fn explicit_failure_stop_after_recovery_publishes_its_own_error() {
+  let mut world = World::new();
+  let recorded = subscribe_error_records(&mut world);
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, ()> = Fsm::new();
+    fsm.start_with(1, ());
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+      match event.downcast_ref::<&'static str>().copied() {
+        | Some("missing") => Some(FsmState::goto(2)),
+        | Some("recover") => Some(FsmState::goto(1)),
+        | Some("fail") => Some(FsmState::stop_with_reason(FsmStopReason::failure("boom"))),
+        | _ => None,
+      }
+    });
+    fsm.initialize();
+    fsm
+  });
+  world.system.run_until_idle();
+
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("missing", dead_letters.clone());
+  fsm.tell("recover", dead_letters.clone());
+  fsm.tell("fail", dead_letters);
+  world.system.run_until_idle();
+
+  assert!(world.system.is_actor_terminated(&fsm.actor_ref()));
+  let expected_source = fsm.actor_ref().path().to_string();
+  assert_eq!(
+    *recorded.lock().unwrap(),
+    vec![
+      (expected_source.clone(), "Next state 2 does not exist".to_string(), None),
+      (expected_source, "boom".to_string(), None),
+    ]
+  );
+}
