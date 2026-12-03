@@ -226,6 +226,8 @@ dependencies = [
  "fraktor-actor",
  "hdrhistogram",
  "libc",
+ "serde",
+ "serde_json",
  "spin",
 ]
 
