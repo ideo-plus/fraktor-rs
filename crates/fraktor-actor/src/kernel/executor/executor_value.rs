@@ -4579,6 +4579,88 @@ impl SharedTables {
     outcome
   }
 
+  /// Reads `target`'s retained instance into its handle while the actor
+  /// waits for its parent's decision on a failure, as Pekko's
+  /// `underlyingActor` returns the failed instance without a turn of
+  /// the parent. Two more held instances are read the same way: an
+  /// actor below a failed ancestor that waits for a decision, which the
+  /// ancestor's failure suspends with the whole subtree, and a suspended
+  /// actor whose restart failed fatally, which keeps the fresh instance.
+  /// Answers `true` only when it wrote the handle, and `false`, reading
+  /// nothing, when neither the actor nor an ancestor awaits a decision,
+  /// the actor has no instance or no test handle, or a run has its cell
+  /// out; the caller then reads through a probe. The read sends no probe, fires no timer
+  /// and leaves the receive timeout deadline alone.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn read_failed_directly(&self, target: &ActorRef) -> bool {
+    let Some(mailbox) = self.mailbox_of(target) else {
+      return false;
+    };
+    let awaits_decision = |cell: &ActorCell| Self::awaits_failure_decision(cell, &mailbox);
+    let Some((own, parent)) = mailbox.with_cell(|cell| (awaits_decision(cell), cell.parent())) else {
+      return false;
+    };
+    // A failure suspends the whole subtree below the failed actor and keeps
+    // its instances until the decision. The ancestors' cells are read
+    // outside this actor's gate lock.
+    let parent_held = || self.ancestor_awaits_failure_decision(parent.clone());
+    if !own && !parent_held() {
+      return false;
+    }
+    // The gate is read again on the taken cell: a run may have handled
+    // the decision between the two locks.
+    let Some(cell) = mailbox.try_take_cell() else {
+      return false;
+    };
+    let held = awaits_decision(&cell) || (cell.is_created() && parent_held());
+    let Some(handle) = cell.handle().filter(|_| held) else {
+      drop(mailbox.release_cell(cell));
+      return false;
+    };
+    let fatal = FatalOnUnwind::new(self);
+    let snapshot = self.caught_probe_snapshot(&cell);
+    handle.note_read(snapshot, self.receive_timeout_setting(target.key()));
+    drop(mailbox.release_cell(cell));
+    fatal.disarm();
+    true
+  }
+
+  /// Returns whether `cell`, whose mailbox is `mailbox`, has failed and
+  /// holds its instance for its parent's decision. A failure records its
+  /// perpetrator, except on a cell marked failed fatally: a restart whose
+  /// `post_restart` failed sets that mark, no later restart clears it, and
+  /// every later failure keeps it in place of a perpetrator, as Pekko's
+  /// `setFailed` keeps `FailedFatally` (dungeon/FaultHandling.scala:79-82,
+  /// 215-225). On such a cell only the suspended mailbox tells the failure.
+  #[cfg(feature = "test-support")]
+  fn awaits_failure_decision(cell: &ActorCell, mailbox: &Mailbox<ActorCell>) -> bool {
+    cell.is_created() && (cell.perpetrator().is_some() || (cell.is_failed_fatally() && mailbox.is_suspended()))
+  }
+
+  /// Returns whether the nearest ancestor from `parent` upwards that has
+  /// recorded a failure waits for its own parent's decision with its
+  /// instance in place, not for children it stops. An ancestor whose
+  /// cell a run has out ends the search with `false`.
+  #[cfg(feature = "test-support")]
+  fn ancestor_awaits_failure_decision(&self, parent: Option<ActorRef>) -> bool {
+    let mut next = parent;
+    while let Some(actor) = next {
+      let Some(mailbox) = self.mailbox_of(&actor) else {
+        return false;
+      };
+      let Some((failed, parent)) =
+        mailbox.with_cell(|cell| (Self::awaits_failure_decision(cell, &mailbox), cell.parent()))
+      else {
+        return false;
+      };
+      if failed {
+        return !self.is_waiting(&actor);
+      }
+      next = parent;
+    }
+    false
+  }
+
   /// Runs one synchronous `set_state` request on `target` and settles
   /// its result in this borrow.
   #[cfg(feature = "test-support")]
@@ -6462,6 +6544,23 @@ impl SharedTables {
     Some((unwrapped, sender))
   }
 
+  /// Takes the snapshot `cell`'s instance publishes for a test's read,
+  /// under the catcher when one is set; a snapshot that panics reads as
+  /// none.
+  #[cfg(feature = "test-support")]
+  fn caught_probe_snapshot(&self, cell: &ActorCell) -> Option<Box<dyn core::any::Any + Send + Sync>> {
+    match self.inner.with(|s| s.catcher.clone()) {
+      | Some(catcher) => {
+        let mut taken = None;
+        match catcher.run(&mut || taken = cell.probe_snapshot()) {
+          | RunOutcome::Completed => taken,
+          | RunOutcome::Failed { .. } => None,
+        }
+      },
+      | None => cell.probe_snapshot(),
+    }
+  }
+
   #[cfg(feature = "test-support")]
   fn invoke_actor_control(&self, cell: &mut ActorCell, message: &Message, control: &ActorControl) -> Next {
     let key = cell.key();
@@ -6470,17 +6569,7 @@ impl SharedTables {
       (influences, self.receive_timeout_before(key, influences))
     });
     if let Some(handle) = cell.handle().cloned() {
-      let catcher = self.inner.with(|s| s.catcher.clone());
-      let snapshot = match catcher {
-        | Some(catcher) => {
-          let mut taken = None;
-          match catcher.run(&mut || taken = cell.probe_snapshot()) {
-            | RunOutcome::Completed => taken,
-            | RunOutcome::Failed { .. } => None,
-          }
-        },
-        | None => cell.probe_snapshot(),
-      };
+      let snapshot = self.caught_probe_snapshot(cell);
       let setting = self.receive_timeout_setting(key);
       handle.note_probe(control.sequence, snapshot, setting);
     }

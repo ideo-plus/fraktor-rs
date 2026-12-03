@@ -196,6 +196,15 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.receive_directly(target, message, sender))
   }
 
+  /// Reads `target`'s retained instance into its test handle while the
+  /// actor waits for its parent's decision on a failure, and returns
+  /// whether it did. A `false` means the read must go through a probe.
+  #[cfg(feature = "test-support")]
+  #[doc(hidden)]
+  pub fn read_failed_directly(&self, target: &ActorRef) -> bool {
+    Executor::lend(&self.upgrade(), |executor| executor.read_failed_directly(target))
+  }
+
   /// Runs one synchronous `set_state` request on `target` in a single
   /// borrow of the executor: the borrow checks that the machine has
   /// not stopped and that this call's own probe was acknowledged, runs
