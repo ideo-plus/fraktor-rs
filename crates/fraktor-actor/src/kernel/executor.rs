@@ -8,6 +8,7 @@ mod function_boundary;
 mod live_actors;
 mod noop_boundary;
 mod shard_boundary;
+mod user_guardian_sender_generation;
 mod user_guardian_watch_delivery;
 
 pub(crate) use actor_cell::{ActorCell, CellLocalState, DeathWatch, DeferredReply, WatchKey};

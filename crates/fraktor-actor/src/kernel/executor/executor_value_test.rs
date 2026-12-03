@@ -7928,7 +7928,7 @@ fn user_guardian_receive_keeps_a_newer_failure_sender_of_the_same_child() {
   executor.run_until_idle();
   assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), Some(child.clone()));
 
-  let started_with = executor.user_guardian_sender_record();
+  let started_with = executor.user_guardian_sender_generation();
   child.tell(Kill, executor.dead_letters());
   executor.run_until_idle();
   executor.complete_user_guardian_receive(started_with);
@@ -7938,7 +7938,7 @@ fn user_guardian_receive_keeps_a_newer_failure_sender_of_the_same_child() {
     "the same child failing again during the receive leaves a newer record"
   );
 
-  executor.complete_user_guardian_receive(executor.user_guardian_sender_record());
+  executor.complete_user_guardian_receive(executor.user_guardian_sender_generation());
   assert_eq!(executor.inner.with(|s| s.user_guardian_last_sender.clone()), None);
 }
 

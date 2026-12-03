@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
 use crate::kernel::actor::check_max_delay;
 #[cfg(feature = "test-support")]
@@ -921,13 +922,10 @@ struct ExecutorState {
   user_guardian_watch_serial: u64,
   user_guardian_watch_commands: VecDeque<(ActorRef, SystemMessage)>,
   draining_user_guardian_watch_commands: bool,
-  /// The sender of the failure `/user` last decided for, which the
-  /// guardian's child-terminated hooks report as their `sender()` (Pekko's
-  /// `currentMessage` sender) until `/user` completes an ordinary receive.
+  /// The sender of the last failure `/user` handled or incurred. Its
+  /// child-terminated hooks read it as Pekko reads `currentMessage`.
   user_guardian_last_sender: Option<ActorRef>,
-  /// Counts the failure senders `/user` has recorded, so that a receive
-  /// clears only the record it started with. It never goes back.
-  user_guardian_sender_record: u64,
+  user_guardian_sender_generation: UserGuardianSenderGeneration,
   user_guardian_told: bool,
   system_guardian_told: bool,
   root_guardian_told: bool,
@@ -973,6 +971,11 @@ enum TerminationOrder {
 }
 
 impl ExecutorState {
+  fn replace_user_guardian_failure_sender(&mut self, sender: &ActorRef) -> Option<ActorRef> {
+    self.user_guardian_sender_generation.advance();
+    self.user_guardian_last_sender.replace(sender.clone())
+  }
+
   fn entry(&self, target: &ActorRef) -> Option<&ActorEntry> {
     self.actors.get(&target.key())
   }
@@ -1237,7 +1240,7 @@ impl Executor {
       user_guardian_watch_commands: VecDeque::new(),
       draining_user_guardian_watch_commands: false,
       user_guardian_last_sender: None,
-      user_guardian_sender_record: 0,
+      user_guardian_sender_generation: UserGuardianSenderGeneration::initial(),
       user_guardian_told: false,
       system_guardian_told: false,
       root_guardian_told: false,
@@ -3085,7 +3088,13 @@ impl SharedTables {
   /// message for the system guardian is handed to its own phases: hooks
   /// register while the user guardian runs, and the guardian waits for
   /// them while terminating.
-  fn handle_guardian_message(&self, guardian: &ActorRef, message: Message, sender: ActorRef) -> GuardianReceipt {
+  fn handle_guardian_message(
+    &self,
+    guardian: &ActorRef,
+    message: Message,
+    sender: ActorRef,
+    started_with: Option<UserGuardianSenderGeneration>,
+  ) -> GuardianReceipt {
     if let Some(delivery) =
       message.downcast_ref::<UserGuardianWatchDelivery>().filter(|_| self.is_user_guardian(guardian))
     {
@@ -3099,6 +3108,7 @@ impl SharedTables {
       return GuardianReceipt::Discarded;
     }
     if message.is::<Kill>() {
+      self.record_user_guardian_receive_failure(started_with, &sender);
       self.guardian_failed(guardian, ACTOR_KILLED_CAUSE, ACTOR_KILLED_MESSAGE, None);
       return GuardianReceipt::Discarded;
     }
@@ -3124,6 +3134,7 @@ impl SharedTables {
         },
       };
       if let RunOutcome::Failed { message, cause_type, payload } = outcome {
+        self.record_user_guardian_receive_failure(started_with, &sender);
         self.guardian_failed(guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
         return GuardianReceipt::Discarded;
       }
@@ -3136,16 +3147,35 @@ impl SharedTables {
   }
 
   /// Reads which failure sender `/user` holds as it starts a receive.
-  fn user_guardian_sender_record(&self) -> u64 {
-    self.inner.with(|s| s.user_guardian_sender_record)
+  fn user_guardian_sender_generation(&self) -> UserGuardianSenderGeneration {
+    self.inner.with(|s| s.user_guardian_sender_generation)
+  }
+
+  /// Keeps the failed receive's sender unless the receive recorded a newer failure.
+  fn record_user_guardian_receive_failure(
+    &self,
+    started_with: Option<UserGuardianSenderGeneration>,
+    sender: &ActorRef,
+  ) {
+    let Some(started_with) = started_with else {
+      return;
+    };
+    let previous_sender = self.inner.with(|s| {
+      if s.user_guardian_sender_generation.matches(started_with) {
+        s.replace_user_guardian_failure_sender(sender)
+      } else {
+        None
+      }
+    });
+    drop(previous_sender);
   }
 
   /// Ends the failure sender `/user` held when a receive started, as Pekko
   /// clears `currentMessage` once an ordinary receive returns. A failure
   /// recorded during the receive, even for the same child, is kept.
-  fn complete_user_guardian_receive(&self, record: u64) {
+  fn complete_user_guardian_receive(&self, started_with: UserGuardianSenderGeneration) {
     let finished = self.inner.with(|s| {
-      let unchanged = s.user_guardian_sender_record == record;
+      let unchanged = s.user_guardian_sender_generation.matches(started_with);
       s.user_guardian_last_sender.take_if(|_| unchanged)
     });
     drop(finished);
@@ -6520,13 +6550,13 @@ impl SharedTables {
       return true;
     }
     if recipient == self.root_guardian || recipient == self.user_guardian || recipient == self.system_guardian {
-      let record = self.is_user_guardian(&recipient).then(|| self.user_guardian_sender_record());
-      let receipt = self.handle_guardian_message(&recipient, message.clone(), sender.clone());
+      let started_with = self.is_user_guardian(&recipient).then(|| self.user_guardian_sender_generation());
+      let receipt = self.handle_guardian_message(&recipient, message.clone(), sender.clone(), started_with);
       if receipt == GuardianReceipt::Unhandled {
         self.publish_unhandled(message, sender, recipient);
       }
-      if let Some(record) = record.filter(|_| receipt != GuardianReceipt::Discarded) {
-        self.complete_user_guardian_receive(record);
+      if let Some(started_with) = started_with.filter(|_| receipt != GuardianReceipt::Discarded) {
+        self.complete_user_guardian_receive(started_with);
       }
       return true;
     }
@@ -6665,10 +6695,7 @@ impl SharedTables {
       // `currentMessage` holds the failing child's envelope. Child
       // termination hooks read that sender until `/user` completes an
       // ordinary receive.
-      let previous_sender = self.inner.with(|s| {
-        s.user_guardian_sender_record += 1;
-        s.user_guardian_last_sender.replace(failure.child.clone())
-      });
+      let previous_sender = self.inner.with(|s| s.replace_user_guardian_failure_sender(&failure.child));
       drop(previous_sender);
     }
     let inputs = match &parent {
