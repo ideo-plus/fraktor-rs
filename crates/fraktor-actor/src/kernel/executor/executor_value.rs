@@ -7232,6 +7232,7 @@ impl SharedTables {
   /// Handles `Resume` in the run of `cell` (Pekko's `faultResume`).
   fn fault_resume(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: Option<RestartCause>) {
     if !cell.is_created() {
+      self.publish_create_conversion(cell, "Resume", cause.as_ref());
       self.fault_create(cell, mailbox);
       return;
     }
@@ -7272,6 +7273,7 @@ impl SharedTables {
   fn fault_recreate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, cause: RestartCause) {
     debug_assert!(mailbox.is_suspended(), "a Recreate answers a suspend");
     if !cell.is_created() {
+      self.publish_create_conversion(cell, "Recreate", Some(&cause));
       self.fault_create(cell, mailbox);
       return;
     }
@@ -7554,6 +7556,33 @@ impl SharedTables {
     });
     let actor_path = restart.map_or_else(|| failure.child.path(), |(path, _)| path.clone());
     alloc::format!("{actor_path}: exception in postRestart(class {original_type})")
+  }
+
+  /// Publishes the `Error` event Pekko emits before `faultCreate` when
+  /// `Recreate` or `Resume` reaches a cell without an instance
+  /// (`dungeon/FaultHandling.scala:94-95`, `:138-139`).
+  ///
+  /// The text after `after` is the cause as `Throwable.toString` prints it:
+  /// an initialization failure carries the message its
+  /// `ActorInitializationException` was built with.
+  fn publish_create_conversion(&self, cell: &ActorCell, action: &str, cause: Option<&RestartCause>) {
+    let message = match cause {
+      | None => alloc::format!("changing {action} into Create after null"),
+      | Some(cause) if cause.cause_name == ACTOR_INITIALIZATION_CAUSE => {
+        let cell_path = cell.self_ref().path();
+        let origin = cause.initialization_path.as_deref().unwrap_or(&cell_path);
+        let cause_message = Self::initialization_cause_message(origin, cause.message.as_str());
+        alloc::format!("changing {action} into Create after {}: {cause_message}", cause.cause_name)
+      },
+      | Some(cause) if cause.message.as_str().is_empty() => {
+        alloc::format!("changing {action} into Create after {}", cause.cause_name)
+      },
+      | Some(cause) => {
+        alloc::format!("changing {action} into Create after {}: {}", cause.cause_name, cause.message.as_str())
+      },
+    };
+    let event = Error::new(cell.self_ref().path().to_string(), ACTOR_LOG_CLASS, &message);
+    self.publish_failure_event(event);
   }
 
   /// Publishes one failure `event` to the system's event stream and to an

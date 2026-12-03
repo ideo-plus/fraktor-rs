@@ -172,12 +172,8 @@ struct RecoveryEventSink(Arc<Mutex<RecoveryObservations>>);
 
 impl EventSink for RecoveryEventSink {
   fn publish(&self, event: &dyn crate::kernel::actor::Logging::LogEvent) {
-    self
-      .0
-      .lock()
-      .unwrap()
-      .events
-      .push((event.cause_name().expect("failure has a cause").to_string(), event.log_source().to_string()));
+    let cause = event.cause_name().unwrap_or(crate::kernel::actor::Logging::Error::NO_CAUSE_NAME);
+    self.0.lock().unwrap().events.push((cause.to_string(), event.log_source().to_string()));
   }
 
   fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
@@ -934,7 +930,20 @@ fn run_recovery(
       .count(),
     decider_failures
   );
-  assert_eq!(observed.events.len(), published_initialization_failures + decider_failures);
+  // A `Recreate` or `Resume` that reaches the child without an instance
+  // publishes `changing ... into Create` before each retried start.
+  let create_conversions = observed.attempts.saturating_sub(1);
+  assert_eq!(
+    observed
+      .events
+      .iter()
+      .filter(|(cause, source)| {
+        cause == crate::kernel::actor::Logging::Error::NO_CAUSE_NAME && source == &child.path().to_string()
+      })
+      .count(),
+    create_conversions
+  );
+  assert_eq!(observed.events.len(), published_initialization_failures + decider_failures + create_conversions);
   std::eprintln!("failures={failures} limit={max_retries} attempts={} restarts={} depth={depth} parent_stopped={parent_stopped} child_stopped={child_stopped} notices={}", observed.attempts, observed.restarts, observed.terminated.len());
   (observed.attempts, observed.restarts, depth, parent_stopped, child_stopped, child_notices)
 }
