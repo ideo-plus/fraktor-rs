@@ -5406,13 +5406,20 @@ impl SharedTables {
     }
   }
 
+  /// Returns whether this executor created the function reference `watcher`
+  /// and has since stopped it. A function reference from another executor is
+  /// never judged stopped here, since only its owner knows.
+  fn is_stopped_own_function(&self, s: &ExecutorState, watcher: &ActorRef) -> bool {
+    watcher.owner_executor() == Some(self.id) && !s.function_refs.contains(watcher)
+  }
+
   /// Registers the function reference `watcher` to receive the
   /// `Terminated` of `target` as a message.
   pub(crate) fn function_ref_watch(&self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
     let watcher = watcher.as_actor_ref();
     if target.is_detached() || self.is_live(target) || self.is_untold_guardian(target) {
       self.inner.with(|s| {
-        if s.function_refs.contains(&watcher)
+        if !self.is_stopped_own_function(s, &watcher)
           && !s
             .function_watching
             .iter()
@@ -5423,7 +5430,7 @@ impl SharedTables {
       });
     } else if !self.owns(target) {
       let inserted = self.inner.with(|s| {
-        if !s.function_refs.contains(&watcher)
+        if self.is_stopped_own_function(s, &watcher)
           || s
             .function_watching
             .iter()
@@ -5533,7 +5540,7 @@ impl SharedTables {
       }
     }
     let conflict = self.inner.with(|s| {
-      if watcher.owner_executor() == Some(self.id) && !s.function_refs.contains(watcher) {
+      if self.is_stopped_own_function(s, watcher) {
         return Some(false);
       }
       let existing = s

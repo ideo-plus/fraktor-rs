@@ -409,6 +409,32 @@ fn stopping_a_function_watcher_releases_its_cross_system_target_once() {
 }
 
 #[test]
+fn a_live_function_ref_from_another_system_watches_through_this_system() {
+  let owner = death_watch_executor();
+  let other = death_watch_executor();
+  let parent = owner.try_spawn_user(Props::empty(), None).unwrap();
+  let function = owner.add_function_ref(&parent, |_, _| {});
+  let commands = Arc::new(Mutex::new(Vec::new()));
+  let seen = commands.clone();
+  let third = death_watch_executor();
+  let remote = next_actor_ref(third.root.with_child("remote"), third.boundary.clone()).with_system_route(Arc::new(
+    move |message, _| {
+      if matches!(message, SystemMessage::Watch { .. }) {
+        seen.lock().unwrap().push("watch");
+      }
+    },
+  ));
+  let local = other.try_spawn_user(Props::empty(), None).unwrap();
+
+  other.function_ref_watch(&function, &local);
+  other.function_ref_watch(&function, &remote);
+
+  assert!(other.function_ref_is_watching(&function, &local), "a live target of this system is watched");
+  assert!(other.function_ref_is_watching(&function, &remote), "a target of a third system is watched");
+  assert_eq!(*commands.lock().unwrap(), ["watch"]);
+}
+
+#[test]
 fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
   let executor = death_watch_executor();
   let old = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
