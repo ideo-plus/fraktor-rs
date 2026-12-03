@@ -9,79 +9,103 @@
 // A call that returns or unwinds gives back only what it took: a reuse
 // gives back nothing, and the call that took the permit releases it.
 //
-// A thread's call stack is a list of frames. `Take(s)` is the frame that
-// took the permit of `s`, `Reuse(s)` a frame that runs inside it. The
-// record of the permits a thread holds is the thread local of
+// A thread's call stack is `depth` frames deep. Frame `i` of thread `t`
+// calls into system `frameSys(t, i)`, and `frameTake(t, i)` says whether
+// that call took the permit or reuses one taken further out. `takenAt` is
+// the record of the permits each thread holds, the thread local of
 // `held_permits.rs`, which the implementation reads to choose between
-// taking and reusing; here it is the set of `Take` frames on the stack.
+// taking and reusing: the frame that took the permit of a system, or
+// `NOT_HELD`. The invariants tie it to the owner of each permit and to the
+// frames on the stack. Two threads and two
+// systems are the least that show a refusal and a call through another
+// system, and three frames the least that show both inside one stack.
 module execution_permit {
-  type Tid = TA | TB
-  type Sys = S1 | S2
-  type Frame = Take(Sys) | Reuse(Sys)
-  type Outcome = Taken | Reused | Refused | Returned | NoOutcome
+  // Threads and systems are 1 and 2; 0 is "none" for the owner.
+  pure val threads = Set(1, 2)
+  pure val systems = Set(1, 2)
+  pure val slots = Set(0, 1, 2)
+  pure val maxDepth = 3
 
-  pure val threads: Set[Tid] = Set(TA, TB)
-  pure val systems: Set[Sys] = Set(S1, S2)
-  pure val maxDepth = 4
+  // The outcome of the last step, for the runs below.
+  pure val TAKEN = 1
+  pure val REUSED = 2
+  pure val REFUSED = 3
+  pure val RETURNED = 4
 
-  var stacks: Tid -> List[Frame]
-  var holder: Sys -> Set[Tid]
-  var last: Outcome
+  var depth: int -> int
+  var frameSys: (int, int) -> int
+  var frameTake: (int, int) -> bool
+  var takenAt: (int, int) -> int
+  var owner: int -> int
+  var last: int
 
-  pure def frameSystem(f: Frame): Sys = match f {
-    | Take(s) => s
-    | Reuse(s) => s
-  }
+  pure val NOT_HELD = maxDepth
 
-  pure def takes(stack: List[Frame], s: Sys): bool =
-    stack.indices().exists(i => stack[i] == Take(s))
-
-  pure def dropLast(stack: List[Frame]): List[Frame] = stack.slice(0, stack.length() - 1)
+  def held(t: int, s: int): bool = takenAt.get((t, s)) != NOT_HELD
 
   action init = all {
-    stacks' = threads.mapBy(_ => List()),
-    holder' = systems.mapBy(_ => Set()),
-    last' = NoOutcome,
+    depth' = threads.mapBy(_ => 0),
+    frameSys' = tuples(threads, slots).mapBy(_ => 1),
+    frameTake' = tuples(threads, slots).mapBy(_ => false),
+    takenAt' = tuples(threads, systems).mapBy(_ => NOT_HELD),
+    owner' = systems.mapBy(_ => 0),
+    last' = 0,
   }
 
-  // A call into `s` from thread `t` (`GatedExecutor::lend`).
-  action call(t: Tid, s: Sys): bool = all {
-    stacks.get(t).length() < maxDepth,
-    if (takes(stacks.get(t), s)) all {
-      stacks' = stacks.set(t, stacks.get(t).append(Reuse(s))),
-      holder' = holder,
-      last' = Reused,
-    } else if (holder.get(s) == Set()) all {
-      stacks' = stacks.set(t, stacks.get(t).append(Take(s))),
-      holder' = holder.set(s, Set(t)),
-      last' = Taken,
+  action push(t: int, s: int, take: bool): bool = all {
+    depth' = depth.set(t, depth.get(t) + 1),
+    frameSys' = frameSys.set((t, depth.get(t)), s),
+    frameTake' = frameTake.set((t, depth.get(t)), take),
+  }
+
+  // A call into `s` from thread `t` (`Executor::lend`).
+  action call(t: int, s: int): bool = all {
+    depth.get(t) < maxDepth,
+    if (held(t, s)) all {
+      push(t, s, false),
+      takenAt' = takenAt,
+      owner' = owner,
+      last' = REUSED,
+    } else if (owner.get(s) == 0) all {
+      push(t, s, true),
+      takenAt' = takenAt.set((t, s), depth.get(t)),
+      owner' = owner.set(s, t),
+      last' = TAKEN,
     } else all {
-      stacks' = stacks,
-      holder' = holder,
-      last' = Refused,
+      depth' = depth,
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = takenAt,
+      owner' = owner,
+      last' = REFUSED,
     },
   }
 
   // The innermost call of `t` returns or unwinds.
-  action leave(t: Tid): bool = all {
-    stacks.get(t).length() > 0,
-    val top = stacks.get(t)[stacks.get(t).length() - 1]
+  action leave(t: int): bool = all {
+    depth.get(t) > 0,
+    val top = depth.get(t) - 1
+    val took = frameTake.get((t, top))
+    val s = frameSys.get((t, top))
     all {
-      stacks' = stacks.set(t, dropLast(stacks.get(t))),
-      holder' = match top {
-        | Take(s) => holder.set(s, Set())
-        | Reuse(_) => holder
-      },
-      last' = Returned,
+      depth' = depth.set(t, top),
+      frameSys' = frameSys,
+      frameTake' = frameTake,
+      takenAt' = if (took) takenAt.set((t, s), NOT_HELD) else takenAt,
+      owner' = if (took) owner.set(s, 0) else owner,
+      last' = RETURNED,
     },
   }
 
   // A panic unwinds every call of `t`.
-  action unwindAll(t: Tid): bool = all {
-    stacks.get(t).length() > 0,
-    stacks' = stacks.set(t, List()),
-    holder' = holder.keys().mapBy(s => if (takes(stacks.get(t), s)) Set() else holder.get(s)),
-    last' = Returned,
+  action unwindAll(t: int): bool = all {
+    depth.get(t) > 0,
+    depth' = depth.set(t, 0),
+    frameSys' = frameSys,
+    frameTake' = frameTake,
+    takenAt' = tuples(threads, systems).mapBy(p => if (p._1 == t) NOT_HELD else takenAt.get(p)),
+    owner' = systems.mapBy(s => if (held(t, s)) 0 else owner.get(s)),
+    last' = RETURNED,
   }
 
   action step = {
@@ -91,29 +115,24 @@ module execution_permit {
   }
 
   // At most one thread drives a system.
-  val oneDriver = systems.forall(s => holder.get(s).size() <= 1)
+  val oneDriver = systems.forall(s => not(held(1, s) and held(2, s)))
 
-  // The holder is exactly the thread that has the `Take` frame of the
-  // system on its stack, and no stack has two.
-  val holderMatchesStacks = systems.forall(s => threads.forall(t =>
-    holder.get(s).contains(t) == takes(stacks.get(t), s)
-    and stacks.get(t).indices().filter(i => stacks.get(t)[i] == Take(s)).size() <= 1
-  ))
+  // The owner of a permit is the thread whose record holds it.
+  val ownerMatchesRecord = tuples(threads, systems).forall(p => (owner.get(p._2) == p._1) == held(p._1, p._2))
 
-  // A reuse runs only above the take of the same system on the same stack.
-  val reuseAboveTake = threads.forall(t => stacks.get(t).indices().forall(i =>
-    match stacks.get(t)[i] {
-      | Reuse(s) => stacks.get(t).indices().exists(j => j < i and stacks.get(t)[j] == Take(s))
-      | Take(_) => true
-    }
-  ))
+  // A held permit names a taking frame of its system on the stack.
+  val recordNamesATake = threads.forall(t => systems.forall(s => slots.forall(i =>
+    takenAt.get((t, s)) == i implies (i < depth.get(t) and frameTake.get((t, i)) and frameSys.get((t, i)) == s)
+  )))
 
-  // A thread with an empty stack holds nothing, after a return or an unwind.
-  val emptyStackHoldsNothing = threads.forall(t =>
-    stacks.get(t).length() == 0 implies systems.forall(s => not(holder.get(s).contains(t)))
-  )
+  // Every frame on the stack is the take the record names, or a reuse
+  // above it.
+  val framesMatchRecord = threads.forall(t => systems.forall(s => slots.forall(i =>
+    (i < depth.get(t) and frameSys.get((t, i)) == s)
+      implies (if (frameTake.get((t, i))) takenAt.get((t, s)) == i else takenAt.get((t, s)) < i)
+  )))
 
-  val invariant = oneDriver and holderMatchesStacks and reuseAboveTake and emptyStackHoldsNothing
+  val invariant = oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord
 
   // Each run below has a Rust counterpart in
   // crates/fraktor-actor/tests/system_reentry_test.rs that drives the real
@@ -122,27 +141,27 @@ module execution_permit {
   // Reentry from receive on the same thread is reused
   // (`run_one_from_receive_delivers_to_another_actor_before_the_receive_returns`).
   run sameThreadReentryIsReusedTest =
-    init.then(call(TA, S1)).expect(last == Taken)
-      .then(call(TA, S1)).expect(last == Reused)
-      .then(leave(TA)).expect(holder.get(S1) == Set(TA))
-      .then(leave(TA)).expect(holder.get(S1) == Set())
+    init.then(call(1, 1)).expect(last == TAKEN)
+      .then(call(1, 1)).expect(last == REUSED)
+      .then(leave(1)).expect(owner.get(1) == 1)
+      .then(leave(1)).expect(owner.get(1) == 0)
 
   // Another thread is refused while the first one drives the system
   // (`another_thread_is_refused_while_a_receive_drives_the_system`).
   run anotherThreadIsRefusedTest =
-    init.then(call(TA, S1))
-      .then(call(TB, S1)).expect(last == Refused and holder.get(S1) == Set(TA) and stacks.get(TB) == List())
+    init.then(call(1, 1))
+      .then(call(2, 1)).expect(last == REFUSED and owner.get(1) == 1 and depth.get(2) == 0)
 
   // A call through another system reaches the first system again
   // (`reentry_through_another_system_reaches_the_first_system_again`).
   run reentryThroughAnotherSystemTest =
-    init.then(call(TA, S1)).then(call(TA, S2)).expect(last == Taken)
-      .then(call(TA, S1)).expect(last == Reused and holder.get(S1) == Set(TA) and holder.get(S2) == Set(TA))
+    init.then(call(1, 1)).then(call(1, 2)).expect(last == TAKEN)
+      .then(call(1, 1)).expect(last == REUSED and owner.get(1) == 1 and owner.get(2) == 1)
 
   // An unwind gives every permit back, so another thread can take it
   // (`the_system_is_free_again_after_a_nested_call_unwinds`).
   run unwindReturnsThePermitTest =
-    init.then(call(TA, S1)).then(call(TA, S1)).then(call(TA, S2))
-      .then(unwindAll(TA)).expect(holder.get(S1) == Set() and holder.get(S2) == Set())
-      .then(call(TB, S1)).expect(last == Taken)
+    init.then(call(1, 1)).then(call(1, 1)).then(call(1, 2))
+      .then(unwindAll(1)).expect(owner.get(1) == 0 and owner.get(2) == 0)
+      .then(call(2, 1)).expect(last == TAKEN)
 }
