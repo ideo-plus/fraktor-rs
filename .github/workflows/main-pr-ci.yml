@@ -1,35 +1,55 @@
 name: Main PR CI
 run-name: >-
-  ${{ github.event_name == 'merge_group'
-    && format('Main PR CI merge group {0} base={1} head={2}', github.event.merge_group.head_ref, github.event.merge_group.base_sha, github.event.merge_group.head_sha)
+  ${{ github.event_name == 'workflow_dispatch'
+    && format('Main PR CI dispatch fake={0} sleep={1} sha={2}', inputs.fake-result, inputs.sleep, github.sha)
     || format('Main PR CI #{0} base={1} head={2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.head.sha) }}
 
+# PROBE for #785. Do not merge.
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
+  workflow_dispatch:
+    inputs:
+      fake-result:
+        type: string
+        default: success
+      sleep:
+        type: string
+        default: "0"
 
-# `edited` is subscribed for base changes. A title or body edit, such as a
-# review bot's summary, also sends it; such runs skip both jobs. The skipped
-# gate takes another name, because a skipped check named Fraktor CI Gate would
-# satisfy the required check without CI.
 jobs:
   ci:
     name: Run CI
-    if: ${{ github.event.action != 'edited' || github.event.changes.base }}
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      check-result: ${{ steps.fake.outcome }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: fake result
+        id: fake
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_RESULT: ${{ inputs.fake-result }}
+          SLEEP: ${{ inputs.sleep }}
+        run: |
+          case "$EVENT" in
+            merge_group) echo 'probe never passes merge_group'; exit 1 ;;
+            workflow_dispatch) sleep "${SLEEP:-0}"; result=$DISPATCH_RESULT ;;
+            *) result=$(cat ci-785-probe-result) ;;
+          esac
+          echo "result=$result"
+          [[ "$result" == success ]]
 
   gate:
-    name: ${{ (github.event.action != 'edited' || github.event.changes.base) && 'Fraktor CI Gate' || 'Fraktor CI skipped for text edit' }}
+    name: Fraktor CI Gate
     needs: ci
-    if: ${{ always() && (github.event.action != 'edited' || github.event.changes.base) }}
+    if: ${{ always() }}
     permissions: {}
     runs-on: ubuntu-latest
-    # The gate takes seconds; 5 minutes is a floor, not a measured multiple (#221).
     timeout-minutes: 5
     steps:
       - name: Require CI success
