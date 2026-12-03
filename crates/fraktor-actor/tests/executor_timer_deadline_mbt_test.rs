@@ -24,7 +24,9 @@
 // fixed-rate timer of an `Fsm`. Only `poll` runs the system: it drives the
 // scheduler at the current reading and runs until idle. `advance` moves the
 // clock, `replaceClock` installs a new clock at the picked reading, and the
-// other actions call the actor or the scheduler directly, without running.
+// other actions call the actor or the scheduler directly, without running;
+// `reservePair` also drives the scheduler at once, so that the wheel takes
+// the task at the reading it was reserved at.
 //
 // At each `poll`, a member of the pair that has not fired yet must fire
 // exactly when the model's deadline is at or before `now`, and the deliveries
@@ -244,6 +246,10 @@ impl World {
           .schedule_once(millis(step.p), Arc::new(task), self.system.default_task_executor())
           .map_err(|error| format!("schedule_once: {error:?}"))?;
         self.scheduled = Some(scheduled);
+        // The wheel takes a task from its queue when it is driven, and counts
+        // the delay from that reading. Pekko's timer thread takes it at once,
+        // so the replay drives the wheel at the reading the task was reserved at.
+        self.drive_scheduler()?;
         self.direct(&self.receiver, ReceiveTimeoutSetting::Finite(millis(step.p)));
         self.pair_base = (self.scheduler_fired.load(Ordering::SeqCst), self.receive_fired.load(Ordering::SeqCst));
       },
