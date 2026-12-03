@@ -18,7 +18,7 @@
 
 use core::any::Any;
 
-use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::{dispatch_settings::MailboxRequirement, ActorContext};
 use crate::kernel::message::Message;
 use crate::kernel::supervision::SupervisorStrategy;
 
@@ -74,6 +74,18 @@ impl DeliveryToken {
 }
 
 pub trait Actor: Send {
+  /// Declares which queue capability this actor type needs.
+  ///
+  /// The system reads the declaration from the [`Props`](crate::kernel::actor::Props)
+  /// recipe before creating an actor instance. Actors that require deque
+  /// semantics for stashing can return [`MailboxRequirement::Deque`].
+  fn mailbox_requirement() -> Option<MailboxRequirement>
+  where
+    Self: Sized,
+  {
+    None
+  }
+
   /// Handles one message.
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message);
 

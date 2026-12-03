@@ -23,6 +23,7 @@
 //! The executor that owns one shard of actors and runs their messages.
 
 use alloc::{
+  borrow::Cow,
   boxed::Box,
   collections::{BTreeMap, BTreeSet, VecDeque},
   string::{String, ToString},
@@ -54,8 +55,8 @@ use crate::kernel::{
   actor::{
     deploy::GroupKind,
     dispatch_settings::{
-      CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, DEFAULT_BOUNDED_MAILBOX_CAPACITY,
-      DEFAULT_MAILBOX_ID,
+      CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, MailboxRequirement,
+      DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
@@ -3020,71 +3021,26 @@ impl SharedTables {
       let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
       let mailbox = props.mailbox();
       let mailbox_name = Self::effective_mailbox(mailbox);
-      match (props.router(), props.group_router()) {
-        | (None, None) => match Self::lookup_dispatcher_in(s, routee) {
+      let head = props
+        .router()
+        .map(|router| router.router_dispatcher.as_deref())
+        .or_else(|| props.group_router().map(|group| group.router_dispatcher.as_deref()));
+      if props.group_router().is_none() {
+        match Self::lookup_dispatcher_in(s, routee) {
           | DispatcherLookup::Configured(_) => {},
           | DispatcherLookup::Undefined => {
+            let target = if head.is_some() { "routees of" } else { "path" };
             return Err(ConfigurationException::new(alloc::format!(
-              "Dispatcher [{routee_name}] not configured for path {path}"
+              "Dispatcher [{routee_name}] not configured for {target} {path}"
             )));
           },
           | DispatcherLookup::Broken(error) => {
             return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
           },
-        },
-        | (Some(router), _) => {
-          match Self::lookup_dispatcher_in(s, routee) {
-            | DispatcherLookup::Configured(_) => {},
-            | DispatcherLookup::Undefined => {
-              return Err(ConfigurationException::new(alloc::format!(
-                "Dispatcher [{routee_name}] not configured for routees of {path}"
-              )));
-            },
-            | DispatcherLookup::Broken(error) => {
-              return Err(Self::configuration_problem(path, routee_name, mailbox_name, error.to_string()));
-            },
-          }
-          let head = router.router_dispatcher.as_deref();
-          let resolved_head = match Self::lookup_dispatcher_in(s, head) {
-            | DispatcherLookup::Configured(resolved) => resolved,
-            | DispatcherLookup::Undefined => {
-              let routee_dispatcher = Self::effective_dispatcher(routee);
-              return Err(ConfigurationException::new(alloc::format!(
-                "Dispatcher [{routee_dispatcher}] not configured for router of {path}"
-              )));
-            },
-            | DispatcherLookup::Broken(error) => {
-              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
-              return Err(Self::configuration_problem(path, head_name, mailbox_name, error.to_string()));
-            },
-          };
-          if s.dispatchers.kind_of(resolved_head) == Some(DispatcherKind::Balancing) {
-            return Err(ConfigurationException::new(alloc::format!(
-              "Configuration for {path} is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
-            )));
-          }
-        },
-        | (None, Some(group)) => {
-          let head = group.router_dispatcher.as_deref();
-          let resolved_head = match Self::lookup_dispatcher_in(s, head) {
-            | DispatcherLookup::Configured(resolved) => resolved,
-            | DispatcherLookup::Undefined => {
-              let routee_dispatcher = Self::effective_dispatcher(routee);
-              return Err(ConfigurationException::new(alloc::format!(
-                "Dispatcher [{routee_dispatcher}] not configured for router of {path}"
-              )));
-            },
-            | DispatcherLookup::Broken(error) => {
-              let head_name = head.unwrap_or(DEFAULT_DISPATCHER_ID);
-              return Err(Self::configuration_problem(path, head_name, mailbox_name, error.to_string()));
-            },
-          };
-          if s.dispatchers.kind_of(resolved_head) == Some(DispatcherKind::Balancing) {
-            return Err(ConfigurationException::new(alloc::format!(
-              "Configuration for {path} is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
-            )));
-          }
-        },
+        }
+      }
+      if let Some(head) = head {
+        Self::verify_router_dispatcher(s, head, routee, mailbox_name, path)?;
       }
       if !Self::has_mailbox_in(s, mailbox) {
         let mailbox = mailbox.unwrap_or_default();
@@ -3095,7 +3051,54 @@ impl SharedTables {
           alloc::format!("Mailbox Type [{mailbox}] not configured"),
         ));
       }
+      if let Some(head) = head {
+        let head = Some(head.unwrap_or(DEFAULT_DISPATCHER_ID));
+        Self::verify_mailbox_configuration(s, head, None, None, path)?;
+      }
+      if props.group_router().is_none() {
+        Self::verify_mailbox_configuration(s, routee, mailbox, props.mailbox_requirement(), path)?;
+      }
       Ok(())
+    })
+  }
+
+  fn verify_router_dispatcher(
+    state: &ExecutorState,
+    head: Option<&str>,
+    routee: Option<&str>,
+    mailbox: &str,
+    path: &ActorPath,
+  ) -> Result<(), ConfigurationException> {
+    let resolved = match Self::lookup_dispatcher_in(state, head) {
+      | DispatcherLookup::Configured(resolved) => resolved,
+      | DispatcherLookup::Undefined => {
+        let routee_dispatcher = Self::effective_dispatcher(routee);
+        return Err(ConfigurationException::new(alloc::format!(
+          "Dispatcher [{routee_dispatcher}] not configured for router of {path}"
+        )));
+      },
+      | DispatcherLookup::Broken(error) => {
+        let head = head.unwrap_or(DEFAULT_DISPATCHER_ID);
+        return Err(Self::configuration_problem(path, head, mailbox, error.to_string()));
+      },
+    };
+    if state.dispatchers.kind_of(resolved) == Some(DispatcherKind::Balancing) {
+      return Err(ConfigurationException::new(alloc::format!(
+        "Configuration for {path} is invalid - you can not use a 'BalancingDispatcher' as a Router's dispatcher, you can however use it for the routees."
+      )));
+    }
+    Ok(())
+  }
+
+  fn verify_mailbox_configuration(
+    state: &ExecutorState,
+    dispatcher: Option<&str>,
+    mailbox: Option<&str>,
+    requirement: Option<&MailboxRequirement>,
+    path: &ActorPath,
+  ) -> Result<(), ConfigurationException> {
+    Self::select_actor_mailbox(state, dispatcher, mailbox, requirement).map(|_| ()).map_err(|error| {
+      Self::configuration_problem(path, Self::effective_dispatcher(dispatcher), Self::effective_mailbox(mailbox), error)
     })
   }
 
@@ -3839,7 +3842,7 @@ impl SharedTables {
           require_unique_name,
         );
       };
-      let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None, deferred);
+      let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None, None, deferred);
       let routed =
         Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
       let head_props = Props::new({
@@ -3888,7 +3891,7 @@ impl SharedTables {
         require_unique_name,
       );
     };
-    let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None, deferred);
+    let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None, None, deferred);
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
     let head_props = Props::new({
@@ -3956,8 +3959,12 @@ impl SharedTables {
     kind: ActorRefKind,
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
-    let (capacities, mailbox) =
-      self.build_actor_mailbox(props.dispatcher(), props.mailbox(), origin == SpawnOrigin::External);
+    let (capacities, mailbox) = self.build_actor_mailbox(
+      props.dispatcher(),
+      props.mailbox(),
+      props.mailbox_requirement(),
+      origin == SpawnOrigin::External,
+    );
     let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(self_ref, mailbox, path, props, parent, strategy, origin, kind, require_unique_name, capacities)
   }
@@ -3984,15 +3991,13 @@ impl SharedTables {
     &self,
     dispatcher: Option<&str>,
     mailbox_name: Option<&str>,
+    requirement: Option<&MailboxRequirement>,
     deferred: bool,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
     let (capacities, kind) = self.inner.with(|s| {
-      let capacities = s
-        .dispatch_settings
-        .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
-        .unwrap_or_else(|error| panic!("{error}"));
-      let kind = Self::resolve_mailbox_kind_in(s, dispatcher, mailbox_name, capacities.0);
-      (capacities, kind)
+      let (kind, capacities) =
+        Self::select_actor_mailbox(s, dispatcher, mailbox_name, requirement).unwrap_or_else(|error| panic!("{error}"));
+      (capacities, kind.into_owned())
     });
     self.build_mailbox_with_capacities(capacities, kind, deferred)
   }
@@ -4064,26 +4069,30 @@ impl SharedTables {
     (capacities, Arc::new(mailbox))
   }
 
-  fn resolve_mailbox_kind_in(
-    state: &ExecutorState,
+  fn select_actor_mailbox<'a>(
+    state: &'a ExecutorState,
     dispatcher: Option<&str>,
     mailbox_name: Option<&str>,
-    mailbox_capacity: CapacityLimit,
-  ) -> MailboxKind {
+    actor_requirement: Option<&MailboxRequirement>,
+  ) -> Result<(Cow<'a, MailboxKind>, (CapacityLimit, CapacityLimit)), String> {
     let settings = &state.dispatch_settings;
-    let configured_kind = if let Some(name) = mailbox_name.filter(|name| !name.is_empty()) {
-      settings.mailbox_kind(name)
-    } else {
-      let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
-        | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),
-        | _ => None,
-      });
-      dispatcher_kind.or_else(|| settings.mailbox_kind(DEFAULT_MAILBOX_ID))
+    let (capacity, stash_capacity) = settings
+      .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| state.dispatchers.has_dispatcher(target))
+      .map_err(|error| error.to_string())?;
+    let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
+      | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),
+      | _ => None,
+    });
+    let dispatcher_requirement = match Self::lookup_dispatcher_in(state, dispatcher) {
+      | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_requirement(
+        terminal,
+        state.dispatchers.kind_of(terminal) == Some(DispatcherKind::Balancing),
+      )?,
+      | _ => None,
     };
-    configured_kind.cloned().unwrap_or(match mailbox_capacity {
-      | CapacityLimit::Unlimited => MailboxKind::Unbounded,
-      | CapacityLimit::Limited(_) => MailboxKind::Bounded,
-    })
+    let (kind, capacity) =
+      settings.select_mailbox(mailbox_name, dispatcher_kind, actor_requirement, dispatcher_requirement, capacity)?;
+    Ok((kind, (capacity, stash_capacity)))
   }
 
   #[allow(clippy::too_many_arguments)]

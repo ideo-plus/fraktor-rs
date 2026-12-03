@@ -210,7 +210,9 @@ jobs:
       # The integration tests replay named runs from fixtures written by this
       # script (#739); a spec change without a new fixture fails here.
       - name: quint run fixtures match the specs
-        run: python3 scripts/quint_run_fixtures.py --check
+        run: |
+          python3 scripts/quint_run_fixtures.py --check
+          python3 scripts/mailbox_selection_fixtures.py --check
 
   # The no_std re-entry of #689. The verify crate sits outside the workspace,
   # so fraktor-actor is built without std there: the default run is the

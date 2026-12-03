@@ -16,10 +16,14 @@
 
 //! Dispatcher and mailbox definitions and aliases, as typed values.
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
-use alloc::string::String;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
-use super::{CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind};
+use super::{
+  CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
+};
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use crate::kernel::setup::Setup;
 
@@ -33,14 +37,23 @@ pub(crate) const DEFAULT_MAILBOX_ID: &str = "pekko.actor.default-mailbox";
 /// The `mailbox-capacity` of `default-mailbox` in Pekko's `reference.conf`.
 pub(crate) const DEFAULT_BOUNDED_MAILBOX_CAPACITY: usize = 1000;
 
+const UNBOUNDED_QUEUE: &str = "pekko.actor.mailbox.unbounded-queue-based";
+const BOUNDED_QUEUE: &str = "pekko.actor.mailbox.bounded-queue-based";
+const UNBOUNDED_DEQUE: &str = "pekko.actor.mailbox.unbounded-deque-based";
+const BOUNDED_DEQUE: &str = "pekko.actor.mailbox.bounded-deque-based";
+const UNBOUNDED_CONTROL_AWARE: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
+const BOUNDED_CONTROL_AWARE: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
+const LOGGER_QUEUE: &str = "pekko.actor.mailbox.logger-queue";
+
 static BUILTIN_MAILBOX_KINDS: &[(&str, MailboxKind)] = &[
   ("unbounded", MailboxKind::Unbounded),
-  ("pekko.actor.mailbox.unbounded-queue-based", MailboxKind::Unbounded),
-  ("pekko.actor.mailbox.unbounded-deque-based", MailboxKind::UnboundedDeque),
-  ("pekko.actor.mailbox.bounded-deque-based", MailboxKind::BoundedDeque),
-  ("pekko.actor.mailbox.unbounded-control-aware-queue-based", MailboxKind::UnboundedControlAware),
-  ("pekko.actor.mailbox.bounded-control-aware-queue-based", MailboxKind::BoundedControlAware),
-  ("pekko.actor.mailbox.logger-queue", MailboxKind::Logger),
+  (UNBOUNDED_QUEUE, MailboxKind::Unbounded),
+  (BOUNDED_QUEUE, MailboxKind::Bounded),
+  (UNBOUNDED_DEQUE, MailboxKind::UnboundedDeque),
+  (BOUNDED_DEQUE, MailboxKind::BoundedDeque),
+  (UNBOUNDED_CONTROL_AWARE, MailboxKind::UnboundedControlAware),
+  (BOUNDED_CONTROL_AWARE, MailboxKind::BoundedControlAware),
+  (LOGGER_QUEUE, MailboxKind::Logger),
 ];
 
 /// The original's `MaxDispatcherAliasDepth`.
@@ -60,7 +73,10 @@ pub struct DispatchSettings {
   mailboxes: BTreeMap<String, MailboxDefinition>,
   dispatcher_aliases: BTreeMap<String, String>,
   dispatcher_mailbox_kinds: BTreeMap<String, MailboxKind>,
+  dispatcher_mailbox_requirements: BTreeMap<String, MailboxRequirement>,
   mailbox_kinds: BTreeMap<String, MailboxKind>,
+  mailbox_requirements: Vec<(MailboxRequirement, String)>,
+  custom_mailbox_requirements: BTreeMap<String, Vec<MailboxRequirement>>,
 }
 
 impl DispatchSettings {
@@ -99,6 +115,7 @@ impl DispatchSettings {
   pub fn alias_dispatcher(&mut self, alias: &str, target: &str) -> &mut Self {
     self.dispatchers.remove(alias);
     self.dispatcher_mailbox_kinds.remove(alias);
+    self.dispatcher_mailbox_requirements.remove(alias);
     self.dispatcher_aliases.insert(String::from(alias), String::from(target));
     self
   }
@@ -126,6 +143,43 @@ impl DispatchSettings {
     self
   }
 
+  /// Sets the queue requirement for dispatcher `name`.
+  ///
+  /// Registers the dispatcher if needed and replaces an alias at `name`.
+  pub fn set_dispatcher_mailbox_requirement(&mut self, name: &str, requirement: MailboxRequirement) -> &mut Self {
+    self.dispatcher_aliases.remove(name);
+    self.dispatchers.entry(String::from(name)).or_default();
+    self.dispatcher_mailbox_requirements.insert(String::from(name), requirement);
+    self
+  }
+
+  /// Gives `requirement` a mailbox name in the `mailbox.requirements` table.
+  ///
+  /// Replaces any previous binding for the same requirement, including the
+  /// built-in binding. The selected mailbox is checked at actor creation.
+  pub fn bind_mailbox_requirement(&mut self, requirement: MailboxRequirement, mailbox: &str) -> &mut Self {
+    if let Some((_, name)) = self.mailbox_requirements.iter_mut().find(|(key, _)| *key == requirement) {
+      *name = String::from(mailbox);
+    } else {
+      self.mailbox_requirements.push((requirement, String::from(mailbox)));
+    }
+    self
+  }
+
+  /// Declares the additional requirements satisfied by custom queue `semantics`.
+  ///
+  /// `semantics` names the label in [`super::MailboxSemantics::Custom`]. The
+  /// declaration replaces the previous list for that label. Include every
+  /// capability of the custom queue that dispatchers or actors can require.
+  pub fn declare_custom_mailbox_requirements(
+    &mut self,
+    semantics: &str,
+    requirements: Vec<MailboxRequirement>,
+  ) -> &mut Self {
+    self.custom_mailbox_requirements.insert(String::from(semantics), requirements);
+    self
+  }
+
   pub(crate) fn mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
     self.mailbox_kinds.get(name).or_else(|| Self::builtin_mailbox_kind(name))
   }
@@ -136,6 +190,141 @@ impl DispatchSettings {
 
   pub(crate) fn dispatcher_mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
     self.dispatcher_mailbox_kinds.get(name)
+  }
+
+  pub(crate) fn dispatcher_mailbox_requirement(
+    &self,
+    name: &str,
+    balancing: bool,
+  ) -> Result<Option<&MailboxRequirement>, String> {
+    let requirement = self.dispatcher_mailbox_requirements.get(name);
+    if !balancing {
+      return Ok(requirement);
+    }
+    let requirement = requirement.unwrap_or(&MailboxRequirement::MultipleConsumer);
+    // Pekko's control-aware requirement traits inherit MultipleConsumerSemantics
+    // via QueueBasedMessageQueue (Mailbox.scala:538, 897, 918-923).
+    let supported = match requirement {
+      | MailboxRequirement::MultipleConsumer
+      | MailboxRequirement::ControlAware
+      | MailboxRequirement::Semantics(
+        MailboxSemantics::UnboundedControlAware | MailboxSemantics::BoundedControlAware,
+      ) => true,
+      | MailboxRequirement::Semantics(MailboxSemantics::Custom(name)) => self
+        .custom_mailbox_requirements
+        .get(name.as_ref())
+        .is_some_and(|capabilities| capabilities.contains(&MailboxRequirement::MultipleConsumer)),
+      | _ => false,
+    };
+    if supported {
+      Ok(Some(requirement))
+    } else {
+      Err(alloc::format!("BalancingDispatcher [{name}] requires multiple consumer semantics, got [{requirement:?}]"))
+    }
+  }
+
+  pub(crate) fn select_mailbox<'a>(
+    &'a self,
+    mailbox: Option<&str>,
+    dispatcher_kind: Option<&'a MailboxKind>,
+    actor_requirement: Option<&MailboxRequirement>,
+    dispatcher_requirement: Option<&MailboxRequirement>,
+    capacity: CapacityLimit,
+  ) -> Result<(Cow<'a, MailboxKind>, CapacityLimit), String> {
+    let explicit = match mailbox.filter(|name| !name.is_empty()) {
+      | Some(name) => Some(self.kind_with_capacity(name, capacity)),
+      | None => dispatcher_kind.map(Cow::Borrowed),
+    };
+    if let Some(kind) = explicit {
+      self.verify_mailbox_requirements(&kind, actor_requirement, dispatcher_requirement)?;
+      return Ok((kind, capacity));
+    }
+    if let Some(requirement) = actor_requirement {
+      let mailbox = self.select_by_requirement(requirement, actor_requirement, dispatcher_requirement);
+      if mailbox.is_ok() || dispatcher_requirement.is_none() {
+        return mailbox;
+      }
+    }
+    if let Some(requirement) = dispatcher_requirement {
+      return self.select_by_requirement(requirement, actor_requirement, dispatcher_requirement);
+    }
+    Ok((self.kind_with_capacity(DEFAULT_MAILBOX_ID, capacity), capacity))
+  }
+
+  fn select_by_requirement(
+    &self,
+    requirement: &MailboxRequirement,
+    actor_requirement: Option<&MailboxRequirement>,
+    dispatcher_requirement: Option<&MailboxRequirement>,
+  ) -> Result<(Cow<'_, MailboxKind>, CapacityLimit), String> {
+    let name = self
+      .mailbox_requirements
+      .iter()
+      .find_map(|(key, name)| (key == requirement).then_some(name.as_str()))
+      .or_else(|| Self::default_mailbox_for(requirement))
+      .ok_or_else(|| alloc::format!("Mailbox Mapping for [{requirement:?}] not configured"))?;
+    let definition = self.resolve_mailbox(name).map_err(|error| error.to_string())?;
+    if definition.is_none() && name != DEFAULT_MAILBOX_ID {
+      return Err(alloc::format!("Mailbox Type [{name}] not configured"));
+    }
+    let capacity = definition.and_then(|definition| definition.mailbox_capacity).unwrap_or(CapacityLimit::Unlimited);
+    let kind = self.kind_with_capacity(name, capacity);
+    self.verify_mailbox_requirements(&kind, actor_requirement, dispatcher_requirement)?;
+    Ok((kind, capacity))
+  }
+
+  fn kind_with_capacity(&self, name: &str, capacity: CapacityLimit) -> Cow<'_, MailboxKind> {
+    match self.mailbox_kind(name) {
+      | Some(kind) => Cow::Borrowed(kind),
+      | None => Cow::Owned(match capacity {
+        | CapacityLimit::Unlimited => MailboxKind::Unbounded,
+        | CapacityLimit::Limited(_) => MailboxKind::Bounded,
+      }),
+    }
+  }
+
+  fn verify_mailbox_requirements(
+    &self,
+    kind: &MailboxKind,
+    actor_requirement: Option<&MailboxRequirement>,
+    dispatcher_requirement: Option<&MailboxRequirement>,
+  ) -> Result<(), String> {
+    let semantics = kind.semantics();
+    let custom_requirements = match &semantics {
+      | MailboxSemantics::Custom(name) => self.custom_mailbox_requirements.get(name.as_ref()),
+      | _ => None,
+    };
+    for (owner, requirement) in [("dispatcher", dispatcher_requirement), ("actor", actor_requirement)] {
+      if let Some(requirement) = requirement {
+        if !semantics.satisfies(requirement)
+          && !custom_requirements.is_some_and(|capabilities| capabilities.contains(requirement))
+        {
+          return Err(alloc::format!(
+            "produced message queue type [{semantics:?}] does not fulfill requirement for {owner} [{requirement:?}]"
+          ));
+        }
+      }
+    }
+    Ok(())
+  }
+
+  fn default_mailbox_for(requirement: &MailboxRequirement) -> Option<&'static str> {
+    match requirement {
+      | MailboxRequirement::MultipleConsumer | MailboxRequirement::Semantics(MailboxSemantics::Unbounded) => {
+        Some(UNBOUNDED_QUEUE)
+      },
+      | MailboxRequirement::Semantics(MailboxSemantics::Bounded) => Some(BOUNDED_QUEUE),
+      | MailboxRequirement::Deque | MailboxRequirement::Semantics(MailboxSemantics::UnboundedDeque) => {
+        Some(UNBOUNDED_DEQUE)
+      },
+      | MailboxRequirement::Semantics(MailboxSemantics::BoundedDeque) => Some(BOUNDED_DEQUE),
+      | MailboxRequirement::ControlAware | MailboxRequirement::Semantics(MailboxSemantics::UnboundedControlAware) => {
+        Some(UNBOUNDED_CONTROL_AWARE)
+      },
+      | MailboxRequirement::Semantics(MailboxSemantics::BoundedControlAware) => Some(BOUNDED_CONTROL_AWARE),
+      | MailboxRequirement::Semantics(MailboxSemantics::Logger) => Some(LOGGER_QUEUE),
+      | MailboxRequirement::Semantics(MailboxSemantics::Custom(_)) => None,
+    }
   }
 
   /// Resolves the dispatcher `name`, following aliases.
