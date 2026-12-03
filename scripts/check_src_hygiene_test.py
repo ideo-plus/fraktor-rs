@@ -189,6 +189,45 @@ class AllowDeadOrUnusedTest(unittest.TestCase):
             ],
         )
 
+    def test_comments_inside_attributes_do_not_end_or_match_the_attribute(self) -> None:
+        text = "\n".join(
+            [
+                "#[allow(",
+                "    dead_code, // closes foo] and bar)",
+                ")]",
+                "fn a() {}",
+                "#[allow(unused_imports /* ) ] */)]",
+                "fn b() {}",
+                "#[allow(clippy::foo /* dead_code */)]",
+                "fn c() {}",
+                "#[cfg_attr(not(test), allow(dead_code /* ] */))]",
+                "fn d() {}",
+            ]
+        )
+        self.assertEqual(
+            rules_by_line(text, {}),
+            [
+                (1, "allow-dead-or-unused"),
+                (5, "allow-dead-or-unused"),
+                (9, CFG_ATTR_ALLOW_RULE),
+            ],
+        )
+
+    def test_attribute_text_in_strings_outside_attributes_is_not_an_attribute(self) -> None:
+        text = "\n".join(
+            [
+                'const PLAIN: &str = "#[allow(dead_code)]";',
+                'const RAW: &str = r#"#[allow(unused_imports)]"#;',
+                'const CFG: &str = "#[cfg_attr(not(test), allow(dead_code))]";',
+                "const QUOTE: char = '\"';",
+                "const BRACKET: char = '[';",
+                "fn f<'a>(x: &'a str) -> &'a str { x }",
+                "#[allow(dead_code)]",
+                "fn real() {}",
+            ]
+        )
+        self.assertEqual(rules_by_line(text, {}), [(7, "allow-dead-or-unused")])
+
     def test_violation_output_includes_actionable_hint(self) -> None:
         violations = check_source("demo.rs", "#[allow(dead_code)]\n")
         formatted = format_violation(violations[0])

@@ -125,21 +125,64 @@ def skip_raw_string(text: str, pos: int) -> int | None:
     return length if end == -1 else end + len(closing)
 
 
+def skip_char_literal(text: str, pos: int) -> int | None:
+    """If `pos` starts a Rust char literal (`'x'`, `'\\n'`), returns its end; `None` for a lifetime."""
+    length = len(text)
+    if pos + 1 < length and text[pos + 1] == "\\":
+        end = text.find("'", pos + 3)
+        return length if end == -1 else end + 1
+    if pos + 2 < length and text[pos + 2] == "'":
+        return pos + 3
+    return None
+
+
+def skip_comment(text: str, pos: int) -> int | None:
+    """If `pos` starts a `//` or (nested) `/* */` comment, returns its end; a line comment ends before the newline."""
+    if not text.startswith(("//", "/*"), pos):
+        return None
+    length = len(text)
+    if text[pos + 1] == "/":
+        end = text.find("\n", pos)
+        return length if end == -1 else end
+    depth = 0
+    index = pos
+    while index < length:
+        if text.startswith("/*", index):
+            depth += 1
+            index += 2
+        elif text.startswith("*/", index):
+            depth -= 1
+            index += 2
+            if depth == 0:
+                return index
+        else:
+            index += 1
+    return length
+
+
+def skip_literal(text: str, pos: int) -> int | None:
+    """If `pos` starts a Rust string, raw string, or char literal, returns its end."""
+    ch = text[pos]
+    if ch == '"':
+        return skip_quoted_string(text, pos)
+    if ch == "r":
+        return skip_raw_string(text, pos)
+    if ch == "'":
+        return skip_char_literal(text, pos)
+    return None
+
+
 def scan_attribute_end(text: str, bracket_pos: int) -> int | None:
-    """Finds the matching `]` for `[` at `bracket_pos`, skipping Rust string literals."""
+    """Finds the matching `]` for `[` at `bracket_pos`, skipping Rust literals and comments."""
     depth = 0
     index = bracket_pos
     length = len(text)
     while index < length:
-        ch = text[index]
-        if ch == '"':
-            index = skip_quoted_string(text, index)
+        skipped = skip_literal(text, index) or skip_comment(text, index)
+        if skipped is not None:
+            index = skipped
             continue
-        if ch == "r":
-            raw_end = skip_raw_string(text, index)
-            if raw_end is not None:
-                index = raw_end
-                continue
+        ch = text[index]
         if ch == "[":
             depth += 1
         elif ch == "]":
@@ -150,40 +193,47 @@ def scan_attribute_end(text: str, bracket_pos: int) -> int | None:
     return None
 
 
-def strip_string_literals(attr: str) -> str:
-    """Replaces Rust normal and raw string literals inside an attribute with `\"\"`."""
+def strip_literals_and_comments(attr: str) -> str:
+    """Replaces Rust string literals inside an attribute with `\"\"` and comments with a space."""
     out: list[str] = []
     index = 0
     length = len(attr)
     while index < length:
-        ch = attr[index]
-        if ch == '"':
-            out.append('""')
-            index = skip_quoted_string(attr, index)
+        literal_end = skip_literal(attr, index)
+        if literal_end is not None:
+            out.append('""' if attr[index] != "'" else attr[index:literal_end])
+            index = literal_end
             continue
-        if ch == "r":
-            raw_end = skip_raw_string(attr, index)
-            if raw_end is not None:
-                out.append('""')
-                index = raw_end
-                continue
-        out.append(ch)
+        comment_end = skip_comment(attr, index)
+        if comment_end is not None:
+            out.append(" ")
+            index = comment_end
+            continue
+        out.append(attr[index])
         index += 1
     return "".join(out)
 
 
 def iter_attributes(text: str) -> list[tuple[int, str]]:
-    """Extracts `(start_offset, raw_attr)` for every balanced `#[...]` / `#![...]` in `text`."""
+    """Extracts `(start_offset, raw_attr)` for every balanced `#[...]` / `#![...]` outside literals and comments."""
     attrs: list[tuple[int, str]] = []
-    pos = 0
-    for match in ATTR_START_RE.finditer(text):
-        if match.start() < pos:
+    index = 0
+    length = len(text)
+    while index < length:
+        skipped = skip_literal(text, index) or skip_comment(text, index)
+        if skipped is not None:
+            index = skipped
+            continue
+        match = ATTR_START_RE.match(text, index)
+        if match is None:
+            index += 1
             continue
         end = scan_attribute_end(text, match.end() - 1)
         if end is None:
+            index = match.end()
             continue
-        attrs.append((match.start(), text[match.start() : end]))
-        pos = end
+        attrs.append((index, text[index:end]))
+        index = end
     return attrs
 
 
@@ -201,7 +251,7 @@ def check_source(
 
     cfg_attr_hits: list[tuple[int, str]] = []
     for start, raw_attr in iter_attributes(text):
-        stripped = strip_string_literals(raw_attr)
+        stripped = strip_literals_and_comments(raw_attr)
         line_no = line_number_at(text, start)
         if ALLOW_DEAD_OR_UNUSED_RE.match(stripped):
             violations.append(Violation(display_path, line_no, ALLOW_DEAD_OR_UNUSED_RULE, collapse_snippet(raw_attr)))
