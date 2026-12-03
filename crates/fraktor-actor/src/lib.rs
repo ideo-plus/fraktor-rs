@@ -38,15 +38,19 @@ mod adaptor {
     false
   }
 
-  /// Returns whether this thread holds no permit, which a `no_std` build
-  /// cannot tell, so a fatal delivery waits for the next call.
-  pub(crate) fn holds_no_permit() -> bool {
-    false
+  /// Runs `body` without catching panics, which unwind or abort as the
+  /// target decides.
+  pub(crate) fn catch_unwind<R>(body: impl FnOnce() -> R) -> Result<R, alloc::boxed::Box<dyn core::any::Any + Send>> {
+    Ok(body())
   }
 
-  /// Runs the outermost call into a system. A `no_std` build cannot catch
-  /// a panic, so it unwinds or aborts as the target decides, and `settle`
-  /// never runs.
+  /// Runs cleanup without catching panics.
+  pub(crate) fn ignore_unwind(body: impl FnOnce()) {
+    body();
+  }
+
+  /// Runs a call into a system. A `no_std` build cannot catch a panic, so
+  /// `settle` never runs.
   pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, _settle: impl FnOnce()) -> R {
     body()
   }
