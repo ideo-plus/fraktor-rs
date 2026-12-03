@@ -5629,10 +5629,10 @@ nodes:
     module: actor-tests
     class: SupervisorSpec
     test_cases_approx: 26
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典 28 件のうちケース2（restart properly when same instance is returned）を移した。このケースは近似であり、オーナーが採用した（元帥の項目1816、#747）。原典の Props は再起動のたびに同じ外側の個体を返し、newActor() がすでに作られた個体を受け取る経路を通るが、Rust の Props の工場は所有した Box を返し ActorCell::restart は古い値を捨てる前に新しい値を作るため、同じ外側の個体を返すことは確かめられない。移植は再起動をまたいで同じ処理本体を共有する薄い Actor で、原典の観測（初回の開始、応答、前後のフックの続き番号、4回目の停止、例外4件、余分な通知が無いこと）をすべて確かめる（docs/design/issue-202-supervisor-spec.md §4）。残りの27件は #720、#721、#724、#725 で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'test-latch']
     premise_flags: []
@@ -5640,13 +5640,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 28
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/supervisor_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorTreeSpec.scala
   name: actor-tests:SupervisorTreeSpec
