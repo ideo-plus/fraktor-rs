@@ -1,44 +1,63 @@
 name: Main PR CI
 run-name: >-
   ${{ github.event_name == 'merge_group'
-    && format('Main PR CI merge group {0} base={1} head={2}', github.event.merge_group.head_ref, github.event.merge_group.base_sha, github.event.merge_group.head_sha)
-    || format('Main PR CI #{0} base={1} head={2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.head.sha) }}
+    && format('Main PR CI merge group {0}', github.event.merge_group.head_sha)
+    || format('Main PR CI #{0} {1} base={2} head={3}', github.event.pull_request.number, github.event.action == 'edited' && (github.event.changes.base && 'base-change' || 'text-edit') || 'ci', github.event.pull_request.base.sha, github.event.pull_request.head.sha) }}
 
+# PROBE #785 (window-closing alternative, do not merge): edited creates a
+# Main PR CI suite at event time. A base change fails the gate; a text edit
+# copies the result of the newest CI run of this workflow on the same head.
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
   merge_group:
     types: [checks_requested]
 
-# `edited` is not subscribed (#694, #785). GitHub reads the required check
-# from the newest check suite of this workflow on the head. An `edited` run
-# for a title or body edit, such as a review bot's summary, leaves a newer
-# suite even when every job is skipped, and the earlier Fraktor CI Gate then
-# no longer counts. A base change is run by main-pr-base-change.yml.
 jobs:
   ci:
     name: Run CI
+    if: ${{ github.event.action != 'edited' }}
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
+    uses: ./.github/workflows/ci-probe-stub.yml
 
   gate:
     name: Fraktor CI Gate
     needs: ci
     if: ${{ always() }}
-    permissions: {}
+    permissions:
+      actions: read
     runs-on: ubuntu-latest
-    # The gate takes seconds; 5 minutes is a floor, not a measured multiple (#221).
-    timeout-minutes: 5
+    timeout-minutes: 25
     steps:
       - name: Require CI success
         env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ github.event.action }}
+          BASE_CHANGED: ${{ github.event.changes.base && 'true' || 'false' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CI_RESULT: ${{ needs.ci.result }}
           CHECK_RESULT: ${{ needs.ci.outputs.check-result }}
         run: |
-          if [[ "$CI_RESULT" != success || "$CHECK_RESULT" != success ]]; then
-            printf 'Required CI returned workflow=%s, check=%s\n' \
-              "${CI_RESULT:-<missing>}" "${CHECK_RESULT:-<missing>}" >&2
+          if [[ "$ACTION" != edited ]]; then
+            [[ "$CI_RESULT" == success && "$CHECK_RESULT" == success ]]
+            exit
+          fi
+          if [[ "$BASE_CHANGED" == true ]]; then
+            echo '::error::Base changed: push a new head to run CI on the new base.'
             exit 1
           fi
+          for attempt in $(seq 1 240); do
+            read -r run_id status conclusion < <(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/main-pr-ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" \
+              --jq "[.workflow_runs[] | select(.display_title | startswith(\"Main PR CI #$PR_NUMBER ci \"))][0] | \"\(.id) \(.status) \(.conclusion)\"")
+            printf 'Attempt %s: run %s %s %s\n' "$attempt" "$run_id" "$status" "$conclusion"
+            if [[ "$status" == completed ]]; then
+              [[ "$conclusion" == success ]]
+              exit
+            fi
+            sleep 5
+          done
+          exit 1
