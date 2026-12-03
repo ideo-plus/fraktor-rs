@@ -24,6 +24,9 @@
 //! model action on it and reads back the decision count, `c`'s current
 //! instance and the last read:
 //!
+//! - `init`, `initFatalB`: the chain, in the second with `b` marked failed
+//!   fatally before `c` starts: `b`'s restart fails in `post_restart` and a
+//!   second restart succeeds;
 //! - `raise`: `a`, `b` or `c` fails on a message, and the failure waits;
 //! - `sendUser`: a message is queued at `c`;
 //! - `read`: `TestActorRef::underlying_snapshot`, caught when it panics;
@@ -66,6 +69,7 @@ struct Shared {
   generations: AtomicI64,
   fatal_armed: AtomicBool,
   fatal_fired: AtomicBool,
+  b_fatal_armed: AtomicBool,
   current: Mutex<Snap>,
   a: Mutex<Option<ActorRef>>,
   b: Mutex<Option<ActorRef>>,
@@ -101,7 +105,9 @@ struct Snap {
 }
 
 /// `root`, `a` and `b`: each starts its next actor when it has one, fails on
-/// [`Fail`], and decides on its child's failures through [`Shared`].
+/// [`Fail`], and decides on its child's failures through [`Shared`]. The
+/// first `post_restart` of `b` after the driver arms it fails, which marks
+/// `b` failed fatally.
 struct Node {
   shared: Arc<Shared>,
   next: Option<&'static str>,
@@ -125,6 +131,13 @@ impl Actor for Node {
     if message.is::<Fail>() {
       panic!("held decision");
     }
+  }
+
+  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    if self.next.is_none() && self.shared.b_fatal_armed.swap(false, Ordering::Relaxed) {
+      panic!("post_restart of b fails once");
+    }
+    self.pre_start(context);
   }
 
   fn supervisor_strategy(&self) -> SupervisorStrategy {
@@ -193,7 +206,10 @@ struct World {
 }
 
 impl World {
-  fn new() -> Self {
+  /// Builds the chain; with `fatal_b`, `b` is marked failed fatally
+  /// before `c` starts, so that `b`'s first restart, whose default
+  /// `pre_restart` stops the children, has none to stop.
+  fn new(fatal_b: bool) -> Self {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let shared = Arc::new(Shared::default());
     let root_shared = Arc::clone(&shared);
@@ -202,6 +218,15 @@ impl World {
       spec.system_mut().actor_of(Props::new(|| Node { shared: Arc::new(Shared::default()), next: None }));
     spec.system_mut().run_until_idle();
     let b = shared.b.lock().unwrap().clone().expect("b is published");
+    if fatal_b {
+      shared.directive.store(RESTART, Ordering::Relaxed);
+      shared.b_fatal_armed.store(true, Ordering::Relaxed);
+      b.tell(Fail, spec.system().dead_letters());
+      spec.system_mut().run_until_idle();
+      assert!(!shared.b_fatal_armed.load(Ordering::Relaxed), "the restart of b ran its post_restart");
+      assert_eq!(shared.decisions.load(Ordering::Relaxed), 2, "a decided on b's failure and on its failed restart");
+      shared.decisions.store(0, Ordering::Relaxed);
+    }
     let target_shared = Arc::clone(&shared);
     let props = Props::new(move || {
       let gen = target_shared.generations.fetch_add(1, Ordering::Relaxed) + 1;
@@ -372,8 +397,8 @@ struct Picks {
 }
 
 fn apply(world: &mut Option<World>, state: &FixtureState) -> Result {
-  if state.action == "init" {
-    *world = Some(World::new());
+  if state.action == "init" || state.action == "initFatalB" {
+    *world = Some(World::new(state.action == "initFatalB"));
     return Ok(());
   }
   let world = world.as_mut().ok_or_else(|| String::from("a step before init"))?;
@@ -402,10 +427,9 @@ fn replay(seed: &str, json: &str) {
     itf::from_str(json).unwrap_or_else(|error| panic!("seed {seed}: the fixture decodes: {error}"));
   assert!(!fixture.traces.is_empty(), "seed {seed}: the fixture holds traces");
   for (trace, Trace { states }) in fixture.traces.iter().enumerate().map(|(index, trace)| (index + 1, trace)) {
-    assert_eq!(
-      states.first().map(|state| state.action.as_str()),
-      Some("init"),
-      "seed {seed}, trace {trace} starts at init"
+    assert!(
+      matches!(states.first().map(|state| state.action.as_str()), Some("init" | "initFatalB")),
+      "seed {seed}, trace {trace} starts at an initial action"
     );
     let mut world = None;
     for (step, state) in states.iter().enumerate() {
@@ -438,4 +462,9 @@ fn replays_the_model_traces_of_seed_0x17370() {
 #[test]
 fn replays_the_model_traces_of_seed_0x5eed1737() {
   replay("0x5eed1737", include_str!("fixtures/test_actor_ref_held/0x5eed1737.json"));
+}
+
+#[test]
+fn replays_the_model_traces_of_seed_0x1737_from_a_fatally_marked_b() {
+  replay("0x1737 (initFatalB)", include_str!("fixtures/test_actor_ref_held/0x1737-fatal-b.json"));
 }

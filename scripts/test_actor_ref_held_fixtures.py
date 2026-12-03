@@ -3,7 +3,8 @@
 """Writes the trace fixtures that test_actor_ref_held_mbt_test.rs replays.
 
 Each fixture holds the traces `quint run --mbt` draws from
-crates/fraktor-actor/specs/test_actor_ref_held.qnt for one seed, with the
+crates/fraktor-actor/specs/test_actor_ref_held.qnt for one seed and one
+initial action (`init`, or `initFatalB` for a `B` marked failed fatally), with the
 arguments quint-connect 0.1.2 passes for 150 samples of at most 12 steps,
 and the quint that package-lock.json pins. Of those, it keeps up to three
 traces per case of a read (see `selected`), so that a review can read the
@@ -31,6 +32,8 @@ SPEC = "crates/fraktor-actor/specs/test_actor_ref_held.qnt"
 FIXTURES = Path("crates/fraktor-actor/tests/fixtures/test_actor_ref_held")
 QUINT = Path("node_modules/.bin/quint")
 SEEDS = ("0xa1737", "0x1737", "0x17370", "0x5eed1737")
+# Fixtures drawn from another initial action than `init`: (seed, init, file stem).
+OTHER_INITS = (("0x1737", "initFatalB", "0x1737-fatal-b"),)
 SAMPLES = 150
 MAX_STEPS = 12
 # Of the SAMPLES traces, the fixture keeps, in quint's order, each trace that
@@ -38,10 +41,11 @@ MAX_STEPS = 12
 PER_CASE = 3
 
 
-def quint_args(seed: str, out_itf: str) -> list[str]:
+def quint_args(seed: str, init: str, out_itf: str) -> list[str]:
     samples = str(SAMPLES)
+    init_args = [] if init == "init" else ["--init", init]
     return [
-        "run", SPEC, "--seed", seed, "--max-samples", samples, "--n-traces", samples,
+        "run", SPEC, *init_args, "--seed", seed, "--max-samples", samples, "--n-traces", samples,
         "--out-itf", out_itf, "--mbt", "--verbosity", "0", "--max-steps", str(MAX_STEPS),
     ]
 
@@ -77,7 +81,9 @@ def read_cases(states: list[dict]) -> set[str]:
         if state["mbt::actionTaken"] != "read":
             continue
         pending, fatal = before["pending"], before["cFatal"]
-        if pending in ("A", "B"):
+        if pending == "B" and before["bFatal"]:
+            cases.add("held by a fatally marked B")
+        elif pending in ("A", "B"):
             cases.add(f"held by {pending}")
         elif pending == "C":
             cases.add("held after a fatal restart" if fatal else "held by C")
@@ -105,22 +111,25 @@ def dumps(value) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def render(seed: str) -> str:
+def render(seed: str, init: str) -> str:
     version = subprocess.run([str(QUINT), "--version"], check=True, capture_output=True, text=True).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="test-actor-ref-held-") as tmp:
-        subprocess.run([str(QUINT), *quint_args(seed, f"{tmp}/run_{{seq}}.itf.json")], check=True)
+        subprocess.run([str(QUINT), *quint_args(seed, init, f"{tmp}/run_{{seq}}.itf.json")], check=True)
         runs = sorted(Path(tmp).glob("run_*.itf.json"), key=lambda path: int(re.findall(r"\d+", path.name)[0]))
         traces = [json.loads(path.read_text(encoding="utf-8"))["states"] for path in runs]
     if len(traces) != SAMPLES:
         sys.exit(f"seed {seed}: quint wrote {len(traces)} traces, expected {SAMPLES}")
+    cases = ("held by A, by B or by C, held after a fatal restart, "
+             "running with messages queued, before or after a fatal restart")
+    if init != "init":
+        cases = "held by A, by a B marked failed fatally" + cases[len("held by A, by B"):]
     meta = {
         "source": SPEC,
         "seed": seed,
         "quint": version,
-        "command": "quint " + " ".join(quint_args(seed, "DIR/run_{seq}.itf.json")),
+        "command": "quint " + " ".join(quint_args(seed, init, "DIR/run_{seq}.itf.json")),
         "kept": f"each trace that reads c in a case fewer than {PER_CASE} kept traces read it in yet, "
-        "in quint's order; the cases: held by A, by B or by C, held after a fatal restart, "
-        "running with messages queued, before or after a fatal restart",
+        f"in quint's order; the cases: {cases}",
         "rewrite": "python3 scripts/test_actor_ref_held_fixtures.py",
         "replayedBy": "crates/fraktor-actor/tests/test_actor_ref_held_mbt_test.rs",
     }
@@ -136,9 +145,10 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="fail when a fixture differs from a fresh run")
     args = parser.parse_args()
     stale = []
-    for seed in SEEDS:
-        path = FIXTURES / f"{seed}.json"
-        text = render(seed)
+    runs = [(seed, "init", seed) for seed in SEEDS] + list(OTHER_INITS)
+    for seed, init, stem in runs:
+        path = FIXTURES / f"{stem}.json"
+        text = render(seed, init)
         if args.check:
             if not path.is_file() or path.read_text(encoding="utf-8") != text:
                 stale.append(str(path))

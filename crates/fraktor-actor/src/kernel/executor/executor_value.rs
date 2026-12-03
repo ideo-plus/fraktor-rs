@@ -4512,12 +4512,7 @@ impl SharedTables {
     let Some(mailbox) = self.mailbox_of(target) else {
       return false;
     };
-    // A fatal restart failure records no perpetrator and its mark stays
-    // after a later restart, so only the suspended mailbox tells that the
-    // fresh instance waits for a decision.
-    let awaits_decision = |cell: &ActorCell| {
-      cell.is_created() && (cell.perpetrator().is_some() || (cell.is_failed_fatally() && mailbox.is_suspended()))
-    };
+    let awaits_decision = |cell: &ActorCell| Self::awaits_failure_decision(cell, &mailbox);
     let Some((own, parent)) = mailbox.with_cell(|cell| (awaits_decision(cell), cell.parent())) else {
       return false;
     };
@@ -4546,6 +4541,18 @@ impl SharedTables {
     true
   }
 
+  /// Returns whether `cell`, whose mailbox is `mailbox`, has failed and
+  /// holds its instance for its parent's decision. A failure records its
+  /// perpetrator, except on a cell marked failed fatally: a restart whose
+  /// `post_restart` failed sets that mark, no later restart clears it, and
+  /// every later failure keeps it in place of a perpetrator, as Pekko's
+  /// `setFailed` keeps `FailedFatally` (dungeon/FaultHandling.scala:79-82,
+  /// 215-225). On such a cell only the suspended mailbox tells the failure.
+  #[cfg(feature = "test-support")]
+  fn awaits_failure_decision(cell: &ActorCell, mailbox: &Mailbox<ActorCell>) -> bool {
+    cell.is_created() && (cell.perpetrator().is_some() || (cell.is_failed_fatally() && mailbox.is_suspended()))
+  }
+
   /// Returns whether the nearest ancestor from `parent` upwards that has
   /// recorded a failure waits for its own parent's decision with its
   /// instance in place, not for children it stops. An ancestor whose
@@ -4554,8 +4561,11 @@ impl SharedTables {
   fn ancestor_awaits_failure_decision(&self, parent: Option<ActorRef>) -> bool {
     let mut next = parent;
     while let Some(actor) = next {
+      let Some(mailbox) = self.mailbox_of(&actor) else {
+        return false;
+      };
       let Some((failed, parent)) =
-        self.with_cell(&actor, |cell| (cell.perpetrator().is_some() && cell.is_created(), cell.parent()))
+        mailbox.with_cell(|cell| (Self::awaits_failure_decision(cell, &mailbox), cell.parent()))
       else {
         return false;
       };

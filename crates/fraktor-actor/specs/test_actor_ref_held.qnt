@@ -30,6 +30,15 @@
 // the port reads through a probe, which runs after the user messages queued
 // before it (the order `test_actor_ref.qnt` checks as I4).
 //
+// `initFatalB` starts from a `B` marked failed fatally: a restart of `B`
+// whose `post_restart` failed, before `C` was started, and a second restart
+// that succeeded. No restart clears the mark, and a later failure of `B`
+// keeps it in place of a perpetrator (dungeon/FaultHandling.scala:79-87,
+// 215-225), yet it suspends `C` and waits for a decision like any other.
+// A restart of the marked `B` skips `pre_restart`, so it does not stop `C`
+// but restarts it as a surviving child (dungeon/FaultHandling.scala:92-105,
+// 278-293).
+//
 // A decision is one step: it settles every run it causes, so no read falls
 // between a restart of `A` or `B` and the stop of `C` it brings. The one
 // exception is a restart of `C` whose `post_restart` fails: the step ends
@@ -50,6 +59,8 @@ module test_actor_ref_held {
   var cCount: int
   var cQueue: int
   var cFatal: bool
+  // Whether `B` carries the fatal mark of an earlier failed restart.
+  var bFatal: bool
   // The failure that waits for a decision: "none", "A", "B" or "C".
   var pending: str
   // Whether the next restart of `C` fails in `post_restart`.
@@ -61,7 +72,8 @@ module test_actor_ref_held {
   var readMovedDecision: bool
   var readSkippedQueue: bool
 
-  action init = all {
+  action initWith(markB: bool): bool = all {
+    bFatal' = markB,
     cAlive' = true,
     cGen' = 1,
     cFailures' = 0,
@@ -76,6 +88,10 @@ module test_actor_ref_held {
     readMovedDecision' = false,
     readSkippedQueue' = false,
   }
+
+  action init = initWith(false)
+
+  action initFatalB = initWith(true)
 
   val held = cAlive and pending != "none"
 
@@ -100,6 +116,7 @@ module test_actor_ref_held {
     cCount' = cCount,
     cQueue' = cQueue,
     cFatal' = cFatal,
+    bFatal' = bFatal,
     decisions' = decisions,
     userSent' = userSent,
     lastRead' = lastRead,
@@ -117,6 +134,7 @@ module test_actor_ref_held {
     cFailures' = cFailures,
     cCount' = cCount,
     cFatal' = cFatal,
+    bFatal' = bFatal,
     pending' = pending,
     fatalArmed' = fatalArmed,
     decisions' = decisions,
@@ -125,11 +143,12 @@ module test_actor_ref_held {
   }
 
   // The pending failure's parent decides. A restart or a stop of `A` or
-  // `B` stops `C` with them; a restart of `C` builds the next instance,
-  // which then handles the queued messages, unless its `post_restart` fails.
+  // `B` stops `C` with them, except that a restart of a `B` marked failed
+  // fatally restarts `C`; a restart of `C` builds the next instance, which
+  // then handles the queued messages, unless its `post_restart` fails.
   action decide(directive: str): bool = all {
     pending != "none",
-    val restartsC = pending == "C" and directive == "Restart"
+    val restartsC = directive == "Restart" and (pending == "C" or (pending == "B" and bFatal))
     val failsAgain = restartsC and fatalArmed
     all {
       cAlive' = restartsC,
@@ -141,6 +160,7 @@ module test_actor_ref_held {
       pending' = if (failsAgain) "C" else "none",
       fatalArmed' = false,
     },
+    bFatal' = bFatal,
     decisions' = decisions + 1,
     userSent' = userSent,
     lastRead' = lastRead,
@@ -152,21 +172,25 @@ module test_actor_ref_held {
   // probe runs after them.
   action readWith(direct: bool, settleFirst: bool): bool = all {
     val settles = settleFirst and held
+    // A decision a read drives answers `Restart`, which keeps `C` alive
+    // only when it restarts `C` itself or a `B` marked failed fatally.
+    val restartsC = settles and (pending == "C" or (pending == "B" and bFatal))
     all {
-      cAlive' = (cAlive and not(settles and pending != "C")),
+      cAlive' = (cAlive and not(settles and not(restartsC))),
       pending' = if (settles) "none" else pending,
       decisions' = if (settles) decisions + 1 else decisions,
-      cGen' = if (settles and pending == "C") cGen + 1 else cGen,
-      cFailures' = if (settles and pending == "C") 0 else cFailures,
+      cGen' = if (restartsC) cGen + 1 else cGen,
+      cFailures' = if (restartsC) 0 else cFailures,
       cFatal' = cFatal,
+      bFatal' = bFatal,
       fatalArmed' = if (settles) false else fatalArmed,
       readMovedDecision' = (readMovedDecision or settles),
       val drains = cAlive and not(held) and not(direct)
       all {
-        cCount' = if (settles and pending == "C") cQueue else if (drains) cCount + cQueue else cCount,
+        cCount' = if (restartsC) cQueue else if (drains) cCount + cQueue else cCount,
         cQueue' = if (settles or drains) 0 else cQueue,
         lastRead' =
-          if (not(cAlive) or (settles and pending != "C")) { kind: "terminated", gen: 0, failures: 0, count: 0 }
+          if (not(cAlive) or (settles and not(restartsC))) { kind: "terminated", gen: 0, failures: 0, count: 0 }
           else if (settles) { kind: "value", gen: cGen + 1, failures: 0, count: cQueue }
           else if (drains) { kind: "value", gen: cGen, failures: cFailures, count: cCount + cQueue }
           else current,
@@ -210,6 +234,12 @@ module test_actor_ref_held {
   // 4a100d8d7: `C`'s own non-fatal failure and its parent's are read off
   // the instance, but not a failed grandparent or a fatal restart.
   action bugParentOnly = readWith(false, not((pending == "C" and not(cFatal)) or pending == "B"))
+
+  // 220cdd5a6: the ancestors are read off the instance only when they
+  // recorded a perpetrator, so a failure of a `B` marked failed fatally goes
+  // through the probe. `C`'s own fatal mark still reads it directly, since
+  // `B`'s failure suspends `C`.
+  action bugAncestorPerpetratorOnly = readWith(false, pending == "B" and bFatal and not(cFatal))
 
   // Over-broad: every read is taken off the instance, so a running actor
   // is read before the messages queued ahead of the read.
@@ -286,6 +316,27 @@ module test_actor_ref_held {
       .then(read)
       .expect(lastRead.kind == "terminated" and decisions == 2 and invariant)
 
+  // A failure of a `B` marked failed fatally holds `C` like any other, and
+  // the restart of `B` then restarts `C`, which runs the queued message.
+  run heldByFatallyMarkedParentTest =
+    initFatalB
+      .then(raise("B", false))
+      .then(sendUser)
+      .then(read)
+      .expect(lastRead == { kind: "value", gen: 1, failures: 0, count: 0 } and decisions == 0 and invariant)
+      .then(decide("Restart"))
+      .expect(cAlive and cGen == 2 and cCount == 1 and pending == "none")
+      .then(read)
+      .expect(lastRead == { kind: "value", gen: 2, failures: 0, count: 1 } and decisions == 1 and invariant)
+
+  // A stop of the marked `B` stops `C` with it.
+  run stopFatallyMarkedParentTest =
+    initFatalB
+      .then(raise("B", false))
+      .then(decide("Stop"))
+      .then(read)
+      .expect(lastRead.kind == "terminated" and decisions == 1 and invariant)
+
   run bugProbeDrivesEveryDecisionTest =
     init
       .then(raise("C", false))
@@ -310,6 +361,12 @@ module test_actor_ref_held {
       .then(decide("Restart"))
       .then(bugParentOnly)
       .expect(not(readKeepsDecisions) and lastRead.gen == 3)
+
+  run bugAncestorPerpetratorOnlyTest =
+    initFatalB
+      .then(raise("B", false))
+      .then(bugAncestorPerpetratorOnly)
+      .expect(not(readKeepsDecisions) and lastRead.gen == 2)
 
   run bugDirectWhileRunningTest =
     init
