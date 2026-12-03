@@ -70,8 +70,8 @@ use crate::kernel::{
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
     Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
-    Next, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage, Throughput,
-    UnboundedQueue, DEFAULT_DISPATCHER_ID,
+    Next, ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage,
+    Throughput, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -200,12 +200,13 @@ const POLL_SLICE: Duration = Duration::from_millis(1);
 type ActorKey = (u64, u32);
 
 /// What the shared actor table keeps for one live actor: its handle, its
-/// mailbox (which owns the `ActorCell` and all per-actor state), and its
-/// parent supervision record when it has children.
+/// mailbox, restart history for a child without a parent record, and its
+/// supervision record when it has children.
 struct ActorEntry {
   self_ref: ActorRef,
   mailbox: Arc<Mailbox<ActorCell>>,
   supervision: Option<ParentEntry>,
+  restart_history: RestartHistory,
 }
 
 /// What a parent waits for its dying children for (Pekko's
@@ -902,6 +903,7 @@ struct ExecutorState {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
   in_run_depth: usize,
+  run_returned: Option<Arc<AtomicBool>>,
   /// The registrations of watchers without a cell: their `watching` table.
   non_cell_watching: Vec<NonCellWatch>,
   /// The watchers of a watched actor without a cell: its `watched_by` table.
@@ -1047,6 +1049,13 @@ impl ExecutorState {
     match self.actors.get_mut(&parent.key()) {
       | Some(entry) => entry.supervision.as_mut(),
       | None => self.ref_parents.iter_mut().find(|entry| &entry.parent == parent),
+    }
+  }
+
+  fn restart_history_mut(&mut self, parent: Option<&ActorRef>, child: &ActorRef) -> Option<&mut RestartHistory> {
+    match parent {
+      | Some(parent) => self.parent_entry_mut(parent)?.child_record_mut(child).map(|record| &mut record.history),
+      | None => self.actors.get_mut(&child.key()).map(|entry| &mut entry.restart_history),
     }
   }
 
@@ -1282,7 +1291,8 @@ impl Executor {
     let routes_closed = Arc::new(AtomicBool::new(false));
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
-    let manual = Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory));
+    let manual =
+      Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory).with_user_guardian(user_guardian.key()));
     let termination = TerminationFuture::new(key);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
@@ -1296,6 +1306,7 @@ impl Executor {
       actors: BTreeMap::new(),
       ref_parents: Vec::new(),
       in_run_depth: 0,
+      run_returned: None,
       non_cell_watching: Vec::new(),
       non_cell_watched_by: Vec::new(),
       function_refs,
@@ -3512,8 +3523,11 @@ impl SharedTables {
   fn drive_termination_hooks(&self) {
     while self.inner.with(|s| !s.termination_hooks.is_empty()) {
       self.fire_due_timers();
-      self.take_one_from_boundary();
+      let polled = self.take_one_from_boundary();
       let Some(task) = self.manual.pop() else {
+        if polled {
+          continue;
+        }
         return;
       };
       self.run_task(task, None);
@@ -4001,7 +4015,12 @@ impl SharedTables {
     };
     let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy.clone(), capacities);
     mailbox.put_back_cell(Box::new(cell));
-    let entry = ActorEntry { self_ref: self_ref.clone(), mailbox: Arc::clone(&mailbox), supervision: None };
+    let entry = ActorEntry {
+      self_ref: self_ref.clone(),
+      mailbox: Arc::clone(&mailbox),
+      supervision: None,
+      restart_history: RestartHistory::new(),
+    };
     if require_unique_name {
       if self.tree.try_insert_cell(&parent_path, label.clone(), self_ref.clone()).is_err() {
         drop(mailbox.close());
@@ -4372,8 +4391,11 @@ impl SharedTables {
   pub(crate) fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
     let in_run = InRunGuard::enter(self);
     let outcome = self.receive_directly_in_run(target, message, sender);
-    drop(in_run);
+    let ready = in_run.finish();
     self.settle_after_run();
+    if ready && !self.is_terminated() {
+      self.manual.notify();
+    }
     outcome
   }
 
@@ -5975,8 +5997,11 @@ impl SharedTables {
   pub(crate) fn run_until_idle(&self) {
     loop {
       self.fire_due_timers();
-      self.take_one_from_boundary();
+      let polled = self.take_one_from_boundary();
       let Some(task) = self.manual.pop() else {
+        if polled {
+          continue;
+        }
         return;
       };
       self.run_task(task, None);
@@ -6043,20 +6068,27 @@ impl SharedTables {
     false
   }
 
-  fn take_one_from_boundary(&self) {
+  fn take_one_from_boundary(&self) -> bool {
     if let Some(envelope) = self.boundary.poll() {
       self.manual.submit(ManualTask::Envelope(envelope));
+      true
+    } else {
+      false
     }
   }
 
   /// Runs one piece of work and returns whether it handed a normal message to
   /// an actor or delivered an envelope.
-  fn run_task(&self, task: ManualTask<ActorCell>, budget: Option<Throughput>) -> bool {
+  fn run_task(&self, (task, user_turn): ReadyTask<ActorCell>, budget: Option<Throughput>) -> bool {
     let fatal = FatalOnUnwind::new(self);
     let in_run = InRunGuard::enter(self);
     let delivered = match task {
       | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
       | ManualTask::Run(run) => self.run_mailbox(run, budget),
+      | ManualTask::UserGuardianFailure { failure, table_parent, .. } => {
+        self.decide_user_failure(*failure, table_parent.as_ref());
+        false
+      },
       | ManualTask::ResumeDebug(work) => {
         let old = self.inner.with(|s| s.pending_unsubscriber_debug.replace(work));
         drop(old);
@@ -6067,8 +6099,12 @@ impl SharedTables {
         false
       },
     };
-    drop(in_run);
+    let user_ready = user_turn.is_some_and(UserTurn::finish);
+    let run_ready = in_run.finish();
     self.settle_after_run();
+    if (user_ready || run_ready) && !self.is_terminated() {
+      self.manual.notify();
+    }
     fatal.disarm();
     delivered
   }
@@ -6349,7 +6385,7 @@ impl SharedTables {
     self.fire_due_timers();
     let arrived = self.arrivals.as_ref().map_or(0, |arrivals| arrivals.count());
     let has_work = |shared: &Self| {
-      !shared.manual.is_empty()
+      shared.manual.has_runnable()
         || shared.boundary.has_pending()
         || shared.arrivals.as_ref().is_some_and(|arrivals| arrivals.count() != arrived)
     };
@@ -6369,7 +6405,6 @@ impl SharedTables {
         let slice = (wait_cap - waited).min(POLL_SLICE);
         if let Some(envelope) = self.boundary.poll_within(slice) {
           self.manual.submit(ManualTask::Envelope(envelope));
-          return true;
         }
         waited += slice;
         self.fire_due_timers();
@@ -6601,12 +6636,13 @@ impl SharedTables {
     let mut idle_rounds = 0;
     while !self.branch_complete(guardian) {
       self.fire_due_timers();
-      self.take_one_from_boundary();
+      let polled = self.take_one_from_boundary();
       match self.manual.pop() {
         | Some(task) => {
           idle_rounds = 0;
           self.run_task(task, None);
         },
+        | None if polled => idle_rounds = 0,
         | None => {
           idle_rounds += 1;
           if idle_rounds >= 4 {
@@ -6624,12 +6660,13 @@ impl SharedTables {
     let mut idle_rounds = 0;
     while self.queued_notices.load(Ordering::Relaxed) > 0 || self.manual.pending_dwms() > 0 {
       self.fire_due_timers();
-      self.take_one_from_boundary();
+      let polled = self.take_one_from_boundary();
       match self.manual.pop() {
         | Some(task) => {
           idle_rounds = 0;
           self.run_task(task, None);
         },
+        | None if polled => idle_rounds = 0,
         | None => {
           idle_rounds += 1;
           if idle_rounds >= 4 {
@@ -6978,13 +7015,78 @@ impl SharedTables {
       }
     }
     match cell.parent() {
-      | None => self.inline_decide(cell, failure, None),
+      | None => self.enqueue_user_failure(failure, None),
+      | Some(parent) if self.is_user_guardian(&parent) => self.enqueue_user_failure(failure, Some(parent)),
       | Some(parent) => {
         if self.has_entry(&parent) {
           self.send_system(&parent, SystemMessage::Failed(Box::new(failure)));
         } else {
-          self.inline_decide(cell, failure, Some(parent));
+          self.inline_decide(cell, failure, parent);
         }
+      },
+    }
+  }
+
+  fn enqueue_user_failure(&self, failure: Failure, table_parent: Option<ActorRef>) {
+    if self.user_guardian_cannot_decide() {
+      return;
+    }
+    let after_run =
+      self.inner.with(|s| Arc::clone(s.run_returned.get_or_insert_with(|| Arc::new(AtomicBool::new(false)))));
+    drop(self.manual.enqueue_user_failure(ManualTask::UserGuardianFailure {
+      failure: Box::new(failure),
+      table_parent,
+      after_run,
+    }));
+  }
+
+  fn user_guardian_cannot_decide(&self) -> bool {
+    self.is_terminated() || self.fatal.load(Ordering::Acquire) || self.guardian_is_down(&self.user_guardian)
+  }
+
+  fn can_decide_user_failure(&self, child: &ActorRef, table_parent: Option<&ActorRef>) -> bool {
+    if self.user_guardian_cannot_decide() || !self.has_entry(child) {
+      return false;
+    }
+    match table_parent {
+      | Some(parent) => self.is_child_in_table(parent, child),
+      | None => self.tree.child_of(&self.user_guardian.path(), child.path().name()).as_ref() == Some(child),
+    }
+  }
+
+  /// Handles a child's Failed on /user's turn, after the child returns its cell.
+  fn decide_user_failure(&self, failure: Failure, table_parent: Option<&ActorRef>) {
+    let child = &failure.child;
+    if !self.can_decide_user_failure(child, table_parent) {
+      return;
+    }
+    let previous = self.inner.with(|s| s.replace_user_guardian_failure_sender(child));
+    drop(previous);
+    let inputs = self.decision_inputs(&self.user_guardian, &failure, false);
+    let decision = self.choose_decision(child, failure.kind, &inputs);
+    if !self.can_decide_user_failure(child, table_parent) {
+      return;
+    }
+    match decision {
+      | Decision::Apply(directive, strategy, all_for_one) => {
+        let local = match directive {
+          | Directive::Escalate => {
+            self.guardian_failed_with_failure(&self.user_guardian, &failure);
+            return;
+          },
+          | Directive::Resume => LocalDirective::Resume,
+          | Directive::Restart => LocalDirective::Restart,
+          | Directive::Stop => LocalDirective::Stop,
+        };
+        if strategy.is_logging_enabled() {
+          self.log_supervision_failure(&failure, local);
+        }
+        if self.can_decide_user_failure(child, table_parent) {
+          self.apply_directive(table_parent, &failure, local, &strategy, all_for_one, RestartCause::of(&failure));
+        }
+      },
+      | Decision::DeciderPanicked { message, cause_type, payload } => {
+        self.guardian_failed(&self.user_guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
       },
     }
   }
@@ -7031,7 +7133,7 @@ impl SharedTables {
           self.log_supervision_failure(&failure, local);
         }
         let cause = RestartCause::of(&failure);
-        self.apply_directive(Some(&self_ref), None, &failure, local, &strategy, all_for_one, cause);
+        self.apply_directive(Some(&self_ref), &failure, local, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
         let own_failure = Failure {
@@ -7064,49 +7166,17 @@ impl SharedTables {
   /// panic here has no parent run to fail in: the panic is published, and
   /// a child with an instance is resumed with the cause of its failure,
   /// while a child whose start failed is left as it is.
-  fn inline_decide(&self, cell: &mut ActorCell, failure: Failure, parent: Option<ActorRef>) {
-    let under_user_guardian = match &parent {
-      | None => true,
-      | Some(parent) => parent == &self.user_guardian,
-    };
-    let (user_down, guardian_strategy, parent_is_fn) = self.inner.with(|s| {
-      (
-        s.user_guardian_down,
-        s.guardian_strategy.clone(),
-        parent.as_ref().is_some_and(|parent| s.function_refs.contains(parent)),
-      )
-    });
-    if under_user_guardian && user_down {
-      return;
-    }
-    if under_user_guardian {
-      // Pekko's `/user` handles the child's `Failed` while its
-      // `currentMessage` holds the failing child's envelope. Child
-      // termination hooks read that sender until `/user` completes an
-      // ordinary receive.
-      let previous_sender = self.inner.with(|s| s.replace_user_guardian_failure_sender(&failure.child));
-      drop(previous_sender);
-    }
-    let inputs = match &parent {
-      | Some(parent) => self.decision_inputs(parent, &failure, parent_is_fn),
-      | None => DecisionInputs {
-        governing: Some(guardian_strategy),
-        spawn_strategy: None,
-        escalation: failure.escalation,
-        parent_not_top: false,
-      },
-    };
+  fn inline_decide(&self, cell: &mut ActorCell, failure: Failure, parent: ActorRef) {
+    let parent_is_fn = self.inner.with(|s| s.function_refs.contains(&parent));
+    let inputs = self.decision_inputs(&parent, &failure, parent_is_fn);
     match self.choose_decision(&failure.child, failure.kind, &inputs) {
       | Decision::Apply(directive, strategy, all_for_one) => {
         let local = match directive {
           | Directive::Escalate => {
-            if under_user_guardian {
-              self.guardian_failed_with_failure(&self.user_guardian, &failure);
-            } else if let Some(guardian) = parent.as_ref().filter(|parent| {
-              Self::same_watch_target(parent, &self.system_guardian)
-                || Self::same_watch_target(parent, &self.root_guardian)
-            }) {
-              self.guardian_failed_with_failure(guardian, &failure);
+            if Self::same_watch_target(&parent, &self.system_guardian)
+              || Self::same_watch_target(&parent, &self.root_guardian)
+            {
+              self.guardian_failed_with_failure(&parent, &failure);
             } else if cell.is_created() {
               self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
             }
@@ -7120,14 +7190,9 @@ impl SharedTables {
           self.log_supervision_failure(&failure, local);
         }
         let cause = RestartCause::of(&failure);
-        self.apply_directive(parent.as_ref(), Some(cell), &failure, local, &strategy, all_for_one, cause);
+        self.apply_directive(Some(&parent), &failure, local, &strategy, all_for_one, cause);
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
-        if under_user_guardian {
-          let guardian = self.user_guardian.clone();
-          self.guardian_failed(&guardian, cause_type, &message, payload.map(ErrorCause::from_payload));
-          return;
-        }
         self.publish_child_failure(&failure.child, cause_type, &message, payload.map(ErrorCause::from_payload));
         if cell.is_created() {
           self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
@@ -7216,14 +7281,10 @@ impl SharedTables {
   /// counted: the granted restart suspends every sibling but the failed child
   /// and recreates them all, and a refused one, like a stop, stops them all.
   ///
-  /// The record a permission is asked against is the child's record in the
-  /// table of `table_parent`; a decision on the spot for a child with no table
-  /// reads the record its own entry keeps.
-  #[allow(clippy::too_many_arguments)]
+  /// A restart uses the record in `table_parent` or the child's own entry.
   fn apply_directive(
     &self,
     table_parent: Option<&ActorRef>,
-    mut failing_cell: Option<&mut ActorCell>,
     failure: &Failure,
     directive: LocalDirective,
     strategy: &SupervisorStrategy,
@@ -7239,23 +7300,23 @@ impl SharedTables {
       | LocalDirective::Restart => true,
       | LocalDirective::Stop => false,
     };
-    if all_for_one == AllForOne::Governing && (table_parent.is_none() || table_parent == Some(&self.user_guardian)) {
+    let user_decision = table_parent.is_none() || table_parent == Some(&self.user_guardian);
+    if all_for_one == AllForOne::Governing && user_decision {
+      let siblings = self.top_level_actors();
       let granted = if restart {
         match strategy.restart_permission() {
           | Some((limit, window)) => {
             let mut granted = true;
-            for sibling in self.top_level_actors() {
-              let in_table = self
-                .inner
-                .with(|s| s.parent_entry(&self.user_guardian).and_then(|entry| entry.child_record(&sibling)).is_some());
-              let asked_against = if in_table { Some(self.user_guardian.clone()) } else { None };
-              if !self.request_permission_for(
-                asked_against.as_ref(),
-                failing_cell.as_deref_mut(),
-                &sibling,
-                limit,
-                window,
-              ) {
+            for sibling in &siblings {
+              let now = self.restart_permission_time(limit, window);
+              if !self.can_decide_user_failure(child, table_parent) {
+                return;
+              }
+              if !self.has_entry(sibling) {
+                continue;
+              }
+              let parent = self.is_child_in_table(&self.user_guardian, sibling).then_some(&self.user_guardian);
+              if !self.request_permission_for(parent, sibling, limit, window, now) {
                 granted = false;
                 break;
               }
@@ -7268,15 +7329,15 @@ impl SharedTables {
         false
       };
       if granted {
-        for sibling in self.top_level_actors() {
-          if &sibling != child {
-            self.send_system(&sibling, SystemMessage::Suspend);
+        for sibling in siblings.iter().filter(|sibling| self.has_entry(sibling)) {
+          if sibling != child {
+            self.send_system(sibling, SystemMessage::Suspend);
           }
-          self.send_system(&sibling, SystemMessage::Recreate { cause: cause.clone() });
+          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
         }
       } else {
-        for sibling in self.top_level_actors() {
-          self.stop(&sibling);
+        for sibling in siblings.iter().filter(|sibling| self.has_entry(sibling)) {
+          self.stop(sibling);
         }
       }
       return;
@@ -7293,7 +7354,10 @@ impl SharedTables {
       let granted = if restart {
         match strategy.restart_permission() {
           | Some((limit, window)) => {
-            let now = if window.is_some() && !limit.forbids_restart() { self.now() } else { Duration::ZERO };
+            let now = self.restart_permission_time(limit, window);
+            if user_decision && !self.can_decide_user_failure(child, table_parent) {
+              return;
+            }
             self.inner.with(|s| {
               let mut granted = true;
               for sibling in &siblings {
@@ -7337,16 +7401,25 @@ impl SharedTables {
     }
     if restart {
       let permitted = match strategy.restart_permission() {
-        | Some((limit, window)) => self.request_permission_for(table_parent, failing_cell, child, limit, window),
+        | Some((limit, window)) => {
+          let now = self.restart_permission_time(limit, window);
+          if user_decision && !self.can_decide_user_failure(child, table_parent) {
+            return;
+          }
+          self.request_permission_for(table_parent, child, limit, window, now)
+        },
         | None => {
           if strategy.records_plain_restart() {
-            self.record_plain_for(table_parent, failing_cell, child);
+            self.record_plain_for(table_parent, child);
           }
           true
         },
       };
       if permitted {
         self.send_system(child, SystemMessage::Recreate { cause });
+        if let Some(mailbox) = self.mailbox_of(child).filter(|_| user_decision && !self.children_of(child).is_empty()) {
+          self.manual.prioritize_run(&mailbox);
+        }
       } else {
         match table_parent {
           | Some(parent) => self.stop_from_context(parent, child),
@@ -7361,73 +7434,39 @@ impl SharedTables {
     }
   }
 
+  fn restart_permission_time(&self, limit: RestartLimit, window: Option<Duration>) -> Duration {
+    if window.is_some() && !limit.forbids_restart() {
+      self.now()
+    } else {
+      Duration::ZERO
+    }
+  }
+
   /// Asks the restart record of `child` for one restart under `limit` and `window`.
   fn request_permission_for(
     &self,
     table_parent: Option<&ActorRef>,
-    failing_cell: Option<&mut ActorCell>,
     child: &ActorRef,
     limit: RestartLimit,
     window: Option<Duration>,
+    now: Duration,
   ) -> bool {
-    let now = if window.is_some() && !limit.forbids_restart() { self.now() } else { Duration::ZERO };
-    match table_parent {
-      | Some(parent) => self.inner.with(|s| {
-        let mut history = s
-          .parent_entry(parent)
-          .and_then(|entry| entry.child_record(child))
-          .map(|record| record.history)
-          .unwrap_or_default();
-        let allowed = history.request_permission(limit, window, now);
-        if let Some(entry) = s.parent_entry_mut(parent) {
-          if let Some(record) = entry.child_record_mut(child) {
-            record.history = history;
-          }
-        }
-        allowed
-      }),
-      | None => {
-        if let Some(cell) = failing_cell.filter(|cell| cell.self_ref() == *child) {
-          let mut history = cell.restart_history();
-          let allowed = history.request_permission(limit, window, now);
-          cell.set_restart_history(history);
-          return allowed;
-        }
-        self
-          .with_cell_mut(child, |cell| {
-            let mut history = cell.restart_history();
-            let allowed = history.request_permission(limit, window, now);
-            cell.set_restart_history(history);
-            allowed
-          })
-          .unwrap_or_else(|| {
-            let mut history = RestartHistory::new();
-            history.request_permission(limit, window, now)
-          })
+    self.inner.with(|s| match s.restart_history_mut(table_parent, child) {
+      | Some(history) => history.request_permission(limit, window, now),
+      | None if table_parent.is_some_and(|parent| !self.is_user_guardian(parent)) => {
+        RestartHistory::new().request_permission(limit, window, now)
       },
-    }
+      | None => false,
+    })
   }
 
   /// Records one plain restart request of `child` against its record.
-  fn record_plain_for(&self, table_parent: Option<&ActorRef>, failing_cell: Option<&mut ActorCell>, child: &ActorRef) {
-    match table_parent {
-      | Some(parent) => {
-        self.inner.with(|s| {
-          if let Some(entry) = s.parent_entry_mut(parent) {
-            if let Some(record) = entry.child_record_mut(child) {
-              record.history.record_plain();
-            }
-          }
-        });
-      },
-      | None => {
-        if let Some(cell) = failing_cell.filter(|cell| cell.self_ref() == *child) {
-          cell.record_plain_restart();
-          return;
-        }
-        self.with_cell_mut(child, ActorCell::record_plain_restart);
-      },
-    }
+  fn record_plain_for(&self, table_parent: Option<&ActorRef>, child: &ActorRef) {
+    self.inner.with(|s| {
+      if let Some(history) = s.restart_history_mut(table_parent, child) {
+        history.record_plain();
+      }
+    });
   }
 
   /// Asks `strategy` for the directive for `child`, catching a decider panic.
@@ -8098,20 +8137,38 @@ impl Drop for TerminationCallbackLoan<'_> {
 
 struct InRunGuard<'a> {
   shared: &'a SharedTables,
+  outer_returned: Option<Arc<AtomicBool>>,
+  finished: bool,
 }
 
 impl<'a> InRunGuard<'a> {
   fn enter(shared: &'a SharedTables) -> Self {
-    shared.inner.with(|s| s.in_run_depth += 1);
-    Self { shared }
+    let outer_returned = shared.inner.with(|s| {
+      s.in_run_depth += 1;
+      s.run_returned.take()
+    });
+    Self { shared, outer_returned, finished: false }
+  }
+
+  fn finish(mut self) -> bool {
+    self.finished = true;
+    self.leave()
+  }
+
+  fn leave(&mut self) -> bool {
+    let returned = self.shared.inner.with(|s| {
+      s.in_run_depth = s.in_run_depth.saturating_sub(1);
+      core::mem::replace(&mut s.run_returned, self.outer_returned.take())
+    });
+    returned.is_some_and(|returned| self.shared.manual.return_run(&returned))
   }
 }
 
 impl Drop for InRunGuard<'_> {
   fn drop(&mut self) {
-    self.shared.inner.with(|s| {
-      s.in_run_depth = s.in_run_depth.saturating_sub(1);
-    });
+    if !self.finished {
+      self.leave();
+    }
   }
 }
 

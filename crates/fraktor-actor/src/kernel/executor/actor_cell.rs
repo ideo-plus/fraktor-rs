@@ -33,7 +33,7 @@ use crate::kernel::{
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
   message::{Envelope, Message},
-  supervision::{FailureCatcher, RestartHistory, RunOutcome, SupervisorStrategy},
+  supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
 };
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
@@ -215,7 +215,6 @@ pub(crate) struct ActorCell {
   /// the actor itself for its own failure.
   perpetrator: Option<ActorRef>,
   /// Restarts used when a parent without a child table (guardian) decides.
-  restart_history: RestartHistory,
   #[cfg(feature = "test-support")]
   handle: Option<ActorHandle>,
 }
@@ -243,7 +242,6 @@ impl ActorCell {
       local: CellLocalState::new(capacities),
       system_stash: VecDeque::new(),
       perpetrator: None,
-      restart_history: RestartHistory::new(),
       #[cfg(feature = "test-support")]
       handle: None,
     }
@@ -386,21 +384,6 @@ impl ActorCell {
   /// Returns whether this cell's recorded failure answers for a child.
   pub(crate) fn is_escalation(&self) -> bool {
     self.perpetrator.as_ref().is_some_and(|p| p != &self.self_ref)
-  }
-
-  /// Returns the restart history used when a guardian decides on the spot.
-  pub(crate) fn restart_history(&self) -> RestartHistory {
-    self.restart_history
-  }
-
-  /// Replaces the restart history of this cell.
-  pub(crate) fn set_restart_history(&mut self, history: RestartHistory) {
-    self.restart_history = history;
-  }
-
-  /// Records a plain restart against this cell's restart history.
-  pub(crate) fn record_plain_restart(&mut self) {
-    self.restart_history.record_plain();
   }
 
   /// Builds the behaviour from the recipe and runs its `pre_start`.

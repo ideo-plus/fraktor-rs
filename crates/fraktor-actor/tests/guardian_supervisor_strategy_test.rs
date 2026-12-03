@@ -39,7 +39,7 @@ use core::time::Duration;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::test_support::ActorHandle;
@@ -47,7 +47,7 @@ use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
 use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
@@ -100,6 +100,7 @@ impl Actor for Member {
         context.stop(&context.self_ref());
         panic!("hello");
       },
+      | Some(&"ping") => self.record("ping"),
       | _ => {},
     }
   }
@@ -629,4 +630,200 @@ fn stale_top_level_failure_is_dropped_after_name_is_reused() {
   assert_eq!((calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()), (1, 1));
   assert_eq!(entries(&log), ["old:post_stop", "current:pre_restart", "current:post_restart"]);
   assert!(!system.is_actor_terminated(&current));
+}
+
+struct DecisionReentry {
+  system: WeakActorSystem,
+  guardian: ActorRef,
+  next: ActorRef,
+  other: ActorRef,
+}
+
+fn run_reentrant_decider(kill: bool) -> (Vec<String>, bool) {
+  let log = new_log();
+  let reentry = Arc::new(OnceLock::<DecisionReentry>::new());
+  let driver = Arc::clone(&reentry);
+  let report = Arc::clone(&log);
+  let mut system = system(move || {
+    let driver = Arc::clone(&driver);
+    let report = Arc::clone(&report);
+    SupervisorStrategy::one_for_one(1).with_decider(move |child, _| {
+      let name = child.path().name().to_owned();
+      report.lock().unwrap().push(format!("{name}:decide"));
+      if name == "first" {
+        let driver = driver.get().expect("reentry is installed");
+        if kill {
+          driver.guardian.tell(Kill, child.clone());
+          assert!(!driver.system.run_one(), "Kill must wait for this guardian turn");
+        }
+        driver.next.tell("die", child.clone());
+        assert!(driver.system.run_one(), "the second child can fail during the first decision");
+        driver.other.tell("ping", child.clone());
+        driver.system.run_until_idle();
+        report.lock().unwrap().push(String::from("first:return"));
+      }
+      Directive::Restart
+    })
+  });
+  let first = system.actor_of_named(member("first", &log), "first").unwrap();
+  let next = system.actor_of_named(member("next", &log), "next").unwrap();
+  let other = system.actor_of_named(member("other", &log), "other").unwrap();
+  let driver = DecisionReentry { system: system.downgrade(), guardian: user_guardian(&system), next, other };
+  assert!(reentry.set(driver).is_ok());
+  system.run_until_idle();
+
+  first.tell("die", system.dead_letters());
+  assert!(system.run_one(), "the first child failed");
+  system.run_until_idle();
+  (entries(&log), system.is_terminated())
+}
+
+#[test]
+fn reentrant_decider_leaves_the_earlier_kill_ahead_of_the_later_failure() {
+  let (recorded, ended) = run_reentrant_decider(true);
+  assert!(recorded.starts_with(&["first:decide".into(), "other:ping".into(), "first:return".into()]), "{recorded:?}");
+  assert!(!recorded.iter().any(|entry| entry == "next:decide"), "{recorded:?}");
+  assert!(ended, "the queued Kill ends the system");
+}
+
+#[test]
+fn reentrant_decider_releases_the_next_failure_when_its_turn_ends() {
+  let (recorded, ended) = run_reentrant_decider(false);
+  assert!(recorded.starts_with(&["first:decide".into(), "other:ping".into(), "first:return".into()]), "{recorded:?}");
+  assert_eq!(recorded.iter().filter(|entry| entry.as_str() == "next:decide").count(), 1, "{recorded:?}");
+  assert_eq!(recorded.iter().filter(|entry| entry.as_str() == "next:post_restart").count(), 1, "{recorded:?}");
+  assert!(!ended);
+}
+
+#[test]
+fn reentry_during_the_failing_run_cannot_overtake_its_failed_notice() {
+  struct StopsAndFails {
+    guardian: ActorRef,
+    system: WeakActorSystem,
+    delivered: Arc<OnceLock<bool>>,
+  }
+
+  impl Actor for StopsAndFails {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _: Message) {
+      context.stop(&context.self_ref());
+      panic!("fail on the stopping turn");
+    }
+
+    fn post_stop(&mut self) {
+      self.guardian.tell(Kill, self.guardian.clone());
+      assert!(self.delivered.set(self.system.run_one()).is_ok());
+    }
+  }
+
+  let calls = Arc::new(AtomicUsize::new(0));
+  let strategy = counting_restart(SupervisorStrategy::one_for_one(1), &calls);
+  let mut system = system(move || strategy.clone());
+  let guardian = user_guardian(&system);
+  let weak = system.downgrade();
+  let delivered = Arc::new(OnceLock::new());
+  let observed = Arc::clone(&delivered);
+  let child = system.actor_of(Props::new(move || StopsAndFails {
+    guardian: guardian.clone(),
+    system: weak.clone(),
+    delivered: Arc::clone(&observed),
+  }));
+  system.run_until_idle();
+
+  child.tell("fail", system.dead_letters());
+  assert!(system.run_one(), "the child failed");
+  assert_eq!(delivered.get(), Some(&false), "Kill waits behind the failure until the child's cell is returned");
+  assert_eq!(calls.load(Ordering::Relaxed), 0);
+  assert!(system.is_actor_terminated(&child));
+  system.run_until_idle();
+  assert!(system.is_terminated(), "the queued Kill ran");
+  assert_eq!(calls.load(Ordering::Relaxed), 0, "the stopped child's failure is discarded");
+}
+
+#[test]
+fn discarding_a_queued_failure_drops_its_cause_outside_the_dispatch_locks() {
+  struct ReenterOnDrop {
+    system: WeakActorSystem,
+    drops: Arc<AtomicUsize>,
+  }
+
+  impl Drop for ReenterOnDrop {
+    fn drop(&mut self) {
+      self.system.run_until_idle();
+      self.drops.fetch_add(1, Ordering::Relaxed);
+    }
+  }
+
+  struct Fails(Option<ReenterOnDrop>);
+
+  impl Actor for Fails {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
+      std::panic::panic_any(self.0.take().expect("the actor fails once"));
+    }
+  }
+
+  let mut system = system(SupervisorStrategy::default_strategy);
+  let drops = Arc::new(AtomicUsize::new(0));
+  let count = Arc::clone(&drops);
+  let weak = system.downgrade();
+  let a =
+    system.actor_of(Props::new(move || Fails(Some(ReenterOnDrop { system: weak.clone(), drops: count.clone() }))));
+  system.run_until_idle();
+
+  user_guardian(&system).tell(Kill, system.dead_letters());
+  a.tell("die", system.dead_letters());
+  assert!(system.run_one(), "the child failed before Kill was delivered");
+  assert_eq!(drops.load(Ordering::Relaxed), 0, "the queued notice owns the cause");
+  system.run_until_idle();
+  assert_eq!(drops.load(Ordering::Relaxed), 1);
+  assert!(system.is_terminated());
+}
+
+#[test]
+fn all_for_one_uses_the_history_of_a_sibling_whose_cell_is_out() {
+  struct DrivesSibling {
+    next: Arc<OnceLock<ActorRef>>,
+    stopped_in_receive: Arc<OnceLock<bool>>,
+  }
+
+  impl Actor for DrivesSibling {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if message.downcast_ref::<&str>() == Some(&"die") {
+        panic!("first failure uses the only restart");
+      }
+      let next = self.next.get().expect("the sibling is installed");
+      let weak = context.system();
+      next.tell("die", context.self_ref());
+      assert!(weak.run_one(), "the sibling failed");
+      weak.run_until_idle();
+      assert!(self.stopped_in_receive.set(weak.is_actor_terminated(next)).is_ok());
+    }
+  }
+
+  let next = Arc::new(OnceLock::new());
+  let stopped_in_receive = Arc::new(OnceLock::new());
+  let mut system = system(|| SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded));
+  let kept_next = Arc::clone(&next);
+  let kept_stopped = Arc::clone(&stopped_in_receive);
+  let a = system
+    .actor_of_named(
+      Props::new(move || DrivesSibling { next: Arc::clone(&kept_next), stopped_in_receive: Arc::clone(&kept_stopped) }),
+      "a",
+    )
+    .unwrap();
+  system.run_until_idle();
+  a.tell("die", system.dead_letters());
+  system.run_until_idle();
+  assert!(!system.is_actor_terminated(&a), "the first restart was permitted");
+
+  let log = new_log();
+  let b = system.actor_of_named(member("b", &log), "b").unwrap();
+  assert!(next.set(b.clone()).is_ok());
+  system.run_until_idle();
+  a.tell("drive", system.dead_letters());
+  system.run_until_idle();
+
+  assert_eq!(stopped_in_receive.get(), Some(&true), "A's exhausted history denies B's restart during reentry");
+  assert_eq!(entries(&log), ["b:post_stop"]);
+  assert!(system.is_actor_terminated(&a));
+  assert!(system.is_actor_terminated(&b));
 }
