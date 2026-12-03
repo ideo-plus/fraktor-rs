@@ -104,12 +104,26 @@ impl ActorHandle {
   /// convention for a message with no real sender; the probe's
   /// processing does not read the sender.
   pub fn send_probe(&self, target: &ActorRef) -> u64 {
-    let (sequence, sender) = {
+    self.enqueue_probe(target, false)
+  }
+
+  /// Sends a probe for a TestActorRef getter and returns its number.
+  /// Reads sent before initial startup participate in receive-timeout checks.
+  #[doc(hidden)]
+  pub fn send_read_probe(&self, target: &ActorRef) -> u64 {
+    self.enqueue_probe(target, true)
+  }
+
+  fn enqueue_probe(&self, target: &ActorRef, is_read: bool) -> u64 {
+    let (control, sender) = {
       let mut shared = self.shared.lock();
       shared.next_sequence += 1;
-      (shared.next_sequence, shared.dead_letters.clone().unwrap_or_else(|| target.clone()))
+      let control =
+        ActorControl { sequence: shared.next_sequence, check_receive_timeout: !is_read || !shared.has_started };
+      (control, shared.dead_letters.clone().unwrap_or_else(|| target.clone()))
     };
-    target.tell(ActorControl { sequence }, sender);
+    let sequence = control.sequence;
+    target.tell(control, sender);
     sequence
   }
 

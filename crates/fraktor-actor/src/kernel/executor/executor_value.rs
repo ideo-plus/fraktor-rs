@@ -5845,7 +5845,7 @@ impl SharedTables {
     };
     #[cfg(feature = "test-support")]
     if let Some(control) = message.downcast_ref::<ActorControl>() {
-      return self.invoke_actor_control(cell, &message, control.sequence);
+      return self.invoke_actor_control(cell, &message, control);
     }
     if message.is::<Kill>() {
       return self.invoke_kill(cell, mailbox, message, sender);
@@ -5944,10 +5944,12 @@ impl SharedTables {
   }
 
   #[cfg(feature = "test-support")]
-  fn invoke_actor_control(&self, cell: &mut ActorCell, message: &Message, sequence: u64) -> Next {
+  fn invoke_actor_control(&self, cell: &mut ActorCell, message: &Message, control: &ActorControl) -> Next {
     let key = cell.key();
-    let influences = !self.is_not_influence_receive_timeout(message);
-    let timeout_before = self.receive_timeout_before(key, influences);
+    let timeout_check = control.check_receive_timeout.then(|| {
+      let influences = !self.is_not_influence_receive_timeout(message);
+      (influences, self.receive_timeout_before(key, influences))
+    });
     if let Some(handle) = cell.handle().cloned() {
       let catcher = self.inner.with(|s| s.catcher.clone());
       let snapshot = match catcher {
@@ -5961,9 +5963,11 @@ impl SharedTables {
         | None => cell.probe_snapshot(),
       };
       let setting = self.receive_timeout_setting(key);
-      handle.note_probe(sequence, snapshot, setting);
+      handle.note_probe(control.sequence, snapshot, setting);
     }
-    if let Err(message) = self.receive_timeout_after(key, influences, timeout_before) {
+    if let Err(message) =
+      timeout_check.map_or(Ok(()), |(influences, before)| self.receive_timeout_after(key, influences, before))
+    {
       self.report_receive_timeout_rejection(cell, message);
     }
     self.fire_due_timers();
