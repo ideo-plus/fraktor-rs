@@ -501,6 +501,36 @@ fn group_router_rejects_undefined_head_dispatcher() {
   }
 }
 
+// Pekko `Props.dispatcher` reads `NoDispatcherGiven` (`""`) as
+// `Dispatchers.DefaultDispatcherId`, so `ActorRefProvider.scala:737` names the
+// default dispatcher for an empty routee dispatcher (#421).
+#[test]
+fn undefined_head_dispatcher_names_default_for_empty_routee_dispatcher() {
+  let mut system = new_system("EmptyRouteeUndefinedHead");
+  let pool = Props::empty().with_dispatcher("").with_router(RouterConfig {
+    pool: PoolKind::RoundRobin,
+    nr_of_instances: 2,
+    router_dispatcher: Some("missing-dispatcher".into()),
+  });
+  let group = Props::empty().with_dispatcher("").with_group_router(GroupRouterConfig {
+    kind: GroupKind::RoundRobin,
+    paths: vec!["/user/w1".into()],
+    router_dispatcher: Some("missing-dispatcher".into()),
+  });
+  for (name, props) in [("empty-routee-pool", pool), ("empty-routee-group", group)] {
+    match system.actor_of_named(props, name) {
+      | Err(ActorCreationError::Configuration(error)) => {
+        assert!(
+          error.to_string().contains("Dispatcher [pekko.actor.default-dispatcher] not configured for router of"),
+          "{name}: unexpected message: {error}"
+        );
+        assert!(!error.to_string().contains("missing-dispatcher"), "{name}: unexpected message: {error}");
+      },
+      | other => panic!("{name}: expected Configuration error, got {other:?}"),
+    }
+  }
+}
+
 #[test]
 fn empty_pool_adjust_pool_size_zero_and_negative_do_not_spawn_routees() {
   let mut system = new_system("EmptyPoolAdjustZeroNeg");
