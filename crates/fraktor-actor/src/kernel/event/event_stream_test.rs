@@ -31,6 +31,7 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
 mod event_stream_init_mbt_test;
+mod event_stream_unsubscriber_mbt_test;
 
 fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
   stream.setup.lock().unsubscriber.clone().expect("the stream has an unsubscriber")
