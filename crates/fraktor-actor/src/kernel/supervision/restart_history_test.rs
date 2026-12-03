@@ -21,6 +21,13 @@ use core::time::Duration;
 use crate::kernel::supervision::RestartHistory;
 use crate::kernel::supervision::RestartLimit;
 
+impl RestartHistory {
+  /// Returns the number of restart requests recorded in the current window.
+  pub(crate) fn count(&self) -> u32 {
+    self.count
+  }
+}
+
 // Mirrors `ChildRestartStats.requestRestartPermission` for `(Some(retries), None)`:
 // every request counts and is allowed until the count passes the limit.
 #[test]
