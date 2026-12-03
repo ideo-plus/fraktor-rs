@@ -483,12 +483,12 @@ impl MetricsKit {
     }
   }
 
-  /// Prints every metric, then removes the printed ones. When the
-  /// report succeeds through its flush, every metric present when the
-  /// clearing lock is taken is also removed, including metrics
-  /// registered while the report was printed. When the output fails
-  /// the printed metrics stay registered too, so a later report can
-  /// print them again.
+  /// Prints every metric, then removes every registered metric, including
+  /// metrics registered while the report was printed. A failed write or
+  /// flush still clears the registry, as in the original. When a file
+  /// descriptor gauge reading or timer duration formatting fails, the
+  /// taken metrics are restored unless replaced in the meantime, so a
+  /// later report can print them again.
   ///
   /// A thread that holds the writer's lock must release it before
   /// calling this method; see the output lock contract on [`MetricsKit`].
@@ -498,8 +498,8 @@ impl MetricsKit {
     let snapshot = self.shared.take_metrics_for_report();
     let lookup = ReportLookup { shared: self.shared.as_ref(), snapshot: Arc::clone(&snapshot), finished: false };
     match self.shared.report_snapshot(&snapshot) {
-      | Ok(()) => lookup.succeeded(),
-      | Err(_) => lookup.failed(),
+      | Err(failure) if failure.has_metric_failure => lookup.failed(),
+      | Ok(()) | Err(_) => lookup.succeeded(),
     }
   }
 

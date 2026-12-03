@@ -160,14 +160,14 @@ fn the_averaging_gauge_reads_one_state_while_threads_add() {
 }
 
 #[test]
-fn report_and_clear_keeps_the_metrics_when_the_output_fails() {
+fn report_and_clear_clears_the_metrics_when_the_output_fails() {
   let kit =
     MetricsKit::with_output(settings(vec![MetricsReporterKind::Console], Duration::ZERO), Box::new(FailingOutput));
   ok(kit.average_gauge(&kit_key().child("avg-size"))).add(4);
 
   kit.report_and_clear_metrics();
 
-  assert_eq!(kit.registered_metrics().len(), 1, "a failed report does not clear the metrics");
+  assert!(kit.registered_metrics().is_empty(), "an output failure still clears the metrics");
 }
 
 #[test]

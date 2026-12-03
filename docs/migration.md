@@ -40,16 +40,22 @@ Rust の import は旧パス `fraktor_actor::kernel::<module>::...` のまま使
 
 ### MetricsKit の報告失敗時の挙動（#530）
 
-`MetricsKit` の報告と消去では、writer の失敗とゲージ取得の失敗の扱いが Pekko v2.0.0 と fraktor で異なります。次は、Rust を `be0cf867cfcbc75e05eb3df657f709e8fb6bbd75`（[commit](https://github.com/j5ik2o/fraktor-ng-rs/commit/be0cf867cfcbc75e05eb3df657f709e8fb6bbd75)）、Pekko を v2.0.0（commit `9fbd2283b1cf701c90a1223bf621942c191db61f`、[commit](https://github.com/apache/pekko/commit/9fbd2283b1cf701c90a1223bf621942c191db61f)）に固定し、Pekko は `PekkoConsoleReporter` と `reportAndClearMetrics` の消去の2段だけを動かした最小経路の実測です（各条件5回、すべて同じ）。Pekko のフル sbt テストではありません。次の実測は、報告中に同じキーを再登録していない条件での結果です。
+#530 の修正後、`MetricsKit::report_and_clear_metrics` は、write または flush だけが失敗した場合も登録を消去します。消去は報告中に追加・置換した登録にも及びます。次に正常な出力先へ報告しても、消去したキーは出ません。直接報告の `ConsoleReporter::report` は元の出力エラーを返し、手動報告の `MetricsKit::report_metrics` は `Ok(())` を返します。
 
-- **成功**: 平均ゲージ1つ・定期報告無効・同期の消去付き報告では、Pekko と Rust の出力は 231 バイトで一致し、どちらも登録を消し、次の報告にキーを出しませんでした。
-- **単独の write 失敗**: Pekko は `PrintStream` が write の `IOException` を吸収するため、報告は正常に戻り、`checkError()` が真になり、`reportAndClearMetrics` は登録を消します。正常な出力先での次の報告にキーは出ません。出力は失敗した最初のチャンク（17 バイト）だけが欠け、残りは出力されます。Rust の直接 `ConsoleReporter::report` は write の `Err` を返し、出力はその write で止まります。手動 `MetricsKit::report_metrics` は write を `Ok(())` に畳みますが、出力は同じ位置で止まります。`report_and_clear_metrics` は登録を復元し、正常な出力先での次の報告に同じキーが出ます。
-- **単独の flush 失敗**: Pekko は flush の `IOException` を吸収して `checkError()` が真になり、報告は正常に戻り、登録を消します。正常な出力先での次の報告にキーは出ません。Rust の直接報告は flush の `Err`、手動報告は `Ok(())` で、`report_and_clear_metrics` は登録を復元し、正常な出力先での次の報告に同じキーが出ます。出力本文はどちらも全部出ます。
-- **先行 write 失敗と後続ゲージ取得失敗**: Pekko は write の失敗を `checkError()` に記録したままゲージの `getValue` を呼び、そこで投げたゲージ取得例外が `report()` から出ます。`reportAndClearMetrics` は `clearMetrics` に進まないため、登録は残ります。Rust の実装は最初の write より前に全ゲージを読むため、後続の取得失敗はその読み取り段階で起きています。単独対照の実測でも同じ入力で `Err(TooManyOpenFiles)` を確認しました。ただし write が先に失敗すると write のエラーが優先され、直接報告は write の `Err`、手動報告は `Ok(())` になります。`report_and_clear_metrics` は登録を復元し、今回の実測では limit を戻した次の報告に3キーが出ました。Pekko のゲージ取得失敗（単独・同時）の次回報告は今回測っていません。
+先に write が失敗し、スナップショットに後続のファイル記述子ゲージの取得失敗もある場合、`report_and_clear_metrics` は元の登録を復元します。復元時に同じキーが既に登録されていれば、その登録を優先します。報告の戻り値には先行した write エラーが優先され、直接報告はそのエラー、手動報告は `Ok(())` を返します。write に成功してゲージ取得だけが失敗した場合、直接報告と手動報告はゲージの取得エラーを返します。
 
-復元には例外があります。実装の復元処理（`fail_report` の `or_insert_with`。`restore_metrics_for_report` に相当）は、報告のスナップショットのキーが復元時点の現在登録に無ければ元の計測を戻し、既にあれば現在の登録を優先します。たとえば元の値が42の平均ゲージを報告中に明示消去して99で再登録した場合、次の報告に同じキーが出ても値は99で、元の42の再報告ではありません。この再登録時の規則は競合なしの実測とは別に、実装の `or_insert_with` と既存試験 `failed_clear_restores_old_values_and_keeps_an_explicit_replacement` から確認できます。
+#### 修正前の比較実測（Rust `be0cf867`）
 
-`report_metrics` が `Err` を返すのはゲージ取得失敗のときだけで、write/flush の失敗は `Ok(())` です。`report_and_clear_metrics` は戻り値を持たず、失敗時は現在登録にないキーについて元の登録を復元します。これらは #528 の既存試験が固定している現行契約であり、この節は既知の互換差として現行挙動を記録するだけで、原典準拠への変更や恒久受容を決めるものではありません。#530 は open のままです。公式原典は [Pekko v2.0.0 の MetricsKit.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKit.scala#L96-L111) と [PekkoConsoleReporter.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L58-L59)、issue は [#530](https://github.com/j5ik2o/fraktor-ng-rs/issues/530) です。
+[Rust の旧版](https://github.com/j5ik2o/fraktor-ng-rs/commit/be0cf867cfcbc75e05eb3df657f709e8fb6bbd75) と [Pekko v2.0.0](https://github.com/apache/pekko/commit/9fbd2283b1cf701c90a1223bf621942c191db61f) を比較しました。Pekko は `PekkoConsoleReporter` と `reportAndClearMetrics` の消去処理だけを動かしました。各条件で報告中の同一キーの再登録を避け、5回ずつ実行して同じ結果を得ました。
+
+- **成功**　平均ゲージ1つで定期報告を無効にして同期の消去付き報告を行うと、出力は両者とも231バイトで一致しました。どちらも登録を消去し、次の報告にキーは出ませんでした。
+- **単独の write 失敗**　Pekko の `PrintStream` は `IOException` を吸収し、`checkError()` は真になりました。失敗した最初の17バイト以外は出力され、報告は正常に戻り、登録は消去されました。旧版の Rust では、直接報告は write エラーを返し、手動報告は `Ok(())` を返しました。いずれも失敗した write で出力が止まりました。消去付き報告は登録を復元し、次に正常な出力先へ報告すると同じキーが出ました。
+- **単独の flush 失敗**　出力本文は両者ともすべて出ました。Pekko は flush の `IOException` を吸収し、`checkError()` は真になり、報告は正常に戻って登録を消去しました。旧版の Rust では、直接報告は flush エラー、手動報告は `Ok(())` を返しました。消去付き報告は登録を復元し、次に正常な出力先へ報告すると同じキーが出ました。
+- **先行 write 失敗と後続ゲージ取得失敗**　Pekko は write の失敗を記録した後でゲージの `getValue` を呼びました。取得例外が `report()` から出たため、`clearMetrics` に進まず登録が残りました。旧版の Rust は最初の write より前に全ゲージを読み、同じ入力でゲージ取得だけを失敗させると `Err(TooManyOpenFiles)` を返しました。write も失敗した場合、直接報告は先行した write エラー、手動報告は `Ok(())` を返しました。消去付き報告は登録を復元し、ファイル記述子の上限を戻した次の報告に3キーが出ました。Pekko ではゲージ取得失敗後の次回報告は測定していません。
+
+旧版でも復元時には再登録した値を優先しました。当時の試験 `failed_clear_restores_old_values_and_keeps_an_explicit_replacement` では、値42の平均ゲージを報告中に明示的に消去して同じキーに99を登録すると、次の報告に出た値は99でした。
+
+公式原典は [Pekko v2.0.0 の MetricsKit.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/MetricsKit.scala#L96-L111) と [PekkoConsoleReporter.scala](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/testkit/src/test/scala/org/apache/pekko/testkit/metrics/reporter/PekkoConsoleReporter.scala#L58-L59)、issue は [#530](https://github.com/j5ik2o/fraktor-ng-rs/issues/530) です。
 
 ## fraktor-actor の監督失敗区分（#301）
 
