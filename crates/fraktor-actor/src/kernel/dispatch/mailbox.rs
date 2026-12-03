@@ -50,6 +50,15 @@ enum CellSlot<C> {
 struct MailboxGate<C> {
   system: VecDeque<SystemMessage>,
   cell: CellSlot<C>,
+  startup_enqueues: Option<u64>,
+}
+
+impl<C> MailboxGate<C> {
+  fn note_normal_enqueue(&mut self) {
+    if let Some(enqueues) = &mut self.startup_enqueues {
+      *enqueues = enqueues.wrapping_add(1);
+    }
+  }
 }
 
 /// The outcome of acquiring a cell at the start of a [`MailboxRun`].
@@ -169,7 +178,10 @@ impl<C: MailboxCell> Mailbox<C> {
       status: MailboxStatus::new(),
       processing: AtomicBool::new(false),
       started: AtomicBool::new(true),
-      gate: LockCell::new(locks.new_lock(), MailboxGate { system: VecDeque::new(), cell: slot }),
+      gate: LockCell::new(
+        locks.new_lock(),
+        MailboxGate { system: VecDeque::new(), cell: slot, startup_enqueues: None },
+      ),
       queue,
       shares_queue,
       is_logger_queue: false,
@@ -229,6 +241,43 @@ impl<C: MailboxCell> Mailbox<C> {
     Ok(())
   }
 
+  /// Queues a normal router message during startup, or returns it for direct
+  /// routing once the head has drained its startup work.
+  pub(crate) fn send_for_routing(
+    mailbox: &Arc<Self>,
+    buffering: &AtomicBool,
+    envelope: Envelope,
+  ) -> Result<Option<Envelope>, Envelope> {
+    if !buffering.load(Ordering::Acquire)
+      || mailbox.empty_routing_queue_at(buffering).is_some_and(|enqueues| mailbox.open_routing_at(buffering, enqueues))
+    {
+      return if mailbox.is_closed() { Err(envelope) } else { Ok(Some(envelope)) };
+    }
+    Self::send_after_routing_check(mailbox, buffering, envelope)
+  }
+
+  fn send_after_routing_check(
+    mailbox: &Arc<Self>,
+    buffering: &AtomicBool,
+    envelope: Envelope,
+  ) -> Result<Option<Envelope>, Envelope> {
+    let envelope = mailbox.queue.classify(envelope);
+    let to_route = mailbox.gate.with(|gate| {
+      if mailbox.is_closed() {
+        Err(envelope.into_envelope())
+      } else if !buffering.load(Ordering::Relaxed) {
+        Ok(Some(envelope.into_envelope()))
+      } else {
+        gate.note_normal_enqueue();
+        mailbox.queue.enqueue_classified(envelope).map(|()| None)
+      }
+    })?;
+    if to_route.is_none() {
+      Self::schedule(mailbox);
+    }
+    Ok(to_route)
+  }
+
   /// Puts a system message on the system queue and, when this send wins the
   /// scheduled bit, hands the run to the dispatcher (Pekko's
   /// `systemDispatch`).
@@ -254,8 +303,14 @@ impl<C: MailboxCell> Mailbox<C> {
     let status = &mailbox.status;
     let queue = &mailbox.queue;
     let attempted = envelopes.len();
-    let result =
-      mailbox.gate.with(|_| if status.is_closed() { Err(envelopes) } else { queue.enqueue_first(envelopes) });
+    let result = mailbox.gate.with(|gate| {
+      if status.is_closed() {
+        Err(envelopes)
+      } else {
+        gate.note_normal_enqueue();
+        queue.enqueue_first(envelopes)
+      }
+    });
     let should_schedule = match &result {
       | Ok(()) => true,
       | Err(refused) => refused.len() < attempted,
@@ -308,9 +363,14 @@ impl<C: MailboxCell> Mailbox<C> {
     let envelope = self.queue.classify(envelope);
     let status = &self.status;
     let queue = &self.queue;
-    self
-      .gate
-      .with(|_| if status.is_closed() { Err(envelope.into_envelope()) } else { queue.enqueue_classified(envelope) })
+    self.gate.with(|gate| {
+      if status.is_closed() {
+        Err(envelope.into_envelope())
+      } else {
+        gate.note_normal_enqueue();
+        queue.enqueue_classified(envelope)
+      }
+    })
   }
 
   /// Puts a system message on the system queue and raises the "has system
@@ -388,26 +448,49 @@ impl<C: MailboxCell> Mailbox<C> {
     self.started.load(Ordering::Acquire)
   }
 
-  /// Checks whether a router can bypass its startup queue. The scheduled bit
-  /// also covers a message the head has taken out of the queue to route.
-  pub(crate) fn is_idle_after_start(&self) -> bool {
-    self.is_started() && !self.has_messages() && !self.status.is_scheduled()
+  // Observe a custom queue outside the gate. A later enqueue invalidates
+  // the observation, even if that sender has yet to schedule the head.
+  fn empty_routing_queue_at(&self, buffering: &AtomicBool) -> Option<u64> {
+    if !self.is_started() {
+      return None;
+    }
+    let enqueues =
+      self.gate.with(|gate| buffering.load(Ordering::Relaxed).then(|| *gate.startup_enqueues.get_or_insert(0)))?;
+    (!self.has_messages()).then_some(enqueues)
+  }
+
+  fn open_routing_at(&self, buffering: &AtomicBool, enqueues: u64) -> bool {
+    self.gate.with(|gate| {
+      if gate.startup_enqueues != Some(enqueues)
+        || self.is_closed()
+        || !gate.system.is_empty()
+        || self.status.is_scheduled()
+      {
+        return false;
+      }
+      gate.startup_enqueues = None;
+      buffering.store(false, Ordering::Release);
+      true
+    })
   }
 
   /// Points a deferred mailbox and puts `Create` ahead of its buffered system messages.
   pub(crate) fn point_and_enqueue_create(mailbox: &Arc<Self>) {
-    let pointed = mailbox.gate.with(|gate| {
-      if mailbox.is_closed() || mailbox.is_started() {
+    if mailbox.point() {
+      Self::schedule(mailbox);
+    }
+  }
+
+  fn point(&self) -> bool {
+    self.gate.with(|gate| {
+      if self.is_closed() || self.is_started() {
         return false;
       }
       gate.system.push_front(SystemMessage::Create);
-      mailbox.status.raise_system_flag();
-      mailbox.started.store(true, Ordering::Release);
+      self.status.raise_system_flag();
+      self.started.store(true, Ordering::Release);
       true
-    });
-    if pointed {
-      Self::schedule(mailbox);
-    }
+    })
   }
 
   fn has_queued_system_messages(&self) -> bool {

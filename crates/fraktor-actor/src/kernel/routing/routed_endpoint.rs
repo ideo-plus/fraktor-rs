@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use portable_atomic::{AtomicBool, Ordering};
+use portable_atomic::AtomicBool;
 
 use spin::Mutex;
 
@@ -118,24 +118,20 @@ impl RoutedEndpoint {
   /// A running router sends management messages to the head and routes normal
   /// messages directly after releasing the router lock.
   pub(crate) fn send_message(&self, recipient: &ActorRef, message: Message, sender: ActorRef) {
-    if self.head_mailbox.is_closed() || Self::is_management_message(&message) || self.buffering_startup_messages() {
-      if let Err(refused) = Mailbox::send(&self.head_mailbox, Envelope::without_recipient(message, sender)) {
-        self.head_mailbox.route_refused(refused.with_recipient(recipient.clone()));
-      }
-      return;
+    let envelope = Envelope::without_recipient(message, sender);
+    let result = if Self::is_management_message(envelope.message()) {
+      Mailbox::send(&self.head_mailbox, envelope).map(|()| None)
+    } else {
+      Mailbox::send_for_routing(&self.head_mailbox, &self.buffer_until_idle, envelope)
+    };
+    match result {
+      | Ok(Some(envelope)) => {
+        let (message, sender) = envelope.into_message();
+        self.route_message(message, sender);
+      },
+      | Ok(None) => {},
+      | Err(refused) => self.head_mailbox.route_refused(refused.with_recipient(recipient.clone())),
     }
-    self.route_message(message, sender);
-  }
-
-  fn buffering_startup_messages(&self) -> bool {
-    if !self.buffer_until_idle.load(Ordering::Acquire) {
-      return false;
-    }
-    if self.head_mailbox.is_idle_after_start() {
-      self.buffer_until_idle.store(false, Ordering::Release);
-      return false;
-    }
-    true
   }
 
   /// Routes a normal message, including one buffered before the head started.
