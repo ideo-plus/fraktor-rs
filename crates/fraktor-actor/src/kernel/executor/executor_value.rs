@@ -8145,6 +8145,12 @@ impl SharedTables {
     drop(dropped);
   }
 
+  /// Returns the execution context the system's boundary names for the
+  /// caller (`ShardBoundary::reentry_context_id`).
+  pub(crate) fn boundary_reentry_context_id(&self) -> Option<usize> {
+    self.boundary.reentry_context_id()
+  }
+
   /// Releases the delivery count for an accepted notice that was removed.
   pub(crate) fn account_for_removed_notice(&self, notice: Option<&TerminatedNotice>) {
     self.subtract_queued_notices(usize::from(notice.is_some_and(TerminatedNotice::is_queued)));
@@ -8172,35 +8178,49 @@ impl Executor {
   /// it and runs `work` on the same shared executor, as Pekko lets `receive` reach the
   /// system (`ActorCell.scala:568-585`). Another thread is refused at once
   /// with "already borrowed: re-entrant or concurrent use" until stage 5
-  /// (#256). A `no_std` build has no record of the permits a thread holds,
-  /// so a call back into the system is still refused there (#689).
+  /// (#256). A `std` build tells threads apart by the record of the permits
+  /// each one holds (#688). A `no_std` build has no such record: there a call
+  /// reuses the permit when the boundary names the caller's execution
+  /// context (`ShardBoundary::reentry_context_id`) and the gate records that
+  /// context as the holder of the permit, and is refused otherwise (#689).
   pub(crate) fn lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
-    if crate::adaptor::holds_permit(gate) {
+    let declared = gate.declared_context();
+    if crate::adaptor::holds_permit(gate) || gate.is_held_by(declared) {
       return work(gate.executor());
     }
-    Self::with_permit(gate, gate.take_permit(), work)
+    Self::with_permit(gate, gate.take_permit(), declared, work)
   }
 
   /// Runs `work` on the executor behind `gate` when no other thread holds
   /// its permit.
   pub(crate) fn try_lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
-    if crate::adaptor::holds_permit(gate) {
+    let declared = gate.declared_context();
+    if crate::adaptor::holds_permit(gate) || gate.is_held_by(declared) {
       return Some(work(gate.executor()));
     }
     let permit = gate.try_take_permit()?;
-    Some(Self::with_permit(gate, permit, work))
+    Some(Self::with_permit(gate, permit, declared, work))
   }
 
   /// Runs `work` as the outermost call that holds the permit.
   ///
+  /// `declared` is the execution context that took the permit, when the
+  /// build tells contexts apart by the boundary (`no_std`); the gate records
+  /// it as the holder until the call returns, unwinds or ends the system.
   /// The permit is recorded before anything runs, so the user code that the
   /// start of the call reaches - the `post_stop` of an end reserved earlier -
   /// can call back into the system. A reserved end waits for the work that
   /// was queued before it, as the end of a run does. The termination
   /// callbacks run after the permit is given back.
-  fn with_permit<R>(gate: &GatedExecutor, permit: spin::MutexGuard<'_, ()>, work: impl FnOnce(&Executor) -> R) -> R {
+  fn with_permit<R>(
+    gate: &GatedExecutor,
+    permit: spin::MutexGuard<'_, ()>,
+    declared: Option<usize>,
+    work: impl FnOnce(&Executor) -> R,
+  ) -> R {
     let executor = gate.executor();
     let held = crate::adaptor::HeldPermit::register(gate);
+    let holder = gate.record_holder(declared);
     if executor.fatal.load(Ordering::Acquire) {
       executor.stop_all();
     }
@@ -8216,6 +8236,7 @@ impl Executor {
       executor.terminate_system();
     }
     let result = work(executor);
+    drop(holder);
     drop(held);
     let (callbacks, catcher, pending_completion) = executor.inner.with(|s| {
       let callbacks = core::mem::take(&mut s.drained_system_callbacks);
