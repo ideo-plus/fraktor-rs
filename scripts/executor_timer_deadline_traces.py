@@ -117,6 +117,18 @@ def wheel(origin: int, at: int, delay: int) -> int:
     return origin + rounded(at - origin) + rounded(delay)
 
 
+ACTIONS = {
+    "init": "begin",
+    "startWheel": "start_wheel",
+    "reservePair": "reserve_pair",
+    "armShort": "arm_short",
+    "cancel": "cancel",
+    "advance": "advance",
+    "replaceClock": "replace_clock",
+    "poll": "poll",
+}
+
+
 class Real:
     def __init__(self):
         self.now, self.origin = 0, None
@@ -126,34 +138,47 @@ class Real:
         self.delivered = 0
 
     def apply(self, action: str, pick: int):
-        origin = self.now if self.origin is None else self.origin
-        if action == "startWheel":
-            self.origin = origin
-        elif action == "reservePair":
-            self.origin = origin
-            self.pair = [wheel(origin, self.now, pick)] * 2
-            self.fired = [False, False]
-        elif action == "armShort":
-            self.origin = origin
-            self.timer = {"period": pick, "next": self.now + pick, "deadline": wheel(origin, self.now, pick)}
-            self.delivered = 0
-        elif action == "cancel":
-            self.timer = None
-        elif action == "advance":
-            self.now += pick
-        elif action == "replaceClock":
-            shift = pick - self.now
-            if self.origin is not None:
-                self.origin += shift
-            move = lambda d: pick + max(d - self.now, 0)
-            if self.pair:
-                self.pair = [move(d) for d in self.pair]
-            if self.timer:
-                self.timer["next"] += shift
-                self.timer["deadline"] = move(self.timer["deadline"])
-            self.now = pick
-        elif action == "poll":
-            self.run()
+        getattr(self, ACTIONS[action])(pick)
+
+    def started_origin(self) -> int:
+        if self.origin is None:
+            self.origin = self.now
+        return self.origin
+
+    def begin(self, _pick: int):
+        """`init`: the system starts at 0 with nothing reserved or armed."""
+
+    def start_wheel(self, _pick: int):
+        self.started_origin()
+
+    def reserve_pair(self, delay: int):
+        self.pair = [wheel(self.started_origin(), self.now, delay)] * 2
+        self.fired = [False, False]
+
+    def arm_short(self, period: int):
+        deadline = wheel(self.started_origin(), self.now, period)
+        self.timer = {"period": period, "next": self.now + period, "deadline": deadline}
+        self.delivered = 0
+
+    def cancel(self, _pick: int):
+        self.timer = None
+
+    def advance(self, by: int):
+        self.now += by
+
+    def replace_clock(self, at: int):
+        shift = at - self.now
+        if self.origin is not None:
+            self.origin += shift
+        if self.pair:
+            self.pair = [at + max(deadline - self.now, 0) for deadline in self.pair]
+        if self.timer:
+            self.timer["next"] += shift
+            self.timer["deadline"] = at + max(self.timer["deadline"] - self.now, 0)
+        self.now = at
+
+    def poll(self, _pick: int):
+        self.run()
 
     def run(self):
         fired_now = []
