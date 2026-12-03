@@ -37,7 +37,7 @@
 use core::time::Duration;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -102,6 +102,43 @@ impl ShardBoundary for CloseFailingBoundary {
     if attempt < self.failing_attempts {
       panic!("the boundary's close is interrupted (attempt {attempt})");
     }
+    self.transport.close();
+  }
+}
+
+// A boundary whose `close` returns but whose `poll` panics once it has been
+// closed, as a transport broken by its own shutdown might.
+struct PollFailingBoundary {
+  transport: ChannelBoundary,
+  closed: AtomicBool,
+}
+
+impl ShardBoundary for PollFailingBoundary {
+  fn monotonic_time(&self) -> Option<Duration> {
+    self.transport.monotonic_time()
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.transport.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    if self.closed.load(Ordering::SeqCst) {
+      panic!("the boundary's poll fails after close");
+    }
+    self.transport.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.transport.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.transport.has_pending()
+  }
+
+  fn close(&self) {
+    self.closed.store(true, Ordering::SeqCst);
     self.transport.close();
   }
 }
@@ -392,6 +429,21 @@ fn without_a_catcher_an_envelope_accepted_before_the_close_waits_for_the_next_dr
 
   assert_eq!(released.load(Ordering::SeqCst), 1, "the next drive takes the envelope and drops it");
   assert_eq!(boundary.attempts(), 1);
+  drop_system(system);
+}
+
+#[test]
+fn a_poll_that_panics_after_the_close_still_ends_the_system() {
+  let boundary = Arc::new(PollFailingBoundary { transport: ChannelBoundary::new(), closed: AtomicBool::new(false) });
+  let mut system = ActorSystem::new("PollFailsAfterClose", boundary);
+  let ended = system.when_terminated();
+
+  catch_unwind(AssertUnwindSafe(|| {
+    system.terminate();
+  }))
+  .ok();
+
+  assert!(ended.is_completed(), "the end completes although the boundary's poll unwound after its close");
   drop_system(system);
 }
 

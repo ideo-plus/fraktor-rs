@@ -1281,16 +1281,16 @@ impl Executor {
     let gate = BoundaryGate::new(Arc::clone(&routes_closed));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
-      .with_system_route(Arc::clone(&guardian_route))
-      .with_boundary_gate(gate.clone());
+      .with_boundary_gate(gate.clone())
+      .with_system_route(Arc::clone(&guardian_route));
     let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone())
       .with_kind(ActorRefKind::Child)
-      .with_system_route(Arc::clone(&guardian_route))
-      .with_boundary_gate(gate.clone());
+      .with_boundary_gate(gate.clone())
+      .with_system_route(Arc::clone(&guardian_route));
     let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone())
       .with_kind(ActorRefKind::Child)
-      .with_system_route(guardian_route)
-      .with_boundary_gate(gate);
+      .with_boundary_gate(gate)
+      .with_system_route(guardian_route);
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
     let manual = Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory));
@@ -6738,16 +6738,16 @@ impl SharedTables {
       ((ref_parents, nc_watched_by, receive_timeouts, fsm_timers, callbacks), complete_now)
     });
     drop(dropped_rest);
-    // The boundary's own `close` is foreign code, so it runs last: every
-    // table is already closed and released and the gate already turns new
-    // sends away, so an unwind out of it leaves nothing half done. On such
-    // an unwind the end still completes, but the boundary is not polled:
-    // a `poll` or an envelope's `Drop` that panicked during the unwind
-    // would abort the process.
+    // The boundary's own code (`close`, `poll`, and the `Drop` of what
+    // `poll` returns) runs last: every table is already closed and released
+    // and the gate already turns new sends away, so an unwind out of it
+    // leaves nothing half done. On such an unwind the end still completes,
+    // but the boundary is not polled again: a `poll` or an envelope's `Drop`
+    // that panicked during the unwind would abort the process.
     let finish = CompleteOnUnwind { shared: self, armed: complete_now };
     self.close_boundary_once();
-    finish.disarm();
     while self.boundary.poll().is_some() {}
+    finish.disarm();
     if complete_now {
       self.complete_termination();
     }
@@ -6800,10 +6800,12 @@ impl SharedTables {
 
   /// Records that a caller's thread unwound out of the executor.
   ///
-  /// An unwind out of the boundary's own `close` is not fatal: the system
-  /// tries that `close` only after it has closed and released everything it
-  /// holds, so its state is whole, and the termination callbacks it has
-  /// taken still run on the next drive.
+  /// An unwind out of the boundary's own code at the end of `stop_all` (its
+  /// `close`, its `poll`, or the `Drop` of an envelope) is not fatal: the
+  /// system reaches that code only after it has closed and released
+  /// everything it holds, so its state is whole, the end completes as the
+  /// unwind passes, and the termination callbacks it has taken still run on
+  /// the next drive.
   fn mark_fatal(&self) {
     if self.inner.with(|s| s.boundary_close_attempted) {
       return;
@@ -8226,8 +8228,9 @@ impl Drop for SyncFrameGuard<'_> {
   }
 }
 
-// Completes the system's termination future when the boundary's own `close`
-// unwinds out of `stop_all`, without polling the boundary during the unwind.
+// Completes the system's termination future when the boundary's own code
+// (`close`, `poll`, or the `Drop` of an envelope it returns) unwinds out of
+// the end of `stop_all`, without polling the boundary during the unwind.
 struct CompleteOnUnwind<'a> {
   shared: &'a SharedTables,
   armed: bool,
