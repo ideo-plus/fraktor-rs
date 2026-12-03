@@ -24,6 +24,8 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
 
+#[cfg(feature = "test-support")]
+mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
 mod execution_permit_mbt_test;
 mod function_ref_mbt_test;
@@ -547,6 +549,255 @@ fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
 }
 
 #[test]
+fn a_refused_termination_notice_is_counted_only_after_acceptance() {
+  use crate::kernel::actor::dispatch_settings::MailboxDefinition;
+  use crate::kernel::actor::SuppressedDeadLetter;
+  use crate::kernel::event::EventClass;
+
+  let executor = death_watch_executor();
+  let mut settings = DispatchSettings::new();
+  settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
+  executor.set_dispatch_settings(settings);
+  let watcher = executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded-one"), None).unwrap();
+  let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  executor.run_until_idle();
+
+  let bus = EventStreamBus::new();
+  executor.set_dead_letter_bus(bus.downgrade());
+  let rejected = Arc::new(Mutex::new(Vec::new()));
+  let observed = Arc::clone(&rejected);
+  let subscriber = executor.function_ref("refusedNotices", move |_: &ActorRef, message: Message| {
+    if let Some(notice) =
+      message.downcast_ref::<SuppressedDeadLetter>().and_then(|letter| letter.message().downcast_ref::<Terminated>())
+    {
+      observed.lock().unwrap().push(notice.target().clone());
+    }
+  });
+  bus.subscribe(Some(subscriber), EventClass::of::<SuppressedDeadLetter>()).unwrap();
+
+  let value = Arc::new(());
+  let retained = Arc::downgrade(&value);
+  executor.watch_with(&watcher, &watchee, Message::new(value));
+  executor.run_until_idle();
+  executor.stop(&watchee);
+  watcher.tell("filler", watcher.clone());
+  executor.run_until_idle();
+
+  assert_eq!(rejected.lock().unwrap().as_slice(), core::slice::from_ref(&watchee));
+  assert_eq!(executor.manual.pending_dwms(), 0);
+  assert!(retained.upgrade().is_some(), "the refused value must still be available for a rewatch");
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 0, "a refusal has no notice to deliver");
+
+  let mailbox = executor.mailbox_of(&watcher).unwrap();
+  assert!(mailbox.suspend());
+  executor.watch_with(&watcher, &watchee, Message::new("NEW"));
+  executor.run_until_idle();
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 1);
+  assert!(retained.upgrade().is_some());
+
+  assert!(mailbox.resume());
+  Mailbox::schedule(&mailbox);
+  executor.deliver_pending_notices();
+  assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 0);
+  assert!(retained.upgrade().is_none());
+}
+
+mod death_watch_delivery_order {
+  use super::*;
+  use crate::kernel::actor::dispatch_settings::MailboxDefinition;
+  use crate::kernel::actor_system::WeakActorSystem;
+  use crate::kernel::dispatch::WakeSignal;
+
+  struct ReenterOnNotify {
+    inner: Arc<dyn WakeSignal>,
+    next: Mutex<Option<WeakActorSystem>>,
+  }
+
+  impl WakeSignal for ReenterOnNotify {
+    fn notify(&self) {
+      self.inner.notify();
+      let system = self.next.lock().unwrap().take();
+      if let Some(system) = system {
+        assert!(system.run_one(), "the reentrant run must deliver the notice");
+      }
+    }
+
+    fn wait(&self, max: Duration) -> bool {
+      self.inner.wait(max)
+    }
+  }
+
+  pub(super) struct ObservedBoundary {
+    channel: ChannelBoundary,
+    polls: AtomicUsize,
+    signal: Arc<ReenterOnNotify>,
+  }
+
+  impl ObservedBoundary {
+    pub(super) fn new() -> Self {
+      let channel = ChannelBoundary::new();
+      let signal = Arc::new(ReenterOnNotify { inner: channel.wake_signal().unwrap(), next: Mutex::new(None) });
+      Self { channel, polls: AtomicUsize::new(0), signal }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn reenter_on_next_schedule(&self, system: WeakActorSystem) {
+      *self.signal.next.lock().unwrap() = Some(system);
+    }
+  }
+
+  impl ShardBoundary for ObservedBoundary {
+    fn post(&self, envelope: Envelope) {
+      self.channel.post(envelope);
+    }
+
+    fn poll(&self) -> Option<Envelope> {
+      self.polls.fetch_add(1, Ordering::Relaxed);
+      self.channel.poll()
+    }
+
+    fn poll_within(&self, max: Duration) -> Option<Envelope> {
+      self.channel.poll_within(max)
+    }
+
+    fn has_pending(&self) -> bool {
+      self.channel.has_pending()
+    }
+
+    fn wake_signal(&self) -> Option<Arc<dyn WakeSignal>> {
+      Some(self.signal.clone())
+    }
+
+    fn close(&self) {
+      self.channel.close();
+    }
+  }
+
+  fn bounded_watcher(executor: &Executor) -> ActorRef {
+    let mut settings = DispatchSettings::new();
+    settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
+    executor.set_dispatch_settings(settings);
+    executor.try_spawn_user(Props::new(|| Guardian).with_dispatcher("bounded-one"), None).unwrap()
+  }
+
+  #[test]
+  fn a_refused_notice_does_not_poll_the_boundary_during_shutdown_flush() {
+    let boundary = Arc::new(ObservedBoundary::new());
+    let mut system = ActorSystem::with_failure_catcher("DeathWatchFlush", boundary.clone(), Arc::new(UnwindCatcher));
+    Executor::lend(system.executor_for_test(), |executor| {
+      let watcher = bounded_watcher(executor);
+      let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+      executor.run_until_idle();
+      executor.watch_with(&watcher, &watchee, Message::new("notice"));
+      executor.run_until_idle();
+      executor.stop(&watchee);
+      watcher.tell("filler", watcher.clone());
+      executor.run_until_idle();
+
+      let polls_before = boundary.polls.load(Ordering::Relaxed);
+      executor.deliver_pending_notices();
+      assert_eq!(boundary.polls.load(Ordering::Relaxed) - polls_before, 0, "refusal adds no shutdown work");
+    });
+    assert!(system.terminate().result().unwrap().is_ok());
+  }
+
+  struct ReenterOnDrop(WeakActorSystem);
+
+  impl Drop for ReenterOnDrop {
+    fn drop(&mut self) {
+      assert!(!crate::kernel::sync::counts::inside_lock(), "release the watch value outside the mailbox lock");
+      self.0.run_one();
+    }
+  }
+
+  #[test]
+  fn cancelling_a_refusal_leaves_another_watchers_delivery_counted() {
+    let system =
+      ActorSystem::with_failure_catcher("DeathWatchCancel", Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
+    let weak = system.downgrade();
+    let value = Arc::new(ReenterOnDrop(weak.clone()));
+    let retained = Arc::downgrade(&value);
+    Executor::lend(system.executor_for_test(), |executor| {
+      let refused = bounded_watcher(executor);
+      let accepted = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+      let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+      executor.run_until_idle();
+      executor.watch_with(&refused, &watchee, Message::new(value));
+      executor.run_until_idle();
+      executor.stop(&watchee);
+      refused.tell("filler", refused.clone());
+      executor.run_until_idle();
+
+      assert!(executor.mailbox_of(&accepted).unwrap().suspend());
+      executor.watch(&accepted, &watchee);
+      executor.run_until_idle();
+
+      assert!(retained.upgrade().is_some());
+      weak.unwatch(&refused, &watchee);
+      assert!(retained.upgrade().is_none());
+      assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 1);
+    });
+  }
+
+  #[cfg(feature = "test-support")]
+  pub(super) struct RecordsMessages(pub(super) Arc<spin::Mutex<Vec<&'static str>>>);
+
+  #[cfg(feature = "test-support")]
+  impl Actor for RecordsMessages {
+    fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+      self.0.lock().push(*message.downcast_ref::<&'static str>().unwrap());
+    }
+  }
+
+  #[cfg(feature = "test-support")]
+  pub(super) fn queue_watch_for_direct_receive(
+    executor: &Executor,
+    watcher: &ActorRef,
+    watchee: &ActorRef,
+    value: Message,
+  ) {
+    let handle = ActorHandle::new();
+    handle.set_dispatcher_kind(Some(DispatcherKind::CallingThread));
+    executor.attach_test_handle(watcher, handle);
+    executor.watch_with(watcher, watchee, value);
+
+    // Let the direct receive drain the queued system message instead of the reserved run.
+    let mailbox = executor.mailbox_of(watcher).unwrap();
+    let runs = executor.manual.take_runs_of(&mailbox);
+    assert_eq!(runs.len(), 1);
+    drop(runs);
+    mailbox.set_as_idle();
+    assert!(executor.manual.is_empty());
+  }
+
+  #[cfg(feature = "test-support")]
+  #[test]
+  fn a_calling_thread_notice_can_run_on_the_schedule_signal() {
+    let boundary = Arc::new(ObservedBoundary::new());
+    let mut system = ActorSystem::with_failure_catcher("DeathWatchWake", boundary.clone(), Arc::new(UnwindCatcher));
+    let received = Arc::new(spin::Mutex::new(Vec::new()));
+    let log = Arc::clone(&received);
+    let watcher = system.actor_of(Props::new(move || RecordsMessages(Arc::clone(&log))));
+    let watchee = system.actor_of(Props::new(|| Guardian));
+    system.run_until_idle();
+    system.stop(&watchee);
+    system.run_until_idle();
+    Executor::lend(system.executor_for_test(), |executor| {
+      queue_watch_for_direct_receive(executor, &watcher, &watchee, Message::new("notice"));
+    });
+
+    let weak = system.downgrade();
+    boundary.reenter_on_next_schedule(weak.clone());
+    assert!(matches!(
+      weak.receive_directly(&watcher, Message::new("direct"), system.dead_letters()),
+      RunOutcome::Completed
+    ));
+    assert_eq!(*received.lock(), ["direct", "notice"]);
+    assert!(!weak.run_one());
+  }
+}
+
+#[test]
 fn unstash_all_recounts_terminated_notices_without_double_counting_duplicates() {
   let executor = death_watch_executor();
   let owner = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
@@ -746,6 +997,98 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
   );
   executor.run_until_idle();
   assert_eq!(executor.manual.pending_dwms(), 0);
+}
+
+#[test]
+fn external_child_releases_its_pending_death_watch_notification_on_start_or_abort() {
+  for stop_parent in [false, true] {
+    let executor = death_watch_executor();
+    let parent = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    let other_watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+    executor.stop(&watchee);
+    executor.run_until_idle();
+
+    if stop_parent {
+      executor.stop(&parent);
+    }
+    let child = executor
+      .try_spawn_child_from_weak(
+        &parent,
+        Props::new(|| Guardian),
+        Some("child"),
+        SupervisorStrategy::default_strategy(),
+      )
+      .unwrap();
+    executor.watch(&child, &watchee);
+    assert_eq!(executor.manual.pending_dwms(), 1);
+
+    // Keep a second notice pending without scheduling its mailbox. It makes
+    // an extra decrement visible even though the counter saturates at zero.
+    let other_mailbox = executor.mailbox_of(&other_watcher).unwrap();
+    other_mailbox
+      .system_enqueue(SystemMessage::DeathWatchNotification {
+        actor: watchee,
+        existence_confirmed: true,
+        address_terminated: false,
+      })
+      .unwrap();
+    assert_eq!(executor.manual.pending_dwms(), 2);
+    executor.run_until_idle();
+
+    assert_eq!(executor.has_entry(&child), !stop_parent);
+    assert_eq!(executor.manual.pending_dwms(), 1);
+    executor.stop(&other_watcher);
+    executor.run_until_idle();
+    assert_eq!(executor.manual.pending_dwms(), 0);
+  }
+}
+
+#[test]
+fn external_child_starts_under_a_suspended_parent_and_inherits_both_suspends() {
+  struct Child(Arc<Mutex<Vec<&'static str>>>);
+
+  impl Actor for Child {
+    fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+      self.0.lock().unwrap().push("started");
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      self.0.lock().unwrap().push("received");
+    }
+  }
+
+  let executor = death_watch_executor();
+  let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+  let marker = executor.try_spawn_user(Props::empty(), Some("marker")).unwrap();
+  executor.run_until_idle();
+  executor.send_system(&parent, SystemMessage::Suspend);
+  executor.send_system(&parent, SystemMessage::Suspend);
+  executor.run_until_idle();
+
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let child_events = Arc::clone(&events);
+  let child = executor
+    .try_spawn_child_from_weak(
+      &parent,
+      Props::new(move || Child(Arc::clone(&child_events))),
+      None,
+      SupervisorStrategy::default_strategy(),
+    )
+    .unwrap();
+  child.tell("buffered", executor.dead_letters());
+  marker.tell("step", executor.dead_letters());
+  assert!(executor.run_one());
+  assert_eq!(*events.lock().unwrap(), Vec::<&str>::new());
+
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started"]);
+  executor.send_system(&parent, SystemMessage::Resume { cause: None });
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started"]);
+  executor.send_system(&parent, SystemMessage::Resume { cause: None });
+  executor.run_until_idle();
+  assert_eq!(*events.lock().unwrap(), ["started", "received"]);
 }
 
 fn deliver_subscription_notice(
@@ -6026,6 +6369,7 @@ mod closed_mailbox_system_messages {
     Recreate,
     Failed,
     Terminate,
+    Supervise,
     Watch,
     Unwatch,
     DeathWatchNotification,
@@ -6039,6 +6383,7 @@ mod closed_mailbox_system_messages {
       | SystemMessage::Recreate { .. } => Kind::Recreate,
       | SystemMessage::Failed(_) => Kind::Failed,
       | SystemMessage::Terminate => Kind::Terminate,
+      | SystemMessage::Supervise { .. } => Kind::Supervise,
       | SystemMessage::Watch { .. } => Kind::Watch,
       | SystemMessage::Unwatch { .. } => Kind::Unwatch,
       | SystemMessage::DeathWatchNotification { .. } => Kind::DeathWatchNotification,
@@ -8263,7 +8608,7 @@ mod stage4c2_tests {
       parent.path().with_child("dup"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8288,7 +8633,7 @@ mod stage4c2_tests {
       parent.path().with_child("after-stop"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8316,7 +8661,7 @@ mod stage4c2_tests {
       parent.path().with_child("orphan"),
       Some(parent.clone()),
       SupervisorStrategy::default_strategy(),
-      true,
+      SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
     );
@@ -8822,6 +9167,33 @@ mod stage4c2_tests {
         self.reentered.store(read_actor_table, Ordering::SeqCst);
       }
     }
+  }
+
+  #[test]
+  fn aborting_an_external_child_unwatches_live_targets_and_releases_its_decider() {
+    let executor = stage4c2_executor();
+    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
+    let watchee = executor.try_spawn_user(Props::empty(), Some("watchee")).unwrap();
+    executor.run_until_idle();
+
+    let reentered = Arc::new(portable_atomic::AtomicBool::new(false));
+    let capture = Arc::new(DeciderCapture { tables: executor.self_shared(), reentered: Arc::clone(&reentered) });
+    let weak_capture = Arc::downgrade(&capture);
+    let strategy = SupervisorStrategy::default_strategy().with_decider(move |_, _| {
+      assert!(capture.tables.upgrade().is_some());
+      Directive::Stop
+    });
+    executor.stop(&parent);
+    let child = executor.try_spawn_child_from_weak(&parent, Props::empty(), Some("child"), strategy).unwrap();
+    let weak_child = child.mailbox_weak();
+    executor.watch(&child, &watchee);
+    executor.run_until_idle();
+    assert!(executor.is_actor_terminated(&child));
+    drop(child);
+
+    assert!(weak_child.upgrade().is_none());
+    assert!(weak_capture.upgrade().is_none());
+    assert!(reentered.load(Ordering::SeqCst));
   }
 
   #[test]

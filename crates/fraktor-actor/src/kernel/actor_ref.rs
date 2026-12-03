@@ -26,5 +26,6 @@ pub use actor_ref_value::ActorRef;
 pub(crate) use actor_ref_value::ActorRefKind;
 pub(crate) use endpoint::DeadLettersEndpoint;
 pub(crate) use endpoint::Endpoint;
+pub(crate) use endpoint::GatedBoundary;
 pub(crate) use endpoint::RoutedBoundary;
 pub(crate) use endpoint::SystemRoute;
