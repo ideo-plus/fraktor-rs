@@ -174,6 +174,10 @@ pub(crate) fn assert_rejects_mutants<D: Driver>(
       driver(),
     );
     let _ = std::fs::remove_dir_all(&dir);
+    // Probe (do not merge): replays the mutant as if it were the spec.
+    if let Err(error) = &result {
+      panic!("{test_name} {variant}: {error}");
+    }
     let error = result.expect_err("the implementation rejects the mutant's traces");
     assert_eq!(error.to_string(), "State invariant failed", "{test_name} {variant}");
   }

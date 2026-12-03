@@ -822,6 +822,10 @@ fn function_ref_stepped_stop_rejects_each_mutant() {
     };
     let result = run_test(FunctionRefDriver::default(), config);
     let _ = std::fs::remove_dir_all(&dir);
+    // Probe (do not merge): replays the mutant as if it were the spec.
+    if let Err(error) = &result {
+      panic!("{variant}: {error}");
+    }
     let error = result.expect_err("the real function references reject the mutant's traces");
     assert_eq!(error.to_string(), "State invariant failed", "{variant}");
   }
