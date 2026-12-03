@@ -24,7 +24,10 @@
 
 use core::{num::NonZeroU32, time::Duration};
 
-use quint_connect::{Driver, Result, State, Step};
+use quint_connect::{
+  runner::{run_test, Config, TestConfig},
+  Driver, Result, State, Step,
+};
 use serde::Deserialize;
 
 use super::{
@@ -152,7 +155,7 @@ impl Driver for DeadLetterListenerDriver {
 
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
-      | "init" => {
+      | "init" | "Start" => {
         let l = pick_i64(step, "l")?;
         let d = pick_i64(step, "d")?;
         let limit = if l < 0 {
@@ -171,7 +174,7 @@ impl Driver for DeadLetterListenerDriver {
         self.last_not_logged = -1;
         self.just_resumed = false;
       },
-      | "receiveDeadLetter" => {
+      | "receiveDeadLetter" | "Counted" => {
         let dead = DeadLetter::from_message(Message::new(1_i32), self.recipient.clone(), self.recipient.clone());
         self.feed(&AnyDeadLetter::DeadLetter(&dead))?;
       },
@@ -183,7 +186,7 @@ impl Driver for DeadLetterListenerDriver {
         let unhandled = UnhandledMessage::new(3_i32, self.recipient.clone(), self.recipient.clone());
         self.feed(&AnyDeadLetter::Unhandled(&unhandled))?;
       },
-      | "receiveSuppressed" => {
+      | "receiveSuppressed" | "SuppressedEvent" => {
         let suppressed = SuppressedDeadLetter::from_message(
           Message::new(SystemMessage::Terminate),
           self.recipient.clone(),
@@ -191,7 +194,7 @@ impl Driver for DeadLetterListenerDriver {
         );
         self.feed(&AnyDeadLetter::Suppressed(&suppressed))?;
       },
-      | "tick" => {
+      | "tick" | "AdvanceClock" => {
         self.now += 1;
         self.just_resumed = false;
       },
@@ -215,4 +218,70 @@ fn dead_letter_listener_matches_quint_spec() {
     20,
     DeadLetterListenerDriver::default(),
   );
+}
+
+#[derive(Default)]
+struct DeadLetterListenerReplay(DeadLetterListenerDriver);
+
+impl Driver for DeadLetterListenerReplay {
+  type State = DeadLetterListenerState;
+
+  fn config() -> quint_connect::Config {
+    // `quint test` exports the input tag recorded by each scenario step.
+    quint_connect::Config { state: &[], nondet: &["replayInput"] }
+  }
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.0.step(step)
+  }
+}
+
+impl State<DeadLetterListenerReplay> for DeadLetterListenerState {
+  fn from_driver(driver: &DeadLetterListenerReplay) -> Result<Self> {
+    Self::from_driver(&driver.0)
+  }
+}
+
+fn replay_listener_scenario(test: &str) {
+  let config = Config {
+    test_name: test.to_string(),
+    gen_config: TestConfig {
+      spec: "../../docs/design/specs/dead_letter_listener_test.qnt".to_string(),
+      main: Some("dead_letter_listener_test".to_string()),
+      test: test.to_string(),
+      max_samples: Some(1),
+      seed: "0x12345".to_string(),
+    },
+  };
+  run_test(DeadLetterListenerReplay::default(), config).unwrap();
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn resets_count_after_deadline() {
+  replay_listener_scenario("resetAfterDeadlineTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn does_not_count_suppressed_events() {
+  replay_listener_scenario("suppressedEventTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn does_not_log_while_suspended() {
+  replay_listener_scenario("noLogWhileSuspendedTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn stays_suspended_at_deadline() {
+  replay_listener_scenario("staysSuspendedAtDeadlineTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn reports_exact_not_logged_count_on_resume() {
+  replay_listener_scenario("resumeNotLoggedCountTest");
 }
