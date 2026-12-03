@@ -1,0 +1,618 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Replays runs of `specs/actor_termination.qnt` on an actor tree (#739).
+//!
+//! The traces come from `tests/actor_termination_traces.json`, written by
+//! `scripts/quint_run_fixtures.py`; each state keeps the action that led to
+//! it. The tree of the model (`p` below the guardian, `c1` and `c2` below
+//! `p`, `g` below `c1`, and `p` watching `c1`) is built in a real system,
+//! and the inputs of the model are driven here: `spawn`, `send`, `stop`, `killGuardian`, and
+//! `rootIsAFunctionRef` (the root becomes a function reference parent). The
+//! model's run steps (`sysStep`, `runSys`, `runSysWith`, `receive`,
+//! `tellRest`) are the system's own work. Their arguments script what the
+//! actors and the deciders do: each step on the head of an actor's system
+//! queue says whether a start succeeds, which directive a parent's decider
+//! answers (a failing decider for `DEscalate`), whether a `pre_restart`
+//! panics, and whether a received message fails.
+//!
+//! The system runs until idle after each input, so only the runs that leave
+//! nothing pending before each input and at the end are replayed (8 of the
+//! 44 runs of the fixed design). The replay compares, before each input and
+//! at the end, every actor's phase (whether its parent holds its name, it
+//! has ended, and it has an instance), incarnation, instance count, and
+//! `postStop`, `preRestart`, and `postRestart` counts, the names each actor
+//! holds for its children, whether the `/user` guardian is down, and how
+//! many `Terminated` notices an outside watcher got for each incarnation.
+//!
+//! Negative controls: the same runs with `init` in five of the model's broken
+//! modes must not replay.
+
+use alloc::{
+  collections::{BTreeMap, BTreeSet, VecDeque},
+  string::{String, ToString},
+  vec::Vec,
+};
+
+use serde::Deserialize;
+
+use crate::{
+  adaptor::{ChannelBoundary, UnwindCatcher},
+  kernel::{
+    actor::{Actor, ActorContext, Kill, Props, Terminated},
+    actor_path::ActorPath,
+    actor_ref::ActorRef,
+    actor_system::ActorSystem,
+    message::Message,
+    setup::ActorSystemSetup,
+    supervision::{Directive, FailureKind, GuardianSupervisorStrategy, SupervisorStrategy},
+    sync::Arc,
+  },
+};
+
+const ACTORS: [&str; 4] = ["p", "c1", "c2", "g"];
+const ROOT: &str = "root";
+const WATCHER: &str = "p";
+const WATCHED: &str = "c1";
+
+fn parent_of(name: &str) -> &'static str {
+  match name {
+    | "p" => ROOT,
+    | "c1" | "c2" => "p",
+    | "g" => "c1",
+    | other => panic!("no actor {other} in the model"),
+  }
+}
+
+fn children_of(name: &str) -> &'static [&'static str] {
+  match name {
+    | ROOT => &["p"],
+    | "p" => &["c1", "c2"],
+    | "c1" => &["g"],
+    | _ => &[],
+  }
+}
+
+#[derive(Debug, Deserialize)]
+struct Tag {
+  tag: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelActor {
+  phase: Tag,
+  inc: i64,
+  inst: bool,
+  instance: i64,
+  post_stops: i64,
+  restarts: i64,
+  pre_restarts: i64,
+  children: BTreeSet<String>,
+  sys: Vec<Tag>,
+  stash: Vec<Tag>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelWorld {
+  actors: BTreeMap<String, ModelActor>,
+  // (name, incarnation, notices), written so by the fixture script.
+  notices: Vec<(String, i64, i64)>,
+  root_children: BTreeSet<String>,
+  guardian_down: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct Step {
+  action: String,
+  w: ModelWorld,
+}
+
+// Written by scripts/quint_run_fixtures.py. A mutant's fixture holds only
+// some of the runs.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Traces {
+  a_watching_parent_learns_of_its_child_first_test: Vec<Step>,
+  an_escalated_start_failure_is_retried_after_the_parent_restart_test: Vec<Step>,
+  a_parents_restart_recreates_the_children_it_keeps_test: Vec<Step>,
+  a_resume_answers_the_perpetrators_failure_test: Vec<Step>,
+  a_killed_guardian_stops_every_actor_test: Vec<Step>,
+  a_failing_guardian_decider_stops_the_guardian_test: Vec<Step>,
+  no_top_level_actor_starts_under_a_down_guardian_test: Vec<Step>,
+  a_panicking_pre_restart_still_restarts_test: Vec<Step>,
+}
+
+impl Traces {
+  fn load(text: &str) -> Self {
+    itf::from_str(text).expect("decode the actor termination traces")
+  }
+
+  fn runs(self) -> Vec<(&'static str, Vec<Step>)> {
+    [
+      ("aWatchingParentLearnsOfItsChildFirstTest", self.a_watching_parent_learns_of_its_child_first_test),
+      (
+        "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
+        self.an_escalated_start_failure_is_retried_after_the_parent_restart_test,
+      ),
+      ("aParentsRestartRecreatesTheChildrenItKeepsTest", self.a_parents_restart_recreates_the_children_it_keeps_test),
+      ("aResumeAnswersThePerpetratorsFailureTest", self.a_resume_answers_the_perpetrators_failure_test),
+      ("aKilledGuardianStopsEveryActorTest", self.a_killed_guardian_stops_every_actor_test),
+      ("aFailingGuardianDeciderStopsTheGuardianTest", self.a_failing_guardian_decider_stops_the_guardian_test),
+      ("noTopLevelActorStartsUnderADownGuardianTest", self.no_top_level_actor_starts_under_a_down_guardian_test),
+      ("aPanickingPreRestartStillRestartsTest", self.a_panicking_pre_restart_still_restarts_test),
+    ]
+    .into_iter()
+    .filter(|(_, steps)| !steps.is_empty())
+    .collect()
+  }
+}
+
+/// A directive of the model; `Escalate` is a decider that fails.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+  Restart,
+  Stop,
+  Escalate,
+  Default,
+}
+
+impl Answer {
+  fn parse(text: &str) -> Self {
+    match text {
+      | "DRestart" => Self::Restart,
+      | "DStop" => Self::Stop,
+      | "DEscalate" => Self::Escalate,
+      | "DDefault" => Self::Default,
+      | other => panic!("unknown directive {other}"),
+    }
+  }
+
+  fn decide(self, child: &ActorRef, failure: FailureKind) -> Directive {
+    match self {
+      | Self::Restart => Directive::Restart,
+      | Self::Stop => Directive::Stop,
+      | Self::Default => SupervisorStrategy::default_decider(child, failure),
+      | Self::Escalate => panic!("the decider failed"),
+    }
+  }
+}
+
+/// What one incarnation of an actor did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Counts {
+  inst: bool,
+  instance: i64,
+  post_stops: i64,
+  restarts: i64,
+  pre_restarts: i64,
+}
+
+/// What the run's steps script, and what the actors record.
+#[derive(Default)]
+struct Script {
+  // The outcome of each start (Create, or a retried start) of an actor.
+  starts: BTreeMap<&'static str, VecDeque<bool>>,
+  // Whether each received message of an actor fails.
+  receives: BTreeMap<&'static str, VecDeque<bool>>,
+  // Whether each pre_restart of an actor returns.
+  pre_restarts: BTreeMap<&'static str, VecDeque<bool>>,
+  // The answers of each parent's decider, the root's included.
+  decisions: BTreeMap<&'static str, VecDeque<Answer>>,
+  counts: BTreeMap<&'static str, Counts>,
+}
+
+type Shared = Arc<std::sync::Mutex<Script>>;
+
+fn actor_name(name: &str) -> &'static str {
+  ACTORS.into_iter().find(|actor| *actor == name).unwrap_or_else(|| panic!("no actor {name} in the model"))
+}
+
+/// The quoted name and the other arguments of an action.
+fn parse(action: &str) -> (&str, &'static str, Vec<String>) {
+  let kind = action.split('(').next().unwrap_or(action);
+  let name = action.split('"').nth(1).map(actor_name).unwrap_or(ROOT);
+  let args = action
+    .split_once(')')
+    .and_then(|(head, _)| head.split_once('('))
+    .map(|(_, inner)| inner.split(", ").skip(1).map(str::to_string).collect())
+    .unwrap_or_default();
+  (kind, name, args)
+}
+
+impl Script {
+  fn push<T>(map: &mut BTreeMap<&'static str, VecDeque<T>>, key: &'static str, value: T) {
+    map.entry(key).or_default().push_back(value);
+  }
+
+  /// Reads what each run step does from the step and the state before it.
+  fn of(run: &str, steps: &[Step]) -> Self {
+    let mut script = Self::default();
+    for (before, step) in steps.iter().zip(steps.iter().skip(1)) {
+      let (kind, name, args) = parse(&step.action);
+      let flag = |index: usize| args.get(index).is_some_and(|arg| arg == "true");
+      match kind {
+        | "sysStep" | "runSys" | "runSysWith" => {
+          let (ok, d, rd) = if kind == "sysStep" {
+            (flag(0), Answer::Restart, Answer::Restart)
+          } else {
+            (flag(0), Answer::parse(&args[1]), Answer::parse(&args[2]))
+          };
+          let stop_kids = kind != "sysStep" && flag(3);
+          let pre_ok = kind != "runSysWith" || flag(4);
+          assert!(!stop_kids, "{run}: the replay has no preRestart that stops the children");
+          let actor = &before.w.actors[name];
+          let kept_aside = step.w.actors[name].stash.len() > actor.stash.len();
+          let head = actor.sys.first().map(|message| message.tag.as_str());
+          if kept_aside {
+            continue;
+          }
+          let top_level = parent_of(name) == ROOT;
+          match head {
+            | Some("Create") => {
+              Self::push(&mut script.starts, name, ok);
+              if !ok && top_level {
+                Self::push(&mut script.decisions, ROOT, rd);
+              }
+            },
+            | Some("Recreate") if !actor.inst => Self::push(&mut script.starts, name, ok),
+            | Some("Recreate") => Self::push(&mut script.pre_restarts, name, pre_ok),
+            | Some("Failed") => {
+              Self::push(&mut script.decisions, name, d);
+              if matches!(d, Answer::Escalate) && top_level {
+                Self::push(&mut script.decisions, ROOT, rd);
+              }
+            },
+            | _ => {},
+          }
+        },
+        | "receive" => {
+          let fails = flag(0);
+          Self::push(&mut script.receives, name, fails);
+          if fails && parent_of(name) == ROOT {
+            Self::push(&mut script.decisions, ROOT, Answer::parse(&args[1]));
+          }
+        },
+        | _ => {},
+      }
+    }
+    script
+  }
+
+  fn counts(&mut self, name: &'static str) -> &mut Counts {
+    self.counts.entry(name).or_default()
+  }
+}
+
+/// One actor of the model, which does what the script says.
+struct Node {
+  name: &'static str,
+  shared: Shared,
+}
+
+impl Actor for Node {
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+    let ok = {
+      let mut script = self.shared.lock().unwrap();
+      let ok = script.starts.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(true);
+      let counts = script.counts(self.name);
+      counts.inst = ok;
+      counts.instance += i64::from(ok);
+      ok
+    };
+    assert!(ok, "the start failed");
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    let fails = self.shared.lock().unwrap().receives.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(false);
+    assert!(!fails, "the receive failed");
+  }
+
+  fn pre_restart(
+    &mut self,
+    _context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+    let returns = {
+      let mut script = self.shared.lock().unwrap();
+      let returns = script.pre_restarts.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(true);
+      let counts = script.counts(self.name);
+      counts.pre_restarts += 1;
+      counts.inst = false;
+      returns
+    };
+    assert!(returns, "the pre_restart failed");
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    let mut script = self.shared.lock().unwrap();
+    let counts = script.counts(self.name);
+    counts.inst = true;
+    counts.instance += 1;
+    counts.restarts += 1;
+  }
+
+  fn post_stop(&mut self) {
+    let mut script = self.shared.lock().unwrap();
+    let counts = script.counts(self.name);
+    counts.inst = false;
+    counts.post_stops += 1;
+  }
+}
+
+/// A strategy whose decider gives the answers the script holds for `parent`.
+fn strategy(shared: &Shared, parent: &'static str) -> SupervisorStrategy {
+  let shared = shared.clone();
+  SupervisorStrategy::one_for_one(10).with_decider(move |child: &ActorRef, failure| {
+    let answer = shared.lock().unwrap().decisions.get_mut(parent).and_then(VecDeque::pop_front);
+    answer.unwrap_or(Answer::Default).decide(child, failure)
+  })
+}
+
+/// What the replay compares.
+#[derive(Debug, PartialEq, Eq)]
+struct Observed {
+  actors: BTreeMap<String, (String, i64, Counts, BTreeSet<String>)>,
+  root_children: BTreeSet<String>,
+  guardian_down: bool,
+  notices: BTreeMap<(String, i64), i64>,
+}
+
+impl Observed {
+  fn of_model(world: &ModelWorld) -> Self {
+    Self {
+      actors: world
+        .actors
+        .iter()
+        .map(|(name, actor)| {
+          let counts = Counts {
+            inst: actor.inst,
+            instance: actor.instance,
+            post_stops: actor.post_stops,
+            restarts: actor.restarts,
+            pre_restarts: actor.pre_restarts,
+          };
+          (name.clone(), (actor.phase.tag.clone(), actor.inc, counts, actor.children.clone()))
+        })
+        .collect(),
+      root_children: world.root_children.clone(),
+      guardian_down: world.guardian_down,
+      notices: world.notices.iter().map(|(name, inc, count)| ((name.clone(), *inc), *count)).collect(),
+    }
+  }
+}
+
+struct World {
+  system: ActorSystem,
+  // Keeps the outside watcher running while the system's actors end.
+  _outside: ActorSystem,
+  recorder: ActorRef,
+  shared: Shared,
+  user: ActorRef,
+  root: Option<ActorRef>,
+  refs: BTreeMap<&'static str, ActorRef>,
+  incs: BTreeMap<&'static str, i64>,
+  notices: Arc<std::sync::Mutex<Vec<ActorRef>>>,
+}
+
+impl World {
+  fn new(run: &str, shared: Shared) -> Self {
+    let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new({
+      let shared = shared.clone();
+      move || strategy(&shared, ROOT)
+    }));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      run,
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      Arc::new(UnwindCatcher),
+    );
+    let user_path: ActorPath = system.dead_letters().path().parent().with_child("user");
+    let user = system.resolve_actor_ref(&user_path);
+    let mut outside = ActorSystem::with_failure_catcher(
+      &std::format!("{run}Outside"),
+      Arc::new(ChannelBoundary::new()),
+      Arc::new(UnwindCatcher),
+    );
+    let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorder = outside.function_ref("recorder", {
+      let notices = notices.clone();
+      move |_: &ActorRef, message: Message| {
+        if let Some(terminated) = message.downcast_ref::<Terminated>() {
+          notices.lock().unwrap().push(terminated.target().clone());
+        }
+      }
+    });
+    system.watch(&recorder, &user);
+    system.run_until_idle();
+    Self {
+      system,
+      _outside: outside,
+      recorder,
+      shared,
+      user,
+      root: None,
+      refs: BTreeMap::new(),
+      incs: BTreeMap::new(),
+      notices,
+    }
+  }
+
+  fn root(&self) -> &ActorRef {
+    self.root.as_ref().unwrap_or(&self.user)
+  }
+
+  fn spawn(&mut self, name: &'static str) {
+    let props = Props::new({
+      let shared = self.shared.clone();
+      move || Node { name, shared: shared.clone() }
+    });
+    let parent = parent_of(name);
+    let spawned = if parent == ROOT && self.root.is_none() {
+      self.system.actor_of_named(props, name).ok()
+    } else {
+      let parent_ref = if parent == ROOT { self.root().clone() } else { self.refs[parent].clone() };
+      self.system.downgrade().try_spawn_child(&parent_ref, props, Some(name), strategy(&self.shared, parent)).ok()
+    };
+    if let Some(actor) = spawned {
+      self.shared.lock().unwrap().counts.insert(name, Counts::default());
+      *self.incs.entry(name).or_default() += 1;
+      self.system.watch(&self.recorder, &actor);
+      // p watches c1 in the model.
+      if name == WATCHED {
+        let watcher = self.refs[WATCHER].clone();
+        self.system.watch(&watcher, &actor);
+      }
+      self.refs.insert(name, actor);
+    }
+  }
+
+  /// Drives one input of the model. Returns false for a step the system
+  /// takes by itself.
+  fn drive(&mut self, action: &str) -> bool {
+    let (kind, name, _) = parse(action);
+    match kind {
+      | "spawn" => self.spawn(name),
+      | "send" => {
+        let target = self.refs[name].clone();
+        target.tell("message", self.system.dead_letters());
+      },
+      | "stop" => {
+        let target = self.refs[name].clone();
+        self.system.stop(&target);
+      },
+      | "killGuardian" => {
+        let user_path = self.user.path().clone();
+        self.system.actor_selection(&user_path).tell(Kill, self.system.dead_letters());
+      },
+      | "rootIsAFunctionRef" => {
+        let root = self.system.function_ref("root", |_: &ActorRef, _: Message| {});
+        self.root = Some(root);
+      },
+      | "sysStep" | "runSys" | "runSysWith" | "receive" | "tellRest" => return false,
+      | _ if kind.starts_with("initWith") => return false,
+      | other => panic!("unknown actor termination action {other}"),
+    }
+    self.system.run_until_idle();
+    true
+  }
+
+  fn holds(&self, parent: &ActorRef, child: &str) -> bool {
+    self.system.executor_for_test().executor().child_of(parent, child).is_some()
+  }
+
+  fn observe(&self) -> Observed {
+    let counts = self.shared.lock().unwrap().counts.clone();
+    let held_by = |name: &str| -> BTreeSet<String> {
+      let parent = if name == ROOT { Some(self.root()) } else { self.refs.get(name) };
+      parent.map_or_else(BTreeSet::new, |parent| {
+        children_of(name).iter().filter(|child| self.holds(parent, child)).map(|child| child.to_string()).collect()
+      })
+    };
+    let actors = ACTORS
+      .into_iter()
+      .map(|name| {
+        let held = held_by(parent_of(name)).contains(name);
+        let actor = self.refs.get(name);
+        let ended = actor.is_some_and(|actor| self.system.is_actor_terminated(actor));
+        let mine = counts.get(name).cloned().unwrap_or_default();
+        let phase = if !held {
+          "Free"
+        } else if ended {
+          "Closed"
+        } else if mine.inst {
+          "Alive"
+        } else {
+          "StartFailed"
+        };
+        let children = if held && !ended { held_by(name) } else { BTreeSet::new() };
+        let inc = self.incs.get(name).copied().unwrap_or(0);
+        (name.to_string(), (phase.to_string(), inc, mine, children))
+      })
+      .collect();
+    let mut notices = BTreeMap::new();
+    for target in self.notices.lock().unwrap().iter() {
+      let name = self.refs.iter().find(|(_, actor)| *actor == target).map(|(name, _)| *name);
+      if let Some(name) = name {
+        *notices.entry((name.to_string(), self.incs[name])).or_insert(0) += 1;
+      }
+    }
+    Observed {
+      actors,
+      root_children: held_by(ROOT),
+      // The handle of `/user` reports itself ended, so the outside watcher's
+      // notice tells whether the guardian has gone down.
+      guardian_down: self.root.is_none()
+        && self.notices.lock().unwrap().iter().any(|target| target.path() == self.user.path()),
+      notices,
+    }
+  }
+}
+
+fn is_input(action: &str) -> bool {
+  ["spawn(", "send(", "stop(", "killGuardian", "rootIsAFunctionRef"].iter().any(|input| action.starts_with(input))
+}
+
+/// Replays one run and returns the first point where the system and the model
+/// differ.
+fn replay(run: &str, steps: &[Step]) -> Result<(), String> {
+  let shared: Shared = Arc::new(std::sync::Mutex::new(Script::of(run, steps)));
+  let mut world = World::new(run, shared);
+  for (index, step) in steps.iter().enumerate() {
+    let driven = world.drive(&step.action);
+    assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
+    if steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
+      continue;
+    }
+    let expected = Observed::of_model(&step.w);
+    let observed = world.observe();
+    if observed != expected {
+      return Err(std::format!("{run}, state {index} after {}: model {expected:?}, system {observed:?}", step.action));
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn actor_termination_runs_replay_on_the_system() {
+  let runs = Traces::load(include_str!("../../../../tests/actor_termination_traces.json")).runs();
+  assert_eq!(runs.len(), 8, "every replayed run is in the fixture");
+  for (run, steps) in runs {
+    replay(run, &steps).unwrap_or_else(|difference| panic!("{difference}"));
+  }
+}
+
+#[test]
+fn actor_termination_replay_rejects_each_broken_mode() {
+  for (mode, text) in [
+    ("NotifyBeforePostStop", include_str!("../../../../tests/actor_termination_notify_before_post_stop_traces.json")),
+    ("NotifyTwice", include_str!("../../../../tests/actor_termination_notify_twice_traces.json")),
+    (
+      "IgnoreUndecidedRecreate",
+      include_str!("../../../../tests/actor_termination_ignore_undecided_recreate_traces.json"),
+    ),
+    ("NoSurvivorRecreate", include_str!("../../../../tests/actor_termination_no_survivor_recreate_traces.json")),
+    ("GuardianKeepsSpawning", include_str!("../../../../tests/actor_termination_guardian_keeps_spawning_traces.json")),
+  ] {
+    let runs = Traces::load(text).runs();
+    assert!(!runs.is_empty(), "{mode} has runs");
+    for (run, steps) in runs {
+      assert!(replay(run, &steps).is_err(), "the system replays {run} in the broken mode {mode}");
+    }
+  }
+}

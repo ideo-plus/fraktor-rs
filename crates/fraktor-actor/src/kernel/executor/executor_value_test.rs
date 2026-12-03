@@ -28,6 +28,7 @@ use crate::kernel::actor_system::ActorSystem;
 mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
 mod constructor_children_mbt_test;
+mod death_watch_mbt_test;
 mod execution_permit_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
@@ -3000,6 +3001,8 @@ mod stage4a {
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::Weak;
 
+  // Replays specs/actor_termination.qnt on an actor tree (#739).
+  mod actor_termination_mbt_test;
   // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
   mod child_order_mbt_test;
   // Replays specs/post_restart_supervision.qnt on a parent and its child (#739).

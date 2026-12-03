@@ -221,6 +221,18 @@ impl WeakActorSystem {
     Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state(target, ack, message, reply))
   }
 
+  /// Borrows the executor to run `set_state` on a suspended instance.
+  /// Returns the untouched request when the caller needs the mailbox probe.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn run_sync_set_state_on_suspended(
+    &self,
+    target: &ActorRef,
+    message: Message,
+    reply: crate::kernel::sync::Arc<spin::Mutex<SyncSetStateReply>>,
+  ) -> Result<Result<Option<Duration>, String>, Message> {
+    Executor::lend(&self.upgrade(), |executor| executor.receive_sync_set_state_on_suspended(target, message, reply))
+  }
+
   /// Records `strategy` as the one `target` applies to the children it
   /// supervises.
   ///
