@@ -2496,6 +2496,9 @@ mod stage4a {
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::Weak;
 
+  // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
+  mod child_order_mbt_test;
+
   type Log = Arc<Mutex<Vec<String>>>;
   type Hook = Arc<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
 

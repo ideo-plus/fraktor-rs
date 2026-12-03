@@ -109,3 +109,26 @@ done
 この局所モデルが検査するのは、判断直後の許否と子別回数である。動的な生成・削除、世代交代、時間窓、送信、フック、並行配送は Rust 側の観測または別の検査を要する。既存 CI の actor_termination.qnt の共有予算は、これらの子別回数への対応関係を持たない。独立モデルを設計資料に置くことで、CI の終了モデルの予算や既存の到達経路を変更せずに二つの変異を検査できる。
 
 #444 は閉じた子への停止要求を送る経路を扱う。終了フックに渡す兄弟の集合の差は別の条件であり、独立した追跡先は確認できていない。今回の修正はフックに渡す順だけに適用する。
+
+## Quint のトレースを Rust の実装に通す
+
+上の独立モデルが生むトレースを、quint-connect で実際の executor に流す。基点は main `4c8e13ba0625b631c77324fdf3699164218e7f48`。試験は [stage4a/child_order_mbt_test.rs](../../crates/fraktor-actor/src/kernel/executor/stage4a/child_order_mbt_test.rs) にあり、既存の #333 試験の `Siblings`（b → a の順に作る通常の親、`all_for_one(1)`、時間窓なし）と、cfg(test) で親の表から読む子別の `history.count()`、親の送信の記録をそのまま使う。製品コード、CI、quint-connect の共通の入口（`run_mbt`）は変えていない。モデルにも手を入れていない。
+
+モデルの 1 ステップは、同じ子が失敗したあとの親の判断 1 回である。ドライバーは親のターンが終わった時点、子が親から送られたシステムメッセージを処理する前に、(a, b) の回数を読む。`granted` は親の送信から読む。両方に Recreate なら許可、両方に Terminate なら拒否とし、それ以外は誤りにする。`round` と初期状態の `granted = true` はドライバー側の数え方である。モデルは失敗する子を決めないので、a と b のどちらを失敗させても同じトレースに合うことを確かめる。
+
+| 試験 | 入力 | 期待 |
+|---|---|---|
+| `model_history_holds_and_its_order_and_short_circuit_mutants_violate_it` | モデルと 2 つの変異に `quint run --invariant=history` | モデルは終了値 0、登録順の変異と短絡なしの変異は 1 |
+| `rust_matches_the_model_trace_for_either_failing_child` | モデルのトレース | a、b のどちらの失敗でも、Rust の 3 状態が (0,0) 許可、(1,1) 許可、(2,1) 拒否でモデルと一致 |
+| `rust_rejects_the_trace_that_asks_in_registration_order` | 登録順の変異（`names.foldl` → `created.foldl`）のトレース | 状態 0、1 は一致し、状態 2 で `State invariant failed`。変異は (1,2)、Rust は (2,1) |
+| `rust_rejects_the_trace_that_asks_past_the_first_refusal` | 短絡なしの変異（拒否後も次の子に照会）のトレース | 同じく状態 2 で不一致。変異は (2,2)、Rust は (2,1) |
+
+変異は試験の中で設計の .qnt を読み、置き換えが 1 か所だけ当たることを確かめてから一時ディレクトリに書く。3 本の Rust の試験は同じ seed、同じ 1 本・2 手の設定で生成したトレースを使う。負の 2 本は、quint の起動失敗やパスの誤りでは通らないよう、エラーの文言と、3 状態目まで観測したことを確かめる。
+
+設計用の .qnt は `scripts/quint-check-specs.sh` の対象（`crates/*/specs/*.qnt`）の外にある。4 本とも `#[ignore]` を付け、名前に `_mbt_test` を含むモジュールに置いたので、CI の quint ジョブの「quint-connect MBT」段（`cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored`）がそのまま拾う。モデル側の負対照もこの段で流れる。手元ではリポジトリ直下で次を実行する（quint 0.32.0 が要る）。
+
+```sh
+PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib child_order_mbt_test:: -- --ignored
+```
+
+対象は通常の親の兄弟の順と短絡だけである。ガーディアンの専用経路、送信の順、終了フックの引数、時間窓は、上の既存の Rust 試験が見る範囲で、このモデルは扱わない。

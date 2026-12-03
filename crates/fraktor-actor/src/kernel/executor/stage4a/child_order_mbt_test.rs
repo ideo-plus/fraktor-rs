@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Model-based tests that replay `docs/design/issue-333/child_order.qnt`
+//! traces against an ordinary all-for-one parent via `quint-connect` (#333).
+//!
+//! The parent creates b, then a, and supervises them with `all_for_one(1)`
+//! and no window. Each model step is one decision of the parent after the same
+//! child failed. The driver reads each child's retry history from the parent's
+//! table right after the parent's turn, before the children run the system
+//! messages it sent; rank 0 is a, 1 is b. `granted` is read from those sends:
+//! a Recreate to both is a permitted restart, a Terminate to both a refusal.
+//! `round` and the initial `granted` are the driver's own bookkeeping.
+
+use std::{
+  cell::RefCell,
+  collections::BTreeMap,
+  path::{Path, PathBuf},
+  process::Command,
+  rc::Rc,
+  string::String,
+  vec::Vec,
+};
+
+use quint_connect::{
+  runner::{run_test, Config, RunConfig},
+  Driver, Result, State, Step,
+};
+use serde::Deserialize;
+
+use super::{one_restart_for_all, Siblings};
+
+const MAIN: &str = "child_order";
+const SEED: &str = "0x333";
+// Swaps the name order for the registration order [b, a].
+const REVERSED: (&str, &str) = ("names.foldl", "created.foldl");
+// Keeps asking the next child after the first refusal.
+const EAGER: (&str, &str) = ("if (not(d.granted)) d else {", "{");
+
+#[derive(Clone, Copy, Debug)]
+enum Failing {
+  A,
+  B,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct Decision {
+  counts: BTreeMap<i64, i64>,
+  granted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+struct ChildOrderState {
+  round: i64,
+  decision: Decision,
+}
+
+impl ChildOrderState {
+  fn new(round: i64, [a, b]: [u32; 2], granted: bool) -> Self {
+    let counts = BTreeMap::from([(0, i64::from(a)), (1, i64::from(b))]);
+    Self { round, decision: Decision { counts, granted } }
+  }
+}
+
+struct ChildOrderDriver {
+  failing: Failing,
+  siblings: Option<Siblings>,
+  observed: ChildOrderState,
+  replayed: Rc<RefCell<Vec<ChildOrderState>>>,
+}
+
+impl ChildOrderDriver {
+  fn new(failing: Failing, replayed: Rc<RefCell<Vec<ChildOrderState>>>) -> Self {
+    Self { failing, siblings: None, observed: ChildOrderState::new(0, [0, 0], true), replayed }
+  }
+
+  fn init(&mut self) {
+    let siblings = Siblings::new(["b", "a"], one_restart_for_all());
+    self.observed = ChildOrderState::new(0, siblings.counts(), true);
+    self.siblings = Some(siblings);
+  }
+
+  fn decide(&mut self) -> Result {
+    let siblings = self.siblings.as_mut().ok_or_else(|| std::io::Error::other("step before init"))?;
+    let failed = match self.failing {
+      | Failing::A => siblings.a.clone(),
+      | Failing::B => siblings.b.clone(),
+    };
+    let sends = siblings.decide_after_failure(&failed);
+    let counts = siblings.counts();
+    let recreated = sends.iter().filter(|(_, kind)| *kind == "Recreate").count();
+    let terminated = sends.iter().filter(|(_, kind)| *kind == "Terminate").count();
+    let granted = match (recreated, terminated) {
+      | (2, 0) => true,
+      | (0, 2) => false,
+      | _ => return Err(std::io::Error::other(format!("neither a restart nor a stop of both: {sends:?}")).into()),
+    };
+    siblings.system.run_until_idle();
+    let stopped = [&siblings.a, &siblings.b].map(|child| siblings.system.is_actor_terminated(child));
+    if stopped != [!granted; 2] {
+      return Err(std::io::Error::other(format!("granted={granted} but terminated (a, b)={stopped:?}")).into());
+    }
+    self.observed = ChildOrderState::new(self.observed.round + 1, counts, granted);
+    Ok(())
+  }
+}
+
+impl State<ChildOrderDriver> for ChildOrderState {
+  fn from_driver(driver: &ChildOrderDriver) -> Result<Self> {
+    Ok(driver.observed.clone())
+  }
+}
+
+impl Driver for ChildOrderDriver {
+  type State = ChildOrderState;
+
+  fn step(&mut self, step: &Step) -> Result {
+    match step.action_taken.as_str() {
+      | "init" => self.init(),
+      | "step" => self.decide()?,
+      | action => return Err(std::io::Error::other(format!("unexpected action `{action}`")).into()),
+    }
+    self.replayed.borrow_mut().push(self.observed.clone());
+    Ok(())
+  }
+}
+
+fn design_spec() -> PathBuf {
+  Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/issue-333/child_order.qnt")
+}
+
+// The model's whole trace: both permitted at round 1, then a refused first
+// and b left untouched at round 2.
+fn expected() -> Vec<ChildOrderState> {
+  Vec::from([
+    ChildOrderState::new(0, [0, 0], true),
+    ChildOrderState::new(1, [1, 1], true),
+    ChildOrderState::new(2, [2, 1], false),
+  ])
+}
+
+// A copy of the design model with one substitution, under its own directory so
+// that quint still takes `child_order` as the main module.
+fn mutant(variant: &str, (from, to): (&str, &str)) -> PathBuf {
+  let source = std::fs::read_to_string(design_spec()).expect("the design model is readable");
+  assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
+  let dir = std::env::temp_dir().join(format!("fraktor-child-order-{}-{variant}", std::process::id()));
+  std::fs::create_dir_all(&dir).expect("a directory for the mutant");
+  let path = dir.join("child_order.qnt");
+  std::fs::write(&path, source.replacen(from, to, 1)).expect("the mutant is written");
+  path
+}
+
+fn remove_mutant(path: &Path) {
+  if let Some(dir) = path.parent() {
+    let _ = std::fs::remove_dir_all(dir);
+  }
+}
+
+// Replays one trace of `spec` on the real executor and returns quint-connect's
+// verdict with every state the driver observed, in order.
+fn replay(spec: &Path, failing: Failing) -> (Result, Vec<ChildOrderState>) {
+  let replayed = Rc::new(RefCell::new(Vec::new()));
+  let config = Config {
+    test_name: format!("child_order {} failing {failing:?}", spec.display()),
+    gen_config: RunConfig {
+      spec: spec.to_str().expect("a UTF-8 spec path").into(),
+      main: Some(String::from(MAIN)),
+      init: None,
+      step: None,
+      max_samples: Some(1),
+      max_steps: Some(2),
+      seed: String::from(SEED),
+    },
+  };
+  let result = run_test(ChildOrderDriver::new(failing, Rc::clone(&replayed)), config);
+  let replayed = replayed.take();
+  (result, replayed)
+}
+
+fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
+  let spec = mutant(variant, mutation);
+  for failing in [Failing::A, Failing::B] {
+    let (result, replayed) = replay(&spec, failing);
+    let error = result.expect_err("the real executor rejects the mutant's trace");
+    assert_eq!(error.to_string(), "State invariant failed", "{variant}, failing {failing:?}");
+    // The run stops at the first diverging state, so three observed states
+    // mean that states 0 and 1 matched and the mutant's state 2 did not.
+    assert_eq!(replayed, expected(), "{variant}, failing {failing:?}");
+  }
+  remove_mutant(&spec);
+}
+
+fn quint_history(spec: &Path) -> Option<i32> {
+  Command::new("quint")
+    .arg("run")
+    .arg(spec)
+    .args(["--main", MAIN, "--invariant=history", "--max-steps=2", "--max-samples=1", "--seed=333", "--verbosity=0"])
+    .status()
+    .expect("quint is on PATH")
+    .code()
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn model_history_holds_and_its_order_and_short_circuit_mutants_violate_it() {
+  assert_eq!(quint_history(&design_spec()), Some(0), "the design model keeps history");
+  for (variant, mutation) in [("reversed", REVERSED), ("eager", EAGER)] {
+    let spec = mutant(variant, mutation);
+    assert_eq!(quint_history(&spec), Some(1), "the {variant} mutant violates history");
+    remove_mutant(&spec);
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_matches_the_model_trace_for_either_failing_child() {
+  for failing in [Failing::A, Failing::B] {
+    let (result, replayed) = replay(&design_spec(), failing);
+    if let Err(error) = result {
+      panic!("failing {failing:?}: {error}");
+    }
+    assert_eq!(replayed, expected(), "failing {failing:?}");
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_the_trace_that_asks_in_registration_order() {
+  assert_rust_rejects("reversed", REVERSED);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_the_trace_that_asks_past_the_first_refusal() {
+  assert_rust_rejects("eager", EAGER);
+}
