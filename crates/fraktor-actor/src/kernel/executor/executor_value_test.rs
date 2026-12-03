@@ -8801,6 +8801,99 @@ mod stage4c2_tests {
     assert!(!stopped, "a parent without children does not wait for them");
     assert_eq!(state.load(Ordering::SeqCst), 1, "the payload was not dropped, or was dropped under the state lock");
   }
+
+  // #688 C2 (M-1): an envelope that the boundary delivers while its
+  // recipient is running reaches the recipient's open mailbox, as Pekko's
+  // `Dispatcher.dispatch` (`Dispatcher.scala:80-84`) enqueues without asking
+  // whether the actor is running.
+  #[test]
+  fn issue688_boundary_envelope_reaches_an_open_mailbox_with_its_cell_out() {
+    let executor = stage4c2_executor();
+    let (dead, _bus) = record_dead_letters(&executor);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let received = observed.clone();
+    let shared = Arc::downgrade(&executor.shared_arc());
+    let actor = executor
+      .try_spawn_user(
+        Props::new(move || {
+          let (shared, received) = (shared.clone(), received.clone());
+          FnActor(move |ctx: &mut ActorContext<'_>, message: Message| {
+            let tag = *message.downcast_ref::<&str>().unwrap();
+            received.lock().unwrap().push(tag);
+            if tag == "hold" {
+              let shared = shared.upgrade().unwrap();
+              let target = ctx.self_ref();
+              let mailbox = shared.mailbox_of(&target).unwrap();
+              assert!(!mailbox.is_closed() && !mailbox.has_cell());
+              let sender = shared.dead_letters();
+              target.tell("mailbox-control", sender.clone());
+              boundary_alias(&shared, &target).tell("busy-boundary", sender);
+              assert!(shared.run_one(), "the nested driver must consume the boundary envelope");
+            }
+          })
+        }),
+        Some("busy-target"),
+      )
+      .unwrap();
+    executor.run_until_idle();
+    let alias = boundary_alias(&executor, &actor);
+    let sender = executor.dead_letters();
+    alias.tell("idle-boundary", sender.clone());
+    executor.run_until_idle();
+    actor.tell("hold", sender.clone());
+    executor.run_until_idle();
+    executor.stop(&actor);
+    executor.run_until_idle();
+    alias.tell("closed-boundary", sender);
+    executor.run_until_idle();
+
+    let dead: Vec<_> = dead.lock().unwrap().iter().map(|(_, tag)| *tag).collect();
+    assert_eq!(
+      (observed.lock().unwrap().as_slice(), dead.as_slice()),
+      (&["idle-boundary", "hold", "mailbox-control", "busy-boundary"][..], &["closed-boundary"][..]),
+    );
+  }
+
+  fn boundary_alias(executor: &SharedTables, actor: &ActorRef) -> ActorRef {
+    let (id, generation) = actor.key();
+    ActorRef::new(id, generation, Arc::new(actor.path()), executor.boundary.clone())
+  }
+
+  struct RegistersOnStop {
+    system: crate::kernel::actor_system::WeakActorSystem,
+    log: Arc<Mutex<Vec<String>>>,
+  }
+
+  impl Actor for RegistersOnStop {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      self.log.lock().unwrap().push("queued delivery".to_string());
+    }
+
+    fn post_stop(&mut self) {
+      let log = self.log.clone();
+      let accepted =
+        self.system.register_on_termination(move || log.lock().unwrap().push("late callback ran".to_string()));
+      self.log.lock().unwrap().push(format!("post_stop registration ok {}", accepted.is_ok()));
+    }
+  }
+
+  // #688 C3: a reserved end that a lend takes up waits for the work queued
+  // before it, and runs inside the lend, so a `post_stop` that registers a
+  // termination callback reaches the system it is ending.
+  #[test]
+  fn issue688_reserved_termination_runs_queued_work_first_and_accepts_post_stop_registration() {
+    let mut system = ActorSystem::new("ReservedTermination", Arc::new(ChannelBoundary::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let weak = system.downgrade();
+    let actor_log = log.clone();
+    let actor = system.actor_of(Props::new(move || RegistersOnStop { system: weak.clone(), log: actor_log.clone() }));
+    system.run_until_idle();
+    actor.tell("go", system.dead_letters());
+    Executor::lend(system.executor_for_test(), |executor| executor.reserve_termination());
+    system.run_until_idle();
+    assert_eq!(*log.lock().unwrap(), ["queued delivery", "post_stop registration ok true", "late callback ran"]);
+    assert!(system.when_terminated().is_completed());
+  }
 }
 
 #[test]
