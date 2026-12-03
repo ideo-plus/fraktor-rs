@@ -602,7 +602,7 @@ impl Driver for FunctionRefDriver {
               }
               let watched = self.delivery_watchers.contains(&(w, r))
                 || self
-                  .executor
+                  .executor()
                   .function_ref_is_watching(&self.frefs[w as usize].1, &self.frefs[r as usize].1.as_actor_ref());
               if watched {
                 let pw = self.frefs[w as usize].0;
