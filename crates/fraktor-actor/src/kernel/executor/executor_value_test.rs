@@ -7335,24 +7335,24 @@ mod actor_creation_configuration {
   }
 
   #[test]
-  fn executor_default_mailbox_stash_fallback_and_dispatcher_priority() {
+  fn executor_default_mailbox_capacity_fallback_and_dispatcher_priority() {
     use crate::kernel::actor::dispatch_settings::DEFAULT_MAILBOX_ID;
 
     let mut settings = DispatchSettings::new();
-    let unlimited = CapacityLimit::Unlimited;
     let limit = CapacityLimit::from_count;
     settings
       .define_dispatcher("with-stash", MailboxDefinition::new(None, Some(limit(20))))
       .define_dispatcher("without-stash", MailboxDefinition::new(None, None))
       .define_mailbox("custom-no-stash", MailboxDefinition::new(Some(limit(2)), None))
-      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::new(None, Some(limit(40))));
+      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(30, 40));
 
     let mut system = system_with_dispatch_settings(settings);
     for (props, expected) in [
-      (Props::empty(), (unlimited, limit(40))),
-      (Props::empty().with_dispatcher(""), (unlimited, limit(40))),
-      (Props::empty().with_dispatcher("with-stash").with_mailbox(DEFAULT_MAILBOX_ID), (unlimited, limit(20))),
-      (Props::empty().with_dispatcher("without-stash").with_mailbox(DEFAULT_MAILBOX_ID), (unlimited, limit(40))),
+      (Props::empty(), (limit(30), limit(40))),
+      (Props::empty().with_dispatcher(""), (limit(30), limit(40))),
+      (Props::empty().with_mailbox(""), (limit(30), limit(40))),
+      (Props::empty().with_dispatcher("with-stash").with_mailbox(DEFAULT_MAILBOX_ID), (limit(30), limit(20))),
+      (Props::empty().with_dispatcher("without-stash").with_mailbox(DEFAULT_MAILBOX_ID), (limit(30), limit(40))),
       (Props::empty().with_dispatcher("with-stash").with_mailbox("custom-no-stash"), (limit(2), limit(20))),
       (Props::empty().with_dispatcher("without-stash").with_mailbox("custom-no-stash"), (limit(2), limit(40))),
     ] {
@@ -7361,6 +7361,11 @@ mod actor_creation_configuration {
         assert_eq!(executor.capacities_of(&actor), expected);
       });
     }
+    Executor::lend(system.executor_for_test(), |executor| {
+      let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
+      let capacities = executor.with_cell(&listener, ActorCell::capacities).expect("dead-letter listener cell");
+      assert_eq!(capacities, (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
+    });
   }
 }
 
