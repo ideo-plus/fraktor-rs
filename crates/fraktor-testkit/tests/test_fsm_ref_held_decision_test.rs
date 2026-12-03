@@ -700,6 +700,12 @@ impl WaitingDecision {
   /// the parent decide, and lets the machine take the decision. The
   /// child's dispatcher determines whether its stop finishes in that turn.
   fn new(directive: Directive, kind: ChildKind) -> Self {
+    let mut world = Self::with_queued_decision(directive, kind);
+    world.step();
+    world
+  }
+
+  fn with_queued_decision(directive: Directive, kind: ChildKind) -> Self {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let decisions = Arc::new(AtomicUsize::new(0));
     let parent_decisions = decisions.clone();
@@ -734,7 +740,6 @@ impl WaitingDecision {
       Self { spec, decisions, generations, step_boundary, child, _calling_thread_child: calling_thread_child, fsm };
     world.step();
     assert_eq!(world.decisions(), 1, "fixed input: the parent has decided");
-    world.step();
     world
   }
 
@@ -775,6 +780,27 @@ fn retained_after(directive: Directive, control: Control) -> ControlReads {
   let mut reads = control.held_instance();
   reads.reads.named_timer = named_timer && !matches!(control, Control::CancelTimer);
   reads
+}
+
+#[test]
+fn direct_controls_leave_a_queued_restart_for_the_mailbox() {
+  let mut world = WaitingDecision::with_queued_decision(Directive::Restart, ChildKind::CallingThread);
+  assert_eq!(read(&world.fsm), Ok(failed_instance()));
+
+  Control::SetState.apply(&world.fsm);
+  assert_eq!(read_after_control(&world.fsm), Ok(Control::SetState.held_instance()));
+  Control::StartSingleTimer.apply(&world.fsm);
+  assert!(world.fsm.is_timer_active("other"));
+  Control::CancelTimer.apply(&world.fsm);
+  let reads = Reads { state_name: 1, named_timer: false, ..failed_instance() };
+  assert_eq!(read_after_control(&world.fsm), Ok(ControlReads { reads, other_timer: true }));
+  assert!(!world.child_stopped());
+
+  world.step();
+  assert!(world.child_stopped());
+  assert_eq!(world.decisions(), 1);
+  assert_eq!(read_after_control(&world.fsm), Ok(restarted_instance()));
+  world.spec.terminate();
 }
 
 /// A call while the decision waits for a child on the default dispatcher:
