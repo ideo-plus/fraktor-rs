@@ -98,7 +98,7 @@ impl Traces {
 }
 
 fn traces() -> Traces {
-  Traces::load(include_str!("system_termination_traces.json"))
+  Traces::load(include_str!("system_termination_no_handler_traces.json"))
 }
 
 /// What the replay compares at a point where the system has nothing left to do.
