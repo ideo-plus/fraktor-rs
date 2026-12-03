@@ -55,6 +55,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+#[cfg(feature = "test-support")]
+use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, ActorCreationError, ConfigurationException, DeadLetter, IllegalStateException,
@@ -178,6 +180,16 @@ impl World {
     let mut world = Self::new();
     world.system.actor_of_named(member("a", None, &world.log), "a").expect("a is started");
     world.system.run_until_idle();
+    world
+  }
+
+  fn with_stopping_user_guardian() -> Self {
+    let mut world = Self::with_a_and_b();
+    let child = world.system.resolve_actor_ref(&Self::path(&["user", "a"]));
+    world.tell_guardian(&["user"], Kill);
+    assert!(world.system.run_one(), "the Kill was not delivered");
+    assert!(!world.system.is_actor_terminated(&child), "the top-level actor stopped before the spawn attempt");
+    assert!(!world.system.is_terminated(), "the system ended before the spawn attempt");
     world
   }
 
@@ -313,6 +325,35 @@ fn a_top_level_actor_is_refused_while_the_user_guardian_is_going_down() {
       assert_eq!(error.to_string(), "cannot create children while terminating or terminated");
     },
   }
+
+  world.system.run_until_idle();
+  assert!(world.system.is_terminated(), "the system did not end after /user stopped");
+}
+
+#[test]
+fn a_weak_system_child_is_refused_while_the_user_guardian_is_going_down() {
+  let mut world = World::with_stopping_user_guardian();
+  let error = world
+    .system
+    .downgrade()
+    .try_spawn_child(&world.user_guardian(), Props::empty(), Some("late"), SupervisorStrategy::default_strategy())
+    .expect_err("the weak system started a child while /user was going down");
+  assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
+
+  world.system.run_until_idle();
+  assert!(world.system.is_terminated(), "the system did not end after /user stopped");
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_test_actor_is_refused_while_the_user_guardian_is_going_down() {
+  let mut world = World::with_stopping_user_guardian();
+  let error = world
+    .system
+    .downgrade()
+    .try_spawn_test_actor(None, Props::empty(), None, ActorHandle::new())
+    .expect_err("a test actor started while /user was going down");
+  assert_eq!(error, ActorCreationError::IllegalState(IllegalStateException::terminating()));
 
   world.system.run_until_idle();
   assert!(world.system.is_terminated(), "the system did not end after /user stopped");
