@@ -268,7 +268,9 @@ impl World {
         self.system.stop(&self.leaf);
         self.system.run_until_idle();
       },
-      | "request(System)" => self.system.terminate(),
+      | "request(System)" => {
+        self.system.terminate();
+      },
       | _ if action.starts_with("registerHook(") => {
         self.hook(action).tell("register", self.system.dead_letters());
         self.system.run_until_idle();
