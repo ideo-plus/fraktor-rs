@@ -82,6 +82,12 @@ def project_actor_termination(world: dict) -> dict:
 
 
 FIXTURES = {
+    "test_fsm_ref_decision": Fixture(
+        spec="crates/fraktor-actor/specs/test_fsm_ref_decision.qnt",
+        out="crates/fraktor-actor/tests/fixtures/test_fsm_ref_decision/queued_restart_traces.json",
+        runs=("queuedRestartLetsDirectCallsFinishTest",),
+        fields=("decisions", "machine", "observed", "lastCall"),
+    ),
     "system_termination": Fixture(
         spec="crates/fraktor-actor/specs/system_termination.qnt",
         out="crates/fraktor-actor/tests/system_termination_traces.json",
