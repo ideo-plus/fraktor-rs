@@ -22,9 +22,14 @@
 //! is how the port gives `TestFSMRef` its synchronous grip on the machine
 //! without handing out the actor itself. Without the feature, none of this
 //! surface exists and a machine costs exactly what it cost before.
+//!
+//! It also holds the kind of a dead letter ([`DeadLetterKind`]) that the
+//! kernel hands to an event sink, so that the test kit can warn about the
+//! dead letter as Pekko's `TestEventListener` does.
 
 mod actor_control;
 mod actor_handle;
+mod dead_letter_kind;
 mod fsm_control;
 mod fsm_handle;
 mod fsm_state_timer_record;
@@ -33,6 +38,7 @@ mod fsm_timer_record;
 
 pub(crate) use actor_control::ActorControl;
 pub use actor_handle::ActorHandle;
+pub use dead_letter_kind::DeadLetterKind;
 pub use fsm_control::FsmControl;
 pub(crate) use fsm_control::FsmSyncProbe;
 pub(crate) use fsm_control::SyncSetState;

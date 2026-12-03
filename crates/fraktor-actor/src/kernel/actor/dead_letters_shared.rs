@@ -27,10 +27,14 @@ use core::any::TypeId;
 
 use spin::Mutex;
 
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::test_support::DeadLetterKind;
 use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterTrampoline;
 use crate::kernel::actor::Identify;
+#[cfg(feature = "test-support")]
+use crate::kernel::actor::Logging::EventSink;
 use crate::kernel::actor::PoisonPill;
 use crate::kernel::actor::SuppressedDeadLetter;
 use crate::kernel::actor::Terminated;
@@ -47,7 +51,9 @@ use crate::kernel::sync::Arc;
 /// finds no actor, so the two keep their shared facts here instead of in
 /// the executor: the weak handle of the event stream's subscription table,
 /// which is filled in once the system has built its stream, and the table
-/// of payload types registered for suppression. The bus is filled in
+/// of payload types registered for suppression; under the `test-support`
+/// feature, also the event sink that is handed every published
+/// `DeadLetter`. The bus is filled in
 /// once, when the system is built, so it sits in a `spin::Once` that
 /// publishing reads without a lock. The suppression table sits behind a
 /// spin mutex because a function reference must be `Send + Sync`, the
@@ -57,6 +63,8 @@ pub(crate) struct DeadLettersShared {
   bus: spin::Once<EventStreamBusWeak>,
   suppression: Mutex<BTreeSet<TypeId>>,
   trampoline: Mutex<Option<Arc<dyn DeadLetterTrampoline>>>,
+  #[cfg(feature = "test-support")]
+  sink: Mutex<Option<Arc<dyn EventSink>>>,
 }
 
 impl DeadLettersShared {
@@ -75,7 +83,13 @@ impl DeadLettersShared {
     suppression.insert(TypeId::of::<PoisonPill>());
     suppression.insert(TypeId::of::<DeadLetter>());
     suppression.insert(TypeId::of::<SuppressedDeadLetter>());
-    Self { bus: spin::Once::new(), suppression: Mutex::new(suppression), trampoline: Mutex::new(None) }
+    Self {
+      bus: spin::Once::new(),
+      suppression: Mutex::new(suppression),
+      trampoline: Mutex::new(None),
+      #[cfg(feature = "test-support")]
+      sink: Mutex::new(None),
+    }
   }
 
   /// Installs the trampoline every publication runs through, replacing
@@ -93,6 +107,26 @@ impl DeadLettersShared {
     let replaced = {
       let mut slot = self.trampoline.lock();
       slot.replace(trampoline)
+    };
+    drop(replaced);
+  }
+
+  /// Installs the event sink every published `DeadLetter` is handed to,
+  /// replacing the one installed before.
+  ///
+  /// Test support only: the executor installs the sink of
+  /// [`ActorSystem::set_event_sink`] here as well, so the sink sees each
+  /// dead letter the event stream gets, as Pekko's `TestEventListener`
+  /// does by subscribing to them.
+  ///
+  /// [`ActorSystem::set_event_sink`]: crate::kernel::actor_system::ActorSystem::set_event_sink
+  #[cfg(feature = "test-support")]
+  pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
+    // As with the trampoline, the replaced sink is dropped after the lock
+    // is released.
+    let replaced = {
+      let mut slot = self.sink.lock();
+      slot.replace(sink)
     };
     drop(replaced);
   }
@@ -148,7 +182,7 @@ impl DeadLettersShared {
       // `DeadLetter` it is dropped by the rule above when its own delivery
       // fails, so the chain ends.
       let suppressed = suppressed.clone();
-      self.publish(DeadLetter::new(suppressed, sender, recipient));
+      self.publish_dead_letter(DeadLetter::new(suppressed, sender, recipient));
       return;
     }
     if let Some(identify) = message.downcast_ref::<Identify>() {
@@ -162,7 +196,7 @@ impl DeadLettersShared {
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, dead_letters.clone()));
     } else {
-      self.publish(DeadLetter::from_message(message, sender, recipient));
+      self.publish_dead_letter(DeadLetter::from_message(message, sender, recipient));
     }
   }
 
@@ -191,7 +225,7 @@ impl DeadLettersShared {
           dead_letters.clone(),
         ));
       } else {
-        self.publish(dead);
+        self.publish_dead_letter(dead);
       }
       return;
     }
@@ -205,7 +239,7 @@ impl DeadLettersShared {
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, dead_letters.clone()));
     } else {
-      self.publish(DeadLetter::from_message(message, sender, dead_letters.clone()));
+      self.publish_dead_letter(DeadLetter::from_message(message, sender, dead_letters.clone()));
     }
   }
 
@@ -225,7 +259,7 @@ impl DeadLettersShared {
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, empty));
     } else {
-      self.publish(DeadLetter::from_message(message, sender, empty));
+      self.publish_dead_letter(DeadLetter::from_message(message, sender, empty));
     }
   }
 
@@ -260,7 +294,7 @@ impl DeadLettersShared {
         self.publish(SuppressedDeadLetter::from_message(Message::new(message), recipient, dead_letters.clone()));
       },
       | _ => {
-        self.publish(DeadLetter::from_message(Message::new(message), recipient.clone(), recipient));
+        self.publish_dead_letter(DeadLetter::from_message(Message::new(message), recipient.clone(), recipient));
       },
     }
   }
@@ -273,6 +307,42 @@ impl DeadLettersShared {
     match trampoline {
       | Some(trampoline) => trampoline.run(alloc::boxed::Box::new(move || bus.publish(event))),
       | None => bus.publish(event),
+    }
+  }
+
+  /// Publishes `dead`.
+  #[cfg(not(feature = "test-support"))]
+  fn publish_dead_letter(&self, dead: DeadLetter) {
+    self.publish(dead);
+  }
+
+  /// Publishes `dead` and hands it to the installed event sink, with its
+  /// kind.
+  ///
+  /// The sink is handed the dead letter in the same job, right after the
+  /// event stream, so it sees exactly the dead letters the stream gets, as
+  /// a subscriber would. A `Terminate` is not handed over: Pekko's
+  /// `TestEventListener` skips it (`TestEventListener.scala:571`).
+  #[cfg(feature = "test-support")]
+  fn publish_dead_letter(&self, dead: DeadLetter) {
+    let is_terminate = matches!(dead.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate));
+    let sink = if is_terminate { None } else { self.sink.lock().clone() };
+    let Some(sink) = sink else {
+      self.publish(dead);
+      return;
+    };
+    let Some(bus) = self.bus.get().cloned() else {
+      return;
+    };
+    let kind = DeadLetterKind::of(&dead);
+    let job = move || {
+      bus.publish(dead.clone());
+      sink.publish_dead_letter(&dead, kind);
+    };
+    let trampoline = self.trampoline.lock().clone();
+    match trampoline {
+      | Some(trampoline) => trampoline.run(alloc::boxed::Box::new(job)),
+      | None => job(),
     }
   }
 }
