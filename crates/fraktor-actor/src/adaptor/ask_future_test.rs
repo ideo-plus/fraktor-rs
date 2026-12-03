@@ -18,6 +18,8 @@ use crate::kernel::timeout::Timeout;
 
 use super::AskFuture;
 
+mod ask_reply_mbt_test;
+
 /// An actor that ignores every message, so an `ask` it receives never replies.
 struct SilentActor;
 
