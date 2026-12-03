@@ -29,6 +29,8 @@ use crate::kernel::sync::Arc;
 #[path = "props_test.rs"]
 mod tests;
 
+type ActorFactory = Arc<dyn Fn(&mut ActorContext<'_>) -> Box<dyn Actor> + Send + Sync>;
+
 /// A recipe that creates an actor when the system is asked to start it.
 ///
 /// Mirrors `org.apache.pekko.actor.Props`, which packages a factory, the actor
@@ -41,7 +43,7 @@ mod tests;
 /// with the recipe for the child it creates. A `Message` must be `Send + Sync`,
 /// so the recipe must be too.
 pub struct Props {
-  factory: Arc<dyn Fn() -> Box<dyn Actor> + Send + Sync>,
+  factory: ActorFactory,
   dispatcher: Option<Arc<str>>,
   mailbox: Option<Arc<str>>,
   router: Option<crate::kernel::actor::RouterConfig>,
@@ -92,8 +94,24 @@ impl Props {
     F: Fn() -> A + Send + Sync + 'static,
     A: Actor + 'static,
   {
+    Self::with_context(move |_context| factory())
+  }
+
+  /// Creates a recipe from a factory that receives this actor's [`ActorContext`]
+  /// during construction.
+  ///
+  /// Mirrors Pekko's `ActorCell.newActor`, which binds the actor's `context`
+  /// before invoking the actor constructor so construction may spawn children
+  /// with [`ActorContext::actor_of`], watch actors, or replace the initial
+  /// behaviour before `pre_start` runs. If the initial factory call panics,
+  /// supervision handles the initialization failure before `pre_start` runs.
+  pub fn with_context<F, A>(factory: F) -> Self
+  where
+    F: Fn(&mut ActorContext<'_>) -> A + Send + Sync + 'static,
+    A: Actor + 'static,
+  {
     Self {
-      factory: Arc::new(move || Box::new(factory())),
+      factory: Arc::new(move |context| Box::new(factory(context))),
       dispatcher: None,
       mailbox: None,
       router: None,
@@ -193,8 +211,8 @@ impl Props {
     }
   }
 
-  pub(crate) fn create_actor(&self) -> Box<dyn Actor> {
-    (self.factory)()
+  pub(crate) fn create_actor(&self, context: &mut ActorContext<'_>) -> Box<dyn Actor> {
+    (self.factory)(context)
   }
 }
 

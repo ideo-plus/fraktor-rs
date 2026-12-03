@@ -11,7 +11,7 @@ use spin::Mutex;
 
 use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{
-  Actor, ActorContext, IllegalStateException, PoolKind, Props, RouterConfig, Status, Terminated,
+  Actor, ActorContext, ActorKilledException, IllegalStateException, PoolKind, Props, RouterConfig, Status, Terminated,
 };
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
@@ -32,9 +32,10 @@ impl Clock for ManualClock {
   }
 }
 
-enum WatchCommand {
+enum ReplyCommand {
   Watch(ActorRef),
   Unwatch(ActorRef),
+  Stop(ActorRef),
 }
 
 struct ReplyAt {
@@ -54,11 +55,12 @@ impl Actor for ProbeRoutee {
       context.sender().tell("reply", context.self_ref());
     } else if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().push(notice.clone());
-    } else if let Some(command) = message.downcast_ref::<WatchCommand>() {
+    } else if let Some(command) = message.downcast_ref::<ReplyCommand>() {
       match command {
-        | WatchCommand::Watch(target) => context.watch(target),
-        | WatchCommand::Unwatch(target) => context.unwatch(target),
-      };
+        | ReplyCommand::Watch(target) => drop(context.watch(target)),
+        | ReplyCommand::Unwatch(target) => drop(context.unwatch(target)),
+        | ReplyCommand::Stop(target) => context.stop(target),
+      }
     } else {
       *self.asked.lock() = Some((context.self_ref(), context.sender()));
     }
@@ -85,14 +87,16 @@ struct ReplyState {
   replies: usize,
   watching: bool,
   notices: usize,
+  system_terminated: bool,
 }
 
 enum InitialRoutees {
   Pool,
   Several,
   NoRoutee,
-  /// A pool whose only routee lives in another system, so the routee watches
-  /// the reply address across the gathering system's termination (#705).
+  /// A pool whose only routee and the asker live in another system, so the
+  /// routee watches the reply address and the asker hears the ask fail across
+  /// the gathering system's termination (#705, #772).
   Remote,
 }
 
@@ -127,11 +131,19 @@ impl Fixture {
       .and_then(Weak::upgrade)
       .ok_or_else(|| IllegalStateException::new("scatter-gather system is missing".into()))?;
 
+    let mut routee_system = matches!(initial_routees, InitialRoutees::Remote)
+      .then(|| ActorSystem::new("ScatterGatherMBTRoutee", Arc::new(ChannelBoundary::new())));
     let replies: Arc<Mutex<Vec<Message>>> = Arc::default();
-    let sender = system.function_ref("replies", {
+    let record_reply = {
       let replies = replies.clone();
-      move |_, message| replies.lock().push(message)
-    });
+      move |_: &ActorRef, message: Message| replies.lock().push(message)
+    };
+    // With a routee in another system, the asker is placed there too, so it
+    // outlives the gathering system and can hear its termination.
+    let sender = match routee_system.as_mut() {
+      | Some(other) => other.function_ref("replies", record_reply),
+      | None => system.function_ref("replies", record_reply),
+    };
     let asked: Arc<Mutex<Option<(ActorRef, ActorRef)>>> = Arc::default();
     let notices = Arc::new(Mutex::new(Vec::new()));
     let props = {
@@ -140,10 +152,10 @@ impl Fixture {
       Props::new(move || ProbeRoutee { asked: asked.clone(), notices: notices.clone() })
     };
     let within = Duration::from_secs(5);
-    let mut routee_system = None;
     match initial_routees {
       | InitialRoutees::Remote => {
-        let mut other = ActorSystem::new("ScatterGatherMBTRoutee", Arc::new(ChannelBoundary::new()));
+        let other =
+          routee_system.as_mut().ok_or_else(|| IllegalStateException::new("routee system is missing".into()))?;
         let routee = other.actor_of(props);
         let pool = system.actor_of(Props::empty().with_router(RouterConfig {
           pool: PoolKind::ScatterGatherFirstCompleted { within },
@@ -153,7 +165,6 @@ impl Fixture {
         pool.tell(AddRoutee::new(Routee::ActorRef(routee)), sender.clone());
         system.run_until_idle();
         pool.tell("question", sender);
-        routee_system = Some(other);
       },
       | InitialRoutees::Pool => {
         let pool = system.actor_of(props.with_router(RouterConfig {
@@ -213,12 +224,12 @@ impl Fixture {
         let (routee, replier) = self.ask()?;
         routee.tell(ReplyAt { clock: self.clock.clone(), now }, replier.clone());
       },
-      | "Watch" | "Unwatch" => {
+      | action @ ("Watch" | "Unwatch" | "StopFromContext") => {
         let (routee, replier) = self.ask()?;
-        let command = if step.action_taken == "Watch" {
-          WatchCommand::Watch(replier.clone())
-        } else {
-          WatchCommand::Unwatch(replier.clone())
+        let command = match action {
+          | "Watch" => ReplyCommand::Watch(replier.clone()),
+          | "Unwatch" => ReplyCommand::Unwatch(replier.clone()),
+          | _ => ReplyCommand::Stop(replier.clone()),
         };
         // The routee may outlive the gathering system, so its own system
         // supplies the sender once the gathering one has terminated.
@@ -230,6 +241,10 @@ impl Fixture {
       },
       | "Terminate" => {
         drop(self.system.terminate());
+      },
+      | "StopFromSystem" => {
+        let replier = self.ask()?.1.clone();
+        self.system.stop(&replier);
       },
       | other => return Err(IllegalStateException::new(format!("unexpected scatter-gather action {other}")).into()),
     }
@@ -298,7 +313,6 @@ impl State<ReplyDriver> for ReplyState {
     };
     let replies = fixture.replies.lock();
     let outcome = match replies.as_slice() {
-      | [] if fixture.system.is_terminated() => Outcome::Closed,
       | [] => Outcome::Pending,
       | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
       | [message]
@@ -315,6 +329,13 @@ impl State<ReplyDriver> for ReplyState {
         }) =>
       {
         Outcome::NoRoutees
+      },
+      | [message]
+        if message.downcast_ref::<Status>().and_then(Status::cause).is_some_and(|cause| {
+          cause.downcast_ref::<ActorKilledException>().is_some_and(|cause| cause.message() == "Stopped")
+        }) =>
+      {
+        Outcome::Closed
       },
       | _ => return Err(IllegalStateException::new(format!("unexpected gather results: {replies:?}")).into()),
     };
@@ -338,6 +359,7 @@ impl State<ReplyDriver> for ReplyState {
         .as_ref()
         .is_some_and(|(routee, replier)| fixture.watcher_shared.is_watching(routee, replier)),
       notices: notices.len(),
+      system_terminated: fixture.system.is_terminated(),
     })
   }
 }
@@ -393,4 +415,13 @@ fn termination_ends_reply_address_mbt() {
   replay("terminateNotifiesWatcherTest");
   replay("terminateWithoutWatcherTest");
   replay("terminateAfterReplyTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn stopping_the_reply_address_fails_the_ask_mbt() {
+  replay("stopFromSystemTest");
+  replay("stopFromContextTest");
+  replay("stopReplyWithoutWatcherTest");
+  replay("stopReplyAfterTimeoutTest");
 }

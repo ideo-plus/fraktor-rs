@@ -27,6 +27,7 @@ use crate::kernel::actor_system::ActorSystem;
 #[cfg(feature = "test-support")]
 mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
+mod constructor_children_mbt_test;
 mod execution_permit_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
@@ -261,6 +262,40 @@ fn replying_to_a_gather_cancels_its_timeout_after_the_clock_moves_either_way() {
     assert!(executor.earliest_timer_deadline().is_none(), "reply removed the rebased timer");
     assert!(pending.upgrade().is_none(), "the replier no longer holds the request");
   }
+}
+
+// Pekko's `PromiseActorRef.stop` completes the ask with
+// `ActorKilledException("Stopped")` (`pattern/AskSupport.scala` L654-678), and
+// ScatterGatherFirstCompleted pipes that failure to the asker (#772).
+#[test]
+fn stopping_a_gather_reply_address_fails_the_ask_as_stopped_once() {
+  use crate::kernel::actor::{ActorKilledException, Status};
+  use crate::kernel::dispatch::SystemMessage;
+  use crate::kernel::routing::{ScatterGatherReply, ScatterGatherRequest};
+
+  let executor = death_watch_executor();
+  executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(10)))));
+  let replies = Arc::new(Mutex::new(Vec::new()));
+  let asker = executor.function_ref("asker", {
+    let replies = replies.clone();
+    move |_: &ActorRef, message: Message| replies.lock().unwrap().push(message)
+  });
+  let request = Arc::new(ScatterGatherRequest::new(executor.dead_letters()));
+  let within = Duration::from_secs(5);
+  let replier =
+    ScatterGatherReply::start(&executor.shared_arc(), &request, within, String::from("worker"), "work").unwrap();
+  request.pipe_to(asker);
+  drop(request);
+
+  drop(replier.send_system_message(SystemMessage::Terminate));
+  assert!(executor.earliest_timer_deadline().is_none(), "stopping removed the timer");
+  drop(replier.send_system_message(SystemMessage::Terminate));
+  replier.tell("late", executor.dead_letters());
+
+  let replies = core::mem::take(&mut *replies.lock().unwrap());
+  assert_eq!(replies.len(), 1, "the asker is answered once");
+  let cause = replies[0].downcast_ref::<Status>().and_then(Status::cause).expect("the ask fails");
+  assert_eq!(cause.downcast_ref::<ActorKilledException>().map(ActorKilledException::message), Some("Stopped"));
 }
 
 mod initialization_restart_window {
@@ -7986,9 +8021,10 @@ mod actor_creation_configuration {
         .actor_of(Props::empty(), name)
         .unwrap();
       executor.with_parent_entry(&parent, |parent_entry| {
-        assert_eq!(parent_entry.children.len(), 1);
-        assert_eq!(parent_entry.children[0].child, child);
-        assert!(parent_entry.children[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
+        let records: Vec<_> = parent_entry.children.iter().collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].child, child);
+        assert!(records[0].spawn_strategy.is_none(), "retry must inherit the current parent strategy");
       });
       assert!(executor.mailbox_of(&child).unwrap().has_system_messages(), "retry must queue Create");
     });
