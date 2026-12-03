@@ -21,8 +21,10 @@
 //
 // The pair of the model is a `Scheduler::schedule_once` task and a receive
 // timeout of an actor, both with the picked delay; the short timer is a
-// fixed-rate timer of an `Fsm`. Only `poll` runs the system: it drives the
-// scheduler at the current reading and runs until idle. `advance` moves the
+// fixed-rate timer of an `Fsm`. `poll` runs the system: it drives the
+// scheduler at the current reading and runs until idle. `reservePair` runs it
+// too, to arm the receive timeout in the actor's mailbox turn; the generator
+// leaves out the traces that reserve while something is due. `advance` moves the
 // clock, `replaceClock` installs a new clock at the picked reading, and the
 // other actions call the actor or the scheduler directly, without running;
 // `reservePair` also drives the scheduler at once, so that the wheel takes
@@ -250,7 +252,12 @@ impl World {
         // the delay from that reading. Pekko's timer thread takes it at once,
         // so the replay drives the wheel at the reading the task was reserved at.
         self.drive_scheduler()?;
-        self.direct(&self.receiver, ReceiveTimeoutSetting::Finite(millis(step.p)));
+        // A receive timeout is armed after a receive in the actor's mailbox
+        // turn, which a direct receive does not take, so the setting goes
+        // through the mailbox. The fixture holds no trace that reserves while
+        // something is due, so this run delivers nothing else.
+        self.receiver.tell(ReceiveTimeoutSetting::Finite(millis(step.p)), self.system.dead_letters());
+        self.system.run_until_idle();
         self.pair_base = (self.scheduler_fired.load(Ordering::SeqCst), self.receive_fired.load(Ordering::SeqCst));
       },
       | "armShort" => {

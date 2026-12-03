@@ -16,15 +16,17 @@ transitions; the spec's traces must pass it and each mutant must fail it in
 some trace. It prints both results.
 
 The observation rule (the Rust replay, tests/executor_timer_deadline_mbt_test.rs):
-the real system runs only at `poll` (drive the scheduler, then run until idle).
+the real system runs at `poll` (drive the scheduler, then run until idle) and
+at `reservePair`, which arms the receive timeout through the actor's mailbox;
+a trace that reserves while something is due is left out (see `realizable`).
 There, a member of the pair that has not fired yet fires exactly when its
 deadline is at or before `now`, and the deliveries of the short timer since it
 was armed equal `sent`. After the last step the clock moves 1 ms at a time, and
 each member that has not fired, and the next delivery of a timer still armed,
 must happen at max(deadline, now).
 
-The fixture keeps, one set per line, every trace of the spec and, for each
-mutant, the first MUTANT_TRACES traces that REPLAY rejects. Per step: `a` the
+The fixture keeps, one set per line, every realizable trace of the spec and,
+for each mutant, the first MUTANT_TRACES realizable traces that REPLAY rejects. Per step: `a` the
 action, `p` its pick (delay, period, by, or at; 0 when it has none), `n` the
 model's `now`, `s` and `r` the pair's scheduler and receive deadlines, `d` the
 short timer's deadline, and `c` its `sent` (-1 for a pair or a timer that does
@@ -195,6 +197,24 @@ class Real:
         return fired_now
 
 
+def realizable(states: list[dict]) -> bool:
+    """Whether nothing is due when the pair is reserved. The replay arms the
+    receive timeout through the actor's mailbox, so it runs the system there,
+    and a run delivers whatever is due, which the model counts at a later
+    `poll`."""
+    real = Real()
+    for model in states:
+        if model["a"] == "reservePair":
+            timer_due = real.timer is not None and real.timer["deadline"] <= real.now
+            pair_due = real.pair is not None and any(
+                not fired and deadline <= real.now for fired, deadline in zip(real.fired, real.pair)
+            )
+            if timer_due or pair_due:
+                return False
+        real.apply(model["a"], model["p"])
+    return True
+
+
 def replay(states: list[dict]) -> str | None:
     real = Real()
     for k, model in enumerate(states):
@@ -246,12 +266,14 @@ def main() -> int:
             print(f"mutant {name}: quint run --invariant exit {violated} (1 = violation)")
             sets[name] = [[step(state) for state in trace] for trace in traces(str(path))]
     for name, runs in sets.items():
-        failures = [(index, reason) for index, trace in enumerate(runs) if (reason := replay(trace))]
+        kept = [trace for trace in runs if realizable(trace)]
+        failures = [(index, reason) for index, trace in enumerate(kept) if (reason := replay(trace))]
         first = f", first trace {failures[0][0]}: {failures[0][1]}" if failures else ""
-        print(f"{name}: the replay rule rejects {len(failures)} of {len(runs)} traces{first}")
+        print(f"{name}: {len(runs) - len(kept)} of {len(runs)} traces reserve while something is due;"
+              f" the replay rule rejects {len(failures)} of the other {len(kept)}{first}")
     lines = []
     for name, runs in sets.items():
-        kept = [trace for trace in runs if name == "spec" or replay(trace)]
+        kept = [trace for trace in runs if realizable(trace) and (name == "spec" or replay(trace))]
         kept = kept if name == "spec" else kept[:MUTANT_TRACES]
         lines.append(f'"{name}":{json.dumps(kept, sort_keys=True, separators=(",", ":"))}')
     fixture = "{\n" + ",\n".join(lines) + "\n}\n"
