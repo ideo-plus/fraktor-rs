@@ -36,9 +36,10 @@
 //   `Arc<Mutex<Option<ThreadId>>>` record, and takes
 //   `std::thread::current()` at its start (section 1, "shared state").
 // - The original builds nested actors inside the actor's constructor. The
-//   port builds them from `pre_start`, because a Rust actor's factory has no
-//   context: case 1 uses `TestActorRef::in_context`, case 2 uses
-//   `ActorContext::actor_of` (section 1, note 1).
+//   port builds them from `pre_start`, because the `Props::new` factory used
+//   here takes no context (`Props::with_context`, #487, passes one): case 1
+//   uses `TestActorRef::in_context`, case 2 uses `ActorContext::actor_of`
+//   (section 1, note 1).
 // - The original reads `underlyingActor` directly. The port does not hand
 //   out the actor; a case reads a snapshot the actor publishes through
 //   `Actor::underlying_snapshot`, taken by a probe that goes through the
