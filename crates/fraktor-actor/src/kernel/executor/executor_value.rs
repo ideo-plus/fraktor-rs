@@ -47,7 +47,7 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
-use crate::kernel::actor_system::{TerminationFailure, TerminationFuture, TerminationOutcome};
+use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 use crate::kernel::{
@@ -1215,6 +1215,10 @@ pub(crate) struct SharedTables {
   not_influence_receive_timeout: Arc<spin::Mutex<BTreeSet<core::any::TypeId>>>,
   routes_closed: Arc<AtomicBool>,
   fatal: AtomicBool,
+  /// Set when an outermost ordinary mailbox delivery unwound, so the
+  /// outermost call that holds the permit escalates the failure.
+  fatal_delivery: AtomicBool,
+  fatal_error_settings: FatalErrorSettings,
   #[cfg(target_has_atomic = "64")]
   next_delivery: AtomicU64,
   #[cfg(not(target_has_atomic = "64"))]
@@ -1336,7 +1340,7 @@ fn fallback_closed_system_message(message: SystemMessage) {
 impl Executor {
   #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
-    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None)
+    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults())
   }
 
   pub(crate) fn new_with_scheduler(
@@ -1344,6 +1348,7 @@ impl Executor {
     boundary: Arc<dyn ShardBoundary>,
     scheduler_settings: SchedulerSettings,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
+    fatal_error_settings: FatalErrorSettings,
   ) -> Self {
     let dead_letters_shared = Arc::new(DeadLettersShared::new());
     dead_letters_shared.set_dead_letter_trampoline(Arc::new(SharedTrampoline::new()));
@@ -1489,6 +1494,8 @@ impl Executor {
       not_influence_receive_timeout: Arc::new(spin::Mutex::new(BTreeSet::new())),
       routes_closed,
       fatal: AtomicBool::new(false),
+      fatal_delivery: AtomicBool::new(false),
+      fatal_error_settings,
       #[cfg(target_has_atomic = "64")]
       next_delivery: AtomicU64::new(0),
       #[cfg(not(target_has_atomic = "64"))]
@@ -6470,7 +6477,7 @@ impl SharedTables {
   /// Runs one piece of work and returns whether it handed a normal message to
   /// an actor or delivered an envelope.
   fn run_task(&self, (task, user_turn): ReadyTask<ActorCell>, budget: Option<Throughput>) -> bool {
-    let fatal = FatalOnUnwind::new(self);
+    let fatal = FatalOnUnwind::delivery(self);
     let in_run = InRunGuard::enter(self);
     let delivered = match task {
       | ManualTask::Envelope(envelope) => self.deliver(envelope, budget),
@@ -7075,6 +7082,7 @@ impl SharedTables {
 
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
+    self.fatal_delivery.store(false, Ordering::Release);
     self.routes_closed.store(true, Ordering::SeqCst);
     // Each pending reply address ends before its timeout state goes: outside
     // the executor's lock, its ask fails with "Stopped" and its watchers are
@@ -7245,6 +7253,27 @@ impl SharedTables {
     self.fatal.store(true, Ordering::Release);
     let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
     drop(dropped);
+  }
+
+  /// Records that an ordinary mailbox delivery unwound out of the
+  /// outermost run before the system started to terminate. A delivery
+  /// during termination, such as the one that answers a termination hook,
+  /// leaves the failure to the next call.
+  fn mark_fatal_delivery(&self) {
+    let outermost = self.inner.with(|s| {
+      s.in_run_depth == 0
+        && !s.terminating_system
+        && !s.termination_reserved
+        && s.system_guardian_phase == SystemGuardianPhase::Active
+    });
+    if outermost {
+      self.fatal_delivery.store(true, Ordering::Release);
+    }
+  }
+
+  /// Returns whether the system enables process exit on fatal errors.
+  pub(crate) const fn exit_on_fatal_error(&self) -> bool {
+    self.fatal_error_settings.exit_on_fatal_error()
   }
 
   /// Returns whether the system has been terminated.
@@ -8504,7 +8533,7 @@ impl Executor {
     if crate::adaptor::holds_permit(gate) || gate.is_held_by(declared) {
       return work(gate.executor());
     }
-    Self::with_permit(gate, gate.take_permit(), declared, work)
+    Self::outermost(gate, gate.take_permit(), declared, work)
   }
 
   /// Runs `work` on the executor behind `gate` when no other thread holds
@@ -8515,7 +8544,48 @@ impl Executor {
       return Some(work(gate.executor()));
     }
     let permit = gate.try_take_permit()?;
-    Some(Self::with_permit(gate, permit, declared, work))
+    Some(Self::outermost(gate, permit, declared, work))
+  }
+
+  /// Runs `work` as the outermost call into the system behind `gate`, and
+  /// settles a panic that unwinds out of it once the unwinding has ended.
+  ///
+  /// The panic is caught only to finish the fatal escalation of an ordinary
+  /// mailbox delivery (`ActorSystem.scala:875-896`) before it reaches the
+  /// caller. It then resumes unwinding with its own payload. User code runs
+  /// only after the unwinding has ended, so a second panic cannot abort the
+  /// process.
+  fn outermost<R>(
+    gate: &GatedExecutor,
+    permit: spin::MutexGuard<'_, ()>,
+    declared: Option<usize>,
+    work: impl FnOnce(&Executor) -> R,
+  ) -> R {
+    crate::adaptor::settle_unwind(
+      || Self::with_permit(gate, permit, declared, work),
+      || Self::settle_after_unwind(gate),
+    )
+  }
+
+  /// Settles a call into the system behind `gate` that has unwound, when
+  /// the thread holds no permit of any system any more.
+  ///
+  /// A fatal delivery calls the boundary's hook with `exit_on_fatal_error`
+  /// on, and terminates the system as `terminate()` does with it off or
+  /// when the hook returns. A thread that still holds another system's
+  /// permit leaves the failure to the next call into this system.
+  fn settle_after_unwind(gate: &GatedExecutor) {
+    let executor = gate.executor();
+    if !crate::adaptor::holds_no_permit() || !executor.fatal_delivery.swap(false, Ordering::AcqRel) {
+      return;
+    }
+    if executor.exit_on_fatal_error() {
+      executor.boundary.exit_on_fatal_error();
+    }
+    if let Some(permit) = gate.try_take_permit() {
+      executor.fatal.store(false, Ordering::Release);
+      Self::with_permit(gate, permit, gate.declared_context(), |executor| executor.terminate_system());
+    }
   }
 
   /// Runs `work` as the outermost call that holds the permit.
@@ -8756,11 +8826,18 @@ impl Drop for CompleteOnUnwind<'_> {
 struct FatalOnUnwind<'a> {
   shared: &'a SharedTables,
   armed: bool,
+  delivery: bool,
 }
 
 impl<'a> FatalOnUnwind<'a> {
   fn new(shared: &'a SharedTables) -> Self {
-    Self { shared, armed: true }
+    Self { shared, armed: true, delivery: false }
+  }
+
+  /// Guards an ordinary mailbox delivery, whose unwind out of the outermost
+  /// run is escalated by `Executor::settle_after_unwind`.
+  fn delivery(shared: &'a SharedTables) -> Self {
+    Self { shared, armed: true, delivery: true }
   }
 
   fn disarm(mut self) {
@@ -8772,6 +8849,9 @@ impl Drop for FatalOnUnwind<'_> {
   fn drop(&mut self) {
     if self.armed {
       self.shared.mark_fatal();
+      if self.delivery {
+        self.shared.mark_fatal_delivery();
+      }
     }
   }
 }

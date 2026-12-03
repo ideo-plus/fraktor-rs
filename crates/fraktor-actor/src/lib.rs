@@ -38,6 +38,19 @@ mod adaptor {
     false
   }
 
+  /// Returns whether this thread holds no permit, which a `no_std` build
+  /// cannot tell, so a fatal delivery waits for the next call.
+  pub(crate) fn holds_no_permit() -> bool {
+    false
+  }
+
+  /// Runs the outermost call into a system. A `no_std` build cannot catch
+  /// a panic, so it unwinds or aborts as the target decides, and `settle`
+  /// never runs.
+  pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, _settle: impl FnOnce()) -> R {
+    body()
+  }
+
   /// Raises a panic for the value a catcher kept. A `no_std` build cannot
   /// raise the value itself, so it raises a panic that names where it came
   /// from.

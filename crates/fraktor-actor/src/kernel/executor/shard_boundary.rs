@@ -60,6 +60,17 @@ pub trait ShardBoundary: Send + Sync {
     None
   }
 
+  /// Gives the platform a chance to exit the process after a fatal failure.
+  ///
+  /// With [`FatalErrorSettings`] on, the system invokes this hook when an
+  /// actor's panic escapes the failure catcher of an ordinary mailbox
+  /// delivery, once the thread has given back every execution permit it
+  /// held. The default implementation returns, and the system then
+  /// terminates as it does with the setting off.
+  ///
+  /// [`FatalErrorSettings`]: crate::kernel::actor_system::FatalErrorSettings
+  fn exit_on_fatal_error(&self) {}
+
   /// Names the execution context the caller runs on, so that a `no_std`
   /// system can tell a call back from the context that drives it, as an
   /// actor's `receive` makes, from a call by another context (#689).
