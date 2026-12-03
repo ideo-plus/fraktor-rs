@@ -91,6 +91,24 @@ fn new_creates_a_running_system() {
   assert_eq!(spec.system().name(), "PekkoSpecSpec");
 }
 
+#[test]
+fn stopping_the_spec_releases_the_registry_even_if_its_listener_ref_survives() {
+  let mut spec = FraktorSpec::new("DeadLetterWarningRegistryLifetime");
+  let path = spec.system().dead_letters().path().parent().with_child("system").with_child("TestkitDeadLetterListener");
+  let listener = spec.system().resolve_actor_ref(&path);
+  assert!(!spec.system().is_actor_terminated(&listener));
+  let registry = spec.event_registry();
+  let weak = Arc::downgrade(&registry);
+
+  spec.terminate();
+  assert!(spec.system().is_actor_terminated(&listener));
+  drop(registry);
+  drop(spec);
+
+  assert!(weak.upgrade().is_none(), "a stopped listener must release the test registry");
+  drop(listener);
+}
+
 struct Idle;
 
 impl Actor for Idle {
