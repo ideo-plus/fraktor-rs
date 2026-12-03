@@ -4511,10 +4511,11 @@ impl SharedTables {
     };
     drop(frame);
     if let Some(mailbox) = &mailbox {
-      // A direct call on an instance waiting for children must leave any
-      // queued DeathWatchNotification for the actor's own mailbox turn.
+      // A direct call on a suspended instance leaves supervision and
+      // child termination messages queued for the actor's mailbox turn.
       let kind = cell.handle().and_then(ActorHandle::dispatcher_kind);
-      let run_calling_thread = kind == Some(DispatcherKind::CallingThread) && !self.is_waiting(target);
+      let run_calling_thread =
+        kind == Some(DispatcherKind::CallingThread) && !mailbox.is_suspended() && !self.is_waiting(target);
       if run_calling_thread {
         let mut env = self.shared_arc();
         mailbox.process_all_system_messages(&mut cell, &mut env);
