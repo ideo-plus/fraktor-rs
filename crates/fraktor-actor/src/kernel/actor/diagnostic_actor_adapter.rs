@@ -16,6 +16,7 @@
 
 //! The actor that applies `DiagnosticActorLogging` around another one.
 
+use alloc::string::ToString;
 use core::any::Any;
 
 use crate::kernel::actor::{Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging};
