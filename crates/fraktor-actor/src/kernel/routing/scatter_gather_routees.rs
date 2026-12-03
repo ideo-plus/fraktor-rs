@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use alloc::{format, string::String, vec::Vec};
+use core::time::Duration;
+
+use crate::kernel::actor::{IllegalStateException, Status};
+use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::executor::SharedTables;
+use crate::kernel::message::Message;
+use crate::kernel::routing::{AskTimeoutException, Routee, ScatterGatherReply, ScatterGatherRequest, TimeoutException};
+use crate::kernel::scheduler::ScheduleError;
+use crate::kernel::sync::{Arc, Weak};
+
+/// The routees selected for one scatter-gather delivery.
+pub(crate) struct ScatterGatherRoutees {
+  routees: Vec<Routee>,
+  within: Duration,
+}
+
+impl ScatterGatherRoutees {
+  pub(crate) fn new(routees: Vec<Routee>, within: Duration) -> Self {
+    Self { routees, within }
+  }
+
+  pub(crate) fn send(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
+    if self.routees.is_empty() {
+      sender.tell(Status::failure(TimeoutException::new("Timeout due to no routees")), dead_letters.clone());
+      return;
+    }
+    let Some(system) = dead_letters.dead_letters_owner().and_then(Weak::upgrade) else {
+      let cause = IllegalStateException::new(String::from("Scatter-gather requires the actor system's dead letters"));
+      sender.tell(Status::failure(cause), dead_letters.clone());
+      return;
+    };
+    let request = Arc::new(ScatterGatherRequest::new(dead_letters.clone()));
+    for routee in &self.routees {
+      self.ask(routee, &message, &request, &system);
+    }
+    request.pipe_to(sender);
+  }
+
+  fn ask(&self, routee: &Routee, message: &Message, request: &Arc<ScatterGatherRequest>, system: &Arc<SharedTables>) {
+    let message_type = message.payload_type_name();
+    let target = match routee {
+      | Routee::ActorRef(actor) if actor.mailbox_is_closed() => {
+        actor.send_message(message.clone(), request.dead_letters().clone());
+        let cause = AskTimeoutException::new(format!(
+          "Recipient [{actor}] had already been terminated. Message of type [{message_type}]."
+        ));
+        request.complete(Message::new(Status::failure(cause)));
+        return;
+      },
+      | Routee::ActorRef(actor) => format!("{actor}"),
+      | Routee::ActorSelection(selection) => format!("{selection:?}"),
+      | Routee::Several(_) | Routee::NoRoutee => return,
+    };
+    if self.within.is_zero() {
+      let cause = ScheduleError::InvalidPeriod(format!(
+        "Timeout length must be positive, question not sent to [{target}]. Message of type [{message_type}]."
+      ));
+      request.complete(Message::new(Status::failure(cause)));
+    } else if let Some(reply) = ScatterGatherReply::start(system, request, self.within, target, message_type) {
+      routee.send(message.clone(), reply);
+    }
+  }
+}

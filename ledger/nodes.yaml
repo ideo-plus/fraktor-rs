@@ -1697,7 +1697,7 @@ nodes:
     module: actor-tests
     class: BroadcastSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -1708,14 +1708,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/broadcast_spec.rs
+  goal: G0issue269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/io/ByteBufferCleanerSpec.scala
   name: actor-tests:ByteBufferCleanerSpec
   kind: test
@@ -4739,7 +4740,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "部分移植。random_spec.rs は分布・Broadcast 配送・停止を確認する。原典の停止前の返信、ask による分布計測、Broadcast 後の停止は未照合。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'test-latch', 'within']
     premise_flags: []
@@ -4747,14 +4748,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
+    total: 3
     ported: null
     passing: null
     excluded: []
   rust:
     crate: null
     test_file: null
-  goal: null
+  goal: G0issue269
 - id: actor-tests/src/test/java/org/apache/pekko/japi/pf/ReceiveBuilderTest.java
   name: actor-tests:ReceiveBuilderTest
   kind: test
@@ -4999,11 +5000,11 @@ nodes:
   pekko:
     module: actor-tests
     class: RoundRobinSpec
-    test_cases_approx: 6
+    test_cases_approx: 7
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "部分移植。round_robin_spec.rs は Pool・Group・アクター内 Router の配送と管理を確認する。原典の ask による応答の集計、停止前の配送、Broadcast 後の停止は未照合。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-terminated', 'test-latch']
     premise_flags: []
@@ -5011,14 +5012,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
+    total: 7
     ported: null
     passing: null
     excluded: []
   rust:
     crate: null
     test_file: null
-  goal: null
+  goal: G0issue269
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/RouteeCreationSpec.scala
   name: actor-tests:RouteeCreationSpec
   kind: test
@@ -5159,7 +5160,7 @@ nodes:
     module: actor-tests
     class: ScatterGatherFirstCompletedSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -5170,14 +5171,34 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/scatter_gather_first_completed_spec.rs
+    tests_not_counted:
+    - test: pool_scatter_gathers_once_and_dead_letters_only_duplicate_replies
+      kind: auxiliary
+      reason: "#269 の先着成功と返信先ごとの二重返信を検証する。"
+    - test: group_scatter_gather_keeps_a_failing_first_reply_and_tries_the_live_selection
+      kind: auxiliary
+      reason: "#269 の先着失敗と停止済み選択先への通常配送を検証する。"
+    - test: pool_expires_at_within_and_dead_letters_late_replies
+      kind: auxiliary
+      reason: "#269 の単調期限と期限後の返信を検証する。"
+    - test: classic_ask_reports_empty_and_expired_gathers_as_failures
+      kind: auxiliary
+      reason: "#269 のタイムアウトを Classic ask から受け取る経路を検証する。"
+    - test: zero_within_rejects_live_routees_without_delivering_the_question
+      kind: auxiliary
+      reason: "#269 のゼロ期限の拒否と質問の非配送を検証する。"
+    - test: a_stopped_actor_ref_fails_the_gather_immediately_and_the_live_routee_is_still_asked
+      kind: auxiliary
+      reason: "#269 の停止済み ActorRef への ask と生存 routee への配送を検証する。"
+  goal: G0issue269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/ScheduledClockSpec.scala
   name: actor-tests:ScheduledClockSpec
   # v2.0.0 追加（#556）。
@@ -5405,7 +5426,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "部分移植。smallest_mailbox_spec.rs は手動実行器で振り分けを検証する。原典の別スレッドで routee を停止せずにブロックするケースは #256 に依存する。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'test-latch']
     premise_flags: []
@@ -5413,14 +5434,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
+    total: 1
     ported: null
     passing: null
     excluded: []
   rust:
     crate: null
     test_file: null
-  goal: null
+  goal: G0issue269
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/StablePriorityDispatcherSpec.scala
   name: actor-tests:StablePriorityDispatcherSpec
   kind: test
