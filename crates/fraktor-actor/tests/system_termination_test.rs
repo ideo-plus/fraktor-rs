@@ -30,10 +30,10 @@
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
 use fraktor_actor::kernel::actor::Logging::{Info, InitializeLogger, LogEvent, LogLevel, LoggerInitialized};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, DeadLetter, FunctionRef, Kill, PoisonPill, Props, RegisterTerminationHook, Terminated,
@@ -405,6 +405,253 @@ fn post_stop_reaches_its_own_function_ref_on_individual_stop() {
   system.run_until_idle();
 
   assert_ref_closed_after_post_stop(&system, &reference, &log);
+}
+
+struct OwnsFunctionRef {
+  _lifetime: Arc<()>,
+}
+
+impl Actor for OwnsFunctionRef {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.add_function_ref(|_, _| {});
+  }
+}
+
+fn assert_parent_stop_completes(mut system: ActorSystem, panic_in_callback: bool) {
+  let lifetime = Arc::new(Mutex::new(Weak::new()));
+  // Only the actor owns the lifetime marker. The factory and the test keep a weak reference.
+  let parent = system.actor_of(Props::new({
+    let observed_lifetime = lifetime.clone();
+    move || {
+      let lifetime = Arc::new(());
+      *observed_lifetime.lock().expect("the lifetime slot") = Arc::downgrade(&lifetime);
+      OwnsFunctionRef { _lifetime: lifetime }
+    }
+  }));
+  system.run_until_idle();
+  assert!(lifetime.lock().expect("the lifetime slot").upgrade().is_some());
+
+  let notices = Arc::new(AtomicUsize::new(0));
+  let watcher = system.function_ref("parent-watcher", {
+    let parent_path = parent.path();
+    let notices = notices.clone();
+    move |_, message: Message| {
+      if message.downcast_ref::<Terminated>().is_some_and(|notice| notice.target().path() == parent_path) {
+        notices.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+  system.watch(&watcher, &parent);
+  let callback_entered = Arc::new(AtomicBool::new(false));
+  let payload = Arc::new(());
+  system.downgrade().on_termination({
+    let parent_path = parent.path();
+    let callback_entered = callback_entered.clone();
+    let payload = payload.clone();
+    move |stopped| {
+      if stopped.path().parent() == parent_path {
+        callback_entered.store(true, Ordering::SeqCst);
+        if panic_in_callback {
+          panic::panic_any(payload.clone());
+        }
+      }
+    }
+  });
+  let parent_callbacks = Arc::new(AtomicUsize::new(0));
+  let parent_callback_during_unwind = Arc::new(AtomicBool::new(false));
+  system.downgrade().on_termination({
+    let parent_path = parent.path();
+    let parent_callbacks = parent_callbacks.clone();
+    let parent_callback_during_unwind = parent_callback_during_unwind.clone();
+    move |stopped| {
+      if stopped.path() == parent_path {
+        parent_callbacks.fetch_add(1, Ordering::SeqCst);
+        parent_callback_during_unwind.fetch_or(std::thread::panicking(), Ordering::SeqCst);
+      }
+    }
+  });
+  system.run_until_idle();
+  assert_eq!(notices.load(Ordering::SeqCst), 0);
+  assert_eq!(parent_callbacks.load(Ordering::SeqCst), 0);
+
+  system.stop(&parent);
+  drop(parent);
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| system.run_until_idle()));
+  assert!(callback_entered.load(Ordering::SeqCst), "the owned ref callback must be exercised");
+  if panic_in_callback {
+    let returned = outcome.expect_err("the owned ref callback panic must reach the caller");
+    let returned = returned.downcast_ref::<Arc<()>>().expect("the original payload type must be preserved");
+    assert!(Arc::ptr_eq(returned, &payload), "the caller must get the original payload");
+  } else {
+    outcome.expect("the stop must return normally");
+  }
+  // Observe before another executor lend can shut the system down and drop the actor.
+  let notices_received = notices.load(Ordering::SeqCst);
+  let callbacks_run = parent_callbacks.load(Ordering::SeqCst);
+  let parent_dropped = lifetime.lock().expect("the lifetime slot").upgrade().is_none();
+  let callback_during_unwind = parent_callback_during_unwind.load(Ordering::SeqCst);
+  assert_eq!(
+    (notices_received, callbacks_run, parent_dropped, callback_during_unwind),
+    (1, 1, true, false),
+    "(parent Terminated received, parent callbacks run, parent actor dropped, callback ran during unwind)"
+  );
+}
+
+fn owned_ref_stop_system_with_catcher() -> ActorSystem {
+  ActorSystem::with_failure_catcher("OwnedRefParentStop", Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher))
+}
+
+#[test]
+fn issue637_parent_stop_completes_after_owned_ref_callback_returns() {
+  assert_parent_stop_completes(new_system("OwnedRefParentStop"), false);
+  assert_parent_stop_completes(owned_ref_stop_system_with_catcher(), false);
+}
+
+#[test]
+fn issue637_parent_stop_completes_after_owned_ref_callback_panics_with_catcher() {
+  assert_parent_stop_completes(owned_ref_stop_system_with_catcher(), true);
+}
+
+#[test]
+fn issue637_parent_stop_completes_after_owned_ref_callback_panics_without_catcher() {
+  assert_parent_stop_completes(new_system("OwnedRefParentStop"), true);
+}
+
+/// Creates two function references, `first` then `second`, and keeps their handles.
+struct OwnsTwoFunctionRefs {
+  owned: Arc<Mutex<Vec<ActorRef>>>,
+}
+
+impl Actor for OwnsTwoFunctionRefs {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let first = context.add_function_ref(|_, _| {});
+    let second = context.add_function_ref(|_, _| {});
+    let mut owned = self.owned.lock().expect("the owned slot");
+    owned.push(first.as_actor_ref());
+    owned.push(second.as_actor_ref());
+  }
+}
+
+/// Creates a function reference that counts the `Terminated` of `second`, and
+/// hands it out through `slot`.
+struct HoldsFunctionWatcher {
+  second: ActorRef,
+  notices: Arc<AtomicUsize>,
+  slot: Arc<Mutex<Option<FunctionRef>>>,
+}
+
+impl Actor for HoldsFunctionWatcher {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let second = self.second.clone();
+    let notices = self.notices.clone();
+    let watcher = context.add_function_ref(move |_, message: Message| {
+      if message.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &second) {
+        notices.fetch_add(1, Ordering::SeqCst);
+      }
+    });
+    *self.slot.lock().expect("the watcher slot") = Some(watcher);
+  }
+}
+
+/// Stops a parent that owns `first` and `second`. When `stop_second_from_callback`
+/// holds, the termination callback of `first` stops `second` on the same call
+/// stack, before the parent's own stop reaches `second`.
+///
+/// Returns the callback log, the `Terminated` count an ordinary watcher of
+/// `second` got, and the count a function reference watching `second` through
+/// `function_ref_watch` got. The latter registration stays after the notice,
+/// so a second end of `second` would reach it again.
+fn stop_parent_of_two_function_refs(stop_second_from_callback: bool) -> (Vec<String>, usize, usize) {
+  let mut system = new_system("OwnedRefStopOnce");
+  let owned = Arc::new(Mutex::new(Vec::new()));
+  let parent = system.actor_of(Props::new({
+    let owned = owned.clone();
+    move || OwnsTwoFunctionRefs { owned: owned.clone() }
+  }));
+  system.run_until_idle();
+  let (first, second) = {
+    let owned = owned.lock().expect("the owned slot");
+    assert_eq!(owned.len(), 2, "the parent creates both references in pre_start");
+    (owned[0].clone(), owned[1].clone())
+  };
+
+  let notices = Arc::new(AtomicUsize::new(0));
+  let watcher = system.function_ref("second-watcher", {
+    let second = second.clone();
+    let notices = notices.clone();
+    move |_, message: Message| {
+      if message.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &second) {
+        notices.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+  system.watch(&watcher, &second);
+
+  let function_notices = Arc::new(AtomicUsize::new(0));
+  let function_watcher = Arc::new(Mutex::new(None));
+  system.actor_of(Props::new({
+    let second = second.clone();
+    let function_notices = function_notices.clone();
+    let function_watcher = function_watcher.clone();
+    move || HoldsFunctionWatcher {
+      second: second.clone(),
+      notices: function_notices.clone(),
+      slot: function_watcher.clone(),
+    }
+  }));
+  system.run_until_idle();
+  let function_watcher = function_watcher.lock().expect("the watcher slot").clone().expect("the watcher reference");
+  system.function_ref_watch(&function_watcher, &second);
+
+  let log = Log::default();
+  let weak = system.downgrade();
+  system.downgrade().on_termination({
+    let log = log.clone();
+    let (first, second) = (first.clone(), second.clone());
+    move |stopped| {
+      if stopped == &first {
+        log.push("first ended");
+        if stop_second_from_callback {
+          weak.stop(&second);
+        }
+      } else if stopped == &second {
+        log.push("second ended");
+      }
+    }
+  });
+  system.run_until_idle();
+
+  system.stop(&parent);
+  system.run_until_idle();
+  (log.entries(), notices.load(Ordering::SeqCst), function_notices.load(Ordering::SeqCst))
+}
+
+// #637, control: the parent's stop ends each owned reference once.
+#[test]
+fn issue637_parent_stop_ends_each_owned_function_ref_once() {
+  assert_eq!(
+    stop_parent_of_two_function_refs(false),
+    (vec!["first ended".to_string(), "second ended".to_string()], 1, 1)
+  );
+}
+
+// #637: Pekko's `FunctionRef.stop` tells its watchers only on the first stop,
+// since `sendTerminated` empties `_watchedBy` (`ActorRef.scala:899-927`,
+// `:958-964`), and `stopFunctionRefs` calls `stop` on every reference it took
+// (`dungeon/Children.scala:115-119`). A reference that a termination callback
+// already stopped must not end a second time when the parent's stop reaches it.
+#[test]
+fn issue637_owned_function_ref_stopped_from_a_sibling_callback_ends_once() {
+  assert_eq!(
+    stop_parent_of_two_function_refs(true),
+    (vec!["first ended".to_string(), "second ended".to_string()], 1, 1)
+  );
 }
 
 // Section 5, row 5, through the end of the system.
