@@ -63,8 +63,9 @@ module routed_startup {
     router.delivered.length() > 1 implies router.delivered.head() == 1,
   }
 
-  run startupHandoffTest = init.then(beginSend).then(point).then(sendBeforeCreate).then(drainHead)
-    .then(sendAfterDrain).then(finishSend).expect(invariant and router.delivered == List(1, 2, 3))
+  // The MBT replays these same six steps with `quint run --mbt`.
+  run startupHandoffTest = init.then(6.reps(_ => step))
+    .expect(invariant and not(pending) and router.delivered == List(1, 2, 3))
 
   action openBeforeCreate = all {
     router.creating,

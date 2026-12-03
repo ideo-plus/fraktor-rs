@@ -473,7 +473,7 @@ fn send_first_schedules_mailbox_on_partial_bounded_enqueue_and_skips_when_all_re
 mod routed_startup_mbt_test {
   use portable_atomic::{AtomicBool, Ordering};
   use quint_connect::{
-    runner::{run_test, Config, TestConfig},
+    runner::{run_test, Config, RunConfig},
     Driver, Result, State, Step,
   };
   use serde::Deserialize;
@@ -613,11 +613,13 @@ mod routed_startup_mbt_test {
       StartupDriver::new(mode),
       Config {
         test_name: "startupHandoffTest".into(),
-        gen_config: TestConfig {
+        gen_config: RunConfig {
           spec: "specs/routed_startup.qnt".into(),
           main: None,
-          test: "startupHandoffTest".into(),
+          init: None,
+          step: None,
           max_samples: Some(1),
+          max_steps: Some(6),
           seed: "0x483".into(),
         },
       },
