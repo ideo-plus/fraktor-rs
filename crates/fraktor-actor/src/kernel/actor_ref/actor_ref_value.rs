@@ -19,7 +19,6 @@
 use core::any::Any;
 use core::fmt;
 use core::hash::{Hash, Hasher};
-use core::num::NonZeroU32;
 
 #[cfg(target_has_atomic = "64")]
 use portable_atomic::AtomicU64;
@@ -29,6 +28,7 @@ use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{Endpoint, RoutedBoundary, SystemRoute};
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::{ActorCell, WatchKey};
 use crate::kernel::message::Envelope;
@@ -97,7 +97,7 @@ pub struct ActorRef {
   uid: i32,
   path: Arc<ActorPath>,
   endpoint: Endpoint,
-  owner_executor: Option<NonZeroU32>,
+  owner_executor: Option<ExecutorId>,
   detached: bool,
   kind: ActorRefKind,
 }
@@ -160,14 +160,14 @@ impl ActorRef {
 
   /// Returns this handle with `owner` recorded as the executor that created
   /// it as a function reference.
-  pub(crate) fn with_owner_executor(mut self, owner: NonZeroU32) -> Self {
+  pub(crate) fn with_owner_executor(mut self, owner: ExecutorId) -> Self {
     self.owner_executor = Some(owner);
     self
   }
 
   /// Returns the identifier of the executor that created this function
   /// reference, when recorded at creation.
-  pub(crate) fn owner_executor(&self) -> Option<NonZeroU32> {
+  pub(crate) fn owner_executor(&self) -> Option<ExecutorId> {
     self.owner_executor
   }
 

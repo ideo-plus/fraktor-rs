@@ -28,13 +28,13 @@ use alloc::{
   string::{String, ToString},
   vec::Vec,
 };
-use core::num::NonZeroU32;
 use core::time::Duration;
 
 #[cfg(target_has_atomic = "64")]
 use portable_atomic::AtomicU64;
-use portable_atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::executor_id::ExecutorId;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
 use crate::kernel::actor::check_max_delay;
@@ -96,17 +96,6 @@ static NEXT_SPAWN: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(not(target_has_atomic = "64"))]
 static NEXT_SPAWN: IdAllocator = IdAllocator::new(0);
-
-static NEXT_EXECUTOR_ID: AtomicU32 = AtomicU32::new(1);
-
-fn next_executor_id() -> NonZeroU32 {
-  loop {
-    let id = NEXT_EXECUTOR_ID.fetch_add(1, Ordering::Relaxed);
-    if let Some(id) = NonZeroU32::new(id) {
-      return id;
-    }
-  }
-}
 
 /// The cause name Pekko reports when `Kill` ends an actor.
 const ACTOR_KILLED_CAUSE: &str = "ActorKilledException";
@@ -1055,7 +1044,7 @@ impl ExecutorState {
 /// Thread-safe shared tables of one actor system, lent by shared reference to
 /// [`ActorContext`] and [`MailboxCell`] so an actor run does not hold `&mut Executor`.
 pub(crate) struct SharedTables {
-  id: NonZeroU32,
+  id: ExecutorId,
   boundary: Arc<dyn ShardBoundary>,
   manual: Arc<ManualExecutor<ActorCell>>,
   tree: Arc<ActorTree>,
@@ -1311,7 +1300,7 @@ impl Executor {
     tree.insert_guardian(Some(&root), Some(String::from("system")), system_guardian.clone());
     tree.insert_function_ref(&root, String::from("deadLetters"), dead_letters.as_ref().clone());
     let shared = Arc::new(SharedTables {
-      id: next_executor_id(),
+      id: ExecutorId::next(),
       boundary,
       manual,
       tree,
