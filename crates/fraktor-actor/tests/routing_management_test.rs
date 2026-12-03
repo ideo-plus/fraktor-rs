@@ -455,8 +455,12 @@ fn group_router_resolves_relative_and_full_uri_paths() {
 
 #[test]
 fn group_router_rejects_undefined_head_dispatcher() {
-  let mut system = new_system("GroupUndefinedDispatcher");
-  let result = system.actor_of_named(
+  let dispatchers =
+    Dispatchers::new(vec![DispatcherConfig { id: "pinned-dispatcher".to_string(), kind: DispatcherKind::Pinned }]);
+  let setup = ActorSystemSetup::empty().with_setup(dispatchers);
+  let mut system = ActorSystem::with_setup("GroupUndefinedDispatcher", Arc::new(ChannelBoundary::new()), setup);
+
+  let default_routee = system.actor_of_named(
     Props::empty().with_group_router(GroupRouterConfig {
       kind: GroupKind::RoundRobin,
       paths: vec!["/user/w1".into()],
@@ -464,7 +468,67 @@ fn group_router_rejects_undefined_head_dispatcher() {
     }),
     "bad-group-disp",
   );
-  assert!(matches!(result, Err(ActorCreationError::Configuration(_))));
+  match default_routee {
+    | Err(ActorCreationError::Configuration(error)) => {
+      assert!(
+        error.to_string().contains("Dispatcher [pekko.actor.default-dispatcher] not configured for router of"),
+        "unexpected message: {error}"
+      );
+      assert!(!error.to_string().contains("missing-dispatcher"), "unexpected message: {error}");
+    },
+    | other => panic!("expected Configuration error, got {other:?}"),
+  }
+
+  // Registering `pinned-dispatcher` ensures this assertion holds both now and
+  // once Group routee dispatcher validation is aligned with Pekko (#421).
+  let explicit_routee = system.actor_of_named(
+    Props::empty().with_dispatcher("pinned-dispatcher").with_group_router(GroupRouterConfig {
+      kind: GroupKind::RoundRobin,
+      paths: vec!["/user/w1".into()],
+      router_dispatcher: Some("missing-dispatcher".into()),
+    }),
+    "bad-group-disp-explicit",
+  );
+  match explicit_routee {
+    | Err(ActorCreationError::Configuration(error)) => {
+      assert!(
+        error.to_string().contains("Dispatcher [pinned-dispatcher] not configured for router of"),
+        "unexpected message: {error}"
+      );
+      assert!(!error.to_string().contains("missing-dispatcher"), "unexpected message: {error}");
+    },
+    | other => panic!("expected Configuration error, got {other:?}"),
+  }
+}
+
+// Pekko `Props.dispatcher` reads `NoDispatcherGiven` (`""`) as
+// `Dispatchers.DefaultDispatcherId`, so `ActorRefProvider.scala:737` names the
+// default dispatcher for an empty routee dispatcher (#421).
+#[test]
+fn undefined_head_dispatcher_names_default_for_empty_routee_dispatcher() {
+  let mut system = new_system("EmptyRouteeUndefinedHead");
+  let pool = Props::empty().with_dispatcher("").with_router(RouterConfig {
+    pool: PoolKind::RoundRobin,
+    nr_of_instances: 2,
+    router_dispatcher: Some("missing-dispatcher".into()),
+  });
+  let group = Props::empty().with_dispatcher("").with_group_router(GroupRouterConfig {
+    kind: GroupKind::RoundRobin,
+    paths: vec!["/user/w1".into()],
+    router_dispatcher: Some("missing-dispatcher".into()),
+  });
+  for (name, props) in [("empty-routee-pool", pool), ("empty-routee-group", group)] {
+    match system.actor_of_named(props, name) {
+      | Err(ActorCreationError::Configuration(error)) => {
+        assert!(
+          error.to_string().contains("Dispatcher [pekko.actor.default-dispatcher] not configured for router of"),
+          "{name}: unexpected message: {error}"
+        );
+        assert!(!error.to_string().contains("missing-dispatcher"), "{name}: unexpected message: {error}");
+      },
+      | other => panic!("{name}: expected Configuration error, got {other:?}"),
+    }
+  }
 }
 
 #[test]

@@ -468,6 +468,61 @@ fn stopped_function_ref_and_probe_leave_the_system_stream() {
 }
 
 #[test]
+fn stopped_function_refs_subscribed_after_stop_or_before_drain_leave_the_system_stream() {
+  struct ChildFunctionRefActor(Arc<Mutex<Option<ActorRef>>>);
+
+  impl Actor for ChildFunctionRefActor {
+    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+      let fref = context.add_function_ref(|_: &ActorRef, _: Message| {});
+      let handle = fref.as_actor_ref();
+      context.remove_function_ref(&fref);
+      *self.0.lock().unwrap() = Some(handle);
+    }
+  }
+
+  let mut spec = FraktorSpec::new("StoppedFunctionRefContracts");
+  let stream = spec.system().event_stream();
+
+  // 1. Subscribe a top-level function_ref after it has already stopped.
+  let already_stopped = spec.system_mut().function_ref("alreadyStopped", |_: &ActorRef, _: Message| {});
+  spec.system_mut().stop(&already_stopped);
+  spec.system_mut().run_until_idle();
+  assert!(stream.subscribe(Some(already_stopped.clone()), EventClass::of::<i32>()).unwrap());
+  spec.system_mut().run_until_idle();
+  assert!(
+    stream.subscribe(Some(already_stopped), EventClass::of::<i32>()).unwrap(),
+    "a stopped top-level function_ref subscribed after stop must be auto-unsubscribed"
+  );
+
+  // 2. Subscribe a child add_function_ref after remove_function_ref.
+  let slot = Arc::new(Mutex::new(None));
+  let parent = spec.system_mut().actor_of(Props::new({
+    let slot = slot.clone();
+    move || ChildFunctionRefActor(slot.clone())
+  }));
+  let sender = spec.system().dead_letters();
+  parent.tell((), sender);
+  spec.system_mut().run_until_idle();
+  let removed_child = slot.lock().unwrap().take().expect("actor created and removed its child function_ref");
+  assert!(stream.subscribe(Some(removed_child.clone()), EventClass::of::<i32>()).unwrap());
+  spec.system_mut().run_until_idle();
+  assert!(
+    stream.subscribe(Some(removed_child), EventClass::of::<i32>()).unwrap(),
+    "a removed child function_ref subscribed after removal must be auto-unsubscribed"
+  );
+
+  // 3. Subscribe then stop before run_until_idle drains the Register notice.
+  let raced = spec.system_mut().function_ref("raced", |_: &ActorRef, _: Message| {});
+  assert!(stream.subscribe(Some(raced.clone()), EventClass::of::<i32>()).unwrap());
+  spec.system_mut().stop(&raced);
+  spec.system_mut().run_until_idle();
+  assert!(
+    stream.subscribe(Some(raced), EventClass::of::<i32>()).unwrap(),
+    "a function_ref stopped before its Register notice drained must be auto-unsubscribed"
+  );
+}
+
+#[test]
 fn constructing_streams_on_another_thread_can_overlap_dispatch() {
   use std::panic::{catch_unwind, AssertUnwindSafe};
   use std::time::Instant;
