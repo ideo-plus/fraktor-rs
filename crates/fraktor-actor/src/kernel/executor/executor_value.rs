@@ -3042,7 +3042,7 @@ impl SharedTables {
       }
       if let Some(head) = head {
         let head = Some(head.unwrap_or(DEFAULT_DISPATCHER_ID));
-        Self::verify_mailbox_configuration(s, head, mailbox, None, path)?;
+        Self::verify_mailbox_configuration(s, head, None, None, path)?;
       }
       if props.group_router().is_none() {
         Self::verify_mailbox_configuration(s, routee, mailbox, props.mailbox_requirement(), path)?;
@@ -3815,19 +3815,11 @@ impl SharedTables {
     require_unique_name: bool,
   ) -> Result<ActorRef, ActorCreationError> {
     let deferred = origin == SpawnOrigin::External;
-    let head_mailbox = props.mailbox();
-    let configure_head = |head: Props, dispatcher: &str| {
-      let head = head.with_dispatcher(dispatcher);
-      match head_mailbox {
-        | Some(mailbox) => head.with_mailbox(mailbox),
-        | None => head,
-      }
-    };
     if let Some(group_config) = props.group_router().cloned() {
       let head_dispatcher = group_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
       let Some(logic) = routing_logic_for_group(&group_config.kind) else {
         let head_props =
-          configure_head(Props::new(|| RouterHeadActor { routed: None, mode: RouterHeadMode::Group }), head_dispatcher);
+          Props::new(|| RouterHeadActor { routed: None, mode: RouterHeadMode::Group }).with_dispatcher(head_dispatcher);
         return self.try_spawn_at(
           head_props,
           path,
@@ -3838,16 +3830,14 @@ impl SharedTables {
           require_unique_name,
         );
       };
-      let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), head_mailbox, None, deferred);
+      let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None, None, deferred);
       let routed =
         Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
-      let head_props = configure_head(
-        Props::new({
-          let routed = Arc::clone(&routed);
-          move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
-        }),
-        head_dispatcher,
-      );
+      let head_props = Props::new({
+        let routed = Arc::clone(&routed);
+        move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
+      })
+      .with_dispatcher(head_dispatcher);
       let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
       let head_ref = self.install_actor(
         head_ref,
@@ -3874,13 +3864,11 @@ impl SharedTables {
     let head_dispatcher = router_config.router_dispatcher.as_deref().unwrap_or(DEFAULT_DISPATCHER_ID);
     let routee_props = props.without_router();
     let Some(logic) = routing_logic_for_pool(&router_config.pool) else {
-      let head_props = configure_head(
-        Props::new(move || RouterHeadActor {
-          routed: None,
-          mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
-        }),
-        head_dispatcher,
-      );
+      let head_props = Props::new(move || RouterHeadActor {
+        routed: None,
+        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+      })
+      .with_dispatcher(head_dispatcher);
       return self.try_spawn_at(
         head_props,
         path,
@@ -3891,20 +3879,18 @@ impl SharedTables {
         require_unique_name,
       );
     };
-    let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), head_mailbox, None, deferred);
+    let (capacities, mailbox) = self.build_actor_mailbox(Some(head_dispatcher), None, None, deferred);
     let routed =
       Arc::new(RoutedEndpoint::new(Arc::clone(&mailbox), Router::new(logic, Vec::new()), self.dead_letters()));
-    let head_props = configure_head(
-      Props::new({
-        let routed = Arc::clone(&routed);
-        let routee_props = routee_props.clone();
-        move || RouterHeadActor {
-          routed: Some(Arc::clone(&routed)),
-          mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
-        }
-      }),
-      head_dispatcher,
-    );
+    let head_props = Props::new({
+      let routed = Arc::clone(&routed);
+      let routee_props = routee_props.clone();
+      move || RouterHeadActor {
+        routed: Some(Arc::clone(&routed)),
+        mode: RouterHeadMode::Pool { routee_props: routee_props.clone() },
+      }
+    })
+    .with_dispatcher(head_dispatcher);
     let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
     let head_ref = self.install_actor(
       head_ref,

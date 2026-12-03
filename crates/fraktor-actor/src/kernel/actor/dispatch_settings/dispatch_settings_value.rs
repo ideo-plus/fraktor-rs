@@ -202,8 +202,14 @@ impl DispatchSettings {
       return Ok(requirement);
     }
     let requirement = requirement.unwrap_or(&MailboxRequirement::MultipleConsumer);
+    // Pekko's control-aware requirement traits inherit MultipleConsumerSemantics
+    // via QueueBasedMessageQueue (Mailbox.scala:538, 897, 918-923).
     let supported = match requirement {
-      | MailboxRequirement::MultipleConsumer => true,
+      | MailboxRequirement::MultipleConsumer
+      | MailboxRequirement::ControlAware
+      | MailboxRequirement::Semantics(
+        MailboxSemantics::UnboundedControlAware | MailboxSemantics::BoundedControlAware,
+      ) => true,
       | MailboxRequirement::Semantics(MailboxSemantics::Custom(name)) => self
         .custom_mailbox_requirements
         .get(name.as_ref())

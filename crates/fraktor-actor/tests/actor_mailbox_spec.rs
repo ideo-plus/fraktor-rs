@@ -325,13 +325,12 @@ fn pool_rejects_an_incompatible_head_mailbox() {
     .set_dispatcher_mailbox_requirement("head", MailboxSemantics::Bounded.into())
     .set_dispatcher_mailbox_kind("head", MailboxKind::Unbounded);
   let mut system = system(settings, Dispatchers::default());
-  let props = recorder::<ControlAware>().0.with_router(RouterConfig {
+  let props = recorder::<UnboundedControl>().0.with_router(RouterConfig {
     pool: PoolKind::RoundRobin,
     nr_of_instances: 1,
     router_dispatcher: Some("head".into()),
   });
-  assert!(matches!(system.actor_of_named(props.clone(), "pool"), Err(ActorCreationError::Configuration(_))));
-  assert!(system.actor_of_named(props.with_mailbox(BOUNDED_CONTROL), "pool").is_ok());
+  assert!(matches!(system.actor_of_named(props, "pool"), Err(ActorCreationError::Configuration(_))));
 }
 
 #[derive(serde::Deserialize)]
