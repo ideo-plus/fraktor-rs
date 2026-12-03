@@ -58,6 +58,29 @@ class Fixture:
         return files
 
 
+ACTOR_TERMINATION_RUNS = (
+    "aWatchingParentLearnsOfItsChildFirstTest",
+    "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
+    "aParentsRestartRecreatesTheChildrenItKeepsTest",
+    "aResumeAnswersThePerpetratorsFailureTest",
+    "aKilledGuardianStopsEveryActorTest",
+    "aFailingGuardianDeciderStopsTheGuardianTest",
+    "noTopLevelActorStartsUnderADownGuardianTest",
+    "aPanickingPreRestartStillRestartsTest",
+)
+ACTOR_TERMINATION_INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
+ACTOR_FIELDS = ("phase", "inc", "inst", "instance", "postStops", "restarts", "preRestarts", "children", "sys", "stash")
+
+
+def project_actor_termination(world: dict) -> dict:
+    """The parts of `w` the replay of actor_termination reads."""
+    actors = [[name, {field: actor[field] for field in ACTOR_FIELDS}] for name, actor in world["actors"]["#map"]]
+    kept = {field: world[field] for field in ("rootChildren", "guardianDown", "fnRoot")}
+    # The notices are keyed by a record, which a Rust map cannot take as a key.
+    notices = [{"#tup": [ref["name"], ref["inc"], count]} for ref, count in world["notices"]["#map"]]
+    return {"actors": {"#map": actors}, "notices": notices, **kept}
+
+
 FIXTURES = {
     "system_termination": Fixture(
         spec="crates/fraktor-actor/specs/system_termination.qnt",
@@ -72,6 +95,30 @@ FIXTURES = {
         fields=("requested", "log", "hooks", "sgPhase"),
         # postStop no longer reaches the function ref: it is closed first.
         mutants=(("no_handler", 'log.append("postStop").append("handler")', 'log.append("postStop")', ()),),
+    ),
+    # The runs from `init` that leave nothing pending before each input and at
+    # the end, so the system can run until idle between inputs.
+    "actor_termination": Fixture(
+        spec="crates/fraktor-actor/specs/actor_termination.qnt",
+        out="crates/fraktor-actor/tests/actor_termination_traces.json",
+        runs=ACTOR_TERMINATION_RUNS,
+        fields=("w",),
+        project=lambda field, value: project_actor_termination(value),
+        mutants=tuple(
+            (name, ACTOR_TERMINATION_INIT, ACTOR_TERMINATION_INIT.replace("initWithRoot(md,", f"initWithRoot({mode},"),
+             runs)
+            for name, mode, runs in (
+                ("notify_before_post_stop", "NotifyBeforePostStop",
+                 ("aWatchingParentLearnsOfItsChildFirstTest", "aFailingGuardianDeciderStopsTheGuardianTest")),
+                ("notify_twice", "NotifyTwice",
+                 ("aWatchingParentLearnsOfItsChildFirstTest", "aKilledGuardianStopsEveryActorTest",
+                  "aFailingGuardianDeciderStopsTheGuardianTest")),
+                ("ignore_undecided_recreate", "IgnoreUndecidedRecreate",
+                 ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",)),
+                ("no_survivor_recreate", "NoSurvivorRecreate", ("aParentsRestartRecreatesTheChildrenItKeepsTest",)),
+                ("guardian_keeps_spawning", "GuardianKeepsSpawning", ("noTopLevelActorStartsUnderADownGuardianTest",)),
+            )
+        ),
     ),
     # The runs from `init` whose failures the parent decides at once.
     "post_restart_supervision": Fixture(
