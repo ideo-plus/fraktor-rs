@@ -4282,6 +4282,34 @@ impl SharedTables {
     outcome
   }
 
+  /// Reads `target`'s retained instance into its handle while the actor
+  /// waits for its parent's decision on a failure, as Pekko's
+  /// `underlyingActor` returns the failed instance without a turn of
+  /// the parent. Answers `false`, reading nothing, when the actor is not
+  /// failed, has no instance, or a run has its cell out; the caller then
+  /// reads through a probe. The read sends no probe, fires no timer and
+  /// leaves the receive timeout deadline alone.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn read_failed_directly(&self, target: &ActorRef) -> bool {
+    let Some(mailbox) = self.mailbox_of(target) else {
+      return false;
+    };
+    let awaits_decision = mailbox.with_cell(|cell| cell.perpetrator().is_some() && cell.is_created()) == Some(true);
+    if !awaits_decision {
+      return false;
+    }
+    let Some(cell) = mailbox.try_take_cell() else {
+      return false;
+    };
+    let fatal = FatalOnUnwind::new(self);
+    if let Some(handle) = cell.handle() {
+      handle.note_read(self.caught_probe_snapshot(&cell), self.receive_timeout_setting(target.key()));
+    }
+    drop(mailbox.release_cell(cell));
+    fatal.disarm();
+    true
+  }
+
   /// Runs one synchronous `set_state` request on `target` and settles
   /// its result in this borrow.
   #[cfg(feature = "test-support")]
@@ -6021,6 +6049,23 @@ impl SharedTables {
     Some((unwrapped, sender))
   }
 
+  /// Takes the snapshot `cell`'s instance publishes for a test's read,
+  /// under the catcher when one is set; a snapshot that panics reads as
+  /// none.
+  #[cfg(feature = "test-support")]
+  fn caught_probe_snapshot(&self, cell: &ActorCell) -> Option<Box<dyn core::any::Any + Send + Sync>> {
+    match self.inner.with(|s| s.catcher.clone()) {
+      | Some(catcher) => {
+        let mut taken = None;
+        match catcher.run(&mut || taken = cell.probe_snapshot()) {
+          | RunOutcome::Completed => taken,
+          | RunOutcome::Failed { .. } => None,
+        }
+      },
+      | None => cell.probe_snapshot(),
+    }
+  }
+
   #[cfg(feature = "test-support")]
   fn invoke_actor_control(&self, cell: &mut ActorCell, message: &Message, control: &ActorControl) -> Next {
     let key = cell.key();
@@ -6029,19 +6074,8 @@ impl SharedTables {
       (influences, self.receive_timeout_before(key, influences))
     });
     if let Some(handle) = cell.handle().cloned() {
-      let catcher = self.inner.with(|s| s.catcher.clone());
-      let snapshot = match catcher {
-        | Some(catcher) => {
-          let mut taken = None;
-          match catcher.run(&mut || taken = cell.probe_snapshot()) {
-            | RunOutcome::Completed => taken,
-            | RunOutcome::Failed { .. } => None,
-          }
-        },
-        | None => cell.probe_snapshot(),
-      };
       let setting = self.receive_timeout_setting(key);
-      handle.note_probe(control.sequence, snapshot, setting);
+      handle.note_probe(control.sequence, self.caught_probe_snapshot(cell), setting);
     }
     if let Err(message) =
       timeout_check.map_or(Ok(()), |(influences, before)| self.receive_timeout_after(key, influences, before))
