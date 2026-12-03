@@ -1,17 +1,18 @@
-//! Replays Quint traces through a scatter-gather pool and its temporary reply address.
+//! Replays Quint traces through scatter-gather routers and temporary reply addresses.
 
 use core::time::Duration;
-use std::io;
-use std::sync::{Arc, Mutex, Weak};
 
 use quint_connect::{
   runner::{run_test, Config as TestRunner, TestConfig},
   Config, Driver, Result, State, Step,
 };
 use serde::Deserialize;
+use spin::Mutex;
 
 use crate::adaptor::ChannelBoundary;
-use crate::kernel::actor::{Actor, ActorContext, PoolKind, Props, RouterConfig, Status, Terminated};
+use crate::kernel::actor::{
+  Actor, ActorContext, IllegalStateException, PoolKind, Props, RouterConfig, Status, Terminated,
+};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::executor::SharedTables;
@@ -19,6 +20,7 @@ use crate::kernel::message::Message;
 use crate::kernel::routing::{
   AskTimeoutException, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
 };
+use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::tests::pick_i64;
 use crate::kernel::Clock;
 
@@ -26,7 +28,7 @@ struct ManualClock(Mutex<Duration>);
 
 impl Clock for ManualClock {
   fn monotonic(&self) -> Duration {
-    *self.0.lock().unwrap()
+    *self.0.lock()
   }
 }
 
@@ -48,17 +50,17 @@ struct ProbeRoutee {
 impl Actor for ProbeRoutee {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if let Some(reply) = message.downcast_ref::<ReplyAt>() {
-      *reply.clock.0.lock().unwrap() = reply.now;
+      *reply.clock.0.lock() = reply.now;
       context.sender().tell("reply", context.self_ref());
     } else if let Some(notice) = message.downcast_ref::<Terminated>() {
-      self.notices.lock().unwrap().push(notice.clone());
+      self.notices.lock().push(notice.clone());
     } else if let Some(command) = message.downcast_ref::<WatchCommand>() {
       match command {
         | WatchCommand::Watch(target) => context.watch(target),
         | WatchCommand::Unwatch(target) => context.unwatch(target),
       };
     } else {
-      *self.asked.lock().unwrap() = Some((context.self_ref(), context.sender()));
+      *self.asked.lock() = Some((context.self_ref(), context.sender()));
     }
   }
 }
@@ -109,12 +111,12 @@ impl Fixture {
     let shared = dead_letters
       .dead_letters_owner()
       .and_then(Weak::upgrade)
-      .ok_or_else(|| io::Error::other("scatter-gather system is missing"))?;
+      .ok_or_else(|| IllegalStateException::new("scatter-gather system is missing".into()))?;
 
     let replies: Arc<Mutex<Vec<Message>>> = Arc::default();
     let sender = system.function_ref("replies", {
       let replies = replies.clone();
-      move |_, message| replies.lock().unwrap().push(message)
+      move |_, message| replies.lock().push(message)
     });
     let asked: Arc<Mutex<Option<(ActorRef, ActorRef)>>> = Arc::default();
     let notices = Arc::new(Mutex::new(Vec::new()));
@@ -144,22 +146,22 @@ impl Fixture {
       },
     }
     system.run_until_idle();
-    let ask = asked.lock().unwrap().take();
+    let ask = asked.lock().take();
     let initial_key = timer(&shared)?.map(|(_, key)| key);
     if matches!(initial_routees, InitialRoutees::Pool) && (ask.is_none() || initial_key.is_none()) {
-      return Err(io::Error::other("gather did not start a routee ask and timer").into());
+      return Err(IllegalStateException::new("gather did not start a routee ask and timer".into()).into());
     }
     Ok(Self { system, shared, clock, ask, initial_key, replies, notices })
   }
 
   fn ask(&self) -> Result<&(ActorRef, ActorRef)> {
-    self.ask.as_ref().ok_or_else(|| io::Error::other("no routee was asked").into())
+    self.ask.as_ref().ok_or_else(|| IllegalStateException::new("no routee was asked".into()).into())
   }
 
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
       | "Advance" => {
-        *self.clock.0.lock().unwrap() = Duration::from_secs(pick_i64(step, "reading")?.try_into()?);
+        *self.clock.0.lock() = Duration::from_secs(pick_i64(step, "reading")?.try_into()?);
       },
       | "ReplaceClock" => {
         let reading = Duration::from_secs(pick_i64(step, "reading")?.try_into()?);
@@ -184,7 +186,7 @@ impl Fixture {
         };
         routee.tell(command, self.system.dead_letters());
       },
-      | other => return Err(io::Error::other(format!("unexpected scatter-gather action {other}")).into()),
+      | other => return Err(IllegalStateException::new(format!("unexpected scatter-gather action {other}")).into()),
     }
     self.system.run_until_idle();
     Ok(())
@@ -196,7 +198,7 @@ fn timer(shared: &SharedTables) -> Result<Option<(Duration, u64)>> {
     .inner
     .with(|state| (state.scatter_gather_timeouts.len(), state.scatter_gather_timeouts.keys().next().copied()));
   if count > 1 {
-    return Err(io::Error::other(format!("one ask has {count} pending timers")).into());
+    return Err(IllegalStateException::new(format!("one ask has {count} pending timers")).into());
   }
   Ok(entry)
 }
@@ -206,7 +208,7 @@ struct ReplyDriver(Option<Fixture>);
 
 impl ReplyDriver {
   fn fixture(&self) -> Result<&Fixture> {
-    self.0.as_ref().ok_or_else(|| io::Error::other("trace has not started").into())
+    self.0.as_ref().ok_or_else(|| IllegalStateException::new("trace has not started".into()).into())
   }
 }
 
@@ -222,7 +224,9 @@ impl Driver for ReplyDriver {
       | "Start" => InitialRoutees::Pool,
       | "StartSeveral" => InitialRoutees::Several,
       | "StartNoRoutee" => InitialRoutees::NoRoutee,
-      | _ => return self.0.as_mut().ok_or_else(|| io::Error::other("trace has not started"))?.step(step),
+      | _ => {
+        return self.0.as_mut().ok_or_else(|| IllegalStateException::new("trace has not started".into()))?.step(step)
+      },
     };
     self.0 = Some(Fixture::start(routees)?);
     Ok(())
@@ -235,11 +239,13 @@ impl State<ReplyDriver> for ReplyState {
     let (deadline, timer_key) = match timer(&fixture.shared)? {
       | Some((deadline, key)) if Some(key) == fixture.initial_key => (deadline.as_secs(), 1),
       | Some((_, key)) => {
-        return Err(io::Error::other(format!("cancel key changed from {:?} to {key}", fixture.initial_key)).into());
+        return Err(
+          IllegalStateException::new(format!("cancel key changed from {:?} to {key}", fixture.initial_key)).into(),
+        );
       },
       | None => (0, 0),
     };
-    let replies = fixture.replies.lock().unwrap();
+    let replies = fixture.replies.lock();
     let outcome = match replies.as_slice() {
       | [] => Outcome::Pending,
       | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
@@ -258,19 +264,19 @@ impl State<ReplyDriver> for ReplyState {
       {
         Outcome::NoRoutees
       },
-      | _ => return Err(io::Error::other(format!("unexpected gather results: {replies:?}")).into()),
+      | _ => return Err(IllegalStateException::new(format!("unexpected gather results: {replies:?}")).into()),
     };
-    let notices = fixture.notices.lock().unwrap();
+    let notices = fixture.notices.lock();
     for notice in notices.iter() {
       if fixture.ask.as_ref().is_none_or(|(_, replier)| notice.target() != replier)
         || !notice.existence_confirmed()
         || notice.address_terminated()
       {
-        return Err(io::Error::other(format!("unexpected DeathWatch notification: {notice:?}")).into());
+        return Err(IllegalStateException::new(format!("unexpected DeathWatch notification: {notice:?}")).into());
       }
     }
     Ok(Self {
-      now: fixture.shared.now_opt().ok_or_else(|| io::Error::other("clock is missing"))?.as_secs(),
+      now: fixture.shared.now_opt().ok_or_else(|| IllegalStateException::new("clock is missing".into()))?.as_secs(),
       deadline,
       timer_key,
       outcome,
