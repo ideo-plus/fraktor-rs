@@ -15,7 +15,7 @@ use crate::kernel::actor::{
 };
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
-use crate::kernel::executor::SharedTables;
+use crate::kernel::executor::{ScatterGatherTimeoutKey, SharedTables};
 use crate::kernel::message::Message;
 use crate::kernel::routing::{
   AskTimeoutException, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
@@ -97,7 +97,7 @@ struct Fixture {
   shared: Arc<SharedTables>,
   clock: Arc<ManualClock>,
   ask: Option<(ActorRef, ActorRef)>,
-  initial_key: Option<u64>,
+  initial_key: Option<ScatterGatherTimeoutKey>,
   replies: Arc<Mutex<Vec<Message>>>,
   notices: Arc<Mutex<Vec<Terminated>>>,
 }
@@ -193,7 +193,7 @@ impl Fixture {
   }
 }
 
-fn timer(shared: &SharedTables) -> Result<Option<(Duration, u64)>> {
+fn timer(shared: &SharedTables) -> Result<Option<(Duration, ScatterGatherTimeoutKey)>> {
   let (count, entry) = shared
     .inner
     .with(|state| (state.scatter_gather_timeouts.len(), state.scatter_gather_timeouts.keys().next().copied()));
@@ -240,7 +240,7 @@ impl State<ReplyDriver> for ReplyState {
       | Some((deadline, key)) if Some(key) == fixture.initial_key => (deadline.as_secs(), 1),
       | Some((_, key)) => {
         return Err(
-          IllegalStateException::new(format!("cancel key changed from {:?} to {key}", fixture.initial_key)).into(),
+          IllegalStateException::new(format!("cancel key changed from {:?} to {key:?}", fixture.initial_key)).into(),
         );
       },
       | None => (0, 0),

@@ -21,7 +21,7 @@ use crate::kernel::actor::{DeadLetter, IllegalStateException, Status, Suppressed
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
-use crate::kernel::executor::{ShardBoundary, SharedTables};
+use crate::kernel::executor::{ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::routing::{AskTimeoutException, ScatterGatherRequest};
 use crate::kernel::sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak};
@@ -105,7 +105,7 @@ impl PendingReply {
 pub(crate) struct ScatterGatherReply {
   pending: Weak<PendingReply>,
   system: Weak<SharedTables>,
-  timeout_key: u64,
+  timeout_key: ScatterGatherTimeoutKey,
   dead_letters: ActorRef,
 }
 

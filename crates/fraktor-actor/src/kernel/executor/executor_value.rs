@@ -73,8 +73,8 @@ use crate::kernel::{
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
-    ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary, ShardBoundary,
-    WatchKey,
+    ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary,
+    ScatterGatherTimeoutKey, ShardBoundary, WatchKey,
   },
   message::{Envelope, Message},
   routing::{
@@ -949,8 +949,8 @@ struct ExecutorState {
   fsm_timers: <Executor as FsmTimerStorage>::Table,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
-  scatter_gather_timeouts: BTreeMap<(Duration, u64), Box<dyn FnOnce() + Send>>,
-  scatter_gather_timeout_deadlines: BTreeMap<u64, Duration>,
+  scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), Box<dyn FnOnce() + Send>>,
+  scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
   timer_seq: u64,
   #[cfg(feature = "test-support")]
   next_fsm_state_extra: u64,
@@ -976,31 +976,39 @@ enum TerminationOrder {
 enum ExecutorTimer {
   ReceiveTimeout,
   Fsm,
-  ScatterGather,
+  ScatterGather(ScatterGatherTimeoutKey),
 }
 
 impl ExecutorState {
-  fn next_timer(&self) -> Option<((Duration, u64), ExecutorTimer)> {
+  fn next_timer(&self) -> Option<(Duration, ExecutorTimer)> {
     [
       self.receive_timeout_index.keys().next().map(|&key| (key, ExecutorTimer::ReceiveTimeout)),
       self.fsm_timer_index.keys().next().map(|&key| (key, ExecutorTimer::Fsm)),
-      self.scatter_gather_timeouts.keys().next().map(|&key| (key, ExecutorTimer::ScatterGather)),
+      self
+        .scatter_gather_timeouts
+        .keys()
+        .next()
+        .map(|&(deadline, key)| ((deadline, key.sequence()), ExecutorTimer::ScatterGather(key))),
     ]
     .into_iter()
     .flatten()
-    .min_by_key(|&(key, _)| key)
+    .min_by_key(|&(order, _)| order)
+    .map(|((deadline, _), timer)| (deadline, timer))
   }
 
   fn rebase_scatter_gather_timeouts(&mut self, previous_now: Duration, installed_now: Duration) {
-    for ((deadline, sequence), expire) in core::mem::take(&mut self.scatter_gather_timeouts) {
+    for ((deadline, key), expire) in core::mem::take(&mut self.scatter_gather_timeouts) {
       let remaining = deadline.saturating_sub(previous_now);
       let deadline = installed_now.saturating_add(remaining);
-      self.scatter_gather_timeout_deadlines.insert(sequence, deadline);
-      self.scatter_gather_timeouts.insert((deadline, sequence), expire);
+      self.scatter_gather_timeout_deadlines.insert(key, deadline);
+      self.scatter_gather_timeouts.insert((deadline, key), expire);
     }
   }
 
-  fn remove_scatter_gather_timeout(&mut self, key: (Duration, u64)) -> Option<Box<dyn FnOnce() + Send>> {
+  fn remove_scatter_gather_timeout(
+    &mut self,
+    key: (Duration, ScatterGatherTimeoutKey),
+  ) -> Option<Box<dyn FnOnce() + Send>> {
     let expire = self.scatter_gather_timeouts.remove(&key)?;
     self.scatter_gather_timeout_deadlines.remove(&key.1);
     Some(expire)
@@ -2493,7 +2501,11 @@ impl SharedTables {
   }
 
   /// Arms a one-shot deadline and returns its clock-independent cancellation key.
-  pub(crate) fn arm_scatter_gather_timeout(&self, within: Duration, expire: Box<dyn FnOnce() + Send>) -> Option<u64> {
+  pub(crate) fn arm_scatter_gather_timeout(
+    &self,
+    within: Duration,
+    expire: Box<dyn FnOnce() + Send>,
+  ) -> Option<ScatterGatherTimeoutKey> {
     let mut expire = Some(expire);
     while !self.routes_closed.load(Ordering::Acquire) {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
@@ -2503,27 +2515,27 @@ impl SharedTables {
           return None;
         }
         state.timer_seq += 1;
-        let sequence = state.timer_seq;
-        state.scatter_gather_timeout_deadlines.insert(sequence, deadline);
+        let key = ScatterGatherTimeoutKey::new(state.timer_seq);
+        state.scatter_gather_timeout_deadlines.insert(key, deadline);
         let dropped = state
           .scatter_gather_timeouts
-          .insert((deadline, sequence), expire.take().expect("the callback has not been registered"));
-        Some((sequence, dropped))
+          .insert((deadline, key), expire.take().expect("the callback has not been registered"));
+        Some((key, dropped))
       });
-      let Some((sequence, dropped)) = armed else {
+      let Some((key, dropped)) = armed else {
         continue;
       };
       drop(dropped);
       if let Some(arrivals) = &self.arrivals {
         arrivals.notify();
       }
-      return Some(sequence);
+      return Some(key);
     }
     None
   }
 
   /// Cancels an unexpired deadline. Fires an overdue timeout and returns false.
-  pub(crate) fn cancel_scatter_gather_timeout(&self, sequence: u64) -> bool {
+  pub(crate) fn cancel_scatter_gather_timeout(&self, key: ScatterGatherTimeoutKey) -> bool {
     loop {
       let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
       let Some(now) = self.clock_now(clock.as_deref()) else {
@@ -2533,10 +2545,10 @@ impl SharedTables {
         if state.clock_generation != generation {
           return Err(());
         }
-        let Some(&deadline) = state.scatter_gather_timeout_deadlines.get(&sequence) else {
+        let Some(&deadline) = state.scatter_gather_timeout_deadlines.get(&key) else {
           return Ok(None);
         };
-        Ok(state.remove_scatter_gather_timeout((deadline, sequence)).map(|expire| (deadline, expire)))
+        Ok(state.remove_scatter_gather_timeout((deadline, key)).map(|expire| (deadline, expire)))
       });
       let Ok(removed) = removed else {
         continue;
@@ -2554,7 +2566,7 @@ impl SharedTables {
   }
 
   fn earliest_timer_deadline(&self) -> Option<Duration> {
-    self.inner.with(|state| state.next_timer().map(|((deadline, _), _)| deadline))
+    self.inner.with(|state| state.next_timer().map(|(deadline, _)| deadline))
   }
 
   /// Fires the actor and scatter-gather timers that are due.
@@ -2566,8 +2578,8 @@ impl SharedTables {
       return;
     };
     loop {
-      let (key, kind) = next;
-      if key.0 > now {
+      let (deadline, kind) = next;
+      if deadline > now {
         return;
       }
       match kind {
@@ -2577,8 +2589,8 @@ impl SharedTables {
         | ExecutorTimer::Fsm => {
           self.fire_one_fsm_timer(now);
         },
-        | ExecutorTimer::ScatterGather => {
-          let expire = self.inner.with(|state| state.remove_scatter_gather_timeout(key));
+        | ExecutorTimer::ScatterGather(key) => {
+          let expire = self.inner.with(|state| state.remove_scatter_gather_timeout((deadline, key)));
           if let Some(expire) = expire {
             expire();
           }
