@@ -50,6 +50,21 @@ fn undefined_names_resolve_to_none_not_an_error() {
 }
 
 #[test]
+fn builtin_mailbox_definitions_include_special_queue_names() {
+  let settings = DispatchSettings::new();
+  let default_bound = Some(limited(1000));
+  for (name, capacity) in [
+    ("pekko.actor.mailbox.unbounded-deque-based", None),
+    ("pekko.actor.mailbox.bounded-deque-based", default_bound),
+    ("pekko.actor.mailbox.unbounded-control-aware-queue-based", None),
+    ("pekko.actor.mailbox.bounded-control-aware-queue-based", default_bound),
+    ("pekko.actor.mailbox.logger-queue", None),
+  ] {
+    assert_eq!(settings.resolve_mailbox(name), Ok(Some(MailboxDefinition::new(capacity, None))), "{name}");
+  }
+}
+
+#[test]
 fn aliases_resolve_through_two_steps() {
   let mut settings = DispatchSettings::new();
   settings.define_dispatcher("d1", MailboxDefinition::bounded(10, 20));

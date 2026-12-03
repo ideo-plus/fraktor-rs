@@ -53,7 +53,10 @@ use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
     deploy::GroupKind,
-    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, DEFAULT_MAILBOX_ID},
+    dispatch_settings::{
+      CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, DEFAULT_BOUNDED_MAILBOX_CAPACITY,
+      DEFAULT_MAILBOX_ID,
+    },
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -129,31 +132,6 @@ const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
 /// The log class the ported tests pass for an event an actor raises.
 const ACTOR_LOG_CLASS: i32 = 3;
-
-/// The short built-in name of the unbounded mailbox.
-const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
-
-/// The fully qualified built-in name of the unbounded queue mailbox.
-const UNBOUNDED_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-queue-based";
-
-/// The built-in name of the unbounded deque-based mailbox.
-const UNBOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-deque-based";
-
-/// The built-in name of the bounded deque-based mailbox.
-const BOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-deque-based";
-
-/// The built-in name of the unbounded control-aware mailbox.
-const UNBOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
-
-/// The built-in name of the bounded control-aware mailbox.
-const BOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
-
-/// The built-in name of the logger queue mailbox.
-const LOGGER_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.logger-queue";
-
-/// Default capacity of bounded mailboxes from Pekko's `reference.conf:689`
-/// (`pekko.actor.default-mailbox.mailbox-capacity = 1000`).
-const DEFAULT_BOUNDED_MAILBOX_CAPACITY: usize = 1000;
 
 /// Outcome of resolving a dispatcher name across `DispatchSettings` and
 /// `Dispatchers`.
@@ -1023,7 +1001,7 @@ struct ExecutorState {
   hook_child_creation_refused: bool,
   clock: Option<Arc<dyn Clock>>,
   clock_generation: ClockGeneration,
-  dispatch_settings: Option<DispatchSettings>,
+  dispatch_settings: DispatchSettings,
   scheduler_tick_duration: Duration,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
@@ -1435,7 +1413,7 @@ impl Executor {
       hook_child_creation_refused: false,
       clock: None,
       clock_generation: ClockGeneration::initial(),
-      dispatch_settings: None,
+      dispatch_settings: DispatchSettings::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       debug_lifecycle: false,
       function_parents: Vec::new(),
@@ -2929,12 +2907,13 @@ impl SharedTables {
   /// terminate at a dispatcher registered in `Dispatchers`) and then against
   /// `Dispatchers` directly.
   fn resolve_dispatcher_id_in<'a>(state: &'a ExecutorState, id: &'a str) -> DispatcherLookup<'a> {
-    if let Some(settings) = &state.dispatch_settings {
-      match settings.resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target)) {
-        | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
-        | Ok(None) => {},
-        | Err(error) => return DispatcherLookup::Broken(error),
-      }
+    match state
+      .dispatch_settings
+      .resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target))
+    {
+      | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
+      | Ok(None) => {},
+      | Err(error) => return DispatcherLookup::Broken(error),
     }
     if state.dispatchers.has_dispatcher(id) {
       DispatcherLookup::Configured(id)
@@ -2943,28 +2922,11 @@ impl SharedTables {
     }
   }
 
-  fn builtin_mailbox_kind(id: &str) -> Option<MailboxKind> {
-    match id {
-      | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID => Some(MailboxKind::Unbounded),
-      | UNBOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::UnboundedDeque),
-      | BOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::BoundedDeque),
-      | UNBOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::UnboundedControlAware),
-      | BOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::BoundedControlAware),
-      | LOGGER_QUEUE_MAILBOX_ID => Some(MailboxKind::Logger),
-      | _ => None,
-    }
-  }
-
   fn has_mailbox_in(state: &ExecutorState, id: Option<&str>) -> bool {
     let Some(id) = id.filter(|id| !id.is_empty()) else {
       return true;
     };
-    if let Some(settings) = &state.dispatch_settings {
-      if settings.resolve_mailbox(id).is_ok_and(|definition| definition.is_some()) {
-        return true;
-      }
-    }
-    id == DEFAULT_MAILBOX_ID || Self::builtin_mailbox_kind(id).is_some()
+    id == DEFAULT_MAILBOX_ID || state.dispatch_settings.resolve_mailbox(id).is_ok_and(|definition| definition.is_some())
   }
 
   /// Resolves the dispatcher a recipe names for verification.
@@ -2981,14 +2943,14 @@ impl SharedTables {
     match id {
       | None => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
       | Some(id) if id.is_empty() => {
-        if let Some(settings) = &state.dispatch_settings {
-          match settings.resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target)) {
-            | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
-            | Err(error) => return DispatcherLookup::Broken(error),
-            | Ok(None) => {},
-          }
+        match state
+          .dispatch_settings
+          .resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target))
+        {
+          | Ok(Some((resolved, _))) => DispatcherLookup::Configured(resolved),
+          | Err(error) => DispatcherLookup::Broken(error),
+          | Ok(None) => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
         }
-        Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID)
       },
       | Some(id) => Self::resolve_dispatcher_id_in(state, id),
     }
@@ -3147,7 +3109,7 @@ impl SharedTables {
   /// Installs the dispatcher and mailbox definitions that spawn-time
   /// resolution reads, from the system's [`DispatchSettings`] setup.
   pub(crate) fn set_dispatch_settings(&self, settings: DispatchSettings) {
-    let previous = self.inner.with(|s| s.dispatch_settings.replace(settings));
+    let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatch_settings, settings));
     drop(previous);
   }
 
@@ -3997,17 +3959,10 @@ impl SharedTables {
     deferred: bool,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
     let (capacities, kind) = self.inner.with(|s| {
-      let capacities = match &s.dispatch_settings {
-        | Some(settings) => {
-          match settings
-            .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
-          {
-            | Ok(capacities) => capacities,
-            | Err(error) => panic!("{error}"),
-          }
-        },
-        | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
-      };
+      let capacities = s
+        .dispatch_settings
+        .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
+        .unwrap_or_else(|error| panic!("{error}"));
       let kind = Self::resolve_mailbox_kind_in(s, dispatcher, mailbox_name, capacities.0);
       (capacities, kind)
     });
@@ -4087,26 +4042,20 @@ impl SharedTables {
     mailbox_name: Option<&str>,
     mailbox_capacity: CapacityLimit,
   ) -> MailboxKind {
-    if let Some(name) = mailbox_name.filter(|name| !name.is_empty()) {
-      if let Some(kind) = state.dispatch_settings.as_ref().and_then(|settings| settings.mailbox_kind(name)) {
-        return kind.clone();
-      }
-      if let Some(kind) = Self::builtin_mailbox_kind(name) {
-        return kind;
-      }
-    } else if let Some(settings) = &state.dispatch_settings {
+    let settings = &state.dispatch_settings;
+    let configured_kind = if let Some(name) = mailbox_name.filter(|name| !name.is_empty()) {
+      settings.mailbox_kind(name)
+    } else {
       let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
         | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),
         | _ => None,
       });
-      if let Some(kind) = dispatcher_kind.or_else(|| settings.mailbox_kind(DEFAULT_MAILBOX_ID)) {
-        return kind.clone();
-      }
-    }
-    match mailbox_capacity {
+      dispatcher_kind.or_else(|| settings.mailbox_kind(DEFAULT_MAILBOX_ID))
+    };
+    configured_kind.cloned().unwrap_or(match mailbox_capacity {
       | CapacityLimit::Unlimited => MailboxKind::Unbounded,
       | CapacityLimit::Limited(_) => MailboxKind::Bounded,
-    }
+    })
   }
 
   #[allow(clippy::too_many_arguments)]
