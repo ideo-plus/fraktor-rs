@@ -4294,13 +4294,19 @@ impl SharedTables {
     let Some(mailbox) = self.mailbox_of(target) else {
       return false;
     };
-    let awaits_decision = mailbox.with_cell(|cell| cell.perpetrator().is_some() && cell.is_created()) == Some(true);
-    if !awaits_decision {
+    let awaits_decision = |cell: &ActorCell| cell.perpetrator().is_some() && cell.is_created();
+    if mailbox.with_cell(awaits_decision) != Some(true) {
       return false;
     }
+    // The gate is read again on the taken cell: a run may have handled
+    // the decision between the two locks.
     let Some(cell) = mailbox.try_take_cell() else {
       return false;
     };
+    if !awaits_decision(&cell) {
+      drop(mailbox.release_cell(cell));
+      return false;
+    }
     let fatal = FatalOnUnwind::new(self);
     if let Some(handle) = cell.handle() {
       handle.note_read(self.caught_probe_snapshot(&cell), self.receive_timeout_setting(target.key()));
