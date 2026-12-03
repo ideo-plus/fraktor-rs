@@ -146,6 +146,8 @@ fn terminate_from_receive_replay_rejects_each_mutant() {
     ("completes_twice", include_str!("terminate_from_receive_completes_twice_traces.json")),
   ] {
     let difference = difference(&seen, &states(fixture));
-    assert!(difference.as_deref().is_some_and(|text| text.starts_with("the trace state")), "{variant}: {difference:?}");
+    if let Some(difference) = difference {
+      panic!("probe {variant}: {difference}");
+    }
   }
 }

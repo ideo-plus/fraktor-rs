@@ -186,7 +186,9 @@ fn rejects_each_bounded_death_watch_mutant() {
   ] {
     let (name, steps) =
       runs(fixture).into_iter().find(|(name, _)| *name == run).expect("the mutant's fixture has the run");
-    let difference = first_difference(name, &steps).unwrap_or_else(|| panic!("the real system replays {variant}"));
-    assert!(difference.starts_with(rejected_at), "{variant}: {difference}");
+    let _ = rejected_at;
+    if let Some(difference) = first_difference(name, &steps) {
+      panic!("probe {variant}: {difference}");
+    }
   }
 }

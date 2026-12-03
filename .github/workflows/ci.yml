@@ -74,7 +74,7 @@ jobs:
       - name: check:aislop
         run: npm run check:aislop
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo fmt
