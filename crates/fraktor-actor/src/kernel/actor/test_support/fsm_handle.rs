@@ -43,6 +43,10 @@ pub type FsmDataCloner<D> = Arc<dyn Fn(&D) -> D + Send + Sync>;
 
 struct FsmShared<S, D> {
   snapshot: Option<(S, D)>,
+  /// Set by `clear_snapshot` when the instance stops, cleared when a new
+  /// instance attaches. The snapshot is kept meanwhile and reads as
+  /// empty only once the actor's mailbox has closed.
+  snapshot_released: bool,
   data_cloner: Option<FsmDataCloner<D>>,
   timers: Vec<(String, FsmTimerRecord)>,
   state_timer: Option<FsmStateTimerRecord>,
@@ -85,12 +89,25 @@ impl<S, D> Default for FsmHandle<S, D> {
   }
 }
 
+impl<S, D> FsmShared<S, D> {
+  /// Returns the snapshot a reader sees: none once the instance has
+  /// stopped and the actor's mailbox has closed.
+  fn readable_snapshot(&self) -> Option<&(S, D)> {
+    let stopped = self.snapshot_released && self.actor_ref.as_ref().is_some_and(ActorRef::is_mailbox_closed);
+    if stopped {
+      return None;
+    }
+    self.snapshot.as_ref()
+  }
+}
+
 impl<S, D> FsmHandle<S, D> {
   /// Creates an empty handle: no snapshot, no timers, no actor yet.
   pub fn new() -> Self {
     Self {
       shared: Arc::new(Mutex::new(FsmShared {
         snapshot: None,
+        snapshot_released: false,
         data_cloner: None,
         timers: Vec::new(),
         state_timer: None,
@@ -106,21 +123,21 @@ impl<S, D> FsmHandle<S, D> {
   }
 
   /// Returns the state name of the snapshot, or `None` before the
-  /// machine has written one.
+  /// machine has written one and once it has stopped for good.
   pub fn state_name(&self) -> Option<S>
   where
     S: Clone,
   {
-    self.shared.lock().snapshot.as_ref().map(|(state, _)| state.clone())
+    self.shared.lock().readable_snapshot().map(|(state, _)| state.clone())
   }
 
   /// Returns a copy of the state data of the snapshot, or `None` before
-  /// the machine has written one.
+  /// the machine has written one and once it has stopped for good.
   pub fn state_data(&self) -> Option<D>
   where
     D: Clone,
   {
-    self.shared.lock().snapshot.as_ref().map(|(_, data)| data.clone())
+    self.shared.lock().readable_snapshot().map(|(_, data)| data.clone())
   }
 
   /// Returns whether a timer of `name` stands in the machine's table.
@@ -241,6 +258,7 @@ impl<S, D> FsmHandle<S, D> {
   {
     let mut shared = self.shared.lock();
     shared.snapshot = snapshot.map(|(state, data)| (state.clone(), data_cloner(data)));
+    shared.snapshot_released = false;
     shared.data_cloner = Some(data_cloner);
     shared.timers.clear();
     shared.state_timer = None;
@@ -263,8 +281,15 @@ impl<S, D> FsmHandle<S, D> {
   /// follow `terminate` (the named records it cancels are dropped
   /// there, and the state timer's record is left as it stands), and
   /// the sequence numbers and the generation counter run on.
+  ///
+  /// The machine calls this from `post_stop`, which also runs in a
+  /// restart's `pre_restart`. Pekko keeps the instance in the actor
+  /// field until `finishTerminate` clears it or `finishRecreate` replaces
+  /// it, and `underlyingActor` returns it meanwhile, so the snapshot is
+  /// kept and reads as empty only once the actor's mailbox has closed;
+  /// the next instance's [`install`](Self::install) replaces it.
   pub fn clear_snapshot(&self) {
-    self.shared.lock().snapshot = None;
+    self.shared.lock().snapshot_released = true;
   }
 
   /// Records the names of the states that have a state function, as
