@@ -340,6 +340,7 @@ struct SelectionInput {
   name: String,
   mailbox: String,
   named_dispatcher: bool,
+  balancing: bool,
   dispatcher_kind: String,
   actor_need: Need,
   dispatcher_need: Need,
@@ -348,13 +349,15 @@ struct SelectionInput {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 enum Need {
   #[serde(rename = "")]
   None,
   Bounded,
   Deque,
   Control,
+  UnboundedControl,
+  BoundedControl,
   Unknown,
 }
 
@@ -365,6 +368,8 @@ impl Need {
       | Self::Bounded => Bounded::REQUIREMENT,
       | Self::Deque => Deque::REQUIREMENT,
       | Self::Control => ControlAware::REQUIREMENT,
+      | Self::UnboundedControl => UnboundedControl::REQUIREMENT,
+      | Self::BoundedControl => BoundedControl::REQUIREMENT,
       | Self::Unknown => MissingBinding::REQUIREMENT,
     }
   }
@@ -375,6 +380,8 @@ impl Need {
       | Self::Bounded => recorder::<Bounded>(),
       | Self::Deque => recorder::<Deque>(),
       | Self::Control => recorder::<ControlAware>(),
+      | Self::UnboundedControl => recorder::<UnboundedControl>(),
+      | Self::BoundedControl => recorder::<BoundedControl>(),
       | Self::Unknown => recorder::<MissingBinding>(),
     }
   }
@@ -393,7 +400,7 @@ fn mailbox_id(kind: &str) -> &str {
 }
 
 impl SelectionInput {
-  fn settings(&self) -> DispatchSettings {
+  fn settings(&self, dispatcher: &str) -> DispatchSettings {
     let mut settings = fixture();
     let kind = match self.dispatcher_kind.as_str() {
       | "" => None,
@@ -403,10 +410,10 @@ impl SelectionInput {
       | kind => panic!("unknown dispatcher mailbox in the Quint trace: {kind}"),
     };
     if let Some(kind) = kind {
-      settings.set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, kind);
+      settings.set_dispatcher_mailbox_kind(dispatcher, kind);
     }
     if let Some(requirement) = self.dispatcher_need.requirement() {
-      settings.set_dispatcher_mailbox_requirement(DEFAULT_DISPATCHER_ID, requirement);
+      settings.set_dispatcher_mailbox_requirement(dispatcher, requirement);
     }
     let bindings = [(&self.actor_need, &self.actor_binding), (&self.dispatcher_need, &self.dispatcher_binding)];
     for (need, binding) in bindings {
@@ -418,10 +425,16 @@ impl SelectionInput {
   }
 
   fn observe(&self) -> Vec<&'static str> {
-    let mut system = system(self.settings(), Dispatchers::default());
+    let (dispatcher, dispatchers) = if self.balancing {
+      let id = "balancing";
+      (id, Dispatchers::new(vec![DispatcherConfig { id: id.into(), kind: DispatcherKind::Balancing }]))
+    } else {
+      (DEFAULT_DISPATCHER_ID, Dispatchers::default())
+    };
+    let mut system = system(self.settings(dispatcher), dispatchers);
     let (mut props, received) = self.actor_need.recorder();
     if self.named_dispatcher {
-      props = props.with_dispatcher(DEFAULT_DISPATCHER_ID);
+      props = props.with_dispatcher(dispatcher);
     }
     if !self.mailbox.is_empty() {
       props = props.with_mailbox(mailbox_id(&self.mailbox));
@@ -446,6 +459,7 @@ struct SelectionTraces {
   fixed: Vec<SelectionStep>,
   without_fallback: SelectionStep,
   without_dispatcher_check: SelectionStep,
+  without_balancing_control: SelectionStep,
 }
 
 fn selection_traces() -> SelectionTraces {
@@ -462,7 +476,7 @@ fn mailbox_selection_matches_quint() {
 #[test]
 fn mailbox_selection_rejects_quint_counterexamples() {
   let traces = selection_traces();
-  for step in [traces.without_fallback, traces.without_dispatcher_check] {
+  for step in [traces.without_fallback, traces.without_dispatcher_check, traces.without_balancing_control] {
     assert_ne!(step.input.observe(), step.observed, "{}", step.input.name);
   }
 }

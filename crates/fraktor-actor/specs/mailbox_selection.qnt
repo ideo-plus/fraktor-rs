@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pekko v2.0.0: Mailboxes.scala:157-212 and reference.conf:703-731.
+// The control-aware traits inherit multiple consumer semantics (Mailbox.scala:538,897,918-923).
 // Each step creates one actor from a fixed configuration and observes either
 // rejection or delivery of first, control, and last. Bounded queues hold two.
 module mailbox_selection {
@@ -7,16 +8,17 @@ module mailbox_selection {
     name: str,
     mailbox: str,
     namedDispatcher: bool,
+    balancing: bool,
     dispatcherKind: str,
     actorNeed: str,
     dispatcherNeed: str,
     actorBinding: str,
     dispatcherBinding: str,
   }
-  type Mode = Fixed | NoFallback | SkipExplicitDispatcherCheck
+  type Mode = Fixed | NoFallback | SkipExplicitDispatcherCheck | RejectBalancingControl
 
   pure def request(name: str): Request = {
-    name: name, mailbox: "", namedDispatcher: false, dispatcherKind: "",
+    name: name, mailbox: "", namedDispatcher: false, balancing: false, dispatcherKind: "",
     actorNeed: "", dispatcherNeed: "", actorBinding: "", dispatcherBinding: "",
   }
 
@@ -25,6 +27,7 @@ module mailbox_selection {
   pure val priority = ["control", "first", "last"]
   pure val boundedPriority = ["control", "first"]
   pure val rejected = ["rejected"]
+  pure val controlRequirements = Set("control", "unbounded-control", "bounded-control")
 
   pure val cases = [
     (request("default"), fifo),
@@ -44,19 +47,30 @@ module mailbox_selection {
     ({ ...request("dispatcher-mismatch"), mailbox: "unbounded-deque", actorNeed: "deque",
        dispatcherNeed: "bounded" }, rejected),
     ({ ...request("conflicting-requirements"), actorNeed: "deque", dispatcherNeed: "control" }, rejected),
+    ({ ...request("balancing-control"), namedDispatcher: true, balancing: true, dispatcherNeed: "control" }, priority),
+    ({ ...request("balancing-unbounded-control"), namedDispatcher: true, balancing: true,
+       dispatcherNeed: "unbounded-control" }, priority),
+    ({ ...request("balancing-bounded-control"), namedDispatcher: true, balancing: true,
+       dispatcherNeed: "bounded-control" }, boundedPriority),
+    ({ ...request("balancing-incompatible-need"), namedDispatcher: true, balancing: true,
+       dispatcherNeed: "bounded" }, rejected),
   ]
 
   pure def boundQueue(need: str, override: str): str =
     if (override != "") override
     else if (need == "deque") "unbounded-deque"
-    else if (Set("bounded", "control").contains(need)) need
+    else if (need == "unbounded-control") "control"
+    else if (need == "multiple-consumer") "unbounded"
+    else if (Set("bounded", "control", "bounded-control").contains(need)) need
     else "missing"
 
   pure def satisfies(queue: str, need: str): bool =
-    need == ""
+    need == "" or need == "multiple-consumer"
       or (need == "deque" and Set("unbounded-deque", "bounded-deque").contains(queue))
       or (need == "bounded" and Set("bounded", "bounded-deque", "bounded-control").contains(queue))
       or (need == "control" and Set("control", "bounded-control").contains(queue))
+      or (need == "unbounded-control" and queue == "control")
+      or (need == "bounded-control" and queue == "bounded-control")
 
   pure def verified(queue: str, actor: str, dispatcher: str): str =
     if (queue == "missing" or not(satisfies(queue, actor) and satisfies(queue, dispatcher))) "missing"
@@ -64,12 +78,16 @@ module mailbox_selection {
 
   pure def chooseQueue(r: Request, mode: Mode): str = {
     val explicit = if (r.mailbox != "") r.mailbox else if (r.namedDispatcher) r.dispatcherKind else ""
-    val actorQueue = verified(boundQueue(r.actorNeed, r.actorBinding), r.actorNeed, r.dispatcherNeed)
-    if (explicit != "") {
-      val dispatcher = if (mode == SkipExplicitDispatcherCheck) "" else r.dispatcherNeed
-      verified(explicit, r.actorNeed, dispatcher)
+    val dispatcher = if (r.balancing and r.dispatcherNeed == "") "multiple-consumer" else r.dispatcherNeed
+    val canBalance = dispatcher == "multiple-consumer"
+      or (mode != RejectBalancingControl and controlRequirements.contains(dispatcher))
+    val actorQueue = verified(boundQueue(r.actorNeed, r.actorBinding), r.actorNeed, dispatcher)
+    if (r.balancing and not(canBalance)) "missing"
+    else if (explicit != "") {
+      val required = if (mode == SkipExplicitDispatcherCheck) "" else dispatcher
+      verified(explicit, r.actorNeed, required)
     } else if (r.actorNeed != "" and (actorQueue != "missing" or mode == NoFallback)) actorQueue
-    else if (r.dispatcherNeed != "") verified(boundQueue(r.dispatcherNeed, r.dispatcherBinding), r.actorNeed, r.dispatcherNeed)
+    else if (dispatcher != "") verified(boundQueue(dispatcher, r.dispatcherBinding), r.actorNeed, dispatcher)
     else if (r.actorNeed != "") "missing"
     else "unbounded"
   }
@@ -97,6 +115,7 @@ module mailbox_selection {
   action step = create(Fixed)
   action withoutFallback = create(NoFallback)
   action withoutDispatcherCheck = create(SkipExplicitDispatcherCheck)
+  action withoutBalancingControl = create(RejectBalancingControl)
 
   val invariant = if (cursor == 0) true else observed == cases.nth(cursor - 1)._2
   val complete = cursor == cases.length()

@@ -38,11 +38,13 @@ def render() -> str:
         fixed = trace("step", output, succeeds=True)
         without_fallback = trace("withoutFallback", output, succeeds=False)[-1]
         without_dispatcher_check = trace("withoutDispatcherCheck", output, succeeds=False)[-1]
+        without_balancing_control = trace("withoutBalancingControl", output, succeeds=False)[-1]
     rows = [json.dumps(state, sort_keys=True) for state in fixed]
     return "\n".join([
         "{", '  "fixed": [', "    " + ",\n    ".join(rows), "  ],",
         '  "withoutFallback": ' + json.dumps(without_fallback, sort_keys=True) + ",",
-        '  "withoutDispatcherCheck": ' + json.dumps(without_dispatcher_check, sort_keys=True),
+        '  "withoutDispatcherCheck": ' + json.dumps(without_dispatcher_check, sort_keys=True) + ",",
+        '  "withoutBalancingControl": ' + json.dumps(without_balancing_control, sort_keys=True),
         "}", "",
     ])
 
