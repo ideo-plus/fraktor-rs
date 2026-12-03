@@ -20,7 +20,7 @@
 // 3671 sets a new MDC on every message, so it cannot tell whether the MDC is
 // cleared; these cases pin the lifetime around it (#700).
 
-use fraktor_actor::kernel::actor::Logging::{LogEvent, LogLevel, LogPublisher, Mdc, Warning};
+use fraktor_actor::kernel::actor::Logging::{LogEvent, LogLevel, LogPublisher, Mdc, MdcValue, Warning};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::event::EventClass;
@@ -64,7 +64,7 @@ impl DiagnosticActorLogging for Recorder {
 
   fn mdc(&mut self, _current_message: &Message) -> Mdc {
     self.delivery += 1;
-    Mdc::from([(String::from("delivery"), self.delivery.to_string())])
+    Mdc::from([(String::from("delivery"), MdcValue::from(self.delivery))])
   }
 }
 
@@ -73,11 +73,11 @@ fn observe_warnings(spec: &mut FraktorSpec) {
   assert!(stream.subscribe(Some(spec.test_actor()), EventClass::of::<Warning>()).unwrap());
 }
 
-fn expect_warning(spec: &mut FraktorSpec, text: &str, delivery: Option<&str>) -> Warning {
+fn expect_warning(spec: &mut FraktorSpec, text: &str, delivery: Option<u32>) -> Warning {
   let warning = spec.expect_msg_type::<Warning>();
-  let mdc: Vec<(&str, &str)> = warning.mdc().iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-  let expected: Vec<(&str, &str)> = delivery.map(|delivery| ("delivery", delivery)).into_iter().collect();
-  assert_eq!((warning.message(), mdc), (text, expected));
+  let expected: Mdc =
+    delivery.map(|delivery| (String::from("delivery"), MdcValue::from(delivery))).into_iter().collect();
+  assert_eq!((warning.message(), warning.mdc()), (text, &expected));
   warning
 }
 
@@ -93,7 +93,7 @@ fn the_log_source_is_the_actor_path() {
   let mut spec = FraktorSpec::new("DiagnosticSource");
   let actor = start(&mut spec);
   actor.tell("hello", spec.system().dead_letters());
-  let warning = expect_warning(&mut spec, "hello", Some("1"));
+  let warning = expect_warning(&mut spec, "hello", Some(1));
   assert_eq!(warning.log_source(), actor.path().to_string());
   spec.terminate();
 }
@@ -106,7 +106,7 @@ fn a_pushed_behaviour_runs_inside_the_mdc_of_its_message() {
   actor.tell("push", sender.clone());
   actor.tell("frame", sender.clone());
   actor.tell("after", sender);
-  expect_warning(&mut spec, "after", Some("3"));
+  expect_warning(&mut spec, "after", Some(3));
   spec.terminate();
 }
 
@@ -115,7 +115,7 @@ fn a_log_outside_a_delivery_carries_an_empty_mdc() {
   let mut spec = FraktorSpec::new("DiagnosticPostStop");
   let actor = start(&mut spec);
   actor.tell("hello", spec.system().dead_letters());
-  expect_warning(&mut spec, "hello", Some("1"));
+  expect_warning(&mut spec, "hello", Some(1));
   spec.system_mut().stop(&actor);
   expect_warning(&mut spec, "post_stop", None);
   spec.terminate();

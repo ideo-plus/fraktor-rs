@@ -26,9 +26,9 @@
 // "Ticket 3671 must log message with given MDC values" builds `ActorWithMdc`
 // with `Props::diagnostic`, the port's `DiagnosticActorLogging` mixin: the
 // actor names its `mdc(currentMessage)`, and the library installs it on the
-// actor's adapter before each message and clears it afterwards. `Mdc` maps a
-// string to a string, so `requestId` 1 and `currentMsgLength` 22 are "1" and
-// "22" (#701).
+// actor's adapter before each message and clears it afterwards. `requestId` and
+// `currentMsgLength` are the integers 1 to 4 and 22, as in the original, and an
+// `MdcValue` keeps them apart from their text.
 // The other eight are not ported here. Their claim is the standard output of
 // `StdOutLogger` (two cases, plus the two `StdOutLogger` cases), the level
 // `OFF` that `LogLevel` cannot express, `Helpers.currentTimeMillisToUTCString`
@@ -52,7 +52,7 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::kernel::actor::Logging::{
   Debug, Error, EventSink, Info, InitializeLogger, LogClass, LogEvent, LogLevel, LogPublisher, LoggerInitialized, Mdc,
-  Warning,
+  MdcValue, Warning,
 };
 use fraktor_actor::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
@@ -179,22 +179,20 @@ impl DiagnosticActorLogging for ActorWithMdc {
   fn mdc(&mut self, current_message: &Message) -> Mdc {
     self.req_id += 1;
     let mut mdc = Mdc::new();
-    mdc.insert(String::from("requestId"), self.req_id.to_string());
+    mdc.insert(String::from("requestId"), MdcValue::from(self.req_id));
     let cmim = "Current Message in MDC";
     if current_message.downcast_ref::<&'static str>() == Some(&cmim) {
-      mdc.insert(String::from("currentMsg"), String::from(cmim));
-      mdc.insert(String::from("currentMsgLength"), cmim.len().to_string());
+      mdc.insert(String::from("currentMsg"), MdcValue::from(cmim));
+      mdc.insert(String::from("currentMsgLength"), MdcValue::from(i32::try_from(cmim.len()).unwrap()));
     }
     mdc
   }
 }
 
-fn expect_warning_with_mdc(probe: &mut TestProbe, text: &str, expected: &[(&str, &str)]) {
+fn expect_warning_with_mdc(probe: &mut TestProbe, text: &str, expected: &[(&str, MdcValue)]) {
   let warning = probe.expect_msg_type::<Warning>();
-  let mdc: Vec<(&str, &str)> = warning.mdc().iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-  let mut expected = expected.to_vec();
-  expected.sort_unstable();
-  assert_eq!((warning.message(), mdc), (text, expected));
+  let expected: Mdc = expected.iter().map(|(key, value)| (String::from(*key), value.clone())).collect();
+  assert_eq!((warning.message(), warning.mdc()), (text, &expected));
 }
 
 #[test]
@@ -208,20 +206,24 @@ fn ticket_3671_must_log_message_with_given_mdc_values() {
 
   let sender = spec.system().dead_letters();
   actor.tell("Processing new Request", sender.clone());
-  expect_warning_with_mdc(&mut probe, "Processing new Request", &[("requestId", "1")]);
+  expect_warning_with_mdc(&mut probe, "Processing new Request", &[("requestId", MdcValue::from(1_i32))]);
 
   actor.tell("Processing another Request", sender.clone());
-  expect_warning_with_mdc(&mut probe, "Processing another Request", &[("requestId", "2")]);
+  expect_warning_with_mdc(&mut probe, "Processing another Request", &[("requestId", MdcValue::from(2_i32))]);
 
   actor.tell("Current Message in MDC", sender.clone());
   expect_warning_with_mdc(
     &mut probe,
     "Current Message in MDC",
-    &[("requestId", "3"), ("currentMsg", "Current Message in MDC"), ("currentMsgLength", "22")],
+    &[
+      ("requestId", MdcValue::from(3_i32)),
+      ("currentMsg", MdcValue::from("Current Message in MDC")),
+      ("currentMsgLength", MdcValue::from(22_i32)),
+    ],
   );
 
   actor.tell("Current Message removed from MDC", sender);
-  expect_warning_with_mdc(&mut probe, "Current Message removed from MDC", &[("requestId", "4")]);
+  expect_warning_with_mdc(&mut probe, "Current Message removed from MDC", &[("requestId", MdcValue::from(4_i32))]);
   spec.terminate();
 }
 
