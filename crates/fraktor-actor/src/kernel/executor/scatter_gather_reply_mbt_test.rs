@@ -15,7 +15,6 @@ use crate::kernel::actor::{
 };
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
-use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{ScatterGatherTimeoutKey, SharedTables};
 use crate::kernel::message::Message;
 use crate::kernel::routing::{
@@ -33,9 +32,10 @@ impl Clock for ManualClock {
   }
 }
 
-enum WatchCommand {
+enum ReplyCommand {
   Watch(ActorRef),
   Unwatch(ActorRef),
+  Stop(ActorRef),
 }
 
 struct ReplyAt {
@@ -55,11 +55,12 @@ impl Actor for ProbeRoutee {
       context.sender().tell("reply", context.self_ref());
     } else if let Some(notice) = message.downcast_ref::<Terminated>() {
       self.notices.lock().push(notice.clone());
-    } else if let Some(command) = message.downcast_ref::<WatchCommand>() {
+    } else if let Some(command) = message.downcast_ref::<ReplyCommand>() {
       match command {
-        | WatchCommand::Watch(target) => context.watch(target),
-        | WatchCommand::Unwatch(target) => context.unwatch(target),
-      };
+        | ReplyCommand::Watch(target) => drop(context.watch(target)),
+        | ReplyCommand::Unwatch(target) => drop(context.unwatch(target)),
+        | ReplyCommand::Stop(target) => context.stop(target),
+      }
     } else {
       *self.asked.lock() = Some((context.self_ref(), context.sender()));
     }
@@ -86,6 +87,7 @@ struct ReplyState {
   replies: usize,
   watching: bool,
   notices: usize,
+  system_terminated: bool,
 }
 
 enum InitialRoutees {
@@ -222,12 +224,12 @@ impl Fixture {
         let (routee, replier) = self.ask()?;
         routee.tell(ReplyAt { clock: self.clock.clone(), now }, replier.clone());
       },
-      | "Watch" | "Unwatch" => {
+      | action @ ("Watch" | "Unwatch" | "StopFromContext") => {
         let (routee, replier) = self.ask()?;
-        let command = if step.action_taken == "Watch" {
-          WatchCommand::Watch(replier.clone())
-        } else {
-          WatchCommand::Unwatch(replier.clone())
+        let command = match action {
+          | "Watch" => ReplyCommand::Watch(replier.clone()),
+          | "Unwatch" => ReplyCommand::Unwatch(replier.clone()),
+          | _ => ReplyCommand::Stop(replier.clone()),
         };
         // The routee may outlive the gathering system, so its own system
         // supplies the sender once the gathering one has terminated.
@@ -240,9 +242,9 @@ impl Fixture {
       | "Terminate" => {
         drop(self.system.terminate());
       },
-      | "StopReply" => {
-        let (_, replier) = self.ask()?;
-        drop(replier.send_system_message(SystemMessage::Terminate));
+      | "StopFromSystem" => {
+        let replier = self.ask()?.1.clone();
+        self.system.stop(&replier);
       },
       | other => return Err(IllegalStateException::new(format!("unexpected scatter-gather action {other}")).into()),
     }
@@ -357,6 +359,7 @@ impl State<ReplyDriver> for ReplyState {
         .as_ref()
         .is_some_and(|(routee, replier)| fixture.watcher_shared.is_watching(routee, replier)),
       notices: notices.len(),
+      system_terminated: fixture.system.is_terminated(),
     })
   }
 }
@@ -417,7 +420,8 @@ fn termination_ends_reply_address_mbt() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn stopping_the_reply_address_fails_the_ask_mbt() {
-  replay("stopReplyNotifiesWatcherTest");
+  replay("stopFromSystemTest");
+  replay("stopFromContextTest");
   replay("stopReplyWithoutWatcherTest");
   replay("stopReplyAfterTimeoutTest");
 }

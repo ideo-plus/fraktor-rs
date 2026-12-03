@@ -366,12 +366,12 @@ impl WeakActorSystem {
   ///
   /// Mirrors `ActorSystem.stop` reached through a non-owning handle, which is
   /// how a probe or a test that only holds a `Weak` back-edge stops an actor.
-  /// The stop takes effect once the dispatcher has run the target. As in
+  /// An actor with a mailbox stops in its own run. As in
   /// `ActorSystem.scala:970-979`, a top-level child (`/user/*` or `/system/*`)
   /// is stopped by its guardian through `StopChild`. The system guardian
   /// leaves `StopChild` unhandled while it waits for termination hooks. Every
-  /// other target gets `Terminate` directly, and a `/system/<name>` function
-  /// reference closes at once.
+  /// other target gets `Terminate` directly. A temporary ask or scatter-gather
+  /// reply address and a `/system/<name>` function reference stop immediately.
   pub fn stop(&self, target: &ActorRef) {
     Executor::lend(&self.upgrade(), |executor| executor.stop_from_system(target));
   }
