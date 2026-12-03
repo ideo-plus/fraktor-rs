@@ -75,27 +75,6 @@ jobs:
         run: npm run check:aislop
       - name: cargo test
         run: cargo test --workspace
-      # Measurement for #813, not to be merged: the same tests with
-      # fraktor-actor built at a higher opt-level, with the build and the run
-      # timed apart.
-      - name: "measure #813: cargo test, fraktor-actor at opt-level 1"
-        run: |
-          opt=(--config 'profile.dev.package.fraktor-actor.opt-level=1' --config 'profile.test.package.fraktor-actor.opt-level=1')
-          start=$(date +%s)
-          cargo test --workspace --no-run "${opt[@]}"
-          built=$(date +%s)
-          cargo test --workspace "${opt[@]}"
-          ended=$(date +%s)
-          echo "[measure813] opt-level 1: build $((built - start)) s, tests $((ended - built)) s"
-      - name: "measure #813: case 11, fraktor-actor at opt-level 2"
-        run: |
-          opt=(--config 'profile.dev.package.fraktor-actor.opt-level=2' --config 'profile.test.package.fraktor-actor.opt-level=2')
-          start=$(date +%s)
-          cargo test -p fraktor-actor --test actor_system_spec --no-run "${opt[@]}"
-          built=$(date +%s)
-          cargo test -p fraktor-actor --test actor_system_spec "${opt[@]}" -- reliably_creates_waves_of_actors
-          ended=$(date +%s)
-          echo "[measure813] opt-level 2 (actor_system_spec only): build $((built - start)) s, tests $((ended - built)) s"
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo fmt
@@ -255,6 +234,40 @@ jobs:
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
           cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+
+  # Measurement for #813, not to be merged: the workspace tests with
+  # fraktor-actor built at a higher opt-level for the test profile only, each
+  # level on two hosted runners, in a job of its own so that the check job's
+  # result does not decide whether it runs. Level 0 is the control.
+  measure-813:
+    name: "measure #813 (opt-level ${{ matrix.opt }}, run ${{ matrix.run }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        opt: [0, 1, 2]
+        run: [1, 2]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: measure-813-opt-${{ matrix.opt }}
+      - name: Pekko source
+        run: bash tools/pekko-source/prepare_pekko_source.sh
+      - name: build and run the workspace tests
+        env:
+          OPT: ${{ matrix.opt }}
+        run: |
+          opt=(--config "profile.test.package.fraktor-actor.opt-level=$OPT")
+          start=$(date +%s)
+          cargo test --workspace --no-run "${opt[@]}"
+          built=$(date +%s)
+          status=0
+          cargo test --workspace "${opt[@]}" || status=$?
+          ended=$(date +%s)
+          echo "[measure813] opt-level $OPT: build $((built - start)) s, tests $((ended - built)) s, status $status"
+          exit "$status"
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
