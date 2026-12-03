@@ -18,7 +18,7 @@ use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::executor::{ScatterGatherTimeoutKey, SharedTables};
 use crate::kernel::message::Message;
 use crate::kernel::routing::{
-  AskTimeoutException, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
+  AddRoutee, AskTimeoutException, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
 };
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::tests::pick_i64;
@@ -72,6 +72,7 @@ enum Outcome {
   Replied,
   TimedOut,
   NoRoutees,
+  Closed,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -90,16 +91,29 @@ enum InitialRoutees {
   Pool,
   Several,
   NoRoutee,
+  /// A pool whose only routee lives in another system, so the routee watches
+  /// the reply address across the gathering system's termination (#705).
+  Remote,
 }
 
 struct Fixture {
   system: ActorSystem,
   shared: Arc<SharedTables>,
+  routee_system: Option<ActorSystem>,
+  watcher_shared: Arc<SharedTables>,
   clock: Arc<ManualClock>,
   ask: Option<(ActorRef, ActorRef)>,
   initial_key: Option<ScatterGatherTimeoutKey>,
   replies: Arc<Mutex<Vec<Message>>>,
   notices: Arc<Mutex<Vec<Terminated>>>,
+}
+
+fn shared_of(system: &ActorSystem) -> Result<Arc<SharedTables>> {
+  system
+    .dead_letters()
+    .dead_letters_owner()
+    .and_then(Weak::upgrade)
+    .ok_or_else(|| IllegalStateException::new("scatter-gather system is missing".into()).into())
 }
 
 impl Fixture {
@@ -126,7 +140,21 @@ impl Fixture {
       Props::new(move || ProbeRoutee { asked: asked.clone(), notices: notices.clone() })
     };
     let within = Duration::from_secs(5);
+    let mut routee_system = None;
     match initial_routees {
+      | InitialRoutees::Remote => {
+        let mut other = ActorSystem::new("ScatterGatherMBTRoutee", Arc::new(ChannelBoundary::new()));
+        let routee = other.actor_of(props);
+        let pool = system.actor_of(Props::empty().with_router(RouterConfig {
+          pool: PoolKind::ScatterGatherFirstCompleted { within },
+          nr_of_instances: 0,
+          router_dispatcher: None,
+        }));
+        pool.tell(AddRoutee::new(Routee::ActorRef(routee)), sender.clone());
+        system.run_until_idle();
+        pool.tell("question", sender);
+        routee_system = Some(other);
+      },
       | InitialRoutees::Pool => {
         let pool = system.actor_of(props.with_router(RouterConfig {
           pool: PoolKind::ScatterGatherFirstCompleted { within },
@@ -146,12 +174,20 @@ impl Fixture {
       },
     }
     system.run_until_idle();
+    if let Some(other) = routee_system.as_mut() {
+      other.run_until_idle();
+    }
     let ask = asked.lock().take();
     let initial_key = timer(&shared)?.map(|(_, key)| key);
-    if matches!(initial_routees, InitialRoutees::Pool) && (ask.is_none() || initial_key.is_none()) {
+    let asks_a_routee = matches!(initial_routees, InitialRoutees::Pool | InitialRoutees::Remote);
+    if asks_a_routee && (ask.is_none() || initial_key.is_none()) {
       return Err(IllegalStateException::new("gather did not start a routee ask and timer".into()).into());
     }
-    Ok(Self { system, shared, clock, ask, initial_key, replies, notices })
+    let watcher_shared = match routee_system.as_ref() {
+      | Some(other) => shared_of(other)?,
+      | None => shared.clone(),
+    };
+    Ok(Self { system, shared, routee_system, watcher_shared, clock, ask, initial_key, replies, notices })
   }
 
   fn ask(&self) -> Result<&(ActorRef, ActorRef)> {
@@ -186,9 +222,17 @@ impl Fixture {
         };
         routee.tell(command, self.system.dead_letters());
       },
+      | "Terminate" => {
+        drop(self.system.terminate());
+      },
       | other => return Err(IllegalStateException::new(format!("unexpected scatter-gather action {other}")).into()),
     }
-    self.system.run_until_idle();
+    if !self.system.is_terminated() {
+      self.system.run_until_idle();
+    }
+    if let Some(other) = self.routee_system.as_mut() {
+      other.run_until_idle();
+    }
     Ok(())
   }
 }
@@ -224,6 +268,7 @@ impl Driver for ReplyDriver {
       | "Start" => InitialRoutees::Pool,
       | "StartSeveral" => InitialRoutees::Several,
       | "StartNoRoutee" => InitialRoutees::NoRoutee,
+      | "StartRemoteRoutee" => InitialRoutees::Remote,
       | _ => {
         return self.0.as_mut().ok_or_else(|| IllegalStateException::new("trace has not started".into()))?.step(step)
       },
@@ -247,6 +292,7 @@ impl State<ReplyDriver> for ReplyState {
     };
     let replies = fixture.replies.lock();
     let outcome = match replies.as_slice() {
+      | [] if fixture.system.is_terminated() => Outcome::Closed,
       | [] => Outcome::Pending,
       | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
       | [message]
@@ -281,7 +327,10 @@ impl State<ReplyDriver> for ReplyState {
       timer_key,
       outcome,
       replies: replies.len(),
-      watching: fixture.ask.as_ref().is_some_and(|(routee, replier)| fixture.shared.is_watching(routee, replier)),
+      watching: fixture
+        .ask
+        .as_ref()
+        .is_some_and(|(routee, replier)| fixture.watcher_shared.is_watching(routee, replier)),
       notices: notices.len(),
     })
   }
@@ -330,4 +379,12 @@ fn reply_death_watch_mbt() {
   replay("watchTimeoutTest");
   replay("unwatchBeforeTimeoutTest");
   replay("unwatchBeforeReplyTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn termination_ends_reply_address_mbt() {
+  replay("terminateNotifiesWatcherTest");
+  replay("terminateWithoutWatcherTest");
+  replay("terminateAfterReplyTest");
 }
