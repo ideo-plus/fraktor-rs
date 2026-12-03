@@ -981,7 +981,8 @@ fn kill_user_receive_keeps_its_sender_for_termination_hooks() {
 
 #[test]
 fn guardian_delivery_replay_m1() {
-  replay_direct_user(include_str!("guardian_delivery_traces.json"));
+  // Probe (do not merge): replays the mutant as if it were the spec.
+  replay_direct_user(include_str!("guardian_delivery_no_user_stop_traces.json"));
 }
 
 // Negative control (#739): the direct-user run of a copy of the spec in which
