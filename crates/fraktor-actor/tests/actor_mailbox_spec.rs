@@ -6,6 +6,7 @@
 //   https://www.apache.org/licenses/LICENSE-2.0
 //
 // This file is part of the Apache Pekko project, which was derived from Akka.
+//
 // Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
 //
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
@@ -28,6 +29,7 @@ use fraktor_actor::{
       dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics},
       Actor, ActorContext, ActorCreationError, PoolKind, Props, RouterConfig,
     },
+    actor_ref::ActorRef,
     actor_system::ActorSystem,
     dispatch::{
       BoundedQueue, ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory,
@@ -45,6 +47,9 @@ const UNBOUNDED_DEQUE: &str = "pekko.actor.mailbox.unbounded-deque-based";
 const BOUNDED_DEQUE: &str = "pekko.actor.mailbox.bounded-deque-based";
 const BOUNDED_CONTROL: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
 const UNBOUNDED_CONTROL: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
+const SELECTION_TRACES: &str = include_str!("fixtures/mailbox_selection.json");
+
+type Received = Arc<Mutex<Vec<&'static str>>>;
 
 struct Control;
 impl ControlMessage for Control {}
@@ -80,8 +85,19 @@ impl QueueNeed for Deque {
   const REQUIREMENT: Option<MailboxRequirement> = Some(MailboxRequirement::Deque);
 }
 
+struct ControlAware;
+impl QueueNeed for ControlAware {
+  const REQUIREMENT: Option<MailboxRequirement> = Some(MailboxRequirement::ControlAware);
+}
+
+struct MissingBinding;
+impl QueueNeed for MissingBinding {
+  const REQUIREMENT: Option<MailboxRequirement> =
+    Some(MailboxRequirement::Semantics(MailboxSemantics::Custom(Cow::Borrowed("no-binding"))));
+}
+
 struct Recorder<N> {
-  received: Arc<Mutex<Vec<&'static str>>>,
+  received: Received,
   flushing: bool,
   need: PhantomData<fn() -> N>,
 }
@@ -126,7 +142,7 @@ fn system(settings: DispatchSettings, dispatchers: Dispatchers) -> ActorSystem {
   system
 }
 
-fn recorder<N: QueueNeed + 'static>() -> (Props, Arc<Mutex<Vec<&'static str>>>) {
+fn recorder<N: QueueNeed + 'static>() -> (Props, Received) {
   let received = Arc::new(Mutex::new(Vec::new()));
   let sink = Arc::clone(&received);
   let props = Props::new(move || Recorder::<N> { received: Arc::clone(&sink), flushing: false, need: PhantomData });
@@ -140,11 +156,15 @@ fn assert_delivery<N: QueueNeed + 'static>(
 ) {
   let (props, received) = recorder::<N>();
   let actor = system.try_actor_of(configure(props), None).expect("mailbox satisfies its requirements");
+  assert_eq!(deliver(system, &actor, &received), expected);
+}
+
+fn deliver(system: &mut ActorSystem, actor: &ActorRef, received: &Mutex<Vec<&'static str>>) -> Vec<&'static str> {
   actor.tell("first", actor.clone());
   actor.tell(Control, actor.clone());
   actor.tell("last", actor.clone());
   system.run_until_idle();
-  assert_eq!(*received.lock().unwrap(), expected);
+  std::mem::take(&mut *received.lock().unwrap())
 }
 
 #[test]
@@ -305,10 +325,144 @@ fn pool_rejects_an_incompatible_head_mailbox() {
     .set_dispatcher_mailbox_requirement("head", MailboxSemantics::Bounded.into())
     .set_dispatcher_mailbox_kind("head", MailboxKind::Unbounded);
   let mut system = system(settings, Dispatchers::default());
-  let props = recorder::<UnboundedControl>().0.with_router(RouterConfig {
+  let props = recorder::<ControlAware>().0.with_router(RouterConfig {
     pool: PoolKind::RoundRobin,
     nr_of_instances: 1,
     router_dispatcher: Some("head".into()),
   });
-  assert!(matches!(system.actor_of_named(props, "pool"), Err(ActorCreationError::Configuration(_))));
+  assert!(matches!(system.actor_of_named(props.clone(), "pool"), Err(ActorCreationError::Configuration(_))));
+  assert!(system.actor_of_named(props.with_mailbox(BOUNDED_CONTROL), "pool").is_ok());
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectionInput {
+  name: String,
+  mailbox: String,
+  named_dispatcher: bool,
+  dispatcher_kind: String,
+  actor_need: Need,
+  dispatcher_need: Need,
+  actor_binding: String,
+  dispatcher_binding: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Need {
+  #[serde(rename = "")]
+  None,
+  Bounded,
+  Deque,
+  Control,
+  Unknown,
+}
+
+impl Need {
+  fn requirement(&self) -> Option<MailboxRequirement> {
+    match self {
+      | Self::None => AnyQueue::REQUIREMENT,
+      | Self::Bounded => Bounded::REQUIREMENT,
+      | Self::Deque => Deque::REQUIREMENT,
+      | Self::Control => ControlAware::REQUIREMENT,
+      | Self::Unknown => MissingBinding::REQUIREMENT,
+    }
+  }
+
+  fn recorder(&self) -> (Props, Received) {
+    match self {
+      | Self::None => recorder::<AnyQueue>(),
+      | Self::Bounded => recorder::<Bounded>(),
+      | Self::Deque => recorder::<Deque>(),
+      | Self::Control => recorder::<ControlAware>(),
+      | Self::Unknown => recorder::<MissingBinding>(),
+    }
+  }
+}
+
+fn mailbox_id(kind: &str) -> &str {
+  match kind {
+    | "unbounded" | "missing" => kind,
+    | "bounded" => BOUNDED,
+    | "unbounded-deque" => UNBOUNDED_DEQUE,
+    | "bounded-deque" => BOUNDED_DEQUE,
+    | "control" => UNBOUNDED_CONTROL,
+    | "bounded-control" => BOUNDED_CONTROL,
+    | _ => panic!("unknown mailbox in the Quint trace: {kind}"),
+  }
+}
+
+impl SelectionInput {
+  fn settings(&self) -> DispatchSettings {
+    let mut settings = fixture();
+    let kind = match self.dispatcher_kind.as_str() {
+      | "" => None,
+      | "unbounded" => Some(MailboxKind::Unbounded),
+      | "bounded" => Some(MailboxKind::Bounded),
+      | "bounded-control" => Some(MailboxKind::BoundedControlAware),
+      | kind => panic!("unknown dispatcher mailbox in the Quint trace: {kind}"),
+    };
+    if let Some(kind) = kind {
+      settings.set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, kind);
+    }
+    if let Some(requirement) = self.dispatcher_need.requirement() {
+      settings.set_dispatcher_mailbox_requirement(DEFAULT_DISPATCHER_ID, requirement);
+    }
+    let bindings = [(&self.actor_need, &self.actor_binding), (&self.dispatcher_need, &self.dispatcher_binding)];
+    for (need, binding) in bindings {
+      if !binding.is_empty() {
+        settings.bind_mailbox_requirement(need.requirement().expect("binding for a requirement"), mailbox_id(binding));
+      }
+    }
+    settings
+  }
+
+  fn observe(&self) -> Vec<&'static str> {
+    let mut system = system(self.settings(), Dispatchers::default());
+    let (mut props, received) = self.actor_need.recorder();
+    if self.named_dispatcher {
+      props = props.with_dispatcher(DEFAULT_DISPATCHER_ID);
+    }
+    if !self.mailbox.is_empty() {
+      props = props.with_mailbox(mailbox_id(&self.mailbox));
+    }
+    match system.actor_of_named(props, "candidate") {
+      | Ok(actor) => deliver(&mut system, &actor, &received),
+      | Err(ActorCreationError::Configuration(_)) => vec!["rejected"],
+      | Err(error) => panic!("{}: {error}", self.name),
+    }
+  }
+}
+
+#[derive(serde::Deserialize)]
+struct SelectionStep {
+  input: SelectionInput,
+  observed: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectionTraces {
+  fixed: Vec<SelectionStep>,
+  without_fallback: SelectionStep,
+  without_dispatcher_check: SelectionStep,
+}
+
+fn selection_traces() -> SelectionTraces {
+  itf::from_str(SELECTION_TRACES).expect("decode the mailbox selection traces")
+}
+
+#[test]
+fn mailbox_selection_matches_quint() {
+  for step in selection_traces().fixed {
+    assert_eq!(step.input.observe(), step.observed, "{}", step.input.name);
+  }
+}
+
+#[test]
+fn mailbox_selection_rejects_quint_counterexamples() {
+  let traces = selection_traces();
+  for step in [traces.without_fallback, traces.without_dispatcher_check] {
+    assert_ne!(step.input.observe(), step.observed, "{}", step.input.name);
+  }
 }

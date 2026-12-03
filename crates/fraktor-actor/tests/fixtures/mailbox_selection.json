@@ -1,0 +1,18 @@
+{
+  "fixed": [
+    {"input": {"actorBinding": "", "actorNeed": "", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "", "mailbox": "", "name": "default", "namedDispatcher": false}, "observed": ["first", "control", "last"]},
+    {"input": {"actorBinding": "", "actorNeed": "", "dispatcherBinding": "", "dispatcherKind": "bounded", "dispatcherNeed": "", "mailbox": "control", "name": "explicit-mailbox", "namedDispatcher": true}, "observed": ["control", "first", "last"]},
+    {"input": {"actorBinding": "", "actorNeed": "bounded", "dispatcherBinding": "", "dispatcherKind": "bounded-control", "dispatcherNeed": "", "mailbox": "", "name": "explicit-dispatcher", "namedDispatcher": true}, "observed": ["control", "first"]},
+    {"input": {"actorBinding": "", "actorNeed": "control", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "", "mailbox": "", "name": "actor-binding", "namedDispatcher": false}, "observed": ["control", "first", "last"]},
+    {"input": {"actorBinding": "bounded-control", "actorNeed": "bounded", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "control", "mailbox": "", "name": "both-needs", "namedDispatcher": false}, "observed": ["control", "first"]},
+    {"input": {"actorBinding": "", "actorNeed": "deque", "dispatcherBinding": "bounded-deque", "dispatcherKind": "", "dispatcherNeed": "bounded", "mailbox": "", "name": "fallback-incompatible", "namedDispatcher": false}, "observed": ["first", "control"]},
+    {"input": {"actorBinding": "missing", "actorNeed": "control", "dispatcherBinding": "bounded-control", "dispatcherKind": "", "dispatcherNeed": "bounded", "mailbox": "", "name": "fallback-undefined", "namedDispatcher": false}, "observed": ["control", "first"]},
+    {"input": {"actorBinding": "", "actorNeed": "", "dispatcherBinding": "", "dispatcherKind": "unbounded", "dispatcherNeed": "bounded", "mailbox": "", "name": "default-dispatcher-requirement", "namedDispatcher": false}, "observed": ["first", "control"]},
+    {"input": {"actorBinding": "", "actorNeed": "unknown", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "", "mailbox": "", "name": "missing-binding", "namedDispatcher": false}, "observed": ["rejected"]},
+    {"input": {"actorBinding": "", "actorNeed": "deque", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "", "mailbox": "unbounded", "name": "actor-mismatch", "namedDispatcher": false}, "observed": ["rejected"]},
+    {"input": {"actorBinding": "", "actorNeed": "deque", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "bounded", "mailbox": "unbounded-deque", "name": "dispatcher-mismatch", "namedDispatcher": false}, "observed": ["rejected"]},
+    {"input": {"actorBinding": "", "actorNeed": "deque", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "control", "mailbox": "", "name": "conflicting-requirements", "namedDispatcher": false}, "observed": ["rejected"]}
+  ],
+  "withoutFallback": {"input": {"actorBinding": "", "actorNeed": "deque", "dispatcherBinding": "bounded-deque", "dispatcherKind": "", "dispatcherNeed": "bounded", "mailbox": "", "name": "fallback-incompatible", "namedDispatcher": false}, "observed": ["rejected"]},
+  "withoutDispatcherCheck": {"input": {"actorBinding": "", "actorNeed": "deque", "dispatcherBinding": "", "dispatcherKind": "", "dispatcherNeed": "bounded", "mailbox": "unbounded-deque", "name": "dispatcher-mismatch", "namedDispatcher": false}, "observed": ["first", "control", "last"]}
+}

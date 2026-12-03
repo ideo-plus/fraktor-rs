@@ -19,7 +19,9 @@
 use alloc::string::ToString;
 use core::any::Any;
 
-use crate::kernel::actor::{Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging};
+use crate::kernel::actor::{
+  dispatch_settings::MailboxRequirement, Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging,
+};
 use crate::kernel::message::Message;
 use crate::kernel::supervision::SupervisorStrategy;
 
@@ -49,6 +51,10 @@ impl<A: DiagnosticActorLogging> DiagnosticActorAdapter<A> {
 }
 
 impl<A: DiagnosticActorLogging> Actor for DiagnosticActorAdapter<A> {
+  fn mailbox_requirement() -> Option<MailboxRequirement> {
+    A::mailbox_requirement()
+  }
+
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     self.actor.receive(context, message);
   }
