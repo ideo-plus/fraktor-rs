@@ -2518,13 +2518,35 @@ impl SharedTables {
     None
   }
 
-  /// Cancels a deadline whose routee has replied, dropping its captures outside the lock.
-  pub(crate) fn cancel_scatter_gather_timeout(&self, sequence: u64) {
-    let removed = self.inner.with(|state| {
-      let deadline = *state.scatter_gather_timeout_deadlines.get(&sequence)?;
-      state.remove_scatter_gather_timeout((deadline, sequence))
-    });
-    drop(removed);
+  /// Cancels an unexpired deadline. Fires an overdue timeout and returns false.
+  pub(crate) fn cancel_scatter_gather_timeout(&self, sequence: u64) -> bool {
+    loop {
+      let (clock, generation) = self.inner.with(|state| (state.clock.clone(), state.clock_generation));
+      let Some(now) = self.clock_now(clock.as_deref()) else {
+        return false;
+      };
+      let removed = self.inner.with(|state| {
+        if state.clock_generation != generation {
+          return Err(());
+        }
+        let Some(&deadline) = state.scatter_gather_timeout_deadlines.get(&sequence) else {
+          return Ok(None);
+        };
+        Ok(state.remove_scatter_gather_timeout((deadline, sequence)).map(|expire| (deadline, expire)))
+      });
+      let Ok(removed) = removed else {
+        continue;
+      };
+      let Some((deadline, expire)) = removed else {
+        return false;
+      };
+      if deadline <= now {
+        expire();
+        return false;
+      }
+      drop(expire);
+      return true;
+    }
   }
 
   fn earliest_timer_deadline(&self) -> Option<Duration> {

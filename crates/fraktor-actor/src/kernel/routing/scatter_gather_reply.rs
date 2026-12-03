@@ -145,10 +145,11 @@ impl ScatterGatherReply {
 
   fn finish(&self) -> Option<(Arc<PendingReply>, ReplyWatchers)> {
     let pending = self.pending.upgrade()?;
-    let watchers = pending.take_watchers()?;
-    if let Some(system) = self.system.upgrade() {
-      system.cancel_scatter_gather_timeout(self.timeout_key);
+    let system = self.system.upgrade()?;
+    if !system.cancel_scatter_gather_timeout(self.timeout_key) {
+      return None;
     }
+    let watchers = pending.take_watchers()?;
     Some((pending, watchers))
   }
 }

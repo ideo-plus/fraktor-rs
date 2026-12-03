@@ -37,7 +37,7 @@ impl ScatterGatherRoutees {
   }
 
   pub(crate) fn send(&self, message: Message, sender: ActorRef, dead_letters: &ActorRef) {
-    if self.routees.is_empty() {
+    if self.routees.iter().all(|routee| matches!(routee, Routee::Several(_) | Routee::NoRoutee)) {
       sender.tell(Status::failure(TimeoutException::new("Timeout due to no routees")), dead_letters.clone());
       return;
     }
