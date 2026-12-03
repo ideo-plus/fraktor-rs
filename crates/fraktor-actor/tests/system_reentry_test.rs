@@ -530,3 +530,84 @@ fn the_unsubscriber_debug_events_of_a_stop_from_receive_are_published_once_befor
     ]
   );
 }
+
+/// What a termination callback observed when it stopped another function
+/// reference, ended the system, and drove it, all before returning.
+struct EndFromCallback {
+  log: Log,
+  future: TerminationFuture,
+  wakes: Arc<WakeCount>,
+}
+
+/// Stops `first`, whose termination callback stops `second`, stops `/user`
+/// while an ordinary top-level actor is still running, and calls
+/// `run_until_idle`. The callback runs outside every actor's run, so only
+/// the callback itself stands between the nested run and the end of the
+/// system (#707).
+fn end_the_system_from_a_termination_callback() -> EndFromCallback {
+  let (done, finished) = mpsc::channel();
+  std::thread::spawn(move || {
+    let mut system = ActorSystem::new("ReentryCallbackEnd", Arc::new(ChannelBoundary::new()));
+    let log: Log = Log::default();
+    let worker = system.actor_of(recorder("worker", &log));
+    system.run_until_idle();
+    let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
+    let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+    let future = system.when_terminated();
+    let wakes = Arc::new(WakeCount::default());
+    let waker = Waker::from(wakes.clone());
+    let mut polled = future.clone();
+    assert!(matches!(std::pin::Pin::new(&mut polled).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+    let weak = system.downgrade();
+    let user_guardian = weak.resolve_actor_ref(&worker.path().parent());
+    let callback_log = log.clone();
+    let (first_seen, second_seen) = (first.clone(), second.clone());
+    let (callback_future, callback_wakes) = (future.clone(), wakes.clone());
+    system.downgrade().on_termination(move |stopped: &ActorRef| {
+      if stopped == &first_seen {
+        weak.stop(&second_seen);
+        weak.stop(&user_guardian);
+        weak.run_until_idle();
+        record(
+          &callback_log,
+          format!(
+            "first returns with future completed {} after {} wakes",
+            callback_future.is_completed(),
+            callback_wakes.0.lock().unwrap()
+          ),
+        );
+      } else if stopped == &second_seen {
+        record(&callback_log, format!("second ended with future completed {}", callback_future.is_completed()));
+      }
+    });
+    system.stop(&first);
+    system.run_until_idle();
+    done.send(EndFromCallback { log, future, wakes }).unwrap();
+  });
+  finished.recv_timeout(HANG_LIMIT).expect("a callback that ends the system must return")
+}
+
+// #707: the end of the system must not drop the notice of `second`, which
+// the running callback queued by stopping it. The callback contract runs
+// every registered callback for every stopped reference, once.
+#[test]
+fn ending_the_system_from_a_termination_callback_keeps_the_notices_it_queued() {
+  let observed = end_the_system_from_a_termination_callback();
+  let seconds = entries(&observed.log).into_iter().filter(|entry| entry.starts_with("second ended")).count();
+  assert_eq!(seconds, 1, "the queued notice of second must run once: {:?}", entries(&observed.log));
+}
+
+// #707: Pekko completes `whenTerminated` only after the termination callbacks
+// have run (`ActorSystem.scala:1335-1363`). An end started from a running
+// termination callback must wait until that callback returns: the future is
+// still pending with no wake when it returns, and completes once afterwards.
+#[test]
+fn an_end_started_from_a_termination_callback_completes_after_the_callback_returns() {
+  let observed = end_the_system_from_a_termination_callback();
+  assert_eq!(
+    entries(&observed.log),
+    ["first returns with future completed false after 0 wakes", "second ended with future completed false"]
+  );
+  assert!(observed.future.is_completed());
+  assert_eq!(*observed.wakes.0.lock().unwrap(), 1);
+}
