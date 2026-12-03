@@ -266,12 +266,14 @@ struct FsmTransitionDriver {
   world: World,
   /// How many notices of each listener's inbox and dead letters were read.
   read: [(usize, usize); 2],
+  /// How many `on_transition` calls were read.
+  reported_read: usize,
   observed: FsmTransitionState,
 }
 
 impl Default for FsmTransitionDriver {
   fn default() -> Self {
-    let mut driver = Self { world: World::new(), read: [(0, 0); 2], observed: empty_observation() };
+    let mut driver = Self { world: World::new(), read: [(0, 0); 2], reported_read: 0, observed: empty_observation() };
     driver.observe(Action::Init).expect("a new system observes cleanly");
     driver
   }
@@ -297,6 +299,7 @@ impl FsmTransitionDriver {
       | Action::Init => {
         self.world = World::new();
         self.read = [(0, 0); 2];
+        self.reported_read = 0;
         self.observed = empty_observation();
       },
       | Action::Subscribe(l) => self.world.direct(SubscribeTransitionCallBack(self.world.listener(l)?.clone()), sender),
@@ -337,7 +340,7 @@ impl FsmTransitionDriver {
           dead.insert(*l);
         }
       }
-      if let Some((from, to)) = log.reported.last() {
+      if let Some((from, to)) = log.reported[self.reported_read..].last() {
         self.observed.last_from = i64::from(*from);
         self.observed.last_to = i64::from(*to);
       }
@@ -365,6 +368,7 @@ impl FsmTransitionDriver {
     for (index, read) in self.read.iter_mut().enumerate() {
       *read = (log.inbox[index].len(), log.dead[index].len());
     }
+    self.reported_read = log.reported.len();
     drop(log);
     self.observed.stopped = LISTENERS
       .iter()
