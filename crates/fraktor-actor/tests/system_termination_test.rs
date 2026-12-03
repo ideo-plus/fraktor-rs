@@ -654,6 +654,185 @@ fn issue637_owned_function_ref_stopped_from_a_sibling_callback_ends_once() {
   );
 }
 
+/// Counts the messages it receives.
+struct CountsMessages {
+  received: Arc<AtomicUsize>,
+}
+
+impl Actor for CountsMessages {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+    self.received.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+/// Returns whether `system` still runs a newly spawned actor's message.
+fn still_runs_messages(system: &mut ActorSystem) -> bool {
+  let received = Arc::new(AtomicUsize::new(0));
+  let counter = system.actor_of(Props::new({
+    let received = received.clone();
+    move || CountsMessages { received: received.clone() }
+  }));
+  counter.tell("ping", system.dead_letters());
+  system.run_until_idle();
+  !system.is_terminated() && received.load(Ordering::SeqCst) == 1
+}
+
+// #637: a termination callback that panics does not cut the parent's stop
+// short. `finishTerminate` runs its `try`/`finally` chain to the end before
+// the exception leaves (`dungeon/FaultHandling.scala:247-276`), and Pekko
+// promises that a function reference ends with its parent and that each
+// watcher is told once. So the sibling `second` still ends, the other
+// callback on the failed notice still runs, and the notice of `extra`, which
+// the failing callback queued by stopping it, still runs, all before the
+// first value reaches the caller. The failure is not fatal to the system.
+#[test]
+fn issue637_a_panicking_termination_callback_leaves_every_other_notice_and_the_system_running() {
+  let mut system = owned_ref_stop_system_with_catcher();
+  let owned = Arc::new(Mutex::new(Vec::new()));
+  let parent = system.actor_of(Props::new({
+    let owned = owned.clone();
+    move || OwnsTwoFunctionRefs { owned: owned.clone() }
+  }));
+  system.run_until_idle();
+  let (first, second) = {
+    let owned = owned.lock().expect("the owned slot");
+    (owned[0].clone(), owned[1].clone())
+  };
+  let extra = system.function_ref("extra", |_, _| {});
+
+  let function_notices = Arc::new(AtomicUsize::new(0));
+  let function_watcher = Arc::new(Mutex::new(None));
+  system.actor_of(Props::new({
+    let second = second.clone();
+    let function_notices = function_notices.clone();
+    let function_watcher = function_watcher.clone();
+    move || HoldsFunctionWatcher {
+      second: second.clone(),
+      notices: function_notices.clone(),
+      slot: function_watcher.clone(),
+    }
+  }));
+  system.run_until_idle();
+  let function_watcher = function_watcher.lock().expect("the watcher slot").clone().expect("the watcher reference");
+  system.function_ref_watch(&function_watcher, &second);
+
+  let payload = Arc::new(());
+  let weak = system.downgrade();
+  system.downgrade().on_termination({
+    let (first, extra, payload) = (first.clone(), extra.clone(), payload.clone());
+    move |stopped| {
+      if stopped == &first {
+        weak.stop(&extra);
+        panic::panic_any(payload.clone());
+      }
+    }
+  });
+  let log = Log::default();
+  system.downgrade().on_termination({
+    let log = log.clone();
+    let names =
+      [(first.clone(), "first"), (second.clone(), "second"), (extra.clone(), "extra"), (parent.clone(), "parent")];
+    move |stopped| {
+      if let Some((_, name)) = names.iter().find(|(reference, _)| reference == stopped) {
+        log.push(*name);
+      }
+    }
+  });
+  system.run_until_idle();
+
+  system.stop(&parent);
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| system.run_until_idle()));
+  let returned = outcome.expect_err("the callback's panic must reach the caller");
+  let returned = returned.downcast_ref::<Arc<()>>().expect("the original payload type must be preserved");
+  assert!(Arc::ptr_eq(returned, &payload), "the caller must get the original payload");
+  assert_eq!(log.entries(), ["first", "extra", "second", "parent"]);
+  assert_eq!(function_notices.load(Ordering::SeqCst), 1);
+  assert!(still_runs_messages(&mut system), "a failed termination callback must not end the system");
+}
+
+// #637: the same holds for a top-level function reference that the system
+// stops directly, where no mailbox run surrounds the callback: the callback
+// registered after the failing one still runs before the value comes back.
+#[test]
+fn issue637_a_panicking_callback_on_a_direct_stop_ends_the_reference_once() {
+  let mut system = owned_ref_stop_system_with_catcher();
+  let reference = system.function_ref("direct", |_, _| {});
+  let notices = Arc::new(AtomicUsize::new(0));
+  let watcher = system.function_ref("direct-watcher", {
+    let reference = reference.clone();
+    let notices = notices.clone();
+    move |_, message: Message| {
+      if message.downcast_ref::<Terminated>().is_some_and(|notice| notice.target() == &reference) {
+        notices.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+  system.watch(&watcher, &reference);
+  let calls = Arc::new(AtomicUsize::new(0));
+  system.downgrade().on_termination({
+    let (reference, calls) = (reference.clone(), calls.clone());
+    move |stopped| {
+      if stopped == &reference {
+        calls.fetch_add(1, Ordering::SeqCst);
+        panic!("direct stop callback");
+      }
+    }
+  });
+  let after = Arc::new(AtomicUsize::new(0));
+  system.downgrade().on_termination({
+    let (reference, after) = (reference.clone(), after.clone());
+    move |stopped| {
+      if stopped == &reference {
+        after.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| system.stop(&reference)));
+  let returned = outcome.expect_err("the callback's panic must reach the caller of stop");
+  assert_eq!(returned.downcast_ref::<&str>(), Some(&"direct stop callback"));
+  system.run_until_idle();
+  system.stop(&reference);
+  system.run_until_idle();
+  assert_eq!(
+    (calls.load(Ordering::SeqCst), after.load(Ordering::SeqCst), notices.load(Ordering::SeqCst)),
+    (1, 1, 1),
+    "(failing callback runs, the next callback runs, watcher notices)"
+  );
+  assert!(still_runs_messages(&mut system), "a failed termination callback must not end the system");
+}
+
+// #637, control: without a catcher the kernel cannot catch the panic, so it
+// unwinds out of the stop at once, as every other panic of such a system
+// does (the `no_std` row of docs/pekko-differences.md).
+#[test]
+fn issue637_without_a_catcher_a_panicking_callback_unwinds_out_of_the_stop() {
+  let mut system = ActorSystem::without_failure_catcher("OwnedRefStopUncaught", Arc::new(ChannelBoundary::new()));
+  let reference = system.function_ref("uncaught", |_, _| {});
+  let after = Arc::new(AtomicUsize::new(0));
+  system.downgrade().on_termination({
+    let reference = reference.clone();
+    move |stopped| {
+      if stopped == &reference {
+        panic!("uncaught callback");
+      }
+    }
+  });
+  system.downgrade().on_termination({
+    let (reference, after) = (reference.clone(), after.clone());
+    move |stopped| {
+      if stopped == &reference {
+        after.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+
+  let outcome = panic::catch_unwind(AssertUnwindSafe(|| system.stop(&reference)));
+  let returned = outcome.expect_err("the panic must unwind out of the stop");
+  assert_eq!(returned.downcast_ref::<&str>(), Some(&"uncaught callback"));
+  assert_eq!(after.load(Ordering::SeqCst), 0, "the stop is cut short where the callback panicked");
+}
+
 // Section 5, row 5, through the end of the system.
 #[test]
 fn post_stop_reaches_its_own_function_ref_on_terminate() {

@@ -35,4 +35,11 @@ mod adaptor {
   pub(crate) fn holds_permit(_gate: &GatedExecutor) -> bool {
     false
   }
+
+  /// Raises a panic for the value a catcher kept. A `no_std` build cannot
+  /// raise the value itself, so it raises a panic that names where it came
+  /// from.
+  pub(crate) fn resume_panic(_payload: alloc::boxed::Box<dyn core::any::Any + Send>) -> ! {
+    panic!("a termination callback panicked")
+  }
 }
