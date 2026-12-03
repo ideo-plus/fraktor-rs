@@ -8,12 +8,17 @@
 // 0fbdef3f9d878b3b5510189e4784ca1eebb0abb833ade9b8b593d107f896ea07).
 // The added actions are clock replacement, time advance, Watch, Unwatch and
 // reply. Aggregate races between routees are covered by the original model.
+// Terminate stops the gathering system while the ask may be pending (#705):
+// the reply address ends without an answer and its watcher is told once, as
+// Pekko's PromiseActorRef.stop tells its watchers (pattern/AskSupport.scala
+// L654-678). StartRemoteRoutee starts the same ask with the routee, which is
+// the watcher, in another system, so it outlives the termination.
 module scatter_gather_reply {
-  type Outcome = Pending | Replied | TimedOut | NoRoutees
+  type Outcome = Pending | Replied | TimedOut | NoRoutees | Closed
 
   type Action =
-    Start | StartSeveral | StartNoRoutee | Advance({ reading: int }) | ReplaceClock({ reading: int })
-    | Watch | Unwatch | Reply | ReplyAt({ reading: int })
+    Start | StartSeveral | StartNoRoutee | StartRemoteRoutee | Advance({ reading: int })
+    | ReplaceClock({ reading: int }) | Watch | Unwatch | Reply | ReplyAt({ reading: int }) | Terminate
 
   type ReplyState = {
     now: int,
@@ -40,6 +45,12 @@ module scatter_gather_reply {
     s' = start,
     before' = start,
     lastAction' = Start,
+  }
+
+  action startRemote: bool = all {
+    s' = start,
+    before' = start,
+    lastAction' = StartRemoteRoutee,
   }
 
   action startWithoutAsk(kind: Action): bool = all {
@@ -94,6 +105,20 @@ module scatter_gather_reply {
 
   action unwatch: bool = transition({ ...s, watching: false }, Unwatch)
 
+  // The system ends a pending reply address without an answer: no reply
+  // reaches the asker, the timer goes, and a watcher is told once.
+  action terminate: bool = {
+    val updated = if (s.outcome == Pending) {
+      ...s,
+      deadline: 0,
+      timerKey: 0,
+      outcome: Closed,
+      watching: false,
+      notices: s.notices + (if (s.watching) 1 else 0)
+    } else s
+    transition(updated, Terminate)
+  }
+
   action step: bool = any {
     all {
       nondet reading = Set(0, 1, 10, 100).oneOf()
@@ -110,18 +135,20 @@ module scatter_gather_reply {
     reply,
     watch,
     unwatch,
+    terminate,
   }
 
   val timerInvariant: bool =
     if (s.outcome == Pending)
       s.timerKey == 1 and s.deadline > s.now and s.replies == 0 and s.notices == 0
     else
-      s.timerKey == 0 and s.deadline == 0 and s.replies == 1 and not(s.watching)
+      s.timerKey == 0 and s.deadline == 0 and s.replies == (if (s.outcome == Closed) 0 else 1) and not(s.watching)
 
   val transitionInvariant: bool = match lastAction {
     | Start => s == start
     | StartSeveral => s == noRoutees
     | StartNoRoutee => s == noRoutees
+    | StartRemoteRoutee => s == start
     | ReplaceClock(_) => all {
         s.timerKey == before.timerKey,
         s.outcome == before.outcome,
@@ -138,6 +165,7 @@ module scatter_gather_reply {
         if (before.outcome == Pending)
           s.outcome == (if (pick.reading >= before.deadline) TimedOut else Replied)
         else s.outcome == before.outcome
+    | Terminate => s.outcome == (if (before.outcome == Pending) Closed else before.outcome)
   }
 
   val noticeInvariant: bool = {
@@ -194,6 +222,21 @@ module scatter_gather_reply {
     .then(watch)
     .then(unwatch).expect(not(s.watching))
     .then(advance(15)).expect(s.outcome == TimedOut and s.notices == 0 and invariant)
+
+  run terminateNotifiesWatcherTest = startRemote
+    .then(watch).expect(s.watching and s.notices == 0)
+    .then(terminate).expect(s.outcome == Closed and s.timerKey == 0 and s.notices == 1 and invariant)
+    .then(advance(20)).expect(s.replies == 0 and s.notices == 1 and invariant)
+    .then(watch).expect(s.notices == 2 and invariant)
+
+  run terminateWithoutWatcherTest = startRemote
+    .then(terminate).expect(s.outcome == Closed and s.replies == 0 and s.notices == 0 and invariant)
+    .then(watch).expect(s.notices == 1 and invariant)
+
+  run terminateAfterReplyTest = startRemote
+    .then(watch)
+    .then(reply).expect(s.outcome == Replied and s.notices == 1)
+    .then(terminate).expect(s.outcome == Replied and s.notices == 1 and invariant)
 
   run unwatchBeforeReplyTest = init
     .then(watch)

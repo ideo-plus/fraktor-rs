@@ -76,7 +76,7 @@ use crate::kernel::{
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary,
-    ScatterGatherTimeoutKey, ShardBoundary, WatchKey,
+    ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, WatchKey,
   },
   message::{Envelope, Message},
   routing::{
@@ -899,6 +899,9 @@ struct SyncFrameEntry {
   stopped: bool,
 }
 
+/// The callback a scatter-gather timeout runs once it leaves the executor.
+type ScatterGatherTimeout = Box<dyn FnOnce(ScatterGatherTimeoutEnd) + Send>;
+
 struct ExecutorState {
   actors: BTreeMap<ActorKey, ActorEntry>,
   ref_parents: Vec<ParentEntry>,
@@ -964,7 +967,7 @@ struct ExecutorState {
   fsm_timers: <Executor as FsmTimerStorage>::Table,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
-  scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), Box<dyn FnOnce() + Send>>,
+  scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
   scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
   timer_seq: u64,
   #[cfg(feature = "test-support")]
@@ -1023,7 +1026,7 @@ impl ExecutorState {
   fn remove_scatter_gather_timeout(
     &mut self,
     key: (Duration, ScatterGatherTimeoutKey),
-  ) -> Option<Box<dyn FnOnce() + Send>> {
+  ) -> Option<ScatterGatherTimeout> {
     let expire = self.scatter_gather_timeouts.remove(&key)?;
     self.scatter_gather_timeout_deadlines.remove(&key.1);
     Some(expire)
@@ -2530,7 +2533,7 @@ impl SharedTables {
   pub(crate) fn arm_scatter_gather_timeout(
     &self,
     within: Duration,
-    expire: Box<dyn FnOnce() + Send>,
+    expire: ScatterGatherTimeout,
   ) -> Option<ScatterGatherTimeoutKey> {
     let mut expire = Some(expire);
     while !self.routes_closed.load(Ordering::Acquire) {
@@ -2583,7 +2586,7 @@ impl SharedTables {
         return false;
       };
       if deadline <= now {
-        expire();
+        expire(ScatterGatherTimeoutEnd::Expired);
         return false;
       }
       drop(expire);
@@ -2618,7 +2621,7 @@ impl SharedTables {
         | ExecutorTimer::ScatterGather(key) => {
           let expire = self.inner.with(|state| state.remove_scatter_gather_timeout((deadline, key)));
           if let Some(expire) = expire {
-            expire();
+            expire(ScatterGatherTimeoutEnd::Expired);
           }
         },
       }
@@ -6683,11 +6686,16 @@ impl SharedTables {
   pub(crate) fn stop_all(&self) {
     let was_fatal = self.fatal.swap(false, Ordering::AcqRel);
     self.routes_closed.store(true, Ordering::SeqCst);
+    // Each pending reply address ends before its timeout state goes, and its
+    // watchers are told outside the executor's lock, as Pekko's
+    // `PromiseActorRef.stop` tells them (`pattern/AskSupport.scala` L654-678).
     let timeouts = self.inner.with(|state| {
       state.scatter_gather_timeout_deadlines.clear();
       core::mem::take(&mut state.scatter_gather_timeouts)
     });
-    drop(timeouts);
+    for (_, end) in timeouts {
+      end(ScatterGatherTimeoutEnd::Closed);
+    }
     self.close_user_guardian_watch();
     let (pending, mut lanes, waiting_fn, fn_refs, fn_parents, watches, entries) = self.inner.with(|s| {
       s.terminating_system = false;
