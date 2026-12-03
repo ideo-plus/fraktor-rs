@@ -1973,18 +1973,21 @@ fn weak_actor_system_register_on_termination_runs_and_rejects_after_termination(
   assert_eq!(error.to_string(), "ActorSystem already terminated.");
 }
 
-// D5: After a fatal unwind (uncaught panic without FailureCatcher), pending callbacks are discarded and not executed.
+// With `jvm-exit-on-fatal-error` off, Pekko's uncaught handler calls
+// `terminate()` (`ActorSystem.scala:894-896`), which runs each registered
+// callback once (`ActorSystem.scala:1335-1354`). The callback runs before the
+// panic reaches the caller, and a later terminate or drop does not run it again.
 #[test]
-fn register_on_termination_discards_callbacks_after_fatal_unwind() {
-  let ran = Arc::new(AtomicBool::new(false));
-  let mut system = ActorSystem::without_failure_catcher("CallbacksFatalDiscard", Arc::new(ChannelBoundary::new()));
+fn register_on_termination_runs_callbacks_once_after_fatal_unwind() {
+  let runs = Arc::new(AtomicUsize::new(0));
+  let mut system = ActorSystem::without_failure_catcher("CallbacksFatalTerminate", Arc::new(ChannelBoundary::new()));
   let panicker = system.actor_of(Props::new(|| PanicsOnBoom));
   system.run_until_idle();
 
-  let flag = Arc::clone(&ran);
+  let counter = Arc::clone(&runs);
   system
     .register_on_termination(move || {
-      flag.store(true, Ordering::SeqCst);
+      counter.fetch_add(1, Ordering::SeqCst);
     })
     .expect("live system accepts registration");
 
@@ -1994,8 +1997,8 @@ fn register_on_termination_discards_callbacks_after_fatal_unwind() {
   }));
   assert!(unwound.is_err(), "uncaught actor panic must unwind");
 
-  assert!(system.is_terminated(), "next executor borrow settles fatal mark and terminates system");
-  assert!(!ran.load(Ordering::SeqCst), "fatal unwind must discard pending termination callbacks");
+  assert_eq!(runs.load(Ordering::SeqCst), 1, "terminate() after the fatal unwind runs the callback once");
+  assert!(system.is_terminated(), "the fatal unwind terminates the system");
 
   let late = system.register_on_termination(|| {});
   assert_eq!(
@@ -2005,7 +2008,7 @@ fn register_on_termination_discards_callbacks_after_fatal_unwind() {
 
   system.terminate();
   drop(system);
-  assert!(!ran.load(Ordering::SeqCst), "discarded callbacks must never run on later terminate or drop");
+  assert_eq!(runs.load(Ordering::SeqCst), 1, "a later terminate or drop does not run the callback again");
 }
 
 // try_lend anti-stranding: when termination completes during the try_lend continuation of run_until_idle,
