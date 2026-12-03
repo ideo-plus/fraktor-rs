@@ -832,8 +832,10 @@ fn failed_transition_preserves_its_single_timer() {
   check_transition_timer(true, false);
 }
 
-// #392: the executor is already borrowed throughout receive. Joining inside
-// receive keeps that borrow live until the call on the other thread finishes.
+// #688: a write from another actor's receive drives the system on the same
+// thread and takes effect, as Pekko's `setState` from any thread does
+// (`TestFSMRef.scala:66-95`). A write from another thread while the receive
+// drives the system is still refused early, until stage 5 (#256).
 struct StateWriter {
   target: Arc<TestFsmRef<i32, ()>>,
   concurrent: bool,
@@ -848,7 +850,7 @@ impl Actor for StateWriter {
   }
 }
 
-fn check_writer_during_receive(concurrent: bool) {
+fn write_during_receive(concurrent: bool) -> Vec<String> {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = Arc::new(TestFsmRef::new(spec.system_mut(), timer_fsm));
   let observed = Log::default();
@@ -860,17 +862,18 @@ fn check_writer_during_receive(concurrent: bool) {
   }));
   actor.tell("write", spec.system().dead_letters());
   spec.system_mut().run_until_idle();
-  assert_eq!(*observed.lock().unwrap(), ["already borrowed: re-entrant or concurrent use"]);
+  let entries = observed.lock().unwrap().clone();
+  entries
 }
 
 #[test]
-fn set_state_during_receive_reports_reentry() {
-  check_writer_during_receive(false);
+fn set_state_during_receive_takes_effect() {
+  assert_eq!(write_during_receive(false), Vec::<String>::new());
 }
 
 #[test]
-fn set_state_while_another_thread_runs_receive_reports_contention() {
-  check_writer_during_receive(true);
+fn set_state_while_another_thread_runs_receive_is_refused_until_stage_five() {
+  assert_eq!(write_during_receive(true), ["already borrowed: re-entrant or concurrent use"]);
 }
 
 // The default ShardBoundary clock returns None. Pekko has no clockless system.
