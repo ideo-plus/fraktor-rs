@@ -400,9 +400,7 @@ impl Driver for SchedulingDriver {
 fn mailbox_scheduling_mbt() {
   let driver = SchedulingDriver::default();
   let wins = Arc::clone(&driver.wins);
-  let (variant, from, to) = MUTANTS[0];
-  let mutant = Mutant::new(variant, from, to);
-  run_mbt("mailbox_scheduling_mbt", mutant.spec().to_str().unwrap(), None, SEED, SAMPLES, STEPS, driver);
+  run_mbt("mailbox_scheduling_mbt", SPEC, None, SEED, SAMPLES, STEPS, driver);
   if std::env::var("QUINT_SEED").is_err() {
     assert!(wins.load(Ordering::Relaxed) > 0, "the traces never won a reservation");
   }
