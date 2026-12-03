@@ -522,12 +522,9 @@ impl ActorSystem {
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
   ///
-  /// Mirrors `ActorContext.watch` with the scope of the system's guardian. The
-  /// scope is the actors of this system and the function references that this
-  /// system made for its test actors. A target outside that scope, such as an
-  /// actor of another system, a reference that has already stopped, or the
-  /// reply address of an `ask`, is reported at once with `existence_confirmed =
-  /// false`; no later notice arrives for it, even if it stops afterwards.
+  /// Mirrors `ActorContext.watch`. The target can be an actor from another
+  /// system in the same process, a function reference, or an `ask` reply
+  /// address.
   pub fn watch(&mut self, watcher: &ActorRef, target: &ActorRef) {
     Executor::lend(&self.executor, |executor| executor.watch(watcher, target));
   }
@@ -539,8 +536,7 @@ impl ActorSystem {
   /// actor has stopped. A handle to a restarted actor keeps reporting false
   /// after the restart, because the restarted cell answers for the same
   /// identifier and generation. A handle of another system, or the reply
-  /// address of an `ask`, has no cell here and reports true, the same limit
-  /// `watch` documents.
+  /// address of an `ask`, has no cell here and reports true.
   pub fn is_actor_terminated(&self, target: &ActorRef) -> bool {
     Executor::lend(&self.executor, |executor| executor.is_actor_terminated(target))
   }

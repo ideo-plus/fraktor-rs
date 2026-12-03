@@ -19,6 +19,8 @@
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+use portable_atomic::{AtomicUsize, Ordering};
+
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
@@ -40,6 +42,7 @@ pub(crate) struct ManualExecutor<C> {
   tasks: LockCell<Option<VecDeque<ManualTask<C>>>>,
   signal: Option<Arc<dyn WakeSignal>>,
   key: usize,
+  pending_dwms: AtomicUsize,
 }
 
 impl<C: MailboxCell> ManualExecutor<C> {
@@ -47,12 +50,37 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// `signal`, when given, is raised whenever the list of work stops being
   /// empty.
   pub(crate) fn new(key: usize, signal: Option<Arc<dyn WakeSignal>>, locks: &dyn LockFactory) -> Self {
-    Self { tasks: LockCell::new(locks.new_lock(), Some(VecDeque::new())), signal, key }
+    Self {
+      tasks: LockCell::new(locks.new_lock(), Some(VecDeque::new())),
+      signal,
+      key,
+      pending_dwms: AtomicUsize::new(0),
+    }
   }
 
   /// Returns the shard key of the system this dispatcher belongs to.
   pub(crate) fn key(&self) -> usize {
     self.key
+  }
+
+  /// Records one `DeathWatchNotification` enqueued into a mailbox this dispatcher runs.
+  pub(crate) fn inc_pending_dwms(&self) {
+    self.pending_dwms.fetch_add(1, Ordering::Relaxed);
+  }
+
+  /// Releases one pending `DeathWatchNotification` after it is handled or drained.
+  pub(crate) fn dec_pending_dwms(&self) {
+    self.pending_dwms.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).ok();
+  }
+
+  /// Returns the number of `DeathWatchNotification`s currently queued for this dispatcher.
+  pub(crate) fn pending_dwms(&self) -> usize {
+    self.pending_dwms.load(Ordering::Relaxed)
+  }
+
+  /// Clears the pending `DeathWatchNotification` count when the system stops.
+  pub(crate) fn clear_pending_dwms(&self) {
+    self.pending_dwms.store(0, Ordering::Relaxed);
   }
 
   /// Puts `task` at the end of the list. After the system has terminated,

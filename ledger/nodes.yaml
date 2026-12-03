@@ -2935,7 +2935,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: "原典137行の未処理メッセージは Debug の宛先パス、クラス、送り手を含む本文まで照合済み（#318、#508）。別の系の購読者は停止後も自動では外れない（#449）。"
+    reason: "原典137行の未処理メッセージは Debug の宛先パス、クラス、送り手を含む本文まで照合済み（#318、#508）。別の系の購読者と ask の一時参照の自動解除は #449 で解消した。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'within', 'await-assert', 'fish-for-message']
     premise_flags: []

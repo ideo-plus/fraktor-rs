@@ -60,7 +60,7 @@ use crate::kernel::{
     TerminationHookDone, TimerSchedulerImpl, UnhandledMessage,
   },
   actor_path::ActorPath,
-  actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind},
+  actor_ref::{next_actor_id, next_actor_ref, next_actor_uid, ActorRef, ActorRefKind, SystemRoute},
   actor_system::RejectedExecutionException,
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
@@ -767,7 +767,6 @@ pub(crate) struct UnsubscriberFollowUp {
   unsubscriber: ActorRef,
   subscriber: ActorRef,
   register: bool,
-  owned: bool,
 }
 
 /// The debug recipients a publication still owes, shared between the
@@ -1071,9 +1070,6 @@ pub(crate) struct SharedTables {
   /// The `Terminated` notices already queued for a local watcher, counted so
   /// the system termination can deliver them before the next branch stops.
   queued_notices: AtomicUsize,
-  /// The `DeathWatchNotification`s still on their way to a local cell
-  /// watcher, counted so the system termination waits for them.
-  pending_dwms: AtomicUsize,
   root_guardian: ActorRef,
   user_guardian: ActorRef,
   system_guardian: ActorRef,
@@ -1170,6 +1166,20 @@ struct FsmScheduledTimer {
   target: ActorRef,
 }
 
+/// Answers a `Watch` addressed to a target whose owning `SharedTables` has
+/// already been dropped.
+fn fallback_closed_system_message(message: SystemMessage) {
+  if let SystemMessage::Watch { watchee, watcher } = message {
+    if !watchee.is_dead_letters() && !watcher.is_dead_letters() {
+      drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+        actor: watchee,
+        existence_confirmed: false,
+        address_terminated: false,
+      }));
+    }
+  }
+}
+
 impl Executor {
   #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
@@ -1191,9 +1201,26 @@ impl Executor {
     // (see `deliver` and `deliver_selection`). The top-level names
     // register in the shared `ActorTree`, apart from the parent registry,
     // whose entries belong to actors that can stop.
-    let root_guardian = next_actor_ref(root.clone(), boundary.clone()).with_kind(ActorRefKind::RootGuardian);
-    let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone()).with_kind(ActorRefKind::Child);
-    let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone()).with_kind(ActorRefKind::Child);
+    let guardian_shared: Arc<spin::Once<Weak<SharedTables>>> = Arc::new(spin::Once::new());
+    let guardian_route: SystemRoute = {
+      let slot = Arc::clone(&guardian_shared);
+      Arc::new(move |message, recipient| {
+        if let Some(shared) = slot.get().and_then(Weak::upgrade) {
+          shared.route_non_cell_system_message(&recipient, message);
+        } else {
+          fallback_closed_system_message(message);
+        }
+      })
+    };
+    let root_guardian = next_actor_ref(root.clone(), boundary.clone())
+      .with_kind(ActorRefKind::RootGuardian)
+      .with_system_route(Arc::clone(&guardian_route));
+    let user_guardian = next_actor_ref(root.with_child("user"), boundary.clone())
+      .with_kind(ActorRefKind::Child)
+      .with_system_route(Arc::clone(&guardian_route));
+    let system_guardian = next_actor_ref(root.with_child("system"), boundary.clone())
+      .with_kind(ActorRefKind::Child)
+      .with_system_route(guardian_route);
     let routes_closed = Arc::new(AtomicBool::new(false));
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
@@ -1297,7 +1324,6 @@ impl Executor {
       #[cfg(not(target_has_atomic = "64"))]
       next_delivery: IdAllocator::new(0),
       queued_notices: AtomicUsize::new(0),
-      pending_dwms: AtomicUsize::new(0),
       root_guardian,
       user_guardian,
       system_guardian,
@@ -1306,6 +1332,7 @@ impl Executor {
       inner: LockCell::new(SpinLockFactory.new_lock(), state),
     });
     let weak_shared = Arc::downgrade(&shared);
+    guardian_shared.call_once(|| weak_shared.clone());
     shared.inner.with(|s| s.self_shared = weak_shared);
     Self { shared }
   }
@@ -1395,24 +1422,30 @@ impl SharedTables {
 
   /// Sends one system message to the actor or reference `target`.
   ///
-  /// A local mailbox is reached without looking the actor up, so a message
-  /// for an actor whose entry is already gone still meets its closed mailbox
-  /// and is answered as Pekko's closed mailbox answers it. Any other target
-  /// is reached through the dispatch table of the non-cell references.
+  /// Any handle with a mailbox or boundary system route delivers directly to
+  /// its own target (whether local or belonging to another system). Only an
+  /// unrouted boundary that declines a non-DeathWatch system message falls
+  /// back to this executor's non-cell table.
   pub(crate) fn send_system_message(&self, target: &ActorRef, message: SystemMessage) {
+    #[cfg(all(test, feature = "std"))]
     if self.is_local(target) && target.mailbox_endpoint().is_some() {
-      #[cfg(all(test, feature = "std"))]
       tests::record_system_send(target, &message);
-      let is_dwn = matches!(&message, SystemMessage::DeathWatchNotification { .. });
-      if let Ok(enqueued) = target.send_system_message(message) {
-        if enqueued && is_dwn {
-          self.pending_dwms.fetch_add(1, Ordering::Relaxed);
-        }
-        return;
-      }
-      return;
     }
-    self.route_non_cell_system_message(target, message);
+    if let Err(message) = target.send_system_message(message) {
+      self.route_non_cell_system_message(target, message);
+    }
+  }
+
+  /// Returns a system-message route targeting this executor's non-cell table.
+  fn non_cell_system_route(&self) -> SystemRoute {
+    let weak_shared = self.self_shared();
+    Arc::new(move |message, recipient| {
+      if let Some(shared) = weak_shared.upgrade() {
+        shared.route_non_cell_system_message(&recipient, message);
+      } else {
+        fallback_closed_system_message(message);
+      }
+    })
   }
 
   /// Routes a system message whose delivery met a closed mailbox.
@@ -1455,7 +1488,7 @@ impl SharedTables {
   /// `DeathWatchNotification`.
   fn route_drained_system_message(&self, message: SystemMessage, recipient: ActorRef) {
     if matches!(&message, SystemMessage::DeathWatchNotification { .. }) {
-      self.pending_dwms.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).ok();
+      self.manual.dec_pending_dwms();
     }
     self.route_closed_system_message(message, recipient);
   }
@@ -1463,6 +1496,12 @@ impl SharedTables {
   /// Routes a system message addressed to a target without a local mailbox.
   fn route_non_cell_system_message(&self, target: &ActorRef, message: SystemMessage) {
     match message {
+      | SystemMessage::Watch { watchee, watcher } if target == &watcher && self.owns(target) => {
+        self.add_external_watch(target, &watchee, None);
+      },
+      | SystemMessage::Unwatch { watchee, watcher } if target == &watcher && self.owns(target) => {
+        self.unwatch(target, &watchee);
+      },
       | SystemMessage::Watch { watchee, watcher } => self.non_cell_add_watcher(target, watchee, watcher),
       | SystemMessage::Unwatch { watchee, watcher } => self.non_cell_rem_watcher(target, watchee, watcher),
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
@@ -1553,7 +1592,8 @@ impl SharedTables {
       }
       return;
     }
-    let (through_function_table, registration) = self.inner.with(|s| {
+    let (is_live_function, through_function_table, registration) = self.inner.with(|s| {
+      let is_live_function = s.function_refs.contains(target) || s.waiting_function_refs.contains(target);
       let through_function_table =
         s.function_watching.iter().any(|(held, watched)| held == target && Self::same_watch_target(watched, actor));
       let position = s
@@ -1561,18 +1601,25 @@ impl SharedTables {
         .iter()
         .position(|entry| &entry.watcher == target && Self::same_watch_target(&entry.watchee, actor));
       let registration = position.map(|index| s.non_cell_watching.remove(index));
-      (through_function_table, registration)
+      (is_live_function, through_function_table, registration)
     });
-    let Some(registration) = registration else {
-      return;
-    };
-    if through_function_table {
-      return;
+    if let Some(registration) = registration {
+      // Only a local target can notify this system's dedicated function table directly.
+      if through_function_table && self.owns(actor) {
+        return;
+      }
+      let message = registration
+        .message
+        .unwrap_or_else(|| Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)));
+      target.send_message(message, actor.clone());
+    } else if is_live_function || through_function_table {
+      // Mirrors Pekko's `FunctionRef.sendSystemMessage(DeathWatchNotification)`
+      // (`ActorRef.scala:879-880`): a live `FunctionRef` delivers `Terminated`
+      // directly even when the watch was registered from another system or via
+      // `function_ref_watch`, while preserving `function_watching`.
+      let message = Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated));
+      target.send_message(message, actor.clone());
     }
-    let message = registration
-      .message
-      .unwrap_or_else(|| Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)));
-    target.send_message(message, actor.clone());
   }
 
   /// Identifies the /user handle by its identity and delivery endpoint.
@@ -1960,7 +2007,8 @@ impl SharedTables {
     let path = self.root.with_child("system").with_child(name);
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_naming_recipient(Arc::new(handler), dead_letters));
-    let reference = next_actor_ref(path, boundary).with_uid(next_actor_uid());
+    let reference =
+      next_actor_ref(path, boundary).with_uid(next_actor_uid()).with_system_route(self.non_cell_system_route());
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
       s.owned_function_keys.insert(reference.key());
@@ -3671,6 +3719,8 @@ impl SharedTables {
       Arc::new(move |message, recipient| {
         if let Some(shared) = weak_shared.upgrade() {
           shared.route_closed_system_message(message, recipient);
+        } else {
+          fallback_closed_system_message(message);
         }
       });
     let mailbox =
@@ -4395,7 +4445,7 @@ impl SharedTables {
     address_terminated: bool,
   ) {
     let self_ref = cell.self_ref();
-    self.pending_dwms.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).ok();
+    self.manual.dec_pending_dwms();
     if let Some((_, custom)) = cell.death_watch_mut().remove_watching(&actor.watch_key()) {
       if !self.is_terminating(&self_ref) {
         let notice = Terminated::new(actor.clone(), existence_confirmed, address_terminated);
@@ -5080,7 +5130,8 @@ impl SharedTables {
     let path = parent.path().with_child(&name);
     let dead_letters = self.dead_letters();
     let boundary = self.function_boundary(FunctionBoundary::new_with_dead_letters(Arc::new(handler), dead_letters));
-    let reference = next_actor_ref(path, boundary).with_uid(next_actor_uid());
+    let reference =
+      next_actor_ref(path, boundary).with_uid(next_actor_uid()).with_system_route(self.non_cell_system_route());
     self.inner.with(|s| {
       s.function_refs.push(reference.clone());
       s.owned_function_keys.insert(reference.key());
@@ -5143,7 +5194,12 @@ impl SharedTables {
       s.function_watching = kept;
       dropped
     });
-    drop(dropped);
+    for (held_watcher, watchee) in dropped {
+      if !self.owns(&watchee) && !watchee.is_detached() {
+        let target_ref = watchee.clone();
+        self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: held_watcher });
+      }
+    }
   }
 
   /// Clears every watch a watcher without a cell holds, sending `Unwatch` for each.
@@ -5174,10 +5230,15 @@ impl SharedTables {
       (watched, dropped_nc, dropped_fn)
     });
     drop(dropped_watches);
-    drop(dropped_fn);
     for watchee in watched {
       let target_ref = watchee.clone();
       self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: target.clone() });
+    }
+    for (held_watcher, watchee) in dropped_fn {
+      if !self.owns(&watchee) && !watchee.is_detached() {
+        let target_ref = watchee.clone();
+        self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: held_watcher });
+      }
     }
   }
 
@@ -5305,6 +5366,22 @@ impl SharedTables {
           s.function_watching.push((watcher, target.clone()));
         }
       });
+    } else if !self.owns(target) {
+      let inserted = self.inner.with(|s| {
+        if s
+          .function_watching
+          .iter()
+          .any(|(held, watched)| held == &watcher && Self::same_watch_target(watched, target))
+        {
+          false
+        } else {
+          s.function_watching.push((watcher.clone(), target.clone()));
+          true
+        }
+      });
+      if inserted {
+        self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher });
+      }
     } else {
       let notice = Terminated::new(target.clone(), false, false);
       watcher.send_message(Message::new(notice), target.clone());
@@ -5315,7 +5392,7 @@ impl SharedTables {
   /// Stops the function reference `watcher` from watching `target`.
   pub(crate) fn function_ref_unwatch(&self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
     let watcher = watcher.as_actor_ref();
-    let dropped: Vec<(ActorRef, ActorRef)> = self.inner.with(|s| {
+    let (dropped, still_watched) = self.inner.with(|s| {
       let mut kept = Vec::with_capacity(s.function_watching.len());
       let mut dropped = Vec::new();
       for pair in core::mem::take(&mut s.function_watching) {
@@ -5326,9 +5403,17 @@ impl SharedTables {
         }
       }
       s.function_watching = kept;
-      dropped
+      let still_watched = s
+        .non_cell_watching
+        .iter()
+        .any(|entry| entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target));
+      (dropped, still_watched)
     });
+    let removed = !dropped.is_empty();
     drop(dropped);
+    if removed && !still_watched && !self.owns(target) && !target.is_detached() {
+      self.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher });
+    }
     target.clone()
   }
 
@@ -5342,6 +5427,10 @@ impl SharedTables {
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
   pub(crate) fn watch(&self, watcher: &ActorRef, target: &ActorRef) {
+    if watcher != target && !self.owns(watcher) {
+      self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
+      return;
+    }
     self.add_external_watch(watcher, target, None);
   }
 
@@ -5510,6 +5599,10 @@ impl SharedTables {
 
   /// Stops `watcher` from receiving the notice of `target`.
   pub(crate) fn unwatch(&self, watcher: &ActorRef, target: &ActorRef) {
+    if watcher != target && !self.owns(watcher) {
+      self.send_system_message(watcher, SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() });
+      return;
+    }
     if self.is_user_guardian(watcher) {
       self.unwatch_as_user_guardian(target);
       return;
@@ -5533,7 +5626,7 @@ impl SharedTables {
         return;
       }
     }
-    let dropped: Vec<NonCellWatch> = self.inner.with(|s| {
+    let (dropped, still_watched) = self.inner.with(|s| {
       let mut kept = Vec::with_capacity(s.non_cell_watching.len());
       let mut dropped = Vec::new();
       for entry in core::mem::take(&mut s.non_cell_watching) {
@@ -5544,10 +5637,14 @@ impl SharedTables {
         }
       }
       s.non_cell_watching = kept;
-      dropped
+      let still_watched =
+        s.function_watching.iter().any(|(held, watched)| held == watcher && Self::same_watch_target(watched, target));
+      (dropped, still_watched)
     });
     drop(dropped);
-    self.remove_target_side_now(target, watcher);
+    if !still_watched || self.owns(target) {
+      self.remove_target_side_now(target, watcher);
+    }
   }
 
   /// Removes `watcher` from the `watched_by` table of `target` when it can be
@@ -5634,7 +5731,7 @@ impl SharedTables {
       let follow_up = &lane.follow_up;
       let subscribed = follow_up.bus.has_subscriptions(&follow_up.subscriber);
       if follow_up.register {
-        if follow_up.owned && subscribed {
+        if subscribed {
           self.watch(&follow_up.unsubscriber, &follow_up.subscriber);
         }
       } else if !subscribed {
@@ -6238,7 +6335,7 @@ impl SharedTables {
   /// Delivers the termination notices that are already pending.
   fn deliver_pending_notices(&self) {
     let mut idle_rounds = 0;
-    while self.queued_notices.load(Ordering::Relaxed) > 0 || self.pending_dwms.load(Ordering::Relaxed) > 0 {
+    while self.queued_notices.load(Ordering::Relaxed) > 0 || self.manual.pending_dwms() > 0 {
       self.fire_due_timers();
       self.take_one_from_boundary();
       match self.manual.pop() {
@@ -6311,7 +6408,7 @@ impl SharedTables {
     drop(entries);
     self.tree.clear();
     self.queued_notices.store(0, Ordering::Relaxed);
-    self.pending_dwms.store(0, Ordering::Relaxed);
+    self.manual.clear_pending_dwms();
     let (dropped_rest, complete_now) = self.inner.with(|s| {
       let ref_parents = core::mem::take(&mut s.ref_parents);
       s.in_run_depth = 0;
@@ -6452,7 +6549,6 @@ impl SharedTables {
     let notice = message
       .downcast_ref::<crate::kernel::event::UnsubscriberNotice>()
       .expect("take_unsubscriber_notice is called only for a subscription notice");
-    let owned = self.owns(&notice.subscriber);
     let bus = notice.bus.upgrade();
     let subscribed = bus.as_ref().is_some_and(|bus| bus.has_subscriptions(&notice.subscriber));
     let debug = bus.as_ref().is_some_and(|bus| bus.debug_enabled());
@@ -6482,11 +6578,10 @@ impl SharedTables {
             unsubscriber: notice.unsubscriber.clone(),
             subscriber: notice.subscriber.clone(),
             register: true,
-            owned,
           };
           self.hold_unsubscriber_debug(bus, watching, follow_up);
         }
-      } else if owned && subscribed {
+      } else if subscribed {
         self.watch(&notice.unsubscriber, &notice.subscriber);
       }
     } else if !subscribed {
@@ -6498,7 +6593,6 @@ impl SharedTables {
             unsubscriber: notice.unsubscriber.clone(),
             subscriber: notice.subscriber.clone(),
             register: false,
-            owned,
           };
           self.hold_unsubscriber_debug(bus, unwatching, follow_up);
         }

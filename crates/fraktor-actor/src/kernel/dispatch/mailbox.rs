@@ -316,10 +316,15 @@ impl<C: MailboxCell> Mailbox<C> {
   /// (Pekko's `Mailbox.systemEnqueue`, invariant I12).
   pub(crate) fn system_enqueue(&self, message: SystemMessage) -> Result<(), SystemMessage> {
     let status = &self.status;
+    let executor =
+      if matches!(&message, SystemMessage::DeathWatchNotification { .. }) { self.executor() } else { None };
     self.gate.with(|gate| {
       if status.is_closed() {
         Err(message)
       } else {
+        if let Some(executor) = &executor {
+          executor.inc_pending_dwms();
+        }
         gate.system.push_back(message);
         status.raise_system_flag();
         Ok(())

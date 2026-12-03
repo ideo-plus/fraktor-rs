@@ -500,6 +500,22 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
 }
 
 #[test]
+fn enqueue_accounts_for_a_death_watch_notification_before_a_run_can_take_it() {
+  let executor = death_watch_executor();
+  let watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let mailbox = executor.mailbox_of(&watcher).unwrap();
+  mailbox
+    .system_enqueue(SystemMessage::DeathWatchNotification {
+      actor: watchee,
+      existence_confirmed: true,
+      address_terminated: false,
+    })
+    .unwrap();
+  assert_eq!(executor.manual.pending_dwms(), 1, "the published notice must already be counted");
+}
+
+#[test]
 fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_underflowing() {
   let executor = death_watch_executor();
   let watcher_batch = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
@@ -507,7 +523,7 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
   let live_watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   executor.run_until_idle();
-  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 0);
+  assert_eq!(executor.manual.pending_dwms(), 0);
 
   // Path 1: Terminate precedes a DeathWatchNotification in the same system batch,
   // so finish_terminate closes the mailbox and the batch tail routes through
@@ -521,13 +537,9 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
       address_terminated: false,
     },
   );
-  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 1);
+  assert_eq!(executor.manual.pending_dwms(), 1);
   executor.run_until_idle();
-  assert_eq!(
-    executor.pending_dwms.load(Ordering::Relaxed),
-    0,
-    "trailing DWN drained after Terminate in the same batch must not leak"
-  );
+  assert_eq!(executor.manual.pending_dwms(), 0, "trailing DWN drained after Terminate in the same batch must not leak");
 
   // Path 2: A DWN queued in an open mailbox is drained when queued_to_dead_letters
   // closes the mailbox.
@@ -539,10 +551,10 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
       address_terminated: false,
     },
   );
-  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 1);
+  assert_eq!(executor.manual.pending_dwms(), 1);
   executor.queued_to_dead_letters_by_ref(&watcher_close);
   assert_eq!(
-    executor.pending_dwms.load(Ordering::Relaxed),
+    executor.manual.pending_dwms(),
     0,
     "DWN drained by mailbox.close() in queued_to_dead_letters must not leak"
   );
@@ -557,18 +569,18 @@ fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_un
       address_terminated: false,
     },
   );
-  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 1);
+  assert_eq!(executor.manual.pending_dwms(), 1);
   executor.send_system_message(
     &watcher_batch,
     SystemMessage::DeathWatchNotification { actor: watchee, existence_confirmed: true, address_terminated: false },
   );
   assert_eq!(
-    executor.pending_dwms.load(Ordering::Relaxed),
+    executor.manual.pending_dwms(),
     1,
     "DWN rejected by an already-closed mailbox must not decrement pending_dwms"
   );
   executor.run_until_idle();
-  assert_eq!(executor.pending_dwms.load(Ordering::Relaxed), 0);
+  assert_eq!(executor.manual.pending_dwms(), 0);
 }
 
 fn deliver_subscription_notice(
