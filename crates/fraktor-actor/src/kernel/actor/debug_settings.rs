@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The actor debug settings of an actor system.
+
+/// The values under `pekko.actor.debug` that an actor system reads.
+///
+/// Mirrors the actor debug flags of Pekko's `ActorSystem.Settings`
+/// (`pekko.actor.debug.lifecycle` in `reference.conf`). The port has no
+/// configuration layer for them, so the values are handed in as a typed
+/// setup value and placed in the system's setup, where
+/// [`ActorSystem::with_setup`](crate::kernel::actor_system::ActorSystem::with_setup)
+/// reads them before any actor starts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DebugSettings {
+  lifecycle: bool,
+}
+
+impl crate::kernel::setup::Setup for DebugSettings {}
+
+impl DebugSettings {
+  /// Returns the settings Pekko's `reference.conf` gives by default:
+  /// `pekko.actor.debug.lifecycle = off`.
+  pub const fn defaults() -> Self {
+    Self { lifecycle: false }
+  }
+
+  /// Returns a copy of these settings with `pekko.actor.debug.lifecycle`
+  /// set to `enabled`.
+  #[must_use]
+  pub const fn with_lifecycle(mut self, enabled: bool) -> Self {
+    self.lifecycle = enabled;
+    self
+  }
+
+  /// Returns whether `pekko.actor.debug.lifecycle` is enabled.
+  pub const fn lifecycle(&self) -> bool {
+    self.lifecycle
+  }
+}
