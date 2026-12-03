@@ -53,6 +53,14 @@ fn text_of(message: &Message) -> Option<&'static str> {
   message.downcast_ref::<&'static str>().copied()
 }
 
+// Original: `expectMsg("<text>")` for a text the actor builds with `+`, which
+// the port sends as a `String`; `Message` compares only a `&'static str` with
+// a text, so the `String` is taken and compared here.
+fn expect_text(spec: &mut FraktorSpec, expected: &str) {
+  let text: String = spec.expect_msg_type();
+  assert_eq!(text, expected);
+}
+
 // Original: `OneForOneStrategy(maxNrOfRetries, withinTimeRange)(List(classOf[Exception]))`
 fn one_for_one(max_retries: RestartLimit, window: RestartWindow) -> SupervisorStrategy {
   SupervisorStrategy::one_for_one_with_window(max_retries, window).with_decider(|_, _| Directive::Restart)
@@ -200,7 +208,7 @@ fn restart_properly_when_same_instance_is_returned() {
     .actor_of(Props::new(move || SameInstanceMaster { child_props: child_props.clone(), child: None }));
 
   // O1
-  spec.expect_msg(&String::from("preStart1"));
+  expect_text(&mut spec, "preStart1");
 
   // O2
   master.tell("ping", sender.clone());
@@ -215,8 +223,8 @@ fn restart_properly_when_same_instance_is_returned() {
       master.tell("crash", sender.clone());
       spec.expect_msg(&"crashed");
 
-      spec.expect_msg(&format!("preRestart{i}"));
-      spec.expect_msg(&format!("postRestart{i}"));
+      expect_text(spec, &format!("preRestart{i}"));
+      expect_text(spec, &format!("postRestart{i}"));
 
       master.tell("ping", sender.clone());
       spec.expect_msg(&"pong");
@@ -224,7 +232,7 @@ fn restart_properly_when_same_instance_is_returned() {
     // O4
     master.tell("crash", sender.clone());
     spec.expect_msg(&"crashed");
-    spec.expect_msg(&String::from("postStop1"));
+    expect_text(spec, "postStop1");
   });
 
   // O6
