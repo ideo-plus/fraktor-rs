@@ -28,6 +28,7 @@ use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{Endpoint, RoutedBoundary, SystemRoute};
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
+use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::executor::{ActorCell, WatchKey};
 use crate::kernel::message::Envelope;
@@ -96,6 +97,7 @@ pub struct ActorRef {
   uid: i32,
   path: Arc<ActorPath>,
   endpoint: Endpoint,
+  owner_executor: Option<ExecutorId>,
   detached: bool,
   kind: ActorRefKind,
 }
@@ -108,6 +110,7 @@ impl ActorRef {
       uid: UNDEFINED_UID,
       path,
       endpoint: Endpoint::Boundary(boundary),
+      owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
     }
@@ -129,6 +132,7 @@ impl ActorRef {
       uid: next_actor_uid(),
       path,
       endpoint: Endpoint::Mailbox(mailbox),
+      owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
     }
@@ -142,6 +146,7 @@ impl ActorRef {
       uid: next_actor_uid(),
       path,
       endpoint: Endpoint::Routed(routed),
+      owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
     }
@@ -151,6 +156,19 @@ impl ActorRef {
   pub(crate) fn with_kind(mut self, kind: ActorRefKind) -> Self {
     self.kind = kind;
     self
+  }
+
+  /// Returns this handle with `owner` recorded as the executor that created
+  /// it as a function reference.
+  pub(crate) fn with_owner_executor(mut self, owner: ExecutorId) -> Self {
+    self.owner_executor = Some(owner);
+    self
+  }
+
+  /// Returns the identifier of the executor that created this function
+  /// reference, when recorded at creation.
+  pub(crate) fn owner_executor(&self) -> Option<ExecutorId> {
+    self.owner_executor
   }
 
   /// Returns this handle with `uid` recorded as the incarnation it names.
@@ -406,6 +424,7 @@ impl ActorRef {
       uid: self.uid,
       path: Arc::clone(&self.path),
       endpoint: Endpoint::Boundary(Arc::new(crate::kernel::executor::NoOpBoundary)),
+      owner_executor: None,
       detached: true,
       kind: ActorRefKind::Unclassified,
     }
@@ -493,6 +512,7 @@ impl Clone for ActorRef {
       uid: self.uid,
       path: Arc::clone(&self.path),
       endpoint: self.endpoint.clone(),
+      owner_executor: self.owner_executor,
       detached: self.detached,
       kind: self.kind,
     }

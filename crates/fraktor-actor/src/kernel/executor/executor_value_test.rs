@@ -355,6 +355,86 @@ fn death_watch_executor() -> Executor {
 }
 
 #[test]
+fn stopping_a_function_watcher_releases_its_cross_system_target_once() {
+  for stop_all in [false, true] {
+    let owner = death_watch_executor();
+    let other = death_watch_executor();
+    let parent = owner.try_spawn_user(Props::empty(), None).unwrap();
+    let function = owner.add_function_ref(&parent, |_, _| {});
+    let watcher = function.as_actor_ref();
+    let boundary = Arc::downgrade(watcher.boundary().unwrap());
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let owner_weak = owner.self_shared();
+    let seen = commands.clone();
+    let target = next_actor_ref(other.root.with_child("target"), other.boundary.clone()).with_system_route(Arc::new(
+      move |message, _| match message {
+        | SystemMessage::Watch { .. } => seen.lock().unwrap().push("watch"),
+        | SystemMessage::Unwatch { watchee, watcher } => {
+          assert!(!owner_weak.upgrade().unwrap().is_watching(&watcher, &watchee));
+          seen.lock().unwrap().push("unwatch");
+        },
+        | _ => {},
+      },
+    ));
+
+    other.watch(&watcher, &target);
+    owner.function_ref_watch(&function, &target);
+    assert!(owner.is_watching(&watcher, &target));
+    assert!(owner.function_ref_is_watching(&function, &target));
+    commands.lock().unwrap().clear();
+
+    if stop_all {
+      owner.stop_all();
+    } else {
+      owner.remove_function_ref(&parent, &function);
+    }
+    assert_eq!(*commands.lock().unwrap(), ["unwatch"], "stopping sends one Unwatch for both registrations");
+    commands.lock().unwrap().clear();
+
+    other.watch(&watcher, &target);
+    owner.function_ref_watch(&function, &target);
+    assert!(commands.lock().unwrap().is_empty(), "a stopped watcher must not register again");
+    assert!(!owner.is_watching(&watcher, &target));
+    assert!(!owner.function_ref_is_watching(&function, &target));
+
+    // An explicit unwatch is the caller's request and sends its own Unwatch,
+    // as Pekko's FunctionRef.unwatch does whether or not a watch was held.
+    other.unwatch(&watcher, &target);
+    assert_eq!(*commands.lock().unwrap(), ["unwatch"]);
+
+    drop(watcher);
+    drop(function);
+    assert!(boundary.upgrade().is_none());
+  }
+}
+
+#[test]
+fn a_live_function_ref_from_another_system_watches_through_this_system() {
+  let owner = death_watch_executor();
+  let other = death_watch_executor();
+  let parent = owner.try_spawn_user(Props::empty(), None).unwrap();
+  let function = owner.add_function_ref(&parent, |_, _| {});
+  let commands = Arc::new(Mutex::new(Vec::new()));
+  let seen = commands.clone();
+  let third = death_watch_executor();
+  let remote = next_actor_ref(third.root.with_child("remote"), third.boundary.clone()).with_system_route(Arc::new(
+    move |message, _| {
+      if matches!(message, SystemMessage::Watch { .. }) {
+        seen.lock().unwrap().push("watch");
+      }
+    },
+  ));
+  let local = other.try_spawn_user(Props::empty(), None).unwrap();
+
+  other.function_ref_watch(&function, &local);
+  other.function_ref_watch(&function, &remote);
+
+  assert!(other.function_ref_is_watching(&function, &local), "a live target of this system is watched");
+  assert!(other.function_ref_is_watching(&function, &remote), "a target of a third system is watched");
+  assert_eq!(*commands.lock().unwrap(), ["watch"]);
+}
+
+#[test]
 fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
   let executor = death_watch_executor();
   let old = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
@@ -6707,6 +6787,37 @@ fn stop_all_releases_a_register_held_by_the_publishing_unsubscriber() {
 #[test]
 fn stop_all_releases_another_streams_register_during_debug_publication() {
   check_stop_releases_register_sender(false);
+}
+
+#[test]
+fn owns_recognizes_stopped_function_refs_and_rejects_foreign_dead_letters_and_dropped_system() {
+  let executor = death_watch_executor();
+  let other = death_watch_executor();
+  let dead_letters = executor.dead_letters();
+
+  let top_level = executor.function_ref("topLevel", |_: &ActorRef, _: Message| {});
+  let parent = executor.try_spawn_user(Props::empty(), None).unwrap();
+  let child_fref = executor.add_function_ref(&parent, |_: &ActorRef, _: Message| {});
+  let child_actor_ref = child_fref.as_actor_ref();
+  let foreign = other.function_ref("foreign", |_: &ActorRef, _: Message| {});
+
+  assert!(executor.owns(&top_level));
+  assert!(executor.owns(&child_actor_ref));
+  assert!(!executor.owns(&dead_letters));
+  assert!(!executor.owns(&foreign));
+
+  executor.stop(&top_level);
+  executor.remove_function_ref(&parent, &child_fref);
+  assert!(executor.owns(&top_level), "stopped top-level function ref must stay owned");
+  assert!(executor.owns(&child_actor_ref), "removed child function ref must stay owned");
+
+  let from_dropped = {
+    let transient = death_watch_executor();
+    let fref = transient.function_ref("transient", |_: &ActorRef, _: Message| {});
+    transient.stop(&fref);
+    fref
+  };
+  assert!(!executor.owns(&from_dropped), "function ref from a dropped executor must not be owned");
 }
 
 // Count the rows yielded by the table before the caller filters them. A keyed
