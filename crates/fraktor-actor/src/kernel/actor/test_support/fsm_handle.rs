@@ -162,11 +162,26 @@ impl<S, D> FsmHandle<S, D> {
   /// its number. Once [`processed_sequence`](Self::processed_sequence)
   /// reaches the returned number, the machine has processed everything
   /// sent before the sentinel as well, because its mailbox is in order.
+  ///
+  /// While the machine waits for its parent's decision on a failure,
+  /// its suspended mailbox processes nothing before the parent runs, and
+  /// Pekko's `TestFSMRef` acts on `underlyingActor` without that turn.
+  /// Nothing is sent then, and the number already reached is returned,
+  /// so a wait on it ends at once and leaves the decision pending.
   pub fn send_sentinel(&self) -> u64
   where
     S: Send + Sync + 'static,
     D: Send + 'static,
   {
+    let awaits_decision = self.actor_ref().is_some_and(|actor| {
+      actor
+        .mailbox_endpoint()
+        .and_then(|mailbox| mailbox.with_cell(|cell| cell.perpetrator().is_some() && cell.is_created()))
+        == Some(true)
+    });
+    if awaits_decision {
+      return self.processed_sequence();
+    }
     let sequence = self.allocate_sequence();
     if let Some(actor) = self.actor_ref() {
       actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.clone());

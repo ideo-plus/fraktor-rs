@@ -273,7 +273,10 @@ where
   /// Processes everything sent to the machine before this call, then
   /// runs `control` on the machine on the calling thread. The wait
   /// stands in for the calling-thread dispatcher until that dispatcher
-  /// and its execution base land, and is revisited with them.
+  /// and its execution base land, and is revisited with them. While the
+  /// machine waits for its parent's decision on a failure, the handle's
+  /// sentinel is not sent and the control runs on the failed instance
+  /// at once, without a turn of the parent.
   ///
   /// # Panics
   ///
@@ -362,8 +365,7 @@ where
   /// the move is made on the failed instance at once, as Pekko's
   /// `setState` applies it on `underlyingActor`: nothing sent before is
   /// processed first and the parent's decision stays pending. The timer
-  /// starters and `cancel_timer` still process what was sent before,
-  /// which runs the parent's decision first.
+  /// starters and `cancel_timer` take effect on it in the same way.
   ///
   /// Mirrors `TestFSMRef.setState`.
   ///
@@ -613,7 +615,13 @@ where
   /// Sends the numbered control message that does nothing and returns its
   /// number.
   pub fn send_sentinel(&self) -> u64 {
-    self.handle.send_sentinel()
+    // Sent even while a decision is held, unlike the handle's sentinel,
+    // so a wait on it still lets the parent decide.
+    let sequence = self.handle.allocate_sequence();
+    if let Some(actor) = self.handle.actor_ref() {
+      actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.clone());
+    }
+    sequence
   }
 
   /// Returns the highest number among the control messages the machine has
