@@ -12,12 +12,13 @@
 // an `Error` and ends within `terminate`. A system without one (the `no_std`
 // kernel) lets the panic reach the caller; the end still completes, a
 // callback taken by the end runs on the next drive, and the unwind does not
-// poll the boundary, so an envelope it took before the end waits for the next
-// drive. A send after the end is dropped by the system, not handed to the
+// poll the boundary, so an envelope still in it when the close runs waits for
+// the next drives. A send after the end is dropped by the system, not handed to the
 // boundary. A system dropped without `terminate` whose `close` unwinds while a
 // callback waits is left to #393.
 //
-// The payloads are "pre", sent before the end, and "post", sent after it.
+// The payloads are "pre", sent before the end and still in flight in the
+// boundary when the close runs, and "post", sent after the end.
 // Every collection is a list so the fixture the replay reads stays plain JSON.
 module boundary_close {
   var input: str
@@ -104,16 +105,16 @@ module boundary_close {
     end("terminate", false),
   }
 
-  // A drive after the end runs a callback the unwind left and takes one
-  // envelope from the boundary, which the closed system drops.
+  // Drives after the end run a callback the unwind left and take the
+  // envelopes left in the boundary, which the closed system drops.
   action drive = all {
     terminated, not(dropped),
     input' = "drive",
     callerUnwound' = false,
     callbackRuns' = if (hasCallback) ["callback"] else [],
     completed' = true,
-    held' = if (held.length() > 0) held.slice(1, held.length()) else held,
-    released' = if (held.length() > 0) released.append(held[0]) else released,
+    held' = [],
+    released' = released.concat(held),
     catches' = catches, closeFails' = closeFails, hasCallback' = hasCallback,
     terminated' = terminated, dropped' = dropped, closeAttempts' = closeAttempts, errors' = errors,
   }

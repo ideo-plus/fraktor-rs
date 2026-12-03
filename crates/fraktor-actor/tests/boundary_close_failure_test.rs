@@ -30,8 +30,8 @@
 // logs it as an `Error` and ends within `terminate`, as Pekko does. A system
 // without a catcher, as on the `no_std` kernel, cannot catch it: the panic
 // reaches the caller, the system still ends, and it skips polling the
-// boundary during the unwind, so an envelope the boundary took before the
-// end stays there until the next drive (an environment difference in
+// boundary during the unwind, so an envelope still in the boundary when the
+// close runs stays there until the next drive (an environment difference in
 // docs/pekko-differences.md).
 
 use core::time::Duration;
@@ -56,11 +56,19 @@ struct CloseFailingBoundary {
   attempts: AtomicUsize,
   failing_attempts: usize,
   catches: bool,
+  // While set, the boundary hands nothing out until its `close` has been
+  // tried, as a transport with an envelope still in flight would: the
+  // system's own drives during the end then leave the envelope where it is.
+  hold_until_close: AtomicBool,
 }
 
 impl CloseFailingBoundary {
   fn attempts(&self) -> usize {
     self.attempts.load(Ordering::SeqCst)
+  }
+
+  fn holding(&self) -> bool {
+    self.hold_until_close.load(Ordering::SeqCst) && self.attempts() == 0
   }
 
   fn key(self: &Arc<Self>) -> usize {
@@ -86,15 +94,21 @@ impl ShardBoundary for CloseFailingBoundary {
   }
 
   fn poll(&self) -> Option<Envelope> {
+    if self.holding() {
+      return None;
+    }
     self.transport.poll()
   }
 
   fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    if self.holding() {
+      return None;
+    }
     self.transport.poll_within(max)
   }
 
   fn has_pending(&self) -> bool {
-    self.transport.has_pending()
+    !self.holding() && self.transport.has_pending()
   }
 
   fn close(&self) {
@@ -169,6 +183,7 @@ fn system_on(name: &str, failing_attempts: usize, catches: bool) -> (ActorSystem
     attempts: AtomicUsize::new(0),
     failing_attempts,
     catches,
+    hold_until_close: AtomicBool::new(false),
   });
   let system = ActorSystem::new(name, boundary.clone());
   (system, boundary)
@@ -228,6 +243,18 @@ fn terminate_and_drive(system: &mut ActorSystem) {
   }))
   .ok();
   catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).ok();
+}
+
+// Drives the system until its boundary holds nothing; each drive of a
+// terminated system takes one envelope and drops it.
+fn drive_until_the_boundary_is_empty(system: &mut ActorSystem, boundary: &CloseFailingBoundary) {
+  for _ in 0..64 {
+    if !boundary.has_pending() {
+      return;
+    }
+    catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).expect("a later drive does not try the close again");
+  }
+  panic!("the boundary still holds envelopes after 64 drives");
 }
 
 fn drop_system(system: ActorSystem) {
@@ -403,16 +430,18 @@ fn dropping_a_system_whose_close_fails_under_a_catcher_ends_it() {
 }
 
 // Pins the environment difference: without a catcher the system skips
-// polling the boundary while the close unwinds, so an envelope the boundary
-// took before the end stays there until the next drive takes it and drops it.
+// polling the boundary while the close unwinds, so an envelope still in the
+// boundary when the close runs stays there until the next drives take it and
+// drop it.
 #[test]
 fn without_a_catcher_an_envelope_accepted_before_the_close_waits_for_the_next_drive() {
   let (mut system, boundary) = system_closing_with("UncaughtCloseKeepsAccepted", ALWAYS);
   let ended = system.when_terminated();
   let handles = BoundaryHandles::of(&mut system);
-  // Leave nothing at the boundary but the envelope below, so the drive that
-  // takes one envelope takes it.
+  // The envelope below is still in flight in the boundary when the end
+  // tries its close, so the end's own drives do not take it.
   system.run_until_idle();
+  boundary.hold_until_close.store(true, Ordering::SeqCst);
   let (accepted, released) = payload();
   handles.selection.tell(accepted, handles.sender.clone());
 
@@ -425,9 +454,9 @@ fn without_a_catcher_an_envelope_accepted_before_the_close_waits_for_the_next_dr
   assert_eq!(released.load(Ordering::SeqCst), 0, "the unwind does not poll the boundary");
   assert!(boundary.has_pending());
 
-  catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).expect("a later drive does not try the close again");
+  drive_until_the_boundary_is_empty(&mut system, &boundary);
 
-  assert_eq!(released.load(Ordering::SeqCst), 1, "the next drive takes the envelope and drops it");
+  assert_eq!(released.load(Ordering::SeqCst), 1, "the next drives take the envelope and drop it");
   assert_eq!(boundary.attempts(), 1);
   drop_system(system);
 }

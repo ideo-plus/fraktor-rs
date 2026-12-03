@@ -28,7 +28,7 @@ use core::time::Duration;
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -76,6 +76,10 @@ struct CloseFailingBoundary {
   attempts: AtomicUsize,
   fails: bool,
   catches: bool,
+  // While set, the boundary hands nothing out until its `close` has been
+  // tried, as a transport with an envelope still in flight would: the
+  // system's own drives during the end then leave the envelope where it is.
+  hold_until_close: AtomicBool,
 }
 
 impl ShardBoundary for CloseFailingBoundary {
@@ -96,15 +100,21 @@ impl ShardBoundary for CloseFailingBoundary {
   }
 
   fn poll(&self) -> Option<Envelope> {
+    if self.holding() {
+      return None;
+    }
     self.transport.poll()
   }
 
   fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    if self.holding() {
+      return None;
+    }
     self.transport.poll_within(max)
   }
 
   fn has_pending(&self) -> bool {
-    self.transport.has_pending()
+    !self.holding() && self.transport.has_pending()
   }
 
   fn close(&self) {
@@ -161,6 +171,7 @@ impl World {
       attempts: AtomicUsize::new(0),
       fails,
       catches,
+      hold_until_close: AtomicBool::new(false),
     });
     let mut system = ActorSystem::new("BoundaryCloseReplay", boundary.clone());
     let sink = Arc::new(ErrorSink::default());
@@ -168,9 +179,10 @@ impl World {
     let nobody = system.dead_letters().path().with_child("nobody");
     let selection = system.actor_selection(&nobody);
     let sender = system.dead_letters();
-    // Leave nothing at the boundary but what the trace sends, so a drive
-    // that takes one envelope takes the trace's.
+    // From here on, what the trace sends stays in flight in the boundary
+    // until the end tries its close, so the end's own drives leave it.
     system.run_until_idle();
+    boundary.hold_until_close.store(true, Ordering::SeqCst);
     let ended = system.when_terminated();
     Self {
       boundary,
@@ -217,8 +229,15 @@ impl World {
         self.unwound = unwound;
       },
       | "drive" => {
-        let system = self.system();
-        catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).expect("a drive after the end does not unwind");
+        // Each drive of a terminated system takes one envelope from the
+        // boundary and drops it; drive until the boundary holds nothing.
+        for _ in 0..64 {
+          let system = self.system();
+          catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).expect("a drive after the end does not unwind");
+          if !self.boundary.has_pending() {
+            break;
+          }
+        }
         self.unwound = false;
       },
       | "drop" => {
@@ -260,6 +279,10 @@ impl World {
 impl CloseFailingBoundary {
   fn attempts(&self) -> usize {
     self.attempts.load(Ordering::SeqCst)
+  }
+
+  fn holding(&self) -> bool {
+    self.hold_until_close.load(Ordering::SeqCst) && self.attempts() == 0
   }
 }
 
