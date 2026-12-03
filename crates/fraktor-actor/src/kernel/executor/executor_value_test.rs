@@ -1415,7 +1415,7 @@ fn a_stash_returned_by_the_stop_hook_reaches_dead_letters_and_other_actors_keep_
   stasher.tell("b", sender.clone());
   executor.run_until_idle();
   // A message for another actor waits in the shard's local queue during the stop.
-  executor.send(sender.clone(), &other, Message::new("x"));
+  other.send_message(Message::new("x"), sender.clone());
 
   executor.stop(&stasher);
   // The stasher stops in its own run (Pekko's `Terminate`); the other

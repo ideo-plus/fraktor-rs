@@ -250,13 +250,13 @@ impl ReceiveTimeoutDriver {
       }
     });
     let target_slot = Arc::new(spin::Mutex::new(None));
-    executor.send(
-      dl_ref.clone(),
-      &supervisor,
+    let sender = dl_ref.clone();
+    supervisor.send_message(
       Message::new(SpawnTargetCmd {
         props: Arc::new(spin::Mutex::new(Some(target_props))),
         slot: Arc::clone(&target_slot),
       }),
+      sender,
     );
     executor.run_until_idle();
     let actor = target_slot.lock().clone().expect("supervisor spawned target actor");

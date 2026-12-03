@@ -333,7 +333,7 @@ impl ActorLifeCycleSpecCase {
   }
 
   // Original: `Await.result((supervisor ? props).mapTo[ActorRef], timeout.duration)`
-  fn child_under(&mut self, supervisor: &ActorRef, props: Props) -> ActorRef {
+  fn child_under(supervisor: &ActorRef, props: Props) -> ActorRef {
     let reply = supervisor.ask(props).await_result(default_timeout());
     reply.downcast_ref::<ActorRef>().cloned().expect("a child handle from the supervisor")
   }
@@ -383,7 +383,7 @@ fn invoke_pre_restart_pre_start_post_restart_when_using_one_for_one_strategy() {
       let generations = generation.clone();
       move || RestartReportingActor { inner: LifeCycleTestActor::from_counter(test_actor.clone(), &id, &generations) }
     });
-    case.child_under(&supervisor, props)
+    ActorLifeCycleSpecCase::child_under(&supervisor, props)
   };
 
   case.expect_report(Report::new("preStart", id, 0));
@@ -433,7 +433,7 @@ fn default_for_pre_restart_and_post_restart_calls_post_stop_and_pre_start() {
       let generations = generation.clone();
       move || LifeCycleTestActor::from_counter(test_actor.clone(), &id, &generations)
     });
-    case.child_under(&supervisor, props)
+    ActorLifeCycleSpecCase::child_under(&supervisor, props)
   };
 
   case.expect_report(Report::new("preStart", id, 0));
@@ -479,7 +479,7 @@ fn not_invoke_pre_restart_and_post_restart_when_never_restarted_using_one_for_on
       let generations = generation.clone();
       move || LifeCycleTestActor::from_counter(test_actor.clone(), &id, &generations)
     });
-    case.child_under(&supervisor, props)
+    ActorLifeCycleSpecCase::child_under(&supervisor, props)
   };
 
   case.expect_report(Report::new("preStart", id, 0));
@@ -555,7 +555,7 @@ fn not_break_supervisor_strategy_due_to_unhandled_exception_in_pre_start() {
     let id = id.to_string();
     move || PreStartThrowingActor { inner: LifeCycleTestActor::from_counter(test_actor.clone(), &id, &generation) }
   });
-  let _child = case.child_under(&supervisor, props);
+  let _child = ActorLifeCycleSpecCase::child_under(&supervisor, props);
 
   for expected in 0..=max_retry {
     case.expect_report(Report::new("preStart", id, expected));
