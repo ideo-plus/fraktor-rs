@@ -37,3 +37,12 @@ unnecessary_wraps = "deny"
 unused_async = "deny"
 unused_self = "deny"
 wrong_self_convention = "deny"
+
+# The tests build fraktor-actor at opt-level 1 (#813). ActorSystemSpec case 11
+# creates and stops 3 x 50000 top-level actors on one thread and must answer
+# within 20 seconds, as the original does; unoptimized, it took 13.7 seconds on
+# a hosted runner and timed out on a slower one. At opt-level 1 it took 3.5 to
+# 4.0 seconds, and the build and run of the workspace tests together took no
+# longer (measured in run 47173686580 of #814).
+[profile.test.package.fraktor-actor]
+opt-level = 1
