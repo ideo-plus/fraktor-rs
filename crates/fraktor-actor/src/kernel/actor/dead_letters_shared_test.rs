@@ -323,6 +323,103 @@ fn identify_is_not_suppressed_and_replies_none_across_dead_letter_routes() {
   }
 }
 
+/// Counts the dead letters it is handed.
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+struct CountingSink {
+  dead_letters: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(feature = "test-support")]
+impl crate::kernel::actor::Logging::EventSink for CountingSink {
+  fn publish(&self, _event: &dyn crate::kernel::actor::Logging::LogEvent) {}
+
+  fn publish_dead_letter(&self, _dead_letter: &DeadLetter, _kind: crate::kernel::actor::test_support::DeadLetterKind) {
+    self.dead_letters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    self
+  }
+}
+
+/// An event sink whose drop routes a dead letter through the shared state
+/// it was installed in, which takes the lock of the sink's slot again.
+#[cfg(feature = "test-support")]
+struct ReenteringSink {
+  owner: Arc<DeadLettersShared>,
+  dead_letters: ActorRef,
+  dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(feature = "test-support")]
+impl crate::kernel::actor::Logging::EventSink for ReenteringSink {
+  fn publish(&self, _event: &dyn crate::kernel::actor::Logging::LogEvent) {}
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+    self
+  }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for ReenteringSink {
+  fn drop(&mut self) {
+    self.owner.route_at_dead_letters(Message::new("from drop"), self.dead_letters.clone(), &self.dead_letters);
+    self.dropped.store(true, std::sync::atomic::Ordering::SeqCst);
+  }
+}
+
+// The replaced sink is dropped after the slot's lock is released, so a sink
+// whose drop routes a dead letter reaches the new sink instead of spinning on
+// the lock it is dropped under.
+#[cfg(feature = "test-support")]
+#[test]
+fn replacing_the_event_sink_drops_the_old_one_outside_the_lock() {
+  let mut executor = new_executor();
+  let (shared, _bus, (dead_events, _suppressed_events)) = shared_with_dead_letter_buckets(&mut executor);
+  let dead_letters = executor.dead_letters();
+  let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  shared.set_event_sink(Arc::new(ReenteringSink {
+    owner: shared.clone(),
+    dead_letters: dead_letters.clone(),
+    dropped: dropped.clone(),
+  }));
+  let replacement = Arc::new(CountingSink::default());
+
+  shared.set_event_sink(replacement.clone());
+
+  assert!(dropped.load(std::sync::atomic::Ordering::SeqCst), "the replacement drops the replaced sink");
+  assert_eq!(
+    replacement.dead_letters.load(std::sync::atomic::Ordering::SeqCst),
+    1,
+    "the dead letter routed from the drop reaches the new sink"
+  );
+  assert_eq!(dead_events.lock().unwrap().len(), 1, "the dead letter routed from the drop reaches the event stream");
+}
+
+// The executor, the shared state behind the dead letters handle, and the job
+// that hands the sink a dead letter each hold the sink; dropping the system
+// and every handle releases it.
+#[cfg(feature = "test-support")]
+#[test]
+fn dropping_the_system_and_its_handles_releases_the_event_sink() {
+  let system =
+    crate::kernel::actor_system::ActorSystem::new("DeadLettersSinkLeakSpec", Arc::new(ChannelBoundary::new()));
+  let sink = Arc::new(CountingSink::default());
+  let weak = Arc::downgrade(&sink);
+  system.set_event_sink(sink.clone());
+  let dead_letters = system.dead_letters();
+
+  dead_letters.tell("boom", dead_letters.clone());
+  assert_eq!(sink.dead_letters.load(std::sync::atomic::Ordering::SeqCst), 1, "the sink is handed the dead letter");
+
+  drop(system);
+  drop(dead_letters);
+  drop(sink);
+
+  assert!(weak.upgrade().is_none(), "the event sink outlives the system and its handles");
+}
+
 // Keeps `EventStreamBusWeak` in use for the module above when it is compiled
 // again (it is the weak handle type the shared state holds); remove this and
 // the import once a test reads the handle directly.

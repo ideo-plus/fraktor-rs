@@ -367,7 +367,7 @@ testkit は `DeadLetterKind` を `match` して前置きを選ぶ。カーネル
 - feature なしの dead letter の経路は、元のコードと同じである。`DeadLettersShared::publish` は元のまま。feature なしの `publish_dead_letter` は `publish` を呼ぶだけである
 - 既存の `EventSink` の実装（`crates/` に `EventSinkRegistry` のほか 23 個。どれも試験の中の `RecordingSink`・`ErrorSink` など）は変えなくてよい。feature なしでは trait が元と同じで、feature ありでも足したのは既定の実装を持つメソッドだけである
 
-`DeadLettersShared` は sink を強い参照で持つ。sink はもともと executor の欄（`SharedTables::event_sink`）も強い参照で持っているので、所有の向きは変わらない。dead letters の handle の clone が系より長く残ると、sink もそれだけ長く残る。`crates/` の sink（`EventSinkRegistry` と試験の 23 個）は、どれも `ActorRef`・`ActorSystem`・`Weak` を持たないので、循環にはならない。sink や系の `strong_count` を確かめる試験も無い。AGENTS.md の Arc の行が求めるリーク検証と Drop 再入の試験は足していない。
+`DeadLettersShared` は sink を強い参照で持つ。sink はもともと executor の欄（`SharedTables::event_sink`）も強い参照で持っているので、所有の向きは変わらない。dead letters の handle の clone が系より長く残ると、sink もそれだけ長く残る。`crates/` の sink（`EventSinkRegistry` と試験の 23 個）は、どれも `ActorRef`・`ActorSystem`・`Weak` を持たないので、循環にはならない。AGENTS.md の Arc の行が求める試験は、`dead_letters_shared_test.rs` に 2 つ足した（`test-support` の下。未コンパイル）。`dropping_the_system_and_its_handles_releases_the_event_sink` は、sink を入れた系で dead letter を 1 件流し、系と dead letters の handle を drop したあと、sink の `Weak::upgrade()` が `None` になることを確かめる（executor の欄、`DeadLettersShared` の欄、ジョブのクロージャの 3 つを通る）。`replacing_the_event_sink_drops_the_old_one_outside_the_lock` は、差し替えで落ちる sink の `Drop` から dead letter を流し、固まらずに新しい sink と event stream に届くことを確かめる。なお、`ActorSystem::set_event_sink` の executor の欄（`executor_value.rs` の `*self.event_sink.lock() = Some(sink)`）は、#731 の前から、差し替えた sink をロックの中で drop する。実際の経路で前の sink が最後に落ちるのはここなので、`DeadLettersShared` の側の試験はこの箇所を確かめない。この PR では直していない。
 
 feature を有効にしたときに見える `EventSink::publish_dead_letter` と `kernel::actor::test_support::DeadLetterKind` は、testkit のための接続である。通常の利用者向けの API としては扱わない（rustdoc にも出さない）。testkit は `fraktor-actor` を `test-support` つきで使う（`fraktor-testkit/Cargo.toml`）ので、testkit に依存する試験の系では、この口が有効になる。
 
@@ -394,8 +394,18 @@ Info を出すリスナーは、`FraktorSpec` が使う `ActorSystem::with_setup
 - 送り手の判定：原典は自分の系の `deadLetters` と比べる。`DeadLetterKind::of` が使う `is_dead_letters()` は、ほかの系の dead letters の handle でも真になる。1 つの系の中では違いは出ない。ケース 4 の送り手は probe、ケース 5 の送り手は自分の系の dead letters なので、どちらも原典と同じ前置きになる
 - 試験のコードが出した `DeadLetter`：原典の購読者は、試験のコードが `eventStream.publish` で直に出した `DeadLetter` にも警告を出す。port の sink に渡るのはカーネルが出したものだけである。ケース 4・5 の dead letter はカーネルが出すので、影響しない
 - システムメッセージの `<msg>`：原典は case class の `toString`（例：`Create(None)`）で書く。port のシステムメッセージは `display_text` に自分の文字列を持たないので、型の名前になる。ケース 4・5 はシステムメッセージを使わない
+- 警告の log class：原典は宛先の参照のクラス（`rcp.getClass`、`:572・578`）である。registry は `DEAD_LETTER_LOG_CLASS`（`3`）に固定する。port は参照のクラスを参照の種別の整数（`ActorRef::unhandled_log_class`）で表し、dead letter の Info はそれを使う（#458）。#703 はアクターのクラス（`DiagnosticActorLogging`）の差なので、別の issue にした。宛先の log class を照らすフィルタは無い
+- どのフィルタにも当たらない警告：原典は `print` で出力する（`:579`）。registry は捨てる。フィルタの数には響かない。registry は #731 の前から、どのフィルタにも当たらないほかのイベントも捨てている（原典は `:569` で出力する）
 
-3 件とも、既存の issue は無かった（2026-12-04、413 件のタイトルと本文を照合）。`docs/pekko-differences.md` に一時的な行を足し、issue の欄には仮に #731 を入れた。個別の issue は起票待ちに回し、起票したら issue の欄を差し替える。
+最初の 3 件は副元帥の裁定で、後の 2 件はその外で見つけた。5 件とも既存の issue は無かった（2026-12-04 に照合）。起票した issue と、`docs/pekko-differences.md` の一時的な行の対応は次のとおり。
+
+| 差 | issue |
+|:---|:---|
+| 送り手の判定（ほかの系の dead letters） | #863 |
+| システムメッセージの `<msg>` | #864 |
+| 試験のコードが出した `DeadLetter` | #865 |
+| 警告の log class | #866 |
+| どのフィルタにも当たらない警告 | #867 |
 
 ### 警告の数を確かめる既存の試験
 
