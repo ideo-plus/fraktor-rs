@@ -139,9 +139,10 @@ module termination_callback_end {
   }
 
   // From outside: a drive stops the top-level actor if `/user` is stopping,
-  // and takes the end it reserves.
+  // and takes the end it reserves. A drive with nothing to do changes
+  // nothing, so the model never runs out of steps.
   action drive = all {
-    not(inCallback), userStopping, not(completed),
+    not(inCallback),
     input' = "drive",
     stopped' = stopped,
     notified' = notified,
@@ -149,8 +150,8 @@ module termination_callback_end {
     inCallback' = false,
     userStopping' = userStopping,
     reserved' = false,
-    completed' = true,
-    wakes' = wakes.append("wake"),
+    completed' = (completed or userStopping),
+    wakes' = if (userStopping and not(completed)) wakes.append("wake") else wakes,
   }
 
   action step = any {
