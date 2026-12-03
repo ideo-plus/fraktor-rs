@@ -1576,12 +1576,6 @@ impl SharedTables {
     self.tree.children_of(&parent.path())
   }
 
-  /// Returns the children of `parent` whose cell is in its mailbox: the ones
-  /// that have not closed.
-  fn open_children_of(&self, parent: &ActorRef) -> Vec<ActorRef> {
-    self.children_of(parent).into_iter().filter(|child| self.has_cell(child)).collect()
-  }
-
   /// Returns whether `child` is in the table of `parent`, by the identifier
   /// and the generation of its handle (Pekko's `getChildByRef`).
   fn is_child_in_table(&self, parent: &ActorRef, child: &ActorRef) -> bool {
@@ -4229,6 +4223,16 @@ impl SharedTables {
     Ok(self_ref)
   }
 
+  /// Ensures `parent` has a parent table entry before its constructor runs so
+  /// `ActorContext::actor_of` can create children during construction.
+  pub(crate) fn ensure_parent_entry(&self, parent: ActorRef) {
+    self.inner.with(|s| {
+      if s.parent_entry(&parent).is_none() {
+        s.insert_parent_entry(ParentEntry::new(parent, SupervisorStrategy::default_strategy()));
+      }
+    });
+  }
+
   /// Records the strategy `parent` applies to the children it starts.
   pub(crate) fn register_parent_strategy(&self, parent: ActorRef, strategy: SupervisorStrategy) {
     self.require_restart_clock(&strategy);
@@ -5093,18 +5097,17 @@ impl SharedTables {
     }
   }
 
-  /// Asks the actor or function reference `target` to stop.
+  /// Asks the actor, function reference, or temporary reply address to stop.
   ///
   /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
   /// on its system queue, which its own run handles, and no table is marked.
   /// Marking a child that is to die is `stop_from_context`. An actor of this
   /// system that has already stopped gets its `Terminate` routed to the dead
   /// letters as a suppressed letter, as Pekko's closed mailbox hands the
-  /// message to `system.deadLetters`. A target outside this system does
-  /// nothing. A function reference has no mailbox, so the executor ends it
-  /// here: it closes its boundary, which keeps its handler from running
-  /// again, stops its children, and tells its watchers once the last child
-  /// has gone.
+  /// message to `system.deadLetters`. A temporary reply address handles
+  /// `Terminate` on its own route. The executor closes a local function
+  /// reference's boundary, stops its children, and tells its watchers once
+  /// the last child has gone.
   pub(crate) fn stop(&self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     self.inner.with(|s| {
@@ -5115,6 +5118,10 @@ impl SharedTables {
         }
       }
     });
+    if target.is_temporary_reply() {
+      self.send_system_message(target, SystemMessage::Terminate);
+      return;
+    }
     let is_function_ref = self.inner.with(|s| s.function_refs.contains(target));
     if is_function_ref {
       self.stop_function_ref(target);
@@ -5384,6 +5391,9 @@ impl SharedTables {
   ///
   /// Mirrors `FaultHandling.handleChildTerminated`: the parent's strategy hook
   /// runs with the parent's context, so it may start a replacement child.
+  /// The hook gets every child the parent still holds (Pekko's `children`),
+  /// including a child that is running a message and a child that has stopped
+  /// but whose notice the parent has not handled yet.
   /// Its `sender()` comes from the parent's retained [`FailedMessage`]. A
   /// child's `Failed` records that child as the sender even when a different
   /// child terminates. The hook sees dead letters when the record is empty,
@@ -5405,7 +5415,7 @@ impl SharedTables {
       }
       Some(entry.strategy.clone())
     })?;
-    let mut siblings = self.open_children_of(&parent);
+    let mut siblings = self.children_of(&parent);
     siblings.sort_by(|left, right| left.path().name().cmp(right.path().name()));
     let mut stack = cell.take_stack();
     let mut local = cell.take_local_state();

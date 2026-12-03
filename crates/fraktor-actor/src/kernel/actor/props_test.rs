@@ -72,3 +72,13 @@ fn an_empty_recipe_can_be_cloned_like_any_other() {
 
   assert_eq!(clone.dispatcher(), None);
 }
+
+#[test]
+fn a_context_recipe_is_send_sync_cloneable_and_chainable() {
+  let props = Props::with_context(|_context| NoOp).with_dispatcher("pinned-dispatcher");
+  let clone = props.clone();
+
+  assert_eq!(clone.dispatcher(), Some("pinned-dispatcher"));
+  let message = Message::new(props);
+  assert!(message.is::<Props>());
+}

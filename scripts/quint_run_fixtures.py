@@ -22,6 +22,7 @@ The quint is the one pinned in package-lock.json (node_modules/.bin/quint).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -42,6 +43,8 @@ class Fixture:
     fields: tuple[str, ...]
     # (name, text, replacement, runs); the runs default to all of `runs`.
     mutants: tuple[tuple[str, str, str, tuple[str, ...]], ...] = ()
+    # Keeps the parts of a field the replay reads, to keep the fixture small.
+    project: Callable[[str, object], object] | None = None
 
     def outputs(self) -> list[tuple[Path, str, tuple[str, ...], str | None]]:
         """Each fixture file with its spec source, its runs, and, for a mutant, its name."""
@@ -69,6 +72,34 @@ FIXTURES = {
         fields=("requested", "log", "hooks", "sgPhase"),
         # postStop no longer reaches the function ref: it is closed first.
         mutants=(("no_handler", 'log.append("postStop").append("handler")', 'log.append("postStop")', ()),),
+    ),
+    # The runs from `init` whose failures the parent decides at once.
+    "post_restart_supervision": Fixture(
+        spec="crates/fraktor-actor/specs/post_restart_supervision.qnt",
+        out="crates/fraktor-actor/tests/post_restart_supervision_traces.json",
+        runs=(
+            "theDefaultParentStopsTheInstalledInstanceTest",
+            "customRestartUsesTheSameUidAndSkipsTheFailedInstanceHookTest",
+            "retryBudgetExhaustionStopsTheCurrentInstanceTest",
+            "fatalSurvivesSuccessAndNextReceiveFailureTest",
+            "preRestartPanicDoesNotSetFatalTest",
+            "inlinePanicResumesFatalChildWithTheChildFailureAsCauseTest",
+            "causedResumeForANonfatalInstanceOnlyUnsuspendsTest",
+        ),
+        fields=("w",),
+        # Each mutant runs `init` in one of the spec's broken modes, for the
+        # runs whose hooks or instance that mode changes.
+        mutants=tuple(
+            (name, "action init = initWith(Fixed)", f"action init = initWith({mode})", runs)
+            for name, mode, runs in (
+                ("clears_fatal", "ClearsFatalOnSuccess", ("fatalSurvivesSuccessAndNextReceiveFailureTest",)),
+                ("overwrites_fatal", "OverwritesFatalOnFailure", ("fatalSurvivesSuccessAndNextReceiveFailureTest",)),
+                ("skips_final_hook", "SkipsFinalHook",
+                 ("theDefaultParentStopsTheInstalledInstanceTest", "retryBudgetExhaustionStopsTheCurrentInstanceTest")),
+                ("resumes_fatal_without_restart", "ResumesFatalWithoutRestart",
+                 ("inlinePanicResumesFatalChildWithTheChildFailureAsCauseTest",)),
+            )
+        ),
     ),
     "test_fsm_ref_decision": Fixture(
         spec="crates/fraktor-actor/specs/test_fsm_ref_decision.qnt",
@@ -124,7 +155,7 @@ def generate(fixture: Fixture, source: str, runs: tuple[str, ...], mutant: str |
         spec.write_text(source)
         subprocess.run(
             [str(ROOT / "node_modules/.bin/quint"), "test", f"--seed={SEED}", f"--out-itf={out}/{{test}}.itf.json",
-             str(spec)],
+             f"--match=^({'|'.join(runs)})$", str(spec)],
             cwd=ROOT, check=mutant is None, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL if mutant else None,
         )
         traces = {}
@@ -133,10 +164,18 @@ def generate(fixture: Fixture, source: str, runs: tuple[str, ...], mutant: str |
             steps = actions(source, run)
             if len(steps) != len(states):
                 raise SystemExit(f"{run}: {len(steps)} actions but {len(states)} states")
-            traces[run] = [
-                {"action": step, **{field: state[field] for field in fixture.fields}}
-                for step, state in zip(steps, states)
-            ]
+            rows = []
+            for step, state in zip(steps, states):
+                # A step that a run expects to fail (`.fail()`) leaves a state
+                # with no variables; the state is the one before it.
+                if not all(field in state for field in fixture.fields):
+                    state = previous
+                previous = state
+                values = {field: state[field] for field in fixture.fields}
+                if fixture.project:
+                    values = {field: fixture.project(field, value) for field, value in values.items()}
+                rows.append({"action": step, **values})
+            traces[run] = rows
     lines = [f"{json.dumps(run)}:{json.dumps(states, separators=(',', ':'))}" for run, states in traces.items()]
     return "{\n" + ",\n".join(lines) + "\n}\n"
 
