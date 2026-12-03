@@ -397,9 +397,8 @@ impl Actor for FailingReleasedHook {
   }
 }
 
-// #636: without a catcher, the receive that answered the last hook unwinds
-// after its nested run; the end of the system is still published once, by
-// the next call that drives the system.
+// The receive that answered the last hook unwinds after its nested run.
+// The same drive publishes the end of the system once (#636, #737).
 #[test]
 fn the_end_is_published_once_after_the_last_hook_unwinds_from_receive() {
   let mut system = ActorSystem::without_failure_catcher("ReentryHookUnwind", Arc::new(ChannelBoundary::new()));
@@ -426,10 +425,9 @@ fn the_end_is_published_once_after_the_last_hook_unwinds_from_receive() {
   hook.tell("release", system.dead_letters());
   let unwound = catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).err().map(panic_text);
   assert_eq!(unwound.as_deref(), Some("hook failed after answering"));
-  let before_next_drive = (future.is_completed(), *wakes.0.lock().unwrap());
-  system.run_until_idle();
-  assert_eq!(before_next_drive, (false, 0));
   assert!(future.is_completed());
+  assert_eq!(*wakes.0.lock().unwrap(), 1);
+  system.run_until_idle();
   assert_eq!(*wakes.0.lock().unwrap(), 1);
 }
 

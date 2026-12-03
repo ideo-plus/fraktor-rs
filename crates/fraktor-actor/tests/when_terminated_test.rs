@@ -497,10 +497,9 @@ impl Actor for DrivesAnotherSystem {
   }
 }
 
-// A delivery of one system nested in the drive of another leaves the fatal
-// failure to the next call into its system (a temporary difference).
+// A system applies its own fatal policy even while its caller drives another system.
 #[test]
-fn a_fatal_delivery_nested_in_another_systems_drive_waits_for_the_next_call() {
+fn a_fatal_delivery_nested_in_another_systems_drive_terminates_its_own_system() {
   let exits = Arc::new(AtomicUsize::new(0));
   let mut inner = ActorSystem::with_failure_catcher(
     "Inner",
@@ -519,10 +518,9 @@ fn a_fatal_delivery_nested_in_another_systems_drive_waits_for_the_next_call() {
 
   outer.run_until_idle();
 
-  assert_eq!(exits.load(Ordering::SeqCst), 0);
-  assert!(!inner_future.is_completed());
-  assert!(inner.is_terminated());
+  assert_eq!(exits.load(Ordering::SeqCst), 1);
   assert!(inner_future.is_completed());
+  assert!(inner.is_terminated());
   assert!(!outer.is_terminated());
 }
 

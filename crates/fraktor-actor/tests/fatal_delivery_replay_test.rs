@@ -32,13 +32,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
-use fraktor_actor::kernel::actor_system::{ActorSystem, FatalErrorSettings, TerminationFuture};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, PoisonPill, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
+};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::{ActorSystem, FatalErrorSettings, TerminationFuture, WeakActorSystem};
 use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor::kernel::supervision::{FailureCatcher, RunOutcome, SupervisorStrategy};
 use serde::Deserialize;
+
+const FATAL: &str = "a fatal failure";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -155,7 +160,7 @@ struct Worker {
 impl Actor for Worker {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
     if message.downcast_ref::<&'static str>() == Some(&"fatal") {
-      panic!("a fatal failure");
+      panic::panic_any(FATAL);
     }
     self.counts.delivered.fetch_add(1, Ordering::SeqCst);
   }
@@ -184,10 +189,7 @@ fn observe(input: &str, boundary: &ExitRecordingBoundary, future: &TerminationFu
   }
 }
 
-fn replay(steps: Vec<Step>, exit_on: bool, expected_inputs: &[&str]) {
-  let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
-  assert_eq!(inputs.as_slice(), expected_inputs);
-
+fn system_with_probe(name: &str, exit_on: bool) -> (ActorSystem, Arc<ExitRecordingBoundary>, TerminationFuture) {
   let counts = Arc::new(Counts::default());
   let boundary = Arc::new(ExitRecordingBoundary {
     transport: ChannelBoundary::new(),
@@ -196,18 +198,23 @@ fn replay(steps: Vec<Step>, exit_on: bool, expected_inputs: &[&str]) {
     exits: Mutex::new(Vec::new()),
   });
   let setup = ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(exit_on));
-  let mut system =
-    ActorSystem::with_setup_and_failure_catcher("FatalDelivery", boundary.clone(), setup, Arc::new(PassThroughCatcher));
-  let worker_counts = Arc::clone(&counts);
-  let worker = system.actor_of(Props::new(move || Worker { counts: Arc::clone(&worker_counts) }));
-  let callback_counts = Arc::clone(&counts);
+  let system = ActorSystem::with_setup_and_failure_catcher(name, boundary.clone(), setup, Arc::new(PassThroughCatcher));
   system
     .register_on_termination(move || {
-      callback_counts.callbacks.fetch_add(1, Ordering::SeqCst);
+      counts.callbacks.fetch_add(1, Ordering::SeqCst);
     })
     .expect("a running system accepts a termination callback");
   let future = system.when_terminated();
   *boundary.future.lock().unwrap() = Some(future.clone());
+  (system, boundary, future)
+}
+
+fn replay(steps: Vec<Step>, exit_on: bool, expected_inputs: &[&str]) {
+  let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
+  assert_eq!(inputs.as_slice(), expected_inputs);
+
+  let (mut system, boundary, future) = system_with_probe("FatalDelivery", exit_on);
+  let worker = system.actor_of(worker_props(&boundary));
   system.run_until_idle();
 
   let mut failure_returned = false;
@@ -237,4 +244,202 @@ fn fatal_delivery_replay_exit_on() {
 #[test]
 fn fatal_delivery_replay_exit_off() {
   replay(traces().exit_off_test, false, &["ready", "tell", "fatal", "late"]);
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+enum Drive {
+  ReusedPermit,
+  OtherSystem,
+  DuringTerminate,
+  Reserved,
+  WaitingForHook,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Observation {
+  panic_returned: bool,
+  exits: u32,
+  callbacks: u32,
+  completed: bool,
+  nested_exits: u32,
+  nested_completed: bool,
+}
+
+impl Observation {
+  fn system_state(mut self, boundary: &ExitRecordingBoundary, future: &TerminationFuture) -> Self {
+    self.exits = boundary.exits.lock().unwrap().len().try_into().unwrap();
+    self.callbacks = boundary.counts.callbacks.load(Ordering::SeqCst);
+    self.completed = future.is_completed();
+    self
+  }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextTrace {
+  context: Drive,
+  exit_on: bool,
+  fixed: [Observation; 2],
+  legacy: [Observation; 2],
+}
+
+fn worker_props(boundary: &ExitRecordingBoundary) -> Props {
+  let counts = Arc::clone(&boundary.counts);
+  Props::new(move || Worker { counts: Arc::clone(&counts) })
+}
+
+fn returned_fatal<R>(drive: impl FnOnce() -> R) -> bool {
+  panic::catch_unwind(AssertUnwindSafe(drive)).is_err_and(|payload| payload.downcast_ref::<&str>() == Some(&FATAL))
+}
+
+#[derive(Clone)]
+struct NestedDriver {
+  worker: ActorRef,
+  target: WeakActorSystem,
+  boundary: Arc<ExitRecordingBoundary>,
+  future: TerminationFuture,
+  caught: Arc<Mutex<Observation>>,
+}
+
+impl Actor for NestedDriver {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.worker.tell("fatal", context.self_ref());
+    let panic_returned = returned_fatal(|| self.target.run_one());
+    *self.caught.lock().unwrap() = Observation {
+      panic_returned,
+      nested_exits: self.boundary.exits.lock().unwrap().len().try_into().unwrap(),
+      nested_completed: self.future.is_completed(),
+      ..Observation::default()
+    };
+  }
+}
+
+fn drive_from_receive(system: &mut ActorSystem, driver: NestedDriver) -> Observation {
+  let caught = Arc::clone(&driver.caught);
+  let actor = system.actor_of(Props::new(move || driver.clone()));
+  system.run_until_idle();
+  actor.tell((), system.dead_letters());
+  system.run_until_idle();
+  let mut observed = caught.lock().unwrap();
+  core::mem::take(&mut *observed)
+}
+
+fn spawn_system_actor(system: &ActorSystem, name: &str, props: Props) -> ActorRef {
+  let guardian = system.dead_letters().path().parent().with_child("system");
+  let guardian = system.resolve_actor_ref(&guardian);
+  system
+    .downgrade()
+    .try_spawn_child(&guardian, props, Some(name), SupervisorStrategy::default_strategy())
+    .expect("a live system guardian starts a child")
+}
+
+struct FailOnUserStop(ActorRef, ActorRef);
+
+impl Actor for FailOnUserStop {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn post_stop(&mut self) {
+    self.0.tell("fatal", self.1.clone());
+  }
+}
+
+struct WaitingHook {
+  guardian: ActorRef,
+  received: Arc<AtomicU32>,
+}
+
+impl Actor for WaitingHook {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.tell(&self.guardian, RegisterTerminationHook);
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<TerminationHook>() {
+      self.received.fetch_add(1, Ordering::SeqCst);
+    } else {
+      context.tell(&self.guardian, TerminationHookDone);
+    }
+  }
+}
+
+fn drive_with_hook_wait(system: &mut ActorSystem, worker: &ActorRef) -> bool {
+  let guardian = system.resolve_actor_ref(&system.dead_letters().path().parent().with_child("system"));
+  let received = Arc::new(AtomicU32::new(0));
+  let hook_received = Arc::clone(&received);
+  let hook = spawn_system_actor(
+    system,
+    "hook",
+    Props::new(move || WaitingHook { guardian: guardian.clone(), received: Arc::clone(&hook_received) }),
+  );
+  system.run_until_idle();
+  let future = system.terminate();
+  assert_eq!(received.load(Ordering::SeqCst), 1);
+  assert!(!future.is_completed());
+
+  worker.tell("fatal", system.dead_letters());
+  hook.tell("release", system.dead_letters());
+  returned_fatal(|| system.run_until_idle())
+}
+
+fn drive_during_shutdown(system: &mut ActorSystem, boundary: &ExitRecordingBoundary, drive: Drive) -> bool {
+  let worker = spawn_system_actor(system, "worker", worker_props(boundary));
+  match drive {
+    | Drive::DuringTerminate => {
+      system.actor_of(worker_props(boundary));
+      system.run_until_idle();
+      worker.tell("fatal", system.dead_letters());
+      returned_fatal(|| system.terminate())
+    },
+    | Drive::Reserved => {
+      let sender = system.dead_letters();
+      system.actor_of(Props::new(move || FailOnUserStop(worker.clone(), sender.clone())));
+      system.run_until_idle();
+      let user = system.dead_letters().path().parent().with_child("user");
+      system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
+      returned_fatal(|| system.run_until_idle())
+    },
+    | Drive::WaitingForHook => drive_with_hook_wait(system, &worker),
+    | _ => unreachable!("this drive begins in shutdown"),
+  }
+}
+
+fn drive_context(system: &mut ActorSystem, boundary: &Arc<ExitRecordingBoundary>, drive: Drive) -> Observation {
+  match drive {
+    | Drive::ReusedPermit | Drive::OtherSystem => {
+      let driver = NestedDriver {
+        worker: system.actor_of(worker_props(boundary)),
+        target: system.downgrade(),
+        boundary: Arc::clone(boundary),
+        future: system.when_terminated(),
+        caught: Arc::new(Mutex::new(Observation::default())),
+      };
+      if matches!(drive, Drive::ReusedPermit) {
+        drive_from_receive(system, driver)
+      } else {
+        system.run_until_idle();
+        let mut other = ActorSystem::new("OuterSystem", Arc::new(ChannelBoundary::new()));
+        let observed = drive_from_receive(&mut other, driver);
+        assert!(!other.is_terminated());
+        observed
+      }
+    },
+    | _ => Observation { panic_returned: drive_during_shutdown(system, boundary, drive), ..Observation::default() },
+  }
+}
+
+#[test]
+fn fatal_delivery_contexts_reject_the_legacy_quint_traces() {
+  let traces: Vec<ContextTrace> = itf::from_str(include_str!("fatal_delivery_contexts_traces.json"))
+    .expect("decode the fatal delivery context traces");
+  for trace in traces {
+    let (mut system, boundary, future) = system_with_probe("FatalDeliveryContext", trace.exit_on);
+    assert_eq!(Observation::default().system_state(&boundary, &future), trace.fixed[0]);
+    assert_eq!(trace.fixed[0], trace.legacy[0]);
+    let observed = drive_context(&mut system, &boundary, trace.context).system_state(&boundary, &future);
+    assert_ne!(observed, trace.legacy[1], "{:?}, exit on = {}", trace.context, trace.exit_on);
+    assert_eq!(observed, trace.fixed[1], "{:?}, exit on = {}", trace.context, trace.exit_on);
+    system.terminate();
+    assert_eq!(boundary.counts.callbacks.load(Ordering::SeqCst), 1);
+  }
 }
