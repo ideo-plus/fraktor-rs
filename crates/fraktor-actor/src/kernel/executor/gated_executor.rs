@@ -16,27 +16,57 @@
 
 //! The executor of one system behind the permit to drive it.
 
+use portable_atomic::{AtomicUsize, Ordering};
+
 use crate::kernel::executor::Executor;
 use crate::kernel::sync::lock;
+
+/// The value of the holder record while no named execution context holds
+/// the permit. A boundary that names a context with this value is treated
+/// as one that cannot tell contexts apart.
+const NO_HOLDER: usize = usize::MAX;
 
 /// The executor of one system and its execution permit.
 ///
 /// Every operation of the executor takes `&self`: its tables keep their
 /// own short locks. The permit is what remains of the lock that used to
-/// wrap the whole executor, and it has one job: one thread drives a system
-/// at a time. A thread that already holds the permit further out on its
-/// call stack, as an actor's `receive` does when it calls back into its
-/// system, reuses it (`Executor::lend`); another thread is refused at once
-/// until stage 5 of #234 (#256), as design decision D5 fixes. The model is
+/// wrap the whole executor, and it has one job: one execution context
+/// drives a system at a time. A context that already holds the permit
+/// further out on its call stack, as an actor's `receive` does when it
+/// calls back into its system, reuses it (`Executor::lend`); another
+/// context is refused at once until stage 5 of #234 (#256), as design
+/// decision D5 fixes. The model is
 /// `crates/fraktor-actor/specs/execution_permit.qnt`.
+///
+/// A `std` build tells the contexts apart by the threads' record of the
+/// permits they hold (#688). A `no_std` build has no thread local: it
+/// tells them apart by the context the boundary names
+/// (`ShardBoundary::reentry_context_id`), which the gate keeps in
+/// `holder` while that context holds the permit (#689).
 pub(crate) struct GatedExecutor {
   executor: Executor,
   permit: spin::Mutex<()>,
+  holder: AtomicUsize,
+}
+
+/// Keeps the holder of a permit recorded on its gate, and clears it when
+/// the call that took the permit returns or unwinds.
+pub(crate) struct HolderRecord<'a> {
+  gate: &'a GatedExecutor,
+  recorded: bool,
+}
+
+impl Drop for HolderRecord<'_> {
+  fn drop(&mut self) {
+    if self.recorded {
+      self.gate.holder.store(NO_HOLDER, Ordering::Release);
+    }
+  }
 }
 
 impl GatedExecutor {
   pub(crate) const fn new(executor: Executor) -> Self {
-    Self { executor, permit: spin::Mutex::new(()) }
+    Self { executor, permit: spin::Mutex::new(()), holder: AtomicUsize::new(NO_HOLDER) }
   }
 
   /// Returns the executor, shared with every caller that holds or reuses
@@ -54,5 +84,29 @@ impl GatedExecutor {
   /// Takes the permit when no other caller holds it.
   pub(crate) fn try_take_permit(&self) -> Option<spin::MutexGuard<'_, ()>> {
     self.permit.try_lock()
+  }
+
+  /// Returns the execution context of the caller, as far as the build tells
+  /// contexts apart by the boundary: `None` on `std`, which ignores the
+  /// boundary, and when the boundary cannot tell.
+  pub(crate) fn declared_context(&self) -> Option<usize> {
+    crate::adaptor::declared_context(|| self.executor.boundary_reentry_context_id())
+      .filter(|context| *context != NO_HOLDER)
+  }
+
+  /// Returns whether `context` holds the permit further out on its call
+  /// stack. No context, `None`, never does.
+  pub(crate) fn is_held_by(&self, context: Option<usize>) -> bool {
+    context.is_some_and(|context| context != NO_HOLDER && self.holder.load(Ordering::Acquire) == context)
+  }
+
+  /// Records `context` as the holder of the permit just taken, for as long
+  /// as the returned record lives. `None` records nothing.
+  pub(crate) fn record_holder(&self, context: Option<usize>) -> HolderRecord<'_> {
+    let context = context.filter(|context| *context != NO_HOLDER);
+    if let Some(context) = context {
+      self.holder.store(context, Ordering::Release);
+    }
+    HolderRecord { gate: self, recorded: context.is_some() }
   }
 }

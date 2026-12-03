@@ -11,10 +11,11 @@ use spin::Mutex;
 
 use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{
-  Actor, ActorContext, IllegalStateException, PoolKind, Props, RouterConfig, Status, Terminated,
+  Actor, ActorContext, ActorKilledException, IllegalStateException, PoolKind, Props, RouterConfig, Status, Terminated,
 };
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{ScatterGatherTimeoutKey, SharedTables};
 use crate::kernel::message::Message;
 use crate::kernel::routing::{
@@ -91,8 +92,9 @@ enum InitialRoutees {
   Pool,
   Several,
   NoRoutee,
-  /// A pool whose only routee lives in another system, so the routee watches
-  /// the reply address across the gathering system's termination (#705).
+  /// A pool whose only routee and the asker live in another system, so the
+  /// routee watches the reply address and the asker hears the ask fail across
+  /// the gathering system's termination (#705, #772).
   Remote,
 }
 
@@ -127,11 +129,19 @@ impl Fixture {
       .and_then(Weak::upgrade)
       .ok_or_else(|| IllegalStateException::new("scatter-gather system is missing".into()))?;
 
+    let mut routee_system = matches!(initial_routees, InitialRoutees::Remote)
+      .then(|| ActorSystem::new("ScatterGatherMBTRoutee", Arc::new(ChannelBoundary::new())));
     let replies: Arc<Mutex<Vec<Message>>> = Arc::default();
-    let sender = system.function_ref("replies", {
+    let record_reply = {
       let replies = replies.clone();
-      move |_, message| replies.lock().push(message)
-    });
+      move |_: &ActorRef, message: Message| replies.lock().push(message)
+    };
+    // With a routee in another system, the asker is placed there too, so it
+    // outlives the gathering system and can hear its termination.
+    let sender = match routee_system.as_mut() {
+      | Some(other) => other.function_ref("replies", record_reply),
+      | None => system.function_ref("replies", record_reply),
+    };
     let asked: Arc<Mutex<Option<(ActorRef, ActorRef)>>> = Arc::default();
     let notices = Arc::new(Mutex::new(Vec::new()));
     let props = {
@@ -140,10 +150,10 @@ impl Fixture {
       Props::new(move || ProbeRoutee { asked: asked.clone(), notices: notices.clone() })
     };
     let within = Duration::from_secs(5);
-    let mut routee_system = None;
     match initial_routees {
       | InitialRoutees::Remote => {
-        let mut other = ActorSystem::new("ScatterGatherMBTRoutee", Arc::new(ChannelBoundary::new()));
+        let other =
+          routee_system.as_mut().ok_or_else(|| IllegalStateException::new("routee system is missing".into()))?;
         let routee = other.actor_of(props);
         let pool = system.actor_of(Props::empty().with_router(RouterConfig {
           pool: PoolKind::ScatterGatherFirstCompleted { within },
@@ -153,7 +163,6 @@ impl Fixture {
         pool.tell(AddRoutee::new(Routee::ActorRef(routee)), sender.clone());
         system.run_until_idle();
         pool.tell("question", sender);
-        routee_system = Some(other);
       },
       | InitialRoutees::Pool => {
         let pool = system.actor_of(props.with_router(RouterConfig {
@@ -231,6 +240,10 @@ impl Fixture {
       | "Terminate" => {
         drop(self.system.terminate());
       },
+      | "StopReply" => {
+        let (_, replier) = self.ask()?;
+        drop(replier.send_system_message(SystemMessage::Terminate));
+      },
       | other => return Err(IllegalStateException::new(format!("unexpected scatter-gather action {other}")).into()),
     }
     if !self.system.is_terminated() {
@@ -298,7 +311,6 @@ impl State<ReplyDriver> for ReplyState {
     };
     let replies = fixture.replies.lock();
     let outcome = match replies.as_slice() {
-      | [] if fixture.system.is_terminated() => Outcome::Closed,
       | [] => Outcome::Pending,
       | [message] if message.downcast_ref::<&str>() == Some(&"reply") => Outcome::Replied,
       | [message]
@@ -315,6 +327,13 @@ impl State<ReplyDriver> for ReplyState {
         }) =>
       {
         Outcome::NoRoutees
+      },
+      | [message]
+        if message.downcast_ref::<Status>().and_then(Status::cause).is_some_and(|cause| {
+          cause.downcast_ref::<ActorKilledException>().is_some_and(|cause| cause.message() == "Stopped")
+        }) =>
+      {
+        Outcome::Closed
       },
       | _ => return Err(IllegalStateException::new(format!("unexpected gather results: {replies:?}")).into()),
     };
@@ -393,4 +412,12 @@ fn termination_ends_reply_address_mbt() {
   replay("terminateNotifiesWatcherTest");
   replay("terminateWithoutWatcherTest");
   replay("terminateAfterReplyTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn stopping_the_reply_address_fails_the_ask_mbt() {
+  replay("stopReplyNotifiesWatcherTest");
+  replay("stopReplyWithoutWatcherTest");
+  replay("stopReplyAfterTimeoutTest");
 }

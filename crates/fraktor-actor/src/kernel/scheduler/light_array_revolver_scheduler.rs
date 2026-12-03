@@ -413,16 +413,27 @@ impl LightArrayRevolverScheduler {
     self.inner.set_failure_catcher(catcher);
   }
 
+  /// Returns the wheel origin in the clock's duration coordinates for Executor timers.
+  pub(crate) fn wheel_origin_nanos(&self, at: Duration) -> i128 {
+    let at_nanos = at.as_nanos() as i128;
+    let wheel_now = at_nanos as i64;
+    let start = self.inner.wheel.lock().ensure_started(wheel_now);
+    at_nanos - i128::from(wheel_now.wrapping_sub(start))
+  }
+
   /// Installs the system clock and preserves its wheel and fixed-rate time bases.
-  pub(crate) fn replace_clock(&self, clock: Arc<dyn Clock>, previous_now: Duration, installed_now: Duration) {
-    let old = {
-      let mut wheel = self.inner.wheel.lock();
-      let old = self.inner.clock.replace(clock, previous_now, installed_now);
-      wheel.rebase_clock(previous_now.as_nanos() as i64, installed_now.as_nanos() as i64);
-      self.inner.clock_generation.fetch_add(1, Ordering::Release);
-      old
-    };
-    drop(old);
+  /// Returns the old clock so the caller can release it outside its lock.
+  pub(crate) fn replace_clock(
+    &self,
+    clock: Arc<dyn Clock>,
+    previous_now: Duration,
+    installed_now: Duration,
+  ) -> Option<Arc<dyn Clock>> {
+    let mut wheel = self.inner.wheel.lock();
+    let old = self.inner.clock.replace(clock, previous_now, installed_now);
+    wheel.rebase_clock(previous_now.as_nanos() as i64, installed_now.as_nanos() as i64);
+    self.inner.clock_generation.fetch_add(1, Ordering::Release);
+    old.map(|sample| sample.clock)
   }
 
   /// Creates a new scheduler starting at an explicit `start_tick` for testing

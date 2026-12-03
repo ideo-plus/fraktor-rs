@@ -34,8 +34,9 @@ use fraktor_actor::kernel::actor::{
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
 use fraktor_actor::kernel::event::{EventClass, EventStream};
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
+use fraktor_actor::kernel::executor::ShardBoundary;
+use fraktor_actor::kernel::message::{Envelope, Message};
+use fraktor_actor::kernel::supervision::{FailureCatcher, SupervisorStrategy};
 
 const ALREADY_BORROWED: &str = "already borrowed: re-entrant or concurrent use";
 const HANG_LIMIT: Duration = Duration::from_secs(10);
@@ -153,6 +154,59 @@ fn spawn_and_stop_from_receive_take_effect_before_the_receive_returns() {
 #[test]
 fn another_thread_is_refused_while_a_receive_drives_the_system() {
   let mut system = ActorSystem::new("ReentryOtherThread", Arc::new(ChannelBoundary::new()));
+  let log: Log = Log::default();
+  let outer_log = log.clone();
+  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
+    let system = context.system();
+    let refused = std::thread::scope(|scope| {
+      scope.spawn(|| catch_unwind(AssertUnwindSafe(|| system.run_one())).err().map(panic_text)).join().unwrap()
+    });
+    record(&outer_log, refused.unwrap_or_else(|| "accepted".to_string()));
+  }));
+  system.run_until_idle();
+  outer.tell("go", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!(entries(&log), [ALREADY_BORROWED]);
+}
+
+/// A boundary that names one execution context for every caller (#689).
+struct OneContextBoundary(ChannelBoundary);
+
+impl ShardBoundary for OneContextBoundary {
+  fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    self.0.failure_catcher()
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.0.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.0.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.0.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.0.has_pending()
+  }
+
+  fn close(&self) {
+    self.0.close();
+  }
+
+  fn reentry_context_id(&self) -> Option<usize> {
+    Some(7)
+  }
+}
+
+/// The `std` build ignores the context a boundary names: a constant does
+/// not let another thread through (#689), and D5 holds until stage 5 (#256).
+#[test]
+fn a_boundary_naming_one_context_does_not_let_another_thread_through() {
+  let mut system = ActorSystem::new("ReentryOneContext", Arc::new(OneContextBoundary(ChannelBoundary::new())));
   let log: Log = Log::default();
   let outer_log = log.clone();
   let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
