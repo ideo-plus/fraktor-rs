@@ -300,6 +300,12 @@ impl WeakActorSystem {
   /// executor, on the thread that drives the stop, and may call back into
   /// the system on that thread; a stop it causes is reported once the
   /// running callback returns.
+  ///
+  /// A callback that panics in a system with a `FailureCatcher` does not cut
+  /// the stop short: the stop finishes, the other callbacks and the stops
+  /// they cause are reported, and the first panic is raised again when the
+  /// outermost call into the system on that thread returns. The system keeps
+  /// running. Without a catcher the panic unwinds out of the stop at once.
   pub fn on_termination<F>(&self, callback: F)
   where
     F: Fn(&ActorRef) + Send + 'static,

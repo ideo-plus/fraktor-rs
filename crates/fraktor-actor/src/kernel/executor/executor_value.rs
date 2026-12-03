@@ -994,6 +994,9 @@ struct ExecutorState {
   termination_callbacks: Vec<TerminationCallback>,
   termination_callback_queue: VecDeque<(ActorRef, Vec<TerminationCallback>)>,
   driving_termination_callbacks: bool,
+  /// The value the first termination callback that failed in the current
+  /// outermost call raised, kept until that call returns.
+  termination_callback_failure: Option<Box<dyn core::any::Any + Send>>,
   system_termination_callbacks: SystemTerminationCallbacks,
   drained_system_callbacks: Vec<SystemTerminationCallback>,
   pending_termination_completion: bool,
@@ -1406,6 +1409,7 @@ impl Executor {
       termination_callbacks: Vec::new(),
       termination_callback_queue: VecDeque::new(),
       driving_termination_callbacks: false,
+      termination_callback_failure: None,
       system_termination_callbacks: SystemTerminationCallbacks::new(),
       drained_system_callbacks: Vec::new(),
       pending_termination_completion: false,
@@ -5655,17 +5659,19 @@ impl SharedTables {
   }
 
   /// Removes `target` from the live function reference table and closes
-  /// its boundary.
-  fn close_function_ref(&self, target: &ActorRef) {
+  /// its boundary. Returns `false` when another stop took it first.
+  fn close_function_ref(&self, target: &ActorRef) -> bool {
     let reference = self.inner.with(|s| {
       s.function_refs.iter().position(|reference| reference == target).map(|index| s.function_refs.remove(index))
     });
+    let Some(reference) = reference else {
+      return false;
+    };
     self.tree.remove_function_ref(&target.path().parent(), target);
-    if let Some(reference) = reference {
-      if let Some(boundary) = reference.boundary() {
-        boundary.close();
-      }
+    if let Some(boundary) = reference.boundary() {
+      boundary.close();
     }
+    true
   }
 
   /// Clears every watch the cell `cell` holds as a watcher.
@@ -5731,6 +5737,15 @@ impl SharedTables {
   /// A callback that stops another reference on the same call stack, as
   /// Pekko's unsubscriber may on a `Terminated` it receives, queues the new
   /// notice; the outermost caller runs it once the running callback returns.
+  ///
+  /// A callback that panics under the system's catcher does not cut the stop
+  /// short. Pekko tells a function reference's watchers inside
+  /// `finishTerminate`, whose `try`/`finally` chain still closes the mailbox,
+  /// tells the parent and the watchers, and clears the actor before the
+  /// exception leaves (`dungeon/FaultHandling.scala:247-276`). The other
+  /// callbacks and the queued notices run too, so every reference still ends
+  /// with its parent and each notice is told once. The first value is kept
+  /// and raised again when the outermost call into the system returns.
   fn run_termination_callbacks(&self, target: &ActorRef) {
     self.inner.with(|s| {
       if !s.termination_callbacks.is_empty() {
@@ -5753,6 +5768,7 @@ impl SharedTables {
       return;
     }
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
+    let catcher = self.inner.with(|s| s.catcher.clone());
     while let Some((target, callbacks)) = self.inner.with(|s| {
       let next = s.termination_callback_queue.pop_front();
       if next.is_none() {
@@ -5765,17 +5781,59 @@ impl SharedTables {
           continue;
         };
         let loan = TerminationCallbackLoan { slot: callback, function: Some(function) };
-        if let Some(function) = loan.function.as_ref() {
-          function(&target);
+        let Some(function) = loan.function.as_ref() else {
+          continue;
+        };
+        match catcher.as_deref() {
+          | Some(catcher) => {
+            if let RunOutcome::Failed { message, payload, .. } = catcher.run(&mut || function(&target)) {
+              self.keep_termination_callback_failure(payload.unwrap_or_else(|| Box::new(message)), catcher);
+            }
+          },
+          | None => function(&target),
         }
       }
     }
     driver.armed = false;
   }
 
+  /// Keeps `payload` as the failure to raise when the outermost call
+  /// returns, unless an earlier failure is kept already.
+  ///
+  /// A later value is dropped under `catcher`, outside every lock, so its
+  /// own `Drop` cannot unwind through the stop. A `Drop` that panics yields
+  /// a new value, which is dropped the same way up to three times; the last
+  /// one is let go without running its `Drop`.
+  fn keep_termination_callback_failure(&self, payload: Box<dyn core::any::Any + Send>, catcher: &dyn FailureCatcher) {
+    let Some(mut later) = self.inner.with(|s| match s.termination_callback_failure {
+      | Some(_) => Some(payload),
+      | None => {
+        s.termination_callback_failure = Some(payload);
+        None
+      },
+    }) else {
+      return;
+    };
+    for _ in 0..3 {
+      let mut slot = Some(later);
+      match catcher.run(&mut || drop(slot.take())) {
+        | RunOutcome::Failed { payload: Some(next), .. } => later = next,
+        | RunOutcome::Completed | RunOutcome::Failed { payload: None, .. } => return,
+      }
+    }
+    core::mem::forget(later);
+  }
+
   /// Ends one live function reference.
+  ///
+  /// Only the stop that takes `target` out of the live table goes on, as
+  /// Pekko's `sendTerminated` empties `_watchedBy` once
+  /// (`ActorRef.scala:899-927`): a parent's stop that reaches a reference a
+  /// termination callback already stopped tells nobody again.
   fn stop_function_ref(&self, target: &ActorRef) {
-    self.close_function_ref(target);
+    if !self.close_function_ref(target) {
+      return;
+    }
     self.stop_function_refs_of(target);
     self.unwatch_non_cell(target);
     if self.stop_children_and_wait(target, WaitReason::Termination) || self.owned_refs_pending(target) {
@@ -8381,6 +8439,7 @@ impl Executor {
   ) -> R {
     let executor = gate.executor();
     let held = crate::adaptor::HeldPermit::register(gate);
+    let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor };
     let holder = gate.record_holder(declared);
     if executor.fatal.load(Ordering::Acquire) {
       executor.stop_all();
@@ -8399,7 +8458,8 @@ impl Executor {
     let result = work(executor);
     drop(holder);
     drop(held);
-    let (callbacks, catcher, pending_completion) = executor.inner.with(|s| {
+    let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
+      let callback_failure = s.termination_callback_failure.take();
       let callbacks = core::mem::take(&mut s.drained_system_callbacks);
       let catcher = s.catcher.clone();
       let pending_completion = if s.pending_termination_completion {
@@ -8408,8 +8468,9 @@ impl Executor {
       } else {
         false
       };
-      (callbacks, catcher, pending_completion)
+      (callbacks, catcher, pending_completion, callback_failure)
     });
+    drop(failure_on_unwind);
     let pending_completion = if pending_completion {
       Some((Arc::clone(&executor.reservations), executor.termination.clone(), executor.termination_outcome()))
     } else {
@@ -8419,6 +8480,9 @@ impl Executor {
     let finish_on_drop = FinishOnDrop { pending: pending_completion };
     Self::run_system_termination_callbacks(callbacks, catcher);
     drop(finish_on_drop);
+    if let Some(payload) = callback_failure {
+      crate::adaptor::resume_panic(payload);
+    }
     result
   }
 
@@ -8454,6 +8518,21 @@ impl Drop for TerminationCallbackDriver<'_> {
   fn drop(&mut self) {
     if self.armed {
       self.shared.inner.with(|s| s.driving_termination_callbacks = false);
+    }
+  }
+}
+
+/// Lets go of a kept termination callback failure when the outermost call
+/// unwinds for another reason, without running its `Drop` during the
+/// unwind, so a later call never raises it.
+struct TerminationCallbackFailureOnUnwind<'a> {
+  shared: &'a SharedTables,
+}
+
+impl Drop for TerminationCallbackFailureOnUnwind<'_> {
+  fn drop(&mut self) {
+    if let Some(payload) = self.shared.inner.with(|s| s.termination_callback_failure.take()) {
+      core::mem::forget(payload);
     }
   }
 }
