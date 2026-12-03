@@ -33,6 +33,9 @@ module termination_callback_end {
   var wakes: List[str]
 
   pure def has(l: List[str], x: str): bool = l.indices().exists(i => l[i] == x)
+  // The end of the system stops every reference still running, and their
+  // callbacks run as part of the end, before it completes.
+  pure def unstopped(l: List[str]): List[str] = ["first", "second"].select(r => not(has(l, r)))
 
   action init = all {
     input' = "ready",
@@ -113,7 +116,7 @@ module termination_callback_end {
   action nestedRunBugEnds = all {
     inCallback, userStopping, not(reserved),
     input' = "run",
-    stopped' = stopped,
+    stopped' = stopped.concat(unstopped(stopped)),
     notified' = notified,
     queue' = [],
     inCallback' = inCallback,
@@ -128,8 +131,9 @@ module termination_callback_end {
   action callbackReturns = all {
     inCallback,
     input' = "return",
-    stopped' = stopped,
-    notified' = notified.concat(queue),
+    stopped' = if (reserved and not(completed)) stopped.concat(unstopped(stopped)) else stopped,
+    notified' = if (reserved and not(completed)) notified.concat(queue).concat(unstopped(stopped))
+      else notified.concat(queue),
     queue' = [],
     inCallback' = false,
     userStopping' = userStopping,
@@ -144,8 +148,8 @@ module termination_callback_end {
   action drive = all {
     not(inCallback),
     input' = "drive",
-    stopped' = stopped,
-    notified' = notified,
+    stopped' = if (userStopping and not(completed)) stopped.concat(unstopped(stopped)) else stopped,
+    notified' = if (userStopping and not(completed)) notified.concat(unstopped(stopped)) else notified,
     queue' = queue,
     inCallback' = false,
     userStopping' = userStopping,
@@ -191,7 +195,7 @@ module termination_callback_end {
     .then(nestedRun)
     .expect(not(completed) and invariant)
     .then(callbackReturns)
-    .expect(notified == ["first"] and completed and wakes == ["wake"] and invariant)
+    .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
 
   // The callback stops `/user` but does not drive: the end comes with the
   // next drive outside.

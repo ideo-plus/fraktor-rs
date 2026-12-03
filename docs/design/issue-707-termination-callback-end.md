@@ -78,6 +78,7 @@
 
 - 入力ごとの動作は次のとおり。`stop_first`（外から `first` を止めると、その callback に入る）、`stop_second`、`stop_user`、`run`（callback の中で系を回し、終了を予約する）、`return`（callback が戻り、待っていた通知を走らせてから、予約した終了を確定する）、`drive`（外からの駆動）。
 - 不変条件は 4 つ。`completedOnlyAfterTheCallbacks`（callback が走っている間は future が完了しない）、`everyAcceptedNoticeRuns`（終了の前に止めた参照の callback は、すべて走っている）、`noticesRunOnce`、`wokenOnce`。
+- 系の終了は、まだ止まっていない参照（ここでは `second`）も止め、その callback も終了が完了する前に走る。最初の CI で、兄弟を止めない run の再生が `return` の時点で `["first", "second"]` を観測したので、仕様にこれを足した。
 - 不具合の版 `nestedRunBugEnds` は、callback の中の入れ子の run が終了を確定してしまう形で、run `bugEndsInsideTheCallbackTest` で 2 つの不変条件が破れることを示す。
 - `quint-verify.json` に載せた。
 
