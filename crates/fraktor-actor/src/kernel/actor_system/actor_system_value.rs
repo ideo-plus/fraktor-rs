@@ -50,6 +50,7 @@ use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor_system::termination_future::TerminationFuture;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::actor_system::FatalErrorSettings;
+use crate::kernel::actor_system::InvalidActorSystemNameException;
 use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
@@ -126,12 +127,33 @@ impl ActorSystem {
   ///
   /// # Panics
   ///
+  /// Panics with the message of [`InvalidActorSystemNameException`] when
+  /// `name` is not made of word characters, as `ActorSystem(name)` throws
+  /// (`ActorSystem.scala:837-840`). Every other constructor checks the name
+  /// in the same way; [`try_new`](Self::try_new) returns the error instead.
+  ///
   /// Panics, after terminating the half-started system, when a registered
   /// extension fails to be created or the registrations cannot be read.
   /// [`with_extensions`](Self::with_extensions) returns that failure
   /// instead.
   pub fn new(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
     Self::with_setup(name, boundary, ActorSystemSetup::empty())
+  }
+
+  /// Creates a running actor system as [`new`](Self::new) does, or returns
+  /// the error that refuses `name`.
+  ///
+  /// Mirrors `ActorSystem(name)` with the original's
+  /// `IllegalArgumentException` as a value: a name matches
+  /// `^[a-zA-Z0-9][a-zA-Z0-9-_]*$`, ASCII only.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`InvalidActorSystemNameException`] when `name` is not made of
+  /// word characters. No system is created then.
+  pub fn try_new(name: &str, boundary: Arc<dyn ShardBoundary>) -> Result<Self, InvalidActorSystemNameException> {
+    InvalidActorSystemNameException::check(name)?;
+    Ok(Self::new(name, boundary))
   }
 
   /// Creates a running actor system as [`new`](Self::new) does, holding
@@ -145,14 +167,24 @@ impl ActorSystem {
   ///
   /// # Panics
   ///
-  /// Panics as [`new`](Self::new) does.
+  /// Panics when `name` is not made of word characters, as
+  /// [`new`](Self::new) does, before anything of the system is created.
+  /// Panics as [`new`](Self::new) does when a library extension fails.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
     Self::start(name, boundary, setup).with_library_extensions()
   }
 
   /// Starts the system without creating any extension. Every public
   /// constructor creates the library extensions after this.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is not made of word characters, before anything of
+  /// the system is created, so every constructor refuses it in the same way.
   fn start(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
+    if let Err(error) = InvalidActorSystemNameException::check(name) {
+      panic!("{error}");
+    }
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);
