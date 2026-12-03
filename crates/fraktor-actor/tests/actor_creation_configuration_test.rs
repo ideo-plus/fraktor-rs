@@ -924,7 +924,7 @@ fn context_actor_of_checks_router_routee_before_head_and_reports_child_path() {
   );
   assert_configuration(
     missing_head,
-    &format!("Dispatcher [missing-head] not configured for router of {expected_child_path}"),
+    &format!("Dispatcher [pekko.actor.default-dispatcher] not configured for router of {expected_child_path}"),
   );
   assert_configuration(
     both_missing,
