@@ -1090,6 +1090,10 @@ enum ExecutorTimer {
 }
 
 impl ExecutorState {
+  fn can_settle_termination(&self) -> bool {
+    self.in_run_depth == 0 && !self.driving_termination_callbacks
+  }
+
   fn next_timer(&self) -> Option<(Duration, ExecutorTimer)> {
     [
       self.receive_timeout_index.keys().next().map(|&key| (key, ExecutorTimer::ReceiveTimeout)),
@@ -3678,13 +3682,14 @@ impl SharedTables {
   /// A notice handled by a run nested in another actor's `receive` leaves
   /// the phase to the end of the outermost run, as the reserved end does:
   /// the system branch still holds the actor whose cell is out, and its
-  /// stop waits until that `receive` returns.
+  /// stop waits until that `receive` returns. A notice handled while a
+  /// termination callback runs leaves it to the callback driver.
   fn maybe_finish_system_guardian(&self) {
     let ready = self.inner.with(|s| {
       s.system_guardian_phase == SystemGuardianPhase::Terminating
         && s.termination_hooks.is_empty()
         && !s.terminating_system
-        && s.in_run_depth == 0
+        && s.can_settle_termination()
     });
     if ready && !self.is_terminated() {
       self.terminate_system();
@@ -5877,10 +5882,12 @@ impl SharedTables {
     }
     let mut driver = TerminationCallbackDriver { shared: self, armed: true };
     let catcher = self.inner.with(|s| s.catcher.clone());
+    let mut outside_every_run = false;
     while let Some((target, callbacks)) = self.inner.with(|s| {
       let next = s.termination_callback_queue.pop_front();
       if next.is_none() {
         s.driving_termination_callbacks = false;
+        outside_every_run = s.in_run_depth == 0;
       }
       next
     }) {
@@ -5903,6 +5910,13 @@ impl SharedTables {
       }
     }
     driver.armed = false;
+    // Pekko completes `whenTerminated` only after the termination callbacks
+    // have run (`ActorSystem.scala:1335-1363`). An end that a callback
+    // reserved while it ran, outside every actor's run, is taken here, now
+    // that the queued notices have run too (#707).
+    if outside_every_run {
+      self.settle_after_run();
+    }
   }
 
   /// Keeps `payload` as the failure to raise when the outermost call
@@ -6516,7 +6530,9 @@ impl SharedTables {
   /// Does what the end of the outermost run owes: the reserved end of the
   /// system, and the stopped phase of `/system` once its last hook is gone.
   /// A run nested in another actor's `receive` leaves both to the run that
-  /// holds that actor's cell.
+  /// holds that actor's cell, and a run nested in a termination callback
+  /// leaves them to the callback driver, which settles once the running
+  /// callbacks have returned (#707).
   fn settle_after_run(&self) {
     self.run_reserved_termination();
     self.maybe_finish_system_guardian();
@@ -6529,12 +6545,12 @@ impl SharedTables {
     // them are still open, as Pekko's mailbox clean-up delivers it before
     // the branch teardown stops those subscribers.
     let (fatal_shutdown, should_terminate) = self.inner.with(|s| {
-      let outermost_run = s.in_run_depth == 0;
-      let reserved = outermost_run && s.termination_reserved && self.manual.is_empty();
+      let can_settle = s.can_settle_termination();
+      let reserved = can_settle && s.termination_reserved && self.manual.is_empty();
       if reserved {
         s.termination_reserved = false;
       }
-      let fatal_shutdown = outermost_run && s.fatal_delivery == FatalDelivery::ShutdownRequested;
+      let fatal_shutdown = can_settle && s.fatal_delivery == FatalDelivery::ShutdownRequested;
       (fatal_shutdown && !s.terminating_system, reserved && !s.terminating_system)
     });
     if fatal_shutdown {
@@ -7312,12 +7328,13 @@ impl SharedTables {
     true
   }
 
-  /// Drives the reserved fatal shutdown once the outer actor has returned
-  /// its cell. If the shutdown driver itself unwound, finish closing its
-  /// routes and callbacks without repeating interrupted actor hooks.
+  /// Drives the reserved fatal shutdown once the actor has returned its
+  /// cell and the termination callbacks have returned. If the shutdown
+  /// driver unwound, close its routes and run callbacks without repeating
+  /// interrupted actor hooks.
   fn finish_fatal_termination(&self) {
     let interrupted = self.inner.with(|s| {
-      if s.fatal_delivery != FatalDelivery::ShutdownRequested {
+      if s.fatal_delivery != FatalDelivery::ShutdownRequested || !s.can_settle_termination() {
         return None;
       }
       s.fatal_delivery = FatalDelivery::Handling;

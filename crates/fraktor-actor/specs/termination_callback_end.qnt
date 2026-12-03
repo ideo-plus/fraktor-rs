@@ -1,0 +1,226 @@
+// #707: an end of the system that a termination callback starts waits for
+// that callback, and keeps the notices the callback queued.
+//
+// Pekko v2.0.0 completes `whenTerminated` only after the registered
+// termination callbacks have run: `TerminationCallbacks` chains each callback
+// after the previous one and completes `terminationFuture` once the last has
+// returned (`ActorSystem.scala:1335-1363`). A reference that was stopped
+// before the end has had its termination told: `sendTerminated` hands the
+// notice to each watcher at the stop (`ActorRef.scala:899-927`), and nothing
+// takes it back when the system ends.
+//
+// The port tells the stop of every reference to its termination callbacks
+// (`WeakActorSystem::on_termination`). The callbacks run one notice at a
+// time; a notice that arrives while one runs waits in a queue, and the
+// callback driver runs it once the running callback returns. A callback may
+// call back into the system on the same thread. Here the callback of `first`
+// stops `second`, stops `/user` while an ordinary top-level actor still runs,
+// and drives the system (`run`), which reserves the end once that actor has
+// stopped. The reserved end is taken only where no callback is running: when
+// the callback driver has returned, or by a later drive outside it.
+//
+// `input` names what the replay does at each step. Every collection is a list
+// of strings so the fixture the replay reads stays plain JSON.
+module termination_callback_end {
+  var input: str
+  var stopped: List[str]
+  var notified: List[str]
+  var queue: List[str]
+  var inCallback: bool
+  var userStopping: bool
+  var reserved: bool
+  var completed: bool
+  var wakes: List[str]
+
+  pure def has(l: List[str], x: str): bool = l.indices().exists(i => l[i] == x)
+  // The end of the system stops every reference still running, and their
+  // callbacks run as part of the end, before it completes.
+  pure def unstopped(l: List[str]): List[str] = ["first", "second"].select(r => not(has(l, r)))
+
+  action init = all {
+    input' = "ready",
+    stopped' = [],
+    notified' = [],
+    queue' = [],
+    inCallback' = false,
+    userStopping' = false,
+    reserved' = false,
+    completed' = false,
+    wakes' = [],
+  }
+
+  // The system ends: every queued notice has run by now, and the end
+  // completes the future once, waking the one waiter.
+  action keepEnd = all {
+    completed' = completed,
+    wakes' = wakes,
+  }
+
+  // From outside: stopping `first` runs its callback at once, which is where
+  // the next inputs happen.
+  action stopFirst = all {
+    not(completed), not(has(stopped, "first")), not(inCallback),
+    input' = "stop_first",
+    stopped' = stopped.append("first"),
+    notified' = notified.append("first"),
+    queue' = queue,
+    inCallback' = true,
+    userStopping' = userStopping,
+    reserved' = reserved,
+    keepEnd,
+  }
+
+  // In the callback: stopping `second` queues its notice.
+  action stopSecond = all {
+    inCallback, not(has(stopped, "second")),
+    input' = "stop_second",
+    stopped' = stopped.append("second"),
+    notified' = notified,
+    queue' = queue.append("second"),
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = reserved,
+    keepEnd,
+  }
+
+  // In the callback: stopping `/user` asks the top-level actor to stop.
+  action stopUser = all {
+    inCallback, not(userStopping),
+    input' = "stop_user",
+    stopped' = stopped,
+    notified' = notified,
+    queue' = queue,
+    inCallback' = inCallback,
+    userStopping' = true,
+    reserved' = reserved,
+    keepEnd,
+  }
+
+  // In the callback: a nested drive stops the top-level actor, and the end is
+  // reserved. A callback is still running, so the end waits.
+  action nestedRun = all {
+    inCallback, userStopping, not(reserved),
+    input' = "run",
+    stopped' = stopped,
+    notified' = notified,
+    queue' = queue,
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = true,
+    keepEnd,
+  }
+
+  // The defect of #707: the nested drive takes the reserved end while the
+  // callback is still running. The end drops the queued notices and
+  // completes the future before the callback returns.
+  action nestedRunBugEnds = all {
+    inCallback, userStopping, not(reserved),
+    input' = "run",
+    stopped' = stopped.concat(unstopped(stopped)),
+    notified' = notified,
+    queue' = [],
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = false,
+    completed' = true,
+    wakes' = wakes.append("wake"),
+  }
+
+  // The callback of `first` returns. The driver runs the queued notices,
+  // and then takes a reserved end, as the end of an outermost run would.
+  action callbackReturns = all {
+    inCallback,
+    input' = "return",
+    stopped' = if (reserved and not(completed)) stopped.concat(unstopped(stopped)) else stopped,
+    notified' = if (reserved and not(completed)) notified.concat(queue).concat(unstopped(stopped))
+      else notified.concat(queue),
+    queue' = [],
+    inCallback' = false,
+    userStopping' = userStopping,
+    reserved' = false,
+    completed' = (completed or reserved),
+    wakes' = if (reserved and not(completed)) wakes.append("wake") else wakes,
+  }
+
+  // From outside: a drive stops the top-level actor if `/user` is stopping,
+  // and takes the end it reserves. A drive with nothing to do changes
+  // nothing, so the model never runs out of steps.
+  action drive = all {
+    not(inCallback),
+    input' = "drive",
+    stopped' = if (userStopping and not(completed)) stopped.concat(unstopped(stopped)) else stopped,
+    notified' = if (userStopping and not(completed)) notified.concat(unstopped(stopped)) else notified,
+    queue' = queue,
+    inCallback' = false,
+    userStopping' = userStopping,
+    reserved' = false,
+    completed' = (completed or userStopping),
+    wakes' = if (userStopping and not(completed)) wakes.append("wake") else wakes,
+  }
+
+  action step = any {
+    stopFirst, stopSecond, stopUser, nestedRun, callbackReturns, drive,
+  }
+
+  // The future is never completed while a termination callback is running.
+  val completedOnlyAfterTheCallbacks = not(completed) or not(inCallback)
+  // Every reference stopped before the end has had its callbacks run.
+  val everyAcceptedNoticeRuns = not(completed) or stopped.indices().forall(i => has(notified, stopped[i]))
+  // Each notice runs once, and the end wakes its waiter once.
+  val noticesRunOnce = notified.indices().forall(i => notified.indices().forall(j => i == j or notified[i] != notified[j]))
+  val wokenOnce = wakes.length() <= 1
+
+  val invariant = all {
+    completedOnlyAfterTheCallbacks,
+    everyAcceptedNoticeRuns,
+    noticesRunOnce,
+    wokenOnce,
+  }
+
+  // The order of #707: the end the callback starts completes after it returns,
+  // and the notice of `second` runs before that.
+  run endFromACallbackTest = init
+    .then(stopFirst)
+    .then(stopSecond)
+    .then(stopUser)
+    .then(nestedRun)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(callbackReturns)
+    .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
+
+  // The same end without a queued notice.
+  run endFromACallbackWithoutASiblingTest = init
+    .then(stopFirst)
+    .then(stopUser)
+    .then(nestedRun)
+    .expect(not(completed) and invariant)
+    .then(callbackReturns)
+    .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
+
+  // The callback stops `/user` but does not drive: the end comes with the
+  // next drive outside.
+  run endOnTheNextDriveTest = init
+    .then(stopFirst)
+    .then(stopSecond)
+    .then(stopUser)
+    .then(callbackReturns)
+    .expect(notified == ["first", "second"] and not(completed) and invariant)
+    .then(drive)
+    .expect(completed and wakes == ["wake"] and invariant)
+
+  // Control: a callback that stops another reference and does not end the
+  // system (the case #702 already covers).
+  run noEndTest = init
+    .then(stopFirst)
+    .then(stopSecond)
+    .then(callbackReturns)
+    .expect(notified == ["first", "second"] and not(completed) and wakes == [] and invariant)
+
+  // The defect: the nested drive ends the system inside the callback.
+  run bugEndsInsideTheCallbackTest = init
+    .then(stopFirst)
+    .then(stopSecond)
+    .then(stopUser)
+    .then(nestedRunBugEnds)
+    .expect(not(completedOnlyAfterTheCallbacks) and not(everyAcceptedNoticeRuns))
+}

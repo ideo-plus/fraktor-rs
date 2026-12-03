@@ -318,6 +318,12 @@ impl WeakActorSystem {
   /// they cause are reported, and the first panic is raised again when the
   /// outermost call into the system on that thread returns. The system keeps
   /// running. Without a catcher the panic unwinds out of the stop at once.
+  ///
+  /// An end of the system that a callback starts, by stopping `/user` and
+  /// driving the system, waits for the callbacks: the stops the callback
+  /// caused are reported first, and the end and its future complete once the
+  /// running callback has returned, as Pekko completes `whenTerminated` after
+  /// its termination callbacks.
   pub fn on_termination<F>(&self, callback: F)
   where
     F: Fn(&ActorRef) + Send + 'static,
