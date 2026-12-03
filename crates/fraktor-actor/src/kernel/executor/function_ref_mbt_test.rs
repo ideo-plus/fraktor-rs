@@ -786,6 +786,9 @@ fn function_ref_rejects_each_mutant() {
 // Negative controls of the stepped stop (#637, #819): each mutant replays
 // `stoppingStep` with the seed and bounds of `function_ref_stepped_stop_mbt`,
 // and the real function references reject its traces.
+// `stopNextRefBugNoClaim` is not among them: the replay runs the real stop
+// from the model's script at `finishStop`, and ending a reference that has
+// already ended changes nothing the replay compares.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn function_ref_stepped_stop_rejects_each_mutant() {
@@ -793,12 +796,6 @@ fn function_ref_stepped_stop_rejects_each_mutant() {
   for (variant, from, to) in [
     // A stop that begins after a failure has left still keeps it (#819).
     ("keeps-the-escaped-failure", "failed' = (failed and not(escaped)),", "failed' = failed,"),
-    // The stop ends a reference of its snapshot again after a callback stopped it (#637).
-    (
-      "no-claim",
-      "action stopNextRef: bool = all {",
-      "action stopNextRef: bool = stopNextRefBugNoClaim\n  action stopNextRefFixed: bool = all {",
-    ),
     // The failure leaves while the stop still runs (#637).
     (
       "escapes-before-the-stop-ends",
