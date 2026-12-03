@@ -2236,7 +2236,7 @@ impl SharedTables {
       });
       if let Some(target) = send_target {
         let sender = self.dead_letters();
-        self.send(sender, &target, Message::new(ReceiveTimeout::new(Duration::ZERO)));
+        target.send_message(Message::new(ReceiveTimeout::new(Duration::ZERO)), sender);
       }
       return Ok(());
     }
@@ -2315,7 +2315,7 @@ impl SharedTables {
       };
       if message.is::<PoisonPill>() || message.is::<Kill>() || message.is::<Identify>() {
         let sender = self.dead_letters();
-        self.send(sender, &target, message);
+        target.send_message(message, sender);
         return Ok(());
       }
       let mark = match &slot {
@@ -2328,7 +2328,7 @@ impl SharedTables {
         | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => target.clone(),
         | FsmTimerSlot::Named { .. } => self.dead_letters(),
       };
-      self.send(sender, &target, Message::new(mark));
+      target.send_message(Message::new(mark), sender);
       return Ok(());
     }
     let Some(deadline) = started_at.unwrap_or(now).checked_add(delay) else {
@@ -2544,14 +2544,14 @@ impl SharedTables {
     };
     if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
       let sender = self.dead_letters();
-      self.send(sender, &timer.target, timer.message);
+      timer.target.send_message(timer.message, sender);
       return true;
     }
     let sender = match &slot {
       | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => timer.target.clone(),
       | FsmTimerSlot::Named { .. } => self.dead_letters(),
     };
-    self.send(sender, &timer.target, Message::new(mark));
+    timer.target.send_message(Message::new(mark), sender);
     true
   }
 
@@ -2631,7 +2631,7 @@ impl SharedTables {
     };
     if let Some((target, timeout)) = send {
       let sender = self.dead_letters();
-      self.send(sender, &target, Message::new(ReceiveTimeout::new(timeout)));
+      target.send_message(Message::new(ReceiveTimeout::new(timeout)), sender);
     }
     true
   }
@@ -3219,10 +3219,12 @@ impl SharedTables {
       let catcher = self.inner.with(|s| s.catcher.clone());
       let outcome = match catcher.as_deref() {
         | Some(catcher) => catcher.run(&mut || {
-          self.send(guardian.clone(), &sender, identity.take().expect("identify reply is sent once"));
+          let from = guardian.clone();
+          sender.send_message(identity.take().expect("identify reply is sent once"), from);
         }),
         | None => {
-          self.send(guardian.clone(), &sender, identity.take().expect("identify reply is sent once"));
+          let from = guardian.clone();
+          sender.send_message(identity.take().expect("identify reply is sent once"), from);
           RunOutcome::Completed
         },
       };
@@ -3366,7 +3368,7 @@ impl SharedTables {
     });
     let guardian = self.system_guardian.clone();
     for hook in hooks {
-      self.send(guardian.clone(), &hook, Message::new(TerminationHook));
+      hook.send_message(Message::new(TerminationHook), guardian.clone());
     }
   }
 
@@ -3433,7 +3435,7 @@ impl SharedTables {
     }
     let wrapped = DeadLetter::from_message(message, sender.clone(), recipient.clone());
     let dead_letters = self.dead_letters();
-    self.send(sender, &dead_letters, Message::new(wrapped));
+    dead_letters.send_message(Message::new(wrapped), sender);
   }
 
   /// Starts a top-level actor after both the name checks and the
@@ -4718,7 +4720,7 @@ impl SharedTables {
         self.route_undeliverable(message, sender, guardian);
         return;
       }
-      self.send(sender, &guardian, message);
+      guardian.send_message(message, sender);
       return;
     }
     self.stop(target);
@@ -4819,7 +4821,7 @@ impl SharedTables {
     self.tell_watchers_we_died(cell, parent_notified_via_dwn, under_user_guardian);
     self.unwatch_watched_actors(cell);
     self.run_termination_callbacks(&target);
-    self.flush_deferred_replies(cell);
+    Self::flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
     let (removed_entry, removed_parents) = self.inner.with(|s| {
       let entry = s.actors.remove(&target.key());
@@ -5193,7 +5195,7 @@ impl SharedTables {
   }
 
   /// Sends the replies that `cell` deferred when it stopped.
-  fn flush_deferred_replies(&self, cell: &mut ActorCell) {
+  fn flush_deferred_replies(cell: &mut ActorCell) {
     let ready = cell.take_deferred_replies();
     for DeferredReply { reply_to, message } in ready {
       let sender = reply_to.clone();
@@ -5941,7 +5943,7 @@ impl SharedTables {
     let frame = FrameGuard { shared: self, key };
     let failed_payload = message.clone();
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
-      self.invoke_identify(cell, identify, sender, catcher.as_deref())
+      Self::invoke_identify(cell, identify, sender, catcher.as_deref())
     } else {
       cell.receive(self, message, sender, catcher.as_deref())
     };
@@ -6090,7 +6092,6 @@ impl SharedTables {
   }
 
   fn invoke_identify(
-    &self,
     cell: &ActorCell,
     identify: &Identify,
     sender: ActorRef,
@@ -6104,10 +6105,11 @@ impl SharedTables {
       Some(Message::new(ActorIdentity::from_message(identify.message_id().clone(), Some(target.clone()))));
     let outcome = match catcher {
       | Some(catcher) => catcher.run(&mut || {
-        self.send(target.clone(), &sender, identity.take().expect("identify reply is sent once"));
+        let from = target.clone();
+        sender.send_message(identity.take().expect("identify reply is sent once"), from);
       }),
       | None => {
-        self.send(target, &sender, identity.take().expect("identify reply is sent once"));
+        sender.send_message(identity.take().expect("identify reply is sent once"), target);
         RunOutcome::Completed
       },
     };
@@ -6623,11 +6625,6 @@ impl SharedTables {
   /// Returns whether `target` is one of the system's guardians.
   fn is_guardian(&self, target: &ActorRef) -> bool {
     target == &self.root_guardian || target == &self.user_guardian || target == &self.system_guardian
-  }
-
-  /// Sends `message` to `target`, naming `sender` as the sender of the envelope.
-  pub(crate) fn send(&self, sender: ActorRef, target: &ActorRef, message: Message) {
-    target.send_message(message, sender);
   }
 
   /// Takes one subscription notice of an event stream.
@@ -7306,7 +7303,7 @@ impl SharedTables {
       return;
     }
     self.unstash_cell(cell);
-    let reason = self.failure_reason(
+    let reason = Self::failure_reason(
       &target,
       cause.cause_name,
       cause.message.as_str(),
@@ -7458,7 +7455,6 @@ impl SharedTables {
   /// `target`, keeping `cause_payload` as the concrete value when the failure
   /// has one.
   fn failure_reason(
-    &self,
     target: &ActorRef,
     cause_name: &str,
     message: &str,
@@ -7499,7 +7495,7 @@ impl SharedTables {
     message: &str,
     cause_payload: Option<ErrorCause>,
   ) {
-    let event = self.failure_reason(target, cause_name, message, cause_payload, None);
+    let event = Self::failure_reason(target, cause_name, message, cause_payload, None);
     self.publish_failure_event(event);
   }
 
@@ -7520,7 +7516,7 @@ impl SharedTables {
       self.publish_post_restart_failure(target, failure);
       return;
     }
-    let event = self.failure_reason(
+    let event = Self::failure_reason(
       target,
       failure.cause_name,
       &failure.message,

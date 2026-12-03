@@ -398,7 +398,7 @@ impl SupervisorMiscSpecCase {
   }
 
   // Original: `Await.result((supervisor ? props).mapTo[ActorRef], timeout.duration)`
-  fn child_under(&mut self, supervisor: &ActorRef, props: Props) -> ActorRef {
+  fn child_under(supervisor: &ActorRef, props: Props) -> ActorRef {
     let reply = supervisor.ask(props).await_result(default_timeout());
     reply.downcast_ref::<ActorRef>().cloned().expect("a child handle from the supervisor")
   }
@@ -439,10 +439,14 @@ fn restart_a_crashing_actor_and_its_dispatcher_for_any_dispatcher() {
 
   let restarts = Arc::new(AtomicUsize::new(0));
 
-  let actor1 = case.child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), PINNED_DISPATCHER));
-  let actor2 = case.child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), PINNED_DISPATCHER));
-  let actor3 = case.child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), TEST_DISPATCHER));
-  let actor4 = case.child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), PINNED_DISPATCHER));
+  let actor1 =
+    SupervisorMiscSpecCase::child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), PINNED_DISPATCHER));
+  let actor2 =
+    SupervisorMiscSpecCase::child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), PINNED_DISPATCHER));
+  let actor3 =
+    SupervisorMiscSpecCase::child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), TEST_DISPATCHER));
+  let actor4 =
+    SupervisorMiscSpecCase::child_under(&supervisor, counting_worker_props(Arc::clone(&restarts), PINNED_DISPATCHER));
 
   case.kill(&actor1);
   case.kill(&actor2);

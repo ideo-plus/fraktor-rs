@@ -63,8 +63,7 @@ use core::{fmt, time::Duration};
 
 use fraktor_actor::kernel::{
   actor::{
-    ActorContext, CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, FsmView, Props, StateTimeout,
-    SubscribeTransitionCallBack, Transition,
+    CurrentState, DeadLetter, Fsm, FsmState, FsmTimeout, Props, StateTimeout, SubscribeTransitionCallBack, Transition,
   },
   actor_ref::ActorRef,
   event::EventClass,
@@ -160,21 +159,6 @@ fn expect_no_message_by_default(spec: &mut FraktorSpec) {
 
 fn sender(spec: &FraktorSpec) -> ActorRef {
   spec.system().dead_letters()
-}
-
-// Original's `whenUnhandled { case Event(Tick, _) => stay() }` for
-// `TestUnhandled` (`FSMTimingSpec.scala:134-140`).
-fn custom_unhandled(
-  _context: &mut ActorContext<'_>,
-  _view: &FsmView<State>,
-  message: &Message,
-  data: &i32,
-) -> Option<FsmState<State, i32>> {
-  if message.is::<Tick>() {
-    Some(FsmState::stay().using(*data))
-  } else {
-    None
-  }
 }
 
 // Original: `class StateMachine(tester: ActorRef) extends FSM[State, Int]`
@@ -276,7 +260,9 @@ fn state_machine(settings: TestKitSettings, tester: ActorRef) -> Fsm<State, i32>
   // not; `Cancel` leaves the state and clears the custom handler.
   machine.when(State::TestUnhandled, move |_context, _view, message, data| {
     if message.is::<SetHandler>() {
-      Some(FsmState::stay().with_unhandled(custom_unhandled).using(*data))
+      let next = FsmState::stay()
+        .with_unhandled(|_, _, message, data| message.is::<Tick>().then(|| FsmState::stay().using(*data)));
+      Some(next.using(*data))
     } else if message.is::<Cancel>() {
       Some(FsmState::goto(State::Initial).clear_unhandled().using(*data))
     } else {

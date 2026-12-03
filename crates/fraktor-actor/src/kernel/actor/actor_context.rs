@@ -101,7 +101,8 @@ impl<'a> ActorContext<'a> {
 
   /// Sends a message to `target`, naming this actor as the sender.
   pub fn tell<M: core::any::Any + Send + Sync>(&mut self, target: &ActorRef, message: M) {
-    self.shared.send(self.self_ref(), target, Message::new(message));
+    let sender = self.self_ref();
+    target.send_message(Message::new(message), sender);
   }
 
   /// Reports `message` as one this actor did not handle.
@@ -628,11 +629,6 @@ impl<'a> ActorContext<'a> {
     self.local.death_watch.is_watching(&target.watch_key())
   }
 
-  /// Sends an already-built `message` to `target`, naming `sender`.
-  pub(crate) fn tell_message(&mut self, target: &ActorRef, message: Message, sender: ActorRef) {
-    self.shared.send(sender, target, message);
-  }
-
   /// Stops this actor from watching `target`.
   ///
   /// Mirrors `ActorContext.unwatch(ref)`, which returns `ref`. Removing a watch
@@ -785,7 +781,7 @@ impl<'a> ActorContext<'a> {
 
   pub(crate) fn forward(&mut self, target: &ActorRef, message: Message) {
     let sender = self.sender();
-    self.shared.send(sender, target, message);
+    target.send_message(message, sender);
   }
 }
 
