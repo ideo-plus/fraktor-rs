@@ -114,6 +114,18 @@ fn r2_selection_ask_with_timeout_expires_on_silent_actor() {
 }
 
 #[test]
+fn selection_ask_with_zero_timeout_does_not_deliver_message() {
+  let mut system = new_system("SelectionAskZeroTimeoutSpec");
+  let mut target = TestProbe::new(&mut system);
+  let selection = system.actor_selection(&target.ref_handle().path());
+
+  let ask = selection.ask_with_timeout("question", Timeout::new(Duration::ZERO));
+  assert!(matches!(ask.try_await_result(Duration::ZERO), Err(AskError::AskTimedOut)));
+  system.run_until_idle();
+  target.expect_no_message(Duration::ZERO);
+}
+
+#[test]
 fn r3_selection_ask_with_identify_returns_actor_identity() {
   let mut system = new_system("SelectionAskIdentifySpec");
   attach_wait_driver(&system);

@@ -535,19 +535,20 @@ impl ActorSelection {
   /// reply handle is passed as the sender to [`ActorSelection::tell`], and the
   /// returned future completes when the first matching actor replies.
   pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
-    self.start_ask(message, AskDeadline::Unspecified)
+    self.anchor().start_ask_with(AskDeadline::Unspecified, |replier| self.tell(message, replier))
   }
 
   /// Sends a question to this selection whose result expires after `timeout`,
   /// independently of how long any caller waits for it.
   ///
+  /// A zero timeout expires immediately and skips message delivery.
   /// A deadline beyond the range of [`Instant`] does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
-    self.start_ask(message, AskDeadline::from_timeout(timeout))
-  }
-
-  fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
-    self.anchor().start_ask_with(deadline, |replier| self.tell(message, replier))
+    self.anchor().start_ask_with(AskDeadline::from_timeout(timeout), |replier| {
+      if !timeout.duration().is_zero() {
+        self.tell(message, replier);
+      }
+    })
   }
 }
