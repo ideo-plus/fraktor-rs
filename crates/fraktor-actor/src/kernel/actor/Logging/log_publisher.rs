@@ -23,7 +23,9 @@ use core::fmt;
 
 use crate::kernel::actor::Logging::{empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, Mdc, Warning};
 use crate::kernel::event::EventStream;
+use crate::kernel::event::EventStreamBus;
 use crate::kernel::event::EventStreamBusWeak;
+use crate::kernel::executor::ACTOR_LOG_CLASS;
 use crate::kernel::sync::Arc;
 
 /// Publishes a formatted log event on an event stream.
@@ -73,6 +75,32 @@ impl LogPublisher {
   /// or another strong owner keeps that table alive.
   pub fn new(event_stream: &EventStream, log_source: &str, log_class: LogClass) -> Self {
     Self { bus: event_stream.downgrade(), log_source: log_source.to_string(), log_class, mdc: empty_mdc() }
+  }
+
+  /// Creates a publisher that is not yet bound to a stream.
+  ///
+  /// `Props::diagnostic` hands it to the factory before the actor has a
+  /// context. Until [`Self::bind_to_actor`] runs, its events reach no one.
+  pub(crate) fn unbound() -> Self {
+    Self {
+      bus: EventStreamBus::new().downgrade(),
+      log_source: String::new(),
+      log_class: LogClass::new(ACTOR_LOG_CLASS),
+      mdc: empty_mdc(),
+    }
+  }
+
+  /// Binds the publisher to `event_stream` with the actor's path as its
+  /// source, as Pekko's `Logging(this)` does for an actor.
+  ///
+  /// The log class is the one the executor gives the events an actor raises.
+  /// A system without a stream leaves the publisher unbound.
+  pub(crate) fn bind_to_actor(&mut self, event_stream: Option<&EventStream>, log_source: &str) {
+    if let Some(event_stream) = event_stream {
+      self.bus = event_stream.downgrade();
+    }
+    self.log_source = log_source.to_string();
+    self.log_class = LogClass::new(ACTOR_LOG_CLASS);
   }
 
   /// Replaces the diagnostic context that later events carry.

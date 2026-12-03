@@ -32,15 +32,9 @@ impl ActorKilledException {
   /// Creates the exception with `message`.
   ///
   /// Pekko keeps this constructor `private[pekko]` (`Actor.scala:177`), so the
-  /// crate keeps it off the public surface; only the crate's tests build the
-  /// value, and the port names the class through `type_name` instead.
-  #[cfg_attr(
-    not(test),
-    expect(
-      dead_code,
-      reason = "only the crate's tests build ActorKilledException; the port names the class through type_name"
-    )
-  )]
+  /// crate keeps it off the public surface. A stopped scatter-gather reply
+  /// address fails its ask with the message `Stopped`, as Pekko's
+  /// `PromiseActorRef.stop` does.
   pub(crate) fn new(message: &str) -> Self {
     Self { message: String::from(message) }
   }

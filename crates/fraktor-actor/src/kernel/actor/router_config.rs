@@ -27,15 +27,13 @@ use crate::kernel::actor::PoolKind;
 /// `router_dispatcher`, which is what the original's pool
 /// `withDispatcher` sets in the ported cases.
 ///
-/// The router here is minimal: verification runs and the head is
-/// created, but no routees are created and no routing happens, so a
-/// message to the head is reported as unhandled. Routing itself is
-/// issue #269 (<https://github.com/j5ik2o/fraktor-ng-rs/issues/269>).
+/// Broadcast, RoundRobin, Random, SmallestMailbox, and ScatterGatherFirstCompleted
+/// pools create child routees when the router starts.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RouterConfig {
-  /// The pool the routees would form.
+  /// The routing strategy for the pool.
   pub pool: PoolKind,
-  /// The number of routees the pool would hold.
+  /// The initial number of routees in the pool.
   pub nr_of_instances: usize,
   /// The dispatcher of the router head, when one is named.
   pub router_dispatcher: Option<alloc::string::String>,

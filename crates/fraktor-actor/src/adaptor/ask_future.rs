@@ -29,9 +29,9 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::adaptor::{AskError, RevolverSchedulerDriver, SystemClock};
-use crate::kernel::actor::{SchedulerSettings, Status, Terminated};
+use crate::kernel::actor::{ActorKilledException, SchedulerSettings, Status, Terminated};
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{next_actor_ref, ActorRef, SystemRoute};
+use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
@@ -53,7 +53,7 @@ type AskSystemHandler = dyn Fn(SystemMessage, ActorRef) + Send + Sync;
 
 /// Details needed to refer to the replier without owning its reply slot.
 struct AskReplier {
-  key: (u64, u32),
+  id: u64,
   path: Arc<ActorPath>,
   boundary: Weak<FunctionBoundary>,
   route: Weak<AskSystemHandler>,
@@ -63,7 +63,7 @@ impl AskReplier {
   fn upgrade(&self) -> Option<ActorRef> {
     let boundary = self.boundary.upgrade()?;
     let route = self.route.upgrade()?;
-    Some(ActorRef::new(self.key.0, self.key.1, self.path.clone(), boundary).with_system_route(route))
+    Some(ActorRef::for_temporary_reply(self.id, self.path.clone(), boundary, route))
   }
 }
 
@@ -204,7 +204,7 @@ impl AskState {
   /// `Status::failure` completes it with the original cause, as
   /// `AskSupport.scala:621-629` does. Later replies are dropped, matching
   /// Pekko's future, which completes once.
-  fn complete(&mut self, message: Message) -> (Option<CompletedAsk>, AskWatchers) {
+  fn complete(&mut self, message: &Message) -> (Option<CompletedAsk>, AskWatchers) {
     let received_at = Instant::now();
     let expired = self.expire_if_due(received_at);
     if self.outcome.is_some() {
@@ -215,7 +215,7 @@ impl AskState {
         | Ok(inner) => (AskOutcome::Reply { message: inner.clone(), received_at }, inner),
         | Err(cause) => (AskOutcome::Failed { cause, received_at }, message.clone()),
       },
-      | None => (AskOutcome::Reply { message: message.clone(), received_at }, message),
+      | None => (AskOutcome::Reply { message: message.clone(), received_at }, message.clone()),
     };
     self.outcome = Some(outcome);
     let watchers = self.close_watchers();
@@ -238,29 +238,37 @@ impl AskState {
   }
 }
 
+fn complete_ask(slot: &AskSlot, message: Message) {
+  let (completed, watchers) = {
+    let mut guard = lock(&slot.0);
+    let completed = guard.complete(&message);
+    slot.1.notify_all();
+    completed
+  };
+  notify_ask_watchers(watchers);
+  if let Some((pending, forwarded)) = completed {
+    for PipedRecipient { recipient, sender } in pending {
+      recipient.tell(forwarded.clone(), sender);
+    }
+  }
+}
+
 fn notify_ask_watchers(closed: AskWatchers) {
   if let Some(timeout) = closed.timeout {
     timeout.cancel();
   }
   if let Some(watchee) = closed.replier {
     for watcher in closed.watchers {
-      notify_ask_watcher(watchee.clone(), &watcher);
+      notify_ask_watcher(&watchee, &watcher);
     }
   }
   drop(closed.discarded);
 }
 
-fn notify_ask_watcher(watchee: ActorRef, watcher: &ActorRef) {
-  if watcher.is_dead_letters() {
-    return;
-  }
+fn notify_ask_watcher(watchee: &ActorRef, watcher: &ActorRef) {
   // A function watcher can call user code on this thread.
   drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
-      actor: watchee,
-      existence_confirmed: true,
-      address_terminated: false,
-    }));
+    watchee.notify_temporary_reply_termination(watcher);
   })));
 }
 
@@ -339,7 +347,7 @@ impl AskFuture {
     Self { slot, driver_key }
   }
 
-  /// Returns whether a reply or the ask's own deadline has completed the ask.
+  /// Returns whether the ask has completed with a reply, a failure, or a timeout.
   pub fn is_completed(&self) -> bool {
     let (completed, expired) = {
       let mut guard = lock(&self.slot.0);
@@ -450,23 +458,10 @@ impl ActorRef {
   fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
     let slot = Arc::new((Mutex::new(AskState::new(deadline)), Condvar::new()));
     let reply = slot.clone();
-    let handler = move |_sender: &ActorRef, reply_message: Message| {
-      let (completed, watchers) = {
-        let mut guard = lock(&reply.0);
-        let outcome = guard.complete(reply_message);
-        reply.1.notify_all();
-        outcome
-      };
-      notify_ask_watchers(watchers);
-      if let Some((pending, forwarded)) = completed {
-        for PipedRecipient { recipient, sender } in pending {
-          recipient.tell(forwarded.clone(), sender);
-        }
-      }
-    };
+    let handler = move |_sender: &ActorRef, reply_message: Message| complete_ask(&reply, reply_message);
     let name = alloc::format!("ask-${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
     let root = self.path().root().clone();
-    let path = ActorPath::from_root(root).with_child("temp").with_child(&name);
+    let path = Arc::new(ActorPath::from_root(root).with_child("temp").with_child(&name));
     let fn_boundary = Arc::new(FunctionBoundary::new(Arc::new(handler)));
     let watch_slot = slot.clone();
     let system_route: SystemRoute = Arc::new(move |sys_message, recipient| match sys_message {
@@ -485,7 +480,7 @@ impl ActorRef {
           };
           notify_ask_watchers(expired);
           if already_closed {
-            notify_ask_watcher(watchee, &watcher);
+            notify_ask_watcher(&watchee, &watcher);
           }
         }
       },
@@ -500,20 +495,15 @@ impl ActorRef {
           .send_message(Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)), actor);
       },
       | SystemMessage::Terminate => {
-        let watchers = {
-          let mut guard = lock(&watch_slot.0);
-          let watchers = guard.close_watchers();
-          watch_slot.1.notify_all();
-          watchers
-        };
-        notify_ask_watchers(watchers);
+        complete_ask(&watch_slot, Message::new(Status::failure(ActorKilledException::new("Stopped"))));
       },
       | _ => {},
     });
     let boundary = Arc::downgrade(&fn_boundary);
     let route = Arc::downgrade(&system_route);
-    let replier = next_actor_ref(path, fn_boundary).with_system_route(system_route);
-    lock(&slot.0).replier = Some(AskReplier { key: replier.key(), path: Arc::new(replier.path()), boundary, route });
+    let id = next_actor_id();
+    let replier = ActorRef::for_temporary_reply(id, path.clone(), fn_boundary, system_route);
+    lock(&slot.0).replier = Some(AskReplier { id, path, boundary, route });
     let driver_key = self.system_key();
     self.tell(Message::new(message), replier);
     AskFuture::new(slot, driver_key)

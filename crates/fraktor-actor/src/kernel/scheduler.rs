@@ -39,7 +39,7 @@ pub use fn_scheduler_task::FnSchedulerTask;
 pub use inline_task_executor::InlineTaskExecutor;
 pub use light_array_revolver_scheduler::LightArrayRevolverScheduler;
 pub(crate) use not_cancellable::NotCancellable;
-pub(crate) use round_up::round_up;
+pub(crate) use round_up::{fixed_rate_next_deadline, round_up, wheel_deadline_rounded};
 pub use schedule_error::ScheduleError;
 pub use scheduler_task::SchedulerTask;
 pub use scheduler_trait::Scheduler;

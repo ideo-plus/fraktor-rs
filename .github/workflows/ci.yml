@@ -29,16 +29,30 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          bash scripts/verify_pr_test_merge.sh "$GITHUB_SHA" "$GITHUB_BASE_REF" "$BASE_SHA" "$HEAD_SHA"
+          bash scripts/verify_pr_test_merge_test.sh
+      # The base must be on the first-parent chain of the merge group head,
+      # not only its direct parent, so that an entry built on earlier queue
+      # entries, or a group of several rebased commits, also passes.
+      - name: Verify merge group parents
+        if: ${{ github.event_name == 'merge_group' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
           checkout_sha=$(git rev-parse --verify HEAD)
-          # Read the commit header directly so shallow checkout still exposes both parents.
-          parents=$(git cat-file commit "$checkout_sha" | awk '
-            /^$/ { body = 1 }
-            !body && /^parent / { print $2 }
-          ')
-          printf 'Checkout SHA: %s\nCheckout parents:\n%s\nEvent base SHA: %s\nEvent head SHA: %s\n' \
-            "$checkout_sha" "$parents" "$BASE_SHA" "$HEAD_SHA"
-          if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" || "$parents" != "$BASE_SHA"$'\n'"$HEAD_SHA" ]]; then
-            echo '::error::The checkout is not a test merge of the event base and head.'
+          printf 'Checkout SHA: %s\nEvent base SHA: %s\nEvent head SHA: %s\n' \
+            "$checkout_sha" "$BASE_SHA" "$HEAD_SHA"
+          if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" || "$checkout_sha" != "$HEAD_SHA" ]]; then
+            echo '::error::The checkout is not the merge group head.'
+            exit 1
+          fi
+          git fetch --no-tags --depth=100 origin "$HEAD_SHA"
+          first_parents=$(git rev-list --first-parent --skip=1 "$HEAD_SHA")
+          printf 'First parent: %s\n' "$(head -n 1 <<< "$first_parents")"
+          if ! grep -qx "$BASE_SHA" <<< "$first_parents"; then
+            echo '::error::The merge group base is not on the first-parent chain of the merge group head.'
             exit 1
           fi
       - uses: Swatinem/rust-cache@v2
@@ -140,9 +154,9 @@ jobs:
           fi
           version=$(node -p "require('@informalsystems/quint/dist/src/rust/binaryManager.js').QUINT_EVALUATOR_VERSION")
           case $version in
-            v0.6.0)
-              archive_sha256=61755a09d5052d93a4e75e840059edfd0d3674aeda164b9d2464be3d6e21b1c2
-              executable_sha256=b2efdeac5713d153e41bf2143b94ed75d888fdd5637f4a5d61a04c695313510a
+            v0.8.0)
+              archive_sha256=774020b648a887f511d040fd564a8223c62a996b80f8dc50ea24d8630235be51
+              executable_sha256=e9ddf0b63e9275b8684fb5b3a12f1f3e960851610260853ece9ffdea6c0857c0
               ;;
             *)
               echo "::error::no pinned digests for Rust evaluator $version; add them to ci.yml"
@@ -185,9 +199,43 @@ jobs:
           echo "$EXECUTABLE_SHA256  $DIR/quint_evaluator" | sha256sum -c -
       - name: quint typecheck, test, and a short run
         run: bash scripts/quint-check-specs.sh
+      # The fixture that tools/no-std-reentry-verify replays (#689) is the
+      # output of execution_permit.qnt's runs.
+      - name: execution permit traces are current
+        run: python3 scripts/execution_permit_traces.py --check
       - name: quint-connect MBT
         run: |
           PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored
+          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
+      # The integration tests replay named runs from fixtures written by this
+      # script (#739); a spec change without a new fixture fails here.
+      - name: quint run fixtures match the specs
+        run: |
+          python3 scripts/quint_run_fixtures.py --check
+          python3 scripts/mailbox_selection_fixtures.py --check
+
+  # The no_std re-entry of #689. The verify crate sits outside the workspace,
+  # so fraktor-actor is built without std there: the default run is the
+  # no_std build and `--features std` the std one, each running the
+  # scenarios, the declared execution contexts and the replay of
+  # execution_permit.qnt's traces. The thumbv7em check builds the scenarios,
+  # the boundary written before `reentry_context_id` and the Cortex-M
+  # example for a board. It is its own job so the check job keeps its time.
+  no-std-reentry:
+    runs-on: ubuntu-latest
+    # A first measured run sets a tighter bound (#221).
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/no-std-reentry-verify
+      - name: no-std reentry verify (#689)
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
+          cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
+          cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.

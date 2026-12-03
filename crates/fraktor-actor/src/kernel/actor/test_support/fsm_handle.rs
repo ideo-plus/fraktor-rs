@@ -43,6 +43,10 @@ pub type FsmDataCloner<D> = Arc<dyn Fn(&D) -> D + Send + Sync>;
 
 struct FsmShared<S, D> {
   snapshot: Option<(S, D)>,
+  /// Set by `clear_snapshot` when the instance stops, cleared when a new
+  /// instance attaches. The snapshot is kept meanwhile and reads as
+  /// empty only once the actor's mailbox has closed.
+  snapshot_released: bool,
   data_cloner: Option<FsmDataCloner<D>>,
   timers: Vec<(String, FsmTimerRecord)>,
   state_timer: Option<FsmStateTimerRecord>,
@@ -85,12 +89,25 @@ impl<S, D> Default for FsmHandle<S, D> {
   }
 }
 
+impl<S, D> FsmShared<S, D> {
+  /// Returns the snapshot a reader sees: none once the instance has
+  /// stopped and the actor's mailbox has closed.
+  fn readable_snapshot(&self) -> Option<&(S, D)> {
+    let stopped = self.snapshot_released && self.actor_ref.as_ref().is_none_or(ActorRef::is_mailbox_closed);
+    if stopped {
+      return None;
+    }
+    self.snapshot.as_ref()
+  }
+}
+
 impl<S, D> FsmHandle<S, D> {
   /// Creates an empty handle: no snapshot, no timers, no actor yet.
   pub fn new() -> Self {
     Self {
       shared: Arc::new(Mutex::new(FsmShared {
         snapshot: None,
+        snapshot_released: false,
         data_cloner: None,
         timers: Vec::new(),
         state_timer: None,
@@ -106,21 +123,21 @@ impl<S, D> FsmHandle<S, D> {
   }
 
   /// Returns the state name of the snapshot, or `None` before the
-  /// machine has written one.
+  /// machine has written one and once it has stopped for good.
   pub fn state_name(&self) -> Option<S>
   where
     S: Clone,
   {
-    self.shared.lock().snapshot.as_ref().map(|(state, _)| state.clone())
+    self.shared.lock().readable_snapshot().map(|(state, _)| state.clone())
   }
 
   /// Returns a copy of the state data of the snapshot, or `None` before
-  /// the machine has written one.
+  /// the machine has written one and once it has stopped for good.
   pub fn state_data(&self) -> Option<D>
   where
     D: Clone,
   {
-    self.shared.lock().snapshot.as_ref().map(|(_, data)| data.clone())
+    self.shared.lock().readable_snapshot().map(|(_, data)| data.clone())
   }
 
   /// Returns whether a timer of `name` stands in the machine's table.
@@ -162,13 +179,25 @@ impl<S, D> FsmHandle<S, D> {
   /// its number. Once [`processed_sequence`](Self::processed_sequence)
   /// reaches the returned number, the machine has processed everything
   /// sent before the sentinel as well, because its mailbox is in order.
+  ///
+  /// If the mailbox is suspended and retains an instance, the number
+  /// already reached is returned. The caller can act on the retained
+  /// instance without driving the supervisor or waiting for children.
   pub fn send_sentinel(&self) -> u64
   where
     S: Send + Sync + 'static,
     D: Send + 'static,
   {
+    let actor = self.actor_ref();
+    if actor
+      .as_ref()
+      .and_then(ActorRef::mailbox_endpoint)
+      .is_some_and(|mailbox| mailbox.is_suspended() && mailbox.with_cell(|cell| cell.is_created()) == Some(true))
+    {
+      return self.processed_sequence();
+    }
     let sequence = self.allocate_sequence();
-    if let Some(actor) = self.actor_ref() {
+    if let Some(actor) = actor {
       actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.clone());
     }
     sequence
@@ -226,6 +255,7 @@ impl<S, D> FsmHandle<S, D> {
   {
     let mut shared = self.shared.lock();
     shared.snapshot = snapshot.map(|(state, data)| (state.clone(), data_cloner(data)));
+    shared.snapshot_released = false;
     shared.data_cloner = Some(data_cloner);
     shared.timers.clear();
     shared.state_timer = None;
@@ -248,8 +278,15 @@ impl<S, D> FsmHandle<S, D> {
   /// follow `terminate` (the named records it cancels are dropped
   /// there, and the state timer's record is left as it stands), and
   /// the sequence numbers and the generation counter run on.
+  ///
+  /// The machine calls this from `post_stop`, which also runs in a
+  /// restart's `pre_restart`. Pekko keeps the instance in the actor
+  /// field until `finishTerminate` clears it or `finishRecreate` replaces
+  /// it, and `underlyingActor` returns it meanwhile, so the snapshot is
+  /// kept and reads as empty only once the actor's mailbox has closed;
+  /// the next instance's [`install`](Self::install) replaces it.
   pub fn clear_snapshot(&self) {
-    self.shared.lock().snapshot = None;
+    self.shared.lock().snapshot_released = true;
   }
 
   /// Records the names of the states that have a state function, as
@@ -312,10 +349,12 @@ impl<S, D> FsmHandle<S, D> {
   /// reason, ends its timers, and asks its actor to stop, and the call
   /// returns `Ok(None)` rather than failing on the stop it caused.
   ///
-  /// `drive_until` drives the machine, outside any borrow of the
-  /// executor, until the predicate it is handed reads true; the
-  /// predicate reports this call's own acknowledgement from the
-  /// machine. The call re-checks the acknowledgement itself after
+  /// While the machine is suspended, the move is made on its retained
+  /// instance at once, as Pekko's `TestFSMRef.setState` applies the
+  /// state on `underlyingActor`. Otherwise `drive_until` drives the machine
+  /// outside any borrow of the executor until the predicate reads
+  /// true; the predicate reports this call's own acknowledgement from
+  /// the machine. The call re-checks the acknowledgement itself after
   /// `drive_until` returns, so a driver that returns early makes no
   /// move.
   ///
@@ -323,8 +362,8 @@ impl<S, D> FsmHandle<S, D> {
   ///
   /// Returns the failure's message when the machine's handlers fail
   /// during the move, `underlying actor is terminated` when the
-  /// machine has stopped or is stopping, and an error when the
-  /// machine did not acknowledge or did not carry out this call.
+  /// machine has stopped or a transition handler requests a stop, and an
+  /// error when the machine did not acknowledge or carry out this call.
   pub fn set_state_on_caller(
     &self,
     system: &WeakActorSystem,
@@ -339,21 +378,25 @@ impl<S, D> FsmHandle<S, D> {
     D: Send + 'static,
   {
     let actor_ref = self.actor_ref().ok_or_else(|| String::from("underlying actor is terminated"))?;
+    let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
+    let request = Message::new(SyncSetState {
+      state,
+      data: data.map(|data| Arc::new(Mutex::new(Some(data)))),
+      timeout,
+      stop_reason,
+      reply: reply.clone(),
+    });
+    let request = match system.run_sync_set_state_on_suspended(&actor_ref, request, reply.clone()) {
+      | Ok(result) => return result,
+      | Err(request) => request,
+    };
     let ack = Arc::new(AtomicBool::new(false));
     let probe = FsmSyncProbe::new(ack.clone());
     actor_ref.tell(probe, actor_ref.clone());
     let acknowledged = ack.clone();
     let predicate = move || acknowledged.load(portable_atomic::Ordering::Acquire);
     drive_until(&predicate);
-    let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
-    let request = SyncSetState {
-      state,
-      data: data.map(|data| Arc::new(Mutex::new(Some(data)))),
-      timeout,
-      stop_reason,
-      reply: reply.clone(),
-    };
-    system.run_sync_set_state(&actor_ref, &ack, Message::new(request), reply)
+    system.run_sync_set_state(&actor_ref, &ack, request, reply)
   }
 
   /// Records that the machine processed the control message of

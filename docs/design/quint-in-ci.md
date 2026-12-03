@@ -7,7 +7,7 @@
 
 | ファイル | 変更 |
 |:---|:---|
-| `package.json` / `package-lock.json` | `@informalsystems/quint` を `0.32.0` に固定して devDependencies へ足す（`npm ci` で再現） |
+| `package.json` / `package-lock.json` | `@informalsystems/quint` を `0.35.0` に固定して devDependencies へ足す（`npm ci` で再現） |
 | `.github/workflows/ci.yml` | `quint` ジョブを足す。`check` とは別ジョブで並行に走らせる |
 | `scripts/quint-check-specs.sh` | 仕様を検査する本体。ジョブはこれを呼ぶだけ。手元でもリポジトリ直下で `bash scripts/quint-check-specs.sh` で同じものが流れる |
 | `docs/design/quint-in-ci.md` | この文書 |
@@ -119,9 +119,49 @@ quint 0.32.0 の既定の評価器（Rust、`v0.6.0`）は npm の包みに入�
 `check` ジョブに足さず別ジョブにしたのは、Rust のビルドキャッシュを待たずに並行で終わり、
 落ちたときにどちらが原因か名前で分かるため。
 
+## tar を 8 に寄せるための Quint への当て布（#782）
+
+`tar@7` には HIGH の指摘が18件あり、修正は `tar@8.0.0` と `8.0.2` にしかない。ところが、
+`@informalsystems/quint@0.35.0` と `aislop@0.22.2` は、どちらも `tar@^7` を要求する（どちらも
+2026-12-04 の時点の最新でも同じ。上流の issue は quint-co/quint#2110）。そこで、次の2つを入れる。
+
+- `package.json` の `overrides` で、`tar` を `^8.0.2` に寄せる。
+- `patches/@informalsystems+quint+0.35.0.patch` を、`postinstall` の `patch-package` で当てる。
+  Quint の `dist/src/download.js` の `downloadAndUnpack` は、取得した archive を
+  `pipeline(fs.createReadStream(archive), tar.extract({ cwd, strict: true }))` で展開する。`tar@8` の
+  `extract` は stream ではなく Promise を返すので、ここが
+  `The "streams" argument must be specified` で落ちる。当て布はこの1行だけを
+  `await tar.extract({ file: archive, cwd, strict: true })` に変える。取得、sha256 の照合、一時ディレクトリの
+  扱いは変えない。この形は `tar@7` でも動く。
+
+当て布が要るのは、repo の `node_modules` の quint が、初めて使うときに archive を取りに行く次の2つである。
+
+- `quint verify`（Apalache の取得）
+- `quint verify --backend=veil`（elan の取得）
+
+Rust 評価器の取得はシステムの `tar` コマンドで展開するので、当て布とは関係しない。aislop は `tar` を
+import していない。CI の Quint Verify は共有のアクション（`j5ik2o/ci/actions/quint-verify`）が
+`npm install -g` で別に Quint を入れて動くので、この lockfile とも当て布とも関係しない。
+
+確かめたこと（2026-12-04、macOS、Node 24、空の HOME と空の `~/.quint`、PATH に elan・lean・グローバルの
+quint が無い状態で、repo の版の quint を使う）。
+
+| | 当て布なし（`tar@8.1.1`） | 当て布あり（`tar@8.1.1`） |
+|---|---|---|
+| `quint verify`（Apalache 0.62.4 を初回取得） | `Error unpacking …/apalache.tgz: TypeError [ERR_MISSING_ARGS]: The "streams" argument must be specified` | `[ok] No violation found` |
+| `quint verify --backend=veil`（elan v4.2.4 を初回取得し、Lean と Veil をビルド） | `Error unpacking …/elan-aarch64-apple-darwin.tar.gz: TypeError [ERR_MISSING_ARGS]: …` | `[Veil] Explored 56 states.`、`[ok] No violation found` |
+
+当て布なしの同じ Quint 0.35.0 を `tar@7.5.24` で動かすと、`downloadAndUnpack` は成功する。壊れるのは
+`overrides` だけを入れたときである。
+
+Quint の版を上げると、当て布のファイル名の版と合わなくなり、`patch-package` が `npm ci` の時点で警告を出す。
+当てられないときは、CI では `npm ci` が落ちる。そのときは、
+新しい版の `download.js` を見て当て布を作り直すか、上流が `tar@8` に移っていれば外す。`overrides` と当て布は、
+Quint と aislop の両方が `tar@>=8.0.2` を要求する版に上げたら外す（#809）。
+
 ## 守る不変条件
 
-- 版は `package-lock.json` の `quint 0.32.0` だけを使う（`./node_modules/.bin/quint` を直接呼び、
+- 版は `package-lock.json` の `quint 0.35.0` だけを使う（`./node_modules/.bin/quint` を直接呼び、
   `npx` のように別版を取りに行く経路を使わない）
 - 検査を弱めない：`typecheck` の失敗、`test` の失敗、`run` の不変条件違反は、どれもジョブを
   非ゼロで終わらせる

@@ -211,6 +211,34 @@ fn builtin_bounded_and_control_aware_mailboxes_enforce_capacity_and_priority() {
 }
 
 #[test]
+fn builtin_mailbox_inherits_default_bound() {
+  let mut settings = DispatchSettings::new();
+  settings
+    .define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(2, 0))
+    .define_dispatcher("smaller-dispatcher", MailboxDefinition::bounded(1, 0));
+  let setup = ActorSystemSetup::empty().with_setup(settings);
+  let mut system = ActorSystem::with_setup("BuiltinMailboxCapacity", Arc::new(ChannelBoundary::new()), setup);
+  let dead_letters = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&dead_letters);
+  let listener = system.function_ref("overflow-listener", move |_sender: &ActorRef, message: Message| {
+    if let Some(text) = message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<&str>())
+    {
+      sink.lock().unwrap().push(*text);
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).unwrap();
+
+  for mailbox in ["pekko.actor.mailbox.bounded-deque-based", "pekko.actor.mailbox.bounded-control-aware-queue-based"] {
+    let actor = system.actor_of(Props::empty().with_dispatcher("smaller-dispatcher").with_mailbox(mailbox));
+    for message in ["first", "second", "third"] {
+      actor.tell(message, actor.clone());
+    }
+    system.run_until_idle();
+    assert_eq!(std::mem::take(&mut *dead_letters.lock().unwrap()), ["third"], "{mailbox}");
+  }
+}
+
+#[test]
 fn builtin_logger_queue_flushes_matching_log_events_on_stop_without_dead_letters() {
   struct Sink(Arc<Mutex<Vec<(LogLevel, String)>>>);
 

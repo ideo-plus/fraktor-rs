@@ -182,6 +182,10 @@ steps:
         timeout_ms: 600000
         output: json
     rules:
+      # ローカルの Rust ビルドの停止中は、cargo を起動せずに理由を出して止める（#817）。
+      # when() は無い鍵を読むと失敗するので、いつもある classification で受ける。
+      - condition: when(context.verify_red.result.json.classification == "rust_build_paused")
+        next: ABORT
       - condition: when(context.verify_red.result.json.classification == "expected_compile_error")
         next: develop
       - condition: when(context.verify_red.result.json.classification == "expected_assertion")
@@ -262,6 +266,10 @@ steps:
         output: json
     rules:
       - condition: when(context.verify_green.result.json.ledger_rejected == true)
+        next: ABORT
+      # ローカルの Rust ビルドの停止中は、ゲートを実行せずに理由を出して止める（#817）。
+      # when() は無い鍵を読むと失敗するので、この行に届く出力は rust_build_paused を必ず持つ。
+      - condition: when(context.verify_green.result.json.rust_build_paused == true)
         next: ABORT
       - condition: when(context.verify_green.result.json.all_pass == true)
         next: equivalence-review

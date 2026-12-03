@@ -195,6 +195,15 @@ impl ActorHandle {
     shared.receive_timeout = receive_timeout;
   }
 
+  /// Records a read taken without a probe, off an instance that waits
+  /// for its parent's decision: the snapshot and the receive timeout
+  /// replace the ones the handle held, and the probe numbers stay.
+  pub(crate) fn note_read(&self, snapshot: Option<Box<dyn Any + Send + Sync>>, receive_timeout: ReceiveTimeoutSetting) {
+    let mut shared = self.shared.lock();
+    shared.snapshot = snapshot;
+    shared.receive_timeout = receive_timeout;
+  }
+
   /// Returns whether a snapshot stands in the handle, of whatever type
   /// the actor published.
   pub fn has_snapshot(&self) -> bool {

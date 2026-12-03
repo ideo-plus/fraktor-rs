@@ -328,3 +328,121 @@ fn full_bounded_mailbox_still_accepts_stop_system_message_and_cleans_up() {
     ]
   );
 }
+
+mod death_watch_retention {
+  use super::*;
+  use fraktor_actor::kernel::actor::{PoisonPill, Terminated};
+
+  enum Command {
+    Watch,
+    Filler,
+    Rewatch { target: ActorRef, unwatch_first: bool },
+  }
+
+  struct Target;
+
+  impl Actor for Target {
+    fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {}
+  }
+
+  struct Watcher {
+    target: ActorRef,
+    seen: Arc<Mutex<Vec<&'static str>>>,
+  }
+
+  impl Actor for Watcher {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      match message.downcast_ref::<Command>() {
+        | Some(Command::Watch) => {
+          context.watch_with(&self.target, "OLD");
+        },
+        | Some(Command::Filler) => self.seen.lock().unwrap().push("FILLER"),
+        | Some(Command::Rewatch { target, unwatch_first }) => {
+          if *unwatch_first {
+            context.unwatch(&self.target);
+          }
+          context.watch_with(target, "NEW");
+          self.seen.lock().unwrap().push("REWATCHED");
+        },
+        | None => {
+          let notice = message.downcast_ref::<&'static str>().copied().expect("custom notice");
+          self.seen.lock().unwrap().push(notice);
+        },
+      }
+    }
+  }
+
+  fn observe(unwatch_first: bool, reuse_name: bool, expected: &'static str) {
+    let mut settings = DispatchSettings::new();
+    settings.define_dispatcher("bounded-one", MailboxDefinition::bounded(1, 0));
+    let mut system = system_with_settings(settings);
+    let target = system.actor_of_named(Props::new(|| Target), "target").unwrap();
+    let watched = target.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let watcher_log = Arc::clone(&seen);
+    let watcher = system.actor_of(
+      Props::new(move || Watcher { target: watched.clone(), seen: Arc::clone(&watcher_log) })
+        .with_dispatcher("bounded-one"),
+    );
+
+    let rejected = Arc::new(Mutex::new(0));
+    let rejection_log = Arc::clone(&rejected);
+    let watched = target.clone();
+    let subscriber = system.function_ref("rejections", move |_: &ActorRef, message: Message| {
+      if message
+        .downcast_ref::<SuppressedDeadLetter>()
+        .and_then(|letter| letter.message().downcast_ref::<Terminated>())
+        .is_some_and(|notice| notice.target() == &watched)
+      {
+        *rejection_log.lock().unwrap() += 1;
+      }
+    });
+    system
+      .event_stream()
+      .subscribe(Some(subscriber), EventClass::of::<SuppressedDeadLetter>())
+      .expect("subscribe to the refusal witness");
+
+    system.run_until_idle();
+    watcher.tell(Command::Watch, watcher.clone());
+    system.run_until_idle();
+
+    // Queue the watchee's stop ahead of the watcher's run.
+    target.tell(PoisonPill, system.dead_letters());
+    watcher.tell(Command::Filler, watcher.clone());
+    system.run_until_idle();
+    assert_eq!(*rejected.lock().unwrap(), 1, "initial Terminated must be refused");
+    assert_eq!(*seen.lock().unwrap(), ["FILLER"]);
+
+    let next = if reuse_name {
+      let next = system.actor_of_named(Props::new(|| Target), "target").unwrap();
+      assert_ne!(next, target);
+      assert_eq!(next.path().elements(), target.path().elements());
+      next
+    } else {
+      target
+    };
+    watcher.tell(Command::Rewatch { target: next.clone(), unwatch_first }, watcher.clone());
+    system.run_until_idle();
+    if reuse_name {
+      assert_eq!(*seen.lock().unwrap(), ["FILLER", "REWATCHED"]);
+      system.stop(&next);
+    }
+    system.run_until_idle();
+    assert_eq!(snapshot(&seen), ["FILLER", "REWATCHED", expected]);
+  }
+
+  #[test]
+  fn rewatch_same_stopped_reference() {
+    observe(false, false, "OLD");
+  }
+
+  #[test]
+  fn unwatch_before_rewatch_same_stopped_reference() {
+    observe(true, false, "NEW");
+  }
+
+  #[test]
+  fn watch_new_incarnation_with_the_same_name() {
+    observe(false, true, "NEW");
+  }
+}

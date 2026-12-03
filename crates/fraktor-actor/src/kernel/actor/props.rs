@@ -20,8 +20,12 @@
 
 use alloc::boxed::Box;
 
+use crate::kernel::actor::dispatch_settings::MailboxRequirement;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::DiagnosticActorAdapter;
+use crate::kernel::actor::DiagnosticActorLogging;
+use crate::kernel::actor::Logging::LogPublisher;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
@@ -29,19 +33,21 @@ use crate::kernel::sync::Arc;
 #[path = "props_test.rs"]
 mod tests;
 
+type ActorFactory = Arc<dyn Fn(&mut ActorContext<'_>) -> Box<dyn Actor> + Send + Sync>;
+
 /// A recipe that creates an actor when the system is asked to start it.
 ///
 /// Mirrors `org.apache.pekko.actor.Props`, which packages a factory, the actor
-/// class, and its arguments. The port keeps only the factory, because the
-/// executor of this milestone creates one actor per recipe and needs nothing
-/// else. A recipe is reusable: a supervisor restarts a failed child by
-/// building a fresh actor from the same recipe.
+/// class, and its arguments. The factory captures its arguments and the recipe
+/// records the actor type's mailbox requirement. A supervisor can reuse the
+/// recipe to build a fresh actor when a child fails.
 ///
 /// A recipe travels as a message, because a test supervisor answers an `ask`
 /// with the recipe for the child it creates. A `Message` must be `Send + Sync`,
 /// so the recipe must be too.
 pub struct Props {
-  factory: Arc<dyn Fn() -> Box<dyn Actor> + Send + Sync>,
+  factory: ActorFactory,
+  mailbox_requirement: Option<Arc<MailboxRequirement>>,
   dispatcher: Option<Arc<str>>,
   mailbox: Option<Arc<str>>,
   router: Option<crate::kernel::actor::RouterConfig>,
@@ -92,13 +98,47 @@ impl Props {
     F: Fn() -> A + Send + Sync + 'static,
     A: Actor + 'static,
   {
+    Self::with_context(move |_context| factory())
+  }
+
+  /// Creates a recipe from a factory that receives this actor's [`ActorContext`]
+  /// during construction.
+  ///
+  /// Mirrors Pekko's `ActorCell.newActor`, which binds the actor's `context`
+  /// before invoking the actor constructor so construction may spawn children
+  /// with [`ActorContext::actor_of`], watch actors, or replace the initial
+  /// behaviour before `pre_start` runs. If the initial factory call panics,
+  /// supervision handles the initialization failure before `pre_start` runs.
+  pub fn with_context<F, A>(factory: F) -> Self
+  where
+    F: Fn(&mut ActorContext<'_>) -> A + Send + Sync + 'static,
+    A: Actor + 'static,
+  {
     Self {
-      factory: Arc::new(move || Box::new(factory())),
+      factory: Arc::new(move |context| Box::new(factory(context))),
+      mailbox_requirement: A::mailbox_requirement().map(Arc::new),
       dispatcher: None,
       mailbox: None,
       router: None,
       group_router: None,
     }
+  }
+
+  /// Creates a recipe for an actor that mixes in `DiagnosticActorLogging`.
+  ///
+  /// Mirrors `Props[A]` for a class that extends `DiagnosticActorLogging`.
+  /// Rust cannot override `aroundReceive` through a trait, so the recipe is
+  /// where the actor states it: `factory` receives the actor's log, which the
+  /// actor returns from [`DiagnosticActorLogging::log`]. The system binds the
+  /// log to its event stream and the actor's path when the instance starts,
+  /// and installs [`DiagnosticActorLogging::mdc`] of each message on it while
+  /// the behaviour handles that message.
+  pub fn diagnostic<F, A>(factory: F) -> Self
+  where
+    F: Fn(LogPublisher) -> A + Send + Sync + 'static,
+    A: DiagnosticActorLogging + 'static,
+  {
+    Self::new(move || DiagnosticActorAdapter::new(factory(LogPublisher::unbound())))
   }
 
   /// Records the name of the dispatcher the actor should run on.
@@ -131,11 +171,9 @@ impl Props {
   /// only: the executor resolves it against the system's
   /// [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings) when
   /// the actor is spawned. Naming a mailbox selects that mailbox's
-  /// definition: its mailbox capacity is the definition's value, or
-  /// unlimited when the definition leaves it open or the name is not
-  /// defined at all — the dispatcher's mailbox capacity does not carry
-  /// over to a named mailbox. Only the stash capacity falls back to
-  /// the dispatcher's definition.
+  /// definition for mailbox capacity. A bounded built-in mailbox inherits
+  /// capacity from `default-mailbox` when its own capacity is unset. The stash
+  /// capacity can fall back to the dispatcher's definition.
   pub fn with_mailbox(mut self, name: &str) -> Self {
     self.mailbox = Some(Arc::from(name));
     self
@@ -148,13 +186,14 @@ impl Props {
     self.mailbox.as_deref()
   }
 
+  pub(crate) fn mailbox_requirement(&self) -> Option<&MailboxRequirement> {
+    self.mailbox_requirement.as_deref()
+  }
+
   /// Records the router this recipe's actor would head.
   ///
-  /// Mirrors `Props.withRouter(router)`. The router of this port is
-  /// minimal: at creation the configuration is verified and the head
-  /// is started, but no routees are created and no routing happens, so
-  /// a message to the head is reported as unhandled. Routing itself is
-  /// issue #269 (<https://github.com/j5ik2o/fraktor-ng-rs/issues/269>).
+  /// Mirrors `Props.withRouter(router)`. A supported pool creates a router
+  /// head and uses this recipe to create its child routees.
   pub fn with_router(mut self, router: crate::kernel::actor::RouterConfig) -> Self {
     self.router = Some(router);
     self.group_router = None;
@@ -189,6 +228,7 @@ impl Props {
   pub(crate) fn without_router(&self) -> Self {
     Self {
       factory: Arc::clone(&self.factory),
+      mailbox_requirement: self.mailbox_requirement.clone(),
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
       router: None,
@@ -196,8 +236,8 @@ impl Props {
     }
   }
 
-  pub(crate) fn create_actor(&self) -> Box<dyn Actor> {
-    (self.factory)()
+  pub(crate) fn create_actor(&self, context: &mut ActorContext<'_>) -> Box<dyn Actor> {
+    (self.factory)(context)
   }
 }
 
@@ -205,6 +245,7 @@ impl Clone for Props {
   fn clone(&self) -> Self {
     Self {
       factory: Arc::clone(&self.factory),
+      mailbox_requirement: self.mailbox_requirement.clone(),
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
       router: self.router.clone(),

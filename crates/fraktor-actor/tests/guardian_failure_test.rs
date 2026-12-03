@@ -49,6 +49,10 @@
 // failure catcher, so a panic is a failure the executor decides, and records
 // the `Error` events it publishes.
 
+mod support {
+  mod guardian_shutdown_replay;
+}
+
 use core::any::Any;
 
 use std::sync::Arc;

@@ -67,6 +67,15 @@ pub struct TestFsmRef<S, D> {
 /// for the machine to process that, the test kit's default timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The sequence a timer control run on the calling thread carries. It
+/// never raises `processed_sequence`, which only the machine's mailbox
+/// raises in order (the sentinels of [`TestFsmRef::send_sentinel`] and of
+/// the handle, and queued numbered controls): a control that runs outside
+/// the mailbox, as one does while the parent's decision is held, must not
+/// acknowledge a sentinel still queued there. On the path that waits, the
+/// sentinel waited for has already raised the number past it.
+const DIRECT_CONTROL_SEQUENCE: u64 = 0;
+
 impl<S, D> Drop for TestFsmRef<S, D> {
   fn drop(&mut self) {
     self.stop_driver.store(true, Ordering::Relaxed);
@@ -273,7 +282,11 @@ where
   /// Processes everything sent to the machine before this call, then
   /// runs `control` on the machine on the calling thread. The wait
   /// stands in for the calling-thread dispatcher until that dispatcher
-  /// and its execution base land, and is revisited with them.
+  /// and its execution base land. If the machine is suspended with a
+  /// retained instance, the control runs on that instance without driving
+  /// the supervisor or the child whose termination the machine awaits.
+  ///
+  /// `control` carries [`DIRECT_CONTROL_SEQUENCE`].
   ///
   /// # Panics
   ///
@@ -353,10 +366,17 @@ where
   /// the machine before it and then makes the move on the calling
   /// thread, so when it returns, `state_name`, `state_data`,
   /// `is_timer_active`, and `is_state_timer_active` read the new
-  /// values. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`. The timer starters and `cancel_timer`
-  /// run on the calling thread in the same way.
+  /// values. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499. The timer
+  /// starters and `cancel_timer` run on the calling thread in the same way.
+  ///
+  /// While the machine is suspended with a retained instance, the move
+  /// takes effect on that instance immediately, as Pekko's `setState`
+  /// applies it on `underlyingActor`. The call leaves any pending
+  /// supervision decision or child termination notice to the mailbox.
+  /// The timer starters and `cancel_timer` take effect in the same way.
   ///
   /// Mirrors `TestFSMRef.setState`.
   ///
@@ -446,9 +466,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startTimerWithFixedDelay`.
   ///
@@ -476,9 +497,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startTimerAtFixedRate`.
   ///
@@ -506,9 +528,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startSingleTimer`.
   ///
@@ -529,8 +552,13 @@ where
 
   fn start_timer(&self, name: &str, message: Message, delay: Duration, kind: FsmTimerKind) {
     self.check_not_terminated();
-    let sequence = self.handle.allocate_sequence();
-    self.run_on_caller(FsmControl::StartTimer { sequence, name: name.to_string(), kind, message, delay });
+    self.run_on_caller(FsmControl::StartTimer {
+      sequence: DIRECT_CONTROL_SEQUENCE,
+      name: name.to_string(),
+      kind,
+      message,
+      delay,
+    });
     // The machine took the call and, as Pekko's `startTimer`, cancelled the
     // old timer of the same name before its scheduler threw. A repeating
     // timer of zero period is rejected here, in the calling test, after that
@@ -554,9 +582,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.cancelTimer`.
   ///
@@ -569,8 +598,7 @@ where
   /// call has not been processed in time.
   pub fn cancel_timer(&self, name: &str) {
     self.check_not_terminated();
-    let sequence = self.handle.allocate_sequence();
-    self.run_on_caller(FsmControl::CancelTimer { sequence, name: name.to_string() });
+    self.run_on_caller(FsmControl::CancelTimer { sequence: DIRECT_CONTROL_SEQUENCE, name: name.to_string() });
   }
 
   /// Returns whether a timer of this name stands in the machine's
@@ -606,7 +634,13 @@ where
   /// Sends the numbered control message that does nothing and returns its
   /// number.
   pub fn send_sentinel(&self) -> u64 {
-    self.handle.send_sentinel()
+    // Sent even while a decision is held, unlike the handle's sentinel,
+    // so a wait on it still lets the parent decide.
+    let sequence = self.handle.allocate_sequence();
+    if let Some(actor) = self.handle.actor_ref() {
+      actor.tell(FsmControl::<S, D>::Sentinel { sequence }, actor.clone());
+    }
+    sequence
   }
 
   /// Returns the highest number among the control messages the machine has

@@ -1195,6 +1195,12 @@ nodes:
     - test: shuts_down_when_user_escalates
       kind: deferred
       reason: "原典376–392行。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。（#398・#395 で `Directive::Escalate` へ移行済み）"
+    - test: returns_is_terminated_status_correctly
+      kind: deferred
+      reason: "原典253–264行（#729、#201 の子 A）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-201-actor-system-spec.md`。"
+    - test: reliably_creates_waves_of_actors
+      kind: deferred
+      reason: "原典291–296行（#729、#753）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-753-top-level-actor-waves.md`。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -1697,7 +1703,7 @@ nodes:
     module: actor-tests
     class: BroadcastSpec
     test_cases_approx: 2
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -1708,14 +1714,15 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 2
+    ported: 2
+    passing: 2
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/broadcast_spec.rs
+  goal: G0issue269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/io/ByteBufferCleanerSpec.scala
   name: actor-tests:ByteBufferCleanerSpec
   kind: test
@@ -4010,10 +4017,10 @@ nodes:
     module: actor-tests
     class: LoggerSpec
     test_cases_approx: 11
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典11件のうち、今の EventStream と Logging で主張に届く3件を移植し、3件とも成功している（#304）。Ticket 3671（log message with given MDC values）は、DiagnosticActorLogging（#700）と型付きの MDC の値（#701）で原典どおりに整数として照合する。残り8件は対応する公開面が無いため未移植である。StdOutLogger の標準出力が2件（log messages to standard output、not log messages to standard output。後者は LogLevel に OFF も要る）、StdOutLogger の timestamp と cause の文面が2件、Helpers.currentTimeMillisToUTCString が3件、LogEvent の直列化（Ticket 3165）が1件である。除外とも作らないとも記録しない
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe', 'fish-for-message']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -4021,13 +4028,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 11
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/logger_spec.rs
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java
   name: actor-tests:LoggingAdapterTest
@@ -4740,7 +4747,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "部分移植。random_spec.rs は分布・Broadcast 配送・停止を確認する。原典の停止前の返信、ask による分布計測、Broadcast 後の停止は未照合。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-msg', 'test-latch', 'within']
     premise_flags: []
@@ -4748,14 +4755,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
+    total: 3
     ported: null
     passing: null
     excluded: []
   rust:
     crate: null
     test_file: null
-  goal: null
+  goal: G0issue269
 - id: actor-tests/src/test/java/org/apache/pekko/japi/pf/ReceiveBuilderTest.java
   name: actor-tests:ReceiveBuilderTest
   kind: test
@@ -5001,11 +5008,11 @@ nodes:
   pekko:
     module: actor-tests
     class: RoundRobinSpec
-    test_cases_approx: 6
+    test_cases_approx: 7
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "部分移植。round_robin_spec.rs は Pool・Group・アクター内 Router の配送と管理を確認する。原典の ask による応答の集計、停止前の配送、Broadcast 後の停止は未照合。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'expect-terminated', 'test-latch']
     premise_flags: []
@@ -5013,14 +5020,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
+    total: 7
     ported: null
     passing: null
     excluded: []
   rust:
     crate: null
     test_file: null
-  goal: null
+  goal: G0issue269
 - id: actor-tests/src/test/scala/org/apache/pekko/routing/RouteeCreationSpec.scala
   name: actor-tests:RouteeCreationSpec
   kind: test
@@ -5161,7 +5168,7 @@ nodes:
     module: actor-tests
     class: ScatterGatherFirstCompletedSpec
     test_cases_approx: 3
-  status: unported
+  status: green
   triage:
     kind: pending
     reason: null
@@ -5172,14 +5179,49 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 3
+    ported: 3
+    passing: 3
     excluded: []
   rust:
-    crate: null
-    test_file: null
-  goal: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/scatter_gather_first_completed_spec.rs
+    tests_not_counted:
+    - test: pool_scatter_gathers_once_and_dead_letters_only_duplicate_replies
+      kind: auxiliary
+      reason: "#269 の先着成功と返信先ごとの二重返信を検証する。"
+    - test: group_scatter_gather_keeps_a_failing_first_reply_and_tries_the_live_selection
+      kind: auxiliary
+      reason: "#269 の先着失敗と停止済み選択先への通常配送を検証する。"
+    - test: pool_expires_at_within_and_dead_letters_late_replies
+      kind: auxiliary
+      reason: "#269 の単調期限と期限後の返信を検証する。"
+    - test: classic_ask_reports_empty_and_expired_gathers_as_failures
+      kind: auxiliary
+      reason: "#269 のタイムアウトを Classic ask から受け取る経路を検証する。"
+    - test: zero_within_rejects_live_routees_without_delivering_the_question
+      kind: auxiliary
+      reason: "#269 のゼロ期限の拒否と質問の非配送を検証する。"
+    - test: a_stopped_actor_ref_fails_the_gather_immediately_and_the_live_routee_is_still_asked
+      kind: auxiliary
+      reason: "#269 の停止済み ActorRef への ask と生存 routee への配送を検証する。"
+    - test: moving_the_clock_forward_or_backward_preserves_the_remaining_gather_timeout
+      kind: auxiliary
+      reason: "#671 の時計交換後の残り時間を前進・後退で検証する。"
+    - test: watching_a_gather_replier_notifies_once_after_reply_or_timeout
+      kind: auxiliary
+      reason: "#671 の一時返信先で返信・期限・完了後の Watch に対する DeathWatch 通知を検証する。"
+    - test: unwatching_a_gather_replier_suppresses_its_termination_notice
+      kind: auxiliary
+      reason: "#671 の一時返信先で Unwatch 後に通知しないことを検証する。"
+    - test: scatter_gather_reply_notifies_watchers_when_the_sender_panics
+      kind: auxiliary
+      reason: "#671 の返信を受ける送信元が panic しても一時返信先の終了通知が届くことを検証する。"
+    - test: scatter_gather_timeout_notifies_watchers_when_the_sender_panics
+      kind: auxiliary
+      reason: "#671 の期限切れを受ける送信元が panic しても一時返信先の終了通知が届くことを検証する。"
+  goal: G0issue269
+  verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/ScheduledClockSpec.scala
   name: actor-tests:ScheduledClockSpec
   # v2.0.0 追加（#556）。
@@ -5407,7 +5449,7 @@ nodes:
   status: unported
   triage:
     kind: pending
-    reason: null
+    reason: "部分移植。smallest_mailbox_spec.rs は手動実行器で振り分けを検証する。原典の別スレッドで routee を停止せずにブロックするケースは #256 に依存する。"
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'implicit-sender', 'default-timeout', 'test-latch']
     premise_flags: []
@@ -5415,14 +5457,14 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
+    total: 1
     ported: null
     passing: null
     excluded: []
   rust:
     crate: null
     test_file: null
-  goal: null
+  goal: G0issue269
 - id: actor-tests/src/test/scala/org/apache/pekko/dispatch/StablePriorityDispatcherSpec.scala
   name: actor-tests:StablePriorityDispatcherSpec
   kind: test
@@ -5595,10 +5637,10 @@ nodes:
     module: actor-tests
     class: SupervisorSpec
     test_cases_approx: 26
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: 原典 28 件のうちケース2（restart properly when same instance is returned）を移した。このケースは近似であり、オーナーが採用した（元帥の項目1816、#747）。原典の Props は再起動のたびに同じ外側の個体を返し、newActor() がすでに作られた個体を受け取る経路を通るが、Rust の Props の工場は所有した Box を返し ActorCell::restart は古い値を捨てる前に新しい値を作るため、同じ外側の個体を返すことは確かめられない。移植は再起動をまたいで同じ処理本体を共有する薄い Actor で、原典の観測（初回の開始、応答、前後のフックの続き番号、4回目の停止、例外4件、余分な通知が無いこと）をすべて確かめる（docs/design/issue-202-supervisor-spec.md §4）。残りの27件は #720、#721、#724、#725 で移す
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'test-probe', 'expect-terminated', 'event-filter', 'test-latch']
     premise_flags: []
@@ -5606,13 +5648,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 28
+    ported: 1
+    passing: 1
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/supervisor_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorTreeSpec.scala
   name: actor-tests:SupervisorTreeSpec
@@ -34604,6 +34646,10 @@ nodes:
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_actor_ref_spec.rs
+    tests_not_counted:
+    - test: supports_nested_actor_creation_with_test_actor_ref_in_the_constructor
+      kind: auxiliary
+      reason: "#487 で追加した、Props::with_context のコンストラクタが TestActorRef::in_context で自身の子を pre_start より前に作れることを確認する補助試験。原典ケース1の nested はガーディアン配下なので、原典20件のどれにも対応しない。"
   goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala
   name: testkit:TestActorsSpec

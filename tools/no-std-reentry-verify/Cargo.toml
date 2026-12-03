@@ -1,0 +1,34 @@
+[package]
+name = "no-std-reentry-verify"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Standalone verification crate that runs fraktor-actor without its std feature (#689)."
+
+[features]
+# Off by default: the default run is the no_std build of fraktor-actor.
+# `--features std` runs the same tests against the std build, which shows
+# that the default run really has std off.
+std = ["fraktor-actor/std"]
+
+[dependencies]
+fraktor-actor = { path = "../../crates/fraktor-actor", default-features = false }
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex"] }
+
+[dev-dependencies]
+# The host's critical-section provider, as a board's HAL supplies one on
+# a target.
+critical-section = { version = "1.2", features = ["std"] }
+# Reads the Quint traces of tests/execution_permit_traces.json.
+itf = "0.4.0"
+serde = { version = "1.0", features = ["derive"] }
+
+# The Cortex-M example of naming the execution context (src/lib.rs).
+[target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
+cortex-m = "0.7"
+
+# Keep this crate outside the root workspace so fraktor-actor's
+# dev-dependencies (fraktor-testkit pulls fraktor-actor with its default
+# features) do not unify the `std` feature back in.
+[workspace]

@@ -162,6 +162,11 @@ def run_main(workspace: Path, *args: str, path: str | None = None) -> subprocess
     TAKT_PREVIOUS_RESPONSE_FILE は外した環境で起動する。
     """
     env = {k: v for k, v in os.environ.items() if k != "TAKT_PREVIOUS_RESPONSE_FILE"}
+    # 停止の状態は、動いていない側に固定する。このテストは cargo をスタブにしており、
+    # 停止中の止まり方は verify_green_test_aislop.py が確かめる（issue #817）。
+    not_paused = workspace / "rust-build-pause.json"
+    not_paused.write_text('{"active": false}', encoding="utf-8")
+    env["FRAKTOR_LOCAL_RUST_PAUSE_FILE"] = str(not_paused)
     if path is not None:
         env["PATH"] = path
     return subprocess.run([sys.executable, str(VERIFY_GREEN), *args],
