@@ -156,7 +156,7 @@ impl DeadLettersShared {
       // still answers it as Pekko's empty reference does: the reply names
       // no actor and is sent from the dead letters handle, and no
       // `DeadLetter` is published for the request.
-      self.reply_identity(identify, &sender, dead_letters);
+      Self::reply_identity(identify, &sender, dead_letters);
       return;
     }
     if self.is_suppressed(&message) {
@@ -181,7 +181,7 @@ impl DeadLettersShared {
         // A mailbox clean-up wraps the message it drains in a `DeadLetter`
         // before handing it here; an `Identify` in it is still answered,
         // from the dead letters handle, and not published.
-        self.reply_identity(identify, dead.sender(), dead_letters);
+        Self::reply_identity(identify, dead.sender(), dead_letters);
         return;
       }
       if self.is_suppressed(dead.message()) {
@@ -199,7 +199,7 @@ impl DeadLettersShared {
       // `DeadLetterActorRef.!` answers `Identify` itself instead of
       // publishing it, so only the reply can reach the dead letters handle
       // again, and an `ActorIdentity` is not an `Identify`.
-      self.reply_identity(identify, &sender, dead_letters);
+      Self::reply_identity(identify, &sender, dead_letters);
       return;
     }
     if self.is_suppressed(&message) {
@@ -219,7 +219,7 @@ impl DeadLettersShared {
   /// `ActorIdentity(_, None)` from the dead letters handle instead.
   pub(crate) fn route_unresolved(&self, message: Message, sender: ActorRef, empty: ActorRef, dead_letters: &ActorRef) {
     if let Some(identify) = message.downcast_ref::<Identify>() {
-      self.reply_identity(identify, &sender, dead_letters);
+      Self::reply_identity(identify, &sender, dead_letters);
       return;
     }
     if self.is_suppressed(&message) {
@@ -231,7 +231,7 @@ impl DeadLettersShared {
 
   /// Answers `identify` with `ActorIdentity(_, None)` from the dead letters
   /// handle, as Pekko's dead letter and empty references do.
-  fn reply_identity(&self, identify: &Identify, reply_to: &ActorRef, dead_letters: &ActorRef) {
+  fn reply_identity(identify: &Identify, reply_to: &ActorRef, dead_letters: &ActorRef) {
     reply_to.tell(ActorIdentity::from_message(identify.message_id().clone(), None), dead_letters.clone());
   }
 

@@ -36,7 +36,7 @@ impl LogClass {
   }
 
   /// Returns the `i32` that the log events carry.
-  pub(crate) const fn value(&self) -> i32 {
+  pub(crate) const fn value(self) -> i32 {
     self.0
   }
 }

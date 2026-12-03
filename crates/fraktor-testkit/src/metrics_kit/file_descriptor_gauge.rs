@@ -88,7 +88,10 @@ impl FileDescriptorGauge {
     match self.kind {
       | FileDescriptorKind::Open => Ok(FileDescriptorValue::Open(Self::read_open()?)),
       | FileDescriptorKind::Max => Ok(FileDescriptorValue::Max(Self::read_max()?)),
+      #[cfg(unix)]
       | FileDescriptorKind::Ratio => Ok(FileDescriptorValue::Ratio(ratio_value()?)),
+      #[cfg(not(unix))]
+      | FileDescriptorKind::Ratio => Ok(FileDescriptorValue::Ratio(f64::NAN)),
     }
   }
 
@@ -103,8 +106,7 @@ impl FileDescriptorGauge {
   }
 }
 
-/// The ratio of open descriptors to the limit, on a platform with no
-/// reading as a successful `NaN`.
+/// The ratio of open descriptors to the limit, with `NaN` for a zero limit.
 #[cfg(unix)]
 fn ratio_value() -> std::io::Result<f64> {
   let open = FileDescriptorGauge::read_open()?;
@@ -114,13 +116,6 @@ fn ratio_value() -> std::io::Result<f64> {
   } else {
     Ok(open as f64 / limit as f64)
   }
-}
-
-/// The ratio of open descriptors to the limit, on a platform with no
-/// reading as a successful `NaN`.
-#[cfg(not(unix))]
-fn ratio_value() -> std::io::Result<f64> {
-  Ok(f64::NAN)
 }
 
 /// Counts the entries of an open descriptor directory, without the one
