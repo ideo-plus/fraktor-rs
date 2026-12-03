@@ -47,6 +47,7 @@ impl Actor for Relay {
   }
 }
 
+#[expect(clippy::print_stdout, reason = "the manual benchmark compares direct and relayed wait latency")]
 fn summary(label: &str, mut waits: Vec<Duration>) {
   waits.sort();
   let at = |q: f64| waits[((waits.len() - 1) as f64 * q) as usize];
