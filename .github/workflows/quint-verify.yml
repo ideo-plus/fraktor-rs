@@ -2,6 +2,8 @@ name: Quint Verify
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Weekly Sunday 03:00 JST (Saturday 18:00 UTC).
     - cron: "0 18 * * 6"
@@ -13,7 +15,7 @@ permissions:
 jobs:
   changes:
     name: Detect Quint Changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -24,7 +26,7 @@ jobs:
         id: filter
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           if [[ -z "$BASE_SHA" ]]; then
@@ -49,7 +51,7 @@ jobs:
   quint-verify-pr:
     name: Quint Verify (PR)
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.should_run == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.changes.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -60,12 +62,13 @@ jobs:
         with:
           manifest: quint-verify.json
           mode: pr
+          base-ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           working-directory: .
 
   gate:
     name: Quint Verify Gate
     needs: [changes, quint-verify-pr]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 5
