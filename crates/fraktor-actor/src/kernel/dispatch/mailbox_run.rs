@@ -55,6 +55,12 @@ impl<C: MailboxCell> MailboxRun<C> {
     core::ptr::eq(&*self.mailbox, mailbox)
   }
 
+  /// Returns the address of the mailbox of this run, which tells it apart
+  /// from every other mailbox while this run holds it alive.
+  pub(crate) fn mailbox_address(&self) -> usize {
+    Arc::as_ptr(&self.mailbox) as usize
+  }
+
   /// Runs the mailbox once:
   ///
   /// 1. unless the mailbox is closed, takes the actor out of it, and panics
