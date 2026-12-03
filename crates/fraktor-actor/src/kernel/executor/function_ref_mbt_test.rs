@@ -165,7 +165,7 @@ impl FunctionRefDriver {
     let actor1 = executor.try_spawn_user(Props::new(|| ParentActor), Some("sup-super")).expect("spawn actor 1");
     let child_slot = Arc::new(spin::Mutex::new(None));
     let sender = executor.dead_letters();
-    executor.send(sender, &actor1, Message::new(SpawnChild { slot: Arc::clone(&child_slot) }));
+    actor1.send_message(Message::new(SpawnChild { slot: Arc::clone(&child_slot) }), sender);
     executor.run_until_idle();
     let actor2 = child_slot.lock().clone().expect("actor 1 spawned child actor 2");
 

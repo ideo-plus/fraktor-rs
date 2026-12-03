@@ -94,7 +94,7 @@ impl CountingGuard {
   }
 
   fn finish(self) -> usize {
-    COUNTING_ENABLED.store(false, Ordering::Release);
+    drop(self);
     LARGE_ALLOC_COUNT.load(Ordering::SeqCst)
   }
 }

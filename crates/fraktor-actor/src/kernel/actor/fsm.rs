@@ -438,7 +438,7 @@ where
     if let Some(reason) = stop_reason {
       let self_ref = context.self_ref();
       for reply in replies {
-        context.tell_message(&sender, reply, self_ref.clone());
+        sender.send_message(reply, self_ref.clone());
       }
       self.terminate(context, target, data, Termination::Stop(reason));
       let self_ref = context.self_ref();
@@ -520,13 +520,10 @@ where
       return false;
     };
     let sender = guard.context.sender();
-    let next = match guard.fsm.apply_event(guard.context, event) {
-      | Some(next) => next,
-      | None => {
-        guard.fsm.apply_unhandled(guard.context, event);
-        guard.active = false;
-        return false;
-      },
+    let Some(next) = guard.fsm.apply_event(guard.context, event) else {
+      guard.fsm.apply_unhandled(guard.context, event);
+      guard.active = false;
+      return false;
     };
     let target = next.target_ref().cloned();
     let mut final_change = guard.fsm.apply_next(guard.context, next, sender);

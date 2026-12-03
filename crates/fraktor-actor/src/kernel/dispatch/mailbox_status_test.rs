@@ -101,7 +101,7 @@ impl Model {
   }
 
   // canBeScheduled of the spec, with what the queues hold given apart.
-  fn can_be_scheduled(&self, has_messages: bool, has_system_messages: bool) -> bool {
+  fn can_be_scheduled(self, has_messages: bool, has_system_messages: bool) -> bool {
     !self.closed && if self.suspend_count == 0 { has_messages || has_system_messages } else { has_system_messages }
   }
 }
@@ -129,16 +129,16 @@ fn apply(status: &MailboxStatus, op: Op) -> Option<bool> {
 
 /// Reads the word apart. Once closed, the other bits mean nothing, so only
 /// `closed` is compared then.
-fn observed(status: &MailboxStatus, model: &Model) -> Model {
+fn observed(status: &MailboxStatus, model: Model) -> Model {
   let bits = status.0.load(Ordering::SeqCst);
   let closed = bits & 1 != 0;
   if closed && model.closed {
-    return *model;
+    return model;
   }
   Model { closed, scheduled: bits & 2 != 0, suspend_count: bits >> 3, sys_flag: bits & 4 != 0 }
 }
 
-fn check_queries(status: &MailboxStatus, model: &Model, context: &dyn Fn() -> String) {
+fn check_queries(status: &MailboxStatus, model: Model, context: &dyn Fn() -> String) {
   assert_eq!(status.is_closed(), model.closed, "is_closed after {}", context());
   if model.closed {
     // A closed mailbox asks no queue.
@@ -179,8 +179,8 @@ fn check_sequence(ops: &[Op]) -> BTreeSet<u32> {
   for (index, op) in ops.iter().enumerate() {
     let context = || format!("{:?}", &ops[..=index]);
     assert_eq!(apply(&status, *op), model.apply(*op), "result of {:?}, after {}", op, context());
-    assert_eq!(observed(&status, &model), model, "state after {}", context());
-    check_queries(&status, &model, &context);
+    assert_eq!(observed(&status, model), model, "state after {}", context());
+    check_queries(&status, model, &context);
     if !model.closed {
       counts.insert(model.suspend_count);
     }
