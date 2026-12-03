@@ -34,6 +34,7 @@ use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::timeout::Timeout;
+use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 use fraktor_testkit::test_kit::TestProbe;
@@ -311,4 +312,55 @@ fn r9_selection_ask_and_resolve_one_after_system_termination_time_out_cleanly() 
     .try_await_result(Duration::from_millis(150))
     .expect_err("resolve_one after termination must fail with ActorNotFound");
   assert_eq!(resolve_err.path(), &echo.path());
+}
+
+struct FixedClock(Duration);
+
+impl Clock for FixedClock {
+  fn monotonic(&self) -> Duration {
+    self.0
+  }
+}
+
+#[test]
+fn selection_ask_keeps_each_reply_address_across_clock_replacement() {
+  let mut system = new_system("SelectionAskClockReplacementSpec");
+  system.set_clock(Arc::new(FixedClock(Duration::from_secs(10))));
+  let mut target = TestProbe::new(&mut system);
+  let selection = system.actor_selection(&target.ref_handle().path());
+
+  let timed = selection.ask_with_timeout("timed", Timeout::new(Duration::from_secs(60)));
+  target.expect_msg(&"timed");
+  let timed_replier = target.last_message().sender().clone();
+  let untimed = selection.ask("untimed");
+  target.expect_msg(&"untimed");
+  let untimed_replier = target.last_message().sender().clone();
+  assert_ne!(timed_replier, untimed_replier);
+
+  system.set_clock(Arc::new(FixedClock(Duration::from_secs(120))));
+
+  target.send(&untimed_replier, "untimed reply");
+  assert_eq!(untimed.try_await_result(Duration::ZERO).expect("untimed reply"), "untimed reply");
+  let wait = timed.try_await_result(Duration::ZERO);
+  assert!(matches!(wait, Err(AskError::WaitTimedOut)), "the timed ask should still be pending, got {wait:?}");
+
+  target.send(&timed_replier, "timed reply");
+  assert_eq!(timed.try_await_result(Duration::ZERO).expect("timed reply"), "timed reply");
+}
+
+#[test]
+fn resolve_one_completes_identify_queued_before_clock_replacement() {
+  let mut system = new_system("ResolveOneClockReplacementSpec");
+  system.set_clock(Arc::new(FixedClock(Duration::from_secs(10))));
+  let target = system.actor_of_named(echo_actor_props(), "target").expect("spawn target");
+  let path = target.path();
+  let pending = system.actor_selection(&path).resolve_one(Timeout::new(Duration::from_secs(60)));
+
+  system.set_clock(Arc::new(FixedClock(Duration::from_secs(120))));
+  let error = pending.try_await_result(Duration::ZERO).expect_err("Identify is still queued");
+  assert_eq!(error.path(), &path);
+  assert!(!pending.is_completed());
+
+  system.run_until_idle();
+  assert_eq!(pending.try_await_result(Duration::ZERO), Ok(target));
 }
