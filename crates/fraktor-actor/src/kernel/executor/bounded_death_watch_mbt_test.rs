@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Mutex};
+use std::sync::Mutex;
 
 use serde::Deserialize;
 
@@ -20,6 +20,14 @@ struct Checkpoint {
   queued_notices: usize,
   refused: usize,
   received: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Traces {
+  retains_old_value_test: Vec<Checkpoint>,
+  unwatch_clears_old_value_test: Vec<Checkpoint>,
+  calling_thread_delivers_test: Vec<Checkpoint>,
 }
 
 struct Replay {
@@ -112,14 +120,17 @@ impl Replay {
 #[test]
 #[ignore = "model replay runs in the quint CI job"]
 fn replays_admission_after_bounded_death_watch_refusal() {
-  let traces: BTreeMap<String, Vec<Checkpoint>> =
-    itf::from_str(include_str!("../../../tests/bounded_death_watch_traces.json")).unwrap();
-  assert_eq!(traces.len(), 3);
-  for (name, steps) in traces {
+  let traces: Traces = itf::from_str(include_str!("../../../tests/bounded_death_watch_traces.json"))
+    .expect("decode the bounded DeathWatch traces");
+  for (name, steps) in [
+    ("retainsOldValueTest", traces.retains_old_value_test),
+    ("unwatchClearsOldValueTest", traces.unwatch_clears_old_value_test),
+    ("callingThreadDeliversTest", traces.calling_thread_delivers_test),
+  ] {
     assert!(steps.len() > 1);
     let replay = Replay::new();
     for step in steps {
-      replay.check(&name, &step);
+      replay.check(name, &step);
     }
   }
 }
