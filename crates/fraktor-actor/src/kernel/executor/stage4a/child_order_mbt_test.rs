@@ -214,23 +214,26 @@ fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
   }
 }
 
-fn quint_history(spec: &std::path::Path) -> Option<i32> {
-  std::process::Command::new("quint")
+// quint's exit code, and whether it reported `history` as violated. Exit code
+// 1 alone also covers a missing or broken spec.
+fn quint_history(spec: &std::path::Path) -> (Option<i32>, bool) {
+  let output = std::process::Command::new("quint")
     .arg("run")
     .arg(spec)
     .args(["--main", MAIN, "--invariant=history", "--max-steps=2", "--max-samples=1", "--seed=333", "--verbosity=0"])
-    .status()
-    .expect("quint is on PATH")
-    .code()
+    .output()
+    .expect("quint is on PATH");
+  let said = |text: &[u8]| String::from_utf8_lossy(text).contains("Invariant violated");
+  (output.status.code(), said(&output.stdout) || said(&output.stderr))
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn model_history_holds_and_its_order_and_short_circuit_mutants_violate_it() {
-  assert_eq!(quint_history(&design_spec()), Some(0), "the design model keeps history");
+  assert_eq!(quint_history(&design_spec()), (Some(0), false), "the design model keeps history");
   for (variant, mutation) in [("reversed", REVERSED), ("eager", EAGER)] {
     let mutant = Mutant::new(variant, mutation);
-    assert_eq!(quint_history(&mutant.spec()), Some(1), "the {variant} mutant violates history");
+    assert_eq!(quint_history(&mutant.spec()), (Some(1), true), "the {variant} mutant violates history");
   }
 }
 
