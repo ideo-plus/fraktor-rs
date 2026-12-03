@@ -44,11 +44,7 @@
 //! modes (`ClearsFatalOnSuccess`, `OverwritesFatalOnFailure`, `SkipsFinalHook`,
 //! `ResumesFatalWithoutRestart`), must not replay.
 
-use alloc::{
-  collections::VecDeque,
-  string::{String, ToString},
-  vec::Vec,
-};
+use alloc::{collections::VecDeque, string::String, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{de::IgnoredAny, Deserialize};
