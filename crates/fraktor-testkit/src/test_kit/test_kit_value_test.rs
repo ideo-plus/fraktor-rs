@@ -36,6 +36,8 @@ use fraktor_actor::kernel::message::Message;
 use super::TestKit;
 use crate::test_kit::ReceiveWhile;
 
+mod receive_while_mbt_test;
+
 fn test_kit() -> TestKit {
   TestKit::new(ActorSystem::new("TestKitSpec", Arc::new(ChannelBoundary::new())))
 }

@@ -645,6 +645,14 @@ module test_fsm_ref {
 
   // ---- Runs. ----
 
+  // #710: the caller reads both fields as soon as the synchronous write returns.
+  run setStateIsVisibleBeforeCallerResumesTest =
+    initAt(InitState)
+      .then(setState(true, 2, true, 1, false))
+      .expect(snapState == 2 and snapData == 1 and invariant)
+      .then(setState(true, 1, true, 0, false))
+      .expect(snapState == 1 and snapData == 0 and invariant)
+
   // I2: a left-out element keeps its current value, in both directions.
   run setStateKeepsLeftOutElementsTest =
     initAt(InitState)

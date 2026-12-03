@@ -64,7 +64,7 @@ const DEBUG_LOG_CLASS: i32 = 0;
 /// handles to that shared state and to the event stream, so it cannot extend
 /// their lifetimes after the bus is dropped. Both handles must upgrade before
 /// subscriptions or debug events change. The callback never touches the
-/// executor, which is locked while it runs.
+/// executor.
 ///
 /// `publish`, `subscribe`, and `unsubscribe` first read the flag with
 /// `Acquire`; only when it stands do they take the lock and remove the

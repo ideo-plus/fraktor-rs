@@ -210,6 +210,7 @@ dependencies = [
  "critical-section",
  "fraktor-testkit",
  "getrandom",
+ "itf",
  "portable-atomic",
  "portable-atomic-util",
  "quint-connect",
@@ -225,6 +226,9 @@ dependencies = [
  "fraktor-actor",
  "hdrhistogram",
  "libc",
+ "quint-connect",
+ "serde",
+ "serde_json",
  "spin",
 ]
 

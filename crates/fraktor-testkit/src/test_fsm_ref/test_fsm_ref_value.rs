@@ -366,10 +366,11 @@ where
   /// the machine before it and then makes the move on the calling
   /// thread, so when it returns, `state_name`, `state_data`,
   /// `is_timer_active`, and `is_state_timer_active` read the new
-  /// values. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`. The timer starters and `cancel_timer`
-  /// run on the calling thread in the same way.
+  /// values. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499. The timer
+  /// starters and `cancel_timer` run on the calling thread in the same way.
   ///
   /// While the machine is suspended with a retained instance, the move
   /// takes effect on that instance immediately, as Pekko's `setState`
@@ -465,9 +466,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startTimerWithFixedDelay`.
   ///
@@ -495,9 +497,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startTimerAtFixedRate`.
   ///
@@ -525,9 +528,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startSingleTimer`.
   ///
@@ -578,9 +582,10 @@ where
   /// The call first processes everything sent to the machine
   /// before it and then takes effect on the machine on the calling
   /// thread, so when it returns, `is_timer_active` reads the new
-  /// value. Calling it from inside a receive of an actor of the same
-  /// system, or while another thread has the executor lent out, fails
-  /// with `already borrowed`.
+  /// value. Calling it while another thread drives the system fails with
+  /// `already borrowed` until stage 5 (#256); a call from inside a
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.cancelTimer`.
   ///

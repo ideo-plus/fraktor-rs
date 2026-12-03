@@ -18,6 +18,8 @@
 
 use alloc::vec::Vec;
 
+use portable_atomic::AtomicBool;
+
 use spin::Mutex;
 
 use crate::kernel::actor::ActorSelectionMessage;
@@ -38,42 +40,37 @@ use crate::kernel::routing::Routee;
 use crate::kernel::routing::Router;
 use crate::kernel::sync::Arc;
 
-/// Returns whether `message` must be delivered to the router head mailbox
-/// instead of being routed to routees.
-///
-/// Mirrors Pekko v2.0.0 `RouterConfig.isManagementMessage`: only
-/// `AutoReceivedMessage` (`PoisonPill`, `Kill`, `Identify`, `Terminated`,
-/// `AddressTerminated`, `ActorSelectionMessage`) and router management messages
-/// (`GetRoutees`, `AddRoutee`, `RemoveRoutee`, `AdjustPoolSize`) are delivered
-/// to the head. `ReceiveTimeout` and `NotInfluenceReceiveTimeout` are not
-/// `AutoReceivedMessage` and therefore route to routees.
-fn is_management_message(message: &Message) -> bool {
-  message.is::<PoisonPill>()
-    || message.is::<Kill>()
-    || message.is::<Identify>()
-    || message.is::<Terminated>()
-    || message.is::<ActorSelectionMessage>()
-    || message.is::<GetRoutees>()
-    || message.is::<AddRoutee>()
-    || message.is::<RemoveRoutee>()
-    || message.is::<AdjustPoolSize>()
-}
-
 /// Endpoint of a routed actor handle that bypasses the head mailbox for normal
 /// messages while still forwarding management messages to the router head.
 ///
 /// Mirrors `org.apache.pekko.routing.RoutedActorCell.sendMessage`.
 pub(crate) struct RoutedEndpoint {
   head_mailbox: Arc<Mailbox<ActorCell>>,
+  buffer_until_idle: AtomicBool,
   router: Mutex<Router>,
   dead_letters: ActorRef,
 }
 
 impl RoutedEndpoint {
+  /// Returns whether routing delivers a message to the head
+  /// (`RouterConfig.isManagementMessage` in Pekko).
+  pub(crate) fn is_management_message(message: &Message) -> bool {
+    message.is::<PoisonPill>()
+      || message.is::<Kill>()
+      || message.is::<Identify>()
+      || message.is::<Terminated>()
+      || message.is::<ActorSelectionMessage>()
+      || message.is::<GetRoutees>()
+      || message.is::<AddRoutee>()
+      || message.is::<RemoveRoutee>()
+      || message.is::<AdjustPoolSize>()
+  }
+
   /// Creates a new `RoutedEndpoint` backed by `head_mailbox`, `router`, and
   /// `dead_letters`.
   pub(crate) fn new(head_mailbox: Arc<Mailbox<ActorCell>>, router: Router, dead_letters: ActorRef) -> Self {
-    Self { head_mailbox, router: Mutex::new(router), dead_letters }
+    let buffer_until_idle = AtomicBool::new(!head_mailbox.is_started());
+    Self { head_mailbox, buffer_until_idle, router: Mutex::new(router), dead_letters }
   }
 
   /// Returns the mailbox of the router head actor.
@@ -117,24 +114,32 @@ impl RoutedEndpoint {
     empty
   }
 
-  /// Routes `message` from `sender`, forwarding management messages (and all
-  /// traffic after the head mailbox has closed) to `head_mailbox`, and routing
-  /// normal messages directly after releasing the router lock.
+  /// Queues traffic at the head while the router starts or after it stops.
+  /// A running router sends management messages to the head and routes normal
+  /// messages directly after releasing the router lock.
   pub(crate) fn send_message(&self, recipient: &ActorRef, message: Message, sender: ActorRef) {
-    if self.head_mailbox.is_closed() || is_management_message(&message) {
-      if let Err(refused) = Mailbox::send(&self.head_mailbox, Envelope::without_recipient(message, sender)) {
-        self.head_mailbox.route_refused(refused.with_recipient(recipient.clone()));
-      }
-      return;
+    let envelope = Envelope::without_recipient(message, sender);
+    let result = if Self::is_management_message(envelope.message()) {
+      Mailbox::send(&self.head_mailbox, envelope).map(|()| None)
+    } else {
+      Mailbox::send_for_routing(&self.head_mailbox, &self.buffer_until_idle, envelope)
+    };
+    match result {
+      | Ok(Some(envelope)) => {
+        let (message, sender) = envelope.into_message();
+        self.route_message(message, sender);
+      },
+      | Ok(None) => {},
+      | Err(refused) => self.head_mailbox.route_refused(refused.with_recipient(recipient.clone())),
     }
+  }
+
+  /// Routes a normal message, including one buffered before the head started.
+  pub(crate) fn route_message(&self, message: Message, sender: ActorRef) {
     let (target, unwrapped, forward_empty_to_dead_letters) = {
       let guard = self.router.lock();
       guard.select_delivery(message)
     };
-    if target == Routee::NoRoutee && forward_empty_to_dead_letters {
-      self.dead_letters.send_message(unwrapped, sender);
-    } else {
-      target.send(unwrapped, sender);
-    }
+    Router::deliver(target, unwrapped, sender, &self.dead_letters, forward_empty_to_dead_letters);
   }
 }

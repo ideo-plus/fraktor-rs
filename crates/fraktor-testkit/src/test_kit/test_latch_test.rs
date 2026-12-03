@@ -34,6 +34,8 @@ use super::TestLatch;
 use crate::test_kit_extension::TestKitSettings;
 use crate::test_kit_extension::TestTimeFactor;
 
+mod test_latch_mbt_test;
+
 fn system() -> ActorSystem {
   ActorSystem::new("TestLatchTest", Arc::new(ChannelBoundary::new()))
 }

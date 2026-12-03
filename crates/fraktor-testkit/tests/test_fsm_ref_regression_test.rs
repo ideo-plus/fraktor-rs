@@ -38,6 +38,7 @@ use std::panic::catch_unwind;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -60,6 +61,7 @@ use fraktor_actor::kernel::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
+use serde::Deserialize;
 
 const SPEC_SYSTEM_NAME: &str = "TestFSMRefRegression";
 
@@ -832,45 +834,106 @@ fn failed_transition_preserves_its_single_timer() {
   check_transition_timer(true, false);
 }
 
-// #392: the executor is already borrowed throughout receive. Joining inside
-// receive keeps that borrow live until the call on the other thread finishes.
+// Pekko's `setState` applies the transition before returning (`TestFSMRef.scala:50-72`).
+// #688 allows this from another actor's receive on the same thread. A write from
+// another thread while receive drives the system is refused until stage 5 (#256).
+#[derive(Clone, Copy)]
+enum StateWrite {
+  InReceive,
+  OnAnotherThread,
+  Omitted,
+}
+
+type StateSnapshot = (u8, u32);
+type StateObservation = Result<StateSnapshot, String>;
+
+#[derive(Deserialize)]
+struct StateWriteStep {
+  write: StateSnapshot,
+  snapshot: StateSnapshot,
+}
+
+#[derive(Deserialize)]
+struct StateWriteTrace {
+  initial: StateSnapshot,
+  writes: Vec<StateWriteStep>,
+}
+
 struct StateWriter {
-  target: Arc<TestFsmRef<i32, ()>>,
-  concurrent: bool,
-  observed: Log,
+  target: Arc<TestFsmRef<u8, u32>>,
+  write: StateWrite,
+  observed: mpsc::Sender<StateObservation>,
 }
 
 impl Actor for StateWriter {
-  fn receive(&mut self, _: &mut ActorContext<'_>, _: Message) {
-    let write = || catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(1), None, None))).err().map(panic_text);
-    let result = if self.concurrent { std::thread::scope(|scope| scope.spawn(write).join().unwrap()) } else { write() };
-    self.observed.lock().unwrap().extend(result);
+  fn receive(&mut self, _: &mut ActorContext<'_>, message: Message) {
+    let &(state, data) = message.downcast_ref::<StateSnapshot>().expect("a set_state input");
+    let set_state =
+      || catch_unwind(AssertUnwindSafe(|| self.target.set_state(Some(state), Some(data), None))).map_err(panic_text);
+    let result = match self.write {
+      | StateWrite::InReceive => set_state(),
+      | StateWrite::OnAnotherThread => std::thread::scope(|scope| scope.spawn(set_state).join().unwrap()),
+      | StateWrite::Omitted => Ok(()),
+    };
+    let snapshot = result.map(|()| (self.target.state_name(), self.target.state_data()));
+    self.observed.send(snapshot).unwrap();
   }
 }
 
-fn check_writer_during_receive(concurrent: bool) {
+fn write_during_receive(
+  write: StateWrite,
+  initial: StateSnapshot,
+  requests: impl IntoIterator<Item = StateSnapshot>,
+) -> Vec<StateObservation> {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
-  let target = Arc::new(TestFsmRef::new(spec.system_mut(), timer_fsm));
-  let observed = Log::default();
-  let log = observed.clone();
+  spec.system().set_clock(Arc::new(ManualClock::new()));
+  let target =
+    Arc::new(TestFsmRef::new(spec.system_mut(), || clock_machine(Log::default(), Some(Duration::from_secs(60)))));
+  spec.system_mut().run_until_idle();
+  assert_eq!((target.state_name(), target.state_data()), initial);
+  let (observed, snapshot) = mpsc::channel();
   let actor = spec.system_mut().actor_of(Props::new(move || StateWriter {
     target: target.clone(),
-    concurrent,
-    observed: log.clone(),
+    write,
+    observed: observed.clone(),
   }));
-  actor.tell("write", spec.system().dead_letters());
-  spec.system_mut().run_until_idle();
-  assert_eq!(*observed.lock().unwrap(), ["already borrowed: re-entrant or concurrent use"]);
+  requests
+    .into_iter()
+    .map(|request| {
+      actor.tell(request, spec.system().dead_letters());
+      spec.system_mut().run_until_idle();
+      snapshot.try_recv().expect("receive did not report the state")
+    })
+    .collect()
+}
+
+fn expect_state_written_in_receive(write: StateWrite) {
+  let trace: StateWriteTrace =
+    serde_json::from_str(include_str!("test_fsm_ref_receive_traces.json")).expect("decode the TestFSMRef Quint trace");
+  let observations = write_during_receive(write, trace.initial, trace.writes.iter().map(|step| step.write));
+  for (observed, step) in observations.into_iter().zip(trace.writes) {
+    let observed = observed.expect("set_state panicked during receive");
+    assert_eq!(observed, step.snapshot, "receive observed {observed:?} after set_state");
+  }
 }
 
 #[test]
-fn set_state_during_receive_reports_reentry() {
-  check_writer_during_receive(false);
+fn set_state_during_receive_takes_effect() {
+  expect_state_written_in_receive(StateWrite::InReceive);
 }
 
 #[test]
-fn set_state_while_another_thread_runs_receive_reports_contention() {
-  check_writer_during_receive(true);
+#[should_panic(expected = "receive observed (1, 0) after set_state")]
+fn omitted_set_state_fails_the_immediate_state_check() {
+  expect_state_written_in_receive(StateWrite::Omitted);
+}
+
+#[test]
+fn set_state_while_another_thread_runs_receive_is_refused_until_stage_five() {
+  assert_eq!(
+    write_during_receive(StateWrite::OnAnotherThread, (1, 0), [(2, 1)]),
+    [Err("already borrowed: re-entrant or concurrent use".to_owned())]
+  );
 }
 
 // The default ShardBoundary clock returns None. Pekko has no clockless system.
