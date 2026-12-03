@@ -1,8 +1,8 @@
 # 設計：#709 子の終了フックに渡す「残りの子」から、実行中の子が抜け落ちる
 
-- 状態：未承認（coordinator 案）。選択肢は §4、確かめたいことは §6 にある
-- 基点：#702 の HEAD（枝 `j5ik2o/issue-392-std-reentry`、`76dedd452`）。#702 がマージされたら、main を基点に切り直す
-- 試験：`crates/fraktor-actor/tests/child_terminated_siblings_test.rs`（RED を想定。新しい Rust のビルドを止めている間に書いたので、コンパイルも実行もしていない）
+- 状態：案 B に決定（中将、2026-12-03）。2 本目の試験も残す。実装は `run_child_terminated_hook` の 1 行で、ビルドの再開後に §6 の 1〜3 を測る
+- 基点：main の `37a7d86d0`（#702 のマージ後）。設計と RED は #702 の HEAD（`76dedd452`）の上で書き、載せ直した
+- 試験：`crates/fraktor-actor/tests/child_terminated_siblings_test.rs`（直す前は RED を想定。ローカルの Rust ビルドを止めている間に書いたので、検証は GitHub の CI に任せる）
 
 ## 1. 原典の振る舞い（Pekko v2.0.0）
 
