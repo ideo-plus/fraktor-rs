@@ -17,19 +17,18 @@
 // Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):
 //   actor-tests/src/test/scala/org/apache/pekko/event/LoggerSpec.scala
 //
-// The original holds 11 cases. The port counts the two whose claim the
-// current event stream and logging reach without a change to the library:
+// The original holds 11 cases. The port keeps three:
 //   * "An actor system configured with multiple loggers must use several
 //     loggers"
 //   * "A normally configured actor system must drain logger queue on
 //     system.terminate"
-// "Ticket 3671 must log message with given MDC values" is ported only in part
-// and not counted (#700, #701). The port has no `DiagnosticActorLogging` mixin,
-// so `ActorWithMdc` does what its `aroundReceive` does: it installs
-// `mdc(currentMessage)` on its adapter before the message and clears it
-// afterwards. The library side the test checks is that a `Warning` from
-// `LogPublisher` carries its MDC to a default logger. `Mdc` maps a string to a
-// string, so `requestId` 1 and `currentMsgLength` 22 are "1" and "22".
+//   * "Ticket 3671 must log message with given MDC values"
+// "Ticket 3671 must log message with given MDC values" builds `ActorWithMdc`
+// with `Props::diagnostic`, the port's `DiagnosticActorLogging` mixin: the
+// actor names its `mdc(currentMessage)`, and the library installs it on the
+// actor's adapter before each message and clears it afterwards. `Mdc` maps a
+// string to a string, so `requestId` 1 and `currentMsgLength` 22 are "1" and
+// "22" (#701).
 // The other eight are not ported here. Their claim is the standard output of
 // `StdOutLogger` (two cases, plus the two `StdOutLogger` cases), the level
 // `OFF` that `LogLevel` cannot express, `Helpers.currentTimeMillisToUTCString`
@@ -55,7 +54,7 @@ use fraktor_actor::kernel::actor::Logging::{
   Debug, Error, EventSink, Info, InitializeLogger, LogClass, LogEvent, LogLevel, LogPublisher, LoggerInitialized, Mdc,
   Warning,
 };
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DiagnosticActorLogging, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::{EventClass, EventStream};
@@ -164,7 +163,19 @@ struct ActorWithMdc {
   req_id: i32,
 }
 
-impl ActorWithMdc {
+impl Actor for ActorWithMdc {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(text) = message.downcast_ref::<&'static str>() {
+      self.log.log::<&str>(LogLevel::Warning, text, &[]);
+    }
+  }
+}
+
+impl DiagnosticActorLogging for ActorWithMdc {
+  fn log(&mut self) -> &mut LogPublisher {
+    &mut self.log
+  }
+
   fn mdc(&mut self, current_message: &Message) -> Mdc {
     self.req_id += 1;
     let mut mdc = Mdc::new();
@@ -175,17 +186,6 @@ impl ActorWithMdc {
       mdc.insert(String::from("currentMsgLength"), cmim.len().to_string());
     }
     mdc
-  }
-}
-
-impl Actor for ActorWithMdc {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    let mdc = self.mdc(&message);
-    self.log.set_mdc(Some(&mdc));
-    if let Some(text) = message.downcast_ref::<&'static str>() {
-      self.log.log::<&str>(LogLevel::Warning, text, &[]);
-    }
-    self.log.clear_mdc();
   }
 }
 
@@ -204,8 +204,7 @@ fn ticket_3671_must_log_message_with_given_mdc_values() {
   let mut probe = TestProbe::new(spec.system_mut());
   set_target(&stream, &mut probe, 1);
 
-  let log = system_log(&stream);
-  let actor = spec.system_mut().actor_of(Props::new(move || ActorWithMdc { log: log.clone(), req_id: 0 }));
+  let actor = spec.system_mut().actor_of(Props::diagnostic(|log| ActorWithMdc { log, req_id: 0 }));
 
   let sender = spec.system().dead_letters();
   actor.tell("Processing new Request", sender.clone());
