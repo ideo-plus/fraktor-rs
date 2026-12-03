@@ -23,6 +23,20 @@
 // the executor ends them: a watcher is told about a ref's end only
 // if the watcher itself has not ended earlier in the same sequence
 // (`noticesForSeq`).
+//
+// The stepped stop (#637) splits a parent's stop the way the executor
+// runs it: `beginStop` takes the parent's references in one snapshot
+// (`pending`, as Pekko's `stopFunctionRefs` takes the map at once,
+// `dungeon/Children.scala:115-119`), `stopNextRef` ends them one at a
+// time, and between two of them a termination callback may stop another
+// reference (`removeRef`) or fail (`callbackFails`). A reference ends
+// only if it is still registered, as `sendTerminated` empties
+// `_watchedBy` once (`ActorRef.scala:899-927`). A failure does not cut
+// the stop short: `finishStop` still ends the parent, and the failure
+// leaves (`escape`) only afterwards, as the `try`/`finally` chain of
+// `finishTerminate` does (`dungeon/FaultHandling.scala:247-276`). The
+// Rust tests for these runs are the `issue637_` tests in
+// `tests/system_termination_test.rs`.
 module function_ref {
   var registered: Set[int]
   var parentOf: Set[(int, int)]
@@ -39,6 +53,10 @@ module function_ref {
   var runLog: List[(int, int)]
   var endLog: List[(int, int)]
   var clock: int
+  var pending: List[int]
+  var stopper: int
+  var failed: bool
+  var escaped: bool
 
   pure val Probe = 999
 
@@ -61,6 +79,37 @@ module function_ref {
     runLog' = [],
     endLog' = [],
     clock' = 0,
+    pending' = [],
+    stopper' = -1,
+    failed' = false,
+    escaped' = false,
+  }
+
+  // The variables of the stepped stop, left as they are.
+  action keepStopVars = all {
+    pending' = pending,
+    stopper' = stopper,
+    failed' = failed,
+    escaped' = escaped,
+  }
+
+  // Every variable of the references and actors, left as they are.
+  action keepRefVars = all {
+    registered' = registered,
+    parentOf' = parentOf,
+    aliveActors' = aliveActors,
+    actorParent' = actorParent,
+    deliveryWatchers' = deliveryWatchers,
+    watching' = watching,
+    terminatedList' = terminatedList,
+    endNotices' = endNotices,
+    mustStayWatching' = mustStayWatching,
+    nextRef' = nextRef,
+    forwarded' = forwarded,
+    deadMessages' = deadMessages,
+    runLog' = runLog,
+    endLog' = endLog,
+    clock' = clock,
   }
 
   // The watchers of `r` in both tables.
@@ -105,6 +154,8 @@ module function_ref {
   }
 
   action addRef(parent: int): bool = all {
+    keepStopVars,
+    parent != stopper,
     aliveActors.contains(parent),
     registered' = registered.union(Set(nextRef)),
     parentOf' = parentOf.union(Set((nextRef, parent))),
@@ -131,6 +182,7 @@ module function_ref {
   action removeRef(r: int): bool = all {
     registered.contains(r),
     endRefs(Set(r)),
+    keepStopVars,
   }
 
   action removeRefStep = {
@@ -141,6 +193,8 @@ module function_ref {
   // Stopping an actor stops its child actors (one chain link at a
   // time is enough for the two-actor tree) and every ref they created.
   action stopActor(a: int): bool = all {
+    stopper == -1,
+    keepStopVars,
     aliveActors.contains(a),
     val children = aliveActors.filter(x => parentOfRef(actorParent, x) == a)
     val stoppedActors = Set(a).union(children)
@@ -173,6 +227,7 @@ module function_ref {
 
   // The orphan defect: the actor stops but its refs stay registered.
   action stopActorBugOrphan(a: int): bool = all {
+    keepStopVars,
     aliveActors.contains(a),
     aliveActors' = aliveActors.filter(x => x != a),
     registered' = registered,
@@ -192,6 +247,7 @@ module function_ref {
   }
 
   action watchByActor(r: int): bool = all {
+    keepStopVars,
     registered.contains(r),
     deliveryWatchers' = deliveryWatchers.union(Set((Probe, r))),
     registered' = registered,
@@ -223,6 +279,7 @@ module function_ref {
   // the function table's, whose sender is the ended ref itself
   // (re-review 2, low 3 of #192).
   action watchByRefDelivery(w: int, r: int): bool = all {
+    keepStopVars,
     registered.contains(w),
     registered.contains(r),
     deliveryWatchers' = deliveryWatchers.union(Set((w, r))),
@@ -251,6 +308,7 @@ module function_ref {
   // A function ref watching another ref. Watching a ref that already
   // ended answers with a notice at once, as the code does.
   action watchByRef(w: int, r: int): bool = all {
+    keepStopVars,
     registered.contains(w),
     watching' = if (registered.contains(r)) watching.union(Set((w, r))) else watching,
     terminatedList' = if (registered.contains(r)) terminatedList else terminatedList.append((w, r)),
@@ -276,6 +334,7 @@ module function_ref {
   }
 
   action unwatchByRef(w: int, r: int): bool = all {
+    keepStopVars,
     watching' = watching.filter(p => p != (w, r)),
     mustStayWatching' = mustStayWatching.filter(p => p != (w, r)),
     registered' = registered,
@@ -303,6 +362,7 @@ module function_ref {
   // outcomes are recorded with the current clock, so the invariant
   // can compare a run against the ref's end.
   action sendTo(r: int): bool = all {
+    keepStopVars,
     forwarded' = if (registered.contains(r)) forwarded + 1 else forwarded,
     deadMessages' = if (registered.contains(r)) deadMessages else deadMessages + 1,
     runLog' = if (registered.contains(r)) runLog.append((clock, r)) else runLog,
@@ -327,6 +387,7 @@ module function_ref {
 
   // The defect that runs the function of a ref that already ended.
   action sendToBugRunsEnded(r: int): bool = all {
+    keepStopVars,
     forwarded' = forwarded + 1,
     deadMessages' = deadMessages,
     runLog' = runLog.append((clock, r)),
@@ -347,6 +408,7 @@ module function_ref {
   // The double-cleanup defect: ending a ref notifies, and the parent
   // stop notifies the same watchers again.
   action removeRefBugDoubleNotify(r: int): bool = all {
+    keepStopVars,
     registered.contains(r),
     val notices = noticesFor(deliveryWatchers, watching, r)
     all {
@@ -371,6 +433,7 @@ module function_ref {
 
   // The auto-unwatch defect: a notice clears the watching pair.
   action removeRefBugAutoUnwatch(r: int): bool = all {
+    keepStopVars,
     registered.contains(r),
     registered' = registered.filter(x => x != r),
     terminatedList' = terminatedList.concat(noticesFor(deliveryWatchers, watching, r)),
@@ -390,9 +453,115 @@ module function_ref {
     clock' = clock,
   }
 
+  // The stepped stop of a parent whose child actors have already ended.
+  action beginStop(a: int): bool = all {
+    stopper == -1,
+    aliveActors.contains(a),
+    aliveActors.forall(x => parentOfRef(actorParent, x) != a),
+    pending' = registered.filter(r => parentOfRef(parentOf, r) == a).fold([], (acc, r) => acc.append(r)),
+    stopper' = a,
+    // A failure that has left belonged to an earlier outermost call; one
+    // that has not left yet is still kept by the current one.
+    failed' = failed and not(escaped),
+    escaped' = false,
+    keepRefVars,
+  }
+
+  action beginStopStep = {
+    nondet a = aliveActors.oneOf()
+    beginStop(a)
+  }
+
+  // The parent's stop reaches the next reference of its snapshot. A
+  // reference that a callback already stopped is no longer registered,
+  // and the stop passes it by.
+  action stopNextRef: bool = all {
+    stopper != -1,
+    pending.length() > 0,
+    if (registered.contains(pending.head())) endRefs(Set(pending.head())) else keepRefVars,
+    pending' = pending.tail(),
+    stopper' = stopper,
+    failed' = failed,
+    escaped' = escaped,
+  }
+
+  // The defect of #637: the stop ends a reference of its snapshot again
+  // although a callback stopped it first.
+  action stopNextRefBugNoClaim: bool = all {
+    stopper != -1,
+    pending.length() > 0,
+    endRefs(Set(pending.head())),
+    pending' = pending.tail(),
+    stopper' = stopper,
+    failed' = failed,
+    escaped' = escaped,
+  }
+
+  // A termination callback fails while the stop runs. The stop goes on.
+  action callbackFails: bool = all {
+    stopper != -1,
+    not(failed),
+    failed' = true,
+    pending' = pending,
+    stopper' = stopper,
+    escaped' = escaped,
+    keepRefVars,
+  }
+
+  // The parent ends once every reference of its snapshot is past.
+  action finishStop: bool = all {
+    stopper != -1,
+    pending.length() == 0,
+    aliveActors' = aliveActors.exclude(Set(stopper)),
+    stopper' = -1,
+    pending' = pending,
+    failed' = failed,
+    escaped' = escaped,
+    registered' = registered,
+    parentOf' = parentOf,
+    actorParent' = actorParent,
+    deliveryWatchers' = deliveryWatchers,
+    watching' = watching,
+    terminatedList' = terminatedList,
+    endNotices' = endNotices,
+    mustStayWatching' = mustStayWatching,
+    nextRef' = nextRef,
+    forwarded' = forwarded,
+    deadMessages' = deadMessages,
+    runLog' = runLog,
+    endLog' = endLog,
+    clock' = clock,
+  }
+
+  // The kept failure leaves once the stop has ended.
+  action escape: bool = all {
+    failed,
+    not(escaped),
+    stopper == -1,
+    escaped' = true,
+    pending' = pending,
+    stopper' = stopper,
+    failed' = failed,
+    keepRefVars,
+  }
+
+  // The defect of #637: the failure leaves while the stop still runs, so
+  // the rest of the snapshot and the parent's own end are skipped.
+  action escapeBugBeforeTheStopEnds: bool = all {
+    failed,
+    not(escaped),
+    stopper != -1,
+    escaped' = true,
+    pending' = pending,
+    stopper' = stopper,
+    failed' = failed,
+    keepRefVars,
+  }
+
   action step = any {
     init, addRefStep, removeRefStep, stopActorStep,
     watchByActorStep, watchByRefStep, watchByRefDeliveryStep, unwatchByRefStep, sendToStep,
+    beginStopStep, stopNextRef, callbackFails, finishStop, escape,
   }
 
   def endNoticeSet: Set[(int, int)] = endNotices.foldl(Set(), (s, p) => s.union(Set(p)))
@@ -403,9 +572,14 @@ module function_ref {
   val noForwardAfterRemoval = runLog.foldl(true, (ok, entry) => ok and endLog.foldl(true, (ok2, fin) => ok2 and (fin._2 != entry._2 or fin._1 > entry._1)))
   val watchSurvivesUntilUnwatchOrSelfStop = mustStayWatching.forall(p => watching.contains(p))
   val noOrphanRefs = registered.forall(r => aliveActors.contains(parentOfRef(parentOf, r)))
+  // Each reference ends at most once, however many stops reach it.
+  val refEndsOnce = endLog.foldl(Set(), (s, e) => s.union(Set(e._2))).size() == endLog.length()
+  // A failure of a callback leaves only after the stop it ran in has ended.
+  val escapedOnlyAfterTheStopEnds = not(escaped) or stopper == -1
   val invariant =
     terminatedExactlyOnce and terminatedOnlyAfterEnd and noForwardAfterRemoval
       and watchSurvivesUntilUnwatchOrSelfStop and noOrphanRefs
+      and refEndsOnce and escapedOnlyAfterTheStopEnds
 
   run removalNotifiesWatchersExactlyOnceTest =
     init
@@ -492,4 +666,52 @@ module function_ref {
       .then(watchByRef(1, 0))
       .then(stopActor(2))
       .expect(terminatedList == [(1, 0)] and registered == Set())
+
+  // Refs 0 and 1 belong to actor 2, ref 2 to actor 1 and watches ref 1.
+  run aCallbackStopsASiblingMidStopAndTheSiblingEndsOnceTest =
+    init
+      .then(addRef(2))
+      .then(addRef(2))
+      .then(addRef(1))
+      .then(watchByRef(2, 1))
+      .then(beginStop(2))
+      .then(stopNextRef)
+      .then(removeRef(1))
+      .then(stopNextRef)
+      .then(finishStop)
+      .expect(endNotices == [(2, 1)] and endLog.length() == 2 and aliveActors == Set(1) and invariant)
+
+  run bugTheStopEndsASiblingACallbackStoppedTest =
+    init
+      .then(addRef(2))
+      .then(addRef(2))
+      .then(addRef(1))
+      .then(watchByRef(2, 1))
+      .then(beginStop(2))
+      .then(stopNextRef)
+      .then(removeRef(1))
+      .then(stopNextRefBugNoClaim)
+      .expect(not(refEndsOnce) and not(terminatedExactlyOnce))
+
+  run aFailedCallbackLetsTheStopFinishBeforeItLeavesTest =
+    init
+      .then(addRef(2))
+      .then(addRef(2))
+      .then(beginStop(2))
+      .then(stopNextRef)
+      .then(callbackFails)
+      .then(stopNextRef)
+      .then(finishStop)
+      .then(escape)
+      .expect(escaped and registered == Set() and aliveActors == Set(1) and invariant)
+
+  run bugAFailedCallbackLeavesBeforeTheStopEndsTest =
+    init
+      .then(addRef(2))
+      .then(addRef(2))
+      .then(beginStop(2))
+      .then(stopNextRef)
+      .then(callbackFails)
+      .then(escapeBugBeforeTheStopEnds)
+      .expect(not(escapedOnlyAfterTheStopEnds))
 }
