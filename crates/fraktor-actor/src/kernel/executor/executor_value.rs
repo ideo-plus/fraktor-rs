@@ -3569,8 +3569,7 @@ impl SharedTables {
         move || RouterHeadActor { routed: Some(Arc::clone(&routed)), mode: RouterHeadMode::Group }
       })
       .with_dispatcher(head_dispatcher);
-      let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed))
-        .with_kind(ActorRefKind::RouterHead);
+      let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
       let head_ref = self.install_actor(
         head_ref,
         mailbox,
@@ -3624,8 +3623,7 @@ impl SharedTables {
       }
     })
     .with_dispatcher(head_dispatcher);
-    let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed))
-      .with_kind(ActorRefKind::RouterHead);
+    let head_ref = ActorRef::for_routed(next_actor_id(), Arc::new(path.clone()), Arc::clone(&routed));
     let head_ref = self.install_actor(
       head_ref,
       mailbox,
@@ -3681,7 +3679,7 @@ impl SharedTables {
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
     let (capacities, mailbox) = self.build_actor_mailbox(props.dispatcher(), props.mailbox());
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox)).with_kind(kind);
+    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(
       self_ref,
       mailbox,
@@ -3710,7 +3708,7 @@ impl SharedTables {
   ) -> Result<ActorRef, ActorCreationError> {
     self.assert_running();
     let (capacities, mailbox) = self.build_mailbox_with_capacities(capacities, MailboxKind::Unbounded);
-    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox)).with_kind(kind);
+    let self_ref = ActorRef::for_mailbox(next_actor_id(), Arc::new(path.clone()), Arc::clone(&mailbox));
     self.install_actor(
       self_ref,
       mailbox,
@@ -3853,6 +3851,7 @@ impl SharedTables {
     require_unique_name: bool,
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
+    let self_ref = self_ref.with_kind(kind);
     let label = path.name().to_string();
     let parent_path = match parent.as_ref() {
       | Some(parent_ref) => parent_ref.path(),
@@ -3884,10 +3883,7 @@ impl SharedTables {
             #[cfg(feature = "test-support")]
             let allow_live_unregistered_parent = kind == ActorRefKind::TestActor;
             #[cfg(not(feature = "test-support"))]
-            let allow_live_unregistered_parent = {
-              drop(kind);
-              false
-            };
+            let allow_live_unregistered_parent = false;
             if !allow_live_unregistered_parent
               || (!s.actors.contains_key(&parent_ref.key())
                 && !s.function_refs.contains(parent_ref)
