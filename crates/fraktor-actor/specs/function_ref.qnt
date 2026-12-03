@@ -470,7 +470,7 @@ module function_ref {
     stopper' = a,
     // A failure that has left belonged to an earlier outermost call; one
     // that has not left yet is still kept by the current one.
-    failed' = failed and not(escaped),
+    failed' = (failed and not(escaped)),
     escaped' = false,
     keepRefVars,
   }
