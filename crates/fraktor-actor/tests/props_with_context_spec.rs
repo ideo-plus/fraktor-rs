@@ -14,14 +14,18 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use core::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, ActorCreationError, Props, Terminated};
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, ActorCreationError, PoolKind, Props, RouterConfig, Terminated,
+};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::routing::{GetRoutees, Routee, Routees};
 use fraktor_actor::kernel::supervision::{Directive, FailureKind, SupervisorStrategy};
 
 fn new_system() -> ActorSystem {
@@ -433,4 +437,126 @@ fn constructor_can_change_behavior_before_first_message() {
 
   let log = events.lock().unwrap().clone();
   assert_eq!(log, vec!["replaced-in-ctor".to_string()]);
+}
+
+/// Collects every `ActorRef` it receives, in order.
+struct RefCollector(Arc<Mutex<Vec<ActorRef>>>);
+
+impl Actor for RefCollector {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(actor_ref) = message.downcast_ref::<ActorRef>() {
+      self.0.lock().unwrap().push(actor_ref.clone());
+    }
+  }
+}
+
+// Pekko: `Pool.newRoutee` (`RouterConfig.scala:211-212`) starts each routee with
+// `context.actorOf(routeeProps)` on the router's cell, so a routee's
+// constructor runs once per routee, after the routee is installed, and its
+// `context.self` is the routee below the router.
+#[test]
+fn pool_routee_constructor_runs_once_per_routee_and_sees_its_installed_reference_below_the_router() {
+  struct PoolRoutee;
+
+  impl Actor for PoolRoutee {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  let mut system = new_system();
+  let seen: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
+  let ctor_seen = Arc::clone(&seen);
+  let router = system.actor_of(
+    Props::with_context(move |context| {
+      ctor_seen.lock().unwrap().push(context.self_ref());
+      PoolRoutee
+    })
+    .with_router(RouterConfig { pool: PoolKind::RoundRobin, nr_of_instances: 3, router_dispatcher: None }),
+  );
+  let ask = router.ask(GetRoutees);
+  system.run_until_idle();
+
+  let reply = ask.try_await_result(Duration::from_secs(1)).expect("the router answers GetRoutees");
+  let routees = reply.downcast_ref::<Routees>().expect("the reply is Routees").clone();
+  let listed: Vec<ActorRef> = routees
+    .routees()
+    .iter()
+    .filter_map(|routee| match routee {
+      | Routee::ActorRef(actor_ref) => Some(actor_ref.clone()),
+      | _ => None,
+    })
+    .collect();
+  let seen = seen.lock().unwrap().clone();
+
+  assert_eq!(listed.len(), 3, "the pool lists its three routees: {listed:?}");
+  assert_eq!(seen.len(), 3, "each routee constructor runs exactly once: {seen:?}");
+  for (index, self_ref) in seen.iter().enumerate() {
+    assert_eq!(self_ref.path().parent(), router.path(), "routee {index} is a child of the router");
+    assert!(listed.contains(self_ref), "routee {index} sees the reference the router installed: {self_ref:?}");
+    assert!(!seen[..index].contains(self_ref), "routee {index} is a distinct routee: {seen:?}");
+  }
+}
+
+// Pekko: the default decider stops on `ActorInitializationException`; the
+// children the failed constructor already started are stopped, and the name
+// the parent reserved for the failed actor (`dungeon/Children.scala:313-351`)
+// is free again once it has terminated.
+#[test]
+fn stopped_constructor_failure_stops_partial_child_and_releases_the_failed_actors_name() {
+  struct StartedParent {
+    child: ActorRef,
+  }
+
+  impl Actor for StartedParent {
+    fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+      if let Some(ping) = message.downcast_ref::<Ping>() {
+        context.tell(&self.child, ping.clone());
+      }
+    }
+  }
+
+  let mut system = new_system();
+  let events = Arc::new(Mutex::new(Vec::new()));
+  let spawned: Arc<Mutex<Vec<ActorRef>>> = Arc::new(Mutex::new(Vec::new()));
+  let attempts = Arc::new(AtomicUsize::new(0));
+
+  let probe_events = Arc::clone(&events);
+  let probe = system.actor_of(Props::new(move || RecorderActor { events: Arc::clone(&probe_events) }));
+  let collector_slot = Arc::clone(&spawned);
+  let collector = system.actor_of(Props::new(move || RefCollector(Arc::clone(&collector_slot))));
+  let supervisor = system.actor_of(Props::new(move || SupervisorActor {
+    strategy: SupervisorStrategy::default_strategy(),
+    reply_to: collector.clone(),
+  }));
+
+  let ctor_events = Arc::clone(&events);
+  let ctor_attempts = Arc::clone(&attempts);
+  let child_props = Props::with_context(move |context| {
+    let attempt = ctor_attempts.fetch_add(1, Ordering::SeqCst);
+    let worker_events = Arc::clone(&ctor_events);
+    let worker = context
+      .actor_of(Props::new(move || ChildActor { generation: attempt, events: Arc::clone(&worker_events) }), "worker")
+      .expect("the worker starts");
+    if attempt == 0 {
+      panic!("the first constructor fails after creating its worker");
+    }
+    StartedParent { child: worker }
+  });
+
+  supervisor.tell(Spawn(child_props.clone()), system.dead_letters());
+  system.run_until_idle();
+  supervisor.tell(Spawn(child_props), system.dead_letters());
+  system.run_until_idle();
+
+  let refs = spawned.lock().unwrap().clone();
+  assert_eq!(refs.len(), 2, "the supervisor reuses the name `supervised` after the failed actor stopped: {refs:?}");
+  assert_ne!(refs[0], refs[1], "the second actor is a new reference");
+  assert_eq!(refs[1].path().name(), "supervised");
+
+  refs[1].tell(Ping(probe), system.dead_letters());
+  system.run_until_idle();
+
+  assert_eq!(attempts.load(Ordering::SeqCst), 2, "each spawn runs the constructor once");
+  let log = events.lock().unwrap().clone();
+  assert!(log.iter().any(|entry| entry == "child-post-stop:0"), "the failed constructor's worker is stopped: {log:?}");
+  assert!(log.iter().any(|entry| entry == "pong:1"), "the second actor's worker answers: {log:?}");
 }
