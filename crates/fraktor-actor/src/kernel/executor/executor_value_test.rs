@@ -2223,7 +2223,7 @@ mod stage3 {
   /// Runs without a catcher because the standard boundary now supplies one;
   /// this is the port's counterpart of Pekko's fatal path.
   #[test]
-  fn a_panic_without_a_catcher_reaches_the_caller_and_the_next_call_terminates() {
+  fn a_panic_without_a_catcher_reaches_the_caller_and_the_system_terminates() {
     let mut system = without_catcher("FatalReceive");
     let drops = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&drops);
@@ -2237,14 +2237,83 @@ mod stage3 {
     let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_until_idle()));
 
     assert!(unwound.is_err(), "the panic did not reach the caller");
-    assert_eq!(drops.load(Ordering::SeqCst), 0, "a user type was dropped while the panic unwound");
-    assert!(system.is_terminated(), "the call after the panic did not terminate the system");
+    assert!(system.is_terminated(), "the panic did not terminate the system");
     assert_eq!(drops.load(Ordering::SeqCst), 1, "terminating did not drop the actor");
     system.run_until_idle();
     assert!(entries(&log).is_empty(), "a message was delivered after the panic: {:?}", entries(&log));
     drop(failing);
     drop(other);
     assert!(mailboxes.iter().all(|mailbox| mailbox.upgrade().is_none()), "a mailbox outlived the terminated system");
+  }
+
+  /// Counts what happens to it as the system ends after its panic.
+  #[derive(Default)]
+  struct EndCounts {
+    post_stops: AtomicUsize,
+    drops: AtomicUsize,
+    drops_while_unwinding: AtomicUsize,
+    callbacks: AtomicUsize,
+  }
+
+  struct PanicsAndCounts {
+    counts: Arc<EndCounts>,
+  }
+
+  impl Actor for PanicsAndCounts {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+      panic!("receive fails");
+    }
+
+    fn post_stop(&mut self) {
+      self.counts.post_stops.fetch_add(1, Ordering::SeqCst);
+    }
+  }
+
+  impl Drop for PanicsAndCounts {
+    fn drop(&mut self) {
+      self.counts.drops.fetch_add(1, Ordering::SeqCst);
+      if std::thread::panicking() {
+        self.counts.drops_while_unwinding.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  }
+
+  /// With `jvm-exit-on-fatal-error` off, the uncaught handler calls
+  /// `terminate()` (`ActorSystem.scala:894-896`): the system ends, with its
+  /// `post_stop` and termination callbacks, before the panic reaches the
+  /// caller, and no user type is dropped while the panic unwinds.
+  #[test]
+  fn a_panic_without_a_catcher_terminates_the_system_before_it_reaches_the_caller() {
+    let mut system = without_catcher("FatalReceiveTerminates");
+    let counts = Arc::new(EndCounts::default());
+    let actor_counts = Arc::clone(&counts);
+    let failing = system.actor_of(Props::new(move || PanicsAndCounts { counts: Arc::clone(&actor_counts) }));
+    let callback_counts = Arc::clone(&counts);
+    system
+      .register_on_termination(move || {
+        callback_counts.callbacks.fetch_add(1, Ordering::SeqCst);
+      })
+      .expect("a running system accepts a termination callback");
+    let future = system.when_terminated();
+    failing.tell(1_u32, failing.clone());
+
+    let unwound = panic::catch_unwind(panic::AssertUnwindSafe(|| system.run_until_idle()));
+
+    let ended = (
+      future.is_completed(),
+      counts.post_stops.load(Ordering::SeqCst),
+      counts.drops.load(Ordering::SeqCst),
+      counts.callbacks.load(Ordering::SeqCst),
+    );
+    assert!(unwound.is_err(), "the panic did not reach the caller");
+    assert_eq!(ended, (true, 1, 1, 1), "(terminated, post_stop, drop, callback) when the panic returned");
+    assert_eq!(
+      counts.drops_while_unwinding.load(Ordering::SeqCst),
+      0,
+      "a user type was dropped while the panic unwound"
+    );
+    system.run_until_idle();
+    assert_eq!(counts.callbacks.load(Ordering::SeqCst), 1, "a termination callback ran twice");
   }
 
   struct PanicsInPreStart;
@@ -2260,7 +2329,7 @@ mod stage3 {
   /// Runs without a catcher because the standard boundary now supplies one;
   /// this is the port's counterpart of Pekko's fatal path.
   #[test]
-  fn a_panic_in_pre_start_without_a_catcher_terminates_on_the_next_call() {
+  fn a_panic_in_pre_start_without_a_catcher_terminates_the_system() {
     let mut system = without_catcher("FatalPreStart");
 
     // The actor starts in its own run (Pekko's `Create`), so the panic comes

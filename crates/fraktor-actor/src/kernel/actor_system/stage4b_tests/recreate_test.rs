@@ -18,6 +18,14 @@
 //! uses.
 
 use super::*;
+use crate::kernel::{actor_system::FatalErrorSettings, setup::ActorSystemSetup};
+
+/// Like `with_catcher`, but a panic that escapes the catcher terminates the
+/// system instead of exiting the test process.
+fn with_catcher_without_exit(name: &str) -> ActorSystem {
+  let setup = ActorSystemSetup::empty().with_setup(FatalErrorSettings::new(false));
+  ActorSystem::with_setup_and_failure_catcher(name, Arc::new(ChannelBoundary::new()), setup, Arc::new(UnwindCatcher))
+}
 
 // ----- a second failure while failed (design section 11.13.3)
 
@@ -512,7 +520,7 @@ fn setup_stale_failed_fixture(
   let log = new_log();
   let kids = Arc::new(Mutex::new(Vec::new()));
   let waiter = Arc::new(Mutex::new(None));
-  let mut system = with_catcher(name);
+  let mut system = with_catcher_without_exit(name);
   let guardian = system.actor_of(parent("guardian", &log, SupervisorStrategy::default_strategy()));
   let marker = with_pause_marker.then(|| system.actor_of(worker("marker", &log)));
   let failing = system.downgrade().spawn_child(
