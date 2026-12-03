@@ -5386,7 +5386,7 @@ impl SharedTables {
   /// Stops the function reference `watcher` from watching `target`.
   pub(crate) fn function_ref_unwatch(&self, watcher: &FunctionRef, target: &ActorRef) -> ActorRef {
     let watcher = watcher.as_actor_ref();
-    let dropped: Vec<(ActorRef, ActorRef)> = self.inner.with(|s| {
+    let (dropped, still_watched) = self.inner.with(|s| {
       let mut kept = Vec::with_capacity(s.function_watching.len());
       let mut dropped = Vec::new();
       for pair in core::mem::take(&mut s.function_watching) {
@@ -5397,11 +5397,15 @@ impl SharedTables {
         }
       }
       s.function_watching = kept;
-      dropped
+      let still_watched = s
+        .non_cell_watching
+        .iter()
+        .any(|entry| entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target));
+      (dropped, still_watched)
     });
     let removed = !dropped.is_empty();
     drop(dropped);
-    if removed && !self.owns(target) && !target.is_detached() {
+    if removed && !still_watched && !self.owns(target) && !target.is_detached() {
       self.send_system_message(target, SystemMessage::Unwatch { watchee: target.clone(), watcher });
     }
     target.clone()
@@ -5608,7 +5612,7 @@ impl SharedTables {
         return;
       }
     }
-    let dropped: Vec<NonCellWatch> = self.inner.with(|s| {
+    let (dropped, still_watched) = self.inner.with(|s| {
       let mut kept = Vec::with_capacity(s.non_cell_watching.len());
       let mut dropped = Vec::new();
       for entry in core::mem::take(&mut s.non_cell_watching) {
@@ -5619,10 +5623,14 @@ impl SharedTables {
         }
       }
       s.non_cell_watching = kept;
-      dropped
+      let still_watched =
+        s.function_watching.iter().any(|(held, watched)| held == watcher && Self::same_watch_target(watched, target));
+      (dropped, still_watched)
     });
     drop(dropped);
-    self.remove_target_side_now(target, watcher);
+    if !still_watched || self.owns(target) {
+      self.remove_target_side_now(target, watcher);
+    }
   }
 
   /// Removes `watcher` from the `watched_by` table of `target` when it can be

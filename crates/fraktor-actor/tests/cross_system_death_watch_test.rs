@@ -488,6 +488,28 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
     "the two watch APIs deliver a single cross-system notice"
   );
 
+  let mut notices = Vec::new();
+  let mut expected = Vec::new();
+  fref_a_seen.lock().unwrap().clear();
+  for remove_ordinary in [true, false] {
+    let target = sys_b.actor_of(Props::new(|| Passive));
+    sys_a.watch(&fref_a.as_actor_ref(), &target);
+    sys_a.function_ref_watch(&fref_a, &target);
+    sys_b.run_until_idle();
+    if remove_ordinary {
+      sys_a.downgrade().unwatch(&fref_a.as_actor_ref(), &target);
+    } else {
+      sys_a.function_ref_unwatch(&fref_a, &target);
+    }
+    sys_b.run_until_idle();
+    sys_b.stop(&target);
+    sys_b.run_until_idle();
+    sys_a.run_until_idle();
+    notices.push(std::mem::take(&mut *fref_a_seen.lock().unwrap()));
+    expected.push(vec![ObservedTerminated { target, existence_confirmed: true, address_terminated: false }]);
+  }
+  assert_eq!(notices, expected, "removing either registration leaves the other watch active");
+
   // Terminate SysB -> watcher_a gets Terminated(user_guardian_b, true, false).
   sys_b.terminate();
   sys_a.run_until_idle();
