@@ -49,6 +49,8 @@ mod fsm_timeout;
 mod fsm_timer_flush;
 mod fsm_timer_mark;
 mod fsm_transition;
+#[cfg(all(test, feature = "test-support"))]
+mod fsm_transition_mbt_test;
 mod fsm_view;
 mod function_ref;
 mod group_router_config;

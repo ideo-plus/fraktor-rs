@@ -1415,7 +1415,7 @@ fn a_stash_returned_by_the_stop_hook_reaches_dead_letters_and_other_actors_keep_
   stasher.tell("b", sender.clone());
   executor.run_until_idle();
   // A message for another actor waits in the shard's local queue during the stop.
-  executor.send(sender.clone(), &other, Message::new("x"));
+  other.send_message(Message::new("x"), sender.clone());
 
   executor.stop(&stasher);
   // The stasher stops in its own run (Pekko's `Terminate`); the other
@@ -2495,6 +2495,9 @@ mod stage4a {
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::Weak;
+
+  // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
+  mod child_order_mbt_test;
 
   type Log = Arc<Mutex<Vec<String>>>;
   type Hook = Arc<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;
@@ -7243,9 +7246,10 @@ mod actor_creation_configuration {
 
   #[test]
   fn default_dispatcher_mailbox_kind_applies_to_an_explicit_default_dispatcher_but_not_to_the_dead_letter_listener() {
-    // The kind an omitted dispatcher selects belongs to #578's `getMailboxType` scope.
     let mut settings = DispatchSettings::new();
-    settings.set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, MailboxKind::BoundedControlAware);
+    settings
+      .set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, MailboxKind::BoundedControlAware)
+      .set_mailbox_kind(DEFAULT_MAILBOX_ID, MailboxKind::BoundedDeque);
     let mut system = system_with_dispatch_settings(settings);
     let actor = system.try_actor_of(Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID), None).unwrap();
     Executor::lend(system.executor_for_test(), |executor| {

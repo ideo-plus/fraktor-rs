@@ -181,7 +181,7 @@ impl World {
     world
   }
 
-  fn path(&self, elements: &[&str]) -> ActorPath {
+  fn path(elements: &[&str]) -> ActorPath {
     let mut path = ActorPath::from_string(&format!("pekko://{SYSTEM_NAME}")).expect("the root path parses");
     for element in elements {
       path = path.with_child(element);
@@ -192,20 +192,20 @@ impl World {
   /// Sends `message` to the guardian at `elements` (`[]` for the root),
   /// from dead letters, as a tell without a sender does.
   fn tell_guardian<M: Any + Send + Sync>(&self, elements: &[&str], message: M) {
-    let selection = self.system.actor_selection(&self.path(elements));
+    let selection = self.system.actor_selection(&Self::path(elements));
     selection.tell(message, self.system.dead_letters());
   }
 
   fn user_guardian(&self) -> ActorRef {
-    self.system.resolve_actor_ref(&self.path(&["user"]))
+    self.system.resolve_actor_ref(&Self::path(&["user"]))
   }
 
   fn system_guardian(&self) -> ActorRef {
-    self.system.resolve_actor_ref(&self.path(&["system"]))
+    self.system.resolve_actor_ref(&Self::path(&["system"]))
   }
 
   fn root_guardian(&self) -> ActorRef {
-    self.system.resolve_actor_ref(&self.path(&[]))
+    self.system.resolve_actor_ref(&Self::path(&[]))
   }
 
   fn errors(&self) -> Vec<ErrorEvent> {
@@ -397,7 +397,7 @@ fn a_second_kill_to_the_user_guardian_going_down_publishes_no_more_errors() {
     "the second Kill did not publish as DeadLetter once ({} dead letters)",
     dead_letters.len()
   );
-  assert_eq!(kills[0].recipient().path(), world.path(&["user"]));
+  assert_eq!(kills[0].recipient().path(), World::path(&["user"]));
 
   let suppressed = suppressed.lock().unwrap();
   let suppressed_kills: Vec<&SuppressedDeadLetter> =

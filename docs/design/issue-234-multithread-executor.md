@@ -4572,7 +4572,114 @@ PR の本文に入れる文（repo に CHANGELOG は無い）：
 
 #### 11.13.21 #335：ガーディアン自身の失敗と `/user` の停止を原典どおりにする（2026-11-29、2 回目の直しは同日）
 
-[Issue #335](https://github.com/j5ik2o/fraktor-ng-rs/issues/335)の設計である。一時的なずれは、ほかの移植より先に戻す
+[#335](https://github.com/j5ik2o/fraktor-ng-rs/issues/335) では、ガーディアンをセルのないハンドルのままにし、`/user` の失敗からトップレベルの子を通常の停止処理で止める案を採った。
+最後の子が止まってから系を終える。この設計で残した差のうち、終了結果、枝の停止順、生成拒否の型、`Kill` の抑制は後続の変更で解消した。
+
+##### 現行 main の挙動
+
+実装とリポジトリ内の試験への行リンクは、2026-12-03 の公開 main `74ebe2fcd` を指す。
+[Pekko との差異表](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L91-L94)
+
+- `ActorSystem::when_terminated()` と `terminate()` は、同じ**終了結果**を参照する `TerminationFuture` を返す。
+  通常終了と `/user`・`/system` 自身の失敗や停止では、root を指す `Terminated` を `Ok` で返す。
+  この `Terminated` の `existence_confirmed` と `address_terminated` はともに真である。root 自身の失敗は
+  `Err(TerminationFailure)` で完了し、root 宛ての `Kill` では原因名 `ActorKilledException` と文面 `Kill` を持つ。
+  後続の `terminate()` も同じ失敗を返す。通常の終了処理では、系の終了コールバックの実行後に Future が完了する。
+  [#408](https://github.com/j5ik2o/fraktor-ng-rs/issues/408) [公開 API](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L820-L867)
+  [終了結果の組み立て](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6524-L6537)
+  [終了コールバックと完了処理](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7791-L7810)
+  [成功・失敗と再呼び出しの試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/when_terminated_test.rs#L94-L261)
+- **枝の停止順**は、通常終了と `/user` の失敗・停止では `/user` → `/system` → root になる。枝を止めるたびに `Terminated` を通知する。
+  `/user` の停止開始前に root または `/system` が失敗・停止したときは、`/system` → `/user` → root の順になる。
+  `/user` の停止が始まっていれば、後続のガーディアン失敗があっても進行中の順を保つ。
+  通常終了では、登録済みの `TerminationHook` の完了を待ってから `/system` の枝を止める。
+  root または `/system` 自身の失敗・停止で `/system` が停止扱いになると、フックの登録を破棄して応答待ちを打ち切る。
+  [#409](https://github.com/j5ik2o/fraktor-ng-rs/issues/409) [枝の停止と進捗判定](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2975-L3064)
+  [終了フックと各枝の完了](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3353-L3410)
+  [終了時の枝の駆動](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6232-L6313)
+  [post_stop と Terminated の順序の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L638-L735)
+
+  Pekko の root 起点の停止では、root が子の名前順で `/system`、`/user` に停止を要求し、両方の完了を待つ。
+  fraktor の試験が観測する枝の完了・通知順は、Pekko での停止要求の発行順に対応する。
+  [Pekko の停止要求](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/actor/dungeon/FaultHandling.scala#L180-L212)
+  [Pekko の子の名前順](https://github.com/apache/pekko/blob/9fbd2283b1cf701c90a1223bf621942c191db61f/actor/src/main/scala/org/apache/pekko/actor/dungeon/ChildrenContainer.scala#L79-L122)
+- 停止中の `/user` は**子の生成を拒否する**。`ActorSystem::try_actor_of`、`WeakActorSystem::try_spawn_child`、TestActor の生成は
+  `ActorCreationError::IllegalState(IllegalStateException::terminating())` を返す。文面は
+  `cannot create children while terminating or terminated`。名前と設定の誤りはそれぞれ `InvalidName` と `Configuration` で判別できる。
+  T6 は `/user` の最初の `Kill` を処理したあと、系が終了する前に通常のトップレベル生成を試す。
+  [#410](https://github.com/j5ik2o/fraktor-ng-rs/issues/410) [エラー型](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/actor_creation_error.rs#L35-L43)
+  [トップレベル生成](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3439-L3453)
+  [weak の子生成](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4033-L4056)
+  [TestActor の生成](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4102-L4124)
+  [T6](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L294-L319)
+- 停止扱いのガーディアンに届いた **`Kill` は `DeadLetter` になる**。イベントは元の送信者と宛先を保持する。
+  T11 では、`/user` への 2 通目の `Kill` で `DeadLetter` が 1 件発行され、`Error` は最初の失敗の 2 件にとどまる。
+  `PoisonPill` は #403 で公開型になった。`PoisonPill` と `Terminated` は、未達時に dead letters の参照を宛先とする
+  `SuppressedDeadLetter` になる。
+  [#411](https://github.com/j5ik2o/fraktor-ng-rs/issues/411) [停止中の配送分岐](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L3178-L3211)
+  [抑制型の初期登録](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/dead_letters_shared.rs#L62-L79)
+  [未達メッセージの分類](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor/dead_letters_shared.rs#L132-L166)
+  [T11](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L345-L458)
+
+#219 の差は PR #581 で解消した。監視側が `Terminated` を `ActorContext::unhandled` に渡すと `DeathPactException` で失敗し、
+既定の `/user` の戦略は `FailureKind::DeathPact` に `Stop` を返す。トップレベルの監視側を使う R7 がこの経路を通る。
+[PR #581](https://github.com/j5ik2o/fraktor-ng-rs/pull/581) [差異表の #219](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L29)
+[トップレベル監視側の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/death_pact_spec.rs#L510-L535)
+
+`ActorSystem::with_setup` は `GuardianSupervisorStrategy` を読み、系ごとに戦略を作る。`inline_decide` は停止中の `/user` の下の失敗を
+判断せずに戻る。稼働中に `Directive::Escalate` を選んだ場合は子の元の失敗で、decider 自身が panic した場合はその panic で
+`/user` を失敗させる。#271 は通常の終了で各枝の `post_stop` を駆動する経路を追加した。#396 の子終了フックと #397 の `Identify`
+への応答も実装済みである。
+[戦略の初期化](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L155-L163)
+[失敗の判断](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L6857-L6926)
+[通常の終了処理](issue-271-terminate-hooks.md)
+[監督と Identify の差異表](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/docs/pekko-differences.md#L81-L85)
+
+##### #417 の試験が確かめた範囲
+
+項目1747は `640bd1f73` 上のローカルコミット `55770b63b` で、`guardian_failure_test` 35 件と
+`guardian_supervisor_strategy_test` 10 件の合格を記録した。停止中の子生成を追加した `6bb062602` は、この候補に適用した
+3 パッチのうちの 1 つである。45 件はこの固定版の 2 スイートの結果である。 [#417](https://github.com/j5ik2o/fraktor-ng-rs/issues/417)
+
+| #417 の項目 | 試験で観測したこと |
+|:---|:---|
+| M1 | main の試験が `/user` の `ActorRef` に直接 `Kill` を送り、子の停止と終了フックの `sender` を確かめる。直接配送の分岐を外した負対照では子が停止しなかった。 [直接送信の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/user_guardian_child_terminated_spec.rs#L961-L976) |
+| M2 | 固定版では `/user` に `PoisonPill`、root に `Kill`、`/system` に `Kill` の順に届ける。root の失敗の `Error` 1 件で終わる。root の分岐で `/system` を停止扱いにする処理を外した負対照では、`/system` の `Error` がさらに 2 件出た。 |
+| M3・M4 | `/user` が子の終了を待つ間に、`/user` を指定した weak の子生成と、既定親・自動名の TestActor 生成が `IllegalState` を返した。各チェックを外した負対照では生成に成功した。名前を指定した M4 では後段のチェックでも拒否できるため、対象の分岐を自動名で確かめた。 |
+| M5 | 有限の再起動窓を使うと、weak と TestActor の両方の生成で時計がなければ panic し、時計を設定すると生成できた。負対照では両方の時計検査を同時に外した。各検査を単独で外す試験は未実施。 |
+| M14 | 固定版は、停止扱いの root に送った 2 通目の `Kill` の `DeadLetter` を別の系から購読し、1 件の送信者と宛先を確認した。root 宛ての dead-letter 配送を外した負対照では 0 件だった。停止中の `/system` の既存試験で購読しているのは `StopChild` の `DeadLetter` である。`/system` への 2 通目の `Kill` で確かめるのは `Error` の件数までで、その `DeadLetter` の件数と宛先は未検証。 [StopChild の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/system_termination_test.rs#L955-L984) [/system への 2 通目の Kill](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/tests/guardian_failure_test.rs#L499-L516) |
+
+M6 は項目1760の別試験 `is_terminated_finishes_shutdown_after_last_child_stops_in_direct_receive` で確かめた。
+CallingThread の `TestActorRef::receive` が `run_task` の外で保留中の `Terminate` を処理し、最後の子の停止で系の終了を予約する。
+基点 `6acfe38ea` 上の正常版 `50eb51e9b` と負対照 `c9fcf7306` の両方で、直接受信の後に子の `post_stop` が 1 回記録され、
+`TerminationFuture::is_completed()` は偽だった。次の `ActorSystem::is_terminated()` は正常版で真を返して試験が通った。
+`with_guard` の終了予約処理だけを外した負対照は、その照会が偽を返して失敗した。
+[直接受信でのシステムメッセージ処理](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L4265-L4278)
+[最後の子の停止による予約](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2975-L2995)
+[終了照会と貸し出し](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/actor_system/actor_system_value.rs#L869-L872)
+[貸し出し前の予約処理](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7755-L7784)
+
+M6 で実行したのは `lend` 経由である。`try_lend` もロックを取得できれば同じ `with_guard` を呼ぶが、この入力で予約を消費する
+最初の貸し出しを `try_lend` にした試験は未実施。既存のネストした `run_task` の試験は最外の `run_task` の終了を観測する。
+現行 main `74ebe2fcd` については、実装と試験コードを照合した。
+ロック競合時の貸し出しや、並行する配送・監督判断・watch 通知と終了フックが重なったときの順序は、これらの試験では未検証である。
+[ネストした run_task の試験](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value_test.rs#L8434-L8484)
+
+#417 の実装整理には二つの課題が残る。`user_guardian_down` は受信と外向きの watch を閉じ、`user_guardian_stopping` は子の停止処理の
+開始を記録する。root が先に `/system` 配下の終了を待つ間は前者だけが立つ。`apply_directive` の all-for-one は、`/user` の戦略では
+トップレベル全体を、もう一方の分岐では親の表に載る子を対象にする。両分岐の整理には、兄弟の範囲、子ごとの再起動履歴の参照先、
+最初に許可が下りなかった子で検査を打ち切る順序を保つ必要がある。
+トップレベルの失敗を `/user` 自身の番で判断することは #488 が扱う。
+[watch の閉鎖](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L1756-L1768)
+[停止の開始と二重実行の防止](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L2951-L3004)
+[all-for-one の二つの分岐](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/crates/fraktor-actor/src/kernel/executor/executor_value.rs#L7032-L7126)
+[#488](https://github.com/j5ik2o/fraktor-ng-rs/issues/488)
+
+##### #335 の設計記録
+
+以下は #335 を設計・試作した時点の記録である。実装前の観測、当時残した差、試験の期待値には、その時点の fraktor の挙動を記す。
+
+一時的なずれは、ほかの移植より先に戻す
 （元帥の決定、2026-11-28）。原典の行は Apache Pekko v2.0.0 のもの、fraktor の行は main（379a2df）のものである。1 回目
 （ba127f2・fdfbbd7）は 87910e2 の行で書いたが、#385（FSM のタイマーの直し）で `executor_value.rs` の行がずれた（:1100 の
 あたりまでは +12、そこから先は +41）ので、2 回目で引き直した。節の番号 11.13.20 は #336 の設計が使っているので、この節は
@@ -4634,7 +4741,7 @@ PR の本文に入れる文（repo に CHANGELOG は無い）：
 | `guardian-supervisor-strategy = StoppingSupervisorStrategy` で、トップレベルの `a` が `"die"` で `Exception("hello")` を投げる（`:353-374`） | `Error`、cause `Exception("hello")`、source `a` のパス、message `hello` が 1 件（`occurrences = 1`） | probe が `Terminated(a)(existenceConfirmed = true, addressTerminated = false)` を受ける。系は終わらない |
 | Escalate する `guardian-supervisor-strategy`（`ActorSystemSpec$Strategy`、`:74-78`）で、`a` が `Exception("hello")` を投げる（`:376-392`） | `/user` では何も出ない。1. `Error`、cause `hello`、source `LocalActorRefProvider`、message `guardian failed, shutting down system`。2. `Error`、cause `hello`、source `pekko://Stop/user`、message `hello`。`EventFilter[Exception]("hello")` は件数を見ず、`cause.getMessage` でも当たるので 2 件とも消す | 系が終わる。`a` の `postStop` が走る |
 
-**`ActorSystemSpec`（`actor-tests/.../ActorSystemSpec.scala`）の 20 件**：
+**設計時の `ActorSystemSpec`（`actor-tests/.../ActorSystemSpec.scala`）の 20 件**：
 
 | ケース（行） | ガーディアンの失敗・停止に頼るか |
 |:---|:---|
@@ -4646,11 +4753,12 @@ PR の本文に入れる文（repo に CHANGELOG は無い）：
 | 「Scala's Using automatically terminates ActorSystem」（`:345-351`） | 頼らない。移植済み（台帳の carried） |
 | ほかの 9 件（名前の検査 3、dead letters の記録 2、`reliably create waves of actors`、`find actors that just have been created`、`not include username in toString`） | 頼らない |
 
-台帳（`ledger/nodes.yaml:1004-1036`）では、`actor-tests:ActorSystemSpec` は `status: unported`、`triage.kind: pending`、
-`cases.total: 20`、`ported: 1`、`passing: 1` で、移植済みは carried の「Scala's Using …」だけである。上の 3 件は、移植にも除外にも
-数えられていない。
+現行の台帳でも、`actor-tests:ActorSystemSpec` は `status: unported`、`triage.kind: pending`、`cases.total: 20`、
+`ported: 1`、`passing: 1` である。計上済みは carried の「Scala's Using …」だけで、T1〜T3 に対応する実装済みの試験は
+`tests_not_counted` の `deferred` に載っている。
+[ActorSystemSpec の台帳行](https://github.com/j5ik2o/fraktor-ng-rs/blob/74ebe2fcdfbeb4aea26ae11e8ef54a4eb09512a4/ledger/nodes.yaml#L1144-L1197)
 
-**fraktor の今**（main 379a2df。行は `executor_value.rs`）：
+**#335 実装前の fraktor**（main 379a2df。行は `executor_value.rs`）：
 
 - ガーディアンはセルを持たないハンドルである（`:474-482`）。トップレベルの名前は `user_children`（`:411`）に置く
 - トップレベルの生成は `spawn_at(head_props, path, None, SupervisorStrategy::default_strategy(), false)`（`try_spawn_user`、
@@ -4728,8 +4836,8 @@ worktree ごと消した）：
    止まる途中のトップレベルの失敗は、下の 2 のとおり判断しない。そのため「ガーディアンの失敗」は、倒れたガーディアンには
    呼ばれない（直す関数と枝の 6 の守りは念のため）。dead letters に渡すときの形は、原典では `PoisonPill` が `DeadLetterSuppression`
    を持ち（`Actor.scala:47`）、`Kill` は持たない（`:61`）ので、`PoisonPill` は `SuppressedDeadLetter`、`Kill` は `DeadLetter` になる。
-   fraktor は main でも #336 でも `Kill` を抑制される側に数える（main 4e56e0a の `dead_letters_shared.rs:115-125`。#336 で `Kill` の型で照らす形になったが、抑制される側のまま）ので、`Kill`
-   も `SuppressedDeadLetter` になる。**原典と違う**。#335 の外で、issue は中将が立てる（報告した）
+   当時の fraktor は main でも #336 でも `Kill` を抑制する（main 4e56e0a の `dead_letters_shared.rs:115-125`）。
+   `Kill` を `SuppressedDeadLetter` に分類する差は #335 の外として報告し、後続の #411 で解消した。
 2. **止まる途中のトップレベルの失敗（今届くのは `Create` の失敗、#301 のあとは `post_restart` の失敗も）**：取り置いて判断しない。
    `inline_decide` は、判断する親が `/user`（`parent` が `None` か `Some(user_guardian)`）で `/user` が止まる途中なら、publish も
    判断もせずに戻る。失敗したアクターは suspend のまま、`/user` の止めの `Terminate` で止まる（インスタンスがあれば `post_stop`
@@ -4767,7 +4875,7 @@ worktree ごと消した）：
      名前の順が効くのは許しの短絡（最初に断られた兄弟までしか数えない）だけで、それは #333 の範囲である。T10 は、3 人とも
      1 回ずつ再起動すること（`e` を含む）と、2 回目の失敗で 3 人とも止まること（帳簿が 1 つずつ）を確かめる
 7. **差の一覧との食い違いと番号**：1 回目に「issue が無い」「差の一覧に行が無い」と書いた 5 か所は、main の差の一覧にもう行が
-   ある（#271 の `:26`、#395 の `:66`、#396 の `:67`、#397 の `:68`、#398 の `:69`）。下の「原典と違うまま残るもの」を、その番号で
+   ある（#271 の `:26`、#395 の `:66`、#396 の `:67`、#397 の `:68`、#398 の `:69`）。下の「#335 時点で残した差」を、その番号で
    書き直した。「3 の all-for-one」は、直す関数と枝の 4 の下の項目のことで、番号を 4 に直した
 
 **直した形**（案 2 に、上の 7 つの決めを入れたもの）：
@@ -4832,7 +4940,7 @@ impl Setup for GuardianSupervisorStrategy {}
 unhandled でなくなること、`/user` が止まる途中の生成を断ること、止まる途中の `/user` 宛のメッセージが dead letters に行くこと）
 である。repo に CHANGELOG のファイルは無い。
 
-**直す関数と枝**（本番は muse が直す。行は #336 が入ったあとの main 4e56e0a の `executor_value.rs`。上の「fraktor の今」は 379a2df の
+**直す関数と枝**（本番は muse が直す。行は #336 が入ったあとの main 4e56e0a の `executor_value.rs`。上の「#335 実装前の fraktor」は 379a2df の
 行のまま残した。#336 で行はずれたが、ここに挙げた関数の中身は変わっていない。変わったのは `Kill` の照らし方（文字列から公開の型へ）
 と、`Failure` の `cause_type` の欄である）：
 
@@ -4890,7 +4998,7 @@ unhandled でなくなること、`/user` が止まる途中の生成を断る�
     （`actor_system_value.rs:631`。`stop_all` のまま。#271）、function ref の親の `Resume`、`/user` 宛の `Kill` で先に子を suspend
     すること（読みの 2-4）、`dead_letters_shared.rs` の `Kill` の抑制（`:115-125`。決め 1 の「原典と違う」。#335 の外）
 
-**原典と違うまま残るもの**：
+**#335 時点で残した差**：
 
 - **系の終わりの残り**：トップレベルが止まったあとの `stop_all` は、`/system` の下（`function_ref`、dead letters の listener）を
   `post_stop` なしで捨て、終了のフックも回さない。原典は `/system` が終了のフックを回し、子を止めてから止まる（上の 5）。
@@ -4905,26 +5013,26 @@ unhandled でなくなること、`/user` が止まる途中の生成を断る�
   回す。fraktor の `with_child_terminated` のフックは親の `ActorContext` を受け取るので、セルの無い `/user` では回せない
   （メールボックスの無い親の `child_ended_under`、`:2370-2377` も今は回さない）。**原典と違う。直すのは #396**（差の一覧の `:67`）、
   原典の行は `dungeon/FaultHandling.scala:327-339`。原典の既定の戦略は何もしない
-- **`whenTerminated` と、root の失敗の終わり方**：fraktor は終わりを待つ値を持たず、`is_terminated()`（`actor_system_value.rs:617-619`）
-  で読む。原典は root の失敗で `terminationPromise` を失敗で満たす（`ActorRefProvider.scala:487`）。#271 の行は `terminate()` の
-  終了のフックの文で、この 2 つは書いていない。**原典と違う**。issue は中将が立てる（報告した）
-- **root と `/system` の失敗で止まる順**：原典は、`/system` の失敗なら `/system` の下が先に止まり、root が止まってから `/user` が
-  止まる。root の失敗なら `/user` と `/system` が一緒に止まる（上の 7）。fraktor は、どちらでも `/user` の下を先に止め、`/system` の
-  下は `stop_all` で捨てる。後半は #271。前半（順）は **原典と違う**。issue は中将が立てる（報告した）。`/system` の下を先に止める
-  と、testkit の probe（`/system` の下の function ref）がトップレベルの `Terminated` を受ける前に止まるので、#271 で `/system` の
-  下の止め方を決めるときに一緒に決める
-- **生成を断るエラーの型**：原典は `IllegalStateException`（`dungeon/Children.scala:313-314`）、fraktor は
-  `InvalidActorNameException::terminating()`（`invalid_actor_name_exception.rs:78-80`）で、文面は同じ。親が止まる途中のときの今の
-  断り方と同じで、#335 の前からある。**原典と違う**。issue は中将が立てる（報告した）
+- **`whenTerminated` と、root の失敗の終わり方**：当時の fraktor は系が終わったかを `is_terminated()`
+  （`actor_system_value.rs:617-619`）で読んでいた。原典は root の失敗で `terminationPromise` を失敗で満たす
+  （`ActorRefProvider.scala:487`）。終了のフックは #271、終了結果は #408 で扱った。
+- **root と `/system` の失敗で止まる順**：原典では、`/system` が失敗すると `/system` 配下が先に止まる。その完了通知を受けた root が
+  停止を始め、`/user` に停止を要求する。root 自身が失敗した場合は、root が両方の子に停止を要求する（上の 7）。
+  当時の fraktor は、どちらでも `/user` を先に止め、`/system` 配下を `stop_all` で捨てていた。後始末は #271、停止順は #409 で扱った。
+  当時の設計では、`/system` を先に止めるとその下の testkit の probe がトップレベルの `Terminated` を受ける前に止まるため、
+  `/system` 配下の停止方法と一緒に決めることにした。
+- **生成を断るエラーの型**：原典は `IllegalStateException`（`dungeon/Children.scala:313-314`）。当時の fraktor は停止中の親からの
+  生成を `InvalidActorNameException::terminating()`（`invalid_actor_name_exception.rs:78-80`）で拒否し、文面は同じだった。
+  生成拒否の型は #410 で扱った。
 - **既定の decider の `DeathPactException`**：原典の `defaultDecider` は `DeathPactException` を `Stop` にする
-  （`actor/FaultHandling.scala:221`）。fraktor は `DeathPactException` を投げない（`actor_context.rs:106-112`）。`/user` の既定にも
-  そのまま及ぶ。**原典と違う。直すのは #219**（差の一覧に行は無い。報告した）
+  （`actor/FaultHandling.scala:221`）。当時の fraktor は未処理の `Terminated` を通常の未処理メッセージとして報告していた
+  （`actor_context.rs:106-112`）。`/user` の既定戦略にも及ぶこの差は、PR #581 で実装と差異表を更新した。
 
 **読みの採否**（`review-335-design.md` の項目ごと）：
 
 | 項目 | 採否 | 理由と直した所 |
 |:---|:---|:---|
-| 1-1 差の一覧の 5 件がもうある | 採る | 「原典と違うまま残るもの」を #271・#395〜#398 で書き直した（決め 7） |
+| 1-1 差の一覧の 5 件がもうある | 採る | 「#335 時点で残した差」を #271・#395〜#398 で書き直した（決め 7） |
 | 1-2 直す関数と枝の番号（「3 の all-for-one」） | 採る | 4 に直した（決め 7） |
 | 1-2 all-for-one の帳簿が 2 つ | 採る | 子ごとに 1 つ（決め 3）。試作で確かめた |
 | 1-2 イベントを 2 回出す | 採る | 倒れたガーディアンは出さない（決め 1・2）。印はガーディアンごとに持つ。`/user` の 2 回目は試作で確かめ、root と `/system` は原典の行で決めた（T14） |
@@ -4933,7 +5041,7 @@ unhandled でなくなること、`/user` が止まる途中の生成を断る�
 | 1-3 `World` の注釈の欄の名前 | 採る | 本番の名前でなく「止まる途中の印」と書いた |
 | 1-4 `reference.conf:120-123` | 採る | `:123`（`:120-122` は注釈）に直した |
 | 1-5 main の行 | 採る | 379a2df の行で引き直した |
-| 2-2 系の終わりの通知と止まる順 | 一部採る | 差として書いた（「原典と違うまま残るもの」の 2 行）。写すことは採らない。`whenTerminated` は終わりを待つ値の公開 API で、`/system` の下を先に止めるのは #271 の止め方の決めに入るため |
+| 2-2 系の終わりの通知と止まる順 | 一部採る | 差として書いた（「#335 時点で残した差」の 2 行）。写すことは採らない。`whenTerminated` は終わりを待つ値の公開 API で、`/system` の下を先に止めるのは #271 の止め方の決めに入るため |
 | 2-3 止まる途中の `/user` に届く失敗 | 採る | 決め 2 |
 | 2-4 `/user` 宛の `Kill` で先に子を suspend しない | 採らない | 見える違いが無い。止めの `Terminate` は system message で、トップレベルの次の普通のメッセージより先に処理される。段 5（複数のスレッド）でも、走っている 1 通を止められないのは suspend でも同じで、その次は `Terminate` が先になる |
 | 2-5 all-for-one の写し | 採る | 決め 3、T10 |
@@ -4951,12 +5059,12 @@ unhandled でなくなること、`/user` が止まる途中の生成を断る�
 | 5 T7 の窓つきの形 | 採る | 決め 4、T7b |
 | 5 T10 | 採る | 決め 6（順は確かめない）、`e` を足した |
 | 5 申し送りに無い筋 | 採る | T11（2 回目の `Kill`）、T12（止まる途中の開始の失敗）、T13（名前なしの `/user` の親の表の子）、T14（root と `/system` の 2 回目の `Kill`） |
-| 6 一覧に無い差 8 | 報告した | 1・2・6・8 は 2 回目の形で原典どおりになった。3・4・5 は「原典と違うまま残るもの」に書いて報告した。7 は #219 |
+| 6 一覧に無い差 8 | 報告した | 1・2・6・8 は 2 回目の形で原典どおりになった。3・4・5 は「#335 時点で残した差」に書いて報告した。7 は #219 |
 
 **テストの担当（Sonnet）への申し送り**（2 回目で書き直した。どれも決め 5 の系か、crate の中の単体テストで書く。「原典」の列は
-コードを追ったもの、「試作」の列は 2 回目の試作で流したもの、「今」の列は main で流したか読んだものである）：
+コードを追ったもの、「試作」の列は 2 回目の試作で流したもの、「実装前 main」の列は #335 の実装前に流したか読んだものである）：
 
-| # | 入力 | 期待 | 試作 | 今（main） | green になる時 |
+| # | 入力 | 期待 | 試作 | 実装前 main | green になる時 |
 |:---|:---|:---|:---|:---|:---|
 | T1 | `ActorSystemSpec.scala:331-337` の写し。系の名前は `Stop`。決め 5 の系で、`/user` の selection を先に作り（`let user = system.actor_selection(&<"/user" のパス>)`。`intercept_any` は `&mut system` を取るので、閉包の中で `system` を使わない）、`EventFilter::typed("ActorKilledException").intercept_any(&mut system, \|\| user.tell(Kill, …))` | `is_terminated()` が真（原典の `Await.ready(system.whenTerminated)`） | 真 | 偽（unhandled の `Warning` が 1 件） | #335 |
 | T1b（設計の確かめ。原典の写しではない） | T1 と同じ入力を、event sink にイベントを記録する系で | `Error` が 2 件、この順：`ActorKilledException`・`LocalActorRefProvider`・`guardian failed, shutting down system`、`ActorKilledException`・`pekko://Stop/user`・`Kill` | 同じ | 偽 | #335 |
