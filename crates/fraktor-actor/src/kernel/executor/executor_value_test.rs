@@ -355,6 +355,60 @@ fn death_watch_executor() -> Executor {
 }
 
 #[test]
+fn stopping_a_function_watcher_releases_its_cross_system_target_once() {
+  for stop_all in [false, true] {
+    let owner = death_watch_executor();
+    let other = death_watch_executor();
+    let parent = owner.try_spawn_user(Props::empty(), None).unwrap();
+    let function = owner.add_function_ref(&parent, |_, _| {});
+    let watcher = function.as_actor_ref();
+    let boundary = Arc::downgrade(watcher.boundary().unwrap());
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let owner_weak = owner.self_shared();
+    let seen = commands.clone();
+    let target = next_actor_ref(other.root.with_child("target"), other.boundary.clone()).with_system_route(Arc::new(
+      move |message, _| match message {
+        | SystemMessage::Watch { .. } => seen.lock().unwrap().push("watch"),
+        | SystemMessage::Unwatch { watchee, watcher } => {
+          assert!(!owner_weak.upgrade().unwrap().is_watching(&watcher, &watchee));
+          seen.lock().unwrap().push("unwatch");
+        },
+        | _ => {},
+      },
+    ));
+
+    other.watch(&watcher, &target);
+    owner.function_ref_watch(&function, &target);
+    assert!(owner.is_watching(&watcher, &target));
+    assert!(owner.function_ref_is_watching(&function, &target));
+    commands.lock().unwrap().clear();
+
+    if stop_all {
+      owner.stop_all();
+    } else {
+      owner.remove_function_ref(&parent, &function);
+    }
+    assert_eq!(*commands.lock().unwrap(), ["unwatch"], "stopping sends one Unwatch for both registrations");
+    commands.lock().unwrap().clear();
+
+    other.watch(&watcher, &target);
+    owner.function_ref_watch(&function, &target);
+    assert!(commands.lock().unwrap().is_empty(), "a stopped watcher must not register again");
+    assert!(!owner.is_watching(&watcher, &target));
+    assert!(!owner.function_ref_is_watching(&function, &target));
+
+    // An explicit unwatch is the caller's request and sends its own Unwatch,
+    // as Pekko's FunctionRef.unwatch does whether or not a watch was held.
+    other.unwatch(&watcher, &target);
+    assert_eq!(*commands.lock().unwrap(), ["unwatch"]);
+
+    drop(watcher);
+    drop(function);
+    assert!(boundary.upgrade().is_none());
+  }
+}
+
+#[test]
 fn a_detached_watch_survives_an_old_reference_termination_with_the_same_uid() {
   let executor = death_watch_executor();
   let old = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
