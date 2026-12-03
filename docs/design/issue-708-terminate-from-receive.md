@@ -1,6 +1,6 @@
 # #708　受信の中から呼んだ ActorSystem::terminate を外側の run の終わりまで延ばす
 
-対象は #702 の HEAD `76dedd45`（枝 `j5ik2o/issue-392-std-reentry`）。原典は Apache Pekko v2.0.0（`9fbd2283`）。この文書と RED は、ビルドの一時停止中に書いた。RED はまだコンパイルも実行もしていない。
+対象は #702 の HEAD `76dedd45`（枝 `j5ik2o/issue-392-std-reentry`）で、行番号はそこでのものである。原典は Apache Pekko v2.0.0（`9fbd2283`）。#702 は main に入った（`37a7d86d`）。実装は main `4a28eb9d` の上に入れた。ローカルの Rust ビルドを止めている間に書いたので、RED、実装、MBT は手元でコンパイルしておらず、検証は CI に任せる。
 
 ## 原典の振る舞い
 
@@ -46,7 +46,7 @@
 
 ## 原典と残る差（確かめてから一覧に載せるか決める）
 
-予約は、待ちの仕事（`manual`）が空になるまで消費されない。原典では、`/user` の停止は system message として普通のメッセージより先に処理される（`dispatch/Mailbox.scala:265`）ので、各アクターが処理する残りのメッセージは fraktor より少ない。自分に送り続けるアクターがいると、予約がいつまでも消費されない。これは予約の仕組みがもとから持つ性質で、#708 で新しく入るものではない。すでに差の一覧にあるかを確かめ、無ければ別の issue にする。
+予約は、待ちの仕事（`manual`）が空になるまで消費されない。原典では、`/user` の停止は system message として普通のメッセージより先に処理される（`dispatch/Mailbox.scala:265`、`287-290`）ので、各アクターが処理する残りのメッセージは fraktor より少ない。自分に送り続けるアクターがいると、予約がいつまでも消費されない。これは予約の仕組みがもとから持つ性質で、#708 で新しく入るものではない。すでに差の一覧にあるかを確かめ、無ければ別の issue にする。
 
 ## #393 との関係
 
@@ -67,3 +67,10 @@
 3. TestActorRef の `receive_directly`（`InRunGuard` を持つ）から `terminate()` を呼んだ場合も、同じく延ばされ、`settle_after_run` で消費されること。
 4. 終了処理の中の `post_stop` から `terminate()` を呼んだ場合（判定 2）に、予約が残らないこと。`drive_branch` は回るたびに `termination_reserved` を下ろすので、残らない見込みである。
 5. 「原典と残る差」の節の性質が、差の一覧にすでにあるか。
+
+## MBT
+
+- 仕様：`crates/fraktor-actor/specs/terminate_from_receive.qnt`。受信から `terminate()` を呼ぶ場合を扱う既存の .qnt は無かった（`system_termination.qnt` は終了の順序を扱い、受信の途中の呼び出しを持たない）。そこで、原典の `ActorSystem.scala:1120-1148`、`dispatch/Mailbox.scala:287-290`、`ActorRefProvider.scala:464-468` だけを読んで書いた。不変条件は、`terminate()` が受信の中で完了を返さないこと、`postStop` が受信の戻りのあとで一度だけ走ること、完了が `postStop` のあとで一度だけ起きることである。
+- 再生：`crates/fraktor-actor/tests/terminate_from_receive_replay_test.rs`。固定の fixture `crates/fraktor-actor/tests/terminate_from_receive_traces.json` を読む（`scripts/terminate_from_receive_traces.py` で作り直せ、`--check` でずれを検出する）。トレースの各状態の `log` が、実装で観測した順序の先頭と一致することを確かめる。
+- 負の対照：ビルドの再開後に測る。修正前の振る舞いでは、観測が `["receive", "terminate:completed", "receiveReturns"]` になり、トレースの3つ目の状態（`terminate:pending`）で落ちると予想している。
+
