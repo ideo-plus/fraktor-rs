@@ -21,10 +21,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
+use fraktor_actor::kernel::actor::Logging::{Error, EventSink, LogEvent, LogLevel};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
@@ -584,6 +585,213 @@ fn resume_falls_back_on_initialization_and_post_restart_failures() {
   assert_eq!(post_counts.post_stop.load(Ordering::SeqCst), 0);
   let post_reply = post_child.ask("ping").await_result(default_timeout());
   assert_eq!(post_reply.downcast_ref::<&'static str>().copied(), Some("pong"));
+
+  system.terminate();
+}
+
+type StreamErrors = Arc<Mutex<Vec<(Option<String>, String, i32, String)>>>;
+
+fn subscribe_stream_errors(system: &mut ActorSystem) -> StreamErrors {
+  let recorded: StreamErrors = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&recorded);
+  let listener = system.function_ref("error-stream-recorder", move |_sender: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      sink.lock().expect("error recorder lock").push((
+        error.cause_name().map(String::from),
+        error.log_source().to_string(),
+        error.log_class(),
+        error.message().to_string(),
+      ));
+    }
+  });
+  system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error on EventStream");
+  recorded
+}
+
+#[test]
+fn recreate_on_failed_start_publishes_changing_recreate_into_create_error() {
+  let mut system = new_system();
+  let errors = subscribe_stream_errors(&mut system);
+
+  let attempts = Arc::new(AtomicUsize::new(0));
+  let attempts_factory = Arc::clone(&attempts);
+  let strategy = SupervisorStrategy::one_for_one(2).with_decider(|_, kind| match kind {
+    | FailureKind::Initialization => Directive::Restart,
+    | _ => Directive::Stop,
+  });
+  let supervisor = system.actor_of(supervisor_props(strategy));
+  let child = spawn_child(
+    &supervisor,
+    Props::new(move || {
+      let attempt = attempts_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      if attempt == 1 {
+        panic!("boom in init for recreate");
+      }
+      PingWorker
+    }),
+  );
+  system.run_until_idle();
+
+  assert_eq!(attempts.load(Ordering::SeqCst), 2);
+  let child_path = child.path().to_string();
+  let recorded = errors.lock().expect("error recorder lock");
+  let conversions: Vec<_> =
+    recorded.iter().filter(|(_, _, _, message)| message.starts_with("changing Recreate into Create")).collect();
+  assert_eq!(conversions.len(), 1, "expected one Recreate->Create Error event, got: {recorded:?}");
+  assert_eq!(conversions[0].0, None);
+  assert_eq!(conversions[0].1, child_path);
+  assert_eq!(conversions[0].2, 3);
+  assert_eq!(
+    conversions[0].3,
+    format!(
+      "changing Recreate into Create after ActorInitializationException: {child_path}: exception during creation, root \
+       cause message: [boom in init for recreate]"
+    )
+  );
+  drop(recorded);
+
+  system.terminate();
+}
+
+#[test]
+fn resume_on_failed_start_publishes_changing_resume_into_create_error() {
+  let mut system = new_system();
+  let errors = subscribe_stream_errors(&mut system);
+
+  let attempts = Arc::new(AtomicUsize::new(0));
+  let attempts_factory = Arc::clone(&attempts);
+  let strategy = SupervisorStrategy::one_for_one(2).with_decider(|_, kind| match kind {
+    | FailureKind::Initialization => Directive::Resume,
+    | _ => Directive::Stop,
+  });
+  let supervisor = system.actor_of(supervisor_props(strategy));
+  let child = spawn_child(
+    &supervisor,
+    Props::new(move || {
+      let attempt = attempts_factory.fetch_add(1, Ordering::SeqCst) + 1;
+      if attempt == 1 {
+        panic!("boom in init for resume");
+      }
+      PingWorker
+    }),
+  );
+  system.run_until_idle();
+
+  assert_eq!(attempts.load(Ordering::SeqCst), 2);
+  let child_path = child.path().to_string();
+  let recorded = errors.lock().expect("error recorder lock");
+  let conversions: Vec<_> =
+    recorded.iter().filter(|(_, _, _, message)| message.starts_with("changing Resume into Create")).collect();
+  assert_eq!(conversions.len(), 1, "expected one Resume->Create Error event, got: {recorded:?}");
+  assert_eq!(conversions[0].0, None);
+  assert_eq!(conversions[0].1, child_path);
+  assert_eq!(conversions[0].2, 3);
+  assert_eq!(
+    conversions[0].3,
+    format!(
+      "changing Resume into Create after ActorInitializationException: {child_path}: exception during creation, root \
+       cause message: [boom in init for resume]"
+    )
+  );
+  drop(recorded);
+
+  system.terminate();
+}
+
+struct SpawnAndPanicParent {
+  child_props: Props,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for SpawnAndPanicParent {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&'static str>() == Some(&"spawn-and-panic") {
+      let child = context.actor_of(self.child_props.clone(), "unstarted").expect("spawn child");
+      *self.child_slot.lock().expect("child slot lock") = Some(child);
+      panic!("parent fails before child finishes creation");
+    }
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one(2).with_decider(|_, _| Directive::Stop)
+  }
+}
+
+#[test]
+fn causeless_resume_on_failed_start_publishes_changing_resume_into_create_after_null() {
+  let mut system = new_system();
+  let errors = subscribe_stream_errors(&mut system);
+
+  let grandparent =
+    system.actor_of(supervisor_props(SupervisorStrategy::one_for_one(2).with_decider(|_, _| Directive::Resume)));
+  let attempts = Arc::new(AtomicUsize::new(0));
+  let attempts_factory = Arc::clone(&attempts);
+  let child_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+  let child_slot_actor = Arc::clone(&child_slot);
+  let child_props = Props::new(move || {
+    let attempt = attempts_factory.fetch_add(1, Ordering::SeqCst) + 1;
+    if attempt == 1 {
+      panic!("child init fails before parent resume propagates");
+    }
+    PingWorker
+  });
+  let parent = spawn_child(
+    &grandparent,
+    Props::new(move || SpawnAndPanicParent {
+      child_props: child_props.clone(),
+      child_slot: Arc::clone(&child_slot_actor),
+    }),
+  );
+
+  parent.tell("spawn-and-panic", system.dead_letters());
+  system.run_until_idle();
+
+  let child = child_slot.lock().expect("child slot lock").clone().expect("parent spawned child");
+  let child_path = child.path().to_string();
+  let recorded = errors.lock().expect("error recorder lock");
+  let conversions: Vec<_> =
+    recorded.iter().filter(|(_, _, _, message)| message == "changing Resume into Create after null").collect();
+  assert_eq!(conversions.len(), 1, "expected one causeless Resume->Create Error event, got: {recorded:?}");
+  assert_eq!(conversions[0].0, None);
+  assert_eq!(conversions[0].1, child_path);
+  assert_eq!(conversions[0].2, 3);
+  drop(recorded);
+
+  system.terminate();
+}
+
+#[test]
+fn recreate_and_resume_on_started_actor_do_not_publish_changing_into_create_error() {
+  let mut system = new_system();
+  let errors = subscribe_stream_errors(&mut system);
+
+  let restart_sup =
+    system.actor_of(supervisor_props(SupervisorStrategy::one_for_one(2).with_decider(|_, _| Directive::Restart)));
+  let restart_counts = LifecycleCounts::new();
+  let restart_child = spawn_child(&restart_sup, counter_props(&restart_counts));
+  restart_child.tell("fail", system.dead_letters());
+  system.run_until_idle();
+
+  let resume_sup =
+    system.actor_of(supervisor_props(SupervisorStrategy::one_for_one(2).with_decider(|_, _| Directive::Resume)));
+  let resume_counts = LifecycleCounts::new();
+  let resume_child = spawn_child(&resume_sup, counter_props(&resume_counts));
+  resume_child.tell("fail", system.dead_letters());
+  system.run_until_idle();
+
+  let recorded = errors.lock().expect("error recorder lock");
+  let conversions: Vec<_> = recorded
+    .iter()
+    .filter(|(_, _, _, message)| {
+      message.starts_with("changing Recreate into Create") || message.starts_with("changing Resume into Create")
+    })
+    .collect();
+  assert_eq!(
+    conversions.len(),
+    0,
+    "started actors must not publish changing Recreate/Resume into Create errors, got: {conversions:?}"
+  );
+  drop(recorded);
 
   system.terminate();
 }
