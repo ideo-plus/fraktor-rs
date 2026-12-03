@@ -29,7 +29,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::adaptor::{AskError, RevolverSchedulerDriver, SystemClock};
-use crate::kernel::actor::{ActorKilledException, SchedulerSettings, Status, Terminated};
+use crate::kernel::actor::{ActorKilledException, ActorSelection, SchedulerSettings, Status, Terminated};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
@@ -101,6 +101,10 @@ enum AskDeadline {
 }
 
 impl AskDeadline {
+  fn from_timeout(timeout: Timeout) -> Self {
+    Instant::now().checked_add(timeout.duration()).map_or(Self::BeyondClockRange, Self::At)
+  }
+
   fn instant(self) -> Option<Instant> {
     match self {
       | Self::At(deadline) => Some(deadline),
@@ -450,12 +454,14 @@ impl ActorRef {
   /// A deadline beyond the range of [`Instant`] does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
-    let deadline =
-      Instant::now().checked_add(timeout.duration()).map_or(AskDeadline::BeyondClockRange, AskDeadline::At);
-    self.start_ask(message, deadline)
+    self.start_ask(message, AskDeadline::from_timeout(timeout))
   }
 
   fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
+    self.start_ask_with(deadline, |replier| self.tell(Message::new(message), replier))
+  }
+
+  fn start_ask_with(&self, deadline: AskDeadline, send: impl FnOnce(ActorRef)) -> AskFuture {
     let slot = Arc::new((Mutex::new(AskState::new(deadline)), Condvar::new()));
     let reply = slot.clone();
     let handler = move |_sender: &ActorRef, reply_message: Message| complete_ask(&reply, reply_message);
@@ -505,7 +511,7 @@ impl ActorRef {
     let replier = ActorRef::for_temporary_reply(id, path.clone(), fn_boundary, system_route);
     lock(&slot.0).replier = Some(AskReplier { id, path, boundary, route });
     let driver_key = self.system_key();
-    self.tell(Message::new(message), replier);
+    send(replier);
     AskFuture::new(slot, driver_key)
   }
 
@@ -518,5 +524,31 @@ impl ActorRef {
     let path = ActorPath::from_root(root).with_child("temp").with_child(&name);
     let boundary: Arc<dyn ShardBoundary> = Arc::new(FunctionBoundary::new(Arc::new(handler)));
     next_actor_ref(path, boundary)
+  }
+}
+
+impl ActorSelection {
+  /// Sends `message` to this selection and waits for the first reply addressed
+  /// to the temporary sender.
+  ///
+  /// Mirrors `org.apache.pekko.pattern.AskableActorSelection.?`: a temporary
+  /// reply handle is passed as the sender to [`ActorSelection::tell`], and the
+  /// returned future completes when the first matching actor replies.
+  pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
+    self.anchor().start_ask_with(AskDeadline::Unspecified, |replier| self.tell(message, replier))
+  }
+
+  /// Sends a question to this selection whose result expires after `timeout`,
+  /// independently of how long any caller waits for it.
+  ///
+  /// A zero timeout expires immediately and skips message delivery.
+  /// A deadline beyond the range of [`Instant`] does not expire within the
+  /// clock's range. Each caller's waiting limit still applies.
+  pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
+    self.anchor().start_ask_with(AskDeadline::from_timeout(timeout), |replier| {
+      if !timeout.duration().is_zero() {
+        self.tell(message, replier);
+      }
+    })
   }
 }

@@ -160,6 +160,11 @@ impl ActorSelection {
     self.inner.path.clone()
   }
 
+  /// Returns the local anchor reference for this selection.
+  pub(crate) fn anchor(&self) -> &ActorRef {
+    &self.inner.anchor
+  }
+
   /// Sends `message` to the actor(s) this selection resolves to, naming
   /// `sender` as the sender.
   pub fn tell<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
@@ -169,7 +174,7 @@ impl ActorSelection {
   /// Sends an already-boxed `message` to the actor(s) this selection resolves
   /// to, naming `sender` as the sender.
   pub(crate) fn send_message(&self, message: Message, sender: ActorRef) {
-    if self.inner.path.root() != self.inner.anchor.path().root() {
+    if self.inner.path.root() != self.anchor().path().root() {
       let root_path = ActorPath::from_root(self.inner.path.root().clone());
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
       return;
@@ -179,7 +184,7 @@ impl ActorSelection {
       self.post_unresolved(root_path, self.inner.elements.clone(), message, sender, false);
       return;
     };
-    self.deliver_selection(&actors, self.inner.anchor.clone(), &self.inner.elements, message, sender, false);
+    self.deliver_selection(&actors, self.anchor().clone(), &self.inner.elements, message, sender, false);
   }
 
   fn deliver_selection(

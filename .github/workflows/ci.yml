@@ -207,6 +207,10 @@ jobs:
         run: |
           PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored
           PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
+
+      - name: ActorSelection ask and resolve_one MBT
+        run: |
+          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --test actor_selection_ask_mbt -- --ignored
       # The integration tests replay named runs from fixtures written by this
       # script (#739); a spec change without a new fixture fails here.
       - name: quint run fixtures match the specs
