@@ -14,15 +14,18 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-// #707: replays the runs of `specs/termination_callback_end.qnt` against a
-// real system. The fixture `termination_callback_end_traces.json` holds the
-// states of every run but the one that shows the defect;
+// #707, #836: replays the runs of `specs/termination_callback_end.qnt`
+// against a real system. The fixture `termination_callback_end_traces.json`
+// holds the states of every run but the ones that show a defect;
 // `scripts/termination_callback_end_traces.py` regenerates it.
 //
 // The callback of `first` plays the inputs the model takes while it runs
-// (stopping `second`, stopping `/user`, driving the system) and checks the
-// state after each one, so the state while the callback is still on the stack
-// is compared too. `return` and `drive` are checked outside it.
+// (stopping `second`, stopping `/user`, driving the system, calling
+// `terminate`) and checks the state after each one, so the state while the
+// callback is still on the stack is compared too. `return` and `drive` are
+// checked outside it. The system is shared behind a lock so the callback can
+// call `terminate`; the replay drives it outside through a weak handle,
+// without holding the lock.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -33,7 +36,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFuture};
+use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
 use fraktor_actor::kernel::message::Message;
 use serde::Deserialize;
 
@@ -52,6 +55,9 @@ struct Traces {
   end_from_a_callback_without_a_sibling_test: Vec<Step>,
   end_on_the_next_drive_test: Vec<Step>,
   no_end_test: Vec<Step>,
+  terminate_from_a_callback_test: Vec<Step>,
+  terminate_from_a_callback_without_a_sibling_test: Vec<Step>,
+  terminate_then_go_on_test: Vec<Step>,
 }
 
 fn traces() -> Traces {
@@ -110,7 +116,8 @@ fn next_step(script: &Mutex<VecDeque<Step>>) -> Option<Step> {
 }
 
 struct World {
-  system: ActorSystem,
+  shared: Arc<Mutex<Option<ActorSystem>>>,
+  weak: WeakActorSystem,
   first: ActorRef,
   script: Arc<Mutex<VecDeque<Step>>>,
   observed: Observed,
@@ -118,14 +125,19 @@ struct World {
 
 impl World {
   fn new() -> Self {
-    let mut system = ActorSystem::new("TerminationCallbackEndReplay", Arc::new(ChannelBoundary::new()));
-    let worker = system.actor_of(Props::new(|| Idle));
-    system.run_until_idle();
-    let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
-    let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
-    let user_guardian = system.resolve_actor_ref(&worker.path().parent());
+    let shared: Arc<Mutex<Option<ActorSystem>>> =
+      Arc::new(Mutex::new(Some(ActorSystem::new("TerminationCallbackEndReplay", Arc::new(ChannelBoundary::new())))));
+    let (weak, worker, first, second, future) = {
+      let mut guard = shared.lock().expect("the shared system");
+      let system = guard.as_mut().expect("the shared system");
+      let worker = system.actor_of(Props::new(|| Idle));
+      let first = system.function_ref("first", |_: &ActorRef, _: Message| {});
+      let second = system.function_ref("second", |_: &ActorRef, _: Message| {});
+      (system.downgrade(), worker, first, second, system.when_terminated())
+    };
+    weak.run_until_idle();
+    let user_guardian = weak.resolve_actor_ref(&worker.path().parent());
 
-    let future = system.when_terminated();
     let wakes = Arc::new(WakeCount::default());
     let waker = Waker::from(Arc::clone(&wakes));
     let mut polled = future.clone();
@@ -133,9 +145,9 @@ impl World {
     let observed = Observed { notified: Arc::new(Mutex::new(Vec::new())), future, wakes };
 
     let script = Arc::new(Mutex::new(VecDeque::new()));
-    let weak = system.downgrade();
-    system.downgrade().on_termination({
+    weak.on_termination({
       let (first, observed, script) = (first.clone(), observed.clone(), Arc::clone(&script));
+      let (weak, shared) = (weak.clone(), Arc::clone(&shared));
       move |stopped: &ActorRef| {
         if stopped == &second {
           observed.notified.lock().expect("the notified list").push("second".to_string());
@@ -153,13 +165,25 @@ impl World {
             | "stop_second" => weak.stop(&second),
             | "stop_user" => weak.stop(&user_guardian),
             | "run" => weak.run_until_idle(),
+            | "terminate" => {
+              shared.lock().expect("the shared system").as_mut().expect("the shared system").terminate();
+            },
             | other => panic!("unexpected input inside the callback: {other}"),
           }
           observed.check(&step);
         }
       }
     });
-    Self { system, first, script, observed }
+    Self { shared, weak, first, script, observed }
+  }
+}
+
+impl Drop for World {
+  /// Takes the system out of the lock and drops it outside, which also
+  /// breaks the cycle through the callback that holds the lock.
+  fn drop(&mut self) {
+    let system = self.shared.lock().ok().and_then(|mut guard| guard.take());
+    drop(system);
   }
 }
 
@@ -169,19 +193,18 @@ fn replay(steps: Vec<Step>, expected_inputs: &[&str]) {
   let (ready, rest) = steps.split_first().expect("a run starts with its initial state");
   assert_eq!(ready.input, "ready");
 
-  let mut world = World::new();
+  let world = World::new();
   world.observed.check(ready);
   world.script.lock().expect("the script").extend(rest.iter().cloned());
   while let Some(step) = next_step(&world.script) {
     match step.input.as_str() {
       | "stop_first" => {
         world.script.lock().expect("the script").push_front(step);
-        let first = world.first.clone();
-        world.system.stop(&first);
+        world.weak.stop(&world.first);
       },
       | "return" => world.observed.check(&step),
       | "drive" => {
-        world.system.run_until_idle();
+        world.weak.run_until_idle();
         world.observed.check(&step);
       },
       | other => panic!("unexpected input outside the callback: {other}"),
@@ -207,4 +230,19 @@ fn termination_callback_end_replay_end_on_the_next_drive() {
 #[test]
 fn termination_callback_end_replay_no_end() {
   replay(traces().no_end_test, &["ready", "stop_first", "stop_second", "return"]);
+}
+
+#[test]
+fn termination_callback_end_replay_terminate_from_a_callback() {
+  replay(traces().terminate_from_a_callback_test, &["ready", "stop_first", "stop_second", "terminate", "return"]);
+}
+
+#[test]
+fn termination_callback_end_replay_terminate_from_a_callback_without_a_sibling() {
+  replay(traces().terminate_from_a_callback_without_a_sibling_test, &["ready", "stop_first", "terminate", "return"]);
+}
+
+#[test]
+fn termination_callback_end_replay_terminate_then_go_on() {
+  replay(traces().terminate_then_go_on_test, &["ready", "stop_first", "terminate", "stop_second", "run", "return"]);
 }

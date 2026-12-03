@@ -7,7 +7,7 @@
 #393・#395・#396・#397・#398・#400・#401・#402・#403・#405・#408・#409・#410・#411・
 #420・#421・#422・#423・#424・#425・#426・#428・#430・#431・#432・#437・#438・#440・#441・#444・#445・#446・
 #448・#449・#456・#457・#458・#459・#460・#461・#462・#465・
-#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#508・#515・#577・#578・#600・#601・#630・#634・#635・#700・#701・#703 と、設計
+#476・#477・#478・#479・#480・#481・#482・#483・#484・#485・#486・#487・#488・#489・#508・#515・#577・#578・#600・#601・#630・#634・#635・#700・#701・#703・#836 と、設計
 `docs/design/issue-183-metrics-kit.md`（ブランチ `wip/299-design`）の「原典と違う点」の節、
 `docs/design/issue-234-multithread-executor.md`（ブランチ `wip/300-stage4b-fix`）で
 「原典と違う」と書いてある行を写した。区分・原典の行・戻す段は issue に書いてあることを
@@ -155,3 +155,4 @@
 | 一時的（原典どおりに戻す） | `DiagnosticActorLogging` が無く、メッセージごとの MDC をアクターが自分で入れ直す | `actor/Actor.scala:372-384`、`LoggerSpec.scala:133-150・241-281` | 戻した。`DiagnosticActorLogging`（`log`・`mdc`）と `Props::diagnostic` を足した。受信のたびに `mdc(msg)` をアクターの log に入れ、受信の後に消す。become で積んだ振る舞いも同じ文脈で走り、受信が panic したときも消す（`actor_context.rs` の `run_behavior`、`actor_cell.rs` の `receive`）。log source はアクターのパス。log class だけは整数 `3` で、#703 に分けた | #700 | 戻した（`diagnostic_actor_logging_test.rs`） | closed |
 | 一時的（原典どおりに戻す） | `Mdc` の値が文字列に限られる | `event/Logging.scala:1176`、`LoggerSpec.scala:241-281` | 戻した。`Mdc` は `BTreeMap<String, MdcValue>`（`Logging.rs`）で、`MdcValue`（`Logging/mdc_value.rs`）は値の型を保つ。`new` は中の型の `PartialEq` で比べ、`opaque` は同一性で比べ、両者は常に等しくない。Ticket 3671 は `requestId` 1〜4 と `currentMsgLength` 22 を整数として照合する（`logger_spec.rs`、`mdc_value_test.rs`） | #701 | 戻した | closed |
 | 一時的（原典どおりに戻す） | `DiagnosticActorLogging` の log class がアクターの型でない | `actor/Actor.scala:374`、`event/Logging.scala:293・334-337・655-659` | 原典の `Logging(this)` は log class をアクターのクラス（`getClass`）にする。fraktor の log class は `i32` で、`Props::diagnostic` の log は executor がアクターのイベントに付ける `3`（`ACTOR_LOG_CLASS`）を使う。log source（アクターのパス）は原典どおり | #703 | log class がアクターの型を表せるようにする。直さない場合は 119 行目と同じ環境の違いとして閉じる（オーナーの判断） | open |
+| 一時的（原典どおりに戻す） | 終了 callback の中から呼んだ `terminate` が、callback が戻る前に系を終わらせる | `actor/ActorSystem.scala:1120-1148`（`terminate` は `finalTerminate` で終了を始めるだけ）、`:1031-1033`・`:1335-1363`（`whenTerminated` は終了 callback がすべて走ってから完了する） | 戻した。終了 callback（`WeakActorSystem::on_termination`）が動いている間に `ActorSystem::terminate` を呼ぶと、`terminate_system`（`executor_value.rs`）は終了を予約するだけにした。callback の駆動が、待たせていた通知を走らせてから、駆動の末尾で終了を確定する（#821 と同じ場所）。終了 future は callback が戻ってから一度だけ完了する。直す前は、run の外の callback から呼ぶとその場で `stop_all` まで進み、callback が戻る前に future が完了して、待たせていた通知が捨てられた | #836 | 予約の判定に駆動中の終了 callback を足し、#821 の駆動の末尾の確定に任せる | closed（#836） |

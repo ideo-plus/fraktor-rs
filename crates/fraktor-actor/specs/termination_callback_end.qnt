@@ -19,6 +19,14 @@
 // stopped. The reserved end is taken only where no callback is running: when
 // the callback driver has returned, or by a later drive outside it.
 //
+// #836: the callback may instead call `terminate` on the system it shares.
+// Pekko's `terminate()` only starts the end (`ActorSystem.scala:1120-1148`),
+// so the call reserves the end as a stop of `/user` does, and the callback may
+// go on calling into the system before it returns. A run starts the end one
+// way or the other, not both: after a stop of `/user` the stops of the
+// top-level actors wait in the queue, and the driver leaves a reserved end
+// to the next drive while work is queued, which the model does not track.
+//
 // `input` names what the replay does at each step. Every collection is a list
 // of strings so the fixture the replay reads stays plain JSON.
 module termination_callback_end {
@@ -85,7 +93,7 @@ module termination_callback_end {
 
   // In the callback: stopping `/user` asks the top-level actor to stop.
   action stopUser = all {
-    inCallback, not(userStopping),
+    inCallback, not(userStopping), not(reserved),
     input' = "stop_user",
     stopped' = stopped,
     notified' = notified,
@@ -97,9 +105,10 @@ module termination_callback_end {
   }
 
   // In the callback: a nested drive stops the top-level actor, and the end is
-  // reserved. A callback is still running, so the end waits.
+  // reserved. A callback is still running, so the end waits. A drive after
+  // `terminate` leaves the reserved end as it is.
   action nestedRun = all {
-    inCallback, userStopping, not(reserved),
+    inCallback, userStopping or reserved,
     input' = "run",
     stopped' = stopped,
     notified' = notified,
@@ -116,6 +125,36 @@ module termination_callback_end {
   action nestedRunBugEnds = all {
     inCallback, userStopping, not(reserved),
     input' = "run",
+    stopped' = stopped.concat(unstopped(stopped)),
+    notified' = notified,
+    queue' = [],
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = false,
+    completed' = true,
+    wakes' = wakes.append("wake"),
+  }
+
+  // In the callback: `terminate` reserves the end. A callback is still
+  // running, so the end waits (#836).
+  action terminate = all {
+    inCallback, not(completed), not(reserved), not(userStopping),
+    input' = "terminate",
+    stopped' = stopped,
+    notified' = notified,
+    queue' = queue,
+    inCallback' = inCallback,
+    userStopping' = userStopping,
+    reserved' = true,
+    keepEnd,
+  }
+
+  // The defect of #836: `terminate` ends the system at once while the
+  // callback is still running. The end drops the queued notices and
+  // completes the future before the callback returns.
+  action terminateBugEnds = all {
+    inCallback, not(completed), not(reserved), not(userStopping),
+    input' = "terminate",
     stopped' = stopped.concat(unstopped(stopped)),
     notified' = notified,
     queue' = [],
@@ -159,7 +198,7 @@ module termination_callback_end {
   }
 
   action step = any {
-    stopFirst, stopSecond, stopUser, nestedRun, callbackReturns, drive,
+    stopFirst, stopSecond, stopUser, nestedRun, terminate, callbackReturns, drive,
   }
 
   // The future is never completed while a termination callback is running.
@@ -216,11 +255,47 @@ module termination_callback_end {
     .then(callbackReturns)
     .expect(notified == ["first", "second"] and not(completed) and wakes == [] and invariant)
 
+  // #836: `terminate` from the callback completes the end after the callback
+  // returns, and the notice of `second` runs before that.
+  run terminateFromACallbackTest = init
+    .then(stopFirst)
+    .then(stopSecond)
+    .then(terminate)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(callbackReturns)
+    .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
+
+  // The same end without a queued notice: the end stops `second` itself.
+  run terminateFromACallbackWithoutASiblingTest = init
+    .then(stopFirst)
+    .then(terminate)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(callbackReturns)
+    .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
+
+  // The callback goes on after `terminate`: it stops `second` and drives the
+  // system, and the end still waits for it to return.
+  run terminateThenGoOnTest = init
+    .then(stopFirst)
+    .then(terminate)
+    .then(stopSecond)
+    .then(nestedRun)
+    .expect(not(completed) and wakes == [] and invariant)
+    .then(callbackReturns)
+    .expect(notified == ["first", "second"] and completed and wakes == ["wake"] and invariant)
+
   // The defect: the nested drive ends the system inside the callback.
   run bugEndsInsideTheCallbackTest = init
     .then(stopFirst)
     .then(stopSecond)
     .then(stopUser)
     .then(nestedRunBugEnds)
+    .expect(not(completedOnlyAfterTheCallbacks) and not(everyAcceptedNoticeRuns))
+
+  // The defect of #836: `terminate` ends the system inside the callback.
+  run bugTerminateEndsInsideTheCallbackTest = init
+    .then(stopFirst)
+    .then(stopSecond)
+    .then(terminateBugEnds)
     .expect(not(completedOnlyAfterTheCallbacks) and not(everyAcceptedNoticeRuns))
 }
