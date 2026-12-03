@@ -18,8 +18,17 @@
 //   actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorSpec.scala
 //
 // The design is docs/design/issue-202-supervisor-spec.md (#202). Original test
-// names are kept as comments next to each ported case. This file holds case 2
-// so far; the other cases follow in #720, #721, #724 and #725.
+// names and lines are kept as comments next to each ported case. This file
+// holds cases 1, 2, 3, 4, 17 and 23 (#720 and #747). The waits of the original
+// (1 second, 3 seconds and the 5-second `Timeout`) are kept as they are.
+//
+// Not here yet: the 17 cases that wait for the message `PingPongActor` sends
+// from `postRestart(reason)` (cases 5 to 16 and 24 to 28), which come with the
+// cause-carrying `post_restart` of #714 (#721); case 18 ("not lose system
+// messages ..."), which needs #256, #714, #715 and a regex event filter
+// (#724); and the four "log pre-creation check failures" cases 19 to 22,
+// which need a mailbox whose creation can fail (#725). The ledger node stays
+// red until they are ported or a human excludes them.
 //
 // Case 2 ("restart properly when same instance is returned", L242-292) is an
 // approximation, which the owner adopted (tracked in #747). The original's `Props(childInstance)`
@@ -34,20 +43,61 @@
 // makes through that body on the ordinary restart path.
 
 use core::any::Any;
+use core::fmt;
 use core::time::Duration;
 
 use std::panic::panic_any;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::adaptor::AskError;
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, Status, Terminated};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::{Directive, RestartLimit, RestartWindow, SupervisorStrategy};
+use fraktor_actor::kernel::supervision::{Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy};
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
+use fraktor_testkit::test_kit::TestProbe;
 
 const SPEC_SYSTEM_NAME: &str = "SupervisorSpec";
+
+// Original: `val Timeout = 5.seconds` (L38)
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+// Original: `PingMessage`, `PongMessage` and `ExceptionMessage` (L46-48)
+const PING_MESSAGE: &str = "ping";
+const PONG_MESSAGE: &str = "pong";
+const EXCEPTION_MESSAGE: &str = "Expected exception; to test fault-tolerance";
+
+// The text the port's `PingPongActor` sends from `post_restart`. The original
+// sends `reason.getMessage` (L68-70). The fixed text is an approximation until
+// #714 gives the decider and `post_restart` the cause; see `PingPongActor`.
+const RESTARTED_MESSAGE: &str = "restarted";
+
+// Original: `org.apache.pekko.Ping`
+#[derive(Clone, Debug, PartialEq)]
+struct Ping;
+
+// Original: `org.apache.pekko.Die`
+#[derive(Clone, Debug, PartialEq)]
+struct Die;
+
+// Original: `case object DieReply` (L40)
+#[derive(Clone, Debug, PartialEq)]
+struct DieReply;
+
+// Original: `new RuntimeException(message)`, the cause a `Status.Failure` carries.
+#[derive(Clone, Debug, PartialEq)]
+struct RuntimeException(&'static str);
+
+impl fmt::Display for RuntimeException {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str(self.0)
+  }
+}
+
+impl core::error::Error for RuntimeException {}
 
 fn text_of(message: &Message) -> Option<&'static str> {
   message.downcast_ref::<&'static str>().copied()
@@ -61,9 +111,193 @@ fn expect_text(spec: &mut FraktorSpec, expected: &str) {
   assert_eq!(text, expected);
 }
 
+// Original: `val DilatedTimeout = Timeout.dilated` (L137)
+fn dilated_timeout(spec: &FraktorSpec) -> Duration {
+  spec.test_kit_settings().dilated(TIMEOUT)
+}
+
 // Original: `OneForOneStrategy(maxNrOfRetries, withinTimeRange)(List(classOf[Exception]))`
 fn one_for_one(max_retries: RestartLimit, window: RestartWindow) -> SupervisorStrategy {
   SupervisorStrategy::one_for_one_with_window(max_retries, window).with_decider(|_, _| Directive::Restart)
+}
+
+// Original: `AllForOneStrategy(maxNrOfRetries, withinTimeRange)(List(classOf[Exception]))`.
+// The default decider of `all_for_one_with_window` restarts.
+fn all_for_one(max_retries: RestartLimit, window: RestartWindow) -> SupervisorStrategy {
+  SupervisorStrategy::all_for_one_with_window(max_retries, window)
+}
+
+// Original: `class PingPongActor(sendTo: ActorRef)` (L54-71)
+struct PingPongActor {
+  send_to: ActorRef,
+}
+
+impl Actor for PingPongActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<Ping>().is_some() {
+      self.send_to.tell(PING_MESSAGE, context.self_ref());
+      if context.sender() != self.send_to {
+        context.sender().tell(PONG_MESSAGE, context.self_ref());
+      }
+    } else if message.downcast_ref::<Die>().is_some() {
+      panic_any(EXCEPTION_MESSAGE);
+    } else if message.downcast_ref::<DieReply>().is_some() {
+      context.sender().tell(Status::failure(RuntimeException(EXCEPTION_MESSAGE)), context.self_ref());
+      panic_any(EXCEPTION_MESSAGE);
+    }
+  }
+
+  // Original: `override def postRestart(reason: Throwable): Unit = { sendTo ! reason.getMessage }`
+  //
+  // Approximation until #714: the port's `post_restart` does not receive the
+  // cause yet (#714 adds the cause to the decider and `post_restart`), so it
+  // sends the fixed text `"restarted"`. The cases here only need to see that a
+  // restart happened: cases 3 and 4 end with `expectNoMessage(1.second)`, which
+  // fails on this message if the actor is restarted. With #714 the text becomes
+  // the reason's message, for the cases of #721 that compare it.
+  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    self.send_to.tell(RESTARTED_MESSAGE, context.self_ref());
+  }
+}
+
+fn ping_pong_props(send_to: &ActorRef) -> Props {
+  let send_to = send_to.clone();
+  Props::new(move || PingPongActor { send_to: send_to.clone() })
+}
+
+// Original: the `Supervisor` helper of `actor-tests/.../Supervisor.scala`. It
+// answers a `Props` with a child under its own strategy, and its empty
+// `preRestart` keeps the children across its restart. The original's children
+// have no name; the port numbers them.
+struct SupervisorActor {
+  strategy: SupervisorStrategy,
+  created: u32,
+}
+
+impl Actor for SupervisorActor {
+  // Original: `case x: Props => sender() ! context.actorOf(x)`
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let Some(props) = message.downcast_ref::<Props>() else {
+      return;
+    };
+    let name = format!("child-{}", self.created);
+    self.created += 1;
+    let child = context.actor_of(props.clone(), &name).expect("the supervisor starts its child");
+    context.sender().tell(child, context.self_ref());
+  }
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    self.strategy.clone()
+  }
+
+  // Original: `override def preRestart(cause: Throwable, msg: Option[Any]): Unit = {}`
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {}
+}
+
+fn supervisor_props(strategy: SupervisorStrategy) -> Props {
+  Props::new(move || SupervisorActor { strategy: strategy.clone(), created: 0 })
+}
+
+// Original: `private def child(supervisor: ActorRef, props: Props): ActorRef` (L143-144)
+fn child(spec: &FraktorSpec, supervisor: &ActorRef, props: Props) -> ActorRef {
+  let timeout = spec.test_kit_settings().default_timeout().duration();
+  let reply = supervisor.ask(props).await_result(timeout);
+  reply.downcast_ref::<ActorRef>().cloned().expect("a child handle in reply to Props")
+}
+
+// Original: `def temporaryActorAllForOne` (L146-152)
+fn temporary_actor_all_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef) {
+  let test_actor = spec.test_actor();
+  let supervisor =
+    spec.system_mut().actor_of(supervisor_props(all_for_one(RestartLimit::new(0), RestartWindow::Unbounded)));
+  let temporary_actor = child(spec, &supervisor, ping_pong_props(&test_actor));
+  (temporary_actor, supervisor)
+}
+
+// Original: `def nestedSupervisorsAllForOne` (L194-207)
+fn nested_supervisors_all_for_one(spec: &mut FraktorSpec) -> (ActorRef, ActorRef, ActorRef, ActorRef) {
+  let test_actor = spec.test_actor();
+  let window = RestartWindow::Within(dilated_timeout(spec));
+  let top_supervisor = spec.system_mut().actor_of(supervisor_props(all_for_one(RestartLimit::new(3), window)));
+  let pingpong1 = child(spec, &top_supervisor, ping_pong_props(&test_actor));
+
+  // Original: `AllForOneStrategy(maxNrOfRetries = 3, withinTimeRange = DilatedTimeout)(Nil)`.
+  // `makeDecider` on an empty list escalates every failure.
+  let middle_strategy = all_for_one(RestartLimit::new(3), window).with_decider(|_, _| Directive::Escalate);
+  let middle_supervisor = child(spec, &top_supervisor, supervisor_props(middle_strategy));
+  let pingpong2 = child(spec, &middle_supervisor, ping_pong_props(&test_actor));
+  let pingpong3 = child(spec, &middle_supervisor, ping_pong_props(&test_actor));
+
+  (pingpong1, pingpong2, pingpong3, top_supervisor)
+}
+
+// Original: `intercept[RuntimeException] { Await.result(<ask>, DilatedTimeout) }`.
+// The `Status.Failure` reply fails the ask with its cause.
+fn expect_failed_with_runtime_exception(outcome: Result<Message, AskError>) {
+  let error = outcome.expect_err("the ask fails with the Status.Failure the actor replied");
+  let AskError::Failed(cause) = error else {
+    panic!("expected AskError::Failed, got {error:?}");
+  };
+  assert!(cause.downcast_ref::<RuntimeException>().is_some(), "expected a RuntimeException, got {cause}");
+}
+
+// Original: `def ping(pingPongActor: ActorRef)` (L215-218)
+fn ping(spec: &mut FraktorSpec, ping_pong_actor: &ActorRef) {
+  let timeout = dilated_timeout(spec);
+  let reply = ping_pong_actor.ask(Ping).await_result(timeout);
+  assert_eq!(text_of(&reply), Some(PONG_MESSAGE));
+  spec.expect_msg_within(TIMEOUT, &PING_MESSAGE);
+}
+
+// Original: `class Master(sendTo: ActorRef)` (L73-85)
+struct Master {
+  send_to: ActorRef,
+  temp: Option<ActorRef>,
+}
+
+impl Actor for Master {
+  // Original: `val temp = context.watch(context.actorOf(Props(new PingPongActor(sendTo))))`
+  // in the constructor. The port's recipe has no context, so `pre_start`
+  // creates it.
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let temp = context.actor_of(ping_pong_props(&self.send_to), "temp").expect("the master starts temp");
+    self.temp = Some(context.watch(&temp));
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    let temp = self.temp.clone().expect("temp was created in pre_start");
+    if message.downcast_ref::<Die>().is_some() {
+      // Original: `case Die => temp.forward(Die)`
+      temp.tell(Die, context.sender());
+    } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
+      // Original: `case Terminated(`temp`) => sendTo ! "terminated"`
+      if terminated.target() == &temp {
+        self.send_to.tell("terminated", context.self_ref());
+      }
+    }
+    // Original: `case Status.Failure(_) => /*Ignore*/`
+  }
+
+  // Original: `override val supervisorStrategy = OneForOneStrategy(maxNrOfRetries = 0)(List(classOf[Exception]))`
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    one_for_one(RestartLimit::new(0), RestartWindow::Unbounded)
+  }
+}
+
+// "A supervisor" must {
+//   "not restart child more times than permitted" in { ... } (L234-240)
+// }
+#[test]
+fn not_restart_child_more_times_than_permitted() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let test_actor = spec.test_actor();
+  let sender = ImplicitSender::self_actor_ref(&spec);
+  let master = spec.system_mut().actor_of(Props::new(move || Master { send_to: test_actor.clone(), temp: None }));
+
+  master.tell(Die, sender);
+  spec.expect_msg_within(Duration::from_secs(3), &"terminated");
+  spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.terminate();
 }
 
 // Original: the members of `lazy val childInstance = new Actor { ... }`. They
@@ -237,5 +471,186 @@ fn restart_properly_when_same_instance_is_returned() {
 
   // O6
   spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.terminate();
+}
+
+// "not restart temporary actor" in { ... } (L294-300)
+#[test]
+fn not_restart_temporary_actor() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (temporary_actor, _) = temporary_actor_all_for_one(&mut spec);
+  let timeout = dilated_timeout(&spec);
+
+  expect_failed_with_runtime_exception(temporary_actor.ask(DieReply).try_await_result(timeout));
+
+  spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.terminate();
+}
+
+// "start server for nested supervisor hierarchy" in { ... } (L302-306)
+#[test]
+fn start_server_for_nested_supervisor_hierarchy() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let (actor1, _, _, _) = nested_supervisors_all_for_one(&mut spec);
+  ping(&mut spec, &actor1);
+  spec.test_kit_mut().expect_no_message(Duration::from_secs(1));
+  spec.terminate();
+}
+
+// Original: the anonymous `dyingProps` actor of "attempt restart when exception
+// during restart" (L426-441). Its constructor throws on every third instance
+// from the second, and its `preRestart` throws on every third instance from
+// the first.
+struct DyingActor {
+  init: usize,
+}
+
+impl Actor for DyingActor {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<Ping>().is_some() {
+      // Original: `case Ping => sender() ! PongMessage`
+      context.sender().tell(PONG_MESSAGE, context.self_ref());
+    } else if message.downcast_ref::<DieReply>().is_some() {
+      // Original: `case DieReply => val e = new RuntimeException("Expected");
+      //   sender() ! Status.Failure(e); throw e`
+      context.sender().tell(Status::failure(RuntimeException("Expected")), context.self_ref());
+      panic_any("Expected");
+    }
+  }
+
+  // Original: `override def preRestart(cause: Throwable, msg: Option[Any]): Unit = {
+  //   if (init % 3 == 0) throw new IllegalStateException("Don't wanna!") }`
+  fn pre_restart(&mut self, _context: &mut ActorContext<'_>, _reason: &(dyn Any + Send), _message: Option<&Message>) {
+    if self.init.is_multiple_of(3) {
+      panic_any("Don't wanna!");
+    }
+  }
+}
+
+// "attempt restart when exception during restart" in { ... } (L421-460)
+//
+// The first instance (init 0) fails on `DieReply`, and its `pre_restart`
+// fails as well, which is published as a `PreRestartException` while the
+// restart goes on. The second instance (init 1) fails in its recipe, which the
+// parent decides as a `PostRestartException` and restarts. That restart skips
+// `pre_restart` of the failed restart, and the third instance (init 2) answers.
+#[test]
+fn attempt_restart_when_exception_during_restart() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let sender = ImplicitSender::self_actor_ref(&spec);
+  let inits = Arc::new(AtomicUsize::new(0));
+  let supervisor = spec
+    .system_mut()
+    .actor_of(supervisor_props(one_for_one(RestartLimit::new(3), RestartWindow::Within(Duration::from_secs(10)))));
+
+  // Original: `val init = inits.getAndIncrement(); if (init % 3 == 1) throw new
+  // IllegalStateException("Don't wanna!")` in the constructor, which the
+  // recipe is.
+  let dying_props = {
+    let inits = Arc::clone(&inits);
+    Props::new(move || {
+      let init = inits.fetch_add(1, Ordering::SeqCst);
+      if init % 3 == 1 {
+        panic_any("Don't wanna!");
+      }
+      DyingActor { init }
+    })
+  };
+  supervisor.tell(dying_props, sender.clone());
+  let dying_actor: ActorRef = spec.expect_msg_type();
+
+  let timeout = dilated_timeout(&spec);
+  let filters = [
+    EventFilter::typed(core::any::type_name::<&str>()).with_message("Expected").with_occurrences(1),
+    EventFilter::typed("PreRestartException").with_message("Don't wanna!").with_occurrences(1),
+    EventFilter::typed("PostRestartException").with_message("Don't wanna!").with_occurrences(1),
+  ];
+  spec.filter_events(&filters, |_spec| {
+    expect_failed_with_runtime_exception(dying_actor.ask(DieReply).try_await_result(timeout));
+  });
+
+  dying_actor.tell(Ping, sender);
+  spec.expect_msg(&PONG_MESSAGE);
+
+  assert_eq!(inits.load(Ordering::SeqCst), 3);
+
+  spec.system_mut().stop(&supervisor);
+  spec.terminate();
+}
+
+// Original: `class Child(cnt: Int)` (L98-107)
+struct Child {
+  cnt: usize,
+}
+
+impl Actor for Child {
+  // Original: `override def preStart(): Unit = {
+  //   if (cnt == 0) throw new RuntimeException("deliberate test failure") }`
+  fn pre_start(&mut self, _context: &mut ActorContext<'_>) {
+    if self.cnt == 0 {
+      panic_any("deliberate test failure");
+    }
+  }
+
+  // Original: `case PingMessage => sender() ! PongMessage`
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if text_of(&message) == Some(PING_MESSAGE) {
+      context.sender().tell(PONG_MESSAGE, context.self_ref());
+    }
+  }
+}
+
+// Original: the anonymous "parent" of "supervise exceptions on child actor
+// initialize" (L549-566).
+struct InitializingParent {
+  cnt: Arc<AtomicUsize>,
+  child_ref: Option<ActorRef>,
+}
+
+impl Actor for InitializingParent {
+  // Original: `override def supervisorStrategy = OneForOneStrategy() {
+  //   case _: ActorInitializationException => SupervisorStrategy.Restart
+  //   case _ => SupervisorStrategy.Stop }`
+  //
+  // `PostRestartException` derives from `ActorInitializationException`, so a
+  // failed restart is restarted as well.
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded).with_decider(
+      |_, failure| match failure {
+        | FailureKind::Initialization | FailureKind::PostRestart => Directive::Restart,
+        | _ => Directive::Stop,
+      },
+    )
+  }
+
+  // Original: `childRef = context.actorOf(Props(new Child(cnt.getAndIncrement())), "child")`.
+  // The recipe reads the counter each time it builds an instance, as the
+  // original's by-name `Props` does.
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let cnt = Arc::clone(&self.cnt);
+    let props = Props::new(move || Child { cnt: cnt.fetch_add(1, Ordering::SeqCst) });
+    self.child_ref = Some(context.actor_of(props, "child").expect("the parent starts its child"));
+  }
+
+  // Original: `case msg if msg == PingMessage && childRef != null => childRef.tell(PingMessage, sender())`
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let (Some(PING_MESSAGE), Some(child_ref)) = (text_of(&message), &self.child_ref) {
+      child_ref.tell(PING_MESSAGE, context.sender());
+    }
+  }
+}
+
+// "supervise exceptions on child actor initialize" in { ... } (L548-571)
+#[test]
+fn supervise_exceptions_on_child_actor_initialize() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let parent = spec
+    .system_mut()
+    .actor_of_named(Props::new(|| InitializingParent { cnt: Arc::new(AtomicUsize::new(0)), child_ref: None }), "parent")
+    .expect("the parent starts");
+
+  let mut probe = TestProbe::new(spec.system_mut());
+  probe.send(&parent, PING_MESSAGE);
+  probe.expect_msg(&PONG_MESSAGE);
   spec.terminate();
 }

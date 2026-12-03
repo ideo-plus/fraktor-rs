@@ -1,6 +1,6 @@
 # 設計：#202 SupervisorSpec（対応表と移す順）
 
-状態：設計案。ビルドを止めている期間に、読み取りだけで書いた。ケース2（近似 K1）だけはオーナーが採用し、その試験と台帳の記録をこの文書と同じ PR に入れた（#747）。ほかのケースの試験は、まだ main に入っていない。
+状態：設計案。ビルドを止めている期間に、読み取りだけで書いた。ケース2（近似 K1）だけはオーナーが採用し、その試験と台帳の記録をこの文書と同じ PR に入れた（#747）。ケース1、3、4、17、23 は #720 で移した（コンパイルと実行は CI で確かめる）。ほかのケースの試験は、まだ main に入っていない。
 
 Home の決定（2026-12-03）：
 - 17 件は案R2 とする。`postRestart(reason)` は原典の公開面なので、テストの補助で文言を受け渡す形（案R1）は採らず、#714 を先に作る。案R1 の形で置いた 17 件の試験（コミット `c21923af0`）は外した。#714 の口ができてから、その形で書き直す。
@@ -27,10 +27,10 @@ Home の決定（2026-12-03）：
 
 | 番号 | 原典のケース（行） | Rust のテスト名 | 区分 | 重なる既存の試験（回帰。移植ではない） |
 |:---:|:---|:---|:---|:---|
-| 1 | not restart child more times than permitted（L234） | `not_restart_child_more_times_than_permitted` | 移せる | `restart_limit_zero_no_clock.rs`（上限 0） |
+| 1 | not restart child more times than permitted（L234） | `not_restart_child_more_times_than_permitted` | 移した（#720） | `restart_limit_zero_no_clock.rs`（上限 0） |
 | 2 | restart properly when same instance is returned（L242） | `restart_properly_when_same_instance_is_returned` | 移した（近似 K1。オーナー採用、#747。§4） | — |
-| 3 | not restart temporary actor（L294） | `not_restart_temporary_actor` | 移せる | `supervision_all_for_one_regression.rs`（名前のみ） |
-| 4 | start server for nested supervisor hierarchy（L302） | `start_server_for_nested_supervisor_hierarchy` | 移せる | — |
+| 3 | not restart temporary actor（L294） | `not_restart_temporary_actor` | 移した（#720） | `supervision_all_for_one_regression.rs`（名前のみ） |
+| 4 | start server for nested supervisor hierarchy（L302） | `start_server_for_nested_supervisor_hierarchy` | 移した（#720） | — |
 | 5 | kill single actor OneForOne（L308） | `kill_single_actor_one_for_one` | #714 の後（#721） | `restart_strategy_spec.rs`（名前のみ） |
 | 6 | call-kill-call single actor OneForOne（L313） | `call_kill_call_single_actor_one_for_one` | #714 の後（#721） | 同上 |
 | 7 | kill single actor AllForOne（L320） | `kill_single_actor_all_for_one` | #714 の後（#721） | `supervision_all_for_one_regression.rs`（名前のみ） |
@@ -43,13 +43,13 @@ Home の決定（2026-12-03）：
 | 14 | one-way kill single actor OneForOne（L384） | `one_way_kill_single_actor_one_for_one` | #714 の後（#721） | — |
 | 15 | one-way call-kill-call single actor OneForOne（L391） | `one_way_call_kill_call_single_actor_one_for_one` | #714 の後（#721） | — |
 | 16 | restart killed actors in nested supervisor hierarchy（L403） | `restart_killed_actors_in_nested_supervisor_hierarchy` | #714 の後（#721） | `supervisor_tree_spec.rs`（子を残す親の再起動） |
-| 17 | attempt restart when exception during restart（L421） | `attempt_restart_when_exception_during_restart` | 移せる | `pre_restart_exception_spec.rs`、`docs/design/issue-301-post-restart-supervision.md`（このケースを補強に使うと書いている） |
+| 17 | attempt restart when exception during restart（L421） | `attempt_restart_when_exception_during_restart` | 移した（#720） | `pre_restart_exception_spec.rs`、`docs/design/issue-301-post-restart-supervision.md`（このケースを補強に使うと書いている） |
 | 18 | not lose system messages when a NonFatal exception occurs when processing a system message（L462） | （名前を付けない） | 前提不足（§5） | — |
 | 19 | log pre-creation check failures when creating a top-level actor（L512） | （名前を付けない） | 前提不足（§6） | `actor_creation_configuration_test.rs`（構成の拒否。mailbox の生成の失敗ではない） |
 | 20 | 同 creating a normal child actor（L518） | （名前を付けない） | 前提不足（§6） | 同上 |
 | 21 | 同 creating a top-level router（L529） | （名前を付けない） | 前提不足（§6） | 同上 |
 | 22 | 同 creating a router（L535） | （名前を付けない） | 前提不足（§6） | 同上 |
-| 23 | supervise exceptions on child actor initialize（L548） | `supervise_exceptions_on_child_actor_initialize` | 移せる | `supervision_resume_spec.rs` の `recreate_on_failed_start_publishes_changing_recreate_into_create_error` |
+| 23 | supervise exceptions on child actor initialize（L548） | `supervise_exceptions_on_child_actor_initialize` | 移した（#720） | `supervision_resume_spec.rs` の `recreate_on_failed_start_publishes_changing_recreate_into_create_error` |
 | 24 | restarts a child infinitely if maxNrOfRetries = -1 and withinTimeRange = Duration.Inf（L574） | `restarts_a_child_infinitely_without_limit_or_window` | #714 の後（#721） | `restart_strategy_spec.rs`（名前のみ） |
 | 25 | treats maxNrOfRetries = -1 as maxNrOfRetries = 1 if withinTimeRange is non-infinite Duration（L591） | `treats_an_omitted_maximum_as_one_within_a_finite_window` | #714 の後（#721） | `restart_window_precision_test.rs` |
 | 26 | treats withinTimeRange = Duration.Inf as a single infinite restart window（L603） | `treats_an_infinite_window_as_a_single_window` | #714 の後（#721） | 同上 |
@@ -65,16 +65,18 @@ Home の決定（2026-12-03）：
 - 原典の `atStartup` の `Mute(EventFilter[RuntimeException](ExceptionMessage))` はログを黙らせるだけで、判定に関わらない。写さない。
 - `EventFilter[RuntimeException]("Expected", occurrences = n)` は、前例（`actor_life_cycle_spec.rs`）どおり `EventFilter::typed(core::any::type_name::<&str>()).with_message("Expected").with_occurrences(n)` で写す。panic の文言は書式を使わない文字列リテラルにする（書式を使うと `String` になり、型の名前が変わる）。
 - ケース17のコンストラクタの失敗は、`Props::new` の工場の panic で写す。工場の panic は初期化の失敗になり、再起動の中では `PostRestartException` になる（`finish_recreate` が工場を catcher の中で呼ぶ）。`preRestart` の失敗は `pre_restart` の panic で写す（`PreRestartException` を publish して再起動を続ける。#336）。2 回目の失敗の後は `failedFatally` で `preRestart` を飛ばすので、試行は 3 回になる。
-- ケース23は、`Props::new(move || Child { cnt: counter.fetch_add(1) })` で、原典の名前渡しの `new Child(cnt.getAndIncrement())` と同じく試行のたびに数を進める。`TestProbe::send` で送り手を probe にする。
+- ケース23は、`Props::new(move || Child { cnt: counter.fetch_add(1) })` で、原典の名前渡しの `new Child(cnt.getAndIncrement())` と同じく試行のたびに数を進める。`TestProbe::send` で送り手を probe にする。親の decider の `case _: ActorInitializationException => Restart` は、`FailureKind::Initialization` と `FailureKind::PostRestart` の両方を Restart にして写す（`PostRestartException` は `ActorInitializationException` の下位の型である）。
 
 ## 3. `postRestart(reason)` の写し方（17 件に効く）
 
-`PingPongActor` は `postRestart(reason)` で `reason.getMessage` を `sendTo` へ送る（L65-67）。`kill` の補助（L220-224）とケース14・15は、この文言（`ExceptionMessage`）が届くのを待つ。fraktor の `Actor::post_restart` は context しか受け取らない（#714 の P6）。
+`PingPongActor` は `postRestart(reason)` で `reason.getMessage` を `sendTo` へ送る（L68-70）。`kill` の補助（L220-224）とケース14・15は、この文言（`ExceptionMessage`）が届くのを待つ。fraktor の `Actor::post_restart` は context しか受け取らない（#714 の P6）。
 
 `pre_restart` には原因が `reason` として渡る。`fault_recreate` は `RestartCause` から `Logging::Error` を組み、その `message` は失敗の文言（panic の文言）である（`executor_value.rs` の `failure_reason`）。all-for-one の兄弟にも、再起動した親の生き残りの子にも、同じ `RestartCause` を載せた `Recreate` が届く（`finish_recreate` は `cause.clone()` を送る）。そのため 3 つの場合のどれでも、`reason` の文言は失敗した子の文言になる（読みから。実行では確かめていない）。
 
 - 案R1（採らない。Home の決定）：`pre_restart` で `reason` を `Logging::Error` に downcast して文言を共有の欄に置き、新しい個体の `post_restart` がそれを読んで送る。受け渡しは 1 つの補助（`RestartReasonRelay`）にまとめ、#714 が入ったら補助を消して `post_restart` の引数に置き換える。原典の `PingPongActor` は `preRestart` を上書きしていないが、既定の `preRestart` がすること（子を止めて `postStop`）は、子も `postStop` も無いこのアクターでは何も観察を生まない。文言は実際の失敗から来るので、観察は弱まらない。
 - 案R2（採る）：#714 を待ち、`post_restart` が原因を受け取れるようになってから 17 件を移す。
+
+#720 で移したケース3、4も `PingPongActor` を使い、最後の `expectNoMessage(1.second)` で、再起動が起きない（`postRestart` の通知が来ない）ことを確かめる。原因の文言は比べないので、移植の `PingPongActor` の `post_restart` は原因を受け取らずに固定の文言（`"restarted"`）を送る。これは #714（decider と `post_restart` に原因を渡す口）を待つあいだの近似である。文言を受け渡す補助は無く、案R1 には当たらない。`post_restart` を上書きしないと、誤って再起動しても `expectNoMessage` が通ってしまい、観測が弱まる。#714 の後は、この文言を原因の文言に置き換える（#721）。
 
 ## 4. ケース2：原典の題が Rust では作れない（近似 K1 をオーナーが採用）
 
@@ -138,8 +140,8 @@ fraktor の今：
 
 | 原典の確かめ | 既存の不変条件・試験 |
 |:---|:---|
-| `preRestart` の失敗で再起動を止めない（ケース17） | `actor_termination.qnt` の `preRestartPanicIsNotFatal` |
-| 再起動に失敗した個体は次の再起動で `preRestart` を飛ばす（ケース17の 3 回目） | `post_restart_supervision.qnt` の `fatalStillSkipsPreRestart` |
+| `preRestart` の失敗で再起動を止めない（ケース17） | `actor_termination.qnt` の `preRestartPanicIsNotFatal`（MBT は `stage4a/actor_termination_mbt_test.rs`） |
+| 再起動に失敗した個体は次の再起動で `preRestart` を飛ばす（ケース17の 3 回目） | `post_restart_supervision.qnt` の `fatalStillSkipsPreRestart`（MBT は `stage4a/post_restart_supervision_mbt_test.rs`） |
 | 窓の端と上限（ケース25〜28） | `restart_window_precision_test.rs`（実行の試験。Quint は無い） |
 
 足す案：
@@ -162,7 +164,7 @@ Home の決定により起票した（A #720、B #721、C #747、D #724、E1 #72
 | E2 | `EventFilter` に正規表現の `pattern` を足す（前提の issue） | 無い | 小 |
 | F | ケース19〜22 を移す | E1、#714 | 小（前提の後） |
 
-A の試験は、ブランチ `j5ik2o/issue-202-supervisor-spec` に RED として置いた（コンパイル前。まだ main に入っていない）。C の試験は main に入る `crates/fraktor-actor/tests/supervisor_spec.rs` に置いた。A はこのファイルに足す。B の 17 件は #714 の口ができてから同じファイルに足す。ノードは、A、B、D、F が終わるか人間が除外を決めるまで red のままになる。
+A の試験は、ブランチ `j5ik2o/issue-202-supervisor-spec` に RED として置いたもの（コンパイル前）を、#720 で `crates/fraktor-actor/tests/supervisor_spec.rs` に足した。C の試験も同じファイルにある。B の 17 件は #714 の口ができてから同じファイルに足す。ノードは、A、B、D、F が終わるか人間が除外を決めるまで red のままになる。
 
 ## 9. 守ること
 
