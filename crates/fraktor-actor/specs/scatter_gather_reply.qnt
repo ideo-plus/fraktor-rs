@@ -15,7 +15,8 @@
 // ActorKilledException("Stopped"), which reaches the asker once (#772), and
 // the watcher is told once. StartRemoteRoutee starts the same ask with the
 // routee, which is the watcher, and the asker in another system, so both
-// outlive the termination.
+// outlive the termination. The runs terminate only after StartRemoteRoutee:
+// an asker inside the gathering system stops with it.
 module scatter_gather_reply {
   type Outcome = Pending | Replied | TimedOut | NoRoutees | Closed
 

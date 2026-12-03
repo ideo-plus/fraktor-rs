@@ -136,9 +136,8 @@ impl Fixture {
       let replies = replies.clone();
       move |_: &ActorRef, message: Message| replies.lock().push(message)
     };
-    // The gathering system stops its own function references before it ends
-    // the pending reply addresses, so an asker that hears the termination
-    // lives in the other system.
+    // With a routee in another system, the asker is placed there too, so it
+    // outlives the gathering system and can hear its termination.
     let sender = match routee_system.as_mut() {
       | Some(other) => other.function_ref("replies", record_reply),
       | None => system.function_ref("replies", record_reply),

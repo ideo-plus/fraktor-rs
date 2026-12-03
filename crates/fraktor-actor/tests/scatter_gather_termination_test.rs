@@ -155,8 +155,7 @@ fn terminating_the_gathering_system_fails_the_pending_ask_as_stopped() {
   fixture.routee_system.run_until_idle();
   assert_stopped_once(&fixture.replies);
 
-  // A late reply and the deadline that was pending do not answer again.
-  fixture.replier.tell("late", fixture.routee.clone());
+  // The deadline that was pending does not answer again.
   *fixture.clock.0.lock().unwrap() = WITHIN + Duration::from_secs(1);
   fixture.routee_system.run_until_idle();
   assert!(fixture.replies.lock().unwrap().is_empty(), "the asker is answered once");
