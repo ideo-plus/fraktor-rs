@@ -1,21 +1,27 @@
 name: Main PR CI
+run-name: "Main PR CI #${{ github.event.pull_request.number }} base=${{ github.event.pull_request.base.sha }} head=${{ github.event.pull_request.head.sha }}"
 
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, edited]
 
+# `edited` is subscribed for base changes. A title or body edit, such as a
+# review bot's summary, also sends it; such runs skip both jobs. The skipped
+# gate takes another name, because a skipped check named Fraktor CI Gate would
+# satisfy the required check without CI.
 jobs:
   ci:
     name: Run CI
+    if: ${{ github.event.action != 'edited' || github.event.changes.base }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
   gate:
-    name: Fraktor CI Gate
+    name: ${{ (github.event.action != 'edited' || github.event.changes.base) && 'Fraktor CI Gate' || 'Fraktor CI skipped for text edit' }}
     needs: ci
-    if: ${{ always() }}
+    if: ${{ always() && (github.event.action != 'edited' || github.event.changes.base) }}
     permissions: {}
     runs-on: ubuntu-latest
     # The gate takes seconds; 5 minutes is a floor, not a measured multiple (#221).
