@@ -90,8 +90,10 @@ const LOCAL_PROTOCOL: &str = "pekko";
 /// `receive` on the same thread reuses the permit, as Pekko lets an actor
 /// call its system. Before stage 5, a call from another thread while the
 /// permit is held panics with "already borrowed: re-entrant or concurrent
-/// use". With `no_std`, a call from inside `receive` is refused in the same
-/// way (#689).
+/// use". With `no_std`, a call from inside `receive` reuses the permit only
+/// when the boundary names the caller's execution context
+/// (`ShardBoundary::reentry_context_id`), and is refused in the same way
+/// otherwise (#689).
 ///
 /// Whether the system has been terminated is kept by the executor, so a handle
 /// that reaches the system by its weak reference is refused in exactly the same

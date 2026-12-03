@@ -9305,3 +9305,76 @@ fn a_failed_delayed_restart_drops_the_old_frame_before_the_original_cause() {
   }
   assert_eq!(traces, [["frame", "cause"], ["frame", "cause"]]);
 }
+
+/// The holder of a permit that the gate records for the execution context
+/// a `no_std` boundary names (#689). The tests pass the context to
+/// `with_permit` directly: a `std` build never reads it from the boundary.
+mod issue_689_declared_holder {
+  use std::panic::{catch_unwind, AssertUnwindSafe};
+
+  use super::*;
+
+  fn gate() -> GatedExecutor {
+    let root = ActorPath::from_root(crate::kernel::actor_path::RootActorPath::new(
+      crate::kernel::address::Address::new("pekko", "Issue689"),
+    ));
+    GatedExecutor::new(Executor::new(root, Arc::new(ChannelBoundary::new())))
+  }
+
+  #[test]
+  fn the_declared_holder_is_recorded_while_held_and_cleared_on_return() {
+    let gate = gate();
+    let seen = Executor::with_permit(&gate, gate.take_permit(), Some(7), |_| {
+      (gate.is_held_by(Some(7)), gate.is_held_by(Some(8)), gate.is_held_by(None))
+    });
+    assert_eq!(seen, (true, false, false));
+    assert!(!gate.is_held_by(Some(7)));
+    assert!(gate.try_take_permit().is_some());
+  }
+
+  #[test]
+  fn the_declared_holder_is_cleared_when_the_call_unwinds() {
+    let gate = gate();
+    let fail: fn(&Executor) = |_| panic!("receive failed");
+    let unwound = catch_unwind(AssertUnwindSafe(|| Executor::with_permit(&gate, gate.take_permit(), Some(7), fail)));
+    assert!(unwound.is_err());
+    assert!(!gate.is_held_by(Some(7)));
+    assert!(gate.try_take_permit().is_some());
+  }
+
+  #[test]
+  fn the_declared_holder_is_cleared_when_the_call_terminates_the_system() {
+    let gate = gate();
+    Executor::with_permit(&gate, gate.take_permit(), Some(7), |executor| executor.terminate_system());
+    assert!(gate.executor().is_terminated());
+    assert!(!gate.is_held_by(Some(7)));
+    assert!(gate.try_take_permit().is_some());
+  }
+
+  #[test]
+  fn no_declaration_records_no_holder() {
+    let gate = gate();
+    let seen = Executor::with_permit(&gate, gate.take_permit(), None, |_| gate.is_held_by(None));
+    assert!(!seen);
+  }
+
+  /// `usize::MAX` is the value of an empty record, so it names no context:
+  /// it never matches a free gate, and is never recorded.
+  #[test]
+  fn usize_max_names_no_context() {
+    let gate = gate();
+    assert!(!gate.is_held_by(Some(usize::MAX)));
+    let seen =
+      Executor::with_permit(&gate, gate.take_permit(), Some(usize::MAX), |_| gate.is_held_by(Some(usize::MAX)));
+    assert!(!seen);
+    assert!(!gate.is_held_by(Some(usize::MAX)));
+  }
+
+  /// A `std` build ignores the boundary's context: a constant names no
+  /// context there, so it cannot let another thread through (D5, #256).
+  #[test]
+  fn a_std_build_ignores_the_boundary_context() {
+    let gate = gate();
+    assert_eq!(gate.declared_context(), None);
+  }
+}

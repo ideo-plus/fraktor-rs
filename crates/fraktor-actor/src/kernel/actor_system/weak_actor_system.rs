@@ -62,8 +62,10 @@ use crate::kernel::sync::Weak;
 /// that state. Pekko's `attachChild` refuses a defunct guardian for the same
 /// reason (`pekko/actor/.../dungeon/Children.scala:313-314`).
 ///
-/// With `no_std`, a call from inside `receive` takes the permit again and
-/// is refused in the same way (#689).
+/// With `no_std`, a call from inside `receive` reuses the permit only when
+/// the boundary names the caller's execution context
+/// (`ShardBoundary::reentry_context_id`); otherwise it takes the permit
+/// again and is refused in the same way (#689).
 pub struct WeakActorSystem {
   name: String,
   executor: Weak<GatedExecutor>,

@@ -30,6 +30,7 @@ pub use ask_future::AskFuture;
 pub use channel_boundary::ChannelBoundary;
 pub use condvar_signal::CondvarSignal;
 pub use error_message::ErrorMessage;
+pub(crate) use held_permits::declared_context;
 pub(crate) use held_permits::holds_permit;
 pub(crate) use held_permits::HeldPermit;
 pub use random_id_generator::RandomIdGenerator;
