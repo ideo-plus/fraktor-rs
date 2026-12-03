@@ -13,35 +13,37 @@ module system_termination {
   var requested: Request
   var log: List[str]
   var hooks: Set[str]
+  // The hooks that have stopped.
+  var dead: Set[str]
   var sgPhase: str
   val closed = log.indices().exists(i => log[i] == "closeRef")
   val hookRan = log.indices().exists(i => log[i] == "postStop")
   val userFinished = log.indices().exists(i => log[i] == "user")
-  action init = all { requested' = Idle, log' = [], hooks' = Set(), sgPhase' = "active" }
+  action init = all { requested' = Idle, log' = [], hooks' = Set(), dead' = Set(), sgPhase' = "active" }
   action request(r: Request): bool = all {
     requested == Idle, r != Idle,
-    requested' = r, log' = log, hooks' = hooks, sgPhase' = sgPhase,
+    requested' = r, log' = log, hooks' = hooks, sgPhase' = sgPhase, dead' = dead,
   }
   action postStop = all {
     requested != Idle, not(hookRan),
     // An ordinary tell invokes the handler synchronously while the ref is open.
     log' = if (closed) log.append("postStop") else log.append("postStop").append("handler"),
-    requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
+    requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead,
   }
   action closeRef = all {
     requested != Idle, hookRan, not(closed),
-    log' = log.append("closeRef"), requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
+    log' = log.append("closeRef"), requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead,
   }
   action registerHook(h: str): bool = all {
     sgPhase == "active",
-    allHooks.contains(h),
-    hooks' = hooks.union(Set(h)),
+    allHooks.contains(h), not(dead.contains(h)),
+    hooks' = hooks.union(Set(h)), dead' = dead,
     sgPhase' = sgPhase, requested' = requested, log' = log,
   }
   action hookDieBeforeUser(h: str): bool = all {
     sgPhase == "active",
     hooks.contains(h),
-    hooks' = hooks.exclude(Set(h)),
+    hooks' = hooks.exclude(Set(h)), dead' = dead.union(Set(h)),
     sgPhase' = sgPhase, requested' = requested, log' = log,
   }
   action enterSgTerminating = all {
@@ -49,19 +51,27 @@ module system_termination {
     userFinished,
     sgPhase == "active",
     sgPhase' = if (hooks.size() == 0) "stopped" else "terminating",
-    hooks' = hooks, requested' = requested, log' = log,
+    hooks' = hooks, requested' = requested, log' = log, dead' = dead,
   }
   action hookFinish(h: str): bool = all {
     sgPhase == "terminating",
     hooks.contains(h),
-    hooks' = hooks.exclude(Set(h)),
+    hooks' = hooks.exclude(Set(h)), dead' = dead,
     sgPhase' = sgPhase, requested' = requested, log' = log,
+  }
+  // ActorSystem.stop of a child of /system sends it StopChild. The system
+  // guardian handles StopChild only in `receive`; while it waits for the hooks
+  // (`terminating`) the message is unhandled and the child stays alive
+  // (ActorRefProvider.scala:345-366).
+  action stopSystemChild = all {
+    sgPhase == "terminating",
+    hooks' = hooks, sgPhase' = sgPhase, requested' = requested, log' = log, dead' = dead,
   }
   action completeSgHooks = all {
     sgPhase == "terminating",
     hooks.size() == 0,
     sgPhase' = "stopped",
-    hooks' = hooks, requested' = requested, log' = log,
+    hooks' = hooks, requested' = requested, log' = log, dead' = dead,
   }
   action finish(e: str): bool = all {
     requested == System or (requested == Individual and e == "leaf"),
@@ -69,11 +79,11 @@ module system_termination {
     not(systemEvents.contains(e)) or sgPhase == "stopped",
     not(log.indices().exists(i => log[i] == e)),
     predecessors(e).forall(p => log.indices().exists(i => log[i] == p)),
-    log' = log.append(e), requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
+    log' = log.append(e), requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead,
   }
   action step = any {
     request(Individual), request(System), postStop, closeRef,
-    enterSgTerminating, completeSgHooks,
+    enterSgTerminating, stopSystemChild, completeSgHooks,
     nondet h = allHooks.oneOf()
     any { registerHook(h), hookDieBeforeUser(h), hookFinish(h) },
     nondet e = events.oneOf()
@@ -83,6 +93,7 @@ module system_termination {
     sgPhase == "active" or sgPhase == "terminating" or sgPhase == "stopped",
     sgPhase == "terminating" implies (requested == System and userFinished),
     sgPhase == "stopped" implies (requested == System and userFinished and hooks.size() == 0),
+    hooks.forall(h => not(dead.contains(h))),
     log.indices().forall(i => all {
       requested != Idle,
       (0.to(i - 1)).forall(j => log[j] != log[i]),
@@ -125,6 +136,14 @@ module system_termination {
     .then(request(System)).then(postStop).then(closeRef)
     .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
     .then(finish("user")).then(enterSgTerminating)
+    .then(hookFinish("hookA")).then(completeSgHooks)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).expect(complete and invariant)
+  run stopChildWhileWaitingTest = init
+    .then(registerHook("hookA"))
+    .then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating).then(stopSystemChild)
     .then(hookFinish("hookA")).then(completeSgHooks)
     .then(finish("systemChild")).then(finish("system"))
     .then(finish("root")).expect(complete and invariant)
