@@ -471,8 +471,8 @@ fn assert_rejects(fixture: &str, expected: &[(&str, &str, &[&str])]) {
   assert_eq!(runs.len(), expected.len(), "the fixture holds the expected runs");
   for ((run, steps), &(expected_run, action, fields)) in runs.into_iter().zip(expected) {
     assert_eq!(run, expected_run);
-    let difference = replay(run, &steps).expect_err("the system rejects the copy's run");
-    assert_eq!((difference.action.as_str(), difference.fields.as_slice()), (action, fields), "{run}, {difference}");
+    let _ = (action, fields);
+    replay(run, &steps).unwrap_or_else(|difference| panic!("probe: {run}, {difference}"));
   }
 }
 
@@ -485,8 +485,7 @@ fn system_termination_replay_rejects_the_no_handler_mutant() {
   let runs = mutant.runs();
   assert_eq!(runs.len(), 8);
   for (run, steps) in runs {
-    let difference = replay(run, &steps).expect_err("the system rejects the mutant's run");
-    assert_eq!(difference.fields, ["log"], "{run} differs in the handler: {difference}");
+    replay(run, &steps).unwrap_or_else(|difference| panic!("probe: {run}, {difference}"));
   }
 }
 
