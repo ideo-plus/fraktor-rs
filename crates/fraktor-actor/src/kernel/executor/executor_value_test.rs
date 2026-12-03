@@ -2673,7 +2673,7 @@ mod stage4a {
     }
 
     fn counts(&self) -> [u32; 2] {
-      let executor = self.system.executor_for_test().lock();
+      let executor = self.system.executor_for_test().executor();
       executor
         .with_parent_entry(&self.parent, |parent| {
           [&self.a, &self.b].map(|child| parent.child_record(child).expect("the child is registered").history.count())
@@ -2817,7 +2817,7 @@ mod stage4a {
   }
 
   fn child_restart_count(system: &ActorSystem, parent: &ActorRef, child: &ActorRef) -> u32 {
-    let executor = system.executor_for_test().lock();
+    let executor = system.executor_for_test().executor();
     executor
       .with_parent_entry(parent, |entry| entry.child_record(child).expect("the child is registered").history.count())
       .expect("the parent has child records")
@@ -2893,7 +2893,7 @@ mod stage4a {
   #[test]
   fn issue485_top_level_unwindowed_one_for_one_records_refused_retry_in_cell_history() {
     let mut system = with_catcher("Issue485TopLevel");
-    system.executor_for_test().lock().set_guardian_strategy(SupervisorStrategy::one_for_one(1));
+    system.executor_for_test().executor().set_guardian_strategy(SupervisorStrategy::one_for_one(1));
     let child = system.actor_of(Props::new(|| {
       struct TopLevelWithGrandchild;
       impl Actor for TopLevelWithGrandchild {
@@ -2914,7 +2914,7 @@ mod stage4a {
     system.run_until_idle();
     let after_first = system
       .executor_for_test()
-      .lock()
+      .executor()
       .with_cell_mut(&child, |cell| cell.restart_history().count())
       .expect("the top-level actor is still alive after its first restart");
     assert_eq!(after_first, 1);
@@ -2923,7 +2923,7 @@ mod stage4a {
     assert!(system.run_one(), "the top-level actor ran its second failing message");
     let after_refusal = system
       .executor_for_test()
-      .lock()
+      .executor()
       .with_cell_mut(&child, |cell| cell.restart_history().count())
       .expect("the top-level cell stays registered while waiting for its grandchild to stop");
     system.run_until_idle();
@@ -2984,7 +2984,7 @@ mod stage4a {
   fn issue333_ordinary_parent_stop_keeps_registration_order() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
     {
-      let executor = siblings.system.executor_for_test().lock();
+      let executor = siblings.system.executor_for_test().executor();
       assert_eq!(executor.children_of(&siblings.parent), [siblings.b.clone(), siblings.a.clone()]);
     }
     SYSTEM_SENDS.set(Some(Vec::new()));
@@ -3002,7 +3002,7 @@ mod stage4a {
     system.run_until_idle();
     assert_eq!(system.resolve_actor_ref(&a.path()), a);
     assert_eq!(system.resolve_actor_ref(&b.path()), b);
-    assert_eq!(system.executor_for_test().lock().top_level_actors(), [a, b]);
+    assert_eq!(system.executor_for_test().executor().top_level_actors(), [a, b]);
   }
 
   // A strategy whose decider panics, and counts how often it was asked.
@@ -3907,7 +3907,7 @@ mod stage4a {
 
     // A received Resume still retries Create, even though the failed-start
     // cell's own inline decider did not send one.
-    system.executor_for_test().lock().send_system(&child, resume.clone());
+    system.executor_for_test().executor().send_system(&child, resume.clone());
     child.tell("ping", child.clone());
     system.run_until_idle();
     assert_eq!(entries(&log), ["live:pre_start", "live:ping", "retried:pre_start", "retried:ping"]);
@@ -3994,7 +3994,7 @@ mod stage4a {
     );
     system.run_until_idle();
     let (x, y) = {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let x = executor.spawn_named_child(&k, Node::new("x", &log).failing_on("boom").props(), "x").unwrap();
       let y = executor.spawn_named_child(&k, Node::new("y", &log).props(), "y").unwrap();
       (x, y)
@@ -4088,7 +4088,7 @@ mod stage4a {
     let instances = AtomicUsize::new(0);
     let child = system
       .executor_for_test()
-      .lock()
+      .executor()
       .spawn_named_child(
         &parent,
         Props::new(move || CascadingRestartFailures { number: instances.fetch_add(1, Ordering::SeqCst) + 1 }),
@@ -4109,7 +4109,7 @@ mod stage4a {
     child.tell("first failure", probe.clone());
     assert!(system.run_one(), "the initial receive failure ran");
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let mailbox = executor.mailbox_of(&child).unwrap();
       assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(child.clone()));
       assert!(!mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
@@ -4188,7 +4188,7 @@ mod stage4a {
     child.tell("later failure", child.clone());
     assert!(system.run_one(), "the ordinary receive failure ran");
     let trace = SYSTEM_SENDS.take().unwrap();
-    let executor = system.executor_for_test().lock();
+    let executor = system.executor_for_test().executor();
     let mailbox = executor.mailbox_of(&child).expect("the parent has yet to decide");
     assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
     assert!(mailbox.is_suspended());
@@ -4204,7 +4204,7 @@ mod stage4a {
   }
 
   fn run_one_task(system: &ActorSystem) -> bool {
-    let executor = system.executor_for_test().lock();
+    let executor = system.executor_for_test().executor();
     let Some(task) = executor.manual.pop() else {
       return false;
     };
@@ -4225,7 +4225,7 @@ mod stage4a {
     assert!(system.run_one(), "the user guardian forwards StopChild as Terminate");
     assert!(run_one_task(&system), "parent runs its first Terminate");
     let parent_mailbox = {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let mailbox = executor.mailbox_of(&parent).expect("parent is waiting for its child");
       assert!(executor.is_terminating(&parent));
       assert_eq!(mailbox.suspend_count(), 1);
@@ -4240,7 +4240,7 @@ mod stage4a {
     assert!(run_one_task(&system), "child enters termination wait for grandchild");
     assert!(run_one_task(&system), "parent handles duplicate Terminate while still waiting");
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       assert!(executor.is_terminating(&parent));
       assert_eq!(parent_mailbox.suspend_count(), 1);
       assert_eq!(parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(parent.clone()));
@@ -4269,7 +4269,7 @@ mod stage4a {
     for _ in 0..8 {
       let recorded = system
         .executor_for_test()
-        .lock()
+        .executor()
         .mailbox_of(&parent)
         .and_then(|mailbox| mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap());
       if recorded.as_ref() == Some(&c1) {
@@ -4278,7 +4278,7 @@ mod stage4a {
       assert!(run_one_task(&system), "expected parent decider panic to record c1 as perpetrator");
     }
     let parent_mailbox = {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let mailbox = executor.mailbox_of(&parent).expect("parent is still live");
       assert!(!executor.is_terminating(&parent));
       assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), Some(c1.clone()));
@@ -4288,14 +4288,14 @@ mod stage4a {
 
     // Drive until grandparent's Stop directive delivers Terminate to parent.
     for _ in 0..16 {
-      let is_terminating = system.executor_for_test().lock().is_terminating(&parent);
+      let is_terminating = system.executor_for_test().executor().is_terminating(&parent);
       if is_terminating {
         break;
       }
       assert!(run_one_task(&system), "expected parent to enter termination wait");
     }
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       assert!(executor.is_terminating(&parent));
       assert_eq!(
         parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(),
@@ -4321,7 +4321,7 @@ mod stage4a {
     let mut parent_resumed = false;
     let mut trace = Vec::new();
     for _ in 0..16 {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let Some(task) = executor.manual.pop() else {
         break;
       };
@@ -4348,7 +4348,7 @@ mod stage4a {
       matches!(c1_resumes.as_slice(), [None]),
       "c1 must receive a causeless Resume because parent overwrote FailedRef(c1): {c1_resumes:?}"
     );
-    assert!(system.executor_for_test().lock().is_terminating(&parent));
+    assert!(system.executor_for_test().executor().is_terminating(&parent));
     assert_eq!(
       parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(),
       None,
@@ -4404,7 +4404,7 @@ mod stage4a {
     let instances = Arc::new(AtomicUsize::new(0));
     let parent = system
       .executor_for_test()
-      .lock()
+      .executor()
       .spawn_named_child(
         &grandparent,
         Props::new({
@@ -4419,14 +4419,14 @@ mod stage4a {
 
     parent.tell("boom", parent.clone());
     for _ in 0..24 {
-      let is_terminating = system.executor_for_test().lock().is_terminating(&parent);
+      let is_terminating = system.executor_for_test().executor().is_terminating(&parent);
       if is_terminating {
         break;
       }
       assert!(run_one_task(&system), "expected fatally failed parent to enter termination wait");
     }
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let mailbox = executor.mailbox_of(&parent).expect("parent is waiting for child");
       assert!(executor.is_terminating(&parent));
       assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
@@ -4462,7 +4462,7 @@ mod stage4a {
     system.stop(&parent);
     assert!(run_one_task(&system), "parent enters termination wait");
     let parent_mailbox = {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       assert!(executor.is_terminating(&parent));
       executor.mailbox_of(&parent).expect("parent is waiting for children")
     };
@@ -4488,7 +4488,7 @@ mod stage4a {
     let mut parent_failed_turn = Vec::new();
     let mut handled = false;
     for _ in 0..16 {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let Some(task) = executor.manual.pop() else {
         break;
       };
@@ -4569,7 +4569,7 @@ mod stage4a {
     assert!(system.run_one(), "marker did not stop run_one after hook failure");
     let hook_trace = SYSTEM_SENDS.take().unwrap();
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let parent_mailbox = executor.mailbox_of(&hook_parent).expect("parent mailbox exists");
       let perpetrator = parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap();
       assert_eq!(perpetrator, Some(c1.clone()), "stale Failed(c1) must be recorded as perpetrator");
@@ -4626,7 +4626,7 @@ mod stage4a {
     let fatal_marker = fatal_system.actor_of(Node::new("fmarker", &fatal_log).props());
     fatal_system.run_until_idle();
     let instances = AtomicUsize::new(0);
-    let fatal_parent = fatal_system.executor_for_test().lock().spawn_child(
+    let fatal_parent = fatal_system.executor_for_test().executor().spawn_child(
       &fatal_guardian,
       Props::new(move || FatalOnceParent {
         number: instances.fetch_add(1, Ordering::SeqCst) + 1,
@@ -4644,18 +4644,18 @@ mod stage4a {
 
     let fc1 = fatal_system
       .executor_for_test()
-      .lock()
+      .executor()
       .spawn_named_child(&fatal_parent, Node::new("fc1", &fatal_log).failing_on("boom").props(), "fc1")
       .expect("spawn fc1");
     let fc2 = fatal_system
       .executor_for_test()
-      .lock()
+      .executor()
       .spawn_named_child(&fatal_parent, Node::new("fc2", &fatal_log).props(), "fc2")
       .expect("spawn fc2");
     fatal_system.run_until_idle();
 
     {
-      let executor = fatal_system.executor_for_test().lock();
+      let executor = fatal_system.executor_for_test().executor();
       let mailbox = executor.mailbox_of(&fatal_parent).expect("fatal parent mailbox exists");
       assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap(), "setup did not mark parent fatal");
       assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), None);
@@ -4667,7 +4667,7 @@ mod stage4a {
     assert!(fatal_system.run_one());
     let trace = SYSTEM_SENDS.take().unwrap();
     {
-      let executor = fatal_system.executor_for_test().lock();
+      let executor = fatal_system.executor_for_test().executor();
       let parent_mailbox = executor.mailbox_of(&fatal_parent).expect("fatal parent mailbox exists");
       assert!(parent_mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
       assert_eq!(parent_mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), None);
@@ -5495,7 +5495,7 @@ mod stage4a {
     let mailbox_for_actor = Arc::clone(&mailbox_slot);
     let observed = Arc::clone(&log);
     let (x, sibling) = {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let x = executor
         .spawn_named_child(
           &parent,
@@ -5526,7 +5526,7 @@ mod stage4a {
     log.lock().unwrap().clear();
 
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let mailbox = executor.mailbox_of(&x).unwrap();
       let parent_mailbox = executor.mailbox_of(&parent).unwrap();
       let [g] = executor.children_of(&x).try_into().expect("x has only the child it will wait for");
@@ -7150,7 +7150,7 @@ mod actor_creation_configuration {
       } else {
         system.function_ref("parent", |_, _| {})
       };
-      let snapshot = |executor: &mut Executor| {
+      let snapshot = |executor: &Executor| {
         let user = executor.user_guardian.path();
         (
           executor.tree.children_of(&user).len(),
@@ -7840,7 +7840,7 @@ mod issue_444_stop_closed_child {
     let collectors = DeadLetterCollectors::subscribe(&mut system);
 
     {
-      let executor = system.executor_for_test().lock();
+      let executor = system.executor_for_test().executor();
       let q_mailbox = executor.mailbox_of(&q).expect("q is active");
 
       executor.stop(&k);
@@ -8556,7 +8556,7 @@ mod stage4c2_tests {
 
   #[test]
   fn api_refusal_panic_while_another_frame_runs_does_not_mark_system_fatal() {
-    let executor_mutex = spin::Mutex::new(stage4c2_executor());
+    let executor_mutex = GatedExecutor::new(stage4c2_executor());
     let (shared, actor) = Executor::lend(&executor_mutex, |exec| {
       let (gate, entered_rx, release_tx) = ReceiveGate::pair();
       let actor = exec

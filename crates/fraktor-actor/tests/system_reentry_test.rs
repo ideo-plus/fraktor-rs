@@ -27,11 +27,13 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::Logging::{Debug, LogEvent};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, ActorCreationError, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFuture, WeakActorSystem};
+use fraktor_actor::kernel::event::{EventClass, EventStream};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 
@@ -134,11 +136,7 @@ fn spawn_and_stop_from_receive_take_effect_before_the_receive_returns() {
     let second = system.try_spawn_child(&parent, Props::empty(), Some("kid"), strategy);
     record(
       &outer_log,
-      format!(
-        "spawn {} then {}",
-        first.is_ok(),
-        matches!(second, Err(ActorCreationError::InvalidName(_)))
-      ),
+      format!("spawn {} then {}", first.is_ok(), matches!(second, Err(ActorCreationError::InvalidName(_)))),
     );
     system.watch(&parent, &sibling);
     sibling.tell("before stop", parent.clone());
@@ -377,4 +375,48 @@ fn a_termination_callback_may_stop_another_function_reference() {
   });
   let observed = finished.recv_timeout(HANG_LIMIT).expect("a callback that stops another reference must return");
   assert_eq!(observed, ["first ended", "second ended"]);
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Notice;
+
+#[test]
+fn the_unsubscriber_debug_events_of_a_stop_from_receive_are_published_once_before_the_receive_returns() {
+  let mut system = ActorSystem::new("ReentryUnsubscriber", Arc::new(ChannelBoundary::new()));
+  let log: Log = Log::default();
+  let stream = EventStream::new(system.downgrade(), true);
+  stream.start_unsubscriber();
+  let debug_log = log.clone();
+  let listener = system.function_ref("debugs", move |_: &ActorRef, message: Message| {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      record(&debug_log, debug.message().to_string());
+    }
+  });
+  assert!(stream.subscribe(Some(listener), EventClass::of::<Debug>()).unwrap());
+  let subscriber = system.actor_of(recorder("subscriber", &log));
+  assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Notice>()).unwrap());
+  system.run_until_idle();
+  let path = subscriber.path().to_string();
+  log.lock().unwrap().clear();
+  let outer_log = log.clone();
+  let outer = system.actor_of(on_receive(move |context: &mut ActorContext<'_>| {
+    let system = context.system();
+    system.stop(&subscriber);
+    system.run_until_idle();
+    record(&outer_log, "outer resumed");
+  }));
+  system.run_until_idle();
+  outer.tell("go", system.dead_letters());
+  system.run_until_idle();
+  let observed: Vec<String> =
+    entries(&log).into_iter().filter(|entry| entry.contains(&path) || entry == "outer resumed").collect();
+  assert_eq!(
+    observed,
+    [
+      format!("unsubscribe {path} from EventStream, because it was terminated"),
+      format!("unsubscribing {path} from all channels"),
+      format!("unwatching {path}, since has no subscriptions"),
+      "outer resumed".to_string(),
+    ]
+  );
 }

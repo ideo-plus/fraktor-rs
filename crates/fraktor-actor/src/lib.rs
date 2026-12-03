@@ -11,26 +11,28 @@ pub mod kernel;
 
 /// The hooks a `no_std` build leaves unused.
 ///
-/// The adaptor's record of the executors lent on a thread is a thread local
-/// from the standard library, so a build without it has none. The kernel
-/// reaches these hooks unconditionally; here they keep the same shape and do
-/// nothing, which makes `Executor::lend_or_reuse` take `Executor::lend`'s
-/// lock every time.
+/// The adaptor's record of the execution permits a thread holds is a
+/// thread local from the standard library, so a build without it has none.
+/// The kernel reaches these hooks unconditionally; here they keep the same
+/// shape and record nothing, which makes `Executor::lend` take the permit
+/// every time, so a call back into the system from `receive` is still
+/// refused (#689).
 #[cfg(not(feature = "std"))]
 mod adaptor {
-  use crate::kernel::executor::Executor;
+  use crate::kernel::executor::GatedExecutor;
 
-  /// Records one lend, which a `no_std` build never keeps.
-  pub(crate) struct LentRegistration;
+  /// Records one permit, which a `no_std` build never keeps.
+  pub(crate) struct HeldPermit;
 
-  impl LentRegistration {
-    pub(crate) fn register(_mutex: &spin::Mutex<Executor>, _executor: &mut Executor) -> Self {
+  impl HeldPermit {
+    pub(crate) fn register(_gate: &GatedExecutor) -> Self {
       Self
     }
   }
 
-  /// Returns the executor lent under `mutex`, which a `no_std` build never records.
-  pub(crate) fn active_lent_executor(_mutex: &spin::Mutex<Executor>) -> Option<*mut Executor> {
-    None
+  /// Returns whether this thread holds the permit of `gate`, which a
+  /// `no_std` build never records.
+  pub(crate) fn holds_permit(_gate: &GatedExecutor) -> bool {
+    false
   }
 }

@@ -109,7 +109,9 @@ fn counts_of(system: &mut ActorSystem, targets: &[&ActorRef]) -> Vec<Option<usiz
 /// through the entry `ActorContext::actor_of` uses. The parent must have
 /// handled its `Create`, which registers that strategy.
 fn spawn_inheriting(system: &mut ActorSystem, parent: &ActorRef, props: Props, name: &str) -> ActorRef {
-  crate::kernel::sync::lock(&system.executor)
+  system
+    .executor
+    .executor()
     .spawn_named_child(parent, props, name)
     .expect("the parent takes a child that inherits its strategy")
 }
