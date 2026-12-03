@@ -279,6 +279,18 @@ fn replay(setup: &Setup) -> Outcome {
     let closed_after = setup.closed_after;
     move |_: &ActorRef, message: Message| {
       let event = AnyDeadLetter::from_message(&message).expect("subscribed to both dead letter classes");
+      // The model holds the owner's mailbox only. A Resume the owner passes
+      // on to its child after the child has closed is the child's dead
+      // letter, so only what the owner's mailbox routes is recorded: a dead
+      // letter addressed to it, or a suppressed one it sent.
+      let ours = if matches!(event, AnyDeadLetter::Suppressed(_)) {
+        event.sender() == &target
+      } else {
+        event.recipient() == &target
+      };
+      if !ours {
+        return;
+      }
       let count = {
         let mut observed = observed.lock().unwrap();
         observed.push(model_id(&event));
