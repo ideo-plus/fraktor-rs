@@ -5579,10 +5579,10 @@ nodes:
     module: actor-tests
     class: SupervisorHierarchySpec
     test_cases_approx: 0
-  status: unported
+  status: red
   triage:
     kind: pending
-    reason: null
+    reason: ケース1・2・3・5を #712 で移植。ケース4は #713（#256 の後）、ケース6は #717 で移植する
   needs:
     testkit: ['extends-pekko-spec', 'pekko-spec', 'test-actor', 'implicit-sender', 'default-timeout', 'expect-msg', 'expect-no-message', 'event-filter', 'test-latch', 'await-cond']
     premise_flags: ['thread-sleep', 'random', 'nano-time']
@@ -5590,13 +5590,13 @@ nodes:
     modules: []
     coverage: approx
   cases:
-    total: null
-    ported: null
-    passing: null
+    total: 6
+    ported: 4
+    passing: 4
     excluded: []
   rust:
-    crate: null
-    test_file: null
+    crate: fraktor-actor
+    test_file: crates/fraktor-actor/tests/supervisor_hierarchy_spec.rs
   goal: null
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/SupervisorMiscSpec.scala
   name: actor-tests:SupervisorMiscSpec
