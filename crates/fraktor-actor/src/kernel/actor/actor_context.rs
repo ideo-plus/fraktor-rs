@@ -716,13 +716,12 @@ impl<'a> ActorContext<'a> {
 
   /// Asks `target` to stop.
   ///
-  /// Mirrors `ActorContext.stop(ref)`. Pekko's stop is asynchronous: the
-  /// target keeps running until the message that asked for the stop returns,
-  /// so a child stopped here is still alive for the rest of the current
-  /// delivery and a new child of the same name is refused until the stop has
-  /// finished. The port puts a `Terminate` on the target's system queue, and
-  /// the target's own run handles it. Only a target that is a child of this
-  /// actor is marked in this actor's table as a child that is to die.
+  /// Mirrors `ActorContext.stop(ref)`. An actor with a mailbox processes
+  /// `Terminate` in its own run, after its current message. A child stopped
+  /// here is still alive for the rest of the current delivery and its name
+  /// stays reserved until it stops. This actor marks its own children in its
+  /// table when asking them to stop. A temporary ask or scatter-gather reply
+  /// address handles `Terminate` immediately.
   pub fn stop(&mut self, target: &ActorRef) {
     self.shared.stop_from_context(self.self_ref, target);
   }
@@ -762,6 +761,12 @@ impl<'a> ActorContext<'a> {
   /// needed because `unwatch` and `stop` borrow the context mutably.
   pub(crate) fn children_snapshot(&self) -> Vec<ActorRef> {
     self.shared.children_of(self.self_ref)
+  }
+
+  /// Ensures this actor has a parent table entry before its constructor runs.
+  pub(crate) fn ensure_parent_entry(&self) {
+    let self_ref = self.self_ref();
+    self.shared.ensure_parent_entry(self_ref);
   }
 
   /// Records the strategy this actor applies to its children.

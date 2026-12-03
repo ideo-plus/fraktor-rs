@@ -418,7 +418,8 @@ impl ActorCell {
   /// `Actor::supervisor_strategy` and registered with the executor before
   /// `pre_start`, so a child that `pre_start` starts is placed under it.
   pub(crate) fn create(&mut self, context: &mut ActorContext<'_>) {
-    let mut behavior = self.props.create_actor();
+    context.ensure_parent_entry();
+    let mut behavior = self.props.create_actor(context);
     context.register_parent_strategy(behavior.supervisor_strategy());
     behavior.pre_start(context);
     self.behavior = Some(behavior);
@@ -492,7 +493,8 @@ impl ActorCell {
   /// is built from the fields the recipe sets, as Pekko evaluates
   /// `supervisorStrategy` when it constructs the instance.
   pub(crate) fn restart(&mut self, context: &mut ActorContext<'_>) {
-    let mut behavior = self.props.create_actor();
+    context.ensure_parent_entry();
+    let mut behavior = self.props.create_actor(context);
     behavior.initialize_before_install(context, BeforeInstallToken::new());
     context.register_parent_strategy(behavior.supervisor_strategy());
     self.behavior = Some(behavior);

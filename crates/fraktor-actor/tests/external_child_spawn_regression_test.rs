@@ -202,6 +202,38 @@ fn parent_terminate_before_supervise_aborts_unstarted_child_without_deadlock() {
 }
 
 #[test]
+fn stopping_a_deferred_child_also_stops_its_constructor_child() {
+  let mut system = new_system("issue-483-487-stop-before-supervise");
+  let parent = system.actor_of(Props::empty());
+  system.run_until_idle();
+
+  let log = Log::default();
+  let constructor_log = log.clone();
+  let props = Props::with_context(move |context| {
+    context.actor_of(RecordingActor::props("grandchild", &constructor_log), "grandchild").unwrap();
+    constructor_log.push("child:constructor");
+    RecordingActor { name: "child", log: constructor_log.clone(), fail_on_boom: false }
+  });
+  let weak = system.downgrade();
+  let strategy = SupervisorStrategy::default_strategy();
+  let child = weak.try_spawn_child(&parent, props, Some("child"), strategy.clone()).unwrap();
+  child.tell("buffered", system.dead_letters());
+  system.stop(&child);
+  assert!(log.entries().is_empty());
+
+  system.run_until_idle();
+
+  let grandchild = system.resolve_actor_ref(&child.path().with_child("grandchild"));
+  assert!(system.is_actor_terminated(&grandchild));
+  assert!(system.is_actor_terminated(&child));
+  assert_eq!(
+    log.entries(),
+    ["child:constructor", "child:pre_start", "grandchild:pre_start", "grandchild:post_stop", "child:post_stop"]
+  );
+  assert!(weak.try_spawn_child(&parent, Props::empty(), Some("child"), strategy).is_ok());
+}
+
+#[test]
 fn parent_recreate_before_supervise_converges_without_deadlock() {
   let mut system = new_system("issue-483-recreate-before-supervise");
   let log = Log::default();

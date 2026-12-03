@@ -1198,6 +1198,9 @@ nodes:
     - test: returns_is_terminated_status_correctly
       kind: deferred
       reason: "原典253–264行（#729、#201 の子 A）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-201-actor-system-spec.md`。"
+    - test: reliably_creates_waves_of_actors
+      kind: deferred
+      reason: "原典291–296行（#729、#753）。`docs/decisions/ledger-schema-draft.md` の部分引き継ぎ規則により、suite 完成までは別ファイルの Using だけを計上する。設計は `docs/design/issue-753-top-level-actor-waves.md`。"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/actor/ActorSystemTest.java
   name: actor-tests:ActorSystemTest
@@ -34645,6 +34648,10 @@ nodes:
   rust:
     crate: fraktor-testkit
     test_file: crates/fraktor-testkit/tests/test_actor_ref_spec.rs
+    tests_not_counted:
+    - test: supports_nested_actor_creation_with_test_actor_ref_in_the_constructor
+      kind: auxiliary
+      reason: "#487 で追加した、Props::with_context のコンストラクタが TestActorRef::in_context で自身の子を pre_start より前に作れることを確認する補助試験。原典ケース1の nested はガーディアン配下なので、原典20件のどれにも対応しない。"
   goal: null
 - id: testkit/src/test/scala/org/apache/pekko/testkit/TestActorsSpec.scala
   name: testkit:TestActorsSpec

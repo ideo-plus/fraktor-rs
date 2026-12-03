@@ -253,10 +253,11 @@ struct ParentEntry {
   strategy: SupervisorStrategy,
   /// Every child, named or not, from its creation until the parent has
   /// handled its `ChildTerminated` (Pekko's `ChildrenContainer`).
-  children: Vec<ChildRecord>,
-  /// The children asked to stop that have not ended yet (Pekko's
-  /// `shallDie`).
-  dying: Vec<ActorRef>,
+  children: ChildTable,
+  /// The children asked to stop that have not ended yet, by the key of
+  /// their handle (Pekko's `shallDie`, which adds to the `toDie` set of
+  /// `TerminatingChildrenContainer`).
+  dying: BTreeSet<ActorKey>,
   /// What the parent waits for its dying children for (Pekko's
   /// `TerminatingChildrenContainer`).
   waiting: Option<WaitReason>,
@@ -278,25 +279,105 @@ struct ChildRecord {
   spawn_strategy: Option<SupervisorStrategy>,
 }
 
+/// The children of one parent, in the order they were created, found by
+/// their handle and by their name without walking the table.
+///
+/// Pekko's `ChildrenContainer` keeps the children in an immutable `TreeMap`
+/// by name (`dungeon/ChildrenContainer.scala:120-125`), so adding, finding and
+/// removing one child costs a logarithm of their number. The port reads the
+/// children in the order they were created, so it keeps that order by a
+/// number handed out at creation and finds a child through two indexes, by
+/// the key of its handle and by its name.
+///
+/// A handle is in the table at most once: every child is recorded once, at
+/// its creation, under a handle with a new identifier.
+#[derive(Default)]
+struct ChildTable {
+  /// The number the next child is recorded under.
+  next: u64,
+  /// The records, by the number of their creation.
+  records: BTreeMap<u64, ChildRecord>,
+  /// The number of each child's record, by the key of its handle.
+  by_ref: BTreeMap<ActorKey, u64>,
+  /// How many children hold each name.
+  names: BTreeMap<String, usize>,
+}
+
+impl ChildTable {
+  /// Records `record` after every child already in the table.
+  fn push(&mut self, record: ChildRecord) {
+    let number = self.next;
+    self.next += 1;
+    debug_assert!(!self.by_ref.contains_key(&record.child.key()), "a child is recorded once");
+    self.by_ref.insert(record.child.key(), number);
+    *self.names.entry(record.name.clone()).or_insert(0) += 1;
+    self.records.insert(number, record);
+  }
+
+  /// Returns whether the table holds `child`.
+  fn contains(&self, child: &ActorRef) -> bool {
+    self.by_ref.contains_key(&child.key())
+  }
+
+  /// Returns whether a child in the table holds `name`.
+  fn has_name(&self, name: &str) -> bool {
+    self.names.contains_key(name)
+  }
+
+  /// Returns whether the table holds no child.
+  fn is_empty(&self) -> bool {
+    self.records.is_empty()
+  }
+
+  /// Returns the record of `child`, when the table holds it.
+  fn get(&self, child: &ActorRef) -> Option<&ChildRecord> {
+    self.by_ref.get(&child.key()).and_then(|number| self.records.get(number))
+  }
+
+  /// Returns the record of `child` to change, when the table holds it.
+  fn get_mut(&mut self, child: &ActorRef) -> Option<&mut ChildRecord> {
+    let number = self.by_ref.get(&child.key())?;
+    self.records.get_mut(number)
+  }
+
+  /// Takes the record of `child` out of the table, when the table holds it.
+  fn remove(&mut self, child: &ActorRef) -> Option<ChildRecord> {
+    let number = self.by_ref.remove(&child.key())?;
+    let record = self.records.remove(&number)?;
+    if let Some(count) = self.names.get_mut(&record.name) {
+      *count -= 1;
+      if *count == 0 {
+        self.names.remove(&record.name);
+      }
+    }
+    Some(record)
+  }
+
+  /// Returns the records in the order the children were created.
+  fn iter(&self) -> impl Iterator<Item = &ChildRecord> {
+    self.records.values()
+  }
+}
+
 impl ParentEntry {
   fn new(parent: ActorRef, strategy: SupervisorStrategy) -> Self {
-    Self { parent, strategy, children: Vec::new(), dying: Vec::new(), waiting: None }
+    Self { parent, strategy, children: ChildTable::default(), dying: BTreeSet::new(), waiting: None }
   }
 
   /// Returns whether `child` is in the table, by the identifier and the
   /// generation of its handle (Pekko's `getChildByRef`).
   fn holds(&self, child: &ActorRef) -> bool {
-    self.children.iter().any(|record| &record.child == child)
+    self.children.contains(child)
   }
 
   /// Returns the record of `child`, when the table holds it.
   fn child_record(&self, child: &ActorRef) -> Option<&ChildRecord> {
-    self.children.iter().find(|record| &record.child == child)
+    self.children.get(child)
   }
 
   /// Returns the record of `child` to change, when the table holds it.
   fn child_record_mut(&mut self, child: &ActorRef) -> Option<&mut ChildRecord> {
-    self.children.iter_mut().find(|record| &record.child == child)
+    self.children.get_mut(child)
   }
 
   /// Returns whether the parent stops (Pekko's `isTerminating`).
@@ -316,8 +397,8 @@ impl ParentEntry {
   /// Counts `child` among the children that are to die, when the table holds
   /// it (Pekko's `Children.stop`, which calls `shallDie` for a child only).
   fn mark_dying(&mut self, child: &ActorRef) {
-    if self.holds(child) && !self.dying.contains(child) {
-      self.dying.push(child.clone());
+    if self.holds(child) {
+      self.dying.insert(child.key());
     }
   }
 
@@ -325,7 +406,7 @@ impl ParentEntry {
   /// the caller to drop outside the executor lock.
   fn wait_for_children(&mut self, reason: WaitReason, dying: Vec<ActorRef>) -> Option<WaitReason> {
     if matches!(reason, WaitReason::Termination) || !dying.is_empty() {
-      self.dying = dying;
+      self.dying = dying.iter().map(ActorRef::key).collect();
       self.waiting.replace(reason)
     } else {
       None
@@ -340,9 +421,8 @@ impl ParentEntry {
   /// caller drops the removed child record and its strategy outside the executor
   /// lock, together with any returned wait reason.
   fn remove_child(&mut self, child: &ActorRef) -> Option<(ChildRecord, Option<WaitReason>)> {
-    let index = self.children.iter().position(|record| &record.child == child)?;
-    let record = self.children.remove(index);
-    self.dying.retain(|held| held != child);
+    let record = self.children.remove(child)?;
+    self.dying.remove(&child.key());
     if !self.dying.is_empty() {
       return Some((record, None));
     }
@@ -3194,7 +3274,7 @@ impl SharedTables {
       self.stop_user_guardian();
       return;
     }
-    if user_stopping && self.top_level_actors().is_empty() {
+    if user_stopping && !self.tree.has_cell_children(&self.user_guardian.path()) {
       self.reserve_termination();
     }
   }
@@ -4154,6 +4234,16 @@ impl SharedTables {
     Ok(self_ref)
   }
 
+  /// Ensures `parent` has a parent table entry before its constructor runs so
+  /// `ActorContext::actor_of` can create children during construction.
+  pub(crate) fn ensure_parent_entry(&self, parent: ActorRef) {
+    self.inner.with(|s| {
+      if s.parent_entry(&parent).is_none() {
+        s.insert_parent_entry(ParentEntry::new(parent, SupervisorStrategy::default_strategy()));
+      }
+    });
+  }
+
   /// Records the strategy `parent` applies to the children it starts.
   pub(crate) fn register_parent_strategy(&self, parent: ActorRef, strategy: SupervisorStrategy) {
     self.require_restart_clock(&strategy);
@@ -4205,7 +4295,7 @@ impl SharedTables {
     origin: SpawnOrigin,
   ) -> Result<ActorRef, ActorCreationError> {
     let (has_entry, parent_terminating, name_taken_in_parent) = self.inner.with(|s| match s.parent_entry(parent) {
-      | Some(entry) => (true, entry.is_terminating(), entry.children.iter().any(|record| record.name == name)),
+      | Some(entry) => (true, entry.is_terminating(), entry.children.has_name(name)),
       | None => (false, false, false),
     });
     if !has_entry && origin != SpawnOrigin::External {
@@ -4259,7 +4349,7 @@ impl SharedTables {
         if entry.is_terminating() {
           Some(Err(IllegalStateException::terminating().into()))
         } else if let Some(name) = name {
-          if entry.children.iter().any(|record| record.name == name) {
+          if entry.children.has_name(name) {
             Some(Err(InvalidActorNameException::name_taken(name).into()))
           } else {
             Some(Ok(()))
@@ -4358,7 +4448,7 @@ impl SharedTables {
         if entry.is_terminating() {
           Some(Err(IllegalStateException::terminating().into()))
         } else if let Some(name) = name {
-          if entry.children.iter().any(|record| record.name == name) {
+          if entry.children.has_name(name) {
             Some(Err(InvalidActorNameException::name_taken(name).into()))
           } else {
             Some(Ok(()))
@@ -4931,18 +5021,17 @@ impl SharedTables {
     }
   }
 
-  /// Asks the actor or function reference `target` to stop.
+  /// Asks the actor, function reference, or temporary reply address to stop.
   ///
   /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
   /// on its system queue, which its own run handles, and no table is marked.
   /// Marking a child that is to die is `stop_from_context`. An actor of this
   /// system that has already stopped gets its `Terminate` routed to the dead
   /// letters as a suppressed letter, as Pekko's closed mailbox hands the
-  /// message to `system.deadLetters`. A target outside this system does
-  /// nothing. A function reference has no mailbox, so the executor ends it
-  /// here: it closes its boundary, which keeps its handler from running
-  /// again, stops its children, and tells its watchers once the last child
-  /// has gone.
+  /// message to `system.deadLetters`. A temporary reply address handles
+  /// `Terminate` on its own route. The executor closes a local function
+  /// reference's boundary, stops its children, and tells its watchers once
+  /// the last child has gone.
   pub(crate) fn stop(&self, target: &ActorRef) {
     #[cfg(feature = "test-support")]
     self.inner.with(|s| {
@@ -4953,6 +5042,10 @@ impl SharedTables {
         }
       }
     });
+    if target.is_temporary_reply() {
+      self.send_system_message(target, SystemMessage::Terminate);
+      return;
+    }
     let is_function_ref = self.inner.with(|s| s.function_refs.contains(target));
     if is_function_ref {
       self.stop_function_ref(target);
@@ -5684,7 +5777,7 @@ impl SharedTables {
     });
     for held in owned {
       let active = self.inner.with(|s| s.function_refs.contains(&held) || s.waiting_function_refs.contains(&held));
-      if active || !self.children_of(&held).is_empty() {
+      if active || self.tree.has_cell_children(&held.path()) {
         return true;
       }
     }
@@ -5737,7 +5830,7 @@ impl SharedTables {
     drop(dropped_ref_parents);
     if let Some(owner) = owner {
       let owner_waiting = self.inner.with(|s| s.waiting_function_refs.contains(&owner));
-      if owner_waiting && self.children_of(&owner).is_empty() && !self.owned_refs_pending(&owner) {
+      if owner_waiting && !self.tree.has_cell_children(&owner.path()) && !self.owned_refs_pending(&owner) {
         self.finish_function_ref(&owner);
       }
     }

@@ -18,6 +18,7 @@
 //! thread-safe child lookups and sender-thread selection resolution.
 
 use alloc::collections::BTreeMap;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -41,10 +42,138 @@ struct TreeChild {
   kind: ChildKind,
 }
 
+/// Where the children of one kind under one parent are, by name and by the
+/// key of their handle. Each index holds the numbers of the entries, so the
+/// first entry in the order of insertion is the smallest number.
+#[derive(Default)]
+struct KindIndex {
+  by_name: BTreeMap<String, BTreeSet<u64>>,
+  by_actor: BTreeMap<(u64, u32), BTreeSet<u64>>,
+}
+
+impl KindIndex {
+  fn insert(&mut self, number: u64, child: &TreeChild) {
+    self.by_name.entry(child.name.clone()).or_default().insert(number);
+    self.by_actor.entry(child.actor.key()).or_default().insert(number);
+  }
+
+  fn remove(&mut self, number: u64, child: &TreeChild) {
+    if let Some(numbers) = self.by_name.get_mut(child.name.as_str()) {
+      numbers.remove(&number);
+      if numbers.is_empty() {
+        self.by_name.remove(child.name.as_str());
+      }
+    }
+    let key = child.actor.key();
+    if let Some(numbers) = self.by_actor.get_mut(&key) {
+      numbers.remove(&number);
+      if numbers.is_empty() {
+        self.by_actor.remove(&key);
+      }
+    }
+  }
+
+  fn first_named(&self, name: &str) -> Option<u64> {
+    self.by_name.get(name).and_then(|numbers| numbers.first().copied())
+  }
+
+  fn first_of(&self, actor: &ActorRef) -> Option<u64> {
+    self.by_actor.get(&actor.key()).and_then(|numbers| numbers.first().copied())
+  }
+
+  fn is_empty(&self) -> bool {
+    self.by_actor.is_empty()
+  }
+}
+
+/// The children under one parent path, in the order they were inserted.
+///
+/// Pekko's `ChildrenContainer` finds and removes a child in a `TreeMap` by
+/// name (`dungeon/ChildrenContainer.scala:120-125`). The tree keeps the
+/// order of insertion that `children_of` reports, under a number handed out
+/// at insertion, and finds an entry through the indexes of its kind, so
+/// adding, finding and removing one child does not walk its siblings.
+#[derive(Default)]
+struct ChildList {
+  next: u64,
+  entries: BTreeMap<u64, TreeChild>,
+  cells: KindIndex,
+  functions: KindIndex,
+}
+
+impl ChildList {
+  fn kind_index_mut(&mut self, kind: ChildKind) -> &mut KindIndex {
+    match kind {
+      | ChildKind::Cell => &mut self.cells,
+      | ChildKind::FunctionRef => &mut self.functions,
+    }
+  }
+
+  fn kind_index(&self, kind: ChildKind) -> &KindIndex {
+    match kind {
+      | ChildKind::Cell => &self.cells,
+      | ChildKind::FunctionRef => &self.functions,
+    }
+  }
+
+  /// Adds `child` after every entry already in the list.
+  fn push(&mut self, child: TreeChild) {
+    let number = self.next;
+    self.next += 1;
+    self.kind_index_mut(child.kind).insert(number, &child);
+    self.entries.insert(number, child);
+  }
+
+  /// Returns the first entry of `kind` named `name`.
+  fn first_named(&self, kind: ChildKind, name: &str) -> Option<&TreeChild> {
+    self.kind_index(kind).first_named(name).and_then(|number| self.entries.get(&number))
+  }
+
+  /// Returns whether an entry of `kind` is named `name`.
+  fn has_named(&self, kind: ChildKind, name: &str) -> bool {
+    self.kind_index(kind).first_named(name).is_some()
+  }
+
+  /// Takes out the first entry of `kind` whose handle is `actor`.
+  fn remove(&mut self, kind: ChildKind, actor: &ActorRef) -> Option<TreeChild> {
+    let number = self.kind_index(kind).first_of(actor)?;
+    let child = self.entries.remove(&number)?;
+    self.kind_index_mut(kind).remove(number, &child);
+    Some(child)
+  }
+
+  /// Returns the cell children in the order they were inserted.
+  fn cells(&self) -> impl Iterator<Item = &TreeChild> {
+    self.entries.values().filter(|entry| entry.kind == ChildKind::Cell)
+  }
+
+  /// Returns whether a cell child is in the list.
+  fn has_cells(&self) -> bool {
+    !self.cells.is_empty()
+  }
+
+  fn is_empty(&self) -> bool {
+    self.entries.is_empty()
+  }
+}
+
 #[derive(Default)]
 struct ActorTreeState {
   by_path: BTreeMap<String, ActorRef>,
-  children: BTreeMap<String, Vec<TreeChild>>,
+  children: BTreeMap<String, ChildList>,
+}
+
+impl ActorTreeState {
+  /// Takes out the first entry of `kind` whose handle is `actor` under
+  /// `parent_key`, and forgets the parent once it has no entry left.
+  fn remove_child(&mut self, parent_key: &str, kind: ChildKind, actor: &ActorRef) -> Option<TreeChild> {
+    let list = self.children.get_mut(parent_key)?;
+    let removed = list.remove(kind, actor);
+    if list.is_empty() {
+      self.children.remove(parent_key);
+    }
+    removed
+  }
 }
 
 /// The live actors and parent-to-child hierarchy of one system.
@@ -105,12 +234,11 @@ impl ActorTree {
     let parent_key = parent_path.to_string();
     let outcome = self.state.with(|state| {
       let list = state.children.entry(parent_key).or_default();
-      if list.iter().any(|entry| entry.kind == ChildKind::Cell && entry.name == name) {
+      if list.has_named(ChildKind::Cell, &name) {
         return Err(actor);
       }
-      let replaced = state.by_path.insert(full_key, actor.clone());
-      list.push(TreeChild { name, actor, kind: ChildKind::Cell });
-      Ok(replaced)
+      list.push(TreeChild { name, actor: actor.clone(), kind: ChildKind::Cell });
+      Ok(state.by_path.insert(full_key, actor))
     });
     match outcome {
       | Ok(replaced) => {
@@ -142,15 +270,7 @@ impl ActorTree {
         | Some(recorded) if recorded == actor => state.by_path.remove(&full_key),
         | _ => None,
       };
-      let mut removed_child = None;
-      if let Some(list) = state.children.get_mut(&parent_key) {
-        if let Some(pos) = list.iter().position(|entry| entry.kind == ChildKind::Cell && &entry.actor == actor) {
-          removed_child = Some(list.remove(pos));
-        }
-        if list.is_empty() {
-          state.children.remove(&parent_key);
-        }
-      }
+      let removed_child = state.remove_child(&parent_key, ChildKind::Cell, actor);
       (removed_path, removed_child)
     });
     drop(removed);
@@ -167,18 +287,7 @@ impl ActorTree {
   /// Removes a function reference from `parent_path`.
   pub(crate) fn remove_function_ref(&self, parent_path: &ActorPath, actor: &ActorRef) {
     let parent_key = parent_path.to_string();
-    let removed = self.state.with(|state| {
-      let mut removed_child = None;
-      if let Some(list) = state.children.get_mut(&parent_key) {
-        if let Some(pos) = list.iter().position(|entry| entry.kind == ChildKind::FunctionRef && &entry.actor == actor) {
-          removed_child = Some(list.remove(pos));
-        }
-        if list.is_empty() {
-          state.children.remove(&parent_key);
-        }
-      }
-      removed_child
-    });
+    let removed = self.state.with(|state| state.remove_child(&parent_key, ChildKind::FunctionRef, actor));
     drop(removed);
   }
 
@@ -197,12 +306,7 @@ impl ActorTree {
       state
         .children
         .get(&grandparent_key)
-        .and_then(|list| {
-          list
-            .iter()
-            .find(|entry| entry.kind == ChildKind::Cell && entry.name == parent_name)
-            .or_else(|| list.iter().find(|entry| entry.kind == ChildKind::FunctionRef && entry.name == parent_name))
-        })
+        .and_then(|list| single_child(list, parent_name))
         .map(|entry| entry.actor.clone())
     })
   }
@@ -214,7 +318,7 @@ impl ActorTree {
       state
         .children
         .get(&parent_key)
-        .and_then(|list| list.iter().find(|entry| entry.kind == ChildKind::Cell && entry.name == name))
+        .and_then(|list| list.first_named(ChildKind::Cell, name))
         .map(|entry| entry.actor.clone())
     })
   }
@@ -224,16 +328,7 @@ impl ActorTree {
   pub(crate) fn get_single_child(&self, parent_path: &ActorPath, name: &str) -> Option<ActorRef> {
     let parent_key = parent_path.to_string();
     self.state.with(|state| {
-      state
-        .children
-        .get(&parent_key)
-        .and_then(|list| {
-          list
-            .iter()
-            .find(|entry| entry.kind == ChildKind::Cell && entry.name == name)
-            .or_else(|| list.iter().find(|entry| entry.kind == ChildKind::FunctionRef && entry.name == name))
-        })
-        .map(|entry| entry.actor.clone())
+      state.children.get(&parent_key).and_then(|list| single_child(list, name)).map(|entry| entry.actor.clone())
     })
   }
 
@@ -245,22 +340,22 @@ impl ActorTree {
       state
         .children
         .get(&parent_key)
-        .map(|list| {
-          list.iter().filter(|entry| entry.kind == ChildKind::Cell).map(|entry| entry.actor.clone()).collect()
-        })
+        .map(|list| list.cells().map(|entry| entry.actor.clone()).collect())
         .unwrap_or_default()
     })
+  }
+
+  /// Returns whether `parent_path` holds a cell child, without taking a
+  /// snapshot of them.
+  pub(crate) fn has_cell_children(&self, parent_path: &ActorPath) -> bool {
+    let parent_key = parent_path.to_string();
+    self.state.with(|state| state.children.get(&parent_key).is_some_and(ChildList::has_cells))
   }
 
   /// Returns whether `parent_path` currently holds a cell child named `name`.
   pub(crate) fn has_child_name(&self, parent_path: &ActorPath, name: &str) -> bool {
     let parent_key = parent_path.to_string();
-    self.state.with(|state| {
-      state
-        .children
-        .get(&parent_key)
-        .is_some_and(|list| list.iter().any(|entry| entry.kind == ChildKind::Cell && entry.name == name))
-    })
+    self.state.with(|state| state.children.get(&parent_key).is_some_and(|list| list.has_named(ChildKind::Cell, name)))
   }
 
   /// Forgets every actor and child record, for a system that terminates.
@@ -268,4 +363,10 @@ impl ActorTree {
     let cleared = self.state.with(core::mem::take);
     drop(cleared);
   }
+}
+
+/// Returns the child of `list` named `name`: the first cell child, or else
+/// the first function reference.
+fn single_child<'a>(list: &'a ChildList, name: &str) -> Option<&'a TreeChild> {
+  list.first_named(ChildKind::Cell, name).or_else(|| list.first_named(ChildKind::FunctionRef, name))
 }

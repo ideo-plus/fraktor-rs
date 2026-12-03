@@ -16,7 +16,7 @@
 
 //! The dispatcher that runs mailboxes when a caller drives it by hand.
 
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -52,7 +52,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
   /// empty.
   pub(crate) fn new(key: usize, signal: Option<Arc<dyn WakeSignal>>, locks: &dyn LockFactory) -> Self {
     Self {
-      tasks: LockCell::new(locks.new_lock(), Some(ManualQueue { tasks: VecDeque::new(), user_busy: false })),
+      tasks: LockCell::new(locks.new_lock(), Some(ManualQueue::new())),
       user_guardian: None,
       signal,
       key,
@@ -113,11 +113,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
       | Some(_) if matches!(&task, ManualTask::Run(run) if run.mailbox_is_closed()) => Err(task),
       | Some(queue) => {
         let was_ready = queue.runnable_index(self.user_guardian).is_some();
-        if first {
-          queue.tasks.push_front(task);
-        } else {
-          queue.tasks.push_back(task);
-        }
+        queue.push(task, first);
         Ok(!was_ready && queue.runnable_index(self.user_guardian).is_some())
       },
       | None => Err(task),
@@ -145,7 +141,7 @@ impl<C: MailboxCell> ManualExecutor<C> {
     let (task, is_user_turn) = self.tasks.with(|tasks| {
       let queue = tasks.as_mut()?;
       let index = queue.runnable_index(self.user_guardian)?;
-      let task = queue.tasks.remove(index)?;
+      let task = queue.remove(index)?;
       let is_user_turn = task.is_user_turn(self.user_guardian);
       queue.user_busy |= is_user_turn;
       Some((task, is_user_turn))
@@ -203,12 +199,20 @@ impl<C: MailboxCell> ManualExecutor<C> {
 
   /// Takes the runs of `mailbox` that wait, for a mailbox that has closed.
   /// The caller drops them outside the lock.
+  ///
+  /// The list is searched only when it holds a run of `mailbox`. An actor
+  /// usually stops inside its own run, whose reservation is out of the list
+  /// while it runs, so most stops find nothing to take and leave the list as
+  /// it is without walking it.
   pub(crate) fn take_runs_of(&self, mailbox: &Mailbox<C>) -> Vec<ManualTask<C>> {
     self.tasks.with(|tasks| {
       let mut taken = Vec::new();
       let Some(queue) = tasks else {
         return taken;
       };
+      if queue.queued_runs.remove(&mailbox_address(mailbox)).is_none() {
+        return taken;
+      }
       let tasks = &mut queue.tasks;
       let mut kept = VecDeque::with_capacity(tasks.len());
       for task in tasks.drain(..) {
@@ -229,14 +233,61 @@ impl<C: MailboxCell> ManualExecutor<C> {
   }
 }
 
+/// Returns the address of `mailbox`, which tells it apart from every other
+/// mailbox while a run in the list holds it alive.
+fn mailbox_address<C>(mailbox: &Mailbox<C>) -> usize {
+  core::ptr::from_ref(mailbox) as usize
+}
+
 struct ManualQueue<C> {
   tasks: VecDeque<ManualTask<C>>,
   user_busy: bool,
+  /// How many runs of each mailbox the list holds, by the mailbox's
+  /// address, so that a closing mailbox without a waiting run is told so
+  /// without walking the list.
+  queued_runs: BTreeMap<usize, usize>,
 }
 
-impl<C> ManualQueue<C> {
+impl<C: MailboxCell> ManualQueue<C> {
+  fn new() -> Self {
+    Self { tasks: VecDeque::new(), user_busy: false, queued_runs: BTreeMap::new() }
+  }
+
+  /// Puts `task` at the front of the list when `first` holds, at the back
+  /// otherwise.
+  fn push(&mut self, task: ManualTask<C>, first: bool) {
+    self.count_in(&task);
+    if first {
+      self.tasks.push_front(task);
+    } else {
+      self.tasks.push_back(task);
+    }
+  }
+
+  /// Takes the task at `index` out of the list.
+  fn remove(&mut self, index: usize) -> Option<ManualTask<C>> {
+    let task = self.tasks.remove(index)?;
+    if let ManualTask::Run(run) = &task {
+      let address = run.mailbox_address();
+      if let Some(count) = self.queued_runs.get_mut(&address) {
+        *count -= 1;
+        if *count == 0 {
+          self.queued_runs.remove(&address);
+        }
+      }
+    }
+    Some(task)
+  }
+
+  fn count_in(&mut self, task: &ManualTask<C>) {
+    if let ManualTask::Run(run) = task {
+      *self.queued_runs.entry(run.mailbox_address()).or_insert(0) += 1;
+    }
+  }
+
   fn insert_user_task(&mut self, task: ManualTask<C>, guardian: Option<(u64, u32)>) {
     let index = self.tasks.iter().rposition(|waiting| waiting.is_user_turn(guardian)).map_or(0, |i| i + 1);
+    self.count_in(&task);
     self.tasks.insert(index, task);
   }
 
