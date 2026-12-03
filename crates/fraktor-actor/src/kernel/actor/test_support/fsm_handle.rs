@@ -312,10 +312,14 @@ impl<S, D> FsmHandle<S, D> {
   /// reason, ends its timers, and asks its actor to stop, and the call
   /// returns `Ok(None)` rather than failing on the stop it caused.
   ///
-  /// `drive_until` drives the machine, outside any borrow of the
-  /// executor, until the predicate it is handed reads true; the
-  /// predicate reports this call's own acknowledgement from the
-  /// machine. The call re-checks the acknowledgement itself after
+  /// While the machine waits for its parent's decision on a failure,
+  /// the move is made on the retained instance at once, as Pekko's
+  /// `TestFSMRef.setState` applies the state on `underlyingActor`:
+  /// nothing is sent, `drive_until` is not called, and the parent does
+  /// not run. Otherwise `drive_until` drives the machine, outside any
+  /// borrow of the executor, until the predicate it is handed reads
+  /// true; the predicate reports this call's own acknowledgement from
+  /// the machine. The call re-checks the acknowledgement itself after
   /// `drive_until` returns, so a driver that returns early makes no
   /// move.
   ///
@@ -339,21 +343,25 @@ impl<S, D> FsmHandle<S, D> {
     D: Send + 'static,
   {
     let actor_ref = self.actor_ref().ok_or_else(|| String::from("underlying actor is terminated"))?;
+    let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
+    let request = Message::new(SyncSetState {
+      state,
+      data: data.map(|data| Arc::new(Mutex::new(Some(data)))),
+      timeout,
+      stop_reason,
+      reply: reply.clone(),
+    });
+    let request = match system.run_sync_set_state_on_held(&actor_ref, request, reply.clone()) {
+      | Ok(result) => return result,
+      | Err(request) => request,
+    };
     let ack = Arc::new(AtomicBool::new(false));
     let probe = FsmSyncProbe::new(ack.clone());
     actor_ref.tell(probe, actor_ref.clone());
     let acknowledged = ack.clone();
     let predicate = move || acknowledged.load(portable_atomic::Ordering::Acquire);
     drive_until(&predicate);
-    let reply = Arc::new(Mutex::new(SyncSetStateReply::Unprocessed));
-    let request = SyncSetState {
-      state,
-      data: data.map(|data| Arc::new(Mutex::new(Some(data)))),
-      timeout,
-      stop_reason,
-      reply: reply.clone(),
-    };
-    system.run_sync_set_state(&actor_ref, &ack, Message::new(request), reply)
+    system.run_sync_set_state(&actor_ref, &ack, request, reply)
   }
 
   /// Records that the machine processed the control message of

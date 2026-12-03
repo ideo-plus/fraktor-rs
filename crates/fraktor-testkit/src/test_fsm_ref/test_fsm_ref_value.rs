@@ -358,6 +358,13 @@ where
   /// with `already borrowed`. The timer starters and `cancel_timer`
   /// run on the calling thread in the same way.
   ///
+  /// While the machine waits for its parent's decision on a failure,
+  /// the move is made on the failed instance at once, as Pekko's
+  /// `setState` applies it on `underlyingActor`: nothing sent before is
+  /// processed first and the parent's decision stays pending. The timer
+  /// starters and `cancel_timer` still process what was sent before,
+  /// which runs the parent's decision first.
+  ///
   /// Mirrors `TestFSMRef.setState`.
   ///
   /// # Panics

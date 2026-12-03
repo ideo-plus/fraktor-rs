@@ -4232,7 +4232,45 @@ impl SharedTables {
       panic!("underlying actor is terminated");
     }
     let mailbox = self.mailbox_of(target);
-    let mut cell = self.take_cell(target).expect("the actor that receives directly is in its mailbox");
+    let cell = self.take_cell(target).expect("the actor that receives directly is in its mailbox");
+    self.receive_taken(target, mailbox, cell, message, sender)
+  }
+
+  /// Takes `target`'s cell out of its mailbox when the actor waits for
+  /// its parent's decision on a failure: the cell carries a perpetrator
+  /// and has an instance. A cell that does not wait is never taken, so
+  /// a run of an actor in its normal state finds its cell in place. The
+  /// gate is read again on the taken cell, as a run on another thread
+  /// may have handled the decision between the two locks. Returns
+  /// `None`, leaving the cell in place, when no decision is held or a
+  /// run has the cell out.
+  #[cfg(feature = "test-support")]
+  fn take_held_cell(&self, target: &ActorRef) -> Option<(Arc<Mailbox<ActorCell>>, Box<ActorCell>)> {
+    let awaits_decision = |cell: &ActorCell| cell.perpetrator().is_some() && cell.is_created();
+    let mailbox = self.mailbox_of(target)?;
+    if mailbox.with_cell(awaits_decision) != Some(true) {
+      return None;
+    }
+    let cell = mailbox.try_take_cell()?;
+    if awaits_decision(&cell) {
+      return Some((mailbox, cell));
+    }
+    drop(mailbox.release_cell(cell));
+    None
+  }
+
+  /// Runs the behaviour of the taken `cell` once with `message` and puts
+  /// the cell back. A failure is returned instead of reaching the
+  /// supervisor.
+  #[cfg(feature = "test-support")]
+  fn receive_taken(
+    &self,
+    target: &ActorRef,
+    mailbox: Option<Arc<Mailbox<ActorCell>>>,
+    mut cell: Box<ActorCell>,
+    message: Message,
+    sender: ActorRef,
+  ) -> RunOutcome {
     let fatal = FatalOnUnwind::new(self);
     if !cell.is_created() {
       if let Some(mailbox) = &mailbox {
@@ -4297,6 +4335,48 @@ impl SharedTables {
     let sender = self.dead_letters();
     let sync_frame = self.enter_sync_frame(target.key());
     let outcome = self.receive_directly(target, message, sender);
+    self.settle_sync_set_state(target, sync_frame, outcome, &reply)
+  }
+
+  /// Runs one synchronous `set_state` request on `target`'s retained
+  /// instance while the machine waits for its parent's decision on a
+  /// failure, and settles its result in this borrow, as Pekko's
+  /// `TestFSMRef.setState` applies the state on `underlyingActor`
+  /// without a turn of the parent. No probe is needed: the suspended
+  /// mailbox runs nothing before the request. A failure of the request
+  /// is returned to the caller and does not reach the supervisor, whose
+  /// pending decision on the first failure stands. Hands `message` back,
+  /// running nothing, when no decision is held or a run has the cell
+  /// out; the caller then goes through the probe.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn receive_sync_set_state_on_held(
+    &self,
+    target: &ActorRef,
+    message: Message,
+    reply: Arc<spin::Mutex<SyncSetStateReply>>,
+  ) -> Result<Result<Option<Duration>, String>, Message> {
+    if self.is_actor_terminated(target) || self.is_terminating(target) || self.is_waiting(target) {
+      return Err(message);
+    }
+    let Some((mailbox, cell)) = self.take_held_cell(target) else {
+      return Err(message);
+    };
+    let sender = self.dead_letters();
+    let sync_frame = self.enter_sync_frame(target.key());
+    let outcome = self.receive_taken(target, Some(mailbox), cell, message, sender);
+    Ok(self.settle_sync_set_state(target, sync_frame, outcome, &reply))
+  }
+
+  /// Settles a synchronous `set_state` request from its run's outcome,
+  /// its frame and its own reply slot.
+  #[cfg(feature = "test-support")]
+  fn settle_sync_set_state(
+    &self,
+    target: &ActorRef,
+    sync_frame: SyncFrameGuard<'_>,
+    outcome: RunOutcome,
+    reply: &spin::Mutex<SyncSetStateReply>,
+  ) -> Result<Option<Duration>, String> {
     let frame_stopped = sync_frame.finish();
     if let RunOutcome::Failed { message, .. } = outcome {
       return Err(message);
