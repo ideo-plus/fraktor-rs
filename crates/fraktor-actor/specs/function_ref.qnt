@@ -469,12 +469,8 @@ module function_ref {
       if (registered.contains(r) and parentOfRef(parentOf, r) == a) acc.append(r) else acc),
     stopper' = a,
     // A failure that has left belonged to an earlier outermost call; one
-    // that has not left yet is still kept by the current one.
-    // Quint 0.32 read the former `failed' = failed and not(escaped)` as these
-    // two conjuncts; 0.35 rejects that form, so they are written apart (#781).
-    // Whether the intent was `failed' = (failed and not(escaped))` is #819.
-    not(escaped),
-    failed' = failed,
+    // that has not left yet is still kept by the current one (#819).
+    failed' = (failed and not(escaped)),
     escaped' = false,
     keepRefVars,
   }

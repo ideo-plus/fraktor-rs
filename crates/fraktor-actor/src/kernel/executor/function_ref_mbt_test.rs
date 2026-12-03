@@ -30,7 +30,10 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
-use quint_connect::{Driver, Result, State, Step};
+use quint_connect::{
+  runner::{run_test, Config, RunConfig},
+  Driver, Result, State, Step,
+};
 use serde::{Deserialize, Deserializer};
 
 use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
@@ -740,8 +743,8 @@ fn function_ref_stepped_stop_mbt() {
 
 // Negative controls (#739): each mutant puts one of the defects the spec
 // names in place of the action it breaks, and the real function references
-// reject its traces. The defects of the stepped stop (`stoppingStep`) are not
-// among them: their traces take a step of their own.
+// reject its traces. The defects of the stepped stop take `stoppingStep`;
+// they are in `function_ref_stepped_stop_rejects_each_mutant`.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn function_ref_rejects_each_mutant() {
@@ -778,4 +781,51 @@ fn function_ref_rejects_each_mutant() {
     ],
     FunctionRefDriver::default,
   );
+}
+
+// Negative controls of the stepped stop (#637, #819): each mutant replays
+// `stoppingStep` with the seed and bounds of `function_ref_stepped_stop_mbt`,
+// and the real function references reject its traces.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn function_ref_stepped_stop_rejects_each_mutant() {
+  let source = std::fs::read_to_string("specs/function_ref.qnt").expect("read the spec");
+  for (variant, from, to) in [
+    // A stop that begins after a failure has left still keeps it (#819).
+    ("keeps-the-escaped-failure", "failed' = (failed and not(escaped)),", "failed' = failed,"),
+    // The stop ends a reference of its snapshot again after a callback stopped it (#637).
+    (
+      "no-claim",
+      "action stopNextRef: bool = all {",
+      "action stopNextRef: bool = stopNextRefBugNoClaim\n  action stopNextRefFixed: bool = all {",
+    ),
+    // The failure leaves while the stop still runs (#637).
+    (
+      "escapes-before-the-stop-ends",
+      "action escape: bool = all {",
+      "action escape: bool = escapeBugBeforeTheStopEnds\n  action escapeFixed: bool = all {",
+    ),
+  ] {
+    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in the spec");
+    let dir = std::env::temp_dir().join(format!("fraktor-function-ref-stepped-{}-{variant}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create the mutant directory");
+    let mutant = dir.join("function_ref.qnt");
+    std::fs::write(&mutant, source.replacen(from, to, 1)).expect("write the mutant");
+    let config = Config {
+      test_name: format!("function_ref_stepped_stop_mbt {variant}"),
+      gen_config: RunConfig {
+        spec: mutant.to_str().expect("a UTF-8 temporary path").to_string(),
+        main: None,
+        init: None,
+        step: Some("stoppingStep".to_string()),
+        max_samples: Some(200),
+        max_steps: Some(30),
+        seed: "0x637".to_string(),
+      },
+    };
+    let result = run_test(FunctionRefDriver::default(), config);
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = result.expect_err("the real function references reject the mutant's traces");
+    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
+  }
 }
