@@ -2933,6 +2933,8 @@ mod stage4a {
 
   // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
   mod child_order_mbt_test;
+  // Replays specs/post_restart_supervision.qnt on a parent and its child (#739).
+  mod post_restart_supervision_mbt_test;
 
   type Log = Arc<Mutex<Vec<String>>>;
   type Hook = Arc<dyn Fn(&mut ActorContext<'_>) + Send + Sync>;

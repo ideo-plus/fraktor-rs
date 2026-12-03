@@ -43,9 +43,7 @@ use crate::kernel::IdAllocator;
 #[path = "actor_ref_value_test.rs"]
 mod tests;
 
-/// The kind of actor a handle was created for, recorded when the handle
-/// is made so the unhandled-message forwarder can name the recipient's
-/// class without looking the handle up anywhere.
+/// The kind of actor a handle was created for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ActorRefKind {
   DeadLetters,
@@ -53,6 +51,7 @@ pub(crate) enum ActorRefKind {
   Child,
   RootGuardian,
   RouterHead,
+  TemporaryReply,
   #[cfg(feature = "test-support")]
   TestActor,
   Unclassified,
@@ -70,7 +69,7 @@ impl ActorRefKind {
       | Self::RouterHead => -5,
       #[cfg(feature = "test-support")]
       | Self::TestActor => -6,
-      | Self::Unclassified => 0,
+      | Self::TemporaryReply | Self::Unclassified => 0,
     }
   }
 }
@@ -127,6 +126,21 @@ impl ActorRef {
 
   pub(crate) fn for_scatter_gather(path: ActorPath, routees: ScatterGatherRoutees) -> Self {
     Self::at_endpoint(next_actor_id(), 0, Arc::new(path), Endpoint::ScatterGather(Arc::new(routees)))
+  }
+
+  /// Creates an ask reply address that handles its own stop and DeathWatch messages.
+  pub(crate) fn for_temporary_reply(
+    id: u64,
+    path: Arc<ActorPath>,
+    boundary: Arc<dyn ShardBoundary>,
+    route: SystemRoute,
+  ) -> Self {
+    Self::new(id, 0, path, boundary).with_system_route(route).with_kind(ActorRefKind::TemporaryReply)
+  }
+
+  /// Returns whether this handle is an ask reply address with its own stop route.
+  pub(crate) fn is_temporary_reply(&self) -> bool {
+    self.kind == ActorRefKind::TemporaryReply
   }
 
   pub(crate) fn dead_letters_owner(&self) -> Option<&Weak<SharedTables>> {

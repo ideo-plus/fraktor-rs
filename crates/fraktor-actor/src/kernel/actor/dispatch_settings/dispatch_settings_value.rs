@@ -30,6 +30,19 @@ mod tests;
 /// The original's `Mailboxes.DefaultMailboxId`.
 pub(crate) const DEFAULT_MAILBOX_ID: &str = "pekko.actor.default-mailbox";
 
+/// The `mailbox-capacity` of `default-mailbox` in Pekko's `reference.conf`.
+pub(crate) const DEFAULT_BOUNDED_MAILBOX_CAPACITY: usize = 1000;
+
+static BUILTIN_MAILBOX_KINDS: &[(&str, MailboxKind)] = &[
+  ("unbounded", MailboxKind::Unbounded),
+  ("pekko.actor.mailbox.unbounded-queue-based", MailboxKind::Unbounded),
+  ("pekko.actor.mailbox.unbounded-deque-based", MailboxKind::UnboundedDeque),
+  ("pekko.actor.mailbox.bounded-deque-based", MailboxKind::BoundedDeque),
+  ("pekko.actor.mailbox.unbounded-control-aware-queue-based", MailboxKind::UnboundedControlAware),
+  ("pekko.actor.mailbox.bounded-control-aware-queue-based", MailboxKind::BoundedControlAware),
+  ("pekko.actor.mailbox.logger-queue", MailboxKind::Logger),
+];
+
 /// The original's `MaxDispatcherAliasDepth`.
 const MAX_ALIAS_DEPTH: usize = 20;
 
@@ -51,8 +64,7 @@ pub struct DispatchSettings {
 }
 
 impl DispatchSettings {
-  /// Creates empty settings: every name is undefined and therefore
-  /// unlimited, which is the behaviour before this type existed.
+  /// Creates settings with the built-in mailbox definitions.
   pub fn new() -> Self {
     Self::default()
   }
@@ -115,7 +127,11 @@ impl DispatchSettings {
   }
 
   pub(crate) fn mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
-    self.mailbox_kinds.get(name)
+    self.mailbox_kinds.get(name).or_else(|| Self::builtin_mailbox_kind(name))
+  }
+
+  fn builtin_mailbox_kind(name: &str) -> Option<&'static MailboxKind> {
+    BUILTIN_MAILBOX_KINDS.iter().find_map(|(id, kind)| (*id == name).then_some(kind))
   }
 
   pub(crate) fn dispatcher_mailbox_kind(&self, name: &str) -> Option<&MailboxKind> {
@@ -177,12 +193,28 @@ impl DispatchSettings {
 
   /// Resolves the mailbox `name` to its definition.
   ///
-  /// Unlike [`resolve_dispatcher`](Self::resolve_dispatcher), no
-  /// aliases are followed: the original has aliases only for
-  /// dispatchers (`Dispatchers.getConfig`), and a mailbox name that
-  /// is not defined resolves to `Ok(None)`.
+  /// A built-in name is defined by default and can be overridden. A bounded
+  /// built-in with no capacity of its own inherits the `default-mailbox`
+  /// capacity, which defaults to 1000. Mailboxes do not follow aliases.
+  /// An undefined name resolves to `Ok(None)`.
   pub fn resolve_mailbox(&self, name: &str) -> Result<Option<MailboxDefinition>, DispatchResolutionError> {
-    Ok(self.mailboxes.get(name).copied())
+    let definition = self.mailboxes.get(name).copied();
+    let Some(builtin_kind) = Self::builtin_mailbox_kind(name) else {
+      return Ok(definition);
+    };
+    let mut definition = definition.unwrap_or_default();
+    let kind = self.mailbox_kinds.get(name).unwrap_or(builtin_kind);
+    if definition.mailbox_capacity.is_none()
+      && matches!(kind, MailboxKind::Bounded | MailboxKind::BoundedDeque | MailboxKind::BoundedControlAware)
+    {
+      let capacity = self
+        .mailboxes
+        .get(DEFAULT_MAILBOX_ID)
+        .and_then(|default| default.mailbox_capacity)
+        .unwrap_or(CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY));
+      definition.mailbox_capacity = Some(capacity);
+    }
+    Ok(Some(definition))
   }
 
   /// Resolves the two capacities that govern one actor spawned with
@@ -195,9 +227,8 @@ impl DispatchSettings {
   /// (`Props.scala:159-171`):
   ///
   /// - An omitted or empty mailbox is `NoMailboxGiven`. An explicitly
-  ///   named mailbox (custom or `pekko.actor.default-mailbox`) sets the
-  ///   mailbox capacity from its own definition alone (`Unlimited` when
-  ///   unset).
+  ///   named mailbox sets the mailbox capacity from [`Self::resolve_mailbox`]
+  ///   (`Unlimited` when unset).
   /// - With no mailbox named, a named dispatcher sets the mailbox
   ///   capacity as `dispatcher -> default-mailbox -> Unlimited`. An
   ///   omitted dispatcher is `NoDispatcherGiven`, so the mailbox

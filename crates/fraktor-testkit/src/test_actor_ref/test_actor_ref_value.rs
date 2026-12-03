@@ -426,7 +426,9 @@ impl TestActorRef {
   /// Mirrors reading a field off Pekko's `underlyingActor`; the port
   /// does not hand out the actor, so the actor publishes the copy
   /// through `Actor::underlying_snapshot` and the probe takes it in
-  /// mailbox order.
+  /// mailbox order. While the actor waits for its parent's decision on
+  /// a failure, the copy is taken off the failed instance at once,
+  /// without a probe and without running the parent.
   ///
   /// # Panics
   ///
@@ -448,7 +450,8 @@ impl TestActorRef {
   }
 
   /// Returns the receive timeout the actor had when the last probe
-  /// was processed.
+  /// was processed, or, while the actor waits for its parent's decision
+  /// on a failure, the one it has now.
   ///
   /// Mirrors `underlyingActor.context.receiveTimeout`.
   ///
@@ -489,8 +492,11 @@ impl TestActorRef {
     subject.clone()
   }
 
-  /// Sends a probe to the actor and drives the system until the actor
-  /// has processed it or has stopped.
+  /// Reads the actor into its handle: off the retained instance at
+  /// once while the actor waits for its parent's decision on a failure,
+  /// as Pekko's `underlyingActor` needs no turn of the parent, and
+  /// otherwise by sending a probe and driving the system until the
+  /// actor has processed it or has stopped.
   ///
   /// # Panics
   ///
@@ -500,6 +506,9 @@ impl TestActorRef {
   fn sync_with_probe(&self) {
     if self.actor_gone() {
       panic!("underlying actor is terminated");
+    }
+    if self.system.read_failed_directly(&self.actor_ref) {
+      return;
     }
     let sequence = self.handle.send_read_probe(&self.actor_ref);
     if self.actor_gone() {
