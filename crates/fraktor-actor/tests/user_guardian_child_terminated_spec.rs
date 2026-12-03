@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, PoisonPill, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, PoisonPill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -164,6 +164,69 @@ fn record_call(log: &HookLog, context: &ActorContext<'_>, child: &ActorRef, sibl
     child: child.clone(),
     siblings: siblings.to_vec(),
   });
+}
+
+#[test]
+fn unhandled_user_receive_clears_failed_sender_before_later_self_stop() {
+  use fraktor_actor::kernel::actor::{Terminated, UnhandledMessage};
+  use fraktor_actor::kernel::event::EventClass;
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&calls);
+  let mut system = system_with_guardian_strategy(move || {
+    let captured = Arc::clone(&captured);
+    SupervisorStrategy::stopping_strategy().with_child_terminated(move |context, child, siblings| {
+      record_call(&captured, context, child, siblings);
+    })
+  });
+  let user = guardian_ref(&system, "user");
+  let dead_letters = system.dead_letters();
+  let a = system.actor_of_named(worker_props(), "a").expect("A starts");
+  let b = system.actor_of_named(worker_props(), "b").expect("B starts");
+  let notifications = Arc::new(Mutex::new(Vec::new()));
+  let watched = Arc::clone(&notifications);
+  let received = Arc::new(Mutex::new(Vec::new()));
+  let observed = Arc::clone(&received);
+  let observed_hooks = Arc::clone(&calls);
+  let observer = system.function_ref("receipt-and-termination-observer", move |sender, message| {
+    if let Some(notice) = message.downcast_ref::<Terminated>() {
+      watched.lock().unwrap().push((notice.target().clone(), sender.clone(), observed_hooks.lock().unwrap().len()));
+    } else if let Some(event) = message.downcast_ref::<UnhandledMessage>() {
+      observed.lock().unwrap().push((
+        event.message().downcast_ref::<&'static str>().copied(),
+        event.sender().clone(),
+        event.recipient().clone(),
+      ));
+    }
+  });
+  system.watch(&observer, &a);
+  system.watch(&observer, &b);
+  assert!(system.event_stream().subscribe(Some(observer), EventClass::of::<UnhandledMessage>()).unwrap());
+  system.run_until_idle();
+
+  a.tell("die", dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(notifications.lock().unwrap().as_slice(), &[(a.clone(), a.clone(), 1)]);
+
+  user.tell("ordinary-unhandled", dead_letters.clone());
+  system.run_until_idle();
+  assert_eq!(received.lock().unwrap().as_slice(), &[(Some("ordinary-unhandled"), dead_letters.clone(), user.clone())]);
+  assert!(!system.is_actor_terminated(&b));
+  assert_eq!(calls.lock().unwrap().len(), 1);
+
+  b.tell("stop-self", dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&b));
+  assert_eq!(notifications.lock().unwrap().as_slice(), &[(a.clone(), a.clone(), 1), (b.clone(), b.clone(), 2)]);
+
+  let recorded = calls.lock().unwrap();
+  assert_eq!(recorded.len(), 2);
+  assert_eq!(recorded[0], HookCall { self_ref: user.clone(), sender: a.clone(), child: a, siblings: vec![b.clone()] });
+  assert_eq!(recorded[1].self_ref, user);
+  assert_eq!(recorded[1].child, b);
+  assert!(recorded[1].siblings.is_empty());
+  assert_eq!(recorded[1].sender, dead_letters, "B's hook sender after /user received the unhandled message");
 }
 
 // R1: normal stop of a top-level actor (both `ActorSystem::stop` and self-stop)
@@ -330,6 +393,81 @@ fn m1_normal_stop_after_supervision_stop_does_not_leak_previous_failed_sender() 
       HookCall { self_ref: user, sender: dead_letters, child: b, siblings: Vec::new() },
     ],
     "normal stop after supervision stop leaked stale failed sender"
+  );
+}
+
+#[cfg(all(feature = "std", feature = "test-support"))]
+#[test]
+fn unhandled_user_completion_preserves_failure_recorded_in_callback() {
+  use fraktor_actor::kernel::actor::test_support::ActorHandle;
+  use fraktor_actor::kernel::actor::UnhandledMessage;
+  use fraktor_actor::kernel::event::EventClass;
+  use fraktor_actor::kernel::supervision::{FailureKind, RunOutcome};
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let decisions = Arc::new(Mutex::new(Vec::new()));
+  let hooks = Arc::clone(&calls);
+  let decided = Arc::clone(&decisions);
+  let mut system = system_with_guardian_strategy(move || {
+    let hooks = Arc::clone(&hooks);
+    let decided = Arc::clone(&decided);
+    SupervisorStrategy::default_strategy()
+      .with_decider(move |child, kind| {
+        decided.lock().unwrap().push((child.clone(), kind));
+        match kind {
+          | FailureKind::Initialization => Directive::Stop,
+          | _ => Directive::Resume,
+        }
+      })
+      .with_child_terminated(move |context, child, siblings| record_call(&hooks, context, child, siblings))
+  });
+  let user = guardian_ref(&system, "user");
+  let dead_letters = system.dead_letters();
+  let a = system.actor_of_named(worker_props(), "a").expect("A starts");
+  system.run_until_idle();
+  a.tell("die", dead_letters.clone());
+  system.run_until_idle();
+  assert_eq!(decisions.lock().unwrap().as_slice(), &[(a.clone(), FailureKind::MessageHandling)]);
+  assert!(!system.is_actor_terminated(&a), "Resume leaves the first failure's sender in place");
+  assert!(calls.lock().unwrap().is_empty());
+
+  let created_in_callback = Arc::new(Mutex::new(None));
+  let observed = Arc::clone(&created_in_callback);
+  let decided = Arc::clone(&decisions);
+  let weak = system.downgrade();
+  let recipient = user.clone();
+  let sender = dead_letters.clone();
+  let subscriber = system.function_ref("fail-on-unhandled", move |_, message| {
+    let event = message.downcast_ref::<UnhandledMessage>().expect("subscribed to UnhandledMessage");
+    assert_eq!(event.message().downcast_ref::<&'static str>().copied(), Some("start-b-in-callback"));
+    assert_eq!(event.recipient(), &recipient);
+    assert_eq!(event.sender(), &sender);
+    let b = weak
+      .try_spawn_test_actor(None, Props::new(|| FailingStartWorker), Some("b"), ActorHandle::new())
+      .expect("B is scheduled for creation");
+    let outcome = weak.receive_directly(&b, Message::new("init"), sender.clone());
+    assert!(matches!(outcome, RunOutcome::Failed { .. }));
+    assert_eq!(decided.lock().unwrap().last(), Some(&(b.clone(), FailureKind::Initialization)));
+    assert!(observed.lock().unwrap().replace(b).is_none(), "the callback runs once");
+  });
+  assert!(system.event_stream().subscribe(Some(subscriber), EventClass::of::<UnhandledMessage>()).unwrap());
+  system.run_until_idle();
+
+  user.tell("start-b-in-callback", dead_letters);
+  assert!(system.run_one(), "/user receives the ordinary message");
+  let b = created_in_callback.lock().unwrap().take().expect("B failed before the callback returned");
+  assert_eq!(
+    decisions.lock().unwrap().as_slice(),
+    &[(a.clone(), FailureKind::MessageHandling), (b.clone(), FailureKind::Initialization)]
+  );
+  assert!(calls.lock().unwrap().is_empty(), "B's termination is still queued");
+
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&b));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: b.clone(), child: b, siblings: vec![a] }],
+    "the outer receive must leave the newer failure sender for B's hook"
   );
 }
 
@@ -656,13 +794,24 @@ fn r8_regular_parent_child_terminated_hook_non_regression() {
   }
 }
 
-#[test]
-fn reordered_normal_stop_does_not_consume_the_failed_child_sender() {
+fn assert_overlapping_stop_senders(public_stop: bool) {
+  struct HoldingChild(u8);
+
+  impl Actor for HoldingChild {
+    fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+      if let Some(depth) = self.0.checked_sub(1) {
+        context.actor_of(Props::new(move || HoldingChild(depth)), "held").unwrap();
+      }
+    }
+
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
   struct FailingParent;
 
   impl Actor for FailingParent {
     fn pre_start(&mut self, context: &mut ActorContext<'_>) {
-      context.actor_of(worker_props(), "holds-a-open").expect("A starts its child");
+      context.actor_of(Props::new(|| HoldingChild(3)), "holds-a-open").expect("A starts its child");
     }
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
@@ -690,6 +839,16 @@ fn reordered_normal_stop_does_not_consume_the_failed_child_sender() {
   let dead_letters = system.dead_letters();
   let a = system.actor_of_named(Props::new(|| FailingParent), "a").expect("A starts");
   let b = system.actor_of_named(worker_props(), "b").expect("B starts");
+  let notifications = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&notifications);
+  let observed_hooks = Arc::clone(&calls);
+  let watcher = system.function_ref("notice-observer", move |sender, message| {
+    if message.is::<Terminated>() {
+      captured.lock().unwrap().push((sender.clone(), observed_hooks.lock().unwrap().len()));
+    }
+  });
+  system.watch(&watcher, &a);
+  system.watch(&watcher, &b);
   system.run_until_idle();
 
   a.tell("die", dead_letters.clone());
@@ -698,18 +857,192 @@ fn reordered_normal_stop_does_not_consume_the_failed_child_sender() {
   assert!(!system.is_actor_terminated(&a), "A waits for its own child");
   assert!(calls.lock().unwrap().is_empty());
 
-  b.tell("stop-self", dead_letters.clone());
+  let expected_sender = if public_stop {
+    system.stop(&b);
+    assert!(!system.is_actor_terminated(&b), "public stop queues StopChild");
+    &dead_letters
+  } else {
+    b.tell("stop-self", dead_letters.clone());
+    &a
+  };
   system.run_until_idle();
   assert!(system.is_actor_terminated(&b));
   assert!(system.is_actor_terminated(&a));
   assert_eq!(decisions.lock().unwrap().as_slice(), std::slice::from_ref(&a));
 
+  assert_eq!(*notifications.lock().unwrap(), vec![(b.clone(), 1), (a.clone(), 2)]);
   let recorded = calls.lock().unwrap();
   assert_eq!(recorded.len(), 2);
   assert_eq!(recorded[0].self_ref, user);
   assert_eq!(recorded[1].self_ref, user);
   assert_eq!(recorded[0].child, b, "B finishes first");
   assert_eq!(recorded[1].child, a, "A finishes after B");
-  assert_eq!(recorded[0].sender, dead_letters, "B is a normal stop under the approved #396 behavior");
-  assert_eq!(recorded[1].sender, a, "B must not discard the pending sender for A");
+  assert_eq!(recorded[0].siblings.as_slice(), std::slice::from_ref(&a));
+  assert!(recorded[1].siblings.is_empty());
+  assert_eq!(
+    (&recorded[0].sender, &recorded[1].sender),
+    (expected_sender, expected_sender),
+    "hook senders in B, A order"
+  );
+}
+
+#[test]
+fn overlapping_self_stop_keeps_guardian_sender_for_both_hooks() {
+  assert_overlapping_stop_senders(false);
+}
+
+#[test]
+fn overlapping_public_stop_clears_guardian_sender_for_both_hooks() {
+  assert_overlapping_stop_senders(true);
+}
+
+fn resumed_failure_system(calls: &HookLog) -> (ActorSystem, ActorRef, ActorRef) {
+  let captured = Arc::clone(calls);
+  let mut system = system_with_guardian_strategy(move || {
+    let captured = Arc::clone(&captured);
+    SupervisorStrategy::default_strategy()
+      .with_decider(|_, _| Directive::Resume)
+      .with_child_terminated(move |context, child, siblings| record_call(&captured, context, child, siblings))
+  });
+  let user = guardian_ref(&system, "user");
+  let a = system.actor_of_named(worker_props(), "a").expect("A starts");
+  system.run_until_idle();
+  a.tell("die", system.dead_letters());
+  system.run_until_idle();
+  assert!(!system.is_actor_terminated(&a), "Resume keeps A and the guardian's failure sender");
+  (system, user, a)
+}
+
+#[test]
+fn identify_user_receive_clears_resumed_failure_sender() {
+  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let dead_letters = system.dead_letters();
+  let identities = Arc::new(Mutex::new(Vec::new()));
+  let replies = Arc::clone(&identities);
+  let probe = system.function_ref("identify-probe", move |sender, message| {
+    let identity = message.downcast_ref::<ActorIdentity>().expect("/user answers Identify");
+    replies.lock().unwrap().push((sender.clone(), identity.actor_ref().cloned()));
+  });
+  system.run_until_idle();
+
+  user.tell(Identify::new(1_u64), probe);
+  system.run_until_idle();
+  assert_eq!(identities.lock().unwrap().as_slice(), &[(user.clone(), Some(user.clone()))]);
+
+  a.tell("stop-self", dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: dead_letters, child: a, siblings: Vec::new() }],
+    "/user completed Identify after deciding A's failure"
+  );
+}
+
+#[test]
+fn poison_pill_user_receive_clears_resumed_failure_sender() {
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let dead_letters = system.dead_letters();
+
+  user.tell(PoisonPill, dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: dead_letters, child: a, siblings: Vec::new() }],
+    "/user completed PoisonPill before its children stopped"
+  );
+}
+
+#[test]
+fn kill_user_receive_keeps_its_sender_for_termination_hooks() {
+  use fraktor_actor::kernel::actor::Kill;
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let dead_letters = system.dead_letters();
+
+  user.tell(Kill, dead_letters.clone());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: dead_letters, child: a, siblings: Vec::new() }]
+  );
+}
+
+#[test]
+fn failed_identify_user_receive_keeps_its_sender_for_termination_hooks() {
+  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let replied = Arc::new(AtomicBool::new(false));
+  let observed = Arc::clone(&replied);
+  let probe = system.function_ref("panicking-identify-probe", move |_, message| {
+    observed.store(message.is::<ActorIdentity>(), Ordering::SeqCst);
+    panic!("Identify reply failed");
+  });
+  system.run_until_idle();
+
+  user.tell(Identify::new(1_u64), probe.clone());
+  system.run_until_idle();
+  assert!(replied.load(Ordering::SeqCst));
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: probe, child: a, siblings: Vec::new() }]
+  );
+}
+
+#[cfg(all(feature = "std", feature = "test-support"))]
+#[test]
+fn failed_identify_user_receive_keeps_a_newer_failure_recorded_in_the_reply() {
+  use fraktor_actor::kernel::actor::test_support::ActorHandle;
+  use fraktor_actor::kernel::actor::{ActorIdentity, Identify};
+  use fraktor_actor::kernel::supervision::RunOutcome;
+
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+  let failed_child = Arc::new(Mutex::new(None));
+  let observed = Arc::clone(&failed_child);
+  let weak = system.downgrade();
+  let dead_letters = system.dead_letters();
+  let probe = system.function_ref("fail-during-identify-reply", move |_, message| {
+    assert!(message.is::<ActorIdentity>());
+    let b = weak
+      .try_spawn_test_actor(None, Props::new(|| FailingStartWorker), Some("b"), ActorHandle::new())
+      .expect("B is scheduled for creation");
+    let outcome = weak.receive_directly(&b, Message::new("init"), dead_letters.clone());
+    assert!(matches!(outcome, RunOutcome::Failed { .. }));
+    *observed.lock().unwrap() = Some(b);
+    panic!("Identify reply failed after B failed to start");
+  });
+  system.run_until_idle();
+
+  user.tell(Identify::new(1_u64), probe);
+  system.run_until_idle();
+  let b = failed_child.lock().unwrap().take().expect("B failed during the reply");
+  assert!(system.is_actor_terminated(&a));
+  let recorded = calls.lock().unwrap();
+  let a_hook = recorded.iter().find(|call| call.child == a).expect("A's termination hook ran");
+  assert_eq!(a_hook.sender, b);
+}
+
+#[test]
+fn resumed_failure_sender_stays_without_a_user_receive() {
+  let calls: HookLog = Arc::new(Mutex::new(Vec::new()));
+  let (mut system, user, a) = resumed_failure_system(&calls);
+
+  a.tell("stop-self", system.dead_letters());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(
+    calls.lock().unwrap().as_slice(),
+    &[HookCall { self_ref: user, sender: a.clone(), child: a, siblings: Vec::new() }]
+  );
 }
