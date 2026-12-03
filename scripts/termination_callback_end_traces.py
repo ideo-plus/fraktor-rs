@@ -1,7 +1,7 @@
-"""Regenerates crates/fraktor-actor/tests/termination_callback_end_traces.json (#707).
+"""Regenerates crates/fraktor-actor/tests/termination_callback_end_traces.json (#707, #836).
 
 Spec: crates/fraktor-actor/specs/termination_callback_end.qnt, the runs in
-RUNS (every run except the one that shows the defect), with seed 0x707 and
+RUNS (every run except the ones that show a defect), with seed 0x707 and
 the quint pinned in package-lock.json. The fixture maps each run to its
 states, keeping only the fields its replay in
 crates/fraktor-actor/tests/termination_callback_end_replay_test.rs reads.
@@ -27,6 +27,7 @@ SEED = "0x707"
 FIELDS = ("input", "notified", "completed", "wakes")
 RUNS = (
     "endFromACallbackTest", "endFromACallbackWithoutASiblingTest", "endOnTheNextDriveTest", "noEndTest",
+    "terminateFromACallbackTest", "terminateFromACallbackWithoutASiblingTest", "terminateThenGoOnTest",
 )
 
 
