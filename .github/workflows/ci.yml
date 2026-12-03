@@ -75,6 +75,27 @@ jobs:
         run: npm run check:aislop
       - name: cargo test
         run: cargo test --workspace
+      # Measurement for #813, not to be merged: the same tests with
+      # fraktor-actor built at a higher opt-level, with the build and the run
+      # timed apart.
+      - name: "measure #813: cargo test, fraktor-actor at opt-level 1"
+        run: |
+          opt=(--config 'profile.dev.package.fraktor-actor.opt-level=1' --config 'profile.test.package.fraktor-actor.opt-level=1')
+          start=$(date +%s)
+          cargo test --workspace --no-run "${opt[@]}"
+          built=$(date +%s)
+          cargo test --workspace "${opt[@]}"
+          ended=$(date +%s)
+          echo "[measure813] opt-level 1: build $((built - start)) s, tests $((ended - built)) s"
+      - name: "measure #813: case 11, fraktor-actor at opt-level 2"
+        run: |
+          opt=(--config 'profile.dev.package.fraktor-actor.opt-level=2' --config 'profile.test.package.fraktor-actor.opt-level=2')
+          start=$(date +%s)
+          cargo test -p fraktor-actor --test actor_system_spec --no-run "${opt[@]}"
+          built=$(date +%s)
+          cargo test -p fraktor-actor --test actor_system_spec "${opt[@]}" -- reliably_creates_waves_of_actors
+          ended=$(date +%s)
+          echo "[measure813] opt-level 2 (actor_system_spec only): build $((built - start)) s, tests $((ended - built)) s"
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo fmt

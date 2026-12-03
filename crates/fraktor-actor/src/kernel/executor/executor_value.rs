@@ -95,6 +95,7 @@ use crate::kernel::{
   sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak},
   Clock,
 };
+use crate::probe813;
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]
@@ -3032,6 +3033,7 @@ impl SharedTables {
   /// Verifies the configuration of a creation at `path`, in Pekko's
   /// order: the dispatcher, then the mailbox.
   fn verify_configuration(&self, props: &Props, path: &ActorPath) -> Result<(), ConfigurationException> {
+    let _probe = probe813::span(probe813::VERIFY_CONFIGURATION);
     self.inner.with(|s| {
       let routee = props.dispatcher();
       let routee_name = routee.unwrap_or(DEFAULT_DISPATCHER_ID);
@@ -4002,6 +4004,7 @@ impl SharedTables {
     mailbox_name: Option<&str>,
     deferred: bool,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
+    let _probe = probe813::span(probe813::BUILD_ACTOR_MAILBOX);
     let (capacities, kind) = self.inner.with(|s| {
       let capacities = match &s.dispatch_settings {
         | Some(settings) => {
@@ -4129,6 +4132,7 @@ impl SharedTables {
     require_unique_name: bool,
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Result<ActorRef, ActorCreationError> {
+    let _probe = probe813::span(probe813::INSTALL_ACTOR);
     let self_ref = self_ref.with_kind(kind);
     let label = path.name().to_string();
     let parent_path = match parent.as_ref() {
@@ -4153,6 +4157,7 @@ impl SharedTables {
       restart_history: RestartHistory::new(),
       deferred_pool: None,
     };
+    let tree_probe = probe813::span(probe813::INSTALL_TREE);
     if require_unique_name {
       if self.tree.try_insert_cell(&parent_path, label.clone(), self_ref.clone()).is_err() {
         drop(mailbox.close());
@@ -4161,6 +4166,8 @@ impl SharedTables {
     } else {
       self.tree.insert_cell(&parent_path, label.clone(), self_ref.clone());
     }
+    drop(tree_probe);
+    let commit_probe = probe813::span(probe813::INSTALL_COMMIT);
     let commit_result = self.inner.with(|s| {
       if self.is_terminated() {
         return Err(IllegalStateException::terminating());
@@ -4209,6 +4216,7 @@ impl SharedTables {
       s.actors.insert(self_ref.key(), entry);
       Ok(parent.as_ref().and_then(|parent_ref| s.entry(parent_ref).map(|entry| Arc::clone(&entry.mailbox))))
     });
+    drop(commit_probe);
     let parent_mailbox = match commit_result {
       | Ok(parent_mailbox) => parent_mailbox,
       | Err(error) => {
@@ -4218,6 +4226,7 @@ impl SharedTables {
       },
     };
     if !deferred {
+      let _probe = probe813::span(probe813::INSTALL_SEND_CREATE);
       Mailbox::system_send(&mailbox, SystemMessage::Create).ok();
       if let Some(parent_mailbox) = parent_mailbox {
         let inherited = parent_mailbox.suspend_count();
@@ -4314,6 +4323,8 @@ impl SharedTables {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> Result<ActorRef, ActorCreationError> {
+    let _probe = probe813::span(probe813::SPAWN_FROM_WEAK);
+    let checks_probe = probe813::span(probe813::SPAWN_CHECKS);
     if let Some(name) = name {
       validate_actor_name(name)?;
     }
@@ -4361,6 +4372,7 @@ impl SharedTables {
         }
       }
     }
+    drop(checks_probe);
     let child = match name {
       | Some(name) => {
         self.verify_configuration(&props, &parent.path().with_child(name))?;
@@ -4371,6 +4383,7 @@ impl SharedTables {
         self.try_spawn_child_with_origin(parent, props, None, strategy, SpawnOrigin::External)?
       },
     };
+    let _supervise_probe = probe813::span(probe813::SPAWN_SUPERVISE);
     if parent.mailbox_endpoint().is_some() {
       self.send_system(parent, SystemMessage::Supervise { child: child.key() });
     } else {
@@ -4658,6 +4671,7 @@ impl SharedTables {
   /// Handles a system message in the run of `cell` (Pekko's
   /// `ActorCell.systemInvoke`).
   fn system_invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, message: SystemMessage) {
+    let _probe = probe813::span(probe813::SYSTEM_INVOKE);
     let self_ref = cell.self_ref();
     let mut queue: VecDeque<SystemMessage> = VecDeque::new();
     queue.push_back(message);
@@ -4895,6 +4909,7 @@ impl SharedTables {
 
   /// Handles `Create` (Pekko's `ActorCell.create`).
   fn handle_create(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    let _probe = probe813::span(probe813::HANDLE_CREATE);
     let self_ref = cell.self_ref();
     if cell.is_created() || cell.has_failed_start() || self.is_waiting(&self_ref) {
       return;
@@ -5109,11 +5124,15 @@ impl SharedTables {
 
   /// Handles `Terminate` (Pekko's `FaultHandling.terminate`).
   fn handle_terminate(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
+    let _probe = probe813::span(probe813::HANDLE_TERMINATE);
     let self_ref = cell.self_ref();
     let was_terminating = self.is_terminating(&self_ref);
     self.clear_receive_timeout(self_ref.key());
     self.unwatch_watched_actors(cell);
-    if self.stop_children_and_wait(&self_ref, WaitReason::Termination) {
+    let stop_children_probe = probe813::span(probe813::HT_STOP_CHILDREN);
+    let waits = self.stop_children_and_wait(&self_ref, WaitReason::Termination);
+    drop(stop_children_probe);
+    if waits {
       if !was_terminating {
         mailbox.suspend();
         if !cell.is_failed_fatally() {
@@ -5130,6 +5149,7 @@ impl SharedTables {
 
   /// Finishes the stop of `cell` (Pekko's `finishTerminate`).
   fn finish_terminate(&self, cell: &mut ActorCell) {
+    let _probe = probe813::span(probe813::FINISH_TERMINATE);
     let target = cell.self_ref();
     let sender = cell.failed_sender();
     let parent = cell.parent();
@@ -5138,10 +5158,17 @@ impl SharedTables {
     // guardian handle itself are top-level actors too. Both are the
     // children Pekko's `/user` cell sees in its own table.
     let under_user_guardian = parent.as_ref().is_none_or(|parent| parent == &self.user_guardian);
+    let section = probe813::span(probe813::FT_POST_STOP);
     self.run_post_stop(cell, sender);
+    drop(section);
+    let section = probe813::span(probe813::FT_FUNCTION_REFS);
     target.clear_routed_routees();
     self.stop_function_refs_of(&target);
+    drop(section);
+    let section = probe813::span(probe813::FT_QUEUED_TO_DEAD_LETTERS);
     self.queued_to_dead_letters(cell);
+    drop(section);
+    let section = probe813::span(probe813::FT_PARENT);
     let parent_notified_via_dwn = match parent {
       | Some(parent) => {
         if self.has_entry(&parent) {
@@ -5164,6 +5191,7 @@ impl SharedTables {
         false
       },
     };
+    drop(section);
     let cleared_listener = self.inner.with(|s| {
       if s.dead_letter_listener.as_ref() == Some(&target) {
         s.dead_letter_listener.take()
@@ -5177,6 +5205,7 @@ impl SharedTables {
     // child and can start a successor under the freed name. The hook runs
     // before the watchers are told of the end, as `finishTerminate` orders
     // the parent's `ChildTerminated` before `tellWatchersWeDied`.
+    let section = probe813::span(probe813::FT_USER_GUARDIAN);
     if under_user_guardian {
       let delivery = self.prepare_user_guardian_watch_delivery(Terminated::new(target.clone(), true, false));
       self.run_user_guardian_child_terminated_hook(&target);
@@ -5184,15 +5213,23 @@ impl SharedTables {
         self.post_user_guardian_watch_delivery(delivery);
       }
     }
+    drop(section);
     #[cfg(feature = "test-support")]
     if let Some(handle) = cell.handle() {
       handle.mark_terminated();
     }
+    let section = probe813::span(probe813::FT_TELL_WATCHERS);
     self.tell_watchers_we_died(cell, parent_notified_via_dwn, under_user_guardian);
+    drop(section);
+    let section = probe813::span(probe813::FT_UNWATCH);
     self.unwatch_watched_actors(cell);
+    drop(section);
+    let section = probe813::span(probe813::FT_CALLBACKS);
     self.run_termination_callbacks(&target);
     Self::flush_deferred_replies(cell);
     self.clear_receive_timeout(target.key());
+    drop(section);
+    let section = probe813::span(probe813::FT_REMOVE_ENTRY);
     let (removed_entry, removed_parents) = self.inner.with(|s| {
       let entry = s.actors.remove(&target.key());
       let mut kept = Vec::with_capacity(s.ref_parents.len());
@@ -5209,6 +5246,8 @@ impl SharedTables {
     });
     drop(removed_entry);
     drop(removed_parents);
+    drop(section);
+    let _section = probe813::span(probe813::FT_GUARDIAN_PROGRESS);
     self.check_guardian_branch_progress();
   }
 
@@ -6243,6 +6282,7 @@ impl SharedTables {
   /// Hands at most one normal message to an actor, or delivers at most one
   /// envelope from the boundary, and returns whether it did.
   pub(crate) fn run_one(&self) -> bool {
+    let _probe = probe813::span(probe813::EXECUTOR_RUN_ONE);
     self.fire_due_timers();
     self.take_one_from_boundary();
     self.run_one_ready()
@@ -6277,6 +6317,7 @@ impl SharedTables {
   /// Runs one piece of work and returns whether it handed a normal message to
   /// an actor or delivered an envelope.
   fn run_task(&self, (task, user_turn): ReadyTask<ActorCell>, budget: Option<Throughput>) -> bool {
+    let _probe = probe813::span(probe813::RUN_TASK);
     let fatal = FatalOnUnwind::new(self);
     let in_run = InRunGuard::enter(self);
     let delivered = match task {
@@ -6311,6 +6352,7 @@ impl SharedTables {
   /// A run nested in another actor's `receive` leaves both to the run that
   /// holds that actor's cell.
   fn settle_after_run(&self) {
+    let _probe = probe813::span(probe813::SETTLE_AFTER_RUN);
     // Queued work that arrived before the end was reserved still runs
     // first: a message a sender posted to a guardian that is going down
     // must reach the dead letter rules while the subscribers that watch
@@ -6332,6 +6374,7 @@ impl SharedTables {
 
   /// Runs one mailbox, then does what the run left.
   fn run_mailbox(&self, run: MailboxRun<ActorCell>, budget: Option<Throughput>) -> bool {
+    let _probe = probe813::span(probe813::RUN_MAILBOX);
     let mut env = self.shared_arc();
     let report = run.run(&mut env, budget);
     if let MailboxOutcome::Again(again) = report.outcome {
@@ -6348,6 +6391,7 @@ impl SharedTables {
 
   /// Hands one normal message to the actor of `cell` (Pekko's `ActorCell.invoke`).
   fn invoke(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, envelope: Envelope) -> Next {
+    let _probe = probe813::span(probe813::INVOKE);
     let (message, sender) = envelope.into_message();
     cell.set_failed_message(None);
     let Some(message) = self.prepare_terminated_message(cell, message) else {
@@ -6378,6 +6422,7 @@ impl SharedTables {
     let (outcome, sender, death_pact) = if let Some(identify) = message.downcast_ref::<Identify>() {
       Self::invoke_identify(cell, identify, sender, catcher.as_deref())
     } else {
+      let _receive_probe = probe813::span(probe813::INVOKE_RECEIVE);
       cell.receive(self, message, sender, catcher.as_deref())
     };
     drop(frame);

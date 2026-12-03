@@ -381,22 +381,39 @@ impl Actor for Waves {
       mark("wave receive begins, created so far", self.counts.created.load(Ordering::SeqCst));
       let system = context.system();
       let user = system.resolve_actor_ref(&context.self_ref().path().parent());
+      let mut spent = [Duration::ZERO; 4];
       for _ in 0..count {
         let stopped = Arc::clone(&self.counts.stopped);
+        let at = Instant::now();
         let man = system.spawn_child(
           &user,
           Props::new(move || Terminator { stopped: Arc::clone(&stopped) }),
           None,
           SupervisorStrategy::default_strategy(),
         );
+        spent[0] += at.elapsed();
         let n = self.counts.created.fetch_add(1, Ordering::SeqCst) + 1;
         if n.is_multiple_of(10_000) {
           mark("created", n);
         }
+        let at = Instant::now();
         context.watch(&man);
+        spent[1] += at.elapsed();
+        let at = Instant::now();
         man.tell("run", context.self_ref());
+        spent[2] += at.elapsed();
+        let at = Instant::now();
         self.terminators.insert(man);
+        spent[3] += at.elapsed();
       }
+      let _ = writeln!(
+        std::io::stderr(),
+        "[case11] wave loop: spawn_child {:?}, watch {:?}, tell {:?}, insert {:?}",
+        spent[0],
+        spent[1],
+        spent[2],
+        spent[3]
+      );
       mark("wave receive ends, created so far", self.counts.created.load(Ordering::SeqCst));
     } else if let Some(terminated) = message.downcast_ref::<Terminated>() {
       let removed = self.terminators.remove(terminated.target());
@@ -445,6 +462,7 @@ fn reliably_creates_waves_of_actors() {
   let counts = WaveCounts::default();
   let started = Instant::now();
   let _ = CASE11_START.set(started);
+  fraktor_actor::probe813::reset();
   mark("start", 0);
   let waves: Vec<_> = (0..3)
     .map(|_| {
@@ -464,6 +482,7 @@ fn reliably_creates_waves_of_actors() {
       let answer = wave.try_await_result(left);
       mark("ask answered or failed, wave", index);
       answer.unwrap_or_else(|error| {
+        let _ = write!(std::io::stderr(), "{}", fraktor_actor::probe813::report());
         panic!(
           "wave {index} did not answer in time after {:?}: {error:?} ({} Terminators created, {} stopped)",
           started.elapsed(),
@@ -474,6 +493,7 @@ fn reliably_creates_waves_of_actors() {
     })
     .collect();
   assert!(answers.iter().all(|answer| *answer == "done"), "every wave must answer done: {answers:?}");
+  let _ = write!(std::io::stderr(), "{}", fraktor_actor::probe813::report());
   kit.system_mut().terminate();
   mark("terminate returned", 0);
 }

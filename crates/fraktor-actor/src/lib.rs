@@ -8,6 +8,8 @@ extern crate alloc;
 #[cfg(feature = "std")]
 pub mod adaptor;
 pub mod kernel;
+#[doc(hidden)]
+pub mod probe813;
 
 /// The hooks of the execution permit in a `no_std` build.
 ///

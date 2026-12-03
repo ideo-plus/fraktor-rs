@@ -101,7 +101,11 @@ pub(crate) fn drive_until(key: usize, max: Duration, mut completed: impl FnMut()
     if std::time::Instant::now() >= deadline {
       return completed();
     }
-    if !step(key) {
+    let step_probe = crate::probe813::span(crate::probe813::DRIVER_STEP);
+    let stepped = step(key);
+    drop(step_probe);
+    if !stepped {
+      let _sleep_probe = crate::probe813::span(crate::probe813::DRIVER_SLEEP);
       std::thread::sleep(Duration::from_millis(1));
     }
   }

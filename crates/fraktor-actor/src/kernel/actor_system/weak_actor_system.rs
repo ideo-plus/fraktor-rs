@@ -116,6 +116,7 @@ impl WeakActorSystem {
     name: Option<&str>,
     strategy: SupervisorStrategy,
   ) -> ActorRef {
+    let _probe = crate::probe813::span(crate::probe813::WEAK_SPAWN_CHILD);
     match self.try_spawn_child(parent, props, name, strategy) {
       | Ok(child) => child,
       | Err(error) => panic!("{error}"),
@@ -427,6 +428,7 @@ impl WeakActorSystem {
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
   pub fn run_one(&self) -> bool {
+    let _probe = crate::probe813::span(crate::probe813::WEAK_RUN_ONE);
     // The upgraded executor is held for the whole call, as in
     // `run_until_idle`: the publication of a held debug event can
     // outlive the strong system handle.
