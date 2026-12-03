@@ -10,8 +10,9 @@ reads, in ITF encoding.
 
 A fixture can also name mutants: one textual change each to a copy of the
 spec. The same runs of each mutant go to `<fixture>_<mutant>_traces.json`, so
-the replay can show that the real implementation rejects them. A mutant's
-runs may fail their own `expect`; their states are written all the same.
+the replay can show that the real implementation rejects them. A mutant's copy
+of the spec has no `.expect(...)`: a broken mode fails what a run expects, and
+`quint test` writes no state after a failed `expect`.
 
     python3 scripts/quint_run_fixtures.py                 # rewrite every fixture
     python3 scripts/quint_run_fixtures.py --check         # fail if one differs
@@ -54,7 +55,7 @@ class Fixture:
             if source.count(before) != 1:
                 raise SystemExit(f"mutant {name} of {self.spec} must match exactly once")
             out = ROOT / self.out.replace("_traces.json", f"_{name}_traces.json")
-            files.append((out, source.replace(before, after, 1), runs or self.runs, name))
+            files.append((out, without_expects(source.replace(before, after, 1)), runs or self.runs, name))
         return files
 
 
@@ -67,6 +68,14 @@ ACTOR_TERMINATION_RUNS = (
     "aFailingGuardianDeciderStopsTheGuardianTest",
     "noTopLevelActorStartsUnderADownGuardianTest",
     "aPanickingPreRestartStillRestartsTest",
+    "aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest",
+    "aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",
+    # These leave system messages pending before an input, so the replay
+    # steps the actors one run at a time.
+    "aChildStoppedFromOutsideIsNotWaitedForTest",
+    "aChildStoppedByADecisionIsWaitedForTest",
+    "aFailedStartStoppedFromOutsideIsCreatedAgainTest",
+    "aStuckParentStoppedAgainEndsTest",
 )
 ACTOR_TERMINATION_INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = ("phase", "inc", "inst", "instance", "postStops", "restarts", "preRestarts", "children", "sys", "stash")
@@ -123,6 +132,22 @@ FIXTURES = {
                  ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",)),
                 ("no_survivor_recreate", "NoSurvivorRecreate", ("aParentsRestartRecreatesTheChildrenItKeepsTest",)),
                 ("guardian_keeps_spawning", "GuardianKeepsSpawning", ("noTopLevelActorStartsUnderADownGuardianTest",)),
+                ("guardian_ignores_failure", "GuardianIgnoresFailure", ("aFailingGuardianDeciderStopsTheGuardianTest",)),
+                ("pre_restart_panic_aborts", "PreRestartPanicAborts", ("aPanickingPreRestartStillRestartsTest",)),
+                ("pre_restart_panic_fatal", "PreRestartPanicFatal",
+                 ("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",)),
+                ("stash_while_terminating", "StashWhileTerminating",
+                 ("aFailedStartStoppedFromOutsideIsCreatedAgainTest",)),
+                # A mode whose break disables a step of every replayed run
+                # gives its own run, which starts in that mode.
+                ("untold_escalation", "UntoldEscalation", ("untoldEscalationLeavesTheParentSuspendedTest",)),
+                ("mark_any_stop", "MarkAnyStop", ("markAnyStopWaitsForAChildStoppedFromOutsideTest",)),
+                ("unmarked_stop_decision", "UnmarkedStopDecision",
+                 ("unmarkedStopDecisionRestartsBeforeTheStoppedChildHasGoneTest",)),
+                ("restart_while_terminating", "RestartWhileTerminating",
+                 ("restartWhileTerminatingRestartsAStoppingChildTest",)),
+                ("no_restop_while_terminating", "NoRestopWhileTerminating",
+                 ("noRestopWhileTerminatingLeavesTheStuckParentTest",)),
             )
         ),
     ),
@@ -197,6 +222,15 @@ def balanced(text: str, start: int) -> int:
             if depth == 0:
                 return index + 1
     raise SystemExit(f"unbalanced parentheses in {text!r}")
+
+
+def without_expects(source: str) -> str:
+    """`source` without the `.expect(...)` of its runs."""
+    kept = []
+    while (at := source.find(".expect(")) >= 0:
+        kept.append(source[:at])
+        source = source[balanced(source, at + len(".expect")):]
+    return "".join(kept) + source
 
 
 def actions(source: str, run: str) -> list[str]:

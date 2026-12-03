@@ -104,7 +104,9 @@
 //                            restart), while the Suspend before it is kept.
 //   IgnoreUndecidedRecreate: a Recreate that reaches an actor whose failed
 //                            start has not been decided yet does nothing
-//                            (stage 4a's guard on the second Create).
+//                            (stage 4a's guard on the second Create), so
+//                            the child stays without an instance after its
+//                            parent's restart (#69 before #84).
 //   NoSurvivorRecreate     : finishRecreate restarts none of the children it
 //                            keeps (stage 4a does so only after a Kill).
 //   NoChildCheck           : a parent decides a Failed without checking that
@@ -1520,6 +1522,21 @@ module actor_termination {
       .expect(act(w, "c1").failed == "" and act(w, "c1").suspend == 0 and act(w, "g").suspend == 0 and settled
         and invariant)
 
+  // #332: c1 fails in receive and suspends g, and the decider of p, a
+  // child of the guardian, fails on c1's own failure under one-for-one. p's
+  // failure goes to the guardian (dungeon/FaultHandling.scala:306-314,
+  // 226-234), whose Restart restarts p; p's finishRecreate restarts c1,
+  // which it keeps, and c1's restarts g (:293-297). Nothing stays suspended.
+  run aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1"))
+      .then(sysStep("c1", true)).then(spawn("g")).then(sysStep("g", true))
+      .then(send("c1")).then(receive("c1", true, DRestart)).then(sysStep("g", true))
+      .then(runSys("p", true, DEscalate, DRestart, false))
+      .expect(act(w, "p").failed == "c1" and act(w, "p").sys == [Recreate] and invariant)
+      .then(sysStep("p", true)).then(sysStep("c1", true)).then(sysStep("g", true))
+      .expect(act(w, "p").restarts == 1 and act(w, "c1").restarts == 1 and act(w, "g").restarts == 1
+        and settled and settledMeansResumed and invariant)
+
   // The failure leaves c1 suspended. Its kept Failed can be reconsidered
   // when suspension drops, while this default Stop leaves it stashed.
   run aFailedPostRestartLeavesKeptFailedSuspendedUntilParentsStopTest =
@@ -1875,7 +1892,7 @@ module actor_termination {
   // failure, and p, a child of the guardian, tells nobody. p waits for an
   // answer that never comes, so p, c1 and g stay suspended once nothing is
   // in progress. The fixed design reports p's failure to the guardian, whose
-  // decision restarts p (anEscalatedStartFailureIsRetriedAfterTheParentRestartTest).
+  // decision restarts p (aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest).
   run untoldEscalationLeavesTheParentSuspendedTest =
     initWith(UntoldEscalation, false).then(spawn("p")).then(sysStep("p", true)).then(spawn("c1"))
       .then(sysStep("c1", true)).then(spawn("g")).then(sysStep("g", true))
@@ -1931,6 +1948,16 @@ module actor_termination {
       .expect(act(w, "p").wait == WRecreation and act(w, "p").suspend == 1 and invariant)
       .then(sysStep("c1", true)).then(sysStep("c1", true)).then(sysStep("p", true))
       .expect(act(w, "p").wait == WNone and act(w, "p").suspend == 0 and act(w, "p").restarts == 1 and invariant)
+
+  // The panic of the first restart's preRestart leaves FailedFatally unset,
+  // so the next restart runs preRestart again (dungeon/FaultHandling.scala
+  // :104 runs it unless the actor failed fatally).
+  run aPanickingPreRestartDoesNotSkipTheNextPreRestartTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(send("p"))
+      .then(receive("p", true, DRestart)).then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .then(send("p")).then(receive("p", true, DRestart)).then(sysStep("p", true))
+      .expect(act(w, "p").preRestarts == 2 and act(w, "p").restarts == 2 and not(act(w, "p").fatal) and settled
+        and invariant)
 
   // The restart ends at the panic: p is left suspended with nothing in progress.
   run preRestartPanicAbortsLeavesTheActorSuspendedTest =
