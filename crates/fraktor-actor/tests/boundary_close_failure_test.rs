@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// #635: a custom shard boundary whose `close` unwinds must not keep the system
+// from ending. Pekko closes its scheduler from a termination callback
+// (`ActorSystem.scala:1093`), runs it once, and chains the callbacks with
+// `andThen` (`ActorSystem.scala:1354`), so a callback that throws neither
+// keeps `whenTerminated` from completing nor runs again. A message sent to a
+// terminated system goes to dead letters and is not kept.
+//
+// The fixture boundary carries envelopes like the standard channel boundary,
+// and its `close` panics before it closes the transport for a set number of
+// attempts. A payload counts its own drop, so a test sees whether a message
+// is released or kept without reading the boundary's internals.
+
+use core::time::Duration;
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::{Actor, ActorContext, ActorSelection, Props};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::executor::ShardBoundary;
+use fraktor_actor::kernel::message::{Envelope, Message};
+
+const ALWAYS: usize = usize::MAX;
+
+struct CloseFailingBoundary {
+  transport: ChannelBoundary,
+  attempts: AtomicUsize,
+  failing_attempts: usize,
+}
+
+impl CloseFailingBoundary {
+  fn attempts(&self) -> usize {
+    self.attempts.load(Ordering::SeqCst)
+  }
+
+  fn key(self: &Arc<Self>) -> usize {
+    Arc::as_ptr(self) as *const () as usize
+  }
+}
+
+impl ShardBoundary for CloseFailingBoundary {
+  fn monotonic_time(&self) -> Option<Duration> {
+    self.transport.monotonic_time()
+  }
+
+  fn post(&self, envelope: Envelope) {
+    self.transport.post(envelope);
+  }
+
+  fn poll(&self) -> Option<Envelope> {
+    self.transport.poll()
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    self.transport.poll_within(max)
+  }
+
+  fn has_pending(&self) -> bool {
+    self.transport.has_pending()
+  }
+
+  fn close(&self) {
+    let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+    if attempt < self.failing_attempts {
+      panic!("the boundary's close is interrupted (attempt {attempt})");
+    }
+    self.transport.close();
+  }
+}
+
+// A payload that counts how many times it has been dropped.
+struct Released(Arc<AtomicUsize>);
+
+impl Drop for Released {
+  fn drop(&mut self) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+  }
+}
+
+fn payload() -> (Released, Arc<AtomicUsize>) {
+  let count = Arc::new(AtomicUsize::new(0));
+  (Released(Arc::clone(&count)), count)
+}
+
+struct Idle;
+
+impl Actor for Idle {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn system_closing_with(name: &str, failing_attempts: usize) -> (ActorSystem, Arc<CloseFailingBoundary>) {
+  let boundary = Arc::new(CloseFailingBoundary {
+    transport: ChannelBoundary::new(),
+    attempts: AtomicUsize::new(0),
+    failing_attempts,
+  });
+  let system = ActorSystem::new(name, boundary.clone());
+  (system, boundary)
+}
+
+// Terminates the system and drives it once more, letting the boundary's
+// panics unwind to this caller.
+fn terminate_and_drive(system: &mut ActorSystem) {
+  catch_unwind(AssertUnwindSafe(|| {
+    system.terminate();
+  }))
+  .ok();
+  catch_unwind(AssertUnwindSafe(|| system.run_until_idle())).ok();
+}
+
+fn drop_system(system: ActorSystem) {
+  catch_unwind(AssertUnwindSafe(move || drop(system))).ok();
+}
+
+// The handles whose messages a system carries over its own boundary: a
+// selection, a path that resolves to no actor, and a guardian.
+struct BoundaryHandles {
+  selection: ActorSelection,
+  nobody: ActorRef,
+  user_guardian: ActorRef,
+  sender: ActorRef,
+}
+
+impl BoundaryHandles {
+  fn of(system: &mut ActorSystem) -> Self {
+    let nobody_path = system.dead_letters().path().with_child("nobody");
+    let anchor = system.actor_of(Props::new(|| Idle));
+    Self {
+      selection: system.actor_selection(&nobody_path),
+      nobody: system.resolve_actor_ref(&nobody_path),
+      user_guardian: system.resolve_actor_ref(&anchor.path().parent()),
+      sender: system.dead_letters(),
+    }
+  }
+
+  // Sends one payload through each handle and returns, per handle, whether
+  // the payload was released by the time the send returned.
+  fn sends_released(&self) -> [(&'static str, bool); 3] {
+    let (to_selection, selection) = payload();
+    self.selection.tell(to_selection, self.sender.clone());
+    let (to_nobody, nobody) = payload();
+    self.nobody.tell(to_nobody, self.sender.clone());
+    let (to_guardian, guardian) = payload();
+    self.user_guardian.tell(to_guardian, self.sender.clone());
+    [
+      ("selection", selection.load(Ordering::SeqCst) == 1),
+      ("unresolved path", nobody.load(Ordering::SeqCst) == 1),
+      ("user guardian", guardian.load(Ordering::SeqCst) == 1),
+    ]
+  }
+}
+
+const ALL_RELEASED: [(&str, bool); 3] = [("selection", true), ("unresolved path", true), ("user guardian", true)];
+
+#[test]
+fn an_interrupted_close_still_completes_termination() {
+  let (mut system, _boundary) = system_closing_with("InterruptedCloseCompletes", ALWAYS);
+  let ended = system.when_terminated();
+
+  terminate_and_drive(&mut system);
+
+  assert!(ended.is_completed(), "the end of the system completes although the boundary's close unwound");
+  drop_system(system);
+}
+
+#[test]
+fn a_message_sent_after_an_interrupted_close_is_not_kept() {
+  let (mut system, _boundary) = system_closing_with("InterruptedCloseRefusesSends", ALWAYS);
+  let handles = BoundaryHandles::of(&mut system);
+
+  terminate_and_drive(&mut system);
+
+  assert_eq!(
+    handles.sends_released(),
+    ALL_RELEASED,
+    "a message sent to a terminated system is released at once, not kept by a boundary whose close unwound"
+  );
+  drop_system(system);
+}
+
+#[test]
+fn an_envelope_accepted_before_an_interrupted_close_is_released() {
+  let (mut system, _boundary) = system_closing_with("InterruptedCloseReleasesAccepted", ALWAYS);
+  let handles = BoundaryHandles::of(&mut system);
+  let (accepted, released) = payload();
+  handles.selection.tell(accepted, handles.sender.clone());
+
+  terminate_and_drive(&mut system);
+
+  assert_eq!(
+    released.load(Ordering::SeqCst),
+    1,
+    "the envelope the boundary took before the end is released once the system has ended"
+  );
+  drop_system(system);
+}
+
+#[test]
+fn dropping_a_system_whose_close_is_interrupted_completes_termination() {
+  let (system, _boundary) = system_closing_with("DroppedInterruptedClose", 1);
+  let ended = system.when_terminated();
+
+  drop_system(system);
+
+  assert!(ended.is_completed(), "dropping the system ends it although the boundary's close unwound once");
+}
+
+#[test]
+fn an_interrupted_close_is_not_attempted_again() {
+  let (mut system, boundary) = system_closing_with("InterruptedCloseOnce", 1);
+
+  terminate_and_drive(&mut system);
+  drop_system(system);
+
+  assert_eq!(
+    boundary.attempts(),
+    1,
+    "the system tries the boundary's close once, as Pekko runs a termination callback once"
+  );
+}
+
+// The controls below pass before the fix and must keep passing after it.
+
+#[test]
+fn a_close_that_returns_ends_the_system_once() {
+  let (mut system, boundary) = system_closing_with("ReturningClose", 0);
+  let ended = system.when_terminated();
+  let handles = BoundaryHandles::of(&mut system);
+  let (accepted, released) = payload();
+  handles.selection.tell(accepted, handles.sender.clone());
+
+  terminate_and_drive(&mut system);
+
+  assert!(ended.is_completed());
+  assert_eq!(released.load(Ordering::SeqCst), 1);
+  assert_eq!(handles.sends_released(), ALL_RELEASED);
+  drop_system(system);
+  assert_eq!(boundary.attempts(), 1);
+}
+
+#[test]
+fn dropping_a_system_whose_close_returns_ends_it_once() {
+  let (system, boundary) = system_closing_with("DroppedReturningClose", 0);
+  let ended = system.when_terminated();
+
+  drop_system(system);
+
+  assert!(ended.is_completed());
+  assert_eq!(boundary.attempts(), 1);
+}
+
+#[test]
+fn a_close_interrupted_once_ends_the_system_by_the_next_drive() {
+  let (mut system, _boundary) = system_closing_with("CloseInterruptedOnce", 1);
+  let ended = system.when_terminated();
+  let handles = BoundaryHandles::of(&mut system);
+
+  terminate_and_drive(&mut system);
+
+  assert!(ended.is_completed());
+  assert_eq!(handles.sends_released(), ALL_RELEASED);
+  drop_system(system);
+}
+
+#[test]
+fn mailbox_and_function_ref_sends_after_an_interrupted_close_are_released() {
+  let (mut system, _boundary) = system_closing_with("InterruptedCloseOwnRoutes", ALWAYS);
+  let actor = system.actor_of(Props::new(|| Idle));
+  let function = system.function_ref("function", |_reference, _message| {});
+  let sender = system.dead_letters();
+
+  terminate_and_drive(&mut system);
+
+  let (to_actor, actor_released) = payload();
+  actor.tell(to_actor, sender.clone());
+  let (to_function, function_released) = payload();
+  function.tell(to_function, sender);
+  assert_eq!(actor_released.load(Ordering::SeqCst), 1, "a mailbox send after the end is released");
+  assert_eq!(function_released.load(Ordering::SeqCst), 1, "a function reference send after the end is released");
+  drop_system(system);
+}
+
+#[test]
+fn the_shard_key_stays_the_injected_boundary_across_an_interrupted_close() {
+  let (mut system, boundary) = system_closing_with("InterruptedCloseKey", ALWAYS);
+  assert_eq!(system.shard_key(), boundary.key());
+
+  terminate_and_drive(&mut system);
+
+  assert_eq!(system.shard_key(), boundary.key());
+  drop_system(system);
+}
