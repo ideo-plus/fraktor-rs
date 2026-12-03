@@ -152,7 +152,7 @@ impl Driver for ReplyDriver {
   }
 }
 
-fn is_stopped(cause: &(dyn core::error::Error + 'static)) -> bool {
+fn is_stopped(cause: &(dyn core::error::Error + Send + Sync + 'static)) -> bool {
   cause.downcast_ref::<ActorKilledException>().is_some_and(|stopped| stopped.message() == "Stopped")
 }
 
@@ -172,9 +172,7 @@ impl State<ReplyDriver> for ReplyState {
     let expected_payload = |message: &Message| match outcome {
       | Outcome::Pending => false,
       | Outcome::Replied => message.downcast_ref::<&str>() == Some(&"reply"),
-      | Outcome::Stopped => {
-        message.downcast_ref::<Status>().and_then(Status::cause).is_some_and(|cause| is_stopped(cause.as_ref()))
-      },
+      | Outcome::Stopped => message.downcast_ref::<Status>().and_then(Status::cause).is_some_and(is_stopped),
     };
     if !replies.iter().all(expected_payload) {
       return Err(IllegalStateException::new(format!("unexpected piped replies {replies:?}")).into());
