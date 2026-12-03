@@ -262,6 +262,40 @@ fn a_windowed_user_guardian_strategy_with_a_clock_set_after_the_system_takes_the
   assert!(!system.is_actor_terminated(&a));
 }
 
+#[test]
+fn weak_child_creation_under_a_windowed_user_guardian_requires_a_clock() {
+  let boundary = Arc::new(ClocklessBoundary { transport: ChannelBoundary::new() });
+  let mut system = system_with(boundary, windowed_strategy);
+  let guardian = user_guardian(&system);
+  let weak = system.downgrade();
+  let spawn = || weak.try_spawn_child(&guardian, Props::empty(), Some("child"), SupervisorStrategy::default_strategy());
+
+  let failure = catch_unwind(AssertUnwindSafe(spawn)).expect_err("weak child creation accepted a missing clock");
+  assert_eq!(panic_text(failure.as_ref()), "a finite restart window needs a monotonic clock");
+
+  system.set_clock(Arc::new(FixedClock));
+  let child = spawn().expect("weak child creation succeeds with a clock");
+  system.run_until_idle();
+  assert!(!system.is_actor_terminated(&child));
+}
+
+#[test]
+fn test_actor_creation_under_a_windowed_user_guardian_requires_a_clock() {
+  let boundary = Arc::new(ClocklessBoundary { transport: ChannelBoundary::new() });
+  let mut system = system_with(boundary, windowed_strategy);
+  let weak = system.downgrade();
+  let handle = ActorHandle::new();
+  let spawn = || weak.try_spawn_test_actor(None, Props::empty(), Some("child"), handle.clone());
+
+  let failure = catch_unwind(AssertUnwindSafe(spawn)).expect_err("test actor creation accepted a missing clock");
+  assert_eq!(panic_text(failure.as_ref()), "a finite restart window needs a monotonic clock");
+
+  system.set_clock(Arc::new(FixedClock));
+  spawn().expect("test actor creation succeeds with a clock");
+  system.run_until_idle();
+  assert!(handle.has_started());
+}
+
 // T8 (second half): a child started under `/user` with a stopping strategy
 // is decided by the `/user` strategy's decider (rule 3 (b) of design
 // 11.13.4); when that decider escalates, `/user` fails and the system ends.
