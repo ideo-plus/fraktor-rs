@@ -227,9 +227,8 @@ fn cancelling_a_rebased_scatter_gather_timeout_releases_its_captures() {
   let cancelled = Arc::new(AtomicBool::new(false));
   let capture = Arc::new(ReenterOnDrop { executor: executor.self_shared(), cancelled: cancelled.clone() });
   let captured = Arc::downgrade(&capture);
-  let key = executor
-    .arm_scatter_gather_timeout(Duration::from_secs(5), Box::new(move || drop(capture)))
-    .expect("gather timer starts");
+  let expire = Box::new(move |_: crate::kernel::executor::ScatterGatherTimeoutEnd| drop(capture));
+  let key = executor.arm_scatter_gather_timeout(Duration::from_secs(5), expire).expect("gather timer starts");
 
   executor.set_clock(Arc::new(ControlledClock(Mutex::new(Duration::from_secs(100)))));
   assert_eq!(executor.earliest_timer_deadline(), Some(Duration::from_secs(105)));
