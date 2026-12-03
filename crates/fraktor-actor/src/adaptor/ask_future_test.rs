@@ -1,6 +1,7 @@
 //! Unit tests for [`AskFuture`](super::AskFuture).
 
 use core::time::Duration;
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -110,6 +111,68 @@ fn ask_timeout_drops_pending_recipient_outside_the_reply_slot_lock() {
 
   assert!(matches!(future.try_await_result(Duration::from_secs(1)), Err(AskError::AskTimedOut)));
   assert_eq!(*result.lock().unwrap(), Some(true), "recipient drop must be able to reenter the ask");
+}
+
+#[test]
+fn a_panicking_ask_watcher_does_not_stop_other_notices_or_the_reply_pipe() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let panicking = system.function_ref("panicking", |_: &ActorRef, _: Message| panic!("watcher failure"));
+  let notices = Sink::default();
+  let notice_sink = notices.clone();
+  let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| notice_sink.record(message));
+  let replies = Sink::default();
+  let reply_sink = replies.clone();
+  let recipient = system.function_ref("recipient", move |_: &ActorRef, message: Message| reply_sink.record(message));
+  let future = responder.ask("question");
+  future.pipe_to(recipient);
+  let replier = ask_sender.take();
+  for watcher in [panicking, watcher] {
+    drop(replier.send_system_message(SystemMessage::Watch { watchee: replier.clone(), watcher }));
+  }
+
+  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replier.tell("answer", responder)));
+
+  let replies = replies.take();
+  assert_eq!(replies.len(), 1, "watcher panic suppressed the reply pipe");
+  assert_eq!(replies[0], "answer");
+  assert_eq!(notices.take().len(), 1, "watcher panic suppressed the next watcher");
+  assert!(result.is_ok(), "watcher panic must stay in its own delivery");
+}
+
+#[test]
+fn a_blocked_ask_watcher_does_not_delay_another_ask_deadline() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let (entered, blocked) = mpsc::channel();
+  let (release, released) = mpsc::channel::<()>();
+  let released = Mutex::new(released);
+  let blocker = system.function_ref("blocker", move |_: &ActorRef, _: Message| {
+    entered.send(()).unwrap();
+    drop(released.lock().unwrap().recv_timeout(Duration::from_secs(4)));
+  });
+  let quiet = system.function_ref("quiet", |_: &ActorRef, _: Message| {});
+  let timeout = Timeout::new(Duration::from_millis(100));
+  let _first = responder.ask_with_timeout("first", timeout);
+  let first = ask_sender.take();
+  drop(first.send_system_message(SystemMessage::Watch { watchee: first.clone(), watcher: blocker }));
+  blocked.recv_timeout(Duration::from_secs(2)).expect("the first watcher received its notice");
+
+  let second = responder.ask_with_timeout("second", timeout);
+  let second_replier = ask_sender.take();
+  drop(second_replier.send_system_message(SystemMessage::Watch { watchee: second_replier.clone(), watcher: quiet }));
+  let state = second.slot.0.lock().unwrap();
+  let (state, _) =
+    second.slot.1.wait_timeout_while(state, Duration::from_millis(700), |state| state.outcome.is_none()).unwrap();
+  let expired = matches!(state.outcome, Some(super::AskOutcome::TimedOut));
+  drop(state);
+  drop(release);
+
+  assert!(expired, "a blocked watcher prevented another deadline from expiring");
 }
 
 #[test]

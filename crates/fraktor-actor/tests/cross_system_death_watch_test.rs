@@ -104,6 +104,27 @@ fn fish_for_debug(probe: &mut TestProbe, expected: &str) {
   });
 }
 
+#[test]
+fn another_system_can_register_a_watch_on_behalf_of_a_mailbox_actor() {
+  let mut owner = ActorSystem::new("WatcherOwner", Arc::new(ChannelBoundary::new()));
+  let mut other = ActorSystem::new("WatchTarget", Arc::new(ChannelBoundary::new()));
+  let mut probe = TestProbe::new(&mut owner);
+  let probe_ref = probe.ref_handle();
+  let watcher = owner.actor_of(Props::new(move || WatcherActor { probe: probe_ref.clone() }));
+  let target = other.actor_of(Props::new(|| Passive));
+
+  other.watch(&watcher, &target);
+  owner.run_until_idle();
+  other.run_until_idle();
+  other.stop(&target);
+  other.run_until_idle();
+  owner.run_until_idle();
+
+  let notice =
+    probe.fish_for_specific_message(WAIT_TIMEOUT, |message| message.downcast_ref::<ObservedTerminated>().cloned());
+  assert_eq!(notice, ObservedTerminated { target, existence_confirmed: true, address_terminated: false });
+}
+
 // R1: EventStreamSpec.scala:349-378 (two systems, already-terminated actor from SysB).
 #[test]
 fn r1_event_stream_unsubscribes_already_terminated_actor_from_other_system() {
@@ -510,8 +531,8 @@ fn r7_cross_system_watch_function_ref_and_guardian() {
   }
   assert_eq!(notices, expected, "removing either registration leaves the other watch active");
 
-  // Terminate SysB -> watcher_a gets Terminated(user_guardian_b, true, false).
-  sys_b.terminate();
+  // Normal Drop terminates SysB and enqueues the guardian notice for SysA.
+  drop(sys_b);
   sys_a.run_until_idle();
   let obs_guardian = probe_a.expect_msg_type::<ObservedTerminated>();
   assert_eq!(

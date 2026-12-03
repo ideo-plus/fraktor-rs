@@ -230,13 +230,7 @@ impl<C: MailboxCell> Mailbox<C> {
   /// Hands the message back when [`system_enqueue`](Self::system_enqueue)
   /// does.
   pub(crate) fn system_send(mailbox: &Arc<Self>, message: SystemMessage) -> Result<(), SystemMessage> {
-    let is_dwn = matches!(&message, SystemMessage::DeathWatchNotification { .. });
     mailbox.system_enqueue(message)?;
-    if is_dwn {
-      if let Some(executor) = mailbox.executor() {
-        executor.inc_pending_dwms();
-      }
-    }
     Self::schedule(mailbox);
     Ok(())
   }
@@ -322,10 +316,15 @@ impl<C: MailboxCell> Mailbox<C> {
   /// (Pekko's `Mailbox.systemEnqueue`, invariant I12).
   pub(crate) fn system_enqueue(&self, message: SystemMessage) -> Result<(), SystemMessage> {
     let status = &self.status;
+    let executor =
+      if matches!(&message, SystemMessage::DeathWatchNotification { .. }) { self.executor() } else { None };
     self.gate.with(|gate| {
       if status.is_closed() {
         Err(message)
       } else {
+        if let Some(executor) = &executor {
+          executor.inc_pending_dwms();
+        }
         gate.system.push_back(message);
         status.raise_system_flag();
         Ok(())

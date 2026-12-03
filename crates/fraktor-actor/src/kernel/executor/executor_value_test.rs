@@ -500,6 +500,22 @@ fn unstash_all_accounts_for_partially_enqueued_terminated_when_reentrant_dead_le
 }
 
 #[test]
+fn enqueue_accounts_for_a_death_watch_notification_before_a_run_can_take_it() {
+  let executor = death_watch_executor();
+  let watcher = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
+  let mailbox = executor.mailbox_of(&watcher).unwrap();
+  mailbox
+    .system_enqueue(SystemMessage::DeathWatchNotification {
+      actor: watchee,
+      existence_confirmed: true,
+      address_terminated: false,
+    })
+    .unwrap();
+  assert_eq!(executor.manual.pending_dwms(), 1, "the published notice must already be counted");
+}
+
+#[test]
 fn closed_mailbox_drains_pending_death_watch_notifications_without_leaking_or_underflowing() {
   let executor = death_watch_executor();
   let watcher_batch = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();

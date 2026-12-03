@@ -22,6 +22,7 @@ use core::fmt;
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
+use std::sync::mpsc;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -243,16 +244,46 @@ fn notify_ask_watchers(closed: AskWatchers) {
   }
   if let Some(watchee) = closed.replier {
     for watcher in closed.watchers {
-      if !watcher.is_dead_letters() {
-        drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
-          actor: watchee.clone(),
-          existence_confirmed: true,
-          address_terminated: false,
-        }));
-      }
+      notify_ask_watcher(watchee.clone(), &watcher);
     }
   }
   drop(closed.discarded);
+}
+
+fn notify_ask_watcher(watchee: ActorRef, watcher: &ActorRef) {
+  if watcher.is_dead_letters() {
+    return;
+  }
+  // A function watcher can call user code on this thread.
+  drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+      actor: watchee,
+      existence_confirmed: true,
+      address_terminated: false,
+    }));
+  })));
+}
+
+fn watch_timeout_delivery() -> &'static mpsc::Sender<AskWatchers> {
+  static DELIVERY: OnceLock<mpsc::Sender<AskWatchers>> = OnceLock::new();
+  DELIVERY.get_or_init(|| {
+    let (sender, receiver) = mpsc::channel();
+    let receiver = Arc::new(Mutex::new(receiver));
+    for _ in 0..2 {
+      let receiver = receiver.clone();
+      std::thread::Builder::new()
+        .name(String::from("fraktor-ask-death-watch"))
+        .spawn(move || loop {
+          let next = lock(&receiver).recv();
+          let Ok(closed) = next else {
+            break;
+          };
+          drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notify_ask_watchers(closed))));
+        })
+        .expect("failed to start ask DeathWatch delivery");
+    }
+    sender
+  })
 }
 
 fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Cancellable> {
@@ -265,6 +296,7 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Can
   // A positive delay keeps scheduling from running the callback inline under the slot lock.
   let delay = deadline.saturating_duration_since(Instant::now()).clamp(settings.tick_duration(), settings.max_delay());
   let slot = Arc::downgrade(slot);
+  let delivery = watch_timeout_delivery();
   let task = FnSchedulerTask::new(move || {
     if let Some(slot) = slot.upgrade() {
       let (expired, previous_timeout) = {
@@ -279,8 +311,9 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Can
         (expired, previous)
       };
       drop(previous_timeout);
-      // A calling-thread watcher can run user code here.
-      drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notify_ask_watchers(expired))));
+      if expired.timeout.is_some() {
+        delivery.send(expired).expect("ask DeathWatch delivery remains available");
+      }
     }
   });
   scheduler
@@ -451,12 +484,8 @@ impl ActorRef {
             (expired, already_closed)
           };
           notify_ask_watchers(expired);
-          if already_closed && !watcher.is_dead_letters() {
-            drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
-              actor: watchee,
-              existence_confirmed: true,
-              address_terminated: false,
-            }));
+          if already_closed {
+            notify_ask_watcher(watchee, &watcher);
           }
         }
       },

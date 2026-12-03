@@ -1496,6 +1496,12 @@ impl SharedTables {
   /// Routes a system message addressed to a target without a local mailbox.
   fn route_non_cell_system_message(&self, target: &ActorRef, message: SystemMessage) {
     match message {
+      | SystemMessage::Watch { watchee, watcher } if target == &watcher && self.owns(target) => {
+        self.add_external_watch(target, &watchee, None);
+      },
+      | SystemMessage::Unwatch { watchee, watcher } if target == &watcher && self.owns(target) => {
+        self.unwatch(target, &watchee);
+      },
       | SystemMessage::Watch { watchee, watcher } => self.non_cell_add_watcher(target, watchee, watcher),
       | SystemMessage::Unwatch { watchee, watcher } => self.non_cell_rem_watcher(target, watchee, watcher),
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
@@ -5421,6 +5427,10 @@ impl SharedTables {
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
   pub(crate) fn watch(&self, watcher: &ActorRef, target: &ActorRef) {
+    if watcher != target && !self.owns(watcher) {
+      self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
+      return;
+    }
     self.add_external_watch(watcher, target, None);
   }
 
@@ -5589,6 +5599,10 @@ impl SharedTables {
 
   /// Stops `watcher` from receiving the notice of `target`.
   pub(crate) fn unwatch(&self, watcher: &ActorRef, target: &ActorRef) {
+    if watcher != target && !self.owns(watcher) {
+      self.send_system_message(watcher, SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() });
+      return;
+    }
     if self.is_user_guardian(watcher) {
       self.unwatch_as_user_guardian(target);
       return;
