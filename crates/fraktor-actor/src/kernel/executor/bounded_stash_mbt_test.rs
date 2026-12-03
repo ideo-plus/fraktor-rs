@@ -30,7 +30,7 @@ use crate::kernel::{
     DeadLetter,
   },
   sync::Arc,
-  tests::run_mbt,
+  tests::{assert_rejects_mutants, run_mbt},
 };
 
 const STASH_CAP: usize = 3;
@@ -252,5 +252,31 @@ fn bounded_stash_matches_quint_spec() {
     500,
     40,
     BoundedStashDriver::default(),
+  );
+}
+
+// Negative controls (#739): each mutant takes one of the mistakes the spec
+// names, and the real stash rejects its traces. The off-by-one of the stash's
+// capacity (`stashNextBugOffByOne`) is not among them: within these bounds no
+// trace stashes a fourth message, so its traces stay those of the spec.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn bounded_stash_rejects_each_mutant() {
+  assert_rejects_mutants(
+    "bounded_stash_matches_quint_spec",
+    "specs/bounded_stash.qnt",
+    None,
+    ("0x12345", 500, 40),
+    &[
+      // unstashAll drops the newest stashed messages on overflow.
+      (
+        "unstash-drops-newest",
+        "action unstashAll = unstashAllWith(\"oldest\")",
+        "action unstashAll = unstashAllWith(\"newest\")",
+      ),
+      // stop drops the newest stashed messages on overflow.
+      ("stop-drops-newest", "action stop = stopWith(\"oldest\")", "action stop = stopWith(\"newest\")"),
+    ],
+    BoundedStashDriver::default,
   );
 }

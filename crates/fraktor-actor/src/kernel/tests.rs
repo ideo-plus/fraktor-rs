@@ -18,7 +18,8 @@ mod critical;
 mod mbt_support_test;
 
 pub(crate) use mbt_support_test::{
-  pick_bool, pick_enum, pick_i64, pick_value, replay_mbt, run_mbt, run_mbt_with_step, ModelEntry,
+  assert_rejects_mutants, pick_bool, pick_enum, pick_i64, pick_value, replay_mbt, run_mbt, run_mbt_with_step,
+  ModelEntry,
 };
 
 use self::critical::{assert_critical_section, Use};
