@@ -330,6 +330,7 @@ fn mailbox_close_drain_runs_replay_on_the_executor() {
     ("twoListsAndClosedSendTest", traces.two_lists_and_closed_send_test),
     ("nonFatalHookTest", traces.non_fatal_hook_test),
     ("childWaitTest", traces.child_wait_test),
+    ("currentOrderTest", traces.current_order_test),
   ] {
     let setup = Setup::of(run, &steps);
     assert_eq!(replay(&setup), Outcome::of_model(&steps), "{run} ({setup:?})");
