@@ -4285,10 +4285,13 @@ impl SharedTables {
   /// Reads `target`'s retained instance into its handle while the actor
   /// waits for its parent's decision on a failure, as Pekko's
   /// `underlyingActor` returns the failed instance without a turn of
-  /// the parent. Answers `true` only when it wrote the handle, and
-  /// `false`, reading nothing, when the actor is not failed, has no
-  /// instance or no test handle, or a run has its cell out; the caller
-  /// then reads through a probe. The read sends no probe, fires no timer
+  /// the parent. An actor whose parent has failed and waits for the
+  /// grandparent's decision is read the same way: the parent's failure
+  /// suspends it and keeps its instance. Answers `true` only when it
+  /// wrote the handle, and `false`, reading nothing, when neither the
+  /// actor nor its parent awaits a decision, the actor has no instance or
+  /// no test handle, or a run has its cell out; the caller then reads
+  /// through a probe. The read sends no probe, fires no timer
   /// and leaves the receive timeout deadline alone.
   #[cfg(feature = "test-support")]
   pub(crate) fn read_failed_directly(&self, target: &ActorRef) -> bool {
@@ -4296,7 +4299,14 @@ impl SharedTables {
       return false;
     };
     let awaits_decision = |cell: &ActorCell| cell.perpetrator().is_some() && cell.is_created();
-    if mailbox.with_cell(awaits_decision) != Some(true) {
+    let Some((own, parent)) = mailbox.with_cell(|cell| (awaits_decision(cell), cell.parent())) else {
+      return false;
+    };
+    // A parent's failure suspends this actor and keeps its instance until
+    // the grandparent decides. The parent's cell is read outside this
+    // actor's gate lock.
+    let parent_held = || parent.as_ref().is_some_and(|parent| self.awaits_failure_decision(parent));
+    if !own && !parent_held() {
       return false;
     }
     // The gate is read again on the taken cell: a run may have handled
@@ -4304,7 +4314,8 @@ impl SharedTables {
     let Some(cell) = mailbox.try_take_cell() else {
       return false;
     };
-    let Some(handle) = cell.handle().filter(|_| awaits_decision(&cell)) else {
+    let held = awaits_decision(&cell) || (cell.is_created() && parent_held());
+    let Some(handle) = cell.handle().filter(|_| held) else {
       drop(mailbox.release_cell(cell));
       return false;
     };
@@ -4314,6 +4325,14 @@ impl SharedTables {
     drop(mailbox.release_cell(cell));
     fatal.disarm();
     true
+  }
+
+  /// Returns whether `actor` has failed and waits for its parent's
+  /// decision with its instance in place, not for children it stops.
+  #[cfg(feature = "test-support")]
+  fn awaits_failure_decision(&self, actor: &ActorRef) -> bool {
+    self.with_cell(actor, |cell| cell.perpetrator().is_some() && cell.is_created()) == Some(true)
+      && !self.is_waiting(actor)
   }
 
   /// Runs one synchronous `set_state` request on `target` and settles
