@@ -43,6 +43,8 @@ const DEFAULT: &str = "pekko.actor.default-mailbox";
 const BOUNDED: &str = "pekko.actor.mailbox.bounded-queue-based";
 const UNBOUNDED_DEQUE: &str = "pekko.actor.mailbox.unbounded-deque-based";
 const BOUNDED_DEQUE: &str = "pekko.actor.mailbox.bounded-deque-based";
+const BOUNDED_CONTROL: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
+const UNBOUNDED_CONTROL: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
 
 struct Control;
 impl ControlMessage for Control {}
@@ -111,6 +113,7 @@ fn fixture() -> DispatchSettings {
     .define_mailbox(DEFAULT, MailboxDefinition::bounded(2, 0))
     .set_mailbox_kind(DEFAULT, MailboxKind::Unbounded)
     .set_dispatcher_mailbox_kind("unbounded", MailboxKind::Unbounded)
+    .set_dispatcher_mailbox_kind("bounded-no-requirement", MailboxKind::Bounded)
     .set_dispatcher_mailbox_kind("requiring-bounded", MailboxKind::Bounded)
     .set_dispatcher_mailbox_requirement("requiring-bounded", MailboxSemantics::Bounded.into());
   settings
@@ -158,6 +161,17 @@ fn actor_requirements_select_the_reference_queues() {
 #[test]
 fn explicit_mailbox_and_dispatcher_choices_are_verified_in_priority_order() {
   let mut system = system(fixture(), Dispatchers::default());
+  assert_delivery::<AnyQueue>(
+    &mut system,
+    |props| props.with_dispatcher("bounded-no-requirement").with_mailbox(UNBOUNDED_CONTROL),
+    &["control", "first", "last"],
+  );
+  assert_delivery::<AnyQueue>(
+    &mut system,
+    |props| props.with_dispatcher("bounded-no-requirement"),
+    &["first", "control"],
+  );
+  assert_delivery::<AnyQueue>(&mut system, |props| props.with_mailbox(BOUNDED_CONTROL), &["control", "first"]);
   assert_delivery::<Bounded>(
     &mut system,
     |props| props.with_dispatcher("unbounded").with_mailbox(BOUNDED),
@@ -179,6 +193,19 @@ fn explicit_mailbox_and_dispatcher_choices_are_verified_in_priority_order() {
     assert!(matches!(system.actor_of_named(rejected, "candidate"), Err(ActorCreationError::Configuration(_))));
   }
   assert!(system.actor_of_named(Props::empty(), "candidate").is_ok());
+}
+
+#[test]
+fn omitted_dispatcher_still_enforces_its_requirement() {
+  let mut settings = fixture();
+  settings
+    .set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, MailboxKind::Unbounded)
+    .set_dispatcher_mailbox_requirement(DEFAULT_DISPATCHER_ID, MailboxSemantics::Bounded.into());
+  let mut system = system(settings, Dispatchers::default());
+  assert_delivery::<AnyQueue>(&mut system, |props| props, &["first", "control"]);
+  assert_delivery::<BoundedControl>(&mut system, |props| props, &["control", "first"]);
+  let props = Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID);
+  assert!(matches!(system.actor_of_named(props, "explicit"), Err(ActorCreationError::Configuration(_))));
 }
 
 #[test]
@@ -269,4 +296,19 @@ fn pool_checks_routee_requirements_before_registering_the_router() {
   actor.tell(Control, actor.clone());
   system.run_until_idle();
   assert_eq!(*received.lock().unwrap(), ["control", "first"]);
+}
+
+#[test]
+fn pool_rejects_an_incompatible_head_mailbox() {
+  let mut settings = fixture();
+  settings
+    .set_dispatcher_mailbox_requirement("head", MailboxSemantics::Bounded.into())
+    .set_dispatcher_mailbox_kind("head", MailboxKind::Unbounded);
+  let mut system = system(settings, Dispatchers::default());
+  let props = recorder::<UnboundedControl>().0.with_router(RouterConfig {
+    pool: PoolKind::RoundRobin,
+    nr_of_instances: 1,
+    router_dispatcher: Some("head".into()),
+  });
+  assert!(matches!(system.actor_of_named(props, "pool"), Err(ActorCreationError::Configuration(_))));
 }

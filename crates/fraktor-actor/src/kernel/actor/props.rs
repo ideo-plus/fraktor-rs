@@ -39,15 +39,15 @@ type ActorFactory = Arc<dyn Fn(&mut ActorContext<'_>) -> Box<dyn Actor> + Send +
 ///
 /// Mirrors `org.apache.pekko.actor.Props`, which packages a factory, the actor
 /// class, and its arguments. The factory captures its arguments and the recipe
-/// records the actor type's mailbox requirement. A recipe is reusable: a supervisor restarts a failed child by
-/// building a fresh actor from the same recipe.
+/// records the actor type's mailbox requirement. A supervisor can reuse the
+/// recipe to build a fresh actor when a child fails.
 ///
 /// A recipe travels as a message, because a test supervisor answers an `ask`
 /// with the recipe for the child it creates. A `Message` must be `Send + Sync`,
 /// so the recipe must be too.
 pub struct Props {
   factory: ActorFactory,
-  mailbox_requirement: Option<MailboxRequirement>,
+  mailbox_requirement: Option<Arc<MailboxRequirement>>,
   dispatcher: Option<Arc<str>>,
   mailbox: Option<Arc<str>>,
   router: Option<crate::kernel::actor::RouterConfig>,
@@ -116,7 +116,7 @@ impl Props {
   {
     Self {
       factory: Arc::new(move |context| Box::new(factory(context))),
-      mailbox_requirement: A::mailbox_requirement(),
+      mailbox_requirement: A::mailbox_requirement().map(Arc::new),
       dispatcher: None,
       mailbox: None,
       router: None,
@@ -187,7 +187,7 @@ impl Props {
   }
 
   pub(crate) fn mailbox_requirement(&self) -> Option<&MailboxRequirement> {
-    self.mailbox_requirement.as_ref()
+    self.mailbox_requirement.as_deref()
   }
 
   /// Records the router this recipe's actor would head.
