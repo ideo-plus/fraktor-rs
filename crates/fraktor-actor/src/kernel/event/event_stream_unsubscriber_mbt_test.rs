@@ -19,11 +19,17 @@
 //!
 //! Each trace gets a system on a [`HoldingBoundary`], three function references
 //! as the subscribers 0 (the listener), 1, and 2, and a stream made on that
-//! system whose unsubscriber has not started. The boundary holds back the two
-//! kinds of envelope the model queues, the registration notices of the stream
-//! (`pending`) and the `Terminated` the unsubscriber receives (`terminatedQ`),
-//! and lets the system see one only when the trace delivers it. Every other
-//! envelope goes through at once.
+//! system whose unsubscriber has not started. The boundary holds back the
+//! registration notices of the stream (`pending`) and lets the system see one
+//! only when the trace delivers it. Every other envelope goes through at once.
+//!
+//! The unsubscriber is a function reference, and a function reference runs its
+//! handler when a message is posted to it. So the `Terminated` it receives is
+//! handled at once, where the model queues it in `terminatedQ` until
+//! `deliverTerminated`: of the model's orders, the implementation takes only
+//! those in which every `Terminated` is delivered as soon as it is queued. Until the queue is
+//! empty the subscription table of the model still holds a subscriber the
+//! implementation has already removed.
 //!
 //! How the actions run, from this module inside `event_stream`:
 //!
@@ -38,23 +44,27 @@
 //!   subscribe and `notify_unsubscriber(.., false)` for an unsubscribe.
 //! - `deliverNoticeWith`: the first held notice is let through, and the system
 //!   runs until idle.
-//! - `deliverTerminated`: the first held `Terminated` is let through, and the
-//!   system runs until idle.
-//! - `stop(s)`: `ActorSystem::stop` of subscriber `s`, then a run until idle,
-//!   which leaves the `Terminated` for the unsubscriber held.
+//! - `deliverTerminated`: nothing; the unsubscriber has already handled it.
+//! - `stop(s)`: `ActorSystem::stop` of subscriber `s`, then a run until idle.
 //!
-//! The compared state: `started` (the stream has an unsubscriber), `alive`,
-//! `subscribed` (the subscription table), `watched` (the executor's watch
-//! table for the unsubscriber), `pending` and `terminatedQ` (what the boundary
-//! holds, in order). `outbox`, `lockedBy`, `panicked`, and `lastAction` are not
-//! compared: the replay has one thread, so its lends are never refused.
+//! The compared state, at every step: `started` (the stream has an
+//! unsubscriber), `alive`, `watched` (the executor's watch table for the
+//! unsubscriber), and `pending` (the notices the boundary holds, in order).
+//! `subscribed` (the subscription table) is compared where the model is
+//! quiescent (nothing posted or queued and no notice waiting with a caller),
+//! for the reason above. `terminatedQ`, `outbox`, `lockedBy`, `panicked`, and
+//! `lastAction` are not compared: the replay has one thread, so its lends are
+//! never refused.
 //!
 //! The negative controls replay the spec's three broken steps against the same
 //! driver: delivery without the recheck on `Register`, without the recheck on
 //! `Unregister`, and a caller that watches at once under the executor's lock
 //! (`watchAndUnlockBug` runs the stream's post).
 
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  vec::Vec,
+};
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -67,7 +77,6 @@ use super::super::{EventStream, UnsubscriberNotice};
 use crate::{
   adaptor::ChannelBoundary,
   kernel::{
-    actor::Terminated,
     actor_ref::ActorRef,
     actor_system::ActorSystem,
     dispatch::WakeSignal,
@@ -98,8 +107,8 @@ struct Notice {
   s: i64,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-struct EventStreamUnsubscriberState {
+#[derive(Deserialize)]
+struct SpecState {
   started: bool,
   alive: BTreeSet<i64>,
   subscribed: BTreeSet<i64>,
@@ -107,11 +116,52 @@ struct EventStreamUnsubscriberState {
   pending: Vec<Notice>,
   #[serde(rename = "terminatedQ")]
   terminated_q: Vec<i64>,
+  outbox: BTreeMap<i64, Vec<Notice>>,
+  #[serde(rename = "lockedBy")]
+  locked_by: i64,
 }
 
-/// A boundary that holds back the registration notices and the `Terminated`
-/// envelopes until the replay lets one through, and passes everything else to
-/// a [`ChannelBoundary`].
+#[derive(Debug, Eq, Deserialize)]
+#[serde(from = "SpecState")]
+struct EventStreamUnsubscriberState {
+  started: bool,
+  alive: BTreeSet<i64>,
+  subscribed: BTreeSet<i64>,
+  watched: BTreeSet<i64>,
+  pending: Vec<Notice>,
+  quiescent: bool,
+}
+
+impl From<SpecState> for EventStreamUnsubscriberState {
+  fn from(spec: SpecState) -> Self {
+    let quiescent = spec.pending.is_empty()
+      && spec.terminated_q.is_empty()
+      && spec.outbox.values().all(Vec::is_empty)
+      && spec.locked_by == 0;
+    Self {
+      started: spec.started,
+      alive: spec.alive,
+      subscribed: spec.subscribed,
+      watched: spec.watched,
+      pending: spec.pending,
+      quiescent,
+    }
+  }
+}
+
+impl PartialEq for EventStreamUnsubscriberState {
+  fn eq(&self, other: &Self) -> bool {
+    self.started == other.started
+      && self.alive == other.alive
+      && self.watched == other.watched
+      && self.pending == other.pending
+      && self.quiescent == other.quiescent
+      && (!self.quiescent || self.subscribed == other.subscribed)
+  }
+}
+
+/// A boundary that holds back the registration notices until the replay lets
+/// one through, and passes everything else to a [`ChannelBoundary`].
 struct HoldingBoundary {
   inner: ChannelBoundary,
   held: Mutex<Vec<Envelope>>,
@@ -125,16 +175,6 @@ impl HoldingBoundary {
       .iter()
       .filter_map(|envelope| envelope.message().downcast_ref::<UnsubscriberNotice>())
       .map(|notice| (notice.register, notice.subscriber.clone()))
-      .collect()
-  }
-
-  fn held_terminations(&self) -> Vec<ActorRef> {
-    self
-      .held
-      .lock()
-      .iter()
-      .filter_map(|envelope| envelope.message().downcast_ref::<Terminated>())
-      .map(|terminated| terminated.target().clone())
       .collect()
   }
 
@@ -166,7 +206,7 @@ impl ShardBoundary for HoldingBoundary {
 
   fn post(&self, envelope: Envelope) {
     let message = envelope.message();
-    if message.is::<UnsubscriberNotice>() || message.is::<Terminated>() {
+    if message.is::<UnsubscriberNotice>() {
       self.held.lock().push(envelope);
     } else {
       self.inner.post(envelope);
@@ -338,9 +378,8 @@ impl State<EventStreamUnsubscriberDriver> for EventStreamUnsubscriberState {
         world.id_of(subscriber).map(|s| Notice { kind, s })
       })
       .collect::<Result<Vec<_>>>()?;
-    let terminated_q =
-      world.boundary.held_terminations().iter().map(|target| world.id_of(target)).collect::<Result<Vec<_>>>()?;
-    Ok(Self { started: unsubscriber.is_some(), alive, subscribed, watched, pending, terminated_q })
+    let quiescent = pending.is_empty() && driver.outbox.iter().all(Option::is_none);
+    Ok(Self { started: unsubscriber.is_some(), alive, subscribed, watched, pending, quiescent })
   }
 }
 
@@ -370,13 +409,12 @@ impl Driver for EventStreamUnsubscriberDriver {
       | "post" | "watchAndUnlockBug" => self.post(pick_i64(step, "t")?),
       | "lockToWatchBug" => Ok(()),
       | "deliverNoticeWith" => self.world()?.deliver_first(|message| message.is::<UnsubscriberNotice>()),
-      | "deliverTerminated" => self.world()?.deliver_first(|message| message.is::<Terminated>()),
+      | "deliverTerminated" => Ok(()),
       | "stop" => {
         let s = pick_i64(step, "s")?;
         let world = self.world()?;
         let subscriber = world.subscriber(s)?;
         world.system.stop(&subscriber);
-        // Work the stop leaves runs now; the `Terminated` it posts is held.
         world.system.run_until_idle();
         Ok(())
       },
