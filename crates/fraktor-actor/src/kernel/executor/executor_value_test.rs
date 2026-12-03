@@ -6953,24 +6953,51 @@ mod actor_creation_configuration {
   }
 
   #[test]
-  fn empty_dispatcher_without_a_definition_falls_back_only_for_validation() {
+  fn omitted_and_empty_dispatcher_take_stash_from_default_dispatcher_and_mailbox_capacity_from_default_mailbox() {
+    let limit = CapacityLimit::from_count;
     let mut settings = DispatchSettings::new();
     settings.define_dispatcher(DEFAULT_DISPATCHER_ID, MailboxDefinition::bounded(11, 13));
-    let mut system = system_with_dispatch_settings(settings);
-    let unlimited = CapacityLimit::Unlimited;
-    for (props, expected) in [
-      (Props::empty(), (unlimited, unlimited)),
-      (Props::empty().with_dispatcher(""), (unlimited, unlimited)),
-      (
-        Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID),
-        (CapacityLimit::from_count(11), CapacityLimit::from_count(13)),
-      ),
-    ] {
-      let actor = system.try_actor_of(props, None).unwrap();
+    let mut with_default_mailbox = settings.clone();
+    with_default_mailbox.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(30, 40));
+    for (settings, omitted) in
+      [(settings, (CapacityLimit::Unlimited, limit(13))), (with_default_mailbox, (limit(30), limit(13)))]
+    {
+      let mut system = system_with_dispatch_settings(settings);
+      for (props, expected) in [
+        (Props::empty(), omitted),
+        (Props::empty().with_dispatcher(""), omitted),
+        (Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
+      ] {
+        let actor = system.try_actor_of(props, None).unwrap();
+        Executor::lend(system.executor_for_test(), |executor| {
+          assert_eq!(executor.capacities_of(&actor), expected);
+        });
+      }
       Executor::lend(system.executor_for_test(), |executor| {
-        assert_eq!(executor.capacities_of(&actor), expected);
+        let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
+        assert_eq!(executor.capacities_of(&listener), (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
       });
     }
+  }
+
+  #[test]
+  fn default_dispatcher_mailbox_kind_applies_to_an_explicit_default_dispatcher_but_not_to_the_dead_letter_listener() {
+    // The kind an omitted dispatcher selects belongs to #578's `getMailboxType` scope.
+    let mut settings = DispatchSettings::new();
+    settings.set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, MailboxKind::BoundedControlAware);
+    let mut system = system_with_dispatch_settings(settings);
+    let actor = system.try_actor_of(Props::empty().with_dispatcher(DEFAULT_DISPATCHER_ID), None).unwrap();
+    Executor::lend(system.executor_for_test(), |executor| {
+      // A bounded kind on an unlimited recipe takes the default bound, so
+      // the capacity shows which kind built the mailbox.
+      assert_eq!(
+        executor.capacities_of(&actor),
+        (CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY), CapacityLimit::Unlimited)
+      );
+      let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
+      assert!(executor.with_cell(&listener, |_| ()).is_some(), "the listener has no cell to read");
+      assert_eq!(executor.capacities_of(&listener), (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
+    });
   }
 
   #[test]
@@ -7000,7 +7027,7 @@ mod actor_creation_configuration {
     for (props, expected) in [
       (Props::empty().with_dispatcher(""), (limit(3), limit(5))),
       (Props::empty().with_dispatcher("").with_mailbox("registered"), (unlimited, limit(7))),
-      (Props::empty().with_dispatcher("").with_mailbox(""), (unlimited, limit(5))),
+      (Props::empty().with_dispatcher("").with_mailbox(""), (limit(3), limit(5))),
     ] {
       let actor = system.try_actor_of(props, None).expect("valid empty key takes precedence over the broken default");
       Executor::lend(system.executor_for_test(), |executor| {
@@ -7144,16 +7171,24 @@ mod actor_creation_configuration {
   fn system_router_head_preserves_capacity_controls() {
     let mut settings = router_capacity_settings();
     let limit = CapacityLimit::from_count;
-    let unlimited = CapacityLimit::Unlimited;
-    for (head, expected) in [
-      (Some(""), (unlimited, unlimited)),
-      (None, (limit(11), limit(13))),
-      (Some(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
-      (Some("head"), (limit(3), limit(5))),
-    ] {
-      let mut system = system_with_dispatch_settings(settings.clone());
-      let router = system.try_actor_of(router_with_dispatcher(head), None).unwrap();
-      Executor::lend(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
+    // An unregistered "" head is accepted under the port's empty-name
+    // contract; the original refuses it (`hasDispatcher("")` raises
+    // `ConfigException.BadPath`).
+    let mut with_default_mailbox = settings.clone();
+    with_default_mailbox.define_mailbox("pekko.actor.default-mailbox", MailboxDefinition::bounded(30, 40));
+    for (settings, empty_head) in
+      [(settings.clone(), (CapacityLimit::Unlimited, limit(13))), (with_default_mailbox, (limit(30), limit(13)))]
+    {
+      for (head, expected) in [
+        (Some(""), empty_head),
+        (None, (limit(11), limit(13))),
+        (Some(DEFAULT_DISPATCHER_ID), (limit(11), limit(13))),
+        (Some("head"), (limit(3), limit(5))),
+      ] {
+        let mut system = system_with_dispatch_settings(settings.clone());
+        let router = system.try_actor_of(router_with_dispatcher(head), None).unwrap();
+        Executor::lend(system.executor_for_test(), |executor| assert_eq!(executor.capacities_of(&router), expected));
+      }
     }
     settings.alias_dispatcher("", "head");
     let mut system = system_with_dispatch_settings(settings);
@@ -7313,7 +7348,7 @@ mod actor_creation_configuration {
       (Some("with-stash"), (unlimited, limit(7))),
       (Some("with-mailbox"), (limit(2), limit(5))),
       (Some("unlimited"), (unlimited, unlimited)),
-      (Some(""), (unlimited, limit(5))),
+      (Some(""), (limit(3), limit(5))),
     ] {
       let mut props = Props::empty().with_dispatcher("via-alias");
       if let Some(mailbox) = mailbox {
@@ -7324,6 +7359,40 @@ mod actor_creation_configuration {
         assert_eq!(executor.capacities_of(&actor), expected, "{mailbox:?}");
       });
     }
+  }
+
+  #[test]
+  fn executor_default_mailbox_capacity_fallback_and_dispatcher_priority() {
+    use crate::kernel::actor::dispatch_settings::DEFAULT_MAILBOX_ID;
+
+    let mut settings = DispatchSettings::new();
+    let limit = CapacityLimit::from_count;
+    settings
+      .define_dispatcher("with-stash", MailboxDefinition::new(None, Some(limit(20))))
+      .define_dispatcher("without-stash", MailboxDefinition::new(None, None))
+      .define_mailbox("custom-no-stash", MailboxDefinition::new(Some(limit(2)), None))
+      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(30, 40));
+
+    let mut system = system_with_dispatch_settings(settings);
+    for (props, expected) in [
+      (Props::empty(), (limit(30), limit(40))),
+      (Props::empty().with_dispatcher(""), (limit(30), limit(40))),
+      (Props::empty().with_mailbox(""), (limit(30), limit(40))),
+      (Props::empty().with_dispatcher("with-stash").with_mailbox(DEFAULT_MAILBOX_ID), (limit(30), limit(20))),
+      (Props::empty().with_dispatcher("without-stash").with_mailbox(DEFAULT_MAILBOX_ID), (limit(30), limit(40))),
+      (Props::empty().with_dispatcher("with-stash").with_mailbox("custom-no-stash"), (limit(2), limit(20))),
+      (Props::empty().with_dispatcher("without-stash").with_mailbox("custom-no-stash"), (limit(2), limit(40))),
+    ] {
+      let actor = system.try_actor_of(props, None).unwrap();
+      Executor::lend(system.executor_for_test(), |executor| {
+        assert_eq!(executor.capacities_of(&actor), expected);
+      });
+    }
+    Executor::lend(system.executor_for_test(), |executor| {
+      let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
+      let capacities = executor.with_cell(&listener, ActorCell::capacities).expect("dead-letter listener cell");
+      assert_eq!(capacities, (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
+    });
   }
 }
 
