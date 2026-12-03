@@ -14,8 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Replays `specs/test_fsm_ref.qnt` (module `test_fsm_ref_decision`)
-//! against a real `TestFsmRef` through `quint-connect`.
+//! Replays `specs/test_fsm_ref_decision.qnt` against a real `TestFsmRef`
+//! through `quint-connect`.
 //!
 //! The model says what Pekko's `TestFSMRef` observes while a failed
 //! machine's parent decides, and while the decision's stop or restart
@@ -353,8 +353,8 @@ impl Driver for DecisionDriver {
 fn test_fsm_ref_decision_mbt() {
   run_mbt(
     "test_fsm_ref_decision_mbt",
-    "specs/test_fsm_ref.qnt",
-    Some("test_fsm_ref_decision"),
+    "specs/test_fsm_ref_decision.qnt",
+    None,
     "0x1756",
     3,
     6,
