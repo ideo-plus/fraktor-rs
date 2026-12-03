@@ -43,6 +43,12 @@ impl ScatterGatherRequest {
   }
 
   pub(crate) fn complete(&self, message: Message) {
+    self.complete_with(message, || {});
+  }
+
+  /// Selects the winning result before running the reply endpoint's completion
+  /// callback and delivering the winner to the original sender.
+  pub(crate) fn complete_with(&self, message: Message, on_completion: impl FnOnce()) {
     let mut message = Some(message);
     let recipient = self.phase.with(|phase| match mem::replace(phase, Phase::Piped) {
       | Phase::Waiting(recipient) => Some(recipient),
@@ -55,6 +61,7 @@ impl ScatterGatherRequest {
         None
       },
     });
+    on_completion();
     if let (Some(recipient), Some(message)) = (recipient, message) {
       recipient.send_message(message, self.dead_letters.clone());
     }

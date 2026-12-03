@@ -2079,6 +2079,10 @@ impl SharedTables {
     drop(previous);
   }
 
+  pub(crate) fn failure_catcher(&self) -> Option<Arc<dyn FailureCatcher>> {
+    self.inner.with(|state| state.catcher.clone())
+  }
+
   /// Removes the failure catcher, so the panics of this system's actors
   /// unwind to the caller instead of reaching a supervisor.
   #[cfg(feature = "test-support")]

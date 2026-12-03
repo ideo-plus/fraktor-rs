@@ -72,8 +72,30 @@ impl PendingReply {
         "Ask timed out on [{target}] after [{millis} ms]. Message of type [{message_type}]. \
          A typical reason for `AskTimeoutException` is that the recipient actor didn't send a reply."
       ));
-      self.request.complete(Message::new(Status::failure(cause)));
-      notify_watchers(watchers);
+      self.complete(Message::new(Status::failure(cause)), watchers);
+    }
+  }
+
+  fn complete(&self, message: Message, watchers: ReplyWatchers) {
+    self.request.complete_with(message, || self.notify_watchers(watchers));
+  }
+
+  fn notify_watchers(&self, watchers: ReplyWatchers) {
+    if watchers.is_empty() {
+      return;
+    }
+    let catcher = self
+      .request
+      .dead_letters()
+      .dead_letters_owner()
+      .and_then(Weak::upgrade)
+      .and_then(|system| system.failure_catcher());
+    for (watchee, watcher) in watchers {
+      let mut notify = || watchee.notify_temporary_reply_termination(&watcher);
+      match &catcher {
+        | Some(catcher) => drop(catcher.run(&mut notify)),
+        | None => notify(),
+      }
     }
   }
 }
@@ -159,8 +181,7 @@ impl ShardBoundary for ScatterGatherReply {
     let (recipient, message, sender) = envelope.into_parts();
     if let Some((pending, watchers)) = self.finish() {
       let success = message.downcast_ref::<Status>().and_then(Status::value).cloned();
-      pending.request.complete(success.unwrap_or(message));
-      notify_watchers(watchers);
+      pending.complete(success.unwrap_or(message), watchers);
       return;
     }
     if message.is::<DeadLetter>() || message.is::<SuppressedDeadLetter>() {
@@ -184,14 +205,8 @@ impl ShardBoundary for ScatterGatherReply {
   }
 
   fn close(&self) {
-    if let Some((_, watchers)) = self.finish() {
-      notify_watchers(watchers);
+    if let Some((pending, watchers)) = self.finish() {
+      pending.notify_watchers(watchers);
     }
-  }
-}
-
-fn notify_watchers(watchers: ReplyWatchers) {
-  for (watchee, watcher) in watchers {
-    watchee.notify_temporary_reply_termination(&watcher);
   }
 }
