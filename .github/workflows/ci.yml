@@ -73,12 +73,12 @@ jobs:
         run: bash scripts/check_fast_gates.sh --skip-aislop
       - name: check:aislop
         run: npm run check:aislop
-      - name: cargo test
-        run: cargo test --workspace
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo fmt
         run: cargo fmt --check
+      - name: cargo test
+        run: cargo test --workspace --no-fail-fast
       # The kernel builds without std (#234 stage 0). thumbv7em has 32-bit CAS;
       # thumbv6m, which has none, is added after stage 0b (#243).
       - name: cargo check (no_std, thumbv7em)

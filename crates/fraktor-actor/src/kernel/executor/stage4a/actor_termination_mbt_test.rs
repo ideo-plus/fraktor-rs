@@ -842,3 +842,23 @@ fn actor_termination_replay_rejects_each_broken_mode() {
     }
   }
 }
+
+#[test]
+fn probe_replays_each_broken_mode_as_if_it_were_fixed() {
+  let mut parted = Vec::new();
+  for (mode, text, expected) in REJECTIONS {
+    let runs = load(text);
+    for (run, ..) in expected {
+      match replay(run, &runs[*run]) {
+        | Ok(()) => parted.push(std::format!("{mode} {run}: REPLAYED")),
+        | Err(divergence) => parted.push(std::format!(
+          "{mode} {run}: state {} {:?}\n    {}",
+          divergence.index,
+          divergence.parts,
+          divergence.detail
+        )),
+      }
+    }
+  }
+  panic!("the system parts from the broken modes:\n{}", parted.join("\n"));
+}
