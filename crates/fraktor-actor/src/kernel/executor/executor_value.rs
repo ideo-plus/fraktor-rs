@@ -4285,10 +4285,11 @@ impl SharedTables {
   /// Reads `target`'s retained instance into its handle while the actor
   /// waits for its parent's decision on a failure, as Pekko's
   /// `underlyingActor` returns the failed instance without a turn of
-  /// the parent. Answers `false`, reading nothing, when the actor is not
-  /// failed, has no instance, or a run has its cell out; the caller then
-  /// reads through a probe. The read sends no probe, fires no timer and
-  /// leaves the receive timeout deadline alone.
+  /// the parent. Answers `true` only when it wrote the handle, and
+  /// `false`, reading nothing, when the actor is not failed, has no
+  /// instance or no test handle, or a run has its cell out; the caller
+  /// then reads through a probe. The read sends no probe, fires no timer
+  /// and leaves the receive timeout deadline alone.
   #[cfg(feature = "test-support")]
   pub(crate) fn read_failed_directly(&self, target: &ActorRef) -> bool {
     let Some(mailbox) = self.mailbox_of(target) else {
@@ -4303,14 +4304,13 @@ impl SharedTables {
     let Some(cell) = mailbox.try_take_cell() else {
       return false;
     };
-    if !awaits_decision(&cell) {
+    let Some(handle) = cell.handle().filter(|_| awaits_decision(&cell)) else {
       drop(mailbox.release_cell(cell));
       return false;
-    }
+    };
     let fatal = FatalOnUnwind::new(self);
-    if let Some(handle) = cell.handle() {
-      handle.note_read(self.caught_probe_snapshot(&cell), self.receive_timeout_setting(target.key()));
-    }
+    let snapshot = self.caught_probe_snapshot(&cell);
+    handle.note_read(snapshot, self.receive_timeout_setting(target.key()));
     drop(mailbox.release_cell(cell));
     fatal.disarm();
     true
@@ -6080,8 +6080,9 @@ impl SharedTables {
       (influences, self.receive_timeout_before(key, influences))
     });
     if let Some(handle) = cell.handle().cloned() {
+      let snapshot = self.caught_probe_snapshot(cell);
       let setting = self.receive_timeout_setting(key);
-      handle.note_probe(control.sequence, self.caught_probe_snapshot(cell), setting);
+      handle.note_probe(control.sequence, snapshot, setting);
     }
     if let Err(message) =
       timeout_check.map_or(Ok(()), |(influences, before)| self.receive_timeout_after(key, influences, before))
