@@ -62,7 +62,7 @@ pub use logger_queue::LoggerQueue;
 pub(crate) use mailbox::{AcquireCell, Mailbox};
 pub(crate) use mailbox_cell::MailboxCell;
 pub(crate) use mailbox_run::MailboxRun;
-pub(crate) use manual_executor::ManualExecutor;
+pub(crate) use manual_executor::{ManualExecutor, ReadyTask, UserTurn};
 pub(crate) use manual_task::ManualTask;
 pub use message_priority::MessagePriority;
 pub use message_queue::MessageQueue;
