@@ -2771,8 +2771,9 @@ impl SharedTables {
           let resolved_head = match Self::lookup_dispatcher_in(s, head) {
             | DispatcherLookup::Configured(resolved) => resolved,
             | DispatcherLookup::Undefined => {
+              let routee_dispatcher = Self::effective_dispatcher(routee);
               return Err(ConfigurationException::new(alloc::format!(
-                "Dispatcher [{routee_name}] not configured for router of {path}"
+                "Dispatcher [{routee_dispatcher}] not configured for router of {path}"
               )));
             },
             | DispatcherLookup::Broken(error) => {
@@ -2791,8 +2792,9 @@ impl SharedTables {
           let resolved_head = match Self::lookup_dispatcher_in(s, head) {
             | DispatcherLookup::Configured(resolved) => resolved,
             | DispatcherLookup::Undefined => {
+              let routee_dispatcher = Self::effective_dispatcher(routee);
               return Err(ConfigurationException::new(alloc::format!(
-                "Dispatcher [{routee_name}] not configured for router of {path}"
+                "Dispatcher [{routee_dispatcher}] not configured for router of {path}"
               )));
             },
             | DispatcherLookup::Broken(error) => {
