@@ -131,10 +131,6 @@ impl RoutedEndpoint {
       let guard = self.router.lock();
       guard.select_delivery(message)
     };
-    if target == Routee::NoRoutee && forward_empty_to_dead_letters {
-      self.dead_letters.send_message(unwrapped, sender);
-    } else {
-      target.send(unwrapped, sender);
-    }
+    Router::deliver(target, unwrapped, sender, &self.dead_letters, forward_empty_to_dead_letters);
   }
 }

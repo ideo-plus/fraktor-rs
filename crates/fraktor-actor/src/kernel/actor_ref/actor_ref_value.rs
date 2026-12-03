@@ -26,15 +26,15 @@ use portable_atomic::{AtomicI32, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
-use crate::kernel::actor_ref::{Endpoint, RoutedBoundary, SystemRoute};
+use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, RoutedBoundary, SystemRoute};
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::ExecutorId;
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::executor::{ActorCell, WatchKey};
+use crate::kernel::executor::{ActorCell, SharedTables, WatchKey};
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
-use crate::kernel::routing::RoutedEndpoint;
-use crate::kernel::sync::Arc;
+use crate::kernel::routing::{RoutedEndpoint, ScatterGatherRoutees};
+use crate::kernel::sync::{Arc, Weak};
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 
@@ -104,15 +104,34 @@ pub struct ActorRef {
 
 impl ActorRef {
   pub(crate) fn new(id: u64, generation: u32, path: Arc<ActorPath>, boundary: Arc<dyn ShardBoundary>) -> Self {
+    Self::at_endpoint(id, generation, path, Endpoint::Boundary(boundary))
+  }
+
+  fn at_endpoint(id: u64, generation: u32, path: Arc<ActorPath>, endpoint: Endpoint) -> Self {
     Self {
       id,
       generation,
       uid: UNDEFINED_UID,
       path,
-      endpoint: Endpoint::Boundary(boundary),
+      endpoint,
       owner_executor: None,
       detached: false,
       kind: ActorRefKind::Unclassified,
+    }
+  }
+
+  pub(crate) fn for_dead_letters(id: u64, path: Arc<ActorPath>, endpoint: Arc<DeadLettersEndpoint>) -> Self {
+    Self::at_endpoint(id, 0, path, Endpoint::DeadLetters(endpoint)).with_kind(ActorRefKind::DeadLetters)
+  }
+
+  pub(crate) fn for_scatter_gather(path: ActorPath, routees: ScatterGatherRoutees) -> Self {
+    Self::at_endpoint(next_actor_id(), 0, Arc::new(path), Endpoint::ScatterGather(Arc::new(routees)))
+  }
+
+  pub(crate) fn dead_letters_owner(&self) -> Option<&Weak<SharedTables>> {
+    match &self.endpoint {
+      | Endpoint::DeadLetters(dead_letters) => dead_letters.owner.get(),
+      | _ => None,
     }
   }
 
@@ -207,7 +226,9 @@ impl ActorRef {
   pub(crate) fn mailbox_is_closed(&self) -> bool {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.is_closed(),
-      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => false,
+      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+        false
+      },
       | Endpoint::Routed(routed) => routed.head_mailbox().is_closed(),
     }
   }
@@ -297,7 +318,20 @@ impl ActorRef {
       },
       | Endpoint::Boundary(boundary) => boundary.post(Envelope::new(self.clone(), message, sender)),
       | Endpoint::RoutedBoundary(routed) => routed.boundary.post(Envelope::new(self.clone(), message, sender)),
+      | Endpoint::DeadLetters(dead_letters) => dead_letters.boundary.post(Envelope::new(self.clone(), message, sender)),
       | Endpoint::Routed(routed) => routed.send_message(self, message, sender),
+      | Endpoint::ScatterGather(routees) => {
+        let no_sender = if sender.is_dead_letters() { sender.clone() } else { sender.detached_noop() };
+        routees.send(message, sender, &no_sender);
+      },
+    }
+  }
+
+  /// Delivers a selected routee using the routing system's dead letters.
+  pub(crate) fn send_to_routee(&self, message: Message, sender: ActorRef, dead_letters: &Self) {
+    match &self.endpoint {
+      | Endpoint::ScatterGather(routees) => routees.send(message, sender, dead_letters),
+      | _ => self.send_message(message, sender),
     }
   }
 
@@ -329,7 +363,7 @@ impl ActorRef {
         (routed.system_route)(message, self.clone());
         Ok(false)
       },
-      | Endpoint::Boundary(_) => {
+      | Endpoint::Boundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
         if self.detached {
           return Ok(false);
         }
@@ -348,6 +382,17 @@ impl ActorRef {
           | other => Err(other),
         }
       },
+    }
+  }
+
+  /// Reports that this temporary reply address has completed.
+  pub(crate) fn notify_temporary_reply_termination(&self, watcher: &Self) {
+    if !watcher.is_dead_letters() {
+      drop(watcher.send_system_message(SystemMessage::DeathWatchNotification {
+        actor: self.clone(),
+        existence_confirmed: true,
+        address_terminated: false,
+      }));
     }
   }
 
@@ -379,7 +424,9 @@ impl ActorRef {
       | Endpoint::Mailbox(mailbox) => Arc::as_ptr(mailbox) as usize,
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
       | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
+      | Endpoint::DeadLetters(dead_letters) => Arc::as_ptr(&dead_letters.boundary) as *const () as usize,
       | Endpoint::Routed(routed) => Arc::as_ptr(routed) as usize,
+      | Endpoint::ScatterGather(routees) => Arc::as_ptr(routees) as usize,
     };
     WatchKey::new(self.id, self.generation, endpoint)
   }
@@ -389,7 +436,9 @@ impl ActorRef {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => Some(mailbox),
       | Endpoint::Routed(routed) => Some(routed.head_mailbox()),
-      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) => None,
+      | Endpoint::Boundary(_) | Endpoint::RoutedBoundary(_) | Endpoint::DeadLetters(_) | Endpoint::ScatterGather(_) => {
+        None
+      },
     }
   }
 
@@ -444,7 +493,9 @@ impl ActorRef {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
       | Endpoint::Boundary(boundary) => Arc::as_ptr(boundary) as *const () as usize,
       | Endpoint::RoutedBoundary(routed) => Arc::as_ptr(&routed.boundary) as *const () as usize,
+      | Endpoint::DeadLetters(dead_letters) => Arc::as_ptr(&dead_letters.boundary) as *const () as usize,
       | Endpoint::Routed(routed) => routed.head_mailbox().executor().map_or(0, |executor| executor.key()),
+      | Endpoint::ScatterGather(_) => 0,
     }
   }
 }
