@@ -24,11 +24,12 @@
 // Rc<RefCell<..>> and the actor traits carry no Send bound. After the stage
 // they compile, and the existing tests must pass unchanged.
 //
-// The re-entry test is the runtime half of the stage (design review M3 and
-// decision D5): calling back into the system from inside `receive` through a
-// WeakActorSystem must return with a panic, as the RefCell double borrow did,
-// and must not hang on the spin lock that replaces it.
+// The re-entry test was the runtime half of the stage (design review M3 and
+// decision D5), which made a call back into the system from inside
+// `receive` panic. #688 lets such a call on the same thread return, as
+// Pekko does; another thread is still refused until stage 5 (#256).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
@@ -56,25 +57,28 @@ fn actor_system_handles_are_send_and_sync() {
 /// while the executor is delivering a message to it.
 struct Reentering {
   system: WeakActorSystem,
+  returned: Arc<AtomicBool>,
 }
 
 impl Actor for Reentering {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
-    // Any call that reaches the executor re-enters the lock the delivery
-    // already holds, so this call must panic instead of returning or hanging.
-    let _ = self.system.run_one();
+    // The call reaches the executor that is delivering this message, on the
+    // same thread, and returns, as a call from Pekko's `receive` does.
+    self.system.run_one();
+    self.returned.store(true, Ordering::SeqCst);
   }
 }
 
-/// Runs without a catcher so the reentry panic reaches the caller, the
-/// port's counterpart of Pekko's fatal path; #392 will let it re-enter.
+/// Runs without a catcher, so a panic of the re-entry would reach the caller.
 #[test]
-#[should_panic(expected = "already borrowed")]
-fn reentering_the_system_from_receive_panics_instead_of_hanging() {
+fn reentering_the_system_from_receive_returns_to_the_receive() {
   let mut system = ActorSystem::without_failure_catcher("Stage1Reentry", Arc::new(ChannelBoundary::new()));
   let weak = system.downgrade();
-  let actor = system.actor_of(Props::new(move || Reentering { system: weak.clone() }));
+  let returned = Arc::new(AtomicBool::new(false));
+  let flag = returned.clone();
+  let actor = system.actor_of(Props::new(move || Reentering { system: weak.clone(), returned: flag.clone() }));
   let sender = system.dead_letters();
   actor.tell("go", sender);
   system.run_until_idle();
+  assert!(returned.load(Ordering::SeqCst));
 }

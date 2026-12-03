@@ -29,16 +29,30 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          bash scripts/verify_pr_test_merge.sh "$GITHUB_SHA" "$GITHUB_BASE_REF" "$BASE_SHA" "$HEAD_SHA"
+          bash scripts/verify_pr_test_merge_test.sh
+      # The base must be on the first-parent chain of the merge group head,
+      # not only its direct parent, so that an entry built on earlier queue
+      # entries, or a group of several rebased commits, also passes.
+      - name: Verify merge group parents
+        if: ${{ github.event_name == 'merge_group' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
           checkout_sha=$(git rev-parse --verify HEAD)
-          # Read the commit header directly so shallow checkout still exposes both parents.
-          parents=$(git cat-file commit "$checkout_sha" | awk '
-            /^$/ { body = 1 }
-            !body && /^parent / { print $2 }
-          ')
-          printf 'Checkout SHA: %s\nCheckout parents:\n%s\nEvent base SHA: %s\nEvent head SHA: %s\n' \
-            "$checkout_sha" "$parents" "$BASE_SHA" "$HEAD_SHA"
-          if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" || "$parents" != "$BASE_SHA"$'\n'"$HEAD_SHA" ]]; then
-            echo '::error::The checkout is not a test merge of the event base and head.'
+          printf 'Checkout SHA: %s\nEvent base SHA: %s\nEvent head SHA: %s\n' \
+            "$checkout_sha" "$BASE_SHA" "$HEAD_SHA"
+          if [[ -z "$BASE_SHA" || -z "$HEAD_SHA" || "$checkout_sha" != "$HEAD_SHA" ]]; then
+            echo '::error::The checkout is not the merge group head.'
+            exit 1
+          fi
+          git fetch --no-tags --depth=100 origin "$HEAD_SHA"
+          first_parents=$(git rev-list --first-parent --skip=1 "$HEAD_SHA")
+          printf 'First parent: %s\n' "$(head -n 1 <<< "$first_parents")"
+          if ! grep -qx "$BASE_SHA" <<< "$first_parents"; then
+            echo '::error::The merge group base is not on the first-parent chain of the merge group head.'
             exit 1
           fi
       - uses: Swatinem/rust-cache@v2
@@ -188,6 +202,7 @@ jobs:
       - name: quint-connect MBT
         run: |
           PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored
+          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
