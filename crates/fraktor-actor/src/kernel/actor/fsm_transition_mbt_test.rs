@@ -70,6 +70,7 @@ use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+use crate::kernel::sync::Weak;
 use crate::kernel::tests::{pick_i64, run_mbt};
 
 /// The listener ids of the model.
@@ -101,9 +102,26 @@ fn notice_of(message: &Message) -> Option<Notice> {
   message.downcast_ref::<Transition<i32>>().map(|transition| Notice::Transition(transition.from, transition.to))
 }
 
-fn machine(log: Arc<Mutex<Log>>) -> Fsm<i32, i32> {
+/// Held by each closure the fixture hands to the system. Its `drop` records
+/// its name and sends a message into the system, so a closure the system
+/// drops while it holds its own state re-enters it from `Drop`.
+struct DropProbe {
+  name: &'static str,
+  reentry: ActorRef,
+  released: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Drop for DropProbe {
+  fn drop(&mut self) {
+    self.reentry.tell(self.name, self.reentry.clone());
+    self.released.lock().push(self.name);
+  }
+}
+
+fn machine(log: Arc<Mutex<Log>>, probe: Arc<DropProbe>) -> Fsm<i32, i32> {
   let mut fsm = Fsm::new();
   fsm.on_transition(move |_context: &mut ActorContext<'_>, from: &i32, to: &i32| {
+    let _held = &probe;
     log.lock().reported.push((*from, *to));
   });
   fsm.start_with(0, 0);
@@ -129,15 +147,29 @@ struct World {
   listeners: [ActorRef; 2],
   prober: ActorRef,
   log: Arc<Mutex<Log>>,
+  /// The probe each registration holds, to check that tearing the system
+  /// down releases it.
+  probes: Vec<Weak<DropProbe>>,
+  released: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl World {
   fn new() -> Self {
     let mut system = ActorSystem::new("FsmTransitionMbt", Arc::new(ChannelBoundary::new()));
     let log = Arc::new(Mutex::new(Log::default()));
-    let listeners = [0, 1].map(|index| {
+    let released = Arc::new(Mutex::new(Vec::new()));
+    let reentry = system.dead_letters();
+    let mut probes = Vec::new();
+    let mut probe = |name: &'static str| {
+      let probe = Arc::new(DropProbe { name, reentry: reentry.clone(), released: released.clone() });
+      probes.push(Arc::downgrade(&probe));
+      probe
+    };
+    let listeners = [(0, "listener-1"), (1, "listener-2")].map(|(index, name)| {
       let inbox = log.clone();
-      system.function_ref(&format!("listener-{}", index + 1), move |_: &ActorRef, message: Message| {
+      let held = probe(name);
+      system.function_ref(name, move |_: &ActorRef, message: Message| {
+        let _held = &held;
         if let Some(notice) = notice_of(&message) {
           inbox.lock().inbox[index].push(notice);
         }
@@ -145,7 +177,9 @@ impl World {
     });
     let watched = listeners.clone();
     let dead = log.clone();
+    let held = probe("dead-letters");
     let dead_letters = system.function_ref("dead-letters", move |_: &ActorRef, message: Message| {
+      let _held = &held;
       let Some(letter) = message.downcast_ref::<DeadLetter>() else {
         return;
       };
@@ -158,15 +192,18 @@ impl World {
     });
     assert!(system.event_stream().subscribe(Some(dead_letters), EventClass::of::<DeadLetter>()).unwrap());
     let answers = log.clone();
+    let held = probe("prober");
     let prober = system.function_ref("prober", move |_: &ActorRef, message: Message| {
+      let _held = &held;
       if let Some(answer) = message.downcast_ref::<(i32, usize)>() {
         answers.lock().probe = Some(*answer);
       }
     });
     let machine_log = log.clone();
-    let fsm = system.actor_of(Props::new(move || machine(machine_log.clone())));
+    let held = probe("fsm");
+    let fsm = system.actor_of(Props::new(move || machine(machine_log.clone(), held.clone())));
     system.run_until_idle();
-    Self { system, fsm, listeners, prober, log }
+    Self { system, fsm, listeners, prober, log, probes, released }
   }
 
   fn listener(&self, l: i64) -> Result<&ActorRef> {
@@ -431,6 +468,34 @@ fn observe_after(actions: &[Action]) -> FsmTransitionState {
 
 fn set(listeners: &[i64]) -> BTreeSet<i64> {
   listeners.iter().copied().collect()
+}
+
+// Every closure the fixture hands to the system (the listeners' and the
+// dead-letter subscriber's functions, the probe's reply address, and the
+// machine's factory and `on_transition`) is released when the system is torn
+// down, and each one's `Drop` can send into the system without re-entering
+// a held lock.
+#[test]
+fn tearing_the_system_down_releases_every_registered_closure() {
+  use Action::*;
+  let mut driver = FsmTransitionDriver::default();
+  for action in [Subscribe(1), Subscribe(2), Tick, StopListener(1), Tick, ProcessNotice, Stay, Unsubscribe(2)] {
+    driver.apply(action).unwrap_or_else(|err| panic!("{action:?}: {err}"));
+  }
+  let log = Arc::downgrade(&driver.world.log);
+  let probes = driver.world.probes.clone();
+  let released = driver.world.released.clone();
+  assert!(probes.iter().all(|probe| probe.upgrade().is_some()), "the probes are held while the system runs");
+
+  drop(driver);
+
+  assert!(log.upgrade().is_none(), "a registered closure still holds the log");
+  for probe in &probes {
+    assert!(probe.upgrade().is_none(), "a registered closure was not released");
+  }
+  let mut released = released.lock().clone();
+  released.sort_unstable();
+  assert_eq!(released, ["dead-letters", "fsm", "listener-1", "listener-2", "prober"]);
 }
 
 // The input of the model's `stopThenTickThenProcessTest`.
