@@ -36,37 +36,38 @@ trait DiagnosticActorLogging extends Actor {
 - `kernel::actor::DiagnosticActorLogging`（トレイト、`Actor` を親に持つ）。
   - `fn log(&mut self) -> &mut LogPublisher`：原典の `val log` に当たる。
   - `fn mdc(&mut self, current_message: &Message) -> Mdc`：原典の `mdc(currentMessage)` に当たる。既定は `empty_mdc()`。
-- `Props::diagnostic(factory)`：`DiagnosticActorLogging` を実装したアクターの Props を作る。原典はクラスが mixin を持てば `Props[A]` で効く。Rust には mixin の上書きがないので、「このアクターは DiagnosticActorLogging である」ことを Props を作るときに型で示す。
+- `Props::diagnostic(factory)`：`factory` はアクターの log を受け取ってアクターを返す。原典はクラスが mixin を持てば `Props[A]` で効く。Rust には mixin の上書きがないので、「このアクターは DiagnosticActorLogging である」ことを Props を作るときに型で示す。
 
 公開の `around_receive` は足さない。原典の `aroundReceive` は `protected[pekko]` で、利用者の上書き点ではないからである。
 
 ### 仕組み
 
-- `Actor` に、利用者が名前を書けないトークンを取る内部フックを2つ足す（`initialize_before_install` の `BeforeInstallToken` と同じ先例）。`before_receive` は受信の前に MDC を入れ、`after_receive` は受信の後に消す。既定はどちらも何もしない。既存の `Actor` の実装は変わらない。
-- `Props::diagnostic` が作るアクターは、crate 内の包み（`DiagnosticActorAdapter<A>`）である。`Actor` の各メソッドを中の `A` に渡し、2つの内部フックだけを上書きして `A::mdc` と `A::log` を使う。
-- `ActorContext::run_behavior` は、スタックの先頭のフレームを走らせるときも、最初の `receive` を走らせるときも、前後で2つのフックを呼ぶ（約束 3）。`after_receive` は、既存の `RunningRestore` と同じく、panic の巻き戻しでも走るガードに置く（約束 2）。ガードは `before_receive` を呼ぶ前に作る。`mdc` が panic したときも消すためである。
+- `Actor` に、利用者が名前を書けないトークン（`DeliveryToken`）を取る内部フックを2つ足した。`enter_delivery` と `leave_delivery` で、既定はどちらも何もしない。先例は `initialize_before_install` の `BeforeInstallToken` である。既存の `Actor` の実装は変わらない。
+- `Props::diagnostic` が作るアクターは、crate 内の包み（`DiagnosticActorAdapter<A>`）である。`Actor` の各メソッドを中の `A` に渡し、2つのフックだけを上書きする。`enter_delivery` で `A::mdc(msg)` を `A::log()` に入れ、`leave_delivery` で消す。
+- `ActorContext::run_behavior` は、スタックの先頭を取り出す前に `enter_delivery` を呼ぶ。スタックの先頭のフレームも最初の `receive` も、その後で走る（約束 3）。
+- `leave_delivery` は `ActorCell::receive` が、failure catcher から戻った後に呼ぶ。正常に戻ったときも、振る舞いや `mdc` が panic して catcher が止めたときも呼ばれる（約束 2）。unsafe は使わない。
 - ライフサイクルのフック（`pre_start`、`post_stop`、`pre_restart`、`post_restart`）は包まない（約束 4）。
 
-### 原典との差として残るもの
+### log source と log class
 
-- `log` の出どころ。原典は `Logging(this)` で、log source はアクターのパス、log class はアクターのクラスになる。fraktor のアクターは文脈から event stream を取れないので、`LogPublisher` は作る側が渡す（今の `logging_adapter_test.rs` と同じ）。source と class は渡した値のままである。Ticket 3671 はこの2つを照合しないので、数え直しには響かない。この差は #700 の行を閉じるときの扱いを Home に確かめる。
+原典の `Logging(this)`（`event/Logging.scala:655-659`）は、log source を `self.path.toString`（`LogSource.fromActor`、`:334-337`）、log class を `getClass`（`:293`）にする。
 
-## #701 の選択肢（既存の公開シグネチャが変わるので Home に上げる）
+- log source：包みが `pre_start` の前（作り直しでは `initialize_before_install` の中）に、context からアクターのパスを取り、log をシステムの event stream に結び付ける。原典どおりである。factory が受け取る log は、それまで宛先を持たない。
+- log class：fraktor の log class は `i32` で、アクターの型を持てない。executor がアクターの出すイベントに付ける `3`（`ACTOR_LOG_CLASS`）を使う。この差は #703 と差の一覧の open 行に分けた。
 
-`Mdc` は `BTreeMap<String, String>` の別名で、次の公開面がこの型を通る。`LogEvent::mdc`、`Warning::with_cause` の引数、`LogPublisher::set_mdc`、`empty_mdc`。値の型を変えると、`Mdc` を組み立てる既存の呼び出し（`log_publisher_format_test.rs:104`、`logging_adapter_test.rs:242-243`）が書き換えになる。src の中で `Mdc` の値を文字列として読む箇所はない。
+## #701
 
-| 案 | 内容 | 原典との対応 | 既存への影響 |
-|:---|:---|:---|:---|
-| A（推し） | `Mdc = BTreeMap<String, MdcValue>`。`MdcValue` は `Arc<dyn Any + Send + Sync>` を包み、作るときに型ごとの比較と `Debug` を覚える。`MdcValue::new<T: Any + PartialEq + Debug + Send + Sync>`、`downcast_ref::<T>()`、`From<&str>`・`From<String>`・整数と真偽値の `From` を持つ。`Clone`・`PartialEq`（型も値も同じとき等しい）・`Debug` を満たす。`no_std` で使える | `Any` に最も近い。`mdc("requestId") == 1` を `downcast_ref::<i32>() == Some(&1)` で書ける | `Mdc` を組み立てる呼び出しに `.into()` が要る。値を文字列として読む呼び出しは `downcast_ref::<String>()` になる |
-| B | `MdcValue` を閉じた列挙（文字列、整数、浮動小数、真偽値）にする | 任意の型は持てない。数値と文字列の区別だけは戻る | A と同じ書き換え。利用者の型は値にできない |
-| C | 直さない。差の一覧の区分を「環境の違い」にして閉じる（119 行目と同じ扱い） | 値の型の区別は戻らない。消費側の slf4j は文字列にして渡すので、出力は変わらない | なし |
-
-案 A を選ぶ理由は、原典の `Any` と同じく利用者の型を値にでき、既存の `assert_eq!(event.mdc(), &map)` が使う等価性も保てることである。決めるのはオーナーである。
+#701 は既存の公開シグネチャを変えるので、元帥の裁定を待っている。設計は `docs/goals/issue-701-mdc-value.md` に分けた。裁定が出るまで製品コードは変えない。Ticket 3671 は、原典が整数として照合する値を文字列で照合しているので、#701 を戻すまで数えない。
 
 ## 確かめ方
 
-- RED を先に書く。#700 は `logger_spec.rs` の Ticket 3671 を、テスト側の set と clear を外して `Props::diagnostic` で作る形に直す。補助テスト（`tests_not_counted` の auxiliary）で次を固定する。
-  - become で積んだ振る舞いでも MDC が付く。
-  - 受信の外（`post_stop`）と、受信が panic した後に出すログは空の MDC を運ぶ。
-- 負の対照：`after_receive` を呼ばない、フレームの側でフックを呼ばない、の2つの変異でそれぞれの補助テストが落ちることを確かめる。
+- RED を先に書いた（コミット a5bb65935）。`DiagnosticActorLogging` が無いのでコンパイルできない。
+  - `logger_spec.rs` の Ticket 3671 は、テスト側の set と clear を外して `Props::diagnostic` で作る形にした。
+  - `diagnostic_actor_logging_test.rs` の補助テスト4本が、log source がアクターのパスであること、push した振る舞いでも `mdc` が呼ばれること、受信の外（`post_stop`）の log が空の MDC であること、受信が panic した後の log が空の MDC であることを固定する。
+- 負の対照：次の変異で、それぞれのテストが落ちることを確かめた。
+  - `leave_delivery` を呼ばない：`post_stop` と panic の2本が落ちた。
+  - 消すのを正常に戻ったときだけにする：panic の1本が落ちた。
+  - フレームでは `enter_delivery` を呼ばない：push の1本が落ちた。
+  - `mdc` を入れない：補助3本と Ticket 3671 が落ちた。
+  - log source をパスにしない：log source の1本が落ちた。
 - 全ゲート（`scripts/check_pr.sh`）を通す。

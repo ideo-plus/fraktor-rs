@@ -18,9 +18,7 @@
 
 use core::any::Any;
 
-use crate::kernel::actor::{
-  Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging,
-};
+use crate::kernel::actor::{Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging};
 use crate::kernel::message::Message;
 use crate::kernel::supervision::SupervisorStrategy;
 
@@ -103,4 +101,3 @@ impl<A: DiagnosticActorLogging> Actor for DiagnosticActorAdapter<A> {
     self.actor.underlying_snapshot()
   }
 }
-

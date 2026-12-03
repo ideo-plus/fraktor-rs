@@ -4013,7 +4013,7 @@ nodes:
   status: red
   triage:
     kind: pending
-    reason: 原典11件のうち、今の EventStream と Logging で主張に届く2件を移植し、2件とも成功している（#304）。Ticket 3671（log message with given MDC values）は部分的に移した。LogPublisher の Warning が MDC を運ぶことだけを回帰として残し、メッセージごとの MDC はテスト側のコードが作っているため数えない（DiagnosticActorLogging が無い #700、Mdc の値が文字列に限られる #701。どちらも docs/pekko-differences.md の open 行）。残り8件は対応する公開面が無いため未移植である。StdOutLogger の標準出力が2件（log messages to standard output、not log messages to standard output。後者は LogLevel に OFF も要る）、StdOutLogger の timestamp と cause の文面が2件、Helpers.currentTimeMillisToUTCString が3件、LogEvent の直列化（Ticket 3165）が1件である。除外とも作らないとも記録しない
+    reason: 原典11件のうち、今の EventStream と Logging で主張に届く2件を移植し、2件とも成功している（#304）。Ticket 3671（log message with given MDC values）は部分的に移した。DiagnosticActorLogging は #700 で戻し、テストは Props::diagnostic で作る形になった。原典が整数として照合する requestId 1 と currentMsgLength 22 を、Mdc の値が文字列に限られるため文字列で照合しているので数えない（#701、docs/pekko-differences.md の open 行）。残り8件は対応する公開面が無いため未移植である。StdOutLogger の標準出力が2件（log messages to standard output、not log messages to standard output。後者は LogLevel に OFF も要る）、StdOutLogger の timestamp と cause の文面が2件、Helpers.currentTimeMillisToUTCString が3件、LogEvent の直列化（Ticket 3165）が1件である。除外とも作らないとも記録しない
   needs:
     testkit: ['pekko-spec', 'test-kit', 'expect-msg', 'expect-no-message', 'test-probe', 'fish-for-message']
     premise_flags: ['thread-sleep', 'current-time-millis']
@@ -4031,7 +4031,7 @@ nodes:
     tests_not_counted:
     - test: ticket_3671_must_log_message_with_given_mdc_values
       kind: deferred
-      reason: "#700 と #701（docs/pekko-differences.md の open 行）。DiagnosticActorLogging が無く、メッセージごとの MDC の入れ直しをテスト側の ActorWithMdc が行うため、原典の Ticket 3671 の振る舞いをライブラリが満たしたことにならない。LogPublisher の Warning が MDC を運ぶ回帰としてだけ残す"
+      reason: "#701（docs/pekko-differences.md の open 行）。メッセージごとの MDC は #700 で戻した DiagnosticActorLogging がライブラリ側で入れて消す。原典は requestId 1 と currentMsgLength 22 を整数として照合するが、Mdc の値が文字列に限られるので文字列で照合している。#701 を戻したら数える"
   goal: null
 - id: actor-tests/src/test/java/org/apache/pekko/event/LoggingAdapterTest.java
   name: actor-tests:LoggingAdapterTest

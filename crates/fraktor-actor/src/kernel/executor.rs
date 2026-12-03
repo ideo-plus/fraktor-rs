@@ -15,7 +15,9 @@ mod user_guardian_watch_delivery;
 pub(crate) use actor_cell::{ActorCell, CellLocalState, DeathWatch, DeferredReply, WatchKey};
 pub(crate) use arrival_notice::ArrivalNotice;
 pub(crate) use executor_id::ExecutorId;
-pub(crate) use executor_value::{Executor, FsmClockSource, ACTOR_LOG_CLASS, FsmTimerRequest, PendingUnsubscriberDebug, SharedTables};
+pub(crate) use executor_value::{
+  Executor, FsmClockSource, FsmTimerRequest, PendingUnsubscriberDebug, SharedTables, ACTOR_LOG_CLASS,
+};
 pub(crate) use failed_message::FailedMessage;
 pub(crate) use function_boundary::FunctionBoundary;
 pub(crate) use live_actors::ActorTree;
