@@ -494,6 +494,10 @@ fn scatter_gather_reply_rejects_each_mutant() {
     std::fs::write(&mutant, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
     let result = replay_from(mutant.to_str().expect("a UTF-8 temporary path"), test);
     let _ = std::fs::remove_dir_all(&dir);
+    // Probe (do not merge): replays the mutant as if it were the spec.
+    if let Err(error) = &result {
+      panic!("{variant}: {error}");
+    }
     let error = result.expect_err("the real reply address rejects the mutant's run");
     assert_eq!(error.to_string(), "State invariant failed", "{variant}");
   }
