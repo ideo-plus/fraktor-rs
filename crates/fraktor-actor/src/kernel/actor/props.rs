@@ -20,6 +20,7 @@
 
 use alloc::boxed::Box;
 
+use crate::kernel::actor::dispatch_settings::MailboxRequirement;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::DiagnosticActorAdapter;
@@ -37,9 +38,8 @@ type ActorFactory = Arc<dyn Fn(&mut ActorContext<'_>) -> Box<dyn Actor> + Send +
 /// A recipe that creates an actor when the system is asked to start it.
 ///
 /// Mirrors `org.apache.pekko.actor.Props`, which packages a factory, the actor
-/// class, and its arguments. The port keeps only the factory, because the
-/// executor of this milestone creates one actor per recipe and needs nothing
-/// else. A recipe is reusable: a supervisor restarts a failed child by
+/// class, and its arguments. The factory captures its arguments and the recipe
+/// records the actor type's mailbox requirement. A recipe is reusable: a supervisor restarts a failed child by
 /// building a fresh actor from the same recipe.
 ///
 /// A recipe travels as a message, because a test supervisor answers an `ask`
@@ -47,6 +47,7 @@ type ActorFactory = Arc<dyn Fn(&mut ActorContext<'_>) -> Box<dyn Actor> + Send +
 /// so the recipe must be too.
 pub struct Props {
   factory: ActorFactory,
+  mailbox_requirement: Option<MailboxRequirement>,
   dispatcher: Option<Arc<str>>,
   mailbox: Option<Arc<str>>,
   router: Option<crate::kernel::actor::RouterConfig>,
@@ -115,6 +116,7 @@ impl Props {
   {
     Self {
       factory: Arc::new(move |context| Box::new(factory(context))),
+      mailbox_requirement: A::mailbox_requirement(),
       dispatcher: None,
       mailbox: None,
       router: None,
@@ -184,6 +186,10 @@ impl Props {
     self.mailbox.as_deref()
   }
 
+  pub(crate) fn mailbox_requirement(&self) -> Option<&MailboxRequirement> {
+    self.mailbox_requirement.as_ref()
+  }
+
   /// Records the router this recipe's actor would head.
   ///
   /// Mirrors `Props.withRouter(router)`. A supported pool creates a router
@@ -222,6 +228,7 @@ impl Props {
   pub(crate) fn without_router(&self) -> Self {
     Self {
       factory: Arc::clone(&self.factory),
+      mailbox_requirement: self.mailbox_requirement.clone(),
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
       router: None,
@@ -238,6 +245,7 @@ impl Clone for Props {
   fn clone(&self) -> Self {
     Self {
       factory: Arc::clone(&self.factory),
+      mailbox_requirement: self.mailbox_requirement.clone(),
       dispatcher: self.dispatcher.clone(),
       mailbox: self.mailbox.clone(),
       router: self.router.clone(),

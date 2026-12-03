@@ -18,8 +18,9 @@
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::vec::Vec;
 
-use super::{CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind};
+use super::{CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind, MailboxRequirement};
 use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use crate::kernel::setup::Setup;
 
@@ -60,7 +61,10 @@ pub struct DispatchSettings {
   mailboxes: BTreeMap<String, MailboxDefinition>,
   dispatcher_aliases: BTreeMap<String, String>,
   dispatcher_mailbox_kinds: BTreeMap<String, MailboxKind>,
+  dispatcher_mailbox_requirements: BTreeMap<String, MailboxRequirement>,
   mailbox_kinds: BTreeMap<String, MailboxKind>,
+  mailbox_requirements: Vec<(MailboxRequirement, String)>,
+  custom_mailbox_requirements: BTreeMap<String, Vec<MailboxRequirement>>,
 }
 
 impl DispatchSettings {
@@ -99,6 +103,7 @@ impl DispatchSettings {
   pub fn alias_dispatcher(&mut self, alias: &str, target: &str) -> &mut Self {
     self.dispatchers.remove(alias);
     self.dispatcher_mailbox_kinds.remove(alias);
+    self.dispatcher_mailbox_requirements.remove(alias);
     self.dispatcher_aliases.insert(String::from(alias), String::from(target));
     self
   }
@@ -123,6 +128,43 @@ impl DispatchSettings {
     self.dispatcher_aliases.remove(name);
     self.dispatchers.entry(String::from(name)).or_default();
     self.dispatcher_mailbox_kinds.insert(String::from(name), kind);
+    self
+  }
+
+  /// Sets the queue requirement for dispatcher `name`.
+  ///
+  /// Registers the dispatcher if needed and replaces an alias at `name`.
+  pub fn set_dispatcher_mailbox_requirement(&mut self, name: &str, requirement: MailboxRequirement) -> &mut Self {
+    self.dispatcher_aliases.remove(name);
+    self.dispatchers.entry(String::from(name)).or_default();
+    self.dispatcher_mailbox_requirements.insert(String::from(name), requirement);
+    self
+  }
+
+  /// Gives `requirement` a mailbox name in the `mailbox.requirements` table.
+  ///
+  /// Replaces any previous binding for the same requirement, including the
+  /// built-in binding. The selected mailbox is checked at actor creation.
+  pub fn bind_mailbox_requirement(&mut self, requirement: MailboxRequirement, mailbox: &str) -> &mut Self {
+    if let Some((_, name)) = self.mailbox_requirements.iter_mut().find(|(key, _)| *key == requirement) {
+      *name = String::from(mailbox);
+    } else {
+      self.mailbox_requirements.push((requirement, String::from(mailbox)));
+    }
+    self
+  }
+
+  /// Declares the additional requirements satisfied by custom queue `semantics`.
+  ///
+  /// `semantics` names the label in [`super::MailboxSemantics::Custom`]. The
+  /// declaration replaces the previous list for that label. Include every
+  /// capability of the custom queue that dispatchers or actors can require.
+  pub fn declare_custom_mailbox_requirements(
+    &mut self,
+    semantics: &str,
+    requirements: Vec<MailboxRequirement>,
+  ) -> &mut Self {
+    self.custom_mailbox_requirements.insert(String::from(semantics), requirements);
     self
   }
 
