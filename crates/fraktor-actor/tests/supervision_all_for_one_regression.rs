@@ -1233,6 +1233,38 @@ fn the_child_terminated_hook_for_a_sibling_keeps_the_failed_sender() {
 }
 
 #[test]
+fn the_child_terminated_hook_keeps_the_failed_sender_while_the_failed_child_waits() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let calls = Arc::new(Mutex::new(Vec::new()));
+  let captured = Arc::clone(&calls);
+  let strategy = SupervisorStrategy::stopping_strategy().with_child_terminated(move |context, child, siblings| {
+    let siblings: Vec<_> = siblings.iter().map(ActorRef::path).collect();
+    let call = (child.path(), context.sender().path(), siblings);
+    captured.lock().expect("the hook-record lock is not poisoned").push(call);
+  });
+  let parent = spec.system_mut().actor_of(supervisor_props(strategy));
+  let worker = hooked_props(&Arc::new(Mutex::new(Vec::new())), RECORD);
+  let failed = child_under(&parent, worker.clone());
+  let sibling = child_under(&parent, worker.clone());
+  let middle = child_under(&failed, worker);
+  let sibling_to_stop = sibling.clone();
+  // The leaf queues the sibling's stop before notifying `middle`. The sibling's
+  // hook runs before `failed` gets the termination notice from `middle`.
+  child_under(&middle, Props::new(move || StopFromHook(sibling_to_stop.clone())));
+  spec.system_mut().run_until_idle();
+
+  failed.tell("boom", spec.test_actor());
+  spec.system_mut().run_until_idle();
+
+  let failed_path = failed.path();
+  assert_eq!(
+    calls.lock().expect("the hook-record lock is not poisoned").as_slice(),
+    &[(sibling.path(), failed_path.clone(), vec![failed_path.clone()]), (failed_path.clone(), failed_path, Vec::new())]
+  );
+  spec.terminate();
+}
+
+#[test]
 fn an_all_for_one_without_a_maximum_or_window_restarts_all_siblings_without_limit() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let supervisor = spec.system_mut().actor_of(supervisor_props(SupervisorStrategy::all_for_one_with_window(
