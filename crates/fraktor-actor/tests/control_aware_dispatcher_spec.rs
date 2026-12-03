@@ -27,7 +27,7 @@ use fraktor_actor::{
     },
     actor_ref::ActorRef,
     actor_system::ActorSystem,
-    dispatch::ControlMessage,
+    dispatch::{ControlMessage, DEFAULT_DISPATCHER_ID},
     event::EventClass,
     message::Message,
     setup::ActorSystemSetup,
@@ -104,6 +104,48 @@ fn unbounded_control_aware_dispatcher_delivers_control_messages_first() {
 #[test]
 fn bounded_control_aware_dispatcher_delivers_control_messages_first() {
   run_control_aware_dispatcher_case("bounded-control-dispatcher");
+}
+
+#[test]
+fn default_mailbox_kind_follows_actor_configuration() {
+  let default_mailbox = "pekko.actor.default-mailbox";
+  let mut settings = DispatchSettings::new();
+  settings
+    .define_dispatcher("without-mailbox-kind", MailboxDefinition::default())
+    .set_dispatcher_mailbox_kind(DEFAULT_DISPATCHER_ID, MailboxKind::Unbounded)
+    .set_mailbox_kind(default_mailbox, MailboxKind::UnboundedControlAware);
+  let mut aliased_settings = settings.clone();
+  aliased_settings.alias_dispatcher("", DEFAULT_DISPATCHER_ID);
+
+  let fifo = ["test", "test2", "ImportantMessage"];
+  let control_first = ["ImportantMessage", "test", "test2"];
+  for (settings, empty_dispatcher_order) in [(settings, control_first), (aliased_settings, fifo)] {
+    let setup = ActorSystemSetup::empty().with_setup(settings);
+    let mut system = ActorSystem::with_setup("DefaultMailboxKind", Arc::new(ChannelBoundary::new()), setup);
+    system.register_control_message::<ImportantMessage>();
+
+    for (dispatcher, mailbox, expected) in [
+      (Some(DEFAULT_DISPATCHER_ID), Some(""), fifo),
+      (Some(DEFAULT_DISPATCHER_ID), Some(default_mailbox), control_first),
+      (None, Some("unbounded"), fifo),
+      (Some(""), None, empty_dispatcher_order),
+      (None, None, control_first),
+      (Some("without-mailbox-kind"), None, control_first),
+    ] {
+      let received = Arc::new(Mutex::new(Vec::new()));
+      let sink = Arc::clone(&received);
+      let mut props = Props::new(move || SelfSendingControlActor { sink: Arc::clone(&sink) });
+      if let Some(dispatcher) = dispatcher {
+        props = props.with_dispatcher(dispatcher);
+      }
+      if let Some(mailbox) = mailbox {
+        props = props.with_mailbox(mailbox);
+      }
+      system.actor_of(props);
+      system.run_until_idle();
+      assert_eq!(*received.lock().unwrap(), expected, "dispatcher {dispatcher:?}, mailbox {mailbox:?}");
+    }
+  }
 }
 
 #[test]
