@@ -20,13 +20,13 @@ use std::sync::{Arc, Mutex};
 use fraktor_actor::adaptor::{AskError, ChannelBoundary};
 use fraktor_actor::kernel::actor::deploy::GroupKind;
 use fraktor_actor::kernel::actor::{
-  Actor, ActorContext, DeadLetter, GroupRouterConfig, PoolKind, Props, RouterConfig, Status,
+  Actor, ActorContext, DeadLetter, GroupRouterConfig, PoolKind, Props, RouterConfig, Status, Terminated,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::routing::{AddRoutee, Broadcast, Routee};
+use fraktor_actor::kernel::routing::{AddRoutee, AskTimeoutException, Broadcast, Routee};
 use fraktor_actor::kernel::Clock;
 
 const WITHIN: Duration = Duration::from_secs(5);
@@ -86,6 +86,11 @@ impl World {
   fn advance_to(&mut self, elapsed: Duration) {
     *self.clock.0.lock().unwrap() = elapsed;
     self.system.run_until_idle();
+  }
+
+  fn replace_clock(&mut self, now: Duration) {
+    self.clock = Arc::new(ManualClock(Mutex::new(now)));
+    self.system.set_clock(self.clock.clone());
   }
 
   fn take_replies(&self) -> Vec<(ActorRef, Message)> {
@@ -300,6 +305,121 @@ fn pool_expires_at_within_and_dead_letters_late_replies() {
     assert_eq!(letter.message().downcast_ref::<&str>(), Some(&"late"));
   }
   assert!(world.take_replies().is_empty());
+}
+
+#[test]
+fn moving_the_clock_forward_or_backward_preserves_the_remaining_gather_timeout() {
+  for installed in [Duration::from_secs(100), Duration::from_secs(1)] {
+    let mut world = World::new();
+    world.advance_to(Duration::from_secs(10));
+    let pool = world.pool(Props::empty(), 1, WITHIN);
+    pool.tell("work", world.probe.clone());
+    world.advance_to(Duration::from_secs(12));
+    world.replace_clock(installed);
+
+    let deadline = installed + Duration::from_secs(3);
+    world.advance_to(deadline - Duration::from_nanos(1));
+    assert!(world.take_replies().is_empty(), "gather expired early after moving to {installed:?}");
+    world.advance_to(deadline);
+    let replies = world.take_replies();
+    assert_eq!(replies.len(), 1, "gather must expire at the rebased deadline");
+    let cause = replies[0].1.downcast_ref::<Status>().and_then(Status::cause).expect("ask timeout");
+    assert!(cause.is::<AskTimeoutException>());
+    world.advance_to(deadline + WITHIN);
+    assert!(world.take_replies().is_empty());
+  }
+}
+
+enum ReplyWatch {
+  Watch(ActorRef),
+  Unwatch(ActorRef),
+}
+
+struct WatchingRoutee {
+  requests: Requests,
+  notices: Arc<Mutex<Vec<Terminated>>>,
+}
+
+impl Actor for WatchingRoutee {
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if let Some(notice) = message.downcast_ref::<Terminated>() {
+      self.notices.lock().unwrap().push(notice.clone());
+    } else if let Some(command) = message.downcast_ref::<ReplyWatch>() {
+      match command {
+        | ReplyWatch::Watch(target) => context.watch(target),
+        | ReplyWatch::Unwatch(target) => context.unwatch(target),
+      };
+    } else {
+      let replier = context.sender();
+      context.watch(&replier);
+      self.requests.lock().unwrap().push((context.self_ref(), replier, message));
+    }
+  }
+}
+
+fn start_watched_gather(world: &mut World, notices: &Arc<Mutex<Vec<Terminated>>>) -> (ActorRef, ActorRef) {
+  let requests = Requests::default();
+  let props = {
+    let requests = requests.clone();
+    let notices = notices.clone();
+    Props::new(move || WatchingRoutee { requests: requests.clone(), notices: notices.clone() })
+  };
+  let pool = world.pool(props, 1, WITHIN);
+  pool.tell("work", world.probe.clone());
+  world.system.run_until_idle();
+  let (routee, replier, _) = requests.lock().unwrap().pop().expect("routee received the question");
+  (routee, replier)
+}
+
+fn assert_terminated_once(notices: &Mutex<Vec<Terminated>>, replier: &ActorRef) {
+  let notices = core::mem::take(&mut *notices.lock().unwrap());
+  assert_eq!(notices.len(), 1);
+  assert_eq!(notices[0].target(), replier);
+  assert!(notices[0].existence_confirmed());
+  assert!(!notices[0].address_terminated());
+}
+
+#[test]
+fn watching_a_gather_replier_notifies_once_after_reply_or_timeout() {
+  for replies_before_timeout in [true, false] {
+    let mut world = World::new();
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let (routee, replier) = start_watched_gather(&mut world, &notices);
+    assert!(notices.lock().unwrap().is_empty(), "the temporary sender is alive while waiting");
+    let installed = Duration::from_secs(100);
+    world.replace_clock(installed);
+    let deadline = installed + WITHIN;
+
+    if replies_before_timeout {
+      replier.tell("done", routee.clone());
+      world.system.run_until_idle();
+    } else {
+      world.advance_to(deadline);
+    }
+    assert_eq!(world.take_replies().len(), 1);
+    assert_terminated_once(&notices, &replier);
+
+    replier.tell("late", routee.clone());
+    world.advance_to(deadline + Duration::from_secs(1));
+    assert!(notices.lock().unwrap().is_empty());
+    assert!(world.take_replies().is_empty());
+
+    routee.tell(ReplyWatch::Watch(replier.clone()), world.probe.clone());
+    world.system.run_until_idle();
+    assert_terminated_once(&notices, &replier);
+  }
+}
+
+#[test]
+fn unwatching_a_gather_replier_suppresses_its_termination_notice() {
+  let mut world = World::new();
+  let notices = Arc::new(Mutex::new(Vec::new()));
+  let (routee, replier) = start_watched_gather(&mut world, &notices);
+  routee.tell(ReplyWatch::Unwatch(replier), world.probe.clone());
+  world.system.run_until_idle();
+  world.advance_to(WITHIN);
+  assert_eq!(world.take_replies().len(), 1);
+  assert!(notices.lock().unwrap().is_empty());
 }
 
 #[test]
