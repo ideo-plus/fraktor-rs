@@ -756,6 +756,12 @@ impl<'a> ActorContext<'a> {
     self.shared.children_of(self.self_ref)
   }
 
+  /// Ensures this actor has a parent table entry before its constructor runs.
+  pub(crate) fn ensure_parent_entry(&self) {
+    let self_ref = self.self_ref();
+    self.shared.ensure_parent_entry(self_ref);
+  }
+
   /// Records the strategy this actor applies to its children.
   pub(crate) fn register_parent_strategy(&mut self, strategy: SupervisorStrategy) {
     let self_ref = self.self_ref();
