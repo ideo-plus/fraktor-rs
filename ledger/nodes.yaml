@@ -5197,6 +5197,15 @@ nodes:
     - test: a_stopped_actor_ref_fails_the_gather_immediately_and_the_live_routee_is_still_asked
       kind: auxiliary
       reason: "#269 の停止済み ActorRef への ask と生存 routee への配送を検証する。"
+    - test: moving_the_clock_forward_or_backward_preserves_the_remaining_gather_timeout
+      kind: auxiliary
+      reason: "#671 の時計交換後の残り時間を前進・後退で検証する。"
+    - test: watching_a_gather_replier_notifies_once_after_reply_or_timeout
+      kind: auxiliary
+      reason: "#671 の一時返信先で返信・期限・完了後の Watch に対する DeathWatch 通知を検証する。"
+    - test: unwatching_a_gather_replier_suppresses_its_termination_notice
+      kind: auxiliary
+      reason: "#671 の一時返信先で Unwatch 後に通知しないことを検証する。"
   goal: G0issue269
   verified_against: v2.0.0
 - id: actor-tests/src/test/scala/org/apache/pekko/util/ScheduledClockSpec.scala
