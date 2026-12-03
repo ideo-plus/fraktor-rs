@@ -110,6 +110,7 @@ impl<C> CloseDrain<C> {
 pub(crate) struct Mailbox<C> {
   status: MailboxStatus,
   processing: AtomicBool,
+  started: AtomicBool,
   gate: LockCell<MailboxGate<C>>,
   queue: Arc<dyn MessageQueue>,
   shares_queue: bool,
@@ -167,6 +168,7 @@ impl<C: MailboxCell> Mailbox<C> {
     Self {
       status: MailboxStatus::new(),
       processing: AtomicBool::new(false),
+      started: AtomicBool::new(true),
       gate: LockCell::new(locks.new_lock(), MailboxGate { system: VecDeque::new(), cell: slot }),
       queue,
       shares_queue,
@@ -177,6 +179,12 @@ impl<C: MailboxCell> Mailbox<C> {
       refused_route,
       refused_system_route: None,
     }
+  }
+
+  /// Holds incoming messages without scheduling until the parent starts the mailbox.
+  pub(crate) fn with_deferred_start(mut self, deferred: bool) -> Self {
+    *self.started.get_mut() = !deferred;
+    self
   }
 
   /// Attaches the system-wide reservation tracker to this mailbox at actor
@@ -371,7 +379,35 @@ impl<C: MailboxCell> Mailbox<C> {
   // it a say: never for a closed mailbox, and only the system queue for a
   // suspended one.
   fn can_be_scheduled(&self) -> bool {
-    self.status.can_be_scheduled(|| self.queue.has_messages(), || self.has_queued_system_messages())
+    self.is_started()
+      && self.status.can_be_scheduled(|| self.queue.has_messages(), || self.has_queued_system_messages())
+  }
+
+  /// Returns whether the actor reference has been pointed (Pekko's `RepointableActorRef.isStarted`).
+  pub(crate) fn is_started(&self) -> bool {
+    self.started.load(Ordering::Acquire)
+  }
+
+  /// Checks whether a router can bypass its startup queue. The scheduled bit
+  /// also covers a message the head has taken out of the queue to route.
+  pub(crate) fn is_idle_after_start(&self) -> bool {
+    self.is_started() && !self.has_messages() && !self.status.is_scheduled()
+  }
+
+  /// Points a deferred mailbox and puts `Create` ahead of its buffered system messages.
+  pub(crate) fn point_and_enqueue_create(mailbox: &Arc<Self>) {
+    let pointed = mailbox.gate.with(|gate| {
+      if mailbox.is_closed() || mailbox.is_started() {
+        return false;
+      }
+      gate.system.push_front(SystemMessage::Create);
+      mailbox.status.raise_system_flag();
+      mailbox.started.store(true, Ordering::Release);
+      true
+    });
+    if pointed {
+      Self::schedule(mailbox);
+    }
   }
 
   fn has_queued_system_messages(&self) -> bool {

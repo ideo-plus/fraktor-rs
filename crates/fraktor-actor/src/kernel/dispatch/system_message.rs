@@ -20,7 +20,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 
 use crate::kernel::{
-  actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
+  actor_path::ActorPath, actor_ref::ActorRef, executor::ActorKey, supervision::ErrorCause, supervision::FailureKind,
+  sync::Arc,
 };
 
 /// A failure of one actor, which the `Failed` system message carries to
@@ -215,6 +216,11 @@ pub(crate) enum SystemMessage {
   Failed(Box<Failure>),
   /// Stop the actor (Pekko's `Terminate`).
   Terminate,
+  /// Ask the parent to point a deferred child (Pekko's `Supervise`).
+  Supervise {
+    /// The child's reservation in the executor's actor table.
+    child: ActorKey,
+  },
   /// Register `watcher` as a watcher of `watchee` (Pekko's `Watch`).
   Watch {
     /// The actor to watch.
@@ -258,6 +264,7 @@ impl SystemMessage {
       | Self::Recreate { .. } => "fraktor_actor::kernel::dispatch::system_message::Recreate",
       | Self::Failed(_) => "fraktor_actor::kernel::dispatch::system_message::Failed",
       | Self::Terminate => "fraktor_actor::kernel::dispatch::system_message::Terminate",
+      | Self::Supervise { .. } => "fraktor_actor::kernel::dispatch::system_message::Supervise",
       | Self::Watch { .. } => "fraktor_actor::kernel::dispatch::system_message::Watch",
       | Self::Unwatch { .. } => "fraktor_actor::kernel::dispatch::system_message::Unwatch",
       | Self::DeathWatchNotification { .. } => {
