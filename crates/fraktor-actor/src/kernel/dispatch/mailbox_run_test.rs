@@ -900,6 +900,7 @@ mod single_system_allocation {
   }
 
   #[test]
+  #[expect(clippy::print_stdout, reason = "phase-by-phase allocation counts diagnose mailbox regressions")]
   fn issue533_warmed_single_message_enqueue_reuses_the_queue_allocation() {
     let (mailbox, setup) = measure(|| {
       let queue = Arc::new(UnboundedQueue::new(&SpinLockFactory));
