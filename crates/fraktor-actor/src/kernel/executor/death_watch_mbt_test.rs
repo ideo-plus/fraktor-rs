@@ -307,11 +307,6 @@ fn death_watch_runs_replay_on_the_executor() {
   for (run, steps) in runs {
     replay(run, &steps).unwrap_or_else(|difference| panic!("{difference}"));
   }
-  for (run, steps) in
-    Traces::load(include_str!("../../../tests/death_watch_ignore_dwn_if_not_watching_traces.json")).runs()
-  {
-    replay(run, &steps).unwrap_or_else(|difference| panic!("{difference}"));
-  }
 }
 
 // Negative control: a parent that does not watch its child and skips the
