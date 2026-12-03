@@ -1,6 +1,6 @@
 # #708　受信の中から呼んだ ActorSystem::terminate を外側の run の終わりまで延ばす
 
-対象は #702 の HEAD `76dedd45`（枝 `j5ik2o/issue-392-std-reentry`）で、行番号はそこでのものである。原典は Apache Pekko v2.0.0（`9fbd2283`）。#702 は main に入った（`37a7d86d`）。実装は main `4a28eb9d` の上に入れた。ローカルの Rust ビルドを止めている間に書いたので、RED、実装、MBT は手元でコンパイルしておらず、検証は CI に任せる。
+対象は #702 の HEAD `76dedd45`（枝 `j5ik2o/issue-392-std-reentry`）で、行番号はそこでのものである。原典は Apache Pekko v2.0.0（`9fbd2283`）。#702 は main に入った（`37a7d86d`）。#393 も main に入った（`d89b284f`）。実装は main `d89b284f` の上に載せ直した。ローカルの Rust ビルドを止めている間に書いたので、RED、実装、MBT は手元でコンパイルしておらず、検証は CI に任せる。
 
 ## 原典の振る舞い
 
@@ -51,7 +51,7 @@
 ## #393 との関係
 
 - #393 の off の経路は、最外の呼び出しで panic を受け取ったあと、`with_permit` を取り直して `terminate_system()` を呼ぶ。このとき `in_run_depth` は巻き戻しで 0 に戻っているので、判定 3 には当たらない。
-- #393 は、`termination_reserved` が立っている間の配送の panic を「終了処理中の配送」として扱い、その場では発火させない（4つの一時的なずれの3つ目）。#708 のあとは、受信から `terminate()` を呼んだあとの同じ run の中の panic も、これに入る。原典では、`terminate()` のあとでも致命的な失敗は uncaught handler に届く。差の行の書き方を #393 の issue で合わせる。
+- #393 は、`termination_reserved` が立っている間の配送の panic を「終了処理中の配送」として扱い、その場では発火させない（4つの一時的なずれの3つ目）。#708 のあとは、受信から `terminate()` を呼んだあとの同じ run の中の panic も、これに入る。原典では、`terminate()` のあとでも致命的な失敗は uncaught handler に届く。この点は、#393 で立てた #737 の本文と差の一覧の行（3つ目の場合）に、#708 のあとの形で書いてある。
 
 ## RED
 
