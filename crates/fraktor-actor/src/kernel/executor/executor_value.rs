@@ -76,7 +76,7 @@ use crate::kernel::{
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
     ActorCell, ActorTree, ArrivalNotice, DeathWatch, DeferredReply, FailedMessage, FunctionBoundary,
-    ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, WatchKey,
+    ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, TerminatedNotice, WatchKey,
   },
   message::{Envelope, Message},
   routing::{
@@ -4442,15 +4442,17 @@ impl SharedTables {
       | (outcome, _) => outcome,
     };
     drop(frame);
-    let kind = cell.handle().and_then(|handle| handle.dispatcher_kind());
-    if kind == Some(DispatcherKind::CallingThread) {
-      if let Some(mailbox) = &mailbox {
+    if let Some(mailbox) = &mailbox {
+      let calling_thread =
+        cell.handle().and_then(|handle| handle.dispatcher_kind()) == Some(DispatcherKind::CallingThread);
+      if calling_thread {
         let mut env = self.shared_arc();
         mailbox.process_all_system_messages(&mut cell, &mut env);
       }
-    }
-    if let Some(mailbox) = &mailbox {
       drop(mailbox.release_cell(cell));
+      if calling_thread {
+        Mailbox::schedule(mailbox);
+      }
     }
     fatal.disarm();
     self.finish_run();
@@ -4677,15 +4679,18 @@ impl SharedTables {
   /// Removes `cell`'s watch on `watchee` and sends the `Unwatch`.
   fn cell_unwatch(&self, cell: &mut ActorCell, watchee: &ActorRef) {
     let self_ref = cell.self_ref();
-    if watchee != &self_ref && cell.death_watch_mut().remove_watching(&watchee.watch_key()).is_some() {
+    let key = watchee.watch_key();
+    let watching = (watchee != &self_ref).then(|| cell.death_watch_mut().remove_watching(&key)).flatten();
+    let notice = cell.death_watch_mut().take_terminated(&key);
+    self.account_for_removed_notice(notice.as_ref());
+    if watching.is_some() {
       self.send_system_message(watchee, SystemMessage::Unwatch { watchee: watchee.clone(), watcher: self_ref });
-    }
-    if cell.death_watch_mut().remove_terminated(&watchee.watch_key()) {
-      self.note_notice_cancelled();
     }
   }
 
-  /// Handles `DeathWatchNotification` in the run of `cell`.
+  /// Handles `DeathWatchNotification` while the caller owns the cell.
+  /// The current mailbox run can deliver accepted notices. A CallingThread
+  /// direct receive schedules them after returning the cell.
   fn watched_actor_terminated(
     &self,
     cell: &mut ActorCell,
@@ -4696,13 +4701,24 @@ impl SharedTables {
   ) {
     let self_ref = cell.self_ref();
     self.manual.dec_pending_dwms();
-    if let Some((_, custom)) = cell.death_watch_mut().remove_watching(&actor.watch_key()) {
+    let key = actor.watch_key();
+    if let Some((_, mut custom)) = cell.death_watch_mut().remove_watching(&key) {
       if !self.is_terminating(&self_ref) {
         let notice = Terminated::new(actor.clone(), existence_confirmed, address_terminated);
-        if cell.death_watch_mut().queue_terminated(actor.watch_key(), custom) {
-          self.queued_notices.fetch_add(1, Ordering::Relaxed);
+        let envelope = Envelope::without_recipient(Message::new(notice), actor.clone());
+        match mailbox.enqueue(envelope) {
+          | Ok(()) => {
+            if cell.death_watch_mut().queue_terminated(key, &mut custom) {
+              self.queued_notices.fetch_add(1, Ordering::Relaxed);
+            }
+          },
+          | Err(refused) => {
+            if !mailbox.is_closed() {
+              cell.death_watch_mut().retain_rejected(key, &mut custom);
+            }
+            mailbox.route_refused(refused.with_recipient(self_ref.clone()));
+          },
         }
-        self_ref.send_message(Message::new(notice), actor.clone());
       }
     }
     if self.is_child_in_table(&self_ref, &actor) {
@@ -5356,7 +5372,7 @@ impl SharedTables {
     };
     let accepted_start = refused.len().min(terminated_keys.len());
     for key in terminated_keys.into_iter().skip(accepted_start).flatten() {
-      if death_watch.queue_terminated(key, None) {
+      if death_watch.queue_terminated(key, &mut None) {
         self.queued_notices.fetch_add(1, Ordering::Relaxed);
       }
     }
@@ -5435,14 +5451,13 @@ impl SharedTables {
   /// Clears every watch the cell `cell` holds as a watcher.
   fn unwatch_watched_actors(&self, cell: &mut ActorCell) {
     let watcher = cell.self_ref();
+    let notices = cell.death_watch_mut().take_terminated_notices();
+    self.subtract_queued_notices(notices.values().filter(|notice| notice.is_queued()).count());
     for (watchee, _) in cell.death_watch_mut().take_watching() {
       let target_ref = watchee.clone();
       self.send_system_message(&target_ref, SystemMessage::Unwatch { watchee, watcher: watcher.clone() });
     }
-    let queued = cell.death_watch_mut().clear_terminated();
-    if queued > 0 {
-      self.queued_notices.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(queued))).ok();
-    }
+    drop(notices);
     let dropped: Vec<(ActorRef, ActorRef)> = self.inner.with(|s| {
       let mut kept = Vec::with_capacity(s.function_watching.len());
       let mut dropped = Vec::new();
@@ -5910,16 +5925,16 @@ impl SharedTables {
     if self.is_local(watcher) {
       if let Some(mailbox) = watcher.mailbox_endpoint() {
         let mailbox = Arc::clone(mailbox);
+        let key = target.watch_key();
         let removed = mailbox.with_cell_mut(|cell| {
-          let removed = cell.death_watch_mut().remove_watching(&target.watch_key()).is_some();
-          let cancelled = cell.death_watch_mut().remove_terminated(&target.watch_key());
-          (removed, cancelled)
+          let watching = cell.death_watch_mut().remove_watching(&key);
+          let notice = cell.death_watch_mut().take_terminated(&key);
+          (watching, notice)
         });
-        if let Some((_removed, cancelled)) = removed {
-          if cancelled {
-            self.note_notice_cancelled();
-          }
+        if let Some((watching, notice)) = removed {
+          self.account_for_removed_notice(notice.as_ref());
           self.remove_target_side_now(target, watcher);
+          drop((watching, notice));
           return;
         }
         self.send_system_message(watcher, SystemMessage::Unwatch { watchee: target.clone(), watcher: watcher.clone() });
@@ -6371,13 +6386,9 @@ impl SharedTables {
         self.fire_due_timers();
         None
       },
-      | Some(None) => {
-        self.note_notice_cancelled();
-        Some(message)
-      },
-      | Some(Some(custom)) => {
-        self.note_notice_cancelled();
-        Some(custom)
+      | Some(notice) => {
+        self.account_for_removed_notice(Some(&notice));
+        Some(notice.into_custom().unwrap_or(message))
       },
     }
   }
@@ -8003,9 +8014,15 @@ impl SharedTables {
     drop(dropped);
   }
 
-  /// Records that a queued notice was cancelled.
-  pub(crate) fn note_notice_cancelled(&self) {
-    self.queued_notices.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).ok();
+  /// Releases the delivery count for an accepted notice that was removed.
+  pub(crate) fn account_for_removed_notice(&self, notice: Option<&TerminatedNotice>) {
+    self.subtract_queued_notices(usize::from(notice.is_some_and(TerminatedNotice::is_queued)));
+  }
+
+  fn subtract_queued_notices(&self, count: usize) {
+    if count != 0 {
+      self.queued_notices.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(count))).ok();
+    }
   }
 
   /// The original and a detached reference can compare equal while addressing
