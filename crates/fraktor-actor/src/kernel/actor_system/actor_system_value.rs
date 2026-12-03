@@ -50,6 +50,7 @@ use crate::kernel::actor_system::actor_name_arg::ActorNameArg;
 use crate::kernel::actor_system::termination_future::TerminationFuture;
 use crate::kernel::actor_system::weak_actor_system::WeakActorSystem;
 use crate::kernel::actor_system::FatalErrorSettings;
+use crate::kernel::actor_system::InvalidActorSystemNameException;
 use crate::kernel::actor_system::RejectedExecutionException;
 use crate::kernel::address::Address;
 use crate::kernel::event::EventClass;
@@ -119,8 +120,31 @@ impl ActorSystem {
   /// The actors run under the panic catcher `boundary.failure_catcher()`
   /// returns, when it returns one, as [`with_setup`](Self::with_setup) wires
   /// it. The system holds an empty [`ActorSystemSetup`].
+  ///
+  /// # Panics
+  ///
+  /// Panics with the message of [`InvalidActorSystemNameException`] when
+  /// `name` is not made of word characters, as `ActorSystem(name)` throws
+  /// (`ActorSystem.scala:837-840`). Every other constructor checks the name
+  /// in the same way; [`try_new`](Self::try_new) returns the error instead.
   pub fn new(name: &str, boundary: Arc<dyn ShardBoundary>) -> Self {
     Self::with_setup(name, boundary, ActorSystemSetup::empty())
+  }
+
+  /// Creates a running actor system as [`new`](Self::new) does, or returns
+  /// the error that refuses `name`.
+  ///
+  /// Mirrors `ActorSystem(name)` with the original's
+  /// `IllegalArgumentException` as a value: a name matches
+  /// `^[a-zA-Z0-9][a-zA-Z0-9-_]*$`, ASCII only.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`InvalidActorSystemNameException`] when `name` is not made of
+  /// word characters. No system is created then.
+  pub fn try_new(name: &str, boundary: Arc<dyn ShardBoundary>) -> Result<Self, InvalidActorSystemNameException> {
+    InvalidActorSystemNameException::check(name)?;
+    Ok(Self::new(name, boundary))
   }
 
   /// Creates a running actor system as [`new`](Self::new) does, holding
@@ -131,7 +155,15 @@ impl ActorSystem {
   /// runs: a [`DispatchSettings`] in the setup is installed on the
   /// executor, whose spawn-time resolution then bounds the stash and
   /// mailbox capacities of the actors it names.
+  ///
+  /// # Panics
+  ///
+  /// Panics when `name` is not made of word characters, as
+  /// [`new`](Self::new) does, before anything of the system is created.
   pub fn with_setup(name: &str, boundary: Arc<dyn ShardBoundary>, setup: ActorSystemSetup) -> Self {
+    if let Err(error) = InvalidActorSystemNameException::check(name) {
+      panic!("{error}");
+    }
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);
