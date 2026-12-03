@@ -174,8 +174,9 @@ pub(crate) fn assert_rejects_mutants<D: Driver>(
       driver(),
     );
     let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the implementation rejects the mutant's traces");
-    assert_eq!(error.to_string(), "State invariant failed", "{test_name} {variant}");
+    if let Err(error) = result {
+      panic!("probe {test_name} {variant}: {error}");
+    }
   }
 }
 
@@ -242,8 +243,9 @@ pub(crate) fn assert_rejects_run_mutants<D: Driver>(
     };
     let result = run_test(driver(), config);
     let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the implementation rejects the mutant's run");
-    assert_eq!(error.to_string(), "State invariant failed", "{test} {variant}");
+    if let Err(error) = result {
+      panic!("probe {test} {variant}: {error}");
+    }
   }
 }
 

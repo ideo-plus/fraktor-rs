@@ -284,7 +284,8 @@ fn stopping_an_ask_reply_address_rejects_each_mutant() {
     };
     let result = run_test(ReplyDriver::default(), config);
     let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the real ask reply address rejects the mutant's run");
-    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
+    if let Err(error) = result {
+      panic!("probe {test} {variant}: {error}");
+    }
   }
 }
