@@ -1,9 +1,9 @@
 # #707 終了 callback の中から系を止めたときの、通知の取りこぼしと早すぎる完了
 
-状態：設計と RED の試験まで。RED はコンパイルも実行もしていない（容量対応で Rust のビルドを止めている間に書いた）。本番コードは書いていない。
+状態：設計、RED、本番の修正、MBT まで入れた。どれもローカルではコンパイルも実行もしていない（容量対応で Rust のビルドを止めている間に書いた）。Rust での検証は PR の CI で行う。仕様の上の検査（quint test、quint run、負の対照）は実測した。
 
 - 読んだコード：#702 の HEAD `76dedd452`（枝 `j5ik2o/issue-392-std-reentry`）。以下の行番号はこのコミットの `crates/fraktor-actor/src/kernel/executor/executor_value.rs`。
-- 枝：`j5ik2o/707-red-on-702` は、#637 の `dc87be2b` の上に積み直した（#637 を先に起票し、#707 はそのマージ後の main で測る）。#637 の変更で `drive_termination_callbacks` と `with_permit` の行はずれている。
+- 枝：`j5ik2o/707-red-on-702` は、#637（#736、`16cc57f3`）が入った main の上に載せ直した。上の行番号は `76dedd452` のもので、いまの main とはずれている。
 - 原典：Apache Pekko v2.0.0 `9fbd2283b1cf701c90a1223bf621942c191db61f`
 - 切り出し元：#702 のレビュー [4785648240](https://github.com/j5ik2o/fraktor-ng-rs/pull/702#discussion_r4785648240)・[4785873289](https://github.com/j5ik2o/fraktor-ng-rs/pull/702#discussion_r4785873289)・[4785873279](https://github.com/j5ik2o/fraktor-ng-rs/pull/702#discussion_r4785873279)
 
@@ -66,6 +66,34 @@
 4. `/system` のフック待ちの確定（`maybe_finish_system_guardian`）を、callback の中から届かせる RED を足せるか。フックのアクターの受信からではなく、callback から最後のフックの完了を処理させる形。
 5. 原典で、監視者の mailbox に入った `Terminated` が、監視者自身の停止で dead letters に回る順があるか。fraktor の callback には mailbox がないので、この差は「受理済みの通知は一度届く」という rustdoc の約束の側に揃える。
 
+## 入れたもの
+
+**本番の修正**（`executor_value.rs`）
+
+- `settle_after_run` の予約の消費と `maybe_finish_system_guardian` の条件に、`!s.driving_termination_callbacks` を足した。
+- `drive_termination_callbacks` の末尾で、`in_run_depth == 0` なら `settle_after_run` を呼ぶ。キューに積まれた通知を走らせ終えてから、callback の中で予約された終了を確定する。
+- `WeakActorSystem::on_termination` の rustdoc に、callback が始めた終了は callback が戻ってから完了する、と書いた。
+
+**仕様**：`crates/fraktor-actor/specs/termination_callback_end.qnt`（新規）
+
+- 入力ごとの動作は次のとおり。`stop_first`（外から `first` を止めると、その callback に入る）、`stop_second`、`stop_user`、`run`（callback の中で系を回し、終了を予約する）、`return`（callback が戻り、待っていた通知を走らせてから、予約した終了を確定する）、`drive`（外からの駆動）。
+- 不変条件は 4 つ。`completedOnlyAfterTheCallbacks`（callback が走っている間は future が完了しない）、`everyAcceptedNoticeRuns`（終了の前に止めた参照の callback は、すべて走っている）、`noticesRunOnce`、`wokenOnce`。
+- 不具合の版 `nestedRunBugEnds` は、callback の中の入れ子の run が終了を確定してしまう形で、run `bugEndsInsideTheCallbackTest` で 2 つの不変条件が破れることを示す。
+- `quint-verify.json` に載せた。
+
+**MBT**：`crates/fraktor-actor/tests/termination_callback_end_replay_test.rs`（新規）
+
+- fixture は `crates/fraktor-actor/tests/termination_callback_end_traces.json`。生成と検査は `scripts/termination_callback_end_traces.py`（`--check`）。seed は `0x707` で、不具合の run 以外の 4 本（`endFromACallbackTest`、`endFromACallbackWithoutASiblingTest`、`endOnTheNextDriveTest`、`noEndTest`）を収める。
+- `first` の callback が、callback の中で起きる入力を台本から順に取り出して実行し、その場で仕様の状態（走った callback、future の完了、wake の数）と照らす。`return` と `drive` は外で照らす。callback が戻る前の状態も、一手ごとに比べられる。
+- `#[ignore]` は付けていないので、CI の check ジョブで流れる。
+
+**負の対照**
+
+- 仕様（実測）：`step` の `nestedRun` を `nestedRunBugEnds` に替えると、`quint run --invariant=invariant`（20 手、1 万本）が 2 回とも違反を見つけた。`completedOnlyAfterTheCallbacks` だけ、`everyAcceptedNoticeRuns` だけを見張らせても、それぞれ違反を見つけた。修正版は 3 回とも違反なし。
+- Rust（ビルドの再開後に測る）：上の本番の修正を外す（`settle_after_run` と `maybe_finish_system_guardian` の条件から `!s.driving_termination_callbacks` を除き、駆動の末尾の `settle_after_run` を消す）。そのうえで `cargo test -p fraktor-actor --test termination_callback_end_replay_test` を流すと、`end_from_a_callback` と `end_from_a_callback_without_a_sibling` が、`run` の照合（`run: the end completed`）で落ちるはず。`no_end` と `end_on_the_next_drive` は、修正の前後とも通るはず（対照）。`system_reentry_test` の RED 2 件も、同じく落ちるはず。
+
+**ついでに直したもの**：`function_ref.qnt`（#736）の `beginStop` の `failed' = failed and not(escaped)` は、`(failed' = failed) and not(escaped)` と読まれていた。そのため、callback の失敗が一度外へ出たあとは `beginStop` が選ばれず、そのあとの停止を模擬も MBT も試していなかった。括弧を付けて直した。直したあとは、`stoppingStep` のトレース 200 本に、失敗が外へ出たあとの停止が 69 回出る。
+
 ## #637 との関係
 
-この枝は #637（`dc87be2b`）の上にある。#637 は `drive_termination_callbacks` で callback を catcher のもとで呼び、最初の panic の値を `with_permit` の出口で投げ直す。設計 2 の `settle_after_run` は、#637 の駆動の末尾（`driver.armed = false` のあと）に置く。#637 の D2 では、callback が panic しても駆動は最後まで回るので、この末尾に届く。catcher のない系で巻き戻る場合は、末尾に届かないまま、fatal の後片付けに任せる（上の「変えないもの」）。設計 2 で終了が駆動の末尾に動いても、#637 の値は `with_permit` の出口まで持ち越されるので、投げ直しは系の終了 callback と完了の公開のあとになる。
+#637 は #736（`16cc57f3`）で main に入った。終了の確定は、#637 の駆動の末尾（`driver.armed = false` のあと）に置いた。#637 では callback が panic しても駆動は最後まで回るので、この末尾には必ず届く。catcher のない系で巻き戻る場合は、末尾に届かないまま fatal の後片付けに任せる（上の「変えないもの」）。#637 の失敗の値は `with_permit` の出口まで持ち越されるので、投げ直しは、系の終了 callback と完了の公開のあとになる。

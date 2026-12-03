@@ -3671,13 +3671,15 @@ impl SharedTables {
   /// A notice handled by a run nested in another actor's `receive` leaves
   /// the phase to the end of the outermost run, as the reserved end does:
   /// the system branch still holds the actor whose cell is out, and its
-  /// stop waits until that `receive` returns.
+  /// stop waits until that `receive` returns. A notice handled while a
+  /// termination callback runs leaves it to the callback driver.
   fn maybe_finish_system_guardian(&self) {
     let ready = self.inner.with(|s| {
       s.system_guardian_phase == SystemGuardianPhase::Terminating
         && s.termination_hooks.is_empty()
         && !s.terminating_system
         && s.in_run_depth == 0
+        && !s.driving_termination_callbacks
     });
     if ready && !self.is_terminated() {
       self.finish_system_guardian();
@@ -5807,6 +5809,13 @@ impl SharedTables {
       }
     }
     driver.armed = false;
+    // Pekko completes `whenTerminated` only after the termination callbacks
+    // have run (`ActorSystem.scala:1335-1363`). An end that a callback
+    // reserved while it ran, outside every actor's run, is taken here, now
+    // that the queued notices have run too (#707).
+    if self.inner.with(|s| s.in_run_depth == 0) {
+      self.settle_after_run();
+    }
   }
 
   /// Keeps `payload` as the failure to raise when the outermost call
@@ -6420,7 +6429,9 @@ impl SharedTables {
   /// Does what the end of the outermost run owes: the reserved end of the
   /// system, and the stopped phase of `/system` once its last hook is gone.
   /// A run nested in another actor's `receive` leaves both to the run that
-  /// holds that actor's cell.
+  /// holds that actor's cell, and a run nested in a termination callback
+  /// leaves them to the callback driver, which settles once the running
+  /// callbacks have returned (#707).
   fn settle_after_run(&self) {
     // Queued work that arrived before the end was reserved still runs
     // first: a message a sender posted to a guardian that is going down
@@ -6428,7 +6439,7 @@ impl SharedTables {
     // them are still open, as Pekko's mailbox clean-up delivers it before
     // the branch teardown stops those subscribers.
     let should_terminate = self.inner.with(|s| {
-      if s.termination_reserved && s.in_run_depth == 0 && self.manual.is_empty() {
+      if s.termination_reserved && s.in_run_depth == 0 && !s.driving_termination_callbacks && self.manual.is_empty() {
         s.termination_reserved = false;
         !s.terminating_system
       } else {
