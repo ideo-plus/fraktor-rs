@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pekko v2.0.0: Mailboxes.scala:157-212 and reference.conf:703-731.
 // The control-aware traits inherit multiple consumer semantics (Mailbox.scala:538,897,918-923).
-// Each step creates one actor from a fixed configuration and observes either
-// rejection or delivery of first, control, and last. Bounded queues hold two.
-module mailbox_selection {
+module mailbox_queue_selection {
   type Request = {
     name: str,
     mailbox: str,
@@ -28,33 +26,6 @@ module mailbox_selection {
   pure val boundedPriority = ["control", "first"]
   pure val rejected = ["rejected"]
   pure val controlRequirements = Set("control", "unbounded-control", "bounded-control")
-
-  pure val cases = [
-    (request("default"), fifo),
-    ({ ...request("explicit-mailbox"), mailbox: "control", namedDispatcher: true, dispatcherKind: "bounded" }, priority),
-    ({ ...request("explicit-dispatcher"), namedDispatcher: true, dispatcherKind: "bounded-control",
-       actorNeed: "bounded" }, boundedPriority),
-    ({ ...request("actor-binding"), actorNeed: "control" }, priority),
-    ({ ...request("both-needs"), actorNeed: "bounded", actorBinding: "bounded-control",
-       dispatcherNeed: "control" }, boundedPriority),
-    ({ ...request("fallback-incompatible"), actorNeed: "deque", dispatcherNeed: "bounded",
-       dispatcherBinding: "bounded-deque" }, boundedFifo),
-    ({ ...request("fallback-undefined"), actorNeed: "control", actorBinding: "missing",
-       dispatcherNeed: "bounded", dispatcherBinding: "bounded-control" }, boundedPriority),
-    ({ ...request("default-dispatcher-requirement"), dispatcherKind: "unbounded", dispatcherNeed: "bounded" }, boundedFifo),
-    ({ ...request("missing-binding"), actorNeed: "unknown" }, rejected),
-    ({ ...request("actor-mismatch"), mailbox: "unbounded", actorNeed: "deque" }, rejected),
-    ({ ...request("dispatcher-mismatch"), mailbox: "unbounded-deque", actorNeed: "deque",
-       dispatcherNeed: "bounded" }, rejected),
-    ({ ...request("conflicting-requirements"), actorNeed: "deque", dispatcherNeed: "control" }, rejected),
-    ({ ...request("balancing-control"), namedDispatcher: true, balancing: true, dispatcherNeed: "control" }, priority),
-    ({ ...request("balancing-unbounded-control"), namedDispatcher: true, balancing: true,
-       dispatcherNeed: "unbounded-control" }, priority),
-    ({ ...request("balancing-bounded-control"), namedDispatcher: true, balancing: true,
-       dispatcherNeed: "bounded-control" }, boundedPriority),
-    ({ ...request("balancing-incompatible-need"), namedDispatcher: true, balancing: true,
-       dispatcherNeed: "bounded" }, rejected),
-  ]
 
   pure def boundQueue(need: str, override: str): str =
     if (override != "") override
@@ -98,6 +69,39 @@ module mailbox_selection {
     else if (queue == "control") priority
     else if (Set("bounded", "bounded-deque").contains(queue)) boundedFifo
     else fifo
+}
+
+// Each step creates one actor from a fixed configuration and observes either
+// rejection or delivery of first, control, and last. Bounded queues hold two.
+module mailbox_selection {
+  import mailbox_queue_selection.*
+
+  pure val cases = [
+    (request("default"), fifo),
+    ({ ...request("explicit-mailbox"), mailbox: "control", namedDispatcher: true, dispatcherKind: "bounded" }, priority),
+    ({ ...request("explicit-dispatcher"), namedDispatcher: true, dispatcherKind: "bounded-control",
+       actorNeed: "bounded" }, boundedPriority),
+    ({ ...request("actor-binding"), actorNeed: "control" }, priority),
+    ({ ...request("both-needs"), actorNeed: "bounded", actorBinding: "bounded-control",
+       dispatcherNeed: "control" }, boundedPriority),
+    ({ ...request("fallback-incompatible"), actorNeed: "deque", dispatcherNeed: "bounded",
+       dispatcherBinding: "bounded-deque" }, boundedFifo),
+    ({ ...request("fallback-undefined"), actorNeed: "control", actorBinding: "missing",
+       dispatcherNeed: "bounded", dispatcherBinding: "bounded-control" }, boundedPriority),
+    ({ ...request("default-dispatcher-requirement"), dispatcherKind: "unbounded", dispatcherNeed: "bounded" }, boundedFifo),
+    ({ ...request("missing-binding"), actorNeed: "unknown" }, rejected),
+    ({ ...request("actor-mismatch"), mailbox: "unbounded", actorNeed: "deque" }, rejected),
+    ({ ...request("dispatcher-mismatch"), mailbox: "unbounded-deque", actorNeed: "deque",
+       dispatcherNeed: "bounded" }, rejected),
+    ({ ...request("conflicting-requirements"), actorNeed: "deque", dispatcherNeed: "control" }, rejected),
+    ({ ...request("balancing-control"), namedDispatcher: true, balancing: true, dispatcherNeed: "control" }, priority),
+    ({ ...request("balancing-unbounded-control"), namedDispatcher: true, balancing: true,
+       dispatcherNeed: "unbounded-control" }, priority),
+    ({ ...request("balancing-bounded-control"), namedDispatcher: true, balancing: true,
+       dispatcherNeed: "bounded-control" }, boundedPriority),
+    ({ ...request("balancing-incompatible-need"), namedDispatcher: true, balancing: true,
+       dispatcherNeed: "bounded" }, rejected),
+  ]
 
   var cursor: int
   var input: Request

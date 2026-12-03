@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! Replays Quint router creation traces through both actor creation entry points.
+
+use core::any::TypeId;
+
+use serde::Deserialize;
+use spin::Mutex;
+
+use super::{Actor, ActorContext, ActorRef, ActorSystem, ChannelBoundary, Executor, Message, Props};
+use crate::kernel::{
+  actor::{
+    deploy::GroupKind,
+    dispatch_settings::{
+      DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics, DEFAULT_MAILBOX_ID,
+    },
+    ActorCreationError, ActorIdentity, BehaviorStack, GroupRouterConfig, Identify, PoolKind, RouterConfig,
+  },
+  executor::CellLocalState,
+  routing::{GetRoutees, Routees},
+  setup::ActorSystemSetup,
+  sync::Arc,
+};
+
+const TRACES: &str = include_str!("../../../tests/fixtures/router_mailbox_selection.json");
+const HEAD: &str = "head-dispatcher";
+const ROUTEE: &str = "routee-dispatcher";
+
+struct MailboxProbe<const NEEDS_CONTROL: bool>;
+
+impl<const NEEDS_CONTROL: bool> Actor for MailboxProbe<NEEDS_CONTROL> {
+  fn mailbox_requirement() -> Option<MailboxRequirement> {
+    NEEDS_CONTROL.then_some(MailboxRequirement::ControlAware)
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<GetRoutees>() {
+      let sender = context.sender();
+      context.tell(&sender, Routees::new(Vec::new()));
+    }
+  }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Input {
+  name: String,
+  pool: bool,
+  mailbox: String,
+  head_needs_control: bool,
+  routee_dispatcher_needs_control: bool,
+  routee_actor_needs_control: bool,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct MailboxObservation {
+  mailbox_capacity: usize,
+  stash_capacity: usize,
+  delivered: Vec<String>,
+}
+
+impl Input {
+  fn settings(&self) -> DispatchSettings {
+    let mut settings = DispatchSettings::new();
+    let shared_capacity = MailboxDefinition::bounded(2, 19);
+    settings
+      .define_dispatcher(HEAD, MailboxDefinition::bounded(3, 5))
+      .set_dispatcher_mailbox_kind(HEAD, MailboxKind::Bounded)
+      .define_dispatcher(ROUTEE, MailboxDefinition::bounded(4, 7))
+      .set_dispatcher_mailbox_kind(ROUTEE, MailboxKind::BoundedControlAware)
+      .define_mailbox("bounded", shared_capacity)
+      .set_mailbox_kind("bounded", MailboxKind::Bounded)
+      .define_mailbox("bounded-control", shared_capacity)
+      .set_mailbox_kind("bounded-control", MailboxKind::BoundedControlAware)
+      .define_mailbox("control-fallback", MailboxDefinition::new(shared_capacity.mailbox_capacity, None))
+      .set_mailbox_kind("control-fallback", MailboxKind::BoundedControlAware)
+      .define_mailbox(DEFAULT_MAILBOX_ID, MailboxDefinition::bounded(2, 29))
+      .set_mailbox_kind(DEFAULT_MAILBOX_ID, MailboxKind::BoundedControlAware);
+    if self.head_needs_control {
+      settings
+        .set_dispatcher_mailbox_kind(HEAD, MailboxKind::BoundedControlAware)
+        .set_dispatcher_mailbox_requirement(HEAD, MailboxSemantics::BoundedControlAware.into());
+    }
+    if self.routee_dispatcher_needs_control {
+      settings.set_dispatcher_mailbox_requirement(ROUTEE, MailboxSemantics::BoundedControlAware.into());
+    }
+    settings
+  }
+
+  fn props(&self) -> Props {
+    let props = if self.routee_actor_needs_control {
+      Props::new(|| MailboxProbe::<true>)
+    } else {
+      Props::new(|| MailboxProbe::<false>)
+    };
+    let props = props.with_dispatcher(ROUTEE);
+    let props = match self.mailbox.as_str() {
+      | "" => props,
+      | "default" => props.with_mailbox(DEFAULT_MAILBOX_ID),
+      | mailbox => props.with_mailbox(mailbox),
+    };
+    if self.pool {
+      props.with_router(RouterConfig {
+        pool: PoolKind::RoundRobin,
+        nr_of_instances: 1,
+        router_dispatcher: Some(HEAD.into()),
+      })
+    } else {
+      props.with_group_router(GroupRouterConfig {
+        kind: GroupKind::RoundRobin,
+        paths: Vec::new(),
+        router_dispatcher: Some(HEAD.into()),
+      })
+    }
+  }
+
+  fn replay(&self, parent_context: bool) -> Vec<MailboxObservation> {
+    let setup = ActorSystemSetup::empty().with_setup(self.settings());
+    let mut system = ActorSystem::with_setup("RouterMailboxSelection", Arc::new(ChannelBoundary::new()), setup);
+    Executor::lend(system.executor_for_test(), |executor| {
+      executor.register_control_message(TypeId::of::<GetRoutees>());
+    });
+    let parent = parent_context.then(|| system.actor_of(Props::empty()));
+    system.run_until_idle();
+    match spawn(&mut system, parent.as_ref(), self.props()) {
+      | Ok(head) => observe_mailboxes(&mut system, head),
+      | Err(ActorCreationError::Configuration(_)) => {
+        assert!(spawn(&mut system, parent.as_ref(), Props::empty()).is_ok(), "{}", self.name);
+        Vec::new()
+      },
+      | Err(error) => panic!("{}: {error}", self.name),
+    }
+  }
+}
+
+fn spawn(system: &mut ActorSystem, parent: Option<&ActorRef>, props: Props) -> Result<ActorRef, ActorCreationError> {
+  match parent {
+    | None => system.actor_of_named(props, "router"),
+    | Some(parent) => Executor::lend(system.executor_for_test(), |executor| {
+      let mut stack = BehaviorStack::new();
+      let mut local = CellLocalState::unlimited();
+      ActorContext::new(parent, parent.clone(), executor, &mut stack, &mut local).actor_of(props, "router")
+    }),
+  }
+}
+
+fn observe_mailboxes(system: &mut ActorSystem, head: ActorRef) -> Vec<MailboxObservation> {
+  system.run_until_idle();
+  let routees = Executor::lend(system.executor_for_test(), |executor| executor.children_of(&head));
+  let delivered = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&delivered);
+  let probe = system.function_ref("mailbox-replies", move |_, message| {
+    if message.is::<Routees>() {
+      sink.lock().push(String::from("control"));
+    } else if let Some(reply) = message.downcast_ref::<ActorIdentity>().filter(|reply| reply.actor_ref().is_some()) {
+      sink.lock().push(String::from(*reply.correlation_id().downcast_ref::<&'static str>().unwrap()));
+    }
+  });
+  core::iter::once(head)
+    .chain(routees)
+    .map(|actor| {
+      let (capacity, stash) = Executor::lend(system.executor_for_test(), |executor| executor.capacities_of(&actor));
+      actor.tell(Identify::new("first"), probe.clone());
+      actor.tell(GetRoutees, probe.clone());
+      actor.tell(Identify::new("last"), probe.clone());
+      system.run_until_idle();
+      MailboxObservation {
+        mailbox_capacity: capacity.bound().unwrap_or_default(),
+        stash_capacity: stash.bound().unwrap_or_default(),
+        delivered: core::mem::take(&mut *delivered.lock()),
+      }
+    })
+    .collect()
+}
+
+#[derive(Deserialize)]
+struct Step {
+  input: Input,
+  observed: Vec<MailboxObservation>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Traces {
+  fixed: Vec<Step>,
+  without_head_mailbox: Step,
+  without_head_check: Step,
+  without_routee_dispatcher_check: Step,
+  without_routee_actor_check: Step,
+}
+
+fn traces() -> Traces {
+  itf::from_str(TRACES).expect("decode the router mailbox selection traces")
+}
+
+#[test]
+fn router_mailboxes_match_the_quint_trace() {
+  for step in traces().fixed {
+    for parent_context in [false, true] {
+      assert_eq!(
+        step.input.replay(parent_context),
+        step.observed,
+        "{} (parent_context={parent_context})",
+        step.input.name
+      );
+    }
+  }
+}
+
+#[test]
+fn router_mailboxes_reject_the_quint_counterexamples() {
+  let trace = traces();
+  for step in [
+    trace.without_head_mailbox,
+    trace.without_head_check,
+    trace.without_routee_dispatcher_check,
+    trace.without_routee_actor_check,
+  ] {
+    for parent_context in [false, true] {
+      assert_ne!(
+        step.input.replay(parent_context),
+        step.observed,
+        "{} (parent_context={parent_context})",
+        step.input.name
+      );
+    }
+  }
+}
