@@ -44,11 +44,6 @@ impl RestartHistory {
     Self { count: 0, window_start: None }
   }
 
-  /// Returns the number of restarts already granted in the current window.
-  pub(crate) fn count(&self) -> u32 {
-    self.count
-  }
-
   /// Records one plain restart request with no time window.
   ///
   /// Mirrors the `(Some(retries), None)` branch of

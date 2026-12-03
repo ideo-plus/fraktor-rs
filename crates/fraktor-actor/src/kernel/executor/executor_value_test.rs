@@ -2698,6 +2698,156 @@ mod stage4a {
     assert_eq!(sends, [("a", "Terminate"), ("b", "Terminate")]);
   }
 
+  fn spawn_supervised_pair(name: &str, strategy: SupervisorStrategy) -> (ActorSystem, ActorRef, ActorRef) {
+    let mut system = with_catcher(name);
+    let log = new_log();
+    let child_slot: Arc<Mutex<Option<ActorRef>>> = Arc::new(Mutex::new(None));
+    let child_props = Node::new("child", &log).failing_on("boom").props();
+    let parent = system.actor_of(Props::new({
+      let child_slot = Arc::clone(&child_slot);
+      move || {
+        struct SupervisedParent {
+          strategy: SupervisorStrategy,
+          child_props: Props,
+          child_slot: Arc<Mutex<Option<ActorRef>>>,
+        }
+        impl Actor for SupervisedParent {
+          fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+            let child = context.actor_of(self.child_props.clone(), "child").expect("parent starts its child");
+            *self.child_slot.lock().unwrap() = Some(child);
+          }
+          fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+          fn supervisor_strategy(&self) -> SupervisorStrategy {
+            self.strategy.clone()
+          }
+        }
+        SupervisedParent {
+          strategy: strategy.clone(),
+          child_props: child_props.clone(),
+          child_slot: Arc::clone(&child_slot),
+        }
+      }
+    }));
+    system.run_until_idle();
+    let child = child_slot.lock().unwrap().clone().expect("parent created child");
+    (system, parent, child)
+  }
+
+  fn child_restart_count(system: &ActorSystem, parent: &ActorRef, child: &ActorRef) -> u32 {
+    let executor = system.executor_for_test().lock();
+    executor
+      .with_parent_entry(parent, |entry| entry.child_record(child).expect("the child is registered").history.count())
+      .expect("the parent has child records")
+  }
+
+  fn run_parent_decision_after_child_failure(system: &mut ActorSystem, parent: &ActorRef, child: &ActorRef) {
+    child.tell("boom", child.clone());
+    assert!(system.run_one(), "the child ran the failing message");
+    parent.tell("tick", parent.clone());
+    assert!(system.run_one(), "the parent handled Failed before the child processed Terminate");
+  }
+
+  #[test]
+  fn issue485_unwindowed_one_for_one_records_refused_retry_in_history() {
+    let (mut system, parent, child) = spawn_supervised_pair("Issue485OneForOne", SupervisorStrategy::one_for_one(1));
+    assert_eq!(child_restart_count(&system, &parent, &child), 0);
+
+    run_parent_decision_after_child_failure(&mut system, &parent, &child);
+    system.run_until_idle();
+    assert_eq!(child_restart_count(&system, &parent, &child), 1);
+
+    run_parent_decision_after_child_failure(&mut system, &parent, &child);
+    let count_after_refusal = child_restart_count(&system, &parent, &child);
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&child));
+    assert_eq!(count_after_refusal, 2);
+  }
+
+  #[test]
+  fn issue485_unwindowed_one_for_one_with_restart_decider_records_refused_retry() {
+    let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, _| Directive::Restart);
+    let (mut system, parent, child) = spawn_supervised_pair("Issue485CustomDecider", strategy);
+
+    run_parent_decision_after_child_failure(&mut system, &parent, &child);
+    system.run_until_idle();
+    assert_eq!(child_restart_count(&system, &parent, &child), 1);
+
+    run_parent_decision_after_child_failure(&mut system, &parent, &child);
+    let count_after_refusal = child_restart_count(&system, &parent, &child);
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&child));
+    assert_eq!(count_after_refusal, 2);
+  }
+
+  #[test]
+  fn issue485_unwindowed_one_for_one_boundary_cases_do_not_increment_history() {
+    // Zero limit: denies without incrementing history.
+    let (mut system, parent, child) = spawn_supervised_pair("Issue485ZeroLimit", SupervisorStrategy::one_for_one(0));
+    run_parent_decision_after_child_failure(&mut system, &parent, &child);
+    let zero_count = child_restart_count(&system, &parent, &child);
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&child));
+    assert_eq!(zero_count, 0);
+
+    // Custom decider returning Stop: skips restart permission and leaves history at 0.
+    let strategy = SupervisorStrategy::one_for_one(1).with_decider(|_, _| Directive::Stop);
+    let (mut system, parent, child) = spawn_supervised_pair("Issue485DeciderStop", strategy);
+    run_parent_decision_after_child_failure(&mut system, &parent, &child);
+    let stop_count = child_restart_count(&system, &parent, &child);
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&child));
+    assert_eq!(stop_count, 0);
+
+    // Unlimited without window: restarts without incrementing history.
+    let strategy = SupervisorStrategy::one_for_one_with_window(RestartLimit::unlimited(), RestartWindow::Unbounded);
+    let (mut system, parent, child) = spawn_supervised_pair("Issue485Unlimited", strategy);
+    run_parent_decision_after_child_failure(&mut system, &parent, &child);
+    system.run_until_idle();
+    assert!(!system.is_actor_terminated(&child));
+    assert_eq!(child_restart_count(&system, &parent, &child), 0);
+  }
+
+  #[test]
+  fn issue485_top_level_unwindowed_one_for_one_records_refused_retry_in_cell_history() {
+    let mut system = with_catcher("Issue485TopLevel");
+    system.executor_for_test().lock().set_guardian_strategy(SupervisorStrategy::one_for_one(1));
+    let child = system.actor_of(Props::new(|| {
+      struct TopLevelWithGrandchild;
+      impl Actor for TopLevelWithGrandchild {
+        fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+          context.actor_of(Props::empty(), "grandchild").expect("top-level actor starts a grandchild");
+        }
+        fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+          if message.downcast_ref::<&str>() == Some(&"boom") {
+            panic!("top-level fails on boom");
+          }
+        }
+      }
+      TopLevelWithGrandchild
+    }));
+    system.run_until_idle();
+
+    child.tell("boom", child.clone());
+    system.run_until_idle();
+    let after_first = system
+      .executor_for_test()
+      .lock()
+      .with_cell_mut(&child, |cell| cell.restart_history().count())
+      .expect("the top-level actor is still alive after its first restart");
+    assert_eq!(after_first, 1);
+
+    child.tell("boom", child.clone());
+    assert!(system.run_one(), "the top-level actor ran its second failing message");
+    let after_refusal = system
+      .executor_for_test()
+      .lock()
+      .with_cell_mut(&child, |cell| cell.restart_history().count())
+      .expect("the top-level cell stays registered while waiting for its grandchild to stop");
+    system.run_until_idle();
+    assert!(system.is_actor_terminated(&child));
+    assert_eq!(after_refusal, 2);
+  }
+
   #[test]
   fn issue333_explicit_stop_sends_in_name_order_without_consuming_permission() {
     let decisions = AtomicUsize::new(0);
