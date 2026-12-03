@@ -322,20 +322,20 @@ impl ParentEntry {
   /// hold that handle, which leaves the table as it was. Otherwise returns
   /// what the parent waited for when `child` was the last dying child: the
   /// wait ends there, except a stop, which stays marked while it finishes. The
-  /// returned reason is taken out, so the caller drops it outside the executor
-  /// lock.
-  fn remove_child(&mut self, child: &ActorRef) -> Option<Option<WaitReason>> {
+  /// caller drops the removed child record and its strategy outside the executor
+  /// lock, together with any returned wait reason.
+  fn remove_child(&mut self, child: &ActorRef) -> Option<(ChildRecord, Option<WaitReason>)> {
     let index = self.children.iter().position(|record| &record.child == child)?;
-    self.children.remove(index);
+    let record = self.children.remove(index);
     self.dying.retain(|held| held != child);
     if !self.dying.is_empty() {
-      return Some(None);
+      return Some((record, None));
     }
     let ended = self.waiting.take();
     if matches!(&ended, Some(WaitReason::Termination)) {
       self.waiting = Some(WaitReason::Termination);
     }
-    Some(ended)
+    Some((record, ended))
   }
 }
 
@@ -813,7 +813,7 @@ impl Drop for PublicationGuard {
     };
     if let Some(manual) = work.manual.upgrade() {
       if work.recipients.lock().len() == 0 {
-        manual.prepend(ManualTask::CompleteDebug(work.unsubscriber.clone()));
+        manual.prepend(ManualTask::CompleteDebug(work.unsubscriber));
       } else {
         manual.prepend(ManualTask::ResumeDebug(work));
       }
@@ -4190,15 +4190,8 @@ impl SharedTables {
       | None => alloc::format!("${}", next_spawn_name()),
     };
     let path = parent.path().with_child(&label);
-    let child = self.try_spawn_at(
-      props,
-      path,
-      Some(parent.clone()),
-      strategy,
-      inherited,
-      ActorRefKind::TestActor,
-      name.is_some(),
-    )?;
+    let child =
+      self.try_spawn_at(props, path, Some(parent), strategy, inherited, ActorRefKind::TestActor, name.is_some())?;
     self.attach_test_handle(&child, handle);
     Ok(child)
   }
@@ -4822,11 +4815,12 @@ impl SharedTables {
 
   /// Frees the name of `child` under `parent`, a parent without a mailbox.
   fn child_ended_under(&self, parent: &ActorRef, child: &ActorRef) {
-    let (ended, is_waiting_fn) = self.inner.with(|s| {
-      let ended = s.parent_entry_mut(parent).and_then(|entry| entry.remove_child(child)).flatten();
-      (ended, s.waiting_function_refs.contains(parent))
+    let (removed, is_waiting_fn) = self.inner.with(|s| {
+      let removed = s.parent_entry_mut(parent).and_then(|entry| entry.remove_child(child));
+      (removed, s.waiting_function_refs.contains(parent))
     });
     self.tree.remove_cell(&parent.path(), child);
+    let ended = removed.and_then(|(_, reason)| reason);
     if matches!(ended, Some(WaitReason::Termination)) {
       if is_waiting_fn {
         if !self.owned_refs_pending(parent) {
@@ -4856,11 +4850,13 @@ impl SharedTables {
   /// Handles the `DeathWatchNotification` of a child.
   fn handle_child_terminated(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>, child: &ActorRef) {
     let self_ref = cell.self_ref();
-    let Some(next) = self.inner.with(|s| s.parent_entry_mut(&self_ref).and_then(|entry| entry.remove_child(child)))
+    let Some((record, next)) =
+      self.inner.with(|s| s.parent_entry_mut(&self_ref).and_then(|entry| entry.remove_child(child)))
     else {
       return;
     };
     self.tree.remove_cell(&self_ref.path(), child);
+    drop(record);
     if let Some((cause_name, cause_type, message, cause_payload)) = self.run_child_terminated_hook(cell, child) {
       // The hook's failure is reported here once, and then fails the
       // parent in this run with the failure the hook itself raised, so
@@ -4874,7 +4870,7 @@ impl SharedTables {
         cause_payload.clone(),
       );
       let failure = Failure {
-        child: self_ref.clone(),
+        child: self_ref,
         kind: FailureKind::MessageHandling,
         cause_name,
         message,
@@ -5931,11 +5927,7 @@ impl SharedTables {
     match outcome {
       | RunOutcome::Completed => Next::Continue,
       | RunOutcome::Failed { message, cause_type, payload } => {
-        cell.set_failed_message(Some(FailedMessage {
-          sender: sender.clone(),
-          message: failed_payload,
-          is_child_failure: false,
-        }));
+        cell.set_failed_message(Some(FailedMessage { sender, message: failed_payload, is_child_failure: false }));
         // A stop after a reply, which the message asked for before it
         // failed, wins: its `Terminate` is queued, and no decision applies.
         if cell.has_deferred_replies() {
@@ -6792,7 +6784,7 @@ impl SharedTables {
             // before `logFailure` is reached. It fails in this run so the
             // child's original cause reaches its own parent unchanged.
             let original_actor = Some(failure.original_actor.unwrap_or_else(|| failure.child.path()));
-            let escalated = Failure { child: self_ref.clone(), original_actor, ..failure };
+            let escalated = Failure { child: self_ref, original_actor, ..failure };
             self.handle_invoke_failure(cell, mailbox, escalated, &[]);
             return;
           },
@@ -6808,7 +6800,7 @@ impl SharedTables {
       },
       | Decision::DeciderPanicked { message, cause_type, payload } => {
         let own_failure = Failure {
-          child: self_ref.clone(),
+          child: self_ref,
           kind: FailureKind::MessageHandling,
           cause_name: cause_type,
           message,
@@ -6936,7 +6928,7 @@ impl SharedTables {
         return match self.decide_catching(spawn.clone(), child, kind) {
           | Ok(directive) => {
             let all_for_one = if spawn.is_all_for_one() { AllForOne::Spawned } else { AllForOne::None };
-            Decision::Apply(directive, spawn.clone(), all_for_one)
+            Decision::Apply(directive, spawn, all_for_one)
           },
           | Err((message, cause_type, payload)) => Decision::DeciderPanicked { message, cause_type, payload },
         };
@@ -6972,7 +6964,7 @@ impl SharedTables {
       };
     }
     let strategy =
-      spawn_strategy.clone().or_else(|| inputs.governing.clone()).unwrap_or_else(SupervisorStrategy::default_strategy);
+      spawn_strategy.or_else(|| inputs.governing.clone()).unwrap_or_else(SupervisorStrategy::default_strategy);
     Decision::Apply(strategy.decide(kind), strategy, AllForOne::None)
   }
 
@@ -7430,7 +7422,9 @@ impl SharedTables {
         self.handle_invoke_failure(cell, mailbox, failure, &survivors);
       },
     }
+    // A failure handled inline can release its cause before the old behaviour is dropped.
     drop(old_stack);
+    drop(cause);
   }
 
   /// Builds an `Error` event with `cause_name` and `message`, raised by
