@@ -131,4 +131,18 @@ done
 PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib child_order_mbt_test:: -- --ignored
 ```
 
+### 実測（#683）
+
+試験のコミット `6358217d4` で、専用の target ディレクトリを使い `--locked -j2` で次を流した。4 件の MBT は成功した。CI の入口 `_mbt_test:: -- --ignored` では、既存の MBT と合わせて 13 件が成功した。既存の `issue333` の 10 件も成功した。
+
+実装側の負対照は、使い捨てのコピーで `executor_value.rs` の all-for-one の判断に置き換えを 1 つだけ入れ、`rust_matches_the_model_trace_for_either_failing_child` を流して確かめた。
+
+| 実装の変異 | 状態 2 で Rust が示した値 | 結果 |
+|---|---|---|
+| なし | (2,1) 拒否 | 成功 |
+| 子の名前で並べ替える `named_siblings.sort_by(..)` の 1 行を消す | (1,2) 拒否 | `State invariant failed` で失敗 |
+| 拒否のあとの `break` を消す | (2,2) 拒否 | `State invariant failed` で失敗 |
+
+どちらの変異でも、状態 0 と 1 はモデルと一致した。不一致は状態 2 で初めて出た。
+
 対象は通常の親の兄弟の順と短絡だけである。ガーディアンの専用経路、送信の順、終了フックの引数、時間窓は、上の既存の Rust 試験が見る範囲で、このモデルは扱わない。
