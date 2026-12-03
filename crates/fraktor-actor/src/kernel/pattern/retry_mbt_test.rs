@@ -29,7 +29,7 @@ use core::task::{Context, Poll, Waker};
 use quint_connect::{Config, Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
-use super::retry_with;
+use super::super::retry_with;
 use crate::kernel::tests::{pick_i64, run_mbt};
 
 type AttemptResult = core::result::Result<i64, i64>;
