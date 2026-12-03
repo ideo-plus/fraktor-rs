@@ -2,6 +2,7 @@
 
 mod actor_cell;
 mod arrival_notice;
+mod clock_generation;
 mod executor_id;
 mod executor_value;
 mod failed_message;

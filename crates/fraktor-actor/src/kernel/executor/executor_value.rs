@@ -34,6 +34,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::clock_generation::ClockGeneration;
 use super::executor_id::ExecutorId;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
@@ -906,7 +907,7 @@ struct ExecutorState {
   dead_letter_listener: Option<ActorRef>,
   hook_child_creation_refused: bool,
   clock: Option<Arc<dyn Clock>>,
-  clock_generation: u64,
+  clock_generation: ClockGeneration,
   dispatch_settings: Option<DispatchSettings>,
   scheduler_tick_duration: Duration,
   debug_lifecycle: bool,
@@ -1296,7 +1297,7 @@ impl Executor {
       dead_letter_listener: None,
       hook_child_creation_refused: false,
       clock: None,
-      clock_generation: 0,
+      clock_generation: ClockGeneration::initial(),
       dispatch_settings: None,
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       debug_lifecycle: false,
@@ -2111,7 +2112,7 @@ impl SharedTables {
     self.scheduler.replace_clock(Arc::clone(&clock), previous_now.unwrap_or(Duration::ZERO), installed_now);
     let dropped_timers = self.inner.with(|s| {
       let old_clock = s.clock.replace(clock);
-      s.clock_generation = s.clock_generation.wrapping_add(1);
+      s.clock_generation.advance();
       let mut dropped = Vec::new();
       if let Some(previous_now) = previous_now {
         let keys: alloc::vec::Vec<ActorKey> = s.receive_timeout_indexed.keys().copied().collect();
