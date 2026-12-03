@@ -109,6 +109,18 @@ FIXTURES = {
         runs=("sameDrainTest", "twoListsAndClosedSendTest", "nonFatalHookTest", "childWaitTest", "currentOrderTest"),
         fields=("s",),
     ),
+    # The runs from `init` that end with nothing left to deliver. The broken
+    # modes that keep these runs executable are the mutants.
+    "death_watch": Fixture(
+        spec="crates/fraktor-actor/specs/death_watch.qnt",
+        out="crates/fraktor-actor/tests/death_watch_traces.json",
+        runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest"),
+        fields=("phase", "watching", "childHeld", "delivered", "deadLetters"),
+        mutants=(
+            ("ignore_dwn_if_not_watching", "action init = initWith(Ok)", "action init = initWith(IgnoreDWNIfNotWatching)",
+             ("parentNotWatchingWitnessTest",)),
+        ),
+    ),
 }
 
 
