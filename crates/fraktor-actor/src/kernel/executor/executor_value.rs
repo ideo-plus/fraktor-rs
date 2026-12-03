@@ -6915,7 +6915,9 @@ impl SharedTables {
   /// the end, which the outermost run takes once that actor is back in its
   /// mailbox. Pekko's `terminate()` likewise only starts the end
   /// (`ActorSystem.scala:1120-1148`), so the caller's `postStop` runs after
-  /// its `receive` returns.
+  /// its `receive` returns. A call made while a termination callback runs
+  /// reserves it too, and the callback driver takes it once the running
+  /// callbacks and the notices they queued have run (#836).
   pub(crate) fn terminate_system(&self) {
     if self.is_terminated() {
       return;
@@ -6924,7 +6926,7 @@ impl SharedTables {
       if s.terminating_system {
         return (true, s.system_guardian_phase, s.termination_order, None, None);
       }
-      if s.in_run_depth > 0 {
+      if s.in_run_depth > 0 || s.driving_termination_callbacks {
         s.termination_reserved = true;
         return (true, s.system_guardian_phase, s.termination_order, None, None);
       }

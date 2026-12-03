@@ -320,10 +320,13 @@ impl WeakActorSystem {
   /// running. Without a catcher the panic unwinds out of the stop at once.
   ///
   /// An end of the system that a callback starts, by stopping `/user` and
-  /// driving the system, waits for the callbacks: the stops the callback
-  /// caused are reported first, and the end and its future complete once the
-  /// running callback has returned, as Pekko completes `whenTerminated` after
-  /// its termination callbacks.
+  /// driving the system or by calling
+  /// [`ActorSystem::terminate`](crate::kernel::actor_system::ActorSystem::terminate),
+  /// waits for the callbacks: the stops the callback caused are reported
+  /// first, and the end and its future complete once the running callback has
+  /// returned, as Pekko completes `whenTerminated` after its termination
+  /// callbacks. Work still queued in the system then holds the end until the
+  /// next drive, as at the end of a run.
   pub fn on_termination<F>(&self, callback: F)
   where
     F: Fn(&ActorRef) + Send + 'static,
