@@ -355,8 +355,9 @@ where
   /// `is_timer_active`, and `is_state_timer_active` read the new
   /// values. Calling it while another thread drives the system fails with
   /// `already borrowed` until stage 5 (#256); a call from inside a
-  /// receive of an actor of the same system on the same thread runs. The timer starters and `cancel_timer`
-  /// run on the calling thread in the same way.
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499. The timer
+  /// starters and `cancel_timer` run on the calling thread in the same way.
   ///
   /// Mirrors `TestFSMRef.setState`.
   ///
@@ -448,7 +449,8 @@ where
   /// thread, so when it returns, `is_timer_active` reads the new
   /// value. Calling it while another thread drives the system fails with
   /// `already borrowed` until stage 5 (#256); a call from inside a
-  /// receive of an actor of the same system on the same thread runs.
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startTimerWithFixedDelay`.
   ///
@@ -478,7 +480,8 @@ where
   /// thread, so when it returns, `is_timer_active` reads the new
   /// value. Calling it while another thread drives the system fails with
   /// `already borrowed` until stage 5 (#256); a call from inside a
-  /// receive of an actor of the same system on the same thread runs.
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startTimerAtFixedRate`.
   ///
@@ -508,7 +511,8 @@ where
   /// thread, so when it returns, `is_timer_active` reads the new
   /// value. Calling it while another thread drives the system fails with
   /// `already borrowed` until stage 5 (#256); a call from inside a
-  /// receive of an actor of the same system on the same thread runs.
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.startSingleTimer`.
   ///
@@ -556,7 +560,8 @@ where
   /// thread, so when it returns, `is_timer_active` reads the new
   /// value. Calling it while another thread drives the system fails with
   /// `already borrowed` until stage 5 (#256); a call from inside a
-  /// receive of an actor of the same system on the same thread runs.
+  /// receive of another actor of the same system on the same thread
+  /// runs. A call from the machine's own receive is #499.
   ///
   /// Mirrors `TestFSMRef.cancelTimer`.
   ///

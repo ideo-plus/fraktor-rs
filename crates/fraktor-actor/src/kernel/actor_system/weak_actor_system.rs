@@ -226,9 +226,9 @@ impl WeakActorSystem {
   /// [`ActorSystem::resolve_actor_ref`](crate::kernel::actor_system::ActorSystem::resolve_actor_ref)
   /// does, reached through a non-owning handle.
   ///
-  /// With `std`, the call reuses a lend registered for the same executor
-  /// on the calling thread. Otherwise it tries to acquire the executor
-  /// lock. See the type documentation for the re-entry boundary.
+  /// A call from inside `receive` on the same thread reuses that call's
+  /// permit with `std`. See the type documentation for the re-entry
+  /// boundary.
   pub fn resolve_actor_ref(&self, path: &crate::kernel::actor_path::ActorPath) -> ActorRef {
     Executor::lend(&self.upgrade(), |executor| executor.resolve_actor_ref(path))
   }
@@ -258,8 +258,8 @@ impl WeakActorSystem {
   /// Returns the scheduler of the system, reached through a non-owning handle.
   ///
   /// The scheduler handle is held weakly alongside the executor, so calling
-  /// this from inside an actor's `receive` or from another thread never borrows
-  /// the executor lock and cannot trigger a re-entrant borrow panic.
+  /// this from inside an actor's `receive` or from another thread never takes
+  /// the execution permit and cannot be refused as a concurrent use.
   pub fn scheduler(&self) -> Arc<dyn Scheduler> {
     let _executor = self.upgrade();
     self.scheduler.upgrade().unwrap_or_else(|| panic!("the actor system {} is gone", self.name))
@@ -284,8 +284,10 @@ impl WeakActorSystem {
   /// Mirrors the notification that Pekko's `ActorClassificationUnsubscriber`
   /// receives for the actors it watches. A component that is not an actor, such
   /// as an event bus, has no mailbox to receive a `Terminated` notice, so it
-  /// registers here instead. The callback must not lock the executor, which
-  /// is already locked while it runs.
+  /// registers here instead. The callback runs outside every lock of the
+  /// executor, on the thread that drives the stop, and may call back into
+  /// the system on that thread; a stop it causes is reported once the
+  /// running callback returns.
   pub fn on_termination<F>(&self, callback: F)
   where
     F: Fn(&ActorRef) + Send + 'static,
@@ -299,10 +301,10 @@ impl WeakActorSystem {
   /// As [`ActorSystem::register_on_termination`](crate::kernel::actor_system::ActorSystem::register_on_termination)
   /// does, the system runs the accepted callbacks after every actor has
   /// stopped, once each, in the reverse of the order they were registered.
-  /// A call from `post_stop` reuses the lend when `std` has registered it
-  /// for the same executor on the calling thread. Reserved termination
-  /// may run `post_stop` before that registration. A call from a
-  /// termination callback is rejected because registration has closed.
+  /// A call from `post_stop` on the thread that drives the end of the
+  /// system reuses that call's permit with `std`, the end reserved by a
+  /// stopped guardian included. A call from a termination callback is
+  /// rejected because registration has closed.
   ///
   /// # Errors
   ///
