@@ -53,7 +53,10 @@ use crate::kernel::IdAllocator;
 use crate::kernel::{
   actor::{
     deploy::GroupKind,
-    dispatch_settings::{CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, DEFAULT_MAILBOX_ID},
+    dispatch_settings::{
+      CapacityLimit, DispatchResolutionError, DispatchSettings, MailboxKind, DEFAULT_BOUNDED_MAILBOX_CAPACITY,
+      DEFAULT_MAILBOX_ID,
+    },
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
     AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
     DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
@@ -129,31 +132,6 @@ const ACTOR_KILLED_MESSAGE: &str = "Kill";
 
 /// The log class the ported tests pass for an event an actor raises.
 const ACTOR_LOG_CLASS: i32 = 3;
-
-/// The short built-in name of the unbounded mailbox.
-const UNBOUNDED_MAILBOX_ID: &str = "unbounded";
-
-/// The fully qualified built-in name of the unbounded queue mailbox.
-const UNBOUNDED_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-queue-based";
-
-/// The built-in name of the unbounded deque-based mailbox.
-const UNBOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-deque-based";
-
-/// The built-in name of the bounded deque-based mailbox.
-const BOUNDED_DEQUE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-deque-based";
-
-/// The built-in name of the unbounded control-aware mailbox.
-const UNBOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.unbounded-control-aware-queue-based";
-
-/// The built-in name of the bounded control-aware mailbox.
-const BOUNDED_CONTROL_AWARE_MAILBOX_ID: &str = "pekko.actor.mailbox.bounded-control-aware-queue-based";
-
-/// The built-in name of the logger queue mailbox.
-const LOGGER_QUEUE_MAILBOX_ID: &str = "pekko.actor.mailbox.logger-queue";
-
-/// Default capacity of bounded mailboxes from Pekko's `reference.conf:689`
-/// (`pekko.actor.default-mailbox.mailbox-capacity = 1000`).
-const DEFAULT_BOUNDED_MAILBOX_CAPACITY: usize = 1000;
 
 /// Outcome of resolving a dispatcher name across `DispatchSettings` and
 /// `Dispatchers`.
@@ -1023,7 +1001,7 @@ struct ExecutorState {
   hook_child_creation_refused: bool,
   clock: Option<Arc<dyn Clock>>,
   clock_generation: ClockGeneration,
-  dispatch_settings: Option<DispatchSettings>,
+  dispatch_settings: DispatchSettings,
   scheduler_tick_duration: Duration,
   debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
@@ -1435,7 +1413,7 @@ impl Executor {
       hook_child_creation_refused: false,
       clock: None,
       clock_generation: ClockGeneration::initial(),
-      dispatch_settings: None,
+      dispatch_settings: DispatchSettings::default(),
       scheduler_tick_duration: scheduler_settings.tick_duration(),
       debug_lifecycle: false,
       function_parents: Vec::new(),
@@ -2929,12 +2907,13 @@ impl SharedTables {
   /// terminate at a dispatcher registered in `Dispatchers`) and then against
   /// `Dispatchers` directly.
   fn resolve_dispatcher_id_in<'a>(state: &'a ExecutorState, id: &'a str) -> DispatcherLookup<'a> {
-    if let Some(settings) = &state.dispatch_settings {
-      match settings.resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target)) {
-        | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
-        | Ok(None) => {},
-        | Err(error) => return DispatcherLookup::Broken(error),
-      }
+    match state
+      .dispatch_settings
+      .resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target))
+    {
+      | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
+      | Ok(None) => {},
+      | Err(error) => return DispatcherLookup::Broken(error),
     }
     if state.dispatchers.has_dispatcher(id) {
       DispatcherLookup::Configured(id)
@@ -2943,28 +2922,11 @@ impl SharedTables {
     }
   }
 
-  fn builtin_mailbox_kind(id: &str) -> Option<MailboxKind> {
-    match id {
-      | UNBOUNDED_MAILBOX_ID | UNBOUNDED_QUEUE_MAILBOX_ID => Some(MailboxKind::Unbounded),
-      | UNBOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::UnboundedDeque),
-      | BOUNDED_DEQUE_MAILBOX_ID => Some(MailboxKind::BoundedDeque),
-      | UNBOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::UnboundedControlAware),
-      | BOUNDED_CONTROL_AWARE_MAILBOX_ID => Some(MailboxKind::BoundedControlAware),
-      | LOGGER_QUEUE_MAILBOX_ID => Some(MailboxKind::Logger),
-      | _ => None,
-    }
-  }
-
   fn has_mailbox_in(state: &ExecutorState, id: Option<&str>) -> bool {
     let Some(id) = id.filter(|id| !id.is_empty()) else {
       return true;
     };
-    if let Some(settings) = &state.dispatch_settings {
-      if settings.resolve_mailbox(id).is_ok_and(|definition| definition.is_some()) {
-        return true;
-      }
-    }
-    id == DEFAULT_MAILBOX_ID || Self::builtin_mailbox_kind(id).is_some()
+    id == DEFAULT_MAILBOX_ID || state.dispatch_settings.resolve_mailbox(id).is_ok_and(|definition| definition.is_some())
   }
 
   /// Resolves the dispatcher a recipe names for verification.
@@ -2981,14 +2943,14 @@ impl SharedTables {
     match id {
       | None => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
       | Some(id) if id.is_empty() => {
-        if let Some(settings) = &state.dispatch_settings {
-          match settings.resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target)) {
-            | Ok(Some((resolved, _))) => return DispatcherLookup::Configured(resolved),
-            | Err(error) => return DispatcherLookup::Broken(error),
-            | Ok(None) => {},
-          }
+        match state
+          .dispatch_settings
+          .resolve_dispatcher_with_fallback(id, |target| state.dispatchers.has_dispatcher(target))
+        {
+          | Ok(Some((resolved, _))) => DispatcherLookup::Configured(resolved),
+          | Err(error) => DispatcherLookup::Broken(error),
+          | Ok(None) => Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID),
         }
-        Self::resolve_dispatcher_id_in(state, DEFAULT_DISPATCHER_ID)
       },
       | Some(id) => Self::resolve_dispatcher_id_in(state, id),
     }
@@ -3147,7 +3109,7 @@ impl SharedTables {
   /// Installs the dispatcher and mailbox definitions that spawn-time
   /// resolution reads, from the system's [`DispatchSettings`] setup.
   pub(crate) fn set_dispatch_settings(&self, settings: DispatchSettings) {
-    let previous = self.inner.with(|s| s.dispatch_settings.replace(settings));
+    let previous = self.inner.with(|s| core::mem::replace(&mut s.dispatch_settings, settings));
     drop(previous);
   }
 
@@ -3997,17 +3959,10 @@ impl SharedTables {
     deferred: bool,
   ) -> ((CapacityLimit, CapacityLimit), Arc<Mailbox<ActorCell>>) {
     let (capacities, kind) = self.inner.with(|s| {
-      let capacities = match &s.dispatch_settings {
-        | Some(settings) => {
-          match settings
-            .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
-          {
-            | Ok(capacities) => capacities,
-            | Err(error) => panic!("{error}"),
-          }
-        },
-        | None => (CapacityLimit::Unlimited, CapacityLimit::Unlimited),
-      };
+      let capacities = s
+        .dispatch_settings
+        .resolve_capacities_with_fallback(dispatcher, mailbox_name, |target| s.dispatchers.has_dispatcher(target))
+        .unwrap_or_else(|error| panic!("{error}"));
       let kind = Self::resolve_mailbox_kind_in(s, dispatcher, mailbox_name, capacities.0);
       (capacities, kind)
     });
@@ -4087,26 +4042,20 @@ impl SharedTables {
     mailbox_name: Option<&str>,
     mailbox_capacity: CapacityLimit,
   ) -> MailboxKind {
-    if let Some(name) = mailbox_name.filter(|name| !name.is_empty()) {
-      if let Some(kind) = state.dispatch_settings.as_ref().and_then(|settings| settings.mailbox_kind(name)) {
-        return kind.clone();
-      }
-      if let Some(kind) = Self::builtin_mailbox_kind(name) {
-        return kind;
-      }
-    } else if let Some(settings) = &state.dispatch_settings {
+    let settings = &state.dispatch_settings;
+    let configured_kind = if let Some(name) = mailbox_name.filter(|name| !name.is_empty()) {
+      settings.mailbox_kind(name)
+    } else {
       let dispatcher_kind = dispatcher.and_then(|name| match Self::resolve_dispatcher_id_in(state, name) {
         | DispatcherLookup::Configured(terminal) => settings.dispatcher_mailbox_kind(terminal),
         | _ => None,
       });
-      if let Some(kind) = dispatcher_kind.or_else(|| settings.mailbox_kind(DEFAULT_MAILBOX_ID)) {
-        return kind.clone();
-      }
-    }
-    match mailbox_capacity {
+      dispatcher_kind.or_else(|| settings.mailbox_kind(DEFAULT_MAILBOX_ID))
+    };
+    configured_kind.cloned().unwrap_or(match mailbox_capacity {
       | CapacityLimit::Unlimited => MailboxKind::Unbounded,
       | CapacityLimit::Limited(_) => MailboxKind::Bounded,
-    }
+    })
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -4577,6 +4526,88 @@ impl SharedTables {
     fatal.disarm();
     self.finish_run();
     outcome
+  }
+
+  /// Reads `target`'s retained instance into its handle while the actor
+  /// waits for its parent's decision on a failure, as Pekko's
+  /// `underlyingActor` returns the failed instance without a turn of
+  /// the parent. Two more held instances are read the same way: an
+  /// actor below a failed ancestor that waits for a decision, which the
+  /// ancestor's failure suspends with the whole subtree, and a suspended
+  /// actor whose restart failed fatally, which keeps the fresh instance.
+  /// Answers `true` only when it wrote the handle, and `false`, reading
+  /// nothing, when neither the actor nor an ancestor awaits a decision,
+  /// the actor has no instance or no test handle, or a run has its cell
+  /// out; the caller then reads through a probe. The read sends no probe, fires no timer
+  /// and leaves the receive timeout deadline alone.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn read_failed_directly(&self, target: &ActorRef) -> bool {
+    let Some(mailbox) = self.mailbox_of(target) else {
+      return false;
+    };
+    let awaits_decision = |cell: &ActorCell| Self::awaits_failure_decision(cell, &mailbox);
+    let Some((own, parent)) = mailbox.with_cell(|cell| (awaits_decision(cell), cell.parent())) else {
+      return false;
+    };
+    // A failure suspends the whole subtree below the failed actor and keeps
+    // its instances until the decision. The ancestors' cells are read
+    // outside this actor's gate lock.
+    let parent_held = || self.ancestor_awaits_failure_decision(parent.clone());
+    if !own && !parent_held() {
+      return false;
+    }
+    // The gate is read again on the taken cell: a run may have handled
+    // the decision between the two locks.
+    let Some(cell) = mailbox.try_take_cell() else {
+      return false;
+    };
+    let held = awaits_decision(&cell) || (cell.is_created() && parent_held());
+    let Some(handle) = cell.handle().filter(|_| held) else {
+      drop(mailbox.release_cell(cell));
+      return false;
+    };
+    let fatal = FatalOnUnwind::new(self);
+    let snapshot = self.caught_probe_snapshot(&cell);
+    handle.note_read(snapshot, self.receive_timeout_setting(target.key()));
+    drop(mailbox.release_cell(cell));
+    fatal.disarm();
+    true
+  }
+
+  /// Returns whether `cell`, whose mailbox is `mailbox`, has failed and
+  /// holds its instance for its parent's decision. A failure records its
+  /// perpetrator, except on a cell marked failed fatally: a restart whose
+  /// `post_restart` failed sets that mark, no later restart clears it, and
+  /// every later failure keeps it in place of a perpetrator, as Pekko's
+  /// `setFailed` keeps `FailedFatally` (dungeon/FaultHandling.scala:79-82,
+  /// 215-225). On such a cell only the suspended mailbox tells the failure.
+  #[cfg(feature = "test-support")]
+  fn awaits_failure_decision(cell: &ActorCell, mailbox: &Mailbox<ActorCell>) -> bool {
+    cell.is_created() && (cell.perpetrator().is_some() || (cell.is_failed_fatally() && mailbox.is_suspended()))
+  }
+
+  /// Returns whether the nearest ancestor from `parent` upwards that has
+  /// recorded a failure waits for its own parent's decision with its
+  /// instance in place, not for children it stops. An ancestor whose
+  /// cell a run has out ends the search with `false`.
+  #[cfg(feature = "test-support")]
+  fn ancestor_awaits_failure_decision(&self, parent: Option<ActorRef>) -> bool {
+    let mut next = parent;
+    while let Some(actor) = next {
+      let Some(mailbox) = self.mailbox_of(&actor) else {
+        return false;
+      };
+      let Some((failed, parent)) =
+        mailbox.with_cell(|cell| (Self::awaits_failure_decision(cell, &mailbox), cell.parent()))
+      else {
+        return false;
+      };
+      if failed {
+        return !self.is_waiting(&actor);
+      }
+      next = parent;
+    }
+    false
   }
 
   /// Runs one synchronous `set_state` request on `target` and settles
@@ -6462,6 +6493,23 @@ impl SharedTables {
     Some((unwrapped, sender))
   }
 
+  /// Takes the snapshot `cell`'s instance publishes for a test's read,
+  /// under the catcher when one is set; a snapshot that panics reads as
+  /// none.
+  #[cfg(feature = "test-support")]
+  fn caught_probe_snapshot(&self, cell: &ActorCell) -> Option<Box<dyn core::any::Any + Send + Sync>> {
+    match self.inner.with(|s| s.catcher.clone()) {
+      | Some(catcher) => {
+        let mut taken = None;
+        match catcher.run(&mut || taken = cell.probe_snapshot()) {
+          | RunOutcome::Completed => taken,
+          | RunOutcome::Failed { .. } => None,
+        }
+      },
+      | None => cell.probe_snapshot(),
+    }
+  }
+
   #[cfg(feature = "test-support")]
   fn invoke_actor_control(&self, cell: &mut ActorCell, message: &Message, control: &ActorControl) -> Next {
     let key = cell.key();
@@ -6470,17 +6518,7 @@ impl SharedTables {
       (influences, self.receive_timeout_before(key, influences))
     });
     if let Some(handle) = cell.handle().cloned() {
-      let catcher = self.inner.with(|s| s.catcher.clone());
-      let snapshot = match catcher {
-        | Some(catcher) => {
-          let mut taken = None;
-          match catcher.run(&mut || taken = cell.probe_snapshot()) {
-            | RunOutcome::Completed => taken,
-            | RunOutcome::Failed { .. } => None,
-          }
-        },
-        | None => cell.probe_snapshot(),
-      };
+      let snapshot = self.caught_probe_snapshot(cell);
       let setting = self.receive_timeout_setting(key);
       handle.note_probe(control.sequence, snapshot, setting);
     }
