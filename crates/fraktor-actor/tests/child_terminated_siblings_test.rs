@@ -316,3 +316,46 @@ fn replay_queued_sibling_test() {
   assert_eq!(inputs, ["ready", "stop", "stop", "parent_run"]);
   replay("ChildTerminatedReplayQueued", steps);
 }
+
+/// Replays a mutant's run, written by
+/// scripts/child_terminated_siblings_traces.py, and returns the message of the
+/// check that rejected it.
+fn rejection(name: &str, fixture: &str, run: fn(Traces) -> Vec<Step>) -> String {
+  let steps = run(itf::from_str(fixture).expect("decode the mutant's traces"));
+  let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(name, steps)))
+    .expect_err("the real parent replays the mutant's run");
+  error.downcast_ref::<String>().cloned().unwrap_or_default()
+}
+
+// Negative controls (#856): each mutant leaves the hook's children wrong in
+// one way, and the real parent rejects its run at the step whose hook call
+// differs.
+#[test]
+fn replay_rejects_a_hook_that_leaves_out_a_running_sibling() {
+  let message = rejection(
+    "ChildTerminatedRejectsRunningLeftOut",
+    include_str!("child_terminated_siblings_running_sibling_left_out_traces.json"),
+    |traces| traces.running_sibling_test,
+  );
+  assert!(message.contains("steps inside the receive of a"), "{message}");
+}
+
+#[test]
+fn replay_rejects_a_hook_that_leaves_out_a_queued_sibling() {
+  let message = rejection(
+    "ChildTerminatedRejectsQueuedLeftOut",
+    include_str!("child_terminated_siblings_queued_sibling_left_out_traces.json"),
+    |traces| traces.queued_sibling_test,
+  );
+  assert!(message.contains("failed: parent_run "), "{message}");
+}
+
+#[test]
+fn replay_rejects_a_hook_that_keeps_the_terminated_child() {
+  let message = rejection(
+    "ChildTerminatedRejectsTerminatedKept",
+    include_str!("child_terminated_siblings_terminated_child_kept_traces.json"),
+    |traces| traces.queued_sibling_test,
+  );
+  assert!(message.contains("failed: parent_run "), "{message}");
+}

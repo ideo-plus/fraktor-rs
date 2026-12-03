@@ -13,6 +13,11 @@ action, the picks it made and the variables the test compares, as ITF
 values in plain JSON; quint's #meta, with its creation time, is replaced by
 one that names the model, the seed and the command.
 
+A mutant (#859) is a copy of the spec whose `read` is one of the bugs the
+spec names for its negative controls. Its fixture, `mutant-<name>.json`, holds
+the traces of that copy for one seed and one initial action, one per case of a
+read, and the replay shows that the real `TestActorRef` departs from them.
+
 Usage, from the repository root:
     python3 scripts/test_actor_ref_held_fixtures.py          # rewrite the fixtures
     python3 scripts/test_actor_ref_held_fixtures.py --check  # fail when one differs
@@ -39,13 +44,23 @@ MAX_STEPS = 12
 # Of the SAMPLES traces, the fixture keeps, in quint's order, each trace that
 # reads `c` in a case fewer than PER_CASE kept traces read it in yet.
 PER_CASE = 3
+# The bugs of the spec's negative controls, each in place of `read`:
+# (name, the read it takes, seed, initial action).
+READ = "action read = readWith(false, false)"
+MUTANTS = (
+    ("probe_drives_every_decision", "readWith(false, true)", "0x1737", "init"),
+    ("own_failure_only", "readWith(false, not(pending == \"C\" and not(cFatal)))", "0x1737", "init"),
+    ("parent_only", "readWith(false, not((pending == \"C\" and not(cFatal)) or pending == \"B\"))", "0x1737", "init"),
+    ("ancestor_perpetrator_only", "readWith(false, pending == \"B\" and bFatal and not(cFatal))", "0x1737", "initFatalB"),
+    ("direct_while_running", "readWith(true, false)", "0x1737", "init"),
+)
 
 
-def quint_args(seed: str, init: str, out_itf: str) -> list[str]:
+def quint_args(seed: str, init: str, out_itf: str, spec: str = SPEC) -> list[str]:
     samples = str(SAMPLES)
     init_args = [] if init == "init" else ["--init", init]
     return [
-        "run", SPEC, *init_args, "--seed", seed, "--max-samples", samples, "--n-traces", samples,
+        "run", spec, *init_args, "--seed", seed, "--max-samples", samples, "--n-traces", samples,
         "--out-itf", out_itf, "--mbt", "--verbosity", "0", "--max-steps", str(MAX_STEPS),
     ]
 
@@ -96,11 +111,11 @@ def number(value: dict) -> int:
     return int(value["#bigint"])
 
 
-def selected(traces: list[list[dict]]) -> list[list[dict]]:
+def selected(traces: list[list[dict]], per_case: int = PER_CASE) -> list[list[dict]]:
     kept, counts = [], {}
     for states in traces:
         cases = read_cases(states)
-        if any(counts.get(case, 0) < PER_CASE for case in cases):
+        if any(counts.get(case, 0) < per_case for case in cases):
             kept.append(states)
             for case in cases:
                 counts[case] = counts.get(case, 0) + 1
@@ -111,10 +126,19 @@ def dumps(value) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def render(seed: str, init: str) -> str:
+def render(seed: str, init: str, mutant: tuple[str, str] | None = None) -> str:
+    """The fixture of `seed` and `init`; with `mutant`, (its name, the read it
+    takes), of the copy of the spec whose `read` is that one."""
     version = subprocess.run([str(QUINT), "--version"], check=True, capture_output=True, text=True).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="test-actor-ref-held-") as tmp:
-        subprocess.run([str(QUINT), *quint_args(seed, init, f"{tmp}/run_{{seq}}.itf.json")], check=True)
+        spec = SPEC
+        if mutant is not None:
+            source = Path(SPEC).read_text(encoding="utf-8")
+            if source.count(READ) != 1:
+                sys.exit(f"mutant {mutant[0]}: `{READ}` must match {SPEC} exactly once")
+            spec = f"{tmp}/{Path(SPEC).name}"
+            Path(spec).write_text(source.replace(READ, f"action read = {mutant[1]}", 1), encoding="utf-8")
+        subprocess.run([str(QUINT), *quint_args(seed, init, f"{tmp}/run_{{seq}}.itf.json", spec)], check=True)
         runs = sorted(Path(tmp).glob("run_*.itf.json"), key=lambda path: int(re.findall(r"\d+", path.name)[0]))
         traces = [json.loads(path.read_text(encoding="utf-8"))["states"] for path in runs]
     if len(traces) != SAMPLES:
@@ -133,8 +157,13 @@ def render(seed: str, init: str) -> str:
         "rewrite": "python3 scripts/test_actor_ref_held_fixtures.py",
         "replayedBy": "crates/fraktor-actor/tests/test_actor_ref_held_mbt_test.rs",
     }
+    per_case = PER_CASE
+    if mutant is not None:
+        per_case = 1
+        meta["mutant"] = f"{mutant[0]}: `{READ}` reads `{mutant[1]}`"
+        meta["kept"] = meta["kept"].replace(f"fewer than {PER_CASE} kept traces read it in yet", "no kept trace reads it in yet")
     rendered = []
-    for states in selected(traces):
+    for states in selected(traces, per_case):
         rows = ",\n".join("  " + dumps(trimmed(state)) for state in states)
         rendered.append("{\"states\":[\n" + rows + "\n]}")
     return "{\"#meta\":" + dumps(meta) + ",\n\"traces\":[\n" + ",\n".join(rendered) + "\n]}\n"
@@ -145,10 +174,11 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="fail when a fixture differs from a fresh run")
     args = parser.parse_args()
     stale = []
-    runs = [(seed, "init", seed) for seed in SEEDS] + list(OTHER_INITS)
-    for seed, init, stem in runs:
+    runs = [(seed, "init", seed, None) for seed in SEEDS] + [(*run, None) for run in OTHER_INITS]
+    runs += [(seed, init, f"mutant-{name}", (name, read)) for name, read, seed, init in MUTANTS]
+    for seed, init, stem, mutant in runs:
         path = FIXTURES / f"{stem}.json"
-        text = render(seed, init)
+        text = render(seed, init, mutant)
         if args.check:
             if not path.is_file() or path.read_text(encoding="utf-8") != text:
                 stale.append(str(path))

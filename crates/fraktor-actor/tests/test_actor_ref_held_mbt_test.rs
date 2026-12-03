@@ -420,9 +420,10 @@ fn apply(world: &mut Option<World>, state: &FixtureState) -> Result {
   }
 }
 
-/// Replays every trace of one fixture and stops at the first step whose
-/// action fails or whose state differs from the model's.
-fn replay(seed: &str, json: &str) {
+/// Replays every trace of one fixture and returns the first step whose
+/// action fails or whose state differs from the model's, or `None` when the
+/// port follows every step.
+fn divergence(seed: &str, json: &str) -> Option<String> {
   let fixture: Fixture =
     itf::from_str(json).unwrap_or_else(|error| panic!("seed {seed}: the fixture decodes: {error}"));
   assert!(!fixture.traces.is_empty(), "seed {seed}: the fixture holds traces");
@@ -432,15 +433,29 @@ fn replay(seed: &str, json: &str) {
       "seed {seed}, trace {trace} starts at an initial action"
     );
     let mut world = None;
-    for (step, state) in states.iter().enumerate() {
+    let found = states.iter().enumerate().find_map(|(step, state)| {
       let at = format!("seed {seed}, trace {trace}, step {step} ({})", state.action);
-      apply(&mut world, state).unwrap_or_else(|error| panic!("{at}: {error}"));
+      if let Err(error) = apply(&mut world, state) {
+        return Some(format!("{at}: {error}"));
+      }
       let observed = world.as_ref().map(World::observe);
-      assert_eq!(observed, Some(state.expected()), "{at}: the model and the port diverge");
-    }
+      let expected = Some(state.expected());
+      (observed != expected)
+        .then(|| format!("{at}: the model and the port diverge: {observed:?}, the model {expected:?}"))
+    });
     if let Some(mut last) = world.take() {
       last.spec.terminate();
     }
+    if found.is_some() {
+      return found;
+    }
+  }
+  None
+}
+
+fn replay(seed: &str, json: &str) {
+  if let Some(divergence) = divergence(seed, json) {
+    panic!("{divergence}");
   }
 }
 
@@ -467,4 +482,28 @@ fn replays_the_model_traces_of_seed_0x5eed1737() {
 #[test]
 fn replays_the_model_traces_of_seed_0x1737_from_a_fatally_marked_b() {
   replay("0x1737 (initFatalB)", include_str!("fixtures/test_actor_ref_held/0x1737-fatal-b.json"));
+}
+
+// Negative controls (#859): each fixture holds traces of a copy of the model
+// whose `read` is one of the bugs the model names, written by
+// scripts/test_actor_ref_held_fixtures.py. The real `TestActorRef` departs
+// from each at a read.
+#[test]
+fn departs_from_the_traces_of_each_read_bug() {
+  for (bug, json) in [
+    (
+      "probe_drives_every_decision",
+      include_str!("fixtures/test_actor_ref_held/mutant-probe_drives_every_decision.json"),
+    ),
+    ("own_failure_only", include_str!("fixtures/test_actor_ref_held/mutant-own_failure_only.json")),
+    ("parent_only", include_str!("fixtures/test_actor_ref_held/mutant-parent_only.json")),
+    ("ancestor_perpetrator_only", include_str!("fixtures/test_actor_ref_held/mutant-ancestor_perpetrator_only.json")),
+    ("direct_while_running", include_str!("fixtures/test_actor_ref_held/mutant-direct_while_running.json")),
+  ] {
+    let divergence = divergence(&format!("0x1737 ({bug})"), json);
+    assert!(
+      divergence.as_deref().is_some_and(|text| text.contains("(read): the model and the port diverge")),
+      "{bug}: {divergence:?}"
+    );
+  }
 }
