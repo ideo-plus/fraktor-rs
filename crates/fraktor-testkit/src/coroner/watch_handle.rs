@@ -23,6 +23,10 @@ use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+#[cfg(test)]
+#[path = "watch_handle_test.rs"]
+mod tests;
+
 /// Cancels a [`watch`](super::watch) and waits for its outcome.
 ///
 /// Mirrors `Coroner.WatchHandle`. The outcome is `true` once the watch was

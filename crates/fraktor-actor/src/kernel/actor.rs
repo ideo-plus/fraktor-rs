@@ -38,6 +38,8 @@ mod dead_letter_suppression;
 mod dead_letter_trampoline;
 mod dead_letters_shared;
 mod death_pact_exception;
+#[cfg(all(test, feature = "test-support"))]
+mod death_pact_supervision_mbt_test;
 mod debug_settings;
 pub mod deploy;
 pub mod dispatch_settings;

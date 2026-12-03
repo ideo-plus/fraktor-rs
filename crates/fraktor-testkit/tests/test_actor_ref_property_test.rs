@@ -888,6 +888,8 @@ impl Actor for TimeoutCounter {
       context.set_receive_timeout(*setting);
     } else if message.is::<AdvanceClock>() {
       self.clock.0.store(5, Ordering::Relaxed);
+    } else if message.downcast_ref::<&'static str>() == Some(&"boom") {
+      panic!("expected");
     } else if message.is::<ReceiveTimeout>() {
       self.deliveries.fetch_add(1, Ordering::Relaxed);
       context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
@@ -902,8 +904,19 @@ impl Actor for TimeoutCounter {
 struct ReadDeadlines {
   spec: FraktorSpec,
   clock: Arc<SecondsClock>,
+  constructions: Arc<AtomicUsize>,
   starts: Arc<AtomicUsize>,
   deliveries: Arc<AtomicUsize>,
+}
+
+struct RestartingParent;
+
+impl Actor for RestartingParent {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one(10).with_decider(|_, _| Directive::Restart)
+  }
 }
 
 impl ReadDeadlines {
@@ -911,17 +924,33 @@ impl ReadDeadlines {
     let spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let clock = Arc::new(SecondsClock::default());
     spec.system().set_clock(clock.clone());
-    Self { spec, clock, starts: Arc::default(), deliveries: Arc::default() }
+    Self { spec, clock, constructions: Arc::default(), starts: Arc::default(), deliveries: Arc::default() }
   }
 
   fn props(&self, initial: ReceiveTimeoutSetting) -> Props {
-    let (clock, starts, deliveries) = (self.clock.clone(), self.starts.clone(), self.deliveries.clone());
-    Props::new(move || TimeoutCounter {
-      clock: clock.clone(),
-      starts: starts.clone(),
-      deliveries: deliveries.clone(),
-      initial,
+    self.props_failing_on(initial, None)
+  }
+
+  fn props_failing_on(&self, initial: ReceiveTimeoutSetting, failing_attempt: Option<usize>) -> Props {
+    let (clock, constructions, starts, deliveries) =
+      (self.clock.clone(), self.constructions.clone(), self.starts.clone(), self.deliveries.clone());
+    Props::new(move || {
+      let attempt = constructions.fetch_add(1, Ordering::Relaxed) + 1;
+      if failing_attempt == Some(attempt) {
+        panic!("expected");
+      }
+      TimeoutCounter { clock: clock.clone(), starts: starts.clone(), deliveries: deliveries.clone(), initial }
     })
+  }
+
+  fn restarting_parent(&mut self) -> ActorRef {
+    let parent = self.spec.system_mut().actor_of(Props::new(|| RestartingParent));
+    self.spec.system_mut().run_until_idle();
+    parent
+  }
+
+  fn expected_failures() -> EventFilter {
+    EventFilter::typed(core::any::type_name::<&str>()).with_message("expected")
   }
 
   fn started(&mut self, initial: ReceiveTimeoutSetting) -> TestActorRef {
@@ -1033,6 +1062,55 @@ fn i3_unstarted_underlying_snapshot_read_rearms_the_deadline() {
   let mut world = ReadDeadlines::new();
   let reference = world.queue_start_and_clock_advance();
   assert_eq!(reference.underlying_snapshot::<u32>(), 73);
+  assert_eq!(world.starts.load(Ordering::Relaxed), 1);
+  assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
+  world.assert_deliveries([0, 0, 0, 1]);
+}
+
+// A failed restart recipe keeps the actor field set (ActorCell.scala:645-652,
+// 737-740 and FaultHandling.scala:286-301). Pekko's underlyingActor therefore
+// reads directly, including after the next restart succeeds.
+#[test]
+fn i3_started_read_after_a_failed_restart_keeps_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let parent = world.restarting_parent();
+  let timeout = ReceiveTimeoutSetting::Finite(Duration::from_secs(8));
+  let props = world.props_failing_on(timeout, Some(2));
+  let reference = TestActorRef::from_props_with_supervisor(world.spec.system_mut(), props, &parent);
+  let sender = world.spec.system().dead_letters();
+  world.advance_to(2);
+  ReadDeadlines::expected_failures().intercept_any(world.spec.system_mut(), || reference.tell("boom", sender));
+  assert_eq!(world.constructions.load(Ordering::Relaxed), 3);
+  assert_eq!(world.starts.load(Ordering::Relaxed), 2);
+  assert!(!reference.is_terminated());
+  // The replacement starts at 2 seconds, so its timeout is due at 10.
+  world.advance_to(7);
+  assert_eq!(reference.receive_timeout(), timeout);
+  world.assert_deliveries([0, 1, 1, 1]);
+}
+
+// After the first start fails, the actor field is null (ActorCell.scala:661-665).
+// Pekko queues InternalGetActor, which runs after the retried Create.
+#[test]
+fn i3_read_queued_after_a_failed_start_rearms_the_deadline() {
+  let mut world = ReadDeadlines::new();
+  let step_boundary = world.spec.system_mut().actor_of(Props::new(|| Idle));
+  let parent = world.restarting_parent();
+  world.spec.system().register_not_influence_receive_timeout::<AdvanceClock>();
+  let props = world.props_failing_on(TEN_SECONDS, Some(1));
+  let reference = TestActorRef::from_props_with_supervisor(world.spec.system().downgrade(), props, &parent);
+  let sender = world.spec.system().dead_letters();
+  reference.tell(AdvanceClock, sender.clone());
+  // run_one skips system-only turns. Give it a message after the child's
+  // Create and before the parent's Failed so the read begins before the retry.
+  step_boundary.tell((), sender);
+  assert!(world.spec.system_mut().run_one());
+  assert_eq!(world.constructions.load(Ordering::Relaxed), 1);
+  assert_eq!(world.starts.load(Ordering::Relaxed), 0);
+  let setting =
+    ReadDeadlines::expected_failures().intercept_any(world.spec.system_mut(), || reference.receive_timeout());
+  assert_eq!(setting, TEN_SECONDS);
+  assert_eq!(world.constructions.load(Ordering::Relaxed), 2);
   assert_eq!(world.starts.load(Ordering::Relaxed), 1);
   assert_eq!(world.clock.monotonic(), Duration::from_secs(5));
   world.assert_deliveries([0, 0, 0, 1]);

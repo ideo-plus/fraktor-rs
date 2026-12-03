@@ -21,7 +21,8 @@
 //! Scenarios R1-R7 cover re-entrant calls from another actor's `receive`,
 //! concurrent calls from another thread while `Executor` is borrowed,
 //! normal stop, `system.terminate()`, restart, `pre_start` failure, and
-//! the `#392` boundary on live probe-backed accessors.
+//! live probe-backed accessors, which run on the same thread and are
+//! refused from another thread until stage 5 (#688, #256).
 
 use core::any::Any;
 
@@ -285,17 +286,18 @@ fn r6_pre_start_failure_panics_via_wait_for_start() {
   spec.terminate();
 }
 
-// R7 (#392 boundary pin): live underlying_snapshot() and receive_timeout() still hit
-// Executor::lend in sync_with_probe()'s run_one() when called from receive or another thread.
+// R7 (#688): live underlying_snapshot() and receive_timeout() called from
+// another actor's receive drive the system on the same thread and return, as
+// Pekko's lock-free reads do. Another thread is still refused early while
+// the receive drives the system, until stage 5 (#256).
 #[test]
-fn r7_live_probe_accessors_during_receive_pin_issue_392_boundary() {
+fn r7_live_probe_accessors_during_receive_return_and_refuse_another_thread() {
   let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
   let target = Arc::new(TestActorRef::new(spec.system_mut(), SnapshotActor::default));
 
   for accessor in [ProbeAccessor::UnderlyingSnapshot, ProbeAccessor::ReceiveTimeout] {
-    for concurrent in [false, true] {
-      assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, concurrent), Some(ALREADY_BORROWED.to_string()),);
-    }
+    assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, false), None);
+    assert_eq!(observe_probe_accessor(&mut spec, &target, accessor, true), Some(ALREADY_BORROWED.to_string()));
   }
 
   spec.terminate();

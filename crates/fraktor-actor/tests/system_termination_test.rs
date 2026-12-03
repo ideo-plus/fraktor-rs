@@ -1688,14 +1688,14 @@ impl Actor for PanicsOnBoom {
   }
 }
 
-/// Actor that re-enters via `WeakActorSystem::receive_directly` (`lend_or_reuse`)
+/// Actor that re-enters via `WeakActorSystem::receive_directly`, reusing the permit,
 /// and registers a callback before killing `/user`.
-struct ReentersLendOrReuse {
+struct ReentersWithPermit {
   partner: ActorRef,
   log: Log,
 }
 
-impl Actor for ReentersLendOrReuse {
+impl Actor for ReentersWithPermit {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.downcast_ref::<&'static str>() == Some(&"trigger") {
       let weak = context.system();
@@ -2036,10 +2036,10 @@ fn register_on_termination_does_not_strand_callbacks_on_try_lend_termination() {
   assert_eq!(log.entries(), ["post_stop:worker", "cb:2", "cb:1"]);
 }
 
-// lend_or_reuse anti-stranding: when a re-entrant lend_or_reuse call occurs during an active lend that
+// Anti-stranding: when a re-entrant call that reuses the permit occurs during an active lend that
 // terminates the system, callbacks must flush when the outermost borrow exits and not be stranded.
 #[test]
-fn register_on_termination_does_not_strand_callbacks_on_lend_or_reuse_termination() {
+fn register_on_termination_does_not_strand_callbacks_on_reentrant_termination() {
   let log = Log::default();
   let mut system = new_system("CallbacksLendOrReuse");
   let partner = start(&mut system, "partner", &[], &log);
@@ -2048,7 +2048,7 @@ fn register_on_termination_does_not_strand_callbacks_on_lend_or_reuse_terminatio
       Props::new({
         let partner = partner.clone();
         let log = log.clone();
-        move || ReentersLendOrReuse { partner: partner.clone(), log: log.clone() }
+        move || ReentersWithPermit { partner: partner.clone(), log: log.clone() }
       }),
       "driver",
     )
