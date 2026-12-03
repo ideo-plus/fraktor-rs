@@ -28,6 +28,8 @@
 // `Directive::Escalate` fails `/user` with the child's cause and ends the
 // system (`dungeon/FaultHandling.scala:314`, `ActorRefProvider.scala:525-529`).
 //
+// The #488 cases also check when /user decides and which failures it drops.
+//
 // Every system is built on a boundary that supplies the standard failure
 // catcher, so a panic is a failure the executor decides.
 
@@ -35,13 +37,14 @@ use core::any::Any;
 use core::time::Duration;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::Logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -77,7 +80,7 @@ impl EventSink for ErrorSink {
   }
 }
 
-/// An actor that records its restarts and its stop, and fails on "die".
+/// An actor that records its restarts and stop.
 struct Member {
   name: &'static str,
   log: Log,
@@ -90,9 +93,14 @@ impl Member {
 }
 
 impl Actor for Member {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"die") {
-      panic!("hello");
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    match message.downcast_ref::<&'static str>() {
+      | Some(&"die") => panic!("hello"),
+      | Some(&"stop_and_die") => {
+        context.stop(&context.self_ref());
+        panic!("hello");
+      },
+      | _ => {},
     }
   }
 
@@ -451,4 +459,174 @@ fn an_all_for_one_user_guardian_strategy_without_a_limit_or_window_restarts_top_
     }
   }
   assert!(!system.is_terminated(), "the system ended under an unlimited all-for-one guardian strategy");
+}
+
+fn counting_restart(strategy: SupervisorStrategy, calls: &Arc<AtomicUsize>) -> SupervisorStrategy {
+  let calls = Arc::clone(calls);
+  strategy.with_decider(move |_, _| {
+    calls.fetch_add(1, Ordering::Relaxed);
+    Directive::Restart
+  })
+}
+
+#[test]
+fn top_level_failure_does_not_invoke_guardian_decider_during_childs_turn() {
+  let log = new_log();
+  let calls = Arc::new(AtomicUsize::new(0));
+  let strategy = counting_restart(SupervisorStrategy::one_for_one(1), &calls);
+  let mut system = system(move || strategy.clone());
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+  let a = system.actor_of_named(member("a", &log), "a").expect("a is started");
+  system.run_until_idle();
+
+  a.tell("die", system.dead_letters());
+  assert!(system.run_one(), "the failing message ran");
+  assert_eq!(
+    (calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()),
+    (0, 0),
+    "/user decided or logged the failure in the child's turn"
+  );
+  assert!(entries(&log).is_empty(), "a restarted in its own failing turn");
+
+  system.run_until_idle();
+  assert_eq!((calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()), (1, 1));
+  assert_eq!(entries(&log), ["a:pre_restart", "a:post_restart"]);
+  assert!(!system.is_actor_terminated(&a));
+}
+
+#[test]
+fn queued_kill_to_user_guardian_runs_before_deferred_child_failure() {
+  let log = new_log();
+  let calls = Arc::new(AtomicUsize::new(0));
+  let strategy = counting_restart(SupervisorStrategy::one_for_one(1), &calls);
+  let mut system = system(move || strategy.clone());
+  let a = system.actor_of_named(member("a", &log), "a").expect("a is started");
+  system.run_until_idle();
+
+  // The first drive admits Kill from the boundary behind a's ready mailbox run.
+  user_guardian(&system).tell(Kill, system.dead_letters());
+  a.tell("die", system.dead_letters());
+  assert!(system.run_one(), "a's failing message ran first");
+  assert_eq!(calls.load(Ordering::Relaxed), 0, "/user decided the failure before the queued Kill");
+
+  assert!(system.run_one(), "the Kill to /user was delivered");
+  system.run_until_idle();
+  assert_eq!(calls.load(Ordering::Relaxed), 0, "/user decided the failure despite the earlier Kill");
+  assert!(system.is_terminated(), "the system did not end after Kill to /user");
+  assert!(system.is_actor_terminated(&a));
+  assert_eq!(entries(&log), ["a:post_stop"]);
+}
+
+#[test]
+fn spawn_child_under_user_guardian_defers_decision_to_guardians_turn() {
+  let log = new_log();
+  let calls = Arc::new(AtomicUsize::new(0));
+  let mut system = system(SupervisorStrategy::default_strategy);
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+  let a = system.actor_of_named(member("a", &log), "a").expect("a is started");
+  let guardian = user_guardian(&system);
+  let strategy = counting_restart(SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded), &calls);
+  let x = system.downgrade().spawn_child(&guardian, member("x", &log), Some("x"), strategy);
+  system.run_until_idle();
+
+  x.tell("die", system.dead_letters());
+  assert!(system.run_one(), "x's failing message ran");
+  assert_eq!(
+    (calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()),
+    (0, 0),
+    "/user decided or logged the spawned child's failure in x's turn"
+  );
+
+  system.run_until_idle();
+  assert_eq!((calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()), (1, 1));
+  assert_eq!(entries(&log), ["x:pre_restart", "x:post_restart"]);
+  assert!(!system.is_actor_terminated(&a));
+  assert!(!system.is_actor_terminated(&x));
+}
+
+#[test]
+fn failed_notice_for_stopped_top_level_child_is_dropped_on_guardians_turn() {
+  let log = new_log();
+  let calls = Arc::new(AtomicUsize::new(0));
+  let strategy = counting_restart(SupervisorStrategy::one_for_one(1), &calls);
+  let mut system = system(move || strategy.clone());
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+  let a = system.actor_of_named(member("a", &log), "a").expect("a is started");
+  system.run_until_idle();
+
+  a.tell("stop_and_die", system.dead_letters());
+  assert!(system.run_one(), "a stopped itself and failed in the same turn");
+  assert!(system.is_actor_terminated(&a), "a did not finish stopping in its own run");
+
+  system.run_until_idle();
+  assert_eq!(
+    (calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()),
+    (0, 0),
+    "/user decided or logged a failure from a child that stopped in its failing turn"
+  );
+  assert_eq!(entries(&log), ["a:post_stop"]);
+  assert!(!system.is_terminated());
+}
+
+#[test]
+fn escalating_user_guardian_strategy_does_not_down_guardian_during_childs_turn() {
+  let log = new_log();
+  let mut system = system(escalating_strategy);
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+  let a = system.actor_of_named(member("a", &log), "a").expect("a is started");
+  system.run_until_idle();
+
+  a.tell("die", system.dead_letters());
+  assert!(system.run_one(), "a's failing message ran");
+  let errors_after_child = sink.errors.lock().unwrap().clone();
+  assert!(errors_after_child.is_empty(), "/user logged a failure in a's turn: {errors_after_child:?}");
+  assert!(!system.is_terminated(), "the system ended in a's turn");
+  let b =
+    system.try_actor_of(member("b", &log), Some("b")).expect("/user still accepts spawns before its escalation turn");
+
+  system.run_until_idle();
+  assert!(system.is_terminated(), "the system did not end after /user escalated");
+  let guardian_failures = sink.errors.lock().unwrap().iter().filter(|(_, message)| message == GUARDIAN_FAILED).count();
+  assert_eq!(guardian_failures, 1, "/user did not fail exactly once");
+  assert!(system.is_actor_terminated(&a));
+  assert!(system.is_actor_terminated(&b));
+}
+
+#[test]
+fn stale_top_level_failure_is_dropped_after_name_is_reused() {
+  let log = new_log();
+  let calls = Arc::new(AtomicUsize::new(0));
+  let strategy = counting_restart(SupervisorStrategy::all_for_one(1, RestartWindow::Unbounded), &calls);
+  let mut system = system(move || strategy.clone());
+  let sink = Arc::new(ErrorSink::default());
+  system.set_event_sink(Arc::clone(&sink) as Arc<dyn EventSink>);
+  let old = system.actor_of_named(member("old", &log), "reused").expect("the old child starts");
+  system.run_until_idle();
+
+  old.tell("stop_and_die", system.dead_letters());
+  assert!(system.run_one(), "the old child's failing message ran");
+  assert!(system.is_actor_terminated(&old));
+  let current = system.actor_of_named(member("current", &log), "reused").expect("the old name is available");
+  assert_eq!(old.path(), current.path());
+  assert_ne!(old, current, "the same path now names a different actor");
+  assert_eq!(system.resolve_actor_ref(&current.path()), current);
+
+  system.run_until_idle();
+  assert_eq!(
+    (calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()),
+    (0, 0),
+    "/user decided or logged the old child's failure across replacement"
+  );
+  assert_eq!(entries(&log), ["old:post_stop"]);
+  assert!(!system.is_actor_terminated(&current));
+
+  current.tell("die", system.dead_letters());
+  system.run_until_idle();
+  assert_eq!((calls.load(Ordering::Relaxed), sink.errors.lock().unwrap().len()), (1, 1));
+  assert_eq!(entries(&log), ["old:post_stop", "current:pre_restart", "current:post_restart"]);
+  assert!(!system.is_actor_terminated(&current));
 }
