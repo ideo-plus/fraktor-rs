@@ -555,6 +555,11 @@ impl ActorCell {
     self.failed_message.as_ref().map(|failed| failed.sender.clone())
   }
 
+  /// Returns the sender of the retained system failure, if there is one.
+  pub(crate) fn failed_envelope_child(&self) -> Option<ActorRef> {
+    self.failed_message.as_ref().filter(|failed| failed.is_child_failure).map(|failed| failed.sender.clone())
+  }
+
   /// Returns the message whose handling failed, which `pre_restart` receives
   /// as its `message` argument (Pekko's `optionalMessage` of `faultRecreate`).
   pub(crate) fn failed_message(&self) -> Option<Message> {

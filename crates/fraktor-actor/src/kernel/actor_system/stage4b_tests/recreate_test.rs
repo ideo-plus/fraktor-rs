@@ -450,3 +450,163 @@ fn a_child_created_in_the_child_terminated_hook_is_restarted_with_the_survivors(
     "`y` did not take `ping` after its restart: {seen:?}"
   );
 }
+
+// ----- stale Failed envelope on child-terminated hook failure (#482)
+
+/// A parent that starts `c1`, `c2`, `c3`, and an optional `waiter` in
+/// `pre_start`, keeps `c1` and `c3` across its restarts, restarts failed
+/// children normally, and panics in its child-terminated hook. When `marker`
+/// and `waiter` are present, `pre_restart` sends `"tick"` to `marker` and stops
+/// `waiter`, pausing `run_one` after `Suspend` has been applied to children and
+/// before `finish_recreate` sends `Recreate`.
+struct StaleFailedHookParent {
+  log: Log,
+  kids: Arc<Mutex<Vec<ActorRef>>>,
+  waiter: Arc<Mutex<Option<ActorRef>>>,
+  marker: Option<ActorRef>,
+}
+
+impl Actor for StaleFailedHookParent {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    for name in ["c1", "c2", "c3"] {
+      let kid = context.actor_of(worker(name, &self.log), name).expect("the parent takes its child");
+      self.kids.lock().unwrap().push(kid);
+    }
+    if self.marker.is_some() {
+      let waiter = context.actor_of(worker("waiter", &self.log), "waiter").expect("the parent takes waiter");
+      *self.waiter.lock().unwrap() = Some(waiter);
+    }
+  }
+
+  fn pre_restart(
+    &mut self,
+    context: &mut ActorContext<'_>,
+    _reason: &(dyn core::any::Any + Send),
+    _message: Option<&Message>,
+  ) {
+    self.log.lock().unwrap().push(String::from("p:pre_restart"));
+    if let Some(marker) = &self.marker {
+      marker.tell("tick", context.self_ref());
+    }
+    if let Some(waiter) = self.waiter.lock().unwrap().take() {
+      context.stop(&waiter);
+    }
+  }
+
+  fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
+    self.log.lock().unwrap().push(String::from("p:post_restart"));
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::one_for_one(3)
+      .with_child_terminated(|_context, _child, _siblings| panic!("simulated hook failure"))
+  }
+}
+
+fn setup_stale_failed_fixture(
+  name: &str,
+  with_pause_marker: bool,
+) -> (ActorSystem, ActorRef, ActorRef, ActorRef, ActorRef, ActorRef) {
+  let log = new_log();
+  let kids = Arc::new(Mutex::new(Vec::new()));
+  let waiter = Arc::new(Mutex::new(None));
+  let mut system = with_catcher(name);
+  let guardian = system.actor_of(parent("guardian", &log, SupervisorStrategy::default_strategy()));
+  let marker = with_pause_marker.then(|| system.actor_of(worker("marker", &log)));
+  let failing = system.downgrade().spawn_child(
+    &guardian,
+    Props::new({
+      let log = Arc::clone(&log);
+      let kids = Arc::clone(&kids);
+      let waiter = Arc::clone(&waiter);
+      move || StaleFailedHookParent {
+        log: Arc::clone(&log),
+        kids: Arc::clone(&kids),
+        waiter: Arc::clone(&waiter),
+        marker: marker.clone(),
+      }
+    }),
+    Some("p"),
+    SupervisorStrategy::default_strategy(),
+  );
+  system.run_until_idle();
+  let (c1, c2, c3) = {
+    let kids = kids.lock().unwrap();
+    assert_eq!(kids.len(), 3, "the parent did not start its three children");
+    (kids[0].clone(), kids[1].clone(), kids[2].clone())
+  };
+  // `c1` fails and is restarted by `p`, leaving `Failed(c1)` retained in `p`
+  // while `p` itself is not failed (`isFailed == false`) and `c1` is running.
+  c1.tell("boom", guardian.clone());
+  system.run_until_idle();
+  assert_eq!(
+    counts_of(&mut system, &[&failing, &c1, &c3]),
+    alloc::vec![Some(0), Some(0), Some(0)],
+    "setup did not leave parent and surviving children unsuspended"
+  );
+  (system, guardian, failing, c1, c2, c3)
+}
+
+#[test]
+fn issue482_child_terminated_hook_failure_skips_stale_failed_child_when_parent_is_not_failed() {
+  // Pekko v2.0.0 `dungeon/FaultHandling.scala:220-225, 306, 334-339`:
+  // `handleFailure` leaves `currentMessage = Envelope(Failed, c1, system)`.
+  // When `p` is not failed and its `handleChildTerminated` hook fails for `c2`,
+  // `handleInvokeFailure` matches the retained `Failed(c1)` envelope and skips
+  // suspending `c1` while suspending other surviving children (`c3`).
+  let (mut system, _guardian, _failing, c1, c2, c3) = setup_stale_failed_fixture("Issue482StaleFailedSkipsChild", true);
+
+  system.stop(&c2);
+  // Stops when `marker` handles `"tick"` sent from `p`'s `pre_restart`, after
+  // `c1`/`c3` have processed any `Suspend` and before `finish_recreate` runs.
+  assert!(system.run_one(), "marker did not receive `tick` from `p`'s pre_restart");
+
+  assert_eq!(
+    counts_of(&mut system, &[&c1, &c3]),
+    alloc::vec![Some(0), Some(1)],
+    "with a retained Failed(c1) envelope and !isFailed, `c1` must be skipped from Suspend while `c3` is suspended"
+  );
+}
+
+#[test]
+fn issue482_normal_message_clears_stale_failed_so_hook_failure_suspends_all_children() {
+  let (mut system, guardian, failing, c1, c2, c3) =
+    setup_stale_failed_fixture("Issue482NormalMsgClearsStaleFailed", true);
+
+  // A normal message resets `currentMessage` / `failed_message`.
+  failing.tell("noop", guardian);
+  system.run_until_idle();
+
+  system.stop(&c2);
+  assert!(system.run_one(), "marker did not receive `tick` from `p`'s pre_restart");
+
+  assert_eq!(
+    counts_of(&mut system, &[&c1, &c3]),
+    alloc::vec![Some(1), Some(1)],
+    "after a normal message clears the retained Failed envelope, every surviving child must be suspended"
+  );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn issue482_recreate_on_skipped_unsuspended_child_trips_fault_recreate_assert() {
+  // Pekko v2.0.0 `dungeon/FaultHandling.scala:113`: when `p` keeps surviving
+  // children across restart and `c1` was skipped from Suspend by the stale
+  // `Failed(c1)` envelope, `finishRecreate` sends `Recreate` to unsuspended
+  // `c1`, tripping `fault_recreate`'s suspended-mailbox assertion.
+  let (mut system, _guardian, _failing, _c1, c2, _c3) = setup_stale_failed_fixture("Issue482RecreateAssert", false);
+
+  system.stop(&c2);
+  let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    system.run_until_idle();
+  }));
+  let err = outcome.expect_err("Recreate on unsuspended `c1` must trip fault_recreate's debug_assert");
+  let message = err
+    .downcast_ref::<&str>()
+    .copied()
+    .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+    .unwrap_or("<non-string panic>");
+  assert!(message.contains("a Recreate answers a suspend"), "unexpected panic message: {message}");
+}

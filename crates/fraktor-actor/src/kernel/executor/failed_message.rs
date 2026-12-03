@@ -32,4 +32,6 @@ pub(crate) struct FailedMessage {
   pub(crate) sender: ActorRef,
   /// The message whose handling failed.
   pub(crate) message: Message,
+  /// Whether the retained envelope came from a child's system failure.
+  pub(crate) is_child_failure: bool,
 }
