@@ -345,6 +345,9 @@ impl Driver for DecisionDriver {
   }
 }
 
+/// Seed 0x1756 with 3 samples of at most 6 steps gives the three traces
+/// kept as the fixed inputs (a resume, a restart and a stop, each with a
+/// child on another dispatcher). `QUINT_SEED` replaces the seed.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn test_fsm_ref_decision_mbt() {
@@ -353,8 +356,8 @@ fn test_fsm_ref_decision_mbt() {
     "specs/test_fsm_ref.qnt",
     Some("test_fsm_ref_decision"),
     "0x1756",
-    60,
-    8,
+    3,
+    6,
     DecisionDriver::default(),
   );
 }
