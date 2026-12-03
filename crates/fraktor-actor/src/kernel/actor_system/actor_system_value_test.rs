@@ -1947,9 +1947,8 @@ fn a_panicking_decider_on_a_start_failure_stops_the_idle_supervisor_and_frees_it
     system.run_until_idle();
     child
   }));
-  let child = match spawned {
-    | Ok(child) => child,
-    | Err(_) => panic!("the decider panic escaped the executor"),
+  let Ok(child) = spawned else {
+    panic!("the decider panic escaped the executor");
   };
 
   assert!(system.is_actor_terminated(&child), "the child whose start failed is still alive");

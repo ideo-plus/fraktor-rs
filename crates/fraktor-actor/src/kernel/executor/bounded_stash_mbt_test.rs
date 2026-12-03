@@ -207,7 +207,7 @@ impl Driver for BoundedStashDriver {
         self.reset();
       },
       | "tell" => {
-        self.executor.send(self.sender.clone(), &self.actor, Message::new(self.next_id));
+        self.actor.send_message(Message::new(self.next_id), self.sender.clone());
         self.next_id += 1;
       },
       | "stashNext" => {
