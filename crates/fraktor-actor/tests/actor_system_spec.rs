@@ -32,6 +32,12 @@
 // RejectedExecutionException when shutdown", and "throw
 // RejectedExecutionException or run termination callback when shutting down".
 //
+// Case 8, "return isTerminated status correctly" (lines 253-264), was added,
+// and cases 7, 10, 14 and 18 were brought back to the original's
+// observations (#729, a child of #201; design
+// docs/design/issue-201-actor-system-spec.md). Case 11, "reliably create
+// waves of actors" (lines 291-296), waits for #753.
+//
 // Differences from the original:
 // - Each case builds its own system named `Stop`, as the original does, the
 //   way `FraktorSpec` builds its system (design 11.13.21, decision 5): a
@@ -40,8 +46,13 @@
 //   `pekko.actor.guardian-supervisor-strategy` is the typed
 //   `GuardianSupervisorStrategy` setup, which holds the function that
 //   creates the strategy, as the original's configurator class does.
-// - The original waits for `whenTerminated`; the port has no such value and
-//   reads `is_terminated()` after the filter has driven the system.
+// - The original waits for `whenTerminated` (cases 7, 10, 14 and 18); the port
+//   waits for `when_terminated()` with the same limit, or with
+//   `TERMINATION_WAIT` where the original waits without one.
+// - Case 7: the original's scheduler calls `terminate()` on another thread
+//   200 ms later. A system is driven from one thread until stage 5 of #234
+//   (#256), so the test calls `terminate()` itself and checks the order the
+//   original checks: the callback has run before `whenTerminated` completes.
 // - An `EventFilter` without `occurrences` does not count the events in the
 //   original (`TestEventListener.scala:107-110`, `:199`); the port's default
 //   is `usize::MAX`, which likewise leaves the count unchecked, and its
@@ -60,7 +71,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_system::{ActorSystem, RejectedExecutionException};
 use fraktor_actor::kernel::message::Message;
@@ -70,6 +81,10 @@ use fraktor_testkit::event_filter::{EventFilter, EventSinkRegistry};
 use fraktor_testkit::test_kit::{TestKit, TestProbe};
 
 const SYSTEM_NAME: &str = "Stop";
+
+/// The limit the port puts on a wait the original makes with
+/// `Duration.Inf`: a test that would hang fails instead.
+const TERMINATION_WAIT: Duration = Duration::from_secs(10);
 
 /// The system of a case, built as `FraktorSpec` builds its own. The
 /// `ChannelBoundary` supplies the standard failure catcher, so a panic is a
@@ -123,7 +138,11 @@ fn shuts_down_when_user_fails() {
 
   EventFilter::typed("ActorKilledException").intercept_any(kit.system_mut(), move || user.tell(Kill, sender));
 
-  assert!(kit.system().is_terminated(), "the system did not end after /user failed");
+  // Original: `Await.ready(system.whenTerminated, Duration.Inf)`.
+  assert!(
+    kit.system().when_terminated().try_await_result(TERMINATION_WAIT).is_ok(),
+    "the system did not end after /user failed"
+  );
 }
 
 // Original: "allow configuration of guardian supervisor strategy"
@@ -166,7 +185,11 @@ fn shuts_down_when_user_escalates() {
     .with_occurrences(1)
     .intercept(kit.system_mut(), move || a.tell("die", sender));
 
-  assert!(kit.system().is_terminated(), "the system did not end after /user escalated");
+  // Original: `Await.ready(system.whenTerminated, Duration.Inf)`.
+  assert!(
+    kit.system().when_terminated().try_await_result(TERMINATION_WAIT).is_ok(),
+    "the system did not end after /user escalated"
+  );
   assert_eq!(stopped.load(Ordering::SeqCst), 1, "the top-level actor did not run post_stop once");
 }
 
@@ -194,12 +217,16 @@ fn runs_termination_callbacks_in_order() {
 #[test]
 fn completes_termination_after_termination_callbacks() {
   let mut system = ActorSystem::new("TerminationCallbacksAwait", Arc::new(ChannelBoundary::new()));
+  let when_terminated = system.when_terminated();
   let callback_was_run = Arc::new(AtomicBool::new(false));
+  let completed_during_callback = Arc::new(AtomicBool::new(true));
   let flag = Arc::clone(&callback_was_run);
+  let seen = Arc::clone(&completed_during_callback);
+  let future = when_terminated.clone();
 
   system
     .register_on_termination(move || {
-      std::thread::sleep(Duration::from_millis(20));
+      seen.store(future.is_completed(), Ordering::SeqCst);
       flag.store(true, Ordering::SeqCst);
     })
     .expect("live system accepts termination callback");
@@ -207,8 +234,13 @@ fn completes_termination_after_termination_callbacks() {
   assert!(!callback_was_run.load(Ordering::SeqCst));
   system.terminate();
 
-  assert!(callback_was_run.load(Ordering::SeqCst), "termination callback must finish before terminate returns");
-  assert!(system.is_terminated(), "system must report terminated after terminate returns");
+  // Original: `Await.ready(system2.whenTerminated, 5.seconds)`.
+  assert!(when_terminated.try_await_result(Duration::from_secs(5)).is_ok(), "the system did not end in time");
+  assert!(callback_was_run.load(Ordering::SeqCst), "whenTerminated completed before the callback ran");
+  assert!(
+    !completed_during_callback.load(Ordering::SeqCst),
+    "whenTerminated was already complete while the callback ran"
+  );
 }
 
 // Original: "throw RejectedExecutionException when shutdown" (ActorSystemSpec.scala:266-273, R3/P3)
@@ -231,18 +263,15 @@ fn rejects_termination_callback_when_already_terminated() {
 
 // Original: "throw RejectedExecutionException or run termination callback when shutting down"
 // (ActorSystemSpec.scala:275-289, R4/P4)
+//
+// As in the original, the callback is registered right after `terminate()`:
+// it is either rejected or run, and either way exactly once.
 #[test]
 fn runs_or_rejects_termination_callback_when_shutting_down() {
-  let mut system = ActorSystem::new("TerminationCallbacksShuttingDown", Arc::new(ChannelBoundary::new()));
-  let stopped = Arc::new(AtomicUsize::new(0));
-  let _child = system.actor_of(dying(&stopped));
-  system.run_until_idle();
-
-  let user = system.dead_letters().path().parent().with_child("user");
-  system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
-  assert!(system.run_one(), "the user guardian takes PoisonPill");
-
+  let mut system = ActorSystem::new("RejectedExecution-2", Arc::new(ChannelBoundary::new()));
   let count = Arc::new(AtomicUsize::new(0));
+
+  system.terminate();
   let ran = Arc::clone(&count);
   match system.register_on_termination(move || {
     ran.fetch_add(1, Ordering::SeqCst);
@@ -254,7 +283,29 @@ fn runs_or_rejects_termination_callback_when_shutting_down() {
     },
   }
 
-  system.terminate();
-
+  // Original: `Await.ready(system2.whenTerminated, 10.seconds)`.
+  assert!(system.when_terminated().try_await_result(Duration::from_secs(10)).is_ok(), "the system did not end in time");
   assert_eq!(count.load(Ordering::SeqCst), 1, "callback must either run once or be rejected once");
+}
+
+// Original: "return isTerminated status correctly" (ActorSystemSpec.scala:253-264)
+//
+// The same observation is in `when_terminated_test.rs`; the node keeps one
+// file, so the case is here as well. `theSameInstanceAs` is the equality of
+// the two `Terminated` values.
+#[test]
+fn returns_is_terminated_status_correctly() {
+  let mut system = ActorSystem::new("IsTerminatedStatus", Arc::new(ChannelBoundary::new()));
+  let root = ActorPath::from_string("pekko://IsTerminatedStatus").expect("the root path parses");
+  let wt = system.when_terminated();
+  assert!(!wt.is_completed(), "the end must not be complete while the system runs");
+
+  let f = system.terminate();
+  let terminated = wt.result().expect("the system has terminated").expect("a normal end");
+  assert!(system.when_terminated().is_completed());
+  assert_eq!(terminated.target().path(), root);
+  assert!(terminated.address_terminated());
+  assert!(terminated.existence_confirmed());
+  let from_terminate = f.result().expect("terminate answers the same end").expect("a normal end");
+  assert_eq!(terminated, from_terminate);
 }
