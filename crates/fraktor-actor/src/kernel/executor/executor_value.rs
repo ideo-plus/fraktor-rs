@@ -904,6 +904,7 @@ struct ExecutorState {
   clock: Option<Arc<dyn Clock>>,
   dispatch_settings: Option<DispatchSettings>,
   scheduler_tick_duration: Duration,
+  debug_lifecycle: bool,
   function_parents: Vec<(ActorRef, ActorRef)>,
   function_watching: Vec<(ActorRef, ActorRef)>,
   termination_cause: Option<TerminationFailure>,
@@ -1249,6 +1250,7 @@ impl Executor {
       clock: None,
       dispatch_settings: None,
       scheduler_tick_duration: scheduler_settings.tick_duration(),
+      debug_lifecycle: false,
       function_parents: Vec::new(),
       function_watching: Vec::new(),
       termination_cause: None,
@@ -2579,6 +2581,19 @@ impl SharedTables {
     }
   }
 
+  /// Publishes a debug event that names `source` as its source.
+  fn publish_debug(&self, source: &ActorRef, message: &str) {
+    let debug = Debug::new(source.path().to_string(), ACTOR_LOG_CLASS, message);
+    let stream = self.inner.with(|s| s.event_stream.clone());
+    if let Some(stream) = stream {
+      stream.publish(debug.clone());
+    }
+    let sink = self.event_sink.lock().clone();
+    if let Some(sink) = sink {
+      sink.publish(&debug);
+    }
+  }
+
   /// Returns the live child of `parent` named `name`, if any.
   pub(crate) fn child_of(&self, parent: &ActorRef, name: &str) -> Option<ActorRef> {
     self.tree.child_of(&parent.path(), name)
@@ -2891,6 +2906,16 @@ impl SharedTables {
   /// Returns a weak handle to the system's default task executor.
   pub(crate) fn default_task_executor_weak(&self) -> Weak<dyn TaskExecutor> {
     Arc::downgrade(&self.default_task_executor)
+  }
+
+  /// Installs whether actor lifecycle debug events are published.
+  pub(crate) fn set_debug_lifecycle(&self, enabled: bool) {
+    self.inner.with(|s| s.debug_lifecycle = enabled);
+  }
+
+  /// Returns whether actor lifecycle debug events are published.
+  fn is_debug_lifecycle(&self) -> bool {
+    self.inner.with(|s| s.debug_lifecycle)
   }
 
   /// Installs the strategy the user guardian applies to the top-level actors.
@@ -4722,7 +4747,10 @@ impl SharedTables {
       if !was_terminating {
         mailbox.suspend();
         if !cell.is_failed_fatally() {
-          cell.set_perpetrator(Some(self_ref));
+          cell.set_perpetrator(Some(self_ref.clone()));
+        }
+        if self.is_debug_lifecycle() {
+          self.publish_debug(&self_ref, "stopping");
         }
       }
       return;

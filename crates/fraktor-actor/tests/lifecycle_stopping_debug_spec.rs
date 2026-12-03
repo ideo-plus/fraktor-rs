@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use core::any::Any;
+use std::sync::{Arc, Mutex};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::Logging::{Debug, EventSink, LogEvent, LogLevel};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DebugSettings, Props};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::{ActorSystemSetup, Setup};
+use fraktor_actor::kernel::supervision::SupervisorStrategy;
+
+const ACTOR_LOG_CLASS: i32 = 3;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CapturedDebug {
+  source: String,
+  class: i32,
+  message: String,
+}
+
+type CapturedLog = Arc<Mutex<Vec<CapturedDebug>>>;
+
+struct DebugCollectorActor {
+  events: Arc<Mutex<Vec<CapturedDebug>>>,
+}
+
+impl Actor for DebugCollectorActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(debug) = message.downcast_ref::<Debug>() {
+      assert_eq!(debug.level(), LogLevel::Debug);
+      self.events.lock().unwrap().push(CapturedDebug {
+        source: debug.log_source().to_string(),
+        class: debug.log_class(),
+        message: debug.message().to_string(),
+      });
+    }
+  }
+}
+
+struct RecordingDebugSink {
+  events: Arc<Mutex<Vec<CapturedDebug>>>,
+}
+
+impl EventSink for RecordingDebugSink {
+  fn publish(&self, event: &dyn LogEvent) {
+    if event.level() == LogLevel::Debug {
+      self.events.lock().unwrap().push(CapturedDebug {
+        source: event.log_source().to_string(),
+        class: event.log_class(),
+        message: event.message().to_string(),
+      });
+    }
+  }
+
+  fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync> {
+    self
+  }
+}
+
+struct LeafActor;
+
+impl Actor for LeafActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+struct ParentActor {
+  stop_parent_on_child_post_stop: bool,
+  child_stop_observation: Option<ChildStopObservation>,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+}
+
+#[derive(Clone)]
+struct ChildStopObservation {
+  sink_events: CapturedLog,
+  at_child_stop: CapturedLog,
+}
+
+impl Actor for ParentActor {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let parent_ref = context.self_ref();
+    let stop_parent = self.stop_parent_on_child_post_stop;
+    let observation = self.child_stop_observation.clone();
+    let child = context
+      .actor_of(
+        Props::new(move || StopParentOnPostStopChild {
+          parent: parent_ref.clone(),
+          stop_parent,
+          observation: observation.clone(),
+        }),
+        "child",
+      )
+      .unwrap();
+    *self.child_slot.lock().unwrap() = Some(child);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.downcast_ref::<&str>() == Some(&"boom") {
+      panic!("boom");
+    }
+  }
+}
+
+struct StopParentOnPostStopChild {
+  parent: ActorRef,
+  stop_parent: bool,
+  observation: Option<ChildStopObservation>,
+}
+
+impl Actor for StopParentOnPostStopChild {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+
+  fn post_stop_with_context(&mut self, context: &mut ActorContext<'_>) {
+    if let Some(observation) = &self.observation {
+      *observation.at_child_stop.lock().unwrap() = observation.sink_events.lock().unwrap().clone();
+    }
+    if self.stop_parent {
+      context.stop(&self.parent);
+    }
+  }
+}
+
+struct RestartingGrandparent {
+  parent_slot: Arc<Mutex<Option<ActorRef>>>,
+  child_slot: Arc<Mutex<Option<ActorRef>>>,
+}
+
+impl Actor for RestartingGrandparent {
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    SupervisorStrategy::default_strategy()
+  }
+
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    let child_slot = Arc::clone(&self.child_slot);
+    let parent = context
+      .actor_of(
+        Props::new(move || ParentActor {
+          stop_parent_on_child_post_stop: true,
+          child_stop_observation: None,
+          child_slot: Arc::clone(&child_slot),
+        }),
+        "parent",
+      )
+      .unwrap();
+    *self.parent_slot.lock().unwrap() = Some(parent);
+  }
+
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+fn setup_with_debug(settings: DebugSettings) -> ActorSystemSetup {
+  ActorSystemSetup::from_setups([Arc::new(settings) as Arc<dyn Setup>])
+}
+
+fn new_system(name: &str, setup: Option<ActorSystemSetup>) -> ActorSystem {
+  let boundary = Arc::new(ChannelBoundary::new());
+  match setup {
+    | Some(setup) => ActorSystem::with_setup(name, boundary, setup),
+    | None => ActorSystem::new(name, boundary),
+  }
+}
+
+fn attach_debug_observers(system: &mut ActorSystem) -> (CapturedLog, CapturedLog) {
+  let stream_events = Arc::new(Mutex::new(Vec::new()));
+  let sink_events = Arc::new(Mutex::new(Vec::new()));
+  let collector_events = Arc::clone(&stream_events);
+  let collector = system
+    .actor_of_named(Props::new(move || DebugCollectorActor { events: Arc::clone(&collector_events) }), "collector")
+    .unwrap();
+  assert!(system.event_stream().subscribe(Some(collector), EventClass::of::<Debug>()).unwrap());
+  system.set_event_sink(Arc::new(RecordingDebugSink { events: Arc::clone(&sink_events) }));
+  system.run_until_idle();
+  (stream_events, sink_events)
+}
+
+#[test]
+fn parent_with_child_publishes_stopping_debug_once_when_debug_lifecycle_enabled() {
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  assert!(settings.lifecycle());
+  assert_eq!(DebugSettings::default(), DebugSettings::defaults());
+  assert!(!DebugSettings::defaults().lifecycle());
+
+  let mut system = new_system("StoppingDebugEnabled", Some(setup_with_debug(settings)));
+  let (stream_events, sink_events) = attach_debug_observers(&mut system);
+  let child_slot = Arc::new(Mutex::new(None));
+  let parent = system
+    .actor_of_named(
+      Props::new({
+        let child_slot = Arc::clone(&child_slot);
+        move || ParentActor {
+          stop_parent_on_child_post_stop: false,
+          child_stop_observation: None,
+          child_slot: Arc::clone(&child_slot),
+        }
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+  assert!(child_slot.lock().unwrap().is_some());
+
+  system.stop(&parent);
+  system.run_until_idle();
+
+  let expected =
+    CapturedDebug { source: parent.path().to_string(), class: ACTOR_LOG_CLASS, message: "stopping".to_string() };
+  let stream_stopping: Vec<_> =
+    stream_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+  let sink_stopping: Vec<_> =
+    sink_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+  assert_eq!(stream_stopping, vec![expected.clone()]);
+  assert_eq!(sink_stopping, vec![expected]);
+}
+
+#[test]
+fn stopping_debug_precedes_child_exit_and_is_not_repeated_during_termination() {
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  let mut system = new_system("StoppingDebugDedup", Some(setup_with_debug(settings)));
+  let (stream_events, sink_events) = attach_debug_observers(&mut system);
+  let at_child_stop = Arc::new(Mutex::new(Vec::new()));
+  let observation =
+    ChildStopObservation { sink_events: Arc::clone(&sink_events), at_child_stop: Arc::clone(&at_child_stop) };
+  let child_slot = Arc::new(Mutex::new(None));
+  let parent = system
+    .actor_of_named(
+      Props::new(move || ParentActor {
+        stop_parent_on_child_post_stop: true,
+        child_stop_observation: Some(observation.clone()),
+        child_slot: Arc::clone(&child_slot),
+      }),
+      "parent",
+    )
+    .unwrap();
+  system.run_until_idle();
+
+  assert!(sink_events.lock().unwrap().iter().all(|event| event.message != "stopping"));
+  // The child's post_stop records the sink and sends another Terminate to
+  // the parent before the child's DeathWatchNotification is enqueued.
+  system.stop(&parent);
+  system.run_until_idle();
+
+  let expected =
+    CapturedDebug { source: parent.path().to_string(), class: ACTOR_LOG_CLASS, message: "stopping".to_string() };
+  let stopping_at_child_stop: Vec<_> =
+    at_child_stop.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+  let stream_stopping: Vec<_> =
+    stream_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+  let sink_stopping: Vec<_> =
+    sink_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+  assert_eq!(stopping_at_child_stop, vec![expected.clone()]);
+  assert_eq!(stream_stopping, vec![expected.clone()]);
+  assert_eq!(sink_stopping, vec![expected]);
+  system.actor_of_named(Props::new(|| LeafActor), "parent").expect("the child exit allowed the parent to finish");
+}
+
+#[test]
+fn childless_actor_immediate_stop_does_not_publish_stopping_debug() {
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  let mut system = new_system("StoppingDebugChildless", Some(setup_with_debug(settings)));
+  let (stream_events, sink_events) = attach_debug_observers(&mut system);
+  let leaf = system.actor_of_named(Props::new(|| LeafActor), "leaf").unwrap();
+  system.run_until_idle();
+
+  system.stop(&leaf);
+  system.run_until_idle();
+
+  assert!(stream_events.lock().unwrap().iter().all(|event| event.message != "stopping"));
+  assert!(sink_events.lock().unwrap().iter().all(|event| event.message != "stopping"));
+}
+
+#[test]
+fn default_system_and_defaults_debug_settings_do_not_publish_stopping_debug() {
+  for (name, setup) in [
+    ("StoppingDebugDefaultSystem", None),
+    ("StoppingDebugDefaultSettings", Some(setup_with_debug(DebugSettings::defaults()))),
+  ] {
+    let mut system = new_system(name, setup);
+    let (stream_events, sink_events) = attach_debug_observers(&mut system);
+    let child_slot = Arc::new(Mutex::new(None));
+    let parent = system
+      .actor_of_named(
+        Props::new({
+          let child_slot = Arc::clone(&child_slot);
+          move || ParentActor {
+            stop_parent_on_child_post_stop: false,
+            child_stop_observation: None,
+            child_slot: Arc::clone(&child_slot),
+          }
+        }),
+        "parent",
+      )
+      .unwrap();
+    system.run_until_idle();
+
+    system.stop(&parent);
+    system.run_until_idle();
+
+    assert!(stream_events.lock().unwrap().iter().all(|event| event.message != "stopping"), "{name}");
+    assert!(sink_events.lock().unwrap().iter().all(|event| event.message != "stopping"), "{name}");
+  }
+}
+
+#[test]
+fn terminate_during_recreation_child_wait_publishes_stopping_debug_once() {
+  let settings = DebugSettings::defaults().with_lifecycle(true);
+  let mut system = new_system("StoppingDebugFromRecreation", Some(setup_with_debug(settings)));
+  let (stream_events, sink_events) = attach_debug_observers(&mut system);
+  let parent_slot = Arc::new(Mutex::new(None));
+  let child_slot = Arc::new(Mutex::new(None));
+  let _grandparent = system
+    .actor_of_named(
+      Props::new({
+        let parent_slot = Arc::clone(&parent_slot);
+        let child_slot = Arc::clone(&child_slot);
+        move || RestartingGrandparent { parent_slot: Arc::clone(&parent_slot), child_slot: Arc::clone(&child_slot) }
+      }),
+      "grandparent",
+    )
+    .unwrap();
+  system.run_until_idle();
+
+  let parent = parent_slot.lock().unwrap().clone().expect("parent started");
+  assert!(child_slot.lock().unwrap().is_some());
+
+  // Failing the parent triggers Recreate, which stops the child and waits with
+  // WaitReason::Recreation. The child's post_stop stops the parent before the
+  // child's DeathWatchNotification reaches the parent.
+  parent.tell("boom", system.dead_letters());
+  system.run_until_idle();
+
+  let expected =
+    CapturedDebug { source: parent.path().to_string(), class: ACTOR_LOG_CLASS, message: "stopping".to_string() };
+  let stream_stopping: Vec<_> =
+    stream_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+  let sink_stopping: Vec<_> =
+    sink_events.lock().unwrap().iter().filter(|event| event.message == "stopping").cloned().collect();
+  assert_eq!(stream_stopping, vec![expected.clone()]);
+  assert_eq!(sink_stopping, vec![expected]);
+}
