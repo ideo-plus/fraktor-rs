@@ -31,6 +31,7 @@ use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::Props;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::RejectedExecutionException;
+use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::Executor;
 use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
@@ -335,6 +336,16 @@ impl WeakActorSystem {
   pub(crate) fn shard_boundary(&self) -> Option<Arc<dyn ShardBoundary>> {
     self.executor.upgrade()?;
     self.boundary.upgrade()
+  }
+
+  /// Returns the gate the system checks before it posts to its shard
+  /// boundary, when the system is still there.
+  ///
+  /// Like [`shard_boundary`](Self::shard_boundary), it reads the executor
+  /// without taking its permit, so a stream made while the executor is lent
+  /// elsewhere cannot panic on the borrow.
+  pub(crate) fn boundary_gate(&self) -> Option<BoundaryGate> {
+    self.executor.upgrade().map(|gated| gated.executor().boundary_gate())
   }
 
   /// Registers `watcher` to receive the `Terminated` notice of `target`.
