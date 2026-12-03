@@ -20,11 +20,15 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 
 use super::{CapacityLimit, DispatchResolutionError, MailboxDefinition, MailboxKind};
+use crate::kernel::dispatch::DEFAULT_DISPATCHER_ID;
 use crate::kernel::setup::Setup;
 
 #[cfg(test)]
 #[path = "dispatch_settings_value_test.rs"]
 mod tests;
+
+/// The original's `Mailboxes.DefaultMailboxId`.
+pub(crate) const DEFAULT_MAILBOX_ID: &str = "pekko.actor.default-mailbox";
 
 /// The original's `MaxDispatcherAliasDepth`.
 const MAX_ALIAS_DEPTH: usize = 20;
@@ -184,19 +188,34 @@ impl DispatchSettings {
   /// Resolves the two capacities that govern one actor spawned with
   /// the given dispatcher and mailbox names.
   ///
-  /// The stash capacity is the only one that falls back in three steps
-  /// — the mailbox definition, then the dispatcher definition, then
-  /// unlimited — as the original's `stashCapacityFromConfig` does. The
-  /// mailbox capacity does not fall back to the dispatcher when a
-  /// mailbox is named: it comes from the mailbox definition alone
-  /// (unlimited when that definition does not set one), and the
-  /// dispatcher's mailbox definition is used only when no mailbox is
-  /// named, as the original's `getMailboxType` does.
+  /// Follows `Mailboxes.getMailboxType` (`Mailboxes.scala:184-200`) for
+  /// the mailbox capacity and `Mailboxes.stashCapacityFromConfig`
+  /// (`Mailboxes.scala:314-321`) for the stash capacity, after the
+  /// `Props.dispatcher` / `Props.mailbox` normalization
+  /// (`Props.scala:159-171`):
+  ///
+  /// - An omitted or empty mailbox is `NoMailboxGiven`. An explicitly
+  ///   named mailbox (custom or `pekko.actor.default-mailbox`) sets the
+  ///   mailbox capacity from its own definition alone (`Unlimited` when
+  ///   unset).
+  /// - With no mailbox named, a named dispatcher sets the mailbox
+  ///   capacity as `dispatcher -> default-mailbox -> Unlimited`. An
+  ///   omitted dispatcher is `NoDispatcherGiven`, so the mailbox
+  ///   capacity comes from `default-mailbox -> Unlimited` and never from
+  ///   the default dispatcher.
+  /// - The stash capacity reads the normalized dispatcher, so an omitted
+  ///   dispatcher reads `DEFAULT_DISPATCHER_ID`. An explicit custom
+  ///   mailbox falls back as `mailbox -> dispatcher -> default-mailbox ->
+  ///   Unlimited`; otherwise `dispatcher -> default-mailbox -> Unlimited`.
+  ///
+  /// An empty dispatcher name follows this port's contract, not the
+  /// original's: a registered `""` definition or alias counts as a named
+  /// dispatcher, and an unregistered `""` counts as an omitted one.
   ///
   /// # Errors
   ///
-  /// Returns [`DispatchResolutionError`] when either name's alias chain
-  /// is broken, as the `resolve_*` methods report.
+  /// Returns [`DispatchResolutionError`] when the dispatcher's alias
+  /// chain is broken, as the `resolve_*` methods report.
   pub fn resolve_capacities(
     &self,
     dispatcher: Option<&str>,
@@ -211,24 +230,46 @@ impl DispatchSettings {
     mailbox: Option<&str>,
     fallback_exists: impl Fn(&str) -> bool,
   ) -> Result<(CapacityLimit, CapacityLimit), DispatchResolutionError> {
-    let dispatcher_definition = match dispatcher {
-      | Some(name) => {
-        self.resolve_dispatcher_with_fallback(name, fallback_exists)?.and_then(|(_, definition)| definition)
-      },
+    // `Some(definition)` when a dispatcher is named, `None` for `NoDispatcherGiven`.
+    let named_dispatcher = match dispatcher {
       | None => None,
+      | Some("") => self.resolve_dispatcher_with_fallback("", &fallback_exists)?.map(|(_, definition)| definition),
+      | Some(name) => {
+        Some(self.resolve_dispatcher_with_fallback(name, &fallback_exists)?.and_then(|(_, definition)| definition))
+      },
     };
-    let mailbox_definition = match mailbox {
+    let dispatcher_definition = match named_dispatcher {
+      | Some(definition) => definition,
+      | None => self
+        .resolve_dispatcher_with_fallback(DEFAULT_DISPATCHER_ID, &fallback_exists)?
+        .and_then(|(_, definition)| definition),
+    };
+    let explicit_mailbox = mailbox.filter(|name| !name.is_empty());
+    let default_mailbox_definition = self.resolve_mailbox(DEFAULT_MAILBOX_ID)?;
+    let mailbox_definition = match explicit_mailbox {
+      | Some(name) if name == DEFAULT_MAILBOX_ID => default_mailbox_definition,
       | Some(name) => self.resolve_mailbox(name)?,
       | None => None,
     };
-    let stash_capacity = mailbox_definition
-      .and_then(|definition| definition.stash_capacity)
-      .or_else(|| dispatcher_definition.and_then(|definition| definition.stash_capacity))
-      .unwrap_or(CapacityLimit::Unlimited);
-    let mailbox_capacity = if mailbox.is_some() {
+    let stash_capacity = match explicit_mailbox {
+      | Some(name) if name != DEFAULT_MAILBOX_ID => mailbox_definition
+        .and_then(|definition| definition.stash_capacity)
+        .or_else(|| dispatcher_definition.and_then(|definition| definition.stash_capacity))
+        .or_else(|| default_mailbox_definition.and_then(|definition| definition.stash_capacity))
+        .unwrap_or(CapacityLimit::Unlimited),
+      | _ => dispatcher_definition
+        .and_then(|definition| definition.stash_capacity)
+        .or_else(|| default_mailbox_definition.and_then(|definition| definition.stash_capacity))
+        .unwrap_or(CapacityLimit::Unlimited),
+    };
+    let mailbox_capacity = if explicit_mailbox.is_some() {
       mailbox_definition.and_then(|definition| definition.mailbox_capacity).unwrap_or(CapacityLimit::Unlimited)
     } else {
-      dispatcher_definition.and_then(|definition| definition.mailbox_capacity).unwrap_or(CapacityLimit::Unlimited)
+      named_dispatcher
+        .flatten()
+        .and_then(|definition| definition.mailbox_capacity)
+        .or_else(|| default_mailbox_definition.and_then(|definition| definition.mailbox_capacity))
+        .unwrap_or(CapacityLimit::Unlimited)
     };
     Ok((mailbox_capacity, stash_capacity))
   }
