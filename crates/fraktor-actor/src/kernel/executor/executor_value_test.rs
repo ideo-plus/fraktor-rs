@@ -27,6 +27,7 @@ use crate::kernel::actor_system::ActorSystem;
 #[cfg(feature = "test-support")]
 mod bounded_death_watch_mbt_test;
 mod bounded_stash_mbt_test;
+mod constructor_children_mbt_test;
 mod execution_permit_mbt_test;
 mod function_ref_mbt_test;
 mod non_user_guardian_failure_test;
