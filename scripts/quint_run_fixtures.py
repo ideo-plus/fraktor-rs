@@ -59,6 +59,12 @@ class Fixture:
 
 
 FIXTURES = {
+    "test_fsm_ref_decision": Fixture(
+        spec="crates/fraktor-actor/specs/test_fsm_ref_decision.qnt",
+        out="crates/fraktor-actor/tests/fixtures/test_fsm_ref_decision/queued_restart_traces.json",
+        runs=("queuedRestartLetsDirectCallsFinishTest",),
+        fields=("decisions", "machine", "observed", "lastCall"),
+    ),
     "system_termination": Fixture(
         spec="crates/fraktor-actor/specs/system_termination.qnt",
         out="crates/fraktor-actor/tests/system_termination_traces.json",
@@ -101,11 +107,13 @@ FIXTURES = {
             )
         ),
     ),
-    "test_fsm_ref_decision": Fixture(
-        spec="crates/fraktor-actor/specs/test_fsm_ref_decision.qnt",
-        out="crates/fraktor-actor/tests/fixtures/test_fsm_ref_decision/queued_restart_traces.json",
-        runs=("queuedRestartLetsDirectCallsFinishTest",),
-        fields=("decisions", "machine", "observed", "lastCall"),
+    # currentOrderTest is the model's own record of the order before #323; the
+    # replay must reject it.
+    "mailbox_close_drain": Fixture(
+        spec="crates/fraktor-actor/specs/mailbox_close_drain.qnt",
+        out="crates/fraktor-actor/tests/mailbox_close_drain_traces.json",
+        runs=("sameDrainTest", "twoListsAndClosedSendTest", "nonFatalHookTest", "childWaitTest", "currentOrderTest"),
+        fields=("s",),
     ),
 }
 

@@ -28,6 +28,7 @@ use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorCreationError;
 use crate::kernel::actor::BehaviorStack;
 use crate::kernel::actor::DeathPactException;
+use crate::kernel::actor::DeliveryToken;
 use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::Props;
 use crate::kernel::actor::ReceiveTimeoutSetting;
@@ -39,6 +40,7 @@ use crate::kernel::actor::TimerSchedulerImpl;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::WeakActorSystem;
 use crate::kernel::dispatch::SystemMessage;
+use crate::kernel::event::EventStream;
 use crate::kernel::executor::{CellLocalState, DeferredReply, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::scheduler::{Scheduler, TaskExecutor};
@@ -203,6 +205,11 @@ impl<'a> ActorContext<'a> {
     self.shared.publish_event(event);
   }
 
+  /// Returns the event stream of the system, if one is set.
+  pub(crate) fn event_stream(&self) -> Option<EventStream> {
+    self.shared.event_stream()
+  }
+
   /// Replaces the current behaviour with `behavior`; the frames below it stay.
   ///
   /// Mirrors `context.become(behavior, discardOld = true)`, which is
@@ -246,6 +253,7 @@ impl<'a> ActorContext<'a> {
   /// one Pekko holds after the same calls.
   pub(crate) fn run_behavior(&mut self, initial: &mut dyn Actor, message: Message) {
     self.current_message = Some((message.clone(), self.shared.next_delivery_id()));
+    initial.enter_delivery(self, &message, DeliveryToken::new());
     let running = self.stack.take_running();
     // The taken frame goes back even when the behaviour panics: a
     // failure of one delivery must not silently drop the behaviour the

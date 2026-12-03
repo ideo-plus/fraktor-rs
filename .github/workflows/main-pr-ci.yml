@@ -7,26 +7,26 @@ run-name: >-
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
 
-# `edited` is subscribed for base changes. A title or body edit, such as a
-# review bot's summary, also sends it; such runs skip both jobs. The skipped
-# gate takes another name, because a skipped check named Fraktor CI Gate would
-# satisfy the required check without CI.
+# `edited` is not subscribed (#694, #785). GitHub reads the required check
+# from the newest check suite of this workflow on the head. An `edited` run
+# for a title or body edit, such as a review bot's summary, leaves a newer
+# suite even when every job is skipped, and the earlier Fraktor CI Gate then
+# no longer counts. A base change is run by main-pr-base-change.yml.
 jobs:
   ci:
     name: Run CI
-    if: ${{ github.event.action != 'edited' || github.event.changes.base }}
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
   gate:
-    name: ${{ (github.event.action != 'edited' || github.event.changes.base) && 'Fraktor CI Gate' || 'Fraktor CI skipped for text edit' }}
+    name: Fraktor CI Gate
     needs: ci
-    if: ${{ always() && (github.event.action != 'edited' || github.event.changes.base) }}
+    if: ${{ always() }}
     permissions: {}
     runs-on: ubuntu-latest
     # The gate takes seconds; 5 minutes is a floor, not a measured multiple (#221).

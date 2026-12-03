@@ -22,6 +22,9 @@ use alloc::boxed::Box;
 
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
+use crate::kernel::actor::DiagnosticActorAdapter;
+use crate::kernel::actor::DiagnosticActorLogging;
+use crate::kernel::actor::Logging::LogPublisher;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 
@@ -119,6 +122,23 @@ impl Props {
     }
   }
 
+  /// Creates a recipe for an actor that mixes in `DiagnosticActorLogging`.
+  ///
+  /// Mirrors `Props[A]` for a class that extends `DiagnosticActorLogging`.
+  /// Rust cannot override `aroundReceive` through a trait, so the recipe is
+  /// where the actor states it: `factory` receives the actor's log, which the
+  /// actor returns from [`DiagnosticActorLogging::log`]. The system binds the
+  /// log to its event stream and the actor's path when the instance starts,
+  /// and installs [`DiagnosticActorLogging::mdc`] of each message on it while
+  /// the behaviour handles that message.
+  pub fn diagnostic<F, A>(factory: F) -> Self
+  where
+    F: Fn(LogPublisher) -> A + Send + Sync + 'static,
+    A: DiagnosticActorLogging + 'static,
+  {
+    Self::new(move || DiagnosticActorAdapter::new(factory(LogPublisher::unbound())))
+  }
+
   /// Records the name of the dispatcher the actor should run on.
   ///
   /// Mirrors `Props.withDispatcher(name)`. The goal that introduces the child
@@ -149,11 +169,9 @@ impl Props {
   /// only: the executor resolves it against the system's
   /// [`DispatchSettings`](crate::kernel::actor::dispatch_settings::DispatchSettings) when
   /// the actor is spawned. Naming a mailbox selects that mailbox's
-  /// definition: its mailbox capacity is the definition's value, or
-  /// unlimited when the definition leaves it open or the name is not
-  /// defined at all — the dispatcher's mailbox capacity does not carry
-  /// over to a named mailbox. Only the stash capacity falls back to
-  /// the dispatcher's definition.
+  /// definition for mailbox capacity. A bounded built-in mailbox inherits
+  /// capacity from `default-mailbox` when its own capacity is unset. The stash
+  /// capacity can fall back to the dispatcher's definition.
   pub fn with_mailbox(mut self, name: &str) -> Self {
     self.mailbox = Some(Arc::from(name));
     self

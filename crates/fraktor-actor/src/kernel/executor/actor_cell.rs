@@ -26,6 +26,7 @@ use crate::kernel::actor::test_support::ActorHandle;
 use crate::kernel::{
   actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
+  actor::DeliveryToken,
   actor::{
     Actor, ActorContext, BehaviorStack, DeathPactException, Props, TimerMsgHeader, TimerScheduler, TimerSchedulerImpl,
   },
@@ -458,6 +459,9 @@ impl ActorCell {
       },
       | (None, _) => RunOutcome::Completed,
     };
+    if let Some(behavior) = behavior.as_mut() {
+      behavior.leave_delivery(DeliveryToken::new());
+    }
     let (sender, death_pact) = context.into_outcome_parts();
     (outcome, sender, death_pact)
   }
