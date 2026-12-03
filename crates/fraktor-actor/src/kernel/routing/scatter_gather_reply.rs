@@ -21,7 +21,7 @@ use crate::kernel::actor::{DeadLetter, IllegalStateException, Status, Suppressed
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
-use crate::kernel::executor::{ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
+use crate::kernel::executor::{ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::routing::{AskTimeoutException, ScatterGatherRequest};
 use crate::kernel::sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak};
@@ -76,6 +76,14 @@ impl PendingReply {
     }
   }
 
+  /// Ends the reply address without an answer and tells its watchers, as
+  /// Pekko's `PromiseActorRef.stop` does when its system stops first.
+  fn close(&self) {
+    if let Some(watchers) = self.take_watchers() {
+      self.notify_watchers(watchers);
+    }
+  }
+
   fn complete(&self, message: Message, watchers: ReplyWatchers) {
     self.request.complete_with(message, || self.notify_watchers(watchers));
   }
@@ -120,7 +128,10 @@ impl ScatterGatherReply {
     let pending = Arc::new(PendingReply::new(request.clone()));
     let expire = {
       let pending = pending.clone();
-      Box::new(move || pending.expire(within, &target, message_type))
+      Box::new(move |end: ScatterGatherTimeoutEnd| match end {
+        | ScatterGatherTimeoutEnd::Expired => pending.expire(within, &target, message_type),
+        | ScatterGatherTimeoutEnd::Closed => pending.close(),
+      })
     };
     let Some(timeout_key) = system.arm_scatter_gather_timeout(within, expire) else {
       let cause = IllegalStateException::new(String::from("Scatter-gather requires a running system with a clock"));
