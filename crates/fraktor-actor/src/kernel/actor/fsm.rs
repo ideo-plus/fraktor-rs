@@ -25,6 +25,7 @@ use portable_atomic::AtomicU64;
 use portable_atomic::Ordering;
 
 use crate::kernel::actor::fsm_state::UnhandledChange;
+use crate::kernel::actor::fsm_transition::Termination;
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
 #[cfg(feature = "test-support")]
@@ -292,11 +293,11 @@ where
 
   /// Registers `Display` as the way state names are printed in the
   /// `"key not found: ..."` failure for an event in an unregistered
-  /// state and in the warning for an unhandled event in a registered
-  /// one.
+  /// state, the `"Next state ... does not exist"` error for an unregistered
+  /// transition target, and the warning for an unhandled event.
   ///
   /// Mirrors the `toString` of the original's state names. Without this
-  /// registration both texts name the state by its type name. The
+  /// registration these messages use the state's type name. The
   /// registration is a separate call, rather than a bound on
   /// [`Fsm`]'s state type, so machines whose states are not `Display`
   /// keep building as they did.
@@ -392,10 +393,7 @@ where
     ))
   }
 
-  /// Returns the text the `"key not found: ..."` failure for an event in
-  /// an unregistered state, and the warning for an unhandled event in a
-  /// registered one, names `state` by: its `Display` when one was
-  /// registered, else its type name.
+  /// Formats a state for missing-state errors and unhandled-event warnings.
   fn state_text(&self, state: &S) -> String {
     match self.state_display {
       | Some(display) => display(state),
@@ -442,7 +440,7 @@ where
       for reply in replies {
         context.tell_message(&sender, reply, self_ref.clone());
       }
-      self.terminate(context, target, data, reason);
+      self.terminate(context, target, data, Termination::Stop(reason));
       let self_ref = context.self_ref();
       context.stop(&self_ref);
       return unhandled;
@@ -456,7 +454,7 @@ where
         | Some(target) => self.missing_state_reason(target),
         | None => FsmStopReason::Normal,
       };
-      self.terminate(context, None, None, reason);
+      self.terminate(context, None, None, Termination::FailedTransition(reason));
       return unhandled;
     }
     let selected = match timeout {
@@ -730,7 +728,7 @@ where
           // A move into a state with no state function runs
           // `terminate`, as a move from inside the machine does.
           let reason = missing_reason.unwrap_or(FsmStopReason::Normal);
-          self.terminate(context, None, None, reason);
+          self.terminate(context, None, None, Termination::FailedTransition(reason));
         }
         self.note_processed(*sequence);
       },
@@ -844,7 +842,7 @@ where
     };
     let data = request.data.as_ref().and_then(|slot| slot.lock().take());
     if let Some(reason) = request.stop_reason.clone() {
-      self.terminate(context, Some(target), data, reason);
+      self.terminate(context, Some(target), data, Termination::Stop(reason));
       let self_ref = context.self_ref();
       context.stop(&self_ref);
       *request.reply.lock() = SyncSetStateReply::Stopped;
@@ -888,7 +886,7 @@ where
       };
       *request.reply.lock() = SyncSetStateReply::Processed(over);
     } else {
-      self.terminate(context, None, None, missing_reason);
+      self.terminate(context, None, None, Termination::FailedTransition(missing_reason));
       *request.reply.lock() = SyncSetStateReply::Processed(None);
     }
   }
@@ -950,10 +948,9 @@ where
       } else {
         // The first move into a state with no state function runs
         // `terminate`, as `initialize()` goes through `makeTransition`
-        // in the original. No timer stands yet, so only the stop
-        // reason changes.
+        // in the original.
         let reason = missing_reason.unwrap_or(FsmStopReason::Normal);
-        self.terminate(context, None, None, reason);
+        self.terminate(context, None, None, Termination::FailedTransition(reason));
       }
     }
   }
@@ -1070,7 +1067,7 @@ where
     // stopped actor. The plain `post_stop` cleanup runs as well, so a
     // stop through either hook leaves the same state behind.
     self.flush_timer_ops(context);
-    self.terminate(context, None, None, FsmStopReason::Shutdown);
+    self.terminate(context, None, None, Termination::Stop(FsmStopReason::Shutdown));
     self.post_stop();
   }
 

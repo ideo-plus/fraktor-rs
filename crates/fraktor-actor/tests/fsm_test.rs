@@ -67,6 +67,7 @@ use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
 use fraktor_actor::kernel::Clock;
+use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
@@ -1237,16 +1238,30 @@ fn event_in_unregistered_state_with_when_unhandled_fails_to_supervisor_without_c
       "no transition may occur from unregistered state (initialize={call_initialize})"
     );
     let recorded_errors = errors.lock().unwrap().clone();
-    assert_eq!(
-      recorded_errors.len(),
-      1,
-      "expected one supervision Error (initialize={call_initialize}), got {recorded_errors:?}"
-    );
-    assert!(
-      recorded_errors[0].contains("key not found: 9"),
-      "expected 'key not found: 9' in supervision Error (initialize={call_initialize}), got {:?}",
-      recorded_errors[0]
-    );
+    if call_initialize {
+      assert_eq!(
+        recorded_errors.len(),
+        2,
+        "expected initialize missing-state Error followed by supervision Error, got {recorded_errors:?}"
+      );
+      assert_eq!(recorded_errors[0], "Next state 9 does not exist");
+      assert!(
+        recorded_errors[1].contains("key not found: 9"),
+        "expected 'key not found: 9' in supervision Error (initialize=true), got {:?}",
+        recorded_errors[1]
+      );
+    } else {
+      assert_eq!(
+        recorded_errors.len(),
+        1,
+        "expected one supervision Error (initialize=false), got {recorded_errors:?}"
+      );
+      assert!(
+        recorded_errors[0].contains("key not found: 9"),
+        "expected 'key not found: 9' in supervision Error (initialize=false), got {:?}",
+        recorded_errors[0]
+      );
+    }
     assert!(
       world.system.is_actor_terminated(&child),
       "parent Stop strategy must stop the FSM child (initialize={call_initialize})"
@@ -1484,11 +1499,16 @@ fn named_timer_firing_in_unregistered_state_fails_to_supervisor() {
 
   assert_eq!(unhandled_calls.load(Ordering::SeqCst), 0, "when_unhandled must not run on timer firing");
   let recorded_errors = errors.lock().unwrap().clone();
-  assert_eq!(recorded_errors.len(), 1, "expected one supervision Error, got {recorded_errors:?}");
+  assert_eq!(
+    recorded_errors.len(),
+    2,
+    "expected initialize missing-state Error followed by supervision Error, got {recorded_errors:?}"
+  );
+  assert_eq!(recorded_errors[0], "Next state 9 does not exist");
   assert!(
-    recorded_errors[0].contains("key not found: 9"),
+    recorded_errors[1].contains("key not found: 9"),
     "expected 'key not found: 9' in supervision Error, got {:?}",
-    recorded_errors[0]
+    recorded_errors[1]
   );
   assert!(world.system.is_actor_terminated(&child), "parent Stop strategy must stop the FSM child");
   assert_eq!(*terminated.lock().unwrap(), vec![child]);
@@ -1497,7 +1517,7 @@ fn named_timer_firing_in_unregistered_state_fails_to_supervisor() {
   world.advance(Duration::from_millis(500));
 
   assert_eq!(unhandled_calls.load(Ordering::SeqCst), 0);
-  assert_eq!(errors.lock().unwrap().len(), 1, "consumed timer 't' must not refire");
+  assert_eq!(errors.lock().unwrap().len(), 2, "consumed timer 't' must not refire");
   assert_eq!(
     world.dead_letters(),
     vec![DEAD_LETTERS_NAME],
@@ -2099,4 +2119,160 @@ fn issue368_r6_stop_with_over_limit_for_max_does_not_panic() {
   assert_eq!(*terminated.lock().unwrap(), vec![child]);
   assert!(errors.lock().unwrap().is_empty(), "unexpected supervision errors: {:?}", errors.lock().unwrap());
   assert_eq!(world.transitions(), vec!["T 1->1"]);
+}
+
+#[test]
+fn transition_to_nonexistent_state_publishes_error_log() {
+  type ErrorRecord = (String, String, Option<String>);
+  let mut world = World::new();
+  let recorded: Arc<Mutex<Vec<ErrorRecord>>> = Arc::new(Mutex::new(Vec::new()));
+  let recorded_sink = Arc::clone(&recorded);
+  let listener = world.system.function_ref("error-listener", move |_: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<Error>() {
+      recorded_sink.lock().unwrap().push((
+        error.log_source().to_string(),
+        error.message().to_string(),
+        error.cause_name().map(ToString::to_string),
+      ));
+    }
+  });
+  world.system.event_stream().subscribe(Some(listener), EventClass::of::<Error>()).expect("subscribe Error");
+
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, ()> = Fsm::new();
+    fsm.start_with(1, ());
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+      if event.downcast_ref::<&'static str>() == Some(&"go") {
+        return Some(FsmState::goto(2));
+      }
+      None
+    });
+    fsm
+  });
+  world.system.run_until_idle();
+
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("go", dead_letters);
+  world.system.run_until_idle();
+
+  let expected_source = fsm.actor_ref().path().to_string();
+  let entries = recorded.lock().unwrap().clone();
+  assert_eq!(entries, vec![(expected_source, "Next state 2 does not exist".to_string(), None)]);
+  assert_eq!(fsm.state_name(), 1);
+  assert!(!world.system.is_actor_terminated(&fsm.actor_ref()));
+
+  // Without `with_state_display()`: falls back to `core::any::type_name::<S>()`.
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<MissingState, ()> = Fsm::new();
+    fsm.start_with(MissingState, ());
+    fsm.initialize();
+    fsm
+  });
+  world.system.run_until_idle();
+  assert!(!world.system.is_actor_terminated(&fsm.actor_ref()));
+  let expected_message = format!("Next state {} does not exist", core::any::type_name::<MissingState>());
+  assert_eq!(*errors.lock().unwrap(), vec![expected_message]);
+}
+
+#[test]
+fn transition_to_nonexistent_state_deduplicates_until_successful_transition() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, ()> = Fsm::new();
+    fsm.start_with(1, ());
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+      match event.downcast_ref::<&'static str>().copied() {
+        | Some("missing") => Some(FsmState::goto(2)),
+        | Some("recover") => Some(FsmState::goto(1)),
+        | _ => None,
+      }
+    });
+    fsm
+  });
+  world.system.run_until_idle();
+
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("missing", dead_letters.clone());
+  fsm.tell("missing", dead_letters.clone());
+  world.system.run_until_idle();
+  assert_eq!(
+    *errors.lock().unwrap(),
+    vec!["Next state 2 does not exist".to_string()],
+    "consecutive failures must not log a second time while stop_reason_recorded is set"
+  );
+
+  fsm.tell("recover", dead_letters.clone());
+  fsm.tell("missing", dead_letters);
+  world.system.run_until_idle();
+  assert_eq!(
+    *errors.lock().unwrap(),
+    vec!["Next state 2 does not exist".to_string(), "Next state 2 does not exist".to_string()],
+    "a successful transition clears stop_reason_recorded so a later failure logs again"
+  );
+}
+
+#[test]
+fn normal_transition_and_stop_do_not_publish_error_log() {
+  let mut world = World::new();
+  let (_warnings, errors) = subscribe_log_events(&mut world);
+
+  let fsm = TestFsmRef::new(&mut world.system, || {
+    let mut fsm: Fsm<u8, ()> = Fsm::new();
+    fsm.start_with(1, ());
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+      if event.downcast_ref::<&'static str>() == Some(&"next") {
+        return Some(FsmState::goto(2));
+      }
+      None
+    });
+    fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, _event: &Message, _data: &()| {
+      Some(FsmState::stay())
+    });
+    fsm.initialize();
+    fsm
+  });
+  world.system.run_until_idle();
+
+  let dead_letters = world.system.dead_letters();
+  fsm.tell("next", dead_letters);
+  world.system.run_until_idle();
+  assert_eq!(fsm.state_name(), 2);
+
+  world.system.stop(&fsm.actor_ref());
+  world.system.run_until_idle();
+  assert!(world.system.is_actor_terminated(&fsm.actor_ref()));
+  assert!(errors.lock().unwrap().is_empty(), "normal transition and stop must not emit Error logs");
+}
+
+#[test]
+fn transition_to_nonexistent_state_is_captured_by_event_filter_error() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let fsm = spec.system_mut().actor_of(Props::new(|| {
+    let mut fsm: Fsm<u8, ()> = Fsm::new();
+    fsm.start_with(1, ());
+    fsm.with_state_display();
+    fsm.when(1, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
+      if event.downcast_ref::<&'static str>() == Some(&"go") {
+        return Some(FsmState::goto(2));
+      }
+      None
+    });
+    fsm
+  }));
+  let path = fsm.path().to_string();
+  let filters =
+    [EventFilter::error().with_message("Next state 2 does not exist").with_source(&path).with_occurrences(1)];
+  let test_actor = spec.test_actor();
+  spec.filter_events(&filters, |spec| {
+    fsm.tell("go", test_actor);
+    spec.system_mut().run_until_idle();
+  });
+  spec.terminate();
 }
