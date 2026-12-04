@@ -111,7 +111,11 @@ impl World {
   }
 
   fn set_aside(&self, message: SystemMessage) {
-    self.executor.with_cell_mut(&self.actor, |cell| cell.push_system_stash(message)).expect("the actor is alive");
+    self
+      .executor
+      .mailbox_of(&self.actor)
+      .and_then(|mailbox| mailbox.with_cell_mut(|cell| cell.push_system_stash(message)))
+      .expect("the actor is alive");
   }
 
   fn apply(&self, action: &str) {
