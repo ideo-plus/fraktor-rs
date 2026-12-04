@@ -460,6 +460,7 @@ fn wheel_wrap_around_executes_tasks_across_multiple_rounds() {
   let settings = SchedulerSettings::new(step).with_ticks_per_wheel(2);
   let clock = Arc::new(ManualClock::new(0));
   let scheduler = LightArrayRevolverScheduler::new(settings, Arc::clone(&clock) as Arc<dyn Clock>);
+  assert_eq!(scheduler.inner.wheel.lock().wheel_size(), 2);
 
   let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   assert_eq!(drain_until_sleep(&scheduler), step);

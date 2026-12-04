@@ -22,6 +22,10 @@ use alloc::vec::Vec;
 use super::{Cancellable, TaskHolder};
 use crate::kernel::sync::Arc;
 
+#[cfg(test)]
+#[path = "wheel_state_test.rs"]
+mod tests;
+
 /// Pure `no_std + alloc` revolving wheel state.
 ///
 /// Mirrors the wheel array, `tick`, `totalTick`, `checkQueue`, `executeBucket`,
