@@ -45,6 +45,12 @@ SCRATCH_PATHS = (
 )
 
 
+# Whether HEAD is already split. The copy then carries the kernel crate too,
+# and only the checks that hold on a split tree run.
+ALREADY_SPLIT = (REPO / split.KERNEL / "Cargo.toml").exists()
+ARCHIVED = (*SCRATCH_PATHS, split.KERNEL) if ALREADY_SPLIT else SCRATCH_PATHS
+
+
 def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
@@ -242,7 +248,7 @@ class ApplyTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.root = Path(tempfile.mkdtemp())
         archive = subprocess.run(
-            ["git", "-C", str(REPO), "archive", "HEAD", "--", *SCRATCH_PATHS], check=True, capture_output=True
+            ["git", "-C", str(REPO), "archive", "HEAD", "--", *ARCHIVED], check=True, capture_output=True
         ).stdout
         subprocess.run(["tar", "-x", "-C", str(cls.root)], input=archive, check=True)
         git(cls.root, "init", "-q")
@@ -286,6 +292,9 @@ class ApplyTest(unittest.TestCase):
         bundle_root = (self.root / split.BUNDLE / "src/lib.rs").read_text(encoding="utf-8")
         self.assertIn("pub use fraktor_actor_kernel::kernel;\n", bundle_root)
         self.assertNotIn("pub mod kernel;", bundle_root)
+
+    @unittest.skipIf(ALREADY_SPLIT, "HEAD is already split")
+    def test_the_sources_move_with_their_history(self) -> None:
         status = git(self.root, "status", "--porcelain")
         self.assertIn(f"R  {split.BUNDLE}/src/kernel.rs -> {split.KERNEL}/src/kernel.rs", status)
 
@@ -310,6 +319,7 @@ class ApplyTest(unittest.TestCase):
             b"",
         )
 
+    @unittest.skipIf(ALREADY_SPLIT, "HEAD is already split")
     def test_the_bundle_adds_no_reexport_beyond_the_approved_one(self) -> None:
         diff = git(self.root, "diff", "--cached", "--", f"{split.BUNDLE}/src")
         added = [line for line in diff.splitlines() if line.startswith("+pub use") or line.startswith("+  pub use")]
