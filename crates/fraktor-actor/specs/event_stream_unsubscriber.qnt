@@ -26,8 +26,18 @@
 // notice between them), so the model explores every order in which the two
 // threads' changes and posts interleave. Subscriber 0 is the dead letter
 // listener, the only subscriber that exists before the unsubscriber starts;
-// 1 and 2 are ordinary subscribers owned by the same system. A subscriber the
-// system does not own is outside the model.
+// 1 and 2 are ordinary subscribers owned by the same system. Subscriber 3 is
+// an actor of another system in the same process. Pekko's unsubscriber
+// watches whatever subscribes (context.watch at
+// EventStreamUnsubscriber.scala:40-47), whichever system owns it, and
+// EventStreamSpec subscribes an actor of another system
+// (EventStreamSpec.scala:349-378). The model gives subscriber 3 the same
+// actions as the others; ownership appears only in the broken shape below.
+//
+// Broken shape before #649 (#449): the executor watched on Register only a
+// subscriber its own system owned (the `owned` flag of the notice and of
+// UnsubscriberFollowUp), so a subscriber of another system was never
+// watched and stayed subscribed after it stopped.
 //
 // Unsubscribing is modelled as removing every subscription of the actor,
 // which is the only case that reaches the unregister path (a partial
@@ -37,7 +47,10 @@ module event_stream_unsubscriber {
   type Notice = { kind: Kind, s: int }
 
   pure val LISTENER = 0
-  pure val SUBSCRIBERS = Set(0, 1, 2)
+  pure val FOREIGN = 3
+  pure val SUBSCRIBERS = Set(0, 1, 2, FOREIGN)
+  // The subscribers owned by the system of the stream.
+  pure val OWNED = SUBSCRIBERS.exclude(Set(FOREIGN))
   pure val THREADS = Set(1, 2)
   pure val MAX_PENDING = 3
 
@@ -223,12 +236,14 @@ module event_stream_unsubscriber {
   // executor.deliver carries out the posted notice. With the rechecks on,
   // Register watches only a subscriber that is still subscribed, and
   // Unregister unwatches only one that has no subscription left
-  // (EventStreamUnsubscriber.scala:49-57 for the second).
-  action deliverHead(n: Notice, recheckRegister: bool, recheckUnregister: bool): bool = all {
+  // (EventStreamUnsubscriber.scala:49-57 for the second). With `ownedOnly`
+  // (the broken shape before #649), Register also skips a subscriber that
+  // another system owns.
+  action deliverHead(n: Notice, recheckRegister: bool, recheckUnregister: bool, ownedOnly: bool): bool = all {
     pending' = pending.tail(),
     match n.kind {
       | Register =>
-        if (not(recheckRegister) or subscribed.contains(n.s)) all {
+        if ((not(recheckRegister) or subscribed.contains(n.s)) and (not(ownedOnly) or OWNED.contains(n.s))) all {
           watched' = watchedAfterWatch(n.s),
           terminatedQ' = terminatedAfterWatch(n.s),
         } else all {
@@ -246,15 +261,22 @@ module event_stream_unsubscriber {
     outbox' = outbox,
     lockedBy' = lockedBy,
     panicked' = (panicked or driverRefused),
-    lastAction' = "deliverNotice",
+    lastAction' = if (ownedOnly) "deliverNoticeOwnedOnlyBug" else "deliverNotice",
   }
 
   action deliverNoticeWith(recheckRegister: bool, recheckUnregister: bool): bool = all {
     pending.length() > 0,
-    deliverHead(pending.head(), recheckRegister, recheckUnregister),
+    deliverHead(pending.head(), recheckRegister, recheckUnregister, false),
   }
 
   action deliverNotice = deliverNoticeWith(true, true)
+
+  // Broken shape before #649: the delivery watches on Register only a
+  // subscriber of its own system.
+  action deliverNoticeOwnedOnlyBug = all {
+    pending.length() > 0,
+    deliverHead(pending.head(), true, true, true),
+  }
 
   // The unsubscriber receives Terminated and removes every subscription of
   // the actor from the bus (bus.unsubscribe_all, no further notice).
@@ -272,7 +294,7 @@ module event_stream_unsubscriber {
     lastAction' = "deliverTerminated",
   }
 
-  action stepWith(recheckRegister: bool, recheckUnregister: bool, takeLock: bool): bool = {
+  action stepWith(recheckRegister: bool, recheckUnregister: bool, takeLock: bool, ownedOnly: bool): bool = {
     nondet s = SUBSCRIBERS.oneOf()
     nondet t = THREADS.oneOf()
     any {
@@ -282,17 +304,18 @@ module event_stream_unsubscriber {
       unsubscribe(t, s),
       if (takeLock) any { lockToWatchBug(t), watchAndUnlockBug(t) } else post(t),
       stop(s),
-      deliverNoticeWith(recheckRegister, recheckUnregister),
+      if (ownedOnly) deliverNoticeOwnedOnlyBug else deliverNoticeWith(recheckRegister, recheckUnregister),
       deliverTerminated,
     }
   }
 
-  action step = stepWith(true, true, false)
+  action step = stepWith(true, true, false, false)
 
   // The broken versions, for `quint run --step=...` by hand (design §5).
-  action stepBugNoRegisterRecheck = stepWith(false, true, false)
-  action stepBugNoUnregisterRecheck = stepWith(true, false, false)
-  action stepBugLockToWatch = stepWith(true, true, true)
+  action stepBugNoRegisterRecheck = stepWith(false, true, false, false)
+  action stepBugNoUnregisterRecheck = stepWith(true, false, false, false)
+  action stepBugLockToWatch = stepWith(true, true, true, false)
+  action stepBugOwnedOnly = stepWith(true, true, false, true)
 
   // The MBT replays one live registration so that file order cannot
   // determine which trace it rejects. The singleton picks carry the IDs
@@ -305,6 +328,19 @@ module event_stream_unsubscriber {
       all { not(subscribed.contains(s)), subscribe(t, s) },
       lockToWatchBug(t),
       watchAndUnlockBug(t),
+    }
+  }
+
+  // The MBT replays the Register of the subscriber of another system under
+  // the broken shape before #649, in four steps with one enabled action each.
+  action stepBugOwnedOnlyForeignRegister: bool = {
+    nondet s = Set(FOREIGN).oneOf()
+    nondet t = Set(1).oneOf()
+    any {
+      startUnsubscriber,
+      all { not(subscribed.contains(s)), subscribe(t, s) },
+      post(t),
+      deliverNoticeOwnedOnlyBug,
     }
   }
 
@@ -340,6 +376,8 @@ module event_stream_unsubscriber {
   val sawPost = lastAction == "post"
   val sawTwoThreadsInFlight = THREADS.forall(t => outbox.get(t).length() > 0)
   val sawDeliverNotice = lastAction == "deliverNotice"
+  val sawDeliverNoticeOwnedOnlyBug = lastAction == "deliverNoticeOwnedOnlyBug"
+  val sawForeignWatched = watched.contains(FOREIGN)
   val sawDeliverTerminated = lastAction == "deliverTerminated"
   val sawStop = lastAction == "stop"
   val sawUnsubscribe = lastAction == "unsubscribe"
@@ -388,6 +426,19 @@ module event_stream_unsubscriber {
       .then(deliverTerminated)
       .expect(subscribed == Set() and invariant)
 
+  // A subscriber of another system is watched like any other, and its stop
+  // unsubscribes it (EventStreamSpec.scala:349-378 for another system).
+  run foreignSubscriberIsWatchedAndRemovedTest =
+    init
+      .then(startUnsubscriber)
+      .then(subscribe(1, FOREIGN))
+      .then(post(1))
+      .then(deliverNotice)
+      .expect(watched == Set(FOREIGN) and invariant)
+      .then(stop(FOREIGN))
+      .then(deliverTerminated)
+      .expect(subscribed == Set() and quiescent and invariant)
+
   // Two threads: an unsubscribe's table change, then a subscribe's, then the
   // subscribe's post, then the unsubscribe's. The recheck keeps the watch.
   run crossedNoticesKeepTheWatchTest =
@@ -433,6 +484,18 @@ module event_stream_unsubscriber {
       .then(deliverNoticeWith(false, true))
       .then(deliverNoticeWith(false, true))
       .expect(not(noWatchWithoutSubscription))
+
+  // (a) Before #649, the Register of a subscriber of another system is not
+  // watched, and its stop leaves it subscribed (#449).
+  run bugOwnedOnlyKeepsAStoppedForeignSubscriberTest =
+    init
+      .then(startUnsubscriber)
+      .then(subscribe(1, FOREIGN))
+      .then(post(1))
+      .then(deliverNoticeOwnedOnlyBug)
+      .expect(not(liveSubscribersAreWatched))
+      .then(stop(FOREIGN))
+      .expect(not(noStoppedSubscriber))
 
   // (a) Shape C: a caller thread holds the executor's lock to watch at once
   // while the driving thread delivers; the driver's lend is refused.

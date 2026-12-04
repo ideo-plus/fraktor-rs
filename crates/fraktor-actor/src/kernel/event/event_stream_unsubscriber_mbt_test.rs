@@ -18,10 +18,13 @@
 //! against a real [`EventStream`] and its unsubscriber via `quint-connect`.
 //!
 //! Each trace gets a system on a [`HoldingBoundary`], three function references
-//! as the subscribers 0 (the listener), 1, and 2, and a stream made on that
-//! system whose unsubscriber has not started. The boundary holds back the
-//! registration notices of the stream (`pending`) and lets the system see one
-//! only when the trace delivers it. Every other envelope goes through at once.
+//! as the subscribers 0 (the listener), 1, and 2, an actor of a second system
+//! as subscriber 3, and a stream made on the first system whose unsubscriber
+//! has not started. The boundary holds back the registration notices of the
+//! stream (`pending`) and lets the system see one only when the trace delivers
+//! it. Every other envelope goes through at once. A watch of subscriber 3
+//! crosses to the second system and its notice comes back, so after each step
+//! both systems run until neither has anything left to do.
 //!
 //! The unsubscriber is a function reference, and a function reference runs its
 //! handler when a message is posted to it. So the `Terminated` it receives is
@@ -42,24 +45,27 @@
 //!   `bus.subscribe` or `bus.unsubscribe_all`. The notice waits with caller `t`.
 //! - `post(t)`: the notice of caller `t`, `register_with_unsubscriber` for a
 //!   subscribe and `notify_unsubscriber(.., false)` for an unsubscribe.
-//! - `deliverNoticeWith`: the first held notice is let through, and the system
-//!   runs until idle.
+//! - `deliverNoticeWith`, `deliverNoticeOwnedOnlyBug`: the first held notice is
+//!   let through, and the systems run until idle.
 //! - `deliverTerminated`: nothing; the unsubscriber has already handled it.
-//! - `stop(s)`: `ActorSystem::stop` of subscriber `s`, then a run until idle.
+//! - `stop(s)`: `ActorSystem::stop` of subscriber `s` on the system that owns
+//!   it, then a run until idle.
 //!
 //! The compared state, at every step: `started` (the stream has an
-//! unsubscriber), `alive`, `watched` (the executor's watch table for the
-//! unsubscriber), and `pending` (the notices the boundary holds, in order).
+//! unsubscriber), `alive` (asked of the system that owns each subscriber),
+//! `watched` (the executor's watch table for the unsubscriber), and `pending`
+//! (the notices the boundary holds, in order).
 //! `subscribed` (the subscription table) is compared where the model is
 //! quiescent (nothing posted or queued and no notice waiting with a caller),
 //! for the reason above. `terminatedQ`, `outbox`, `lockedBy`, `panicked`, and
 //! `lastAction` are not compared: the replay has one thread, so its lends are
 //! never refused.
 //!
-//! The negative controls replay the spec's three broken steps against the same
+//! The negative controls replay the spec's four broken steps against the same
 //! driver: delivery without the recheck on `Register`, without the recheck on
-//! `Unregister`, and a caller that watches at once under the executor's lock
-//! (`watchAndUnlockBug` runs the stream's post).
+//! `Unregister`, a caller that watches at once under the executor's lock
+//! (`watchAndUnlockBug` runs the stream's post), and a delivery that watches
+//! only the subscribers of its own system, the shape before #649.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet},
@@ -77,6 +83,7 @@ use spin::Mutex;
 
 use super::super::{EventStream, UnsubscriberNotice};
 use crate::kernel::{
+  actor::Props,
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   dispatch::WakeSignal,
@@ -232,22 +239,58 @@ impl ShardBoundary for HoldingBoundary {
   }
 }
 
+/// The id of the subscriber that the second system owns.
+const FOREIGN: usize = 3;
+
 struct World {
   system: ActorSystem,
+  /// The second system, which owns subscriber 3.
+  other: ActorSystem,
   boundary: Arc<HoldingBoundary>,
   stream: EventStream,
-  /// Subscribers 0, 1, and 2, indexed by id.
-  subscribers: [ActorRef; 3],
+  /// Subscribers 0, 1, 2, and 3, indexed by id.
+  subscribers: [ActorRef; 4],
 }
 
 impl World {
   fn new() -> Self {
     let boundary = Arc::new(HoldingBoundary { inner: ChannelBoundary::new(), held: Mutex::new(Vec::new()) });
     let mut system = ActorSystem::new("EventStreamUnsubscriberMbt", boundary.clone());
-    let subscribers = [0, 1, 2].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: &ActorRef, _: Message| {}));
-    system.run_until_idle();
+    let mut other = ActorSystem::new("EventStreamUnsubscriberMbtOther", Arc::new(ChannelBoundary::new()));
+    let [s0, s1, s2] =
+      [0, 1, 2].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: &ActorRef, _: Message| {}));
+    let foreign = other.actor_of(Props::empty());
     let stream = EventStream::new(system.downgrade(), false);
-    Self { system, boundary, stream, subscribers }
+    let mut world = Self { system, other, boundary, stream, subscribers: [s0, s1, s2, foreign] };
+    world.settle();
+    world
+  }
+
+  /// Runs both systems until neither has anything left to do: a watch of
+  /// subscriber 3 goes to the second system, and its notice comes back.
+  fn settle(&mut self) {
+    for _ in 0..3 {
+      self.system.run_until_idle();
+      self.other.run_until_idle();
+    }
+    self.system.run_until_idle();
+  }
+
+  /// The system that owns subscriber `index`.
+  fn owner_mut(&mut self, index: usize) -> &mut ActorSystem {
+    if index == FOREIGN {
+      &mut self.other
+    } else {
+      &mut self.system
+    }
+  }
+
+  fn owner(&self, index: usize) -> &ActorSystem {
+    if index == FOREIGN {
+      &self.other
+    } else {
+      &self.system
+    }
   }
 
   fn subscriber(&self, s: i64) -> Result<ActorRef> {
@@ -274,7 +317,7 @@ impl World {
     if !self.boundary.release_first(select) {
       return Err(std::io::Error::other("the boundary holds nothing to deliver").into());
     }
-    self.system.run_until_idle();
+    self.settle();
     Ok(())
   }
 }
@@ -283,6 +326,8 @@ impl Drop for World {
   fn drop(&mut self) {
     drop(self.system.terminate());
     self.system.run_until_idle();
+    drop(self.other.terminate());
+    self.other.run_until_idle();
   }
 }
 
@@ -309,7 +354,7 @@ impl EventStreamUnsubscriberDriver {
     let world = self.world()?;
     world.stream.start_unsubscriber();
     while world.boundary.release_first(|message| message.is::<UnsubscriberNotice>()) {
-      world.system.run_until_idle();
+      world.settle();
     }
     Ok(())
   }
@@ -356,8 +401,9 @@ impl State<EventStreamUnsubscriberDriver> for EventStreamUnsubscriberState {
     let mut alive = BTreeSet::new();
     let mut subscribed = BTreeSet::new();
     let mut watched = BTreeSet::new();
-    for (id, subscriber) in (0_i64..).zip(world.subscribers.iter()) {
-      if !world.system.is_actor_terminated(subscriber) {
+    for (index, subscriber) in world.subscribers.iter().enumerate() {
+      let id = index as i64;
+      if !world.owner(index).is_actor_terminated(subscriber) {
         alive.insert(id);
       }
       if world.stream.bus.has_subscriptions(subscriber) {
@@ -406,14 +452,17 @@ impl Driver for EventStreamUnsubscriberDriver {
       | "unsubscribe" => self.change_table(step, Kind::Unregister),
       | "post" | "watchAndUnlockBug" => self.post(pick_i64(step, "t")?),
       | "lockToWatchBug" => Ok(()),
-      | "deliverNoticeWith" => self.world()?.deliver_first(|message| message.is::<UnsubscriberNotice>()),
+      | "deliverNoticeWith" | "deliverNoticeOwnedOnlyBug" => {
+        self.world()?.deliver_first(|message| message.is::<UnsubscriberNotice>())
+      },
       | "deliverTerminated" => Ok(()),
       | "stop" => {
         let s = pick_i64(step, "s")?;
         let world = self.world()?;
         let subscriber = world.subscriber(s)?;
-        world.system.stop(&subscriber);
-        world.system.run_until_idle();
+        let index = usize::try_from(s).map_err(|_| std::io::Error::other(format!("unexpected subscriber `{s}`")))?;
+        world.owner_mut(index).stop(&subscriber);
+        world.settle();
         Ok(())
       },
       | other => Err(std::io::Error::other(format!("unexpected unsubscriber action `{other}`")).into()),
@@ -483,5 +532,17 @@ fn rust_rejects_traces_that_watch_at_once_under_the_lock() {
       && rust.watched.is_empty()
       && model.pending.is_empty()
       && rust.pending == [Notice { kind: Kind::Register, s: 1 }]
+  });
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_traces_that_watch_only_the_subscribers_of_its_own_system() {
+  // The real executor watches a subscriber of another system as well.
+  assert_rust_rejects("stepBugOwnedOnlyForeignRegister", (1, 4), Some("deliverNoticeOwnedOnlyBug"), |model, rust| {
+    model.watched.is_empty()
+      && rust.watched == BTreeSet::from([FOREIGN as i64])
+      && model.pending.is_empty()
+      && rust.pending.is_empty()
   });
 }
