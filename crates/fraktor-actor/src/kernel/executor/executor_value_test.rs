@@ -216,12 +216,12 @@ pub(super) fn observed_drain(executor: &Executor) {
   }
 }
 
-/// `ActorSystem::run_until_idle`, reading the queues after every task.
+/// `ActorSystem::run_until_idle`, reading the queues after every task: the
+/// scheduler's due work first, then the executor's loop. The loop refuses to
+/// leave an unsubscriber debug event for the system to publish.
 pub(super) fn observed_run_until_idle(system: &mut ActorSystem) {
-  observe_arrivals(system.executor_for_test().executor());
+  system.fire_due_scheduler_tasks_for_test();
   Executor::lend(system.executor_for_test(), observed_drain);
-  system.run_until_idle();
-  observe_arrivals(system.executor_for_test().executor());
 }
 
 /// `ActorSystem::run_one`, reading the queues before and after it.
