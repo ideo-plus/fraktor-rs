@@ -30,6 +30,7 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
+mod event_stream_subscriptions_mbt_test;
 mod event_stream_unsubscriber_mbt_test;
 
 fn installed_unsubscriber(stream: &EventStream) -> ActorRef {
