@@ -8,7 +8,7 @@ pub mod address;
 pub mod broadcast;
 
 mod execution_host;
-#[cfg(any(test, not(target_has_atomic = "64")))]
+#[cfg(not(target_has_atomic = "64"))]
 mod id_allocator;
 
 #[cfg(not(target_has_atomic = "64"))]

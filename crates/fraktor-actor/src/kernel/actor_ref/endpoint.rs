@@ -123,31 +123,17 @@ impl Endpoint {
   }
 }
 
-// Written by hand, so that a test can count the clones.
+// Written by hand, one line for each kind of endpoint, so that
+// scripts/condition_one_coverage.py counts the clones of each kind.
 impl Clone for Endpoint {
   fn clone(&self) -> Self {
-    // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
-    #[cfg(test)]
-    if self.boundary_ref().is_some() {
-      crate::kernel::sync::counts::count_boundary_endpoint();
-    }
     match self {
-      | Self::Mailbox(mailbox) => {
-        // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
-        #[cfg(test)]
-        crate::kernel::sync::counts::count_mailbox_endpoint();
-        Self::Mailbox(Arc::clone(mailbox))
-      },
+      | Self::Mailbox(mailbox) => Self::Mailbox(Arc::clone(mailbox)),
       | Self::Boundary(boundary) => Self::Boundary(Arc::clone(boundary)),
       | Self::GatedBoundary(gated) => Self::GatedBoundary(Arc::clone(gated)),
       | Self::RoutedBoundary(routed) => Self::RoutedBoundary(Arc::clone(routed)),
       | Self::DeadLetters(dead_letters) => Self::DeadLetters(Arc::clone(dead_letters)),
-      | Self::Routed(routed) => {
-        // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
-        #[cfg(test)]
-        crate::kernel::sync::counts::count_routed_endpoint();
-        Self::Routed(Arc::clone(routed))
-      },
+      | Self::Routed(routed) => Self::Routed(Arc::clone(routed)),
       | Self::ScatterGather(routees) => Self::ScatterGather(Arc::clone(routees)),
     }
   }
