@@ -2,24 +2,43 @@
 
 #![cfg(test)]
 
+extern crate alloc;
+
 use std::rc::Rc;
 
+#[allow(dead_code)] // The native controls additionally call the wrapping assertion.
+#[path = "../checks.rs"]
+mod checks;
+#[path = "../critical.rs"]
+mod critical;
 #[path = "../../../crates/fraktor-actor/src/kernel/id_allocator.rs"]
 mod id_allocator;
 #[path = "../irq.rs"]
 mod irq;
 
-use id_allocator::{tests::with_read_probe, IdAllocator};
+use critical::{assert_critical_section, Use};
+use id_allocator::IdAllocator;
+
+#[test]
+fn actor_ids_use_the_checked_allocator() {
+  assert_critical_section(Use::ActorId, IdAllocator::new, IdAllocator::next, IdAllocator::current_value);
+}
+
+#[test]
+fn spawn_names_use_the_checked_allocator() {
+  assert_critical_section(Use::SpawnName, IdAllocator::new, IdAllocator::next, IdAllocator::current_value);
+}
+
+#[test]
+fn list_ids_use_the_checked_allocator_with_the_existing_panic_text() {
+  assert_critical_section(Use::ListId, IdAllocator::new, IdAllocator::next_list, IdAllocator::current_value);
+}
 
 fn irq_order(outer_mask: bool, take: fn(&IdAllocator) -> u64) {
   irq::within_deadline(move || {
     let allocator = Rc::new(IdAllocator::new(irq::START));
     let interrupt_allocator = Rc::clone(&allocator);
-    irq::assert_irq_order(
-      outer_mask,
-      |probe| with_read_probe(&allocator, probe, || take(&allocator)),
-      move || take(&interrupt_allocator),
-    );
+    irq::assert_irq_order(outer_mask, || take(&allocator), move || take(&interrupt_allocator));
   });
 }
 

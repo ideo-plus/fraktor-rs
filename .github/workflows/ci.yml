@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, execution-host-link-check, fsm-timer-scan-coverage, windows, cargo-mutants]
+        options: [all, check, quint, no-std-reentry, id-allocator, execution-host-link-check, fsm-timer-scan-coverage, windows, cargo-mutants]
         default: all
 
 jobs:
@@ -332,6 +332,42 @@ jobs:
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
           cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+
+  # The identifier counter of targets without 64-bit atomics (#525, #986).
+  # The kernel builds it only on such targets, so the model crate compiles
+  # its source with a critical-section provider of its own. The provider
+  # raises an interrupt inside the counter's section, which must run after
+  # the section with the next value. It runs on the host and, under
+  # qemu-user, on armv5te, which has no 64-bit atomics.
+  id-allocator:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'id-allocator' }}
+    runs-on: ubuntu-latest
+    # A first measured run sets a tighter bound (#221).
+    timeout-minutes: 15
+    env:
+      CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_LINKER: arm-linux-gnueabi-gcc
+      CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_GNUEABI_RUNNER: qemu-arm -L /usr/arm-linux-gnueabi
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: scripts/issue-263/irq-model
+      - name: armv5te linker and qemu-user
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-user
+          rustup target add armv5te-unknown-linux-gnueabi
+      - name: armv5te has no 64-bit atomics
+        run: |
+          rustc --print cfg --target armv5te-unknown-linux-gnueabi | grep target_has_atomic
+          if rustc --print cfg --target armv5te-unknown-linux-gnueabi | grep -qx 'target_has_atomic="64"'; then
+            echo '::error::armv5te-unknown-linux-gnueabi has 64-bit atomics, so it does not build the counter' >&2
+            exit 1
+          fi
+      - name: cargo test (host)
+        run: cargo test --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml
+      - name: cargo test (armv5te under qemu-user)
+        run: cargo test --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml --target armv5te-unknown-linux-gnueabi
 
   # The execution host symbol of #931 (design §2.8, #946) across the crates
   # of the split: each scenario links and runs with the expected host, or
