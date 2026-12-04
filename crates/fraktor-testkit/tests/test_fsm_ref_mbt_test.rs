@@ -189,7 +189,6 @@ struct World {
   clock: ControlledClock,
   cell: Cell,
   fsm: TestFsmRef<u8, u32>,
-  sequence: u64,
 }
 
 impl World {
@@ -213,7 +212,7 @@ impl World {
     let for_machine = Arc::clone(&cell);
     let fsm = TestFsmRef::new(&mut system, move || machine(start, Arc::clone(&for_machine)));
     system.run_until_idle();
-    Self { system, clock, cell, fsm, sequence: 1000 }
+    Self { system, clock, cell, fsm }
   }
 
   fn event(&self, step: &Step) {
@@ -260,9 +259,11 @@ impl World {
         return Ok(panicked);
       },
       | "publicQueue" | "publicDirect" => {
-        self.sequence += 1;
+        // Number 0 leaves the handle's processed number where it is: a higher
+        // number would pass the sentinels `TestFsmRef` numbers from the same
+        // count, and its later calls would stop waiting for them.
         let control = FsmControl::SetState {
-          sequence: self.sequence,
+          sequence: 0,
           state,
           data: data.map(|data| Arc::new(spin::Mutex::new(Some(data)))),
           timeout: Self::timeout(step)?,

@@ -24,13 +24,19 @@ Excluded traces (each counted by reason; the first reason that applies):
 - single_issued_twice, repeat_issued_twice: a named registration (`eid`) is
   issued more than once (as in fsm_timing, #769).
 - not_fifo: a received mark is not the oldest mark issued and not received.
+- prior_instance_mark: `acceptState` takes a mark from before a restart (the
+  spec's generation-only check, `restart` sets `generation` back to 0). The
+  replay fires a timer at the step that receives its mark, and the restart has
+  cancelled that timer.
 - missing_state_cleanup: a `set_state` (any route) names a state without a
   state function while a named timer or the state timer is live. The machine
   then runs Pekko's `terminate`, which cancels them; the spec leaves that
   cleanup to the Rust tests (its `applySetState` and
   docs/design/issue-375-sync-state-timeout.md) and keeps them.
 - unplannable: with the deadlines above, a live real timer would pass its
-  deadline at a step that does not accept its mark.
+  deadline at a step that does not accept its mark (a timer whose mark is
+  issued and not yet received is live too), or a timer armed with the default
+  would have to fire before the clock reading of the step before.
 
 The fixture holds the traces in `traces`, one per line. Per step: the step
 the model took (`step`, its `lastAction`), every pick (with "", 0, or false
@@ -128,6 +134,8 @@ def classify(states: list[dict]) -> str | None:
             if not queue or queue[0] != mark:
                 return "not_fifo"
             queue.popleft()
+            if last == "acceptState" and mark[2] < big(prev["instanceStartSid"]):
+                return "prior_instance_mark"
     return None
 
 
@@ -162,6 +170,8 @@ def plan(states: list[dict]) -> dict | None:
             (mark,) = all_marks(prev) - all_marks(now)
             armed_step, by_default = armed_at[mark[2]]
             if by_default:
+                if times[armed_step] + DEFAULT_MS <= times[-1]:
+                    return None
                 times.append(times[armed_step] + DEFAULT_MS)
             else:
                 times.append(times[-1] + jump)
@@ -202,6 +212,10 @@ def plan(states: list[dict]) -> dict | None:
     for k, (prev, now) in enumerate(zip(states, states[1:]), start=1):
         live = [("named", big(row["eid"])) for _, row in prev["timers"]["#map"]]
         live += [("state", big(sid)) for sid in prev["eligible"]["#set"]]
+        # A state timer whose mark the model has issued but not received is
+        # still armed in the system, which fires it at the receiving step.
+        live += [("state", big(mark["sid"])) for mark in prev["stateMarks"]["#set"]
+                 if big(mark["sid"]) >= big(prev["firstLiveSid"]) and ("state", big(mark["sid"])) not in live]
         for timer in live:
             if times[k - 1] < next_deadline(timer, k) <= times[k] and fire_at.get(timer) != k:
                 return None
