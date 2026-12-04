@@ -19,7 +19,7 @@
 //! queued, or a dead letter. A queue shared by a team stays when one member
 //! closes.
 
-use alloc::{boxed::Box, format, string::ToString};
+use alloc::{boxed::Box, format};
 use std::vec::Vec;
 
 use super::Mailbox;
@@ -480,6 +480,7 @@ mod routed_startup_mbt_test {
   use serde::Deserialize;
 
   use super::*;
+  use crate::kernel::tests::{assert_all_rejected, rejected_as_named};
 
   #[derive(Clone, Copy, PartialEq, Eq)]
   enum Mode {
@@ -609,9 +610,9 @@ mod routed_startup_mbt_test {
     }
   }
 
-  fn replay(mode: Mode) -> Result<()> {
+  fn replay<D: Driver>(driver: D) -> Result<()> {
     run_test(
-      StartupDriver::new(mode),
+      driver,
       Config {
         test_name: "startupHandoffTest".into(),
         gen_config: RunConfig {
@@ -641,16 +642,30 @@ mod routed_startup_mbt_test {
   #[test]
   #[ignore = "requires quint CLI on PATH; run via quint job"]
   fn routed_startup_matches_quint() -> Result<()> {
-    replay(Mode::Current)
+    replay(StartupDriver::new(Mode::Current))
   }
 
   #[test]
   #[ignore = "requires quint CLI on PATH; run via quint job"]
   fn routed_startup_detects_both_pre_fix_paths() {
-    for mode in [Mode::IgnoreCreate, Mode::StaleBufferChoice] {
-      let error = replay(mode).expect_err("the pre-fix path must diverge from the trace");
-      assert_eq!(error.to_string(), "State invariant failed");
-    }
+    // Each pre-fix path must diverge from the trace on what it delivers, at
+    // the step it changes (#979).
+    assert_all_rejected([
+      rejected_as_named(
+        "ignore-create",
+        StartupDriver::new(Mode::IgnoreCreate),
+        Some("sendBeforeCreate"),
+        |model, rust| model.router.delivered != rust.router.delivered,
+        replay,
+      ),
+      rejected_as_named(
+        "stale-buffer-choice",
+        StartupDriver::new(Mode::StaleBufferChoice),
+        Some("finishSend"),
+        |model, rust| model.router.delivered != rust.router.delivered,
+        replay,
+      ),
+    ]);
   }
 }
 
@@ -711,6 +726,11 @@ impl<C: MailboxCell> Mailbox<C> {
   /// Returns whether a system message is waiting.
   pub(crate) fn has_system_messages(&self) -> bool {
     self.has_queued_system_messages()
+  }
+
+  /// Returns the system messages that wait, in the order they arrived.
+  pub(crate) fn queued_system_messages(&self) -> Vec<SystemMessage> {
+    self.gate.with(|gate| gate.system.iter().cloned().collect())
   }
 
   /// Returns whether the "has system messages" flag is up.

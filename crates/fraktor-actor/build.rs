@@ -25,6 +25,18 @@
 //!
 //! The section names come from the slice's name, which this script reads
 //! from the source file that declares it, so the two cannot drift apart.
+//!
+//! The script is also what the `links` key in Cargo.toml needs: that key
+//! makes Cargo refuse two crates that would both define the execution host
+//! symbol (design §2.8, #999).
+//!
+//! It also turns on the cfg `fraktor_blocking_api` when the `std` feature is
+//! on. The kernel builds its blocking waits (`TerminationFuture::await_result`,
+//! `ActorSystem::close`, `ActorSystem::attach_wait_driver`) and their error
+//! type under that cfg, so a build without `std` does not offer them, as
+//! before (#730, #947). It is not a feature a user can turn on: a feature would
+//! let a `no_std` build select the waits. CI checks that the waits build
+//! without the standard library by setting the cfg through `RUSTFLAGS`.
 
 use std::env;
 use std::fs;
@@ -39,7 +51,14 @@ const SLICE_PREFIX: &str = "pub static ";
 /// The type of the slice, after the name.
 const SLICE_SUFFIX: &str = ": [LibraryExtension];";
 
+/// The cfg the kernel builds its blocking waits under.
+const BLOCKING_API_CFG: &str = "fraktor_blocking_api";
+
 fn main() {
+  println!("cargo::rustc-check-cfg=cfg({BLOCKING_API_CFG})");
+  if env::var_os("CARGO_FEATURE_STD").is_some() {
+    println!("cargo::rustc-cfg={BLOCKING_API_CFG}");
+  }
   println!("cargo:rerun-if-changed={SLICE_SOURCE}");
   let source = fs::read_to_string(SLICE_SOURCE).expect("the slice's source file is readable");
   let slice = source

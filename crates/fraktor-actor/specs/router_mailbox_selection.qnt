@@ -53,9 +53,7 @@ module router_mailbox_selection {
   pure def observeMailbox(queue: str, mailbox: str, dispatcherCapacity: int, dispatcherStash: int): MailboxObservation = {
     val capacity = if (mailbox == "") dispatcherCapacity else 2
     val stash = if (Set("bounded", "bounded-control").contains(mailbox)) 19 else dispatcherStash
-    val delivered = if (capacity == 2) selection::delivery(queue)
-      else if (queue == "bounded-control") selection::priority
-      else selection::fifo
+    val delivered = selection::delivery(queue, capacity)
     { mailboxCapacity: capacity, stashCapacity: stash, delivered: delivered }
   }
 
@@ -64,18 +62,18 @@ module router_mailbox_selection {
     val headQueue = selection::chooseQueue({
       ...selection::request(r.name),
       mailbox: mailboxKind(headMailbox),
-      namedDispatcher: true,
+      dispatcher: "named",
       dispatcherKind: if (r.headNeedsControl) "bounded-control" else "bounded",
       dispatcherNeed: if (r.headNeedsControl) "bounded-control" else "",
-    }, if (mode == SkipHeadCheck) selection::SkipExplicitDispatcherCheck else selection::Fixed)
+    }, if (mode == SkipHeadCheck) selection::SkipExplicitDispatcherCheck else selection::Fixed).kind
     val routeeQueue = selection::chooseQueue({
       ...selection::request(r.name),
       mailbox: mailboxKind(r.mailbox),
-      namedDispatcher: true,
+      dispatcher: "named",
       dispatcherKind: "bounded-control",
       dispatcherNeed: if (r.routeeDispatcherNeedsControl) "bounded-control" else "",
       actorNeed: if (r.routeeActorNeedsControl and mode != SkipRouteeActorCheck) "control" else "",
-    }, if (mode == SkipRouteeDispatcherCheck) selection::SkipExplicitDispatcherCheck else selection::Fixed)
+    }, if (mode == SkipRouteeDispatcherCheck) selection::SkipExplicitDispatcherCheck else selection::Fixed).kind
     val headObservation = observeMailbox(headQueue, headMailbox, 3, 5)
     if (headQueue == "missing") []
     else if (not(r.pool)) [headObservation]

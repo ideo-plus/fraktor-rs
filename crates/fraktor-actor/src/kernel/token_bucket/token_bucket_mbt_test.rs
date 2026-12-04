@@ -28,7 +28,7 @@ use serde::Deserialize;
 
 use super::super::TokenBucket;
 use crate::kernel::{
-  tests::{assert_rejects_mutants, pick_i64, run_mbt},
+  tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant},
   Clock,
 };
 
@@ -142,6 +142,8 @@ fn token_bucket_matches_quint_spec() {
   );
 }
 
+type Mutant = TraceMutant<'static, TokenBucketState>;
+
 // Negative controls (#739): the offers of the model take one of the bugs the
 // spec names, and the real bucket rejects their traces.
 #[test]
@@ -154,11 +156,28 @@ fn token_bucket_rejects_each_mutant() {
     ("0x12345", 50, 20),
     &[
       // The tokens that arrive are not capped at the capacity.
-      ("no-cap", "offerWith(\"none\", cost)", "offerWith(\"nocap\", cost)"),
+      Mutant {
+        name: "no-cap",
+        from: "offerWith(\"none\", cost)",
+        to: "offerWith(\"nocap\", cost)",
+        // The uncapped tokens are what the offer takes from, and they decide
+        // its delay.
+        differs: |model, rust| (model.available, model.last_delay) != (rust.available, rust.last_delay),
+      },
       // The delay ignores the time already spent towards the next token.
-      ("naive-delay", "offerWith(\"none\", cost)", "offerWith(\"naive\", cost)"),
+      Mutant {
+        name: "naive-delay",
+        from: "offerWith(\"none\", cost)",
+        to: "offerWith(\"naive\", cost)",
+        differs: |model, rust| model.last_delay != rust.last_delay,
+      },
       // The delay waits one period too long.
-      ("extra-period", "offerWith(\"none\", cost)", "offerWith(\"extra\", cost)"),
+      Mutant {
+        name: "extra-period",
+        from: "offerWith(\"none\", cost)",
+        to: "offerWith(\"extra\", cost)",
+        differs: |model, rust| model.last_delay != rust.last_delay,
+      },
     ],
     TokenBucketDriver::default,
   );

@@ -10,7 +10,7 @@ use crate::kernel::{
   message::Message,
   supervision::SupervisorStrategy,
   sync::Arc,
-  tests::{assert_rejects_mutants, pick_bool, run_mbt, ChannelBoundary, UnwindCatcher},
+  tests::{assert_rejects_mutants, pick_bool, run_mbt, ChannelBoundary, TraceMutant, UnwindCatcher},
 };
 
 const CHILD_NAME: &str = "worker";
@@ -212,6 +212,8 @@ fn replays_constructor_children() {
   run_mbt("constructor_children", "specs/constructor_children.qnt", None, "0x487", 64, 8, Replay::new());
 }
 
+type Mutant = TraceMutant<'static, ModelState>;
+
 // Negative controls (#857): the completion of the model takes one of the
 // defects the spec names, and the real system rejects its traces.
 #[test]
@@ -224,23 +226,26 @@ fn constructor_children_rejects_each_mutant() {
     ("0x487", 64, 8),
     &[
       // The parent's constructor cannot create its first child.
-      (
-        "reject-first-child",
-        "action complete = completeUsing(Fixed)",
-        "action complete = completeUsing(RejectFirstChild)",
-      ),
+      Mutant {
+        name: "reject-first-child",
+        from: "action complete = completeUsing(Fixed)",
+        to: "action complete = completeUsing(RejectFirstChild)",
+        differs: |model, rust| model.obs.parent_alive != rust.obs.parent_alive,
+      },
       // A failed start that is stopped leaves its child behind.
-      (
-        "skip-stop-cleanup",
-        "action complete = completeUsing(Fixed)",
-        "action complete = completeUsing(SkipStopCleanup)",
-      ),
+      Mutant {
+        name: "skip-stop-cleanup",
+        from: "action complete = completeUsing(Fixed)",
+        to: "action complete = completeUsing(SkipStopCleanup)",
+        differs: |model, rust| model.obs.child_present != rust.obs.child_present,
+      },
       // A retried start runs before the failed attempt's child has gone.
-      (
-        "retry-before-cleanup",
-        "action complete = completeUsing(Fixed)",
-        "action complete = completeUsing(RetryBeforeCleanup)",
-      ),
+      Mutant {
+        name: "retry-before-cleanup",
+        from: "action complete = completeUsing(Fixed)",
+        to: "action complete = completeUsing(RetryBeforeCleanup)",
+        differs: |model, rust| model.obs.lifecycle != rust.obs.lifecycle,
+      },
     ],
     Replay::new,
   );

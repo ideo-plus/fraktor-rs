@@ -17,6 +17,11 @@ use serde_json::Value;
 /// The target kinds of a library, and of a binary.
 const ROOT_KINDS: [&str; 7] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin"];
 
+/// The nearest directory above `file` that holds a `Cargo.toml`.
+pub(crate) fn crate_dir(file: &Path) -> Option<PathBuf> {
+  file.ancestors().skip(1).find(|dir| dir.join("Cargo.toml").is_file()).map(Path::to_path_buf)
+}
+
 /// The source files of the lib and bin targets of one workspace.
 pub(crate) struct CargoTargets {
   /// The canonical source files of the targets.

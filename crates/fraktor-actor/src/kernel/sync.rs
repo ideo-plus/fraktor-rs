@@ -28,14 +28,11 @@
 //! [`SpinLockFactory`] is the kernel's default for a system that one thread
 //! drives.
 
-// syn-check: allow(tests-location, module-wiring) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
-#[cfg(test)]
-pub(crate) mod counts;
 mod lock_cell;
 mod spin_lock_factory;
 
-pub use fraktor_actor_port::LockFactory;
-pub use fraktor_actor_port::RawLock;
+pub use fraktor_actor_port::sync::LockFactory;
+pub use fraktor_actor_port::sync::RawLock;
 
 pub(crate) use lock_cell::LockCell;
 pub use spin_lock_factory::SpinLockFactory;

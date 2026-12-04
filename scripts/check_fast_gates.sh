@@ -69,6 +69,8 @@ if selected python; then
   uv run --with pyyaml python3 tools/license-headers/license_headers_test.py
   uv run --with pyyaml python3 tools/pekko-source/prepare_pekko_source_test.py
   uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py
+  uv run python3 tools/merge-gate/review_threads_gate_test.py
+  uv run python3 tools/merge-gate/merge_queue_gate_test.py
   uv run python3 scripts/check_src_hygiene_test.py
   uv run python3 scripts/local_rust_pause_guard_test.py
   uv run python3 scripts/pub_api_diff_test.py

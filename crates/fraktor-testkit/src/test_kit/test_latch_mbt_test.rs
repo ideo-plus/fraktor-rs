@@ -39,7 +39,7 @@ use serde::Deserialize;
 use super::super::TestLatch;
 use crate::{
   test_kit_extension::TestKitSettings,
-  tests::{pick, run_mbt, Mutant},
+  tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
 };
 
 const SPEC: &str = "specs/test_latch.qnt";
@@ -129,7 +129,11 @@ fn test_latch_matches_quint_spec() {
 fn rust_rejects_traces_whose_reset_opens_the_latch() {
   let mutant =
     Mutant::new("reset_opens", SPEC, "action reset = latchOp(ResetOp, count)", "action reset = latchOp(ResetOp, 0)");
-  let error = run_mbt("test_latch_reset_opens", mutant.spec(), SEED, SAMPLES, STEPS, TestLatchDriver::default())
-    .expect_err("the real reset restores the count");
-  assert_eq!(error.to_string(), "State invariant failed");
+  // The real reset restores the count (#979).
+  assert_rejected_as_named(
+    "test_latch_reset_opens",
+    TestLatchDriver::default(),
+    |model, rust| model.remaining != rust.remaining,
+    |observed| run_mbt("test_latch_reset_opens", mutant.spec(), SEED, SAMPLES, STEPS, observed),
+  );
 }

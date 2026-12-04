@@ -29,8 +29,13 @@ mod scheduler_task;
 mod scheduler_trait;
 mod task_executor;
 mod task_holder;
-mod tick_outcome;
 mod wheel_state;
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use fraktor_actor_port::scheduler::TickOutcome;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use fraktor_actor_port::scheduler::TickOutcome;
 
 pub use already_cancelled::AlreadyCancelled;
 pub use atomic_cancellable::AtomicCancellable;
@@ -45,8 +50,3 @@ pub use scheduler_task::SchedulerTask;
 pub use scheduler_trait::Scheduler;
 pub use task_executor::TaskExecutor;
 pub(crate) use task_holder::TaskHolder;
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub use tick_outcome::TickOutcome;
-#[cfg(not(feature = "test-support"))]
-pub(crate) use tick_outcome::TickOutcome;

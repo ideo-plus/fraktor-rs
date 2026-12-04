@@ -26,8 +26,8 @@ use std::thread::JoinHandle;
 
 use crate::metrics_kit::{
   console_reporter::{ReportErrorSource, ReportFailure},
-  AveragingGauge, ConsoleReporter, FileDescriptorMetricSet, HdrHistogram, Metric, MetricKey, MetricsError,
-  MetricsKitSettings, MetricsReporterKind,
+  AveragingGauge, ConsoleReporter, FileDescriptorGauge, FileDescriptorMetricSet, HdrHistogram, Metric, MetricKey,
+  MetricsError, MetricsKitSettings, MetricsReporterKind,
 };
 
 #[cfg(test)]
@@ -139,9 +139,6 @@ impl MetricsKitShared {
     }
     self.stop_condvar.notify_all();
     let mut state = self.reporter_thread.lock().expect("reporter thread lock");
-    // syn-check: allow(tests-location) -- Observe the waiter's return before it drops the state lock.
-    #[cfg(test)]
-    let _join_wait = tests::observe_join_wait(&state);
     loop {
       match &mut *state {
         | ReporterThreadState::Finished => return,
@@ -152,9 +149,6 @@ impl MetricsKitShared {
           let handle = handle.take().expect("a running reporter thread has its handle");
           *state = ReporterThreadState::Joining;
           drop(state);
-          // syn-check: allow(tests-location) -- Observe join ownership before blocking on the handle.
-          #[cfg(test)]
-          tests::observe_shutdown(tests::ShutdownEvent::StartedJoin);
           drop(handle.join());
           let mut state = self.reporter_thread.lock().expect("reporter thread lock");
           *state = ReporterThreadState::Finished;
@@ -443,8 +437,15 @@ impl MetricsKit {
   ///
   /// Returns [`MetricsError`] when one of the keys is registered already.
   pub fn measure_file_descriptors(&self, key: &MetricKey) -> Result<(), MetricsError> {
+    self.register_file_descriptor_gauges(key, FileDescriptorMetricSet::new().gauges())
+  }
+
+  pub(super) fn register_file_descriptor_gauges(
+    &self,
+    key: &MetricKey,
+    gauges: [(&'static str, FileDescriptorGauge); 3],
+  ) -> Result<(), MetricsError> {
     let prefix = key.child("file-descriptors");
-    let gauges = FileDescriptorMetricSet::new().gauges();
     let mut state = self.shared.registry.lock().expect("registry lock");
     for (name, gauge) in gauges {
       let derived_key = prefix.child(name).as_str().to_owned();

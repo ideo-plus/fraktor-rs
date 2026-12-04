@@ -200,7 +200,7 @@ fn single_timer_delivers_at_most_once_and_deactivates() {
 
   let header = TimerSchedulerImpl::extract_timer_msg(&records[0].message).expect("timer header").clone();
   assert_eq!(header.key, "T");
-  assert_eq!(header.owner, timers.owner());
+  assert_eq!(header.owner, timers.owner);
   assert_eq!(header.generation, 1);
 
   let unwrapped = timers.intercept_timer_msg(&header).expect("first delivery must unwrap");
@@ -316,7 +316,7 @@ fn stale_timer_from_old_owner_is_discarded_even_with_same_key_and_generation() {
   let mut old_timers = build_fixture(&system, Arc::clone(&mock), Arc::new(|_| false));
   let mut new_timers = build_fixture(&system, Arc::clone(&mock), Arc::new(|_| false));
 
-  assert_ne!(old_timers.owner(), new_timers.owner());
+  assert_ne!(old_timers.owner, new_timers.owner);
 
   old_timers.start_single_timer("T", Message::new("old"), Duration::from_millis(10));
   new_timers.start_single_timer("T", Message::new("new"), Duration::from_millis(10));

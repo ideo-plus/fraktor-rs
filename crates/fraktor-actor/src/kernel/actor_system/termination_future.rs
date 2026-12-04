@@ -22,7 +22,15 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 
+#[cfg(fraktor_blocking_api)]
+use core::time::Duration;
+
+#[cfg(fraktor_blocking_api)]
+use fraktor_actor_port::execution_host;
+
 use super::termination_failure::TerminationFailure;
+#[cfg(fraktor_blocking_api)]
+use super::{SignalWaker, TerminationWaitError, WaitDeadline, WaitDrivers};
 use crate::kernel::actor::Terminated;
 use crate::kernel::sync::Arc;
 
@@ -82,17 +90,26 @@ impl TerminationSlot {
 /// afterwards, and the call to take it never borrows the executor.
 ///
 /// [`result`](Self::result) reads the outcome without waiting. The `Future`
-/// implementation lets a caller await it, and the `std` adaptor adds a
-/// blocking wait.
+/// implementation lets a caller await it. A build on the standard library
+/// also offers a blocking wait, [`await_result`](Self::await_result).
+///
+/// It also keeps the contexts whose blocking waits may drive the system
+/// (`ActorSystem::attach_wait_driver`), since every wait on the system can
+/// reach it.
 #[derive(Clone)]
 pub struct TerminationFuture {
   slot: Arc<spin::Mutex<TerminationSlot>>,
-  driver_key: usize,
+  #[cfg(fraktor_blocking_api)]
+  wait_drivers: Arc<WaitDrivers>,
 }
 
 impl TerminationFuture {
-  pub(crate) fn new(driver_key: usize) -> Self {
-    Self { slot: Arc::new(spin::Mutex::new(TerminationSlot::new())), driver_key }
+  pub(crate) fn new() -> Self {
+    Self {
+      slot: Arc::new(spin::Mutex::new(TerminationSlot::new())),
+      #[cfg(fraktor_blocking_api)]
+      wait_drivers: Arc::new(WaitDrivers::new()),
+    }
   }
 
   /// Returns whether the system has terminated.
@@ -118,9 +135,71 @@ impl TerminationFuture {
     self.slot.lock().complete(outcome)
   }
 
-  /// Returns the identity of the shard a blocking wait drives.
-  pub(crate) fn driver_key(&self) -> usize {
-    self.driver_key
+  /// Returns the contexts whose blocking waits may drive the system.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn wait_drivers(&self) -> &Arc<WaitDrivers> {
+    &self.wait_drivers
+  }
+}
+
+#[cfg(fraktor_blocking_api)]
+impl TerminationFuture {
+  /// Waits at most `max` for the system to terminate and returns its outcome.
+  ///
+  /// # Panics
+  ///
+  /// Panics when the wait limit elapses before the system terminates, as
+  /// `AskFuture::await_result` does. A system that ended because its root
+  /// guardian failed answers `Err(TerminationFailure)` instead.
+  pub fn await_result(&self, max: Duration) -> Result<Terminated, TerminationFailure> {
+    match self.try_await_result(max) {
+      | Ok(outcome) => outcome,
+      | Err(TerminationWaitError::WaitTimedOut) => {
+        panic!("timeout ({max:?}) while waiting for the actor system to terminate")
+      },
+    }
+  }
+
+  /// Waits at most `max` for the system to terminate.
+  ///
+  /// Returns `Err(TerminationWaitError::WaitTimedOut)` when the wait limit
+  /// elapses first. Otherwise the system's outcome is returned: a normal end
+  /// as `Ok(Terminated)` and a root guardian failure as
+  /// `Err(TerminationFailure)`.
+  ///
+  /// When the calling context was attached with
+  /// `ActorSystem::attach_wait_driver`, the wait drives the system the way
+  /// `AskFuture::try_await_result` does, so a single threaded test can end its
+  /// own system. Otherwise it only sleeps until the future is woken, so
+  /// another context has to end the system. The limit is measured on the
+  /// execution host's wait clock.
+  pub fn try_await_result(
+    &self,
+    max: Duration,
+  ) -> Result<Result<Terminated, TerminationFailure>, TerminationWaitError> {
+    let deadline = WaitDeadline::after(max);
+    let sleeper = execution_host().new_wait_signal().map(|signal| Arc::new(SignalWaker::new(signal)));
+    let waker = sleeper.as_ref().map_or_else(|| Waker::noop().clone(), |sleeper| Waker::from(Arc::clone(sleeper)));
+    let mut context = Context::from_waker(&waker);
+    let mut future = self.clone();
+    loop {
+      if let Poll::Ready(outcome) = Pin::new(&mut future).poll(&mut context) {
+        return Ok(outcome);
+      }
+      if deadline.passed() {
+        return Err(TerminationWaitError::WaitTimedOut);
+      }
+      // The poll above registered this wait's waker, so a completion the
+      // drive reaches wakes this wait after `drive_until` returns.
+      self.wait_drivers.drive_until(deadline, || self.is_completed());
+      if let Poll::Ready(outcome) = Pin::new(&mut future).poll(&mut context) {
+        return Ok(outcome);
+      }
+      if deadline.passed() {
+        return Err(TerminationWaitError::WaitTimedOut);
+      }
+      deadline.pause(sleeper.as_ref().map(|sleeper| sleeper.signal()), Duration::MAX);
+    }
   }
 }
 

@@ -1,1 +1,1 @@
-pub use fraktor_actor_port::{LockFactory, SpinLockFactory};
+pub use fraktor_actor_port::sync::{LockFactory, SpinLockFactory};

@@ -22,7 +22,7 @@ use core::cell::Cell;
 
 #[cfg(test)]
 #[path = "id_allocator_test.rs"]
-pub(crate) mod tests;
+mod tests;
 
 /// A counter that hands out the value it held before each update.
 ///
@@ -70,9 +70,6 @@ impl IdAllocator {
     critical_section::with(|token| {
       let cell = self.counter.borrow(token);
       let value = cell.get();
-      // syn-check: allow(tests-location) -- Observe the actual read before the counter changes.
-      #[cfg(test)]
-      tests::after_read(self, value);
       match value.checked_add(1) {
         | Some(next) => {
           cell.set(next);

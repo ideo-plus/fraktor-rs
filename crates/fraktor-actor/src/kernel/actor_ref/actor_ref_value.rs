@@ -27,6 +27,8 @@ use portable_atomic::{AtomicI32, Ordering};
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
+#[cfg(fraktor_blocking_api)]
+use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;
@@ -527,10 +529,30 @@ impl ActorRef {
     self.endpoint.same_as(&other.endpoint)
   }
 
+  /// Returns the contexts whose blocking waits may drive the system this
+  /// handle sends into, so that a wait for a reply from it can drive that
+  /// system. A handle reaches them through its mailbox, the dead letters of
+  /// its system, or the gate of the boundary its system was created with. A
+  /// handle to its own boundary, such as a function reference or a temporary
+  /// replier, answers on the sender's stack and has none, as has a handle to
+  /// a mailbox whose system is gone.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn wait_drivers(&self) -> Option<Arc<WaitDrivers>> {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => mailbox.executor().and_then(|executor| executor.wait_drivers()),
+      | Endpoint::GatedBoundary(gated) => gated.gate.wait_drivers(),
+      | Endpoint::RoutedBoundary(routed) => routed.gate.as_ref().and_then(BoundaryGate::wait_drivers),
+      | Endpoint::DeadLetters(dead_letters) => {
+        dead_letters.owner.get().and_then(Weak::upgrade).map(|tables| tables.wait_drivers())
+      },
+      | Endpoint::Routed(routed) => routed.head_mailbox().executor().and_then(|executor| executor.wait_drivers()),
+      | Endpoint::Boundary(_) | Endpoint::ScatterGather(_) => None,
+    }
+  }
+
   /// Returns the shard key of the system this handle sends into: the
-  /// address of its shard boundary, which a waiting `ask` drives that system
-  /// by. A handle to a mailbox whose system is gone has no key, and no system
-  /// answers to zero.
+  /// address of its shard boundary. A handle to a mailbox whose system is
+  /// gone has no key, and no system answers to zero.
   pub(crate) fn system_key(&self) -> usize {
     match &self.endpoint {
       | Endpoint::Mailbox(mailbox) => mailbox.executor().map_or(0, |executor| executor.key()),
@@ -598,9 +620,6 @@ pub(crate) fn next_actor_ref(path: ActorPath, boundary: Arc<dyn ShardBoundary>) 
 
 impl Clone for ActorRef {
   fn clone(&self) -> Self {
-    // syn-check: allow(tests-location) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナー許可 2026-11-27）
-    #[cfg(test)]
-    crate::kernel::sync::counts::count_path();
     Self {
       id: self.id,
       generation: self.generation,

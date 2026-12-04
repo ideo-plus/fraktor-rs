@@ -31,7 +31,7 @@ use serde::Deserialize;
 use super::super::Switch;
 use crate::kernel::{
   sync::Arc,
-  tests::{assert_rejects_mutants, pick_bool, run_mbt},
+  tests::{assert_rejects_mutants, pick_bool, run_mbt, TraceMutant},
 };
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -260,6 +260,8 @@ fn switch_mbt() {
   run_mbt("switch_mbt", "specs/switch.qnt", None, "0x2a03", 50, 25, SwitchDriver::default());
 }
 
+type Mutant = TraceMutant<'static, SwitchState>;
+
 // Negative controls (#739): each mutant breaks one rule of the model, and
 // the real switch rejects its traces at the first state that differs.
 #[test]
@@ -272,9 +274,19 @@ fn switch_mbt_rejects_each_mutant() {
     ("0x2a03", 50, 25),
     &[
       // A failing action leaves the switch flipped.
-      ("failure-keeps-the-flip", "acting' = false,\n    on' = actingFrom,", "acting' = false,\n    on' = on,"),
+      Mutant {
+        name: "failure-keeps-the-flip",
+        from: "acting' = false,\n    on' = actingFrom,",
+        to: "acting' = false,\n    on' = on,",
+        differs: |model, rust| model.on != rust.on,
+      },
       // The holder of the lock reads the opposite of the state.
-      ("lock-reads-the-opposite", "onAtLock' = on,", "onAtLock' = not(on),"),
+      Mutant {
+        name: "lock-reads-the-opposite",
+        from: "onAtLock' = on,",
+        to: "onAtLock' = not(on),",
+        differs: |model, rust| model.on_at_lock != rust.on_at_lock,
+      },
     ],
     SwitchDriver::default,
   );

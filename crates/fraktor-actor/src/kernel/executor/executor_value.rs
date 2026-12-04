@@ -35,10 +35,12 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::all_for_one_children::AllForOneChildren;
 use super::boundary_gate::BoundaryGate;
 use super::clock_generation::ClockGeneration;
 use super::executor_id::ExecutorId;
 use super::gated_executor::GatedExecutor;
+use super::supervision_sends::SupervisionSends;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
 use crate::kernel::actor::check_max_delay;
@@ -48,6 +50,8 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
+#[cfg(fraktor_blocking_api)]
+use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
@@ -954,16 +958,6 @@ impl PendingUnsubscriberDebug {
   }
 }
 
-// Unit tests supply the same timer map with counted iteration.
-trait FsmTimerStorage {
-  type Table;
-}
-
-#[cfg(not(test))]
-impl FsmTimerStorage for Executor {
-  type Table = BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>;
-}
-
 /// Mutable system-wide tables guarded by [`SharedTables`]'s rank-2 lock.
 ///
 /// Methods on `ExecutorState` never touch [`ActorTree`], [`Mailbox`],
@@ -1048,7 +1042,7 @@ struct ExecutorState {
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
   receive_timeout_indexed: ReceiveTimeoutIndexed,
-  fsm_timers: <Executor as FsmTimerStorage>::Table,
+  fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
@@ -1350,11 +1344,6 @@ fn fallback_closed_system_message(message: SystemMessage) {
 }
 
 impl Executor {
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
-    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults())
-  }
-
   pub(crate) fn new_with_scheduler(
     root: ActorPath,
     boundary: Arc<dyn ShardBoundary>,
@@ -1386,7 +1375,10 @@ impl Executor {
     // their sends pass the system's gate: once the system has terminated,
     // a send is dropped whatever the boundary's own `close` did.
     let routes_closed = Arc::new(AtomicBool::new(false));
+    let termination = TerminationFuture::new();
     let gate = BoundaryGate::new(Arc::clone(&routes_closed));
+    #[cfg(fraktor_blocking_api)]
+    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -1401,9 +1393,10 @@ impl Executor {
       .with_system_route(guardian_route);
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
-    let manual =
-      Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory).with_user_guardian(user_guardian.key()));
-    let termination = TerminationFuture::new(key);
+    let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory).with_user_guardian(user_guardian.key());
+    #[cfg(fraktor_blocking_api)]
+    let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let manual = Arc::new(manual);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
     let scheduler = Arc::new(LightArrayRevolverScheduler::new_with_catcher(
@@ -1554,12 +1547,6 @@ impl SharedTables {
     self.mailbox_of(target).is_some_and(|mailbox| mailbox.has_cell())
   }
 
-  /// Takes the cell of `target` out of its mailbox, when it is there.
-  #[cfg(any(test, feature = "test-support"))]
-  fn take_cell(&self, target: &ActorRef) -> Option<Box<ActorCell>> {
-    self.mailbox_of(target)?.try_take_cell()
-  }
-
   /// Reads the cell of `target` while it is in its mailbox.
   fn with_cell<R>(&self, target: &ActorRef, read: impl FnOnce(&ActorCell) -> R) -> Option<R> {
     self.mailbox_of(target)?.with_cell(read)
@@ -1603,6 +1590,13 @@ impl SharedTables {
     self.send_system_message(target, message);
   }
 
+  /// Sends each of `sends` in order.
+  fn send_all(&self, sends: SupervisionSends) {
+    for (target, message) in sends.into_sends() {
+      self.send_system(&target, message);
+    }
+  }
+
   /// Sends one system message to the actor or reference `target`.
   ///
   /// Any handle with a mailbox or boundary system route delivers directly to
@@ -1610,10 +1604,6 @@ impl SharedTables {
   /// unrouted boundary that declines a non-DeathWatch system message falls
   /// back to this executor's non-cell table.
   pub(crate) fn send_system_message(&self, target: &ActorRef, message: SystemMessage) {
-    #[cfg(all(test, feature = "std"))]
-    if self.is_local(target) && target.mailbox_endpoint().is_some() {
-      tests::record_system_send(target, &message);
-    }
     if let Err(message) = target.send_system_message(message) {
       self.route_non_cell_system_message(target, message);
     }
@@ -4522,7 +4512,10 @@ impl SharedTables {
       panic!("underlying actor is terminated");
     }
     let mailbox = self.mailbox_of(target);
-    let cell = self.take_cell(target).expect("cannot receive directly while the actor cell is outside its mailbox");
+    let cell = mailbox
+      .as_ref()
+      .and_then(|mailbox| mailbox.try_take_cell())
+      .expect("cannot receive directly while the actor cell is outside its mailbox");
     self.receive_taken(target, mailbox, cell, message, sender)
   }
 
@@ -5159,17 +5152,6 @@ impl SharedTables {
     }
   }
 
-  /// Asks every child of `parent` to stop (`ActorContext.stop` on each),
-  /// without unwatching any of them. The tests that check
-  /// `ActorContext::stop_children` call it; the default restart hook unwatches
-  /// each child and stops it itself.
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn stop_children_of(&self, parent: &ActorRef) {
-    for child in self.children_of(parent) {
-      self.stop_from_context(parent, &child);
-    }
-  }
-
   /// Asks the actor, function reference, or temporary reply address to stop.
   ///
   /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
@@ -5208,14 +5190,10 @@ impl SharedTables {
     }
     let Some(mailbox) = self.mailbox_of(target) else {
       if self.is_local(target) && target.mailbox_is_closed() {
-        #[cfg(all(test, feature = "std"))]
-        tests::record_system_send(target, &SystemMessage::Terminate);
         self.route_closed_system_message(SystemMessage::Terminate, target.clone());
       }
       return;
     };
-    #[cfg(all(test, feature = "std"))]
-    tests::record_system_send(target, &SystemMessage::Terminate);
     if let Err(message) = Mailbox::system_send(&mailbox, SystemMessage::Terminate) {
       self.route_closed_system_message(message, target.clone());
     }
@@ -6158,12 +6136,6 @@ impl SharedTables {
       return;
     }
     self.add_external_watch(watcher, target, None);
-  }
-
-  /// Registers `watcher` for `target` with a custom notice message.
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn watch_with(&self, watcher: &ActorRef, target: &ActorRef, message: Message) {
-    self.add_external_watch(watcher, target, Some(message));
   }
 
   fn add_external_watch(&self, watcher: &ActorRef, target: &ActorRef, message: Option<Message>) {
@@ -7383,10 +7355,19 @@ impl SharedTables {
     self.routes_closed.load(Ordering::SeqCst)
   }
 
+  /// Returns the contexts whose blocking waits may drive this system.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn wait_drivers(&self) -> Arc<WaitDrivers> {
+    Arc::clone(self.termination.wait_drivers())
+  }
+
   /// Returns the gate a handle checks before it posts to the boundary the
   /// system was created with.
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
-    BoundaryGate::new(Arc::clone(&self.routes_closed))
+    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
+    #[cfg(fraktor_blocking_api)]
+    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
+    gate
   }
 
   /// Returns a handle that observes the end of this system.
@@ -7603,11 +7584,9 @@ impl SharedTables {
       None
     };
     failure.escalation = cell.is_escalation();
-    for child in self.children_of(&self_ref) {
-      if skip_child.as_ref() != Some(&child) && !suspend_exclusions.contains(&child) {
-        self.send_system(&child, SystemMessage::Suspend);
-      }
-    }
+    let mut spared = suspend_exclusions.to_vec();
+    spared.extend(skip_child);
+    self.send_all(SupervisionSends::suspend(self.children_of(&self_ref), &spared));
     match cell.parent() {
       | None => self.enqueue_user_failure(failure, None),
       | Some(parent) if self.is_user_guardian(&parent) => self.enqueue_user_failure(failure, Some(parent)),
@@ -7772,7 +7751,7 @@ impl SharedTables {
             {
               self.guardian_failed_with_failure(&parent, &failure);
             } else if cell.is_created() {
-              self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
+              self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
             }
             return;
           },
@@ -7789,7 +7768,7 @@ impl SharedTables {
       | Decision::DeciderPanicked { message, cause_type, payload } => {
         self.publish_child_failure(&failure.child, cause_type, &message, payload.map(ErrorCause::from_payload));
         if cell.is_created() {
-          self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
+          self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
         }
       },
     }
@@ -7888,7 +7867,7 @@ impl SharedTables {
     let child = &failure.child;
     let restart = match directive {
       | LocalDirective::Resume => {
-        self.send_system(child, SystemMessage::Resume { cause: Some(cause) });
+        self.send_all(SupervisionSends::resume_failed(child, cause));
         return;
       },
       | LocalDirective::Restart => true,
@@ -7922,15 +7901,17 @@ impl SharedTables {
       } else {
         false
       };
+      let children = AllForOneChildren::by_name(
+        siblings
+          .into_iter()
+          .filter(|sibling| self.has_entry(sibling))
+          .map(|sibling| (sibling.path().name().to_string(), sibling))
+          .collect(),
+      );
       if granted {
-        for sibling in siblings.iter().filter(|sibling| self.has_entry(sibling)) {
-          if sibling != child {
-            self.send_system(sibling, SystemMessage::Suspend);
-          }
-          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
-        }
+        self.send_all(children.restart_sends(child, &cause));
       } else {
-        for sibling in siblings.iter().filter(|sibling| self.has_entry(sibling)) {
+        for sibling in children.iter() {
           self.stop(sibling);
         }
       }
@@ -7938,13 +7919,11 @@ impl SharedTables {
     }
     if all_for_one != AllForOne::None {
       let parent = table_parent.expect("an all-for-one decision is made from a parent's table");
-      let mut named_siblings: Vec<(String, ActorRef)> = self.inner.with(|s| {
+      let children = AllForOneChildren::by_name(self.inner.with(|s| {
         s.parent_entry(parent)
           .map(|entry| entry.children.iter().map(|record| (record.name.clone(), record.child.clone())).collect())
           .unwrap_or_default()
-      });
-      named_siblings.sort_by(|left, right| left.0.cmp(&right.0));
-      let siblings: Vec<ActorRef> = named_siblings.into_iter().map(|(_, child)| child).collect();
+      }));
       let granted = if restart {
         match strategy.restart_permission() {
           | Some((limit, window)) => {
@@ -7954,7 +7933,7 @@ impl SharedTables {
             }
             self.inner.with(|s| {
               let mut granted = true;
-              for sibling in &siblings {
+              for sibling in children.iter() {
                 let mut history = s
                   .parent_entry(parent)
                   .and_then(|entry| entry.child_record(sibling))
@@ -7980,14 +7959,9 @@ impl SharedTables {
         false
       };
       if granted {
-        for sibling in &siblings {
-          if sibling != child {
-            self.send_system(sibling, SystemMessage::Suspend);
-          }
-          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
-        }
+        self.send_all(children.restart_sends(child, &cause));
       } else {
-        for sibling in &siblings {
+        for sibling in children.iter() {
           self.stop_from_context(parent, sibling);
         }
       }
@@ -8088,9 +8062,7 @@ impl SharedTables {
   fn fault_suspend(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
     mailbox.suspend();
     let self_ref = cell.self_ref();
-    for child in self.children_of(&self_ref) {
-      self.send_system(&child, SystemMessage::Suspend);
-    }
+    self.send_all(SupervisionSends::suspend(self.children_of(&self_ref), &[]));
   }
 
   /// Handles `Resume` in the run of `cell` (Pekko's `faultResume`).
@@ -8109,10 +8081,7 @@ impl SharedTables {
     let self_ref = cell.self_ref();
     mailbox.resume();
     let perpetrator = if cause.is_some() { cell.take_perpetrator() } else { None };
-    for child in self.children_of(&self_ref) {
-      let child_cause = if perpetrator.as_ref() == Some(&child) { cause.clone() } else { None };
-      self.send_system(&child, SystemMessage::Resume { cause: child_cause });
-    }
+    self.send_all(SupervisionSends::resume(self.children_of(&self_ref), perpetrator.as_ref(), cause.as_ref()));
   }
 
   /// Retries the start of `cell`, which has no instance (Pekko's `faultCreate`).

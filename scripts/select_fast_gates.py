@@ -18,7 +18,8 @@ LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
 GATE_INPUTS = {
     "python": (
         "ledger/tools/*", "tools/license-headers/*", "tools/pekko-source/*",
-        "tools/takt-facets/*", "tools/syn-check/*", ".takt/*", ".github/workflows/*",
+        "tools/takt-facets/*", "tools/syn-check/*", "tools/merge-gate/*", ".takt/*",
+        ".github/workflows/*",
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
         "scripts/check_pr.sh", "scripts/check_pekko_differences*.py",
         "scripts/check_src_hygiene*.py", "scripts/local_rust_pause_guard*.py",

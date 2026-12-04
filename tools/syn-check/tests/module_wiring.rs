@@ -196,6 +196,12 @@ fn reexports_outside_the_port_list_still_fail() {
     expected(&[
       // 一覧の葉でも、別の crate からの再公開は落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/io/dns.rs", 1),
+      // scheduler.rs でも、TickOutcome でない葉は落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 1),
+      // scheduler.rs の TickOutcome でも、別の crate からなら落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 2),
+      // scheduler.rs の TickOutcome でも、名前を付け替えれば落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 3),
       // port の crate でも、一覧に無い葉は落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 1),
       // 一覧の葉でも、一覧に無いファイルからは落ちる。
@@ -204,6 +210,8 @@ fn reexports_outside_the_port_list_still_fail() {
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 3),
       // DNS の契約も、別のファイルからは再公開できない。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 4),
+      // TickOutcome も、scheduler.rs のほかからは再公開できない。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 5),
       // 外部の crate は今までどおり落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 1),
       // 名前の似た crate は一覧に無い。
@@ -259,5 +267,89 @@ fn a_use_that_mixes_a_listed_and_an_unlisted_leaf_fails_on_the_unlisted_one_only
       ("port_reexport/mixed/crates/fraktor-actor/src/kernel/io/dns.rs", 1),
       ("port_reexport/mixed/crates/fraktor-actor/src/kernel/sync.rs", 1),
     ])
+  );
+}
+
+#[test]
+fn reexports_from_the_adaptor_outside_its_list_fail() {
+  assert_eq!(
+    violations("port_reexport/adaptor_rejected"),
+    expected(&[
+      // 出所：別の crate からの同じ名前。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 1),
+      // 出所：adaptor の名前でも、port からは再公開できない。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 2),
+      // 名前：一覧に無い葉。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 3),
+      // 別名：名前の付け替え。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 4),
+      // 階層：adaptor-std の中のモジュールを通る道。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 5),
+      // ワイルドカード。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 6),
+      // 7 行目の SystemClock は一覧どおりなので通る（この構成の manifest は正しい）。
+      // ファイル：一覧の名前でも、adaptor.rs のほかからは再公開できない。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/kernel.rs", 1),
+    ])
+  );
+}
+
+#[test]
+fn reexports_of_the_grouped_names_fail_outside_their_listed_group() {
+  // S6c（#1010）で出所がまとまりに移った17件の拒否の対照。
+  let line = |file: &str, line: usize| (format!("port_reexport/group_rejected/crates/fraktor-actor/{file}"), line);
+  let mut expected_lines = Vec::new();
+  // sync.rs の 1・2 行目：2つの区切りの旧い出所。
+  // 3 行目：別のまとまり。4 行目：まとまりの中の葉を通る道。5 行目：4つの区切り。
+  // 6 行目：ワイルドカード。7 行目：別名。8 行目：一覧のまとまりと名前でも、一覧に無いファイル。
+  expected_lines.extend((1..=8).map(|n| line("src/kernel/sync.rs", n)));
+  // supervision.rs、scheduler.rs：2つの区切りの旧い出所。
+  expected_lines.extend((1..=2).map(|n| line("src/kernel/supervision.rs", n)));
+  expected_lines.push(line("src/kernel/scheduler.rs", 1));
+  // io/dns.rs の 1〜8 行目：2つの区切りの旧い出所。9 行目：id の名前を dns のまとまりから。
+  expected_lines.extend((1..=9).map(|n| line("src/kernel/io/dns.rs", n)));
+  // kernel.rs：根に残る名前に、まとまりを付けた道。
+  expected_lines.push(line("src/kernel.rs", 1));
+  // adaptor.rs の 1〜4 行目：2つの区切りの旧い出所。5 行目：別のまとまり。
+  // 6 行目：まとまりの中の葉を通る道。7 行目：ワイルドカード。8 行目：根に残る名前に、まとまりを付けた道。
+  // 9 行目：adaptor-std の名前を、port の同じ名前のまとまりから。
+  expected_lines.extend((1..=9).map(|n| line("src/adaptor.rs", n)));
+  let mut actual = violations("port_reexport/group_rejected");
+  actual.sort();
+  expected_lines.sort();
+  assert_eq!(actual, expected_lines);
+}
+
+#[test]
+fn the_listed_reexport_from_the_kernel_passes() {
+  // S7（#947）：src/adaptor.rs の crate::kernel::actor_system::TerminationWaitError の1件。
+  assert_eq!(violations("port_reexport/kernel_allowed"), expected(&[]));
+}
+
+#[test]
+fn reexports_from_the_kernel_outside_the_listed_one_fail() {
+  let line = |file: &str, line: usize| (format!("port_reexport/kernel_rejected/crates/fraktor-actor/{file}"), line);
+  // adaptor.rs の 1 行目：出所の違い。2 行目：名前の違い。3 行目：別名。4 行目：ワイルドカード。
+  // 5 行目：self から。6 行目：super から。7 行目：葉を通る道。9 行目：インラインのモジュールの中。
+  let mut expected_lines: Vec<_> = [1, 2, 3, 4, 5, 6, 7, 9].into_iter().map(|n| line("src/adaptor.rs", n)).collect();
+  // kernel.rs：一覧の道でも、一覧に無いファイル。
+  expected_lines.push(line("src/kernel.rs", 1));
+  let mut actual = violations("port_reexport/kernel_rejected");
+  actual.sort();
+  expected_lines.sort();
+  assert_eq!(actual, expected_lines);
+}
+
+#[test]
+fn the_adaptor_dependency_must_be_optional_and_enabled_by_std() {
+  // optional でない adaptor-std への依存。
+  assert_eq!(
+    violations("port_reexport/adaptor_not_optional"),
+    one_violation("adaptor_not_optional", "src/adaptor.rs", 1)
+  );
+  // optional だが、std の feature が有効にしていない。
+  assert_eq!(
+    violations("port_reexport/adaptor_not_enabled"),
+    one_violation("adaptor_not_enabled", "src/adaptor.rs", 1)
   );
 }

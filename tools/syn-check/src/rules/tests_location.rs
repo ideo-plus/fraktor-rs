@@ -3,7 +3,7 @@ use std::{ops::Range, path::Path, rc::Rc};
 use syn::{AttrStyle, Item, ItemExternCrate, Visibility};
 
 use crate::{
-  ast, check_context::CheckContext, manifest, position::Position, rule::Rule, sink::Sink, source_file::SourceFile,
+  ast, cargo_targets, check_context::CheckContext, position::Position, rule::Rule, sink::Sink, source_file::SourceFile,
   workspace::Workspace,
 };
 
@@ -161,7 +161,7 @@ fn std_links_for_tests(file: &SourceFile, workspace: &Workspace, sink: &mut Sink
   if candidates.is_empty() {
     return candidates;
   }
-  let targets = match manifest::crate_dir(file.path()) {
+  let targets = match cargo_targets::crate_dir(file.path()) {
     | Some(crate_dir) => workspace.cargo_targets(&crate_dir),
     | None => Rc::new(Err("`Cargo.toml` が見つかりません".to_string())),
   };

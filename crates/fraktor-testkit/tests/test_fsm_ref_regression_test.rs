@@ -32,6 +32,8 @@
 //! `system.terminate()`, and an actor's `receive` or another thread can call
 //! them while the system runs an actor (#361).
 
+#![deny(clippy::manual_assert)]
+
 use core::time::Duration;
 
 use std::panic::catch_unwind;
@@ -238,9 +240,7 @@ fn clock_machine(log: Log, destination_default: Option<Duration>) -> Fsm<u8, u32
   fsm.when(1, move |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &u32| {
     if let Some(text) = event.downcast_ref::<&'static str>() {
       received.lock().unwrap().push(format!("recv {text}"));
-      if *text == "fail" {
-        panic!("the state function fails");
-      }
+      assert!(*text != "fail", "the state function fails");
     }
     Some(FsmState::stay())
   });
@@ -731,9 +731,7 @@ fn a_failed_transition_can_be_retried_on_the_same_instance() {
     count.fetch_add(1, Ordering::SeqCst);
     let mut machine = timeout_fsm();
     machine.on_transition(|_, from, to| {
-      if (*from, *to) == (1, 2) {
-        panic!("transition failed");
-      }
+      assert!((*from, *to) != (1, 2), "transition failed");
     });
     machine
   });
@@ -784,9 +782,7 @@ fn transition_timer(deliveries: TimerDeliveries, fail: bool) -> Fsm<u8, ()> {
   machine.on_transition_with_view(move |_, view, from, to| {
     if (*from, *to) == (1, 2) {
       view.start_single_timer("s", Message::new("tick"), Duration::from_secs(60));
-      if fail {
-        panic!("boom after timer");
-      }
+      assert!(!fail, "boom after timer");
     }
   });
   machine
@@ -1394,9 +1390,7 @@ fn check_set_state_transition_timer_deadline_from_call_site(fail: bool) {
       if (*from, *to) == (1, 2) {
         view.start_single_timer("s", Message::new("tick"), Duration::from_millis(100));
         clock.advance(Duration::from_millis(60));
-        if fail {
-          panic!("boom after timer");
-        }
+        assert!(!fail, "boom after timer");
       }
     });
     machine
@@ -1471,15 +1465,11 @@ fn panicking_fsm() -> Fsm<u8, ()> {
     if event.downcast_ref::<&str>() == Some(&"advance") {
       return Some(FsmState::goto(2));
     }
-    if event.downcast_ref::<&str>() == Some(&"boom") {
-      panic!("fsm failure");
-    }
+    assert!(event.downcast_ref::<&str>() != Some(&"boom"), "fsm failure");
     Some(FsmState::stay())
   });
   fsm.when(2, |_context: &mut ActorContext<'_>, _view: &FsmView<u8>, event: &Message, _data: &()| {
-    if event.downcast_ref::<&str>() == Some(&"boom") {
-      panic!("fsm failure");
-    }
+    assert!(event.downcast_ref::<&str>() != Some(&"boom"), "fsm failure");
     Some(FsmState::stay())
   });
   fsm
