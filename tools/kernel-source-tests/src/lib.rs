@@ -11,6 +11,10 @@
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
+// The test binary links the execution host of the test host only when a
+// crate names it; nothing in the kernel does (design §2.8).
+#[cfg(test)]
+extern crate kernel_test_host as _;
 
 /// The directory of the bundle's source, so that `kernel.rs` and its child
 /// modules under `kernel/` resolve as they do in the bundle. A `#[path]` on
