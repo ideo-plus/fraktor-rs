@@ -310,12 +310,22 @@ FIXTURES = {
     "death_watch": Fixture(
         spec="crates/fraktor-actor/specs/death_watch.qnt",
         out="crates/fraktor-actor/tests/death_watch_traces.json",
-        runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest"),
+        runs=(
+            "closedWatchWitnessTest",
+            "parentT4WitnessTest",
+            "parentNotWatchingWitnessTest",
+            "crossSystemWatchWitnessTest",
+            "preRestartWitnessTest",
+        ),
         fields=("phase", "watching", "childHeld", "delivered", "deadLetters"),
         mutants=(
             Mutant("ignore_dwn_if_not_watching",
                    (("action init = initWith(Ok)", "action init = initWith(IgnoreDWNIfNotWatching)"),),
                    ("parentNotWatchingWitnessTest",)),
+            # The spec's own runs of the modes before #449 and #400; each
+            # starts in its broken mode and runs until nothing is in flight.
+            Mutant("foreign_watch_answered_as_closed", (), ("foreignWatchAnsweredAsClosedTest",)),
+            Mutant("pre_restart_keeps_watch", (), ("preRestartKeepsWatchTest",)),
         ),
     ),
     "event_sink_replacement": Fixture(
