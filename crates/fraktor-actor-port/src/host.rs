@@ -84,6 +84,13 @@ extern "Rust" {
   // step.
   #[link_name = "__fraktor_actor_port_execution_host_v0_0_0"]
   fn linked_execution_host() -> &'static dyn ExecutionHost;
+
+  // The marker of the invocation of `define_execution_host!` that defined the
+  // host. Only `deadline_timer` reads it, to tell a timer of another
+  // invocation apart; the host symbol keeps its signature (#931 S10, A2,
+  // option b).
+  #[link_name = "__fraktor_actor_port_execution_host_provider_v0_0_0"]
+  fn linked_execution_host_provider() -> &'static u8;
 }
 
 /// Returns the host the final binary links.
@@ -99,17 +106,53 @@ pub fn execution_host() -> &'static dyn ExecutionHost {
   unsafe { linked_execution_host() }
 }
 
+/// Returns the marker of the invocation of `define_execution_host!` whose
+/// host symbol the provider symbol came with.
+#[inline]
+pub(crate) fn execution_host_provider() -> &'static u8 {
+  // SAFETY: the symbol is defined only by `define_execution_host!`, which
+  // gives it this signature under the same name.
+  unsafe { linked_execution_host_provider() }
+}
+
 /// Defines the host the final binary links. Not part of the API: the crate
 /// that assembles the actor system invokes it once, for its configuration.
+///
+/// `define_execution_host!(Host)` defines the host alone.
+/// `define_execution_host!(Host, deadlines)` also defines the deadline timer
+/// (`DeadlineTimer`) from the same value, which must implement both traits.
+/// Each invocation defines one marker, a static of its own, and both forms
+/// give it to every symbol they define, so `deadline_timer` can tell when the
+/// binary linked the host of one invocation and the timer of another.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! define_execution_host {
-  ($host:expr) => {
+  (@provider $host:expr, { $($deadline:item)* }) => {
     const _: () = {
+      static PROVIDER: u8 = 0;
+
       #[export_name = "__fraktor_actor_port_execution_host_v0_0_0"]
       fn linked_execution_host() -> &'static dyn $crate::ExecutionHost {
         &$host
       }
+
+      #[export_name = "__fraktor_actor_port_execution_host_provider_v0_0_0"]
+      fn linked_execution_host_provider() -> &'static u8 {
+        &PROVIDER
+      }
+
+      $($deadline)*
     };
+  };
+  ($host:expr, deadlines) => {
+    $crate::define_execution_host!(@provider $host, {
+      #[export_name = "__fraktor_actor_port_deadline_timer_v0_0_0"]
+      fn linked_deadline_timer() -> (&'static u8, &'static dyn $crate::DeadlineTimer) {
+        (&PROVIDER, &$host)
+      }
+    });
+  };
+  ($host:expr) => {
+    $crate::define_execution_host!(@provider $host, {});
   };
 }
