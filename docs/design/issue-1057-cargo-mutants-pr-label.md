@@ -87,6 +87,17 @@ Ubuntu x86_64 の4 CPU ランナーで Rust 1.100.0 と cargo-mutants 27.1.0 を
 ```sh
 gh workflow run ci.yml -R ideo-plus/fraktor-rs --ref probe/1057-labeled-cargo-mutants -f jobs=cargo-mutants
 gh workflow run ci.yml -R ideo-plus/fraktor-rs --ref probe/1057-mutants-cutoff -f jobs=cargo-mutants
+```
+
+再実行した場合は、コマンドが表示する run URL の末尾の番号を `RUN_ID` に設定する。run が完了したら、その番号を指定して成果物を取得する。
+
+```sh
+gh run download "$RUN_ID" -R ideo-plus/fraktor-rs
+```
+
+この報告で参照した実測時の成果物は、次の run ID で取得できる。
+
+```sh
 gh run download 47376340054 -R ideo-plus/fraktor-rs
 gh run download 47377567445 -R ideo-plus/fraktor-rs
 ```
