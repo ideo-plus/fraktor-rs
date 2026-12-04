@@ -34,6 +34,8 @@ use crate::fraktorspec::FraktorSpecHooks;
 use crate::test_kit::ReceiveWhile;
 use crate::test_kit::TestKit;
 
+mod dead_letter_warning_subscription_mbt_test;
+
 struct RecordingHooks {
   events: Arc<Mutex<Vec<&'static str>>>,
 }

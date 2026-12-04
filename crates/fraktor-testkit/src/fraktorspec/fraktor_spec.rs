@@ -46,10 +46,6 @@ use crate::test_kit_extension::TestKitSettings;
 use crate::test_kit_extension::TestTimeFactor;
 
 #[cfg(test)]
-#[path = "dead_letter_warning_subscription_mbt_test.rs"]
-mod dead_letter_warning_subscription_mbt_test;
-
-#[cfg(test)]
 #[path = "fraktor_spec_test.rs"]
 mod tests;
 

@@ -20,7 +20,7 @@ use fraktor_actor::kernel::{actor::DeadLetter, actor_ref::ActorRef, event::Event
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use super::FraktorSpec;
+use super::super::FraktorSpec;
 use crate::event_filter::{EventFilter, EventSinkRegistry};
 use crate::tests::{run_mbt, Mutant};
 
