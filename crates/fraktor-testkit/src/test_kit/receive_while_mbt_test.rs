@@ -49,7 +49,7 @@ use serde::Deserialize;
 use super::super::TestKit;
 use crate::{
   test_kit::ReceiveWhile,
-  tests::{pick, run_mbt, Mutant},
+  tests::{assert_rejected_as_named, pick, run_mbt, Mutant},
 };
 
 const SPEC: &str = "specs/receive_while.qnt";
@@ -206,7 +206,11 @@ fn rust_rejects_traces_that_take_one_message_past_the_limit() {
     "def underLimit: bool = limit < 0 or picked.length() < limit",
     "def underLimit: bool = limit < 0 or picked.length() <= limit",
   );
-  let error = run_mbt("receive_while_past_limit", mutant.spec(), SEED, SAMPLES, STEPS, ReceiveWhileDriver::default())
-    .expect_err("the real call stops at its limit");
-  assert_eq!(error.to_string(), "State invariant failed");
+  // The real call stops at its limit, so what it picks differs (#979).
+  assert_rejected_as_named(
+    "receive_while_past_limit",
+    ReceiveWhileDriver::default(),
+    |model, rust| model.picked != rust.picked,
+    |observed| run_mbt("receive_while_past_limit", mutant.spec(), SEED, SAMPLES, STEPS, observed),
+  );
 }

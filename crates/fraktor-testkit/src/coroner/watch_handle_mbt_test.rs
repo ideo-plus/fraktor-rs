@@ -47,7 +47,7 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::{super::report, WatchHandle};
-use crate::tests::{run_mbt, Mutant};
+use crate::tests::{assert_rejected_as_named, run_mbt, Mutant};
 
 const SPEC: &str = "specs/watch_handle.qnt";
 const SEED: &str = "0xc0";
@@ -249,8 +249,11 @@ fn watch_handle_matches_quint_spec() {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_whose_cancel_overrides_the_outcome() {
   let mutant = Mutant::new("cancel_overrides", SPEC, "outcome' = decide(outcome, Cancelled),", "outcome' = Cancelled,");
-  let error =
-    run_mbt("watch_handle_cancel_overrides", mutant.spec(), SEED, SAMPLES, STEPS, WatchHandleDriver::default())
-      .expect_err("the real cancel keeps a decided outcome");
-  assert_eq!(error.to_string(), "State invariant failed");
+  // The real cancel keeps a decided outcome (#979).
+  assert_rejected_as_named(
+    "watch_handle_cancel_overrides",
+    WatchHandleDriver::default(),
+    |model, rust| model.outcome != rust.outcome,
+    |observed| run_mbt("watch_handle_cancel_overrides", mutant.spec(), SEED, SAMPLES, STEPS, observed),
+  );
 }

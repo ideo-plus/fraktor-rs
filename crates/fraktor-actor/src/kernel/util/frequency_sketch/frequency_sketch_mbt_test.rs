@@ -18,12 +18,7 @@
 //! (`main = "narrow"` and `main = "wide"`) traces against
 //! [`CounterMatrix`](super::super::counter_matrix::CounterMatrix) via `quint-connect`.
 
-use alloc::{
-  collections::BTreeMap,
-  format,
-  string::{String, ToString},
-  vec::Vec,
-};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
@@ -32,7 +27,9 @@ use super::super::super::{
   counter_bits::CounterBits, counter_matrix::CounterMatrix, reset_size::ResetSize, sketch_depth::SketchDepth,
   sketch_width::SketchWidth, FrequencySketch, FrequencySketchHasher, FrequencySketchSettings, StringHasher,
 };
-use crate::kernel::tests::{pick_i64, pick_value, replay_mbt, run_mbt, ModelEntry};
+use crate::kernel::tests::{
+  assert_all_rejected, pick_i64, pick_value, rejected_as_named, replay_mbt, run_mbt, ModelEntry,
+};
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 struct NarrowState {
@@ -271,18 +268,17 @@ fn frequency_sketch_model_matches_rust() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_the_broken_counter_models() {
-  for bug in ["noOddAdjust", "noSaturation", "staleSize", "firstRowSize"] {
+  // Each broken model is rejected on what its defect decides (#979).
+  let bugs: [(&str, fn(&NarrowState, &NarrowState) -> bool); 4] = [
+    ("noOddAdjust", |model, rust| model.row_sizes != rust.row_sizes),
+    ("noSaturation", |model, rust| model.counters != rust.counters),
+    ("staleSize", |model, rust| model.updated_size != rust.updated_size),
+    ("firstRowSize", |model, rust| model.updated_size != rust.updated_size),
+  ];
+  assert_all_rejected(bugs.map(|(bug, differs)| {
     let entry = ModelEntry::new("frequency_sketch", "narrow", &narrow_params(bug), None);
-    let error = replay_mbt(
-      "frequency_sketch_broken_model",
-      entry.spec(),
-      Some("narrow"),
-      "0x2a01",
-      40,
-      25,
-      NarrowDriver::default(),
-    )
-    .expect_err("the real counter matrix is not broken");
-    assert_eq!(error.to_string(), "State invariant failed", "{bug}");
-  }
+    rejected_as_named(bug, NarrowDriver::default(), None, differs, |observed| {
+      replay_mbt("frequency_sketch_broken_model", entry.spec(), Some("narrow"), "0x2a01", 40, 25, observed)
+    })
+  }));
 }

@@ -64,7 +64,7 @@
 use alloc::{
   collections::{BTreeMap, BTreeSet},
   format,
-  string::{String, ToString},
+  string::String,
   vec::Vec,
 };
 
@@ -85,7 +85,7 @@ use crate::kernel::{
   message::{Envelope, Message},
   supervision::FailureCatcher,
   sync::Arc,
-  tests::{pick_i64, run_mbt, ChannelBoundary},
+  tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
 const SPEC: &str = "specs/event_stream_unsubscriber.qnt";
@@ -434,9 +434,14 @@ fn assert_rust_rejects(step: &str) {
       seed: String::from(SEED),
     },
   };
-  let error =
-    run_test(EventStreamUnsubscriberDriver::default(), config).expect_err("the real executor rechecks and posts");
-  assert_eq!(error.to_string(), "State invariant failed", "{step}");
+  // The real executor rechecks and posts, so what it watches differs (#979).
+  assert_all_rejected([rejected_as_named(
+    step,
+    EventStreamUnsubscriberDriver::default(),
+    None,
+    |model, rust| model.watched != rust.watched,
+    |observed| run_test(observed, config),
+  )]);
 }
 
 #[test]

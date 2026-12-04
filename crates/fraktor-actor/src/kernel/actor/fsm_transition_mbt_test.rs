@@ -71,7 +71,7 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
 use crate::kernel::tests::ChannelBoundary;
-use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt};
+use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant};
 
 /// The listener ids of the model.
 const LISTENERS: [i64; 2] = [1, 2];
@@ -553,6 +553,8 @@ fn a_resubscribed_stopped_listener_leaves_when_its_notice_is_processed() {
   assert_eq!(after_notice.listener_count, 0, "{after_notice:?}");
 }
 
+type Mutant = TraceMutant<'static, FsmTransitionState>;
+
 // Negative controls (#739): each mutant puts one of the defects the spec
 // names in place of the action it breaks, and the real FSM rejects its traces.
 #[test]
@@ -565,13 +567,19 @@ fn fsm_transition_rejects_each_mutant() {
     ("0x194", 200, 30),
     &[
       // A stay notifies the listeners as a transition does.
-      ("stay-notifies", "action stay = all {", "action stay = stayBugNotifies\n  action stayFixed = all {"),
+      Mutant {
+        name: "stay-notifies",
+        from: "action stay = all {",
+        to: "action stay = stayBugNotifies\n  action stayFixed = all {",
+        differs: |model, rust| model.live_notified != rust.live_notified,
+      },
       // The notice of a stopped listener leaves it subscribed.
-      (
-        "notice-keeps-the-listener",
-        "action processNotice = all {",
-        "action processNotice = processNoticeBugKeeps\n  action processNoticeFixed = all {",
-      ),
+      Mutant {
+        name: "notice-keeps-the-listener",
+        from: "action processNotice = all {",
+        to: "action processNotice = processNoticeBugKeeps\n  action processNoticeFixed = all {",
+        differs: |model, rust| model.listener_count != rust.listener_count,
+      },
     ],
     FsmTransitionDriver::default,
   );

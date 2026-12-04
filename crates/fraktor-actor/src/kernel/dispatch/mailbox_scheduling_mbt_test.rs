@@ -46,16 +46,13 @@ use alloc::{
 };
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use quint_connect::{
-  runner::{run_test, Config, RunConfig},
-  Driver, Result, State, Step,
-};
+use quint_connect::{Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
 use crate::kernel::{
   dispatch::mailbox_status::MailboxStatus,
   sync::Arc,
-  tests::{pick_value, run_mbt},
+  tests::{assert_rejects_mutants, pick_value, run_mbt, TraceMutant},
 };
 
 const SPEC: &str = "specs/mailbox_scheduling.qnt";
@@ -407,73 +404,44 @@ fn mailbox_scheduling_mbt() {
   }
 }
 
+type Mutant = TraceMutant<'static, SchedulingState>;
+
 // Negative controls: each mutant changes one rule of the status part of the
-// model, and the real status must reject the mutant's traces.
-const MUTANTS: [(&str, &str, &str); 3] = [
-  // A fetch_or that also submits when the scheduled bit was already set.
-  ("submits-twice", "if (not(s.closed) and not(s.scheduled))", "if (not(s.closed))"),
-  // A Resume that takes the suspend count below zero.
-  (
-    "resume-below-zero",
-    "| Resume => { ...rest, suspendCount: if (rest.suspendCount > 0) rest.suspendCount - 1 else 0 }",
-    "| Resume => { ...rest, suspendCount: rest.suspendCount - 1 }",
-  ),
-  // A suspended mailbox that is scheduled for normal messages too.
-  (
-    "suspended-runs-for-messages",
-    "not(s.closed) and (if (s.suspendCount == 0) s.queue > 0 or s.sys.length() > 0 else s.sys.length() > 0)",
-    "not(s.closed) and (s.queue > 0 or s.sys.length() > 0)",
-  ),
-];
-
-static NEXT_MUTANT: AtomicUsize = AtomicUsize::new(0);
-
-// A copy of the spec with one mutation, in a directory of its own.
-struct Mutant {
-  dir: std::path::PathBuf,
-}
-
-impl Mutant {
-  fn new(variant: &str, from: &str, to: &str) -> Self {
-    let source = std::fs::read_to_string(SPEC).expect("the spec is readable");
-    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
-    let call = NEXT_MUTANT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("fraktor-mailbox-scheduling-{}-{call}-{variant}", std::process::id()));
-    std::fs::create_dir(&dir).expect("a new directory for this mutant");
-    let mutant = Self { dir };
-    std::fs::write(mutant.spec(), source.replacen(from, to, 1)).expect("the mutant is written");
-    mutant
-  }
-
-  fn spec(&self) -> std::path::PathBuf {
-    self.dir.join("mailbox_scheduling.qnt")
-  }
-}
-
-impl Drop for Mutant {
-  fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.dir);
-  }
-}
-
+// model, and the real status must reject the mutant's traces on what the rule
+// decides (#979).
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn mailbox_scheduling_mbt_rejects_each_mutant() {
-  for (variant, from, to) in MUTANTS {
-    let mutant = Mutant::new(variant, from, to);
-    let config = Config {
-      test_name: format!("mailbox_scheduling {variant}"),
-      gen_config: RunConfig {
-        spec: mutant.spec().to_str().expect("a UTF-8 spec path").into(),
-        main: None,
-        init: None,
-        step: None,
-        max_samples: Some(SAMPLES),
-        max_steps: Some(STEPS),
-        seed: SEED.into(),
+  assert_rejects_mutants(
+    "mailbox_scheduling",
+    SPEC,
+    None,
+    (SEED, SAMPLES, STEPS),
+    &[
+      // A fetch_or that also submits when the scheduled bit was already set.
+      Mutant {
+        name: "submits-twice",
+        from: "if (not(s.closed) and not(s.scheduled))",
+        to: "if (not(s.closed))",
+        differs: |model, rust| model.submitted != rust.submitted,
       },
-    };
-    let error = run_test(SchedulingDriver::default(), config).expect_err("the real status rejects the mutant's traces");
-    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
-  }
+      // A Resume that takes the suspend count below zero.
+      Mutant {
+        name: "resume-below-zero",
+        from: "| Resume => { ...rest, suspendCount: if (rest.suspendCount > 0) rest.suspendCount - 1 else 0 }",
+        to: "| Resume => { ...rest, suspendCount: rest.suspendCount - 1 }",
+        differs: |model, rust| {
+          model.open.as_ref().map(|open| open.suspend_count) != rust.open.as_ref().map(|open| open.suspend_count)
+        },
+      },
+      // A suspended mailbox that is scheduled for normal messages too.
+      Mutant {
+        name: "suspended-runs-for-messages",
+        from: "not(s.closed) and (if (s.suspendCount == 0) s.queue > 0 or s.sys.length() > 0 else s.sys.length() > 0)",
+        to: "not(s.closed) and (s.queue > 0 or s.sys.length() > 0)",
+        differs: |model, rust| model.submitted != rust.submitted,
+      },
+    ],
+    SchedulingDriver::default,
+  );
 }
