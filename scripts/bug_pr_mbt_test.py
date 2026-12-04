@@ -15,6 +15,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import bug_pr_mbt  # noqa: E402
+import bug_pr_mbt_github  # noqa: E402
+import bug_pr_mbt_routes  # noqa: E402
 
 REPO = "owner/repo"
 SPEC = "crates/demo/specs/demo.qnt"
@@ -155,8 +157,8 @@ class BugPullRequestTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.repo = Repository(Path(directory.name))
-        self.repo.write(bug_pr_mbt.TARGETS, TARGETS)
-        self.repo.write(bug_pr_mbt.REPLAYS, REPLAYS)
+        self.repo.write(bug_pr_mbt_routes.TARGETS, TARGETS)
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, REPLAYS)
         self.repo.write(SPEC, QNT)
         self.repo.write(OTHER_SPEC, "module other {\n  val x = 1\n}\n")
         self.repo.write(FIXTURE, FIXTURES)
@@ -219,8 +221,8 @@ class BugPullRequestTests(unittest.TestCase):
         targets = json.loads(json.dumps(TARGETS))
         for row in targets["targets"].values():
             row["spec"] = moved
-        self.repo.write(bug_pr_mbt.TARGETS, targets)
-        self.repo.write(bug_pr_mbt.REPLAYS, {moved: REPLAYS[SPEC]})
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {moved: REPLAYS[SPEC]})
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
 
     def test_a_removal_does_not_satisfy(self):
@@ -242,7 +244,7 @@ class BugPullRequestTests(unittest.TestCase):
     def test_a_row_without_run_is_satisfied_by_its_own_rust_replay_only(self):
         targets = json.loads(json.dumps(TARGETS))
         del targets["targets"]["bug-1"]["run"]
-        self.repo.write(bug_pr_mbt.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
         self.repo.commit("random replay row")
         self.base = self.repo.git("rev-parse", "HEAD")
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
@@ -264,7 +266,7 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.edit(SPEC, "  run dTest", "  run eTest = init.then(step).then(init)\n  run dTest")
         targets = json.loads(json.dumps(TARGETS))
         targets["targets"]["bug-5"] = target(5, "eTest", "a")
-        self.repo.write(bug_pr_mbt.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
         self.assertTrue(self.verdict("MBT #5: bug-5", issues=(5,)).passed)
 
     def test_every_issue_is_judged_on_its_own(self):
@@ -277,7 +279,7 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
         targets = json.loads(json.dumps(TARGETS))
         targets["targets"]["bug-2"]["issue"] = 1
-        self.repo.write(bug_pr_mbt.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
         self.assert_missing(self.verdict("MBT #1: bug-1 bug-2"), "`bug-2`: この PR の差分に")
 
     # --- the body -----------------------------------------------------------
@@ -366,15 +368,24 @@ class BugPullRequestTests(unittest.TestCase):
         github = FakeGitHub({10: pull_request(10, "", [issue(1)], "0" * 40)})
         self.assertIn("head が", self.indeterminate(github).indeterminate)
 
+    def test_an_unreadable_catalog_is_indeterminate(self):
+        self.repo.write(bug_pr_mbt_routes.TARGETS, "{")
+        code, output = self.run_pr("MBT #1: bug-1", [issue(1)])
+        self.assertEqual(code, 0)
+        self.assertIn("を読めない", output)
+        self.repo.write(bug_pr_mbt_routes.TARGETS, {"targets": {"bug-1": {"issue": 1}}})
+        code, output = self.run_pr("MBT #1: bug-1", [issue(1)], enforce=True)
+        self.assertEqual(code, 2)
+
     def test_graphql_errors_are_indeterminate(self):
         responses = [
             mock.Mock(returncode=0, stdout=json.dumps({"data": {"repository": None}, "errors": [{"message": "rate limited"}]}), stderr=""),
             mock.Mock(returncode=1, stdout="", stderr="HTTP 502"),
         ]
         for response in responses:
-            with self.subTest(response=response.stdout or response.stderr), mock.patch.object(bug_pr_mbt.subprocess, "run", return_value=response):
-                with self.assertRaises(bug_pr_mbt.Indeterminate):
-                    bug_pr_mbt.gh_graphql(bug_pr_mbt.PR_QUERY, {"owner": "o", "name": "n", "number": 1, "after": None})
+            with self.subTest(response=response.stdout or response.stderr), mock.patch.object(bug_pr_mbt_github.subprocess, "run", return_value=response):
+                with self.assertRaises(bug_pr_mbt_github.Indeterminate):
+                    bug_pr_mbt_github.gh_graphql(bug_pr_mbt_github.PR_QUERY, {"owner": "o", "name": "n", "number": 1, "after": None})
 
     def test_indeterminate_fails_only_in_enforce_mode(self):
         github = FakeGitHub({})
@@ -441,18 +452,18 @@ class BugPullRequestTests(unittest.TestCase):
 
 class RouteContentTests(unittest.TestCase):
     def test_a_run_ends_at_the_next_declaration_or_the_module(self):
-        self.assertEqual(bug_pr_mbt.quint_run(QNT, "demo", "aTest"), ["run", "aTest", "=", "init", ".", "then", "(", "step", ")"])
-        self.assertEqual(bug_pr_mbt.quint_run(QNT, "demo", "dTest")[-1], ")")
-        self.assertIsNone(bug_pr_mbt.quint_run(QNT, "other", "aTest"))
-        self.assertIsNone(bug_pr_mbt.quint_run(QNT, "demo", "zTest"))
+        self.assertEqual(bug_pr_mbt_routes.quint_run(QNT, "demo", "aTest"), ["run", "aTest", "=", "init", ".", "then", "(", "step", ")"])
+        self.assertEqual(bug_pr_mbt_routes.quint_run(QNT, "demo", "dTest")[-1], ")")
+        self.assertIsNone(bug_pr_mbt_routes.quint_run(QNT, "other", "aTest"))
+        self.assertIsNone(bug_pr_mbt_routes.quint_run(QNT, "demo", "zTest"))
 
     def test_rust_bodies_keep_strings_and_drop_comments(self):
         source = 'fn a() { let s = "}"; // }\n let r = r#"{"#; let c = \'}\'; }\nfn a_b() {}'
-        [body] = bug_pr_mbt.rust_function_bodies(source, "a")
+        [body] = bug_pr_mbt_routes.rust_function_bodies(source, "a")
         self.assertEqual(body[-1], "}")
         self.assertIn('"}"', body)
         self.assertNotIn("// }", body)
-        self.assertIsNone(bug_pr_mbt.rust_function_bodies(source, "missing"))
+        self.assertIsNone(bug_pr_mbt_routes.rust_function_bodies(source, "missing"))
 
 
 if __name__ == "__main__":
