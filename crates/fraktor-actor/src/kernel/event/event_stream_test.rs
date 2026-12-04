@@ -20,7 +20,7 @@
 
 use alloc::{format, string::String, vec::Vec};
 use std::process::Command;
-use std::sync::Barrier;
+use std::sync::{mpsc, Barrier};
 
 use super::EventStream;
 use crate::kernel::actor_ref::ActorRef;
@@ -30,6 +30,7 @@ use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
+mod event_stream_subscriptions_mbt_test;
 mod event_stream_unsubscriber_mbt_test;
 
 fn installed_unsubscriber(stream: &EventStream) -> ActorRef {

@@ -20,13 +20,18 @@
 //! relative to it (`specs/<name>.qnt`). The CI quint job runs them with
 //! `cargo test -p fraktor-testkit --lib _mbt_test:: -- --ignored`.
 
-use std::path::PathBuf;
+use std::{
+  cell::RefCell,
+  fmt::{Debug, Formatter},
+  path::PathBuf,
+  rc::Rc,
+};
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
-  Driver, Result, Step,
+  Driver, Result, State, Step,
 };
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
 /// Replays `samples` random traces of `spec`, of at most `steps` steps, from
 /// `seed`, against `driver`.
@@ -89,5 +94,109 @@ impl Mutant {
 impl Drop for Mutant {
   fn drop(&mut self) {
     let _ = std::fs::remove_dir_all(&self.dir);
+  }
+}
+
+/// The first state at which a replay differs from its model.
+struct Divergence {
+  action: String,
+  model: String,
+  implementation: String,
+  expected: bool,
+}
+
+struct Observation<S> {
+  action: String,
+  differs: fn(&S, &S) -> bool,
+  divergence: Option<Divergence>,
+}
+
+/// `D` with each state compared through [`ObservedState`], which keeps the
+/// first divergence in the shared observation. This copies the one in the
+/// tests of `fraktor-actor`, which this crate cannot reach.
+pub(crate) struct ObservedDriver<D: Driver> {
+  driver: D,
+  observation: Rc<RefCell<Observation<D::State>>>,
+}
+
+impl<D: Driver> Driver for ObservedDriver<D> {
+  type State = ObservedState<D>;
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.observation.borrow_mut().action.clone_from(&step.action_taken);
+    self.driver.step(step)
+  }
+
+  fn config() -> quint_connect::Config {
+    D::config()
+  }
+}
+
+/// A state of `D`. The runner compares the model's state, which has no
+/// observation, with the implementation's.
+pub(crate) struct ObservedState<D: Driver> {
+  state: D::State,
+  observation: Option<Rc<RefCell<Observation<D::State>>>>,
+}
+
+impl<D: Driver> Debug for ObservedState<D> {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    self.state.fmt(f)
+  }
+}
+
+impl<'de, D: Driver> Deserialize<'de> for ObservedState<D> {
+  fn deserialize<De: Deserializer<'de>>(deserializer: De) -> std::result::Result<Self, De::Error> {
+    D::State::deserialize(deserializer).map(|state| Self { state, observation: None })
+  }
+}
+
+impl<D: Driver> PartialEq for ObservedState<D> {
+  fn eq(&self, other: &Self) -> bool {
+    let same = self.state == other.state;
+    let (model, implementation) = if self.observation.is_some() { (other, self) } else { (self, other) };
+    if let (false, Some(observation)) = (same, implementation.observation.as_ref()) {
+      let mut observation = observation.borrow_mut();
+      if observation.divergence.is_none() {
+        let divergence = Divergence {
+          action: observation.action.clone(),
+          model: format!("{:#?}", model.state),
+          implementation: format!("{:#?}", implementation.state),
+          expected: (observation.differs)(&model.state, &implementation.state),
+        };
+        observation.divergence = Some(divergence);
+      }
+    }
+    same
+  }
+}
+
+impl<D: Driver> State<ObservedDriver<D>> for ObservedState<D> {
+  fn from_driver(driver: &ObservedDriver<D>) -> Result<Self> {
+    Ok(Self { state: D::State::from_driver(&driver.driver)?, observation: Some(driver.observation.clone()) })
+  }
+}
+
+/// Asserts that `replay`, which runs `driver` against the traces of a
+/// negative control, is rejected at the first state that differs from the
+/// model, where `differs(model, implementation)` holds. A rejection on any
+/// other difference does not show that the implementation keeps the rule the
+/// control breaks (#979).
+pub(crate) fn assert_rejected_as_named<D: Driver>(
+  name: &str,
+  driver: D,
+  differs: fn(&D::State, &D::State) -> bool,
+  replay: impl FnOnce(ObservedDriver<D>) -> Result,
+) {
+  let observation = Rc::new(RefCell::new(Observation { action: String::new(), differs, divergence: None }));
+  let result = replay(ObservedDriver { driver, observation: observation.clone() });
+  let divergence = observation.borrow_mut().divergence.take();
+  match (result, divergence) {
+    | (Err(error), Some(divergence)) if error.to_string() == "State invariant failed" && divergence.expected => {},
+    | (Err(error), Some(divergence)) => panic!(
+      "{name}: expected a rejection on the difference it names, got `{error}` after {}\nmodel: {}\nimplementation: {}",
+      divergence.action, divergence.model, divergence.implementation
+    ),
+    | (result, _) => panic!("{name}: expected a rejection, got {result:?}"),
   }
 }

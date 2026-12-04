@@ -52,10 +52,7 @@
 //! `UnhandledMessage`) and `initDefaultRestartsDeathPact` (the default strategy
 //! restarts on `DeathPactException`) must not replay.
 
-use alloc::{
-  format,
-  string::{String, ToString},
-};
+use alloc::{format, string::String};
 use core::any::Any;
 
 use quint_connect::{
@@ -77,7 +74,7 @@ use crate::kernel::{
   message::Message,
   supervision::{Directive, FailureKind, SupervisorStrategy},
   sync::Arc,
-  tests::{pick_enum, pick_i64, run_mbt, ChannelBoundary},
+  tests::{assert_all_rejected, pick_enum, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
 const SPEC: &str = "specs/death_pact_supervision.qnt";
@@ -417,7 +414,9 @@ impl Driver for DeathPactDriver {
   }
 }
 
-fn replay_broken_mode(init: &str) -> Result {
+// The broken mode `init` must be rejected where `differs(model, rust)` holds:
+// on what the rule it breaks decides (#979).
+fn assert_rust_rejects(init: &str, differs: fn(&DeathPactState, &DeathPactState) -> bool) {
   let config = Config {
     test_name: format!("death_pact_supervision_{init}"),
     gen_config: RunConfig {
@@ -430,7 +429,9 @@ fn replay_broken_mode(init: &str) -> Result {
       seed: String::from(SEED),
     },
   };
-  run_test(DeathPactDriver::default(), config)
+  assert_all_rejected([rejected_as_named(init, DeathPactDriver::default(), None, differs, |observed| {
+    run_test(observed, config)
+  })]);
 }
 
 #[test]
@@ -442,14 +443,13 @@ fn death_pact_supervision_matches_quint_spec() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_publish_an_unhandled_terminated() {
-  let error = replay_broken_mode("initCurrentBug").expect_err("the real system raises DeathPactException instead");
-  assert_eq!(error.to_string(), "State invariant failed");
+  // The real system raises DeathPactException instead.
+  assert_rust_rejects("initCurrentBug", |model, rust| model.w.unhandled_published != rust.w.unhandled_published);
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_where_the_default_strategy_restarts_on_death_pact() {
-  let error =
-    replay_broken_mode("initDefaultRestartsDeathPact").expect_err("the real default strategy stops the monitor");
-  assert_eq!(error.to_string(), "State invariant failed");
+  // The real default strategy stops the monitor.
+  assert_rust_rejects("initDefaultRestartsDeathPact", |model, rust| model.w.monitor.state != rust.w.monitor.state);
 }

@@ -26,49 +26,10 @@ use std::time::Instant;
 use super::{MetricKey, MetricsKit, MetricsKitSettings, ReporterThreadState};
 
 const HANG_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum ShutdownEvent {
-  StartedJoin,
-  ReachedJoinWait,
-  BeforeShutdownReturn { reporter_exited: bool },
-  Returned { reporter_exited: bool },
-}
+const EARLY_RETURN_WINDOW: Duration = Duration::from_millis(250);
 
 thread_local! {
-  static SHUTDOWN_OBSERVER: RefCell<Option<ShutdownObserver>> = const { RefCell::new(None) };
   static REPORTER_EXIT: RefCell<Option<ReporterExit>> = const { RefCell::new(None) };
-}
-
-struct ShutdownObserver {
-  events: Sender<ShutdownEvent>,
-  reporter_exited: Arc<AtomicBool>,
-}
-
-pub(super) fn observe_shutdown(event: ShutdownEvent) {
-  if let Some(observer) = SHUTDOWN_OBSERVER.with(|observer| observer.borrow_mut().take()) {
-    observer.events.send(event).ok();
-  }
-}
-
-pub(super) fn observe_join_wait(state: &ReporterThreadState) -> Option<JoinWait> {
-  if !matches!(state, ReporterThreadState::Joining) {
-    return None;
-  }
-  let observer = SHUTDOWN_OBSERVER.with(|observer| observer.borrow_mut().take())?;
-  observer.events.send(ShutdownEvent::ReachedJoinWait).ok();
-  Some(JoinWait(observer))
-}
-
-pub(super) struct JoinWait(ShutdownObserver);
-
-impl Drop for JoinWait {
-  fn drop(&mut self) {
-    // The guard spans the whole call, including any spurious wakes. It
-    // records the return boundary while the caller still holds the state lock.
-    let reporter_exited = self.0.reporter_exited.load(Ordering::Acquire);
-    self.0.events.send(ShutdownEvent::BeforeShutdownReturn { reporter_exited }).ok();
-  }
 }
 
 struct ReporterExit(Arc<AtomicBool>);
@@ -101,15 +62,32 @@ impl Write for BlockingWriter {
   }
 }
 
-fn spawn_shutdown(kit: Arc<MetricsKit>, reporter_exited: Arc<AtomicBool>) -> (Receiver<ShutdownEvent>, JoinHandle<()>) {
-  let (events, receiver) = mpsc::channel();
+fn spawn_shutdown(kit: Arc<MetricsKit>, reporter_exited: Arc<AtomicBool>) -> (Receiver<bool>, JoinHandle<()>) {
+  let (started, ready) = mpsc::sync_channel(0);
+  let (finished, returned) = mpsc::channel();
   let caller = thread::spawn(move || {
-    let observer = ShutdownObserver { events: events.clone(), reporter_exited: Arc::clone(&reporter_exited) };
-    SHUTDOWN_OBSERVER.with(|slot| *slot.borrow_mut() = Some(observer));
+    started.send(()).expect("signal shutdown caller start");
     kit.shutdown_metrics();
-    events.send(ShutdownEvent::Returned { reporter_exited: reporter_exited.load(Ordering::Acquire) }).ok();
+    finished.send(reporter_exited.load(Ordering::Acquire)).ok();
   });
-  (receiver, caller)
+  ready.recv_timeout(HANG_TIMEOUT).expect("shutdown caller started");
+  (returned, caller)
+}
+
+fn wait_for_unlocked_join(kit: &MetricsKit) {
+  let deadline = Instant::now() + HANG_TIMEOUT;
+  loop {
+    match kit.shared.reporter_thread.try_lock() {
+      | Ok(state) if matches!(*state, ReporterThreadState::Joining) => return,
+      | Ok(state) if matches!(*state, ReporterThreadState::Finished) => {
+        panic!("the reporter was marked finished while still blocked in the writer");
+      },
+      | Ok(_) | Err(TryLockError::WouldBlock) => {},
+      | Err(TryLockError::Poisoned(error)) => panic!("reporter state lock poisoned: {error}"),
+    }
+    assert!(Instant::now() < deadline, "caller did not join the reporter without holding the state lock");
+    thread::yield_now();
+  }
 }
 
 #[test]
@@ -132,44 +110,28 @@ fn concurrent_shutdowns_both_wait_for_the_reporter_thread() {
   kit.average_gauge(&MetricKey::from_string("avg-size")).expect("register gauge").add(4);
   writer_entered.recv_timeout(HANG_TIMEOUT).expect("reporter entered the writer");
 
-  let (first_events, first) = spawn_shutdown(Arc::clone(&kit), Arc::clone(&reporter_exited));
-  assert_eq!(first_events.recv_timeout(HANG_TIMEOUT).expect("first shutdown event"), ShutdownEvent::StartedJoin);
+  let (first_returned, first) = spawn_shutdown(Arc::clone(&kit), Arc::clone(&reporter_exited));
+  wait_for_unlocked_join(&kit);
 
-  let (second_events, second) = spawn_shutdown(Arc::clone(&kit), Arc::clone(&reporter_exited));
+  let (second_returned, second) = spawn_shutdown(Arc::clone(&kit), Arc::clone(&reporter_exited));
   assert_eq!(
-    second_events.recv_timeout(HANG_TIMEOUT).expect("second shutdown event"),
-    ShutdownEvent::ReachedJoinWait,
+    second_returned.recv_timeout(EARLY_RETURN_WINDOW),
+    Err(mpsc::RecvTimeoutError::Timeout),
     "the second shutdown returned while the reporter was still blocked in the writer"
   );
-  // The second caller must release the state lock by entering the condvar
-  // wait. If it returns instead, the guard sends its event before unlocking.
-  let deadline = Instant::now() + HANG_TIMEOUT;
-  let state = loop {
-    match kit.shared.reporter_thread.try_lock() {
-      | Ok(state) => break state,
-      | Err(TryLockError::WouldBlock) => {
-        assert!(Instant::now() < deadline, "the second caller did not release the reporter state lock");
-        thread::yield_now();
-      },
-      | Err(TryLockError::Poisoned(error)) => panic!("reporter state lock poisoned: {error}"),
-    }
-  };
-  assert_eq!(
-    second_events.try_recv(),
-    Err(mpsc::TryRecvError::Empty),
-    "the second shutdown returned before the reporter exited"
-  );
-  drop(state);
+  wait_for_unlocked_join(&kit);
+  for (name, returned) in [("first", &first_returned), ("second", &second_returned)] {
+    assert_eq!(
+      returned.try_recv(),
+      Err(mpsc::TryRecvError::Empty),
+      "the {name} shutdown returned while the reporter was still blocked in the writer"
+    );
+  }
   drop(release_writer);
 
-  assert_eq!(
-    second_events.recv_timeout(HANG_TIMEOUT).expect("second shutdown return boundary"),
-    ShutdownEvent::BeforeShutdownReturn { reporter_exited: true }
-  );
-  for (name, events, caller) in [("first", first_events, first), ("second", second_events, second)] {
-    assert_eq!(
-      events.recv_timeout(HANG_TIMEOUT).expect("shutdown returned after writer release"),
-      ShutdownEvent::Returned { reporter_exited: true },
+  for (name, returned, caller) in [("first", first_returned, first), ("second", second_returned, second)] {
+    assert!(
+      returned.recv_timeout(HANG_TIMEOUT).expect("shutdown returned after writer release"),
       "the {name} shutdown returned before the reporter exited"
     );
     caller.join().expect("shutdown caller");
