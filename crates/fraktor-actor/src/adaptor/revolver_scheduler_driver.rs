@@ -58,7 +58,7 @@ impl RevolverSchedulerDriver {
     let handle = thread::Builder::new()
       .name(String::from("fraktor-scheduler"))
       .spawn(move || {
-        Self::run_loop(&worker_scheduler, &worker_wake);
+        Self::run_loop(&*worker_scheduler, &worker_wake);
       })
       .expect("failed to spawn fraktor-scheduler thread");
     Self { scheduler, wake, handle: Mutex::new(Some(handle)) }
