@@ -142,11 +142,11 @@ def measure(binary: str, test: str, messages: int, out: Path) -> tuple[dict[str,
     run = subprocess.run(
         [binary, test, "--exact", "--test-threads=1", "--nocapture"], env=env, capture_output=True, text=True
     )
-    sys.stdout.write(run.stdout)
-    sys.stderr.write(run.stderr)
     if "running 1 test\n" not in run.stdout:
-        sys.exit(f"{test}: the filter must select exactly one test")
+        sys.exit(f"{test}: the filter must select exactly one test\n{run.stdout}{run.stderr}")
     passed = run.returncode == 0
+    if not passed:
+        print(f"{test} with {messages} messages failed:\n{run.stdout}{run.stderr}", file=sys.stderr)
     subprocess.run([tool("llvm-profdata"), "merge", "-sparse", str(raw), "-o", str(data)], check=True)
     export = subprocess.run(
         [tool("llvm-cov"), "export", "-format=text", "-skip-functions", f"-instr-profile={data}", binary],
