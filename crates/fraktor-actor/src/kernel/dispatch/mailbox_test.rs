@@ -740,6 +740,9 @@ impl<C: MailboxCell> Mailbox<C> {
 
   /// Takes the actor out of its slot, panicking when it is absent.
   pub(crate) fn take_cell(&self) -> std::boxed::Box<C> {
-    self.try_take_cell().expect("two runs of one mailbox at once (invariant I1)")
+    let super::AcquireCell::Acquired(cell) = self.acquire_cell_for_run() else {
+      panic!("two runs of one mailbox at once (invariant I1)");
+    };
+    cell
   }
 }

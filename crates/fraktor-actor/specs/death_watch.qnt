@@ -17,6 +17,8 @@
 // DeathWatch protocol for stage 4c-1 of #255 (#234): system-message Watch,
 // Unwatch, and DeathWatchNotification, per-cell DeathWatch state, closed
 // mailbox replies, T1 unwatch on terminate, and T4 parent-first notification.
+// #890 adds a watch on a cell of another actor system (#449) and the default
+// preRestart, which unwatches each child before it stops it (#400).
 //
 // Correspondence with Apache Pekko v2.0.0 (9fbd2283b1cf701c90a1223bf621942c191db61f)
 // and fraktor-actor (stage 4c-1 target):
@@ -39,12 +41,20 @@
 // |                      | dungeon/DeathWatch.scala:134-164 (tellWatchersWeDied)        |                                                         |
 // | routeClosed(t)       | ActorRef.scala:643-728 (EmptyLocalActorRef,                  | Executor::route_closed_system_message,                  |
 // |                      | DeadLetterActorRef.specialHandle)                            | DeadLettersShared::route_system_undeliverable           |
+// | restart(t)           | dungeon/FaultHandling.scala:92-114 (faultRecreate)           | the supervisor's Restart -> Actor::pre_restart          |
+// |                      | Actor.scala:627-633 (preRestart: unwatch, then stop, each    | (default: unwatch, then stop, each child)               |
+// |                      | child)                                                       |                                                         |
 // | watching / watchedBy | dungeon/DeathWatch.scala:28-33 (watching, watchedBy,         | ActorCell.death_watch (DeathWatch: watching,            |
 // | / terminatedQueued   | terminatedQueued)                                            | watched_by, terminated_queued)                          |
 //
 // Scope and limitations (what this model intentionally omits):
 // - Locks, worker threads, and Drop / memory-reclamation ordering.
-// - Remote AddressTerminated notifications (#449 cross-system watch).
+// - Remote AddressTerminated notifications. A watch across two actor
+//   systems of one process is modelled (#449): Pekko sends the Watch to the
+//   watchee's own cell (DeathWatch.scala:36-66) whatever system it is in.
+// - The suspension of a restarting cell and the re-creation of its instance
+//   (FaultHandling.scala:278 finishRecreate). restart(t) is the part of a
+//   restart that touches DeathWatch: the default preRestart of t.
 // - DeathPactException when Terminated is unhandled (#219).
 // - Identify / ActorIdentity (#397) and wildcard ActorSelection (stage 4c-3).
 // - System-message replay closing mid-drain (#445).
@@ -96,6 +106,8 @@ module death_watch {
     | DWNAsDeadLetter
     | IgnoreDWNIfNotWatching
     | SelfWatch
+    | ForeignWatchAnsweredAsClosed
+    | PreRestartKeepsWatch
 
   // Actors:
   //   "p" - parent cell of "c"
@@ -103,9 +115,14 @@ module death_watch {
   //   "w" - external watcher cell
   //   "x" - initially closed cell
   //   "d" - deadLetters endpoint
-  pure val LiveInitCells = Set("p", "c", "w")
-  pure val Cells = Set("p", "c", "w", "x")
-  pure val Actors = Set("p", "c", "w", "x", "d")
+  //   "o" - cell of another actor system
+  pure val LiveInitCells = Set("p", "c", "w", "o")
+  pure val Cells = Set("p", "c", "w", "x", "o")
+  pure val Actors = Set("p", "c", "w", "x", "d", "o")
+  pure val OtherSystem = Set("o")
+
+  pure def sameSystem(a: str, b: str): bool =
+    OtherSystem.contains(a) == OtherSystem.contains(b)
 
   var phase: str -> Phase
   var watching: str -> Set[str]
@@ -123,6 +140,9 @@ module death_watch {
   var deliveredCount: (str, str) -> int
   var finishDwnLog: List[(str, str)]
   var faultMode: FaultMode
+  // (parent, child): the parent's preRestart stopped the child, and the
+  // parent has not watched it again since.
+  var restartUnwatched: Set[(str, str)]
 
   pure def emptySetMap: str -> Set[str] =
     Actors.mapBy(_ => Set())
@@ -137,7 +157,7 @@ module death_watch {
     tuples(Actors, Actors).mapBy(_ => 0)
 
   pure def initPhase: str -> Phase =
-    Map("p" -> Open, "c" -> Open, "w" -> Open, "x" -> Closed, "d" -> Closed)
+    Map("p" -> Open, "c" -> Open, "w" -> Open, "x" -> Closed, "d" -> Closed, "o" -> Open)
 
   pure def countPair(xs: List[(str, str)], target: (str, str)): int =
     xs.select(x => x == target).length()
@@ -167,6 +187,7 @@ module death_watch {
     deliveredCount' = zeroPairMap,
     finishDwnLog' = List(),
     faultMode' = mode,
+    restartUnwatched' = Set(),
   }
 
   action init = initWith(Ok)
@@ -188,10 +209,15 @@ module death_watch {
     deliveredCount' = deliveredCount,
     finishDwnLog' = finishDwnLog,
     faultMode' = faultMode,
+    restartUnwatched' = restartUnwatched,
   }
 
   // Action 1: ActorContext::watch / watch_with (DeathWatch.scala:36-66).
-  // Optimistically inserts t into watching[s] before sending Watch(s, t).
+  // Optimistically inserts t into watching[s] before sending Watch(s, t),
+  // to t's own cell even when t is in another actor system.
+  // ForeignWatchAnsweredAsClosed is the executor before #449: a Watch for a
+  // cell of another system went to the sender's table of references without
+  // a cell, which answered it as from a closed target.
   action watch(s: str, t: str): bool = all {
     s.in(Cells),
     t.in(Actors),
@@ -199,7 +225,11 @@ module death_watch {
     if (faultMode == SelfWatch) true else s != t,
     not(watching.get(s).contains(t)),
     watching' = watching.set(s, watching.get(s).union(Set(t))),
-    sys' = sys.set(t, sys.get(t).append(Watch(mkPair(s, t)))),
+    sys' =
+      if (faultMode == ForeignWatchAnsweredAsClosed and not(sameSystem(s, t)))
+        sys.set(s, sys.get(s).append(mkDwn(t, false, false, false)))
+      else
+        sys.set(t, sys.get(t).append(Watch(mkPair(s, t)))),
     watchCycles' = watchCycles.set((s, t), watchCycles.get((s, t)) + 1),
     phase' = phase,
     watchedBy' = watchedBy,
@@ -213,6 +243,7 @@ module death_watch {
     deliveredCount' = deliveredCount,
     finishDwnLog' = finishDwnLog,
     faultMode' = faultMode,
+    restartUnwatched' = restartUnwatched.exclude(Set((s, t))),
   }
 
   // Action 2: ActorContext::unwatch (DeathWatch.scala:68-80).
@@ -241,6 +272,7 @@ module death_watch {
       deliveredCount' = deliveredCount,
       finishDwnLog' = finishDwnLog,
       faultMode' = faultMode,
+      restartUnwatched' = restartUnwatched,
     }
   }
 
@@ -272,6 +304,7 @@ module death_watch {
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
           faultMode' = faultMode,
+          restartUnwatched' = restartUnwatched,
         }
       | _ => failUnchanged
     }
@@ -301,6 +334,7 @@ module death_watch {
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
           faultMode' = faultMode,
+          restartUnwatched' = restartUnwatched,
         }
       | _ => failUnchanged
     }
@@ -348,6 +382,7 @@ module death_watch {
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
           faultMode' = faultMode,
+          restartUnwatched' = restartUnwatched,
         }
       | _ => failUnchanged
     }
@@ -387,6 +422,7 @@ module death_watch {
           watchCycles' = watchCycles,
           finishDwnLog' = finishDwnLog,
           faultMode' = faultMode,
+          restartUnwatched' = restartUnwatched,
         }
     }
   }
@@ -416,6 +452,7 @@ module death_watch {
       deliveredCount' = deliveredCount,
       finishDwnLog' = finishDwnLog,
       faultMode' = faultMode,
+      restartUnwatched' = restartUnwatched,
     }
   }
 
@@ -475,6 +512,7 @@ module death_watch {
       watchCycles' = watchCycles,
       deliveredCount' = deliveredCount,
       faultMode' = faultMode,
+      restartUnwatched' = restartUnwatched,
     }
   }
 
@@ -517,6 +555,7 @@ module death_watch {
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
           faultMode' = faultMode,
+          restartUnwatched' = restartUnwatched,
         }
       | Unwatch(_) => all {
           sys' = sysPopped,
@@ -536,6 +575,7 @@ module death_watch {
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
           faultMode' = faultMode,
+          restartUnwatched' = restartUnwatched,
         }
       | DWN(_) => all {
           sys' = sysPopped,
@@ -555,7 +595,50 @@ module death_watch {
           deliveredCount' = deliveredCount,
           finishDwnLog' = finishDwnLog,
           faultMode' = faultMode,
+          restartUnwatched' = restartUnwatched,
         }
+    }
+  }
+
+  // Action 10: a restart of the parent "p" by its supervisor
+  // (FaultHandling.scala:92-114 faultRecreate) runs the default preRestart
+  // (Actor.scala:627-633): for each child, context.unwatch(child), then
+  // context.stop(child). The child's stop is beginStop of the child.
+  // PreRestartKeepsWatch is the default pre_restart before #400: it stops the
+  // child without unwatching it, so the restarted instance gets the child's
+  // Terminated.
+  action restart(t: str): bool = all {
+    t == "p",
+    phase.get(t) == Open,
+    childHeld,
+    phase.get("c") == Open,
+    val unwatches = faultMode != PreRestartKeepsWatch
+    val wasWatching = unwatches and watching.get(t).contains("c")
+    val childTargets = watching.get("c")
+    val sysUnwatched =
+      if (wasWatching) sys.set("c", sys.get("c").append(Unwatch(mkPair(t, "c")))) else sys
+    val watchingUnwatched =
+      if (unwatches) watching.set(t, watching.get(t).exclude(Set("c"))) else watching
+    val queuedUnwatched =
+      if (unwatches) terminatedQueued.set(t, terminatedQueued.get(t).exclude(Set("c"))) else terminatedQueued
+    all {
+      phase' = phase.set("c", Stopping),
+      watching' = watchingUnwatched.set("c", Set()),
+      terminatedQueued' = queuedUnwatched.set("c", Set()),
+      sys' = childTargets.fold(sysUnwatched, (acc, target) =>
+        acc.set(target, acc.get(target).append(Unwatch(mkPair("c", target))))),
+      restartUnwatched' = restartUnwatched.union(Set((t, "c"))),
+      watchedBy' = watchedBy,
+      normal' = normal,
+      childHeld' = childHeld,
+      parentDwnHandled' = parentDwnHandled,
+      delivered' = delivered,
+      deadLetters' = deadLetters,
+      closedWatchLog' = closedWatchLog,
+      watchCycles' = watchCycles,
+      deliveredCount' = deliveredCount,
+      finishDwnLog' = finishDwnLog,
+      faultMode' = faultMode,
     }
   }
 
@@ -580,9 +663,10 @@ module death_watch {
     finishStop(t),
     nondet t = oneOf(Actors)
     routeClosed(t),
+    restart("p"),
   }
 
-  // --- 8 Invariants ---
+  // --- 10 Invariants ---
 
   // 1. No actor ever includes itself in watching or watchedBy.
   val noSelfWatch = Actors.forall(a =>
@@ -658,6 +742,20 @@ module death_watch {
     )
   )
 
+  // 9. A Terminated is queued or delivered only for an actor that has
+  //    stopped: a watch of a live cell of another system is not answered
+  //    as from a closed target.
+  val noticeOnlyAfterStop = and {
+    Cells.forall(s => terminatedQueued.get(s).forall(a => phase.get(a) == Closed)),
+    delivered.indices().forall(i => phase.get(delivered[i]._2) == Closed),
+  }
+
+  // 10. After its preRestart, a parent neither watches the children it
+  //     stopped nor has their Terminated queued, until it watches them again.
+  val preRestartUnwatches = restartUnwatched.forall(pair =>
+    not(watching.get(pair._1).contains(pair._2)) and not(terminatedQueued.get(pair._1).contains(pair._2))
+  )
+
   val invariant = and {
     noSelfWatch,
     closedWatchAnswered,
@@ -667,6 +765,8 @@ module death_watch {
     noDuplicateNotice,
     parentBeforeWatchers,
     stoppingWatcherUnwatches,
+    noticeOnlyAfterStop,
+    preRestartUnwatches,
   }
 
   // --- Condition (b): Positive Witnesses ---
@@ -725,6 +825,44 @@ module death_watch {
         normal.get("p") == List(),
       })
 
+  // Witness 5: "w" watches "o", a cell of another actor system, and gets
+  // its Terminated only after "o" has stopped (#449).
+  run crossSystemWatchWitnessTest =
+    init
+      .then(watch("w", "o"))
+      .then(deliverWatch("o"))
+      .expect(invariant and watchedBy.get("o") == Set("w") and delivered == List())
+      .then(beginStop("o"))
+      .then(finishStop("o"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        invariant,
+        delivered == List(("w", "o", false)),
+        watching.get("w") == Set(),
+        deadLetters == List(),
+      })
+
+  // Witness 6: "p" watches its child "c" and restarts. Its preRestart
+  // unwatches "c" before it stops it, so the restarted "p" gets no
+  // Terminated for "c" (#400).
+  run preRestartWitnessTest =
+    init
+      .then(watch("p", "c"))
+      .then(deliverWatch("c"))
+      .then(restart("p"))
+      .expect(invariant and not(watching.get("p").contains("c")) and sys.get("c") == List(Unwatch(mkPair("p", "c"))))
+      .then(deliverUnwatch("c"))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .expect(and {
+        invariant,
+        not(childHeld),
+        phase.get("c") == Closed,
+        normal.get("p") == List(),
+        delivered == List(),
+      })
+
   // Witness 4: Exercises all actions in Ok mode, including:
   // - watch/unwatch/deliverWatch/deliverUnwatch on a live actor
   // - unwatch cancelling a queued Terminated before receiveTerminated
@@ -778,7 +916,7 @@ module death_watch {
         deadLetters == List(Suppressed("DWN")),
       })
 
-  // --- Condition (a): 9 Negative-Control Fault Modes ---
+  // --- Condition (a): 11 Negative-Control Fault Modes ---
 
   // 1. NoClosedWatchAnswer: closed mailbox drops Watch without sending DWN.
   run noClosedWatchAnswerTest =
@@ -855,4 +993,35 @@ module death_watch {
     initWith(SelfWatch)
       .then(watch("w", "w"))
       .expect(not(noSelfWatch) and not(invariant))
+
+  // 10. ForeignWatchAnsweredAsClosed: before #449, a Watch for a cell of
+  //     another system is answered as from a closed target, and "w" gets the
+  //     Terminated of "o" while "o" is alive.
+  run foreignWatchAnsweredAsClosedTest =
+    initWith(ForeignWatchAnsweredAsClosed)
+      .then(watch("w", "o"))
+      .then(deliverDWN("w"))
+      .then(receiveTerminated("w"))
+      .expect(and {
+        not(noticeOnlyAfterStop),
+        not(invariant),
+        phase.get("o") == Open,
+        delivered == List(("w", "o", false)),
+      })
+
+  // 11. PreRestartKeepsWatch: before #400, preRestart stops "c" while "p"
+  //     still watches it, and the restarted "p" gets the Terminated of "c".
+  run preRestartKeepsWatchTest =
+    initWith(PreRestartKeepsWatch)
+      .then(watch("p", "c"))
+      .then(deliverWatch("c"))
+      .then(restart("p"))
+      .expect(not(preRestartUnwatches) and not(invariant))
+      .then(finishStop("c"))
+      .then(deliverDWN("p"))
+      .then(receiveTerminated("p"))
+      .expect(and {
+        not(childHeld),
+        delivered == List(("p", "c", true)),
+      })
 }

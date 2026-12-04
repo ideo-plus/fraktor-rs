@@ -53,6 +53,8 @@ use crate::kernel::actor::test_support::SyncSetStateReply;
 #[cfg(fraktor_blocking_api)]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
+#[cfg(feature = "test-support")]
+use crate::kernel::dispatch::AcquireCell;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 use crate::kernel::{
@@ -640,6 +642,8 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
 struct NonCellWatch {
   watcher: ActorRef,
   watchee: ActorRef,
+  /// The notice the user guardian asked for with `watch_with`; every
+  /// other watcher without a cell receives the plain `Terminated`.
   message: Option<Message>,
 }
 
@@ -1044,6 +1048,7 @@ struct ExecutorState {
   receive_timeout_indexed: ReceiveTimeoutIndexed,
   fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
+  #[cfg(feature = "test-support")]
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
   scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
@@ -1179,12 +1184,14 @@ impl ExecutorState {
     if let Some(ref removed) = old {
       self.fsm_timer_index.remove(&(removed.deadline, removed.seq));
     }
+    #[cfg(feature = "test-support")]
     if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
       self.untrack_state_extra(key, slot);
     }
     old
   }
 
+  #[cfg(feature = "test-support")]
   fn track_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
     let slots = self.fsm_state_extra_slots.entry(key).or_default();
     if !slots.contains(slot) {
@@ -1192,6 +1199,7 @@ impl ExecutorState {
     }
   }
 
+  #[cfg(feature = "test-support")]
   fn untrack_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
     let empty = match self.fsm_state_extra_slots.get_mut(&key) {
       | Some(slots) => {
@@ -1261,7 +1269,7 @@ enum FsmTimerSlot {
   /// One more state timer armed beside the standing one by a
   /// synchronous `set_state`, told apart from every other such
   /// reservation by the number the executor handed it.
-  #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+  #[cfg(feature = "test-support")]
   StateExtra {
     /// The number that tells this reservation apart.
     id: u64,
@@ -1276,6 +1284,18 @@ enum FsmTimerSlot {
     /// The name the timer runs under.
     name: String,
   },
+}
+
+impl FsmTimerSlot {
+  /// Returns the name of a named timer, and `None` for a state timer.
+  fn timer_name(&self) -> Option<&str> {
+    match self {
+      | Self::State => None,
+      #[cfg(feature = "test-support")]
+      | Self::StateExtra { .. } => None,
+      | Self::Named { name, .. } => Some(name),
+    }
+  }
 }
 
 /// The monotonic time source of an executor, read by a handler that
@@ -1468,6 +1488,7 @@ impl Executor {
       receive_timeout_indexed: BTreeMap::new(),
       fsm_timers: Default::default(),
       fsm_timer_index: BTreeMap::new(),
+      #[cfg(feature = "test-support")]
       fsm_state_extra_slots: BTreeMap::new(),
       scatter_gather_timeouts: BTreeMap::new(),
       scatter_gather_timeout_deadlines: BTreeMap::new(),
@@ -1548,11 +1569,13 @@ impl SharedTables {
   }
 
   /// Reads the cell of `target` while it is in its mailbox.
+  #[cfg(feature = "test-support")]
   fn with_cell<R>(&self, target: &ActorRef, read: impl FnOnce(&ActorCell) -> R) -> Option<R> {
     self.mailbox_of(target)?.with_cell(read)
   }
 
   /// Changes the cell of `target` while it is in its mailbox.
+  #[cfg(feature = "test-support")]
   fn with_cell_mut<R>(&self, target: &ActorRef, change: impl FnOnce(&mut ActorCell) -> R) -> Option<R> {
     self.mailbox_of(target)?.with_cell_mut(change)
   }
@@ -1673,7 +1696,7 @@ impl SharedTables {
   fn route_non_cell_system_message(&self, target: &ActorRef, message: SystemMessage) {
     match message {
       | SystemMessage::Watch { watchee, watcher } if target == &watcher && self.owns(target) => {
-        self.add_external_watch(target, &watchee, None);
+        self.add_external_watch(target, &watchee);
       },
       | SystemMessage::Unwatch { watchee, watcher } if target == &watcher && self.owns(target) => {
         self.unwatch(target, &watchee);
@@ -1779,14 +1802,12 @@ impl SharedTables {
       let registration = position.map(|index| s.non_cell_watching.remove(index));
       (is_live_function, through_function_table, registration)
     });
-    if let Some(registration) = registration {
+    if registration.is_some() {
       // Only a local target can notify this system's dedicated function table directly.
       if through_function_table && self.owns(actor) {
         return;
       }
-      let message = registration
-        .message
-        .unwrap_or_else(|| Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)));
+      let message = Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated));
       target.send_message(message, actor.clone());
     } else if is_live_function || through_function_table {
       // Mirrors Pekko's `FunctionRef.sendSystemMessage(DeathWatchNotification)`
@@ -2534,15 +2555,13 @@ impl SharedTables {
         target.send_message(message, sender);
         return Ok(());
       }
-      let mark = match &slot {
-        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => {
-          FsmTimerMark::StateTimeout { instance_id, generation }
-        },
-        | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
+      let mark = match slot.timer_name() {
+        | None => FsmTimerMark::StateTimeout { instance_id, generation },
+        | Some(name) => FsmTimerMark::Named { instance_id, name: String::from(name), generation },
       };
-      let sender = match &slot {
-        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => target.clone(),
-        | FsmTimerSlot::Named { .. } => self.dead_letters(),
+      let sender = match slot.timer_name() {
+        | None => target.clone(),
+        | Some(_) => self.dead_letters(),
       };
       target.send_message(Message::new(mark), sender);
       return Ok(());
@@ -2561,6 +2580,7 @@ impl SharedTables {
         FsmScheduledTimer { deadline, delay, expected_run_nanos, seq, mode, message, instance_id, generation, target },
       );
       s.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
+      #[cfg(feature = "test-support")]
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
         s.track_state_extra(key, &slot);
       }
@@ -2635,19 +2655,19 @@ impl SharedTables {
   /// Cancels the state timer of `key`'s actor.
   pub(crate) fn cancel_fsm_state_timer(&self, key: ActorKey) {
     let removed = self.inner.with(|s| {
-      let extras: Vec<FsmTimerSlot> = s.fsm_state_extra_slots.get(&key).cloned().unwrap_or_default();
-      if extras.is_empty() {
-        return s.remove_fsm_timer(key, &FsmTimerSlot::State);
-      }
-      let mut latest: Option<(u64, FsmTimerSlot)> = None;
-      for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
-        if let Some(timer) = s.fsm_timers.get(&(key, slot.clone())) {
-          if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
-            latest = Some((timer.seq, slot));
+      #[cfg(feature = "test-support")]
+      if let Some(extras) = s.fsm_state_extra_slots.get(&key).cloned() {
+        let mut latest: Option<(u64, FsmTimerSlot)> = None;
+        for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
+          if let Some(timer) = s.fsm_timers.get(&(key, slot.clone())) {
+            if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
+              latest = Some((timer.seq, slot));
+            }
           }
         }
+        return latest.and_then(|(_, slot)| s.remove_fsm_timer(key, &slot));
       }
-      latest.and_then(|(_, slot)| s.remove_fsm_timer(key, &slot))
+      s.remove_fsm_timer(key, &FsmTimerSlot::State)
     });
     drop(removed);
   }
@@ -2763,15 +2783,13 @@ impl SharedTables {
         return None;
       }
       let (key, slot) = s.fsm_timer_index.remove(&(deadline, seq))?;
-      let Some(timer) = s.fsm_timers.remove(&(key, slot.clone())) else {
-        if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
-          s.untrack_state_extra(key, &slot);
-        }
-        return Some(None);
-      };
+      #[cfg(feature = "test-support")]
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
         s.untrack_state_extra(key, &slot);
       }
+      let Some(timer) = s.fsm_timers.remove(&(key, slot.clone())) else {
+        return Some(None);
+      };
       let alive = s.actors.contains_key(&key);
       if alive {
         let origin = self.scheduler.wheel_origin_nanos(now);
@@ -2803,6 +2821,7 @@ impl SharedTables {
               target: timer.target.clone(),
             },
           );
+          #[cfg(feature = "test-support")]
           if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
             s.track_state_extra(key, &slot);
           }
@@ -2816,12 +2835,10 @@ impl SharedTables {
     let Some((slot, timer)) = entry else {
       return true;
     };
-    let mark = match &slot {
-      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => {
-        FsmTimerMark::StateTimeout { instance_id: timer.instance_id, generation: timer.generation }
-      },
-      | FsmTimerSlot::Named { name, .. } => {
-        FsmTimerMark::Named { instance_id: timer.instance_id, name: name.clone(), generation: timer.generation }
+    let mark = match slot.timer_name() {
+      | None => FsmTimerMark::StateTimeout { instance_id: timer.instance_id, generation: timer.generation },
+      | Some(name) => {
+        FsmTimerMark::Named { instance_id: timer.instance_id, name: String::from(name), generation: timer.generation }
       },
     };
     if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
@@ -2829,9 +2846,9 @@ impl SharedTables {
       timer.target.send_message(timer.message, sender);
       return true;
     }
-    let sender = match &slot {
-      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => timer.target.clone(),
-      | FsmTimerSlot::Named { .. } => self.dead_letters(),
+    let sender = match slot.timer_name() {
+      | None => timer.target.clone(),
+      | Some(_) => self.dead_letters(),
     };
     timer.target.send_message(Message::new(mark), sender);
     true
@@ -4119,7 +4136,9 @@ impl SharedTables {
         mailbox.system_enqueue(SystemMessage::Suspend).ok();
       }
     }
-    let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy.clone(), capacities);
+    let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, capacities);
+    #[cfg(feature = "test-support")]
+    let cell = cell.with_strategy(strategy.clone());
     mailbox.put_back_cell(Box::new(cell));
     let entry = ActorEntry {
       self_ref: self_ref.clone(),
@@ -4512,10 +4531,9 @@ impl SharedTables {
       panic!("underlying actor is terminated");
     }
     let mailbox = self.mailbox_of(target);
-    let cell = mailbox
-      .as_ref()
-      .and_then(|mailbox| mailbox.try_take_cell())
-      .expect("cannot receive directly while the actor cell is outside its mailbox");
+    let Some(AcquireCell::Acquired(cell)) = mailbox.as_ref().map(|mailbox| mailbox.acquire_cell_for_run()) else {
+      panic!("cannot receive directly while the actor cell is outside its mailbox");
+    };
     self.receive_taken(target, mailbox, cell, message, sender)
   }
 
@@ -4528,7 +4546,9 @@ impl SharedTables {
     if !mailbox.is_suspended() || mailbox.with_cell(ActorCell::is_created) != Some(true) {
       return None;
     }
-    let cell = mailbox.try_take_cell()?;
+    let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
+      return None;
+    };
     if mailbox.is_suspended() && cell.is_created() {
       return Some((mailbox, cell));
     }
@@ -4628,7 +4648,7 @@ impl SharedTables {
     }
     // The gate is read again on the taken cell: a run may have handled
     // the decision between the two locks.
-    let Some(cell) = mailbox.try_take_cell() else {
+    let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
       return false;
     };
     let held = awaits_decision(&cell) || (cell.is_created() && parent_held());
@@ -4780,6 +4800,7 @@ impl SharedTables {
 
   /// Returns whether `target` runs a frame: its cell is out of its mailbox
   /// while it handles a message or runs a hook.
+  #[cfg(feature = "test-support")]
   fn is_running(&self, target: &ActorRef) -> bool {
     let key = target.key();
     self.inner.with(|s| s.running.contains(&key))
@@ -5145,7 +5166,7 @@ impl SharedTables {
       if kind != Some(DispatcherKind::CallingThread) {
         continue;
       }
-      if let Some(mut cell) = mailbox.try_take_cell() {
+      if let AcquireCell::Acquired(mut cell) = mailbox.acquire_cell_for_run() {
         mailbox.process_all_system_messages(&mut cell, &mut env);
         mailbox.put_back_cell(cell);
       }
@@ -6135,12 +6156,12 @@ impl SharedTables {
       self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
       return;
     }
-    self.add_external_watch(watcher, target, None);
+    self.add_external_watch(watcher, target);
   }
 
-  fn add_external_watch(&self, watcher: &ActorRef, target: &ActorRef, message: Option<Message>) {
+  fn add_external_watch(&self, watcher: &ActorRef, target: &ActorRef) {
     if self.is_user_guardian(watcher) {
-      self.watch_as_user_guardian(target, message);
+      self.watch_as_user_guardian(target, None);
       return;
     }
     if watcher == target {
@@ -6155,18 +6176,15 @@ impl SharedTables {
           return;
         };
         if let Some((_, previous)) = existing {
-          match (&previous, &message) {
-            | (None, None) => return,
-            | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => {
-              return;
-            },
-            | _ => {
-              panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
-            },
-          }
+          assert!(
+            previous.is_none(),
+            "watching {} with a different termination message is not allowed; unwatch it first",
+            target.path()
+          );
+          return;
         }
         mailbox.with_cell_mut(|cell| {
-          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), message);
+          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), None);
         });
         if !self.register_target_side_now(target, watcher) {
           self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
@@ -6174,32 +6192,20 @@ impl SharedTables {
         return;
       }
     }
-    let conflict = self.inner.with(|s| {
-      if self.is_stopped_own_function(s, watcher) {
-        return Some(false);
+    let registered = self.inner.with(|s| {
+      if self.is_stopped_own_function(s, watcher)
+        || s
+          .non_cell_watching
+          .iter()
+          .any(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target))
+      {
+        return false;
       }
-      let existing = s
-        .non_cell_watching
-        .iter()
-        .find(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target));
-      if let Some(entry) = existing {
-        match (&entry.message, &message) {
-          | (None, None) => return Some(false),
-          | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => {
-            return Some(false);
-          },
-          | _ => return Some(true),
-        }
-      }
-      s.non_cell_watching.push(NonCellWatch { watcher: watcher.clone(), watchee: target.clone(), message });
-      None
+      s.non_cell_watching.push(NonCellWatch { watcher: watcher.clone(), watchee: target.clone(), message: None });
+      true
     });
-    match conflict {
-      | Some(true) => {
-        panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
-      },
-      | Some(false) => return,
-      | None => {},
+    if !registered {
+      return;
     }
     if !self.register_target_side_now(target, watcher) {
       self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
@@ -7193,6 +7199,7 @@ impl SharedTables {
       s.receive_timeout_indexed.clear();
       let fsm_timers = core::mem::take(&mut s.fsm_timers);
       s.fsm_timer_index.clear();
+      #[cfg(feature = "test-support")]
       s.fsm_state_extra_slots.clear();
       s.running.clear();
       let callbacks =
