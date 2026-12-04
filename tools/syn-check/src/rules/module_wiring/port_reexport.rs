@@ -8,7 +8,10 @@
 //!
 //! - it is an item at the top level of one of the listed files, not inside an
 //!   inline module or a function body;
-//! - its leaf, the file and the item name, is on the list;
+//! - its file, the group of the source it names, and the item name are on the
+//!   list, and its path is the source crate, then the group when the list
+//!   gives one, then the item (S6c, #1010, put the port and the adaptor into
+//!   groups; an item of a group with one type stays at the source's root);
 //! - `fraktor-actor` names the source crate once, as the path dependency on
 //!   its sibling directory that the list gives; the adaptor's is optional, and
 //!   the `std` feature of `fraktor-actor` enables it;
@@ -40,8 +43,10 @@ struct Source {
   /// The feature of `fraktor-actor` that must enable an optional dependency,
   /// and the value it lists for it.
   enabled_by: Option<(&'static str, &'static str)>,
-  /// The file under the crate directory, and the item it re-exports.
-  allowed: &'static [(&'static str, &'static str)],
+  /// The file under the crate directory, the group of the source crate the
+  /// item comes from (empty for an item at the source's root), and the item it
+  /// re-exports.
+  allowed: &'static [(&'static str, &'static str, &'static str)],
 }
 
 /// The re-exports from the port: S1 (#940), S4 (#943) and S6b (#942).
@@ -51,23 +56,23 @@ const PORT: Source = Source {
   dependency: r#"{path="../fraktor-actor-port"}"#,
   enabled_by: None,
   allowed: &[
-    ("src/kernel.rs", "Clock"),
-    ("src/kernel/actor.rs", "DeadLetterJob"),
-    ("src/kernel/actor.rs", "DeadLetterTrampoline"),
-    ("src/kernel/dispatch.rs", "WakeSignal"),
-    ("src/kernel/io/dns.rs", "HostDnsConfiguration"),
-    ("src/kernel/io/dns.rs", "IdGenerationError"),
-    ("src/kernel/io/dns.rs", "IdGenerator"),
-    ("src/kernel/io/dns.rs", "IdGeneratorPolicy"),
-    ("src/kernel/io/dns.rs", "NameserverAddressError"),
-    ("src/kernel/io/dns.rs", "ResolvConf"),
-    ("src/kernel/io/dns.rs", "ResolvConfParseError"),
-    ("src/kernel/io/dns.rs", "ResolvConfParser"),
-    ("src/kernel/scheduler.rs", "TickOutcome"),
-    ("src/kernel/supervision.rs", "FailureCatcher"),
-    ("src/kernel/supervision.rs", "RunOutcome"),
-    ("src/kernel/sync.rs", "LockFactory"),
-    ("src/kernel/sync.rs", "RawLock"),
+    ("src/kernel.rs", "", "Clock"),
+    ("src/kernel/actor.rs", "", "DeadLetterJob"),
+    ("src/kernel/actor.rs", "", "DeadLetterTrampoline"),
+    ("src/kernel/dispatch.rs", "", "WakeSignal"),
+    ("src/kernel/io/dns.rs", "dns", "HostDnsConfiguration"),
+    ("src/kernel/io/dns.rs", "id", "IdGenerationError"),
+    ("src/kernel/io/dns.rs", "id", "IdGenerator"),
+    ("src/kernel/io/dns.rs", "id", "IdGeneratorPolicy"),
+    ("src/kernel/io/dns.rs", "dns", "NameserverAddressError"),
+    ("src/kernel/io/dns.rs", "dns", "ResolvConf"),
+    ("src/kernel/io/dns.rs", "dns", "ResolvConfParseError"),
+    ("src/kernel/io/dns.rs", "dns", "ResolvConfParser"),
+    ("src/kernel/scheduler.rs", "scheduler", "TickOutcome"),
+    ("src/kernel/supervision.rs", "supervision", "FailureCatcher"),
+    ("src/kernel/supervision.rs", "supervision", "RunOutcome"),
+    ("src/kernel/sync.rs", "sync", "LockFactory"),
+    ("src/kernel/sync.rs", "sync", "RawLock"),
   ],
 };
 
@@ -79,16 +84,16 @@ const ADAPTOR_STD: Source = Source {
   dependency: r#"{path="../fraktor-actor-adaptor-std",optional=true}"#,
   enabled_by: Some(("std", "dep:fraktor-actor-adaptor-std")),
   allowed: &[
-    ("src/adaptor.rs", "CondvarSignal"),
-    ("src/adaptor.rs", "RandomIdGenerator"),
-    ("src/adaptor.rs", "RevolverSchedulerDriver"),
-    ("src/adaptor.rs", "SenderThreadTrampoline"),
-    ("src/adaptor.rs", "StdLockFactory"),
-    ("src/adaptor.rs", "SystemClock"),
-    ("src/adaptor.rs", "SystemHostDnsConfiguration"),
-    ("src/adaptor.rs", "UnsupportedHostDnsPlatformError"),
-    ("src/adaptor.rs", "UnsupportedIdGeneratorPolicyError"),
-    ("src/adaptor.rs", "UnwindCatcher"),
+    ("src/adaptor.rs", "", "CondvarSignal"),
+    ("src/adaptor.rs", "id", "RandomIdGenerator"),
+    ("src/adaptor.rs", "", "RevolverSchedulerDriver"),
+    ("src/adaptor.rs", "", "SenderThreadTrampoline"),
+    ("src/adaptor.rs", "", "StdLockFactory"),
+    ("src/adaptor.rs", "", "SystemClock"),
+    ("src/adaptor.rs", "dns", "SystemHostDnsConfiguration"),
+    ("src/adaptor.rs", "dns", "UnsupportedHostDnsPlatformError"),
+    ("src/adaptor.rs", "id", "UnsupportedIdGeneratorPolicyError"),
+    ("src/adaptor.rs", "", "UnwindCatcher"),
   ],
 };
 
@@ -100,8 +105,10 @@ pub(super) fn is_allowed(file: &Path, top_level: bool, segments: &[String], bind
   if !top_level {
     return false;
   }
-  let [krate, item] = segments else {
-    return false;
+  let (krate, group, item) = match segments {
+    | [krate, item] => (krate, "", item),
+    | [krate, group, item] => (krate, group.as_str(), item),
+    | _ => return false,
   };
   if item != binding {
     return false;
@@ -122,7 +129,10 @@ pub(super) fn is_allowed(file: &Path, top_level: bool, segments: &[String], bind
     return false;
   };
   let relative = relative.to_string_lossy().replace('\\', "/");
-  source.allowed.iter().any(|(path, allowed)| *path == relative && allowed == item)
+  source
+    .allowed
+    .iter()
+    .any(|(path, allowed_group, allowed)| *path == relative && *allowed_group == group && allowed == item)
     && depends_on_workspace_crate(&crate_dir, source)
 }
 

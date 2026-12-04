@@ -295,6 +295,32 @@ fn reexports_from_the_adaptor_outside_its_list_fail() {
 }
 
 #[test]
+fn reexports_of_the_grouped_names_fail_outside_their_listed_group() {
+  // S6c（#1010）で出所がまとまりに移った17件の拒否の対照。
+  let line = |file: &str, line: usize| (format!("port_reexport/group_rejected/crates/fraktor-actor/{file}"), line);
+  let mut expected_lines = Vec::new();
+  // sync.rs の 1・2 行目：2つの区切りの旧い出所。
+  // 3 行目：別のまとまり。4 行目：まとまりの中の葉を通る道。5 行目：4つの区切り。
+  // 6 行目：ワイルドカード。7 行目：別名。8 行目：一覧のまとまりと名前でも、一覧に無いファイル。
+  expected_lines.extend((1..=8).map(|n| line("src/kernel/sync.rs", n)));
+  // supervision.rs、scheduler.rs：2つの区切りの旧い出所。
+  expected_lines.extend((1..=2).map(|n| line("src/kernel/supervision.rs", n)));
+  expected_lines.push(line("src/kernel/scheduler.rs", 1));
+  // io/dns.rs の 1〜8 行目：2つの区切りの旧い出所。9 行目：id の名前を dns のまとまりから。
+  expected_lines.extend((1..=9).map(|n| line("src/kernel/io/dns.rs", n)));
+  // kernel.rs：根に残る名前に、まとまりを付けた道。
+  expected_lines.push(line("src/kernel.rs", 1));
+  // adaptor.rs の 1〜4 行目：2つの区切りの旧い出所。5 行目：別のまとまり。
+  // 6 行目：まとまりの中の葉を通る道。7 行目：ワイルドカード。8 行目：根に残る名前に、まとまりを付けた道。
+  // 9 行目：adaptor-std の名前を、port の同じ名前のまとまりから。
+  expected_lines.extend((1..=9).map(|n| line("src/adaptor.rs", n)));
+  let mut actual = violations("port_reexport/group_rejected");
+  actual.sort();
+  expected_lines.sort();
+  assert_eq!(actual, expected_lines);
+}
+
+#[test]
 fn the_adaptor_dependency_must_be_optional_and_enabled_by_std() {
   // optional でない adaptor-std への依存。
   assert_eq!(

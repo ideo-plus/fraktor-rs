@@ -52,9 +52,17 @@
    （関数本体の中を含む）から探し、名前が一致する最初の `mod` を使う。外部クレートや enum から始まるパスも、旧 lint と同じく違反になる
 5. **末端モジュール**：その子モジュールが末端でなければ違反
 
+## 責務ごとのまとまり（#931 の S6c、#1010）
+
+S6c で、`fraktor-actor-port` と `fraktor-actor-adaptor-std` を責務ごとのまとまりに分けた。型が1つのまとまり（port の `time`、`dispatch`、`dead_letter`、`boundary`、`host`。adaptor-std は `id` と `dns` を除く8つ）は末端のモジュールのままで、crate の根から再公開するので、根のパスは変わらない。型が2つ以上のまとまり（port の `sync`、`supervision`、`scheduler`、`id`、`dns`、adaptor-std の `id`、`dns`）は `pub mod` になり、型のパスは `<crate>::<まとまり>::<型>` の3つの区切りになる。今の判定5（末端でないモジュールからの再公開の禁止）では、枝のモジュールの型を根から再公開できないためである。規則は変えず、出所を変えた（オーナーの裁定、元帥の項目1953 の回答 `e37245`、案 ii）。
+
+この形で出所が変わったのは、port の一覧の13件と、adaptor-std の一覧の4件の、17件である。一覧の各行は出所のまとまりを持ち、判定は `[crate, 名前]`（まとまりが空のとき）か `[crate, まとまり, 名前]` を一覧のとおりに照らす。27件の数は変わらない。
+
+試験は `tests/module_wiring.rs` の `reexports_of_the_grouped_names_fail_outside_their_listed_group` で、17件の2つの区切りの旧い出所、別のまとまり、まとまりの中の葉を通る道、4つの区切り、ワイルドカード、別名、一覧に無いファイル、根に残る名前にまとまりを付けた道、別の crate の同じ名前のまとまりが、どれも落ちることを確かめる。
+
 ## fraktor-actor-adaptor-std からの再公開（#931 の S6b、#946）
 
-`src/rules/module_wiring/port_reexport.rs` は、port の一覧とは別に、2つ目の一覧として、`fraktor-actor` の `src/adaptor.rs` のトップレベルにある、`fraktor-actor-adaptor-std` からの10件の再公開だけを許す。`CondvarSignal`、`RandomIdGenerator`、`RevolverSchedulerDriver`、`SenderThreadTrampoline`、`StdLockFactory`、`SystemClock`、`SystemHostDnsConfiguration`、`UnsupportedHostDnsPlatformError`、`UnsupportedIdGeneratorPolicyError`、`UnwindCatcher` である。オーナーが元帥の項目1946 の回答 `e37173` で承認した。条件は port の一覧と同じで、加えて、`fraktor-actor` の `Cargo.toml` の依存が `fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }` の1つだけで、`[features]` の `std` が `"dep:fraktor-actor-adaptor-std"` を含むこと。この形を許すのは、この10件だけである。
+`src/rules/module_wiring/port_reexport.rs` は、port の一覧とは別に、2つ目の一覧として、`fraktor-actor` の `src/adaptor.rs` のトップレベルにある、`fraktor-actor-adaptor-std` からの10件の再公開だけを許す。`CondvarSignal`、`RandomIdGenerator`、`RevolverSchedulerDriver`、`SenderThreadTrampoline`、`StdLockFactory`、`SystemClock`、`SystemHostDnsConfiguration`、`UnsupportedHostDnsPlatformError`、`UnsupportedIdGeneratorPolicyError`、`UnwindCatcher` である。S6c から、`RandomIdGenerator` と `UnsupportedIdGeneratorPolicyError` は `id`、`SystemHostDnsConfiguration` と `UnsupportedHostDnsPlatformError` は `dns` のまとまりを通る。オーナーが元帥の項目1946 の回答 `e37173` で承認した。条件は port の一覧と同じで、加えて、`fraktor-actor` の `Cargo.toml` の依存が `fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }` の1つだけで、`[features]` の `std` が `"dep:fraktor-actor-adaptor-std"` を含むこと。この形を許すのは、この10件だけである。
 
 試験は `tests/module_wiring.rs` の `reexports_from_the_adaptor_outside_its_list_fail`（出所、ファイル、名前、別名、階層、ワイルドカードの6つ）と `the_adaptor_dependency_must_be_optional_and_enabled_by_std` である。
 
@@ -65,14 +73,15 @@
 次のすべてを満たす葉だけが通る（元帥の裁定、msg_b9b0538b8417）。
 
 - ファイルのトップレベルの `use` である。同じファイルの中のインラインのモジュールや、関数の本体の中の `use` は通らない
-- `pub use fraktor_actor_port::<名前>;` の形で、`as` で付け替えていない。パスは2つのセグメントだけである。1つの `use` に許す葉と許さない葉を混ぜた場合は、許さない葉だけが落ちる
+- `pub use fraktor_actor_port::<名前>;` か `pub use fraktor_actor_port::<まとまり>::<名前>;` の形で、`as` で付け替えていない。まとまりは一覧の各行が決める。根に残る名前（`Clock`、`DeadLetterJob`、`DeadLetterTrampoline`、`WakeSignal`）は2つの区切りだけ、ほかの名前は一覧のまとまりを通る3つの区切りだけが通る。1つの `use` に許す葉と許さない葉を混ぜた場合は、許さない葉だけが落ちる
 - ファイルが `fraktor-actor` の crate の中にあり、crate の中のパスと名前の組が一覧にある
   - `src/kernel.rs`：`Clock`
   - `src/kernel/actor.rs`：`DeadLetterJob`、`DeadLetterTrampoline`
   - `src/kernel/dispatch.rs`：`WakeSignal`
-  - `src/kernel/io/dns.rs`：`IdGenerationError`、`IdGenerator`、`IdGeneratorPolicy`、`HostDnsConfiguration`、`NameserverAddressError`、`ResolvConf`、`ResolvConfParseError`、`ResolvConfParser`
-  - `src/kernel/supervision.rs`：`FailureCatcher`、`RunOutcome`
-  - `src/kernel/sync.rs`：`LockFactory`、`RawLock`
+  - `src/kernel/io/dns.rs`：`id` の `IdGenerationError`、`IdGenerator`、`IdGeneratorPolicy`、`dns` の `HostDnsConfiguration`、`NameserverAddressError`、`ResolvConf`、`ResolvConfParseError`、`ResolvConfParser`
+  - `src/kernel/scheduler.rs`：`scheduler` の `TickOutcome`
+  - `src/kernel/supervision.rs`：`supervision` の `FailureCatcher`、`RunOutcome`
+  - `src/kernel/sync.rs`：`sync` の `LockFactory`、`RawLock`
 - `fraktor-actor` の `Cargo.toml` の依存の表（`[dependencies]`、`[dev-dependencies]`、`[build-dependencies]`、`[target.….dependencies]`）の中で、port を指す宣言が1つだけで、それが `[dependencies]` の `fraktor-actor-port = { path = "../fraktor-actor-port" }` である。port を指す宣言とは、キーが `fraktor-actor-port` のもの、`package = "fraktor-actor-port"` を持つもの、表の名前に `fraktor-actor-port` を含むものである。コメントや、依存の表の外のキーにある同じ文字列は数えない
 - 隣のディレクトリ `fraktor-actor-port` の `Cargo.toml` の `[package]` の `name` が `"fraktor-actor-port"` である
 - 上にたどって最初に見つかる `[workspace]` の `members` に、`crates/fraktor-actor` と `crates/fraktor-actor-port` が、そのままの文字列で両方ある

@@ -1,1 +1,1 @@
-pub use fraktor_actor_port::{parse_nameserver_address, ResolvConf};
+pub use fraktor_actor_port::dns::{parse_nameserver_address, ResolvConf};

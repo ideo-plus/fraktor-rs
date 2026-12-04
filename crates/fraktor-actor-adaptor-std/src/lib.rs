@@ -10,30 +10,22 @@
 
 extern crate alloc;
 
-mod channel_boundary;
-mod condvar_signal;
-mod random_id_generator;
-mod revolver_scheduler_driver;
-mod sender_thread_trampoline;
-mod std_execution_host;
-mod std_lock_factory;
-mod system_clock;
-mod system_host_dns_configuration;
-mod unsupported_host_dns_platform_error;
-mod unsupported_id_generator_policy_error;
-mod unwind_catcher;
-mod windows_adapter;
-mod windows_ip_helper;
+mod boundary;
+mod dead_letter;
+mod dispatch;
+pub mod dns;
+mod host;
+pub mod id;
+mod scheduler;
+mod supervision;
+mod sync;
+mod time;
 
-pub use channel_boundary::ChannelBoundary;
-pub use condvar_signal::CondvarSignal;
-pub use random_id_generator::RandomIdGenerator;
-pub use revolver_scheduler_driver::RevolverSchedulerDriver;
-pub use sender_thread_trampoline::SenderThreadTrampoline;
-pub use std_execution_host::StdExecutionHost;
-pub use std_lock_factory::StdLockFactory;
-pub use system_clock::SystemClock;
-pub use system_host_dns_configuration::SystemHostDnsConfiguration;
-pub use unsupported_host_dns_platform_error::UnsupportedHostDnsPlatformError;
-pub use unsupported_id_generator_policy_error::UnsupportedIdGeneratorPolicyError;
-pub use unwind_catcher::UnwindCatcher;
+pub use boundary::ChannelBoundary;
+pub use dead_letter::SenderThreadTrampoline;
+pub use dispatch::CondvarSignal;
+pub use host::StdExecutionHost;
+pub use scheduler::RevolverSchedulerDriver;
+pub use supervision::UnwindCatcher;
+pub use sync::StdLockFactory;
+pub use time::SystemClock;

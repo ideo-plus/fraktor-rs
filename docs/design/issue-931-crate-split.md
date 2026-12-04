@@ -500,6 +500,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | S6b | `SchedulerTick`、`TickOutcome` の公開（S3 から移した）。`RevolverSchedulerDriver::start` がジェネリックになる（今の呼び方のまま通る） |
 | S4 | port の `ResolvConf`、`ResolvConfParser`、番地の解析の関数（kernel の今のパスでも見える） |
 | S6b | crate `fraktor-actor-adaptor-std`、`Transport<E>`、`ChannelBoundary<E>`（adaptor-std の側） |
+| S6c | なし。`fraktor-actor-port` と `fraktor-actor-adaptor-std` の、型が2つ以上のまとまりの型が `<crate>::<まとまり>::<型>` に移る（どちらも `publish = false` で、#931 で作った crate。`fraktor_actor::…` のパスは変わらない） |
 | S7 | `ActorSystem::attach_wait_driver`（kernel の固有メソッド）。kernel の feature `blocking-api`（§3.4。公開範囲は今と同じ） |
 | S10 | crate `fraktor-actor-kernel` |
 | S11 | crate `fraktor-actor-adaptor-tokio`、`fraktor_actor::tokio::…` |
@@ -520,6 +521,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | **S6a** adaptor の試験の振り分け | 3 | §9.1 の adaptor の単体試験の表のとおり、kernel の型を使う試験を、移り先（kernel、バンドル、偽の port で書いた adaptor の試験）へ同じ crate の中で先に書き直す。ただし `revolver_scheduler_driver_test.rs` は、型（`SchedulerTick`）と同じ S6b で差し替えるので、S6a ではそのまま残し、試験の件数が前と同じであることを確かめる（元帥の指示） | S1、S5 | なし |
 | **S6b** adaptor-std を分ける（S3 から移した scheduler の port を含む） | 5 | `crates/fraktor-actor-adaptor-std` を作り、§1.3 の port の実装を移す。`ChannelBoundary<E>` と `Transport<E>`、バンドルの側の newtype（§2.5）。ask の一族と `ask_driver`、`termination_wait_error` は `fraktor-actor` の std のモジュールに残す。S3 から移した scheduler の port：`SchedulerTick` と `TickOutcome` を port に置き、`RevolverSchedulerDriver` を `start<S: SchedulerTick>(Arc<S>)` で書き直し、`revolver_scheduler_driver_test.rs` を偽の `SchedulerTick` の試験に差し替える。test-support を付けたとき、今の `fraktor_actor::kernel::scheduler::TickOutcome` の道が、移した後の型と同じ型として利用側で組めることを確かめる。module-wiring の例外を増やさずに済むかを今の syn-check で確かめ、増やす必要が出たら #942 を閉じる前に知らせる。依存の向きの検査（§9.4）を CI に足す。H4 の確かめの2段目（§2.8。`tools/execution-host-link-check/`）を置く。この段の PR は #942 も閉じる | S2、S3（#938 の修正がマージ済みであること）、S4、S6a | 追加 |
 | （S6b の PR の分け方） | — | 中将の決定（オーナー「並行でできるのに順番にやらないで」）で、S6b は3つの PR に分ける。1：scheduler の port と、承認済みの `TickOutcome` の再公開1件（元帥の項目1910 の回答 e36713。一覧は7ファイル17件になる）。`Closes #942`。2：adaptor-std の crate を分ける。1 のマージの後。`Closes #946`。3：`tools/execution-host-link-check` での H4 のリンクの実測と診断。別の担当が 1・2 と並行に進める | — | — |
+| **S6c** port と adaptor-std を責務ごとのまとまりに分ける（#1010） | 2 | port を `time`、`sync`、`dispatch`、`supervision`、`dead_letter`、`scheduler`、`boundary`、`host`、`id`、`dns` の10のまとまりに、adaptor-std を同じ名前のまとまりに分ける。型が1つのまとまりは末端のモジュールのままで、crate の根から再公開するので、根のパスは変わらない。型が2つ以上のまとまり（port の `sync`、`supervision`、`scheduler`、`id`、`dns`、adaptor-std の `id`、`dns`）は `pub mod` になり、型のパスは `<crate>::<まとまり>::<型>` になる。module-wiring の判定5が、枝のモジュールの型を根から再公開することを許さないためである（オーナーの裁定、元帥の項目1953 の回答 e37245、案 ii）。承認済みの27件のうち17件（port の13件と adaptor-std の4件）の出所が3つの区切りになり、27件の数は変わらない。`fraktor_actor::…` のパスは変わらない | S6b | 変更（`publish = false` の2つの crate の根のパスだけ） |
 | **S7** 待ちのループと終了の待ち（#920 の `close()` を含む） | 5 | §3.2 の C1、C2、C4、C5、C12 と §3.3。`ask_driver.rs`（#920 の `drive_with` を含む）と thread-local の登録簿を消す。`TerminationFuture` の待ちと `close` を kernel の固有メソッドにする | S6 | 追加 |
 | **S8** ask の static と常駐スレッド | 3 | C8、C9 | S3、S7 | なし（見込み。未確認） |
 | **S9** ask の protocol を kernel へ | 8 | C3、C10、C11。`ask_future_test.rs` と `ask_reply_mbt_test.rs` も kernel へ移す | S7、S8 | なし（型の置き場所は変わるが、パスは保つ） |
@@ -527,7 +529,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | **S11** adaptor-tokio | 5 | §7。同じ port の契約の試験を std と tokio の両方で流す | S10 | 追加 |
 | **S12** async の駆動（D8） | 5 | kernel の駆動の `Future` と、spawn の port。tokio の系を、adaptor が kernel を呼ばずに回せるようにする | S11。D8 の判断 | 追加 |
 
-子 issue：S1 #940、S2 #941、S3 #942、S4 #943、S5 #944、S6a #945、S6b #946、S7 #947、S8 #948、S9 #949、S10 #950、S11 #951、S12 #952（どれも #931 の sub-issue）。
+子 issue：S1 #940、S2 #941、S3 #942、S4 #943、S5 #944、S6a #945、S6b #946、S6c #1010、S7 #947、S8 #948、S9 #949、S10 #950、S11 #951、S12 #952（どれも #931 の sub-issue）。
 
 大きさの合計は 52 である。S1〜S5 は互いにほぼ独立している。S2 と S3 と S4 は、S1 のあとなら並べてよい。表の「前提」で S6 と書いたもの（S7）は、S6b を指す。
 
