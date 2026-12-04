@@ -2,8 +2,9 @@
 """Links the embedded binary of this directory and checks where the
 registrations of `library_extension!` land (#1013, #852).
 
-fraktor-actor's build.rs writes the linker script `fraktor-ext.x` to its
-OUT_DIR and puts that directory on the link search path. A board adds
+fraktor-actor-kernel's build.rs writes the linker script `fraktor-ext.x` to
+its OUT_DIR and puts that directory on the link search path (#950: the
+bundle's build script no longer does). A board adds
 `-Tfraktor-ext.x` next to cortex-m-rt's `-Tlink.x`, and the script places
 the registrations in FLASH after `.rodata`. This script links the binary
 in both profiles, with the script and, as the control, without it, and
@@ -55,8 +56,10 @@ BEFORE_RODATA = "before the end of .rodata"
 WRONG_CONTENTS = "wrong contents"
 
 SHT_PROGBITS = 1
-# The package id of fraktor-actor, in both of cargo's spellings.
-FRAKTOR_ACTOR_ID = re.compile(r"/crates/fraktor-actor(#|\)| )")
+# The package id of fraktor-actor-kernel, whose build script writes the
+# linker script, in both of cargo's spellings. The bundle fraktor-actor runs a
+# build script too, for `links`, and its OUT_DIR holds no linker script.
+FRAKTOR_ACTOR_ID = re.compile(r"/crates/fraktor-actor-kernel(#|\)| )")
 
 
 @dataclass(frozen=True)
@@ -170,7 +173,7 @@ class Build:
 
 
 def read_cargo(returncode: int, stdout: str) -> Build:
-    """fraktor-actor's OUT_DIR, the binary and the errors, from cargo's JSON."""
+    """fraktor-actor-kernel's OUT_DIR, the binary and the errors, from cargo's JSON."""
     out_dir = executable = None
     errors = []
     for line in stdout.splitlines():
