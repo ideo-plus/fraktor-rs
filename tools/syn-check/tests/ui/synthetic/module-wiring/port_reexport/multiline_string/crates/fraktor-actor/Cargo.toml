@@ -1,0 +1,8 @@
+[package]
+name = "fraktor-actor"
+
+[package.metadata]
+note = """
+[dependencies]
+fraktor-actor-port = { path = "../fraktor-actor-port" }
+end = """

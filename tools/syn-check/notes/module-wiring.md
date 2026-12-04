@@ -56,9 +56,10 @@
 
 葉ごとの判定の前に、1つだけ例外を置く（`src/rules/module_wiring/port_reexport.rs`）。#931 で `fraktor-actor-port` に移した型の今のパスを、`fraktor-actor` が保つための再公開である。許すのは、一覧の6ファイル11件の葉だけである。crate の名前の接頭辞では許さない（副元帥の条件）。
 
-次のすべてを満たす葉だけが通る。
+次のすべてを満たす葉だけが通る（元帥の裁定、msg_b9b0538b8417）。
 
-- `pub use fraktor_actor_port::<名前>;` の形で、`as` で付け替えていない。パスは2つのセグメントだけである
+- ファイルのトップレベルの `use` である。同じファイルの中のインラインのモジュールや、関数の本体の中の `use` は通らない
+- `pub use fraktor_actor_port::<名前>;` の形で、`as` で付け替えていない。パスは2つのセグメントだけである。1つの `use` に許す葉と許さない葉を混ぜた場合は、許さない葉だけが落ちる
 - ファイルが `fraktor-actor` の crate の中にあり、crate の中のパスと名前の組が一覧にある
   - `src/kernel.rs`：`Clock`
   - `src/kernel/actor.rs`：`DeadLetterJob`、`DeadLetterTrampoline`
@@ -66,10 +67,13 @@
   - `src/kernel/io/dns.rs`：`IdGenerationError`、`IdGenerator`、`IdGeneratorPolicy`
   - `src/kernel/supervision.rs`：`FailureCatcher`、`RunOutcome`
   - `src/kernel/sync.rs`：`LockFactory`、`RawLock`
-- `fraktor-actor` の `Cargo.toml` が `fraktor-actor-port` に触れる行は1行だけで、それが `fraktor-actor-port = { path = "../fraktor-actor-port" }` である
-- 隣のディレクトリ `fraktor-actor-port` の `Cargo.toml` が `name = "fraktor-actor-port"` を持つ
+- `fraktor-actor` の `Cargo.toml` の依存の表（`[dependencies]`、`[dev-dependencies]`、`[build-dependencies]`、`[target.….dependencies]`）の中で、port を指す宣言が1つだけで、それが `[dependencies]` の `fraktor-actor-port = { path = "../fraktor-actor-port" }` である。port を指す宣言とは、キーが `fraktor-actor-port` のもの、`package = "fraktor-actor-port"` を持つもの、表の名前に `fraktor-actor-port` を含むものである。コメントや、依存の表の外のキーにある同じ文字列は数えない
+- 隣のディレクトリ `fraktor-actor-port` の `Cargo.toml` の `[package]` の `name` が `"fraktor-actor-port"` である
+- 上にたどって最初に見つかる `[workspace]` の `members` に、`crates/fraktor-actor` と `crates/fraktor-actor-port` が、そのままの文字列で両方ある
 
-外部の crate（`linkme` など）、名前の似た crate（`fraktor_actor_portx`、別の package を `fraktor-actor-port` という名前で入れたもの、registry のもの）、一覧に無い葉は、今までどおり落ちる。試験は `tests/module_wiring.rs` の `port_reexport` の4本である。
+`Cargo.toml` は、小さな読み取りで読む。複数行の文字列（`"""`、`'''`）、点で区切ったキー、読めない表の見出し、閉じない括弧のどれかがあれば、その manifest は読めないものとして扱い、例外を許さない（安全側に落とす）。`toml` の crate は使っていない。チェッカーに依存を増やさないためである。
+
+外部の crate（`linkme` など）、名前の似た crate（`fraktor_actor_portx`、別の package を `fraktor-actor-port` という名前で入れたもの、registry のもの、隣の package の名前が違うもの）、workspace の外の同じ名前の crate、一覧に無い葉は、今までどおり落ちる。試験は `tests/module_wiring.rs` の `port_reexport` の8本である。
 
 一覧を広げるのは、規則の変更である。#931 の後の段（S10 のバンドルの再公開など）で要るものは、その段で改めて判断する。
 

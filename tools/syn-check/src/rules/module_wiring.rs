@@ -160,16 +160,18 @@ impl Walker<'_, '_> {
     if self.scope().name.as_deref() == Some("prelude") {
       return;
     }
+    let top_level = self.scopes.len() == 1
+      && self.scopes[0].items.iter().any(|top| matches!(top, Item::Use(used) if std::ptr::eq(used, item)));
     for import in import::lower(item) {
-      if let Some(message) = self.import_violation(&import) {
+      if let Some(message) = self.import_violation(&import, top_level) {
         self.sink.report(import.at, message);
       }
     }
   }
 
-  fn import_violation(&self, import: &Import) -> Option<String> {
+  fn import_violation(&self, import: &Import, top_level: bool) -> Option<String> {
     if let ImportKind::Single { binding } = &import.kind
-      && port_reexport::is_allowed(self.file.path(), &import.segments, binding)
+      && port_reexport::is_allowed(self.file.path(), top_level, &import.segments, binding)
     {
       return None;
     }
