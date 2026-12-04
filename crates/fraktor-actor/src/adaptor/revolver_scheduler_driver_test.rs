@@ -24,19 +24,22 @@ use fraktor_actor_port::{SchedulerTick, TickOutcome};
 
 use super::RevolverSchedulerDriver;
 
+/// Work the scripted wheel runs on a step or on closing.
+type Work = Box<dyn FnOnce() + Send>;
+
 /// A wheel the test scripts: each step returns the next scripted outcome and
 /// runs the work scripted with it, then sleeps once the script runs out. Its
 /// close runs the work kept for closing once, as a task that runs on close
 /// does. It knows nothing of the kernel.
 struct ScriptedTick {
-  steps: Mutex<VecDeque<(TickOutcome, Option<Box<dyn FnOnce() + Send>>)>>,
-  on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+  steps: Mutex<VecDeque<(TickOutcome, Option<Work>)>>,
+  on_close: Mutex<Option<Work>>,
   closed: AtomicBool,
   closes: AtomicUsize,
 }
 
 impl ScriptedTick {
-  fn new(on_close: Option<Box<dyn FnOnce() + Send>>) -> Self {
+  fn new(on_close: Option<Work>) -> Self {
     Self {
       steps: Mutex::new(VecDeque::new()),
       on_close: Mutex::new(on_close),
@@ -45,7 +48,7 @@ impl ScriptedTick {
     }
   }
 
-  fn then(self, outcome: TickOutcome, work: Option<Box<dyn FnOnce() + Send>>) -> Self {
+  fn then(self, outcome: TickOutcome, work: Option<Work>) -> Self {
     self.steps.lock().unwrap().push_back((outcome, work));
     self
   }
