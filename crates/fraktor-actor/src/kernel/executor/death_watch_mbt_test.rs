@@ -51,6 +51,7 @@
 //! (`preRestartKeepsWatchTest`).
 
 use alloc::{
+  boxed::Box,
   collections::{BTreeMap, BTreeSet},
   string::{String, ToString},
   vec::Vec,
@@ -359,7 +360,7 @@ fn is_input(action: &str) -> bool {
 
 /// Replays one run and returns the first point where the executors and the
 /// model differ.
-fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
+fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Divergence>> {
   let world = World::new();
   for (index, step) in steps.iter().enumerate() {
     let driven = world.drive(&step.action);
@@ -370,7 +371,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
     let model = Observed::of_model(step);
     let executor = world.observe();
     if executor != model {
-      return Err(Divergence { run: run.to_string(), index, action: step.action.clone(), model, executor });
+      return Err(Box::new(Divergence { run: run.to_string(), index, action: step.action.clone(), model, executor }));
     }
   }
   Ok(())
