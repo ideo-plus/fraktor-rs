@@ -32,7 +32,7 @@
 
 use core::fmt;
 
-use super::NameserverAddressError;
+use fraktor_actor_port::dns::NameserverAddressError;
 
 /// The reason [`DnsSettingsValues::new`](super::DnsSettingsValues::new)
 /// rejected a configuration.

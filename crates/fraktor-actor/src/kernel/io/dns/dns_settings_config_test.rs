@@ -35,7 +35,8 @@ use alloc::vec;
 use core::time::Duration;
 
 use super::{DnsSettingsConfig, NameserversSetting, NdotsSetting, SearchDomainsSetting, TtlSetting};
-use crate::kernel::io::dns::{CachePolicy, IdGeneratorPolicy, Ttl};
+use crate::kernel::io::dns::{CachePolicy, Ttl};
+use fraktor_actor_port::id::IdGeneratorPolicy;
 
 // The builder setters must reach the matching getters. A setter wired to the
 // wrong field would pass an all-defaults test, so every field is changed from

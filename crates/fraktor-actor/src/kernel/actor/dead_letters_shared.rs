@@ -31,7 +31,6 @@ use spin::Mutex;
 use crate::kernel::actor::test_support::DeadLetterKind;
 use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
-use crate::kernel::actor::DeadLetterTrampoline;
 use crate::kernel::actor::Identify;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::Logging::EventSink;
@@ -43,6 +42,7 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+use fraktor_actor_port::DeadLetterTrampoline;
 
 /// The state behind the dead letters handle.
 ///

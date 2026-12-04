@@ -26,7 +26,7 @@ use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::LockCell;
-use crate::kernel::sync::LockFactory;
+use fraktor_actor_port::sync::LockFactory;
 
 /// An unbounded first-in, first-out queue for logger actors.
 ///

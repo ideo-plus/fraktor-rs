@@ -43,9 +43,11 @@ use core::net::{IpAddr, SocketAddr};
 use core::time::Duration;
 
 use crate::kernel::io::dns::{
-  CachePolicy, DnsSettingsConfig, DnsSettingsError, HostDnsConfiguration, IdGeneratorPolicy, NameserverAddressError,
-  NameserversSetting, NdotsSetting, ResolvConf, SearchDomainsSetting, Ttl, TtlSetting,
+  CachePolicy, DnsSettingsConfig, DnsSettingsError, NameserversSetting, NdotsSetting, SearchDomainsSetting, Ttl,
+  TtlSetting,
 };
+use fraktor_actor_port::dns::{HostDnsConfiguration, NameserverAddressError, ResolvConf};
+use fraktor_actor_port::id::IdGeneratorPolicy;
 
 use super::DnsSettingsValues;
 

@@ -27,12 +27,13 @@ use crate::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::scheduler::{
-  FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler, TaskExecutor, TickOutcome,
+  FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler, TaskExecutor,
 };
-use crate::kernel::supervision::{FailureCatcher, RunOutcome};
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
-use crate::kernel::Clock;
+use fraktor_actor_port::scheduler::TickOutcome;
+use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::Clock;
 
 #[test]
 fn clock_correction_preserves_wrapped_time_across_replacements() {

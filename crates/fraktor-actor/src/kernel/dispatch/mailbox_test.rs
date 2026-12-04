@@ -356,7 +356,7 @@ struct CheckedLock(std::sync::Mutex<()>, std::sync::atomic::AtomicBool);
 
 // SAFETY: the mutex excludes and orders the sections; the flag only turns a
 // re-entry, which would block forever, into a panic.
-unsafe impl crate::kernel::sync::RawLock for CheckedLock {
+unsafe impl fraktor_actor_port::sync::RawLock for CheckedLock {
   fn lock(&self, section: &mut dyn FnMut()) {
     use std::sync::atomic::Ordering;
     let _guard = self.0.try_lock().unwrap_or_else(|_| panic!("a lock was taken again while held"));
@@ -366,8 +366,8 @@ unsafe impl crate::kernel::sync::RawLock for CheckedLock {
   }
 }
 
-impl crate::kernel::sync::LockFactory for CheckedLocks {
-  fn new_lock(&self) -> std::boxed::Box<dyn crate::kernel::sync::RawLock> {
+impl fraktor_actor_port::sync::LockFactory for CheckedLocks {
+  fn new_lock(&self) -> std::boxed::Box<dyn fraktor_actor_port::sync::RawLock> {
     std::boxed::Box::new(CheckedLock(std::sync::Mutex::new(()), std::sync::atomic::AtomicBool::new(false)))
   }
 }
@@ -678,7 +678,7 @@ impl<C: MailboxCell> Mailbox<C> {
     cell: C,
     queue: Arc<dyn crate::kernel::dispatch::MessageQueue>,
     limits: RunLimits,
-    locks: &dyn crate::kernel::sync::LockFactory,
+    locks: &dyn fraktor_actor_port::sync::LockFactory,
   ) -> Self {
     Self::with_queue(
       Some(std::boxed::Box::new(cell)),
@@ -697,7 +697,7 @@ impl<C: MailboxCell> Mailbox<C> {
     cell: C,
     queue: Arc<dyn crate::kernel::dispatch::MessageQueue>,
     limits: RunLimits,
-    locks: &dyn crate::kernel::sync::LockFactory,
+    locks: &dyn fraktor_actor_port::sync::LockFactory,
   ) -> Self {
     Self::with_queue(
       Some(std::boxed::Box::new(cell)),

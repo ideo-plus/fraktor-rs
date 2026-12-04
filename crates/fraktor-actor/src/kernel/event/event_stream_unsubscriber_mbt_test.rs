@@ -86,14 +86,14 @@ use crate::kernel::{
   actor::Props,
   actor_ref::ActorRef,
   actor_system::ActorSystem,
-  dispatch::WakeSignal,
   event::EventClass,
   executor::ShardBoundary,
   message::{Envelope, Message},
-  supervision::FailureCatcher,
   sync::Arc,
   tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::WakeSignal;
 
 const SPEC: &str = "specs/event_stream_unsubscriber.qnt";
 const SEED: &str = "0x431";

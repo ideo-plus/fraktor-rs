@@ -23,8 +23,8 @@ use alloc::string::String;
 use core::any::Any;
 use core::panic::AssertUnwindSafe;
 
-use crate::kernel::supervision::FailureCatcher;
-use crate::kernel::supervision::RunOutcome;
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::supervision::RunOutcome;
 
 /// The message reported when a panic carries no string payload.
 const UNKNOWN_FAILURE_MESSAGE: &str = "";

@@ -23,7 +23,7 @@ use crate::kernel::dispatch::ClassifiedEnvelope;
 use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::message::Envelope;
 use crate::kernel::sync::LockCell;
-use crate::kernel::sync::LockFactory;
+use fraktor_actor_port::sync::LockFactory;
 
 /// A first-in, first-out queue with a capacity, guarded by a lock.
 ///

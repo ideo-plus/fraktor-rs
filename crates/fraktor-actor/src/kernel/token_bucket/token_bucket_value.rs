@@ -16,7 +16,7 @@
 
 //! A token bucket over a monotonic clock.
 
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 use super::TokenBucketError;
 

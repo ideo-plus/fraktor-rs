@@ -28,13 +28,14 @@ use spin::Mutex;
 use super::wheel_state::WheelState;
 use super::{
   round_up, AtomicCancellable, Cancellable, NotCancellable, ScheduleError, Scheduler, SchedulerTask, TaskExecutor,
-  TaskHolder, TickOutcome,
+  TaskHolder,
 };
 use crate::kernel::actor::{check_max_delay, SchedulerSettings};
 use crate::kernel::executor::ShardBoundary;
-use crate::kernel::supervision::{FailureCatcher, RunOutcome};
 use crate::kernel::sync::{Arc, Weak};
-use crate::kernel::Clock;
+use fraktor_actor_port::scheduler::TickOutcome;
+use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::Clock;
 
 #[cfg(test)]
 #[path = "light_array_revolver_scheduler_test.rs"]
