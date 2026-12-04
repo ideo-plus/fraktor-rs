@@ -119,7 +119,8 @@ fn find_cfg_test_items(src: &str) -> Vec<Range<usize>> {
 
 /// Whether the text after a `cfg` attribute declares a module whose file is
 /// a test file: `#[path = "<module>_test.rs"] mod tests;`, `mod tests;`, or
-/// `mod <name>_test;`.
+/// `mod <name>_test;`. An inline `mod tests { ... }` also passes here,
+/// because `find_inline_test_modules` already reports it.
 fn declares_test_file(after_cfg: &str) -> bool {
   let after = &after_cfg[leading_whitespace_len(after_cfg)..];
   is_sibling_test_module_hook(after) || is_tests_module_declaration(after) || is_test_file_module_declaration(after)
