@@ -56,7 +56,7 @@ CI では `ci.yml` の `execution-host-link-check` ジョブが、ubuntu と mac
 
 ## 結果
 
-run https://github.com/ideo-plus/fraktor-rs/actions/runs/47296129449 （コミット 073be4648、2026-12-04）。初回の run https://github.com/ideo-plus/fraktor-rs/actions/runs/47294682719 も、試作の前の行は同じ結果だった。記号は `__fraktor_actor_port_execution_host_v0_0_0` である。
+run https://github.com/ideo-plus/fraktor-rs/actions/runs/47296129449 （コミット 073be4648、2026-12-04）。初回の run https://github.com/ideo-plus/fraktor-rs/actions/runs/47294682719 も、試作の前の行は同じ結果だった。記号は `__fraktor_actor_port_execution_host_v0_0_0` である（当時の port 0.0.0。A2 の案 a で port は 0.1.0 になり、記号は `…_v0_1_0` になった）。
 
 | 構成 | 期待 | ubuntu debug | ubuntu release | macOS debug | macOS release |
 |:--|:--|:--|:--|:--|:--|
