@@ -358,3 +358,126 @@ fn the_adaptor_dependency_must_be_optional_and_enabled_by_std() {
     one_violation("adaptor_not_enabled", "src/adaptor.rs", 1)
   );
 }
+
+/// The violations of `fixture`, sorted.
+fn sorted_violations(fixture: &str) -> Vec<(String, usize)> {
+  let mut actual = violations(&format!("port_reexport/{fixture}"));
+  actual.sort();
+  actual
+}
+
+/// The lines of `file` in the crate directory `krate` of `fixture`, sorted.
+fn lines_in(fixture: &str, krate: &str, file: &str, lines: &[usize]) -> Vec<(String, usize)> {
+  let mut expected: Vec<_> =
+    lines.iter().map(|line| (format!("port_reexport/{fixture}/crates/{krate}/{file}"), *line)).collect();
+  expected.sort();
+  expected
+}
+
+#[test]
+fn todays_layout_passes_while_the_kernel_is_part_of_the_bundle() {
+  // S10-3（#950）の移る間：バンドルが port の17件、adaptor-std の10件、自分の kernel の1件を再公開する。
+  assert_eq!(sorted_violations("today_allowed"), expected(&[]));
+}
+
+#[test]
+fn the_layout_after_the_kernel_split_passes() {
+  // S10-3（#950）：kernel の crate が port の17件を、バンドルが adaptor-std の10件と、
+  // fraktor_actor_kernel の根の kernel、TerminationWaitError、ask の9件を再公開する。
+  assert_eq!(sorted_violations("split_allowed"), expected(&[]));
+  // 依存の形の対照の基になる構成。
+  assert_eq!(sorted_violations("kernel_dependency_allowed"), expected(&[]));
+}
+
+#[test]
+fn a_crate_that_is_neither_the_bundle_nor_the_kernel_crate_cannot_reexport_the_port() {
+  // fraktor-testkit の manifest は kernel の crate と同じ形でも、17件はどれも落ちる。
+  // 同じ workspace の kernel の crate の Clock は通る。
+  let fixture = "third_crate";
+  let krate = "fraktor-testkit";
+  let mut expected_lines = lines_in(fixture, krate, "src/kernel.rs", &[1]);
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/actor.rs", &[1, 2]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/dispatch.rs", &[1]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/io/dns.rs", &[1, 2, 3, 4, 5, 6, 7, 8]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/scheduler.rs", &[3, 5]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/supervision.rs", &[1, 2]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/sync.rs", &[1, 2]));
+  expected_lines.sort();
+  assert_eq!(sorted_violations(fixture), expected_lines);
+}
+
+#[test]
+fn the_kernel_crate_cannot_reexport_what_only_the_bundle_may() {
+  // kernel の crate の manifest は、バンドルの条件（adaptor-std の optional な依存と std の feature、
+  // fraktor-actor-kernel の依存と blocking-api）を満たす形にしてある。落ちる理由は、再公開する crate だけである。
+  let fixture = "kernel_crate_rejected";
+  let krate = "fraktor-actor-kernel";
+  // adaptor.rs の 1・2 行目：adaptor-std の名前。3・4 行目：fraktor_actor_kernel の名前。
+  // 5 行目：crate::kernel からの TerminationWaitError。
+  let mut expected_lines = lines_in(fixture, krate, "src/adaptor.rs", &[1, 2, 3, 4, 5]);
+  // lib.rs：根の kernel。
+  expected_lines.extend(lines_in(fixture, krate, "src/lib.rs", &[1]));
+  expected_lines.sort();
+  // kernel.rs の port の Clock は通る。
+  assert_eq!(sorted_violations(fixture), expected_lines);
+}
+
+#[test]
+fn reexports_from_the_kernel_crate_outside_the_approved_ones_fail() {
+  let fixture = "bundle_kernel_rejected";
+  let krate = "fraktor-actor";
+  // lib.rs の 1 行目：kernel のほかのモジュールを根で。2 行目：別名。3 行目：ワイルドカード。
+  // 4 行目：kernel のほかのモジュール。5 行目は承認の1件なので通る。7 行目：インラインのモジュールの中。
+  // 11 行目：関数本体の中。
+  let mut expected_lines = lines_in(fixture, krate, "src/lib.rs", &[1, 2, 3, 4, 7, 11]);
+  // adaptor.rs の 1 行目：pattern の、9件のほかの名前。2 行目：ResolveOneFuture を pattern から。
+  // 3 行目：AskFuture を actor から。4 行目：TerminationWaitError を actor から。
+  // 5 行目：一覧に無い kernel の型。6 行目：別名。7 行目：ワイルドカード。8 行目：葉のモジュールを通る道。
+  // 9 行目：モジュールを欠いた道。10 行目：根の kernel を一覧に無いファイルで。
+  // 11 行目：{AskError, AskHandle} の AskHandle だけ。12 行目は承認の1件なので通る。
+  // 14 行目：インラインのモジュールの中。18 行目：関数本体の中。
+  expected_lines.extend(lines_in(fixture, krate, "src/adaptor.rs", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 18]));
+  // kernel.rs：承認の名前でも、一覧に無いファイル。
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel.rs", &[1, 2]));
+  expected_lines.sort();
+  assert_eq!(sorted_violations(fixture), expected_lines);
+}
+
+#[test]
+fn the_bundle_must_depend_on_the_kernel_crate_by_the_one_listed_path_dependency() {
+  // 各 fixture は kernel_dependency_allowed の manifest を1か所だけ変えたもの。
+  // lib.rs の根の kernel と adaptor.rs の TerminationWaitError が落ち、adaptor.rs の 2 行目の
+  // adaptor-std の SystemClock は通る（manifest は読めている）。
+  for fixture in [
+    // registry の版。
+    "kernel_registry",
+    // 別の package を fraktor-actor-kernel という名前で入れたもの。
+    "kernel_renamed",
+    // optional = true。
+    "kernel_optional",
+    // std が fraktor-actor-kernel/blocking-api を有効にしない（別の feature が有効にする）。
+    "kernel_blocking_api_not_enabled",
+    // [dev-dependencies] にだけある。
+    "kernel_dev_only",
+    // [dependencies] と [dev-dependencies] に重ねて宣言する。
+    "kernel_declared_twice",
+    // 一覧に無いキー（default-features）を足す。
+    "kernel_extra_key",
+    // 文字列の中の空白だけが違うパス（#1090 のレビュー）。
+    "kernel_spaced_path",
+  ] {
+    let mut expected_lines = lines_in(fixture, "fraktor-actor", "src/lib.rs", &[1]);
+    expected_lines.extend(lines_in(fixture, "fraktor-actor", "src/adaptor.rs", &[1]));
+    expected_lines.sort();
+    assert_eq!(sorted_violations(fixture), expected_lines, "{fixture}");
+  }
+}
+
+#[test]
+fn the_kernel_crate_must_declare_the_port_once() {
+  // kernel の crate が port を [dependencies] と [dev-dependencies] に重ねて宣言する。
+  assert_eq!(
+    sorted_violations("kernel_port_declared_twice"),
+    lines_in("kernel_port_declared_twice", "fraktor-actor-kernel", "src/kernel.rs", &[1])
+  );
+}
