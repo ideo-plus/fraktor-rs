@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+#![deny(clippy::unreachable)]
+
 // Regression tests of #271 (docs/design/issue-271-terminate-hooks.md,
 // section 5): ending the system runs the same stop of each actor as stopping
 // it alone. These are not ports of Pekko cases and are not counted in the
@@ -1999,47 +2001,55 @@ fn terminate_remains_terminating_while_hook_is_pending_and_completes_on_done_or_
   }
 }
 
+#[derive(Debug)]
+enum GuardianStop {
+  Kill,
+  PoisonPill,
+  Stop,
+}
+
+impl GuardianStop {
+  const ALL: [Self; 3] = [Self::Kill, Self::PoisonPill, Self::Stop];
+
+  fn apply(&self, system: &mut ActorSystem) {
+    let guardian = system_guardian(system);
+    match self {
+      | Self::Kill => guardian.tell(Kill, system.dead_letters()),
+      | Self::PoisonPill => guardian.tell(PoisonPill, system.dead_letters()),
+      | Self::Stop => system.stop(&guardian),
+    }
+  }
+}
+
 #[test]
 fn down_system_guardian_does_not_hang_termination_hook_wait() {
-  for (name, action) in [("Kill", "kill"), ("PoisonPill", "poison"), ("Stop", "stop")] {
+  for action in GuardianStop::ALL {
     let log = Log::default();
-    let mut system = new_system(&format!("SystemDownActive{name}"));
+    let mut system = new_system(&format!("SystemDownActive{action:?}"));
     let holder = system_function_ref(&mut system, &log);
     let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
     system.run_until_idle();
 
-    let guardian = system_guardian(&system);
-    match action {
-      | "kill" => guardian.tell(Kill, system.dead_letters()),
-      | "poison" => guardian.tell(PoisonPill, system.dead_letters()),
-      | "stop" => system.stop(&guardian),
-      | _ => unreachable!(),
-    }
+    action.apply(&mut system);
     system.run_until_idle();
 
-    assert!(system.is_terminated(), "{name} on active /system must terminate without hanging on hooks");
+    assert!(system.is_terminated(), "{action:?} on active /system must terminate without hanging on hooks");
   }
 
-  for (name, action) in [("Kill", "kill"), ("PoisonPill", "poison"), ("Stop", "stop")] {
+  for action in GuardianStop::ALL {
     let log = Log::default();
-    let mut system = new_system(&format!("SystemDownTerminating{name}"));
+    let mut system = new_system(&format!("SystemDownTerminating{action:?}"));
     let holder = system_function_ref(&mut system, &log);
     let _hook = spawn_hook(&system, &holder, "hook", 1, HookMode::WaitForRelease, &log);
     system.run_until_idle();
 
     system.terminate();
-    assert!(!system.is_terminated(), "pending hook keeps system in terminating phase before {name}");
+    assert!(!system.is_terminated(), "pending hook keeps system in terminating phase before {action:?}");
 
-    let guardian = system_guardian(&system);
-    match action {
-      | "kill" => guardian.tell(Kill, system.dead_letters()),
-      | "poison" => guardian.tell(PoisonPill, system.dead_letters()),
-      | "stop" => system.stop(&guardian),
-      | _ => unreachable!(),
-    }
+    action.apply(&mut system);
     system.run_until_idle();
 
-    assert!(system.is_terminated(), "{name} on terminating /system must finish without hanging on hooks");
+    assert!(system.is_terminated(), "{action:?} on terminating /system must finish without hanging on hooks");
   }
 }
 
