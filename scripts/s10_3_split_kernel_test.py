@@ -4,17 +4,20 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import s10_3_split_kernel as split  # noqa: E402
+from compare_test_runs import Mapping, Place, Ran, compare_runs, read_map  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -32,6 +35,7 @@ SCRATCH_PATHS = (
     "scripts/check_crate_dependencies_test.py",
     "scripts/check_kernel_source_tests_manifest.py",
     "scripts/check_kernel_source_tests_manifest_test.py",
+    "scripts/compare_test_runs.py",
     "scripts/condition_one_coverage.py",
     "scripts/fsm_timer_scan_coverage.py",
     "scripts/issue-263/irq-model/irq_model_test.rs",
@@ -193,7 +197,25 @@ class TextTransformsTest(unittest.TestCase):
     def test_the_type_prefixes_are_the_crate_names(self) -> None:
         self.assertEqual(split.OLD_TYPE_PREFIX, "fraktor_actor::kernel::")
         self.assertEqual(split.NEW_TYPE_PREFIX, "fraktor_actor_kernel::kernel::")
-        self.assertIn(f"[fraktor_actor_kernel]::kernel::*", split.TEST_MAP_TEXT)
+
+    def test_the_test_map_moves_the_kernel_tests_to_kernel_source_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "map.tsv"
+            path.write_text(split.TEST_MAP_TEXT, encoding="utf-8")
+            maps = read_map(path)
+        lib = "unittests src/lib.rs [fraktor_actor]"
+        before = [
+            Ran("check", "cargo test", lib, "kernel::a::tests::one", "ok"),
+            Ran("quint (mbt)", "quint-connect MBT", lib, "kernel::b::b_mbt_test::replays", "ok"),
+            Ran("kernel-no-std", "kernel unit tests without std (#964)", split.KERNEL_SOURCE_TESTS_LIB, "bundle_source::kernel::a::tests::one", "ok"),
+        ]
+        after = [
+            Ran("kernel-no-std", split.KERNEL_SOURCE_TESTS_STEP, split.KERNEL_SOURCE_TESTS_LIB, "kernel_crate::kernel::a::tests::one", "ok"),
+            Ran("quint (mbt)", "quint-connect MBT", split.KERNEL_SOURCE_TESTS_LIB, "kernel_crate::kernel::b::b_mbt_test::replays", "ok"),
+            Ran("kernel-no-std", "kernel unit tests without std (#964)", split.KERNEL_SOURCE_TESTS_LIB, "kernel_crate::kernel::a::tests::one", "ok"),
+        ]
+        diff = compare_runs(before, after, maps["ran"], maps["place"])
+        self.assertEqual((diff.missing, diff.added, diff.changed), (Counter(), Counter(), []))
 
 
 class EditTest(unittest.TestCase):
@@ -312,6 +334,42 @@ class ApplyTest(unittest.TestCase):
         for path in (self.root / split.NEW_SOURCE).rglob("*.rs"):
             for match in split.INCLUDE.finditer(path.read_text(encoding="utf-8")):
                 self.assertTrue((path.parent / match.group(2)).is_file(), f"{path}: {match.group(2)}")
+
+    def test_every_spec_the_kernel_tests_open_exists_from_the_directory_they_run_in(self) -> None:
+        opened = 0
+        for path in (self.root / split.NEW_SOURCE).rglob("*.rs"):
+            for literal in re.findall(r'"(\.\./\.\./crates/[^"{]+\.qnt)"', path.read_text(encoding="utf-8")):
+                opened += 1
+                self.assertTrue((self.root / split.KERNEL_TESTS_DIR / literal).is_file(), f"{path}: {literal}")
+        self.assertGreater(opened, 0)
+        self.assertNotIn('"specs/', "".join(p.read_text(encoding="utf-8") for p in (self.root / split.NEW_SOURCE).rglob("*.rs")))
+
+    def test_kernel_source_tests_keeps_its_root_and_reaches_the_kernel_crate(self) -> None:
+        root = (self.root / "tools/kernel-source-tests/src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn(f'#[path = "../../../{split.KERNEL}/src"]\nmod kernel_crate {{\n  pub mod kernel;\n}}', root)
+        self.assertIn("extern crate kernel_test_host as _;", root)
+        self.assertTrue((self.root / "tools/kernel-source-tests/src/../../../" / split.KERNEL / "src/kernel.rs").is_file())
+        manifest = tomllib.loads((self.root / "tools/kernel-source-tests/Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["lib"]["path"], "src/lib.rs")
+        kernel = tomllib.loads((self.root / split.KERNEL / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(kernel["lib"], {"test": False})
+
+    def test_ci_runs_no_kernel_test_through_the_bundle(self) -> None:
+        ci = (self.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertNotIn('.target.name == "fraktor_actor"', ci)
+        self.assertNotIn("--test-package fraktor-actor", ci)
+        self.assertEqual(ci.count('.target.name == "kernel_source_tests"'), 2)
+        self.assertIn(f"- name: {split.KERNEL_SOURCE_TESTS_STEP}\n", ci)
+        coverage = (self.root / "scripts/condition_one_coverage.py").read_text(encoding="utf-8")
+        self.assertIn('PREFIX = "kernel_crate::kernel::tests::ownership::"', coverage)
+        scan = (self.root / "scripts/fsm_timer_scan_coverage.py").read_text(encoding="utf-8")
+        self.assertIn('TEST_MODULE = "kernel_crate::kernel::executor::executor_value::tests::"', scan)
+
+    def test_the_kernel_root_has_its_file_origin_row(self) -> None:
+        rows = (self.root / "docs/design/issue-206-file-origin.tsv").read_text(encoding="utf-8").splitlines()
+        bundle = next(row for row in rows if row.startswith(f"{split.BUNDLE}/src/lib.rs\t"))
+        kernel = next(row for row in rows if row.startswith(f"{split.KERNEL}/src/lib.rs\t"))
+        self.assertEqual(kernel.split("\t")[1:], bundle.split("\t")[1:])
 
     def test_no_cfg_of_the_blocking_api_is_left(self) -> None:
         self.assertEqual(

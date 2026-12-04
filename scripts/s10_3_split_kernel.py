@@ -109,24 +109,15 @@ HOOKS = (
      "flip tests/ask_type_names.rs DEFINED_UNDER."),
     ("A2-BUNDLE-SPIN", "A2", "Drop `spin` from the bundle's [dependencies] (and its lock entries) once "
      "adaptor/ask_reply_mbt_test.rs has moved."),
+    ("A2-ASK-MBT", "A2", "When adaptor/ask_reply_mbt_test.rs moves into the kernel, its `specs/ask_reply.qnt` "
+     "reads take the path step_relative_paths gives the kernel's MBT tests, its tests run through "
+     "kernel-source-tests, and the bundle line of the quint-connect MBT step in ci.yml goes; the test map then "
+     "gains a place line for unittests src/lib.rs [fraktor_actor]::adaptor::ask_*."),
     ("LIBRARY-EXTENSION-MACRO", "decision", "`fraktor_actor::library_extension!` no longer resolves: the macro is "
      "#[macro_export] at the kernel crate's root. Callers: crates/fraktor-actor/tests/extension_spec.rs:173,176, "
      "crates/fraktor-testkit/tests/library_extension_from_another_crate_test.rs:47, "
      "tools/embedded-link-check/src/main.rs:43. A bundle re-export is outside the approved scope (KERNEL_CRATE "
      "allows only `kernel` in src/lib.rs); the script adds none."),
-    ("TEST-HOST-LINK", "decision", "tools/kernel-source-tests now builds the kernel crate's root, which does not "
-     "name kernel_test_host, so its test binary links no execution host. Naming it needs test-only wiring in the "
-     "product root, or the old wrapper root with #[path] to the new crate's src."),
-    ("ROOT-KERNEL-LIB-TESTS", "decision", "The kernel crate's unit tests and doctests in the root workspace have no "
-     "execution host (T1': the root kernel crate does not know the test host). Affects `cargo test --workspace`, "
-     "and the CI steps that run kernel lib tests through -p fraktor-actor: quint-connect MBT (_mbt_test::), "
-     "fsm-timer-scan-coverage and condition-one-coverage (target.name == fraktor_actor), cargo-mutants "
-     "(-p/--test-package fraktor-actor)."),
-    ("FIXTURES-AND-SPECS", "decision", "The kernel's unit tests include 24 trace fixtures from "
-     "crates/fraktor-actor/tests and read 19 specs from crates/fraktor-actor/specs. The script keeps them "
-     "where they are and points the kernel's tests across to the bundle's directory (step_relative_paths), "
-     "so nothing changes for the regenerating scripts, quint-verify.json and the bundle's replay tests. "
-     "Moving them into the kernel crate instead is a layout decision."),
     ("SYN-CHECK-FIXTURES", "manual", "Removing the transition rejects the today-layout fixtures. Tests that "
      "change: the_listed_reexports_from_the_workspace_port_crate_pass, reexports_outside_the_port_list_still_fail, "
      "a_crate_named_like_the_port_but_not_the_workspace_one_fails, a_listed_leaf_inside_an_inline_module_or_a_"
@@ -137,10 +128,11 @@ HOOKS = (
      "the_listed_one_fail, todays_layout_passes_while_the_kernel_is_part_of_the_bundle (fixtures allowed, "
      "rejected, impostor, outside_workspace, mixed, multiline_string, nested, not_declared, registry, renamed, "
      "group_rejected, adaptor_rejected, kernel_allowed, kernel_rejected, today_allowed)."),
-    ("LICENSE-ROW", "decision", "crates/fraktor-actor-kernel/src/lib.rs has no licence header, like the "
-     "bundle's src/lib.rs, and no row in docs/design/issue-206-file-origin.tsv, so license_headers.py --check "
-     "fails with missing-spdx. Either a row like the bundle's (自分で書いた, 保留) or a header; the file-origin "
-     "list is a human decision, so the script adds neither."),
+    ("CI-EVIDENCE", "manual", "Before and after the split, compare the tests CI ran with "
+     "`scripts/compare_test_runs.py runs --map docs/design/issue-950-test-map.tsv` (a jobs=all branch run at the "
+     "split's base and one at the split), and run cargo-mutants with jobs=cargo-mutants: whether cargo-mutants "
+     "mutates a file that kernel-source-tests reaches through #[path] outside its own tree is not documented "
+     "(docs/design/issue-950-kernel-split-plan.md, 試験と計測の前と後)."),
     ("DOCS", "manual", "tools/syn-check/notes/module-wiring.md (the transition is gone), docs/migration.md and "
      "CHANGELOG.md (the drafts in the plan, with the measured old and new names), the doc text of "
      "tests/kernel_util_compatibility.rs that says names start with fraktor_actor::kernel."),
@@ -190,7 +182,7 @@ class Tree:
     def write(self, path: str, text: str) -> None:
         if self.exists(path) and self.read(path) == text:
             return
-        if path not in self.writes:
+        if self.writes.get(path) != text:
             self.log.append(f"write {path}" if not self.exists(path) else f"edit {path}")
         self.writes[path] = text
 
@@ -284,6 +276,12 @@ publish = false
 
 [lints]
 workspace = true
+
+# The kernel's unit tests and MBT run only through tools/kernel-source-tests,
+# whose dev-dependency links the test host (T1', #1021). This crate defines no
+# execution host, so its own unit-test binary would not link. Its doctests stay.
+[lib]
+test = false
 
 [features]
 # The blocking waits (`TerminationFuture::await_result`, `ActorSystem::close`,
@@ -423,13 +421,20 @@ fn main() {
 }
 """
 
+KERNEL_SOURCE_TESTS_LIB = "unittests src/lib.rs [kernel_source_tests]"
+KERNEL_SOURCE_TESTS_STEP = "kernel unit tests with the blocking waits (#950)"
+OLD_KERNEL_SOURCE_TESTS_MODULE = "bundle_source"
+KERNEL_SOURCE_TESTS_MODULE = "kernel_crate"
+
 TEST_MAP_TEXT = f"""\
 # 種別\t前の名前\t後の名前
+# place は 種別\t前の job\t前の step\t前の名前\t後の job\t後の step\t後の名前
 # #931 S10-3（#950）：kernel のソースを crate fraktor-actor-kernel へ動かした。scripts/s10_3_split_kernel.py が書く
-ran\tunittests src/lib.rs [fraktor_actor]::kernel::*\tunittests src/lib.rs [fraktor_actor_kernel]::kernel::*
+# kernel の単体試験と MBT は、kernel-source-tests（T1'）だけで流れる。kernel の crate は [lib] test = false
+place\tcheck\tcargo test\tunittests src/lib.rs [fraktor_actor]::kernel::*\tkernel-no-std\t{KERNEL_SOURCE_TESTS_STEP}\t{KERNEL_SOURCE_TESTS_LIB}::{KERNEL_SOURCE_TESTS_MODULE}::kernel::*
+place\tquint (mbt)\tquint-connect MBT\tunittests src/lib.rs [fraktor_actor]::kernel::*\tquint (mbt)\tquint-connect MBT\t{KERNEL_SOURCE_TESTS_LIB}::{KERNEL_SOURCE_TESTS_MODULE}::kernel::*
+ran\t{KERNEL_SOURCE_TESTS_LIB}::{OLD_KERNEL_SOURCE_TESTS_MODULE}::kernel::*\t{KERNEL_SOURCE_TESTS_LIB}::{KERNEL_SOURCE_TESTS_MODULE}::kernel::*
 ran\tdoc [fraktor_actor]::{OLD_SOURCE}*\tdoc [fraktor_actor_kernel]::{NEW_SOURCE}*
-# kernel-source-tests の lib の名前は、[lib] path が crate の外を指すので変わる。後の名前は未測
-ran\tunittests src/lib.rs [kernel_source_tests]::bundle_source::kernel::*\tunittests ../../{KERNEL}/src/lib.rs [kernel_source_tests]::kernel::*
 source\t{OLD_SOURCE}*\t{NEW_SOURCE}*
 """
 
@@ -511,16 +516,22 @@ def rewrite_includes(text: str, old_file: str, new_file: str) -> str:
     return INCLUDE.sub(keep, text)
 
 
+# The directory the kernel's tests run in: cargo starts a test in its package's
+# directory, and the kernel's tests run only through kernel-source-tests.
+KERNEL_TESTS_DIR = "tools/kernel-source-tests"
+
+
 def step_relative_paths(tree: Tree) -> None:
     """The kernel's tests read fixtures and specs that stay in the bundle's
-    directory: compile-time includes keep naming the same files, and the
-    package-relative `specs/` paths of the MBT tests name the bundle's specs
-    (hook FIXTURES-AND-SPECS)."""
-    bundle_dir = BUNDLE.split("/")[-1]
+    directory (the coordinator's decision, msg_1adcdee28cbc): compile-time
+    includes keep naming the same files, and the `specs/` paths the MBT tests
+    open from their working directory name the bundle's specs from
+    tools/kernel-source-tests. `../../docs/...` resolves the same from both."""
+    specs = posixpath.relpath(f"{BUNDLE}/specs", KERNEL_TESTS_DIR)
     for path in tree.files(NEW_SOURCE, ".rs"):
         old_path = OLD_SOURCE + path[len(NEW_SOURCE):]
         text = rewrite_includes(tree.read(path), old_path, path)
-        text = text.replace(PACKAGE_RELATIVE_SPEC, f'"../{bundle_dir}/specs/')
+        text = text.replace(PACKAGE_RELATIVE_SPEC, f'"{specs}/')
         tree.write(path, text)
 
 
@@ -739,21 +750,43 @@ def step_lock_files(tree: Tree) -> None:
 
 
 def step_kernel_source_tests(tree: Tree) -> None:
-    """Item 6: tools/kernel-source-tests builds the kernel crate's root."""
+    """Item 6, as the coordinator decided (msg_1adcdee28cbc): tools/kernel-source-tests
+    keeps a small root that reaches the kernel crate's source through `#[path]`,
+    so no product code names the test host."""
     path = "tools/kernel-source-tests/Cargo.toml"
     replace_once(
         tree,
         path,
         "# The kernel's source as this crate's library. The root (src/lib.rs) loads the\n"
         "# same `kernel` module tree the bundle `fraktor-actor` builds; its unit tests\n"
-        "# then link the test host instead of a host the product defines.\n"
-        "[lib]\n"
-        'path = "src/lib.rs"\n',
-        "# The kernel crate's root as this crate's library (#950): the same module\n"
-        "# tree `fraktor-actor-kernel` builds. Its unit tests link the test host\n"
-        "# instead of a host the product defines.\n"
-        "[lib]\n"
-        f'path = "../../{KERNEL}/src/lib.rs"\n',
+        "# then link the test host instead of a host the product defines.\n",
+        "# The kernel's source as this crate's library. The root (src/lib.rs) loads the\n"
+        "# same `kernel` module tree `fraktor-actor-kernel` builds (#950); its unit\n"
+        "# tests then link the test host instead of a host the product defines.\n",
+    )
+    replace_once(
+        tree,
+        "tools/kernel-source-tests/src/lib.rs",
+        "/// The directory of the bundle's source, so that `kernel.rs` and its child\n"
+        "/// modules under `kernel/` resolve as they do in the bundle. A `#[path]` on\n"
+        "/// the `kernel` module itself would look for the children beside `kernel.rs`.\n"
+        '#[path = "../../../crates/fraktor-actor/src"]\n'
+        f"mod {OLD_KERNEL_SOURCE_TESTS_MODULE} {{\n"
+        "  pub mod kernel;\n"
+        "}\n"
+        "\n"
+        f"pub use {OLD_KERNEL_SOURCE_TESTS_MODULE}::kernel;\n",
+        "/// The source directory of the kernel crate `fraktor-actor-kernel`, so that\n"
+        "/// `kernel.rs` and its child modules under `kernel/` resolve as they do\n"
+        "/// there. A `#[path]` on the `kernel` module itself would look for the\n"
+        "/// children beside `kernel.rs`. The kernel crate's own root names no test\n"
+        "/// host, so this root stays (#950).\n"
+        f'#[path = "../../../{KERNEL}/src"]\n'
+        f"mod {KERNEL_SOURCE_TESTS_MODULE} {{\n"
+        "  pub mod kernel;\n"
+        "}\n"
+        "\n"
+        f"pub use {KERNEL_SOURCE_TESTS_MODULE}::kernel;\n",
     )
     replace_once(
         tree,
@@ -771,7 +804,6 @@ def step_kernel_source_tests(tree: Tree) -> None:
         "blocking-api = []\n"
         "test-support = []\n",
     )
-    tree.delete("tools/kernel-source-tests/src/lib.rs")
     tree.delete("tools/kernel-source-tests/build.rs")
 
 
@@ -796,7 +828,7 @@ def step_kernel_source_tests_check(tree: Tree) -> None:
         "- the copy's dev-dependency `kernel-test-host`, the host its tests link.\n",
         '"""Checks that tools/kernel-source-tests builds the kernel crate as the workspace does.\n'
         "\n"
-        "`tools/kernel-source-tests` builds the root of the kernel crate (crates/fraktor-actor-kernel)\n"
+        "`tools/kernel-source-tests` builds the kernel crate's source (crates/fraktor-actor-kernel/src/kernel)\n"
         "as a library of its own, in a workspace of its own, so its unit tests link the test\n"
         "host (#1021, #964, #931 S10). Its manifest copies the kernel crate's dependencies and\n"
         "features; if the two drift, the tests build the kernel with other dependencies than\n"
@@ -1015,6 +1047,76 @@ def step_paths(tree: Tree) -> None:
         tree.write(path, tree.read(path).replace(OLD_SOURCE, NEW_SOURCE))
 
 
+def step_file_origin(tree: Tree) -> None:
+    """The kernel crate's root takes the row the bundle's root has in the
+    file-origin list (the coordinator's decision, msg_1adcdee28cbc)."""
+    origin = "docs/design/issue-206-file-origin.tsv"
+    lines = tree.read(origin).splitlines(keepends=True)
+    if not any(line.startswith(f"{KERNEL}/src/lib.rs\t") for line in lines):
+        at = next(i for i, line in enumerate(lines) if line.startswith(f"{BUNDLE}/src/lib.rs\t"))
+        lines.insert(at + 1, lines[at].replace(f"{BUNDLE}/src/lib.rs", f"{KERNEL}/src/lib.rs", 1))
+        tree.write(origin, "".join(lines))
+
+
+def step_test_jobs(tree: Tree) -> None:
+    """The kernel's unit tests, MBT, coverage and mutants run through
+    kernel-source-tests, with the features the bundle's tests built the kernel
+    with (`std` turned the blocking waits on, and the testkit test-support)."""
+    path = ".github/workflows/ci.yml"
+    source_tests = (
+        f"--manifest-path {KERNEL_TESTS_DIR}/Cargo.toml --lib --no-default-features --features test-support,blocking-api"
+    )
+    replace_once(
+        tree,
+        path,
+        "        run: cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support\n",
+        "        run: cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support\n"
+        "      # The tests the bundle's own unit tests ran before the split (#950): with\n"
+        "      # the blocking waits, which the bundle's std turns on.\n"
+        f"      - name: {KERNEL_SOURCE_TESTS_STEP}\n"
+        f"        run: cargo test -j2 --locked {source_tests}\n",
+    )
+    replace_once(
+        tree,
+        path,
+        '          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored\n',
+        '          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored\n'
+        f'          PATH="$PWD/node_modules/.bin:$PATH" cargo test --locked {source_tests} _mbt_test:: -- --ignored\n',
+    )
+    for features in ("--features test-support ", ""):
+        replace_once(
+            tree,
+            path,
+            f"          binary=$(cargo test --locked -p fraktor-actor --lib {features}--no-run --message-format=json \\\n"
+            '            | jq -r \'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "fraktor_actor") | .executable\')\n'
+            "          test -x \"$binary\"\n"
+            f"          python3 scripts/{'fsm_timer_scan' if features else 'condition_one'}_coverage.py",
+            f"          binary=$(cargo test --locked {source_tests} --no-run --message-format=json \\\n"
+            '            | jq -r \'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "kernel_source_tests") | .executable\')\n'
+            "          test -x \"$binary\"\n"
+            f"          python3 scripts/{'fsm_timer_scan' if features else 'condition_one'}_coverage.py",
+        )
+    replace_once(
+        tree,
+        path,
+        "            -p fraktor-actor --test-package fraktor-actor --features std \\\n"
+        "            -f crates/fraktor-actor/src/kernel/frequency_sketch/counter_matrix.rs \\\n",
+        f"            --dir {KERNEL_TESTS_DIR} --no-default-features --features test-support,blocking-api \\\n"
+        "            -f counter_matrix.rs \\\n",
+    )
+    replace_once(
+        tree,
+        path,
+        "          git diff --exit-code -- crates Cargo.lock\n",
+        f"          git diff --exit-code -- crates Cargo.lock {KERNEL_TESTS_DIR}\n",
+    )
+    for script, old, new in (
+        ("scripts/fsm_timer_scan_coverage.py", 'TEST_MODULE = "kernel::', f'TEST_MODULE = "{KERNEL_SOURCE_TESTS_MODULE}::kernel::'),
+        ("scripts/condition_one_coverage.py", 'PREFIX = "kernel::', f'PREFIX = "{KERNEL_SOURCE_TESTS_MODULE}::kernel::'),
+    ):
+        replace_once(tree, script, old, new)
+
+
 def step_type_names(tree: Tree) -> None:
     """The tests that pin the kernel's type-name prefix take the new one."""
     replace_once(
@@ -1054,8 +1156,10 @@ STEPS = (
     step_syn_check,
     step_crate_dependencies,
     step_ci,
+    step_test_jobs,
     step_embedded_link_check,
     step_paths,
+    step_file_origin,
     step_type_names,
     step_test_map,
 )
@@ -1078,8 +1182,10 @@ def plan(root: Path) -> Tree:
     for step in STEPS:
         before = len(tree.log)
         step(tree)
-        tree.log.insert(before, f"[{step.__name__}] {(step.__doc__ or '').splitlines()[0]}")
-        if len(tree.log) == before + 1:
+        # One line per file a step changed, however many edits it made there.
+        touched = list(dict.fromkeys(tree.log[before:]))
+        tree.log[before:] = [f"[{step.__name__}] {(step.__doc__ or '').splitlines()[0]}", *touched]
+        if not touched:
             tree.log[before] += " (nothing to do)"
     return tree
 
