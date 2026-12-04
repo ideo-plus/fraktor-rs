@@ -3262,6 +3262,7 @@ mod stage4a {
 
   struct Siblings {
     system: ActorSystem,
+    log: Log,
     parent: ActorRef,
     a: ActorRef,
     b: ActorRef,
@@ -3277,7 +3278,22 @@ mod stage4a {
       });
       let [a, b] = if order[0] == "a" { children } else { [children[1].clone(), children[0].clone()] };
       system.run_until_idle();
-      Self { system, parent, a, b }
+      Self { system, log, parent, a, b }
+    }
+
+    /// How many hooks the children and the parent have run so far.
+    fn hooks_so_far(&self) -> usize {
+      self.log.lock().unwrap().len()
+    }
+
+    /// The children whose `hook` ran after the first `since` hooks, in the
+    /// order it ran. A child runs in the order its first message reserved
+    /// its mailbox, so this is the order of the first sends across the two.
+    fn hook_order(&self, hook: &str, since: usize) -> Vec<&'static str> {
+      self.log.lock().unwrap()[since..]
+        .iter()
+        .filter_map(|entry| ["a", "b"].into_iter().find(|name| *entry == std::format!("{name}:{hook}")))
+        .collect()
     }
 
     fn counts(&self) -> [u32; 2] {
@@ -3373,15 +3389,21 @@ mod stage4a {
   #[test]
   fn issue333_restart_sends_follow_name_order_when_a_fails() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
+    let since = siblings.hooks_so_far();
     let sends = siblings.decide_after_failure(&siblings.a.clone());
     assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Recreate"], alloc::vec!["Suspend", "Recreate"]]);
+    siblings.system.run_until_idle();
+    assert_eq!(siblings.hook_order("pre_restart", since), ["a", "b"]);
   }
 
   #[test]
   fn issue333_restart_sends_follow_name_order_when_b_fails() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
+    let since = siblings.hooks_so_far();
     let sends = siblings.decide_after_failure(&siblings.b.clone());
     assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Suspend", "Recreate"], alloc::vec!["Recreate"]]);
+    siblings.system.run_until_idle();
+    assert_eq!(siblings.hook_order("pre_restart", since), ["a", "b"]);
   }
 
   #[test]
@@ -3390,8 +3412,10 @@ mod stage4a {
     let failed = siblings.a.clone();
     siblings.decide_after_failure(&failed);
     siblings.system.run_until_idle();
+    let since = siblings.hooks_so_far();
     let sends = siblings.decide_after_failure(&failed);
     siblings.assert_both_stop();
+    assert_eq!(siblings.hook_order("post_stop", since), ["a", "b"]);
     assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
   }
 
@@ -3555,9 +3579,11 @@ mod stage4a {
     siblings.system.run_until_idle();
     let before_stop = siblings.counts();
     assert_eq!(before_stop, [1, 1]);
+    let since = siblings.hooks_so_far();
     let sends = siblings.decide_after_failure(&failed);
     let after_stop = siblings.counts();
     siblings.assert_both_stop();
+    assert_eq!(siblings.hook_order("post_stop", since), ["a", "b"]);
     assert_eq!(after_stop, before_stop, "explicit Stop must not ask for restart permission");
     assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
   }
@@ -3598,12 +3624,14 @@ mod stage4a {
       let executor = siblings.system.executor_for_test().executor();
       assert_eq!(executor.children_of(&siblings.parent), [siblings.b.clone(), siblings.a.clone()]);
     }
+    let since = siblings.hooks_so_far();
     arm_observation(siblings.system.executor_for_test().executor());
     siblings.system.stop(&siblings.parent);
     observed_run_until_idle(&mut siblings.system);
     siblings.assert_both_stop();
     assert!(siblings.system.is_actor_terminated(&siblings.parent));
     assert_eq!(Siblings::per_child(&siblings.take_child_sends()), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
+    assert_eq!(siblings.hook_order("post_stop", since), ["b", "a"]);
   }
 
   #[test]
