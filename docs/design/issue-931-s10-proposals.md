@@ -330,14 +330,16 @@ host の記号の型について、2つの案を両方作った。本物の crat
 
 ### 21. 構成ごとに保証されること
 
-| 構成 | 案 a で保証されること | 案 b で保証されること | 根拠 |
+元帥の方針（msg_81ae2d14ca48）：案 a（版つきの記号）を採り、`blocking-api` を有効にした組み立ては必ず期限の host を定める。バイナリの提供元はちょうど1つ。この表は、その方針で本物の crate に入れた形（案 a ＋ 系の開始での参照、§24）と、比べるための案 c（1つの登録の記録、§26）を並べる。案 b の列は 3edd7c2cc の版にあり、測った結果は §22 に残る。「macOS」はローカル（4d5d344df）、「CI 待ち」はブランチの CI で測る。
+
+| 構成 | 案 a ＋ 期限の host を必須（本物の crate） | 案 c（記録の fixture） | 根拠 |
 |:--|:--|:--|:--|
-| バンドルだけ（std） | host と期限の時計は、バンドルの1回の呼び出し（`StdExecutionHost, deadlines`）から来る。ask の期限は今と同じ時刻に来る | 同じ | 案 b：本物の ask の試験（18）が通った。案 a：本物の crate では未測（fixture の「標準」の行は macOS で通った）。Linux は §22 |
-| バンドルだけ（no_std） | 期限の記号を参照しない（ask が組まれない）。今と同じくリンクする | 同じ。印の記号の定義が1つ増えるだけ | 案 b：既存の no_std と thumbv7em の行が macOS で通り、thumbv7em の check が通った。案 a：fixture の「基準」の行が macOS で通った。`blocking-api` の cfg を付けた thumbv7em の check は未測 |
-| バンドルと、自前の host を定める利用者（#953） | 期限つきの ask を使うと、利用者の host が選ばれたときは印の比べで panic し、バンドルの host が選ばれたときは成功し、またはリンクの誤りになる。期限の時計と別の提供元の host で黙って動くことは無い | 利用者がマクロで定める限り、同じ。利用者がマクロを使わず host の記号だけを手で定めると、案 b は黙って混ざりうる（A2 の前の host と同じ形） | 「(ii) A を利用側のバイナリの中で定める」と「A2 の前の host を先に取らせる」の行（macOS）。Linux は §22 |
-| kernel を直に使い、定める crate が1つ | `deadlines` を定めずに期限つきの ask を呼ぶと、期限の記号の名前つきのリンクの誤り。呼ばなければ、macOS ではリンクする | 同じ | (i) と (iii) の行（macOS、fixture の kernel）。Linux と本物の kernel の crate は未測 |
-| kernel を直に使い、定める crate が複数（どれもマクロ） | B で成功、A で panic、重複のリンクの誤りのどれか。黙った混在は無い | macOS では同じ3つのどれかになった。host の記号と印の記号は別に選ばれうるので、黙った混在が無いことは構造では保証されない | (ii) の3行（macOS）。Linux は §22 |
-| 版の混在（A2 の前のバンドルや host と、後のもの） | 古い host の記号は名前が違うので、新しい kernel は選ばない。古い host だけなら、名前つきのリンクの誤り | 古い host だけなら、それで動く（期限つきの ask を呼ばない限り）。新しい B と混ざると、古い host が選ばれて B の期限の時計と黙って組み合わさりうる | 「A2 の前の host」の3行と「port の版の不一致」の行（macOS）。Linux は §22 |
+| バンドルだけ（std） | host と期限の時計は、バンドルの1回の呼び出し（`StdExecutionHost, deadlines`）から来る。系の開始で印を比べ、一致する。ask の期限は今と同じ時刻に来る | 同じ（印は無く、1つの記録から読む） | 案 a：本物の ask の試験と結合試験（§25、macOS）。Linux は CI の `check` のジョブ（CI 待ち）。案 c：fixture の「host with deadlines」の行（macOS） |
+| バンドルだけ（no_std） | `blocking-api` が無いので、期限の記号を参照しない。今と同じくリンクする | 同じ | 本物：`--no-default-features` の check と thumbv7em の check（macOS）、既存の no_std と thumbv7em の行（macOS）。fixture：「host only, no blocking-api」の行で、どの rlib も期限の記号を参照しない（macOS）。`blocking-api` の cfg を付けた thumbv7em の check は CI 待ち |
+| バンドルと、自前の host を定める利用者（#953） | Linux（rust-lld）は host の記号の重複でリンクの誤り（§22）。macOS は黙って片方を選び、利用者の host が選ばれると、系の開始で印の比べが panic する（ask を呼ばなくても）。期限の時計と別の提供元の host で動くことは無い | `blocking-api` の kernel は記録だけを読むので、host と時計は必ずバンドルの記録から来る。利用者の host は使われない（黙って無視される） | 案 a：「(ii) A を利用側のバイナリの中で定める」の行（macOS で panic、Linux は §22 で重複の誤り）。案 c：同じ行（macOS で B）。Windows は CI 待ち |
+| kernel を直に使い、定める crate が1つ | `blocking-api` を有効にして期限の host を定めないと、ask を呼ばなくても、期限の記号の名前つきのリンクの誤り | 同じ（記録の記号の名前つき） | 「control (iii)」と「control (i)」の行（macOS の debug と release）。Linux と Windows は CI 待ち。本物の kernel の crate での同じ対照は S10-3 で測る（未測） |
+| kernel を直に使い、定める crate が複数（どれもマクロ） | B で成功、A で panic（系の開始で）、重複のリンクの誤りのどれか。黙った混在は無い。ただし2つの印の static が1つの番地にまとめられると、比べは混在を見逃す（marker probe、§26） | host と時計は1つの記録から来るので、混在は構造で起きない。印を使わないので、まとめられても影響しない | (ii) の3行（macOS）。Linux は §22（重複の誤り）。Windows と `/OPT:ICF` は CI 待ち |
+| 版の混在（A2 の前のバンドルや host と、後のもの） | 古い host の記号は名前が違うので、新しい kernel は選ばない。古い host だけなら、名前つきのリンクの誤り | 同じ（版 0.2.0 の名前） | 「old host」の3行と「port version mismatch」の行（macOS）。Linux は §22（案 a の fixture で同じ結果）。Windows は CI 待ち |
 
 ### 22. ブランチの CI の結果（44d0a9734）
 
@@ -362,3 +364,101 @@ run 47376404713 の execution-host-link-check（ubuntu-latest のジョブ 14519
 - 案 b の「A2 の前の host を先に取らせる」行は、macOS で古い host が選ばれ、B の期限の時計が撃たれた（印の比べは働かない）。黙った混在で、案 a と案 b が分かれる唯一の行である。Linux では重複のリンクの誤りになった。
 - (iii)：`blocking-api` を有効にして期限つきの ask を呼ばないと、Linux と macOS の両方で、期限の記号なしにリンクして host だけで動いた。fixture の kernel での結果で、本物の kernel の crate では S10-3 で測り直す。
 - (i)：期限の記号が欠けると、両方の OS と profile で、`__fraktor_actor_port_deadline_timer_v0_0_0`（案 a は `_v0_1_0`）を名指すリンクの誤りになった。
+
+## 補足7（元帥の確認 msg_81ae2d14ca48、msg_3c20a69ea921）：案 a を本物にし、期限の host を必須にする
+
+ブランチ `j5ik2o/issue-950-s10-3-a2`、元は中将のコミット a09352200。この回のコミット：f9fdb198c（port を案 a に）、e7e45b1e0（系の開始で期限の時計を読む）、b06c9fdd1（対照の作り直し）、4d5d344df（Windows のジョブ）。ローカルの実測は macOS（Darwin arm64）だけで、Linux と Windows は CI 待ちである。
+
+### 23. この回の変更
+
+- port（f9fdb198c）：案 b を外して案 a にした。host の記号は `__fraktor_actor_port_execution_host_v0_1_0` で、`(&'static u8, &'static dyn ExecutionHost)`（呼び出しの印と host）を返す。期限の記号は `__fraktor_actor_port_deadline_timer_v0_1_0` で、印と時計の組を返す。印の3つ目の記号は消した。port の版を 0.0.0 から 0.1.0 に上げ、port を名指す Cargo.lock 7つ（ルート、`tools/embedded-link-check`、`tools/execution-host-link-check`、その `single-definer`、`tools/kernel-source-tests`、`tools/no-std-reentry-verify`、`tools/no-test-support-verify`）の版を書き換えた（パスの依存なので、変わるのは版の1行と依存の名前だけ）。`deadline/` の lock は b06c9fdd1 で作り直した。
+- kernel（e7e45b1e0）：`ActorSystem::start`（公開のどの構築子も通る、ただ1つの開始の口）の頭で、cfg `fraktor_blocking_api` のとき `fraktor_actor_port::deadline_timer()` を1回呼ぶ。期限の host の無いバイナリは、ask を呼ばなくてもリンクできず、提供元の違いは系の開始の時点で panic で分かる。
+- 対照（b06c9fdd1）：fixture の port `deadline/port-v0-1-0` を消し、案 a は本物の port で組む。比べる案 c を `deadline/port-record`（0.2.0）として足した（§26）。fixture の kernel に `start()`（`ActorSystem::start` に当たる）を足し、選ばなかった仕組みを `start-reference-*` のつまみで替えられるようにした。`marker-probe-a`、`marker-probe-b` と `marker_probe` で、印の static がまとめられるかを測る。
+- check.py：`--only deadline`、`--profiles`、`--label` を足した。Windows では `.exe` を付け、`nm` を使わない（記号の数と目的のファイルの検査は飛ばし、行に「nm skipped on Windows」と書く）。MSVC の `LNK2019`（unresolved external symbol）と `LNK2005`（already defined in）を、欠落と重複として読む。
+- CI（4d5d344df）：このブランチだけのジョブ `execution-host-link-check-windows` を足した（workflow_dispatch の値 `execution-host-link-check-windows` のときだけ動く。既存の `windows` のジョブは変えていない）。
+
+### 24. 期限の host を必須にする仕組み（対照 (iii)）
+
+`blocking-api` ありで期限の host が無く、ask を呼ばないバイナリ（`no_ask`、host only）。fixture の kernel の `start()` の中身だけを替えて測った（4d5d344df、macOS）。
+
+| 仕組み | macOS debug | macOS release | Linux（rust-lld、`--gc-sections`） | Windows（MSVC） | 扱い |
+|:--|:--|:--|:--|:--|:--|
+| 参照なし（前の回の kernel） | リンクし、host only で動いた | 同じ | リンクした（§22） | CI 待ち | 記録だけの行 |
+| `#[used]` の static に accessor の番地を持たせる | 期限の記号の名前つきの欠落 | 同じ | CI 待ち | CI 待ち | 記録だけの行（選ばない） |
+| 系の開始で `black_box` を通して accessor の番地を取る（呼ばない） | 期限の記号の名前つきの欠落 | 同じ | CI 待ち | CI 待ち | 記録だけの行（選ばない） |
+| **系の開始で `deadline_timer()` を1回呼ぶ（選んだ形）** | **期限の記号の名前つきの欠落** | **同じ** | CI 待ち（期待：欠落） | CI 待ち（期待：欠落） | 期待どおりを確かめる行（`control (iii)`、外れると失敗） |
+
+選んだ理由：
+
+- 呼び出しは、必ず走るコード（系の開始）からの参照なので、リンカのどの不要な部分の削り（`--gc-sections`、`-dead_strip`、`/OPT:REF`）でも消えない。`#[used]` は、static が目的のファイルに残ることをコンパイラに約束させるだけで、その目的のファイルがリンクに取り込まれることも、リンカがその節を残すことも保証しない（stable で選べるのは `#[used]` だけで、リンカにまで残させる `#[used(linker)]` は nightly だけである。Linux で `--gc-sections` が節を残すかは CI 待ち）。`black_box` の番地は呼び出しと同じく必ず走るコードからの参照だが、印の比べをしない。
+- 呼べば、印の比べ（`deadline_timer` の中）も系の開始で走る。提供元が2つ混ざった macOS のバイナリは、ask を待たずに最初の系の開始で panic する（ちょうど1つの提供元の方針を、実行の最初に確かめる）。
+- 代価：系を作るたびに、extern の関数の呼び出しが2つと比べが1つ増える。no_std と `blocking-api` の無い組み立てには入らない（cfg の下）。
+
+### 25. 本物の crate の対照と試験（案 a、4d5d344df、macOS）
+
+| 対照 | 試験・確かめ | 結果 |
+|:--|:--|:--|
+| 系を誰も回さなくても、watcher に期限の時刻に通知が出る | `adaptor::ask_future::tests::a_watcher_gets_its_notice_at_the_deadline_without_a_drive`（S8） | ok |
+| ClocklessBoundary の系が、boundary の時計を読まずに実時間で通知を受ける | `adaptor::ask_future::tests::a_clockless_system_gets_the_notice_in_real_time_without_reading_its_clock`（S8） | ok |
+| 止まった watcher が、別の ask の期限を遅らせない | `adaptor::ask_future::tests::a_blocked_ask_watcher_does_not_delay_another_ask_deadline`（S8）と、adaptor-std の `deadline::tests::a_delivery_runs_off_the_timer_thread_and_a_blocked_one_does_not_delay_the_next_deadline` | ok、ok |
+| 返信と期限の競合、取り消し、時計の範囲を越える期限 | `a_reply_racing_the_deadline_gives_the_watcher_one_notice`、`a_reply_before_a_long_deadline_gives_one_notice_and_cancels_the_deadline`、`a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply` | ok |
+| 取り消しと実行の排他 | adaptor-std の `deadline::tests::a_cancel_before_the_deadline_stops_the_job`、`a_job_that_ran_cannot_be_cancelled_afterwards` | ok |
+| 1回の呼び出しの時計の印が host の印と一致する | port の `deadline::tests::one_invocation_links_a_timer_whose_marker_matches_the_host` | ok |
+| 記号の名前が port の版を持つ | port の `host::tests::the_link_name_carries_the_crate_version`、`deadline::tests::the_deadline_link_name_carries_the_crate_version` | ok |
+| std の組み立て | `cargo check -p fraktor-actor`、上の試験、結合試験6つ | ok |
+| no_std の組み立て | `cargo check -p fraktor-actor --no-default-features`（ホストと thumbv7em）、`cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf`、check.py の no_std と thumbv7em の行 | ok（`blocking-api` の cfg を付けた thumbv7em の check は CI 待ち） |
+| 既存の自前の host（1つの引数のマクロ）が、`blocking-api` なしで動く | バンドルの no_std の noop の host（`define_execution_host!(NoopExecutionHost)`）：check.py の no_std と thumbv7em の行。`tools/kernel-test-host`（`define_execution_host!(KernelTestHost)`）：CI の kernel-no-std のジョブ（CI 待ち）。fixture の「host only, no blocking-api」の行 | ok（kernel-test-host は CI 待ち） |
+| `blocking-api` ありで ask を呼ばない、期限の host を必須にできるか | 本物のバンドルは std のとき必ず期限の host を定めるので、欠けた構成は repo の中で組めない。本物の kernel の `ActorSystem::start` の参照は、std のすべての試験（系を作るたびに `deadline_timer()` を呼び、印を比べる）で通った。リンクの誤りになることは fixture の `control (iii)` の行（§24） | ok。本物の kernel の crate での欠けた構成は S10-3 で測る（未測） |
+
+| SHA | 開始 | 時間 | 終了値 | コマンド | 結果 |
+|:--|:--|:--|:--|:--|:--|
+| 4d5d344df | 2026-12-05T01:55:12+0900 | 0s | 0 | `cargo test -j 4 -p fraktor-actor --lib adaptor::ask` | 15 passed、2 ignored（quint） |
+| 4d5d344df | 01:55:12 | 1s | 0 | `cargo test -j 4 -p fraktor-actor --lib pattern` | 8 passed、1 ignored |
+| 4d5d344df | 01:55:13 | 0s | 0 | `cargo test -j 4 -p fraktor-actor-adaptor-std --lib` | 88 passed（`deadline` の3本を含む） |
+| 4d5d344df | 01:55:13 | 0s | 0 | `cargo test -j 4 -p fraktor-actor-port --lib` | 56 passed（印の記号の名前の試験を消したので1本減った） |
+| 4d5d344df | 01:55:18〜01:55:21 | 0〜2s | 0 | `--test` の `actor_selection_ask_spec`、`actor_status_ask_spec`、`cross_system_death_watch_test`、`identify_auto_receive_test`、`actor_system_spec`、`ask_type_names` | 12、11、10、11、15、3 passed |
+| 4d5d344df | 01:55:22 | 1s | 0 | `cargo check -j 4 -p fraktor-actor` | 通った |
+| 4d5d344df | 01:55:23 | 1s | 0 | `cargo check -j 4 -p fraktor-actor --no-default-features` | 通った |
+| 4d5d344df | 01:55:25 | 0s | 0 | 同上 `--target thumbv7em-none-eabihf` | 通った |
+| 4d5d344df | 01:55:25 | 0s | 0 | `cargo check -j 4 -p fraktor-actor-port --target thumbv7em-none-eabihf` | 通った |
+| 4d5d344df | 01:55:25 | 0s | 0 | `cargo clippy -j 4 -p fraktor-actor-port -p fraktor-actor-adaptor-std -p fraktor-actor --all-targets -- -D warnings` | 通った |
+| 4d5d344df | 01:55:25 | 2s | 0 | `cargo fmt --check` | 通った |
+| 4d5d344df | 01:55:27 | 0〜1s | 0 | syn-check（`crates/fraktor-actor-port`、`crates/fraktor-actor-adaptor-std`、`crates/fraktor-actor`） | 違反 0、抑制 0 |
+| 4d5d344df | 01:55:33 | 0s | 0 | `python3 tools/execution-host-link-check/check_test.py` | 26 passed |
+| 4d5d344df | 01:55:33 | 11s | 0 | `python3 tools/execution-host-link-check/check.py` | 100 行、unexpected 0、記録だけ 8（期限の行のうち） |
+
+（時間が 0s の行は、前のビルドが温まっていたため。）
+
+### 26. 案 c（1つの登録の記録）と、印のまとめの探り
+
+§22 の案 b の行（macOS で A2 の前の host を先に取らせると、host と時計が別の提供元から黙って組み合わさった）が、元帥の要件3の条件に当たるので、案 c を fixture で作り、同じ行を流した。
+
+- 案 c の形：`define_execution_host!(Host)` は host だけの記号 `__fraktor_actor_port_execution_host_v0_2_0` を定める。`define_execution_host!(Host, deadlines)` はそれに加えて、host と時計の組を1つの値で返す記録の記号 `__fraktor_actor_port_execution_host_with_deadlines_v0_2_0` を定める。port の feature `deadlines`（kernel の `blocking-api` が有効にする）のとき、port は host も時計も記録の記号から読み、host だけの記号を読まない。印は無い。
+- 結果（macOS、debug と release で同じ）：
+
+| 行 | 案 a（本物） | 案 c（記録） |
+|:--|:--|:--|
+| host with deadlines, ask | B、期限が来た | B、期限が来た |
+| host only, no blocking-api | host only。どの rlib も期限の記号を参照しない | 同じ（記録の記号を参照しない） |
+| (i) 期限の記号の欠落 | `…deadline_timer_v0_1_0` の欠落 | `…execution_host_with_deadlines_v0_2_0` の欠落 |
+| (ii) 混在（ライブラリどうし） | B、期限が来た | B、期限が来た |
+| (ii) A の目的のファイルを先に取らせる | B、期限が来た | B、期限が来た |
+| (ii) A を利用側のバイナリで定める | A、系の開始で印の比べが panic | B、期限が来た（A の host は使われない） |
+| (iii) blocking-api あり、ask を呼ばない | 期限の記号の欠落 | 記録の記号の欠落 |
+| A2 の前の host と B | B、期限が来た | B、期限が来た |
+| A2 の前の host を先に取らせる | B、期限が来た | B、期限が来た |
+| A2 の前の host だけ | `…execution_host_v0_1_0` の欠落 | `…execution_host_v0_2_0` の欠落 |
+| port の版の不一致 | 欠落 | 欠落 |
+
+- 印のまとめの探り（`deadline: marker probe`）：2つの crate の `static PROVIDER: u8 = 0;` は、macOS の debug と release で別の番地だった（`markers distinct`）。Linux と、Windows の debug、release、`/OPT:ICF` つきの release は CI 待ち。まとめられた場合、案 a の印の比べは混在を見逃すが、案 c は影響を受けない。
+- 案 c の代価：port に feature（`deadlines`）が要り、kernel の `blocking-api` がそれを有効にする。host だけの記号と記録の記号の2つを、期限つきの host が両方定める。`blocking-api` の kernel は host だけの記号を読まないので、利用者の自前の host（1つの引数のマクロ）がバンドルと並ぶと、黙って使われない（案 a では macOS で panic、Linux で重複の誤り）。
+
+### 27. ブランチの CI で流すジョブと、出るはずのもの（4d5d344df 以降の head）
+
+| workflow_dispatch の値 | 何が動くか | 出るはずのもの |
+|:--|:--|:--|
+| `execution-host-link-check` | ubuntu と macOS で、`check.py` の全行（既存の行、single-definer、期限の行 52） | unexpected 0。Linux の `control (iii)` は案 a、案 c とも欠落（選んだ仕組み）。選ばなかった仕組みの3行は記録だけで、Linux の `#[used]` の行が欠落になるかリンクするかを記録する。(ii) は Linux で重複の誤りか B。marker probe は Linux の結果を記録 |
+| `execution-host-link-check-windows` | windows-latest（MSVC）で、`check_test.py`、`check.py --only deadline` を debug と release、さらに `RUSTFLAGS=-C link-arg=/OPT:ICF` で release | 各行に、選ばれた提供元と結果（期限が来た、印の比べの panic、欠落、重複）が出る。`nm` の検査は飛ばす。`/OPT:ICF` の行で、marker probe が `markers folded` になるか、(ii) の行で A が選ばれたのに panic しない行（失敗）が出るかを見る |
+| `check` | ワークスペースの全試験、clippy、fmt、`blocking-api` の cfg を付けた thumbv7em の check | port の版の 0.1.0 と、系の開始の参照で、全試験が通る |
+| `kernel-no-std` | kernel のソースを `tools/kernel-test-host`（1つの引数のマクロ）で std 無しで試験 | 通る（`blocking-api` なしなので期限の記号を参照しない） |
+| `windows` | 既存の Windows のジョブ（変えていない） | 通る |
