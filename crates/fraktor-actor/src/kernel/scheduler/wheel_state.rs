@@ -142,6 +142,28 @@ impl WheelState {
     due
   }
 
+  /// Moves an empty wheel to the tick that replaying its due buckets one by
+  /// one would leave it at, without the replay: with no task in any bucket,
+  /// each of those steps only counts a tick. A wheel that holds a task is
+  /// left alone, so its tasks still run bucket by bucket.
+  pub(crate) fn skip_empty_ticks(&mut self, now_nanos: i64) {
+    if self.has_tasks() {
+      return;
+    }
+    let start = self.ensure_started(now_nanos);
+    let elapsed = now_nanos.wrapping_sub(start);
+    if elapsed < 0 {
+      return;
+    }
+    // `next_tick` advances while `start + total_tick * tick_nanos <= now`.
+    let caught_up = elapsed / self.tick_nanos + 1;
+    let behind = caught_up.wrapping_sub(self.total_tick);
+    if behind > 0 {
+      self.total_tick = caught_up;
+      self.tick = self.tick.wrapping_add(behind as i32);
+    }
+  }
+
   /// Returns whether a task waits in a bucket or in the spare queue.
   pub(crate) fn has_tasks(&self) -> bool {
     !self.spare_queue.is_empty() || self.wheel.iter().any(|bucket| !bucket.is_empty())

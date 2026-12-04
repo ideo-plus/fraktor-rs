@@ -217,6 +217,21 @@ impl SchedulerInner {
     queued || self.wheel.lock().has_tasks()
   }
 
+  /// Moves an empty wheel up to the clock in one step (see
+  /// `WheelState::skip_empty_ticks`).
+  fn skip_idle_ticks(&self) {
+    loop {
+      let generation = self.clock_generation.load(Ordering::Acquire);
+      let now_nanos = self.clock_nanos();
+      let mut wheel = self.wheel.lock();
+      if generation != self.clock_generation.load(Ordering::Relaxed) {
+        continue;
+      }
+      wheel.skip_empty_ticks(now_nanos);
+      return;
+    }
+  }
+
   fn next_tick(&self) -> TickOutcome {
     if self.is_closed() {
       return TickOutcome::Stopped;
@@ -476,8 +491,15 @@ impl LightArrayRevolverScheduler {
   /// has caught up with the clock, then ingests what was scheduled since.
   ///
   /// While nothing is scheduled it does nothing and reads no clock, so a
-  /// system whose boundary reports no time is driven as before.
+  /// system whose boundary reports no time is driven as before. The wheel
+  /// does not move while it is empty, so the first call after a quiet gap
+  /// moves it up to the clock in one step instead of replaying each empty
+  /// tick.
   pub(crate) fn fire_due_tasks(&self) {
+    if !self.inner.has_scheduled() {
+      return;
+    }
+    self.inner.skip_idle_ticks();
     while self.inner.has_scheduled() && self.next_tick() == TickOutcome::Advanced {}
   }
 
