@@ -1,6 +1,6 @@
 # #948（#931 S8）：ask の期限を実時間で撃つ（案 C と C' の設計と試作）
 
-状態：設計と隔離した試作。採否と公開の契約は、元帥がオーナーに上げる（中将への問い msg_a2583526d95e、元帥の項目1985）。答えが出るまで、main に向けたコードにはしない。公開の trait は変えていない。
+状態：S8 は案 C' で進める（中将の判断、msg_c2bf338c92f3。元帥と副元帥の答えが使用上限で届かず、公開の契約を変えない案で #931 を止めないため）。公開の trait、port、adaptor-std は変えない。案 C は、S10 で ask の protocol が kernel の crate に入るときに要る（下の「S10 で要る口」）。元帥か副元帥から C を採るという答えが来たら、改めて判断する。
 
 ## 何を直すか
 
@@ -77,3 +77,10 @@ fn run_detached(&self, job: Box<dyn FnOnce() + Send>) -> Result<(), Box<dyn FnOn
 | 274f038fd（使い捨て） | 対照2：案 A。ClocklessBoundary の系の scheduler に積む | 積めた。回さずに 100ms 待っても撃たれない。回すと boundary の時計を読んで panic し（`ClocklessBoundary::monotonic_time`）、撃たれない。案 A は、駆動が無いときと ClocklessBoundary の2つの条件に反する |
 
 - 案 C は、C' と同じ時計と配達を adaptor-std に置き、port の口で呼ぶ形なので、受け入れの試験は同じものを使う。port の口を足す変更は、公開の trait の変更の保留が解けるまで試作しない。
+
+## S10 で要る口
+
+- S10 で kernel が別の crate になると、`ActorRef::ask` などの固有メソッドと、ask の protocol は kernel の crate に移る必要がある（別の crate の型に固有メソッドは足せないため）。
+- そのとき、watch の期限を実時間で撃つ時計は、kernel の crate から呼べなければならない。C' の時計はバンドルの中にあるので、依存の向きから kernel の crate は呼べない。
+- したがって S10 では、案 C（`ExecutionHost` の実時間の期限の口と、adaptor-std の実装）が要る。C' の時計と配達のスレッドは、そのとき adaptor-std に移り、port の口の実装になる。
+
