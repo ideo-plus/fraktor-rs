@@ -1,5 +1,7 @@
 //! Unit tests for [`IdGenerationError`](crate::IdGenerationError).
 
+use alloc::string::ToString;
+
 use crate::IdGenerationError;
 
 #[test]
