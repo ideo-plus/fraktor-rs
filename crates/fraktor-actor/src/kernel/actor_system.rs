@@ -19,6 +19,7 @@
 mod actor_name_arg;
 mod actor_name_arg_seal;
 mod actor_system_value;
+pub mod coordinated_shutdown;
 mod fatal_error_settings;
 mod invalid_actor_system_name_exception;
 mod rejected_execution_exception;

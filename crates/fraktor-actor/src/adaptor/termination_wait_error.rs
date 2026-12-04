@@ -31,19 +31,12 @@ use std::task::Wake;
 use std::time::Instant;
 
 use crate::kernel::actor::Terminated;
+use crate::kernel::actor_system::coordinated_shutdown::CoordinatedShutdownSettings;
 use crate::kernel::actor_system::{ActorSystem, TerminationFailure, TerminationFuture};
 
 #[cfg(test)]
 #[path = "termination_wait_error_test.rs"]
 mod tests;
-
-/// How long [`ActorSystem::close`] waits for the system to end.
-///
-/// The default of Pekko's `pekko.coordinated-shutdown.close-actor-system-timeout`
-/// (`actor/src/main/resources/reference.conf:1309`). The port has no
-/// setting for it yet, so the value is fixed: a temporary difference that
-/// #849 tracks.
-const CLOSE_ACTOR_SYSTEM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The reason a blocking wait for a terminated system returned nothing.
 ///
@@ -176,26 +169,35 @@ impl ActorSystem {
   ///
   /// Mirrors `ActorSystem.close` (`ActorSystem.scala:1137-1141`), the
   /// `AutoCloseable` side of the system: `terminate()`, and then a wait of at
-  /// most `pekko.coordinated-shutdown.close-actor-system-timeout` (60 seconds
-  /// by default) for `whenTerminated`. Once it returns `Ok`, the future of
+  /// most `pekko.coordinated-shutdown.close-actor-system-timeout` for
+  /// `whenTerminated`. The limit is read from the
+  /// [`CoordinatedShutdownSettings`] of the system's setup, 60 seconds by
+  /// default. Once it returns `Ok`, the future of
   /// [`when_terminated`](ActorSystem::when_terminated) is complete. A system
   /// that ended because its root guardian failed has ended too, so `close`
   /// answers `Ok` for it, as the original's `whenTerminated` completes in
   /// either case.
   ///
-  /// The wait is the one of [`TerminationFuture::try_await_result`]: it drives
-  /// the system when a wait driver is registered for its shard. Without one,
-  /// a system whose end `terminate()` does not finish, such as one whose
-  /// termination hook answers later, needs another driver, where the
-  /// original's dispatcher threads finish the termination: a temporary
-  /// difference that #849 tracks. Dropping the system only terminates it, as
-  /// before.
+  /// The original's dispatcher threads finish the termination while `close`
+  /// waits. Here the wait drives the system itself, one message at a time, so
+  /// an end that `terminate()` does not finish, such as one whose termination
+  /// hook answers later from another thread, is finished by the wait.
+  /// Dropping the system only terminates it, as before.
   ///
   /// # Errors
   ///
   /// Returns [`TerminationWaitError::WaitTimedOut`] when the system has not
   /// ended within the limit, where the original throws `TimeoutException`.
   pub fn close(&mut self) -> Result<(), TerminationWaitError> {
-    self.terminate().try_await_result(CLOSE_ACTOR_SYSTEM_TIMEOUT).map(|_outcome| ())
+    let limit = self.setup().get::<CoordinatedShutdownSettings>().map_or_else(
+      || CoordinatedShutdownSettings::defaults().close_actor_system_timeout(),
+      CoordinatedShutdownSettings::close_actor_system_timeout,
+    );
+    let future = self.terminate();
+    if crate::adaptor::ask_driver::drive_with(limit, || self.run_one(), || future.is_completed()) {
+      Ok(())
+    } else {
+      Err(TerminationWaitError::WaitTimedOut)
+    }
   }
 }

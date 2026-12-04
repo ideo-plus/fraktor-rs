@@ -89,19 +89,28 @@ pub(crate) fn step(key: usize) -> bool {
 ///
 /// Returns whether the wait completed. A key that was never registered is not
 /// stepped, so the caller falls back to its own waiting.
-pub(crate) fn drive_until(key: usize, max: Duration, mut completed: impl FnMut() -> bool) -> bool {
+pub(crate) fn drive_until(key: usize, max: Duration, completed: impl FnMut() -> bool) -> bool {
   if !is_registered(key) {
     return false;
   }
-  let deadline = std::time::Instant::now() + max;
+  drive_with(max, || step(key), completed)
+}
+
+/// Calls `step` until `completed` returns true or `max` passes, sleeping a
+/// millisecond after a step that found no work.
+///
+/// Returns whether the wait completed. A `max` too long to measure is
+/// waited without a limit.
+pub(crate) fn drive_with(max: Duration, mut step: impl FnMut() -> bool, mut completed: impl FnMut() -> bool) -> bool {
+  let deadline = std::time::Instant::now().checked_add(max);
   loop {
     if completed() {
       return true;
     }
-    if std::time::Instant::now() >= deadline {
+    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
       return completed();
     }
-    if !step(key) {
+    if !step() {
       std::thread::sleep(Duration::from_millis(1));
     }
   }
