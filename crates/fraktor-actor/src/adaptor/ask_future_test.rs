@@ -448,8 +448,7 @@ fn a_reply_before_a_long_deadline_gives_one_notice_and_cancels_the_deadline() {
 #[test]
 fn a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply() {
   let mut system = system();
-  let (_future, replier, responder, notices, _started) =
-    watched_ask(&mut system, Timeout::new(Duration::MAX));
+  let (_future, replier, responder, notices, _started) = watched_ask(&mut system, Timeout::new(Duration::MAX));
 
   std::thread::sleep(Duration::from_millis(100));
   assert!(notices.take().is_empty(), "a deadline beyond the clock's range never comes");

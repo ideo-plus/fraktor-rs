@@ -66,7 +66,8 @@ pub(crate) fn deliver(job: Job) {
 fn timer() -> &'static Timer {
   static TIMER: OnceLock<Arc<Timer>> = OnceLock::new();
   TIMER.get_or_init(|| {
-    let timer = Arc::new(Timer { queue: Mutex::new(BinaryHeap::new()), next: AtomicU64::new(0), arrival: Condvar::new() });
+    let timer =
+      Arc::new(Timer { queue: Mutex::new(BinaryHeap::new()), next: AtomicU64::new(0), arrival: Condvar::new() });
     let running = Arc::clone(&timer);
     std::thread::Builder::new()
       .name(String::from("fraktor-ask-timer"))
