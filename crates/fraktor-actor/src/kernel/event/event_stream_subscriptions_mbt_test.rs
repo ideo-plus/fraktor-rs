@@ -147,6 +147,8 @@ struct Observation {
   delivered: Vec<Recipient>,
 }
 
+type Mutant = RunMutant<'static, Observation>;
+
 struct World {
   system: ActorSystem,
   stream: EventStream,
@@ -267,7 +269,7 @@ fn event_stream_subscriptions_reject_each_mutant() {
     SPEC,
     SEED,
     &[
-      RunMutant {
+      Mutant {
         name: "late-link-leaves-existing-channels",
         from: "channels: addRecipients(known, edges, edge._1, inherited)",
         to: "channels: known",
@@ -277,7 +279,7 @@ fn event_stream_subscriptions_reject_each_mutant() {
           model.delivered == [Recipient::Second] && rust.delivered == [Recipient::First, Recipient::Second]
         },
       },
-      RunMutant {
+      Mutant {
         name: "restart-keeps-old-log-channels",
         from: "logChannels: acceptedLevels(level)",
         to: "logChannels: t.logChannels.union(acceptedLevels(level))",
