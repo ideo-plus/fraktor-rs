@@ -29,7 +29,22 @@ A の受け入れの条件は、残る公開のパスで利用側がコンパイ
 
 ### lib.rs:16（`pub use linkme;`）
 
-`library_extension!` の展開が、登録する crate から linkme を名指すために置いた再エクスポートである。オーナーの承認（e34765）があるが、外す対象である。候補の比較は別の節にまとめる（問2、ブランチで整理中）。
+`library_extension!` の展開が、登録する crate から linkme を名指すために置いた再エクスポートである。オーナーの承認（e34765）があるが、外す対象である。linkme 0.3.38 の要素の属性は、展開すると `$slice! { #![linkme_macro = $slice] static .. }` の呼び出しになる（linkme-impl の `element.rs` の `do_expand`）。$slice は、列の宣言で linkme が作る macro で、展開の先の属性は `#[used]` と `link_section` だけである（`declaration.rs`）。
+
+| 候補 | 中身 | 外の crate が linkme に依存しない | 誤った要素の型 | 対応するリンカ | linkme の版との結びつき |
+|---|---|---|---|---|---|
+| C1（試作） | `library_extension!` を、列の宣言で linkme が作る macro（`LIBRARY_EXTENSIONS!`）の呼び出しに直接展開する | 保つ | macro が型を `LibraryExtension` に固定する。列の要素の型が変われば、fraktor-actor の中の `const` の照合でコンパイルが落ちる | linkme の属性の展開と同じ節に置くので、今と同じ | linkme の内部の macro の受け渡し（`#![linkme_macro = ..]`）に結びつく |
+| C2 | 登録する crate が linkme に依存する | 覆す（#277 の約束） | linkme の照合が効く | 今と同じ | 公開の API だけ |
+| C3 | `#[link_section]` を手で書く | 保つ | C1 と同じ | 節の名前を OS ごとに写す。写し漏れがあれば集まらない | 節の名前（Mach-O はハッシュ）に結びつく。C1 より広い |
+| C4 | リンク時の登録をやめ、`ExtensionStartup` に書く | 保つ | 型で照合 | 依存しない | 無い |
+
+C4 は Pekko の `library-extensions` に当たる機能を無くすので、外す。
+
+C1 の試作は `probe/1044-linkme-slice-macro`（373ae713c）にある。ブランチ実行で、windows（run 47341783691）、embedded-link-check（47341788651、`-Tfraktor-ext.x` でフラッシュに置かれる）、execution-host-link-check（47341794358、ubuntu と macOS）が通った。check（47341779220、testkit の外の crate からの登録を含む）は、作業を止めた時点で実行中だった。macOS で外の crate から登録する試験は CI に無く、確かめていない。
+
+C1 にも残る弱さがある。linkme が作る隠れた macro（`fraktor_actor::_linkme_macro_LIBRARY_EXTENSIONS`）は、手で呼べば、どの型の要素も受け入れる。これは今の main にもある性質で、C1 で生じたものではない。linkme の版を上げるときは、`=0.3.38` の固定を外す変更そのものを対照にし、testkit の試験と embedded-link-check を流す。
+
+#931 の分割の後は、`$crate` が kernel の crate を指すので、バンドルが linkme を再公開し直す必要も無くなる（`docs/design/issue-931-crate-split.md` の表の `fraktor_actor::linkme` の行）。
 
 ## 抑制を拒む仕組み
 
@@ -66,7 +81,7 @@ base は、PR では `pull_request.base.sha`、マージキューでは `merge_g
 | tests-location の抑制（#995 の形） | `tests/tests_location.rs` の 3 件 |
 | 検査と抑制を同じ変更で変えたもの | ブランチ実行（下記） |
 
-最後の対照は、禁止を入れた版を base にし、その上で syn-check に抑制の仕組みを戻し、crates に抑制を足したブランチを、`syn-check-base` に base を渡して流す。この変更の syn-check は通すが、`syn checker at the base` と `No syn-check suppression comments` が落ちることを示す。
+最後の対照は `probe/1044-control-same-change`（3fb1e35fc、run 47341932574）である。禁止を入れた版（f89ba6464）を base にし、その上で syn-check に抑制の仕組みを戻し、crates に抑制を足したブランチを、`syn-check-base` に base を渡して流す。この変更の syn-check は通すが、`syn checker at the base` と `No syn-check suppression comments` が落ちることを示す。
 
 ## 残る穴
 
@@ -88,7 +103,11 @@ base は、PR では `pull_request.base.sha`、マージキューでは `merge_g
 
 検査を緩める変更は、緩みに頼る crates の変更と同じ PR に入れられない。たとえば module-wiring の再公開の一覧（`port_reexport.rs`）に承認を得た 1 件を足すときは、一覧を足す PR を先にマージし、その後で crates の PR を出す。#931 の S1、S4、S6b は一覧と crates を同じ PR で変えていたが、この形は通らなくなる。
 
-## 順序
+## 状態（2026-12-04）
+
+オーナーの指示で、#1044 を独立の作業として進めるのは止めた。抑制を外す直しは、その箇所を触るほかの作業（#931 の段など）が、ついでに行う。このブランチは設計と試験の置き場で、PR は作っていない。
+
+## 順序（独立に進めていたときの案）
 
 1. 4 か所を外す PR（問1・問2 の回答の後）。
 2. #985 の B（PR #1048）。sync.rs と lock_cell.rs の抑制が消える。
