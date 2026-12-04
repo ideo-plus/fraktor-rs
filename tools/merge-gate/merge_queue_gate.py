@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""対象 PR を Merge Queue に入れ、マージと Closes の対象の閉鎖を確かめる関門。
+
+TAKT の merge workflow（.takt/workflows/merge-review-fix-simple-thread-gate.yaml）の
+system step から、固定コマンドで呼ばれる。main は Merge Queue を使うので、PR を直接
+マージせず、auto-merge でキューに入れる。完了とみなすのは、PR が MERGED になり、
+PR が閉じる issue（closingIssuesReferences）がすべて CLOSED になったときだけである。
+
+サブコマンド:
+  enqueue  clone の HEAD に対応する open の PR に、`gh pr merge --auto --squash
+           --match-head-commit <HEAD>` を入れる。gh が失敗しても、PR が既に auto-merge 中、
+           キューの中、または MERGED なら投入済みとして扱う（再実行しても同じ結果になる）。
+           終了コード 0 で stdout に {"pr_number", "head_sha", "enqueued": true}。
+           投入できなければ終了コード 1 で、理由を stderr に出す。
+  status   clone の HEAD に対応する PR（状態は問わない）の、キューと Closes の対象の状態を
+           1 回だけ読む。takt の when() は無い鍵を読むと失敗するので、読めなかった場合も
+           終了コード 0 で、いつも同じ鍵の JSON を出す。phase の意味は classify() にある。
+
+どちらも `--repo OWNER/NAME --pr N` を渡せば、clone を読まずにその PR を使う。
+"""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import review_threads_gate as threads  # noqa: E402
+
+STATUS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number
+      state
+      headRefOid
+      autoMergeRequest { enabledAt }
+      mergeQueueEntry { state }
+      closingIssuesReferences(first: 50) { nodes { number state } }
+    }
+  }
+}
+"""
+
+DONE = "done"
+WAITING = "waiting"
+STOPPED = "stopped"
+UNKNOWN = "unknown"
+
+
+def classify(pull_request: dict) -> dict:
+    """GraphQL の pullRequest を、待ちを続けるかどうかの phase に分ける。
+
+    done     MERGED で、Closes の対象がすべて CLOSED（対象が無い場合も含む）
+    waiting  キューの中、auto-merge がチェックを待っている、または MERGED だが
+             Closes の対象の閉鎖がまだ反映されていない
+    stopped  OPEN のままキューにも auto-merge にも無い（キューから外れた）、
+             またはマージされずに閉じた。どちらも完了にしない
+    """
+    state = pull_request.get("state")
+    queue_entry = pull_request.get("mergeQueueEntry")
+    auto_merge = pull_request.get("autoMergeRequest") is not None
+    issues = [
+        {"number": node["number"], "state": node["state"]}
+        for node in (pull_request.get("closingIssuesReferences") or {}).get("nodes") or []
+    ]
+    open_issues = [issue["number"] for issue in issues if issue["state"] != "CLOSED"]
+    if state == "MERGED":
+        if open_issues:
+            phase, reason = WAITING, "MERGED だが、Closes の対象にまだ CLOSED でない issue がある"
+        else:
+            phase, reason = DONE, "MERGED で、Closes の対象はすべて CLOSED"
+    elif state == "OPEN" and queue_entry is not None:
+        phase, reason = WAITING, f"マージキューの中（{queue_entry.get('state')}）"
+    elif state == "OPEN" and auto_merge:
+        phase, reason = WAITING, "auto-merge が必須チェックを待っている"
+    elif state == "OPEN":
+        phase, reason = STOPPED, "キューにも auto-merge にも無い（キューから外れたか、auto-merge が外れた）"
+    elif state == "CLOSED":
+        phase, reason = STOPPED, "マージされずに閉じた"
+    else:
+        phase, reason = UNKNOWN, f"PR の状態を解釈できない: {state!r}"
+    return {
+        "pr_number": pull_request.get("number"),
+        "phase": phase,
+        "pr_state": state,
+        "auto_merge": auto_merge,
+        "queue_state": None if queue_entry is None else queue_entry.get("state"),
+        "closing_issues": issues,
+        "open_closing_issues": open_issues,
+        "reason": reason,
+    }
+
+
+def unknown(pr_number: int | None, reason: str) -> dict:
+    return {
+        "pr_number": pr_number,
+        "phase": UNKNOWN,
+        "pr_state": None,
+        "auto_merge": False,
+        "queue_state": None,
+        "closing_issues": [],
+        "open_closing_issues": [],
+        "reason": reason,
+    }
+
+
+def fetch_pull_request(owner: str, name: str, number: int) -> dict:
+    response = threads.run_command(
+        ["gh", "api", "graphql", "-f", f"query={STATUS_QUERY}",
+         "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}"]
+    )
+    if response["status"] != 0:
+        raise threads.GateError(f"gh api graphql が失敗しました: {response['stderr'].strip()}")
+    try:
+        payload = json.loads(response["stdout"])
+    except ValueError as error:
+        raise threads.GateError(f"GraphQL の応答が JSON ではありません: {error}")
+    if payload.get("errors"):
+        raise threads.GateError(f"GraphQL の errors: {payload['errors']}")
+    pull_request = ((payload.get("data") or {}).get("repository") or {}).get("pullRequest")
+    if pull_request is None:
+        raise threads.GateError("GraphQL の応答に pullRequest がありません")
+    return pull_request
+
+
+def status(argv: list[str]) -> int:
+    number = None
+    try:
+        owner, name, number = threads.resolve_target(argv, state="all")
+        result = classify(fetch_pull_request(owner, name, number))
+    except threads.GateError as error:
+        result = unknown(number, f"状態を取得できませんでした: {error}")
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def head_sha(argv: list[str], owner: str, name: str, number: int) -> str:
+    if argv:
+        return fetch_pull_request(owner, name, number)["headRefOid"]
+    return threads._git("rev-parse", "HEAD")
+
+
+def enqueue(argv: list[str]) -> int:
+    try:
+        owner, name, number = threads.resolve_target(argv)
+        sha = head_sha(argv, owner, name, number)
+    except threads.GateError as error:
+        print(f"マージキューに入れる PR を特定できませんでした: {error}", file=sys.stderr)
+        return 1
+    merge = threads.run_command(
+        ["gh", "pr", "merge", str(number), "--repo", f"{owner}/{name}",
+         "--auto", "--squash", "--match-head-commit", sha]
+    )
+    if merge["status"] != 0:
+        try:
+            current = classify(fetch_pull_request(owner, name, number))
+        except threads.GateError as error:
+            current = unknown(number, str(error))
+        if current["phase"] not in (WAITING, DONE):
+            print(f"PR #{number} をマージキューに入れられませんでした: {merge['stderr'].strip()}",
+                  file=sys.stderr)
+            print(f"PR の状態: {current['reason']}", file=sys.stderr)
+            return 1
+    print(json.dumps({"pr_number": number, "head_sha": sha, "enqueued": True}))
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] not in ("enqueue", "status"):
+        print("使い方: merge_queue_gate.py {enqueue|status} [--repo OWNER/NAME --pr N]", file=sys.stderr)
+        return 2
+    command, rest = argv[0], argv[1:]
+    return enqueue(rest) if command == "enqueue" else status(rest)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
