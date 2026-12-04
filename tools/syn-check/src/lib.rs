@@ -48,6 +48,8 @@ pub fn run(roots: &[PathBuf], options: &Options) -> Result<Report, RunError> {
   let started = Instant::now();
   let all = rules::all();
   let known: Vec<&'static str> = all.iter().map(|rule| rule.id()).collect();
+  let unsuppressible: Vec<&'static str> =
+    all.iter().filter(|rule| !rule.suppressible()).map(|rule| rule.id()).collect();
   if let Some(unknown) = options.rules.iter().flatten().find(|id| !known.contains(&id.as_str())) {
     return Err(RunError::UnknownRule(unknown.clone()));
   }
@@ -82,7 +84,7 @@ pub fn run(roots: &[PathBuf], options: &Options) -> Result<Report, RunError> {
       report.parse_failures.push(ParseFailure { path: path.clone(), message: message.to_string() });
     }
 
-    let mut directives = Directives::parse(&file, &known);
+    let mut directives = Directives::parse(&file, &known, &unsuppressible);
     for rule in &selected {
       let mut sink = Sink::new();
       rule.check(&file, &cx, &mut sink);

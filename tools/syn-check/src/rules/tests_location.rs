@@ -2,21 +2,34 @@ use std::{ops::Range, path::Path};
 
 use crate::{check_context::CheckContext, position::Position, rule::Rule, sink::Sink, source_file::SourceFile};
 
+mod cfg_predicate;
+
+use cfg_predicate::CfgPredicate;
+
 /// Requires tests to live in sibling `*_test.rs` files. Ported from the old
 /// `tests-location-lint` (`separate_tests`).
 ///
 /// The old lint scanned the source text, not the syntax tree, and so does
 /// this port: a match inside a comment or a string literal counts too.
+///
+/// A production file holds no code that only the tests build, and no code
+/// that the tests build without: any `cfg` whose predicate depends on `test`
+/// is a violation, except on the declaration of a module whose file is a
+/// test file. The rule cannot be suppressed (#958).
 pub(crate) struct TestsLocation;
 
 const INLINE_TEST_MODULE: &str = "`mod tests { ... }` は兄弟ファイル `<module>_test.rs` に置いてください。テストモジュールを `<module>_test.rs` へ丸ごと移し、親ファイルには `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` だけを残してください";
-const CFG_TEST_ITEM: &str = "本番モジュールに `#[cfg(test)]` のアイテムは置けません。テスト専用コードは `<module>_test.rs` へ移し、親ファイルに `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` を宣言してください。構造体のメソッドなら、テストファイル側で `impl 型名 { ... }` を定義し `use super::*;` で型やフィールドに触ってください";
+const CFG_TEST_ITEM: &str = "本番モジュールに、試験のビルドかどうかで有無が変わるコード（`#[cfg(test)]`、`all(test, ..)`、`any(test, ..)`、`not(test)` などの cfg）は置けません。試験専用のコードは `<module>_test.rs` へ移し、親ファイルに `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` を宣言してください。試験のときだけ製品の処理を差し替えるのではなく、試験も製品と同じ経路を通してください。構造体のメソッドなら、テストファイル側で `impl 型名 { ... }` を定義し `use super::*;` で型やフィールドに触ってください";
 const DIRECT_TEST_ATTRIBUTE: &str = "テスト関数は専用の `<module>_test.rs` に移してください。依存するヘルパーも一緒に移し、親ファイルに `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` を宣言してください";
 const INNER_CFG_TEST: &str = "テストファイル内で `#![cfg(test)]` は使えません。この属性を削除し、親ファイルに `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` を宣言してテストモジュールを有効化してください";
 
 impl Rule for TestsLocation {
   fn id(&self) -> &'static str {
     "tests-location"
+  }
+
+  fn suppressible(&self) -> bool {
+    false
   }
 
   fn check(&self, file: &SourceFile, _cx: &CheckContext<'_>, sink: &mut Sink) {
@@ -71,27 +84,61 @@ fn find_inline_test_modules(src: &str) -> Vec<Range<usize>> {
   matches
 }
 
+/// Every `cfg` attribute whose predicate depends on `test`, except on the
+/// declaration of a module whose file is a test file. An inner `#![cfg(..)]`
+/// in a production file is never such a declaration.
 fn find_cfg_test_items(src: &str) -> Vec<Range<usize>> {
-  const ATTR: &str = "#[cfg(test)]";
   let mut matches = Vec::new();
   let mut cursor = 0;
 
-  while let Some(offset) = src[cursor..].find(ATTR) {
+  while let Some(offset) = src[cursor..].find('#') {
     let absolute = cursor + offset;
-    let rest = &src[absolute + ATTR.len()..];
-    let after = &rest[leading_whitespace_len(rest)..];
-    cursor = absolute + ATTR.len();
-    if is_sibling_test_module_hook(after) {
+    let rest = &src[absolute + 1..];
+    let inner = rest.starts_with('!');
+    let open = if inner { 2 } else { 1 };
+    cursor = absolute + 1;
+    if !rest[open - 1..].starts_with('[') {
       continue;
     }
-    // `mod tests { ... }` は find_inline_test_modules が報告するので、二重に報告しない。
-    if is_tests_module_declaration(after) {
+    let body_start = absolute + 1 + open;
+    let Some(closing) = find_attribute_end(&src[body_start..]) else {
+      continue;
+    };
+    let attribute_end = body_start + closing + 1;
+    if !CfgPredicate::of_attribute_body(&src[body_start..attribute_end - 1]).is_some_and(|cfg| cfg.depends_on_test()) {
       continue;
     }
-    matches.push(absolute..absolute + ATTR.len());
+    if !inner && declares_test_file(&src[attribute_end..]) {
+      continue;
+    }
+    matches.push(absolute..attribute_end);
   }
 
   matches
+}
+
+/// Whether the text after a `cfg` attribute declares a module whose file is
+/// a test file: `#[path = "<module>_test.rs"] mod tests;`, `mod tests;`, or
+/// `mod <name>_test;`.
+fn declares_test_file(after_cfg: &str) -> bool {
+  let after = &after_cfg[leading_whitespace_len(after_cfg)..];
+  is_sibling_test_module_hook(after) || is_tests_module_declaration(after) || is_test_file_module_declaration(after)
+}
+
+/// `mod <name>_test;`, which reads the test file `<name>_test.rs`. A
+/// model-based test is declared this way.
+fn is_test_file_module_declaration(after_cfg: &str) -> bool {
+  let Some(rest) = strip_visibility_prefix(after_cfg).strip_prefix("mod") else {
+    return false;
+  };
+  let name_start = leading_whitespace_len(rest);
+  if name_start == 0 {
+    return false;
+  }
+  let Some((name, _)) = rest[name_start..].split_once(';') else {
+    return false;
+  };
+  name.ends_with("_test") && name.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
 fn is_tests_module_declaration(after_cfg_test: &str) -> bool {

@@ -14,6 +14,7 @@ const INLINE_MODULE: &str = "inline-module";
 const CFG_TEST_ITEM: &str = "cfg-test-item";
 const TEST_ATTRIBUTE: &str = "test-attribute";
 const INNER_CFG_TEST: &str = "inner-cfg-test";
+const SUPPRESSION: &str = "suppression";
 
 type Finding = (usize, usize, &'static str);
 
@@ -37,12 +38,13 @@ fn run(fixture: &str, layout: &str) -> Vec<Finding> {
     .expect("violations")
     .iter()
     .map(|violation| {
-      assert_eq!(violation["rule"], "tests-location");
-      (
-        as_usize(&violation["line"]),
-        as_usize(&violation["column"]),
-        kind(violation["message"].as_str().expect("message")),
-      )
+      let message = violation["message"].as_str().expect("message");
+      let kind = match violation["rule"].as_str() {
+        | Some("tests-location") => kind(message),
+        | Some("suppression") => SUPPRESSION,
+        | rule => panic!("unexpected rule {rule:?}: {message}"),
+      };
+      (as_usize(&violation["line"]), as_usize(&violation["column"]), kind)
     })
     .collect()
 }
@@ -132,13 +134,60 @@ fn hooks_that_do_not_match_exactly_are_cfg_test_items() {
   );
 }
 
-// find_cfg_test_items は `#[cfg(test)]` の完全一致だけを探す。`all(test, ..)`、`any(test, ..)`、
-// `not(test)`、`cfg_attr(test, ..)`、`cfg( test )` は一致しない。本番ファイルの `#![cfg(test)]` は
-// analyze_source_file のどの検出にもかからない。複合 cfg の hook（`#[cfg(all(test, unix))]
-// #[path = "..._test.rs"] mod tests;`）もそのまま通る。
+// 試験のビルドかどうかで有無が変わる cfg は、複合の形でも別の書き方でも違反（#958）。
+// `all(test, ..)` の順序違い、`any(test, ..)`、`not(test)`、`not(not(test))`、`cfg( test )`、
+// 複数行の `all(..)`、`any(not(test), not(unix))` が当たる。test で有無が変わらない
+// `all(unix, not(..))`、`any(test, not(test))`、`feature = "test"` と、`cfg_attr(test, ..)` は違反にならない。
 #[test]
-fn compound_cfg_is_not_a_cfg_test_item() {
-  assert_eq!(findings("src/composite_cfg.rs"), Vec::<Finding>::new());
+fn compound_cfg_that_depends_on_test_is_a_cfg_test_item() {
+  assert_eq!(
+    findings("src/composite_cfg.rs"),
+    vec![
+      (2, 1, CFG_TEST_ITEM),
+      (5, 1, CFG_TEST_ITEM),
+      (8, 1, CFG_TEST_ITEM),
+      (11, 1, CFG_TEST_ITEM),
+      (14, 1, CFG_TEST_ITEM),
+      (17, 1, CFG_TEST_ITEM),
+      (20, 1, CFG_TEST_ITEM),
+      (26, 1, CFG_TEST_ITEM),
+    ]
+  );
+}
+
+// #958 の executor_value.rs の 3 か所の形: 製品の実行コードの中の `#[cfg(all(test, feature = "std"))]` が、
+// 式の文（`if`）と呼び出しの文に付く。どれも違反になり、末尾の hook は通る。
+#[test]
+fn product_code_that_calls_a_test_recorder_is_a_cfg_test_item() {
+  assert_eq!(
+    findings("src/executor_record.rs"),
+    vec![(6, 9, CFG_TEST_ITEM), (16, 17, CFG_TEST_ITEM), (22, 9, CFG_TEST_ITEM)]
+  );
+}
+
+// 別のファイルを指す試験モジュールの宣言は、cfg が複合でも通る。MBT の `mod <name>_mbt_test;`、
+// `mod <name>_test;`（可視性つきも）、複合 cfg の hook、`#[path]` なしの `mod tests;`。
+#[test]
+fn declarations_of_test_files_are_exempt_under_any_cfg() {
+  assert_eq!(findings("src/test_file_declarations.rs"), Vec::<Finding>::new());
+}
+
+// 試験のファイルを指さない宣言は違反: 名前が `_test` で終わらない `mod helper;`、
+// 本体のある `mod recorder_test {}`、試験のビルドでだけ外す `#[cfg(not(test))] mod ..;`、
+// 試験のビルドでだけ足す `#[cfg(any(test, ..))] mod ..;`。
+#[test]
+fn declarations_of_other_modules_are_cfg_test_items() {
+  assert_eq!(
+    findings("src/test_file_declaration_mismatch.rs"),
+    vec![(2, 1, CFG_TEST_ITEM), (5, 1, CFG_TEST_ITEM), (8, 1, CFG_TEST_ITEM), (11, 1, CFG_TEST_ITEM)]
+  );
+}
+
+// 本番ファイルの内部属性 `#![cfg(..)]` も、test で有無が変わるなら違反。ファイルごと試験専用になるので、
+// 宣言の例外は当てない。
+#[test]
+fn inner_cfg_in_a_production_file_is_a_cfg_test_item() {
+  assert_eq!(findings("src/inner_cfg.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
 }
 
 // find_direct_test_attributes: 属性名（`(` か空白の前まで）が `test` か `::test` で終われば一致。
@@ -216,17 +265,48 @@ fn ng_crate_layout_needs_no_other_predicate() {
   assert_eq!(findings("crates/node/src/actor_cell.rs"), vec![(8, 1, INLINE_MODULE), (9, 5, TEST_ATTRIBUTE)]);
 }
 
-// 抑制コメントは次の要素全体にかかり、モジュールの中の報告も消す。要素の外は消さない。
+// ホストで流す試験のハーネス（`crates/<crate>/tests/`）は試験のファイルなので、
+// 複合の cfg も `not(test)` も違反にならない。
 #[test]
-fn allow_comment_covers_the_whole_module() {
-  assert_eq!(findings("src/suppressed.rs"), vec![(12, 1, TEST_ATTRIBUTE)]);
+fn host_test_harness_is_a_test_file() {
+  assert_eq!(findings("crates/node/tests/host_harness.rs"), Vec::<Finding>::new());
+}
+
+// tests-location は抑制できない（#958）。抑制コメントそのものが suppression の違反になり、
+// 次の要素の中の報告も消えない。
+#[test]
+fn allow_comment_does_not_suppress() {
+  assert_eq!(
+    findings("src/suppressed.rs"),
+    vec![
+      (1, 1, SUPPRESSION),
+      (2, 1, CFG_TEST_ITEM),
+      (4, 1, INLINE_MODULE),
+      (5, 5, CFG_TEST_ITEM),
+      (8, 5, TEST_ATTRIBUTE),
+      (12, 1, TEST_ATTRIBUTE),
+    ]
+  );
   let report = check("src/suppressed.rs", "ng");
-  assert_eq!(report["suppressions"][0]["used"], true);
+  assert_eq!(report["suppressions"], Value::Array(Vec::new()));
 }
 
 #[test]
-fn allow_file_comment_covers_the_file() {
-  assert_eq!(findings("src/suppressed_file.rs"), Vec::<Finding>::new());
+fn allow_file_comment_does_not_suppress() {
+  assert_eq!(
+    findings("src/suppressed_file.rs"),
+    vec![(1, 1, SUPPRESSION), (2, 1, INLINE_MODULE), (3, 5, TEST_ATTRIBUTE)]
+  );
+}
+
+// 新しく足した抑制コメントは抜け道にならない。複合 cfg の呼び出しの前の `allow(tests-location)` も、
+// ほかのルールと並べた `allow(tests-location, module-wiring)` も違反になる。
+#[test]
+fn new_allow_comment_is_not_a_way_around() {
+  assert_eq!(
+    findings("src/suppressed_compound.rs"),
+    vec![(3, 1, SUPPRESSION), (4, 5, CFG_TEST_ITEM), (8, 1, SUPPRESSION), (9, 1, CFG_TEST_ITEM)]
+  );
 }
 
 // ルールは `#[allow]` 属性を読まない。旧 lint 名を書いても抑制にならない。

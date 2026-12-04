@@ -1,8 +1,8 @@
-//! Position helpers shared by the rules.
+//! Syntax helpers shared by the rules.
 
 use proc_macro2::{Delimiter, TokenTree};
 use quote::ToTokens;
-use syn::{Attribute, Item, spanned::Spanned};
+use syn::{Attribute, Item, Meta, MetaList, Token, punctuated::Punctuated, spanned::Spanned};
 
 use crate::position::Position;
 
@@ -54,4 +54,13 @@ pub fn item_attrs(item: &Item) -> &[Attribute] {
     | Item::Use(item) => &item.attrs,
     | _ => &[],
   }
+}
+
+/// The comma-separated arguments of `list`, such as the predicates in
+/// `cfg(all(a, b))`. Empty when they are not all meta items.
+pub fn meta_arguments(list: &MetaList) -> Vec<Meta> {
+  list
+    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+    .map(|arguments| arguments.into_iter().collect())
+    .unwrap_or_default()
 }

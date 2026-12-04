@@ -4,8 +4,7 @@ use std::{
 };
 
 use syn::{
-  AttrStyle, Attribute, Expr, Item, ItemUse, Lit, Meta, MetaList, Token, UseTree,
-  punctuated::Punctuated,
+  AttrStyle, Attribute, Expr, Item, ItemUse, Lit, Meta, MetaList, UseTree,
   visit::{self, Visit},
 };
 
@@ -127,7 +126,7 @@ fn attr_enables_lint(attr: &Attribute) -> bool {
   }
   match &attr.meta {
     | Meta::List(list) => {
-      parse_meta_arguments(list).iter().any(|meta| matches!(meta, Meta::Path(path) if path.is_ident("cfg_std_forbid")))
+      ast::meta_arguments(list).iter().any(|meta| matches!(meta, Meta::Path(path) if path.is_ident("cfg_std_forbid")))
     },
     | _ => false,
   }
@@ -219,7 +218,7 @@ fn attr_is_cfg_test(attr: &Attribute) -> bool {
     return false;
   }
   match &attr.meta {
-    | Meta::List(list) => parse_meta_arguments(list).iter().any(meta_requires_test),
+    | Meta::List(list) => ast::meta_arguments(list).iter().any(meta_requires_test),
     | _ => false,
   }
 }
@@ -228,7 +227,7 @@ fn meta_requires_test(meta: &Meta) -> bool {
   match meta {
     | Meta::Path(path) => path.is_ident("test"),
     | Meta::List(list) if list.path.is_ident("all") => {
-      let args = parse_meta_arguments(list);
+      let args = ast::meta_arguments(list);
       args.iter().any(meta_requires_test) && !args.iter().any(meta_allows_without_test)
     },
     | _ => false,
@@ -238,7 +237,7 @@ fn meta_requires_test(meta: &Meta) -> bool {
 fn meta_allows_without_test(meta: &Meta) -> bool {
   match meta {
     | Meta::List(list) if list.path.is_ident("not") || list.path.is_ident("any") => true,
-    | Meta::List(list) => parse_meta_arguments(list).iter().any(meta_allows_without_test),
+    | Meta::List(list) => ast::meta_arguments(list).iter().any(meta_allows_without_test),
     | _ => false,
   }
 }
@@ -248,7 +247,7 @@ fn is_forbidden_cfg(attr: &Attribute) -> bool {
     return false;
   }
   match &attr.meta {
-    | Meta::List(list) => parse_meta_arguments(list).iter().any(contains_feature_std),
+    | Meta::List(list) => ast::meta_arguments(list).iter().any(contains_feature_std),
     | _ => false,
   }
 }
@@ -265,7 +264,7 @@ fn contains_feature_std_list(list: &MetaList) -> bool {
   if list.path.is_ident("not") {
     return false;
   }
-  let args = parse_meta_arguments(list);
+  let args = ast::meta_arguments(list);
   if list.path.is_ident("feature") {
     args.iter().any(|item| match item {
       | Meta::Path(path) => path.is_ident("std"),
@@ -279,13 +278,6 @@ fn contains_feature_std_list(list: &MetaList) -> bool {
 
 fn expr_is_std(expr: &Expr) -> bool {
   matches!(expr, Expr::Lit(literal) if matches!(&literal.lit, Lit::Str(value) if value.value() == "std"))
-}
-
-fn parse_meta_arguments(list: &MetaList) -> Vec<Meta> {
-  list
-    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-    .map(|arguments| arguments.into_iter().collect())
-    .unwrap_or_default()
 }
 
 fn use_tree_contains_std(item_use: &ItemUse) -> bool {

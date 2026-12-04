@@ -12,5 +12,11 @@ pub trait Rule {
     true
   }
 
+  /// Whether a suppression comment may name the rule. A comment that names
+  /// a rule that returns `false` is itself a violation and suppresses nothing.
+  fn suppressible(&self) -> bool {
+    true
+  }
+
   fn check(&self, file: &SourceFile, cx: &CheckContext<'_>, sink: &mut Sink);
 }

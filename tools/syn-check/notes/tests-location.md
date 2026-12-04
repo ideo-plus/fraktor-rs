@@ -15,8 +15,9 @@
 - 本番ファイルの検査（`analyze_source_file`）は 3 種類
   - `find_inline_test_modules`: `mod tests` の後に空白（改行を含む）を挟んで `{` があれば違反。
     可視性と属性は見ないので、`pub mod tests {` も入れ子の `mod tests {` も違反。報告位置は `mod`
-  - `find_cfg_test_items`: 文字列 `#[cfg(test)]` との完全一致を探す。一致したら、次の 2 つの例外に
-    当てはまらない限り違反。報告位置は `#`
+  - `find_cfg_test_items`: 旧実装は文字列 `#[cfg(test)]` との完全一致を探していた。#958 で、
+    試験のビルドかどうかで有無が変わる cfg すべてに広げた（次節「#958 で変えたもの」）。
+    一致したら、次の例外に当てはまらない限り違反。報告位置は `#`
     - `is_sibling_test_module_hook`: 直後の属性が、空白を除いて `path="` で始まり `_test.rs"` で終わる。
       その後ろに、可視性を挟んでもよい `mod tests;` が続く
     - `is_tests_module_declaration`: 直後が、可視性を挟んでもよい `mod tests` で、その次の文字が `;`、`{`、
@@ -33,6 +34,30 @@
 - 報告位置は、旧 lint が span を作っていた範囲の先頭。列は行頭からの文字数で数える（rustc と同じ）
 - パスの述語は検査時に与えられた相対パス（`file.path()`）に対して評価する
 
+## #958 で変えたもの
+
+オーナーの裁定（2026-12-04）: 製品のコードに、`#[cfg(test)]` で試験専用のコードや、試験のときだけ製品の処理を
+迂回するコードを入れてはいけない。kernel に限らず、port、adaptor、testkit を含む製品のコード全体に当てる。
+
+- **cfg の判定。** 属性の本体を syn で `cfg(..)` として読み、述語を `all`、`any`、`not` と設定の名前
+  （`test`、`unix`、`feature = "std"` など）の式にする（`src/rules/tests_location/cfg_predicate.rs`）。
+  ほかの名前の真偽をどう選んでも、`test` が真のときと偽のときで値が変わりうるなら違反にする。
+  `all(test, ..)` は試験のときだけ、`not(test)` は試験でないときだけ、`any(test, feature = "x")` は試験と
+  その feature のビルドでコードを置くので、どれも違反になる。`any(test, not(test))` のように値が変わらない式と、
+  `feature = "test"` は違反にならない。`cfg( test )` や複数行の書き方も同じに扱う
+- **内部属性。** 本番ファイルの `#![cfg(..)]` も、同じ判定で違反にする。ファイルごと試験専用になるので、
+  宣言の例外は当てない
+- **別のファイルを指す宣言の例外。** cfg が複合でも、次の宣言は試験のファイルを読むだけなので通す。
+  `is_sibling_test_module_hook`、`is_tests_module_declaration`（旧実装と同じ）と、`mod <名前>_test;`
+  （可視性を挟んでよい。MBT の `mod <名前>_mbt_test;` もここで通る）。`mod helper;` のように名前が
+  `_test` で終わらない宣言、本体のある `mod x_test {}`、`#[cfg(not(test))] mod ..;` は違反
+- **抑制できない。** `allow(tests-location)` と `allow-file(tests-location)` は、ルール `suppression` の違反になり、
+  何も抑制しない。並べたほかのルールの抑制も無効になる。新しく足した抑制コメントを抜け道にしないため
+- テキスト走査の癖は残した。属性の本体を読むのは `#[` と `#![` の位置ごとなので、コメントや文字列の中の
+  `#[cfg(test)]` も、旧実装と同じに拾う
+- `cfg_attr(test, ..)` と `cfg!(test)` は対象外にした。今の main に、試験で有無が変わる `cfg_attr` は
+  lint の設定（`cfg_attr(not(test), allow(dead_code))` など）しか無い。扱いは別の issue で決める
+
 ## 写せなかったもの、変えたもの
 
 - **ファイルを選ぶ条件が違う。** 旧 lint は `check_item` が最初に呼ばれた時点で、そのファイルを検査していた。
@@ -44,10 +69,10 @@
 
 ## 例外規定と抑制
 
-- 例外は `is_sibling_test_module_hook` と `is_tests_module_declaration` の 2 つで、どちらも旧実装のまま写した
-- 抑制は共通のコメント指定を使う。`// syn-check: allow(tests-location) -- <理由>` は次の要素全体にかかるので、
-  `#[cfg(test)] mod tests { ... }` の前に置けば、中の `#[cfg(test)]` と `#[test]` の報告もまとめて消える。
-  ファイル全体は `allow-file(tests-location)` で消す。`#[allow(separate_tests)]` は読まない
+- 例外は `is_sibling_test_module_hook` と `is_tests_module_declaration`（旧実装のまま）と、#958 で足した
+  `mod <名前>_test;` の 3 つ。どれも別のファイルを指す宣言である
+- #958 から、このルールは抑制できない。`allow(tests-location)` は `suppression` の違反になる。
+  `#[allow(separate_tests)]` も読まない
 - 旧 lint の `#[allow(separate_tests)]` は、`emit_span_lint` を `check_item` の中から呼んでいたので、
   lint レベルは報告位置ではなく、そのファイルで最初に訪問したアイテム（とその祖先）から決まっていたはずである。
   これはコードから読み取った推測で、旧 lint を走らせて確かめてはいない。新チェッカーでは報告位置ごとに抑制する
@@ -65,13 +90,12 @@
   `text_scan_matches_inside_comments_and_strings` が今の挙動を固定している）
 - **旧実装の癖: 例外の判定が字面に依存する。** 次の形は、意図としては hook と同じでも違反になる。
   `#[cfg(test)]` と `#[path]` の間に別の属性がある形、`mod tests ;`（空白入り）、`#[cfg(test)] #[allow(..)] mod tests {}`
-  （cfg(test) と inline module の二重報告）。逆に、`#[cfg( test )]` と複合 cfg（`all(test, ..)`、`any(test, ..)`）は、
-  一致しないので素通りする。複合 cfg の hook（`#[cfg(all(test, unix))] #[path = ".._test.rs"] mod tests;`）が通るのは、
-  module-wiring の旧 UI `sibling_test_hook_compound_cfg_ok.rs` とも合う。rustfmt は `#[cfg( test )]` を `#[cfg(test)]` に
-  直すので、実際のコードで差が出るのは属性の順序と複合 cfg に限られる。どちらも旧実装のまま写した
+  （cfg(test) と inline module の二重報告）。旧実装のまま写した。旧実装が素通りさせていた `#[cfg( test )]` と
+  複合 cfg は、#958 で違反にした。複合 cfg の hook（`#[cfg(all(test, unix))] #[path = ".._test.rs"] mod tests;`）は
+  今も通り、module-wiring の旧 UI `sibling_test_hook_compound_cfg_ok.rs` とも合う
 - **旧実装の癖: `#[path]` なしの `#[cfg(test)] mod tests;` を通す。** sibling `*_test.rs` の規約からは外れる形
   （`tests.rs` か `tests/` を読む）だが、旧実装は `is_tests_module_declaration` で通していた。旧実装のまま写した
-- **旧実装の癖: 本番ファイルの `#![cfg(test)]` はどの検出にもかからない。** 旧実装のまま写した
+- **本番ファイルの `#![cfg(test)]`。** 旧実装はどの検出にもかけなかった。#958 で違反にした
 - **ng で sibling `*_test.rs` の規約を使うかどうか。** fraktor-ng-rs の移植テストは `crates/<crate>/tests/` に、
   ノード 1 件をファイル 1 件として置く。`is_tests_path` は `tests` ディレクトリを含むパスをテストファイルとみなすので、
   述語を変えなくてもそのまま当てはまる。合成テスト `ng_crate_layout_needs_no_other_predicate` で確かめたので、
