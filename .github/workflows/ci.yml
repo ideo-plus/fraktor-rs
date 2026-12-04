@@ -328,7 +328,7 @@ jobs:
       - name: executor tests with the arrival observer
         run: |
           set -o pipefail
-          cargo test -p fraktor-actor --lib kernel::executor::executor_value::tests -- --nocapture --test-threads=1 2>&1 | tee probe.log
+          cargo test -p fraktor-actor --lib kernel::executor:: -- --nocapture --test-threads=1 2>&1 | tee probe.log
       - name: probe lines
         if: ${{ always() }}
         run: grep -a '#958-PROBE' probe.log || true

@@ -35,6 +35,7 @@ use core::time::Duration;
 use portable_atomic::AtomicU64;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::all_for_one_children::AllForOneChildren;
 use super::boundary_gate::BoundaryGate;
 use super::clock_generation::ClockGeneration;
 use super::executor_id::ExecutorId;
@@ -1601,6 +1602,13 @@ impl SharedTables {
   /// message is dropped.
   fn send_system(&self, target: &ActorRef, message: SystemMessage) {
     self.send_system_message(target, message);
+  }
+
+  /// Sends each of `sends` in order.
+  fn send_all(&self, sends: Vec<(ActorRef, SystemMessage)>) {
+    for (target, message) in sends {
+      self.send_system(&target, message);
+    }
   }
 
   /// Sends one system message to the actor or reference `target`.
@@ -7922,15 +7930,17 @@ impl SharedTables {
       } else {
         false
       };
+      let children = AllForOneChildren::by_name(
+        siblings
+          .into_iter()
+          .filter(|sibling| self.has_entry(sibling))
+          .map(|sibling| (sibling.path().name().to_string(), sibling))
+          .collect(),
+      );
       if granted {
-        for sibling in siblings.iter().filter(|sibling| self.has_entry(sibling)) {
-          if sibling != child {
-            self.send_system(sibling, SystemMessage::Suspend);
-          }
-          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
-        }
+        self.send_all(children.restart_sends(child, &cause));
       } else {
-        for sibling in siblings.iter().filter(|sibling| self.has_entry(sibling)) {
+        for sibling in children.iter() {
           self.stop(sibling);
         }
       }
@@ -7938,13 +7948,11 @@ impl SharedTables {
     }
     if all_for_one != AllForOne::None {
       let parent = table_parent.expect("an all-for-one decision is made from a parent's table");
-      let mut named_siblings: Vec<(String, ActorRef)> = self.inner.with(|s| {
+      let children = AllForOneChildren::by_name(self.inner.with(|s| {
         s.parent_entry(parent)
           .map(|entry| entry.children.iter().map(|record| (record.name.clone(), record.child.clone())).collect())
           .unwrap_or_default()
-      });
-      named_siblings.sort_by(|left, right| left.0.cmp(&right.0));
-      let siblings: Vec<ActorRef> = named_siblings.into_iter().map(|(_, child)| child).collect();
+      }));
       let granted = if restart {
         match strategy.restart_permission() {
           | Some((limit, window)) => {
@@ -7954,7 +7962,7 @@ impl SharedTables {
             }
             self.inner.with(|s| {
               let mut granted = true;
-              for sibling in &siblings {
+              for sibling in children.iter() {
                 let mut history = s
                   .parent_entry(parent)
                   .and_then(|entry| entry.child_record(sibling))
@@ -7980,14 +7988,9 @@ impl SharedTables {
         false
       };
       if granted {
-        for sibling in &siblings {
-          if sibling != child {
-            self.send_system(sibling, SystemMessage::Suspend);
-          }
-          self.send_system(sibling, SystemMessage::Recreate { cause: cause.clone() });
-        }
+        self.send_all(children.restart_sends(child, &cause));
       } else {
-        for sibling in &siblings {
+        for sibling in children.iter() {
           self.stop_from_context(parent, sibling);
         }
       }
