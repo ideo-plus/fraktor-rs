@@ -874,3 +874,35 @@ fn actor_termination_replay_rejects_each_broken_mode() {
   }
   assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
+
+fn replay_in_time(text: &'static str, run: &'static str) -> String {
+  let (sender, receiver) = std::sync::mpsc::channel();
+  std::thread::spawn(move || {
+    let runs = load(text);
+    let result = match replay(run, &runs[run]) {
+      | Ok(()) => String::from("REPLAYED"),
+      | Err(divergence) => {
+        std::format!("PARTS at {} in {:?}\n      {}", divergence.index, divergence.parts, divergence.detail)
+      },
+    };
+    let _ = sender.send(result);
+  });
+  match receiver.recv_timeout(core::time::Duration::from_secs(30)) {
+    | Ok(result) => result,
+    | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => String::from("NO END within 30s"),
+    | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => String::from("PANICKED (see the panic above)"),
+  }
+}
+
+#[test]
+fn diag_each_replay() {
+  let canonical = include_str!("../../../../tests/actor_termination_traces.json");
+  for run in REPLAYED {
+    std::eprintln!("DIAG FIXED {run}: {}", replay_in_time(canonical, run));
+  }
+  for (mode, text, expected) in REJECTIONS {
+    for (run, index, parts) in expected {
+      std::eprintln!("DIAG MODE {mode} {run} (expected {index} {parts:?}): {}", replay_in_time(text, *run));
+    }
+  }
+}
