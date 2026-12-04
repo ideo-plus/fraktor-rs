@@ -22,16 +22,15 @@ use core::error::Error;
 use core::fmt;
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering;
+use core::task::Waker;
 use core::time::Duration;
-use std::sync::Condvar;
-use std::sync::Mutex;
 
 use super::ask_timer;
 use crate::adaptor::AskError;
 use crate::kernel::actor::{ActorKilledException, ActorSelection, Status, Terminated};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
-use crate::kernel::actor_system::{WaitDeadline, WaitDrivers};
+use crate::kernel::actor_system::{SignalWaker, WaitDeadline, WaitDrivers};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
@@ -54,7 +53,9 @@ fn now() -> Duration {
 /// The counter that names each temporary reply handle apart from the next.
 static NEXT_REPLIER: AtomicU64 = AtomicU64::new(0);
 
-type AskSlot = (Mutex<AskState>, Condvar);
+/// The reply slot of one ask, under the kernel's lock. The waits that sleep
+/// until it changes keep their wakers in its state.
+type AskSlot = spin::Mutex<AskState>;
 type AskSystemHandler = dyn Fn(SystemMessage, ActorRef) + Send + Sync;
 
 /// Details needed to refer to the replier without owning its reply slot.
@@ -97,6 +98,7 @@ struct AskState {
   watchers: Option<Vec<ActorRef>>,
   replier: Option<AskReplier>,
   watch_timeout: Option<Arc<dyn Cancellable>>,
+  wakers: Vec<Waker>,
 }
 
 #[derive(Clone, Copy)]
@@ -143,7 +145,26 @@ impl AskState {
       watchers: Some(Vec::new()),
       replier: None,
       watch_timeout: None,
+      wakers: Vec::new(),
     }
+  }
+
+  /// Lets `waker` wake a wait that sleeps until the state changes.
+  fn register(&mut self, waker: &Waker) {
+    if !self.wakers.iter().any(|registered| registered.will_wake(waker)) {
+      self.wakers.push(waker.clone());
+    }
+  }
+
+  /// Drops `waker` when its wait ends, so waits that poll do not pile up.
+  fn forget(&mut self, waker: &Waker) {
+    self.wakers.retain(|registered| !registered.will_wake(waker));
+  }
+
+  /// Takes the wakers of the waits that sleep, to wake them once the lock is
+  /// released.
+  fn take_wakers(&mut self) -> Vec<Waker> {
+    core::mem::take(&mut self.wakers)
   }
 
   fn close_watchers(&mut self) -> AskWatchers {
@@ -252,17 +273,23 @@ impl AskState {
 }
 
 fn complete_ask(slot: &AskSlot, message: Message) {
-  let (completed, watchers) = {
-    let mut guard = lock(&slot.0);
+  let ((completed, watchers), wakers) = {
+    let mut guard = slot.lock();
     let completed = guard.complete(&message);
-    slot.1.notify_all();
-    completed
+    (completed, guard.take_wakers())
   };
+  wake_all(wakers);
   notify_ask_watchers(watchers);
   if let Some((pending, forwarded)) = completed {
     for PipedRecipient { recipient, sender } in pending {
       recipient.tell(forwarded.clone(), sender);
     }
+  }
+}
+
+fn wake_all(wakers: Vec<Waker>) {
+  for waker in wakers {
+    waker.wake();
   }
 }
 
@@ -292,17 +319,17 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration) -> Arc<dyn Ca
     delay,
     Box::new(move || {
       if let Some(slot) = slot.upgrade() {
-        let (expired, previous_timeout) = {
-          let mut state = lock(&slot.0);
+        let (expired, previous_timeout, wakers) = {
+          let mut state = slot.lock();
           let expired = state.expire_if_due(now());
           let previous = if state.outcome.is_none() && state.watchers.is_some() {
             state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline))
           } else {
             None
           };
-          slot.1.notify_all();
-          (expired, previous)
+          (expired, previous, state.take_wakers())
         };
+        wake_all(wakers);
         drop(previous_timeout);
         if expired.timeout.is_some() {
           ask_timer::deliver(Box::new(move || notify_ask_watchers(expired)));
@@ -318,7 +345,7 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration) -> Arc<dyn Ca
 /// temporary actor and completes a `Future` when the reply arrives. The port
 /// uses a temporary function reference as the sender and stores the reply in a
 /// slot that the waiting thread observes. The slot lives in the adaptor
-/// because waiting across threads needs `Mutex` and `Condvar`, which the
+/// because waiting across threads needs the host's signal, which the
 /// kernel may not use.
 pub struct AskFuture {
   slot: Arc<AskSlot>,
@@ -335,7 +362,7 @@ impl AskFuture {
   /// Returns whether the ask has completed with a reply, a failure, or a timeout.
   pub fn is_completed(&self) -> bool {
     let (completed, expired) = {
-      let mut guard = lock(&self.slot.0);
+      let mut guard = self.slot.lock();
       let expired = guard.expire_if_due(now());
       (guard.outcome.is_some(), expired)
     };
@@ -363,26 +390,29 @@ impl AskFuture {
   /// a reply that arrives after this wait's limit can still be read by a later wait.
   /// If this wait drives the actor, it can only return after the current step finishes.
   pub fn try_await_result(&self, max: Duration) -> Result<Message, AskError> {
-    let deadline = now().saturating_add(max);
+    let limit = WaitDeadline::after(max);
+    let outer = limit.reading();
     if let Some(wait_drivers) = &self.wait_drivers {
-      let remaining = deadline.saturating_sub(now());
-      wait_drivers.drive_until(WaitDeadline::after(remaining), || self.is_completed());
+      wait_drivers.drive_until(limit, || self.is_completed());
     }
-    let (result, expired) = {
-      let mut guard = lock(&self.slot.0);
-      loop {
-        let (result, expired) = guard.result_for_wait(deadline);
-        if let Some(result) = result {
-          break (result, expired);
-        }
-        let reading = now();
-        if reading >= deadline {
-          break (Err(AskError::WaitTimedOut), expired);
-        }
-        let remaining = guard.wait_deadline(deadline).saturating_sub(reading);
-        let (next, _) = self.slot.1.wait_timeout(guard, remaining).unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard = next;
+    let sleeper =
+      fraktor_actor_port::execution_host().new_wait_signal().map(|signal| Arc::new(SignalWaker::new(signal)));
+    let waker = sleeper.as_ref().map_or_else(|| Waker::noop().clone(), |sleeper| Waker::from(Arc::clone(sleeper)));
+    let (result, expired) = loop {
+      let mut state = self.slot.lock();
+      let (result, expired) = state.result_for_wait(outer);
+      if let Some(result) = result {
+        state.forget(&waker);
+        break (result, expired);
       }
+      if limit.passed() {
+        state.forget(&waker);
+        break (Err(AskError::WaitTimedOut), expired);
+      }
+      state.register(&waker);
+      let sleep = WaitDeadline::At(state.wait_deadline(outer));
+      drop(state);
+      sleep.pause(sleeper.as_ref().map(|sleeper| sleeper.signal()), Duration::MAX);
     };
     notify_ask_watchers(expired);
     result
@@ -397,7 +427,7 @@ impl AskFuture {
   /// port uses a no-op reference for the same effect.
   pub fn pipe_to(&self, recipient: ActorRef) {
     let sender = recipient.replier("pipe", |_sender: &ActorRef, _message: Message| {});
-    let (message, expired) = lock(&self.slot.0).pipe(recipient.clone(), sender.clone());
+    let (message, expired) = self.slot.lock().pipe(recipient.clone(), sender.clone());
     notify_ask_watchers(expired);
     if let Some(message) = message {
       recipient.tell(message, sender);
@@ -409,10 +439,6 @@ impl fmt::Debug for AskFuture {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     formatter.debug_struct("AskFuture").field("completed", &self.is_completed()).finish()
   }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-  mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl ActorRef {
@@ -442,7 +468,7 @@ impl ActorRef {
   }
 
   fn start_ask_with(&self, deadline: AskDeadline, send: impl FnOnce(ActorRef)) -> AskFuture {
-    let slot = Arc::new((Mutex::new(AskState::new(deadline)), Condvar::new()));
+    let slot = Arc::new(spin::Mutex::new(AskState::new(deadline)));
     let reply = slot.clone();
     let handler = move |_sender: &ActorRef, reply_message: Message| complete_ask(&reply, reply_message);
     let name = alloc::format!("ask-${}", NEXT_REPLIER.fetch_add(1, Ordering::Relaxed));
@@ -454,7 +480,7 @@ impl ActorRef {
       | SystemMessage::Watch { watchee, watcher } => {
         if watchee == recipient && watcher != recipient {
           let (expired, already_closed) = {
-            let mut guard = lock(&watch_slot.0);
+            let mut guard = watch_slot.lock();
             let expired = guard.expire_if_due(now());
             let already_closed = guard.add_watcher(watcher.clone());
             if !already_closed && guard.watch_timeout.is_none() {
@@ -472,7 +498,7 @@ impl ActorRef {
       },
       | SystemMessage::Unwatch { watchee, watcher } => {
         if watchee == recipient && watcher != recipient {
-          let removed = lock(&watch_slot.0).remove_watcher(&watcher);
+          let removed = watch_slot.lock().remove_watcher(&watcher);
           drop(removed);
         }
       },
@@ -489,7 +515,7 @@ impl ActorRef {
     let route = Arc::downgrade(&system_route);
     let id = next_actor_id();
     let replier = ActorRef::for_temporary_reply(id, path.clone(), fn_boundary, system_route);
-    lock(&slot.0).replier = Some(AskReplier { id, path, boundary, route });
+    slot.lock().replier = Some(AskReplier { id, path, boundary, route });
     let wait_drivers = self.wait_drivers();
     send(replier);
     AskFuture::new(slot, wait_drivers)

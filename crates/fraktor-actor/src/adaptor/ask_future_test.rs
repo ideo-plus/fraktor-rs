@@ -104,7 +104,7 @@ fn ask_timeout_drops_pending_recipient_outside_the_reply_slot_lock() {
 
   let detector = OnDrop(move || {
     let slot = slot.upgrade().expect("the future still owns the slot");
-    *recorded.lock().unwrap() = Some(slot.0.try_lock().is_ok());
+    *recorded.lock().unwrap() = Some(slot.try_lock().is_some());
   });
   let recipient = responder.replier("pending", move |_sender: &ActorRef, _message: Message| {
     std::hint::black_box(&detector);
@@ -167,11 +167,11 @@ fn a_blocked_ask_watcher_does_not_delay_another_ask_deadline() {
   let second = responder.ask_with_timeout("second", timeout);
   let second_replier = ask_sender.take();
   drop(second_replier.send_system_message(SystemMessage::Watch { watchee: second_replier.clone(), watcher: quiet }));
-  let state = second.slot.0.lock().unwrap();
-  let (state, _) =
-    second.slot.1.wait_timeout_while(state, Duration::from_millis(700), |state| state.outcome.is_none()).unwrap();
-  let expired = matches!(state.outcome, Some(super::AskOutcome::TimedOut));
-  drop(state);
+  let waited = Instant::now();
+  while second.slot.lock().outcome.is_none() && waited.elapsed() < Duration::from_millis(700) {
+    std::thread::sleep(Duration::from_millis(2));
+  }
+  let expired = matches!(second.slot.lock().outcome, Some(super::AskOutcome::TimedOut));
   release.send(()).expect("release the first watcher");
 
   assert!(expired, "a blocked watcher prevented another deadline from expiring");
@@ -454,4 +454,40 @@ fn a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply() {
   assert!(notices.take().is_empty(), "a deadline beyond the clock's range never comes");
   replier.tell("answer", responder);
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
+}
+
+#[test]
+fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let future = responder.ask("question");
+  let replier = ask_sender.take();
+  let reply = std::thread::spawn(move || {
+    std::thread::sleep(Duration::from_millis(50));
+    replier.tell("answer", responder);
+  });
+
+  let waited = Instant::now();
+  let answer = future.try_await_result(Duration::from_secs(5)).expect("the reply arrives");
+  let elapsed = waited.elapsed();
+  reply.join().expect("the reply thread ends");
+
+  assert_eq!(answer, "answer");
+  assert!(elapsed < Duration::from_millis(500), "the reply woke the wait at once, not after a sleep slice: {elapsed:?}");
+}
+
+#[test]
+fn waits_that_end_leave_no_wakers_behind() {
+  let mut system = system();
+  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
+  let future = responder.ask("question");
+
+  for _ in 0..100 {
+    assert!(matches!(future.try_await_result(Duration::ZERO), Err(AskError::WaitTimedOut)));
+  }
+  assert!(matches!(future.try_await_result(Duration::from_millis(5)), Err(AskError::WaitTimedOut)));
+
+  assert!(future.slot.lock().wakers.is_empty(), "every wait removed its waker when it ended");
 }
