@@ -20,6 +20,7 @@
 #[path = "event_sink_registry_test.rs"]
 mod tests;
 
+use std::fmt::{self, Write as _};
 use std::io::{self, Write};
 use std::string::String;
 use std::string::ToString;
@@ -155,14 +156,46 @@ impl EventSinkRegistry {
   }
 
   fn write_event(event: &dyn LogEvent) {
-    let level = match event.level() {
+    let mut text = String::new();
+    if Self::format_event(event, &mut text).is_ok() {
+      writeln!(io::stdout().lock(), "{text}").unwrap_or(());
+    }
+  }
+
+  fn format_event(event: &dyn LogEvent, text: &mut String) -> fmt::Result {
+    let severity = event.level();
+    let level = match severity {
       | LogLevel::Error => "ERROR",
       | LogLevel::Warning => "WARN",
       | LogLevel::Info => "INFO",
       | LogLevel::Debug => "DEBUG",
     };
-    let (source, message) = (event.log_source(), event.message());
-    writeln!(io::stdout().lock(), "[{level}] [{source}] {message}").unwrap_or(());
+    write!(text, "[{level}] ")?;
+    if let Some(marker) = event.marker_name() {
+      write!(text, "[{marker}] ")?;
+    }
+    write!(text, "[{}]", event.log_source())?;
+    for (key, value) in event.mdc() {
+      let rendered = format!("{value:?}");
+      // Strings use their text. Opaque values keep their type name.
+      let unquoted = if rendered.starts_with('"') {
+        value.downcast_ref::<String>().map(String::as_str).or_else(|| value.downcast_ref::<&str>().copied())
+      } else {
+        None
+      };
+      write!(text, "[{key}:{}]", unquoted.unwrap_or(&rendered))?;
+    }
+    write!(text, " {}", event.message())?;
+    if severity != LogLevel::Error {
+      return Ok(());
+    }
+    let Some(cause) = event.cause_name() else {
+      return Ok(());
+    };
+    match event.cause_message() {
+      | Some(message) => write!(text, "\n{cause}: {message}"),
+      | None => write!(text, "\n{cause}"),
+    }
   }
 
   fn lock(&self) -> MutexGuard<'_, RegistryState> {
