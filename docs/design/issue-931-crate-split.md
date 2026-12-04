@@ -1,6 +1,6 @@
 # #931 crate の分割の設計（Port & Adaptor）
 
-- 状態：**一部承認**。副元帥の裁定（msg_9c2cd801fcbb、2026-12-04）で、D0、D2〜D6、D8、D9 は採用された。D7 は、#938 の RED を確かめてから直すという条件つきで採用された。**D1 は保留**で、その比較を §2.8 に書いた。コードは変えていない。cargo は流していない（ローカルのビルドの承認は届いているが、S1 の基点がまだ決まっていないので使っていない）。
+- 状態：**一部承認**。元帥の直し3点（msg_733fcb41d10c）を反映した（§2.8 の受け入れ条件、§3.4、§8、§9.7）。副元帥の裁定（msg_9c2cd801fcbb、2026-12-04）で、D0、D2〜D6、D8、D9 は採用された。D7 は、#938 の RED を確かめてから直すという条件つきで採用された。**D1 は保留**で、その比較を §2.8 に書いた。コードは変えていない。cargo は流していない（ローカルのビルドの承認は届いているが、S1 の基点がまだ決まっていないので使っていない）。
 - 基点：`fa322b3bc`（この設計を書いた時点の main）。棚卸しは `f447cb643` で読まれている。この設計で使う事実は、`fa322b3bc` で読み直して「確認済」と書く。読み直していないものは「未確認」と書く。
 - 材料：
   - [#931](https://github.com/ideo-plus/fraktor-rs/issues/931) の本文（目標と完了条件）
@@ -283,6 +283,13 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 - 確かめ方：S2 で、§9.6 の利用側の crate に、`ChannelBoundary` を包まない自前の boundary だけで組んだ std の系の試験を置く。(a)(b)(c) の3つを確かめる。H1 の形では落ち、H4 では通ることを、`workflow_dispatch` で確かめる（RED と GREEN）。
 - 試作で確かめること：macOS と Linux の CI で、`cargo test` の結合試験、doctest、`tools/no-std-reentry-verify` の host の試験が、どれもリンクできること。thumbv7em の `cargo check` はリンクしないので、影響しない。
 
+**受け入れ条件**（元帥の直し1）。S2 の PR は、§9.6 の利用側の crate に次の2つの例を置き、std の組み立てで (a)(b)(c) の3つが今と同じであることを CI で確かめる。どちらも、既存の公開の構築子（`ActorSystem::new` など）を呼ぶだけで、追加の登録は呼ばない。
+
+- 例 1：`ChannelBoundary` を一度も作らず、自前の boundary だけで系を作る。
+- 例 2：自前の boundary で系を作ったあとで、標準の `ChannelBoundary` を作り、2つめの系を作る。作る順を逆にした例である。どちらの系でも、(a)(b)(c) が今と同じであること。
+
+H4 なら、std の host はリンクのときに決まる。だから、std の公開の入口（`ActorSystem::new(name, boundary)` などの今の構築子）は、boundary が何であっても、作る順がどうであっても、std の host で系を組む。H1 では例 1 が落ちる。
+
 **推奨は H4 である。** 既存の呼び出し元を変えずに std の動作を保てるのは、依存の規則を守る案の中では H4 だけである。Jev の参考値も H4 で、確率 1.00、確信度 1.00。「H4 は、自前の boundary の利用者の今の振る舞いを、書き換え無しで保つか」という問いには 0.90 と返した。H4 が試作で通らなかったときは、H1 に戻し、§5.2 の互換の差を、オーナーの判断に上げる。
 
 **別の発見（S10 に入れる）**：kernel の doctest は、どれも `fraktor_actor::…` のパスを使っている。コンパイルして走るものが5つ、`compile_fail` が4つある（確認済）。kernel の crate からは `fraktor_actor` が見えないので、S10 で `fraktor_actor_kernel::kernel::…` に書き直す。`compile_fail` の4つは、そのままでも「crate が見つからない」で落ちるので、黙って意味を失う。§9.7 の照合では見つからないので、S10 で1つずつ、落ちる理由（`E0277` など）を確かめる。
@@ -339,7 +346,16 @@ PR #920 は、オーナーの指示で今の形のままマージされる。そ
   - `TerminationWaitError` も kernel に移す。今のパス `fraktor_actor::adaptor::TerminationWaitError` は、バンドルの `pub use` で保つ。
 - #920 の Quint の spec `actor_system_close.qnt` は、待ちのループ（終わったか、上限か、1歩回すか、1 tick 眠るか）を表している。どの crate が持つかには触れていないので、そのまま使える。
 - 再生の試験 `tests/actor_system_close_replay_test.rs` はバンドルの試験に残る。この試験の4本は、S7 で直す前も後も通らなければならない。負の対照の2つ（`does_not_drive`、`never_times_out`）も、直した後の実装を退けるはずである（未確認。S7 の CI で確かめる）。
-- host の待ちの信号が無い（既定の host、no_std）ときの `close` は、系が仕事をしなくなるまで回し、終わっていなければ `Err(WaitTimedOut)` を返す。今の no_std には `close` 自体が無いので、互換の問題は無い。
+- **no_std には `close` を公開しない**（元帥の直し2）。#730 で決めた提供範囲のとおり、no_std の `close` は環境の違いとして提供しないままにする。kernel の中での出し分けは §3.4 による。
+
+### 3.4 kernel に移した std だけの公開 API の出し分け
+
+kernel に移す固有メソッドと型は、今は std の組み立てでだけ公開されている。対象は `ActorRef::ask`、`ask_with_timeout`、`ask_with_status`、`ActorSelection::ask`、`ask_with_timeout`、`resolve_one`、`TerminationFuture::await_result`、`try_await_result`、`ActorSystem::close` と、`AskFuture` などの型である。今回は互換を保つための分割なので、この公開範囲を変えない（元帥の直し2、#730）。
+
+- kernel に feature `blocking-api`（名前は仮）を置く。上のメソッドと型は、この feature があるときだけ組まれる。
+- バンドルの `std` が `fraktor-actor-kernel/blocking-api` を有効にする。`--no-default-features` のバンドルには出ない。今と同じである。
+- この feature は std を使わない。待つ手段と時刻は `ExecutionHost` の port から借りる。だから kernel は、feature があっても no_std のまま組める。CI の thumbv7em の検査は、kernel を feature 無しと `--features blocking-api` の両方で流し、std を使っていないことを確かめる。
+- S7 から S9 の間（kernel がまだ `fraktor-actor` の中にある間）は、`fraktor-actor` の feature `blocking-api` を `std` が有効にする形にしておく。S10 で、その feature を kernel の crate へ移す。
 
 ---
 
@@ -362,7 +378,7 @@ PR #920 は、オーナーの指示で今の形のままマージされる。そ
 ```toml
 [features]
 default = ["std"]
-std = ["dep:fraktor-actor-adaptor-std", "critical-section/std"]
+std = ["dep:fraktor-actor-adaptor-std", "fraktor-actor-adaptor-std/execution-host", "fraktor-actor-kernel/blocking-api", "critical-section/std"]
 tokio = ["std", "dep:fraktor-actor-adaptor-tokio"]
 test-support = ["fraktor-actor-kernel/test-support"]
 ```
@@ -429,7 +445,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | S3 | `SchedulerTick`、`TickOutcome` の公開。`RevolverSchedulerDriver::start` がジェネリックになる（今の呼び方のまま通る） |
 | S4 | port の `ResolvConf`、`ResolvConfParser`、番地の解析の関数（kernel の今のパスでも見える） |
 | S6b | crate `fraktor-actor-adaptor-std`、`Transport<E>`、`ChannelBoundary<E>`（adaptor-std の側） |
-| S7 | `ActorSystem::attach_wait_driver`（kernel の固有メソッド） |
+| S7 | `ActorSystem::attach_wait_driver`（kernel の固有メソッド）。kernel の feature `blocking-api`（§3.4。公開範囲は今と同じ） |
 | S10 | crate `fraktor-actor-kernel` |
 | S11 | crate `fraktor-actor-adaptor-tokio`、`fraktor_actor::tokio::…` |
 
@@ -464,7 +480,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 - S2 の後：`src/kernel` の本番のコードに `crate::adaptor` が1つも無いこと。Python の走査を CI の一時の検査にし、#930 で ArchUnitRust に置き換える。
 - S6b の後：`cargo metadata` で、adaptor-std の依存が port と外部だけであること。
 - S10 の後：kernel の依存が port と外部だけであること（dev-dependency も含む）。
-- ファイルを動かす段（S5、S6a、S6b、S9、S10）：実際に流れた試験が、段の前後で1つも減っていないこと（§9.7）。
+- ファイルを動かす段（S5、S6a、S6b、S9、S10）：ソースの属性の一覧と、実際に選ばれて流れた試験の一覧の両方で、段の前後で1つも減っていないこと（§9.7）。
 
 ---
 
@@ -504,7 +520,10 @@ workspace の試験の組み立てでは、test-support が必ず有効になる
 
 ### 8.3 どの段で確かめて直すか
 
-- **S3 の最初のコミット**で、上の再現を §9.6 の利用側の crate の試験（RED）として書く。ci.yml の `workflow_dispatch`（#926 で入った）でブランチだけを流し、test-support の無い組み立てで落ちることを確かめる。検証のための PR は作らない。同じ再現を `tests/` にも置く。
+- **S3 の最初のコミット**で、上の再現を §9.6 の利用側の crate の試験（RED）として書く。この crate は、`fraktor-actor` を通常の依存に持つだけの小さな構成で、dev-dependencies を通じた testkit は入らない（元帥の直し3）。
+  1. 先に、その構成で test-support が付いていないことを `cargo tree -e features --manifest-path tools/std-consumer-check/Cargo.toml` で確かめ、結果を PR に残す。
+  2. 次に、ci.yml の `workflow_dispatch`（#926 で入った）でブランチだけを流し、落ちることを確かめる。検証のための PR は作らない。
+  3. 同じ再現を `tests/` にも置く。
   - 落ちれば、D7 の形で直す（GREEN）。
   - 落ちなければ、進めている経路を突き止めて設計を直す。
 - 時計を手で進める既存のタイマーの試験（`timer_spec`、`timer_tick_alignment_test`、`executor_timer_deadline_mbt_test`）は、今は `advance_scheduler_tick` で刻みを入れている。D7 で kernel が系の時計に合わせて scheduler を進めるようになると、二重に進まないかを確かめる必要がある。S3 の GREEN で、これらがそのまま通ることを確かめる（未確認）。
@@ -611,7 +630,8 @@ kernel の MBT の単体試験6ファイルは、`include_str!("../../../tests/�
 - 対象は、ファイルを動かす段（S5、S6a、S6b、S9、S10）である。段の前の main と段のブランチで、CI の試験の出力（libtest の `test <path> ... ok|ignored|FAILED` の行）を集める。
 - 照らし合わせる条件は、少なくとも次の4つ：workspace の既定、`-p fraktor-actor-kernel --features test-support`（S10 から）、バンドルの `--features tokio`（S11 から）、§9.6 の利用側の crate。
 - 移した試験はパスが変わるので、段ごとに「前のパス → 後のパス」の対応表を、移すスクリプトが書き出す。Python のスクリプトが、対応表で読み替えたうえで、前にあって後に無い試験を1つでも見つけたら落とす。
-- cfg で黙って組まれなくなった試験は、ここで見つかる。ソースの `#[test]` を数える方法では見つからない（裁定）。
+- cfg で黙って組まれなくなった試験は、ここで見つかる。ソースの `#[test]` を数える方法だけでは見つからない（裁定）。
+- ソースの属性の一覧（`#[test]` の関数をモジュールのパスつきで集めたもの）も、合わせて比べる（元帥の直し3）。実際に流れた一覧だけでは、どの条件でも組まれない試験を見落とすからである。ソースにあるのに、どの条件の実際の一覧にも無い試験は、理由を PR に書く。
 
 ## 10. 未確認のもの
 
