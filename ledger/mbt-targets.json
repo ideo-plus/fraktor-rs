@@ -54,6 +54,42 @@
       "run": "anEscalatedFailureKeepsTheChildsCauseTest",
       "replay": "escalated-cause"
     },
+    "bug-430": {
+      "issue": 430,
+      "behavior": "停止したアクターが残したハンドルから、別のスレッドが系を駆動していても dead letters を読める",
+      "spec": "crates/fraktor-actor/specs/execution_permit.qnt",
+      "module": "execution_permit",
+      "run": "deadLettersFromAnotherThreadTest",
+      "replay": "execution-permit-dead-letters",
+      "evidence": {
+        "operation": "停止したアクターのハンドルを使い、call(1, 1) が系の許可を持つ間に readDeadLetters(2, 1) を行う",
+        "observation": "その読み取りの応答が READ になる",
+        "reach": {
+          "detail": "deadLettersFromAnotherThreadTest の call の直後に別スレッドから読み、Rust は応答 Read を照合する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410433749/job/145312179009"
+        },
+        "quint": {
+          "target": "bug-430",
+          "run": "bugReadDeadLettersBorrowingTest",
+          "invariant": "deadLettersAnswer",
+          "detail": "読み取りにも許可を求める版で READ_REFUSED になるので不変条件が破れる。run の expect がその違反を検査する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410438122/job/145312194832"
+        },
+        "rust": {
+          "target": "bug-430",
+          "replay": "execution-permit-dead-letters-borrow",
+          "fixture_key": "deadLettersFromAnotherThreadTest",
+          "detail": "駆動するスレッドが許可を持った直後の別スレッドの読み取りで、変異は Refused、実装は Read",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410433749/job/145312179009"
+        },
+        "before_fix": {
+          "target": "bug-430",
+          "commit": "df68d1725ac4693045c1dac2482c34c6aa9f45e6",
+          "detail": "dead letters の読み取りを Executor::lend に戻すと a_handle_from_a_stopped_actor_reads_dead_letters_on_another_thread が失敗する。別スレッドでの読み取りの期待は Read、実装は Refused",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410591628/job/145312742876"
+        }
+      }
+    },
     "bug-444": {
       "issue": 444,
       "tracking_issue": 884,
@@ -83,6 +119,7 @@
     },
     "bug-708": {
       "issue": 708,
+      "tracking_issue": 858,
       "behavior": "受信中に terminate を呼ぶと、受信が戻ってから post_stop が実行される",
       "spec": "crates/fraktor-actor/specs/terminate_from_receive.qnt",
       "module": "terminate_from_receive",
