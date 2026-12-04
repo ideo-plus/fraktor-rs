@@ -7,6 +7,9 @@ use crate::kernel::tests::ChannelBoundary;
 
 use super::ActorEventBus;
 
+#[path = "event_bus_cleanup_mbt_test.rs"]
+mod event_bus_cleanup_mbt_test;
+
 #[test]
 fn dropping_a_bus_releases_its_shared_state_before_the_subscriber_stops() {
   let mut system = ActorSystem::new("DroppedBusTable", Arc::new(ChannelBoundary::new()));
