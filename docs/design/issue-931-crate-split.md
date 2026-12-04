@@ -302,7 +302,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 - 記号を定めるのは、バンドル `fraktor-actor` の `lib.rs` だけである。`#[cfg(feature = "std")]` では `define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost)`、`#[cfg(not(feature = "std"))]` ではバンドルの中の noop の host を定める。2つは feature の cfg で排他で、試験のビルドかどうか（`cfg(test)`）では切り替えない（#990。製品のコードに試験専用の切り替えを置かない、オーナーの裁定）。
 - std の host の型 `StdExecutionHost` は adaptor-std に置き、公開する。adaptor-std は記号を定めない。バンドルは `#[cfg(feature = "std")] extern crate fraktor_actor_adaptor_std as _;` も置く。
 - kernel の単体試験は、もう試験用の host を自分で定めない（`kernel/tests/std_execution_host.rs` を消した）。std の組み立ての試験は、バンドルが定める本物の std の host で流れる。std を付けない組み立ての試験は、noop の host で組まれる。
-- バンドルの `Cargo.toml` に `links = "fraktor_actor_execution_host"` と、何もしない `build.rs` を置く。
+- バンドルの `Cargo.toml` に `links = "fraktor_actor_execution_host"` を置く。`links` に要る build script は、既にある `build.rs`（`library_extension!` の組み込み向けのリンカのスクリプト `fraktor-ext.x` を書く。#852）が兼ねる。
 
 **制約**
 

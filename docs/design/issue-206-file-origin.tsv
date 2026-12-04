@@ -337,7 +337,6 @@ crates/fraktor-actor/src/kernel/wildcard_index/wildcard_index_value_test.rs	Pekk
 crates/fraktor-actor/src/lib.rs	自分で書いた	なし				crates	保留				
 crates/fraktor-actor-port/src/lib.rs	自分で書いた	なし				crates	保留				
 crates/fraktor-actor-adaptor-std/src/lib.rs	自分で書いた	なし				crates	保留				
-crates/fraktor-actor/build.rs	自分で書いた	なし				crates	保留				
 crates/fraktor-actor/tests/abstract_fsm_actor_test.rs	Pekko 由来	移植マーカー	// Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):			crates	Apache-2.0	判定	actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMActorTest.java		c0fa5a75447d23aae8a8574359689bbfdfa948f05c6b403850483dc3dd74da39
 crates/fraktor-actor/tests/abstract_fsm_with_stash_actor_test.rs	Pekko 由来	移植マーカー	// Ported from Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f):			crates	Apache-2.0	判定	actor-tests/src/test/java/org/apache/pekko/actor/AbstractFSMWithStashActorTest.java		654d79d705212d7fbe5f3b4d3b5b70a5ed062a7df5e9e6ab202c583480f0cce7
 crates/fraktor-actor/tests/actor_life_cycle_spec.rs	Pekko 由来	移植マーカー	// Checked against Pekko v2.0.0 (SHA 9fbd2283b1cf701c90a1223bf621942c191db61f): the upstream test			crates	Apache-2.0	判定	actor-tests/src/test/scala/org/apache/pekko/actor/ActorLifeCycleSpec.scala;actor-tests/src/test/scala/org/apache/pekko/actor/Supervisor.scala		c0fa5a75447d23aae8a8574359689bbfdfa948f05c6b403850483dc3dd74da39

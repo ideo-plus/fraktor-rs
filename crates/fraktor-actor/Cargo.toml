@@ -7,10 +7,10 @@ license = "Apache-2.0"
 publish = false
 # The crate that defines the execution host symbol of the binary (design §2.8,
 # #999). Cargo refuses two packages with the same `links` in one graph, so
-# two versions or sources of this crate cannot both define it; `links` needs
-# a build script, which does nothing.
+# two versions or sources of this crate cannot both define it. `links` needs
+# a build script; build.rs, which writes the embedded linker script of
+# `library_extension!`, is that script.
 links = "fraktor_actor_execution_host"
-build = "build.rs"
 
 [lints]
 workspace = true
