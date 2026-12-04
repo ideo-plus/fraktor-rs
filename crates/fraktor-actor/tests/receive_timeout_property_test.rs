@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+#![deny(clippy::unreachable)]
+
 // Property-based tests of the receive timeout (the design of #200,
 // docs/design/issue-200-receive-timeout.md, section 6, properties P1 to P5).
 //
@@ -361,18 +363,22 @@ struct State {
 }
 
 #[derive(Clone, Debug)]
-enum Envelope {
+enum ManualMessage {
   Influencing(Vec<ReceiveTimeoutSetting>),
   Transparent(Vec<ReceiveTimeoutSetting>),
   Crash(Vec<ReceiveTimeoutSetting>),
   StopAChild(Vec<ReceiveTimeoutSetting>),
+}
+
+enum Envelope {
+  Manual(ManualMessage),
   ReceiveTimeout(Duration),
 }
 
 impl Envelope {
   // `ReceiveTimeoutCompat.isNotInfluenceReceiveTimeout`.
   fn influences(&self) -> bool {
-    !matches!(self, Envelope::Transparent(_))
+    !matches!(self, Envelope::Manual(ManualMessage::Transparent(_)))
   }
 }
 
@@ -494,21 +500,21 @@ impl Model {
         self.deliveries.push(Delivery { at: self.now, timeout: *timeout });
         false
       },
-      | Envelope::Influencing(settings) | Envelope::Transparent(settings) => {
+      | Envelope::Manual(ManualMessage::Influencing(settings) | ManualMessage::Transparent(settings)) => {
         settings.iter().for_each(|setting| self.set_receive_timeout(*setting));
         false
       },
-      | Envelope::Crash(settings) => {
+      | Envelope::Manual(ManualMessage::Crash(settings)) => {
         settings.iter().for_each(|setting| self.set_receive_timeout(*setting));
         true
       },
-      | Envelope::StopAChild(_) => false,
+      | Envelope::Manual(ManualMessage::StopAChild(_)) => false,
     };
     self.check_receive_timeout_if_needed(&envelope, before);
     if failed {
       self.check_receive_timeout(true);
     }
-    if let Envelope::StopAChild(settings) = &envelope {
+    if let Envelope::Manual(ManualMessage::StopAChild(settings)) = &envelope {
       settings.iter().for_each(|setting| self.set_receive_timeout(*setting));
     }
   }
@@ -538,9 +544,9 @@ impl Model {
     }
   }
 
-  fn send(&mut self, envelope: Envelope) {
+  fn send(&mut self, message: ManualMessage) {
     if !self.stopped {
-      self.mailbox.push_back(envelope);
+      self.mailbox.push_back(Envelope::Manual(message));
     }
   }
 
@@ -572,7 +578,7 @@ enum Step {
   Advance(Duration),
   // Moves the clock first and sends before the system is driven, so a task
   // that comes due is fired behind the message.
-  Send { advance_first: Duration, envelope: Envelope },
+  Send { advance_first: Duration, envelope: ManualMessage },
   // Moves the clock to one nanosecond before the scheduled deadline, then
   // to the deadline (P1).
   ProbeDeadline,
@@ -592,26 +598,25 @@ fn random_step(rng: &mut SplitMix64) -> Step {
   }
   let advance_first = if rng.chance(30) { random_advance(rng) } else { Duration::ZERO };
   let envelope = match rng.below(100) {
-    | 0..=2 => Envelope::Crash(random_settings(rng, 2)),
+    | 0..=2 => ManualMessage::Crash(random_settings(rng, 2)),
     // The clock does not move first: a `ReceiveTimeout` fired behind the
     // message could be handled before or after the hook, and the model
     // fixes no order between the two.
     | 3..=12 => {
-      return Step::Send { advance_first: Duration::ZERO, envelope: Envelope::StopAChild(random_settings(rng, 2)) }
+      return Step::Send { advance_first: Duration::ZERO, envelope: ManualMessage::StopAChild(random_settings(rng, 2)) }
     },
-    | 13..=45 => Envelope::Influencing(random_settings(rng, 3)),
-    | _ => Envelope::Transparent(random_settings(rng, 3)),
+    | 13..=45 => ManualMessage::Influencing(random_settings(rng, 3)),
+    | _ => ManualMessage::Transparent(random_settings(rng, 3)),
   };
   Step::Send { advance_first, envelope }
 }
 
-fn real_message(envelope: &Envelope) -> Message {
-  match envelope {
-    | Envelope::Influencing(settings) => Message::new(Influencing(settings.clone())),
-    | Envelope::Transparent(settings) => Message::new(Transparent(settings.clone())),
-    | Envelope::Crash(settings) => Message::new(Crash(settings.clone())),
-    | Envelope::StopAChild(settings) => Message::new(StopAChild(settings.clone())),
-    | Envelope::ReceiveTimeout(_) => unreachable!("the test never sends a ReceiveTimeout itself"),
+fn real_message(message: &ManualMessage) -> Message {
+  match message {
+    | ManualMessage::Influencing(settings) => Message::new(Influencing(settings.clone())),
+    | ManualMessage::Transparent(settings) => Message::new(Transparent(settings.clone())),
+    | ManualMessage::Crash(settings) => Message::new(Crash(settings.clone())),
+    | ManualMessage::StopAChild(settings) => Message::new(StopAChild(settings.clone())),
   }
 }
 

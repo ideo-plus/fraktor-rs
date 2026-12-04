@@ -11,7 +11,12 @@ fn violations(layout: Layout, fixture: &str) -> Vec<(usize, String)> {
   let options = Options { layout, rules: Some(vec!["port-adaptor-boundary".to_string()]) };
   let report = syn_check::run(&[PathBuf::from(ROOT).join(fixture)], &options).expect("run the checker");
   assert!(report.parse_failures.is_empty(), "{:?}", report.parse_failures);
-  report.violations.into_iter().map(|violation| (violation.position.line, violation.message)).collect()
+  report
+    .violations
+    .into_iter()
+    .filter(|violation| violation.rule == "port-adaptor-boundary")
+    .map(|violation| (violation.position.line, violation.message))
+    .collect()
 }
 
 fn lines(layout: Layout, fixture: &str) -> Vec<usize> {
@@ -50,8 +55,8 @@ fn a_field_is_reported_at_its_first_attribute() {
 }
 
 #[test]
-fn a_comment_before_the_struct_suppresses_all_its_fields() {
-  assert_eq!(lines(Layout::Legacy, &format!("{LEGACY_ADAPTOR}/suppressed.rs")), vec![10]);
+fn a_comment_before_the_struct_suppresses_none_of_its_fields() {
+  assert_eq!(lines(Layout::Legacy, &format!("{LEGACY_ADAPTOR}/suppressed.rs")), vec![5, 6, 10]);
 }
 
 #[test]

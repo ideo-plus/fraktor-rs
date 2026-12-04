@@ -18,7 +18,8 @@ use core::mem;
 
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::sync::{LockCell, LockFactory, SpinLockFactory};
+use crate::kernel::sync::{LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 enum Phase {
   Scattering,

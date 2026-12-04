@@ -35,7 +35,9 @@ use alloc::vec::Vec;
 use core::net::SocketAddr;
 use core::time::Duration;
 
-use super::{CachePolicy, DnsSettingsConfig, DnsSettingsError, HostDnsConfiguration, IdGeneratorPolicy};
+use super::{CachePolicy, DnsSettingsConfig, DnsSettingsError};
+use fraktor_actor_port::dns::HostDnsConfiguration;
+use fraktor_actor_port::id::IdGeneratorPolicy;
 
 #[cfg(test)]
 #[path = "dns_settings_values_test.rs"]

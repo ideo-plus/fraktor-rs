@@ -26,7 +26,7 @@ use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::LockCell;
-use crate::kernel::sync::LockFactory;
+use fraktor_actor_port::sync::LockFactory;
 
 /// Two first-in, first-out queues sharing a combined capacity limit: control
 /// messages, which go out first, and the rest.

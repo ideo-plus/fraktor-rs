@@ -24,11 +24,14 @@ ROOT = Path(__file__).resolve().parent.parent
 SEED = "0x417"
 SHUTDOWN = ("input", "systemTerminated", "errors", "rootKillLetters")
 SUPERVISION = ("input", "decided", "preRestart", "userStopping")
+STOP = ("input", "childStopped", "systemTerminated", "errors", "childLetters")
 RUNS_BY_SPEC = {
     "guardian_delivery": {
         "directUserTest": ("input", "childStopped", "hookSenders"),
         "overlappingStopTest": SHUTDOWN,
         "downRootTest": SHUTDOWN,
+        "userStopTest": STOP,
+        "topLevelStopTest": STOP,
     },
     "user_guardian_supervision": {
         "deferredDecisionTest": SUPERVISION,
@@ -52,6 +55,16 @@ MUTANTS_BY_SPEC = {
         "down_root_drops": (
             'if (s.rootDown) { ...s, rootKillLetters: s.rootKillLetters.append((sender, "root")) }',
             "if (s.rootDown) s",
+        ),
+        # ActorSystem.stop on /user leaves the system up (#476).
+        "user_stop_leaves_system": (
+            'take("stop_user", s => { ...s, userStopping: true })',
+            'take("stop_user", s => s)',
+        ),
+        # ActorSystem.stop on a top-level actor sends it Terminate directly (#437).
+        "top_level_terminate_direct": (
+            'take("stop_child", s => { ...s, stopChildQueued: true })',
+            'take("stop_child", s => { ...s, childTerminate: true })',
         ),
     },
     "user_guardian_supervision": {

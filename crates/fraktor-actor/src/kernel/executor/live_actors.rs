@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::sync::LockCell;
-use crate::kernel::sync::LockFactory;
+use fraktor_actor_port::sync::LockFactory;
 
 /// Distinguishes a cell-backed child from a function reference child in the
 /// shared actor tree.

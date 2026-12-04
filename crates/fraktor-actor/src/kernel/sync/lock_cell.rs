@@ -19,7 +19,7 @@
 use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 
-use crate::kernel::sync::RawLock;
+use fraktor_actor_port::sync::RawLock;
 
 #[cfg(test)]
 #[path = "lock_cell_test.rs"]

@@ -20,6 +20,7 @@ fn findings_in(fixture: &str, layout: Layout) -> Vec<(usize, usize, Kind)> {
   report
     .violations
     .iter()
+    .filter(|violation| violation.rule == "rustdoc")
     .map(|violation| {
       let kind = if violation.message.contains("`ignore`") { Kind::Ignore } else { Kind::English };
       (violation.position.line, violation.position.column, kind)
@@ -132,9 +133,12 @@ fn the_japanese_range_edges_are_exact() {
 }
 
 #[test]
-fn a_suppression_comment_covers_the_next_element() {
-  assert_eq!(findings("suppressed.rs"), vec![english(5, 5), english(15, 5)]);
-  assert_eq!(findings("suppressed_file.rs"), Vec::new());
+fn a_suppression_comment_suppresses_nothing() {
+  assert_eq!(
+    findings("suppressed.rs"),
+    vec![english(2, 5), english(5, 5), english(10, 9), english(15, 5), ignore(19, 5)]
+  );
+  assert_eq!(findings("suppressed_file.rs"), vec![english(2, 5), english(4, 5), ignore(7, 5)]);
 }
 
 #[test]

@@ -36,7 +36,6 @@ use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
 use crate::kernel::actor::DeadLetterSettings;
 use crate::kernel::actor::DeadLetterSuppression;
-use crate::kernel::actor::DeadLetterTrampoline;
 use crate::kernel::actor::Dropped;
 use crate::kernel::actor::FunctionRef;
 use crate::kernel::actor::NotInfluenceReceiveTimeout;
@@ -63,13 +62,14 @@ use crate::kernel::executor::Executor;
 use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::extension::{ExtensionEntry, ExtensionError, ExtensionId, ExtensionStartup, LibraryExtension};
-#[cfg(feature = "test-support")]
-use crate::kernel::scheduler::TickOutcome;
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
 use crate::kernel::setup::ActorSystemSetup;
-use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
+#[cfg(feature = "test-support")]
+use fraktor_actor_port::scheduler::TickOutcome;
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::DeadLetterTrampoline;
 
 #[cfg(test)]
 #[path = "actor_system_value_test.rs"]
@@ -377,7 +377,7 @@ impl ActorSystem {
   /// standard channel boundary supplies a clock. A custom boundary can supply
   /// its own time, or the caller can install this override before starting
   /// actors supervised with a finite window.
-  pub fn set_clock(&self, clock: Arc<dyn crate::kernel::Clock>) {
+  pub fn set_clock(&self, clock: Arc<dyn fraktor_actor_port::Clock>) {
     Executor::lend(&self.executor, |executor| executor.set_clock(clock));
   }
 

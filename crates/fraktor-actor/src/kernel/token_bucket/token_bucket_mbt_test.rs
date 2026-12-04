@@ -27,10 +27,8 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::TokenBucket;
-use crate::kernel::{
-  tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant},
-  Clock,
-};
+use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant};
+use fraktor_actor_port::Clock;
 
 const CAPACITY: i64 = 5;
 const PERIOD: i64 = 3;

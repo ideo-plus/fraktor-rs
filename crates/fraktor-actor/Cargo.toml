@@ -24,7 +24,11 @@ test-support = []
 fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
 # Collects the extensions libraries register at link time (#277).
-linkme = "0.3.38"
+# `library_extension!` expands to the macro linkme writes for the slice and
+# passes it `#![linkme_macro = ..]`, linkme's own protocol between its
+# attribute and that macro (#1044 C1). The exact version keeps that protocol
+# fixed; a change of the version is the control that shows it still holds.
+linkme = "=0.3.38"
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
 spin = { version = "0.9", default-features = false, features = ["spin_mutex", "once", "portable_atomic"] }
 

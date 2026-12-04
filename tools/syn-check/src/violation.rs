@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::position::Position;
 
-/// One rule violation that no suppression comment covers.
+/// One rule violation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {
   pub rule: String,
