@@ -1,0 +1,116 @@
+# Quint 仕様と Rust MBT の欠けを見つける
+
+## 仕様が必要な振る舞いを先に決める
+
+停止・stash・FSM・監督・終了フック・dead letters のうち、順序、割り込み、再試行、通知の回数によって観測結果が変わる経路を、小さな対象一覧に先に登録する。たとえば終了フックの開始と、フックの応答を待つ間の停止処理は別の行にする。各行の根拠は Pekko のケースか修正対象の bug issue に置く。
+
+| 対象一覧の起点 | 指定する内容 | 初回に使う範囲 |
+|---|---|---|
+| 台帳ノードの原典ケース | 台帳の `id`、Pekko の基準タグとケース名、検証する前提・操作・結果 | 原典のケースと対応が取れる経路。`ActorSystemSpec` の終了 callback の順序など |
+| bug issue の ID | issue 番号、修正した経路、検証する前提・操作・結果 | #877 の B と仕様が一部しかない A から少数を選ぶ。受信中の終了やフック待ち中の停止など、クラスだけでは特定しにくい経路にも使う |
+
+各行は、期待する `.qnt` のパス、モジュール名と `run` 名、対応表の再生 ID を持つ。再生 ID は Rust のソース、テスト名、CI の実行箇所を指す。まだ仕様がない場合も、期待するパスと経路を登録できる。複数の対象が同じモデルや再生試験を使う場合、対象 ID ごとに経路を指定する。
+
+| 対象の例 | 期待する仕様と経路 | Rust の再生と CI |
+|---|---|---|
+| #708。受信中に `terminate` を呼び、受信が戻った後に `post_stop` が走る | [`terminate_from_receive.qnt`](../../crates/fraktor-actor/specs/terminate_from_receive.qnt) の `terminateFromReceiveTest` | `crates/fraktor-actor/tests/terminate_from_receive_replay_test.rs` の `terminate_from_receive_replay`。`check` の `cargo test --workspace` |
+| #634。`/system` が終了フックを待つ間の `StopChild` | [`system_termination.qnt`](../../crates/fraktor-actor/specs/system_termination.qnt) に専用の `run` を追加する案。試作では `stopChildWhileWaitingForHooksTest` と仮置き | `crates/fraktor-actor/tests/system_termination_mbt_test.rs` の `system_termination_runs_replay_on_the_system` に経路を追加する案。`check` の `cargo test --workspace` |
+| `ActorSystemSpec.scala` の原典 215–235 行。終了 callback を登録の逆順に一度ずつ呼ぶ | `system_termination.qnt` に `callbacksRunInReverseOrderTest` を追加する案 | `system_termination_runs_replay_on_the_system` で追加の `run` を再生する案。`check` の `cargo test --workspace`。 [台帳ノード](../../ledger/nodes.yaml#L1144)、[#883](https://github.com/ideo-plus/fraktor-rs/issues/883) |
+
+初回のレビューでは、原典ケースか issue から期待する結果を読み、対象にする経路を選ぶ。モデル化が必要か迷った場合は #877 の A、B、C の裁定を参照する。対象 ID を消す変更は基線との差分に出し、移管先か終了理由をレビューする。 [#708](https://github.com/ideo-plus/fraktor-rs/issues/708)、[#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[#882](https://github.com/ideo-plus/fraktor-rs/issues/882)
+
+## main にある検査と対応表
+
+調査基準は GitHub の `main` の `3a410031dc3fe2e13c2e8a668a8536a66fc04c9e`。`git ls-tree -r --name-only <commit>` で見ると `crates/*/specs/*.qnt` は 45 本。actor が 41 本、testkit が 4 本で、ほかに `docs/design/` 配下に 6 本ある。
+
+| 検査・記録 | 検出できることと対象 |
+|---|---|
+| [`scripts/quint-check-specs.sh`](../../scripts/quint-check-specs.sh) と [`ci.yml` の `quint`](../../.github/workflows/ci.yml#L128) | glob で見つけた仕様の型、`run` の名前と実行件数、`invariant` の短いシミュレーションを検査する。glob が空なら落ちる。仕様が 1 本消えて残りが通る場合、欠けた振る舞いは分からない。 |
+| [`quint-verify.json`](../../quint-verify.json) と [`quint-verify.yml`](../../.github/workflows/quint-verify.yml) | `.qnt` を 13 本登録している。Apalache は PR で変更と逆 import を基に選び、週次と手動で全登録分を検査する。選ばれたパスにファイルがなければ共有 action がエラーにする。未登録の `.qnt` や、マニフェストからも消えたパスは別の根拠が要る。 [共有 action の実装](https://github.com/j5ik2o/ci/blob/e6ce08875c4739bdb65e8cb88fa7e376c135471a/actions/quint-verify/run_verify.py) |
+| [`quint_run_fixtures.py --check`](../../scripts/quint_run_fixtures.py) と [`ci.yml` の fixture 検査](../../.github/workflows/ci.yml#L202) | `FIXTURES` の 6 仕様について、固定の `run` と登録済みの変異から再生成した JSON を照合する。仕様のパス、必要な `run`、出力の欠落、出力の不一致で落ちる。ほかに `terminate_from_receive_traces.py --check` や `execution_permit_traces.py --check` が個別の仕様を参照する。`FIXTURES` からも行が消えると一括実行はその行を巡回しない。Rust の試験名と起動条件は参照しない。 |
+| [台帳と検査](../../ledger/README.md) | `nodes.yaml` は Pekko のテストクラスと移植ケース、`capabilities.yaml` は TestKit の利用語彙を持つ。`report_ledger_1to1.py` の照合は原典ケースと Rust 試験について行う。ここから `.qnt` や MBT を要求する欄と検査は main にない。 |
+| [#739 の対応表](https://github.com/ideo-plus/fraktor-rs/issues/739) と [#877 の棚卸し](https://github.com/ideo-plus/fraktor-rs/issues/877) | #739 は仕様ごとの再生と CI、#877 は bug issue ごとに修正経路と負の対照を記録する。項目1819の `rust-build-pause.json` の `notify_on_resume` には `fsm_timing`、`test_fsm_ref`、`console_reporter` の再生を仕上げる作業が残っている。main には全仕様の対応と bug PR の変更を継続して照合する検査がない。 |
+
+## (1) 対応表で再生を照合する
+
+`mbt-replays.json` を追加し、`crates/*/specs/*.qnt` の Git 管理パスをキーに各仕様を 1 行登録する。Rust MBT は、Quint のトレースを実装で再生し、状態や出力を照合する試験を指す。1 行に複数の再生を登録できる。再生は安定した ID、Rust ソースのパス、package または独立 crate の manifest、テストターゲット、完全修飾されたテスト名、CI の job と実行ステップを持つ。fixture で再生する場合は生成元と fixture のパス、名前付きの `run` を使う場合は再生する `run` の名前も持つ。対象一覧は `ledger/mbt-targets.json` を候補とし、対象 ID とその根拠、期待する仕様と経路、再生 ID を持つ。
+
+照合結果には、欠けの起点を出す。
+
+- **仕様走査と対応表の照合。** 未登録の仕様、実ファイルのない行、正の再生がない行、Rust の宣言がないテスト名、指定の CI で選ばれないテストを検出する。`.qnt` と行を同時に消した場合は、対象一覧からの参照か、基線との比較で消えた行を検出する。
+- **対象一覧が仕様を要求した。** 期待する `.qnt`、指定した `run`、その `run` を再生する対応表の項目を確認する。既存ファイルの中で経路が欠ける場合は、ファイル欠落と区別して出す。固定の fixture なら生成対象の `run` か fixture のキーまで照合する。
+
+#739 の表とコメント、#877 の修正経路、項目1819の作業記録から初期値を取り、main の実パスと CI のログで確かめる。 [`Main PR CI` run 47224404671](https://github.com/ideo-plus/fraktor-rs/actions/runs/47224404671)
+
+| CI の入口 | 照合できた実例 |
+|---|---|
+| `check` の通常の workspace テスト | `tests/terminate_from_receive_replay_test.rs` の `terminate_from_receive_replay`。`tests/termination_callback_end_replay_test.rs` の `termination_callback_end_replay_terminate_from_a_callback` もここで成功 |
+| `quint` の `--lib _mbt_test:: -- --ignored`。actor と testkit で別の実行 | `crates/fraktor-actor/src/kernel/executor/bounded_stash_mbt_test.rs` の `kernel::executor::executor_value::tests::bounded_stash_mbt_test::bounded_stash_matches_quint_spec`。`check` の結果は `ignored`、`quint` は `ok` |
+| `quint` の `--test actor_selection_ask_mbt -- --ignored` | `crates/fraktor-actor/tests/actor_selection_ask_mbt.rs` の `replies_across_clock_replacement`。`#[quint_test]` がテストを生成する |
+| `no-std-reentry` の独立 manifest。既定と `--features std` | `tools/no-std-reentry-verify/tests/execution_permit_mbt.rs` の `same_thread_reentry_is_reused`。既定と std の両方で成功 |
+
+手元の Python 検査はソースのパスと宣言を調べる。通常の `#[test]` には [`ledger_rust_source.py`](../../ledger/tools/ledger_rust_source.py) を再利用できる。`#[quint_test]` による試験の生成や、feature による除外は、CI が選んだテストの一覧で確認する。
+
+一覧は既存のテスト実行と同じ Cargo 引数、feature、ターゲットで得たテストバイナリから作る。Cargo の `compiler-artifact` で package とターゲットを識別し、同じ libtest フィルタで `--list` を取る。通常実行では `--list --ignored` に出る名前を除き、`--ignored` の実行ではその名前を選ぶ。実行ステップごとの一覧を job の出力として集め、指定したテスト名か一覧自体が欠けていれば `Fraktor CI Gate` を失敗させる。実行と一覧取得で CI 内の同じ引数を使う。 [Cargo のターゲット選択](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)、[libtest のフィルタ](https://doc.rust-lang.org/rustc/tests/)、[ignore の実装](https://github.com/rust-lang/rust/blob/1.91.0/library/test/src/lib.rs#L499-L510)
+
+負の対照は同じ対応表から任意で参照できるようにする。仕様の変異、Rust の再生が変異のトレースを退ける試験、修正前の実装で落とした CI の証跡は別の項目とし、対象 ID と結ぶ。たとえば `system_termination_replay_rejects_the_no_handler_mutant` は `postStop` 側の異常を退ける。#634 の `StopChild` の異常には別の証拠が要る。最初は未記入を報告にとどめ、記録のある Rust の対照は正の再生と同じ方法で CI の選択を確認する。 [#739](https://github.com/ideo-plus/fraktor-rs/issues/739)、[#882](https://github.com/ideo-plus/fraktor-rs/issues/882)
+
+名前の一致で分かるのは、対象、宣言、CI の選択のつながりまで。既存の試験が同じファイルの別の振る舞いを比較していると、意味上の欠けは見逃す。対応表はファイル・完全修飾名・実行ステップの改名と同じ PR で更新する。既知の未充足は追跡先とともに報告し、新規の欠けや充足済み経路の後退から必須にする。既存の欠けを解消した段階で、全仕様に正の再生を要求する。
+
+### 初回の報告を実行する
+
+`python3 scripts/report_qnt_gaps.py --base origin/main` で作業ツリーを照合する。CI では `check` ジョブが基線のコミットを渡し、同じ報告をジョブのサマリーに載せる。欠けがあっても報告は正常終了する。入力 JSON を読めない場合や基線を取得できない場合は、実行エラーを出す。
+
+初版の [対応表](../../mbt-replays.json) と [対象一覧](../../ledger/mbt-targets.json) は #708 と #634 を扱う。#708 は現行の仕様、Rust の `#[test]`、fixture のキーが揃う。#634 は期待する `run` がなく、#882 を表示する。Python は指定されたモジュールの本文から `run` の宣言を探し、コメントと文字列を読み飛ばす。型や構文の検査は CI の既存の Quint 実行で確認できる。
+
+対象を削除する変更では、同じ ID と削除理由を対象一覧の `retired` に記録する。`--base` を渡すと、基線にだけある対象 ID、以前の `.qnt` と `run`、削除理由が報告に出る。理由欄が空の場合は「理由未記載」と表示する。
+
+`python3 scripts/report_qnt_gaps_test.py` で #820 の前後の照合と、仕様・対応行の同時削除を再現できる。試験は Git 履歴から元のファイルを読み、一時ディレクトリに置く。 [#907](https://github.com/ideo-plus/fraktor-rs/issues/907)
+
+## (2) bug PR は修正した経路の証拠を示す
+
+対象はデフォルトブランチに向けた PR のうち、`Closes` 相当で同一リポジトリの `bug` issue を閉じるもの。issue ごとに、PR 本文の `MBT #番号` に書かれた対象 ID、`run` またはテスト名と、対象一覧の該当行を照合する。その行が指す `.qnt`、Rust の再生、または登録済みの再生 fixture に内容の追加・変更を求める。新しい bug は、対象行を差分に含める。無関係な仕様や、ファイルの削除と移動だけの変更は照合に通らない。
+
+例外は、`MBT 対象外 #番号` に #877 の C 区分に当たる理由を本文で示した場合に認める。製品コードの変更がない試験設定だけの修正や、状態を持たない関数の修正など、当該 PR に当てはまる理由を書く。CI は記載と参照を検査し、レビューで理由と経路の対応を読む。同じモデルの別の `run` やコメントだけを編集した差分を、ファイル単位の照合で取り違えることがあるため、本文には比較する状態や出力まで書く。 [#877 の C 区分](https://github.com/ideo-plus/fraktor-rs/issues/877)
+
+専用の軽い workflow を `pull_request` の `opened`、`reopened`、`synchronize`、`edited` で動かす。現在の `Main PR CI` に本文編集のトリガーを足すと、既存の必須チェックの結果を隠す問題が再発する。issue のラベルだけが変わる場合はこのトリガーでは起動しないので、報告期間は手動でも再評価できるようにする。 [現行の `Main PR CI`](../../.github/workflows/main-pr-ci.yml)、[Actions のイベント](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+
+GitHub の読み取り権限で PR の本文、base、head を取得する。GraphQL の `closingIssuesReferences(excludeUserLinked: true)` と各 issue の `labels` をページ末尾まで読む。PR ファイルは REST の `pulls/{number}/files` をページ末尾まで読み、`changedFiles` と件数を照合する。途中の head・base の変更、REST の 3,000 ファイル上限を超える差分、API エラーは判定不能とする。`GITHUB_TOKEN` は `contents: read`、`pull-requests: read`、`issues: read` で試す。PR の本文やファイル名はデータとして渡す。サイドバーだけの手動リンク、コミットメッセージだけの `Fixes`、`bug` ラベルの付け忘れは、この対象指定から外れる。 [GitHub の close リンク](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)、[GraphQL の PR 項目](https://docs.github.com/en/graphql/reference/pulls)、[PR ファイルの REST API](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)
+
+初期は PR の報告だけに出す。必須にする前に `merge_group` でも issue ラベルと本文を取り直し、各 PR の差分に対して同じ判定をする。現行のキューは複数 PR をまとめられるため、グループ全体の一つの差分を入力にすると、前の PR の `.qnt` 変更が別の bug PR を通してしまう。`MergeQueueEntry` の base・head とイベントの SHA を突き合わせ、グループに含まれる PR を解決できるか CI で試してから必須にする。外部 fork での読み取り権限と、本文・ラベル更新後の再評価も確認する。 [既存のキュー検査](../../.github/workflows/review-thread-resolution.yml)、[GitHub の merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+
+## (3) 台帳のケースから対象一覧へ結ぶ
+
+ノード名や `needs.testkit` はレビュー候補を探す手がかりになる。`ActorWithBoundedStashSpec`、`FSMTimingSpec`、`SupervisorSpec`、`DeadLetterListenerShutdownSpec` は名前で拾える。`ActorSystemSpec` には停止・終了 callback・dead letters の経路と名前の受理・拒否が同居する。`expect-terminated` の利用や Rust 試験ファイルの一致から、必要なモデルの単位は決まらない。原典のケースを読んで、前提と観測結果を人が指定する。 [台帳のノード](../../ledger/nodes.yaml)、[ケースのスキーマ](../decisions/ledger-schema-draft.md)
+
+| 置き場所 | 検査と保守 |
+|---|---|
+| `nodes.yaml` に `quint` 欄を追加 | `quint` の各項目に原典ケースと期待する仕様・経路を置ける。登録されたケースならファイルと対応の欠けを落とせる。クラスに `.qnt` のパスを 1 つ置く方式は、別のケースの仕様で満たされる。ケース識別子の追加、スキーマ検査、原典更新時の追随が必要になる。 |
+| 別表の `ledger/mbt-targets.json` に遷移を登録 | 根拠として `node id + ケース` または bug ID を持つ。名前変更や原典の移動で参照が切れれば落とす。複数ノードにまたがる遷移や fraktor 固有の回帰も一行にできる。対象を追加するレビューが要り、一覧に入れ忘れた遷移は残る。 |
+
+当面は別表を使う。台帳由来の行は `node id` とケースを照合し、原典の差し替えで参照が切れたら報告する。状態遷移用の情報を台帳に持たせるかは、ケース名と対象 ID の運用が固まった段階で見直す。Pekko ケースの移植件数や `green` の判定は引き続き既存の台帳検査で扱う。
+
+## Python で欠けを作って照合した結果
+
+Git のスナップショットを読み、2 仕様と Rust の統合テストを対象に、表とテスト宣言の照合を試作した。台帳ノードの案は `ActorSystemSpec` に `system_termination.qnt` を指定した場合を模した。対象一覧の案には、さらに #708 の `terminateFromReceiveTest` を登録した。Rust の選択は `check` の `cargo test --workspace` と、対象の `#[test]`・`#[ignore]` を読み取って判定した。
+
+| 対照 | 仕様走査と対応表 | 台帳ノードのパス指定も使用 | ケース・bug の対象一覧も使用 | 現行 `quint_run_fixtures.py --check` |
+|---|---|---|---|---|
+| (a) #820 の親 `a24d173845`。#708 の仕様も対応行もない | 通る | 通る | 期待する仕様がない | #708 は固定対象の外 |
+| #820 の `bcf05a41e`。仕様、再生試験、試作の対応行を足した版 | 通る | 通る | 通る | #708 は固定対象の外 |
+| (b) `system_termination.qnt` と対応行を同時に消した写し | 通る | 期待する仕様がない | 期待する仕様がない | 固定行が残るため `FileNotFoundError` |
+| (c) `system_termination_runs_replay_on_the_system` に `#[ignore]` を足した写し | `check` で選ばれない | 同左 | 同左 | Rust の属性は判定に入らない |
+
+対照 (a) の前後は PR #820 の親とマージ後を使った。マージ後の `check` のログには `terminate_from_receive_replay ... ok` がある。対応行だけを省いた版では未登録の仕様を検出し、Rust のテスト名だけを存在しない名前に変えた版では宣言なしを検出した。#634 を別の対象行にすると、main の `system_termination.qnt` で期待した `run` の欠落を検出した。 [PR #820](https://github.com/ideo-plus/fraktor-rs/pull/820)、[#820 後の CI](https://github.com/ideo-plus/fraktor-rs/actions/runs/47192636445/job/144562011121)
+
+対照 (b) では実際の `quint_run_fixtures.py` の `--check system_termination` を一時ディレクトリから呼び、Quint の起動前に仕様の読み込みで落ちることを確認した。対照 (c) の fixture 欄はソースを読んだ結果。Rust 側の試作はソースと CI 定義の読み取りまでで、実際の起動は既存の CI ログで確認した。
+
+bug PR の入力も #820 で照合した。GraphQL は close 先に `bug` ラベル付きの #708 を返し、REST は `.qnt` と Rust の再生を含む 7 ファイルを返した。Python で #708 の対応パスとの積を取り、実差分は 2 ファイルが一致、`switch.qnt` だけの差分に置き換えると 0 件、対象仕様の削除だけでも 0 件になった。Actions のトークンとイベントの動作は実装時の確認事項。 [PR #820](https://github.com/ideo-plus/fraktor-rs/pull/820)
+
+## 導入順の案は (1)、(2)、(3)
+
+1. **(1) 対応表と対象一覧。最初の PR は大きさ 2。** 全仕様を列挙する Python の報告と、実パス・CI の証跡が取れた代表の再生、#708 と #634 のような少数の対象行を入れる。PR の完了条件は、未登録の仕様と未充足の対象を区別し、(a)・(b) の対照と追加後の結果を再現できること。既存分は #739 と #877 から追記し、CI の実テスト一覧を使う (c) の必須化は次の PR に置く。
+2. **(2) bug PR の報告。** 対応表と対象 ID が使える段階で GitHub 入力をつなぐ。無関係な `.qnt`、複数 bug、本文だけの変更、ラベルの変更を報告で試し、merge queue を含む再評価が確認できてから必須化する。
+3. **(3) 台帳起点の対象を増やす。** 停止・終了フックの原典ケースから試し、stash、FSM、監督、dead letters へ広げる。台帳のケースで扱いづらい遷移は、別表で bug ID から引く。
+
+未決なのは、最初に要求するケースの確定、乱択だけの再生をどの観測条件で特定の対象に結ぶか、負の対照を必須にする範囲。CI 側では、既存のテスト実行と設定が揃った一覧を取得できるかと、merge queue で PR ごとの情報を取れるかを確かめる。

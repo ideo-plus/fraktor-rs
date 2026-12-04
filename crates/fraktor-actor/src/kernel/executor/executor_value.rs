@@ -2246,7 +2246,13 @@ impl SharedTables {
   pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
     #[cfg(feature = "test-support")]
     self.dead_letters_shared.set_event_sink(sink.clone());
-    *self.event_sink.lock() = Some(sink);
+    // The replaced sink is dropped after the lock is released, so a sink
+    // whose drop reads the system's sink does not spin on this lock.
+    let replaced = {
+      let mut slot = self.event_sink.lock();
+      slot.replace(sink)
+    };
+    drop(replaced);
   }
 
   /// Installs the monotonic clock that a time-windowed strategy reads.
@@ -4516,7 +4522,7 @@ impl SharedTables {
       panic!("underlying actor is terminated");
     }
     let mailbox = self.mailbox_of(target);
-    let cell = self.take_cell(target).expect("the actor that receives directly is in its mailbox");
+    let cell = self.take_cell(target).expect("cannot receive directly while the actor cell is outside its mailbox");
     self.receive_taken(target, mailbox, cell, message, sender)
   }
 

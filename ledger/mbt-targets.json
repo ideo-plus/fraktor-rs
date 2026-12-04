@@ -1,0 +1,22 @@
+{
+  "targets": {
+    "bug-634": {
+      "issue": 634,
+      "tracking_issue": 882,
+      "behavior": "/system が終了フックを待つ間も StopChild を処理する",
+      "spec": "crates/fraktor-actor/specs/system_termination.qnt",
+      "module": "system_termination",
+      "run": "stopChildWhileWaitingForHooksTest",
+      "replay": "system-termination"
+    },
+    "bug-708": {
+      "issue": 708,
+      "behavior": "受信中に terminate を呼ぶと、受信が戻ってから post_stop が実行される",
+      "spec": "crates/fraktor-actor/specs/terminate_from_receive.qnt",
+      "module": "terminate_from_receive",
+      "run": "terminateFromReceiveTest",
+      "replay": "terminate-from-receive"
+    }
+  },
+  "retired": {}
+}
