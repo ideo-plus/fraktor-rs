@@ -70,7 +70,7 @@ fn poll_while_another_thread_waits(poll: impl FnOnce(&ChannelBoundary<u32>) -> O
   let poller = thread::spawn({
     let boundary = Arc::clone(&boundary);
     move || {
-      polled_tx.send(poll(&*boundary)).ok();
+      polled_tx.send(poll(&boundary)).ok();
     }
   });
   let polled = polled_rx.recv_timeout(DEADLINE);
