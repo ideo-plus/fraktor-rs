@@ -1044,6 +1044,7 @@ struct ExecutorState {
   receive_timeout_indexed: ReceiveTimeoutIndexed,
   fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
+  #[cfg(feature = "test-support")]
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
   scatter_gather_timeout_deadlines: BTreeMap<ScatterGatherTimeoutKey, Duration>,
@@ -1179,12 +1180,14 @@ impl ExecutorState {
     if let Some(ref removed) = old {
       self.fsm_timer_index.remove(&(removed.deadline, removed.seq));
     }
+    #[cfg(feature = "test-support")]
     if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
       self.untrack_state_extra(key, slot);
     }
     old
   }
 
+  #[cfg(feature = "test-support")]
   fn track_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
     let slots = self.fsm_state_extra_slots.entry(key).or_default();
     if !slots.contains(slot) {
@@ -1192,6 +1195,7 @@ impl ExecutorState {
     }
   }
 
+  #[cfg(feature = "test-support")]
   fn untrack_state_extra(&mut self, key: ActorKey, slot: &FsmTimerSlot) {
     let empty = match self.fsm_state_extra_slots.get_mut(&key) {
       | Some(slots) => {
@@ -1261,7 +1265,7 @@ enum FsmTimerSlot {
   /// One more state timer armed beside the standing one by a
   /// synchronous `set_state`, told apart from every other such
   /// reservation by the number the executor handed it.
-  #[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+  #[cfg(feature = "test-support")]
   StateExtra {
     /// The number that tells this reservation apart.
     id: u64,
@@ -1276,6 +1280,18 @@ enum FsmTimerSlot {
     /// The name the timer runs under.
     name: String,
   },
+}
+
+impl FsmTimerSlot {
+  /// Returns the name of a named timer, and `None` for a state timer.
+  fn timer_name(&self) -> Option<&str> {
+    match self {
+      | Self::State => None,
+      #[cfg(feature = "test-support")]
+      | Self::StateExtra { .. } => None,
+      | Self::Named { name, .. } => Some(name),
+    }
+  }
 }
 
 /// The monotonic time source of an executor, read by a handler that
@@ -1468,6 +1484,7 @@ impl Executor {
       receive_timeout_indexed: BTreeMap::new(),
       fsm_timers: Default::default(),
       fsm_timer_index: BTreeMap::new(),
+      #[cfg(feature = "test-support")]
       fsm_state_extra_slots: BTreeMap::new(),
       scatter_gather_timeouts: BTreeMap::new(),
       scatter_gather_timeout_deadlines: BTreeMap::new(),
@@ -2534,15 +2551,13 @@ impl SharedTables {
         target.send_message(message, sender);
         return Ok(());
       }
-      let mark = match &slot {
-        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => {
-          FsmTimerMark::StateTimeout { instance_id, generation }
-        },
-        | FsmTimerSlot::Named { name, .. } => FsmTimerMark::Named { instance_id, name: name.clone(), generation },
+      let mark = match slot.timer_name() {
+        | None => FsmTimerMark::StateTimeout { instance_id, generation },
+        | Some(name) => FsmTimerMark::Named { instance_id, name: String::from(name), generation },
       };
-      let sender = match &slot {
-        | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => target.clone(),
-        | FsmTimerSlot::Named { .. } => self.dead_letters(),
+      let sender = match slot.timer_name() {
+        | None => target.clone(),
+        | Some(_) => self.dead_letters(),
       };
       target.send_message(Message::new(mark), sender);
       return Ok(());
@@ -2561,6 +2576,7 @@ impl SharedTables {
         FsmScheduledTimer { deadline, delay, expected_run_nanos, seq, mode, message, instance_id, generation, target },
       );
       s.fsm_timer_index.insert((deadline, seq), (key, slot.clone()));
+      #[cfg(feature = "test-support")]
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
         s.track_state_extra(key, &slot);
       }
@@ -2635,19 +2651,19 @@ impl SharedTables {
   /// Cancels the state timer of `key`'s actor.
   pub(crate) fn cancel_fsm_state_timer(&self, key: ActorKey) {
     let removed = self.inner.with(|s| {
-      let extras: Vec<FsmTimerSlot> = s.fsm_state_extra_slots.get(&key).cloned().unwrap_or_default();
-      if extras.is_empty() {
-        return s.remove_fsm_timer(key, &FsmTimerSlot::State);
-      }
-      let mut latest: Option<(u64, FsmTimerSlot)> = None;
-      for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
-        if let Some(timer) = s.fsm_timers.get(&(key, slot.clone())) {
-          if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
-            latest = Some((timer.seq, slot));
+      #[cfg(feature = "test-support")]
+      if let Some(extras) = s.fsm_state_extra_slots.get(&key).cloned() {
+        let mut latest: Option<(u64, FsmTimerSlot)> = None;
+        for slot in core::iter::once(FsmTimerSlot::State).chain(extras) {
+          if let Some(timer) = s.fsm_timers.get(&(key, slot.clone())) {
+            if latest.as_ref().is_none_or(|(seq, _)| timer.seq > *seq) {
+              latest = Some((timer.seq, slot));
+            }
           }
         }
+        return latest.and_then(|(_, slot)| s.remove_fsm_timer(key, &slot));
       }
-      latest.and_then(|(_, slot)| s.remove_fsm_timer(key, &slot))
+      s.remove_fsm_timer(key, &FsmTimerSlot::State)
     });
     drop(removed);
   }
@@ -2763,15 +2779,13 @@ impl SharedTables {
         return None;
       }
       let (key, slot) = s.fsm_timer_index.remove(&(deadline, seq))?;
-      let Some(timer) = s.fsm_timers.remove(&(key, slot.clone())) else {
-        if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
-          s.untrack_state_extra(key, &slot);
-        }
-        return Some(None);
-      };
+      #[cfg(feature = "test-support")]
       if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
         s.untrack_state_extra(key, &slot);
       }
+      let Some(timer) = s.fsm_timers.remove(&(key, slot.clone())) else {
+        return Some(None);
+      };
       let alive = s.actors.contains_key(&key);
       if alive {
         let origin = self.scheduler.wheel_origin_nanos(now);
@@ -2803,6 +2817,7 @@ impl SharedTables {
               target: timer.target.clone(),
             },
           );
+          #[cfg(feature = "test-support")]
           if matches!(slot, FsmTimerSlot::StateExtra { .. }) {
             s.track_state_extra(key, &slot);
           }
@@ -2816,12 +2831,10 @@ impl SharedTables {
     let Some((slot, timer)) = entry else {
       return true;
     };
-    let mark = match &slot {
-      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => {
-        FsmTimerMark::StateTimeout { instance_id: timer.instance_id, generation: timer.generation }
-      },
-      | FsmTimerSlot::Named { name, .. } => {
-        FsmTimerMark::Named { instance_id: timer.instance_id, name: name.clone(), generation: timer.generation }
+    let mark = match slot.timer_name() {
+      | None => FsmTimerMark::StateTimeout { instance_id: timer.instance_id, generation: timer.generation },
+      | Some(name) => {
+        FsmTimerMark::Named { instance_id: timer.instance_id, name: String::from(name), generation: timer.generation }
       },
     };
     if timer.message.is::<PoisonPill>() || timer.message.is::<Kill>() || timer.message.is::<Identify>() {
@@ -2829,9 +2842,9 @@ impl SharedTables {
       timer.target.send_message(timer.message, sender);
       return true;
     }
-    let sender = match &slot {
-      | FsmTimerSlot::State | FsmTimerSlot::StateExtra { .. } => timer.target.clone(),
-      | FsmTimerSlot::Named { .. } => self.dead_letters(),
+    let sender = match slot.timer_name() {
+      | None => timer.target.clone(),
+      | Some(_) => self.dead_letters(),
     };
     timer.target.send_message(Message::new(mark), sender);
     true
@@ -7193,6 +7206,7 @@ impl SharedTables {
       s.receive_timeout_indexed.clear();
       let fsm_timers = core::mem::take(&mut s.fsm_timers);
       s.fsm_timer_index.clear();
+      #[cfg(feature = "test-support")]
       s.fsm_state_extra_slots.clear();
       s.running.clear();
       let callbacks =
