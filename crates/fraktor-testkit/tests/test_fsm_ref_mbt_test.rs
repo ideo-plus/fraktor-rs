@@ -150,10 +150,10 @@ fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, u32>> {
     return None;
   }
   let (target, data) = cell.lock().unwrap().expect("the step leaves its event before the machine runs");
-  if !REGISTERED.contains(&target) {
-    return Some(FsmState::stay());
-  }
-  Some(FsmState::goto(target).using(data).for_max(FsmTimeout::Infinite))
+  let next = if REGISTERED.contains(&target) { FsmState::goto(target).using(data) } else { FsmState::stay() };
+  // A `stay` re-arms the current state's default too (over the limit in
+  // state 3), so every answer leaves the state timer alone.
+  Some(next.for_max(FsmTimeout::Infinite))
 }
 
 fn over_limit() -> Duration {
