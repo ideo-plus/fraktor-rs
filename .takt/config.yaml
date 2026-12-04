@@ -1,5 +1,5 @@
 language: ja
-# 全体で同時 2 本まで（基盤ゴールは同時 1 本。2026-11-13 窓口指示で、基盤ゴールではない issue #34 のスパイクを並行させる）
+# 全体で同時 2 本まで。重い検査（Rust のビルドや MBT）を同時に流すのは 4 本までなので、それを超えない
 concurrency: 2
 base_branch: main
 
@@ -24,9 +24,15 @@ rate_limit_fallback:
     - provider: opencode
       model: ollama/glm-5.3:cloud
 
-# マージ用タスク（takt_merge_goal_pr の until: merge）が使うワークフロー。builtin の
-# merge-review-fix-simple は caccia が skipped のとき未解決スレッドがあっても merge へ進む。
-# 未解決レビュースレッドが 0 件のときだけ merge する関門を足したワークフローを指定する
+# マージ用タスクのワークフロー。takt_merge_goal_pr の until は引数で、手順はここで選ばれる。
+#   until: merge   マージが承認済みのゴール、または自動マージを選んだゴール。merge.workflow を使う。
+#                  1つのタスクが、同期、レビュー、CI、未解決スレッドの関門、マージキューへの投入、
+#                  MERGED と閉じる issue の CLOSED の確認までを通しで受け持つ
+#   until: prepare 承認待ちのゴール。merge.prepare_workflow（既定の builtin merge-prepare）を使い、
+#                  マージせずに人の判断を待つ
+# builtin の merge-review-fix-simple は、未解決スレッドが残っていても merge へ進むことがあり、
+# main の Merge Queue では直接マージできない。そのため、関門とキューの待ちを足した写しを指定する
+# （中身と builtin との差分は、ワークフローの冒頭コメントにある）
 merge:
   workflow: merge-review-fix-simple-thread-gate
 

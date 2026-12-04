@@ -58,8 +58,8 @@ provider:
         internal_agents:
           loop-judge:
             profile: cloud-codex
-    # codex の使用量上限（2026-11-17 回復見込み）中の暫定。strong を claude に
-    # 置き換えた standard。発行時に --runtime-assignment interim-claude で選ぶ
+    # strong を claude に置き換えた standard。codex を使えないときに、発行時の
+    # --runtime-assignment interim-claude で選ぶ
     interim-claude:
       defaults:
         profile: cloud-claude
@@ -84,7 +84,7 @@ provider:
           loop-judge:
             profile: cloud-claude
     # 強いモデルを Ollama Cloud（ollama-strong）にした interim-claude の対（2026-11-13 窓口決定）。
-    # Claude の週次制限中に、発行時の --runtime-assignment interim-ollama で選ぶ。既定は変えない
+    # 今の既定（defaults.assignment）である。Claude の週次制限中も判断級の作業を止めない
     interim-ollama:
       defaults:
         profile: ollama-strong
