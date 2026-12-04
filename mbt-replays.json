@@ -1,4 +1,26 @@
 {
+  "crates/fraktor-actor/specs/actor_system_close.qnt": {
+    "actor-system-close-drives": {
+      "source": "crates/fraktor-actor/tests/actor_system_close_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "actor_system_close_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/actor_system_close_traces.json",
+      "generator": "scripts/actor_system_close_traces.py",
+      "test": "actor_system_close_replay_drives_to_the_end"
+    },
+    "actor-system-close-times-out": {
+      "source": "crates/fraktor-actor/tests/actor_system_close_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "actor_system_close_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/actor_system_close_traces.json",
+      "generator": "scripts/actor_system_close_traces.py",
+      "test": "actor_system_close_replay_times_out"
+    }
+  },
   "crates/fraktor-actor/specs/system_termination.qnt": {
     "system-termination": {
       "source": "crates/fraktor-actor/tests/system_termination_mbt_test.rs",

@@ -16,6 +16,22 @@
       "module": "terminate_from_receive",
       "run": "terminateFromReceiveTest",
       "replay": "terminate-from-receive"
+    },
+    "bug-849-drive": {
+      "issue": 849,
+      "behavior": "close() は待つ間に系を駆動し、terminate() のあとに届いた終了フックの応答で系を終わらせる",
+      "spec": "crates/fraktor-actor/specs/actor_system_close.qnt",
+      "module": "actor_system_close",
+      "run": "closeDrivesToTheEndTest",
+      "replay": "actor-system-close-drives"
+    },
+    "bug-849-limit": {
+      "issue": 849,
+      "behavior": "close() は CoordinatedShutdownSettings の close_actor_system_timeout を上限に待ち、時間切れなら WaitTimedOut を返す",
+      "spec": "crates/fraktor-actor/specs/actor_system_close.qnt",
+      "module": "actor_system_close",
+      "run": "closeTimesOutTest",
+      "replay": "actor-system-close-times-out"
     }
   },
   "retired": {}
