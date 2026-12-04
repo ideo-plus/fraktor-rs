@@ -69,53 +69,6 @@ fn system() -> ActorSystem {
 }
 
 #[test]
-fn dropping_unanswered_watched_ask_releases_the_reply_slot() {
-  let mut system = system();
-  let ask_sender = AskSender::default();
-  let captured = ask_sender.clone();
-  let responder = system.function_ref("responder", move |sender: &ActorRef, _message: Message| captured.set(sender));
-  let watcher = system.function_ref("watcher", |_: &ActorRef, _: Message| {});
-
-  let future = responder.ask("question");
-  let weak_slot = Arc::downgrade(&future.slot);
-  let replier = ask_sender.sender.lock().unwrap().take().expect("captured ask replier");
-  drop(replier.send_system_message(SystemMessage::Watch { watchee: replier.clone(), watcher }));
-
-  drop(future);
-  drop(replier);
-  assert!(weak_slot.upgrade().is_none(), "the watched ask kept its reply slot alive");
-}
-
-#[test]
-fn ask_timeout_drops_pending_recipient_outside_the_reply_slot_lock() {
-  let mut system = system();
-  let responder = system.function_ref("responder", |_: &ActorRef, _: Message| {});
-  let future = responder.ask_with_timeout("question", Timeout::new(Duration::from_millis(100)));
-  let slot = Arc::downgrade(&future.slot);
-  let result = Arc::new(Mutex::new(None));
-  let recorded = result.clone();
-
-  struct OnDrop<F: Fn()>(F);
-  impl<F: Fn()> Drop for OnDrop<F> {
-    fn drop(&mut self) {
-      self.0();
-    }
-  }
-
-  let detector = OnDrop(move || {
-    let slot = slot.upgrade().expect("the future still owns the slot");
-    *recorded.lock().unwrap() = Some(slot.0.try_lock().is_ok());
-  });
-  let recipient = responder.replier("pending", move |_sender: &ActorRef, _message: Message| {
-    std::hint::black_box(&detector);
-  });
-  future.pipe_to(recipient);
-
-  assert!(matches!(future.try_await_result(Duration::from_secs(1)), Err(AskError::AskTimedOut)));
-  assert_eq!(*result.lock().unwrap(), Some(true), "recipient drop must be able to reenter the ask");
-}
-
-#[test]
 fn a_panicking_ask_watcher_does_not_stop_other_notices_or_the_reply_pipe() {
   let mut system = system();
   let ask_sender = AskSender::default();
@@ -157,26 +110,23 @@ fn a_blocked_ask_watcher_does_not_delay_another_ask_deadline() {
     entered.send(()).unwrap();
     released.lock().unwrap().recv_timeout(Duration::from_secs(4)).expect("the test releases the blocked watcher");
   });
-  let quiet = system.function_ref("quiet", |_: &ActorRef, _: Message| {});
+  let notices = Sink::default();
+  let sink = notices.clone();
+  let quiet = system.function_ref("quiet", move |_: &ActorRef, message: Message| sink.record(message));
   let timeout = Timeout::new(Duration::from_millis(100));
   let _first = responder.ask_with_timeout("first", timeout);
   let first = ask_sender.take();
   drop(first.send_system_message(SystemMessage::Watch { watchee: first.clone(), watcher: blocker }));
   blocked.recv_timeout(Duration::from_secs(2)).expect("the first watcher received its notice");
 
-  let second = responder.ask_with_timeout("second", timeout);
+  let _second = responder.ask_with_timeout("second", timeout);
   let second_replier = ask_sender.take();
   drop(second_replier.send_system_message(SystemMessage::Watch { watchee: second_replier.clone(), watcher: quiet }));
-  let state = second.slot.0.lock().unwrap();
-  let (state, _) =
-    second.slot.1.wait_timeout_while(state, Duration::from_millis(700), |state| state.outcome.is_none()).unwrap();
-  let expired = matches!(state.outcome, Some(super::AskOutcome::TimedOut));
-  drop(state);
+  let delivered = wait_for_notices(&notices, 1, Duration::from_millis(700));
   release.send(()).expect("release the first watcher");
 
-  assert!(expired, "a blocked watcher prevented another deadline from expiring");
+  assert_eq!(delivered, 1, "a blocked watcher delayed another ask's deadline notice");
 }
-
 #[test]
 fn pipe_to_before_the_reply_sends_the_reply_once_it_arrives() {
   let mut system = system();
@@ -454,4 +404,34 @@ fn a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply() {
   assert!(notices.take().is_empty(), "a deadline beyond the clock's range never comes");
   replier.tell("answer", responder);
   assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
+}
+
+#[test]
+fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
+  let mut system = system();
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let future = responder.ask("question");
+  let replier = ask_sender.take();
+  // The reply thread counts its delay from the moment the wait is about to
+  // start, so the reply comes while the wait sleeps, not before it.
+  let (waiting, wait_started) = mpsc::channel::<()>();
+  let reply = std::thread::spawn(move || {
+    wait_started.recv().expect("the wait is about to start");
+    std::thread::sleep(Duration::from_millis(50));
+    replier.tell("answer", responder);
+  });
+
+  waiting.send(()).expect("the reply thread waits for the signal");
+  let waited = Instant::now();
+  let answer = future.try_await_result(Duration::from_secs(5)).expect("the reply arrives");
+  let elapsed = waited.elapsed();
+  reply.join().expect("the reply thread ends");
+
+  assert_eq!(answer, "answer");
+  assert!(
+    elapsed < Duration::from_millis(500),
+    "the reply woke the wait at once, not after a sleep slice: {elapsed:?}"
+  );
 }

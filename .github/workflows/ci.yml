@@ -561,8 +561,8 @@ jobs:
           /usr/bin/time -p cargo mutants --in-place --caught --unviable --colors never \
             --timeout 75 --build-timeout 480 --cargo-arg=--locked --cargo-arg=--lib \
             -p fraktor-actor --test-package fraktor-actor --features std \
-            -f crates/fraktor-actor/src/kernel/util/frequency_sketch/counter_matrix.rs \
-            --output "$output" -- kernel::util::frequency_sketch:: \
+            -f crates/fraktor-actor/src/kernel/frequency_sketch/counter_matrix.rs \
+            --output "$output" -- kernel::frequency_sketch:: \
             2>&1 | tee "$output/console.txt" || status=$?
           echo "$status" > "$output/exit-code.txt"
           git diff --exit-code -- crates Cargo.lock

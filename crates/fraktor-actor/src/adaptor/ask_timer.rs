@@ -35,8 +35,6 @@ use core::time::Duration;
 use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
-use crate::kernel::scheduler::Cancellable;
-
 #[cfg(test)]
 #[path = "ask_timer_test.rs"]
 mod tests;
@@ -56,14 +54,22 @@ const RAN: u8 = 2;
 const DELIVERY_THREADS: usize = 2;
 
 /// Runs `job` once, `delay` from now in real time, on the timer's thread, and
-/// returns what stops it if it has not run. A delay too long for `Instant`
-/// never comes.
-pub(crate) fn schedule(delay: Duration, job: Job) -> Arc<dyn Cancellable> {
+/// returns what stops it if it has not run, in the shape of the ask
+/// protocol's `AskTimer`. A delay too long for `Instant` never comes.
+pub(crate) fn schedule(delay: Duration, job: Job) -> Job {
+  let handle = schedule_cancellable(delay, job);
+  Box::new(move || {
+    handle.cancel();
+  })
+}
+
+/// Runs `job` once, `delay` from now, and returns the handle that stops it.
+fn schedule_cancellable(delay: Duration, job: Job) -> TimerCancel {
   let state = Arc::new(AtomicU8::new(PENDING));
   if let Some(at) = Instant::now().checked_add(delay) {
     timer().push(at, Arc::clone(&state), job);
   }
-  Arc::new(TimerCancel { state })
+  TimerCancel { state }
 }
 
 /// Runs `job` soon on a delivery thread, where it may call user code.
@@ -193,12 +199,9 @@ struct TimerCancel {
   state: Arc<AtomicU8>,
 }
 
-impl Cancellable for TimerCancel {
+impl TimerCancel {
+  /// Stops the job if it has not run, and returns whether this call did.
   fn cancel(&self) -> bool {
     claim(&self.state, CANCELLED)
-  }
-
-  fn is_cancelled(&self) -> bool {
-    self.state.load(core::sync::atomic::Ordering::SeqCst) == CANCELLED
   }
 }

@@ -1,5 +1,17 @@
 # 移行注記
 
+## kernel::util を解き、10モジュールを kernel 直下へ戻す（#931 S9、オーナーの承認 e37933）
+
+項目919 で `fraktor_actor::kernel::util` の下へ移した次の10モジュールの定義を、`fraktor_actor::kernel` の直下へ戻しました。
+
+`byte_iterator`、`byte_string`、`double_linked_list`、`frequency_list`、`frequency_sketch`、`immutable_int_map`、`message_buffer`、`pretty_duration`、`recency_list`、`segmented_recency_list`
+
+- `fraktor_actor::kernel::<module>::...` のパスは、今までどおり使えます。型と trait の契約、`TypeId`、ダウンキャスト、`EventClass` の購読判定は変わりません。
+- `fraktor_actor::kernel::util::<module>::...` のパスは廃止しました。このパスで import している場合は、`fraktor_actor::kernel::<module>::...` に直してください。
+- 型の表示から `::util::` が消えます。`core::any::type_name()`、`Message::payload_type_name()`、dead letter の `Message [fraktor_actor::kernel::<module>::...] ...`、失敗時の `class {message_type}` 診断ログは、`fraktor_actor::kernel::<module>::...` の名前を返します（項目919 より前と同じ）。
+- 項目919 のときに、ログの型名を `fraktor_actor::kernel::util::<module>::...` へ更新した外部のフィルターやテストは、`fraktor_actor::kernel::<module>::...` へ戻してください。
+- rustdoc の `kernel/util/...` のページは無くなり、`kernel/<module>/...` のページだけになります。
+
 ## kernel の10モジュールを kernel::util へ移設（項目919）
 
 `fraktor_actor::kernel` 直下の次の10モジュールを `fraktor_actor::kernel::util` 配下へ移しました。
