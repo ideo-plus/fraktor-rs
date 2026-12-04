@@ -25,7 +25,12 @@
 //! from each worker, which permits name its thread as their holder
 //! (`holds_permit`).
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  format,
+  string::String,
+  vec::Vec,
+};
 use core::{
   cell::Cell,
   panic::AssertUnwindSafe,

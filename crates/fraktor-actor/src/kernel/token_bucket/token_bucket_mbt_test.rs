@@ -17,6 +17,7 @@
 //! Model-based tests that replay `specs/token_bucket.qnt` traces against
 //! [`TokenBucket`](super::super::TokenBucket) via `quint-connect`.
 
+use alloc::format;
 use core::{
   sync::atomic::{AtomicU64, Ordering},
   time::Duration,

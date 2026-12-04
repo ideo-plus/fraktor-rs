@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use alloc::string::String;
+use alloc::{format, string::String};
 
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;

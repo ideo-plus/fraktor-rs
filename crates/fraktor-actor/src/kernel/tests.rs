@@ -10,6 +10,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use alloc::boxed::Box;
 use std::{cell::Cell, rc::Rc};
 
 mod channel_boundary;

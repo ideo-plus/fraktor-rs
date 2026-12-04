@@ -26,6 +26,7 @@
 //! - `"random"`: draws a fresh random hex seed via `std::collections::hash_map::RandomState`;
 //! - any other value: passes that seed directly to `quint run`.
 
+use alloc::{format, string::String};
 use core::{
   hash::BuildHasher,
   sync::atomic::{AtomicUsize, Ordering},

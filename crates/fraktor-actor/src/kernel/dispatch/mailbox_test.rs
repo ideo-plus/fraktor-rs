@@ -19,6 +19,7 @@
 //! queued, or a dead letter. A queue shared by a team stays when one member
 //! closes.
 
+use alloc::{boxed::Box, format};
 use std::vec::Vec;
 
 use super::Mailbox;

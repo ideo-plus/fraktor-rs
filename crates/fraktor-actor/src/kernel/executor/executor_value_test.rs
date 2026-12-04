@@ -15,6 +15,7 @@
 // This file has been modified from the Apache Pekko original.
 
 use super::*;
+use alloc::{format, vec};
 
 use std::sync::Mutex;
 
@@ -1562,7 +1563,7 @@ mod uid_clash_restart {
 
   use std::sync::Mutex;
 
-  use alloc::sync::Arc;
+  use alloc::{sync::Arc, vec::Vec};
 
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
@@ -2969,6 +2970,7 @@ mod stage3 {
 // suspended.
 mod stage4a {
   use super::SYSTEM_SENDS;
+  use alloc::boxed::Box;
   use core::time::Duration;
   use std::string::String;
   use std::sync::atomic::AtomicUsize;
@@ -6399,6 +6401,7 @@ mod stage4a {
 }
 
 mod closed_mailbox_system_messages {
+  use alloc::boxed::Box;
   use core::time::Duration;
   use std::sync::atomic::{AtomicUsize, Ordering};
   use std::sync::Mutex;

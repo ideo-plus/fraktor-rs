@@ -1,6 +1,6 @@
 //! Unit tests for [`ByteString`](super::ByteString).
 
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
 use super::ByteString;
 use crate::kernel::sync::Arc;
