@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for s10_3_split_kernel.py."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import s10_3_split_kernel as split  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+
+# The tracked paths the script reads or writes, copied into a scratch repository.
+SCRATCH_PATHS = (
+    ".github/workflows/ci.yml",
+    "AGENTS.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/fraktor-actor",
+    "docs/design/issue-206-file-origin.tsv",
+    "scripts/aislop-accepted.json",
+    "scripts/check_crate_dependencies.py",
+    "scripts/check_crate_dependencies_test.py",
+    "scripts/check_kernel_source_tests_manifest.py",
+    "scripts/check_kernel_source_tests_manifest_test.py",
+    "scripts/condition_one_coverage.py",
+    "scripts/fsm_timer_scan_coverage.py",
+    "scripts/issue-263/irq-model/irq_model_test.rs",
+    "scripts/src-hygiene-allow-baseline.json",
+    "tools/embedded-link-check",
+    "tools/jdk-utf8-replacement/check_counts.py",
+    "tools/kernel-source-tests",
+    "tools/no-std-reentry-verify/Cargo.lock",
+    "tools/no-test-support-verify/Cargo.lock",
+    "tools/syn-check/src/rules/module_wiring/port_reexport.rs",
+)
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+class TextTransformsTest(unittest.TestCase):
+    def test_the_blocking_cfg_becomes_the_feature_only_inside_a_cfg(self) -> None:
+        text = (
+            "#[cfg(fraktor_blocking_api)]\n"
+            "  #[cfg(not(fraktor_blocking_api))]\n"
+            "#[cfg(all(test, fraktor_blocking_api))]\n"
+            "let fraktor_blocking_api_like = 1;\n"
+        )
+        self.assertEqual(
+            split.replace_blocking_cfg(text),
+            '#[cfg(feature = "blocking-api")]\n'
+            '  #[cfg(not(feature = "blocking-api"))]\n'
+            '#[cfg(all(test, feature = "blocking-api"))]\n'
+            "let fraktor_blocking_api_like = 1;\n",
+        )
+
+    def test_doc_examples_name_the_kernel_crate_and_code_is_left_alone(self) -> None:
+        text = (
+            "/// use fraktor_actor::kernel::byte_string::ByteString;\n"
+            "//! fraktor_actor::library_extension!(Id);\n"
+            "/// use fraktor_actor_port::Clock;\n"
+            "use fraktor_actor::kernel::x;\n"
+        )
+        self.assertEqual(
+            split.rewrite_doc_examples(text),
+            "/// use fraktor_actor_kernel::kernel::byte_string::ByteString;\n"
+            "//! fraktor_actor_kernel::library_extension!(Id);\n"
+            "/// use fraktor_actor_port::Clock;\n"
+            "use fraktor_actor::kernel::x;\n",
+        )
+
+    def test_runs_of_one_line_uses_sort_as_rustfmt_does(self) -> None:
+        text = (
+            "use core::time::Duration;\n"
+            "\n"
+            "use fraktor_actor_kernel::kernel::sync::Arc;\n"
+            "use fraktor_actor_adaptor_std::UnwindCatcher;\n"
+            "use fraktor_actor_port::WakeSignal;\n"
+            "use fraktor_actor_port::supervision::FailureCatcher;\n"
+            "use crate::x::Y;\n"
+            "\n"
+            "fn f() {}\n"
+        )
+        self.assertEqual(
+            split.sort_use_runs(text),
+            "use core::time::Duration;\n"
+            "\n"
+            "use crate::x::Y;\n"
+            "use fraktor_actor_adaptor_std::UnwindCatcher;\n"
+            "use fraktor_actor_kernel::kernel::sync::Arc;\n"
+            "use fraktor_actor_port::supervision::FailureCatcher;\n"
+            "use fraktor_actor_port::WakeSignal;\n"
+            "\n"
+            "fn f() {}\n",
+        )
+
+    def test_the_lock_gains_the_kernel_and_the_bundle_loses_what_moved(self) -> None:
+        lock = (
+            "version = 4\n\n"
+            '[[package]]\nname = "fraktor-actor"\nversion = "0.0.0"\ndependencies = [\n'
+            ' "critical-section",\n "fraktor-actor-adaptor-std",\n "fraktor-actor-port",\n "itf",\n'
+            ' "linkme",\n "portable-atomic",\n "portable-atomic-util",\n "spin",\n]\n\n'
+            '[[package]]\nname = "fraktor-actor-port"\nversion = "0.0.0"\n\n'
+            '[[package]]\nname = "zzz"\nversion = "1.0.0"\n'
+        )
+        once = split.edit_lock(lock, with_dev=True)
+        self.assertEqual(split.edit_lock(once, with_dev=True), once)
+        self.assertTrue(once.endswith('name = "zzz"\nversion = "1.0.0"\n'))
+        self.assertIn(
+            '[[package]]\nname = "fraktor-actor"\nversion = "0.0.0"\ndependencies = [\n'
+            ' "critical-section",\n "fraktor-actor-adaptor-std",\n "fraktor-actor-kernel",\n'
+            ' "fraktor-actor-port",\n "itf",\n "spin",\n]\n\n',
+            once,
+        )
+        self.assertIn(
+            '[[package]]\nname = "fraktor-actor-kernel"\nversion = "0.0.0"\ndependencies = [\n'
+            ' "critical-section",\n "fraktor-actor-port",\n "itf",\n "linkme",\n "portable-atomic",\n'
+            ' "portable-atomic-util",\n "spin",\n]\n\n[[package]]\nname = "fraktor-actor-port"',
+            once,
+        )
+        without_dev = split.edit_lock(lock, with_dev=False)
+        self.assertNotIn(' "itf",\n "linkme"', without_dev)
+
+    def test_the_kernel_manifest_has_the_dependencies_of_the_kernel_source_tests(self) -> None:
+        kernel = tomllib.loads(split.KERNEL_MANIFEST)
+        copy = tomllib.loads((REPO / "tools/kernel-source-tests/Cargo.toml").read_text(encoding="utf-8"))
+
+        def resolved(table: dict, base: Path) -> dict:
+            return {
+                name: {**spec, "path": str((base / spec["path"]).resolve())} if isinstance(spec, dict) and "path" in spec else spec
+                for name, spec in table.items()
+            }
+
+        kernel_dir, copy_dir = REPO / split.KERNEL, REPO / "tools/kernel-source-tests"
+        self.assertEqual(resolved(kernel["dependencies"], kernel_dir), resolved(copy["dependencies"], copy_dir))
+        self.assertEqual(kernel["target"], copy["target"])
+        self.assertEqual(sorted(kernel["features"]), ["blocking-api", "test-support"])
+        self.assertEqual(kernel["dependencies"]["linkme"], "=0.3.38")
+        self.assertEqual(
+            {name: spec for name, spec in copy["dev-dependencies"].items() if name != "kernel-test-host"},
+            kernel["dev-dependencies"],
+        )
+
+    def test_the_kernel_build_script_is_the_bundles_without_the_cfg(self) -> None:
+        base = "e9e15c8e8"
+        old = subprocess.run(
+            ["git", "-C", str(REPO), "show", f"{base}:crates/fraktor-actor/build.rs"], capture_output=True, text=True
+        )
+        if old.returncode != 0:
+            self.skipTest(f"{base} is not in this clone")
+        code = old.stdout[old.stdout.index("use std::env;") :]
+        for line in (
+            "\n/// The cfg the kernel builds its blocking waits under.\n",
+            'const BLOCKING_API_CFG: &str = "fraktor_blocking_api";\n\n',
+            '  println!("cargo::rustc-check-cfg=cfg({BLOCKING_API_CFG})");\n',
+            '  if env::var_os("CARGO_FEATURE_STD").is_some() {\n',
+            '    println!("cargo::rustc-cfg={BLOCKING_API_CFG}");\n  }\n',
+        ):
+            self.assertIn(line, code)
+            code = code.replace(line, "\n" if line.startswith("\n") else "", 1)
+        self.assertTrue(split.KERNEL_BUILD.endswith(code), "the kernel's build script differs from the bundle's code")
+
+    def test_the_type_prefixes_are_the_crate_names(self) -> None:
+        self.assertEqual(split.OLD_TYPE_PREFIX, "fraktor_actor::kernel::")
+        self.assertEqual(split.NEW_TYPE_PREFIX, "fraktor_actor_kernel::kernel::")
+        self.assertIn(f"[fraktor_actor_kernel]::kernel::*", split.TEST_MAP_TEXT)
+
+
+class EditTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / "f.txt").write_text("alpha beta\n", encoding="utf-8")
+        self.tree = split.Tree(self.root)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root)
+
+    def test_an_edit_applies_once_and_then_does_nothing(self) -> None:
+        split.replace_once(self.tree, "f.txt", "beta", "gamma")
+        split.replace_once(self.tree, "f.txt", "beta", "gamma")
+        self.assertEqual(self.tree.read("f.txt"), "alpha gamma\n")
+        self.assertEqual(self.tree.log, ["edit f.txt"])
+
+    def test_text_in_neither_state_is_drift(self) -> None:
+        with self.assertRaises(split.Drift):
+            split.replace_once(self.tree, "f.txt", "delta", "epsilon")
+
+    def test_a_created_file_with_other_content_is_drift(self) -> None:
+        with self.assertRaises(split.Drift):
+            split.write_new(self.tree, "f.txt", "other\n")
+
+    def test_a_half_moved_kernel_is_drift(self) -> None:
+        for path in (f"{split.BUNDLE}/src/kernel.rs", f"{split.KERNEL}/src/kernel.rs"):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text("", encoding="utf-8")
+        with self.assertRaises(split.Drift):
+            split.step_move_sources(self.tree)
+
+    def test_moved_files_are_listed_and_read_under_their_new_path(self) -> None:
+        (self.root / "a/src/kernel").mkdir(parents=True)
+        (self.root / "a/src/kernel/x.rs").write_text("x\n", encoding="utf-8")
+        self.tree.move("a/src/kernel", "b/src/kernel")
+        self.assertEqual(self.tree.files("b/src", ".rs"), ["b/src/kernel/x.rs"])
+        self.assertEqual(self.tree.read("b/src/kernel/x.rs"), "x\n")
+        self.assertFalse(self.tree.exists("a/src/kernel/x.rs"))
+        self.assertEqual(self.tree.files("a/src", ".rs"), [])
+
+
+class ApplyTest(unittest.TestCase):
+    """Applies the split to a copy of the tracked files of HEAD."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp())
+        archive = subprocess.run(
+            ["git", "-C", str(REPO), "archive", "HEAD", "--", *SCRATCH_PATHS], check=True, capture_output=True
+        ).stdout
+        subprocess.run(["tar", "-x", "-C", str(cls.root)], input=archive, check=True)
+        git(cls.root, "init", "-q")
+        git(cls.root, "add", "-A")
+        git(cls.root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base")
+        cls.dry = subprocess.run(
+            [sys.executable, str(REPO / "scripts/s10_3_split_kernel.py"), "--dry-run", "--repo", str(cls.root)],
+            capture_output=True,
+            text=True,
+        )
+        cls.apply = subprocess.run(
+            [sys.executable, str(REPO / "scripts/s10_3_split_kernel.py"), "--apply", "--repo", str(cls.root)],
+            capture_output=True,
+            text=True,
+        )
+        cls.again = subprocess.run(
+            [sys.executable, str(REPO / "scripts/s10_3_split_kernel.py"), "--apply", "--repo", str(cls.root)],
+            capture_output=True,
+            text=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.root)
+
+    def test_the_dry_run_plans_what_the_apply_does(self) -> None:
+        self.assertEqual(self.dry.returncode, 0, self.dry.stderr)
+        self.assertEqual(self.apply.returncode, 0, self.apply.stderr)
+        self.assertEqual(self.dry.stdout, self.apply.stdout)
+
+    def test_a_second_run_changes_nothing(self) -> None:
+        self.assertEqual(self.again.returncode, 0, self.again.stderr)
+        steps = [line for line in self.again.stdout.splitlines() if line.startswith("[step_")]
+        self.assertEqual(len(steps), len(split.STEPS))
+        self.assertTrue(all(line.endswith("(nothing to do)") for line in steps), steps)
+
+    def test_the_kernel_is_its_own_crate_and_the_bundle_reexports_it(self) -> None:
+        self.assertFalse((self.root / split.OLD_SOURCE).exists())
+        self.assertTrue((self.root / split.NEW_SOURCE / "extension/library_extension.rs").exists())
+        self.assertEqual((self.root / split.KERNEL / "src/lib.rs").read_text(encoding="utf-8"), split.KERNEL_LIB)
+        bundle_root = (self.root / split.BUNDLE / "src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn("pub use fraktor_actor_kernel::kernel;\n", bundle_root)
+        self.assertNotIn("pub mod kernel;", bundle_root)
+        status = git(self.root, "status", "--porcelain")
+        self.assertIn(f"R  {split.BUNDLE}/src/kernel.rs -> {split.KERNEL}/src/kernel.rs", status)
+
+    def test_no_cfg_of_the_blocking_api_is_left(self) -> None:
+        self.assertEqual(
+            subprocess.run(["git", "-C", str(self.root), "grep", "-l", split.BLOCKING_CFG], capture_output=True).stdout,
+            b"",
+        )
+
+    def test_the_bundle_adds_no_reexport_beyond_the_approved_one(self) -> None:
+        diff = git(self.root, "diff", "--cached", "--", f"{split.BUNDLE}/src")
+        added = [line for line in diff.splitlines() if line.startswith("+pub use") or line.startswith("+  pub use")]
+        self.assertEqual(
+            sorted(added),
+            [
+                "+pub use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;",
+                "+pub use fraktor_actor_kernel::kernel;",
+            ],
+        )
+
+    def test_only_the_listed_places_keep_the_old_source_path(self) -> None:
+        self.assertEqual(split.residual_paths(self.root), [])
+
+    def test_the_edited_checks_pass_their_own_tests_on_the_split_tree(self) -> None:
+        for script in ("scripts/check_crate_dependencies_test.py", "scripts/check_kernel_source_tests_manifest_test.py"):
+            run = subprocess.run([sys.executable, str(self.root / script)], capture_output=True, text=True, cwd=self.root / "scripts")
+            self.assertEqual(run.returncode, 0, f"{script}\n{run.stdout}\n{run.stderr}")
+
+    def test_the_type_name_expectations_take_the_new_prefix(self) -> None:
+        names = (self.root / split.BUNDLE / "tests/kernel_type_names.rs").read_text(encoding="utf-8")
+        self.assertIn(f'const KERNEL_PREFIX: &str = "{split.NEW_TYPE_PREFIX}";', names)
+        util = (self.root / split.BUNDLE / "tests/kernel_util_compatibility.rs").read_text(encoding="utf-8")
+        self.assertIn(f'format!("{split.NEW_TYPE_PREFIX}{{module}}::")', util)
+
+
+if __name__ == "__main__":
+    unittest.main()
