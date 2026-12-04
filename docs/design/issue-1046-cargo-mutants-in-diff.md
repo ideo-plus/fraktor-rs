@@ -1,38 +1,42 @@
 # #1046 変更行に限定した cargo-mutants の手動試行
 
-PR で cargo-mutants を自動起動するかを判断するため、変更行に重なる変異だけを検査する手動のブランチ CI を2ケースで流した。どちらのケースも1ジョブ4〜6分で終わり、選んだ変異はすべて検出した。打ち切りの訓練では、未完了の件数と成果物が残ることと、変異の残ったソースを片づけの段で戻せることを確かめた。 [#1046](https://github.com/ideo-plus/fraktor-rs/issues/1046) · [#1018 の実測](issue-1018-mailbox-status-cargo-mutants.md) · [#1007 の実測](issue-1007-cargo-mutants.md)
+PR で cargo-mutants を自動起動するかを判断するため、変更行に重なる変異だけを検査する手動のブランチ CI を2ケースで流した。4回の run で、どちらのケースも1ジョブ4〜7分で終わり、選んだ変異はすべて検出した。打ち切りの訓練では、未完了の件数と成果物が残ることと、変異の残ったソースを片づけの段で戻せることを確かめた。 [#1046](https://github.com/ideo-plus/fraktor-rs/issues/1046) · [#1018 の実測](issue-1018-mailbox-status-cargo-mutants.md) · [#1007 の実測](issue-1007-cargo-mutants.md)
 
 ## 推奨（元帥の裁定待ち）は「ラベルで起動する非必須ジョブを次に試す」
 
 この段は推奨で、元帥の裁定を待っている。全 PR での自動起動はまだ入れない。次の段として、ラベルを付けた PR だけで動く非必須のジョブを試すことを勧める。試行の範囲は [#1057](https://github.com/ideo-plus/fraktor-rs/issues/1057) に切り出した。
 
-- **時間は PR で回せる大きさだった。** 2回の run で、ジョブは3分50秒〜5分35秒だった。固定費は基準のビルドの約100秒で、変異1件あたりのビルドは9〜44秒だった。
+- **時間は PR で回せる大きさだった。** 4回の run で、ジョブは3分40秒〜6分50秒だった。固定費は基準のビルドの86〜124秒で、変異1件あたりのビルドは8〜44秒だった。
 - **入力は手で選んだ。** 対象ファイル、試験フィルタ、Quint 再生の有無は、ケースごとに人が決めた。PR の差分からこれらを導く方法は、まだ測っていない。フィルタなしでは、変異ごとに `fraktor-actor` の lib の試験約1010件が流れる。そのときの1件あたりの試験時間は測っていない。
-- **差分は小さかった。** 2ケースの差分は5行と11行だった。今回の時間からの推定では、1ジョブで検査できるのは `MailboxStatus` 型（1件約37秒）で約36件、`CounterMatrix` 型（1件平均約19秒）で約70件になる。cargo-mutants の持ち時間約1480秒から基準の約100〜115秒を引き、1件の時間で割った。どちらも推定で、これを超える PR では打ち切りが起きる。打ち切っても記録は残るが、未完了の変異は判定されない。
+- **差分は小さかった。** 2ケースの差分は5行と11行だった。今回の時間からの推定では、1ジョブで検査できるのは `MailboxStatus` 型（1件約37〜48秒）で約28〜36件、`CounterMatrix` 型（1件平均約17〜19秒）で約70件になる。cargo-mutants の持ち時間約1480秒から基準の約90〜145秒を引き、1件の時間で割った。どちらも推定で、これを超える PR では打ち切りが起きる。打ち切っても記録は残るが、未完了の変異は判定されない。
 
 #1057 の試行でも、実行の定義は検証のブランチだけに置き、main への接続と必須化は範囲の外とする（副元帥の判断）。使い捨ての作業ツリーかジョブで流し、後片付けが終わらなくても作業が残らないようにする。測るのは、差分から対象のファイル・試験・Quint の再生を選ぶ条件、実行の時間、未完了の識別。受け入れの条件は、打ち切りの後にソースが候補と一致すること。この PR は文書だけを足す。
 
 ## 2ケースの結果
 
-2回とも、選んだ変異はすべて `caught` だった。`missed`、`timeout`、`unviable` は0件、未完了も0件だった。
+4回とも、選んだ変異はすべて `caught` だった。4回目は #1053 のマージの後の main の上で測った。`missed`、`timeout`、`unviable` は0件、未完了も0件だった。
 
 | ケース | 試験 | run | 選択 | 判定 | 未完了 | 基準（ビルド＋試験） | 変異のビルド計 | 変異の試験計 | cargo-mutants 全体 | ジョブ |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | CounterMatrix | 通常 | [1回目](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/job/145090320067) | 7 | 7 | 0 | 102.88＋0.10 | 134.39 | 0.71 | 238.90 | 4分14秒 |
 | CounterMatrix | 通常 | [2回目](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/job/145097617719) | 7 | 7 | 0 | 92.03＋0.10 | 122.26 | 0.36 | 215.45 | 3分50秒 |
+| CounterMatrix | 通常 | [3回目](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/job/145104348640) | 7 | 7 | 0 | 92.43＋0.10 | 123.00 | 0.36 | 216.60 | 3分59秒 |
+| CounterMatrix | 通常 | [4回目（#1053 の後）](https://github.com/ideo-plus/fraktor-rs/actions/runs/47352650021/job/145108871354) | 7 | 7 | 0 | 85.96＋0.05 | 118.69 | 0.51 | 205.77 | 3分40秒 |
 | MailboxStatus | Quint 再生付き | [1回目](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/job/145090319598) | 5 | 5 | 0 | 99.21＋15.23 | 125.76 | 67.14 | 308.23 | 5分35秒 |
 | MailboxStatus | Quint 再生付き | [2回目](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/job/145097616778) | 5 | 5 | 0 | 97.57＋12.93 | 123.94 | 56.73 | 291.89 | 5分23秒 |
+| MailboxStatus | Quint 再生付き | [3回目](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/job/145104348104) | 5 | 5 | 0 | 97.97＋14.86 | 124.81 | 66.00 | 304.65 | 5分25秒 |
+| MailboxStatus | Quint 再生付き | [4回目（#1053 の後）](https://github.com/ideo-plus/fraktor-rs/actions/runs/47352650021/job/145108872159) | 5 | 5 | 0 | 123.81＋19.35 | 154.78 | 87.15 | 386.03 | 6分50秒 |
 
-時間の単位は、ジョブの列を除いて秒。ジョブは GitHub Actions の `started_at` から `completed_at` まで。run の作成から最後のジョブの終了までは、1回目が8分48秒、2回目が5分47秒だった。1回目はジョブの開始まで2分38秒と4分34秒待った。
+時間の単位は、ジョブの列を除いて秒。ジョブは GitHub Actions の `started_at` から `completed_at` まで。run の作成から最後のジョブの終了までは、1回目が8分48秒、2回目が5分47秒、3回目が5分35秒、4回目が14分19秒だった。4回目はジョブの開始まで7分25秒〜8分14秒待った。待ち時間はランナーの空きで大きく変わる。
 
 同じファイル全体を検査した過去の実測と比べると、選ぶ変異と時間は次のように減った。
 
 | ケース | ファイル全体 | 変更行だけ |
 |---|---|---|
-| CounterMatrix | 36件。1ジョブで cargo-mutants 754.84秒、ジョブ12分47秒（#1007） | 7件。215.45〜238.90秒、ジョブ3分50秒〜4分14秒 |
-| MailboxStatus（Quint 再生付き） | 77件。3シャードで cargo-mutants 計5314.98秒、ランナー時間89分49秒（#1018） | 5件。291.89〜308.23秒、ジョブ5分23秒〜5分35秒 |
+| CounterMatrix | 36件。1ジョブで cargo-mutants 754.84秒、ジョブ12分47秒（#1007） | 7件。205.77〜238.90秒、ジョブ3分40秒〜4分14秒 |
+| MailboxStatus（Quint 再生付き） | 77件。3シャードで cargo-mutants 計5314.98秒、ランナー時間89分49秒（#1018） | 5件。291.89〜386.03秒、ジョブ5分23秒〜6分50秒 |
 
-固定費は基準のビルドで、どのジョブでも92〜127秒かかった。変異のビルドは、`CounterMatrix` では1件目と3件目が約40秒、残りが約9秒だった。`MailboxStatus` では5件とも約25秒だった。
+固定費は基準のビルドで、打ち切りの訓練を含むどのジョブでも86〜132秒かかった。変異のビルドは、`CounterMatrix` では1件目と3件目が約40秒、残りが約9秒だった。`MailboxStatus` では5件とも約25〜31秒だった。4回目の `MailboxStatus` は、基準・変異とも他の回より2〜3割遅かった。同じ設定でもランナーによって時間が変わる。
 
 ## 選んだ変異は差分と過去の生成物で一致した
 
@@ -88,7 +92,7 @@ cargo-mutants は `--in-place` で作業ツリーのソースを書き換えて�
 
 ## 時間切れの7件と #1053
 
-#1018 で時間切れになった7件は、`mailbox_status.rs` の30・85・98行にある。今回の差分（61〜65行）には入らず、保留のまま。時間切れの間に実行中だった並行試験 `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、今回の `MailboxStatus` の全ジョブでも流れ、基準と各変異で時間内に終わった。#1053 は計測の時点で未マージで、2回とも #1053 を含まない main（`6c97aa518`）の上で測った。
+#1018 で時間切れになった7件は、`mailbox_status.rs` の30・85・98行にある。今回の差分（61〜65行）には入らず、保留のまま。時間切れの間に実行中だった並行試験 `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、今回の `MailboxStatus` の全ジョブでも流れ、基準と各変異で時間内に終わった。1〜3回目は #1053 を含まない main（`6c97aa518`）の上で測った。#1053 がマージされたので、probe に main（`d5488bdb8`）を取り込み、4回目を測った。結果は同じく全件 `caught` で、並行試験も時間内に終わった。対象の2ファイルの blob は変わっていない。
 
 ## 計測方法
 
@@ -114,6 +118,7 @@ cargo-mutants は `--in-place` で作業ツリーのソースを書き換えて�
 | [47347321602](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602) | `ce9c7081f` | 2ケース。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/artifacts/15848281875) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/artifacts/15850465075) |
 | [47349414060](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060) | `d2b556ad2` | 2ケースの再走と打ち切りの訓練。判定数を `outcomes` の件数で数えた。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15848337823) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15850467536) · [打ち切り](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15849317417) |
 | [47351356979](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979) | `49335d9d3` | 打ち切りの後の片づけの段を足して、3ケースを流し直した。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/artifacts/15850579557) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/artifacts/15849194350) · [打ち切り](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/artifacts/15850885516) |
+| [47352650021](https://github.com/ideo-plus/fraktor-rs/actions/runs/47352650021) | `5036428f2` | #1053 のマージの後の main を取り込み、3ケースを流し直した。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47352650021/artifacts/15850834320) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47352650021/artifacts/15851183950) · [打ち切り](https://github.com/ideo-plus/fraktor-rs/actions/runs/47352650021/artifacts/15851091557) |
 
 ジョブの定義は probe ブランチの `ci.yml` にだけ置いた。 [試行の workflow](https://github.com/ideo-plus/fraktor-rs/blob/49335d9d39cd7f77f676177a26588ce1cfb1ac38/.github/workflows/ci.yml#L520-L724)
 
