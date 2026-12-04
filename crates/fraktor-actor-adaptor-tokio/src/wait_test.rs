@@ -22,13 +22,18 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use super::block_until;
+use super::{block_until, deadline_after};
 
 #[test]
 fn a_ready_future_returns_its_output_at_once() {
   let deadline = Instant::now() + Duration::from_secs(5);
 
-  assert_eq!(block_until(async { 7 }, deadline), Some(7));
+  assert_eq!(block_until(async { 7 }, Some(deadline)), Some(7));
+}
+
+#[test]
+fn a_passed_deadline_returns_none_even_for_a_ready_future() {
+  assert_eq!(block_until(async { 7 }, Some(Instant::now())), None);
 }
 
 #[test]
@@ -36,7 +41,7 @@ fn a_future_that_never_completes_returns_none_at_the_deadline() {
   let notify = Notify::new();
   let started = Instant::now();
 
-  assert_eq!(block_until(notify.notified(), started + Duration::from_millis(20)), None);
+  assert_eq!(block_until(notify.notified(), Some(started + Duration::from_millis(20))), None);
   assert!(started.elapsed() >= Duration::from_millis(20));
 }
 
@@ -50,7 +55,26 @@ fn a_wake_from_another_thread_ends_the_block_before_the_deadline() {
     notifier.notify_one();
   });
 
-  assert_eq!(block_until(notify.notified(), started + Duration::from_secs(5)), Some(()));
+  assert_eq!(block_until(notify.notified(), Some(started + Duration::from_secs(5))), Some(()));
   assert!(started.elapsed() < Duration::from_secs(2), "the block slept past the wake");
   handle.join().expect("the notifying thread does not panic");
+}
+
+#[test]
+fn without_a_deadline_a_wake_from_another_thread_ends_the_block() {
+  let notify = Arc::new(Notify::new());
+  let notifier = Arc::clone(&notify);
+  let handle = thread::spawn(move || {
+    thread::sleep(Duration::from_millis(50));
+    notifier.notify_one();
+  });
+
+  assert_eq!(block_until(notify.notified(), None), Some(()));
+  handle.join().expect("the notifying thread does not panic");
+}
+
+#[test]
+fn a_max_beyond_an_instant_has_no_deadline() {
+  assert_eq!(deadline_after(Duration::MAX), None);
+  assert!(deadline_after(Duration::from_secs(1)).is_some());
 }

@@ -20,13 +20,12 @@
 use core::time::Duration;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
 
 use fraktor_actor_port::{Transport, WakeSignal};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Notify;
 
-use crate::wait::block_until;
+use crate::wait::{block_until, deadline_after};
 use crate::TokioSignal;
 
 #[cfg(test)]
@@ -115,7 +114,7 @@ impl<E: Send> Transport<E> for TokioChannel<E> {
 
   // A value that arrives as the wait times out is still taken.
   fn poll_within(&self, max: Duration) -> Option<E> {
-    let deadline = Instant::now() + max;
+    let deadline = deadline_after(max);
     loop {
       // Created before the queue is read, so a post between the read and the
       // block still completes it.

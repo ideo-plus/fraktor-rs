@@ -18,12 +18,15 @@
 
 use core::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use fraktor_actor_port::WakeSignal;
 use tokio::sync::Notify;
 
-use crate::wait::block_until;
+use crate::wait::{block_until, deadline_after};
+
+#[cfg(test)]
+#[path = "dispatch_test.rs"]
+mod tests;
 
 /// A [`WakeSignal`] whose waiter sleeps on a tokio [`Notify`].
 ///
@@ -53,7 +56,7 @@ impl WakeSignal for TokioSignal {
   }
 
   fn wait(&self, max: Duration) -> bool {
-    let deadline = Instant::now() + max;
+    let deadline = deadline_after(max);
     loop {
       // Created before the flag is read, so a notify between the read and
       // the block still completes it.

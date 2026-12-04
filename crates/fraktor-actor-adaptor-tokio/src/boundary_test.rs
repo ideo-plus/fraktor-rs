@@ -43,3 +43,11 @@ fn a_post_to_a_closed_channel_does_not_raise_the_wake_signal() {
   assert!(!signal.wait(Duration::from_millis(1)));
   assert!(!channel.has_pending());
 }
+
+#[test]
+fn a_poll_within_the_longest_max_takes_a_waiting_value_at_once() {
+  let channel = TokioChannel::<u32>::new();
+
+  channel.post(7);
+  assert_eq!(channel.poll_within(Duration::MAX), Some(7));
+}

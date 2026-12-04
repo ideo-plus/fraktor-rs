@@ -22,7 +22,7 @@ use core::task::{Context, Poll, Waker};
 use std::sync::Arc;
 use std::task::Wake;
 use std::thread::{self, Thread};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 #[path = "wait_test.rs"]
@@ -42,22 +42,35 @@ impl Wake for Unparker {
 }
 
 /// Polls `future` on the calling thread, parking it between polls, until the
-/// future completes or `deadline` passes. Returns `None` at the deadline.
+/// future completes or `deadline` passes. Without a deadline it waits until
+/// the future completes.
+///
+/// Returns `None` once the deadline has passed, even for a future that would
+/// complete: a caller that loops on it therefore stops at its deadline, and
+/// takes what it waited for itself.
 ///
 /// It needs no runtime: the future is woken by whoever completes it, and a
 /// spurious unpark only polls it once more.
-pub(crate) fn block_until<F: Future>(future: F, deadline: Instant) -> Option<F::Output> {
+pub(crate) fn block_until<F: Future>(future: F, deadline: Option<Instant>) -> Option<F::Output> {
   let mut future = pin!(future);
   let waker = Waker::from(Arc::new(Unparker(thread::current())));
   let mut context = Context::from_waker(&waker);
   loop {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+      return None;
+    }
     if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
       return Some(output);
     }
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-      return None;
+    match deadline {
+      | Some(deadline) => thread::park_timeout(deadline.saturating_duration_since(Instant::now())),
+      | None => thread::park(),
     }
-    thread::park_timeout(left);
   }
+}
+
+/// The deadline `max` from now, or `None` when it lies beyond what an
+/// [`Instant`] can hold.
+pub(crate) fn deadline_after(max: Duration) -> Option<Instant> {
+  Instant::now().checked_add(max)
 }
