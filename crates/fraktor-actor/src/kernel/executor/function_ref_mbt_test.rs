@@ -751,6 +751,14 @@ fn function_ref_stepped_stop_mbt() {
 
 type Mutant = TraceMutant<'static, FunctionRefState>;
 
+/// Whether the equality of the two states compared every field: while a
+/// stepped stop runs it compares only the stop's progress.
+fn settled(model: &FunctionRefState, rust: &FunctionRefState) -> bool {
+  (&model.pending, model.stopper, model.failed, model.escaped)
+    == (&rust.pending, rust.stopper, rust.failed, rust.escaped)
+    && model.stopper == -1
+}
+
 // Negative controls (#739): each mutant puts one of the defects the spec
 // names in place of the action it breaks, and the real function references
 // reject its traces. The defects of the stepped stop take `stoppingStep`;
@@ -769,14 +777,14 @@ fn function_ref_rejects_each_mutant() {
         name: "orphan-refs",
         from: "action stopActor(a: int): bool = all {",
         to: "action stopActor(a: int): bool = stopActorBugOrphan(a)\n  action stopActorFixed(a: int): bool = all {",
-        differs: |model, rust| model.registered != rust.registered,
+        differs: |model, rust| settled(model, rust) && model.registered != rust.registered,
       },
       // A message to an ended reference still runs its handler.
       Mutant {
         name: "runs-ended",
         from: "action sendTo(r: int): bool = all {",
         to: "action sendTo(r: int): bool = sendToBugRunsEnded(r)\n  action sendToFixed(r: int): bool = all {",
-        differs: |model, rust| model.forwarded != rust.forwarded,
+        differs: |model, rust| settled(model, rust) && model.forwarded != rust.forwarded,
       },
       // Removing a reference notifies its watchers twice.
       Mutant {
@@ -784,7 +792,7 @@ fn function_ref_rejects_each_mutant() {
         from: "action removeRef(r: int): bool = all {",
         to:
           "action removeRef(r: int): bool = removeRefBugDoubleNotify(r)\n  action removeRefFixed(r: int): bool = all {",
-        differs: |model, rust| model.terminated_list != rust.terminated_list,
+        differs: |model, rust| settled(model, rust) && model.terminated_list != rust.terminated_list,
       },
       // Removing a reference also drops the watches it holds.
       Mutant {
@@ -792,7 +800,7 @@ fn function_ref_rejects_each_mutant() {
         from: "action removeRef(r: int): bool = all {",
         to:
           "action removeRef(r: int): bool = removeRefBugAutoUnwatch(r)\n  action removeRefFixed(r: int): bool = all {",
-        differs: |model, rust| model.watching != rust.watching,
+        differs: |model, rust| settled(model, rust) && model.watching != rust.watching,
       },
     ],
     FunctionRefDriver::default,

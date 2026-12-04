@@ -118,12 +118,6 @@ module function_ref {
   pure def watchersOf(dw: Set[(int, int)], w: Set[(int, int)], r: int): Set[int] =
     dw.filter(p => p._2 == r).map(p => p._1).union(w.filter(p => p._2 == r).map(p => p._1))
 
-  // The deliveries one end of `r` makes, in a fixed order (watchers in
-  // increasing id order is not needed; a list built from the set is
-  // enough because the invariant only counts).
-  pure def noticesFor(dw: Set[(int, int)], w: Set[(int, int)], r: int): List[(int, int)] =
-    watchersOf(dw, w, r).fold([], (acc, watcher) => acc.append((watcher, r)))
-
   // The deliveries one end of `r` makes while `refs` end in
   // registration order: a watcher counts only if it has not ended
   // earlier in the same sequence (a smaller id in `refs`) and is not
