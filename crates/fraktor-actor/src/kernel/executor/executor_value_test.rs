@@ -148,25 +148,31 @@ pub(super) fn record_system_send(target: &ActorRef, message: &SystemMessage) {
 
 // #958 probe: what reached the system queues of the live mailboxes, read
 // from the test side, kept beside SYSTEM_SENDS to compare the two.
+/// When true, `take_observation` hands the tests the arrivals instead of
+/// the recorder's trace, so their own assertions judge the observer.
+const OBSERVER_IS_THE_SOURCE: bool = false;
+
 #[derive(Default)]
 struct Arrivals {
   queues: Vec<(ActorRef, Vec<String>)>,
   log: Vec<(ActorRef, String)>,
+  messages: Vec<(ActorRef, SystemMessage)>,
 }
 
 std::thread_local! {
   static ARRIVALS: core::cell::RefCell<Option<Arrivals>> = const { core::cell::RefCell::new(None) };
 }
 
-fn queued_system_messages(executor: &Executor) -> Vec<(ActorRef, Vec<String>)> {
+fn queued_system_messages(executor: &Executor) -> Vec<(ActorRef, Vec<String>, Vec<SystemMessage>)> {
   let mailboxes: Vec<(ActorRef, Arc<Mailbox<ActorCell>>)> = executor
     .inner
     .with(|s| s.actors.values().map(|entry| (entry.self_ref.clone(), Arc::clone(&entry.mailbox))).collect());
   mailboxes
     .into_iter()
     .map(|(target, mailbox)| {
-      let queue = mailbox.queued_system_messages().iter().map(|message| std::format!("{message:?}")).collect();
-      (target, queue)
+      let messages = mailbox.queued_system_messages();
+      let queue = messages.iter().map(|message| std::format!("{message:?}")).collect();
+      (target, queue, messages)
     })
     .collect()
 }
@@ -178,7 +184,7 @@ pub(super) fn observe_arrivals(executor: &Executor) {
   let now = queued_system_messages(executor);
   ARRIVALS.with_borrow_mut(|arrivals| {
     let Some(arrivals) = arrivals else { return };
-    for (target, queue) in &now {
+    for (target, queue, messages) in &now {
       let before: &[String] =
         arrivals.queues.iter().find(|(known, _)| known == target).map_or(&[], |(_, queue)| queue.as_slice());
       let kept =
@@ -186,14 +192,18 @@ pub(super) fn observe_arrivals(executor: &Executor) {
       for message in &queue[kept..] {
         arrivals.log.push((target.clone(), message.clone()));
       }
+      for message in &messages[kept..] {
+        arrivals.messages.push((target.clone(), message.clone()));
+      }
     }
-    arrivals.queues = now;
+    arrivals.queues = now.into_iter().map(|(target, queue, _)| (target, queue)).collect();
   });
 }
 
 pub(super) fn arm_observation(executor: &Executor) {
   SYSTEM_SENDS.set(Some(Vec::new()));
-  ARRIVALS.set(Some(Arrivals { queues: queued_system_messages(executor), log: Vec::new() }));
+  let queues = queued_system_messages(executor).into_iter().map(|(target, queue, _)| (target, queue)).collect();
+  ARRIVALS.set(Some(Arrivals { queues, log: Vec::new(), messages: Vec::new() }));
 }
 
 /// Runs the executor as `Executor::run_until_idle` does, reading the queues
@@ -248,7 +258,8 @@ fn kind_of(debug: &str) -> &str {
 pub(super) fn take_observation(executor: &Executor) -> Option<Vec<(ActorRef, SystemMessage)>> {
   observe_arrivals(executor);
   let trace = SYSTEM_SENDS.take();
-  let arrived = ARRIVALS.take().map(|arrivals| arrivals.log).unwrap_or_default();
+  let (arrived, arrived_messages) =
+    ARRIVALS.take().map(|arrivals| (arrivals.log, arrivals.messages)).unwrap_or_default();
   let recorded: Vec<(ActorRef, String)> = trace
     .as_ref()
     .map(|trace| trace.iter().map(|(target, message)| (target.clone(), std::format!("{message:?}"))).collect())
@@ -284,7 +295,11 @@ pub(super) fn take_observation(executor: &Executor) -> Option<Vec<(ActorRef, Sys
     arrived.len(),
     if same { "SAME" } else { "DIFF" }
   );
-  trace
+  if OBSERVER_IS_THE_SOURCE {
+    Some(arrived_messages)
+  } else {
+    trace
+  }
 }
 
 #[derive(Default)]
