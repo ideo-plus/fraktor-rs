@@ -101,9 +101,7 @@ struct MultiChildDefaultPreRestartParent {
 
 impl Actor for MultiChildDefaultPreRestartParent {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<TriggerRestart>().is_some() {
-      panic!("trigger default pre_restart");
-    }
+    assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated_log.lock().expect("terminated log is not poisoned").push(terminated.target().clone());
       return;
@@ -147,9 +145,7 @@ struct WatchWithDefaultPreRestartParent {
 
 impl Actor for WatchWithDefaultPreRestartParent {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<TriggerRestart>().is_some() {
-      panic!("trigger default pre_restart with watch_with");
-    }
+    assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart with watch_with");
     if message.downcast_ref::<CustomChildStopped>().is_some() {
       self.custom_terminated_count.fetch_add(1, Ordering::SeqCst);
       return;
@@ -185,9 +181,7 @@ struct SharedChildDefaultPreRestartParent {
 
 impl Actor for SharedChildDefaultPreRestartParent {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<TriggerRestart>().is_some() {
-      panic!("trigger default pre_restart with third-party watcher");
-    }
+    assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart with third-party watcher");
     if message.downcast_ref::<PingMyself>().is_some() {
       let self_ref = context.self_ref();
       context.tell(&self_ref, RestartedSafely);
@@ -220,9 +214,7 @@ struct NonChildWatchParent {
 
 impl Actor for NonChildWatchParent {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<TriggerRestart>().is_some() {
-      panic!("trigger default pre_restart while watching non-child");
-    }
+    assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger default pre_restart while watching non-child");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       if terminated.target() == &self.outsider {
         self.outsider_terminated_count.fetch_add(1, Ordering::SeqCst);
@@ -262,9 +254,7 @@ struct OverriddenPreRestartWithoutUnwatchParent {
 
 impl Actor for OverriddenPreRestartWithoutUnwatchParent {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<TriggerRestart>().is_some() {
-      panic!("trigger overridden pre_restart without unwatch");
-    }
+    assert!(message.downcast_ref::<TriggerRestart>().is_none(), "trigger overridden pre_restart without unwatch");
     if let Some(terminated) = message.downcast_ref::<Terminated>() {
       self.terminated_log.lock().expect("terminated log is not poisoned").push(terminated.target().clone());
       return;
