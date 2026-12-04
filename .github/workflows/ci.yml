@@ -331,7 +331,10 @@ jobs:
     # with room for a cold cache (#221).
     timeout-minutes: 5
     steps:
+      # The scenarios run build scripts; none of them needs the token.
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
