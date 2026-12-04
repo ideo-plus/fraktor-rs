@@ -4,3 +4,6 @@ use std::time::Duration;
 fn ticks() {
     let _ = Duration::from_millis(1);
 }
+
+mod timer_mbt_test;
+mod timer_support;
