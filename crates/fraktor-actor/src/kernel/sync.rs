@@ -34,8 +34,8 @@ pub(crate) mod counts;
 mod lock_cell;
 mod spin_lock_factory;
 
-pub use fraktor_actor_port::LockFactory;
-pub use fraktor_actor_port::RawLock;
+pub use fraktor_actor_port::sync::LockFactory;
+pub use fraktor_actor_port::sync::RawLock;
 
 pub(crate) use lock_cell::LockCell;
 pub use spin_lock_factory::SpinLockFactory;

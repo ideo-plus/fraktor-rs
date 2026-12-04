@@ -47,9 +47,9 @@ pub struct DnsSettings;
 impl DnsSettings {
   /// Parses a name server address of the form `host` or `host:port`.
   ///
-  /// See [`fraktor_actor_port::parse_nameserver_address`] for the accepted
+  /// See [`fraktor_actor_port::dns::parse_nameserver_address`] for the accepted
   /// address formats and parse errors.
   pub fn parse_nameserver_address(text: &str) -> Result<SocketAddr, NameserverAddressError> {
-    fraktor_actor_port::parse_nameserver_address(text)
+    fraktor_actor_port::dns::parse_nameserver_address(text)
   }
 }
