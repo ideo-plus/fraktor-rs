@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -346,13 +347,21 @@ class ApplyTest(unittest.TestCase):
 
     def test_kernel_source_tests_keeps_its_root_and_reaches_the_kernel_crate(self) -> None:
         root = (self.root / "tools/kernel-source-tests/src/lib.rs").read_text(encoding="utf-8")
-        self.assertIn(f'#[path = "../../../{split.KERNEL}/src"]\nmod kernel_crate {{\n  pub mod kernel;\n}}', root)
+        self.assertIn('#[path = "kernel_src"]\nmod kernel_crate {\n  pub mod kernel;\n}', root)
         self.assertIn("extern crate kernel_test_host as _;", root)
-        self.assertTrue((self.root / "tools/kernel-source-tests/src/../../../" / split.KERNEL / "src/kernel.rs").is_file())
         manifest = tomllib.loads((self.root / "tools/kernel-source-tests/Cargo.toml").read_text(encoding="utf-8"))
         self.assertEqual(manifest["lib"]["path"], "src/lib.rs")
         kernel = tomllib.loads((self.root / split.KERNEL / "Cargo.toml").read_text(encoding="utf-8"))
         self.assertEqual(kernel["lib"], {"test": False})
+
+    def test_the_kernel_source_link_is_a_relative_link_to_the_kernel_crates_source(self) -> None:
+        link = self.root / "tools/kernel-source-tests/src/kernel_src"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), "../../../crates/fraktor-actor-kernel/src")
+        self.assertEqual(link.resolve(), (self.root / split.KERNEL / "src").resolve())
+        self.assertTrue((link / "kernel.rs").is_file())
+        listed = git(self.root, "ls-files", "-s", "tools/kernel-source-tests/src/kernel_src")
+        self.assertTrue(listed.startswith("120000 "), listed)
 
     def test_ci_runs_no_kernel_test_through_the_bundle(self) -> None:
         ci = (self.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")

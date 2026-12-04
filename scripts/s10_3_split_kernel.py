@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import posixpath
 import re
 import subprocess
@@ -152,6 +153,7 @@ class Tree:
     moves: list[tuple[str, str]] = field(default_factory=list)
     writes: dict[str, str] = field(default_factory=dict)
     deletes: set[str] = field(default_factory=set)
+    links: dict[str, str] = field(default_factory=dict)
     log: list[str] = field(default_factory=list)
 
     def _on_disk(self, path: str) -> str:
@@ -192,6 +194,17 @@ class Tree:
         self.log.append(f"git rm {path}")
         self.deletes.add(path)
         self.writes.pop(path, None)
+
+    def link(self, path: str, target: str) -> None:
+        """A relative symbolic link at `path` to `target`; a different file there is drift."""
+        disk = self.root / path
+        if disk.is_symlink() and os.readlink(disk) == target:
+            return
+        if disk.exists() or disk.is_symlink() or path in self.writes:
+            raise Drift(f"{path} exists and is not the link to {target}")
+        if self.links.get(path) != target:
+            self.log.append(f"symlink {path} -> {target}")
+        self.links[path] = target
 
     def move(self, source: str, target: str) -> None:
         self.log.append(f"git mv {source} {target}")
@@ -238,8 +251,11 @@ class Tree:
             subprocess.run(
                 ["rustfmt", "--edition", "2021", *rust], cwd=self.root, check=True, stderr=subprocess.DEVNULL
             )
-        if self.writes:
-            subprocess.run([*git, "add", "--", *sorted(self.writes)], check=True)
+        for path, target in sorted(self.links.items()):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(target, self.root / path)
+        if self.writes or self.links:
+            subprocess.run([*git, "add", "--", *sorted(self.writes), *sorted(self.links)], check=True)
 
 
 def replace_once(tree: Tree, path: str, old: str, new: str) -> None:
@@ -519,6 +535,10 @@ def rewrite_includes(text: str, old_file: str, new_file: str) -> str:
 # The directory the kernel's tests run in: cargo starts a test in its package's
 # directory, and the kernel's tests run only through kernel-source-tests.
 KERNEL_TESTS_DIR = "tools/kernel-source-tests"
+# The link inside kernel-source-tests through which its root reaches the kernel
+# crate's source, relative so that it holds in every checkout.
+KERNEL_SOURCE_LINK = "kernel_src"
+KERNEL_SOURCE_LINK_TARGET = posixpath.relpath(f"{KERNEL}/src", f"{KERNEL_TESTS_DIR}/src")
 
 
 def step_relative_paths(tree: Tree) -> None:
@@ -781,7 +801,11 @@ def step_kernel_source_tests(tree: Tree) -> None:
         "/// there. A `#[path]` on the `kernel` module itself would look for the\n"
         "/// children beside `kernel.rs`. The kernel crate's own root names no test\n"
         "/// host, so this root stays (#950).\n"
-        f'#[path = "../../../{KERNEL}/src"]\n'
+        "///\n"
+        f"/// `{KERNEL_SOURCE_LINK}` is a symbolic link to that directory, inside this\n"
+        "/// package: cargo-mutants does not follow a `#[path]` out of the package's\n"
+        "/// directory (it found no mutant that way, run 47388126866).\n"
+        f'#[path = "{KERNEL_SOURCE_LINK}"]\n'
         f"mod {KERNEL_SOURCE_TESTS_MODULE} {{\n"
         "  pub mod kernel;\n"
         "}\n"
@@ -805,6 +829,7 @@ def step_kernel_source_tests(tree: Tree) -> None:
         "test-support = []\n",
     )
     tree.delete("tools/kernel-source-tests/build.rs")
+    tree.link(f"{KERNEL_TESTS_DIR}/src/{KERNEL_SOURCE_LINK}", KERNEL_SOURCE_LINK_TARGET)
 
 
 def step_kernel_source_tests_check(tree: Tree) -> None:
