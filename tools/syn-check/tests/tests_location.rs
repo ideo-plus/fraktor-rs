@@ -194,11 +194,15 @@ fn declarations_of_other_modules_are_cfg_test_items() {
 
 // crate の根の直下の `extern crate std;` は、試験のビルドでしか成り立たない cfg だけが付いていれば、no_std の
 // crate の試験をホストで組み立てる宣言として通る（6 行と 9 行）。std をつなぐだけで、製品の実行の経路を変えないため。
-// 根は Cargo.toml の `[lib]` と `[[bin]]` のパス（既定は `src/lib.rs` と `src/main.rs`）で決める。
+// 根は、Cargo が lib と bin のターゲットにするパスで決める（Cargo.toml の path と、自動検出）。
 // 次は違反: `not(test)` と `any(test, ..)`、別名（`as host`）、ほかの crate、cfg の後や前に別の属性
 // （doc コメントを含む）が付く形、`use` の項目、実行の処理を持つ `mod` と関数の中の同じ宣言、宣言そのものに
-// cfg が付いて関数やインラインのモジュールの中にある形、根でないファイル（`kernel.rs`、根と同じ名前の
-// `sub/lib.rs` と `sub/main.rs`）の同じ宣言。`[[bin]]` が根に指定した `tool.rs` の宣言は通る。
+// cfg が付いて関数やインラインのモジュールの中にある形。
+//
+// 対照の crate の根は、`cargo metadata --offline --no-deps` のターゲットの一覧で確かめた（2026-12-04）。
+// - crates/root（自動検出が有効）：lib `src/lib.rs`、bin `src/explicit.rs`（path で明示）、
+//   bin `src/bin/tool.rs`、bin `src/bin/other/main.rs`
+// - crates/noauto（`autolib = false`、`autobins = false`）：bin `src/entry.rs` だけ
 #[test]
 fn extern_crate_std_for_tests_is_allowed_only_directly_in_a_crate_root() {
   assert_eq!(
@@ -220,6 +224,7 @@ fn extern_crate_std_for_tests_is_allowed_only_directly_in_a_crate_root() {
   );
 }
 
+// 根でないファイル: 根でないモジュール、根と同じ名前のサブディレクトリの `lib.rs` と `main.rs`。
 #[test]
 fn extern_crate_std_for_tests_outside_a_crate_root_is_a_cfg_test_item() {
   for fixture in ["crates/root/src/kernel.rs", "crates/root/src/sub/lib.rs", "crates/root/src/sub/main.rs"] {
@@ -227,9 +232,32 @@ fn extern_crate_std_for_tests_outside_a_crate_root_is_a_cfg_test_item() {
   }
 }
 
+// `[[bin]]` の path で明示した根。
 #[test]
 fn extern_crate_std_for_tests_in_a_bin_root_named_by_the_manifest_is_allowed() {
-  assert_eq!(findings("crates/root/src/tool.rs"), Vec::<Finding>::new());
+  assert_eq!(findings("crates/root/src/explicit.rs"), Vec::<Finding>::new());
+}
+
+// Cargo が自動検出する bin の根（`src/bin/<名前>.rs` と `src/bin/<名前>/main.rs`）。
+#[test]
+fn extern_crate_std_for_tests_in_an_auto_discovered_bin_root_is_allowed() {
+  for fixture in ["crates/root/src/bin/tool.rs", "crates/root/src/bin/other/main.rs"] {
+    assert_eq!(findings(fixture), Vec::<Finding>::new(), "{fixture}");
+  }
+}
+
+// 自動検出を無効にした crate では、`src/lib.rs`、`src/main.rs`、`src/bin/` の下は普通のモジュールで、
+// 同じ宣言は違反になる。根は `[[bin]]` が指す `src/entry.rs` だけ。
+#[test]
+fn without_auto_discovery_lib_and_main_are_ordinary_modules() {
+  for fixture in ["crates/noauto/src/lib.rs", "crates/noauto/src/main.rs", "crates/noauto/src/bin/tool.rs"] {
+    assert_eq!(findings(fixture), vec![(2, 1, CFG_TEST_ITEM)], "{fixture}");
+  }
+}
+
+#[test]
+fn without_auto_discovery_the_explicit_bin_is_the_root() {
+  assert_eq!(findings("crates/noauto/src/entry.rs"), Vec::<Finding>::new());
 }
 
 // 本番ファイルの内部属性 `#![cfg(..)]` も、test で有無が変わるなら違反。ファイルごと試験専用になるので、
