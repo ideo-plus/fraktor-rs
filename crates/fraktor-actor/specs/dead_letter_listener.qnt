@@ -2,7 +2,7 @@ module listener_lifecycle {
   type Lifecycle = {
     unlimited: bool,
     starts: int,
-    currentRunning: bool,
+    replacementRunning: bool,
     pendingStop: int,
     limitLogs: int,
     subscriberStopped: bool,
@@ -10,7 +10,7 @@ module listener_lifecycle {
     sawInfo: bool,
     cycleDetected: bool,
   }
-  type LifecycleAction = StartUnlimited | StartCounted | StopSubscriber | SubscribeInfo
+  type LifecycleAction = Dormant | StartUnlimited | StartCounted | StopSubscriber | SubscribeInfo
     | SendToStoppedSubscriber | ReachLimit | ReplaceListener | DrainStop
 
   var lifecycle: Lifecycle
@@ -21,11 +21,16 @@ module listener_lifecycle {
     lifecycleAction' = label,
   }
 
+  pure val dormant = {
+    unlimited: false, starts: 0, replacementRunning: false, pendingStop: 0, limitLogs: 0,
+    subscriberStopped: false, infoSubscribed: false, sawInfo: false, cycleDetected: false,
+  }
+
+  action initDormant = updateLifecycle(dormant, Dormant)
+  action keepLifecycle = updateLifecycle(lifecycle, lifecycleAction)
+
   action startLifecycle(unlimited: bool, label: LifecycleAction): bool =
-    updateLifecycle({
-      unlimited: unlimited, starts: 1, currentRunning: true, pendingStop: 0, limitLogs: 0,
-      subscriberStopped: false, infoSubscribed: false, sawInfo: false, cycleDetected: false,
-    }, label)
+    updateLifecycle({ ...dormant, unlimited: unlimited, starts: 1 }, label)
 
   action startUnlimited = startLifecycle(true, StartUnlimited)
   action startCounted = startLifecycle(false, StartCounted)
@@ -52,23 +57,23 @@ module listener_lifecycle {
   }
 
   action reachLimit = all {
-    not(lifecycle.unlimited) and lifecycle.starts == 1 and lifecycle.currentRunning and lifecycle.pendingStop == 0,
+    not(lifecycle.unlimited) and lifecycle.starts == 1 and lifecycle.pendingStop == 0,
     updateLifecycle({ ...lifecycle, pendingStop: 1, limitLogs: 1, sawInfo: true }, ReachLimit),
   }
 
   action replaceListener = all {
     lifecycle.starts == 1 and lifecycle.pendingStop == 1,
-    updateLifecycle({ ...lifecycle, starts: 2, currentRunning: true }, ReplaceListener),
+    updateLifecycle({ ...lifecycle, starts: 2, replacementRunning: true }, ReplaceListener),
   }
 
   action drainStop = all {
     lifecycle.pendingStop > 0,
     val stopsCurrent = lifecycle.pendingStop == lifecycle.starts
-    updateLifecycle({ ...lifecycle, currentRunning: lifecycle.currentRunning and not(stopsCurrent), pendingStop: 0 }, DrainStop),
+    updateLifecycle({ ...lifecycle, replacementRunning: lifecycle.replacementRunning and not(stopsCurrent), pendingStop: 0 }, DrainStop),
   }
 
   val unlimitedConverges = lifecycle.sawInfo and not(lifecycle.infoSubscribed) and not(lifecycle.cycleDetected)
-  val replacementSurvives = lifecycle.starts == 2 and lifecycle.currentRunning and lifecycle.limitLogs == 1
+  val replacementSurvives = lifecycle.starts == 2 and lifecycle.replacementRunning and lifecycle.limitLogs == 1
 }
 
 // DeadLetterListener (crates/fraktor-actor/src/kernel/event/dead_letter_listener.rs).
@@ -109,6 +114,7 @@ module dead_letter_listener {
   var justResumed: bool
 
   action initWith(l: int, d: int): bool = all {
+    initDormant,
     limit' = l,
     duration' = d,
     mode' = Logging,
@@ -137,6 +143,7 @@ module dead_letter_listener {
   // counted kinds share the counting, so one action serves them; the kind
   // is kept only as a ghost.
   action receiveCounted(kind: Kind): bool = all {
+    keepLifecycle,
     lastKind' = kind,
     limit' = limit,
     duration' = duration,
@@ -202,6 +209,7 @@ module dead_letter_listener {
 
   // A suppressed event arrives: it is neither counted nor logged.
   action receiveSuppressed = all {
+    keepLifecycle,
     lastKind' = SuppressedKind,
     mode' = mode, count' = count, now' = now, deadline' = deadline,
     limit' = limit, duration' = duration,
@@ -214,6 +222,7 @@ module dead_letter_listener {
   }
 
   action tick = all {
+    keepLifecycle,
     now < 12,
     now' = now + 1,
     mode' = mode, count' = count, deadline' = deadline,

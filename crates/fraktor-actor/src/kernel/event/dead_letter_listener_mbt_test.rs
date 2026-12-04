@@ -303,7 +303,7 @@ fn reports_exact_not_logged_count_on_resume() {
 #[serde(rename_all = "camelCase")]
 struct ListenerLifecycleState {
   starts: usize,
-  current_running: bool,
+  replacement_running: bool,
   limit_logs: usize,
   subscriber_stopped: bool,
   info_subscribed: bool,
@@ -366,7 +366,8 @@ impl ListenerLifecycle {
   fn reach_limit(&mut self) {
     let before = self.info.limit_logs.load(Ordering::Relaxed);
     self.system.dead_letters().tell("reach limit", self.subscriber.clone());
-    // Mailbox delivery logs in one step. A synchronous listener already logged on tell.
+    // The mailbox listener logs in its turn. The synchronous listener logs on
+    // tell and queues its stop envelope on the boundary.
     if self.info.limit_logs.load(Ordering::Relaxed) == before {
       self.system.run_one();
     }
@@ -438,7 +439,7 @@ impl State<ListenerLifecycleDriver> for ListenerLifecycleState {
     let logs = lifecycle.info.logs.load(Ordering::Relaxed);
     Ok(Self {
       starts: lifecycle.starts,
-      current_running: !system.is_actor_terminated(&lifecycle.listener),
+      replacement_running: lifecycle.starts == 2 && !system.is_actor_terminated(&lifecycle.listener),
       limit_logs: lifecycle.info.limit_logs.load(Ordering::Relaxed),
       subscriber_stopped: system.is_actor_terminated(&lifecycle.subscriber),
       info_subscribed: bus.has_subscriptions(&lifecycle.subscriber),
@@ -501,7 +502,7 @@ fn listener_lifecycle_rejects_each_mutant() {
         to: "val stopsCurrent = true",
         run: STALE_LISTENER_STOP,
         at: "DrainStop",
-        differs: |model, rust| !model.current_running && rust.current_running,
+        differs: |model, rust| !model.replacement_running && rust.replacement_running,
       },
     ],
     ListenerLifecycleDriver::default,
