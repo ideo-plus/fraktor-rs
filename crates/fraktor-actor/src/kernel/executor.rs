@@ -22,7 +22,7 @@ pub(crate) use arrival_notice::ArrivalNotice;
 pub(crate) use boundary_gate::BoundaryGate;
 pub(crate) use executor_id::ExecutorId;
 pub(crate) use executor_value::{
-  ActorKey, Executor, FsmClockSource, FsmTimerRequest, PendingUnsubscriberDebug, SharedTables, ACTOR_LOG_CLASS,
+  Executor, FsmClockSource, FsmTimerRequest, PendingUnsubscriberDebug, SharedTables, ACTOR_LOG_CLASS,
 };
 pub(crate) use failed_message::FailedMessage;
 pub(crate) use function_boundary::FunctionBoundary;
