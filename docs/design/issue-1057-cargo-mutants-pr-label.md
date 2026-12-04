@@ -1,12 +1,16 @@
 # PR のラベルで起動する cargo-mutants の試行
 
-ラベルを付けた PR で変更行の変異を検査するため、実際の PR 3本を使って、差分から試験範囲を選ぶ条件と所要時間を調べた。通常の単体試験に加え、Quint の固定トレース再生と Quint CLI を使う再生も実行した。打ち切りの対照を除く4ジョブで、選択した29件のうち14件を検出した。75秒で打ち切った対照では、未完了7件の名前と残った変異を保存し、試験した PR の head にソースを戻せた。 [#1057](https://github.com/ideo-plus/fraktor-rs/issues/1057) · [前回の試行 #1054](https://github.com/ideo-plus/fraktor-rs/pull/1054)
+ラベルを付けた PR で変更行の変異を検査するため、実際の PR 3本を使って、差分から試験範囲を選ぶ条件と所要時間を調べた。通常の単体試験に加え、Quint の固定トレース再生と Quint CLI を使う再生も実行した。 [#1057](https://github.com/ideo-plus/fraktor-rs/issues/1057) · [前回の試行 #1054](https://github.com/ideo-plus/fraktor-rs/pull/1054)
 
-## 推奨はブランチでの手動試行の継続（元帥の裁定待ち）
+## 裁定は試行報告の採用
 
-今回の条件で main に接続する判断は見送る。ラベルの有無による分岐と後片づけは確認できた。#959 では `fraktor-actor` の単体試験1,052件を実行して3件を見逃した。PR で変更した `fraktor-testkit` の試験も、`fraktor-actor` に変異を入れた状態で実行する余地がある。実際の PR へのラベル操作と、ラベルを付けたまま head を更新する経路も、採用前に確かめる。
+元帥の裁定で、#1057 はこの報告書だけを取り込む。ラベルで起動するジョブの main への接続は見送る。
 
-採用する場合は、ラベル付きの PR に限る非必須のワークフローとして接続する。今の `Main PR CI` は再利用する `ci.yml` 全体の結果を `Fraktor CI Gate` の判定に使う。変異の見逃しや打ち切りをジョブの失敗として残せるよう、必須チェックと独立して起動する形がよい。 [Fraktor CI Gate の定義](https://github.com/ideo-plus/fraktor-rs/blob/3025e50273b58bf555dcb79ffcbf3f3412372770/.github/workflows/main-pr-ci.yml#L19-L42) · [GitHub Actions の pull_request イベント](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
+- 通常の4ジョブで変異29件を選び、14件を検出した。4件を見逃し、11件はビルドできなかった。ビルドできなかった11件のうち9件は #1051 で選んだ変異だった。 [計測結果](https://github.com/ideo-plus/fraktor-rs/actions/runs/47376340054)
+- ラベルなしで変異検査をスキップすることは手動起動の入力で確認した。実際の PR へのラベル追加と、ラベルを付けた PR の head を更新したときの起動は未検証である。
+- 75秒の対照では、未完了7件の名前と残った差分を先に保存した。復元後に、対象2ファイルの blob が検査時の PR head と一致することをログで確認した。 [打ち切りの結果](https://github.com/ideo-plus/fraktor-rs/actions/runs/47377567445)
+
+接続を再検討する場合は、試験の選び方を見直す。たとえば #959 では、`fraktor-actor` に変異を入れた状態で、PR が変えた `fraktor-testkit` の試験を実行する余地がある。ジョブを追加する場合は必須チェックから独立させる。現在の `Main PR CI` は、呼び出した `ci.yml` 全体の結果を `Fraktor CI Gate` の判定に使う。 [Fraktor CI Gate の定義](https://github.com/ideo-plus/fraktor-rs/blob/3025e50273b58bf555dcb79ffcbf3f3412372770/.github/workflows/main-pr-ci.yml#L19-L42)
 
 ## 選択した変異と試験の結果
 
