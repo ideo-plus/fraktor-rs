@@ -42,10 +42,10 @@ const DROPPED_ACTOR_BUS: &str = "droppedActorBusTest";
 const FORWARDER_RELEASES_STREAM: &str = "forwarderReleasesStreamTest";
 
 struct ActorBusFixture {
-  bus:          Option<ActorEventBus<()>>,
-  _system:      ActorSystem,
-  classifier:   ActorRef,
-  subscriber:   ActorRef,
+  bus: Option<ActorEventBus<()>>,
+  _system: ActorSystem,
+  classifier: ActorRef,
+  subscriber: ActorRef,
   registration: Weak<spin::Mutex<SharedSubscriptions>>,
 }
 
@@ -78,11 +78,11 @@ struct StreamFixture {
 }
 
 struct World {
-  actor:             ActorBusFixture,
-  stream:            Option<StreamFixture>,
+  actor: ActorBusFixture,
+  stream: Option<StreamFixture>,
   stream_subscriber: Weak<mpsc::Sender<()>>,
-  debug_events:      mpsc::Receiver<()>,
-  debug_deliveries:  usize,
+  debug_events: mpsc::Receiver<()>,
+  debug_deliveries: usize,
 }
 
 impl World {
@@ -133,8 +133,8 @@ impl World {
 #[serde(rename_all = "camelCase")]
 struct Observation {
   actor_registration_alive: bool,
-  stream_subscriber_alive:  bool,
-  debug_deliveries:         usize,
+  stream_subscriber_alive: bool,
+  debug_deliveries: usize,
 }
 
 #[derive(Default)]
@@ -161,21 +161,21 @@ impl State<CleanupDriver> for Observation {
     let world = driver.0.as_ref().expect("the trace initializes the world");
     Ok(Self {
       actor_registration_alive: world.actor.registration_alive(),
-      stream_subscriber_alive:  world.stream_subscriber.upgrade().is_some(),
-      debug_deliveries:         world.debug_deliveries,
+      stream_subscriber_alive: world.stream_subscriber.upgrade().is_some(),
+      debug_deliveries: world.debug_deliveries,
     })
   }
 }
 
 fn replay(test: &str) {
   let config = Config {
-    test_name:  test.to_string(),
+    test_name: test.to_string(),
     gen_config: TestConfig {
-      spec:        SPEC.to_string(),
-      main:        None,
-      test:        test.to_string(),
+      spec: SPEC.to_string(),
+      main: None,
+      test: test.to_string(),
       max_samples: Some(1),
-      seed:        SEED.to_string(),
+      seed: SEED.to_string(),
     },
   };
   run_test(CleanupDriver::default(), config).unwrap();
@@ -207,11 +207,11 @@ fn event_bus_cleanup_rejects_each_mutant() {
     SEED,
     &[
       RunMutant {
-        name:    "dropped-bus-keeps-registration",
-        from:    "owned: false, registered: false",
-        to:      "owned: false, registered: actorBus.registered",
-        run:     DROPPED_ACTOR_BUS,
-        at:      "DropActorBus",
+        name: "dropped-bus-keeps-registration",
+        from: "owned: false, registered: false",
+        to: "owned: false, registered: actorBus.registered",
+        run: DROPPED_ACTOR_BUS,
+        at: "DropActorBus",
         differs: |model: &Observation, rust| {
           model.actor_registration_alive
             && !rust.actor_registration_alive
@@ -220,11 +220,11 @@ fn event_bus_cleanup_rejects_each_mutant() {
         },
       },
       RunMutant {
-        name:    "forwarder-owns-stream-table",
-        from:    "pure val forwarderStrongRefs = 0",
-        to:      "pure val forwarderStrongRefs = 1",
-        run:     FORWARDER_RELEASES_STREAM,
-        at:      "DropStreamSystem",
+        name: "forwarder-owns-stream-table",
+        from: "pure val forwarderStrongRefs = 0",
+        to: "pure val forwarderStrongRefs = 1",
+        run: FORWARDER_RELEASES_STREAM,
+        at: "DropStreamSystem",
         differs: |model: &Observation, rust| {
           model.stream_subscriber_alive
             && !rust.stream_subscriber_alive
