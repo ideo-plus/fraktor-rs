@@ -175,3 +175,13 @@ S12 と S11 の後半で、バンドルに `fraktor_actor::tokio::…` を足す
 - 外の利用者が旧いパスを使っているか。リポジトリからは見えない。
 - kernel の callback が step の中で inline に走る経路の細部（`light_array_revolver_scheduler.rs:463` 以降を読んでいない。#1069 の本文による）。
 - S12 の spawn の口の形。設計が無い。
+
+## 5. 中将の答え（msg_427ff804b1a3、2026-12-05）
+
+| # | 点 | 決まったこと |
+|:--|:--|:--|
+| 1 | step の走る場所 | 設計を読むだけで決めない。S12 で `spawn_blocking` と専用の runtime の2案を同じ入力で試作して測り、結果で決める。測るのは、tick ごとの費用、close までの時間、runtime の worker を塞がないこと。worker のままの案は、同期の step が worker を塞ぐので外す |
+| 2 | close の引き渡し | 推奨どおり。adaptor-tokio に await できる終了の口を足し、終了の順序はバンドルの `spawn_system` が持つ。port は動かさない |
+| 3 | `fraktor_actor::tokio::…` | S12 では出さない。オーナーの決まりで、再公開は利用者向けの機能で優先度が低く、後でオーナーが決める。S8〜S12 では新しい利用者向けの再公開を足さない。バンドルが別の型を定義する案も、型の同一性が変わるので採らない。利用者は `fraktor_actor_adaptor_tokio` を直に使う |
+| 4 | #1045 | S12 で消すのは、S10-3 で消える KERNEL の1件と、PORT の `fraktor-actor` の許可の消し忘れの確認だけ。PORT 17、ADAPTOR_STD 10、KERNEL_CRATE 11 は、旧い公開パスを保つ承認に基づくので残す。構造の案は材料として残し、crate の別名は採らない |
+
