@@ -1,5 +1,7 @@
 // Pekko v2.0.0: ActorCell.systemInvoke puts the stash back in front of the
-// rest when the cell walks down its state (ActorCell.scala:548). Once the
+// rest when the cell walks down its state (ActorCell.scala:548), which a
+// Resume does only when it takes the suspend count to zero
+// (Mailbox.resume, calculateState). Once the
 // cell has terminated, every message still to be replayed goes to
 // deadLetters (ActorCell.scala:506-513, 550), with deadLetters as both
 // sender and recipient. DeadLetterActorRef publishes a Terminate, a
@@ -10,18 +12,17 @@
 // Terminate and DeathWatchNotification are never stashed
 // (SystemMessage.scala:215-284), so no send reaches a replay that terminates
 // with a tail; `setAside` fills the stash by hand, as the kernel's test does.
-// One actor without children, suspended once, with up to three messages set
-// aside. Each action is observed once the executor is idle.
+// One actor without children, suspended up to twice from outside, with up to
+// three messages set aside. Each action is observed once the executor is idle.
 module system_replay_tail {
   type Mode = Normal | DropTail
   type Kind = Terminate | Resume | Suspend
-  type Phase = Running | Suspended | Terminated
   // Every letter of the tail has deadLetters as its sender and recipient.
   type Letter = { kind: Kind, suppressed: bool, viaDeadLetters: bool }
   type Observation = { letters: List[Letter], terminated: bool }
   type State = {
     mode: Mode,
-    phase: Phase,
+    suspends: int,
     stash: List[Kind],
     tail: List[Kind],
     observed: Observation,
@@ -29,9 +30,10 @@ module system_replay_tail {
   var s: State
 
   pure val MaxSetAside = 3
+  pure val MaxSuspends = 2
 
   action initWith(mode: Mode): bool = s' = {
-    mode: mode, phase: Running, stash: List(), tail: List(),
+    mode: mode, suspends: 0, stash: List(), tail: List(),
     observed: { letters: List(), terminated: false },
   }
 
@@ -39,12 +41,12 @@ module system_replay_tail {
   action initDropTail = initWith(DropTail)
 
   action suspend = all {
-    s.phase == Running,
-    s' = { ...s, phase: Suspended },
+    not(s.observed.terminated), s.suspends < MaxSuspends,
+    s' = { ...s, suspends: s.suspends + 1 },
   }
 
   action setAside(kind: Kind): bool = all {
-    s.phase == Suspended, s.stash.length() < MaxSetAside,
+    not(s.observed.terminated), s.suspends > 0, s.stash.length() < MaxSetAside,
     s' = { ...s, stash: s.stash.append(kind) },
   }
 
@@ -57,24 +59,32 @@ module system_replay_tail {
   }
 
   pure def terminate(st: State): State =
-    { ...st, phase: Terminated, stash: List(), observed: { ...st.observed, terminated: true } }
+    { ...st, stash: List(), observed: { ...st.observed, terminated: true } }
 
   pure def invoke(st: State, kind: Kind): State =
-    if (st.phase == Terminated) route(st, kind)
+    if (st.observed.terminated) route(st, kind)
     else match kind {
       | Terminate => terminate(st)
-      | Resume => { ...st, phase: Running }
-      | Suspend => { ...st, phase: Suspended }
+      // The stash is empty during a replay, so this Resume has nothing to put back.
+      | Resume => { ...st, suspends: if (st.suspends > 0) st.suspends - 1 else 0 }
+      | Suspend => { ...st, suspends: st.suspends + 1 }
     }
 
-  // The Resume walks the cell down to Running, so the stash replays after it.
+  // A Resume that takes the count to zero walks the cell down, and the stash
+  // replays after it. A suspended cell sets aside only Failed, so nothing the
+  // replay meets goes back to the stash.
+  pure def resumed(st: State): State =
+    if (st.suspends == 1) st.stash.foldl({ ...st, suspends: 0, stash: List() }, (acc, kind) => invoke(acc, kind))
+    else if (st.suspends > 1) { ...st, suspends: st.suspends - 1 }
+    else st
+
   action resume = all {
-    s.phase == Suspended,
-    s' = s.stash.foldl({ ...s, phase: Running, stash: List() }, (st, kind) => invoke(st, kind)),
+    not(s.observed.terminated), s.suspends > 0,
+    s' = resumed(s),
   }
 
   action stop = all {
-    s.phase == Suspended,
+    not(s.observed.terminated), s.suspends > 0,
     s' = terminate(s),
   }
 
@@ -87,9 +97,10 @@ module system_replay_tail {
   }
 
   val tailRouted = s.observed.letters == s.tail.foldl(List(), (letters, kind) => letters.append(letterOf(kind)))
-  val invariant = tailRouted and s.observed.terminated == (s.phase == Terminated)
+  val invariant = tailRouted and (s.observed.terminated implies s.stash == List())
 
-  val suspendTaken = s.phase != Running or s.observed.terminated
+  val suspendTaken = s.suspends > 0 or s.observed.terminated
+  val nestedResumeTaken = s.suspends == 1 and s.stash.length() > 0 and not(s.observed.terminated)
   val setAsideTaken = s.stash.length() > 0
   val tailTaken = s.tail.length() > 0
   val stopWithStashTaken = s.observed.terminated and s.tail.length() == 0
@@ -101,6 +112,12 @@ module system_replay_tail {
   run suppressedTailTest =
     init.then(suspend).then(setAside(Terminate)).then(setAside(Terminate)).then(resume)
       .expect(invariant and s.observed.letters == List(letterOf(Terminate)))
+
+  run nestedResumeKeepsTheStashTest =
+    init.then(suspend).then(suspend).then(setAside(Terminate)).then(resume)
+      .expect(invariant and s.stash == List(Terminate) and not(s.observed.terminated))
+      .then(resume)
+      .expect(invariant and s.observed.terminated and s.observed.letters == List())
 
   run stashDroppedTest =
     init.then(suspend).then(setAside(Resume)).then(stop)

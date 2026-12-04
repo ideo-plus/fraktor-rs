@@ -303,7 +303,8 @@ FIXTURES = {
         runs=("closedChildTest", "droppedClosedWatchTest", "droppedResentStopTest"), fields=("s",),
     ),
     "system_replay_tail": actor_fixture("system_replay_tail",
-        runs=("replayTailTest", "suppressedTailTest", "stashDroppedTest", "droppedTailTest"), fields=("s",),
+        runs=("replayTailTest", "suppressedTailTest", "nestedResumeKeepsTheStashTest", "stashDroppedTest", "droppedTailTest"),
+        fields=("s",),
     ),
     # The runs from `init` that end with nothing left to deliver. The broken
     # modes that keep these runs executable are the mutants.

@@ -80,6 +80,7 @@ enum Kind {
 struct Traces {
   replay_tail_test: Vec<Step>,
   suppressed_tail_test: Vec<Step>,
+  nested_resume_keeps_the_stash_test: Vec<Step>,
   stash_dropped_test: Vec<Step>,
   dropped_tail_test: Vec<Step>,
 }
@@ -182,6 +183,7 @@ fn replay_tail_matches_quint() {
   for (run, trace) in [
     ("replayTailTest", &traces.replay_tail_test),
     ("suppressedTailTest", &traces.suppressed_tail_test),
+    ("nestedResumeKeepsTheStashTest", &traces.nested_resume_keeps_the_stash_test),
     ("stashDroppedTest", &traces.stash_dropped_test),
   ] {
     assert_eq!(first_difference(trace), None, "{run}");
