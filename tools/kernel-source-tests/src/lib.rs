@@ -12,8 +12,15 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
-#[path = "../../../crates/fraktor-actor/src/kernel.rs"]
-pub mod kernel;
+/// The directory of the bundle's source, so that `kernel.rs` and its child
+/// modules under `kernel/` resolve as they do in the bundle. A `#[path]` on
+/// the `kernel` module itself would look for the children beside `kernel.rs`.
+#[path = "../../../crates/fraktor-actor/src"]
+mod bundle_source {
+  pub mod kernel;
+}
+
+pub use bundle_source::kernel;
 
 #[doc(hidden)]
 pub use linkme;
