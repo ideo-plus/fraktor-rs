@@ -167,11 +167,16 @@ pub trait ExecutionHost: Send + Sync {
 | H3 | `linkme` の distributed slice で、リンクのときに集める | `library_extension.rs:191-195` の doc のとおり、どの項目も使われない crate は丸ごと落ちる。`ChannelBoundary` を型の別名にすると、型の中身は使う側の crate で単相化されるので、adaptor-std の目的のファイルがリンクに残る保証が無い。採らない |
 | H4 | `critical-section` と同じ、`extern "Rust"` の記号を最終のバイナリが1つだけ定める形 | 確実にリンクされる。ただし kernel の単体試験と doctest、no_std の利用者の全員が記号を定めないとリンクできない。std と tokio の2つが定めると衝突する。採らない |
 
-H1 で保てない呼び出し元は「std の系を、`ChannelBoundary` を一度も作らずに、自前の boundary だけで組む利用者」である。今のリポジトリには無い（確認済：`impl ShardBoundary for` の 24 か所のうち kernel の外の 14 か所は、すべて `ChannelBoundary` を包んでいる）。その利用者は `install_std_host()` を1回呼べばよい。§5.3 の変更の一覧に入れる。
+**H1 で結果が順に左右されないようにする決まり**
 
-### 2.4 テストの boundary 14 個（確認済）
+- kernel は、系を作るとき（`ActorSystem::new` と `with_*`）に、その時点の host を読んで系に持たせる。以後、その系の host は変わらない。系の途中で、捕まえ方や文脈の名前が変わることは無い。
+- 系を作る前に、boundary は必ず作られる。バンドルの `ChannelBoundary` か、それを包む boundary を使う系では、`ChannelBoundary::new()` の登録が系を作るより先に終わっている。だから、同じ試験のバイナリでどの試験が先に走っても、結果は変わらない。
+- kernel の単体試験（`#[cfg(test)]`）では、何も登録されていないときの既定を、kernel の中の試験用の host にする。kernel の単体試験には、自前の boundary だけで系を組むものがある（下の表）。それでも、走る順で結果は変わらない。
+- 順に左右されうるのは、std の系を `ChannelBoundary` を一度も作らずに組む場合だけである。今のリポジトリには、そういう呼び出し元は無い（確認済、§2.4）。その利用者は `install_std_host()` を1回呼べばよい。§5.2 の変更の一覧に入れる。
 
-`crates/*/tests/*.rs` と testkit の中の `impl ShardBoundary for`。必須の5つ以外に、どのメソッドを実装しているかを書いた。
+### 2.4 試験の boundary（確認済）
+
+`crates/*/tests/*.rs` と testkit の中の `impl ShardBoundary for` は 14 個ある。表には、必須の5つ以外にどのメソッドを実装しているかを書いた。「包む」は、その struct がフィールド（tuple struct を含む）に `ChannelBoundary` を持つことを、struct ごとに Python で確かめた結果である。
 
 | ファイル | boundary | 必須の5つ以外 |
 |:---|:---|:---|
@@ -190,7 +195,11 @@ H1 で保てない呼び出し元は「std の系を、`ChannelBoundary` を一�
 | when_terminated_test.rs | CloseUnwindsOnce | monotonic_time |
 | testkit test_kit_value_test.rs | SlowBoundary | なし |
 
-14個とも、中で `ChannelBoundary` を包んでいる。新しい既定メソッドを転送するものは1つも無い。H1 なら、どれも書き換えずに済む。
+14個とも、struct のフィールドに `ChannelBoundary` を持っている。`NoCatcherBoundary` と `OneContextBoundary` は `struct X(ChannelBoundary)` の形である。新しい既定メソッドを転送するものは1つも無い。H1 なら、どれも書き換えずに済む。
+
+`tests/` と testkit の中で、`ActorSystem::new` か `with_*` を呼んでいて、しかも `ChannelBoundary` を一度も作らないファイルは無い（確認済）。1つだけ引っかかった `test_actor_ref_value.rs` は、doc の文に `ActorSystem::new` と書いてあるだけだった。
+
+kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBoundary`、`QueueBoundary` が2個、`EndlessBoundary` の4つは、自前の列で運ぶ。`HoldingBoundary`、`ObservedBoundary` の2つは `ChannelBoundary` を包む。前の4つは、kernel の試験用の host を既定にすることで動きを保つ。後の2つは、S5 で kernel の試験用の代役に包み直す。
 
 ### 2.5 `ShardBoundary` と `Envelope`：型引数を公開 API に出さない形
 
@@ -222,7 +231,7 @@ H1 で保てない呼び出し元は「std の系を、`ChannelBoundary` を一�
 |:---|:---|:---|:---|
 | I1 | メッセージの到着 | `ActorRef::tell` | なし |
 | I2 | 系の1歩 | `ActorSystem::run_one`、`run_until_idle` | なし。ただし adaptor からは呼ばない。待ちのループは kernel に入る（S7） |
-| I4 | scheduler の刻み | **新しい port `SchedulerTick`**：`next_tick(&self) -> TickOutcome`、`close(&self)`、`is_closed(&self) -> bool`。`TickOutcome` も port に置く | `LightArrayRevolverScheduler` が実装する。`RevolverSchedulerDriver::start` は `Arc<dyn SchedulerTick>` を取る。今の呼び出し元は `Arc<LightArrayRevolverScheduler>` を渡しているので、引数の位置の unsized coercion でそのまま通る（S3） |
+| I4 | scheduler の刻み | **新しい port `SchedulerTick`**：`next_tick(&self) -> TickOutcome`、`close(&self)`、`is_closed(&self) -> bool`。`TickOutcome` も port に置く | `LightArrayRevolverScheduler` が実装する。`RevolverSchedulerDriver::start` は `start<S: SchedulerTick + 'static>(scheduler: Arc<S>)` にし、中で `Arc<dyn SchedulerTick>` に変える。引数を `Arc<dyn SchedulerTick>` にすると、`Arc::clone(&x)` の呼び方で `T = dyn SchedulerTick` と推論されて型が合わない。呼び出し元7か所（`ask_future.rs:306`、`revolver_scheduler_driver_test.rs:34`、`:63`、`tests/scheduler_spec.rs:513`、`:1414`、`:1608`、`:1636`、確認済）のうち、6か所がこの形である。ジェネリックにすれば、どれも書き換えずに通る（S3） |
 | I5 | 系の scheduler の刻み | 今は test-support の `advance_scheduler_tick` だけ | §8 |
 | I6 | 終了 | `ActorSystem::terminate` | なし。待ちと上限は kernel へ（S7） |
 | I7、I8、I9 | ask の期限と、DeathWatch の配達 | 今は adaptor の常駐スレッドと static な scheduler | 経路そのものを消す（S8、S9） |
@@ -245,7 +254,7 @@ H1 で保てない呼び出し元は「std の系を、`ChannelBoundary` を一�
 | A11-A13 | executor_value.rs:8722-8724 | `crate::adaptor::ignore_unwind` | kernel の `ignore_unwind` |
 | A17 | actor_system_value.rs:983 | `crate::adaptor::settle_unwind` | kernel の `settle_unwind` |
 | A5、A6 | executor_value.rs:8635、8645 | `crate::adaptor::holds_permit(gate) \|\| gate.is_held_by(declared)` | `gate.is_held_by(declared)` だけ（`declared` は §2.3） |
-| A8 | executor_value.rs:8679 | `crate::adaptor::HeldPermit::register` | 消す。`record_holder(declared)`（`:8681` の今の行）が同じ仕事をする |
+| A8 | executor_value.rs:8679 | `crate::adaptor::HeldPermit::register` | 消す。`record_holder(declared)`（`:8681`）が同じ仕事をする。生きている間も同じである（確認済）。`held` は `:8679`、`holder` は `:8681` で作られる。どちらも `:8693-8694` で drop される。これは permit を返す `:8712` より前で、終了の callback（`:8715` 以降）よりも前である。巻き戻るときは、作った順の逆に drop される。std では今まで `declared` が `None` だったので、`holder` は記録されていなかった。これからは、スレッドの名前で記録される |
 | A16 | gated_executor.rs:93 | `crate::adaptor::declared_context` | `host.context_id().or_else(\|\| boundary.reentry_context_id())` |
 | （新） | io/dns/id_generator_policy.rs:43 | doc のリンク `crate::adaptor::RandomIdGenerator::new` | 型の名前だけを書く文に直す（kernel から adaptor へのリンクは置けない） |
 
@@ -309,6 +318,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 
 - `std` と `tokio` を同時に有効にしても組み立てられる。`tokio` は `pub mod tokio` を足すだけで、`adaptor` の中身は変えない。
 - どの実装を使うかは、系を組むときに選ぶ。boundary に `fraktor_actor::adaptor::ChannelBoundary` を渡すか、`fraktor_actor::tokio::TokioBoundary`（バンドルの newtype）を渡すかで決まる。
+- `fraktor_actor::tokio::TokioBoundary` の newtype も、`new()` で std の host を登録する（H1）。tokio の boundary だけで組んだ系でも、host が既定のまま残らないようにするためである。
 - `ExecutionHost` は、どちらでも std のものを使う。tokio の task も、kernel を呼ぶ間はスレッドを移らない（kernel の呼び出しは同期で、`.await` をまたがない）。だからスレッドの名前で文脈を分けてよい。
 - `--no-default-features` のバンドルは、`kernel` と `library_extension!` と `linkme` だけを出す。これは今の no_std の形と同じである（元帥の指示。§9）。
 
@@ -328,7 +338,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 
 | # | 判断 | 推奨 | 根拠 |
 |:---|:---|:---|:---|
-| **D0** | **順番**：(A) 棚卸し §11 の順（分割を先にし、ask の一族をバンドルへ移し、拡張 trait と `#[doc(hidden)]` の口で仮に通す）か、(B) この設計の順（port と adaptor-std を先に分け、ask と待ちを kernel に入れてから kernel を分ける） | **(B)** | (A) では、`.ask(` などの 41 ファイル、`.await_result(` などの 40 ファイル、`.close()` の 28 ファイル（testkit を含む、確認済）に `use` を足し、U4〜U6 のあとで戻すことになる。公開 API が2回変わる。(B) なら一度も変わらない。「adaptor が kernel を知らない」も、(B) の S6 でコンパイラが守るようになる |
+| **D0** | **順番**：(A) 棚卸し §11 の順（分割を先にし、ask の一族をバンドルへ移し、拡張 trait と `#[doc(hidden)]` の口で仮に通す）か、(B) この設計の順（port と adaptor-std を先に分け、ask と待ちを kernel に入れてから kernel を分ける） | **(B)** | (A) では、`.ask(` などの 41 ファイル、`.await_result(` などの 40 ファイル、`.close()` の 28 ファイル（testkit を含む、確認済）に `use` を足し、U4〜U6 のあとで戻すことになる。公開 API が2回変わる。(B) なら一度も変わらない。「adaptor が kernel を知らない」も、(B) の S6b でコンパイラが守るようになる |
 | D1 | `ExecutionHost` の入れ方 | **H1**（プロセスに1つの登録口。登録はバンドルの `ChannelBoundary::new()` と `install_std_host()`） | §2.3 |
 | D2 | P2（permit の port）。#688 を保つか | **保つ**。`ExecutionHost::context_id` を先に読み、無いときだけ boundary の `reentry_context_id` を読む（棚卸しの P2-a、P2-b のどちらでもない第3の形） | std では boundary の値を読まないので、#688 の D5 の早い拒否はそのまま。新しい記録の仕組みは要らず、今の `holder` を使い回せる。thread-local の記録は消える |
 | D3 | 暫定の置き場所（ask の一族、`ChannelBoundary`、`SystemHostDnsConfiguration` を fraktor-actor に置くか） | **暫定の置き場所は要らない** | ask の一族は、kernel が `fraktor-actor` の中にある間、`fraktor-actor` の std のモジュールに残る。これは今の置き場所のままで、新しい暫定ではない。そのあと kernel へ移る（S9）。`ChannelBoundary` は §2.5 の newtype、`SystemHostDnsConfiguration` は §2.6 の D4-a で、最初から adaptor-std に置ける |
@@ -339,6 +349,19 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | D7 | 系の scheduler をどう進めるか（§8） | **kernel の駆動の中で進める**。`run_one` と待ちのループが、系の時計で期限の来た scheduler の task を撃つ。待ちの上限も、executor のタイマーと同じく scheduler の次の期限で縮める。`RevolverSchedulerDriver` は、利用者が自分で作った scheduler の入力の adaptor として残す | 実行の進行と期限の判断は kernel、という原則に合う。std の専用スレッドを増やさない。ask の期限（S8）も同じ経路に乗る |
 | D8 | tokio の系を誰が駆動するか（§7） | **S11 では同期の port だけを実装する。async の駆動（kernel の駆動の `Future` と、spawn の port）は S12 として別に判断する** | 今の port の契約はブロックする形である。async の駆動を入れるには port を足す必要があり、それは S11 の範囲を超える |
 | D9 | 段ごとに #931 の子 issue を作るか | **作る**（§6 の各段を1つの子 issue に） | #931 本文の「進め方 2」 |
+
+**Jev の参考値**（jev-latest、2026-12-04。判断の要約だけを渡したもの。根拠にはしない）
+
+| 判断 | Jev が選んだもの | 確率 | 確信度 |
+|:---|:---|:---|:---:|
+| D0 | (B) | A 0.10、B 0.90 | 0.80 |
+| D1 | H1 | H1 0.99、H3 0.01、H2・H4 0.00 | 0.99 |
+| D2 | 第3の形（host の文脈の名前を先に読む） | 1.00 | 1.00 |
+| D7 | kernel の駆動の中で進める | 0.93（専用スレッド 0.07） | 0.86 |
+
+「H1 の、構築子の副作用に頼る形は、採用を止めるほどの危険か」という問いには、0.29 と返した。この危険には、§2.3 の「結果が順に左右されないようにする決まり」で手当てしてある。
+
+**範囲の外に出すものの issue**：`ActorSystem::shard_key` を消すこと（§4.3）と、kernel の crate の根を平らにすること（D5）。この2つは、設計が承認されたら issue にする（オーナーの「積み残しは issue に」）。
 
 ### 5.2 オーナーに先に上げる公開の振る舞いの変更
 
@@ -351,9 +374,9 @@ test-support = ["fraktor-actor-kernel/test-support"]
 |:---|:---|
 | S1 | crate `fraktor-actor-port` と、その中の型のパス（今のパスでも `pub use` で同じ型が見える） |
 | S2 | `ExecutionHost`、`PanicPayload`、`kernel::host::install`、`fraktor_actor::adaptor::install_std_host`、`StdExecutionHost` |
-| S3 | `SchedulerTick`、`TickOutcome` の公開。`RevolverSchedulerDriver::start` の引数が `Arc<dyn SchedulerTick>` になる（今の呼び方のまま通る） |
+| S3 | `SchedulerTick`、`TickOutcome` の公開。`RevolverSchedulerDriver::start` がジェネリックになる（今の呼び方のまま通る） |
 | S4 | port の `ResolvConf`、`ResolvConfParser`、番地の解析の関数（kernel の今のパスでも見える） |
-| S6 | crate `fraktor-actor-adaptor-std`、`Transport<E>`、`ChannelBoundary<E>`（adaptor-std の側） |
+| S6b | crate `fraktor-actor-adaptor-std`、`Transport<E>`、`ChannelBoundary<E>`（adaptor-std の側） |
 | S7 | `ActorSystem::attach_wait_driver`（kernel の固有メソッド） |
 | S10 | crate `fraktor-actor-kernel` |
 | S11 | crate `fraktor-actor-adaptor-tokio`、`fraktor_actor::tokio::…` |
@@ -371,7 +394,8 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | **S3** scheduler の刻み | 3 | 先に §8 の RED を書く。次に `SchedulerTick` を port に置き、`RevolverSchedulerDriver` をそれだけで書き直す。最後に、系の scheduler を kernel の駆動で進める（D7） | S1 | 追加＋振る舞いの変更（§5.2-2） |
 | **S4** DNS の解析 | 2 | D4-a | S1 | 追加 |
 | **S5** kernel の試験の代役 | 2 | kernel の単体試験 18 ファイルの `ChannelBoundary`、`UnwindCatcher`、`SenderThreadTrampoline` を、kernel の `#[cfg(test)]` の代役（`kernel::tests` の下、`extern crate std`）に置き換える。試験の host も登録する | S2 | なし |
-| **S6** adaptor-std を分ける | 5 | `crates/fraktor-actor-adaptor-std` を作り、§1.3 の port の実装を移す。`ChannelBoundary<E>` と `Transport<E>`、バンドルの側の newtype（§2.5）。ask の一族と `ask_driver`、`termination_wait_error` は `fraktor-actor` の std のモジュールに残す。依存の向きの検査（§9.4）を CI に足す | S2、S3、S4 | 追加 |
+| **S6a** adaptor の試験の振り分け | 3 | §9.1 の adaptor の単体試験の表のとおり、kernel の型を使う試験を、移り先（kernel、バンドル、偽の port で書いた adaptor の試験）へ同じ crate の中で先に書き直す | S1、S5 | なし |
+| **S6b** adaptor-std を分ける | 5 | `crates/fraktor-actor-adaptor-std` を作り、§1.3 の port の実装を移す。`ChannelBoundary<E>` と `Transport<E>`、バンドルの側の newtype（§2.5）。ask の一族と `ask_driver`、`termination_wait_error` は `fraktor-actor` の std のモジュールに残す。依存の向きの検査（§9.4）を CI に足す | S2、S3、S4、S6a | 追加 |
 | **S7** 待ちのループと終了の待ち（#920 の `close()` を含む） | 5 | §3.2 の C1、C2、C4、C5、C12 と §3.3。`ask_driver.rs`（#920 の `drive_with` を含む）と thread-local の登録簿を消す。`TerminationFuture` の待ちと `close` を kernel の固有メソッドにする | S6 | 追加 |
 | **S8** ask の static と常駐スレッド | 3 | C8、C9 | S3、S7 | なし（見込み。未確認） |
 | **S9** ask の protocol を kernel へ | 8 | C3、C10、C11。`ask_future_test.rs` と `ask_reply_mbt_test.rs` も kernel へ移す | S7、S8 | なし（型の置き場所は変わるが、パスは保つ） |
@@ -379,13 +403,16 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | **S11** adaptor-tokio | 5 | §7。同じ port の契約の試験を std と tokio の両方で流す | S10 | 追加 |
 | **S12** async の駆動（D8） | 5 | kernel の駆動の `Future` と、spawn の port。tokio の系を、adaptor が kernel を呼ばずに回せるようにする | S11。D8 の判断 | 追加 |
 
-大きさの合計は 49 である。S1〜S5 は互いにほぼ独立している。S2 と S3 と S4 は、S1 のあとなら並べてよい。
+大きさの合計は 52 である。S1〜S5 は互いにほぼ独立している。S2 と S3 と S4 は、S1 のあとなら並べてよい。表の「前提」で S6 と書いたもの（S7）は、S6b を指す。
+
+**kernel の crate が別になるのは S10 である。** オーナーの指示は「まずクレート構造を変革」である。この順でも、S1 で port の crate、S6b で adaptor-std の crate ができる。「adaptor が kernel を知らない」は S6b からコンパイラが守る。ただし「kernel が adaptor を知らない」を crate の境で守るのは、S10 からになる。S2 から S9 の間は、§6 の終わりの走査（`src/kernel` に `crate::adaptor` が無いこと）を CI で流して守る。
 
 各段の終わりに確かめること：
 
 - S2 の後：`src/kernel` の本番のコードに `crate::adaptor` が1つも無いこと。Python の走査を CI の一時の検査にし、#930 で ArchUnitRust に置き換える。
-- S6 の後：`cargo metadata` で、adaptor-std の依存が port と外部だけであること。
+- S6b の後：`cargo metadata` で、adaptor-std の依存が port と外部だけであること。
 - S10 の後：kernel の依存が port と外部だけであること（dev-dependency も含む）。
+- ファイルを動かす段（S5、S6a、S6b、S9、S10）：試験の名前が、段の前後で1つも減っていないこと。Python で `#[test]` の関数の名前（モジュールのパスつき）を workspace 全体から集め、段の前の main と比べる。cfg で黙って組まれなくなった試験も、これで見つかる。
 
 ---
 
@@ -440,10 +467,40 @@ workspace の試験の組み立てでは、test-support が必ず有効になる
 | 試験 | 置き場所 |
 |:---|:---|
 | kernel の単体試験 | kernel の crate の中。std の代役は `#[cfg(test)]` の kernel の中にだけ置く（S5）。adaptor にも testkit にも依存しない |
-| adaptor-std の単体試験（`channel_boundary_test.rs`、`condvar_signal_test.rs` など） | adaptor-std の中 |
+| adaptor-std の単体試験 | adaptor-std の中。kernel の型を使うものは、下の表のとおりに振り分ける（S6a） |
 | 結合試験 `crates/fraktor-actor/tests/`（260 ファイル）、Quint の再生、MBT | バンドル。今の場所のまま。std と tokio の実装が要る試験はここに置く |
 | port の契約の試験 | バンドルの `tests/port_contract/`。汎用の試験関数を std と tokio の実装で実体化する。tokio の分は `--features tokio` のときだけ組む |
 | testkit | 変えない |
+
+**adaptor の単体試験の振り分け（S6a）**
+
+`src/adaptor/*_test.rs` で kernel の型を使うものを、ファイルごとに確かめた（確認済、`grep`）。
+
+| 試験 | 使う kernel の型 | 移り先 |
+|:---|:---|:---|
+| condvar_signal_test.rs | `WakeSignal` | adaptor-std（S1 で port の型になる） |
+| random_id_generator_test.rs | `IdGenerationError`、`IdGenerator`、`IdGeneratorPolicy` | adaptor-std（S1 で port の型になる） |
+| system_host_dns_configuration_test.rs | `kernel::io::dns` | adaptor-std（S4 で port の型になる） |
+| std_lock_factory_test.rs（182 行） | 前の3本は `LockFactory` だけ。4本目の `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、`pub(crate)` の `next_actor_ref` などを使う | 前の3本は adaptor-std。4本目は、公開の口だけで書き直してバンドルの `tests/` へ移す |
+| channel_boundary_test.rs（136 行） | `ActorRef`、`ActorSystem`、`ShardBoundary`、`Message` | 運ぶだけの試験は、`E` を試験の型にして adaptor-std に残す。系を組む試験は、バンドルの newtype の試験にする |
+| revolver_scheduler_driver_test.rs（77 行） | `SchedulerSettings`、`Clock`、scheduler の型、`Arc` | ループと停止の試験は、偽の `SchedulerTick` で adaptor-std に書く。`LightArrayRevolverScheduler` と組み合わせる試験は、バンドルの `tests/` へ移す |
+| termination_wait_error_test.rs | `ActorSystem`、`ActorSystemSetup` | kernel（S7） |
+| ask_future_test.rs、ask_reply_mbt_test.rs、status_reply_test.rs | 系の全体 | kernel（S9） |
+| windows_adapter_test.rs、windows_ip_helper_test.rs | なし | adaptor-std |
+
+**cfg で黙って消える試験の決まり**
+
+- kernel の中の `#[cfg(all(test, feature = "std"))]` は3か所ある。どれも `executor_value.rs` の中である（確認済）。kernel の crate には `std` の feature が無いので、そのままだと S10 で黙って組まれなくなる。S5 で `#[cfg(test)]` に直す。kernel の単体試験は、いつも std のある host で走るからである（試験の中だけ `extern crate std`）。
+- `#[cfg(all(test, feature = "test-support"))]` は3か所ある（確認済）。kernel は自分の `test-support` の feature を持ち、バンドルの `test-support` がそれを有効にする。`cargo test --workspace` では、testkit を通じて feature が和集合になるので有効になる。CI で kernel を単独で試験するときは、`--features test-support` を付ける。
+- どちらも、上の「試験の名前が減っていないこと」の検査で確かめる。
+
+**kernel の試験が読むフィクスチャ**
+
+kernel の MBT の単体試験6ファイルは、`include_str!("../../../tests/….json")` で、`crates/fraktor-actor/tests/` の JSON を相対のパスで読んでいる（確認済。`bounded_death_watch_mbt_test.rs`、`mailbox_close_drain_mbt_test.rs`、`death_watch_mbt_test.rs`、`router_mailbox_selection_mbt_test.rs`、`actor_termination_mbt_test.rs`、`post_restart_supervision_mbt_test.rs`）。
+
+- S10 で kernel が `crates/fraktor-actor-kernel` に移ると、このパスは壊れる。
+- JSON は動かさない。生成のスクリプト、`quint-verify.json`、`mbt-replays.json` が今の場所を指しているからである。代わりに、`include_str!` のパスを `../../../../fraktor-actor/tests/…` の形にスクリプトで書き換える。
+- `child_order_mbt_test.rs:138` の `env!("CARGO_MANIFEST_DIR")` から `../../docs/…` へのパスは、crate の深さが同じなので、そのまま通る。
 
 `[profile.test.package.fraktor-actor] opt-level = 1`（#813）は、試験の重いところ（系の本体）が kernel の crate へ移るので、`[profile.test.package.fraktor-actor-kernel]` にも同じ設定を足す（S10）。
 
@@ -470,7 +527,7 @@ workspace の試験の組み立てでは、test-support が必ず有効になる
 
 #930 の ArchUnitRust が入ったら、このスクリプトは消す。
 
-### 9.5 パスを書いたスクリプト（S6、S10 で直す）
+### 9.5 パスを書いたスクリプト（S6b、S10 で直す）
 
 `crates/fraktor-actor/src` を書いているのは、次の5つのファイルである（確認済、`git grep`）。
 
@@ -488,9 +545,9 @@ workspace の試験の組み立てでは、test-support が必ず有効になる
 
 ## 10. 未確認のもの
 
-1. §2.5 の newtype の `ChannelBoundary` で、試験の 260 ファイルと testkit がそのまま組み上がるか（S6 の CI）。
+1. §2.5 の newtype の `ChannelBoundary` で、試験の 260 ファイルと testkit がそのまま組み上がるか（S6b の CI）。
 2. §3.3 の負の対照の2つが、組み直した後の実装を退けるか（S7 の CI）。
 3. §8 の疑いが本当か（S3 の RED）。
 4. 既存のタイマーの試験が D7 のあとも通るか（S3）。
-5. `Unsupported*Error` の2つの型が kernel の何を使っているか。ファイルが `crate::kernel` を参照していることは確認済で、中身は読んでいない。S6 で adaptor-std へ動かすとき、port の型で足りるかを確かめる。
+5. `Unsupported*Error` の2つの型が kernel の何を使っているか。ファイルが `crate::kernel` を参照していることは確認済で、中身は読んでいない。S6b で adaptor-std へ動かすとき、port の型で足りるかを確かめる。
 6. S8 で、外から見える形が変わらないか（棚卸し §7 の U5 と同じ見込み）。
