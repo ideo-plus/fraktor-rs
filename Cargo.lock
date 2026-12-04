@@ -215,7 +215,6 @@ dependencies = [
  "itf",
  "quint-connect",
  "serde",
- "spin",
 ]
 
 [[package]]
@@ -244,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "fraktor-actor-port"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "fraktor-testkit"

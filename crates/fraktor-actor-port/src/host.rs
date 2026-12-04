@@ -81,9 +81,12 @@ extern "Rust" {
   // The name carries the version of this crate, so that a binary that mixes
   // two versions of the port fails to link instead of calling a host of the
   // other version. `the_link_name_carries_the_crate_version` keeps the two in
-  // step.
-  #[link_name = "__fraktor_actor_port_execution_host_v0_0_0"]
-  fn linked_execution_host() -> &'static dyn ExecutionHost;
+  // step. The value pairs the host with the marker of the invocation of
+  // `define_execution_host!` that defined it (#931 S10, A2, option a): the
+  // signature changed with 0.1.0, and so did the name, so a host defined
+  // before it never resolves this declaration.
+  #[link_name = "__fraktor_actor_port_execution_host_v0_1_0"]
+  fn linked_execution_host() -> (&'static u8, &'static dyn ExecutionHost);
 }
 
 /// Returns the host the final binary links.
@@ -96,20 +99,51 @@ extern "Rust" {
 pub fn execution_host() -> &'static dyn ExecutionHost {
   // SAFETY: the symbol is defined only by `define_execution_host!`, which
   // gives it this signature under the same name.
-  unsafe { linked_execution_host() }
+  unsafe { linked_execution_host() }.1
+}
+
+/// Returns the marker of the invocation of `define_execution_host!` that
+/// defined the host the binary links.
+#[inline]
+pub(crate) fn execution_host_provider() -> &'static u8 {
+  // SAFETY: the symbol is defined only by `define_execution_host!`, which
+  // gives it this signature under the same name.
+  unsafe { linked_execution_host() }.0
 }
 
 /// Defines the host the final binary links. Not part of the API: the crate
 /// that assembles the actor system invokes it once, for its configuration.
+///
+/// `define_execution_host!(Host)` defines the host alone.
+/// `define_execution_host!(Host, deadlines)` also defines the deadline timer
+/// (`DeadlineTimer`) from the same value, which must implement both traits.
+/// Each invocation defines one marker, a static of its own, and both forms
+/// pair it with every value they define, so `deadline_timer` can tell when
+/// the binary linked the host of one invocation and the timer of another.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! define_execution_host {
-  ($host:expr) => {
+  (@provider $host:expr, { $($deadline:item)* }) => {
     const _: () = {
-      #[export_name = "__fraktor_actor_port_execution_host_v0_0_0"]
-      fn linked_execution_host() -> &'static dyn $crate::ExecutionHost {
-        &$host
+      static PROVIDER: u8 = 0;
+
+      #[export_name = "__fraktor_actor_port_execution_host_v0_1_0"]
+      fn linked_execution_host() -> (&'static u8, &'static dyn $crate::ExecutionHost) {
+        (&PROVIDER, &$host)
       }
+
+      $($deadline)*
     };
+  };
+  ($host:expr, deadlines) => {
+    $crate::define_execution_host!(@provider $host, {
+      #[export_name = "__fraktor_actor_port_deadline_timer_v0_1_0"]
+      fn linked_deadline_timer() -> (&'static u8, &'static dyn $crate::DeadlineTimer) {
+        (&PROVIDER, &$host)
+      }
+    });
+  };
+  ($host:expr) => {
+    $crate::define_execution_host!(@provider $host, {});
   };
 }

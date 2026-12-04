@@ -101,7 +101,6 @@ dependencies = [
  "critical-section",
  "fraktor-actor-kernel",
  "fraktor-actor-port",
- "spin",
 ]
 
 [[package]]
@@ -118,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "fraktor-actor-port"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "linkme"
