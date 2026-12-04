@@ -1,5 +1,5 @@
 //! The re-exports through which `fraktor-actor` keeps the old paths of the
-//! types that #931 stage S1 (#940) moved to `fraktor-actor-port`.
+//! types that #931 stages S1 (#940) and S4 (#943) moved to `fraktor-actor-port`.
 //!
 //! The rule forbids re-exporting from another crate. These re-exports are the
 //! one exception. A re-export passes only when all of these hold:
@@ -31,14 +31,19 @@ const REEXPORTING_CRATE: &str = "fraktor-actor";
 const PATH_DEPENDENCY: &str = r#"{path="../fraktor-actor-port"}"#;
 
 /// The file under the crate directory, and the item it re-exports.
-const ALLOWED: [(&str, &str); 11] = [
+const ALLOWED: [(&str, &str); 16] = [
   ("src/kernel.rs", "Clock"),
   ("src/kernel/actor.rs", "DeadLetterJob"),
   ("src/kernel/actor.rs", "DeadLetterTrampoline"),
   ("src/kernel/dispatch.rs", "WakeSignal"),
+  ("src/kernel/io/dns.rs", "HostDnsConfiguration"),
   ("src/kernel/io/dns.rs", "IdGenerationError"),
   ("src/kernel/io/dns.rs", "IdGenerator"),
   ("src/kernel/io/dns.rs", "IdGeneratorPolicy"),
+  ("src/kernel/io/dns.rs", "NameserverAddressError"),
+  ("src/kernel/io/dns.rs", "ResolvConf"),
+  ("src/kernel/io/dns.rs", "ResolvConfParseError"),
+  ("src/kernel/io/dns.rs", "ResolvConfParser"),
   ("src/kernel/supervision.rs", "FailureCatcher"),
   ("src/kernel/supervision.rs", "RunOutcome"),
   ("src/kernel/sync.rs", "LockFactory"),

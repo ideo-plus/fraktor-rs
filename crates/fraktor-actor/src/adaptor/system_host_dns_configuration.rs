@@ -38,8 +38,9 @@ use std::{
   path::{Path, PathBuf},
 };
 
+use fraktor_actor_port::{parse_nameserver_address, HostDnsConfiguration, ResolvConf, ResolvConfParser};
+
 use super::{windows_adapter::WindowsAdapter, windows_ip_helper, UnsupportedHostDnsPlatformError};
-use crate::kernel::io::dns::{DnsSettings, HostDnsConfiguration, ResolvConf, ResolvConfParser};
 
 #[cfg(test)]
 #[path = "system_host_dns_configuration_test.rs"]
@@ -126,10 +127,9 @@ impl HostDnsConfiguration for SystemHostDnsConfiguration {
   ///
   /// From `resolv.conf`, these are the usable `nameserver` entries. A file
   /// that cannot be read has no entries, as in the JDK, which swallows the
-  /// `IOException`. The bytes are decoded leniently, as `FileReader` does. An
-  /// entry the original keeps but the kernel's
-  /// [`DnsSettings::parse_nameserver_address`] does not accept, a host name or
-  /// an IPv6 zone index, is dropped as the original drops an unusable one.
+  /// `IOException`. The bytes are decoded leniently, as `FileReader` does.
+  /// [`parse_nameserver_address`] reads numeric IP addresses. Host names and
+  /// IPv6 zone names that require an interface lookup are dropped.
   ///
   /// From the IP Helper, these are the DNS servers of the adapters that are
   /// up, and `None` also when the IP Helper fails.
@@ -247,8 +247,7 @@ fn bracket_ipv6(value: &str) -> String {
 // path, query and fragment, so `192.0.2.1#local` is `192.0.2.1` and
 // `192.0.2.1#a#b` is dropped. User information before an `@` is skipped. The
 // host must be a bracketed IPv6 literal or contain no `:`, as a URI server
-// authority requires, and is then read by the kernel's name server address
-// parser, so only IP literals are kept.
+// authority requires. The name server address parser then reads the IP literal.
 pub(super) fn server_address(value: String) -> Option<SocketAddr> {
   let end = value.find(['/', '?', '#']).unwrap_or(value.len());
   let (authority, tail) = value.split_at(end);
@@ -274,7 +273,7 @@ pub(super) fn server_address(value: String) -> Option<SocketAddr> {
     | _ => return None,
   };
   let (host, scope_id) = split_scope_id(host)?;
-  let mut address = DnsSettings::parse_nameserver_address(&format!("{host}:{port}")).ok()?;
+  let mut address = parse_nameserver_address(&format!("{host}:{port}")).ok()?;
   if let (SocketAddr::V6(v6), Some(scope_id)) = (&mut address, scope_id) {
     v6.set_scope_id(scope_id);
   }

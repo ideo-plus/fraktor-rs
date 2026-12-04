@@ -185,7 +185,7 @@ fn one_violation(fixture: &str, file: &str, line: usize) -> Vec<(String, usize)>
 }
 
 #[test]
-fn the_eleven_reexports_from_the_workspace_port_crate_pass() {
+fn the_listed_reexports_from_the_workspace_port_crate_pass() {
   assert_eq!(violations("port_reexport/allowed"), expected(&[]));
 }
 
@@ -194,12 +194,16 @@ fn reexports_outside_the_port_list_still_fail() {
   assert_eq!(
     violations("port_reexport/rejected"),
     expected(&[
+      // 一覧の葉でも、別の crate からの再公開は落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/io/dns.rs", 1),
       // port の crate でも、一覧に無い葉は落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 1),
       // 一覧の葉でも、一覧に無いファイルからは落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 2),
       // port の crate の中のモジュールを通る道は、一覧の形ではない。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 3),
+      // DNS の契約も、別のファイルからは再公開できない。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 4),
       // 外部の crate は今までどおり落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 1),
       // 名前の似た crate は一覧に無い。
@@ -248,6 +252,12 @@ fn a_port_crate_outside_the_workspace_fails() {
 
 #[test]
 fn a_use_that_mixes_a_listed_and_an_unlisted_leaf_fails_on_the_unlisted_one_only() {
-  // LockFactory は通り、SpinLockFactory だけが落ちるので、1行に1件である。
-  assert_eq!(violations("port_reexport/mixed"), one_violation("mixed", "src/kernel/sync.rs", 1));
+  // 各行で一覧に無い方だけが落ちる。
+  assert_eq!(
+    violations("port_reexport/mixed"),
+    expected(&[
+      ("port_reexport/mixed/crates/fraktor-actor/src/kernel/io/dns.rs", 1),
+      ("port_reexport/mixed/crates/fraktor-actor/src/kernel/sync.rs", 1),
+    ])
+  );
 }
