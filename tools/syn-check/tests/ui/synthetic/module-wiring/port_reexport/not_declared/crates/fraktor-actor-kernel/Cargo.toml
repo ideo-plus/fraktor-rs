@@ -1,5 +1,5 @@
 [package]
-name = "fraktor-actor"
+name = "fraktor-actor-kernel"
 description = "fraktor-actor-port = { path = \"../fraktor-actor-port\" }"
 # fraktor-actor-port = { path = "../fraktor-actor-port" }
 

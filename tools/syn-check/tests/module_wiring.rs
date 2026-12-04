@@ -189,6 +189,11 @@ fn one_violation(fixture: &str, file: &str, line: usize) -> Vec<(String, usize)>
   vec![(format!("port_reexport/{fixture}/crates/fraktor-actor/{file}"), line)]
 }
 
+/// The one violation of `fixture`, in its kernel crate.
+fn one_kernel_violation(fixture: &str, file: &str, line: usize) -> Vec<(String, usize)> {
+  vec![(format!("port_reexport/{fixture}/crates/fraktor-actor-kernel/{file}"), line)]
+}
+
 #[test]
 fn the_listed_reexports_from_the_workspace_port_crate_pass() {
   assert_eq!(violations("port_reexport/allowed"), expected(&[]));
@@ -200,31 +205,31 @@ fn reexports_outside_the_port_list_still_fail() {
     violations("port_reexport/rejected"),
     expected(&[
       // 一覧の葉でも、別の crate からの再公開は落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/io/dns.rs", 1),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/io/dns.rs", 1),
       // scheduler.rs でも、TickOutcome でない葉は落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 1),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/scheduler.rs", 1),
       // scheduler.rs の TickOutcome でも、別の crate からなら落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 2),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/scheduler.rs", 2),
       // scheduler.rs の TickOutcome でも、名前を付け替えれば落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 3),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/scheduler.rs", 3),
       // port の crate でも、一覧に無い葉は落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 1),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/sync.rs", 1),
       // 一覧の葉でも、一覧に無いファイルからは落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 2),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/sync.rs", 2),
       // port の crate の中のモジュールを通る道は、一覧の形ではない。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 3),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/sync.rs", 3),
       // DNS の契約も、別のファイルからは再公開できない。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 4),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/sync.rs", 4),
       // TickOutcome も、scheduler.rs のほかからは再公開できない。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 5),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel/sync.rs", 5),
       // 外部の crate は今までどおり落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 1),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel.rs", 1),
       // 名前の似た crate は一覧に無い。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 2),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel.rs", 2),
       // 一覧の葉でも、名前を付け替えれば落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 3),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/kernel.rs", 3),
       // 外部の crate の丸ごとの再公開も落ちる。
-      ("port_reexport/rejected/crates/fraktor-actor/src/lib.rs", 1),
+      ("port_reexport/rejected/crates/fraktor-actor-kernel/src/lib.rs", 1),
     ])
   );
 }
@@ -232,11 +237,11 @@ fn reexports_outside_the_port_list_still_fail() {
 #[test]
 fn a_crate_named_like_the_port_but_not_the_workspace_one_fails() {
   // 別の package を fraktor-actor-port という名前で依存に入れたもの。
-  assert_eq!(violations("port_reexport/renamed"), one_violation("renamed", "src/kernel.rs", 1));
+  assert_eq!(violations("port_reexport/renamed"), one_kernel_violation("renamed", "src/kernel.rs", 1));
   // registry の fraktor-actor-port。
-  assert_eq!(violations("port_reexport/registry"), one_violation("registry", "src/kernel.rs", 1));
+  assert_eq!(violations("port_reexport/registry"), one_kernel_violation("registry", "src/kernel.rs", 1));
   // 隣のディレクトリにある package の名前が fraktor-actor-port ではないもの。
-  assert_eq!(violations("port_reexport/impostor"), one_violation("impostor", "src/kernel.rs", 1));
+  assert_eq!(violations("port_reexport/impostor"), one_kernel_violation("impostor", "src/kernel.rs", 1));
 }
 
 #[test]
@@ -244,8 +249,8 @@ fn a_listed_leaf_inside_an_inline_module_or_a_function_body_fails() {
   assert_eq!(
     violations("port_reexport/nested"),
     expected(&[
-      ("port_reexport/nested/crates/fraktor-actor/src/kernel.rs", 2),
-      ("port_reexport/nested/crates/fraktor-actor/src/kernel.rs", 6),
+      ("port_reexport/nested/crates/fraktor-actor-kernel/src/kernel.rs", 2),
+      ("port_reexport/nested/crates/fraktor-actor-kernel/src/kernel.rs", 6),
     ])
   );
 }
@@ -253,14 +258,20 @@ fn a_listed_leaf_inside_an_inline_module_or_a_function_body_fails() {
 #[test]
 fn the_dependency_text_outside_a_dependency_declaration_does_not_count() {
   // コメントと、[package] の別のキーにだけ同じ文字列があるもの。
-  assert_eq!(violations("port_reexport/not_declared"), one_violation("not_declared", "src/kernel.rs", 1));
+  assert_eq!(violations("port_reexport/not_declared"), one_kernel_violation("not_declared", "src/kernel.rs", 1));
   // [package.metadata] の複数行の文字列の中にだけあるもの。読めない形として、安全側に落とす。
-  assert_eq!(violations("port_reexport/multiline_string"), one_violation("multiline_string", "src/kernel.rs", 1));
+  assert_eq!(
+    violations("port_reexport/multiline_string"),
+    one_kernel_violation("multiline_string", "src/kernel.rs", 1)
+  );
 }
 
 #[test]
 fn a_port_crate_outside_the_workspace_fails() {
-  assert_eq!(violations("port_reexport/outside_workspace"), one_violation("outside_workspace", "src/kernel.rs", 1));
+  assert_eq!(
+    violations("port_reexport/outside_workspace"),
+    one_kernel_violation("outside_workspace", "src/kernel.rs", 1)
+  );
 }
 
 #[test]
@@ -269,8 +280,8 @@ fn a_use_that_mixes_a_listed_and_an_unlisted_leaf_fails_on_the_unlisted_one_only
   assert_eq!(
     violations("port_reexport/mixed"),
     expected(&[
-      ("port_reexport/mixed/crates/fraktor-actor/src/kernel/io/dns.rs", 1),
-      ("port_reexport/mixed/crates/fraktor-actor/src/kernel/sync.rs", 1),
+      ("port_reexport/mixed/crates/fraktor-actor-kernel/src/kernel/io/dns.rs", 1),
+      ("port_reexport/mixed/crates/fraktor-actor-kernel/src/kernel/sync.rs", 1),
     ])
   );
 }
@@ -302,7 +313,10 @@ fn reexports_from_the_adaptor_outside_its_list_fail() {
 #[test]
 fn reexports_of_the_grouped_names_fail_outside_their_listed_group() {
   // S6c（#1010）で出所がまとまりに移った17件の拒否の対照。
-  let line = |file: &str, line: usize| (format!("port_reexport/group_rejected/crates/fraktor-actor/{file}"), line);
+  let line = |file: &str, line: usize| {
+    let krate = if file.starts_with("src/kernel") { "fraktor-actor-kernel" } else { "fraktor-actor" };
+    (format!("port_reexport/group_rejected/crates/{krate}/{file}"), line)
+  };
   let mut expected_lines = Vec::new();
   // sync.rs の 1・2 行目：2つの区切りの旧い出所。
   // 3 行目：別のまとまり。4 行目：まとまりの中の葉を通る道。5 行目：4つの区切り。
@@ -326,9 +340,10 @@ fn reexports_of_the_grouped_names_fail_outside_their_listed_group() {
 }
 
 #[test]
-fn the_listed_reexport_from_the_kernel_passes() {
-  // S7（#947）：src/adaptor.rs の crate::kernel::actor_system::TerminationWaitError の1件。
-  assert_eq!(violations("port_reexport/kernel_allowed"), expected(&[]));
+fn the_reexport_from_the_bundles_own_kernel_fails_after_the_split() {
+  // S7（#947）の src/adaptor.rs の crate::kernel::actor_system::TerminationWaitError の1件は、
+  // S10-3（#950）で kernel が別の crate に移ったので、許しを外した。今は fraktor_actor_kernel から。
+  assert_eq!(violations("port_reexport/kernel_allowed"), one_violation("kernel_allowed", "src/adaptor.rs", 1));
 }
 
 #[test]
@@ -375,9 +390,21 @@ fn lines_in(fixture: &str, krate: &str, file: &str, lines: &[usize]) -> Vec<(Str
 }
 
 #[test]
-fn todays_layout_passes_while_the_kernel_is_part_of_the_bundle() {
-  // S10-3（#950）の移る間：バンドルが port の17件、adaptor-std の10件、自分の kernel の1件を再公開する。
-  assert_eq!(sorted_violations("today_allowed"), expected(&[]));
+fn the_layout_before_the_kernel_split_fails() {
+  // S10-3（#950）で移る間の許しを外した：バンドルが port の17件と、自分の kernel の1件を再公開する
+  // 分ける前の形は、どれも落ちる。adaptor-std の10件は今も通る。
+  let fixture = "today_allowed";
+  let krate = "fraktor-actor";
+  let mut expected_lines = lines_in(fixture, krate, "src/adaptor.rs", &[11]);
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel.rs", &[1]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/actor.rs", &[1, 2]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/dispatch.rs", &[1]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/io/dns.rs", &[1, 2, 3, 4, 5, 6, 7, 8]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/scheduler.rs", &[3, 5]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/supervision.rs", &[1, 2]));
+  expected_lines.extend(lines_in(fixture, krate, "src/kernel/sync.rs", &[1, 2]));
+  expected_lines.sort();
+  assert_eq!(sorted_violations(fixture), expected_lines);
 }
 
 #[test]

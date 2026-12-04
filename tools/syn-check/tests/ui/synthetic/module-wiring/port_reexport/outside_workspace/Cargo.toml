@@ -1,2 +1,2 @@
 [workspace]
-members = ["crates/fraktor-actor"]
+members = ["crates/fraktor-actor-kernel"]

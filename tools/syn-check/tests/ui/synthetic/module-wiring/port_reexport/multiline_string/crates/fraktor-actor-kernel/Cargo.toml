@@ -1,5 +1,5 @@
 [package]
-name = "fraktor-actor"
+name = "fraktor-actor-kernel"
 
 [package.metadata]
 note = """

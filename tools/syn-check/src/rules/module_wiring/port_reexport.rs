@@ -153,7 +153,6 @@ const KERNEL_CRATE: Source = Source {
   ],
 };
 
-
 const SOURCES: [&Source; 3] = [&PORT, &ADAPTOR_STD, &KERNEL_CRATE];
 
 /// Whether `file` may re-export the one name `binding` through `segments`,
