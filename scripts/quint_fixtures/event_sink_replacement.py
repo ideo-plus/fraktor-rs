@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture, Mutant
+from quint_fixtures import Mutant, actor_fixture
 
-FIXTURE = Fixture(
-    spec="crates/fraktor-actor/specs/event_sink_replacement.qnt",
-    out="crates/fraktor-actor/tests/event_sink_replacement_traces.json",
+FIXTURE = actor_fixture("event_sink_replacement",
     runs=("replaceAReenteringSinkTest",),
     fields=("log",),
     # Before #868 the replaced sink was dropped with the slot's lock held.

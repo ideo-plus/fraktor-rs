@@ -18,6 +18,15 @@
       "run": "tellAfterStopTest",
       "replay": "stopped-mailbox-tell"
     },
+    "bug-297": {
+      "issue": 297,
+      "tracking_issue": 884,
+      "behavior": "閉じた mailbox への system message を黙って捨てず、Watch には存在しない宛先としての DeathWatchNotification を返す",
+      "spec": "crates/fraktor-actor/specs/closed_mailbox_routing.qnt",
+      "module": "closed_mailbox_routing",
+      "run": "closedChildTest",
+      "replay": "closed-mailbox-watch"
+    },
     "bug-395": {
       "issue": 395,
       "tracking_issue": 891,
@@ -44,6 +53,24 @@
       "module": "escalate_supervision",
       "run": "anEscalatedFailureKeepsTheChildsCauseTest",
       "replay": "escalated-cause"
+    },
+    "bug-444": {
+      "issue": 444,
+      "tracking_issue": 884,
+      "behavior": "閉じた子への止めの送り直しを、抑制された dead letter として流す",
+      "spec": "crates/fraktor-actor/specs/closed_mailbox_routing.qnt",
+      "module": "closed_mailbox_routing",
+      "run": "closedChildTest",
+      "replay": "closed-mailbox-watch"
+    },
+    "bug-445": {
+      "issue": 445,
+      "tracking_issue": 884,
+      "behavior": "system message の再生の途中で閉じたとき、再生列の残りを dead letters へ流す",
+      "spec": "crates/fraktor-actor/specs/system_replay_tail.qnt",
+      "module": "system_replay_tail",
+      "run": "replayTailTest",
+      "replay": "system-replay-tail"
     },
     "bug-634": {
       "issue": 634,

@@ -60,6 +60,12 @@ class Fixture:
         return files
 
 
+def actor_fixture(name: str, **fixture) -> Fixture:
+    """The fixture of `crates/fraktor-actor/specs/<name>.qnt`, written next to the actor's tests."""
+    spec, out = f"crates/fraktor-actor/specs/{name}.qnt", f"crates/fraktor-actor/tests/{name}_traces.json"
+    return Fixture(spec=spec, out=out, **fixture)
+
+
 def run_span(source: str, run: str) -> tuple[int, int]:
     """The start and end in `source` of the run's chain, after its `=`."""
     match = re.search(rf"\brun\s+{re.escape(run)}\s*=", source)

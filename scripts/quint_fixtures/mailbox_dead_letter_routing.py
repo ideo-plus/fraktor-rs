@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture
+from quint_fixtures import actor_fixture
 
-FIXTURE = Fixture(
-    spec="crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt",
-    out="crates/fraktor-actor/tests/mailbox_dead_letter_routing_traces.json",
+FIXTURE = actor_fixture("mailbox_dead_letter_routing",
     runs=("overflowAndRecoveryTest", "tellAfterStopTest", "droppedOverflowTest", "deferredStoppedTellTest"),
     fields=("s",),
 )

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture, Mutant
+from quint_fixtures import Mutant, actor_fixture
 
 # The runs from `init` that end with nothing left to deliver. The broken
 # modes that keep these runs executable are the mutants.
-FIXTURE = Fixture(
-    spec="crates/fraktor-actor/specs/death_watch.qnt",
-    out="crates/fraktor-actor/tests/death_watch_traces.json",
+FIXTURE = actor_fixture("death_watch",
     runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest",
           "crossSystemWatchWitnessTest", "preRestartWitnessTest"),
     fields=("phase", "watching", "childHeld", "delivered", "deadLetters"),

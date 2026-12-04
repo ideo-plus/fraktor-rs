@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture, Mutant
+from quint_fixtures import Mutant, actor_fixture
 
 RUNS = (
     "aWatchingParentLearnsOfItsChildFirstTest",
@@ -31,9 +31,7 @@ def project_world(world: dict) -> dict:
 
 # The runs from `init` that leave nothing pending before each input and at
 # the end, so the system can run until idle between inputs.
-FIXTURE = Fixture(
-    spec="crates/fraktor-actor/specs/actor_termination.qnt",
-    out="crates/fraktor-actor/tests/actor_termination_traces.json",
+FIXTURE = actor_fixture("actor_termination",
     runs=RUNS,
     fields=("w",),
     project=lambda field, value: project_world(value),

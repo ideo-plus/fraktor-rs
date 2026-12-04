@@ -393,7 +393,7 @@ fn drive_with_hook_wait(system: &mut ActorSystem, worker: &ActorRef) -> bool {
 fn drive_during_shutdown(
   system: &mut ActorSystem,
   boundary: &ExitRecordingBoundary,
-  drive: ShutdownDrive,
+  drive: &ShutdownDrive,
 ) -> Observation {
   let worker = spawn_system_actor(system, "worker", worker_props(boundary));
   let panic_returned = match drive {
@@ -436,9 +436,9 @@ fn drive_context(system: &mut ActorSystem, boundary: &Arc<ExitRecordingBoundary>
         observed
       }
     },
-    | Drive::DuringTerminate => drive_during_shutdown(system, boundary, ShutdownDrive::DuringTerminate),
-    | Drive::Reserved => drive_during_shutdown(system, boundary, ShutdownDrive::Reserved),
-    | Drive::WaitingForHook => drive_during_shutdown(system, boundary, ShutdownDrive::WaitingForHook),
+    | Drive::DuringTerminate => drive_during_shutdown(system, boundary, &ShutdownDrive::DuringTerminate),
+    | Drive::Reserved => drive_during_shutdown(system, boundary, &ShutdownDrive::Reserved),
+    | Drive::WaitingForHook => drive_during_shutdown(system, boundary, &ShutdownDrive::WaitingForHook),
   }
 }
 

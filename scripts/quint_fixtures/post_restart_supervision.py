@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture, Mutant
+from quint_fixtures import Mutant, actor_fixture
 
 # The runs from `init` whose failures the parent decides at once.
-FIXTURE = Fixture(
-    spec="crates/fraktor-actor/specs/post_restart_supervision.qnt",
-    out="crates/fraktor-actor/tests/post_restart_supervision_traces.json",
+FIXTURE = actor_fixture("post_restart_supervision",
     runs=(
         "theDefaultParentStopsTheInstalledInstanceTest",
         "customRestartUsesTheSameUidAndSkipsTheFailedInstanceHookTest",

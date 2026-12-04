@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from quint_fixtures import Fixture, Mutant
+from quint_fixtures import Mutant, actor_fixture
 
 # The order of the runs of system_termination.qnt after a failure of the root
 # guardian or of /system, and the order its user_first_on_failure mutant takes.
@@ -16,9 +16,7 @@ USER_FIRST_ORDER = """    .then(postStop).then(closeRef)
 REVERSED = "callbacks.foldl([], (reversed, c) => [c].concat(reversed))"
 
 
-FIXTURE = Fixture(
-    spec="crates/fraktor-actor/specs/system_termination.qnt",
-    out="crates/fraktor-actor/tests/system_termination_traces.json",
+FIXTURE = actor_fixture("system_termination",
     runs=(
         "individualTest",
         "ordinaryTest",
