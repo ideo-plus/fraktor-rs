@@ -32,7 +32,7 @@ on:
 jobs:
   refresh:
     if: ${{ github.event_name != 'merge_group' }}
-    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
+    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@a3fc527cc3b7239ef844d8c03b4ced2e4674d5fa
     permissions:
       contents: read
       checks: write
@@ -53,7 +53,7 @@ jobs:
         coderabbitai	Review limit reached
         cursor	Bugbot couldn't run - usage limit reached
         chatgpt-codex-connector	Codex Review Summary
-      ci_ref: v1
+      ci_ref: a3fc527cc3b7239ef844d8c03b4ced2e4674d5fa
 
   # The queue tests a merge group commit, which has no review threads of its
   # own. The PR number comes from the queue branch name
@@ -82,7 +82,7 @@ jobs:
 
   merge-group-review:
     needs: merge-group-pr
-    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
+    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@a3fc527cc3b7239ef844d8c03b4ced2e4674d5fa
     permissions:
       contents: read
       checks: write
@@ -99,7 +99,7 @@ jobs:
         coderabbitai	Review limit reached
         cursor	Bugbot couldn't run - usage limit reached
         chatgpt-codex-connector	Codex Review Summary
-      ci_ref: v1
+      ci_ref: a3fc527cc3b7239ef844d8c03b4ced2e4674d5fa
 
   merge-group-status:
     name: Publish merge group status
