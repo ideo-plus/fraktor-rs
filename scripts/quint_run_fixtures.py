@@ -1,27 +1,11 @@
-"""Regenerates the fixtures that replay named Quint runs in Rust integration tests (#739).
+"""Regenerate the fixtures for named Quint runs (#739).
 
-`quint test --out-itf` writes the states of each run but not the action that
-led to each state. This script reads the action list from the run's own
-`.then(...)` chain in the spec and stores it next to each state, so a replay
-knows which input to drive. Each fixture maps a run to its states, in order;
-state 0 is the run's first action (its `init`), and every state keeps the
-action that produced it under `action` and the spec variables the replay
-reads, in ITF encoding.
+Every fixture step pairs an action from the run's `.then(...)` chain with
+the ITF state it produced. Mutants get their own fixtures and omit the run's
+expectations and any steps they cannot take.
 
-A fixture can also name mutants: a copy of the spec with textual edits, each
-of which must match exactly once. The same runs of each mutant go to
-`<fixture>_<mutant>_traces.json`, so the replay can show that the real
-implementation rejects them. A mutant's copy of the spec has no
-`.expect(...)`: a broken mode fails what a run expects, and `quint test`
-writes no state after a failed `expect`. Where the copy cannot take a step of
-a run, the mutant names it as skipped; the copy's run is the same chain
-without those steps, so it reaches the same inputs its own way.
-
-    python3 scripts/quint_run_fixtures.py                 # rewrite every fixture
-    python3 scripts/quint_run_fixtures.py --check         # fail if one differs
-    python3 scripts/quint_run_fixtures.py system_termination   # only this one
-
-The quint is the one pinned in package-lock.json (node_modules/.bin/quint).
+Run `python3 scripts/quint_run_fixtures.py` to write the fixtures with the
+pinned Quint CLI. Add `--check` to compare them or a fixture name to select one.
 """
 
 from __future__ import annotations
