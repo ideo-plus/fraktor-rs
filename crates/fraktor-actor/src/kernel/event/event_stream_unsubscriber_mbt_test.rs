@@ -41,13 +41,19 @@
 //!   posted are delivered in the same step. The system's own start registers
 //!   inside the borrow it holds, which the model describes; a stream made
 //!   later posts them instead.
+//! - `startSystem(logDeadLetters, fault)`: `ActorSystem::with_setup` with the
+//!   traced setting. Subscriber 0 becomes the actor resolved at
+//!   `/system/deadLetterListener`, and the replay uses the system's stream.
+//! - `subscribeOnSystemStream(s)`: `EventStream::subscribe` on that stream,
+//!   then delivery of its registration notice.
 //! - `subscribe(t, s)`, `unsubscribe(t, s)`: the table change of the stream,
 //!   `bus.subscribe` or `bus.unsubscribe_all`. The notice waits with caller `t`.
 //! - `post(t)`: the notice of caller `t`, `register_with_unsubscriber` for a
 //!   subscribe and `notify_unsubscriber(.., false)` for an unsubscribe.
 //! - `deliverNoticeWith`, `deliverNoticeOwnedOnlyBug`: the first held notice is
 //!   let through, and the systems run until idle.
-//! - `deliverTerminated`: nothing; the unsubscriber has already handled it.
+//! - `deliverTerminated` and `deliverTerminatedWith`: the unsubscriber has
+//!   already handled `Terminated` during `stop`.
 //! - `stop(s)`: `ActorSystem::stop` of subscriber `s` on the system that owns
 //!   it, then a run until idle.
 //!
@@ -61,11 +67,11 @@
 //! `lastAction` are not compared: the replay has one thread, so its lends are
 //! never refused.
 //!
-//! The negative controls replay the spec's four broken steps against the same
-//! driver: delivery without the recheck on `Register`, without the recheck on
-//! `Unregister`, a caller that watches at once under the executor's lock
-//! (`watchAndUnlockBug` runs the stream's post), and a delivery that watches
-//! only the subscribers of its own system, the shape before #649.
+//! The negative controls replay delivery without the rechecks, a caller that
+//! watches at once under the executor's lock (`watchAndUnlockBug` runs the
+//! stream's post), and a delivery that watches only its own subscribers.
+//! The system startup controls skip the listener or unsubscriber, or keep a
+//! stopped actor subscribed. The replay uses the system's stream for all three.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet},
@@ -73,6 +79,7 @@ use alloc::{
   string::String,
   vec::Vec,
 };
+use core::num::NonZeroU32;
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig},
@@ -83,14 +90,16 @@ use spin::Mutex;
 
 use super::super::{EventStream, UnsubscriberNotice};
 use crate::kernel::{
-  actor::Props,
+  actor::{DeadLetterLogLimit, DeadLetterSettings, Props},
+  actor_path::ActorPath,
   actor_ref::ActorRef,
   actor_system::ActorSystem,
   event::EventClass,
   executor::ShardBoundary,
   message::{Envelope, Message},
+  setup::ActorSystemSetup,
   sync::Arc,
-  tests::{assert_all_rejected, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
+  tests::{assert_all_rejected, pick_bool, pick_i64, rejected_as_named, run_mbt, run_mbt_with_step, ChannelBoundary},
 };
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
@@ -99,6 +108,9 @@ const SPEC: &str = "specs/event_stream_unsubscriber.qnt";
 const SEED: &str = "0x431";
 const SAMPLES: usize = 60;
 const STEPS: usize = 16;
+const SYSTEM_NAME: &str = "EventStreamUnsubscriberMbt";
+const LISTENER: i64 = 0;
+const SYSTEM_SUBSCRIBER: i64 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
@@ -252,15 +264,35 @@ struct World {
   subscribers: [ActorRef; 4],
 }
 
+enum StreamTarget {
+  Additional,
+  System(DeadLetterLogLimit),
+}
+
 impl World {
-  fn new() -> Self {
+  fn new(target: StreamTarget) -> Self {
     let boundary = Arc::new(HoldingBoundary { inner: ChannelBoundary::new(), held: Mutex::new(Vec::new()) });
-    let mut system = ActorSystem::new("EventStreamUnsubscriberMbt", boundary.clone());
+    let (mut system, stream, s0, s1) = match target {
+      | StreamTarget::Additional => {
+        let mut system = ActorSystem::new(SYSTEM_NAME, boundary.clone());
+        let stream = EventStream::new(system.downgrade(), false);
+        let [s0, s1] = [0, 1].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: &ActorRef, _: Message| {}));
+        (system, stream, s0, s1)
+      },
+      | StreamTarget::System(limit) => {
+        let setup = ActorSystemSetup::empty().and(DeadLetterSettings::new(limit, None));
+        let mut system = ActorSystem::with_setup(SYSTEM_NAME, boundary.clone(), setup);
+        let stream = system.event_stream();
+        let listener_path =
+          ActorPath::from_string(&format!("pekko://{SYSTEM_NAME}/system/deadLetterListener")).expect("listener path");
+        let listener = system.resolve_actor_ref(&listener_path);
+        let subscriber = system.actor_of(Props::empty());
+        (system, stream, listener, subscriber)
+      },
+    };
     let mut other = ActorSystem::new("EventStreamUnsubscriberMbtOther", Arc::new(ChannelBoundary::new()));
-    let [s0, s1, s2] =
-      [0, 1, 2].map(|s| system.function_ref(&format!("subscriber-{s}"), |_: &ActorRef, _: Message| {}));
+    let s2 = system.function_ref("subscriber-2", |_: &ActorRef, _: Message| {});
     let foreign = other.actor_of(Props::empty());
-    let stream = EventStream::new(system.downgrade(), false);
     let mut world = Self { system, other, boundary, stream, subscribers: [s0, s1, s2, foreign] };
     world.settle();
     world
@@ -313,6 +345,12 @@ impl World {
     self.stream.setup.lock().unsubscriber.clone()
   }
 
+  fn settle_registration_notices(&mut self) {
+    while self.boundary.release_first(|message| message.is::<UnsubscriberNotice>()) {
+      self.settle();
+    }
+  }
+
   fn deliver_first(&mut self, select: impl Fn(&Message) -> bool) -> Result {
     if !self.boundary.release_first(select) {
       return Err(std::io::Error::other("the boundary holds nothing to deliver").into());
@@ -353,9 +391,29 @@ impl EventStreamUnsubscriberDriver {
   fn start_unsubscriber(&mut self) -> Result {
     let world = self.world()?;
     world.stream.start_unsubscriber();
-    while world.boundary.release_first(|message| message.is::<UnsubscriberNotice>()) {
-      world.settle();
-    }
+    world.settle_registration_notices();
+    Ok(())
+  }
+
+  fn start_system(&mut self, step: &Step) -> Result {
+    let limit = if pick_bool(step, "logDeadLetters")? {
+      DeadLetterLogLimit::Count(NonZeroU32::MIN)
+    } else {
+      DeadLetterLogLimit::Off
+    };
+    self.world = None;
+    self.world = Some(World::new(StreamTarget::System(limit)));
+    Ok(())
+  }
+
+  fn subscribe_on_system_stream(&mut self, step: &Step) -> Result {
+    let world = self.world()?;
+    let subscriber = world.subscriber(pick_i64(step, "s")?)?;
+    world
+      .stream
+      .subscribe(Some(subscriber), EventClass::of::<i32>())
+      .map_err(|_| std::io::Error::other("the subscriber is not null"))?;
+    world.settle_registration_notices();
     Ok(())
   }
 
@@ -434,7 +492,7 @@ impl Driver for EventStreamUnsubscriberDriver {
     match step.action_taken.as_str() {
       | "init" => {
         self.world = None;
-        self.world = Some(World::new());
+        self.world = Some(World::new(StreamTarget::Additional));
         self.outbox = [None, None];
         Ok(())
       },
@@ -448,6 +506,8 @@ impl Driver for EventStreamUnsubscriberDriver {
         Ok(())
       },
       | "startUnsubscriber" => self.start_unsubscriber(),
+      | "startSystem" => self.start_system(step),
+      | "subscribeOnSystemStream" => self.subscribe_on_system_stream(step),
       | "subscribe" => self.change_table(step, Kind::Register),
       | "unsubscribe" => self.change_table(step, Kind::Unregister),
       | "post" | "watchAndUnlockBug" => self.post(pick_i64(step, "t")?),
@@ -455,7 +515,7 @@ impl Driver for EventStreamUnsubscriberDriver {
       | "deliverNoticeWith" | "deliverNoticeOwnedOnlyBug" => {
         self.world()?.deliver_first(|message| message.is::<UnsubscriberNotice>())
       },
-      | "deliverTerminated" => Ok(()),
+      | "deliverTerminated" | "deliverTerminatedWith" => Ok(()),
       | "stop" => {
         let s = pick_i64(step, "s")?;
         let world = self.world()?;
@@ -505,6 +565,54 @@ fn event_stream_unsubscriber_matches_quint_spec() {
     STEPS,
     EventStreamUnsubscriberDriver::default(),
   );
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn system_event_stream_matches_quint_through_subscriber_stop() {
+  for step in ["stepSystemStart", "stepSystemStartOff"] {
+    run_mbt_with_step(step, SPEC, step, SEED, 1, 4, EventStreamUnsubscriberDriver::default());
+  }
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_system_start_without_unsubscriber() {
+  assert_rust_rejects("stepBugSystemWithoutUnsubscriber", (1, 1), Some("startSystem"), |model, rust| {
+    !model.started
+      && rust.started
+      && model.subscribed == BTreeSet::from([LISTENER])
+      && rust.subscribed == model.subscribed
+      && model.watched.is_empty()
+      && rust.watched == BTreeSet::from([LISTENER])
+  });
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_system_start_without_dead_letter_listener() {
+  assert_rust_rejects("stepBugSystemWithoutListener", (1, 1), Some("startSystem"), |model, rust| {
+    model.started
+      && rust.started
+      && !model.alive.contains(&LISTENER)
+      && rust.alive.contains(&LISTENER)
+      && model.subscribed.is_empty()
+      && rust.subscribed == BTreeSet::from([LISTENER])
+  });
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn rust_rejects_system_stream_keeping_a_stopped_subscriber() {
+  assert_rust_rejects("stepBugSystemKeepsStoppedSubscriber", (1, 4), Some("deliverTerminatedWith"), |model, rust| {
+    model.quiescent
+      && rust.quiescent
+      && model.alive == rust.alive
+      && !rust.alive.contains(&SYSTEM_SUBSCRIBER)
+      && model.watched == rust.watched
+      && model.subscribed == BTreeSet::from([LISTENER, SYSTEM_SUBSCRIBER])
+      && rust.subscribed == BTreeSet::from([LISTENER])
+  });
 }
 
 #[test]
