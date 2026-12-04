@@ -54,8 +54,9 @@ scripts/quint_fsm_timing_cases.py, which the spec side checks with
 scripts/quint_fsm_timing_mutants.py) that the replay can take and that depart
 from the spec's trace of the same seed in the compared state.
 
-The stop reason cases use named runs. Each mutant contributes the trace up
-to the failed expectation, using the same clock plan as its passing run.
+The stop reason and timer boundary cases use named runs. Boundary cases
+carry the system tick and clock readings from the model. Each mutant
+contributes the trace up to its first disagreement with the passing run.
 """
 
 from __future__ import annotations
@@ -91,6 +92,18 @@ STOP_REASON_RUNS = {
     "recorded_reason": ("recordedReasonKeepsTimerUntilItFiresTest", "M33"),
     "stop_from_state": ("fsmStateStopRecordsNormalTest", "M34"),
 }
+TIMED_RUNS = {
+    "cancelBeforePanicDoesNotDeliverTest": {"M35": "cancelFromReceive"},
+    "cancelFromFailingTestTransitionDoesNotDeliverTest": {"M36": "cancelFromTestTransition"},
+    "zeroFixedDelayCancelsOldReservationTest": {"M37": "advanceTimedClock"},
+    "zeroFixedRateCancelsOldReservationTest": {"M37": "advanceTimedClock"},
+    "defaultTickNamedDelayLimitTest": {"M38": "startTimedPoisonPill"},
+    "configuredTickNamedDelayLimitTest": {"M39": "startTimedPoisonPill"},
+    "stateDeadlineCheckedAfterTransitionTest": {"M38": "setStateTimed", "M39": "setStateTimed"},
+    "infiniteTimeoutSkipsDelayCheckTest": {},
+}
+CANCEL_IN_HANDLER = {"cancelFromReceive", "cancelFromTestTransition"}
+TIMED_START = {"startTimedPoisonPill", "startZeroFixedDelay", "startZeroFixedRate"}
 
 
 def big(value):
@@ -136,9 +149,8 @@ def picks(state):
 
 
 def fixed_picks(state: dict) -> dict:
-    # The stop reason runs only pick goto targets and start one named timer.
     match state["lastAction"]:
-        case "ordinary" | "acceptNamed":
+        case "ordinary" | "acceptNamed" | "setStateTimed":
             return {**UNUSED, "kind": "Goto", "target": big(state["lastTarget"]), "ov": tag(state["lastOverride"])}
         case "start:new":
             [(name, row)] = state["timers"]["#map"]
@@ -350,6 +362,16 @@ def named_run(source: str, run: str, expected_exit: int) -> list[dict]:
         return json.loads(trace.read_text())["states"]
 
 
+def require_divergence(run: str, ident: str, positive: list[dict], mutant: list[dict]) -> None:
+    if not 0 < len(mutant) <= len(positive):
+        raise SystemExit(f"{ident}: {run} must fail within the passing run's steps")
+    index = len(mutant) - 1
+    if (mutant[:index] != positive[:index]
+            or mutant[index] != {**positive[index], "compare": mutant[index]["compare"]}
+            or mutant[index]["compare"] == positive[index]["compare"]):
+        raise SystemExit(f"{ident}: {run} must first disagree on the failed step's observed state")
+
+
 def stop_reason_traces() -> dict:
     source = (ROOT / SPEC).read_text()
     cases = {mutant.ident: mutant for mutant in MUTANTS}
@@ -362,16 +384,60 @@ def stop_reason_traces() -> dict:
         positive = fixture_steps(states, planned)
         broken = named_run(apply_edits(source, cases[ident].edits), run, expected_exit=1)
         mutant = fixture_steps(broken, planned)
-        if not 0 < len(mutant) <= len(positive):
-            raise SystemExit(f"{ident}: {run} must fail within the passing run's steps")
-        prefix, last = mutant[:-1], mutant[-1]
-        expected = positive[len(prefix)]
-        if (prefix != positive[:len(prefix)]
-                or last != {**expected, "compare": last["compare"]}
-                or last["compare"] == expected["compare"]):
-            raise SystemExit(f"{ident}: {run} must first disagree on the failed step's observed state")
+        require_divergence(run, ident, positive, mutant)
         traces[label] = positive
         traces[ident.lower()] = mutant
+    return traces
+
+
+def timed_steps(states: list[dict]) -> list[dict]:
+    steps = []
+    remaining = iter(states)
+    for state in remaining:
+        action = state["lastAction"]
+        timing = state["timing"]
+        now = big(timing["nowMs"])
+        delay = big(timing["delayMs"])
+        observed = state
+        chosen = UNUSED
+        if action in CANCEL_IN_HANDLER:
+            # Move the clock from inside the Rust callback, before it panics.
+            # Observe after the executor has had a chance to fire the old timer.
+            observed = next(remaining)
+            if observed["lastAction"] != "advanceTimedClock":
+                raise ValueError(f"{action} must cross the old timer's deadline")
+            delay = big(observed["timing"]["nowMs"]) - now
+            chosen = {**UNUSED, "name": timing["name"]}
+        elif action in TIMED_START:
+            chosen = {**UNUSED, "name": timing["name"]}
+        elif action in {"setStateTimed", "ordinary"}:
+            chosen = fixed_picks(state)
+        elif action not in {"advanceTimedClock", "init"}:
+            raise ValueError(f"unexpected timed step {action!r}")
+        steps.append({
+            "step": action, "time": now, "delay": delay, "picks": chosen,
+            "compare": {**compared(observed), "failure": timing["failure"]},
+        })
+    return steps
+
+
+def timed_traces() -> list[dict]:
+    source = (ROOT / SPEC).read_text()
+    cases = {mutant.ident: mutant for mutant in MUTANTS}
+    traces = []
+    for run, controls in TIMED_RUNS.items():
+        states = named_run(source, run, expected_exit=0)
+        steps = timed_steps(states)
+        mutants = []
+        for ident, action in controls.items():
+            broken = named_run(apply_edits(source, cases[ident].edits), run, expected_exit=1)
+            mutant = timed_steps(broken)
+            require_divergence(run, ident, steps, mutant)
+            if mutant[-1]["step"] != action:
+                raise SystemExit(f"{ident}: {run} must disagree at {action}")
+            mutants.append({"ident": ident, "steps": mutant})
+        traces.append({"run": run, "tick_ms": big(states[0]["timing"]["tickMs"]), "steps": steps, "mutants": mutants})
+        print(f"{run}: {', '.join(step['step'] for step in steps)}")
     return traces
 
 
@@ -405,6 +471,7 @@ def main() -> int:
     parts = ['"traces":[\n' + ",\n".join(lines) + "\n]"]
     parts += [f'"{ident.lower()}":{compact(chosen)}' for ident, chosen in mutants.items()]
     parts += [f'"{label}":{compact(trace)}' for label, trace in stop_reason_traces().items()]
+    parts += ['"timer_boundaries":[\n' + ",\n".join(compact(trace) for trace in timed_traces()) + "\n]"]
     fixture = "{" + ",\n".join(parts) + "}\n"
     if sys.argv[1:] == ["--write"]:
         FIXTURE.write_text(fixture)
