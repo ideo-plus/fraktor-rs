@@ -22,6 +22,7 @@ use std::sync::Mutex;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::dispatch::AcquireCell;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::UnwindCatcher;
 
@@ -86,10 +87,12 @@ impl SharedTables {
   }
 
   fn queued_to_dead_letters_by_ref(&self, target: &ActorRef) {
-    if let Some(mut cell) = self.take_cell(target) {
-      self.queued_to_dead_letters(&mut cell);
-      self.put_cell(cell);
-    }
+    let Some(AcquireCell::Acquired(mut cell)) = self.mailbox_of(target).map(|mailbox| mailbox.acquire_cell_for_run())
+    else {
+      return;
+    };
+    self.queued_to_dead_letters(&mut cell);
+    self.put_cell(cell);
   }
 
   fn capacities_of(&self, owner: &ActorRef) -> (CapacityLimit, CapacityLimit) {
@@ -8501,7 +8504,10 @@ mod stage4c2_tests {
     executor.run_until_idle();
 
     let mailbox = executor.mailbox_of(&sibling).unwrap();
-    let cell = executor.take_cell(&sibling).expect("the sibling is registered and has a cell");
+    // A run takes the cell out of the mailbox this way (`MailboxRun::run`).
+    let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
+      panic!("the sibling is registered and has a cell");
+    };
     assert!(!mailbox.has_cell());
 
     executor.stop(&child);
