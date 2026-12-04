@@ -87,7 +87,7 @@ fn the_generator_is_send_and_sync() {
   assert_send_and_sync::<RandomIdGenerator>();
 }
 
-// The original maps a `nextInt(65536)` draw `x` to `x - Short.MinValue`. These
+// The original maps a `nextInt(65536)` draw `x` to `x + Short.MinValue`. These
 // three draws are the range ends and the point that maps to zero; an `as i16`
 // cast without the offset, or an offset in the wrong direction, breaks them.
 #[test]
@@ -109,15 +109,12 @@ fn a_draw_of_65535_maps_to_the_maximum() {
 // step, so this guards against a subtraction done in the narrower type.
 #[test]
 fn every_draw_maps_into_the_short_range() {
-  for draw in [1_u16, 1000, 40000, 65534] {
+  for draw in u16::MIN..=u16::MAX {
     let id = super::to_id(draw);
     assert_eq!(i32::from(id), i32::from(draw) - 32768);
   }
 }
 
-// The entropy failure must be reported rather than swallowed or replaced by
-// another policy. The branch cannot be reached in a test, so this only pins the
-// error value the implementation returns.
 #[test]
 fn the_entropy_error_names_the_failure() {
   assert!(!IdGenerationError::EntropyUnavailable.to_string().is_empty());
@@ -132,12 +129,12 @@ const FAILING_SECURE: super::DrawSources =
 
 #[test]
 fn thread_local_random_reads_the_thread_local_source() {
-  assert_eq!(super::next_id_from(IdGeneratorPolicy::ThreadLocalRandom, &CONTROLLED), Ok(super::to_id(1)));
+  assert_eq!(generator(IdGeneratorPolicy::ThreadLocalRandom).next_id_from(&CONTROLLED), Ok(super::to_id(1)));
 }
 
 #[test]
 fn secure_random_reads_the_secure_source() {
-  assert_eq!(super::next_id_from(IdGeneratorPolicy::SecureRandom, &CONTROLLED), Ok(super::to_id(2)));
+  assert_eq!(generator(IdGeneratorPolicy::SecureRandom).next_id_from(&CONTROLLED), Ok(super::to_id(2)));
 }
 
 // A failing secure source is reported as is; the thread-local source is not
@@ -145,7 +142,7 @@ fn secure_random_reads_the_secure_source() {
 #[test]
 fn a_secure_source_failure_is_returned_without_falling_back() {
   assert_eq!(
-    super::next_id_from(IdGeneratorPolicy::SecureRandom, &FAILING_SECURE),
+    generator(IdGeneratorPolicy::SecureRandom).next_id_from(&FAILING_SECURE),
     Err(IdGenerationError::EntropyUnavailable)
   );
 }
