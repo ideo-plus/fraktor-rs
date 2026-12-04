@@ -393,9 +393,9 @@ impl TestActorRef {
   ///
   /// # Panics
   ///
-  /// Panics with the failure's message when the behaviour fails, as
-  /// the exception Pekko's `receive` lets through reaches its caller,
-  /// and when the actor has stopped.
+  /// Panics when the actor has stopped or when called from the actor's own
+  /// receive handler, which already holds the actor's cell. Panics with
+  /// the failure's message when the behaviour fails.
   pub fn receive<M: Any + Send + Sync>(&self, message: M) {
     let sender = self.dead_letters.clone();
     self.receive_with(message, sender);
@@ -408,7 +408,8 @@ impl TestActorRef {
   ///
   /// # Panics
   ///
-  /// Panics as [`receive`](Self::receive) does.
+  /// Panics under the same conditions as [`receive`](Self::receive),
+  /// including reentry from the actor's own receive handler.
   pub fn receive_with_sender<M: Any + Send + Sync>(&self, message: M, sender: ActorRef) {
     self.receive_with(message, sender);
   }
