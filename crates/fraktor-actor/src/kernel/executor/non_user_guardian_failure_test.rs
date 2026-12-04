@@ -289,18 +289,25 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
       .unwrap();
     let other_branch = executor.try_spawn_user(Props::new(|| Guardian), Some("other")).unwrap();
     executor.run_until_idle();
+    // What the upper notification finds: whether a Resume, a Recreate or a
+    // Terminate has reached a queue, and whether the sibling or the other
+    // branch has stopped (a Terminate the stop takes in the same task never
+    // waits in a queue). The callback runs inside the system, so it records
+    // and the test asserts after the drain.
     let shared = executor.shared.clone();
-    let stopped_later = [child.clone(), sibling.clone(), other_branch.clone()];
+    let stopped_later = [sibling.clone(), other_branch.clone()];
+    let at_notice: Arc<Mutex<Option<(bool, [bool; 2])>>> = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&at_notice);
     let trace = Arc::new(ProviderTrace {
       on_first: Some(Box::new(move || {
         let executor = Executor { shared: shared.clone() };
-        observe_arrivals(&executor);
-        let early = take_observation(&executor).unwrap();
-        assert!(early.iter().all(|(_, message)| {
-          !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. } | SystemMessage::Terminate)
-        }));
-        assert!(stopped_later.iter().all(|actor| !executor.is_actor_terminated(actor)));
+        let early = take_observation(&executor).unwrap_or_default();
+        let sent_early = early.iter().any(|(_, message)| {
+          matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. } | SystemMessage::Terminate)
+        });
+        let stopped = stopped_later.each_ref().map(|actor| executor.is_actor_terminated(actor));
         arm_observation(&executor);
+        *seen.lock().unwrap() = Some((sent_early, stopped));
       })),
       ..ProviderTrace::default()
     });
@@ -310,6 +317,11 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
     let driver = GatedExecutor::new(Executor { shared: executor.shared.clone() });
     Executor::lend(&driver, observed_drain);
     let sends = take_observation(&executor).unwrap();
+    assert_eq!(
+      *at_notice.lock().unwrap(),
+      Some((false, [false, false])),
+      "the stop began before the upper notification"
+    );
     assert!(sends
       .iter()
       .all(|(_, message)| !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. })));
