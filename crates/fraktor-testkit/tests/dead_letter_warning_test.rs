@@ -17,7 +17,7 @@
 use std::process::Command;
 
 use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::Logging::{EventSink, Warning};
+use fraktor_actor::kernel::actor::Logging::{Error, EventSink, LogEvent, LogLevel, Mdc, Warning};
 use fraktor_testkit::{
   event_filter::{EventFilter, EventSinkRegistry},
   fraktorspec::FraktorSpec,
@@ -85,10 +85,20 @@ fn testkit_dead_letter_warning_prints_only_unfiltered_events() {
   for muted in ["ordinary muted warning", "letter muted at first stage", "letter muted at second stage"] {
     assert!(!stdout.contains(muted), "printed muted warning {muted}:\n{stdout}");
   }
+  for expected in [
+    "[ERROR] [sample] boom\nTestCause\n",
+    "[ERROR] [AUDIT] [sample][requestId:7][user:alice] request failed\nDiagnosticCause: permission denied\n",
+  ] {
+    assert_eq!(stdout.matches(expected).count(), 1, "expected {expected:?} once in stdout:\n{stdout}");
+  }
 }
 
 fn exercise_warning_output() {
   let registry = EventSinkRegistry::new();
+  registry.publish(&Error::with_cause_name("TestCause", "sample".into(), 0, "boom"));
+  registry.publish(&DiagnosticError {
+    mdc: Mdc::from([("requestId".into(), 7_i32.into()), ("user".into(), "alice".into())]),
+  });
   let ordinary_filter = registry.arm(EventFilter::warning().with_message("ordinary muted warning"));
   registry.publish(&Warning::new("output regression".to_owned(), 0, "ordinary visible warning"));
   registry.publish(&Warning::new("output regression".to_owned(), 0, "ordinary muted warning"));
@@ -106,4 +116,42 @@ fn exercise_warning_output() {
       dead_letters.tell(text, dead_letters.clone());
     }
   });
+}
+
+struct DiagnosticError {
+  mdc: Mdc,
+}
+
+impl LogEvent for DiagnosticError {
+  fn level(&self) -> LogLevel {
+    LogLevel::Error
+  }
+
+  fn log_source(&self) -> &str {
+    "sample"
+  }
+
+  fn log_class(&self) -> i32 {
+    0
+  }
+
+  fn message(&self) -> &str {
+    "request failed"
+  }
+
+  fn mdc(&self) -> &Mdc {
+    &self.mdc
+  }
+
+  fn marker_name(&self) -> Option<&str> {
+    Some("AUDIT")
+  }
+
+  fn cause_name(&self) -> Option<&str> {
+    Some("DiagnosticCause")
+  }
+
+  fn cause_message(&self) -> Option<&str> {
+    Some("permission denied")
+  }
 }
