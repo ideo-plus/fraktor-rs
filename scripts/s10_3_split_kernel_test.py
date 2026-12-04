@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -31,6 +32,7 @@ SCRATCH_PATHS = (
     "crates/fraktor-actor",
     "rustfmt.toml",
     "docs/design/issue-206-file-origin.tsv",
+    "mbt-replays.json",
     "scripts/aislop-accepted.json",
     "scripts/check_crate_dependencies.py",
     "scripts/check_crate_dependencies_test.py",
@@ -40,6 +42,7 @@ SCRATCH_PATHS = (
     "scripts/condition_one_coverage.py",
     "scripts/fsm_timer_scan_coverage.py",
     "scripts/issue-263/irq-model/irq_model_test.rs",
+    "scripts/mbt_test_selection_test.py",
     "scripts/src-hygiene-allow-baseline.json",
     "tools/embedded-link-check",
     "tools/jdk-utf8-replacement/check_counts.py",
@@ -373,6 +376,18 @@ class ApplyTest(unittest.TestCase):
         self.assertIn('PREFIX = "kernel_crate::kernel::tests::ownership::"', coverage)
         scan = (self.root / "scripts/fsm_timer_scan_coverage.py").read_text(encoding="utf-8")
         self.assertIn('TEST_MODULE = "kernel_crate::kernel::executor::executor_value::tests::"', scan)
+
+    def test_the_replays_of_the_kernel_name_the_kernel_source_tests_binary(self) -> None:
+        rows = json.loads((self.root / split.MBT_REPLAYS).read_text(encoding="utf-8"))
+        kernel = [row for entries in rows.values() for row in entries.values() if row["source"].startswith(split.NEW_SOURCE)]
+        self.assertTrue(kernel)
+        for row in kernel:
+            self.assertNotIn("package", row)
+            self.assertEqual(row["manifest"], split.KERNEL_SOURCE_TESTS_MANIFEST)
+            self.assertEqual(row["target"], split.KERNEL_SOURCE_TESTS_TARGET)
+            self.assertTrue(row["test"].startswith(f"{split.KERNEL_SOURCE_TESTS_MODULE}::kernel::"), row["test"])
+        ci = (self.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn(f"{split.QUINT_MBT_RUN} cargo test --locked --manifest-path {split.KERNEL_SOURCE_TESTS_MANIFEST} ", ci)
 
     def test_the_kernel_root_has_its_file_origin_row(self) -> None:
         rows = (self.root / "docs/design/issue-206-file-origin.tsv").read_text(encoding="utf-8").splitlines()

@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import posixpath
 import re
@@ -73,11 +74,13 @@ TOOL_LOCKS = (
 PATH_FILES = (
     ".github/workflows/ci.yml",
     "AGENTS.md",
+    "mbt-replays.json",
     "docs/design/issue-206-file-origin.tsv",
     "scripts/aislop-accepted.json",
     "scripts/condition_one_coverage.py",
     "scripts/fsm_timer_scan_coverage.py",
     "scripts/issue-263/irq-model/irq_model_test.rs",
+    "scripts/mbt_test_selection_test.py",
     "scripts/src-hygiene-allow-baseline.json",
     "tools/embedded-link-check/README.md",
     "tools/jdk-utf8-replacement/check_counts.py",
@@ -438,6 +441,14 @@ fn main() {
 """
 
 KERNEL_SOURCE_TESTS_LIB = "unittests src/lib.rs [kernel_source_tests]"
+# The quint job's MBT commands, wrapped so that the job's check of the replays
+# sees what they select (#922).
+QUINT_MBT_RUN = 'PATH="$PWD/node_modules/.bin:$PATH" python3 scripts/mbt_test_selection.py --job quint run --step "quint-connect MBT" --'
+# The replays of the kernel's tests: their test binary is kernel-source-tests's
+# library, which names the kernel's tests under its module of the kernel crate.
+MBT_REPLAYS = "mbt-replays.json"
+KERNEL_SOURCE_TESTS_MANIFEST = "tools/kernel-source-tests/Cargo.toml"
+KERNEL_SOURCE_TESTS_TARGET = "kernel_source_tests"
 KERNEL_SOURCE_TESTS_STEP = "kernel unit tests with the blocking waits (#950)"
 OLD_KERNEL_SOURCE_TESTS_MODULE = "bundle_source"
 KERNEL_SOURCE_TESTS_MODULE = "kernel_crate"
@@ -1104,9 +1115,9 @@ def step_test_jobs(tree: Tree) -> None:
     replace_once(
         tree,
         path,
-        '          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored\n',
-        '          PATH="$PWD/node_modules/.bin:$PATH" cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored\n'
-        f'          PATH="$PWD/node_modules/.bin:$PATH" cargo test --locked {source_tests} _mbt_test:: -- --ignored\n',
+        f"          {QUINT_MBT_RUN} cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored\n",
+        f"          {QUINT_MBT_RUN} cargo test -p fraktor-actor --lib _mbt_test:: -- --ignored\n"
+        f"          {QUINT_MBT_RUN} cargo test --locked {source_tests} _mbt_test:: -- --ignored\n",
     )
     for features in ("--features test-support ", ""):
         replace_once(
@@ -1158,6 +1169,27 @@ def step_type_names(tree: Tree) -> None:
     )
 
 
+def step_mbt_replays(tree: Tree) -> None:
+    """The replays of the kernel's tests name the test binary they now run in (#922)."""
+    rows = json.loads(tree.read(MBT_REPLAYS))
+    for entries in rows.values():
+        for replay_id, row in entries.items():
+            if not row["source"].startswith(NEW_SOURCE + "/") or "manifest" in row:
+                continue
+            if row.get("package") != "fraktor-actor" or row["target"] != "fraktor_actor" or not row["test"].startswith("kernel::"):
+                raise Drift(f"{MBT_REPLAYS}: replay {replay_id} of the kernel is in neither the old nor the new form")
+            entries[replay_id] = {
+                ("manifest" if key == "package" else key): (
+                    KERNEL_SOURCE_TESTS_MANIFEST if key == "package"
+                    else KERNEL_SOURCE_TESTS_TARGET if key == "target"
+                    else f"{KERNEL_SOURCE_TESTS_MODULE}::{value}" if key == "test"
+                    else value
+                )
+                for key, value in row.items()
+            }
+    tree.write(MBT_REPLAYS, json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
+
+
 def step_test_map(tree: Tree) -> None:
     """Item 8: the map compare_test_runs.py reads the moved tests through."""
     write_new(tree, TEST_MAP, TEST_MAP_TEXT)
@@ -1186,6 +1218,7 @@ STEPS = (
     step_paths,
     step_file_origin,
     step_type_names,
+    step_mbt_replays,
     step_test_map,
 )
 
