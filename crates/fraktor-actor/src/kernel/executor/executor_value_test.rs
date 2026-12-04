@@ -6445,10 +6445,10 @@ mod closed_mailbox_system_messages {
     let line = listener
       .on_event(&event, Duration::ZERO, &|m| executor.dead_letters_shared.is_suppressed(m))
       .expect("the listener writes the Resume");
-    assert!(
-      line.contains("[fraktor_actor::kernel::dispatch::system_message::Resume]"),
-      "the class name is the kind of the system message, not `SystemMessage`: {line}"
-    );
+    let system_message = core::any::type_name::<SystemMessage>();
+    let resume =
+      alloc::format!("[{}::Resume]", system_message.strip_suffix("::SystemMessage").expect("the enum's own name"));
+    assert!(line.contains(&resume), "the class name is the kind of the system message, not `SystemMessage`: {line}");
   }
 
   // Issue #297: `Create` for a closed mailbox is a plain

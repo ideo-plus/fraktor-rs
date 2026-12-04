@@ -14,7 +14,11 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use alloc::{format, string::ToString, vec::Vec};
+use alloc::{
+  format,
+  string::{String, ToString},
+  vec::Vec,
+};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
@@ -64,6 +68,13 @@ fn never_suppressed(_: &Message) -> bool {
   false
 }
 
+/// The name the port gives a system message's `kind`: the module path of
+/// `SystemMessage`, as its type name shows it, and the kind.
+fn system_message_kind(kind: &str) -> String {
+  let system_message = core::any::type_name::<SystemMessage>();
+  format!("{}::{kind}", system_message.strip_suffix("::SystemMessage").expect("the enum's own name"))
+}
+
 // A `DeadLetter` carrying `Create` is logged under its kind, not
 // `SystemMessage`: the line names `...system_message::Create`.
 #[test]
@@ -77,7 +88,7 @@ fn a_system_message_dead_letter_is_logged_under_its_kind() {
   let line = listener.on_event(&AnyDeadLetter::DeadLetter(&dead), Duration::ZERO, &never_suppressed);
   let line = line.expect("the listener logs an unlimited dead letter");
   assert!(
-    line.contains("[fraktor_actor::kernel::dispatch::system_message::Create]"),
+    line.contains(&format!("[{}]", system_message_kind("Create"))),
     "the line names the kind of the system message, not the enum: {line}"
   );
 }
@@ -97,7 +108,7 @@ fn a_resume_dead_letter_is_logged_under_its_kind() {
   let line = listener.on_event(&AnyDeadLetter::DeadLetter(&dead), Duration::ZERO, &never_suppressed);
   let line = line.expect("the listener logs an unlimited dead letter");
   assert!(
-    line.contains("[fraktor_actor::kernel::dispatch::system_message::Resume]"),
+    line.contains(&format!("[{}]", system_message_kind("Resume"))),
     "the line names the kind of the system message, not the enum: {line}"
   );
 }
@@ -163,8 +174,7 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
     assert!(info.mdc().is_empty(), "{kind:?}");
     assert_eq!(info.marker(), None, "{kind:?}");
     assert_eq!(info.marker_name(), Some("pekkoDeadLetter"), "{kind:?}");
-    let system_message = core::any::type_name::<crate::kernel::dispatch::SystemMessage>();
-    let create = format!("{}::Create", system_message.strip_suffix("::SystemMessage").expect("the enum's own name"));
+    let create = system_message_kind("Create");
     assert_eq!(info.marker_property("pekkoMessageClass"), Some(create.as_str()), "{kind:?}");
     assert_eq!(info.marker_property("unknown"), None, "{kind:?}");
   }
