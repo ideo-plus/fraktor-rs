@@ -26,9 +26,9 @@ use portable_atomic::{AtomicI32, Ordering};
 
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
 #[cfg(fraktor_blocking_api)]
 use crate::kernel::actor_system::WaitDrivers;
-use crate::kernel::actor_ref::{DeadLettersEndpoint, Endpoint, GatedBoundary, RoutedBoundary, SystemRoute};
 use crate::kernel::dispatch::{Mailbox, SystemMessage};
 use crate::kernel::executor::BoundaryGate;
 use crate::kernel::executor::ExecutorId;

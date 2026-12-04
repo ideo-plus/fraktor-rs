@@ -178,9 +178,8 @@ impl TerminationFuture {
     max: Duration,
   ) -> Result<Result<Terminated, TerminationFailure>, TerminationWaitError> {
     let deadline = WaitDeadline::after(max);
-    let sleeper = execution_host().new_wait_signal().map(|signal| alloc::sync::Arc::new(SignalWaker::new(signal)));
-    let waker =
-      sleeper.as_ref().map_or_else(|| Waker::noop().clone(), |sleeper| Waker::from(alloc::sync::Arc::clone(sleeper)));
+    let sleeper = execution_host().new_wait_signal().map(|signal| Arc::new(SignalWaker::new(signal)));
+    let waker = sleeper.as_ref().map_or_else(|| Waker::noop().clone(), |sleeper| Waker::from(Arc::clone(sleeper)));
     let mut context = Context::from_waker(&waker);
     let mut future = self.clone();
     loop {

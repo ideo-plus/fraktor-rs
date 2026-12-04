@@ -1,10 +1,11 @@
 //! The waker a blocking wait hands to the future it polls.
 
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::task::Wake;
 
 use fraktor_actor_port::WakeSignal;
+
+use crate::kernel::sync::Arc;
 
 /// Wakes a blocking wait by raising the signal the wait sleeps on.
 ///
