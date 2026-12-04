@@ -25,7 +25,8 @@ fn a_cancel_before_the_deadline_stops_the_job() {
 #[test]
 fn a_job_that_ran_cannot_be_cancelled_afterwards() {
   let (ran, done) = mpsc::channel();
-  let cancel = schedule_cancellable(Duration::ZERO, Box::new(move || ran.send(()).expect("the test waits for the job")));
+  let cancel =
+    schedule_cancellable(Duration::ZERO, Box::new(move || ran.send(()).expect("the test waits for the job")));
 
   done.recv_timeout(Duration::from_secs(2)).expect("the job ran");
   assert!(!cancel.cancel(), "a cancel after the job ran does not report success");
