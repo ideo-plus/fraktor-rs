@@ -77,7 +77,7 @@
 
 専用の軽い workflow を `pull_request` の `opened`、`reopened`、`synchronize`、`edited` で動かす。現在の `Main PR CI` に本文編集のトリガーを足すと、既存の必須チェックの結果を隠す問題が再発する。issue のラベルだけが変わる場合はこのトリガーでは起動しないので、報告期間は手動でも再評価できるようにする。 [現行の `Main PR CI`](../../.github/workflows/main-pr-ci.yml)、[Actions のイベント](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 
-GitHub の読み取り権限で PR の本文、base、head を取得する。GraphQL の `closingIssuesReferences(excludeUserLinked: true)` と各 issue の `labels` をページ末尾まで読む。PR ファイルは REST の `pulls/{number}/files` をページ末尾まで読み、`changedFiles` と件数を照合する。途中の head・base の変更、REST の 3,000 ファイル上限を超える差分、API エラーは判定不能とする。`GITHUB_TOKEN` は `contents: read`、`pull-requests: read`、`issues: read` で試す。PR の本文やファイル名はデータとして渡す。サイドバーだけの手動リンク、コミットメッセージだけの `Fixes`、`bug` ラベルの付け忘れは、この対象指定から外れる。 [GitHub の close リンク](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)、[GraphQL の PR 項目](https://docs.github.com/en/graphql/reference/pulls)、[PR ファイルの REST API](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files)
+GitHub の読み取り権限で PR の本文と head を取得する。GraphQL の `closingIssuesReferences(excludeUserLinked: true)` と各 issue の `labels` をページ末尾まで読む。差分は API のファイル一覧ではなく、checkout した Git の 2 つのコミットの内容を比べて得る。REST の `pulls/{number}/files` の 3,000 ファイルの上限やページの読み残しは、判定に入らない。途中の head の変更と API エラーは判定不能とする。`GITHUB_TOKEN` は `contents: read`、`pull-requests: read`、`issues: read` で動かす。PR の本文は環境変数とデータとして渡し、式でシェルに埋め込まない。サイドバーだけの手動リンク、コミットメッセージだけの `Fixes`、`bug` ラベルの付け忘れは、この対象指定から外れる。 [GitHub の close リンク](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)、[GraphQL の PR 項目](https://docs.github.com/en/graphql/reference/pulls)
 
 ### bug PR の判定を実行する
 
@@ -88,7 +88,7 @@ MBT #708：bug-708
 MBT 対象外 #1068：期限の計算の溢れの直しで、状態を持たない（#877 の C 区分）
 ```
 
-`MBT #番号` の後には、対象一覧の対象 ID、`run` 名、再生のテスト名（完全名か末尾の関数名）を空白か読点で区切って並べる。指した対象はすべて、その issue 番号の行でなければならない。HTML のコメントとコードブロックの中の行は読まない。番号のない `MBT 対象外：` は「issue の参照がない」と報告する。
+`MBT #番号` の後には、対象一覧の対象 ID、`run` 名、再生のテスト名（完全名か末尾の関数名）を空白か読点で区切って並べる。行の残りはすべて名前として読むので、説明は別の行に書く。指した対象はすべて、その issue 番号の行でなければならない。HTML のコメントとコードブロックの中の行は読まない。番号のない `MBT 対象外：` は「issue の参照がない」と報告する。
 
 照合は経路の内容で行う。比較の範囲は、PR では base との merge base から head まで、マージキューではグループの各コミットからその親まで。対象一覧と対応表は比較の先の版から読むので、新しい bug は対象行を同じ差分に入れる。次のどれかが追加か変更されていれば、その経路を充足とする。
 
@@ -96,11 +96,11 @@ MBT 対象外 #1068：期限の計算の溢れの直しで、状態を持たな�
 - fixture の `run` のキーの値。
 - 再生の Rust のテスト関数の本体。コメントを除いた字句で比べる。ほかの対象が同じテストを共有しているときは証拠に数えない。
 
-同じファイルのほかの `run`・キー・関数、コメントだけの編集、無関係な仕様、移動と削除は充足にならない。移動は、基線の対象行が指す古い場所と、head の新しい場所の内容を比べる。`run` の宣言は変えずに補助の定義だけを直した場合は、`.qnt` の証拠にならない。再生成した fixture のキーが証拠になる。`run` を省いた対象行（#923 の乱択再生）では、共有のない Rust の再生だけが証拠になる。
+同じファイルのほかの `run`・キー・関数、コメントだけの編集、無関係な仕様、移動と削除は充足にならない。移動は、基線の対象行が指す古い場所と、head の新しい場所の内容を比べる。基線に対象行がなければ、Git の改名の検出で古い場所をたどる。`run` の宣言は変えずに補助の定義だけを直した場合は、`.qnt` の証拠にならない。再生成した fixture のキーが証拠になる。`run` を省いた対象行（#923 の乱択再生）では、共有のない Rust の再生だけが証拠になる。
 
 本文、close 先（`excludeUserLinked: true`）、ラベルは、判定の前後に 2 回 GraphQL で読む。close 先とラベルを全件読めない場合、GraphQL のエラー、2 回の読み取りの不一致、起動時と違う head は、判定不能として報告する。マージキューでは、`base_sha..head_sha` の first-parent のコミットごとに、`headCommit` が一致し、`baseCommit` が親と一致するキューの項目から PR を決める。最後の PR は ref の `pr-<番号>` と一致しなければならない。対応しないコミットがあれば判定不能とする。合っている PR ごとに、そのコミットの差分だけで判定するので、前の PR の `.qnt` の変更が後ろの bug PR を通すことはない。
 
-job は報告をサマリーに書き、充足しなくても成功で終わる。必須にするときは `--enforce` を付ける。未充足なら終了コード 1、判定不能なら 2 で落ちる。issue のラベルだけを変えたときは、PR の `Bug PR MBT` の実行を再実行すれば、本文とラベルを読み直す。main に入る前のブランチや過去の PR は、`gh workflow run ci.yml --ref <ブランチ> -f jobs=bug-pr-mbt -f pr_numbers="820 1075"` で判定できる。`python3 scripts/bug_pr_mbt_test.py` は、一時リポジトリのコミットと GitHub の偽の応答で、別経路の変更、別の PR の変更、取得の欠けなどの対照を再現する。
+job は報告をサマリーに書き、充足しなくても成功で終わる。判定の途中で例外が出たときも、判定不能として報告する。必須にするときは `--enforce` を付ける。未充足なら終了コード 1、判定不能なら 2 で落ちる。issue のラベルだけを変えたときは、PR の `Bug PR MBT` の実行を再実行すれば、本文とラベルを読み直す。main に入る前のブランチや過去の PR は、`gh workflow run ci.yml --ref <ブランチ> -f jobs=bug-pr-mbt -f pr_numbers="820 1075"` で判定できる。`python3 scripts/bug_pr_mbt_test.py` は、一時リポジトリのコミットと GitHub の偽の応答で、別経路の変更、別の PR の変更、取得の欠けなどの対照を再現する。
 
 初期は PR の報告だけに出す。必須にする前に `merge_group` でも issue ラベルと本文を取り直し、各 PR の差分に対して同じ判定をする。現行のキューは複数 PR をまとめられるため、グループ全体の一つの差分を入力にすると、前の PR の `.qnt` 変更が別の bug PR を通してしまう。`MergeQueueEntry` の base・head とイベントの SHA を突き合わせ、グループに含まれる PR を解決できるか CI で試してから必須にする。外部 fork での読み取り権限と、本文・ラベル更新後の再評価も確認する。 [既存のキュー検査](../../.github/workflows/review-thread-resolution.yml)、[GitHub の merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
 

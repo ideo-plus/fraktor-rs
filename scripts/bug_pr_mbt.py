@@ -22,7 +22,8 @@ import argparse
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+import traceback
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -95,8 +96,29 @@ class PullRequestVerdict:
         return self.indeterminate is None and all(verdict.passed for verdict in self.issues)
 
 
+def renamed_paths(base, head):
+    """Map each path that base..head renames to its path in base."""
+    fields = git(head.root, "diff", "--name-status", "-M", "-z", base.commit, head.commit).split("\0")
+    renames, index = {}, 0
+    while index + 1 < len(fields):
+        if fields[index].startswith("R"):
+            renames[fields[index + 2]] = fields[index + 1]
+            index += 3
+        else:
+            index += 2
+    return renames
+
+
+def base_route_of(route, base_routes, renames):
+    """The route as base had it: its base row, or its head row with moved files traced back."""
+    if route.target in base_routes:
+        return base_routes[route.target]
+    return replace(route, **{key: renames.get(getattr(route, key), getattr(route, key)) for key in ("spec", "fixture", "source")})
+
+
 def judge_claim(issue, names, base, head, routes, base_routes):
     details, failed = [], False
+    renames = renamed_paths(base, head)
     shared_tests = {}
     for route in routes.values():
         if route.source and route.test:
@@ -116,7 +138,7 @@ def judge_claim(issue, names, base, head, routes, base_routes):
             continue
         for route in own:
             shared = len(shared_tests.get((route.source, route.test), ())) > 1
-            evidence, problem = route_evidence(base, head, route, base_routes.get(route.target), shared)
+            evidence, problem = route_evidence(base, head, route, base_route_of(route, base_routes, renames), shared)
             if problem or not evidence:
                 details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
                 failed = True
@@ -286,11 +308,17 @@ def main(argv=None, graphql=gh_graphql):
     group.add_argument("--head-ref", required=True)
     args = parser.parse_args(argv)
     if args.command == "pr":
-        verdicts = evaluate_pull_request(args.root, graphql, args.repo, args.number, args.base, args.expect_head)
         context = f"PR #{args.number}、比較の基線 `{args.base}` との merge base"
     else:
-        verdicts = evaluate_merge_group(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
         context = f"マージグループ `{args.head_ref}`（`{args.base}`..`{args.head}`）"
+    try:
+        if args.command == "pr":
+            verdicts = evaluate_pull_request(args.root, graphql, args.repo, args.number, args.base, args.expect_head)
+        else:
+            verdicts = evaluate_merge_group(args.root, graphql, args.repo, args.base, args.head, args.head_ref)
+    except Exception as error:  # noqa: BLE001 - a checker fault is reported as indeterminate, not as a red check
+        traceback.print_exc()
+        verdicts = [PullRequestVerdict(getattr(args, "number", 0), (), indeterminate=f"判定の途中のエラー: {error!r}")]
     sys.stdout.write(render(verdicts, context) + "\n")
     return exit_code(verdicts, args.enforce)
 

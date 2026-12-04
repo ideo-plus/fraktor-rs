@@ -225,6 +225,17 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.write(bug_pr_mbt_routes.REPLAYS, {moved: REPLAYS[SPEC]})
         self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
 
+    def test_a_move_under_a_new_row_does_not_satisfy(self):
+        moved = "crates/demo/specs/moved.qnt"
+        self.repo.git("mv", SPEC, moved)
+        targets = json.loads(json.dumps(TARGETS))
+        for row in targets["targets"].values():
+            row["spec"] = moved
+        targets["targets"]["bug-5"] = {**targets["targets"]["bug-1"], "issue": 5}
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {moved: REPLAYS[SPEC]})
+        self.assert_missing(self.verdict("MBT #5: bug-5", issues=(5,)), "経路の内容の追加・変更がない")
+
     def test_a_removal_does_not_satisfy(self):
         self.repo.git("rm", "-q", SPEC)
         self.assert_missing(self.verdict("MBT #1: bug-1"), f"head に `{SPEC}` の `demo::aTest` がない")
@@ -376,6 +387,16 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.write(bug_pr_mbt_routes.TARGETS, {"targets": {"bug-1": {"issue": 1}}})
         code, output = self.run_pr("MBT #1: bug-1", [issue(1)], enforce=True)
         self.assertEqual(code, 2)
+
+    def test_a_checker_fault_is_reported_and_fails_only_in_enforce_mode(self):
+        def broken(query, variables):
+            raise RuntimeError("boom")
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, output = self.run_pr("", [], github=broken)
+            self.assertEqual(code, 0)
+            self.assertIn("判定の途中のエラー: RuntimeError('boom')", output)
+            self.assertEqual(self.run_pr("", [], enforce=True, github=broken)[0], 2)
 
     def test_graphql_errors_are_indeterminate(self):
         responses = [
