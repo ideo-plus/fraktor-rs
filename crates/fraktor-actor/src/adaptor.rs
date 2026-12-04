@@ -17,9 +17,10 @@ mod status_reply;
 mod status_reply_ack;
 mod termination_wait_error;
 
+pub use fraktor_actor_adaptor_std::dns::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError};
+pub use fraktor_actor_adaptor_std::id::{RandomIdGenerator, UnsupportedIdGeneratorPolicyError};
 pub use fraktor_actor_adaptor_std::{
-  CondvarSignal, RandomIdGenerator, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock,
-  SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError, UnsupportedIdGeneratorPolicyError, UnwindCatcher,
+  CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher,
 };
 
 pub use actor_not_found::ActorNotFound;
