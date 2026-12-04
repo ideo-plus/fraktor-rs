@@ -1,6 +1,6 @@
 # #1046 変更行に限定した cargo-mutants の手動試行
 
-PR で cargo-mutants を自動起動するかを判断するため、変更行に重なる変異だけを検査する手動のブランチ CI を2ケースで流した。どちらのケースも1ジョブ4〜6分で終わり、選んだ変異はすべて検出した。打ち切りの訓練では、未完了の件数と成果物が残ることを確かめた。 [#1046](https://github.com/ideo-plus/fraktor-rs/issues/1046) · [#1018 の実測](issue-1018-mailbox-status-cargo-mutants.md) · [#1007 の実測](issue-1007-cargo-mutants.md)
+PR で cargo-mutants を自動起動するかを判断するため、変更行に重なる変異だけを検査する手動のブランチ CI を2ケースで流した。どちらのケースも1ジョブ4〜6分で終わり、選んだ変異はすべて検出した。打ち切りの訓練では、未完了の件数と成果物が残ることと、変異の残ったソースを片づけの段で戻せることを確かめた。 [#1046](https://github.com/ideo-plus/fraktor-rs/issues/1046) · [#1018 の実測](issue-1018-mailbox-status-cargo-mutants.md) · [#1007 の実測](issue-1007-cargo-mutants.md)
 
 ## 推奨は「ラベルで起動する非必須ジョブを次に試す」
 
@@ -56,8 +56,33 @@ PR で cargo-mutants を自動起動するかを判断するため、変更行�
 - 記録は残った。`summary.json` は選択5、判定1、未完了4、215.01秒、終了コード137を示した。`outcomes.json` には基準と1件目の結果が入っていた。
 - 成果物は保存された。ログ、`outcomes.json`、`debug.log` がある。
 - `/usr/bin/time` の `real` は215.01秒で、`timeout --signal=INT` の直後に cargo-mutants が止まった。終了コードは137で、2件目の変異のビルド中だった。
-- `--in-place` のため、変異を入れたままのソースが作業ツリーに残った（`tree-after.txt` に `M crates/fraktor-actor/src/kernel/dispatch/mailbox_status.rs`）。ランナーは使い捨てで、成果物の保存には影響しなかった。ただし打ち切りの後に同じジョブでソースを使う段を置いてはいけない。
+- `--in-place` のため、変異を入れたままのソースが作業ツリーに残った（`tree-after.txt` に `M crates/fraktor-actor/src/kernel/dispatch/mailbox_status.rs`）。次の節の片づけの段で、記録してから戻す。
 - ジョブは失敗で終わる。打ち切りを成功に見せないためで、非必須のジョブなので問題はない。
+
+## 打ち切りの後の片づけ
+
+cargo-mutants は `--in-place` で作業ツリーのソースを書き換えて検査する。途中で止めると、そのときの変異が戻されずに残る。訓練では、2件目の変異（63行の `is_scheduled()` が常に `false` を返す）が入ったまま止まった。そのまま後の段でソースを使うと、変異の入ったコードをビルドや検査に使ってしまう。
+
+そこで、変異の段の直後に、成否を問わず動く片づけの段を置く。手順は次のとおり。
+
+1. `git status --porcelain -- crates Cargo.lock` を `tree-after.txt` に書く。
+2. 差分があれば、`git diff -- crates Cargo.lock` を `left-mutant.diff` に書く。そのあと `git checkout -- crates Cargo.lock` で戻す。
+3. `git diff --exit-code -- crates Cargo.lock` で、戻ったことを確かめる。戻らなければこの段が失敗する。
+4. 戻した後の `git status --porcelain` を `tree-restored.txt` に書く。
+
+片づけの段は `if: always()` で動かす。変異の段が打ち切りで失敗しても、片づけは必ず走る。集計と成果物の保存はその後に置く。変異の段が正常に終わった場合は、変異の段の中で作業ツリーが元のままかを確かめる。差分が残っていれば、cargo-mutants の不具合として段を失敗させる。打ち切りのときのジョブの終了コードは、cargo-mutants のもの（124 か 137）のままにする。
+
+この段を probe ブランチに足し、3ケースを流し直して確かめた。 [run 47351356979](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979) · [打ち切りの成果物](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/artifacts/15850885516)
+
+| ケース | 変異の段 | 片づけの段 | `tree-after.txt` | `tree-restored.txt` | 集計 |
+|---|---|---|---|---|---|
+| MailboxStatus-cutoff | 失敗（137） | 成功 | `M …/mailbox_status.rs` | 空 | 選択5、判定1、未完了4 |
+| MailboxStatus | 成功 | 成功 | 空 | 空 | 選択5、判定5、未完了0 |
+| CounterMatrix | 成功 | 成功 | 空 | 空 | 選択7、判定7、未完了0 |
+
+打ち切りのケースの `left-mutant.diff` には、残っていた変異（63行を `false` に置き換えたもの）がそのまま入っていた。片づけの後の段（集計と成果物の保存）も成功した。
+
+ローカルの作業ツリーで `--in-place` を使うと、打ち切りや Ctrl-C（訓練と同じ SIGINT）で同じことが起きうる。未コミットの変更がある作業ツリーでは使わない。使った後は `git status` で変異が残っていないかを確かめる。
 
 1回目の run の集計は、判定数を `outcomes.json` の `total_mutants` から取っていた。2回目からは、`outcomes` の中の基準以外の件数で数えた。打ち切りの訓練でも `total_mutants` は1で、判定した件数と同じだった。2つの数え方は、どの run でも同じ値になった。
 
@@ -88,10 +113,11 @@ PR で cargo-mutants を自動起動するかを判断するため、変更行�
 |---|---|---|
 | [47347321602](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602) | `ce9c7081f` | 2ケース。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/artifacts/15848281875) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/artifacts/15850465075) |
 | [47349414060](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060) | `d2b556ad2` | 2ケースの再走と打ち切りの訓練。判定数を `outcomes` の件数で数えた。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15848337823) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15850467536) · [打ち切り](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15849317417) |
+| [47351356979](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979) | `49335d9d3` | 打ち切りの後の片づけの段を足して、3ケースを流し直した。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/artifacts/15850579557) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/artifacts/15849194350) · [打ち切り](https://github.com/ideo-plus/fraktor-rs/actions/runs/47351356979/artifacts/15850885516) |
 
-ジョブの定義は probe ブランチの `ci.yml` にだけ置いた。 [試行の workflow](https://github.com/ideo-plus/fraktor-rs/blob/d2b556ad2d9d475050543edf1266538b69bbaa36/.github/workflows/ci.yml#L520-L714)
+ジョブの定義は probe ブランチの `ci.yml` にだけ置いた。 [試行の workflow](https://github.com/ideo-plus/fraktor-rs/blob/49335d9d39cd7f77f676177a26588ce1cfb1ac38/.github/workflows/ci.yml#L520-L724)
 
 ```sh
 gh workflow run ci.yml -R ideo-plus/fraktor-rs --ref probe/1046-mutants-in-diff -f jobs=cargo-mutants
-gh run download 47349414060 -R ideo-plus/fraktor-rs
+gh run download 47351356979 -R ideo-plus/fraktor-rs
 ```
