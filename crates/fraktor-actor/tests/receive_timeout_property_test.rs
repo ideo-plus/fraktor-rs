@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+#![deny(clippy::unreachable)]
+
 // Property-based tests of the receive timeout (the design of #200,
 // docs/design/issue-200-receive-timeout.md, section 6, properties P1 to P5).
 //
@@ -360,19 +362,37 @@ struct State {
   version: u32,
 }
 
+// A message the test sends to the actor. The `ReceiveTimeout` a fired task
+// enqueues is not one of them.
 #[derive(Clone, Debug)]
-enum Envelope {
+enum Sent {
   Influencing(Vec<ReceiveTimeoutSetting>),
   Transparent(Vec<ReceiveTimeoutSetting>),
   Crash(Vec<ReceiveTimeoutSetting>),
   StopAChild(Vec<ReceiveTimeoutSetting>),
+}
+
+impl Sent {
+  fn real_message(&self) -> Message {
+    match self {
+      | Sent::Influencing(settings) => Message::new(Influencing(settings.clone())),
+      | Sent::Transparent(settings) => Message::new(Transparent(settings.clone())),
+      | Sent::Crash(settings) => Message::new(Crash(settings.clone())),
+      | Sent::StopAChild(settings) => Message::new(StopAChild(settings.clone())),
+    }
+  }
+}
+
+#[derive(Clone, Debug)]
+enum Envelope {
+  Sent(Sent),
   ReceiveTimeout(Duration),
 }
 
 impl Envelope {
   // `ReceiveTimeoutCompat.isNotInfluenceReceiveTimeout`.
   fn influences(&self) -> bool {
-    !matches!(self, Envelope::Transparent(_))
+    !matches!(self, Envelope::Sent(Sent::Transparent(_)))
   }
 }
 
@@ -494,21 +514,21 @@ impl Model {
         self.deliveries.push(Delivery { at: self.now, timeout: *timeout });
         false
       },
-      | Envelope::Influencing(settings) | Envelope::Transparent(settings) => {
+      | Envelope::Sent(Sent::Influencing(settings) | Sent::Transparent(settings)) => {
         settings.iter().for_each(|setting| self.set_receive_timeout(*setting));
         false
       },
-      | Envelope::Crash(settings) => {
+      | Envelope::Sent(Sent::Crash(settings)) => {
         settings.iter().for_each(|setting| self.set_receive_timeout(*setting));
         true
       },
-      | Envelope::StopAChild(_) => false,
+      | Envelope::Sent(Sent::StopAChild(_)) => false,
     };
     self.check_receive_timeout_if_needed(&envelope, before);
     if failed {
       self.check_receive_timeout(true);
     }
-    if let Envelope::StopAChild(settings) = &envelope {
+    if let Envelope::Sent(Sent::StopAChild(settings)) = &envelope {
       settings.iter().for_each(|setting| self.set_receive_timeout(*setting));
     }
   }
@@ -538,9 +558,9 @@ impl Model {
     }
   }
 
-  fn send(&mut self, envelope: Envelope) {
+  fn send(&mut self, sent: Sent) {
     if !self.stopped {
-      self.mailbox.push_back(envelope);
+      self.mailbox.push_back(Envelope::Sent(sent));
     }
   }
 
@@ -572,7 +592,7 @@ enum Step {
   Advance(Duration),
   // Moves the clock first and sends before the system is driven, so a task
   // that comes due is fired behind the message.
-  Send { advance_first: Duration, envelope: Envelope },
+  Send { advance_first: Duration, sent: Sent },
   // Moves the clock to one nanosecond before the scheduled deadline, then
   // to the deadline (P1).
   ProbeDeadline,
@@ -591,28 +611,16 @@ fn random_step(rng: &mut SplitMix64) -> Step {
     return Step::Stop;
   }
   let advance_first = if rng.chance(30) { random_advance(rng) } else { Duration::ZERO };
-  let envelope = match rng.below(100) {
-    | 0..=2 => Envelope::Crash(random_settings(rng, 2)),
+  let sent = match rng.below(100) {
+    | 0..=2 => Sent::Crash(random_settings(rng, 2)),
     // The clock does not move first: a `ReceiveTimeout` fired behind the
     // message could be handled before or after the hook, and the model
     // fixes no order between the two.
-    | 3..=12 => {
-      return Step::Send { advance_first: Duration::ZERO, envelope: Envelope::StopAChild(random_settings(rng, 2)) }
-    },
-    | 13..=45 => Envelope::Influencing(random_settings(rng, 3)),
-    | _ => Envelope::Transparent(random_settings(rng, 3)),
+    | 3..=12 => return Step::Send { advance_first: Duration::ZERO, sent: Sent::StopAChild(random_settings(rng, 2)) },
+    | 13..=45 => Sent::Influencing(random_settings(rng, 3)),
+    | _ => Sent::Transparent(random_settings(rng, 3)),
   };
-  Step::Send { advance_first, envelope }
-}
-
-fn real_message(envelope: &Envelope) -> Message {
-  match envelope {
-    | Envelope::Influencing(settings) => Message::new(Influencing(settings.clone())),
-    | Envelope::Transparent(settings) => Message::new(Transparent(settings.clone())),
-    | Envelope::Crash(settings) => Message::new(Crash(settings.clone())),
-    | Envelope::StopAChild(settings) => Message::new(StopAChild(settings.clone())),
-    | Envelope::ReceiveTimeout(_) => unreachable!("the test never sends a ReceiveTimeout itself"),
-  }
+  Step::Send { advance_first, sent }
 }
 
 fn advance_both(harness: &Harness, model: &mut Model, by: Duration) {
@@ -644,10 +652,10 @@ fn run_step(harness: &mut Harness, model: &mut Model, step: &Step, seed: u64, in
       advance_both(harness, model, *by);
       drive_both(harness, model);
     },
-    | Step::Send { advance_first, envelope } => {
+    | Step::Send { advance_first, sent } => {
       advance_both(harness, model, *advance_first);
-      harness.actor.tell(real_message(envelope), harness.spec.system().dead_letters());
-      model.send(envelope.clone());
+      harness.actor.tell(sent.real_message(), harness.spec.system().dead_letters());
+      model.send(sent.clone());
       drive_both(harness, model);
     },
     | Step::ProbeDeadline => {
