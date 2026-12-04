@@ -1,7 +1,7 @@
 # module-wiring（旧 module-wiring-lint、`no_parent_reexport`）
 
 旧 lint は HIR のモジュール木と名前解決を使っていた。新チェッカーは `mod foo;` を rustc と同じ規則でファイルに解決し、
-子モジュールがあるかどうかを、そのファイルの構文から判定する。旧 UI の 28 ケースのうち 27 ケースが一致し、残る 1 ケースは抑制を写さないことによる意図した差異である。
+子モジュールがあるかどうかを、そのファイルの構文から判定する。旧 UI の 28 ケースはすべて一致した。
 
 ## 旧 lint から写したもの
 
@@ -126,8 +126,11 @@ S6c で、`fraktor-actor-port` と `fraktor-actor-adaptor-std` を責務ごと�
 ## 例外規定と抑制
 
 - 旧 lint の例外規定は prelude（宣言と `use` の両方）と sibling test hook の 2 つで、どちらもそのまま写した
-- 旧 lint の `// allow module_wiring::no_parent_reexport`（直前の行か同じ行）は写さない。抑制の手段は無い（#1044）。`syn-check:` のコメントは、それ自体が違反になり、何も抑制しない。ルールは `#[allow]` 属性も読まない
-- 旧 UI の `allow_comment_ok.rs` は、旧コメントで許可していた 13 行目と 15 行目も違反になる。意図した差異として `SPEC.differences` に書いた
+- 旧 lint の `// allow module_wiring::no_parent_reexport`（直前の行か同じ行）は、共通のコメント指定
+  `// syn-check: allow(module-wiring) -- <理由>` に置き換える。ルールは旧形式のコメントを読まない
+- 抑制の範囲は旧 lint と違う。`allow` は次の構文要素の範囲全体にかかるので、インラインモジュールの前に書くと、
+  中の宣言と `use` もすべて抑制する。旧コメントは、その 1 アイテムにしか効かなかった。行末のコメントでは抑制できないので、直前の行に書く
+- 旧 UI の `allow_comment_ok.rs` は、旧コメントの行と、行末コメントの直前の空行をコメント指定に置き換えた（`SPEC.adaptations`）
 
 ## 既知の限界
 

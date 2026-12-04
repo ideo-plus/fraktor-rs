@@ -13,7 +13,6 @@ fn findings(fixture: &str) -> Vec<(usize, String)> {
   report
     .violations
     .iter()
-    .filter(|violation| violation.rule == "ambiguous-suffix")
     .map(|violation| {
       let label = violation.message.split_once(" は曖昧").map_or(violation.message.as_str(), |(label, _)| label);
       (violation.position.line, label.to_string())
@@ -108,19 +107,10 @@ fn tokens_inside_a_macro_invocation_are_not_seen() {
 }
 
 #[test]
-fn a_comment_suppresses_nothing_in_the_next_element() {
+fn a_comment_covers_the_next_element_and_everything_inside_it() {
   expect(
     "suppressed.rs",
-    &[
-      (2, "`ExternalManager` (struct)"),
-      (4, "`OtherManager` (struct)"),
-      (8, "`cache_manager` (field)"),
-      (9, "`other_manager` (field)"),
-      (14, "`run_service` (method)"),
-      (14, "`job_engine` (variable)"),
-      (15, "`local_util` (variable)"),
-      (20, "`request_runtime` (variable)"),
-    ],
+    &[(4, "`OtherManager` (struct)"), (9, "`other_manager` (field)"), (20, "`request_runtime` (variable)")],
   );
 }
 
@@ -143,8 +133,8 @@ fn a_file_without_items_has_no_file_name_violation() {
 }
 
 #[test]
-fn allow_file_does_not_suppress_the_file_name() {
-  assert_eq!(lines("file_name/suppressed_engine.rs"), vec![2]);
+fn allow_file_suppresses_the_file_name() {
+  assert_eq!(lines("file_name/suppressed_engine.rs"), Vec::<usize>::new());
 }
 
 #[test]

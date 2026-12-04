@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt::Write as _, time::Duration};
 
 use serde_json::{Value, json};
 
-use crate::{layout::Layout, parse_failure::ParseFailure, violation::Violation};
+use crate::{layout::Layout, parse_failure::ParseFailure, suppression_record::SuppressionRecord, violation::Violation};
 
 /// The result of one run.
 #[derive(Debug)]
@@ -12,6 +12,7 @@ pub struct Report {
   pub rules: Vec<&'static str>,
   pub files_checked: usize,
   pub violations: Vec<Violation>,
+  pub suppressions: Vec<SuppressionRecord>,
   pub parse_failures: Vec<ParseFailure>,
   pub elapsed: Duration,
 }
@@ -38,6 +39,7 @@ impl Report {
             "files_checked": self.files_checked,
             "violations": self.violations.len(),
             "violations_by_rule": by_rule,
+            "suppressions": self.suppressions.len(),
             "parse_failures": self.parse_failures.len(),
             "elapsed_ms": u64::try_from(self.elapsed.as_millis()).unwrap_or(u64::MAX),
         },
@@ -47,6 +49,14 @@ impl Report {
             "line": violation.position.line,
             "column": violation.position.column,
             "message": violation.message,
+        })).collect::<Vec<_>>(),
+        "suppressions": self.suppressions.iter().map(|record| json!({
+            "path": record.path.to_string_lossy(),
+            "line": record.line,
+            "scope": if record.file_scope { "file" } else { "next" },
+            "rules": record.rules,
+            "reason": record.reason,
+            "used": record.used,
         })).collect::<Vec<_>>(),
         "parse_failures": self.parse_failures.iter().map(|failure| json!({
             "path": failure.path.to_string_lossy(),
@@ -72,11 +82,24 @@ impl Report {
     for failure in &self.parse_failures {
       let _ = writeln!(text, "{}: parse failure: {}", failure.path.display(), failure.message);
     }
+    for record in &self.suppressions {
+      let _ = writeln!(
+        text,
+        "{}:{}: suppression ({}{}): {} -- {}",
+        record.path.display(),
+        record.line,
+        if record.file_scope { "file" } else { "next" },
+        if record.used { "" } else { ", unused" },
+        record.rules.join(", "),
+        record.reason
+      );
+    }
     let _ = writeln!(
       text,
-      "{} files, {} violations, {} parse failures, {} ms",
+      "{} files, {} violations, {} suppressions, {} parse failures, {} ms",
       self.files_checked,
       self.violations.len(),
+      self.suppressions.len(),
       self.parse_failures.len(),
       self.elapsed.as_millis()
     );

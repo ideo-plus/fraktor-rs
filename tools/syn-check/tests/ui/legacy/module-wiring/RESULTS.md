@@ -7,7 +7,7 @@
 | ケース | 旧 lint の期待 | 新チェッカーの結果 | 判定 | 備考 |
 |---|---|---|---|---|
 | `alias_violation.rs` | 違反 1 件（`alias_violation.rs:9`） | 違反 1 件（`alias_violation.rs:9`） | 一致 |  |
-| `allow_comment_ok.rs` | 違反 1 件（`allow_comment_ok.rs:6`） | 違反 3 件（`allow_comment_ok.rs:6`、`allow_comment_ok.rs:13`、`allow_comment_ok.rs:15`） | 差異あり（意図どおり） | 差異の理由: #1044 で抑制の仕組みを消した。旧 lint の許可（`#[allow]` 属性と許可コメント）は写さないので、旧 lint が許可していた箇所も違反になる |
+| `allow_comment_ok.rs` | 違反 1 件（`allow_comment_ok.rs:6`） | 違反 1 件（`allow_comment_ok.rs:6`） | 一致 | フィクスチャ変更 `allow_comment_ok.rs`: 12 行目の旧コメント `// allow module_wiring::no_parent_reexport` を `// syn-check: allow(module-wiring)` に置き換えた。15 行目は行末の旧コメントで許可していたので、直前の空行（14 行目）を同じコメント指定に置き換えた。15 行目の行末コメントは残したが、新チェッカーは読まない |
 | `brace_non_leaf_violation.rs` | 違反 2 件（`brace_non_leaf_violation.rs:6`、`brace_non_leaf_violation.rs:11`） | 違反 2 件（`brace_non_leaf_violation.rs:6`、`brace_non_leaf_violation.rs:11`） | 一致 |  |
 | `brace_ok.rs` | クリーン | クリーン | 一致 |  |
 | `glob_non_leaf_violation.rs` | 違反 2 件（`glob_non_leaf_violation.rs:6`、`glob_non_leaf_violation.rs:11`） | 違反 2 件（`glob_non_leaf_violation.rs:6`、`glob_non_leaf_violation.rs:11`） | 一致 |  |
@@ -35,4 +35,4 @@
 | `sibling_test_hook_ok_test.rs` | クリーン | クリーン | 一致 |  |
 | `special_prefix_violation.rs` | 違反 1 件（`special_prefix_violation.rs:9`） | 違反 1 件（`special_prefix_violation.rs:9`） | 一致 |  |
 
-一致 27 件、差異あり（意図どおり） 1 件、不一致 0 件。
+一致 28 件、差異あり（意図どおり） 0 件、不一致 0 件。

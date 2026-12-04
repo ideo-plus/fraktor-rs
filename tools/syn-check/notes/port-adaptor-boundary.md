@@ -39,7 +39,9 @@
 ## 例外規定と抑制
 
 - port の trait（`Box<dyn Port>`、`Arc<dyn Port>`）、`Api` で終わらない core の型、core 以外の型は違反にしない（旧 lint のまま）
-- 旧 `#[allow(port_adaptor_boundary)]` は写さない。抑制の手段は無い（#1044）。`syn-check:` のコメントは、それ自体が違反になり、何も抑制しない。ルールは `#[allow]` 属性も読まない
+- 旧 `#[allow(port_adaptor_boundary)]` は、ファイル、struct、フィールドのどのレベルでも、
+  `// syn-check: allow(port-adaptor-boundary) -- <理由>` と `allow-file` に置き換える。
+  struct の直前のコメントは、その struct のすべてのフィールドを抑制する。ルール側では `#[allow]` 属性を読まない
 - 旧 UI の 3 ケースには allow を使うものが無いので、フィクスチャは変更していない
 
 ## 既知の限界

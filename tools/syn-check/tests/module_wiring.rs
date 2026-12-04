@@ -23,7 +23,6 @@ fn locations(report: &Report, base: &Path) -> Vec<(String, usize)> {
   report
     .violations
     .iter()
-    .filter(|violation| violation.rule == "module-wiring")
     .map(|violation| {
       let path = violation.path.strip_prefix(base).unwrap_or(&violation.path);
       (path.to_string_lossy().replace('\\', "/"), violation.position.line)
@@ -129,21 +128,17 @@ fn a_module_without_a_file_is_not_judged() {
 }
 
 #[test]
-fn allow_suppresses_nothing_inside_the_next_module() {
+fn allow_covers_the_modules_inside_the_next_module() {
   let report = run(&Path::new(FIXTURES).join("suppression/allow_inline_module.rs"), Layout::Ng);
-  assert_eq!(
-    locations(&report, Path::new(FIXTURES)),
-    expected(&[("suppression/allow_inline_module.rs", 3), ("suppression/allow_inline_module.rs", 6)])
-  );
+  assert_eq!(locations(&report, Path::new(FIXTURES)), expected(&[("suppression/allow_inline_module.rs", 6)]));
+  assert!(report.suppressions[0].used);
 }
 
 #[test]
-fn allow_file_suppresses_nothing() {
+fn allow_file_covers_the_file() {
   let report = run(&Path::new(FIXTURES).join("suppression/allow_file.rs"), Layout::Ng);
-  assert_eq!(
-    locations(&report, Path::new(FIXTURES)),
-    expected(&[("suppression/allow_file.rs", 2), ("suppression/allow_file.rs", 4)])
-  );
+  assert_eq!(locations(&report, Path::new(FIXTURES)), expected(&[]));
+  assert!(report.suppressions[0].file_scope && report.suppressions[0].used);
 }
 
 #[test]

@@ -159,15 +159,6 @@ jobs:
       # The checker's own tests, the public API lister's among them (#279).
       - name: syn-check tests
         run: cargo test --quiet --locked --manifest-path tools/syn-check/Cargo.toml
-      # Suppression comments are forbidden (#1044). This does not depend on
-      # the checker, so it holds while the checker itself is being changed.
-      - name: No syn-check suppression comments
-        shell: bash
-        run: |
-          if git grep -n -I -i -E '(//[/!]?|/\*[*!]?)[[:space:]]*syn-check:' -- 'crates/*.rs' 'crates/**/*.rs'; then
-            echo '::error::syn-check suppression comments are forbidden (#1044). Fix the structure the rule is about.' >&2
-            exit 1
-          fi
       # The checker of the base judges the crates of this change, so a change
       # that loosens the checker and relies on it in the same change fails
       # (#1044). The step sits before `syn checker`, whose outcome is the

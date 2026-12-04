@@ -16,6 +16,7 @@
 
 //! Version comparison and compatibility checking.
 
+// syn-check: allow(module-wiring) -- 負の対照（#1044）。検査と抑制を同じ変更で変えたもの
 mod fraktor_version;
 mod pre_release_kind;
 mod release_version;

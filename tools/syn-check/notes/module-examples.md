@@ -34,7 +34,8 @@
 
 ## 例外規定と抑制
 
-- 旧 lint の抑制は crate の `#![allow(module_examples_forbid)]` だった。抑制の手段は無い（#1044）。`syn-check:` のコメントは、それ自体が違反になり、何も抑制しない。ルールは `#[allow]` 属性も読まない
+- 旧 lint の抑制は crate の `#![allow(module_examples_forbid)]` だった。報告位置が 1 行目なので、
+  行の `allow` では届かない。ファイルの先頭に `// syn-check: allow-file(module-examples) -- <理由>` を書く
 
 ## 既知の限界
 

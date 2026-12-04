@@ -45,10 +45,12 @@
 ## 例外規定と抑制
 
 - 例外は `is_sibling_test_module_hook` と `is_tests_module_declaration` の 2 つで、どちらも旧実装のまま写した
-- 抑制の手段は無い（#1044）。`syn-check:` のコメントは、それ自体が違反になり、何も抑制しない。ルールは `#[allow]` 属性も読まない
+- 抑制は共通のコメント指定を使う。`// syn-check: allow(tests-location) -- <理由>` は次の要素全体にかかるので、
+  `#[cfg(test)] mod tests { ... }` の前に置けば、中の `#[cfg(test)]` と `#[test]` の報告もまとめて消える。
+  ファイル全体は `allow-file(tests-location)` で消す。`#[allow(separate_tests)]` は読まない
 - 旧 lint の `#[allow(separate_tests)]` は、`emit_span_lint` を `check_item` の中から呼んでいたので、
   lint レベルは報告位置ではなく、そのファイルで最初に訪問したアイテム（とその祖先）から決まっていたはずである。
-  これはコードから読み取った推測で、旧 lint を走らせて確かめてはいない。新チェッカーは写さない
+  これはコードから読み取った推測で、旧 lint を走らせて確かめてはいない。新チェッカーでは報告位置ごとに抑制する
 
 ## 既知の限界
 

@@ -27,7 +27,9 @@
 
 ## 例外規定と抑制
 
-- 旧 `#[allow(multiple_type_definitions)]` は写さない。抑制の手段は無い（#1044）。`syn-check:` のコメントは、それ自体が違反になり、何も抑制しない。ルールは `#[allow]` 属性も読まない
+- 旧 `#[allow(multiple_type_definitions)]` は、型の直前の行の
+  `// syn-check: allow(type-per-file) -- <理由>` に置き換える
+- 抑制した型も型の一覧には残る（旧 lint と同じ）
 
 ## 既知の限界
 

@@ -6,7 +6,7 @@
 
 | ケース | 旧 lint の期待 | 新チェッカーの結果 | 判定 | 備考 |
 |---|---|---|---|---|
-| `core_allow.rs` | クリーン | 違反 1 件（`core_allow.rs:4`） | 差異あり（意図どおり） | 差異の理由: #1044 で抑制の仕組みを消した。旧 lint の許可（`#[allow]` 属性と許可コメント）は写さないので、旧 lint が許可していた箇所も違反になる |
+| `core_allow.rs` | クリーン | クリーン | 一致 | フィクスチャ変更 `core_allow.rs`: `#[allow(cfg_std_forbid)]` の直前の空行を `// syn-check: allow(cfg-std-forbid)` に置き換えた |
 | `core_cfg_not.rs` | クリーン | クリーン | 一致 |  |
 | `core_cfg_test.rs` | クリーン | クリーン | 一致 |  |
 | `core_feature_list.rs` | 違反 1 件（`core_feature_list.rs:3`） | 違反 1 件（`core_feature_list.rs:3`） | 一致 |  |
@@ -15,4 +15,4 @@
 | `core_use_std.rs` | 違反 1 件（`core_use_std.rs:3`） | 違反 1 件（`core_use_std.rs:3`） | 一致 |  |
 | `non_core_ok.rs` | クリーン | クリーン | 一致 |  |
 
-一致 7 件、差異あり（意図どおり） 1 件、不一致 0 件。
+一致 8 件、差異あり（意図どおり） 0 件、不一致 0 件。

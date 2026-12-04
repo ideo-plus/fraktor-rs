@@ -1,12 +1,11 @@
-use crate::spec::{Difference, LintSpec};
+use crate::spec::LintSpec;
 
 pub(crate) const SPEC: LintSpec = LintSpec {
   dir: "mod-file",
   rules: &["mod-file"],
-  adaptations: &[],
-  differences: &[Difference {
-    case: "allowed_override.rs",
-    expected: &[("auxiliary/suppressed/mod.rs", 1)],
-    reason: "#1044 で抑制の仕組みを消した。旧 lint の許可（`#[allow]` 属性と許可コメント）は写さないので、旧 lint が許可していた箇所も違反になる",
-  }],
+  adaptations: &[(
+    "auxiliary/suppressed/mod.rs",
+    "クレート単位の `#![allow(no_mod_rs)]` はコメント指定に写せないので、このファイルの先頭に `// syn-check: allow-file(mod-file)` を足した",
+  )],
+  differences: &[],
 };

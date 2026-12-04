@@ -249,7 +249,7 @@ fn report(sink: &mut Sink, at: Position, name: &str, kind: &str, forbidden: &For
             "`{name}` ({kind}) は曖昧なサフィックス `{suffix}` を含んでいます。\
              `{suffix}` は責務の境界が不明確になりやすいサフィックスです。代替案: {alternatives}。\
              判定基準: この名前だけで「何に依存してよいか」「責務を一文で説明できるか」を確認してください。\
-             抑制はできません（#1044）。外部API/フレームワーク由来の名前でも、名前の付け方かモジュールの置き方で直してください"
+             外部API/フレームワーク由来の名前であれば `// syn-check: allow(ambiguous-suffix) -- <理由>` で明示的に許可してください"
         ),
     );
 }

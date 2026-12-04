@@ -34,15 +34,16 @@
 - 同じ例外を、sibling test hook にも適用した。`<module>_test.rs` は、隣の `<module>.rs` にある
   `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` で宣言されていれば丸ごと許す。tests-location が求める形が
   これなので、テストファイルはふつう自分の名前では宣言されない。`cfg(test)` の無い `#[path]` 宣言は例外にしない
-- 旧 lint が `#[allow(cfg_std_forbid)]` を見たとき、その属性以降を囲むアイテムの終わりまで許していた挙動は写さない（下記）
+- 旧 lint が `#[allow(cfg_std_forbid)]` を見たとき、その属性以降を囲むアイテムの終わりまで許していた挙動は、コメント指定に置き換えた（下記）
 - lint レベルの近似で拾えないもの：`Cargo.toml` の `[lints]`、`RUSTFLAGS` や dylint の設定、`#![cfg_attr(..., deny(cfg_std_forbid))]`、
   親モジュールの `#[deny(cfg_std_forbid)] mod x;`、アイテムの外側属性の `#[deny]`。どれも 1 ファイルの構文からは決まらない
-- 違反メッセージは旧 lint の主メッセージに、移し先を 1 文で続けた。旧 `help` にあった `#![allow(cfg_std_forbid)]` の案内は、抑制の手段が無いので書かない
+- 違反メッセージは旧 lint の主メッセージに、移し先を 1 文で続けた。旧 `help` にあった `#![allow(cfg_std_forbid)]` の案内は、コメント指定に置き換わったので書かない
 
 ## 例外規定と抑制
 
-- 旧 `#[allow(cfg_std_forbid)]` と `#![allow(cfg_std_forbid)]` は写さない。抑制の手段は無い（#1044）。`syn-check:` のコメントは、それ自体が違反になり、何も抑制しない。ルールは `#[allow]` 属性も読まない
-- 旧 UI の `core_allow.rs` は、旧 lint が許可していた 4 行目も違反になる。意図した差異として `SPEC.differences` に書いた
+- 旧 `#[allow(cfg_std_forbid)]` と `#![allow(cfg_std_forbid)]` は、`// syn-check: allow(cfg-std-forbid) -- <理由>` と
+  `// syn-check: allow-file(cfg-std-forbid) -- <理由>` に置き換える。ルール側では `#[allow]` 属性を読まない
+- 旧 UI の `core_allow.rs` は、`#[allow(cfg_std_forbid)]` の直前の空行をコメント指定に置き換えて通した（行番号は動かない）
 - 旧 UI の `non_core_ok.rs` はファイルの `#![allow]` だけを持ち、`#![deny]` を持たない。Legacy の適用範囲に入らないので、フィクスチャは変えずにクリーンになる
 
 ## 既知の限界

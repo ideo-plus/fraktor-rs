@@ -21,17 +21,20 @@ pub mod run_error;
 pub mod sink;
 pub mod source_file;
 mod suppression;
+pub mod suppression_record;
 pub mod violation;
 pub mod workspace;
 
 use check_context::CheckContext;
 use options::Options;
 use parse_failure::ParseFailure;
+use position::Position;
 use report::Report;
 use rule::Rule;
 use run_error::RunError;
 use sink::Sink;
-use suppression::SUPPRESSION_RULE;
+use suppression::{Directives, SUPPRESSION_RULE};
+use suppression_record::SuppressionRecord;
 use violation::Violation;
 use workspace::Workspace;
 
@@ -65,6 +68,7 @@ pub fn run(roots: &[PathBuf], options: &Options) -> Result<Report, RunError> {
     rules: selected.iter().map(|rule| rule.id()).collect(),
     files_checked: files.len(),
     violations: Vec::new(),
+    suppressions: Vec::new(),
     parse_failures: Vec::new(),
     elapsed: started.elapsed(),
   };
@@ -78,19 +82,32 @@ pub fn run(roots: &[PathBuf], options: &Options) -> Result<Report, RunError> {
       report.parse_failures.push(ParseFailure { path: path.clone(), message: message.to_string() });
     }
 
+    let mut directives = Directives::parse(&file, &known);
     for rule in &selected {
       let mut sink = Sink::new();
       rule.check(&file, &cx, &mut sink);
       for (position, message) in sink.into_findings() {
-        report.violations.push(Violation { rule: rule.id().to_string(), path: path.clone(), position, message });
+        if !directives.suppresses(rule.id(), position.line) {
+          report.violations.push(Violation { rule: rule.id().to_string(), path: path.clone(), position, message });
+        }
       }
     }
-    for position in suppression::find(&file) {
+    for (line, message) in directives.errors {
       report.violations.push(Violation {
         rule: SUPPRESSION_RULE.to_string(),
         path: path.clone(),
-        position,
-        message: suppression::MESSAGE.to_string(),
+        position: Position::new(line, 1),
+        message,
+      });
+    }
+    for directive in directives.items {
+      report.suppressions.push(SuppressionRecord {
+        path: path.clone(),
+        line: directive.line,
+        file_scope: directive.range.is_none(),
+        rules: directive.rules,
+        reason: directive.reason,
+        used: directive.used,
       });
     }
   }
