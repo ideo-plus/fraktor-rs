@@ -302,3 +302,24 @@ fn r7_live_probe_accessors_during_receive_return_and_refuse_another_thread() {
 
   spec.terminate();
 }
+
+struct ReceivesDirectlyIntoSelf;
+
+impl Actor for ReceivesDirectlyIntoSelf {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(target) = message.downcast_ref::<Arc<TestActorRef>>() {
+      target.receive("inner");
+    }
+  }
+}
+
+#[test]
+fn direct_receive_from_own_receive_handler_panics() {
+  let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+  let target = Arc::new(TestActorRef::new(spec.system_mut(), || ReceivesDirectlyIntoSelf));
+
+  let panic = catch_panic_text(|| target.receive(Arc::clone(&target)));
+
+  assert_eq!(panic.as_deref(), Some("cannot receive directly while the actor cell is outside its mailbox"));
+  spec.terminate();
+}
