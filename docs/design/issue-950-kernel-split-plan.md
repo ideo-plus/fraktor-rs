@@ -259,3 +259,20 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 >
 > - kernel を crate `fraktor-actor-kernel` に分けた（#931）。`fraktor_actor::kernel::...`、`fraktor_actor::adaptor::...` の公開のパスは変わらない。
 > - 型の表示が変わる：kernel の型と ask の一族の型の名前は `fraktor_actor_kernel::kernel::...` で始まる（`type_name`、`payload_type_name`、dead letter の行、`pekkoMessageClass`）。型名を文字列で照合している利用者は、`docs/migration.md` の表で直す。
+
+## 未決：`fraktor_actor::library_extension!` の旧パス（元帥に上げ中、推奨は (a)）
+
+`library_extension!` は kernel のソース（`kernel/extension/library_extension.rs:215`）で `#[macro_export]` していて、今は `fraktor_actor::library_extension!` としてバンドルの根に出ている。kernel のソースの `#[macro_export]` はこれ1つだけである。分けると `fraktor_actor_kernel::library_extension!` に移るので、旧パスを保つには、バンドルの `lib.rs` に `pub use fraktor_actor_kernel::library_extension;` の1件が要る。これは e38169 と e38154 の一覧に無い。案は、(a) この1件の承認を足す、(b) 旧パスを廃止して `docs/migration.md` に書く、(c) バンドルに転送するだけの別の macro を定義する、の3つ。答えが来るまで、分割の段取りのスクリプトはこの再公開を足さず、未決の段として残す。
+
+### リポジトリの中の利用と、(a) のときの形
+
+| 利用 | 種類 | (a) のときの形 | 理由 |
+|:--|:--|:--|:--|
+| `crates/fraktor-testkit/tests/library_extension_from_another_crate_test.rs:47` | 利用者の入口の試験 | 旧パス `fraktor_actor::library_extension!` のまま | linkme に依存しない外の crate が、バンドルのパスで登録できることを確かめる試験である |
+| `crates/fraktor-actor/tests/extension_spec.rs:173`、`:176` | 利用者の入口の試験 | 旧パスのまま | バンドルの利用者として、拡張の登録の振る舞い（Pekko の ExtensionSpec）を確かめる |
+| `tools/embedded-link-check/src/main.rs:43` | 利用者の入口（ボードの最終のバイナリ） | 旧パスのまま | ボードの利用者は、バンドル `fraktor-actor` に `default-features = false` で依存する（`Cargo.toml:18`）。この検査は、その利用者の最終のバイナリで、登録が `-Tfraktor-ext.x` で FLASH に置かれることを確かめる。定義元のパスに変えるには、`fraktor-actor-kernel` への依存を足すことになり、利用者の形から離れる。(b) のときは、定義元のパスと kernel の crate への依存に変える |
+| `kernel/extension/library_extension.rs` の doc の例（`fraktor_actor::library_extension!(MetricsId)` と `use fraktor_actor::kernel::...`） | kernel の crate の doctest | 定義元 `fraktor_actor_kernel::library_extension!` と `fraktor_actor_kernel::kernel::...` | doctest は kernel の crate の中で組まれ、kernel の crate はバンドルに依存できない（依存の向き）。(a)(b)(c) のどれでも変える（S10-2 の手順 3） |
+| `kernel/actor_system/actor_system_value.rs:129`、`:509` と `library_extension.rs` の doc のリンク（`crate::library_extension`） | intra-doc link | そのまま | `crate::` は分けた後は kernel の crate の根を指し、定義元に当たる |
+| `crates/fraktor-actor/Cargo.toml:12`、`:27`、`build.rs:20`、`tools/kernel-source-tests/src/lib.rs:4` | コメント | 文の中の名前だけ | コードの参照ではない |
+
+利用者の入口の試験3つのほかに、macro を呼ぶコードは無い。(a) のとき、中の利用を定義元に寄せる直しは、doc の例だけである。
