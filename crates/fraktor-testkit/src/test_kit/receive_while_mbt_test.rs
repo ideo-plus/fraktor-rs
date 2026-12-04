@@ -206,11 +206,12 @@ fn rust_rejects_traces_that_take_one_message_past_the_limit() {
     "def underLimit: bool = limit < 0 or picked.length() < limit",
     "def underLimit: bool = limit < 0 or picked.length() <= limit",
   );
-  // The real call stops at its limit, so what it picks differs (#979).
+  // The real call stops at its limit: it picks no message past it, and it
+  // ends by the limit, keeping the last message it saw (#979).
   assert_rejected_as_named(
     "receive_while_past_limit",
     ReceiveWhileDriver::default(),
-    |model, rust| model.picked != rust.picked,
+    |model, rust| (&model.picked, model.last) != (&rust.picked, rust.last),
     |observed| run_mbt("receive_while_past_limit", mutant.spec(), SEED, SAMPLES, STEPS, observed),
   );
 }
