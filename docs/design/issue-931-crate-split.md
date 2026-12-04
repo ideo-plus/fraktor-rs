@@ -280,6 +280,13 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 - 2つが定めるとリンクの誤りになる。誤りの文で記号の名前が分かるようにし、doc に、その名前からどの feature を見ればよいかを書く。
 - **no_std で独自の host を入れる口（`custom-execution-host`）は、#931 の必須から外す**（副元帥の条件5）。既存の互換を保つのには要らない。そのうえ、新しい公開の口になり、`std` との feature の統合で記号が衝突しうる。#953（architecture、question）で別に判断する。
 - kernel の crate を直接使う新しい利用者（今はいない）は、自分で記号を定める必要がある。新しい API なので、互換の差ではない。
+**バンドルが provider を明示的にリンクの対象に含める**（元帥の補足、msg_9236a6ec5e64）
+
+- バンドルの `lib.rs` に、`#[cfg(feature = "std")] extern crate fraktor_actor_adaptor_std as _;` を置く。Rust の underscore import（[Reference の extern crate の節](https://doc.rust-lang.org/reference/items/extern-crates.html#underscore-imports)）で、名前を持ち込まずに、リンクだけの依存として adaptor-std を含める明示の手段である。
+- kernel の記号の参照は、リンカがその定義を探す理由になる。`extern crate … as _` は、定義を持つ crate がリンクの対象にあることを、組み立ての側で明示する。この2つがそろって初めて、「adaptor を直接参照しない利用側の最終のバイナリでも記号が解決する」が成り立つ、という仮説である。
+- **H4 を本番に当てるかどうかは、この条件を満たすリンクの実測を見て決める。** 測るのは、S6b の最小の構成の利用側の crate（バンドルの再公開した構築子だけを使い、adaptor-std を1つも名指ししない）の最終のバイナリで、記号が解決するかどうかである。対照として、バンドルから `extern crate … as _` を外した構成も測り、結果を並べて記録する。
+- 実測は、macOS と Linux、debug と release、std だけと std と tokio の併用で行う。no_std の組み合わせでは、バンドルが自分で既定の記号を定めるので、この手段は要らない。
+
 **記号の名前と署名を、port の版に結びつける**（副元帥の条件4）
 
 - 記号の宣言と定義は、どちらも port の crate のマクロが生む。kernel は宣言のマクロを、adaptor-std とバンドルは定義のマクロを使う。名前と署名（`fn() -> &'static dyn ExecutionHost`）は、いつも同じ port の版から来る。
@@ -291,7 +298,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 | 段 | 構成 | 確かめること |
 |:---|:---|:---|
 | **S2** | 同じ crate の中（`fraktor-actor` の std のモジュールが std の記号を、crate の根が no_std の既定の記号を定める） | 下の「対象」の全部。ただし依存の向きは、まだ分割の後の形ではない |
-| **S6b** | 分割の後と同じ依存の向きを持つ最小の構成。`tools/execution-host-link-check/`（独自の workspace）に、port、kernel（記号を参照する）、adaptor-std（記号を定める）、バンドル（kernel を再公開し、feature で adaptor-std を入れる）、利用側の5つの小さな crate を置く | (1) 利用側が既存の公開の構築子だけを使っても、外側のバンドルが adaptor-std の定義をリンクの対象に入れること。(2) 正しい host がちょうど1つだけ選ばれること。加えて、下の「対象」の全部 |
+| **S6b** | 分割の後と同じ依存の向きを持つ最小の構成。`tools/execution-host-link-check/`（独自の workspace）に、port、kernel（記号を参照する）、adaptor-std（記号を定める）、バンドル（kernel を再公開し、feature で adaptor-std を入れる）、利用側の5つの小さな crate を置く | (1) 利用側が既存の公開の構築子だけを使っても、外側のバンドルが `extern crate fraktor_actor_adaptor_std as _;` で adaptor-std の定義をリンクの対象に入れ、記号が解決すること（上の実測。外した構成を対照にする）。(2) 正しい host がちょうど1つだけ選ばれること。加えて、下の「対象」の全部 |
 
 **対象**
 
