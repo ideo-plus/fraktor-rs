@@ -16,10 +16,9 @@
 //! string, a dotted key, or any other form it does not recognize does not
 //! pass. The `toml` crate is not used so that the checker gains no dependency.
 
-use std::{
-  fs,
-  path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
+
+use crate::manifest::{Entry, Manifest, crate_dir};
 
 /// The port crate, as a path in a `use`.
 const PORT_CRATE: &str = "fraktor_actor_port";
@@ -78,11 +77,6 @@ pub(super) fn is_allowed(file: &Path, top_level: bool, segments: &[String], bind
   ALLOWED.iter().any(|(path, allowed)| *path == relative && allowed == item) && depends_on_workspace_port(&crate_dir)
 }
 
-/// The nearest directory above `file` that holds a `Cargo.toml`.
-fn crate_dir(file: &Path) -> Option<PathBuf> {
-  file.ancestors().skip(1).find(|dir| dir.join("Cargo.toml").is_file()).map(Path::to_path_buf)
-}
-
 /// Whether the crate depends on the port crate of its own workspace, by the
 /// one ordinary path dependency.
 fn depends_on_workspace_port(crate_dir: &Path) -> bool {
@@ -93,7 +87,10 @@ fn depends_on_workspace_port(crate_dir: &Path) -> bool {
   let [dependency] = mentions.as_slice() else {
     return false;
   };
-  if dependency.table != "dependencies" || dependency.key != PORT_PACKAGE || dependency.compact_value() != PATH_DEPENDENCY {
+  if dependency.table != "dependencies"
+    || dependency.key != PORT_PACKAGE
+    || dependency.compact_value() != PATH_DEPENDENCY
+  {
     return false;
   }
   let Some(port_dir) = crate_dir.parent().map(|parent| parent.join(PORT_PACKAGE)) else {
@@ -131,114 +128,6 @@ fn strings(array: &str) -> Vec<String> {
   array.split('"').skip(1).step_by(2).map(str::to_string).collect()
 }
 
-/// The keys of a manifest with the table each belongs to.
-struct Manifest {
-  tables: Vec<String>,
-  entries: Vec<Entry>,
-}
-
-struct Entry {
-  table: String,
-  key: String,
-  value: String,
-}
-
-impl Manifest {
-  /// Reads the tables and keys of a manifest, or `None` for any form this
-  /// reader does not recognize: a multi-line string, a dotted key, a header
-  /// it cannot read, or a value whose brackets do not close.
-  fn read(path: &Path) -> Option<Self> {
-    let text = fs::read_to_string(path).ok()?;
-    let mut tables = Vec::new();
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut table = String::new();
-    let mut open: Option<(Entry, i32)> = None;
-    for line in text.lines() {
-      if line.contains(r#"""""#) || line.contains("'''") {
-        return None;
-      }
-      let line = without_comment(line).trim();
-      if let Some((mut entry, depth)) = open.take() {
-        entry.value.push_str(line);
-        let depth = depth + bracket_depth(line)?;
-        if depth == 0 {
-          entries.push(entry);
-        } else {
-          open = Some((entry, depth));
-        }
-        continue;
-      }
-      if line.is_empty() {
-        continue;
-      }
-      if line.starts_with('[') {
-        table = header(line)?;
-        tables.push(table.clone());
-        continue;
-      }
-      let (key, value) = line.split_once('=')?;
-      let key = key.trim();
-      let key = match key.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')) {
-        | Some(quoted) => quoted,
-        | None if key.contains(['.', '"', '\'', ' ']) => return None,
-        | None => key,
-      };
-      let value = value.trim();
-      let entry = Entry { table: table.clone(), key: key.to_string(), value: value.to_string() };
-      match bracket_depth(value)? {
-        | 0 => entries.push(entry),
-        | depth => open = Some((entry, depth)),
-      }
-    }
-    if open.is_some() {
-      return None;
-    }
-    Some(Self { tables, entries })
-  }
-
-  fn has_table(&self, name: &str) -> bool {
-    self.tables.iter().any(|table| table == name)
-  }
-
-  fn value(&self, table: &str, key: &str) -> Option<String> {
-    self.entries.iter().find(|entry| entry.table == table && entry.key == key).map(|entry| entry.value.clone())
-  }
-}
-
-/// The name of a `[table]` or `[[array]]` header, or `None` when the line is
-/// not one.
-fn header(line: &str) -> Option<String> {
-  let inner = line.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]"));
-  let inner = inner.or_else(|| line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')))?;
-  if inner.contains(['[', ']']) || inner.trim().is_empty() {
-    return None;
-  }
-  Some(inner.trim().to_string())
-}
-
-/// How many brackets and braces `text` opens minus how many it closes,
-/// outside strings, or `None` when it closes more than it opens.
-fn bracket_depth(text: &str) -> Option<i32> {
-  let mut depth = 0;
-  let mut quote: Option<char> = None;
-  let mut escaped = false;
-  for character in text.chars() {
-    match (quote, character) {
-      | (Some('"'), '\\') if !escaped => {
-        escaped = true;
-        continue;
-      },
-      | (Some(open), close) if close == open && !escaped => quote = None,
-      | (None, '"' | '\'') => quote = Some(character),
-      | (None, '[' | '{') => depth += 1,
-      | (None, ']' | '}') => depth -= 1,
-      | _ => {},
-    }
-    escaped = false;
-  }
-  (quote.is_none()).then_some(depth)
-}
-
 impl Entry {
   /// Whether this entry declares a dependency that resolves to a package
   /// named like the port, under any key and in any dependency table.
@@ -246,30 +135,12 @@ impl Entry {
     let in_dependencies = self.table.split('.').any(|part| part.ends_with("dependencies"));
     let table_names_port = self.table.split('.').any(|part| part.trim_matches('"') == PORT_PACKAGE);
     in_dependencies
-      && (self.key == PORT_PACKAGE || table_names_port || self.compact_value().contains(&format!(r#"package="{PORT_PACKAGE}""#)))
+      && (self.key == PORT_PACKAGE
+        || table_names_port
+        || self.compact_value().contains(&format!(r#"package="{PORT_PACKAGE}""#)))
   }
 
   fn compact_value(&self) -> String {
     self.value.chars().filter(|c| !c.is_whitespace()).collect()
   }
-}
-
-/// The line up to a `#` that is outside a string.
-fn without_comment(line: &str) -> &str {
-  let mut quote: Option<char> = None;
-  let mut escaped = false;
-  for (index, character) in line.char_indices() {
-    match (quote, character) {
-      | (Some('"'), '\\') if !escaped => {
-        escaped = true;
-        continue;
-      },
-      | (Some(open), close) if close == open && !escaped => quote = None,
-      | (None, '"' | '\'') => quote = Some(character),
-      | (None, '#') => return &line[..index],
-      | _ => {},
-    }
-    escaped = false;
-  }
-  line
 }

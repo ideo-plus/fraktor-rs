@@ -9,6 +9,7 @@ use std::{path::PathBuf, time::Instant};
 pub mod ast;
 pub mod check_context;
 pub mod layout;
+mod manifest;
 pub mod options;
 pub mod parse_failure;
 mod paths;

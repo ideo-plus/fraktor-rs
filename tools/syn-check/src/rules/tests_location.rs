@@ -1,6 +1,10 @@
 use std::{ops::Range, path::Path};
 
-use crate::{check_context::CheckContext, position::Position, rule::Rule, sink::Sink, source_file::SourceFile};
+use syn::{AttrStyle, Item, ItemExternCrate, Visibility};
+
+use crate::{
+  ast, check_context::CheckContext, manifest, position::Position, rule::Rule, sink::Sink, source_file::SourceFile,
+};
 
 mod cfg_predicate;
 
@@ -39,7 +43,7 @@ impl Rule for TestsLocation {
       return;
     }
     report_all(sink, source, find_inline_test_modules(source), INLINE_TEST_MODULE);
-    report_all(sink, source, find_cfg_test_items(source, is_crate_root(file.path())), CFG_TEST_ITEM);
+    report_all(sink, source, find_cfg_test_items(source, &std_links_for_tests(file)), CFG_TEST_ITEM);
     report_all(sink, source, find_direct_test_attributes(source), DIRECT_TEST_ATTRIBUTE);
   }
 }
@@ -86,9 +90,9 @@ fn find_inline_test_modules(src: &str) -> Vec<Range<usize>> {
 
 /// Every `cfg` attribute whose predicate depends on `test`, except, under a
 /// predicate that holds only in tests, on the declaration of a module whose
-/// file is a test file, and on `extern crate std;` in a crate root. An inner
-/// `#![cfg(..)]` in a production file is never such a declaration.
-fn find_cfg_test_items(src: &str, crate_root: bool) -> Vec<Range<usize>> {
+/// file is a test file, and at `std_links` (see `std_links_for_tests`). An
+/// inner `#![cfg(..)]` in a production file is never such a declaration.
+fn find_cfg_test_items(src: &str, std_links: &[Position]) -> Vec<Range<usize>> {
   let mut matches = Vec::new();
   let mut cursor = 0;
 
@@ -114,8 +118,10 @@ fn find_cfg_test_items(src: &str, crate_root: bool) -> Vec<Range<usize>> {
     }
     // A declaration under `not(test)` or `any(test, ..)` would build the test
     // file into a build that does not run the tests.
-    let after = &src[attribute_end..];
-    if !inner && cfg.requires_test() && (declares_test_file(after) || (crate_root && is_extern_crate_std(after))) {
+    if std_links.contains(&position_of(src, absolute)) {
+      continue;
+    }
+    if !inner && cfg.requires_test() && declares_test_file(&src[attribute_end..]) {
       continue;
     }
     matches.push(absolute..attribute_end);
@@ -124,28 +130,43 @@ fn find_cfg_test_items(src: &str, crate_root: bool) -> Vec<Range<usize>> {
   matches
 }
 
-/// Whether the file is the root of a library or a binary crate.
-fn is_crate_root(path: &Path) -> bool {
-  path.file_name().is_some_and(|name| name == "lib.rs" || name == "main.rs")
+/// Where the `cfg` of each `extern crate std;` that builds the tests of a
+/// `no_std` crate on the host starts.
+///
+/// Only an item directly in the root of a target of the package
+/// (`manifest::is_target_root`) counts, written `extern crate std;` with no
+/// rename and no visibility, whose only attribute is a `cfg` that holds only
+/// in tests. It links the standard library and holds no code, so no product
+/// path changes. The same declaration inside a function or a module, in
+/// another file of the same name, or with another attribute or doc comment
+/// does not count.
+fn std_links_for_tests(file: &SourceFile) -> Vec<Position> {
+  let Some(syntax) = file.ast() else {
+    return Vec::new();
+  };
+  let links: Vec<Position> = syntax
+    .items
+    .iter()
+    .filter_map(|item| match item {
+      | Item::ExternCrate(item) if links_std_for_tests(item) => Some(ast::start(&item.attrs[0])),
+      | _ => None,
+    })
+    .collect();
+  if links.is_empty() || !manifest::is_target_root(file.path()) {
+    return Vec::new();
+  }
+  links
 }
 
-/// `extern crate std;` and nothing more. In a crate root, under a predicate
-/// that holds only in tests, it builds the tests of a `no_std` crate on the
-/// host: it links the standard library and holds no code, so no product path
-/// changes. A rename, another attribute, another crate, or the same
-/// declaration inside a module or a function does not count.
-fn is_extern_crate_std(after_cfg: &str) -> bool {
-  let mut rest = after_cfg.trim_start();
-  for word in ["extern", "crate", "std"] {
-    let Some(after_word) = rest.strip_prefix(word) else {
-      return false;
-    };
-    if !after_word.starts_with(|c: char| c.is_whitespace() || (word == "std" && c == ';')) {
-      return false;
-    }
-    rest = after_word.trim_start();
-  }
-  rest.starts_with(';')
+fn links_std_for_tests(item: &ItemExternCrate) -> bool {
+  let [attr] = item.attrs.as_slice() else {
+    return false;
+  };
+  item.ident == "std"
+    && item.rename.is_none()
+    && matches!(item.vis, Visibility::Inherited)
+    && matches!(attr.style, AttrStyle::Outer)
+    && CfgPredicate::of_cfg(&attr.meta).is_some_and(|cfg| cfg.requires_test())
 }
 
 /// Whether the text after a `cfg` attribute declares a module whose file is

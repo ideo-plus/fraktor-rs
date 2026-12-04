@@ -21,8 +21,13 @@ impl CfgPredicate {
   /// The predicate of an attribute whose body is `body`, the text between
   /// `#[` and `]`. `None` when the attribute is not a `cfg`.
   pub(super) fn of_attribute_body(body: &str) -> Option<Self> {
-    match syn::parse_str::<Meta>(body).ok()? {
-      | Meta::List(list) if list.path.is_ident("cfg") => match ast::meta_arguments(&list).as_slice() {
+    Self::of_cfg(&syn::parse_str::<Meta>(body).ok()?)
+  }
+
+  /// The predicate of `cfg(..)`, or `None` when `meta` is not a `cfg`.
+  pub(super) fn of_cfg(meta: &Meta) -> Option<Self> {
+    match meta {
+      | Meta::List(list) if list.path.is_ident("cfg") => match ast::meta_arguments(list).as_slice() {
         | [predicate] => Some(Self::of(predicate)),
         | _ => None,
       },
