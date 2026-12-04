@@ -202,7 +202,7 @@ class BugPullRequestTests(unittest.TestCase):
 
     def test_the_run_and_test_names_resolve_to_the_target(self):
         self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
-        for body in ("MBT #1: aTest", "- MBT #1：`a_replay`", "MBT #1 demo::tests::a_replay。"):
+        for body in ("MBT #1: aTest", "- MBT #1：`a_replay`", "MBT #1 a_replay。"):
             with self.subTest(body=body):
                 self.assertTrue(self.verdict(body).passed)
 
@@ -245,6 +245,80 @@ class BugPullRequestTests(unittest.TestCase):
         verdict = self.verdict("MBT #1: bug-1")
         self.assertTrue(verdict.passed, verdict)
         self.assertIn(f"`{FIXTURE}` の `aTest`", verdict.issues[0].details[0])
+
+    def test_retargeting_the_row_to_an_unchanged_run_does_not_satisfy(self):
+        targets = json.loads(json.dumps(TARGETS))
+        targets["targets"]["bug-1"]["run"] = "bTest"
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+        self.repo.edit(SPEC, "run bTest = init.then(step).then(step)", "run bTest = init")
+        verdict = self.verdict("MBT #1: bug-1")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{SPEC}` の `demo::bTest`", verdict.issues[0].details[0])
+
+    def test_retargeting_the_replay_to_an_unchanged_test_does_not_satisfy(self):
+        targets = json.loads(json.dumps(TARGETS))
+        del targets["targets"]["bug-1"]["run"]
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "e": replay("e_replay")}})
+        self.repo.edit(SOURCE, "#[test]\nfn b_replay", '#[test]\nfn e_replay() {\n    replay("random");\n}\n\n#[test]\nfn b_replay')
+        self.repo.commit("random replay row with a spare test")
+        self.base = self.repo.git("rev-parse", "HEAD")
+        targets["targets"]["bug-1"]["replay"] = "e"
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+    def test_a_moved_and_rewritten_file_is_traced_through_the_base_row(self):
+        moved = "crates/demo/specs/moved.qnt"
+        self.repo.git("rm", "-q", SPEC)
+        self.repo.write(moved, "module demo {\n  var state: int\n  action init = state' = 0\n  action step = state' = state + 1\n  run aTest = init.then(step)\n}\n")
+        targets = json.loads(json.dumps(TARGETS))
+        for row in targets["targets"].values():
+            row["spec"] = moved
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {moved: REPLAYS[SPEC]})
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+    def test_a_same_named_function_in_another_mod_does_not_satisfy(self):
+        nested = RUST + '\nmod other {\n    #[test]\n    fn a_replay() {\n        replay("aTest");\n    }\n}\n'
+        targets = json.loads(json.dumps(TARGETS))
+        del targets["targets"]["bug-1"]["run"]
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(SOURCE, nested)
+        self.repo.commit("a same-named test in another mod")
+        self.base = self.repo.git("rev-parse", "HEAD")
+        self.repo.edit(SOURCE, '    fn a_replay() {\n        replay("aTest");', '    fn a_replay() {\n        replay("aTest"); check();')
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+        self.repo.edit(SOURCE, 'fn a_replay() {\n    replay("aTest");', 'fn a_replay() {\n    replay("aTest"); check();')
+        self.assertTrue(self.verdict("MBT #1: bug-1").passed)
+
+    def test_a_full_test_name_resolves_through_the_mods_of_the_file(self):
+        nested = RUST.replace("fn a_replay", "fn a_top") + "".join(
+            f'\nmod {name} {{\n    #[test]\n    fn a_replay() {{\n        replay("aTest");\n    }}\n}}\n' for name in ("other", "another")
+        )
+        targets = json.loads(json.dumps(TARGETS))
+        del targets["targets"]["bug-1"]["run"]
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(bug_pr_mbt_routes.REPLAYS, {SPEC: {**REPLAYS[SPEC], "a": replay("kernel::demo::other::a_replay")}})
+        self.repo.write(SOURCE, nested)
+        self.repo.commit("the replay is a nested test")
+        self.base = self.repo.git("rev-parse", "HEAD")
+        self.repo.edit(SOURCE, 'mod another {\n    #[test]\n    fn a_replay() {\n        replay("aTest");', 'mod another {\n    #[test]\n    fn a_replay() {\n        replay("aTest"); check();')
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+        self.repo.edit(SOURCE, 'mod other {\n    #[test]\n    fn a_replay() {\n        replay("aTest");', 'mod other {\n    #[test]\n    fn a_replay() {\n        replay("aTest"); check();')
+        for body in ("MBT #1: kernel::demo::other::a_replay", "MBT #1: other::a_replay", "MBT #1: a_replay"):
+            with self.subTest(body=body):
+                verdict = self.verdict(body)
+                self.assertTrue(verdict.passed, verdict)
+                self.assertIn(f"`{SOURCE}` の `kernel::demo::other::a_replay`", verdict.issues[0].details[0])
+        self.repo.edit(SOURCE, "fn a_top", "fn a_replay")
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "に合う関数が複数ある: a_replay, other::a_replay")
+        targets["targets"]["bug-1"]["run"] = "aTest"
+        self.repo.write(bug_pr_mbt_routes.TARGETS, targets)
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
+        verdict = self.verdict("MBT #1: bug-1")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertNotIn("`kernel::demo::other::a_replay`", verdict.issues[0].details[0])
 
     def test_a_rust_replay_counts_only_when_no_other_target_shares_it(self):
         self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
@@ -309,6 +383,16 @@ class BugPullRequestTests(unittest.TestCase):
         self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
         body = "<!-- MBT 対象外 #1: 例 -->\n```\nMBT 対象外 #1: 例\n```\nMBT #1: bug-1"
         self.assertEqual(self.verdict(body).issues[0].status, "ok")
+
+    def test_a_fence_closes_only_on_its_own_character_and_length(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        for fence, inner in (("````", "```"), ("~~~", "```"), ("```", "```text"), ("```", "~~~~")):
+            with self.subTest(fence=fence, inner=inner):
+                body = f"{fence}markdown\n{inner}\nMBT 対象外 #1: 例\n{fence}\nMBT #1: bug-1"
+                verdict = self.verdict(body)
+                self.assertEqual(verdict.issues[0].status, "ok", verdict)
+        verdict = self.verdict("````\nMBT 対象外 #1: 例\n`````\nMBT #1: bug-1")
+        self.assertEqual(verdict.issues[0].status, "ok", verdict)
 
     def test_a_declaration_for_an_issue_the_pr_does_not_close_is_noted(self):
         verdict = self.verdict("MBT 対象外 #9: 理由", issues=())
@@ -489,13 +573,23 @@ class RouteContentTests(unittest.TestCase):
         self.assertIsNone(bug_pr_mbt_routes.quint_run(QNT, "other", "aTest"))
         self.assertIsNone(bug_pr_mbt_routes.quint_run(QNT, "demo", "zTest"))
 
+    def test_a_rust_test_is_found_by_its_mods_in_the_file(self):
+        source = "fn top() { a(); }\nmod inner { fn t() { b(); } impl X { fn t() { c(); } } }\nfn f() { fn t() { d(); } }\nmod decl;"
+        self.assertIn("a", bug_pr_mbt_routes.rust_test_body(source, "crate_path::top"))
+        self.assertIn("b", bug_pr_mbt_routes.rust_test_body(source, "inner::t"))
+        self.assertIn("b", bug_pr_mbt_routes.rust_test_body(source, "path::to::inner::t"))
+        self.assertIsNone(bug_pr_mbt_routes.rust_test_body(source, "t"))
+        self.assertIsNone(bug_pr_mbt_routes.rust_test_body(source, "other::t"))
+        with self.assertRaises(bug_pr_mbt_routes.AmbiguousTest):
+            bug_pr_mbt_routes.rust_test_body("fn t() {}\nmod tests { fn t() { b(); } }", "a::tests::t")
+
     def test_rust_bodies_keep_strings_and_drop_comments(self):
         source = 'fn a() { let s = "}"; // }\n let r = r#"{"#; let c = \'}\'; }\nfn a_b() {}'
-        [body] = bug_pr_mbt_routes.rust_function_bodies(source, "a")
+        body = bug_pr_mbt_routes.rust_test_body(source, "a")
         self.assertEqual(body[-1], "}")
         self.assertIn('"}"', body)
         self.assertNotIn("// }", body)
-        self.assertIsNone(bug_pr_mbt_routes.rust_function_bodies(source, "missing"))
+        self.assertIsNone(bug_pr_mbt_routes.rust_test_body(source, "missing"))
 
 
 if __name__ == "__main__":

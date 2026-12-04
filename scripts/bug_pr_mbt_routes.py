@@ -5,7 +5,8 @@
 A route is a row of ledger/mbt-targets.json with the replay it names in
 mbt-replays.json. Its content is the `run` declaration in the module of its
 `.qnt`, the fixture entry keyed by that `run`, and the body of the replay's
-Rust test, each as comment-free tokens. A row without `run` has only its
+Rust test, found by its full libtest name against the inline mods of its
+file, each as comment-free tokens. A row without `run` has only its
 Rust replay.
 """
 
@@ -77,20 +78,44 @@ def quint_run(source, module, run):
     return collected
 
 
-def rust_function_bodies(source, name):
-    """Return the bodies of every `fn <name>` in the file, as comment-free tokens."""
+class AmbiguousTest(ValueError):
+    """More than one function of the file can carry the full test name."""
+
+
+def rust_test_functions(tokens):
+    """Yield the in-file mod path, name and body start of every `fn` whose enclosing blocks are all inline mods."""
+    scopes = []
+    for index, token in enumerate(tokens):
+        if token == "{":
+            inline_mod = index >= 2 and tokens[index - 2] == "mod"
+            scopes.append(tokens[index - 1] if inline_mod else None)
+        elif token == "}" and scopes:
+            scopes.pop()
+        elif token == "fn" and index + 1 < len(tokens) and None not in scopes:
+            yield tuple(scopes), tokens[index + 1], index + 2
+
+
+def rust_test_body(source, test):
+    """Return the comment-free tokens of the body of the test `test`, a full libtest name, or None.
+
+    The file's own module path is not known, so the function's in-file mod path and name
+    must be the whole of `test` or end it at a `::` boundary.
+    """
     tokens = [match[0] for match in RUST_TOKENS.finditer(source) if not match[0].startswith(("//", "/*"))]
-    bodies = []
-    for index, token in enumerate(tokens[:-1]):
-        if token != "fn" or tokens[index + 1] != name:
+    matches = []
+    for mods, name, after in rust_test_functions(tokens):
+        path = "::".join((*mods, name))
+        if test != path and not test.endswith(f"::{path}"):
             continue
-        start = next((position for position in range(index + 2, len(tokens)) if tokens[position] in ("{", ";")), None)
+        start = next((position for position in range(after, len(tokens)) if tokens[position] in ("{", ";")), None)
         if start is None or tokens[start] == ";":
             continue
         end = closing_index(tokens, start)
         if end is not None:
-            bodies.append(tokens[start : end + 1])
-    return bodies or None
+            matches.append((path, tokens[start : end + 1]))
+    if len(matches) > 1:
+        raise AmbiguousTest(f"`{test}` に合う関数が複数ある: {', '.join(path for path, _ in matches)}")
+    return matches[0][1] if matches else None
 
 
 def fixture_entry(source, run):
@@ -135,7 +160,7 @@ def catalog_routes(snapshot):
                 run=row.get("run"),
                 fixture=replay.get("fixture"),
                 source=replay.get("source"),
-                test=replay["test"].rsplit("::", 1)[-1] if "test" in replay else None,
+                test=replay.get("test"),
             )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise ValueError(f"{snapshot.commit} の `{TARGETS}` か `{REPLAYS}` を読めない: {error!r}") from error
@@ -152,7 +177,10 @@ def route_parts(snapshot, route, with_rust):
         parts["fixture"] = None if fixture is None else fixture_entry(fixture, route.run)
     if with_rust:
         source = None if route.source is None or route.test is None else snapshot.read(route.source)
-        parts["rust"] = None if source is None else rust_function_bodies(source, route.test)
+        try:
+            parts["rust"] = None if source is None else rust_test_body(source, route.test)
+        except AmbiguousTest as error:
+            parts["rust"] = error
     return parts
 
 
@@ -178,6 +206,13 @@ def route_evidence(base, head, route, base_route, shared):
     if not present:
         return [], f"head に {route_location(route)} がない"
     after = route_parts(head, route, with_rust=not shared)
-    before = route_parts(base, base_route or route, with_rust=not shared)
-    evidence = [PART_LABELS[kind](route) for kind, content in after.items() if content is not None and content != before.get(kind)]
+    before = route_parts(base, base_route, with_rust=not shared)
+    ambiguous = next((part for part in (*after.values(), *before.values()) if isinstance(part, AmbiguousTest)), None)
+    evidence = [
+        PART_LABELS[kind](route)
+        for kind, content in after.items()
+        if content is not None and not isinstance(content, AmbiguousTest) and not isinstance(before.get(kind), AmbiguousTest) and content != before.get(kind)
+    ]
+    if not evidence and ambiguous is not None:
+        return [], f"`{route.source}` の {ambiguous}"
     return evidence, None

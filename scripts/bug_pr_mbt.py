@@ -7,9 +7,10 @@ names, per issue, either `MBT #<issue>: <target ID, run or test name>` or
 `MBT 対象外 #<issue>: <reason>` in its body. A named route is satisfied only
 when the PR's own diff changes that route's content: the `run` declaration in
 the module of its `.qnt`, the fixture entry keyed by the `run`, or the body of
-the replay's Rust test when no other target shares that test. Other runs and
-comments in the same files, unrelated specs, and moves or removals do not
-count. A `run` whose helper definitions changed but whose declaration did not
+the replay's Rust test when no other target shares that test. The run, key and
+test are the ones the head row names, read in base at the files' base paths.
+Other runs and comments in the same files, unrelated specs, and moves or
+removals do not count. A `run` whose helper definitions changed but whose declaration did not
 shows no evidence in the `.qnt`; its regenerated fixture entry does.
 
 The PR's diff is the merge base against the head for `pr`, and each merge
@@ -36,7 +37,7 @@ EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外\s*#(\d+)\b\s*[:：]?\s*(.
 UNNUMBERED_EXEMPTION = re.compile(LIST_MARKER + r"MBT\s*対象外(?!\s*#\d)")
 CLAIM = re.compile(LIST_MARKER + r"MBT\s*#(\d+)\b\s*[:：]?\s*(.*)$")
 HTML_COMMENT = re.compile(r"<!--[\s\S]*?-->")
-FENCE = re.compile(r"^\s*(```|~~~)")
+OPENING_FENCE = re.compile(r"^\s*(`{3,}(?=[^`]*$)|~{3,})")
 NAME_SEPARATORS = re.compile(r"[\s,、]+")
 
 
@@ -48,11 +49,20 @@ class Declarations:
 
 
 def body_lines(body):
-    in_fence = False
+    """Yield the lines outside HTML comments and code blocks.
+
+    As in CommonMark, a fence closes only on a line of the same character, at least
+    as long as the opening, with nothing else on it.
+    """
+    fence = None
     for line in HTML_COMMENT.sub("", body or "").splitlines():
-        if FENCE.match(line):
-            in_fence = not in_fence
-        elif not in_fence:
+        if fence is not None:
+            stripped = line.strip()
+            if stripped.startswith(fence) and stripped == stripped[0] * len(stripped):
+                fence = None
+        elif match := OPENING_FENCE.match(line):
+            fence = match[1]
+        else:
             yield line
 
 
@@ -109,11 +119,21 @@ def renamed_paths(base, head):
     return renames
 
 
-def base_route_of(route, base_routes, renames):
-    """The route as base had it: its base row, or its head row with moved files traced back."""
-    if route.target in base_routes:
-        return base_routes[route.target]
-    return replace(route, **{key: renames.get(getattr(route, key), getattr(route, key)) for key in ("spec", "fixture", "source")})
+def base_route_of(route, base_row, renames, base):
+    """The head route read in base: its own run, key and test, with each file traced to its base path.
+
+    A file is traced by Git's rename detection, or, when base has no file at the head path,
+    by the path the target's base row gave for it.
+    """
+    def base_path(key):
+        path = getattr(route, key)
+        if path is None or path in renames:
+            return renames.get(path, path)
+        if base_row is not None and getattr(base_row, key) is not None and base.read(path) is None:
+            return getattr(base_row, key)
+        return path
+
+    return replace(route, **{key: base_path(key) for key in ("spec", "fixture", "source")})
 
 
 def judge_claim(issue, names, base, head, routes, base_routes):
@@ -127,7 +147,7 @@ def judge_claim(issue, names, base, head, routes, base_routes):
         candidates = [
             route
             for route in routes.values()
-            if name in (route.target, route.run, route.test) or (route.test is not None and name.endswith(f"::{route.test}"))
+            if name in (route.target, route.run, route.test) or (route.test is not None and route.test.endswith(f"::{name}"))
         ]
         own = [route for route in candidates if route.issue == issue]
         if not own:
@@ -138,7 +158,8 @@ def judge_claim(issue, names, base, head, routes, base_routes):
             continue
         for route in own:
             shared = len(shared_tests.get((route.source, route.test), ())) > 1
-            evidence, problem = route_evidence(base, head, route, base_route_of(route, base_routes, renames), shared)
+            base_route = base_route_of(route, base_routes.get(route.target), renames, base)
+            evidence, problem = route_evidence(base, head, route, base_route, shared)
             if problem or not evidence:
                 details.append(f"`{route.target}`: {problem or 'この PR の差分に経路の内容の追加・変更がない'}")
                 failed = True
