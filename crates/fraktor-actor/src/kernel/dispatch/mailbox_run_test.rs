@@ -605,6 +605,8 @@ mod unwind {
 }
 
 mod single_system {
+  use std::panic;
+
   use super::*;
   use crate::kernel::dispatch::{ManualExecutor, ManualTask};
 

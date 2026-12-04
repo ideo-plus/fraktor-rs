@@ -17,7 +17,11 @@
 //! Unit tests for the boundaries of the deployer that the ported
 //! cases do not reach (design of #195, section 3).
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{
+  string::{String, ToString},
+  vec,
+  vec::Vec,
+};
 use core::time::Duration;
 
 use super::split_deployment_path;

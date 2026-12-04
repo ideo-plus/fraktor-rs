@@ -29,6 +29,7 @@
 use alloc::{
   collections::{BTreeMap, BTreeSet},
   format,
+  string::ToString,
   vec::Vec,
 };
 use core::panic::AssertUnwindSafe;

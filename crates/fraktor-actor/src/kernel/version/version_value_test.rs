@@ -16,7 +16,7 @@
 
 //! Unit tests for [`Version`](super::Version).
 
-use alloc::vec::Vec;
+use alloc::{string::ToString, vec::Vec};
 use std::{
   collections::hash_map::DefaultHasher,
   hash::{Hash, Hasher},

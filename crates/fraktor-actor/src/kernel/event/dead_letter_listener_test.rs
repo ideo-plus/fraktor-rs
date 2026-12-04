@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use alloc::{format, vec::Vec};
+use alloc::{format, string::ToString, vec::Vec};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
