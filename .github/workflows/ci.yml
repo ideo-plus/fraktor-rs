@@ -185,7 +185,10 @@ jobs:
       - name: No syn-check suppression comments
         shell: bash
         run: |
-          if git grep -n -I -i -E '(//[/!]?|/\*[*!]?)[[:space:]]*syn-check:' -- 'crates/*.rs' 'crates/**/*.rs'; then
+          # A line of a block comment that spans several lines has no opener, so
+          # a line whose text, after spaces and an optional `*`, starts with the
+          # marker counts too.
+          if git grep -n -I -i -E '(//[/!]?|/\*[*!]?)[[:space:]]*syn-check:|^[[:space:]]*(\*[[:space:]]*)?syn-check:' -- 'crates/*.rs' 'crates/**/*.rs'; then
             echo '::error::syn-check suppression comments are forbidden (#1044). Fix the structure the rule is about.' >&2
             exit 1
           fi

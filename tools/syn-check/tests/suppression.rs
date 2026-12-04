@@ -101,6 +101,15 @@ fn every_spelling_of_a_comment_is_a_violation() {
   );
 }
 
+#[test]
+fn a_line_inside_a_block_comment_of_several_lines_is_a_violation() {
+  // 本文の行には開く記号が無い。空白と先頭の `*` の後の本文が指定で始まれば、違反になる（#1081 のレビュー）。
+  assert_eq!(
+    violations(&run("block_lines.rs")),
+    vec![("suppression", 2, 1), ("suppression", 7, 2), ("type-per-file", 9, 1)]
+  );
+}
+
 // tests-location は抑制できない（#958）。そのルールを含む指定も、ほかの指定と同じに違反になり、
 // 並べたほかのルールも抑制しない（#1044）。
 #[test]

@@ -20,11 +20,17 @@ pub(crate) const MESSAGE: &str = "syn-check の抑制コメントは使えない
 
 /// Where `file` asks the checker to turn a rule off: every comment, line or
 /// block, doc or plain, own line or trailing, whose text starts with
-/// `syn-check:` in any letter case.
+/// `syn-check:` in any letter case. A line of a block comment that spans
+/// several lines has no opener in front of it, so a line whose text, after
+/// spaces and an optional leading `*`, starts with the marker counts too.
 pub(crate) fn find(file: &SourceFile) -> Vec<Position> {
   let mut found = Vec::new();
   for (index, line) in file.text().lines().enumerate() {
     let lowered = line.to_ascii_lowercase();
+    if let Some(column) = block_line_marker(&lowered) {
+      found.push(Position::new(index + 1, line[..column].chars().count() + 1));
+      continue;
+    }
     let mut from = 0;
     while let Some(offset) = lowered[from..].find(MARKER) {
       let at = from + offset;
@@ -38,4 +44,13 @@ pub(crate) fn find(file: &SourceFile) -> Vec<Position> {
     }
   }
   found
+}
+
+/// The byte offset of the line's text when that text, after spaces and an
+/// optional leading `*`, starts with the marker: a line inside a block
+/// comment that spans several lines.
+fn block_line_marker(lowered: &str) -> Option<usize> {
+  let text = lowered.trim_start();
+  let body = text.strip_prefix('*').map_or(text, str::trim_start);
+  body.starts_with(MARKER).then(|| lowered.len() - text.len())
 }
