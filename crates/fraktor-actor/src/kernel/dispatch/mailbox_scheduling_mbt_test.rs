@@ -430,8 +430,11 @@ fn mailbox_scheduling_mbt_rejects_each_mutant() {
         name: "resume-below-zero",
         from: "| Resume => { ...rest, suspendCount: if (rest.suspendCount > 0) rest.suspendCount - 1 else 0 }",
         to: "| Resume => { ...rest, suspendCount: rest.suspendCount - 1 }",
-        differs: |model, rust| {
-          model.open.as_ref().map(|open| open.suspend_count) != rust.open.as_ref().map(|open| open.suspend_count)
+        // Only an open mailbox has a suspend count; a difference in being
+        // closed alone is not one in the count.
+        differs: |model, rust| match (&model.open, &rust.open) {
+          | (Some(model), Some(rust)) => model.suspend_count != rust.suspend_count,
+          | _ => false,
         },
       },
       // A suspended mailbox that is scheduled for normal messages too.
