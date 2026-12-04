@@ -14,44 +14,44 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! A clock backed by tokio's monotonic instant.
+//! A clock backed by the clock of a tokio runtime.
 
 use core::time::Duration;
 
 use fraktor_actor_port::Clock;
+use tokio::runtime::Handle;
 use tokio::time::Instant;
 
 #[cfg(test)]
 #[path = "time_test.rs"]
 mod tests;
 
-/// Reports monotonic time from tokio's [`Instant`].
+/// Reports monotonic time from the clock of one tokio runtime.
 ///
-/// The epoch is the instant the clock is created; the port only compares
-/// elapsed durations. Inside a runtime whose clock a test paused, the time
-/// moves only as the test advances it.
+/// The clock enters the runtime to read it, so every thread reads the same
+/// clock: a thread outside the runtime too, such as the caller that drives the
+/// system. While a test has paused that runtime's clock, the time moves only
+/// as the test advances it. The epoch is the instant the clock is created; the
+/// port only compares elapsed durations.
 ///
 /// Use it as the system's clock only, never for the deadline of a wait
 /// (design §2.3).
 pub struct TokioClock {
+  handle: Handle,
   epoch: Instant,
 }
 
 impl TokioClock {
-  /// Creates a clock whose epoch is now.
-  pub fn new() -> Self {
-    Self { epoch: Instant::now() }
-  }
-}
-
-impl Default for TokioClock {
-  fn default() -> Self {
-    Self::new()
+  /// Creates a clock of the runtime `handle` names, whose epoch is now.
+  pub fn new(handle: &Handle) -> Self {
+    let _entered = handle.enter();
+    Self { handle: handle.clone(), epoch: Instant::now() }
   }
 }
 
 impl Clock for TokioClock {
   fn monotonic(&self) -> Duration {
+    let _entered = self.handle.enter();
     self.epoch.elapsed()
   }
 }

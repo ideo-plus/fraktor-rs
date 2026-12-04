@@ -11,9 +11,9 @@
 |:---|:---|:---|
 | `boundary` | `TokioChannel<E>` | `Transport<E>`。tokio の unbounded の mpsc と `Notify` で運ぶ。`wake_signal()` は、post が上げる `TokioSignal` を返す |
 | `dispatch` | `TokioSignal` | `WakeSignal`。旗と `Notify` |
-| `time` | `TokioClock` | `Clock`。`tokio::time::Instant` で測る。系の時計にだけ使い、待ちの期限には使わない |
+| `time` | `TokioClock` | `Clock`。渡された runtime の時計で測る。読むときに runtime に入るので、runtime の外のスレッド（系を駆動する呼び手）も同じ時計を読む。試験が止めた時計は、試験が進めた分だけ進む。系の時計にだけ使い、待ちの期限には使わない |
 | `scheduler` | `TokioTickDriver` | `SchedulerTick` を回す入力の adaptor。渡された runtime の task で `next_tick` を呼び、`Sleep` の間は runtime の timer で眠る |
-| `wait`（crate の中だけ） | なし | `Notify` の future を、runtime なしで期限まで待つ |
+| `wait`（crate の中だけ） | なし | `Notify` の future を、runtime なしで期限まで待つ。`Instant` で表せない長い `max` は、期限なしとして待つ |
 
 モジュールの名前は、port と adaptor-std の S6c のまとまりにそろえた。型が1つのまとまりは末端のモジュールのままで、crate の根から再公開する。
 

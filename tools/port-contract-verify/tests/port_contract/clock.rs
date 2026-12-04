@@ -20,6 +20,7 @@ use std::time::Duration;
 use fraktor_actor_adaptor_std::SystemClock;
 use fraktor_actor_adaptor_tokio::TokioClock;
 use fraktor_actor_port::Clock;
+use tokio::runtime::{Builder, Runtime};
 
 contract_tests! {
   [
@@ -27,7 +28,27 @@ contract_tests! {
     the_time_moves_on_as_the_thread_sleeps,
   ],
   adaptor_std => SystemClock::new(),
-  adaptor_tokio => TokioClock::new(),
+  adaptor_tokio => TokioClockOnRuntime::new(),
+}
+
+/// The tokio clock with the runtime it reads. The fields drop in order, so
+/// the clock is dropped before the runtime.
+struct TokioClockOnRuntime {
+  clock: TokioClock,
+  _runtime: Runtime,
+}
+
+impl TokioClockOnRuntime {
+  fn new() -> Self {
+    let runtime = Builder::new_current_thread().enable_time().build().expect("the runtime builds");
+    Self { clock: TokioClock::new(runtime.handle()), _runtime: runtime }
+  }
+}
+
+impl Clock for TokioClockOnRuntime {
+  fn monotonic(&self) -> Duration {
+    self.clock.monotonic()
+  }
 }
 
 fn the_time_never_goes_back<C: Clock>(new: impl Fn() -> C) {
