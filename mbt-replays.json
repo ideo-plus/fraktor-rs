@@ -105,6 +105,28 @@
       "generator": "scripts/execution_permit_traces.py"
     }
   },
+  "crates/fraktor-actor/specs/fsm_timing.qnt": {
+    "fsm-timing-boundaries": {
+      "source": "crates/fraktor-actor/tests/fsm_timing_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "fsm_timing_mbt_test",
+      "test": "fsm_timing_replays_timer_boundaries",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/fsm_timing_traces.json",
+      "generator": "scripts/fsm_timing_traces.py"
+    },
+    "fsm-timing-boundary-mutants": {
+      "source": "crates/fraktor-actor/tests/fsm_timing_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "fsm_timing_mbt_test",
+      "test": "fsm_timing_rejects_timer_boundary_mutants",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/fsm_timing_traces.json",
+      "generator": "scripts/fsm_timing_traces.py"
+    }
+  },
   "crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt": {
     "bounded-mailbox-overflow": {
       "source": "crates/fraktor-actor/tests/mailbox_dead_letter_replay_test.rs",
