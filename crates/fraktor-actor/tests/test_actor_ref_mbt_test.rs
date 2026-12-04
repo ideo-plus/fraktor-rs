@@ -14,12 +14,13 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Replays the runs of `specs/test_actor_ref.qnt` that read a `TestActorRef`
-//! from its callers and follow its receive timeout (#384, #515).
+//! Replays runs of `specs/test_actor_ref.qnt` with two drivers.
 //!
-//! The driver performs each model action on a real `TestActorRef` and
-//! compares, after every step, the last answer a caller got and the number of
-//! `ReceiveTimeout` messages the actor received:
+//! The first replays the runs that read a `TestActorRef` from its callers and
+//! follow its receive timeout (#384, #515). The driver performs each model
+//! action on a real `TestActorRef` and compares, after every step, the last
+//! answer a caller got and the number of `ReceiveTimeout` messages the actor
+//! received:
 //!
 //! - `initWith(true, period)`: a system with a manual clock, one tick being
 //!   five seconds, and an actor whose `pre_start` sets a receive timeout of
@@ -36,6 +37,19 @@
 //!   actor's `receive`, or from a thread that `receive` starts while it
 //!   drives the system.
 //!
+//! The second replays the runs that follow the handle a `TestActorRef`
+//! reads its actor through, one model step at a time (#1101). A
+//! `TestActorRef` keeps its handle to itself and does a read in one call, so
+//! this driver starts the actor the way `TestActorRef` does, under a parent
+//! actor and with its own `ActorHandle`, and takes the steps of a read apart.
+//! It compares, after every step, the phase, the generation, the state of the
+//! instance, the mailbox, the processed and the last probe number, the
+//! snapshot, the mark of the end, what the watcher learnt, whether a probe
+//! became a dead letter, and the `ReceiveTimeout` count; the mapping of the
+//! model's steps is at [`HandleDriver::step`]. The runs that take one of the
+//! model's bug actions are replayed with the real step in its place, and the
+//! replay must leave them at that action, on the value the bug changes.
+//!
 //! The traces sit in `tests/fixtures/test_actor_ref/`, written by
 //! `python3 scripts/test_actor_ref_traces.py`, with one file for
 //! each broken version of the model; the replay must leave a broken version
@@ -43,15 +57,21 @@
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, ReceiveTimeout, ReceiveTimeoutSetting};
+use fraktor_actor::kernel::actor::test_support::ActorHandle;
+use fraktor_actor::kernel::actor::{
+  Actor, ActorContext, DeadLetter, Props, ReceiveTimeout, ReceiveTimeoutSetting, SuppressedDeadLetter, Terminated,
+};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::supervision::RunOutcome;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
-use fraktor_testkit::test_actor_ref::TestActorRef;
+use fraktor_testkit::test_actor_ref::{TestActorRef, CALLING_THREAD_DISPATCHER_ID};
 use serde::Deserialize;
 
 const SPEC_SYSTEM_NAME: &str = "TestActorRefMbt";
@@ -375,5 +395,638 @@ fn the_replay_rejects_a_read_that_moves_the_receive_timeout() {
       && divergence.model.timeouts == 0
       && divergence.seen.timeouts == 1,
     "{divergence:?}"
+  );
+}
+
+// ---- The handle, step by step (#1101). ----
+
+/// One item of the model's mailbox: a user message or a probe.
+#[derive(Debug, Deserialize)]
+struct Item {
+  probe: bool,
+  seq: i64,
+}
+
+/// One state of a run of the handle fixture.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandleState {
+  action: String,
+  ctd: bool,
+  timeout: i64,
+  phase: String,
+  generation: i64,
+  inst_state: i64,
+  mailbox: Vec<Item>,
+  processed_seq: i64,
+  last_seq: i64,
+  snap_state: i64,
+  snap_gen: i64,
+  terminated: bool,
+  notified: bool,
+  probe_leak: bool,
+  timeouts: i64,
+  user_sent: i64,
+  user_done: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandleTraces {
+  read_sees_processed_messages_test: Vec<HandleState>,
+  probe_waits_for_start_test: Vec<HandleState>,
+  restart_read_sees_new_instance_test: Vec<HandleState>,
+  stop_with_probe_in_flight_test: Vec<HandleState>,
+  restart_failure_stops_test: Vec<HandleState>,
+  direct_receive_stops_on_calling_thread_test: Vec<HandleState>,
+  start_failure_stops_test: Vec<HandleState>,
+  direct_receive_keeps_the_queue_test: Vec<HandleState>,
+  bug_probe_to_dead_letters_test: Vec<HandleState>,
+  bug_stop_without_mark_test: Vec<HandleState>,
+  bug_read_without_probe_test: Vec<HandleState>,
+  bug_sequence_rewind_test: Vec<HandleState>,
+  bug_probe_overtakes_test: Vec<HandleState>,
+  bug_notify_before_handle_test: Vec<HandleState>,
+  bug_direct_skips_system_run_test: Vec<HandleState>,
+}
+
+fn handle_traces() -> HandleTraces {
+  itf::from_str(include_str!("fixtures/test_actor_ref/handle_traces.json")).expect("decode the handle traces")
+}
+
+/// A message the mailbox hands to the actor (`sendUser`).
+struct Work;
+/// A message `receive` runs at once (`directReceive(false)`).
+struct Poke;
+/// A message `receive` runs at once and that stops the actor
+/// (`directReceive(true)`).
+struct SelfStop;
+/// A message whose handling fails, so that the parent restarts the actor.
+struct Fail;
+
+/// What the actors of the replay share with the driver.
+#[derive(Default)]
+struct Shared {
+  period: Option<Duration>,
+  instances: AtomicI64,
+  inst_state: AtomicI64,
+  timeouts: AtomicUsize,
+  user_done: AtomicI64,
+  fail_start: AtomicBool,
+  fail_restart: AtomicBool,
+}
+
+/// The actor under the handle. Its state is the number of messages it
+/// handled; its snapshot is its generation and that number.
+struct Counted {
+  generation: i64,
+  count: i64,
+  shared: Arc<Shared>,
+}
+
+impl Counted {
+  fn handled(&mut self) {
+    self.count += 1;
+    self.shared.inst_state.store(self.count, Ordering::SeqCst);
+  }
+}
+
+impl Actor for Counted {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    assert!(!self.shared.fail_start.load(Ordering::SeqCst), "the start fails");
+    if let Some(period) = self.shared.period {
+      context.set_receive_timeout(ReceiveTimeoutSetting::Finite(period));
+    }
+  }
+
+  fn post_restart(&mut self, context: &mut ActorContext<'_>) {
+    assert!(!self.shared.fail_restart.load(Ordering::SeqCst), "the restart fails");
+    self.pre_start(context);
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<ReceiveTimeout>() {
+      self.shared.timeouts.fetch_add(1, Ordering::SeqCst);
+    } else if message.is::<Work>() {
+      self.handled();
+      self.shared.user_done.fetch_add(1, Ordering::SeqCst);
+    } else if message.is::<Poke>() {
+      self.handled();
+    } else if message.is::<SelfStop>() {
+      self.handled();
+      let me = context.self_ref();
+      context.stop(&me);
+    } else if message.is::<Fail>() {
+      panic!("the test fails the actor");
+    }
+  }
+
+  fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    Some(Box::new((self.generation, self.count)))
+  }
+}
+
+/// The parent the actor starts under, with the default supervisor strategy.
+struct Parent;
+
+impl Actor for Parent {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+/// Watches the actor and keeps whether the handle was marked when it learnt
+/// of the end.
+struct Watcher {
+  handle: ActorHandle,
+  seen: Arc<Mutex<Option<bool>>>,
+}
+
+impl Actor for Watcher {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if message.is::<Terminated>() {
+      *self.seen.lock().unwrap() = Some(self.handle.is_terminated());
+    }
+  }
+}
+
+/// What the watcher learnt: nothing yet, the end after the handle was
+/// marked, or the end before.
+fn watcher_answer(seen: Option<bool>) -> &'static str {
+  match seen {
+    | None => "not yet",
+    | Some(true) => "after the mark",
+    | Some(false) => "before the mark",
+  }
+}
+
+/// What the replay compares with each state of a handle run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HandleObserved {
+  phase: String,
+  generation: i64,
+  inst_state: i64,
+  mailbox: Vec<String>,
+  processed_seq: i64,
+  last_seq: i64,
+  snap_state: i64,
+  snap_gen: i64,
+  terminated: bool,
+  watcher: &'static str,
+  probe_leak: bool,
+  timeouts: i64,
+}
+
+fn queued(probe: bool, seq: i64) -> String {
+  if probe {
+    format!("probe {seq}")
+  } else {
+    "user".to_string()
+  }
+}
+
+impl HandleObserved {
+  /// The model's state, read the way the replay reads the system. The watcher
+  /// of the system learns of the end in the run that ends the actor, so the
+  /// model's watcher counts as told once the handle is marked: the model lets
+  /// `notifyWatchers` come at any later step.
+  fn of(state: &HandleState) -> Self {
+    let watcher = match (state.notified, state.terminated) {
+      | (_, true) => watcher_answer(Some(true)),
+      | (true, false) => watcher_answer(Some(false)),
+      | (false, false) => watcher_answer(None),
+    };
+    Self {
+      phase: state.phase.clone(),
+      generation: state.generation,
+      inst_state: state.inst_state,
+      mailbox: state.mailbox.iter().map(|item| queued(item.probe, item.seq)).collect(),
+      processed_seq: state.processed_seq,
+      last_seq: state.last_seq,
+      snap_state: state.snap_state,
+      snap_gen: state.snap_gen,
+      terminated: state.terminated,
+      watcher,
+      probe_leak: state.probe_leak,
+      timeouts: state.timeouts,
+    }
+  }
+}
+
+/// The first step of a handle run whose state differs from the model's, and
+/// the steps before it.
+#[derive(Debug)]
+struct HandleDivergence {
+  index: usize,
+  action: String,
+  model: HandleObserved,
+  seen: HandleObserved,
+  table: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Queued {
+  User,
+  Probe(u64),
+}
+
+struct HandleDriver {
+  spec: FraktorSpec,
+  clock: Arc<SecondsClock>,
+  shared: Arc<Shared>,
+  handle: ActorHandle,
+  target: ActorRef,
+  seen: Arc<Mutex<Option<bool>>>,
+  dead_probes: Arc<AtomicUsize>,
+  queue: Vec<Queued>,
+  last_seq: u64,
+}
+
+impl HandleDriver {
+  /// A system with a parent, the actor under it with its own handle, not yet
+  /// started, a watcher of the actor, and a counter of the dead letters that
+  /// carry none of the replay's own messages, which are the probes.
+  fn new(state: &HandleState) -> Self {
+    let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
+    let clock = Arc::new(SecondsClock::default());
+    spec.system().set_clock(clock.clone());
+    let period = (state.timeout > 0)
+      .then(|| Duration::from_secs(u64::try_from(state.timeout).expect("a period") * SECONDS_PER_TICK));
+    let shared = Arc::new(Shared { period, ..Shared::default() });
+    let dead_probes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&dead_probes);
+    let system = spec.system_mut();
+    let collector = system.function_ref("probe-dead-letters", move |_: &ActorRef, message: Message| {
+      let carried = message
+        .downcast_ref::<DeadLetter>()
+        .map(DeadLetter::message)
+        .or_else(|| message.downcast_ref::<SuppressedDeadLetter>().map(SuppressedDeadLetter::message));
+      if let Some(carried) = carried {
+        let own = carried.is::<Work>()
+          || carried.is::<Poke>()
+          || carried.is::<SelfStop>()
+          || carried.is::<Fail>()
+          || carried.is::<ReceiveTimeout>()
+          || carried.is::<Terminated>();
+        if !own {
+          counter.fetch_add(1, Ordering::SeqCst);
+        }
+      }
+    });
+    let stream = system.event_stream();
+    stream.subscribe(Some(collector.clone()), EventClass::of::<DeadLetter>()).expect("a collector");
+    stream.subscribe(Some(collector), EventClass::of::<SuppressedDeadLetter>()).expect("a collector");
+    let parent = system.actor_of(Props::new(|| Parent));
+    let seen = Arc::new(Mutex::new(None));
+    let handle = ActorHandle::new();
+    let (watcher_handle, slot) = (handle.clone(), Arc::clone(&seen));
+    let watcher =
+      system.actor_of(Props::new(move || Watcher { handle: watcher_handle.clone(), seen: Arc::clone(&slot) }));
+    system.run_until_idle();
+    let factory_shared = Arc::clone(&shared);
+    let mut props = Props::new(move || {
+      let generation = factory_shared.instances.fetch_add(1, Ordering::SeqCst);
+      factory_shared.inst_state.store(0, Ordering::SeqCst);
+      Counted { generation, count: 0, shared: Arc::clone(&factory_shared) }
+    });
+    if state.ctd {
+      props = props.with_dispatcher(CALLING_THREAD_DISPATCHER_ID);
+    }
+    let target = system
+      .downgrade()
+      .try_spawn_test_actor(Some(&parent), props, None, handle.clone())
+      .expect("the actor is created");
+    system.watch(&watcher, &target);
+    Self { spec, clock, shared, handle, target, seen, dead_probes, queue: Vec::new(), last_seq: 0 }
+  }
+
+  fn gone(&self) -> bool {
+    self.target.is_mailbox_closed()
+  }
+
+  fn observed(&self) -> HandleObserved {
+    let phase = if self.gone() {
+      "stopped"
+    } else if self.handle.has_started() {
+      "running"
+    } else {
+      "pending"
+    };
+    let (snap_gen, snap_state) = self.handle.read_snapshot::<(i64, i64)>().unwrap_or((0, 0));
+    let number = |value: u64| i64::try_from(value).expect("a small number");
+    HandleObserved {
+      phase: phase.to_string(),
+      generation: number(self.handle.generation()),
+      inst_state: self.shared.inst_state.load(Ordering::SeqCst),
+      mailbox: self
+        .queue
+        .iter()
+        .map(|item| match item {
+          | Queued::User => queued(false, 0),
+          | Queued::Probe(seq) => queued(true, number(*seq)),
+        })
+        .collect(),
+      processed_seq: number(self.handle.processed_sequence()),
+      last_seq: number(self.last_seq),
+      snap_state,
+      snap_gen,
+      terminated: self.handle.is_terminated(),
+      watcher: watcher_answer(*self.seen.lock().unwrap()),
+      probe_leak: self.dead_probes.load(Ordering::SeqCst) > 0,
+      timeouts: i64::try_from(self.shared.timeouts.load(Ordering::SeqCst)).expect("a small count"),
+    }
+  }
+
+  fn run_until_idle(&mut self) {
+    self.spec.system_mut().run_until_idle();
+    if self.gone() {
+      self.queue.clear();
+    }
+  }
+
+  /// Hands one message over, and takes off the queue the item it was: the
+  /// probe whose number the handle now has, or the oldest user message.
+  fn deliver_one(&mut self) {
+    let (processed, done) = (self.handle.processed_sequence(), self.shared.user_done.load(Ordering::SeqCst));
+    self.spec.system_mut().run_one();
+    let now = self.handle.processed_sequence();
+    let at = if now > processed {
+      self.queue.iter().position(|item| matches!(item, Queued::Probe(seq) if *seq == now))
+    } else if self.shared.user_done.load(Ordering::SeqCst) > done {
+      self.queue.iter().position(|item| matches!(item, Queued::User))
+    } else {
+      None
+    };
+    if let Some(at) = at {
+      self.queue.remove(at);
+    }
+  }
+
+  fn tell(&self, message: impl Any + Send + Sync) {
+    self.target.tell(message, self.spec.system().dead_letters());
+  }
+
+  /// Performs one model step on the system:
+  ///
+  /// - `start`: the system runs until idle, and the actor runs `pre_start`. A start with a queued
+  ///   item hands that item over in the same turn of the mailbox, so it is `run_one`, and the next
+  ///   `deliverHead` does nothing ([`replay_handle`] compares the start with the state after it);
+  /// - `startFails`: the same, with a `pre_start` that fails;
+  /// - `sendUser`: a `tell`;
+  /// - `startRead`: `ActorHandle::send_read_probe`, as `TestActorRef` sends it, or nothing once the
+  ///   actor has stopped;
+  /// - `deliverHead`: `run_one`;
+  /// - `requestStop`: `ActorSystem::stop`, which queues the stop of a child;
+  /// - `processStop`: the system runs until idle;
+  /// - `restart`, `restartFails`: the actor handles a message that fails, and the system runs until
+  ///   idle; for `restartFails` the new instance's `post_restart` fails too ([`fail_steps`] says
+  ///   where that message is sent);
+  /// - `directReceive(stop)`: `WeakActorSystem::receive_directly`, as `TestActorRef::receive` calls
+  ///   it; when that stopped the actor, the system runs until idle so that the watcher hears of it;
+  /// - `finishRead`, `notifyWatchers`, `idle`: nothing; the read's result is the handle the replay
+  ///   compares at every step;
+  /// - `tick`: the clock advances one tick, and the system runs until idle when nothing is queued;
+  /// - a bug action: the real step it replaces.
+  fn step(&mut self, action: &str) {
+    match action {
+      | "start" | "startFails" => {
+        self.shared.fail_start.store(action == "startFails", Ordering::SeqCst);
+        if self.queue.is_empty() || action == "startFails" {
+          self.run_until_idle();
+        } else {
+          self.deliver_one();
+        }
+      },
+      | "sendUser" => {
+        self.tell(Work);
+        self.queue.push(Queued::User);
+      },
+      | "startRead" | "bugReadWithoutProbe" => {
+        if !self.gone() {
+          self.last_seq = self.handle.send_read_probe(&self.target);
+          self.queue.push(Queued::Probe(self.last_seq));
+        }
+      },
+      | "deliverHead" | "bugProbeOvertakes" => self.deliver_one(),
+      | "requestStop" => self.spec.system_mut().stop(&self.target),
+      | "processStop" | "bugProbeToDeadLetters" | "bugStopWithoutMark" => self.run_until_idle(),
+      | "restart" | "bugSequenceRewind" | "restartFails" => {
+        self.shared.fail_restart.store(action == "restartFails", Ordering::SeqCst);
+        self.run_until_idle();
+      },
+      | "directReceive(true)" | "directReceive(false)" | "bugDirectSkipsSystemRun(true)" => {
+        let stop = action.ends_with("(true)");
+        let message = if stop { Message::new(SelfStop) } else { Message::new(Poke) };
+        let sender = self.spec.system().dead_letters();
+        let outcome = self.spec.system().downgrade().receive_directly(&self.target, message, sender);
+        assert!(!matches!(outcome, RunOutcome::Failed { .. }), "the direct receive fails");
+        if self.gone() {
+          self.run_until_idle();
+        }
+      },
+      | "finishRead" | "notifyWatchers" | "bugNotifyBeforeHandle" | "idle" => {},
+      | "tick" => {
+        self.clock.0.fetch_add(SECONDS_PER_TICK, Ordering::Relaxed);
+        if self.queue.is_empty() {
+          self.run_until_idle();
+        }
+      },
+      | other => panic!("the handle replay has no step for `{other}`"),
+    }
+  }
+}
+
+/// The steps before which the replay sends the message that fails, for each
+/// `restart` and `restartFails`. The model restarts the actor whatever its
+/// mailbox holds; the system restarts it when it fails on a message, which
+/// must be the next one the mailbox hands over. So that message goes in just
+/// before the item at the head of the model's mailbox at the restart: before
+/// the probe of that number, or before the user message after the ones handled.
+fn fail_steps(states: &[HandleState]) -> Vec<usize> {
+  let restarts = ["restart", "restartFails", "bugSequenceRewind"];
+  let mut steps = Vec::new();
+  for (index, state) in states.iter().enumerate() {
+    if !restarts.contains(&state.action.as_str()) {
+      continue;
+    }
+    let before = &states[index - 1];
+    let step = match before.mailbox.first() {
+      | None => index,
+      | Some(head) if head.probe => states.iter().position(|s| s.last_seq == head.seq).expect("the probe was sent"),
+      | Some(_) => states.iter().position(|s| s.user_sent == before.user_done + 1).expect("the message was sent"),
+    };
+    steps.push(step);
+  }
+  steps
+}
+
+/// Replays a handle run up to the first step whose state differs from the
+/// model's, and answers that step with the table of the steps before.
+fn replay_handle(states: &[HandleState]) -> Result<(), HandleDivergence> {
+  let fails = fail_steps(states);
+  let mut driver = HandleDriver::new(&states[0]);
+  let mut table = String::new();
+  let mut divergence = None;
+  let mut fused = false;
+  for (index, state) in states.iter().enumerate() {
+    let action = state.action.as_str();
+    if index == 0 {
+      // The system the driver built for the run's first state.
+    } else if action.starts_with("all {") {
+      // A run that sets the model's state outright: a fresh system with the
+      // actor started on the dispatcher that state names.
+      driver.spec.terminate();
+      driver = HandleDriver::new(state);
+      driver.step("start");
+    } else if fused {
+      assert_eq!(action, "deliverHead", "a start that hands its queued item over is followed by its delivery");
+      fused = false;
+    } else {
+      if fails.contains(&index) {
+        driver.tell(Fail);
+      }
+      fused = action == "start" && !driver.queue.is_empty();
+      driver.step(action);
+    }
+    let model =
+      HandleObserved::of(if fused { states.get(index + 1).expect("a delivery follows the start") } else { state });
+    let seen = driver.observed();
+    table.push_str(&format!("{action:<32} {seen:?}\n"));
+    if model != seen {
+      divergence = Some(HandleDivergence { index, action: action.to_string(), model, seen, table: table.clone() });
+      break;
+    }
+  }
+  driver.spec.terminate();
+  divergence.map_or(Ok(()), Err)
+}
+
+#[test]
+fn the_handle_follows_every_step_of_the_model() {
+  let traces = handle_traces();
+  let runs = [
+    ("readSeesProcessedMessagesTest", traces.read_sees_processed_messages_test),
+    ("probeWaitsForStartTest", traces.probe_waits_for_start_test),
+    ("restartReadSeesNewInstanceTest", traces.restart_read_sees_new_instance_test),
+    ("stopWithProbeInFlightTest", traces.stop_with_probe_in_flight_test),
+    ("restartFailureStopsTest", traces.restart_failure_stops_test),
+    ("directReceiveStopsOnCallingThreadTest", traces.direct_receive_stops_on_calling_thread_test),
+    ("startFailureStopsTest", traces.start_failure_stops_test),
+    ("directReceiveKeepsTheQueueTest", traces.direct_receive_keeps_the_queue_test),
+  ];
+  let failures: Vec<String> = runs
+    .iter()
+    .filter_map(|(name, states)| {
+      replay_handle(states).err().map(|d| {
+        format!("{name}: step {} `{}`\n  model {:?}\n  seen  {:?}\n{}", d.index, d.action, d.model, d.seen, d.table)
+      })
+    })
+    .collect();
+  assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Replays a run that takes a bug action and answers where the replay left it.
+fn rejected(states: &[HandleState]) -> HandleDivergence {
+  match replay_handle(states) {
+    | Ok(()) => panic!("the system follows the bug"),
+    | Err(divergence) => divergence,
+  }
+}
+
+// Negative control: the stop publishes the queued probe as a dead letter; the
+// system drops it.
+#[test]
+fn the_replay_rejects_a_stop_that_publishes_the_probes() {
+  let d = rejected(&handle_traces().bug_probe_to_dead_letters_test);
+  assert!(
+    d.index == 4 && d.action == "bugProbeToDeadLetters" && d.model.probe_leak && !d.seen.probe_leak,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: the stop does not mark the handle; the system marks it.
+#[test]
+fn the_replay_rejects_a_stop_that_leaves_the_handle_unmarked() {
+  let d = rejected(&handle_traces().bug_stop_without_mark_test);
+  assert!(
+    d.index == 4 && d.action == "bugStopWithoutMark" && !d.model.terminated && d.seen.terminated,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: a read trusts the last number and sends no probe; the
+// system sends probe 2.
+#[test]
+fn the_replay_rejects_a_read_without_a_probe() {
+  let d = rejected(&handle_traces().bug_read_without_probe_test);
+  assert!(
+    d.index == 6
+      && d.action == "bugReadWithoutProbe"
+      && d.model.mailbox.is_empty()
+      && d.model.last_seq == 1
+      && d.seen.mailbox == ["probe 2"]
+      && d.seen.last_seq == 2,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: a restart resets the processed number; the system keeps 1.
+#[test]
+fn the_replay_rejects_a_restart_that_rewinds_the_number() {
+  let d = rejected(&handle_traces().bug_sequence_rewind_test);
+  assert!(
+    d.index == 5 && d.action == "bugSequenceRewind" && d.model.processed_seq == 0 && d.seen.processed_seq == 1,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: the probe overtakes the user message queued before it;
+// the system hands the user message over first.
+#[test]
+fn the_replay_rejects_a_probe_that_overtakes() {
+  let d = rejected(&handle_traces().bug_probe_overtakes_test);
+  assert!(
+    d.index == 4
+      && d.action == "bugProbeOvertakes"
+      && d.model.mailbox == ["user"]
+      && d.model.processed_seq == 1
+      && d.seen.mailbox == ["probe 1"]
+      && d.seen.processed_seq == 0,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: the watchers are told while the stop is pending; the
+// system tells them nothing yet.
+#[test]
+fn the_replay_rejects_watchers_told_before_the_mark() {
+  let d = rejected(&handle_traces().bug_notify_before_handle_test);
+  assert!(
+    d.index == 3
+      && d.action == "bugNotifyBeforeHandle"
+      && d.model.watcher == "before the mark"
+      && d.seen.watcher == "not yet",
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: on the calling-thread dispatcher, `receive` returns
+// without running the stop it queued; the system has stopped the actor.
+#[test]
+fn the_replay_rejects_a_receive_that_leaves_its_stop_queued() {
+  let d = rejected(&handle_traces().bug_direct_skips_system_run_test);
+  assert!(
+    d.index == 2
+      && d.action == "bugDirectSkipsSystemRun(true)"
+      && d.model.phase == "running"
+      && !d.model.terminated
+      && d.seen.phase == "stopped"
+      && d.seen.terminated,
+    "{d:?}\n{}",
+    d.table
   );
 }

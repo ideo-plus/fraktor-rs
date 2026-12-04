@@ -750,6 +750,31 @@ module test_actor_ref {
       .expect(if (ctd) terminated and phase == "stopped" else stopPending and not(terminated))
       .expect(invariant)
 
+  // I7: a start that fails stops the actor, as Pekko's supervisor stops a
+  // child whose creation failed; the read in flight ends instead of
+  // waiting, and the watchers learn of the stop after the mark.
+  run startFailureStopsTest =
+    initWith(false, 0)
+      .then(sendUser)
+      .then(startRead)
+      .then(startFails)
+      .expect(readReady and terminated and mailbox == List() and invariant)
+      .then(finishRead)
+      .then(notifyWatchers)
+      .expect(notified and invariant)
+
+  // `TestActorRef.receive` runs the behaviour without the mailbox: the
+  // message already queued stays there until the mailbox hands it over.
+  run directReceiveKeepsTheQueueTest =
+    initWith(true, 0)
+      .then(start)
+      .then(sendUser)
+      .then(directReceive(false))
+      .then(idle)
+      .expect(instState == 1 and mailbox.length() == 1 and invariant)
+      .then(deliverHead)
+      .expect(instState == 2 and mailbox == List() and invariant)
+
   run bugProbeToDeadLettersTest =
     init
       .then(start)
