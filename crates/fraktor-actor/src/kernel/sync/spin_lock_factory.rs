@@ -18,8 +18,8 @@
 
 use alloc::boxed::Box;
 
-use crate::kernel::sync::LockFactory;
-use crate::kernel::sync::RawLock;
+use fraktor_actor_port::sync::LockFactory;
+use fraktor_actor_port::sync::RawLock;
 
 /// Makes spin locks.
 ///

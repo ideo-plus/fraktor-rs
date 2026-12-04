@@ -32,7 +32,7 @@
 
 use core::net::SocketAddr;
 
-use super::NameserverAddressError;
+use fraktor_actor_port::dns::NameserverAddressError;
 
 #[cfg(test)]
 #[path = "dns_settings_test.rs"]

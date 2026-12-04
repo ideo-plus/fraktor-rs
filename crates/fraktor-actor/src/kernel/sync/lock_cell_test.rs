@@ -22,8 +22,8 @@ use std::vec::Vec;
 
 use super::LockCell;
 use crate::kernel::sync::Arc;
-use crate::kernel::sync::LockFactory;
 use crate::kernel::sync::SpinLockFactory;
+use fraktor_actor_port::sync::LockFactory;
 
 #[test]
 fn with_returns_what_the_closure_returns_and_keeps_the_change() {

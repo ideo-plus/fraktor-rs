@@ -30,7 +30,8 @@
 
 //! The configured value for the `ndots` setting.
 
-use super::{DnsSettingsError, ResolvConf};
+use super::DnsSettingsError;
+use fraktor_actor_port::dns::ResolvConf;
 
 /// The raw `ndots` setting before it is resolved.
 ///

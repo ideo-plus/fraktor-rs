@@ -21,7 +21,7 @@ use alloc::collections::VecDeque;
 
 use spin::Mutex;
 
-use crate::kernel::actor::{DeadLetterJob, DeadLetterTrampoline};
+use fraktor_actor_port::{DeadLetterJob, DeadLetterTrampoline};
 
 /// The kernel's trampoline: one flag and one queue behind a spin mutex,
 /// shared by every publication of one actor system.

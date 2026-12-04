@@ -26,6 +26,10 @@ on:
         type: choice
         options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, adaptor-tokio]
         default: all
+      syn-check-base:
+        description: Commit whose syn-check judges the crates (default origin/main)
+        type: string
+        default: ""
 
 jobs:
   check:
@@ -176,6 +180,33 @@ jobs:
       # The checker's own tests, the public API lister's among them (#279).
       - name: syn-check tests
         run: cargo test --quiet --locked --manifest-path tools/syn-check/Cargo.toml
+      # Suppression comments are forbidden (#1044). This does not depend on
+      # the checker, so it holds while the checker itself is being changed.
+      - name: No syn-check suppression comments
+        shell: bash
+        run: |
+          # A line of a block comment that spans several lines has no opener, so
+          # a line whose text, after spaces and an optional `*`, starts with the
+          # marker counts too.
+          if git grep -n -I -i -E '(//[/!]?|/\*[*!]?)[[:space:]]*syn-check:|^[[:space:]]*(\*[[:space:]]*)?syn-check:' -- 'crates/*.rs' 'crates/**/*.rs'; then
+            echo '::error::syn-check suppression comments are forbidden (#1044). Fix the structure the rule is about.' >&2
+            exit 1
+          fi
+      # The checker of the base judges the crates of this change, so a change
+      # that loosens the checker and relies on it in the same change fails
+      # (#1044). The step sits before `syn checker`, whose outcome is the
+      # job's result, so that its failure skips that step.
+      - name: syn checker at the base
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.syn-check-base || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          if [[ -z "$base" || "$base" == 0000000000000000000000000000000000000000 ]]; then
+            git fetch --no-tags --depth=1 origin main
+            base=$(git rev-parse FETCH_HEAD)
+          fi
+          bash scripts/syn_check_at_base.sh "$base"
       - name: syn checker
         id: syn_checker
         run: |

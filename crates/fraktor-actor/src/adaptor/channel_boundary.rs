@@ -4,12 +4,12 @@ use core::time::Duration;
 
 use fraktor_actor_port::Transport;
 
-use crate::adaptor::UnwindCatcher;
-use crate::kernel::dispatch::WakeSignal;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
-use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::sync::Arc;
+use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::WakeSignal;
 
 /// Carries the messages that have no mailbox to go to over a
 /// standard-library channel.

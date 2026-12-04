@@ -16,6 +16,7 @@
 
 //! Unit tests for the condvar wake signal.
 
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -48,6 +49,28 @@ fn a_notify_from_another_thread_ends_the_wait() {
 
   assert!(signal.wait(Duration::from_secs(5)));
   assert!(started.elapsed() < Duration::from_secs(2), "the wait slept past the notify");
+  handle.join().unwrap();
+}
+
+#[test]
+fn a_raised_signal_accepts_the_maximum_wait() {
+  let signal = CondvarSignal::new();
+  signal.notify();
+
+  assert!(signal.wait(Duration::MAX));
+  assert!(!signal.wait(Duration::ZERO));
+}
+
+#[test]
+fn a_notify_from_another_thread_ends_the_maximum_wait() {
+  let signal = Arc::new(CondvarSignal::new());
+  let waiter = Arc::clone(&signal);
+  let (result_tx, result_rx) = mpsc::channel();
+  let handle = thread::spawn(move || result_tx.send(waiter.wait(Duration::MAX)).unwrap());
+
+  assert_eq!(result_rx.recv_timeout(Duration::from_millis(50)), Err(mpsc::RecvTimeoutError::Timeout));
+  signal.notify();
+  assert_eq!(result_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
   handle.join().unwrap();
 }
 

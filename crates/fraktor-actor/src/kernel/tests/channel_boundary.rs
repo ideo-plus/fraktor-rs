@@ -17,7 +17,9 @@ use std::{
 };
 
 use super::{CondvarSignal, UnwindCatcher};
-use crate::kernel::{dispatch::WakeSignal, executor::ShardBoundary, message::Envelope, supervision::FailureCatcher};
+use crate::kernel::{executor::ShardBoundary, message::Envelope};
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::WakeSignal;
 
 /// Carries the messages that have no mailbox to go to over a
 /// standard-library channel, as the standard boundary does.

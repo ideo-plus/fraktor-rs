@@ -37,11 +37,11 @@ use crate::kernel::executor::GatedExecutor;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
 use crate::kernel::scheduler::{LightArrayRevolverScheduler, Scheduler, TaskExecutor};
-#[cfg(feature = "test-support")]
-use crate::kernel::supervision::RunOutcome;
 use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
+#[cfg(feature = "test-support")]
+use fraktor_actor_port::supervision::RunOutcome;
 
 /// A handle to an actor system that does not keep it alive.
 ///

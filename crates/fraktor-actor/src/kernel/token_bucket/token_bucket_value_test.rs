@@ -30,7 +30,7 @@ use core::{
 };
 
 use super::{TokenBucket, TokenBucketError};
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 mod token_bucket_mbt_test;
 

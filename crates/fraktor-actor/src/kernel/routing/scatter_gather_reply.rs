@@ -26,7 +26,8 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::{ScatterGatherTimeoutEnd, ScatterGatherTimeoutKey, ShardBoundary, SharedTables};
 use crate::kernel::message::{Envelope, Message};
 use crate::kernel::routing::{AskTimeoutException, ScatterGatherRequest};
-use crate::kernel::sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak};
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory, Weak};
+use fraktor_actor_port::sync::LockFactory;
 
 type ReplyWatchers = Vec<(ActorRef, ActorRef)>;
 

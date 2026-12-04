@@ -6,7 +6,7 @@
 
 | ケース | 旧 lint の期待 | 新チェッカーの結果 | 判定 | 備考 |
 |---|---|---|---|---|
-| `allowed_override.rs` | クリーン | クリーン | 一致 | フィクスチャ変更 `auxiliary/suppressed/mod.rs`: クレート単位の `#![allow(no_mod_rs)]` はコメント指定に写せないので、このファイルの先頭に `// syn-check: allow-file(mod-file)` を足した |
+| `allowed_override.rs` | クリーン | 違反 1 件（`auxiliary/suppressed/mod.rs:1`） | 差異あり（意図どおり） | 差異の理由: #1044 で抑制の仕組みを消した。旧 lint の許可（`#[allow]` 属性と許可コメント）は写さないので、旧 lint が許可していた箇所も違反になる |
 | `forbidden_directory.rs` | 違反 1 件（`auxiliary/legacy/mod.rs:1`） | 違反 1 件（`auxiliary/legacy/mod.rs:1`） | 一致 |  |
 
-一致 2 件、差異あり（意図どおり） 0 件、不一致 0 件。
+一致 1 件、差異あり（意図どおり） 1 件、不一致 0 件。

@@ -36,8 +36,8 @@ use crate::kernel::{
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
   message::{Envelope, Message},
-  supervision::{FailureCatcher, RunOutcome},
 };
+use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
 pub(crate) struct DeferredReply {

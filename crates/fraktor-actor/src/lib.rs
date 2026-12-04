@@ -13,12 +13,6 @@ extern crate std;
 pub mod adaptor;
 pub mod kernel;
 
-// syn-check: allow(module-wiring) -- library_extension! を展開した先から fraktor_actor 経由で linkme を参照するため（#277、オーナー承認 2026-12-04、e34765）
-/// The link-time collection `library_extension!` expands to. Not part of
-/// the API: a registering crate does not depend on linkme itself.
-#[doc(hidden)]
-pub use linkme;
-
 /// The execution host of a build without the standard library.
 ///
 /// The final binary links exactly one host (`fraktor_actor_port::ExecutionHost`).

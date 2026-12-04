@@ -41,6 +41,7 @@ fn violations(case: &str, root: &str, layout: Layout) -> Vec<(String, usize)> {
   run_in(case, root, layout)
     .violations
     .iter()
+    .filter(|violation| violation.rule == "module-examples")
     .map(|violation| (violation.path.to_string_lossy().replace('\\', "/"), violation.position.line))
     .collect()
 }
@@ -54,7 +55,11 @@ fn ng_layout_flags_files_under_crate_examples() {
   // crates/<crate>/src/examples と crates/examples は、examples が <crate> の直下ではないので対象外。
   assert_eq!(
     violations("ng_violation", "crates", Layout::Ng),
-    vec![at("crates/actor-core/examples/nested/deep/main.rs"), at("crates/actor-core/examples/ping.rs"),]
+    vec![
+      at("crates/actor-core/examples/nested/deep/main.rs"),
+      at("crates/actor-core/examples/ping.rs"),
+      at("crates/actor-core/examples/suppressed.rs"),
+    ]
   );
 }
 
@@ -66,14 +71,15 @@ fn ng_layout_does_not_widen_the_rule() {
 }
 
 #[test]
-fn a_suppression_comment_clears_a_file() {
+fn a_suppression_comment_does_not_clear_a_file() {
   let report = run_in("ng_violation", "crates", Layout::Ng);
-  let suppressed: Vec<_> = report
-    .suppressions
+  let in_the_file: Vec<_> = report
+    .violations
     .iter()
-    .map(|record| (record.path.to_string_lossy().into_owned(), record.file_scope, record.used))
+    .filter(|violation| violation.path.ends_with("suppressed.rs"))
+    .map(|violation| (violation.rule.as_str(), violation.position.line))
     .collect();
-  assert_eq!(suppressed, vec![("crates/actor-core/examples/suppressed.rs".to_string(), true, true)]);
+  assert_eq!(in_the_file, vec![("module-examples", 1), ("suppression", 1)]);
 }
 
 #[test]

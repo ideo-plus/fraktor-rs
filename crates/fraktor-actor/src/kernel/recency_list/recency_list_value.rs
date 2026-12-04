@@ -21,7 +21,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 use core::time::Duration;
 
 use crate::kernel::sync::Arc;
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 #[cfg(test)]
 #[path = "recency_list_value_test.rs"]

@@ -47,7 +47,7 @@ use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::UnwindCatcher;
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 struct ManualClock(AtomicU64);
 

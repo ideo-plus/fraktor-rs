@@ -21,8 +21,8 @@ use portable_atomic::{AtomicI32, AtomicU8, Ordering};
 use spin::Mutex;
 
 use super::{Cancellable, SchedulerTask, TaskExecutor};
-use crate::kernel::supervision::{FailureCatcher, RunOutcome};
 use crate::kernel::sync::Arc;
+use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 
 #[cfg(test)]
 #[path = "task_holder_test.rs"]

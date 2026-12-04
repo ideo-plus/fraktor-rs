@@ -21,7 +21,7 @@ use core::time::Duration;
 use crate::kernel::dispatch::Throughput;
 use crate::kernel::dispatch::ThroughputDeadline;
 use crate::kernel::sync::Arc;
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 /// The throughput and the throughput deadline of one run.
 ///

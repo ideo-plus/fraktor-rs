@@ -26,10 +26,10 @@ use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
-use crate::kernel::dispatch::WakeSignal;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::LockCell;
-use crate::kernel::sync::LockFactory;
+use fraktor_actor_port::sync::LockFactory;
+use fraktor_actor_port::WakeSignal;
 
 /// The work of a dispatcher that runs only when its caller drives it
 /// (`run_one`, `run_until_idle`), first in, first out.
