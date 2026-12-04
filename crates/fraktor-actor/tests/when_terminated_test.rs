@@ -31,11 +31,11 @@ use std::sync::{mpsc, Arc};
 use std::task::{Wake, Waker};
 use std::thread;
 
-use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary, TerminationWaitError};
+use fraktor_actor::adaptor::{attach_wait_driver, ChannelBoundary};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, PoisonPill, Props, Terminated};
 use fraktor_actor::kernel::actor_path::ActorPath;
 use fraktor_actor::kernel::actor_system::{
-  ActorSystem, FatalErrorSettings, TerminationFailure, TerminationFuture, WeakActorSystem,
+  ActorSystem, FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationWaitError, WeakActorSystem,
 };
 use fraktor_actor::kernel::executor::ShardBoundary;
 use fraktor_actor::kernel::message::{Envelope, Message};

@@ -18,6 +18,8 @@
 
 use portable_atomic::{AtomicBool, Ordering};
 
+#[cfg(fraktor_blocking_api)]
+use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Envelope;
 use crate::kernel::sync::Arc;
@@ -34,13 +36,36 @@ use crate::kernel::sync::Arc;
 #[derive(Clone)]
 pub(crate) struct BoundaryGate {
   closed: Arc<AtomicBool>,
+  /// The contexts whose blocking waits may drive the system, so that a wait
+  /// for a reply from a handle behind the gate (a guardian, or a path that
+  /// resolved to no actor) finds them.
+  #[cfg(fraktor_blocking_api)]
+  wait_drivers: Option<Arc<WaitDrivers>>,
 }
 
 impl BoundaryGate {
   /// Creates a gate that reads `closed`, the flag the system raises when it
   /// terminates.
   pub(crate) const fn new(closed: Arc<AtomicBool>) -> Self {
-    Self { closed }
+    Self {
+      closed,
+      #[cfg(fraktor_blocking_api)]
+      wait_drivers: None,
+    }
+  }
+
+  /// The gate, knowing the contexts whose blocking waits may drive its
+  /// system.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn with_wait_drivers(mut self, wait_drivers: Arc<WaitDrivers>) -> Self {
+    self.wait_drivers = Some(wait_drivers);
+    self
+  }
+
+  /// Returns the contexts whose blocking waits may drive the gate's system.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn wait_drivers(&self) -> Option<Arc<WaitDrivers>> {
+    self.wait_drivers.clone()
   }
 
   /// Posts `envelope` to `boundary` while the system runs, and drops it once

@@ -1,10 +1,13 @@
 //! The re-exports through which `fraktor-actor` keeps the old paths of the
-//! types that #931 moved to other crates of its workspace: to
-//! `fraktor-actor-port` in stages S1 (#940), S4 (#943) and S6b (#942), and to
-//! `fraktor-actor-adaptor-std` in S6b (#946).
+//! types that #931 moved: to `fraktor-actor-port` in stages S1 (#940), S4
+//! (#943) and S6b (#942), to `fraktor-actor-adaptor-std` in S6b (#946), and
+//! from its adaptor to its own kernel in S7 (#947).
 //!
-//! The rule forbids re-exporting from another crate. These re-exports are the
-//! one exception. A re-export passes only when all of these hold:
+//! The rule forbids re-exporting from another crate, and through `crate`.
+//! These re-exports are the one exception. A re-export from the kernel passes
+//! only when it is at the top level of the listed file and its whole path is
+//! the listed one. A re-export from another crate passes only when all of
+//! these hold:
 //!
 //! - it is an item at the top level of one of the listed files, not inside an
 //!   inline module or a function body;
@@ -99,41 +102,53 @@ const ADAPTOR_STD: Source = Source {
 
 const SOURCES: [&Source; 2] = [&PORT, &ADAPTOR_STD];
 
+/// The re-exports of `fraktor-actor` from its own kernel: S7 (#947). The type
+/// moved from the adaptor to the kernel, and the adaptor keeps its old path.
+/// Each is the file and the whole path of the `use`, which must match exactly.
+/// The owner approved this one in the answer `e37300` to the marshal's item
+/// 1955. The adaptor module is only built with the `std` feature, so the
+/// re-export is too; this checker does not read cfgs, and
+/// `tools/no-test-support-verify` checks that a build without `std` does not
+/// offer the path.
+const KERNEL: &[(&str, &[&str])] = &[("src/adaptor.rs", &["crate", "kernel", "actor_system", "TerminationWaitError"])];
+
 /// Whether `file` may re-export the one name `binding` through `segments`,
 /// from a `use` at the top level of the file when `top_level` holds.
 pub(super) fn is_allowed(file: &Path, top_level: bool, segments: &[String], binding: &str) -> bool {
-  if !top_level {
+  if !top_level || segments.last().map(String::as_str) != Some(binding) {
     return false;
+  }
+  let Some((crate_dir, relative)) = in_reexporting_crate(file) else {
+    return false;
+  };
+  if KERNEL.iter().any(|(path, allowed)| *path == relative && segments.iter().eq(allowed.iter())) {
+    return true;
   }
   let (krate, group, item) = match segments {
     | [krate, item] => (krate, "", item),
     | [krate, group, item] => (krate, group.as_str(), item),
     | _ => return false,
   };
-  if item != binding {
-    return false;
-  }
   let Some(source) = SOURCES.iter().find(|source| source.krate == krate) else {
     return false;
   };
-  let Ok(file) = fs::canonicalize(file) else {
-    return false;
-  };
-  let Some(crate_dir) = crate_dir(&file) else {
-    return false;
-  };
-  if crate_dir.file_name().and_then(|name| name.to_str()) != Some(REEXPORTING_CRATE) {
-    return false;
-  }
-  let Ok(relative) = file.strip_prefix(&crate_dir) else {
-    return false;
-  };
-  let relative = relative.to_string_lossy().replace('\\', "/");
   source
     .allowed
     .iter()
     .any(|(path, allowed_group, allowed)| *path == relative && *allowed_group == group && allowed == item)
     && depends_on_workspace_crate(&crate_dir, source)
+}
+
+/// The directory of `fraktor-actor` and the path of `file` under it, when
+/// `file` belongs to that crate.
+fn in_reexporting_crate(file: &Path) -> Option<(PathBuf, String)> {
+  let file = fs::canonicalize(file).ok()?;
+  let crate_dir = crate_dir(&file)?;
+  if crate_dir.file_name().and_then(|name| name.to_str()) != Some(REEXPORTING_CRATE) {
+    return None;
+  }
+  let relative = file.strip_prefix(&crate_dir).ok()?.to_string_lossy().replace('\\', "/");
+  Some((crate_dir, relative))
 }
 
 /// The nearest directory above `file` that holds a `Cargo.toml`.

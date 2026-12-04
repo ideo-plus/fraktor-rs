@@ -16,10 +16,20 @@
 
 //! The execution host of a build on the standard library.
 
+use alloc::boxed::Box;
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use core::time::Duration;
+use std::sync::OnceLock;
+use std::time::Instant;
 
-use fraktor_actor_port::{ExecutionHost, PanicPayload};
+use fraktor_actor_port::{ExecutionHost, PanicPayload, WakeSignal};
+
+use crate::CondvarSignal;
+
+#[cfg(test)]
+#[path = "host_test.rs"]
+mod tests;
 
 /// The next thread's name. It starts at 1 and only grows, so it never
 /// reaches `usize::MAX`, which names no context.
@@ -29,10 +39,15 @@ std::thread_local! {
   static THREAD: usize = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The instant the process first read the wait clock; `wait_time` counts
+/// from it.
+static WAIT_CLOCK_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
 /// The host of a build on the standard library: it catches with
 /// `catch_unwind`, raises with `resume_unwind`, and names each thread, so a
 /// thread that holds a system's permit further out on its stack reuses it,
-/// whatever the boundary names (#688).
+/// whatever the boundary names (#688). A blocking wait measures its limit
+/// with `Instant` and sleeps on a [`CondvarSignal`].
 ///
 /// This crate does not define the link symbol of the execution host: the
 /// crate that assembles the actor system defines it, once, with this type
@@ -50,5 +65,13 @@ impl ExecutionHost for StdExecutionHost {
 
   fn context_id(&self) -> Option<usize> {
     Some(THREAD.with(|thread| *thread))
+  }
+
+  fn wait_time(&self) -> Option<Duration> {
+    Some(WAIT_CLOCK_ORIGIN.get_or_init(Instant::now).elapsed())
+  }
+
+  fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> {
+    Some(Box::new(CondvarSignal::new()))
   }
 }

@@ -10,7 +10,7 @@
 
 | # | パス | 根拠の種類 | 原典のファイルが決まらない理由 | 年と著作権者 |
 |--:|:---|:---|:---|:---|
-| 1 | `crates/fraktor-actor/src/adaptor/ask_driver.rs` | Pekko言及 | Pekko への言及はあるが、原典との対応の明記が無い（設計の参考か写しか未確認） | 未確認 |
+| 1 | `crates/fraktor-actor/src/kernel/actor_system/wait_drivers.rs` | Pekko言及 | Pekko への言及はあるが、原典との対応の明記が無い（設計の参考か写しか未確認） | 未確認 |
 | 2 | `crates/fraktor-actor/src/adaptor/random_id_generator_test.rs` | 原典への言及（Pekko の明記なし） | 「original」「upstream」への言及はあるが、原典が Pekko だと明記が無い | 未確認 |
 | 3 | `crates/fraktor-actor/src/adaptor/status_reply_ack.rs` | Pekko言及 | Pekko への言及はあるが、原典との対応の明記が無い（設計の参考か写しか未確認） | 未確認 |
 | 4 | `crates/fraktor-actor/src/adaptor/system_clock.rs` | Mirrors | 強い根拠はあるが、原典のファイルに行き着かない | 未確認 |

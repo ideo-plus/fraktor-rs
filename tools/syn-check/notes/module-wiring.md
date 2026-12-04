@@ -52,6 +52,16 @@
    （関数本体の中を含む）から探し、名前が一致する最初の `mod` を使う。外部クレートや enum から始まるパスも、旧 lint と同じく違反になる
 5. **末端モジュール**：その子モジュールが末端でなければ違反
 
+## kernel からの再公開（#931 の S7、#947）
+
+`src/rules/module_wiring/port_reexport.rs` の3つ目の一覧 `KERNEL` は、`fraktor-actor` が自分の kernel から再公開する1件だけを許す。`src/adaptor.rs` のトップレベルの `pub use crate::kernel::actor_system::TerminationWaitError;` である。S7 で型を adaptor から kernel に移し、`fraktor_actor::adaptor::TerminationWaitError` のパスを保つためのもので、オーナーが元帥の項目1955 の回答 `e37300` で承認した。
+
+- 設計上の根拠：終了の判断（上限、終わったか、回すか、待つか）と、その結果の誤りの型は、kernel が持つ。`close` の戻り値の型なので、kernel が知る必要がある。外側のバンドルだけが、同じ型を今までの std 向けの公開面（`fraktor_actor::adaptor`）へ渡す。adaptor の側に型を残すと、kernel が adaptor を知ることになり、依存の向きが逆になる。型を port に置けば例外は要らないが、終了の待ちは port の契約ではない。この形なら adaptor から kernel への依存も増やさず、`adaptor` のモジュールが std のときだけ組まれるので、no_std には公開しない。「再公開したいから」ではなく、この依存の向きと公開の範囲を両立させるための例外である。
+- この例外は、#1045（module-wiring の個別の例外を、構造の規則でなくす）で外すことを追う。
+- ファイルと、`use` のパスの全体（`crate`、`kernel`、`actor_system`、`TerminationWaitError`）が完全に一致し、`as` で付け替えていないときだけ通る。ほかの2つの一覧と違い、別の crate への依存は無いので、manifest は読まない。
+- std の条件：`adaptor` のモジュールは `std` の feature のときだけ組まれるので、この再公開もそのときだけある。チェッカーは cfg を読まない。std を外した組み立てに旧いパス、新しいパス、`close` が無いことは、`tools/no-test-support-verify` の compile_fail の doc test（`E0432`、`E0599`）で確かめる。
+- 試験は `tests/module_wiring.rs` の `the_listed_reexport_from_the_kernel_passes` と `reexports_from_the_kernel_outside_the_listed_one_fail` で、出所の違い、名前の違い、別名、ワイルドカード、`self`・`super` から、葉を通る道、インラインのモジュールの中、一覧に無いファイルが、どれも落ちることを確かめる。
+
 ## 責務ごとのまとまり（#931 の S6c、#1010）
 
 S6c で、`fraktor-actor-port` と `fraktor-actor-adaptor-std` を責務ごとのまとまりに分けた。型が1つのまとまり（port の `time`、`dispatch`、`dead_letter`、`boundary`、`host`。adaptor-std は `id` と `dns` を除く8つ）は末端のモジュールのままで、crate の根から再公開するので、根のパスは変わらない。型が2つ以上のまとまり（port の `sync`、`supervision`、`scheduler`、`id`、`dns`、adaptor-std の `id`、`dns`）は `pub mod` になり、型のパスは `<crate>::<まとまり>::<型>` の3つの区切りになる。今の判定5（末端でないモジュールからの再公開の禁止）では、枝のモジュールの型を根から再公開できないためである。規則は変えず、出所を変えた（オーナーの裁定、元帥の項目1953 の回答 `e37245`、案 ii）。

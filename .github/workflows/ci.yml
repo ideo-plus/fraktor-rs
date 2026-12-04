@@ -125,6 +125,17 @@ jobs:
           rustup target add thumbv7em-none-eabihf
           cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
+      # The kernel's blocking waits (#931 stage S7, #947) build only under the
+      # cfg fraktor_blocking_api, which the bundle's build script sets when std
+      # is on. Setting it by hand without std checks that the waits use only
+      # the execution host's port, not the standard library. It is an internal
+      # check, not a configuration users can select. The separate target
+      # directory keeps the changed RUSTFLAGS from rebuilding the one above.
+      - name: cargo check (no_std, thumbv7em, blocking waits)
+        env:
+          RUSTFLAGS: --cfg fraktor_blocking_api
+          CARGO_TARGET_DIR: target/blocking-api-check
+        run: cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
       # The actor-core API must not depend on test-support (#440). The verify
       # crate sits outside the workspace so fraktor-testkit's dev-dependency
       # does not unify the feature; it checks the public system API under

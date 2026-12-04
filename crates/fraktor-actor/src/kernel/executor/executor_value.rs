@@ -50,6 +50,8 @@ use crate::kernel::actor::test_support::ActorControl;
 use crate::kernel::actor::test_support::ActorHandle;
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::SyncSetStateReply;
+#[cfg(fraktor_blocking_api)]
+use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
@@ -1373,7 +1375,10 @@ impl Executor {
     // their sends pass the system's gate: once the system has terminated,
     // a send is dropped whatever the boundary's own `close` did.
     let routes_closed = Arc::new(AtomicBool::new(false));
+    let termination = TerminationFuture::new();
     let gate = BoundaryGate::new(Arc::clone(&routes_closed));
+    #[cfg(fraktor_blocking_api)]
+    let gate = gate.with_wait_drivers(Arc::clone(termination.wait_drivers()));
     let root_guardian = next_actor_ref(root.clone(), boundary.clone())
       .with_kind(ActorRefKind::RootGuardian)
       .with_boundary_gate(gate.clone())
@@ -1388,9 +1393,10 @@ impl Executor {
       .with_system_route(guardian_route);
     let signal = boundary.wake_signal();
     let key = Arc::as_ptr(&boundary) as *const () as usize;
-    let manual =
-      Arc::new(ManualExecutor::new(key, signal.clone(), &SpinLockFactory).with_user_guardian(user_guardian.key()));
-    let termination = TerminationFuture::new(key);
+    let manual = ManualExecutor::new(key, signal.clone(), &SpinLockFactory).with_user_guardian(user_guardian.key());
+    #[cfg(fraktor_blocking_api)]
+    let manual = manual.with_wait_drivers(Arc::clone(termination.wait_drivers()));
+    let manual = Arc::new(manual);
     let arrivals = signal.map(|signal| Arc::new(ArrivalNotice::new(signal)));
     let function_refs = alloc::vec![dead_letters.as_ref().clone()];
     let scheduler = Arc::new(LightArrayRevolverScheduler::new_with_catcher(
@@ -7352,10 +7358,19 @@ impl SharedTables {
     self.routes_closed.load(Ordering::SeqCst)
   }
 
+  /// Returns the contexts whose blocking waits may drive this system.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn wait_drivers(&self) -> Arc<WaitDrivers> {
+    Arc::clone(self.termination.wait_drivers())
+  }
+
   /// Returns the gate a handle checks before it posts to the boundary the
   /// system was created with.
   pub(crate) fn boundary_gate(&self) -> BoundaryGate {
-    BoundaryGate::new(Arc::clone(&self.routes_closed))
+    let gate = BoundaryGate::new(Arc::clone(&self.routes_closed));
+    #[cfg(fraktor_blocking_api)]
+    let gate = gate.with_wait_drivers(Arc::clone(self.termination.wait_drivers()));
+    gate
   }
 
   /// Returns a handle that observes the end of this system.

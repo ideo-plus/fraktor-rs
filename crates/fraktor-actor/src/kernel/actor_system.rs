@@ -23,8 +23,16 @@ pub mod coordinated_shutdown;
 mod fatal_error_settings;
 mod invalid_actor_system_name_exception;
 mod rejected_execution_exception;
+#[cfg(fraktor_blocking_api)]
+mod signal_waker;
 mod termination_failure;
 mod termination_future;
+#[cfg(fraktor_blocking_api)]
+mod termination_wait_error;
+#[cfg(fraktor_blocking_api)]
+mod wait_deadline;
+#[cfg(fraktor_blocking_api)]
+mod wait_drivers;
 mod weak_actor_system;
 
 pub use actor_name_arg::ActorNameArg;
@@ -32,7 +40,15 @@ pub use actor_system_value::ActorSystem;
 pub use fatal_error_settings::FatalErrorSettings;
 pub use invalid_actor_system_name_exception::InvalidActorSystemNameException;
 pub use rejected_execution_exception::RejectedExecutionException;
+#[cfg(fraktor_blocking_api)]
+pub(crate) use signal_waker::SignalWaker;
 pub use termination_failure::TerminationFailure;
 pub use termination_future::TerminationFuture;
 pub(crate) use termination_future::TerminationOutcome;
+#[cfg(fraktor_blocking_api)]
+pub use termination_wait_error::TerminationWaitError;
+#[cfg(fraktor_blocking_api)]
+pub(crate) use wait_deadline::WaitDeadline;
+#[cfg(fraktor_blocking_api)]
+pub(crate) use wait_drivers::WaitDrivers;
 pub use weak_actor_system::WeakActorSystem;

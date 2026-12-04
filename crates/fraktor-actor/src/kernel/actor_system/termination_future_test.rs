@@ -41,11 +41,10 @@ fn failure_reports_its_cause_and_message() {
 
 #[test]
 fn future_starts_incomplete_and_reads_the_recorded_failure() {
-  let future = TerminationFuture::new(7);
+  let future = TerminationFuture::new();
 
   assert!(!future.is_completed());
   assert_eq!(future.result(), None);
-  assert_eq!(future.driver_key(), 7);
 
   assert!(future.complete(Err(killed())).is_empty());
   assert!(future.is_completed());
@@ -58,7 +57,7 @@ fn future_starts_incomplete_and_reads_the_recorded_failure() {
 
 #[test]
 fn poll_registers_a_waker_and_returns_the_outcome_after_completion() {
-  let mut future = TerminationFuture::new(0);
+  let mut future = TerminationFuture::new();
   let counter = Arc::new(CountingWaker { wakes: AtomicUsize::new(0) });
   let waker = Waker::from(Arc::clone(&counter));
   let mut context = Context::from_waker(&waker);
@@ -82,7 +81,7 @@ fn poll_registers_a_waker_and_returns_the_outcome_after_completion() {
 
 #[test]
 fn a_second_poll_keeps_a_single_registration() {
-  let mut future = TerminationFuture::new(0);
+  let mut future = TerminationFuture::new();
   let counter = Arc::new(CountingWaker { wakes: AtomicUsize::new(0) });
   let waker = Waker::from(Arc::clone(&counter));
   let mut context = Context::from_waker(&waker);

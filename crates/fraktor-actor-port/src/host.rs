@@ -15,7 +15,8 @@
 // This file has been modified from the Apache Pekko original.
 
 //! The port for what the process the kernel runs in can do: catch and raise
-//! a panic, and name the execution context of the caller.
+//! a panic, name the execution context of the caller, and give a blocking
+//! wait a clock and a signal to sleep on.
 //!
 //! These belong to the process, not to one actor system, so the kernel does
 //! not take them from a boundary. The final binary links exactly one host,
@@ -23,6 +24,9 @@
 
 use alloc::boxed::Box;
 use core::any::Any;
+use core::time::Duration;
+
+use crate::WakeSignal;
 
 #[cfg(test)]
 #[path = "host_test.rs"]
@@ -31,13 +35,16 @@ mod tests;
 /// The value a panic carries.
 pub type PanicPayload = Box<dyn Any + Send>;
 
-/// What the process can do for the kernel: catch and raise a panic, and name
-/// the execution context of the caller.
+/// What the process can do for the kernel: catch and raise a panic, name the
+/// execution context of the caller, and give a blocking wait a clock and a
+/// signal to sleep on.
 ///
 /// A host on the standard library catches with `catch_unwind`, raises with
-/// `resume_unwind`, and names each thread. A host without one catches
-/// nothing, raises a panic of its own, and names no context; the kernel then
-/// reads the context from the boundary (`ShardBoundary::reentry_context_id`).
+/// `resume_unwind`, names each thread, reads `Instant`, and sleeps on a
+/// condition variable. A host without one catches nothing, raises a panic of
+/// its own, and names no context; the kernel then reads the context from the
+/// boundary (`ShardBoundary::reentry_context_id`). It has no clock and no
+/// signal either, so the kernel cannot measure a blocking wait's limit on it.
 pub trait ExecutionHost: Send + Sync {
   /// Runs `body` once, and returns the payload when it unwinds.
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload>;
@@ -51,6 +58,23 @@ pub trait ExecutionHost: Send + Sync {
   /// hold a permit, and `usize::MAX` names no context. `None` when the host
   /// cannot tell contexts apart.
   fn context_id(&self) -> Option<usize>;
+
+  /// Reads a clock that runs in real time, never stops, and never goes back.
+  /// The kernel measures a blocking wait's limit with it, and nothing else:
+  /// a clock that a test advances by hand, or one a boundary reads, cannot
+  /// end such a wait. `None` when the host has no such clock.
+  fn wait_time(&self) -> Option<Duration> {
+    None
+  }
+
+  /// Makes a signal for one blocking wait to sleep on, which the wait's own
+  /// wake raises. `None` when the host cannot block a caller.
+  ///
+  /// It is a `Box`, not an `Arc`, so that the port builds on targets without
+  /// atomic pointers; the wait shares it as it needs.
+  fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> {
+    None
+  }
 }
 
 extern "Rust" {

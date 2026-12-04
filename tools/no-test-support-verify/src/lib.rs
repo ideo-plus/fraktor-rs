@@ -45,3 +45,29 @@ pub fn exercise_public_system_api(
 /// ```
 #[cfg(not(feature = "with-test-support"))]
 pub fn tick_outcome_is_private_without_test_support() {}
+
+/// Without `std`, the blocking wait for the end of a system is not offered,
+/// as before #931 S7 (#947, #730): not the old path of its error,
+///
+/// ```compile_fail,E0432
+/// use fraktor_actor::adaptor::TerminationWaitError;
+/// ```
+///
+/// not the kernel's path it moved to,
+///
+/// ```compile_fail,E0432
+/// use fraktor_actor::kernel::actor_system::TerminationWaitError;
+/// ```
+///
+/// and not `ActorSystem::close`.
+///
+/// ```compile_fail,E0599
+/// fn close(system: &mut fraktor_actor::kernel::actor_system::ActorSystem) {
+///   let _ = system.close();
+/// }
+/// ```
+///
+/// With `std`, this item and its doc tests are not built;
+/// `tests/termination_wait_paths.rs` uses all three.
+#[cfg(not(feature = "std"))]
+pub fn blocking_wait_is_absent_without_std() {}

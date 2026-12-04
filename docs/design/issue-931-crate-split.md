@@ -143,7 +143,9 @@ pub trait ExecutionHost: Send + Sync {
   /// 実時間の単調な時刻。呼び手のブロックする待ちの期限だけに使う。既定：None。
   fn wait_time(&self) -> Option<Duration> { None }
   /// 呼び手が1回の待ちに使う信号。既定：None。
-  fn new_wait_signal(&self) -> Option<Arc<dyn WakeSignal>> { None }
+  /// S7 で、`Arc` ではなく `Box<dyn WakeSignal>` にした。port を、原子的なポインタの無い
+  /// target（thumbv6m、#243）でも組めるようにするためで、共有は kernel の待ちの中で行う。
+  fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> { None }
 }
 ```
 
@@ -376,7 +378,7 @@ H4 なら、std の host はリンクのときに決まる。だから、std の
 
 | # | 今 | 直した後 | 段 |
 |:---|:---|:---|:---|
-| C1、C2 `ask_driver` | thread-local の登録簿に `run_one` を積み、1ms の sleep で回す | **kernel の待ちのループ** `WeakActorSystem::drive_until(deadline, completed)`（kernel の私的な口）。中身は「`run_one` が仕事をしたら続ける。仕事が無ければ、boundary の `wake_signal` があればそれで、無ければ host の待ちの信号で、`min(残り, 1ms)` だけ待つ」。残りは `host.wait_time()` で測る。boundary の `monotonic_time` は読まないので、`ClocklessBoundary` の系でも動く。「このスレッドの待ちが系を回してよい」という印は、kernel の系の状態に、`host.context_id()` の集合として持つ。`attach_wait_driver(&system)` は同じパスに残し、中身は kernel の `ActorSystem::attach_wait_driver(&self)`（新しい公開の口）を呼ぶだけにする | S7 |
+| C1、C2 `ask_driver` | thread-local の登録簿に `run_one` を積み、1ms の sleep で回す | **kernel の待ちのループ** `WeakActorSystem::drive_until(deadline, completed)`（kernel の私的な口）。中身は「`run_one` が仕事をしたら続ける。仕事が無ければ、boundary の `wake_signal` があればそれで、無ければ host の待ちの信号で、`min(残り, 1ms)` だけ待つ」。残りは `host.wait_time()` で測る。boundary の `monotonic_time` は読まないので、`ClocklessBoundary` の系でも動く。「このスレッドの待ちが系を回してよい」という印は、kernel の系の状態に、`host.context_id()` の集合として持つ。**S7 の実装**：系ごとの `WaitDrivers`（文脈の集合と、系の弱い handle）を、系の `TerminationFuture` が持ち、系の dispatcher（`ManualExecutor`）と boundary の gate（`BoundaryGate`）にも同じものを渡す。ask の待ちは、宛先の handle から、mailbox、dead letters、gate を通ってそれに届く。届かないのは、自分の boundary を持つ handle（function reference、一時的な返事先、no-op）と、何にも解決しなかった `ActorSelection` の空の handle だけである。前の3つは今も駆動されない（登録簿の鍵にならない）。最後の1つは今は駆動されたが、返事が来ないので、待ちの結果は変わらない。プロセスに1つの表は置かない。`attach_wait_driver(&system)` は同じパスに残し、中身は kernel の `ActorSystem::attach_wait_driver(&self)`（新しい公開の口）を呼ぶだけにする | S7 |
 | C3 `AskFuture::try_await_result` | adaptor が待ち、駆動する | kernel の `AskFuture`（S9）が、上の待ちのループで待つ | S9 |
 | C4 `TerminationFuture::try_await_result` | adaptor の `Instant` と `Condvar` と `drive_until` | kernel の固有メソッドにする。`Future::poll` に渡す `Waker` は、`host.new_wait_signal()` の信号から kernel が組む | S7 |
 | C5 `ActorSystem::close` | adaptor が 60 秒の定数で待つ | kernel の固有メソッド。上限は kernel が setup の `CoordinatedShutdownSettings` から読む（#920 で足した型）。待つ間は上の待ちのループで系を回す。**判断（上限、終わったか、回すか、待つか）はすべて kernel、待つ手段と時刻は port** | S7 |
@@ -406,10 +408,11 @@ PR #920 は、オーナーの指示で今の形のままマージされる。そ
 
 kernel に移す固有メソッドと型は、今は std の組み立てでだけ公開されている。対象は `ActorRef::ask`、`ask_with_timeout`、`ask_with_status`、`ActorSelection::ask`、`ask_with_timeout`、`resolve_one`、`TerminationFuture::await_result`、`try_await_result`、`ActorSystem::close` と、`AskFuture` などの型である。今回は互換を保つための分割なので、この公開範囲を変えない（元帥の直し2、#730）。
 
-- kernel に feature `blocking-api`（名前は仮）を置く。上のメソッドと型は、この feature があるときだけ組まれる。
-- バンドルの `std` が `fraktor-actor-kernel/blocking-api` を有効にする。`--no-default-features` のバンドルには出ない。今と同じである。
-- この feature は std を使わない。待つ手段と時刻は `ExecutionHost` の port から借りる。だから kernel は、feature があっても no_std のまま組める。CI の thumbv7em の検査は、kernel を feature 無しと `--features blocking-api` の両方で流し、std を使っていないことを確かめる。
-- S7 から S9 の間（kernel がまだ `fraktor-actor` の中にある間）は、`fraktor-actor` の feature `blocking-api` を `std` が有効にする形にしておく。S10 で、その feature を kernel の crate へ移す。
+- **S7 で採った形（案 α、オーナーの承認 e37300）**：上のメソッドと型は、cfg `fraktor_blocking_api` のときだけ組まれる。その cfg は、バンドルの `build.rs` が、`std` の feature のとき（`CARGO_FEATURE_STD`）だけ出す（`cargo::rustc-check-cfg` で宣言もする）。利用者が選べる feature ではないので、`--no-default-features` のバンドルで待ちを選ぶ構成は存在しない。今と同じである。
+- 待ちのコードは std を使わない。待つ手段と時刻は `ExecutionHost` の port から借りる。CI の thumbv7em の検査は、`RUSTFLAGS="--cfg fraktor_blocking_api"` を付けた `--no-default-features` の組み立ても流し、std を使っていないことを確かめる（内部の確かめで、利用者の構成ではない。target の場所は分ける）。
+- 初めの案は、利用者が選べる feature `blocking-api` だった。kernel がバンドルの中にある S7〜S9 の間は、その feature を `--no-default-features` の利用者が選べ、no_std で `close` が公開されてしまう（#730 に反する）ので、採らなかった。
+- S10 で kernel が別の crate になったら、kernel の crate の feature `blocking-api` にし、バンドルの `std` がそれを有効にする（バンドルには `blocking-api` の feature を置かない）。
+- `TerminationWaitError` は kernel に置き、バンドルの `src/adaptor.rs` だけが、同じ型を今までのパス `fraktor_actor::adaptor::TerminationWaitError` へ再公開する（module-wiring の例外1件。オーナーの承認、元帥の項目1955 の回答 e37300）。終了の判断とその誤りの型を kernel が持ち、外側のバンドルだけが std 向けの公開面へ渡すので、adaptor から kernel への依存は増えず、no_std には公開しない。この例外は #1045 で外すことを追う。
 
 ---
 

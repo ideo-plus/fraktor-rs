@@ -321,6 +321,26 @@ fn reexports_of_the_grouped_names_fail_outside_their_listed_group() {
 }
 
 #[test]
+fn the_listed_reexport_from_the_kernel_passes() {
+  // S7（#947）：src/adaptor.rs の crate::kernel::actor_system::TerminationWaitError の1件。
+  assert_eq!(violations("port_reexport/kernel_allowed"), expected(&[]));
+}
+
+#[test]
+fn reexports_from_the_kernel_outside_the_listed_one_fail() {
+  let line = |file: &str, line: usize| (format!("port_reexport/kernel_rejected/crates/fraktor-actor/{file}"), line);
+  // adaptor.rs の 1 行目：出所の違い。2 行目：名前の違い。3 行目：別名。4 行目：ワイルドカード。
+  // 5 行目：self から。6 行目：super から。7 行目：葉を通る道。9 行目：インラインのモジュールの中。
+  let mut expected_lines: Vec<_> = [1, 2, 3, 4, 5, 6, 7, 9].into_iter().map(|n| line("src/adaptor.rs", n)).collect();
+  // kernel.rs：一覧の道でも、一覧に無いファイル。
+  expected_lines.push(line("src/kernel.rs", 1));
+  let mut actual = violations("port_reexport/kernel_rejected");
+  actual.sort();
+  expected_lines.sort();
+  assert_eq!(actual, expected_lines);
+}
+
+#[test]
 fn the_adaptor_dependency_must_be_optional_and_enabled_by_std() {
   // optional でない adaptor-std への依存。
   assert_eq!(
