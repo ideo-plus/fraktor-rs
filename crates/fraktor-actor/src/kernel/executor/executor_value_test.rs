@@ -32,6 +32,7 @@ mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
 mod execution_permit_mbt_test;
 mod function_ref_mbt_test;
+mod lock_release_test;
 mod non_user_guardian_failure_test;
 mod receive_timeout_mbt_test;
 mod router_mailbox_selection_mbt_test;
@@ -802,44 +803,6 @@ mod death_watch_delivery_order {
       assert_eq!(boundary.polls.load(Ordering::Relaxed) - polls_before, 0, "refusal adds no shutdown work");
     });
     assert!(system.terminate().result().unwrap().is_ok());
-  }
-
-  struct ReenterOnDrop(WeakActorSystem);
-
-  impl Drop for ReenterOnDrop {
-    fn drop(&mut self) {
-      assert!(!crate::kernel::sync::counts::inside_lock(), "release the watch value outside the mailbox lock");
-      self.0.run_one();
-    }
-  }
-
-  #[test]
-  fn cancelling_a_refusal_leaves_another_watchers_delivery_counted() {
-    let system =
-      ActorSystem::with_failure_catcher("DeathWatchCancel", Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher));
-    let weak = system.downgrade();
-    let value = Arc::new(ReenterOnDrop(weak.clone()));
-    let retained = Arc::downgrade(&value);
-    Executor::lend(system.executor_for_test(), |executor| {
-      let refused = bounded_watcher(executor);
-      let accepted = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
-      let watchee = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
-      executor.run_until_idle();
-      executor.watch_with(&refused, &watchee, Message::new(value));
-      executor.run_until_idle();
-      executor.stop(&watchee);
-      refused.tell("filler", refused.clone());
-      executor.run_until_idle();
-
-      assert!(executor.mailbox_of(&accepted).unwrap().suspend());
-      executor.watch(&accepted, &watchee);
-      executor.run_until_idle();
-
-      assert!(retained.upgrade().is_some());
-      weak.unwatch(&refused, &watchee);
-      assert!(retained.upgrade().is_none());
-      assert_eq!(executor.queued_notices.load(Ordering::Relaxed), 1);
-    });
   }
 
   #[cfg(feature = "test-support")]
@@ -9259,123 +9222,6 @@ mod stage4c2_tests {
     assert!(matches!(outcome, RunOutcome::Completed));
     assert!(dropped.load(Ordering::SeqCst), "cell must be dropped when mailbox closed during receive_directly");
     assert!(!mailbox.has_cell(), "closed mailbox must not retain the cell");
-  }
-
-  struct LockDropProbe(std::sync::Arc<AtomicUsize>);
-
-  impl Drop for LockDropProbe {
-    fn drop(&mut self) {
-      let state = if crate::kernel::sync::counts::inside_lock() { 2 } else { 1 };
-      self.0.store(state, Ordering::SeqCst);
-    }
-  }
-
-  struct DeciderCapture {
-    tables: Weak<SharedTables>,
-    reentered: Arc<portable_atomic::AtomicBool>,
-  }
-
-  impl Drop for DeciderCapture {
-    fn drop(&mut self) {
-      if !crate::kernel::sync::counts::inside_lock() {
-        let read_actor_table = self.tables.upgrade().is_some_and(|tables| tables.actor_count() > 0);
-        self.reentered.store(read_actor_table, Ordering::SeqCst);
-      }
-    }
-  }
-
-  #[test]
-  fn aborting_an_external_child_unwatches_live_targets_and_releases_its_decider() {
-    let executor = stage4c2_executor();
-    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
-    let watchee = executor.try_spawn_user(Props::empty(), Some("watchee")).unwrap();
-    executor.run_until_idle();
-
-    let reentered = Arc::new(portable_atomic::AtomicBool::new(false));
-    let capture = Arc::new(DeciderCapture { tables: executor.self_shared(), reentered: Arc::clone(&reentered) });
-    let weak_capture = Arc::downgrade(&capture);
-    let strategy = SupervisorStrategy::default_strategy().with_decider(move |_, _| {
-      assert!(capture.tables.upgrade().is_some());
-      Directive::Stop
-    });
-    executor.stop(&parent);
-    let child = executor.try_spawn_child_from_weak(&parent, Props::empty(), Some("child"), strategy).unwrap();
-    let weak_child = child.mailbox_weak();
-    executor.watch(&child, &watchee);
-    executor.run_until_idle();
-    assert!(executor.is_actor_terminated(&child));
-    drop(child);
-
-    assert!(weak_child.upgrade().is_none());
-    assert!(weak_capture.upgrade().is_none());
-    assert!(reentered.load(Ordering::SeqCst));
-  }
-
-  #[test]
-  fn an_explicit_decider_runs_and_releases_its_capture_outside_the_lock() {
-    let executor = stage4c2_executor();
-    executor.set_failure_catcher(Arc::new(UnwindCatcher));
-    let top = executor.try_spawn_user(Props::empty(), Some("top")).unwrap();
-    let parent = executor.spawn_child(&top, Props::empty(), Some("parent"), SupervisorStrategy::default_strategy());
-    executor.run_until_idle();
-
-    let function_parent = executor.function_ref("function-parent", |_, _| {});
-    executor.register_parent_strategy(function_parent.clone(), SupervisorStrategy::default_strategy());
-    for parent in [parent, function_parent] {
-      let reentered = Arc::new(portable_atomic::AtomicBool::new(false));
-      let capture = Arc::new(DeciderCapture { tables: executor.self_shared(), reentered: Arc::clone(&reentered) });
-      let weak_capture = Arc::downgrade(&capture);
-      let calls = Arc::new(AtomicUsize::new(0));
-      let called = Arc::clone(&calls);
-      let strategy = SupervisorStrategy::default_strategy().with_decider(move |child, kind| {
-        assert!(!crate::kernel::sync::counts::inside_lock());
-        assert_eq!(kind, FailureKind::Killed);
-        assert!(capture.tables.upgrade().unwrap().has_entry(child));
-        called.fetch_add(1, Ordering::SeqCst);
-        Directive::Stop
-      });
-      let child = executor.spawn_child(&parent, Props::empty(), Some("child"), strategy);
-      executor.run_until_idle();
-      child.tell(Kill, executor.dead_letters());
-      executor.run_until_idle();
-
-      assert_eq!(calls.load(Ordering::SeqCst), 1);
-      assert!(executor.is_actor_terminated(&child));
-      assert!(weak_capture.upgrade().is_none());
-      assert!(reentered.load(Ordering::SeqCst));
-    }
-  }
-
-  #[test]
-  fn stopping_a_parent_replaces_its_restart_wait_reason_and_drops_the_payload_outside_the_lock() {
-    let executor = stage4c2_executor();
-    let parent = executor.try_spawn_user(Props::empty(), Some("parent")).unwrap();
-    executor.run_until_idle();
-
-    let state = std::sync::Arc::new(AtomicUsize::new(0));
-    let failure = Failure {
-      child: parent.clone(),
-      kind: crate::kernel::supervision::FailureKind::MessageHandling,
-      cause_name: "RuntimeException",
-      message: String::from("boom"),
-      cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
-      cause_payload: Some(ErrorCause::from_payload(Box::new(LockDropProbe(std::sync::Arc::clone(&state))))),
-      original_actor: None,
-      initialization_path: None,
-      restart_cause: None,
-      escalation: false,
-    };
-    let cause = RestartCause::of(&failure);
-    drop(failure);
-    executor.inner.with(|s| {
-      s.insert_parent_entry(ParentEntry::new(parent.clone(), SupervisorStrategy::one_for_one(3)));
-      let entry = s.parent_entry_mut(&parent).expect("parent entry");
-      entry.waiting = Some(WaitReason::Recreation(cause));
-    });
-
-    let stopped = executor.stop_children_and_wait(&parent, WaitReason::Termination);
-    assert!(!stopped, "a parent without children does not wait for them");
-    assert_eq!(state.load(Ordering::SeqCst), 1, "the payload was not dropped, or was dropped under the state lock");
   }
 
   // #688 C2 (M-1): an envelope that the boundary delivers while its
