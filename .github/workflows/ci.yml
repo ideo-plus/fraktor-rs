@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, execution-host-link-check, fsm-timer-scan-coverage, windows, cargo-mutants]
+        options: [all, check, quint, no-std-reentry, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, windows, cargo-mutants]
         default: all
 
 jobs:
@@ -362,6 +362,33 @@ jobs:
           rustup target add thumbv7em-none-eabihf
           python3 tools/execution-host-link-check/check_test.py
           python3 tools/execution-host-link-check/check.py
+
+  # Where an embedded binary's `library_extension!` registrations land
+  # (#1013, #852). The real fraktor-actor without std is linked for
+  # thumbv7em with cortex-m-rt's link.x, with and without -Tfraktor-ext.x:
+  # build.rs must write the script, and the script must put the
+  # registrations in flash. The link uses rust-lld on every host, so one
+  # system runs it.
+  embedded-link-check:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check' }}
+    runs-on: ubuntu-latest
+    # A first measured run sets a tighter bound (#221).
+    timeout-minutes: 15
+    steps:
+      # The link runs build scripts; none of them needs the token.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/embedded-link-check
+      - name: embedded link check (#1013)
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          cargo generate-lockfile --manifest-path tools/embedded-link-check/Cargo.toml
+          cat tools/embedded-link-check/Cargo.lock
+          python3 tools/embedded-link-check/check_test.py
+          python3 tools/embedded-link-check/check.py
 
   fsm-timer-scan-coverage:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage' }}
