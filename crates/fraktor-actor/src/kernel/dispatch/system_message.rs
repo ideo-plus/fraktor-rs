@@ -251,7 +251,10 @@ pub(crate) enum SystemMessage {
 }
 
 impl SystemMessage {
-  /// Returns the name of this message's kind, in the port's own namespace.
+  /// Returns the name of this message's kind, in the port's own namespace:
+  /// the path of this module, as `core::any::type_name` gives it for the
+  /// enum, and the kind's name. The path follows the crate that defines the
+  /// enum, as a type name does.
   ///
   /// Mirrors the `getClass.getName` a dead letter listener reads for a
   /// system message in Pekko: the port wraps the enum in a `Message`, whose
@@ -259,17 +262,17 @@ impl SystemMessage {
   /// name instead and the kind survives into the log line.
   pub(crate) fn class_name(&self) -> &'static str {
     match self {
-      | Self::Create => "fraktor_actor::kernel::dispatch::system_message::Create",
-      | Self::Suspend => "fraktor_actor::kernel::dispatch::system_message::Suspend",
-      | Self::Resume { .. } => "fraktor_actor::kernel::dispatch::system_message::Resume",
-      | Self::Recreate { .. } => "fraktor_actor::kernel::dispatch::system_message::Recreate",
-      | Self::Failed(_) => "fraktor_actor::kernel::dispatch::system_message::Failed",
-      | Self::Terminate => "fraktor_actor::kernel::dispatch::system_message::Terminate",
-      | Self::Supervise { .. } => "fraktor_actor::kernel::dispatch::system_message::Supervise",
-      | Self::Watch { .. } => "fraktor_actor::kernel::dispatch::system_message::Watch",
-      | Self::Unwatch { .. } => "fraktor_actor::kernel::dispatch::system_message::Unwatch",
+      | Self::Create => concat!(module_path!(), "::Create"),
+      | Self::Suspend => concat!(module_path!(), "::Suspend"),
+      | Self::Resume { .. } => concat!(module_path!(), "::Resume"),
+      | Self::Recreate { .. } => concat!(module_path!(), "::Recreate"),
+      | Self::Failed(_) => concat!(module_path!(), "::Failed"),
+      | Self::Terminate => concat!(module_path!(), "::Terminate"),
+      | Self::Supervise { .. } => concat!(module_path!(), "::Supervise"),
+      | Self::Watch { .. } => concat!(module_path!(), "::Watch"),
+      | Self::Unwatch { .. } => concat!(module_path!(), "::Unwatch"),
       | Self::DeathWatchNotification { .. } => {
-        "fraktor_actor::kernel::dispatch::system_message::DeathWatchNotification"
+        concat!(module_path!(), "::DeathWatchNotification")
       },
     }
   }

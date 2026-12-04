@@ -163,11 +163,9 @@ fn default_listener_logs_the_system_message_kind_and_recipient_class() {
     assert!(info.mdc().is_empty(), "{kind:?}");
     assert_eq!(info.marker(), None, "{kind:?}");
     assert_eq!(info.marker_name(), Some("pekkoDeadLetter"), "{kind:?}");
-    assert_eq!(
-      info.marker_property("pekkoMessageClass"),
-      Some("fraktor_actor::kernel::dispatch::system_message::Create"),
-      "{kind:?}"
-    );
+    let system_message = core::any::type_name::<crate::kernel::dispatch::SystemMessage>();
+    let create = format!("{}::Create", system_message.strip_suffix("::SystemMessage").expect("the enum's own name"));
+    assert_eq!(info.marker_property("pekkoMessageClass"), Some(create.as_str()), "{kind:?}");
     assert_eq!(info.marker_property("unknown"), None, "{kind:?}");
   }
 }
