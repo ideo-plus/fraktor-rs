@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants]
+        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants]
         default: all
 
 jobs:
@@ -110,6 +110,12 @@ jobs:
         run: |
           python3 scripts/check_crate_dependencies_test.py
           python3 scripts/check_crate_dependencies.py
+      # tools/kernel-source-tests builds the kernel's source with a copy of the
+      # bundle's dependencies and features (#1021); the copy must not drift.
+      - name: kernel source tests manifest (#1021)
+        run: |
+          python3 scripts/check_kernel_source_tests_manifest_test.py
+          python3 scripts/check_kernel_source_tests_manifest.py
       - name: cargo test
         run: cargo test --workspace
       - name: cargo clippy
@@ -347,6 +353,23 @@ jobs:
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
           cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+
+  # The kernel's unit tests without the std feature (#964). The kernel's source
+  # is built as the library of tools/kernel-source-tests, a workspace of its
+  # own, whose unit tests link the test host of tools/kernel-test-host; the
+  # product defines no test-only host (#1021, #931 S10).
+  kernel-no-std:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std' }}
+    runs-on: ubuntu-latest
+    # A first measured run sets a tighter bound (#221).
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/kernel-source-tests
+      - name: kernel unit tests without std (#964)
+        run: cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support
 
   # The identifier counter of targets without 64-bit atomics (#525, #986).
   # The kernel builds it only on such targets, so the model crate compiles

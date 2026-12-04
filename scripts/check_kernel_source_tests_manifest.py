@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Checks that tools/kernel-source-tests builds the kernel's source as the bundle does.
+
+`tools/kernel-source-tests` builds the kernel's source (crates/fraktor-actor/src/kernel)
+as a library of its own, in a workspace of its own, so its unit tests link the test
+host (#1021, #964, #931 S10). Its manifest copies the bundle's dependencies and
+features; if the two drift, the tests build the kernel with other dependencies than
+the product. This script compares the two manifests and lists every difference.
+
+Allowed differences:
+- the bundle's `std` feature and the dependency it enables (`fraktor-actor-adaptor-std`):
+  the kernel's source does not read them;
+- the bundle's dev-dependency `fraktor-testkit`, which the kernel's unit tests do not use;
+- the copy's dev-dependency `kernel-test-host`, the host its tests link.
+
+Path dependencies are compared by the directory they resolve to.
+
+Usage:
+    python3 scripts/check_kernel_source_tests_manifest.py [--repo <root>]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import tomllib
+from pathlib import Path
+
+BUNDLE = Path("crates/fraktor-actor/Cargo.toml")
+COPY = Path("tools/kernel-source-tests/Cargo.toml")
+
+BUNDLE_ONLY_DEPENDENCIES = {"fraktor-actor-adaptor-std"}
+BUNDLE_ONLY_FEATURES = {"default", "std"}
+COPY_ONLY_FEATURES = {"default"}
+BUNDLE_ONLY_DEV_DEPENDENCIES = {"fraktor-testkit"}
+COPY_ONLY_DEV_DEPENDENCIES = {"kernel-test-host"}
+
+
+def normalized(table: dict, manifest: Path, dropped: set[str]) -> dict:
+    """The dependency table without `dropped`, with each path made absolute."""
+    result = {}
+    for name, spec in table.items():
+        if name in dropped:
+            continue
+        if isinstance(spec, dict) and "path" in spec:
+            spec = dict(spec)
+            spec["path"] = str((manifest.parent / spec["path"]).resolve())
+        result[name] = spec
+    return result
+
+
+def differences(bundle: dict, copy: dict, bundle_path: Path, copy_path: Path) -> list[str]:
+    found = []
+
+    def compare(label: str, left: dict, right: dict) -> None:
+        for name in sorted(set(left) | set(right)):
+            if name not in right:
+                found.append(f"{label}: {name} is in the bundle but not in the copy")
+            elif name not in left:
+                found.append(f"{label}: {name} is in the copy but not in the bundle")
+            elif left[name] != right[name]:
+                found.append(f"{label}: {name} differs: bundle {left[name]!r}, copy {right[name]!r}")
+
+    compare(
+        "[dependencies]",
+        normalized(bundle.get("dependencies", {}), bundle_path, BUNDLE_ONLY_DEPENDENCIES),
+        normalized(copy.get("dependencies", {}), copy_path, set()),
+    )
+    targets = set(bundle.get("target", {})) | set(copy.get("target", {}))
+    for target in sorted(targets):
+        compare(
+            f"[target.{target!r}.dependencies]",
+            normalized(bundle.get("target", {}).get(target, {}).get("dependencies", {}), bundle_path, set()),
+            normalized(copy.get("target", {}).get(target, {}).get("dependencies", {}), copy_path, set()),
+        )
+    compare(
+        "[features]",
+        {name: value for name, value in bundle.get("features", {}).items() if name not in BUNDLE_ONLY_FEATURES},
+        {name: value for name, value in copy.get("features", {}).items() if name not in COPY_ONLY_FEATURES},
+    )
+    compare(
+        "[dev-dependencies]",
+        normalized(bundle.get("dev-dependencies", {}), bundle_path, BUNDLE_ONLY_DEV_DEPENDENCIES),
+        normalized(copy.get("dev-dependencies", {}), copy_path, COPY_ONLY_DEV_DEPENDENCIES),
+    )
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    args = parser.parse_args(argv)
+    bundle_path = args.repo / BUNDLE
+    copy_path = args.repo / COPY
+    found = differences(
+        tomllib.loads(bundle_path.read_text(encoding="utf-8")),
+        tomllib.loads(copy_path.read_text(encoding="utf-8")),
+        bundle_path,
+        copy_path,
+    )
+    for line in found:
+        print(line)
+    print(f"kernel source tests manifest: {len(found)} difference(s)")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
