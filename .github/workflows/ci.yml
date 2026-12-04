@@ -385,8 +385,6 @@ jobs:
       - name: embedded link check (#1013)
         run: |
           rustup target add thumbv7em-none-eabihf
-          cargo generate-lockfile --manifest-path tools/embedded-link-check/Cargo.toml
-          cat tools/embedded-link-check/Cargo.lock
           python3 tools/embedded-link-check/check_test.py
           python3 tools/embedded-link-check/check.py
 
