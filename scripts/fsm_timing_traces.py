@@ -221,12 +221,21 @@ def plan(states: list[dict]) -> dict | None:
         deadlines[("named", eid)] = times[start] + delays[f"named:{eid}"]
     for sid, (arming, _) in armed_at.items():
         deadlines[("state", sid)] = times[arming] + delays[f"state:{sid}"]
+    def next_deadline(timer: tuple, k: int) -> int:
+        # A repeating named timer accepted at step r is armed again one period
+        # after it fired (a fixed delay counts from the firing), so after r its
+        # next deadline is the firing time plus the period.
+        fired = fire_at.get(timer)
+        if timer[0] == "named" and fired is not None and k > fired:
+            return times[fired] + delays[f"named:{timer[1]}"]
+        return deadlines[timer]
+
     for k, (prev, now) in enumerate(zip(states, states[1:]), start=1):
         live = [("named", big(row["eid"])) for _, row in prev["timers"]["#map"]]
         if big(prev["liveSid"]) != -1:
             live.append(("state", big(prev["liveSid"])))
         for timer in live:
-            if times[k - 1] < deadlines[timer] <= times[k] and fire_at.get(timer) != k:
+            if times[k - 1] < next_deadline(timer, k) <= times[k] and fire_at.get(timer) != k:
                 return None
     step_delay = [0] * len(states)
     for eid, start in started_at.items():
