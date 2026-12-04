@@ -218,9 +218,17 @@ fn extern_crate_std_for_tests_is_allowed_only_directly_in_a_crate_root() {
       (61, 1, CFG_TEST_ITEM),
     ]
   );
+}
+
+#[test]
+fn extern_crate_std_for_tests_outside_a_crate_root_is_a_cfg_test_item() {
   for fixture in ["crates/root/src/kernel.rs", "crates/root/src/sub/lib.rs", "crates/root/src/sub/main.rs"] {
     assert_eq!(findings(fixture), vec![(2, 1, CFG_TEST_ITEM)], "{fixture}");
   }
+}
+
+#[test]
+fn extern_crate_std_for_tests_in_a_bin_root_named_by_the_manifest_is_allowed() {
   assert_eq!(findings("crates/root/src/tool.rs"), Vec::<Finding>::new());
 }
 
