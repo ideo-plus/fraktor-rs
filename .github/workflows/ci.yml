@@ -496,6 +496,9 @@ jobs:
       - uses: actions/checkout@v6
       - uses: Swatinem/rust-cache@v2
       - name: cargo test (host DNS configuration)
+        # pwsh, the Windows default, does not stop when a command fails, so
+        # only the last line would decide the step (#1034). Bash runs with -e.
+        shell: bash
         run: |
           cargo test -p fraktor-actor-adaptor-std --lib system_host_dns_configuration
           cargo test -p fraktor-actor-adaptor-std --lib windows_adapter
