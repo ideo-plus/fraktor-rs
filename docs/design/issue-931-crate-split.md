@@ -261,7 +261,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 | H1' | H1 の登録を、バンドルのあらゆる入口（std の adaptor の型を全部 newtype にする、`attach_wait_driver` など）に広げる | **満たさない**（std の adaptor の型を1つも使わない利用者が残る） | 守る | 同上 | newtype が増える |
 | H2 | `ShardBoundary` の既定メソッド | **満たさない**（既定は `None`。試験の boundary 14個も転送しない） | 守る | — | 試験 14 ファイルを書き換える |
 | H3 | `linkme` の slice に、adaptor-std が登録する | **満たさない見込み**（`library_extension.rs:191-195` のとおり、項目を1つも使わない crate はリンクで丸ごと落ちる。kernel の再公開だけを使う利用者では、adaptor-std が落ちうる） | 守る | リンカに左右される | 試作しないと分からない |
-| **H4** | kernel が `extern "Rust"` の記号（たとえば `__fraktor_execution_host`）を参照する。最終のバイナリの中で、ちょうど1つの crate がそれを定める。`#[panic_handler]`、`#[global_allocator]`、`critical-section` の `set_impl!` と同じ形 | **満たす見込み（仮説）**。kernel が記号を参照するので、リンカが定義を引き込むはずである。そうなれば、boundary が何であっても std の host が入る。S2 と S6b の試作で確かめるまでは仮説として扱う | 守る。kernel は port の記号だけを知る。adaptor-std は記号を定めるだけで、kernel を知らない。どれを定めるかはバンドルの feature で決まる（組み立てのとき） | リンクのときに決まる。順に左右されない。定義が2つあればリンクの誤りになり、黙って違う動きにはならない | 下の表 |
+| **H4** | kernel が `extern "Rust"` の記号（たとえば `__fraktor_execution_host`）を参照する。最終のバイナリの中で、ちょうど1つの crate がそれを定める。`#[panic_handler]`、`#[global_allocator]`、`critical-section` の `set_impl!` と同じ形 | **満たす見込み（仮説）**。kernel が記号を参照するので、リンカが定義を引き込むはずである。そうなれば、boundary が何であっても std の host が入る。S2 と S6b の試作で確かめるまでは仮説として扱う | 守る。kernel は port の記号だけを知る。adaptor-std は記号を定めるだけで、kernel を知らない。どれを定めるかはバンドルの feature で決まる（組み立てのとき） | リンクのときに決まる。順に左右されない。ただし、定義が2つあっても、リンクの誤りになるとは限らない（下の「定義の重複の実測」、#999） | 下の表 |
 | H5 | `ActorSystem` に host の型引数を付ける | 満たさない（公開 API が全面的に変わる） | 守る | — | 大きすぎる |
 | H6 | kernel か port に `std` の feature を置く | 満たす | **破る**（no_std を厳密に守る、というオーナーの指定） | — | — |
 
@@ -277,9 +277,26 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 **H4 の手間と危険**
 
 - `unsafe` の extern の呼び出しが1か所要る。理由は doc に書く。
-- 2つが定めるとリンクの誤りになる。誤りの文で記号の名前が分かるようにし、doc に、その名前からどの feature を見ればよいかを書く。
+- 記号が無いとリンクの誤りになる。誤りの文で記号の名前が分かるようにし、doc に、その名前からどの feature を見ればよいかを書く。2つが定める場合は、リンクの誤りにならないことがある（下の「定義の重複の実測」）。
 - **no_std で独自の host を入れる口（`custom-execution-host`）は、#931 の必須から外す**（副元帥の条件5）。既存の互換を保つのには要らない。そのうえ、新しい公開の口になり、`std` との feature の統合で記号が衝突しうる。#953（architecture、question）で別に判断する。
 - kernel の crate を直接使う新しい利用者（今はいない）は、自分で記号を定める必要がある。新しい API なので、互換の差ではない。
+**定義の重複の実測**（#999、副元帥の裁定 msg_f216c39eb863）
+
+同名の定義が別の rlib にある場合、アーカイブの取り出し方によっては片方が取り込まれず、誤った host でもリンクが成功し得る。H4 は、サポートする Fraktor の依存構成で、定義元をバンドルに一元化し、cfg で定義が1つになることを保証する設計を試す。
+
+- 実測は `tools/execution-host-link-check/`（#946 の確かめの2段目）。run [47294682719](https://github.com/ideo-plus/fraktor-rs/actions/runs/47294682719) と [47296129449](https://github.com/ideo-plus/fraktor-rs/actions/runs/47296129449)。表の全体は、その README と #999 にある。
+
+| 定義する crate が2つの構成 | ubuntu debug | ubuntu release | macOS debug | macOS release |
+|:--|:--|:--|:--|:--|
+| バンドルの noop と adaptor-std の std | duplicate symbol で落ちる | **noop で動く** | **noop で動く** | **noop で動く** |
+| 利用側の自前の host と adaptor-std の std | duplicate symbol で落ちる | **利用側の host で動く** | **利用側の host で動く** | **利用側の host で動く** |
+
+- 理由：rlib はアーカイブで、リンカは未解決の記号を埋めるためにしか中身を取り込まない。2つめの定義の入った目的のファイルが、ほかの記号のために取り込まれない限り、重複は数えられない。
+- 試作（`single-definer/`）：記号を定めるのはバンドルだけで、`std` では adaptor-std の `StdExecutionHost`、no_std では noop を、cfg で排他に定める。バンドルには `links = "fraktor_actor_execution_host"`（空の `build.rs` つき）を付ける。両 OS・両 profile で、std、std+tokio、no_std、直接の依存、ライブラリを通した依存、feature の統合（自分は no_std を、依存が std を求める）のどれでも、正しい host がちょうど1つ選ばれた（`nm` の定義の数と、host の振る舞いの両方）。thumbv7em の最終のバイナリのリンクも通った。欠落と版の不一致の診断は、元の構成（`scenarios()`）で確かめたもので、試作の構成には、その行を置いていない。版の違うバンドルが2つ並ぶと、Cargo が解決の時点で `links` の値を名指しして拒否した。
+- `links` が検査するのは、解決グラフの上で同じ `links` の値を持つパッケージどうしの競合だけである。同じパッケージの中の二重定義と、利用側の独自の記号は検査しない。`links` を採ると、build script が要り、版や取得元の違うバンドルを同じ依存グラフに置けなくなる。
+- 利用側の独自の host（#953）は #931 のサポートの外である。試作でも、利用側の同名の定義は Linux の release と macOS で黙って勝つ。これは制約として残す。**#953 で独自の host の口を公開するときは、重複がビルドの誤りになる診断を、公開の条件にする。**
+- **裁定（副元帥、2026-12-04）**：試作の形（定義をバンドルの1か所に寄せ、cfg で排他にし、`links` を付ける）で、H4 を S6b の本番の実装に採用する。本番の実装は S6b の2つ目の PR（`Closes #946`）で組む。#999 は開いたままにし、本番の側の処置の結果は、S6b が採用されたあとに記録する。
+
 **バンドルが provider を明示的にリンクの対象に含める**（元帥の補足、msg_9236a6ec5e64）
 
 - バンドルの `lib.rs` に、`#[cfg(feature = "std")] extern crate fraktor_actor_adaptor_std as _;` を置く。Rust の underscore import（[Reference の extern crate の節](https://doc.rust-lang.org/reference/items/extern-crates.html#underscore-imports)）で、名前を持ち込まずに、リンクだけの依存として adaptor-std を含める明示の手段である。
@@ -305,7 +322,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 - std の boundary の2つの例（例 1：自前の boundary だけ。例 2：作る順を逆にする。下の受け入れ条件）について、(a) panic の捕捉、(b) 再入、(c) 待ちが今と同じであること。
 - 3つの組み合わせ：既定の no_std（バンドルの `--no-default-features`）、std だけ（既定）、std と tokio の併用（`--features tokio`。S11 までは tokio の分は空の feature として確かめる）。どの組み合わせでも、選ばれた host がちょうど1つで、期待どおりのものであること。
 - no_std は、`cargo check` だけでなく、最終のバイナリのリンクまで確かめる。thumbv7em-none-eabihf 向けに `#![no_std]`、`#![no_main]` の小さなバイナリ（panic handler、global allocator、critical-section の実装を持つもの）を作り、リンクが通ることを見る。
-- 診断：記号が欠けた構成と、記号が重複した構成を、わざと作る。どちらもリンクで落ちること、誤りの文に記号の名前が出ることを、スクリプトで確かめる（落ちることを期待する検査）。port の版が違う構成でも、黙って通らず「記号が無い」で落ちることを確かめる。
+- 診断：記号が欠けた構成と、記号が重複した構成を、わざと作る。欠けた構成は、リンクで落ちること、誤りの文に記号の名前が出ることを、スクリプトで確かめる（落ちることを期待する検査）。port の版が違う構成でも、黙って通らず「記号が無い」で落ちることを確かめる。重複した構成は、リンクで落ちるとは限らないので、結果を記録だけする（上の「定義の重複の実測」、#999）。
 - macOS と Linux の CI で、`cargo test` の結合試験、doctest、`tools/no-std-reentry-verify` の host の試験が、どれもリンクできること。
 
 **受け入れ条件**（元帥の直し1）。S2 の PR は、§9.6 の利用側の crate に次の2つの例を置き、std の組み立てで (a)(b)(c) の3つが今と同じであることを CI で確かめる。どちらも、既存の公開の構築子（`ActorSystem::new` など）を呼ぶだけで、追加の登録は呼ばない。
