@@ -95,6 +95,8 @@
 //     `ByteString::from_array(data, offset, length).as_input_stream()`, which
 //     clamps the range to the array as the constructor does.
 
+#![deny(clippy::unreachable)]
+
 use fraktor_actor::kernel::byte_string::{ByteString, ByteStringInputStream, EndOfStreamError, IndexOutOfBoundsError};
 
 // The original's `new UnsynchronizedByteArrayInputStream("abc".getBytes(UTF_8))`.
@@ -275,6 +277,38 @@ fn clamp_offset_and_length_to_the_array_bounds() {
   drop(empty);
 }
 
+enum Operation {
+  ReadByte,
+  ReadBuffer,
+  ReadRange,
+  ReadAll,
+  ReadN,
+  ReadNInto,
+  Skip,
+  SkipNegative,
+  SkipN,
+  TransferTo,
+  Available,
+  Mark,
+  Reset,
+}
+
+const OPERATIONS: [Operation; 13] = [
+  Operation::ReadByte,
+  Operation::ReadBuffer,
+  Operation::ReadRange,
+  Operation::ReadAll,
+  Operation::ReadN,
+  Operation::ReadNInto,
+  Operation::Skip,
+  Operation::SkipNegative,
+  Operation::SkipN,
+  Operation::TransferTo,
+  Operation::Available,
+  Operation::Mark,
+  Operation::Reset,
+];
+
 // "behave like java.io.ByteArrayInputStream under randomized operation sequences"
 //
 // The original runs every operation against this stream and a
@@ -316,11 +350,11 @@ fn behave_like_java_io_byte_array_input_stream_under_randomized_operation_sequen
       (ByteString::from_array(&data, off, len).as_input_stream(), ByteArrayInputStreamModel::new(&data, off, len))
     };
     for step in 1..=40 {
-      let op = rnd.next_int(13);
+      let op = rnd.next_int(OPERATIONS.len() as i32);
       let clue = format!("iteration {iteration}, step {step}, op {op}: ");
-      match op {
-        | 0 => assert_eq!(stream.read(), reference.read(), "{clue}"),
-        | 1 => {
+      match OPERATIONS[op as usize] {
+        | Operation::ReadByte => assert_eq!(stream.read(), reference.read(), "{clue}"),
+        | Operation::ReadBuffer => {
           let mut a = vec![0_u8; rnd.next_int(6) as usize];
           let mut b = a.clone();
           let whole = b.len();
@@ -334,7 +368,7 @@ fn behave_like_java_io_byte_array_input_stream_under_randomized_operation_sequen
           }
           assert_eq!(a, b, "{clue}");
         },
-        | 2 => {
+        | Operation::ReadRange => {
           let mut a = vec![0_u8; rnd.next_int(8) as usize];
           let mut b = a.clone();
           let off = rnd.next_int(a.len() as i32 + 2) - 1;
@@ -352,14 +386,14 @@ fn behave_like_java_io_byte_array_input_stream_under_randomized_operation_sequen
           }
           assert_eq!(a, b, "{clue}");
         },
-        | 3 => assert_eq!(stream.read_all_bytes(), reference.read_all_bytes(), "{clue}"),
-        | 4 => {
+        | Operation::ReadAll => assert_eq!(stream.read_all_bytes(), reference.read_all_bytes(), "{clue}"),
+        | Operation::ReadN => {
           let len = rnd.next_int(12) - 1;
           if len >= 0 {
             assert_eq!(stream.read_n_bytes(len as usize), reference.read_n_bytes(len as usize), "{clue}");
           }
         },
-        | 5 => {
+        | Operation::ReadNInto => {
           let mut a = vec![0_u8; rnd.next_int(8) as usize];
           let mut b = a.clone();
           let off = rnd.next_int(a.len() as i32 + 2) - 1;
@@ -374,11 +408,11 @@ fn behave_like_java_io_byte_array_input_stream_under_randomized_operation_sequen
           }
           assert_eq!(a, b, "{clue}");
         },
-        | 6 => {
+        | Operation::Skip => {
           let n = rnd.next_int(12) as usize;
           assert_eq!(stream.skip(n), reference.skip(n), "{clue}");
         },
-        | 7 => {
+        | Operation::SkipNegative => {
           let n = rnd.next_int(6);
           // `reference.skip(-n) should ===(0L)` and the stream's negative skip
           // throws; only `n == 0` can be expressed.
@@ -387,28 +421,27 @@ fn behave_like_java_io_byte_array_input_stream_under_randomized_operation_sequen
             assert_eq!(stream.skip(0), 0, "{clue}");
           }
         },
-        | 8 => {
+        | Operation::SkipN => {
           let n = rnd.next_int(12) - 1;
           if n >= 0 {
             assert_eq!(stream.skip_n_bytes(n as usize), reference.skip_n_bytes(n as usize), "{clue}");
           }
         },
-        | 9 => {
+        | Operation::TransferTo => {
           let mut a = Vec::new();
           let mut b = Vec::new();
           assert_eq!(stream.transfer_to(&mut a), reference.transfer_to(&mut b), "{clue}");
           assert_eq!(a, b, "{clue}");
         },
-        | 10 => assert_eq!(stream.available(), reference.available(), "{clue}"),
-        | 11 => {
+        | Operation::Available => assert_eq!(stream.available(), reference.available(), "{clue}"),
+        | Operation::Mark => {
           stream.mark(rnd.next_int(4) as usize);
           reference.mark(rnd.next_int(4) as usize);
         },
-        | 12 => {
+        | Operation::Reset => {
           stream.reset().expect("a stream over one array supports reset");
           reference.reset();
         },
-        | _ => unreachable!("op is drawn below 13"),
       }
       assert_eq!(stream.available(), reference.available(), "{clue}");
     }

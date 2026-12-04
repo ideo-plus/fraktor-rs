@@ -460,7 +460,7 @@ fn wheel_wrap_around_executes_tasks_across_multiple_rounds() {
   let settings = SchedulerSettings::new(step).with_ticks_per_wheel(2);
   let clock = Arc::new(ManualClock::new(0));
   let scheduler = LightArrayRevolverScheduler::new(settings, Arc::clone(&clock) as Arc<dyn Clock>);
-  assert_eq!(scheduler.wheel_size(), 2);
+  assert_eq!(scheduler.inner.wheel.lock().wheel_size(), 2);
 
   let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   assert_eq!(drain_until_sleep(&scheduler), step);
@@ -535,19 +535,14 @@ fn clock_wrap_around_executes_scheduled_tasks() {
 #[test]
 fn tick_wrap_around_executes_scheduled_tasks() {
   let step = Duration::from_millis(10);
-  let start_tick = i32::MAX - 5;
+  let ticks_before_wrap = i32::MAX as u32 - 5;
   let clock = Arc::new(ManualClock::new(0));
-  let scheduler = LightArrayRevolverScheduler::with_start_tick(
-    SchedulerSettings::new(step),
-    Arc::clone(&clock) as Arc<dyn Clock>,
-    start_tick,
-  );
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
   let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
 
-  // Advance clock to align with start_tick so tick is right before i32::MAX wrap.
-  let jump = Duration::from_nanos((start_tick as u64) * (step.as_nanos() as u64));
-  clock.advance(jump);
-  assert_eq!(drain_until_sleep(&scheduler), step);
+  // The empty wheel catches up with a clock that has run for almost 2^31
+  // ticks in one step, the way the system's driver moves it after a quiet gap.
+  clock.advance(step * ticks_before_wrap);
 
   let order = Arc::new(Mutex::new(Vec::<u32>::new()));
   let half = step / 2;
@@ -564,9 +559,8 @@ fn tick_wrap_around_executes_scheduled_tasks() {
       .expect("schedule_once");
   }
 
-  // Ingest at start_tick + 1.
-  clock.advance(step);
-  assert_eq!(drain_until_sleep(&scheduler), step);
+  // Ingests the tasks right after the wheel caught up, at tick i32::MAX - 4.
+  scheduler.fire_due_tasks();
   assert!(order.lock().is_empty());
 
   for expected in 0u32..12 {
@@ -729,8 +723,8 @@ fn validation_rejects_zero_period_and_excessive_delay() {
 fn repeating_tasks_abort_on_failure_catcher_error() {
   let step = Duration::from_millis(10);
   let clock = Arc::new(ManualClock::new(0));
-  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>)
-    .with_failure_catcher(Arc::new(ScriptedFailureCatcher::fail_on(2)));
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  scheduler.set_failure_catcher(Some(Arc::new(ScriptedFailureCatcher::fail_on(2))));
   let executor = Arc::new(RecordingExecutor::new());
   let executor_trait: Arc<dyn TaskExecutor> = Arc::clone(&executor) as _;
 
@@ -761,8 +755,8 @@ fn repeating_tasks_abort_on_failure_catcher_error() {
   // Also verify FixedRate aborts on FailureCatcher error.
   let clock2 = Arc::new(ManualClock::new(0));
   let scheduler2 =
-    LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock2) as Arc<dyn Clock>)
-      .with_failure_catcher(Arc::new(ScriptedFailureCatcher::fail_on(2)));
+    LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock2) as Arc<dyn Clock>);
+  scheduler2.set_failure_catcher(Some(Arc::new(ScriptedFailureCatcher::fail_on(2))));
   let executor2 = Arc::new(RecordingExecutor::new());
   let executor2_trait: Arc<dyn TaskExecutor> = Arc::clone(&executor2) as _;
 

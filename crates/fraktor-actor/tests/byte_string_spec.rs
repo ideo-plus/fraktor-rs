@@ -75,6 +75,8 @@
 //   original's `Int` accumulator does.
 // - `toString` is `Display`.
 
+#![deny(clippy::unreachable)]
+
 use std::{
   panic::{self, AssertUnwindSafe},
   sync::Arc,
@@ -647,30 +649,19 @@ fn assert_matches_model(value: &ByteString, model: &Model, what: &str) {
   }
 }
 
-// The Base64 alphabet of RFC 4648 section 4, Table 1, by value ranges.
-fn reference_base64_symbol(value: u8) -> u8 {
-  match value {
-    | 0..=25 => b'A' + value,
-    | 26..=51 => b'a' + (value - 26),
-    | 52..=61 => b'0' + (value - 52),
-    | 62 => b'+',
-    | 63 => b'/',
-    | _ => unreachable!("{value} is not a 6-bit value"),
-  }
-}
-
 // `java.util.Base64.getEncoder.encode`, written as RFC 4648 section 4 says
 // it: the input is one stream of bits, most significant bit first; each 6
 // bits become one symbol, the last symbol is filled up with zero bits, and
 // `=` pads the output to a multiple of 4 symbols. The vectors in
 // `reference_base64_matches_known_vectors` check this reference.
 fn reference_base64(bytes: &[u8]) -> Vec<u8> {
+  let alphabet: Vec<_> = (b'A'..=b'Z').chain(b'a'..=b'z').chain(b'0'..=b'9').chain(*b"+/").collect();
   let bits: Vec<bool> = bytes.iter().flat_map(|&byte| (0..8).rev().map(move |shift| byte >> shift & 1 == 1)).collect();
   let mut out: Vec<u8> = bits
     .chunks(6)
     .map(|chunk| {
       let value = (0..6).fold(0_u8, |acc, index| acc << 1 | u8::from(chunk.get(index).copied().unwrap_or(false)));
-      reference_base64_symbol(value)
+      alphabet[usize::from(value)]
     })
     .collect();
   while !out.len().is_multiple_of(4) {
