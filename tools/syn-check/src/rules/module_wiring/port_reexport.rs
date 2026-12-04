@@ -106,9 +106,9 @@ pub(super) fn is_allowed(file: &Path, top_level: bool, segments: &[String], bind
     return false;
   }
   let (krate, group, item) = match segments {
-    [krate, item] => (krate, "", item),
-    [krate, group, item] => (krate, group.as_str(), item),
-    _ => return false,
+    | [krate, item] => (krate, "", item),
+    | [krate, group, item] => (krate, group.as_str(), item),
+    | _ => return false,
   };
   if item != binding {
     return false;
