@@ -17,13 +17,15 @@
 //! Model-based tests that replay `specs/dead_letter_listener.qnt` traces against
 //! [`DeadLetterListener`](super::super::DeadLetterListener) via `quint-connect`.
 //!
-//! Coverage note: `specs/dead_letter_listener.qnt` always initializes a finite
-//! suspend duration (`duration` in `{0, 2, 5}`), so the `stopped` path of
-//! `DeadLetterListener` (entered when `suspend_duration` is `None`) is outside
-//! this spec's reachability and remains covered by unit tests.
+//! The counting traces drive the listener directly. The lifecycle traces drive
+//! an actor system and observe Info delivery and listener shutdown.
 
 use alloc::{format, string::ToString};
-use core::{num::NonZeroU32, time::Duration};
+use core::{
+  num::NonZeroU32,
+  sync::atomic::{AtomicUsize, Ordering},
+  time::Duration,
+};
 
 use quint_connect::{
   runner::{run_test, Config, TestConfig},
@@ -36,11 +38,21 @@ use super::{
   DeadLetterLogLimit, DeadLetterSettings, Dropped, Message, UnhandledMessage,
 };
 use crate::kernel::{
-  actor::SuppressedDeadLetter,
+  actor::{
+    Actor, ActorContext,
+    Logging::{Info, LogEvent},
+    Props, SuppressedDeadLetter,
+  },
   actor_ref::ActorRef,
+  actor_system::ActorSystem,
   dispatch::SystemMessage,
-  tests::{pick_i64, run_mbt},
+  event::EventClass,
+  setup::ActorSystemSetup,
+  sync::Arc,
+  tests::{assert_rejects_run_mutants, pick_i64, run_mbt, ChannelBoundary, RunMutant},
 };
+
+const SPEC: &str = "specs/dead_letter_listener.qnt";
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
@@ -212,7 +224,7 @@ impl Driver for DeadLetterListenerDriver {
 fn dead_letter_listener_matches_quint_spec() {
   run_mbt(
     "dead_letter_listener_matches_quint_spec",
-    "specs/dead_letter_listener.qnt",
+    SPEC,
     None,
     "0x12345",
     50,
@@ -285,4 +297,213 @@ fn stays_suspended_at_deadline() {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn reports_exact_not_logged_count_on_resume() {
   replay_listener_scenario("resumeNotLoggedCountTest");
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListenerLifecycleState {
+  starts: usize,
+  current_running: bool,
+  limit_logs: usize,
+  subscriber_stopped: bool,
+  info_subscribed: bool,
+  saw_info: bool,
+  cycle_detected: bool,
+}
+
+const INFO_BUDGET: usize = 16;
+
+struct InfoSubscriber;
+
+impl Actor for InfoSubscriber {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+}
+
+#[derive(Default)]
+struct ObservedInfo {
+  logs: AtomicUsize,
+  limit_logs: AtomicUsize,
+}
+
+struct ListenerLifecycle {
+  system: ActorSystem,
+  subscriber: ActorRef,
+  listener: ActorRef,
+  starts: usize,
+  info: Arc<ObservedInfo>,
+}
+
+impl ListenerLifecycle {
+  fn start(settings: DeadLetterSettings) -> Self {
+    let off = DeadLetterSettings::new(DeadLetterLogLimit::Off, None);
+    let setup = ActorSystemSetup::empty().and(off);
+    let mut system = ActorSystem::with_setup("ListenerLifecycleMbt", Arc::new(ChannelBoundary::new()), setup);
+    let subscriber = system.actor_of(Props::new(|| InfoSubscriber));
+    let stream = system.event_stream();
+    let bus = stream.downgrade();
+    let stopped_recipient = subscriber.clone();
+    let info = Arc::new(ObservedInfo::default());
+    let observed = info.clone();
+    let probe = system.function_ref("infoProbe", move |_: &ActorRef, message: Message| {
+      let text = message.downcast_ref::<Info>().expect("Info subscription").message();
+      if !text.contains(" dead letters encountered") {
+        return;
+      }
+      if text.contains("no more dead letters will be logged") {
+        observed.limit_logs.fetch_add(1, Ordering::Relaxed);
+      }
+      // Cut the feedback loop at the budget so the old synchronous send can return.
+      if observed.logs.fetch_add(1, Ordering::Relaxed) + 1 == INFO_BUDGET {
+        bus.upgrade().expect("live event stream").unsubscribe(&stopped_recipient, EventClass::of::<Info>());
+      }
+    });
+    stream.subscribe(Some(probe), EventClass::of::<Info>()).expect("Info probe subscription");
+    let listener = system.start_dead_letter_listener(settings);
+    system.run_until_idle();
+    Self { system, subscriber, listener, starts: 1, info }
+  }
+
+  fn reach_limit(&mut self) {
+    let before = self.info.limit_logs.load(Ordering::Relaxed);
+    self.system.dead_letters().tell("reach limit", self.subscriber.clone());
+    // Mailbox delivery logs in one step. A synchronous listener already logged on tell.
+    if self.info.limit_logs.load(Ordering::Relaxed) == before {
+      self.system.run_one();
+    }
+  }
+
+  fn replace_listener(&mut self) {
+    let replacement = self.system.start_dead_letter_listener(count_one());
+    assert_ne!(replacement, self.listener, "each start must return a distinct listener");
+    self.listener = replacement;
+    self.starts += 1;
+  }
+}
+
+fn count_one() -> DeadLetterSettings {
+  DeadLetterSettings::new(DeadLetterLogLimit::Count(NonZeroU32::MIN), None)
+}
+
+#[derive(Default)]
+struct ListenerLifecycleDriver(Option<ListenerLifecycle>);
+
+impl Driver for ListenerLifecycleDriver {
+  type State = ListenerLifecycleState;
+
+  fn config() -> quint_connect::Config {
+    quint_connect::Config { state: &["lifecycle"], nondet: &["lifecycleAction"] }
+  }
+
+  fn step(&mut self, step: &Step) -> Result {
+    let action = step.action_taken.as_str();
+    match action {
+      | "StartUnlimited" => {
+        self.0 = Some(ListenerLifecycle::start(DeadLetterSettings::new(DeadLetterLogLimit::Unlimited, None)));
+      },
+      | "StartCounted" => self.0 = Some(ListenerLifecycle::start(count_one())),
+      | _ => self.0.as_mut().expect("lifecycle trace starts a listener").step(action)?,
+    }
+    Ok(())
+  }
+}
+
+impl ListenerLifecycle {
+  fn step(&mut self, action: &str) -> Result {
+    match action {
+      | "StopSubscriber" => {
+        self.system.stop(&self.subscriber);
+        self.system.run_until_idle();
+      },
+      | "SubscribeInfo" => {
+        self.system.event_stream().subscribe(Some(self.subscriber.clone()), EventClass::of::<Info>()).unwrap();
+      },
+      | "SendToStoppedSubscriber" => {
+        self.subscriber.tell("trigger", self.system.dead_letters());
+        self.system.run_until_idle();
+      },
+      | "ReachLimit" => self.reach_limit(),
+      | "ReplaceListener" => self.replace_listener(),
+      | "DrainStop" => self.system.run_until_idle(),
+      | _ => return Err(std::io::Error::other(format!("unexpected lifecycle action `{action}`")).into()),
+    }
+    Ok(())
+  }
+}
+
+impl State<ListenerLifecycleDriver> for ListenerLifecycleState {
+  fn from_driver(driver: &ListenerLifecycleDriver) -> Result<Self> {
+    let lifecycle = driver.0.as_ref().expect("lifecycle trace starts a listener");
+    let system = &lifecycle.system;
+    let bus = system.event_stream().downgrade().upgrade().expect("live event stream");
+    let logs = lifecycle.info.logs.load(Ordering::Relaxed);
+    Ok(Self {
+      starts: lifecycle.starts,
+      current_running: !system.is_actor_terminated(&lifecycle.listener),
+      limit_logs: lifecycle.info.limit_logs.load(Ordering::Relaxed),
+      subscriber_stopped: system.is_actor_terminated(&lifecycle.subscriber),
+      info_subscribed: bus.has_subscriptions(&lifecycle.subscriber),
+      saw_info: logs > 0,
+      cycle_detected: logs >= INFO_BUDGET,
+    })
+  }
+}
+
+const UNLIMITED_STOPPED_SUBSCRIBER: &str = "unlimitedStoppedSubscriberTest";
+const STALE_LISTENER_STOP: &str = "staleListenerStopTest";
+const LIFECYCLE_SEED: &str = "0x887";
+
+fn replay_lifecycle(test: &str) {
+  let config = Config {
+    test_name: test.to_string(),
+    gen_config: TestConfig {
+      spec: SPEC.to_string(),
+      main: None,
+      test: test.to_string(),
+      max_samples: Some(1),
+      seed: LIFECYCLE_SEED.to_string(),
+    },
+  };
+  run_test(ListenerLifecycleDriver::default(), config).unwrap();
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn unlimited_stopped_info_subscriber_converges() {
+  replay_lifecycle(UNLIMITED_STOPPED_SUBSCRIBER);
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn stale_stop_spares_replacement_listener() {
+  replay_lifecycle(STALE_LISTENER_STOP);
+}
+
+type LifecycleMutant = RunMutant<'static, ListenerLifecycleState>;
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn listener_lifecycle_rejects_each_mutant() {
+  assert_rejects_run_mutants(
+    SPEC,
+    LIFECYCLE_SEED,
+    &[
+      LifecycleMutant {
+        name: "unlimited-info-cycle",
+        from: "afterSend(lifecycle, true)",
+        to: "afterSend(lifecycle, false)",
+        run: UNLIMITED_STOPPED_SUBSCRIBER,
+        at: "SendToStoppedSubscriber",
+        differs: |model, rust| model.cycle_detected && !rust.cycle_detected,
+      },
+      LifecycleMutant {
+        name: "stale-stop-kills-replacement",
+        from: "val stopsCurrent = lifecycle.pendingStop == lifecycle.starts",
+        to: "val stopsCurrent = true",
+        run: STALE_LISTENER_STOP,
+        at: "DrainStop",
+        differs: |model, rust| !model.current_running && rust.current_running,
+      },
+    ],
+    ListenerLifecycleDriver::default,
+  );
 }

@@ -1,3 +1,76 @@
+module listener_lifecycle {
+  type Lifecycle = {
+    unlimited: bool,
+    starts: int,
+    currentRunning: bool,
+    pendingStop: int,
+    limitLogs: int,
+    subscriberStopped: bool,
+    infoSubscribed: bool,
+    sawInfo: bool,
+    cycleDetected: bool,
+  }
+  type LifecycleAction = StartUnlimited | StartCounted | StopSubscriber | SubscribeInfo
+    | SendToStoppedSubscriber | ReachLimit | ReplaceListener | DrainStop
+
+  var lifecycle: Lifecycle
+  var lifecycleAction: LifecycleAction
+
+  action updateLifecycle(state: Lifecycle, label: LifecycleAction): bool = all {
+    lifecycle' = state,
+    lifecycleAction' = label,
+  }
+
+  action startLifecycle(unlimited: bool, label: LifecycleAction): bool =
+    updateLifecycle({
+      unlimited: unlimited, starts: 1, currentRunning: true, pendingStop: 0, limitLogs: 0,
+      subscriberStopped: false, infoSubscribed: false, sawInfo: false, cycleDetected: false,
+    }, label)
+
+  action startUnlimited = startLifecycle(true, StartUnlimited)
+  action startCounted = startLifecycle(false, StartCounted)
+
+  action stopSubscriber = all {
+    not(lifecycle.subscriberStopped),
+    updateLifecycle({ ...lifecycle, subscriberStopped: true }, StopSubscriber),
+  }
+
+  action subscribeInfo = all {
+    lifecycle.subscriberStopped,
+    not(lifecycle.infoSubscribed),
+    updateLifecycle({ ...lifecycle, infoSubscribed: true }, SubscribeInfo),
+  }
+
+  // A failed Info delivery can feed the listener again until the unsubscriber runs.
+  pure def afterSend(s: Lifecycle, unsubscriberRuns: bool): Lifecycle = {
+    ...s, sawInfo: true, infoSubscribed: not(unsubscriberRuns), cycleDetected: not(unsubscriberRuns),
+  }
+
+  action sendToStoppedSubscriber = all {
+    lifecycle.unlimited and lifecycle.subscriberStopped and lifecycle.infoSubscribed,
+    updateLifecycle(afterSend(lifecycle, true), SendToStoppedSubscriber),
+  }
+
+  action reachLimit = all {
+    not(lifecycle.unlimited) and lifecycle.starts == 1 and lifecycle.currentRunning and lifecycle.pendingStop == 0,
+    updateLifecycle({ ...lifecycle, pendingStop: 1, limitLogs: 1, sawInfo: true }, ReachLimit),
+  }
+
+  action replaceListener = all {
+    lifecycle.starts == 1 and lifecycle.pendingStop == 1,
+    updateLifecycle({ ...lifecycle, starts: 2, currentRunning: true }, ReplaceListener),
+  }
+
+  action drainStop = all {
+    lifecycle.pendingStop > 0,
+    val stopsCurrent = lifecycle.pendingStop == lifecycle.starts
+    updateLifecycle({ ...lifecycle, currentRunning: lifecycle.currentRunning and not(stopsCurrent), pendingStop: 0 }, DrainStop),
+  }
+
+  val unlimitedConverges = lifecycle.sawInfo and not(lifecycle.infoSubscribed) and not(lifecycle.cycleDetected)
+  val replacementSurvives = lifecycle.starts == 2 and lifecycle.currentRunning and lifecycle.limitLogs == 1
+}
+
 // DeadLetterListener (crates/fraktor-actor/src/kernel/event/dead_letter_listener.rs).
 //
 // The counting state machine that logs dead letters up to a limit, then
@@ -10,6 +83,8 @@
 // receiveSuppressed models their arrival and changes nothing but the
 // ghost of what arrived last.
 module dead_letter_listener {
+  import listener_lifecycle.*
+
   type Mode = Logging | Suspended
   type Kind = DeadLetterKind | DroppedKind | UnhandledKind | SuppressedKind
 
@@ -220,4 +295,18 @@ module dead_letter_listener {
       .then(receiveUnhandled)
       .then(receiveDeadLetter)
       .expect(mode == Logging and count == 4 and logged == 4)
+
+  run unlimitedStoppedSubscriberTest =
+    startUnlimited
+      .then(stopSubscriber)
+      .then(subscribeInfo)
+      .then(sendToStoppedSubscriber)
+      .expect(unlimitedConverges)
+
+  run staleListenerStopTest =
+    startCounted
+      .then(reachLimit)
+      .then(replaceListener)
+      .then(drainStop)
+      .expect(replacementSurvives)
 }
