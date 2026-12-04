@@ -182,27 +182,60 @@ def test_enqueue_uses_auto_squash_and_pins_the_head() -> None:
     assert merge[0][merge[0].index("--match-head-commit") + 1] == HEAD_SHA, merge
     assert "--admin" not in merge[0] and "--delete-branch" not in merge[0], merge
     pr_list = stub.called(("gh", "pr", "list"))[0]
-    assert pr_list[pr_list.index("--state") + 1] == "open", pr_list
+    assert pr_list[pr_list.index("--state") + 1] == "all", pr_list
 
 
-def test_enqueue_again_on_a_queued_pr_succeeds() -> None:
-    stub = Stub({("gh", "pr", "list"): listing(1005),
-                 ("gh", "pr", "merge"): fail("pull request is already queued to merge"),
-                 ("gh", "api"): [graphql(IN_QUEUE), graphql(IN_QUEUE)]})
+def test_enqueue_again_on_a_queued_pr_succeeds_without_calling_gh() -> None:
+    stub = Stub({("gh", "pr", "list"): listing(1005), ("gh", "api"): graphql(IN_QUEUE)})
     code, out, err = run_gate(stub, ["enqueue"])
     assert code == 0, err
     assert json.loads(out)["enqueued"] is True
+    assert not stub.called(("gh", "pr", "merge")), stub.calls
 
 
-def test_enqueue_fallback_rejects_a_queued_pr_with_another_head() -> None:
+def test_enqueue_on_resume_after_the_merge_succeeds() -> None:
+    stub = Stub({("gh", "pr", "list"): listing(1003), ("gh", "api"): graphql(MERGED_AND_CLOSED)})
+    code, out, err = run_gate(stub, ["enqueue"])
+    assert code == 0, err
+    assert json.loads(out) == {"pr_number": 1003, "head_sha": HEAD_SHA, "enqueued": True}
+    assert not stub.called(("gh", "pr", "merge")), stub.calls
+
+
+def test_enqueue_rejects_a_queued_pr_with_another_head() -> None:
     moved = dict(IN_QUEUE, headRefOid="f" * 40)
-    stub = Stub({("gh", "pr", "list"): listing(1005),
-                 ("gh", "pr", "merge"): fail("pull request is already queued to merge"),
-                 ("gh", "api"): [graphql(IN_QUEUE), graphql(moved)]})
+    stub = Stub({("gh", "pr", "list"): listing(1005), ("gh", "api"): graphql(moved)})
     code, out, err = run_gate(stub, ["enqueue"])
     assert code == 1, code
     assert out == "", out
     assert "f" * 40 in err, err
+    assert not stub.called(("gh", "pr", "merge")), stub.calls
+
+
+def test_enqueue_fallback_rejects_a_pr_whose_head_moved_during_the_merge() -> None:
+    moved = dict(IN_QUEUE, headRefOid="f" * 40)
+    stub = Stub({("gh", "pr", "list"): listing(42),
+                 ("gh", "pr", "merge"): fail("head commit mismatch"),
+                 ("gh", "api"): [graphql(OPEN_READY), graphql(moved)]})
+    code, out, err = run_gate(stub, ["enqueue"])
+    assert code == 1, code
+    assert "f" * 40 in err, err
+
+
+def test_enqueue_fallback_accepts_a_pr_queued_meanwhile() -> None:
+    queued = dict(OPEN_READY, mergeQueueEntry={"state": "QUEUED"})
+    stub = Stub({("gh", "pr", "list"): listing(42),
+                 ("gh", "pr", "merge"): fail("pull request is already queued to merge"),
+                 ("gh", "api"): [graphql(OPEN_READY), graphql(queued)]})
+    code, out, err = run_gate(stub, ["enqueue"])
+    assert code == 0, err
+
+
+def test_enqueue_refuses_a_closed_pr() -> None:
+    stub = Stub({("gh", "pr", "list"): listing(42),
+                 ("gh", "pr", "merge"): fail("Pull request is closed"),
+                 ("gh", "api"): [graphql(CLOSED_UNMERGED), graphql(CLOSED_UNMERGED)]})
+    code, _, err = run_gate(stub, ["enqueue"])
+    assert code == 1, err
 
 
 def test_enqueue_failure_on_an_open_pr_fails() -> None:

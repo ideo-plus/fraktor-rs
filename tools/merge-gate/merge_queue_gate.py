@@ -9,10 +9,10 @@ fraktor-rs の PR は、完了する issue を必ず Closes で閉じる。Close
 キューに入れず、MERGED になっていても完了にしない。
 
 サブコマンド:
-  enqueue  clone の HEAD に対応する open の PR に、`gh pr merge --auto --squash
-           --match-head-commit <HEAD>` を入れる。Closes の対象が無い PR は入れない。gh が失敗しても、PR の HEAD が同じで、既に
-           auto-merge 中、キューの中、または MERGED なら投入済みとして扱う（再実行しても同じ
-           結果になる）。
+  enqueue  clone の HEAD に対応する PR（状態は問わない）に、`gh pr merge --auto --squash
+           --match-head-commit <HEAD>` を入れる。Closes の対象が無い PR は入れない。PR の HEAD が
+           同じで、既に auto-merge 中、キューの中、または MERGED なら、gh を呼ばずに投入済みと
+           して扱う。gh が失敗したときも、同じ確認をし直す（再実行や再開でも同じ結果になる）。
            終了コード 0 で stdout に {"pr_number", "head_sha", "enqueued": true}。
            投入できなければ終了コード 1 で、理由を stderr に出す。
   status   clone の HEAD に対応する PR（状態は問わない）の、キューと Closes の対象の状態を
@@ -140,35 +140,45 @@ def status(argv: list[str]) -> int:
     return 0
 
 
+def enqueue_state(pull_request: dict, sha: str) -> dict:
+    """投入の前後の PR を、HEAD が sha と同じときだけ classify() で分ける。"""
+    if pull_request.get("headRefOid") != sha:
+        return unknown(pull_request.get("number"), f"PR の HEAD {pull_request.get('headRefOid')} が {sha} と違う")
+    return classify(pull_request)
+
+
 def enqueue(argv: list[str]) -> int:
     try:
-        owner, name, number = threads.resolve_target(argv)
+        owner, name, number = threads.resolve_target(argv, state="all")
         before = fetch_pull_request(owner, name, number)
         sha = before["headRefOid"] if argv else threads._git("rev-parse", "HEAD")
     except threads.GateError as error:
         print(f"マージキューに入れる PR を特定できませんでした: {error}", file=sys.stderr)
         return 1
-    if not classify(before)["closing_issues"]:
+    if before.get("headRefOid") != sha:
+        print(f"PR #{number} の HEAD {before.get('headRefOid')} が {sha} と違うので、マージキューに入れません。",
+              file=sys.stderr)
+        return 1
+    current = classify(before)
+    if not current["closing_issues"]:
         print(f"PR #{number} には Closes の対象が無いので、マージキューに入れません。"
               "PR の本文に Closes #<issue> を書いてください。", file=sys.stderr)
         return 1
-    merge = threads.run_command(
-        ["gh", "pr", "merge", str(number), "--repo", f"{owner}/{name}",
-         "--auto", "--squash", "--match-head-commit", sha]
-    )
-    if merge["status"] != 0:
-        try:
-            pull_request = fetch_pull_request(owner, name, number)
-            current = classify(pull_request)
-            if pull_request.get("headRefOid") != sha:
-                current = unknown(number, f"PR の HEAD {pull_request.get('headRefOid')} が {sha} と違う")
-        except threads.GateError as error:
-            current = unknown(number, str(error))
-        if current["phase"] not in (WAITING, DONE):
-            print(f"PR #{number} をマージキューに入れられませんでした: {merge['stderr'].strip()}",
-                  file=sys.stderr)
-            print(f"PR の状態: {current['reason']}", file=sys.stderr)
-            return 1
+    if current["phase"] not in (WAITING, DONE):
+        merge = threads.run_command(
+            ["gh", "pr", "merge", str(number), "--repo", f"{owner}/{name}",
+             "--auto", "--squash", "--match-head-commit", sha]
+        )
+        if merge["status"] != 0:
+            try:
+                current = enqueue_state(fetch_pull_request(owner, name, number), sha)
+            except threads.GateError as error:
+                current = unknown(number, str(error))
+            if current["phase"] not in (WAITING, DONE):
+                print(f"PR #{number} をマージキューに入れられませんでした: {merge['stderr'].strip()}",
+                      file=sys.stderr)
+                print(f"PR の状態: {current['reason']}", file=sys.stderr)
+                return 1
     print(json.dumps({"pr_number": number, "head_sha": sha, "enqueued": True}))
     return 0
 
