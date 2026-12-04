@@ -421,9 +421,12 @@ impl Driver for EventStreamUnsubscriberDriver {
   }
 }
 
-// The broken step `step` must be rejected where `differs(model, rust)` holds:
-// on what the rule it breaks decides (#979).
-fn assert_rust_rejects(step: &str, differs: fn(&EventStreamUnsubscriberState, &EventStreamUnsubscriberState) -> bool) {
+fn assert_rust_rejects(
+  step: &str,
+  (samples, steps): (usize, usize),
+  at: Option<&str>,
+  differs: fn(&EventStreamUnsubscriberState, &EventStreamUnsubscriberState) -> bool,
+) {
   let config = Config {
     test_name: format!("event_stream_unsubscriber_{step}"),
     gen_config: RunConfig {
@@ -431,12 +434,12 @@ fn assert_rust_rejects(step: &str, differs: fn(&EventStreamUnsubscriberState, &E
       main: None,
       init: None,
       step: Some(String::from(step)),
-      max_samples: Some(SAMPLES),
-      max_steps: Some(STEPS),
+      max_samples: Some(samples),
+      max_steps: Some(steps),
       seed: String::from(SEED),
     },
   };
-  assert_all_rejected([rejected_as_named(step, EventStreamUnsubscriberDriver::default(), None, differs, |observed| {
+  assert_all_rejected([rejected_as_named(step, EventStreamUnsubscriberDriver::default(), at, differs, |observed| {
     run_test(observed, config)
   })]);
 }
@@ -459,21 +462,26 @@ fn event_stream_unsubscriber_matches_quint_spec() {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_watch_without_the_register_recheck() {
   // The real executor rechecks before it watches.
-  assert_rust_rejects("stepBugNoRegisterRecheck", |model, rust| model.watched != rust.watched);
+  assert_rust_rejects("stepBugNoRegisterRecheck", (SAMPLES, STEPS), None, |model, rust| model.watched != rust.watched);
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_unwatch_without_the_unregister_recheck() {
   // The real executor rechecks before it unwatches.
-  assert_rust_rejects("stepBugNoUnregisterRecheck", |model, rust| model.watched != rust.watched);
+  assert_rust_rejects("stepBugNoUnregisterRecheck", (SAMPLES, STEPS), None, |model, rust| {
+    model.watched != rust.watched
+  });
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_watch_at_once_under_the_lock() {
   // The real executor posts the notice instead of watching at once.
-  assert_rust_rejects("stepBugLockToWatch", |model, rust| {
-    (&model.watched, &model.pending) != (&rust.watched, &rust.pending)
+  assert_rust_rejects("stepBugLockToWatchRegister", (1, 4), Some("watchAndUnlockBug"), |model, rust| {
+    model.watched == BTreeSet::from([1])
+      && rust.watched.is_empty()
+      && model.pending.is_empty()
+      && rust.pending == [Notice { kind: Kind::Register, s: 1 }]
   });
 }
