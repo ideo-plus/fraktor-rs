@@ -23,8 +23,8 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use crate::kernel::actor::DeadLetterJob;
-use crate::kernel::actor::DeadLetterTrampoline;
+use fraktor_actor_port::DeadLetterJob;
+use fraktor_actor_port::DeadLetterTrampoline;
 
 std::thread_local! {
   static RUNNING: Cell<bool> = const { Cell::new(false) };

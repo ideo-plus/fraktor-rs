@@ -7,7 +7,7 @@ use core::{
 };
 
 use super::SegmentedRecencyList;
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 struct SecondsClock(AtomicU64);
 

@@ -23,7 +23,7 @@ use crate::kernel::routing::{
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_run_mutants, pick_i64, RunMutant};
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 struct ManualClock(Mutex<Duration>);
 

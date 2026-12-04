@@ -713,7 +713,7 @@ mod death_watch_delivery_order {
   use super::*;
   use crate::kernel::actor::dispatch_settings::MailboxDefinition;
   use crate::kernel::actor_system::WeakActorSystem;
-  use crate::kernel::dispatch::WakeSignal;
+  use fraktor_actor_port::WakeSignal;
 
   struct ReenterOnNotify {
     inner: Arc<dyn WakeSignal>,
@@ -2774,7 +2774,7 @@ mod stage3 {
       self.0.has_pending()
     }
 
-    fn wake_signal(&self) -> Option<Arc<dyn crate::kernel::dispatch::WakeSignal>> {
+    fn wake_signal(&self) -> Option<Arc<dyn fraktor_actor_port::WakeSignal>> {
       self.0.wake_signal()
     }
 

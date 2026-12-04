@@ -22,7 +22,8 @@ use core::any::{Any, TypeId};
 use core::fmt;
 
 use crate::kernel::supervision::CauseReadBusy;
-use crate::kernel::sync::{Arc, LockCell, LockFactory, SpinLockFactory};
+use crate::kernel::sync::{Arc, LockCell, SpinLockFactory};
+use fraktor_actor_port::sync::LockFactory;
 
 /// The boxed panic payload the catcher hands over.
 type Payload = Box<dyn Any + Send>;

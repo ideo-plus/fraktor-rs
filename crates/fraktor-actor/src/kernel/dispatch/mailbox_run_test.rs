@@ -47,7 +47,7 @@ use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::SpinLockFactory;
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 type Hook = Box<dyn FnMut(&Mailbox<Recorder>, u32) + Send>;
 
@@ -959,7 +959,8 @@ mod close_cell_race {
 
   use super::*;
   use crate::kernel::dispatch::{ManualExecutor, UnboundedQueue};
-  use crate::kernel::sync::{LockFactory, RawLock, SpinLockFactory};
+  use crate::kernel::sync::SpinLockFactory;
+  use fraktor_actor_port::sync::{LockFactory, RawLock};
 
   type HookSlot = StdArc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 

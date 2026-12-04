@@ -23,7 +23,7 @@ use core::{
 };
 
 use super::FrequencyList;
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 // Reports whole seconds, the same shape `recency_list_value_test.rs` uses.
 struct SecondsClock(AtomicU64);

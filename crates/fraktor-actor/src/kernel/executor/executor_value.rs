@@ -65,8 +65,8 @@ use crate::kernel::{
       DEFAULT_BOUNDED_MAILBOX_CAPACITY, DEFAULT_MAILBOX_ID,
     },
     ActorContext, ActorCreationError, ActorIdentity, ActorKilledException, ActorSelection, ActorSelectionMessage,
-    AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLetterTrampoline,
-    DeadLettersShared, DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
+    AnyDeadLetter, BehaviorStack, ConfigurationException, DeadLetter, DeadLetterSettings, DeadLettersShared,
+    DeathPactException, FsmTimerMark, FsmTimerMode, FunctionRef, Identify, IllegalStateException,
     InvalidActorNameException, Kill,
     Logging::{Debug, Error, EventSink, Warning},
     NotInfluenceReceiveTimeoutTimerMsg, PoisonPill, PoolKind, Props, ReceiveTimeout, ReceiveTimeoutSetting,
@@ -99,12 +99,12 @@ use crate::kernel::{
     fixed_rate_next_deadline, wheel_deadline_rounded, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
     TaskExecutor,
   },
-  supervision::{
-    Directive, ErrorCause, FailureCatcher, FailureKind, RestartHistory, RestartLimit, RunOutcome, SupervisorStrategy,
-  },
-  sync::{Arc, LockCell, LockFactory, SpinLockFactory, Weak},
-  Clock,
+  supervision::{Directive, ErrorCause, FailureKind, RestartHistory, RestartLimit, SupervisorStrategy},
+  sync::{Arc, LockCell, SpinLockFactory, Weak},
 };
+use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
+use fraktor_actor_port::sync::LockFactory;
+use fraktor_actor_port::{Clock, DeadLetterTrampoline};
 
 #[cfg(test)]
 #[path = "executor_value_test.rs"]

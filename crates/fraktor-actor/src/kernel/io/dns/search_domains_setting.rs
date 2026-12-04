@@ -19,7 +19,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ResolvConf;
+use fraktor_actor_port::dns::ResolvConf;
 
 /// The raw `search-domains` setting before it is resolved.
 ///

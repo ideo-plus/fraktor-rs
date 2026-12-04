@@ -19,8 +19,8 @@
 use portable_atomic::AtomicU64;
 use portable_atomic::Ordering;
 
-use crate::kernel::dispatch::WakeSignal;
 use crate::kernel::sync::Arc;
+use fraktor_actor_port::WakeSignal;
 
 /// Counts the messages that function references of a system have handled,
 /// and raises the system's wake signal for each.

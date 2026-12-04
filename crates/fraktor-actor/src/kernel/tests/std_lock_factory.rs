@@ -24,8 +24,8 @@ extern crate std;
 use alloc::boxed::Box;
 use std::sync::Mutex;
 
-use crate::kernel::sync::LockFactory;
-use crate::kernel::sync::RawLock;
+use fraktor_actor_port::sync::LockFactory;
+use fraktor_actor_port::sync::RawLock;
 
 /// Makes locks on `std::sync::Mutex`, which put a waiting thread to sleep.
 pub(crate) struct StdLockFactory;

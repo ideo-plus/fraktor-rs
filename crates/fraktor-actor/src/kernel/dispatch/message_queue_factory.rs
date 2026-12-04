@@ -18,7 +18,7 @@
 
 use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::sync::Arc;
-use crate::kernel::sync::LockFactory;
+use fraktor_actor_port::sync::LockFactory;
 
 /// Makes the queue of normal messages for a mailbox.
 ///

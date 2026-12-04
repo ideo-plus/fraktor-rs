@@ -18,10 +18,10 @@
 
 use core::time::Duration;
 
-use crate::kernel::dispatch::WakeSignal;
 use crate::kernel::message::Envelope;
-use crate::kernel::supervision::FailureCatcher;
 use crate::kernel::sync::Arc;
+use fraktor_actor_port::supervision::FailureCatcher;
+use fraktor_actor_port::WakeSignal;
 
 /// The transport that carries the messages that have no mailbox to go to.
 ///

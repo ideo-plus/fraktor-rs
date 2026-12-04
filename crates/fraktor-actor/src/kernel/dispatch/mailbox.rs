@@ -28,8 +28,9 @@ use crate::kernel::{
     ReservationTracker, RunLimits, SystemMessage, Throughput,
   },
   message::Envelope,
-  sync::{Arc, LockCell, LockFactory, Weak},
+  sync::{Arc, LockCell, Weak},
 };
+use fraktor_actor_port::sync::LockFactory;
 
 #[cfg(test)]
 #[path = "mailbox_test.rs"]

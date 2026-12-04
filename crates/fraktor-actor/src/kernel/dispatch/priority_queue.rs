@@ -28,7 +28,7 @@ use crate::kernel::dispatch::MessageQueue;
 use crate::kernel::message::Envelope;
 use crate::kernel::message::Message;
 use crate::kernel::sync::LockCell;
-use crate::kernel::sync::LockFactory;
+use fraktor_actor_port::sync::LockFactory;
 
 /// A queue ordered by a priority that a function gives each message, without
 /// a limit, guarded by a lock.
