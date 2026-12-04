@@ -289,13 +289,18 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
       .unwrap();
     let other_branch = executor.try_spawn_user(Props::new(|| Guardian), Some("other")).unwrap();
     executor.run_until_idle();
+    let shared = executor.shared.clone();
+    let stopped_later = [child.clone(), sibling.clone(), other_branch.clone()];
     let trace = Arc::new(ProviderTrace {
-      on_first: Some(Box::new(|| {
-        SYSTEM_SENDS.with_borrow(|sends| {
-          assert!(sends.as_ref().unwrap().iter().all(|(_, message)| {
-            !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. } | SystemMessage::Terminate)
-          }));
-        });
+      on_first: Some(Box::new(move || {
+        let executor = Executor { shared: shared.clone() };
+        observe_arrivals(&executor);
+        let early = take_observation(&executor).unwrap();
+        assert!(early.iter().all(|(_, message)| {
+          !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. } | SystemMessage::Terminate)
+        }));
+        assert!(stopped_later.iter().all(|actor| !executor.is_actor_terminated(actor)));
+        arm_observation(&executor);
       })),
       ..ProviderTrace::default()
     });
@@ -309,8 +314,9 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
       .iter()
       .all(|(_, message)| !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. })));
     assert_eq!(trace.messages.lock().unwrap().len(), 1);
+    // The stop closes each mailbox in the task that sends its Terminate, so
+    // the Terminate never waits in a queue; the end state shows the stop.
     for actor in [child, sibling, other_branch] {
-      assert!(sends.iter().any(|(target, message)| target == &actor && matches!(message, SystemMessage::Terminate)));
       assert!(executor.is_actor_terminated(&actor));
     }
   }

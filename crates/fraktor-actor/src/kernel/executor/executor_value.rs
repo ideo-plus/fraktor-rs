@@ -1619,10 +1619,6 @@ impl SharedTables {
   /// unrouted boundary that declines a non-DeathWatch system message falls
   /// back to this executor's non-cell table.
   pub(crate) fn send_system_message(&self, target: &ActorRef, message: SystemMessage) {
-    #[cfg(all(test, feature = "std"))]
-    if self.is_local(target) && target.mailbox_endpoint().is_some() {
-      tests::record_system_send(target, &message);
-    }
     if let Err(message) = target.send_system_message(message) {
       self.route_non_cell_system_message(target, message);
     }
@@ -5217,14 +5213,10 @@ impl SharedTables {
     }
     let Some(mailbox) = self.mailbox_of(target) else {
       if self.is_local(target) && target.mailbox_is_closed() {
-        #[cfg(all(test, feature = "std"))]
-        tests::record_system_send(target, &SystemMessage::Terminate);
         self.route_closed_system_message(SystemMessage::Terminate, target.clone());
       }
       return;
     };
-    #[cfg(all(test, feature = "std"))]
-    tests::record_system_send(target, &SystemMessage::Terminate);
     if let Err(message) = Mailbox::system_send(&mailbox, SystemMessage::Terminate) {
       self.route_closed_system_message(message, target.clone());
     }

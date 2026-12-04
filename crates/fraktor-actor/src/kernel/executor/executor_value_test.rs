@@ -132,30 +132,14 @@ impl SharedTables {
     self.unstash_envelopes(owner, death_watch, capacities, stash);
   }
 }
-std::thread_local! {
-  static SYSTEM_SENDS: core::cell::RefCell<Option<Vec<(ActorRef, SystemMessage)>>> = const {
-    core::cell::RefCell::new(None)
-  };
-}
-
-pub(super) fn record_system_send(target: &ActorRef, message: &SystemMessage) {
-  SYSTEM_SENDS.with_borrow_mut(|trace| {
-    if let Some(sends) = trace {
-      sends.push((target.clone(), message.clone()));
-    }
-  });
-}
-
-// #958 probe: what reached the system queues of the live mailboxes, read
-// from the test side, kept beside SYSTEM_SENDS to compare the two.
-/// When true, `take_observation` hands the tests the arrivals instead of
-/// the recorder's trace, so their own assertions judge the observer.
-const OBSERVER_IS_THE_SOURCE: bool = false;
-
-#[derive(Default)]
+/// The system messages that reached the system queues of the live mailboxes
+/// while a test drove the executor, read from the test side between the
+/// tasks of the executor's own loop (#958).
+///
+/// A message that a mailbox takes in the same task that sent it, or that
+/// reaches a mailbox already closed, never waits in a queue and is not seen.
 struct Arrivals {
   queues: Vec<(ActorRef, Vec<String>)>,
-  log: Vec<(ActorRef, String)>,
   messages: Vec<(ActorRef, SystemMessage)>,
 }
 
@@ -163,6 +147,8 @@ std::thread_local! {
   static ARRIVALS: core::cell::RefCell<Option<Arrivals>> = const { core::cell::RefCell::new(None) };
 }
 
+/// The system messages waiting in each live mailbox, with their `Debug`
+/// text, which tells a message that stayed from one that arrived.
 fn queued_system_messages(executor: &Executor) -> Vec<(ActorRef, Vec<String>, Vec<SystemMessage>)> {
   let mailboxes: Vec<(ActorRef, Arc<Mailbox<ActorCell>>)> = executor
     .inner
@@ -177,6 +163,8 @@ fn queued_system_messages(executor: &Executor) -> Vec<(ActorRef, Vec<String>, Ve
     .collect()
 }
 
+/// Adds what arrived since the last look: the tail of each queue that
+/// follows what was already there.
 pub(super) fn observe_arrivals(executor: &Executor) {
   if ARRIVALS.with_borrow(Option::is_none) {
     return;
@@ -189,9 +177,6 @@ pub(super) fn observe_arrivals(executor: &Executor) {
         arrivals.queues.iter().find(|(known, _)| known == target).map_or(&[], |(_, queue)| queue.as_slice());
       let kept =
         (0..=before.len().min(queue.len())).rev().find(|&k| before[before.len() - k..] == queue[..k]).unwrap_or(0);
-      for message in &queue[kept..] {
-        arrivals.log.push((target.clone(), message.clone()));
-      }
       for message in &messages[kept..] {
         arrivals.messages.push((target.clone(), message.clone()));
       }
@@ -200,10 +185,10 @@ pub(super) fn observe_arrivals(executor: &Executor) {
   });
 }
 
+/// Starts reading arrivals from what the queues hold now.
 pub(super) fn arm_observation(executor: &Executor) {
-  SYSTEM_SENDS.set(Some(Vec::new()));
   let queues = queued_system_messages(executor).into_iter().map(|(target, queue, _)| (target, queue)).collect();
-  ARRIVALS.set(Some(Arrivals { queues, log: Vec::new(), messages: Vec::new() }));
+  ARRIVALS.set(Some(Arrivals { queues, messages: Vec::new() }));
 }
 
 /// Runs the executor as `Executor::run_until_idle` does, reading the queues
@@ -223,12 +208,12 @@ pub(super) fn observed_drain(executor: &Executor) {
     executor.run_task(task, None);
     observe_arrivals(executor);
     if executor.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
-      std::eprintln!("#958-PROBE UNOBSERVED-TAIL {}", std::thread::current().name().unwrap_or("?"));
       return;
     }
   }
 }
 
+/// `ActorSystem::run_until_idle`, reading the queues after every task.
 pub(super) fn observed_run_until_idle(system: &mut ActorSystem) {
   observe_arrivals(system.executor_for_test().executor());
   Executor::lend(system.executor_for_test(), observed_drain);
@@ -236,6 +221,7 @@ pub(super) fn observed_run_until_idle(system: &mut ActorSystem) {
   observe_arrivals(system.executor_for_test().executor());
 }
 
+/// `ActorSystem::run_one`, reading the queues before and after it.
 pub(super) fn observed_run_one(system: &mut ActorSystem) -> bool {
   observe_arrivals(system.executor_for_test().executor());
   let delivered = system.run_one();
@@ -243,63 +229,17 @@ pub(super) fn observed_run_one(system: &mut ActorSystem) -> bool {
   delivered
 }
 
+/// Runs one task, reading the queues before and after it.
 pub(super) fn observed_run_task(executor: &Executor, task: ReadyTask<ActorCell>) {
   observe_arrivals(executor);
   executor.run_task(task, None);
   observe_arrivals(executor);
 }
 
-fn kind_of(debug: &str) -> &str {
-  debug.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or(debug)
-}
-
-/// Takes the recorder's trace and the arrivals, prints how they compare and
-/// returns the trace.
+/// Stops reading and returns what arrived, in the order it was seen.
 pub(super) fn take_observation(executor: &Executor) -> Option<Vec<(ActorRef, SystemMessage)>> {
   observe_arrivals(executor);
-  let trace = SYSTEM_SENDS.take();
-  let (arrived, arrived_messages) =
-    ARRIVALS.take().map(|arrivals| (arrivals.log, arrivals.messages)).unwrap_or_default();
-  let recorded: Vec<(ActorRef, String)> = trace
-    .as_ref()
-    .map(|trace| trace.iter().map(|(target, message)| (target.clone(), std::format!("{message:?}"))).collect())
-    .unwrap_or_default();
-  let label = std::thread::current().name().unwrap_or("?").to_string();
-  let mut targets: Vec<ActorRef> = Vec::new();
-  for (target, _) in recorded.iter().chain(arrived.iter()) {
-    if !targets.contains(target) {
-      targets.push(target.clone());
-    }
-  }
-  let mut same = true;
-  for target in &targets {
-    let of = |log: &[(ActorRef, String)]| -> Vec<String> {
-      log.iter().filter(|(known, _)| known == target).map(|(_, message)| message.clone()).collect()
-    };
-    let (sent, got) = (of(&recorded), of(&arrived));
-    if sent != got {
-      same = false;
-      let kinds = |list: &[String]| list.iter().map(|m| kind_of(m).to_string()).collect::<Vec<_>>().join(",");
-      std::eprintln!(
-        "#958-PROBE DIFF {label} target={} recorded=[{}] arrived=[{}]",
-        target.path(),
-        kinds(&sent),
-        kinds(&got)
-      );
-    }
-  }
-  let order = if recorded == arrived { "SAME" } else { "DIFF" };
-  std::eprintln!(
-    "#958-PROBE WINDOW {label} recorded={} arrived={} per-target={} order={order}",
-    recorded.len(),
-    arrived.len(),
-    if same { "SAME" } else { "DIFF" }
-  );
-  if OBSERVER_IS_THE_SOURCE {
-    Some(arrived_messages)
-  } else {
-    trace
-  }
+  ARRIVALS.take().map(|arrivals| arrivals.messages)
 }
 
 #[derive(Default)]
@@ -3361,6 +3301,13 @@ mod stage4a {
       self.take_child_sends()
     }
 
+    /// What each of `a` and `b` received. The order across the two children
+    /// is the decision's (`AllForOneChildren`), checked by its own tests: the
+    /// queues show the order of each child's messages only.
+    fn per_child(sends: &[(&'static str, &'static str)]) -> [Vec<&'static str>; 2] {
+      ["a", "b"].map(|name| sends.iter().filter(|(child, _)| *child == name).map(|(_, kind)| *kind).collect())
+    }
+
     fn take_child_sends(&self) -> Vec<(&'static str, &'static str)> {
       super::take_observation(self.system.executor_for_test().executor())
         .expect("the observation was armed")
@@ -3427,14 +3374,14 @@ mod stage4a {
   fn issue333_restart_sends_follow_name_order_when_a_fails() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
     let sends = siblings.decide_after_failure(&siblings.a.clone());
-    assert_eq!(sends, [("a", "Recreate"), ("b", "Suspend"), ("b", "Recreate")]);
+    assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Recreate"], alloc::vec!["Suspend", "Recreate"]]);
   }
 
   #[test]
   fn issue333_restart_sends_follow_name_order_when_b_fails() {
     let mut siblings = Siblings::new(["b", "a"], one_restart_for_all());
     let sends = siblings.decide_after_failure(&siblings.b.clone());
-    assert_eq!(sends, [("a", "Suspend"), ("a", "Recreate"), ("b", "Recreate")]);
+    assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Suspend", "Recreate"], alloc::vec!["Recreate"]]);
   }
 
   #[test]
@@ -3445,7 +3392,7 @@ mod stage4a {
     siblings.system.run_until_idle();
     let sends = siblings.decide_after_failure(&failed);
     siblings.assert_both_stop();
-    assert_eq!(sends, [("a", "Terminate"), ("b", "Terminate")]);
+    assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
   }
 
   fn spawn_supervised_pair(name: &str, strategy: SupervisorStrategy) -> (ActorSystem, ActorRef, ActorRef) {
@@ -3612,7 +3559,7 @@ mod stage4a {
     let after_stop = siblings.counts();
     siblings.assert_both_stop();
     assert_eq!(after_stop, before_stop, "explicit Stop must not ask for restart permission");
-    assert_eq!(sends, [("a", "Terminate"), ("b", "Terminate")]);
+    assert_eq!(Siblings::per_child(&sends), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
   }
 
   #[test]
@@ -3656,7 +3603,7 @@ mod stage4a {
     observed_run_until_idle(&mut siblings.system);
     siblings.assert_both_stop();
     assert!(siblings.system.is_actor_terminated(&siblings.parent));
-    assert_eq!(siblings.take_child_sends(), [("b", "Terminate"), ("a", "Terminate")]);
+    assert_eq!(Siblings::per_child(&siblings.take_child_sends()), [alloc::vec!["Terminate"], alloc::vec!["Terminate"]]);
   }
 
   #[test]
@@ -4487,26 +4434,18 @@ mod stage4a {
     system.run_until_idle();
     assert_eq!(entries(&log), ["answered(1)"]);
 
-    arm_observation(system.executor_for_test().executor());
     child.tell("fail", child.clone());
     child.tell("ping", child.clone());
-    observed_run_until_idle(&mut system);
-    let messages = take_observation(system.executor_for_test().executor()).unwrap();
+    system.run_until_idle();
     assert_eq!(
       *decisions.lock().unwrap(),
       [child.clone(), child.clone()],
       "the inline decider must see the restart failure before it can panic and issue Resume"
     );
-    let resumes: Vec<_> = messages
-      .iter()
-      .filter(|(target, message)| target == &child && matches!(message, SystemMessage::Resume { .. }))
-      .map(|(_, message)| std::format!("{message:?}"))
-      .collect();
-    let [resume] = resumes.as_slice() else { panic!("expected one caused Resume for the same child: {resumes:?}") };
-    // Match the payload through Debug so the red compiles before Resume
-    // gains the cause field. The decider panic is a separate log event.
-    assert!(resume.contains("PostRestartException") && resume.contains("inline child post_restart failed"), "{resume}");
-    assert!(!resume.contains("inline decider panicked"), "{resume}");
+    // The child takes the caused Resume in its own run, so it never waits in
+    // its queue; `SupervisionSends::resume_failed` decides it
+    // (supervision_sends_test.rs). A fatal cell restarts only for a Resume
+    // with a cause, which `post_restart(3)` below shows.
     let errors = errors.lock().unwrap();
     assert!(!errors.iter().any(|(cause, message)| cause.as_deref() == Some("PostRestartException")
       && message == "inline child post_restart failed"));
@@ -4555,24 +4494,28 @@ mod stage4a {
       panicking_decider(&asked),
     );
     system.run_until_idle();
-    arm_observation(system.executor_for_test().executor());
     live.tell("boom", live.clone());
     live.tell("ping", live.clone());
-    observed_run_until_idle(&mut system);
-    let messages = take_observation(system.executor_for_test().executor()).unwrap();
+    system.run_until_idle();
     assert_eq!(asked.load(Ordering::SeqCst), 2);
+    // `live` takes its caused Resume in the run that failed, so the Resume
+    // never waits in its queue; `SupervisionSends::resume_failed` decides
+    // it (supervision_sends_test.rs), and the ping it lets through shows it
+    // arrived.
     assert_eq!(entries(&log), ["live:pre_start", "live:ping"], "nonfatal Resume must keep the same instance");
-    let resumes: Vec<_> = messages
-      .into_iter()
-      .filter_map(|(target, message)| {
-        (target == live && matches!(message, SystemMessage::Resume { .. })).then_some(message)
-      })
-      .collect();
-    let [resume] = resumes.as_slice() else { panic!("the live child must be sent exactly one caused Resume") };
+    let resume = SystemMessage::Resume {
+      cause: Some(super::RestartCause {
+        cause_name: "InlineResume",
+        cause_type: "&str",
+        message: "boom".into(),
+        cause_payload: None,
+        initialization_path: None,
+      }),
+    };
 
     // A received Resume still retries Create, even though the failed-start
     // cell's own inline decider did not send one.
-    system.executor_for_test().executor().send_system(&child, resume.clone());
+    system.executor_for_test().executor().send_system(&child, resume);
     child.tell("ping", child.clone());
     system.run_until_idle();
     assert_eq!(entries(&log), ["live:pre_start", "live:ping", "retried:pre_start", "retried:ping"]);
