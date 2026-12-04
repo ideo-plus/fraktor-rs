@@ -3309,10 +3309,10 @@ nodes:
     test_file: crates/fraktor-actor/tests/frequency_sketch_spec.rs
     cases_outside_test_file:
     - case: 'FrequencySketch must: detect width overflow that would have been missed by Int arithmetic'
-      file: crates/fraktor-actor/src/kernel/util/frequency_sketch/frequency_sketch_value_test.rs
+      file: crates/fraktor-actor/src/kernel/frequency_sketch/frequency_sketch_value_test.rs
       test: frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_arithmetic
     - case: 'FastFrequencySketch must: detect width overflow that would have been missed by Int arithmetic'
-      file: crates/fraktor-actor/src/kernel/util/frequency_sketch/fast_frequency_sketch_test.rs
+      file: crates/fraktor-actor/src/kernel/frequency_sketch/fast_frequency_sketch_test.rs
       test: fast_frequency_sketch_detect_width_overflow_that_would_have_been_missed_by_int_arithmetic
   goal: G0issue177
   verified_against: v2.0.0
