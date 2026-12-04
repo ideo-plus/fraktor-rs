@@ -25,6 +25,7 @@ SCRATCH_PATHS = (
     "Cargo.lock",
     "Cargo.toml",
     "crates/fraktor-actor",
+    "rustfmt.toml",
     "docs/design/issue-206-file-origin.tsv",
     "scripts/aislop-accepted.json",
     "scripts/check_crate_dependencies.py",

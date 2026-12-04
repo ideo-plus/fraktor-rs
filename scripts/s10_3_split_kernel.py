@@ -235,6 +235,13 @@ class Tree:
             target = self.root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
+        # A rewritten path can make a line longer than rustfmt keeps it; the
+        # repository's rustfmt.toml lays it out again.
+        rust = sorted(path for path in self.writes if path.startswith("crates/") and path.endswith(".rs"))
+        if rust:
+            subprocess.run(
+                ["rustfmt", "--edition", "2021", *rust], cwd=self.root, check=True, stderr=subprocess.DEVNULL
+            )
         if self.writes:
             subprocess.run([*git, "add", "--", *sorted(self.writes)], check=True)
 
