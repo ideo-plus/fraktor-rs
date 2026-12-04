@@ -70,20 +70,24 @@ impl WakeSignal for CondvarSignal {
   }
 
   fn wait(&self, max: Duration) -> bool {
-    let deadline = Instant::now() + max;
+    let deadline = Instant::now().checked_add(max);
     self.waiters.fetch_add(1, Ordering::SeqCst);
     let mut sleep = self.lock();
     let raised = loop {
       if self.raised.swap(false, Ordering::SeqCst) {
         break true;
       }
-      let left = deadline.saturating_duration_since(Instant::now());
-      if left.is_zero() {
-        break false;
-      }
-      sleep = match self.wakeup.wait_timeout(sleep, left) {
-        | Ok((guard, _)) => guard,
-        | Err(poisoned) => poisoned.into_inner().0,
+      sleep = if let Some(deadline) = deadline {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+          break false;
+        }
+        match self.wakeup.wait_timeout(sleep, left) {
+          | Ok((guard, _)) => guard,
+          | Err(poisoned) => poisoned.into_inner().0,
+        }
+      } else {
+        self.wakeup.wait(sleep).unwrap_or_else(|poisoned| poisoned.into_inner())
       };
     };
     drop(sleep);
