@@ -13,21 +13,9 @@
       "max_count": 5,
       "reason": "Existing cfg_attr(not(test/test-support), allow(dead_code)) helpers; reduce when touched."
     },
-    "crates/fraktor-actor/src/kernel/scheduler/light_array_revolver_scheduler.rs": {
-      "max_count": 2,
-      "reason": "Used by std/test-support RevolverSchedulerDriver; inactive under no_std."
-    },
     "crates/fraktor-actor/src/kernel/scheduler/task_holder.rs": {
       "max_count": 5,
       "reason": "Used by std/test-support WheelState; inactive under no_std."
-    },
-    "crates/fraktor-actor/src/kernel/scheduler/tick_outcome.rs": {
-      "max_count": 1,
-      "reason": "Used by std/test-support RevolverSchedulerDriver; inactive under no_std."
-    },
-    "crates/fraktor-actor/src/kernel/scheduler/wheel_state.rs": {
-      "max_count": 5,
-      "reason": "Used by std/test-support RevolverSchedulerDriver; inactive under no_std."
     }
   }
 }

@@ -962,3 +962,56 @@ fn fixed_rate_dispatched_iteration_still_runs_after_scheduler_drop() {
   assert_eq!(ran.load(Ordering::SeqCst), 1);
   assert_eq!(executor.pending_count(), 0);
 }
+
+/// A hand-moved clock that counts how often it is read.
+struct CountingClock {
+  inner: ManualClock,
+  reads: AtomicUsize,
+}
+
+impl Clock for CountingClock {
+  fn monotonic(&self) -> Duration {
+    self.reads.fetch_add(1, Ordering::SeqCst);
+    self.inner.monotonic()
+  }
+}
+
+/// The wheel does not move while nothing is scheduled. After a quiet hour,
+/// the first `fire_due_tasks` moves it up to the clock in one step instead of
+/// replaying 360 000 empty ticks, each of which reads the clock, and the task
+/// scheduled then still fires at its own deadline.
+#[test]
+fn fire_due_tasks_skips_an_idle_gap_without_replaying_each_tick() {
+  let step = Duration::from_millis(10);
+  let clock = Arc::new(CountingClock { inner: ManualClock::new(0), reads: AtomicUsize::new(0) });
+  let scheduler = LightArrayRevolverScheduler::new(SchedulerSettings::new(step), Arc::clone(&clock) as Arc<dyn Clock>);
+  let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  assert_eq!(drain_until_sleep(&scheduler), step);
+
+  clock.inner.advance(Duration::from_secs(3_600));
+  let ran = Arc::new(AtomicUsize::new(0));
+  let ran_clone = Arc::clone(&ran);
+  scheduler
+    .schedule_once(
+      step * 3,
+      Arc::new(FnSchedulerTask::new(move || {
+        ran_clone.fetch_add(1, Ordering::SeqCst);
+      })),
+      executor,
+    )
+    .expect("schedule after the gap");
+
+  let before = clock.reads.load(Ordering::SeqCst);
+  scheduler.fire_due_tasks();
+  let reads = clock.reads.load(Ordering::SeqCst) - before;
+  assert!(reads < 10, "the first drive after the gap read the clock {reads} times");
+  assert_eq!(ran.load(Ordering::SeqCst), 0, "the task does not fire before its deadline");
+
+  clock.inner.advance(step * 2);
+  scheduler.fire_due_tasks();
+  assert_eq!(ran.load(Ordering::SeqCst), 0, "the task does not fire after 2 of its 3 ticks");
+
+  clock.inner.advance(step * 2);
+  scheduler.fire_due_tasks();
+  assert_eq!(ran.load(Ordering::SeqCst), 1, "the task fires once its 3 ticks have passed");
+}

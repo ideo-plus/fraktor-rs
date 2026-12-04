@@ -422,7 +422,13 @@ impl WeakActorSystem {
   /// Runs every mailbox that has work, and delivers every message waiting at
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
+  ///
+  /// It first runs the work of the system's scheduler whose time has come,
+  /// such as the timers of `ActorContext::timers()`, without holding the
+  /// system's permit, so the messages that work sends are among those the call
+  /// delivers (#938).
   pub fn run_until_idle(&self) {
+    self.fire_due_scheduler_tasks();
     // The upgraded executor is held for the whole call: a drain can
     // leave an unsubscriber debug event waiting, and its publication
     // can outlive the strong system handle, which the publisher is
@@ -464,7 +470,13 @@ impl WeakActorSystem {
   /// delivered by that call: when the call then delivers no message and
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
+  ///
+  /// It first runs the work of the system's scheduler whose time has come,
+  /// such as the timers of `ActorContext::timers()`, without holding the
+  /// system's permit, so the messages that work sends are among those the call
+  /// delivers (#938).
   pub fn run_one(&self) -> bool {
+    self.fire_due_scheduler_tasks();
     // The upgraded executor is held for the whole call, as in
     // `run_until_idle`: the publication of a held debug event can
     // outlive the strong system handle.
@@ -507,6 +519,14 @@ impl WeakActorSystem {
   /// deliver it.
   pub fn await_envelope(&self, max: Duration) -> bool {
     Executor::lend(&self.upgrade(), |executor| executor.await_envelope(max))
+  }
+
+  /// Runs the work of the system's scheduler whose time has come, when the
+  /// scheduler is still there.
+  fn fire_due_scheduler_tasks(&self) {
+    if let Some(scheduler) = self.scheduler.upgrade() {
+      scheduler.fire_due_tasks();
+    }
   }
 }
 
