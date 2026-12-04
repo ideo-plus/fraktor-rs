@@ -343,6 +343,12 @@ Linux で `cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings` �
 > - kernel を crate `fraktor-actor-kernel` に分けた（#931）。`fraktor_actor::kernel::...`、`fraktor_actor::adaptor::...` の公開のパスは変わらない。
 > - 型の表示が変わる：kernel の型と ask の一族の型の名前は `fraktor_actor_kernel::kernel::...` で始まる（`type_name`、`payload_type_name`、dead letter の行、`pekkoMessageClass`）。型名を文字列で照合している利用者は、`docs/migration.md` の表で直す。
 
+### 測定の後の決め（中将 msg_29cd0f0cc1e6、2026-12-05）
+
+- (d) clippy：分割の PR で、kernel の crate 単独でも clippy を流す。kernel の crate は利用者が単独で依存できる crate になるので、公開する feature の組み合わせ（既定の no_std、`test-support`、`blocking-api`）で `-D warnings` が通ることを CI で守る。未使用の警告6件と `without_failure_catcher` は、#1041（PR #1064）と同じく、読む側の cfg で組む形で直す。`allow` も `cfg_attr` の `allow` も使わない。ask の一族の約30件は、A2 で ask を kernel に移すと消えるので、分割の commit で消えることを確かめる。
+- (b) cargo-mutants：symlink の形（`tools/kernel-source-tests/src/kernel_src`）を採る。Windows の checkout では `core.symlinks` が要るが、kernel-source-tests を組む job（`kernel-no-std`、`quint (mbt)`、coverage の2つ、cargo-mutants）はどれも ubuntu で走り、Windows の job（`windows`）は adaptor-std の試験と、fraktor-actor と adaptor-std の clippy だけなので、`core.symlinks` の要る job は無い。
+- (a) 正式な前と後の比べは、S10-3 を今の main に載せ直してから行う。
+
 ## 未決：`fraktor_actor::library_extension!` の旧パス（元帥に上げ中、推奨は (a)）
 
 `library_extension!` は kernel のソース（`kernel/extension/library_extension.rs:215`）で `#[macro_export]` していて、今は `fraktor_actor::library_extension!` としてバンドルの根に出ている。kernel のソースの `#[macro_export]` はこれ1つだけである。分けると `fraktor_actor_kernel::library_extension!` に移るので、旧パスを保つには、バンドルの `lib.rs` に `pub use fraktor_actor_kernel::library_extension;` の1件が要る。これは e38169 と e38154 の一覧に無い。案は、(a) この1件の承認を足す、(b) 旧パスを廃止して `docs/migration.md` に書く、(c) バンドルに転送するだけの別の macro を定義する、の3つ。答えが来るまで、分割の段取りのスクリプトはこの再公開を足さず、未決の段として残す。
