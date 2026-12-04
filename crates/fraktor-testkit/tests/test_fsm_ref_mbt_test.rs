@@ -40,8 +40,13 @@
 // - `restart`: a message whose handling panics; the guardian restarts it.
 //
 // After each step the test compares the handle's snapshot of the state and
-// the data, whether the state timer is active, and the names of the active
-// named timers.
+// the data, whether the state timer is active, the names of the active named
+// timers, and whether a synchronous `set_state` panicked.
+//
+// The negative control replays traces of five one-place mutants of the spec
+// (a cancelled timer stays in the table, a named or a state mark is accepted
+// whatever its generation, a restart keeps the named timers, an omitted
+// timeout does not take state 2's default), which the machine must reject.
 
 use core::time::Duration;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -73,6 +78,11 @@ const REPLAY_LIMIT: Duration = Duration::from_secs(60);
 #[derive(Deserialize)]
 struct Fixture {
   traces: Vec<Vec<Step>>,
+  cancel_keeps: Vec<Vec<Step>>,
+  named_any_generation: Vec<Vec<Step>>,
+  state_any_generation: Vec<Vec<Step>>,
+  restart_keeps_timers: Vec<Vec<Step>>,
+  default_ignored: Vec<Vec<Step>>,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +354,24 @@ fn test_fsm_ref_replays_the_selected_traces() {
   for (index, trace) in fixture.traces.into_iter().enumerate() {
     if let Err(departure) = replay_within_limit(&format!("trace {index}"), trace) {
       panic!("trace {index}: {departure}");
+    }
+  }
+}
+
+#[test]
+fn test_fsm_ref_rejects_each_mutant() {
+  let fixture = fixture();
+  for (name, traces) in [
+    ("cancel_keeps", fixture.cancel_keeps),
+    ("named_any_generation", fixture.named_any_generation),
+    ("state_any_generation", fixture.state_any_generation),
+    ("restart_keeps_timers", fixture.restart_keeps_timers),
+    ("default_ignored", fixture.default_ignored),
+  ] {
+    assert!(!traces.is_empty(), "{name}: the fixture holds traces of the mutant");
+    for (index, trace) in traces.into_iter().enumerate() {
+      let label = format!("{name} trace {index}");
+      assert!(replay_within_limit(&label, trace).is_err(), "{label}: the machine follows the mutant");
     }
   }
 }
