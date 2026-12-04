@@ -478,7 +478,7 @@ impl LightArrayRevolverScheduler {
   /// While nothing is scheduled it does nothing and reads no clock, so a
   /// system whose boundary reports no time is driven as before.
   pub(crate) fn fire_due_tasks(&self) {
-    while self.inner.has_scheduled() && self.inner.next_tick() == TickOutcome::Advanced {}
+    while self.inner.has_scheduled() && self.next_tick() == TickOutcome::Advanced {}
   }
 
   /// Closes the scheduler idempotently, rejecting any future schedules and
