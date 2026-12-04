@@ -365,3 +365,21 @@ Linux で `cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings` �
 | `crates/fraktor-actor/Cargo.toml:12`、`:27`、`build.rs:20`、`tools/kernel-source-tests/src/lib.rs:4` | コメント | 文の中の名前だけ | コードの参照ではない |
 
 利用者の入口の試験3つのほかに、macro を呼ぶコードは無い。(a) のとき、中の利用を定義元に寄せる直しは、doc の例だけである。
+
+### 今の main に載せ直した版の使い捨ての分割（probe/950-s10-3-split-v3、c658bc848、スクリプトは bbc441e4a）
+
+ローカルの Data の空きが 150 GiB の境にあるので、ブランチの CI で確かめた。
+
+| job、step | run | 結果 |
+|:--|:--|:--|
+| kernel-no-std（test-support／test-support と blocking-api） | 47403589286 | 908 passed、923 passed、どちらも 0 failed、79 ignored |
+| kernel の doc の試験（host なし） | 47403593861 | 9 passed |
+| kernel の clippy（feature なし、test-support） | 同上 | どちらも `-D warnings` で通った（#1064 の直しと、be12d77af の試験の側の直しの後） |
+| kernel の clippy（test-support と blocking-api） | 同上 | 33件の未使用（ask の一族、待ちの口の `wait_drivers`、`reading`、`upgrade`、`AskDeadline::from_timeout` など、`Status::result`）。どれもバンドルの ask だけが使う。A2 で ask を kernel に移すと消える見込み |
+| kernel の thumbv7em の check（blocking-api） | 同上 | 通る（同じ33件の警告） |
+| バンドルの check（`--no-default-features`） | 同上 | 通る |
+| バンドルの check（既定） | 同上 | ask の一族の15件の誤り（E0116 4、E0599 4、E0603 4、E0624 3）だけ。A2 待ち |
+| syn-check（kernel の crate、バンドル） | 同上 | 違反 0（231、492 ファイル） |
+| cargo-mutants（symlink） | 47403605551 | 36件、捕まえた34、組めない2（分けない版と同じ） |
+| quint (mbt) | 47403599361 | バンドルの行（ask で組めない）で落ちる。kernel の MBT は前の版で 73 passed |
+
