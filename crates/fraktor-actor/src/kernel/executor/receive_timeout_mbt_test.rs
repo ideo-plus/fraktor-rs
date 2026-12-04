@@ -18,29 +18,41 @@
 //! [`ReceiveTimeoutState`](crate::kernel::actor::ReceiveTimeoutState) and
 //! [`Executor`](super::super::Executor) via `quint-connect`.
 
-use alloc::{format, vec};
+use alloc::{collections::BTreeSet, format, string::ToString, vec, vec::Vec};
 use core::{
   any::TypeId,
   sync::atomic::{AtomicI64, Ordering},
   time::Duration,
 };
 
-use quint_connect::{Driver, Result, State, Step};
+use fraktor_actor_port::{sync::LockFactory, Clock};
+use quint_connect::{
+  runner::{run_test, Config as TestRunner, TestConfig},
+  Config, Driver, Result, State, Step,
+};
 use serde::Deserialize;
+use spin::Mutex;
 
-use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
+use super::{death_watch_executor, ActorKey, Executor, Guardian};
 use crate::kernel::{
-  actor::{DeadLetter, ReceiveTimeout, ReceiveTimeoutSetting},
-  dispatch::Mailbox,
-  event::EventClass,
-  message::Envelope,
+  actor::{
+    dispatch_settings::{DispatchSettings, MailboxKind, MailboxSemantics},
+    Actor, ActorContext, DeadLetter, Fsm, FsmState, PoisonPill, Props, ReceiveTimeout, ReceiveTimeoutSetting,
+    StateTimeout,
+  },
+  actor_ref::ActorRef,
+  dispatch::{ClassifiedEnvelope, Mailbox, MessageQueue, MessageQueueFactory, UnboundedQueue},
+  event::{EventClass, EventStreamBus},
+  message::{Envelope, Message},
   supervision::SupervisorStrategy,
   sync::Arc,
-  tests::{assert_rejects_mutants, pick_bool, pick_enum, run_mbt, TraceMutant, UnwindCatcher},
-  Clock,
+  tests::{assert_rejects_run_mutants, pick_bool, pick_enum, run_mbt, RunMutant, UnwindCatcher},
 };
 
 const FINITE_TIMEOUT: Duration = Duration::from_secs(1_000);
+const SPEC: &str = "specs/receive_timeout.qnt";
+const SEED: &str = "0x2a04";
+const TIMEOUT_MAILBOX: &str = "observe-receive-timeout";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
@@ -74,6 +86,99 @@ enum Task {
   Empty,
   Scheduled,
   Fired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(tag = "tag")]
+enum TimeoutSender {
+  NoSender,
+  SelfSender,
+  Other,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+struct PoisonPillSends {
+  before: i64,
+  after: i64,
+}
+
+#[derive(Default)]
+struct TimeoutEnqueues {
+  senders: Vec<ActorKey>,
+  zero_count: i64,
+  zero_before_poison_pill: Option<i64>,
+}
+
+impl TimeoutEnqueues {
+  fn poison_pill_sends(&self) -> PoisonPillSends {
+    self
+      .zero_before_poison_pill
+      .map_or_else(PoisonPillSends::default, |before| PoisonPillSends { before, after: self.zero_count - before })
+  }
+}
+
+struct TimeoutQueueFactory(Arc<Mutex<TimeoutEnqueues>>);
+
+impl MessageQueueFactory for TimeoutQueueFactory {
+  fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
+    Arc::new(TimeoutQueue { queue: UnboundedQueue::new(locks), enqueues: self.0.clone() })
+  }
+}
+
+struct TimeoutQueue {
+  queue: UnboundedQueue,
+  enqueues: Arc<Mutex<TimeoutEnqueues>>,
+}
+
+impl MessageQueue for TimeoutQueue {
+  fn enqueue_classified(&self, classified: ClassifiedEnvelope) -> core::result::Result<(), Envelope> {
+    let priority = classified.priority();
+    let (recipient, message, sender) = classified.into_envelope().into_parts();
+    let timeout = message.downcast_ref::<ReceiveTimeout>().map(|timeout| (sender.key(), timeout.timeout().is_zero()));
+    let envelope = match recipient {
+      | Some(recipient) => Envelope::new(recipient, message, sender),
+      | None => Envelope::without_recipient(message, sender),
+    };
+    self.queue.enqueue_classified(ClassifiedEnvelope::new(envelope, priority))?;
+    if let Some((sender, zero_delay)) = timeout {
+      let mut enqueues = self.enqueues.lock();
+      enqueues.senders.push(sender);
+      enqueues.zero_count += i64::from(zero_delay);
+    }
+    Ok(())
+  }
+
+  fn dequeue(&self) -> Option<Envelope> {
+    let envelope = self.queue.dequeue()?;
+    if envelope.message().is::<PoisonPill>() {
+      let mut enqueues = self.enqueues.lock();
+      enqueues.zero_before_poison_pill = Some(enqueues.zero_count);
+    }
+    Some(envelope)
+  }
+
+  fn has_messages(&self) -> bool {
+    self.queue.has_messages()
+  }
+
+  fn number_of_messages(&self) -> usize {
+    self.queue.number_of_messages()
+  }
+
+  fn drain(&self) -> Vec<Envelope> {
+    self.queue.drain()
+  }
+
+  fn enqueue_first(&self, envelopes: Vec<Envelope>) -> core::result::Result<(), Vec<Envelope>> {
+    self.queue.enqueue_first(envelopes)
+  }
+}
+
+#[derive(Debug)]
+struct DroppedTimeout {
+  timeout: Duration,
+  recipient: ActorKey,
+  sender: ActorKey,
 }
 
 struct MbtClock {
@@ -134,7 +239,6 @@ impl Actor for RestartSupervisor {
 struct TargetActor {
   delivered: Arc<AtomicI64>,
   restarts: Arc<AtomicI64>,
-  dead_letters: ActorRef,
   pending_hook: Arc<spin::Mutex<Option<Option<Setting>>>>,
 }
 
@@ -149,7 +253,7 @@ impl Actor for TargetActor {
     } else if message.is::<ReceiveTimeout>() {
       assert_eq!(
         context.sender(),
-        self.dead_letters,
+        context.dead_letters(),
         "I6: delivered ReceiveTimeout sender must be no_sender (dead_letters)"
       );
       self.delivered.fetch_add(1, Ordering::SeqCst);
@@ -170,7 +274,83 @@ impl Actor for TargetActor {
   }
 }
 
+struct ZeroTimeoutTarget(Arc<AtomicI64>);
+
+impl Actor for ZeroTimeoutTarget {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::ZERO));
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
+    self.0.fetch_add(1, Ordering::SeqCst);
+    context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
+  }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupState {
+  Initial,
+  Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag")]
+enum StartupDelivery {
+  StateTimeout,
+  ReceiveTimeoutZero,
+  ReceiveTimeoutNonZero,
+}
+
+impl StartupDelivery {
+  fn record(seen: &Mutex<Vec<Self>>, context: &mut ActorContext<'_>, message: &Message) -> bool {
+    let delivery = match message.downcast_ref::<ReceiveTimeout>() {
+      | Some(timeout) if timeout.timeout().is_zero() => Self::ReceiveTimeoutZero,
+      | Some(_) => Self::ReceiveTimeoutNonZero,
+      | None if message.is::<StateTimeout>() => Self::StateTimeout,
+      | None => return false,
+    };
+    seen.lock().push(delivery);
+    context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
+    true
+  }
+}
+
+struct ZeroTimeoutsFsm(Fsm<StartupState, ()>);
+
+impl ZeroTimeoutsFsm {
+  fn new(seen: Arc<Mutex<Vec<StartupDelivery>>>) -> Self {
+    let mut fsm = Fsm::new();
+    fsm.start_with(StartupState::Initial, ());
+    let initial_seen = seen.clone();
+    fsm.when_with_state_timeout(StartupState::Initial, Some(Duration::ZERO), move |context, _, message, _| {
+      if StartupDelivery::record(&initial_seen, context, message) {
+        Some(FsmState::goto(StartupState::Done))
+      } else {
+        Some(FsmState::stay())
+      }
+    });
+    fsm.when(StartupState::Done, move |context, _, message, _| {
+      StartupDelivery::record(&seen, context, message);
+      Some(FsmState::stay())
+    });
+    fsm.initialize();
+    Self(fsm)
+  }
+}
+
+impl Actor for ZeroTimeoutsFsm {
+  fn pre_start(&mut self, context: &mut ActorContext<'_>) {
+    self.0.pre_start(context);
+    context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::ZERO));
+  }
+
+  fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
+    self.0.receive(context, message);
+  }
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ReceiveTimeoutModelState {
   setting: Setting,
   task: Task,
@@ -179,10 +359,12 @@ struct ReceiveTimeoutModelState {
   dropped: i64,
   fires: i64,
   epoch: i64,
-  #[serde(rename = "firesThisEpoch")]
+  fire_senders: BTreeSet<TimeoutSender>,
   fires_this_epoch: i64,
   alive: bool,
   restarts: i64,
+  startup_deliveries: Vec<StartupDelivery>,
+  poison_pill_sends: PoisonPillSends,
 }
 
 struct ReceiveTimeoutDriver {
@@ -192,18 +374,19 @@ struct ReceiveTimeoutDriver {
   actor: ActorRef,
   dead_letters_ref: ActorRef,
   delivered: Arc<AtomicI64>,
-  dropped: Arc<AtomicI64>,
+  dropped: Arc<Mutex<Vec<DroppedTimeout>>>,
   restarts: Arc<AtomicI64>,
   pending_hook: Arc<spin::Mutex<Option<Option<Setting>>>>,
-  fires: i64,
+  timeout_enqueues: Arc<Mutex<TimeoutEnqueues>>,
+  startup_deliveries: Vec<StartupDelivery>,
   epoch: i64,
   fires_this_epoch: i64,
   last_deadline: Option<Duration>,
   last_version: u32,
 }
 
-impl ReceiveTimeoutDriver {
-  fn reset(&mut self) {
+impl Default for ReceiveTimeoutDriver {
+  fn default() -> Self {
     let executor = death_watch_executor();
     let dead_letter_bus = EventStreamBus::new();
     executor.set_dead_letter_bus(dead_letter_bus.downgrade());
@@ -212,20 +395,19 @@ impl ReceiveTimeoutDriver {
     executor.set_failure_catcher(Arc::new(UnwindCatcher));
     executor.register_not_influence_receive_timeout(TypeId::of::<NotInfluencingMsg>());
 
-    let dropped = Arc::new(AtomicI64::new(0));
-    let dropped_counter = Arc::clone(&dropped);
+    let dropped = Arc::new(Mutex::new(Vec::new()));
+    let observed_drops = dropped.clone();
     let dl_ref = executor.dead_letters();
-    let expected_dl = dl_ref.clone();
     let collector = executor.function_ref("mbtReceiveTimeoutDeadLetters", move |_: &ActorRef, message: Message| {
-      if let Some(dl) = message.downcast_ref::<DeadLetter>() {
-        if dl.message().is::<ReceiveTimeout>() {
-          assert_eq!(
-            dl.sender(),
-            &expected_dl,
-            "I6: dropped ReceiveTimeout dead letter sender must be no_sender (dead_letters)"
-          );
-          dropped_counter.fetch_add(1, Ordering::SeqCst);
-        }
+      let Some(dl) = message.downcast_ref::<DeadLetter>() else {
+        return;
+      };
+      if let Some(timeout) = dl.message().downcast_ref::<ReceiveTimeout>() {
+        observed_drops.lock().push(DroppedTimeout {
+          timeout: timeout.timeout(),
+          recipient: dl.recipient().key(),
+          sender: dl.sender().key(),
+        });
       }
     });
     dead_letter_bus.subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribe dead letters");
@@ -233,46 +415,83 @@ impl ReceiveTimeoutDriver {
     let delivered = Arc::new(AtomicI64::new(0));
     let restarts = Arc::new(AtomicI64::new(0));
     let pending_hook = Arc::new(spin::Mutex::new(None));
+    let timeout_enqueues = Arc::new(Mutex::new(TimeoutEnqueues::default()));
+    let mut dispatch = DispatchSettings::new();
+    dispatch.set_mailbox_kind(
+      TIMEOUT_MAILBOX,
+      MailboxKind::Custom(Arc::new(TimeoutQueueFactory(timeout_enqueues.clone())), MailboxSemantics::UnboundedDeque),
+    );
+    executor.set_dispatch_settings(dispatch);
 
-    let supervisor = executor.try_spawn_user(Props::new(|| RestartSupervisor), Some("sup")).expect("spawn supervisor");
     let target_props = Props::new({
       let delivered = Arc::clone(&delivered);
       let restarts = Arc::clone(&restarts);
-      let dead_letters = dl_ref.clone();
       let pending_hook = Arc::clone(&pending_hook);
       move || TargetActor {
         delivered: Arc::clone(&delivered),
         restarts: Arc::clone(&restarts),
-        dead_letters: dead_letters.clone(),
         pending_hook: Arc::clone(&pending_hook),
       }
     });
+    let actor = Self::spawn_target(&executor, target_props.with_mailbox(TIMEOUT_MAILBOX));
+    Self {
+      executor,
+      _dead_letter_bus: dead_letter_bus,
+      clock,
+      actor,
+      dead_letters_ref: dl_ref,
+      delivered,
+      dropped,
+      restarts,
+      pending_hook,
+      timeout_enqueues,
+      startup_deliveries: Vec::new(),
+      epoch: 0,
+      fires_this_epoch: 0,
+      last_deadline: None,
+      last_version: 0,
+    }
+  }
+}
+
+impl ReceiveTimeoutDriver {
+  fn spawn_target(executor: &Executor, props: Props) -> ActorRef {
+    let supervisor = executor.try_spawn_user(Props::new(|| RestartSupervisor), Some("sup")).expect("spawn supervisor");
     let target_slot = Arc::new(spin::Mutex::new(None));
-    let sender = dl_ref.clone();
     supervisor.send_message(
-      Message::new(SpawnTargetCmd {
-        props: Arc::new(spin::Mutex::new(Some(target_props))),
-        slot: Arc::clone(&target_slot),
-      }),
-      sender,
+      Message::new(SpawnTargetCmd { props: Arc::new(spin::Mutex::new(Some(props))), slot: Arc::clone(&target_slot) }),
+      executor.dead_letters(),
     );
     executor.run_until_idle();
-    let actor = target_slot.lock().clone().expect("supervisor spawned target actor");
+    let actor = target_slot.lock().take();
+    actor.expect("supervisor spawned target actor")
+  }
 
-    self.executor = executor;
-    self._dead_letter_bus = dead_letter_bus;
-    self.clock = clock;
-    self.actor = actor;
-    self.dead_letters_ref = dl_ref;
-    self.delivered = delivered;
-    self.dropped = dropped;
-    self.restarts = restarts;
-    self.pending_hook = pending_hook;
-    self.fires = 0;
-    self.epoch = 0;
-    self.fires_this_epoch = 0;
-    self.last_deadline = None;
-    self.last_version = 0;
+  fn spawn_startup_actor(&mut self, props: Props) -> Result {
+    self.actor = self.executor.try_spawn_user(props.with_mailbox(TIMEOUT_MAILBOX), Some("startup"))?;
+    Ok(())
+  }
+
+  fn poison_pill_at_zero_timeout(&mut self) -> Result {
+    let delivered = self.delivered.clone();
+    self.spawn_startup_actor(Props::new(move || ZeroTimeoutTarget(delivered.clone())))?;
+    self.actor.send_message(Message::new(PoisonPill), self.dead_letters_ref.clone());
+    self.executor.run_until_idle();
+    if self.dropped.lock().iter().any(|dropped| !dropped.timeout.is_zero()) {
+      return Err(std::io::Error::other("PoisonPill dead letters must contain ReceiveTimeout(0)").into());
+    }
+    Ok(())
+  }
+
+  fn fsm_with_zero_timeouts(&mut self) -> Result {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let deliveries = seen.clone();
+    self.spawn_startup_actor(Props::new(move || ZeroTimeoutsFsm::new(deliveries.clone())))?;
+    self.executor.run_until_idle();
+    self.startup_deliveries = core::mem::take(&mut *seen.lock());
+    let timeouts = self.startup_deliveries.iter().filter(|event| **event != StartupDelivery::StateTimeout).count();
+    self.delivered.store(timeouts as i64, Ordering::SeqCst);
+    Ok(())
   }
 
   fn current_task(&self) -> Task {
@@ -330,47 +549,44 @@ impl ReceiveTimeoutDriver {
   }
 }
 
-impl Default for ReceiveTimeoutDriver {
-  fn default() -> Self {
-    let executor = death_watch_executor();
-    let dead_letter_bus = EventStreamBus::new();
-    let placeholder = executor.try_spawn_user(Props::new(|| super::Guardian), None).expect("placeholder");
-    let mut driver = Self {
-      executor,
-      _dead_letter_bus: dead_letter_bus,
-      clock: Arc::new(MbtClock::new()),
-      actor: placeholder.clone(),
-      dead_letters_ref: placeholder,
-      delivered: Arc::new(AtomicI64::new(0)),
-      dropped: Arc::new(AtomicI64::new(0)),
-      restarts: Arc::new(AtomicI64::new(0)),
-      pending_hook: Arc::new(spin::Mutex::new(None)),
-      fires: 0,
-      epoch: 0,
-      fires_this_epoch: 0,
-      last_deadline: None,
-      last_version: 0,
-    };
-    driver.reset();
-    driver
-  }
-}
-
 impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
   fn from_driver(driver: &ReceiveTimeoutDriver) -> Result<Self> {
     let alive = driver.executor.is_live(&driver.actor);
-    let setting = Setting::from_rust(driver.executor.receive_timeout_setting(driver.actor.key()));
+    let actor = driver.actor.key();
+    let dead_letters = driver.dead_letters_ref.key();
+    let setting = Setting::from_rust(driver.executor.receive_timeout_setting(actor));
+    let dropped = driver.dropped.lock();
+    if dropped.iter().any(|timeout| timeout.recipient != actor || timeout.sender != dead_letters) {
+      return Err(std::io::Error::other(format!("unexpected ReceiveTimeout dead letters: {dropped:?}")).into());
+    }
+    let enqueues = driver.timeout_enqueues.lock();
+    let fire_senders = enqueues
+      .senders
+      .iter()
+      .map(|&sender| {
+        if sender == dead_letters {
+          TimeoutSender::NoSender
+        } else if sender == actor {
+          TimeoutSender::SelfSender
+        } else {
+          TimeoutSender::Other
+        }
+      })
+      .collect();
     Ok(Self {
       setting,
       task: driver.current_task(),
       queued: driver.queued_count(),
       delivered: driver.delivered.load(Ordering::SeqCst),
-      dropped: driver.dropped.load(Ordering::SeqCst),
-      fires: driver.fires,
+      dropped: dropped.len() as i64,
+      fires: enqueues.senders.len() as i64,
       epoch: driver.epoch,
+      fire_senders,
       fires_this_epoch: driver.fires_this_epoch,
       alive,
       restarts: driver.restarts.load(Ordering::SeqCst),
+      startup_deliveries: driver.startup_deliveries.clone(),
+      poison_pill_sends: enqueues.poison_pill_sends(),
     })
   }
 }
@@ -378,28 +594,32 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
 impl Driver for ReceiveTimeoutDriver {
   type State = ReceiveTimeoutModelState;
 
+  fn config() -> Config {
+    Config { state: &[], nondet: &["lastAction"] }
+  }
+
   fn step(&mut self, step: &Step) -> Result {
     match step.action_taken.as_str() {
-      | "init" | "step" => {
-        self.reset();
+      | "Init" => {
+        *self = Self::default();
       },
-      | "setTimeout" => {
+      | "SetTimeout" => {
         let s: Setting = pick_enum(step, "s")?;
         self.clock.advance(Duration::from_secs(1));
         self.push_front_and_run_one(Message::new(SetTimeoutCmd(s)))?;
         self.sync_epoch_from_deadline();
       },
-      | "processInfluencing" => {
+      | "ProcessInfluencing" => {
         self.clock.advance(Duration::from_secs(1));
         self.push_front_and_run_one(Message::new(InfluencingMsg))?;
         self.sync_epoch_from_deadline();
       },
-      | "processNotInfluencing" => {
+      | "ProcessNotInfluencing" => {
         self.clock.advance(Duration::from_secs(1));
         self.push_front_and_run_one(Message::new(NotInfluencingMsg))?;
         self.sync_epoch_from_deadline();
       },
-      | "deadlineComes" => {
+      | "DeadlineComes" => {
         let deadline = self
           .current_deadline()
           .ok_or_else(|| std::io::Error::other("deadlineComes requires a scheduled receive timeout"))?;
@@ -421,12 +641,11 @@ impl Driver for ReceiveTimeoutDriver {
             .into(),
           );
         }
-        self.fires += 1;
         self.fires_this_epoch += 1;
         self.last_deadline = self.current_deadline();
         self.last_version = self.current_version();
       },
-      | "processReceiveTimeout" => {
+      | "ProcessReceiveTimeout" => {
         self.clock.advance(Duration::from_secs(1));
         let ran = self.executor.run_one();
         if !ran {
@@ -434,7 +653,8 @@ impl Driver for ReceiveTimeoutDriver {
         }
         self.sync_epoch_from_deadline();
       },
-      | "childTerminated" => {
+      | "ChildTerminated" => {
+        self.clock.advance(Duration::from_secs(1));
         let change = pick_bool(step, "change")?;
         let hook_setting: Setting = pick_enum(step, "hookSetting")?;
         *self.pending_hook.lock() = Some(if change { Some(hook_setting) } else { None });
@@ -443,12 +663,8 @@ impl Driver for ReceiveTimeoutDriver {
         // Suspend target's user mailbox so system messages (DeathWatchNotification)
         // run without consuming any queued ReceiveTimeout user messages.
         target_mailbox.suspend();
-        let child = self.executor.spawn_child(
-          &self.actor,
-          Props::new(|| super::Guardian),
-          None,
-          SupervisorStrategy::default_strategy(),
-        );
+        let child =
+          self.executor.spawn_child(&self.actor, Props::new(|| Guardian), None, SupervisorStrategy::default_strategy());
         self.executor.run_until_idle();
         self.executor.stop(&child);
         self.executor.run_until_idle();
@@ -458,7 +674,7 @@ impl Driver for ReceiveTimeoutDriver {
         }
         self.sync_epoch_from_deadline();
       },
-      | "restart" => {
+      | "Restart" => {
         self.clock.advance(Duration::from_secs(1));
         let before_deadline = self.current_deadline();
         let before_version = self.current_version();
@@ -475,7 +691,8 @@ impl Driver for ReceiveTimeoutDriver {
         let after_deadline = self.current_deadline();
         let after_version = self.current_version();
         if after_deadline.is_some() && after_deadline != before_deadline {
-          // Both the failed influencing message and finish_recreate call check_receive_timeout(true).
+          // Both the failed influencing message and finish_recreate call
+          // check_receive_timeout(true).
           let delta = after_version.wrapping_sub(before_version);
           let schedules = if delta >= 2 { 2 } else { 1 };
           self.epoch += schedules;
@@ -484,12 +701,14 @@ impl Driver for ReceiveTimeoutDriver {
         self.last_deadline = after_deadline;
         self.last_version = after_version;
       },
-      | "stop" => {
+      | "Stop" => {
         self.executor.stop(&self.actor);
         self.executor.run_until_idle();
         self.last_deadline = None;
         self.last_version = 0;
       },
+      | "PoisonPillAtZeroTimeout" => self.poison_pill_at_zero_timeout()?,
+      | "FsmWithZeroTimeouts" => self.fsm_with_zero_timeouts()?,
       | other => {
         return Err(std::io::Error::other(format!("unexpected receive_timeout action `{other}`")).into());
       },
@@ -501,51 +720,145 @@ impl Driver for ReceiveTimeoutDriver {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn receive_timeout_mbt() {
-  run_mbt("receive_timeout_mbt", "specs/receive_timeout.qnt", None, "0x2a04", 40, 25, ReceiveTimeoutDriver::default());
+  run_mbt("receive_timeout_mbt", SPEC, None, SEED, 40, 25, ReceiveTimeoutDriver::default());
+  replay_scenario("firedIsDeliveredAfterTurnOffTest");
 }
 
-type Mutant = TraceMutant<'static, ReceiveTimeoutModelState>;
+fn replay_scenario(run: &str) {
+  let config = TestRunner {
+    test_name: run.to_string(),
+    gen_config: TestConfig {
+      spec: SPEC.to_string(),
+      main: None,
+      test: run.to_string(),
+      max_samples: Some(1),
+      seed: SEED.to_string(),
+    },
+  };
+  run_test(ReceiveTimeoutDriver::default(), config).unwrap_or_else(|error| panic!("{run}: {error:#}"));
+}
 
-// Negative controls (#739): each mutant puts one of the defects the spec
-// names in place of the action it breaks, and the real receive timeout
-// rejects its traces. Two defects are not among them:
-// `processReceiveTimeoutBugDiscards` differs only when a ReceiveTimeout is
-// handled while the setting is not finite, which these traces never reach;
-// `deadlineComesBugSelfSender` changes only `fireSenders`, which the replay
-// does not compare, and the real timer fires without a sender either way.
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_sender_mbt() {
+  replay_scenario("deadlineHasNoSenderTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_child_stop_mbt() {
+  replay_scenario("childStopKeepsDeadlineTest");
+  replay_scenario("hookTurnOffStillFiresTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_zero_poison_pill_mbt() {
+  replay_scenario("poisonPillAtZeroTimeoutTest");
+}
+
+#[test]
+#[ignore = "requires quint CLI on PATH; run via quint job"]
+fn receive_timeout_zero_fsm_mbt() {
+  replay_scenario("fsmWithZeroTimeoutsTest");
+}
+
+const CHILD_TERMINATED: &str = "action childTerminated(change: bool, s: Setting): bool = {";
+const CHILD_TERMINATED_MUTANT: &str =
+  "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  \
+   action childTerminatedFixed(change: bool, s: Setting): bool = {";
+
+const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
+  RunMutant {
+    name: "keeps-the-deadline",
+    from: "action deadlineComes: bool = fireWith(NoSender)",
+    to: "action deadlineComes: bool = deadlineComesBugKeeps",
+    run: "deadlineHasNoSenderTest",
+    at: "DeadlineComes",
+    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled, Task::Fired),
+  },
+  RunMutant {
+    name: "self-sender",
+    from: "action deadlineComes: bool = fireWith(NoSender)",
+    to: "action deadlineComes: bool = deadlineComesBugSelfSender",
+    run: "deadlineHasNoSenderTest",
+    at: "DeadlineComes",
+    differs: |model, rust| {
+      model.fire_senders.iter().copied().eq([TimeoutSender::SelfSender])
+        && rust.fire_senders.iter().copied().eq([TimeoutSender::NoSender])
+    },
+  },
+  RunMutant {
+    name: "not-influencing-cancels",
+    from: "action processNotInfluencing: bool = {",
+    to: "action processNotInfluencing: bool = processNotInfluencingBugCancels\n  \
+         action processNotInfluencingFixed: bool = {",
+    run: "notInfluencingDoesNotRearmFiredTest",
+    at: "ProcessNotInfluencing",
+    differs: |model, rust| (model.task, rust.task) == (Task::Scheduled, Task::Fired) && model.epoch == rust.epoch + 1,
+  },
+  RunMutant {
+    name: "hook-checks-rearm",
+    from: CHILD_TERMINATED,
+    to: CHILD_TERMINATED_MUTANT,
+    run: "childStopKeepsDeadlineTest",
+    at: "ChildTerminated",
+    differs: |model, rust| {
+      model.task == Task::Scheduled && rust.task == Task::Scheduled && model.epoch == rust.epoch + 1
+    },
+  },
+  RunMutant {
+    name: "hook-checks-cancel",
+    from: CHILD_TERMINATED,
+    to: CHILD_TERMINATED_MUTANT,
+    run: "hookTurnOffKeepsDeadlineTest",
+    at: "ChildTerminated",
+    differs: |model, rust| (model.task, rust.task) == (Task::Empty, Task::Scheduled),
+  },
+  RunMutant {
+    name: "discards-after-turn-off",
+    from: "action processReceiveTimeout: bool = {",
+    to: "action processReceiveTimeout: bool = processReceiveTimeoutBugDiscards\n  \
+         action processReceiveTimeoutFixed: bool = {",
+    run: "firedIsDeliveredAfterTurnOffTest",
+    at: "ProcessReceiveTimeout",
+    differs: |model, rust| (model.delivered, rust.delivered) == (0, 1),
+  },
+  RunMutant {
+    name: "poison-pill-drops-one-timeout",
+    from: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(1, 1)",
+    to: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(0, 1)",
+    run: "poisonPillAtZeroTimeoutTest",
+    at: "PoisonPillAtZeroTimeout",
+    differs: |model, rust| (model.dropped, rust.dropped) == (1, 2),
+  },
+  RunMutant {
+    name: "both-timeouts-before-poison-pill",
+    from: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(1, 1)",
+    to: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(2, 0)",
+    run: "poisonPillAtZeroTimeoutTest",
+    at: "PoisonPillAtZeroTimeout",
+    differs: |model, rust| {
+      (model.dropped, rust.dropped) == (2, 2)
+        && model.poison_pill_sends == (PoisonPillSends { before: 2, after: 0 })
+        && rust.poison_pill_sends == (PoisonPillSends { before: 1, after: 1 })
+    },
+  },
+  RunMutant {
+    name: "fsm-loses-state-timeout",
+    from: "action fsmWithZeroTimeouts: bool = deliverStartupTimeouts(List(StateTimeout, ReceiveTimeoutZero))",
+    to: "action fsmWithZeroTimeouts: bool = deliverStartupTimeouts(List(ReceiveTimeoutZero))",
+    run: "fsmWithZeroTimeoutsTest",
+    at: "FsmWithZeroTimeouts",
+    differs: |model, rust| {
+      model.startup_deliveries == [StartupDelivery::ReceiveTimeoutZero]
+        && rust.startup_deliveries == [StartupDelivery::StateTimeout, StartupDelivery::ReceiveTimeoutZero]
+    },
+  },
+];
+
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn receive_timeout_rejects_each_mutant() {
-  assert_rejects_mutants(
-    "receive_timeout_mbt",
-    "specs/receive_timeout.qnt",
-    None,
-    ("0x2a04", 40, 25),
-    &[
-      // A deadline that fires stays in place.
-      Mutant {
-        name: "keeps-the-deadline",
-        from: "action deadlineComes: bool = fireWith(NoSender)",
-        to: "action deadlineComes: bool = deadlineComesBugKeeps",
-        differs: |model, rust| model.task != rust.task,
-      },
-      // A message that does not influence the timeout cancels it. The check
-      // cancels and reschedules: a task of a new epoch.
-      Mutant {
-        name: "not-influencing-cancels",
-        from: "action processNotInfluencing: bool = {",
-        to: "action processNotInfluencing: bool = processNotInfluencingBugCancels\n  action processNotInfluencingFixed: bool = {",
-        differs: |model, rust| (&model.task, model.epoch) != (&rust.task, rust.epoch),
-      },
-      // The child-terminated hook reschedules or cancels by what it checks, a
-      // task of a new epoch.
-      Mutant {
-        name: "hook-checks",
-        from: "action childTerminated(change: bool, s: Setting): bool = {",
-        to: "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  action childTerminatedFixed(change: bool, s: Setting): bool = {",
-        differs: |model, rust| (&model.task, model.epoch) != (&rust.task, rust.epoch),
-      },
-    ],
-    ReceiveTimeoutDriver::default,
-  );
+  assert_rejects_run_mutants(SPEC, SEED, MUTANTS, ReceiveTimeoutDriver::default);
 }
