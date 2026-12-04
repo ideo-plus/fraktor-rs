@@ -26,6 +26,7 @@ use portable_atomic::Ordering;
 
 use crate::kernel::actor::fsm_state::UnhandledChange;
 use crate::kernel::actor::fsm_transition::Termination;
+#[cfg(feature = "test-support")]
 use crate::kernel::actor::fsm_view::FsmTimerOp;
 use crate::kernel::actor::fsm_view::FsmTimerState;
 #[cfg(feature = "test-support")]

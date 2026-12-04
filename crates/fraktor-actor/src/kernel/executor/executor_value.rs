@@ -1567,11 +1567,13 @@ impl SharedTables {
   }
 
   /// Reads the cell of `target` while it is in its mailbox.
+  #[cfg(feature = "test-support")]
   fn with_cell<R>(&self, target: &ActorRef, read: impl FnOnce(&ActorCell) -> R) -> Option<R> {
     self.mailbox_of(target)?.with_cell(read)
   }
 
   /// Changes the cell of `target` while it is in its mailbox.
+  #[cfg(feature = "test-support")]
   fn with_cell_mut<R>(&self, target: &ActorRef, change: impl FnOnce(&mut ActorCell) -> R) -> Option<R> {
     self.mailbox_of(target)?.with_cell_mut(change)
   }
@@ -4132,7 +4134,9 @@ impl SharedTables {
         mailbox.system_enqueue(SystemMessage::Suspend).ok();
       }
     }
-    let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, strategy.clone(), capacities);
+    let cell = ActorCell::pending(self_ref.clone(), parent.clone(), props, capacities);
+    #[cfg(feature = "test-support")]
+    let cell = cell.with_strategy(strategy.clone());
     mailbox.put_back_cell(Box::new(cell));
     let entry = ActorEntry {
       self_ref: self_ref.clone(),
@@ -4793,6 +4797,7 @@ impl SharedTables {
 
   /// Returns whether `target` runs a frame: its cell is out of its mailbox
   /// while it handles a message or runs a hook.
+  #[cfg(feature = "test-support")]
   fn is_running(&self, target: &ActorRef) -> bool {
     let key = target.key();
     self.inner.with(|s| s.running.contains(&key))

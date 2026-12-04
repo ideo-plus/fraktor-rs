@@ -23,6 +23,8 @@ use core::any::Any;
 
 #[cfg(feature = "test-support")]
 use crate::kernel::actor::test_support::ActorHandle;
+#[cfg(feature = "test-support")]
+use crate::kernel::supervision::SupervisorStrategy;
 use crate::kernel::{
   actor::dispatch_settings::CapacityLimit,
   actor::BeforeInstallToken,
@@ -34,7 +36,7 @@ use crate::kernel::{
   dispatch::SystemMessage,
   executor::{FailedMessage, SharedTables},
   message::{Envelope, Message},
-  supervision::{FailureCatcher, RunOutcome, SupervisorStrategy},
+  supervision::{FailureCatcher, RunOutcome},
 };
 
 /// A reply to send to `reply_to` after the actor it was registered on stops.
@@ -215,15 +217,17 @@ impl DeathWatch {
 /// Mirrors the mailbox-and-actor pair that an `org.apache.pekko.actor.ActorCell`
 /// keeps: the executor owns the behaviour, the behaviour stack that `become`
 /// installs, the recipe that created it, and the handle, and lends the context
-/// out only while a message is being handled. The recipe and the strategy are
-/// kept so the cell can be re-created after a failure, as a parent does for its
-/// child.
+/// out only while a message is being handled. The recipe is kept so the cell
+/// can be re-created after a failure, as a parent does for its child.
 pub(crate) struct ActorCell {
   behavior: Option<Box<dyn Actor>>,
   stack: BehaviorStack,
   self_ref: ActorRef,
   parent: Option<ActorRef>,
   props: Props,
+  /// The strategy the actor was started under, which a test actor attached
+  /// to this actor before it has a child of its own is supervised by.
+  #[cfg(feature = "test-support")]
   strategy: SupervisorStrategy,
   failed_start: bool,
   failed_fatally: bool,
@@ -248,7 +252,6 @@ impl ActorCell {
     self_ref: ActorRef,
     parent: Option<ActorRef>,
     props: Props,
-    strategy: SupervisorStrategy,
     capacities: (CapacityLimit, CapacityLimit),
   ) -> Self {
     Self {
@@ -257,7 +260,8 @@ impl ActorCell {
       self_ref,
       parent,
       props,
-      strategy,
+      #[cfg(feature = "test-support")]
+      strategy: SupervisorStrategy::default_strategy(),
       failed_start: false,
       failed_fatally: false,
       failed_message: None,
@@ -306,7 +310,15 @@ impl ActorCell {
     self.parent.clone()
   }
 
-  /// Returns the strategy this actor applies to its children.
+  /// Records the strategy the actor was started under.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn with_strategy(mut self, strategy: SupervisorStrategy) -> Self {
+    self.strategy = strategy;
+    self
+  }
+
+  /// Returns the strategy the actor was started under.
+  #[cfg(feature = "test-support")]
   pub(crate) fn strategy(&self) -> &SupervisorStrategy {
     &self.strategy
   }
