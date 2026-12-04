@@ -1,6 +1,7 @@
 //! The shard boundary and the executor that runs one shard of actors.
 
 mod actor_cell;
+mod all_for_one_children;
 mod arrival_notice;
 mod boundary_gate;
 mod clock_generation;
@@ -14,6 +15,7 @@ mod noop_boundary;
 mod scatter_gather_timeout_end;
 mod scatter_gather_timeout_key;
 mod shard_boundary;
+mod supervision_sends;
 mod user_guardian_sender_generation;
 mod user_guardian_watch_delivery;
 

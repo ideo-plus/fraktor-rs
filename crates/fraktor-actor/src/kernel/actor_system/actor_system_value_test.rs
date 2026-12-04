@@ -2968,6 +2968,12 @@ impl ActorSystem {
   pub(crate) fn executor_for_test(&self) -> &crate::kernel::executor::GatedExecutor {
     &self.executor
   }
+
+  /// Runs the scheduler's work whose time has come, as `run_until_idle` does
+  /// before it drains the executor.
+  pub(crate) fn fire_due_scheduler_tasks_for_test(&self) {
+    self.scheduler.fire_due_tasks();
+  }
 }
 
 #[test]
