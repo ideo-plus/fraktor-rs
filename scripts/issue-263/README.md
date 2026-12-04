@@ -29,25 +29,26 @@ rejected the other list's NodeId.
 
 ```sh
 bash scripts/issue-263/native.sh HEAD
-cargo test --locked -p fraktor-actor --lib kernel::tests::
 cargo test --locked --manifest-path scripts/issue-263/irq-model/Cargo.toml
 ```
 
-The host unit tests compile the production critical-section allocator under
-`cfg(test)` and link the `critical-section/std` dev-dependency. Each of the
-three purposes runs the fixed assertions against isolated counters created by
-`IdAllocator::new` and allocated by the corresponding `next` or `next_list`
-entry point. The assertions check two panics, MAX after each, the existing list
-panic text, 32-bit carry and an exact sorted sequence under contention. A
-separate test verifies that the one-shot read probe selects the intended counter.
+The kernel builds the critical-section allocator only on targets without
+64-bit atomics, so its tests live in the IRQ model crate, which compiles the
+same allocator source in a separate executable with its own provider. CI runs
+the crate on the host and, under qemu-user, on `armv5te-unknown-linux-gnueabi`
+(the `id-allocator` job). Each of the three purposes runs the fixed assertions
+against isolated counters created by `IdAllocator::new` and allocated by the
+corresponding `next` or `next_list` entry point. The assertions check two
+panics, MAX after each, the existing list panic text, 32-bit carry and an
+exact sorted sequence under contention.
 
-The IRQ model compiles the same allocator source in a separate executable with
-its own provider. A test-only hook runs immediately after the allocator reads
-the counter. The model holds the IRQ pending and dispatches it when the mask
-clears. The six cases cover all three purposes with and without an outer mask.
-They require thread value n and IRQ value n+1 within five seconds. A seventh
-test checks the mask at panic onset and after catching the panic for all three
-purposes, with and without an outer mask. The two baseline revisions lack the
+The provider raises the IRQ when the allocation enters its section and
+dispatches it when the mask clears. The six cases cover all three purposes
+with and without an outer mask. They require thread value n and IRQ value n+1
+within five seconds; an allocator that read and updated the counter in two
+sections would hand the IRQ n as well. A seventh test checks the mask at panic
+onset and after catching the panic for all three purposes, with and without an
+outer mask. The two baseline revisions lack the
 allocator and have no host behavioral result for these cases.
 
 ## ARM type check, final link and code generation
