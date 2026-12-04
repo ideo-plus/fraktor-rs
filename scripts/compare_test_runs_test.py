@@ -108,7 +108,43 @@ class ParseLogTest(unittest.TestCase):
                 "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
             )
         )
-        self.assertEqual(parsed.mismatches, [("check", "cargo test", "tests/actor_ref_spec.rs [actor_ref_spec]", 1, 2)])
+        self.assertEqual(
+            parsed.mismatches,
+            [
+                (
+                    "check",
+                    "cargo test",
+                    "tests/actor_ref_spec.rs [actor_ref_spec]",
+                    "1 passed, 0 failed, 0 ignored",
+                    "2 passed, 0 failed, 0 ignored",
+                )
+            ],
+        )
+
+    def test_captured_output_that_takes_a_failed_status_is_a_mismatch(self) -> None:
+        # The test printed a line that reads "ok" before libtest's "FAILED".
+        parsed = parse_log(
+            log(
+                SPEC,
+                "running 1 test",
+                "test broken ... [WARN] about to fail",
+                "ok",
+                "FAILED",
+                "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+            )
+        )
+        self.assertEqual(
+            parsed.mismatches,
+            [
+                (
+                    "check",
+                    "cargo test",
+                    "tests/actor_ref_spec.rs [actor_ref_spec]",
+                    "1 passed, 0 failed, 0 ignored",
+                    "0 passed, 1 failed, 0 ignored",
+                )
+            ],
+        )
 
     def test_windows_paths_name_the_same_binary(self) -> None:
         parsed = parse_log(

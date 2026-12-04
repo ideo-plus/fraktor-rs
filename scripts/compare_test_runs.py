@@ -62,9 +62,11 @@ class Ran:
 @dataclass
 class RunLog:
     tests: list[Ran] = field(default_factory=list)
-    # (job, step, binary, parsed, summary): blocks whose parsed count differs
-    # from libtest's own "test result:" line.
-    mismatches: list[tuple[str, str, str, int, int]] = field(default_factory=list)
+    # (job, step, binary, parsed, summary): blocks whose parsed counts of
+    # passed, failed and ignored tests differ from libtest's own "test result:"
+    # line. Comparing each status, not only the total, catches a line of
+    # captured output that took the place of a test's real status.
+    mismatches: list[tuple[str, str, str, str, str]] = field(default_factory=list)
 
 
 def binary_label(kind_and_source: str, executable: str) -> str:
@@ -74,6 +76,12 @@ def binary_label(kind_and_source: str, executable: str) -> str:
     stem = re.sub(r"\.exe$", "", stem)
     stem = re.sub(r"-[0-9a-f]{16}$", "", stem)
     return f"{source} [{stem}]"
+
+
+def counts(summary: tuple[int, ...] | None) -> str:
+    if summary is None:
+        return "no test result line"
+    return "{} passed, {} failed, {} ignored".format(*summary)
 
 
 def normalize_status(status: str) -> str:
@@ -148,13 +156,14 @@ def parse_log(text: str) -> RunLog:
                     log.tests.extend(Ran(job, step, QUIET, QUIET, status) for _ in range(count))
             continue
         if len(names) != len(found):
-            log.mismatches.append((job, step, f"{len(names)} binaries for {len(found)} blocks", 0, 0))
+            log.mismatches.append((job, step, "the binaries", f"{len(found)} blocks", f"{len(names)} binaries"))
         for label, block in zip(names, found):
             for name, status in block.tests:
                 log.tests.append(Ran(job, step, label, name, normalize_status(status)))
-            reported = -1 if block.summary is None else sum(block.summary)
-            if reported != len(block.tests):
-                log.mismatches.append((job, step, label, len(block.tests), reported))
+            read = Counter(normalize_status(status) for _, status in block.tests)
+            parsed = tuple(read[status] for status in ("ok", "FAILED", "ignored"))
+            if parsed != block.summary:
+                log.mismatches.append((job, step, label, counts(parsed), counts(block.summary)))
     return log
 
 
@@ -319,7 +328,7 @@ def runs_table(before: list[Ran], after: list[Ran], diff: RunDiff) -> list[str]:
 
 def report_mismatches(side: str, log: RunLog) -> None:
     for job, step, label, parsed, summary in log.mismatches:
-        print(f"PARSE {side}: {job} / {step} / {label}: read {parsed} tests, libtest reported {summary}", file=sys.stderr)
+        print(f"PARSE {side}: {job} / {step} / {label}: read {parsed}, libtest reported {summary}", file=sys.stderr)
 
 
 def run_runs(args: argparse.Namespace) -> int:
