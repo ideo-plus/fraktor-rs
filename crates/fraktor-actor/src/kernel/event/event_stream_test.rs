@@ -20,7 +20,7 @@
 
 use alloc::{format, string::String, vec::Vec};
 use std::process::Command;
-use std::sync::Barrier;
+use std::sync::{mpsc, Barrier};
 
 use super::EventStream;
 use crate::kernel::actor_ref::ActorRef;

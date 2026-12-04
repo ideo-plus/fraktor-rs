@@ -21,15 +21,13 @@ use alloc::{
   string::{String, ToString},
   vec::Vec,
 };
-use std::sync::mpsc::{channel, Receiver};
-
 use quint_connect::{
   runner::{run_test, Config, TestConfig},
   Driver, Result, State, Step,
 };
 use serde::Deserialize;
 
-use super::EventStream;
+use super::{mpsc, EventStream};
 use crate::kernel::{
   actor::Logging::{Debug, Error, Info, InitializeLogger, LogLevel, Warning},
   actor_ref::ActorRef,
@@ -153,7 +151,7 @@ struct World {
   system: ActorSystem,
   stream: EventStream,
   recipients: [ActorRef; 3],
-  inbox: Receiver<Recipient>,
+  inbox: mpsc::Receiver<Recipient>,
   delivered: Vec<Recipient>,
 }
 
@@ -161,7 +159,7 @@ impl World {
   fn new() -> Self {
     let mut system = ActorSystem::new("EventStreamSubscriptionsMbt", Arc::new(ChannelBoundary::new()));
     let stream = EventStream::new(system.downgrade(), false);
-    let (sender, inbox) = channel();
+    let (sender, inbox) = mpsc::channel();
     let recipients = [Recipient::First, Recipient::Second, Recipient::Logger].map(|who| {
       let sender = sender.clone();
       system.function_ref(&format!("{who:?}"), move |_: &ActorRef, message: Message| {
