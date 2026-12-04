@@ -2,7 +2,7 @@
 
 `fraktor-actor` の `CounterMatrix` で、cargo-mutants の検出結果と、手で選んだ変異を用いる既存の試験を比べた。CI に追加する価値と、1 回の実行にかかる時間を調べた。 [#1007](https://github.com/ideo-plus/fraktor-rs/issues/1007)
 
-**副元帥の技術判断は「追加」。** 初回は `CounterMatrix` の `std` 単体試験を、1ジョブの `workflow_dispatch` で実行する。単体試験で36件中34件を検出し、2件はコンパイルできなかった。採否は元帥の裁定を受ける。
+**元帥の裁定は「追加」。** 初回は `CounterMatrix` の `std` 単体試験を、1ジョブの `workflow_dispatch` で実行する。単体試験で36件中34件を検出し、2件はコンパイルできなかった。計測は各設定1回なので、導入はこの範囲に固定した試行とする。 [導入 issue #1016](https://github.com/ideo-plus/fraktor-rs/issues/1016)
 
 ## 変異の件数と時間
 
@@ -56,13 +56,13 @@
 
 ホストでは `--no-default-features` を指定しても、試験用依存の `fraktor-testkit` が `fraktor-actor` の既定 feature を有効にした。`cargo tree -e features -i fraktor-actor` と単体試験をビルドした rustc の `--cfg 'feature="std"'` の両方で確認した。36件の判定は通常設定と一致した。ホストで `std` を無効にした試験には、`std` を引き込まない依存構成が要る。 [ホストでの成果物](https://github.com/ideo-plus/fraktor-rs/actions/runs/47312172726/artifacts/15829453566) · [Cargo の feature 解決](https://doc.rust-lang.org/cargo/reference/resolver.html#feature-resolver-version-2)
 
-`thumbv7em-none-eabihf` では `cargo check --locked -p fraktor-actor --lib --no-default-features --target thumbv7em-none-eabihf` が6.04秒で成功した。cargo-mutants の `--check` は `cargo check --tests` を起動する。試験の依存で `std` が必要になり、`getrandom` と `serde_core` のコンパイルが E0463 で落ちた。この基準の失敗が probe 全体の失敗理由だった。 [CI ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47312172726/job/144970017774) · [cargo-mutants 27.1.0 の Cargo 引数](https://github.com/sourcefrog/cargo-mutants/blob/v27.1.0/src/cargo.rs#L108-L126)
+`thumbv7em-none-eabihf` では `cargo check --locked -p fraktor-actor --lib --no-default-features --target thumbv7em-none-eabihf` が6.04秒で成功した。cargo-mutants の `--check` が起動した `cargo check --tests` では、試験の依存で `std` が必要になった。変異なしの基準で `getrandom` と `serde_core` が E0463 になり、変異の検査は0件だった。この基準の失敗が probe 全体の失敗理由だった。 [CI ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47312172726/job/144970017774) · [cargo-mutants 27.1.0 の Cargo 引数](https://github.com/sourcefrog/cargo-mutants/blob/v27.1.0/src/cargo.rs#L108-L126)
 
 ホストの `--no-default-features` は `std` が有効な状態で試験を実行し、`thumbv7em` の変異は基準の失敗で実行に進まなかった。この2設定で、`no_std` の変異検査を実行できた件数は0だった。
 
-## CI の起動案
+## 導入する手動ジョブ
 
-導入は別の issue で扱う。初回は、`fraktor-actor` の `CounterMatrix` 1ファイルに対して `std` の単体試験を実行する、非必須の `workflow_dispatch` を1ジョブで追加する。`locate` では、自動生成した10件のうち9件を試験が検出した。Quint モデルはビット位置を任意に与えるので、`locate` の計算を変えてもモデルの不変条件では検出できない。 [位置の扱い](issue-177-frequency-sketch.md#4-状態遷移と-quint)
+#1016 で、`fraktor-actor` の `CounterMatrix` 1ファイルに対して `std` の単体試験を実行する、非必須の `workflow_dispatch` を1ジョブで追加する。`locate` では、自動生成した10件のうち9件を試験が検出した。Quint モデルはビット位置を任意に与えるので、`locate` の計算を変えてもモデルの不変条件では検出できない。 [位置の扱い](issue-177-frequency-sketch.md#4-状態遷移と-quint)
 
 ジョブは変異ごとの結果、差分、試験ログを成果物として保存する。新しい checkout で `--in-place` を使い、変異を1件ずつ検査する。初回は任意で実行するため、ランナー時間の合計が少ない1ジョブを既定とする。 [cargo-mutants の分割](https://mutants.rs/shards.html)
 
