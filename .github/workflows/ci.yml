@@ -24,8 +24,12 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, adaptor-tokio]
+        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, adaptor-tokio, bug-pr-mbt]
         default: all
+      pr_numbers:
+        description: PRs that jobs=bug-pr-mbt judges, separated by spaces
+        type: string
+        default: ""
       syn-check-base:
         description: Commit whose syn-check judges the crates (default origin/main)
         type: string
@@ -674,4 +678,36 @@ jobs:
             cargo test -j2 --locked --manifest-path "$manifest"
             cargo clippy -j2 --locked --manifest-path "$manifest" --all-targets -- -D warnings
             cargo fmt --check --manifest-path "$manifest"
+          done
+
+  # Judges given PRs with the bug PR MBT check of bug-pr-mbt.yml (#924), so
+  # that the check can run on a branch before that workflow is on main. Only
+  # `jobs=bug-pr-mbt` runs it; `jobs=all` does not.
+  bug-pr-mbt:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'bug-pr-mbt' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Judge the given PRs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBERS: ${{ inputs.pr_numbers }}
+        run: |
+          read -ra numbers <<< "$PR_NUMBERS"
+          if (( ${#numbers[@]} == 0 )); then
+            echo '::error::pr_numbers is empty.'
+            exit 1
+          fi
+          for number in "${numbers[@]}"; do
+            if [[ ! "$number" =~ ^[0-9]+$ ]]; then
+              printf '::error::Not a PR number: %s\n' "$number"
+              exit 1
+            fi
+            git fetch --no-tags --filter=blob:none origin "+refs/pull/$number/head:refs/remotes/origin/pr/$number"
+            python3 scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" pr --number "$number" --base origin/main | tee -a "$GITHUB_STEP_SUMMARY"
           done

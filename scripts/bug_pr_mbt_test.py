@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Controls for bug_pr_mbt.py on commits of a temporary repository and a fake GitHub."""
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import bug_pr_mbt  # noqa: E402
+
+REPO = "owner/repo"
+SPEC = "crates/demo/specs/demo.qnt"
+OTHER_SPEC = "crates/demo/specs/other.qnt"
+FIXTURE = "crates/demo/tests/demo_traces.json"
+SOURCE = "crates/demo/tests/demo_replay_test.rs"
+
+QNT = """module demo {
+  var state: int
+  action init = state' = 0
+  action step = state' = state + 1
+  // aTest checks one step
+  run aTest = init.then(step)
+  run bTest = init.then(step).then(step)
+  run cTest = init
+  run dTest = init.then(step)
+}
+"""
+
+RUST = """#[test]
+fn a_replay() {
+    replay("aTest");
+}
+
+#[test]
+fn b_replay() {
+    replay("bTest");
+}
+
+#[test]
+fn shared_replay() {
+    for run in ["cTest", "dTest"] { replay(run); }
+}
+"""
+
+FIXTURES = {"aTest": [0, 1], "bTest": [0, 1, 2], "cTest": [0], "dTest": [0, 1]}
+
+
+def target(issue, run, replay):
+    return {"issue": issue, "behavior": run, "spec": SPEC, "module": "demo", "run": run, "replay": replay}
+
+
+TARGETS = {
+    "targets": {
+        "bug-1": target(1, "aTest", "a"),
+        "bug-2": target(2, "bTest", "b"),
+        "bug-3": target(3, "cTest", "shared"),
+        "bug-4": target(4, "dTest", "shared"),
+    },
+    "retired": {},
+}
+
+
+def replay(test):
+    return {"source": SOURCE, "package": "demo", "target": "demo_replay_test", "test": test, "job": "check", "step": "cargo test", "fixture": FIXTURE}
+
+
+REPLAYS = {SPEC: {"a": replay("a_replay"), "b": replay("b_replay"), "shared": replay("shared_replay")}}
+
+
+class Repository:
+    def __init__(self, root):
+        self.root = root
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "user.name", "test")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.root), *args], text=True).strip()
+
+    def write(self, path, text):
+        destination = self.root / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(text if isinstance(text, str) else json.dumps(text, indent=2), encoding="utf-8")
+
+    def edit(self, path, old, new):
+        text = (self.root / path).read_text(encoding="utf-8")
+        assert old in text, old
+        self.write(path, text.replace(old, new, 1))
+
+    def commit(self, message="change"):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def checkout(self, ref, branch=None):
+        self.git("checkout", "-q", *(("-b", branch) if branch else ()), ref)
+
+
+def pull_request(number, body, issues, head="h", base_ref="main"):
+    return {
+        "number": number,
+        "body": body,
+        "baseRefName": base_ref,
+        "headRefOid": head,
+        "issues": issues,
+    }
+
+
+def issue(number, labels=("bug",), repository=REPO):
+    return {"number": number, "repository": {"nameWithOwner": repository}, "labels": {"totalCount": len(labels), "nodes": [{"name": label} for label in labels]}}
+
+
+class FakeGitHub:
+    """Answers the two queries the checker sends, page by page."""
+
+    def __init__(self, pulls, queue=(), page_size=50):
+        self.pulls = pulls
+        self.queue = list(queue)
+        self.page_size = page_size
+        self.calls = 0
+        self.on_call = None
+
+    def __call__(self, query, variables):
+        self.calls += 1
+        if self.on_call:
+            self.on_call(self)
+        if "mergeQueue" in query:
+            return {"repository": {"mergeQueue": {"entries": {"totalCount": len(self.queue), "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": self.queue}}}}
+        pull = self.pulls.get(variables["number"])
+        if pull is None:
+            return {"repository": {"nameWithOwner": REPO, "defaultBranchRef": {"name": "main"}, "pullRequest": None}}
+        start = int(variables.get("after") or 0)
+        issues = pull["issues"]
+        page = issues[start : start + self.page_size]
+        has_next = start + self.page_size < len(issues)
+        closing = {
+            "totalCount": pull.get("totalCount", len(issues)),
+            "pageInfo": {"hasNextPage": has_next, "endCursor": str(start + self.page_size) if has_next else None},
+            "nodes": page,
+        }
+        fields = {key: value for key, value in pull.items() if key not in ("issues", "totalCount")}
+        return {"repository": {"nameWithOwner": REPO, "defaultBranchRef": {"name": "main"}, "pullRequest": {**fields, "closingIssuesReferences": closing}}}
+
+
+class BugPullRequestTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Repository(Path(directory.name))
+        self.repo.write(bug_pr_mbt.TARGETS, TARGETS)
+        self.repo.write(bug_pr_mbt.REPLAYS, REPLAYS)
+        self.repo.write(SPEC, QNT)
+        self.repo.write(OTHER_SPEC, "module other {\n  val x = 1\n}\n")
+        self.repo.write(FIXTURE, FIXTURES)
+        self.repo.write(SOURCE, RUST)
+        self.base = self.repo.commit("base")
+        self.repo.checkout(self.base, "topic")
+
+    def run_pr(self, body, issues, number=10, enforce=False, base_ref="main", github=None):
+        head = self.repo.commit("pr")
+        github = github or FakeGitHub({number: pull_request(number, body, issues, head, base_ref)})
+        output = io.StringIO()
+        argv = ["--root", str(self.repo.root), "--repo", REPO, *(["--enforce"] if enforce else []), "pr", "--number", str(number), "--base", self.base, "--expect-head", head]
+        with contextlib.redirect_stdout(output):
+            code = bug_pr_mbt.main(argv, graphql=github)
+        return code, output.getvalue()
+
+    def verdict(self, body, issues=(1,)):
+        head = self.repo.commit("pr")
+        github = FakeGitHub({10: pull_request(10, body, [issue(number) for number in issues], head)})
+        [verdict] = bug_pr_mbt.evaluate_pull_request(self.repo.root, github, REPO, 10, self.base, head)
+        return verdict
+
+    def assert_missing(self, verdict, text):
+        self.assertIsNone(verdict.indeterminate)
+        self.assertFalse(verdict.passed, verdict)
+        self.assertIn(text, "\n".join(detail for issue in verdict.issues for detail in issue.details))
+
+    # --- routes -----------------------------------------------------------
+
+    def test_a_change_to_another_route_of_the_same_files_does_not_satisfy(self):
+        self.repo.edit(SPEC, "run bTest = init.then(step).then(step)", "run bTest = init.then(step).then(step).then(step)")
+        self.repo.write(FIXTURE, {**FIXTURES, "bTest": [0, 1, 2, 3]})
+        self.repo.edit(SOURCE, 'replay("bTest");', 'replay("bTest"); replay("bTest");')
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+    def test_a_change_to_the_named_run_satisfies(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init.then(step).then(step)")
+        verdict = self.verdict("MBT #1: bug-1")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{SPEC}` の `demo::aTest`", verdict.issues[0].details[0])
+
+    def test_the_run_and_test_names_resolve_to_the_target(self):
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
+        for body in ("MBT #1: aTest", "- MBT #1：`a_replay`", "MBT #1 demo::tests::a_replay。"):
+            with self.subTest(body=body):
+                self.assertTrue(self.verdict(body).passed)
+
+    def test_a_comment_only_change_does_not_satisfy(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = /* checked */ init.then(step) // one step")
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); // aTest')
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+    def test_an_unrelated_spec_does_not_satisfy(self):
+        self.repo.write(OTHER_SPEC, "module other {\n  val x = 2\n}\n")
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+    def test_a_move_with_the_row_updated_does_not_satisfy(self):
+        moved = "crates/demo/specs/moved.qnt"
+        self.repo.git("mv", SPEC, moved)
+        targets = json.loads(json.dumps(TARGETS))
+        for row in targets["targets"].values():
+            row["spec"] = moved
+        self.repo.write(bug_pr_mbt.TARGETS, targets)
+        self.repo.write(bug_pr_mbt.REPLAYS, {moved: REPLAYS[SPEC]})
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+
+    def test_a_removal_does_not_satisfy(self):
+        self.repo.git("rm", "-q", SPEC)
+        self.assert_missing(self.verdict("MBT #1: bug-1"), f"head に `{SPEC}` の `demo::aTest` がない")
+
+    def test_the_fixture_entry_alone_satisfies(self):
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0, 1, 1]})
+        verdict = self.verdict("MBT #1: bug-1")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{FIXTURE}` の `aTest`", verdict.issues[0].details[0])
+
+    def test_a_rust_replay_counts_only_when_no_other_target_shares_it(self):
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        self.repo.edit(SOURCE, "{ replay(run); }", "{ replay(run); check(); }")
+        self.assertTrue(self.verdict("MBT #1: bug-1").passed)
+        self.assert_missing(self.verdict("MBT #3: bug-3", issues=(3,)), "経路の内容の追加・変更がない")
+
+    def test_a_row_without_run_is_satisfied_by_its_own_rust_replay_only(self):
+        targets = json.loads(json.dumps(TARGETS))
+        del targets["targets"]["bug-1"]["run"]
+        self.repo.write(bug_pr_mbt.TARGETS, targets)
+        self.repo.commit("random replay row")
+        self.base = self.repo.git("rev-parse", "HEAD")
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        self.repo.write(FIXTURE, {**FIXTURES, "aTest": [0]})
+        self.assert_missing(self.verdict("MBT #1: bug-1"), "経路の内容の追加・変更がない")
+        self.repo.edit(SOURCE, 'replay("aTest");', 'replay("aTest"); check();')
+        verdict = self.verdict("MBT #1: a_replay")
+        self.assertTrue(verdict.passed, verdict)
+        self.assertIn(f"`{SOURCE}` の `a_replay`", verdict.issues[0].details[0])
+        self.repo.edit(SPEC, "module demo {", "module renamed {")
+        self.assert_missing(self.verdict("MBT #1: bug-1"), f"head に `{SPEC}` の `demo` がない")
+
+    def test_a_target_of_another_issue_does_not_satisfy(self):
+        self.repo.edit(SPEC, "run bTest = init.then(step).then(step)", "run bTest = init")
+        self.assert_missing(self.verdict("MBT #1: bug-2"), "#2 の対象で #1 の対象ではない")
+        self.assert_missing(self.verdict("MBT #1: nothing"), "対象一覧にない")
+
+    def test_a_new_bug_adds_its_row_and_run_in_the_same_diff(self):
+        self.repo.edit(SPEC, "  run dTest", "  run eTest = init.then(step).then(init)\n  run dTest")
+        targets = json.loads(json.dumps(TARGETS))
+        targets["targets"]["bug-5"] = target(5, "eTest", "a")
+        self.repo.write(bug_pr_mbt.TARGETS, targets)
+        self.assertTrue(self.verdict("MBT #5: bug-5", issues=(5,)).passed)
+
+    def test_every_issue_is_judged_on_its_own(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        verdict = self.verdict("MBT #1: bug-1\nMBT #2: bug-2", issues=(1, 2))
+        self.assertEqual([(entry.issue, entry.status) for entry in verdict.issues], [(1, "ok"), (2, "missing")])
+        self.assertFalse(verdict.passed)
+
+    def test_every_named_route_must_change(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        targets = json.loads(json.dumps(TARGETS))
+        targets["targets"]["bug-2"]["issue"] = 1
+        self.repo.write(bug_pr_mbt.TARGETS, targets)
+        self.assert_missing(self.verdict("MBT #1: bug-1 bug-2"), "`bug-2`: この PR の差分に")
+
+    # --- the body -----------------------------------------------------------
+
+    def test_an_exemption_needs_a_reason_and_its_issue(self):
+        verdict = self.verdict("MBT 対象外 #1：状態を持たない値の直し（#877 の C 区分）")
+        self.assertEqual(verdict.issues[0].status, "exempt")
+        self.assertIn("理由: 状態を持たない値の直し", verdict.issues[0].details[0])
+        self.assert_missing(self.verdict("MBT 対象外 #1："), "理由がない")
+        verdict = self.verdict("MBT 対象外：状態を持たない")
+        self.assertFalse(verdict.passed)
+        self.assertIn("issue の参照がない", verdict.notes[0])
+        self.assert_missing(self.verdict("MBT #1: bug-1\nMBT 対象外 #1: 理由"), "両方がある")
+
+    def test_examples_in_comments_and_code_blocks_are_ignored(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        body = "<!-- MBT 対象外 #1: 例 -->\n```\nMBT 対象外 #1: 例\n```\nMBT #1: bug-1"
+        self.assertEqual(self.verdict(body).issues[0].status, "ok")
+
+    def test_a_declaration_for_an_issue_the_pr_does_not_close_is_noted(self):
+        verdict = self.verdict("MBT 対象外 #9: 理由", issues=())
+        self.assertTrue(verdict.passed)
+        self.assertIn("#9 の記載があるが", verdict.notes[0])
+
+    def test_a_pr_without_bug_issues_is_out_of_scope(self):
+        code, output = self.run_pr("", [issue(7, labels=("enhancement",)), issue(8, repository="other/repo")], enforce=True)
+        self.assertEqual(code, 0)
+        self.assertIn("対象外（bug issue を閉じない）", output)
+
+    def test_a_pr_to_another_branch_is_out_of_scope(self):
+        code, output = self.run_pr("", [issue(1)], enforce=True, base_ref="release")
+        self.assertEqual(code, 0)
+        self.assertIn("デフォルトブランチ向けではない", output)
+
+    # --- exit codes ---------------------------------------------------------
+
+    def test_report_mode_succeeds_and_enforce_mode_fails(self):
+        code, output = self.run_pr("", [issue(1)])
+        self.assertEqual(code, 0)
+        self.assertIn("## PR #10: 未充足", output)
+        code, _ = self.run_pr("", [issue(1)], enforce=True)
+        self.assertEqual(code, 1)
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        code, output = self.run_pr("MBT #1: bug-1", [issue(1)], enforce=True)
+        self.assertEqual(code, 0, output)
+        self.assertIn("## PR #10: 充足", output)
+
+    # --- incomplete reads -----------------------------------------------------
+
+    def indeterminate(self, github, expect_head=True):
+        head = self.repo.commit("pr")
+        for pull in github.pulls.values():
+            pull["headRefOid"] = pull["headRefOid"] or head
+        [verdict] = bug_pr_mbt.evaluate_pull_request(self.repo.root, github, REPO, 10, self.base, head if expect_head else None)
+        return verdict
+
+    def test_closing_issues_are_read_across_pages(self):
+        self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+        issues = [issue(number, labels=("documentation",)) for number in range(20, 24)] + [issue(1)]
+        github = FakeGitHub({10: pull_request(10, "MBT #1: bug-1", issues, None)}, page_size=2)
+        verdict = self.indeterminate(github)
+        self.assertEqual(verdict.bug_issues, (1,))
+        self.assertTrue(verdict.passed, verdict)
+
+    def test_a_short_read_of_closing_issues_is_indeterminate(self):
+        github = FakeGitHub({10: {**pull_request(10, "", [issue(2)], None), "totalCount": 2}})
+        self.assertIn("close 先が 2 件中 1 件", self.indeterminate(github).indeterminate)
+
+    def test_a_short_read_of_labels_is_indeterminate(self):
+        partial = issue(1, labels=("severity:minor",))
+        partial["labels"]["totalCount"] = 2
+        github = FakeGitHub({10: pull_request(10, "", [partial], None)})
+        self.assertIn("ラベルを全件取れない", self.indeterminate(github).indeterminate)
+
+    def test_a_label_change_during_the_run_is_indeterminate(self):
+        github = FakeGitHub({10: pull_request(10, "MBT 対象外 #1: 理由", [issue(1, labels=())], None)})
+
+        def add_bug_label(fake):
+            if fake.calls == 3:
+                fake.pulls[10]["issues"] = [issue(1)]
+
+        github.on_call = add_bug_label
+        self.assertIn("判定の途中で変わった", self.indeterminate(github).indeterminate)
+
+    def test_a_newer_head_is_left_to_its_own_run(self):
+        github = FakeGitHub({10: pull_request(10, "", [issue(1)], "0" * 40)})
+        self.assertIn("head が", self.indeterminate(github).indeterminate)
+
+    def test_graphql_errors_are_indeterminate(self):
+        responses = [
+            mock.Mock(returncode=0, stdout=json.dumps({"data": {"repository": None}, "errors": [{"message": "rate limited"}]}), stderr=""),
+            mock.Mock(returncode=1, stdout="", stderr="HTTP 502"),
+        ]
+        for response in responses:
+            with self.subTest(response=response.stdout or response.stderr), mock.patch.object(bug_pr_mbt.subprocess, "run", return_value=response):
+                with self.assertRaises(bug_pr_mbt.Indeterminate):
+                    bug_pr_mbt.gh_graphql(bug_pr_mbt.PR_QUERY, {"owner": "o", "name": "n", "number": 1, "after": None})
+
+    def test_indeterminate_fails_only_in_enforce_mode(self):
+        github = FakeGitHub({})
+        self.assertEqual(self.run_pr("", [], github=github)[0], 0)
+        code, output = self.run_pr("", [], enforce=True, github=github)
+        self.assertEqual(code, 2)
+        self.assertIn("判定不能", output)
+
+    # --- merge groups -------------------------------------------------------
+
+    def merge_group(self, pulls, queue_from_commits, head_ref_number=None):
+        commits = []
+        parent = self.base
+        for number, edit in pulls:
+            edit()
+            commit = self.repo.commit(f"#{number}")
+            commits.append((number, parent, commit))
+            parent = commit
+        queue = queue_from_commits(commits)
+        github = FakeGitHub({number: pull_request(number, body, [issue(issue_number) for issue_number in issues], f"pr{number}") for number, (body, issues) in self.bodies.items()}, queue)
+        number = head_ref_number or commits[-1][0]
+        head_ref = f"refs/heads/gh-readonly-queue/main/pr-{number}-{self.base}"
+        return bug_pr_mbt.evaluate_merge_group(self.repo.root, github, REPO, self.base, parent, head_ref)
+
+    @staticmethod
+    def chained(commits):
+        return [{"headCommit": {"oid": commit}, "baseCommit": {"oid": parent}, "pullRequest": {"number": number}} for number, parent, commit in commits]
+
+    def test_another_queued_pr_does_not_satisfy_a_bug_pr(self):
+        self.bodies = {21: ("MBT #2: bug-2", (2,)), 22: ("MBT #1: bug-1", (1,))}
+
+        def first():
+            self.repo.edit(SPEC, "run aTest = init.then(step)", "run aTest = init")
+            self.repo.edit(SPEC, "run bTest = init.then(step).then(step)", "run bTest = init")
+
+        def second():
+            self.repo.write(OTHER_SPEC, "module other {\n  val x = 3\n}\n")
+
+        verdicts = self.merge_group([(21, first), (22, second)], self.chained)
+        self.assertEqual([(verdict.number, verdict.passed) for verdict in verdicts], [(21, True), (22, False)])
+        self.assertIn("経路の内容の追加・変更がない", verdicts[1].issues[0].details[0])
+
+    def test_a_group_commit_without_its_queue_entry_is_indeterminate(self):
+        self.bodies = {21: ("", ()), 22: ("", ())}
+        verdicts = self.merge_group([(21, lambda: None), (22, lambda: None)], lambda commits: self.chained(commits[1:]))
+        self.assertIn("マージキューの項目に", verdicts[0].indeterminate)
+
+    def test_a_queue_ref_for_another_pr_is_indeterminate(self):
+        self.bodies = {21: ("", ())}
+        verdicts = self.merge_group([(21, lambda: None)], self.chained, head_ref_number=99)
+        self.assertIn("ref の PR #99", verdicts[0].indeterminate)
+
+    def test_an_entry_built_on_another_base_is_indeterminate(self):
+        self.bodies = {21: ("", ())}
+
+        def rebased(commits):
+            entries = self.chained(commits)
+            entries[0]["baseCommit"]["oid"] = "f" * 40
+            return entries
+
+        verdicts = self.merge_group([(21, lambda: None)], rebased)
+        self.assertIn("項目の base が", verdicts[0].indeterminate)
+
+
+class RouteContentTests(unittest.TestCase):
+    def test_a_run_ends_at_the_next_declaration_or_the_module(self):
+        self.assertEqual(bug_pr_mbt.quint_run(QNT, "demo", "aTest"), ["run", "aTest", "=", "init", ".", "then", "(", "step", ")"])
+        self.assertEqual(bug_pr_mbt.quint_run(QNT, "demo", "dTest")[-1], ")")
+        self.assertIsNone(bug_pr_mbt.quint_run(QNT, "other", "aTest"))
+        self.assertIsNone(bug_pr_mbt.quint_run(QNT, "demo", "zTest"))
+
+    def test_rust_bodies_keep_strings_and_drop_comments(self):
+        source = 'fn a() { let s = "}"; // }\n let r = r#"{"#; let c = \'}\'; }\nfn a_b() {}'
+        [body] = bug_pr_mbt.rust_function_bodies(source, "a")
+        self.assertEqual(body[-1], "}")
+        self.assertIn('"}"', body)
+        self.assertNotIn("// }", body)
+        self.assertIsNone(bug_pr_mbt.rust_function_bodies(source, "missing"))
+
+
+if __name__ == "__main__":
+    unittest.main()

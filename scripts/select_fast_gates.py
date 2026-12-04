@@ -24,7 +24,7 @@ GATE_INPUTS = {
         "scripts/check_pr.sh", "scripts/check_pekko_differences*.py",
         "scripts/check_src_hygiene*.py", "scripts/local_rust_pause_guard*.py",
         "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
-        "scripts/mbt_test_selection*.py", "mbt-replays.json",
+        "scripts/mbt_test_selection*.py", "scripts/bug_pr_mbt*.py", "mbt-replays.json",
         "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
