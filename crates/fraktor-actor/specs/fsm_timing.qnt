@@ -42,16 +42,16 @@
 //   `namedGen = 0`, and an empty state timer slot, distinguished from prior
 //   instances by a globally unique `instance_id` (`owner eq this` in
 //   `FSM.scala:823`).
-// - Stopping the actor cancels every timer immediately; no deadline fires
-//   after stop. `terminate` (`postStop`, `FSM.scala:929`) cancels the state
-//   timer's future without resetting it to `None` (`:939`), so a stop keeps
-//   `stActive` as it was (#361).
-// - A `goto` into a state that has no state function keeps the state, arms
-//   no state timer, and clears the named timers (`terminate`,
-//   `FSM.scala:886-888, 933-939`); the actor keeps running. `terminate`
-//   cancels the state timer's future without resetting it to `None`
-//   (`FSM.scala:939`), so on the state timeout path `stActive`
-//   (`isStateTimerActive`, `FSM.scala:636`) stays true.
+// - A `goto` into a state without a state function calls `terminate` with
+//   a failure and leaves the actor running (`FSM.scala:886-888`).
+//   `terminate` cancels the timers and records the reason the first time.
+//   A successful transition clears the reason (`FSM.scala:902, 933-942`).
+// - `stop()` answers with a Normal reason (`FSM.scala:518-528`), so
+//   `applyState` calls `terminate` and stops the actor (`FSM.scala:874-883`).
+//   External stop asks `terminate` to record Shutdown (`FSM.scala:924-929`).
+//   Both paths skip timer cleanup while the earlier reason is still recorded.
+//   `terminate` cancels the state timer's future without resetting its slot
+//   (`FSM.scala:939`, #361).
 //
 // Differences from Pekko (design section 6 has the table):
 // - Named timer marks keep `instance_id` (`owner eq this`, `FSM.scala:822-823`).
@@ -59,21 +59,11 @@
 //   #424), so a queued state timeout mark from an earlier instance is accepted
 //   after restart when its generation equals the new instance's `stateGen` and
 //   dropped otherwise.
-// - Every `goto` into a nonexistent state, every stop, and every restart
-//   clears the timers (`restartWith` empties the table and kills the old
-//   instance's executor rows).
-//   Pekko's `terminate` does nothing while `currentState.stopReason` is set
-//   (`FSM.scala:934`), which a `goto` into a nonexistent state leaves behind
-//   (`FSM.scala:888, 940`) until a transition succeeds. Stronger than Pekko.
-//   #357 aligns the production machine; this model keeps the stronger rule
-//   until the stop reason is modelled (design section 11.9), so after #357
-//   `stoppedNeverArms` and `stoppedNeverFires` are stronger than production
-//   for a stop while a reason is set. `restartWith` is stronger too for a
-//   restart while a reason is set: production then keeps the old
-//   instance's executor rows. Their marks are dropped by the instance
-//   check, so `staleNamedNeverFires` still holds, but an automatically
-//   received message such as `PoisonPill` is sent unwrapped and reaches
-//   the new instance, which this model cannot show.
+// - Restart resets the current instance's timers and reason. The model
+//   represents old-instance deliveries with marks already in its mailbox.
+//   Pekko can also enqueue them from rows that survive a guarded `terminate`.
+//   Unwrapped deliveries such as `PoisonPill` and dead letters are outside
+//   the model.
 // - The production machine (`fsm.rs:965` before #356) also dropped a state
 //   timeout mark unless `state_timer_armed == Some(generation)`. Pekko has no
 //   such guard and this model does not either: across a restart a prior
@@ -98,6 +88,7 @@
 module fsm_timing {
   type TimeoutOverride = NoOverride | OverrideAfter | OverrideInfinite
   type TransitionKind = Goto | Stay | Unhandled
+  type StopReason = NoStopReason | MissingState | Normal | Shutdown
   type TimerRow = { gen: int, repeat: bool, eid: int }
   type Endpoint = Machine | DeadLetters | Starter
   type NamedMark = { inst: int, name: str, gen: int, eid: int, sender: Endpoint }
@@ -145,12 +136,6 @@ module fsm_timing {
   pure def countOf(counts: int -> int, key: int): int =
     if (counts.keys().contains(key)) counts.get(key) else 0
 
-  // A `goto` into a state without a state function makes Pekko call
-  // `terminate` (FSM.scala:886-888), which cancels every named timer and the
-  // state timer (FSM.scala:933-939) without stopping the actor.
-  pure def gotoNonExistent(kind: TransitionKind, target: int): bool =
-    kind == Goto and not(ValidStates.contains(target))
-
   pure def transitionArms(curState: int, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = {
     val effTarget = if (kind == Goto) target else curState
     val effOv = if (kind == Unhandled) NoOverride else ov
@@ -164,8 +149,14 @@ module fsm_timing {
 
   // Machine state and separated generation counters.
   var state: int
+  var stopReason: StopReason
   var stateGen: int
   var namedGen: int
+
+  val canTerminate = stopReason == NoStopReason
+
+  def clearsOnMissingState(kind: TransitionKind, target: int): bool =
+    kind == Goto and not(ValidStates.contains(target)) and canTerminate
 
   // The machine's state timer slot. `stActive` is Pekko's
   // `timeoutFuture.isDefined` (`isStateTimerActive`, `FSM.scala:636`). Every
@@ -249,6 +240,7 @@ module fsm_timing {
     curInst' = 0,
     nextInst' = 1,
     state' = SNoTimeout,
+    stopReason' = NoStopReason,
     stateGen' = 0,
     namedGen' = 0,
     stActive' = false,
@@ -298,6 +290,7 @@ module fsm_timing {
 
   action keepStateMachine = all {
     state' = state,
+    stopReason' = stopReason,
     stateGen' = stateGen,
     stActive' = stActive,
     stGen' = stGen,
@@ -361,10 +354,11 @@ module fsm_timing {
     // a standing unfired executor row (`FSM.scala:818-821, 905-911`,
     // `fsm.rs:1002-1011, 457-467`), which can exist after #424 when a prior
     // instance's mark is accepted while `curInst` has its own armed deadline.
-    // A `goto` into a nonexistent state runs `terminate` and cancels the row.
-    val keepsLiveDeadline = keepsSlot and valid and not(keptIssued)
+    // A failed move cancels the row only if `terminate` runs its cleanup.
+    val keepsLiveDeadline = keepsSlot and (valid or not(canTerminate)) and not(keptIssued)
     all {
       state' = if (valid) effTarget else state,
+      stopReason' = if (valid) NoStopReason else if (canTerminate) MissingState else stopReason,
       stateGen' = nextStateGen,
       stActive' = if (arms) true else (if (keepsSlot) keptActive else false),
       stGen' = if (arms) nextStateGen else keptGen,
@@ -394,13 +388,15 @@ module fsm_timing {
   // Ordinary message: cancels armed state timer, raises `stateGen`, runs
   // state function / unhandled default (`stay()`), and re-arms per I1.
   // `nextStateGen` is `stateGen + 1`; only a negative control passes another.
-  action receiveOrdinaryWith(nextStateGen: int, kind: TransitionKind, target: int, ov: TimeoutOverride): bool = all {
+  action receiveOrdinaryWith(
+    nextStateGen: int, kind: TransitionKind, target: int, ov: TimeoutOverride, label: str
+  ): bool = all {
     alive,
     applyTransition(nextStateGen, kind, target, ov, false),
     liveSids' = if (transitionArms(state, kind, target, ov)) Set(nextSid) else Set(),
     keepLifecycle,
-    timers' = if (gotoNonExistent(kind, target)) Map() else timers,
-    deadEids' = if (gotoNonExistent(kind, target)) deadEids.union(eidsOf(timers)) else deadEids,
+    timers' = if (clearsOnMissingState(kind, target)) Map() else timers,
+    deadEids' = if (clearsOnMissingState(kind, target)) deadEids.union(eidsOf(timers)) else deadEids,
     namedGen' = namedGen,
     nextEid' = nextEid,
     keepMarks,
@@ -411,11 +407,11 @@ module fsm_timing {
     acceptedRepeat' = NoName,
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
-    lastAction' = "ordinary",
+    lastAction' = label,
   }
 
   action receiveOrdinary(kind: TransitionKind, target: int, ov: TimeoutOverride): bool =
-    receiveOrdinaryWith(stateGen + 1, kind, target, ov)
+    receiveOrdinaryWith(stateGen + 1, kind, target, ov, "ordinary")
 
   // Starts or replaces a named timer (from a state function or `onTransition`).
   // Uses `namedGen` independently of `stateGen`, leaving any armed state timer
@@ -459,10 +455,8 @@ module fsm_timing {
     lastAction' = if (timers.keys().contains(name)) "cancel:present" else "cancel:absent",
   }
 
-  // Executor deadline fires for an active named timer and enqueues its mark.
-  // The executor knows only its rows, not whether the actor is alive, so the
-  // row is the only guard: a stop that left a row behind would fire here
-  // (`stoppedNeverFires`).
+  // A registered named timer can become due after the actor stops. The
+  // executor consumes its row; the stopped actor cannot receive the mark.
   action namedTimerDue(name: str): bool = all {
     timers.keys().contains(name),
     namedMarks' = namedMarks.append({
@@ -475,7 +469,10 @@ module fsm_timing {
     stateMarks' = stateMarks,
     keepLifecycle,
     keepStateMachine,
-    keepTimers,
+    timers' = if (alive) timers else without(timers, name),
+    namedGen' = namedGen,
+    nextEid' = nextEid,
+    deadEids' = deadEids,
     keepStaleFlags,
     stateFires' = stateFires,
     firedAfterStop' = (firedAfterStop or not(alive)),
@@ -498,6 +495,7 @@ module fsm_timing {
     namedMarks' = namedMarks,
     stIssued' = true,
     state' = state,
+    stopReason' = stopReason,
     stateGen' = stateGen,
     stActive' = stActive,
     stGen' = stGen,
@@ -533,7 +531,7 @@ module fsm_timing {
     ov: TimeoutOverride
   ): bool = {
     val single = timers.keys().contains(m.name) and not(timers.get(m.name).repeat)
-    val clears = gotoNonExistent(kind, target)
+    val clears = clearsOnMissingState(kind, target)
     all {
       applyTransition(nextStateGen, kind, target, ov, false),
       liveSids' = if (transitionArms(state, kind, target, ov)) Set(nextSid) else Set(),
@@ -604,8 +602,8 @@ module fsm_timing {
     stateMarks' = dropFirst(stateMarks, m),
     namedMarks' = namedMarks,
     keepLifecycle,
-    timers' = if (gotoNonExistent(kind, target)) Map() else timers,
-    deadEids' = if (gotoNonExistent(kind, target)) deadEids.union(eidsOf(timers)) else deadEids,
+    timers' = if (clearsOnMissingState(kind, target)) Map() else timers,
+    deadEids' = if (clearsOnMissingState(kind, target)) deadEids.union(eidsOf(timers)) else deadEids,
     namedGen' = namedGen,
     nextEid' = nextEid,
     keepFireLog,
@@ -613,7 +611,7 @@ module fsm_timing {
     staleStateAccepted' = (staleStateAccepted or (m.inst == curInst and not(liveSids.contains(m.sid)))),
     acceptedSingle' = acceptedSingle,
     acceptedSingles' = acceptedSingles,
-    acceptedRepeat' = if (gotoNonExistent(kind, target)) NoName else acceptedRepeat,
+    acceptedRepeat' = if (clearsOnMissingState(kind, target)) NoName else acceptedRepeat,
     namedDispatch' = [],
     lastAcceptedStateInst' = m.inst,
     lastAction' = "acceptState",
@@ -658,6 +656,7 @@ module fsm_timing {
     curInst' = newInst,
     nextInst' = newNextInst,
     state' = SNoTimeout,
+    stopReason' = NoStopReason,
     stateGen' = 0,
     namedGen' = 0,
     stActive' = false,
@@ -686,26 +685,26 @@ module fsm_timing {
 
   action restartActor = restartWith(nextInst, nextInst + 1)
 
-  // Stop clears every timer immediately; Executor drops every pending deadline
-  // for this actor (I4). The slot keeps its value: `terminate` cancels the
-  // state timer's future without resetting it (`FSM.scala:929, 939`, #361).
-  action stopActor = all {
+  // An ordinary receipt clears the state timer slot before applying its
+  // answer. External stop leaves the slot as it is (FSM.scala:849-853, 939).
+  action stopWith(reason: StopReason, fromOrdinary: bool): bool = all {
     alive,
     alive' = false,
     curInst' = curInst,
     nextInst' = nextInst,
     state' = state,
-    stateGen' = stateGen,
+    stopReason' = if (canTerminate) reason else stopReason,
+    stateGen' = if (fromOrdinary) stateGen + 1 else stateGen,
     namedGen' = namedGen,
-    stActive' = stActive,
+    stActive' = if (fromOrdinary) false else stActive,
     stGen' = stGen,
     stSid' = stSid,
-    stIssued' = false,
-    timers' = Map(),
+    stIssued' = stIssued,
+    timers' = if (canTerminate) Map() else timers,
     nextEid' = nextEid,
-    deadEids' = deadEids.union(timers.keys().map(k => timers.get(k).eid)),
+    deadEids' = if (canTerminate) deadEids.union(eidsOf(timers)) else deadEids,
     nextSid' = nextSid,
-    liveSid' = -1,
+    liveSid' = if (fromOrdinary or canTerminate) -1 else liveSid,
     liveSids' = Set(),
     lastOverride' = NoOverride,
     lastTarget' = 0,
@@ -718,8 +717,19 @@ module fsm_timing {
     acceptedRepeat' = NoName,
     namedDispatch' = [],
     lastAcceptedStateInst' = -1,
-    lastAction' = "stop",
+    lastAction' = if (fromOrdinary) "stopFromState" else "stop",
   }
+
+  action stopActor = stopWith(Shutdown, false)
+
+  // A state answer carrying no reason goes through makeTransition, as stay().
+  action receiveStopWith(reason: StopReason): bool =
+    if (reason == NoStopReason)
+      receiveOrdinaryWith(stateGen + 1, Stay, state, NoOverride, "stopFromState")
+    else
+      stopWith(reason, true)
+
+  action receiveStop = receiveStopWith(Normal)
 
   // ---- Negative-control defective actions ----
   // Each one is a real action called with other arguments (one argument, or
@@ -799,7 +809,7 @@ module fsm_timing {
   // `nextStateGen = stateGen`), so a mark issued before `stay()` still carries
   // the current generation and is accepted (#344: the earlier control set the
   // ghost `liveSid` by hand instead).
-  action bugStayKeepsOldTimer = receiveOrdinaryWith(stateGen, Stay, state, NoOverride)
+  action bugStayKeepsOldTimer = receiveOrdinaryWith(stateGen, Stay, state, NoOverride, "ordinary")
 
   // Defect 6: restart resets local counters to 0 without changing `instance_id`
   // (`owner eq this`, `FSM.scala:822-823`), allowing an old instance's queued
@@ -825,10 +835,7 @@ module fsm_timing {
     nondet ov = Set(NoOverride, OverrideAfter, OverrideInfinite).oneOf()
     nondet name = Names.oneOf()
     nondet repeat = Set(true, false).oneOf()
-    // Restart and stop are drawn in a quarter of the steps. Stop is enabled in
-    // every state and ends the trace, so drawing it as often as the other
-    // branches kept the average trace near 6 steps (#344); the draw changes
-    // how often a branch is tried, not which states can be reached.
+    // Draw lifecycle actions less often so the trace can exercise more timer steps.
     nondet lifecycleDraw = 0.to(3).oneOf()
     any {
       receiveOrdinary(kind, target, ov),
@@ -871,7 +878,8 @@ module fsm_timing {
          // state timeout mark (`FSM.scala:939`), cleared otherwise. Which of
          // the two it is moves with `keptAfterMark`, so the run
          // `stateTimeoutToNonExistentKeepsSlotTest` checks that (M25).
-         (liveSid == -1 and stActive == keptAfterMark)
+         (stActive == keptAfterMark and
+           (liveSid == -1 or (stopReason == MissingState and keptAfterMark and liveSid == stSid)))
        else if (keptAfterMark)
             // A state timeout mark kept the standing slot, which is legal
             // only when the transition needs no fresh deadline: no new
@@ -899,14 +907,11 @@ module fsm_timing {
       (stateMarks[i].inst == curInst and stateMarks[i].gen == stateGen) implies liveSids.contains(stateMarks[i].sid))
   // I2, I3, M1: no stale named timer mark is ever accepted.
   val staleNamedNeverFires = not(staleNamedAccepted)
-  // I4: a stopped actor has no live state timer deadline and an empty named
-  // timer table. The slot (`stActive`) is not asked for: Pekko's stop keeps
-  // it (`FSM.scala:929, 939`, #361), and the run
-  // `stopKeepsStateTimerSlotTest` checks that it is kept.
-  val stoppedNeverArms = not(alive) implies (liveSid == -1 and timers == Map())
-  // I4: no deadline fires after the actor stopped. The due actions are guarded
-  // by the executor's rows only, so this checks what the stop left behind.
-  val stoppedNeverFires = not(firedAfterStop)
+  // I4: a stop that ran cleanup leaves no deadline behind. If a failed
+  // transition already recorded a reason, its guarded cleanup leaves
+  // reservations made after that failure in place.
+  val stoppedNeverArms = (not(alive) and stopReason != MissingState) implies (liveSid == -1 and timers == Map())
+  val stoppedNeverFires = stopReason != MissingState implies not(firedAfterStop)
   // I4 (#342): the executor fires each state timer deadline at most once.
   val stateTimerFiresOnce = stateFires.keys().forall(s => stateFires.get(s) <= 1)
   // I3: a single-shot named timer leaves the table once its mark is accepted.
@@ -1205,6 +1210,33 @@ module fsm_timing {
       .expect(not(stActive) and liveSid == -1)
       .then(stopActor)
       .expect(not(alive) and not(stActive) and invariant)
+
+  run fsmStateStopRecordsNormalTest =
+    init
+      .then(receiveOrdinary(Goto, SWithTimeoutA, NoOverride))
+      .then(startNamedTimer("a", true))
+      .then(receiveStop)
+      .expect(not(alive) and stopReason == Normal and not(stActive) and liveSid == -1 and timers == Map() and invariant)
+
+  run recordedReasonKeepsTimerUntilItFiresTest =
+    init
+      .then(receiveOrdinary(Goto, SNonExistent, NoOverride))
+      .expect(alive and stopReason == MissingState)
+      .then(startNamedTimer("a", true))
+      .then(receiveOrdinary(Goto, SNonExistent, NoOverride))
+      .expect(alive and stopReason == MissingState and timers.keys() == Set("a"))
+      .then(namedTimerDue("a"))
+      .then(receiveNamedMark({ inst: 0, name: "a", gen: 1, eid: 0, sender: DeadLetters }, Goto, SWithTimeoutA, NoOverride))
+      .expect(alive and state == SWithTimeoutA and stopReason == NoStopReason and invariant)
+
+  run stopWithRecordedReasonLeavesDeadlineTest =
+    init
+      .then(receiveOrdinary(Goto, SNonExistent, NoOverride))
+      .then(startNamedTimer("a", true))
+      .then(stopActor)
+      .expect(not(alive) and stopReason == MissingState and timers.keys() == Set("a") and invariant)
+      .then(namedTimerDue("a"))
+      .expect(firedAfterStop and timers == Map() and invariant)
 
   run gotoNonExistentClearsTimersTest =
     init

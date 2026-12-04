@@ -43,8 +43,8 @@ MUTANTS = [
         ("selectionShouldArm", "| OverrideAfter => true", "| OverrideAfter => false")],
         {"armedMatchesSelection", "forMaxAfterOverridesNoDefaultTest"}),
     Mutant("M04", "an ordinary message does not advance stateGen", [
-        ("receiveOrdinary", "receiveOrdinaryWith(stateGen + 1, kind, target, ov)",
-         "receiveOrdinaryWith(stateGen, kind, target, ov)")],
+        ("receiveOrdinary", "receiveOrdinaryWith(stateGen + 1, kind, target, ov,",
+         "receiveOrdinaryWith(stateGen, kind, target, ov,")],
         {"staleStateNeverFires", "currentGenStateMarkIsLive", "defaultTimeoutOnEnterAndStayTest"}),
     Mutant("M05", "an accepted named mark does not advance stateGen (#341, case 8)", [
         ("receiveNamedMark", "acceptNamedWith(stateGen + 1, m, kind, target, ov)",
@@ -83,13 +83,14 @@ MUTANTS = [
          "gen: if (timers.keys().contains(name)) timers.get(name).gen else namedGen + 1,")],
         {"staleNamedNeverFires"}),
     Mutant("M11", "stop leaves the named timers", [
-        ("stopActor", "timers' = Map(),", "timers' = timers,")],
+        ("stopWith", "timers' = if (canTerminate) Map() else timers,", "timers' = timers,")],
         {"stoppedNeverArms", "stoppedNeverFires", "stopClearsAllTimersTest"}),
     Mutant("M12", "stop leaves the executor's state timer row", [
-        ("stopActor", "liveSid' = -1,", "liveSid' = liveSid,")],
+        ("stopWith", "liveSid' = if (fromOrdinary or canTerminate) -1 else liveSid,",
+         "liveSid' = if (fromOrdinary) -1 else liveSid,")],
         {"stoppedNeverArms", "stoppedNeverFires", "stopClearsAllTimersTest"}),
     Mutant("M13", "stop clears the slot (the stronger rule before #361)", [
-        ("stopActor", "stActive' = stActive,", "stActive' = false,")],
+        ("stopWith", "stActive' = if (fromOrdinary) false else stActive,", "stActive' = false,")],
         {"stopKeepsStateTimerSlotTest"}),
     Mutant("M14", "an accepted Single stays in the table", [
         ("acceptNamedWith", "else if (single) without(timers, m.name) else timers,", "else timers,")],
@@ -100,7 +101,7 @@ MUTANTS = [
          "without(timers, m.name) else without(timers, m.name),")],
         {"repeatStaysInTable", "repeatedTimerKeepsFiringUntilCancelledTest"}),
     Mutant("M16", "goto into a nonexistent state keeps the named timers", [
-        ("receiveOrdinaryWith", "timers' = if (gotoNonExistent(kind, target)) Map() else timers,",
+        ("receiveOrdinaryWith", "timers' = if (clearsOnMissingState(kind, target)) Map() else timers,",
          "timers' = timers,")],
         {"staleNamedNeverFires", "gotoNonExistentClearsTimersTest"}),
     Mutant("M17", "arming registers no executor deadline", [
@@ -139,7 +140,7 @@ MUTANTS = [
         ("applyTransitionWith", "val arms = valid and actualArm", "val arms = actualArm")],
         {"armedMatchesSelection", "gotoNonExistentUnderForMaxAfterArmsNothingTest"}),
     Mutant("M30", "stop sets the slot (#361)", [
-        ("stopActor", "stActive' = stActive,", "stActive' = true,")],
+        ("stopWith", "stActive' = if (fromOrdinary) false else stActive,", "stActive' = true,")],
         {"stopAfterUnarmedMessageKeepsEmptySlotTest"}),
     Mutant("M31", "a named mark inherits the starter as sender (#369)", [
         ("namedTimerDue", "sender: DeadLetters,", "sender: Starter,")],
@@ -147,6 +148,12 @@ MUTANTS = [
     Mutant("M32", "an accepted payload is also sent to the starter (#369)", [
         ("acceptNamedWith", "[(Machine, m.sender)]", "[(Machine, m.sender), (Starter, Machine)]")],
         {"namedDispatchMatches", "namedPayloadOnlyAtMachineTest"}),
+    Mutant("M33", "terminate runs with a recorded stop reason (#357)", [
+        ("canTerminate", "stopReason == NoStopReason", "true")],
+        {"recordedReasonKeepsTimerUntilItFiresTest", "stopWithRecordedReasonLeavesDeadlineTest"}),
+    Mutant("M34", "stop() drops its Normal reason (#368)", [
+        ("receiveStop", "receiveStopWith(Normal)", "receiveStopWith(NoStopReason)")],
+        {"fsmStateStopRecordsNormalTest"}),
 ]
 
 # (b): one predicate per action and branch of `step`.
@@ -176,6 +183,8 @@ WITNESSES = {
     "wDropStateGeneration": 'lastAction == "dropState:gen"',
     "wRestart": 'lastAction == "restart"',
     "wStop": 'lastAction == "stop"',
+    "wStopWithRecordedReason": (
+        'lastAction == "stop" and stopReason == MissingState and timers != Map()'),
     # #361: a stop that keeps an active slot (Pekko's `terminate` leaves
     # `timeoutFuture` defined).
     "wStopKeepsSlot": 'lastAction == "stop" and stActive',

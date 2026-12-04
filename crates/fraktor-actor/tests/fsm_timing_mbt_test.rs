@@ -37,7 +37,8 @@
 //   at the step that accepts its mark; a mark the model drops came from a
 //   timer the machine has already cancelled, replaced, or left behind.
 // - `restart`: a message whose handling panics; the guardian restarts the
-//   machine. `stop`: `ActorSystem::stop`.
+//   machine. `stop`: `ActorSystem::stop`. `stopFromState`: an ordinary
+//   message the machine handles with `FsmState::stop()`.
 //
 // After each step the test compares whether the machine is alive and, while
 // it is, its state, whether its state timer is active, and the names of its
@@ -47,6 +48,7 @@
 // (scripts/quint_fsm_timing_cases.py: M01, M02, M03 select the state timer
 // wrongly, M09 keeps a cancelled timer, M14 keeps an accepted single timer,
 // M22 keeps the named timers over a restart), which the machine must reject.
+// M33 and M34 replay the named runs for a recorded reason and `stop()`.
 
 use core::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,6 +81,10 @@ struct Fixture {
   m09: Vec<Vec<Step>>,
   m14: Vec<Vec<Step>>,
   m22: Vec<Vec<Step>>,
+  recorded_reason: Vec<Step>,
+  stop_from_state: Vec<Step>,
+  m33: Vec<Step>,
+  m34: Vec<Step>,
 }
 
 #[derive(Deserialize)]
@@ -157,10 +163,15 @@ struct Ordinary;
 struct Crash;
 #[derive(Clone, Copy)]
 struct NamedTimerMessage;
+#[derive(Clone, Copy)]
+struct StopFromState;
 
 fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, ()>> {
   if message.is::<Crash>() {
     panic!("the replay restarts the machine");
+  }
+  if message.is::<StopFromState>() {
+    return Some(FsmState::stop());
   }
   if !(message.is::<Ordinary>() || message.is::<NamedTimerMessage>() || message.is::<StateTimeout>()) {
     return None;
@@ -281,6 +292,10 @@ impl World {
         self.system.stop(&self.fsm.actor_ref());
         self.system.run_until_idle();
       },
+      | "stopFromState" => {
+        self.fsm.tell(StopFromState, self.system.dead_letters());
+        self.system.run_until_idle();
+      },
       | other => return Err(format!("unexpected step `{other}`")),
     }
     Ok(())
@@ -310,17 +325,22 @@ impl Drop for World {
 /// How far a replay has gone, for the report of one that does not answer.
 type Progress = Arc<Mutex<String>>;
 
-fn replay(trace: &[Step], progress: &Progress) -> Result<(), String> {
+#[derive(Debug)]
+struct Difference {
+  index: usize,
+  action: String,
+  observed: Compare,
+  expected: Compare,
+}
+
+fn replay(trace: Vec<Step>, progress: &Progress) -> Result<(), Difference> {
   let mut world = World::new();
-  for (k, step) in trace.iter().enumerate() {
-    *progress.lock().unwrap() = format!("step {k} ({}) at {} ms", step.step, step.time);
-    world.apply(step).map_err(|error| format!("step {k} ({}): {error}", step.step))?;
+  for (index, step) in trace.into_iter().enumerate() {
+    *progress.lock().unwrap() = format!("step {index} ({}) at {} ms", step.step, step.time);
+    world.apply(&step).unwrap_or_else(|error| panic!("step {index} ({}): {error}", step.step));
     let observed = world.observe(&step.compare);
     if observed != step.compare {
-      return Err(format!(
-        "step {k} ({}) at {} ms: observed {observed:?}, the model {:?}",
-        step.step, step.time, step.compare
-      ));
+      return Err(Difference { index, action: step.step, observed, expected: step.compare });
     }
   }
   Ok(())
@@ -328,16 +348,17 @@ fn replay(trace: &[Step], progress: &Progress) -> Result<(), String> {
 
 /// Replays `trace` on a thread of its own, and fails with the step it had
 /// reached when it does not answer within REPLAY_LIMIT.
-fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), String> {
+fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), Difference> {
+  assert!(!trace.is_empty(), "{label}: the fixture holds steps");
   let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
   let (answer, answered) = mpsc::channel();
   let reached = Arc::clone(&progress);
   std::thread::spawn(move || {
-    let _ = answer.send(replay(&trace, &reached));
+    let _ = answer.send(replay(trace, &reached));
   });
   match answered.recv_timeout(REPLAY_LIMIT) {
     | Ok(result) => result,
-    | Err(_) => panic!("{label}: no answer within {REPLAY_LIMIT:?}, last at {}", progress.lock().unwrap()),
+    | Err(error) => panic!("{label}: {error}, last at {}", progress.lock().unwrap()),
   }
 }
 
@@ -347,7 +368,7 @@ fn fsm_timing_replays_the_selected_traces() {
   assert!(!fixture.traces.is_empty(), "the fixture holds traces");
   for (index, trace) in fixture.traces.into_iter().enumerate() {
     if let Err(departure) = replay_within_limit(&format!("trace {index}"), trace) {
-      panic!("trace {index}: {departure}");
+      panic!("trace {index}: {departure:?}");
     }
   }
 }
@@ -369,4 +390,28 @@ fn fsm_timing_rejects_each_mutant() {
       assert!(replay_within_limit(&label, trace).is_err(), "{label}: the machine follows the mutant");
     }
   }
+}
+
+#[test]
+fn fsm_timing_replays_stop_reason_keeps_timer() {
+  replay_within_limit("recordedReasonKeepsTimerUntilItFiresTest", fixture().recorded_reason).unwrap();
+}
+
+#[test]
+fn fsm_timing_replays_stop_reason_from_state() {
+  replay_within_limit("fsmStateStopRecordsNormalTest", fixture().stop_from_state).unwrap();
+}
+
+#[test]
+fn fsm_timing_rejects_stop_reason_mutants() {
+  let fixture = fixture();
+  let m33 = replay_within_limit("M33", fixture.m33).expect_err("M33: terminate cleared the timer again");
+  assert_eq!((m33.index, m33.action.as_str()), (3, "ordinary"));
+  assert_eq!(m33.observed.timers, ["a"]);
+  assert!(m33.expected.timers.is_empty());
+
+  let m34 = replay_within_limit("M34", fixture.m34).expect_err("M34: stop() silently stayed in the state");
+  assert_eq!((m34.index, m34.action.as_str()), (3, "stopFromState"));
+  assert!(!m34.observed.alive);
+  assert!(m34.expected.alive);
 }
