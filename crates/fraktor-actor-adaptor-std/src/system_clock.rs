@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use core::time::Duration;
 
-use crate::kernel::Clock;
+use fraktor_actor_port::Clock;
 
 /// Reports monotonic time from the standard library's [`Instant`].
 ///

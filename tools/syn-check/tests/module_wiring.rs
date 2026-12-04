@@ -269,3 +269,41 @@ fn a_use_that_mixes_a_listed_and_an_unlisted_leaf_fails_on_the_unlisted_one_only
     ])
   );
 }
+
+#[test]
+fn reexports_from_the_adaptor_outside_its_list_fail() {
+  assert_eq!(
+    violations("port_reexport/adaptor_rejected"),
+    expected(&[
+      // 出所：別の crate からの同じ名前。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 1),
+      // 出所：adaptor の名前でも、port からは再公開できない。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 2),
+      // 名前：一覧に無い葉。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 3),
+      // 別名：名前の付け替え。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 4),
+      // 階層：adaptor-std の中のモジュールを通る道。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 5),
+      // ワイルドカード。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/adaptor.rs", 6),
+      // 7 行目の SystemClock は一覧どおりなので通る（この構成の manifest は正しい）。
+      // ファイル：一覧の名前でも、adaptor.rs のほかからは再公開できない。
+      ("port_reexport/adaptor_rejected/crates/fraktor-actor/src/kernel.rs", 1),
+    ])
+  );
+}
+
+#[test]
+fn the_adaptor_dependency_must_be_optional_and_enabled_by_std() {
+  // optional でない adaptor-std への依存。
+  assert_eq!(
+    violations("port_reexport/adaptor_not_optional"),
+    one_violation("adaptor_not_optional", "src/adaptor.rs", 1)
+  );
+  // optional だが、std の feature が有効にしていない。
+  assert_eq!(
+    violations("port_reexport/adaptor_not_enabled"),
+    one_violation("adaptor_not_enabled", "src/adaptor.rs", 1)
+  );
+}

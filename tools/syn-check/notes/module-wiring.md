@@ -52,6 +52,12 @@
    （関数本体の中を含む）から探し、名前が一致する最初の `mod` を使う。外部クレートや enum から始まるパスも、旧 lint と同じく違反になる
 5. **末端モジュール**：その子モジュールが末端でなければ違反
 
+## fraktor-actor-adaptor-std からの再公開（#931 の S6b、#946）
+
+`src/rules/module_wiring/port_reexport.rs` は、port の一覧とは別に、2つ目の一覧として、`fraktor-actor` の `src/adaptor.rs` のトップレベルにある、`fraktor-actor-adaptor-std` からの10件の再公開だけを許す。`CondvarSignal`、`RandomIdGenerator`、`RevolverSchedulerDriver`、`SenderThreadTrampoline`、`StdLockFactory`、`SystemClock`、`SystemHostDnsConfiguration`、`UnsupportedHostDnsPlatformError`、`UnsupportedIdGeneratorPolicyError`、`UnwindCatcher` である。オーナーが元帥の項目1946 の回答 `e37173` で承認した。条件は port の一覧と同じで、加えて、`fraktor-actor` の `Cargo.toml` の依存が `fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }` の1つだけで、`[features]` の `std` が `"dep:fraktor-actor-adaptor-std"` を含むこと。この形を許すのは、この10件だけである。
+
+試験は `tests/module_wiring.rs` の `reexports_from_the_adaptor_outside_its_list_fail`（出所、ファイル、名前、別名、階層、ワイルドカードの6つ）と `the_adaptor_dependency_must_be_optional_and_enabled_by_std` である。
+
 ## fraktor-actor-port からの再公開（#931 の S1、S4、S6b）
 
 `src/rules/module_wiring/port_reexport.rs` は、`fraktor-actor-port` に移した型の公開パスを `fraktor-actor` が保つために、一覧の7ファイル17件の再公開だけを許す。S1（#940）は11件、S4（#943）は `src/kernel/io/dns.rs` の5件、S6b（#942）は `src/kernel/scheduler.rs` の `TickOutcome` の1件である。S6b の1件はオーナーが元帥の項目1910 の回答 `e36713` で承認した。test-support を付けたときだけ `#[doc(hidden)]` で公開し、付けないときは crate の中だけで見える（`pub(crate) use`）。どちらの形も、この1件として扱う。名前は完全一致で判定する（副元帥の条件）。

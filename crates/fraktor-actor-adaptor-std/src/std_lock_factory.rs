@@ -18,8 +18,7 @@
 
 use std::sync::Mutex;
 
-use crate::kernel::sync::LockFactory;
-use crate::kernel::sync::RawLock;
+use fraktor_actor_port::{LockFactory, RawLock};
 
 #[cfg(test)]
 #[path = "std_lock_factory_test.rs"]

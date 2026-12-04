@@ -1,0 +1,17 @@
+[package]
+name = "fraktor-actor"
+# The ports.
+
+[features]
+default = ["std"]
+std = ["dep:fraktor-actor-adaptor-std", "critical-section/std"]
+
+[dependencies]
+fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std" }
+fraktor-actor-port = { path = "../fraktor-actor-port" }
+spin = { version = "0.9", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+] }
