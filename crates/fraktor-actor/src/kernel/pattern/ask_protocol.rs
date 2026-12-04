@@ -442,7 +442,12 @@ impl ActorRef {
   /// Sends a question through `send`, with a temporary reply handle as its
   /// sender, and returns the protocol's handle on the reply. `timer` keeps the
   /// deadline of the handle's watchers.
-  pub(crate) fn start_ask_with(&self, deadline: AskDeadline, timer: AskTimer, send: impl FnOnce(ActorRef)) -> AskHandle {
+  pub(crate) fn start_ask_with(
+    &self,
+    deadline: AskDeadline,
+    timer: AskTimer,
+    send: impl FnOnce(ActorRef),
+  ) -> AskHandle {
     let slot = Arc::new(spin::Mutex::new(AskState::new(deadline, timer)));
     let reply = slot.clone();
     let handler = move |_sender: &ActorRef, reply_message: Message| complete_ask(&reply, reply_message);

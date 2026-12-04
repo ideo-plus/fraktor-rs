@@ -425,6 +425,8 @@ fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
   reply.join().expect("the reply thread ends");
 
   assert_eq!(answer, "answer");
-  assert!(elapsed < Duration::from_millis(500), "the reply woke the wait at once, not after a sleep slice: {elapsed:?}");
+  assert!(
+    elapsed < Duration::from_millis(500),
+    "the reply woke the wait at once, not after a sleep slice: {elapsed:?}"
+  );
 }
-

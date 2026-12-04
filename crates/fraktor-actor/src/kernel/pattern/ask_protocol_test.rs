@@ -40,7 +40,12 @@ impl AskSender {
   }
 
   fn take(&self) -> ActorRef {
-    self.sender.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take().expect("the responder captured the sender")
+    self
+      .sender
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+      .take()
+      .expect("the responder captured the sender")
   }
 }
 

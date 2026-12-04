@@ -36,8 +36,13 @@ mod tests;
 
 /// The standard library's real-time timer, which the ask protocol keeps its
 /// watchers' deadline with (#948, plan C').
-const ASK_TIMER: AskTimer =
-  AskTimer { schedule_after: ask_timer::schedule_after, run_detached: ask_timer::run_detached };
+const ASK_TIMER: AskTimer = AskTimer {
+  schedule_after: |delay, job| Some(ask_timer::schedule(delay, job)),
+  run_detached: |job| {
+    ask_timer::deliver(job);
+    Ok(())
+  },
+};
 
 /// The outcome of an `ask`, readable from the thread that waits for it.
 ///
@@ -146,7 +151,9 @@ impl ActorSelection {
   /// reply handle is passed as the sender to [`ActorSelection::tell`], and the
   /// returned future completes when the first matching actor replies.
   pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
-    AskFuture::new(self.anchor().start_ask_with(AskDeadline::Unspecified, ASK_TIMER, |replier| self.tell(message, replier)))
+    AskFuture::new(
+      self.anchor().start_ask_with(AskDeadline::Unspecified, ASK_TIMER, |replier| self.tell(message, replier)),
+    )
   }
 
   /// Sends a question to this selection whose result expires after `timeout`,

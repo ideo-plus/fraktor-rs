@@ -54,26 +54,17 @@ const RAN: u8 = 2;
 const DELIVERY_THREADS: usize = 2;
 
 /// Runs `job` once, `delay` from now in real time, on the timer's thread, and
-/// returns what stops it. It has the shape of the ask protocol's
-/// `AskTimer::schedule_after`; this timer always keeps the deadline.
-pub(crate) fn schedule_after(delay: Duration, job: Job) -> Option<Job> {
-  let handle = schedule(delay, job);
-  Some(Box::new(move || {
+/// returns what stops it if it has not run, in the shape of the ask
+/// protocol's `AskTimer`. A delay too long for `Instant` never comes.
+pub(crate) fn schedule(delay: Duration, job: Job) -> Job {
+  let handle = schedule_cancellable(delay, job);
+  Box::new(move || {
     handle.cancel();
-  }))
+  })
 }
 
-/// Runs `job` on a delivery thread. It has the shape of the ask protocol's
-/// `AskTimer::run_detached`; this timer always has a delivery thread.
-pub(crate) fn run_detached(job: Job) -> Result<(), Job> {
-  deliver(job);
-  Ok(())
-}
-
-/// Runs `job` once, `delay` from now in real time, on the timer's thread, and
-/// returns what stops it if it has not run. A delay too long for `Instant`
-/// never comes.
-fn schedule(delay: Duration, job: Job) -> TimerCancel {
+/// Runs `job` once, `delay` from now, and returns the handle that stops it.
+fn schedule_cancellable(delay: Duration, job: Job) -> TimerCancel {
   let state = Arc::new(AtomicU8::new(PENDING));
   if let Some(at) = Instant::now().checked_add(delay) {
     timer().push(at, Arc::clone(&state), job);
@@ -82,7 +73,7 @@ fn schedule(delay: Duration, job: Job) -> TimerCancel {
 }
 
 /// Runs `job` soon on a delivery thread, where it may call user code.
-fn deliver(job: Job) {
+pub(crate) fn deliver(job: Job) {
   static DELIVERY: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
   let sender = DELIVERY.get_or_init(|| {
     let (sender, receiver) = mpsc::channel::<Job>();
