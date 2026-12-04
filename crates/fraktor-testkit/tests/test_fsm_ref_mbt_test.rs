@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+// Replays `crates/fraktor-actor/specs/test_fsm_ref.qnt` traces from the fixed
+// fixture `test_fsm_ref_traces.json` (written by scripts/test_fsm_ref_traces.py,
+// which also says which traces it selects and why) on a real `TestFsmRef`, on a
+// system with a 10 ms scheduler tick and a clock the test moves.
+//
+// The machine has the model's states: 1 without a state timeout, 2 with the
+// finite default DEFAULT_MS, 3 with a default over the limit, and no state
+// function for 9. It starts in the state the trace starts in. Every event it
+// handles (an ordinary message, a named timer's message, a `StateTimeout`)
+// moves to the step's target with the step's data, or stays when the target
+// has no state function, and arms no state timer for it (`forMax(Infinite)`):
+// the model leaves out the state timer an event's answer could arm.
+//
+// Before each step the clock moves to the step's reading. The steps:
+// - `sendEvent`: an ordinary message through the mailbox, then a run.
+// - `setState`: `TestFsmRef::set_state` on the calling thread; whether it
+//   panics is compared with the model's `lastCall`.
+// - `publicQueue`, `publicDirect`: the public `FsmControl::SetState` message,
+//   told and run, or handed to the machine with `receive_directly`.
+// - `startTimer`, `cancelTimer`: on the machine through the `TestFsmRef`.
+// - `acceptNamed`, `acceptState`: the reading is the planned deadline of the
+//   timer whose mark the model accepts; a run fires it and the machine handles
+//   the mark. `timerDue`, `stateTimerDue`, `dropNamed`, `dropState`: nothing.
+// - `restart`: a message whose handling panics; the guardian restarts it.
+//
+// After each step the test compares the handle's snapshot of the state and
+// the data, whether the state timer is active, and the names of the active
+// named timers.
+
+use core::time::Duration;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
+use fraktor_actor::kernel::actor::test_support::FsmControl;
+use fraktor_actor::kernel::actor::{
+  ActorContext, Fsm, FsmState, FsmTimeout, FsmView, SchedulerSettings, StateTimeout, FSM_TIMER_MAX_DELAY,
+};
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor::kernel::Clock;
+use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
+use fraktor_testkit::test_fsm_ref::TestFsmRef;
+use serde::Deserialize;
+
+const TICK: Duration = Duration::from_millis(10);
+/// The finite default timeout of state 2 (`DEFAULT_MS` of the generator).
+const DEFAULT_MS: u64 = 1_000_000_000;
+const NAMES: [&str; 2] = ["a", "b"];
+const REGISTERED: [u8; 3] = [1, 2, 3];
+/// How long one replay may take before the test reports where it stopped.
+const REPLAY_LIMIT: Duration = Duration::from_secs(60);
+
+#[derive(Deserialize)]
+struct Fixture {
+  traces: Vec<Vec<Step>>,
+}
+
+#[derive(Deserialize)]
+struct Step {
+  step: String,
+  picks: Picks,
+  time: u64,
+  delay: u64,
+  compare: Compare,
+}
+
+/// The picks of a step; a step that uses none of them carries "", 0, or false.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Picks {
+  target: u8,
+  next_data: u32,
+  name: String,
+  repeat: bool,
+  route: String,
+  use_name: bool,
+  use_data: bool,
+  arg: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Compare {
+  snap_state: u8,
+  snap_data: u32,
+  st_active: bool,
+  timers: Vec<String>,
+  panicked: bool,
+}
+
+fn fixture() -> Fixture {
+  serde_json::from_str(include_str!("test_fsm_ref_traces.json")).expect("decode the test fsm ref traces")
+}
+
+#[derive(Clone)]
+struct ControlledClock(Arc<AtomicU64>);
+
+impl ControlledClock {
+  fn move_to(&self, ms: u64) -> Result<(), String> {
+    let target = Duration::from_millis(ms).as_nanos() as u64;
+    if target < self.0.load(Ordering::SeqCst) {
+      return Err(format!("the plan moves the clock back to {ms} ms"));
+    }
+    self.0.store(target, Ordering::SeqCst);
+    Ok(())
+  }
+}
+
+impl Clock for ControlledClock {
+  fn monotonic(&self) -> Duration {
+    Duration::from_nanos(self.0.load(Ordering::SeqCst))
+  }
+}
+
+/// The target and the data of the event of the current step.
+type Cell = Arc<Mutex<Option<(u8, u32)>>>;
+
+#[derive(Clone, Copy)]
+struct Ordinary;
+#[derive(Clone, Copy)]
+struct Crash;
+#[derive(Clone, Copy)]
+struct NamedTimerMessage;
+
+fn transition(cell: &Cell, message: &Message) -> Option<FsmState<u8, u32>> {
+  if message.is::<Crash>() {
+    panic!("the replay restarts the machine");
+  }
+  if !(message.is::<Ordinary>() || message.is::<NamedTimerMessage>() || message.is::<StateTimeout>()) {
+    return None;
+  }
+  let (target, data) = cell.lock().unwrap().expect("the step leaves its event before the machine runs");
+  if !REGISTERED.contains(&target) {
+    return Some(FsmState::stay());
+  }
+  Some(FsmState::goto(target).using(data).for_max(FsmTimeout::Infinite))
+}
+
+fn over_limit() -> Duration {
+  FSM_TIMER_MAX_DELAY.checked_add(Duration::from_nanos(1)).expect("the limit is finite")
+}
+
+fn machine(start: u8, cell: Cell) -> Fsm<u8, u32> {
+  let mut fsm = Fsm::new();
+  fsm.start_with(start, 0);
+  for (state, timeout) in [(1_u8, None), (2, Some(Duration::from_millis(DEFAULT_MS))), (3, Some(over_limit()))] {
+    let cell = Arc::clone(&cell);
+    fsm.when_with_state_timeout(
+      state,
+      timeout,
+      move |_: &mut ActorContext<'_>, _: &FsmView<u8>, message: &Message, _: &u32| transition(&cell, message),
+    );
+  }
+  fsm.initialize();
+  fsm
+}
+
+struct World {
+  system: ActorSystem,
+  clock: ControlledClock,
+  cell: Cell,
+  fsm: TestFsmRef<u8, u32>,
+  sequence: u64,
+}
+
+impl World {
+  fn new(start: u8) -> Self {
+    // A `TestFsmRef` runs its machine on the calling-thread dispatcher, which
+    // a `FraktorSpec` system defines; this system defines it the same way.
+    let calling_thread =
+      DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::CallingThread };
+    let setup =
+      ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK)).and(Dispatchers::new(vec![calling_thread]));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      "TestFsmRefMbt",
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      Arc::new(UnwindCatcher),
+    );
+    fraktor_actor::adaptor::attach_wait_driver(&system);
+    let clock = ControlledClock(Arc::new(AtomicU64::new(0)));
+    system.set_clock(Arc::new(clock.clone()));
+    let cell: Cell = Arc::new(Mutex::new(None));
+    let for_machine = Arc::clone(&cell);
+    let fsm = TestFsmRef::new(&mut system, move || machine(start, Arc::clone(&for_machine)));
+    system.run_until_idle();
+    Self { system, clock, cell, fsm, sequence: 1000 }
+  }
+
+  fn event(&self, step: &Step) {
+    *self.cell.lock().unwrap() = Some((step.picks.target, step.picks.next_data));
+  }
+
+  fn timeout(step: &Step) -> Result<Option<Duration>, String> {
+    Ok(match step.picks.arg.as_str() {
+      | "Omitted" => None,
+      | "Finite" => Some(Duration::from_millis(step.delay)),
+      | "Disabled" => Some(Duration::from_nanos(i64::MAX as u64)),
+      | "OverLimit" => Some(over_limit()),
+      | other => return Err(format!("unexpected timeout argument `{other}`")),
+    })
+  }
+
+  fn name(step: &Step) -> Result<&str, String> {
+    let name = step.picks.name.as_str();
+    NAMES.iter().copied().find(|known| *known == name).ok_or_else(|| format!("unexpected timer name `{name}`"))
+  }
+
+  /// Runs the step and answers whether a `set_state` on the calling thread
+  /// panicked.
+  fn apply(&mut self, step: &Step) -> Result<bool, String> {
+    self.clock.move_to(step.time)?;
+    let picks = &step.picks;
+    let state = picks.use_name.then_some(picks.target);
+    let data = picks.use_data.then_some(picks.next_data);
+    match step.step.as_str() {
+      | "init" | "timerDue" | "stateTimerDue" | "dropNamed" | "dropState" => {},
+      | "sendEvent" => {
+        self.event(step);
+        self.fsm.tell(Ordinary, self.system.dead_letters());
+        self.system.run_until_idle();
+      },
+      | "acceptNamed" | "acceptState" => {
+        self.event(step);
+        self.system.run_until_idle();
+      },
+      | "setState" => {
+        let timeout = Self::timeout(step)?;
+        let fsm = &self.fsm;
+        let panicked = catch_unwind(AssertUnwindSafe(|| fsm.set_state(state, data, timeout))).is_err();
+        return Ok(panicked);
+      },
+      | "publicQueue" | "publicDirect" => {
+        self.sequence += 1;
+        let control = FsmControl::SetState {
+          sequence: self.sequence,
+          state,
+          data: data.map(|data| Arc::new(spin::Mutex::new(Some(data)))),
+          timeout: Self::timeout(step)?,
+        };
+        let sender = self.system.dead_letters();
+        if step.step == "publicDirect" {
+          let _outcome = self.system.downgrade().receive_directly(&self.fsm.actor_ref(), Message::new(control), sender);
+        } else {
+          self.fsm.tell(control, sender);
+          self.system.run_until_idle();
+        }
+      },
+      | "startTimer" => {
+        let name = Self::name(step)?;
+        let delay = Duration::from_millis(step.delay);
+        if picks.repeat {
+          self.fsm.start_timer_with_fixed_delay(name, Message::new(NamedTimerMessage), delay);
+        } else {
+          self.fsm.start_single_timer(name, Message::new(NamedTimerMessage), delay);
+        }
+      },
+      | "cancelTimer" => self.fsm.cancel_timer(Self::name(step)?),
+      | "restart" => {
+        self.fsm.tell(Crash, self.system.dead_letters());
+        self.system.run_until_idle();
+      },
+      | other => return Err(format!("unexpected step `{other}`")),
+    }
+    Ok(false)
+  }
+
+  fn observe(&self, panicked: bool) -> Compare {
+    Compare {
+      snap_state: self.fsm.state_name(),
+      snap_data: self.fsm.state_data(),
+      st_active: self.fsm.is_state_timer_active(),
+      timers: NAMES.iter().filter(|name| self.fsm.is_timer_active(name)).map(|name| name.to_string()).collect(),
+      panicked,
+    }
+  }
+}
+
+impl Drop for World {
+  fn drop(&mut self) {
+    drop(self.system.terminate());
+    self.system.run_until_idle();
+  }
+}
+
+/// How far a replay has gone, for the report of one that does not answer.
+type Progress = Arc<Mutex<String>>;
+
+fn replay(trace: &[Step], progress: &Progress) -> Result<(), String> {
+  let start = trace.first().ok_or("an empty trace")?.compare.snap_state;
+  let mut world = World::new(start);
+  for (k, step) in trace.iter().enumerate() {
+    *progress.lock().unwrap() = format!("step {k} ({}) at {} ms", step.step, step.time);
+    let panicked = world.apply(step).map_err(|error| format!("step {k} ({}): {error}", step.step))?;
+    let observed = world.observe(panicked);
+    if observed != step.compare {
+      return Err(format!(
+        "step {k} ({}) at {} ms: observed {observed:?}, the model {:?}",
+        step.step, step.time, step.compare
+      ));
+    }
+  }
+  Ok(())
+}
+
+/// Replays `trace` on a thread of its own, and fails with the step it had
+/// reached when it does not answer within REPLAY_LIMIT.
+fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), String> {
+  let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
+  let (answer, answered) = mpsc::channel();
+  let reached = Arc::clone(&progress);
+  std::thread::spawn(move || {
+    let _ = answer.send(replay(&trace, &reached));
+  });
+  match answered.recv_timeout(REPLAY_LIMIT) {
+    | Ok(result) => result,
+    | Err(_) => panic!("{label}: no answer within {REPLAY_LIMIT:?}, last at {}", progress.lock().unwrap()),
+  }
+}
+
+#[test]
+fn test_fsm_ref_replays_the_selected_traces() {
+  let fixture = fixture();
+  assert!(!fixture.traces.is_empty(), "the fixture holds traces");
+  for (index, trace) in fixture.traces.into_iter().enumerate() {
+    if let Err(departure) = replay_within_limit(&format!("trace {index}"), trace) {
+      panic!("trace {index}: {departure}");
+    }
+  }
+}
