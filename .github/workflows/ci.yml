@@ -440,10 +440,11 @@ jobs:
           python3 tools/execution-host-link-check/check.py
 
   # The deadline link controls of A2 (#931 S10) with MSVC's link.exe, in debug
-  # and release, and in release again with identical COMDAT folding turned on
-  # (/OPT:ICF), which could fold two invocations' markers into one address.
-  # A branch run only: `-f jobs=execution-host-link-check-windows`. check.py
-  # does not run nm on Windows, so the rows carry no symbol counts.
+  # and release, and again in both with identical COMDAT folding asked for
+  # explicitly (/OPT:ICF), which could fold two invocations' markers into one
+  # address. The marker probe's identical functions show whether folding was
+  # in effect. A branch run only: `-f jobs=execution-host-link-check-windows`.
+  # check.py does not run nm on Windows, so the rows carry no symbol counts.
   execution-host-link-check-windows:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'execution-host-link-check-windows' }}
     runs-on: windows-latest
@@ -461,13 +462,15 @@ jobs:
         run: |
           python tools/execution-host-link-check/check_test.py
           python tools/execution-host-link-check/check.py --only deadline
-      - name: deadline link controls, MSVC release with /OPT:ICF
-        # Runs also when the rows above found an unexpected result.
+      - name: deadline link controls, MSVC with /OPT:ICF
+        # Runs also when the rows above found an unexpected result. One
+        # command under pwsh, so that Git Bash does not rewrite the flag that
+        # starts with a slash as a path.
         if: ${{ !cancelled() }}
-        shell: bash
+        shell: pwsh
         env:
           RUSTFLAGS: -C link-arg=/OPT:ICF
-        run: python tools/execution-host-link-check/check.py --only deadline --profiles release --label "/OPT:ICF"
+        run: python tools/execution-host-link-check/check.py --only deadline --label OPT-ICF
 
   # Where an embedded binary's `library_extension!` registrations land
   # (#1013, #852). The real fraktor-actor without std is linked for

@@ -81,9 +81,18 @@ def selected(host: str, result: str | None = None) -> str:
 B_SELECTED_OK = selected(WITH_DEADLINES, FIRED)
 A_SELECTED_PANIC = selected(HOST_ONLY, MARKER_PANIC)
 
-# The marker probe: two identical marker statics kept apart, or folded.
+# The marker probe: two identical marker statics kept apart, or folded, and
+# the positive control, two identical functions.
 MARKERS_DISTINCT = "markers distinct"
 MARKERS_FOLDED = "markers folded"
+
+
+def probe_outcome(stdout: str) -> str | None:
+    """What the marker probe printed: the markers, then the control."""
+    seen = read_observations(stdout).get("probe", {})
+    if "markers" not in seen or "functions" not in seen:
+        return None
+    return f"markers {seen['markers']}, functions {seen['functions']}"
 
 # lld, GNU ld, ld64, and MSVC's link.exe (LNK2019, LNK2005).
 MISSING_WORDS = re.compile(r"undefined symbol|undefined reference|Undefined symbols|unresolved external symbol")
@@ -208,7 +217,7 @@ def deadline_scenarios() -> list[Scenario]:
             "deadline: marker probe, two `static PROVIDER: u8 = 0` of two crates",
             (),
             ("marker_probe",),
-            MARKERS_DISTINCT,
+            f"{MARKERS_DISTINCT}, functions folded",
             recorded_only=True,
             workspace="deadline",
             package="deadline-user",
@@ -421,10 +430,14 @@ def run_probe(scenario: Scenario, profile: str) -> tuple[str, str]:
     """Runs the marker probe, and returns whether the two markers kept apart."""
     path = HERE / scenario.workspace / "target" / profile / (scenario.bins[0] + EXE)
     ran = subprocess.run([str(path)], capture_output=True, text=True, check=False)
-    markers = read_observations(ran.stdout).get("probe", {}).get("markers")
-    if ran.returncode != 0 or markers is None:
+    outcome = probe_outcome(ran.stdout)
+    if ran.returncode != 0 or outcome is None:
         return f"exit {ran.returncode}", ran.stderr.strip()[-200:]
-    return (MARKERS_FOLDED if markers == "folded" else MARKERS_DISTINCT), f"{scenario.bins[0]}: probe.markers={markers}"
+    # Folded functions show that identical code folding was in effect, so
+    # distinct markers then mean it kept them apart; with the functions apart
+    # too, the probe says nothing about the markers.
+    meaning = "folding in effect" if "functions folded" in outcome else "folding not in effect: markers not measured"
+    return outcome, f"{scenario.bins[0]}: {meaning}"
 
 
 # The libraries whose objects a deadline scenario inspects with `nm`.
@@ -580,6 +593,7 @@ def main() -> int:
     symbol = symbol_for(PORT_MANIFEST.read_text())
     where = f"{platform.system()} {platform.machine()} {arguments.label}".strip()
     rows = [f"### Execution host link check, {where}", "", f"Symbol: `{symbol}`", ""]
+    rows += [f"RUSTFLAGS: `{os.environ.get('RUSTFLAGS', '')}`", ""]
     rows += [
         "| scenario | os | profile | expected | observed | verdict | detail |",
         "|:--|:--|:--|:--|:--|:--|:--|",

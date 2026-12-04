@@ -160,6 +160,13 @@ class DeadlineTest(unittest.TestCase):
         chosen = next(s for s in check.deadline_scenarios() if s.name == "deadline (a): control (iii) blocking-api on, ask never called")
         self.assertEqual((chosen.expect, chosen.recorded_only), (check.MISSING, False))
 
+    def test_the_marker_probe_reads_the_markers_and_the_control(self):
+        self.assertEqual(
+            check.probe_outcome("probe.markers=distinct\nprobe.functions=folded\nprobe.twins=7\n"),
+            "markers distinct, functions folded",
+        )
+        self.assertIsNone(check.probe_outcome("probe.markers=distinct\n"))
+
     def test_the_host_selected_and_the_deadline_that_fired(self):
         stdout = "ask.host=with_deadlines\nask.deadline=fired\n"
         self.assertEqual(check.deadline_outcome(0, stdout, ""), check.B_SELECTED_OK)
