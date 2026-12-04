@@ -1,9 +1,10 @@
-use std::{ops::Range, path::Path};
+use std::{ops::Range, path::Path, rc::Rc};
 
 use syn::{AttrStyle, Item, ItemExternCrate, Visibility};
 
 use crate::{
   ast, check_context::CheckContext, manifest, position::Position, rule::Rule, sink::Sink, source_file::SourceFile,
+  workspace::Workspace,
 };
 
 mod cfg_predicate;
@@ -25,6 +26,7 @@ pub(crate) struct TestsLocation;
 const INLINE_TEST_MODULE: &str = "`mod tests { ... }` は兄弟ファイル `<module>_test.rs` に置いてください。テストモジュールを `<module>_test.rs` へ丸ごと移し、親ファイルには `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` だけを残してください";
 const CFG_TEST_ITEM: &str = "本番モジュールに、試験のビルドかどうかで有無が変わるコード（`#[cfg(test)]`、`all(test, ..)`、`any(test, ..)`、`not(test)` などの cfg）は置けません。試験専用のコードは `<module>_test.rs` へ移し、親ファイルに `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` を宣言してください。試験のときだけ製品の処理を差し替えるのではなく、試験も製品と同じ経路を通してください。構造体のメソッドなら、テストファイル側で `impl 型名 { ... }` を定義し `use super::*;` で型やフィールドに触ってください";
 const DIRECT_TEST_ATTRIBUTE: &str = "テスト関数は専用の `<module>_test.rs` に移してください。依存するヘルパーも一緒に移し、親ファイルに `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` を宣言してください";
+const CRATE_ROOTS_UNKNOWN: &str = "crate の根を `cargo metadata` で確かめられないので、試験用の `extern crate std;` を通せません。`Cargo.toml` を直してください。";
 const INNER_CFG_TEST: &str = "テストファイル内で `#![cfg(test)]` は使えません。この属性を削除し、親ファイルに `#[cfg(test)] #[path = \"<module>_test.rs\"] mod tests;` を宣言してテストモジュールを有効化してください";
 
 impl Rule for TestsLocation {
@@ -36,14 +38,15 @@ impl Rule for TestsLocation {
     false
   }
 
-  fn check(&self, file: &SourceFile, _cx: &CheckContext<'_>, sink: &mut Sink) {
+  fn check(&self, file: &SourceFile, cx: &CheckContext<'_>, sink: &mut Sink) {
     let source = file.text();
     if is_tests_path(file.path()) {
       report_all(sink, source, find_inner_cfg_test_attributes(source), INNER_CFG_TEST);
       return;
     }
     report_all(sink, source, find_inline_test_modules(source), INLINE_TEST_MODULE);
-    report_all(sink, source, find_cfg_test_items(source, &std_links_for_tests(file)), CFG_TEST_ITEM);
+    let std_links = std_links_for_tests(file, cx.workspace, sink);
+    report_all(sink, source, find_cfg_test_items(source, &std_links), CFG_TEST_ITEM);
     report_all(sink, source, find_direct_test_attributes(source), DIRECT_TEST_ATTRIBUTE);
   }
 }
@@ -133,18 +136,21 @@ fn find_cfg_test_items(src: &str, std_links: &[Position]) -> Vec<Range<usize>> {
 /// Where the `cfg` of each `extern crate std;` that builds the tests of a
 /// `no_std` crate on the host starts.
 ///
-/// Only an item directly in the root of a target of the package
-/// (`manifest::is_target_root`) counts, written `extern crate std;` with no
-/// rename and no visibility, whose only attribute is a `cfg` that holds only
-/// in tests. It links the standard library and holds no code, so no product
-/// path changes. The same declaration inside a function or a module, in
-/// another file of the same name, or with another attribute or doc comment
-/// does not count.
-fn std_links_for_tests(file: &SourceFile) -> Vec<Position> {
+/// Only an item directly in the source file of a lib or bin target counts,
+/// as `cargo metadata` lists the targets of the workspace. It is written
+/// `extern crate std;` with no rename and no visibility, and its only
+/// attribute is a `cfg` that holds only in tests. It links the standard
+/// library and holds no code, so no product path changes. The same
+/// declaration inside a function or a module, in another file of the same
+/// name, or with another attribute or doc comment does not count.
+///
+/// When the target list cannot be read, nothing counts and each candidate
+/// is reported with the reason, so the check fails instead of guessing.
+fn std_links_for_tests(file: &SourceFile, workspace: &Workspace, sink: &mut Sink) -> Vec<Position> {
   let Some(syntax) = file.ast() else {
     return Vec::new();
   };
-  let links: Vec<Position> = syntax
+  let candidates: Vec<Position> = syntax
     .items
     .iter()
     .filter_map(|item| match item {
@@ -152,10 +158,23 @@ fn std_links_for_tests(file: &SourceFile) -> Vec<Position> {
       | _ => None,
     })
     .collect();
-  if links.is_empty() || !manifest::is_target_root(file.path()) {
-    return Vec::new();
+  if candidates.is_empty() {
+    return candidates;
   }
-  links
+  let targets = match manifest::crate_dir(file.path()) {
+    | Some(crate_dir) => workspace.cargo_targets(&crate_dir),
+    | None => Rc::new(Err("`Cargo.toml` が見つかりません".to_string())),
+  };
+  match &*targets {
+    | Ok(targets) if targets.has_root(file.path()) => candidates,
+    | Ok(_) => Vec::new(),
+    | Err(error) => {
+      for at in candidates {
+        sink.report(at, format!("{CRATE_ROOTS_UNKNOWN}{error}"));
+      }
+      Vec::new()
+    },
+  }
 }
 
 fn links_std_for_tests(item: &ItemExternCrate) -> bool {

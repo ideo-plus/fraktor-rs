@@ -56,13 +56,12 @@
 - **crate の根の `extern crate std;`。** no_std の crate の試験をホストで組み立てる宣言だけを、構文木で確かめて通す。
   std をつなぐだけで実行の処理を持たず、製品の実行の経路を変えない（オーナーが認めたのは、試験をホストの上で
   組み立てることである）。条件は次のすべて
-  - ファイルが、Cargo がそのパッケージの lib か bin のターゲットにするパスである（`src/manifest.rs` の
-    `target_roots`）。もっとも近い `Cargo.toml` の `[lib]` と `[[bin]]` の `path` と、Cargo の自動検出の規則で決める
-    （`autolib` が `false` でなければ `src/lib.rs`、`autobins` が `false` でなければ `src/main.rs`、`src/bin/*.rs`、
-    `src/bin/*/main.rs`、path の無い `[[bin]]` は名前から推す）。自動検出を無効にした crate の `src/lib.rs` や
-    `src/main.rs`、サブディレクトリの `lib.rs` や `main.rs` は根にならない。edition 2015 の、ターゲットを宣言すると
-    自動検出が止まる規則は読まない（workspace の crate はどれも edition 2024）。対照の crate の根は
-    `cargo metadata --offline --no-deps` の一覧で確かめ、試験のコメントに残した
+  - ファイルが、lib か bin のターゲットのソースである。`cargo metadata --format-version 1 --no-deps --offline` が返す
+    `packages[].targets[].src_path` で決める（`src/cargo_targets.rs`）。Cargo の判定（明示した path、自動検出、
+    `autolib`・`autobins`、同じ名前の明示した bin が自動検出の候補を隠すこと、`.` で始まるファイルを列挙しないこと）を
+    syn-check で推し量らない。一覧は workspace ごとに 1 回だけ取り、ファイルの間で使い回す。一覧が取れないとき
+    （`Cargo.toml` が無い、`cargo metadata` が失敗する）は、推測に戻らず、宣言の位置に理由つきの違反を出し、宣言も通さない。
+    対照の crate の根は、試験のコメントに `cargo metadata` の一覧を残した
   - 根の直下の項目で、`extern crate std;` と書かれている（別名も可視性も無い）。関数やインラインのモジュールの
     中の宣言は、宣言そのものに cfg が付いていても通さない
   - 属性は、試験のビルドでしか成り立たない cfg の 1 つだけである。cfg の前や後の別の属性、doc コメントも許さない

@@ -7,6 +7,7 @@
 use std::{path::PathBuf, time::Instant};
 
 pub mod ast;
+mod cargo_targets;
 pub mod check_context;
 pub mod layout;
 mod manifest;
