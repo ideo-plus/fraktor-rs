@@ -40,8 +40,8 @@ pub(crate) struct WindowsAdapter {
 }
 
 impl WindowsAdapter {
-  // Only the IP Helper on Windows, and the tests, build adapters.
-  #[cfg(any(windows, test))]
+  // Only the IP Helper on Windows builds adapters.
+  #[cfg(windows)]
   pub(crate) fn new(up: bool, dns_servers: Vec<SocketAddr>) -> Self {
     Self { up, dns_servers }
   }
