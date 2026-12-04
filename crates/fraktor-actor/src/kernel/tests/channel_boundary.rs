@@ -13,11 +13,16 @@ use std::{
     mpsc::{self, Receiver, Sender},
     Arc, Mutex,
   },
+  thread,
   time::Instant,
 };
 
 use super::{CondvarSignal, UnwindCatcher};
-use crate::kernel::{executor::ShardBoundary, message::Envelope};
+use crate::kernel::{
+  actor_system::ActorSystem,
+  executor::ShardBoundary,
+  message::{Envelope, Message},
+};
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
 
@@ -121,4 +126,53 @@ impl ShardBoundary for ChannelBoundary {
   fn close(&self) {
     *self.lock_open() = false;
   }
+}
+
+fn poll_while_another_thread_waits(poll: impl FnOnce(&ChannelBoundary) -> Option<Envelope> + Send) {
+  const DEADLINE: Duration = Duration::from_secs(10);
+  let boundary = Arc::new(ChannelBoundary::new());
+  let system = ActorSystem::new("ChannelBoundarySpec", boundary.clone());
+  let recipient = system.dead_letters();
+  let boundary = boundary.as_ref();
+
+  thread::scope(|scope| {
+    let (started_tx, started_rx) = mpsc::channel();
+    let waiter = scope.spawn(move || {
+      started_tx.send(()).expect("the test waits for the thread to start");
+      boundary.poll_within(Duration::from_secs(60))
+    });
+    started_rx.recv().expect("the waiting thread starts");
+    thread::sleep(Duration::from_millis(200));
+
+    let (polled_tx, polled_rx) = mpsc::channel();
+    let poller = scope.spawn(move || {
+      polled_tx.send(poll(boundary)).expect("the test waits for the poll result");
+    });
+    let polled = polled_rx.recv_timeout(DEADLINE);
+
+    boundary.post(Envelope::new(recipient.clone(), Message::new(7_u32), recipient));
+    let waited = waiter.join().expect("the waiting thread does not panic");
+    poller.join().expect("the polling thread does not panic");
+
+    assert!(polled.expect("the second poll returns within the deadline while the first one waits").is_none());
+    let envelope = waited.expect("the waiting poll receives the envelope posted to wake it");
+    assert_eq!(envelope.message().downcast_ref::<u32>(), Some(&7));
+  });
+}
+
+#[test]
+fn a_short_poll_within_keeps_its_max_while_another_thread_waits_long() {
+  const MAX: Duration = Duration::from_millis(50);
+
+  poll_while_another_thread_waits(|boundary| {
+    let started = Instant::now();
+    let polled = boundary.poll_within(MAX);
+    assert!(started.elapsed() >= MAX, "the short poll waits its whole max");
+    polled
+  });
+}
+
+#[test]
+fn a_poll_does_not_wait_for_another_thread_that_waits_long() {
+  poll_while_another_thread_waits(ChannelBoundary::poll);
 }
