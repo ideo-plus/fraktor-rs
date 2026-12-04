@@ -1619,9 +1619,25 @@ impl Executor {
     Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults())
   }
 
-  /// Registers `watcher` for `target` with a custom notice message.
+  /// Registers `watcher` for `target` with `message` as the notice, by
+  /// running the watcher's own `ActorContext::watch_with` on its cell's
+  /// lent state, as a lifecycle hook does. The user guardian's watches do
+  /// not read the cell's state.
   pub(crate) fn watch_with(&self, watcher: &ActorRef, target: &ActorRef, message: Message) {
-    self.add_external_watch(watcher, target, Some(message));
+    let mailbox = self.mailbox_of(watcher);
+    let lent =
+      mailbox.as_ref().and_then(|mailbox| mailbox.with_cell_mut(|cell| (cell.take_stack(), cell.take_local_state())));
+    let (mut stack, mut local) = lent.unwrap_or_else(|| {
+      assert!(self.is_user_guardian(watcher), "watch_with needs the watcher's cell");
+      (BehaviorStack::new(), crate::kernel::executor::CellLocalState::unlimited())
+    });
+    ActorContext::new(watcher, self.dead_letters(), self, &mut stack, &mut local).watch_with(target, message);
+    if let Some(mailbox) = mailbox {
+      mailbox.with_cell_mut(|cell| {
+        cell.restore_stack(stack);
+        cell.restore_local_state(local);
+      });
+    }
   }
 }
 
