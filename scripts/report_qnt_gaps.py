@@ -43,9 +43,17 @@ class Target:
     tracking_issue: int | None = None
     evidence: dict = field(default_factory=dict)
 
+    def fixture_key(self):
+        reach = self.evidence.get("reach", {})
+        return reach.get("fixture_key", self.run)
+
     def scope(self):
+        reach = self.evidence.get("reach", {})
+        mutant = self.evidence.get("rust", {})
+        sampling = (reach.get("seed"), reach.get("samples"), reach.get("steps"))
         return (self.issue, self.behavior, self.spec, self.module, self.run, self.replay,
-                self.evidence.get("operation"), self.evidence.get("observation"))
+                self.evidence.get("operation"), self.evidence.get("observation"),
+                self.fixture_key(), sampling, mutant.get("fixture_key"))
 
     def describe(self, name):
         entry = self.module if self.run is None else f"{self.module}::{self.run}"
@@ -225,9 +233,7 @@ def target_gap(root, specs, replays, target):
     runs = module_runs(specs[target.spec].read_text(encoding="utf-8"), target.module)
     if runs is None or (target.run is not None and target.run not in runs):
         return "期待する run の欠落", "対象のモジュールか run がない", runs or set()
-    reach = target.evidence.get("reach", {})
-    key = reach.get("fixture_key", target.run)
-    gap = replay_gap(root, replays, target.spec, target.replay, key)
+    gap = replay_gap(root, replays, target.spec, target.replay, target.fixture_key())
     return "再生の欠け", gap, runs
 
 

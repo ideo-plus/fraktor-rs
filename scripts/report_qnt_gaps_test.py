@@ -240,6 +240,22 @@ class EvidencePolicyTests(unittest.TestCase):
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_new_trace_key_makes_old_missing_evidence_required(self):
+        target = self.targets["bug-430"]
+        target["tracking_issue"] = 923
+        evidence = target["evidence"]
+        evidence.pop("quint")
+        evidence.pop("rust")
+        self.write_targets()
+        self.base = self.snapshot()
+        evidence["reach"]["fixture_key"] = target["run"]
+        self.assertEqual(self.report("--enforce").returncode, 0)
+
+        evidence["reach"]["fixture_key"] = "anotherThreadIsRefusedTest"
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-430`", result.stdout)
+
     def test_losing_the_spec_is_new_even_when_evidence_was_missing(self):
         self.targets.pop("bug-688-c8")
         target = self.targets["bug-430"]
