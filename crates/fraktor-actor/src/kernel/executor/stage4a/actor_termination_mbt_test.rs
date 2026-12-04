@@ -50,18 +50,16 @@ use alloc::{
 
 use serde::Deserialize;
 
-use crate::{
-  adaptor::{ChannelBoundary, UnwindCatcher},
-  kernel::{
-    actor::{Actor, ActorContext, Kill, Props, Terminated},
-    actor_path::ActorPath,
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    message::Message,
-    setup::ActorSystemSetup,
-    supervision::{Directive, FailureKind, GuardianSupervisorStrategy, SupervisorStrategy},
-    sync::Arc,
-  },
+use crate::kernel::{
+  actor::{Actor, ActorContext, Kill, Props, Terminated},
+  actor_path::ActorPath,
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  message::Message,
+  setup::ActorSystemSetup,
+  supervision::{Directive, FailureKind, GuardianSupervisorStrategy, SupervisorStrategy},
+  sync::Arc,
+  tests::{ChannelBoundary, UnwindCatcher},
 };
 
 const ACTORS: [&str; 4] = ["p", "c1", "c2", "g"];

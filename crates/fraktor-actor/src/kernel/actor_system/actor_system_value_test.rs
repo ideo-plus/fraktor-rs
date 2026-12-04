@@ -39,7 +39,7 @@ use crate::kernel::setup::ActorSystemSetup;
 use crate::kernel::setup::Setup;
 
 use super::ActorSystem;
-use crate::adaptor::ChannelBoundary;
+use crate::kernel::tests::ChannelBoundary;
 
 /// The stage 4b red unit tests (design of #234, section 11.13.12).
 ///
@@ -224,21 +224,25 @@ fn every_constructor_refuses_an_invalid_name_with_the_original_message() {
     ("new", system),
     ("with_setup", |name| ActorSystem::with_setup(name, Arc::new(QueueBoundary::new()), ActorSystemSetup::empty())),
     ("with_failure_catcher", |name| {
-      ActorSystem::with_failure_catcher(name, Arc::new(QueueBoundary::new()), Arc::new(crate::adaptor::UnwindCatcher))
+      ActorSystem::with_failure_catcher(
+        name,
+        Arc::new(QueueBoundary::new()),
+        Arc::new(crate::kernel::tests::UnwindCatcher),
+      )
     }),
     ("with_setup_and_failure_catcher", |name| {
       ActorSystem::with_setup_and_failure_catcher(
         name,
         Arc::new(QueueBoundary::new()),
         ActorSystemSetup::empty(),
-        Arc::new(crate::adaptor::UnwindCatcher),
+        Arc::new(crate::kernel::tests::UnwindCatcher),
       )
     }),
     ("with_dead_letter_trampoline", |name| {
       ActorSystem::with_dead_letter_trampoline(
         name,
         Arc::new(QueueBoundary::new()),
-        Arc::new(crate::adaptor::SenderThreadTrampoline::new()),
+        Arc::new(crate::kernel::tests::SenderThreadTrampoline::new()),
       )
     }),
   ];
@@ -524,8 +528,8 @@ impl Actor for FailingChild {
 
 #[test]
 fn a_child_started_with_the_stopping_strategy_stops_and_tells_its_watcher() {
-  use crate::adaptor::UnwindCatcher;
   use crate::kernel::supervision::SupervisorStrategy;
+  use crate::kernel::tests::UnwindCatcher;
 
   let observed = Arc::new(Mutex::new(Vec::<Terminated>::new()));
   let watched = Arc::new(Mutex::new(None));
@@ -907,7 +911,7 @@ fn a_child_whose_post_restart_fails_is_stopped() {
   let watched = Arc::new(Mutex::new(None));
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let watcher = system.actor_of(Props::new({
     let observed = Arc::clone(&observed);
     let watched = Arc::clone(&watched);
@@ -939,7 +943,7 @@ fn a_child_whose_factory_fails_on_restart_is_stopped() {
   let watched = Arc::new(Mutex::new(None));
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let watcher = system.actor_of(Props::new({
     let observed = Arc::clone(&observed);
     let watched = Arc::clone(&watched);
@@ -1012,7 +1016,7 @@ fn a_child_whose_factory_fails_stops_the_retained_instance_again() {
   let watched = Arc::new(Mutex::new(None));
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let watcher = system.actor_of(Props::new({
     let observed = Arc::clone(&observed);
     let watched = Arc::clone(&watched);
@@ -1060,7 +1064,7 @@ fn a_child_whose_post_restart_fails_stops_the_old_and_new_instances() {
   let watched = Arc::new(Mutex::new(None));
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let watcher = system.actor_of(Props::new({
     let observed = Arc::clone(&observed);
     let watched = Arc::clone(&watched);
@@ -1120,7 +1124,7 @@ fn a_child_whose_pre_start_always_fails_stops_under_the_default_strategy() {
   let watched = Arc::new(Mutex::new(None));
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let watcher = system.actor_of(Props::new({
     let observed = Arc::clone(&observed);
     let watched = Arc::clone(&watched);
@@ -1154,7 +1158,7 @@ fn a_child_told_to_kill_stops_under_the_default_strategy() {
   let watched = Arc::new(Mutex::new(None));
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let watcher = system.actor_of(Props::new({
     let observed = Arc::clone(&observed);
     let watched = Arc::clone(&watched);
@@ -1250,7 +1254,7 @@ fn a_start_failure_is_offered_to_the_decider() {
   let received = Arc::new(Mutex::new(Vec::<&'static str>::new()));
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let parent = system.actor_of(Props::new(|| NoOp));
   let strategy =
     crate::kernel::supervision::SupervisorStrategy::one_for_one(3).with_decider(|_child, failure| match failure {
@@ -1283,7 +1287,7 @@ fn a_start_failure_is_offered_to_the_decider() {
 fn a_name_is_free_again_after_a_child_that_failed_its_start_stopped() {
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let parent = system.actor_of(Props::new(|| NoOp));
   let failed = system.downgrade().spawn_child(
     &parent,
@@ -1344,7 +1348,7 @@ impl Actor for StopsAChildThenFails {
 fn a_stop_requested_before_a_failure_still_runs() {
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
   let mut system =
-    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::adaptor::UnwindCatcher));
+    ActorSystem::with_failure_catcher("PekkoCustomSpec", boundary, Arc::new(crate::kernel::tests::UnwindCatcher));
   let victim = system.actor_of(Props::new(|| NoOp));
   let failing = system.actor_of(Props::new({
     let victim = victim.clone();
@@ -1400,7 +1404,7 @@ fn the_dead_letter_listener_publishes_to_the_event_sink_installed_after_it_start
 
 fn with_catcher(name: &str) -> ActorSystem {
   let boundary: Arc<dyn ShardBoundary> = Arc::new(QueueBoundary::new());
-  ActorSystem::with_failure_catcher(name, boundary, Arc::new(crate::adaptor::UnwindCatcher))
+  ActorSystem::with_failure_catcher(name, boundary, Arc::new(crate::kernel::tests::UnwindCatcher))
 }
 
 /// Creates a grandchild named "grand" and then fails its start, so the stop

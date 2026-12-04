@@ -20,7 +20,6 @@ use core::time::Duration;
 use portable_atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
@@ -30,6 +29,7 @@ use crate::kernel::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
 };
 use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::tests::ChannelBoundary;
 
 struct RecordingScheduler {
   scheduled: Mutex<Vec<Arc<TaskHolder>>>,

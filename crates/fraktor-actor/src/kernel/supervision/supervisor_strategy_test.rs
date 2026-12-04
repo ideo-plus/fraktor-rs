@@ -19,7 +19,6 @@
 use alloc::format;
 use alloc::sync::Arc;
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::next_actor_ref;
 use crate::kernel::actor_ref::ActorRef;
@@ -29,6 +28,7 @@ use crate::kernel::supervision::RestartHistory;
 use crate::kernel::supervision::RestartLimit;
 use crate::kernel::supervision::RestartWindow;
 use crate::kernel::supervision::SupervisorStrategy;
+use crate::kernel::tests::ChannelBoundary;
 
 use core::time::Duration;
 

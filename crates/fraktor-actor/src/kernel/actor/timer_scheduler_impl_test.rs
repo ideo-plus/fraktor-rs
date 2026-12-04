@@ -20,7 +20,6 @@ use core::time::Duration;
 use spin::Mutex;
 
 use super::TimerSchedulerImpl;
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{
   InfluenceReceiveTimeoutTimerMsg, NotInfluenceReceiveTimeout, NotInfluenceReceiveTimeoutTimerMsg, TimerScheduler,
 };
@@ -31,6 +30,7 @@ use crate::kernel::scheduler::{
   Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
 };
 use crate::kernel::sync::Arc;
+use crate::kernel::tests::ChannelBoundary;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RecordedKind {

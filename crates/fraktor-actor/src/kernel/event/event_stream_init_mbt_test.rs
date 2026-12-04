@@ -67,17 +67,14 @@ use quint_connect::{
 use serde::Deserialize;
 
 use super::super::{EventStream, UnsubscriberNotice};
-use crate::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    event::EventClass,
-    executor::ShardBoundary,
-    message::Message,
-    sync::Arc,
-    tests::{pick_bool, pick_i64, run_mbt},
-  },
+use crate::kernel::{
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  event::EventClass,
+  executor::ShardBoundary,
+  message::Message,
+  sync::Arc,
+  tests::{pick_bool, pick_i64, run_mbt, ChannelBoundary},
 };
 
 const SPEC: &str = "specs/event_stream_init.qnt";

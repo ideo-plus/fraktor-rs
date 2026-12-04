@@ -37,7 +37,7 @@ use quint_connect::{
 use serde::{Deserialize, Deserializer};
 
 use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
-use crate::adaptor::UnwindCatcher;
+use crate::kernel::tests::UnwindCatcher;
 use crate::kernel::{
   actor::{DeadLetter, FunctionRef, Terminated},
   event::EventClass,

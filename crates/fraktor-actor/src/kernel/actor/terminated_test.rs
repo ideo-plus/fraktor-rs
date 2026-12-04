@@ -2,9 +2,9 @@
 
 use alloc::sync::Arc;
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::tests::ChannelBoundary;
 
 use super::Terminated;
 

@@ -14,12 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::routing::{Routee, RoutingLogic, SmallestMailboxRoutingLogic};
 use crate::kernel::sync::Arc;
+use crate::kernel::tests::ChannelBoundary;
 
 struct NoOpActor;
 

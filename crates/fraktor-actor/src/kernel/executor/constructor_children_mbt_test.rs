@@ -2,17 +2,14 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::{
-  adaptor::{ChannelBoundary, UnwindCatcher},
-  kernel::{
-    actor::{Actor, ActorContext, ActorCreationError, Props},
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    message::Message,
-    supervision::SupervisorStrategy,
-    sync::Arc,
-    tests::{assert_rejects_mutants, pick_bool, run_mbt},
-  },
+use crate::kernel::{
+  actor::{Actor, ActorContext, ActorCreationError, Props},
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  message::Message,
+  supervision::SupervisorStrategy,
+  sync::Arc,
+  tests::{assert_rejects_mutants, pick_bool, run_mbt, ChannelBoundary, UnwindCatcher},
 };
 
 const CHILD_NAME: &str = "worker";

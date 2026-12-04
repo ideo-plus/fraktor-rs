@@ -12,15 +12,24 @@
 
 use std::{cell::Cell, rc::Rc};
 
+mod channel_boundary;
 #[allow(dead_code)] // The native controls additionally call the wrapping assertion.
 mod checks;
+mod condvar_signal;
 mod critical;
 mod mbt_support_test;
+mod sender_thread_trampoline;
+mod std_execution_host;
+mod unwind_catcher;
 
+pub(crate) use channel_boundary::ChannelBoundary;
+use condvar_signal::CondvarSignal;
 pub(crate) use mbt_support_test::{
   assert_rejects_mutants, assert_rejects_run_mutants, pick_bool, pick_enum, pick_i64, pick_value, replay_mbt, run_mbt,
   run_mbt_with_step, ModelEntry,
 };
+pub(crate) use sender_thread_trampoline::SenderThreadTrampoline;
+pub(crate) use unwind_catcher::UnwindCatcher;
 
 use self::critical::{assert_critical_section, Use};
 use super::id_allocator::{tests::with_read_probe, IdAllocator};

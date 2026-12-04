@@ -28,18 +28,15 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::{death_watch_executor, Actor, ActorContext, ActorRef, EventStreamBus, Executor, Message, Props};
-use crate::{
-  adaptor::UnwindCatcher,
-  kernel::{
-    actor::{DeadLetter, ReceiveTimeout, ReceiveTimeoutSetting},
-    dispatch::Mailbox,
-    event::EventClass,
-    message::Envelope,
-    supervision::SupervisorStrategy,
-    sync::Arc,
-    tests::{assert_rejects_mutants, pick_bool, pick_enum, run_mbt},
-    Clock,
-  },
+use crate::kernel::{
+  actor::{DeadLetter, ReceiveTimeout, ReceiveTimeoutSetting},
+  dispatch::Mailbox,
+  event::EventClass,
+  message::Envelope,
+  supervision::SupervisorStrategy,
+  sync::Arc,
+  tests::{assert_rejects_mutants, pick_bool, pick_enum, run_mbt, UnwindCatcher},
+  Clock,
 };
 
 const FINITE_TIMEOUT: Duration = Duration::from_secs(1_000);
