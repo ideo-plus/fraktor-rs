@@ -431,16 +431,16 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
     // Before #449 a watch of a cell of another system was answered as from
     // a closed target; the executors tell `w` nothing while `o` is alive.
     Control {
-      name:    "foreign_watch_answered_as_closed",
-      traces:  include_str!("../../../tests/death_watch_foreign_watch_answered_as_closed_traces.json"),
+      name:    "foreign_watch",
+      traces:  include_str!("../../../tests/death_watch_foreign_watch_traces.json"),
       at:      r#"receiveTerminated("w")"#,
       differs: |model, executor| model.received("w", "o") && !executor.received("w", "o"),
     },
     // Before #400 the default pre_restart stopped a watched child without
     // unwatching it; the restarted parent gets no Terminated of that child.
     Control {
-      name:    "pre_restart_keeps_watch",
-      traces:  include_str!("../../../tests/death_watch_pre_restart_keeps_watch_traces.json"),
+      name:    "no_unwatch",
+      traces:  include_str!("../../../tests/death_watch_no_unwatch_traces.json"),
       at:      r#"receiveTerminated("p")"#,
       differs: |model, executor| model.received("p", "c") && !executor.received("p", "c"),
     },

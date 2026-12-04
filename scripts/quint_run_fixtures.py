@@ -316,8 +316,7 @@ FIXTURES = {
         mutants=(
             Mutant("ignore_dwn_if_not_watching",
                    (("action init = initWith(Ok)", "action init = initWith(IgnoreDWNIfNotWatching)"),), ("parentNotWatchingWitnessTest",)),
-            Mutant("foreign_watch_answered_as_closed", (), ("foreignWatchAnsweredAsClosedTest",)),
-            Mutant("pre_restart_keeps_watch", (), ("preRestartKeepsWatchTest",)),
+            Mutant("foreign_watch", (), ("foreignWatchAnsweredAsClosedTest",)), Mutant("no_unwatch", (), ("preRestartKeepsWatchTest",)),
         ),
     ),
     "event_sink_replacement": Fixture(
