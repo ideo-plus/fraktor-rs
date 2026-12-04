@@ -178,8 +178,19 @@ port の定義は動かないので、17件の型名の表示は変わらない�
 |:--|:--|:--|:--|
 | PORT | `fraktor-actor-kernel`（移る間は `fraktor-actor` も） | `fraktor_actor_port` | 17（変えない） |
 | ADAPTOR_STD | `fraktor-actor` | `fraktor_actor_adaptor_std` | 10（変えない） |
-| KERNEL_CRATE（新しい出所） | `fraktor-actor` | `fraktor_actor_kernel`。依存は `{path="../fraktor-actor-kernel"}`、`std` が `fraktor-actor-kernel/blocking-api` を有効にすること | `src/lib.rs` の `kernel` 1件、`src/adaptor.rs` の `TerminationWaitError` 1件と ask の9件 |
+| KERNEL_CRATE（新しい出所） | `fraktor-actor` | `fraktor_actor_kernel`。依存は `{path="../fraktor-actor-kernel"}`、`std` が `fraktor-actor-kernel/blocking-api` を有効にすること | 11（下の内訳） |
 | KERNEL（同じ crate の `crate::kernel::...`） | `fraktor-actor` | — | 1（`TerminationWaitError`）。移る間だけ残し、分割の PR で消す |
+
+KERNEL_CRATE の11件の内訳（規則の PR の 60be633b2、`port_reexport.rs` の `KERNEL_CRATE`）。どれも承認の範囲の中で、ほかは足していない。
+
+| # | ファイル | 再公開する名前（出所） | 承認 |
+|:--|:--|:--|:--|
+| 1 | `src/lib.rs` | `kernel`（`fraktor_actor_kernel::kernel`） | e38169（バンドルの根の `kernel`） |
+| 2 | `src/adaptor.rs` | `TerminationWaitError`（`fraktor_actor_kernel::kernel::actor_system`） | e38169（定義元の変更） |
+| 3〜9 | `src/adaptor.rs` | `AskFuture`、`AskError`、`StatusAskFuture`、`StatusAskError`、`StatusReply`、`StatusReplyAck`、`ErrorMessage`（`fraktor_actor_kernel::kernel::pattern`） | e38154 |
+| 10〜11 | `src/adaptor.rs` | `ResolveOneFuture`、`ActorNotFound`（`fraktor_actor_kernel::kernel::actor`） | e38154 |
+
+`src/adaptor.rs` の分は10件で、ask の9型と `TerminationWaitError` である。11件目は `src/lib.rs` の根の `kernel` で、別のファイルの1件である。
 
 - 移る間：規則の PR がマージされた時点の main は、まだ分けていない。規則の PR の CI は、新しい規則を今の crates に流すので、今の形（`fraktor-actor` が17件を再公開する）も通す必要がある。分割の PR の CI は、base の規則（「syn checker at the base」）でも通る必要があるので、分けた後の形も、規則の PR で通す。
 - 分割の PR では、移る間の許可（PORT の `fraktor-actor`、KERNEL の1件）を消す。規則を厳しくする変更は、crates と同じ PR でよい（base の規則でも、この変更の規則でも通る）。
