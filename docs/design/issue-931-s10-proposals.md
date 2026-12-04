@@ -323,7 +323,7 @@ host の記号の型について、2つの案を両方作った。本物の crat
    - もう1つの形：`fraktor_actor_port::deadline::{DeadlineTimer, deadline_timer, …}`。`deadline` を `pub mod` にするには、module-wiring の規則（末端のモジュールの `pub mod` は違反）から、`deadline` の下に子のモジュールを置く必要がある。作っていない。
    - 型の別名2つ（`DeadlineDecision`、`DeadlineJob`）を公開の名前にするか（17 のとおり clippy から要る）。
 3. マクロの形：`define_execution_host!(Host, deadlines)`。`Host` は `ExecutionHost` と `DeadlineTimer` の両方を実装する1つの値の式で、`deadlines` は決まった語である。期限の記号だけを定める形は無い。`define_execution_host!(Host)` は今と同じに使え、案 b では印の記号も定める。マクロは `#[doc(hidden)]` のままにするか。
-4. `blocking-api` を有効にして期限つきの ask を呼ばないときのリンク：macOS では、案 a と案 b、debug と release のどれでもリンクした（fixture の kernel）。Linux は未測。次から選ぶ。
+4. `blocking-api` を有効にして期限つきの ask を呼ばないときのリンク：macOS では、案 a と案 b、debug と release のどれでもリンクした（fixture の kernel）。Linux は §22。次から選ぶ。
    - (α) 「`blocking-api` を有効にする host は `deadlines` を定める」と契約に書く。リンカの振る舞いに依らない。
    - (β) 「期限つきの ask を呼ばなければリンクする」と契約に書く。Linux の CI と、本物の kernel の crate での同じ対照（S10-3）の両方がリンクを示したときだけ選べる。
 5. 提供元の混在の扱い：(ii) の3つの結果（B で成功、A で panic、重複のリンクの誤り）を契約として受け入れるか。panic の文は「the execution host and the deadline timer come from different invocations of `define_execution_host!`: more than one crate of the binary defines the execution host」。
@@ -332,9 +332,33 @@ host の記号の型について、2つの案を両方作った。本物の crat
 
 | 構成 | 案 a で保証されること | 案 b で保証されること | 根拠 |
 |:--|:--|:--|:--|
-| バンドルだけ（std） | host と期限の時計は、バンドルの1回の呼び出し（`StdExecutionHost, deadlines`）から来る。ask の期限は今と同じ時刻に来る | 同じ | 案 b：本物の ask の試験（18）が通った。案 a：本物の crate では未測（fixture の「標準」の行は macOS で通った）。Linux は未測 |
+| バンドルだけ（std） | host と期限の時計は、バンドルの1回の呼び出し（`StdExecutionHost, deadlines`）から来る。ask の期限は今と同じ時刻に来る | 同じ | 案 b：本物の ask の試験（18）が通った。案 a：本物の crate では未測（fixture の「標準」の行は macOS で通った）。Linux は §22 |
 | バンドルだけ（no_std） | 期限の記号を参照しない（ask が組まれない）。今と同じくリンクする | 同じ。印の記号の定義が1つ増えるだけ | 案 b：既存の no_std と thumbv7em の行が macOS で通り、thumbv7em の check が通った。案 a：fixture の「基準」の行が macOS で通った。`blocking-api` の cfg を付けた thumbv7em の check は未測 |
-| バンドルと、自前の host を定める利用者（#953） | 期限つきの ask を使うと、利用者の host が選ばれたときは印の比べで panic し、バンドルの host が選ばれたときは成功し、またはリンクの誤りになる。期限の時計と別の提供元の host で黙って動くことは無い | 利用者がマクロで定める限り、同じ。利用者がマクロを使わず host の記号だけを手で定めると、案 b は黙って混ざりうる（A2 の前の host と同じ形） | 「(ii) A を利用側のバイナリの中で定める」と「A2 の前の host を先に取らせる」の行（macOS）。Linux は未測 |
+| バンドルと、自前の host を定める利用者（#953） | 期限つきの ask を使うと、利用者の host が選ばれたときは印の比べで panic し、バンドルの host が選ばれたときは成功し、またはリンクの誤りになる。期限の時計と別の提供元の host で黙って動くことは無い | 利用者がマクロで定める限り、同じ。利用者がマクロを使わず host の記号だけを手で定めると、案 b は黙って混ざりうる（A2 の前の host と同じ形） | 「(ii) A を利用側のバイナリの中で定める」と「A2 の前の host を先に取らせる」の行（macOS）。Linux は §22 |
 | kernel を直に使い、定める crate が1つ | `deadlines` を定めずに期限つきの ask を呼ぶと、期限の記号の名前つきのリンクの誤り。呼ばなければ、macOS ではリンクする | 同じ | (i) と (iii) の行（macOS、fixture の kernel）。Linux と本物の kernel の crate は未測 |
-| kernel を直に使い、定める crate が複数（どれもマクロ） | B で成功、A で panic、重複のリンクの誤りのどれか。黙った混在は無い | macOS では同じ3つのどれかになった。host の記号と印の記号は別に選ばれうるので、黙った混在が無いことは構造では保証されない | (ii) の3行（macOS）。Linux は未測 |
-| 版の混在（A2 の前のバンドルや host と、後のもの） | 古い host の記号は名前が違うので、新しい kernel は選ばない。古い host だけなら、名前つきのリンクの誤り | 古い host だけなら、それで動く（期限つきの ask を呼ばない限り）。新しい B と混ざると、古い host が選ばれて B の期限の時計と黙って組み合わさりうる | 「A2 の前の host」の3行と「port の版の不一致」の行（macOS）。Linux は未測 |
+| kernel を直に使い、定める crate が複数（どれもマクロ） | B で成功、A で panic、重複のリンクの誤りのどれか。黙った混在は無い | macOS では同じ3つのどれかになった。host の記号と印の記号は別に選ばれうるので、黙った混在が無いことは構造では保証されない | (ii) の3行（macOS）。Linux は §22 |
+| 版の混在（A2 の前のバンドルや host と、後のもの） | 古い host の記号は名前が違うので、新しい kernel は選ばない。古い host だけなら、名前つきのリンクの誤り | 古い host だけなら、それで動く（期限つきの ask を呼ばない限り）。新しい B と混ざると、古い host が選ばれて B の期限の時計と黙って組み合わさりうる | 「A2 の前の host」の3行と「port の版の不一致」の行（macOS）。Linux は §22 |
+
+### 22. ブランチの CI の結果（44d0a9734）
+
+run 47376404713 の execution-host-link-check（ubuntu-latest のジョブ 145192564727、macos-latest のジョブ 145192565329）。どの行も、期待どおり（ok）か、記録のみ（recorded）で、期待に外れた行は無い。同じ版で、embedded-link-check（47376410453）、windows（47376415290）、kernel-no-std（47376424062）も通った。Windows では `check.py` を流していない（未測）。
+
+| 対照 | 案 b | 案 a |
+|:--|:--|:--|
+| host with deadlines, ask | Linux：with_deadlines selected, deadline fired<br>macOS：with_deadlines selected, deadline fired | Linux：with_deadlines selected, deadline fired<br>macOS：with_deadlines selected, deadline fired |
+| host only, no blocking-api | Linux：host_only selected<br>macOS：host_only selected | Linux：host_only selected<br>macOS：host_only selected |
+| control (i) deadline symbol missing | Linux：missing symbol<br>macOS：missing symbol | Linux：missing symbol<br>macOS：missing symbol |
+| control (ii) host-only and deadline macros mixed | Linux：with_deadlines selected, deadline fired<br>macOS：with_deadlines selected, deadline fired | Linux：with_deadlines selected, deadline fired<br>macOS：with_deadlines selected, deadline fired |
+| control (ii) mixed, host A's object taken first | Linux：duplicate symbol<br>macOS：with_deadlines selected, deadline fired | Linux：duplicate symbol<br>macOS：with_deadlines selected, deadline fired |
+| control (ii) mixed, host A defined in the binary | Linux：duplicate symbol<br>macOS：host_only selected, marker mismatch panic | Linux：duplicate symbol<br>macOS：host_only selected, marker mismatch panic |
+| control (iii) blocking-api on, ask never called | Linux：host_only selected（記録のみ）<br>macOS：host_only selected（記録のみ） | Linux：host_only selected（記録のみ）<br>macOS：host_only selected（記録のみ） |
+| old host (v0_0_0, before A2) and host with deadlines | Linux：duplicate symbol（記録のみ）<br>macOS：with_deadlines selected, deadline fired（記録のみ） | Linux：with_deadlines selected, deadline fired<br>macOS：with_deadlines selected, deadline fired |
+| old host's object taken first, and host with deadlines | Linux：duplicate symbol（記録のみ）<br>macOS：old selected, deadline fired（記録のみ） | Linux：with_deadlines selected, deadline fired<br>macOS：with_deadlines selected, deadline fired |
+| old host alone, new kernel, no ask | Linux：old selected<br>macOS：old selected | Linux：missing symbol<br>macOS：missing symbol |
+| port version mismatch (host with deadlines on port 0.99.0) | Linux：missing symbol<br>macOS：missing symbol | Linux：missing symbol<br>macOS：missing symbol |
+
+読み：
+- Linux（rust-lld）は、host の記号が2つあると、debug でも release でも重複のリンクの誤りにする。黙って片方を選ぶことは無かった。macOS は黙って片方を選ぶ。
+- 案 b の「A2 の前の host を先に取らせる」行は、macOS で古い host が選ばれ、B の期限の時計が撃たれた（印の比べは働かない）。黙った混在で、案 a と案 b が分かれる唯一の行である。Linux では重複のリンクの誤りになった。
+- (iii)：`blocking-api` を有効にして期限つきの ask を呼ばないと、Linux と macOS の両方で、期限の記号なしにリンクして host だけで動いた。fixture の kernel での結果で、本物の kernel の crate では S10-3 で測り直す。
+- (i)：期限の記号が欠けると、両方の OS と profile で、`__fraktor_actor_port_deadline_timer_v0_0_0`（案 a は `_v0_1_0`）を名指すリンクの誤りになった。
