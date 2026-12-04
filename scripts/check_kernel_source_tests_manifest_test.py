@@ -40,6 +40,14 @@ class ManifestCheckTest(unittest.TestCase):
         self.edit(check.COPY, 'linkme = "0.3.38"', 'linkme = "0.3.37"')
         self.assertEqual(check.main(["--repo", str(self.root)]), 1)
 
+    def test_a_target_table_only_in_the_bundle_fails(self) -> None:
+        self.edit(
+            check.BUNDLE,
+            "[dev-dependencies]\n",
+            "[target.'cfg(windows)'.dependencies]\nwindows-sys = \"0.59\"\n\n[dev-dependencies]\n",
+        )
+        self.assertEqual(check.main(["--repo", str(self.root)]), 1)
+
     def test_a_feature_missing_from_the_copy_fails(self) -> None:
         self.edit(check.COPY, "test-support = []\n", "")
         self.assertEqual(check.main(["--repo", str(self.root)]), 1)
