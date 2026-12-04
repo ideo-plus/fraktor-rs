@@ -2246,7 +2246,13 @@ impl SharedTables {
   pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
     #[cfg(feature = "test-support")]
     self.dead_letters_shared.set_event_sink(sink.clone());
-    *self.event_sink.lock() = Some(sink);
+    // The replaced sink is dropped after the lock is released, so a sink
+    // whose drop reads the system's sink does not spin on this lock.
+    let replaced = {
+      let mut slot = self.event_sink.lock();
+      slot.replace(sink)
+    };
+    drop(replaced);
   }
 
   /// Installs the monotonic clock that a time-windowed strategy reads.
