@@ -30,15 +30,26 @@ use alloc::collections::BinaryHeap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use core::cmp::{Ordering, Reverse};
-use core::sync::atomic::{AtomicBool, AtomicU64};
+use core::sync::atomic::{AtomicU64, AtomicU8};
 use core::time::Duration;
 use std::sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use crate::kernel::scheduler::Cancellable;
 
+#[cfg(test)]
+#[path = "ask_timer_test.rs"]
+mod tests;
+
 /// A job the timer or a delivery thread runs once.
 pub(crate) type Job = Box<dyn FnOnce() + Send>;
+
+/// A job that neither ran nor was cancelled yet.
+const PENDING: u8 = 0;
+/// A job that `cancel` stopped before it ran.
+const CANCELLED: u8 = 1;
+/// A job the timer claimed and ran.
+const RAN: u8 = 2;
 
 /// How many threads deliver notices, so that one blocked watcher leaves
 /// another delivery free.
@@ -48,11 +59,11 @@ const DELIVERY_THREADS: usize = 2;
 /// returns what stops it if it has not run. A delay too long for `Instant`
 /// never comes.
 pub(crate) fn schedule(delay: Duration, job: Job) -> Arc<dyn Cancellable> {
-  let cancelled = Arc::new(AtomicBool::new(false));
+  let state = Arc::new(AtomicU8::new(PENDING));
   if let Some(at) = Instant::now().checked_add(delay) {
-    timer().push(at, Arc::clone(&cancelled), job);
+    timer().push(at, Arc::clone(&state), job);
   }
-  Arc::new(TimerCancel { cancelled })
+  Arc::new(TimerCancel { state })
 }
 
 /// Runs `job` soon on a delivery thread, where it may call user code.
@@ -105,9 +116,9 @@ struct Timer {
 }
 
 impl Timer {
-  fn push(&self, at: Instant, cancelled: Arc<AtomicBool>, job: Job) {
+  fn push(&self, at: Instant, state: Arc<AtomicU8>, job: Job) {
     let order = self.next.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    lock(&self.queue).push(Reverse(Entry { at, order, cancelled, job }));
+    lock(&self.queue).push(Reverse(Entry { at, order, state, job }));
     self.arrival.notify_one();
   }
 
@@ -130,7 +141,10 @@ impl Timer {
         continue;
       };
       drop(queue);
-      if !due.cancelled.load(core::sync::atomic::Ordering::SeqCst) {
+      // Claiming the job and `cancel` race on one transition from pending,
+      // so exactly one of them wins: a cancel that returns `true` stops the
+      // job, and a job that runs makes a later cancel return `false`.
+      if claim(&due.state, RAN) {
         drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(due.job)));
       }
       queue = lock(&self.queue);
@@ -138,11 +152,18 @@ impl Timer {
   }
 }
 
+/// Moves a pending job to `to`, and returns whether this call did.
+fn claim(state: &AtomicU8, to: u8) -> bool {
+  state
+    .compare_exchange(PENDING, to, core::sync::atomic::Ordering::SeqCst, core::sync::atomic::Ordering::SeqCst)
+    .is_ok()
+}
+
 /// A job and its time; jobs for the same instant keep their order.
 struct Entry {
   at: Instant,
   order: u64,
-  cancelled: Arc<AtomicBool>,
+  state: Arc<AtomicU8>,
   job: Job,
 }
 
@@ -166,17 +187,18 @@ impl Ord for Entry {
   }
 }
 
-/// Stops a job that has not run yet.
+/// Stops a job that has not run yet. Cancelling and running exclude each
+/// other: once the timer claimed the job, a cancel returns `false`.
 struct TimerCancel {
-  cancelled: Arc<AtomicBool>,
+  state: Arc<AtomicU8>,
 }
 
 impl Cancellable for TimerCancel {
   fn cancel(&self) -> bool {
-    !self.cancelled.swap(true, core::sync::atomic::Ordering::SeqCst)
+    claim(&self.state, CANCELLED)
   }
 
   fn is_cancelled(&self) -> bool {
-    self.cancelled.load(core::sync::atomic::Ordering::SeqCst)
+    self.state.load(core::sync::atomic::Ordering::SeqCst) == CANCELLED
   }
 }
