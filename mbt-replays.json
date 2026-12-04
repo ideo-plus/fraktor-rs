@@ -19,6 +19,48 @@
       "step": "quint-connect MBT"
     }
   },
+  "crates/fraktor-actor/specs/escalate_supervision.qnt": {
+    "escalation-publish": {
+      "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "escalate_supervision_replay_test",
+      "test": "escalation_is_published_only_where_it_is_decided",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/escalate_supervision_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "escalated-cause": {
+      "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "escalate_supervision_replay_test",
+      "test": "an_escalated_failure_keeps_the_childs_cause",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/escalate_supervision_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "user-guardian-hook": {
+      "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "escalate_supervision_replay_test",
+      "test": "the_user_hook_runs_for_every_top_level_end",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/escalate_supervision_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    },
+    "user-decider-panic": {
+      "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "escalate_supervision_replay_test",
+      "test": "a_throwing_user_decider_stops_the_user_guardian",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/escalate_supervision_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
   "crates/fraktor-actor/specs/execution_permit.qnt": {
     "execution-permit-no-std": {
       "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",
