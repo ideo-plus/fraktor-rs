@@ -120,4 +120,23 @@ impl ActorRef {
   pub(crate) fn mailbox_strong_count(&self) -> usize {
     Arc::strong_count(self.mailbox_endpoint().unwrap_or_else(|| panic!("{self:?} has no mailbox")))
   }
+
+  /// Returns how many handles share this handle's path.
+  pub(crate) fn path_strong_count(&self) -> usize {
+    Arc::strong_count(&self.path)
+  }
+
+  /// Returns how many strong handles this handle's endpoint has, whatever
+  /// its kind.
+  pub(crate) fn endpoint_strong_count(&self) -> usize {
+    match &self.endpoint {
+      | Endpoint::Mailbox(mailbox) => Arc::strong_count(mailbox),
+      | Endpoint::Boundary(boundary) => Arc::strong_count(boundary),
+      | Endpoint::GatedBoundary(gated) => Arc::strong_count(gated),
+      | Endpoint::RoutedBoundary(routed) => Arc::strong_count(routed),
+      | Endpoint::DeadLetters(dead_letters) => Arc::strong_count(dead_letters),
+      | Endpoint::Routed(routed) => Arc::strong_count(routed),
+      | Endpoint::ScatterGather(routees) => Arc::strong_count(routees),
+    }
+  }
 }
