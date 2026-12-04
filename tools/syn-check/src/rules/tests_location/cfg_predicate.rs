@@ -14,9 +14,10 @@ use syn::{
 /// The predicate of a `cfg` attribute.
 ///
 /// Each configuration option (`test`, `unix`, `feature = "std"`, ...) is an
-/// independent truth value, and `true` and `false` are constants. A list this
-/// does not know, such as `target(..)` or a malformed `not(a, b)`, is one
-/// opaque option.
+/// independent truth value, and `true` and `false` are constants. Only the
+/// arguments of `all`, `any` and `not` are read as predicates. A function this
+/// does not know, such as `version("1.42")`, and a malformed `not(a, b)` are
+/// one opaque option each.
 pub(super) enum CfgPredicate {
   ConfigOption(String),
   Constant(bool),
@@ -126,13 +127,19 @@ fn parse_predicate(input: ParseStream<'_>) -> syn::Result<CfgPredicate> {
   if input.peek(token::Paren) {
     let content;
     parenthesized!(content in input);
+    if !matches!(name.as_str(), "all" | "any" | "not") {
+      // An unknown function, such as `version("1.42")` of `cfg_version`, is
+      // one opaque option. Its arguments need not be predicates.
+      let arguments = content.parse::<TokenStream>()?;
+      return Ok(CfgPredicate::ConfigOption(format!("{name}({arguments})")));
+    }
     let text = format!("{name}({})", content.fork().parse::<TokenStream>()?);
     let mut arguments: Vec<CfgPredicate> =
       Punctuated::<CfgPredicate, Token![,]>::parse_terminated_with(&content, parse_predicate)?.into_iter().collect();
     return Ok(match name.as_str() {
       | "all" => CfgPredicate::All(arguments),
       | "any" => CfgPredicate::Any(arguments),
-      | "not" if arguments.len() == 1 => CfgPredicate::Not(Box::new(arguments.remove(0))),
+      | _ if arguments.len() == 1 => CfgPredicate::Not(Box::new(arguments.remove(0))),
       | _ => CfgPredicate::ConfigOption(text),
     });
   }

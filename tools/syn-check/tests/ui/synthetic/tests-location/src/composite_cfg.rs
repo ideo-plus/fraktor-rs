@@ -55,3 +55,10 @@ fn unreadable() {}
 
 #[cfg(all(unix, a::b))]
 fn unreadable_without_test() {}
+
+// 未知の関数形式（`cfg_version` の `version("1.42")` など）は、引数を読まず 1 つの設定として扱う。
+#[cfg(any(test, not(test), version("1.42")))]
+fn always_with_version() {}
+
+#[cfg(all(test, version("1.42")))]
+fn test_with_version() {}
