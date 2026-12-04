@@ -78,6 +78,7 @@ if selected python; then
   uv run python3 scripts/check_fast_gates_test.py
   uv run python3 scripts/compare_test_runs_test.py
   uv run python3 scripts/mbt_test_selection_test.py
+  uv run python3 scripts/bug_pr_mbt_test.py
 fi
 
 if selected ledger; then

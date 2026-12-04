@@ -1,0 +1,59 @@
+name: Bug PR MBT
+run-name: >-
+  ${{ github.event_name == 'merge_group'
+    && format('Bug PR MBT merge group {0}', github.event.merge_group.head_ref)
+    || format('Bug PR MBT #{0} head={1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
+
+# A PR that closes a bug issue names the MBT route it changed, per issue, in
+# its body (#924, docs/design/qnt-gap-check.md (2)). This is its own workflow
+# so that `edited` re-judges a body edit: a run of Main PR CI on `edited`
+# would leave a newer check suite there and hide its Fraktor CI Gate (#694,
+# #785). A label change on the issue starts no run; re-run this workflow's
+# run on the PR, which reads the body and the labels again; ci.yml's
+# `jobs=bug-pr-mbt` judges any PR on a branch. The job reports and succeeds;
+# scripts/bug_pr_mbt.py --enforce is the form for requiring it.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+concurrency:
+  group: bug-pr-mbt-${{ github.event.pull_request.number || github.event.merge_group.head_sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  evidence:
+    name: Bug PR MBT evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Judge the MBT evidence of each closed bug issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+          GROUP_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          if [[ "$EVENT" == merge_group ]]; then
+            args=(merge-group --base "$GROUP_BASE" --head "$GROUP_HEAD" --head-ref "$GROUP_REF")
+          else
+            args=(pr --number "$PR_NUMBER" --base "$PR_BASE" --expect-head "$PR_HEAD")
+          fi
+          python3 scripts/bug_pr_mbt.py --repo "$GITHUB_REPOSITORY" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
