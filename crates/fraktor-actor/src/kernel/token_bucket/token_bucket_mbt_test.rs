@@ -160,7 +160,9 @@ fn token_bucket_rejects_each_mutant() {
         name: "no-cap",
         from: "offerWith(\"none\", cost)",
         to: "offerWith(\"nocap\", cost)",
-        differs: |model, rust| model.available != rust.available,
+        // The uncapped tokens are what the offer takes from, and they decide
+        // its delay.
+        differs: |model, rust| (model.available, model.last_delay) != (rust.available, rust.last_delay),
       },
       // The delay ignores the time already spent towards the next token.
       Mutant {

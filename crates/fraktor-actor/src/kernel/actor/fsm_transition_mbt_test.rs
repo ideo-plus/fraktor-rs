@@ -571,7 +571,11 @@ fn fsm_transition_rejects_each_mutant() {
         name: "stay-notifies",
         from: "action stay = all {",
         to: "action stay = stayBugNotifies\n  action stayFixed = all {",
-        differs: |model, rust| model.live_notified != rust.live_notified,
+        // A stay that notifies records a transition and sends its notices.
+        differs: |model, rust| {
+          (model.last_from, model.last_to, &model.live_notified, &model.sent_to_stopped)
+            != (rust.last_from, rust.last_to, &rust.live_notified, &rust.sent_to_stopped)
+        },
       },
       // The notice of a stopped listener leaves it subscribed.
       Mutant {

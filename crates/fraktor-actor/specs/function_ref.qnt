@@ -417,7 +417,7 @@ module function_ref {
   action removeRefBugDoubleNotify(r: int): bool = all {
     keepStopVars,
     registered.contains(r),
-    val notices = noticesFor(deliveryWatchers, watching, r)
+    val notices = noticesForSeq(deliveryWatchers, watching, Set(r), r)
     all {
       registered' = registered.filter(x => x != r),
       terminatedList' = terminatedList.concat(notices).concat(notices),
@@ -443,8 +443,8 @@ module function_ref {
     keepStopVars,
     registered.contains(r),
     registered' = registered.filter(x => x != r),
-    terminatedList' = terminatedList.concat(noticesFor(deliveryWatchers, watching, r)),
-    endNotices' = endNotices.concat(noticesFor(deliveryWatchers, watching, r)),
+    terminatedList' = terminatedList.concat(noticesForSeq(deliveryWatchers, watching, Set(r), r)),
+    endNotices' = endNotices.concat(noticesForSeq(deliveryWatchers, watching, Set(r), r)),
     deliveryWatchers' = deliveryWatchers.filter(p => p._2 != r and p._1 != r),
     watching' = watching.filter(p => p._1 != r and p._2 != r),
     mustStayWatching' = mustStayWatching.filter(p => p._1 != r)

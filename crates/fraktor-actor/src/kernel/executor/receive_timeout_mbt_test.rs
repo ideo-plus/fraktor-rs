@@ -523,11 +523,28 @@ fn receive_timeout_rejects_each_mutant() {
     ("0x2a04", 40, 25),
     &[
       // A deadline that fires stays in place.
-      Mutant { name: "keeps-the-deadline", from: "action deadlineComes: bool = fireWith(NoSender)", to: "action deadlineComes: bool = deadlineComesBugKeeps", differs: |model, rust| model.task != rust.task },
-      // A message that does not influence the timeout cancels it.
-      Mutant { name: "not-influencing-cancels", from: "action processNotInfluencing: bool = {", to: "action processNotInfluencing: bool = processNotInfluencingBugCancels\n  action processNotInfluencingFixed: bool = {", differs: |model, rust| model.task != rust.task },
-      // The child-terminated hook reschedules or cancels by what it checks.
-      Mutant { name: "hook-checks", from: "action childTerminated(change: bool, s: Setting): bool = {", to: "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  action childTerminatedFixed(change: bool, s: Setting): bool = {", differs: |model, rust| model.task != rust.task },
+      Mutant {
+        name: "keeps-the-deadline",
+        from: "action deadlineComes: bool = fireWith(NoSender)",
+        to: "action deadlineComes: bool = deadlineComesBugKeeps",
+        differs: |model, rust| model.task != rust.task,
+      },
+      // A message that does not influence the timeout cancels it. The check
+      // cancels and reschedules: a task of a new epoch.
+      Mutant {
+        name: "not-influencing-cancels",
+        from: "action processNotInfluencing: bool = {",
+        to: "action processNotInfluencing: bool = processNotInfluencingBugCancels\n  action processNotInfluencingFixed: bool = {",
+        differs: |model, rust| (&model.task, model.epoch) != (&rust.task, rust.epoch),
+      },
+      // The child-terminated hook reschedules or cancels by what it checks, a
+      // task of a new epoch.
+      Mutant {
+        name: "hook-checks",
+        from: "action childTerminated(change: bool, s: Setting): bool = {",
+        to: "action childTerminated(change: bool, s: Setting): bool = childTerminatedBugChecks(change, s)\n  action childTerminatedFixed(change: bool, s: Setting): bool = {",
+        differs: |model, rust| (&model.task, model.epoch) != (&rust.task, rust.epoch),
+      },
     ],
     ReceiveTimeoutDriver::default,
   );

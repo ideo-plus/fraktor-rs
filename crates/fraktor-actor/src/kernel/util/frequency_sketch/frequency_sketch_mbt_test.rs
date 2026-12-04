@@ -238,6 +238,9 @@ fn frequency_sketch_wide_mbt() {
   );
 }
 
+/// What a broken model must differ from the counter matrix in.
+type NarrowDiffers = fn(&NarrowState, &NarrowState) -> bool;
+
 /// The parameters of the `narrow` module of `frequency_sketch_test.qnt`, with
 /// the model's `Bug` switch.
 fn narrow_params(bug: &str) -> String {
@@ -269,7 +272,7 @@ fn frequency_sketch_model_matches_rust() {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_the_broken_counter_models() {
   // Each broken model is rejected on what its defect decides (#979).
-  let bugs: [(&str, fn(&NarrowState, &NarrowState) -> bool); 4] = [
+  let bugs: [(&str, NarrowDiffers); 4] = [
     ("noOddAdjust", |model, rust| model.row_sizes != rust.row_sizes),
     ("noSaturation", |model, rust| model.counters != rust.counters),
     ("staleSize", |model, rust| model.updated_size != rust.updated_size),

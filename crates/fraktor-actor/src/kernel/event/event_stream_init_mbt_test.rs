@@ -350,7 +350,10 @@ fn rust_rejects_traces_that_split_the_check_and_the_store() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_install_from_an_earlier_snapshot() {
-  assert_rust_rejects("stepBugReverseSnapshot", |model, rust| model.registered_by != rust.registered_by);
+  // The install registers the subscribers of its earlier snapshot.
+  assert_rust_rejects("stepBugReverseSnapshot", |model, rust| {
+    (&model.registered_by, &model.registered_from_init) != (&rust.registered_by, &rust.registered_from_init)
+  });
 }
 
 #[test]

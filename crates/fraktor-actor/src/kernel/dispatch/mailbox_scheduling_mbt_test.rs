@@ -439,7 +439,11 @@ fn mailbox_scheduling_mbt_rejects_each_mutant() {
         name: "suspended-runs-for-messages",
         from: "not(s.closed) and (if (s.suspendCount == 0) s.queue > 0 or s.sys.length() > 0 else s.sys.length() > 0)",
         to: "not(s.closed) and (s.queue > 0 or s.sys.length() > 0)",
-        differs: |model, rust| model.submitted != rust.submitted,
+        // canBeScheduled decides the next phase of the sender, registrant or
+        // worker that reads it.
+        differs: |model, rust| {
+          (&model.senders, &model.regs, &model.workers) != (&rust.senders, &rust.regs, &rust.workers)
+        },
       },
     ],
     SchedulingDriver::default,
