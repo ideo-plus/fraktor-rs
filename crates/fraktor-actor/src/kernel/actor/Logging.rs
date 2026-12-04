@@ -23,6 +23,7 @@
 /// carry the integer `1`, the string `"1"`, and a type of the caller's own.
 pub type Mdc = alloc::collections::BTreeMap<alloc::string::String, MdcValue>;
 
+mod actor_log_class;
 mod debug;
 mod error;
 mod event_sink;
@@ -38,6 +39,7 @@ mod logger_initialized;
 mod mdc_value;
 mod warning;
 
+pub use actor_log_class::ActorLogClass;
 pub use debug::Debug;
 pub use error::Error;
 pub use event_sink::EventSink;
