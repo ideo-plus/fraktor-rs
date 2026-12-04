@@ -810,7 +810,13 @@ impl ActorSystem {
   /// Runs every mailbox that has work, and delivers every message waiting at
   /// the boundary, until nothing is left. A mailbox runs up to the
   /// throughput of its dispatcher at a time.
+  ///
+  /// It first runs the work of the system's scheduler whose time has come,
+  /// such as the timers of `ActorContext::timers()`, without holding the
+  /// system's permit, so the messages that work sends are among those the call
+  /// delivers (#938).
   pub fn run_until_idle(&mut self) {
+    self.scheduler.fire_due_tasks();
     // A drain can leave an unsubscriber debug event waiting: publish
     // it with no borrow of the executor held, then resume the drain,
     // so the notices that follow are delivered after it, in order.
@@ -855,7 +861,13 @@ impl ActorSystem {
   /// delivered by that call: when the call then delivers no message and
   /// no envelope it returns `false`, and the notice waits for the next
   /// call.
+  ///
+  /// It first runs the work of the system's scheduler whose time has come,
+  /// such as the timers of `ActorContext::timers()`, without holding the
+  /// system's permit, so the messages that work sends are among those the call
+  /// delivers (#938).
   pub fn run_one(&mut self) -> bool {
+    self.scheduler.fire_due_tasks();
     // A publication this call leaves is sent before the call goes
     // on. A publication that only resumes an earlier notice does not
     // count as this call's delivery, so the call then tries the work

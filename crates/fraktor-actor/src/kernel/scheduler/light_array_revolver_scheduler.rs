@@ -211,7 +211,12 @@ impl SchedulerInner {
     Ok(holder)
   }
 
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
+  /// Returns whether a task waits to be ingested or in the wheel.
+  fn has_scheduled(&self) -> bool {
+    let queued = !self.queue.lock().is_empty();
+    queued || self.wheel.lock().has_tasks()
+  }
+
   fn next_tick(&self) -> TickOutcome {
     if self.is_closed() {
       return TickOutcome::Stopped;
@@ -462,9 +467,18 @@ impl LightArrayRevolverScheduler {
   /// Advances the scheduler by a single step: ingests queued tasks and reports
   /// the remaining sleep duration when ahead of the clock, or executes one
   /// wheel bucket and increments the tick counter when due.
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn next_tick(&self) -> TickOutcome {
     self.inner.next_tick()
+  }
+
+  /// Runs every task whose time has come by the scheduler's clock, as the
+  /// driver of a system does on each step (#938): advances the wheel until it
+  /// has caught up with the clock, then ingests what was scheduled since.
+  ///
+  /// While nothing is scheduled it does nothing and reads no clock, so a
+  /// system whose boundary reports no time is driven as before.
+  pub(crate) fn fire_due_tasks(&self) {
+    while self.inner.has_scheduled() && self.inner.next_tick() == TickOutcome::Advanced {}
   }
 
   /// Closes the scheduler idempotently, rejecting any future schedules and
