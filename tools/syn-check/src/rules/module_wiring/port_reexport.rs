@@ -188,7 +188,7 @@ pub(super) fn is_allowed(file: &Path, top_level: bool, segments: &[String], bind
   };
   SOURCES
     .iter()
-    .filter(|source| source.krate == krate && source.reexporters.iter().any(|reexporter| *reexporter == name))
+    .filter(|source| source.krate == krate && source.reexporters.contains(&name))
     .any(|source| source.allows(&relative, modules, item) && source.origin.is_reached_from(&crate_dir))
 }
 
