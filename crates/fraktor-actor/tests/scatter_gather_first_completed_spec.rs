@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+#![deny(clippy::unreachable)]
+
 use core::time::Duration;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -216,9 +218,8 @@ fn pool_scatter_gathers_once_and_dead_letters_only_duplicate_replies() {
   world.system.run_until_idle();
   let requests = requests.lock().unwrap();
   assert_eq!(requests.len(), 2, "scatter-gather asks each routee");
-  let [(first, first_reply, first_message), (second, second_reply, second_message)] = requests.as_slice() else {
-    unreachable!();
-  };
+  let (first, first_reply, first_message) = &requests[0];
+  let (second, second_reply, second_message) = &requests[1];
   assert_ne!(first, second);
   assert_ne!(first_reply, second_reply);
   assert_eq!(first_message.downcast_ref::<&str>(), Some(&"work"));
