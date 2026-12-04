@@ -11,14 +11,17 @@
 //! it catches with `catch_unwind`, raises with `resume_unwind`, names each
 //! thread, reads the wait clock from `Instant`, and sleeps a blocking wait on a
 //! condition variable, so the kernel's blocking waits (`blocking-api`) run as
-//! they do in the bundle.
+//! they do in the bundle. It is also the deadline timer of the kernel's asks
+//! (#931 S10, A2): under `blocking-api` the kernel's system start reads the
+//! deadline symbol, so the test binary links one, defined here with the host
+//! by `define_execution_host!(KernelTestHost, deadlines)`.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use fraktor_actor_port::{ExecutionHost, PanicPayload, WakeSignal};
+use fraktor_actor_port::{DeadlineDecision, DeadlineJob, DeadlineTimer, ExecutionHost, PanicPayload, WakeSignal};
 
 /// The next thread's name. It starts at 1 and only grows, so it never
 /// reaches `usize::MAX`, which names no context.
@@ -91,4 +94,75 @@ impl ExecutionHost for KernelTestHost {
   }
 }
 
-fraktor_actor_port::define_execution_host!(KernelTestHost);
+/// A deadline that neither ran nor was stopped yet.
+const PENDING: u8 = 0;
+/// A deadline that a stop reached before it ran.
+const CANCELLED: u8 = 1;
+/// A deadline whose decision ran.
+const RAN: u8 = 2;
+
+/// One scheduled decision: its state, which moves once from pending, and the
+/// signal that wakes its thread when a stop moves it.
+#[derive(Default)]
+struct Deadline {
+  state: Mutex<u8>,
+  changed: Condvar,
+}
+
+impl Deadline {
+  /// Waits on the deadline's own thread until `at` or a stop. At `at`, takes
+  /// the deadline from pending and runs `decide` here; the delivery it hands
+  /// back runs on a thread of its own, so a delivery that blocks delays no
+  /// other deadline.
+  fn run_at(&self, at: Instant, decide: DeadlineDecision) {
+    let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+      if *state != PENDING {
+        return;
+      }
+      let now = Instant::now();
+      if now >= at {
+        break;
+      }
+      state = match self.changed.wait_timeout(state, at - now) {
+        | Ok((guard, _)) => guard,
+        | Err(poisoned) => poisoned.into_inner().0,
+      };
+    }
+    *state = RAN;
+    drop(state);
+    if let Ok(Some(delivery)) = std::panic::catch_unwind(AssertUnwindSafe(decide)) {
+      std::thread::Builder::new()
+        .name(String::from("kernel-test-deadline-delivery"))
+        .spawn(move || drop(std::panic::catch_unwind(AssertUnwindSafe(delivery))))
+        .expect("start a deadline delivery");
+    }
+  }
+
+  /// Stops the deadline if it has not run: the same one move from pending
+  /// that running takes, so exactly one of the two happens.
+  fn cancel(&self) {
+    let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *state == PENDING {
+      *state = CANCELLED;
+      self.changed.notify_all();
+    }
+  }
+}
+
+impl DeadlineTimer for KernelTestHost {
+  fn schedule_after(&self, delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
+    let deadline = Arc::new(Deadline::default());
+    // A delay too long for `Instant` never comes.
+    if let Some(at) = Instant::now().checked_add(delay) {
+      let waiting = Arc::clone(&deadline);
+      std::thread::Builder::new()
+        .name(String::from("kernel-test-deadline"))
+        .spawn(move || waiting.run_at(at, decide))
+        .expect("start a deadline");
+    }
+    Box::new(move || deadline.cancel())
+  }
+}
+
+fraktor_actor_port::define_execution_host!(KernelTestHost, deadlines);

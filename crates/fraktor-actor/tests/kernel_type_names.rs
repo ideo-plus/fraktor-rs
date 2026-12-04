@@ -22,7 +22,7 @@
 //! that prefix and nothing else: the import paths stay. The prefix is one
 //! constant, so the split shows the old and the new name side by side.
 
-use core::any::type_name;
+use core::any::{type_name, TypeId};
 use core::num::NonZeroU32;
 use core::time::Duration;
 
@@ -42,6 +42,27 @@ fn kernel_name(path: &str) -> String {
   format!("{KERNEL_PREFIX}{path}")
 }
 
+/// Asserts that the old path names the type the kernel crate defines: the
+/// function coerces one into the other only when they are the same type,
+/// and their `TypeId`s agree.
+macro_rules! assert_same_type {
+  ($old:ty, $definition:ty) => {{
+    let _: fn($old) -> $definition = |value| value;
+    assert_eq!(TypeId::of::<$old>(), TypeId::of::<$definition>());
+  }};
+}
+
+#[test]
+fn the_old_paths_name_the_types_the_kernel_crate_defines() {
+  assert_same_type!(TerminationWaitError, fraktor_actor_kernel::kernel::actor_system::TerminationWaitError);
+  assert_same_type!(Identify, fraktor_actor_kernel::kernel::actor::Identify);
+  assert_same_type!(Timeout, fraktor_actor_kernel::kernel::timeout::Timeout);
+  assert_same_type!(
+    fraktor_actor::kernel::byte_string::ByteString,
+    fraktor_actor_kernel::kernel::byte_string::ByteString
+  );
+}
+
 #[test]
 fn the_termination_wait_error_is_named_after_its_definition_in_the_kernel() {
   let expected = kernel_name("actor_system::termination_wait_error::TerminationWaitError");
@@ -59,6 +80,10 @@ fn kernel_messages_are_named_after_their_definitions() {
   assert_eq!(Message::new(Identify::new(7_u32)).payload_type_name(), identify);
   assert_eq!(type_name::<Timeout>(), timeout);
   assert_eq!(Message::new(Timeout::new(Duration::from_millis(1))).payload_type_name(), timeout);
+
+  let byte_string = kernel_name("byte_string::byte_string_value::ByteString");
+  assert_eq!(type_name::<fraktor_actor::kernel::byte_string::ByteString>(), byte_string);
+  assert_eq!(Message::new(fraktor_actor::kernel::byte_string::ByteString::empty()).payload_type_name(), byte_string);
 }
 
 #[test]

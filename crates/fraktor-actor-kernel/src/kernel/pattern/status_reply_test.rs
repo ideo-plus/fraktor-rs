@@ -17,11 +17,12 @@
 //! Unit tests for [`StatusReply`](super::StatusReply): the rendering and the
 //! paths that keep an error's type.
 
+use alloc::format;
 use core::error::Error;
 use core::fmt;
 
 use super::StatusReply;
-use crate::adaptor::{ErrorMessage, StatusReplyAck};
+use crate::kernel::pattern::{ErrorMessage, StatusReplyAck};
 
 // An error whose `Debug` and `Display` print only the message.
 #[derive(PartialEq)]

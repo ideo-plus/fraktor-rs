@@ -189,6 +189,14 @@ impl ActorSystem {
     if let Err(error) = InvalidActorSystemNameException::check(name) {
       panic!("{error}");
     }
+    // A build with the blocking API keeps the deadlines of its asks on the
+    // deadline timer the binary links (#931 S10, A2). Reading it in every
+    // system's start makes a binary without one fail to link, naming the
+    // symbol, whether or not it ever asks, and checks that the timer and the
+    // host come from one invocation of `define_execution_host!` before any
+    // actor runs.
+    #[cfg(feature = "blocking-api")]
+    let _deadline_timer = fraktor_actor_port::deadline_timer();
     let fatal_error_settings = setup.get::<FatalErrorSettings>().copied().unwrap_or_default();
     let boundary_catcher = boundary.failure_catcher();
     let boundary_weak = Arc::downgrade(&boundary);

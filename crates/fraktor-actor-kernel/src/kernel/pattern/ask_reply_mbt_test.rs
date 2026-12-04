@@ -14,6 +14,9 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use core::{cell::RefCell, time::Duration};
 use std::rc::Rc;
 
@@ -24,7 +27,6 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::adaptor::{AskError, AskFuture, ChannelBoundary};
 use crate::kernel::actor::{
   Actor, ActorContext, ActorKilledException, IllegalStateException, Props, Status, Terminated,
 };
@@ -32,7 +34,9 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::executor::SharedTables;
 use crate::kernel::message::Message;
+use crate::kernel::pattern::{AskError, AskFuture};
 use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::tests::ChannelBoundary;
 
 enum ReplierCommand {
   Watch(ActorRef),
@@ -200,7 +204,7 @@ fn stopping_an_ask_reply_address_mbt() {
     let config = TestRunner {
       test_name: test.to_string(),
       gen_config: TestConfig {
-        spec: "specs/ask_reply.qnt".to_string(),
+        spec: "../../crates/fraktor-actor/specs/ask_reply.qnt".to_string(),
         main: None,
         test: test.to_string(),
         max_samples: Some(1),
@@ -343,7 +347,7 @@ struct RunMutant {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn stopping_an_ask_reply_address_rejects_each_mutant() {
-  let source = std::fs::read_to_string("specs/ask_reply.qnt").expect("read the spec");
+  let source = std::fs::read_to_string("../../crates/fraktor-actor/specs/ask_reply.qnt").expect("read the spec");
   let mutants = [
     // A stop from the system leaves the ask pending.
     RunMutant {

@@ -4,17 +4,7 @@
 //! which knows nothing of the kernel; this module keeps their old paths and
 //! holds the parts that need the kernel's types (#931 S6b, #946).
 
-mod actor_not_found;
-mod ask_error;
-mod ask_future;
-mod ask_timer;
 mod channel_boundary;
-mod error_message;
-mod resolve_one_future;
-mod status_ask_error;
-mod status_ask_future;
-mod status_reply;
-mod status_reply_ack;
 mod wait_driver;
 
 pub use fraktor_actor_adaptor_std::dns::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError};
@@ -23,16 +13,19 @@ pub use fraktor_actor_adaptor_std::{
   CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher,
 };
 
+// The types the kernel crate defines keep their old paths here (#950,
+// approved in e38169 and e38154). The adaptor exists only with `std`, which
+// turns on the kernel's `blocking-api` that defines them.
+pub use fraktor_actor_kernel::kernel::actor::ActorNotFound;
+pub use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
 pub use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
+pub use fraktor_actor_kernel::kernel::pattern::AskError;
+pub use fraktor_actor_kernel::kernel::pattern::AskFuture;
+pub use fraktor_actor_kernel::kernel::pattern::ErrorMessage;
+pub use fraktor_actor_kernel::kernel::pattern::StatusAskError;
+pub use fraktor_actor_kernel::kernel::pattern::StatusAskFuture;
+pub use fraktor_actor_kernel::kernel::pattern::StatusReply;
+pub use fraktor_actor_kernel::kernel::pattern::StatusReplyAck;
 
-pub use actor_not_found::ActorNotFound;
-pub use ask_error::AskError;
-pub use ask_future::AskFuture;
 pub use channel_boundary::ChannelBoundary;
-pub use error_message::ErrorMessage;
-pub use resolve_one_future::ResolveOneFuture;
-pub use status_ask_error::StatusAskError;
-pub use status_ask_future::StatusAskFuture;
-pub use status_reply::StatusReply;
-pub use status_reply_ack::StatusReplyAck;
 pub use wait_driver::attach_wait_driver;

@@ -22,7 +22,8 @@
 //! are read on the execution host's wait clock and the waits sleep on its
 //! signal, so the protocol uses no standard library. The real-time timer that
 //! notifies a watcher at the deadline comes from the caller as an
-//! [`AskTimer`], in the shape the execution host's port would give it (#948).
+//! [`AskTimer`]; the public asks pass [`AskTimer::LINKED`], the deadline timer
+//! of the port that the final binary links (#948, #931 S10, A2).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -30,7 +31,7 @@ use core::error::Error;
 use core::task::Waker;
 use core::time::Duration;
 
-use fraktor_actor_port::execution_host;
+use fraktor_actor_port::{deadline_timer, execution_host, DeadlineDecision};
 use portable_atomic::{AtomicU64, Ordering};
 
 use crate::kernel::actor::{ActorKilledException, Status, Terminated};
@@ -48,22 +49,37 @@ use crate::kernel::timeout::Timeout;
 #[path = "ask_protocol_test.rs"]
 mod tests;
 
-/// A job the ask's timer runs once.
+/// A delivery the ask's timer runs once, outside its own context.
 pub(crate) type TimerJob = Box<dyn FnOnce() + Send>;
 
-/// Stops a timer job that has not run yet.
+/// Stops a timer decision that has not run yet.
 pub(crate) type TimerCancel = Box<dyn FnOnce() + Send>;
 
-/// The real-time timer an ask keeps its watchers' deadline with: what runs a
-/// job at a deadline, and what runs a job that may call user code elsewhere.
-/// It has the shape the execution host's port would give it (#948, plan C).
+/// What the ask's timer runs at a deadline: it only decides, and hands back
+/// the delivery that may call user code.
+pub(crate) type TimerDecision = DeadlineDecision;
+
+/// The real-time timer an ask keeps its watchers' deadline with, in the
+/// shape of the port's `DeadlineTimer` (#931 S10, A2): it runs a decision at
+/// a deadline in its own context, and the delivery the decision hands back
+/// elsewhere.
 #[derive(Clone, Copy)]
 pub(crate) struct AskTimer {
-  /// Runs a job once, after the delay, in real time; returns what stops it,
-  /// or `None` when the timer keeps no real-time deadlines.
-  pub(crate) schedule_after: fn(Duration, TimerJob) -> Option<TimerCancel>,
-  /// Runs a job soon elsewhere; gives it back when it cannot.
-  pub(crate) run_detached: fn(TimerJob) -> Result<(), TimerJob>,
+  /// Runs a decision once, after the delay, in real time, and returns what
+  /// stops it.
+  pub(crate) schedule_after: fn(Duration, TimerDecision) -> TimerCancel,
+}
+
+impl AskTimer {
+  /// The deadline timer the final binary links, through
+  /// `define_execution_host!(Host, deadlines)`. Only the deadline of a watched
+  /// ask with a deadline reaches it, so a binary that never watches such an
+  /// ask calls no deadline timer.
+  pub(crate) const LINKED: Self = Self { schedule_after: schedule_on_the_linked_timer };
+}
+
+fn schedule_on_the_linked_timer(delay: Duration, decide: TimerDecision) -> TimerCancel {
+  deadline_timer().schedule_after(delay, decide)
 }
 
 /// Why a wait for an ask's reply returned none.
@@ -350,28 +366,30 @@ fn notify_ask_watcher(watchee: &ActorRef, watcher: &ActorRef) {
 fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration, timer: AskTimer) -> TimerCancel {
   let delay = deadline.saturating_sub(now());
   let slot = Arc::downgrade(slot);
-  let job: TimerJob = Box::new(move || {
-    if let Some(slot) = slot.upgrade() {
-      let (expired, previous_timeout, wakers) = {
-        let mut state = slot.lock();
-        let expired = state.expire_if_due(now());
-        let previous = if state.outcome.is_none() && state.watchers.is_some() {
-          state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline, timer))
-        } else {
-          None
-        };
-        (expired, previous, state.take_wakers())
+  // The decision runs in the timer's context and calls no user code: the
+  // notices, which may, go back to the timer as the delivery.
+  let decide: TimerDecision = Box::new(move || {
+    let slot = slot.upgrade()?;
+    let (expired, previous_timeout, wakers) = {
+      let mut state = slot.lock();
+      let expired = state.expire_if_due(now());
+      let previous = if state.outcome.is_none() && state.watchers.is_some() {
+        state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline, timer))
+      } else {
+        None
       };
-      wake_all(wakers);
-      drop(previous_timeout);
-      if expired.timeout.is_some() {
-        if let Err(delivery) = (timer.run_detached)(Box::new(move || notify_ask_watchers(expired))) {
-          delivery();
-        }
-      }
+      (expired, previous, state.take_wakers())
+    };
+    wake_all(wakers);
+    drop(previous_timeout);
+    if expired.timeout.is_some() {
+      let delivery: TimerJob = Box::new(move || notify_ask_watchers(expired));
+      Some(delivery)
+    } else {
+      None
     }
   });
-  (timer.schedule_after)(delay, job).expect("the ask's timer keeps real-time deadlines")
+  (timer.schedule_after)(delay, decide)
 }
 
 /// The protocol's handle on one ask, which the bundle's `AskFuture` wraps.

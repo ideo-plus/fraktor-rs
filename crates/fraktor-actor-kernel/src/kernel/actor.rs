@@ -24,6 +24,8 @@ mod actor_context;
 mod actor_creation_error;
 mod actor_identity;
 mod actor_killed_exception;
+#[cfg(feature = "blocking-api")]
+mod actor_not_found;
 mod actor_selection;
 mod actor_trait;
 mod all_dead_letters;
@@ -72,6 +74,8 @@ mod receive_timeout;
 mod receive_timeout_setting;
 mod receive_timeout_state;
 mod register_termination_hook;
+#[cfg(feature = "blocking-api")]
+mod resolve_one_future;
 mod router_config;
 mod scheduler_settings;
 mod shared_trampoline;
@@ -103,6 +107,8 @@ pub use actor_context::ActorContext;
 pub use actor_creation_error::ActorCreationError;
 pub use actor_identity::ActorIdentity;
 pub use actor_killed_exception::ActorKilledException;
+#[cfg(feature = "blocking-api")]
+pub use actor_not_found::ActorNotFound;
 pub use actor_selection::ActorSelection;
 pub(crate) use actor_selection::ActorSelectionMessage;
 pub use actor_trait::Actor;
@@ -152,6 +158,8 @@ pub use receive_timeout::ReceiveTimeout;
 pub use receive_timeout_setting::ReceiveTimeoutSetting;
 pub(crate) use receive_timeout_state::ReceiveTimeoutState;
 pub use register_termination_hook::RegisterTerminationHook;
+#[cfg(feature = "blocking-api")]
+pub use resolve_one_future::ResolveOneFuture;
 pub use router_config::RouterConfig;
 pub(crate) use scheduler_settings::check_max_delay;
 pub use scheduler_settings::scheduler_check_max_delay;

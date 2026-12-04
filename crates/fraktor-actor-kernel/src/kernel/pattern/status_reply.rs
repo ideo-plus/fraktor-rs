@@ -16,15 +16,16 @@
 
 //! Success and failure envelopes for classic actor replies.
 
-use alloc::sync::Arc;
+use alloc::boxed::Box;
+use alloc::string::{String, ToString};
 use core::any::Any;
 use core::error::Error;
 use core::fmt;
 use core::future::Future;
 
-use crate::adaptor::ErrorMessage;
-use crate::adaptor::StatusReplyAck;
 use crate::kernel::message::Message;
+use crate::kernel::pattern::{ErrorMessage, StatusReplyAck};
+use crate::kernel::sync::Arc;
 
 #[cfg(test)]
 #[path = "status_reply_test.rs"]
@@ -67,7 +68,8 @@ impl StatusReply {
 
   /// Creates a failed reply preserving the original error and its concrete type.
   pub fn error<E: Error + Send + Sync + 'static>(error: E) -> Self {
-    Self { result: Err(Arc::new(error)), error_type: Some(core::any::type_name::<E>()) }
+    let error: Box<dyn Error + Send + Sync> = Box::new(error);
+    Self { result: Err(Arc::from(error)), error_type: Some(core::any::type_name::<E>()) }
   }
 
   /// Creates a reply from `result`, keeping only the text of an error.

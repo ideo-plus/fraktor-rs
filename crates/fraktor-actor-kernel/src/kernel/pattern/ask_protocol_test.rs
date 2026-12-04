@@ -4,7 +4,7 @@
 use core::time::Duration;
 use std::sync::Mutex;
 
-use super::{AskDeadline, AskFailure, AskTimer, TimerCancel, TimerJob};
+use super::{AskDeadline, AskFailure, AskTimer, TimerCancel, TimerDecision};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
@@ -14,14 +14,10 @@ use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::timeout::Timeout;
 
 /// A timer for tests whose asks schedule no watcher deadline.
-const NO_DEADLINES: AskTimer = AskTimer { schedule_after: no_deadline, run_detached: run_here };
+const NO_DEADLINES: AskTimer = AskTimer { schedule_after: no_deadline };
 
-fn no_deadline(_delay: Duration, _job: TimerJob) -> Option<TimerCancel> {
+fn no_deadline(_delay: Duration, _decide: TimerDecision) -> TimerCancel {
   panic!("these tests schedule no watcher deadline")
-}
-
-fn run_here(job: TimerJob) -> Result<(), TimerJob> {
-  Err(job)
 }
 
 fn system() -> ActorSystem {

@@ -1,19 +1,19 @@
 //! Unit tests for [`AskFuture`](super::AskFuture).
 
+use alloc::vec::Vec;
 use core::time::Duration;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use crate::adaptor::attach_wait_driver;
-use crate::adaptor::AskError;
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{Actor, ActorContext, Props};
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::message::Message;
+use crate::kernel::pattern::AskError;
+use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::timeout::Timeout;
 
 use super::AskFuture;
@@ -213,7 +213,7 @@ fn an_unanswered_ask_on_a_registered_driver_times_out_within_max() {
   let mut system = system();
   // A driver is registered for this shard, so the wait drives the shard
   // instead of only blocking on the condition variable.
-  crate::adaptor::attach_wait_driver(&system);
+  system.attach_wait_driver();
   let silent = system.actor_of(Props::new(|| SilentActor));
 
   let max = core::time::Duration::from_millis(300);
@@ -238,7 +238,7 @@ impl Actor for DelayedReply {
 
 fn check_delayed_reply(timeout: Duration) {
   let mut system = system();
-  attach_wait_driver(&system);
+  system.attach_wait_driver();
   let actor = system.actor_of(Props::new(|| DelayedReply));
   let ask = actor.ask_with_timeout("question", Timeout::new(timeout));
 
@@ -256,7 +256,7 @@ fn a_reply_after_the_wait_limit_is_available_to_a_later_wait() {
 #[test]
 fn an_explicit_ask_deadline_is_used_instead_of_a_fixed_timeout() {
   let mut system = system();
-  attach_wait_driver(&system);
+  system.attach_wait_driver();
   let actor = system.actor_of(Props::new(|| SilentActor));
   let timeout = Duration::from_millis(40);
   let started = Instant::now();

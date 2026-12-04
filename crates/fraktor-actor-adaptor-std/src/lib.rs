@@ -1,8 +1,8 @@
 //! The standard library's implementations of the ports of the actor kernel.
 //!
 //! Each type here implements a port of `fraktor-actor-port`: waiting and
-//! waking, clocks, locks, catching a panic, carrying values, and the host the
-//! process runs on. This crate depends on the port alone and knows nothing of
+//! waking, clocks, locks, catching a panic, carrying values, the host the
+//! process runs on, and the timer of real-time deadlines. This crate depends on the port alone and knows nothing of
 //! the kernel; the crate that assembles the actor system (`fraktor-actor`)
 //! wires them in (#931 S6b, #946).
 
@@ -12,6 +12,7 @@ extern crate alloc;
 
 mod boundary;
 mod dead_letter;
+mod deadline;
 mod dispatch;
 pub mod dns;
 mod host;

@@ -14,43 +14,32 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The future that an `ask` completes and the `ask` that creates it. The
-//! protocol is the kernel's (`kernel::pattern`); this module keeps the public
-//! types and methods at their paths, and gives the protocol the standard
-//! library's real-time timer (`ask_timer`).
+//! The future that an `ask` completes and the `ask` that creates it, on top
+//! of the kernel's ask protocol (`ask_protocol`). The protocol keeps its
+//! watchers' deadline on the deadline timer the final binary links
+//! (`AskTimer::LINKED`, #931 S10, A2), so the kernel builds the asks without
+//! the standard library (#950).
 
 use core::fmt;
 use core::time::Duration;
 
-use super::ask_timer;
-use crate::adaptor::AskError;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::message::Message;
-use crate::kernel::pattern::{AskDeadline, AskFailure, AskHandle, AskTimer};
+use crate::kernel::pattern::{AskDeadline, AskError, AskFailure, AskHandle, AskTimer};
 use crate::kernel::timeout::Timeout;
 
 #[cfg(test)]
 #[path = "ask_future_test.rs"]
 mod tests;
 
-/// The standard library's real-time timer, which the ask protocol keeps its
-/// watchers' deadline with (#948, plan C').
-const ASK_TIMER: AskTimer = AskTimer {
-  schedule_after: |delay, job| Some(ask_timer::schedule(delay, job)),
-  run_detached: |job| {
-    ask_timer::deliver(job);
-    Ok(())
-  },
-};
-
 /// The outcome of an `ask`, readable from the thread that waits for it.
 ///
 /// Mirrors `org.apache.pekko.pattern.ask`, which pairs each question with a
 /// temporary actor and completes a `Future` when the reply arrives. The port
 /// uses a temporary function reference as the sender and stores the reply in a
-/// slot that the waiting thread observes. The kernel keeps the protocol
-/// (`kernel::pattern`'s ask protocol); this type keeps its public path.
+/// slot that the waiting thread observes. The kernel's ask protocol keeps the
+/// slot; this type is the user's handle on it.
 pub struct AskFuture {
   handle: AskHandle,
 }
@@ -139,7 +128,7 @@ impl ActorRef {
   }
 
   fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
-    AskFuture::new(self.start_ask_with(deadline, ASK_TIMER, |replier| self.tell(Message::new(message), replier)))
+    AskFuture::new(self.start_ask_with(deadline, AskTimer::LINKED, |replier| self.tell(Message::new(message), replier)))
   }
 }
 
@@ -152,7 +141,7 @@ impl ActorSelection {
   /// returned future completes when the first matching actor replies.
   pub fn ask<M: core::any::Any + Send + Sync>(&self, message: M) -> AskFuture {
     AskFuture::new(
-      self.anchor().start_ask_with(AskDeadline::Unspecified, ASK_TIMER, |replier| self.tell(message, replier)),
+      self.anchor().start_ask_with(AskDeadline::Unspecified, AskTimer::LINKED, |replier| self.tell(message, replier)),
     )
   }
 
@@ -163,7 +152,7 @@ impl ActorSelection {
   /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
-    AskFuture::new(self.anchor().start_ask_with(AskDeadline::from_timeout(timeout), ASK_TIMER, |replier| {
+    AskFuture::new(self.anchor().start_ask_with(AskDeadline::from_timeout(timeout), AskTimer::LINKED, |replier| {
       if !timeout.duration().is_zero() {
         self.tell(message, replier);
       }

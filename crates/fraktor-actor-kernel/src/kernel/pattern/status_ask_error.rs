@@ -1,10 +1,10 @@
 //! Failures observed when waiting for a classic status reply.
 
-use alloc::sync::Arc;
 use core::error::Error;
 use core::fmt;
 
 use super::AskError;
+use crate::kernel::sync::Arc;
 
 /// An ask timeout, an error sent by the recipient, or an unexpected reply.
 #[derive(Debug)]

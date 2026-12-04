@@ -16,6 +16,7 @@
 
 //! Errors created from the text of a failed classic status reply.
 
+use alloc::string::String;
 use core::error::Error;
 use core::fmt;
 

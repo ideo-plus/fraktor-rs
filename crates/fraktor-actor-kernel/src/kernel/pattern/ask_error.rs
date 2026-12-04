@@ -1,8 +1,9 @@
 //! Failures observed when waiting for an ask.
 
-use alloc::sync::Arc;
 use core::error::Error;
 use core::fmt;
+
+use crate::kernel::sync::Arc;
 
 /// Distinguishes an ask's own deadline from the limit of one wait.
 #[derive(Clone, Debug)]

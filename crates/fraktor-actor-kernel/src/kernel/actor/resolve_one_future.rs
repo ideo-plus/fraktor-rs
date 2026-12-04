@@ -18,13 +18,13 @@
 
 use core::time::Duration;
 
-use super::ActorNotFound;
-use super::AskFuture;
 use crate::kernel::actor::ActorIdentity;
+use crate::kernel::actor::ActorNotFound;
 use crate::kernel::actor::ActorSelection;
 use crate::kernel::actor::Identify;
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::pattern::AskFuture;
 use crate::kernel::timeout::Timeout;
 
 /// The pending result of [`ActorSelection::resolve_one`].
