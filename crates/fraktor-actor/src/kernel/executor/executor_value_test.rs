@@ -138,6 +138,8 @@ impl SharedTables {
 ///
 /// A message that a mailbox takes in the same task that sent it, or that
 /// reaches a mailbox already closed, never waits in a queue and is not seen.
+/// Nor is an arrival whose `Debug` text equals the message the same task
+/// took from the head of that queue: the two look like one that stayed.
 struct Arrivals {
   queues: Vec<(ActorRef, Vec<String>)>,
   messages: Vec<(ActorRef, SystemMessage)>,
@@ -207,9 +209,10 @@ pub(super) fn observed_drain(executor: &Executor) {
     };
     executor.run_task(task, None);
     observe_arrivals(executor);
-    if executor.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
-      return;
-    }
+    assert!(
+      executor.inner.with(|s| s.pending_unsubscriber_debug.is_none()),
+      "an unsubscriber debug event would leave the rest of the run unobserved"
+    );
   }
 }
 
