@@ -1204,8 +1204,6 @@ mod std_locks {
     let cell = Counter { seen: Arc::clone(&seen), running: Arc::new(AtomicBool::new(false)) };
     let queue = Arc::new(UnboundedQueue::new(&StdLockFactory));
     let mailbox = Arc::new(Mailbox::new(cell, queue, RunLimits::new(Throughput::new(5)), &StdLockFactory));
-    // A lost message would keep the pool waiting; past this deadline the pool
-    // stops, and the count below reports the loss instead of hanging.
     let deadline = Instant::now() + Duration::from_secs(30);
     let (submit, submitted) = mpsc::channel::<MailboxRun<Counter>>();
     let submitted = Arc::new(Mutex::new(submitted));
@@ -1214,14 +1212,21 @@ mod std_locks {
       .map(|_| {
         let (submitted, again, seen) = (Arc::clone(&submitted), submit.clone(), Arc::clone(&seen));
         thread::spawn(move || loop {
-          let next = submitted.lock().unwrap().recv_timeout(Duration::from_millis(10));
+          let next = {
+            let submitted = submitted.lock().unwrap();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+              return;
+            }
+            submitted.recv_timeout(remaining.min(Duration::from_millis(10)))
+          };
           match next {
             | Ok(run) => {
               if let RunOutcome::Again(run) = run.run(&mut (), None).outcome {
                 again.send(run).unwrap();
               }
             },
-            | Err(_) if Instant::now() > deadline || seen.lock().unwrap().len() == (SENDERS * EACH) as usize => return,
+            | Err(_) if seen.lock().unwrap().len() == (SENDERS * EACH) as usize => return,
             | Err(_) => {},
           }
         })
@@ -1251,7 +1256,9 @@ mod std_locks {
     }
 
     let mut seen = seen.lock().unwrap().clone();
+    let expected = (0..SENDERS * EACH).collect::<std::vec::Vec<_>>();
+    assert_eq!(seen.len(), expected.len(), "received message count");
     seen.sort_unstable();
-    assert_eq!(seen, (0..SENDERS * EACH).collect::<std::vec::Vec<_>>());
+    assert_eq!(seen, expected);
   }
 }
