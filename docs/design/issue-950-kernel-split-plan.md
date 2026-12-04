@@ -1,6 +1,8 @@
 # #950（#931 S10）：kernel の crate を分ける順（ask 以外）
 
-状態：案。ask の固有メソッド6つと型9つの移動、実時間の期限の口（A2）は、元帥の項目1985 のオーナーの判断を待つ。ここでは、それ以外の移動の順と、判断が要る点を並べる。
+状態：A2 はオーナーが承認した（元帥の項目1985 の回答 e38910、公開の仕様 e38904）。S10-3 の本物のブランチは `j5ik2o/issue-950-s10-3-split`（末尾の節）。`fraktor_actor::library_extension!` の旧パスは項目2000 の答えを待つ。
+
+元の状態：案。ask の固有メソッド6つと型9つの移動、実時間の期限の口（A2）は、元帥の項目1985 のオーナーの判断を待つ。ここでは、それ以外の移動の順と、判断が要る点を並べる。
 
 ## 前提
 
@@ -382,4 +384,74 @@ Linux で `cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings` �
 | syn-check（kernel の crate、バンドル） | 同上 | 違反 0（231、492 ファイル） |
 | cargo-mutants（symlink） | 47403605551 | 36件、捕まえた34、組めない2（分けない版と同じ） |
 | quint (mbt) | 47403599361 | バンドルの行（ask で組めない）で落ちる。kernel の MBT は前の版で 73 passed |
+
+## S10-3 の本物のブランチ（`j5ik2o/issue-950-s10-3-split`、元は 42f681615）
+
+A2 はオーナーが承認した（元帥の項目1985 の回答 e38910、公開の仕様 e38904）。承認の契約：port 0.1.0 と、版を名前に持つリンクの記号。host と期限の時計は1つの提供元が `define_execution_host!(Host, deadlines)` で登録し、1つのバイナリの host はちょうど1つ。公開名は `fraktor_actor_port` の `DeadlineTimer`、`deadline_timer`、`DeadlineDecision`、`DeadlineJob`。`blocking-api` を有効にした `ActorSystem` は、ask を呼ばなくても期限の時計を必要とする。期限の時計は std の adaptor が持つ。`blocking-api` を有効にしなければ、新しい port でも1つの引数の登録が使える。
+
+### コミット
+
+差し替えられるように、段ごとにコミットを分けた。
+
+| 段 | SHA | 中身 |
+|:--|:--|:--|
+| (1) | a0aa5e859 | `python3 scripts/s10_3_split_kernel.py --apply` の結果だけ。これだけではバンドルの既定の組み立ては通らない（ask の一族の誤り） |
+| (1) の続き | c7b3d925d | 分割のスクリプトの SYN-CHECK-FIXTURES の段。移る間の許しを外したので、kernel のファイルを試す fixture 11組を kernel の crate に移し、`kernel_allowed` と `today_allowed` は「分ける前の形が落ちる」試験にした。`notes/module-wiring.md` を直した |
+| (2) | c0096e41f | port：`deadline.rs`、`define_execution_host!(Host, deadlines)`、印と値の組を返す `…_v0_1_0` の記号、版 0.1.0。port を名指す Cargo.lock を直した |
+| (2) | bd7c32356 | ask の固有メソッド6つと型9つを kernel の crate（`pattern` に7つ、`actor` に2つ）に移し、バンドルの `src/adaptor.rs` は承認の9件だけを再公開する。ask の protocol は `AskTimer::LINKED`（port の `deadline_timer()`）を使い、`ActorSystem::start` は `blocking-api` のとき期限の時計を1回読む。C' の時計は adaptor-std の `StdExecutionHost` の `DeadlineTimer` に移した。kernel-test-host は port だけで組んだ std の期限の時計を持ち、`(KernelTestHost, deadlines)` を定める。ask の MBT を kernel に移し、ci.yml の quint-connect MBT のバンドルの行を消した。バンドルの `spin` を外した。kernel の crate だけの clippy（3つの feature の組み）を CI の check に足した。型名の試験、試験の対応表、ライセンスの線引きの一覧 |
+| (2) | edd73b493 | execution-host-link-check：A2 の試作の `deadline/` と、check.py を分けた形を、案 a だけにして取り込んだ。本物の kernel の crate の対照 `real-kernel/` を足した |
+| (2) | 8f2dabd4d | `docs/migration.md`、`CHANGELOG.md`（新規）、固定案の文書に補足6・7 |
+
+(2) の4つで 78 ファイル（追加 31、変更 33、移動 13、削除 1）。crates の内訳は kernel 17、port 5、バンドル 6、adaptor-std 3、adaptor-tokio の lock 1。tools は execution-host-link-check 33、ほかの tools の lock と kernel-test-host 6。
+
+### 型名の表示（実測）
+
+旧と新の表は `docs/migration.md` の「型の表示」にある。新しい表示は edd73b493 の `tests/ask_type_names.rs`（9つの型の完全一致、旧いパスと定義元の同一性、`payload_type_name`、dead letter の行）、`tests/kernel_type_names.rs`（`TerminationWaitError`、`Identify`、`Timeout`、`ByteString` の完全一致と同一性、dead letter の行）、`tests/kernel_util_compatibility.rs` で実測した。旧い表示は、ask の9つが fb14591bf（固定案 §9）、`TerminationWaitError`、`Identify`、`Timeout` が 42f681615 の `tests/kernel_type_names.rs`（このブランチの元で流した、下の表）、`ByteString` が 2f49791f4 である。系のメッセージの種類（`…::system_message::Create`）は、分けた版では未測。
+
+### 流したもの（macOS、`-j 4`、2026-12-05）
+
+前の段のビルドが温まっていたので、時間はほとんど 0〜2 秒である。終了値 101 の1行は、下の「(2) の時点で組めないもの」。
+
+| SHA | 開始 | 時間 | 終了値 | コマンド | 結果 |
+|:--|:--|:--|:--|:--|:--|
+| edd73b493 | 06:58:54 | 0s | 0 | `cargo check -p fraktor-actor`（既定、`--no-default-features`、`--no-default-features --target thumbv7em-none-eabihf`） | 3つとも通った |
+| edd73b493 | 06:58:54 | 0〜1s | 0 | `cargo check -p fraktor-actor-kernel --target thumbv7em-none-eabihf`（feature なし、`--features blocking-api`）、`cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf` | 通った |
+| edd73b493 | 06:58:55 | 0s | 0 | `cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings`（feature なし、`test-support`、`test-support,blocking-api`） | 3つとも通った。前の版の33件の未使用は、ask を kernel に移して消えた |
+| edd73b493 | 06:58:55 | 0s | 0 | `cargo clippy -p fraktor-actor-port -p fraktor-actor-adaptor-std --all-targets -- -D warnings` | 通った |
+| edd73b493 | 06:58:55 | 2s | 101 | `cargo clippy -p fraktor-actor-port -p fraktor-actor-adaptor-std -p fraktor-actor --all-targets -- -D warnings` | バンドルの `tests/extension_spec.rs` の `fraktor_actor::library_extension!` だけが E0433 で落ちる（(3) を待つ） |
+| edd73b493 | 06:58:57 | 0〜1s | 0 | `cargo test -p fraktor-actor-port --lib`、`-p fraktor-actor-adaptor-std --lib` | 56 passed、90 passed（adaptor-std の `deadline` の3本を含む） |
+| edd73b493 | 06:58:58 | 1s | 0 | `cargo test --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support` | 908 passed、84 ignored |
+| edd73b493 | 06:58:59 | 1s | 0 | 同上 `--features test-support,blocking-api` | 942 passed、86 ignored。移した ask の試験 21本（`ask_future` 17、`status_reply` 4）を含む。ignored はどれも MBT |
+| edd73b493 | 06:59:00〜06:59:05 | 0〜2s | 0 | `cargo test -p fraktor-actor --test` の `actor_selection_ask_spec`、`actor_status_ask_spec`、`cross_system_death_watch_test`、`identify_auto_receive_test`、`actor_system_spec`、`ask_type_names`、`kernel_type_names`、`kernel_util_compatibility`、`status_reply_spec`、`status_reply_test`、`actor_timeout_spec` | 12、11、10、11、15、4、4、13、20、6、2 passed |
+| edd73b493 | 06:59:05 | 1s | 0 | `cargo fmt --check` | 通った |
+| edd73b493 | 06:59:06 | 0〜1s | 0 | syn-check（`crates/fraktor-actor-kernel`、`fraktor-actor`、`fraktor-actor-port`、`fraktor-actor-adaptor-std`）と、その試験 | 違反 0（504、219、33、28 ファイル）。試験は通った |
+| edd73b493 | 06:58:31 | 9s | 0 | `python3 tools/execution-host-link-check/check.py` | 82 行（41 の構成 × debug と release）、ok 68、記録だけ 14、unexpected 0 |
+| edd73b493 | 06:59:08 | 0s | 0 | `python3 tools/execution-host-link-check/check_test.py` | 29 passed |
+| 42f681615 | 06:59:35 | 12s | 0 | `cargo test -p fraktor-actor --test kernel_type_names`、`--test kernel_util_compatibility`、`--test ask_type_names`（分ける前の版。旧い表示の実測） | 3、13、3 passed |
+
+- 期限の通知：S8 の試験（誰も系を回さなくても期限の時刻に watcher に通知が出る、時計の無い boundary、止まった watcher が別の期限を遅らせない、返信と期限の競合、取り消し）は、kernel-source-tests で kernel-test-host の時計の上で通った。製品の時計（adaptor-std の `StdExecutionHost`）での期限の通知は、バンドルの `cross_system_death_watch_test` の `r8_watch_ask_temporary_replier_on_reply_after_reply_and_on_timeout` の (c)（ask の期限が、誰も future を見る前に watcher に通知する）で通った。時計の単体の振る舞いは adaptor-std の `deadline` の3本。
+- 自前の host：本物の kernel の crate の対照（下）、kernel-test-host（`(KernelTestHost, deadlines)`）、バンドルの no_std の noop（1つの引数の登録、`blocking-api` なし）。
+- python：`check_crate_dependencies.py` とその試験、`check_kernel_source_tests_manifest.py` とその試験、ライセンスの検査（1944 ファイル、誤り 0）、`check_src_hygiene.py`（違反 0）、`compare_test_runs_test.py` は通った。下の2つは落ちる。
+
+### 本物の kernel の crate の対照 (iii)（`tools/execution-host-link-check/real-kernel/`）
+
+本物の `crates/fraktor-actor-kernel` を `blocking-api` で組み、バイナリが自分で host を定めて系を1つ開始し、ask を呼ばない。
+
+| 行 | macOS debug | macOS release | Linux、Windows |
+|:--|:--|:--|:--|
+| `define_execution_host!(Host)` だけ | `___fraktor_actor_port_deadline_timer_v0_1_0` の名前つきの欠落（host の記号は誤りに出ない） | 同じ | CI 待ち（ubuntu と macOS の `execution-host-link-check`、MSVC はブランチだけのジョブ） |
+| `define_execution_host!(Host, deadlines)` | リンクし、系が開始した（`nm` で host と期限の記号の定義が1つずつ） | 同じ | CI 待ち |
+
+fixture の kernel で測った §24 の選んだ仕組み（系の開始で `deadline_timer()` を1回呼ぶ）が、本物の kernel の crate でも同じ結果になった。`nm` では、本物の kernel の rlib が期限の記号を参照する。
+
+### (2) の時点で組めないもの、落ちるもの
+
+- `fraktor_actor::library_extension!` を使う3か所（`crates/fraktor-actor/tests/extension_spec.rs`、`crates/fraktor-testkit/tests/library_extension_from_another_crate_test.rs`、`tools/embedded-link-check/src/main.rs`）は、(3) のコミットまで組めない。`--all-targets` の clippy とワークスペースの試験は (3) の後で通る見込み。
+- `ledger/tools/pekko_baseline.py check-ledger`：(1) で `FrequencySketchSpec` の `rust.cases_outside_test_file` の2件（`frequency_sketch_value_test.rs`、`fast_frequency_sketch_test.rs`）が kernel の crate に移った。台帳の検査は、外の試験が `rust.crate`（`fraktor-actor`）の `src` の下にあることを求めるので、パスを直しても「crate の src の下に無い」で落ちる。台帳の検査を crate をまたげる形にするか、台帳の書き方を変えるかの判断が要る（このブランチでは直していない）。ほかに、ローカルでは Pekko のソースを用意していないので、照合の行も落ちる（CI は用意する）。
+- `scripts/s10_3_split_kernel_test.py`：試験は今の木にスクリプトを流すので、(2) の後は ci.yml とバンドルの manifest が「旧とも新とも違う」で3本落ちる。スクリプトは (1) を作る段取りで、(2) の後は流さない。CI には入っていない。
+- CI 待ち：ワークスペースの全試験、MBT（kernel-source-tests の ask の MBT を含む）、kernel の crate の doc の試験（ワークスペースの feature の統合の下）、Linux と Windows のリンクの対照、試験の前と後の比べ（`compare_test_runs.py runs`）。
+
+### `fraktor_actor::library_extension!` の旧パス（(3)、項目2000 の答えを待つ）
+
+(3) はバンドルの `src/lib.rs` の `pub use fraktor_actor_kernel::library_extension;` とその doc だけのコミットである。今の main の規則（`KERNEL_CRATE`）はこの名前を許さないので、(3) を入れた木の syn-check は1件の違反になる（`crates/fraktor-actor/src/lib.rs:19:1: module-wiring`）。CI は base の syn-check を流すので、規則の変更は先の PR で入れる必要がある。このブランチでは規則を変えていない。規則の変更の中身は、規則の PR の節に書く（元帥への報告）。
 
