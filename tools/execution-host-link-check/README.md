@@ -35,7 +35,7 @@ port は本物の `crates/fraktor-actor-port` を使う。記号の宣言（`exe
 - `user/` の `ask` は host の名前を出し、系を開始し、期限つきの ask の期限が来たかを出す。`no_ask` は host の名前を出して系を開始するだけである。check.py は「どの提供元の host が選ばれたか」と「期限が来たか、印の比べの panic か、リンクの誤りか」を行に書く。
 - 対照 (ii)（マクロどうしの混在）は、B が選ばれて期限が来るか、A が選ばれて印の比べで panic するか、重複のリンクの誤りの3つを期待どおりとし、それ以外（A が選ばれたのに panic しないなど）を失敗にする。
 - `marker_probe` は、`marker-probe-a` と `marker-probe-b` が `define_execution_host!` の印と同じ形で宣言した `static PROVIDER: u8 = 0;` の番地を比べ、リンカが2つを1つにまとめたか（`markers folded`）を出す。記録だけ。
-- Windows（MSVC）は、ブランチだけの `execution-host-link-check-windows` のジョブ（`gh workflow run ci.yml --ref <ブランチ> -f jobs=execution-host-link-check-windows`）で、`check.py --only deadline` を debug と release で、さらに release を `RUSTFLAGS=-C link-arg=/OPT:ICF` で流す。Windows では `nm` を使わないので、記号の数と目的のファイルの検査は飛ばし、行にそう書く。
+- Windows（MSVC）は、ブランチだけの `execution-host-link-check-windows` のジョブ（`gh workflow run ci.yml --ref <ブランチ> -f jobs=execution-host-link-check-windows`）で、`check.py --only deadline` を debug と release で、さらに両方を `RUSTFLAGS=-C link-arg=/OPT:ICF` で流す。Windows では `nm` を使わないので、記号の数と目的のファイルの検査は飛ばし、行にそう書く。
 
 ## 流し方
 
@@ -46,6 +46,8 @@ python3 tools/execution-host-link-check/check.py
 ```
 
 `check.py` は、構成ごとに debug と release で `cargo build` し、次のどれかを確かめる。全部を流してから終わり、表を標準出力と（GitHub Actions では）job summary に書く。
+
+入口は `check.py` だけである。`deadline/` の行とその読み取りは `deadline_rows.py`、`nm` による目的のファイルの検査は `object_inspection.py`、共通の部分（構成の型、記号の名前、ビルドの読み取り）は `link_common.py` にある。
 
 - 走るもの：バイナリを走らせ、どの host で動いたかを振る舞いで決める（std は panic を捕まえ、再入で permit を使い回し、スレッドごとに違う名前を返す。noop はどれもしない）。あわせて、`nm` に出る記号の定義が1つであることを見る。
 - thumbv7em：`_start` から kernel を呼ぶ `#![no_std]`、`#![no_main]` のバイナリをリンクする。`_start` が根になるので、kernel の参照は `--gc-sections` で消えない。
