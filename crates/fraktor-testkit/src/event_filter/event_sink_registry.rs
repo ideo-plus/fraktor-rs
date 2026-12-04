@@ -34,6 +34,7 @@ use fraktor_actor::kernel::actor::Logging::EventSink;
 use fraktor_actor::kernel::actor::Logging::LogEvent;
 use fraktor_actor::kernel::actor::Logging::LogLevel;
 use fraktor_actor::kernel::actor::Logging::Warning;
+use fraktor_actor::kernel::actor_ref::ActorRef;
 
 use crate::event_filter::CauseHierarchy;
 use crate::event_filter::EventFilter;
@@ -45,16 +46,16 @@ use crate::event_filter::EventFilter;
 /// short-circuits on the first matching filter (`exists`), so the most
 /// recently armed matching filter consumes the event and counts it once.
 ///
-/// It also mirrors the listener's `DeadLetter` case
-/// (`TestEventListener.scala:570-580`): the system hands the registry each
-/// dead letter it publishes, with the kind the kernel has classified it
-/// as, and the registry raises the warning the listener raises for it.
+/// It also raises the warning for each `DeadLetter` received by the spec's
+/// listener (`TestEventListener.scala:570-580`). A standalone registry can
+/// receive routed dead letters directly from the kernel.
 ///
 /// A spec hands an `Arc` of this to its system; a test arms filters on it for
 /// the duration of `intercept` or `filter_events` and reads the counts
 /// afterwards.
 pub struct EventSinkRegistry {
   state: Mutex<RegistryState>,
+  dead_letters_via_event_stream: bool,
 }
 
 /// Synchronised registry state holding armed filters, cause hierarchy, and id
@@ -78,6 +79,17 @@ impl EventSinkRegistry {
   pub fn new() -> Self {
     Self {
       state: Mutex::new(RegistryState { armed: Vec::new(), hierarchy: CauseHierarchy::with_builtin(), next_id: 0 }),
+      dead_letters_via_event_stream: false,
+    }
+  }
+
+  pub(crate) fn with_dead_letter_subscription() -> Self {
+    Self { dead_letters_via_event_stream: true, ..Self::new() }
+  }
+
+  pub(crate) fn receive_dead_letter(&self, letter: &DeadLetter, local_dead_letters: &ActorRef) {
+    if let Some(kind) = DeadLetterKind::classify(letter, local_dead_letters) {
+      self.publish_dead_letter(letter, kind);
     }
   }
 
@@ -177,6 +189,10 @@ impl RegistryState {
 }
 
 impl EventSink for EventSinkRegistry {
+  fn handles_routed_dead_letters(&self) -> bool {
+    !self.dead_letters_via_event_stream
+  }
+
   fn publish(&self, event: &dyn LogEvent) {
     let matched = self.lock().filter(event);
     if !matched {

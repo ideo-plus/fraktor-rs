@@ -22,13 +22,19 @@ use std::time::Duration;
 
 use fraktor_actor::kernel::actor::Actor;
 use fraktor_actor::kernel::actor::ActorContext;
+use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor::Props;
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::event::EventStream;
 use fraktor_actor::kernel::message::Message;
 
 use super::FraktorSpec;
+use crate::event_filter::EventFilter;
 use crate::fraktorspec::FraktorSpecHooks;
 use crate::test_kit::ReceiveWhile;
 use crate::test_kit::TestKit;
+
+mod dead_letter_warning_subscription_mbt_test;
 
 struct RecordingHooks {
   events: Arc<Mutex<Vec<&'static str>>>,
@@ -89,6 +95,56 @@ fn new_creates_a_running_system() {
 
   assert!(!spec.system().is_terminated());
   assert_eq!(spec.system().name(), "PekkoSpecSpec");
+}
+
+#[test]
+fn stopping_the_spec_releases_the_registry_even_if_its_listener_ref_survives() {
+  let mut spec = FraktorSpec::new("DeadLetterWarningRegistryLifetime");
+  let path = spec.system().dead_letters().path().parent().with_child("system").with_child("TestkitDeadLetterListener");
+  let listener = spec.system().resolve_actor_ref(&path);
+  assert!(!spec.system().is_actor_terminated(&listener));
+  let registry = spec.event_registry();
+  let weak = Arc::downgrade(&registry);
+
+  spec.terminate();
+  assert!(spec.system().is_actor_terminated(&listener));
+  drop(registry);
+  drop(spec);
+
+  assert!(weak.upgrade().is_none(), "a stopped listener must release the test registry");
+  drop(listener);
+}
+
+struct PublishOnDrop {
+  stream: EventStream,
+  dead_letters: ActorRef,
+}
+
+impl core::fmt::Display for PublishOnDrop {
+  fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    formatter.write_str("outer")
+  }
+}
+
+impl Drop for PublishOnDrop {
+  fn drop(&mut self) {
+    self.stream.publish(DeadLetter::new("inner", self.dead_letters.clone(), self.dead_letters.clone()));
+  }
+}
+
+#[test]
+fn dropping_a_dead_letter_payload_can_publish_another_letter() {
+  let mut spec = FraktorSpec::new("DeadLetterWarningDrop");
+  let stream = spec.system().event_stream();
+  let dead_letters = spec.system().dead_letters();
+  let payload = Message::with_display(PublishOnDrop { stream: stream.clone(), dead_letters: dead_letters.clone() });
+  let filters = [
+    EventFilter::warning().with_message("received dead letter: outer").with_occurrences(1),
+    EventFilter::warning().with_message("received dead letter: inner").with_occurrences(1),
+  ];
+  spec.filter_events(&filters, |_| {
+    stream.publish(DeadLetter::from_message(payload, dead_letters.clone(), dead_letters));
+  });
 }
 
 struct Idle;

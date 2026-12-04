@@ -16,6 +16,7 @@
 
 use std::process::Command;
 
+use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor::Logging::{EventSink, Warning};
 use fraktor_testkit::{
   event_filter::{EventFilter, EventSinkRegistry},
@@ -39,6 +40,21 @@ fn testkit_dead_letter_warning_names_the_dead_letters_of_another_system() {
   receiving.filter_events(&filters, |_| {
     recipient.tell("foreign payload", foreign_sender);
     recipient.tell("local payload", recipient.clone());
+  });
+}
+
+#[test]
+fn testkit_dead_letter_warning_matches_direct_and_routed_publications_once() {
+  let mut spec = FraktorSpec::new("DeadLetterWarningSubscription");
+  let dead_letters = spec.system().dead_letters();
+  let stream = spec.system().event_stream();
+  let filters = [
+    EventFilter::warning().with_message("received dead letter: direct letter").with_occurrences(1),
+    EventFilter::warning().with_message("received dead letter: routed letter").with_occurrences(1),
+  ];
+  spec.filter_events(&filters, |_| {
+    stream.publish(DeadLetter::new("direct letter", dead_letters.clone(), dead_letters.clone()));
+    dead_letters.tell("routed letter", dead_letters.clone());
   });
 }
 
