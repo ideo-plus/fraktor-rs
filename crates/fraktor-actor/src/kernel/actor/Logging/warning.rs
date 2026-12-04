@@ -24,6 +24,7 @@ use core::fmt;
 use crate::kernel::actor::Logging::empty_mdc;
 use crate::kernel::actor::Logging::log_event::LogEvent;
 use crate::kernel::actor::Logging::log_level::LogLevel;
+use crate::kernel::actor::Logging::ActorLogClass;
 use crate::kernel::actor::Logging::Mdc;
 
 /// A warning event.
@@ -36,6 +37,7 @@ pub struct Warning {
   cause: Option<String>,
   log_source: String,
   log_class: i32,
+  actor_log_class: Option<ActorLogClass>,
   message: String,
   mdc: Mdc,
 }
@@ -45,7 +47,7 @@ impl Warning {
   ///
   /// Mirrors `Warning(logSource, logClass, message)`.
   pub fn new(log_source: String, log_class: i32, message: &str) -> Self {
-    Self { cause: None, log_source, log_class, message: message.to_string(), mdc: empty_mdc() }
+    Self { cause: None, log_source, log_class, actor_log_class: None, message: message.to_string(), mdc: empty_mdc() }
   }
 
   /// Creates a warning event whose cause is `cause` and whose diagnostic
@@ -58,13 +60,21 @@ impl Warning {
   where
     C: fmt::Debug,
   {
-    Self { cause: Some(format!("{:?}", cause)), log_source, log_class, message: message.to_string(), mdc }
+    Self {
+      cause: Some(format!("{:?}", cause)),
+      log_source,
+      log_class,
+      actor_log_class: None,
+      message: message.to_string(),
+      mdc,
+    }
   }
 
-  /// Returns this event carrying `mdc`.
+  /// Attaches the publisher's diagnostic context and source actor type.
   #[must_use]
-  pub(crate) fn with_mdc(mut self, mdc: Mdc) -> Self {
+  pub(crate) fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
     self.mdc = mdc;
+    self.actor_log_class = actor_log_class;
     self
   }
 }
@@ -80,6 +90,10 @@ impl LogEvent for Warning {
 
   fn log_class(&self) -> i32 {
     self.log_class
+  }
+
+  fn actor_log_class(&self) -> Option<ActorLogClass> {
+    self.actor_log_class
   }
 
   fn message(&self) -> &str {
