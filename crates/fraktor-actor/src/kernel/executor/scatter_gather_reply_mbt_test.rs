@@ -366,6 +366,8 @@ impl State<ReplyDriver> for ReplyState {
 
 const SPEC: &str = "specs/scatter_gather_reply.qnt";
 
+type Mutant = RunMutant<'static, ReplyState>;
+
 fn replay(test: &str) {
   if let Err(error) = replay_from(SPEC, test) {
     panic!("{test}: {error:#}");
@@ -444,7 +446,7 @@ fn scatter_gather_reply_rejects_each_mutant() {
     "0x269671",
     &[
       // Watching an address that has ended gives no notice.
-      RunMutant {
+      Mutant {
         name: "watch-after-end-silent",
         from: "else { ...s, notices: s.notices + 1 }",
         to: "else s",
@@ -453,7 +455,7 @@ fn scatter_gather_reply_rejects_each_mutant() {
         differs: |model, rust| model.notices != rust.notices,
       },
       // A stop leaves a pending ask as it is.
-      RunMutant {
+      Mutant {
         name: "stop-keeps-pending",
         from: "if (r.outcome == Pending) complete(r, Closed) else r",
         to: "r",
@@ -462,7 +464,7 @@ fn scatter_gather_reply_rejects_each_mutant() {
         differs: |model, rust| model.outcome != rust.outcome,
       },
       // Terminating the system leaves the watcher unnotified.
-      RunMutant {
+      Mutant {
         name: "terminate-skips-watcher-notice",
         from: "transition({ ...stopped, systemTerminated: true }, Terminate)",
         to: "transition({ ...stopped, systemTerminated: true, notices: s.notices }, Terminate)",
@@ -471,7 +473,7 @@ fn scatter_gather_reply_rejects_each_mutant() {
         differs: |model, rust| model.notices != rust.notices,
       },
       // A new clock keeps the old deadline.
-      RunMutant {
+      Mutant {
         name: "rebase-keeps-deadline",
         from: "val deadline = if (s.outcome == Pending) reading + (s.deadline - s.now) else 0",
         to: "val deadline = s.deadline",
@@ -480,7 +482,7 @@ fn scatter_gather_reply_rejects_each_mutant() {
         differs: |model, rust| model.deadline != rust.deadline,
       },
       // Unwatch keeps the watch.
-      RunMutant {
+      Mutant {
         name: "unwatch-keeps-watching",
         from: "transition({ ...s, watching: false }, Unwatch)",
         to: "transition(s, Unwatch)",
