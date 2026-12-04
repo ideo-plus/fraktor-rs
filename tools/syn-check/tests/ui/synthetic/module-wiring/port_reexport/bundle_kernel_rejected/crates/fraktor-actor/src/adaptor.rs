@@ -17,3 +17,4 @@ mod inner {
 fn body() {
   pub use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
 }
+pub use fraktor_actor_kernel::library_extension;

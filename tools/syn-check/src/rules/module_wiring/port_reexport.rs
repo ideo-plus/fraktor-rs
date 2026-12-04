@@ -124,7 +124,10 @@ const ADAPTOR_STD: Source = Source {
 };
 
 /// The re-exports of `fraktor-actor` from the kernel crate: S10-3 (#950). The
-/// root `kernel` keeps the paths `fraktor_actor::kernel::...`, and the adaptor
+/// root `kernel` keeps the paths `fraktor_actor::kernel::...`, the root
+/// `library_extension` keeps `fraktor_actor::library_extension!` (a macro the
+/// kernel crate exports at its root; owner's answer `e38934` to item 2000), and
+/// the adaptor
 /// keeps `fraktor_actor::adaptor::...` for the types now defined in the
 /// kernel crate. The owner approved them in the answers `e38154` and `e38169`
 /// to the marshal's items 1985 and 2000. The adaptor module is only built with
@@ -140,6 +143,7 @@ const KERNEL_CRATE: Source = Source {
   }),
   allowed: &[
     ("src/lib.rs", &[], "kernel"),
+    ("src/lib.rs", &[], "library_extension"),
     ("src/adaptor.rs", &["kernel", "actor_system"], "TerminationWaitError"),
     ("src/adaptor.rs", &["kernel", "pattern"], "AskFuture"),
     ("src/adaptor.rs", &["kernel", "pattern"], "AskError"),
