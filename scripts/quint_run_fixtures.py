@@ -93,6 +93,7 @@ ACTOR_TERMINATION_RUNS = (
     "aFailingGuardianDeciderStopsTheGuardianTest",
     "noTopLevelActorStartsUnderADownGuardianTest",
     "aPanickingPreRestartStillRestartsTest",
+    "aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest",
     "aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",
 )
 ACTOR_TERMINATION_INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
@@ -255,16 +256,15 @@ FIXTURES = {
                 ("notify_twice", "NotifyTwice",
                  ("aWatchingParentLearnsOfItsChildFirstTest", "aKilledGuardianStopsEveryActorTest",
                   "aFailingGuardianDeciderStopsTheGuardianTest")),
-                ("ignore_undecided_recreate", "IgnoreUndecidedRecreate",
-                 ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",)),
+                ("ignore_undecided_recreate", "IgnoreUndecidedRecreate", ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",)),
                 ("no_survivor_recreate", "NoSurvivorRecreate",
                  ("aParentsRestartRecreatesTheChildrenItKeepsTest",
                   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest")),
                 ("guardian_keeps_spawning", "GuardianKeepsSpawning", ("noTopLevelActorStartsUnderADownGuardianTest",)),
                 ("guardian_ignores_failure", "GuardianIgnoresFailure", ("aFailingGuardianDeciderStopsTheGuardianTest",)),
                 ("pre_restart_panic_aborts", "PreRestartPanicAborts", ("aPanickingPreRestartStillRestartsTest",)),
-                ("pre_restart_panic_fatal", "PreRestartPanicFatal",
-                 ("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",)),
+                ("pre_restart_panic_fatal", "PreRestartPanicFatal", ("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",)),
+                ("untold_escalation", "UntoldEscalation", ("untoldEscalationLeavesTheParentSuspendedTest",)),
             )
         ),
     ),
