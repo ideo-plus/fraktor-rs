@@ -896,13 +896,13 @@ def step_kernel_source_tests_check(tree: Tree) -> None:
     test = "scripts/check_kernel_source_tests_manifest_test.py"
     text = tree.read(test)
     for old, new in (
-        ("(check.BUNDLE, check.COPY)", "(check.KERNEL, check.COPY)"),
-        ("self.edit(check.BUNDLE,", "self.edit(check.KERNEL,"),
+        ("check.BUNDLE", "check.KERNEL"),
         ("def test_a_dev_dependency_added_to_the_bundle_fails", "def test_a_dev_dependency_added_to_the_kernel_crate_fails"),
+        ("def test_a_target_table_only_in_the_bundle_fails", "def test_a_target_table_only_in_the_kernel_crate_fails"),
+        ("def test_a_target_dev_dependency_added_to_the_bundle_fails",
+         "def test_a_target_dev_dependency_added_to_the_kernel_crate_fails"),
         ('for crate in ("crates/fraktor-actor-port", "crates/fraktor-actor-adaptor-std", "crates/fraktor-testkit", "tools/kernel-test-host"):',
          'for crate in ("crates/fraktor-actor-port", "tools/kernel-test-host"):'),
-        # The pin of #1044 C1 wrote `=0.3.38`; the case still looked for `0.3.38` and failed before the split.
-        ("""'linkme = "0.3.38"', 'linkme = "0.3.37"'""", """'linkme = "=0.3.38"', 'linkme = "=0.3.37"'"""),
     ):
         text = text.replace(old, new)
     tree.write(test, text)
