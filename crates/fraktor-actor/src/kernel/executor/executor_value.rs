@@ -1639,7 +1639,7 @@ impl SharedTables {
   /// dead letter rules.
   fn route_closed_system_message(&self, message: SystemMessage, recipient: ActorRef) {
     if let SystemMessage::Supervise { child } = &message {
-      self.abort_unstarted_child(*child);
+      self.abort_unstarted_child(child.key());
     }
     match message {
       | SystemMessage::Watch { watchee, watcher } => {
@@ -4367,7 +4367,7 @@ impl SharedTables {
       },
     };
     if parent.mailbox_endpoint().is_some() {
-      self.send_system(parent, SystemMessage::Supervise { child: child.key() });
+      self.send_system(parent, SystemMessage::Supervise { child: child.clone() });
     } else {
       self.point_child(child.key());
     }
@@ -4876,7 +4876,7 @@ impl SharedTables {
       | SystemMessage::Recreate { cause } => self.fault_recreate(cell, mailbox, cause),
       | SystemMessage::Failed(failure) => self.handle_failed(cell, mailbox, *failure),
       | SystemMessage::Terminate => self.handle_terminate(cell, mailbox),
-      | SystemMessage::Supervise { child } => self.handle_supervise(&cell.self_ref(), child),
+      | SystemMessage::Supervise { child } => self.handle_supervise(&cell.self_ref(), child.key()),
       | SystemMessage::Watch { watchee, watcher } => self.add_watcher(cell, watchee, watcher),
       | SystemMessage::Unwatch { watchee, watcher } => self.rem_watcher(cell, watchee, watcher),
       | SystemMessage::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {

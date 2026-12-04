@@ -214,6 +214,21 @@ fn shared_with_dead_letter_buckets(
   (shared, bus, (dead_letters, suppressed))
 }
 
+#[test]
+fn testkit_dead_letter_system_message_has_constructor_text() {
+  let mut executor = new_executor();
+  let (shared, _bus, (dead_events, _)) = shared_with_dead_letter_buckets(&mut executor);
+  let target = executor.try_spawn_user(Props::new(|| Sink), None).unwrap();
+  let dead_letters = executor.dead_letters();
+
+  shared.route_system_undeliverable(SystemMessage::Create, target.clone(), &dead_letters);
+  shared.route_system_undeliverable(SystemMessage::Suspend, target.clone(), &dead_letters);
+  shared.route_system_undeliverable(SystemMessage::Resume { cause: None }, target, &dead_letters);
+
+  let texts: Vec<_> = dead_events.lock().unwrap().iter().map(|dead| dead.message().display_text()).collect();
+  assert_eq!(texts, ["Create(None)", "Suspend()", "Resume(null)"]);
+}
+
 // Pekko's `Kill` does not mix in `DeadLetterSuppression` (`Actor.scala:61`),
 // so every dead letter routing path publishes it as `DeadLetter`.
 #[test]

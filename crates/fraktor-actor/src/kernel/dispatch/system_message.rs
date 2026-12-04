@@ -18,10 +18,10 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use core::fmt;
 
 use crate::kernel::{
-  actor_path::ActorPath, actor_ref::ActorRef, executor::ActorKey, supervision::ErrorCause, supervision::FailureKind,
-  sync::Arc,
+  actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
 };
 
 /// A failure of one actor, which the `Failed` system message carries to
@@ -217,9 +217,10 @@ pub(crate) enum SystemMessage {
   /// Stop the actor (Pekko's `Terminate`).
   Terminate,
   /// Ask the parent to point a deferred child (Pekko's `Supervise`).
+  /// The port sends this only when the child still needs pointing (`async = true`).
   Supervise {
-    /// The child's reservation in the executor's actor table.
-    child: ActorKey,
+    /// The child whose reservation the parent points.
+    child: ActorRef,
   },
   /// Register `watcher` as a watcher of `watchee` (Pekko's `Watch`).
   Watch {
@@ -271,5 +272,43 @@ impl SystemMessage {
         "fraktor_actor::kernel::dispatch::system_message::DeathWatchNotification"
       },
     }
+  }
+}
+
+impl fmt::Display for SystemMessage {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      | Self::Create => formatter.write_str("Create(None)"),
+      | Self::Suspend => formatter.write_str("Suspend()"),
+      | Self::Resume { cause: None } => formatter.write_str("Resume(null)"),
+      | Self::Resume { cause: Some(cause) } => write!(formatter, "Resume({cause})"),
+      | Self::Recreate { cause } => write!(formatter, "Recreate({cause})"),
+      | Self::Failed(failure) => {
+        write!(formatter, "Failed({},", failure.child)?;
+        fmt_cause(formatter, failure.cause_name, &failure.message)?;
+        write!(formatter, ",{})", failure.child.uid())
+      },
+      | Self::Terminate => formatter.write_str("Terminate()"),
+      | Self::Supervise { child } => write!(formatter, "Supervise({child},true)"),
+      | Self::Watch { watchee, watcher } => write!(formatter, "Watch({watchee},{watcher})"),
+      | Self::Unwatch { watchee, watcher } => write!(formatter, "Unwatch({watchee},{watcher})"),
+      | Self::DeathWatchNotification { actor, existence_confirmed, address_terminated } => {
+        write!(formatter, "DeathWatchNotification({actor},{existence_confirmed},{address_terminated})")
+      },
+    }
+  }
+}
+
+impl fmt::Display for RestartCause {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_cause(formatter, self.cause_name, self.message.as_str())
+  }
+}
+
+fn fmt_cause(formatter: &mut fmt::Formatter<'_>, name: &str, message: &str) -> fmt::Result {
+  if message.is_empty() {
+    formatter.write_str(name)
+  } else {
+    write!(formatter, "{name}: {message}")
   }
 }

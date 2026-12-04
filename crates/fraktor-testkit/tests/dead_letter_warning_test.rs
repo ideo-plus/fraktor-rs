@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use std::process::Command;
+
+use fraktor_actor::kernel::actor::Logging::{EventSink, Warning};
+use fraktor_testkit::{
+  event_filter::{EventFilter, EventSinkRegistry},
+  fraktorspec::FraktorSpec,
+};
+
+#[test]
+fn testkit_dead_letter_warning_names_the_dead_letters_of_another_system() {
+  let mut receiving = FraktorSpec::new("DeadLetterWarningSender");
+  let sending = FraktorSpec::new("DeadLetterWarningSender");
+  let recipient = receiving.system().dead_letters();
+  let foreign_sender = sending.system().dead_letters();
+  assert_eq!(recipient.path(), foreign_sender.path());
+
+  let filters = [
+    EventFilter::warning()
+      .with_message(&format!("received dead letter from {foreign_sender}: foreign payload"))
+      .with_occurrences(1),
+    EventFilter::warning().with_message("received dead letter: local payload").with_occurrences(1),
+  ];
+  receiving.filter_events(&filters, |_| {
+    recipient.tell("foreign payload", foreign_sender);
+    recipient.tell("local payload", recipient.clone());
+  });
+}
+
+#[test]
+fn testkit_dead_letter_warning_prints_only_unfiltered_events() {
+  const CHILD: &str = "FRAKTOR_DEAD_LETTER_WARNING_OUTPUT_CHILD";
+  if std::env::var_os(CHILD).is_some() {
+    exercise_warning_output();
+    return;
+  }
+
+  let output = Command::new(std::env::current_exe().unwrap())
+    .args(["--exact", "testkit_dead_letter_warning_prints_only_unfiltered_events", "--nocapture"])
+    .env(CHILD, "1")
+    .output()
+    .unwrap();
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{stderr}");
+  assert_eq!(
+    [
+      stdout.matches("ordinary visible warning").count(),
+      stdout.matches("received dead letter: letter visible warning").count()
+    ],
+    [1, 1],
+    "ordinary events and the second dead letter warning must each print once:\n{stdout}"
+  );
+  for muted in ["ordinary muted warning", "letter muted at first stage", "letter muted at second stage"] {
+    assert!(!stdout.contains(muted), "printed muted warning {muted}:\n{stdout}");
+  }
+}
+
+fn exercise_warning_output() {
+  let registry = EventSinkRegistry::new();
+  let ordinary_filter = registry.arm(EventFilter::warning().with_message("ordinary muted warning"));
+  registry.publish(&Warning::new("output regression".to_owned(), 0, "ordinary visible warning"));
+  registry.publish(&Warning::new("output regression".to_owned(), 0, "ordinary muted warning"));
+  assert_eq!(registry.matched(ordinary_filter), 1);
+
+  let mut spec = FraktorSpec::new("DeadLetterWarningOutput");
+  let dead_letters = spec.system().dead_letters();
+  let filters = [
+    EventFilter::warning().with_message("letter muted at first stage").with_occurrences(1),
+    EventFilter::warning().with_message("received dead letter: letter muted at second stage").with_occurrences(1),
+    EventFilter::info().with_occurrences(3),
+  ];
+  spec.filter_events(&filters, |_| {
+    for text in ["letter visible warning", "letter muted at first stage", "letter muted at second stage"] {
+      dead_letters.tell(text, dead_letters.clone());
+    }
+  });
+}

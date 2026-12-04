@@ -66,6 +66,13 @@ impl DeadLetter {
     &self.recipient
   }
 
+  /// Returns the recipient's log class for the test logger's warning.
+  #[cfg(feature = "test-support")]
+  #[doc(hidden)]
+  pub fn recipient_log_class(&self) -> i32 {
+    self.recipient.unhandled_log_class()
+  }
+
   /// Returns whether the message that was not delivered is a system message.
   ///
   /// Mirrors the `msg.isInstanceOf[SystemMessage]` test of Pekko's
