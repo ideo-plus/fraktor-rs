@@ -38,11 +38,11 @@ const NO_HOLDER: usize = usize::MAX;
 /// decision D5 fixes. The model is
 /// `crates/fraktor-actor/specs/execution_permit.qnt`.
 ///
-/// A `std` build tells the contexts apart by the threads' record of the
-/// permits they hold (#688). A `no_std` build has no thread local: it
-/// tells them apart by the context the boundary names
-/// (`ShardBoundary::reentry_context_id`), which the gate keeps in
-/// `holder` while that context holds the permit (#689).
+/// The gate keeps the context that holds the permit in `holder`. It names
+/// the context through the execution host the binary links: a `std` build
+/// names each thread, whatever the boundary names (#688). A host that cannot
+/// tell contexts apart, as in a `no_std` build, leaves it to the context the
+/// boundary names (`ShardBoundary::reentry_context_id`, #689).
 pub(crate) struct GatedExecutor {
   executor: Executor,
   permit: spin::Mutex<()>,
@@ -86,11 +86,12 @@ impl GatedExecutor {
     self.permit.try_lock()
   }
 
-  /// Returns the execution context of the caller, as far as the build tells
-  /// contexts apart by the boundary: `None` on `std`, which ignores the
-  /// boundary, and when the boundary cannot tell.
+  /// Returns the execution context of the caller: the one the execution
+  /// host names (on `std`, the thread), or else the one the boundary names,
+  /// or `None` when neither can tell.
   pub(crate) fn declared_context(&self) -> Option<usize> {
-    crate::adaptor::declared_context(|| self.executor.boundary_reentry_context_id())
+    crate::kernel::execution_host::context_id()
+      .or_else(|| self.executor.boundary_reentry_context_id())
       .filter(|context| *context != NO_HOLDER)
   }
 

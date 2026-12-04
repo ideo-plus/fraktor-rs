@@ -14,6 +14,10 @@ with-test-support = ["fraktor-actor/test-support"]
 [dependencies]
 fraktor-actor = { path = "../../crates/fraktor-actor", default-features = false }
 
+[dev-dependencies]
+# The execution host the build links (#941).
+fraktor-actor-port = { path = "../../crates/fraktor-actor-port" }
+
 # Keep this crate outside the root workspace so fraktor-actor's dev-dependencies
 # (which include fraktor-testkit) do not unify the `test-support` feature here.
 [workspace]

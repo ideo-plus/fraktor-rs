@@ -297,7 +297,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 
 | 段 | 構成 | 確かめること |
 |:---|:---|:---|
-| **S2** | 同じ crate の中（`fraktor-actor` の std のモジュールが std の記号を、crate の根が no_std の既定の記号を定める） | 下の「対象」の全部。ただし依存の向きは、まだ分割の後の形ではない |
+| **S2** | 同じ crate の中（`fraktor-actor` の std のモジュールが std の記号を、crate の根が no_std の既定の記号を定める） | 利用側の crate（`tools/no-test-support-verify`）で、正しい host がちょうど1つ選ばれることを確かめる。std では、host が panic を捕まえ、スレッドごとに違う名前を返すこと。自前の boundary だけの系（例 1）と、作る順を逆にした系（例 2）で、`receive` からの呼び戻しが今と同じく通ること。no_std では、host が捕まえず名前を返さないこと、名前の無い呼び戻しが今と同じく断られること。待ち（c）は S7 で host に足すので、そこで確かめる。記号の欠落・重複・版の不一致の診断と、thumbv7em の最終のバイナリのリンクは、分割の後と同じ向きの最小の構成で S6b に確かめる |
 | **S6b** | 分割の後と同じ依存の向きを持つ最小の構成。`tools/execution-host-link-check/`（独自の workspace）に、port、kernel（記号を参照する）、adaptor-std（記号を定める）、バンドル（kernel を再公開し、feature で adaptor-std を入れる）、利用側の5つの小さな crate を置く | (1) 利用側が既存の公開の構築子だけを使っても、外側のバンドルが `extern crate fraktor_actor_adaptor_std as _;` で adaptor-std の定義をリンクの対象に入れ、記号が解決すること（上の実測。外した構成を対照にする）。(2) 正しい host がちょうど1つだけ選ばれること。加えて、下の「対象」の全部 |
 
 **対象**
@@ -483,7 +483,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | 段 | 大きさ | 中身 | 前提 | 公開 API |
 |:---|:---:|:---|:---|:---|
 | **S1** port crate | 3 | `crates/fraktor-actor-port` を作る。`Clock`、`WakeSignal`、`LockFactory`・`RawLock`、`FailureCatcher`・`RunOutcome`、`DeadLetterTrampoline`・`DeadLetterJob`、`IdGenerator` と2つの列挙を移し、kernel の今のパスから `pub use` する。syn-check の module-wiring に、この6ファイル11件の葉だけを許す例外を置く（副元帥の条件）。CI の thumbv7em に `-p fraktor-actor-port` を足す。`Arc`・`Weak` の別名は、S1 で移す port がどれも使わないので、port の trait が使う段（S6b の `Transport<E>`）で移す。§9.6 の利用側の crate には、既にある `tools/no-test-support-verify` を使う | 5本（#916、#920、#926、#929、#932）がマージされた後の main | 追加 |
-| **S2** `ExecutionHost` | 3 | §2.3 と §3.1。A1-A17 と doc のリンクを直し、`lib.rs:18-76` のスタブ、`held_permits.rs`、`resume_panic.rs` を消す。D1 の入れ方を置く。H4 なら、この段ではまだ同じ crate なので、`#[cfg(feature = "std")]` の adaptor のモジュールが std の記号を、`#[cfg(not(feature = "std"))]` の crate の根が既定の記号を定める。§9.6 の利用側の crate で、自前の boundary だけの std の系の互換を RED と GREEN で確かめる。H4 の確かめの1段目（§2.8 の「対象」）もここで行う | S1 | 追加 |
+| **S2** `ExecutionHost` | 3 | §2.3 と §3.1。A1-A17 と doc のリンクを直し、`lib.rs:18-76` のスタブ、`held_permits.rs`、`resume_panic.rs` を消す。D1 は H4（記号を版つきの名前で、port のマクロが定める）。この段の `ExecutionHost` は `catch`、`resume`、`context_id` の3つで、待ちの `wait_time` と `new_wait_signal` は使う段（S7）で足す。std の host は adaptor の `StdExecutionHost`、no_std の host は crate の根の `NoopExecutionHost` で、どちらも `pub(crate)`。確かめは §2.8 の S2 の行 | S1 | 追加（`ExecutionHost`、`PanicPayload`、`execution_host`） |
 | **S3** scheduler の刻み | 3 | 先に §8 の RED を書く。次に `SchedulerTick` を port に置き、`RevolverSchedulerDriver` をそれだけで書き直す。最後に、系の scheduler を kernel の駆動で進める（D7） | S1 | 追加＋振る舞いの変更（§5.2-2） |
 | **S4** DNS の解析 | 2 | D4-a | S1 | 追加 |
 | **S5** kernel の試験の代役 | 2 | kernel の単体試験 18 ファイルの `ChannelBoundary`、`UnwindCatcher`、`SenderThreadTrampoline` を、kernel の `#[cfg(test)]` の代役（`kernel::tests` の下、`extern crate std`）に置き換える。試験の host も登録する | S2 | なし |

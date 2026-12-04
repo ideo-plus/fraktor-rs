@@ -15,62 +15,43 @@ pub mod kernel;
 #[doc(hidden)]
 pub use linkme;
 
-/// The hooks of the execution permit in a `no_std` build.
+/// The execution host of a build without the standard library.
 ///
-/// The adaptor's record of the execution permits a thread holds is a
-/// thread local from the standard library, so a build without it has none.
-/// The kernel reaches these hooks unconditionally; here they keep the same
-/// shape and record nothing. Instead, a `no_std` build tells execution
+/// The final binary links exactly one host (`fraktor_actor_port::ExecutionHost`).
+/// A build on the standard library links the adaptor's; this one links a host
+/// that catches nothing and names no execution context. The kernel then tells
 /// contexts apart by the one the boundary names
 /// (`ShardBoundary::reentry_context_id`): a call back into the system from
 /// `receive` reuses the permit when the boundary names the context that
 /// holds it, and is refused when the boundary names none (#689).
 #[cfg(not(feature = "std"))]
-mod adaptor {
-  use crate::kernel::executor::GatedExecutor;
+mod no_std_host {
+  use alloc::boxed::Box;
+  use core::any::Any;
 
-  /// Records one permit, which a `no_std` build never keeps.
-  pub(crate) struct HeldPermit;
+  use fraktor_actor_port::ExecutionHost;
 
-  impl HeldPermit {
-    pub(crate) fn register(_gate: &GatedExecutor) -> Self {
-      Self
+  /// Runs work without catching panics, which unwind or abort as the target
+  /// decides, and names no execution context.
+  pub(super) struct NoopExecutionHost;
+
+  impl ExecutionHost for NoopExecutionHost {
+    fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn Any + Send>> {
+      body();
+      Ok(())
+    }
+
+    /// Raises a panic for the value a catcher kept. Without the standard
+    /// library the value itself cannot be raised, so the panic names where it
+    /// came from.
+    fn resume(&self, _payload: Box<dyn Any + Send>) -> ! {
+      panic!("a termination callback panicked")
+    }
+
+    fn context_id(&self) -> Option<usize> {
+      None
     }
   }
 
-  /// Returns whether this thread holds the permit of `gate`, which a
-  /// `no_std` build never records.
-  pub(crate) fn holds_permit(_gate: &GatedExecutor) -> bool {
-    false
-  }
-
-  /// Runs `body` without catching panics, which unwind or abort as the
-  /// target decides.
-  pub(crate) fn catch_unwind<R>(body: impl FnOnce() -> R) -> Result<R, alloc::boxed::Box<dyn core::any::Any + Send>> {
-    Ok(body())
-  }
-
-  /// Runs cleanup without catching panics.
-  pub(crate) fn ignore_unwind(body: impl FnOnce()) {
-    body();
-  }
-
-  /// Runs a call into a system. A `no_std` build cannot catch a panic, so
-  /// `settle` never runs.
-  pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, _settle: impl FnOnce()) -> R {
-    body()
-  }
-
-  /// Raises a panic for the value a catcher kept. A `no_std` build cannot
-  /// raise the value itself, so it raises a panic that names where it came
-  /// from.
-  pub(crate) fn resume_panic(_payload: alloc::boxed::Box<dyn core::any::Any + Send>) -> ! {
-    panic!("a termination callback panicked")
-  }
-
-  /// Returns the execution context `declare` reads from the boundary,
-  /// which is how a `no_std` build tells contexts apart.
-  pub(crate) fn declared_context(declare: impl FnOnce() -> Option<usize>) -> Option<usize> {
-    declare()
-  }
+  fraktor_actor_port::define_execution_host!(NoopExecutionHost);
 }

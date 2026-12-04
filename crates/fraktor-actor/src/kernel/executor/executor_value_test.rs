@@ -9613,11 +9613,17 @@ mod issue_689_declared_holder {
     assert!(!gate.is_held_by(Some(usize::MAX)));
   }
 
-  /// A `std` build ignores the boundary's context: a constant names no
-  /// context there, so it cannot let another thread through (D5, #256).
+  /// A `std` build names the caller by its thread, whatever the boundary
+  /// names: two threads never share a context, so a boundary that names one
+  /// constant cannot let another thread through (D5, #256).
   #[test]
-  fn a_std_build_ignores_the_boundary_context() {
+  fn a_std_build_names_each_thread_whatever_the_boundary_names() {
     let gate = gate();
-    assert_eq!(gate.declared_context(), None);
+    let here = gate.declared_context();
+    assert!(here.is_some());
+    assert_eq!(gate.declared_context(), here);
+    let there = std::thread::scope(|scope| scope.spawn(|| gate.declared_context()).join().unwrap());
+    assert!(there.is_some());
+    assert_ne!(there, here);
   }
 }

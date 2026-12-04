@@ -240,6 +240,15 @@ class AllowDeadOrUnusedTest(unittest.TestCase):
 
 
 class TargetsTest(unittest.TestCase):
+    def test_flags_the_kernel_naming_the_adaptor_and_nothing_else(self) -> None:
+        text = "use crate::adaptor::UnwindCatcher;\n/// [`x`](crate::adaptor::Y)\nlet a = fraktor_actor::adaptor::Z;\nuse crate::adaptors;\n"
+        kernel = [(v.line, v.rule) for v in check_source("crates/a/src/kernel/executor/x.rs", text)]
+        self.assertEqual(kernel, [(1, "kernel-names-adaptor"), (2, "kernel-names-adaptor"), (3, "kernel-names-adaptor")])
+        root = [(v.line, v.rule) for v in check_source("crates/a/src/kernel.rs", text)]
+        self.assertEqual(len(root), 3)
+        self.assertEqual(check_source("crates/a/src/adaptor/x.rs", text), [])
+        self.assertEqual(check_source("crates/a/src/lib.rs", text), [])
+
     def test_test_files_are_not_checked(self) -> None:
         for path in ["crates/a/src/tests.rs", "crates/a/src/foo_test.rs", "crates/a/src/foo_tests.rs", "crates/a/tests/spec.rs", "crates/a/src/x/tests/y.rs"]:
             self.assertTrue(is_test_file(Path(path)), path)

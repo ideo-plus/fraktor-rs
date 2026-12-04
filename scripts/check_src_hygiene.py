@@ -39,6 +39,9 @@ LINE_RULES = (
     ("let-underscore", re.compile(r"\blet\s+_\s*[=:]")),
 )
 
+KERNEL_ADAPTOR_RULE = "kernel-names-adaptor"
+KERNEL_ADAPTOR_RE = re.compile(r"\b(?:crate|fraktor_actor)::adaptor\b")
+
 ALLOW_DEAD_OR_UNUSED_RULE = "allow-dead-or-unused"
 ATTR_START_RE = re.compile(r"#!?\s*\[")
 ALLOW_DEAD_OR_UNUSED_RE = re.compile(
@@ -54,6 +57,7 @@ RULE_HINTS = {
     "review-comment": "Move review/process tracking wording to docs/design/ or the PR description; keep only technical rationale in crates/*/src.",
     "let-underscore": "Replace `let _ =` with a plain statement, `.ok()`, `drop(..)`, or a named guard (`let _guard =`).",
     "allow-dead-or-unused": "Remove stale #[allow(...)] or use #[expect(dead_code, reason = \"...\")] / #[expect(unused_imports, reason = \"...\")] so `cargo clippy -- -D warnings` fails once used.",
+    KERNEL_ADAPTOR_RULE: "The kernel does not name the adaptor, not even in a doc link (#931): reach the environment through a port of fraktor-actor-port.",
     CFG_ATTR_ALLOW_RULE: "Do not add new #[cfg_attr(..., allow(dead_code|unused_imports))]; use #[cfg_attr(..., expect(..., reason = \"...\"))] or remove dead code. Existing counts are capped in scripts/src-hygiene-allow-baseline.json.",
 }
 
@@ -237,6 +241,12 @@ def iter_attributes(text: str) -> list[tuple[int, str]]:
     return attrs
 
 
+def is_kernel_file(display_path: str) -> bool:
+    """True for a file of the actor kernel, which must not name the adaptor."""
+    path = display_path.replace("\\", "/")
+    return "/src/kernel/" in path or path.endswith("/src/kernel.rs")
+
+
 def check_source(
     display_path: str,
     text: str,
@@ -248,6 +258,8 @@ def check_source(
         for rule, pattern in LINE_RULES:
             if pattern.search(line):
                 violations.append(Violation(display_path, number, rule, line.strip()))
+        if is_kernel_file(display_path) and KERNEL_ADAPTOR_RE.search(line):
+            violations.append(Violation(display_path, number, KERNEL_ADAPTOR_RULE, line.strip()))
 
     cfg_attr_hits: list[tuple[int, str]] = []
     for start, raw_attr in iter_attributes(text):

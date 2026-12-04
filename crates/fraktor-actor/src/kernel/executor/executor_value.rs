@@ -7334,7 +7334,7 @@ impl SharedTables {
       return state == FatalDelivery::ShutdownRequested;
     }
     if self.exit_on_fatal_error() {
-      crate::adaptor::ignore_unwind(|| self.boundary.exit_on_fatal_error());
+      crate::kernel::execution_host::ignore_unwind(|| self.boundary.exit_on_fatal_error());
     }
     self.inner.with(|s| {
       if s.fatal_delivery == FatalDelivery::Handling {
@@ -7360,15 +7360,15 @@ impl SharedTables {
     self.fatal.store(false, Ordering::Release);
     let close_now = if interrupted {
       true
-    } else if let Err(payload) = crate::adaptor::catch_unwind(|| self.terminate_system()) {
-      crate::adaptor::ignore_unwind(|| drop(payload));
+    } else if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.terminate_system()) {
+      crate::kernel::execution_host::ignore_unwind(|| drop(payload));
       !self.is_terminated()
     } else {
       false
     };
     if close_now {
       self.fatal.store(false, Ordering::Release);
-      crate::adaptor::ignore_unwind(|| self.stop_all());
+      crate::kernel::execution_host::ignore_unwind(|| self.stop_all());
     }
     self.inner.with(|s| s.fatal_delivery = FatalDelivery::Idle);
   }
@@ -8625,14 +8625,15 @@ impl Executor {
   /// it and runs `work` on the same shared executor, as Pekko lets `receive` reach the
   /// system (`ActorCell.scala:568-585`). Another thread is refused at once
   /// with "already borrowed: re-entrant or concurrent use" until stage 5
-  /// (#256). A `std` build tells threads apart by the record of the permits
-  /// each one holds (#688). A `no_std` build has no such record: there a call
-  /// reuses the permit when the boundary names the caller's execution
-  /// context (`ShardBoundary::reentry_context_id`) and the gate records that
-  /// context as the holder of the permit, and is refused otherwise (#689).
+  /// (#256). A call reuses the permit when the gate records the caller's
+  /// execution context as its holder. The execution host names the context:
+  /// a `std` build names each thread, whatever the boundary names (#688). A
+  /// host that cannot tell contexts apart, as in a `no_std` build, leaves it
+  /// to the context the boundary names (`ShardBoundary::reentry_context_id`),
+  /// and a call is refused when neither names one (#689).
   pub(crate) fn lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> R {
     let declared = gate.declared_context();
-    if crate::adaptor::holds_permit(gate) || gate.is_held_by(declared) {
+    if gate.is_held_by(declared) {
       return Self::with_reused_permit(gate.executor(), work);
     }
     Self::with_permit(gate, gate.take_permit(), declared, work)
@@ -8642,7 +8643,7 @@ impl Executor {
   /// its permit.
   pub(crate) fn try_lend<R>(gate: &GatedExecutor, work: impl FnOnce(&Executor) -> R) -> Option<R> {
     let declared = gate.declared_context();
-    if crate::adaptor::holds_permit(gate) || gate.is_held_by(declared) {
+    if gate.is_held_by(declared) {
       return Some(Self::with_reused_permit(gate.executor(), work));
     }
     let permit = gate.try_take_permit()?;
@@ -8651,7 +8652,7 @@ impl Executor {
 
   /// Escalates the delivery before it reaches the outer actor's catcher.
   fn with_reused_permit<R>(executor: &Executor, work: impl FnOnce(&Executor) -> R) -> R {
-    crate::adaptor::settle_unwind(
+    crate::kernel::execution_host::settle_unwind(
       || work(executor),
       || {
         executor.request_fatal_termination();
@@ -8662,8 +8663,8 @@ impl Executor {
   /// Runs `work` as the outermost call that holds the permit.
   ///
   /// `declared` is the execution context that took the permit, when the
-  /// build tells contexts apart by the boundary (`no_std`); the gate records
-  /// it as the holder until the call returns, unwinds or ends the system.
+  /// host or the boundary names one; the gate records it as the holder
+  /// until the call returns, unwinds or ends the system.
   /// The permit is recorded before anything runs, so the user code that the
   /// start of the call reaches - the `post_stop` of an end reserved earlier -
   /// can call back into the system. A reserved end waits for the work that
@@ -8676,22 +8677,20 @@ impl Executor {
     work: impl FnOnce(&Executor) -> R,
   ) -> R {
     let executor = gate.executor();
-    let held = crate::adaptor::HeldPermit::register(gate);
     let failure_on_unwind = TerminationCallbackFailureOnUnwind { shared: executor };
     let holder = gate.record_holder(declared);
-    let result = match crate::adaptor::catch_unwind(|| {
+    let result = match crate::kernel::execution_host::catch_unwind(|| {
       if executor.fatal.load(Ordering::Acquire) {
         executor.stop_all();
       }
       executor.run_reserved_termination();
       work(executor)
     }) {
-      | Err(payload) if !executor.request_fatal_termination() => crate::adaptor::resume_panic(payload),
+      | Err(payload) if !executor.request_fatal_termination() => crate::kernel::execution_host::resume_panic(payload),
       | result => result,
     };
     executor.finish_fatal_termination();
     drop(holder);
-    drop(held);
     let (callbacks, catcher, pending_completion, callback_failure) = executor.inner.with(|s| {
       let callback_failure = s.termination_callback_failure.take();
       let callbacks = core::mem::take(&mut s.drained_system_callbacks);
@@ -8719,15 +8718,15 @@ impl Executor {
         value
       },
       | Err(payload) => {
-        crate::adaptor::ignore_unwind(run_callbacks);
-        crate::adaptor::ignore_unwind(|| drop(finish_on_drop));
-        crate::adaptor::ignore_unwind(|| drop(callback_failure));
-        crate::adaptor::resume_panic(payload);
+        crate::kernel::execution_host::ignore_unwind(run_callbacks);
+        crate::kernel::execution_host::ignore_unwind(|| drop(finish_on_drop));
+        crate::kernel::execution_host::ignore_unwind(|| drop(callback_failure));
+        crate::kernel::execution_host::resume_panic(payload);
       },
     };
     drop(finish_on_drop);
     if let Some(payload) = callback_failure {
-      crate::adaptor::resume_panic(payload);
+      crate::kernel::execution_host::resume_panic(payload);
     }
     result
   }

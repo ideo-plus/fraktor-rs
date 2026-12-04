@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+//! The kernel's uses of the execution host: catching a panic, raising it
+//! again, and naming the caller's execution context.
+//!
+//! The kernel decides when to catch and what to do with a payload; the host
+//! the final binary links decides how (`fraktor_actor_port::ExecutionHost`).
+
+use fraktor_actor_port::{execution_host, PanicPayload};
+
+/// Runs `body`, and returns its payload instead when it unwinds.
+pub(crate) fn catch_unwind<R>(body: impl FnOnce() -> R) -> Result<R, PanicPayload> {
+  let mut body = Some(body);
+  let mut result = None;
+  execution_host().catch(&mut || {
+    if let Some(body) = body.take() {
+      result = Some(body());
+    }
+  })?;
+  match result {
+    | Some(result) => Ok(result),
+    | None => panic!("the execution host returned without running the body"),
+  }
+}
+
+/// Runs cleanup after a fatal delivery, keeping its original panic as the
+/// one the caller receives. A cleanup panic's payload can also panic in `Drop`.
+pub(crate) fn ignore_unwind(body: impl FnOnce()) {
+  if let Err(payload) = catch_unwind(body) {
+    if let Err(drop_failure) = catch_unwind(|| drop(payload)) {
+      core::mem::forget(drop_failure);
+    }
+  }
+}
+
+/// Runs `settle` after `body` unwinds, then raises the original panic again.
+pub(crate) fn settle_unwind<R>(body: impl FnOnce() -> R, settle: impl FnOnce()) -> R {
+  match catch_unwind(body) {
+    | Ok(result) => result,
+    | Err(payload) => {
+      settle();
+      resume_panic(payload)
+    },
+  }
+}
+
+/// Raises `payload` as a panic, as the code that threw it did.
+///
+/// A termination callback that panics does not cut the stop it runs in
+/// short: the kernel catches it through the system's `FailureCatcher`,
+/// finishes the stop, and hands the first value back to the thread that
+/// drove it once the outermost call into the system returns (#637).
+pub(crate) fn resume_panic(payload: PanicPayload) -> ! {
+  execution_host().resume(payload)
+}
+
+/// Names the caller's execution context when the host can tell contexts
+/// apart (on `std`, the thread).
+pub(crate) fn context_id() -> Option<usize> {
+  execution_host().context_id()
+}

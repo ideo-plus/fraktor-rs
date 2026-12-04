@@ -12,6 +12,7 @@ extern crate alloc;
 
 mod clock;
 mod dead_letter_trampoline;
+mod execution_host;
 mod failure_catcher;
 mod id_generation_error;
 mod id_generator;
@@ -23,6 +24,7 @@ mod wake_signal;
 
 pub use clock::Clock;
 pub use dead_letter_trampoline::{DeadLetterJob, DeadLetterTrampoline};
+pub use execution_host::{execution_host, ExecutionHost, PanicPayload};
 pub use failure_catcher::FailureCatcher;
 pub use id_generation_error::IdGenerationError;
 pub use id_generator::IdGenerator;
