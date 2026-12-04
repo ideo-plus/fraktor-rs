@@ -14,7 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use core::time::Duration;
+use core::{cell::RefCell, time::Duration};
+use std::rc::Rc;
 
 use quint_connect::{
   runner::{run_test, Config as TestRunner, TestConfig},
@@ -242,49 +243,166 @@ fn without_expects(source: &str) -> String {
   kept
 }
 
+/// The first state at which a replay differs from its model: the action
+/// before it, both states, and whether the difference is the one expected.
+struct Divergence {
+  action: String,
+  model: String,
+  implementation: String,
+  expected: bool,
+}
+
+struct Observation {
+  action: String,
+  differs: fn(&ReplyState, &ReplyState) -> bool,
+  divergence: Option<Divergence>,
+}
+
+/// [`ReplyDriver`] with each state compared through [`ObservedState`], which
+/// keeps the first divergence. The adaptor cannot reach the kernel's test
+/// helpers, so this copies `kernel::tests::rejected_as_named` for this driver.
+struct ObservedDriver {
+  driver: ReplyDriver,
+  observation: Rc<RefCell<Observation>>,
+}
+
+impl Driver for ObservedDriver {
+  type State = ObservedState;
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.observation.borrow_mut().action.clone_from(&step.action_taken);
+    self.driver.step(step)
+  }
+
+  fn config() -> Config {
+    ReplyDriver::config()
+  }
+}
+
+/// A [`ReplyState`]. The runner compares the model's state, which has no
+/// observation, with the implementation's.
+struct ObservedState {
+  state: ReplyState,
+  observation: Option<Rc<RefCell<Observation>>>,
+}
+
+impl core::fmt::Debug for ObservedState {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    core::fmt::Debug::fmt(&self.state, f)
+  }
+}
+
+impl<'de> Deserialize<'de> for ObservedState {
+  fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+    ReplyState::deserialize(deserializer).map(|state| Self { state, observation: None })
+  }
+}
+
+impl PartialEq for ObservedState {
+  fn eq(&self, other: &Self) -> bool {
+    let same = self.state == other.state;
+    let (model, implementation) = if self.observation.is_some() { (other, self) } else { (self, other) };
+    if let (false, Some(observation)) = (same, implementation.observation.as_ref()) {
+      let mut observation = observation.borrow_mut();
+      if observation.divergence.is_none() {
+        let divergence = Divergence {
+          action: observation.action.clone(),
+          model: format!("{:#?}", model.state),
+          implementation: format!("{:#?}", implementation.state),
+          expected: (observation.differs)(&model.state, &implementation.state),
+        };
+        observation.divergence = Some(divergence);
+      }
+    }
+    same
+  }
+}
+
+impl State<ObservedDriver> for ObservedState {
+  fn from_driver(driver: &ObservedDriver) -> Result<Self> {
+    Ok(Self { state: ReplyState::from_driver(&driver.driver)?, observation: Some(driver.observation.clone()) })
+  }
+}
+
+/// A mutant of `specs/ask_reply.qnt`: the spec with `from` replaced by `to`,
+/// whose run `run` the real address must reject at the state after action
+/// `at`, where `differs(model, rust)` holds (#979).
+struct RunMutant {
+  name: &'static str,
+  from: &'static str,
+  to: &'static str,
+  run: &'static str,
+  at: &'static str,
+  differs: fn(&ReplyState, &ReplyState) -> bool,
+}
+
 // Negative controls (#853): each mutant breaks one rule of the model, and the
 // real ask reply address rejects the run it changes, at the first state that
-// differs. The mutant's runs keep their steps without their expectations.
+// differs and on what the rule decides (#979). The mutant's runs keep their
+// steps without their expectations.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn stopping_an_ask_reply_address_rejects_each_mutant() {
   let source = std::fs::read_to_string("specs/ask_reply.qnt").expect("read the spec");
-  for (variant, from, to, test) in [
+  let mutants = [
     // A stop from the system leaves the ask pending.
-    (
-      "system-stop-keeps-pending",
-      "action stopFromSystem: bool = transition(complete(s, Stopped), StopFromSystem)",
-      "action stopFromSystem: bool = transition(s, StopFromSystem)",
-      "stopFromSystemTest",
-    ),
+    RunMutant {
+      name: "system-stop-keeps-pending",
+      from: "action stopFromSystem: bool = transition(complete(s, Stopped), StopFromSystem)",
+      to: "action stopFromSystem: bool = transition(s, StopFromSystem)",
+      run: "stopFromSystemTest",
+      at: "StopFromSystem",
+      differs: |model, rust| model.outcome != rust.outcome,
+    },
     // Watching an address that has ended gives no notice.
-    ("watch-after-end-silent", "else { ...s, notices: s.notices + 1 }", "else s", "stopFromContextTest"),
+    RunMutant {
+      name: "watch-after-end-silent",
+      from: "else { ...s, notices: s.notices + 1 }",
+      to: "else s",
+      run: "stopFromContextTest",
+      at: "Watch",
+      differs: |model, rust| model.notices != rust.notices,
+    },
     // Unwatch keeps the watch.
-    (
-      "unwatch-keeps-watching",
-      "action unwatch: bool = transition({ ...s, watching: false }, Unwatch)",
-      "action unwatch: bool = transition(s, Unwatch)",
-      "unwatchBeforeStopTest",
-    ),
-  ] {
-    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in the spec");
-    let dir = std::env::temp_dir().join(format!("fraktor-ask-reply-mutant-{}-{variant}", std::process::id()));
+    RunMutant {
+      name: "unwatch-keeps-watching",
+      from: "action unwatch: bool = transition({ ...s, watching: false }, Unwatch)",
+      to: "action unwatch: bool = transition(s, Unwatch)",
+      run: "unwatchBeforeStopTest",
+      at: "Unwatch",
+      differs: |model, rust| model.watching != rust.watching,
+    },
+  ];
+  let mut failures = Vec::new();
+  for RunMutant { name, from, to, run, at, differs } in mutants {
+    assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in the spec");
+    let dir = std::env::temp_dir().join(format!("fraktor-ask-reply-mutant-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the mutant directory");
     let mutant = dir.join("ask_reply.qnt");
     std::fs::write(&mutant, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
     let config = TestRunner {
-      test_name: format!("{test} {variant}"),
+      test_name: format!("{run} {name}"),
       gen_config: TestConfig {
         spec: mutant.to_str().expect("a UTF-8 temporary path").to_string(),
         main: None,
-        test: test.to_string(),
+        test: run.to_string(),
         max_samples: Some(1),
         seed: "0x775".to_string(),
       },
     };
-    let result = run_test(ReplyDriver::default(), config);
+    let observation = Rc::new(RefCell::new(Observation { action: String::new(), differs, divergence: None }));
+    let result = run_test(ObservedDriver { driver: ReplyDriver::default(), observation: observation.clone() }, config);
     let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the real ask reply address rejects the mutant's run");
-    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
+    let divergence = observation.borrow_mut().divergence.take();
+    match (result, divergence) {
+      | (Err(error), Some(divergence))
+        if error.to_string() == "State invariant failed" && divergence.action == at && divergence.expected => {},
+      | (Err(error), Some(divergence)) => failures.push(format!(
+        "{run} {name}: expected a rejection after {at} on the difference it names, got `{error}` after {}\nmodel: {}\nimplementation: {}",
+        divergence.action, divergence.model, divergence.implementation
+      )),
+      | (result, _) => failures.push(format!("{run} {name}: expected a rejection after {at}, got {result:?}")),
+    }
   }
+  assert!(failures.is_empty(), "the real address does not reject these mutants as named:\n{}", failures.join("\n"));
 }

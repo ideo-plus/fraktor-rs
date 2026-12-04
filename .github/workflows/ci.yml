@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, execution-host-link-check, windows]
+        options: [all, check, quint, no-std-reentry, execution-host-link-check, fsm-timer-scan-coverage, windows]
         default: all
 
 jobs:
@@ -103,6 +103,13 @@ jobs:
         run: bash scripts/check_fast_gates.sh --skip-aislop
       - name: check:aislop
         run: npm run check:aislop
+      # The port depends on no fraktor crate, and the adaptors on the port
+      # alone, in every kind of dependency (#931, design §9.4). #930 replaces
+      # this with ArchUnitRust.
+      - name: crate dependency directions (#931)
+        run: |
+          python3 scripts/check_crate_dependencies_test.py
+          python3 scripts/check_crate_dependencies.py
       - name: cargo test
         run: cargo test --workspace
       - name: cargo clippy
@@ -128,6 +135,16 @@ jobs:
         run: |
           if cargo tree --locked -e features -i fraktor-actor --manifest-path tools/no-test-support-verify/Cargo.toml | grep -F '"test-support"'; then
             echo "::error::fraktor-actor is built with test-support in the verify crate" >&2
+            exit 1
+          fi
+          # The bundle without std leaves adaptor-std out of its dependency
+          # graph, and the default build keeps it in (#946).
+          if cargo tree --locked -e normal --no-default-features --manifest-path tools/no-test-support-verify/Cargo.toml | grep -F fraktor-actor-adaptor-std; then
+            echo "::error::fraktor-actor-adaptor-std is in the graph of the bundle without std" >&2
+            exit 1
+          fi
+          if ! cargo tree --locked -e normal --manifest-path tools/no-test-support-verify/Cargo.toml | grep -qF fraktor-actor-adaptor-std; then
+            echo "::error::fraktor-actor-adaptor-std is missing from the graph of the default bundle" >&2
             exit 1
           fi
           cargo check -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --no-default-features
@@ -346,6 +363,30 @@ jobs:
           python3 tools/execution-host-link-check/check_test.py
           python3 tools/execution-host-link-check/check.py
 
+  fsm-timer-scan-coverage:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: -C instrument-coverage
+      CARGO_TARGET_DIR: target/fsm-timer-scan-coverage
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fsm-timer-scan-coverage
+      - name: Install LLVM coverage tools
+        run: rustup component add llvm-tools
+      - name: Build and check FSM timer cancellation with coverage
+        run: |
+          set -o pipefail
+          binary=$(cargo test --locked -p fraktor-actor --lib --features test-support --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "fraktor_actor") | .executable')
+          test -x "$binary"
+          python3 scripts/fsm_timer_scan_coverage.py --binary "$binary" --out "$CARGO_TARGET_DIR/profiles"
+
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
   windows:
@@ -361,8 +402,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test (host DNS configuration)
         run: |
-          cargo test -p fraktor-actor --lib adaptor::system_host_dns_configuration
-          cargo test -p fraktor-actor --lib adaptor::windows_adapter
-          cargo test -p fraktor-actor --lib adaptor::windows_ip_helper
+          cargo test -p fraktor-actor-adaptor-std --lib system_host_dns_configuration
+          cargo test -p fraktor-actor-adaptor-std --lib windows_adapter
+          cargo test -p fraktor-actor-adaptor-std --lib windows_ip_helper
       - name: cargo clippy
-        run: cargo clippy -p fraktor-actor --all-targets -- -D warnings
+        run: cargo clippy -p fraktor-actor -p fraktor-actor-adaptor-std --all-targets -- -D warnings
