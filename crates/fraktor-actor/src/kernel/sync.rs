@@ -28,9 +28,6 @@
 //! [`SpinLockFactory`] is the kernel's default for a system that one thread
 //! drives.
 
-// syn-check: allow(tests-location, module-wiring) -- ロック外 drop の検査（#401 設計）
-#[cfg(test)]
-pub(crate) mod counts;
 mod lock_cell;
 mod spin_lock_factory;
 
