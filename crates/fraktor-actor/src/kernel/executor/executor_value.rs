@@ -4516,7 +4516,7 @@ impl SharedTables {
       panic!("underlying actor is terminated");
     }
     let mailbox = self.mailbox_of(target);
-    let cell = self.take_cell(target).expect("the actor that receives directly is in its mailbox");
+    let cell = self.take_cell(target).expect("cannot receive directly while the actor cell is outside its mailbox");
     self.receive_taken(target, mailbox, cell, message, sender)
   }
 

@@ -55,6 +55,19 @@ jobs:
             echo '::error::The merge group base is not on the first-parent chain of the merge group head.'
             exit 1
           fi
+      - name: Report Quint and MBT gaps
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          args=()
+          if [[ -n "$BASE_SHA" && "$BASE_SHA" != 0000000000000000000000000000000000000000 ]]; then
+            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            fi
+            args=(--base "$BASE_SHA")
+          fi
+          python3 scripts/report_qnt_gaps.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -222,6 +235,7 @@ jobs:
           python3 scripts/mailbox_selection_fixtures.py --check
           python3 scripts/boundary_close_traces.py --check
           python3 scripts/bounded_death_watch_traces.py --check
+          python3 scripts/executor_timer_deadline_traces.py --check
           python3 scripts/terminate_from_receive_traces.py --check
 
   # The no_std re-entry of #689. The verify crate sits outside the workspace,

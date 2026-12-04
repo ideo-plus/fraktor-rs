@@ -189,7 +189,9 @@ impl WeakActorSystem {
   ///
   /// # Panics
   ///
-  /// Panics when the actor has stopped.
+  /// Panics when the actor has stopped or its cell is out of its mailbox.
+  /// A call from the actor's own receive handler panics before running
+  /// the behaviour because the handler already holds the cell.
   #[cfg(feature = "test-support")]
   #[doc(hidden)]
   pub fn receive_directly(&self, target: &ActorRef, message: Message, sender: ActorRef) -> RunOutcome {
