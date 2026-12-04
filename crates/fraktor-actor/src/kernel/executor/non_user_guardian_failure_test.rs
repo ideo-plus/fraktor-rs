@@ -300,10 +300,11 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
       ..ProviderTrace::default()
     });
     executor.set_event_sink(trace.clone());
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(&executor);
     child.tell(Kill, executor.dead_letters());
-    drain_shutdown(&executor);
-    let sends = SYSTEM_SENDS.take().unwrap();
+    let driver = GatedExecutor::new(Executor { shared: executor.shared.clone() });
+    Executor::lend(&driver, observed_drain);
+    let sends = take_observation(&executor).unwrap();
     assert!(sends
       .iter()
       .all(|(_, message)| !matches!(message, SystemMessage::Resume { .. } | SystemMessage::Recreate { .. })));

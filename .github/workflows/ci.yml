@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, windows]
+        options: [all, check, quint, no-std-reentry, windows, probe-958]
         default: all
 
 jobs:
@@ -315,6 +315,23 @@ jobs:
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
           cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+
+  # #958 probe only, never merged: compares the recorder with the
+  # test-side arrival observer in the executor tests.
+  probe-958:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'probe-958' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+      - name: executor tests with the arrival observer
+        run: |
+          set -o pipefail
+          cargo test -p fraktor-actor --lib kernel::executor::executor_value::tests -- --nocapture --test-threads=1 2>&1 | tee probe.log
+      - name: probe lines
+        if: ${{ always() }}
+        run: grep -a '#958-PROBE' probe.log || true
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.

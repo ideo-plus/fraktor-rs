@@ -119,12 +119,12 @@ fn user_guardian_watch_reentrant_drop_preserves_target_side_command_order() {
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap();
   let shared = Arc::downgrade(&executor.shared);
   executor.run_until_idle();
-  SYSTEM_SENDS.set(Some(Vec::new()));
+  arm_observation(&executor);
   executor.watch_with(&user, &target, Message::new(RewatchOnDrop { shared: shared.clone(), target: target.clone() }));
   executor.unwatch(&user, &target);
-  executor.run_until_idle();
+  observed_drain(&executor);
 
-  let sends = SYSTEM_SENDS.take().unwrap();
+  let sends = take_observation(&executor).unwrap();
   assert!(matches!(&sends[..], [
     (first, SystemMessage::Watch { .. }),
     (second, SystemMessage::Unwatch { .. }),
@@ -168,9 +168,9 @@ fn user_guardian_watch_closes_on_every_down_path_and_refuses_drop_reentry() {
     executor.watch(&user, &pending);
     executor.run_until_idle();
     let queued = executor.prepare_user_guardian_watch_delivery(Terminated::new(pending.clone(), true, false)).unwrap();
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(&executor);
     exit(&executor);
-    let sends = SYSTEM_SENDS.take().unwrap();
+    let sends = take_observation(&executor).unwrap();
     let unwatch_count = sends
       .iter()
       .filter(|(recipient, message)| {

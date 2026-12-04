@@ -713,6 +713,11 @@ impl<C: MailboxCell> Mailbox<C> {
     self.has_queued_system_messages()
   }
 
+  /// Returns the system messages that wait, in the order they arrived.
+  pub(crate) fn queued_system_messages(&self) -> Vec<SystemMessage> {
+    self.gate.with(|gate| gate.system.iter().cloned().collect())
+  }
+
   /// Returns whether the "has system messages" flag is up.
   pub(crate) fn status_has_system_flag(&self) -> bool {
     self.status.has_system_messages()

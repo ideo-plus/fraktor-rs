@@ -146,6 +146,147 @@ pub(super) fn record_system_send(target: &ActorRef, message: &SystemMessage) {
   });
 }
 
+// #958 probe: what reached the system queues of the live mailboxes, read
+// from the test side, kept beside SYSTEM_SENDS to compare the two.
+#[derive(Default)]
+struct Arrivals {
+  queues: Vec<(ActorRef, Vec<String>)>,
+  log: Vec<(ActorRef, String)>,
+}
+
+std::thread_local! {
+  static ARRIVALS: core::cell::RefCell<Option<Arrivals>> = const { core::cell::RefCell::new(None) };
+}
+
+fn queued_system_messages(executor: &Executor) -> Vec<(ActorRef, Vec<String>)> {
+  let mailboxes: Vec<(ActorRef, Arc<Mailbox<ActorCell>>)> = executor
+    .inner
+    .with(|s| s.actors.values().map(|entry| (entry.self_ref.clone(), Arc::clone(&entry.mailbox))).collect());
+  mailboxes
+    .into_iter()
+    .map(|(target, mailbox)| {
+      let queue = mailbox.queued_system_messages().iter().map(|message| std::format!("{message:?}")).collect();
+      (target, queue)
+    })
+    .collect()
+}
+
+pub(super) fn observe_arrivals(executor: &Executor) {
+  if ARRIVALS.with_borrow(Option::is_none) {
+    return;
+  }
+  let now = queued_system_messages(executor);
+  ARRIVALS.with_borrow_mut(|arrivals| {
+    let Some(arrivals) = arrivals else { return };
+    for (target, queue) in &now {
+      let before: &[String] =
+        arrivals.queues.iter().find(|(known, _)| known == target).map_or(&[], |(_, queue)| queue.as_slice());
+      let kept =
+        (0..=before.len().min(queue.len())).rev().find(|&k| before[before.len() - k..] == queue[..k]).unwrap_or(0);
+      for message in &queue[kept..] {
+        arrivals.log.push((target.clone(), message.clone()));
+      }
+    }
+    arrivals.queues = now;
+  });
+}
+
+pub(super) fn arm_observation(executor: &Executor) {
+  SYSTEM_SENDS.set(Some(Vec::new()));
+  ARRIVALS.set(Some(Arrivals { queues: queued_system_messages(executor), log: Vec::new() }));
+}
+
+/// Runs the executor as `Executor::run_until_idle` does, reading the queues
+/// after every task.
+pub(super) fn observed_drain(executor: &Executor) {
+  loop {
+    observe_arrivals(executor);
+    executor.fire_due_timers();
+    let polled = executor.take_one_from_boundary();
+    observe_arrivals(executor);
+    let Some(task) = executor.manual.pop() else {
+      if polled {
+        continue;
+      }
+      return;
+    };
+    executor.run_task(task, None);
+    observe_arrivals(executor);
+    if executor.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
+      std::println!("#958-PROBE UNOBSERVED-TAIL {}", std::thread::current().name().unwrap_or("?"));
+      return;
+    }
+  }
+}
+
+pub(super) fn observed_run_until_idle(system: &mut ActorSystem) {
+  observe_arrivals(system.executor_for_test().executor());
+  Executor::lend(system.executor_for_test(), observed_drain);
+  system.run_until_idle();
+  observe_arrivals(system.executor_for_test().executor());
+}
+
+pub(super) fn observed_run_one(system: &mut ActorSystem) -> bool {
+  observe_arrivals(system.executor_for_test().executor());
+  let delivered = system.run_one();
+  observe_arrivals(system.executor_for_test().executor());
+  delivered
+}
+
+pub(super) fn observed_run_task(executor: &Executor, task: ReadyTask<ActorCell>) {
+  observe_arrivals(executor);
+  executor.run_task(task, None);
+  observe_arrivals(executor);
+}
+
+fn kind_of(debug: &str) -> &str {
+  debug.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or(debug)
+}
+
+/// Takes the recorder's trace and the arrivals, prints how they compare and
+/// returns the trace.
+pub(super) fn take_observation(executor: &Executor) -> Option<Vec<(ActorRef, SystemMessage)>> {
+  observe_arrivals(executor);
+  let trace = SYSTEM_SENDS.take();
+  let arrived = ARRIVALS.take().map(|arrivals| arrivals.log).unwrap_or_default();
+  let recorded: Vec<(ActorRef, String)> = trace
+    .as_ref()
+    .map(|trace| trace.iter().map(|(target, message)| (target.clone(), std::format!("{message:?}"))).collect())
+    .unwrap_or_default();
+  let label = std::thread::current().name().unwrap_or("?").to_string();
+  let mut targets: Vec<ActorRef> = Vec::new();
+  for (target, _) in recorded.iter().chain(arrived.iter()) {
+    if !targets.contains(target) {
+      targets.push(target.clone());
+    }
+  }
+  let mut same = true;
+  for target in &targets {
+    let of = |log: &[(ActorRef, String)]| -> Vec<String> {
+      log.iter().filter(|(known, _)| known == target).map(|(_, message)| message.clone()).collect()
+    };
+    let (sent, got) = (of(&recorded), of(&arrived));
+    if sent != got {
+      same = false;
+      let kinds = |list: &[String]| list.iter().map(|m| kind_of(m).to_string()).collect::<Vec<_>>().join(",");
+      std::println!(
+        "#958-PROBE DIFF {label} target={} recorded=[{}] arrived=[{}]",
+        target.path(),
+        kinds(&sent),
+        kinds(&got)
+      );
+    }
+  }
+  let order = if recorded == arrived { "SAME" } else { "DIFF" };
+  std::println!(
+    "#958-PROBE WINDOW {label} recorded={} arrived={} per-target={} order={order}",
+    recorded.len(),
+    arrived.len(),
+    if same { "SAME" } else { "DIFF" }
+  );
+  trace
+}
+
 #[derive(Default)]
 struct RecoveryObservations {
   attempts: usize,
@@ -2969,7 +3110,7 @@ mod stage3 {
 // stopped, and the decision for a child's failure waits while its parent is
 // suspended.
 mod stage4a {
-  use super::SYSTEM_SENDS;
+  use super::{arm_observation, observed_run_one, observed_run_task, observed_run_until_idle, take_observation};
   use alloc::boxed::Box;
   use core::time::Duration;
   use std::string::String;
@@ -3199,15 +3340,14 @@ mod stage4a {
       // A normal message delimits the parent's turn after its Failed.
       // Start the trace after the child's turn, then take it before the
       // siblings run their own system messages.
-      SYSTEM_SENDS.set(Some(Vec::new()));
+      arm_observation(self.system.executor_for_test().executor());
       self.parent.tell("tick", self.parent.clone());
-      assert!(self.system.run_one(), "the parent handled the marker after Failed");
+      assert!(observed_run_one(&mut self.system), "the parent handled the marker after Failed");
       self.take_child_sends()
     }
 
     fn take_child_sends(&self) -> Vec<(&'static str, &'static str)> {
-      SYSTEM_SENDS
-        .take()
+      super::take_observation(self.system.executor_for_test().executor())
         .expect("the observation was armed")
         .into_iter()
         .filter_map(|(target, message)| {
@@ -3496,8 +3636,9 @@ mod stage4a {
       let executor = siblings.system.executor_for_test().executor();
       assert_eq!(executor.children_of(&siblings.parent), [siblings.b.clone(), siblings.a.clone()]);
     }
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(siblings.system.executor_for_test().executor());
     siblings.system.stop(&siblings.parent);
+    observed_run_until_idle(&mut siblings.system);
     siblings.assert_both_stop();
     assert!(siblings.system.is_actor_terminated(&siblings.parent));
     assert_eq!(siblings.take_child_sends(), [("b", "Terminate"), ("a", "Terminate")]);
@@ -4331,11 +4472,11 @@ mod stage4a {
     system.run_until_idle();
     assert_eq!(entries(&log), ["answered(1)"]);
 
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(system.executor_for_test().executor());
     child.tell("fail", child.clone());
     child.tell("ping", child.clone());
-    system.run_until_idle();
-    let messages = SYSTEM_SENDS.take().unwrap();
+    observed_run_until_idle(&mut system);
+    let messages = take_observation(system.executor_for_test().executor()).unwrap();
     assert_eq!(
       *decisions.lock().unwrap(),
       [child.clone(), child.clone()],
@@ -4383,9 +4524,9 @@ mod stage4a {
       panicking_decider(&asked),
     );
 
-    SYSTEM_SENDS.set(Some(Vec::new()));
-    system.run_until_idle();
-    let messages = SYSTEM_SENDS.take().unwrap();
+    arm_observation(system.executor_for_test().executor());
+    observed_run_until_idle(&mut system);
+    let messages = take_observation(system.executor_for_test().executor()).unwrap();
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     assert!(!messages
       .iter()
@@ -4399,11 +4540,11 @@ mod stage4a {
       panicking_decider(&asked),
     );
     system.run_until_idle();
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(system.executor_for_test().executor());
     live.tell("boom", live.clone());
     live.tell("ping", live.clone());
-    system.run_until_idle();
-    let messages = SYSTEM_SENDS.take().unwrap();
+    observed_run_until_idle(&mut system);
+    let messages = take_observation(system.executor_for_test().executor()).unwrap();
     assert_eq!(asked.load(Ordering::SeqCst), 2);
     assert_eq!(entries(&log), ["live:pre_start", "live:ping"], "nonfatal Resume must keep the same instance");
     let resumes: Vec<_> = messages
@@ -4510,12 +4651,12 @@ mod stage4a {
     };
     system.run_until_idle();
 
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(system.executor_for_test().executor());
     x.tell("boom", x.clone());
     x.tell("ping", x.clone());
     y.tell("ping", y.clone());
-    system.run_until_idle();
-    let trace = SYSTEM_SENDS.take().unwrap();
+    observed_run_until_idle(&mut system);
+    let trace = take_observation(system.executor_for_test().executor()).unwrap();
     let resumes_for = |child: &ActorRef| -> Vec<&Option<super::RestartCause>> {
       trace
         .iter()
@@ -4614,9 +4755,9 @@ mod stage4a {
     system.run_until_idle();
     child.tell("ping", probe.clone());
     system.run_until_idle();
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(system.executor_for_test().executor());
     child.tell("first failure", probe.clone());
-    assert!(system.run_one(), "the initial receive failure ran");
+    assert!(observed_run_one(&mut system), "the initial receive failure ran");
     {
       let executor = system.executor_for_test().executor();
       let mailbox = executor.mailbox_of(&child).unwrap();
@@ -4624,8 +4765,8 @@ mod stage4a {
       assert!(!mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
     }
     child.tell("ping", probe);
-    system.run_until_idle();
-    let trace = SYSTEM_SENDS.take().unwrap();
+    observed_run_until_idle(&mut system);
+    let trace = take_observation(system.executor_for_test().executor()).unwrap();
     assert_eq!(*replies.lock().unwrap(), [(child.clone(), 1), (child.clone(), 4)]);
     CascadingRun { system, child, parent, trace, errors }
   }
@@ -4693,10 +4834,10 @@ mod stage4a {
   #[test]
   fn issue301_fatal_cells_do_not_record_a_later_ordinary_failure_reference() {
     let CascadingRun { mut system, child, parent, .. } = child_after_two_failed_restarts();
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(system.executor_for_test().executor());
     child.tell("later failure", child.clone());
-    assert!(system.run_one(), "the ordinary receive failure ran");
-    let trace = SYSTEM_SENDS.take().unwrap();
+    assert!(observed_run_one(&mut system), "the ordinary receive failure ran");
+    let trace = take_observation(system.executor_for_test().executor()).unwrap();
     let executor = system.executor_for_test().executor();
     let mailbox = executor.mailbox_of(&child).expect("the parent has yet to decide");
     assert!(mailbox.with_cell(|cell| cell.is_failed_fatally()).unwrap());
@@ -4836,11 +4977,11 @@ mod stage4a {
       };
       let is_parent_turn = matches!(&task.0, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
       if is_parent_turn {
-        SYSTEM_SENDS.set(Some(Vec::new()));
+        arm_observation(executor);
       }
-      executor.run_task(task, None);
+      observed_run_task(executor, task);
       if is_parent_turn {
-        trace = SYSTEM_SENDS.take().unwrap();
+        trace = take_observation(executor).unwrap();
         parent_resumed = true;
         break;
       }
@@ -5003,11 +5144,11 @@ mod stage4a {
       };
       let is_parent_turn = matches!(&task.0, super::ManualTask::Run(run) if run.is_for(&parent_mailbox));
       if is_parent_turn {
-        SYSTEM_SENDS.set(Some(Vec::new()));
+        arm_observation(executor);
       }
-      executor.run_task(task, None);
+      observed_run_task(executor, task);
       if is_parent_turn {
-        parent_failed_turn = SYSTEM_SENDS.take().unwrap();
+        parent_failed_turn = take_observation(executor).unwrap();
         handled = true;
         break;
       }
@@ -5073,10 +5214,10 @@ mod stage4a {
     // Stopping `c2` triggers `p`'s hook (which queues `"tick"` to `marker` and panics).
     // `run_one()` stops when `marker` handles `"tick"`, right after `p`'s `handle_invoke_failure`
     // and before `guardian` processes `Failed(p)`.
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(system.executor_for_test().executor());
     system.stop(&c2);
-    assert!(system.run_one(), "marker did not stop run_one after hook failure");
-    let hook_trace = SYSTEM_SENDS.take().unwrap();
+    assert!(observed_run_one(&mut system), "marker did not stop run_one after hook failure");
+    let hook_trace = take_observation(system.executor_for_test().executor()).unwrap();
     {
       let executor = system.executor_for_test().executor();
       let parent_mailbox = executor.mailbox_of(&hook_parent).expect("parent mailbox exists");
@@ -5170,11 +5311,11 @@ mod stage4a {
       assert_eq!(mailbox.with_cell(|cell| cell.perpetrator().cloned()).unwrap(), None);
     }
 
-    SYSTEM_SENDS.set(Some(Vec::new()));
+    arm_observation(fatal_system.executor_for_test().executor());
     fc1.tell("boom", fatal_guardian.clone());
-    assert!(fatal_system.run_one());
-    assert!(fatal_system.run_one());
-    let trace = SYSTEM_SENDS.take().unwrap();
+    assert!(observed_run_one(&mut fatal_system));
+    assert!(observed_run_one(&mut fatal_system));
+    let trace = take_observation(fatal_system.executor_for_test().executor()).unwrap();
     {
       let executor = fatal_system.executor_for_test().executor();
       let parent_mailbox = executor.mailbox_of(&fatal_parent).expect("fatal parent mailbox exists");
@@ -6068,9 +6209,9 @@ mod stage4a {
       let waiting = entries(&log);
       assert!(position(&waiting, "gg:post_stop") < position(&waiting, "g:post_stop"));
 
-      SYSTEM_SENDS.set(Some(Vec::new()));
-      executor.run_task(completion, None);
-      let child_turn = SYSTEM_SENDS.take().unwrap();
+      arm_observation(executor);
+      observed_run_task(executor, completion);
+      let child_turn = take_observation(executor).unwrap();
       let failed: Vec<_> = child_turn
         .iter()
         .filter_map(|(target, message)| match message {
@@ -6101,10 +6242,9 @@ mod stage4a {
           }
         })
         .expect("the parent is scheduled to handle Failed");
-      SYSTEM_SENDS.set(Some(Vec::new()));
-      executor.run_task(supervisor_run, None);
-      let stops: Vec<_> = SYSTEM_SENDS
-        .take()
+      arm_observation(executor);
+      observed_run_task(executor, supervisor_run);
+      let stops: Vec<_> = take_observation(executor)
         .unwrap()
         .into_iter()
         .filter_map(|(target, message)| if matches!(message, SystemMessage::Terminate) { Some(target) } else { None })
