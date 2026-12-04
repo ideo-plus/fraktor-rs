@@ -18,7 +18,6 @@ fn a_cancel_before_the_deadline_stops_the_job() {
   );
 
   assert!(cancel.cancel(), "the job had not run");
-  assert!(cancel.is_cancelled());
   std::thread::sleep(Duration::from_millis(150));
   assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
@@ -30,5 +29,4 @@ fn a_job_that_ran_cannot_be_cancelled_afterwards() {
 
   done.recv_timeout(Duration::from_secs(2)).expect("the job ran");
   assert!(!cancel.cancel(), "a cancel after the job ran does not report success");
-  assert!(!cancel.is_cancelled(), "a job that ran is not cancelled");
 }

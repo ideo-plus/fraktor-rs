@@ -19,8 +19,12 @@
 //! Mirrors `org.apache.pekko.pattern.PipeToSupport` and
 //! `org.apache.pekko.pattern.RetrySupport` for Rust futures.
 
+#[cfg(fraktor_blocking_api)]
+mod ask_protocol;
 mod pipe;
 mod retry;
 
+#[cfg(fraktor_blocking_api)]
+pub(crate) use ask_protocol::{AskDeadline, AskFailure, AskHandle, AskTimer};
 pub use pipe::{pipe_to, pipe_to_selection};
 pub use retry::{retry, retry_with};
