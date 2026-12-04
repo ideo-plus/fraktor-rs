@@ -8,8 +8,9 @@ PR が閉じる issue（closingIssuesReferences）がすべて CLOSED になっ�
 
 サブコマンド:
   enqueue  clone の HEAD に対応する open の PR に、`gh pr merge --auto --squash
-           --match-head-commit <HEAD>` を入れる。gh が失敗しても、PR が既に auto-merge 中、
-           キューの中、または MERGED なら投入済みとして扱う（再実行しても同じ結果になる）。
+           --match-head-commit <HEAD>` を入れる。gh が失敗しても、PR の HEAD が同じで、既に
+           auto-merge 中、キューの中、または MERGED なら投入済みとして扱う（再実行しても同じ
+           結果になる）。
            終了コード 0 で stdout に {"pr_number", "head_sha", "enqueued": true}。
            投入できなければ終了コード 1 で、理由を stderr に出す。
   status   clone の HEAD に対応する PR（状態は問わない）の、キューと Closes の対象の状態を
@@ -153,7 +154,10 @@ def enqueue(argv: list[str]) -> int:
     )
     if merge["status"] != 0:
         try:
-            current = classify(fetch_pull_request(owner, name, number))
+            pull_request = fetch_pull_request(owner, name, number)
+            current = classify(pull_request)
+            if pull_request.get("headRefOid") != sha:
+                current = unknown(number, f"PR の HEAD {pull_request.get('headRefOid')} が {sha} と違う")
         except threads.GateError as error:
             current = unknown(number, str(error))
         if current["phase"] not in (WAITING, DONE):

@@ -191,6 +191,17 @@ def test_enqueue_again_on_a_queued_pr_succeeds() -> None:
     assert json.loads(out)["enqueued"] is True
 
 
+def test_enqueue_fallback_rejects_a_queued_pr_with_another_head() -> None:
+    moved = dict(IN_QUEUE, headRefOid="f" * 40)
+    stub = Stub({("gh", "pr", "list"): listing(1005),
+                 ("gh", "pr", "merge"): fail("pull request is already queued to merge"),
+                 ("gh", "api"): graphql(moved)})
+    code, out, err = run_gate(stub, ["enqueue"])
+    assert code == 1, code
+    assert out == "", out
+    assert "f" * 40 in err, err
+
+
 def test_enqueue_failure_on_an_open_pr_fails() -> None:
     stub = Stub({("gh", "pr", "list"): listing(995),
                  ("gh", "pr", "merge"): fail("GraphQL: Pull request is in draft state"),

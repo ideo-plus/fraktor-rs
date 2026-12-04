@@ -1,5 +1,5 @@
 language: ja
-# 全体で同時 2 本まで。重い検査（Rust のビルドや MBT）を同時に流すのは 4 本までなので、それを超えない
+# 全体で同時 2 本まで
 concurrency: 2
 base_branch: main
 

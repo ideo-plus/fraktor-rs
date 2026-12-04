@@ -9,7 +9,8 @@
   ファイル。場所は `python3 ledger/tools/pekko_baseline.py source-root` の出力）を
   正として移植する
 - 置き場所は検証対象クレートの `tests/` 配下に、ノード1件＝
-  ファイル1件。ファイル冒頭に出典（基準タグとリポジトリ相対パス。
+  ファイル1件。actor のテストは、crate の分割（#931）の後も、バンドルの
+  `crates/fraktor-actor/tests/` に置く（`docs/design/issue-931-crate-split.md` §9.1）。ファイル冒頭に出典（基準タグとリポジトリ相対パス。
   例：`Pekko v2.0.0: actor-tests/src/test/...`）をコメントで残す
 - ケースは triage で数えた実数のとおり全部を移植する。ケースを
   落としたり、アサーションを弱めたりしない。移植できないケースは

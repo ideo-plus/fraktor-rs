@@ -17,7 +17,7 @@
 | `.takt/workflows/rules/fraktor-coding-rules.md` | コードの決まりの要約。workflow 全体の rule として全文がプロンプトに載る | #931 の crate の分割、試験専用の処理の禁止（オーナーの裁定）、`check_src_hygiene.py`、MBT の決まりが無い。cfg-std-forbid が「no_std は未決定」のまま | 書き足した（下の「反映した学び」） |
 | `.takt/facets/knowledge/fraktor-porting-rules.md` | 移植の規約の要約。本文に載るのは先頭 2,000 字まで | 「各クレートは kernel と adaptor に分ける」が #931 の目標と食い違う。一時的なずれの扱いが無い | crate の行を rule への参照に替え、一時的なずれの行を足した。1,963 字 |
 | `.takt/facets/instructions/fraktor-triage.md` | triage の手順 | 無し。`pekko_baseline.py source-root`、`rollup.py --goal` はある | そのまま |
-| `.takt/facets/instructions/fraktor-port-test.md` | port-test の差分（write-tests-first を継承） | 無し | そのまま。試験の置き場と cfg(test) の決まりは rule が持つ |
+| `.takt/facets/instructions/fraktor-port-test.md` | port-test の差分（write-tests-first を継承） | 「検証対象クレートの `tests/`」が、crate の分割（#931）の後にどこを指すかが書かれていない | actor のテストはバンドルの `crates/fraktor-actor/tests/` に置く、と書き足した（issue-931 §9.1） |
 | `.takt/facets/instructions/fraktor-classify-red.md` | verify_red が分類できないときの判断 | 無し | そのまま |
 | `.takt/facets/instructions/fraktor-review-equivalence.md` | 等価性レビューの差分（testing-review を継承） | 無し | そのまま |
 | `.takt/facets/instructions/fraktor-ledger-update.md` | 台帳の更新と完了の判定 | 無し。`pekko_baseline.py source-tag`、`check-ledger` はある | そのまま |
@@ -30,7 +30,8 @@
 
 takt 0.77.0 のソースで、次のことを確かめた。
 
-- `takt_merge_goal_pr` の `until` は引数で、手順は設定が選ぶ（`src/features/manager/mergeGoalPr.ts`）。`until: merge` は `merge.workflow`、`until: prepare` は `merge.prepare_workflow`（既定は builtin の merge-prepare で、マージの effect を持たない）。
+- `takt_merge_goal_pr` の `until` は引数で、手順は設定が選ぶ（`src/features/manager/mergeGoalPr.ts`）。`until: merge` は `merge.workflow`、`until: prepare` は `merge.prepare_workflow`（既定は builtin の merge-prepare で、マージの effect を持たない）。0.77.0 の `resolveConfigValue` をこのリポジトリで呼ぶと、`merge.workflow` は project の設定の `merge-review-fix-simple-thread-gate`、`prepareWorkflow` は `merge-prepare`、method は squash、concurrency は 2 になる。
+- `takt_check_goal_completion`（`src/infra/goals/integration.ts` の `checkGoalCompletion`）は、保存した PR が MERGED なら、その `mergeCommit` を採用先としてゴールを完了にする。squash でマージしても同じである。PR が CLOSED なら完了にしない。
 - takt はワークフローの後で PR を引き直し、MERGED でなければ、成功で終わっても結果を `prepared` にする（`src/features/merge/index.ts` の `fetchPrStatus`）。そのため、キューの待ちはワークフローの中、COMPLETE の前に置いた。
 - `merge_pr` は `gh pr merge <url> --squash --match-head-commit <HEAD>` を呼ぶ（`src/infra/github/pr.ts`）。Merge Queue を求めるブランチでは、gh は直接マージせず、auto-merge を入れるかキューに入れて戻る。
 - `wait` は、毎回すべての `system_inputs` を引き直す。そのため、投入と待ちを別の段にした。`command` の入力は文字列を埋め込めず、終了コードが 0 のときだけ `json` が付く。`when()` の `&&` と `||` は短絡するが、無い鍵を読むと失敗する。そのため、`status` はいつも終了コード 0 で、鍵のそろった JSON を出す。
@@ -58,14 +59,14 @@ takt 0.77.0 のソースで、次のことを確かめた。
 | 原典は Pekko v2.0.0。意味論を速さより優先する。写せるずれは伺わずに写す | 規約（既存の行のまま） | `docs/decisions/pekko-semantics-first.md`、fraktor-migration-intake |
 | 一時的なずれは issue を立て、`docs/pekko-differences.md` に足してから入れる | 規約 | `docs/pekko-differences.md` の4つの決まり |
 | crate の構成（目標の5つ）、Port & Adaptor の4つの原則、kernel と port の no_std | rule | `docs/design/issue-931-crate-split.md` の「目的」 |
-| 製品コードの試験専用の処理の禁止（test の真偽で変わる cfg も同じ、抑制しない） | rule（tests-location の次） | オーナーの裁定 2026-12-04（PR #995 の本文）、#958 |
+| 製品コードの試験専用の処理の禁止（test の真偽で変わる cfg も同じ、抑制しない） | rule（tests-location の次） | オーナーの裁定 2026-12-04（PR #995 の本文）、#958。許す宣言は、main の tests-location の例外（`tools/syn-check/notes/tests-location.md`）に合わせた。#995 が足す `mod <名前>_test;` と crate の根の `extern crate std;` は、#995 のマージの後に足す |
 | module-wiring の組み込みの例外は広げない | rule | `AGENTS.md`、`tools/syn-check/notes/module-wiring.md` |
 | `let _ =`、レビューの経過の語句、素の allow の禁止。kernel から adaptor を名指ししない | rule | `scripts/check_src_hygiene.py` |
 | 状態と順序の修正の Quint と MBT。1対1、壊した版の反例、各 action の到達、対応表、検査の大きさ、変異ごとの最初の食い違いの照合、修正前の失敗 | rule | bugfix-common、orca-work-principles の「Quint とモデルベーステスト」、#980 |
 | 試験を動かすときの2つの一覧の照合 | rule | `docs/design/ci-branch-run.md`、issue-931 §9.7 |
 | 秘密に見える値を文字のまま置かない | rule | fraktor-migration-intake の「担当の仕様に必ず入れる」 |
 | Apache-2.0 のヘッダー、MIT を含む式を書かない | rule | fraktor-migration-intake の「ライセンスヘッダー」 |
-| mktemp の下だけで消す、重い検査は同時に4本まで | rule、config.yaml の同時数のコメント | 項目1940 の仕様 |
+| mktemp の下だけで消す、重い検査は同時に4本まで | rule | 項目1940 の仕様 |
 | PR はマージのためだけに使い、作ったら auto-merge を入れ、外さない。完了は MERGED と閉じる issue の CLOSED を確かめてから | マージの段（構造で守る） | bugfix-common の「公開とマージ」、orca-work-principles の「承認と反映」 |
 | 1つのブランチは、作ってからマージまで1つの担当が受け持つ | config.yaml の merge のコメント（until: merge の1つのタスクが通しで受け持つ） | fraktor-migration-intake の「ブランチの担当と並行作業」 |
 
@@ -86,9 +87,9 @@ takt 0.77.0 のソースで、次のことを確かめた。
 
 ## 確かめたこと
 
-- 3つのワークフローと merge-prepare が、`language: ja` だけの隔離した全体設定で `takt workflow doctor` を通る。存在しない遷移先と、存在しない rule を入れた壊した版は、doctor が拒否する。
+- 3つのワークフローと merge-prepare が、`language: ja` だけの隔離した全体設定で `takt workflow doctor` を通る。doctor が書いたのは、隔離した場所の `runtime.yaml`（`version: 1`）だけである。存在しない遷移先と、存在しない rule を入れた壊した版は、doctor が拒否する。
 - `merge-review-fix-simple-thread-gate.yaml` と 0.77.0 の builtin の差は、冒頭で宣言した (a)〜(h) だけである。写しは、builtin の本文に置き換えを当てる手順で作った。
-- `python3 tools/merge-gate/merge_queue_gate_test.py`（15件）と `python3 tools/merge-gate/review_threads_gate_test.py`（6件）が通る。gh と git はすべて差し替え、本物の PR をキューに入れない。応答は #1003、#1005、#995 を読み取りだけで記録したものを元にした。分類と投入に変異を4つ入れ、4つとも試験が落ちることを確かめた。
+- `python3 tools/merge-gate/merge_queue_gate_test.py`（16件）と `python3 tools/merge-gate/review_threads_gate_test.py`（6件）が通る。gh と git はすべて差し替え、本物の PR をキューに入れない。応答は #1003、#1005、#995 を読み取りだけで記録したものを元にした。分類、投入、HEAD の照合に変異を5つ入れ、5つとも試験が落ちることを確かめた。この2つの試験は、今は CI の fast gates に入っていない（#1023）。
 - `merge_queue_gate.py status --repo ideo-plus/fraktor-rs --pr <N>` を読み取りだけで流し、#1003 と #1012 が `done`、#995 が `stopped` になった。
-- `uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py` が通る。
+- `uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py` が通る。`.takt/` を読む台帳の試験のうち cargo を使わないもの（`goal_complete_gate_test.py`、`relocate_nodes_test.py`）と、`pekko_baseline.py check-refs` も通る。
 - 実際のゴールを走らせての確かめ（キューへの投入から MERGED まで）は、していない。Rust のビルドを伴うワークフローも走らせていない。
