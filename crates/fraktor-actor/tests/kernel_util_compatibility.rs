@@ -94,3 +94,34 @@ fn a_payload_is_reported_under_the_path_it_was_imported_from() {
   assert_eq!(reported, type_name::<ByteString>(), "a log names the payload as the type the user imported");
   assert_named_under(reported, "byte_string");
 }
+
+#[test]
+fn a_dead_letter_names_the_payload_under_the_kernel_path() {
+  use core::num::NonZeroU32;
+
+  use fraktor_actor::kernel::actor::{DeadLetterLogLimit, DeadLetterSettings, PoisonPill, Terminated};
+  use fraktor_actor::kernel::byte_string::ByteString;
+  use fraktor_testkit::event_filter::EventFilter;
+  use fraktor_testkit::fraktorspec::FraktorSpec;
+  use fraktor_testkit::test_actors::echo_actor_props;
+
+  let mut spec = FraktorSpec::new("KernelPathDeadLetter");
+  let limit = DeadLetterLogLimit::Count(NonZeroU32::new(10).expect("10 is not zero"));
+  spec.system_mut().start_dead_letter_listener(DeadLetterSettings::new(limit, None));
+  let test_actor = spec.test_actor();
+  let dead_actor = spec.system_mut().actor_of(echo_actor_props());
+  spec.test_kit_mut().watch(&dead_actor);
+  dead_actor.tell(PoisonPill, test_actor.clone());
+  let terminated: Terminated = spec.expect_msg_type();
+  assert_eq!(terminated.target(), &dead_actor);
+
+  let payload = type_name::<ByteString>();
+  assert_named_under(payload, "byte_string");
+  let expected =
+    format!("Message [{payload}] from {test_actor} to {dead_actor} was not delivered. [1] dead letters encountered");
+  println!("dead letter: {expected}");
+  let system = spec.system_mut();
+  EventFilter::info().start(&expected).with_occurrences(1).intercept(system, || {
+    dead_actor.tell(ByteString::empty(), test_actor.clone());
+  });
+}
