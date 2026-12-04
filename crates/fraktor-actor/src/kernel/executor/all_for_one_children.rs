@@ -16,6 +16,8 @@
 
 use alloc::{string::String, vec::Vec};
 
+use super::supervision_sends::SupervisionSends;
+
 use crate::kernel::{
   actor_ref::ActorRef,
   dispatch::{RestartCause, SystemMessage},
@@ -47,7 +49,7 @@ impl AllForOneChildren {
   /// What a granted restart sends, in the order it sends it: child by
   /// child, a `Suspend` to every child but `failed`, then a `Recreate`
   /// carrying `cause` (Pekko's `AllForOneStrategy.processFailure`).
-  pub(super) fn restart_sends(&self, failed: &ActorRef, cause: &RestartCause) -> Vec<(ActorRef, SystemMessage)> {
+  pub(super) fn restart_sends(&self, failed: &ActorRef, cause: &RestartCause) -> SupervisionSends {
     let mut sends = Vec::with_capacity(self.children.len() * 2);
     for child in &self.children {
       if child != failed {
@@ -55,6 +57,6 @@ impl AllForOneChildren {
       }
       sends.push((child.clone(), SystemMessage::Recreate { cause: cause.clone() }));
     }
-    sends
+    SupervisionSends::in_order(sends)
   }
 }

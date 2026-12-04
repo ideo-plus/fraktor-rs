@@ -76,14 +76,14 @@ fn children_stand_in_name_order_not_in_spawn_order() {
 #[test]
 fn a_restart_for_a_failure_of_a_suspends_only_b_child_by_child_in_name_order() {
   let (a, _, children) = table();
-  let sends = children.restart_sends(&a, &cause("boom"));
+  let sends = children.restart_sends(&a, &cause("boom")).into_sends();
   assert_eq!(named(&a, &sends), [("a", "Recreate"), ("b", "Suspend"), ("b", "Recreate")]);
 }
 
 #[test]
 fn a_restart_for_a_failure_of_b_suspends_only_a_child_by_child_in_name_order() {
   let (a, b, children) = table();
-  let sends = children.restart_sends(&b, &cause("boom"));
+  let sends = children.restart_sends(&b, &cause("boom")).into_sends();
   assert_eq!(named(&a, &sends), [("a", "Suspend"), ("a", "Recreate"), ("b", "Recreate")]);
 }
 
@@ -92,6 +92,7 @@ fn every_recreate_carries_the_failure_cause() {
   let (a, _, children) = table();
   let messages: Vec<String> = children
     .restart_sends(&a, &cause("boom"))
+    .into_sends()
     .into_iter()
     .filter_map(|(_, message)| match message {
       | SystemMessage::Recreate { cause } => Some(cause.message.as_str().to_string()),

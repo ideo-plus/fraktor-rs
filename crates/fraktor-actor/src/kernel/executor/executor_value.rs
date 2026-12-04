@@ -40,6 +40,7 @@ use super::boundary_gate::BoundaryGate;
 use super::clock_generation::ClockGeneration;
 use super::executor_id::ExecutorId;
 use super::gated_executor::GatedExecutor;
+use super::supervision_sends::SupervisionSends;
 use super::user_guardian_sender_generation::UserGuardianSenderGeneration;
 use super::user_guardian_watch_delivery::UserGuardianWatchDelivery;
 use crate::kernel::actor::check_max_delay;
@@ -1605,8 +1606,8 @@ impl SharedTables {
   }
 
   /// Sends each of `sends` in order.
-  fn send_all(&self, sends: Vec<(ActorRef, SystemMessage)>) {
-    for (target, message) in sends {
+  fn send_all(&self, sends: SupervisionSends) {
+    for (target, message) in sends.into_sends() {
       self.send_system(&target, message);
     }
   }
@@ -7611,11 +7612,9 @@ impl SharedTables {
       None
     };
     failure.escalation = cell.is_escalation();
-    for child in self.children_of(&self_ref) {
-      if skip_child.as_ref() != Some(&child) && !suspend_exclusions.contains(&child) {
-        self.send_system(&child, SystemMessage::Suspend);
-      }
-    }
+    let mut spared = suspend_exclusions.to_vec();
+    spared.extend(skip_child);
+    self.send_all(SupervisionSends::suspend(self.children_of(&self_ref), &spared));
     match cell.parent() {
       | None => self.enqueue_user_failure(failure, None),
       | Some(parent) if self.is_user_guardian(&parent) => self.enqueue_user_failure(failure, Some(parent)),
@@ -7780,7 +7779,7 @@ impl SharedTables {
             {
               self.guardian_failed_with_failure(&parent, &failure);
             } else if cell.is_created() {
-              self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
+              self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
             }
             return;
           },
@@ -7797,7 +7796,7 @@ impl SharedTables {
       | Decision::DeciderPanicked { message, cause_type, payload } => {
         self.publish_child_failure(&failure.child, cause_type, &message, payload.map(ErrorCause::from_payload));
         if cell.is_created() {
-          self.send_system(&failure.child, SystemMessage::Resume { cause: Some(RestartCause::of(&failure)) });
+          self.send_all(SupervisionSends::resume_failed(&failure.child, RestartCause::of(&failure)));
         }
       },
     }
@@ -7896,7 +7895,7 @@ impl SharedTables {
     let child = &failure.child;
     let restart = match directive {
       | LocalDirective::Resume => {
-        self.send_system(child, SystemMessage::Resume { cause: Some(cause) });
+        self.send_all(SupervisionSends::resume_failed(child, cause));
         return;
       },
       | LocalDirective::Restart => true,
@@ -8091,9 +8090,7 @@ impl SharedTables {
   fn fault_suspend(&self, cell: &mut ActorCell, mailbox: &Mailbox<ActorCell>) {
     mailbox.suspend();
     let self_ref = cell.self_ref();
-    for child in self.children_of(&self_ref) {
-      self.send_system(&child, SystemMessage::Suspend);
-    }
+    self.send_all(SupervisionSends::suspend(self.children_of(&self_ref), &[]));
   }
 
   /// Handles `Resume` in the run of `cell` (Pekko's `faultResume`).
@@ -8112,10 +8109,7 @@ impl SharedTables {
     let self_ref = cell.self_ref();
     mailbox.resume();
     let perpetrator = if cause.is_some() { cell.take_perpetrator() } else { None };
-    for child in self.children_of(&self_ref) {
-      let child_cause = if perpetrator.as_ref() == Some(&child) { cause.clone() } else { None };
-      self.send_system(&child, SystemMessage::Resume { cause: child_cause });
-    }
+    self.send_all(SupervisionSends::resume(self.children_of(&self_ref), perpetrator.as_ref(), cause.as_ref()));
   }
 
   /// Retries the start of `cell`, which has no instance (Pekko's `faultCreate`).
