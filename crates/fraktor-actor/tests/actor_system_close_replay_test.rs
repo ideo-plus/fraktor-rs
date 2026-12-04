@@ -32,13 +32,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fraktor_actor::adaptor::{ChannelBoundary, TerminationWaitError};
+use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::coordinated_shutdown::CoordinatedShutdownSettings;
-use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationWaitError};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::SupervisorStrategy;
