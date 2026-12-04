@@ -57,7 +57,8 @@ S10-2 のブランチ `j5ik2o/issue-950-s10-2`。C1 は 872e4adf2、抑制の禁
 | 確かめたこと | 版 | 結果 |
 |:--|:--|:--|
 | linkme に依存しない外の crate（`fraktor-testkit`）からの登録が、新しい系に届く（macOS） | 872e4adf2 | `cargo test -p fraktor-testkit --test library_extension_from_another_crate_test` 1 passed |
-| 同じ（Linux、Windows） | — | ブランチの CI（check、windows）で確かめる。#1044 の試作 373ae713c では windows（run 47341783691）が通った |
+| 同じ（Linux） | — | ブランチの CI の check（testkit の試験を含む）で確かめる。S9 の台帳の直しを取り込んだ後に流す |
+| Windows | 851393081 | windows のジョブ（run 47369002519）は、C1 を含む `fraktor-actor` を clippy で組んで通った。外の crate からの登録を走らせる試験は、Windows の CI に無い（未測） |
 | kernel の中の登録の試験 | 872e4adf2 | `--lib extension` 11 passed、`--test extension_spec` 6 passed、kernel-source-tests の `extension` 11 passed |
 | 誤った型を登録する（`library_extension!(42u32)`） | e4c6ac9cc（対照） | `error[E0277]: the trait bound u32: ExtensionId is not satisfied`、終了値 101 |
 | 列の要素の型を変える（`[LibraryExtension]` を `[u32]`） | d10ab371b（対照） | `build.rs` がリンカの台本を作るために宣言の文字列 `: [LibraryExtension];` を読むので、build script が panic して落ちる（終了値 101）。`library_extension.rs` の `const _` の照合は、その後ろの2つ目の守り |
@@ -79,7 +80,7 @@ S10-2 では閉じられない。理由は2つある。
 ### リンカと固定の版への結合
 
 - C1 は、linkme の属性と、列の宣言で linkme が作る macro の間の受け渡し（`#![linkme_macro = ..]`、linkme-impl 0.3.38 の `element.rs:225-226` と `declaration.rs:323-341`）に結びつく。公開の API ではないので、0.3 の範囲の版の上げで変わりうる。そのため、`fraktor-actor` と `tools/kernel-source-tests` の linkme を `=0.3.38` に固定した。リポジトリの Cargo.lock は、どれも 0.3.38 である。
-- 節の置き場所は、linkme の属性の展開と同じ macro が決めるので、リンカごとの違いは今と同じである。ブランチの CI の windows、embedded-link-check（`-Tfraktor-ext.x` でフラッシュに置かれる）、execution-host-link-check（ubuntu、macOS）で確かめる。
+- 節の置き場所は、linkme の属性の展開と同じ macro が決めるので、リンカごとの違いは今と同じである。851393081 のブランチの CI で、windows（run 47369002519）、embedded-link-check（47369008219、`-Tfraktor-ext.x` でフラッシュに置かれる）、execution-host-link-check（47369015120、ubuntu と macOS）が通った。
 - 版を上げるときは、固定を外す変更そのものを対照にし、testkit の外の crate からの登録の試験と、上の3つのジョブを流す。今回は版を上げる対照は流していない（未測）。
 
 ### 先に変わる診断の文字列
