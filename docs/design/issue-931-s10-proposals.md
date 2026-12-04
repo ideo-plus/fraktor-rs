@@ -216,7 +216,7 @@ fn schedule_after(
 
 ### 14. 値で提供元を識別する
 
-- 2つの記号の値に、提供元の印を持たせる。案：`define_execution_host!` が、呼び出しごとに1つの印（呼び出しの場所から作る `&'static str`、たとえば `concat!(module_path!(), ":", line!())`）を作り、host の記号と期限の記号の両方の値に同じ印を持たせる（`ExecutionHost` と `DeadlineTimer` に、印を返す既定つきでない隠しメソッドを足すのではなく、記号が返す値を「印と trait object の組」にする）。
+- 2つの記号の値に、提供元の印を持たせる。案：`define_execution_host!` が、呼び出しごとに1つの印を作り、host の記号と期限の記号の両方の値に同じ印を持たせる。印は、呼び出しが定める `static` のアドレス（`static PROVIDER: u8 = 0;` の `&PROVIDER`）とし、kernel は `core::ptr::eq` で比べる。別の `static` は別のアドレスを持つので、同じ名前の crate の別の版が同じモジュールと行で呼んでも、印は一致しない。呼び出しの場所から作る文字列（`concat!(module_path!(), ":", line!())`）は、この場合に一致してしまうので使わない（#1065 のレビュー）。`ExecutionHost` と `DeadlineTimer` に印を返す隠しメソッドを足すのではなく、記号が返す値を「印と trait object の組」にする。
 - kernel は、期限つきの ask の watch の期限を最初に積むとき、`execution_host()` と `deadline_timer()` の印を比べ、違えば「host と期限の時計の提供元が違う（記号の重複）」という文で panic する。
 - 印は、記号の値の型を変えるので、port の版を上げて記号の名前を変える（`_v0_0_0` から次の版へ）。版の違う port が混ざると、欠落のリンクの誤りになる（#999）。
 

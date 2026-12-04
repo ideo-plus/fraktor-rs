@@ -401,6 +401,9 @@ A2 はオーナーが承認した（元帥の項目1985 の回答 e38910、公�
 | (2) | bd7c32356 | ask の固有メソッド6つと型9つを kernel の crate（`pattern` に7つ、`actor` に2つ）に移し、バンドルの `src/adaptor.rs` は承認の9件だけを再公開する。ask の protocol は `AskTimer::LINKED`（port の `deadline_timer()`）を使い、`ActorSystem::start` は `blocking-api` のとき期限の時計を1回読む。C' の時計は adaptor-std の `StdExecutionHost` の `DeadlineTimer` に移した。kernel-test-host は port だけで組んだ std の期限の時計を持ち、`(KernelTestHost, deadlines)` を定める。ask の MBT を kernel に移し、ci.yml の quint-connect MBT のバンドルの行を消した。バンドルの `spin` を外した。kernel の crate だけの clippy（3つの feature の組み）を CI の check に足した。型名の試験、試験の対応表、ライセンスの線引きの一覧 |
 | (2) | edd73b493 | execution-host-link-check：A2 の試作の `deadline/` と、check.py を分けた形を、案 a だけにして取り込んだ。本物の kernel の crate の対照 `real-kernel/` を足した |
 | (2) | 8f2dabd4d | `docs/migration.md`、`CHANGELOG.md`（新規）、固定案の文書に補足6・7 |
+| (2) | a63e4a8db | この節（計画の文書） |
+| (1) の続き | 5c9f72763 | embedded-link-check が、リンカの台本を書く kernel の crate の build script の `OUT_DIR` を読むようにした。分割の後もバンドルの `OUT_DIR` を読んでいたので、置き場所は正しいのに4行とも unexpected だった（macOS で実測）。(2)、(3) に依らない |
+| (2) の直し | この文書の直しのコミット | 固定案の文書の §14 を main の文（印は `static PROVIDER` の番地）に戻した（試作のブランチの文は、文字列の印の古い文だった）。`tests/kernel_util_compatibility.rs` の doc の文を、新しい表示に合わせた。この節に規則の変更と残る判断を足した |
 
 (2) の4つで 78 ファイル（追加 31、変更 33、移動 13、削除 1）。crates の内訳は kernel 17、port 5、バンドル 6、adaptor-std 3、adaptor-tokio の lock 1。tools は execution-host-link-check 33、ほかの tools の lock と kernel-test-host 6。
 
@@ -453,5 +456,23 @@ fixture の kernel で測った §24 の選んだ仕組み（系の開始で `de
 
 ### `fraktor_actor::library_extension!` の旧パス（(3)、項目2000 の答えを待つ）
 
-(3) はバンドルの `src/lib.rs` の `pub use fraktor_actor_kernel::library_extension;` とその doc だけのコミットである。今の main の規則（`KERNEL_CRATE`）はこの名前を許さないので、(3) を入れた木の syn-check は1件の違反になる（`crates/fraktor-actor/src/lib.rs:19:1: module-wiring`）。CI は base の syn-check を流すので、規則の変更は先の PR で入れる必要がある。このブランチでは規則を変えていない。規則の変更の中身は、規則の PR の節に書く（元帥への報告）。
+(3) はバンドルの `src/lib.rs` の `pub use fraktor_actor_kernel::library_extension;` とその doc だけのコミットである。今の main の規則（`KERNEL_CRATE`）はこの名前を許さないので、(3) を入れた木の syn-check は1件の違反になる（`crates/fraktor-actor/src/lib.rs:19:1: module-wiring`）。CI は base の syn-check を流すので、規則の変更は先の PR で入れる必要がある。このブランチでは規則を変えていない。
+
+先に入れる規則の PR の中身（行番号は main b9b748ee0）：
+
+| ファイル | 変更 |
+|:--|:--|
+| `tools/syn-check/src/rules/module_wiring/port_reexport.rs:142`〜`:143` | `KERNEL_CRATE` の `allowed` の `("src/lib.rs", &[], "kernel"),`（:142）の次に `("src/lib.rs", &[], "library_extension"),` を足す。:126〜:132 の doc に、項目2000 の答えで承認したことを足す |
+| `tools/syn-check/notes/module-wiring.md:65`、`:68`、`:70` | `KERNEL_CRATE` の件数 11 を 12 にし、`src/lib.rs` の行に `pub use fraktor_actor_kernel::library_extension;`（`fraktor_actor::library_extension!` の旧パスを保つ）を足す |
+| `tools/syn-check/tests/ui/synthetic/module-wiring/port_reexport/split_allowed/crates/fraktor-actor/src/lib.rs` | 通る行として `pub use fraktor_actor_kernel::library_extension;` を足す（試験 `the_layout_after_the_kernel_split_passes`、main の `tests/module_wiring.rs:384`） |
+| `.../port_reexport/bundle_kernel_rejected/`（試験 `reexports_from_the_kernel_crate_outside_the_approved_ones_fail`、:426） | 落ちる対照を足す：kernel の crate の根のもう1つの macro `pub use fraktor_actor_kernel::_linkme_macro_LIBRARY_EXTENSIONS;`、別名 `pub use fraktor_actor_kernel::library_extension as register;`、ワイルドカード `pub use fraktor_actor_kernel::*;`、別のファイル（`src/adaptor.rs`）からの同じ行、モジュールを通る道 `pub use fraktor_actor_kernel::kernel::library_extension;`、インラインのモジュールの中と関数本体の中。kernel の crate 自身と3つ目の crate（`third_crate`）が同じ行を書くと落ちることも足す |
+
+実測（macOS、2026-12-05、コミットしない書き換え）：(3) を入れた木で、`port_reexport.rs` に上の1行を足して syn-check を組み直すと、バンドルの違反は 1 から 0 になり、kernel の crate も 0 のまま、`cargo test --manifest-path tools/syn-check/Cargo.toml --test module_wiring` は 33 passed だった。書き換えは戻した。
+
+### 残る判断と未測
+
+- 台帳の検査（上の「(2) の時点で組めないもの」）は、CI の `check` の job の fast gates（`cargo test` より前）で流れる。直さない限り、ブランチの CI の `check` の job はそこで止まり、ワークスペースの全試験、clippy、kernel の doc の試験は流れない。案は、(a) 台帳の検査が、`rust.crate` の依存の crate（`fraktor-actor-kernel`）の `src` の下の外の試験も受けるようにする、(b) 台帳の `FrequencySketchSpec` の2件の書き方を変える（たとえば `rust.crate` を分ける）。どちらも台帳の道具か台帳の書き方の変更で、このブランチでは決めていない。
+- `define_execution_host!` は今も `#[doc(hidden)]` で、port の doc は「API ではない」と書く。一方、承認の契約と `docs/migration.md` は、自前の host がこの macro で登録すると書く。公開にするか（固定案 §20 の3）は未決として残る。
+- `scripts/s10_3_split_kernel.py` とその試験：試験は (2) の後の木で3本落ちる。分割の PR でスクリプトと試験を消すか、残すかの判断が要る（CI には入っていない）。
+- 未測：aislop（A2 の試作のブランチで `check` の job を止めたもの）、`scripts/pub_api_diff.py` による公開名の前と後の比べ、MBT、Linux と MSVC のリンクの対照、ワークスペースの全試験。
 
