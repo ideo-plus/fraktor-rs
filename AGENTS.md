@@ -5,7 +5,7 @@
 
 ## PR 前チェック（ローカル＝CI 同一コマンド）
 
-- 非 Rust 変更（台帳・文書・スクリプト）: `bash scripts/check_fast_gates.sh`
+- 非 Rust 変更（台帳・文書・スクリプト）: `bash scripts/check_fast_gates.sh` で差分に関わるゲートを実行する。全件を実行するときは `--all` を付ける。
 - Rust 変更を含む PR 全体: `bash scripts/check_pr.sh`（既定並列数 `FRAKTOR_JOBS=2`）
 - 環境前提（未準備時はスクリプト冒頭が自動検知して案内する）: `uv`、`npm ci`（`node_modules/`）、`pekko/`（未配置なら `tools/pekko-source/prepare_pekko_source.sh` が自動取得）、`rustup target add thumbv7em-none-eabihf`
 
@@ -13,7 +13,7 @@
 
 | ルール | 強制手段（実在するローカル＝CI コマンド） | レベル | 例外ルール |
 |---|---|---|---|
-| PR 前に軽量ゲート全件（Python テスト 17 本・台帳・差異表・ライセンス・src hygiene・`check:aislop`）を通す | `bash scripts/check_fast_gates.sh`（CI `check` ジョブは `--skip-aislop` ＋独立 `npm run check:aislop` ステップで同一実行） | Level 1 / 2 | 例外なし |
+| PR 前に軽量ゲート（Python テスト・台帳・差異表・ライセンス・src hygiene・`check:aislop`）を通す | ローカルは `bash scripts/check_fast_gates.sh` で差分に応じて実行する。CI は `--skip-aislop` と独立した `npm run check:aislop` ステップで全件を実行する | Level 1 / 2 | 例外なし |
 | Rust 構造規約（`type-per-file`, `mod-file`, `module-wiring`, `use-placement`, `tests-location`, `port-adaptor-boundary`, `cfg-std-forbid`, `ambiguous-suffix`, `rustdoc`）を守る | `tools/syn-check`（`scripts/check_pr.sh` / CI `syn checker`） | Level 2 | `// syn-check: allow(<rule>) -- <理由>`（人間承認必須・期限または設計根拠を明記）。module-wiring の組み込みの例外は、crate 分割後も `fraktor_actor::kernel::…` の公開パスを保つための再公開に限る。`fraktor-actor` が `fraktor-actor-port` から再公開する6ファイルのトップレベル16件が対象（#931 の S1、#940 の11件と S4、#943 の5件）。S4 の5件はオーナーが項目1894 の回答 `e36563` で承認した。一覧と条件は `tools/syn-check/src/rules/module_wiring/port_reexport.rs` と `tools/syn-check/notes/module-wiring.md`。一覧を広げるには人間の承認が要る |
 | `crates/*/src` 非テスト本番コードに `let _ =`・レビュー進行語句（英語/日本語 `項目N`・`再レビュー`）・素の `#[allow(dead_code)]` / `#[allow(unused_imports)]` を書かず、`#[cfg_attr(..., allow(dead_code\|unused_imports))]` を増やさない。kernel（`src/kernel.rs` と `src/kernel/**` の非テスト）は doc のリンクを含めて `crate::adaptor` / `fraktor_actor::adaptor` を名指ししない（#931 の S2、#941。S10 で crate の境が守るまでのつなぎ） | `uv run python3 scripts/check_src_hygiene.py`（`scripts/check_fast_gates.sh` / CI）＋一時的な未使用には `#[expect(..., reason = "...")]` を使い `cargo clippy -- -D warnings` で自動検出 | Level 2 | `cfg_attr` 既存分のみ `scripts/src-hygiene-allow-baseline.json` で上限固定（新規増加禁止）。素の `#[allow]`・レビュー語句・`let _ =` は例外なし |
 | `kernel`（非テスト）は `std`・`#[cfg(feature = "std")]`・`use alloc::sync::{Arc, Weak}` を直接使わず、`crate::kernel::sync::{Arc, Weak}` と `no_std` / `thumbv7em` 互換を保つ（trait object 化は `Arc::from(Box::new(v) as Box<dyn ...>)`） | `tools/syn-check` `cfg-std-forbid`（AST 検査、`kernel/sync.rs` のみ除外）＋ `cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf`（`thumbv6m` は `#243` で導入予定） | Level 2 | `// syn-check: allow(cfg-std-forbid) -- <理由>`（人間承認必須） |
