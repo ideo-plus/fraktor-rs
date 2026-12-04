@@ -11,10 +11,11 @@ reads, in ITF encoding.
 A fixture can also name mutants: a copy of the spec with textual edits, each
 of which must match exactly once. The same runs of each mutant go to
 `<fixture>_<mutant>_traces.json`, so the replay can show that the real
-implementation rejects them. A mutant's runs may fail their own `expect`;
-their states are written all the same. Where the copy cannot take a step of a
-run, the mutant names it as skipped; the copy's run is the same chain without
-those steps, so it reaches the same inputs its own way.
+implementation rejects them. A mutant's copy of the spec has no
+`.expect(...)`: a broken mode fails what a run expects, and `quint test`
+writes no state after a failed `expect`. Where the copy cannot take a step of
+a run, the mutant names it as skipped; the copy's run is the same chain
+without those steps, so it reaches the same inputs its own way.
 
     python3 scripts/quint_run_fixtures.py                 # rewrite every fixture
     python3 scripts/quint_run_fixtures.py --check         # fail if one differs
@@ -79,7 +80,7 @@ class Fixture:
         files = [(ROOT / self.out, source, self.runs, None)]
         for mutant in self.mutants:
             out = ROOT / self.out.replace("_traces.json", f"_{mutant.name}_traces.json")
-            files.append((out, mutant.apply(self.spec, source), mutant.runs or self.runs, mutant.name))
+            files.append((out, without_expects(mutant.apply(self.spec, source)), mutant.runs or self.runs, mutant.name))
         return files
 
 
@@ -92,6 +93,7 @@ ACTOR_TERMINATION_RUNS = (
     "aFailingGuardianDeciderStopsTheGuardianTest",
     "noTopLevelActorStartsUnderADownGuardianTest",
     "aPanickingPreRestartStillRestartsTest",
+    "aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",
 )
 ACTOR_TERMINATION_INIT = "action initWith(md: Mode, afo: bool): bool = initWithRoot(md, afo, false)"
 ACTOR_FIELDS = ("phase", "inc", "inst", "instance", "postStops", "restarts", "preRestarts", "children", "sys", "stash")
@@ -244,8 +246,14 @@ FIXTURES = {
                   "aFailingGuardianDeciderStopsTheGuardianTest")),
                 ("ignore_undecided_recreate", "IgnoreUndecidedRecreate",
                  ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",)),
-                ("no_survivor_recreate", "NoSurvivorRecreate", ("aParentsRestartRecreatesTheChildrenItKeepsTest",)),
+                ("no_survivor_recreate", "NoSurvivorRecreate",
+                 ("aParentsRestartRecreatesTheChildrenItKeepsTest",
+                  "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest")),
                 ("guardian_keeps_spawning", "GuardianKeepsSpawning", ("noTopLevelActorStartsUnderADownGuardianTest",)),
+                ("guardian_ignores_failure", "GuardianIgnoresFailure", ("aFailingGuardianDeciderStopsTheGuardianTest",)),
+                ("pre_restart_panic_aborts", "PreRestartPanicAborts", ("aPanickingPreRestartStillRestartsTest",)),
+                ("pre_restart_panic_fatal", "PreRestartPanicFatal",
+                 ("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",)),
             )
         ),
     ),
@@ -321,6 +329,15 @@ def run_span(source: str, run: str) -> tuple[int, int]:
 def run_body(source: str, run: str) -> str:
     start, end = run_span(source, run)
     return source[start:end]
+
+
+def without_expects(source: str) -> str:
+    """`source` without the `.expect(...)` of its runs."""
+    kept = []
+    while (at := source.find(".expect(")) >= 0:
+        kept.append(source[:at])
+        source = source[balanced(source, at + len(".expect")):]
+    return "".join(kept) + source
 
 
 def balanced(text: str, start: int) -> int:

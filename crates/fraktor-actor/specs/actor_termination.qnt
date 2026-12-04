@@ -106,7 +106,10 @@
 //                            start has not been decided yet does nothing
 //                            (stage 4a's guard on the second Create).
 //   NoSurvivorRecreate     : finishRecreate restarts none of the children it
-//                            keeps (stage 4a does so only after a Kill).
+//                            keeps (stage 4a does so only after a Kill), so a
+//                            child whose start failed stays without an
+//                            instance after its parent's restart (#69 before
+//                            #84).
 //   NoChildCheck           : a parent decides a Failed without checking that
 //                            the child is the incarnation it holds.
 //   NoSuspendInheritance   : a child created under a suspended parent does
@@ -1931,6 +1934,16 @@ module actor_termination {
       .expect(act(w, "p").wait == WRecreation and act(w, "p").suspend == 1 and invariant)
       .then(sysStep("c1", true)).then(sysStep("c1", true)).then(sysStep("p", true))
       .expect(act(w, "p").wait == WNone and act(w, "p").suspend == 0 and act(w, "p").restarts == 1 and invariant)
+
+  // The panic of the first restart's preRestart leaves FailedFatally unset,
+  // so the next restart runs preRestart again (dungeon/FaultHandling.scala
+  // :104 runs it unless the actor failed fatally).
+  run aPanickingPreRestartDoesNotSkipTheNextPreRestartTest =
+    initWith(Fixed, false).then(spawn("p")).then(sysStep("p", true)).then(send("p"))
+      .then(receive("p", true, DRestart)).then(runSysWith("p", true, DRestart, DRestart, false, false))
+      .then(send("p")).then(receive("p", true, DRestart)).then(sysStep("p", true))
+      .expect(act(w, "p").preRestarts == 2 and act(w, "p").restarts == 2 and not(act(w, "p").fatal) and settled
+        and invariant)
 
   // The restart ends at the panic: p is left suspended with nothing in progress.
   run preRestartPanicAbortsLeavesTheActorSuspendedTest =
