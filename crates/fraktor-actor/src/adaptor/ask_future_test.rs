@@ -414,11 +414,16 @@ fn a_wait_that_does_not_drive_wakes_soon_after_a_reply_from_another_thread() {
   let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
   let future = responder.ask("question");
   let replier = ask_sender.take();
+  // The reply thread counts its delay from the moment the wait is about to
+  // start, so the reply comes while the wait sleeps, not before it.
+  let (waiting, wait_started) = mpsc::channel::<()>();
   let reply = std::thread::spawn(move || {
+    wait_started.recv().expect("the wait is about to start");
     std::thread::sleep(Duration::from_millis(50));
     replier.tell("answer", responder);
   });
 
+  waiting.send(()).expect("the reply thread waits for the signal");
   let waited = Instant::now();
   let answer = future.try_await_result(Duration::from_secs(5)).expect("the reply arrives");
   let elapsed = waited.elapsed();
