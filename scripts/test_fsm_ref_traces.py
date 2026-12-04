@@ -24,6 +24,11 @@ Excluded traces (each counted by reason; the first reason that applies):
 - single_issued_twice, repeat_issued_twice: a named registration (`eid`) is
   issued more than once (as in fsm_timing, #769).
 - not_fifo: a received mark is not the oldest mark issued and not received.
+- missing_state_cleanup: a `set_state` (any route) names a state without a
+  state function while a named timer or the state timer is live. The machine
+  then runs Pekko's `terminate`, which cancels them; the spec leaves that
+  cleanup to the Rust tests (its `applySetState` and
+  docs/design/issue-375-sync-state-timeout.md) and keeps them.
 - unplannable: with the deadlines above, a live real timer would pass its
   deadline at a step that does not accept its mark.
 
@@ -70,6 +75,7 @@ NEEDED = {
     "acceptState": ("target", "nextData"),
 }
 RECEIVES = ("acceptNamed", "dropNamed", "acceptState", "dropState")
+REGISTERED = (1, 2, 3)
 
 
 def marks(state: dict, kind: str) -> set:
@@ -96,6 +102,11 @@ def classify(states: list[dict]) -> str | None:
     issued: collections.Counter = collections.Counter()
     for prev, now in zip(states, states[1:]):
         last = now["lastAction"]
+        if last in ("setState", "publicQueue", "publicDirect"):
+            chosen = now["mbt::nondetPicks"]
+            named = plain(chosen["useName"]["value"]) and plain(chosen["target"]["value"]) not in REGISTERED
+            if named and (prev["timers"]["#map"] or prev["stActive"]):
+                return "missing_state_cleanup"
         if last == "timerDue":
             name = plain(now["mbt::nondetPicks"]["name"]["value"])
             row = dict((key, value) for key, value in prev["timers"]["#map"])[name]
