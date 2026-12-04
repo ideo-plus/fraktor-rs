@@ -7,8 +7,8 @@ PR で cargo-mutants を自動起動するかを判断するため、変更行�
 全 PR での自動起動はまだ入れない。次の段として、ラベルを付けた PR だけで動く非必須のジョブを試すことを勧める。採否は元帥の裁定で決める。
 
 - **時間は PR で回せる大きさだった。** 2回の run で、ジョブは3分50秒〜5分35秒だった。固定費は基準のビルドの約100秒で、変異1件あたりのビルドは9〜44秒だった。
-- **入力は手で選んだ。** 対象ファイル、試験フィルタ、Quint 再生の有無は、ケースごとに人が決めた。PR の差分からこれらを導く方法は、まだ測っていない。フィルタなしでは、変異ごとに `fraktor-actor` の lib の試験約1010件が流れる。その中には、#1018 で75秒の時間切れを起こした並行試験も入る（#1031、PR #1053 は未マージ）。
-- **差分は小さかった。** 2ケースの差分は5行と11行。大きな PR では選ばれる変異が増え、30分の上限に当たる見込みが高い。打ち切っても記録は残るが、未完了の変異は判定されない。
+- **入力は手で選んだ。** 対象ファイル、試験フィルタ、Quint 再生の有無は、ケースごとに人が決めた。PR の差分からこれらを導く方法は、まだ測っていない。フィルタなしでは、変異ごとに `fraktor-actor` の lib の試験約1010件が流れる。そのときの1件あたりの試験時間は測っていない。
+- **差分は小さかった。** 2ケースの差分は5行と11行だった。今回の時間からの推定では、1ジョブで検査できるのは `MailboxStatus` 型（1件約37秒）で約36件、`CounterMatrix` 型（1件平均約19秒）で約70件になる。cargo-mutants の持ち時間約1480秒から基準の約100〜115秒を引き、1件の時間で割った。どちらも推定で、これを超える PR では打ち切りが起きる。打ち切っても記録は残るが、未完了の変異は判定されない。
 
 ラベル起動の試行では、PR の base と head から `crates/**/*.rs` の差分を作り、変更ファイルのモジュールから試験フィルタを導き、Quint の再生を常に含める。打ち切りは今回と同じにする。数本の実際の PR で選択数と時間を記録してから、全 PR で起動するかを決める。この試行を採るなら、main の `ci.yml` の変更は別の issue で行う。この PR は文書だけを足す。
 
@@ -59,11 +59,11 @@ PR で cargo-mutants を自動起動するかを判断するため、変更行�
 - `--in-place` のため、変異を入れたままのソースが作業ツリーに残った（`tree-after.txt` に `M crates/fraktor-actor/src/kernel/dispatch/mailbox_status.rs`）。ランナーは使い捨てで、成果物の保存には影響しなかった。ただし打ち切りの後に同じジョブでソースを使う段を置いてはいけない。
 - ジョブは失敗で終わる。打ち切りを成功に見せないためで、非必須のジョブなので問題はない。
 
-1回目の run の集計は、判定数を `outcomes.json` の `total_mutants` から取っていた。この値は選んだ変異の数なので、打ち切ったときも未完了が0と出てしまう。2回目からは、`outcomes` の中の基準以外の件数で数えた。1回目は全件を検査したので、2つの数え方は同じ値になる。
+1回目の run の集計は、判定数を `outcomes.json` の `total_mutants` から取っていた。2回目からは、`outcomes` の中の基準以外の件数で数えた。打ち切りの訓練でも `total_mutants` は1で、判定した件数と同じだった。2つの数え方は、どの run でも同じ値になった。
 
 ## 時間切れの7件と #1053
 
-#1018 で時間切れになった7件は、`mailbox_status.rs` の30・85・98行にある。今回の差分（61〜65行）には入らず、保留のまま。#1053 は計測の時点で未マージで、2回とも #1053 を含まない main（`6c97aa518`）の上で測った。
+#1018 で時間切れになった7件は、`mailbox_status.rs` の30・85・98行にある。今回の差分（61〜65行）には入らず、保留のまま。時間切れの間に実行中だった並行試験 `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、今回の `MailboxStatus` の全ジョブでも流れ、基準と各変異で時間内に終わった。#1053 は計測の時点で未マージで、2回とも #1053 を含まない main（`6c97aa518`）の上で測った。
 
 ## 計測方法
 
@@ -87,7 +87,7 @@ PR で cargo-mutants を自動起動するかを判断するため、変更行�
 | run | probe の SHA | 内容 |
 |---|---|---|
 | [47347321602](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602) | `ce9c7081f` | 2ケース。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/artifacts/15848281875) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47347321602/artifacts/15850465075) |
-| [47349414060](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060) | `d2b556ad2` | 2ケースの再走と打ち切りの訓練。判定数の数え方を直した。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15848337823) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15850467536) · [打ち切り](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15849317417) |
+| [47349414060](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060) | `d2b556ad2` | 2ケースの再走と打ち切りの訓練。判定数を `outcomes` の件数で数えた。成果物：[CounterMatrix](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15848337823) · [MailboxStatus](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15850467536) · [打ち切り](https://github.com/ideo-plus/fraktor-rs/actions/runs/47349414060/artifacts/15849317417) |
 
 ジョブの定義は probe ブランチの `ci.yml` にだけ置いた。 [試行の workflow](https://github.com/ideo-plus/fraktor-rs/blob/d2b556ad2d9d475050543edf1266538b69bbaa36/.github/workflows/ci.yml#L520-L714)
 
