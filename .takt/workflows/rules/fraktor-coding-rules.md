@@ -1,23 +1,31 @@
 Rust のコードやテストを計画、移植、作成、実装、修正、またはレビューする場合は、次の Pekko 移植コーディングルールに従ってください。
 
-これらは verify_green の syn チェッカー（tools/syn-check）で機械判定されるルールです。ゲートで落とされてから直すのではなく、書く時点で守ってください。ルールの正はチェッカーの定義と `tools/syn-check/README.md` で、ここに書くのは事前提示用の要約です。食い違いがあればチェッカー側に合わせてこちらを直します。「暫定」と書いた箇所は、チェッカー側で人間の判断を待っている点です（`tools/syn-check/README.md` の「要判断」）。決まれば変わりえます。
+前半は、verify_green の syn チェッカー（tools/syn-check）と CI のゲートで機械判定されるルールです。ゲートで落とされてから直すのではなく、書く時点で守ってください。ルールの正はチェッカーの定義と `tools/syn-check/README.md`、ゲートの一覧は `AGENTS.md` で、ここに書くのは事前提示用の要約です。食い違いがあればチェッカー側に合わせてこちらを直します。「暫定」と書いた箇所は、チェッカー側で人間の判断を待っている点です（`tools/syn-check/README.md` の「要判断」）。決まれば変わりえます。後半は、レビューと試験で確かめる決まりです。
 
 **ファイルと型の配置**
 
 - **type-per-file**：1ファイルに置く `pub` の struct / enum / trait は1つだけ。type alias、union、`pub(crate)` などの限定公開は数えない。cfg で切り替える同名の型は1つと数える。テスト側のファイル（`tests/` 配下、`*_test.rs`）は対象外
 - **mod-file**：`mod.rs` は作らない。モジュールは `foo.rs` と `foo/` ディレクトリの階層で表す
-- **module-wiring**：再エクスポート（可視性を付けた `use`）は、末端モジュール（子モジュールを持たないモジュール）の直属の親だけが、`pub use child::Type;` の形で行う。`self` / `super` / `crate` を経由した再エクスポート、`as` での付け替え、子モジュールを介さない再エクスポートは書かない。直属の子でないもの（ほかのクレート、`core`、`std`、孫モジュール）からの再エクスポートも書かない。末端モジュールは可視性なしの `mod foo;` で宣言する。`#[path]` と `include!` でモジュールを結線しない。例外は `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` だけ。`prelude` という名前のモジュールは対象外
+- **module-wiring**：再エクスポート（可視性を付けた `use`）は、末端モジュール（子モジュールを持たないモジュール）の直属の親だけが、`pub use child::Type;` の形で行う。`self` / `super` / `crate` を経由した再エクスポート、`as` での付け替え、子モジュールを介さない再エクスポートは書かない。直属の子でないもの（ほかのクレート、`core`、`std`、孫モジュール）からの再エクスポートも書かない。末端モジュールは可視性なしの `mod foo;` で宣言する。`#[path]` と `include!` でモジュールを結線しない。例外は `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` だけ。`prelude` という名前のモジュールは対象外。crate の分割（#931）の間、`fraktor-actor` が `fraktor-actor-port` の型を `fraktor_actor::kernel::…` のパスで再公開する組み込みの例外がある。一覧は `tools/syn-check/notes/module-wiring.md` にあり、広げるには人間の承認が要る。足す必要が出たら、書かずに報告して止まる
 - **module-examples**：`crates/<crate>/examples/` に example を置かない（暫定。代わりの置き場所は未定）
 
 **記述の配置**
 
 - **use-placement**：`use` と、本体を持たない `mod` 宣言は、ファイルまたはモジュールの冒頭にまとめる。関数やブロックの中に `use` を書かない。テスト、ベンチ、example のファイルは対象外である（`tests/`、`benches/`、`examples/` の下と、`tests.rs`、`*_test.rs`、`*_tests.rs`。ただし `tests/ui/` の下は対象）。それ以外のファイルでは、`#[cfg(test)]` の付いた宣言やモジュールの中も対象になる
 - **tests-location**：`src` 内の単体テストは、対象ファイルと同階層の `*_test.rs` に置き、本体ファイルには `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` だけを書く。この宣言も `mod` 宣言なので、ファイル末尾ではなく冒頭の `use` / `mod` のまとまりに置く（末尾に置くと use-placement に違反する）。本体ファイルに `mod tests { }`、`#[cfg(test)]` のアイテム、`#[test]` を書かない。テストファイルに `#![cfg(test)]` を書かない（移植テストは対象クレートの `tests/` に置く）
+- **試験専用の処理の禁止**（オーナーの裁定、2026-12-04）：kernel、port、adaptor、testkit を含む製品のコードに、試験のときだけ有効になる処理や、試験のときだけ製品の処理を迂回する処理を置かない。`#[cfg(test)]` だけでなく、`all(test, …)`、`any(test, …)`、`not(test)` のように `test` の真偽で有無が変わる cfg と、本番ファイルの `#![cfg(…)]` も同じに扱う。本番ファイルで許すのは、試験ファイルを指す宣言（`#[cfg(test)] #[path = "<module>_test.rs"] mod tests;`）だけである。試験の差し替えや観測の口は、試験ファイルの中か、本番の port 越しに作る。抑制コメントで通さない。今のチェッカーが文字列の完全一致しか見ないことを理由に、条件を別の書き方にしてすり抜けない（#958）
 
 **境界（port & adapter）**
 
-- **port-adaptor-boundary**：adaptor（`src/adaptor.rs` と `src/adaptor/**`）の公開 struct のフィールドに、kernel の具象 API（名前が `Api` で終わる型）を持たせない。kernel の型を、同名の struct の `inner` フィールドで包むこともしない。kernel 側に port（trait）を定義し、adaptor はその trait に依存する（適用範囲は暫定）
-- **cfg-std-forbid**：kernel（`src/kernel.rs` と `src/kernel/**`）に `#[cfg(feature = "std")]` と `use std::...` を書かない。`core` か `alloc` を使うか、std に依存するコードを adaptor に移す。`#[cfg(test)]` のコードは対象外（適用範囲は暫定。no_std の要否は未決定）
+- **crate の構成**（#931、設計は `docs/design/issue-931-crate-split.md`）：目標は5つの crate である。`fraktor-actor-port`（no_std）、`fraktor-actor-kernel`（no_std、port だけに依存）、`fraktor-actor-adaptor-std` と `fraktor-actor-adaptor-tokio`（どちらも port だけに依存）、合成の根になるバンドルの `fraktor-actor`。分割の途中なので、今ある crate を先に確かめる。kernel は、切り出しの段（S10）までは `fraktor-actor` の `src/kernel.rs` と `src/kernel/**` にある
+- **Port & Adaptor の原則**：kernel は adaptor を知らない（doc のリンクを含めて `crate::adaptor`、`fraktor_actor::adaptor` を名指ししない。`scripts/check_src_hygiene.py`）。adaptor は port だけを知り、kernel を知らず、kernel を駆動しない。実行、待ち、終了の進行、完了と期限の判断は kernel が持ち、待つ手段と実時間の時計だけを port から借りる。入力の adaptor も、入力の port から入る
+- **port-adaptor-boundary**：adaptor（`src/adaptor.rs` と `src/adaptor/**`、adaptor の crate）の公開 struct のフィールドに、kernel の具象 API（名前が `Api` で終わる型）を持たせない。kernel の型を、同名の struct の `inner` フィールドで包むこともしない。kernel 側か port の crate に port（trait）を定義し、adaptor はその trait に依存する（適用範囲は暫定）
+- **cfg-std-forbid**：kernel の本体（`src/kernel.rs` と `src/kernel/**` の非テスト）に `#[cfg(feature = "std")]`、`use std::...`、`use alloc::sync::{Arc, Weak}` を書かない。`core` か `alloc` と `crate::kernel::sync::{Arc, Weak}` を使うか、std に依存するコードを adaptor に移す。kernel と port は no_std で、`thumbv7em-none-eabihf` で組める状態を保つ。試験は std に依存してよい
+
+**製品コードの衛生**（`scripts/check_src_hygiene.py`）
+
+- `crates/*/src` の非テストのコードに、`let _ =`、レビューの経過の語句（`re-review`、`design of #`、`item <N>`、`再レビュー`、`項目<N>`）、素の `#[allow(dead_code)]` と `#[allow(unused_imports)]` を書かない。一時的な未使用は `#[expect(..., reason = "...")]` にする。`#[cfg_attr(..., allow(dead_code|unused_imports))]` を増やさない
+- レビューの経過は、コードのコメントではなく、設計文書か PR に書く
 
 **命名と文書**
 
@@ -65,6 +73,16 @@ Rust のコードやテストを計画、移植、作成、実装、修正、ま
 
 - **product-surface-naming**：製品表面（型、モジュール、ファイル、公開 API、設定キー、ワークフローと facet の名前）には移植元の名前を使わない。原典テストのデータ文字列、台帳のノード ID、原典の対応を示すドキュメントコメントは例外とする
 
+**試験と検証**
+
+- 試験の作り物の秘密（パスワード、トークン、鍵、資格情報つきの URL、Basic 認証、base64 の値）を、文字のまま置かない。試験の実行時に部品をつないで作り、値も高いエントロピーにしない
+- 試験を別のファイルや crate へ動かすときは、ソースの `#[test]` の一覧と、実際に選ばれて流れた試験の一覧の両方で、前と後で1つも減っていないことを確かめる（`scripts/compare_test_runs.py`、`docs/design/ci-branch-run.md`）。cfg で黙って消えた試験は、ソースの一覧では見つからない
+- 状態、順序、再試行、ロック、再入、並行に関わる修正や移植は、直す前に Quint（`crates/*/specs/*.qnt`）で仕様と不変条件を書く。既存の `.qnt` があれば、今回の失敗の経路に届くことを確かめて足す。`.qnt` と Rust の MBT の再生は1対1にする
+- Quint が通ったことだけを合格の根拠にしない。各不変条件が壊した版で反例を出すこと、各 action が1回以上起きること、状態と action と本番の関数の対応表、検査の大きさ（上限と除外）を示す
+- 負の対照（修正前の振る舞いを表す変異）は、変異ごとに、最初に食い違う action と、その差を名指して照合する。「どこかで失敗した」だけでは退けたとみなさない（#980 の形）。修正前の実装で再生が落ちることも確かめる
+- 新しい `crates/**/*.rs` には、`Apache-2.0` の SPDX ヘッダーを付ける（`python3 tools/license-headers/license_headers.py --apply --kind pekko --source <原典のパス> <path>`）。`MIT` を含む式は書かない。迷うファイルは Pekko 由来の側に倒す。確かめは `python3 tools/license-headers/license_headers.py --check --manifest docs/design/issue-206-file-origin.tsv`
+- ファイルを消すコマンドは、`set -euo pipefail` の下で、`T=$(mktemp -d)` で作った場所の中の絶対パスだけに使う（`rm -rf "${T:?}/..."`）。重い検査を並べるときは、同時に4本までにする
+
 **抑制コメント**
 
-チェッカーには抑制の手段がある（`// syn-check: allow(<rule>) -- <理由>` と `// syn-check: allow-file(<rule>) -- <理由>`）。抑制コメントは人間の許可なく足さない。ルールを守れない箇所があれば、コードを直すか、理由を添えて報告する。抑制コメントはチェッカーの出力に一覧として出る。
+チェッカーには抑制の手段がある（`// syn-check: allow(<rule>) -- <理由>` と `// syn-check: allow-file(<rule>) -- <理由>`）。抑制コメントは人間の許可なく足さない。試験専用の処理の禁止は、抑制の対象にしない。ルールを守れない箇所があれば、コードを直すか、理由を添えて報告する。抑制コメントはチェッカーの出力に一覧として出る。
