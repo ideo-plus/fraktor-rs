@@ -1,6 +1,6 @@
-# #948（#931 S8）：ask の期限を、実行のホストの実時間の口で撃つ（案 C の試作）
+# #948（#931 S8）：ask の期限を実時間で撃つ（案 C と C' の設計と試作）
 
-状態：試作。採否は元帥経由でオーナーに伺っている（中将への問い msg_a2583526d95e、案 A・B・C）。答えが出るまで、main に向けたコードにはしない。
+状態：設計と隔離した試作。採否と公開の契約は、元帥がオーナーに上げる（中将への問い msg_a2583526d95e、元帥の項目1985）。答えが出るまで、main に向けたコードにはしない。公開の trait は変えていない。
 
 ## 何を直すか
 
@@ -11,51 +11,69 @@
 
 ## 系の scheduler に移せない理由（案 A を採らない理由）
 
-- 系の scheduler は boundary の時計で進む（`executor_value.rs:1402`）。手で進める時計の boundary では、ask の期限（実時間）と食い違う。`ClocklessBoundary` は時計を読むと panic する。
+- 系の scheduler は、入れた時計が無ければ boundary の時計で進む（`light_array_revolver_scheduler.rs:79-84`、`executor_value.rs:1402`）。手で進める時計の boundary では、ask の期限（実時間）と食い違う。
 - 系の scheduler は、系を回すときにだけ撃つ。今は、誰も系を回していなくても、実時間の期限で通知を配る。
+- 対照2（下の表）で測った：`ClocklessBoundary` の系の scheduler に積むと、積むことはできるが、回さないと撃たれず、回すと boundary の時計を読んで panic し、撃たれない。
 - 試験 `adaptor/ask_future_test.rs:148`（`a_blocked_ask_watcher_does_not_delay_another_ask_deadline`）が、この振る舞いを固定している。
 - Pekko v2.0.0（`9fbd2283b`）の `pattern/AskSupport.scala:714-742` は、期限を系の scheduler に積むが（`:725`、`:728`）、Pekko の scheduler は自分のスレッドで実時間で進む。期限で promise を失敗で終え（`:729-737`）、`stop()`（`:742`）が watcher に `DeathWatchNotification`（`:663`）を送る。利用者から見ると、期限の時刻に通知が送られる。今の port の形が、これに合っている。
 
-## 案 C の形
+## 比べる案
 
-### port（`fraktor-actor-port` の `ExecutionHost`）
+| 案 | 中身 | 公開の API | static とスレッド | 振る舞い |
+|:--|:--|:--|:--|:--|
+| A | 系の scheduler に積み、系の駆動の中で配る | 変えない | 消える | 変わる。駆動が無いと通知が出ず、boundary の時計に従う（対照2） |
+| C' | バンドルの std の adaptor の中の非公開の時計（`adaptor/ask_timer.rs`）で撃つ | 変えない | バンドルの std の adaptor に残る（時計のスレッド1本、配達のスレッド2本、static 2つ） | 変わらない（受け入れの試験が、今の実装と同じく通る） |
+| C | `ExecutionHost` に実時間の期限の口を足し、std の host（adaptor-std）が実装する | 足す（既定つきのメソッド2つ） | adaptor-std に移る（数は C' と同じ） | 変わらない |
 
-2つのメソッドを、既定つきで足す。既定は「持たない」で、既存の実装はそのまま組める。
+#948 の当初の目標（static とスレッドを全部消す）は、Pekko と同じ振る舞いと両立しない。期限の時刻に、誰も回していない系の watcher へ通知を出すには、実時間で進む文脈が要るからである（Pekko では scheduler のスレッド）。C' と C は、その文脈を kernel の外の std の側に置く。C' はバンドルの中、C は adaptor-std の中である。どちらも、ask が kernel の scheduler と `RevolverSchedulerDriver` に依存することはやめる。
+
+## 案 C'：今の呼び出し元から、公開の trait を増やさずに成り立つ経路
+
+- 別の crate の呼び出し元（fraktor-testkit、利用者のコード）は、今と同じ公開の口を呼ぶ：`ActorRef::ask`、`ask_with_timeout`、`ask_with_status`、`ActorSelection::ask`、`ask_with_timeout`、`resolve_one`（どれもバンドルの std の adaptor に定義がある）。
+- その先は、バンドルの中の非公開の関数だけである：`start_ask_with` → `schedule_watch_timeout` → `adaptor/ask_timer.rs` の `schedule`（期限の job）と `deliver`（通知の配達）。
+- 公開の trait、port、adaptor-std は変えない。ask は std のときだけ組まれる（`adaptor` のモジュールが std のときだけある）ので、no_std には影響しない。
+- 残すもの：時計のスレッド `fraktor-ask-timer` 1本と、配達のスレッド `fraktor-ask-death-watch` 2本、static 2つ（`TIMER`、`DELIVERY`）。消すもの：kernel の `LightArrayRevolverScheduler` を持つ static と、それを回す `RevolverSchedulerDriver` のスレッド。
+
+## 案 C：port の口の形
 
 ```rust
-/// `delay` の後に、host の待ちの時計で、host の文脈で `job` を1回走らせる。job は
-/// 利用者のコードを長く待たない。まだ走っていない job を止める関数を返す。
-/// host が時計の仕事を持たないときは `None`（job は捨てる）。
+/// `delay` の後に、host の待ちの時計で、host の文脈で `job` を1回走らせ、
+/// まだ走っていない job を止める関数を返す。job は利用者のコードを長く待たない。
 fn schedule_after(&self, delay: Duration, job: Box<dyn FnOnce() + Send>) -> Option<Box<dyn FnOnce() + Send>>;
 
-/// 呼び手とも、時計の文脈とも違う host の文脈で、`job` をすぐ走らせる。job は
-/// 利用者のコードを呼んでよい。host がそういう文脈を持たないときは、job を返す
-/// （呼び手がその場で走らせる）。
+/// 呼び手とも時計の文脈とも違う host の文脈で、`job` をすぐ走らせる。job は
+/// 利用者のコードを呼んでよい。そういう文脈が無い host は、job を返す。
 fn run_detached(&self, job: Box<dyn FnOnce() + Send>) -> Result<(), Box<dyn FnOnce() + Send>>;
 ```
 
-- 止める口は、新しい型を足さずに `Box<dyn FnOnce() + Send>` にした。port の `host` のまとまりは型が1つ（`ExecutionHost`）なので、型を足すと S6c の形で3つの区切りのパスになり、`fraktor_actor_port::ExecutionHost` のパスが変わるためである。
-- 時計と、利用者のコードを呼ぶ文脈を分けるのは、今の形（scheduler のスレッドは期限の判定だけ、通知の配達は別のスレッド）を保つためである。watcher が止まっても、別の ask の期限は遅れない（上の試験）。
+- 止める口は、新しい型を足さずに `Box<dyn FnOnce() + Send>` にする。port の `host` のまとまりは型が1つなので、型を足すと S6c の形で `fraktor_actor_port::ExecutionHost` のパスが変わるためである。
+- 既定の実装の有無（決めること）：
+  - 既定つき（推奨）：`schedule_after` の既定は job を捨てて `None`、`run_detached` の既定は `Err(job)`。既存の host の実装（`tools/execution-host-link-check` の fixture、利用者の自前の host）は、そのまま組める。
+  - 既定なし：すべての host が、対応するかを明示する。既存の実装は、2つのメソッドを書くまで組めない。
+- 期限に対応しない host のときの、呼び出し側の結果（どちらの場合も同じ）：
+  - 期限つきの ask の watch の期限を積むとき、`schedule_after` が `None` なら、その場で panic する（「この host は期限の時計を持たない」という文で）。黙って通知を捨てることも、boundary の時計で代わりに撃つこともしない。
+  - `run_detached` が `Err(job)` なら、呼び手がその場で job を走らせる（通知は消えない。遅れるだけ）。
+  - 今の構成では、この panic には届かない。ask は std のときだけ組まれ、std の host は両方に対応するからである。no_std の noop の host は対応しないが、そこでは ask が組まれない。届くのは、自前の std の host を持つ利用者だけで、その扱いは #953 の範囲である。
 
-### adaptor-std（`StdExecutionHost`）
+## 受け入れの条件と、対照の結果
 
-- 私的なモジュール `host_timer.rs` に、実時間の時計のスレッド1本（`fraktor-host-timer`）と、配達のスレッド2本（`fraktor-host-detached`）を置く。最初に使われたときに起動する。
-- 時計のスレッドは、期限の順の列を持ち、`Condvar` で次の期限まで眠る。止める関数は印を立てるだけで、列からは期限に取り出したときに捨てる。
-- job の panic は、時計のスレッドでも配達のスレッドでも `catch_unwind` で閉じ込める。
-- adaptor-std は kernel を知らないままである（kernel の scheduler は使わず、`std` の `Instant` と `Condvar` で組む）。
+`ask_future_test.rs` の試験（下の5本と、既存の `a_blocked_ask_watcher_does_not_delay_another_ask_deadline` など）。どの SHA でも `cargo test -j 4 -p fraktor-actor --lib adaptor::ask` で流した。
 
-### バンドル（`adaptor/ask_future.rs`）
+| 条件 | 試験 |
+|:--|:--|
+| 駆動が無いとき | `a_watcher_gets_its_notice_at_the_deadline_without_a_drive`（期限より前には出ず、1回だけ出る） |
+| ClocklessBoundary の系 | `a_clockless_system_gets_the_notice_in_real_time_without_reading_its_clock` |
+| watcher が止まったとき | `a_blocked_ask_watcher_does_not_delay_another_ask_deadline`（既存） |
+| 返信と期限の競合 | `a_reply_racing_the_deadline_gives_the_watcher_one_notice`（5回） |
+| 通知が1回だけ届く | 上の4本の中で、件数が1件であることを確かめる |
+| 取り消しと長い期限 | `a_reply_before_a_long_deadline_gives_one_notice_and_cancels_the_deadline`、`a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply` |
+| no_std での組み立て | `cargo check -j 4 -p fraktor-actor --no-default-features` |
 
-- `schedule_watch_timeout` は、`execution_host().schedule_after(…)` に期限の job を渡す。job は今と同じく、期限の判定と次の予約だけを行い、配る通知は `run_detached` に渡す（`Err` なら、その場で配る）。
-- `static SCHEDULER`、`static DELIVERY`、kernel の scheduler への依存を消す。止める関数は、kernel の `Cancellable` を実装する小さな私的な型で包む。
+| 版 | 中身 | 結果 |
+|:--|:--|:--|
+| 1b32183e0 | 今の実装（static の kernel の scheduler と常駐スレッド）に試験だけ足した基準 | 16 passed |
+| 7c64bc924、9f8dd9c72 | 案 C' の試作 | 16 passed。結合試験（`actor_selection_ask_spec`、`actor_status_ask_spec`、`cross_system_death_watch_test`、`identify_auto_receive_test`、`actor_system_spec`）59 passed。check（既定、`--no-default-features`）、clippy、fmt が通った |
+| b5c98530c（使い捨て） | 対照1：期限の job を捨てる時計（通知が消える） | 3 failed（駆動が無いとき、ClocklessBoundary、止まった watcher）。試験が、通知が消えることを捕まえる |
+| 274f038fd（使い捨て） | 対照2：案 A。ClocklessBoundary の系の scheduler に積む | 積めた。回さずに 100ms 待っても撃たれない。回すと boundary の時計を読んで panic し（`ClocklessBoundary::monotonic_time`）、撃たれない。案 A は、駆動が無いときと ClocklessBoundary の2つの条件に反する |
 
-### no_std と `ClocklessBoundary`
-
-- no_std の noop の host は、どちらも持たない（既定）。ask は std のときだけ組まれるので、今は影響しない。S9 で ask を kernel に移したとき、時計を持たない host では、watcher への期限の通知は、ask が答えを受けたときか、待ちが期限を見たときにだけ出る。
-- 時計は host のものなので、boundary の時計を読まない。`ClocklessBoundary` の系でも、手で進める時計の系でも、期限は実時間で撃たれる。
-
-## 確かめること
-
-- `ask_future_test.rs` の watch の試験（上の試験を含む）が、変えずに通ること。
-- `fraktor-ask-death-watch` のスレッドと、kernel の scheduler の static が無くなること。
-- 承認の10のコマンドの範囲で、check、ask の単体と結合の試験、clippy、syn-check を流す。adaptor-std の単体試験はこの範囲に無いので、ブランチの CI で流す。
+- 案 C は、C' と同じ時計と配達を adaptor-std に置き、port の口で呼ぶ形なので、受け入れの試験は同じものを使う。port の口を足す変更は、公開の trait の変更の保留が解けるまで試作しない。
