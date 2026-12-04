@@ -16,8 +16,8 @@
 
 // Replays `specs/executor_timer_deadline.qnt` traces from the fixed fixture
 // `executor_timer_deadline_traces.json` (written by
-// scripts/executor_timer_deadline_traces.py) on a real system with a 10 ms
-// scheduler tick and a clock the test moves.
+// scripts/executor_timer_deadline_traces.py) on a real system with a
+// controlled clock and a 10 or 20 ms scheduler tick.
 //
 // The pair of the model is a `Scheduler::schedule_once` task and a receive
 // timeout of an actor, both with the picked delay; the short timer is a
@@ -33,48 +33,50 @@
 // At each `poll`, a member of the pair that has not fired yet must fire
 // exactly when the model's deadline is at or before `now`, and the deliveries
 // of the short timer since it was armed must equal the model's `sent`. After
-// the last step the clock moves 1 ms at a time, and each member that has not
-// fired, and the next delivery of a timer still armed, must happen at the
-// later of the model's deadline and `now`.
+// the last step the clock moves 1 ms at a time to check pending deliveries
+// within the probe window. Reservations also compare scheduler admission
+// and the receive timeout's rejection event. The overlapping clock switch
+// pauses a scheduler tick after it samples the old clock.
 //
-// The negative controls replay traces of three mutants of the spec (a receive
-// timeout on its own phase, a short timer that delivers again at the same
-// reading, an occurrence that drifts with the reading), which the system must
-// reject.
+// The system must also reject every mutant trace in the fixture.
 
 use core::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 
 use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::Logging::{Error as LogError, LogEvent};
 use fraktor_actor::kernel::actor::{
   Actor, ActorContext, Fsm, FsmState, FsmView, Props, ReceiveTimeout, ReceiveTimeoutSetting, SchedulerSettings,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::scheduler::{Cancellable, FnSchedulerTask, TickOutcome};
+use fraktor_actor::kernel::scheduler::{Cancellable, FnSchedulerTask, ScheduleError, TickOutcome};
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::Clock;
 use serde::Deserialize;
 
-const TICK: Duration = Duration::from_millis(10);
 const PROBE_MS: i64 = 200;
+const CLOCK_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Deserialize)]
 struct Step {
   /// The action.
   a: String,
-  /// Its pick: delay, period, by, or at (0 when it has none).
+  /// Input in milliseconds (0 when the action has no input).
   p: i64,
   /// The model's `now`.
   n: i64,
-  /// The pair's scheduler and receive deadlines, -1 without a pair.
+  /// The pair's scheduler and receive deadlines, -1 if absent or refused.
   s: i64,
   r: i64,
   /// The short timer's deadline and `sent`, -1 without a timer.
   d: i64,
   c: i64,
+  switched_tick_fired: Option<bool>,
 }
 
 type Trace = Vec<Step>;
@@ -85,6 +87,10 @@ struct Traces {
   receive_own_phase: Vec<Trace>,
   same_reading_again: Vec<Trace>,
   drifting_occurrence: Vec<Trace>,
+  unrounded_receive_timeout: Vec<Trace>,
+  stale_clock_reading: Vec<Trace>,
+  unbounded_receive_timeout: Vec<Trace>,
+  default_tick_limit: Vec<Trace>,
 }
 
 fn traces() -> Traces {
@@ -92,21 +98,37 @@ fn traces() -> Traces {
 }
 
 #[derive(Clone)]
-struct ControlledClock(Arc<AtomicU64>);
+struct ControlledClock(Arc<ClockState>);
+
+struct ClockState {
+  nanos: AtomicU64,
+  pause: Mutex<Option<ClockReadPause>>,
+}
+
+struct ClockReadPause {
+  captured: mpsc::Sender<Duration>,
+  resume: mpsc::Receiver<()>,
+}
 
 impl ControlledClock {
   fn at(ms: i64) -> Self {
-    Self(Arc::new(AtomicU64::new(millis(ms).as_nanos() as u64)))
+    Self(Arc::new(ClockState { nanos: AtomicU64::new(millis(ms).as_nanos() as u64), pause: Mutex::new(None) }))
   }
 
   fn advance(&self, ms: i64) {
-    self.0.fetch_add(millis(ms).as_nanos() as u64, Ordering::SeqCst);
+    self.0.nanos.fetch_add(millis(ms).as_nanos() as u64, Ordering::SeqCst);
   }
 }
 
 impl Clock for ControlledClock {
   fn monotonic(&self) -> Duration {
-    Duration::from_nanos(self.0.load(Ordering::SeqCst))
+    let now = Duration::from_nanos(self.0.nanos.load(Ordering::SeqCst));
+    let pause = self.0.pause.lock().expect("lock clock pause").take();
+    if let Some(pause) = pause {
+      pause.captured.send(now).expect("capture the old clock reading");
+      pause.resume.recv_timeout(CLOCK_READ_TIMEOUT).expect("resume the sampled tick");
+    }
+    now
   }
 }
 
@@ -162,6 +184,7 @@ struct World {
   receiver: ActorRef,
   timer: ActorRef,
   receive_fired: Arc<AtomicU64>,
+  receive_rejected: Arc<AtomicU64>,
   scheduler_fired: Arc<AtomicU64>,
   delivered: Arc<AtomicU64>,
   scheduled: Option<Arc<dyn Cancellable>>,
@@ -171,8 +194,8 @@ struct World {
 }
 
 impl World {
-  fn new() -> Self {
-    let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK));
+  fn new(tick: Duration) -> Self {
+    let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(tick));
     let mut system = ActorSystem::with_setup("ExecutorTimerDeadlineMbt", Arc::new(ChannelBoundary::new()), setup);
     let clock = ControlledClock::at(0);
     system.set_clock(Arc::new(clock.clone()));
@@ -182,6 +205,18 @@ impl World {
     let delivered = Arc::new(AtomicU64::new(0));
     let deliveries = Arc::clone(&delivered);
     let timer = system.actor_of(Props::new(move || short_timer(Arc::clone(&deliveries))));
+    let receive_rejected = Arc::new(AtomicU64::new(0));
+    let rejected = Arc::clone(&receive_rejected);
+    let listener = system.function_ref("reservation-errors", move |_: &ActorRef, message: Message| {
+      if message.downcast_ref::<LogError>().is_some_and(|error| error.cause_name() == Some("IllegalArgumentException"))
+      {
+        rejected.fetch_add(1, Ordering::SeqCst);
+      }
+    });
+    system
+      .event_stream()
+      .subscribe(Some(listener), EventClass::of::<LogError>())
+      .expect("subscribe reservation errors");
     system.run_until_idle();
     Self {
       system,
@@ -190,6 +225,7 @@ impl World {
       receiver,
       timer,
       receive_fired,
+      receive_rejected,
       scheduler_fired: Arc::new(AtomicU64::new(0)),
       delivered,
       scheduled: None,
@@ -230,36 +266,72 @@ impl World {
     self.delivered.load(Ordering::SeqCst) - self.timer_base
   }
 
+  fn reserve_pair(&mut self, step: &Step) -> Result<(), String> {
+    if let Some(previous) = self.scheduled.take() {
+      let _cancelled = previous.cancel();
+    }
+    let fired = Arc::clone(&self.scheduler_fired);
+    let task = FnSchedulerTask::new(move || {
+      fired.fetch_add(1, Ordering::SeqCst);
+    });
+    let delay = millis(step.p);
+    self.scheduled =
+      match self.system.scheduler().schedule_once(delay, Arc::new(task), self.system.default_task_executor()) {
+        | Ok(scheduled) => Some(scheduled),
+        | Err(ScheduleError::DelayTooLong(_)) => None,
+        | Err(error) => panic!("unexpected scheduler rejection: {error}"),
+      };
+    // Driving the wheel now assigns the scheduler task to a bucket at the reservation reading.
+    self.drive_scheduler()?;
+    let rejections = self.receive_rejected.load(Ordering::SeqCst);
+    self.receiver.tell(ReceiveTimeoutSetting::Finite(delay), self.system.dead_letters());
+    self.system.run_until_idle();
+    self.pair_base = (self.scheduler_fired.load(Ordering::SeqCst), self.receive_fired.load(Ordering::SeqCst));
+    let scheduler = self.scheduled.is_some();
+    let receive = self.receive_rejected.load(Ordering::SeqCst) == rejections;
+    if scheduler != (step.s >= 0) || receive != (step.r >= 0) {
+      return Err(format!(
+        "reservation of {} ms: accepted (scheduler {scheduler}, receive {receive}), the model's deadlines {} and {}",
+        step.p, step.s, step.r
+      ));
+    }
+    Ok(())
+  }
+
+  fn switch_clock_during_tick(&mut self, step: &Step) -> Result<(), String> {
+    let replacement = ControlledClock::at(step.p);
+    let system = &self.system;
+    let old_clock = &self.clock;
+    thread::scope(|scope| {
+      let (captured, reading) = mpsc::channel();
+      let (resume, wait) = mpsc::channel();
+      let tick = scope.spawn(move || {
+        *old_clock.0.pause.lock().expect("arm clock pause") = Some(ClockReadPause { captured, resume: wait });
+        system.advance_scheduler_tick()
+      });
+      assert_eq!(
+        reading.recv_timeout(CLOCK_READ_TIMEOUT).expect("the tick must sample the old clock"),
+        millis(self.now)
+      );
+      system.set_clock(Arc::new(replacement.clone()));
+      resume.send(()).expect("release the old clock read");
+      tick.join().expect("join the overlapping tick");
+    });
+    self.clock = replacement;
+    self.now = step.p;
+    let fired = self.pair_fired().0;
+    let expected = step.switched_tick_fired.expect("the model records whether the overlapping tick fired");
+    if fired != expected {
+      return Err(format!("clock switch tick: scheduler fired={fired}, the model expected {expected}"));
+    }
+    Ok(())
+  }
+
   fn apply(&mut self, step: &Step) -> Result<(), String> {
     match step.a.as_str() {
-      | "init" => {},
+      | "init" | "initWithTick" => {},
       | "startWheel" => self.drive_scheduler()?,
-      | "reservePair" => {
-        if let Some(previous) = self.scheduled.take() {
-          let _cancelled = previous.cancel();
-        }
-        let fired = Arc::clone(&self.scheduler_fired);
-        let task = FnSchedulerTask::new(move || {
-          fired.fetch_add(1, Ordering::SeqCst);
-        });
-        let scheduled = self
-          .system
-          .scheduler()
-          .schedule_once(millis(step.p), Arc::new(task), self.system.default_task_executor())
-          .map_err(|error| format!("schedule_once: {error:?}"))?;
-        self.scheduled = Some(scheduled);
-        // The wheel takes a task from its queue when it is driven, and counts
-        // the delay from that reading. Pekko's timer thread takes it at once,
-        // so the replay drives the wheel at the reading the task was reserved at.
-        self.drive_scheduler()?;
-        // A receive timeout is armed after a receive in the actor's mailbox
-        // turn, which a direct receive does not take, so the setting goes
-        // through the mailbox. The fixture holds no trace that reserves while
-        // something is due, so this run delivers nothing else.
-        self.receiver.tell(ReceiveTimeoutSetting::Finite(millis(step.p)), self.system.dead_letters());
-        self.system.run_until_idle();
-        self.pair_base = (self.scheduler_fired.load(Ordering::SeqCst), self.receive_fired.load(Ordering::SeqCst));
-      },
+      | "reservePair" => self.reserve_pair(step)?,
       | "armShort" => {
         self.timer_base = self.delivered.load(Ordering::SeqCst);
         self.direct(&self.timer, Arm(u64::try_from(step.p).map_err(|error| error.to_string())?));
@@ -274,6 +346,7 @@ impl World {
         self.system.set_clock(Arc::new(self.clock.clone()));
         self.now = step.p;
       },
+      | "switchClockDuringTick" => self.switch_clock_during_tick(step)?,
       | "poll" => self.run()?,
       | other => return Err(format!("unexpected action `{other}`")),
     }
@@ -290,7 +363,13 @@ impl Drop for World {
 
 /// Replays one trace and answers the first place the system departs from it.
 fn replay(trace: &[Step]) -> Result<(), String> {
-  let mut world = World::new();
+  let first = trace.first().ok_or("an empty trace")?;
+  let tick = match first.a.as_str() {
+    | "init" => SchedulerSettings::DEFAULT_TICK_DURATION,
+    | "initWithTick" => millis(first.p),
+    | other => return Err(format!("unexpected initial action `{other}`")),
+  };
+  let mut world = World::new(tick);
   for (k, step) in trace.iter().enumerate() {
     world.apply(step)?;
     if world.now != step.n {
@@ -302,14 +381,12 @@ fn replay(trace: &[Step]) -> Result<(), String> {
     if step.c >= 0 && world.deliveries() != step.c as u64 {
       return Err(format!("step {k}: {} deliveries, the model sent {}", world.deliveries(), step.c));
     }
-    if step.s >= 0 {
-      let (scheduler, receive) = world.pair_fired();
-      if scheduler != (step.s <= step.n) || receive != (step.r <= step.n) {
-        return Err(format!(
-          "step {k} at {} ms: fired (scheduler {scheduler}, receive {receive}), the model's deadlines {} and {}",
-          step.n, step.s, step.r
-        ));
-      }
+    let (scheduler, receive) = world.pair_fired();
+    if scheduler != (0..=step.n).contains(&step.s) || receive != (0..=step.n).contains(&step.r) {
+      return Err(format!(
+        "step {k} at {} ms: fired (scheduler {scheduler}, receive {receive}), the model's deadlines {} and {}",
+        step.n, step.s, step.r
+      ));
     }
   }
   probe(&mut world, trace.last().ok_or("an empty trace")?)
@@ -320,20 +397,19 @@ fn probe(world: &mut World, last: &Step) -> Result<(), String> {
   let start = last.n;
   let (scheduler_done, receive_done) = world.pair_fired();
   let mut expected = Vec::new();
-  if last.s >= 0 {
-    if !scheduler_done {
-      expected.push(("scheduler", last.s.max(start)));
-    }
-    if !receive_done {
-      expected.push(("receive", last.r.max(start)));
-    }
+  if last.s >= 0 && !scheduler_done {
+    expected.push(("scheduler", last.s.max(start)));
+  }
+  if last.r >= 0 && !receive_done {
+    expected.push(("receive", last.r.max(start)));
   }
   if last.d >= 0 {
     expected.push(("delivery", last.d.max(start)));
   }
   let before = world.deliveries();
   let mut seen: Vec<(&str, i64)> = Vec::new();
-  for t in start..=start + PROBE_MS {
+  let end = start + PROBE_MS;
+  for t in start..=end {
     if t > start {
       world.clock.advance(1);
       world.now = t;
@@ -349,7 +425,7 @@ fn probe(world: &mut World, last: &Step) -> Result<(), String> {
   }
   for (name, at) in expected {
     let observed = seen.iter().find(|(seen_name, _)| *seen_name == name).map(|(_, t)| *t);
-    if observed != Some(at) {
+    if observed != (at <= end).then_some(at) {
       return Err(format!("probe: {name} at {observed:?} ms, the model's {at} ms"));
     }
   }
@@ -368,14 +444,21 @@ fn executor_timer_deadline_replays_the_spec_traces() {
 #[test]
 fn executor_timer_deadline_rejects_each_mutant() {
   let traces = traces();
-  for (name, set) in [
-    ("receive_own_phase", traces.receive_own_phase),
-    ("same_reading_again", traces.same_reading_again),
-    ("drifting_occurrence", traces.drifting_occurrence),
+  for (name, set, expected) in [
+    ("receive_own_phase", traces.receive_own_phase, None),
+    ("same_reading_again", traces.same_reading_again, None),
+    ("drifting_occurrence", traces.drifting_occurrence, None),
+    ("unrounded_receive_timeout", traces.unrounded_receive_timeout, Some("probe: receive")),
+    ("stale_clock_reading", traces.stale_clock_reading, Some("clock switch tick:")),
+    ("unbounded_receive_timeout", traces.unbounded_receive_timeout, Some("reservation of ")),
+    ("default_tick_limit", traces.default_tick_limit, Some("reservation of ")),
   ] {
     assert!(!set.is_empty(), "{name}: the fixture holds traces of the mutant");
     for (index, trace) in set.iter().enumerate() {
-      assert!(replay(trace).is_err(), "{name} trace {index}: the system follows the mutant");
+      let Err(departure) = replay(trace) else { panic!("{name} trace {index}: the system follows the mutant") };
+      if let Some(prefix) = expected {
+        assert!(departure.starts_with(prefix), "{name} trace {index}: {departure}");
+      }
     }
   }
 }

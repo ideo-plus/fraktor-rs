@@ -1,19 +1,15 @@
 """Regenerates crates/fraktor-actor/tests/executor_timer_deadline_traces.json (#739).
 
-Spec: crates/fraktor-actor/specs/executor_timer_deadline.qnt, `quint run --mbt`
-with the quint pinned in package-lock.json, seed SEED, SAMPLES traces of at
-most STEPS steps, for the spec and for each mutant in MUTANTS (a copy of the
-spec with one text changed, written to a temporary directory).
+Spec: crates/fraktor-actor/specs/executor_timer_deadline.qnt. The pinned Quint
+generates sampled traces with `quint run --mbt` and named runs with
+`quint test --out-itf` for the spec and a one-rule copy for each mutant.
 
     python3 scripts/executor_timer_deadline_traces.py          # rewrite the fixture
     python3 scripts/executor_timer_deadline_traces.py --check  # fail if it differs
 
-Besides writing the fixture, the script measures the negative controls on the
-spec side: `quint run --invariant invariant` must find a violation in every
-mutant and none in the spec. It also replays every trace through REPLAY below,
-which applies the observation rule of the Rust replay to the unmutated spec's
-transitions; the spec's traces must pass it and each mutant must fail it in
-some trace. It prints both results.
+The sampled mutants must violate the invariant. A named mutant must fail its
+run's expectation, which leaves the counterexample for Rust to replay. The
+replay below selects sampled traces that expose a delivery mismatch.
 
 The observation rule (the Rust replay, tests/executor_timer_deadline_mbt_test.rs):
 the real system runs at `poll` (drive the scheduler, then run until idle) and
@@ -25,12 +21,13 @@ was armed equal `sent`. After the last step the clock moves 1 ms at a time, and
 each member that has not fired, and the next delivery of a timer still armed,
 must happen at max(deadline, now).
 
-The fixture keeps, one set per line, every realizable trace of the spec and,
-for each mutant, the first MUTANT_TRACES realizable traces that REPLAY rejects. Per step: `a` the
-action, `p` its pick (delay, period, by, or at; 0 when it has none), `n` the
-model's `now`, `s` and `r` the pair's scheduler and receive deadlines, `d` the
-short timer's deadline, and `c` its `sent` (-1 for a pair or a timer that does
-not exist).
+The fixture keeps every realizable sample of the spec, the first
+MUTANT_TRACES delivery mismatches per sampled mutant, and the named runs.
+Per step, `a` is the action, `p` is its input, and `n` is the clock reading.
+`s` and `r` are the admitted scheduler and receive deadlines, and `d` and
+`c` are the short timer's deadline and delivery count. An absent deadline
+or delivery count is -1. The tick that overlaps a clock switch records
+whether it fired the scheduler task in `switched_tick_fired`.
 """
 
 from __future__ import annotations
@@ -40,6 +37,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+from quint_run_fixtures import actions
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = "crates/fraktor-actor/specs/executor_timer_deadline.qnt"
@@ -56,8 +55,8 @@ MUTANT_TRACES = 4
 MUTANTS = {
     # The receive timeout takes its own phase instead of the wheel's.
     "receive_own_phase": (
-        "val receiveAt = wheelDeadline(origin, s.now, delay)",
-        "val receiveAt = wheelDeadline(s.now, s.now, delay)",
+        "val receiveAt = wheelDeadline(origin, s.now, delay, s.tick)",
+        "val receiveAt = wheelDeadline(s.now, s.now, delay, s.tick)",
     ),
     # A short timer may deliver again at the reading it delivered at.
     "same_reading_again": (
@@ -69,6 +68,29 @@ MUTANTS = {
         "val expected = timer.nextExpected + timer.period",
         "val expected = s.now + timer.period",
     ),
+    "unrounded_receive_timeout": (
+        "val receiveAt = wheelDeadline(origin, s.now, delay, s.tick)",
+        "val receiveAt = s.now + delay",
+    ),
+    "stale_clock_reading": (
+        "val tickReading = at",
+        "val tickReading = s.now",
+    ),
+    "unbounded_receive_timeout": (
+        "val receive = if (fitsOnWheel(delay, s.tick)) Accepted(receiveAt) else Refused",
+        "val receive = Accepted(receiveAt)",
+    ),
+    "default_tick_limit": (
+        "pure def fitsOnWheel(delay: int, tick: int): bool = (delay + tick - 1) / tick <= MaxTicks",
+        "pure def fitsOnWheel(delay: int, tick: int): bool = (delay + DefaultTick - 1) / DefaultTick <= MaxTicks",
+    ),
+}
+
+MUTANT_RUNS = {
+    "unrounded_receive_timeout": "roundsReceiveTimeoutTest",
+    "stale_clock_reading": "clockSwitchDuringTickTest",
+    "unbounded_receive_timeout": "rejectsAboveConfiguredLimitTest",
+    "default_tick_limit": "acceptsConfiguredLimitTest",
 }
 
 
@@ -91,22 +113,60 @@ def traces(spec: str) -> list[list[dict]]:
         return [json.loads(Path(out, f"run_{i}.itf.json").read_text())["states"] for i in range(SAMPLES)]
 
 
-def step(state: dict) -> dict:
-    model = state["s"]
-    picks = state["mbt::nondetPicks"]
-    pick = next((big(value["value"]) for value in picks.values() if value["tag"] == "Some"), 0)
-    pair = model["pair"]
+def project(model: dict, action: str, pick: int) -> dict:
+    pair = model["pair"].get("value", {})
     repeat = model["repeat"]
-    reserved, armed = pair["tag"] == "Reserved", repeat["tag"] == "Armed"
-    return {
-        "a": state["mbt::actionTaken"],
+    armed = repeat["tag"] == "Armed"
+    step = {
+        "a": action,
         "p": pick,
         "n": big(model["now"]),
-        "s": big(pair["value"]["schedulerAt"]) if reserved else -1,
-        "r": big(pair["value"]["receiveAt"]) if reserved else -1,
+        "s": deadline(pair, "schedulerAt"),
+        "r": deadline(pair, "receiveAt"),
         "d": big(repeat["value"]["deadline"]) if armed else -1,
         "c": big(repeat["value"]["sent"]) if armed else -1,
     }
+    if action == "switchClockDuringTick":
+        step["switched_tick_fired"] = model["switchedTickFired"]
+    return step
+
+
+def deadline(pair: dict, field: str) -> int:
+    reservation = pair.get(field)
+    return big(reservation["value"]) if reservation and reservation["tag"] == "Accepted" else -1
+
+
+def sampled_step(state: dict) -> dict:
+    picks = state["mbt::nondetPicks"]
+    pick = next((big(value["value"]) for value in picks.values() if value["tag"] == "Some"), 0)
+    return project(state["s"], state["mbt::actionTaken"], pick)
+
+
+def named_step(call: str, model: dict) -> dict:
+    action, _, argument = call.partition("(")
+    if action == "reservePair":
+        pick = big(model["pair"]["value"]["delay"])
+    else:
+        pick = int(argument.removesuffix(")")) if argument else 0
+    return project(model, action, pick)
+
+
+def named_traces(spec: Path, runs: tuple[str, ...], *, mutant: bool = False) -> list[list[dict]]:
+    source = spec.read_text()
+    with tempfile.TemporaryDirectory() as out:
+        result = subprocess.run(
+            [QUINT, "test", str(spec), "--seed", SEED,
+             f"--match=^({'|'.join(runs)})$", f"--out-itf={out}/{{test}}.itf.json"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        if result.returncode != int(mutant):
+            raise SystemExit(f"unexpected Quint result for {spec}:\n{result.stdout}{result.stderr}")
+        print(result.stdout.strip())
+        traces = []
+        for run in runs:
+            states = json.loads(Path(out, f"{run}.itf.json").read_text())["states"]
+            traces.append([named_step(call, state["s"]) for call, state in zip(actions(source, run), states, strict=True)])
+        return traces
 
 
 # ---- The unmutated spec's transitions, standing in for the implementation. ----
@@ -253,8 +313,11 @@ def replay(states: list[dict]) -> str | None:
 def main() -> int:
     source = (ROOT / SPEC).read_text()
     clean = quint_run(SPEC, None, "--invariant", "invariant")
-    print(f"spec: quint run --invariant exit {clean.returncode} (0 = no violation)")
-    sets = {"spec": [[step(state) for state in trace] for trace in traces(SPEC)]}
+    if clean.returncode != 0:
+        raise SystemExit(clean.stdout + clean.stderr)
+    print("spec: quint run found no invariant violation")
+    sets = {"spec": sampled_traces(SPEC)}
+    named = {"spec": named_traces(ROOT / SPEC, tuple(MUTANT_RUNS.values()))}
     with tempfile.TemporaryDirectory() as tmp:
         for name, (before, after) in MUTANTS.items():
             if source.count(before) != 1:
@@ -262,21 +325,50 @@ def main() -> int:
             path = Path(tmp, name, "executor_timer_deadline.qnt")
             path.parent.mkdir()
             path.write_text(source.replace(before, after))
-            violated = quint_run(str(path), None, "--invariant", "invariant").returncode
-            print(f"mutant {name}: quint run --invariant exit {violated} (1 = violation)")
-            sets[name] = [[step(state) for state in trace] for trace in traces(str(path))]
+            if name in MUTANT_RUNS:
+                print(f"mutant {name}:")
+                named[name] = named_traces(path, (MUTANT_RUNS[name],), mutant=True)
+            else:
+                violated = quint_run(str(path), None, "--invariant", "invariant")
+                if violated.returncode != 1:
+                    raise SystemExit(f"{name} must violate the invariant:\n{violated.stdout}{violated.stderr}")
+                print(f"mutant {name}: quint run found an invariant violation")
+                sets[name] = sampled_traces(str(path))
+    sets = {**select_samples(sets), **{name: runs for name, runs in named.items() if name != "spec"}}
+    sets["spec"] += named["spec"]
+    covered = {step["a"] for trace in sets["spec"] for step in trace}
+    missing = (ACTIONS.keys() | {"initWithTick", "switchClockDuringTick"}) - covered
+    if missing:
+        raise SystemExit(f"spec replay misses actions: {sorted(missing)}")
+    print(f"spec replay covers: {', '.join(sorted(covered))}")
+    lines = [f'"{name}":{json.dumps(runs, sort_keys=True, separators=(",", ":"))}' for name, runs in sets.items()]
+    return write_fixture("{\n" + ",\n".join(lines) + "\n}\n")
+
+
+def sampled_traces(spec: str) -> list[list[dict]]:
+    return [[sampled_step(state) for state in trace] for trace in traces(spec)]
+
+
+def select_samples(sets: dict[str, list[list[dict]]]) -> dict[str, list[list[dict]]]:
+    selected = {}
     for name, runs in sets.items():
         kept = [trace for trace in runs if realizable(trace)]
         failures = [(index, reason) for index, trace in enumerate(kept) if (reason := replay(trace))]
         first = f", first trace {failures[0][0]}: {failures[0][1]}" if failures else ""
         print(f"{name}: {len(runs) - len(kept)} of {len(runs)} traces reserve while something is due;"
               f" the replay rule rejects {len(failures)} of the other {len(kept)}{first}")
-    lines = []
-    for name, runs in sets.items():
-        kept = [trace for trace in runs if realizable(trace) and (name == "spec" or replay(trace))]
-        kept = kept if name == "spec" else kept[:MUTANT_TRACES]
-        lines.append(f'"{name}":{json.dumps(kept, sort_keys=True, separators=(",", ":"))}')
-    fixture = "{\n" + ",\n".join(lines) + "\n}\n"
+        if name == "spec":
+            if failures:
+                raise SystemExit("the replay rule must accept the spec samples")
+            selected[name] = kept
+        else:
+            if not failures:
+                raise SystemExit(f"the replay rule must reject a sample of {name}")
+            selected[name] = [kept[index] for index, _ in failures[:MUTANT_TRACES]]
+    return selected
+
+
+def write_fixture(fixture: str) -> int:
     if sys.argv[1:] == ["--check"]:
         if not FIXTURE.exists() or FIXTURE.read_text() != fixture:
             print(f"{FIXTURE.relative_to(ROOT)} differs; rerun scripts/executor_timer_deadline_traces.py", file=sys.stderr)
