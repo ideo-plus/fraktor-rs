@@ -471,6 +471,8 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | **S11** adaptor-tokio | 5 | §7。同じ port の契約の試験を std と tokio の両方で流す | S10 | 追加 |
 | **S12** async の駆動（D8） | 5 | kernel の駆動の `Future` と、spawn の port。tokio の系を、adaptor が kernel を呼ばずに回せるようにする | S11。D8 の判断 | 追加 |
 
+子 issue：S1 #940、S2 #941、S3 #942、S4 #943、S5 #944、S6a #945、S6b #946、S7 #947、S8 #948、S9 #949、S10 #950、S11 #951、S12 #952（どれも #931 の sub-issue）。
+
 大きさの合計は 52 である。S1〜S5 は互いにほぼ独立している。S2 と S3 と S4 は、S1 のあとなら並べてよい。表の「前提」で S6 と書いたもの（S7）は、S6b を指す。
 
 **kernel の crate が別になるのは S10 である。** オーナーの指示は「まずクレート構造を変革」である。この順でも、S1 で port の crate、S6b で adaptor-std の crate ができる。「adaptor が kernel を知らない」は S6b からコンパイラが守る。ただし「kernel が adaptor を知らない」を crate の境で守るのは、S10 からになる。S2 から S9 の間は、§6 の終わりの走査（`src/kernel` に `crate::adaptor` が無いこと）を CI で流して守る。
