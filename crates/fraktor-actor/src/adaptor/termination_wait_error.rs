@@ -189,15 +189,9 @@ impl ActorSystem {
   /// Returns [`TerminationWaitError::WaitTimedOut`] when the system has not
   /// ended within the limit, where the original throws `TimeoutException`.
   pub fn close(&mut self) -> Result<(), TerminationWaitError> {
-    let limit = self.setup().get::<CoordinatedShutdownSettings>().map_or_else(
-      || CoordinatedShutdownSettings::defaults().close_actor_system_timeout(),
-      CoordinatedShutdownSettings::close_actor_system_timeout,
-    );
-    let future = self.terminate();
-    if crate::adaptor::ask_driver::drive_with(limit, || self.run_one(), || future.is_completed()) {
-      Ok(())
-    } else {
-      Err(TerminationWaitError::WaitTimedOut)
-    }
+    self
+      .terminate()
+      .try_await_result(CoordinatedShutdownSettings::defaults().close_actor_system_timeout())
+      .map(|_outcome| ())
   }
 }
