@@ -321,3 +321,138 @@ fn an_explicit_ask_deadline_is_used_instead_of_a_fixed_timeout() {
 fn a_timeout_beyond_the_clock_range_still_sends_the_question() {
   check_delayed_reply(Duration::MAX);
 }
+
+// The acceptance conditions of #948 (#931 S8): the notice that a watcher of an
+// ask's temporary reply handle gets at the ask's deadline. Pekko schedules the
+// deadline on a scheduler that runs on its own thread in real time
+// (`AskSupport.scala:725-742`) and sends the watchers a `DeathWatchNotification`
+// when the promise ends (`:663`). These tests hold that behavior whatever runs
+// the deadline.
+
+/// A boundary whose clock may not be read, as `ClocklessBoundary` in
+/// `tests/restart_limit_zero_no_clock.rs`.
+struct ClocklessBoundary {
+  transport: ChannelBoundary,
+}
+
+impl crate::kernel::executor::ShardBoundary for ClocklessBoundary {
+  fn monotonic_time(&self) -> Option<Duration> {
+    panic!("an ask's deadline must not read the boundary's clock");
+  }
+
+  fn post(&self, envelope: crate::kernel::message::Envelope) {
+    crate::kernel::executor::ShardBoundary::post(&self.transport, envelope);
+  }
+
+  fn poll(&self) -> Option<crate::kernel::message::Envelope> {
+    crate::kernel::executor::ShardBoundary::poll(&self.transport)
+  }
+
+  fn poll_within(&self, max: Duration) -> Option<crate::kernel::message::Envelope> {
+    crate::kernel::executor::ShardBoundary::poll_within(&self.transport, max)
+  }
+
+  fn has_pending(&self) -> bool {
+    crate::kernel::executor::ShardBoundary::has_pending(&self.transport)
+  }
+
+  fn close(&self) {
+    crate::kernel::executor::ShardBoundary::close(&self.transport);
+  }
+}
+
+/// Starts an ask with `timeout` on `system` and has a function reference watch
+/// its temporary reply handle. Returns the future, the reply handle, the
+/// watcher's notices and the instant the ask started.
+fn watched_ask(system: &mut ActorSystem, timeout: Timeout) -> (AskFuture, ActorRef, ActorRef, Sink, Instant) {
+  let ask_sender = AskSender::default();
+  let captured = ask_sender.clone();
+  let responder = system.function_ref("responder", move |sender: &ActorRef, _: Message| captured.set(sender));
+  let notices = Sink::default();
+  let sink = notices.clone();
+  let watcher = system.function_ref("watcher", move |_: &ActorRef, message: Message| sink.record(message));
+  let started = Instant::now();
+  let future = responder.ask_with_timeout("question", timeout);
+  let replier = ask_sender.take();
+  drop(replier.send_system_message(SystemMessage::Watch { watchee: replier.clone(), watcher }));
+  (future, replier, responder, notices, started)
+}
+
+/// Waits at most `max` for `notices` to hold at least `count` messages, and
+/// returns how many it holds then.
+fn wait_for_notices(notices: &Sink, count: usize, max: Duration) -> usize {
+  let deadline = Instant::now() + max;
+  loop {
+    let held = notices.received.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len();
+    if held >= count || Instant::now() >= deadline {
+      return held;
+    }
+    std::thread::sleep(Duration::from_millis(2));
+  }
+}
+
+#[test]
+fn a_watcher_gets_its_notice_at_the_deadline_without_a_drive() {
+  let mut system = system();
+  let (_future, _replier, _responder, notices, started) =
+    watched_ask(&mut system, Timeout::new(Duration::from_millis(50)));
+
+  assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1, "the notice came without a drive");
+  assert!(started.elapsed() >= Duration::from_millis(50), "the notice came before the deadline");
+  std::thread::sleep(Duration::from_millis(100));
+  assert_eq!(notices.take().len(), 1, "the notice came once");
+}
+
+#[test]
+fn a_clockless_system_gets_the_notice_in_real_time_without_reading_its_clock() {
+  let mut system =
+    ActorSystem::new("AskFutureClockless", Arc::new(ClocklessBoundary { transport: ChannelBoundary::new() }));
+  let (_future, _replier, _responder, notices, _started) =
+    watched_ask(&mut system, Timeout::new(Duration::from_millis(50)));
+
+  assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1, "the notice came in real time");
+}
+
+#[test]
+fn a_reply_racing_the_deadline_gives_the_watcher_one_notice() {
+  for _ in 0..5 {
+    let mut system = system();
+    let (future, replier, responder, notices, _started) =
+      watched_ask(&mut system, Timeout::new(Duration::from_millis(20)));
+    let racer = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(20));
+      replier.tell("answer", responder);
+    });
+    racer.join().expect("the reply thread ends");
+
+    assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(2)), 1);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(notices.take().len(), 1, "the reply and the deadline gave one notice together");
+    assert!(matches!(future.try_await_result(Duration::ZERO), Ok(_) | Err(AskError::AskTimedOut)));
+  }
+}
+
+#[test]
+fn a_reply_before_a_long_deadline_gives_one_notice_and_cancels_the_deadline() {
+  let mut system = system();
+  let (future, replier, responder, notices, _started) =
+    watched_ask(&mut system, Timeout::new(Duration::from_millis(300)));
+  replier.tell("answer", responder);
+
+  assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
+  std::thread::sleep(Duration::from_millis(500));
+  assert_eq!(notices.take().len(), 1, "the cancelled deadline gave no second notice");
+  assert_eq!(future.try_await_result(Duration::ZERO).expect("the reply"), "answer");
+}
+
+#[test]
+fn a_deadline_beyond_the_clock_s_range_gives_no_notice_until_the_reply() {
+  let mut system = system();
+  let (_future, replier, responder, notices, _started) =
+    watched_ask(&mut system, Timeout::new(Duration::MAX));
+
+  std::thread::sleep(Duration::from_millis(100));
+  assert!(notices.take().is_empty(), "a deadline beyond the clock's range never comes");
+  replier.tell("answer", responder);
+  assert_eq!(wait_for_notices(&notices, 1, Duration::from_secs(1)), 1, "the reply ended the ask");
+}
