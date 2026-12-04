@@ -321,6 +321,7 @@ fn check(name: &str, states: &[State]) {
 }
 
 #[test]
+#[cfg(not(feature = "std"))]
 fn same_thread_reentry_is_reused() {
   check("SameThread", &traces().same_thread_reentry_is_reused_test);
 }

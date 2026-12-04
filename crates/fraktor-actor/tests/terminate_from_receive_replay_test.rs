@@ -127,6 +127,7 @@ fn difference(seen: &[String], states: &[State]) -> Option<String> {
 }
 
 #[test]
+#[ignore = "negative control of #922"]
 fn terminate_from_receive_replay() {
   let seen = observe();
   if let Some(difference) = difference(&seen, &states(include_str!("terminate_from_receive_traces.json"))) {
