@@ -72,7 +72,8 @@ impl WaitDrivers {
   /// context that was not attached does not drive and gets `false`, so the
   /// caller falls back to its own waiting.
   pub(crate) fn drive_until(&self, deadline: WaitDeadline, completed: impl FnMut() -> bool) -> bool {
-    if !self.contexts.lock().contains(&current_context()) {
+    let context = current_context();
+    if !self.contexts.lock().contains(&context) {
       return false;
     }
     match self.system.get() {

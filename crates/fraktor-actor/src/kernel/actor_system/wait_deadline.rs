@@ -12,8 +12,10 @@ mod tests;
 /// How long a wait that found no work sleeps before it tries again.
 const IDLE_WAIT: Duration = Duration::from_millis(1);
 
-/// The longest single sleep of a wait without a limit; it sleeps again after.
-const UNBOUNDED_SLICE: Duration = Duration::from_secs(1);
+/// The longest single sleep of a wait; it checks its limit and sleeps again
+/// after. A signal on a clock with a range, such as `Instant`, cannot take a
+/// sleep as long as any limit.
+const LONGEST_SLEEP: Duration = Duration::from_secs(1);
 
 /// The limit of one blocking wait.
 ///
@@ -83,17 +85,18 @@ impl WaitDeadline {
     }
   }
 
-  /// Sleeps on `signal` until it is raised, for at most `cap` and never past
-  /// the limit. A host without a signal does not sleep.
+  /// Sleeps on `signal` until it is raised, for at most `cap`, at most a
+  /// second, and never past the limit. A host without a signal does not
+  /// sleep.
   pub(crate) fn pause(self, signal: Option<&dyn WakeSignal>, cap: Duration) {
     let Some(signal) = signal else {
       return;
     };
-    let pause = match (self, execution_host().wait_time()) {
-      | (Self::At(deadline), Some(now)) => deadline.saturating_sub(now).min(cap),
-      | (Self::Unbounded, _) => cap.min(UNBOUNDED_SLICE),
+    let left = match (self, execution_host().wait_time()) {
+      | (Self::At(deadline), Some(now)) => deadline.saturating_sub(now),
+      | (Self::Unbounded, _) => LONGEST_SLEEP,
       | _ => return,
     };
-    signal.wait(pause);
+    signal.wait(left.min(cap).min(LONGEST_SLEEP));
   }
 }

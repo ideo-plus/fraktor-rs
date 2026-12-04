@@ -387,7 +387,8 @@ impl AskFuture {
   pub fn try_await_result(&self, max: Duration) -> Result<Message, AskError> {
     let deadline = Instant::now() + max;
     if let Some(wait_drivers) = &self.wait_drivers {
-      wait_drivers.drive_until(WaitDeadline::after(max), || self.is_completed());
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      wait_drivers.drive_until(WaitDeadline::after(remaining), || self.is_completed());
     }
     let (result, expired) = {
       let mut guard = lock(&self.slot.0);

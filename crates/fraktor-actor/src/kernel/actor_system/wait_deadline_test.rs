@@ -3,7 +3,24 @@
 use core::cell::Cell;
 use core::time::Duration;
 
+use fraktor_actor_port::WakeSignal;
+use spin::Mutex;
+
 use super::WaitDeadline;
+
+/// A signal that is never raised and records how long each wait asked for.
+struct RecordingSignal {
+  waits: Mutex<alloc::vec::Vec<Duration>>,
+}
+
+impl WakeSignal for RecordingSignal {
+  fn notify(&self) {}
+
+  fn wait(&self, max: Duration) -> bool {
+    self.waits.lock().push(max);
+    false
+  }
+}
 
 #[test]
 fn a_limit_is_the_wait_clock_reading_plus_the_wait() {
@@ -59,4 +76,15 @@ fn a_drive_that_finds_no_work_ends_when_the_limit_passes() {
   let completed = WaitDeadline::after(Duration::from_millis(10)).drive(|| false, || false);
 
   assert!(!completed);
+}
+
+#[test]
+fn a_sleep_toward_a_far_limit_lasts_at_most_a_second() {
+  let signal = RecordingSignal { waits: Mutex::new(alloc::vec::Vec::new()) };
+
+  WaitDeadline::At(Duration::from_secs(u64::MAX - 10)).pause(Some(&signal), Duration::MAX);
+  WaitDeadline::Unbounded.pause(Some(&signal), Duration::MAX);
+  WaitDeadline::At(Duration::from_secs(u64::MAX - 10)).pause(Some(&signal), Duration::from_millis(1));
+
+  assert_eq!(*signal.waits.lock(), [Duration::from_secs(1), Duration::from_secs(1), Duration::from_millis(1)]);
 }
