@@ -70,8 +70,7 @@
       "job": "no-std-reentry",
       "step": "no-std reentry verify (#689)",
       "fixture": "tools/no-std-reentry-verify/tests/execution_permit_traces.json",
-      "generator": "scripts/execution_permit_traces.py",
-      "selection_tracking_issue": 923
+      "generator": "scripts/execution_permit_traces.py"
     },
     "execution-permit-dead-letters-borrow": {
       "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",
@@ -81,8 +80,7 @@
       "job": "no-std-reentry",
       "step": "no-std reentry verify (#689)",
       "fixture": "tools/no-std-reentry-verify/tests/execution_permit_dead_letters_borrow_traces.json",
-      "generator": "scripts/execution_permit_traces.py",
-      "selection_tracking_issue": 923
+      "generator": "scripts/execution_permit_traces.py"
     },
     "execution-permit-no-std": {
       "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",

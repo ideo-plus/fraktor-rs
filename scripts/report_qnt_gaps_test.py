@@ -144,9 +144,10 @@ class EvidencePolicyTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        entries = json.loads((ROOT / REPLAYS).read_text())[PERMIT_SPEC]
-        self.replays = {PERMIT_SPEC: entries}
         target = json.loads((ROOT / TARGETS).read_text())["targets"]["bug-430"]
+        entries = json.loads((ROOT / REPLAYS).read_text())[PERMIT_SPEC]
+        replay_ids = (target["replay"], target["evidence"]["rust"]["replay"])
+        self.replays = {PERMIT_SPEC: {replay_id: entries[replay_id] for replay_id in replay_ids}}
         self.targets = {"bug-688-c8": {
             "issue": 688, "tracking_issue": 1088, "behavior": "publication の二段目の try_lend を使い回す",
             "spec": PERMIT_SPEC, "module": "execution_permit", "run": "publicationReentryWhileHeldTest",
@@ -156,7 +157,7 @@ class EvidencePolicyTests(unittest.TestCase):
         self.write(REPLAYS, self.replays)
         self.write_targets()
         self.copy_file(PERMIT_SPEC)
-        for entry in entries.values():
+        for entry in self.replays[PERMIT_SPEC].values():
             self.copy_file(entry["source"])
             self.copy_file(entry["fixture"])
         git(self.root, "init", "-q")
@@ -240,20 +241,28 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_positive_and_negative_replays_must_each_be_selected(self):
-        selected = [row["test"] for replay_id, row in self.replays[PERMIT_SPEC].items() if "dead-letters" in replay_id]
+        selected = [row["test"] for row in self.replays[PERMIT_SPEC].values()]
         binary = {"target": "execution_permit_mbt", "manifest": "tools/no-std-reentry-verify/Cargo.toml", "listed": True,
-                  "mode": "normal", "compiled": selected, "ignored": []}
+                  "mode": "normal", "selected": selected, "compiled": selected, "ignored": []}
         record = {"job": "no-std-reentry", "step": "no-std reentry verify (#689)", "command": ["cargo", "test"],
                   "error": None, "binaries": [binary]}
-        args = ("--enforce", "--selection-job", "no-std-reentry", "--lists", str(self.root / "lists"))
+        lists = str(self.root / "lists")
+        args = ("--enforce", "--selection-job", "no-std-reentry", "--lists", lists)
+        gate = [sys.executable, str(ROOT / "scripts/mbt_test_selection.py"), "--root", str(self.root),
+                "--job", "no-std-reentry", "--lists", lists, "check"]
+        self.write("lists/default.json", record)
+        record["command"] = ["cargo", "test", "--features", "std"]
         for missing in [None, *selected]:
             with self.subTest(missing=missing):
                 binary["selected"] = [test for test in selected if test != missing]
-                self.write("lists/run.json", record)
+                self.write("lists/std.json", record)
                 result = self.report(*args)
                 self.assertEqual(result.returncode, int(missing is not None), result.stdout + result.stderr)
+                gate_result = subprocess.run(gate, capture_output=True, text=True)
+                self.assertEqual(gate_result.returncode, int(missing is not None), gate_result.stdout + gate_result.stderr)
                 if missing is not None:
                     self.assertIn("libtest のフィルタで外れる", result.stdout)
+                    self.assertIn(f"`{missing}`。`cargo test --features std`", gate_result.stderr)
 
 
 if __name__ == "__main__":
