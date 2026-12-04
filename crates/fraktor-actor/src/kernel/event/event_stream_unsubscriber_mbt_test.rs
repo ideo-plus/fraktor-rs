@@ -421,7 +421,9 @@ impl Driver for EventStreamUnsubscriberDriver {
   }
 }
 
-fn assert_rust_rejects(step: &str) {
+// The broken step `step` must be rejected where `differs(model, rust)` holds:
+// on what the rule it breaks decides (#979).
+fn assert_rust_rejects(step: &str, differs: fn(&EventStreamUnsubscriberState, &EventStreamUnsubscriberState) -> bool) {
   let config = Config {
     test_name: format!("event_stream_unsubscriber_{step}"),
     gen_config: RunConfig {
@@ -434,14 +436,9 @@ fn assert_rust_rejects(step: &str) {
       seed: String::from(SEED),
     },
   };
-  // The real executor rechecks and posts, so what it watches differs (#979).
-  assert_all_rejected([rejected_as_named(
-    step,
-    EventStreamUnsubscriberDriver::default(),
-    None,
-    |model, rust| model.watched != rust.watched,
-    |observed| run_test(observed, config),
-  )]);
+  assert_all_rejected([rejected_as_named(step, EventStreamUnsubscriberDriver::default(), None, differs, |observed| {
+    run_test(observed, config)
+  })]);
 }
 
 #[test]
@@ -461,17 +458,22 @@ fn event_stream_unsubscriber_matches_quint_spec() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_watch_without_the_register_recheck() {
-  assert_rust_rejects("stepBugNoRegisterRecheck");
+  // The real executor rechecks before it watches.
+  assert_rust_rejects("stepBugNoRegisterRecheck", |model, rust| model.watched != rust.watched);
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_unwatch_without_the_unregister_recheck() {
-  assert_rust_rejects("stepBugNoUnregisterRecheck");
+  // The real executor rechecks before it unwatches.
+  assert_rust_rejects("stepBugNoUnregisterRecheck", |model, rust| model.watched != rust.watched);
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_watch_at_once_under_the_lock() {
-  assert_rust_rejects("stepBugLockToWatch");
+  // The real executor posts the notice instead of watching at once.
+  assert_rust_rejects("stepBugLockToWatch", |model, rust| {
+    (&model.watched, &model.pending) != (&rust.watched, &rust.pending)
+  });
 }

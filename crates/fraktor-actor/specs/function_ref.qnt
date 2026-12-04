@@ -229,6 +229,7 @@ module function_ref {
 
   // The orphan defect: the actor stops but its refs stay registered.
   action stopActorBugOrphan(a: int): bool = all {
+    stopper == -1,
     keepStopVars,
     aliveActors.contains(a),
     aliveActors' = aliveActors.filter(x => x != a),
@@ -395,6 +396,7 @@ module function_ref {
   // The defect that runs the function of a ref that already ended.
   action sendToBugRunsEnded(r: int): bool = all {
     keepStopVars,
+    stopper == -1,
     forwarded' = forwarded + 1,
     deadMessages' = deadMessages,
     runLog' = runLog.append((clock, r)),
