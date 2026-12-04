@@ -52,3 +52,88 @@
 6. 残りの instruction と output-contract を照合する。
 7. doctor（`TAKT_CONFIG_DIR` で切り替えたもの）と、knowledge_budget_test.py、review_threads_gate_test.py を流す。
 8. 反映しないものは、理由と一緒に PR に書く。
+
+## 再開の地点（2 回目の停止、2026-12-04）
+
+issue は #1009（documentation、enhancement）。`.takt/` と `tools/merge-gate/` は、まだ編集していない。`tools/merge-gate/merge_queue_gate.py` は未着手で、下の設計まで決めてある。範囲の外に置くことは、中将から4つの条件つきで承認を得た（msg_e74fafb68379）。
+
+- Python だけで書く。
+- 試験で本物の PR をキューに入れない。gh の応答は、記録したものか差し替えで与える。
+- キュー待ち、キューから外れた、失敗は、どれも完了にしない。
+- 範囲の外に置く理由を、PR の本文に書く。
+
+### takt 0.77.0 のソース（v0.77.0 = ea758d8c7）で確かめたこと
+
+- `takt_merge_goal_pr` の `until` は引数である（`src/features/manager/mergeGoalPr.ts`）。`until: merge` は `merge.workflow` を、`until: prepare` は `merge.prepare_workflow` を走らせる。後者の既定は `merge-prepare` で、マージはしない。
+- workflow が終わると、takt は `fetchPrStatus` を引き直す（`src/features/merge/index.ts:432-436`）。成功で終わっても MERGED でなければ、結果は `prepared` になる。だから、キューの待ちは workflow の中、COMPLETE の前に置く。
+- `merge_pr` は `gh pr merge <url> --squash --match-head-commit <HEAD>` を呼ぶ（`src/infra/github/pr.ts:1764`）。goal の PR では `--delete-branch` を付けない。Merge Queue のある main では、gh は直接マージせずにキューへ入れる。そのため、今の写しは「TAKT merged this PR」とコメントしたうえで、`prepared` で終わる。
+- `wait` は、毎回すべての `system_inputs` を引き直す（`SystemStepExecutor.ts` の `acquireInputs`）。キューへの投入は、`wait` の無い別の段に置く。
+- `command` 入力は、文字列の埋め込みをしない。`json` は、終了コードが 0 のときだけ付く（`system-command-input.ts`）。
+- `when()` の `&&` と `||` は短絡する（`when-evaluator.ts`）。ただし、無い鍵を読むと失敗する。
+- `pr_status` は `merged` を持つが、キューの状態と Closes の対象は持たない。
+- `doctor` と `inspect` は、ローダーを呼ぶだけで、daemon もタスクも起動しない（`src/app/cli/program.ts` の preAction、`features/workflowAuthoring/doctor.ts`）。`TAKT_CONFIG_DIR` で、全体設定の場所が変わる（`src/infra/config/paths.ts:45`）。
+- policy と knowledge の本文の上限は、今も 2,000 字である（`InstructionBuilder.ts:28`）。`workflows/rules/` の rule は全文が載るが、届くのは `all_steps.rules` で宣言した workflow だけである。
+- 0.77.0 の builtin `merge-review-fix-simple` では、同期に成功したら push へ進む。review は、AI が競合を解いたときだけ行う。builtin の名前のときだけ、予算として `maxSteps * max(2, concurrency-1)` が足される（`taskWorkflowExecution.js:99`）。
+
+### GitHub で確かめたこと（読み取りだけ）
+
+- リポジトリは ideo-plus/fraktor-rs である。`deleteBranchOnMerge` は false。main の ruleset に、merge_queue（SQUASH、ALLGREEN、check_response_timeout 60 分）がある。
+- キューに入った PR は、`autoMergeRequest: null` で、`mergeQueueEntry` を持つ（#1005、#1006 で `AWAITING_CHECKS`）。マージされた PR は、`state: MERGED` になり、Closes の対象が CLOSED になる（#1003 で #987、#988、#989）。
+
+### merge_queue_gate.py の設計（未実装）
+
+- サブコマンドは2つ。
+  - `enqueue`：clone の HEAD から open の PR を特定する。`review_threads_gate.resolve_target` に `state` の引数を足して使う。そのうえで、`gh pr merge <N> --repo o/n --auto --squash --match-head-commit <HEAD>` を呼ぶ。gh が失敗しても、状態を読んで、auto-merge が有効か、キューに入っているか、MERGED なら、投入済みとして扱う（冪等）。終了コードは、成功で 0（JSON は `pr_number`、`head_sha`、`enqueued`）、失敗で 1（理由は stderr）。
+  - `status`：`gh pr list --state all --head <branch>` を引き、HEAD の oid が一致する PR を1件に決める。GraphQL で、`state`、`autoMergeRequest`、`mergeQueueEntry{state}`、`closingIssuesReferences{number state}` を1回だけ取る。取れたかどうかによらず、いつも終了コード 0 で、鍵のそろった JSON を出す。鍵は `pr_number`、`phase`、`pr_state`、`auto_merge`、`queue_state`、`closing_issues`、`open_closing_issues`、`reason` である。
+- `phase` の分け方（純粋な関数にして、記録した応答で試験する）
+  - MERGED で、Closes の対象がすべて CLOSED → `done`。対象が無いときも `done` にし、PR の本文にその扱いを書く。
+  - MERGED だが、まだ OPEN の対象がある → `waiting`。
+  - OPEN で、`mergeQueueEntry` か `autoMergeRequest` がある → `waiting`。
+  - OPEN で両方が無い（キューから外れた、auto-merge が外れた）→ `stopped`。
+  - CLOSED（マージされずに閉じた）→ `stopped`。
+  - 取得に失敗した → `unknown`（待ち続ける）。
+- 試験の `merge_queue_gate_test.py` は、`review_threads_gate_test.py` と同じ形にする（gh と git を差し替える）。#1003（`done`）、#1005（`waiting`）、#995（`stopped`）の、記録した応答を使う。
+
+### merge-review-fix-simple-thread-gate.yaml の作り直し（未実装）
+
+- 0.77.0 の builtin を写し直す。冒頭のコメントで、builtin との差分を次の (a)〜(h) だけと宣言する。
+  - (a) name と description。
+  - (b) 冒頭のコメント。
+  - (c) max_steps を 227 にする。75 + 75 × 2（concurrency 2 のときの予算）+ 2（関門と待ちの段）。concurrency を 4 以上にするなら見直す。
+  - (d) wait_ci の最後の規則を check_review_threads へ向ける。
+  - (e) check_review_threads と unresolved_review_threads を足す（今と同じ）。
+  - (f) merge の段を、`merge_queue_gate.py enqueue` の command に替える。そのあとに、`wait_merge_queue` を置く。`status` を引き直し、`interval_ms` は 120000、`max_retries` は 90（3 時間）にする。`until` は `when(exit_code != 0 || phase == "done" || phase == "stopped")` にする。そのあとに、`merge_queue_unfinished` を置く（日本語のコメントを残して ABORT する。auto-merge は外さない）。merge_failed の本文は、enqueue の stderr を出す形にする。
+  - (g) merged のコメントを、日本語で「MERGED と Closes の対象の CLOSED を確かめた」にする。
+  - (h) `all_steps.rules` に `fraktor-coding-rules` を足す。CI の修正の段と、子の review-fix-simple にも規則が届くようにするためである。doctor で受け付けられるかを確かめる。
+- 影響範囲に、review が AI による競合の解消の後だけになったことを書く。
+
+### 学びの置き場（決めた方針）
+
+- コードの決まりは、`workflows/rules/fraktor-coding-rules.md` の1か所にまとめる。全文がプロンプトに載る。
+  - Port & Adaptor の今の構成と目標。今の crates/ は fraktor-actor、fraktor-actor-port、fraktor-testkit の3つ。目標は issue-931 §6。
+  - cfg(test) の禁止。オーナーの裁定（2026-12-04）。tests-location の項に書き足す。許すのは、試験ファイルを指す宣言と、crate の根の試験用の `extern crate std;` だけ。抑制もしない。検査器は #995 で直しているが、まだ draft である。
+  - src の衛生（check_src_hygiene.py）。
+  - 秘密に見える値を文字のまま置かない。
+  - ライセンスのヘッダー。
+  - 試験を動かすときの compare_test_runs.py。
+  - 状態と順序の変更の Quint と MBT（1:1、変異ごとに最初の食い違いを名指す、修正前に落ちる、各 action に届く）。
+  - mktemp と、並列は4本まで。
+- 移植の規約（knowledge、2,000 字以内）には、次を入れる。
+  - 原典の読み方（`git -C ~/Sources/github.com/j5ik2o/pekko show v2.0.0:<path>`）。
+  - 一時的なずれは、issue を立て、`docs/pekko-differences.md` に足してから入れる。
+  - crate の構成の行を直す。
+  - 直したら `knowledge_budget_test.py` を流す。
+- 反映しないもの（PR に理由を書く）
+  - PR の題と見出し、issue のラベル、コミットの (#N)：PR、issue、コミットは takt と人が作る。step の agent は作らない。
+  - 大きな仕事の分け方：ゴールを立てる側の判断である。
+  - probe のブランチ：Rust の検証は、停止中の分岐で ABORT する。
+  - Orca に固有の手順。
+  - builtin の default と simple には rule が届かない。この欠けは、反映しないものとして書く。
+
+### 次にやること
+
+1. `merge_queue_gate.py` と試験を書き、流す。`review_threads_gate_test.py` も流す。
+2. merge の workflow を作り直し、`TAKT_CONFIG_DIR` で隔離した、自前の最小の全体設定で doctor を流す（`~/.takt/runtime.yaml` の写しは使わない）。
+3. rules、knowledge、config.yaml、runtime.yaml のコメント、`docs/decisions/takt-workflow-design.md` の merge の記述を直す。
+4. この棚卸しを最終の形に直す（停止の記録を外し、機械に固有の発見は中将への報告へ回す）。
+5. main を取り込み、push を1回にまとめる。PR は Closes #1009 で、すぐ auto-merge を入れる。CI、レビュー、MERGED、#1009 の CLOSED まで受け持つ。
