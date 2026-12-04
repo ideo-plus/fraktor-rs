@@ -30,17 +30,18 @@
 //! panics, and whether a received message fails.
 //!
 //! The system runs until idle after each input, so only the runs that leave
-//! nothing pending before each input and at the end are replayed (8 of the
-//! 44 runs of the fixed design). The replay compares, before each input and
-//! at the end, every actor's phase (whether its parent holds its name, it
-//! has ended, and it has an instance), incarnation, instance count, and
-//! `postStop`, `preRestart`, and `postRestart` counts, the names each actor
-//! holds for its children, whether the `/user` guardian is down, and how
-//! many `Terminated` notices an outside watcher got for each incarnation.
+//! nothing pending before each input and at the end are replayed (the runs
+//! `REPLAYED` names). The replay compares, before each input and at the end,
+//! every actor's phase (whether its parent holds its name, it has ended, and
+//! it has an instance), incarnation, instance count, and `postStop`,
+//! `preRestart`, and `postRestart` counts, the names each actor holds for its
+//! children, whether the `/user` guardian is down, and how many `Terminated`
+//! notices an outside watcher got for each incarnation.
 //!
 //! Negative controls: the same runs with `init` in eight of the model's broken
-//! modes must not replay, and each must part from the system at the state and
-//! in the actors the mode changes.
+//! modes, and a run of its own for a ninth, must not replay. Each must part
+//! from the system at the state, after the action, and in the actors the mode
+//! changes.
 
 use alloc::{
   collections::{BTreeMap, BTreeSet, VecDeque},
@@ -581,11 +582,13 @@ fn is_input(action: &str) -> bool {
   ["spawn(", "send(", "stop(", "killGuardian", "rootIsAFunctionRef"].iter().any(|input| action.starts_with(input))
 }
 
-/// Where a replay parts from the model: the index of the state, the actors and
-/// the other parts that differ there, and both observations.
+/// Where a replay parts from the model: the index of the state, the action that
+/// led to it, the actors and the other parts that differ there, and both
+/// observations.
 #[derive(Debug)]
 struct Divergence {
   index: usize,
+  action: String,
   parts: Vec<String>,
   detail: String,
 }
@@ -606,6 +609,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
     if observed != expected {
       return Err(Divergence {
         index,
+        action: step.action.clone(),
         parts: expected.differing(&observed),
         detail: std::format!("{run}, state {index} after {}: model {expected:?}, system {observed:?}", step.action),
       });
@@ -614,7 +618,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 9] = [
+const REPLAYED: [&str; 10] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -623,6 +627,7 @@ const REPLAYED: [&str; 9] = [
   "aFailingGuardianDeciderStopsTheGuardianTest",
   "noTopLevelActorStartsUnderADownGuardianTest",
   "aPanickingPreRestartStillRestartsTest",
+  "aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest",
   "aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",
 ];
 
@@ -636,59 +641,74 @@ fn actor_termination_runs_replay_on_the_system() {
 }
 
 /// A broken mode, its fixture, and, for each of its runs, the state where
-/// the system parts from it and what differs there.
-type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static [&'static str])]);
+/// the system parts from it, the action that led there, and what differs there.
+type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 8] = [
+const REJECTIONS: [Rejection; 9] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../tests/actor_termination_notify_before_post_stop_traces.json"),
     &[
-      ("aWatchingParentLearnsOfItsChildFirstTest", 9, &["notices"]),
-      ("aFailingGuardianDeciderStopsTheGuardianTest", 6, &["notices"]),
+      ("aWatchingParentLearnsOfItsChildFirstTest", 9, "receive(\"p\", false, DRestart)", &["notices"]),
+      ("aFailingGuardianDeciderStopsTheGuardianTest", 6, "tellRest(\"p\")", &["notices"]),
     ],
   ),
   (
     "NotifyTwice",
     include_str!("../../../../tests/actor_termination_notify_twice_traces.json"),
     &[
-      ("aWatchingParentLearnsOfItsChildFirstTest", 9, &["notices"]),
-      ("aKilledGuardianStopsEveryActorTest", 10, &["notices"]),
-      ("aFailingGuardianDeciderStopsTheGuardianTest", 6, &["notices"]),
+      ("aWatchingParentLearnsOfItsChildFirstTest", 9, "receive(\"p\", false, DRestart)", &["notices"]),
+      ("aKilledGuardianStopsEveryActorTest", 10, "tellRest(\"p\")", &["notices"]),
+      ("aFailingGuardianDeciderStopsTheGuardianTest", 6, "tellRest(\"p\")", &["notices"]),
     ],
   ),
   (
     "IgnoreUndecidedRecreate",
     include_str!("../../../../tests/actor_termination_ignore_undecided_recreate_traces.json"),
-    &[("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest", 7, &["c1"])],
+    &[("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest", 7, "sysStep(\"c1\", true)", &["c1"])],
   ),
   (
     "NoSurvivorRecreate",
     include_str!("../../../../tests/actor_termination_no_survivor_recreate_traces.json"),
     &[
-      ("aParentsRestartRecreatesTheChildrenItKeepsTest", 9, &["c1"]),
-      ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest", 7, &["c1"]),
+      ("aParentsRestartRecreatesTheChildrenItKeepsTest", 9, "sysStep(\"c1\", true)", &["c1"]),
+      ("anEscalatedStartFailureIsRetriedAfterTheParentRestartTest", 7, "sysStep(\"c1\", true)", &["c1"]),
     ],
   ),
   (
     "GuardianKeepsSpawning",
     include_str!("../../../../tests/actor_termination_guardian_keeps_spawning_traces.json"),
-    &[("noTopLevelActorStartsUnderADownGuardianTest", 6, &["p", "rootChildren"])],
+    &[("noTopLevelActorStartsUnderADownGuardianTest", 6, "spawn(\"p\")", &["p", "rootChildren"])],
   ),
   (
     "GuardianIgnoresFailure",
     include_str!("../../../../tests/actor_termination_guardian_ignores_failure_traces.json"),
-    &[("aFailingGuardianDeciderStopsTheGuardianTest", 6, &["p", "rootChildren", "notices"])],
+    &[("aFailingGuardianDeciderStopsTheGuardianTest", 6, "tellRest(\"p\")", &["p", "rootChildren", "notices"])],
   ),
   (
     "PreRestartPanicAborts",
     include_str!("../../../../tests/actor_termination_pre_restart_panic_aborts_traces.json"),
-    &[("aPanickingPreRestartStillRestartsTest", 5, &["p"])],
+    &[(
+      "aPanickingPreRestartStillRestartsTest",
+      5,
+      "runSysWith(\"p\", true, DRestart, DRestart, false, false)",
+      &["p"],
+    )],
   ),
   (
     "PreRestartPanicFatal",
     include_str!("../../../../tests/actor_termination_pre_restart_panic_fatal_traces.json"),
-    &[("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest", 8, &["p"])],
+    &[("aPanickingPreRestartDoesNotSkipTheNextPreRestartTest", 8, "sysStep(\"p\", true)", &["p"])],
+  ),
+  (
+    "UntoldEscalation",
+    include_str!("../../../../tests/actor_termination_untold_escalation_traces.json"),
+    &[(
+      "untoldEscalationLeavesTheParentSuspendedTest",
+      10,
+      "runSys(\"p\", true, DEscalate, DRestart, false)",
+      &["c1", "g", "p"],
+    )],
   ),
 ];
 
@@ -702,16 +722,20 @@ fn actor_termination_replay_rejects_each_broken_mode() {
       expected.iter().map(|(run, ..)| *run).collect::<BTreeSet<_>>(),
       "the runs of {mode}"
     );
-    for (run, index, parts) in expected {
+    for (run, index, action, parts) in expected {
       match replay(run, &runs[*run]) {
         | Ok(()) => mismatches.push(std::format!("the system replays {run} in {mode}")),
         | Err(divergence)
-          if (divergence.index, divergence.parts.iter().map(String::as_str).collect::<Vec<_>>())
-            != (*index, parts.to_vec()) =>
+          if (
+            divergence.index,
+            divergence.action.as_str(),
+            divergence.parts.iter().map(String::as_str).collect::<Vec<_>>(),
+          ) != (*index, *action, parts.to_vec()) =>
         {
           mismatches.push(std::format!(
-            "{mode}: {run} parts at state {} in {:?}, not at {index} in {parts:?}: {}",
+            "{mode}: {run} parts at state {} after {} in {:?}, not at {index} after {action} in {parts:?}: {}",
             divergence.index,
+            divergence.action,
             divergence.parts,
             divergence.detail
           ));
