@@ -6193,11 +6193,12 @@ impl SharedTables {
       }
     }
     let registered = self.inner.with(|s| {
-      let already_watching = s
-        .non_cell_watching
-        .iter()
-        .any(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target));
-      if self.is_stopped_own_function(s, watcher) || already_watching {
+      if self.is_stopped_own_function(s, watcher)
+        || s
+          .non_cell_watching
+          .iter()
+          .any(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target))
+      {
         return false;
       }
       s.non_cell_watching.push(NonCellWatch { watcher: watcher.clone(), watchee: target.clone(), message: None });
