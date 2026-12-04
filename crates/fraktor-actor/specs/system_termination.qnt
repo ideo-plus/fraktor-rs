@@ -33,6 +33,8 @@ module system_termination {
   var requested: Request
   var log: List[str]
   var hooks: Set[str]
+  // Registration requests processed while the guardian is active.
+  var registrations: Set[str]
   // The hooks that have stopped.
   var dead: Set[str]
   var sgPhase: str
@@ -47,16 +49,17 @@ module system_termination {
   pure def logged(l: List[str], e: str): bool = l.indices().exists(i => l[i] == e)
   pure def before(l: List[str], a: str, b: str): bool =
     l.indices().exists(i => l.indices().exists(j => i < j and l[i] == a and l[j] == b))
+  action keepRegistrations = registrations' = registrations
   action keepEnd = all { callbacks' = callbacks, callbacksRan' = callbacksRan, outcome' = outcome }
   action init = all {
-    requested' = Idle, log' = [], hooks' = Set(), dead' = Set(), sgPhase' = "active",
+    requested' = Idle, log' = [], hooks' = Set(), registrations' = Set(), dead' = Set(), sgPhase' = "active",
     callbacks' = [], callbacksRan' = false, outcome' = "",
   }
   // A failure of the root guardian or of /system stops /system at once,
   // without telling its hooks.
   action request(r: Request): bool = all {
     requested == Idle, r != Idle,
-    requested' = r, log' = log, dead' = dead, keepEnd,
+    requested' = r, log' = log, dead' = dead, keepRegistrations, keepEnd,
     hooks' = if (failure(r)) Set() else hooks,
     sgPhase' = if (failure(r)) "stopped" else sgPhase,
   }
@@ -65,15 +68,17 @@ module system_termination {
     not(systemFirst(requested)) or logged(log, "system"),
     // An ordinary tell invokes the handler synchronously while the ref is open.
     log' = if (closed) log.append("postStop") else log.append("postStop").append("handler"),
-    requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead, keepEnd,
+    requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead, keepRegistrations, keepEnd,
   }
   action closeRef = all {
     requested != Idle, hookRan, not(closed),
-    log' = log.append("closeRef"), requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead, keepEnd,
+    log' = log.append("closeRef"), requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead,
+    keepRegistrations, keepEnd,
   }
   action registerHook(h: str): bool = all {
     sgPhase == "active",
     allHooks.contains(h), not(dead.contains(h)),
+    registrations' = registrations.union(Set(h)),
     hooks' = hooks.union(Set(h)), dead' = dead,
     sgPhase' = sgPhase, requested' = requested, log' = log, keepEnd,
   }
@@ -81,20 +86,29 @@ module system_termination {
     sgPhase == "active",
     hooks.contains(h),
     hooks' = hooks.exclude(Set(h)), dead' = dead.union(Set(h)),
-    sgPhase' = sgPhase, requested' = requested, log' = log, keepEnd,
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd,
   }
   action enterSgTerminating = all {
     requested == System,
     userFinished,
     sgPhase == "active",
     sgPhase' = if (hooks.size() == 0) "stopped" else "terminating",
-    hooks' = hooks, requested' = requested, log' = log, dead' = dead, keepEnd,
+    hooks' = hooks, requested' = requested, log' = log, dead' = dead, keepRegistrations, keepEnd,
   }
   action hookFinish(h: str): bool = all {
     sgPhase == "terminating",
     hooks.contains(h),
     hooks' = hooks.exclude(Set(h)), dead' = dead,
-    sgPhase' = sgPhase, requested' = requested, log' = log, keepEnd,
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd,
+  }
+  // A hook that stops while the system guardian waits for it counts as done:
+  // `terminating` takes its `Terminated` as it takes `TerminationHookDone`
+  // (ActorRefProvider.scala:363-371).
+  action hookDieWhileWaiting(h: str): bool = all {
+    sgPhase == "terminating",
+    hooks.contains(h),
+    hooks' = hooks.exclude(Set(h)), dead' = dead.union(Set(h)),
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd,
   }
   // ActorSystem.stop of a child of /system sends it StopChild. The system
   // guardian handles StopChild only in `receive`; while it waits for the hooks
@@ -103,13 +117,13 @@ module system_termination {
   action stopSystemChild = all {
     sgPhase == "terminating",
     hooks' = hooks, sgPhase' = sgPhase, requested' = requested, log' = log, dead' = dead,
-    keepEnd,
+    keepRegistrations, keepEnd,
   }
   action completeSgHooks = all {
     sgPhase == "terminating",
     hooks.size() == 0,
     sgPhase' = "stopped",
-    hooks' = hooks, requested' = requested, log' = log, dead' = dead, keepEnd,
+    hooks' = hooks, requested' = requested, log' = log, dead' = dead, keepRegistrations, keepEnd,
   }
   action finish(e: str): bool = all {
     requested != Idle, requested != Individual or e == "leaf",
@@ -117,7 +131,9 @@ module system_termination {
     not(systemEvents.contains(e)) or sgPhase == "stopped",
     not(log.indices().exists(i => log[i] == e)),
     predecessors(requested, e).forall(p => log.indices().exists(i => log[i] == p)),
-    log' = log.append(e), requested' = requested, hooks' = hooks, sgPhase' = sgPhase, dead' = dead, keepEnd,
+    log' = log.append(e), requested' = requested, hooks' = hooks, sgPhase' = sgPhase,
+    dead' = if (e == "systemChild") allHooks else dead,
+    keepRegistrations, keepEnd,
   }
   // `registerOnTermination`: refused once the callbacks have run.
   action registerCallback(c: str): bool = all {
@@ -126,21 +142,21 @@ module system_termination {
     callbacks' = if (callbacksRan) callbacks else callbacks.append(c),
     log' = if (callbacksRan) log.append(refusal.get(c)) else log,
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacksRan' = callbacksRan, outcome' = outcome,
+    callbacksRan' = callbacksRan, outcome' = outcome, keepRegistrations,
   }
   action runCallbacks = all {
     logged(log, "root"), not(callbacksRan),
     log' = log.concat(callbacks.foldl([], (reversed, c) => [c].concat(reversed))),
     callbacksRan' = true,
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacks' = callbacks, outcome' = outcome,
+    callbacks' = callbacks, outcome' = outcome, keepRegistrations,
   }
   action completeWhenTerminated = all {
     callbacksRan, outcome == "",
     outcome' = if (requested == RootFailure) "failed" else "ok",
     log' = log.append("whenTerminated"),
     requested' = requested, hooks' = hooks, dead' = dead, sgPhase' = sgPhase,
-    callbacks' = callbacks, callbacksRan' = callbacksRan,
+    callbacks' = callbacks, callbacksRan' = callbacksRan, keepRegistrations,
   }
   action step = any {
     request(Individual), request(System), request(SystemFailure), request(RootFailure),
@@ -149,12 +165,13 @@ module system_termination {
     nondet c = allCallbacks.oneOf()
     registerCallback(c),
     nondet h = allHooks.oneOf()
-    any { registerHook(h), hookDieBeforeUser(h), hookFinish(h) },
+    any { registerHook(h), hookDieBeforeUser(h), hookFinish(h), hookDieWhileWaiting(h) },
     nondet e = events.oneOf()
     finish(e),
   }
   val invariant = all {
     sgPhase == "active" or sgPhase == "terminating" or sgPhase == "stopped",
+    sgPhase == "active" implies hooks == registrations.exclude(dead),
     sgPhase == "terminating" implies (requested == System and userFinished),
     sgPhase == "stopped" implies (hooks.size() == 0 and (failure(requested) or (requested == System and userFinished))),
     hooks.forall(h => not(dead.contains(h))),
@@ -200,10 +217,21 @@ module system_termination {
     .then(finish("root")).then(runCallbacks).then(completeWhenTerminated)
     .expect(complete and invariant)
   run hookDiedBeforeUserTest = init
-    .then(registerHook("hookA")).then(hookDieBeforeUser("hookA"))
+    .then(registerHook("hookA")).then(registerHook("hookB"))
+    .then(hookDieBeforeUser("hookA"))
     .then(request(System)).then(postStop).then(closeRef)
     .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
     .then(finish("user")).then(enterSgTerminating)
+    .then(hookFinish("hookB")).then(completeSgHooks)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).then(runCallbacks).then(completeWhenTerminated)
+    .expect(complete and invariant)
+  run hookDiedWhileWaitingTest = init
+    .then(registerHook("hookA")).then(registerHook("hookB"))
+    .then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(hookFinish("hookA")).then(hookDieWhileWaiting("hookB")).then(completeSgHooks)
     .then(finish("systemChild")).then(finish("system"))
     .then(finish("root")).then(runCallbacks).then(completeWhenTerminated)
     .expect(complete and invariant)

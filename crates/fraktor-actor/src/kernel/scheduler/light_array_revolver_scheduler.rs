@@ -21,6 +21,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use core::time::Duration;
+use fraktor_actor_port::SchedulerTick;
 use portable_atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use spin::Mutex;
 
@@ -525,6 +526,22 @@ impl LightArrayRevolverScheduler {
   #[doc(hidden)]
   pub fn wheel_size(&self) -> usize {
     self.inner.wheel.lock().wheel_size()
+  }
+}
+
+/// Lets a driver outside the kernel move the wheel (#946): a step, closing,
+/// and whether the scheduler is closed, as the inherent methods do.
+impl SchedulerTick for LightArrayRevolverScheduler {
+  fn next_tick(&self) -> TickOutcome {
+    self.inner.next_tick()
+  }
+
+  fn close(&self) {
+    self.inner.close();
+  }
+
+  fn is_closed(&self) -> bool {
+    self.inner.is_closed()
   }
 }
 

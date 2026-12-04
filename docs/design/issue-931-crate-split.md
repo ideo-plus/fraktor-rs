@@ -490,6 +490,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | **S5** kernel の試験の代役 | 2 | kernel の単体試験 18 ファイルの `ChannelBoundary`、`UnwindCatcher`、`SenderThreadTrampoline` を、kernel の `#[cfg(test)]` の代役（`kernel::tests` の下、`extern crate std`）に置き換える。試験の host も登録する | S2 | なし |
 | **S6a** adaptor の試験の振り分け | 3 | §9.1 の adaptor の単体試験の表のとおり、kernel の型を使う試験を、移り先（kernel、バンドル、偽の port で書いた adaptor の試験）へ同じ crate の中で先に書き直す。ただし `revolver_scheduler_driver_test.rs` は、型（`SchedulerTick`）と同じ S6b で差し替えるので、S6a ではそのまま残し、試験の件数が前と同じであることを確かめる（元帥の指示） | S1、S5 | なし |
 | **S6b** adaptor-std を分ける（S3 から移した scheduler の port を含む） | 5 | `crates/fraktor-actor-adaptor-std` を作り、§1.3 の port の実装を移す。`ChannelBoundary<E>` と `Transport<E>`、バンドルの側の newtype（§2.5）。ask の一族と `ask_driver`、`termination_wait_error` は `fraktor-actor` の std のモジュールに残す。S3 から移した scheduler の port：`SchedulerTick` と `TickOutcome` を port に置き、`RevolverSchedulerDriver` を `start<S: SchedulerTick>(Arc<S>)` で書き直し、`revolver_scheduler_driver_test.rs` を偽の `SchedulerTick` の試験に差し替える。test-support を付けたとき、今の `fraktor_actor::kernel::scheduler::TickOutcome` の道が、移した後の型と同じ型として利用側で組めることを確かめる。module-wiring の例外を増やさずに済むかを今の syn-check で確かめ、増やす必要が出たら #942 を閉じる前に知らせる。依存の向きの検査（§9.4）を CI に足す。H4 の確かめの2段目（§2.8。`tools/execution-host-link-check/`）を置く。この段の PR は #942 も閉じる | S2、S3（#938 の修正がマージ済みであること）、S4、S6a | 追加 |
+| （S6b の PR の分け方） | — | 中将の決定（オーナー「並行でできるのに順番にやらないで」）で、S6b は3つの PR に分ける。1：scheduler の port と、承認済みの `TickOutcome` の再公開1件（元帥の項目1910 の回答 e36713。一覧は7ファイル17件になる）。`Closes #942`。2：adaptor-std の crate を分ける。1 のマージの後。`Closes #946`。3：`tools/execution-host-link-check` での H4 のリンクの実測と診断。別の担当が 1・2 と並行に進める | — | — |
 | **S7** 待ちのループと終了の待ち（#920 の `close()` を含む） | 5 | §3.2 の C1、C2、C4、C5、C12 と §3.3。`ask_driver.rs`（#920 の `drive_with` を含む）と thread-local の登録簿を消す。`TerminationFuture` の待ちと `close` を kernel の固有メソッドにする | S6 | 追加 |
 | **S8** ask の static と常駐スレッド | 3 | C8、C9 | S3、S7 | なし（見込み。未確認） |
 | **S9** ask の protocol を kernel へ | 8 | C3、C10、C11。`ask_future_test.rs` と `ask_reply_mbt_test.rs` も kernel へ移す | S7、S8 | なし（型の置き場所は変わるが、パスは保つ） |
@@ -579,9 +580,9 @@ workspace の試験の組み立てでは、test-support が必ず有効になる
 |:---|:---|:---|
 | condvar_signal_test.rs | `WakeSignal` | adaptor-std（S1 で port の型になる） |
 | random_id_generator_test.rs | `IdGenerationError`、`IdGenerator`、`IdGeneratorPolicy` | adaptor-std（S1 で port の型になる） |
-| system_host_dns_configuration_test.rs | `kernel::io::dns` | adaptor-std（S4 で port の型になる） |
-| std_lock_factory_test.rs（182 行） | 前の3本は `LockFactory` だけ。4本目の `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、`pub(crate)` の `next_actor_ref` などを使う | 前の3本は adaptor-std。4本目は、公開の口だけで書き直してバンドルの `tests/` へ移す |
-| channel_boundary_test.rs（136 行） | `ActorRef`、`ActorSystem`、`ShardBoundary`、`Message` | 運ぶだけの試験は、`E` を試験の型にして adaptor-std に残す。系を組む試験は、バンドルの newtype の試験にする |
+| system_host_dns_configuration_test.rs | `kernel::io::dns` | adaptor-std（S4 で port の型になる）。S4 の後も `DnsSettingsValues` を使っていた6本は、S6a で host の port の出力（`name_servers`、`resolv_conf`）を確かめる試験に書き直した。設定がその値をそのまま使うことは、kernel の `dns_settings_values_test.rs` が偽の host で確かめる |
+| std_lock_factory_test.rs（182 行） | 前の3本は `LockFactory` だけ。4本目の `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、`pub(crate)` の `next_actor_ref` などを使う | 前の3本は adaptor-std。4本目は kernel の単体試験（`kernel::dispatch::mailbox_run::tests::std_locks`）へ移した（S6a、中将の裁定）。公開の口では確かめられないからである。1つ目に、`Mailbox`、`MailboxRun`、`MailboxCell`、`Envelope::new`、`next_actor_ref` は `pub(crate)` である。2つ目に、系の lock を外から差し替える口が無い。kernel では、S5 と同じく `kernel::tests` の std の `Mutex` の代役で、送り手4本・プール2本のまま確かめる。`StdLockFactory` 自体の相互排除は、adaptor に残る3本が確かめる |
+| channel_boundary_test.rs（136 行） | `ActorRef`、`ActorSystem`、`ShardBoundary`、`Message` | 運ぶだけの試験は、`E` を試験の型にして adaptor-std に残す。系を組む試験は、バンドルの newtype の試験にする。S6a では、系を組む6本をバンドルの `tests/channel_boundary_test.rs` へ移した。何も届かない2本は、`ShardBoundary` を通すので、`E` が入る S6b まで今の場所に残る |
 | revolver_scheduler_driver_test.rs（77 行） | `SchedulerSettings`、`Clock`、scheduler の型、`Arc` | **S6b**（型と同じ段）。ループと停止の試験は、偽の `SchedulerTick` で adaptor-std に書く。`LightArrayRevolverScheduler` と組み合わせる試験は、バンドルの `tests/` へ移す。S6a では、そのまま残す |
 | termination_wait_error_test.rs | `ActorSystem`、`ActorSystemSetup` | kernel（S7） |
 | ask_future_test.rs、ask_reply_mbt_test.rs、status_reply_test.rs | 系の全体 | kernel（S9） |
@@ -659,7 +660,8 @@ kernel の MBT の単体試験6ファイルは、`include_str!("../../../tests/�
 - 照らし合わせる条件は、少なくとも次の4つ：workspace の既定、`-p fraktor-actor-kernel --features test-support`（S10 から）、バンドルの `--features tokio`（S11 から）、§9.6 の利用側の crate。
 - 移した試験はパスが変わるので、段ごとに「前のパス → 後のパス」の対応表を、移すスクリプトが書き出す。Python のスクリプトが、対応表で読み替えたうえで、前にあって後に無い試験を1つでも見つけたら落とす。
 - cfg で黙って組まれなくなった試験は、ここで見つかる。ソースの `#[test]` を数える方法だけでは見つからない（裁定）。
-- ソースの属性の一覧（`#[test]` の関数をモジュールのパスつきで集めたもの）も、合わせて比べる（元帥の直し3）。実際に流れた一覧だけでは、どの条件でも組まれない試験を見落とすからである。ソースにあるのに、どの条件の実際の一覧にも無い試験は、理由を PR に書く。
+- ソースの属性の一覧（`#[test]` の関数をモジュールのパスつきで集めたもの）も、合わせて比べる（元帥の直し3）。
+- 比べるのは `scripts/compare_test_runs.py` である（#963）。ソースの一覧は、モジュールのパスではなく (ファイル, 関数) で数える。`#[path]` で付けた試験のファイルからモジュールのパスを組み立てずに済み、動かした試験は対応表で読み替えられるからである。使い方と対応表の書き方は `docs/design/ci-branch-run.md` の「段の前と後で試験を比べる」にある。実際に流れた一覧だけでは、どの条件でも組まれない試験を見落とすからである。ソースにあるのに、どの条件の実際の一覧にも無い試験は、理由を PR に書く。
 
 ## 10. 未確認のもの
 

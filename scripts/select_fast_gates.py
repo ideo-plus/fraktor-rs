@@ -22,7 +22,8 @@ GATE_INPUTS = {
         "scripts/check_fast_gates_test.py", "scripts/select_fast_gates.py",
         "scripts/check_pr.sh", "scripts/check_pekko_differences*.py",
         "scripts/check_src_hygiene*.py", "scripts/local_rust_pause_guard*.py",
-        "scripts/pub_api_diff*.py", "package.json", "rust-toolchain.toml",
+        "scripts/pub_api_diff*.py", "scripts/compare_test_runs*.py",
+        "package.json", "rust-toolchain.toml",
     ),
     "ledger": (
         "ledger/*", "docs/pekko-differences.md", "docs/baseline/v2.0.0-*",

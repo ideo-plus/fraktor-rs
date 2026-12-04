@@ -14,64 +14,113 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use fraktor_actor_port::{SchedulerTick, TickOutcome};
+
 use super::RevolverSchedulerDriver;
-use crate::adaptor::SystemClock;
-use crate::kernel::actor::SchedulerSettings;
-use crate::kernel::scheduler::{
-  FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler, TaskExecutor,
-};
-use crate::kernel::sync::Arc;
-use crate::kernel::Clock;
+
+/// Work the scripted wheel runs on a step or on closing.
+type Work = Box<dyn FnOnce() + Send>;
+
+/// A wheel the test scripts: each step returns the next scripted outcome and
+/// runs the work scripted with it, then sleeps once the script runs out. Its
+/// close runs the work kept for closing once, as a task that runs on close
+/// does. It knows nothing of the kernel.
+struct ScriptedTick {
+  steps: Mutex<VecDeque<(TickOutcome, Option<Work>)>>,
+  on_close: Mutex<Option<Work>>,
+  closed: AtomicBool,
+  closes: AtomicUsize,
+}
+
+impl ScriptedTick {
+  fn new(on_close: Option<Work>) -> Self {
+    Self {
+      steps: Mutex::new(VecDeque::new()),
+      on_close: Mutex::new(on_close),
+      closed: AtomicBool::new(false),
+      closes: AtomicUsize::new(0),
+    }
+  }
+
+  fn then(self, outcome: TickOutcome, work: Option<Work>) -> Self {
+    self.steps.lock().unwrap().push_back((outcome, work));
+    self
+  }
+}
+
+impl SchedulerTick for ScriptedTick {
+  fn next_tick(&self) -> TickOutcome {
+    if self.closed.load(Ordering::SeqCst) {
+      return TickOutcome::Stopped;
+    }
+    let step = self.steps.lock().unwrap().pop_front();
+    match step {
+      | Some((outcome, work)) => {
+        if let Some(work) = work {
+          work();
+        }
+        outcome
+      },
+      | None => TickOutcome::Sleep(Duration::from_millis(5)),
+    }
+  }
+
+  fn close(&self) {
+    self.closes.fetch_add(1, Ordering::SeqCst);
+    if !self.closed.swap(true, Ordering::SeqCst) {
+      let on_close = self.on_close.lock().unwrap().take();
+      if let Some(on_close) = on_close {
+        on_close();
+      }
+    }
+  }
+
+  fn is_closed(&self) -> bool {
+    self.closed.load(Ordering::SeqCst)
+  }
+}
 
 #[test]
 fn driver_executes_scheduled_task_and_close_is_idempotent() {
-  let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-  let scheduler = Arc::new(LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_millis(5)), clock));
-  let driver = RevolverSchedulerDriver::start(Arc::clone(&scheduler));
-
   let (tx, rx) = mpsc::channel();
-  let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
-  scheduler
-    .schedule_once(
-      Duration::from_millis(15),
-      Arc::new(FnSchedulerTask::new(move || {
-        let _ = tx.send(7u32);
-      })),
-      exec,
-    )
-    .expect("schedule_once");
+  let wheel = Arc::new(
+    ScriptedTick::new(None)
+      .then(TickOutcome::Sleep(Duration::from_millis(1)), None)
+      .then(TickOutcome::Advanced, None)
+      .then(
+        TickOutcome::Advanced,
+        Some(Box::new(move || {
+          tx.send(7u32).expect("the test waits for the task");
+        })),
+      ),
+  );
+  let driver = RevolverSchedulerDriver::start(Arc::clone(&wheel));
 
-  assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(7));
+  assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(7), "the driver steps the wheel past a sleep");
   driver.close();
   driver.close();
-  assert!(scheduler.is_closed());
+  assert!(wheel.is_closed());
 }
 
 #[test]
 fn driver_drop_closes_scheduler_and_runs_task_run_on_close() {
-  let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-  let scheduler = Arc::new(LightArrayRevolverScheduler::new(SchedulerSettings::new(Duration::from_secs(10)), clock));
   let runs = Arc::new(AtomicUsize::new(0));
   let runs_clone = Arc::clone(&runs);
-  let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
+  let wheel = Arc::new(ScriptedTick::new(Some(Box::new(move || {
+    runs_clone.fetch_add(1, Ordering::SeqCst);
+  }))));
 
   {
-    let _driver = RevolverSchedulerDriver::start(Arc::clone(&scheduler));
-    scheduler
-      .schedule_once(
-        Duration::from_secs(60),
-        Arc::new(FnSchedulerTask::run_on_close(move || {
-          runs_clone.fetch_add(1, Ordering::AcqRel);
-        })),
-        exec,
-      )
-      .expect("schedule run_on_close");
+    let _driver = RevolverSchedulerDriver::start(Arc::clone(&wheel));
   }
 
-  assert!(scheduler.is_closed());
-  assert_eq!(runs.load(Ordering::Acquire), 1);
+  assert!(wheel.is_closed(), "dropping the driver closes the wheel");
+  assert_eq!(wheel.closes.load(Ordering::SeqCst), 1, "the drop closes the wheel once");
+  assert_eq!(runs.load(Ordering::SeqCst), 1, "the work kept for closing runs once");
 }

@@ -30,16 +30,12 @@
 // the system has nothing left to do: before each input and at the end of the
 // run.
 //
-// What is compared: the log of the model, recorded in the same words by the
-// leaf's `post_stop_with_context`, the handler of its function ref, and a
-// recorder in a second system that watches the function ref and each actor
-// of the log; the hooks that received `TerminationHook`, which in the model
-// are the hooks registered when the system guardian starts to terminate; and
-// whether the system has ended, which in the model is the end of the root;
-// and the outcome of `when_terminated`. Each termination callback records its
-// name in the log, a refused registration records `refused:` and the name, and
-// a waker registered on `when_terminated` records `whenTerminated` when the
-// future completes.
+// The log records the leaf's `post_stop_with_context`, its function ref's
+// handler, and termination notices from a watcher in a second system. Each
+// termination callback records its name, a refused registration records
+// `refused:` and the name, and a waker records `whenTerminated` on completion.
+// The replay also checks which hooks have stopped, how many `TerminationHook`
+// messages reached each hook, and the system's completion and outcome.
 // The sources in Pekko v2.0.0 are the ones `system_termination_test.rs`
 // names: `FaultHandling.scala:180-266` and `ActorRefProvider.scala:346-377`.
 //
@@ -50,7 +46,7 @@
 use core::future::Future;
 use core::pin::Pin;
 use core::task::Context;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::task::{Wake, Waker};
 
@@ -83,7 +79,8 @@ impl Log {
 struct Step {
   action: String,
   log: Vec<String>,
-  hooks: std::collections::BTreeSet<String>,
+  hooks: BTreeSet<String>,
+  dead: BTreeSet<String>,
   sg_phase: String,
   outcome: String,
 }
@@ -97,6 +94,7 @@ struct Traces {
   ordinary_test: Vec<Step>,
   termination_hooks_test: Vec<Step>,
   hook_died_before_user_test: Vec<Step>,
+  hook_died_while_waiting_test: Vec<Step>,
   duplicate_hook_registration_test: Vec<Step>,
   stop_child_while_waiting_test: Vec<Step>,
   system_failure_test: Vec<Step>,
@@ -114,6 +112,7 @@ impl Traces {
       ("ordinaryTest", self.ordinary_test),
       ("terminationHooksTest", self.termination_hooks_test),
       ("hookDiedBeforeUserTest", self.hook_died_before_user_test),
+      ("hookDiedWhileWaitingTest", self.hook_died_while_waiting_test),
       ("duplicateHookRegistrationTest", self.duplicate_hook_registration_test),
       ("stopChildWhileWaitingTest", self.stop_child_while_waiting_test),
       ("systemFailureTest", self.system_failure_test),
@@ -130,6 +129,7 @@ impl Traces {
 struct Observed {
   log: Vec<String>,
   notified: BTreeMap<String, usize>,
+  stopped_hooks: BTreeSet<String>,
   terminated: bool,
   outcome: Option<&'static str>,
 }
@@ -139,12 +139,17 @@ impl Observed {
     [
       ("log", self.log != other.log),
       ("notified", self.notified != other.notified),
+      ("stopped_hooks", self.stopped_hooks != other.stopped_hooks),
       ("terminated", self.terminated != other.terminated),
       ("outcome", self.outcome != other.outcome),
     ]
     .into_iter()
     .filter_map(|(field, differs)| differs.then_some(field))
     .collect()
+  }
+
+  fn count(&self, event: &str) -> usize {
+    self.log.iter().filter(|entry| entry.as_str() == event).count()
   }
 }
 
@@ -370,7 +375,7 @@ impl World {
         self.hook(action).tell("register", self.system.dead_letters());
         self.system.run_until_idle();
       },
-      | _ if action.starts_with("hookDieBeforeUser(") => {
+      | _ if action.starts_with("hookDieBeforeUser(") || action.starts_with("hookDieWhileWaiting(") => {
         let hook = self.hook(action).clone();
         self.system.stop(&hook);
         self.system.run_until_idle();
@@ -405,6 +410,12 @@ impl World {
         .map(|(name, (_, notified))| (name.clone(), *notified.lock().expect("the count")))
         .filter(|&(_, count)| count > 0)
         .collect(),
+      stopped_hooks: self
+        .hooks
+        .iter()
+        .filter(|(_, (hook, _))| self.system.is_actor_terminated(hook))
+        .map(|(name, _)| name.clone())
+        .collect(),
       terminated: self.system.is_terminated(),
       outcome: self.system.when_terminated().result().map(|outcome| if outcome.is_ok() { "ok" } else { "failed" }),
     }
@@ -415,6 +426,7 @@ fn is_input(action: &str) -> bool {
   action.starts_with("request(")
     || action.starts_with("registerHook(")
     || action.starts_with("hookDieBeforeUser(")
+    || action.starts_with("hookDieWhileWaiting(")
     || action.starts_with("hookFinish(")
     || action == "stopSystemChild"
     || action.starts_with("registerCallback(")
@@ -430,13 +442,14 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
     let driven = world.drive(&step.action);
     assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
     if step.action == "enterSgTerminating" && step.sg_phase == "terminating" {
-      notified = step.hooks.iter().map(|hook| (hook.clone(), 1)).collect();
+      notified = step.hooks.difference(&step.dead).map(|hook| (hook.clone(), 1)).collect();
     }
     let quiet = steps.get(index + 1).is_none_or(|next| is_input(&next.action));
     if quiet {
       let model = Observed {
         log: step.log.clone(),
         notified: notified.clone(),
+        stopped_hooks: step.dead.clone(),
         terminated: step.log.iter().any(|e| e == "root"),
         outcome: match step.outcome.as_str() {
           | "" => None,
@@ -458,21 +471,38 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Box<Difference>> {
 #[test]
 fn system_termination_runs_replay_on_the_system() {
   let runs = Traces::load(include_str!("system_termination_traces.json")).runs();
-  assert_eq!(runs.len(), 8, "every replayed run is in the fixture");
-  for (run, steps) in runs {
-    replay(run, &steps).unwrap_or_else(|difference| panic!("{run}, {difference}"));
-  }
+  assert_eq!(runs.len(), 9, "every replayed run is in the fixture");
+  let differences: Vec<_> = runs
+    .into_iter()
+    .filter_map(|(run, steps)| replay(run, &steps).err().map(|difference| format!("{run}, {difference}")))
+    .collect();
+  assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
 /// Checks that the system rejects each run of a broken copy at the end of
 /// `action`, in exactly `fields`.
 fn assert_rejects(fixture: &str, expected: &[(&str, &str, &[&str])]) {
+  assert_rejects_with(fixture, expected, |_, _| {});
+}
+
+fn assert_rejects_with(fixture: &str, expected: &[(&str, &str, &[&str])], check: impl Fn(&str, &Difference)) {
   let runs = Traces::load(fixture).runs();
   assert_eq!(runs.len(), expected.len(), "the fixture holds the expected runs");
   for ((run, steps), &(expected_run, action, fields)) in runs.into_iter().zip(expected) {
     assert_eq!(run, expected_run);
     let difference = replay(run, &steps).expect_err("the system rejects the copy's run");
+    check(run, &difference);
     assert_eq!((difference.action.as_str(), difference.fields.as_slice()), (action, fields), "{run}, {difference}");
+  }
+}
+
+fn assert_log_counts(run: &str, difference: &Difference, events: &[&str], model_count: usize) {
+  for &event in events {
+    assert_eq!(
+      (difference.model.count(event), difference.system.count(event)),
+      (model_count, 1),
+      "{run}: {event} counts (model, system) at {difference}"
+    );
   }
 }
 
@@ -483,9 +513,10 @@ fn assert_rejects(fixture: &str, expected: &[(&str, &str, &[&str])]) {
 fn system_termination_replay_rejects_the_no_handler_mutant() {
   let mutant = Traces::load(include_str!("system_termination_no_handler_traces.json"));
   let runs = mutant.runs();
-  assert_eq!(runs.len(), 8);
+  assert_eq!(runs.len(), 9);
   for (run, steps) in runs {
     let difference = replay(run, &steps).expect_err("the system rejects the mutant's run");
+    assert_log_counts(run, &difference, &["handler"], 0);
     assert_eq!(difference.fields, ["log"], "{run} differs in the handler: {difference}");
   }
 }
@@ -494,9 +525,10 @@ fn system_termination_replay_rejects_the_no_handler_mutant() {
 // without their `postStop`.
 #[test]
 fn system_termination_replay_rejects_the_no_post_stop_mutant() {
-  assert_rejects(
+  assert_rejects_with(
     include_str!("system_termination_no_post_stop_traces.json"),
     &[("ordinaryTest", "completeWhenTerminated", &["log"]), ("terminationHooksTest", "enterSgTerminating", &["log"])],
+    |run, difference| assert_log_counts(run, difference, &["postStop", "handler"], 0),
   );
 }
 
@@ -506,7 +538,11 @@ fn system_termination_replay_rejects_the_no_post_stop_mutant() {
 fn system_termination_replay_rejects_the_no_wait_mutant() {
   assert_rejects(
     include_str!("system_termination_no_wait_traces.json"),
-    &[("terminationHooksTest", "completeWhenTerminated", &["log", "notified", "terminated", "outcome"])],
+    &[(
+      "terminationHooksTest",
+      "completeWhenTerminated",
+      &["log", "notified", "stopped_hooks", "terminated", "outcome"],
+    )],
   );
 }
 
@@ -514,9 +550,35 @@ fn system_termination_replay_rejects_the_no_wait_mutant() {
 // stopped before /user ended, and so waits for it and never stops.
 #[test]
 fn system_termination_replay_rejects_the_dead_hook_kept_mutant() {
-  assert_rejects(
+  assert_rejects_with(
     include_str!("system_termination_dead_hook_kept_traces.json"),
-    &[("hookDiedBeforeUserTest", "enterSgTerminating", &["log", "notified", "terminated", "outcome"])],
+    &[("hookDiedBeforeUserTest", "hookFinish(\"hookB\")", &["log", "stopped_hooks", "terminated", "outcome"])],
+    |run, difference| {
+      assert_eq!(difference.system.notified, BTreeMap::from([("hookB".to_owned(), 1)]), "{run}, {difference}");
+      assert!(difference.system.terminated && !difference.model.terminated, "{run}, {difference}");
+    },
+  );
+}
+
+// Negative control (#936): a copy whose system guardian ignores a hook that
+// stops while it waits for the hooks, and so waits for it and never stops.
+#[test]
+fn system_termination_replay_rejects_the_dead_hook_ignored_while_waiting_mutant() {
+  assert_rejects_with(
+    include_str!("system_termination_dead_hook_ignored_while_waiting_traces.json"),
+    &[(
+      "hookDiedWhileWaitingTest",
+      "hookDieWhileWaiting(\"hookB\")",
+      &["log", "stopped_hooks", "terminated", "outcome"],
+    )],
+    |run, difference| {
+      assert_eq!(
+        difference.system.notified,
+        BTreeMap::from([("hookA".to_owned(), 1), ("hookB".to_owned(), 1)]),
+        "{run}, {difference}"
+      );
+      assert!(difference.system.terminated && !difference.model.terminated, "{run}, {difference}");
+    },
   );
 }
 
@@ -526,7 +588,7 @@ fn system_termination_replay_rejects_the_dead_hook_kept_mutant() {
 fn system_termination_replay_rejects_the_stop_child_while_waiting_mutant() {
   assert_rejects(
     include_str!("system_termination_stop_child_while_waiting_traces.json"),
-    &[("stopChildWhileWaitingTest", "completeWhenTerminated", &["log", "terminated", "outcome"])],
+    &[("stopChildWhileWaitingTest", "completeWhenTerminated", &["log", "stopped_hooks", "terminated", "outcome"])],
   );
 }
 
@@ -566,9 +628,10 @@ fn system_termination_replay_rejects_the_callbacks_in_registration_order_mutant(
 // Negative control (#480): a copy that runs the termination callbacks twice.
 #[test]
 fn system_termination_replay_rejects_the_callbacks_twice_mutant() {
-  assert_rejects(
+  assert_rejects_with(
     include_str!("system_termination_callbacks_twice_traces.json"),
     &[("ordinaryTest", "completeWhenTerminated", &["log"])],
+    |run, difference| assert_log_counts(run, difference, &["cbA", "cbB"], 2),
   );
 }
 

@@ -42,7 +42,6 @@ use alloc::{
 use core::{
   hash::{BuildHasher, Hasher},
   net::{Ipv6Addr, SocketAddr, SocketAddrV6},
-  time::Duration,
 };
 use std::{
   collections::hash_map::RandomState,
@@ -54,10 +53,6 @@ use std::{
 use fraktor_actor_port::{HostDnsConfiguration, ResolvConf};
 
 use super::{read_name_servers, SystemHostDnsConfiguration};
-use crate::kernel::io::dns::{
-  DnsSettingsConfig, DnsSettingsError, DnsSettingsValues, NameserversSetting, NdotsSetting, SearchDomainsSetting,
-  TtlSetting,
-};
 
 // A temporary directory this test created, removed when the test ends.
 //
@@ -144,18 +139,6 @@ fn addr(text: &str) -> SocketAddr {
 
 fn strings(items: &[&str]) -> Vec<String> {
   items.iter().map(ToString::to_string).collect()
-}
-
-fn default_config() -> DnsSettingsConfig {
-  DnsSettingsConfig::new(
-    NameserversSetting::Default,
-    Duration::from_secs(5),
-    SearchDomainsSetting::Default,
-    NdotsSetting::Default,
-    TtlSetting::Forever,
-    TtlSetting::Never,
-    "thread-local-random",
-  )
 }
 
 // Outside Windows the production constructor reads the host's
@@ -380,45 +363,39 @@ fn each_call_reads_the_file_again() {
   assert_eq!(host.name_servers(), Some(vec![addr("192.0.2.2:53")]));
 }
 
-// The `"default"` settings take the host's values through the kernel port.
+// The `"default"` settings take what the host reads here; the kernel's
+// `DnsSettingsValues` tests show that they keep it as it is.
 #[test]
 fn default_settings_take_the_values_from_the_file() {
   let (_dir, host) = host_with("nameserver 192.0.2.1\nnameserver 2001:db8::1\nsearch example.com\noptions ndots:2\n");
-  let values = DnsSettingsValues::new(&default_config(), &host).expect("the host has name servers");
-  assert_eq!(values.name_servers(), &[addr("192.0.2.1:53"), addr("[2001:db8::1]:53")]);
-  assert_eq!(values.search_domains(), strings(&["example.com"]).as_slice());
-  assert_eq!(values.ndots(), 2);
+  assert_eq!(host.name_servers(), Some(vec![addr("192.0.2.1:53"), addr("[2001:db8::1]:53")]));
+  assert_eq!(host.resolv_conf(), Some(ResolvConf::new(strings(&["example.com"]), 2)));
 }
 
-// Without a file the default name servers cannot be determined, the original's
-// `IllegalStateException`.
+// Without a file the host has no name servers, so the default name servers
+// cannot be determined, the original's `IllegalStateException`.
 #[test]
 fn default_name_servers_fail_without_a_file() {
   let dir = TempDir::new();
   let host = SystemHostDnsConfiguration::reading(dir.path().join("missing"));
-  assert_eq!(
-    DnsSettingsValues::new(&default_config(), &host),
-    Err(DnsSettingsError::UnableToDetermineDefaultNameservers)
-  );
+  assert_eq!(host.name_servers(), None);
 }
 
-// An unparseable `resolv.conf` leaves the search list empty and `ndots` at 1.
+// An unparseable `resolv.conf` is none, so the settings leave the search list
+// empty and `ndots` at 1.
 #[test]
 fn an_unparseable_resolv_conf_falls_back_to_the_original_defaults() {
   let (_dir, host) = host_with("nameserver 192.0.2.1\nsearch example.com\noptions ndots:x\n");
-  let values = DnsSettingsValues::new(&default_config(), &host).expect("the host has name servers");
-  assert!(values.search_domains().is_empty());
-  assert_eq!(values.ndots(), 1);
+  assert_eq!(host.name_servers(), Some(vec![addr("192.0.2.1:53")]));
+  assert_eq!(host.resolv_conf(), None);
 }
 
-// The `"default"` settings take a full-width `ndots` and the search list from
-// the file, instead of falling back to the defaults.
+// A full-width `ndots` is read with the search list, instead of falling back
+// to the defaults.
 #[test]
 fn default_settings_take_a_full_width_ndots_from_the_file() {
   let (_dir, host) = host_with("nameserver 192.0.2.1\nsearch example.com\noptions ndots:\u{0663}\n");
-  let values = DnsSettingsValues::new(&default_config(), &host).expect("the host has name servers");
-  assert_eq!(values.search_domains(), strings(&["example.com"]).as_slice());
-  assert_eq!(values.ndots(), 3);
+  assert_eq!(host.resolv_conf(), Some(ResolvConf::new(strings(&["example.com"]), 3)));
 }
 
 // A decimal digit outside the BMP is not a digit to `Integer.parseInt`, so the
@@ -428,10 +405,7 @@ fn default_settings_take_a_full_width_ndots_from_the_file() {
 fn a_supplementary_digit_ndots_falls_back_to_the_original_defaults() {
   let (_dir, host) = host_with("nameserver 192.0.2.1\nsearch example.com\noptions ndots:\u{1D7D3}\n");
   assert_eq!(host.resolv_conf(), None);
-  let values = DnsSettingsValues::new(&default_config(), &host).expect("the host has name servers");
-  assert_eq!(values.name_servers(), &[addr("192.0.2.1:53")]);
-  assert!(values.search_domains().is_empty());
-  assert_eq!(values.ndots(), 1);
+  assert_eq!(host.name_servers(), Some(vec![addr("192.0.2.1:53")]));
 }
 
 // The JDK keeps `192.0.2.1#local` as one value, and the `dns://` URI ends its
@@ -461,8 +435,7 @@ fn a_name_server_ends_where_the_uri_authority_ends() {
 #[test]
 fn default_name_servers_read_an_address_with_a_trailing_comment() {
   let (_dir, host) = host_with("nameserver 192.0.2.1#local\n");
-  let values = DnsSettingsValues::new(&default_config(), &host).expect("the host has a name server");
-  assert_eq!(values.name_servers(), &[addr("192.0.2.1:53")]);
+  assert_eq!(host.name_servers(), Some(vec![addr("192.0.2.1:53")]));
 }
 
 // The original's `ResolvConfParser` has no trailing comments: on a `search`

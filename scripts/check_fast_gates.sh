@@ -74,6 +74,7 @@ if selected python; then
   uv run python3 scripts/pub_api_diff_test.py
   uv run --with pyyaml python3 scripts/check_pekko_differences_test.py
   uv run python3 scripts/check_fast_gates_test.py
+  uv run python3 scripts/compare_test_runs_test.py
 fi
 
 if selected ledger; then
