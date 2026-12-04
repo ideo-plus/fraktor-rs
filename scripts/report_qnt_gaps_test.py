@@ -112,22 +112,6 @@ class ReportTests(unittest.TestCase):
                           '}\nmodule other {\n  run stopChildWhileWaitingForHooksTest = true\n}\n', encoding="utf-8")
         self.assertIn("## 期待する run の欠落 (1)\n\n- `bug-634`", self.report())
 
-    def test_only_the_target_of_a_mutant_gets_credit(self):
-        for path in (REPLAYS, TARGETS):
-            shutil.copyfile(ROOT / path, self.root / path)
-        self.copy_replay(PERMIT_SPEC, "HEAD")
-        report = self.report()
-        for label in ("到達", "Quint の変異検出", "Rust の変異拒否", "修正前の失敗"):
-            self.assertIn(f"{label}（記録あり）", report)
-        self.assertIn("二段目に到達しなかった", report)
-
-        def reuse_wrong_control(doc):
-            targets = doc["targets"]
-            targets["bug-688-c8"]["evidence"]["rust"] = targets["bug-430"]["evidence"]["rust"]
-
-        self.edit_json(TARGETS, reuse_wrong_control)
-        self.assertIn("Rust の変異拒否（未充足）対象 `bug-430` の証跡", self.report())
-
     def test_seeded_replay_needs_reach_evidence_and_bounds(self):
         replay = "execution-permit-lend"
         self.edit_json(REPLAYS, lambda rows: rows.update({PERMIT_SPEC: {replay: {
@@ -153,6 +137,123 @@ class ReportTests(unittest.TestCase):
 
         self.edit_json(TARGETS, lambda doc: doc["targets"]["bug-688-lend"]["evidence"]["reach"].pop("steps"))
         self.assertIn("到達（未充足）乱択の seed、試行数、最大ステップ数か固定トレースがない", self.report())
+
+
+class EvidencePolicyTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        entries = json.loads((ROOT / REPLAYS).read_text())[PERMIT_SPEC]
+        self.replays = {PERMIT_SPEC: entries}
+        target = json.loads((ROOT / TARGETS).read_text())["targets"]["bug-430"]
+        self.targets = {"bug-688-c8": {
+            "issue": 688, "tracking_issue": 1088, "behavior": "publication の二段目の try_lend を使い回す",
+            "spec": PERMIT_SPEC, "module": "execution_permit", "run": "publicationReentryWhileHeldTest",
+            "replay": "execution-permit-publication-reentry",
+            "evidence": {"pending": {"reach": "#1091 の公開 API の試験は二段目に到達しなかった"}},
+        }}
+        self.write(REPLAYS, self.replays)
+        self.write_targets()
+        self.copy_file(PERMIT_SPEC)
+        for entry in entries.values():
+            self.copy_file(entry["source"])
+            self.copy_file(entry["fixture"])
+        git(self.root, "init", "-q")
+        self.base = self.snapshot()
+        self.targets["bug-430"] = target
+
+    def write(self, path, value):
+        destination = self.root / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(value), encoding="utf-8")
+
+    def write_targets(self):
+        self.write(TARGETS, {"targets": self.targets, "retired": {}})
+
+    def copy_file(self, path):
+        destination = self.root / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, destination)
+
+    def snapshot(self):
+        git(self.root, "add", ".")
+        git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "baseline")
+        return git(self.root, "rev-parse", "HEAD").strip()
+
+    def report(self, *args):
+        self.write_targets()
+        command = [sys.executable, str(ROOT / "scripts/report_qnt_gaps.py"), "--root", str(self.root), "--base", self.base]
+        return subprocess.run([*command, *args], capture_output=True, text=True)
+
+    def test_new_evidence_passes_and_old_gap_is_reported(self):
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("## 基点からある未充足 (1)\n\n- `bug-688-c8`", result.stdout)
+        self.assertIn("二段目に到達しなかった", result.stdout)
+        for label in ("到達", "Quint の変異検出", "Rust の変異拒否", "修正前の失敗"):
+            self.assertIn(f"{label}（記録あり）", result.stdout)
+
+    def test_reusing_a_control_from_another_target_fails(self):
+        evidence = self.targets["bug-430"]["evidence"]
+        evidence["rust"]["target"] = "bug-688-c8"
+        self.targets["bug-430"]["tracking_issue"] = 1088
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Rust の変異拒否（未充足）対象 `bug-688-c8` の証跡", result.stdout)
+        self.assertEqual(self.report().returncode, 0)
+
+    def test_missing_reach_or_seed_fails(self):
+        target = self.targets["bug-430"]
+        reach = target["evidence"].pop("reach")
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("経路に到達した記録がない", result.stdout)
+
+        target.pop("run")
+        target["evidence"]["reach"] = reach
+        replay = self.replays[PERMIT_SPEC][target["replay"]]
+        replay.pop("fixture")
+        self.write(REPLAYS, self.replays)
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("乱択の seed、試行数、最大ステップ数か固定トレースがない", result.stdout)
+
+    def test_loss_of_a_run_is_detected_against_the_base_files(self):
+        self.write_targets()
+        self.base = self.snapshot()
+        spec = self.root / PERMIT_SPEC
+        spec.write_text(spec.read_text().replace("run bugReadDeadLettersBorrowingTest", "run renamedMutantTest"))
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-430`", result.stdout)
+
+    def test_before_fix_can_be_pending_with_a_reason_and_tracking_issue(self):
+        target = self.targets["bug-430"]
+        target["evidence"].pop("before_fix")
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        target["tracking_issue"] = 923
+        target["evidence"]["pending"] = {"before_fix": "修正前の実装の実測待ち"}
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_positive_and_negative_replays_must_each_be_selected(self):
+        selected = [row["test"] for replay_id, row in self.replays[PERMIT_SPEC].items() if "dead-letters" in replay_id]
+        binary = {"target": "execution_permit_mbt", "manifest": "tools/no-std-reentry-verify/Cargo.toml", "listed": True,
+                  "mode": "normal", "compiled": selected, "ignored": []}
+        record = {"job": "no-std-reentry", "step": "no-std reentry verify (#689)", "command": ["cargo", "test"],
+                  "error": None, "binaries": [binary]}
+        args = ("--enforce", "--selection-job", "no-std-reentry", "--lists", str(self.root / "lists"))
+        for missing in [None, *selected]:
+            with self.subTest(missing=missing):
+                binary["selected"] = [test for test in selected if test != missing]
+                self.write("lists/run.json", record)
+                result = self.report(*args)
+                self.assertEqual(result.returncode, int(missing is not None), result.stdout + result.stderr)
+                if missing is not None:
+                    self.assertIn("libtest のフィルタで外れる", result.stdout)
 
 
 if __name__ == "__main__":

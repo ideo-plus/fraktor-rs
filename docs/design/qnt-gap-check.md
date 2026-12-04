@@ -77,11 +77,15 @@
 
 モデルの変異を退けた試験が成功しても、修正前の実装で試験が落ちたことはまだ分からない。ビルド失敗や対象の操作に入る前の失敗は、修正前の証跡に数えない。報告は対象 ID が異なる証跡を除外する。変異が対象の前提と操作を変え、その結果を Rust の再生が照合しているかは、差の記録とテストをレビューして判断する。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[ブランチ CI](ci-branch-run.md)
 
-### 新規・変更の対象から必須にする案
+### 必須化の候補は新規・変更の対象から判定する
 
-新規の対象と、前提・操作・観測結果または再生を変更した対象から、正の再生の到達、Quint による仕様の変異の検出、Rust による変異トレースの拒否を求める。正の再生と Rust の負の対照が CI で実際に選ばれることは #922 の一覧で確認する。判断が済むまでは到達と対照の不足を CI の報告に出す。新しく登録した例の Rust 試験も、`selection_tracking_issue` を付けて選択の結果を報告する。
+候補では、新規の対象と、前提・操作・観測結果または再生を変更した対象に、正の再生の到達、Quint による仕様の変異の検出、Rust による変異トレースの拒否を求める。正の再生と Rust の負の対照が CI で実際に選ばれることは #922 の一覧で確認する。新規・変更した対象の試験が選ばれない場合は、`selection_tracking_issue` があっても候補の未充足に出す。候補の結果は CI に報告する。
 
-修正前の実装での失敗は実測を別に記録する。未測のときは `evidence.pending.before_fix` に理由を書き、対象行の `tracking_issue` で追う。すでにある未充足も、欠けている証跡と理由を同じ `pending` に書き、追跡先を示す。基線から追加・変更した対象を CI で調べ、以前からある不足は追跡先とともに報告する。証跡を削除した対象や、新しい不足に追跡先だけを足した対象も、今回の変更として扱う。対象外の判断は #877 の C 区分に基づき、bug PR の本文に理由を残す。対象一覧から行を除く場合は、`retired` にも理由を残す。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[#923](https://github.com/ideo-plus/fraktor-rs/issues/923)
+旧い実装を直接試していないときは `evidence.pending.before_fix` に理由を書き、対象行の `tracking_issue` で追う。バグ修正の失敗の確認には、修正前の実装か、同じ不具合を再現する実装側の負の対照を使う。Quint の変異検出はモデル側の証跡になる。
+
+候補の判定には、通常の PR の `base.sha` または `merge_group` の `base_sha` を使う。基点の対応表、仕様、Rust の宣言、fixture を読み、同じ証跡が基点にも欠けていた場合は、対象の `tracking_issue` とともに報告する。基点にあった証跡が欠けた場合は未充足になる。新しい不足に追跡先を加えても判定は変わらない。対象外の判断は #877 の C 区分に基づき、bug PR の本文に理由を残す。対象一覧から行を除く場合は `retired` にも理由を残す。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[#923](https://github.com/ideo-plus/fraktor-rs/issues/923)
+
+`python3 scripts/report_qnt_gaps.py --base origin/main --enforce` で候補の未充足がある場合の終了コードを確認できる。試験の選択は、同じ基点で `--selection-job <job> --lists <一覧のディレクトリ>` を使う。CI では `--enforce` を付けず、各 job のサマリーに結果を出す。ブランチ CI で基点を指定する場合は `syn-check-base` に SHA を渡す。
 
 ### 初回の報告を実行する
 
@@ -94,9 +98,9 @@
 | 対象 | 報告で確認できる差 |
 |---|---|
 | `bug-430` | `readDeadLetters` の応答を固定トレースで照合する。Quint は `deadLettersAnswer` の違反を検出する。Rust は変異の `Refused` を `Read` との差で退ける。修正前の実装でも、同じ操作で正の再生が `Read` を期待して落ちた。 [#1091](https://github.com/ideo-plus/fraktor-rs/pull/1091)、[RED の CI](https://github.com/ideo-plus/fraktor-rs/actions/runs/47410591628/job/145312742876) |
-| `bug-688-c8` | 同じモデルの通常の `call` は乱択で再生され、再入を拒む変異もある。publication の二段目の `try_lend` は別の操作で、#1091 の試験はそこに到達しなかった。報告は到達と対照の不足を示し、#1088 を追跡先に出す。 [#739](https://github.com/ideo-plus/fraktor-rs/issues/739)、[#1088](https://github.com/ideo-plus/fraktor-rs/issues/1088) |
+| `bug-688-c8`（試験の入力） | 同じモデルの通常の `call` は乱択で再生され、再入を拒む変異もある。publication の二段目の `try_lend` は別の操作で、#1091 の試験はそこに到達しなかった。試験はこの行を基点に置き、報告に証跡の不足と追跡先 #1088 が出ることを確かめる。 [#739](https://github.com/ideo-plus/fraktor-rs/issues/739)、[#1088](https://github.com/ideo-plus/fraktor-rs/issues/1088) |
 
-`python3 scripts/report_qnt_gaps_test.py` には、#430 の Rust の負の対照を #688 C8 に置いても証跡に数えない例がある。乱択の例では、通常の `call` が `REUSED` を返す試験を対象にし、再現条件を省くと未充足になることを確かめる。
+`python3 scripts/report_qnt_gaps_test.py` では、#430 の対象に #688 C8 を指す負の対照を置くと候補の判定が失敗する。乱択の例では、通常の `call` が `REUSED` を返す試験を対象にし、再現条件を省くと未充足になることを確かめる。CI では対象ごとの証跡と実テスト一覧を使う `EvidencePolicyTests` を実行する。
 
 対象を削除する変更では、同じ ID と削除理由を対象一覧の `retired` に記録する。`--base` を渡すと、基線にだけある対象 ID、以前の `.qnt` と `run`、削除理由が報告に出る。理由欄が空の場合は「理由未記載」と表示する。
 

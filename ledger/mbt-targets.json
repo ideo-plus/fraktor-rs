@@ -63,27 +63,9 @@
       "run": "stopChildWhileWaitingForHooksTest",
       "replay": "system-termination"
     },
-    "bug-688-c8": {
-      "issue": 688,
-      "tracking_issue": 1088,
-      "behavior": "publication の二段目の try_lend が同じ文脈の許可を使い回す",
-      "spec": "crates/fraktor-actor/specs/execution_permit.qnt",
-      "module": "execution_permit",
-      "run": "publicationReentryWhileHeldTest",
-      "replay": "execution-permit-publication-reentry",
-      "evidence": {
-        "operation": "同じ文脈が許可を持つ状態で publication の二段目の try_lend を呼ぶ",
-        "observation": "許可を使い回して publication を進め、仕事を積み直さない",
-        "pending": {
-          "reach": "#1091 の公開 API の試験は二段目に到達しなかった",
-          "quint": "モデルの step は call、leave、unwindAll を扱う。publication の二段目の変異は #1088 で追う",
-          "rust": "refuses-reentry は通常の call を拒む変異。二段目の try_lend を外す変異の再生は #1088 で追う",
-          "before_fix": "使い回しを外したブランチ CI でも #1091 の再生が通った。二段目に到達する再生と RED は #1088 で追う"
-        }
-      }
-    },
     "bug-708": {
       "issue": 708,
+      "tracking_issue": 858,
       "behavior": "受信中に terminate を呼ぶと、受信が戻ってから post_stop が実行される",
       "spec": "crates/fraktor-actor/specs/terminate_from_receive.qnt",
       "module": "terminate_from_receive",

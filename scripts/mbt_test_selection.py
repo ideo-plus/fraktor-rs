@@ -105,7 +105,8 @@ def targets_by_replay(root):
     by_replay = {}
     for name, target in json.loads(path.read_text(encoding="utf-8"))["targets"].items():
         by_replay.setdefault(target["replay"], []).append(name)
-        mutant = target.get("evidence", {}).get("rust", {})
+        evidence = target.get("evidence", {})
+        mutant = evidence.get("rust", {})
         if mutant.get("target") == name and mutant.get("replay") and mutant["replay"] != target["replay"]:
             by_replay.setdefault(mutant["replay"], []).append(name)
     return by_replay
