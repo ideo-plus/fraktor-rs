@@ -18,4 +18,4 @@
 
 mod mbt_support_test;
 
-pub(crate) use mbt_support_test::{pick, run_mbt, Mutant};
+pub(crate) use mbt_support_test::{assert_rejected_as_named, pick, run_mbt, Mutant};

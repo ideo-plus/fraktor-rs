@@ -31,24 +31,16 @@ use alloc::{
   string::{String, ToString},
   vec::Vec,
 };
-use core::{
-  cell::Cell,
-  panic::AssertUnwindSafe,
-  sync::atomic::{AtomicUsize, Ordering},
-  time::Duration,
-};
+use core::{cell::Cell, panic::AssertUnwindSafe, time::Duration};
 
-use quint_connect::{
-  runner::{run_test, Config, RunConfig},
-  Driver, Result, State, Step,
-};
+use quint_connect::{Driver, Result, State, Step};
 use serde::{Deserialize, Deserializer};
 
 use super::death_watch_executor;
 use crate::kernel::{
   executor::{Executor, GatedExecutor},
   sync::Arc,
-  tests::{pick_i64, run_mbt},
+  tests::{assert_rejects_mutants, pick_i64, run_mbt, TraceMutant},
 };
 
 // Threads and systems are 1 and 2 in the model; 0 is "no owner".
@@ -412,68 +404,42 @@ fn execution_permit_mbt() {
   }
 }
 
+type Mutant = TraceMutant<'static, PermitState>;
+
 // Negative controls: each mutant breaks one rule of the model, and the real
-// executor must reject the mutant's traces at the first step that differs.
-// A same-thread call into a held system is refused, as before #688.
-const REFUSES_REENTRY: (&str, &str) = ("if (held(t, s)) all {", "if (false) all {");
-// An unwind gives back no permit.
-const UNWIND_KEEPS_OWNER: (&str, &str) =
-  ("owner' = systems.mapBy(s => if (held(t, s)) 0 else owner.get(s)),", "owner' = owner,");
-// The return of a reusing call gives back the permit taken further out.
-const REUSE_RELEASES: (&str, &str) = ("owner' = if (took) owner.set(s, 0) else owner,", "owner' = owner.set(s, 0),");
-
-static NEXT_MUTANT: AtomicUsize = AtomicUsize::new(0);
-
-// A copy of the spec with one mutation, in a directory of its own.
-struct Mutant {
-  dir: std::path::PathBuf,
-}
-
-impl Mutant {
-  fn new(variant: &str, (from, to): (&str, &str)) -> Self {
-    let source = std::fs::read_to_string(SPEC).expect("the spec is readable");
-    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation applies exactly once");
-    let call = NEXT_MUTANT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("fraktor-execution-permit-{}-{call}-{variant}", std::process::id()));
-    std::fs::create_dir(&dir).expect("a new directory for this mutant");
-    let mutant = Self { dir };
-    std::fs::write(mutant.spec(), source.replacen(from, to, 1)).expect("the mutant is written");
-    mutant
-  }
-
-  fn spec(&self) -> std::path::PathBuf {
-    self.dir.join("execution_permit.qnt")
-  }
-}
-
-impl Drop for Mutant {
-  fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.dir);
-  }
-}
-
+// executor must reject the mutant's traces at the first step that differs, on
+// what the rule decides (#979).
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn execution_permit_mbt_rejects_each_mutant() {
-  for (variant, mutation) in [
-    ("refuses-reentry", REFUSES_REENTRY),
-    ("unwind-keeps-owner", UNWIND_KEEPS_OWNER),
-    ("reuse-releases", REUSE_RELEASES),
-  ] {
-    let mutant = Mutant::new(variant, mutation);
-    let config = Config {
-      test_name: format!("execution_permit {variant}"),
-      gen_config: RunConfig {
-        spec: mutant.spec().to_str().expect("a UTF-8 spec path").into(),
-        main: None,
-        init: None,
-        step: None,
-        max_samples: Some(SAMPLES),
-        max_steps: Some(STEPS),
-        seed: SEED.into(),
+  assert_rejects_mutants(
+    "execution_permit",
+    SPEC,
+    None,
+    (SEED, SAMPLES, STEPS),
+    &[
+      // A same-thread call into a held system is refused, as before #688.
+      Mutant {
+        name: "refuses-reentry",
+        from: "if (held(t, s)) all {",
+        to: "if (false) all {",
+        differs: |model, rust| model.last != rust.last,
       },
-    };
-    let error = run_test(PermitDriver::default(), config).expect_err("the real executor rejects the mutant's traces");
-    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
-  }
+      // An unwind gives back no permit.
+      Mutant {
+        name: "unwind-keeps-owner",
+        from: "owner' = systems.mapBy(s => if (held(t, s)) 0 else owner.get(s)),",
+        to: "owner' = owner,",
+        differs: |model, rust| model.owner != rust.owner,
+      },
+      // The return of a reusing call gives back the permit taken further out.
+      Mutant {
+        name: "reuse-releases",
+        from: "owner' = if (took) owner.set(s, 0) else owner,",
+        to: "owner' = owner.set(s, 0),",
+        differs: |model, rust| model.owner != rust.owner,
+      },
+    ],
+    PermitDriver::default,
+  );
 }
