@@ -12,7 +12,7 @@ PR はマージするために作る。修正の前に試験が落ちる（RED�
 gh workflow run ci.yml -R ideo-plus/fraktor-rs --ref probe/123-example-red -f jobs=check
 ```
 
-`jobs` には `all`（既定）・`check`・`quint`・`no-std-reentry`・`kernel-no-std`・`execution-host-link-check`・`windows` のどれかを渡す。`quint` は、仕様の検査・MBT・フィクスチャの検査の3つのジョブを並べて流す。各ジョブの中身は PR のときと同じである。手動の起動は、デフォルトブランチの ci.yml にこの定義があるときに使える。ブランチ側の ci.yml も読まれるので、古いブランチでは先に main を取り込む。
+`jobs` には `all`（既定）・`check`・`quint`・`no-std-reentry`・`kernel-no-std`・`execution-host-link-check`・`fsm-timer-scan-coverage`・`windows` のどれかを渡す。`quint` は、仕様の検査・MBT・フィクスチャの検査の3つのジョブを並べて流す。`fsm-timer-scan-coverage` は、FSM のタイマ取り消しで走査した行数を検査する。各ジョブの中身は PR のときと同じである。手動の起動は、デフォルトブランチの ci.yml にこの定義があるときに使える。ブランチ側の ci.yml も読まれるので、古いブランチでは先に main を取り込む。
 
 ## 結果の読み方
 

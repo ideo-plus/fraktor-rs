@@ -145,46 +145,52 @@ impl Drop for ModelEntry {
   }
 }
 
+/// A mutant of a spec for [`assert_rejects_mutants`]: the spec with `from`
+/// replaced by `to`, whose traces the implementation must reject where
+/// `differs(model, implementation)` holds. A random trace does not fix the
+/// action at which the replay first differs, so only the difference is named
+/// (#979).
+pub(crate) struct TraceMutant<'a, S> {
+  pub(crate) name: &'a str,
+  pub(crate) from: &'a str,
+  pub(crate) to: &'a str,
+  pub(crate) differs: fn(&S, &S) -> bool,
+}
+
 /// Asserts that `driver` rejects the traces of each mutant of `spec`: a copy
 /// of the spec (a path under the crate, as `run_mbt` takes it) with `from`
 /// replaced by `to`, in a temporary directory of its own. Each mutant is
 /// replayed with the same seed and bounds as the spec's own model-based test,
-/// and the replay must stop at a state where the model and the implementation
-/// differ (#739).
+/// and the replay must stop at the first state where the model and the
+/// implementation differ, on the difference the mutant names (#739, #979).
 pub(crate) fn assert_rejects_mutants<D: Driver>(
   test_name: &str,
   spec: &str,
   main: Option<&str>,
   (seed, max_samples, max_steps): (&str, usize, usize),
-  mutants: &[(&str, &str, &str)],
+  mutants: &[TraceMutant<'_, D::State>],
   driver: impl Fn() -> D,
 ) {
   static NEXT: AtomicUsize = AtomicUsize::new(0);
   let source = std::fs::read_to_string(spec).expect("read the spec");
   let file = std::path::Path::new(spec).file_name().expect("a spec file").to_owned();
-  for &(variant, from, to) in mutants {
-    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in {spec}");
+  assert_all_rejected(mutants.iter().map(|&TraceMutant { name, from, to, differs }| {
+    assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
     let dir = std::env::temp_dir().join(format!(
-      "fraktor-actor-mutant-{}-{variant}-{}",
+      "fraktor-actor-mutant-{}-{name}-{}",
       std::process::id(),
       NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("create the mutant directory");
-    let mutant = dir.join(&file);
-    std::fs::write(&mutant, source.replacen(from, to, 1)).expect("write the mutant");
-    let result = replay_mbt(
-      &format!("{test_name} {variant}"),
-      mutant.to_str().expect("a UTF-8 temporary path"),
-      main,
-      seed,
-      max_samples,
-      max_steps,
-      driver(),
-    );
+    let path = dir.join(&file);
+    std::fs::write(&path, source.replacen(from, to, 1)).expect("write the mutant");
+    let path = path.to_str().expect("a UTF-8 temporary path");
+    let verdict = rejected_as_named(&format!("{test_name} {name}"), driver(), None, differs, |observed| {
+      replay_mbt(&format!("{test_name} {name}"), path, main, seed, max_samples, max_steps, observed)
+    });
     let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the implementation rejects the mutant's traces");
-    assert_eq!(error.to_string(), "State invariant failed", "{test_name} {variant}");
-  }
+    verdict
+  }));
 }
 
 /// `source` without the `.expect(...)` of its runs. A mutant breaks what the
@@ -245,7 +251,7 @@ struct Observation<S> {
 
 /// `D` with each state compared through [`ObservedState`], which keeps the
 /// first divergence in the shared observation.
-struct ObservedDriver<D: Driver> {
+pub(crate) struct ObservedDriver<D: Driver> {
   driver: D,
   observation: Rc<RefCell<Observation<D::State>>>,
 }
@@ -265,7 +271,7 @@ impl<D: Driver> Driver for ObservedDriver<D> {
 
 /// A state of `D`. The runner compares the model's state, which has no
 /// observation, with the implementation's.
-struct ObservedState<D: Driver> {
+pub(crate) struct ObservedState<D: Driver> {
   state: D::State,
   observation: Option<Rc<RefCell<Observation<D::State>>>>,
 }
@@ -308,6 +314,46 @@ impl<D: Driver> State<ObservedDriver<D>> for ObservedState<D> {
   }
 }
 
+/// Replays `driver` through `replay`, which runs it against the traces of a
+/// negative control, and answers whether the replay was rejected as `name`
+/// says: at the first state that differs from the model, after the action
+/// `at` when the control fixes it, and where `differs(model, implementation)`
+/// holds. A rejection on any other difference does not show that the
+/// implementation keeps the rule the control breaks (#969, #979).
+pub(crate) fn rejected_as_named<D: Driver>(
+  name: &str,
+  driver: D,
+  at: Option<&str>,
+  differs: fn(&D::State, &D::State) -> bool,
+  replay: impl FnOnce(ObservedDriver<D>) -> Result,
+) -> core::result::Result<(), String> {
+  let observation = Rc::new(RefCell::new(Observation { action: String::new(), differs, divergence: None }));
+  let result = replay(ObservedDriver { driver, observation: observation.clone() });
+  let divergence = observation.borrow_mut().divergence.take();
+  let expected_at = at.map_or_else(String::new, |at| format!(" after {at}"));
+  match (result, divergence) {
+    | (Err(error), Some(divergence))
+      if error.to_string() == "State invariant failed"
+        && at.is_none_or(|at| divergence.action == at)
+        && divergence.expected =>
+    {
+      Ok(())
+    },
+    | (Err(error), Some(divergence)) => Err(format!(
+      "{name}: expected a rejection{expected_at} on the difference it names, got `{error}` after {}\nmodel: {}\nimplementation: {}",
+      divergence.action, divergence.model, divergence.implementation
+    )),
+    | (result, _) => Err(format!("{name}: expected a rejection{expected_at}, got {result:?}")),
+  }
+}
+
+/// Asserts that each negative control was rejected as it names, listing every
+/// one that was not.
+pub(crate) fn assert_all_rejected(verdicts: impl IntoIterator<Item = core::result::Result<(), String>>) {
+  let failures: Vec<String> = verdicts.into_iter().filter_map(core::result::Result::err).collect();
+  assert!(failures.is_empty(), "the implementation does not reject these controls as named:\n{}", failures.join("\n"));
+}
+
 /// Asserts that `driver` rejects one named run of each mutant of `spec`, the
 /// way [`assert_rejects_mutants`] does for random traces: each mutant is a
 /// copy of the spec with `from` replaced by `to` and without the `.expect(...)`
@@ -322,9 +368,7 @@ pub(crate) fn assert_rejects_run_mutants<D: Driver>(
   static NEXT: AtomicUsize = AtomicUsize::new(0);
   let source = std::fs::read_to_string(spec).expect("read the spec");
   let file = std::path::Path::new(spec).file_name().expect("a spec file").to_owned();
-  let mut failures = Vec::new();
-  for mutant in mutants {
-    let RunMutant { name, from, to, run, at, differs } = *mutant;
+  assert_all_rejected(mutants.iter().map(|&RunMutant { name, from, to, run, at, differs }| {
     assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
     let dir = std::env::temp_dir().join(format!(
       "fraktor-actor-run-mutant-{}-{name}-{}",
@@ -344,21 +388,11 @@ pub(crate) fn assert_rejects_run_mutants<D: Driver>(
         seed: seed.to_string(),
       },
     };
-    let observation = Rc::new(RefCell::new(Observation { action: String::new(), differs, divergence: None }));
-    let result = run_test(ObservedDriver { driver: driver(), observation: observation.clone() }, config);
+    let verdict =
+      rejected_as_named(&format!("{run} {name}"), driver(), Some(at), differs, |observed| run_test(observed, config));
     let _ = std::fs::remove_dir_all(&dir);
-    let divergence = observation.borrow_mut().divergence.take();
-    match (result, divergence) {
-      | (Err(error), Some(divergence))
-        if error.to_string() == "State invariant failed" && divergence.action == at && divergence.expected => {},
-      | (Err(error), Some(divergence)) => failures.push(format!(
-        "{run} {name}: expected a rejection after {at} on the difference the mutant names, got `{error}` after {}\nmodel: {}\nimplementation: {}",
-        divergence.action, divergence.model, divergence.implementation
-      )),
-      | (result, _) => failures.push(format!("{run} {name}: expected a rejection after {at}, got {result:?}")),
-    }
-  }
-  assert!(failures.is_empty(), "the implementation does not reject these mutants as named:\n{}", failures.join("\n"));
+    verdict
+  }));
 }
 
 /// Runs `driver` against the traces of `spec` that take `step` instead of the

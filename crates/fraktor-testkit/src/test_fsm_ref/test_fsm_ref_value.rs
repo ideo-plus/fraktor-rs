@@ -29,9 +29,6 @@ use fraktor_actor::kernel::actor::test_support::ActorHandle;
 use fraktor_actor::kernel::actor::test_support::FsmControl;
 use fraktor_actor::kernel::actor::test_support::FsmHandle;
 use fraktor_actor::kernel::actor::test_support::FsmTimerKind;
-// syn-check: allow(tests-location) -- the test module reads FSM_TIMER_MAX_DELAY through this module.
-#[cfg(test)]
-use fraktor_actor::kernel::actor::FSM_TIMER_MAX_DELAY;
 use fraktor_actor::kernel::actor::{scheduler_check_max_delay, ActorCreationError, Fsm, FsmStopReason, Props};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -445,7 +442,6 @@ where
         }
       }
     });
-    Self::before_set_state_result();
     match result {
       | Err(message) => panic!("{message}"),
       | Ok(Some(delay)) => match scheduler_check_max_delay(self.tick_duration, delay) {
@@ -455,10 +451,6 @@ where
       | Ok(None) => {},
     }
   }
-
-  #[cfg(not(test))]
-  #[inline(always)]
-  fn before_set_state_result() {}
 
   /// Starts a timer of this name on the machine, replacing any
   /// timer of the same name.

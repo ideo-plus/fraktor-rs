@@ -61,7 +61,7 @@
 use alloc::{
   collections::{BTreeMap, BTreeSet},
   format,
-  string::{String, ToString},
+  string::String,
   vec::Vec,
 };
 
@@ -79,7 +79,7 @@ use crate::kernel::{
   executor::ShardBoundary,
   message::Message,
   sync::Arc,
-  tests::{pick_bool, pick_i64, run_mbt, ChannelBoundary},
+  tests::{assert_all_rejected, pick_bool, pick_i64, rejected_as_named, run_mbt, ChannelBoundary},
 };
 
 const SPEC: &str = "specs/event_stream_init.qnt";
@@ -315,7 +315,9 @@ impl Driver for EventStreamInitDriver {
   }
 }
 
-fn replay_broken_step(step: &str) -> Result {
+// The broken step `step` must be rejected where `differs(model, rust)` holds:
+// on what the rule it breaks decides (#979).
+fn assert_rust_rejects(step: &str, differs: fn(&EventStreamInitState, &EventStreamInitState) -> bool) {
   let config = Config {
     test_name: format!("event_stream_init_{step}"),
     gen_config: RunConfig {
@@ -328,12 +330,9 @@ fn replay_broken_step(step: &str) -> Result {
       seed: String::from(SEED),
     },
   };
-  run_test(EventStreamInitDriver::default(), config)
-}
-
-fn assert_rust_rejects(step: &str) {
-  let error = replay_broken_step(step).expect_err("the real stream does not take the broken step");
-  assert_eq!(error.to_string(), "State invariant failed", "{step}");
+  assert_all_rejected([rejected_as_named(step, EventStreamInitDriver::default(), None, differs, |observed| {
+    run_test(observed, config)
+  })]);
 }
 
 #[test]
@@ -345,17 +344,20 @@ fn event_stream_init_matches_quint_spec() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_split_the_check_and_the_store() {
-  assert_rust_rejects("stepBugCheckStoreSplit");
+  assert_rust_rejects("stepBugCheckStoreSplit", |model, rust| model.slot != rust.slot);
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_install_from_an_earlier_snapshot() {
-  assert_rust_rejects("stepBugReverseSnapshot");
+  // The install registers the subscribers of its earlier snapshot.
+  assert_rust_rejects("stepBugReverseSnapshot", |model, rust| {
+    (&model.registered_by, &model.registered_from_init) != (&rust.registered_by, &rust.registered_from_init)
+  });
 }
 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rust_rejects_traces_that_install_without_a_boundary() {
-  assert_rust_rejects("stepBugNoBoundaryGuard");
+  assert_rust_rejects("stepBugNoBoundaryGuard", |model, rust| model.slot != rust.slot);
 }

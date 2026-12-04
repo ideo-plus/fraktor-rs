@@ -20,15 +20,15 @@ module post_restart_supervision {
   type Mode = Fixed | SelfTerminates | StopInterruptsReplay | DropsReplay | IgnoresUid
     | ClearsFatalOnSuccess | OverwritesFatalOnFailure | SkipsFinalHook | PanickingPreRestartSetsFatal
     | ResumesWithPanic | ResumesFatalWithoutRestart | RestartsWithoutCause
-    | DropsPostRestartFailure | DuplicatesPostRestartFailure | OmitsResuspend
+    | DropsPostRestartFailure | DuplicatesPostRestartFailure | OmitsResuspend | OmitsRefusedRetry
 
   type Child = {
     phase: Phase, instance: int, suspend: int, fatal: bool,
     preHooks: List[int], postHooks: List[int], stopHooks: List[int],
-    ranUserMessage: bool, lastRestart: Reason, terminated: int,
+    ranUserMessage: bool, lastRestart: Reason, terminated: int, restartRequests: int,
   }
   type Parent = {
-    uid: int, retries: int, decisions: List[Failure], issued: List[Command],
+    uid: int, decisions: List[Failure], issued: List[Command],
     panicLog: Reason,
   }
   type World = {
@@ -38,11 +38,14 @@ module post_restart_supervision {
   }
   var w: World
 
+  pure val maxRestarts = 3
+
   pure def initial(mode: Mode): World = {
     mode: mode,
     child: { phase: Ready, instance: 1, suspend: 0, fatal: false,
-      preHooks: [], postHooks: [], stopHooks: [], ranUserMessage: false, lastRestart: NoCause, terminated: 0 },
-    parent: { uid: 1, retries: 3, decisions: [], issued: [], panicLog: NoCause },
+      preHooks: [], postHooks: [], stopHooks: [], ranUserMessage: false, lastRestart: NoCause,
+      terminated: 0, restartRequests: 0 },
+    parent: { uid: 1, decisions: [], issued: [], panicLog: NoCause },
     reports: [], commands: [], nextSerial: 1, stopDuringReplay: false, stoppedBy: [], lostReplay: false,
   }
 
@@ -72,9 +75,16 @@ module post_restart_supervision {
         else issue(logged, Resume(WithCause(if (x.mode == ResumesWithPanic) panicCause else failure.cause)))
       } else {
         val restart = choice == CustomRestart or (choice == Default and failure.cause.kind == ReceiveFailure)
-        if (restart and asked.parent.retries > 0)
-          issue({ ...asked, parent: { ...asked.parent, retries: asked.parent.retries - 1 } }, Recreate(failure.cause))
-        else issue(asked, Terminate(Supervisor))
+        if (not(restart)) issue(asked, Terminate(Supervisor))
+        else {
+          // Pekko FaultHandling.scala:58-59,674-677 increments the child's
+          // history before checking a positive limit without a time window.
+          val requests = asked.child.restartRequests + 1
+          val allowed = requests <= maxRestarts
+          val counted = if (not(allowed) and x.mode == OmitsRefusedRetry) asked
+            else { ...asked, child: { ...asked.child, restartRequests: requests } }
+          issue(counted, if (allowed) Recreate(failure.cause) else Terminate(Supervisor))
+        }
       }
     }
   }
@@ -233,7 +243,7 @@ module post_restart_supervision {
   val replayCompleted = reachesThirdInstance and w.child.lastRestart == WithCause(retainedCause)
   val stoppedAfterReplay = replayCompleted and w.child.stopHooks == [3]
     and w.stoppedBy == [Supervisor] and w.child.terminated == 1
-  val staleFailureHadNoEffect = w.parent.decisions == [] and w.parent.retries == 3
+  val staleFailureHadNoEffect = w.parent.decisions == [] and w.child.restartRequests == 0
     and w.parent.issued == [] and w.commands == [] and w.reports == []
   val fatalStillSkipsPreRestart = w.child.fatal and w.child.instance == 4
     and w.child.preHooks == [1] and w.child.postHooks == [2, 3, 4]
@@ -248,7 +258,7 @@ module post_restart_supervision {
     init.then(receiveFailure).then(parentHandles(Default)).then(runRecreate(false, false))
       .expect(postRestartReported and w.commands == [] and w.child.terminated == 0)
       .then(parentHandles(Default)).then(handleTerminate)
-      .expect(invariant and w.parent.decisions.length() == 2 and w.parent.retries == 2
+      .expect(invariant and w.parent.decisions.length() == 2 and w.child.restartRequests == 1
         and w.child.stopHooks == [2] and w.stoppedBy == [Supervisor] and w.child.terminated == 1)
 
   run customRestartUsesTheSameUidAndSkipsTheFailedInstanceHookTest =
@@ -256,7 +266,7 @@ module post_restart_supervision {
       .expect(postRestartReported and w.commands == [])
       .then(parentHandles(CustomRestart)).then(runRecreate(true, false)).then(receiveUserMessage)
       .expect(invariant and reachesThirdInstance and w.child.ranUserMessage and w.child.instance == 3
-        and w.parent.decisions.length() == 2 and w.parent.retries == 1 and w.child.stopHooks == []
+        and w.parent.decisions.length() == 2 and w.child.restartRequests == 2 and w.child.stopHooks == []
         and w.child.terminated == 0 and w.child.fatal)
 
   run missingSecondFailureNotificationIsDetectedTest =
@@ -275,10 +285,16 @@ module post_restart_supervision {
 
   run retryBudgetExhaustionStopsTheCurrentInstanceTest =
     init.then(receiveFailure).then(parentHandles(CustomRestart)).then(runRecreate(false, false))
+      .expect(w.child.restartRequests == 1)
       .then(parentHandles(CustomRestart)).then(runRecreate(false, false))
+      .expect(w.child.restartRequests == 2)
       .then(parentHandles(CustomRestart)).then(runRecreate(false, false))
-      .then(parentHandles(CustomRestart)).then(handleTerminate)
-      .expect(invariant and w.parent.decisions.length() == 4 and w.parent.retries == 0 and w.child.stopHooks == [4])
+      .expect(w.child.restartRequests == 3)
+      .then(parentHandles(CustomRestart))
+      .expect(w.commands == [Terminate(Supervisor)] and w.child.restartRequests == 4)
+      .then(handleTerminate)
+      .expect(invariant and w.parent.decisions.length() == 4 and w.child.restartRequests == 4
+        and w.stoppedBy == [Supervisor] and w.child.stopHooks == [4] and w.child.terminated == 1)
 
   run g2ParentStopArrivesBeforeReplayCompletesTest =
     initG2(Fixed).then(lastChildEndsWithFailedRestart).then(parentHandles(Default))
@@ -308,12 +324,12 @@ module post_restart_supervision {
   run staleUidUsesNoDecisionBudgetOrSendTest =
     initWithOldFailure(Fixed).then(parentHandles(CustomRestart)).expect(staleFailureHadNoEffect and invariant)
       .then(receiveFailure).then(parentHandles(CustomRestart))
-      .expect(invariant and w.parent.decisions.head().uid == 2 and w.parent.retries == 2
+      .expect(invariant and w.parent.decisions.head().uid == 2 and w.child.restartRequests == 1
         and w.parent.decisions.length() == 1 and w.parent.issued.length() == 1)
 
   run missingUidCheckConsumesBudgetAndSendsTest =
     initWithOldFailure(IgnoresUid).then(parentHandles(CustomRestart))
-      .expect(not(currentUidOnly) and w.parent.decisions.length() == 1 and w.parent.retries == 2
+      .expect(not(currentUidOnly) and w.parent.decisions.length() == 1 and w.child.restartRequests == 1
         and w.parent.issued.length() == 1)
 
   run fatalSurvivesSuccessAndNextReceiveFailureTest =
@@ -353,7 +369,7 @@ module post_restart_supervision {
       .expect(inlinePanicLogged and w.commands == [Resume(WithCause({ kind: PostRestart, serial: 2 }))])
       .then(handleResume)
       .expect(invariant and resumedFromChildFailure and w.child.instance == 3 and w.child.suspend == 0
-        and w.child.preHooks == [1] and w.parent.retries == 2)
+        and w.child.preHooks == [1] and w.child.restartRequests == 1)
 
   run inlinePanicUsingItsLogCauseForResumeIsDetectedTest =
     initWith(ResumesWithPanic).then(receiveFailure).then(parentHandles(Default)).then(runRecreate(false, false))

@@ -48,7 +48,10 @@ use crate::kernel::{
   event::EventClass,
   executor::GatedExecutor,
   sync::{Arc, Weak},
-  tests::{assert_rejects_mutants, pick_i64, pick_value, run_mbt, run_mbt_with_step},
+  tests::{
+    assert_all_rejected, assert_rejects_mutants, pick_i64, pick_value, rejected_as_named, run_mbt, run_mbt_with_step,
+    TraceMutant,
+  },
 };
 
 const PROBE_ID: i64 = 999;
@@ -746,6 +749,16 @@ fn function_ref_stepped_stop_mbt() {
   );
 }
 
+type Mutant = TraceMutant<'static, FunctionRefState>;
+
+/// Whether the equality of the two states compared every field: while a
+/// stepped stop runs it compares only the stop's progress.
+fn settled(model: &FunctionRefState, rust: &FunctionRefState) -> bool {
+  (&model.pending, model.stopper, model.failed, model.escaped)
+    == (&rust.pending, rust.stopper, rust.failed, rust.escaped)
+    && model.stopper == -1
+}
+
 // Negative controls (#739): each mutant puts one of the defects the spec
 // names in place of the action it breaks, and the real function references
 // reject its traces. The defects of the stepped stop take `stoppingStep`;
@@ -760,29 +773,35 @@ fn function_ref_rejects_each_mutant() {
     ("0x2a05", 120, 30),
     &[
       // Stopping an actor leaves its references registered.
-      (
-        "orphan-refs",
-        "action stopActor(a: int): bool = all {",
-        "action stopActor(a: int): bool = stopActorBugOrphan(a)\n  action stopActorFixed(a: int): bool = all {",
-      ),
+      Mutant {
+        name: "orphan-refs",
+        from: "action stopActor(a: int): bool = all {",
+        to: "action stopActor(a: int): bool = stopActorBugOrphan(a)\n  action stopActorFixed(a: int): bool = all {",
+        differs: |model, rust| settled(model, rust) && model.registered != rust.registered,
+      },
       // A message to an ended reference still runs its handler.
-      (
-        "runs-ended",
-        "action sendTo(r: int): bool = all {",
-        "action sendTo(r: int): bool = sendToBugRunsEnded(r)\n  action sendToFixed(r: int): bool = all {",
-      ),
+      Mutant {
+        name: "runs-ended",
+        from: "action sendTo(r: int): bool = all {",
+        to: "action sendTo(r: int): bool = sendToBugRunsEnded(r)\n  action sendToFixed(r: int): bool = all {",
+        differs: |model, rust| settled(model, rust) && model.forwarded != rust.forwarded,
+      },
       // Removing a reference notifies its watchers twice.
-      (
-        "double-notify",
-        "action removeRef(r: int): bool = all {",
-        "action removeRef(r: int): bool = removeRefBugDoubleNotify(r)\n  action removeRefFixed(r: int): bool = all {",
-      ),
+      Mutant {
+        name: "double-notify",
+        from: "action removeRef(r: int): bool = all {",
+        to:
+          "action removeRef(r: int): bool = removeRefBugDoubleNotify(r)\n  action removeRefFixed(r: int): bool = all {",
+        differs: |model, rust| settled(model, rust) && model.terminated_list != rust.terminated_list,
+      },
       // Removing a reference also drops the watches it holds.
-      (
-        "auto-unwatch",
-        "action removeRef(r: int): bool = all {",
-        "action removeRef(r: int): bool = removeRefBugAutoUnwatch(r)\n  action removeRefFixed(r: int): bool = all {",
-      ),
+      Mutant {
+        name: "auto-unwatch",
+        from: "action removeRef(r: int): bool = all {",
+        to:
+          "action removeRef(r: int): bool = removeRefBugAutoUnwatch(r)\n  action removeRefFixed(r: int): bool = all {",
+        differs: |model, rust| settled(model, rust) && model.watching != rust.watching,
+      },
     ],
     FunctionRefDriver::default,
   );
@@ -798,23 +817,30 @@ fn function_ref_rejects_each_mutant() {
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn function_ref_stepped_stop_rejects_each_mutant() {
   let source = std::fs::read_to_string("specs/function_ref.qnt").expect("read the spec");
-  for (variant, from, to) in [
+  let mutants: [Mutant; 2] = [
     // A stop that begins after a failure has left still keeps it (#819).
-    ("keeps-the-escaped-failure", "failed' = (failed and not(escaped)),", "failed' = failed,"),
+    Mutant {
+      name: "keeps-the-escaped-failure",
+      from: "failed' = (failed and not(escaped)),",
+      to: "failed' = failed,",
+      differs: |model, rust| model.failed != rust.failed,
+    },
     // The failure leaves while the stop still runs (#637).
-    (
-      "escapes-before-the-stop-ends",
-      "action escape: bool = all {",
-      "action escape: bool = escapeBugBeforeTheStopEnds\n  action escapeFixed: bool = all {",
-    ),
-  ] {
-    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in the spec");
-    let dir = std::env::temp_dir().join(format!("fraktor-function-ref-stepped-{}-{variant}", std::process::id()));
+    Mutant {
+      name: "escapes-before-the-stop-ends",
+      from: "action escape: bool = all {",
+      to: "action escape: bool = escapeBugBeforeTheStopEnds\n  action escapeFixed: bool = all {",
+      differs: |model, rust| model.escaped != rust.escaped,
+    },
+  ];
+  assert_all_rejected(mutants.into_iter().map(|Mutant { name, from, to, differs }| {
+    assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in the spec");
+    let dir = std::env::temp_dir().join(format!("fraktor-function-ref-stepped-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create the mutant directory");
     let mutant = dir.join("function_ref.qnt");
     std::fs::write(&mutant, source.replacen(from, to, 1)).expect("write the mutant");
     let config = Config {
-      test_name: format!("function_ref_stepped_stop_mbt {variant}"),
+      test_name: format!("function_ref_stepped_stop_mbt {name}"),
       gen_config: RunConfig {
         spec: mutant.to_str().expect("a UTF-8 temporary path").to_string(),
         main: None,
@@ -825,9 +851,9 @@ fn function_ref_stepped_stop_rejects_each_mutant() {
         seed: "0x637".to_string(),
       },
     };
-    let result = run_test(FunctionRefDriver::default(), config);
+    let verdict =
+      rejected_as_named(name, FunctionRefDriver::default(), None, differs, |observed| run_test(observed, config));
     let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the real function references reject the mutant's traces");
-    assert_eq!(error.to_string(), "State invariant failed", "{variant}");
-  }
+    verdict
+  }));
 }

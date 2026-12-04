@@ -21,7 +21,6 @@
 use alloc::{
   collections::{BTreeMap, BTreeSet},
   format,
-  string::ToString,
   vec::Vec,
 };
 
@@ -29,7 +28,9 @@ use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
 use super::super::{DoubleLinkedList, NodeId};
-use crate::kernel::tests::{pick_enum, pick_i64, replay_mbt, run_mbt, ModelEntry};
+use crate::kernel::tests::{
+  assert_all_rejected, pick_enum, pick_i64, rejected_as_named, replay_mbt, run_mbt, ModelEntry,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag")]
@@ -396,15 +397,12 @@ fn rust_rejects_a_model_whose_append_puts_the_node_first() {
     "IgnoreList = false",
     Some(("ghost.get(l).append({ h: made.h, v: v })", "List({ h: made.h, v: v }).concat(ghost.get(l))")),
   );
-  let error = replay_mbt(
+  // The real append puts the node last, so the ghost order differs (#979).
+  assert_all_rejected([rejected_as_named(
     "double_linked_list_append_first",
-    entry.spec(),
-    Some("fixed"),
-    "0x29",
-    50,
-    20,
     DoubleLinkedListDriver::default(),
-  )
-  .expect_err("the real append puts the node last");
-  assert_eq!(error.to_string(), "State invariant failed");
+    None,
+    |model, rust| model.ghost != rust.ghost,
+    |observed| replay_mbt("double_linked_list_append_first", entry.spec(), Some("fixed"), "0x29", 50, 20, observed),
+  )]);
 }

@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, kernel-no-std, execution-host-link-check, windows]
+        options: [all, check, quint, no-std-reentry, kernel-no-std, execution-host-link-check, fsm-timer-scan-coverage, windows]
         default: all
 
 jobs:
@@ -381,6 +381,30 @@ jobs:
           rustup target add thumbv7em-none-eabihf
           python3 tools/execution-host-link-check/check_test.py
           python3 tools/execution-host-link-check/check.py
+
+  fsm-timer-scan-coverage:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'fsm-timer-scan-coverage' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: -C instrument-coverage
+      CARGO_TARGET_DIR: target/fsm-timer-scan-coverage
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fsm-timer-scan-coverage
+      - name: Install LLVM coverage tools
+        run: rustup component add llvm-tools
+      - name: Build and check FSM timer cancellation with coverage
+        run: |
+          set -o pipefail
+          binary=$(cargo test --locked -p fraktor-actor --lib --features test-support --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "fraktor_actor") | .executable')
+          test -x "$binary"
+          python3 scripts/fsm_timer_scan_coverage.py --binary "$binary" --out "$CARGO_TARGET_DIR/profiles"
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.

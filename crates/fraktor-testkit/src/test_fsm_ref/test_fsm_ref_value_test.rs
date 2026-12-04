@@ -20,14 +20,12 @@
 
 use core::time::Duration;
 
-use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmView};
+use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmView, FSM_TIMER_MAX_DELAY};
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::message::Message;
@@ -35,7 +33,7 @@ use fraktor_actor::kernel::setup::ActorSystemSetup;
 
 use crate::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 
-use super::{TestFsmRef, FSM_TIMER_MAX_DELAY};
+use super::TestFsmRef;
 
 const OVER_LIMIT_MESSAGE: &str =
   "Task scheduled with [21474836] seconds delay, which is too far in future, maximum delay is [21474835] seconds";
@@ -75,54 +73,32 @@ fn the_timer_driver_ends_when_the_machine_stops_for_good() {
   system.terminate();
 }
 
-const WAIT: Duration = Duration::from_secs(5);
+type StateChange = (Option<i32>, Option<Duration>);
+type SetStateResult = Result<Option<Duration>, String>;
 
-thread_local! {
-  static RESULT_LATCH: Cell<Option<(Sender<()>, Receiver<()>)>> = const { Cell::new(None) };
-}
-
-impl<S, D> TestFsmRef<S, D> {
-  pub(super) fn before_set_state_result() {
-    if let Some((arrived, resume)) = RESULT_LATCH.take() {
-      arrived.send(()).unwrap();
-      resume.recv_timeout(WAIT).expect("caller was not released to read its result");
+fn drive_set_state(fsm: &TestFsmRef<i32, ()>, (state, delay): StateChange, after_ack: impl FnOnce()) -> SetStateResult {
+  fsm.handle.set_state_on_caller(&fsm.system, state, None, delay, None, |acknowledged| {
+    while !acknowledged() {
+      assert!(fsm.system.run_one(), "the set_state probe was queued but never delivered");
     }
-  }
+    after_ack();
+  })
 }
 
-fn interleaved_results(
-  initial: i32,
-  first: (Option<i32>, Option<Duration>),
-  second: (Option<i32>, Option<Duration>),
-) -> [Result<(), String>; 2] {
+fn interleaved_results(initial: i32, first: StateChange, second: StateChange) -> [SetStateResult; 2] {
   let mut system = system_with_calling_thread("SetStateResults");
   let fsm = TestFsmRef::new(&mut system, move || {
     let mut machine = timer_fsm();
     machine.start_with(initial, ());
     machine
   });
-  let call = |(target, delay), arrived, resume| {
-    RESULT_LATCH.set(Some((arrived, resume)));
-    catch_unwind(AssertUnwindSafe(|| fsm.set_state(target, None, delay)))
-      .map_err(|panic| *panic.downcast::<String>().expect("expected a formatted timeout panic"))
-  };
-
-  std::thread::scope(|scope| {
-    // Both receives finish before either caller reads its result.
-    // A then reads first, while B still has a result outstanding.
-    let (a_arrived, a_ready) = channel();
-    let (release_a, resume_a) = channel();
-    let a = scope.spawn(move || call(first, a_arrived, resume_a));
-    a_ready.recv_timeout(WAIT).expect("A did not finish its receive");
-    let (b_arrived, b_ready) = channel();
-    let (release_b, resume_b) = channel();
-    let b = scope.spawn(move || call(second, b_arrived, resume_b));
-    b_ready.recv_timeout(WAIT).expect("B did not finish its receive");
-    release_a.send(()).unwrap();
-    let first_result = a.join().unwrap();
-    release_b.send(()).unwrap();
-    [first_result, b.join().unwrap()]
-  })
+  // Both moves use the same machine. The second request is acknowledged
+  // before the first move, then applied before either result is examined.
+  let mut first_result = None;
+  let second_result = drive_set_state(&fsm, second, || {
+    first_result = Some(drive_set_state(&fsm, first, || {}));
+  });
+  [first_result.expect("first move ran while the second request was outstanding"), second_result]
 }
 
 #[test]
@@ -130,7 +106,7 @@ fn an_over_limit_set_state_keeps_its_result_across_a_valid_call() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
     interleaved_results(1, (None, Some(over)), (Some(1), Some(Duration::from_millis(100)))),
-    [Err(OVER_LIMIT_MESSAGE.to_string()), Ok(())]
+    [Ok(Some(over)), Ok(None)]
   );
 }
 
@@ -139,24 +115,29 @@ fn a_valid_set_state_cannot_take_the_other_callers_over_limit_result() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   assert_eq!(
     interleaved_results(1, (None, Some(Duration::from_millis(100))), (Some(1), Some(over))),
-    [Ok(()), Err(OVER_LIMIT_MESSAGE.to_string())]
+    [Ok(None), Ok(Some(over))]
   );
 }
 
 #[test]
 fn over_limit_default_keeps_its_result_across_a_normal_call() {
-  assert_eq!(interleaved_results(1, (Some(2), None), (Some(1), None)), [Err(OVER_LIMIT_MESSAGE.to_string()), Ok(())]);
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(interleaved_results(1, (Some(2), None), (Some(1), None)), [Ok(Some(over)), Ok(None)]);
 }
 
 #[test]
 fn normal_call_cannot_take_the_other_callers_over_limit_default() {
-  assert_eq!(interleaved_results(1, (None, None), (Some(2), None)), [Ok(()), Err(OVER_LIMIT_MESSAGE.to_string())]);
+  let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
+  assert_eq!(interleaved_results(1, (None, None), (Some(2), None)), [Ok(None), Ok(Some(over))]);
 }
 
 #[test]
 fn missing_state_result_survives_a_later_registered_transition() {
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  assert_eq!(interleaved_results(9, (None, Some(over)), (Some(1), Some(Duration::from_millis(100)))), [Ok(()), Ok(())]);
+  assert_eq!(
+    interleaved_results(9, (None, Some(over)), (Some(1), Some(Duration::from_millis(100)))),
+    [Ok(None), Ok(None)]
+  );
 }
 
 #[test]
@@ -165,14 +146,11 @@ fn unwinding_after_receive_discards_only_this_callers_result() {
   let fsm = TestFsmRef::new(&mut system, timer_fsm);
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
   for delay in [Some(over), None] {
-    let (arrived, ready) = channel();
-    let (release, resume) = channel();
-    drop(release);
-    RESULT_LATCH.set(Some((arrived, resume)));
-    let panic = catch_unwind(AssertUnwindSafe(|| fsm.set_state(Some(2), None, delay))).unwrap_err();
-    ready.recv_timeout(WAIT).unwrap();
-    assert!(panic.downcast_ref::<String>().unwrap().contains("caller was not released"));
+    let panic = catch_unwind(AssertUnwindSafe(|| fsm.set_state(Some(2), None, delay))).expect_err("over-limit delay");
+    assert_eq!(*panic.downcast::<String>().unwrap(), OVER_LIMIT_MESSAGE);
+    assert_eq!(fsm.state_name(), 2);
     fsm.set_state(Some(1), None, None);
+    assert_eq!(fsm.state_name(), 1);
   }
 }
 
@@ -181,20 +159,9 @@ fn a_stop_after_receive_preserves_the_callers_result() {
   let mut system = system_with_calling_thread("StoppedAfterSetState");
   let fsm = TestFsmRef::new(&mut system, timer_fsm);
   let over = FSM_TIMER_MAX_DELAY + Duration::from_nanos(1);
-  std::thread::scope(|scope| {
-    let (arrived, ready) = channel();
-    let (release, resume) = channel();
-    let target = &fsm;
-    let caller = scope.spawn(move || {
-      RESULT_LATCH.set(Some((arrived, resume)));
-      catch_unwind(AssertUnwindSafe(|| target.set_state(None, None, Some(over))))
-    });
-    ready.recv_timeout(WAIT).unwrap();
-    system.stop(&fsm.actor_ref());
-    system.run_until_idle();
-    assert!(system.is_actor_terminated(&fsm.actor_ref()));
-    release.send(()).unwrap();
-    let panic = caller.join().unwrap().unwrap_err();
-    assert_eq!(*panic.downcast::<String>().unwrap(), OVER_LIMIT_MESSAGE);
-  });
+  let result = drive_set_state(&fsm, (None, Some(over)), || {});
+  system.stop(&fsm.actor_ref());
+  system.run_until_idle();
+  assert!(system.is_actor_terminated(&fsm.actor_ref()));
+  assert_eq!(result, Ok(Some(over)));
 }
