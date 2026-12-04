@@ -101,6 +101,15 @@ module system_termination {
     hooks' = hooks.exclude(Set(h)), dead' = dead,
     sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd,
   }
+  // A hook that stops while the system guardian waits for it counts as done:
+  // `terminating` takes its `Terminated` as it takes `TerminationHookDone`
+  // (ActorRefProvider.scala:363-371).
+  action hookDieWhileWaiting(h: str): bool = all {
+    sgPhase == "terminating",
+    hooks.contains(h),
+    hooks' = hooks.exclude(Set(h)), dead' = dead.union(Set(h)),
+    sgPhase' = sgPhase, requested' = requested, log' = log, keepRegistrations, keepEnd,
+  }
   // ActorSystem.stop of a child of /system sends it StopChild. The system
   // guardian handles StopChild only in `receive`; while it waits for the hooks
   // (`terminating`) the message is unhandled and the child stays alive
@@ -156,7 +165,7 @@ module system_termination {
     nondet c = allCallbacks.oneOf()
     registerCallback(c),
     nondet h = allHooks.oneOf()
-    any { registerHook(h), hookDieBeforeUser(h), hookFinish(h) },
+    any { registerHook(h), hookDieBeforeUser(h), hookFinish(h), hookDieWhileWaiting(h) },
     nondet e = events.oneOf()
     finish(e),
   }
@@ -214,6 +223,15 @@ module system_termination {
     .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
     .then(finish("user")).then(enterSgTerminating)
     .then(hookFinish("hookB")).then(completeSgHooks)
+    .then(finish("systemChild")).then(finish("system"))
+    .then(finish("root")).then(runCallbacks).then(completeWhenTerminated)
+    .expect(complete and invariant)
+  run hookDiedWhileWaitingTest = init
+    .then(registerHook("hookA")).then(registerHook("hookB"))
+    .then(request(System)).then(postStop).then(closeRef)
+    .then(finish("leaf")).then(finish("sibling")).then(finish("parent"))
+    .then(finish("user")).then(enterSgTerminating)
+    .then(hookFinish("hookA")).then(hookDieWhileWaiting("hookB")).then(completeSgHooks)
     .then(finish("systemChild")).then(finish("system"))
     .then(finish("root")).then(runCallbacks).then(completeWhenTerminated)
     .expect(complete and invariant)
