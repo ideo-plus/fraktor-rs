@@ -1,5 +1,6 @@
 //! Unit tests for the termination future and its failure.
 
+use alloc::string::ToString;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};

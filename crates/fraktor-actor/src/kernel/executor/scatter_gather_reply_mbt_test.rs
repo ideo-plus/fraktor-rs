@@ -1,5 +1,6 @@
 //! Replays Quint traces through scatter-gather routers and temporary reply addresses.
 
+use alloc::{format, string::ToString, vec, vec::Vec};
 use core::time::Duration;
 
 use quint_connect::{

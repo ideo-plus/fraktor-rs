@@ -1,3 +1,4 @@
+use alloc::{format, vec::Vec};
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 use spin::Mutex;

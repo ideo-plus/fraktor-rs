@@ -4,6 +4,10 @@
 #![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
 
 extern crate alloc;
+// The kernel's unit tests run on a host with std even when the crate is built
+// without it (#967, design §9.1). With the feature, std is already linked.
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
 
 #[cfg(feature = "std")]
 pub mod adaptor;

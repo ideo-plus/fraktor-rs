@@ -18,6 +18,7 @@
 //! [`ReceiveTimeoutState`](crate::kernel::actor::ReceiveTimeoutState) and
 //! [`Executor`](super::super::Executor) via `quint-connect`.
 
+use alloc::{format, vec};
 use core::{
   any::TypeId,
   sync::atomic::{AtomicI64, Ordering},

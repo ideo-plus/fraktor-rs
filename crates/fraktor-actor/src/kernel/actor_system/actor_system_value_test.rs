@@ -16,9 +16,9 @@
 
 //! Unit tests for [`ActorSystem`](super::ActorSystem).
 
-use alloc::collections::VecDeque;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
+use alloc::{collections::VecDeque, string::String};
+use alloc::{string::ToString, sync::Arc};
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering;
 use core::time::Duration;

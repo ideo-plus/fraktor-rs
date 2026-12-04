@@ -10,6 +10,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use alloc::{string::String, vec::Vec};
 use std::{
   panic::{catch_unwind, AssertUnwindSafe},
   sync::Barrier,

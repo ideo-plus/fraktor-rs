@@ -17,6 +17,7 @@
 //! Unit tests for [`FraktorVersion`](super::FraktorVersion).
 
 use super::FraktorVersion;
+use alloc::string::ToString;
 
 fn require(library_name: &str, required_version: &str, current_version: &str) -> bool {
   FraktorVersion::require(library_name, required_version, current_version).is_ok()

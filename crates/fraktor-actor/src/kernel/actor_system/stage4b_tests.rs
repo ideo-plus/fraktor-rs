@@ -31,6 +31,7 @@
 //! implementation's PR, where the behaviour is present; they are not written as
 //! tests here because they do not fail on this implementation.
 
+use alloc::{string::String, vec::Vec};
 use core::sync::atomic::{AtomicUsize, Ordering};
 // The declaring module (`actor_system_value_test`) is itself loaded with
 // `#[path]`, so `cfg-std-forbid` cannot follow this file back to a `cfg(test)`

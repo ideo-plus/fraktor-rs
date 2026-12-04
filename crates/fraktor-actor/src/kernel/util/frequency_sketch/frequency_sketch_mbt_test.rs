@@ -18,7 +18,12 @@
 //! (`main = "narrow"` and `main = "wide"`) traces against
 //! [`CounterMatrix`](super::super::counter_matrix::CounterMatrix) via `quint-connect`.
 
-use alloc::collections::BTreeMap;
+use alloc::{
+  collections::BTreeMap,
+  format,
+  string::{String, ToString},
+  vec::Vec,
+};
 
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
