@@ -10,6 +10,7 @@ Pekko v2.0.0 のテストを正とする規約の要約。矛盾時は決定文�
 - 移植したテストを弱めない（アサーション削除、ケースの丸め、近似は意味論がプラットフォーム依存の場合だけ。その場合も除外提案を人間に出す）
 - untyped（classic）を先に作り、typed はその上に作る
 - 旧 fraktor-rs のコードは持ち込まない
+- 一時的なずれは issue を立て `docs/pekko-differences.md` に足してから入れる。一覧に無いずれは入れない
 ## 台帳とゴール
 - 進捗の正は `ledger/nodes.yaml`。ノードはテストクラス1件。id は Pekko リポジトリ相対パス
 - 1 run は1ゴールを扱い、ノードは1件ずつ処理する
@@ -19,12 +20,10 @@ Pekko v2.0.0 のテストを正とする規約の要約。矛盾時は決定文�
 - ケース数は近似でなく実数を数えて `cases` に記録する
 - 完了判定は `rollup.py --goal <ゴールID>` の終了コードで行う
 ## クレート構成
-- ライブラリ本体の Pekko モジュールは1対1で `crates/` のクレートにする
+- ライブラリ本体の Pekko モジュールは `crates/` のクレートに対応させる。crate の構成（#931）、Port & Adaptor、製品コードと試験の決まりは workflow rule `fraktor-coding-rules` に従う。ルールの正はチェッカー側
 - [台帳仕様](../../../docs/decisions/ledger-schema-draft.md)：rust.cases_outside_test_file {case, file, test}、rust.tests_not_counted {test, kind, reason}
 - 書き手規則（#463）：outside を持つノードの主ファイル各テストは `// 見出し: ケース` か節見出し＋`// "ケース"` で原典に一意に結ぶ。`tests_not_counted` は実在する主ファイル関数を1本ずつ書き、一括・null・未登録にしない。`ported` 外の関数を `excluded`/`not_built` に自動で足さない
-- 各クレートは kernel と adaptor（std 実装）に分ける。kernel は Clock や Scheduler の port 越しに触れ、実装は adaptor が持つ
 - write_scope の外は書かない。範囲外が必要になったら、広げず報告して止まる
-- syn チェッカー（tools/syn-check）のルールを後出しにしない。workflow rule `fraktor-coding-rules` で実装前に示す。ルールの正はチェッカー側
 ## 所有権モデル（accepted）
 - 既定は executor の単独所有＋ハンドル型。ActorRef の等しさとハッシュは、id と世代で決まる。複数スレッドの dispatcher では、送り先に Arc<Mailbox> を持ってよい（ownership-model-arc-overhead.md）。Context は保持させず処理時に `&mut` で貸し出す
 - Arc / Rc は、共有せざるを得ない場所（制御プレーン、スレッド境界の送信端、Weak 戻り辺）に限る。Rc はシャード内のみ
