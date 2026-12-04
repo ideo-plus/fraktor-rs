@@ -185,6 +185,11 @@ class EditTest(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.root)
 
+    def test_a_removal_applies_once_and_then_does_nothing(self) -> None:
+        split.replace_once(self.tree, "f.txt", " beta", "")
+        split.replace_once(self.tree, "f.txt", " beta", "")
+        self.assertEqual(self.tree.read("f.txt"), "alpha\n")
+
     def test_an_edit_applies_once_and_then_does_nothing(self) -> None:
         split.replace_once(self.tree, "f.txt", "beta", "gamma")
         split.replace_once(self.tree, "f.txt", "beta", "gamma")
@@ -269,6 +274,16 @@ class ApplyTest(unittest.TestCase):
         self.assertNotIn("pub mod kernel;", bundle_root)
         status = git(self.root, "status", "--porcelain")
         self.assertIn(f"R  {split.BUNDLE}/src/kernel.rs -> {split.KERNEL}/src/kernel.rs", status)
+
+    def test_the_bundle_hands_the_kernels_dependencies_over(self) -> None:
+        bundle = tomllib.loads((self.root / split.BUNDLE / "Cargo.toml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            sorted(bundle["dependencies"]),
+            ["fraktor-actor-adaptor-std", "fraktor-actor-kernel", "fraktor-actor-port", "spin"],
+        )
+        self.assertEqual(sorted(bundle["target"]), ['cfg(not(target_has_atomic = "64"))'])
+        self.assertIn("fraktor-actor-kernel/blocking-api", bundle["features"]["std"])
+        self.assertEqual(bundle["features"]["test-support"], ["fraktor-actor-kernel/test-support"])
 
     def test_no_cfg_of_the_blocking_api_is_left(self) -> None:
         self.assertEqual(

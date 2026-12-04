@@ -239,9 +239,11 @@ class Tree:
 def replace_once(tree: Tree, path: str, old: str, new: str) -> None:
     """Replaces the one `old` in `path` by `new`; nothing when `new` is already there."""
     text = tree.read(path)
-    if new in text:
+    if new and new in text:
         return
     if old not in text:
+        if not new:
+            return
         raise Drift(f"{path}: neither the old nor the new text is there: {old[:80]!r}")
     if text.count(old) != 1:
         raise Drift(f"{path}: {old!r} is there {text.count(old)} times")
@@ -573,6 +575,11 @@ def step_bundle_adaptor(tree: Tree) -> None:
         "pub use crate::kernel::actor_system::TerminationWaitError;",
         "pub use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;",
     )
+    # The kernel's `Arc` alias is crate-private; the adaptor builds only with
+    # std, where it is the standard library's `Arc`, as other crates name it.
+    channel = f"{BUNDLE}/src/adaptor/channel_boundary.rs"
+    replace_once(tree, channel, "use crate::kernel::sync::Arc;\n", "")
+    replace_once(tree, channel, "use core::time::Duration;\n", "use core::time::Duration;\nuse std::sync::Arc;\n")
     for name in ("channel_boundary.rs", "wait_driver.rs"):
         path = f"{BUNDLE}/src/adaptor/{name}"
         text = tree.read(path).replace("use crate::kernel::", "use fraktor_actor_kernel::kernel::")
