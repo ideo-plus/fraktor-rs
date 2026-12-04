@@ -1342,11 +1342,6 @@ fn fallback_closed_system_message(message: SystemMessage) {
 }
 
 impl Executor {
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
-    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults())
-  }
-
   pub(crate) fn new_with_scheduler(
     root: ActorPath,
     boundary: Arc<dyn ShardBoundary>,
@@ -5154,17 +5149,6 @@ impl SharedTables {
     }
   }
 
-  /// Asks every child of `parent` to stop (`ActorContext.stop` on each),
-  /// without unwatching any of them. The tests that check
-  /// `ActorContext::stop_children` call it; the default restart hook unwatches
-  /// each child and stops it itself.
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn stop_children_of(&self, parent: &ActorRef) {
-    for child in self.children_of(parent) {
-      self.stop_from_context(parent, &child);
-    }
-  }
-
   /// Asks the actor, function reference, or temporary reply address to stop.
   ///
   /// Mirrors Pekko's `InternalActorRef.stop`: an actor gets a `Terminate`
@@ -6149,12 +6133,6 @@ impl SharedTables {
       return;
     }
     self.add_external_watch(watcher, target, None);
-  }
-
-  /// Registers `watcher` for `target` with a custom notice message.
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn watch_with(&self, watcher: &ActorRef, target: &ActorRef, message: Message) {
-    self.add_external_watch(watcher, target, Some(message));
   }
 
   fn add_external_watch(&self, watcher: &ActorRef, target: &ActorRef, message: Option<Message>) {

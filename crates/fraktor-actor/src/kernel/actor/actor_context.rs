@@ -745,14 +745,6 @@ impl<'a> ActorContext<'a> {
     self.shared.receive_timeout_setting(self.self_ref.key())
   }
 
-  /// Asks every child to stop, without unwatching any of them. The tests that
-  /// check how a watching parent learns of its children's ends call it; the
-  /// default restart hook unwatches each child and stops it itself.
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn stop_children(&mut self) {
-    self.shared.stop_children_of(self.self_ref);
-  }
-
   /// Returns every child of this actor as an owned snapshot, in the order they
   /// were created and before any of them finishes its stop.
   ///

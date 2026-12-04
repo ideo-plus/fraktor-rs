@@ -78,12 +78,6 @@ impl TimerSchedulerImpl {
     }
   }
 
-  /// Returns the unique identity of this scheduler incarnation.
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) const fn owner(&self) -> TimerOwnerId {
-    self.owner
-  }
-
   /// Validates an incoming timer header and unwraps the original user message.
   ///
   /// Returns `None` when the message belongs to a different owner incarnation,

@@ -40,7 +40,6 @@ const STATE_CANCELLED: u8 = 2;
 /// dispatches it.
 pub(crate) struct TaskHolder {
   state: AtomicU8,
-  #[cfg_attr(not(test), allow(dead_code))] // Read by WheelState::ingest_queue/advance_bucket via next_tick in Slice C.
   ticks: AtomicI32,
   task: Mutex<Option<Arc<dyn SchedulerTask>>>,
   executor: Arc<dyn TaskExecutor>,
@@ -61,13 +60,11 @@ impl TaskHolder {
   }
 
   /// Returns the remaining tick count for this holder.
-  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn ticks(&self) -> i32 {
     self.ticks.load(Ordering::Acquire)
   }
 
   /// Updates the remaining tick count for this holder.
-  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn set_ticks(&self, ticks: i32) {
     self.ticks.store(ticks, Ordering::Release);
   }
@@ -79,7 +76,6 @@ impl TaskHolder {
 
   /// Attempts to transition `Pending -> Executed` and submit the task to its
   /// [`TaskExecutor`]. Returns `true` only if this call won the transition.
-  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn execute_task(&self) -> bool {
     if self.state.compare_exchange(STATE_PENDING, STATE_EXECUTED, Ordering::AcqRel, Ordering::Acquire).is_err() {
       return false;
@@ -93,13 +89,6 @@ impl TaskHolder {
     } else {
       false
     }
-  }
-
-  /// Synchronously runs the task during scheduler shutdown if and only if
-  /// `runs_on_close` is `true` and the holder is still `Pending`.
-  #[cfg_attr(not(test), allow(dead_code))]
-  pub(crate) fn run_on_close_directly(&self) -> bool {
-    self.run_on_close_with_catcher(None)
   }
 
   /// Synchronously runs the task during scheduler shutdown, routing panics
