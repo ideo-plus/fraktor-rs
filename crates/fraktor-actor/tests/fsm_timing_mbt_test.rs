@@ -50,7 +50,7 @@
 
 use core::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
 use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmTimeout, FsmView, SchedulerSettings, StateTimeout};
@@ -67,6 +67,8 @@ const TICK: Duration = Duration::from_millis(10);
 /// The default state timeout of states 1 and 2 (`DEFAULT_MS` of the generator).
 const DEFAULT_MS: u64 = 1_000_000_000;
 const NAMES: [&str; 2] = ["a", "b"];
+/// How long one replay may take before the test reports where it stopped.
+const REPLAY_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -305,9 +307,13 @@ impl Drop for World {
   }
 }
 
-fn replay(trace: &[Step]) -> Result<(), String> {
+/// How far a replay has gone, for the report of one that does not answer.
+type Progress = Arc<Mutex<String>>;
+
+fn replay(trace: &[Step], progress: &Progress) -> Result<(), String> {
   let mut world = World::new();
   for (k, step) in trace.iter().enumerate() {
+    *progress.lock().unwrap() = format!("step {k} ({}) at {} ms", step.step, step.time);
     world.apply(step).map_err(|error| format!("step {k} ({}): {error}", step.step))?;
     let observed = world.observe(&step.compare);
     if observed != step.compare {
@@ -320,12 +326,27 @@ fn replay(trace: &[Step]) -> Result<(), String> {
   Ok(())
 }
 
+/// Replays `trace` on a thread of its own, and fails with the step it had
+/// reached when it does not answer within REPLAY_LIMIT.
+fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), String> {
+  let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
+  let (answer, answered) = mpsc::channel();
+  let reached = Arc::clone(&progress);
+  std::thread::spawn(move || {
+    let _ = answer.send(replay(&trace, &reached));
+  });
+  match answered.recv_timeout(REPLAY_LIMIT) {
+    | Ok(result) => result,
+    | Err(_) => panic!("{label}: no answer within {REPLAY_LIMIT:?}, last at {}", progress.lock().unwrap()),
+  }
+}
+
 #[test]
 fn fsm_timing_replays_the_selected_traces() {
   let fixture = fixture();
   assert!(!fixture.traces.is_empty(), "the fixture holds traces");
-  for (index, trace) in fixture.traces.iter().enumerate() {
-    if let Err(departure) = replay(trace) {
+  for (index, trace) in fixture.traces.into_iter().enumerate() {
+    if let Err(departure) = replay_within_limit(&format!("trace {index}"), trace) {
       panic!("trace {index}: {departure}");
     }
   }
@@ -343,8 +364,9 @@ fn fsm_timing_rejects_each_mutant() {
     ("M22", fixture.m22),
   ] {
     assert!(!traces.is_empty(), "{ident}: the fixture holds traces of the mutant");
-    for (index, trace) in traces.iter().enumerate() {
-      assert!(replay(trace).is_err(), "{ident} trace {index}: the machine follows the mutant");
+    for (index, trace) in traces.into_iter().enumerate() {
+      let label = format!("{ident} trace {index}");
+      assert!(replay_within_limit(&label, trace).is_err(), "{label}: the machine follows the mutant");
     }
   }
 }
