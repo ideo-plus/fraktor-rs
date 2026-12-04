@@ -7,9 +7,10 @@ publish = false
 description = "Host A of the deadline link controls: define_execution_host!(Host), without a deadline timer."
 
 [features]
-# Defines the symbols through option (a)'s port instead of the real one.
-variant-a = ["dep:port-v0-1-0"]
+# Defines the symbols through option (c)'s port (one registration record)
+# instead of the real one (option (a)).
+variant-record = ["dep:port-record"]
 
 [dependencies]
 fraktor-actor-port = { path = "../../../../crates/fraktor-actor-port" }
-port-v0-1-0 = { package = "fraktor-actor-port", path = "../port-v0-1-0", optional = true }
+port-record = { package = "fraktor-actor-port", path = "../port-record", optional = true }

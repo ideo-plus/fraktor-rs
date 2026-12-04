@@ -4,10 +4,10 @@
 //! defines the host and no deadline timer. The host names every context
 //! `HOST_ONLY_CONTEXT`.
 
-#[cfg(not(feature = "variant-a"))]
+#[cfg(not(feature = "variant-record"))]
 use fraktor_actor_port as port;
-#[cfg(feature = "variant-a")]
-use port_v0_1_0 as port;
+#[cfg(feature = "variant-record")]
+use port_record as port;
 
 use port::{ExecutionHost, PanicPayload};
 

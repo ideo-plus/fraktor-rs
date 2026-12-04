@@ -15,10 +15,10 @@ extern crate deadline_old_host as _;
 /// timer (control (ii)). It names its contexts as host A does.
 #[cfg(feature = "host-only-in-binary")]
 mod host_only_in_binary {
-  #[cfg(not(feature = "variant-a"))]
+  #[cfg(not(feature = "variant-record"))]
   use fraktor_actor_port as port;
-  #[cfg(feature = "variant-a")]
-  use port_v0_1_0 as port;
+  #[cfg(feature = "variant-record")]
+  use port_record as port;
 
   use port::{ExecutionHost, PanicPayload};
 
@@ -41,8 +41,10 @@ mod host_only_in_binary {
   port::define_execution_host!(HostOnlyInBinary);
 }
 
-/// Prints the host whose symbol the binary resolved.
-pub fn print_host() {
+/// Prints the host whose symbol the binary resolved, then starts a system,
+/// which under blocking-api reads the deadline timer (and, under option (a),
+/// compares its marker with the host's).
+pub fn print_host_and_start() {
   // Makes the linker take host A's object first (control (ii)).
   #[cfg(feature = "host-only-first")]
   std::hint::black_box(deadline_host_only::pull_first());
@@ -56,4 +58,5 @@ pub fn print_host() {
     | _ => "unknown",
   };
   println!("ask.host={host}");
+  deadline_kernel::start();
 }

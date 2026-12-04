@@ -9,15 +9,21 @@ and, on GitHub Actions, to the job summary.
 The scenarios under deadline/ are the link controls of A2 (#931 S10,
 docs/design/issue-931-s10-proposals.md §11-16 and 補足6): the deadline timer
 is a second symbol that `define_execution_host!(Host, deadlines)` defines with
-the host. Each runs under both options of the symbols' signatures: (b), the
-real port, whose host symbol keeps its signature, and (a), the fixture port
-deadline/port-v0-1-0, whose host symbol returns the marker with the host.
+the host. Each runs under two options: (a), the real port, whose host and
+deadline symbols each return the marker of their invocation with the value,
+and (c), the fixture port deadline/port-record, where a host with deadlines
+is one record symbol holding both.
 
-Usage: python3 tools/execution-host-link-check/check.py
+Usage: python3 tools/execution-host-link-check/check.py [--only deadline]
+       [--profiles debug,release] [--label TEXT]
+
+On Windows, binaries carry `.exe`, and `nm` is not run: the definitions and
+the objects are not inspected, and the rows say so.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import platform
@@ -29,12 +35,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORT_MANIFEST = HERE.parents[1] / "crates" / "fraktor-actor-port" / "Cargo.toml"
-# Option (a) of A2: the port whose host symbol returns the marker and the host.
-VARIANT_A_MANIFEST = HERE / "deadline" / "port-v0-1-0" / "Cargo.toml"
+# Option (c) of A2: a host with deadlines is one record symbol.
+RECORD_MANIFEST = HERE / "deadline" / "port-record" / "Cargo.toml"
 # Another version of the port, for the version mismatch.
 OTHER_PORT_MANIFEST = HERE / "port-v0-99-0" / "Cargo.toml"
 THUMB = "thumbv7em-none-eabihf"
 PROFILES = ("debug", "release")
+WINDOWS = platform.system() == "Windows"
+EXE = ".exe" if WINDOWS else ""
+NO_NM = "nm skipped on Windows"
 
 # What a build came to.
 LINKED = "linked"
@@ -72,8 +81,13 @@ def selected(host: str, result: str | None = None) -> str:
 B_SELECTED_OK = selected(WITH_DEADLINES, FIRED)
 A_SELECTED_PANIC = selected(HOST_ONLY, MARKER_PANIC)
 
-MISSING_WORDS = re.compile(r"undefined symbol|undefined reference|Undefined symbols")
-DUPLICATE_WORDS = re.compile(r"duplicate symbol|multiple definition")
+# The marker probe: two identical marker statics kept apart, or folded.
+MARKERS_DISTINCT = "markers distinct"
+MARKERS_FOLDED = "markers folded"
+
+# lld, GNU ld, ld64, and MSVC's link.exe (LNK2019, LNK2005).
+MISSING_WORDS = re.compile(r"undefined symbol|undefined reference|Undefined symbols|unresolved external symbol")
+DUPLICATE_WORDS = re.compile(r"duplicate symbol|multiple definition|already defined in")
 
 # What each host does, as observe.rs prints it.
 HOSTS = {
@@ -107,7 +121,7 @@ class Scenario:
     symbols: tuple[str, ...] = ()
     # "host": the binaries print what the host did (user/src/observe.rs).
     # "deadline": they print the host they resolved and what an ask with a
-    # deadline came to (deadline/user).
+    # deadline came to (deadline/user). "probe": the marker probe.
     kind: str = "host"
 
 
@@ -186,89 +200,46 @@ def single_definer_scenarios() -> list[Scenario]:
 
 
 def deadline_scenarios() -> list[Scenario]:
-    """The link controls of A2, under option (b) (the real port) and option
-    (a) (deadline/port-v0-1-0)."""
-    listed = []
-    for option, extra, manifest in (("b", (), PORT_MANIFEST), ("a", ("variant-a",), VARIANT_A_MANIFEST)):
+    """The link controls of A2, under option (a) (the real port) and option
+    (c) (deadline/port-record), and the marker probe."""
+    common = {"workspace": "deadline", "package": "deadline-user", "kind": "deadline"}
+    listed = [
+        Scenario(
+            "deadline: marker probe, two `static PROVIDER: u8 = 0` of two crates",
+            (),
+            ("marker_probe",),
+            MARKERS_DISTINCT,
+            recorded_only=True,
+            workspace="deadline",
+            package="deadline-user",
+            kind="probe",
+        )
+    ]
+    for option, extra, manifest in (("a", (), PORT_MANIFEST), ("c", ("variant-record",), RECORD_MANIFEST)):
         text = manifest.read_text()
-        host, deadline, provider = symbol_for(text), deadline_symbol_for(text), provider_symbol_for(text)
-        # Option (a) has no provider symbol: the host symbol carries the marker.
-        own = (host, deadline, provider) if option == "b" else (host, deadline)
-        other = OTHER_PORT_MANIFEST.read_text()
-        common = {"workspace": "deadline", "package": "deadline-user", "kind": "deadline"}
+        host = symbol_for(text)
+        deadline = deadline_symbol_for(text) if option == "a" else record_symbol_for(text)
+        own = (host, deadline)
         name = f"deadline ({option})"
-        # Under (a), the old host's symbol has another name, so the kernel
-        # never resolves it: asserted. Under (b), it has the same name and
-        # signature and no marker: recorded, since a silent mix is the
-        # weakness this row measures.
-        old_and_new = {"recorded_only": option == "b"}
-        mixed = (B_SELECTED_OK,)
+        mixed = {"allowed": (A_SELECTED_PANIC, DUPLICATE), "symbols": own, **common}
         listed += [
             Scenario(f"{name}: host with deadlines, ask", extra + ("with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, symbols=own, **common),
             Scenario(f"{name}: host only, no blocking-api", extra + ("host-only",), ("no_ask",), selected(HOST_ONLY), symbols=own, **common),
             Scenario(f"{name}: control (i) deadline symbol missing", extra + ("host-only", "blocking-api"), ("ask",), MISSING, symbols=(deadline,), **common),
-            Scenario(
-                f"{name}: control (ii) host-only and deadline macros mixed",
-                extra + ("host-only", "with-deadlines", "blocking-api"),
-                ("ask",),
-                *mixed,
-                allowed=(A_SELECTED_PANIC, DUPLICATE),
-                symbols=own,
-                **common,
-            ),
-            Scenario(
-                f"{name}: control (ii) mixed, host A's object taken first",
-                extra + ("host-only-first", "with-deadlines", "blocking-api"),
-                ("ask",),
-                *mixed,
-                allowed=(A_SELECTED_PANIC, DUPLICATE),
-                symbols=own,
-                **common,
-            ),
-            Scenario(
-                f"{name}: control (ii) mixed, host A defined in the binary",
-                extra + ("host-only-in-binary", "with-deadlines", "blocking-api"),
-                ("ask",),
-                *mixed,
-                allowed=(A_SELECTED_PANIC, DUPLICATE),
-                symbols=own,
-                **common,
-            ),
+            Scenario(f"{name}: control (ii) host-only and deadline macros mixed", extra + ("host-only", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, **mixed),
+            Scenario(f"{name}: control (ii) mixed, host A's object taken first", extra + ("host-only-first", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, **mixed),
+            Scenario(f"{name}: control (ii) mixed, host A defined in the binary", extra + ("host-only-in-binary", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, **mixed),
             Scenario(
                 f"{name}: control (iii) blocking-api on, ask never called",
                 extra + ("host-only", "blocking-api"),
                 ("no_ask",),
-                selected(HOST_ONLY),
-                recorded_only=True,
+                MISSING,
                 symbols=(deadline,),
                 **common,
             ),
-            Scenario(
-                f"{name}: old host (v0_0_0, before A2) and host with deadlines",
-                extra + ("old-host", "with-deadlines", "blocking-api"),
-                ("ask",),
-                *mixed,
-                symbols=own,
-                **old_and_new,
-                **common,
-            ),
-            Scenario(
-                f"{name}: old host's object taken first, and host with deadlines",
-                extra + ("old-host-first", "with-deadlines", "blocking-api"),
-                ("ask",),
-                *mixed,
-                symbols=own,
-                **old_and_new,
-                **common,
-            ),
-            Scenario(
-                f"{name}: old host alone, new kernel, no ask",
-                extra + ("old-host",),
-                ("no_ask",),
-                MISSING if option == "a" else selected(OLD_HOST),
-                symbols=(host,) if option == "a" else own,
-                **common,
-            ),
+            Scenario(f"{name}: old host (v0_0_0, before A2) and host with deadlines", extra + ("old-host", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, symbols=own, **common),
+            Scenario(f"{name}: old host's object taken first, and host with deadlines", extra + ("old-host-first", "with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, symbols=own, **common),
+            Scenario(f"{name}: old host alone, new kernel, no ask", extra + ("old-host",), ("no_ask",), MISSING, symbols=(host,), **common),
             Scenario(
                 f"{name}: port version mismatch (host with deadlines on port 0.99.0)",
                 extra + ("with-deadlines-on-port-v0-99-0", "blocking-api"),
@@ -278,8 +249,25 @@ def deadline_scenarios() -> list[Scenario]:
                 **common,
             ),
         ]
-        # The other version's names never resolve this one's.
-        assert symbol_for(other) not in own
+        if option == "a":
+            # The mechanisms of control (iii) not chosen, each in place of the
+            # system start's call of `deadline_timer`: recorded only.
+            for knob, what in (
+                ("start-reference-none", "no reference at the start"),
+                ("start-reference-used-static", "a #[used] static holding the accessor"),
+                ("start-reference-address", "the accessor's address through black_box"),
+            ):
+                listed.append(
+                    Scenario(
+                        f"{name}: control (iii) mechanism not chosen: {what}",
+                        extra + ("host-only", "blocking-api", knob),
+                        ("no_ask",),
+                        MISSING,
+                        recorded_only=True,
+                        symbols=(deadline,),
+                        **common,
+                    )
+                )
     return listed
 
 
@@ -301,9 +289,9 @@ def deadline_symbol_for(port_manifest: str) -> str:
     return "__fraktor_actor_port_deadline_timer_v" + port_version(port_manifest)
 
 
-def provider_symbol_for(port_manifest: str) -> str:
-    """The name option (b) gives the symbol of the host's provider marker."""
-    return "__fraktor_actor_port_execution_host_provider_v" + port_version(port_manifest)
+def record_symbol_for(port_manifest: str) -> str:
+    """The name option (c) gives the record of a host with deadlines."""
+    return "__fraktor_actor_port_execution_host_with_deadlines_v" + port_version(port_manifest)
 
 
 def read_build(returncode: int, output: str, symbols: str | tuple[str, ...]) -> str:
@@ -413,17 +401,30 @@ def run_deadline_binaries(scenario: Scenario, profile: str) -> tuple[str, str]:
     and the definitions `nm` lists of each symbol."""
     outcomes, details = [], []
     for binary in scenario.bins:
-        path = HERE / scenario.workspace / "target" / profile / binary
+        path = HERE / scenario.workspace / "target" / profile / (binary + EXE)
         ran = subprocess.run([str(path)], capture_output=True, text=True, check=False)
         outcomes.append(deadline_outcome(ran.returncode, ran.stdout, ran.stderr))
-        listing = subprocess.run(["nm", str(path)], capture_output=True, text=True, check=True).stdout
-        counts = ", ".join(f"{short(symbol)} {count_definitions(listing, symbol)}" for symbol in scenario.symbols)
-        details.append(f"{binary}: nm {counts}")
+        if WINDOWS:
+            details.append(f"{binary}: {NO_NM}")
+        else:
+            listing = subprocess.run(["nm", str(path)], capture_output=True, text=True, check=True).stdout
+            counts = ", ".join(f"{short(symbol)} {count_definitions(listing, symbol)}" for symbol in scenario.symbols)
+            details.append(f"{binary}: nm {counts}")
         if ran.returncode != 0:
             lines = ran.stderr.strip().splitlines()
             message = next((line for line in lines if PROVIDER_MISMATCH_WORDS in line), lines[-1] if lines else "")
             details.append(message[-200:])
     return " and ".join(outcomes), "; ".join(details)
+
+
+def run_probe(scenario: Scenario, profile: str) -> tuple[str, str]:
+    """Runs the marker probe, and returns whether the two markers kept apart."""
+    path = HERE / scenario.workspace / "target" / profile / (scenario.bins[0] + EXE)
+    ran = subprocess.run([str(path)], capture_output=True, text=True, check=False)
+    markers = read_observations(ran.stdout).get("probe", {}).get("markers")
+    if ran.returncode != 0 or markers is None:
+        return f"exit {ran.returncode}", ran.stderr.strip()[-200:]
+    return (MARKERS_FOLDED if markers == "folded" else MARKERS_DISTINCT), f"{scenario.bins[0]}: probe.markers={markers}"
 
 
 # The libraries whose objects a deadline scenario inspects with `nm`.
@@ -494,7 +495,9 @@ def inspect_objects(scenario: Scenario, profile: str) -> str:
     """Which inspected rlibs hold an undefined reference to the deadline
     symbol (control (iii)), and for a scenario that takes a host's object
     first, whether that host's `pull_first` shares the host symbol's object."""
-    deadline = next((symbol for symbol in scenario.symbols if "deadline_timer" in symbol), None)
+    if WINDOWS:
+        return NO_NM
+    deadline = next((symbol for symbol in scenario.symbols if "deadline" in symbol), None)
     host = next((symbol for symbol in scenario.symbols if "execution_host_v" in symbol), None)
     notes = []
     for package, rlib in sorted(built_libraries(scenario, profile).items()):
@@ -558,6 +561,8 @@ def check(scenario: Scenario, profile: str, symbol: str) -> tuple[str, str]:
         return outcome, " / ".join(lines[:3])
     if scenario.target:
         return LINKED, scenario.target
+    if scenario.kind == "probe":
+        return run_probe(scenario, profile)
     if scenario.kind == "deadline":
         observed, detail = run_deadline_binaries(scenario, profile)
         return observed, f"{detail}; {inspect_objects(scenario, profile)}"
@@ -565,23 +570,31 @@ def check(scenario: Scenario, profile: str, symbol: str) -> tuple[str, str]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--only", choices=("deadline",), help="run only the scenarios under deadline/")
+    parser.add_argument("--profiles", default=",".join(PROFILES), help="the profiles to build, comma-separated")
+    parser.add_argument("--label", default="", help="added to the system's name in each row, e.g. the linker flags")
+    arguments = parser.parse_args()
+    profiles = tuple(profile for profile in arguments.profiles.split(",") if profile)
+    system = f"{platform.system()} {arguments.label}".strip()
     symbol = symbol_for(PORT_MANIFEST.read_text())
-    where = f"{platform.system()} {platform.machine()}"
+    where = f"{platform.system()} {platform.machine()} {arguments.label}".strip()
     rows = [f"### Execution host link check, {where}", "", f"Symbol: `{symbol}`", ""]
     rows += [
         "| scenario | os | profile | expected | observed | verdict | detail |",
         "|:--|:--|:--|:--|:--|:--|:--|",
     ]
     failed = 0
-    for scenario in scenarios():
-        for profile in PROFILES:
+    chosen = deadline_scenarios() if arguments.only == "deadline" else scenarios()
+    for scenario in chosen:
+        for profile in profiles:
             observed, detail = check(scenario, profile, symbol)
             result = verdict(scenario, observed)
             failed += result == "unexpected"
             mark = f"**{result}**" if result == "unexpected" else result
             expected = " or ".join((scenario.expect,) + scenario.allowed)
             rows.append(
-                f"| {scenario.name} | {platform.system()} | {profile} | {expected} | {observed} | {mark} | {detail.replace('|', '/')} |"
+                f"| {scenario.name} | {system} | {profile} | {expected} | {observed} | {mark} | {detail.replace('|', '/')} |"
             )
     report = "\n".join(rows) + "\n"
     print(report)

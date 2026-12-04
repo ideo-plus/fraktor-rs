@@ -1,0 +1,15 @@
+# Option (c) of A2, as a fixture port: one registration record. A host with
+# deadlines is one symbol whose value holds both the host and its timer, so
+# the linker cannot take the two from different providers, and no marker is
+# compared. 0.2.0 is a version the real port has not reached.
+[package]
+name = "fraktor-actor-port"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[features]
+# The kernel's blocking API: the host is read from the record with deadlines,
+# so a binary without one fails to link naming that symbol.
+deadlines = []

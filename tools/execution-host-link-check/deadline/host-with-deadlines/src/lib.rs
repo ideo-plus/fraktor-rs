@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(not(any(feature = "variant-a", feature = "port-v0-99-0")))]
+#[cfg(not(any(feature = "variant-record", feature = "port-v0-99-0")))]
 use fraktor_actor_port as port;
-#[cfg(all(feature = "variant-a", not(feature = "port-v0-99-0")))]
-use port_v0_1_0 as port;
+#[cfg(all(feature = "variant-record", not(feature = "port-v0-99-0")))]
+use port_record as port;
 #[cfg(feature = "port-v0-99-0")]
 use port_v0_99_0 as port;
 

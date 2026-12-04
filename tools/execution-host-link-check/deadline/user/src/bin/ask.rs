@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 fn main() {
-  hosts::print_host();
+  hosts::print_host_and_start();
   let (fired, came) = mpsc::channel();
   let _stop = deadline_kernel::ask_with_deadline(Duration::from_millis(10), move || {
     let _ = fired.send(());

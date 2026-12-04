@@ -118,10 +118,18 @@ class SymbolTest(unittest.TestCase):
     def test_the_deadline_and_provider_symbols_carry_the_version_of_the_port(self):
         manifest = '[package]\nname = "fraktor-actor-port"\nversion = "0.1.0"\n'
         self.assertEqual(check.deadline_symbol_for(manifest), "__fraktor_actor_port_deadline_timer_v0_1_0")
-        self.assertEqual(check.provider_symbol_for(manifest), "__fraktor_actor_port_execution_host_provider_v0_1_0")
+        self.assertEqual(check.record_symbol_for(manifest), "__fraktor_actor_port_execution_host_with_deadlines_v0_1_0")
 
 
 DEADLINE = "__fraktor_actor_port_deadline_timer_v0_0_0"
+MSVC_MISSING_DEADLINE = f"""error: linking with `link.exe` failed: exit code: 1120
+  = note: deadline_kernel.rlib(k.o) : error LNK2019: unresolved external symbol {DEADLINE} referenced in function _ZN15deadline_kernel5start17h0E
+          ask.exe : fatal error LNK1120: 1 unresolved externals
+"""
+MSVC_DUPLICATE = f"""error: linking with `link.exe` failed: exit code: 1169
+  = note: b.rlib(b.o) : error LNK2005: {SYMBOL} already defined in a.rlib(a.o)
+          ask.exe : fatal error LNK1169: one or more multiply defined symbols found
+"""
 LD64_MISSING_DEADLINE = f"""error: linking with `cc` failed: exit status: 1
   = note: Undefined symbols for architecture arm64:
             "_{DEADLINE}", referenced from:
@@ -138,6 +146,19 @@ class DeadlineTest(unittest.TestCase):
     def test_a_missing_deadline_symbol_counts_only_when_the_scenario_names_it(self):
         self.assertEqual(check.read_build(1, LD64_MISSING_DEADLINE, (DEADLINE,)), check.MISSING)
         self.assertEqual(check.read_build(1, LD64_MISSING_DEADLINE, (SYMBOL,)), check.LINK_FAILED)
+
+    def test_msvc_names_a_missing_and_a_duplicate_symbol(self):
+        self.assertEqual(check.read_build(1, MSVC_MISSING_DEADLINE, (DEADLINE,)), check.MISSING)
+        self.assertEqual(check.read_build(1, MSVC_DUPLICATE, (SYMBOL,)), check.DUPLICATE)
+
+    def test_the_deadline_rows_cover_the_mechanisms_and_the_probe(self):
+        names = [scenario.name for scenario in check.deadline_scenarios()]
+        self.assertTrue(any("marker probe" in name for name in names))
+        for mechanism in ("no reference at the start", "#[used] static", "black_box"):
+            with self.subTest(mechanism=mechanism):
+                self.assertTrue(any(name.startswith("deadline (a)") and mechanism in name for name in names))
+        chosen = next(s for s in check.deadline_scenarios() if s.name == "deadline (a): control (iii) blocking-api on, ask never called")
+        self.assertEqual((chosen.expect, chosen.recorded_only), (check.MISSING, False))
 
     def test_the_host_selected_and_the_deadline_that_fired(self):
         stdout = "ask.host=with_deadlines\nask.deadline=fired\n"
@@ -198,7 +219,7 @@ class DeadlineTest(unittest.TestCase):
 
     def test_every_deadline_scenario_runs_under_both_options(self):
         names = [scenario.name for scenario in check.deadline_scenarios()]
-        for option in ("a", "b"):
+        for option in ("a", "c"):
             for control in ("control (i)", "control (ii)", "control (iii)", "old host", "port version mismatch"):
                 with self.subTest(option=option, control=control):
                     self.assertTrue(any(name.startswith(f"deadline ({option})") and control in name for name in names))

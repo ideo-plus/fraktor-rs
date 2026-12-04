@@ -7,9 +7,12 @@
 //! The shape follows the real kernel (`kernel/pattern/ask_protocol.rs`): the
 //! public ask is generic, and the code that refers to the deadline symbol is
 //! a private function that is not, in the same module as the code that
-//! refers to the host. The compiler builds it into this crate whether or not
-//! a binary calls the ask, which is what control (iii) measures. The object
-//! layout is this fixture's, not the real kernel's.
+//! refers to the host. `start` stands for `ActorSystem::start`: under
+//! blocking-api it calls `deadline_timer` once, as the real kernel does, so a
+//! binary without a deadline timer fails to link whether or not it asks
+//! (control (iii)). The knobs `start-reference-*` replace that call, to
+//! measure the other mechanisms. The object layout is this fixture's, not
+//! the real kernel's.
 
 #![no_std]
 
@@ -20,16 +23,38 @@ use alloc::boxed::Box;
 #[cfg(feature = "blocking-api")]
 use core::time::Duration;
 
-#[cfg(not(feature = "variant-a"))]
+#[cfg(not(feature = "variant-record"))]
 use fraktor_actor_port as port;
-#[cfg(feature = "variant-a")]
-use port_v0_1_0 as port;
+#[cfg(feature = "variant-record")]
+use port_record as port;
 
 /// The execution context the host names for the caller.
 #[must_use]
 pub fn execution_context() -> Option<usize> {
   port::execution_host().context_id()
 }
+
+/// Starts a system, as `ActorSystem::start` does: under blocking-api, it
+/// reads the deadline timer the binary links.
+pub fn start() {
+  #[cfg(all(
+    feature = "blocking-api",
+    not(any(
+      feature = "start-reference-none",
+      feature = "start-reference-used-static",
+      feature = "start-reference-address"
+    ))
+  ))]
+  let _deadline_timer = port::deadline_timer();
+  #[cfg(all(feature = "blocking-api", feature = "start-reference-address"))]
+  core::hint::black_box(port::deadline_timer as fn() -> &'static dyn port::DeadlineTimer);
+}
+
+/// The deadline timer's accessor, kept by `#[used]` (knob
+/// `start-reference-used-static`).
+#[cfg(all(feature = "blocking-api", feature = "start-reference-used-static"))]
+#[used]
+static DEADLINE_TIMER_ACCESSOR: fn() -> &'static dyn port::DeadlineTimer = port::deadline_timer;
 
 /// Runs `on_deadline` once, `delay` from now in real time, outside the
 /// timer's context, and returns what stops it, as the deadline of an ask
