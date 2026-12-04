@@ -67,10 +67,12 @@ def test_run_for(repo_root, crate_dir) -> tuple[TestRun | None, str]:
         manifest = tomllib.loads((crate_dir / "Cargo.toml").read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as error:
         return None, f"cannot read {key}/Cargo.toml: {error}"
-    package = manifest.get("package", {}).get("name")
+    package_table = manifest.get("package")
+    package = package_table.get("name") if isinstance(package_table, dict) else None
     if not isinstance(package, str):
         return None, f"{key}/Cargo.toml names no package"
-    if manifest.get("lib", {}).get("test") is False:
+    lib_table = manifest.get("lib")
+    if isinstance(lib_table, dict) and lib_table.get("test") is False:
         return None, (f"{key} turns its lib tests off and ledger/tools/ledger_test_runs.py "
                       "has no run for it")
     return TestRun(package=package), ""

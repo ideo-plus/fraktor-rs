@@ -20,7 +20,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from compare_test_runs import (  # noqa: E402
-    QUIET,
     Mapping,
     Place,
     Ran,
@@ -32,6 +31,7 @@ from compare_test_runs import (  # noqa: E402
     scan_sources,
     sources_at,
 )
+from compare_test_runs_log import QUIET  # noqa: E402
 
 
 def log(*lines: str, job: str = "check", step: str = "cargo test") -> str:
