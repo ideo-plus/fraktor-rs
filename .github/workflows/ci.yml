@@ -423,8 +423,15 @@ jobs:
         run: cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support
       # The tests the bundle's own unit tests ran before the split (#950): with
       # the blocking waits, which the bundle's std turns on.
+      # The wrapper lists the tests the command selects before it runs it, for
+      # the check of the replays at the end of the job (#922).
       - name: kernel unit tests with the blocking waits (#950)
-        run: cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api
+        run: python3 scripts/mbt_test_selection.py --job kernel-no-std run --step "kernel unit tests with the blocking waits (#950)" -- cargo test -j2 --locked --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api
+      # Every replay of mbt-replays.json that names this job must be selected
+      # by its step, from the lists the wrapped cargo test commands left (#922).
+      - name: MBT replays are selected
+        if: ${{ !cancelled() }}
+        run: python3 scripts/mbt_test_selection.py --job kernel-no-std check
 
   # The identifier counter of targets without 64-bit atomics (#525, #986).
   # The kernel builds it only on such targets, so the model crate compiles

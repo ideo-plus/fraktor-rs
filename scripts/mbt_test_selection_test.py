@@ -178,9 +178,9 @@ class CheckTests(unittest.TestCase):
         self.assertIn("selection_tracking_issue #999 を外せる", known[0])
 
     def test_a_replay_of_a_job_without_lists_is_rejected(self):
-        self.replays[STASH]["bounded-stash"]["job"] = "kernel-no-std"
+        self.replays[STASH]["bounded-stash"]["job"] = "windows"
         self.write()
-        with self.assertRaisesRegex(ValueError, "kernel-no-std"):
+        with self.assertRaisesRegex(ValueError, "windows"):
             self.check("check")
 
     def test_a_row_without_its_unit_is_rejected(self):
