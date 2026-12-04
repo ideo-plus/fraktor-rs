@@ -43,6 +43,7 @@ use fraktor_actor_port::WakeSignal;
 pub(crate) struct ChannelBoundary {
   queue: Mutex<VecDeque<Envelope>>,
   arrived: Condvar,
+  wait_started: Option<mpsc::SyncSender<()>>,
   open: Mutex<bool>,
   pending: AtomicUsize,
   epoch: Instant,
@@ -55,6 +56,7 @@ impl ChannelBoundary {
     Self {
       queue: Mutex::new(VecDeque::new()),
       arrived: Condvar::new(),
+      wait_started: None,
       open: Mutex::new(true),
       pending: AtomicUsize::new(0),
       epoch: Instant::now(),
@@ -112,9 +114,13 @@ impl ShardBoundary for ChannelBoundary {
   }
 
   fn poll_within(&self, max: Duration) -> Option<Envelope> {
+    let queue = self.lock_queue();
+    if let Some(wait_started) = &self.wait_started {
+      wait_started.try_send(()).ok();
+    }
     let (mut queue, _) = self
       .arrived
-      .wait_timeout_while(self.lock_queue(), max, |queue| queue.is_empty())
+      .wait_timeout_while(queue, max, |queue| queue.is_empty())
       .unwrap_or_else(|poisoned| poisoned.into_inner());
     let envelope = queue.pop_front();
     drop(queue);
@@ -137,19 +143,14 @@ impl ShardBoundary for ChannelBoundary {
 
 fn poll_while_another_thread_waits(poll: impl FnOnce(&ChannelBoundary) -> Option<Envelope> + Send) {
   const DEADLINE: Duration = Duration::from_secs(10);
-  let boundary = Arc::new(ChannelBoundary::new());
-  let system = ActorSystem::new("ChannelBoundarySpec", boundary.clone());
+  let system = ActorSystem::new("ChannelBoundarySpec", Arc::new(ChannelBoundary::new()));
   let recipient = system.dead_letters();
-  let boundary = boundary.as_ref();
+  let (wait_started, waiting) = mpsc::sync_channel(1);
+  let boundary = &ChannelBoundary { wait_started: Some(wait_started), ..ChannelBoundary::new() };
 
   thread::scope(|scope| {
-    let (started_tx, started_rx) = mpsc::channel();
-    let waiter = scope.spawn(move || {
-      started_tx.send(()).expect("the test waits for the thread to start");
-      boundary.poll_within(Duration::from_secs(60))
-    });
-    started_rx.recv().expect("the waiting thread starts");
-    thread::sleep(Duration::from_millis(200));
+    let waiter = scope.spawn(|| boundary.poll_within(Duration::from_secs(60)));
+    waiting.recv_timeout(DEADLINE).expect("the waiting poll acquires the queue lock");
 
     let (polled_tx, polled_rx) = mpsc::channel();
     let poller = scope.spawn(move || {
