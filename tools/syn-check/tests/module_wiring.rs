@@ -196,6 +196,12 @@ fn reexports_outside_the_port_list_still_fail() {
     expected(&[
       // 一覧の葉でも、別の crate からの再公開は落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/io/dns.rs", 1),
+      // scheduler.rs でも、TickOutcome でない葉は落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 1),
+      // scheduler.rs の TickOutcome でも、別の crate からなら落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 2),
+      // scheduler.rs の TickOutcome でも、名前を付け替えれば落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/scheduler.rs", 3),
       // port の crate でも、一覧に無い葉は落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 1),
       // 一覧の葉でも、一覧に無いファイルからは落ちる。
@@ -204,6 +210,8 @@ fn reexports_outside_the_port_list_still_fail() {
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 3),
       // DNS の契約も、別のファイルからは再公開できない。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 4),
+      // TickOutcome も、scheduler.rs のほかからは再公開できない。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 5),
       // 外部の crate は今までどおり落ちる。
       ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 1),
       // 名前の似た crate は一覧に無い。

@@ -35,3 +35,13 @@ pub fn exercise_public_system_api(
   let resolved = system.resolve_actor_ref(path);
   (system, dead_letters, resolved)
 }
+
+/// Without `test-support`, the old path of `TickOutcome` is not public: the
+/// kernel keeps it to itself (#931 S6b, #942). With the feature, this item and
+/// its doc test are not built.
+///
+/// ```compile_fail,E0603
+/// use fraktor_actor::kernel::scheduler::TickOutcome;
+/// ```
+#[cfg(not(feature = "with-test-support"))]
+pub fn tick_outcome_is_private_without_test_support() {}

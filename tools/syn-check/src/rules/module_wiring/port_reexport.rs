@@ -31,7 +31,7 @@ const REEXPORTING_CRATE: &str = "fraktor-actor";
 const PATH_DEPENDENCY: &str = r#"{path="../fraktor-actor-port"}"#;
 
 /// The file under the crate directory, and the item it re-exports.
-const ALLOWED: [(&str, &str); 16] = [
+const ALLOWED: [(&str, &str); 17] = [
   ("src/kernel.rs", "Clock"),
   ("src/kernel/actor.rs", "DeadLetterJob"),
   ("src/kernel/actor.rs", "DeadLetterTrampoline"),
@@ -44,6 +44,7 @@ const ALLOWED: [(&str, &str); 16] = [
   ("src/kernel/io/dns.rs", "ResolvConf"),
   ("src/kernel/io/dns.rs", "ResolvConfParseError"),
   ("src/kernel/io/dns.rs", "ResolvConfParser"),
+  ("src/kernel/scheduler.rs", "TickOutcome"),
   ("src/kernel/supervision.rs", "FailureCatcher"),
   ("src/kernel/supervision.rs", "RunOutcome"),
   ("src/kernel/sync.rs", "LockFactory"),

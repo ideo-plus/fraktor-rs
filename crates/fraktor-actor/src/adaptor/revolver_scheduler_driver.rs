@@ -14,14 +14,13 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Standard-library background thread driver for [`LightArrayRevolverScheduler`].
+//! Standard-library background thread driver for a scheduler's wheel.
 
 use std::sync::{Arc as StdArc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::kernel::scheduler::{LightArrayRevolverScheduler, TickOutcome};
-use crate::kernel::sync::Arc;
+use fraktor_actor_port::{SchedulerTick, TickOutcome};
 
 #[cfg(test)]
 #[path = "revolver_scheduler_driver_test.rs"]
@@ -32,12 +31,15 @@ const MIN_SLEEP_ADJUSTMENT: Duration = Duration::from_millis(10);
 #[cfg(not(windows))]
 const MIN_SLEEP_ADJUSTMENT: Duration = Duration::from_millis(1);
 
-/// Drives a [`LightArrayRevolverScheduler`] on a dedicated OS thread.
+/// Drives a scheduler's wheel on a dedicated OS thread, through the
+/// [`SchedulerTick`] port alone.
 ///
 /// Mirrors the timer thread loop of Pekko's `LightArrayRevolverScheduler`,
 /// waking immediately when [`close`](Self::close) or [`Drop`] stops the driver.
+/// The driver decides only when to call the next step; what a step does stays
+/// the scheduler's.
 pub struct RevolverSchedulerDriver {
-  scheduler: Arc<LightArrayRevolverScheduler>,
+  scheduler: StdArc<dyn SchedulerTick>,
   wake: StdArc<(Mutex<bool>, Condvar)>,
   handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -48,9 +50,10 @@ impl RevolverSchedulerDriver {
   /// # Panics
   ///
   /// Panics if the OS refuses to spawn the scheduler thread.
-  pub fn start(scheduler: Arc<LightArrayRevolverScheduler>) -> Self {
+  pub fn start<S: SchedulerTick + 'static>(scheduler: StdArc<S>) -> Self {
+    let scheduler: StdArc<dyn SchedulerTick> = scheduler;
     let wake = StdArc::new((Mutex::new(false), Condvar::new()));
-    let worker_scheduler = Arc::clone(&scheduler);
+    let worker_scheduler = StdArc::clone(&scheduler);
     let worker_wake = StdArc::clone(&wake);
     let handle = thread::Builder::new()
       .name(String::from("fraktor-scheduler"))
@@ -61,7 +64,7 @@ impl RevolverSchedulerDriver {
     Self { scheduler, wake, handle: Mutex::new(Some(handle)) }
   }
 
-  fn run_loop(scheduler: &LightArrayRevolverScheduler, wake: &(Mutex<bool>, Condvar)) {
+  fn run_loop(scheduler: &dyn SchedulerTick, wake: &(Mutex<bool>, Condvar)) {
     let (lock, condvar) = wake;
     loop {
       match scheduler.next_tick() {
