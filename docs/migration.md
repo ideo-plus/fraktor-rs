@@ -38,7 +38,12 @@
 
 ### 自前の execution host（A2）
 
-- `fraktor-actor-port` の版が 0.1.0 になり、リンクの記号の名前が `__fraktor_actor_port_execution_host_v0_1_0` に変わりました。期限の時計の記号 `__fraktor_actor_port_deadline_timer_v0_1_0` が増えました。版の違う port の定義は混ざらず、リンクの誤りになります。
+- `fraktor-actor-port` の版が 0.1.0 になり、リンクの記号の名前が `__fraktor_actor_port_execution_host_v0_1_0` に変わりました。期限の時計の記号 `__fraktor_actor_port_deadline_timer_v0_1_0` が増えました。記号の名前が版を持つので、版の違う port の定義どうしが、同じ名前で組み合わさることはありません。
+- 旧い版（0.1.0 より前）の host との同居だけでは、リンクは失敗しません。同じバイナリに 0.1.0 の期限の時計つきの host があれば、新しい kernel はその記号を求めるので、それが選ばれて動きます（旧い host の目的のファイルを先にリンクに取らせても同じです）。
+- リンクが失敗するのは、次のときです。どちらも、欠けた記号（`…execution_host_v0_1_0` か `…deadline_timer_v0_1_0`）の名前つきの誤りになります。
+  - バイナリにある host が、旧い版のものだけのとき。
+  - 新しい kernel が求める版（0.1.0）の記号が欠けるとき。たとえば、別の版の port で登録した host しか無いときや、`blocking-api` を有効にしたのに、期限の時計を登録していないときです。
+- この扱いは、Linux（rust-lld）、macOS（ld64）、Windows（MSVC）の debug と release で同じでした（`docs/design/issue-931-s10-proposals.md` §28 の、旧い host と期限つきの host の行、旧い host だけの行、port の版の違いの行）。
 - 新しい公開名：`fraktor_actor_port::{DeadlineTimer, deadline_timer, DeadlineDecision, DeadlineJob}`。
 - host を登録するマクロ `fraktor_actor_port::define_execution_host!` は、公開の API になりました（今までは doc から隠していました）。形は2つです。
   - `define_execution_host!(Host)`：host だけを登録します。kernel（`fraktor-actor-kernel`）の `blocking-api` を有効にしないビルドで使います。新しい port でも、今までの1つの引数の登録がそのまま使えます。
