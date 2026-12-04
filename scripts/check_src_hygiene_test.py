@@ -255,6 +255,9 @@ class TargetsTest(unittest.TestCase):
             found = [(v.line, v.rule) for v in check_source(path, text)]
             self.assertEqual(found, [(1, "kernel-names-adaptor"), (3, "kernel-names-adaptor")], path)
         self.assertEqual(check_source("crates/a/src/adaptor/x_test.rs", text), [])
+        one_line = "use crate::{adaptor::ChannelBoundary};\nuse fraktor_actor::{kernel::X, adaptor::Y};\nuse crate::adaptors;\n"
+        found = [(v.line, v.rule) for v in check_source("crates/a/src/kernel/x_test.rs", one_line)]
+        self.assertEqual(found, [(1, "kernel-names-adaptor"), (2, "kernel-names-adaptor")])
 
     def test_test_files_are_not_checked(self) -> None:
         for path in ["crates/a/src/tests.rs", "crates/a/src/foo_test.rs", "crates/a/src/foo_tests.rs", "crates/a/tests/spec.rs", "crates/a/src/x/tests/y.rs"]:

@@ -42,8 +42,9 @@ LINE_RULES = (
 )
 
 KERNEL_ADAPTOR_RULE = "kernel-names-adaptor"
-# The second form is an entry of a grouped import: `use crate::{adaptor::X, ...}`.
-KERNEL_ADAPTOR_RE = re.compile(r"\b(?:crate|fraktor_actor)::adaptor\b|^\s*adaptor::")
+# The second form is an entry of a grouped import, on its own line or not:
+# `use crate::{adaptor::X, ...}`.
+KERNEL_ADAPTOR_RE = re.compile(r"\b(?:crate|fraktor_actor)::adaptor\b|(?:^|[{,])\s*adaptor::")
 
 ALLOW_DEAD_OR_UNUSED_RULE = "allow-dead-or-unused"
 ATTR_START_RE = re.compile(r"#!?\s*\[")
