@@ -161,3 +161,20 @@ fn schedule_after(
 - `payload_type_name`（実測）：`StatusReply` は `fraktor_actor::adaptor::status_reply::StatusReply`、`StatusReplyAck` は `fraktor_actor::adaptor::status_reply_ack::StatusReplyAck`。どちらも `type_name` と一致した。
 - dead letter の実際の行（実測）：`Message [fraktor_actor::adaptor::status_reply::StatusReply] from Actor[pekko://AskTypeDeadLetter/system/testActor-0#7] to Actor[pekko://AskTypeDeadLetter/user/$0#9] was not delivered. [1] dead letters encountered`
 - 案 a で再公開しても、型名の表示は定義の元の名前に変わる（`kernel::util` を解いたときと逆向きの変化）。ログの型名を完全一致で照合する外部のフィルターに影響するので、S10 で `docs/migration.md` に書く。表示を今のまま保つ方法は、定義をバンドルに残すことだけで、それは固有メソッドの移動と両立しない（3 の案 b）。
+
+## 補足3（元帥の確認 msg_2e5a673524c4）：未対応の host を、期限つきの ask を使う前に示す形
+
+前提：host は型の引数ではなく、最終のバイナリがリンクする記号である（H4、設計 §2.8）。kernel は `execution_host()` で `&'static dyn ExecutionHost` を得るだけで、host の具体の型を知らない。だから、host が期限に対応するかを `ActorSystem` や `ActorRef` の型で表すことはできない。示す場所は、host を定める側か、リンクか、系を組み立てるときである。
+
+### 10. 比べる形
+
+| 形 | 中身 | 未対応が分かる時点 | std のバンドル | no_std | 既存の自前の host |
+|:--|:--|:--|:--|:--|:--|
+| A1：必須のメソッド | 7 の `schedule_after` を既定なしにする | 自前の host を定める crate のコンパイル | adaptor-std の host が実装する。変わらない | noop の host も実装が要る（「対応しない」を返す実装を書く）。返した後の扱いは実行時に残る | すべてが組めなくなり、メソッドを書く必要がある（#953 の no_std の利用者を含む） |
+| A2（推奨）：期限の記号を別に定める | port に、期限の時計の口の trait と、その記号の宣言を置く（H4 と同じ形）。host を定めるマクロに「期限にも対応する」を書くと、2つ目の記号も定まる。kernel の期限つきの ask（`blocking-api`）だけが、2つ目の記号を参照する | 期限つきの ask を使うバイナリのリンク。記号の名前つきのリンクの誤りになる（#999 で、記号の欠落はどの OS とどの profile でもリンクの誤りになると測った） | バンドルが2つとも定める。変わらない | `blocking-api` が無いので2つ目の記号を参照しない。変わらない | 変わらない（`blocking-api` を使わない限り）。kernel の crate を直に使い、`blocking-api` を有効にする自前の host だけが、2つ目を定める必要がある |
+| B：系を組み立てるときのエラー | host に「期限に対応するか」を答えるメソッド（既定は対応しない）を足し、`blocking-api` のとき、系を作る時点で確かめる | 系を作る時点（実行時） | 対応すると答える。変わらない | `blocking-api` が無いので確かめない。変わらない | 変わらない（`blocking-api` を使わない限り）。使う自前の host は、系を作る時点で失敗する |
+
+- A2 の公開の型：port に期限の時計の口の trait を1つ足す。port の `host` のまとまりが型2つになるので、S6c の形では `fraktor_actor_port::ExecutionHost` が `fraktor_actor_port::host::ExecutionHost` に変わる。port は `publish = false` で、使うのは repo の中だけである（S6c と同じ判断になる）。trait をまとまりの外（たとえば `scheduler` のまとまり）に置けば、パスは変わらない。
+- A2 の対照：`tools/execution-host-link-check` に、期限の記号を定めない host で期限つきの ask を使う構成を足し、記号の名前つきのリンクの誤りになることを示す（#999 の欠落の行と同じ形）。
+- B の制約：`ActorSystem::new` などは `Self` を返すので、エラーを返すには新しい組み立ての口が要る。今の口のままでは、系を作る時点の panic になる（watch の途中よりは早いが、実行時である）。
+- 推奨は A2：未対応が実行の前（リンク）に分かり、今の利用者が選べる構成も、既存の自前の host も変わらず、H4 と同じ仕組みで足せる。B は API を足すか、組み立ての時点の panic になる。A1 は既存の host をすべて壊す。
