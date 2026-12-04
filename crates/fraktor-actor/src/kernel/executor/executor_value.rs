@@ -640,6 +640,8 @@ impl crate::kernel::actor::Actor for DeadLetterListenerActor {
 struct NonCellWatch {
   watcher: ActorRef,
   watchee: ActorRef,
+  /// The notice the user guardian asked for with `watch_with`; every
+  /// other watcher without a cell receives the plain `Terminated`.
   message: Option<Message>,
 }
 
@@ -1690,7 +1692,7 @@ impl SharedTables {
   fn route_non_cell_system_message(&self, target: &ActorRef, message: SystemMessage) {
     match message {
       | SystemMessage::Watch { watchee, watcher } if target == &watcher && self.owns(target) => {
-        self.add_external_watch(target, &watchee, None);
+        self.add_external_watch(target, &watchee);
       },
       | SystemMessage::Unwatch { watchee, watcher } if target == &watcher && self.owns(target) => {
         self.unwatch(target, &watchee);
@@ -1796,14 +1798,12 @@ impl SharedTables {
       let registration = position.map(|index| s.non_cell_watching.remove(index));
       (is_live_function, through_function_table, registration)
     });
-    if let Some(registration) = registration {
+    if registration.is_some() {
       // Only a local target can notify this system's dedicated function table directly.
       if through_function_table && self.owns(actor) {
         return;
       }
-      let message = registration
-        .message
-        .unwrap_or_else(|| Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated)));
+      let message = Message::new(Terminated::new(actor.clone(), existence_confirmed, address_terminated));
       target.send_message(message, actor.clone());
     } else if is_live_function || through_function_table {
       // Mirrors Pekko's `FunctionRef.sendSystemMessage(DeathWatchNotification)`
@@ -6148,12 +6148,12 @@ impl SharedTables {
       self.send_system_message(watcher, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
       return;
     }
-    self.add_external_watch(watcher, target, None);
+    self.add_external_watch(watcher, target);
   }
 
-  fn add_external_watch(&self, watcher: &ActorRef, target: &ActorRef, message: Option<Message>) {
+  fn add_external_watch(&self, watcher: &ActorRef, target: &ActorRef) {
     if self.is_user_guardian(watcher) {
-      self.watch_as_user_guardian(target, message);
+      self.watch_as_user_guardian(target, None);
       return;
     }
     if watcher == target {
@@ -6168,18 +6168,15 @@ impl SharedTables {
           return;
         };
         if let Some((_, previous)) = existing {
-          match (&previous, &message) {
-            | (None, None) => return,
-            | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => {
-              return;
-            },
-            | _ => {
-              panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
-            },
-          }
+          assert!(
+            previous.is_none(),
+            "watching {} with a different termination message is not allowed; unwatch it first",
+            target.path()
+          );
+          return;
         }
         mailbox.with_cell_mut(|cell| {
-          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), message);
+          cell.death_watch_mut().insert_watching(target.watch_key(), target.clone(), None);
         });
         if !self.register_target_side_now(target, watcher) {
           self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
@@ -6187,32 +6184,19 @@ impl SharedTables {
         return;
       }
     }
-    let conflict = self.inner.with(|s| {
-      if self.is_stopped_own_function(s, watcher) {
-        return Some(false);
-      }
-      let existing = s
+    let registered = self.inner.with(|s| {
+      let already_watching = s
         .non_cell_watching
         .iter()
-        .find(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target));
-      if let Some(entry) = existing {
-        match (&entry.message, &message) {
-          | (None, None) => return Some(false),
-          | (Some(registered), Some(requested)) if registered.payload_type_id() == requested.payload_type_id() => {
-            return Some(false);
-          },
-          | _ => return Some(true),
-        }
+        .any(|entry| &entry.watcher == watcher && Self::same_watch_target(&entry.watchee, target));
+      if self.is_stopped_own_function(s, watcher) || already_watching {
+        return false;
       }
-      s.non_cell_watching.push(NonCellWatch { watcher: watcher.clone(), watchee: target.clone(), message });
-      None
+      s.non_cell_watching.push(NonCellWatch { watcher: watcher.clone(), watchee: target.clone(), message: None });
+      true
     });
-    match conflict {
-      | Some(true) => {
-        panic!("watching {} with a different termination message is not allowed; unwatch it first", target.path())
-      },
-      | Some(false) => return,
-      | None => {},
+    if !registered {
+      return;
     }
     if !self.register_target_side_now(target, watcher) {
       self.send_system_message(target, SystemMessage::Watch { watchee: target.clone(), watcher: watcher.clone() });
