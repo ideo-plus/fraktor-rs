@@ -19,6 +19,18 @@
       "step": "quint-connect MBT"
     }
   },
+  "crates/fraktor-actor/specs/closed_mailbox_routing.qnt": {
+    "closed-mailbox-watch": {
+      "source": "crates/fraktor-actor/tests/closed_mailbox_routing_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "closed_mailbox_routing_replay_test",
+      "test": "closed_child_matches_quint",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/closed_mailbox_routing_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
   "crates/fraktor-actor/specs/escalate_supervision.qnt": {
     "escalation-publish": {
       "source": "crates/fraktor-actor/tests/escalate_supervision_replay_test.rs",
@@ -112,6 +124,18 @@
       "job": "check",
       "step": "cargo test",
       "fixture": "crates/fraktor-actor/tests/mailbox_dead_letter_routing_traces.json",
+      "generator": "scripts/quint_run_fixtures.py"
+    }
+  },
+  "crates/fraktor-actor/specs/system_replay_tail.qnt": {
+    "system-replay-tail": {
+      "source": "crates/fraktor-actor/src/kernel/executor/closed_mailbox_system_messages/system_replay_tail_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "fraktor_actor",
+      "test": "kernel::executor::executor_value::tests::closed_mailbox_system_messages::system_replay_tail_mbt_test::replay_tail_matches_quint",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/system_replay_tail_traces.json",
       "generator": "scripts/quint_run_fixtures.py"
     }
   },

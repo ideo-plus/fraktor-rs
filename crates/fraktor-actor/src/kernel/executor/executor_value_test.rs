@@ -6345,6 +6345,8 @@ mod closed_mailbox_system_messages {
 
   // Replays specs/mailbox_close_drain.qnt on the stop of #323 (#739).
   mod mailbox_close_drain_mbt_test;
+  // Replays specs/system_replay_tail.qnt on a replay that terminates (#884).
+  mod system_replay_tail_mbt_test;
 
   /// The kind of a system message, without the handles inside it, so the
   /// comparisons below do not need `SystemMessage: PartialEq`.
