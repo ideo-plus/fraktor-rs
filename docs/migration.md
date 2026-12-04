@@ -40,10 +40,12 @@
 
 - `fraktor-actor-port` の版が 0.1.0 になり、リンクの記号の名前が `__fraktor_actor_port_execution_host_v0_1_0` に変わりました。期限の時計の記号 `__fraktor_actor_port_deadline_timer_v0_1_0` が増えました。版の違う port の定義は混ざらず、リンクの誤りになります。
 - 新しい公開名：`fraktor_actor_port::{DeadlineTimer, deadline_timer, DeadlineDecision, DeadlineJob}`。
-- host と期限の時計は、1つの提供元が1回の呼び出し `define_execution_host!(Host, deadlines)` で登録します。1つのバイナリの host はちょうど1つです。
-- kernel の `blocking-api` を有効にすると、`ActorSystem` は、ask を一度も呼ばなくても期限の時計を必要とします。期限の時計を登録しない host では、期限の記号の名前つきのリンクの誤りになります。
-- バンドル（`fraktor-actor`）の `std` では、adaptor-std の `StdExecutionHost` が期限の時計を持ち、バンドルが登録します。利用者の手当ては要りません。
-- `blocking-api` を有効にしないとき、新しい port でも、今までの1つの引数の登録 `define_execution_host!(Host)` がそのまま使えます。
+- host を登録するマクロ `fraktor_actor_port::define_execution_host!` は、公開の API になりました（今までは doc から隠していました）。形は2つです。
+  - `define_execution_host!(Host)`：host だけを登録します。kernel（`fraktor-actor-kernel`）の `blocking-api` を有効にしないビルドで使います。新しい port でも、今までの1つの引数の登録がそのまま使えます。
+  - `define_execution_host!(Host, deadlines)`：同じ値から期限の時計も登録します。`Host` は `ExecutionHost` と `DeadlineTimer` の両方を実装します。`blocking-api` を有効にして `ActorSystem` を使うときは、ask を一度も呼ばなくても、この形が要ります。系の開始が期限の時計を読むので、1つ目の形では、期限の記号（`__fraktor_actor_port_deadline_timer_v0_1_0`）の名前つきのリンクの誤りになります。
+- 1つのバイナリにリンクする host は、ちょうど1つです。マクロを呼ぶのは、バイナリの中の1つの crate が1回だけです。2つの crate が呼ぶと、重複した記号でリンクが落ちるか、どちらか一方がリンクされます。後者では、host と期限の時計の呼び出しが食い違うと、期限の時計を読んだところで panic します。
+- バンドル（`fraktor-actor`）は自分でマクロを呼びます。`std` では adaptor-std の `StdExecutionHost` を期限の時計つきで、`std` なしでは自前の host を登録します。バンドルに依存するバイナリでは、利用者はマクロを呼びません。バンドルを使わずに kernel を組むときだけ、host を選ぶ crate で1回呼びます。
+- 2つの形の例は、`define_execution_host!` の doc にあります。例はそれぞれ別のバイナリの doctest として動くので、1つのバイナリに host が2つになることはありません。
 
 ## kernel::util を解き、10モジュールを kernel 直下へ戻す（#931 S9、オーナーの承認 e37933）
 

@@ -11,3 +11,4 @@
 ### Added
 
 - 期限の時計の口 `fraktor_actor_port::{DeadlineTimer, deadline_timer, DeadlineDecision, DeadlineJob}` と、host と期限の時計を1つの提供元で登録する `define_execution_host!(Host, deadlines)`（#931 S10 の A2）。kernel の `blocking-api` を有効にした `ActorSystem` は、ask を呼ばなくても期限の時計を必要とする。std のバンドルでは adaptor-std が期限の時計を持つ。`blocking-api` を有効にしなければ、1つの引数の `define_execution_host!(Host)` がそのまま使える。
+- `fraktor_actor_port::define_execution_host!` を公開の API にした（`#[doc(hidden)]` を外した）。doc に2つの形と、1つのバイナリにリンクする host はちょうど1つであることを書き、形ごとにリンクして動く例を足した。バンドル `fraktor-actor` に依存するバイナリでは、バンドルが呼ぶので利用者は呼ばない。

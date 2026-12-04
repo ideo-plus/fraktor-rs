@@ -92,8 +92,8 @@ extern "Rust" {
 /// Returns the host the final binary links.
 ///
 /// Exactly one crate of the binary defines it, through
-/// [`define_execution_host!`](crate::define_execution_host). With none, or
-/// with two, the binary does not link.
+/// [`define_execution_host!`](crate::define_execution_host). With none, a
+/// binary that calls this does not link; the macro says what two do.
 #[inline]
 #[must_use]
 pub fn execution_host() -> &'static dyn ExecutionHost {
@@ -111,16 +111,142 @@ pub(crate) fn execution_host_provider() -> &'static u8 {
   unsafe { linked_execution_host() }.0
 }
 
-/// Defines the host the final binary links. Not part of the API: the crate
-/// that assembles the actor system invokes it once, for its configuration.
+/// Defines the execution host, and with it the deadline timer, that the final
+/// binary links.
 ///
-/// `define_execution_host!(Host)` defines the host alone.
-/// `define_execution_host!(Host, deadlines)` also defines the deadline timer
-/// (`DeadlineTimer`) from the same value, which must implement both traits.
+/// The kernel does not take these from a value it is given: it reaches them
+/// through [`execution_host`] and [`deadline_timer`](crate::deadline_timer),
+/// which read symbols this macro defines. Exactly one host is linked per
+/// binary, so exactly one crate of the binary invokes the macro, once. With
+/// none, a binary that uses the kernel does not link. With two, the binary
+/// either fails to link on the duplicate symbol or links one of them, and
+/// [`deadline_timer`](crate::deadline_timer) panics when the host and the
+/// timer come from different invocations.
+///
+/// It has two forms:
+///
+/// - `define_execution_host!(Host)` defines the host alone. It is for builds
+///   in which the kernel (`fraktor-actor-kernel`) does not have its
+///   `blocking-api` feature.
+/// - `define_execution_host!(Host, deadlines)` also defines the deadline
+///   timer from the same value, which must implement both [`ExecutionHost`]
+///   and [`DeadlineTimer`](crate::DeadlineTimer). It is required whenever the
+///   binary uses an `ActorSystem` with `blocking-api`, even if it never calls
+///   `ask`: every system's start reads the deadline timer, so with the first
+///   form the binary fails to link, naming the symbol
+///   `__fraktor_actor_port_deadline_timer_v0_1_0`.
+///
+/// `Host` is an expression whose reference lives for `'static`, such as the
+/// value of a unit struct or a `static` item.
+///
+/// The bundle `fraktor-actor` already invokes the macro: with its `std`
+/// feature for `StdExecutionHost` of `fraktor-actor-adaptor-std`, with the
+/// deadline timer, and without `std` for a host of its own. A binary that
+/// depends on the bundle does not invoke it again; one that assembles the
+/// kernel without the bundle invokes it once, in the crate that chooses the
+/// host.
+///
+/// The names of the symbols carry the version of this crate, so a host
+/// defined against another version of the port does not link with this one.
+///
+/// # Examples
+///
+/// Each doctest is a binary of its own, so each of the two examples below
+/// defines the one host of its binary; one binary never holds both.
+///
+/// A host for a build without `blocking-api`:
+///
+/// ```
+/// use std::any::Any;
+///
+/// use fraktor_actor_port::{execution_host, ExecutionHost};
+///
+/// struct Host;
+///
+/// impl ExecutionHost for Host {
+///   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn Any + Send>> {
+///     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+///   }
+///
+///   fn resume(&self, payload: Box<dyn Any + Send>) -> ! {
+///     std::panic::resume_unwind(payload)
+///   }
+///
+///   fn context_id(&self) -> Option<usize> {
+///     None
+///   }
+/// }
+///
+/// fraktor_actor_port::define_execution_host!(Host);
+///
+/// fn main() {
+///   assert_eq!(execution_host().context_id(), None);
+/// }
+/// ```
+///
+/// A host for a build with `blocking-api`, which is also the deadline timer.
+/// The timer runs each decision on a thread of its own, and a stop that takes
+/// the decision first keeps it from running:
+///
+/// ```
+/// # use std::any::Any;
+/// use std::sync::{mpsc, Arc, Mutex};
+/// use std::time::Duration;
+///
+/// use fraktor_actor_port::{
+///   deadline_timer, DeadlineDecision, DeadlineJob, DeadlineTimer, ExecutionHost,
+/// };
+///
+/// struct Host;
+///
+/// # impl ExecutionHost for Host {
+/// #   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), Box<dyn Any + Send>> {
+/// #     std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+/// #   }
+/// #
+/// #   fn resume(&self, payload: Box<dyn Any + Send>) -> ! {
+/// #     std::panic::resume_unwind(payload)
+/// #   }
+/// #
+/// #   fn context_id(&self) -> Option<usize> {
+/// #     None
+/// #   }
+/// # }
+/// #
+/// impl DeadlineTimer for Host {
+///   fn schedule_after(&self, delay: Duration, decide: DeadlineDecision) -> DeadlineJob {
+///     let pending = Arc::new(Mutex::new(Some(decide)));
+///     let due = Arc::clone(&pending);
+///     std::thread::spawn(move || {
+///       std::thread::sleep(delay);
+///       let decide = due.lock().expect("the decision lock").take();
+///       if let Some(delivery) = decide.and_then(|decide| decide()) {
+///         std::thread::spawn(delivery);
+///       }
+///     });
+///     Box::new(move || {
+///       pending.lock().expect("the decision lock").take();
+///     })
+///   }
+/// }
+///
+/// fraktor_actor_port::define_execution_host!(Host, deadlines);
+///
+/// fn main() {
+///   let (sender, receiver) = mpsc::channel();
+///   let _stop = deadline_timer().schedule_after(
+///     Duration::from_millis(1),
+///     Box::new(move || Some(Box::new(move || sender.send(()).expect("the receiver")))),
+///   );
+///   receiver.recv_timeout(Duration::from_secs(10)).expect("the deadline");
+/// }
+/// ```
+///
+/// # Implementation
+///
 /// Each invocation defines one marker, a static of its own, and both forms
 /// pair it with every value they define, so `deadline_timer` can tell when
 /// the binary linked the host of one invocation and the timer of another.
-#[doc(hidden)]
 #[macro_export]
 macro_rules! define_execution_host {
   (@provider $host:expr, { $($deadline:item)* }) => {
