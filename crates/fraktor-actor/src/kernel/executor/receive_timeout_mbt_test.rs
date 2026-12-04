@@ -90,7 +90,7 @@ enum Task {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(tag = "tag")]
-enum Sender {
+enum TimeoutSender {
   NoSender,
   SelfSender,
   Other,
@@ -332,7 +332,7 @@ struct ReceiveTimeoutModelState {
   dropped: i64,
   fires: i64,
   epoch: i64,
-  fire_senders: BTreeSet<Sender>,
+  fire_senders: BTreeSet<TimeoutSender>,
   fires_this_epoch: i64,
   alive: bool,
   restarts: i64,
@@ -536,11 +536,11 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
       .iter()
       .map(|&sender| {
         if sender == dead_letters {
-          Sender::NoSender
+          TimeoutSender::NoSender
         } else if sender == actor {
-          Sender::SelfSender
+          TimeoutSender::SelfSender
         } else {
-          Sender::Other
+          TimeoutSender::Other
         }
       })
       .collect();
@@ -754,8 +754,8 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
     run: "deadlineHasNoSenderTest",
     at: "DeadlineComes",
     differs: |model, rust| {
-      model.fire_senders.iter().copied().eq([Sender::SelfSender])
-        && rust.fire_senders.iter().copied().eq([Sender::NoSender])
+      model.fire_senders.iter().copied().eq([TimeoutSender::SelfSender])
+        && rust.fire_senders.iter().copied().eq([TimeoutSender::NoSender])
     },
   },
   RunMutant {
