@@ -17,8 +17,8 @@
 //! The protocol of an `ask`: the reply slot, the deadlines, the temporary
 //! reply handle and its watchers, and the blocking wait (#931 S9, #949).
 //!
-//! The kernel keeps the protocol and the bundle keeps the public types that
-//! wrap it (`fraktor_actor::adaptor::AskFuture` and the rest). The deadlines
+//! The kernel keeps the protocol, and the crate that assembles the actor
+//! system keeps the public types that wrap it. The deadlines
 //! are read on the execution host's wait clock and the waits sleep on its
 //! signal, so the protocol uses no standard library. The real-time timer that
 //! notifies a watcher at the deadline comes from the caller as an

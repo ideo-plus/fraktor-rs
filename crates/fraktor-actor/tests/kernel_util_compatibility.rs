@@ -14,18 +14,34 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The old and new module paths must expose the same public types.
+//! The ten modules that #919 had moved under `kernel::util` are back at the
+//! kernel's root (owner's approval e37933, #931 S9). A user sees each of their
+//! types under `fraktor_actor::kernel::<module>`: the name `type_name` gives,
+//! and so the name a log or a dead letter prints, starts with that path and has
+//! no `::util::` in it, and the name a message reports for its payload is the
+//! name of the type the user imported.
 
-use core::any::TypeId;
+use core::any::type_name;
+
+/// The path every item of `module` is named under.
+fn module_path(module: &str) -> String {
+  format!("fraktor_actor::kernel::{module}::")
+}
+
+/// Asserts that `name`, the name of an item of `module`, is under the
+/// module's path at the kernel's root and not under `kernel::util`.
+fn assert_named_under(name: &str, module: &str) {
+  assert!(name.starts_with(&module_path(module)), "{name} is not under kernel::{module}");
+  assert!(!name.contains("::util::"), "{name} still names kernel::util");
+}
 
 macro_rules! check_module {
   ($module:ident, $($item:ident $(<$($arg:ty),+>)?),+ $(,)?) => {
     #[test]
     fn $module() {
-      use fraktor_actor::kernel::$module as old;
-      use fraktor_actor::kernel::util::$module as new;
+      use fraktor_actor::kernel::$module as imported;
       $(
-        assert_eq!(TypeId::of::<old::$item $(<$($arg),+>)?>(), TypeId::of::<new::$item $(<$($arg),+>)?>());
+        assert_named_under(type_name::<imported::$item $(<$($arg),+>)?>(), stringify!($module));
       )+
     }
   };
@@ -61,8 +77,20 @@ check_module!(segmented_recency_list, SegmentedRecencyList<u8>);
 
 #[test]
 fn frequency_sketch_hasher() {
-  use fraktor_actor::kernel::frequency_sketch as old;
-  use fraktor_actor::kernel::util::frequency_sketch as new;
+  use fraktor_actor::kernel::frequency_sketch::FrequencySketchHasher;
 
-  assert_eq!(TypeId::of::<dyn old::FrequencySketchHasher<str>>(), TypeId::of::<dyn new::FrequencySketchHasher<str>>());
+  let name = type_name::<dyn FrequencySketchHasher<str>>();
+  assert!(name.starts_with("dyn "), "{name} names a trait object");
+  assert_named_under(&name["dyn ".len()..], "frequency_sketch");
+}
+
+#[test]
+fn a_payload_is_reported_under_the_path_it_was_imported_from() {
+  use fraktor_actor::kernel::byte_string::ByteString;
+  use fraktor_actor::kernel::message::Message;
+
+  let reported = Message::new(ByteString::empty()).payload_type_name();
+
+  assert_eq!(reported, type_name::<ByteString>(), "a log names the payload as the type the user imported");
+  assert_named_under(reported, "byte_string");
 }
