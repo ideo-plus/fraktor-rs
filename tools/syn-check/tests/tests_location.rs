@@ -272,6 +272,19 @@ fn host_test_harness_is_a_test_file() {
   assert_eq!(findings("crates/node/tests/host_harness.rs"), Vec::<Finding>::new());
 }
 
+// kernel の試験用の実行ホスト: `kernel.rs` の `#[cfg(test)] mod tests;` は宣言なので通り、
+// `kernel/tests.rs` と `kernel/tests/std_execution_host.rs` は試験のファイルなので cfg の形を問わない。
+#[test]
+fn kernel_test_host_is_declared_as_a_test_module() {
+  for fixture in [
+    "crates/node/src/kernel.rs",
+    "crates/node/src/kernel/tests.rs",
+    "crates/node/src/kernel/tests/std_execution_host.rs",
+  ] {
+    assert_eq!(findings(fixture), Vec::<Finding>::new(), "{fixture}");
+  }
+}
+
 // tests-location は抑制できない（#958）。抑制コメントそのものが suppression の違反になり、
 // 次の要素の中の報告も消えない。
 #[test]
