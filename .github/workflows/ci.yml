@@ -327,8 +327,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # A first measured run sets a tighter bound (#221).
-    timeout-minutes: 15
+    # The first three runs took at most 1.0 minute; 5 minutes is a floor
+    # with room for a cold cache (#221).
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
       - uses: Swatinem/rust-cache@v2
