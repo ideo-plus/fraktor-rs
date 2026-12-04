@@ -61,7 +61,18 @@ S10-2 のブランチ `j5ik2o/issue-950-s10-2`。C1 は 872e4adf2、抑制の禁
 | kernel の中の登録の試験 | 872e4adf2 | `--lib extension` 11 passed、`--test extension_spec` 6 passed、kernel-source-tests の `extension` 11 passed |
 | 誤った型を登録する（`library_extension!(42u32)`） | e4c6ac9cc（対照） | `error[E0277]: the trait bound u32: ExtensionId is not satisfied`、終了値 101 |
 | 列の要素の型を変える（`[LibraryExtension]` を `[u32]`） | d10ab371b（対照） | `build.rs` がリンカの台本を作るために宣言の文字列 `: [LibraryExtension];` を読むので、build script が panic して落ちる（終了値 101）。`library_extension.rs` の `const _` の照合は、その後ろの2つ目の守り |
-| 隠れた macro を手で呼んで、`u32` の要素を積む | b74ad34df（対照） | 通る（終了値 0）。C1 で生じた弱さではなく、今の main にもある（linkme が作る macro は、どの型の要素も受け入れる）。`library_extension!` を通る登録だけが型で守られる |
+| 隠れた macro を手で呼んで、`u32` の要素を積む | b74ad34df（対照） | コンパイルは通る（`cargo check -p fraktor-testkit --tests` の終了値 0）。実行では、系の開始が `LibraryExtensionsUnreadable: a link-time extension registration holds no mark` で拒み、どの登録も走らない（`cargo test -p fraktor-testkit --test library_extension_from_another_crate_test`、macOS、1 failed）。下の「既知の限界」 |
+
+#### 既知の限界：誤った型の要素をコンパイルで拒めない
+
+S10-2 では閉じられない。理由は2つある。
+
+1. 隠れた macro（`_linkme_macro_LIBRARY_EXTENSIONS`）は、linkme が列の宣言から `#[macro_export]` で作る。展開の中身は linkme が決め、fraktor の側から、積む値の型を縛る検査を足せない。宣言の可視性を下げても、`#[macro_export]` の macro は crate の根に公開される。
+2. macro を使わなくても、どの crate も `#[link_section = "linkme_LIBRARY_EXTENSIONS"]`（Mach-O ではハッシュの名前）と `#[used]` を付けた `static` を書けば、同じ節に何でも積める。節の名前はリンクの単位で共有される文字列で、Rust の型の検査は届かない。
+
+これは今の main と同じ性質で、C1 で生じたものではない。今の main では、外の crate が linkme の属性（`#[distributed_slice(...)]`）を使えば linkme の型の照合が効くが、上の2つの道は同じく開いている。
+
+実行の時点の守りはある。系の開始は、どの登録を走らせるより前に、すべての要素の印（`FRAKTOR_MARK` か `LIBRARY_MARK`）を読み、印の無い要素があれば `LibraryExtensionsUnreadable` で拒む（`library_extension.rs` の `verify`）。対照 b74ad34df では、この拒否が出た。ただし、わざと印の値を書いた要素は通る。また、要素の大きさが違うと、列の区切りがずれた読みになる。印の照合は、誤りを見つける守りで、型の保証ではない。
 
 `library_extension!` が要素の型として書く `$crate::kernel::extension::LibraryExtension` を、macro の中で別の型に書き換える変更は、型の照合では捕まらない（linkme の属性の照合を通らないため）。macro の本体の変更はレビューで止める。
 
