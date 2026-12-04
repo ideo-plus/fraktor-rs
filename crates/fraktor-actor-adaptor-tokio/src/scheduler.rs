@@ -44,10 +44,11 @@ pub struct TokioTickDriver {
 }
 
 impl TokioTickDriver {
-  /// Spawns a task on `runtime` that advances `scheduler` until it is closed.
-  pub fn start<S: SchedulerTick + 'static>(runtime: &Handle, scheduler: Arc<S>) -> Self {
+  /// Spawns a task, on the runtime `handle` names, that advances `scheduler`
+  /// until it is closed.
+  pub fn start<S: SchedulerTick + 'static>(handle: &Handle, scheduler: Arc<S>) -> Self {
     let scheduler: Arc<dyn SchedulerTick> = scheduler;
-    let task = runtime.spawn(drive(Arc::clone(&scheduler)));
+    let task = handle.spawn(drive(Arc::clone(&scheduler)));
     Self { scheduler, task }
   }
 
