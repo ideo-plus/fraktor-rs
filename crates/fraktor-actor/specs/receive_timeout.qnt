@@ -41,6 +41,7 @@ module receive_timeout {
   // The sender a firing puts on its `ReceiveTimeout`.
   type Sender = NoSender | SelfSender
   type StartupDelivery = StateTimeout | ReceiveTimeoutZero
+  type PoisonPillSends = { before: int, after: int }
   type Action =
     Init | SetTimeout({ s: Setting }) | ProcessInfluencing | ProcessNotInfluencing
     | DeadlineComes | ProcessReceiveTimeout | Stop | Restart
@@ -74,6 +75,7 @@ module receive_timeout {
   // The senders of the `ReceiveTimeout` messages fired so far.
   var fireSenders: Set[Sender]
   var startupDeliveries: List[StartupDelivery]
+  var poisonPillSends: PoisonPillSends
 
   // `checkReceiveTimeout(reschedule)`: the task after the check, and how
   // many schedulings it made.
@@ -101,6 +103,7 @@ module receive_timeout {
     settingUnchecked' = false,
     fireSenders' = Set(),
     startupDeliveries' = List(),
+    poisonPillSends' = { before: 0, after: 0 },
   }
 
   action remember(actionTaken: Action): bool = all {
@@ -115,6 +118,7 @@ module receive_timeout {
     settingUnchecked' = false,
     fireSenders' = fireSenders,
     startupDeliveries' = startupDeliveries,
+    poisonPillSends' = poisonPillSends,
     remember(actionTaken),
   }
 
@@ -182,6 +186,7 @@ module receive_timeout {
     settingUnchecked' = settingUnchecked,
     fireSenders' = fireSenders.union(Set(sender)),
     startupDeliveries' = startupDeliveries,
+    poisonPillSends' = poisonPillSends,
     remember(DeadlineComes),
   }
 
@@ -199,6 +204,7 @@ module receive_timeout {
       fires' = fires, alive' = alive, restarts' = restarts,
       fireSenders' = fireSenders,
       startupDeliveries' = startupDeliveries,
+      poisonPillSends' = poisonPillSends,
       remember(ChildTerminated({ change: change, hookSetting: s })),
     }
   }
@@ -239,23 +245,24 @@ module receive_timeout {
   // sends the second before Terminate closes the mailbox. Zero-delay sends
   // cannot be cancelled (ActorCell.scala:568-595, 671-673 and
   // LightArrayRevolverScheduler.scala:223-227).
-  action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(2)
+  action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(1, 1)
 
-  action stopAfterZeroTimeouts(count: int): bool = all {
+  action stopAfterZeroTimeouts(before: int, after: int): bool = all {
     lastAction == Init,
     alive' = false,
     setting' = Undefined,
     task' = Empty,
     queued' = 0,
     delivered' = 0,
-    dropped' = count,
-    fires' = count,
+    dropped' = before + after,
+    fires' = before + after,
     epoch' = 0,
     firesThisEpoch' = 0,
     restarts' = 0,
     settingUnchecked' = false,
     fireSenders' = Set(NoSender),
     startupDeliveries' = List(),
+    poisonPillSends' = { before: before, after: after },
     remember(PoisonPillAtZeroTimeout),
   }
 
@@ -280,6 +287,7 @@ module receive_timeout {
     settingUnchecked' = false,
     fireSenders' = Set(NoSender),
     startupDeliveries' = order,
+    poisonPillSends' = poisonPillSends,
     remember(FsmWithZeroTimeouts),
   }
 
@@ -332,6 +340,7 @@ module receive_timeout {
     settingUnchecked' = settingUnchecked,
     fireSenders' = fireSenders.union(Set(NoSender)),
     startupDeliveries' = startupDeliveries,
+    poisonPillSends' = poisonPillSends,
     remember(DeadlineComes),
   }
 
@@ -427,7 +436,8 @@ module receive_timeout {
   // I6: every `ReceiveTimeout` is sent without a sender.
   val receiveTimeoutHasNoSender = fireSenders.subseteq(Set(NoSender))
   val poisonPillDropsBothZeroTimeouts =
-    lastAction == PoisonPillAtZeroTimeout implies (not(alive) and delivered == 0 and dropped == 2)
+    lastAction == PoisonPillAtZeroTimeout implies
+      (not(alive) and delivered == 0 and dropped == 2 and poisonPillSends == { before: 1, after: 1 })
   val fsmStartupStateTimeoutFirst =
     lastAction == FsmWithZeroTimeouts implies startupDeliveries == List(StateTimeout, ReceiveTimeoutZero)
 
@@ -587,7 +597,12 @@ module receive_timeout {
   // deadline in the same slot, so only one timeout reached dead letters.
   run bugPoisonPillDropsOneTimeoutTest =
     init
-      .then(stopAfterZeroTimeouts(1))
+      .then(stopAfterZeroTimeouts(0, 1))
+      .expect(not(poisonPillDropsBothZeroTimeouts))
+
+  run bugBothTimeoutsAreSentBeforePoisonPillTest =
+    init
+      .then(stopAfterZeroTimeouts(2, 0))
       .expect(not(poisonPillDropsBothZeroTimeouts))
 
   // With immediate receive timeouts and a deferred zero-delay state timer,

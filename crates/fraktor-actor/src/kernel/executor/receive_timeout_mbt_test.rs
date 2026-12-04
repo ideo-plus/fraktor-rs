@@ -96,39 +96,65 @@ enum TimeoutSender {
   Other,
 }
 
-struct TimeoutQueueFactory(Arc<Mutex<Vec<ActorKey>>>);
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+struct PoisonPillSends {
+  before: i64,
+  after: i64,
+}
+
+#[derive(Default)]
+struct TimeoutEnqueues {
+  senders: Vec<ActorKey>,
+  zero_count: i64,
+  zero_before_poison_pill: Option<i64>,
+}
+
+impl TimeoutEnqueues {
+  fn poison_pill_sends(&self) -> PoisonPillSends {
+    self
+      .zero_before_poison_pill
+      .map_or_else(PoisonPillSends::default, |before| PoisonPillSends { before, after: self.zero_count - before })
+  }
+}
+
+struct TimeoutQueueFactory(Arc<Mutex<TimeoutEnqueues>>);
 
 impl MessageQueueFactory for TimeoutQueueFactory {
   fn create_queue(&self, locks: &dyn LockFactory) -> Arc<dyn MessageQueue> {
-    Arc::new(TimeoutQueue { queue: UnboundedQueue::new(locks), senders: self.0.clone() })
+    Arc::new(TimeoutQueue { queue: UnboundedQueue::new(locks), enqueues: self.0.clone() })
   }
 }
 
 struct TimeoutQueue {
   queue: UnboundedQueue,
-  senders: Arc<Mutex<Vec<ActorKey>>>,
+  enqueues: Arc<Mutex<TimeoutEnqueues>>,
 }
 
 impl MessageQueue for TimeoutQueue {
-  fn classify(&self, envelope: Envelope) -> ClassifiedEnvelope {
-    if !envelope.message().is::<ReceiveTimeout>() {
-      return self.queue.classify(envelope);
-    }
-    let (recipient, message, sender) = envelope.into_parts();
-    self.senders.lock().push(sender.key());
+  fn enqueue_classified(&self, classified: ClassifiedEnvelope) -> core::result::Result<(), Envelope> {
+    let priority = classified.priority();
+    let (recipient, message, sender) = classified.into_envelope().into_parts();
+    let timeout = message.downcast_ref::<ReceiveTimeout>().map(|timeout| (sender.key(), timeout.timeout().is_zero()));
     let envelope = match recipient {
       | Some(recipient) => Envelope::new(recipient, message, sender),
       | None => Envelope::without_recipient(message, sender),
     };
-    self.queue.classify(envelope)
-  }
-
-  fn enqueue_classified(&self, envelope: ClassifiedEnvelope) -> core::result::Result<(), Envelope> {
-    self.queue.enqueue_classified(envelope)
+    self.queue.enqueue_classified(ClassifiedEnvelope::new(envelope, priority))?;
+    if let Some((sender, zero_delay)) = timeout {
+      let mut enqueues = self.enqueues.lock();
+      enqueues.senders.push(sender);
+      enqueues.zero_count += i64::from(zero_delay);
+    }
+    Ok(())
   }
 
   fn dequeue(&self) -> Option<Envelope> {
-    self.queue.dequeue()
+    let envelope = self.queue.dequeue()?;
+    if envelope.message().is::<PoisonPill>() {
+      let mut enqueues = self.enqueues.lock();
+      enqueues.zero_before_poison_pill = Some(enqueues.zero_count);
+    }
+    Some(envelope)
   }
 
   fn has_messages(&self) -> bool {
@@ -337,6 +363,7 @@ struct ReceiveTimeoutModelState {
   alive: bool,
   restarts: i64,
   startup_deliveries: Vec<StartupDelivery>,
+  poison_pill_sends: PoisonPillSends,
 }
 
 struct ReceiveTimeoutDriver {
@@ -349,7 +376,7 @@ struct ReceiveTimeoutDriver {
   dropped: Arc<Mutex<Vec<DroppedTimeout>>>,
   restarts: Arc<AtomicI64>,
   pending_hook: Arc<spin::Mutex<Option<Option<Setting>>>>,
-  fire_senders: Arc<Mutex<Vec<ActorKey>>>,
+  timeout_enqueues: Arc<Mutex<TimeoutEnqueues>>,
   startup_deliveries: Vec<StartupDelivery>,
   epoch: i64,
   fires_this_epoch: i64,
@@ -387,11 +414,11 @@ impl Default for ReceiveTimeoutDriver {
     let delivered = Arc::new(AtomicI64::new(0));
     let restarts = Arc::new(AtomicI64::new(0));
     let pending_hook = Arc::new(spin::Mutex::new(None));
-    let fire_senders = Arc::new(Mutex::new(Vec::new()));
+    let timeout_enqueues = Arc::new(Mutex::new(TimeoutEnqueues::default()));
     let mut dispatch = DispatchSettings::new();
     dispatch.set_mailbox_kind(
       TIMEOUT_MAILBOX,
-      MailboxKind::Custom(Arc::new(TimeoutQueueFactory(fire_senders.clone())), MailboxSemantics::UnboundedDeque),
+      MailboxKind::Custom(Arc::new(TimeoutQueueFactory(timeout_enqueues.clone())), MailboxSemantics::UnboundedDeque),
     );
     executor.set_dispatch_settings(dispatch);
 
@@ -416,7 +443,7 @@ impl Default for ReceiveTimeoutDriver {
       dropped,
       restarts,
       pending_hook,
-      fire_senders,
+      timeout_enqueues,
       startup_deliveries: Vec::new(),
       epoch: 0,
       fires_this_epoch: 0,
@@ -531,8 +558,9 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
     if dropped.iter().any(|timeout| timeout.recipient != actor || timeout.sender != dead_letters) {
       return Err(std::io::Error::other(format!("unexpected ReceiveTimeout dead letters: {dropped:?}")).into());
     }
-    let fires = driver.fire_senders.lock();
-    let fire_senders = fires
+    let enqueues = driver.timeout_enqueues.lock();
+    let fire_senders = enqueues
+      .senders
       .iter()
       .map(|&sender| {
         if sender == dead_letters {
@@ -550,13 +578,14 @@ impl State<ReceiveTimeoutDriver> for ReceiveTimeoutModelState {
       queued: driver.queued_count(),
       delivered: driver.delivered.load(Ordering::SeqCst),
       dropped: dropped.len() as i64,
-      fires: fires.len() as i64,
+      fires: enqueues.senders.len() as i64,
       epoch: driver.epoch,
       fire_senders,
       fires_this_epoch: driver.fires_this_epoch,
       alive,
       restarts: driver.restarts.load(Ordering::SeqCst),
       startup_deliveries: driver.startup_deliveries.clone(),
+      poison_pill_sends: enqueues.poison_pill_sends(),
     })
   }
 }
@@ -796,11 +825,23 @@ const MUTANTS: &[RunMutant<'_, ReceiveTimeoutModelState>] = &[
   },
   RunMutant {
     name: "poison-pill-drops-one-timeout",
-    from: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(2)",
-    to: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(1)",
+    from: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(1, 1)",
+    to: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(0, 1)",
     run: "poisonPillAtZeroTimeoutTest",
     at: "PoisonPillAtZeroTimeout",
     differs: |model, rust| (model.dropped, rust.dropped) == (1, 2),
+  },
+  RunMutant {
+    name: "both-timeouts-before-poison-pill",
+    from: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(1, 1)",
+    to: "action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(2, 0)",
+    run: "poisonPillAtZeroTimeoutTest",
+    at: "PoisonPillAtZeroTimeout",
+    differs: |model, rust| {
+      (model.dropped, rust.dropped) == (2, 2)
+        && model.poison_pill_sends == (PoisonPillSends { before: 2, after: 0 })
+        && rust.poison_pill_sends == (PoisonPillSends { before: 1, after: 1 })
+    },
   },
   RunMutant {
     name: "fsm-loses-state-timeout",
