@@ -297,6 +297,18 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 - 利用側の独自の host（#953）は #931 のサポートの外である。試作でも、利用側の同名の定義は Linux の release と macOS で黙って勝つ。これは制約として残す。**#953 で独自の host の口を公開するときは、重複がビルドの誤りになる診断を、公開の条件にする。**
 - **裁定（副元帥、2026-12-04）**：試作の形（定義をバンドルの1か所に寄せ、cfg で排他にし、`links` を付ける）で、H4 を S6b の本番の実装に採用する。本番の実装は S6b の2つ目の PR（`Closes #946`）で組む。#999 は開いたままにし、本番の側の処置の結果は、S6b が採用されたあとに記録する。
 
+**本番の形（S6b の2つ目、#946）**
+
+- 記号を定めるのは、バンドル `fraktor-actor` の `lib.rs` だけである。`#[cfg(feature = "std")]` では `define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost)`、`#[cfg(not(feature = "std"))]` ではバンドルの中の noop の host を定める。2つは feature の cfg で排他で、試験のビルドかどうか（`cfg(test)`）では切り替えない（#990。製品のコードに試験専用の切り替えを置かない、オーナーの裁定）。
+- std の host の型 `StdExecutionHost` は adaptor-std に置き、公開する。adaptor-std は記号を定めない。バンドルは `#[cfg(feature = "std")] extern crate fraktor_actor_adaptor_std as _;` も置く。
+- kernel の単体試験は、もう試験用の host を自分で定めない（`kernel/tests/std_execution_host.rs` を消した）。std の組み立ての試験は、バンドルが定める本物の std の host で流れる。std を付けない組み立ての試験は、noop の host で組まれる。
+- バンドルの `Cargo.toml` に `links = "fraktor_actor_execution_host"` と、何もしない `build.rs` を置く。
+
+**制約**
+
+- 同じ `links` の値を宣言する複数の版や取得元のバンドルを、同じ依存グラフで使うことはできない。Cargo が解決の時点で `links` の値を名指しして拒否する。今のサポートの範囲（workspace の中の path 依存、`tools/` の独自の workspace）には、この併用は無い。
+- `links` は、利用者が自分の crate で同じ記号を定めることを防がない（#953）。利用側の独自の host は #931 のサポートの外で、#953 の裁定に残す。
+
 **バンドルが provider を明示的にリンクの対象に含める**（元帥の補足、msg_9236a6ec5e64）
 
 - バンドルの `lib.rs` に、`#[cfg(feature = "std")] extern crate fraktor_actor_adaptor_std as _;` を置く。Rust の underscore import（[Reference の extern crate の節](https://doc.rust-lang.org/reference/items/extern-crates.html#underscore-imports)）で、名前を持ち込まずに、リンクだけの依存として adaptor-std を含める明示の手段である。

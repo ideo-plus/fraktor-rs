@@ -19,12 +19,20 @@ name = "fraktor-actor"
 version = "0.0.0"
 dependencies = [
  "critical-section",
+ "fraktor-actor-adaptor-std",
  "fraktor-actor-port",
- "getrandom",
  "linkme",
  "portable-atomic",
  "portable-atomic-util",
  "spin",
+]
+
+[[package]]
+name = "fraktor-actor-adaptor-std"
+version = "0.0.0"
+dependencies = [
+ "fraktor-actor-port",
+ "getrandom",
  "windows-sys",
 ]
 

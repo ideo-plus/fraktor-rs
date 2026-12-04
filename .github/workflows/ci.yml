@@ -103,6 +103,13 @@ jobs:
         run: bash scripts/check_fast_gates.sh --skip-aislop
       - name: check:aislop
         run: npm run check:aislop
+      # The port depends on no fraktor crate, and the adaptors on the port
+      # alone, in every kind of dependency (#931, design §9.4). #930 replaces
+      # this with ArchUnitRust.
+      - name: crate dependency directions (#931)
+        run: |
+          python3 scripts/check_crate_dependencies_test.py
+          python3 scripts/check_crate_dependencies.py
       - name: cargo test
         run: cargo test --workspace
       - name: cargo clippy
@@ -361,8 +368,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test (host DNS configuration)
         run: |
-          cargo test -p fraktor-actor --lib adaptor::system_host_dns_configuration
-          cargo test -p fraktor-actor --lib adaptor::windows_adapter
-          cargo test -p fraktor-actor --lib adaptor::windows_ip_helper
+          cargo test -p fraktor-actor-adaptor-std --lib system_host_dns_configuration
+          cargo test -p fraktor-actor-adaptor-std --lib windows_adapter
+          cargo test -p fraktor-actor-adaptor-std --lib windows_ip_helper
       - name: cargo clippy
-        run: cargo clippy -p fraktor-actor --all-targets -- -D warnings
+        run: cargo clippy -p fraktor-actor -p fraktor-actor-adaptor-std --all-targets -- -D warnings

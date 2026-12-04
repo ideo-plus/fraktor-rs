@@ -28,6 +28,7 @@ mod resolv_conf_parser;
 mod run_outcome;
 mod scheduler_tick;
 mod tick_outcome;
+mod transport;
 mod wake_signal;
 
 pub use clock::Clock;
@@ -48,4 +49,5 @@ pub use resolv_conf_parser::ResolvConfParser;
 pub use run_outcome::RunOutcome;
 pub use scheduler_tick::SchedulerTick;
 pub use tick_outcome::TickOutcome;
+pub use transport::Transport;
 pub use wake_signal::WakeSignal;

@@ -20,7 +20,6 @@ mod condvar_signal;
 mod critical;
 mod mbt_support_test;
 mod sender_thread_trampoline;
-mod std_execution_host;
 mod std_lock_factory;
 mod unwind_catcher;
 

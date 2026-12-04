@@ -22,7 +22,7 @@ use windows_sys::Win32::{
 };
 
 use super::{adapters, socket_address};
-use crate::adaptor::windows_adapter::WindowsAdapter;
+use crate::windows_adapter::WindowsAdapter;
 
 fn addr(text: &str) -> SocketAddr {
   text.parse().expect("a socket address literal")
