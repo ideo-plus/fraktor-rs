@@ -1582,23 +1582,28 @@ I1 と同じく panic する（停止を捨てると、名前の解放と watche
   発行の側にあったものであり、断られる経路全体の上限ではなく、発行 1 回あたりの数として別に読む。
 
 **条件 1 の数え方**：kernel の `sync::Arc` は標準の `Arc`（CAS の無い target では `portable_atomic_util::Arc`）の別名で、
-複製の回数を数える仕掛けが無い。`strong_count` を見るだけでは、見る前に捨てられた複製を数えられない。そこで、複製が
-起きる場所を限り、そこに `cfg(test)` の数え上げを置く。
+複製の回数を数える仕掛けが無い。`strong_count` を見るだけでは、見る前に捨てられた複製を数えられない。製品のコードに
+試験のための数え上げは置かず（#985）、Rust の側は次の 2 つで確かめ、Quint の側で上限を仕様として保つ。
 
-- `Arc<Mailbox<ActorCell>>` は、`Endpoint`、`MailboxRun`、`ActorEntry` の外へ見せない（フィールドを private にする）。
-  複製を書いてよいのは、`Endpoint` の `Clone`（手で書く）と、`Mailbox::try_schedule` の予約の 1 か所だけにする。生成の
-  ときの複製（表と `ActorRef` へ）は 1 件ごとではないので、送受信の区間の外で起きる
-- 数え上げは、スレッドごとの数（`cfg(test)` のビルドは std を使うので `thread_local!`。並行のテストが互いの数を汚さない）
-  で、4 つを別々に数える。(a) `ActorRef` の `Clone` での path の複製、(b) `Endpoint` の `Clone`（`Mailbox` と `Boundary` を
-  分ける）、(c) 予約の `MailboxRun` の複製、(d) 戻りの辺の `upgrade`（`Mailbox` の 1 つの関数に集める）。ロックの取得
-  （`LockCell::with`）の回数も数える（条件 1 は Arc を数えるが、原子操作の数としてはロックも効くため。報告だけで、判定には
-  使わない）
-- 補助に、送り終えて idle になったあとの `strong_count` が送る前と同じことを確かめる（漏れた複製を見つけるため）
-- 数え上げの `cfg(test)` の 8 か所（本番のファイルの 1 行の呼び出し 6 つと、`kernel/sync.rs` の `counts` の宣言）は、syn-check の tests-location と module-wiring に当たる。オーナーの許可（2026-11-27、元帥の項目 472）により、その 8 か所だけに抑制コメント（`// syn-check: allow(<rule>) -- 所有権モデルの条件1の数え上げ（設計 §11.11.7、オーナーの許可 2026-11-27、元帥の項目472）`）を付けた。条件 1 の確かめが要らなくなったら消す（#286 のあと、段 5 の前に見直す）。ほかの場所に抑制を足すには、改めてオーナーの許可が要る
-- テストは、上の表の行ごとに、N 件の送受信の区間の数を N で割って確かめる：S1 の形（外から N 件まとめて送って
-  `run_until_idle`）、S3 の形（自分へ送るアクターを `run_one` で回す）、testkit の形（外から 1 件送るたびに `run_one`）、
-  S4 の形（2 つのアクターの往復）、断られる形（止めたアクターへ N 件）。期待する数は上の表で、表と違えばテストが落ちる。
-  断られる形が 5 であることも、そのまま確かめて報告する
+- 複製が起きる場所を限る。`Arc<Mailbox<ActorCell>>` は、`Endpoint`、`MailboxRun`、`ActorEntry` の外へ見せない（フィールドを
+  private にする）。複製を書いてよいのは、`Endpoint` の `Clone`（種類ごとに 1 行の手書き）と、`Mailbox::try_schedule` の
+  予約の 1 か所だけにする。生成のときの複製（表と `ActorRef` へ）は 1 件ごとではないので、送受信の区間の外で起きる
+- Rust（1 件あたりの数）：`scripts/condition_one_coverage.py` が、`-C instrument-coverage` で組んだ kernel の試験
+  （`kernel/tests/ownership.rs`）を、N=1000 と N=2000 で流し、複製の箇所の実行回数の差を 1000 で割る。準備と後始末は両方で
+  同じ回数なので、差から消える。数えるのは (a) `ActorRef` の `Clone` での path の複製、(b) `Endpoint` の `Clone`
+  （`Mailbox`、`Boundary` の系統、`Routed` を分ける）、(c) 予約の `MailboxRun` の複製、(d) 戻りの辺の `upgrade`
+  （`Mailbox::executor` の 1 か所）である。ロックの取得（`LockCell::with`）の回数は報告だけで、判定には使わない。CI の
+  `condition-one-coverage` のジョブで流し、期待する数は上の表である。呼び出しの中で作って捨てる複製も数に入る
+- Rust（残る参照）：同じ試験が、送ったあと・受信の中・idle になったあとに `strong_count` を読み、待ち行列の封筒が宛先を
+  持たないこと、実行が持つメールボックスの参照が 1 つであること、漏れた複製が無いことを確かめる
+- Quint：`crates/fraktor-actor/specs/condition_one_clones.qnt` が、経路（予約に勝たない、勝つ、断られる）ごとの手順と
+  上の表の上限を持つ。`withinTheTable` は区間の複製と原子操作が表を超えないこと、`releasedAtTheEnd` は区間の終わりに
+  複製が残らないことである。`scripts/quint_condition_one_mutants.py` が、一時の複製を足す、宛先を残す、戻りの辺を 2 回
+  たどる、の 3 つの変異に反例が出ることを確かめる（CI の quint の specs）。モデルが確かめるのは表の上限であり、コードとの
+  対応は上の Rust の数が受け持つ
+- 試験の行は、S1 の形（外から N 件まとめて送って `run_until_idle`）、S3 の形（自分へ送るアクターを `run_one` で回す）、
+  testkit の形（外から 1 件送るたびに `run_one`）、S4 の形（2 つのアクターの往復）、断られる形（止めたアクターへ N 件）と、
+  既定の dead letter listener へ断られる形である
 
 I1 は、段 3 では 1 スレッドと大きなロックで守られ、セルを取り出せなければ panic する（今と同じ）。I16 は、セルを
 取り出してから `receive` を回し、捨てるのはロックの外、で保つ。I9 は、下の P5 で確かめる。

@@ -13,6 +13,7 @@
 mod channel_boundary;
 mod condvar_signal;
 mod mbt_support_test;
+mod ownership;
 mod sender_thread_trampoline;
 mod std_lock_factory;
 mod unwind_catcher;

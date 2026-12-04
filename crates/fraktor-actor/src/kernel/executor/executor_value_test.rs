@@ -1916,8 +1916,8 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
   assert_eq!(executor.with_cell(&owner, |c| c.stash().len()), Some(1));
 }
 
-// Unit tests for stage 3 of #234 (design, section 11.11.8): the count of
-// condition 1, the release of condition 4, the wait on the wake signal, the
+// Unit tests for stage 3 of #234 (design, section 11.11.8): the release of
+// condition 4, the wait on the wake signal, the
 // work a run leaves, the stop of a running actor, and a panic that no
 // catcher catches.
 mod stage3 {
@@ -1943,8 +1943,6 @@ mod stage3 {
   use crate::kernel::event::EventClass;
   use crate::kernel::executor::Executor;
   use crate::kernel::message::Message;
-  use crate::kernel::sync::counts;
-  use crate::kernel::sync::counts::Counts;
   use crate::kernel::sync::Arc;
   use crate::kernel::tests::ChannelBoundary;
   use crate::kernel::tests::UnwindCatcher;
@@ -2005,236 +2003,13 @@ mod stage3 {
     collected
   }
 
-  // ----- condition 1: the Arc clones and atomic operations per message
-
-  const N: u64 = 1000;
+  // ----- condition 1: the clones per message are counted by
+  // kernel::tests::ownership and scripts/condition_one_coverage.py
 
   struct Sink;
 
   impl Actor for Sink {
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
-  }
-
-  fn report(row: &str, used: Counts, messages: u64) {
-    std::eprintln!(
-      "condition 1, {row}: {} Arc clones and {} atomic increments for {messages} messages \
-     ({:.3} and {:.3} per message; paths {}, mailbox endpoints {}, boundary endpoints {}, runs {}, \
-     upgrades {}; {:.3} locks per message)",
-      used.arc_clones(),
-      used.atomic_ops(),
-      used.arc_clones() as f64 / messages as f64,
-      used.atomic_ops() as f64 / messages as f64,
-      used.paths,
-      used.mailbox_endpoints,
-      used.boundary_endpoints,
-      used.runs,
-      used.upgrades,
-      used.locks as f64 / messages as f64,
-    );
-  }
-
-  // S1: messages from outside to one actor, then `run_until_idle`. Only the
-  // first send wins the reservation.
-  #[test]
-  fn sends_that_do_not_win_the_reservation_clone_only_the_sender() {
-    let mut system = system("ConditionOneS1");
-    let target = system.actor_of(Props::new(|| Sink));
-    // The actor starts in its own run (Pekko's `Create`), before the count.
-    system.run_until_idle();
-    let sender = system.dead_letters();
-    let strong_before = target.mailbox_strong_count();
-
-    let before = counts::snapshot();
-    for _ in 0..N {
-      target.tell(1_u32, sender.clone());
-    }
-    system.run_until_idle();
-    let used = counts::snapshot().since(before);
-
-    report("S1, from outside then run_until_idle", used, N);
-    assert_eq!(used.arc_clones(), 2 * N + 1, "{used:?}");
-    assert_eq!(used.atomic_ops(), 2 * N + 2, "{used:?}");
-    assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
-  }
-
-  // Sends to itself while it runs, so its own send never wins the reservation.
-  struct SelfSender {
-    me: Arc<Mutex<Option<ActorRef>>>,
-    left: u64,
-  }
-
-  impl Actor for SelfSender {
-    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
-      if self.left > 0 {
-        self.left -= 1;
-        let me = self.me.lock().unwrap();
-        context.tell(me.as_ref().expect("the handle is set before the first message"), 1_u32);
-      }
-    }
-  }
-
-  // S3: an actor that sends to itself, driven by `run_one` as the testkit does.
-  #[test]
-  fn a_send_to_itself_under_run_one_clones_only_the_sender() {
-    let mut system = system("ConditionOneS3");
-    let me = Arc::new(Mutex::new(None));
-    let slot = Arc::clone(&me);
-    let actor = system.actor_of(Props::new(move || SelfSender { me: Arc::clone(&slot), left: N }));
-    *me.lock().unwrap() = Some(actor.clone());
-    // Taken while no run waits: after the first message, one does.
-    let strong_before = actor.mailbox_strong_count();
-    actor.tell(0_u32, system.dead_letters());
-    assert!(system.run_one(), "the first message");
-
-    let before = counts::snapshot();
-    let mut handled = 0;
-    while system.run_one() {
-      handled += 1;
-    }
-    let used = counts::snapshot().since(before);
-
-    assert_eq!(handled, N);
-    // The first send to itself happened in the first `run_one`, before the
-    // count started.
-    let sends = N - 1;
-    report("S3, to itself under run_one", used, sends);
-    assert_eq!(used.arc_clones(), 2 * sends, "{used:?}");
-    assert_eq!(used.atomic_ops(), 2 * sends, "{used:?}");
-    assert_eq!(actor.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
-    *me.lock().unwrap() = None;
-  }
-
-  // The testkit's way: one message from outside, then `run_one`, so every send
-  // finds the actor idle and wins the reservation.
-  #[test]
-  fn a_send_that_wins_the_reservation_clones_the_run_once() {
-    let mut system = system("ConditionOneTestkit");
-    let target = system.actor_of(Props::new(|| Sink));
-    // The actor starts in its own run (Pekko's `Create`), before the count.
-    system.run_until_idle();
-    let sender = system.dead_letters();
-    let strong_before = target.mailbox_strong_count();
-
-    let before = counts::snapshot();
-    for _ in 0..N {
-      target.tell(1_u32, sender.clone());
-      assert!(system.run_one());
-    }
-    let used = counts::snapshot().since(before);
-
-    report("testkit, one from outside then run_one", used, N);
-    assert_eq!(used.arc_clones(), 3 * N, "{used:?}");
-    assert_eq!(used.atomic_ops(), 4 * N, "{used:?}");
-    assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
-  }
-
-  // Sends every message it receives back to its peer, until the count runs out.
-  struct Bouncer {
-    peer: Arc<Mutex<Option<ActorRef>>>,
-    left: Arc<AtomicUsize>,
-  }
-
-  impl Actor for Bouncer {
-    fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
-      if self.left.load(Ordering::SeqCst) > 0 {
-        self.left.fetch_sub(1, Ordering::SeqCst);
-        let peer = self.peer.lock().unwrap();
-        context.tell(peer.as_ref().expect("the peer is set"), 1_u32);
-      }
-    }
-  }
-
-  // S4: two actors send to each other, so each send finds its peer idle.
-  #[test]
-  fn two_actors_that_answer_each_other_win_every_reservation() {
-    let mut system = system("ConditionOneS4");
-    let left = Arc::new(AtomicUsize::new(0));
-    let to_b = Arc::new(Mutex::new(None));
-    let to_a = Arc::new(Mutex::new(None));
-    let (peer, count) = (Arc::clone(&to_b), Arc::clone(&left));
-    let a = system.actor_of(Props::new(move || Bouncer { peer: Arc::clone(&peer), left: Arc::clone(&count) }));
-    let (peer, count) = (Arc::clone(&to_a), Arc::clone(&left));
-    let b = system.actor_of(Props::new(move || Bouncer { peer: Arc::clone(&peer), left: Arc::clone(&count) }));
-    // Both actors start in their own runs (Pekko's `Create`), before the count.
-    system.run_until_idle();
-    *to_b.lock().unwrap() = Some(b.clone());
-    *to_a.lock().unwrap() = Some(a.clone());
-    let strong_before = (a.mailbox_strong_count(), b.mailbox_strong_count());
-    left.store(N as usize, Ordering::SeqCst);
-    a.tell(0_u32, b.clone());
-    system.run_one();
-
-    let before = counts::snapshot();
-    system.run_until_idle();
-    let used = counts::snapshot().since(before);
-
-    assert_eq!(left.load(Ordering::SeqCst), 0);
-    // The first bounce was sent in `run_one`, before the count started.
-    let bounces = N - 1;
-    report("S4, two actors answering each other", used, bounces);
-    assert_eq!(used.arc_clones(), 3 * bounces, "{used:?}");
-    assert_eq!(used.atomic_ops(), 4 * bounces, "{used:?}");
-    assert_eq!((a.mailbox_strong_count(), b.mailbox_strong_count()), strong_before, "a clone leaked");
-    *to_a.lock().unwrap() = None;
-    *to_b.lock().unwrap() = None;
-  }
-
-  // The refused path: a message to a stopped actor goes to dead letters on the
-  // sender's thread, as Pekko's dead letter mailbox sends it on (#286). The
-  // `DeadLetter` names the actor it was addressed to, as Pekko's
-  // `DeadLetter(message, sender, receiver)` does, so the handle is cloned
-  // once (its path and its endpoint); with the sender, 4 clones. Nothing goes
-  // to the executor, so there is no walk back (design of #234, section
-  // 11.11.7). Condition 1's (1-2) is met; (1-1) is not, by the endpoint clone.
-  #[test]
-  fn a_send_to_a_stopped_actor_clones_the_sender_and_the_recipient_and_does_not_walk_back() {
-    let setup = crate::kernel::setup::ActorSystemSetup::empty()
-      .and(crate::kernel::actor::DeadLetterSettings::new(crate::kernel::actor::DeadLetterLogLimit::Off, None));
-    let mut system = ActorSystem::with_setup("ConditionOneRefused", Arc::new(ChannelBoundary::new()), setup);
-    let target = system.actor_of(Props::new(|| Sink));
-    let sender = system.dead_letters();
-    system.stop(&target);
-    system.run_until_idle();
-    let strong_before = target.mailbox_strong_count();
-
-    let before = counts::snapshot();
-    for _ in 0..N {
-      target.tell(1_u32, sender.clone());
-    }
-    let sent = counts::snapshot().since(before);
-    system.run_until_idle();
-    let routed = counts::snapshot().since(before);
-
-    report("refused, to a stopped actor (the tell)", sent, N);
-    report("refused, the tell and the routing to dead letters", routed, N);
-    assert_eq!(sent.arc_clones(), 4 * N, "{sent:?}");
-    assert_eq!(sent.atomic_ops(), 4 * N, "{sent:?}");
-    assert_eq!(sent.upgrades, 0, "{sent:?}");
-    // The tell routed every message, so the executor has none left to route.
-    assert_eq!(routed.arc_clones(), sent.arc_clones(), "the executor routed a refused message: {routed:?}");
-    assert_eq!(routed.upgrades, sent.upgrades, "{routed:?}");
-    assert_eq!(target.mailbox_strong_count(), strong_before, "a clone of the mailbox leaked");
-  }
-
-  // A refused send reaches the `/system/deadLetterListener` actor mailbox:
-  // 4 path, 3 mailbox, and 1 boundary endpoint clone per message.
-  #[test]
-  fn refused_send_with_default_listener_costs_eight_arc_clones_per_message() {
-    let mut system = system("DefaultRefused");
-    let target = system.actor_of(Props::new(|| Sink));
-    let sender = system.dead_letters();
-    system.stop(&target);
-    system.run_until_idle();
-
-    let before = counts::snapshot();
-    for _ in 0..N {
-      target.tell(1_u32, sender.clone());
-    }
-    let sent = counts::snapshot().since(before);
-    assert_eq!((sent.paths, sent.mailbox_endpoints, sent.boundary_endpoints), (4 * N, 3 * N, N));
-    // Eight per message, plus the one run the first delivery to the then
-    // empty listener mailbox reserves.
-    assert_eq!(sent.arc_clones(), 8 * N + 1);
   }
 
   // ----- condition 4: the mailbox goes once the actor stops, or the system ends
