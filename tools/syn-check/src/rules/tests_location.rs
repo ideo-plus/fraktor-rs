@@ -39,7 +39,7 @@ impl Rule for TestsLocation {
       return;
     }
     report_all(sink, source, find_inline_test_modules(source), INLINE_TEST_MODULE);
-    report_all(sink, source, find_cfg_test_items(source), CFG_TEST_ITEM);
+    report_all(sink, source, find_cfg_test_items(source, is_crate_root(file.path())), CFG_TEST_ITEM);
     report_all(sink, source, find_direct_test_attributes(source), DIRECT_TEST_ATTRIBUTE);
   }
 }
@@ -84,11 +84,11 @@ fn find_inline_test_modules(src: &str) -> Vec<Range<usize>> {
   matches
 }
 
-/// Every `cfg` attribute whose predicate depends on `test`, except on the
-/// declaration of a module whose file is a test file, under a predicate that
-/// holds only in tests. An inner `#![cfg(..)]` in a production file is never
-/// such a declaration.
-fn find_cfg_test_items(src: &str) -> Vec<Range<usize>> {
+/// Every `cfg` attribute whose predicate depends on `test`, except, under a
+/// predicate that holds only in tests, on the declaration of a module whose
+/// file is a test file, and on `extern crate std;` in a crate root. An inner
+/// `#![cfg(..)]` in a production file is never such a declaration.
+fn find_cfg_test_items(src: &str, crate_root: bool) -> Vec<Range<usize>> {
   let mut matches = Vec::new();
   let mut cursor = 0;
 
@@ -114,13 +114,38 @@ fn find_cfg_test_items(src: &str) -> Vec<Range<usize>> {
     }
     // A declaration under `not(test)` or `any(test, ..)` would build the test
     // file into a build that does not run the tests.
-    if !inner && cfg.requires_test() && declares_test_file(&src[attribute_end..]) {
+    let after = &src[attribute_end..];
+    if !inner && cfg.requires_test() && (declares_test_file(after) || (crate_root && is_extern_crate_std(after))) {
       continue;
     }
     matches.push(absolute..attribute_end);
   }
 
   matches
+}
+
+/// Whether the file is the root of a library or a binary crate.
+fn is_crate_root(path: &Path) -> bool {
+  path.file_name().is_some_and(|name| name == "lib.rs" || name == "main.rs")
+}
+
+/// `extern crate std;` and nothing more. In a crate root, under a predicate
+/// that holds only in tests, it builds the tests of a `no_std` crate on the
+/// host: it links the standard library and holds no code, so no product path
+/// changes. A rename, another attribute, another crate, or the same
+/// declaration inside a module or a function does not count.
+fn is_extern_crate_std(after_cfg: &str) -> bool {
+  let mut rest = after_cfg.trim_start();
+  for word in ["extern", "crate", "std"] {
+    let Some(after_word) = rest.strip_prefix(word) else {
+      return false;
+    };
+    if !after_word.starts_with(|c: char| c.is_whitespace() || (word == "std" && c == ';')) {
+      return false;
+    }
+    rest = after_word.trim_start();
+  }
+  rest.starts_with(';')
 }
 
 /// Whether the text after a `cfg` attribute declares a module whose file is

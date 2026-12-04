@@ -192,6 +192,28 @@ fn declarations_of_other_modules_are_cfg_test_items() {
   );
 }
 
+// crate の根の `extern crate std;` は、試験のビルドでしか成り立たない cfg の下なら、no_std の crate の試験を
+// ホストで組み立てる宣言として通る（6 行と 9 行）。std をつなぐだけで、製品の実行の経路を変えないため。
+// 次は違反: `not(test)` と `any(test, ..)`、別名（`as host`）、ほかの crate、別の属性を挟む形、
+// `use` の項目、実行の処理を持つ `mod` と関数の中の同じ宣言、根でないファイル（kernel.rs）の同じ宣言。
+#[test]
+fn extern_crate_std_for_tests_is_allowed_only_in_the_crate_root() {
+  assert_eq!(
+    findings("crates/root/src/lib.rs"),
+    vec![
+      (13, 1, CFG_TEST_ITEM),
+      (16, 1, CFG_TEST_ITEM),
+      (19, 1, CFG_TEST_ITEM),
+      (22, 1, CFG_TEST_ITEM),
+      (25, 1, CFG_TEST_ITEM),
+      (29, 1, CFG_TEST_ITEM),
+      (32, 1, CFG_TEST_ITEM),
+      (39, 1, CFG_TEST_ITEM),
+    ]
+  );
+  assert_eq!(findings("crates/root/src/kernel.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
+}
+
 // 本番ファイルの内部属性 `#![cfg(..)]` も、test で有無が変わるなら違反。ファイルごと試験専用になるので、
 // 宣言の例外は当てない。
 #[test]

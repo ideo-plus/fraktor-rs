@@ -53,6 +53,11 @@
   `is_sibling_test_module_hook`、`is_tests_module_declaration`（旧実装と同じ）と、`mod <名前>_test;`
   （可視性を挟んでよい。MBT の `mod <名前>_mbt_test;` もここで通る）。`mod helper;` のように名前が
   `_test` で終わらない宣言、本体のある `mod x_test {}`、`#[cfg(not(test))] mod ..;` は違反
+- **crate の根の `extern crate std;`。** 試験のビルドでしか成り立たない cfg の下の `extern crate std;` を、
+  crate の根（`lib.rs`、`main.rs`）に限って通す。no_std の crate の試験をホストで組み立てるための宣言で、
+  std をつなぐだけで実行の処理を持たず、製品の実行の経路を変えない（オーナーが認めたのは、試験をホストの上で
+  組み立てることである）。字面は `extern crate std;` だけを認める。別名（`as ..`）、別の属性を挟む形、
+  ほかの crate、`mod` や関数の中の同じ宣言、根でないファイルの同じ宣言は違反にする
 - **抑制できない。** `allow(tests-location)` と `allow-file(tests-location)` は、ルール `suppression` の違反になり、
   何も抑制しない。並べたほかのルールの抑制も無効になる。新しく足した抑制コメントを抜け道にしないため
 - テキスト走査の癖は残した。属性の本体を読むのは `#[` と `#![` の位置ごとなので、コメントや文字列の中の
