@@ -17,9 +17,9 @@
 //
 // The wheel phase is modelled in executor_timer_deadline.qnt.
 // Time is not modelled here: `deadlineComes` is the scheduled deadline being
-// reached. Durations are not modelled either: a setting is only
-// `Undefined`, `Infinite`, or `Finite`. A message other than
-// `ReceiveTimeout` is handled in one action; the handled
+// reached. `Finite` represents a positive duration. Two startup actions
+// cover the zero-delay cases in #312 and end when the mailbox is idle.
+// A message other than `ReceiveTimeout` is handled in one action; the handled
 // `ReceiveTimeout` messages are a separate action, so other messages can
 // be handled while one waits in the mailbox. A handler that changes the
 // setting is `setTimeout`; whether the message influences the timeout
@@ -40,6 +40,13 @@ module receive_timeout {
   type Task = Empty | Scheduled | Fired
   // The sender a firing puts on its `ReceiveTimeout`.
   type Sender = NoSender | SelfSender
+  type StartupDelivery = StateTimeout | ReceiveTimeoutZero
+  type PoisonPillSends = { before: int, after: int }
+  type Action =
+    Init | SetTimeout({ s: Setting }) | ProcessInfluencing | ProcessNotInfluencing
+    | DeadlineComes | ProcessReceiveTimeout | Stop | Restart
+    | ChildTerminated({ change: bool, hookSetting: Setting })
+    | PoisonPillAtZeroTimeout | FsmWithZeroTimeouts
 
   var setting: Setting
   var task: Task
@@ -48,8 +55,8 @@ module receive_timeout {
   var queued: int
   var delivered: int
   var dropped: int
-  // Firings, and schedulings (`rescheduleReceiveTimeout` calls). A
-  // scheduling is the identity of one deadline.
+  // Firings, and positive-delay schedulings. A scheduling is the identity
+  // of one deadline.
   var fires: int
   var epoch: int
   // Firings of the current deadline: back to 0 when a scheduling makes a
@@ -59,7 +66,7 @@ module receive_timeout {
   var restarts: int
   // The last action, and the task and epoch before it, so the I2
   // invariant can compare across one action.
-  var lastAction: str
+  var lastAction: Action
   var prevTask: Task
   var prevEpoch: int
   // Whether a child-terminated hook changed the setting since the last
@@ -67,6 +74,8 @@ module receive_timeout {
   var settingUnchecked: bool
   // The senders of the `ReceiveTimeout` messages fired so far.
   var fireSenders: Set[Sender]
+  var startupDeliveries: List[StartupDelivery]
+  var poisonPillSends: PoisonPillSends
 
   // `checkReceiveTimeout(reschedule)`: the task after the check, and how
   // many schedulings it made.
@@ -88,25 +97,29 @@ module receive_timeout {
     firesThisEpoch' = 0,
     alive' = true,
     restarts' = 0,
-    lastAction' = "init",
+    lastAction' = Init,
     prevTask' = Empty,
     prevEpoch' = 0,
     settingUnchecked' = false,
     fireSenders' = Set(),
+    startupDeliveries' = List(),
+    poisonPillSends' = { before: 0, after: 0 },
   }
 
-  action remember(name: str): bool = all {
-    lastAction' = name,
+  action remember(actionTaken: Action): bool = all {
+    lastAction' = actionTaken,
     prevTask' = task,
     prevEpoch' = epoch,
   }
 
   // Every action but a firing and a child-terminated hook checks the
   // setting, and none of them fires.
-  action checkedAndRemember(name: str): bool = all {
+  action checkedAndRemember(actionTaken: Action): bool = all {
     settingUnchecked' = false,
     fireSenders' = fireSenders,
-    remember(name),
+    startupDeliveries' = startupDeliveries,
+    poisonPillSends' = poisonPillSends,
+    remember(actionTaken),
   }
 
   // A handler sets the timeout to `s`: the version changes, so the check
@@ -121,7 +134,7 @@ module receive_timeout {
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember("set"),
+      checkedAndRemember(SetTimeout({ s: s })),
     }
   }
 
@@ -137,7 +150,7 @@ module receive_timeout {
       setting' = setting,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember("influencing"),
+      checkedAndRemember(ProcessInfluencing),
     }
   }
 
@@ -153,7 +166,7 @@ module receive_timeout {
       setting' = setting,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember("notInfluencing"),
+      checkedAndRemember(ProcessNotInfluencing),
     }
   }
 
@@ -172,7 +185,9 @@ module receive_timeout {
     delivered' = delivered, dropped' = dropped, alive' = alive, restarts' = restarts,
     settingUnchecked' = settingUnchecked,
     fireSenders' = fireSenders.union(Set(sender)),
-    remember("fire"),
+    startupDeliveries' = startupDeliveries,
+    poisonPillSends' = poisonPillSends,
+    remember(DeadlineComes),
   }
 
   // A child's stop runs the parent's child-terminated hook, which may set
@@ -188,7 +203,9 @@ module receive_timeout {
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
       fireSenders' = fireSenders,
-      remember("childTerminated"),
+      startupDeliveries' = startupDeliveries,
+      poisonPillSends' = poisonPillSends,
+      remember(ChildTerminated({ change: change, hookSetting: s })),
     }
   }
 
@@ -205,7 +222,7 @@ module receive_timeout {
       epoch' = epoch + after._2,
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
       setting' = setting, dropped' = dropped, fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember("receiveTimeout"),
+      checkedAndRemember(ProcessReceiveTimeout),
     }
   }
 
@@ -220,7 +237,58 @@ module receive_timeout {
     dropped' = dropped + queued,
     delivered' = delivered, fires' = fires, epoch' = epoch, firesThisEpoch' = firesThisEpoch,
     restarts' = restarts,
-    checkedAndRemember("stop"),
+    checkedAndRemember(Stop),
+  }
+
+  // PoisonPill is already queued when preStart sets the timeout to zero.
+  // Create sends the first timeout after preStart. The check after PoisonPill
+  // sends the second before Terminate closes the mailbox. Zero-delay sends
+  // cannot be cancelled (ActorCell.scala:568-595, 671-673 and
+  // LightArrayRevolverScheduler.scala:223-227).
+  action poisonPillAtZeroTimeout: bool = stopAfterZeroTimeouts(1, 1)
+
+  action stopAfterZeroTimeouts(before: int, after: int): bool = all {
+    lastAction == Init,
+    alive' = false,
+    setting' = Undefined,
+    task' = Empty,
+    queued' = 0,
+    delivered' = 0,
+    dropped' = before + after,
+    fires' = before + after,
+    epoch' = 0,
+    firesThisEpoch' = 0,
+    restarts' = 0,
+    settingUnchecked' = false,
+    fireSenders' = Set(NoSender),
+    startupDeliveries' = List(),
+    poisonPillSends' = { before: before, after: after },
+    remember(PoisonPillAtZeroTimeout),
+  }
+
+  // FSM.initialize sends the zero-delay state timeout marker before Create
+  // checks the zero receive timeout (FSM.scala:700-702, 901-913). The handler
+  // leaves the timed state and turns the receive timeout off on the first
+  // delivery. A zero-delay message that was already sent is still delivered.
+  action fsmWithZeroTimeouts: bool = deliverStartupTimeouts(List(StateTimeout, ReceiveTimeoutZero))
+
+  action deliverStartupTimeouts(order: List[StartupDelivery]): bool = all {
+    lastAction == Init,
+    alive' = true,
+    setting' = Undefined,
+    task' = Empty,
+    queued' = 0,
+    delivered' = 1,
+    dropped' = 0,
+    fires' = 1,
+    epoch' = 0,
+    firesThisEpoch' = 0,
+    restarts' = 0,
+    settingUnchecked' = false,
+    fireSenders' = Set(NoSender),
+    startupDeliveries' = order,
+    poisonPillSends' = poisonPillSends,
+    remember(FsmWithZeroTimeouts),
   }
 
   // A failing message that influences the timeout, then the restart:
@@ -238,7 +306,7 @@ module receive_timeout {
       restarts' = restarts + 1,
       setting' = setting,
       queued' = queued, delivered' = delivered, dropped' = dropped, fires' = fires, alive' = alive,
-      checkedAndRemember("restart"),
+      checkedAndRemember(Restart),
     }
   }
 
@@ -255,7 +323,7 @@ module receive_timeout {
       epoch' = epoch + after._2,
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
       setting' = setting, dropped' = dropped, fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember("receiveTimeout"),
+      checkedAndRemember(ProcessReceiveTimeout),
     }
   }
 
@@ -271,7 +339,9 @@ module receive_timeout {
     delivered' = delivered, dropped' = dropped, alive' = alive, restarts' = restarts,
     settingUnchecked' = settingUnchecked,
     fireSenders' = fireSenders.union(Set(NoSender)),
-    remember("fire"),
+    startupDeliveries' = startupDeliveries,
+    poisonPillSends' = poisonPillSends,
+    remember(DeadlineComes),
   }
 
   // Negative control for I5, after the executor of #283
@@ -289,7 +359,7 @@ module receive_timeout {
       firesThisEpoch' = if (after._2 > 0) 0 else firesThisEpoch,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember("childTerminated"),
+      checkedAndRemember(ChildTerminated({ change: change, hookSetting: s })),
     }
   }
 
@@ -310,22 +380,28 @@ module receive_timeout {
       setting' = setting,
       queued' = queued, delivered' = delivered, dropped' = dropped,
       fires' = fires, alive' = alive, restarts' = restarts,
-      checkedAndRemember("notInfluencing"),
+      checkedAndRemember(ProcessNotInfluencing),
     }
   }
 
-  action step = any {
-    nondet s = Set(Undefined, Infinite, Finite).oneOf()
-    setTimeout(s),
-    processInfluencing,
-    processNotInfluencing,
-    deadlineComes,
-    processReceiveTimeout,
-    stop,
-    restart,
-    nondet change = Bool.oneOf()
-    nondet hookSetting = Set(Undefined, Infinite, Finite).oneOf()
-    childTerminated(change, hookSetting),
+  // The startup actions each run a fresh actor through one scenario.
+  action step = all {
+    lastAction != FsmWithZeroTimeouts,
+    any {
+      nondet s = Set(Undefined, Infinite, Finite).oneOf()
+      setTimeout(s),
+      processInfluencing,
+      processNotInfluencing,
+      deadlineComes,
+      processReceiveTimeout,
+      stop,
+      restart,
+      nondet change = Bool.oneOf()
+      nondet hookSetting = Set(Undefined, Infinite, Finite).oneOf()
+      childTerminated(change, hookSetting),
+      poisonPillAtZeroTimeout,
+      fsmWithZeroTimeouts,
+    },
   }
 
   // I1: a deadline exists only under a finite setting, so a firing
@@ -347,16 +423,23 @@ module receive_timeout {
   // task, while the setting is finite. (A setting a child-terminated hook
   // turned off is cancelled by that message's check.)
   val notInfluencingKeepsDeadline =
-    (lastAction == "notInfluencing" and prevTask != Empty and setting == Finite)
+    (lastAction == ProcessNotInfluencing and prevTask != Empty and setting == Finite)
       implies (task == prevTask and epoch == prevEpoch)
   // A stopped actor has no deadline.
   val stoppedHasNoDeadline = alive or task == Empty
   // I5: a child's stop does not touch the parent's timeout: the hook
   // neither cancels, nor schedules, nor fires.
-  val childTerminatedKeepsTask =
-    lastAction == "childTerminated" implies (task == prevTask and epoch == prevEpoch)
+  val childTerminatedKeepsTask = match lastAction {
+    | ChildTerminated(_) => task == prevTask and epoch == prevEpoch
+    | _ => true
+  }
   // I6: every `ReceiveTimeout` is sent without a sender.
   val receiveTimeoutHasNoSender = fireSenders.subseteq(Set(NoSender))
+  val poisonPillDropsBothZeroTimeouts =
+    lastAction == PoisonPillAtZeroTimeout implies
+      (not(alive) and delivered == 0 and dropped == 2 and poisonPillSends == { before: 1, after: 1 })
+  val fsmStartupStateTimeoutFirst =
+    lastAction == FsmWithZeroTimeouts implies startupDeliveries == List(StateTimeout, ReceiveTimeoutZero)
 
   val invariant = scheduledOnlyWhenFinite
     and firedAreDeliveredOrQueued
@@ -367,6 +450,30 @@ module receive_timeout {
     and stoppedHasNoDeadline
     and childTerminatedKeepsTask
     and receiveTimeoutHasNoSender
+    and poisonPillDropsBothZeroTimeouts
+    and fsmStartupStateTimeoutFirst
+
+  run deadlineHasNoSenderTest =
+    init
+      .then(setTimeout(Finite))
+      .then(deadlineComes)
+      .expect(task == Fired and fireSenders == Set(NoSender) and invariant)
+
+  run childStopKeepsDeadlineTest =
+    init
+      .then(setTimeout(Finite))
+      .then(childTerminated(false, Finite))
+      .expect(task == Scheduled and epoch == 1 and invariant)
+
+  run poisonPillAtZeroTimeoutTest =
+    init
+      .then(poisonPillAtZeroTimeout)
+      .expect(invariant)
+
+  run fsmWithZeroTimeoutsTest =
+    init
+      .then(fsmWithZeroTimeouts)
+      .expect(invariant)
 
   // Pekko delivers a `ReceiveTimeout` that was enqueued before the timeout
   // was turned off.
@@ -424,11 +531,14 @@ module receive_timeout {
   // A hook that turns the timeout off leaves the deadline the old setting
   // scheduled; it fires, its `ReceiveTimeout` is delivered, and the check
   // after it cancels the timeout.
-  run hookTurnOffStillFiresTest =
+  run hookTurnOffKeepsDeadlineTest =
     init
       .then(setTimeout(Finite))
       .then(childTerminated(true, Undefined))
       .expect(task == Scheduled and setting == Undefined and invariant)
+
+  run hookTurnOffStillFiresTest =
+    hookTurnOffKeepsDeadlineTest
       .then(deadlineComes)
       .expect(queued == 1 and invariant)
       .then(processReceiveTimeout)
@@ -482,6 +592,25 @@ module receive_timeout {
       .then(setTimeout(Finite))
       .then(deadlineComesBugSelfSender)
       .expect(not(receiveTimeoutHasNoSender))
+
+  // Before #331, the check after PoisonPill replaced the pending startup
+  // deadline in the same slot, so only one timeout reached dead letters.
+  run bugPoisonPillDropsOneTimeoutTest =
+    init
+      .then(stopAfterZeroTimeouts(0, 1))
+      .expect(not(poisonPillDropsBothZeroTimeouts))
+
+  run bugBothTimeoutsAreSentBeforePoisonPillTest =
+    init
+      .then(stopAfterZeroTimeouts(2, 0))
+      .expect(not(poisonPillDropsBothZeroTimeouts))
+
+  // With immediate receive timeouts and a deferred zero-delay state timer,
+  // the receive timeout left the timed state before the marker was handled.
+  run bugFsmLosesStateTimeoutTest =
+    init
+      .then(deliverStartupTimeouts(List(ReceiveTimeoutZero)))
+      .expect(not(fsmStartupStateTimeoutFirst))
 
   // Negative control for I1.
   run bugDiscardsOnReceiptTest =
