@@ -21,7 +21,9 @@ use alloc::string::String;
 use alloc::string::ToString;
 use core::fmt;
 
-use crate::kernel::actor::Logging::{empty_mdc, Debug, Error, Info, LogClass, LogEvent, LogLevel, Mdc, Warning};
+use crate::kernel::actor::Logging::{
+  empty_mdc, ActorLogClass, Debug, Error, Info, LogClass, LogEvent, LogLevel, Mdc, Warning,
+};
 use crate::kernel::event::EventStream;
 use crate::kernel::event::EventStreamBus;
 use crate::kernel::event::EventStreamBusWeak;
@@ -60,6 +62,7 @@ pub struct LogPublisher {
   bus: EventStreamBusWeak,
   log_source: String,
   log_class: LogClass,
+  actor_log_class: Option<ActorLogClass>,
   mdc: Mdc,
 }
 
@@ -74,7 +77,13 @@ impl LogPublisher {
   /// Calls to [`Self::log`] and [`Self::error`] deliver events while the stream
   /// or another strong owner keeps that table alive.
   pub fn new(event_stream: &EventStream, log_source: &str, log_class: LogClass) -> Self {
-    Self { bus: event_stream.downgrade(), log_source: log_source.to_string(), log_class, mdc: empty_mdc() }
+    Self {
+      bus: event_stream.downgrade(),
+      log_source: log_source.to_string(),
+      log_class,
+      actor_log_class: None,
+      mdc: empty_mdc(),
+    }
   }
 
   /// Creates a publisher that is not yet bound to a stream.
@@ -86,21 +95,27 @@ impl LogPublisher {
       bus: EventStreamBus::new().downgrade(),
       log_source: String::new(),
       log_class: LogClass::new(ACTOR_LOG_CLASS),
+      actor_log_class: None,
       mdc: empty_mdc(),
     }
   }
 
-  /// Binds the publisher to `event_stream` with the actor's path as its
-  /// source, as Pekko's `Logging(this)` does for an actor.
+  /// Binds the publisher to `event_stream` with the actor's path and concrete type.
   ///
-  /// The log class is the one the executor gives the events an actor raises.
+  /// The numeric class is the one the executor gives the events an actor raises.
   /// A system without a stream leaves the publisher unbound.
-  pub(crate) fn bind_to_actor(&mut self, event_stream: Option<&EventStream>, log_source: &str) {
+  pub(crate) fn bind_to_actor(
+    &mut self,
+    event_stream: Option<&EventStream>,
+    log_source: &str,
+    actor_log_class: ActorLogClass,
+  ) {
     if let Some(event_stream) = event_stream {
       self.bus = event_stream.downgrade();
     }
     self.log_source = log_source.to_string();
     self.log_class = LogClass::new(ACTOR_LOG_CLASS);
+    self.actor_log_class = Some(actor_log_class);
   }
 
   /// Replaces the diagnostic context that later events carry.
@@ -137,13 +152,20 @@ impl LogPublisher {
     let message = format_template(template, args);
     let mdc = self.mdc.clone();
     let log_class = self.log_class.value();
+    let actor_log_class = self.actor_log_class;
     match level {
-      | LogLevel::Error => self.publish(Error::new(self.log_source.clone(), log_class, &message).with_mdc(mdc)),
-      | LogLevel::Warning => {
-        self.publish(Warning::new(self.log_source.clone(), log_class, &message).with_mdc(mdc));
+      | LogLevel::Error => {
+        self.publish(Error::new(self.log_source.clone(), log_class, &message).with_diagnostics(mdc, actor_log_class))
       },
-      | LogLevel::Info => self.publish(Info::new(self.log_source.clone(), log_class, &message).with_mdc(mdc)),
-      | LogLevel::Debug => self.publish(Debug::new(self.log_source.clone(), log_class, &message).with_mdc(mdc)),
+      | LogLevel::Warning => {
+        self.publish(Warning::new(self.log_source.clone(), log_class, &message).with_diagnostics(mdc, actor_log_class))
+      },
+      | LogLevel::Info => {
+        self.publish(Info::new(self.log_source.clone(), log_class, &message).with_diagnostics(mdc, actor_log_class))
+      },
+      | LogLevel::Debug => {
+        self.publish(Debug::new(self.log_source.clone(), log_class, &message).with_diagnostics(mdc, actor_log_class))
+      },
     }
   }
 
@@ -163,8 +185,8 @@ impl LogPublisher {
   {
     let message = format_template(template, args);
     let mdc = self.mdc.clone();
-    let event =
-      Error::with_shared_cause(cause, self.log_source.clone(), self.log_class.value(), &message).with_mdc(mdc);
+    let event = Error::with_shared_cause(cause, self.log_source.clone(), self.log_class.value(), &message)
+      .with_diagnostics(mdc, self.actor_log_class);
     self.publish(event);
   }
 
