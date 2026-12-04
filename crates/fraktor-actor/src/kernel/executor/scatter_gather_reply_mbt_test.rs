@@ -446,6 +446,12 @@ fn scatter_gather_reply_rejects_each_mutant() {
       ("watch-after-end-silent", "else { ...s, notices: s.notices + 1 }", "else s", "watchReplyTest"),
       // A stop leaves a pending ask as it is.
       ("stop-keeps-pending", "if (r.outcome == Pending) complete(r, Closed) else r", "r", "stopFromSystemTest"),
+      (
+        "terminate-skips-watcher-notice",
+        "transition({ ...stopped, systemTerminated: true }, Terminate)",
+        "transition({ ...stopped, systemTerminated: true, notices: s.notices }, Terminate)",
+        "terminateNotifiesWatcherTest",
+      ),
       // A new clock keeps the old deadline.
       (
         "rebase-keeps-deadline",
