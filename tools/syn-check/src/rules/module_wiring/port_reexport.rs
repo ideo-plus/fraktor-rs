@@ -404,8 +404,31 @@ impl Entry {
         || self.compact_value().contains(&format!(r#"package="{package}""#)))
   }
 
+  /// The value with the spaces between its parts removed. Spaces inside a
+  /// string stay, so a path that differs only by a space does not match.
   fn compact_value(&self) -> String {
-    self.value.chars().filter(|c| !c.is_whitespace()).collect()
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut compact = String::with_capacity(self.value.len());
+    for character in self.value.chars() {
+      match (quote, character) {
+        | (Some('"'), '\\') if !escaped => {
+          escaped = true;
+          compact.push(character);
+          continue;
+        },
+        | (Some(open), close) if close == open && !escaped => quote = None,
+        | (None, '"' | '\'') => quote = Some(character),
+        | (None, space) if space.is_whitespace() => {
+          escaped = false;
+          continue;
+        },
+        | _ => {},
+      }
+      escaped = false;
+      compact.push(character);
+    }
+    compact
   }
 }
 

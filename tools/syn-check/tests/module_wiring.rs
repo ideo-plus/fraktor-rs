@@ -463,6 +463,8 @@ fn the_bundle_must_depend_on_the_kernel_crate_by_the_one_listed_path_dependency(
     "kernel_declared_twice",
     // 一覧に無いキー（default-features）を足す。
     "kernel_extra_key",
+    // 文字列の中の空白だけが違うパス（#1090 のレビュー）。
+    "kernel_spaced_path",
   ] {
     let mut expected_lines = lines_in(fixture, "fraktor-actor", "src/lib.rs", &[1]);
     expected_lines.extend(lines_in(fixture, "fraktor-actor", "src/adaptor.rs", &[1]));
