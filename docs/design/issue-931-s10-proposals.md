@@ -204,3 +204,34 @@ fn schedule_after(
 | feature を有効にして、期限つきの ask を呼ばない | `blocking-api` ありで、期限なしの host、ask を1度も呼ばない | 実測する。リンカが未使用の関数の参照を捨てればリンクし、捨てなければ欠落の誤りになる（debug と release、ubuntu と macOS で違いうる）。結果によって、「期限なしの host では `blocking-api` を有効にできない」と契約に書くか、参照を ask の watch の経路だけに閉じ込めるかを決める |
 
 - 期限の公開の契約は、この候補と対照の結果がそろってから判断される。対照は S10 の段で、承認の範囲のコマンド（`execution-host-link-check` のジョブ）で流す。
+
+## 補足5（元帥の確認 msg_9b255df7c360）：A2 の提供元の唯一性
+
+### 13. 同じマクロの呼び出しと、最終のリンクで選ばれる提供元の差
+
+- `define_execution_host!(Host, deadlines)` の1つの呼び出しは、2つの記号の定義を揃える。しかし、別の crate が `define_execution_host!(HostA)`（host の記号だけ）を定め、さらに別の crate が `define_execution_host!(HostB, deadlines)`（host と期限の2つ）を定めると、最終のバイナリには host の記号の定義が2つ（HostA と HostB）、期限の記号の定義が1つ（HostB）ある。#999 で測ったとおり、host の記号の重複は、リンカが黙って片方を選びうる（Linux の release、macOS）。HostA の host と HostB の期限の時計が組み合わさることがありうる。
+- だから、マクロで揃えるだけでは、最終のリンクで2つが同じ提供元から選ばれることは保証できない。
+
+### 14. 値で提供元を識別する
+
+- 2つの記号の値に、提供元の印を持たせる。案：`define_execution_host!` が、呼び出しごとに1つの印（呼び出しの場所から作る `&'static str`、たとえば `concat!(module_path!(), ":", line!())`）を作り、host の記号と期限の記号の両方の値に同じ印を持たせる（`ExecutionHost` と `DeadlineTimer` に、印を返す既定つきでない隠しメソッドを足すのではなく、記号が返す値を「印と trait object の組」にする）。
+- kernel は、期限つきの ask の watch の期限を最初に積むとき、`execution_host()` と `deadline_timer()` の印を比べ、違えば「host と期限の時計の提供元が違う（記号の重複）」という文で panic する。
+- 印は、記号の値の型を変えるので、port の版を上げて記号の名前を変える（`_v0_0_0` から次の版へ）。版の違う port が混ざると、欠落のリンクの誤りになる（#999）。
+
+### 15. 提供元の唯一性を保証できる構成
+
+| 構成 | host の記号を定める crate | 唯一か | 根拠 |
+|:--|:--|:--|:--|
+| バンドルだけ（std、no_std） | バンドル `fraktor-actor`（`links = "fraktor_actor_execution_host"`） | 唯一 | 定めるのはバンドルの `lib.rs` だけで、feature の cfg で排他。版の違うバンドルの併用は `links` で Cargo が拒否する（#999 の試作 B） |
+| バンドルと、自前の host を定める利用者の crate | バンドルと利用者 | 唯一でない | 利用者の自前の定義は `links` では防げず、リンカが黙って選びうる（#953） |
+| kernel の crate を直に使い、自前の host を1つ定める | 利用者の crate 1つ | 唯一（利用者が1つだけ定める限り） | 利用者の crate に `links = "fraktor_actor_execution_host"` を付けることを契約にすれば、バンドルとの併用を Cargo が拒否する |
+| kernel の crate を直に使い、複数の crate が定める | 複数 | 唯一でない | 14 の印で、期限つきの ask の最初の watch で検出する |
+
+- 唯一性を構造で保証できるのは、バンドルだけが定める構成と、`links` を付けた利用者の crate が1つだけ定める構成である。それ以外は 14 の印で、実行の時点に検出する。
+
+### 16. 対照（§12 に足す）
+
+| 対照 | 構成 | 期待 |
+|:--|:--|:--|
+| 2つの提供元が混ざる（マクロどうし） | crate A が `define_execution_host!(HostA)`、crate B が `define_execution_host!(HostB, deadlines)` を定め、利用側が両方に依存して、期限つきの ask の watch を使う | host の記号の重複がリンクの誤りになる（Linux の debug）か、黙って片方が選ばれる（Linux の release、macOS）。後者のとき、14 の印の比べで panic し、文が「提供元が違う」を示す。どの OS と profile で、どちらになったかを記録する |
+| `blocking-api` ありで ask を呼ばない | 期限なしの host、ask を1度も呼ばない | §12 の5行目のとおり実測し、その結果で公開の契約を決める |
