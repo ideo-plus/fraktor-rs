@@ -215,9 +215,7 @@ impl Actor for FailsSecondPostRestart {
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
     self.hooks.lock().unwrap().push(RestartHook::AfterRestart(self.instance));
-    if self.instance == 2 {
-      panic!("post_restart on instance 2");
-    }
+    assert!(self.instance != 2, "post_restart on instance 2");
   }
 
   fn post_stop(&mut self) {
@@ -347,9 +345,7 @@ impl Actor for Dying {
     _reason: &(dyn core::any::Any + Send),
     _message: Option<&Message>,
   ) {
-    if self.init.is_multiple_of(3) {
-      panic!("Don't wanna!");
-    }
+    assert!(!self.init.is_multiple_of(3), "Don't wanna!");
   }
 }
 
@@ -446,9 +442,7 @@ struct Perpetrator;
 
 impl Actor for Perpetrator {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.is::<DieReply>() {
-      panic!("Expected");
-    }
+    assert!(!message.is::<DieReply>(), "Expected");
   }
 
   fn pre_restart(
@@ -550,9 +544,7 @@ impl Actor for KidParent {
   }
 
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.is::<DieReply>() {
-      panic!("Expected");
-    }
+    assert!(!message.is::<DieReply>(), "Expected");
   }
 
   fn pre_restart(
@@ -615,16 +607,12 @@ struct PanickingPostStop {
 
 impl Actor for PanickingPostStop {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.is::<DieReply>() {
-      panic!("Expected");
-    }
+    assert!(!message.is::<DieReply>(), "Expected");
   }
 
   fn post_stop(&mut self) {
     self.lifecycle.lock().unwrap().push("post_stop");
-    if self.init == 0 {
-      panic!("Don't wanna!");
-    }
+    assert!(self.init != 0, "Don't wanna!");
   }
 
   fn post_restart(&mut self, _context: &mut ActorContext<'_>) {
@@ -725,9 +713,7 @@ fn factory_failure_on_restart_stops_the_previous_instance_again() {
     Props::new(move || {
       let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
       recorded_events.lock().unwrap().push(FactoryRestartEvent::FactoryAttempt(attempt));
-      if attempt == 2 {
-        panic!("factory failed before returning instance 2");
-      }
+      assert!(attempt != 2, "factory failed before returning instance 2");
       FactoryRestartLeaf { instance: attempt, events: Arc::clone(&recorded_events) }
     }),
   );
@@ -874,9 +860,7 @@ fn issue301_initial_failure_and_failed_restart_reach_distinct_parent_decisions()
     &parent,
     Props::new(move || {
       let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-      if attempt == 0 {
-        panic!("initial factory attempt fails before returning an instance");
-      }
+      assert!(attempt != 0, "initial factory attempt fails before returning an instance");
       FailsSecondPostRestart { instance: attempt, hooks: Arc::clone(&recorded_hooks) }
     }),
   );
@@ -920,9 +904,7 @@ fn issue301_initialization_retry_policy_defaults_to_stop_after_failed_restart() 
     &parent,
     Props::new(move || {
       let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-      if attempt == 0 {
-        panic!("first initialization fails before returning an instance");
-      }
+      assert!(attempt != 0, "first initialization fails before returning an instance");
       FailsSecondPostRestart { instance: attempt, hooks: Arc::clone(&recorded) }
     }),
   );
