@@ -451,7 +451,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     # The first three runs took at most 1.0 minute; 5 minutes is a floor
     # with room for a cold cache (#221).
