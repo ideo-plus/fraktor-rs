@@ -20,6 +20,28 @@
     }
   },
   "crates/fraktor-actor/specs/execution_permit.qnt": {
+    "execution-permit-dead-letters": {
+      "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",
+      "manifest": "tools/no-std-reentry-verify/Cargo.toml",
+      "target": "execution_permit_mbt",
+      "test": "a_handle_from_a_stopped_actor_reads_dead_letters_on_another_thread",
+      "job": "no-std-reentry",
+      "step": "no-std reentry verify (#689)",
+      "fixture": "tools/no-std-reentry-verify/tests/execution_permit_traces.json",
+      "generator": "scripts/execution_permit_traces.py",
+      "selection_tracking_issue": 923
+    },
+    "execution-permit-dead-letters-borrow": {
+      "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",
+      "manifest": "tools/no-std-reentry-verify/Cargo.toml",
+      "target": "execution_permit_mbt",
+      "test": "the_replay_rejects_a_read_of_dead_letters_through_the_permit",
+      "job": "no-std-reentry",
+      "step": "no-std reentry verify (#689)",
+      "fixture": "tools/no-std-reentry-verify/tests/execution_permit_dead_letters_borrow_traces.json",
+      "generator": "scripts/execution_permit_traces.py",
+      "selection_tracking_issue": 923
+    },
     "execution-permit-no-std": {
       "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",
       "manifest": "tools/no-std-reentry-verify/Cargo.toml",

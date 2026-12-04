@@ -94,6 +94,14 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(len(selected), 1)
         self.assertIn("`bug-708`", selected[0])
 
+    def test_a_mutant_replay_names_the_target_it_covers(self):
+        targets = {
+            "bug-708": {"replay": "normal", "evidence": {"rust": {"target": "bug-708", "replay": "mutant"}}},
+            "other": {"replay": "other", "evidence": {"rust": {"target": "bug-708", "replay": "mutant"}}},
+        }
+        (self.root / "ledger/mbt-targets.json").write_text(json.dumps({"targets": targets}))
+        self.assertEqual(selection.targets_by_replay(self.root)["mutant"], ["bug-708"])
+
     def test_an_ignored_test_in_the_normal_run_fails(self):
         self.write(self.receive_record(compiled=["terminate_from_receive_replay"], ignored=["terminate_from_receive_replay"]))
         failures, _, _ = self.check("check")

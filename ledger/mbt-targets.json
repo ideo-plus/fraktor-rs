@@ -18,6 +18,42 @@
       "run": "tellAfterStopTest",
       "replay": "stopped-mailbox-tell"
     },
+    "bug-430": {
+      "issue": 430,
+      "behavior": "停止したアクターが残したハンドルから、別のスレッドが系を駆動していても dead letters を読める",
+      "spec": "crates/fraktor-actor/specs/execution_permit.qnt",
+      "module": "execution_permit",
+      "run": "deadLettersFromAnotherThreadTest",
+      "replay": "execution-permit-dead-letters",
+      "evidence": {
+        "operation": "停止したアクターのハンドルを使い、call(1, 1) が系の許可を持つ間に readDeadLetters(2, 1) を行う",
+        "observation": "その読み取りの応答が READ になる",
+        "reach": {
+          "detail": "deadLettersFromAnotherThreadTest の call の直後に別スレッドから読み、Rust は応答 Read を照合する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410433749/job/145312179009"
+        },
+        "quint": {
+          "target": "bug-430",
+          "run": "bugReadDeadLettersBorrowingTest",
+          "invariant": "deadLettersAnswer",
+          "detail": "読み取りにも許可を求める版で READ_REFUSED になるので不変条件が破れる。run の expect がその違反を検査する",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410438122/job/145312194832"
+        },
+        "rust": {
+          "target": "bug-430",
+          "replay": "execution-permit-dead-letters-borrow",
+          "fixture_key": "deadLettersFromAnotherThreadTest",
+          "detail": "駆動するスレッドが許可を持った直後の別スレッドの読み取りで、変異は Refused、実装は Read",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410433749/job/145312179009"
+        },
+        "before_fix": {
+          "target": "bug-430",
+          "commit": "df68d1725ac4693045c1dac2482c34c6aa9f45e6",
+          "detail": "dead letters の読み取りを Executor::lend に戻すと a_handle_from_a_stopped_actor_reads_dead_letters_on_another_thread が失敗する。別スレッドでの読み取りの期待は Read、実装は Refused",
+          "url": "https://github.com/ideo-plus/fraktor-rs/actions/runs/47410591628/job/145312742876"
+        }
+      }
+    },
     "bug-634": {
       "issue": 634,
       "tracking_issue": 882,
@@ -26,6 +62,25 @@
       "module": "system_termination",
       "run": "stopChildWhileWaitingForHooksTest",
       "replay": "system-termination"
+    },
+    "bug-688-c8": {
+      "issue": 688,
+      "tracking_issue": 1088,
+      "behavior": "publication の二段目の try_lend が同じ文脈の許可を使い回す",
+      "spec": "crates/fraktor-actor/specs/execution_permit.qnt",
+      "module": "execution_permit",
+      "run": "publicationReentryWhileHeldTest",
+      "replay": "execution-permit-publication-reentry",
+      "evidence": {
+        "operation": "同じ文脈が許可を持つ状態で publication の二段目の try_lend を呼ぶ",
+        "observation": "許可を使い回して publication を進め、仕事を積み直さない",
+        "pending": {
+          "reach": "#1091 の公開 API の試験は二段目に到達しなかった",
+          "quint": "モデルの step は call、leave、unwindAll を扱う。publication の二段目の変異は #1088 で追う",
+          "rust": "refuses-reentry は通常の call を拒む変異。二段目の try_lend を外す変異の再生は #1088 で追う",
+          "before_fix": "使い回しを外したブランチ CI でも #1091 の再生が通った。二段目に到達する再生と RED は #1088 で追う"
+        }
+      }
     },
     "bug-708": {
       "issue": 708,
