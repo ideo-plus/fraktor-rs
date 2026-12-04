@@ -19,15 +19,17 @@
 use std::{
   borrow::Cow,
   marker::PhantomData,
-  sync::{Arc, Mutex},
+  sync::{mpsc, Arc, Mutex},
 };
 
 use fraktor_actor::{
   adaptor::ChannelBoundary,
   kernel::{
     actor::{
-      dispatch_settings::{DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics},
-      Actor, ActorContext, ActorCreationError, PoolKind, Props, RouterConfig,
+      dispatch_settings::{
+        CapacityLimit, DispatchSettings, MailboxDefinition, MailboxKind, MailboxRequirement, MailboxSemantics,
+      },
+      Actor, ActorContext, ActorCreationError, DeadLetter, PoolKind, Props, RouterConfig,
     },
     actor_ref::ActorRef,
     actor_system::ActorSystem,
@@ -35,6 +37,7 @@ use fraktor_actor::{
       BoundedQueue, ControlMessage, DispatcherConfig, DispatcherKind, Dispatchers, MessageQueue, MessageQueueFactory,
       DEFAULT_DISPATCHER_ID,
     },
+    event::EventClass,
     message::Message,
     setup::ActorSystemSetup,
     sync::LockFactory,
@@ -53,6 +56,9 @@ type Received = Arc<Mutex<Vec<&'static str>>>;
 
 struct Control;
 impl ControlMessage for Control {}
+
+struct MailboxProbe(usize);
+struct StashProbe(mpsc::Sender<bool>);
 
 trait QueueNeed {
   const REQUIREMENT: Option<MailboxRequirement>;
@@ -110,6 +116,8 @@ impl<N: QueueNeed> Actor for Recorder<N> {
   fn receive(&mut self, context: &mut ActorContext<'_>, message: Message) {
     if message.is::<Control>() {
       self.received.lock().unwrap().push("control");
+    } else if let Some(probe) = message.downcast_ref::<StashProbe>() {
+      probe.0.send(context.try_stash().is_err()).unwrap();
     } else if let Some(&text) = message.downcast_ref::<&'static str>() {
       match text {
         | "stash" if !self.flushing => context.stash(),
@@ -165,6 +173,43 @@ fn deliver(system: &mut ActorSystem, actor: &ActorRef, received: &Mutex<Vec<&'st
   actor.tell("last", actor.clone());
   system.run_until_idle();
   std::mem::take(&mut *received.lock().unwrap())
+}
+
+fn first_dead_letter(system: &mut ActorSystem, actor: &ActorRef, attempts: usize) -> usize {
+  let first = Arc::new(Mutex::new(0));
+  let observed = Arc::clone(&first);
+  let collector = system.function_ref("mailbox-overflow", move |_: &ActorRef, message: Message| {
+    if let Some(probe) =
+      message.downcast_ref::<DeadLetter>().and_then(|letter| letter.message().downcast_ref::<MailboxProbe>())
+    {
+      let mut first = observed.lock().unwrap();
+      if *first == 0 {
+        *first = probe.0;
+      }
+    }
+  });
+  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).unwrap();
+  for position in 1..=attempts {
+    actor.tell(MailboxProbe(position), actor.clone());
+    if *first.lock().unwrap() != 0 {
+      break;
+    }
+  }
+  system.run_until_idle();
+  let position = first.lock().unwrap();
+  *position
+}
+
+fn first_stash_overflow(system: &mut ActorSystem, actor: &ActorRef, attempts: usize) -> usize {
+  let (report, results) = mpsc::channel();
+  for position in 1..=attempts {
+    actor.tell(StashProbe(report.clone()), actor.clone());
+    system.run_until_idle();
+    if results.try_recv().expect("actor handled the stash attempt") {
+      return position;
+    }
+  }
+  0
 }
 
 #[test]
@@ -333,21 +378,49 @@ fn pool_rejects_an_incompatible_head_mailbox() {
   assert!(matches!(system.actor_of_named(props, "pool"), Err(ActorCreationError::Configuration(_))));
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SelectionInput {
   name: String,
   mailbox: String,
-  named_dispatcher: bool,
+  dispatcher: DispatcherInput,
   balancing: bool,
+  overflow_attempts: usize,
   dispatcher_kind: String,
+  default_kind: String,
+  mailbox_caps: ConfiguredCapacities,
+  dispatcher_caps: ConfiguredCapacities,
+  default_caps: ConfiguredCapacities,
   actor_need: Need,
   dispatcher_need: Need,
   actor_binding: String,
   dispatcher_binding: String,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum DispatcherInput {
+  Omitted,
+  Empty,
+  Named,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+struct ConfiguredCapacities {
+  mailbox: usize,
+  stash: usize,
+}
+
+impl ConfiguredCapacities {
+  fn definition(&self) -> MailboxDefinition {
+    MailboxDefinition::new(
+      (self.mailbox > 0).then(|| CapacityLimit::from_count(self.mailbox)),
+      (self.stash > 0).then(|| CapacityLimit::from_count(self.stash)),
+    )
+  }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Need {
   #[serde(rename = "")]
@@ -389,26 +462,45 @@ impl Need {
 fn mailbox_id(kind: &str) -> &str {
   match kind {
     | "unbounded" | "missing" => kind,
+    | "default" => DEFAULT,
     | "bounded" => BOUNDED,
     | "unbounded-deque" => UNBOUNDED_DEQUE,
     | "bounded-deque" => BOUNDED_DEQUE,
     | "control" => UNBOUNDED_CONTROL,
     | "bounded-control" => BOUNDED_CONTROL,
+    | "logger" => "pekko.actor.mailbox.logger-queue",
     | _ => panic!("unknown mailbox in the Quint trace: {kind}"),
+  }
+}
+
+fn mailbox_kind(kind: &str) -> Option<MailboxKind> {
+  match kind {
+    | "" => None,
+    | "unbounded" => Some(MailboxKind::Unbounded),
+    | "bounded" => Some(MailboxKind::Bounded),
+    | "control" => Some(MailboxKind::UnboundedControlAware),
+    | "bounded-control" => Some(MailboxKind::BoundedControlAware),
+    | _ => panic!("unknown configured mailbox kind in the Quint trace: {kind}"),
   }
 }
 
 impl SelectionInput {
   fn settings(&self, dispatcher: &str) -> DispatchSettings {
-    let mut settings = fixture();
-    let kind = match self.dispatcher_kind.as_str() {
-      | "" => None,
-      | "unbounded" => Some(MailboxKind::Unbounded),
-      | "bounded" => Some(MailboxKind::Bounded),
-      | "bounded-control" => Some(MailboxKind::BoundedControlAware),
-      | kind => panic!("unknown dispatcher mailbox in the Quint trace: {kind}"),
-    };
-    if let Some(kind) = kind {
+    let mut settings = DispatchSettings::new();
+    for (name, caps) in [("default", &self.default_caps), (self.mailbox.as_str(), &self.mailbox_caps)] {
+      let definition = caps.definition();
+      if definition != MailboxDefinition::default() {
+        settings.define_mailbox(mailbox_id(name), definition);
+      }
+    }
+    let definition = self.dispatcher_caps.definition();
+    if definition != MailboxDefinition::default() {
+      settings.define_dispatcher(dispatcher, definition);
+    }
+    if let Some(kind) = mailbox_kind(&self.default_kind) {
+      settings.set_mailbox_kind(DEFAULT, kind);
+    }
+    if let Some(kind) = mailbox_kind(&self.dispatcher_kind) {
       settings.set_dispatcher_mailbox_kind(dispatcher, kind);
     }
     if let Some(requirement) = self.dispatcher_need.requirement() {
@@ -423,7 +515,7 @@ impl SelectionInput {
     settings
   }
 
-  fn observe(&self) -> Vec<&'static str> {
+  fn observe(&self) -> SelectionObservation {
     let (dispatcher, dispatchers) = if self.balancing {
       let id = "balancing";
       (id, Dispatchers::new(vec![DispatcherConfig { id: id.into(), kind: DispatcherKind::Balancing }]))
@@ -432,16 +524,40 @@ impl SelectionInput {
     };
     let mut system = system(self.settings(dispatcher), dispatchers);
     let (mut props, received) = self.actor_need.recorder();
-    if self.named_dispatcher {
-      props = props.with_dispatcher(dispatcher);
-    }
+    props = match self.dispatcher {
+      | DispatcherInput::Omitted => props,
+      | DispatcherInput::Empty => props.with_dispatcher(""),
+      | DispatcherInput::Named => props.with_dispatcher(dispatcher),
+    };
     if !self.mailbox.is_empty() {
       props = props.with_mailbox(mailbox_id(&self.mailbox));
     }
     match system.actor_of_named(props, "candidate") {
-      | Ok(actor) => deliver(&mut system, &actor, &received),
-      | Err(ActorCreationError::Configuration(_)) => vec!["rejected"],
+      | Ok(actor) => SelectionObservation::new(
+        &deliver(&mut system, &actor, &received),
+        first_dead_letter(&mut system, &actor, self.overflow_attempts),
+        first_stash_overflow(&mut system, &actor, self.overflow_attempts),
+      ),
+      | Err(ActorCreationError::Configuration(_)) => SelectionObservation::new(&["rejected"], 0, 0),
       | Err(error) => panic!("{}: {error}", self.name),
+    }
+  }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectionObservation {
+  delivered: Vec<String>,
+  first_dead_letter: usize,
+  first_stash_overflow: usize,
+}
+
+impl SelectionObservation {
+  fn new(delivered: &[&str], first_dead_letter: usize, first_stash_overflow: usize) -> Self {
+    Self {
+      delivered: delivered.iter().map(|message| (*message).to_owned()).collect(),
+      first_dead_letter,
+      first_stash_overflow,
     }
   }
 }
@@ -449,7 +565,7 @@ impl SelectionInput {
 #[derive(serde::Deserialize)]
 struct SelectionStep {
   input: SelectionInput,
-  observed: Vec<String>,
+  observed: SelectionObservation,
 }
 
 #[derive(serde::Deserialize)]
@@ -459,6 +575,12 @@ struct SelectionTraces {
   without_fallback: SelectionStep,
   without_dispatcher_check: SelectionStep,
   without_balancing_control: SelectionStep,
+  without_default_kind: SelectionStep,
+  without_empty_dispatcher_stash: SelectionStep,
+  without_default_stash: SelectionStep,
+  with_default_mailbox_stash_first: SelectionStep,
+  without_builtin_lookup: SelectionStep,
+  without_builtin_inheritance: SelectionStep,
 }
 
 fn selection_traces() -> SelectionTraces {
@@ -467,15 +589,49 @@ fn selection_traces() -> SelectionTraces {
 
 #[test]
 fn mailbox_selection_matches_quint() {
+  let mut mismatches = Vec::new();
   for step in selection_traces().fixed {
-    assert_eq!(step.input.observe(), step.observed, "{}", step.input.name);
+    let actual = step.input.observe();
+    if actual != step.observed {
+      mismatches.push((step.input.name, step.observed, actual));
+    }
   }
+  assert!(mismatches.is_empty(), "mailbox selection mismatches (case, Quint, Rust): {mismatches:#?}");
 }
 
 #[test]
 fn mailbox_selection_rejects_quint_counterexamples() {
   let traces = selection_traces();
-  for step in [traces.without_fallback, traces.without_dispatcher_check, traces.without_balancing_control] {
-    assert_ne!(step.input.observe(), step.observed, "{}", step.input.name);
+  let rejected: &[&str] = &["rejected"];
+  let fifo: &[&str] = &["first", "control", "last"];
+  let priority: &[&str] = &["control", "first", "last"];
+  let bounded_fifo: &[&str] = &["first", "control"];
+  let bounded_priority: &[&str] = &["control", "first"];
+  let mutants = [
+    (&traces.without_fallback, "fallback-incompatible", (bounded_fifo, 3, 0), (rejected, 0, 0)),
+    (&traces.without_dispatcher_check, "dispatcher-mismatch", (rejected, 0, 0), (fifo, 0, 0)),
+    (&traces.without_balancing_control, "balancing-control", (priority, 0, 0), (rejected, 0, 0)),
+    (&traces.without_default_kind, "omitted-dispatcher-configured-default", (priority, 0, 0), (fifo, 0, 0)),
+    (
+      &traces.without_empty_dispatcher_stash,
+      "empty-dispatcher-capacity",
+      (bounded_priority, 3, 4),
+      (bounded_priority, 3, 0),
+    ),
+    (&traces.without_default_stash, "stash-falls-back-to-default", (fifo, 0, 3), (fifo, 0, 0)),
+    (&traces.with_default_mailbox_stash_first, "stash-explicit-default-uses-dispatcher", (fifo, 0, 4), (fifo, 0, 2)),
+    (&traces.without_builtin_lookup, "explicit-mailbox", (priority, 0, 0), (rejected, 0, 0)),
+    (&traces.without_builtin_inheritance, "builtin-bounded-deque-inherits-default", (fifo, 5, 0), (fifo, 1001, 0)),
+  ];
+  for (mutant, case, (ordered, dead, overflow), (wrong_order, wrong_dead, wrong_overflow)) in mutants {
+    let fixed = traces.fixed.iter().find(|step| step.input.name == case).expect("fixed case for the counterexample");
+    assert_eq!(mutant.input, fixed.input, "{case}: counterexample input");
+    assert_eq!(fixed.observed, SelectionObservation::new(ordered, dead, overflow), "{case}: fixed observation");
+    assert_eq!(
+      mutant.observed,
+      SelectionObservation::new(wrong_order, wrong_dead, wrong_overflow),
+      "{case}: mutant observation"
+    );
+    assert_eq!(mutant.input.observe(), fixed.observed, "{case}: Rust replay of the counterexample input");
   }
 }

@@ -11,7 +11,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 ACTOR = ROOT / "crates/fraktor-actor"
 SPECS = (
-    ("mailbox_selection", "0x696", ("withoutFallback", "withoutDispatcherCheck", "withoutBalancingControl")),
+    ("mailbox_selection", "0x696", (
+        "withoutFallback", "withoutDispatcherCheck", "withoutBalancingControl",
+        "withoutDefaultKind", "withoutEmptyDispatcherStash", "withoutDefaultStash",
+        "withDefaultMailboxStashFirst", "withoutBuiltinLookup", "withoutBuiltinInheritance",
+    )),
     ("router_mailbox_selection", "0x837", (
         "withoutHeadMailbox", "withoutHeadCheck", "withoutRouteeDispatcherCheck", "withoutRouteeActorCheck",
     )),
@@ -22,7 +26,7 @@ def trace(spec: Path, seed: str, step: str, output: Path, *, succeeds: bool) -> 
     result = subprocess.run(
         [
             str(ROOT / "node_modules/.bin/quint"), "run", str(spec), "--backend=typescript",
-            f"--seed={seed}", "--max-steps=20", "--invariant=invariant", "--observation=complete",
+            f"--seed={seed}", "--max-steps=32", "--invariant=invariant", "--observation=complete",
             f"--step={step}", f"--out-itf={output}",
         ],
         capture_output=True, text=True,
@@ -34,6 +38,8 @@ def trace(spec: Path, seed: str, step: str, output: Path, *, succeeds: bool) -> 
     states = json.loads(output.read_text(encoding="utf-8"))["states"][1:]
     if not states:
         raise SystemExit(f"{spec.stem}/{step}: no creation was attempted")
+    if not succeeds:
+        print(f"{spec.stem}/{step}: {message} at {states[-1]['input']['name']}")
     return [{"input": state["input"], "observed": state["observed"]} for state in states]
 
 
