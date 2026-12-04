@@ -12,7 +12,18 @@ PR はマージするために作る。修正の前に試験が落ちる（RED�
 gh workflow run ci.yml -R ideo-plus/fraktor-rs --ref probe/123-example-red -f jobs=check
 ```
 
-`jobs` には `all`（既定）・`check`・`quint`・`no-std-reentry`・`execution-host-link-check`・`fsm-timer-scan-coverage`・`windows` のどれかを渡す。`quint` は、仕様の検査・MBT・フィクスチャの検査の3つのジョブを並べて流す。`fsm-timer-scan-coverage` は、FSM のタイマ取り消しで走査した行数を検査する。各ジョブの中身は PR のときと同じである。手動の起動は、デフォルトブランチの ci.yml にこの定義があるときに使える。ブランチ側の ci.yml も読まれるので、古いブランチでは先に main を取り込む。
+`jobs` には `all`（既定）・`check`・`quint`・`no-std-reentry`・`execution-host-link-check`・`fsm-timer-scan-coverage`・`windows`・`cargo-mutants` のどれかを渡す。`quint` は、仕様の検査・MBT・フィクスチャの検査の3つのジョブを並べて流す。`fsm-timer-scan-coverage` は、FSM のタイマ取り消しで走査した行数を検査する。`all` と各通常ジョブの中身は PR のときと同じである。手動の起動は、デフォルトブランチの ci.yml にこの定義があるときに使える。ブランチ側の ci.yml も読まれるので、古いブランチでは先に main を取り込む。
+
+### cargo-mutants
+
+`jobs=cargo-mutants` を選ぶと、`CounterMatrix` 1ファイルの変異を `fraktor-actor` の `std` 単体試験で検査する。`jobs=all` を含む通常の CI からは独立した手動ジョブである。
+
+```sh
+gh workflow run ci.yml -R ideo-plus/fraktor-rs --ref <ブランチ> -f jobs=cargo-mutants
+gh run download <run ID> -R ideo-plus/fraktor-rs -n cargo-mutants-counter-matrix
+```
+
+成果物には対象 SHA とツールの版、cargo-mutants の経過時間と終了コード、変異ごとの判定、差分、試験ログが入る。見逃しやタイムアウトがあればジョブは失敗し、結果は成果物から確認できる。 [#1016](https://github.com/ideo-plus/fraktor-rs/issues/1016)
 
 ## 結果の読み方
 
