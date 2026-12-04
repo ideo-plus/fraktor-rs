@@ -53,6 +53,9 @@ lower case, the traces of each mutant in RUST_MUTANTS (one-place changes from
 scripts/quint_fsm_timing_cases.py, which the spec side checks with
 scripts/quint_fsm_timing_mutants.py) that the replay can take and that depart
 from the spec's trace of the same seed in the compared state.
+
+The stop reason cases use named runs. Each mutant contributes the trace up
+to the failed expectation, using the same clock plan as its passing run.
 """
 
 from __future__ import annotations
@@ -84,6 +87,10 @@ FAR_MS = 10**10
 # the replay compares, for the negative control.
 RUST_MUTANTS = ("M01", "M02", "M03", "M09", "M14", "M22")
 MUTANT_TRACES = 3
+STOP_REASON_RUNS = {
+    "recorded_reason": ("recordedReasonKeepsTimerUntilItFiresTest", "M33"),
+    "stop_from_state": ("fsmStateStopRecordsNormalTest", "M34"),
+}
 
 
 def big(value):
@@ -118,9 +125,26 @@ UNUSED = {"kind": "", "target": 0, "ov": "", "name": "", "repeat": False}
 
 
 def picks(state):
+    needed = NEEDED.get(state["lastAction"], ())
+    if not needed:
+        return UNUSED
+    if "mbt::nondetPicks" not in state:
+        return fixed_picks(state)
     chosen = state["mbt::nondetPicks"]
-    used = {name: plain(chosen[name]["value"]) for name in NEEDED.get(state["lastAction"], ())}
+    used = {name: plain(chosen[name]["value"]) for name in needed}
     return {**UNUSED, **used}
+
+
+def fixed_picks(state: dict) -> dict:
+    # The stop reason runs only pick goto targets and start one named timer.
+    match state["lastAction"]:
+        case "ordinary" | "acceptNamed":
+            return {**UNUSED, "kind": "Goto", "target": big(state["lastTarget"]), "ov": tag(state["lastOverride"])}
+        case "start:new":
+            [(name, row)] = state["timers"]["#map"]
+            return {**UNUSED, "name": name, "repeat": row["repeat"]}
+        case step:
+            raise ValueError(f"unexpected step {step!r} in a stop reason run")
 
 
 def generate_spec(spec: str, seed: str, samples: int, steps: int, out: str) -> list[list[dict]]:
@@ -145,7 +169,10 @@ def mark_key(kind: str, mark: dict) -> tuple:
 
 def received(prev: dict, now: dict) -> tuple | None:
     """The mark a receive step took from the queue of `prev`, as (kind, mark)."""
-    action = now["mbt::actionTaken"]
+    action = now.get("mbt::actionTaken")
+    if action is None and now["lastAction"] == "acceptNamed":
+        [mark] = prev["namedMarks"]
+        return ("named", mark)
     if action not in ("receiveNamedMark", "receiveStateMark"):
         return None
     index = big(now["mbt::nondetPicks"]["i"]["value"])
@@ -248,7 +275,7 @@ def plan(states: list[dict]) -> dict | None:
     # would fire at once, and the machine would arm it again forever).
     for k, state in enumerate(states):
         transition = NEEDED.get(state["lastAction"]) == ("kind", "target", "ov")
-        if transition and step_delay[k] == 0 and plain(state["mbt::nondetPicks"]["ov"]["value"]) == "OverrideAfter":
+        if transition and step_delay[k] == 0 and picks(state)["ov"] == "OverrideAfter":
             step_delay[k] = FAR_MS
     return {"times": times, "delays": delays, "step_delay": step_delay}
 
@@ -308,6 +335,46 @@ def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[list[dict]]]:
     return sets
 
 
+def named_run(source: str, run: str, expected_exit: int) -> list[dict]:
+    with tempfile.TemporaryDirectory() as out:
+        spec = Path(out, Path(SPEC).name)
+        spec.write_text(source)
+        trace = Path(out, "trace.itf.json")
+        result = subprocess.run(
+            [str(ROOT / "node_modules/.bin/quint"), "test", str(spec), "--seed", SEED,
+             "--match", f"^{run}$", "--out-itf", str(trace)],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        if result.returncode != expected_exit or not trace.exists():
+            raise SystemExit(f"{run}: expected exit {expected_exit}\n{result.stdout}{result.stderr}")
+        return json.loads(trace.read_text())["states"]
+
+
+def stop_reason_traces() -> dict:
+    source = (ROOT / SPEC).read_text()
+    cases = {mutant.ident: mutant for mutant in MUTANTS}
+    traces = {}
+    for label, (run, ident) in STOP_REASON_RUNS.items():
+        states = named_run(source, run, expected_exit=0)
+        planned = plan(states)
+        if planned is None:
+            raise SystemExit(f"{run}: cannot plan the clock")
+        positive = fixture_steps(states, planned)
+        broken = named_run(apply_edits(source, cases[ident].edits), run, expected_exit=1)
+        mutant = fixture_steps(broken, planned)
+        if not 0 < len(mutant) <= len(positive):
+            raise SystemExit(f"{ident}: {run} must fail within the passing run's steps")
+        prefix, last = mutant[:-1], mutant[-1]
+        expected = positive[len(prefix)]
+        if (prefix != positive[:len(prefix)]
+                or last != {**expected, "compare": last["compare"]}
+                or last["compare"] == expected["compare"]):
+            raise SystemExit(f"{ident}: {run} must first disagree on the failed step's observed state")
+        traces[label] = positive
+        traces[ident.lower()] = mutant
+    return traces
+
+
 def select() -> tuple[dict, collections.Counter, collections.Counter, dict]:
     with tempfile.TemporaryDirectory() as out:
         traces = generate_spec(SPEC, SEED, SAMPLES, STEPS, out)
@@ -337,6 +404,7 @@ def main() -> int:
     lines = [compact(trace) for trace in selected.values()]
     parts = ['"traces":[\n' + ",\n".join(lines) + "\n]"]
     parts += [f'"{ident.lower()}":{compact(chosen)}' for ident, chosen in mutants.items()]
+    parts += [f'"{label}":{compact(trace)}' for label, trace in stop_reason_traces().items()]
     fixture = "{" + ",\n".join(parts) + "}\n"
     if sys.argv[1:] == ["--write"]:
         FIXTURE.write_text(fixture)

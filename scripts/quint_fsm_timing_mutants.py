@@ -235,7 +235,7 @@ def main() -> int:
             out = quint("run", str(witnessed), "--max-steps=20", "--max-samples=10000", f"--seed={SEED}",
                         "--verbosity=2", "--witnesses", *WITNESSES)
             text = out.stdout + out.stderr
-            counts = dict(re.findall(r"^(\w+) was witnessed in (\d+) trace", text, re.M))
+            counts = dict(re.findall(r"^(\w+) was (?:witnessed|observed) in (\d+) trace", text, re.M))
             stats = re.search(r"Trace length statistics: (.*)", text)
             if out.returncode != 0 or set(counts) != set(WITNESSES):
                 failures.append(f"witness run gave no count for every witness (exit {out.returncode}):\n{text}")
