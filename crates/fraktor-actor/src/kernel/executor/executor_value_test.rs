@@ -8930,6 +8930,89 @@ mod stage4c2_tests {
     assert_eq!(counter.0.load(Ordering::SeqCst), 1, "termination waker must fire exactly once");
   }
 
+  type CloseOrderLog = std::sync::Arc<std::sync::Mutex<std::vec::Vec<&'static str>>>;
+
+  struct CloseOrderBoundary {
+    channel: ChannelBoundary,
+    log: CloseOrderLog,
+  }
+
+  impl crate::kernel::executor::ShardBoundary for CloseOrderBoundary {
+    fn post(&self, envelope: crate::kernel::message::Envelope) {
+      self.channel.post(envelope);
+    }
+
+    fn poll(&self) -> Option<crate::kernel::message::Envelope> {
+      self.channel.poll()
+    }
+
+    fn poll_within(&self, max: Duration) -> Option<crate::kernel::message::Envelope> {
+      self.channel.poll_within(max)
+    }
+
+    fn has_pending(&self) -> bool {
+      self.channel.has_pending()
+    }
+
+    fn close(&self) {
+      self.log.lock().unwrap().push("boundary closed");
+      self.channel.close();
+    }
+  }
+
+  struct CloseOrderActor(CloseOrderLog);
+
+  impl Drop for CloseOrderActor {
+    fn drop(&mut self) {
+      self.0.lock().unwrap().push("cell dropped");
+    }
+  }
+
+  impl Actor for CloseOrderActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  struct CloseOrderWaker(CloseOrderLog);
+
+  impl std::task::Wake for CloseOrderWaker {
+    fn wake(self: std::sync::Arc<Self>) {
+      self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+      self.0.lock().unwrap().push("termination completed");
+    }
+  }
+
+  // #957: the cells the closed mailboxes hand back go before the boundary
+  // closes and the end completes, so their drop still runs inside the end.
+  #[test]
+  fn fatal_stop_all_drops_the_cells_of_closed_mailboxes_before_the_boundary_closes() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+
+    let log = CloseOrderLog::default();
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "CloseDrainOrder")));
+    let executor =
+      Executor::new(root, Arc::new(CloseOrderBoundary { channel: ChannelBoundary::new(), log: log.clone() }));
+    let for_actor = log.clone();
+    let actor = executor.try_spawn_user(Props::new(move || CloseOrderActor(for_actor.clone())), Some("held")).unwrap();
+    executor.run_until_idle();
+    let mailbox = executor.mailbox_of(&actor).expect("live actor has mailbox");
+    assert!(mailbox.has_cell(), "the idle actor's cell must wait in its mailbox");
+
+    let shared = executor.shared_arc();
+    let mut future = shared.termination_future();
+    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+
+    shared.mark_fatal();
+    shared.stop_all();
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
+  }
+
   #[test]
   fn normal_termination_publishes_once_with_zero_active_reservations() {
     use core::future::Future;
