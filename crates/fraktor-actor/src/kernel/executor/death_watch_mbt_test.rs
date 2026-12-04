@@ -79,18 +79,18 @@ struct Tag {
 
 #[derive(Debug, Deserialize)]
 struct DeadEvent {
-  tag:   String,
+  tag: String,
   value: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Step {
-  action:       String,
-  phase:        BTreeMap<String, Tag>,
-  watching:     BTreeMap<String, BTreeSet<String>>,
-  child_held:   bool,
-  delivered:    Vec<(String, String, bool)>,
+  action: String,
+  phase: BTreeMap<String, Tag>,
+  watching: BTreeMap<String, BTreeSet<String>>,
+  child_held: bool,
+  delivered: Vec<(String, String, bool)>,
   dead_letters: Vec<DeadEvent>,
 }
 
@@ -99,13 +99,13 @@ struct Step {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Traces {
-  closed_watch_witness_test:             Vec<Step>,
-  parent_t4_witness_test:                Vec<Step>,
-  parent_not_watching_witness_test:      Vec<Step>,
-  cross_system_watch_witness_test:       Vec<Step>,
-  pre_restart_witness_test:              Vec<Step>,
+  closed_watch_witness_test: Vec<Step>,
+  parent_t4_witness_test: Vec<Step>,
+  parent_not_watching_witness_test: Vec<Step>,
+  cross_system_watch_witness_test: Vec<Step>,
+  pre_restart_witness_test: Vec<Step>,
   foreign_watch_answered_as_closed_test: Vec<Step>,
-  pre_restart_keeps_watch_test:          Vec<Step>,
+  pre_restart_keeps_watch_test: Vec<Step>,
 }
 
 impl Traces {
@@ -134,10 +134,10 @@ const CELLS: [&str; 4] = ["p", "c", "w", "o"];
 /// What the replay compares.
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
-  closed:       BTreeSet<String>,
-  watching:     BTreeMap<String, BTreeSet<String>>,
-  child_held:   bool,
-  delivered:    Vec<(String, String)>,
+  closed: BTreeSet<String>,
+  watching: BTreeMap<String, BTreeSet<String>>,
+  child_held: bool,
+  delivered: Vec<(String, String)>,
   dead_letters: Vec<String>,
 }
 
@@ -145,14 +145,14 @@ impl Observed {
   fn of_model(step: &Step) -> Self {
     let live = |cell: &&str| step.phase.get(*cell).is_some_and(|phase| phase.tag != "Closed");
     Self {
-      closed:       CELLS.iter().filter(|cell| !live(cell)).map(|cell| cell.to_string()).collect(),
-      watching:     CELLS
+      closed: CELLS.iter().filter(|cell| !live(cell)).map(|cell| cell.to_string()).collect(),
+      watching: CELLS
         .iter()
         .filter(|cell| live(cell))
         .map(|cell| (cell.to_string(), step.watching.get(*cell).cloned().unwrap_or_default()))
         .collect(),
-      child_held:   step.child_held,
-      delivered:    step.delivered.iter().map(|(watcher, watchee, _)| (watcher.clone(), watchee.clone())).collect(),
+      child_held: step.child_held,
+      delivered: step.delivered.iter().map(|(watcher, watchee, _)| (watcher.clone(), watchee.clone())).collect(),
       dead_letters: step.dead_letters.iter().map(|event| std::format!("{}({})", event.tag, event.value)).collect(),
     }
   }
@@ -166,10 +166,10 @@ impl Observed {
 /// The first state at which a replay differs from its model.
 #[derive(Debug)]
 struct Divergence {
-  run:      String,
-  index:    usize,
-  action:   String,
-  model:    Observed,
+  run: String,
+  index: usize,
+  action: String,
+  model: Observed,
   executor: Observed,
 }
 
@@ -200,8 +200,8 @@ fn name_of(names: &Names, target: &ActorRef) -> String {
 
 /// A cell of the model: records each `Terminated` it receives.
 struct Cell {
-  name:      &'static str,
-  names:     Names,
+  name: &'static str,
+  names: Names,
   delivered: Delivered,
 }
 
@@ -239,11 +239,11 @@ fn dead_letter_kind(message: &Message) -> String {
 }
 
 struct World {
-  executor:     Executor,
-  other:        Executor,
-  _bus:         EventStreamBus,
-  refs:         BTreeMap<&'static str, ActorRef>,
-  delivered:    Delivered,
+  executor: Executor,
+  other: Executor,
+  _bus: EventStreamBus,
+  refs: BTreeMap<&'static str, ActorRef>,
+  delivered: Delivered,
   dead_letters: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -391,9 +391,9 @@ fn death_watch_runs_replay_on_the_executor() {
 /// anywhere else does not show that the executors keep the rule the mode
 /// breaks (#969).
 struct Control {
-  name:    &'static str,
-  traces:  &'static str,
-  at:      &'static str,
+  name: &'static str,
+  traces: &'static str,
+  at: &'static str,
   differs: fn(&Observed, &Observed) -> bool,
 }
 
@@ -424,25 +424,25 @@ fn death_watch_replay_rejects_the_broken_modes_as_named() {
     // A parent that does not watch its child and skips the child's notice
     // keeps the child's name; the executor frees it.
     Control {
-      name:    "ignore_dwn_if_not_watching",
-      traces:  include_str!("../../../tests/death_watch_ignore_dwn_if_not_watching_traces.json"),
-      at:      r#"deliverDWN("p")"#,
+      name: "ignore_dwn_if_not_watching",
+      traces: include_str!("../../../tests/death_watch_ignore_dwn_if_not_watching_traces.json"),
+      at: r#"deliverDWN("p")"#,
       differs: |model, executor| model.child_held && !executor.child_held,
     },
     // Before #449 a watch of a cell of another system was answered as from
     // a closed target; the executors tell `w` nothing while `o` is alive.
     Control {
-      name:    "foreign_watch",
-      traces:  include_str!("../../../tests/death_watch_foreign_watch_traces.json"),
-      at:      r#"receiveTerminated("w")"#,
+      name: "foreign_watch",
+      traces: include_str!("../../../tests/death_watch_foreign_watch_traces.json"),
+      at: r#"receiveTerminated("w")"#,
       differs: |model, executor| model.received("w", "o") && !executor.received("w", "o"),
     },
     // Before #400 the default pre_restart stopped a watched child without
     // unwatching it; the restarted parent gets no Terminated of that child.
     Control {
-      name:    "no_unwatch",
-      traces:  include_str!("../../../tests/death_watch_no_unwatch_traces.json"),
-      at:      r#"receiveTerminated("p")"#,
+      name: "no_unwatch",
+      traces: include_str!("../../../tests/death_watch_no_unwatch_traces.json"),
+      at: r#"receiveTerminated("p")"#,
       differs: |model, executor| model.received("p", "c") && !executor.received("p", "c"),
     },
   ];
