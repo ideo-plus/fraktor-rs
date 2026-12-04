@@ -305,6 +305,12 @@ FIXTURES = {
         runs=("sameDrainTest", "twoListsAndClosedSendTest", "nonFatalHookTest", "childWaitTest", "currentOrderTest"),
         fields=("s",),
     ),
+    "mailbox_dead_letter_routing": Fixture(
+        spec="crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt",
+        out="crates/fraktor-actor/tests/mailbox_dead_letter_routing_traces.json",
+        runs=("overflowAndRecoveryTest", "tellAfterStopTest", "droppedOverflowTest", "deferredStoppedTellTest"),
+        fields=("s",),
+    ),
     # The runs from `init` that end with nothing left to deliver. The broken
     # modes that keep these runs executable are the mutants.
     "death_watch": Fixture(

@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// license agreements; and to You under the Apache License, version 2.0:
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// This file is part of the Apache Pekko project, which was derived from Akka.
+//
+// Copyright (C) 2009-2022 Lightbend Inc. <https://www.lightbend.com>
+//
+// Licensed under the Apache License, Version 2.0. See LICENSE-APACHE and NOTICE
+// at the repository root.
+//
+// This file has been modified from the Apache Pekko original.
+
+use std::sync::{Arc, Mutex};
+use std::thread::{self, ThreadId};
+
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
+use fraktor_actor::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
+use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::event::EventClass;
+use fraktor_actor::kernel::message::Message;
+use fraktor_actor::kernel::setup::ActorSystemSetup;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Action {
+  Init,
+  InitDropOverflow,
+  InitDeferStopped,
+  TellAccepted,
+  TellOverflow,
+  TellStopped,
+  Drain,
+  Stop,
+}
+
+#[derive(Deserialize)]
+struct Step {
+  action: Action,
+  s: ModelState,
+}
+
+#[derive(Deserialize)]
+struct ModelState {
+  observed: Observation,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Observation {
+  handled: Vec<i64>,
+  dead_letters: Vec<Publication>,
+  stopped: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Publication {
+  id: i64,
+  on_sender: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Traces {
+  overflow_and_recovery_test: Vec<Step>,
+  tell_after_stop_test: Vec<Step>,
+  dropped_overflow_test: Vec<Step>,
+  deferred_stopped_tell_test: Vec<Step>,
+}
+
+fn traces() -> Traces {
+  itf::from_str(include_str!("mailbox_dead_letter_routing_traces.json")).expect("decode the mailbox traces")
+}
+
+struct Sent {
+  id: i64,
+  thread: ThreadId,
+}
+
+struct RecordingActor(Arc<Mutex<Vec<i64>>>);
+
+impl Actor for RecordingActor {
+  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
+    if let Some(sent) = message.downcast_ref::<Sent>() {
+      self.0.lock().unwrap().push(sent.id);
+    }
+  }
+}
+
+struct World {
+  system: ActorSystem,
+  target: ActorRef,
+  sender: ActorRef,
+  next_id: i64,
+  handled: Arc<Mutex<Vec<i64>>>,
+  dead_letters: Arc<Mutex<Vec<Publication>>>,
+}
+
+impl World {
+  fn new() -> Self {
+    let mut settings = DispatchSettings::new();
+    settings.define_dispatcher("bounded", MailboxDefinition::bounded(2, 0));
+    let setup = ActorSystemSetup::empty().with_setup(settings);
+    let mut system = ActorSystem::with_setup("MailboxDeadLetterReplay", Arc::new(ChannelBoundary::new()), setup);
+    let handled = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&handled);
+    let target = system.actor_of(Props::new(move || RecordingActor(Arc::clone(&record))).with_dispatcher("bounded"));
+    let sender = system.function_ref("sender", |_: &ActorRef, _: Message| {});
+    let dead_letters = subscribe(&mut system, &sender, &target);
+    system.run_until_idle();
+    Self { system, target, sender, next_id: 0, handled, dead_letters }
+  }
+
+  fn apply(&mut self, action: Action) {
+    match action {
+      | Action::Init | Action::InitDropOverflow | Action::InitDeferStopped => {},
+      | Action::TellAccepted | Action::TellOverflow | Action::TellStopped => self.tell(),
+      | Action::Drain => self.system.run_until_idle(),
+      | Action::Stop => {
+        self.system.stop(&self.target);
+        self.system.run_until_idle();
+      },
+    }
+  }
+
+  fn tell(&mut self) {
+    let id = self.next_id;
+    let target = &self.target;
+    let sender = self.sender.clone();
+    thread::scope(|scope| {
+      scope
+        .spawn(move || target.tell(Sent { id, thread: thread::current().id() }, sender))
+        .join()
+        .expect("the sending thread returns from tell");
+    });
+    self.next_id += 1;
+  }
+
+  fn observe(&self) -> Observation {
+    Observation {
+      handled: self.handled.lock().unwrap().clone(),
+      dead_letters: self.dead_letters.lock().unwrap().clone(),
+      stopped: self.system.is_actor_terminated(&self.target),
+    }
+  }
+}
+
+fn subscribe(system: &mut ActorSystem, sender: &ActorRef, target: &ActorRef) -> Arc<Mutex<Vec<Publication>>> {
+  let log = Arc::new(Mutex::new(Vec::new()));
+  let sink = Arc::clone(&log);
+  let sender = sender.clone();
+  let target = target.clone();
+  let collector = system.function_ref("dead-letter-collector", move |_: &ActorRef, message: Message| {
+    let Some(letter) = message.downcast_ref::<DeadLetter>() else { return };
+    let Some(sent) = letter.message().downcast_ref::<Sent>() else { return };
+    assert_eq!(letter.sender(), &sender);
+    assert_eq!(letter.recipient(), &target);
+    sink.lock().unwrap().push(Publication { id: sent.id, on_sender: thread::current().id() == sent.thread });
+  });
+  system.event_stream().subscribe(Some(collector), EventClass::of::<DeadLetter>()).expect("subscribe to dead letters");
+  log
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Difference {
+  action: Action,
+  model: Observation,
+  actor_system: Observation,
+}
+
+fn first_difference(trace: &[Step]) -> Option<Difference> {
+  let mut world = World::new();
+  for step in trace {
+    world.apply(step.action);
+    let actual = world.observe();
+    if actual != step.s.observed {
+      return Some(Difference { action: step.action, model: step.s.observed.clone(), actor_system: actual });
+    }
+  }
+  None
+}
+
+#[test]
+fn overflow_tells_match_quint() {
+  assert_eq!(first_difference(&traces().overflow_and_recovery_test), None);
+}
+
+#[test]
+fn stopped_tells_match_quint() {
+  assert_eq!(first_difference(&traces().tell_after_stop_test), None);
+}
+
+fn assert_missing_publication(trace: &[Step], action: Action, id: i64, stopped: bool) {
+  assert_eq!(
+    first_difference(trace),
+    Some(Difference {
+      action,
+      model: Observation { handled: Vec::new(), dead_letters: Vec::new(), stopped },
+      actor_system: Observation {
+        handled: Vec::new(),
+        dead_letters: vec![Publication { id, on_sender: true }],
+        stopped,
+      },
+    })
+  );
+}
+
+#[test]
+fn replay_rejects_each_mutant_at_the_refused_tell() {
+  let traces = traces();
+  assert_missing_publication(&traces.dropped_overflow_test, Action::TellOverflow, 2, false);
+  assert_missing_publication(&traces.deferred_stopped_tell_test, Action::TellStopped, 0, true);
+}
