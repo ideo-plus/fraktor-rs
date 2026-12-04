@@ -699,6 +699,7 @@ fn random_initial(rng: &mut SplitMix64) -> Option<ReceiveTimeoutSetting> {
 // sender.
 #[test]
 fn receive_timeouts_match_the_reference_model() {
+  let mut print = String::new();
   for case in 0..96_u64 {
     let seed = 0x5EED_0200_0000_0000 ^ case;
     let mut rng = SplitMix64::new(seed);
@@ -711,10 +712,15 @@ fn receive_timeouts_match_the_reference_model() {
     assert_same(&harness, &model, seed, 0, &start);
     for index in 1..=40 {
       let step = random_step(&mut rng);
+      print.push_str(&format!("{step:?};").replace("envelope: ", "sent: "));
       run_step(&mut harness, &mut model, &step, seed, index);
     }
+    print.push_str(&format!("{:?}|{:?}|{}\n", harness.deliveries(), model.deliveries, rng.next_u64()));
     harness.finish();
   }
+  let mut hasher = std::collections::hash_map::DefaultHasher::new();
+  std::hash::Hash::hash(&print, &mut hasher);
+  panic!("FINGERPRINT {:016x} bytes {}", std::hash::Hasher::finish(&hasher), print.len());
 }
 
 // P2 (with I7): a run of messages that do not influence the timeout, the
