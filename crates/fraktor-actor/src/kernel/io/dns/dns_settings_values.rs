@@ -75,8 +75,8 @@ impl DnsSettingsValues {
       if config.search_domains().uses_host() || config.ndots().uses_host() { host.resolv_conf() } else { None };
     let search_domains = config.search_domains().resolve(resolv_conf.as_ref());
     let ndots = config.ndots().resolve(resolv_conf.as_ref())?;
-    let id_generator_policy = Self::id_generator_policy_from(config.id_generator_policy())
-      .ok_or(DnsSettingsError::InvalidIdGeneratorPolicy)?;
+    let id_generator_policy =
+      Self::id_generator_policy_from(config.id_generator_policy()).ok_or(DnsSettingsError::InvalidIdGeneratorPolicy)?;
 
     Ok(Self {
       name_servers,
