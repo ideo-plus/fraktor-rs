@@ -137,3 +137,27 @@ fn schedule_after(
 
 - どちらも、今の利用者が選べる構成では起きない（4）。起きるのは、S10 で足す「kernel の crate を直に使い、自前の host を定める」構成だけである。
 - 推奨：panic の案。対応しない host で、Pekko と違う時刻に黙って通知が出るより、その構成では期限つきの ask の watch を使えないことを、最初の利用で示すほうが、利用者が気づける。panic の文は「この execution host は実時間の期限を持たない（`ExecutionHost::schedule_after`）」とする。
+
+### 9. 9つの型を実際に確かめた結果（fb14591bf、`tests/ask_type_names.rs`）
+
+`cargo test -j 4 -p fraktor-actor --test ask_type_names -- --nocapture`：終了値 0、3 passed。
+
+- 旧いパスからの構築：9つとも、利用者と同じく `fraktor_actor::adaptor::<型>` で組めた。`ErrorMessage` と `ActorNotFound` は公開の構築子が無いので、`StatusReply::error_message` の誤りと、`resolve_one` の失敗から得た。
+- 型の同一性：今は定義が1つ（バンドルの adaptor）なので、kernel の crate ができる前は確かめられない。S10 で定義を移すとき、`tools/no-test-support-verify` に、旧いパスの型を新しい定義の型として受ける const を置いて確かめる（S6b、S7 と同じ形）。
+- 型名の表示（今と、S10 の案 a の後の見込み）：
+
+| 型 | 今の `type_name`（実測） | S10 の後（見込み） |
+|:--|:--|:--|
+| `AskFuture` | `fraktor_actor::adaptor::ask_future::AskFuture` | `fraktor_actor_kernel::kernel::pattern::ask_future::AskFuture` |
+| `AskError` | `fraktor_actor::adaptor::ask_error::AskError` | `fraktor_actor_kernel::kernel::pattern::ask_error::AskError` |
+| `StatusAskFuture` | `fraktor_actor::adaptor::status_ask_future::StatusAskFuture` | `fraktor_actor_kernel::kernel::pattern::status_ask_future::StatusAskFuture` |
+| `StatusAskError` | `fraktor_actor::adaptor::status_ask_error::StatusAskError` | `fraktor_actor_kernel::kernel::pattern::status_ask_error::StatusAskError` |
+| `StatusReply` | `fraktor_actor::adaptor::status_reply::StatusReply` | `fraktor_actor_kernel::kernel::pattern::status_reply::StatusReply` |
+| `StatusReplyAck` | `fraktor_actor::adaptor::status_reply_ack::StatusReplyAck` | `fraktor_actor_kernel::kernel::pattern::status_reply_ack::StatusReplyAck` |
+| `ErrorMessage` | `fraktor_actor::adaptor::error_message::ErrorMessage` | `fraktor_actor_kernel::kernel::pattern::error_message::ErrorMessage` |
+| `ResolveOneFuture` | `fraktor_actor::adaptor::resolve_one_future::ResolveOneFuture` | `fraktor_actor_kernel::kernel::actor::resolve_one_future::ResolveOneFuture` |
+| `ActorNotFound` | `fraktor_actor::adaptor::actor_not_found::ActorNotFound` | `fraktor_actor_kernel::kernel::actor::actor_not_found::ActorNotFound` |
+
+- `payload_type_name`（実測）：`StatusReply` は `fraktor_actor::adaptor::status_reply::StatusReply`、`StatusReplyAck` は `fraktor_actor::adaptor::status_reply_ack::StatusReplyAck`。どちらも `type_name` と一致した。
+- dead letter の実際の行（実測）：`Message [fraktor_actor::adaptor::status_reply::StatusReply] from Actor[pekko://AskTypeDeadLetter/system/testActor-0#7] to Actor[pekko://AskTypeDeadLetter/user/$0#9] was not delivered. [1] dead letters encountered`
+- 案 a で再公開しても、型名の表示は定義の元の名前に変わる（`kernel::util` を解いたときと逆向きの変化）。ログの型名を完全一致で照合する外部のフィルターに影響するので、S10 で `docs/migration.md` に書く。表示を今のまま保つ方法は、定義をバンドルに残すことだけで、それは固有メソッドの移動と両立しない（3 の案 b）。
