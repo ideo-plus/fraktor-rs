@@ -1,4 +1,4 @@
-//! The kernel tests' shard boundary on a standard-library channel.
+//! The kernel tests' shard boundary on a standard-library queue.
 //!
 //! The kernel does not depend on the adaptor, not even in its tests (#931), so
 //! the tests carry their own copy of the standard boundary.
@@ -7,11 +7,11 @@ extern crate std;
 
 use core::time::Duration;
 use std::{
+  collections::VecDeque,
   io::{self, Write},
   sync::{
     atomic::{AtomicUsize, Ordering},
-    mpsc::{self, Receiver, Sender},
-    Arc, Mutex,
+    mpsc, Arc, Condvar, Mutex,
   },
   thread,
   time::Instant,
@@ -27,20 +27,22 @@ use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
 
 /// Carries the messages that have no mailbox to go to over a
-/// standard-library channel, as the standard boundary does.
+/// standard-library queue, as the standard boundary does.
+///
+/// A poll that waits for an envelope releases the queue lock while it waits.
 ///
 /// The boundary owns the signal that wakes a thread waiting for work for its
 /// system: a post raises it, and so do the system's mailboxes and function
 /// references. A poisoned lock still yields its data, because a panic while
-/// sending must not lose the messages already queued.
+/// posting must not lose the messages already queued.
 ///
 /// A counter of the envelopes that were posted but not yet taken answers
 /// `has_pending`. It is raised inside the lock that guards `open`, so a post
 /// that observes an open boundary and the close that follows cannot interleave
 /// and leave a stale count.
 pub(crate) struct ChannelBoundary {
-  sender: Sender<Envelope>,
-  receiver: Mutex<Receiver<Envelope>>,
+  queue: Mutex<VecDeque<Envelope>>,
+  arrived: Condvar,
   open: Mutex<bool>,
   pending: AtomicUsize,
   epoch: Instant,
@@ -48,12 +50,11 @@ pub(crate) struct ChannelBoundary {
 }
 
 impl ChannelBoundary {
-  /// Creates a boundary whose two ends are held by this one object.
+  /// Creates an open boundary with an empty queue.
   pub(crate) fn new() -> Self {
-    let (sender, receiver) = mpsc::channel();
     Self {
-      sender,
-      receiver: Mutex::new(receiver),
+      queue: Mutex::new(VecDeque::new()),
+      arrived: Condvar::new(),
       open: Mutex::new(true),
       pending: AtomicUsize::new(0),
       epoch: Instant::now(),
@@ -61,8 +62,8 @@ impl ChannelBoundary {
     }
   }
 
-  fn lock_receiver(&self) -> std::sync::MutexGuard<'_, Receiver<Envelope>> {
-    self.receiver.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  fn lock_queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Envelope>> {
+    self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
   fn lock_open(&self) -> std::sync::MutexGuard<'_, bool> {
@@ -99,18 +100,24 @@ impl ShardBoundary for ChannelBoundary {
       return;
     }
     self.pending.fetch_add(1, Ordering::AcqRel);
-    self.sender.send(envelope).ok();
+    self.lock_queue().push_back(envelope);
+    self.arrived.notify_one();
     drop(open);
     self.signal.notify();
   }
 
   fn poll(&self) -> Option<Envelope> {
-    let envelope = self.lock_receiver().try_recv().ok();
+    let envelope = self.lock_queue().pop_front();
     self.take(envelope)
   }
 
   fn poll_within(&self, max: Duration) -> Option<Envelope> {
-    let envelope = self.lock_receiver().recv_timeout(max).ok();
+    let (mut queue, _) = self
+      .arrived
+      .wait_timeout_while(self.lock_queue(), max, |queue| queue.is_empty())
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let envelope = queue.pop_front();
+    drop(queue);
     self.take(envelope)
   }
 
