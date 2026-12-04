@@ -34,10 +34,6 @@ impl Rule for TestsLocation {
     "tests-location"
   }
 
-  fn suppressible(&self) -> bool {
-    false
-  }
-
   fn check(&self, file: &SourceFile, cx: &CheckContext<'_>, sink: &mut Sink) {
     let source = file.text();
     if is_tests_path(file.path()) {

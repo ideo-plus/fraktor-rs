@@ -6,11 +6,11 @@
 
 | ケース | 旧 lint の期待 | 新チェッカーの結果 | 判定 | 備考 |
 |---|---|---|---|---|
-| `allow_attribute.rs` | クリーン | クリーン | 一致 | フィクスチャ変更 `allow_attribute.rs`: `#[allow(multiple_type_definitions)]` の直前の空行を `// syn-check: allow(type-per-file)` に置き換えた |
+| `allow_attribute.rs` | クリーン | 違反 1 件（`allow_attribute.rs:9`） | 差異あり（意図どおり） | 差異の理由: #1044 で抑制の仕組みを消した。旧 lint の許可（`#[allow]` 属性と許可コメント）は写さないので、旧 lint が許可していた箇所も違反になる |
 | `private_structs_ok.rs` | クリーン | クリーン | 一致 |  |
 | `public_and_private_ok.rs` | クリーン | クリーン | 一致 |  |
 | `public_helpers_test.rs` | クリーン | クリーン | 一致 |  |
 | `single_struct_ok.rs` | クリーン | クリーン | 一致 |  |
 | `struct_and_enum.rs` | 違反 1 件（`struct_and_enum.rs:7`） | 違反 1 件（`struct_and_enum.rs:7`） | 一致 |  |
 
-一致 6 件、差異あり（意図どおり） 0 件、不一致 0 件。
+一致 5 件、差異あり（意図どおり） 1 件、不一致 0 件。

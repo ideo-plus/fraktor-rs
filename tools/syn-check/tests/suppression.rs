@@ -1,83 +1,152 @@
-//! Suppression comments: what they cover, and how they show up for audit.
+//! Suppression comments are violations and suppress nothing (#1044).
+//!
+//! The negative controls: a comment added without approval, a reason
+//! rewritten to look approved, a rule added to a comment, and the other
+//! spellings of a comment. Each still reports the finding it names.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use syn_check::{layout::Layout, options::Options, report::Report};
 
+const FIXTURES: &str = "tests/ui/synthetic/suppression";
+
+fn run_with(path: &Path, rules: &[&str]) -> Report {
+  let options = Options { layout: Layout::Ng, rules: Some(rules.iter().map(|rule| rule.to_string()).collect()) };
+  let report = syn_check::run(&[path.to_path_buf()], &options).expect("run the checker");
+  assert!(report.parse_failures.is_empty(), "{:?}", report.parse_failures);
+  report
+}
+
 fn run(fixture: &str) -> Report {
-  let path = PathBuf::from("tests/ui/synthetic/suppression").join(fixture);
-  let options =
-    Options { layout: Layout::Ng, rules: Some(vec!["type-per-file".to_string(), "use-placement".to_string()]) };
-  syn_check::run(&[path], &options).expect("run the checker")
+  run_with(&PathBuf::from(FIXTURES).join(fixture), &["type-per-file", "use-placement"])
 }
 
-fn violations(report: &Report) -> Vec<(&str, usize)> {
-  report.violations.iter().map(|violation| (violation.rule.as_str(), violation.position.line)).collect()
+fn violations(report: &Report) -> Vec<(&str, usize, usize)> {
+  report
+    .violations
+    .iter()
+    .map(|violation| (violation.rule.as_str(), violation.position.line, violation.position.column))
+    .collect()
 }
 
-#[test]
-fn allow_covers_the_next_element_only() {
-  let report = run("allow_next.rs");
-  assert_eq!(violations(&report), vec![("type-per-file", 9)]);
-  let record = &report.suppressions[0];
-  assert_eq!((record.line, record.file_scope, record.used), (3, false, true));
-  assert_eq!(record.rules, vec!["type-per-file"]);
-  assert_eq!(record.reason, "2 つ目の型は First とだけ一緒に使う");
-}
-
-#[test]
-fn allow_covers_everything_inside_the_element() {
-  let report = run("allow_covers_body.rs");
-  assert_eq!(violations(&report), vec![("use-placement", 10)]);
+/// Where the suppression comments in `path` are reported, with no rule selected.
+fn comments(path: &str) -> Vec<(usize, usize)> {
+  let report = run_with(Path::new(path), &[]);
+  assert!(report.violations.iter().all(|violation| violation.rule == "suppression"), "{path}");
+  report.violations.iter().map(|violation| (violation.position.line, violation.position.column)).collect()
 }
 
 #[test]
-fn allow_separated_by_a_blank_line_covers_nothing() {
-  let report = run("allow_blank_line.rs");
-  assert_eq!(violations(&report), vec![("type-per-file", 5)]);
-  assert!(!report.suppressions[0].used);
+fn a_comment_added_without_approval_is_a_violation_and_suppresses_nothing() {
+  let report = run("added_without_approval.rs");
+  assert_eq!(violations(&report), vec![("suppression", 3, 1), ("type-per-file", 5, 1), ("type-per-file", 9, 1)]);
+  assert!(!report.is_clean());
 }
 
 #[test]
-fn allow_file_covers_the_file() {
-  let report = run("allow_file.rs");
-  assert_eq!(violations(&report), Vec::<(&str, usize)>::new());
-  let record = &report.suppressions[0];
-  assert!(record.file_scope && record.used);
-  assert_eq!(record.rules, vec!["type-per-file", "use-placement"]);
-}
-
-#[test]
-fn malformed_comments_are_violations_and_suppress_nothing() {
-  let report = run("malformed.rs");
+fn a_reason_that_claims_approval_suppresses_nothing() {
   assert_eq!(
-    violations(&report),
+    violations(&run("reason_rewritten.rs")),
+    vec![("suppression", 3, 1), ("type-per-file", 4, 1), ("suppression", 6, 1), ("type-per-file", 7, 1)]
+  );
+}
+
+#[test]
+fn a_rule_added_to_a_comment_suppresses_nothing() {
+  assert_eq!(
+    violations(&run("rule_added.rs")),
+    vec![("suppression", 3, 1), ("type-per-file", 4, 1), ("suppression", 7, 5), ("use-placement", 8, 5)]
+  );
+}
+
+#[test]
+fn a_comment_over_a_body_suppresses_nothing_inside_it() {
+  assert_eq!(
+    violations(&run("allow_over_a_body.rs")),
+    vec![("suppression", 1, 1), ("use-placement", 5, 9), ("use-placement", 10, 5)]
+  );
+}
+
+#[test]
+fn a_comment_separated_by_a_blank_line_is_still_a_violation() {
+  assert_eq!(violations(&run("allow_blank_line.rs")), vec![("suppression", 3, 1), ("type-per-file", 5, 1)]);
+}
+
+#[test]
+fn allow_file_with_several_rules_suppresses_nothing() {
+  assert_eq!(
+    violations(&run("allow_file_with_rules.rs")),
+    vec![("suppression", 1, 1), ("type-per-file", 4, 1), ("use-placement", 6, 1)]
+  );
+}
+
+#[test]
+fn every_spelling_of_a_comment_is_a_violation() {
+  // 行末、ブロック、doc、空白なし、大文字のどれも違反になる。文の途中の `syn-check:` と文字列の中は指定ではない。
+  assert_eq!(
+    violations(&run("forms.rs")),
     vec![
-      ("suppression", 1),
-      ("suppression", 4),
-      ("type-per-file", 5),
-      ("suppression", 7),
-      ("type-per-file", 8),
-      ("type-per-file", 11),
+      ("suppression", 1, 1),
+      ("type-per-file", 4, 1),
+      ("suppression", 4, 20),
+      ("suppression", 6, 1),
+      ("type-per-file", 7, 1),
+      ("suppression", 9, 1),
+      ("type-per-file", 10, 1),
+      ("suppression", 12, 5),
+      ("type-per-file", 13, 1),
+      ("suppression", 15, 1),
+      ("type-per-file", 16, 1),
     ]
   );
-  assert!(report.suppressions.is_empty());
 }
 
-// tests-location は抑制できない。そのルールを含む指定は、並べたほかのルールの抑制ごと無効になる。
+// tests-location は抑制できない（#958）。そのルールを含む指定も、ほかの指定と同じに違反になり、
+// 並べたほかのルールも抑制しない（#1044）。
 #[test]
 fn naming_an_unsuppressible_rule_is_a_violation_and_suppresses_nothing() {
-  let report = run("unsuppressible.rs");
-  assert_eq!(violations(&report), vec![("suppression", 3), ("type-per-file", 4)]);
-  assert!(report.suppressions.is_empty());
+  assert_eq!(violations(&run("unsuppressible.rs")), vec![("suppression", 3, 1), ("type-per-file", 4, 1)]);
 }
 
 #[test]
-fn json_lists_violations_and_suppressions() {
-  let json = run("allow_next.rs").to_json();
+fn a_comment_of_any_shape_is_a_violation() {
+  assert_eq!(
+    violations(&run("malformed.rs")),
+    vec![
+      ("suppression", 1, 1),
+      ("suppression", 4, 1),
+      ("type-per-file", 5, 1),
+      ("suppression", 7, 1),
+      ("type-per-file", 8, 1),
+      ("suppression", 10, 1),
+      ("type-per-file", 11, 1),
+    ]
+  );
+}
+
+#[test]
+fn suppression_comments_are_reported_whatever_rules_are_selected() {
+  for (path, expected) in [
+    ("tests/ui/synthetic/ambiguous-suffix/suppressed.rs", vec![(1, 1), (7, 5), (12, 1)]),
+    ("tests/ui/synthetic/ambiguous-suffix/file_name/suppressed_engine.rs", vec![(1, 1)]),
+    ("tests/ui/synthetic/cfg-std-forbid/crates/actor/src/kernel/suppressed.rs", vec![(3, 1)]),
+    ("tests/ui/synthetic/module-examples/ng_violation/crates/actor-core/examples/suppressed.rs", vec![(1, 1)]),
+    ("tests/ui/synthetic/module-wiring/suppression/allow_inline_module.rs", vec![(1, 1)]),
+    ("tests/ui/synthetic/module-wiring/suppression/allow_file.rs", vec![(1, 1)]),
+    ("tests/ui/synthetic/port-adaptor-boundary/legacy/modules/cluster-adaptor-std/src/suppressed.rs", vec![(3, 1)]),
+    ("tests/ui/synthetic/rustdoc/suppressed.rs", vec![(1, 1), (8, 1), (14, 1), (18, 1)]),
+    ("tests/ui/synthetic/rustdoc/suppressed_file.rs", vec![(1, 1)]),
+  ] {
+    assert_eq!(comments(path), expected, "{path}");
+  }
+}
+
+#[test]
+fn json_has_no_suppression_records() {
+  let json = run("added_without_approval.rs").to_json();
   assert_eq!(json["clean"], false);
-  assert_eq!(json["summary"]["violations_by_rule"]["type-per-file"], 1);
-  assert_eq!(json["violations"][0]["line"], 9);
-  assert_eq!(json["suppressions"][0]["scope"], "next");
-  assert_eq!(json["suppressions"][0]["used"], true);
+  assert_eq!(json["summary"]["violations_by_rule"]["suppression"], 1);
+  assert_eq!(json["summary"]["violations_by_rule"]["type-per-file"], 2);
+  assert!(json["suppressions"].is_null());
+  assert!(json["summary"]["suppressions"].is_null());
 }

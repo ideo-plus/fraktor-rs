@@ -398,7 +398,7 @@ fn kernel_test_host_is_declared_as_a_test_module() {
   }
 }
 
-// tests-location は抑制できない（#958）。抑制コメントそのものが suppression の違反になり、
+// tests-location は抑制できない（#958）。抑制コメントは違反になり、何も抑制しない（#1044）。
 // 次の要素の中の報告も消えない。
 #[test]
 fn allow_comment_does_not_suppress() {
@@ -414,7 +414,7 @@ fn allow_comment_does_not_suppress() {
     ]
   );
   let report = check("src/suppressed.rs", "ng");
-  assert_eq!(report["suppressions"], Value::Array(Vec::new()));
+  assert!(report["suppressions"].is_null());
 }
 
 #[test]
@@ -426,12 +426,12 @@ fn allow_file_comment_does_not_suppress() {
 }
 
 // 新しく足した抑制コメントは抜け道にならない。複合 cfg の呼び出しの前の `allow(tests-location)` も、
-// ほかのルールと並べた `allow(tests-location, module-wiring)` も違反になる。
+// ほかのルールと並べた `allow(tests-location, module-wiring)` も違反になり、何も抑制しない。
 #[test]
 fn new_allow_comment_is_not_a_way_around() {
   assert_eq!(
     findings("src/suppressed_compound.rs"),
-    vec![(3, 1, SUPPRESSION), (4, 5, CFG_TEST_ITEM), (8, 1, SUPPRESSION), (9, 1, CFG_TEST_ITEM)]
+    vec![(3, 5, SUPPRESSION), (4, 5, CFG_TEST_ITEM), (8, 1, SUPPRESSION), (9, 1, CFG_TEST_ITEM)]
   );
 }
 
