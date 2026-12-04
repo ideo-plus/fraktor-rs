@@ -367,7 +367,7 @@ run 47376404713 の execution-host-link-check（ubuntu-latest のジョブ 14519
 
 ## 補足7（元帥の確認 msg_81ae2d14ca48、msg_3c20a69ea921）：案 a を本物にし、期限の host を必須にする
 
-ブランチ `j5ik2o/issue-950-s10-3-a2`、元は中将のコミット a09352200。この回のコミット：f9fdb198c（port を案 a に）、e7e45b1e0（系の開始で期限の時計を読む）、b06c9fdd1（対照の作り直し）、4d5d344df（Windows のジョブ）。ローカルの実測は macOS（Darwin arm64）だけで、Linux と Windows は CI 待ちである。
+ブランチ `j5ik2o/issue-950-s10-3-a2`、元は中将のコミット a09352200。この回のコミット：f9fdb198c（port を案 a に）、e7e45b1e0（系の開始で期限の時計を読む）、b06c9fdd1（対照の作り直し）、4d5d344df（Windows のジョブ）、5869103f3（印の探りの陽性の対照）。ローカルの実測は macOS（Darwin arm64）だけで、Linux と Windows は CI 待ちである。指示は「補足6 に節を足す」だったが、補足6 の §21 が構成の表で終わる形を保つため、この回の節は補足7 に分けた（§21 は書き換えた）。
 
 ### 23. この回の変更
 
@@ -424,10 +424,11 @@ run 47376404713 の execution-host-link-check（ubuntu-latest のジョブ 14519
 | 4d5d344df | 01:55:25 | 0s | 0 | `cargo clippy -j 4 -p fraktor-actor-port -p fraktor-actor-adaptor-std -p fraktor-actor --all-targets -- -D warnings` | 通った |
 | 4d5d344df | 01:55:25 | 2s | 0 | `cargo fmt --check` | 通った |
 | 4d5d344df | 01:55:27 | 0〜1s | 0 | syn-check（`crates/fraktor-actor-port`、`crates/fraktor-actor-adaptor-std`、`crates/fraktor-actor`） | 違反 0、抑制 0 |
-| 4d5d344df | 01:55:33 | 0s | 0 | `python3 tools/execution-host-link-check/check_test.py` | 26 passed |
-| 4d5d344df | 01:55:33 | 11s | 0 | `python3 tools/execution-host-link-check/check.py` | 100 行、unexpected 0、記録だけ 8（期限の行のうち） |
+| 5869103f3 | 02:02:30 | 0s | 0 | `python3 tools/execution-host-link-check/check_test.py` | 27 passed |
+| 5869103f3 | 02:02:30 | 20s | 0 | `python3 tools/execution-host-link-check/check.py` | 100 行、unexpected 0、記録だけ 8（期限の行のうち） |
 
-（時間が 0s の行は、前のビルドが温まっていたため。）
+- 時間が 0s の行は、前のビルドが温まっていたため。5869103f3 は、4d5d344df に対照の探りと CI の段の変更を足しただけで、crate の中身は同じである。
+- 系の開始の参照は、std のすべての系の構築に入る。ローカルで流したのは、上の ask の2つの絞り込み、adaptor-std と port の単体試験、結合試験6つだけである。ワークスペースの全試験は CI の `check` のジョブで流す（CI 待ち）。
 
 ### 26. 案 c（1つの登録の記録）と、印のまとめの探り
 
@@ -450,15 +451,23 @@ run 47376404713 の execution-host-link-check（ubuntu-latest のジョブ 14519
 | A2 の前の host だけ | `…execution_host_v0_1_0` の欠落 | `…execution_host_v0_2_0` の欠落 |
 | port の版の不一致 | 欠落 | 欠落 |
 
-- 印のまとめの探り（`deadline: marker probe`）：2つの crate の `static PROVIDER: u8 = 0;` は、macOS の debug と release で別の番地だった（`markers distinct`）。Linux と、Windows の debug、release、`/OPT:ICF` つきの release は CI 待ち。まとめられた場合、案 a の印の比べは混在を見逃すが、案 c は影響を受けない。
+- 印のまとめの探り（`deadline: marker probe`）：2つの crate の `static PROVIDER: u8 = 0;` の番地と、陽性の対照として、同じ中身の関数 `twin` 2つの番地を比べる。関数がまとめられていれば、まとめ（ICF）が効いていたと分かり、そのとき印が別の番地なら、まとめは印を分けたままにしたと言える。関数もまとめられていなければ、印については何も言えない（未測）。
+  - macOS（ld64）：debug と release とも、印も関数も別の番地だった（`markers distinct, functions distinct`）。まとめが効いていないので、印については未測。
+  - Linux、Windows（debug、release、`/OPT:ICF` を明示した debug と release）：CI 待ち。rustc は MSVC の最適化の組み立てに自分で `/OPT:REF,ICF` を渡し、最適化しない組み立てには `/OPT:REF,NOICF` を渡す、と記憶している（未確かめ）。そうなら、明示の段で意味が変わるのは debug の行で、陽性の対照がその違いを示す。
+  - まとめられた場合、案 a の印の比べは混在を見逃すが、案 c は影響を受けない。
+  - Linux と Windows の混在の行がどれも重複のリンクの誤りになるなら、印の比べが実際に走るのは macOS だけで、まとめの問題はこの探りでしか確かめられない。
 - 案 c の代価：port に feature（`deadlines`）が要り、kernel の `blocking-api` がそれを有効にする。host だけの記号と記録の記号の2つを、期限つきの host が両方定める。`blocking-api` の kernel は host だけの記号を読まないので、利用者の自前の host（1つの引数のマクロ）がバンドルと並ぶと、黙って使われない（案 a では macOS で panic、Linux で重複の誤り）。
 
-### 27. ブランチの CI で流すジョブと、出るはずのもの（4d5d344df 以降の head）
+### 27. ブランチの CI で流すジョブと、出るはずのもの（a1255b9db 以降の head）
+
+元帥に頼むのは `all` と `execution-host-link-check-windows` の2つの run である（Windows のジョブは `all` に入らない）。
 
 | workflow_dispatch の値 | 何が動くか | 出るはずのもの |
 |:--|:--|:--|
-| `execution-host-link-check` | ubuntu と macOS で、`check.py` の全行（既存の行、single-definer、期限の行 52） | unexpected 0。Linux の `control (iii)` は案 a、案 c とも欠落（選んだ仕組み）。選ばなかった仕組みの3行は記録だけで、Linux の `#[used]` の行が欠落になるかリンクするかを記録する。(ii) は Linux で重複の誤りか B。marker probe は Linux の結果を記録 |
-| `execution-host-link-check-windows` | windows-latest（MSVC）で、`check_test.py`、`check.py --only deadline` を debug と release、さらに `RUSTFLAGS=-C link-arg=/OPT:ICF` で release | 各行に、選ばれた提供元と結果（期限が来た、印の比べの panic、欠落、重複）が出る。`nm` の検査は飛ばす。`/OPT:ICF` の行で、marker probe が `markers folded` になるか、(ii) の行で A が選ばれたのに panic しない行（失敗）が出るかを見る |
-| `check` | ワークスペースの全試験、clippy、fmt、`blocking-api` の cfg を付けた thumbv7em の check | port の版の 0.1.0 と、系の開始の参照で、全試験が通る |
-| `kernel-no-std` | kernel のソースを `tools/kernel-test-host`（1つの引数のマクロ）で std 無しで試験 | 通る（`blocking-api` なしなので期限の記号を参照しない） |
-| `windows` | 既存の Windows のジョブ（変えていない） | 通る |
+| `all` のうち `execution-host-link-check` | ubuntu と macOS で、`check.py` の全行（既存の行、single-definer、期限の行 52） | unexpected 0。Linux の `control (iii)` は案 a、案 c とも欠落（選んだ仕組み）。選ばなかった仕組みの3行は記録だけで、Linux の `#[used]` の行が欠落になるかリンクするかを記録する。(ii) は Linux で重複の誤りか B。marker probe の Linux の結果を記録する |
+| `all` のうち `check` | ワークスペースの全試験、clippy、fmt、`blocking-api` の cfg を付けた thumbv7em の check | port の 0.1.0 と系の開始の参照で、全試験が通る |
+| `all` のうち `kernel-no-std` | `tools/kernel-source-tests`（手で書き換えた lock）で、kernel のソースを `tools/kernel-test-host`（1つの引数のマクロ）で std 無しで試験 | 通る（`blocking-api` なしなので期限の記号を参照しない） |
+| `all` のうち `embedded-link-check` | `tools/embedded-link-check`（手で書き換えた lock）で、本物のバンドルを no_std で thumbv7em にリンク | 通る。名前の変わった host の記号での、本物の no_std のリンクはここだけ |
+| `all` のうち `no-std-reentry` と、`check` の no-test-support verify | `tools/no-std-reentry-verify`、`tools/no-test-support-verify`（手で書き換えた lock、`--locked`） | 通る |
+| `all` のうち `windows` | 既存の Windows のジョブ（変えていない） | 通る |
+| `execution-host-link-check-windows` | windows-latest（MSVC）で、`check_test.py`、`check.py --only deadline` を debug と release、さらに pwsh から `RUSTFLAGS=-C link-arg=/OPT:ICF` で debug と release（行の OS の欄は `Windows OPT-ICF`、表の頭に RUSTFLAGS を出す） | 各行に、選ばれた提供元と結果（期限が来た、印の比べの panic、欠落、重複）が出る。`nm` の検査は飛ばす。marker probe が `functions folded` のときだけ印の結果に意味がある。(ii) で A が選ばれたのに panic しない行が出れば失敗になる |
