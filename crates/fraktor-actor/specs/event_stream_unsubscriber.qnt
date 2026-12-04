@@ -1,13 +1,12 @@
 // event_stream_unsubscriber: the watch protocol of the system event
-// stream's unsubscriber after #431 / #441 (design
-// docs/design/issue-431-441-system-start.md, shape C2). This models the shape
-// the fix is meant to have, not the code on main: on main the system starts no
-// unsubscriber. Recheck the correspondence table in the design when the
-// production change lands.
+// stream's unsubscriber and system startup (shape C2 in
+// docs/design/issue-431-441-system-start.md).
 //
 // Pekko: ActorSystemImpl._start starts the DeadLetterListener when
 // log-dead-letters > 0, then eventStream.startUnsubscriber()
-// (ActorSystem.scala:1099-1101). EventStream sends Register before super.subscribe
+// (ActorSystem.scala:1099-1101). The listener subscribes to DeadLetter,
+// Dropped and UnhandledMessage in preStart (DeadLetterListener.scala:57-61).
+// EventStream sends Register before super.subscribe
 // updates the table. On unsubscribe it updates the table first, then sends
 // UnregisterIfNoMoreSubscribedChannels (EventStream.scala:60-89,142-172). The unsubscriber
 // watches on its own turn and rechecks hasSubscriptions on unregister
@@ -24,8 +23,8 @@
 // Two caller threads (1 and 2) may subscribe or unsubscribe at the same time.
 // Each one's table change and post are separate steps (`outbox` holds the
 // notice between them), so the model explores every order in which the two
-// threads' changes and posts interleave. Subscriber 0 is the dead letter
-// listener, the only subscriber that exists before the unsubscriber starts;
+// threads' changes and posts interleave. Subscriber 0 represents the dead
+// letter listener, the only subscriber that can subscribe before the unsubscriber starts;
 // 1 and 2 are ordinary subscribers owned by the same system. Subscriber 3 is
 // an actor of another system in the same process. Pekko's unsubscriber
 // watches whatever subscribes (context.watch at
@@ -45,6 +44,7 @@
 module event_stream_unsubscriber {
   type Kind = Register | Unregister
   type Notice = { kind: Kind, s: int }
+  type SystemFault = NoSystemFault | SkipListener | SkipUnsubscriber | KeepStoppedSubscriber
 
   pure val LISTENER = 0
   pure val FOREIGN = 3
@@ -126,6 +126,43 @@ module event_stream_unsubscriber {
     lockedBy' = lockedBy,
     panicked' = panicked,
     lastAction' = "startUnsubscriber",
+  }
+
+  // ActorSystem::with_setup returns after the listener has subscribed (when
+  // logging is enabled) and the unsubscriber has watched it. The separate
+  // actions above model the ordering within the start.
+  action startSystem(logDeadLetters: bool, fault: SystemFault): bool = {
+    val listener = if (logDeadLetters and fault != SkipListener) Set(LISTENER) else Set()
+    all {
+      lastAction == "init",
+      started' = fault != SkipUnsubscriber,
+      alive' = alive.exclude(Set(LISTENER)).union(listener),
+      subscribed' = listener,
+      watched' = if (fault == SkipUnsubscriber) Set() else listener,
+      pending' = pending,
+      outbox' = outbox,
+      terminatedQ' = terminatedQ,
+      lockedBy' = lockedBy,
+      panicked' = panicked,
+      lastAction' = "startSystem",
+    }
+  }
+
+  // One subscription on the system's stream, through notice delivery.
+  action subscribeOnSystemStream(s: int): bool = all {
+    lastAction == "startSystem",
+    started,
+    alive.contains(s),
+    subscribed' = subscribed.union(Set(s)),
+    watched' = watched.union(Set(s)),
+    started' = started,
+    alive' = alive,
+    pending' = pending,
+    outbox' = outbox,
+    terminatedQ' = terminatedQ,
+    lockedBy' = lockedBy,
+    panicked' = panicked,
+    lastAction' = "subscribeOnSystemStream",
   }
 
   // A caller thread changes the bus table (subscribe adds, unsubscribe
@@ -280,9 +317,9 @@ module event_stream_unsubscriber {
 
   // The unsubscriber receives Terminated and removes every subscription of
   // the actor from the bus (bus.unsubscribe_all, no further notice).
-  action deliverTerminated = all {
+  action deliverTerminatedWith(unsubscribeOnStop: bool): bool = all {
     terminatedQ.length() > 0,
-    subscribed' = subscribed.exclude(Set(terminatedQ.head())),
+    subscribed' = if (unsubscribeOnStop) subscribed.exclude(Set(terminatedQ.head())) else subscribed,
     terminatedQ' = terminatedQ.tail(),
     started' = started,
     alive' = alive,
@@ -291,8 +328,10 @@ module event_stream_unsubscriber {
     outbox' = outbox,
     lockedBy' = lockedBy,
     panicked' = (panicked or driverRefused),
-    lastAction' = "deliverTerminated",
+    lastAction' = if (unsubscribeOnStop) "deliverTerminated" else "discardTerminatedBug",
   }
+
+  action deliverTerminated = deliverTerminatedWith(true)
 
   action stepWith(recheckRegister: bool, recheckUnregister: bool, takeLock: bool, ownedOnly: bool): bool = {
     nondet s = SUBSCRIBERS.oneOf()
@@ -344,10 +383,35 @@ module event_stream_unsubscriber {
     }
   }
 
+  // One action is enabled per step. The picks put the setting and subscriber
+  // ID in the trace so Rust can replay the same constructor and calls.
+  action stepSystemWith(logging: bool, fault: SystemFault): bool = {
+    nondet logDeadLetters = Set(logging).oneOf()
+    nondet s = Set(1).oneOf()
+    any {
+      startSystem(logDeadLetters, fault),
+      subscribeOnSystemStream(s),
+      all { lastAction == "subscribeOnSystemStream", stop(s) },
+      deliverTerminatedWith(fault != KeepStoppedSubscriber),
+    }
+  }
+
+  action stepSystemStart = stepSystemWith(true, NoSystemFault)
+  action stepSystemStartOff = stepSystemWith(false, NoSystemFault)
+  action stepBugSystemWithoutUnsubscriber = stepSystemWith(true, SkipUnsubscriber)
+  action stepBugSystemWithoutListener = stepSystemWith(true, SkipListener)
+  action stepBugSystemKeepsStoppedSubscriber = stepSystemWith(true, KeepStoppedSubscriber)
+
   // Nothing is in flight: every table change has been posted, and every
   // posted notice and every Terminated has been delivered.
   val quiescent = pending.length() == 0 and terminatedQ.length() == 0
     and THREADS.forall(t => outbox.get(t).length() == 0) and lockedBy == 0
+
+  def systemStartMatchesSettings(logDeadLetters: bool): bool = {
+    val listeners = if (logDeadLetters) Set(LISTENER) else Set()
+    started and alive.intersect(Set(LISTENER)) == listeners
+      and subscribed == listeners and watched == listeners and quiescent
+  }
 
   // #431: a subscriber that stopped is no longer subscribed once the
   // notices are delivered.
@@ -373,6 +437,10 @@ module event_stream_unsubscriber {
   // Witnesses for `quint run --witnesses` (design §5 (b)).
   val sawStartUnsubscriber = lastAction == "startUnsubscriber"
   val sawListenerBeforeStart = lastAction == "listenerSubscribesBeforeStart"
+  val sawStartSystem = lastAction == "startSystem"
+  val sawSubscribeOnSystemStream = lastAction == "subscribeOnSystemStream"
+  val sawDiscardTerminatedBug = lastAction == "discardTerminatedBug"
+  val sawSubscribe = lastAction == "subscribe"
   val sawPost = lastAction == "post"
   val sawTwoThreadsInFlight = THREADS.forall(t => outbox.get(t).length() > 0)
   val sawDeliverNotice = lastAction == "deliverNotice"
@@ -386,12 +454,45 @@ module event_stream_unsubscriber {
   val sawQuiescentWithSubscriber = started and quiescent and subscribed.size() > 0
   val sawQuiescentAfterAStop = started and quiescent and alive.size() < SUBSCRIBERS.size()
 
-  // The listener is watched from the start, whichever comes first.
+  // The listener is watched when the unsubscriber starts.
   run listenerIsWatchedFromTheStartTest =
     init
       .then(listenerSubscribesBeforeStart)
       .then(startUnsubscriber)
       .expect(watched == Set(LISTENER) and invariant)
+
+  run systemStartsListenerAndRemovesStoppedSubscriberTest =
+    init
+      .then(startSystem(true, NoSystemFault))
+      .expect(systemStartMatchesSettings(true))
+      .then(subscribeOnSystemStream(1))
+      .then(stop(1))
+      .then(deliverTerminated)
+      .expect(subscribed == Set(LISTENER) and quiescent and invariant)
+
+  run systemStartsUnsubscriberWithLoggingOffTest =
+    init
+      .then(startSystem(false, NoSystemFault))
+      .expect(systemStartMatchesSettings(false))
+
+  run bugSystemWithoutUnsubscriberTest =
+    init
+      .then(startSystem(true, SkipUnsubscriber))
+      .expect(subscribed == Set(LISTENER) and not(started) and not(systemStartMatchesSettings(true)))
+
+  run bugSystemWithoutListenerTest =
+    init
+      .then(startSystem(true, SkipListener))
+      .expect(started and not(alive.contains(LISTENER)) and not(systemStartMatchesSettings(true)))
+
+  run bugSystemKeepsStoppedSubscriberTest =
+    init
+      .then(startSystem(true, KeepStoppedSubscriber))
+      .expect(systemStartMatchesSettings(true))
+      .then(subscribeOnSystemStream(1))
+      .then(stop(1))
+      .then(deliverTerminatedWith(false))
+      .expect(not(noStoppedSubscriber))
 
   // EventStreamSpec "unsubscribe an actor on its termination".
   run stoppedSubscriberIsRemovedTest =
