@@ -13,7 +13,8 @@ persona と policy は標準ファセットをそのまま使う。
 
 - 読み込みの確かめは、全体の設定を隔離して行う。`T=$(mktemp -d)` に `language: ja` だけの `config.yaml` を置き、`TAKT_CONFIG_DIR="$T" takt --no-update-notifier workflow doctor <workflow>` を流す。全体の設定（`~/.takt/config.yaml`）に `provider:` があると、project の `runtime.yaml` の provider と混ざり、doctor が `Mixed provider configuration` で落ちる。`workflow doctor` と `workflow inspect` は、daemon もタスクも起動しない。書き込むのは、全体の設定の場所に `runtime.yaml` が無いときに `version: 1` だけのものを作ることだけである（`src/infra/config/runtime-provider/initialization.ts`）。隔離した場所で流すのはそのためでもある。
 - マージの段は、`takt_merge_goal_pr` の until で分ける。マージが承認済みのゴールと、自動マージを選んだゴールは `until: merge`（`merge.workflow`）、承認待ちのゴールは `until: prepare`（builtin の merge-prepare。マージしない）を使う。
-- `merge-review-fix-simple-thread-gate` は、0.77.0 の builtin を写し直したものである。main は Merge Queue を使うので、未解決スレッドの関門の後、PR を直接マージせず、auto-merge（`gh pr merge --auto --squash --match-head-commit <HEAD>`）でキューに入れる。PR が MERGED になり、閉じる issue がすべて CLOSED になったときだけ COMPLETE にする。キューから外れた、閉じた、待ちの上限に達したときは ABORT にする（`tools/merge-gate/merge_queue_gate.py`）。takt はワークフローの後で PR を引き直し、MERGED でなければ結果を prepared にするので、待ちはワークフローの中に置いた。マージの後のゴールの完了は、`takt_check_goal_completion` で確かめる。
+- `merge-review-fix-simple-thread-gate` は、0.77.0 の builtin を写し直したものである。main は Merge Queue を使うので、未解決スレッドの関門の後、PR を直接マージせず、auto-merge（`gh pr merge --auto --squash --match-head-commit <HEAD>`）でキューに入れる。PR が MERGED になり、閉じる issue（1つ以上）がすべて CLOSED になったときだけ COMPLETE にする。Closes の対象が無い PR はキューに入れない。キューから外れた、閉じた、待ちの上限に達したときは ABORT にする（`tools/merge-gate/merge_queue_gate.py`）。takt はワークフローの後で PR を引き直し、MERGED でなければ結果を prepared にするので、待ちはワークフローの中に置いた。マージの後のゴールの完了は、`takt_check_goal_completion` で確かめる。
+- ゴールの PR の本文は、完成申請（`takt_complete_goal`）の summary から takt が作る。summary には、ゴールが閉じる issue を `Closes #<issue>` で書く。issue を指定した pipeline（`takt -i <N> --pipeline --auto-pr`）は、既定の本文に `Closes #<N>` を自分で入れるので、`pipeline.pr_body_template` で本文を置き換えない。
 
 ### 現行仕様への適合（takt 0.75.0、2026-11-12 に再確認）
 

@@ -25,9 +25,9 @@
 #       merge_queue_unfinished を足す。merge_failed の本文を enqueue の stderr にする
 #   (h) merged のコメントを、MERGED と Closes の対象の CLOSED を確かめた旨にする
 #
-# 完了の条件: PR が MERGED になり、PR が閉じる issue がすべて CLOSED になったときだけ
-# COMPLETE にする。キューの中、キューから外れた、マージされずに閉じた、待ちの上限に達した、
-# はどれも ABORT にする。どの経路でも auto-merge は外さない。ABORT の後で PR がキューから
+# 完了の条件: PR が MERGED になり、PR が閉じる issue（1つ以上）がすべて CLOSED になったときだけ
+# COMPLETE にする。Closes の対象が無い PR は、キューに入れずに ABORT にする。キューの中、
+# キューから外れた、マージされずに閉じた、待ちの上限に達した、はどれも ABORT にする。どの経路でも auto-merge は外さない。ABORT の後で PR がキューから
 # マージされた場合は、ゴールの完了を takt_check_goal_completion で確かめる。
 #
 # max_steps について: TAKT は builtin 名のマージ用ワークフローにだけ、

@@ -5,10 +5,12 @@ TAKT の merge workflow（.takt/workflows/merge-review-fix-simple-thread-gate.ya
 system step から、固定コマンドで呼ばれる。main は Merge Queue を使うので、PR を直接
 マージせず、auto-merge でキューに入れる。完了とみなすのは、PR が MERGED になり、
 PR が閉じる issue（closingIssuesReferences）がすべて CLOSED になったときだけである。
+fraktor-rs の PR は、完了する issue を必ず Closes で閉じる。Closes の対象が無い PR は
+キューに入れず、MERGED になっていても完了にしない。
 
 サブコマンド:
   enqueue  clone の HEAD に対応する open の PR に、`gh pr merge --auto --squash
-           --match-head-commit <HEAD>` を入れる。gh が失敗しても、PR の HEAD が同じで、既に
+           --match-head-commit <HEAD>` を入れる。Closes の対象が無い PR は入れない。gh が失敗しても、PR の HEAD が同じで、既に
            auto-merge 中、キューの中、または MERGED なら投入済みとして扱う（再実行しても同じ
            結果になる）。
            終了コード 0 で stdout に {"pr_number", "head_sha", "enqueued": true}。
@@ -51,11 +53,12 @@ UNKNOWN = "unknown"
 def classify(pull_request: dict) -> dict:
     """GraphQL の pullRequest を、待ちを続けるかどうかの phase に分ける。
 
-    done     MERGED で、Closes の対象がすべて CLOSED（対象が無い場合も含む）
+    done     MERGED で、Closes の対象が1つ以上あり、すべて CLOSED
     waiting  キューの中、auto-merge がチェックを待っている、または MERGED だが
              Closes の対象の閉鎖がまだ反映されていない
     stopped  OPEN のままキューにも auto-merge にも無い（キューから外れた）、
-             またはマージされずに閉じた。どちらも完了にしない
+             マージされずに閉じた、または Closes の対象が無いまま MERGED になった。
+             どれも完了にしない
     """
     state = pull_request.get("state")
     queue_entry = pull_request.get("mergeQueueEntry")
@@ -66,7 +69,9 @@ def classify(pull_request: dict) -> dict:
     ]
     open_issues = [issue["number"] for issue in issues if issue["state"] != "CLOSED"]
     if state == "MERGED":
-        if open_issues:
+        if not issues:
+            phase, reason = STOPPED, "MERGED だが、Closes の対象が無い（PR の本文に Closes #<issue> が要る）"
+        elif open_issues:
             phase, reason = WAITING, "MERGED だが、Closes の対象にまだ CLOSED でない issue がある"
         else:
             phase, reason = DONE, "MERGED で、Closes の対象はすべて CLOSED"
@@ -135,18 +140,17 @@ def status(argv: list[str]) -> int:
     return 0
 
 
-def head_sha(argv: list[str], owner: str, name: str, number: int) -> str:
-    if argv:
-        return fetch_pull_request(owner, name, number)["headRefOid"]
-    return threads._git("rev-parse", "HEAD")
-
-
 def enqueue(argv: list[str]) -> int:
     try:
         owner, name, number = threads.resolve_target(argv)
-        sha = head_sha(argv, owner, name, number)
+        before = fetch_pull_request(owner, name, number)
+        sha = before["headRefOid"] if argv else threads._git("rev-parse", "HEAD")
     except threads.GateError as error:
         print(f"マージキューに入れる PR を特定できませんでした: {error}", file=sys.stderr)
+        return 1
+    if not classify(before)["closing_issues"]:
+        print(f"PR #{number} には Closes の対象が無いので、マージキューに入れません。"
+              "PR の本文に Closes #<issue> を書いてください。", file=sys.stderr)
         return 1
     merge = threads.run_command(
         ["gh", "pr", "merge", str(number), "--repo", f"{owner}/{name}",

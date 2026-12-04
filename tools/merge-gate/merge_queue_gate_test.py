@@ -42,6 +42,8 @@ AUTO_MERGE_WAITING = pull_request(42, "OPEN", auto_merge=True, issues=((7, "OPEN
 MERGED_ISSUE_STILL_OPEN = pull_request(42, "MERGED", issues=((7, "CLOSED"), (8, "OPEN")))
 CLOSED_UNMERGED = pull_request(42, "CLOSED", issues=((7, "OPEN"),))
 MERGED_WITHOUT_CLOSES = pull_request(42, "MERGED")
+OPEN_READY = pull_request(42, "OPEN", issues=((7, "OPEN"),))
+OPEN_WITHOUT_CLOSES = pull_request(42, "OPEN")
 
 
 def graphql(pr: dict) -> dict:
@@ -145,10 +147,10 @@ def test_closed_without_merge_is_stopped() -> None:
     assert status_of(CLOSED_UNMERGED)["phase"] == "stopped"
 
 
-def test_merged_without_closes_targets_is_done() -> None:
+def test_merged_without_closes_targets_is_stopped_not_done() -> None:
     result = status_of(MERGED_WITHOUT_CLOSES)
-    assert result["phase"] == "done", result
-    assert result["closing_issues"] == [], result
+    assert result["phase"] == "stopped", result
+    assert "Closes" in result["reason"], result
 
 
 def test_unreadable_status_is_unknown_with_every_key() -> None:
@@ -169,7 +171,8 @@ def test_unidentifiable_pr_is_unknown_with_every_key() -> None:
 
 
 def test_enqueue_uses_auto_squash_and_pins_the_head() -> None:
-    stub = Stub({("gh", "pr", "list"): listing(42), ("gh", "pr", "merge"): ok("")})
+    stub = Stub({("gh", "pr", "list"): listing(42), ("gh", "pr", "merge"): ok(""),
+                 ("gh", "api"): graphql(OPEN_READY)})
     code, out, err = run_gate(stub, ["enqueue"])
     assert code == 0, err
     assert json.loads(out) == {"pr_number": 42, "head_sha": HEAD_SHA, "enqueued": True}
@@ -185,7 +188,7 @@ def test_enqueue_uses_auto_squash_and_pins_the_head() -> None:
 def test_enqueue_again_on_a_queued_pr_succeeds() -> None:
     stub = Stub({("gh", "pr", "list"): listing(1005),
                  ("gh", "pr", "merge"): fail("pull request is already queued to merge"),
-                 ("gh", "api"): graphql(IN_QUEUE)})
+                 ("gh", "api"): [graphql(IN_QUEUE), graphql(IN_QUEUE)]})
     code, out, err = run_gate(stub, ["enqueue"])
     assert code == 0, err
     assert json.loads(out)["enqueued"] is True
@@ -195,7 +198,7 @@ def test_enqueue_fallback_rejects_a_queued_pr_with_another_head() -> None:
     moved = dict(IN_QUEUE, headRefOid="f" * 40)
     stub = Stub({("gh", "pr", "list"): listing(1005),
                  ("gh", "pr", "merge"): fail("pull request is already queued to merge"),
-                 ("gh", "api"): graphql(moved)})
+                 ("gh", "api"): [graphql(IN_QUEUE), graphql(moved)]})
     code, out, err = run_gate(stub, ["enqueue"])
     assert code == 1, code
     assert out == "", out
@@ -205,7 +208,7 @@ def test_enqueue_fallback_rejects_a_queued_pr_with_another_head() -> None:
 def test_enqueue_failure_on_an_open_pr_fails() -> None:
     stub = Stub({("gh", "pr", "list"): listing(995),
                  ("gh", "pr", "merge"): fail("GraphQL: Pull request is in draft state"),
-                 ("gh", "api"): graphql(OUT_OF_QUEUE)})
+                 ("gh", "api"): [graphql(OPEN_READY), graphql(OPEN_READY)]})
     code, out, err = run_gate(stub, ["enqueue"])
     assert code == 1, code
     assert out == "", out
@@ -215,10 +218,19 @@ def test_enqueue_failure_on_an_open_pr_fails() -> None:
 def test_enqueue_never_disables_auto_merge() -> None:
     stub = Stub({("gh", "pr", "list"): listing(995),
                  ("gh", "pr", "merge"): fail("boom"),
-                 ("gh", "api"): graphql(OUT_OF_QUEUE)})
+                 ("gh", "api"): [graphql(OPEN_READY), graphql(OPEN_READY)]})
     run_gate(stub, ["enqueue"])
     for call in stub.called(("gh", "pr", "merge")):
         assert "--disable-auto" not in call, call
+
+
+def test_enqueue_refuses_a_pr_without_closes_targets() -> None:
+    stub = Stub({("gh", "pr", "list"): listing(42), ("gh", "api"): graphql(OPEN_WITHOUT_CLOSES)})
+    code, out, err = run_gate(stub, ["enqueue"])
+    assert code == 1, code
+    assert out == "", out
+    assert "Closes" in err, err
+    assert not stub.called(("gh", "pr", "merge")), "a PR without Closes targets must not be queued"
 
 
 def test_explicit_repo_and_pr_skip_the_clone() -> None:
