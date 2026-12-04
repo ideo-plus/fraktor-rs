@@ -30,17 +30,33 @@ LOW, HIGH = 1000, 2000
 GROUPS = ("peer-state", "own-named", "peer-named")
 METHODS = ("cancel_fsm_state_timer", "remove_fsm_timer")
 ITERATOR = re.compile(r"\.\s*fsm_timers\s*\.\s*(iter|range)\s*\(")
+CALLBACK_BODY = re.compile(r"\.\s*\w+\s*\(\s*\|[^|]*\|\s*\{?\s*(\S)")
+LOCAL_LOOKUP = re.compile(r"\.\s*fsm_timers\s*\.\s*(get)\s*\(")
+
+Position = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Iterator:
+    entry: Position
+    body: Position | None
 
 
 @dataclass(frozen=True)
 class Method:
     first: int
     last: int
-    entry: tuple[int, int]
-    iterators: tuple[tuple[int, int], ...]
+    entry: Position
+    local_lookups: tuple[Position, ...]
+    iterators: tuple[Iterator, ...]
 
-    def execution_counts(self, counters: dict[tuple[int, int], int]) -> dict[tuple[int, int], int]:
+    def execution_counts(self, counters: dict[Position, int]) -> dict[Position, int]:
         return {point: count for point, count in counters.items() if self.first <= point[0] <= self.last}
+
+
+def source_position(body: str, first: int, offset: int) -> Position:
+    prefix = body[:offset]
+    return first + prefix.count("\n"), len(prefix.rsplit("\n", 1)[-1].encode()) + 1
 
 
 def source_method(source: str, name: str) -> Method:
@@ -49,15 +65,18 @@ def source_method(source: str, name: str) -> Method:
     first, = (line for line, text in enumerate(lines) if signature.match(text))
     last = lines.index("  }", first + 1)
     body = "\n".join(lines[first + 1:last])
-    sites = []
+    body_line = first + 2
+    iterators = []
     for match in ITERATOR.finditer(body):
-        prefix = body[:match.start(1)]
-        sites.append((first + 2 + prefix.count("\n"), len(prefix.rsplit("\n", 1)[-1]) + 1))
-    entry = (first + 2, len(lines[first + 1]) - len(lines[first + 1].lstrip()) + 1)
-    return Method(first + 1, last + 1, entry, tuple(sites))
+        callback = CALLBACK_BODY.search(body[match.end():].split(";", 1)[0])
+        processing = source_position(body, body_line, match.end() + callback.start(1)) if callback else None
+        iterators.append(Iterator(source_position(body, body_line, match.start(1)), processing))
+    lookups = tuple(source_position(body, body_line, match.start(1)) for match in LOCAL_LOOKUP.finditer(body))
+    entry = (body_line, len(lines[first + 1]) - len(lines[first + 1].lstrip()) + 1)
+    return Method(first + 1, last + 1, entry, lookups, tuple(iterators))
 
 
-def measure(binary: Path, llvm: Path, test: str, group: str, size: int, out: Path) -> dict[tuple[int, int], int]:
+def measure(binary: Path, llvm: Path, test: str, group: str, size: int, out: Path) -> dict[Position, int]:
     profiles = []
     for mode in ("setup", "cancel"):
         tag = f"{test}-{group}-{size}-{mode}"
@@ -89,7 +108,7 @@ def measure(binary: Path, llvm: Path, test: str, group: str, size: int, out: Pat
     return {point: cancelled[point] - count for point, count in setup.items()}
 
 
-def at(counters: dict[tuple[int, int], int], point: tuple[int, int]) -> int:
+def at(counters: dict[Position, int], point: Position) -> int:
     positions = sorted(counters)
     left = bisect.bisect_right(positions, point) - 1
     if left < 0:
@@ -97,18 +116,19 @@ def at(counters: dict[tuple[int, int], int], point: tuple[int, int]) -> int:
     return counters[positions[left]]
 
 
-def check_sample(methods: dict[str, Method], counters: dict[tuple[int, int], int], expected: int, sample: str) -> list[str]:
+def check_sample(methods: dict[str, Method], counters: dict[Position, int], expected: int, sample: str) -> list[str]:
     failures = []
     for name, method in methods.items():
         entry = at(counters, method.entry)
         if entry != 1:
             failures.append(f"{sample}: {name} executed {entry} times, expected 1")
-        # Compare the mapped regions, including the body of any iterator closure.
-        peak = max(method.execution_counts(counters).values())
-        direct = name == "remove_fsm_timer" or expected == 0
-        traverses_table = any(at(counters, point) > 0 for point in method.iterators)
-        rows = peak if not direct or traverses_table or peak > 1 else 0
-        limit = 0 if direct else expected
+        rows = sum(at(counters, point) for point in method.local_lookups)
+        for site in method.iterators:
+            if site.body is not None:
+                rows += at(counters, site.body)
+            elif at(counters, site.entry) > 0:
+                failures.append(f"{sample}: {name} has no row count for the iterator at line {site.entry[0]}")
+        limit = expected if name == "cancel_fsm_state_timer" else 0
         print(f"{sample}: {name} row processing {rows}; expected {limit}", flush=True)
         if rows != limit:
             failures.append(f"{sample}: {name} row processing {rows}, expected {limit}")
