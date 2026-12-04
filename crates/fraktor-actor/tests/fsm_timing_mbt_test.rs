@@ -56,12 +56,11 @@
 // zero-period rejection, and the deadline limit.
 
 use core::time::Duration;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{mpsc, Arc, Mutex};
 
 use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
-use fraktor_actor::kernel::Clock;
 use fraktor_actor::kernel::actor::{
   ActorContext, Fsm, FsmState, FsmTimeout, FsmView, PoisonPill, SchedulerSettings, StateTimeout,
 };
@@ -70,6 +69,7 @@ use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatch
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::supervision::RunOutcome;
+use fraktor_actor::kernel::Clock;
 use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use serde::Deserialize;
