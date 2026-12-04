@@ -265,22 +265,25 @@ host の記号の型について、2つの案を両方作った。本物の crat
 
 ### 18. 試験の結果
 
-どれも macOS、`-j 4`。SHA は流した時点のもの（`+dirty` はコミットの前の作業ツリーで、その中身が cb90caab8 と ea57df8c4 になった）。
+どれも macOS、`-j 4`、2026-12-05。どれも ef3fd0cff（crate の中身は ea57df8c4 から変わっていない）で流した。
 
 | SHA | 開始 | 時間 | 終了値 | コマンド | 結果 |
 |:--|:--|:--|:--|:--|:--|
-| 1d074963b | 2026-12-05T01:19:37+0900 | 25s | 0 | `cargo test -p fraktor-actor --lib adaptor::ask` | 15 passed、2 ignored（quint）。元の `adaptor::ask_timer` の2本は adaptor-std に移った |
-| 1d074963b | 01:20:02 | 0s | 0 | `cargo test -p fraktor-actor --lib pattern` | 8 passed、1 ignored |
-| 1d074963b | 01:20:02 | 1s | 0 | `cargo test -p fraktor-actor-adaptor-std --lib deadline` | 3 passed |
-| 1d074963b | 01:20:03 | 0s | 0 | `cargo test -p fraktor-actor-port --lib` | 57 passed（期限の3本を含む） |
-| 872e4adf2+dirty | 01:09:39 | 1s | 0 | `cargo test -p fraktor-actor-adaptor-std --lib` | 88 passed |
-| 872e4adf2+dirty | 01:10:44〜01:10:53 | 1〜3s | 0 | `--test` の `actor_selection_ask_spec`、`actor_status_ask_spec`、`cross_system_death_watch_test`、`identify_auto_receive_test`、`actor_system_spec`、`ask_type_names` | 12、11、10、11、15、3 passed（初めの5つで 59 本。S8 の記録と同じ数） |
-| 872e4adf2+dirty | 01:10:59 | 2s | 0 | `cargo check -p fraktor-actor --no-default-features` | 通った |
-| 872e4adf2+dirty | 01:11:01 | 3s | 0 | 同上 `--target thumbv7em-none-eabihf` | 通った |
-| 872e4adf2+dirty | 01:11:47 | 5s | 0 | `cargo clippy -p fraktor-actor-port -p fraktor-actor-adaptor-std -p fraktor-actor --all-targets -- -D warnings` | 通った |
-| 872e4adf2+dirty | 01:11:52 | 1s | 0 | `cargo fmt --check` | 通った |
-| 872e4adf2+dirty | 01:11:21〜01:11:30 | 0〜8s | 0 | syn-check（`crates/fraktor-actor-port`、`-adaptor-std`、`fraktor-actor`） | 違反 0、抑制 0 |
-| ea57df8c4+dirty | 01:19:00 | 12s | 0 | `python3 tools/execution-host-link-check/check.py`（中身は 1d074963b と同じ） | 93 行、unexpected 0 |
+| ef3fd0cff | 01:27:13 | 1s | 0 | `cargo test -p fraktor-actor --lib adaptor::ask` | 15 passed、2 ignored（quint）。元の `adaptor::ask_timer` の2本は adaptor-std に移った |
+| ef3fd0cff | 01:27:14 | 0s | 0 | `cargo test -p fraktor-actor --lib pattern` | 8 passed、1 ignored |
+| ef3fd0cff | 01:27:00 | 0s | 0 | `cargo test -p fraktor-actor-adaptor-std --lib` | 88 passed（`deadline` の3本を含む） |
+| ef3fd0cff | 01:27:14 | 0s | 0 | `cargo test -p fraktor-actor-port --lib` | 57 passed（`deadline` の3本を含む） |
+| ef3fd0cff | 01:26:53〜01:26:59 | 0〜2s | 0 | `--test` の `actor_selection_ask_spec`、`actor_status_ask_spec`、`cross_system_death_watch_test`、`identify_auto_receive_test`、`actor_system_spec`、`ask_type_names` | 12、11、10、11、15、3 passed（初めの5つで 59 本。S8 の記録と同じ数） |
+| ef3fd0cff | 01:27:00 | 1s | 0 | `cargo check -p fraktor-actor --no-default-features` | 通った |
+| ef3fd0cff | 01:27:01 | 0s | 0 | 同上 `--target thumbv7em-none-eabihf` | 通った |
+| ef3fd0cff | 01:27:01 | 0s | 0 | `cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf` | 通った |
+| ef3fd0cff | 01:27:01 | 1s | 0 | `cargo clippy -p fraktor-actor-port -p fraktor-actor-adaptor-std -p fraktor-actor --all-targets -- -D warnings` | 通った |
+| ef3fd0cff | 01:27:02 | 1s | 0 | `cargo fmt --check` | 通った |
+| ef3fd0cff | 01:27:03〜01:27:04 | 0s | 0 | syn-check（`crates/fraktor-actor-port`、`crates/fraktor-actor-adaptor-std`、`crates/fraktor-actor`） | 違反 0、抑制 0 |
+| ef3fd0cff | 01:27:14 | 0s | 0 | `python3 tools/execution-host-link-check/check_test.py` | 24 passed |
+| ef3fd0cff | 01:27:14 | 13s | 0 | `python3 tools/execution-host-link-check/check.py` | 92 行（期限の行 44）、unexpected 0、記録だけ 8（期限の行） |
+
+（時間の 0s はビルドが温まっていたため。最初の `adaptor::ask` の組み立ては 51s だった。）
 
 - 未測：`RUSTFLAGS="--cfg fraktor_blocking_api"` を付けた thumbv7em の check（CI の「blocking waits」の段。許可されたコマンドの外）。ワークスペースの全試験と MBT（CI で流す）。
 - 案 a は fixture だけで、本物の ask の試験には通していない（未測）。
@@ -295,16 +298,18 @@ host の記号の型について、2つの案を両方作った。本物の crat
 | 基準 | A（`(Host)`）だけ、`blocking-api` なし | A が選ばれた。期限の記号の定義 0 | 同じ | 未測 |
 | (i) 期限の記号の欠落 | A だけ、`blocking-api` あり、ask を呼ぶ | リンクの誤り（`___fraktor_actor_port_deadline_timer_v0_0_0` の Undefined symbols） | 同じ（`…_v0_1_0`） | 未測 |
 | (ii) マクロどうしの混在 | A と B、ask を呼ぶ | B が選ばれ、期限が来た | 同じ | 未測 |
-| (ii) A の目的のファイルを先に取らせる | 利用側が A の関数を呼ぶ | B が選ばれ、期限が来た | 同じ | 未測 |
+| (ii) A の目的のファイルを先に取らせる | 利用側が A の関数 `pull_first` を呼ぶ（nm で、`pull_first` と A の host の記号は同じ目的のファイルにあった） | B が選ばれ、期限が来た | 同じ | 未測 |
 | (ii) A を利用側のバイナリの中で定める | バイナリが `define_execution_host!(HostA)` | A が選ばれ、印の比べで panic（「come from different invocations of `define_execution_host!`」） | 同じ | 未測 |
-| (iii) `blocking-api` ありで ask を呼ばない | A だけ | リンクし、A で動いた（期限の記号の定義 0） | 同じ | 未測 |
+| (iii) `blocking-api` ありで ask を呼ばない | A だけ | リンクし、A で動いた（期限の記号の定義 0）。kernel の rlib には期限の記号への未解決の参照がある。release ではその参照は `execution_context`（バイナリが必ず使う）と同じ目的のファイルにあり、debug では別の目的のファイルにあった | 同じ | 未測 |
 | A2 の前の host と B | 手書きの v0_0_0 の host の記号だけ（印なし）と B | B が選ばれ、期限が来た（記録だけ） | B が選ばれ、期限が来た | 未測 |
-| A2 の前の host を先に取らせる | 利用側が古い host の関数を呼ぶ | **古い host が選ばれ、期限は B の時計で来た。panic しない（黙った混在）**（記録だけ） | B が選ばれ、期限が来た | 未測 |
+| A2 の前の host を先に取らせる | 利用側が古い host の関数 `pull_first` を呼ぶ（同じ目的のファイルにあった） | **古い host が選ばれ、期限は B の時計で来た。panic しない（黙った混在）**（記録だけ） | B が選ばれ、期限が来た | 未測 |
 | A2 の前の host だけ、新しい kernel、ask を呼ばない | 古い host だけ | 古い host で動いた | リンクの誤り（`…_execution_host_v0_1_0` の欠落） | 未測 |
 | port の版の不一致 | B が port 0.99.0 で定める | リンクの誤り（期限と印の記号の欠落） | リンクの誤り（host と期限の記号の欠落） | 未測 |
 
 - (ii) は、#1065 のレビューのとおり、B が選ばれて成功、A が選ばれて panic、重複のリンクの誤りの3つを期待どおりにし、それ以外を失敗にしている。macOS では、A と B がどちらも rlib のときは B が選ばれ、A が利用側のバイナリにあるときは A が選ばれて panic した。重複のリンクの誤りは macOS では起きなかった。
-- (iii) の fixture の kernel は、本物の kernel と同じく、公開の ask を generic にし、期限の記号を参照する関数を generic でない非公開の関数にした。ただし目的のファイルの分け方は fixture のもので、本物の kernel の crate のものではない。本物の kernel の crate では S10-3 で同じ行を足して確かめる（未測）。
+- (iii) の fixture の kernel は、本物の kernel と同じく、公開の ask を generic にし、期限の記号を参照する関数を generic でない非公開の関数にした。check.py は、kernel の rlib が期限の記号を未解決で参照するか、その目的のファイルが `execution_context` と同じかを nm で行に書く。release の macOS では、取り込まれる目的のファイルに未解決の参照があってもリンクした（ld64 の `-dead_strip` が使われない参照を捨てたとみられる。原因は未測）。debug は参照のある目的のファイルが取り込まれたかを確かめていない。目的のファイルの分け方は fixture のもので、本物の kernel の crate のものではない。本物の kernel の crate では S10-3 で同じ行を足して確かめる（未測）。
+- 「先に取らせる」行：A の関数を呼んで A の目的のファイルを取り込ませても、A と B がどちらも rlib のときは B が選ばれた。古い host では同じやり方で古い host が選ばれた。差の原因は未測である（リンカに渡る rlib の順などが考えられる）。
+- 印の番地の一致：2つの `PROVIDER` は同じ値の読み出し専用の static である。リンカが同じ中身のデータを1つにまとめる（Windows の release の `/OPT:ICF` など）と、別の呼び出しの印が同じ番地になり、比べが混在を見逃す。どの OS でも未測である。
 - 案 b の弱さ：host の記号と印の記号は別の記号なので、リンカは別々に選べる。A2 の前の host（印の記号を定めない）が先に取られると、host は古い host、印と期限の時計は B になり、印は一致して panic しない。案 a では、古い host の記号は名前が違うので、新しい kernel が古い host を選ぶことは無い。
 - Windows は `check.py` の CI の行列（ubuntu、macOS）に無いので、ブランチの CI でも未測のままである。
 
