@@ -24,7 +24,7 @@ use super::{
 };
 use crate::kernel::{
   event::UnsubscriberNotice,
-  tests::{assert_rejects_mutants, run_mbt},
+  tests::{assert_rejects_mutants, run_mbt, TraceMutant},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -106,6 +106,8 @@ fn unsubscriber_delivery_order_matches_quint_spec() {
   );
 }
 
+type Mutant = TraceMutant<'static, DeliveryOrder>;
+
 // Negative control (#860): the Kill queued behind the Register is taken
 // first, and the real unsubscriber rejects that trace.
 #[test]
@@ -116,7 +118,12 @@ fn unsubscriber_delivery_order_rejects_each_mutant() {
     "specs/unsubscriber_delivery_order.qnt",
     None,
     ("0x488", 1, 3),
-    &[("kill-overtakes-register", "pending' = [\"register\", \"kill\"],", "pending' = [\"kill\", \"register\"],")],
+    &[Mutant {
+      name: "kill-overtakes-register",
+      from: "pending' = [\"register\", \"kill\"],",
+      to: "pending' = [\"kill\", \"register\"],",
+      differs: |model, rust| model.first != rust.first,
+    }],
     || DeliveryOrderDriver { executor: death_watch_executor(), observed: DeliveryOrder { first: "none".into() } },
   );
 }

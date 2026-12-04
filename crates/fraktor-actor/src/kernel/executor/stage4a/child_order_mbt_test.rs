@@ -25,13 +25,7 @@
 //! a Recreate to both is a permitted restart, a Terminate to both a refusal.
 //! `round` and the initial `granted` are the driver's own bookkeeping.
 
-use alloc::{
-  collections::BTreeMap,
-  format,
-  rc::Rc,
-  string::{String, ToString},
-  vec::Vec,
-};
+use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::{
   cell::RefCell,
   sync::atomic::{AtomicUsize, Ordering},
@@ -44,6 +38,7 @@ use quint_connect::{
 use serde::Deserialize;
 
 use super::{one_restart_for_all, Siblings};
+use crate::kernel::tests::{assert_all_rejected, rejected_as_named};
 
 const MAIN: &str = "child_order";
 const SEED: &str = "0x333";
@@ -191,7 +186,13 @@ impl Drop for Mutant {
 // verdict with every state the driver observed, in order.
 fn replay(spec: &std::path::Path, failing: Failing) -> (Result, Vec<ChildOrderState>) {
   let replayed = Rc::new(RefCell::new(Vec::new()));
-  let config = Config {
+  let result = run_test(ChildOrderDriver::new(failing, Rc::clone(&replayed)), config(spec, failing));
+  let replayed = replayed.take();
+  (result, replayed)
+}
+
+fn config(spec: &std::path::Path, failing: Failing) -> Config<RunConfig> {
+  Config {
     test_name: format!("child_order {} failing {failing:?}", spec.display()),
     gen_config: RunConfig {
       spec: spec.to_str().expect("a UTF-8 spec path").into(),
@@ -202,18 +203,24 @@ fn replay(spec: &std::path::Path, failing: Failing) -> (Result, Vec<ChildOrderSt
       max_steps: Some(2),
       seed: String::from(SEED),
     },
-  };
-  let result = run_test(ChildOrderDriver::new(failing, Rc::clone(&replayed)), config);
-  let replayed = replayed.take();
-  (result, replayed)
+  }
 }
 
 fn assert_rust_rejects(variant: &str, mutation: (&str, &str)) {
   let mutant = Mutant::new(variant, mutation);
   for failing in [Failing::A, Failing::B] {
-    let (result, replayed) = replay(&mutant.spec(), failing);
-    let error = result.expect_err("the real executor rejects the mutant's trace");
-    assert_eq!(error.to_string(), "State invariant failed", "{variant}, failing {failing:?}");
+    // The real executor rejects the mutant's trace on which children it asks
+    // (#979).
+    let replayed = Rc::new(RefCell::new(Vec::new()));
+    let trace = config(&mutant.spec(), failing);
+    assert_all_rejected([rejected_as_named(
+      &format!("{variant}, failing {failing:?}"),
+      ChildOrderDriver::new(failing, Rc::clone(&replayed)),
+      Some("step"),
+      |model, rust| model.decision.counts != rust.decision.counts,
+      |observed| run_test(observed, trace),
+    )]);
+    let replayed = replayed.take();
     // The run stops at the first diverging state, so three observed states
     // mean that states 0 and 1 matched and the mutant's state 2 did not.
     assert_eq!(replayed, expected(), "{variant}, failing {failing:?}");

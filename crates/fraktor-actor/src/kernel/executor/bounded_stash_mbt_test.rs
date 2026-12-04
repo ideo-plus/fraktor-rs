@@ -31,7 +31,7 @@ use crate::kernel::{
     DeadLetter,
   },
   sync::Arc,
-  tests::{assert_rejects_mutants, run_mbt},
+  tests::{assert_rejects_mutants, run_mbt, TraceMutant},
 };
 
 const STASH_CAP: usize = 3;
@@ -256,6 +256,8 @@ fn bounded_stash_matches_quint_spec() {
   );
 }
 
+type Mutant = TraceMutant<'static, BoundedStashState>;
+
 // Negative controls (#739): each mutant takes one of the mistakes the spec
 // names, and the real stash rejects its traces. The off-by-one of the stash's
 // capacity (`stashNextBugOffByOne`) is not among them: within these bounds no
@@ -270,13 +272,19 @@ fn bounded_stash_rejects_each_mutant() {
     ("0x12345", 500, 40),
     &[
       // unstashAll drops the newest stashed messages on overflow.
-      (
-        "unstash-drops-newest",
-        "action unstashAll = unstashAllWith(\"oldest\")",
-        "action unstashAll = unstashAllWith(\"newest\")",
-      ),
+      Mutant {
+        name: "unstash-drops-newest",
+        from: "action unstashAll = unstashAllWith(\"oldest\")",
+        to: "action unstashAll = unstashAllWith(\"newest\")",
+        differs: |model, rust| model.dead != rust.dead,
+      },
       // stop drops the newest stashed messages on overflow.
-      ("stop-drops-newest", "action stop = stopWith(\"oldest\")", "action stop = stopWith(\"newest\")"),
+      Mutant {
+        name: "stop-drops-newest",
+        from: "action stop = stopWith(\"oldest\")",
+        to: "action stop = stopWith(\"newest\")",
+        differs: |model, rust| model.dead != rust.dead,
+      },
     ],
     BoundedStashDriver::default,
   );

@@ -22,7 +22,7 @@ use serde::Deserialize;
 
 use super::super::FraktorSpec;
 use crate::event_filter::{EventFilter, EventSinkRegistry};
-use crate::tests::{run_mbt, Mutant};
+use crate::tests::{assert_rejected_as_named, run_mbt, Mutant};
 
 const SPEC: &str = "specs/dead_letter_warning_subscription.qnt";
 const SEED: &str = "0x865";
@@ -173,8 +173,11 @@ fn rust_rejects_traces_that_skip_direct_dead_letter_warnings() {
     "directWarnings: subscription.directWarnings + 1,",
     "directWarnings: subscription.directWarnings,",
   );
-  let error =
-    run_mbt("kernel_only_dead_letter_warnings", legacy.spec(), SEED, SAMPLES, STEPS, SubscriptionDriver::default())
-      .expect_err("the real listener warns about direct event stream publications");
-  assert_eq!(error.to_string(), "State invariant failed");
+  // The real listener warns about direct event stream publications (#979).
+  assert_rejected_as_named(
+    "kernel_only_dead_letter_warnings",
+    SubscriptionDriver::default(),
+    |model, rust| model.subscription.direct_warnings != rust.subscription.direct_warnings,
+    |observed| run_mbt("kernel_only_dead_letter_warnings", legacy.spec(), SEED, SAMPLES, STEPS, observed),
+  );
 }
