@@ -954,16 +954,6 @@ impl PendingUnsubscriberDebug {
   }
 }
 
-// Unit tests supply the same timer map with counted iteration.
-trait FsmTimerStorage {
-  type Table;
-}
-
-#[cfg(not(test))]
-impl FsmTimerStorage for Executor {
-  type Table = BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>;
-}
-
 /// Mutable system-wide tables guarded by [`SharedTables`]'s rank-2 lock.
 ///
 /// Methods on `ExecutorState` never touch [`ActorTree`], [`Mailbox`],
@@ -1048,7 +1038,7 @@ struct ExecutorState {
   receive_timeouts: BTreeMap<ActorKey, ReceiveTimeoutState>,
   receive_timeout_index: ReceiveTimeoutIndex,
   receive_timeout_indexed: ReceiveTimeoutIndexed,
-  fsm_timers: <Executor as FsmTimerStorage>::Table,
+  fsm_timers: BTreeMap<(ActorKey, FsmTimerSlot), FsmScheduledTimer>,
   fsm_timer_index: BTreeMap<(Duration, u64), (ActorKey, FsmTimerSlot)>,
   fsm_state_extra_slots: BTreeMap<ActorKey, Vec<FsmTimerSlot>>,
   scatter_gather_timeouts: BTreeMap<(Duration, ScatterGatherTimeoutKey), ScatterGatherTimeout>,
