@@ -9,11 +9,10 @@ use core::fmt;
 /// name servers from the IP Helper (issue #160). The type stays so that code
 /// matching on the error still compiles. A host whose name servers cannot be
 /// read can still set the `nameservers` setting explicitly with
-/// [`NameserversSetting::Single`](crate::kernel::io::dns::NameserversSetting::Single)
-/// or [`NameserversSetting::List`](crate::kernel::io::dns::NameserversSetting::List),
+/// the kernel's `NameserversSetting::Single` or `NameserversSetting::List`,
 /// or pass its own
-/// [`HostDnsConfiguration`](crate::kernel::io::dns::HostDnsConfiguration) to
-/// [`DnsSettingsValues::new`](crate::kernel::io::dns::DnsSettingsValues::new).
+/// [`HostDnsConfiguration`](fraktor_actor_port::HostDnsConfiguration) to the
+/// kernel's `DnsSettingsValues::new`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsupportedHostDnsPlatformError(());
 

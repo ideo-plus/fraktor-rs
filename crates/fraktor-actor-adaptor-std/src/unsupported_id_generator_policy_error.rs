@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use crate::kernel::io::dns::IdGeneratorPolicy;
+use fraktor_actor_port::IdGeneratorPolicy;
 
 /// The reason [`RandomIdGenerator::new`](super::RandomIdGenerator::new) rejected
 /// a policy.

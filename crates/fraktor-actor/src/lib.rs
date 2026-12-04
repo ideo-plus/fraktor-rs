@@ -28,7 +28,7 @@ pub use linkme;
 /// (`ShardBoundary::reentry_context_id`): a call back into the system from
 /// `receive` reuses the permit when the boundary names the context that
 /// holds it, and is refused when the boundary names none (#689).
-#[cfg(all(not(feature = "std"), not(test)))]
+#[cfg(not(feature = "std"))]
 mod no_std_host {
   use alloc::boxed::Box;
   use core::any::Any;
@@ -59,3 +59,14 @@ mod no_std_host {
 
   fraktor_actor_port::define_execution_host!(NoopExecutionHost);
 }
+
+// The final binary links exactly one execution host
+// (`fraktor_actor_port::ExecutionHost`), and this crate alone defines it, with
+// the host of the build its features select (design §2.8, #999). A build on
+// the standard library links the adaptor's host. `links` in Cargo.toml makes
+// Cargo refuse a second crate that would define it too.
+#[cfg(feature = "std")]
+extern crate fraktor_actor_adaptor_std as _;
+
+#[cfg(feature = "std")]
+fraktor_actor_port::define_execution_host!(fraktor_actor_adaptor_std::StdExecutionHost);

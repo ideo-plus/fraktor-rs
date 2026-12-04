@@ -25,6 +25,10 @@
 //!
 //! The section names come from the slice's name, which this script reads
 //! from the source file that declares it, so the two cannot drift apart.
+//!
+//! The script is also what the `links` key in Cargo.toml needs: that key
+//! makes Cargo refuse two crates that would both define the execution host
+//! symbol (design §2.8, #999).
 
 use std::env;
 use std::fs;
