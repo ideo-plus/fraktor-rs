@@ -347,6 +347,14 @@ impl Actor for Node {
     counts.inst = false;
     counts.post_stops += 1;
   }
+
+  // Pekko's handleFailure asks the parent's own supervisorStrategy. Under a
+  // top-level parent, the decider given at the spawn answers only a failed
+  // start or an escalation, so the script reaches a child's failed receive
+  // only through this strategy.
+  fn supervisor_strategy(&self) -> SupervisorStrategy {
+    strategy(&self.shared, self.name)
+  }
 }
 
 /// A strategy whose decider gives the answers the script holds for `parent`.
