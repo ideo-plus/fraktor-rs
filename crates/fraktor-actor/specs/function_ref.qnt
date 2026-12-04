@@ -5,7 +5,10 @@
 // Actors are 1 (SupSuper) and 2 (Super, a child of 1); function refs
 // carry consecutive ids from 0 and are never reused. `registered` is
 // the live registry, `parentOf` maps a ref to the actor that created
-// it, `deliveryWatchers` is the ordinary DeathWatch table (a pair
+// it, and `ownedKeys` records the keys still held by their owners.
+// Pekko removes a key in `removeFunctionRef` and takes the whole table
+// in `stopFunctionRefs` (`dungeon/Children.scala:96-119`).
+// `deliveryWatchers` is the ordinary DeathWatch table (a pair
 // (watcher, target); notifying removes the pair), and `watching` is
 // the function refs' own table, which survives a notice until the ref
 // unwatches or stops (design F3). `terminatedList` records every
@@ -40,8 +43,16 @@
 // `tests/system_termination_test.rs`; `function_ref_mbt_test.rs` replays
 // the traces, the stepped stop included.
 module function_ref {
+  type Action = Init | AddRef({ parent: int }) | RemoveRef({ r: int })
+    | StopActor({ a: int }) | WatchByActor({ r: int }) | WatchByRef({ w: int, r: int })
+    | WatchByRefDelivery({ w: int, r: int }) | UnwatchByRef({ w: int, r: int })
+    | SendTo({ r: int }) | BeginStop({ a: int }) | StopNextRef | CallbackFails | FinishStop | Escape
+
+  // Both simulation and named runs replay this action and its arguments.
+  var lastAction: Action
   var registered: Set[int]
   var parentOf: Set[(int, int)]
+  var ownedKeys: Set[(int, int)]
   var aliveActors: Set[int]
   var actorParent: Set[(int, int)]
   var deliveryWatchers: Set[(int, int)]
@@ -66,8 +77,10 @@ module function_ref {
     parents.filter(p => p._1 == r).fold(-1, (acc, p) => p._2)
 
   action init = all {
+    lastAction' = Init,
     registered' = Set(),
     parentOf' = Set(),
+    ownedKeys' = Set(),
     aliveActors' = Set(1, 2),
     actorParent' = Set((2, 1)),
     deliveryWatchers' = Set(),
@@ -99,6 +112,7 @@ module function_ref {
   action keepRefVars = all {
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
@@ -130,8 +144,9 @@ module function_ref {
   // Ends `refs` at once: notifies their watchers, drops the delivery
   // registrations of and by them, keeps the `watching` pairs whose
   // target ended (F3), and clears the watching pairs they held.
-  action endRefs(refs: Set[int]): bool = all {
+  action endRefs(refs: Set[int], remainingKeys: Set[(int, int)]): bool = all {
     registered' = registered.filter(x => not(refs.contains(x))),
+    ownedKeys' = remainingKeys,
     terminatedList' = refs.fold(terminatedList, (acc, r) => acc.concat(noticesForSeq(deliveryWatchers, watching, refs, r))),
     endNotices' = refs.fold(endNotices, (acc, r) => acc.concat(noticesForSeq(deliveryWatchers, watching, refs, r))),
     deliveryWatchers' = deliveryWatchers.filter(p => not(refs.contains(p._2)) and not(refs.contains(p._1))),
@@ -153,8 +168,10 @@ module function_ref {
     keepStopVars,
     stopper == -1,
     aliveActors.contains(parent),
+    lastAction' = AddRef({ parent: parent }),
     registered' = registered.union(Set(nextRef)),
     parentOf' = parentOf.union(Set((nextRef, parent))),
+    ownedKeys' = ownedKeys.union(Set((nextRef, parent))),
     nextRef' = nextRef + 1,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
@@ -175,11 +192,17 @@ module function_ref {
     addRef(parent)
   }
 
-  action removeRef(r: int): bool = all {
+  action removeRefWithKeys(r: int, remainingKeys: Set[(int, int)]): bool = all {
     registered.contains(r),
-    endRefs(Set(r)),
+    lastAction' = RemoveRef({ r: r }),
+    endRefs(Set(r), remainingKeys),
     keepStopVars,
   }
+
+  action removeRef(r: int): bool = removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))
+
+  // #475: the executor keeps an ownership key after the ref is gone.
+  action removeRefBugKeepsOwnedKey(r: int): bool = removeRefWithKeys(r, ownedKeys)
 
   action removeRefStep = {
     nondet r = registered.oneOf()
@@ -197,7 +220,9 @@ module function_ref {
       .union(aliveActors.filter(x => children.contains(parentOfRef(actorParent, x))))
     val refs = registered.filter(r => stoppedActors.contains(parentOfRef(parentOf, r)))
     all {
+      lastAction' = StopActor({ a: a }),
       registered' = registered.filter(x => not(refs.contains(x))),
+      ownedKeys' = ownedKeys.filter(p => not(refs.contains(p._1))),
       terminatedList' = refs.fold(terminatedList, (acc, r) => acc.concat(noticesForSeq(deliveryWatchers, watching, refs, r))),
       endNotices' = refs.fold(endNotices, (acc, r) => acc.concat(noticesForSeq(deliveryWatchers, watching, refs, r))),
       deliveryWatchers' = deliveryWatchers.filter(p => not(refs.contains(p._2)) and not(refs.contains(p._1))),
@@ -226,9 +251,11 @@ module function_ref {
     stopper == -1,
     keepStopVars,
     aliveActors.contains(a),
+    lastAction' = StopActor({ a: a }),
     aliveActors' = aliveActors.filter(x => x != a),
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
     watching' = watching,
@@ -247,9 +274,11 @@ module function_ref {
     keepStopVars,
     stopper == -1,
     registered.contains(r),
+    lastAction' = WatchByActor({ r: r }),
     deliveryWatchers' = deliveryWatchers.union(Set((Probe, r))),
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     watching' = watching,
@@ -281,9 +310,11 @@ module function_ref {
     stopper == -1,
     registered.contains(w),
     registered.contains(r),
+    lastAction' = WatchByRefDelivery({ w: w, r: r }),
     deliveryWatchers' = deliveryWatchers.union(Set((w, r))),
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     watching' = watching,
@@ -310,11 +341,13 @@ module function_ref {
     keepStopVars,
     stopper == -1,
     registered.contains(w),
+    lastAction' = WatchByRef({ w: w, r: r }),
     watching' = if (registered.contains(r)) watching.union(Set((w, r))) else watching,
     terminatedList' = if (registered.contains(r)) terminatedList else terminatedList.append((w, r)),
     endNotices' = endNotices,
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
@@ -336,10 +369,12 @@ module function_ref {
   action unwatchByRef(w: int, r: int): bool = all {
     keepStopVars,
     stopper == -1,
+    lastAction' = UnwatchByRef({ w: w, r: r }),
     watching' = watching.filter(p => p != (w, r)),
     mustStayWatching' = mustStayWatching.filter(p => p != (w, r)),
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
@@ -365,6 +400,7 @@ module function_ref {
   action sendTo(r: int): bool = all {
     keepStopVars,
     stopper == -1,
+    lastAction' = SendTo({ r: r }),
     forwarded' = if (registered.contains(r)) forwarded + 1 else forwarded,
     deadMessages' = if (registered.contains(r)) deadMessages else deadMessages + 1,
     runLog' = if (registered.contains(r)) runLog.append((clock, r)) else runLog,
@@ -372,6 +408,7 @@ module function_ref {
     clock' = clock + 1,
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
@@ -391,6 +428,7 @@ module function_ref {
   action sendToBugRunsEnded(r: int): bool = all {
     keepStopVars,
     stopper == -1,
+    lastAction' = SendTo({ r: r }),
     forwarded' = forwarded + 1,
     deadMessages' = deadMessages,
     runLog' = runLog.append((clock, r)),
@@ -398,6 +436,7 @@ module function_ref {
     clock' = clock + 1,
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
@@ -408,29 +447,30 @@ module function_ref {
     nextRef' = nextRef,
   }
 
-  // The double-cleanup defect: ending a ref notifies, and the parent
-  // stop notifies the same watchers again.
+  // One end notifies its watchers twice.
   action removeRefBugDoubleNotify(r: int): bool = all {
     keepStopVars,
     registered.contains(r),
     val notices = noticesForSeq(deliveryWatchers, watching, Set(r), r)
     all {
+      lastAction' = RemoveRef({ r: r }),
       registered' = registered.filter(x => x != r),
+      ownedKeys' = ownedKeys.filter(p => p._1 != r),
       terminatedList' = terminatedList.concat(notices).concat(notices),
       endNotices' = endNotices.concat(notices).concat(notices),
       deliveryWatchers' = deliveryWatchers.filter(p => p._2 != r and p._1 != r),
       watching' = watching.filter(p => p._1 != r),
       mustStayWatching' = mustStayWatching.filter(p => p._1 != r)
-        .union(watching.filter(p => p._2 == r and p._1 != r).map(p => p)),
+        .union(watching.filter(p => p._2 == r and p._1 != r)),
       parentOf' = parentOf,
       aliveActors' = aliveActors,
       actorParent' = actorParent,
       nextRef' = nextRef,
       forwarded' = forwarded,
-    deadMessages' = deadMessages,
-    runLog' = runLog,
-    endLog' = endLog,
-    clock' = clock,
+      deadMessages' = deadMessages,
+      runLog' = runLog,
+      endLog' = endLog.append((clock, r)),
+      clock' = clock + 1,
     }
   }
 
@@ -438,13 +478,15 @@ module function_ref {
   action removeRefBugAutoUnwatch(r: int): bool = all {
     keepStopVars,
     registered.contains(r),
+    lastAction' = RemoveRef({ r: r }),
     registered' = registered.filter(x => x != r),
+    ownedKeys' = ownedKeys.filter(p => p._1 != r),
     terminatedList' = terminatedList.concat(noticesForSeq(deliveryWatchers, watching, Set(r), r)),
     endNotices' = endNotices.concat(noticesForSeq(deliveryWatchers, watching, Set(r), r)),
     deliveryWatchers' = deliveryWatchers.filter(p => p._2 != r and p._1 != r),
     watching' = watching.filter(p => p._1 != r and p._2 != r),
     mustStayWatching' = mustStayWatching.filter(p => p._1 != r)
-      .union(watching.filter(p => p._2 == r and p._1 != r).map(p => p)),
+      .union(watching.filter(p => p._2 == r and p._1 != r)),
     parentOf' = parentOf,
     aliveActors' = aliveActors,
     actorParent' = actorParent,
@@ -452,8 +494,8 @@ module function_ref {
     forwarded' = forwarded,
     deadMessages' = deadMessages,
     runLog' = runLog,
-    endLog' = endLog,
-    clock' = clock,
+    endLog' = endLog.append((clock, r)),
+    clock' = clock + 1,
   }
 
   // The stepped stop of a parent whose child actors have already ended.
@@ -461,6 +503,7 @@ module function_ref {
     stopper == -1,
     aliveActors.contains(a),
     aliveActors.forall(x => parentOfRef(actorParent, x) != a),
+    lastAction' = BeginStop({ a: a }),
     pending' = range(0, nextRef).foldl([], (acc, r) =>
       if (registered.contains(r) and parentOfRef(parentOf, r) == a) acc.append(r) else acc),
     stopper' = a,
@@ -476,35 +519,36 @@ module function_ref {
     beginStop(a)
   }
 
-  // The parent's stop reaches the next reference of its snapshot. A
-  // reference that a callback already stopped is no longer registered,
-  // and the stop passes it by.
-  action stopNextRef: bool = all {
+  action advanceStop: bool = all {
     stopper != -1,
     pending.length() > 0,
-    if (registered.contains(pending.head())) endRefs(Set(pending.head())) else keepRefVars,
+    lastAction' = StopNextRef,
     pending' = pending.tail(),
     stopper' = stopper,
     failed' = failed,
     escaped' = escaped,
   }
 
+  // The parent's stop skips a reference that a callback already stopped.
+  action stopNextRef: bool = all {
+    advanceStop,
+    if (registered.contains(pending.head()))
+      endRefs(Set(pending.head()), ownedKeys.filter(p => p._1 != pending.head()))
+    else keepRefVars,
+  }
+
   // The defect of #637: the stop ends a reference of its snapshot again
   // although a callback stopped it first.
   action stopNextRefBugNoClaim: bool = all {
-    stopper != -1,
-    pending.length() > 0,
-    endRefs(Set(pending.head())),
-    pending' = pending.tail(),
-    stopper' = stopper,
-    failed' = failed,
-    escaped' = escaped,
+    advanceStop,
+    endRefs(Set(pending.head()), ownedKeys.filter(p => p._1 != pending.head())),
   }
 
   // A termination callback fails while the stop runs. The stop goes on.
   action callbackFails: bool = all {
     stopper != -1,
     not(failed),
+    lastAction' = CallbackFails,
     failed' = true,
     pending' = pending,
     stopper' = stopper,
@@ -516,6 +560,7 @@ module function_ref {
   action finishStop: bool = all {
     stopper != -1,
     pending.length() == 0,
+    lastAction' = FinishStop,
     aliveActors' = aliveActors.exclude(Set(stopper)),
     stopper' = -1,
     pending' = pending,
@@ -523,6 +568,7 @@ module function_ref {
     escaped' = escaped,
     registered' = registered,
     parentOf' = parentOf,
+    ownedKeys' = ownedKeys,
     actorParent' = actorParent,
     deliveryWatchers' = deliveryWatchers,
     watching' = watching,
@@ -542,6 +588,7 @@ module function_ref {
     failed,
     not(escaped),
     stopper == -1,
+    lastAction' = Escape,
     escaped' = true,
     pending' = pending,
     stopper' = stopper,
@@ -555,6 +602,7 @@ module function_ref {
     failed,
     not(escaped),
     stopper != -1,
+    lastAction' = Escape,
     escaped' = true,
     pending' = pending,
     stopper' = stopper,
@@ -584,6 +632,7 @@ module function_ref {
   val noForwardAfterRemoval = runLog.foldl(true, (ok, entry) => ok and endLog.foldl(true, (ok2, fin) => ok2 and (fin._2 != entry._2 or fin._1 > entry._1)))
   val watchSurvivesUntilUnwatchOrSelfStop = mustStayWatching.forall(p => watching.contains(p))
   val noOrphanRefs = registered.forall(r => aliveActors.contains(parentOfRef(parentOf, r)))
+  val ownedKeysMatchLiveRefs = ownedKeys == parentOf.filter(p => registered.contains(p._1))
   // Each reference ends at most once, however many stops reach it.
   val refEndsOnce = endLog.foldl(Set(), (s, e) => s.union(Set(e._2))).size() == endLog.length()
   // A failure of a callback leaves only after the stop it ran in has ended.
@@ -591,7 +640,7 @@ module function_ref {
   val invariant =
     terminatedExactlyOnce and terminatedOnlyAfterEnd and noForwardAfterRemoval
       and watchSurvivesUntilUnwatchOrSelfStop and noOrphanRefs
-      and refEndsOnce and escapedOnlyAfterTheStopEnds
+      and ownedKeysMatchLiveRefs and refEndsOnce and escapedOnlyAfterTheStopEnds
 
   run removalNotifiesWatchersExactlyOnceTest =
     init
@@ -599,6 +648,20 @@ module function_ref {
       .then(watchByActor(0))
       .then(removeRef(0))
       .expect(terminatedList == [(Probe, 0)] and registered == Set())
+
+  run removingARefReleasesOnlyItsOwnedKeyTest =
+    init
+      .then(addRef(2))
+      .then(addRef(1))
+      .expect(ownedKeys == Set((0, 2), (1, 1)))
+      .then(removeRef(0))
+      .expect(ownedKeys == Set((1, 1)) and invariant)
+
+  run bugRemovalKeepsAnOwnedKeyTest =
+    init
+      .then(addRef(2))
+      .then(removeRefBugKeepsOwnedKey(0))
+      .expect(not(ownedKeysMatchLiveRefs))
 
   run watchingSurvivesTheNoticeUntilUnwatchTest =
     init
@@ -705,6 +768,17 @@ module function_ref {
       .then(stopNextRefBugNoClaim)
       .expect(not(refEndsOnce) and not(terminatedExactlyOnce))
 
+  run aCallbackStopsAnUnwatchedSiblingOnceTest =
+    init
+      .then(addRef(2))
+      .then(addRef(2))
+      .then(beginStop(2))
+      .then(stopNextRef)
+      .then(removeRef(1))
+      .then(stopNextRef)
+      .then(finishStop)
+      .expect(endLog.foldl([], (ended, e) => ended.append(e._2)) == [0, 1] and invariant)
+
   run aFailedCallbackLetsTheStopFinishBeforeItLeavesTest =
     init
       .then(addRef(2))
@@ -726,4 +800,13 @@ module function_ref {
       .then(callbackFails)
       .then(escapeBugBeforeTheStopEnds)
       .expect(not(escapedOnlyAfterTheStopEnds))
+
+  run aNewStopForgetsAnEscapedFailureTest =
+    init
+      .then(beginStop(2))
+      .then(callbackFails)
+      .then(finishStop)
+      .then(escape)
+      .then(beginStop(1))
+      .expect(not(failed) and not(escaped))
 }
