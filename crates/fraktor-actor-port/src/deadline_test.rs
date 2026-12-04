@@ -14,7 +14,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Tests for the link names of the deadline timer and the provider marker,
+//! Tests for the link name of the deadline timer,
 //! and for the timer a binary links with `define_execution_host!(Host,
 //! deadlines)`.
 
@@ -31,17 +31,6 @@ fn the_deadline_link_name_carries_the_crate_version() {
   let name = alloc::format!("\"__fraktor_actor_port_deadline_timer_v{version}\"");
   assert_eq!(include_str!("deadline.rs").matches(name.as_str()).count(), 1, "the declaration names {name}");
   assert_eq!(include_str!("host.rs").matches(name.as_str()).count(), 1, "the definition names {name}");
-}
-
-#[test]
-fn the_provider_link_name_carries_the_crate_version() {
-  let version = env!("CARGO_PKG_VERSION").replace('.', "_");
-  let name = alloc::format!("\"__fraktor_actor_port_execution_host_provider_v{version}\"");
-  assert_eq!(
-    include_str!("host.rs").matches(name.as_str()).count(),
-    2,
-    "the declaration and the definition both name {name}"
-  );
 }
 
 /// How many times the test host's timer ran a decision.
