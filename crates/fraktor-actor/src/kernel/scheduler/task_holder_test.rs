@@ -122,7 +122,7 @@ fn run_on_close_directly_runs_only_pending_run_on_close_tasks() {
     Arc::clone(&executor),
   );
   assert!(!normal.runs_on_close());
-  assert!(!normal.run_on_close_directly());
+  assert!(!normal.run_on_close_with_catcher(None));
   assert_eq!(normal_runs.load(Ordering::SeqCst), 0);
 
   let close_runs = Arc::new(AtomicUsize::new(0));
@@ -135,8 +135,8 @@ fn run_on_close_directly_runs_only_pending_run_on_close_tasks() {
     Arc::clone(&executor),
   );
   assert!(on_close.runs_on_close());
-  assert!(on_close.run_on_close_directly());
-  assert!(!on_close.run_on_close_directly());
+  assert!(on_close.run_on_close_with_catcher(None));
+  assert!(!on_close.run_on_close_with_catcher(None));
   assert!(!on_close.execute_task());
   assert!(!on_close.cancel());
   assert_eq!(close_runs.load(Ordering::SeqCst), 1);
@@ -151,7 +151,7 @@ fn run_on_close_directly_runs_only_pending_run_on_close_tasks() {
     executor,
   );
   assert!(cancelled_on_close.cancel());
-  assert!(!cancelled_on_close.run_on_close_directly());
+  assert!(!cancelled_on_close.run_on_close_with_catcher(None));
   assert_eq!(cancelled_runs.load(Ordering::SeqCst), 0);
 }
 

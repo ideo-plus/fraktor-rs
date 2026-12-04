@@ -1648,6 +1648,25 @@ impl Executor {
   pub(crate) fn suspend_count_of(&self, target: &ActorRef) -> Option<usize> {
     self.mailbox_of(target).map(|mailbox| mailbox.suspend_count())
   }
+
+  pub(crate) fn new(root: ActorPath, boundary: Arc<dyn ShardBoundary>) -> Self {
+    Self::new_with_scheduler(root, boundary, SchedulerSettings::defaults(), None, FatalErrorSettings::defaults())
+  }
+
+  /// Registers `watcher` for `target` with a custom notice message.
+  pub(crate) fn watch_with(&self, watcher: &ActorRef, target: &ActorRef, message: Message) {
+    self.add_external_watch(watcher, target, Some(message));
+  }
+}
+
+impl ActorContext<'_> {
+  /// Asks every child to stop, without unwatching any of them, as
+  /// `ActorContext.stop` on each child does.
+  pub(crate) fn stop_children(&mut self) {
+    for child in self.children_snapshot() {
+      self.stop(&child);
+    }
+  }
 }
 
 #[cfg(test)]
