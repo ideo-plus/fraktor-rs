@@ -22,6 +22,8 @@
 
 //! An identifier generator that draws DNS message ids from randomness.
 
+#![deny(clippy::unreachable)]
+
 use core::cell::Cell;
 use core::hash::BuildHasher;
 use core::hash::Hasher;
@@ -50,7 +52,13 @@ thread_local! {
 /// `(rand.nextInt(65536) + Short.MinValue).toShort` mapping.
 #[derive(Debug)]
 pub struct RandomIdGenerator {
-  policy: IdGeneratorPolicy,
+  policy: RandomSource,
+}
+
+#[derive(Debug)]
+enum RandomSource {
+  ThreadLocalRandom,
+  SecureRandom,
 }
 
 impl RandomIdGenerator {
@@ -61,21 +69,34 @@ impl RandomIdGenerator {
   /// [`UnsupportedIdGeneratorPolicyError`] rather than quietly generating ids
   /// with another policy.
   pub fn new(policy: IdGeneratorPolicy) -> Result<Self, UnsupportedIdGeneratorPolicyError> {
-    match policy {
-      | IdGeneratorPolicy::ThreadLocalRandom | IdGeneratorPolicy::SecureRandom => Ok(Self { policy }),
-      | IdGeneratorPolicy::EnhancedDoubleHashRandom => Err(UnsupportedIdGeneratorPolicyError::new(policy)),
-    }
+    let policy = match policy {
+      | IdGeneratorPolicy::ThreadLocalRandom => RandomSource::ThreadLocalRandom,
+      | IdGeneratorPolicy::SecureRandom => RandomSource::SecureRandom,
+      | IdGeneratorPolicy::EnhancedDoubleHashRandom => return Err(UnsupportedIdGeneratorPolicyError::new(policy)),
+    };
+    Ok(Self { policy })
   }
 
   /// Returns the policy this generator uses.
   pub fn policy(&self) -> IdGeneratorPolicy {
-    self.policy
+    match self.policy {
+      | RandomSource::ThreadLocalRandom => IdGeneratorPolicy::ThreadLocalRandom,
+      | RandomSource::SecureRandom => IdGeneratorPolicy::SecureRandom,
+    }
+  }
+
+  fn next_id_from(&self, sources: &DrawSources) -> Result<i16, IdGenerationError> {
+    let draw = match self.policy {
+      | RandomSource::ThreadLocalRandom => (sources.thread_local)(),
+      | RandomSource::SecureRandom => (sources.secure)()?,
+    };
+    Ok(to_id(draw))
   }
 }
 
 impl IdGenerator for RandomIdGenerator {
   fn next_id(&self) -> Result<i16, IdGenerationError> {
-    next_id_from(self.policy, &SYSTEM_SOURCES)
+    self.next_id_from(&SYSTEM_SOURCES)
   }
 }
 
@@ -89,18 +110,7 @@ struct DrawSources {
 
 const SYSTEM_SOURCES: DrawSources = DrawSources { thread_local: next_thread_local_draw, secure: next_secure_draw };
 
-// Draws from the source that `policy` selects and maps the draw to an id.
-fn next_id_from(policy: IdGeneratorPolicy, sources: &DrawSources) -> Result<i16, IdGenerationError> {
-  let draw = match policy {
-    | IdGeneratorPolicy::ThreadLocalRandom => Ok((sources.thread_local)()),
-    | IdGeneratorPolicy::SecureRandom => (sources.secure)(),
-    | IdGeneratorPolicy::EnhancedDoubleHashRandom => unreachable!("`new` rejects EnhancedDoubleHashRandom"),
-  };
-  draw.map(to_id)
-}
-
-// The original maps a `nextInt(65536)` draw `x` to `x - Short.MinValue`; with
-// `Short.MinValue` at -32768 that is `x - 32768`, which lands in `i16`'s range.
+// The original adds `Short.MinValue` (-32768) to a `nextInt(65536)` draw.
 fn to_id(draw: u16) -> i16 {
   (i32::from(draw) - 32768) as i16
 }
