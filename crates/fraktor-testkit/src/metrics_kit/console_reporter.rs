@@ -16,6 +16,8 @@
 
 //! The reporter that prints the registered metrics.
 
+#![deny(clippy::unreachable)]
+
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::io;
@@ -271,11 +273,11 @@ fn banner(name: &str) -> String {
 }
 
 /// The readings of one section, in UTF-16 code unit order of their keys.
-fn sorted(
-  readings: &[(String, MetricReading)],
-  keep: impl Fn(&MetricReading) -> bool,
-) -> Vec<&(String, MetricReading)> {
-  let mut section: Vec<&(String, MetricReading)> = readings.iter().filter(|(_, reading)| keep(reading)).collect();
+fn sorted<'a, T>(
+  readings: &'a [(String, MetricReading)],
+  project: impl Fn(&'a MetricReading) -> Option<T>,
+) -> Vec<(&'a String, T)> {
+  let mut section: Vec<_> = readings.iter().filter_map(|(key, reading)| Some((key, project(reading)?))).collect();
   section.sort_by_cached_key(|(key, _)| key.encode_utf16().collect::<Vec<u16>>());
   section
 }
@@ -319,6 +321,11 @@ pub(crate) fn render_classified(
   }
 }
 
+enum GaugeReading<'a> {
+  Average(f64),
+  FileDescriptor(&'a FileDescriptorReading),
+}
+
 /// The gauge section: averaging gauges and file descriptor gauges, each
 /// printed with its value.
 fn render_gauges(
@@ -326,55 +333,55 @@ fn render_gauges(
   line_separator: &str,
   output: &mut dyn Write,
 ) -> Result<(), ReportFailure> {
-  let section = sorted(readings, |reading| {
-    matches!(reading, MetricReading::AveragingGauge { .. } | MetricReading::FileDescriptor(_))
+  let section = sorted(readings, |reading| match reading {
+    | MetricReading::AveragingGauge { value } => Some(GaugeReading::Average(*value)),
+    | MetricReading::FileDescriptor(reading) => Some(GaugeReading::FileDescriptor(reading)),
+    | _ => None,
   });
-  if section.is_empty() {
+  let Some((_, first)) = section.first() else {
     return Ok(());
-  }
-  let first = match &section[0].1 {
-    | MetricReading::AveragingGauge { .. } => "AveragingGauge",
-    | MetricReading::FileDescriptor(reading) => reading.banner_name(),
-    | _ => unreachable!("the gauge section holds only gauges"),
+  };
+  let first = match first {
+    | GaugeReading::Average(_) => "AveragingGauge",
+    | GaugeReading::FileDescriptor(reading) => reading.banner_name(),
   };
   write_line_classified(output, &banner(first), line_separator)?;
   for (key, reading) in &section {
     write_line_classified(output, &format!("  {key}"), line_separator)?;
     match reading {
-      | MetricReading::AveragingGauge { value } => {
+      | GaugeReading::Average(value) => {
         write_line_classified(
           output,
           &format!("             value = {}", java_double_to_string(*value)),
           line_separator,
         )?;
       },
-      | MetricReading::FileDescriptor(FileDescriptorReading::Open(Some(count))) => {
+      | GaugeReading::FileDescriptor(FileDescriptorReading::Open(Some(count))) => {
         write_line_classified(output, &format!("             value = {count}"), line_separator)?;
       },
-      | MetricReading::FileDescriptor(FileDescriptorReading::Max(Some(limit))) => {
+      | GaugeReading::FileDescriptor(FileDescriptorReading::Max(Some(limit))) => {
         write_line_classified(output, &format!("             value = {limit}"), line_separator)?;
       },
-      | MetricReading::FileDescriptor(FileDescriptorReading::Ratio(ratio)) => {
+      | GaugeReading::FileDescriptor(FileDescriptorReading::Ratio(ratio)) => {
         write_line_classified(
           output,
           &format!("             value = {}", java_double_to_string(*ratio)),
           line_separator,
         )?;
       },
-      | MetricReading::FileDescriptor(FileDescriptorReading::Open(None) | FileDescriptorReading::Max(None)) => {
+      | GaugeReading::FileDescriptor(FileDescriptorReading::Open(None) | FileDescriptorReading::Max(None)) => {
         return Err(ReportFailure::gauge(io::Error::new(
           io::ErrorKind::Unsupported,
           "no file descriptor reading on this platform",
         )));
       },
-      | MetricReading::FileDescriptor(FileDescriptorReading::Failed { error, .. }) => {
+      | GaugeReading::FileDescriptor(FileDescriptorReading::Failed { error, .. }) => {
         let error =
           error.lock().expect("reading error lock").take().unwrap_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "no file descriptor reading on this platform")
           });
         return Err(ReportFailure::gauge(error));
       },
-      | _ => unreachable!("the gauge section holds only gauges"),
     }
   }
   write_line_classified(output, "", line_separator)
@@ -387,17 +394,17 @@ fn render_averaging_gauges(
   line_separator: &str,
   output: &mut dyn Write,
 ) -> Result<(), ReportFailure> {
-  let section = sorted(readings, |reading| matches!(reading, MetricReading::AveragingGauge { .. }));
+  let section = sorted(readings, |reading| match reading {
+    | MetricReading::AveragingGauge { value } => Some(*value),
+    | _ => None,
+  });
   if section.is_empty() {
     return Ok(());
   }
   write_line_classified(output, &banner("AveragingGauge"), line_separator)?;
-  for (key, reading) in &section {
-    let MetricReading::AveragingGauge { value } = reading else {
-      unreachable!("the averaging gauge section holds only averaging gauges")
-    };
+  for (key, value) in section {
     write_line_classified(output, &format!("  {key}"), line_separator)?;
-    write_line_classified(output, &format!("                avg = {}", format_fixed(*value, 2, 2)), line_separator)?;
+    write_line_classified(output, &format!("                avg = {}", format_fixed(value, 2, 2)), line_separator)?;
   }
   write_line_classified(output, "", line_separator)
 }
@@ -408,23 +415,23 @@ fn render_timers(
   line_separator: &str,
   output: &mut dyn Write,
 ) -> Result<(), ReportFailure> {
-  let section = sorted(readings, |reading| matches!(reading, MetricReading::KnownOpsInTimespanTimer { .. }));
+  let section = sorted(readings, |reading| match reading {
+    | MetricReading::KnownOpsInTimespanTimer { ops, elapsed_nanos } => Some((*ops, *elapsed_nanos)),
+    | _ => None,
+  });
   if section.is_empty() {
     return Ok(());
   }
   write_line_classified(output, &banner("KnownOpsInTimespanTimer"), line_separator)?;
-  for (key, reading) in &section {
-    let MetricReading::KnownOpsInTimespanTimer { ops, elapsed_nanos } = reading else {
-      unreachable!("the timer section holds only timers")
-    };
+  for (key, (ops, elapsed_nanos)) in section {
     write_line_classified(output, &format!("  {key}"), line_separator)?;
     write_line_classified(output, &format!("               ops = {ops}"), line_separator)?;
     write_line_classified(
       output,
-      &format!("              time = {}", pretty_signed_nanos(*elapsed_nanos)),
+      &format!("              time = {}", pretty_signed_nanos(elapsed_nanos)),
       line_separator,
     )?;
-    let ops_per_second = operations_per_second(*elapsed_nanos, *ops);
+    let ops_per_second = operations_per_second(elapsed_nanos, ops);
     write_line_classified(
       output,
       &format!("             ops/s = {}", format_fixed(ops_per_second, 2, 2)),
@@ -432,7 +439,7 @@ fn render_timers(
     )?;
     // The conversion saturates as the original's conversion to a long
     // does, and a NaN average becomes zero.
-    let avg_nanos = average_nanos(*elapsed_nanos, *ops);
+    let avg_nanos = average_nanos(elapsed_nanos, ops);
     if avg_nanos == i64::MIN {
       return Err(ReportFailure::formatting(io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -451,15 +458,15 @@ fn render_histograms(
   line_separator: &str,
   output: &mut dyn Write,
 ) -> Result<(), ReportFailure> {
-  let section = sorted(readings, |reading| matches!(reading, MetricReading::HdrHistogram { .. }));
+  let section = sorted(readings, |reading| match reading {
+    | MetricReading::HdrHistogram { snapshot, unit } => Some((snapshot, unit)),
+    | _ => None,
+  });
   if section.is_empty() {
     return Ok(());
   }
   write_line_classified(output, &banner("HdrHistogram"), line_separator)?;
-  for (key, reading) in &section {
-    let MetricReading::HdrHistogram { snapshot, unit } = reading else {
-      unreachable!("the histogram section holds only histograms")
-    };
+  for (key, (snapshot, unit)) in section {
     write_line_classified(output, &format!("  {key}"), line_separator)?;
     write_line_classified(output, &format!("               min = {} {unit}", snapshot.min), line_separator)?;
     write_line_classified(output, &format!("               max = {} {unit}", snapshot.max), line_separator)?;
