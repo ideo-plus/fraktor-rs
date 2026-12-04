@@ -54,3 +54,51 @@ fn run_detached(&self, job: Box<dyn FnOnce() + Send>) -> Result<(), Box<dyn FnOn
 - オーナーの方針「再エクスポートは利用者向けの機能であって、ライブラリ開発者自身が使う機能ではない」との関係：案 a の9件は、利用者の旧いパスを保つためだけのものである。ライブラリの中（kernel、バンドルの中の試験）は、定義の元のパス（kernel の crate の `pattern` など）を使い、再公開のパスは使わない（S7 の `TerminationWaitError` と同じ扱い）。再公開の定義をいつ決めるかはオーナーの判断で、S10 の前に、この9件を1つずつ承認するか、まとめて扱うかを決めてもらう。
 - 案 a の9件は、S7 の1件と同じく、ファイルとパスの全体の完全一致で通し、拒否の対照を付ける。例外を外すことは #1045 で追う。
 - 決まらないまま S10 に入る場合は、S10 のうち、この6つのメソッドと9つの型の移動だけを後回しにし、ほかの移動（kernel の crate の分割の残り）を先に進める。
+
+## 補足（元帥の確認 msg_18f8d12fa8eb）
+
+### 4. 既定に届く host の構成
+
+前提：#953 の公開の本文が対象にするのは、no_std の自前の host である。今の std のバンドルは、adaptor-std の `StdExecutionHost` をリンクする（記号を定めるのはバンドルだけで、`links` が版の違うバンドルの併用を拒む。#999）。
+
+| 構成 | host | ask と watch の期限 | 既定に届くか | 確かめ |
+|:--|:--|:--|:--|:--|
+| 今：std のバンドル（既定） | adaptor-std の `StdExecutionHost` | 組まれる。S10 では host の2つのメソッドを使う | 届かない（両方を実装する） | 今の ask の試験（受け入れの試験5本、止まった watcher）が通る。S10 では同じ試験を host の口で流す |
+| 今：`--no-default-features` のバンドル | バンドルの noop の host | 組まれない（ask は std のときだけ） | 届かない | `tools/no-test-support-verify` の `--no-default-features` で、ask の公開の口が無いことを compile_fail（エラーコードつき）で確かめる（S10 で足す） |
+| 今：no_std の自前の host（#953） | 利用者の host | 組まれない | 届かない | 同上 |
+| S10 で足す：kernel の crate を直に使い、feature `blocking-api` を有効にして、自前の host を定める | 利用者の host | 組まれる | 届く（2つのメソッドを書かなければ） | S10 の段で、既定の host の試験で、watch の時点の結果（下の5）を確かめる |
+
+- 今の利用者が選べる構成では、既定には届かない。届くのは S10 で足す構成（kernel の crate を直に使う利用者）だけである。
+- S10 の構成の確かめは、kernel の crate ができてからでないと組めない。承認の範囲のコマンド（kernel の crate の単体試験）で、S10 の段で流す。
+
+### 5. 既定のときの振る舞いと、今の期限の振る舞いとの照合
+
+| 場合 | 今の振る舞い（std） | 既定のときの振る舞い | 照らし合わせ |
+|:--|:--|:--|:--|
+| `schedule_after` に対応しない host で、期限つきの ask の返事先を watch する | 期限の時刻に、watcher へ通知が出る | watch を処理する時点で kernel が panic する | watcher の系の駆動の中で panic が起きるので、同じ駆動の中の別の watcher の処理も止まる。黙って通知が消えることと、boundary の時計で代わりに撃つことは避けられるが、別の watcher に影響する |
+| `schedule_after` だけを実装し、`run_detached` が既定（`Err(job)`）の host | 期限の判定は時計のスレッドで、通知の配達は別のスレッドで行う。止まった watcher があっても、別の ask の期限は遅れない | 配達が、時計の文脈でその場で走る | 止まった watcher が時計の文脈を止め、別の ask の期限の判定と通知が遅れる。`a_blocked_ask_watcher_does_not_delay_another_ask_deadline` が守る性質に反する |
+
+この照合から、2の推奨を次のように改める。
+
+- 2つのメソッドは、片方だけを実装できない形にする。案：`schedule_after` の既定だけを持ち、`run_detached` は「`schedule_after` を実装する host は必ず実装する」ことを契約に書き、kernel は `schedule_after` が `Some` を返したのに `run_detached` が `Err` を返したら、その場で配達せずに panic する。または、1つのメソッドにまとめる（`schedule_after(delay, decide, deliver)` のように、判定の job と配達の job を一緒に渡し、host が配達を時計の文脈の外で行うことを契約にする）。
+- `schedule_after` に対応しない host で watch するときの panic は、別の watcher に影響する。代わりに、watch を受けた時点では panic せず、その ask の期限の通知を「答えを受けたとき、または待ちが期限を見たとき」に出す（期限の時刻には出ない）形もある。これは通知が遅れるが消えない形で、今の振る舞い（期限の時刻に出る）とは違う。どちらを採るかは、オーナーの判断にする。
+
+### 6. ask の9つの型：再公開の元の完全なパスと feature（案 a のとき）
+
+S10 では、kernel の crate の根に `pub mod kernel` を置く（設計 D5）。定義の置き場所は、S7〜S9 の表（s7-s9-reexports）と Pekko の名前空間に合わせる。
+
+| 型 | 旧いパス（保つ） | 再公開の元（kernel の crate） | feature |
+|:--|:--|:--|:--|
+| `AskFuture` | `fraktor_actor::adaptor::AskFuture` | `fraktor_actor_kernel::kernel::pattern::AskFuture` | kernel の crate の `blocking-api`（バンドルの `std` が有効にする） |
+| `AskError` | `fraktor_actor::adaptor::AskError` | `fraktor_actor_kernel::kernel::pattern::AskError` | 同上 |
+| `StatusAskFuture` | `fraktor_actor::adaptor::StatusAskFuture` | `fraktor_actor_kernel::kernel::pattern::StatusAskFuture` | 同上 |
+| `StatusAskError` | `fraktor_actor::adaptor::StatusAskError` | `fraktor_actor_kernel::kernel::pattern::StatusAskError` | 同上 |
+| `StatusReply` | `fraktor_actor::adaptor::StatusReply` | `fraktor_actor_kernel::kernel::pattern::StatusReply` | 同上 |
+| `StatusReplyAck` | `fraktor_actor::adaptor::StatusReplyAck` | `fraktor_actor_kernel::kernel::pattern::StatusReplyAck` | 同上 |
+| `ErrorMessage` | `fraktor_actor::adaptor::ErrorMessage` | `fraktor_actor_kernel::kernel::pattern::ErrorMessage` | 同上 |
+| `ResolveOneFuture` | `fraktor_actor::adaptor::ResolveOneFuture` | `fraktor_actor_kernel::kernel::actor::ResolveOneFuture` | 同上 |
+| `ActorNotFound` | `fraktor_actor::adaptor::ActorNotFound` | `fraktor_actor_kernel::kernel::actor::ActorNotFound` | 同上 |
+
+- `pattern` は Pekko の `org.apache.pekko.pattern`（`ask`、`StatusReply`、`AskTimeoutException`）に、`actor` は `org.apache.pekko.actor`（`ActorSelection.resolveOne`、`ActorNotFound`）に合わせた。
+- `StatusReply`、`StatusReplyAck`、`ErrorMessage` は no_std でも成り立つ値の型だが、今は std のときだけ公開されている。公開の範囲を広げないために、同じく `blocking-api` の下に置く（広げるなら別に判断する）。
+- 9件とも、再公開はバンドルの `src/adaptor.rs` のトップレベルで、ファイルとパスの全体の完全一致で許す（S7 の1件と同じ）。ライブラリの中は、再公開のパスでなく、上の定義の元を使う。
