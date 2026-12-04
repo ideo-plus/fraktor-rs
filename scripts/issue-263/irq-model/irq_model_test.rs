@@ -7,9 +7,7 @@ extern crate alloc;
 use std::rc::Rc;
 
 #[allow(dead_code)] // The native controls additionally call the wrapping assertion.
-#[path = "../checks.rs"]
 mod checks;
-#[path = "../critical.rs"]
 mod critical;
 #[path = "../../../crates/fraktor-actor/src/kernel/id_allocator.rs"]
 mod id_allocator;
