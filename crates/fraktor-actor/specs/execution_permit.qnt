@@ -41,6 +41,13 @@ module execution_permit {
   pure val REUSED = 2
   pure val REFUSED = 3
   pure val RETURNED = 4
+  // The outcomes of `readDeadLetters` and `publishFrom` below, which leave
+  // the stacks and the permits as they are. READ_REFUSED and CUT are only
+  // reached by the broken versions.
+  pure val READ = 5
+  pure val READ_REFUSED = 6
+  pure val PUBLISHED = 7
+  pure val CUT = 8
 
   var depth: int -> int
   var frameSys: (int, int) -> int
@@ -131,6 +138,54 @@ module execution_permit {
     lastSystem' = 0,
   }
 
+  // A read of the system's dead letters from `t`, through the handle an
+  // actor took with `context.system()` before it stopped (#430, Pekko's
+  // `ActorLifeCycleSpec` "have a non null context after termination"). The
+  // handle the executor owns is read without the permit, so a read from a
+  // thread while another one drives the system answers at once. With
+  // `borrows`, the read goes through the permit, as before #430: it reuses a
+  // permit its thread holds and is refused while another thread holds it.
+  action readDeadLettersWith(t: int, s: int, borrows: bool): bool = all {
+    depth' = depth,
+    frameSys' = frameSys,
+    frameTake' = frameTake,
+    takenAt' = takenAt,
+    owner' = owner,
+    last' = if (borrows and owner.get(s) != 0 and owner.get(s) != t) READ_REFUSED else READ,
+    lastThread' = t,
+    lastSystem' = s,
+  }
+
+  action readDeadLetters(t: int, s: int): bool = readDeadLettersWith(t, s, false)
+
+  action bugReadDeadLettersBorrowing(t: int, s: int): bool = readDeadLettersWith(t, s, true)
+
+  // `run_until_idle` on `s` from `t`, whose drain leaves a publication of the
+  // event stream's unsubscriber (#688 C8). The first stage is a call that
+  // takes or reuses the permit and returns. The publication then sends the
+  // event outside any borrow and borrows `s` again with `try_lend` for the
+  // rest of the drain, which reuses a permit its thread holds by the same
+  // rule as the first stage, so the drain goes on to the end. Without
+  // `reuses`, the second stage cannot take the permit its own thread holds
+  // further out: the rest of the drain is queued again for a later driver
+  // and the call returns first. Another thread holding the permit refuses
+  // the first stage, which `call` already shows, so it is left out here.
+  action publishFromWith(t: int, s: int, reuses: bool): bool = all {
+    owner.get(s) == 0 or owner.get(s) == t,
+    depth' = depth,
+    frameSys' = frameSys,
+    frameTake' = frameTake,
+    takenAt' = takenAt,
+    owner' = owner,
+    last' = if (owner.get(s) == 0 or reuses) PUBLISHED else CUT,
+    lastThread' = t,
+    lastSystem' = s,
+  }
+
+  action publishFrom(t: int, s: int): bool = publishFromWith(t, s, true)
+
+  action bugPublishWithoutReuse(t: int, s: int): bool = publishFromWith(t, s, false)
+
   action step = {
     nondet t = threads.oneOf()
     nondet s = systems.oneOf()
@@ -155,14 +210,22 @@ module execution_permit {
       implies (if (frameTake.get((t, i))) takenAt.get((t, s)) == i else takenAt.get((t, s)) < i)
   )))
 
-  val invariant = oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord
+  // A read of the dead letters is never refused (#430).
+  val deadLettersAnswer = last != READ_REFUSED
 
-  // Each run below has a Rust counterpart in
-  // crates/fraktor-actor/tests/system_reentry_test.rs that drives the real
-  // executor through the same steps, and every run is replayed step by step
-  // against both builds from the fixture
-  // tools/no-std-reentry-verify/tests/execution_permit_traces.json
-  // (scripts/execution_permit_traces.py).
+  // A drain that publishes runs to its end before the call returns (#688 C8).
+  val drainEnds = last != CUT
+
+  val invariant =
+    oneDriver and ownerMatchesRecord and recordNamesATake and framesMatchRecord and deadLettersAnswer and drainEnds
+
+  // The runs of `call`, `leave` and `unwindAll` below have a Rust
+  // counterpart in crates/fraktor-actor/tests/system_reentry_test.rs that
+  // drives the real executor through the same steps. Every run that is not a
+  // broken version is replayed step by step against both builds from the
+  // fixture tools/no-std-reentry-verify/tests/execution_permit_traces.json
+  // (scripts/execution_permit_traces.py), and the broken versions of
+  // `readDeadLetters` and `publishFrom` from fixtures of their own.
 
   // Reentry from receive on the same thread is reused
   // (`run_one_from_receive_delivers_to_another_actor_before_the_receive_returns`).
@@ -209,4 +272,32 @@ module execution_permit {
       .then(call(2, 2)).expect(last == REUSED)
       .then(leave(2)).then(leave(2)).expect(owner.get(2) == 0)
       .then(call(1, 2)).expect(last == TAKEN and owner.get(1) == 1 and owner.get(2) == 1 and invariant)
+
+  // A handle kept from a stopped actor reads the dead letters while another
+  // thread drives the system, from its own thread and from the driver
+  // (`a_handle_from_a_stopped_actor_reads_dead_letters_on_another_thread`).
+  run deadLettersFromAnotherThreadTest =
+    init.then(readDeadLetters(2, 1)).expect(last == READ)
+      .then(call(1, 1)).expect(last == TAKEN)
+      .then(readDeadLetters(2, 1)).expect(last == READ and owner.get(1) == 1)
+      .then(readDeadLetters(1, 1)).expect(last == READ)
+      .then(leave(1)).expect(owner.get(1) == 0 and invariant)
+
+  // A drain that publishes from inside a receive runs to its end before the
+  // call returns, as it does from a thread that holds no permit
+  // (`a_drain_inside_a_receive_delivers_what_its_publication_sent`).
+  run publicationDrainsInsideAReceiveTest =
+    init.then(publishFrom(1, 1)).expect(last == PUBLISHED)
+      .then(call(1, 1)).expect(last == TAKEN)
+      .then(publishFrom(1, 1)).expect(last == PUBLISHED and owner.get(1) == 1)
+      .then(call(1, 2)).expect(last == TAKEN)
+      .then(publishFrom(1, 1)).expect(last == PUBLISHED)
+      .then(leave(1)).then(leave(1)).expect(owner.get(1) == 0 and invariant)
+
+  // The broken versions break the invariant.
+  run bugReadDeadLettersBorrowingTest =
+    init.then(call(1, 1)).then(bugReadDeadLettersBorrowing(2, 1)).expect(not(deadLettersAnswer))
+
+  run bugPublishWithoutReuseTest =
+    init.then(call(1, 1)).then(bugPublishWithoutReuse(1, 1)).expect(not(drainEnds))
 }
