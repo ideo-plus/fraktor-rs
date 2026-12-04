@@ -37,7 +37,7 @@ class ManifestCheckTest(unittest.TestCase):
         self.assertEqual(check.main(["--repo", str(REPO)]), 0)
 
     def test_a_dependency_version_changed_on_one_side_fails(self) -> None:
-        self.edit(check.COPY, 'linkme = "0.3.38"', 'linkme = "0.3.37"')
+        self.edit(check.COPY, 'linkme = "=0.3.38"', 'linkme = "=0.3.37"')
         self.assertEqual(check.main(["--repo", str(self.root)]), 1)
 
     def test_a_target_table_only_in_the_bundle_fails(self) -> None:
