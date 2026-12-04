@@ -18,6 +18,33 @@
       "run": "tellAfterStopTest",
       "replay": "stopped-mailbox-tell"
     },
+    "bug-395": {
+      "issue": 395,
+      "tracking_issue": 891,
+      "behavior": "Escalate を選んだ判断と、例外を投げた decider は失敗を publish せず、その上で判断した祖先が一度だけ publish する",
+      "spec": "crates/fraktor-actor/specs/escalate_supervision.qnt",
+      "module": "escalate_supervision",
+      "run": "escalationIsPublishedOnlyWhereItIsDecidedTest",
+      "replay": "escalation-publish"
+    },
+    "bug-396": {
+      "issue": 396,
+      "tracking_issue": 891,
+      "behavior": "トップレベルのアクターが終わるたびに、/user の戦略の handleChildTerminated のフックが一度走る",
+      "spec": "crates/fraktor-actor/specs/escalate_supervision.qnt",
+      "module": "escalate_supervision",
+      "run": "theUserHookRunsForEveryTopLevelEndTest",
+      "replay": "user-guardian-hook"
+    },
+    "bug-398": {
+      "issue": 398,
+      "tracking_issue": 891,
+      "behavior": "Directive::Escalate は子の原因を包み直さずに親へ上げ、/user を越えても子の原因のまま報告する",
+      "spec": "crates/fraktor-actor/specs/escalate_supervision.qnt",
+      "module": "escalate_supervision",
+      "run": "anEscalatedFailureKeepsTheChildsCauseTest",
+      "replay": "escalated-cause"
+    },
     "bug-430": {
       "issue": 430,
       "behavior": "停止したアクターが残したハンドルから、別のスレッドが系を駆動していても dead letters を読める",
