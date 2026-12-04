@@ -85,7 +85,7 @@ S10-3 で kernel を crate `fraktor-actor-kernel` に分けるため、再公開
 
 ## kernel からの再公開（#931 の S7、#947）
 
-一覧 `KERNEL` は、`fraktor-actor` が自分の kernel から再公開する1件だけを許す。S10-3 で kernel を crate に分けるまでの許可で、crates を動かす PR で消し、`KERNEL_CRATE` の同じ名前の1件に替わる。`src/adaptor.rs` のトップレベルの `pub use crate::kernel::actor_system::TerminationWaitError;` である。S7 で型を adaptor から kernel に移し、`fraktor_actor::adaptor::TerminationWaitError` のパスを保つためのもので、オーナーが元帥の項目1955 の回答 `e37300` で承認した。
+一覧 `KERNEL` は、`fraktor-actor` が自分の kernel から再公開する1件だけを許す。`src/adaptor.rs` のトップレベルの `pub use crate::kernel::actor_system::TerminationWaitError;` である。S10-3 で kernel を crate に分けるまでの許可で、crates を動かす PR で消し、`KERNEL_CRATE` の同じ名前の1件に替わる。S7 で型を adaptor から kernel に移し、`fraktor_actor::adaptor::TerminationWaitError` のパスを保つためのもので、オーナーが元帥の項目1955 の回答 `e37300` で承認した。
 
 - 設計上の根拠：終了の判断（上限、終わったか、回すか、待つか）と、その結果の誤りの型は、kernel が持つ。`close` の戻り値の型なので、kernel が知る必要がある。外側のバンドルだけが、同じ型を今までの std 向けの公開面（`fraktor_actor::adaptor`）へ渡す。adaptor の側に型を残すと、kernel が adaptor を知ることになり、依存の向きが逆になる。型を port に置けば例外は要らないが、終了の待ちは port の契約ではない。この形なら adaptor から kernel への依存も増やさず、`adaptor` のモジュールが std のときだけ組まれるので、no_std には公開しない。「再公開したいから」ではなく、この依存の向きと公開の範囲を両立させるための例外である。
 - この例外は、#1045（module-wiring の個別の例外を、構造の規則でなくす）で外すことを追う。

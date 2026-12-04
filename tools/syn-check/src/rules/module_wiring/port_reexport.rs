@@ -68,11 +68,10 @@ struct Dependency {
 
 /// The re-exports from the port: S1 (#940), S4 (#943) and S6b (#942). The
 /// files move to `fraktor-actor-kernel` in S10-3 (#950), and that crate
-/// re-exports them from then on.
+/// re-exports them from then on. `fraktor-actor` is a re-exporter only while
+/// the files have not moved yet: the crates PR of S10-3 (#950) removes it.
 const PORT: Source = Source {
   krate: "fraktor_actor_port",
-  // `fraktor-actor` is here only while the files have not moved yet: the
-  // crates PR of S10-3 (#950) removes it.
   reexporters: &["fraktor-actor-kernel", "fraktor-actor"],
   origin: Origin::Sibling(Dependency {
     package: "fraktor-actor-port",
