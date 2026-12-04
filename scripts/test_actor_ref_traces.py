@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import sys
 
-from quint_run_fixtures import ROOT, Fixture, Mutant, generate
+from quint_fixtures import ROOT, Fixture, Mutant
+from quint_run_fixtures import generate
 
 FIXTURE = Fixture(
     spec="crates/fraktor-actor/specs/test_actor_ref.qnt",
