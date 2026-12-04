@@ -119,7 +119,6 @@ fn a_dead_letter_names_the_payload_under_the_kernel_path() {
   assert_named_under(payload, "byte_string");
   let expected =
     format!("Message [{payload}] from {test_actor} to {dead_actor} was not delivered. [1] dead letters encountered");
-  println!("dead letter: {expected}");
   let system = spec.system_mut();
   EventFilter::info().start(&expected).with_occurrences(1).intercept(system, || {
     dead_actor.tell(ByteString::empty(), test_actor.clone());

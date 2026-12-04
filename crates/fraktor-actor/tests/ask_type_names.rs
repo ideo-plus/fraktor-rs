@@ -28,8 +28,8 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::{
-  attach_wait_driver, ActorNotFound, AskError, AskFuture, ChannelBoundary, ErrorMessage, ResolveOneFuture, StatusAskError,
-  StatusAskFuture, StatusReply, StatusReplyAck,
+  attach_wait_driver, ActorNotFound, AskError, AskFuture, ChannelBoundary, ErrorMessage, ResolveOneFuture,
+  StatusAskError, StatusAskFuture, StatusReply, StatusReplyAck,
 };
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
@@ -40,7 +40,6 @@ use fraktor_actor::kernel::timeout::Timeout;
 const DEFINED_UNDER: &str = "fraktor_actor::adaptor::";
 
 fn assert_defined_in_the_adaptor(name: &str) {
-  println!("type_name: {name}");
   assert!(name.starts_with(DEFINED_UNDER), "{name} is not defined under the adaptor");
 }
 
@@ -53,14 +52,12 @@ fn the_nine_types_are_built_through_their_old_paths() {
   let ask: AskFuture = silent.ask("question");
   let wait: AskError = ask.try_await_result(Duration::ZERO).expect_err("nobody answers");
   let status_ask: StatusAskFuture = silent.ask_with_status("question", Timeout::new(Duration::from_millis(1)));
-  let status_failure: StatusAskError =
-    status_ask.try_await_result(Duration::from_secs(1)).expect_err("nobody answers");
+  let status_failure: StatusAskError = status_ask.try_await_result(Duration::from_secs(1)).expect_err("nobody answers");
   let reply: StatusReply = StatusReply::error_message("refused");
   let error: &ErrorMessage = reply.get_error().and_then(|error| error.downcast_ref()).expect("an error message");
   let ack: StatusReplyAck = StatusReplyAck;
   let missing = silent.path().root().with_child("user").with_child("missing");
-  let resolve: ResolveOneFuture =
-    system.actor_selection(&missing).resolve_one(Timeout::new(Duration::from_millis(50)));
+  let resolve: ResolveOneFuture = system.actor_selection(&missing).resolve_one(Timeout::new(Duration::from_millis(50)));
   let not_found: ActorNotFound = resolve.try_await_result(Duration::from_secs(1)).expect_err("nothing is there");
 
   assert!(matches!(wait, AskError::WaitTimedOut));
@@ -85,12 +82,10 @@ fn the_nine_types_are_built_through_their_old_paths() {
 #[test]
 fn a_status_reply_payload_is_reported_under_its_definition() {
   let reported = Message::new(StatusReply::ack()).payload_type_name();
-  println!("payload_type_name: {reported}");
   assert_eq!(reported, type_name::<StatusReply>());
   assert_defined_in_the_adaptor(reported);
 
   let reported = Message::new(StatusReplyAck).payload_type_name();
-  println!("payload_type_name: {reported}");
   assert_eq!(reported, type_name::<StatusReplyAck>());
 }
 
@@ -116,7 +111,6 @@ fn a_dead_letter_names_a_status_reply_under_its_definition() {
   let payload = type_name::<StatusReply>();
   let expected =
     format!("Message [{payload}] from {test_actor} to {dead_actor} was not delivered. [1] dead letters encountered");
-  println!("dead letter: {expected}");
   let system = spec.system_mut();
   EventFilter::info().start(&expected).with_occurrences(1).intercept(system, || {
     dead_actor.tell(StatusReply::ack(), test_actor.clone());
