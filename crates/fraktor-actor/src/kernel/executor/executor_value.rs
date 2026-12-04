@@ -53,6 +53,8 @@ use crate::kernel::actor::test_support::SyncSetStateReply;
 #[cfg(fraktor_blocking_api)]
 use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::actor_system::{FatalErrorSettings, TerminationFailure, TerminationFuture, TerminationOutcome};
+#[cfg(feature = "test-support")]
+use crate::kernel::dispatch::AcquireCell;
 #[cfg(not(target_has_atomic = "64"))]
 use crate::kernel::IdAllocator;
 use crate::kernel::{
@@ -4529,10 +4531,9 @@ impl SharedTables {
       panic!("underlying actor is terminated");
     }
     let mailbox = self.mailbox_of(target);
-    let cell = mailbox
-      .as_ref()
-      .and_then(|mailbox| mailbox.try_take_cell())
-      .expect("cannot receive directly while the actor cell is outside its mailbox");
+    let Some(AcquireCell::Acquired(cell)) = mailbox.as_ref().map(|mailbox| mailbox.acquire_cell_for_run()) else {
+      panic!("cannot receive directly while the actor cell is outside its mailbox");
+    };
     self.receive_taken(target, mailbox, cell, message, sender)
   }
 
@@ -4545,7 +4546,9 @@ impl SharedTables {
     if !mailbox.is_suspended() || mailbox.with_cell(ActorCell::is_created) != Some(true) {
       return None;
     }
-    let cell = mailbox.try_take_cell()?;
+    let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
+      return None;
+    };
     if mailbox.is_suspended() && cell.is_created() {
       return Some((mailbox, cell));
     }
@@ -4645,7 +4648,7 @@ impl SharedTables {
     }
     // The gate is read again on the taken cell: a run may have handled
     // the decision between the two locks.
-    let Some(cell) = mailbox.try_take_cell() else {
+    let AcquireCell::Acquired(cell) = mailbox.acquire_cell_for_run() else {
       return false;
     };
     let held = awaits_decision(&cell) || (cell.is_created() && parent_held());
@@ -5163,7 +5166,7 @@ impl SharedTables {
       if kind != Some(DispatcherKind::CallingThread) {
         continue;
       }
-      if let Some(mut cell) = mailbox.try_take_cell() {
+      if let AcquireCell::Acquired(mut cell) = mailbox.acquire_cell_for_run() {
         mailbox.process_all_system_messages(&mut cell, &mut env);
         mailbox.put_back_cell(cell);
       }

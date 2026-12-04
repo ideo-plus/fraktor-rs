@@ -1032,7 +1032,7 @@ mod close_cell_race {
     let target = Arc::clone(mailbox);
     std::thread::spawn(move || {
       let drained = target.close();
-      let cell = target.try_take_cell();
+      let cell = target.acquire_cell_for_run();
       drop(cell);
       drop(drained);
     })

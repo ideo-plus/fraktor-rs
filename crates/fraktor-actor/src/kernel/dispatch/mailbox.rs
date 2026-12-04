@@ -611,19 +611,6 @@ impl<C: MailboxCell> Mailbox<C> {
     })
   }
 
-  /// Takes the actor out, or returns `None` while a run or the executor has
-  /// it out, before it has been built, or after the mailbox has closed.
-  pub(crate) fn try_take_cell(&self) -> Option<Box<C>> {
-    self.gate.with(|gate| match mem::replace(&mut gate.cell, CellSlot::Empty) {
-      | CellSlot::Present(cell) => Some(cell),
-      | CellSlot::Closed => {
-        gate.cell = CellSlot::Closed;
-        None
-      },
-      | CellSlot::Empty => None,
-    })
-  }
-
   /// Returns whether the actor is in its slot.
   pub(crate) fn has_cell(&self) -> bool {
     self.gate.with(|gate| matches!(gate.cell, CellSlot::Present(_)))
