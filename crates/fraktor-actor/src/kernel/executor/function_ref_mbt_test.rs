@@ -70,7 +70,7 @@ struct CallbackFailure;
 /// What the termination callbacks do while the real stop of a parent runs.
 struct StopScript {
   /// The references a callback stops right after the given reference ends.
-  after:   Vec<(ActorRef, Vec<(ActorRef, FunctionRef)>)>,
+  after: Vec<(ActorRef, Vec<(ActorRef, FunctionRef)>)>,
   /// The handle whose end makes a callback panic.
   fail_at: Option<ActorRef>,
 }
@@ -93,19 +93,19 @@ impl StopScript {
 /// The model's stepped stop of a parent, from `beginStopStep` to
 /// `finishStop`.
 struct SteppedStop {
-  actor:   i64,
+  actor: i64,
   /// The parent's references the stop has not reached yet, in registration
   /// order (the model's `pending`).
   pending: Vec<i64>,
   /// The references the stop itself ended so far, in order.
-  ended:   Vec<i64>,
+  ended: Vec<i64>,
   /// The references a callback stops before any of the parent's ended.
-  before:  Vec<i64>,
+  before: Vec<i64>,
   /// The references a callback stops right after the given one ended.
-  after:   Vec<(i64, Vec<i64>)>,
+  after: Vec<(i64, Vec<i64>)>,
   /// Every reference a callback stopped during this stop.
   removed: BTreeSet<i64>,
-  fails:   bool,
+  fails: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -120,7 +120,8 @@ impl PairMultiset {
 impl<'de> Deserialize<'de> for PairMultiset {
   fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
   where
-    D: Deserializer<'de>, {
+    D: Deserializer<'de>,
+  {
     let items = Vec::<(i64, i64)>::deserialize(deserializer)?;
     let mut map = BTreeMap::new();
     for pair in items {
@@ -146,7 +147,7 @@ impl Actor for ParentActor {
 }
 
 struct ProbeActor {
-  ref_ids:    Arc<spin::Mutex<RefIds>>,
+  ref_ids: Arc<spin::Mutex<RefIds>>,
   terminated: Arc<spin::Mutex<PairMultiset>>,
 }
 
@@ -169,12 +170,14 @@ struct NonSelfPairSet(BTreeSet<(i64, i64)>);
 impl<'de> Deserialize<'de> for NonSelfPairSet {
   fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
   where
-    D: Deserializer<'de>, {
+    D: Deserializer<'de>,
+  {
     let items = BTreeSet::<(i64, i64)>::deserialize(deserializer)?;
     Ok(Self(items.into_iter().filter(|(w, r)| w != r).collect()))
   }
 }
 
+// Compare the number of ends per ref. The model's clock orders ends against message sends.
 fn deserialize_ended_refs<'de, D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Vec<i64>, D::Error> {
   let mut ended_refs: Vec<_> = Vec::<(i64, i64)>::deserialize(deserializer)?.into_iter().map(|(_, id)| id).collect();
   ended_refs.sort_unstable();
@@ -183,27 +186,27 @@ fn deserialize_ended_refs<'de, D: Deserializer<'de>>(deserializer: D) -> core::r
 
 #[derive(Debug, Deserialize)]
 struct FunctionRefState {
-  registered:        BTreeSet<i64>,
+  registered: BTreeSet<i64>,
   #[serde(rename = "ownedKeys")]
-  owned_keys:        BTreeSet<(i64, i64)>,
+  owned_keys: BTreeSet<(i64, i64)>,
   #[serde(rename = "endLog", deserialize_with = "deserialize_ended_refs")]
-  ended_refs:        Vec<i64>,
+  ended_refs: Vec<i64>,
   #[serde(rename = "aliveActors")]
-  alive_actors:      BTreeSet<i64>,
+  alive_actors: BTreeSet<i64>,
   #[serde(rename = "deliveryWatchers")]
   delivery_watchers: NonSelfPairSet,
-  watching:          BTreeSet<(i64, i64)>,
+  watching: BTreeSet<(i64, i64)>,
   #[serde(rename = "terminatedList")]
-  terminated_list:   PairMultiset,
+  terminated_list: PairMultiset,
   #[serde(rename = "nextRef")]
-  next_ref:          i64,
-  forwarded:         i64,
+  next_ref: i64,
+  forwarded: i64,
   #[serde(rename = "deadMessages")]
-  dead_messages:     i64,
-  pending:           Vec<i64>,
-  stopper:           i64,
-  failed:            bool,
-  escaped:           bool,
+  dead_messages: i64,
+  pending: Vec<i64>,
+  stopper: i64,
+  failed: bool,
+  escaped: bool,
 }
 
 /// Compares only the progress of a stepped stop while it runs: the
@@ -811,13 +814,13 @@ fn function_ref_stepped_stop_mbt() {
 
 fn named_run(run: &str) -> Config<TestConfig> {
   Config {
-    test_name:  run.to_string(),
+    test_name: run.to_string(),
     gen_config: TestConfig {
-      spec:        SPEC.to_string(),
-      main:        None,
-      test:        run.to_string(),
+      spec: SPEC.to_string(),
+      main: None,
+      test: run.to_string(),
       max_samples: Some(1),
-      seed:        NAMED_RUN_SEED.to_string(),
+      seed: NAMED_RUN_SEED.to_string(),
     },
   }
 }
@@ -842,47 +845,46 @@ fn function_ref_rejects_each_mutant() {
     NAMED_RUN_SEED,
     &[
       RunMutant {
-        name:    "orphan-refs",
-        from:    "action stopActor(a: int): bool = all {",
-        to:
-          "action stopActor(a: int): bool = stopActorBugOrphan(a)\n  action stopActorFixed(a: int): bool = all {",
-        run:     "parentStopEndsRefsThroughTheChainTest",
-        at:      "StopActor",
+        name: "orphan-refs",
+        from: "action stopActor(a: int): bool = all {",
+        to: "action stopActor(a: int): bool = stopActorBugOrphan(a)\n  action stopActorFixed(a: int): bool = all {",
+        run: "parentStopEndsRefsThroughTheChainTest",
+        at: "StopActor",
         differs: |model, rust| model.registered.contains(&0) && !rust.registered.contains(&0),
       },
       RunMutant {
-        name:    "runs-ended",
-        from:    "action sendTo(r: int): bool = all {",
-        to:      "action sendTo(r: int): bool = sendToBugRunsEnded(r)\n  action sendToFixed(r: int): bool = all {",
-        run:     "sendToRunsOnlyWhileRegisteredTest",
-        at:      "SendTo",
+        name: "runs-ended",
+        from: "action sendTo(r: int): bool = all {",
+        to: "action sendTo(r: int): bool = sendToBugRunsEnded(r)\n  action sendToFixed(r: int): bool = all {",
+        run: "sendToRunsOnlyWhileRegisteredTest",
+        at: "SendTo",
         differs: |model, rust| model.forwarded == 2 && rust.forwarded == 1,
       },
       RunMutant {
-        name:    "double-notify",
-        from:    "removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))",
-        to:      "removeRefBugDoubleNotify(r)",
-        run:     "removalNotifiesWatchersExactlyOnceTest",
-        at:      "RemoveRef",
+        name: "double-notify",
+        from: "removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))",
+        to: "removeRefBugDoubleNotify(r)",
+        run: "removalNotifiesWatchersExactlyOnceTest",
+        at: "RemoveRef",
         differs: |model, rust| {
           model.terminated_list.0.get(&(PROBE_ID, 0)) == Some(&2)
             && rust.terminated_list.0.get(&(PROBE_ID, 0)) == Some(&1)
         },
       },
       RunMutant {
-        name:    "auto-unwatch",
-        from:    "removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))",
-        to:      "removeRefBugAutoUnwatch(r)",
-        run:     "watchingSurvivesTheNoticeUntilUnwatchTest",
-        at:      "RemoveRef",
+        name: "auto-unwatch",
+        from: "removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))",
+        to: "removeRefBugAutoUnwatch(r)",
+        run: "watchingSurvivesTheNoticeUntilUnwatchTest",
+        at: "RemoveRef",
         differs: |model, rust| !model.watching.contains(&(0, 1)) && rust.watching.contains(&(0, 1)),
       },
       RunMutant {
-        name:    "keeps-owned-key",
-        from:    "removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))",
-        to:      "removeRefBugKeepsOwnedKey(r)",
-        run:     REMOVAL_RUN,
-        at:      "RemoveRef",
+        name: "keeps-owned-key",
+        from: "removeRefWithKeys(r, ownedKeys.filter(p => p._1 != r))",
+        to: "removeRefBugKeepsOwnedKey(r)",
+        run: REMOVAL_RUN,
+        at: "RemoveRef",
         differs: |model, rust| {
           model.registered == rust.registered
             && model.owned_keys == BTreeSet::from([(0, 2), (1, 1)])
@@ -902,19 +904,19 @@ fn function_ref_stepped_stop_rejects_each_mutant() {
     NAMED_RUN_SEED,
     &[
       RunMutant {
-        name:    "ends-sibling-twice",
-        from:    "action stopNextRef: bool = all {",
-        to:      "action stopNextRef: bool = stopNextRefBugNoClaim\n  action stopNextRefFixed: bool = all {",
-        run:     SIBLING_STOP_RUN,
-        at:      "FinishStop",
+        name: "ends-sibling-twice",
+        from: "action stopNextRef: bool = all {",
+        to: "action stopNextRef: bool = stopNextRefBugNoClaim\n  action stopNextRefFixed: bool = all {",
+        run: SIBLING_STOP_RUN,
+        at: "FinishStop",
         differs: |model, rust| model.ended_refs == [0, 1, 1] && rust.ended_refs == [0, 1],
       },
       RunMutant {
-        name:    "keeps-the-escaped-failure",
-        from:    "failed' = (failed and not(escaped)),",
-        to:      "failed' = failed,",
-        run:     "aNewStopForgetsAnEscapedFailureTest",
-        at:      "BeginStop",
+        name: "keeps-the-escaped-failure",
+        from: "failed' = (failed and not(escaped)),",
+        to: "failed' = failed,",
+        run: "aNewStopForgetsAnEscapedFailureTest",
+        at: "BeginStop",
         differs: |model, rust| model.failed && !rust.failed,
       },
     ],
