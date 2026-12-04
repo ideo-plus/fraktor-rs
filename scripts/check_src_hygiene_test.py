@@ -249,6 +249,13 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(check_source("crates/a/src/adaptor/x.rs", text), [])
         self.assertEqual(check_source("crates/a/src/lib.rs", text), [])
 
+    def test_kernel_test_files_are_checked_for_the_adaptor_alone(self) -> None:
+        text = "use crate::adaptor::ChannelBoundary;\nuse crate::{\n  adaptor::UnwindCatcher,\n};\nlet _ = 1;\n#[allow(dead_code)]\n"
+        for path in ["crates/a/src/kernel/x_test.rs", "crates/a/src/kernel/tests.rs", "crates/a/src/kernel/tests/y.rs"]:
+            found = [(v.line, v.rule) for v in check_source(path, text)]
+            self.assertEqual(found, [(1, "kernel-names-adaptor"), (3, "kernel-names-adaptor")], path)
+        self.assertEqual(check_source("crates/a/src/adaptor/x_test.rs", text), [])
+
     def test_test_files_are_not_checked(self) -> None:
         for path in ["crates/a/src/tests.rs", "crates/a/src/foo_test.rs", "crates/a/src/foo_tests.rs", "crates/a/tests/spec.rs", "crates/a/src/x/tests/y.rs"]:
             self.assertTrue(is_test_file(Path(path)), path)
@@ -269,9 +276,16 @@ class TargetsTest(unittest.TestCase):
                 encoding="utf-8",
             )
             (src / "lib_test.rs").write_text("// design of #999\nfn t() { let _ = 1; }\n", encoding="utf-8")
-            self.assertEqual(discover_targets(root, []), [src / "lib.rs"])
+            (src / "kernel").mkdir()
+            (src / "kernel" / "x_test.rs").write_text("fn t() { let _ = 1; }\n", encoding="utf-8")
+            self.assertEqual(discover_targets(root, []), [src / "kernel" / "x_test.rs", src / "lib.rs"])
             code, _, _ = run_captured(["--root", str(root)])
             self.assertEqual(code, 0)
+            (src / "kernel" / "x_test.rs").write_text("use crate::adaptor::ChannelBoundary;\n", encoding="utf-8")
+            code, _, err = run_captured(["--root", str(root)])
+            self.assertEqual(code, 1)
+            self.assertIn("kernel-names-adaptor", err)
+            (src / "kernel" / "x_test.rs").unlink()
 
             (src / "bad.rs").write_text(
                 "// 項目919\n#[allow(dead_code)]\npub fn f() { let _ = 1; }\n",

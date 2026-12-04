@@ -16,7 +16,9 @@ Rules, applied to non-test files under crates/*/src:
                           `scripts/src-hygiene-allow-baseline.json`; adding new ones fails.
 
 Checked files: crates/*/src/**/*.rs, except test files: `tests.rs`,
-`*_test.rs`, `*_tests.rs`, and any file under a `tests/` directory.
+`*_test.rs`, `*_tests.rs`, and any file under a `tests/` directory. The kernel's
+test files are checked for kernel-names-adaptor alone: the kernel's unit tests
+use the kernel's own test doubles (#931 S5).
 
 Usage:
     python3 scripts/check_src_hygiene.py [--root DIR] [--baseline FILE] [PATH ...]
@@ -40,7 +42,8 @@ LINE_RULES = (
 )
 
 KERNEL_ADAPTOR_RULE = "kernel-names-adaptor"
-KERNEL_ADAPTOR_RE = re.compile(r"\b(?:crate|fraktor_actor)::adaptor\b")
+# The second form is an entry of a grouped import: `use crate::{adaptor::X, ...}`.
+KERNEL_ADAPTOR_RE = re.compile(r"\b(?:crate|fraktor_actor)::adaptor\b|^\s*adaptor::")
 
 ALLOW_DEAD_OR_UNUSED_RULE = "allow-dead-or-unused"
 ATTR_START_RE = re.compile(r"#!?\s*\[")
@@ -254,12 +257,17 @@ def check_source(
 ) -> list[Violation]:
     """Returns the violations of one file's text, in line order."""
     violations: list[Violation] = []
+    test_file = is_test_file(Path(display_path))
     for number, line in enumerate(text.splitlines(), start=1):
+        if is_kernel_file(display_path) and KERNEL_ADAPTOR_RE.search(line):
+            violations.append(Violation(display_path, number, KERNEL_ADAPTOR_RULE, line.strip()))
+        if test_file:
+            continue
         for rule, pattern in LINE_RULES:
             if pattern.search(line):
                 violations.append(Violation(display_path, number, rule, line.strip()))
-        if is_kernel_file(display_path) and KERNEL_ADAPTOR_RE.search(line):
-            violations.append(Violation(display_path, number, KERNEL_ADAPTOR_RULE, line.strip()))
+    if test_file:
+        return violations
 
     cfg_attr_hits: list[tuple[int, str]] = []
     for start, raw_attr in iter_attributes(text):
@@ -285,7 +293,7 @@ def check_source(
 
 
 def discover_targets(root: Path, paths: list[str]) -> list[Path]:
-    """The non-test .rs files under `paths` (relative to `root`), or under crates/*/src."""
+    """The .rs files under `paths` (relative to `root`), or under crates/*/src: the non-test files and the kernel's test files."""
     if paths:
         bases = [root / raw for raw in paths]
         missing = [str(base) for base in bases if not base.exists()]
@@ -294,7 +302,12 @@ def discover_targets(root: Path, paths: list[str]) -> list[Path]:
     else:
         bases = sorted((root / "crates").glob("*/src"))
     files = {file for base in bases for file in ([base] if base.is_file() else base.rglob("*.rs"))}
-    return sorted(file for file in files if file.suffix == ".rs" and not is_test_file(file.relative_to(root)))
+    return sorted(
+        file
+        for file in files
+        if file.suffix == ".rs"
+        and (not is_test_file(file.relative_to(root)) or is_kernel_file(file.relative_to(root).as_posix()))
+    )
 
 
 def format_violation(violation: Violation) -> str:
