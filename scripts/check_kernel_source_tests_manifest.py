@@ -66,12 +66,19 @@ def differences(bundle: dict, copy: dict, bundle_path: Path, copy_path: Path) ->
         normalized(bundle.get("dependencies", {}), bundle_path, BUNDLE_ONLY_DEPENDENCIES),
         normalized(copy.get("dependencies", {}), copy_path, set()),
     )
-    targets = set(bundle.get("target", {})) | set(copy.get("target", {}))
-    for target in sorted(targets):
+    bundle_targets = bundle.get("target", {})
+    copy_targets = copy.get("target", {})
+    for target in sorted(set(bundle_targets) | set(copy_targets)):
+        if target not in copy_targets:
+            found.append(f"[target.{target!r}]: the table is in the bundle but not in the copy")
+            continue
+        if target not in bundle_targets:
+            found.append(f"[target.{target!r}]: the table is in the copy but not in the bundle")
+            continue
         compare(
             f"[target.{target!r}.dependencies]",
-            normalized(bundle.get("target", {}).get(target, {}).get("dependencies", {}), bundle_path, set()),
-            normalized(copy.get("target", {}).get(target, {}).get("dependencies", {}), copy_path, set()),
+            normalized(bundle_targets[target].get("dependencies", {}), bundle_path, set()),
+            normalized(copy_targets[target].get("dependencies", {}), copy_path, set()),
         )
     compare(
         "[features]",
