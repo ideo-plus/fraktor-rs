@@ -33,7 +33,11 @@ std::thread_local! {
 /// `catch_unwind`, raises with `resume_unwind`, and names each thread, so a
 /// thread that holds a system's permit further out on its stack reuses it,
 /// whatever the boundary names (#688).
-pub(crate) struct StdExecutionHost;
+///
+/// This crate does not define the link symbol of the execution host: the
+/// crate that assembles the actor system defines it, once, with this type
+/// (`fraktor_actor`, design §2.8 and #999).
+pub struct StdExecutionHost;
 
 impl ExecutionHost for StdExecutionHost {
   fn catch(&self, body: &mut dyn FnMut()) -> Result<(), PanicPayload> {
@@ -48,5 +52,3 @@ impl ExecutionHost for StdExecutionHost {
     Some(THREAD.with(|thread| *thread))
   }
 }
-
-fraktor_actor_port::define_execution_host!(StdExecutionHost);

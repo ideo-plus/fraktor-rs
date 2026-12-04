@@ -5,18 +5,24 @@ edition = "2021"
 # Crate-level license is Apache-2.0; per-file license headers state each source file's SPDX identifier.
 license = "Apache-2.0"
 publish = false
+# The crate that defines the execution host symbol of the binary (design §2.8,
+# #999). Cargo refuses two packages with the same `links` in one graph, so
+# two versions or sources of this crate cannot both define it. `links` needs
+# a build script; build.rs, which writes the embedded linker script of
+# `library_extension!`, is that script.
+links = "fraktor_actor_execution_host"
 
 [lints]
 workspace = true
 
 [features]
 default = ["std"]
-std = ["dep:getrandom", "critical-section/std"]
+std = ["dep:fraktor-actor-adaptor-std", "critical-section/std"]
 test-support = []
 
 [dependencies]
+fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }
 fraktor-actor-port = { path = "../fraktor-actor-port" }
-getrandom = { version = "0.3", optional = true }
 # Collects the extensions libraries register at link time (#277).
 linkme = "0.3.38"
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
@@ -32,14 +38,6 @@ portable-atomic-util = { version = "0.2", default-features = false, features = [
 # the section implementation.
 [target.'cfg(not(target_has_atomic = "64"))'.dependencies]
 critical-section = { version = "1.2", default-features = false }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-  "Win32_Foundation",
-  "Win32_NetworkManagement_IpHelper",
-  "Win32_NetworkManagement_Ndis",
-  "Win32_Networking_WinSock",
-] }
 
 [dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }

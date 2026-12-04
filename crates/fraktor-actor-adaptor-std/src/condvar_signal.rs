@@ -25,7 +25,7 @@ use std::sync::MutexGuard;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::kernel::dispatch::WakeSignal;
+use fraktor_actor_port::WakeSignal;
 
 #[cfg(test)]
 #[path = "condvar_signal_test.rs"]

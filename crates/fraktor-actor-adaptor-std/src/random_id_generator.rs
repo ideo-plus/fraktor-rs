@@ -26,7 +26,7 @@ use core::cell::Cell;
 use core::hash::BuildHasher;
 use core::hash::Hasher;
 
-use crate::kernel::io::dns::{IdGenerationError, IdGenerator, IdGeneratorPolicy};
+use fraktor_actor_port::{IdGenerationError, IdGenerator, IdGeneratorPolicy};
 
 use super::UnsupportedIdGeneratorPolicyError;
 
