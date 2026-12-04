@@ -128,6 +128,88 @@ def test_verify_green_lineage_entry_guard():
         assert result["all_pass"] is False and result.get("ledger_rejected") is True, result
 
 
+KERNEL_RUN = ("test --manifest-path tools/kernel-source-tests/Cargo.toml --lib "
+              "--no-default-features --features test-support,blocking-api")
+
+
+def _move_first_outside_case(root: Path, file: str) -> None:
+    """Move the fixture's first outside case (a_test.rs) to file, in the ledger too."""
+    import yaml
+
+    write(root / file, (root / "crates/c/src/a_test.rs").read_text(encoding="utf-8"))
+    (root / "crates/c/src/a_test.rs").unlink()
+    write(root / "crates/c/src/lib.rs", "#[cfg(test)]\nmod b_test;\n")
+    ledger = root / "ledger/nodes.yaml"
+    data = yaml.safe_load(ledger.read_text(encoding="utf-8"))
+    data["nodes"][0]["rust"]["cases_outside_test_file"][0]["file"] = file
+    write(ledger, yaml.safe_dump(data, sort_keys=False))
+
+
+def _kernel_crate(root: Path) -> None:
+    """The kernel crate's shape: lib tests off, run through tools/kernel-source-tests."""
+    write(root / "crates/fraktor-actor-kernel/Cargo.toml",
+          '[package]\nname = "fraktor-actor-kernel"\nversion = "0.1.0"\nedition = "2021"\n\n'
+          "[lib]\ntest = false\n")
+    write(root / "crates/fraktor-actor-kernel/src/lib.rs", "pub mod kernel;\n")
+    write(root / "crates/fraktor-actor-kernel/src/kernel.rs", "#[cfg(test)]\nmod a_test;\n")
+    _move_first_outside_case(root, "crates/fraktor-actor-kernel/src/kernel/a_test.rs")
+    runner = root / "tools/kernel-source-tests"
+    write(runner / "Cargo.toml",
+          '[package]\nname = "kernel-source-tests"\nversion = "0.0.0"\nedition = "2021"\n\n'
+          '[features]\ndefault = []\nblocking-api = []\ntest-support = []\n\n[workspace]\n')
+    write(runner / "src/lib.rs", '#[path = "kernel_src"]\nmod kernel_crate {\n  pub mod kernel;\n}\n')
+    (runner / "src/kernel_src").symlink_to("../../../crates/fraktor-actor-kernel/src")
+
+
+def _crate_without_run(root: Path) -> None:
+    """A crate that turns its lib tests off and has no row in the run table."""
+    write(root / "crates/k/Cargo.toml",
+          '[package]\nname = "k"\nversion = "0.1.0"\nedition = "2021"\n\n[lib]\ntest = false\n')
+    write(root / "crates/k/src/lib.rs", "#[cfg(test)]\nmod a_test;\n")
+    _move_first_outside_case(root, "crates/k/src/a_test.rs")
+
+
+def test_outside_cases_run_where_their_crate_runs():
+    """#950: each outside case runs in the test run of the crate that holds its file.
+
+    (a) a case in the kernel crate runs through tools/kernel-source-tests under
+    `kernel_crate::`; (b) a case in a crate no run reaches is rejected; (c) a
+    case in the crate under check runs under its own package, as before.
+    """
+    controls = (
+        ("kernel_crate", _kernel_crate, True,
+         [f"{KERNEL_RUN} -- --list",
+          f"{KERNEL_RUN} kernel_crate::kernel::a_test::a_overflow -- --exact",
+          "test -p c --lib b_test::b_overflow -- --exact"]),
+        ("crate_without_run", _crate_without_run, False,
+         "no test run reaches crates/k/src/a_test.rs"),
+        ("same_crate", lambda root: None, True,
+         ["test -p c --lib -- --list", "test -p c --lib a_test::a_overflow -- --exact",
+          "test -p c --lib b_test::b_overflow -- --exact"]),
+    )
+    from outside_cases_test_fixture import workspace
+
+    failed = []
+    for name, layout, passes, expected in controls:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = workspace(root, "outside")
+            layout(root)
+            proc = subprocess.run([sys.executable, str(VERIFY_GREEN), "--response", "response"],
+                                  cwd=root, env=env, capture_output=True, text=True, check=True)
+            result = json.loads(proc.stdout)
+            log = root / "cargo.log"
+            calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+            if passes:
+                ok = result["all_pass"] is True and all(calls.count(c) == 1 for c in expected)
+            else:
+                ok = (result["all_pass"] is False and result.get("ledger_rejected") is True
+                      and expected in result.get("detail", ""))
+            if not ok:
+                failed.append((name, result, calls))
+    assert not failed, failed
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary) / "workspace"
@@ -176,6 +258,7 @@ def main() -> int:
     test_outside_cases()
     test_mixed_completion()
     test_verify_green_lineage_entry_guard()
+    test_outside_cases_run_where_their_crate_runs()
     print("ok")
     return 0
 

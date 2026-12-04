@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ledger_case_fields import OUTSIDE, _is_int
 from ledger_case_names import canonical_case, case_from_comments, parse_case_string
-from ledger_case_paths import _crate_dir, _resolve_repo_path
+from ledger_case_paths import _own_crate_dir, _resolve_repo_path
 from ledger_rust_cases import build_module_map, parse_rust_tests, parse_scala_cases
 
 
@@ -32,13 +32,6 @@ def _original_cases(node_id, pekko_root, source_verified, prefix, errors):
                                "cannot be fully accounted for")
         return None
     return cases
-
-
-def _own_crate_src(repo_root, resolved_file):
-    """Return the src directory of the crate that contains the file, or None."""
-    crate_dir = _crate_dir(Path(repo_root).resolve(),
-                           resolved_file.relative_to(Path(repo_root).resolve()))
-    return (crate_dir / "src").resolve() if crate_dir is not None else None
 
 
 def _allows_bare_quoted(node):
@@ -75,7 +68,8 @@ def _check_outside_entry(entry, ctx, errors):
         errors.append(prefix + f"{label}.file {file} is the main test file; "
                                "cases outside the main test file must live elsewhere")
         return None
-    crate_src = _own_crate_src(ctx["repo_root"], resolved_file)
+    crate_dir = _own_crate_dir(ctx["repo_root"], resolved_file)
+    crate_src = crate_dir / "src" if crate_dir is not None else None
     if crate_src is None or crate_src not in resolved_file.parents \
             or not resolved_file.name.endswith("_test.rs"):
         errors.append(prefix + f"{label}.file {file} is not a *_test.rs under the src "

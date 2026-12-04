@@ -7,28 +7,28 @@ The node checks themselves live in ledger_case_check.
 """
 from pathlib import Path
 
-from ledger_case_check import (NOT_COUNTED, OUTSIDE, _crate_dir, check_nodes,
-                               check_without_pyyaml, find_node, lineage_errors_for_nodes,
-                               load_ledger, node_exceptions)
+from ledger_case_check import (NOT_COUNTED, OUTSIDE, check_nodes, check_without_pyyaml,
+                               find_node, lineage_errors_for_nodes, load_ledger,
+                               node_exceptions)
+from ledger_case_paths import _own_crate_dir, _resolve_repo_path
 from ledger_rust_cases import build_module_map
+from ledger_test_runs import test_run_for
 
 
 def full_names_for_outside(node, repo_root):
-    """Return (full test names, errors) for a node's outside cases.
+    """Return ([(test run, full test name)], errors) for a node's outside cases.
 
-    Full names join the module path that reaches the file from the crate
-    entry point with the in-file test name.
+    Each case is run where the tests of the crate that contains its file run
+    (ledger_test_runs.TEST_RUNS). The full name joins that run's prefix, the
+    module path that reaches the file from the crate entry point, and the
+    in-file test name.
     """
     repo_root = Path(repo_root)
     rust = node.get("rust") if isinstance(node.get("rust"), dict) else {}
-    test_file = rust.get("test_file")
     outside = rust.get(OUTSIDE)
-    if not isinstance(outside, list) or not outside or not isinstance(test_file, str):
+    if not isinstance(outside, list) or not outside:
         return [], []
-    crate_dir = _crate_dir(repo_root, test_file)
-    if crate_dir is None:
-        return [], [f"{node.get('id')}: cannot find the crate of {test_file}"]
-    module_map = build_module_map(crate_dir / "src")
+    module_maps = {}
     names = []
     errors = []
     for entry in outside:
@@ -37,11 +37,22 @@ def full_names_for_outside(node, repo_root):
         file, test = entry.get("file"), entry.get("test")
         if not (isinstance(file, str) and isinstance(test, str)):
             continue
-        paths = module_map.get(str((repo_root / file).resolve()), [])
+        resolved = _resolve_repo_path(repo_root, file)
+        crate_dir = _own_crate_dir(repo_root, resolved) if resolved is not None else None
+        if crate_dir is None:
+            errors.append(f"{node.get('id')}: cannot find the crate of {file}")
+            continue
+        run, reason = test_run_for(repo_root, crate_dir)
+        if run is None:
+            errors.append(f"{node.get('id')}: no test run reaches {file}: {reason}")
+            continue
+        if crate_dir not in module_maps:
+            module_maps[crate_dir] = build_module_map(crate_dir / "src")
+        paths = module_maps[crate_dir].get(str(resolved), [])
         if len(paths) != 1:
             errors.append(f"{node.get('id')}: {file} is not reached by exactly one module path")
             continue
-        names.append("::".join(paths[0] + test.split("::")))
+        names.append((run, run.full_name(paths[0], test)))
     return names, errors
 
 
