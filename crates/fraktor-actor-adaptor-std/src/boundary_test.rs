@@ -1,6 +1,10 @@
 //! Unit tests for [`ChannelBoundary`](super::ChannelBoundary).
 
 use core::time::Duration;
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
 
 use fraktor_actor_port::Transport;
 
@@ -41,4 +45,57 @@ fn a_closed_boundary_drops_what_is_posted_after_it_closed() {
   assert_eq!(boundary.poll(), Some(1));
   assert!(boundary.poll().is_none());
   assert!(!boundary.has_pending());
+}
+
+// A long `poll_within` on one thread must not hold up the polls of another
+// (#1015). The second poll runs on its own thread and reports back, so the test
+// ends at its own deadline instead of waiting out the first poll; the first one
+// is released by a post before anything is asserted.
+fn poll_while_another_thread_waits(poll: impl FnOnce(&ChannelBoundary<u32>) -> Option<u32> + Send + 'static) {
+  const DEADLINE: Duration = Duration::from_secs(10);
+  let boundary = Arc::new(ChannelBoundary::<u32>::new());
+
+  let (started_tx, started_rx) = mpsc::channel();
+  let waiter = thread::spawn({
+    let boundary = Arc::clone(&boundary);
+    move || {
+      started_tx.send(()).ok();
+      boundary.poll_within(Duration::from_secs(60))
+    }
+  });
+  started_rx.recv().expect("the waiting thread starts");
+  thread::sleep(Duration::from_millis(200));
+
+  let (polled_tx, polled_rx) = mpsc::channel();
+  let poller = thread::spawn({
+    let boundary = Arc::clone(&boundary);
+    move || {
+      polled_tx.send(poll(&boundary)).ok();
+    }
+  });
+  let polled = polled_rx.recv_timeout(DEADLINE);
+
+  boundary.post(7);
+  let waited = waiter.join().expect("the waiting thread does not panic");
+  poller.join().expect("the polling thread does not panic");
+
+  assert_eq!(polled, Ok(None), "the second poll returns nothing within {DEADLINE:?} while the first one waits");
+  assert_eq!(waited, Some(7), "the waiting poll takes the value posted to wake it");
+}
+
+#[test]
+fn a_short_poll_within_keeps_its_max_while_another_thread_waits_long() {
+  const MAX: Duration = Duration::from_millis(50);
+
+  poll_while_another_thread_waits(|boundary| {
+    let started = Instant::now();
+    let polled = boundary.poll_within(MAX);
+    assert!(started.elapsed() >= MAX, "the short poll waits its whole max");
+    polled
+  });
+}
+
+#[test]
+fn a_poll_does_not_wait_for_another_thread_that_waits_long() {
+  poll_while_another_thread_waits(|boundary| boundary.poll());
 }
