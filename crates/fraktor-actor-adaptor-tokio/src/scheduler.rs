@@ -38,6 +38,12 @@ const MIN_SLEEP: Duration = Duration::from_millis(1);
 /// as the wheel reports. It yields to the runtime after each step that
 /// advanced, so a busy wheel does not hold a worker. The driver decides only
 /// when to call the next step; what a step does stays the scheduler's.
+///
+/// A step runs on a worker of the runtime, unlike the standard library's
+/// driver, which has a thread of its own. A step that blocks, such as one
+/// whose callbacks run inline and block, holds that worker for as long, and
+/// stops a runtime with a single thread. Which runtime the driver goes on is
+/// the assembler's decision (#1069).
 pub struct TokioTickDriver {
   scheduler: Arc<dyn SchedulerTick>,
   task: JoinHandle<()>,
@@ -52,9 +58,14 @@ impl TokioTickDriver {
     Self { scheduler, task }
   }
 
-  /// Closes the scheduler and stops the task at its next wait. It does not
-  /// wait for the task to end. Calling `close` more than once is the same as
-  /// once.
+  /// Closes the scheduler and stops the task at its next wait. Calling
+  /// `close` more than once is the same as once.
+  ///
+  /// It does not wait for the task to end, unlike the standard library's
+  /// driver, which joins its thread: a step already running when `close`
+  /// returns finishes after it, and may still run the callbacks it took from
+  /// the wheel. `close` is therefore not the point after which those
+  /// callbacks' resources may be torn down (#1069).
   pub fn close(&self) {
     self.scheduler.close();
     self.task.abort();
