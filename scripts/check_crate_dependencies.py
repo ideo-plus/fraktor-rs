@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checks the directions of the dependencies between the fraktor crates (#931, design §9.4).
 
-The port depends on no other fraktor crate. Each adaptor depends on the port
+The port depends on no other fraktor crate, in the workspace or outside it. Each adaptor depends on the port
 alone among them: it knows nothing of the kernel, nor of the crate that
 assembles the actor system. Every kind of dependency counts, normal, dev and
 build, so a test cannot reach the kernel either.
@@ -35,7 +35,6 @@ ALLOWED = {
 
 def violations(metadata: dict) -> list[str]:
     """Returns one line for each forbidden dependency, sorted."""
-    fraktor = {package["name"] for package in metadata["packages"] if package["name"].startswith("fraktor-")}
     found = []
     for package in metadata["packages"]:
         name = package["name"]
@@ -43,7 +42,7 @@ def violations(metadata: dict) -> list[str]:
             continue
         for dependency in package["dependencies"]:
             target = dependency["name"]
-            if target in fraktor and target not in ALLOWED[name]:
+            if target.startswith("fraktor-") and target not in ALLOWED[name]:
                 kind = dependency.get("kind") or "normal"
                 found.append(f"{name} depends on {target} ({kind})")
     missing = sorted(set(ALLOWED) - {package["name"] for package in metadata["packages"]})

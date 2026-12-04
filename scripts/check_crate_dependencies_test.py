@@ -50,6 +50,11 @@ class CrateDependenciesTest(unittest.TestCase):
         port = package("fraktor-actor-port", ("fraktor-actor", "dev"))
         self.assertEqual(violations(workspace(adaptor, port)), ["fraktor-actor-port depends on fraktor-actor (dev)"])
 
+    def test_a_fraktor_crate_outside_the_workspace_still_fails(self) -> None:
+        port = package("fraktor-actor-port", ("fraktor-actor-kernel", None))
+        adaptor = package("fraktor-actor-adaptor-std", ("fraktor-actor-port", None))
+        self.assertEqual(violations(workspace(adaptor, port)), ["fraktor-actor-port depends on fraktor-actor-kernel (normal)"])
+
     def test_a_missing_crate_fails(self) -> None:
         metadata = {"packages": [package("fraktor-actor-port")]}
         self.assertEqual(violations(metadata), ["fraktor-actor-adaptor-std is not in the workspace"])
