@@ -952,6 +952,7 @@ mod single_system_allocation {
 
 mod close_cell_race {
   use std::boxed::Box;
+  use std::panic;
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::{Arc as StdArc, Mutex};
   use std::vec::Vec;
