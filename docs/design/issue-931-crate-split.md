@@ -412,6 +412,7 @@ kernel に移す固有メソッドと型は、今は std の組み立てでだ�
 - 待ちのコードは std を使わない。待つ手段と時刻は `ExecutionHost` の port から借りる。CI の thumbv7em の検査は、`RUSTFLAGS="--cfg fraktor_blocking_api"` を付けた `--no-default-features` の組み立ても流し、std を使っていないことを確かめる（内部の確かめで、利用者の構成ではない。target の場所は分ける）。
 - 初めの案は、利用者が選べる feature `blocking-api` だった。kernel がバンドルの中にある S7〜S9 の間は、その feature を `--no-default-features` の利用者が選べ、no_std で `close` が公開されてしまう（#730 に反する）ので、採らなかった。
 - S10 で kernel が別の crate になったら、kernel の crate の feature `blocking-api` にし、バンドルの `std` がそれを有効にする（バンドルには `blocking-api` の feature を置かない）。
+- `TerminationWaitError` は kernel に置き、バンドルの `src/adaptor.rs` だけが、同じ型を今までのパス `fraktor_actor::adaptor::TerminationWaitError` へ再公開する（module-wiring の例外1件。オーナーの承認、元帥の項目1955 の回答 e37300）。終了の判断とその誤りの型を kernel が持ち、外側のバンドルだけが std 向けの公開面へ渡すので、adaptor から kernel への依存は増えず、no_std には公開しない。この例外は #1045 で外すことを追う。
 
 ---
 

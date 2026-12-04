@@ -56,6 +56,8 @@
 
 `src/rules/module_wiring/port_reexport.rs` の3つ目の一覧 `KERNEL` は、`fraktor-actor` が自分の kernel から再公開する1件だけを許す。`src/adaptor.rs` のトップレベルの `pub use crate::kernel::actor_system::TerminationWaitError;` である。S7 で型を adaptor から kernel に移し、`fraktor_actor::adaptor::TerminationWaitError` のパスを保つためのもので、オーナーが元帥の項目1955 の回答 `e37300` で承認した。
 
+- 設計上の根拠：終了の判断（上限、終わったか、回すか、待つか）と、その結果の誤りの型は、kernel が持つ。`close` の戻り値の型なので、kernel が知る必要がある。外側のバンドルだけが、同じ型を今までの std 向けの公開面（`fraktor_actor::adaptor`）へ渡す。adaptor の側に型を残すと、kernel が adaptor を知ることになり、依存の向きが逆になる。型を port に置けば例外は要らないが、終了の待ちは port の契約ではない。この形なら adaptor から kernel への依存も増やさず、`adaptor` のモジュールが std のときだけ組まれるので、no_std には公開しない。「再公開したいから」ではなく、この依存の向きと公開の範囲を両立させるための例外である。
+- この例外は、#1045（module-wiring の個別の例外を、構造の規則でなくす）で外すことを追う。
 - ファイルと、`use` のパスの全体（`crate`、`kernel`、`actor_system`、`TerminationWaitError`）が完全に一致し、`as` で付け替えていないときだけ通る。ほかの2つの一覧と違い、別の crate への依存は無いので、manifest は読まない。
 - std の条件：`adaptor` のモジュールは `std` の feature のときだけ組まれるので、この再公開もそのときだけある。チェッカーは cfg を読まない。std を外した組み立てに旧いパス、新しいパス、`close` が無いことは、`tools/no-test-support-verify` の compile_fail の doc test（`E0432`、`E0599`）で確かめる。
 - 試験は `tests/module_wiring.rs` の `the_listed_reexport_from_the_kernel_passes` と `reexports_from_the_kernel_outside_the_listed_one_fail` で、出所の違い、名前の違い、別名、ワイルドカード、`self`・`super` から、葉を通る道、インラインのモジュールの中、一覧に無いファイルが、どれも落ちることを確かめる。
