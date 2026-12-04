@@ -137,6 +137,10 @@ HOOKS = (
      "the_listed_one_fail, todays_layout_passes_while_the_kernel_is_part_of_the_bundle (fixtures allowed, "
      "rejected, impostor, outside_workspace, mixed, multiline_string, nested, not_declared, registry, renamed, "
      "group_rejected, adaptor_rejected, kernel_allowed, kernel_rejected, today_allowed)."),
+    ("LICENSE-ROW", "decision", "crates/fraktor-actor-kernel/src/lib.rs has no licence header, like the "
+     "bundle's src/lib.rs, and no row in docs/design/issue-206-file-origin.tsv, so license_headers.py --check "
+     "fails with missing-spdx. Either a row like the bundle's (自分で書いた, 保留) or a header; the file-origin "
+     "list is a human decision, so the script adds neither."),
     ("DOCS", "manual", "tools/syn-check/notes/module-wiring.md (the transition is gone), docs/migration.md and "
      "CHANGELOG.md (the drafts in the plan, with the measured old and new names), the doc text of "
      "tests/kernel_util_compatibility.rs that says names start with fraktor_actor::kernel."),
@@ -370,9 +374,9 @@ KERNEL_BUILD = """\
 //!
 //! The section names come from the slice's name, which this script reads
 //! from the source file that declares it, so the two cannot drift apart. The
-//! kernel declares the slice, so its build script writes the script; Cargo
-//! passes the search path of a dependency's build script to the link of the
-//! final binary, as it does for `link.x` of `cortex-m-rt`.
+//! kernel declares the slice, so its build script writes the script. The
+//! final binary finds it through the search path, as it finds `link.x` of
+//! `cortex-m-rt`; the embedded link check builds such a binary (#1013).
 
 use std::env;
 use std::fs;
@@ -1009,12 +1013,6 @@ def step_paths(tree: Tree) -> None:
     """Item 8: the files that name the kernel's source path (design §9.5)."""
     for path in (*PATH_FILES, *(p for pattern in PATH_FILE_GLOBS for p in tree.glob(pattern))):
         tree.write(path, tree.read(path).replace(OLD_SOURCE, NEW_SOURCE))
-    origin = "docs/design/issue-206-file-origin.tsv"
-    lines = tree.read(origin).splitlines(keepends=True)
-    if not any(line.startswith(f"{KERNEL}/src/lib.rs\t") for line in lines):
-        at = next(i for i, line in enumerate(lines) if line.startswith(f"{BUNDLE}/src/lib.rs\t"))
-        lines.insert(at + 1, lines[at].replace(f"{BUNDLE}/src/lib.rs", f"{KERNEL}/src/lib.rs", 1))
-        tree.write(origin, "".join(lines))
 
 
 def step_type_names(tree: Tree) -> None:
