@@ -102,3 +102,38 @@ S10 では、kernel の crate の根に `pub mod kernel` を置く（設計 D5�
 - `pattern` は Pekko の `org.apache.pekko.pattern`（`ask`、`StatusReply`、`AskTimeoutException`）に、`actor` は `org.apache.pekko.actor`（`ActorSelection.resolveOne`、`ActorNotFound`）に合わせた。
 - `StatusReply`、`StatusReplyAck`、`ErrorMessage` は no_std でも成り立つ値の型だが、今は std のときだけ公開されている。公開の範囲を広げないために、同じく `blocking-api` の下に置く（広げるなら別に判断する）。
 - 9件とも、再公開はバンドルの `src/adaptor.rs` のトップレベルで、ファイルとパスの全体の完全一致で許す（S7 の1件と同じ）。ライブラリの中は、再公開のパスでなく、上の定義の元を使う。
+
+## 補足2（元帥の確認 msg_2f9ef6cee41b）
+
+### 7. 第一候補：期限の判定と配達を1つのメソッドで受ける
+
+```rust
+/// `delay` の後に、host の待ちの時計で、host の時計の文脈で `decide` を1回走らせる。
+/// `decide` は期限の判定だけをし、配る仕事があれば返す。host は返された仕事を、
+/// 時計の文脈の外の、host の配達の文脈で走らせる。まだ走っていない `decide` を
+/// 止める関数を返す。host が実時間の期限を持たないときは `None`（`decide` は捨てる）。
+fn schedule_after(
+  &self,
+  delay: Duration,
+  decide: Box<dyn FnOnce() -> Option<Box<dyn FnOnce() + Send>> + Send>,
+) -> Option<Box<dyn FnOnce() + Send>>;
+```
+
+- 公開する型：新しい名前の型は足さない。引数と戻り値は `Box<dyn FnOnce…>` だけである（port の `host` のまとまりは型が1つで、型を足すと `fraktor_actor_port::ExecutionHost` のパスが変わるため）。前の案の `run_detached` は無くなり、片方だけを実装する host は生じない。
+- 取り消しが成り立つ条件：止める関数と、時計が `decide` を走らせることは、待ちからの1回の遷移（`compare_exchange`）だけで決まる（S8 の Bugbot の指摘で直した、待ち・取り消し・実行の3つの状態）。止める関数が `decide` を止めたら、`decide` も配達も走らない。`decide` が走った後は、止める関数は何もせず、その `decide` が返した配達は止まらない（配達は判定の結果で、判定の後に止める理由は無い）。
+- watcher が止まっても別の期限を止めないこと：`decide` は時計の文脈で走り、利用者のコードを呼ばない。利用者のコードを呼ぶ配達は、時計の文脈の外で走る。止まった配達は時計の文脈を止めないので、別の ask の `decide` は期限の時刻に走る。
+  - 対照：std の実装で、返された配達を時計の文脈でその場で走らせる版を作り、`a_blocked_ask_watcher_does_not_delay_another_ask_deadline` が落ちることを示す（S8 の C' の時計で同じ形の対照を取れる。S10 の段で、host の口の実装に対して流す）。
+- std の実装：S8 の `adaptor/ask_timer.rs` を adaptor-std に移す。時計のスレッドが `decide` を走らせ、返された配達を配達のスレッド2本に渡す。
+
+### 8. 対応しない host：遅らせる案と panic の案
+
+| | 遅らせる案 | panic の案 |
+|:--|:--|:--|
+| `schedule_after` が `None`（実時間の期限が無い） | watch を受けても期限の仕事を積まない。watcher への通知は、ask が答えを受けたとき、または待ち（`try_await_result`、`is_completed`）が期限を見たときに出る。期限の時刻には出ない | 期限つきの ask の返事先を watch した時点で panic する |
+| 別の watcher への影響 | 無い（各 watcher の通知が遅れるだけ） | watcher の系の駆動の中で panic するので、同じ駆動の別の watcher の処理も止まる |
+| 通知が消えるか | 誰も ask を見ず、答えも来なければ、通知は出ない（消えたのと同じに見える） | 消えない（その前に止まる） |
+| `wait_time` も `None`（単調な実時間も無い） | ask の期限は、その host では「すぐ過ぎた」とみなす（S7 の `WaitDeadline::NoClock` と同じ）。期限つきの ask は、最初に見たときに期限切れになり、そのときに通知が出る | `ask_with_timeout` を呼んだ時点で panic する（期限を測れないので） |
+| 今の振る舞いとの差 | 期限の時刻に通知が出る、という Pekko の振る舞いからずれる | 対応しない構成では ask の期限そのものが使えない |
+
+- どちらも、今の利用者が選べる構成では起きない（4）。起きるのは、S10 で足す「kernel の crate を直に使い、自前の host を定める」構成だけである。
+- 推奨：panic の案。対応しない host で、Pekko と違う時刻に黙って通知が出るより、その構成では期限つきの ask の watch を使えないことを、最初の利用で示すほうが、利用者が気づける。panic の文は「この execution host は実時間の期限を持たない（`ExecutionHost::schedule_after`）」とする。
