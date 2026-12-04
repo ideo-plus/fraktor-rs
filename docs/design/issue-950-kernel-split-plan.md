@@ -41,3 +41,198 @@
 | 5 | 型の表示の変化 | kernel のすべての型の名前が `fraktor_actor::kernel::…` から `fraktor_actor_kernel::kernel::…` に変わる。dead letter の行やログの型名に出る | `docs/migration.md` に書く。表示を保つ方法は無い（定義の crate の名前が出る） |
 
 - 5 は、ask の9つの型だけでなく、kernel のすべての型に及ぶ。`kernel::util` を解いたときと同じ種類の変化で、外部のフィルターに影響する。S10-3 の前に、オーナーに上げる。
+
+## S10-2 の証跡（項目1972 向け）
+
+S10-2 のブランチ `j5ik2o/issue-950-s10-2`。C1 は 872e4adf2、抑制の禁止は 9674511c5（#995 と合わせた）、372439404、efa56586a、adeb4e06b。
+
+### C1：linkme の隠れた公開パスの廃止
+
+- バンドルの `lib.rs` の `#[doc(hidden)] pub use linkme;` と、その抑制（`lib.rs:16`、crates の最後の抑制）を消した。`tools/kernel-source-tests/src/lib.rs` の同じ再公開も消した。
+- 外の crate で `use fraktor_actor::linkme as _;` と書くと、`error[E0432]: unresolved import fraktor_actor::linkme` で落ちる（対照 fa4c13c84、`cargo check -p fraktor-testkit --tests`、終了値 101）。
+- 残る隠れた名前：linkme が列の宣言で作る `#[macro_export]` の macro（`fraktor_actor::_linkme_macro_LIBRARY_EXTENSIONS`）と、その別名 `fraktor_actor::kernel::extension::LIBRARY_EXTENSIONS!`。どちらも `#[doc(hidden)]` で、今の main にもある。S10-3 の後は kernel の crate の根に移る。
+
+### 外の crate からの登録・収集・誤った型の拒否
+
+| 確かめたこと | 版 | 結果 |
+|:--|:--|:--|
+| linkme に依存しない外の crate（`fraktor-testkit`）からの登録が、新しい系に届く（macOS） | 872e4adf2 | `cargo test -p fraktor-testkit --test library_extension_from_another_crate_test` 1 passed |
+| 同じ（Linux、Windows） | — | ブランチの CI（check、windows）で確かめる。#1044 の試作 373ae713c では windows（run 47341783691）が通った |
+| kernel の中の登録の試験 | 872e4adf2 | `--lib extension` 11 passed、`--test extension_spec` 6 passed、kernel-source-tests の `extension` 11 passed |
+| 誤った型を登録する（`library_extension!(42u32)`） | e4c6ac9cc（対照） | `error[E0277]: the trait bound u32: ExtensionId is not satisfied`、終了値 101 |
+| 列の要素の型を変える（`[LibraryExtension]` を `[u32]`） | d10ab371b（対照） | `build.rs` がリンカの台本を作るために宣言の文字列 `: [LibraryExtension];` を読むので、build script が panic して落ちる（終了値 101）。`library_extension.rs` の `const _` の照合は、その後ろの2つ目の守り |
+| 隠れた macro を手で呼んで、`u32` の要素を積む | b74ad34df（対照） | 通る（終了値 0）。C1 で生じた弱さではなく、今の main にもある（linkme が作る macro は、どの型の要素も受け入れる）。`library_extension!` を通る登録だけが型で守られる |
+
+`library_extension!` が要素の型として書く `$crate::kernel::extension::LibraryExtension` を、macro の中で別の型に書き換える変更は、型の照合では捕まらない（linkme の属性の照合を通らないため）。macro の本体の変更はレビューで止める。
+
+### リンカと固定の版への結合
+
+- C1 は、linkme の属性と、列の宣言で linkme が作る macro の間の受け渡し（`#![linkme_macro = ..]`、linkme-impl 0.3.38 の `element.rs:225-226` と `declaration.rs:323-341`）に結びつく。公開の API ではないので、0.3 の範囲の版の上げで変わりうる。そのため、`fraktor-actor` と `tools/kernel-source-tests` の linkme を `=0.3.38` に固定した。リポジトリの Cargo.lock は、どれも 0.3.38 である。
+- 節の置き場所は、linkme の属性の展開と同じ macro が決めるので、リンカごとの違いは今と同じである。ブランチの CI の windows、embedded-link-check（`-Tfraktor-ext.x` でフラッシュに置かれる）、execution-host-link-check（ubuntu、macOS）で確かめる。
+- 版を上げるときは、固定を外す変更そのものを対照にし、testkit の外の crate からの登録の試験と、上の3つのジョブを流す。今回は版を上げる対照は流していない（未測）。
+
+### 先に変わる診断の文字列
+
+- eabd0cedb で、`SystemMessage::class_name` の文字列（dead letter の行の `[...]`、マーカー `pekkoMessageClass`）を、書き込んだ `"fraktor_actor::kernel::dispatch::system_message::Create"` などから `concat!(module_path!(), "::Create")` に変えた。今のバンドルでは `module_path!()` が `fraktor_actor::kernel::dispatch::system_message` なので、同じ文字列で、変化は無い。eabd0cedb で、文字列を書き込んだままの期待値の試験（`dead_letter_listener_test.rs` の Create と Resume の行）が 10 passed した。
+- 文字列が変わるのは S10-3 で、`fraktor_actor_kernel::kernel::dispatch::system_message::Create` になる（下の「型名の表示」の表）。
+- e8439f098 で、試験の期待値を `core::any::type_name::<SystemMessage>()` から作る形にした。kernel-source-tests では module path が `kernel_source_tests::bundle_source::kernel::...` になるため。
+
+## S10-3 の固定（承認の後）
+
+上の「判断が要る点」の1〜5は、次の裁定で決まった。以下の節は、その裁定に合わせた S10-3 の対象と手順である。
+
+## 裁定（2026-12-05）
+
+| 裁定 | 中身 | 出所 |
+|:--|:--|:--|
+| ask の9つの型 | 旧い `fraktor_actor::adaptor::<型>` を、バンドルの `src/adaptor.rs` のトップレベルで再公開する。`AskFuture`、`AskError`、`StatusAskFuture`、`StatusAskError`、`StatusReply`、`StatusReplyAck`、`ErrorMessage` は `fraktor_actor_kernel::kernel::pattern` から、`ResolveOneFuture`、`ActorNotFound` は `fraktor_actor_kernel::kernel::actor` から。型名の表示の変更も承認 | 元帥の項目1985 e38154（msg_36226c4f71e0） |
+| S10-3 の本体 | 固定案 d09c13e9f のとおり。承認の範囲は、下の「対象」の表の4つ（バンドルの根の `kernel` 1件、port の17件の再公開する crate、`TerminationWaitError` の定義元、移す型の型名の表示） | 元帥の項目2000 e38169（msg_5be082322a56） |
+| 守ること | 既存の公開名と、std の有無による公開の条件を保つ。内部は定義元を参照する。adaptor-std の10件の承認先を保つ。承認の範囲のほかに、利用者向けの再公開を足さない。syn-check の allow は使わない | 同上 |
+| 未決 | 期限の API（A2）。項目1985 のリンクの対照と、公開の契約の判断を待つ | 同上 |
+
+### A2 と分割の順
+
+A2 を後に回したまま、crate を分けることはできない。ask の固有メソッド（`adaptor/ask_future.rs:119` の `ActorRef`、`:146` の `ActorSelection`、`status_ask_future.rs:30`、`resolve_one_future.rs:64`）は、分けた時点で kernel の crate に移す必要がある（別の crate の型に固有メソッドは足せない）。これらは、バンドルの実時間の時計 `ASK_TIMER`（`ask_future.rs:39-43`）を kernel の protocol に渡しているが、kernel の crate からはバンドルの時計を名指せない。
+
+そのため、次の順にする（中将の承認 msg_342cda466ef4）。
+
+1. A2 に依らないもの：内部の参照を定義元に直す。syn-check の規則の変更と対照。型名の旧と新の表。`docs/migration.md` と `CHANGELOG.md` の下書き。
+2. A2 の試作（S10-2 の上の別の列）。項目1985 のリンクの対照を、ブランチの CI（`execution-host-link-check`）で流す。公開の契約が決まるまで PR は出さない。
+3. crate の分割は 2 の上に積む。
+4. PR の順：S10-1、S10-2（抑制の禁止を同梱）、syn-check の規則の PR、S10-3 の crates の PR。抑制の禁止が入ると、規則を緩める変更は crates と同じ PR に入れられないため（#1044 の「この仕組みの代償」）。
+
+## 対象（固定）
+
+パスは repo の根から。`A/` は `crates/fraktor-actor/src`、`K/` は分けた後の `crates/fraktor-actor-kernel/src`、`P/` は `crates/fraktor-actor-port/src`、`S/` は `crates/fraktor-actor-adaptor-std/src`。行番号は e8439f098 の時点。
+
+### バンドルの根の `kernel`（1件）
+
+| 公開名 | 今 | 分けた後 | feature |
+|:--|:--|:--|:--|
+| `fraktor_actor::kernel` | `A/lib.rs:14` `pub mod kernel;`（モジュールそのもの） | `A/lib.rs` `pub use fraktor_actor_kernel::kernel;`。定義元は `K/lib.rs` の `pub mod kernel;` | 無し（std の有無によらず公開） |
+
+同じ形の先行例が、`tools/execution-host-link-check/single-definer/middle/src/lib.rs:10` の `pub use fraktor_actor::kernel;` にある。
+
+### port の17件（再公開する crate を kernel の crate に移す）
+
+17件のファイルは、`git mv` で kernel の crate に移る。公開名、定義元、一覧の相対パス（`src/kernel/...`）は変えない。変わるのは、再公開する crate（`fraktor-actor` から `fraktor-actor-kernel`）だけである。利用者は、今と同じく `fraktor_actor::kernel::...` で使え（根の `kernel` の再公開を通る）、`fraktor_actor_kernel::kernel::...` でも使える。
+
+| # | 公開名（今） | 再公開の行（今 → 分けた後） | 定義元（P/） | feature |
+|:--|:--|:--|:--|:--|
+| 1 | `fraktor_actor::kernel::Clock` | `A/kernel.rs:20` → `K/kernel.rs` | `time.rs:31` trait | 無し |
+| 2 | `…::kernel::actor::DeadLetterJob` | `A/kernel/actor.rs:99` | `dead_letter.rs:23` type alias | 無し |
+| 3 | `…::kernel::actor::DeadLetterTrampoline` | `A/kernel/actor.rs:100` | `dead_letter.rs:32` trait | 無し |
+| 4 | `…::kernel::dispatch::WakeSignal` | `A/kernel/dispatch.rs:52` | `dispatch.rs:28` trait | 無し |
+| 5 | `…::kernel::io::dns::HostDnsConfiguration` | `A/kernel/io/dns.rs:27` | `dns/host_dns_configuration.rs:43` trait | 無し |
+| 6 | `…::kernel::io::dns::NameserverAddressError` | `A/kernel/io/dns.rs:28` | `dns/nameserver_address_error.rs:41` enum | 無し |
+| 7 | `…::kernel::io::dns::ResolvConf` | `A/kernel/io/dns.rs:29` | `dns/resolv_conf.rs:30` struct | 無し |
+| 8 | `…::kernel::io::dns::ResolvConfParseError` | `A/kernel/io/dns.rs:30` | `dns/resolv_conf_parse_error.rs:26` enum | 無し |
+| 9 | `…::kernel::io::dns::ResolvConfParser` | `A/kernel/io/dns.rs:31` | `dns/resolv_conf_parser.rs:38` struct | 無し |
+| 10 | `…::kernel::io::dns::IdGenerationError` | `A/kernel/io/dns.rs:32` | `id/id_generation_error.rs:30` enum | 無し |
+| 11 | `…::kernel::io::dns::IdGenerator` | `A/kernel/io/dns.rs:33` | `id/id_generator.rs:32` trait | 無し |
+| 12 | `…::kernel::io::dns::IdGeneratorPolicy` | `A/kernel/io/dns.rs:34` | `id/id_generator_policy.rs:31` enum | 無し |
+| 13 | `…::kernel::scheduler::TickOutcome` | `A/kernel/scheduler.rs:34-38` | `scheduler/tick_outcome.rs:23` enum | `test-support` のときだけ `pub`（`#[doc(hidden)]`）、ほかは `pub(crate)`。分けた後は kernel の crate の `test-support` になり、バンドルの `test-support` が `fraktor-actor-kernel/test-support` を有効にする |
+| 14 | `…::kernel::supervision::FailureCatcher` | `A/kernel/supervision.rs:29` | `supervision/failure_catcher.rs:30` trait | 無し |
+| 15 | `…::kernel::supervision::RunOutcome` | `A/kernel/supervision.rs:30` | `supervision/run_outcome.rs:31` enum | 無し（`A/kernel/dispatch.rs:75` の `pub(crate) use run_outcome::RunOutcome` は kernel の別の型） |
+| 16 | `…::kernel::sync::LockFactory` | `A/kernel/sync.rs:34` | `sync/lock_factory.rs:27` trait | 無し |
+| 17 | `…::kernel::sync::RawLock` | `A/kernel/sync.rs:35` | `sync/raw_lock.rs:55` unsafe trait | 無し |
+
+port の定義は動かないので、17件の型名の表示は変わらない（`fraktor_actor_port::...` のまま）。
+
+### `TerminationWaitError`（1件、定義元が変わる）
+
+| 公開名 | 再公開の行 | 定義元（今 → 分けた後） | feature |
+|:--|:--|:--|:--|
+| `fraktor_actor::adaptor::TerminationWaitError` | `A/adaptor.rs:26` `pub use crate::kernel::actor_system::TerminationWaitError;` → `pub use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;` | `A/kernel/actor_system/termination_wait_error.rs:36` → `K/kernel/actor_system/termination_wait_error.rs` | 再公開は `std`（`A/lib.rs:12-13` の adaptor）。定義は今 cfg `fraktor_blocking_api`（`A/build.rs` が `std` のときだけ出す）、分けた後は kernel の feature `blocking-api`。バンドルの `std` が `fraktor-actor-kernel/blocking-api` を有効にするので、`std` のときは再公開と定義がそろう |
+
+### ask の9つの型（e38154）
+
+| 公開名 | 定義元（分けた後） | feature |
+|:--|:--|:--|
+| `fraktor_actor::adaptor::AskFuture`、`AskError`、`StatusAskFuture`、`StatusAskError`、`StatusReply`、`StatusReplyAck`、`ErrorMessage` | `fraktor_actor_kernel::kernel::pattern::<型>` | 再公開は `std`。定義の feature は、固定案 §6 の表のとおり（`blocking-api` に依るものと依らないもの） |
+| `fraktor_actor::adaptor::ResolveOneFuture`、`ActorNotFound` | `fraktor_actor_kernel::kernel::actor::<型>` | 同上 |
+
+### adaptor-std の10件（変えない）
+
+`A/adaptor.rs:20-24` の10件（`SystemHostDnsConfiguration`、`UnsupportedHostDnsPlatformError`、`RandomIdGenerator`、`UnsupportedIdGeneratorPolicyError`、`CondvarSignal`、`RevolverSchedulerDriver`、`SenderThreadTrampoline`、`StdLockFactory`、`SystemClock`、`UnwindCatcher`）は、バンドルの adaptor に残り、今の承認（S6b、#946）のまま通す。adaptor-std は kernel を知らない。
+
+## syn-check の規則の変更（先に出す PR）
+
+今の規則（`tools/syn-check/src/rules/module_wiring/port_reexport.rs`）は、再公開する crate を `REEXPORTING_CRATE = "fraktor-actor"` の1つに一括で絞っている。17件のファイルが kernel の crate に移ると、全部拒否される。
+
+変える形：一覧ごとに、再公開してよい crate を持たせる。
+
+| 一覧 | 再公開する crate | 出所 | 件数 |
+|:--|:--|:--|:--|
+| PORT | `fraktor-actor-kernel`（移る間は `fraktor-actor` も） | `fraktor_actor_port` | 17（変えない） |
+| ADAPTOR_STD | `fraktor-actor` | `fraktor_actor_adaptor_std` | 10（変えない） |
+| KERNEL_CRATE（新しい出所） | `fraktor-actor` | `fraktor_actor_kernel`。依存は `{path="../fraktor-actor-kernel"}`、`std` が `fraktor-actor-kernel/blocking-api` を有効にすること | `src/lib.rs` の `kernel` 1件、`src/adaptor.rs` の `TerminationWaitError` 1件と ask の9件 |
+| KERNEL（同じ crate の `crate::kernel::...`） | `fraktor-actor` | — | 1（`TerminationWaitError`）。移る間だけ残し、分割の PR で消す |
+
+- 移る間：規則の PR がマージされた時点の main は、まだ分けていない。規則の PR の CI は、新しい規則を今の crates に流すので、今の形（`fraktor-actor` が17件を再公開する）も通す必要がある。分割の PR の CI は、base の規則（「syn checker at the base」）でも通る必要があるので、分けた後の形も、規則の PR で通す。
+- 分割の PR では、移る間の許可（PORT の `fraktor-actor`、KERNEL の1件）を消す。規則を厳しくする変更は、crates と同じ PR でよい（base の規則でも、この変更の規則でも通る）。
+
+### 対照（同じ PR に入れる）
+
+今の試験（`tools/syn-check/tests/module_wiring.rs` の12本、fixture 16組）に加え、次を足す。
+
+| 対照 | 拒否するもの |
+|:--|:--|
+| 誤った crate | バンドルでも kernel でもない crate の、同じ相対パスのファイルが17件を再公開する。kernel の crate が adaptor-std の10件を再公開する。kernel の crate が `fraktor_actor_kernel::` を名指す |
+| 誤った名前 | `fraktor_actor_kernel::kernel::pattern` の、9件のほかの名前（例：`AskHandle`）。`fraktor_actor_kernel::kernel` のほかのモジュール（例：`fraktor_actor_kernel::kernel::actor`）を根で再公開する |
+| 誤った出所 | `ResolveOneFuture` を `pattern` から、`AskFuture` を `actor` から再公開する。`TerminationWaitError` を別のモジュールから |
+| 許可外の再公開 | 一覧に無い `fraktor_actor_kernel` の型を `src/adaptor.rs` で再公開する。別名（`as`）、ワイルドカード、インラインのモジュールの中、関数本体の中 |
+| 依存の形 | kernel の依存が registry の版、`package =` の付け替え、`optional = true`、`std` が `blocking-api` を有効にしない、`[dev-dependencies]` にだけある、2つの表に重ねて宣言 |
+
+棚卸しで、今の規則に試験の無い拒否の場合が9つ見つかった（再公開する crate の名前、依存の表の違い、宣言の重複、依存の値の追加のキー、adaptor-std の `members`、port の optional、KERNEL の一覧が manifest を読まないこと、`pub(crate)` の形、別の feature の `dep:`）。このうち、再公開する crate の名前と、依存の表・重複は、この PR で足す。
+
+## 内部の参照を定義元に直す（A2 に依らない）
+
+再公開のパスを通る内部の参照が、約80行ある（`kernel/**` の `use crate::kernel::sync::LockFactory` など、`super::` で再公開を指すもの、コード中の直書き）。バンドルに残るのは `A/adaptor/channel_boundary.rs:7`（`UnwindCatcher`）、`:8`（`WakeSignal`）、`:11`（`FailureCatcher`）の3行である。すべて `fraktor_actor_port::...`、`fraktor_actor_adaptor_std::...` の定義元に直す。
+
+## 型名の表示（移す型に限る）
+
+port の定義は動かないので、表示が変わるのは、kernel の crate に移る型だけである。規則は「定義の crate の名前が前に付く」で、`fraktor_actor::kernel::` が `fraktor_actor_kernel::kernel::` に変わる。
+
+| 型 | 今（実測） | 分けた後 | 出る所 |
+|:--|:--|:--|:--|
+| kernel のすべての型（例：`ByteString`） | `fraktor_actor::kernel::byte_string::byte_string_value::ByteString`（2f49791f4 の dead letter の行で実測） | `fraktor_actor_kernel::kernel::byte_string::byte_string_value::ByteString`（未測） | `type_name`、`Message::payload_type_name()`、dead letter の行、診断のログ |
+| 系のメッセージの種類 | `fraktor_actor::kernel::dispatch::system_message::Create`（eabd0cedb で `module_path!()` から作る形にした。今のバンドルでは同じ文字列で、変化なし） | `fraktor_actor_kernel::kernel::dispatch::system_message::Create`（未測） | dead letter の行の `[...]`、マーカー `pekkoMessageClass` |
+| `TerminationWaitError` | `fraktor_actor::kernel::actor_system::termination_wait_error::TerminationWaitError`（未測。規則からの読み） | `fraktor_actor_kernel::kernel::actor_system::termination_wait_error::TerminationWaitError`（未測） | `type_name`、`Debug` は `WaitTimedOut` のまま |
+| ask の9つの型 | 固定案 §9 の実測（fb14591bf、`tests/ask_type_names.rs`） | `fraktor_actor_kernel::kernel::pattern::...`、`...::kernel::actor::...`（未測） | `type_name`、`payload_type_name`、dead letter の行 |
+
+分けた版で、旧と新を実測して、この表の「未測」を埋める。`tests/ask_type_names.rs` と `tests/kernel_util_compatibility.rs` の期待値は、分割の PR で新しい名前に変わる（旧と新の差分がその PR に残る）。
+
+## 返す証跡（S10-3 の固定の版で）
+
+| 証跡 | 方法 |
+|:--|:--|
+| 旧パスを使う外部のコンパイル | `crates/fraktor-testkit`（189行が `fraktor_actor::kernel::...` を使う）、`tools/no-test-support-verify`、`tools/execution-host-link-check`、`tests/ask_type_names.rs` |
+| 型の同一性 | 旧パスと新パスの型を、同じ関数の引数に渡す試験（`fn same(_: fraktor_actor::adaptor::AskError) {}` に `fraktor_actor_kernel::kernel::pattern::AskError` を渡す）。17件、`TerminationWaitError`、9件 |
+| std の有無 | `--no-default-features` で、`fraktor_actor::adaptor` の型が無いこと、`fraktor_actor::kernel` の型があること（`tools/no-test-support-verify`） |
+| 公開面の差分 | `scripts/pub_api_diff.py` で、分ける前と後の公開名の一覧を比べる。増えるのは `fraktor_actor_kernel` の crate だけで、`fraktor_actor` の公開名は減らない |
+| 許可外の再公開の拒否 | 規則の PR の対照（上の表） |
+| 型名の旧と新 | 上の表の「未測」を、分けた版で実測する。`docs/migration.md` と `CHANGELOG.md` に書く |
+
+## 利用者向けの文書の下書き
+
+### `docs/migration.md` に足す節
+
+> ### kernel の crate を分けた（#931 S10、#950）
+>
+> `fraktor_actor::kernel` は、新しい crate `fraktor-actor-kernel` の `kernel` モジュールを再公開するようになった。`fraktor_actor::kernel::...` のパスは、そのまま使える。ask の一族の9つの型と `TerminationWaitError` も、`fraktor_actor::adaptor::...` のパスで使える。
+>
+> 型の表示は変わる。kernel の型と ask の一族の型の名前は、`fraktor_actor::kernel::...`、`fraktor_actor::adaptor::...` でなく、`fraktor_actor_kernel::kernel::...` で始まる。`core::any::type_name`、`Message::payload_type_name()`、dead letter の行、マーカー `pekkoMessageClass`、診断のログに出る。型名を文字列で完全一致させているフィルターは、新しい名前に直す必要がある。port の型（`fraktor_actor_port::...`）と adaptor-std の型（`fraktor_actor_adaptor_std::...`）の表示は変わらない。
+>
+> | 型 | 旧い表示 | 新しい表示 |
+> |:--|:--|:--|
+> | （分けた版の実測で埋める） | | |
+
+### `CHANGELOG.md`（新規）
+
+> ## Unreleased
+>
+> ### Changed
+>
+> - kernel を crate `fraktor-actor-kernel` に分けた（#931）。`fraktor_actor::kernel::...`、`fraktor_actor::adaptor::...` の公開のパスは変わらない。
+> - 型の表示が変わる：kernel の型と ask の一族の型の名前は `fraktor_actor_kernel::kernel::...` で始まる（`type_name`、`payload_type_name`、dead letter の行、`pekkoMessageClass`）。型名を文字列で照合している利用者は、`docs/migration.md` の表で直す。
