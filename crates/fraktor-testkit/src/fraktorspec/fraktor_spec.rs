@@ -26,9 +26,11 @@ use std::time::Instant;
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::adaptor::SenderThreadTrampoline;
 use fraktor_actor::adaptor::UnwindCatcher;
+use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor::kernel::event::EventClass;
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 
@@ -125,15 +127,14 @@ impl FraktorSpec {
     definitions
       .push(DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::CallingThread });
     let setup = ActorSystemSetup::empty().and(Dispatchers::new(definitions));
-    let system = ActorSystem::with_setup_and_failure_catcher(
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
       system_name,
       Arc::new(ChannelBoundary::new()),
       setup,
       Arc::new(UnwindCatcher),
     );
     system.set_dead_letter_trampoline(Arc::new(SenderThreadTrampoline::new()));
-    let registry = Arc::new(EventSinkRegistry::new());
-    system.set_event_sink(registry);
+    Self::install_event_listener(&mut system);
     fraktor_actor::adaptor::attach_wait_driver(&system);
     let settings = match factor {
       | Some(factor) => TestKitSettings::with_time_factor(factor),
@@ -142,6 +143,20 @@ impl FraktorSpec {
     let mut spec = Self { test_kit: TestKit::with_settings(system, settings), hooks, terminated: false };
     spec.hooks.at_startup(&mut spec.test_kit);
     spec
+  }
+
+  fn install_event_listener(system: &mut ActorSystem) {
+    let registry = Arc::new(EventSinkRegistry::with_dead_letter_subscription());
+    let weak_registry = Arc::downgrade(&registry);
+    let local_dead_letters = system.dead_letters();
+    let listener = system.function_ref("TestkitDeadLetterListener", move |_: &ActorRef, message: Message| {
+      if let (Some(letter), Some(registry)) = (message.downcast_ref::<DeadLetter>(), weak_registry.upgrade()) {
+        registry.receive_dead_letter(letter, &local_dead_letters);
+      }
+    });
+    system.event_stream().subscribe(Some(listener), EventClass::of::<DeadLetter>()).expect("the listener is non-null");
+    system.set_event_sink(registry);
+    system.run_until_idle();
   }
 
   /// Creates the spec with the given name and no startup or shutdown hooks.

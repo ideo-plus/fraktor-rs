@@ -18,6 +18,7 @@
 
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor_ref::ActorRef;
+use crate::kernel::dispatch::SystemMessage;
 
 /// The kind of a dead letter, as Pekko's `TestEventListener` tells them
 /// apart when it warns about one (`TestEventListener.scala:575-577`).
@@ -41,16 +42,13 @@ pub enum DeadLetterKind {
 }
 
 impl DeadLetterKind {
-  /// Returns the kind of `dead_letter`.
-  ///
-  /// A system message takes precedence over the sender.
-  pub(crate) fn of(dead_letter: &DeadLetter, local_dead_letters: &ActorRef) -> Self {
-    if dead_letter.carries_system_message() {
-      Self::SystemMessage
-    } else if dead_letter.sender() == local_dead_letters {
-      Self::WithoutSender
-    } else {
-      Self::WithSender
+  /// Classifies a dead letter for the test logger. `Terminate` has no warning.
+  pub fn classify(dead_letter: &DeadLetter, local_dead_letters: &ActorRef) -> Option<Self> {
+    match dead_letter.message().downcast_ref::<SystemMessage>() {
+      | Some(SystemMessage::Terminate) => None,
+      | Some(_) => Some(Self::SystemMessage),
+      | None if dead_letter.sender() == local_dead_letters => Some(Self::WithoutSender),
+      | None => Some(Self::WithSender),
     }
   }
 }

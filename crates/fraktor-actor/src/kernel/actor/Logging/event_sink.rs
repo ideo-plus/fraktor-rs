@@ -35,6 +35,14 @@ pub trait EventSink: Send + Sync {
   /// Publishes `event`.
   fn publish(&self, event: &dyn LogEvent);
 
+  /// Whether the kernel forwards its dead letter publications to this sink.
+  /// A sink subscribed to the event stream receives those publications there.
+  #[doc(hidden)]
+  #[cfg(feature = "test-support")]
+  fn handles_routed_dead_letters(&self) -> bool {
+    true
+  }
+
   /// Receives a dead letter the system has published to its event stream,
   /// with the kind the test kit's warning names it by.
   ///
@@ -42,11 +50,9 @@ pub trait EventSink: Send + Sync {
   /// `test-support` feature so that the test kit can mirror the
   /// `DeadLetter` case of `org.apache.pekko.testkit.TestEventListener`
   /// (`TestEventListener.scala:570-580`), the test logger that subscribes
-  /// to dead letters and warns about each one. The kernel hands the dead
-  /// letter to the port instead of adding a subscriber to every system,
-  /// which would add a `/system` child and a registration with the
-  /// unsubscriber to each of them. It never hands over a `Terminate`,
-  /// which the listener skips. The default ignores the dead letter.
+  /// to dead letters and warns about each one. The kernel forwards its own
+  /// publications to standalone sinks that accept routed dead letters.
+  /// The listener skips `Terminate`. The default ignores the dead letter.
   #[doc(hidden)]
   #[cfg(feature = "test-support")]
   fn publish_dead_letter(&self, _dead_letter: &DeadLetter, _kind: DeadLetterKind) {}

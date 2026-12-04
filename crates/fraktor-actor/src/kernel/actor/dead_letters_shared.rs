@@ -111,22 +111,14 @@ impl DeadLettersShared {
     drop(replaced);
   }
 
-  /// Installs the event sink every published `DeadLetter` is handed to,
-  /// replacing the one installed before.
-  ///
-  /// Test support only: the executor installs the sink of
-  /// [`ActorSystem::set_event_sink`] here as well, so the sink sees each
-  /// dead letter the event stream gets, as Pekko's `TestEventListener`
-  /// does by subscribing to them.
-  ///
-  /// [`ActorSystem::set_event_sink`]: crate::kernel::actor_system::ActorSystem::set_event_sink
+  /// Updates the sink for routed dead letters. A stream subscriber already
+  /// receives them through its subscription.
   #[cfg(feature = "test-support")]
   pub(crate) fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
-    // As with the trampoline, the replaced sink is dropped after the lock
-    // is released.
+    let replacement = sink.handles_routed_dead_letters().then_some(sink);
     let replaced = {
       let mut slot = self.sink.lock();
-      slot.replace(sink)
+      core::mem::replace(&mut *slot, replacement)
     };
     drop(replaced);
   }
@@ -330,16 +322,18 @@ impl DeadLettersShared {
   /// `TestEventListener` skips it (`TestEventListener.scala:571`).
   #[cfg(feature = "test-support")]
   fn publish_dead_letter(&self, dead: DeadLetter, local_dead_letters: &ActorRef) {
-    let is_terminate = matches!(dead.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate));
-    let sink = if is_terminate { None } else { self.sink.lock().clone() };
+    let sink = self.sink.lock().clone();
     let Some(sink) = sink else {
+      self.publish(dead);
+      return;
+    };
+    let Some(kind) = DeadLetterKind::classify(&dead, local_dead_letters) else {
       self.publish(dead);
       return;
     };
     let Some(bus) = self.bus.get().cloned() else {
       return;
     };
-    let kind = DeadLetterKind::of(&dead, local_dead_letters);
     let job = move || {
       bus.publish(dead.clone());
       sink.publish_dead_letter(&dead, kind);
