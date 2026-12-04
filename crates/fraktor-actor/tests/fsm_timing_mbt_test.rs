@@ -75,14 +75,14 @@ struct Step {
   compare: Compare,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
+/// The picks of a step; a step that uses none of them carries "", 0, or false.
+#[derive(Deserialize)]
 struct Picks {
-  kind: Option<String>,
-  target: Option<u8>,
-  ov: Option<String>,
-  name: Option<String>,
-  repeat: Option<bool>,
+  kind: String,
+  target: u8,
+  ov: String,
+  name: String,
+  repeat: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -201,25 +201,24 @@ impl World {
 
   fn instruct(&self, step: &Step) -> Result<(), String> {
     let picks = &step.picks;
-    let kind = match picks.kind.as_deref() {
-      | Some("Goto") => Kind::Goto,
-      | Some("Stay") => Kind::Stay,
-      | Some("Unhandled") => Kind::Unhandled,
+    let kind = match picks.kind.as_str() {
+      | "Goto" => Kind::Goto,
+      | "Stay" => Kind::Stay,
+      | "Unhandled" => Kind::Unhandled,
       | other => return Err(format!("unexpected kind {other:?}")),
     };
-    let timeout = match picks.ov.as_deref() {
-      | Some("NoOverride") => None,
-      | Some("OverrideAfter") => Some(FsmTimeout::After(Duration::from_millis(step.delay))),
-      | Some("OverrideInfinite") => Some(FsmTimeout::Infinite),
+    let timeout = match picks.ov.as_str() {
+      | "NoOverride" => None,
+      | "OverrideAfter" => Some(FsmTimeout::After(Duration::from_millis(step.delay))),
+      | "OverrideInfinite" => Some(FsmTimeout::Infinite),
       | other => return Err(format!("unexpected override {other:?}")),
     };
-    let target = picks.target.ok_or("a transition step picks a target")?;
-    *self.cell.lock().unwrap() = Some(Instruction { kind, target, timeout });
+    *self.cell.lock().unwrap() = Some(Instruction { kind, target: picks.target, timeout });
     Ok(())
   }
 
   fn name(step: &Step) -> Result<&str, String> {
-    let name = step.picks.name.as_deref().ok_or("a timer step picks a name")?;
+    let name = step.picks.name.as_str();
     NAMES.iter().copied().find(|known| *known == name).ok_or_else(|| format!("unexpected timer name {name}"))
   }
 
@@ -241,7 +240,7 @@ impl World {
         let name = Self::name(step)?;
         let delay = Duration::from_millis(step.delay);
         let message = Message::new(NamedTimerMessage);
-        if step.picks.repeat.ok_or("a start step picks whether the timer repeats")? {
+        if step.picks.repeat {
           self.fsm.start_timer_with_fixed_delay(name, message, delay);
         } else {
           self.fsm.start_single_timer(name, message, delay);

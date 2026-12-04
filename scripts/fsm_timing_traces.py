@@ -99,9 +99,15 @@ def plain(value):
     return big(value)
 
 
+# Every step carries every pick, with these values where the step uses none:
+# the ITF decoder of the replay reads an empty object as a unit value.
+UNUSED = {"kind": "", "target": 0, "ov": "", "name": "", "repeat": False}
+
+
 def picks(state):
     chosen = state["mbt::nondetPicks"]
-    return {name: plain(chosen[name]["value"]) for name in NEEDED.get(state["lastAction"], ())}
+    used = {name: plain(chosen[name]["value"]) for name in NEEDED.get(state["lastAction"], ())}
+    return {**UNUSED, **used}
 
 
 def generate_spec(spec: str, seed: str, samples: int, steps: int, out: str) -> list[list[dict]]:
