@@ -115,6 +115,63 @@ class SymbolTest(unittest.TestCase):
     def test_the_symbol_carries_the_version_of_the_port(self):
         self.assertEqual(check.symbol_for('[package]\nname = "fraktor-actor-port"\nversion = "1.2.3"\n'), "__fraktor_actor_port_execution_host_v1_2_3")
 
+    def test_the_deadline_and_provider_symbols_carry_the_version_of_the_port(self):
+        manifest = '[package]\nname = "fraktor-actor-port"\nversion = "0.1.0"\n'
+        self.assertEqual(check.deadline_symbol_for(manifest), "__fraktor_actor_port_deadline_timer_v0_1_0")
+        self.assertEqual(check.provider_symbol_for(manifest), "__fraktor_actor_port_execution_host_provider_v0_1_0")
+
+
+DEADLINE = "__fraktor_actor_port_deadline_timer_v0_0_0"
+LD64_MISSING_DEADLINE = f"""error: linking with `cc` failed: exit status: 1
+  = note: Undefined symbols for architecture arm64:
+            "_{DEADLINE}", referenced from:
+          ld: symbol(s) not found for architecture arm64
+"""
+MISMATCH_STDERR = """
+thread 'main' panicked at port/src/deadline.rs:91:3:
+the execution host and the deadline timer come from different invocations of `define_execution_host!`: more than one crate of the binary defines the execution host
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+"""
+
+
+class DeadlineTest(unittest.TestCase):
+    def test_a_missing_deadline_symbol_counts_only_when_the_scenario_names_it(self):
+        self.assertEqual(check.read_build(1, LD64_MISSING_DEADLINE, (DEADLINE,)), check.MISSING)
+        self.assertEqual(check.read_build(1, LD64_MISSING_DEADLINE, (SYMBOL,)), check.LINK_FAILED)
+
+    def test_the_host_selected_and_the_deadline_that_fired(self):
+        stdout = "ask.host=with_deadlines\nask.deadline=fired\n"
+        self.assertEqual(check.deadline_outcome(0, stdout, ""), check.B_SELECTED_OK)
+
+    def test_the_marker_panic_is_read_from_the_exit_and_the_message(self):
+        self.assertEqual(check.deadline_outcome(101, "ask.host=host_only\n", MISMATCH_STDERR), check.A_SELECTED_PANIC)
+
+    def test_another_panic_is_not_the_marker_panic(self):
+        self.assertEqual(check.deadline_outcome(101, "ask.host=host_only\n", "panicked at other"), "host_only selected, exit 101")
+
+    def test_host_a_selected_without_the_panic_is_a_silent_mix(self):
+        stdout = "ask.host=host_only\nask.deadline=fired\n"
+        outcome = check.deadline_outcome(0, stdout, "")
+        self.assertEqual(outcome, "host_only selected, deadline fired")
+        scenario = check.Scenario("ii", (), ("ask",), check.B_SELECTED_OK, allowed=(check.A_SELECTED_PANIC, check.DUPLICATE))
+        self.assertEqual(check.verdict(scenario, outcome), "unexpected")
+
+    def test_control_ii_accepts_each_of_its_three_outcomes(self):
+        scenario = check.Scenario("ii", (), ("ask",), check.B_SELECTED_OK, allowed=(check.A_SELECTED_PANIC, check.DUPLICATE))
+        for outcome in (check.B_SELECTED_OK, check.A_SELECTED_PANIC, check.DUPLICATE):
+            with self.subTest(outcome=outcome):
+                self.assertEqual(check.verdict(scenario, outcome), "ok")
+
+    def test_a_binary_that_never_asks_names_its_host_alone(self):
+        self.assertEqual(check.deadline_outcome(0, "ask.host=old\n", ""), "old selected")
+
+    def test_every_deadline_scenario_runs_under_both_options(self):
+        names = [scenario.name for scenario in check.deadline_scenarios()]
+        for option in ("a", "b"):
+            for control in ("control (i)", "control (ii)", "control (iii)", "old host", "port version mismatch"):
+                with self.subTest(option=option, control=control):
+                    self.assertTrue(any(name.startswith(f"deadline ({option})") and control in name for name in names))
+
 
 if __name__ == "__main__":
     unittest.main()

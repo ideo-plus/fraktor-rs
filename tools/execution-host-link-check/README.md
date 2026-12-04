@@ -14,6 +14,7 @@ port は本物の `crates/fraktor-actor-port` を使う。記号の宣言（`exe
 | `user/` | `link-check-user` | バンドルだけ | 例1（自前の boundary だけ）、例2（自前の boundary の後に標準の `ChannelBoundary`）、thumbv7em のバイナリ |
 | `port-v0-99-0/` | `fraktor-actor-port` 0.99.0 | なし | 版の違う port。記号の名前の版だけが違う |
 | `single-definer/` | 試作（#999） | 下を参照 | 記号を定めるのをバンドルの1か所に寄せ、`links` を付けた形 |
+| `deadline/` | A2 の対照（#931 S10） | 下を参照 | 期限の時計の記号（`define_execution_host!(Host, deadlines)`）のリンクの対照 |
 
 バンドルの feature のうち、`no-link-anchor`、`no-channel-boundary`、`no-default-host`、`force-default-host`、`adaptor-on-port-v0-99-0` は、本物のバンドルには無い。構成を1つずつ崩すための、この fixture だけのつまみである。
 
@@ -23,6 +24,16 @@ port は本物の `crates/fraktor-actor-port` を使う。記号の宣言（`exe
 - バンドルに `links = "fraktor_actor_execution_host"` を付ける。Cargo は `links` に build script を求めるので、空の `build.rs` を置く。
 - `middle/` はバンドルを再公開するライブラリである。`indirect-user/` はそれだけを通してバンドルを使う。`unified-user/` は自分では no_std のバンドルを求め、`middle` が std を求める（feature が統合される）。
 - `two-bundles/` は版の違う2つのバンドル（0.0.0 と 0.1.0、ソースは同じ）を1つの依存グラフに置く。解決できないので、独自の workspace にし、`Cargo.lock` を持たない。
+
+### A2 の対照（`deadline/`、#931 S10）
+
+設計は `docs/design/issue-931-s10-proposals.md` の §11〜16 と補足6。期限の時計は2つ目の記号で、`define_execution_host!(Host, deadlines)` の1回の呼び出しが host の記号と一緒に定める。kernel が参照するのは、期限つきの ask の期限を積むコード（feature `blocking-api`）だけである。
+
+- 記号の型の2つの案を、どの対照でも両方流す。案 b（`deadline (b)` の行）は本物の port（0.0.0）で、host の記号の型を変えず、印を3つ目の記号 `__fraktor_actor_port_execution_host_provider_v0_0_0` に置く。案 a（`deadline (a)` の行、feature `variant-a`）は fixture の port `deadline/port-v0-1-0`（0.1.0）で、host の記号が印と host の組を返し、名前の版が上がる。
+- `kernel/`：`execution_context()` で host の記号を、`blocking-api` のときの `ask_with_deadline` で期限の記号を参照する。
+- `host-with-deadlines/`（B、`define_execution_host!(Host, deadlines)`）、`host-only/`（A、`define_execution_host!(Host)`）、`old-host/`（A2 の前のバンドルが定める形：v0_0_0 の host の記号だけを手で書いたもの）。host は文脈の番号で見分ける。
+- `user/` の `ask` は host の名前を出し、期限つきの ask の期限が来たかを出す。`no_ask` は host の名前だけを出す。check.py は「どの提供元の host が選ばれたか」と「期限が来たか、印の比べの panic か、リンクの誤りか」を行に書く。
+- 対照 (ii)（マクロどうしの混在）は、B が選ばれて期限が来るか、A が選ばれて印の比べで panic するか、重複のリンクの誤りの3つを期待どおりとし、それ以外（A が選ばれたのに panic しないなど）を失敗にする。
 
 ## 流し方
 

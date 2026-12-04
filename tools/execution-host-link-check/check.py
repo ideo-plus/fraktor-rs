@@ -6,6 +6,13 @@ links and runs with the expected host, or fails to link naming the symbol.
 runs in both profiles before the script exits, and the results go to stdout
 and, on GitHub Actions, to the job summary.
 
+The scenarios under deadline/ are the link controls of A2 (#931 S10,
+docs/design/issue-931-s10-proposals.md §11-16 and 補足6): the deadline timer
+is a second symbol that `define_execution_host!(Host, deadlines)` defines with
+the host. Each runs under both options of the symbols' signatures: (b), the
+real port, whose host symbol keeps its signature, and (a), the fixture port
+deadline/port-v0-1-0, whose host symbol returns the marker with the host.
+
 Usage: python3 tools/execution-host-link-check/check.py
 """
 
@@ -21,6 +28,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORT_MANIFEST = HERE.parents[1] / "crates" / "fraktor-actor-port" / "Cargo.toml"
+# Option (a) of A2: the port whose host symbol returns the marker and the host.
+VARIANT_A_MANIFEST = HERE / "deadline" / "port-v0-1-0" / "Cargo.toml"
+# Another version of the port, for the version mismatch.
+OTHER_PORT_MANIFEST = HERE / "port-v0-99-0" / "Cargo.toml"
 THUMB = "thumbv7em-none-eabihf"
 PROFILES = ("debug", "release")
 
@@ -34,6 +45,32 @@ BUILD_FAILED = "failed before linking"
 
 # The `links` value of the single-definer bundle (single-definer/bundle).
 LINKS_VALUE = "fraktor_actor_execution_host"
+# The message of the port's `deadline_timer` when the host and the timer come
+# from two invocations of `define_execution_host!`.
+PROVIDER_MISMATCH_WORDS = "come from different invocations of `define_execution_host!`"
+
+# How a deadline scenario's binary ran: the host it resolved, then what the
+# ask with a deadline came to.
+WITH_DEADLINES = "with_deadlines"
+HOST_ONLY = "host_only"
+OLD_HOST = "old"
+FIRED = "deadline fired"
+SILENT = "deadline silent"
+MARKER_PANIC = "marker mismatch panic"
+
+
+def selected(host: str, result: str | None = None) -> str:
+    """The outcome of a deadline binary: the host selected, and the result."""
+    return f"{host} selected" if result is None else f"{host} selected, {result}"
+
+
+# Control (ii): the host of `define_execution_host!(HostB, deadlines)` is
+# selected and the ask succeeds, or the host of `define_execution_host!(HostA)`
+# is selected and the marker check panics. Anything else, above all host A
+# selected without the panic, is a failure.
+B_SELECTED_OK = selected(WITH_DEADLINES, FIRED)
+A_SELECTED_PANIC = selected(HOST_ONLY, MARKER_PANIC)
+
 MISSING_WORDS = re.compile(r"undefined symbol|undefined reference|Undefined symbols")
 DUPLICATE_WORDS = re.compile(r"duplicate symbol|multiple definition")
 
@@ -62,6 +99,15 @@ class Scenario:
     # Measured and shown, but never a failure: a result that is a known
     # constraint rather than a property of the design (#999).
     recorded_only: bool = False
+    # Other outcomes that are also expected (control (ii)).
+    allowed: tuple[str, ...] = ()
+    # The symbols a link error must name, and whose definitions `nm` counts.
+    # Empty means the host symbol of the real port.
+    symbols: tuple[str, ...] = ()
+    # "host": the binaries print what the host did (user/src/observe.rs).
+    # "deadline": they print the host they resolved and what an ask with a
+    # deadline came to (deadline/user).
+    kind: str = "host"
 
 
 def scenarios() -> list[Scenario]:
@@ -101,7 +147,7 @@ def scenarios() -> list[Scenario]:
         Scenario("duplicate: user and adaptor-std", ("own-host",), ("own_host",), DUPLICATE, recorded_only=True),
         Scenario("port version mismatch", ("fraktor-actor/adaptor-on-port-v0-99-0",), ("example1",), MISSING),
     ]
-    return listed + single_definer_scenarios()
+    return listed + single_definer_scenarios() + deadline_scenarios()
 
 
 def single_definer_scenarios() -> list[Scenario]:
@@ -138,23 +184,139 @@ def single_definer_scenarios() -> list[Scenario]:
     ]
 
 
-def symbol_for(port_manifest: str) -> str:
-    """The name the port of this manifest gives the host symbol."""
+def deadline_scenarios() -> list[Scenario]:
+    """The link controls of A2, under option (b) (the real port) and option
+    (a) (deadline/port-v0-1-0)."""
+    listed = []
+    for option, extra, manifest in (("b", (), PORT_MANIFEST), ("a", ("variant-a",), VARIANT_A_MANIFEST)):
+        text = manifest.read_text()
+        host, deadline, provider = symbol_for(text), deadline_symbol_for(text), provider_symbol_for(text)
+        # Option (a) has no provider symbol: the host symbol carries the marker.
+        own = (host, deadline, provider) if option == "b" else (host, deadline)
+        other = OTHER_PORT_MANIFEST.read_text()
+        common = {"workspace": "deadline", "package": "deadline-user", "kind": "deadline"}
+        name = f"deadline ({option})"
+        # Under (a), the old host's symbol has another name, so the kernel
+        # never resolves it: asserted. Under (b), it has the same name and
+        # signature and no marker: recorded, since a silent mix is the
+        # weakness this row measures.
+        old_and_new = {"recorded_only": option == "b"}
+        mixed = (B_SELECTED_OK,)
+        listed += [
+            Scenario(f"{name}: host with deadlines, ask", extra + ("with-deadlines", "blocking-api"), ("ask",), B_SELECTED_OK, symbols=own, **common),
+            Scenario(f"{name}: host only, no blocking-api", extra + ("host-only",), ("no_ask",), selected(HOST_ONLY), symbols=own, **common),
+            Scenario(f"{name}: control (i) deadline symbol missing", extra + ("host-only", "blocking-api"), ("ask",), MISSING, symbols=(deadline,), **common),
+            Scenario(
+                f"{name}: control (ii) host-only and deadline macros mixed",
+                extra + ("host-only", "with-deadlines", "blocking-api"),
+                ("ask",),
+                *mixed,
+                allowed=(A_SELECTED_PANIC, DUPLICATE),
+                symbols=own,
+                **common,
+            ),
+            Scenario(
+                f"{name}: control (ii) mixed, host A's object taken first",
+                extra + ("host-only-first", "with-deadlines", "blocking-api"),
+                ("ask",),
+                *mixed,
+                allowed=(A_SELECTED_PANIC, DUPLICATE),
+                symbols=own,
+                **common,
+            ),
+            Scenario(
+                f"{name}: control (ii) mixed, host A defined in the binary",
+                extra + ("host-only-in-binary", "with-deadlines", "blocking-api"),
+                ("ask",),
+                *mixed,
+                allowed=(A_SELECTED_PANIC, DUPLICATE),
+                symbols=own,
+                **common,
+            ),
+            Scenario(
+                f"{name}: control (iii) blocking-api on, ask never called",
+                extra + ("host-only", "blocking-api"),
+                ("no_ask",),
+                selected(HOST_ONLY),
+                recorded_only=True,
+                symbols=(deadline,),
+                **common,
+            ),
+            Scenario(
+                f"{name}: old host (v0_0_0, before A2) and host with deadlines",
+                extra + ("old-host", "with-deadlines", "blocking-api"),
+                ("ask",),
+                *mixed,
+                symbols=own,
+                **old_and_new,
+                **common,
+            ),
+            Scenario(
+                f"{name}: old host's object taken first, and host with deadlines",
+                extra + ("old-host-first", "with-deadlines", "blocking-api"),
+                ("ask",),
+                *mixed,
+                symbols=own,
+                **old_and_new,
+                **common,
+            ),
+            Scenario(
+                f"{name}: old host alone, new kernel, no ask",
+                extra + ("old-host",),
+                ("no_ask",),
+                MISSING if option == "a" else selected(OLD_HOST),
+                symbols=(host,) if option == "a" else own,
+                **common,
+            ),
+            Scenario(
+                f"{name}: port version mismatch (host with deadlines on port 0.99.0)",
+                extra + ("with-deadlines-on-port-v0-99-0", "blocking-api"),
+                ("ask",),
+                MISSING,
+                symbols=own,
+                **common,
+            ),
+        ]
+        # The other version's names never resolve this one's.
+        assert symbol_for(other) not in own
+    return listed
+
+
+def port_version(port_manifest: str) -> str:
+    """The version of the port of this manifest, as the symbols carry it."""
     version = re.search(r'^version\s*=\s*"([^"]+)"', port_manifest, re.MULTILINE)
     if version is None:
         raise SystemExit("the port's Cargo.toml names no version")
-    return "__fraktor_actor_port_execution_host_v" + version.group(1).replace(".", "_")
+    return version.group(1).replace(".", "_")
 
 
-def read_build(returncode: int, output: str, symbol: str) -> str:
-    """What a build came to, from cargo's exit code and output."""
+def symbol_for(port_manifest: str) -> str:
+    """The name the port of this manifest gives the host symbol."""
+    return "__fraktor_actor_port_execution_host_v" + port_version(port_manifest)
+
+
+def deadline_symbol_for(port_manifest: str) -> str:
+    """The name the port of this manifest gives the deadline timer symbol."""
+    return "__fraktor_actor_port_deadline_timer_v" + port_version(port_manifest)
+
+
+def provider_symbol_for(port_manifest: str) -> str:
+    """The name option (b) gives the symbol of the host's provider marker."""
+    return "__fraktor_actor_port_execution_host_provider_v" + port_version(port_manifest)
+
+
+def read_build(returncode: int, output: str, symbols: str | tuple[str, ...]) -> str:
+    """What a build came to, from cargo's exit code and output. A link error
+    counts only when it names one of `symbols`."""
+    if isinstance(symbols, str):
+        symbols = (symbols,)
     if returncode == 0:
         return LINKED
     if "links to the native library" in output and f"`{LINKS_VALUE}`" in output:
         return LINKS_CONFLICT
     if not re.search(r"error: linking with `[^`]+` failed", output):
         return BUILD_FAILED
-    named = [line for line in output.splitlines() if symbol in line]
+    named = [line for line in output.splitlines() if any(symbol in line for symbol in symbols)]
     if not named:
         return LINK_FAILED
     if MISSING_WORDS.search(output):
@@ -175,6 +337,19 @@ def read_observations(stdout: str) -> dict[str, dict[str, str]]:
     return observed
 
 
+def deadline_outcome(returncode: int, stdout: str, stderr: str) -> str:
+    """What a deadline binary came to: the host it resolved, and for an ask,
+    whether the deadline fired or the marker check panicked."""
+    seen = read_observations(stdout).get("ask", {})
+    host = seen.get("host", "no host")
+    if returncode != 0:
+        return selected(host, MARKER_PANIC if PROVIDER_MISMATCH_WORDS in stderr else f"exit {returncode}")
+    deadline = seen.get("deadline")
+    if deadline is None:
+        return selected(host)
+    return selected(host, FIRED if deadline == "fired" else SILENT)
+
+
 def host_of(observations: dict[str, str]) -> str | None:
     """The host whose behaviour these are, if any."""
     return next((host for host, behaviour in HOSTS.items() if behaviour == observations), None)
@@ -193,7 +368,7 @@ def count_definitions(nm_listing: str, symbol: str) -> int:
 def verdict(scenario: Scenario, observed: str) -> str:
     if scenario.recorded_only:
         return "recorded"
-    return "ok" if observed == scenario.expect else "unexpected"
+    return "ok" if observed == scenario.expect or observed in scenario.allowed else "unexpected"
 
 
 def cargo_build(scenario: Scenario, profile: str) -> list[str]:
@@ -232,18 +407,48 @@ def run_binaries(scenario: Scenario, profile: str, symbol: str) -> tuple[str, st
     return (observed[0] if len(observed) == 1 else " and ".join(observed)), ", ".join(details)
 
 
+def run_deadline_binaries(scenario: Scenario, profile: str) -> tuple[str, str]:
+    """Runs each binary of a deadline scenario, and returns what it came to
+    and the definitions `nm` lists of each symbol."""
+    outcomes, details = [], []
+    for binary in scenario.bins:
+        path = HERE / scenario.workspace / "target" / profile / binary
+        ran = subprocess.run([str(path)], capture_output=True, text=True, check=False)
+        outcomes.append(deadline_outcome(ran.returncode, ran.stdout, ran.stderr))
+        listing = subprocess.run(["nm", str(path)], capture_output=True, text=True, check=True).stdout
+        counts = ", ".join(f"{short(symbol)} {count_definitions(listing, symbol)}" for symbol in scenario.symbols)
+        details.append(f"{binary}: nm {counts}")
+        if ran.returncode != 0:
+            lines = ran.stderr.strip().splitlines()
+            message = next((line for line in lines if PROVIDER_MISMATCH_WORDS in line), lines[-1] if lines else "")
+            details.append(message[-200:])
+    return " and ".join(outcomes), "; ".join(details)
+
+
+def short(symbol: str) -> str:
+    """The part of a symbol's name that tells it from the others."""
+    return symbol.removeprefix("__fraktor_actor_port_")
+
+
 def check(scenario: Scenario, profile: str, symbol: str) -> tuple[str, str]:
     """What the scenario came to in the profile, and a detail for the table."""
     command = cargo_build(scenario, profile)
     built = subprocess.run(command, cwd=HERE / scenario.workspace, capture_output=True, text=True, check=False)
     output = built.stdout + built.stderr
-    outcome = read_build(built.returncode, output, symbol)
+    symbols = scenario.symbols or (symbol,)
+    outcome = read_build(built.returncode, output, symbols)
     if outcome != LINKED:
-        lines = [line.strip() for line in output.splitlines() if symbol in line or LINKS_VALUE in line or "error" in line]
+        lines = [
+            line.strip()
+            for line in output.splitlines()
+            if any(name in line for name in symbols) or LINKS_VALUE in line or "error" in line
+        ]
         print(f"--- {scenario.name} ({profile}): {' '.join(command)}\n{output}", file=sys.stderr)
         return outcome, " / ".join(lines[:3])
     if scenario.target:
         return LINKED, scenario.target
+    if scenario.kind == "deadline":
+        return run_deadline_binaries(scenario, profile)
     return run_binaries(scenario, profile, symbol)
 
 
@@ -251,7 +456,10 @@ def main() -> int:
     symbol = symbol_for(PORT_MANIFEST.read_text())
     where = f"{platform.system()} {platform.machine()}"
     rows = [f"### Execution host link check, {where}", "", f"Symbol: `{symbol}`", ""]
-    rows += ["| scenario | profile | expected | observed | verdict | detail |", "|:--|:--|:--|:--|:--|:--|"]
+    rows += [
+        "| scenario | os | profile | expected | observed | verdict | detail |",
+        "|:--|:--|:--|:--|:--|:--|:--|",
+    ]
     failed = 0
     for scenario in scenarios():
         for profile in PROFILES:
@@ -259,7 +467,10 @@ def main() -> int:
             result = verdict(scenario, observed)
             failed += result == "unexpected"
             mark = f"**{result}**" if result == "unexpected" else result
-            rows.append(f"| {scenario.name} | {profile} | {scenario.expect} | {observed} | {mark} | {detail.replace('|', '/')} |")
+            expected = " or ".join((scenario.expect,) + scenario.allowed)
+            rows.append(
+                f"| {scenario.name} | {platform.system()} | {profile} | {expected} | {observed} | {mark} | {detail.replace('|', '/')} |"
+            )
     report = "\n".join(rows) + "\n"
     print(report)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
