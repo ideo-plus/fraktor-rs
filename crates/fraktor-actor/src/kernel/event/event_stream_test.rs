@@ -18,17 +18,15 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-#![cfg(feature = "std")]
-
 use std::process::Command;
 use std::sync::Barrier;
 
 use super::EventStream;
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+use crate::kernel::tests::ChannelBoundary;
 
 mod event_stream_init_mbt_test;
 mod event_stream_unsubscriber_mbt_test;

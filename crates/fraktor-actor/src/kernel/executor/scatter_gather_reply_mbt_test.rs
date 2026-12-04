@@ -9,7 +9,6 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{
   Actor, ActorContext, ActorKilledException, IllegalStateException, PoolKind, Props, RouterConfig, Status, Terminated,
 };
@@ -21,6 +20,7 @@ use crate::kernel::routing::{
   AddRoutee, AskTimeoutException, Routee, Router, ScatterGatherFirstCompletedRoutingLogic, TimeoutException,
 };
 use crate::kernel::sync::{Arc, Weak};
+use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_run_mutants, pick_i64};
 use crate::kernel::Clock;
 

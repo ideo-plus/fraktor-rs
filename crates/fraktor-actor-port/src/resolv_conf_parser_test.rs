@@ -16,7 +16,11 @@
 
 //! Unit tests for [`ResolvConfParser`](super::ResolvConfParser).
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{
+  string::{String, ToString},
+  vec,
+  vec::Vec,
+};
 
 use super::{ResolvConfParseError, ResolvConfParser};
 

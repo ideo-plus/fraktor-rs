@@ -51,10 +51,12 @@ use std::{
   path::{Path, PathBuf},
 };
 
+use fraktor_actor_port::{HostDnsConfiguration, ResolvConf};
+
 use super::{read_name_servers, SystemHostDnsConfiguration};
 use crate::kernel::io::dns::{
-  DnsSettingsConfig, DnsSettingsError, DnsSettingsValues, HostDnsConfiguration, NameserversSetting, NdotsSetting,
-  ResolvConf, SearchDomainsSetting, TtlSetting,
+  DnsSettingsConfig, DnsSettingsError, DnsSettingsValues, NameserversSetting, NdotsSetting, SearchDomainsSetting,
+  TtlSetting,
 };
 
 // A temporary directory this test created, removed when the test ends.
@@ -301,7 +303,7 @@ fn invalid_utf8_does_not_hide_name_servers() {
   assert_eq!(host.name_servers(), Some(vec![addr("192.0.2.1:53")]));
 }
 
-// The search list and `ndots` come from the kernel's `ResolvConfParser`.
+// The search list and `ndots` come from `ResolvConfParser`.
 #[test]
 fn the_search_list_and_ndots_are_read() {
   let (_dir, host) = host_with("nameserver 192.0.2.1\nsearch a.example b.example\noptions ndots:3\n");

@@ -24,7 +24,7 @@ pub use linkme;
 /// (`ShardBoundary::reentry_context_id`): a call back into the system from
 /// `receive` reuses the permit when the boundary names the context that
 /// holds it, and is refused when the boundary names none (#689).
-#[cfg(not(feature = "std"))]
+#[cfg(all(not(feature = "std"), not(test)))]
 mod no_std_host {
   use alloc::boxed::Box;
   use core::any::Any;

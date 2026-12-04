@@ -36,21 +36,19 @@ use core::any::type_name;
 #[cfg(test)]
 use std::sync::Mutex;
 
-use crate::{
-  adaptor::{ChannelBoundary, UnwindCatcher},
-  kernel::{
-    actor::{
-      Actor, ActorContext, ActorKilledException, IllegalStateException,
-      Logging::{EventSink, LogEvent},
-      Props,
-    },
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    dispatch::Failure,
-    message::Message,
-    supervision::{RestartWindow, SupervisorStrategy},
-    sync::Arc,
+use crate::kernel::{
+  actor::{
+    Actor, ActorContext, ActorKilledException, IllegalStateException,
+    Logging::{EventSink, LogEvent},
+    Props,
   },
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  dispatch::Failure,
+  message::Message,
+  supervision::{RestartWindow, SupervisorStrategy},
+  sync::Arc,
+  tests::{ChannelBoundary, UnwindCatcher},
 };
 
 /// One recorded error event: the cause name, the cause's text, the source,

@@ -25,12 +25,12 @@ use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{
   ActorCreationError, ConfigurationException, IllegalStateException, InvalidActorNameException, Props,
 };
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::extension::{Extension, ExtensionError, ExtensionId};
+use crate::kernel::tests::ChannelBoundary;
 
 fn new_system() -> ActorSystem {
   ActorSystem::new("extension-unit", Arc::new(ChannelBoundary::new()))

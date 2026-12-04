@@ -23,7 +23,6 @@ use portable_atomic::{AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use super::ClockCorrection;
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
@@ -32,6 +31,7 @@ use crate::kernel::scheduler::{
 };
 use crate::kernel::supervision::{FailureCatcher, RunOutcome};
 use crate::kernel::sync::Arc;
+use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::Clock;
 
 #[test]

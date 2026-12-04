@@ -74,19 +74,16 @@ use serde::Deserialize;
 use spin::Mutex;
 
 use super::super::{EventStream, UnsubscriberNotice};
-use crate::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    dispatch::WakeSignal,
-    event::EventClass,
-    executor::ShardBoundary,
-    message::{Envelope, Message},
-    supervision::FailureCatcher,
-    sync::Arc,
-    tests::{pick_i64, run_mbt},
-  },
+use crate::kernel::{
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  dispatch::WakeSignal,
+  event::EventClass,
+  executor::ShardBoundary,
+  message::{Envelope, Message},
+  supervision::FailureCatcher,
+  sync::Arc,
+  tests::{pick_i64, run_mbt, ChannelBoundary},
 };
 
 const SPEC: &str = "specs/event_stream_unsubscriber.qnt";

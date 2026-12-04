@@ -54,7 +54,6 @@ use spin::Mutex;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::ActorContext;
 use crate::kernel::actor::CurrentState;
 use crate::kernel::actor::DeadLetter;
@@ -71,6 +70,7 @@ use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
 use crate::kernel::sync::Weak;
+use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::tests::{assert_rejects_mutants, pick_i64, run_mbt};
 
 /// The listener ids of the model.

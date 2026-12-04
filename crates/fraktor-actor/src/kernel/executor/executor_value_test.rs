@@ -18,11 +18,11 @@ use super::*;
 
 use std::sync::Mutex;
 
-use crate::adaptor::ChannelBoundary;
-use crate::adaptor::UnwindCatcher;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::StashOverflowException;
 use crate::kernel::actor_system::ActorSystem;
+use crate::kernel::tests::ChannelBoundary;
+use crate::kernel::tests::UnwindCatcher;
 
 #[cfg(feature = "test-support")]
 mod bounded_death_watch_mbt_test;
@@ -1564,8 +1564,6 @@ mod uid_clash_restart {
 
   use alloc::sync::Arc;
 
-  use crate::adaptor::ChannelBoundary;
-  use crate::adaptor::UnwindCatcher;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::Props;
@@ -1575,6 +1573,8 @@ mod uid_clash_restart {
   use crate::kernel::executor::ShardBoundary;
   use crate::kernel::message::Message;
   use crate::kernel::supervision::SupervisorStrategy;
+  use crate::kernel::tests::ChannelBoundary;
+  use crate::kernel::tests::UnwindCatcher;
 
   /// A system whose actors run under the real panic catcher and a boundary that
   /// keeps messages queued until `run_until_idle` drains them. The helper wires
@@ -1930,8 +1930,6 @@ mod stage3 {
   use std::time::Instant;
   use std::vec::Vec;
 
-  use crate::adaptor::ChannelBoundary;
-  use crate::adaptor::UnwindCatcher;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::DeadLetter;
@@ -1947,6 +1945,8 @@ mod stage3 {
   use crate::kernel::sync::counts;
   use crate::kernel::sync::counts::Counts;
   use crate::kernel::sync::Arc;
+  use crate::kernel::tests::ChannelBoundary;
+  use crate::kernel::tests::UnwindCatcher;
 
   fn system(name: &str) -> ActorSystem {
     ActorSystem::new(name, Arc::new(ChannelBoundary::new()))
@@ -2976,8 +2976,6 @@ mod stage4a {
   use std::sync::Mutex;
   use std::vec::Vec;
 
-  use crate::adaptor::ChannelBoundary;
-  use crate::adaptor::UnwindCatcher;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::ActorCreationError;
@@ -3001,6 +2999,8 @@ mod stage4a {
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::Weak;
+  use crate::kernel::tests::ChannelBoundary;
+  use crate::kernel::tests::UnwindCatcher;
 
   // Replays specs/actor_termination.qnt on an actor tree (#739).
   mod actor_termination_mbt_test;
@@ -6406,8 +6406,6 @@ mod closed_mailbox_system_messages {
   use std::vec::Vec;
 
   use super::{ActorCell, RecoveryEventSink, RecoveryObservations};
-  use crate::adaptor::ChannelBoundary;
-  use crate::adaptor::UnwindCatcher;
   use crate::kernel::actor::dispatch_settings::{DispatchSettings, MailboxDefinition};
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
@@ -6434,6 +6432,8 @@ mod closed_mailbox_system_messages {
   use crate::kernel::supervision::FailureKind;
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::{Arc, Weak};
+  use crate::kernel::tests::ChannelBoundary;
+  use crate::kernel::tests::UnwindCatcher;
 
   // Replays specs/mailbox_close_drain.qnt on the stop of #323 (#739).
   mod mailbox_close_drain_mbt_test;
@@ -7136,7 +7136,6 @@ mod full_bounded_mailbox {
   use std::sync::Mutex;
   use std::vec::Vec;
 
-  use crate::adaptor::ChannelBoundary;
   use crate::kernel::actor::DeadLetter;
   use crate::kernel::actor::SuppressedDeadLetter;
   use crate::kernel::actor_path::ActorPath;
@@ -7154,6 +7153,7 @@ mod full_bounded_mailbox {
   use crate::kernel::message::Message;
   use crate::kernel::sync::Arc;
   use crate::kernel::sync::SpinLockFactory;
+  use crate::kernel::tests::ChannelBoundary;
 
   // What a subscriber saw: the kind of event, the payload, the sender and
   // the recipient.
@@ -8188,7 +8188,6 @@ mod issue_444_stop_closed_child {
   use std::sync::Mutex;
   use std::vec::Vec;
 
-  use crate::adaptor::ChannelBoundary;
   use crate::kernel::actor::Actor;
   use crate::kernel::actor::ActorContext;
   use crate::kernel::actor::AllDeadLetters;
@@ -8205,6 +8204,7 @@ mod issue_444_stop_closed_child {
   use crate::kernel::message::Message;
   use crate::kernel::supervision::SupervisorStrategy;
   use crate::kernel::sync::Arc;
+  use crate::kernel::tests::ChannelBoundary;
 
   struct Sink;
 
@@ -8461,7 +8461,6 @@ mod issue_444_stop_closed_child {
   }
 }
 
-#[cfg(feature = "std")]
 mod stage4c2_tests {
   use super::*;
   use crate::kernel::{

@@ -32,8 +32,6 @@ use core::time::Duration;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
-use crate::adaptor::ChannelBoundary;
-use crate::adaptor::UnwindCatcher;
 use crate::kernel::actor::test_support::{FsmHandle, FsmSyncProbe, SyncSetState, SyncSetStateReply};
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorContext;
@@ -47,6 +45,8 @@ use crate::kernel::actor_ref::ActorRef;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+use crate::kernel::tests::ChannelBoundary;
+use crate::kernel::tests::UnwindCatcher;
 use crate::kernel::Clock;
 
 struct ManualClock(AtomicU64);

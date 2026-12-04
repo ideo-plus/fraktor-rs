@@ -62,21 +62,19 @@ use super::{
   closed_cause, closed_recreate, executor_with_dead_letter_bus, HeldMailbox, RecoveryEventSink, RecoveryObservations,
   Sink,
 };
-use crate::{
-  adaptor::UnwindCatcher,
-  kernel::{
-    actor::{
-      dispatch_settings::{DispatchSettings, MailboxDefinition},
-      Actor, ActorContext, AnyDeadLetter, DeadLetter, Props, SuppressedDeadLetter,
-    },
-    actor_ref::ActorRef,
-    dispatch::{Mailbox, ManualTask, SystemMessage},
-    event::EventClass,
-    executor::Executor,
-    message::Message,
-    supervision::SupervisorStrategy,
-    sync::Arc,
+use crate::kernel::{
+  actor::{
+    dispatch_settings::{DispatchSettings, MailboxDefinition},
+    Actor, ActorContext, AnyDeadLetter, DeadLetter, Props, SuppressedDeadLetter,
   },
+  actor_ref::ActorRef,
+  dispatch::{Mailbox, ManualTask, SystemMessage},
+  event::EventClass,
+  executor::Executor,
+  message::Message,
+  supervision::SupervisorStrategy,
+  sync::Arc,
+  tests::UnwindCatcher,
 };
 
 #[derive(Debug, Deserialize)]
