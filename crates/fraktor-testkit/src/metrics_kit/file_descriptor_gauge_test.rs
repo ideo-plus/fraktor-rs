@@ -20,7 +20,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use super::{max_file_descriptors, open_file_descriptors, FileDescriptorGauge};
+use super::FileDescriptorReads;
 use crate::metrics_kit::{
   ConsoleReporter, FileDescriptorMetricSet, FileDescriptorValue, Metric, MetricKey, MetricsKit, MetricsKitSettings,
 };
@@ -37,23 +37,14 @@ std::thread_local! {
   static READINGS: RefCell<Option<VecDeque<Reading>>> = const { RefCell::new(None) };
 }
 
-impl FileDescriptorGauge {
-  pub(super) fn read_open() -> io::Result<u64> {
-    read(Getter::Open).unwrap_or_else(open_file_descriptors)
-  }
+const SCRIPTED_READS: FileDescriptorReads = FileDescriptorReads::new(|| read(Getter::Open), || read(Getter::Max));
 
-  pub(super) fn read_max() -> io::Result<u64> {
-    read(Getter::Max).unwrap_or_else(max_file_descriptors)
-  }
-}
-
-// The script is scoped to one test invocation on this thread. The test
-// still enters through the public gauge or reporter and uses its normal code.
-fn read(getter: Getter) -> Option<io::Result<u64>> {
+fn read(getter: Getter) -> io::Result<u64> {
   READINGS.with_borrow_mut(|readings| {
-    let (expected, reading) = readings.as_mut()?.pop_front().expect("unexpected descriptor read");
+    let (expected, reading) =
+      readings.as_mut().expect("active read script").pop_front().expect("unexpected descriptor read");
     assert_eq!(getter, expected, "descriptor getter order");
-    Some(reading)
+    reading
   })
 }
 
@@ -159,14 +150,18 @@ impl Write for Output {
 
 fn kit_with_fds(settings: MetricsKitSettings, output: Output) -> MetricsKit {
   let kit = MetricsKit::with_output(settings, Box::new(output));
-  kit.measure_file_descriptors(&MetricKey::from_string("fixed")).expect("register descriptors");
+  kit
+    .register_file_descriptor_gauges(
+      &MetricKey::from_string("fixed"),
+      FileDescriptorMetricSet::gauges_from(SCRIPTED_READS),
+    )
+    .expect("register descriptors");
   kit
 }
 
 #[test]
 fn public_gauge_paths_and_direct_report_preserve_both_large_integers() {
-  let set = FileDescriptorMetricSet::new();
-  let [(open_name, open), (max_name, max), _] = set.gauges();
+  let [(open_name, open), (max_name, max), _] = FileDescriptorMetricSet::gauges_from(SCRIPTED_READS);
   assert_eq!((open_name, max_name), ("file-descriptors.open", "file-descriptors.max"));
   with_readings([(Getter::Open, Ok(OPEN)), (Getter::Max, Ok(MAX))], || {
     assert_eq!(open.value().expect("open"), FileDescriptorValue::Open(9_007_199_254_740_993));
@@ -196,7 +191,7 @@ fn public_gauge_paths_and_direct_report_preserve_both_large_integers() {
 
 #[test]
 fn zero_limit_is_an_integer_and_yields_a_successful_nan_ratio() {
-  let [_, (_, max), (_, ratio)] = FileDescriptorMetricSet::new().gauges();
+  let [_, (_, max), (_, ratio)] = FileDescriptorMetricSet::gauges_from(SCRIPTED_READS);
   with_readings([(Getter::Max, Ok(0))], || {
     assert_eq!(max.value().expect("max limit"), FileDescriptorValue::Max(0));
   });
@@ -216,7 +211,7 @@ fn zero_limit_is_an_integer_and_yields_a_successful_nan_ratio() {
 
 #[test]
 fn ratio_reads_open_then_max_and_stops_at_the_first_failed_getter() {
-  let [(_, open), (_, max), (_, ratio)] = FileDescriptorMetricSet::new().gauges();
+  let [(_, open), (_, max), (_, ratio)] = FileDescriptorMetricSet::gauges_from(SCRIPTED_READS);
   let metrics = BTreeMap::from([("ratio".to_owned(), Metric::FileDescriptorGauge(ratio.clone()))]);
   for (failed, gauge, id) in [(Getter::Open, open, 11), (Getter::Max, max, 12)] {
     let script = || match failed {
