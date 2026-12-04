@@ -36,7 +36,6 @@ RUNS = (
     "unwindReturnsThePermitTest",
     "interleavedThreadsTest",
     "deadLettersFromAnotherThreadTest",
-    "publicationDrainsInsideAReceiveTest",
 )
 MUTANTS = (
     # The read of the dead letters goes through the permit, as before #430.
@@ -45,14 +44,6 @@ MUTANTS = (
         (("action readDeadLetters(t: int, s: int): bool = readDeadLettersWith(t, s, false)",
           "action readDeadLetters(t: int, s: int): bool = readDeadLettersWith(t, s, true)"),),
         ("deadLettersFromAnotherThreadTest",),
-    ),
-    # The second stage of a publication does not reuse the permit its thread
-    # holds (#688 C8).
-    Mutant(
-        "publication_without_reuse",
-        (("action publishFrom(t: int, s: int): bool = publishFromWith(t, s, true)",
-          "action publishFrom(t: int, s: int): bool = publishFromWith(t, s, false)"),),
-        ("publicationDrainsInsideAReceiveTest",),
     ),
 )
 

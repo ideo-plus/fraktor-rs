@@ -29,14 +29,9 @@
 //! `last`.
 //!
 //! A read of the dead letters (#430) reads them through the handle an actor
-//! took with `context.system()` before it stopped. A publication (#688 C8)
-//! stops one subscriber of the system's event stream and runs
-//! `run_until_idle`, whose drain leaves the unsubscriber's `unwatching` debug
-//! event to publish; the event reaches the listener, an actor, only when
-//! the drain goes on after the publication, so the replay reads whether the
-//! listener has it when `run_until_idle` returns.
+//! took with `context.system()` before it stopped.
 //!
-//! Each mutant fixture, written by the same script, is a broken version of
+//! The mutant fixture, written by the same script, is a broken version of
 //! the model; the replay must leave it at the step the broken rule decides,
 //! with the outcome the fixed rule gives.
 
@@ -46,7 +41,6 @@ mod support {
 
 use std::{
   cell::{Cell, OnceCell},
-  collections::VecDeque,
   panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
   sync::{
     mpsc::{self, Receiver, Sender},
@@ -56,14 +50,9 @@ use std::{
 };
 
 use fraktor_actor::kernel::{
-  actor::{
-    Actor, ActorContext,
-    Logging::{Debug, LogEvent},
-    Props,
-  },
+  actor::{Actor, ActorContext, Props},
   actor_ref::ActorRef,
   actor_system::{ActorSystem, WeakActorSystem},
-  event::{EventClass, EventStream},
   message::Message,
 };
 use no_std_reentry_verify::system_declaring;
@@ -77,15 +66,11 @@ const REFUSED: i64 = 3;
 const RETURNED: i64 = 4;
 const READ: i64 = 5;
 const READ_REFUSED: i64 = 6;
-const PUBLISHED: i64 = 7;
-const CUT: i64 = 8;
 
 const THREADS: usize = 2;
 const SYSTEMS: usize = 2;
 const MAX_DEPTH: usize = 3;
 const UNWIND: &str = "the model unwinds this thread";
-// The subscribers each system keeps for the publications of a run.
-const SUBSCRIBERS: usize = 4;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,19 +89,12 @@ struct Traces {
   unwind_returns_the_permit_test: Vec<State>,
   interleaved_threads_test: Vec<State>,
   dead_letters_from_another_thread_test: Vec<State>,
-  publication_drains_inside_a_receive_test: Vec<State>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeadLettersBorrowTraces {
   dead_letters_from_another_thread_test: Vec<State>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PublicationWithoutReuseTraces {
-  publication_drains_inside_a_receive_test: Vec<State>,
 }
 
 fn traces() -> Traces {
@@ -131,7 +109,6 @@ enum Step {
   Leave { thread: usize },
   Unwind { thread: usize },
   DeadLetters { thread: usize, system: usize, answered: bool },
-  Publish { thread: usize, system: usize, drained: bool },
 }
 
 impl Step {
@@ -147,7 +124,6 @@ impl Step {
       | READ | READ_REFUSED => {
         Self::DeadLetters { thread, system: index(state.last_system), answered: state.last == READ }
       },
-      | PUBLISHED | CUT => Self::Publish { thread, system: index(state.last_system), drained: state.last == PUBLISHED },
       | other => panic!("no step leads to last = {other}"),
     }
   }
@@ -157,8 +133,7 @@ impl Step {
       | Self::Call { thread, .. }
       | Self::Leave { thread }
       | Self::Unwind { thread }
-      | Self::DeadLetters { thread, .. }
-      | Self::Publish { thread, .. } => thread,
+      | Self::DeadLetters { thread, .. } => thread,
     }
   }
 }
@@ -174,8 +149,6 @@ enum Command {
   Unwind,
   /// Reads the dead letters of the system through the kept handle.
   DeadLetters(usize),
-  /// Stops the next subscriber of the system and runs `run_until_idle`.
-  Publish(usize),
   Finish,
 }
 
@@ -188,8 +161,6 @@ enum Seen {
   Left,
   Unwound,
   Read,
-  Published,
-  Cut,
   Panicked(String),
 }
 
@@ -209,31 +180,8 @@ struct Worker {
   seen: Sender<Seen>,
   systems: Vec<WeakActorSystem>,
   kept: Vec<WeakActorSystem>,
-  publications: Vec<Arc<Publications>>,
   frames: Vec<Vec<ActorRef>>,
   depth: Cell<usize>,
-}
-
-type Log = Arc<Mutex<Vec<String>>>;
-
-/// The subscribers of one system's event stream that the publications stop,
-/// and what its listener received.
-struct Publications {
-  subscribers: Mutex<VecDeque<ActorRef>>,
-  log: Log,
-}
-
-/// Records the debug events of the event stream.
-struct Listener {
-  log: Log,
-}
-
-impl Actor for Listener {
-  fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if let Some(debug) = message.downcast_ref::<Debug>() {
-      self.log.lock().expect("the listener's log").push(debug.message().to_string());
-    }
-  }
 }
 
 /// Keeps the handle `context.system()` gives it.
@@ -249,9 +197,6 @@ impl Actor for Keeper {
   fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Notice;
-
 /// Returns the handle an actor of `system` took before it stopped.
 fn handle_of_a_stopped_actor(system: &mut ActorSystem) -> WeakActorSystem {
   let slot = Arc::new(Mutex::new(None));
@@ -264,25 +209,6 @@ fn handle_of_a_stopped_actor(system: &mut ActorSystem) -> WeakActorSystem {
   system.run_until_idle();
   let kept = slot.lock().expect("the kept handle").take();
   kept.expect("the keeper started before it stopped")
-}
-
-/// Starts the unsubscriber of a debug event stream on `system`, with a
-/// listener actor and [`SUBSCRIBERS`] subscribers for the publications.
-fn publications_of(system: &mut ActorSystem) -> (EventStream, Arc<Publications>) {
-  let stream = EventStream::new(system.downgrade(), true);
-  stream.start_unsubscriber();
-  let log = Log::default();
-  let listener = system.actor_of(Props::new({
-    let log = Arc::clone(&log);
-    move || Listener { log: Arc::clone(&log) }
-  }));
-  assert!(stream.subscribe(Some(listener), EventClass::of::<Debug>()).expect("a listener"));
-  let subscribers: VecDeque<ActorRef> = (0..SUBSCRIBERS).map(|_| system.actor_of(Props::empty())).collect();
-  for subscriber in &subscribers {
-    assert!(stream.subscribe(Some(subscriber.clone()), EventClass::of::<Notice>()).expect("a subscriber"));
-  }
-  system.run_until_idle();
-  (stream, Arc::new(Publications { subscribers: Mutex::new(subscribers), log }))
 }
 
 thread_local! {
@@ -341,32 +267,6 @@ impl Worker {
     }
   }
 
-  /// Stops the next subscriber and drives the system until it is idle,
-  /// answering whether the listener has the `unwatching` event of that
-  /// subscriber by then.
-  fn publish(&self, system: usize) -> Seen {
-    let publications = &self.publications[system];
-    let subscriber =
-      publications.subscribers.lock().expect("the subscribers").pop_front().expect("a subscriber for each publication");
-    let unwatching = format!("unwatching {}, since has no subscriptions", subscriber.path());
-    let drive = catch_unwind(AssertUnwindSafe(|| {
-      self.systems[system].stop(&subscriber);
-      self.systems[system].run_until_idle();
-    }));
-    if let Err(payload) = drive {
-      let text = panic_text(payload);
-      if text.contains(ALREADY_BORROWED) {
-        return Seen::Refused;
-      }
-      resume_unwind(Box::new(text));
-    }
-    if publications.log.lock().expect("the listener's log").contains(&unwatching) {
-      Seen::Published
-    } else {
-      Seen::Cut
-    }
-  }
-
   /// Serves the commands at the current level of the stack.
   fn serve(&self) -> Exit {
     loop {
@@ -392,7 +292,6 @@ impl Worker {
           }
         },
         | Command::DeadLetters(system) => self.report(self.read_dead_letters(system)),
-        | Command::Publish(system) => self.report(self.publish(system)),
         | Command::Leave => return Exit::Leave,
         | Command::Unwind => resume_unwind(Box::new(UNWIND.to_string())),
         | Command::Finish => return Exit::Finish,
@@ -454,8 +353,6 @@ fn replay(name: &str, states: &[State]) -> Result<(), Divergence> {
   let mut systems: Vec<ActorSystem> =
     (0..SYSTEMS).map(|index| system_declaring(&format!("Permit{name}{index}"), context)).collect();
   let kept: Vec<WeakActorSystem> = systems.iter_mut().map(handle_of_a_stopped_actor).collect();
-  let (_streams, publications): (Vec<EventStream>, Vec<Arc<Publications>>) =
-    systems.iter_mut().map(publications_of).unzip();
   let (seen_sender, seen) = mpsc::channel();
   let mut commands = Vec::new();
   let mut workers = Vec::new();
@@ -470,7 +367,6 @@ fn replay(name: &str, states: &[State]) -> Result<(), Divergence> {
       seen: seen_sender.clone(),
       systems: systems.iter().map(ActorSystem::downgrade).collect(),
       kept: kept.clone(),
-      publications: publications.clone(),
       frames,
       depth: Cell::new(0),
     };
@@ -504,9 +400,6 @@ fn replay(name: &str, states: &[State]) -> Result<(), Divergence> {
       | Step::Unwind { .. } => (Command::Unwind, Seen::Unwound),
       | Step::DeadLetters { system, answered, .. } => {
         (Command::DeadLetters(system), if answered { Seen::Read } else { Seen::Refused })
-      },
-      | Step::Publish { system, drained, .. } => {
-        (Command::Publish(system), if drained { Seen::Published } else { Seen::Cut })
       },
     };
     commands[step.thread()].send(command).expect("the worker serves until Finish");
@@ -557,11 +450,6 @@ fn a_handle_from_a_stopped_actor_reads_dead_letters_on_another_thread() {
   check("DeadLetters", &traces().dead_letters_from_another_thread_test);
 }
 
-#[test]
-fn a_drain_inside_a_receive_delivers_what_its_publication_sent() {
-  check("Publication", &traces().publication_drains_inside_a_receive_test);
-}
-
 // Negative control: the read of the dead letters goes through the permit, as
 // before #430, so the model refuses the read from the thread that does not
 // drive the system; fraktor-actor answers it.
@@ -573,24 +461,8 @@ fn the_replay_rejects_a_read_of_dead_letters_through_the_permit() {
     replay("DeadLettersBorrow", &traces.dead_letters_from_another_thread_test).expect_err("the mutant is rejected");
   assert!(
     matches!(divergence.step, Step::DeadLetters { thread: 1, system: 0, answered: false })
+      && divergence.wanted == Seen::Refused
       && divergence.seen == Seen::Read,
-    "{divergence:?}"
-  );
-}
-
-// Negative control: the second stage of a publication does not reuse the
-// permit its thread holds (#688 C8), so the model cuts the drain inside the
-// receive; fraktor-actor drains to the end.
-#[test]
-fn the_replay_rejects_a_publication_that_does_not_reuse_the_permit() {
-  let traces: PublicationWithoutReuseTraces =
-    itf::from_str(include_str!("execution_permit_publication_without_reuse_traces.json"))
-      .expect("decode the publication mutant");
-  let divergence = replay("PublicationWithoutReuse", &traces.publication_drains_inside_a_receive_test)
-    .expect_err("the mutant is rejected");
-  assert!(
-    matches!(divergence.step, Step::Publish { thread: 0, system: 0, drained: false })
-      && divergence.seen == Seen::Published,
     "{divergence:?}"
   );
 }

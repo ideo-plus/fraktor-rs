@@ -37,7 +37,7 @@
 //!   drives the system.
 //!
 //! The traces sit in `tests/fixtures/test_actor_ref/`, written by
-//! `python3 scripts/quint_run_fixtures.py test_actor_ref`, with one file for
+//! `python3 scripts/test_actor_ref_traces.py`, with one file for
 //! each broken version of the model; the replay must leave a broken version
 //! at the step its broken rule decides, on the value that rule decides.
 
@@ -258,7 +258,7 @@ impl Driver {
     }
   }
 
-  fn from(&mut self, caller: Caller, read: Read) -> String {
+  fn read_from(&mut self, caller: Caller, read: Read) -> String {
     let concurrent = match caller {
       | Caller::Test => return answer(self.target(), read),
       | Caller::Inside => false,
@@ -303,8 +303,8 @@ impl Driver {
         self.spec.system_mut().stop(&target);
       },
       | "processStop" => self.spec.system_mut().run_until_idle(),
-      | _ if action.starts_with("checkFrom(") => self.answer = self.from(Caller::of(action), Read::End),
-      | _ if action.starts_with("snapshotFrom(") => self.answer = self.from(Caller::of(action), Read::Snapshot),
+      | _ if action.starts_with("checkFrom(") => self.answer = self.read_from(Caller::of(action), Read::End),
+      | _ if action.starts_with("snapshotFrom(") => self.answer = self.read_from(Caller::of(action), Read::Snapshot),
       | other => panic!("the replay has no step for `{other}`"),
     }
   }
@@ -352,7 +352,8 @@ fn the_replay_rejects_an_end_check_that_borrows_the_system() {
       .expect("decode the end check mutant");
   let divergence = replay(&traces.end_check_from_every_caller_test).expect_err("the mutant is rejected");
   assert!(
-    divergence.action == "checkFrom(\"inside\")"
+    divergence.index == 3
+      && divergence.action == "checkFrom(\"inside\")"
       && divergence.model.answer == "refused"
       && divergence.seen.answer == "live",
     "{divergence:?}"
@@ -369,7 +370,10 @@ fn the_replay_rejects_a_read_that_moves_the_receive_timeout() {
       .expect("decode the receive timeout mutant");
   let divergence = replay(&traces.started_read_keeps_the_deadline_test).expect_err("the mutant is rejected");
   assert!(
-    divergence.action == "tick" && divergence.model.timeouts == 0 && divergence.seen.timeouts == 1,
+    divergence.index == 6
+      && divergence.action == "tick"
+      && divergence.model.timeouts == 0
+      && divergence.seen.timeouts == 1,
     "{divergence:?}"
   );
 }

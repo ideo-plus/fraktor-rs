@@ -326,6 +326,7 @@ jobs:
           python3 scripts/child_terminated_siblings_traces.py --check
           python3 scripts/guardian_delivery_traces.py --check
           python3 scripts/test_actor_ref_held_fixtures.py --check
+          python3 scripts/test_actor_ref_traces.py --check
           python3 scripts/quint_run_fixtures.py --check
           python3 scripts/mailbox_selection_fixtures.py --check
           python3 scripts/boundary_close_traces.py --check

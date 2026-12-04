@@ -319,26 +319,6 @@ FIXTURES = {
             Mutant("foreign_watch", (), ("foreignWatchAnsweredAsClosedTest",)), Mutant("no_unwatch", (), ("preRestartKeepsWatchTest",)),
         ),
     ),
-    # The callers of a TestActorRef and its receive timeout (#898). The broken
-    # versions are the check of the end that borrows the system (#384) and the
-    # read of a started actor that moves the receive timeout (#515).
-    "test_actor_ref": Fixture(
-        spec="crates/fraktor-actor/specs/test_actor_ref.qnt",
-        out="crates/fraktor-actor/tests/fixtures/test_actor_ref/callers_traces.json",
-        runs=("endCheckFromEveryCallerTest", "startedReadKeepsTheDeadlineTest"),
-        fields=("answer", "timeouts"),
-        mutants=(
-            Mutant("end_check_borrows",
-                   (("action checkFrom(c: str): bool = checkFromWith(c, false)",
-                     "action checkFrom(c: str): bool = checkFromWith(c, true)"),
-                    ("action snapshotFrom(c: str): bool = snapshotFromWith(c, false)",
-                     "action snapshotFrom(c: str): bool = snapshotFromWith(c, true)")),
-                   ("endCheckFromEveryCallerTest",)),
-            Mutant("started_read_rearms",
-                   (("action deliverHead = deliverAt(0)", "action deliverHead = deliverAtWith(0, true)"),),
-                   ("startedReadKeepsTheDeadlineTest",)),
-        ),
-    ),
     "event_sink_replacement": Fixture(
         spec="crates/fraktor-actor/specs/event_sink_replacement.qnt",
         out="crates/fraktor-actor/tests/event_sink_replacement_traces.json",
