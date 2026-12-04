@@ -296,7 +296,7 @@ fn non_user_guardian_failure_escalation_stops_only_after_the_upper_notification(
     // and the test asserts after the drain.
     let shared = executor.shared.clone();
     let stopped_later = [sibling.clone(), other_branch.clone()];
-    let at_notice: Arc<Mutex<Option<(bool, [bool; 2])>>> = Arc::new(Mutex::new(None));
+    let at_notice = Arc::new(Mutex::new(None::<(bool, [bool; 2])>));
     let seen = Arc::clone(&at_notice);
     let trace = Arc::new(ProviderTrace {
       on_first: Some(Box::new(move || {
