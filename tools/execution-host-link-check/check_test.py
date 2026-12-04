@@ -165,6 +165,37 @@ class DeadlineTest(unittest.TestCase):
     def test_a_binary_that_never_asks_names_its_host_alone(self):
         self.assertEqual(check.deadline_outcome(0, "ask.host=old\n", ""), "old selected")
 
+    def test_the_rlibs_of_the_inspected_packages_by_name_and_version(self):
+        messages = "\n".join(
+            [
+                '{"reason":"compiler-artifact","package_id":"path+file:///x/port-v0-1-0#fraktor-actor-port@0.1.0",'
+                '"target":{"name":"fraktor_actor_port"},"filenames":["/b/libfraktor_actor_port-1.rlib","/b/libfraktor_actor_port-1.rmeta"]}',
+                '{"reason":"compiler-artifact","package_id":"path+file:///x/kernel#deadline-kernel@0.0.0",'
+                '"target":{"name":"deadline_kernel"},"filenames":["/b/libdeadline_kernel-2.rlib"]}',
+                '{"reason":"compiler-artifact","package_id":"path+file:///x/user#0.0.0",'
+                '"target":{"name":"ask"},"filenames":["/b/ask"]}',
+                '{"reason":"build-finished","success":true}',
+            ]
+        )
+        self.assertEqual(
+            check.rlibs_of(messages),
+            {"fraktor-actor-port 0.1.0": "/b/libfraktor_actor_port-1.rlib", "deadline-kernel 0.0.0": "/b/libdeadline_kernel-2.rlib"},
+        )
+
+    def test_an_undefined_reference_and_the_objects_of_an_archive(self):
+        macos = (
+            f"/b/k.rlib(k-cgu.0.o):                  U _{DEADLINE}\n"
+            "/b/k.rlib(k-cgu.0.o): 0000000000000010 T __ZN15deadline_kernel17execution_context17h0E\n"
+        )
+        gnu = f"/b/k.rlib:k-cgu.1.o:                  U {DEADLINE}\n/b/k.rlib:k-cgu.1.o:0000000000000010 T {SYMBOL}\n"
+        self.assertTrue(check.undefined_in(f"                 U _{DEADLINE}\n", DEADLINE))
+        self.assertFalse(check.undefined_in(f"                 U _{SYMBOL}\n", DEADLINE))
+        self.assertEqual(check.object_referring(macos, DEADLINE), "k-cgu.0.o")
+        self.assertEqual(check.symbols_named(macos, "execution_context"), ["__ZN15deadline_kernel17execution_context17h0E"])
+        self.assertEqual(check.object_defining(macos, "__ZN15deadline_kernel17execution_context17h0E"), "k-cgu.0.o")
+        self.assertEqual(check.object_referring(gnu, DEADLINE), "k-cgu.1.o")
+        self.assertEqual(check.object_defining(gnu, SYMBOL), "k-cgu.1.o")
+
     def test_every_deadline_scenario_runs_under_both_options(self):
         names = [scenario.name for scenario in check.deadline_scenarios()]
         for option in ("a", "b"):

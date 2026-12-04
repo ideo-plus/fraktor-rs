@@ -51,6 +51,7 @@ extern "Rust" {
 }
 
 /// Returns the host the final binary links.
+#[inline]
 #[must_use]
 pub fn execution_host() -> &'static dyn ExecutionHost {
   // SAFETY: only `define_execution_host!` defines the symbol, with this
@@ -64,6 +65,7 @@ pub fn execution_host() -> &'static dyn ExecutionHost {
 ///
 /// Panics when the timer and the host come from two invocations of
 /// `define_execution_host!`.
+#[inline]
 #[must_use]
 pub fn deadline_timer() -> &'static dyn DeadlineTimer {
   // SAFETY: only `define_execution_host!` defines the symbols, with these
