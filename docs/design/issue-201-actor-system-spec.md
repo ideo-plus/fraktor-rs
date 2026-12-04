@@ -429,3 +429,11 @@ Info を出すリスナーは、`FraktorSpec` が使う `ActorSystem::with_setup
 ### Quint と MBT
 
 `crates/*/specs/` に、`EventSinkRegistry` や `DeadLettersShared` から sink に渡す流れを表す `.qnt` は無い。`dead_letter_listener.qnt` はリスナーの数え方と停止、`event_stream_unsubscriber.qnt` と `unsubscriber_delivery_order.qnt` は unsubscriber を表す。今回の変更は、リスナーにも unsubscriber にも触れない（購読を足す案を採らなかったのは、このためでもある）。状態遷移は足していないので、MBT の対応は変わらない。
+
+### #865 で追加した購読
+
+`FraktorSpec` は `/system/TestkitDeadLetterListener` を作り、event stream の `DeadLetter` を購読する。unsubscriber への登録を起動フックの前に処理する。リスナーを止めると unsubscriber が購読を外す。リスナーから registry への参照は弱参照にし、系が終わった後にリスナーの参照だけが残っても registry を解放できるようにした。
+
+直接発行した dead letter も、カーネルが発行した dead letter も、`FraktorSpec` の警告は購読先で一度だけ処理する。単体で系に取り付けた `EventSinkRegistry` には、従来どおりカーネルから配送経由の dead letter が届く。
+
+`dead_letter_warning_subscription.qnt` の Rust 再生では、`/system` の子の生存、二つの発行経路の警告数、停止後の購読解除を調べる。負の対照は直接発行の警告を数えない修正前の遷移で再生する。
