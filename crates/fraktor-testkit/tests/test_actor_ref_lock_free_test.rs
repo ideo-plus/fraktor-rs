@@ -24,6 +24,8 @@
 //! live probe-backed accessors, which run on the same thread and are
 //! refused from another thread until stage 5 (#688, #256).
 
+#![deny(clippy::manual_assert)]
+
 use core::any::Any;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -64,9 +66,7 @@ struct SnapshotActor {
 
 impl Actor for SnapshotActor {
   fn receive(&mut self, _context: &mut ActorContext<'_>, message: Message) {
-    if message.downcast_ref::<&'static str>() == Some(&"boom") {
-      panic!("expected");
-    }
+    assert!(message.downcast_ref::<&'static str>() != Some(&"boom"), "expected");
     if let Some(value) = message.downcast_ref::<i64>() {
       self.counter += value;
     }

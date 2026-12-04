@@ -1,0 +1,31 @@
+//! The standard library's implementations of the ports of the actor kernel.
+//!
+//! Each type here implements a port of `fraktor-actor-port`: waiting and
+//! waking, clocks, locks, catching a panic, carrying values, and the host the
+//! process runs on. This crate depends on the port alone and knows nothing of
+//! the kernel; the crate that assembles the actor system (`fraktor-actor`)
+//! wires them in (#931 S6b, #946).
+
+#![cfg_attr(not(test), deny(clippy::redundant_clone, clippy::unwrap_used))]
+
+extern crate alloc;
+
+mod boundary;
+mod dead_letter;
+mod dispatch;
+pub mod dns;
+mod host;
+pub mod id;
+mod scheduler;
+mod supervision;
+mod sync;
+mod time;
+
+pub use boundary::ChannelBoundary;
+pub use dead_letter::SenderThreadTrampoline;
+pub use dispatch::CondvarSignal;
+pub use host::StdExecutionHost;
+pub use scheduler::RevolverSchedulerDriver;
+pub use supervision::UnwindCatcher;
+pub use sync::StdLockFactory;
+pub use time::SystemClock;

@@ -294,6 +294,20 @@ module event_stream_unsubscriber {
   action stepBugNoUnregisterRecheck = stepWith(true, false, false)
   action stepBugLockToWatch = stepWith(true, true, true)
 
+  // The MBT replays one live registration so that file order cannot
+  // determine which trace it rejects. The singleton picks carry the IDs
+  // into the trace, and each of the four steps has one enabled action.
+  action stepBugLockToWatchRegister: bool = {
+    nondet s = Set(1).oneOf()
+    nondet t = Set(1).oneOf()
+    any {
+      startUnsubscriber,
+      all { not(subscribed.contains(s)), subscribe(t, s) },
+      lockToWatchBug(t),
+      watchAndUnlockBug(t),
+    }
+  }
+
   // Nothing is in flight: every table change has been posted, and every
   // posted notice and every Terminated has been delivered.
   val quiescent = pending.length() == 0 and terminatedQ.length() == 0

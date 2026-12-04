@@ -23,8 +23,8 @@ use fraktor_actor::kernel::scheduler::TickOutcome as OldPath;
 
 #[test]
 fn the_old_path_names_the_type_of_the_port() {
-  fn through_the_port(outcome: OldPath) -> fraktor_actor_port::TickOutcome {
+  fn through_the_port(outcome: OldPath) -> fraktor_actor_port::scheduler::TickOutcome {
     outcome
   }
-  assert_eq!(through_the_port(OldPath::Advanced), fraktor_actor_port::TickOutcome::Advanced);
+  assert_eq!(through_the_port(OldPath::Advanced), fraktor_actor_port::scheduler::TickOutcome::Advanced);
 }

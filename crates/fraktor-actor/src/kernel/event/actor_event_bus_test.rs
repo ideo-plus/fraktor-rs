@@ -1,11 +1,13 @@
 use alloc::vec;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventStream;
 use crate::kernel::tests::ChannelBoundary;
 
 use super::ActorEventBus;
+
+mod event_bus_cleanup_mbt_test;
 
 #[test]
 fn dropping_a_bus_releases_its_shared_state_before_the_subscriber_stops() {

@@ -21,7 +21,7 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use core::time::Duration;
-use fraktor_actor_port::SchedulerTick;
+use fraktor_actor_port::scheduler::SchedulerTick;
 use portable_atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use spin::Mutex;
 

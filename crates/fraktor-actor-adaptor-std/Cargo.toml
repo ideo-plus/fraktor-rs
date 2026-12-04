@@ -1,0 +1,22 @@
+[package]
+name = "fraktor-actor-adaptor-std"
+version = "0.0.0"
+edition = "2021"
+# Crate-level license is Apache-2.0; per-file license headers state each source file's SPDX identifier.
+license = "Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fraktor-actor-port = { path = "../fraktor-actor-port" }
+getrandom = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+] }

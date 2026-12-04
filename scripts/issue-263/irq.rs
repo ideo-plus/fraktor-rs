@@ -19,6 +19,7 @@ static CORE: Mutex<()> = Mutex::new(());
 thread_local! {
   static MASK: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
   static PENDING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+  static NEXT_SECTION_IRQ: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 fn masked() -> bool {
@@ -27,6 +28,10 @@ fn masked() -> bool {
 
 fn pending() -> bool {
   PENDING.with(|pending| pending.borrow().is_some())
+}
+
+fn armed() -> bool {
+  NEXT_SECTION_IRQ.with(|irq| irq.borrow().is_some())
 }
 
 fn dispatch() {
@@ -42,12 +47,17 @@ critical_section::set_impl!(ModelProvider);
 
 // The outermost acquisition holds CORE until its paired release. Nested
 // acquisitions retain the guard and return a token recording the prior mask.
+// An armed IRQ is raised once the section has masked, so it can run only
+// after the section that held it off releases the mask.
 unsafe impl Impl for ModelProvider {
   unsafe fn acquire() -> RawRestoreState {
     let was_masked = masked();
     if !was_masked {
       let guard = CORE.lock().unwrap_or_else(PoisonError::into_inner);
       MASK.with(|mask| *mask.borrow_mut() = Some(guard));
+    }
+    if let Some(irq) = NEXT_SECTION_IRQ.with(|armed| armed.borrow_mut().take()) {
+      PENDING.with(|pending| *pending.borrow_mut() = Some(irq));
     }
     was_masked
   }
@@ -72,30 +82,22 @@ pub fn within_deadline(run: impl FnOnce() + Send + 'static) {
   }
 }
 
-// Both closures must allocate from the same fresh production counter seeded with START.
-// The read callback runs exactly between the real load and store operations.
-pub fn assert_irq_order(
-  outer_mask: bool,
-  take_with_read_probe: impl FnOnce(Box<dyn FnOnce(u64)>) -> u64,
-  irq_take: impl FnOnce() -> u64 + 'static,
-) {
+// Both closures must allocate from the same fresh production counter seeded
+// with START. The IRQ is raised when the thread's allocation enters its
+// section. A section that read the counter and updated it in two sections
+// would let the IRQ run in between and hand out START twice.
+pub fn assert_irq_order(outer_mask: bool, thread_take: impl FnOnce() -> u64, irq_take: impl FnOnce() -> u64 + 'static) {
   let irq_value = Rc::new(Cell::new(None));
-  let probe_value = Rc::clone(&irq_value);
   let irq_result = Rc::clone(&irq_value);
   let handler: Box<dyn FnOnce()> = Box::new(move || irq_result.set(Some(irq_take())));
 
   assert!(!masked());
   assert!(!pending());
   let take = || {
-    let thread_value = take_with_read_probe(Box::new(move |old| {
-      assert_eq!(old, START);
-      PENDING.with(|pending| *pending.borrow_mut() = Some(handler));
-      dispatch();
-      assert!(masked(), "the read and pending IRQ must be inside the section");
-      assert!(pending());
-      assert_eq!(probe_value.get(), None);
-    }));
-    assert_eq!(thread_value, START);
+    NEXT_SECTION_IRQ.with(|armed| *armed.borrow_mut() = Some(handler));
+    let thread_value = thread_take();
+    assert!(!armed(), "the allocation must enter a critical section");
+    assert_eq!(thread_value, START, "the thread keeps the value it read");
   };
 
   if outer_mask {
@@ -110,7 +112,7 @@ pub fn assert_irq_order(
   }
 
   assert!(!masked(), "the original unmasked state must be restored");
-  assert_eq!(irq_value.get(), Some(0x1_0000_0000));
+  assert_eq!(irq_value.get(), Some(0x1_0000_0000), "the IRQ held off by the section takes the next value");
   assert!(!pending());
 }
 

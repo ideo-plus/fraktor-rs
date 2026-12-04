@@ -1,3 +1,3 @@
-pub use fraktor_actor_port::SchedulerTick;
+pub use fraktor_actor_port::scheduler::SchedulerTick;
 pub use other_port::TickOutcome;
-pub use fraktor_actor_port::TickOutcome as Outcome;
+pub use fraktor_actor_port::scheduler::TickOutcome as Outcome;

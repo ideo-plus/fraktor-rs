@@ -81,7 +81,7 @@ def _git(*args: str) -> str:
     return result["stdout"].strip()
 
 
-def resolve_target(argv: list[str]) -> tuple[str, str, int]:
+def resolve_target(argv: list[str], state: str = "open") -> tuple[str, str, int]:
     repo = pr = None
     index = 0
     while index < len(argv):
@@ -104,7 +104,7 @@ def resolve_target(argv: list[str]) -> tuple[str, str, int]:
     branch = _git("symbolic-ref", "--short", "HEAD")
     head_oid = _git("rev-parse", "HEAD")
     listing = run_command(
-        ["gh", "pr", "list", "--repo", f"{owner}/{name}", "--head", branch, "--state", "open",
+        ["gh", "pr", "list", "--repo", f"{owner}/{name}", "--head", branch, "--state", state,
          "--json", "number,headRefOid"]
     )
     if listing["status"] != 0:
@@ -116,7 +116,7 @@ def resolve_target(argv: list[str]) -> tuple[str, str, int]:
     matches = [candidate for candidate in candidates if candidate.get("headRefOid") == head_oid]
     if len(matches) != 1:
         raise GateError(
-            f"HEAD {head_oid} に対応する open PR を 1 件に特定できません（{len(matches)} 件）"
+            f"HEAD {head_oid} に対応する {state} の PR を 1 件に特定できません（{len(matches)} 件）"
         )
     return owner, name, int(matches[0]["number"])
 

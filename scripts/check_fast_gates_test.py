@@ -102,6 +102,7 @@ class FastGatesTest(unittest.TestCase):
             "ledger/nodes.yaml": ("ledger",),
             "docs/baseline/v2.0.0-port-targets.tsv": ("ledger",),
             "tools/pekko-source/pekko-baseline.env": ("python", "ledger"),
+            "tools/merge-gate/merge_queue_gate.py": ("python", "aislop"),
             "scripts/check_src_hygiene_test.py": ("python", "aislop"),
             "scripts/src-hygiene-allow-baseline.json": ("hygiene",),
             "scripts/aislop-accepted.json": ("aislop",),
@@ -111,6 +112,13 @@ class FastGatesTest(unittest.TestCase):
                 changed = self.write(path)
                 self.assert_gates(*gates)
                 changed.unlink()
+
+    def test_merge_gate_change_runs_its_tests(self) -> None:
+        self.write("tools/merge-gate/review_threads_gate.py")
+        self.assert_gates("python", "aislop")
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        for test in ("review_threads_gate_test.py", "merge_queue_gate_test.py"):
+            self.assertIn(f"uv run python3 tools/merge-gate/{test}", calls)
 
     def test_merge_base_ignores_upstream_only_changes(self) -> None:
         self.git("switch", "-q", "main")

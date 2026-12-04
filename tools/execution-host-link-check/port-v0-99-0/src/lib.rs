@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The execution host of the port at version 0.99.0: the same as
-//! `crates/fraktor-actor-port/src/execution_host.rs`, with the version in
+//! `crates/fraktor-actor-port/src/host.rs`, with the version in
 //! the symbol's name changed.
 
 #![no_std]
