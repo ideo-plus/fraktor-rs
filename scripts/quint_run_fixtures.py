@@ -252,6 +252,27 @@ FIXTURES = {
             )
         ),
     ),
+    # Each mutant is the implementation before #631 for one of its bugs, on
+    # the run whose first divergent step names that bug.
+    "escalate_supervision": Fixture(
+        spec="crates/fraktor-actor/specs/escalate_supervision.qnt",
+        out="crates/fraktor-actor/tests/escalate_supervision_traces.json",
+        runs=(
+            "escalationIsPublishedOnlyWhereItIsDecidedTest",
+            "anEscalatedFailureKeepsTheChildsCauseTest",
+            "theUserHookRunsForEveryTopLevelEndTest",
+            "aThrowingUserDeciderStopsTheUserGuardianTest",
+        ),
+        fields=("observed",),
+        mutants=tuple(
+            Mutant(name, (("action init = initWith(Fixed)", f"action init = initWith({mode})"),), (run,))
+            for name, mode, run in (
+                ("publish_before_escalate", "PublishBeforeEscalate", "escalationIsPublishedOnlyWhereItIsDecidedTest"),
+                ("no_user_hook", "NoUserHook", "theUserHookRunsForEveryTopLevelEndTest"),
+                ("wrap_escalated_cause", "WrapEscalatedCause", "anEscalatedFailureKeepsTheChildsCauseTest"),
+            )
+        ),
+    ),
     # The runs from `init` whose failures the parent decides at once.
     "post_restart_supervision": Fixture(
         spec="crates/fraktor-actor/specs/post_restart_supervision.qnt",
