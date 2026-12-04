@@ -980,7 +980,7 @@ impl Drop for ActorSystem {
     // drives it once more after the unwinding has ended. The termination
     // callbacks the end has taken run then, as the next drive would run them.
     let executor = Arc::clone(&self.executor);
-    crate::adaptor::settle_unwind(
+    crate::kernel::execution_host::settle_unwind(
       || {
         self.terminate();
       },

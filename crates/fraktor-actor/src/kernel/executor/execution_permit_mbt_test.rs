@@ -22,7 +22,8 @@
 //! that waits for the next command, `leave` returns from the innermost
 //! closure, and `unwindAll` panics inside it. After every step the driver
 //! reads, from the outside, which permits are taken (`try_take_permit`), and,
-//! from each worker, which permits its thread record holds (`holds_permit`).
+//! from each worker, which permits name its thread as their holder
+//! (`holds_permit`).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::{
@@ -39,13 +40,10 @@ use quint_connect::{
 use serde::{Deserialize, Deserializer};
 
 use super::death_watch_executor;
-use crate::{
-  adaptor::holds_permit,
-  kernel::{
-    executor::{Executor, GatedExecutor},
-    sync::Arc,
-    tests::{pick_i64, run_mbt},
-  },
+use crate::kernel::{
+  executor::{Executor, GatedExecutor},
+  sync::Arc,
+  tests::{pick_i64, run_mbt},
 };
 
 // Threads and systems are 1 and 2 in the model; 0 is "no owner".
@@ -101,6 +99,12 @@ impl<'de> Deserialize<'de> for PermitState {
 }
 
 type Gates = Arc<[GatedExecutor; 2]>;
+
+/// Whether the calling thread holds the permit of `gate` further out on its
+/// call stack, as the gate records it.
+fn holds_permit(gate: &GatedExecutor) -> bool {
+  gate.is_held_by(gate.declared_context())
+}
 
 fn gate(gates: &Gates, system: i64) -> &GatedExecutor {
   &gates[usize::try_from(system - 1).expect("systems are 1 and 2")]

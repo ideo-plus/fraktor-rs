@@ -122,11 +122,14 @@ jobs:
       # crate sits outside the workspace so fraktor-testkit's dev-dependency
       # does not unify the feature; it checks the public system API under
       # no_std, exercises it under std, and compares both feature settings.
+      # Built without std, its tests also check that the binary links the
+      # execution host of a build without std (#941).
       - name: no-test-support verify (#440)
         run: |
           cargo check -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --no-default-features
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --features with-test-support
+          cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --no-default-features
           cargo check -j2 -p fraktor-actor --no-default-features --features test-support
       # The checker's own tests, the public API lister's among them (#279).
       - name: syn-check tests
