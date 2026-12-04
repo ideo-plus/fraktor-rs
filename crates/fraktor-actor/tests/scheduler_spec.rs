@@ -22,12 +22,12 @@
 // `WeakActorSystem` / `ActorContext` / `RevolverSchedulerDriver` integration
 // cases.
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
-use fraktor_actor::adaptor::{ChannelBoundary, RevolverSchedulerDriver, SystemClock, UnwindCatcher};
+use fraktor_actor::adaptor::{ChannelBoundary, RevolverSchedulerDriver, SystemClock};
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
 use fraktor_actor::kernel::actor_ref::ActorRef;
 use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
@@ -1378,10 +1378,7 @@ fn lars_schedule_once_survives_being_stressed_with_cancellation() {
 fn lars_schedule_once_survives_vicious_enqueueing() {
   let clock = Arc::new(ManualClock::new(Duration::ZERO));
   let settings = SchedulerSettings::new(TICK).with_ticks_per_wheel(2);
-  let scheduler = Arc::new(
-    LightArrayRevolverScheduler::new(settings, Arc::clone(&clock) as Arc<dyn Clock>)
-      .with_failure_catcher(Arc::new(UnwindCatcher)),
-  );
+  let scheduler = Arc::new(LightArrayRevolverScheduler::new(settings, Arc::clone(&clock) as Arc<dyn Clock>));
   let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   let counter = Arc::new(AtomicUsize::new(0));
   let n = 5_000usize;
@@ -1575,58 +1572,44 @@ fn lars_correctly_executes_jobs_when_clock_wraps_around() {
 
 #[test]
 fn lars_correctly_wraps_around_ticks() {
-  struct StartZeroThenOffsetClock {
-    inner: SystemClock,
-    armed: AtomicBool,
-    offset: Duration,
-  }
-
-  impl Clock for StartZeroThenOffsetClock {
-    fn monotonic(&self) -> Duration {
-      if self.armed.load(Ordering::Acquire) {
-        self.inner.monotonic() + self.offset
-      } else {
-        Duration::ZERO
-      }
-    }
-  }
-
-  let tick = Duration::from_millis(2);
-  let start_tick = i32::MAX - 2;
+  let (mut system, clock) = default_system_with_clock();
   let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
-  let clock = Arc::new(StartZeroThenOffsetClock {
-    inner: SystemClock::new(),
-    armed: AtomicBool::new(false),
-    offset: Duration::from_nanos((start_tick as u64) * (tick.as_nanos() as u64)),
-  });
-  let rt_sched = Arc::new(LightArrayRevolverScheduler::with_start_tick(
-    SchedulerSettings::new(tick).with_ticks_per_wheel(32),
-    Arc::clone(&clock) as Arc<dyn Clock>,
-    start_tick,
-  ));
-  clock.armed.store(true, Ordering::Release);
-  let rt_driver = RevolverSchedulerDriver::start(Arc::clone(&rt_sched));
-  let rt_fired = Arc::new(AtomicI32::new(0));
-  let (tx, rx) = std::sync::mpsc::channel();
-  for i in 0..6u32 {
-    let c = Arc::clone(&rt_fired);
-    let tx_i = tx.clone();
-    rt_sched
+  let fired = Arc::new(Mutex::new(Vec::<u32>::new()));
+  let schedule = |system: &ActorSystem, delay: Duration, label: u32| {
+    let fired = Arc::clone(&fired);
+    system
+      .scheduler()
       .schedule_once(
-        tick * (i + 1),
-        Arc::new(FnSchedulerTask::new(move || {
-          let v = c.fetch_add(1, Ordering::AcqRel) + 1;
-          let _ = tx_i.send(v);
-        })),
+        delay,
+        Arc::new(FnSchedulerTask::new(move || fired.lock().unwrap().push(label))),
         Arc::clone(&exec),
       )
       .expect("schedule across i32::MAX wrap");
+  };
+
+  // The first task fixes the wheel's origin at time zero and leaves the wheel
+  // empty once it has run.
+  schedule(&system, TICK, 0);
+  system.run_until_idle();
+  clock.advance(TICK);
+  system.run_until_idle();
+  assert_eq!(*fired.lock().unwrap(), [0]);
+
+  // After a quiet gap of almost 2^31 ticks, the empty wheel catches up in one
+  // step and ingests the new tasks at tick i32::MAX - 1.
+  clock.advance(TICK * (i32::MAX as u32 - 3));
+  for label in 1..=6u32 {
+    schedule(&system, TICK * label, label);
   }
-  for _ in 0..6 {
-    rx.recv_timeout(Duration::from_secs(2)).expect("wrapped tick task must fire");
+  system.run_until_idle();
+  assert_eq!(*fired.lock().unwrap(), [0]);
+
+  for label in 1..=6u32 {
+    clock.advance(TICK);
+    system.run_until_idle();
+    assert_eq!(fired.lock().unwrap().last().copied(), Some(label), "the task due at tick {label} after the gap");
   }
-  assert_eq!(rt_fired.load(Ordering::Acquire), 6);
-  rt_driver.close();
+  assert_eq!(*fired.lock().unwrap(), [0, 1, 2, 3, 4, 5, 6]);
 }
 
 #[test]

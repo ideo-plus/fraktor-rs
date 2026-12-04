@@ -112,7 +112,6 @@ impl SchedulerInner {
   fn new(
     settings: SchedulerSettings,
     clock: SchedulerClock,
-    start_tick: i32,
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
     lazy_start: bool,
   ) -> Self {
@@ -127,7 +126,7 @@ impl SchedulerInner {
       stopped: AtomicBool::new(false),
       queue: Mutex::new(VecDeque::new()),
       clock_generation: AtomicU64::new(0),
-      wheel: Mutex::new(WheelState::new(wheel_size, tick_nanos, start_nanos, start_tick)),
+      wheel: Mutex::new(WheelState::new(wheel_size, tick_nanos, start_nanos)),
     }
   }
 
@@ -413,7 +412,7 @@ impl LightArrayRevolverScheduler {
   /// Creates a new revolving-wheel scheduler configured by `settings` and timed
   /// by `clock`.
   pub fn new(settings: SchedulerSettings, clock: Arc<dyn Clock>) -> Self {
-    Self { inner: Arc::new(SchedulerInner::new(settings, SchedulerClock::Standalone(clock), 0, None, false)) }
+    Self { inner: Arc::new(SchedulerInner::new(settings, SchedulerClock::Standalone(clock), None, false)) }
   }
 
   /// Creates a new revolving-wheel scheduler with an optional [`FailureCatcher`]
@@ -426,7 +425,7 @@ impl LightArrayRevolverScheduler {
     failure_catcher: Option<Arc<dyn FailureCatcher>>,
   ) -> Self {
     let clock = SchedulerClock::System { boundary, installed: Arc::new(Mutex::new(None)) };
-    Self { inner: Arc::new(SchedulerInner::new(settings, clock, 0, failure_catcher, true)) }
+    Self { inner: Arc::new(SchedulerInner::new(settings, clock, failure_catcher, true)) }
   }
 
   /// Updates the [`FailureCatcher`] used to catch repeating task panics.
@@ -455,29 +454,6 @@ impl LightArrayRevolverScheduler {
     wheel.rebase_clock(previous_now.as_nanos() as i64, installed_now.as_nanos() as i64);
     self.inner.clock_generation.fetch_add(1, Ordering::Release);
     old.map(|sample| sample.clock)
-  }
-
-  /// Creates a new scheduler starting at an explicit `start_tick` for testing
-  /// 32-bit tick wrap-around.
-  #[cfg(any(test, feature = "test-support"))]
-  #[doc(hidden)]
-  pub fn with_start_tick(settings: SchedulerSettings, clock: Arc<dyn Clock>, start_tick: i32) -> Self {
-    let clock = SchedulerClock::Standalone(clock);
-    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, None, false)) }
-  }
-
-  /// Attaches a [`FailureCatcher`] used to catch task failures and abort
-  /// repeating schedules on [`RunOutcome::Failed`].
-  #[cfg(any(test, feature = "test-support"))]
-  #[doc(hidden)]
-  pub fn with_failure_catcher(self, catcher: Arc<dyn FailureCatcher>) -> Self {
-    let (wheel_size, start_tick) = {
-      let wheel = self.inner.wheel.lock();
-      (wheel.wheel_size() as u32, wheel.current_tick())
-    };
-    let settings = SchedulerSettings::new(self.inner.tick_duration).with_ticks_per_wheel(wheel_size);
-    let clock = self.inner.clock.clone();
-    Self { inner: Arc::new(SchedulerInner::new(settings, clock, start_tick, Some(catcher), false)) }
   }
 
   /// Advances the scheduler by a single step: ingests queued tasks and reports
@@ -519,13 +495,6 @@ impl LightArrayRevolverScheduler {
   /// Returns the configured tick duration.
   pub fn tick_duration(&self) -> Duration {
     self.inner.tick_duration
-  }
-
-  /// Returns the number of wheel buckets.
-  #[cfg(any(test, feature = "test-support"))]
-  #[doc(hidden)]
-  pub fn wheel_size(&self) -> usize {
-    self.inner.wheel.lock().wheel_size()
   }
 }
 

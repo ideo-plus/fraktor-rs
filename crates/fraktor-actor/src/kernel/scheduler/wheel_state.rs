@@ -39,7 +39,7 @@ pub(crate) struct WheelState {
 impl WheelState {
   /// Creates a wheel with `wheel_size` buckets (must be a power of two).
   /// When `start_nanos` is `None`, the origin is captured lazily on first use.
-  pub(crate) fn new(wheel_size: usize, tick_nanos: i64, start_nanos: Option<i64>, start_tick: i32) -> Self {
+  pub(crate) fn new(wheel_size: usize, tick_nanos: i64, start_nanos: Option<i64>) -> Self {
     let mut wheel = Vec::with_capacity(wheel_size);
     for _ in 0..wheel_size {
       wheel.push(VecDeque::new());
@@ -48,8 +48,8 @@ impl WheelState {
       start_nanos,
       tick_nanos,
       wheel_mask: wheel_size - 1,
-      tick: start_tick,
-      total_tick: i64::from(start_tick),
+      tick: 0,
+      total_tick: 0,
       wheel,
       spare_queue: VecDeque::new(),
     }
@@ -58,18 +58,6 @@ impl WheelState {
   /// Ensures `start_nanos` is initialized, capturing `now_nanos` on first use.
   pub(crate) fn ensure_started(&mut self, now_nanos: i64) -> i64 {
     *self.start_nanos.get_or_insert(now_nanos)
-  }
-
-  /// Returns the number of wheel buckets.
-  #[cfg(any(test, feature = "test-support"))]
-  pub(crate) fn wheel_size(&self) -> usize {
-    self.wheel.len()
-  }
-
-  /// Returns the current 32-bit tick counter.
-  #[cfg(any(test, feature = "test-support"))]
-  pub(crate) fn current_tick(&self) -> i32 {
-    self.tick
   }
 
   /// Keeps the elapsed time of the shared wheel origin across a clock switch.
