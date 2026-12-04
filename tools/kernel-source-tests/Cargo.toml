@@ -21,7 +21,7 @@ test-support = []
 
 [dependencies]
 fraktor-actor-port = { path = "../../crates/fraktor-actor-port" }
-linkme = "0.3.38"
+linkme = "=0.3.38"
 portable-atomic = { version = "1", default-features = false, features = ["fallback", "critical-section"] }
 spin = { version = "0.9", default-features = false, features = ["spin_mutex", "once", "portable_atomic"] }
 

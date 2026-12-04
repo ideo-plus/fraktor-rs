@@ -41,6 +41,11 @@ mod tests;
 #[distributed_slice]
 pub static LIBRARY_EXTENSIONS: [LibraryExtension];
 
+/// The column's element is the type [`library_extension!`](crate::library_extension)
+/// writes into it. The macro bypasses linkme's element check, so a change of
+/// the column's element type fails here instead.
+const _: fn() -> &'static linkme::DistributedSlice<[LibraryExtension]> = || &LIBRARY_EXTENSIONS;
+
 /// fraktor's own registration, whose mark a starting system reads to
 /// check that the collected registrations are readable. It registers
 /// nothing.
@@ -210,12 +215,13 @@ impl LibraryExtension {
 macro_rules! library_extension {
   ($id:expr $(,)?) => {
     const _: () = {
-      #[$crate::linkme::distributed_slice($crate::kernel::extension::LIBRARY_EXTENSIONS)]
-      #[linkme(crate = $crate::linkme)]
-      static REGISTRATION: $crate::kernel::extension::LibraryExtension =
-        $crate::kernel::extension::LibraryExtension::registered_by_library(|system| {
-          system.register_extension(&$id).map(|_| ())
-        });
+      $crate::kernel::extension::LIBRARY_EXTENSIONS! {
+        #![linkme_macro = $crate::kernel::extension::LIBRARY_EXTENSIONS]
+        static REGISTRATION: $crate::kernel::extension::LibraryExtension =
+          $crate::kernel::extension::LibraryExtension::registered_by_library(|system| {
+            system.register_extension(&$id).map(|_| ())
+          });
+      }
     };
   };
 }

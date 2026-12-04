@@ -1,7 +1,8 @@
 //! The kernel's source, built as a library of its own (#1021, #964, #931 S10).
 //!
 //! The root holds only what the kernel's source reads from its crate's root:
-//! `alloc`, and `linkme`, which `library_extension!` names through `$crate`.
+//! `alloc`, and the `kernel` module, which `library_extension!` names through
+//! `$crate`.
 //! Its unit tests link the execution host of `kernel-test-host`, a
 //! dev-dependency, so the product defines no test-only host.
 
@@ -25,6 +26,3 @@ mod bundle_source {
 }
 
 pub use bundle_source::kernel;
-
-#[doc(hidden)]
-pub use linkme;
