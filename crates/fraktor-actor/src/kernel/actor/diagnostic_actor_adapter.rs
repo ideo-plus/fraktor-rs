@@ -19,6 +19,7 @@
 use alloc::string::ToString;
 use core::any::Any;
 
+use crate::kernel::actor::Logging::ActorLogClass;
 use crate::kernel::actor::{
   dispatch_settings::MailboxRequirement, Actor, ActorContext, BeforeInstallToken, DeliveryToken, DiagnosticActorLogging,
 };
@@ -37,7 +38,7 @@ pub(crate) struct DiagnosticActorAdapter<A> {
   actor: A,
 }
 
-impl<A: DiagnosticActorLogging> DiagnosticActorAdapter<A> {
+impl<A: DiagnosticActorLogging + 'static> DiagnosticActorAdapter<A> {
   /// Wraps `actor`, whose log is still unbound.
   pub(crate) fn new(actor: A) -> Self {
     Self { actor }
@@ -46,11 +47,11 @@ impl<A: DiagnosticActorLogging> DiagnosticActorAdapter<A> {
   fn bind_log(&mut self, context: &ActorContext<'_>) {
     let source = context.self_ref().path().to_string();
     let stream = context.event_stream();
-    self.actor.log().bind_to_actor(stream.as_ref(), &source);
+    self.actor.log().bind_to_actor(stream.as_ref(), &source, ActorLogClass::of::<A>());
   }
 }
 
-impl<A: DiagnosticActorLogging> Actor for DiagnosticActorAdapter<A> {
+impl<A: DiagnosticActorLogging + 'static> Actor for DiagnosticActorAdapter<A> {
   fn mailbox_requirement() -> Option<MailboxRequirement> {
     A::mailbox_requirement()
   }

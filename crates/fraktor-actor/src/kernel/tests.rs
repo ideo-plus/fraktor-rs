@@ -10,6 +10,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use alloc::boxed::Box;
 use std::{cell::Cell, rc::Rc};
 
 mod channel_boundary;
@@ -27,7 +28,7 @@ pub(crate) use channel_boundary::ChannelBoundary;
 use condvar_signal::CondvarSignal;
 pub(crate) use mbt_support_test::{
   assert_rejects_mutants, assert_rejects_run_mutants, pick_bool, pick_enum, pick_i64, pick_value, replay_mbt, run_mbt,
-  run_mbt_with_step, ModelEntry,
+  run_mbt_with_step, ModelEntry, RunMutant,
 };
 pub(crate) use sender_thread_trampoline::SenderThreadTrampoline;
 pub(crate) use std_lock_factory::StdLockFactory;

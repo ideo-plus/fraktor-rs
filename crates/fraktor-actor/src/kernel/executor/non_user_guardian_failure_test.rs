@@ -17,7 +17,7 @@
 use super::*;
 
 #[cfg(test)]
-use std::{sync::mpsc, thread};
+use std::{eprintln, sync::mpsc, thread};
 
 use crate::kernel::actor::Logging::LogEvent;
 use crate::kernel::actor_system::WeakActorSystem;

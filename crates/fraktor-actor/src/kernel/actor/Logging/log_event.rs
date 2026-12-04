@@ -17,6 +17,7 @@
 //! The facts every log event carries.
 
 use crate::kernel::actor::Logging::log_level::LogLevel;
+use crate::kernel::actor::Logging::ActorLogClass;
 use crate::kernel::actor::Logging::Mdc;
 
 /// The facts that every log event carries.
@@ -33,8 +34,13 @@ pub trait LogEvent {
   /// Returns the source of this event.
   fn log_source(&self) -> &str;
 
-  /// Returns the class of the source of this event.
+  /// Returns the numeric class of the source of this event.
   fn log_class(&self) -> i32;
+
+  /// Returns the concrete type of the source actor when known. The default is `None`.
+  fn actor_log_class(&self) -> Option<ActorLogClass> {
+    None
+  }
 
   /// Returns the message of this event.
   fn message(&self) -> &str;

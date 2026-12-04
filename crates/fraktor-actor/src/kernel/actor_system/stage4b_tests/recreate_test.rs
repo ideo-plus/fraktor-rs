@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::kernel::{actor_system::FatalErrorSettings, setup::ActorSystemSetup};
+use alloc::{string::String, vec::Vec};
 
 /// Like `with_catcher`, but a panic that escapes the catcher terminates the
 /// system instead of exiting the test process.

@@ -18,6 +18,7 @@
 //! [`MailboxStatus`](super::MailboxStatus) gives the same results and the same
 //! state as the status part of `specs/mailbox_scheduling.qnt`.
 
+use alloc::{format, string::String};
 use std::collections::BTreeSet;
 use std::vec::Vec;
 

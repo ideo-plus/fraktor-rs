@@ -35,6 +35,8 @@ use crate::kernel::message::Message;
 /// with [`Props::diagnostic`](crate::kernel::actor::Props::diagnostic), which
 /// hands the factory the actor's log. The log publishes on the system's event
 /// stream with the actor's path as its source, as Pekko's `Logging(this)` does.
+/// Subscribers can read the concrete actor type through
+/// [`LogEvent::actor_log_class`](crate::kernel::actor::Logging::LogEvent::actor_log_class).
 pub trait DiagnosticActorLogging: Actor {
   /// Returns the log the diagnostic context is installed on.
   ///

@@ -35,7 +35,7 @@
 //! reaches through configuration is reached through `DnsSettingsConfig`, and so
 //! that the tests can count how often the host is asked for `/etc/resolv.conf`.
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;

@@ -18,7 +18,12 @@
 //! (`main = "fixed"`) traces against [`DoubleLinkedList`](super::super::DoubleLinkedList)
 //! via `quint-connect`.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  format,
+  string::ToString,
+  vec::Vec,
+};
 
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;

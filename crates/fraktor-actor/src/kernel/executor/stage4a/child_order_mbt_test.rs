@@ -25,7 +25,13 @@
 //! a Recreate to both is a permitted restart, a Terminate to both a refusal.
 //! `round` and the initial `granted` are the driver's own bookkeeping.
 
-use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
+use alloc::{
+  collections::BTreeMap,
+  format,
+  rc::Rc,
+  string::{String, ToString},
+  vec::Vec,
+};
 use core::{
   cell::RefCell,
   sync::atomic::{AtomicUsize, Ordering},

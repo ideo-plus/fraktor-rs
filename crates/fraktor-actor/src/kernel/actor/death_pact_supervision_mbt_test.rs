@@ -52,6 +52,10 @@
 //! `UnhandledMessage`) and `initDefaultRestartsDeathPact` (the default strategy
 //! restarts on `DeathPactException`) must not replay.
 
+use alloc::{
+  format,
+  string::{String, ToString},
+};
 use core::any::Any;
 
 use quint_connect::{

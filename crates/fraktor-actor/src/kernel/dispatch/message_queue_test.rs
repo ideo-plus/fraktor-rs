@@ -17,6 +17,7 @@
 //! P2 of the design of #234 (section 7.3): the order in which each kernel
 //! queue hands out envelopes, against a model of the queue.
 
+use alloc::format;
 use std::collections::VecDeque;
 use std::vec::Vec;
 
