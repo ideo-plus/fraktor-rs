@@ -587,17 +587,9 @@ jobs:
           workspaces: |
             crates/fraktor-actor-adaptor-tokio
             tools/port-contract-verify
-      - name: Lock files (temporary)
-        run: |
-          for dir in crates/fraktor-actor-adaptor-tokio tools/port-contract-verify; do
-            cargo generate-lockfile --manifest-path "$dir/Cargo.toml"
-            echo "=== BEGIN $dir/Cargo.lock"
-            cat "$dir/Cargo.lock"
-            echo "=== END $dir/Cargo.lock"
-          done
       - name: adaptor-tokio depends on the port alone (#951)
         run: |
-          deps=$(cargo metadata --format-version 1 --no-deps --manifest-path crates/fraktor-actor-adaptor-tokio/Cargo.toml \
+          deps=$(cargo metadata --locked --format-version 1 --no-deps --manifest-path crates/fraktor-actor-adaptor-tokio/Cargo.toml \
             | jq -r '.packages[].dependencies[].name' | grep '^fraktor-' | sort -u)
           if [[ "$deps" != fraktor-actor-port ]]; then
             echo "::error::fraktor-actor-adaptor-tokio depends on fraktor crates other than the port: $deps" >&2
@@ -606,7 +598,7 @@ jobs:
       - name: adaptor-tokio and the port contracts (#951)
         run: |
           for manifest in crates/fraktor-actor-adaptor-tokio/Cargo.toml tools/port-contract-verify/Cargo.toml; do
-            cargo test -j2 --manifest-path "$manifest"
-            cargo clippy -j2 --manifest-path "$manifest" --all-targets -- -D warnings
+            cargo test -j2 --locked --manifest-path "$manifest"
+            cargo clippy -j2 --locked --manifest-path "$manifest" --all-targets -- -D warnings
             cargo fmt --check --manifest-path "$manifest"
           done
