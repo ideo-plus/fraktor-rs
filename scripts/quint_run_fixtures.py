@@ -283,7 +283,7 @@ FIXTURES = {
         ),
         fields=("w",),
         # Each mutant runs `init` in one of the spec's broken modes, for the
-        # runs whose hooks or instance that mode changes.
+        # runs whose observed state that mode changes.
         mutants=tuple(
             Mutant(name, (("action init = initWith(Fixed)", f"action init = initWith({mode})"),), runs)
             for name, mode, runs in (
@@ -293,6 +293,7 @@ FIXTURES = {
                  ("theDefaultParentStopsTheInstalledInstanceTest", "retryBudgetExhaustionStopsTheCurrentInstanceTest")),
                 ("resumes_fatal_without_restart", "ResumesFatalWithoutRestart",
                  ("inlinePanicResumesFatalChildWithTheChildFailureAsCauseTest",)),
+                ("omits_refused_retry", "OmitsRefusedRetry", ("retryBudgetExhaustionStopsTheCurrentInstanceTest",)),
             )
         ),
     ),
