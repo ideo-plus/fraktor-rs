@@ -29,11 +29,11 @@ fn addr(text: &str) -> SocketAddr {
 }
 
 fn up(dns_servers: &[&str]) -> WindowsAdapter {
-  WindowsAdapter::new(true, dns_servers.iter().map(|text| addr(text)).collect())
+  WindowsAdapter { up: true, dns_servers: dns_servers.iter().map(|text| addr(text)).collect() }
 }
 
 fn down(dns_servers: &[&str]) -> WindowsAdapter {
-  WindowsAdapter::new(false, dns_servers.iter().map(|text| addr(text)).collect())
+  WindowsAdapter { up: false, dns_servers: dns_servers.iter().map(|text| addr(text)).collect() }
 }
 
 // The IP Helper reports a DNS server with port 0; the original's `dns://` URI
@@ -60,7 +60,7 @@ fn the_dns_servers_of_an_adapter_that_is_not_up_are_skipped() {
 #[test]
 fn an_ipv6_dns_server_with_a_scope_id_is_skipped() {
   let scoped = SocketAddr::V6(SocketAddrV6::new("fe80::1".parse::<Ipv6Addr>().expect("an IPv6 literal"), 0, 0, 7));
-  let adapters = [WindowsAdapter::new(true, vec![scoped, addr("[2001:db8::2]:0")])];
+  let adapters = [WindowsAdapter { up: true, dns_servers: vec![scoped, addr("[2001:db8::2]:0")] }];
   assert_eq!(WindowsAdapter::name_servers(Some(&adapters)), Some(vec![addr("[2001:db8::2]:53")]));
 }
 
