@@ -185,11 +185,20 @@ def plan(states: list[dict]) -> dict | None:
         if state["lastAction"] in ("setState", "publicQueue", "publicDirect") and step_delay[k] == 0:
             if plain(state["mbt::nondetPicks"]["arg"]["value"]) == "Finite":
                 step_delay[k] = FAR_MS
+    def next_deadline(timer: tuple, k: int) -> int:
+        # A repeating named timer accepted at step r is armed again one period
+        # after it fired (a fixed delay counts from the firing), so after r its
+        # next deadline is the firing time plus the period.
+        fired = fire_at.get(timer)
+        if timer[0] == "named" and fired is not None and k > fired:
+            return times[fired] + delays[f"named:{timer[1]}"]
+        return deadlines[timer]
+
     for k, (prev, now) in enumerate(zip(states, states[1:]), start=1):
         live = [("named", big(row["eid"])) for _, row in prev["timers"]["#map"]]
         live += [("state", big(sid)) for sid in prev["eligible"]["#set"]]
         for timer in live:
-            if times[k - 1] < deadlines[timer] <= times[k] and fire_at.get(timer) != k:
+            if times[k - 1] < next_deadline(timer, k) <= times[k] and fire_at.get(timer) != k:
                 return None
     return {"times": times, "delays": delays, "step_delay": step_delay}
 

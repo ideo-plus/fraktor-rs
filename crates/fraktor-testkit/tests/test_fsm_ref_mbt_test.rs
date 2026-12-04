@@ -92,7 +92,6 @@ struct Picks {
   next_data: u32,
   name: String,
   repeat: bool,
-  route: String,
   use_name: bool,
   use_data: bool,
   arg: String,
