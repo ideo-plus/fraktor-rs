@@ -185,3 +185,19 @@ S12 と S11 の後半で、バンドルに `fraktor_actor::tokio::…` を足す
 | 3 | `fraktor_actor::tokio::…` | S12 では出さない。オーナーの決まりで、再公開は利用者向けの機能で優先度が低く、後でオーナーが決める。S8〜S12 では新しい利用者向けの再公開を足さない。バンドルが別の型を定義する案も、型の同一性が変わるので採らない。利用者は `fraktor_actor_adaptor_tokio` を直に使う |
 | 4 | #1045 | S12 で消すのは、S10-3 で消える KERNEL の1件と、PORT の `fraktor-actor` の許可の消し忘れの確認だけ。PORT 17、ADAPTOR_STD 10、KERNEL_CRATE 11 は、旧い公開パスを保つ承認に基づくので残す。構造の案は材料として残し、crate の別名は採らない |
 
+## 6. #1069 の試作の結果と決め（中将 msg_285dbaad5863、2026-12-05）
+
+試作は `probe/1069-tick-driver`（6b99a5fbf、run 47390754341、ubuntu の4コア、release で3回）。結果はそのブランチの `docs/design/issue-952-s12-prep.md` の §5 にある。
+
+S12 は、step の走る場所を S-b（`spawn_blocking`）、close の引き渡しを C-b（`Notify` で抜けさせ、async の shutdown で終わりを await する。port は動かさない）で進める。
+
+| 根拠 | 中身 |
+|:--|:--|
+| (B) worker を塞がない | どちらの案も、同じ runtime の別の task を塞がない。遅れの最大は 1.2〜2.0ms で、基準（100ms を超えると落ちる）を満たした |
+| (C) 終わりの待ち | どちらの案も、shutdown は走っている step の終わりまで待ち、返った後に step は走らない。終わりを待たない対照は落ちた |
+| (D) 時計 | S-b は、TokioClock と driver の眠りが同じ時計になる。S-d（専用の runtime）は別の時計になる |
+| S-d を採らない理由 | driver ごとの runtime と、その Drop の決まりが要る |
+| 費用 | S-b の step の費用は p50 で 24〜25µs。10ms の刻みで1コアの約 0.25%、1ms の刻みで約 2.5%（推定） |
+
+S12 の実装で、刻みごとの step の数を測って、費用の推定を実測に置き換える。問題になる負荷が出たら S-d に倒す。
+
