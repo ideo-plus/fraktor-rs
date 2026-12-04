@@ -104,6 +104,9 @@ SYSTEM_TERMINATION_USER_FIRST_ORDER = """    .then(postStop).then(closeRef)
     .then(finish("user")).then(finish("systemChild")).then(finish("system")).then(finish("root"))"""
 SYSTEM_TERMINATION_REVERSED = "callbacks.foldl([], (reversed, c) => [c].concat(reversed))"
 
+ESCALATE_MUTANTS = {"escalationIsPublishedOnlyWhereItIsDecidedTest": ("publish_before_escalate", "PublishBeforeEscalate"),
+                    "anEscalatedFailureKeepsTheChildsCauseTest": ("wrap_escalated_cause", "WrapEscalatedCause"),
+                    "theUserHookRunsForEveryTopLevelEndTest": ("no_user_hook", "NoUserHook")}
 
 FIXTURES = {
     "test_fsm_ref_decision": Fixture(
@@ -251,6 +254,13 @@ FIXTURES = {
                 ("untold_escalation", "UntoldEscalation", ("untoldEscalationLeavesTheParentSuspendedTest",)),
             )
         ),
+    ),
+    "escalate_supervision": Fixture(  # Each mutant is the code before #631 for the bug its run names.
+        spec="crates/fraktor-actor/specs/escalate_supervision.qnt",
+        out="crates/fraktor-actor/tests/escalate_supervision_traces.json",
+        runs=(*ESCALATE_MUTANTS, "aThrowingUserDeciderStopsTheUserGuardianTest"), fields=("observed",),
+        mutants=tuple(Mutant(name, (("action init = initWith(Fixed)", f"action init = initWith({mode})"),), (run,))
+                      for run, (name, mode) in ESCALATE_MUTANTS.items()),
     ),
     # The runs from `init` whose failures the parent decides at once.
     "post_restart_supervision": Fixture(
