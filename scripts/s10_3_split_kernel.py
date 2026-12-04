@@ -405,9 +405,9 @@ fn main() {
 }
 """
 
+# Written for fraktor; like the bundle's src/lib.rs, it carries no header
+# while the licence of such files is held (#206).
 BUNDLE_BUILD = """\
-// SPDX-License-Identifier: Apache-2.0
-
 //! The build script the `links` key in Cargo.toml needs. That key makes Cargo
 //! refuse two crates that would both define the execution host symbol
 //! (design §2.8, #999). The embedded linker script of `library_extension!` is
