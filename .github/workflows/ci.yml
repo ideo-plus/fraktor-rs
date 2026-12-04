@@ -165,8 +165,11 @@ jobs:
   # The spec check, the MBT and the fixture check run side by side (#928): in
   # one job their slowest successful runs added up to 14.5 of its 15 minutes.
   # Each bound is about 3x the part's slowest successful step in the 200 runs
-  # before 2026-12-04 (specs 6.9, mbt 4.6, fixtures 2.6 minutes).
+  # before 2026-12-04 (specs 6.9, mbt 4.6, fixtures 2.6 minutes), which also
+  # leaves room for the runner's cleanup after the last step (up to 4.5
+  # minutes on 2026-12-04).
   quint:
+    name: quint (${{ matrix.part }})
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'quint' }}
     runs-on: ubuntu-latest
     strategy:
@@ -351,7 +354,9 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'windows' }}
     runs-on: windows-latest
     # About 3x the slowest successful run in the 200 runs before 2026-12-04,
-    # 5.4 minutes (#221, #933).
+    # 5.4 minutes (#221). The 6 minutes before left no room for the runner's
+    # cleanup after the last step, which took up to 4.5 minutes on
+    # 2026-12-04 and cancelled five runs (#933).
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -363,18 +368,3 @@ jobs:
           cargo test -p fraktor-actor --lib adaptor::windows_ip_helper
       - name: cargo clippy
         run: cargo clippy -p fraktor-actor --all-targets -- -D warnings
-      # The MSVC linker leaves vctip.exe behind. Five runs on 2026-12-04 hung
-      # in the runner's cleanup while it ended that process, until the job
-      # bound cancelled them (#933). Ending it here leaves the cleanup
-      # nothing to end.
-      - name: stop vctip
-        if: ${{ always() }}
-        timeout-minutes: 1
-        shell: pwsh
-        run: |
-          Get-Process vctip -ErrorAction SilentlyContinue | ForEach-Object {
-            "stopping vctip ($($_.Id))"
-            Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
-            Wait-Process -Id $_.Id -Timeout 30 -ErrorAction SilentlyContinue
-          }
-          Get-Process vctip -ErrorAction SilentlyContinue | Format-Table Id, StartTime
