@@ -221,13 +221,21 @@ def test_enqueue_fallback_rejects_a_pr_whose_head_moved_during_the_merge() -> No
     assert "f" * 40 in err, err
 
 
-def test_enqueue_fallback_accepts_a_pr_queued_meanwhile() -> None:
+def test_enqueue_fallback_accepts_a_pr_queued_meanwhile_and_keeps_the_gh_error() -> None:
     queued = dict(OPEN_READY, mergeQueueEntry={"state": "QUEUED"})
     stub = Stub({("gh", "pr", "list"): listing(42),
                  ("gh", "pr", "merge"): fail("pull request is already queued to merge"),
                  ("gh", "api"): [graphql(OPEN_READY), graphql(queued)]})
     code, out, err = run_gate(stub, ["enqueue"])
     assert code == 0, err
+    assert "already queued to merge" in err, err
+
+
+def test_enqueue_refuses_explicit_repo_and_pr() -> None:
+    stub = Stub({})
+    code, out, err = run_gate(stub, ["enqueue", "--repo", "ideo-plus/fraktor-rs", "--pr", "1003"])
+    assert code == 1 and out == "", (code, out)
+    assert not stub.calls, stub.calls
 
 
 def test_enqueue_refuses_a_closed_pr() -> None:

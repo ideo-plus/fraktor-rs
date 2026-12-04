@@ -19,7 +19,8 @@ fraktor-rs の PR は、完了する issue を必ず Closes で閉じる。Close
            1 回だけ読む。takt の when() は無い鍵を読むと失敗するので、読めなかった場合も
            終了コード 0 で、いつも同じ鍵の JSON を出す。phase の意味は classify() にある。
 
-どちらも `--repo OWNER/NAME --pr N` を渡せば、clone を読まずにその PR を使う。
+status は `--repo OWNER/NAME --pr N` を渡せば、clone を読まずにその PR を読む。enqueue は、
+照合する HEAD を clone から取るので、clone の中でだけ使う。
 """
 import json
 import sys
@@ -148,10 +149,13 @@ def enqueue_state(pull_request: dict, sha: str) -> dict:
 
 
 def enqueue(argv: list[str]) -> int:
+    if argv:
+        print("enqueue は引数を取らない。照合する HEAD を clone から取るので、clone の中で呼ぶ。", file=sys.stderr)
+        return 1
     try:
         owner, name, number = threads.resolve_target(argv, state="all")
         before = fetch_pull_request(owner, name, number)
-        sha = before["headRefOid"] if argv else threads._git("rev-parse", "HEAD")
+        sha = threads._git("rev-parse", "HEAD")
     except threads.GateError as error:
         print(f"マージキューに入れる PR を特定できませんでした: {error}", file=sys.stderr)
         return 1
@@ -179,6 +183,8 @@ def enqueue(argv: list[str]) -> int:
                       file=sys.stderr)
                 print(f"PR の状態: {current['reason']}", file=sys.stderr)
                 return 1
+            print(f"gh pr merge は失敗したが、PR #{number} は既に{current['reason']}ので投入済みとして扱う: "
+                  f"{merge['stderr'].strip()}", file=sys.stderr)
     print(json.dumps({"pr_number": number, "head_sha": sha, "enqueued": True}))
     return 0
 

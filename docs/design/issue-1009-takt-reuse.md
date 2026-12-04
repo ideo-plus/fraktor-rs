@@ -45,6 +45,7 @@ takt 0.77.0 のソースで、次のことを確かめた。
 | `waiting` | キューの中、auto-merge がチェックを待っている、MERGED だが閉じる issue の CLOSED が未反映 | 待ち続ける |
 | `stopped` | OPEN のままキューにも auto-merge にも無い（キューから外れた）、マージされずに閉じた、Closes の対象が無いまま MERGED になった | コメントを残して ABORT |
 | `unknown` | 読めなかった | 待ち続ける（上限に達したら ABORT） |
+| （終了コードが 0 でない） | スクリプト自体が失敗した | 待たずに ABORT（`merge_queue_unfinished`） |
 
 どの経路でも auto-merge は外さない。ABORT の後で PR がキューからマージされたときは、`takt_check_goal_completion` でゴールの完了を確かめる。
 
@@ -91,7 +92,7 @@ PR は、完了する issue を必ず Closes で閉じる。`enqueue` は、Clos
 
 - 3つのワークフローと merge-prepare が、`language: ja` だけの隔離した全体設定で `takt workflow doctor` を通る。doctor が書いたのは、隔離した場所の `runtime.yaml`（`version: 1`）だけである。存在しない遷移先と、存在しない rule を入れた壊した版は、doctor が拒否する。
 - `merge-review-fix-simple-thread-gate.yaml` と 0.77.0 の builtin の差は、冒頭で宣言した (a)〜(h) だけである。写しは、builtin の本文に置き換えを当てる手順で作った。
-- `python3 tools/merge-gate/merge_queue_gate_test.py`（21件）と `python3 tools/merge-gate/review_threads_gate_test.py`（6件）が通る。gh と git はすべて差し替え、本物の PR をキューに入れない。応答は #1003、#1005、#995 を読み取りだけで記録したものを元にした。分類、投入、HEAD の照合、Closes の対象の確認、再開したときの投入に、変異を合わせて12通り入れ、どれも試験が落ちることを確かめた。この2つの試験は、今は CI の fast gates に入っていない（#1023）。
+- `python3 tools/merge-gate/merge_queue_gate_test.py`（22件）と `python3 tools/merge-gate/review_threads_gate_test.py`（6件）が通る。gh と git はすべて差し替え、本物の PR をキューに入れない。応答は #1003、#1005、#995 を読み取りだけで記録したものを元にした。分類、投入、HEAD の照合、Closes の対象の確認、再開したときの投入に、変異を合わせて12通り入れ、どれも試験が落ちることを確かめた。この2つの試験は、今は CI の fast gates に入っていない（#1023）。
 - `merge_queue_gate.py status --repo ideo-plus/fraktor-rs --pr <N>` を読み取りだけで流し、#1003 と #1012 が `done`、#995 が `stopped` になった。
 - `uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py` が通る。`.takt/` を読む台帳の試験のうち cargo を使わないもの（`goal_complete_gate_test.py`、`relocate_nodes_test.py`）と、`pekko_baseline.py check-refs` も通る。
 - 実際のゴールを走らせての確かめ（キューへの投入から MERGED まで）は、していない。Rust のビルドを伴うワークフローも走らせていない。
