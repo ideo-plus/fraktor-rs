@@ -555,6 +555,76 @@ def test_check_node_normalizes_carried_and_outside_paths() -> None:
         assert any("duplicates the function" in e for e in errors), errors
 
 
+def test_check_node_checks_each_outside_file_against_its_own_crate() -> None:
+    """#950: an outside case is checked in the crate that contains its file.
+
+    After the kernel moved to crate fraktor-actor-kernel, the main test file
+    stays in the bundle while the cases outside it live in the kernel crate.
+    The file must still be a *_test.rs under the src of its own crate and be
+    reached by exactly one module path from that crate's entry point.
+    """
+    scala = 'class S extends PekkoSpec {\n  "A" must {\n    "normal" in {}\n    "overflow" in {}\n  }\n}\n'
+    main = "crates/c/tests/s.rs"
+    main_text = '// A must: normal\n#[test]\nfn a_normal() {}\n'
+    case_text = '// A must: overflow\n#[test]\nfn a_overflow() {}\n'
+    declared = "#[cfg(test)]\nmod a_test;\n"
+
+    def node(file):
+        return {
+            "id": "S.scala", "status": "green", "verified_against": CURRENT,
+            "rust": {"crate": "c", "test_file": main,
+                     OUTSIDE: [{"case": "A must: overflow", "file": file, "test": "a_overflow"}]},
+            "cases": {"total": 2, "ported": 2, "passing": 2, "excluded": []},
+        }
+
+    def other_crate(root, lib_rs):
+        _write(root / "crates/k/Cargo.toml", '[package]\nname = "k"\nversion = "0.1.0"\nedition = "2021"\n')
+        _write(root / "crates/k/src/lib.rs", lib_rs)
+        _write(root / "crates/k/src/a_test.rs", case_text)
+
+    def same_crate(root):
+        _write(root / "crates/c/src/lib.rs", declared)
+        _write(root / "crates/c/src/a_test.rs", case_text)
+        return "crates/c/src/a_test.rs"
+
+    def reached_in_other_crate(root):
+        other_crate(root, declared)
+        return "crates/k/src/a_test.rs"
+
+    def reached_from_no_crate(root):
+        other_crate(root, "\n")
+        return "crates/k/src/a_test.rs"
+
+    def outside_other_src(root):
+        other_crate(root, declared)
+        _write(root / "crates/k/tests/a_test.rs", case_text)
+        return "crates/k/tests/a_test.rs"
+
+    # (name, layout, expected diagnostic or None for a clean node)
+    controls = (
+        # Today's shape: the case lives in the crate of the main test file.
+        ("same_crate", same_crate, None),
+        # The case lives in another crate, reached from that crate's lib.rs.
+        ("reached_in_other_crate", reached_in_other_crate, None),
+        # The file sits under another crate's src, but no lib.rs declares it.
+        ("reached_from_no_crate", reached_from_no_crate,
+         "crates/k/src/a_test.rs is not reached by exactly one module path"),
+        # The file is in another crate but outside its src.
+        ("outside_other_src", outside_other_src,
+         "is not a *_test.rs under the src of the crate that contains it"),
+    )
+    failed = []
+    for name, layout, expected in controls:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, pekko = _make_outside_fixture(root, scala, main_text, {}, "\n")
+            errors = check_node(node(layout(root)), root, pekko, True)
+            ok = errors == [] if expected is None else any(expected in e for e in errors)
+            if not ok:
+                failed.append((name, errors))
+    assert not failed, failed
+
+
 def test_rust_parser_handles_block_comments_attrs_char_literals_and_modules() -> None:
     """#463 A4/B4/B5/M4a: ブロックコメント・同一行属性・空行・文字リテラル・モジュール解決。"""
     with tempfile.TemporaryDirectory() as tmp:
@@ -1069,6 +1139,7 @@ def main() -> int:
         test_check_node_rejects_missing_main_file_null_ported_and_null_total_with_outside,
         test_check_node_rejects_invalid_not_counted_reasons,
         test_check_node_normalizes_carried_and_outside_paths,
+        test_check_node_checks_each_outside_file_against_its_own_crate,
         test_rust_parser_handles_block_comments_attrs_char_literals_and_modules,
         test_comment_attribution_preserves_section_heading_and_rejects_ambiguous_bare_quote,
         test_scala_parser_handles_inline_braces_interpolated_duplicates_helpers_and_headingless,
