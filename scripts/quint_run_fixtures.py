@@ -135,6 +135,7 @@ FIXTURES = {
             "ordinaryTest",
             "terminationHooksTest",
             "hookDiedBeforeUserTest",
+            "hookDiedWhileWaitingTest",
             "duplicateHookRegistrationTest",
             "stopChildWhileWaitingTest",
             "systemFailureTest",
@@ -171,6 +172,16 @@ FIXTURES = {
                 ("hookDiedBeforeUserTest",),
                 (("hookDiedBeforeUserTest", ("completeSgHooks", 'finish("systemChild")', 'finish("system")',
                                              'finish("root")', "runCallbacks", "completeWhenTerminated")),),
+            ),
+            # The system guardian ignores a hook that stops while it waits for
+            # the hooks (#936): it keeps waiting for that hook, and never stops.
+            Mutant(
+                "dead_hook_ignored_while_waiting",
+                (('sgPhase == "terminating",\n    hooks.contains(h),\n    hooks\' = hooks.exclude(Set(h)), dead\' = dead.union(Set(h)),',
+                  'sgPhase == "terminating",\n    hooks.contains(h),\n    hooks\' = hooks, dead\' = dead.union(Set(h)),'),),
+                ("hookDiedWhileWaitingTest",),
+                (("hookDiedWhileWaitingTest", ("completeSgHooks", 'finish("systemChild")', 'finish("system")',
+                                               'finish("root")', "runCallbacks", "completeWhenTerminated")),),
             ),
             # The system guardian stops its child while it waits for the hooks
             # (#634): the child ends with the hook below it, and the system
