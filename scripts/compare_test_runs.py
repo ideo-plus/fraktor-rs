@@ -12,11 +12,13 @@ Two lists are compared (docs/design/issue-931-crate-split.md §9.7):
 A test on the before side that is missing on the after side fails the
 comparison, and so does a test that ran and passed before but did not pass
 after. Tests that moved are listed in a map file, so their old name counts as
-their new one.
+their new one; a test that moved to another job or step is listed with both
+places.
 
 Usage:
     python3 scripts/compare_test_runs.py runs --before-run <id> --after-run <id> [--map <file>]
     python3 scripts/compare_test_runs.py sources --before-ref origin/main --after-ref HEAD [--map <file>]
+    python3 scripts/compare_test_runs.py list (--run <id> | --log <file>) [--select <name prefix>]
 
 See docs/design/ci-branch-run.md for the map format and the whole procedure.
 """
@@ -179,26 +181,56 @@ class Mapping:
         return self.new if name == self.old else None
 
 
-def read_map(path: Path | None) -> dict[str, list[Mapping]]:
+@dataclass(frozen=True)
+class Place:
+    """A test that ran in one job and step before and in another after."""
+
+    job: str
+    step: str
+    new_job: str
+    new_step: str
+    mapping: Mapping
+
+    def apply(self, job: str, step: str, name: str) -> tuple[str, str, str] | None:
+        if (job, step) != (self.job, self.step):
+            return None
+        moved = self.mapping.apply(name)
+        return None if moved is None else (self.new_job, self.new_step, moved)
+
+
+def read_map(path: Path | None) -> dict[str, list]:
     """Reads "kind<TAB>old<TAB>new" lines; kind is `ran` or `source`; `#` starts a comment.
 
     A `ran` name is "binary::test" and a `source` name is "file::function". An
     old name ending in `*` maps every name with that prefix, and its new name
     ends in `*` too.
+
+    A `place` line moves ran tests to another job and step as well:
+    "place<TAB>job<TAB>step<TAB>old<TAB>new job<TAB>new step<TAB>new".
     """
-    maps: dict[str, list[Mapping]] = {"ran": [], "source": []}
+    maps: dict[str, list] = {"ran": [], "source": [], "place": []}
     if path is None:
         return maps
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         fields = line.split("\t")
-        if len(fields) != 3 or fields[0] not in maps:
-            raise ValueError(f"{path}:{number}: expected kind<TAB>old<TAB>new, kind ran or source")
-        kind, old, new = fields
+        if fields[0] == "place" and len(fields) == 7:
+            _, job, step, old, new_job, new_step, new = fields
+        elif len(fields) == 3 and fields[0] in ("ran", "source"):
+            job = step = new_job = new_step = ""
+            _, old, new = fields
+        else:
+            raise ValueError(
+                f"{path}:{number}: expected kind<TAB>old<TAB>new (kind ran or source), "
+                "or place<TAB>job<TAB>step<TAB>old<TAB>new job<TAB>new step<TAB>new"
+            )
         if old.endswith("*") != new.endswith("*"):
             raise ValueError(f"{path}:{number}: both names or neither must end in *")
-        maps[kind].append(Mapping(old, new))
+        if fields[0] == "place":
+            maps["place"].append(Place(job, step, new_job, new_step, Mapping(old, new)))
+        else:
+            maps[fields[0]].append(Mapping(old, new))
     return maps
 
 
@@ -221,12 +253,26 @@ class RunDiff:
         return bool(self.missing) or any(before == "ok" for *_, before, _ in self.changed)
 
 
-def compare_runs(before: list[Ran], after: list[Ran], mappings: list[Mapping]) -> RunDiff:
+def relocate(test: Ran, mappings: list[Mapping], places: list[Place]) -> tuple[str, str, str]:
+    """The job, step and name `test` has after the change, by the map."""
+    name = f"{test.binary}::{test.test}"
+    for place in places:
+        if (moved := place.apply(test.job, test.step, name)) is not None:
+            return moved
+    return test.job, test.step, remap(name, mappings)
+
+
+def compare_runs(
+    before: list[Ran], after: list[Ran], mappings: list[Mapping], places: list[Place] | None = None
+) -> RunDiff:
     def keyed(tests: list[Ran], rename: bool) -> Counter[tuple[str, str, str, str]]:
         keys: Counter[tuple[str, str, str, str]] = Counter()
         for test in tests:
-            name = f"{test.binary}::{test.test}"
-            keys[(test.job, test.step, remap(name, mappings) if rename else name, test.status)] += 1
+            if rename:
+                job, step, name = relocate(test, mappings, places or [])
+            else:
+                job, step, name = test.job, test.step, f"{test.binary}::{test.test}"
+            keys[(job, step, name, test.status)] += 1
         return keys
 
     old, new = keyed(before, True), keyed(after, False)
@@ -331,15 +377,27 @@ def report_mismatches(side: str, log: RunLog) -> None:
         print(f"PARSE {side}: {job} / {step} / {label}: read {parsed}, libtest reported {summary}", file=sys.stderr)
 
 
+def run_list(args: argparse.Namespace) -> int:
+    """Prints every test a run ran, one "job<TAB>step<TAB>binary::test<TAB>status" line each."""
+    log = parse_log(args.log.read_text(encoding="utf-8") if args.log else fetch_log(args.run, args.repo))
+    report_mismatches("run", log)
+    for test in sorted(log.tests):
+        name = f"{test.binary}::{test.test}"
+        if any(name.startswith(prefix) for prefix in args.select or [""]):
+            print(f"{test.job}\t{test.step}\t{name}\t{test.status}")
+    return 1 if log.mismatches else 0
+
+
 def run_runs(args: argparse.Namespace) -> int:
-    mappings = read_map(args.map)["ran"]
+    maps = read_map(args.map)
+    mappings, places = maps["ran"], maps["place"]
     logs = {}
     for side, run, path in (("before", args.before_run, args.before_log), ("after", args.after_run, args.after_log)):
         text = path.read_text(encoding="utf-8") if path else fetch_log(run, args.repo)
         logs[side] = parse_log(text)
         report_mismatches(side, logs[side])
     before, after = logs["before"].tests, logs["after"].tests
-    diff = compare_runs(before, after, mappings)
+    diff = compare_runs(before, after, mappings, places)
     if args.before_run and args.after_run and not (args.before_log or args.after_log):
         print(f"before: run {args.before_run} ({head_sha(args.before_run, args.repo)})")
         print(f"after: run {args.after_run} ({head_sha(args.after_run, args.repo)})")
@@ -389,7 +447,15 @@ def main(argv: list[str] | None = None) -> int:
     sources.add_argument("--before-ref", required=True)
     sources.add_argument("--after-ref", required=True)
     sources.add_argument("--map", type=Path)
+    listing = commands.add_parser("list", help="list the tests one CI run ran")
+    source = listing.add_mutually_exclusive_group(required=True)
+    source.add_argument("--run")
+    source.add_argument("--log", type=Path, help="read a saved `gh run view --log` instead of fetching")
+    listing.add_argument("--repo", default=REPO)
+    listing.add_argument("--select", action="append", help="only names (binary::test) with this prefix; repeatable")
     args = parser.parse_args(argv)
+    if args.command == "list":
+        return run_list(args)
     if args.command == "runs":
         for side in ("before", "after"):
             if not (getattr(args, f"{side}_run") or getattr(args, f"{side}_log")):

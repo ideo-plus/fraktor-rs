@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compare_test_runs import (  # noqa: E402
     QUIET,
     Mapping,
+    Place,
     Ran,
     compare_runs,
     compare_sources,
@@ -232,6 +233,17 @@ class CompareRunsTest(unittest.TestCase):
         )
         self.assertFalse(diff.failed)
 
+    def test_a_test_moved_to_another_job_and_step_counts_there(self) -> None:
+        kernel = "unittests src/lib.rs [kernel_source_tests]"
+        place = Place("check", "cargo test", "kernel-no-std", "unit tests", Mapping(f"{LIB_BINARY}::kernel::*", f"{kernel}::kernel_crate::kernel::*"))
+        before = [ran(LIB_BINARY, "kernel::a::tests::one"), ran(LIB_BINARY, "adaptor::b::tests::two")]
+        moved = Ran("kernel-no-std", "unit tests", kernel, "kernel_crate::kernel::a::tests::one", "ok")
+        diff = compare_runs(before, [moved, ran(LIB_BINARY, "adaptor::b::tests::two")], [], [place])
+        self.assertFalse(diff.failed)
+        self.assertEqual((diff.missing, diff.added, diff.changed), (Counter(), Counter(), []))
+        stayed = compare_runs(before, [ran(kernel, "kernel_crate::kernel::a::tests::one"), ran(LIB_BINARY, "adaptor::b::tests::two")], [], [place])
+        self.assertEqual(stayed.missing, Counter({("kernel-no-std", "unit tests", f"{kernel}::kernel_crate::kernel::a::tests::one"): 1}))
+
     def test_a_passing_test_that_no_longer_passes_fails(self) -> None:
         diff = compare_runs([ran(LIB_BINARY, "a")], [ran(LIB_BINARY, "a", "ignored")], [])
         self.assertEqual(diff.changed, [("check", "cargo test", f"{LIB_BINARY}::a", "ok", "ignored")])
@@ -270,7 +282,17 @@ class MapFileTest(unittest.TestCase):
 
     def test_reads_both_kinds_and_skips_comments(self) -> None:
         maps = read_map(self.write("# moved in S6a\n\nran\told\tnew\nsource\ta.rs::f\tb.rs::f\n"))
-        self.assertEqual(maps, {"ran": [Mapping("old", "new")], "source": [Mapping("a.rs::f", "b.rs::f")]})
+        self.assertEqual(
+            maps, {"ran": [Mapping("old", "new")], "source": [Mapping("a.rs::f", "b.rs::f")], "place": []}
+        )
+
+    def test_reads_a_test_that_moved_to_another_job_and_step(self) -> None:
+        maps = read_map(self.write("place\tcheck\tcargo test\told::*\tkernel-no-std\tunit tests\tnew::*\n"))
+        self.assertEqual(maps["place"], [Place("check", "cargo test", "kernel-no-std", "unit tests", Mapping("old::*", "new::*"))])
+
+    def test_rejects_a_place_line_without_both_places(self) -> None:
+        with self.assertRaises(ValueError):
+            read_map(self.write("place\tcheck\told\tnew\n"))
 
     def test_rejects_an_unknown_kind(self) -> None:
         with self.assertRaises(ValueError):
@@ -341,6 +363,15 @@ class MainTest(unittest.TestCase):
             self.assertIn("MISSING check / cargo test / tests/actor_ref_spec.rs [actor_ref_spec]::b", report.getvalue())
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(["runs", "--before-log", str(before), "--after-log", str(before)]), 0)
+
+    def test_list_prints_each_selected_test_with_its_place(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            saved = Path(directory) / "run.log"
+            result = "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+            saved.write_text(log(SPEC, "running 2 tests", "test a ... ok", "test b ... ok", result), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as listed:
+                self.assertEqual(main(["list", "--log", str(saved), "--select", "tests/actor_ref_spec.rs [actor_ref_spec]::b"]), 0)
+            self.assertEqual(listed.getvalue(), "check\tcargo test\ttests/actor_ref_spec.rs [actor_ref_spec]::b\tok\n")
 
 
 if __name__ == "__main__":
