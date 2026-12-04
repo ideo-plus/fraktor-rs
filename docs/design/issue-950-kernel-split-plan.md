@@ -1,6 +1,6 @@
 # #950（#931 S10）：kernel の crate を分ける順（ask 以外）
 
-状態：A2 はオーナーが承認した（元帥の項目1985 の回答 e38910、公開の仕様 e38904）。S10-3 の本物のブランチは `j5ik2o/issue-950-s10-3-split`（末尾の節）。`fraktor_actor::library_extension!` の旧パスは項目2000 の答えを待つ。
+状態：A2 はオーナーが承認した（元帥の項目1985 の回答 e38910、公開の仕様 e38904）。S10-3 の本物のブランチは `j5ik2o/issue-950-s10-3-split`（末尾の節）。`fraktor_actor::library_extension!` の旧パスはオーナーが承認し（e38934）、規則の変更は #1102 で main（9e53237c0）に入った。
 
 元の状態：案。ask の固有メソッド6つと型9つの移動、実時間の期限の口（A2）は、元帥の項目1985 のオーナーの判断を待つ。ここでは、それ以外の移動の順と、判断が要る点を並べる。
 
@@ -230,7 +230,7 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 
 ## 試験と計測の前と後（S10-3、coordinator の決定 msg_1adcdee28cbc）
 
-分割の手順は `scripts/s10_3_split_kernel.py`（`--dry-run`、`--apply`）が行った。(1) のコミット a0aa5e859 は、42f681615 の木でこのスクリプトを `--apply` で流した結果であり、(1) の続きのコミット（c7b3d925d の SYN-CHECK-FIXTURES の段）も同じスクリプトの段から作った。スクリプトとその試験は (1) を作るための段取りで、分割の PR の前に消した（42f681615 で読める）。決定は次の4つである。
+分割の手順は `scripts/s10_3_split_kernel.py`（`--dry-run`、`--apply`）が行った。(1) のコミット 812fd683a は、62db6d662（main 9e53237c0 に載せ直した下ごしらえ）の木でこのスクリプトを `--apply` で流した結果である。(1) の続きのコミット 496cb648e（SYN-CHECK-FIXTURES の段）は、前の版の c7b3d925d を取り込み、#1102 の notes に合わせた。スクリプトとその試験は (1) を作るための段取りで、分割の PR の前に消した（62db6d662 で読める）。決定は次の4つである。
 
 | 決定 | 中身 |
 |:--|:--|
@@ -385,7 +385,7 @@ Linux で `cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings` �
 | cargo-mutants（symlink） | 47403605551 | 36件、捕まえた34、組めない2（分けない版と同じ） |
 | quint (mbt) | 47403599361 | バンドルの行（ask で組めない）で落ちる。kernel の MBT は前の版で 73 passed |
 
-## S10-3 の本物のブランチ（`j5ik2o/issue-950-s10-3-split`、元は 42f681615）
+## S10-3 の本物のブランチ（`j5ik2o/issue-950-s10-3-split`、元は 62db6d662）
 
 A2 はオーナーが承認した（元帥の項目1985 の回答 e38910、公開の仕様 e38904）。承認の契約：port 0.1.0 と、版を名前に持つリンクの記号。host と期限の時計は1つの提供元が `define_execution_host!(Host, deadlines)` で登録し、1つのバイナリの host はちょうど1つ。公開名は `fraktor_actor_port` の `DeadlineTimer`、`deadline_timer`、`DeadlineDecision`、`DeadlineJob`。`blocking-api` を有効にした `ActorSystem` は、ask を呼ばなくても期限の時計を必要とする。期限の時計は std の adaptor が持つ。`blocking-api` を有効にしなければ、新しい port でも1つの引数の登録が使える。
 
@@ -395,15 +395,23 @@ A2 はオーナーが承認した（元帥の項目1985 の回答 e38910、公�
 
 | 段 | SHA | 中身 |
 |:--|:--|:--|
-| (1) | a0aa5e859 | `python3 scripts/s10_3_split_kernel.py --apply` の結果だけ。これだけではバンドルの既定の組み立ては通らない（ask の一族の誤り） |
-| (1) の続き | c7b3d925d | 分割のスクリプトの SYN-CHECK-FIXTURES の段。移る間の許しを外したので、kernel のファイルを試す fixture 11組を kernel の crate に移し、`kernel_allowed` と `today_allowed` は「分ける前の形が落ちる」試験にした。`notes/module-wiring.md` を直した |
-| (2) | c0096e41f | port：`deadline.rs`、`define_execution_host!(Host, deadlines)`、印と値の組を返す `…_v0_1_0` の記号、版 0.1.0。port を名指す Cargo.lock を直した |
-| (2) | bd7c32356 | ask の固有メソッド6つと型9つを kernel の crate（`pattern` に7つ、`actor` に2つ）に移し、バンドルの `src/adaptor.rs` は承認の9件だけを再公開する。ask の protocol は `AskTimer::LINKED`（port の `deadline_timer()`）を使い、`ActorSystem::start` は `blocking-api` のとき期限の時計を1回読む。C' の時計は adaptor-std の `StdExecutionHost` の `DeadlineTimer` に移した。kernel-test-host は port だけで組んだ std の期限の時計を持ち、`(KernelTestHost, deadlines)` を定める。ask の MBT を kernel に移し、ci.yml の quint-connect MBT のバンドルの行を消した。バンドルの `spin` を外した。kernel の crate だけの clippy（3つの feature の組み）を CI の check に足した。型名の試験、試験の対応表、ライセンスの線引きの一覧 |
-| (2) | edd73b493 | execution-host-link-check：A2 の試作の `deadline/` と、check.py を分けた形を、案 a だけにして取り込んだ。本物の kernel の crate の対照 `real-kernel/` を足した |
-| (2) | 8f2dabd4d | `docs/migration.md`、`CHANGELOG.md`（新規）、固定案の文書に補足6・7 |
-| (2) | a63e4a8db | この節（計画の文書） |
-| (1) の続き | 5c9f72763 | embedded-link-check が、リンカの台本を書く kernel の crate の build script の `OUT_DIR` を読むようにした。分割の後もバンドルの `OUT_DIR` を読んでいたので、置き場所は正しいのに4行とも unexpected だった（macOS で実測）。(2)、(3) に依らない |
-| (2) の直し | この文書の直しのコミット | 固定案の文書の §14 を main の文（印は `static PROVIDER` の番地）に戻した（試作のブランチの文は、文字列の印の古い文だった）。`tests/kernel_util_compatibility.rs` の doc の文を、新しい表示に合わせた。この節に規則の変更と残る判断を足した |
+| (1) | 812fd683a | `python3 scripts/s10_3_split_kernel.py --apply` の結果だけ。これだけではバンドルの既定の組み立ては通らない（ask の一族の誤り）。スクリプトは f68947223 で、main の #1093（MBT の再生の選択）に合わせ、`mbt-replays.json` の kernel の行を kernel-source-tests の試験に向ける。#1104 の再生の試験は、62db6d662 で test-support の口を外した（kernel の crate だけの clippy の feature なしで組むため） |
+| (1) の続き | 496cb648e | 分割のスクリプトの SYN-CHECK-FIXTURES の段。移る間の許しを外したので、kernel のファイルを試す fixture 11組を kernel の crate に移し、`kernel_allowed` と `today_allowed` は「分ける前の形が落ちる」試験にした。`notes/module-wiring.md` を直した（#1102 の `KERNEL_CRATE` の12件を保つ） |
+| (1) の続き | 89c7ef999 | #1104 の再生 `system-replay-tail` を、kernel-no-std の job の「kernel unit tests with the blocking waits (#950)」で確かめる。その step を `scripts/mbt_test_selection.py` で包み、job に「MBT replays are selected」を足し、一覧を集める job に `kernel-no-std` を足した |
+| (1) の続き | 1af18496b | embedded-link-check が、リンカの台本を書く kernel の crate の build script の `OUT_DIR` を読むようにした。分割の後もバンドルの `OUT_DIR` を読んでいたので、置き場所は正しいのに4行とも unexpected だった（macOS で実測）。(2)、(3) に依らない |
+| (1) の続き | 3e866a603 | 台帳の検査（決定 A）。主ファイルの外のケースを、そのファイルを含む crate で確かめ、`FrequencySketchSpec` の2件を kernel の crate に向けた |
+| (1) の続き | fd804cd77 | verify_green は、主ファイルの外の各ケースを、そのファイルを含む crate の試験の流し方で流す（coordinator の決定 msg_454a759f4426） |
+| (2) | 90ad3f82a | port：`deadline.rs`、`define_execution_host!(Host, deadlines)`、印と値の組を返す `…_v0_1_0` の記号、版 0.1.0。port を名指す Cargo.lock を直した |
+| (2) | d5e1f242d | ask の固有メソッド6つと型9つを kernel の crate（`pattern` に7つ、`actor` に2つ）に移し、バンドルの `src/adaptor.rs` は承認の9件だけを再公開する。ask の protocol は `AskTimer::LINKED`（port の `deadline_timer()`）を使い、`ActorSystem::start` は `blocking-api` のとき期限の時計を1回読む。C' の時計は adaptor-std の `StdExecutionHost` の `DeadlineTimer` に移した。kernel-test-host は port だけで組んだ std の期限の時計を持ち、`(KernelTestHost, deadlines)` を定める。ask の MBT を kernel に移し、ci.yml の quint-connect MBT のバンドルの行を消した。バンドルの `spin` を外した。kernel の crate だけの clippy（3つの feature の組み）を CI の check に足した。型名の試験、試験の対応表、ライセンスの線引きの一覧 |
+| (2) | 0051e4cd2 | execution-host-link-check：A2 の試作の `deadline/` と、check.py を分けた形を、案 a だけにして取り込んだ。本物の kernel の crate の対照 `real-kernel/` を足した |
+| (2) | c97a7ff0e | `docs/migration.md`、`CHANGELOG.md`（新規）、固定案の文書に補足6・7 |
+| (2) | 0bffab090 | この節（計画の文書） |
+| (2) の直し | 0b442d0d9 | 固定案の文書の §14 を main の文（印は `static PROVIDER` の番地）に戻した（試作のブランチの文は、文字列の印の古い文だった）。`tests/kernel_util_compatibility.rs` の doc の文を、新しい表示に合わせた。この節に規則の変更と残る判断を足した |
+| (2) の続き | 427bfa8c6 | `define_execution_host!` を公開の API として説明し、2つの形の doctest と移行注記を足した（決定 2） |
+| スクリプトの削除 | 4fe94e057 | 分割のスクリプトとその試験を消した（決定 C） |
+| (3) | 5bb7479a8 | バンドルの `src/lib.rs` の `pub use fraktor_actor_kernel::library_extension;` とその doc |
+
+この表の SHA は、main 9e53237c0 に載せ直した版のものである。下の「流したもの」と型名の実測の SHA（edd73b493、42f681615 など）は、載せ直す前の版（base b9b748ee0）で流した記録で、そのまま残す。
 
 (2) の4つで 78 ファイル（追加 31、変更 33、移動 13、削除 1）。crates の内訳は kernel 17、port 5、バンドル 6、adaptor-std 3、adaptor-tokio の lock 1。tools は execution-host-link-check 33、ほかの tools の lock と kernel-test-host 6。
 
@@ -454,9 +462,9 @@ fixture の kernel で測った §24 の選んだ仕組み（系の開始で `de
 - `scripts/s10_3_split_kernel_test.py`：試験は今の木にスクリプトを流すので、(2) の後は ci.yml とバンドルの manifest が「旧とも新とも違う」で3本落ちていた。スクリプトとその試験は、分割の PR の前に消した（下の「残る判断と未測」）。
 - CI 待ち：ワークスペースの全試験、MBT（kernel-source-tests の ask の MBT を含む）、kernel の crate の doc の試験（ワークスペースの feature の統合の下）、Linux と Windows のリンクの対照、試験の前と後の比べ（`compare_test_runs.py runs`）。
 
-### `fraktor_actor::library_extension!` の旧パス（(3)、項目2000 の答えを待つ）
+### `fraktor_actor::library_extension!` の旧パス（(3)、承認済み）
 
-(3) はバンドルの `src/lib.rs` の `pub use fraktor_actor_kernel::library_extension;` とその doc だけのコミットである。今の main の規則（`KERNEL_CRATE`）はこの名前を許さないので、(3) を入れた木の syn-check は1件の違反になる（`crates/fraktor-actor/src/lib.rs:19:1: module-wiring`）。CI は base の syn-check を流すので、規則の変更は先の PR で入れる必要がある。このブランチでは規則を変えていない。
+(3) はバンドルの `src/lib.rs` の `pub use fraktor_actor_kernel::library_extension;` とその doc だけのコミットである。今の main の規則（`KERNEL_CRATE`）はこの名前を許さないので、(3) を入れた木の syn-check は1件の違反になる（`crates/fraktor-actor/src/lib.rs:19:1: module-wiring`）。CI は base の syn-check を流すので、規則の変更は先の PR で入れる必要がある。このブランチでは規則を変えていない。規則の変更は #1102（オーナーの承認 e38934）で main 9e53237c0 に入ったので、この版の (3) のバンドルの違反は 0 になる。
 
 先に入れる規則の PR の中身（行番号は main b9b748ee0）：
 
@@ -473,6 +481,6 @@ fixture の kernel で測った §24 の選んだ仕組み（系の開始で `de
 
 - 台帳の検査（上の「(2) の時点で組めないもの」）は、決定 A（coordinator msg_e3e12753a5eb）で直した。`ledger/tools/ledger_outside_check.py` は、主ファイルの外の各ケースを、そのファイル自身を含む crate で確かめる（その crate の `src` の下の `*_test.rs` で、その crate の入口からちょうど1つのモジュールのパスで届く）。台帳の `FrequencySketchSpec` の2件は kernel の crate のパスに直した。コミットは (1) の続きに置いた。`verify_green` の外のケースの証拠（`ledger_case_targets.full_names_for_outside`、`outside_evidence.check`）も、coordinator の決定 msg_454a759f4426 で、各ケースのファイルを含む crate の試験の流し方で流すようにした。流し方は `ledger/tools/ledger_test_runs.py` の表 `TEST_RUNS` にあり、kernel の crate のケースは `tools/kernel-source-tests` を `--no-default-features --features test-support,blocking-api` で流し、名前は `kernel_crate::` で始まる。
 - `define_execution_host!` は、決定 2 で公開の API にした。`#[doc(hidden)]` と「API ではない」の文を外し、2つの形と、1つのバイナリの host はちょうど1つであることを doc と `docs/migration.md` に書いた。2つの形の例は、それぞれ別のバイナリの doctest として、リンクして動く。
-- `scripts/s10_3_split_kernel.py` とその試験は、分割の PR の前に消した。(1) はこのスクリプトが 42f681615 で作った（上の「試験と計測の前と後」）。CI と fast gates はどちらも参照していなかった。`scripts/compare_test_runs.py` と、#950 で足した `place` と `list` は残す。
+- `scripts/s10_3_split_kernel.py` とその試験は、分割の PR の前に消した。(1) はこのスクリプトが 62db6d662 で作った（上の「試験と計測の前と後」）。CI と fast gates はどちらも参照していなかった。`scripts/compare_test_runs.py` と、#950 で足した `place` と `list` は残す。
 - 未測：aislop（A2 の試作のブランチで `check` の job を止めたもの）、`scripts/pub_api_diff.py` による公開名の前と後の比べ、MBT、Linux と MSVC のリンクの対照、ワークスペースの全試験。
 
