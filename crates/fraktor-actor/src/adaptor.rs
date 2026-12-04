@@ -15,6 +15,10 @@ mod status_ask_error;
 mod status_ask_future;
 mod status_reply;
 mod status_reply_ack;
+// The unit tests of this crate link the kernel's test host instead: a binary
+// links exactly one (#931 S5, design §2.8). This goes when the adaptor moves to
+// its own crate (S6b).
+#[cfg(not(test))]
 mod std_execution_host;
 mod std_lock_factory;
 mod system_clock;

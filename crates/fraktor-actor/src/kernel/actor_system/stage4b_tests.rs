@@ -39,20 +39,18 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use super::stage4b_suspend_counts;
-use crate::{
-  adaptor::{ChannelBoundary, UnwindCatcher},
-  kernel::{
-    actor::{
-      Actor, ActorContext,
-      Logging::{EventSink, LogEvent},
-      Props,
-    },
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    message::Message,
-    supervision::{Directive, RestartWindow, SupervisorStrategy},
-    sync::Arc,
+use crate::kernel::{
+  actor::{
+    Actor, ActorContext,
+    Logging::{EventSink, LogEvent},
+    Props,
   },
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  message::Message,
+  supervision::{Directive, RestartWindow, SupervisorStrategy},
+  sync::Arc,
+  tests::{ChannelBoundary, UnwindCatcher},
 };
 
 // The tests on which children a parent's restarts recreate live in a file of

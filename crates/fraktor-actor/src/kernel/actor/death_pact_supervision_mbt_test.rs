@@ -61,22 +61,19 @@ use quint_connect::{
 use serde::Deserialize;
 use spin::Mutex;
 
-use crate::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor::{
-      Actor, ActorContext,
-      Logging::{Error, LogEvent},
-      Props, Terminated, UnhandledMessage,
-    },
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    event::EventClass,
-    message::Message,
-    supervision::{Directive, FailureKind, SupervisorStrategy},
-    sync::Arc,
-    tests::{pick_enum, pick_i64, run_mbt},
+use crate::kernel::{
+  actor::{
+    Actor, ActorContext,
+    Logging::{Error, LogEvent},
+    Props, Terminated, UnhandledMessage,
   },
+  actor_ref::ActorRef,
+  actor_system::ActorSystem,
+  event::EventClass,
+  message::Message,
+  supervision::{Directive, FailureKind, SupervisorStrategy},
+  sync::Arc,
+  tests::{pick_enum, pick_i64, run_mbt, ChannelBoundary},
 };
 
 const SPEC: &str = "specs/death_pact_supervision.qnt";

@@ -17,7 +17,6 @@
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::AnyDeadLetter;
 use crate::kernel::actor::DeadLetter;
 use crate::kernel::actor::DeadLetterLogLimit;
@@ -34,6 +33,7 @@ use crate::kernel::event::dead_letter_listener::dead_letter_info;
 use crate::kernel::event::{DeadLetterListener, EventClass};
 use crate::kernel::executor::NoOpBoundary;
 use crate::kernel::message::Message;
+use crate::kernel::tests::ChannelBoundary;
 
 mod dead_letter_listener_mbt_test;
 

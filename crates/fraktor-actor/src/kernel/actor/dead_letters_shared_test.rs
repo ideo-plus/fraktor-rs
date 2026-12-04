@@ -17,7 +17,6 @@
 use std::sync::Mutex;
 use std::vec::Vec;
 
-use crate::adaptor::ChannelBoundary;
 use crate::kernel::actor::Actor;
 use crate::kernel::actor::ActorIdentity;
 use crate::kernel::actor::DeadLetter;
@@ -37,6 +36,7 @@ use crate::kernel::event::EventStreamBusWeak;
 use crate::kernel::executor::Executor;
 use crate::kernel::message::Message;
 use crate::kernel::sync::Arc;
+use crate::kernel::tests::ChannelBoundary;
 
 /// The kind of a system message, without the handles inside it, so the
 /// comparisons below do not need `SystemMessage: PartialEq` (which the enum
