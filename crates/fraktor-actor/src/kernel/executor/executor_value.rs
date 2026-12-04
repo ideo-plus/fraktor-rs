@@ -7204,6 +7204,7 @@ impl SharedTables {
     drop(fn_parents);
     let (nc_watching, fn_watching) = watches;
     self.release_non_cell_watches(nc_watching, fn_watching);
+    drop(held);
     drop(tasks);
     drop(unsent);
     drop(lanes);
