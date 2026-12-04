@@ -140,7 +140,7 @@ FIXTURES = {
             "systemFailureTest",
             "rootFailureTest",
         ),
-        fields=("requested", "log", "hooks", "sgPhase", "outcome"),
+        fields=("requested", "log", "hooks", "dead", "sgPhase", "outcome"),
         mutants=(
             # postStop no longer reaches the function ref: it is closed first.
             Mutant("no_handler", (('log.append("postStop").append("handler")', 'log.append("postStop")'),)),
@@ -169,8 +169,8 @@ FIXTURES = {
                 (('sgPhase == "active",\n    hooks.contains(h),\n    hooks\' = hooks.exclude(Set(h)),',
                   'sgPhase == "active",\n    hooks.contains(h),\n    hooks\' = hooks,'),),
                 ("hookDiedBeforeUserTest",),
-                (("hookDiedBeforeUserTest", ('finish("systemChild")', 'finish("system")', 'finish("root")', "runCallbacks",
-                                             "completeWhenTerminated")),),
+                (("hookDiedBeforeUserTest", ("completeSgHooks", 'finish("systemChild")', 'finish("system")',
+                                             'finish("root")', "runCallbacks", "completeWhenTerminated")),),
             ),
             # The system guardian stops its child while it waits for the hooks
             # (#634): the child ends with the hook below it, and the system
@@ -181,7 +181,7 @@ FIXTURES = {
     hooks' = hooks, sgPhase' = sgPhase, requested' = requested, log' = log, dead' = dead,""",
                   """    sgPhase == "terminating",
     hooks' = Set(), sgPhase' = sgPhase, requested' = requested, log' = log.append("systemChild"),
-    dead' = dead.union(hooks),"""),),
+    dead' = allHooks,"""),),
                 ("stopChildWhileWaitingTest",),
                 (("stopChildWhileWaitingTest", ('hookFinish("hookA")', 'finish("systemChild")')),),
             ),
