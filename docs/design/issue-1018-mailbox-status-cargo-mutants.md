@@ -24,9 +24,9 @@ PR 差分の自動実行と定時の全体計測を検討するため、`Mailbox
 | Quint 再生付き | [1/3](https://github.com/ideo-plus/fraktor-rs/actions/runs/47330234615/job/145031768312) | 120.69 | 18.43 | 1179.90 | 888.47 | 2208.57 | 2239 | [再生付き 1](https://github.com/ideo-plus/fraktor-rs/actions/runs/47330234615/artifacts/15841383640) |
 | Quint 再生付き | [2/3](https://github.com/ideo-plus/fraktor-rs/actions/runs/47330234615/job/145031768298) | 124.67 | 19.82 | 1005.59 | 440.06 | 1591.09 | 1614 | [再生付き 2](https://github.com/ideo-plus/fraktor-rs/actions/runs/47330234615/artifacts/15840256820) |
 
-変異ごとの再ビルドは、通常試験で2953.84秒、Quint 再生付きで3128.92秒だった。cargo-mutants 全体の実行時間の合計に占める割合は、それぞれ71%と59%だった。変異の試験フェーズの合計は、通常試験で873.76秒、再生付きで1784.41秒だった。時間切れ以外の70件での中央値は0.30秒と17.62秒だった。完走した計測は各設定1回で、時間はランナーごとの再ビルドやキューの待ち時間でも変わる。
+両設定で最も時間を使った工程は、変異ごとの再ビルドだった。再ビルドの合計は通常試験で2953.84秒、Quint 再生付きで3128.92秒で、cargo-mutants 全体の実行時間に占める割合は71%と59%だった。変異の試験フェーズの合計は、通常試験で873.76秒、再生付きで1784.41秒だった。時間切れ以外の70件での中央値は0.30秒と17.62秒だった。77件を検査した run は各設定1回で、時間はランナーごとの再ビルドやキューの待ち時間でも変わる。
 
-7件の時間切れは両設定で同じ変異だった。該当箇所は30行の2件、85行の4件、98行で `can_be_scheduled()` が常に `true` を返す1件。どのログにも `FAILED` があり、複数の送信側を使う `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` が60秒を過ぎても実行中だった。試験プロセスは75秒で打ち切られ、cargo-mutants は `timeout` と判定した。並行試験の期限の修正を #1031 で追跡する。 [#1031](https://github.com/ideo-plus/fraktor-rs/issues/1031)
+7件の時間切れは両設定で同じ変異だった。該当箇所は30行の2件、85行の4件、98行で `can_be_scheduled()` が常に `true` を返す1件。どのログにも `FAILED` があり、複数の送信側を使う `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` が60秒を過ぎても実行中だった。試験プロセスは75秒で打ち切られ、cargo-mutants は `timeout` と記録した。7件の検出結果は保留し、並行試験の期限は #1031 で追跡する。 [#1031](https://github.com/ideo-plus/fraktor-rs/issues/1031)
 
 ## 通常試験で見逃した7件の内訳
 
@@ -107,15 +107,17 @@ mailbox_status::tests::random_long_sequences_match_the_spec
 
 3件とも両設定で `caught` だった。短い状態列の試験は、112行の変更を `SetAsScheduled` の2回目で、158行の変更を `Resume` の減算のアンダーフローで検出した。101行の変更では、閉鎖も中断もしていないメールボックスに通常メッセージだけを与えたとき、スケジュール可能かどうかの答えが食い違った。自動変異のうち、手で選んだ退行と同じ条件だけを変えるものは0件だった。 [変異元の実装](https://github.com/ideo-plus/fraktor-rs/blob/c2a952b2c5a26e217b8d8112459a0a5a9c61ca78/crates/fraktor-actor/src/kernel/dispatch/mailbox_status.rs#L93-L164)
 
-## 推奨は対象を限定した PR 差分の自動実行
+## 裁定は変更行に限定した手動の試行
 
-`MailboxStatus` と `CounterMatrix` を対象に、変更行に重なる変異を `--in-diff` で検査する非必須の自動ジョブを試す。選ばれた変異の数、試験が見逃した実際の挙動の差、結果が出るまでの時間、ランナー時間を記録する。`MailboxStatus` を変更する PR では Quint の再生も含め、通常試験で見逃した5件のような差をどの程度検出できるかを測る。 [cargo-mutants の差分指定](https://mutants.rs/in-diff.html)
+2026年12月4日の裁定で、非必須の手動ブランチ CI で変更行に限定した計測を試すことを決めた。実際の PR から選んだ `CounterMatrix` の短い差分と、`MailboxStatus` の代表的な差分を固定する。各ケースで対象ファイルの指定と `--in-diff` を併用する。`CounterMatrix` は通常試験、`MailboxStatus` は Quint 再生付きで実行する。 [cargo-mutants の差分指定](https://mutants.rs/in-diff.html)
 
-#1007 の `CounterMatrix` は通常試験だけで34件を検出し、再生を加えた設定でも34件だった。ランナー時間はそれぞれ12分47秒と18分44秒だった。今回の `MailboxStatus` は再生で検出が増え、通常試験だけでも3シャードで計70分36秒のランナー時間を使った。定時の全体計測は保留し、まず PR 差分の試行で費用を確かめる。既存の Quint、手で選んだ負の対照、既知の退行の再生は引き続き使う。 [#1007 の実測](issue-1007-cargo-mutants.md#変異の件数と時間)
+各ジョブの上限は30分。変異の処理を早めに打ち切り、成果物を保存する時間を確保する。選んだ変異数、判定した数、未完了の数、検査とジョブにかかった時間を記録する。PR での自動起動は実測後に判断する。定時の全体計測は保留する。 [次の試行 #1046](https://github.com/ideo-plus/fraktor-rs/issues/1046)
+
+#1007 の `CounterMatrix` は通常試験と Quint 再生付きでともに34件を検出した。ランナー時間はそれぞれ12分47秒と18分44秒だった。今回の `MailboxStatus` は Quint 再生付きでさらに5件を検出した。既存の Quint、手で選んだ負の対照、既知の退行の再生は引き続き使う。 [#1007 の実測](issue-1007-cargo-mutants.md#変異の件数と時間)
 
 ## 1設定1ジョブの初回は40分の上限に達した
 
-初回の SHA は `5286a2bda18acfca0f1b23aac32d0926d0978ca7`。両設定とも77件を生成した。通常試験は37件まで判定し、24件が `caught`、6件が `missed`、7件が `timeout` だった。Quint 再生付きは40件まで判定し、32件が `caught`、1件が `missed`、7件が `timeout` だった。両設定の基準は成功し、判定済みの `unviable` は0件だった。起動から両ジョブの終了まで45分35秒、ランナー時間の合計は80分32秒だった。 [初回の run](https://github.com/ideo-plus/fraktor-rs/actions/runs/47323825688) · [通常試験の成果物](https://github.com/ideo-plus/fraktor-rs/actions/runs/47323825688/artifacts/15838398065) · [Quint 再生付きの成果物](https://github.com/ideo-plus/fraktor-rs/actions/runs/47323825688/artifacts/15838082918)
+初回の SHA は `5286a2bda18acfca0f1b23aac32d0926d0978ca7`。両設定とも77件を生成した。通常試験は37件まで検査が進み、24件が `caught`、6件が `missed`、7件が `timeout` だった。Quint 再生付きは40件まで検査が進み、32件が `caught`、1件が `missed`、7件が `timeout` だった。両設定の基準は成功し、`unviable` は0件だった。起動から両ジョブの終了まで45分35秒、ランナー時間の合計は80分32秒だった。 [初回の run](https://github.com/ideo-plus/fraktor-rs/actions/runs/47323825688) · [通常試験の成果物](https://github.com/ideo-plus/fraktor-rs/actions/runs/47323825688/artifacts/15838398065) · [Quint 再生付きの成果物](https://github.com/ideo-plus/fraktor-rs/actions/runs/47323825688/artifacts/15838082918)
 
 ## 計測方法
 
