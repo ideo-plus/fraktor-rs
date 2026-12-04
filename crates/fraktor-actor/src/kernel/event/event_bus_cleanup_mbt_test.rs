@@ -212,7 +212,7 @@ fn event_bus_cleanup_rejects_each_mutant() {
         to:      "owned: false, registered: actorBus.registered",
         run:     DROPPED_ACTOR_BUS,
         at:      "DropActorBus",
-        differs: |model, rust| {
+        differs: |model: &Observation, rust| {
           model.actor_registration_alive
             && !rust.actor_registration_alive
             && model.stream_subscriber_alive == rust.stream_subscriber_alive
@@ -225,7 +225,7 @@ fn event_bus_cleanup_rejects_each_mutant() {
         to:      "pure val forwarderStrongRefs = 1",
         run:     FORWARDER_RELEASES_STREAM,
         at:      "DropStreamSystem",
-        differs: |model, rust| {
+        differs: |model: &Observation, rust| {
           model.stream_subscriber_alive
             && !rust.stream_subscriber_alive
             && model.actor_registration_alive == rust.actor_registration_alive
