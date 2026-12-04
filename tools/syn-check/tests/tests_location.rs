@@ -192,12 +192,15 @@ fn declarations_of_other_modules_are_cfg_test_items() {
   );
 }
 
-// crate の根の `extern crate std;` は、試験のビルドでしか成り立たない cfg の下なら、no_std の crate の試験を
-// ホストで組み立てる宣言として通る（6 行と 9 行）。std をつなぐだけで、製品の実行の経路を変えないため。
-// 次は違反: `not(test)` と `any(test, ..)`、別名（`as host`）、ほかの crate、別の属性を挟む形、
-// `use` の項目、実行の処理を持つ `mod` と関数の中の同じ宣言、根でないファイル（kernel.rs）の同じ宣言。
+// crate の根の直下の `extern crate std;` は、試験のビルドでしか成り立たない cfg だけが付いていれば、no_std の
+// crate の試験をホストで組み立てる宣言として通る（6 行と 9 行）。std をつなぐだけで、製品の実行の経路を変えないため。
+// 根は Cargo.toml の `[lib]` と `[[bin]]` のパス（既定は `src/lib.rs` と `src/main.rs`）で決める。
+// 次は違反: `not(test)` と `any(test, ..)`、別名（`as host`）、ほかの crate、cfg の後や前に別の属性
+// （doc コメントを含む）が付く形、`use` の項目、実行の処理を持つ `mod` と関数の中の同じ宣言、宣言そのものに
+// cfg が付いて関数やインラインのモジュールの中にある形、根でないファイル（`kernel.rs`、根と同じ名前の
+// `sub/lib.rs` と `sub/main.rs`）の同じ宣言。`[[bin]]` が根に指定した `tool.rs` の宣言は通る。
 #[test]
-fn extern_crate_std_for_tests_is_allowed_only_in_the_crate_root() {
+fn extern_crate_std_for_tests_is_allowed_only_directly_in_a_crate_root() {
   assert_eq!(
     findings("crates/root/src/lib.rs"),
     vec![
@@ -209,9 +212,16 @@ fn extern_crate_std_for_tests_is_allowed_only_in_the_crate_root() {
       (29, 1, CFG_TEST_ITEM),
       (32, 1, CFG_TEST_ITEM),
       (39, 1, CFG_TEST_ITEM),
+      (46, 5, CFG_TEST_ITEM),
+      (51, 5, CFG_TEST_ITEM),
+      (57, 1, CFG_TEST_ITEM),
+      (61, 1, CFG_TEST_ITEM),
     ]
   );
-  assert_eq!(findings("crates/root/src/kernel.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
+  for fixture in ["crates/root/src/kernel.rs", "crates/root/src/sub/lib.rs", "crates/root/src/sub/main.rs"] {
+    assert_eq!(findings(fixture), vec![(2, 1, CFG_TEST_ITEM)], "{fixture}");
+  }
+  assert_eq!(findings("crates/root/src/tool.rs"), Vec::<Finding>::new());
 }
 
 // 本番ファイルの内部属性 `#![cfg(..)]` も、test で有無が変わるなら違反。ファイルごと試験専用になるので、

@@ -40,3 +40,23 @@ mod host {
 fn link_std() {
     extern crate std;
 }
+
+// 宣言そのものに cfg が付き、関数やインラインのモジュールの中に入れ子になっている形も違反。
+fn nested_in_function() {
+    #[cfg(all(test, not(feature = "std")))]
+    extern crate std;
+}
+
+mod nested_in_module {
+    #[cfg(all(test, not(feature = "std")))]
+    extern crate std;
+}
+
+// cfg より前に別の属性が付いている宣言も違反。
+#[macro_use]
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
+/// doc コメントも別の属性として数える。
+#[cfg(test)]
+extern crate std;
