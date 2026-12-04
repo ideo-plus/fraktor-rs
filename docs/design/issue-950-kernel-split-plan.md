@@ -232,7 +232,7 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 
 | 決定 | 中身 |
 |:--|:--|
-| kernel-source-tests の根 | `tools/kernel-source-tests/src/lib.rs` を保ち、`#[path = "../../../crates/fraktor-actor-kernel/src"] mod kernel_crate { pub mod kernel; }` で kernel の crate のソースに届く。試験用の host（`kernel_test_host`）を名指すのはこの根だけで、製品のコードは名指さない。モジュールの名前は `bundle_source` から `kernel_crate` に変わる |
+| kernel-source-tests の根 | `tools/kernel-source-tests/src/lib.rs` を保ち、`#[path = "kernel_src"] mod kernel_crate { pub mod kernel; }` で kernel の crate のソースに届く。`tools/kernel-source-tests/src/kernel_src` は、`../../../crates/fraktor-actor-kernel/src` を指す相対の symlink（git の mode 120000）で、分割のスクリプトが作る（下の(b)の cargo-mutants）。試験用の host（`kernel_test_host`）を名指すのはこの根だけで、製品のコードは名指さない。モジュールの名前は `bundle_source` から `kernel_crate` に変わる |
 | 軌跡と spec の置き場所 | 変えない。kernel の試験の `include_str!` 24件は同じファイルを相対のパスで指し、MBT が開く `specs/<名前>.qnt` 29か所は、試験が走るディレクトリ `tools/kernel-source-tests` から `../../crates/fraktor-actor/specs/` を指す |
 | 線引きの行 | `crates/fraktor-actor-kernel/src/lib.rs` に、バンドルの `src/lib.rs` と同じ行（自分で書いた、保留）を足す |
 | kernel の crate の lib の試験 | `[lib] test = false`。doc の試験は残す。単体試験と MBT は kernel-source-tests（T1'）だけで流れる |
@@ -252,7 +252,11 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 
 - 後の組み立ては、前の組み立ての feature を含む（`test-support` と blocking）。kernel の試験に、`not(feature = "test-support")` や `feature = "std"` で組まれる試験は無い（`git grep`）。だから後の名前の集まりは、前より小さくならない見込みである。確かめるのは次の比べである。
 - 前の一覧（今の CI の出力から）：main の run 47374193404（f6212effa、push、成功）を `python3 scripts/compare_test_runs.py list --run 47374193404 --select 'unittests src/lib.rs [fraktor_actor]::kernel::' --select 'doc [fraktor_actor]::crates/fraktor-actor/src/kernel' --select 'unittests src/lib.rs [kernel_source_tests]::'` で読んだ数：1は 1008（ok 929、ignored 79）、2は 79（ok）、4は 9、3は 0（この main には S10-1 の `kernel-no-std` の job がまだ無い）。この main は `kernel::util` を解く前で、名前の形も分割の基と違う。
-- だから比べの正の前は、分割の PR の基（このブランチの頭）で `jobs=all` を流したブランチの run である。後は分割の PR の run。`python3 scripts/compare_test_runs.py runs --before-run <基の run> --after-run <分割の run> --map docs/design/issue-950-test-map.tsv` で、`MISSING` と `CHANGED` が 0 であること。両方の run はまだ無い（未測）。
+- ブランチの CI で測った（coordinator、2026-12-05）。
+  - 単体試験（1）：main 8b4f9a0bd（run 47390371286、job `check`）の `[fraktor_actor]::kernel::` は 1002。試作の `kernel-no-std` の blocking の step（run 47388114562、試験用の host の直しの前）は 996。差は「無くなった」8と「増えた」2で、10件とも基のずれである。無くなった8（例：`receive_timeout_child_stop_mbt`、`a_callback_stops_an_unwatched_sibling_once`、`guardian_non_cell_watch_and_function_ref_watch_wait_for_termination`、`death_watch_replay_rejects_the_broken_modes_as_named`）は試作のソースに無く main にある。増えた2は main が名前を変えた旧い名前である。分割で落ちた試験は無い。
+  - 試験用の host の直し（43c698cb7）の後、試作の blocking の step は、ローカルの macOS で 923 passed、0 failed、73 ignored。
+  - MBT（2）：main の kernel の MBT は 79。試作（run 47391484080、kernel-source-tests の行を先に流した）は 73 passed。足りない6は、上と同じ基のずれの試験である。
+- 正の前と後は、S10-3 を今の main の上に組み直してから、もう一度取る。前は分割の PR の基で `jobs=all` を流したブランチの run、後は分割の PR の run。`python3 scripts/compare_test_runs.py runs --before-run <基の run> --after-run <分割の run> --map docs/design/issue-950-test-map.tsv` で、`MISSING` と `CHANGED` が 0 であること。
 
 ### (b) 被覆の2つの job と cargo-mutants が測るもの：前と後
 
@@ -260,10 +264,15 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 |:--|:--|:--|
 | `fsm-timer-scan-coverage` | バイナリ：`cargo test -p fraktor-actor --lib --features test-support --no-run` の `fraktor_actor`（`std` で blocking も付く）。試験：`kernel::executor::executor_value::tests::` の3つ（`cancelling_an_absent_state_timer_needs_no_scan`、`cancelling_the_ordinary_state_slot_needs_no_scan`、`cancelling_the_latest_extra_state_timer_only_considers_local_state_reservations`）を `--exact` で、group（none、peer-state、own-named、peer-named）と大きさ（1000、2000）と、setup と cancel の2つの mode で流す。測る所：`crates/fraktor-actor/src/kernel/executor/executor_value.rs` の `cancel_fsm_state_timer` と `remove_fsm_timer` の入口、`fsm_timers` の走査と引き当ての実行の数。期待値は 0、0、3。run 47374193404 では「row processing」の行が42 | バイナリ：`cargo test --manifest-path tools/kernel-source-tests/Cargo.toml --lib --no-default-features --features test-support,blocking-api --no-run` の `kernel_source_tests`。試験：同じ3つを `kernel_crate::kernel::executor::executor_value::tests::` で。group、大きさ、mode、2つのメソッド、期待値は同じ。測るファイル：`crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs`（`#[path]` で組んだ同じファイル。llvm-cov のファイル名は `resolve()` で比べる） |
 | `condition-one-coverage` | バイナリ：`cargo test -p fraktor-actor --lib --no-run` の `fraktor_actor`（`std`、testkit がそろえる `test-support`）。試験：`kernel::tests::ownership::` の6つ（`s1_queued_messages_hold_only_their_sender`、`s3_a_send_to_itself_under_run_one_releases_its_handles`、`testkit_a_send_that_wins_the_reservation_releases_its_run`、`s4_two_actors_that_answer_each_other_release_their_handles`、`refused_a_send_to_a_stopped_actor_releases_its_handles`、`refused_with_the_default_listener_queues_its_dead_letters`）を、1000 と 2000 のメッセージで。測る所：`crates/fraktor-actor/src/kernel` の `actor_ref/actor_ref_value.rs`、`actor_ref/endpoint.rs`、`dispatch/mailbox.rs`、`sync/lock_cell.rs` の clone と walk back の場所（paths、mailbox_endpoints、boundary_endpoints、routed_endpoints、runs、upgrades、locks）。1メッセージあたりの数を期待値と比べる | バイナリ：fsm と同じ `kernel_source_tests`（`--features test-support,blocking-api`）。試験：同じ6つを `kernel_crate::kernel::tests::ownership::` で。測るファイルは `crates/fraktor-actor-kernel/src/kernel` の同じ4つ。種類、メッセージの数、期待値は同じ |
-| `cargo-mutants`（`jobs=cargo-mutants` のときだけ） | 木：root の workspace。`-p fraktor-actor --test-package fraktor-actor --features std`（`--lib`）。変える所：`-f crates/fraktor-actor/src/kernel/frequency_sketch/counter_matrix.rs` の関数。流す試験：lib の試験のうち `kernel::frequency_sketch::` を含む名前。`--in-place`、timeout 75、build timeout 480 | 木：`--dir tools/kernel-source-tests`、`--no-default-features --features test-support,blocking-api`（`--lib`）。変える所：`-f counter_matrix.rs`（区切りの無い glob はどのディレクトリの同じ名前にも当たる。repo に1つだけ）。流す試験：`kernel::frequency_sketch::` を含む名前（`kernel_crate::kernel::frequency_sketch::…` に当たる）。ほかの引数は同じ。終わりの `git diff --exit-code` に `tools/kernel-source-tests` を足した |
+| `cargo-mutants`（`jobs=cargo-mutants` のときだけ） | 木：root の workspace。`-p fraktor-actor --test-package fraktor-actor --features std`（`--lib`）。変える所：`-f crates/fraktor-actor/src/kernel/frequency_sketch/counter_matrix.rs` の関数。流す試験：lib の試験のうち `kernel::frequency_sketch::` を含む名前。`--in-place`、timeout 75、build timeout 480 | 木：`--dir tools/kernel-source-tests`、`--no-default-features --features test-support,blocking-api`（`--lib`）。変える所：`-f counter_matrix.rs`（区切りの無い glob はどのディレクトリの同じ名前にも当たる。repo に1つだけ）。木の中では `src/kernel_src/kernel/frequency_sketch/counter_matrix.rs` に見える。流す試験：`kernel::frequency_sketch::` を含む名前（`kernel_crate::kernel::frequency_sketch::…` に当たる）。ほかの引数は同じ。終わりの `git diff --exit-code` に `tools/kernel-source-tests` を足した |
 
 - 3つとも、後の試験と測る行は前と同じで、feature は前を含む。変わるのは、試験を流す host（バンドルの std の host から `kernel-test-host`）と、名前の頭（`kernel_crate::`）である。
-- 未測：cargo-mutants は `#[path]` をたどる（NEWS の 24.5.0「Follow `path` attributes on `mod` statements」）が、木（`tools/kernel-source-tests`）の外にある `#[path]` の先のファイルを変えるかは、文書に無い。`jobs=cargo-mutants` の run で、変異の数が前（run の `mutants.out`）と同じことを確かめる。2つの被覆の job の数が host の違いで変わらないかも、ブランチの run で確かめる。
+- cargo-mutants（ブランチの CI、coordinator が流した）：
+  - 根を `#[path = "../../../crates/fraktor-actor-kernel/src"]` にすると、変異は0件だった（run 47388126866）。cargo-mutants は `#[path]` をパッケージのディレクトリの外へたどらない。
+  - 根を、パッケージの中の symlink `src/kernel_src`（`../../../crates/fraktor-actor-kernel/src` を指す）と `#[path = "kernel_src"]` にすると、36件（34 caught、2 unviable）で、どれも `src/kernel_src/kernel/frequency_sketch/counter_matrix.rs` にあった（試作 67e16542d、run 47391923722）。
+  - 分ける前のコード（S10-1 のブランチ、run 47395505406）も 36件（34 caught、2 unviable）で、`crates/fraktor-actor/src/kernel/frequency_sketch/counter_matrix.rs` にあった。symlink の形で、測る変異の集まりは前と同じである。分割のスクリプトはこの symlink を作る。
+  - Windows の checkout では、git の symlink を symlink として置くのに `core.symlinks` が要る。CI の windows の job は、adaptor-std の試験と、fraktor-actor と adaptor-std の clippy だけを流し、kernel-source-tests も cargo-mutants も組まないので、影響を受けない。
+- 未測：2つの被覆の job の数が、host の違い（バンドルの std の host から `kernel-test-host`）で変わらないか。分割の PR のブランチの run で確かめる。
 
 ### (c) kernel の crate の doc の試験（host なし）
 
@@ -279,8 +288,26 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 | `frequency_sketch/frequency_sketch_hasher.rs` の `FrequencySketchHasher`（49行、98行） | ok、ok |
 | 同（74行、116行、compile fail） | ok、ok |
 
-- `library_extension` の例は、型と登録を書くだけで、系を作らない。実行の host の記号を参照する関数がリンクに残らないので、host なしでリンクできたと読む。Linux のリンカ（CI の `cargo test --workspace`）では未測。
+- `library_extension` の例は、型と登録を書くだけで、系を作らない。実行の host の記号を参照する関数がリンクに残らないので、host なしでリンクできたと読む。
+- Linux でも 9 passed、host なし（run 47388132264、試作のジョブ `kernel-crate-probe`）。
 - 前（バンドルの doc の試験）は、run 47374193404 で同じ9つだった（4の行）。
+
+### (d) kernel の crate だけの clippy（分割の時に決めること）
+
+Linux で `cargo clippy -p fraktor-actor-kernel --all-targets -- -D warnings` を流した結果（coordinator の試作のジョブ）。`[lib] test = false` でも、`--all-targets` は lib の試験のターゲットを組む。
+
+| feature | 出る誤り |
+|:--|:--|
+| なし | 前からある6つの dead code と使わない import（`fsm.rs` の `FsmTimerOp`、`status.rs` の `result` と `from_cause_arc`、`mailbox.rs` の `try_take_cell`、`actor_cell.rs` の `strategy` の欄とメソッド、`executor_value.rs` の `with_cell`、`with_cell_mut`、`is_running`）と、lib の試験の E0599 `without_failure_catcher`（`test-support` の下の関数） |
+| `test-support` | `Status::result` と `from_cause_arc` が使われない |
+| `test-support`、`blocking-api` | ask の一族の約30の項目が使われない（`pattern/ask_protocol.rs` の型と関数、`wait_drivers` など）。バンドルの ask のコードだけが使う |
+
+- どれも、kernel が単独で組まれたときの dead code である。ask の一族の分は、A2 で ask を kernel に移すと消える。feature なしの5〜6件は、分割の前からある（バンドルを `--no-default-features` や `test-support` なしで組んでも出る）。
+- 決めること：分割の PR の clippy を、workspace の clippy（`cargo clippy --workspace --all-targets`。feature がそろい、`test-support` と `blocking-api` が付く）だけにするか、kernel の crate だけの clippy（feature ごと）も足すか。後者なら、上の誤りをどう扱うかも決める。
+
+### (e) 試験用の host の待ちの時計と信号
+
+43c698cb7 で、`KernelTestHost` に `wait_time`（`Instant`）と `new_wait_signal`（`Condvar` の信号）を足した。無いと、`blocking-api` の下の待ちの試験3つ（`a_drive_steps_until_the_wait_completes`、`a_sleep_toward_a_far_limit_lasts_at_most_a_second`、`an_attached_context_drives_the_system_until_the_wait_completes`）が落ちる。分ける前は、これらはバンドルの std の host の上で流れていた。
 
 ## 返す証跡（S10-3 の固定の版で）
 
