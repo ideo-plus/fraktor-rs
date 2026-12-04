@@ -9114,6 +9114,76 @@ mod stage4c2_tests {
     assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
   }
 
+  // Panics in its `Drop` once, after the log's lock is let go. It does not
+  // panic while the thread already unwinds, so a failed assertion that
+  // drops it cannot abort the test process.
+  struct PanickingDropActor(CloseOrderLog);
+
+  impl Drop for PanickingDropActor {
+    fn drop(&mut self) {
+      self.0.lock().unwrap().push("cell dropped");
+      if !std::thread::panicking() {
+        panic!("the cell's drop failed");
+      }
+    }
+  }
+
+  impl Actor for PanickingDropActor {
+    fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
+  }
+
+  // #971: a panic in the drop of a cell that a closed mailbox hands back
+  // unwinds out of `stop_all` before the boundary closes, so `mark_fatal`
+  // takes it (as the guard of `terminate_system` calls it) and the next drive
+  // closes the boundary and completes the end. Were the cell dropped after
+  // the boundary's close, `mark_fatal` would pass the unwind over and the
+  // end would complete before the drop ran.
+  #[test]
+  fn a_panic_in_the_drop_of_a_closed_mailboxs_cell_is_marked_fatal_and_the_next_drive_ends_the_system() {
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let log = CloseOrderLog::default();
+    let root = ActorPath::from_root(RootActorPath::new(Address::new("pekko", "CloseDrainPanic")));
+    let gate = GatedExecutor::new(Executor::new(
+      root,
+      Arc::new(CloseOrderBoundary { channel: ChannelBoundary::new(), log: log.clone() }),
+    ));
+    let executor = gate.executor();
+    let for_actor = log.clone();
+    let actor =
+      executor.try_spawn_user(Props::new(move || PanickingDropActor(for_actor.clone())), Some("held")).unwrap();
+    executor.run_until_idle();
+    let mailbox = executor.mailbox_of(&actor).expect("live actor has mailbox");
+    assert!(mailbox.has_cell(), "the idle actor's cell must wait in its mailbox");
+
+    let shared = executor.shared_arc();
+    let mut future = shared.termination_future();
+    let waker = std::task::Waker::from(std::sync::Arc::new(CloseOrderWaker(log.clone())));
+    assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(&waker)), Poll::Pending));
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+      let fatal = FatalOnUnwind::new(&shared);
+      shared.stop_all();
+      fatal.disarm();
+    }));
+
+    assert!(unwound.is_err(), "the cell's drop must unwind out of stop_all");
+    assert_eq!(*log.lock().unwrap(), ["cell dropped"], "the unwind must leave the boundary open and the end pending");
+    assert!(
+      shared.fatal.load(Ordering::Acquire),
+      "mark_fatal must take a drop that unwinds before the boundary closes"
+    );
+    assert!(!future.is_completed());
+
+    Executor::with_permit(&gate, gate.take_permit(), None, |_| ());
+
+    assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
+    assert!(future.is_completed(), "the next drive must end the system the unwind left open");
+  }
+
   #[test]
   fn normal_termination_publishes_once_with_zero_active_reservations() {
     use core::future::Future;

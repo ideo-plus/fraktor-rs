@@ -21,8 +21,9 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use fraktor_actor_port::WakeSignal;
+
 use super::CondvarSignal;
-use crate::kernel::dispatch::WakeSignal;
 
 #[test]
 fn a_notify_before_the_wait_is_not_lost() {

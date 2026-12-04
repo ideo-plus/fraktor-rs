@@ -14,13 +14,11 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! Result of advancing [`LightArrayRevolverScheduler`](super::LightArrayRevolverScheduler)
-//! by one step.
+//! What one step of a scheduler's wheel did.
 
 use core::time::Duration;
 
-/// Outcome of a single [`LightArrayRevolverScheduler::next_tick`](super::LightArrayRevolverScheduler::next_tick)
-/// call.
+/// What one [`SchedulerTick::next_tick`](crate::SchedulerTick::next_tick) did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TickOutcome {
   /// Pending queue was ingested and the next tick lies `Duration` in the future.

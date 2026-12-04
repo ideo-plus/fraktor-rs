@@ -261,7 +261,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 | H1' | H1 の登録を、バンドルのあらゆる入口（std の adaptor の型を全部 newtype にする、`attach_wait_driver` など）に広げる | **満たさない**（std の adaptor の型を1つも使わない利用者が残る） | 守る | 同上 | newtype が増える |
 | H2 | `ShardBoundary` の既定メソッド | **満たさない**（既定は `None`。試験の boundary 14個も転送しない） | 守る | — | 試験 14 ファイルを書き換える |
 | H3 | `linkme` の slice に、adaptor-std が登録する | **満たさない見込み**（`library_extension.rs:191-195` のとおり、項目を1つも使わない crate はリンクで丸ごと落ちる。kernel の再公開だけを使う利用者では、adaptor-std が落ちうる） | 守る | リンカに左右される | 試作しないと分からない |
-| **H4** | kernel が `extern "Rust"` の記号（たとえば `__fraktor_execution_host`）を参照する。最終のバイナリの中で、ちょうど1つの crate がそれを定める。`#[panic_handler]`、`#[global_allocator]`、`critical-section` の `set_impl!` と同じ形 | **満たす見込み（仮説）**。kernel が記号を参照するので、リンカが定義を引き込むはずである。そうなれば、boundary が何であっても std の host が入る。S2 と S6b の試作で確かめるまでは仮説として扱う | 守る。kernel は port の記号だけを知る。adaptor-std は記号を定めるだけで、kernel を知らない。どれを定めるかはバンドルの feature で決まる（組み立てのとき） | リンクのときに決まる。順に左右されない。定義が2つあればリンクの誤りになり、黙って違う動きにはならない | 下の表 |
+| **H4** | kernel が `extern "Rust"` の記号（たとえば `__fraktor_execution_host`）を参照する。最終のバイナリの中で、ちょうど1つの crate がそれを定める。`#[panic_handler]`、`#[global_allocator]`、`critical-section` の `set_impl!` と同じ形 | **満たす見込み（仮説）**。kernel が記号を参照するので、リンカが定義を引き込むはずである。そうなれば、boundary が何であっても std の host が入る。S2 と S6b の試作で確かめるまでは仮説として扱う | 守る。kernel は port の記号だけを知る。adaptor-std は記号を定めるだけで、kernel を知らない。どれを定めるかはバンドルの feature で決まる（組み立てのとき） | リンクのときに決まる。順に左右されない。ただし、定義が2つあっても、リンクの誤りになるとは限らない（下の「定義の重複の実測」、#999） | 下の表 |
 | H5 | `ActorSystem` に host の型引数を付ける | 満たさない（公開 API が全面的に変わる） | 守る | — | 大きすぎる |
 | H6 | kernel か port に `std` の feature を置く | 満たす | **破る**（no_std を厳密に守る、というオーナーの指定） | — | — |
 
@@ -277,9 +277,26 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 **H4 の手間と危険**
 
 - `unsafe` の extern の呼び出しが1か所要る。理由は doc に書く。
-- 2つが定めるとリンクの誤りになる。誤りの文で記号の名前が分かるようにし、doc に、その名前からどの feature を見ればよいかを書く。
+- 記号が無いとリンクの誤りになる。誤りの文で記号の名前が分かるようにし、doc に、その名前からどの feature を見ればよいかを書く。2つが定める場合は、リンクの誤りにならないことがある（下の「定義の重複の実測」）。
 - **no_std で独自の host を入れる口（`custom-execution-host`）は、#931 の必須から外す**（副元帥の条件5）。既存の互換を保つのには要らない。そのうえ、新しい公開の口になり、`std` との feature の統合で記号が衝突しうる。#953（architecture、question）で別に判断する。
 - kernel の crate を直接使う新しい利用者（今はいない）は、自分で記号を定める必要がある。新しい API なので、互換の差ではない。
+**定義の重複の実測**（#999、副元帥の裁定 msg_f216c39eb863）
+
+同名の定義が別の rlib にある場合、アーカイブの取り出し方によっては片方が取り込まれず、誤った host でもリンクが成功し得る。H4 は、サポートする Fraktor の依存構成で、定義元をバンドルに一元化し、cfg で定義が1つになることを保証する設計を試す。
+
+- 実測は `tools/execution-host-link-check/`（#946 の確かめの2段目）。run [47294682719](https://github.com/ideo-plus/fraktor-rs/actions/runs/47294682719) と [47296129449](https://github.com/ideo-plus/fraktor-rs/actions/runs/47296129449)。表の全体は、その README と #999 にある。
+
+| 定義する crate が2つの構成 | ubuntu debug | ubuntu release | macOS debug | macOS release |
+|:--|:--|:--|:--|:--|
+| バンドルの noop と adaptor-std の std | duplicate symbol で落ちる | **noop で動く** | **noop で動く** | **noop で動く** |
+| 利用側の自前の host と adaptor-std の std | duplicate symbol で落ちる | **利用側の host で動く** | **利用側の host で動く** | **利用側の host で動く** |
+
+- 理由：rlib はアーカイブで、リンカは未解決の記号を埋めるためにしか中身を取り込まない。2つめの定義の入った目的のファイルが、ほかの記号のために取り込まれない限り、重複は数えられない。
+- 試作（`single-definer/`）：記号を定めるのはバンドルだけで、`std` では adaptor-std の `StdExecutionHost`、no_std では noop を、cfg で排他に定める。バンドルには `links = "fraktor_actor_execution_host"`（空の `build.rs` つき）を付ける。両 OS・両 profile で、std、std+tokio、no_std、直接の依存、ライブラリを通した依存、feature の統合（自分は no_std を、依存が std を求める）のどれでも、正しい host がちょうど1つ選ばれた（`nm` の定義の数と、host の振る舞いの両方）。thumbv7em の最終のバイナリのリンクも通った。欠落と版の不一致の診断は、元の構成（`scenarios()`）で確かめたもので、試作の構成には、その行を置いていない。版の違うバンドルが2つ並ぶと、Cargo が解決の時点で `links` の値を名指しして拒否した。
+- `links` が検査するのは、解決グラフの上で同じ `links` の値を持つパッケージどうしの競合だけである。同じパッケージの中の二重定義と、利用側の独自の記号は検査しない。`links` を採ると、build script が要り、版や取得元の違うバンドルを同じ依存グラフに置けなくなる。
+- 利用側の独自の host（#953）は #931 のサポートの外である。試作でも、利用側の同名の定義は Linux の release と macOS で黙って勝つ。これは制約として残す。**#953 で独自の host の口を公開するときは、重複がビルドの誤りになる診断を、公開の条件にする。**
+- **裁定（副元帥、2026-12-04）**：試作の形（定義をバンドルの1か所に寄せ、cfg で排他にし、`links` を付ける）で、H4 を S6b の本番の実装に採用する。本番の実装は S6b の2つ目の PR（`Closes #946`）で組む。#999 は開いたままにし、本番の側の処置の結果は、S6b が採用されたあとに記録する。
+
 **バンドルが provider を明示的にリンクの対象に含める**（元帥の補足、msg_9236a6ec5e64）
 
 - バンドルの `lib.rs` に、`#[cfg(feature = "std")] extern crate fraktor_actor_adaptor_std as _;` を置く。Rust の underscore import（[Reference の extern crate の節](https://doc.rust-lang.org/reference/items/extern-crates.html#underscore-imports)）で、名前を持ち込まずに、リンクだけの依存として adaptor-std を含める明示の手段である。
@@ -305,7 +322,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 - std の boundary の2つの例（例 1：自前の boundary だけ。例 2：作る順を逆にする。下の受け入れ条件）について、(a) panic の捕捉、(b) 再入、(c) 待ちが今と同じであること。
 - 3つの組み合わせ：既定の no_std（バンドルの `--no-default-features`）、std だけ（既定）、std と tokio の併用（`--features tokio`。S11 までは tokio の分は空の feature として確かめる）。どの組み合わせでも、選ばれた host がちょうど1つで、期待どおりのものであること。
 - no_std は、`cargo check` だけでなく、最終のバイナリのリンクまで確かめる。thumbv7em-none-eabihf 向けに `#![no_std]`、`#![no_main]` の小さなバイナリ（panic handler、global allocator、critical-section の実装を持つもの）を作り、リンクが通ることを見る。
-- 診断：記号が欠けた構成と、記号が重複した構成を、わざと作る。どちらもリンクで落ちること、誤りの文に記号の名前が出ることを、スクリプトで確かめる（落ちることを期待する検査）。port の版が違う構成でも、黙って通らず「記号が無い」で落ちることを確かめる。
+- 診断：記号が欠けた構成と、記号が重複した構成を、わざと作る。欠けた構成は、リンクで落ちること、誤りの文に記号の名前が出ることを、スクリプトで確かめる（落ちることを期待する検査）。port の版が違う構成でも、黙って通らず「記号が無い」で落ちることを確かめる。重複した構成は、リンクで落ちるとは限らないので、結果を記録だけする（上の「定義の重複の実測」、#999）。
 - macOS と Linux の CI で、`cargo test` の結合試験、doctest、`tools/no-std-reentry-verify` の host の試験が、どれもリンクできること。
 
 **受け入れ条件**（元帥の直し1）。S2 の PR は、§9.6 の利用側の crate に次の2つの例を置き、std の組み立てで (a)(b)(c) の3つが今と同じであることを CI で確かめる。どちらも、既存の公開の構築子（`ActorSystem::new` など）を呼ぶだけで、追加の登録は呼ばない。
@@ -490,6 +507,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 | **S5** kernel の試験の代役 | 2 | kernel の単体試験 18 ファイルの `ChannelBoundary`、`UnwindCatcher`、`SenderThreadTrampoline` を、kernel の `#[cfg(test)]` の代役（`kernel::tests` の下、`extern crate std`）に置き換える。試験の host も登録する | S2 | なし |
 | **S6a** adaptor の試験の振り分け | 3 | §9.1 の adaptor の単体試験の表のとおり、kernel の型を使う試験を、移り先（kernel、バンドル、偽の port で書いた adaptor の試験）へ同じ crate の中で先に書き直す。ただし `revolver_scheduler_driver_test.rs` は、型（`SchedulerTick`）と同じ S6b で差し替えるので、S6a ではそのまま残し、試験の件数が前と同じであることを確かめる（元帥の指示） | S1、S5 | なし |
 | **S6b** adaptor-std を分ける（S3 から移した scheduler の port を含む） | 5 | `crates/fraktor-actor-adaptor-std` を作り、§1.3 の port の実装を移す。`ChannelBoundary<E>` と `Transport<E>`、バンドルの側の newtype（§2.5）。ask の一族と `ask_driver`、`termination_wait_error` は `fraktor-actor` の std のモジュールに残す。S3 から移した scheduler の port：`SchedulerTick` と `TickOutcome` を port に置き、`RevolverSchedulerDriver` を `start<S: SchedulerTick>(Arc<S>)` で書き直し、`revolver_scheduler_driver_test.rs` を偽の `SchedulerTick` の試験に差し替える。test-support を付けたとき、今の `fraktor_actor::kernel::scheduler::TickOutcome` の道が、移した後の型と同じ型として利用側で組めることを確かめる。module-wiring の例外を増やさずに済むかを今の syn-check で確かめ、増やす必要が出たら #942 を閉じる前に知らせる。依存の向きの検査（§9.4）を CI に足す。H4 の確かめの2段目（§2.8。`tools/execution-host-link-check/`）を置く。この段の PR は #942 も閉じる | S2、S3（#938 の修正がマージ済みであること）、S4、S6a | 追加 |
+| （S6b の PR の分け方） | — | 中将の決定（オーナー「並行でできるのに順番にやらないで」）で、S6b は3つの PR に分ける。1：scheduler の port と、承認済みの `TickOutcome` の再公開1件（元帥の項目1910 の回答 e36713。一覧は7ファイル17件になる）。`Closes #942`。2：adaptor-std の crate を分ける。1 のマージの後。`Closes #946`。3：`tools/execution-host-link-check` での H4 のリンクの実測と診断。別の担当が 1・2 と並行に進める | — | — |
 | **S7** 待ちのループと終了の待ち（#920 の `close()` を含む） | 5 | §3.2 の C1、C2、C4、C5、C12 と §3.3。`ask_driver.rs`（#920 の `drive_with` を含む）と thread-local の登録簿を消す。`TerminationFuture` の待ちと `close` を kernel の固有メソッドにする | S6 | 追加 |
 | **S8** ask の static と常駐スレッド | 3 | C8、C9 | S3、S7 | なし（見込み。未確認） |
 | **S9** ask の protocol を kernel へ | 8 | C3、C10、C11。`ask_future_test.rs` と `ask_reply_mbt_test.rs` も kernel へ移す | S7、S8 | なし（型の置き場所は変わるが、パスは保つ） |
@@ -579,9 +597,9 @@ workspace の試験の組み立てでは、test-support が必ず有効になる
 |:---|:---|:---|
 | condvar_signal_test.rs | `WakeSignal` | adaptor-std（S1 で port の型になる） |
 | random_id_generator_test.rs | `IdGenerationError`、`IdGenerator`、`IdGeneratorPolicy` | adaptor-std（S1 で port の型になる） |
-| system_host_dns_configuration_test.rs | `kernel::io::dns` | adaptor-std（S4 で port の型になる） |
-| std_lock_factory_test.rs（182 行） | 前の3本は `LockFactory` だけ。4本目の `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、`pub(crate)` の `next_actor_ref` などを使う | 前の3本は adaptor-std。4本目は、公開の口だけで書き直してバンドルの `tests/` へ移す |
-| channel_boundary_test.rs（136 行） | `ActorRef`、`ActorSystem`、`ShardBoundary`、`Message` | 運ぶだけの試験は、`E` を試験の型にして adaptor-std に残す。系を組む試験は、バンドルの newtype の試験にする |
+| system_host_dns_configuration_test.rs | `kernel::io::dns` | adaptor-std（S4 で port の型になる）。S4 の後も `DnsSettingsValues` を使っていた6本は、S6a で host の port の出力（`name_servers`、`resolv_conf`）を確かめる試験に書き直した。設定がその値をそのまま使うことは、kernel の `dns_settings_values_test.rs` が偽の host で確かめる |
+| std_lock_factory_test.rs（182 行） | 前の3本は `LockFactory` だけ。4本目の `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、`pub(crate)` の `next_actor_ref` などを使う | 前の3本は adaptor-std。4本目は kernel の単体試験（`kernel::dispatch::mailbox_run::tests::std_locks`）へ移した（S6a、中将の裁定）。公開の口では確かめられないからである。1つ目に、`Mailbox`、`MailboxRun`、`MailboxCell`、`Envelope::new`、`next_actor_ref` は `pub(crate)` である。2つ目に、系の lock を外から差し替える口が無い。kernel では、S5 と同じく `kernel::tests` の std の `Mutex` の代役で、送り手4本・プール2本のまま確かめる。`StdLockFactory` 自体の相互排除は、adaptor に残る3本が確かめる |
+| channel_boundary_test.rs（136 行） | `ActorRef`、`ActorSystem`、`ShardBoundary`、`Message` | 運ぶだけの試験は、`E` を試験の型にして adaptor-std に残す。系を組む試験は、バンドルの newtype の試験にする。S6a では、系を組む6本をバンドルの `tests/channel_boundary_test.rs` へ移した。何も届かない2本は、`ShardBoundary` を通すので、`E` が入る S6b まで今の場所に残る |
 | revolver_scheduler_driver_test.rs（77 行） | `SchedulerSettings`、`Clock`、scheduler の型、`Arc` | **S6b**（型と同じ段）。ループと停止の試験は、偽の `SchedulerTick` で adaptor-std に書く。`LightArrayRevolverScheduler` と組み合わせる試験は、バンドルの `tests/` へ移す。S6a では、そのまま残す |
 | termination_wait_error_test.rs | `ActorSystem`、`ActorSystemSetup` | kernel（S7） |
 | ask_future_test.rs、ask_reply_mbt_test.rs、status_reply_test.rs | 系の全体 | kernel（S9） |
@@ -659,7 +677,8 @@ kernel の MBT の単体試験6ファイルは、`include_str!("../../../tests/�
 - 照らし合わせる条件は、少なくとも次の4つ：workspace の既定、`-p fraktor-actor-kernel --features test-support`（S10 から）、バンドルの `--features tokio`（S11 から）、§9.6 の利用側の crate。
 - 移した試験はパスが変わるので、段ごとに「前のパス → 後のパス」の対応表を、移すスクリプトが書き出す。Python のスクリプトが、対応表で読み替えたうえで、前にあって後に無い試験を1つでも見つけたら落とす。
 - cfg で黙って組まれなくなった試験は、ここで見つかる。ソースの `#[test]` を数える方法だけでは見つからない（裁定）。
-- ソースの属性の一覧（`#[test]` の関数をモジュールのパスつきで集めたもの）も、合わせて比べる（元帥の直し3）。実際に流れた一覧だけでは、どの条件でも組まれない試験を見落とすからである。ソースにあるのに、どの条件の実際の一覧にも無い試験は、理由を PR に書く。
+- ソースの属性の一覧（`#[test]` の関数をモジュールのパスつきで集めたもの）も、合わせて比べる（元帥の直し3）。
+- 比べるのは `scripts/compare_test_runs.py` である（#963）。ソースの一覧は、モジュールのパスではなく (ファイル, 関数) で数える。`#[path]` で付けた試験のファイルからモジュールのパスを組み立てずに済み、動かした試験は対応表で読み替えられるからである。使い方と対応表の書き方は `docs/design/ci-branch-run.md` の「段の前と後で試験を比べる」にある。実際に流れた一覧だけでは、どの条件でも組まれない試験を見落とすからである。ソースにあるのに、どの条件の実際の一覧にも無い試験は、理由を PR に書く。
 
 ## 10. 未確認のもの
 
