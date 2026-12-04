@@ -60,3 +60,5 @@ CI では `ci.yml` の `embedded-link-check` ジョブが流す。ブランチ�
 | 対照：なし | release | あり | RAM の 0x20000018 |
 
 負の対照：run https://github.com/ideo-plus/fraktor-rs/actions/runs/47325285577 （ブランチ `probe/1013-empty-build-rs`、コミット ba13a477c）。上のコミットに、build.rs を #1012 で上書きしたときと同じ空の build script（8851dd690 の `crates/fraktor-actor/build.rs`）を重ねた。4つのリンクのすべてで `OUT_DIR` に `fraktor-ext.x` が無く、`-Tfraktor-ext.x` のリンクは `rust-lld: error: cannot find linker script fraktor-ext.x` で落ち、ジョブが失敗した。
+
+正の run は、前の run のキャッシュを戻してから流れた。各 profile の初めの `cargo clean -p fraktor-actor` は、戻した fraktor-actor のビルドを消した（debug で22ファイル 75.5MiB、release で22ファイル 22.0MiB）。そのうえで、build script が書き直した `fraktor-ext.x` を読んでいる。負の対照の run は、キャッシュが戻らずに流れた（消したファイルは0）。
