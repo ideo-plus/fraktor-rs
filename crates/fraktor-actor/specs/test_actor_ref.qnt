@@ -35,15 +35,34 @@
 // itself) are processed before it returns; otherwise they wait for the
 // mailbox's own run.
 //
-// Real time, message contents, the choice of the supervisor's directive,
-// and other actors are not modelled: a restart or a stop happens
-// whenever the step says so.
+// A receive timeout of `timeout` ticks, which `pre_start` sets, is due one
+// period after the last message that influences it (Pekko's
+// `dungeon/ReceiveTimeout.scala`); `tick` advances the clock and delivers the
+// `ReceiveTimeout` that is due, which influences the next one. A probe sent
+// once the actor has started leaves the deadline where it was, as Pekko's
+// `underlyingActor` reads an initialized actor directly; a probe sent before
+// the start moves it, as Pekko's `InternalGetActor` does (#515).
+//
+// The end of the actor is also read by callers other than the test (#384):
+// from inside another actor's `receive`, and from another thread while that
+// `receive` drives the system. Pekko reads `isTerminated` from the mailbox
+// without a lock (`dungeon/Dispatch.scala`), so the check answers every
+// caller. A probe read of a running actor from another thread is refused
+// until stage 5 (#256).
+//
+// Message contents, the choice of the supervisor's directive, and other
+// actors are not modelled: a restart or a stop happens whenever the step
+// says so.
 module test_actor_ref {
-  type Item = { probe: bool, seq: int, before: int }
+  // `rearms`: the probe was sent before the start and moves the deadline.
+  type Item = { probe: bool, seq: int, before: int, rearms: bool }
 
   pure val MaxSeq = 4
   pure val MaxUser = 4
   pure val MaxQueue = 3
+  pure val MaxClock = 4
+  pure val Period = 2
+  pure val Callers = Set("test", "inside", "other")
 
   // Fixed for a run: whether the actor's dispatcher is the calling-thread one.
   var ctd: bool
@@ -72,10 +91,28 @@ module test_actor_ref {
   var probeLeak: bool
   var overtaken: bool
   var directStopUnsettled: bool
+  // The receive timeout: the clock, the period (0 when none is set), when
+  // the next `ReceiveTimeout` is due, the last tick that influenced it, and
+  // how many were delivered.
+  var clock: int
+  var timeout: int
+  var deadline: int
+  var influencedAt: int
+  var timeouts: int
+  // What the last read of a caller answered: "none", "live", "terminated",
+  // or "refused".
+  var answer: str
+  var checkRefused: bool
 
-  action init = all {
-    nondet onCtd = Set(true, false).oneOf()
+  action initWith(onCtd: bool, period: int): bool = all {
     ctd' = onCtd,
+    clock' = 0,
+    timeout' = period,
+    deadline' = 0,
+    influencedAt' = 0,
+    timeouts' = 0,
+    answer' = "none",
+    checkRefused' = false,
     phase' = "pending",
     generation' = 0,
     instState' = 0,
@@ -96,6 +133,12 @@ module test_actor_ref {
     probeLeak' = false,
     overtaken' = false,
     directStopUnsettled' = false,
+  }
+
+  action init = {
+    nondet onCtd = Set(true, false).oneOf()
+    nondet period = Set(0, Period).oneOf()
+    initWith(onCtd, period)
   }
 
   pure def hasProbe(queue: List[Item]): bool =
@@ -135,6 +178,28 @@ module test_actor_ref {
     stopPending' = stopPending,
   }
 
+  action keepTime = all {
+    clock' = clock,
+    timeout' = timeout,
+    deadline' = deadline,
+    influencedAt' = influencedAt,
+    timeouts' = timeouts,
+  }
+
+  action keepCaller = all {
+    answer' = answer,
+    checkRefused' = checkRefused,
+  }
+
+  // The message that influences the receive timeout is handled now.
+  action rearm = all {
+    clock' = clock,
+    timeout' = timeout,
+    deadline' = if (timeout > 0) clock + timeout else deadline,
+    influencedAt' = clock,
+    timeouts' = timeouts,
+  }
+
   // The actor's `pre_start` runs in its own run after the creation returned.
   action start = all {
     phase == "pending",
@@ -150,6 +215,8 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    rearm,
+    keepCaller,
   }
 
   // The stop is final: the handle is marked before any watcher is told,
@@ -175,6 +242,8 @@ module test_actor_ref {
     directStopUnsettled' = directStopUnsettled,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   // A start that fails stops the actor (the supervisor's decision).
@@ -187,7 +256,7 @@ module test_actor_ref {
     phase != "stopped",
     userSent < MaxUser,
     mailbox.length() < MaxQueue,
-    mailbox' = mailbox.append({ probe: false, seq: 0, before: 0 }),
+    mailbox' = mailbox.append({ probe: false, seq: 0, before: 0, rearms: false }),
     userSent' = userSent + 1,
     phase' = phase,
     generation' = generation,
@@ -199,6 +268,8 @@ module test_actor_ref {
     keepGhosts,
     notified' = notified,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   // A read sends a new probe behind every message already queued. A read
@@ -212,7 +283,8 @@ module test_actor_ref {
       reading' = true,
       target' = seq,
       lastSeq' = seq,
-      mailbox' = if (phase == "stopped") mailbox else mailbox.append({ probe: true, seq: seq, before: userSent }),
+      mailbox' = if (phase == "stopped") mailbox
+        else mailbox.append({ probe: true, seq: seq, before: userSent, rearms: phase == "pending" }),
     },
     phase' = phase,
     generation' = generation,
@@ -227,12 +299,16 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   // The mailbox hands the item at `at` to the running actor. A probe is
   // taken by the executor before the behaviour, so a changed behaviour
-  // or a stash cannot hold it back.
-  action deliverAt(at: int): bool = all {
+  // or a stash cannot hold it back. A user message moves the receive
+  // timeout, and so does a probe sent before the start. With
+  // `readsRearm`, every probe moves it, as before #515.
+  action deliverAtWith(at: int, readsRearm: bool): bool = all {
     phase == "running",
     not(stopPending),
     mailbox.length() > at,
@@ -246,6 +322,14 @@ module test_actor_ref {
       snapGen' = if (got.probe) generation else snapGen,
       rewound' = (rewound or (got.probe and got.seq < processedSeq)),
       overtaken' = (overtaken or (got.probe and userDone < got.before)),
+      if (not(got.probe) or got.rearms) rearm
+      else all {
+        clock' = clock,
+        timeout' = timeout,
+        deadline' = if (readsRearm and timeout > 0) clock + timeout else deadline,
+        influencedAt' = influencedAt,
+        timeouts' = timeouts,
+      },
     },
     phase' = phase,
     generation' = generation,
@@ -259,7 +343,10 @@ module test_actor_ref {
     directStopUnsettled' = directStopUnsettled,
     notified' = notified,
     userSent' = userSent,
+    keepCaller,
   }
+
+  action deliverAt(at: int): bool = deliverAtWith(at, false)
 
   action deliverHead = deliverAt(0)
 
@@ -280,6 +367,8 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   action processStop = all {
@@ -312,6 +401,8 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    rearm,
+    keepCaller,
   }
 
   action restart = restartWith(processedSeq)
@@ -334,6 +425,8 @@ module test_actor_ref {
     keepGhosts,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   action notifyWatchers = notifyWatchersWhen(terminated)
@@ -367,6 +460,8 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   action directReceive(selfStop: bool): bool = directReceiveWith(selfStop, true)
@@ -388,6 +483,8 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   action idle = all {
@@ -399,7 +496,79 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
+
+  // The clock advances one tick. The `ReceiveTimeout` due by then is
+  // delivered when nothing waits in the mailbox; otherwise it waits behind
+  // what is queued.
+  action tick = all {
+    clock < MaxClock,
+    not(stopPending),
+    val now = clock + 1
+    val fires = phase == "running" and timeout > 0 and now >= deadline and mailbox.length() == 0
+    all {
+      clock' = now,
+      timeout' = timeout,
+      deadline' = if (fires) now + timeout else deadline,
+      influencedAt' = if (fires) now else influencedAt,
+      timeouts' = if (fires) timeouts + 1 else timeouts,
+    },
+    keepActor,
+    ctd' = ctd,
+    keepHandle,
+    keepReader,
+    keepGhosts,
+    notified' = notified,
+    userSent' = userSent,
+    userDone' = userDone,
+    keepCaller,
+  }
+
+  // What a check of the end of the actor answers caller `c`. With
+  // `borrows`, the check borrows the system, as before #384, and a caller
+  // inside a `receive` or on another thread is refused.
+  def endCheck(c: str, borrows: bool): str =
+    if (borrows and c != "test") "refused" else if (phase == "stopped") "terminated" else "live"
+
+  action answerWith(result: str, refusedEnd: bool): bool = all {
+    answer' = result,
+    checkRefused' = (checkRefused or refusedEnd),
+    keepActor,
+    ctd' = ctd,
+    keepHandle,
+    keepReader,
+    keepGhosts,
+    notified' = notified,
+    userSent' = userSent,
+    userDone' = userDone,
+    keepTime,
+  }
+
+  // `TestActorRef::is_terminated` from caller `c`.
+  action checkFromWith(c: str, borrows: bool): bool = all {
+    not(reading),
+    Callers.contains(c),
+    phase != "pending",
+    val result = endCheck(c, borrows)
+    answerWith(result, result == "refused"),
+  }
+
+  action checkFrom(c: str): bool = checkFromWith(c, false)
+
+  // A probe read (`underlying_snapshot`, `receive_timeout`) from caller `c`
+  // of a stopped actor, which ends at once, or of a running actor from
+  // another thread, which is refused until stage 5 (#256).
+  action snapshotFromWith(c: str, borrows: bool): bool = all {
+    not(reading),
+    Callers.contains(c),
+    phase == "stopped" or (c == "other" and phase == "running"),
+    val result = if (phase == "stopped") endCheck(c, borrows) else "refused"
+    answerWith(result, phase == "stopped" and result == "refused"),
+  }
+
+  action snapshotFrom(c: str): bool = snapshotFromWith(c, false)
 
   action step =
     if (readReady) finishRead
@@ -416,6 +585,9 @@ module test_actor_ref {
       notifyWatchers,
       nondet selfStop = Set(true, false).oneOf()
       directReceive(selfStop),
+      tick,
+      nondet c = Callers.oneOf()
+      any { checkFrom(c), snapshotFrom(c) },
       idle,
     }
 
@@ -439,6 +611,11 @@ module test_actor_ref {
   // I11: on the calling-thread dispatcher, a receive that stops the actor
   // has stopped it when it returns.
   val directStopSettles = not(directStopUnsettled)
+  // #515: the next `ReceiveTimeout` is due one period after the last message
+  // that influenced it; a read of a started actor is not one.
+  val deadlineFollowsInfluence = phase != "running" or timeout == 0 or deadline == influencedAt + timeout
+  // #384: every caller learns whether the actor has ended.
+  val endChecksAnswer = not(checkRefused)
 
   val invariant = sequenceMonotonic
     and probesKeepOrder
@@ -447,6 +624,8 @@ module test_actor_ref {
     and noProbeLeak
     and handleBeforeWatchers
     and directStopSettles
+    and deadlineFollowsInfluence
+    and endChecksAnswer
 
   // ---- Bugs the negative controls inject. ----
 
@@ -476,6 +655,8 @@ module test_actor_ref {
     notified' = notified,
     userSent' = userSent,
     userDone' = userDone,
+    keepTime,
+    keepCaller,
   }
 
   // A restart that resets the processed number.
@@ -489,6 +670,12 @@ module test_actor_ref {
 
   // `receive` returns without running the system queue it filled.
   action bugDirectSkipsSystemRun(selfStop: bool): bool = directReceiveWith(selfStop, false)
+
+  // A read of a started actor moves the receive timeout (#515).
+  action bugReadRearms = deliverAtWith(0, true)
+
+  // The check of the end borrows the system (#384).
+  action bugCheckBorrows(c: str): bool = checkFromWith(c, true)
 
   // ---- Runs. ----
 
@@ -620,7 +807,67 @@ module test_actor_ref {
                   stopPending' = false, processedSeq' = 0, lastSeq' = 0, snapState' = 0, snapGen' = 0,
                   terminated' = false, notified' = false, reading' = false, target' = 0, userSent' = 0,
                   userDone' = 0, rewound' = false, staleRead' = false, probeLeak' = false,
-                  overtaken' = false, directStopUnsettled' = false })
+                  overtaken' = false, directStopUnsettled' = false, clock' = 0, timeout' = 0, deadline' = 0,
+                  influencedAt' = 0, timeouts' = 0, answer' = "none", checkRefused' = false })
       .then(bugDirectSkipsSystemRun(true))
       .expect(not(directStopSettles))
+
+  // #384: the end of the actor is read from the test, from inside another
+  // actor's `receive`, and from another thread while that `receive` drives
+  // the system; a probe read of the running actor from that thread is
+  // refused until stage 5 (#256), and one of the stopped actor ends at once
+  // (`crates/fraktor-actor/tests/test_actor_ref_mbt_test.rs`).
+  run endCheckFromEveryCallerTest =
+    initWith(true, 0)
+      .then(start)
+      .then(checkFrom("test")).expect(answer == "live")
+      .then(checkFrom("inside")).expect(answer == "live")
+      .then(checkFrom("other")).expect(answer == "live")
+      .then(snapshotFrom("other")).expect(answer == "refused")
+      .then(requestStop)
+      .then(processStop)
+      .then(checkFrom("test")).expect(answer == "terminated")
+      .then(checkFrom("inside")).expect(answer == "terminated")
+      .then(checkFrom("other")).expect(answer == "terminated")
+      .then(snapshotFrom("inside")).expect(answer == "terminated")
+      .then(snapshotFrom("other")).expect(answer == "terminated" and invariant)
+
+  // #515: a read of the started actor leaves the receive timeout where the
+  // start put it, and each `ReceiveTimeout` sets the next one a period on.
+  run startedReadKeepsTheDeadlineTest =
+    initWith(true, Period)
+      .then(start)
+      .then(tick)
+      .then(startRead)
+      .then(deliverHead)
+      .then(finishRead)
+      .expect(deadline == Period)
+      .then(tick).expect(timeouts == 1)
+      .then(tick)
+      .then(tick).expect(timeouts == 2 and invariant)
+
+  // #515: a probe sent before the start moves the deadline when it is
+  // handled.
+  run unstartedReadRearmsTheDeadlineTest =
+    initWith(true, Period)
+      .then(startRead)
+      .then(start)
+      .then(tick)
+      .then(deliverHead)
+      .then(finishRead)
+      .expect(deadline == 1 + Period and timeouts == 0 and invariant)
+
+  run bugReadRearmsTest =
+    initWith(true, Period)
+      .then(start)
+      .then(tick)
+      .then(startRead)
+      .then(bugReadRearms)
+      .expect(not(deadlineFollowsInfluence))
+
+  run bugCheckBorrowsTest =
+    initWith(true, 0)
+      .then(start)
+      .then(bugCheckBorrows("inside"))
+      .expect(not(endChecksAnswer))
 }
