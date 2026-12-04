@@ -204,6 +204,22 @@ class CheckTests(unittest.TestCase):
         self.assertEqual({r.job for r in replays} - set(selection.COLLECTING_JOBS), set())
 
 
+class SplitCommandTests(unittest.TestCase):
+    def test_the_positional_test_name_is_the_first_libtest_filter(self):
+        cases = {
+            ("cargo", "test", "-p", "fraktor-actor", "--lib", "_mbt_test::", "--", "--ignored"): ["_mbt_test::", "--ignored"],
+            ("cargo", "test", "-j", "2", "--features", "std", "replay"): ["replay"],
+            ("cargo", "test", "-j2", "--locked", "--manifest-path", "a/Cargo.toml", "--features", "std"): [],
+            ("cargo", "test", "-p", "fraktor-actor", "--test", "actor_selection_ask_mbt", "--", "--ignored"): ["--ignored"],
+            ("cargo", "test", "--package=fraktor-actor", "--workspace"): [],
+        }
+        for command, libtest in cases.items():
+            with self.subTest(command=command):
+                cargo_args, libtest_args = selection.split_command(list(command))
+                self.assertEqual(libtest_args, libtest)
+                self.assertEqual(cargo_args, list(command[2:command.index("--")] if "--" in command else command[2:]))
+
+
 FAKE_LIBTEST = textwrap.dedent('''\
     #!{python}
     import sys
@@ -283,6 +299,16 @@ class RunTests(unittest.TestCase):
         self.assertEqual(lib["compiled"], ["other::unit", "replay::normal", "replay::slow_mbt_test"])
         self.assertEqual(plain, {"package": "sample", "manifest": "crates/sample/Cargo.toml", "target": "plain",
                                  "kinds": ["lib"], "listed": False})
+
+    def test_the_positional_test_name_filters_the_list(self):
+        self.install()
+        self.run_wrapped("cargo", "test", "-p", "sample", "--lib", "slow", "--", "--ignored")
+        self.assertEqual(self.only_record()["binaries"][0]["selected"], ["replay::slow_mbt_test"])
+
+    def test_a_positional_test_name_that_matches_nothing_selects_nothing(self):
+        self.install()
+        self.run_wrapped("cargo", "test", "-p", "sample", "--lib", "other::", "--", "--ignored")
+        self.assertEqual(self.only_record()["binaries"][0]["selected"], [])
 
     def test_the_normal_run_leaves_out_ignored_tests(self):
         self.install()

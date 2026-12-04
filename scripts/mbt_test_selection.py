@@ -48,6 +48,11 @@ COLLECTING_JOBS = ("check", "quint", "no-std-reentry")
 ISSUES = "https://github.com/ideo-plus/fraktor-rs/issues"
 MODE_FLAGS = {"--ignored": "ignored", "--include-ignored": "include-ignored"}
 LIST_ONLY_DROPPED = {"--quiet", "-q"}
+CARGO_VALUE_OPTIONS = {
+    "-p", "--package", "--exclude", "--manifest-path", "-F", "--features", "--target", "--target-dir",
+    "--artifact-dir", "-j", "--jobs", "--bin", "--test", "--bench", "--example", "--profile",
+    "--color", "--message-format", "--config", "-Z", "--lockfile-path",
+}
 
 
 @dataclass(frozen=True)
@@ -177,14 +182,24 @@ def render(job, failures, known, selected):
     return "\n".join(lines) + "\n"
 
 
+def test_name(cargo_args):
+    """Cargo's positional TESTNAME, which cargo passes to each binary as its first filter."""
+    arguments = iter(cargo_args)
+    for argument in arguments:
+        if argument in CARGO_VALUE_OPTIONS:
+            next(arguments, None)
+        elif not argument.startswith("-"):
+            return argument
+    return None
+
+
 def split_command(command):
     if command[:2] != ["cargo", "test"]:
         raise ValueError("run は `cargo test ...` の形のコマンドだけを包む")
     rest = command[2:]
-    if "--" in rest:
-        index = rest.index("--")
-        return rest[:index], rest[index + 1:]
-    return rest, []
+    cargo_args, libtest_args = (rest[: rest.index("--")], rest[rest.index("--") + 1:]) if "--" in rest else (rest, [])
+    name = test_name(cargo_args)
+    return cargo_args, ([name] if name is not None else []) + libtest_args
 
 
 def harness_disabled(manifest, target):
