@@ -47,12 +47,14 @@ use core::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor::adaptor::{ChannelBoundary, UnwindCatcher};
 use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, FsmTimeout, FsmView, SchedulerSettings, StateTimeout};
 use fraktor_actor::kernel::actor_system::ActorSystem;
+use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
 use fraktor_actor::kernel::message::Message;
 use fraktor_actor::kernel::setup::ActorSystemSetup;
 use fraktor_actor::kernel::Clock;
+use fraktor_testkit::test_actor_ref::CALLING_THREAD_DISPATCHER_ID;
 use fraktor_testkit::test_fsm_ref::TestFsmRef;
 use serde::Deserialize;
 
@@ -188,8 +190,19 @@ struct World {
 
 impl World {
   fn new() -> Self {
-    let setup = ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK));
-    let mut system = ActorSystem::with_setup("FsmTimingMbt", Arc::new(ChannelBoundary::new()), setup);
+    // A `TestFsmRef` runs its machine on the calling-thread dispatcher, which
+    // a `FraktorSpec` system defines; this system defines it the same way.
+    let calling_thread =
+      DispatcherConfig { id: CALLING_THREAD_DISPATCHER_ID.to_string(), kind: DispatcherKind::CallingThread };
+    let setup =
+      ActorSystemSetup::empty().with_setup(SchedulerSettings::new(TICK)).and(Dispatchers::new(vec![calling_thread]));
+    let mut system = ActorSystem::with_setup_and_failure_catcher(
+      "FsmTimingMbt",
+      Arc::new(ChannelBoundary::new()),
+      setup,
+      Arc::new(UnwindCatcher),
+    );
+    fraktor_actor::adaptor::attach_wait_driver(&system);
     let clock = ControlledClock(Arc::new(AtomicU64::new(0)));
     system.set_clock(Arc::new(clock.clone()));
     let cell: Cell = Arc::new(Mutex::new(None));
