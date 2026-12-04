@@ -26,7 +26,6 @@ use crate::kernel::sync::Arc;
 ///
 /// Mirrors the wheel array, `tick`, `totalTick`, `checkQueue`, `executeBucket`,
 /// and `clearAll` mechanics of Pekko's `LightArrayRevolverScheduler`.
-#[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
 pub(crate) struct WheelState {
   start_nanos: Option<i64>,
   tick_nanos: i64,
@@ -83,7 +82,6 @@ impl WheelState {
 
   /// Computes `start + (total_tick * tick_nanos) - now` using wrapping 64-bit
   /// arithmetic so clock wrap-around behaves identically to Pekko.
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn sleep_time_nanos(&mut self, now_nanos: i64) -> i64 {
     let start = self.ensure_started(now_nanos);
     start.wrapping_add(self.total_tick.wrapping_mul(self.tick_nanos)).wrapping_sub(now_nanos)
@@ -91,7 +89,6 @@ impl WheelState {
 
   /// Moves all tasks from `pending` into the wheel buckets and returns any
   /// tasks whose `ticks == 0` for immediate execution outside the lock.
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn ingest_queue(
     &mut self,
     pending: &mut VecDeque<Arc<TaskHolder>>,
@@ -121,7 +118,6 @@ impl WheelState {
   /// Processes the current bucket, deferring tasks with remaining rounds
   /// (`ticks >= wheel_size`), advancing `tick` and `total_tick`, and returning
   /// the due and cancelled tasks to execute or drop outside the lock.
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn advance_bucket(&mut self) -> Vec<Arc<TaskHolder>> {
     let wheel_size = self.wheel.len() as i32;
     let bucket = (self.tick as usize) & self.wheel_mask;
@@ -144,6 +140,33 @@ impl WheelState {
     self.tick = self.tick.wrapping_add(1);
     self.total_tick = self.total_tick.wrapping_add(1);
     due
+  }
+
+  /// Moves an empty wheel to the tick that replaying its due buckets one by
+  /// one would leave it at, without the replay: with no task in any bucket,
+  /// each of those steps only counts a tick. A wheel that holds a task is
+  /// left alone, so its tasks still run bucket by bucket.
+  pub(crate) fn skip_empty_ticks(&mut self, now_nanos: i64) {
+    if self.has_tasks() {
+      return;
+    }
+    let start = self.ensure_started(now_nanos);
+    let elapsed = now_nanos.wrapping_sub(start);
+    if elapsed < 0 {
+      return;
+    }
+    // `next_tick` advances while `start + total_tick * tick_nanos <= now`.
+    let caught_up = elapsed / self.tick_nanos + 1;
+    let behind = caught_up.wrapping_sub(self.total_tick);
+    if behind > 0 {
+      self.total_tick = caught_up;
+      self.tick = self.tick.wrapping_add(behind as i32);
+    }
+  }
+
+  /// Returns whether a task waits in a bucket or in the spare queue.
+  pub(crate) fn has_tasks(&self) -> bool {
+    !self.spare_queue.is_empty() || self.wheel.iter().any(|bucket| !bucket.is_empty())
   }
 
   /// Drains every wheel bucket followed by `pending`, returning all remaining
