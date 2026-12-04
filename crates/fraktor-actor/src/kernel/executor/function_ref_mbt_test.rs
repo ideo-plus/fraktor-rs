@@ -840,7 +840,7 @@ fn a_callback_stops_an_unwatched_sibling_once() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn function_ref_rejects_each_mutant() {
-  assert_rejects_run_mutants(
+  assert_rejects_run_mutants::<FunctionRefDriver>(
     SPEC,
     NAMED_RUN_SEED,
     &[
@@ -899,7 +899,7 @@ fn function_ref_rejects_each_mutant() {
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn function_ref_stepped_stop_rejects_each_mutant() {
-  assert_rejects_run_mutants(
+  assert_rejects_run_mutants::<FunctionRefDriver>(
     SPEC,
     NAMED_RUN_SEED,
     &[
