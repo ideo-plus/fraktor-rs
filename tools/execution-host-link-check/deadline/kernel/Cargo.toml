@@ -1,0 +1,19 @@
+[package]
+name = "deadline-kernel"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "The kernel of the deadline link controls: refers to the host symbol, and with blocking-api to the deadline symbol."
+
+[features]
+# The kernel crate's feature of S10 (the cfg fraktor_blocking_api of S7-S9):
+# it builds the ask's deadline, the only code that refers to the deadline
+# symbol.
+blocking-api = []
+# Builds against option (a)'s port instead of the real one (option (b)).
+variant-a = ["dep:port-v0-1-0"]
+
+[dependencies]
+fraktor-actor-port = { path = "../../../../crates/fraktor-actor-port" }
+port-v0-1-0 = { package = "fraktor-actor-port", path = "../port-v0-1-0", optional = true }

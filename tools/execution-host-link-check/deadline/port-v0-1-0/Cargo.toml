@@ -1,0 +1,12 @@
+# Option (a) of A2 (#931 S10), as a fixture port: the host symbol returns the
+# pair of the provider marker and the host, so its signature changes, and the
+# port's version, which the symbol names carry, moves to 0.1.0. A binary that
+# mixes it with the real port (0.0.0, option (b), whose host symbol keeps the
+# old signature) can never resolve one signature under the other's name.
+# 0.1.0 is a version the real port has not reached.
+[package]
+name = "fraktor-actor-port"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false

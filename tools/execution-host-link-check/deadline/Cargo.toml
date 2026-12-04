@@ -1,0 +1,17 @@
+# The link controls of A2 (#931 S10, docs/design/issue-931-s10-proposals.md
+# §11-16): the deadline timer is a second symbol that
+# `define_execution_host!(Host, deadlines)` defines with the host, and the
+# kernel refers to it only from the deadline of an ask.
+#
+# Every crate builds against either option of the symbols' signatures:
+# (b), the real crates/fraktor-actor-port (0.0.0), whose host symbol keeps
+# its signature and whose marker is a third symbol; or, with the feature
+# `variant-a`, (a), the fixture port-v0-1-0 (0.1.0), whose host symbol
+# returns the pair of the marker and the host. check.py builds each scenario
+# under both; see ../README.md.
+#
+# A workspace of its own, so that its features never unify with the main
+# fixture's.
+[workspace]
+members = ["kernel", "host-with-deadlines", "host-only", "old-host", "user", "port-v0-1-0"]
+resolver = "2"

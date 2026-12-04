@@ -1,0 +1,51 @@
+[package]
+name = "deadline-user"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "The binaries of the deadline link controls: each links the kernel and the hosts its features name."
+autobins = false
+
+[features]
+# The kernel's ask with a deadline (the kernel crate's blocking-api of S10).
+blocking-api = ["deadline-kernel/blocking-api"]
+# Option (a) of the symbols' signatures, for the kernel and every host that
+# goes through the port's macro.
+variant-a = [
+  "dep:port-v0-1-0",
+  "deadline-kernel/variant-a",
+  "deadline-host-with-deadlines?/variant-a",
+  "deadline-host-only?/variant-a",
+]
+# The hosts the binary links. More than one mixes providers.
+with-deadlines = ["dep:deadline-host-with-deadlines"]
+host-only = ["dep:deadline-host-only"]
+old-host = ["dep:deadline-old-host"]
+# The binary calls a function of host A, so that the linker takes host A's
+# object before it resolves the host symbol.
+host-only-first = ["host-only"]
+old-host-first = ["old-host"]
+# Host B defines its symbols through another version of the port.
+with-deadlines-on-port-v0-99-0 = ["with-deadlines", "deadline-host-with-deadlines?/port-v0-99-0"]
+# Host A is defined in the binary itself (src/hosts.rs).
+host-only-in-binary = []
+
+[dependencies]
+deadline-kernel = { path = "../kernel" }
+fraktor-actor-port = { path = "../../../../crates/fraktor-actor-port" }
+port-v0-1-0 = { package = "fraktor-actor-port", path = "../port-v0-1-0", optional = true }
+deadline-host-with-deadlines = { path = "../host-with-deadlines", optional = true }
+deadline-host-only = { path = "../host-only", optional = true }
+deadline-old-host = { path = "../old-host", optional = true }
+
+# Asks with a deadline, after naming the host it runs on.
+[[bin]]
+name = "ask"
+path = "src/bin/ask.rs"
+required-features = ["blocking-api"]
+
+# Names the host it runs on and never asks.
+[[bin]]
+name = "no_ask"
+path = "src/bin/no_ask.rs"
