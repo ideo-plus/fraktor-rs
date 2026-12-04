@@ -279,6 +279,22 @@ class EvidencePolicyTests(unittest.TestCase):
         result = self.report("--enforce")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_losing_the_pending_red_reason_or_tracking_issue_fails(self):
+        target = self.targets["bug-430"]
+        target["evidence"].pop("before_fix")
+        target["tracking_issue"] = 923
+        pending = {"before_fix": "修正前の実装の実測待ち"}
+        target["evidence"]["pending"] = pending
+        self.write_targets()
+        self.base = self.snapshot()
+        self.assertEqual(self.report("--enforce").returncode, 0)
+
+        target["evidence"].pop("pending")
+        self.assertEqual(self.report("--enforce").returncode, 1)
+        target["evidence"]["pending"] = pending
+        target.pop("tracking_issue")
+        self.assertEqual(self.report("--enforce").returncode, 1)
+
     def test_positive_and_negative_replays_must_each_be_selected(self):
         selected = [row["test"] for row in self.replays[PERMIT_SPEC].values()]
         binary = {"target": "execution_permit_mbt", "manifest": "tools/no-std-reentry-verify/Cargo.toml", "listed": True,

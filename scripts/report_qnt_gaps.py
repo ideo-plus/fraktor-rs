@@ -283,6 +283,11 @@ def tracked(target):
     return type(target.tracking_issue) is int and target.tracking_issue > 0
 
 
+def pending_before_fix(target):
+    reasons = target.evidence.get("pending", {})
+    return not target.evidence.get("before_fix") and tracked(target) and has_text(reasons, "before_fix")
+
+
 def candidate_gaps(check, previous):
     changed = previous is None or check.changed_from(previous)
     gaps = check.evidence_gaps
@@ -297,10 +302,10 @@ def candidate_gaps(check, previous):
             else:
                 required.append(f"{item}。基点からの不足の追跡先がない")
     if gaps["before_fix"] is not None:
-        pending = check.target.evidence.get("pending", {})
+        was_pending = previous is not None and pending_before_fix(previous.target)
         if previous is not None and previous.evidence_gaps["before_fix"] is None:
             required.append("修正前の失敗の証跡を失った")
-        elif changed and (gaps["before_fix"] != "記録がない" or not tracked(check.target) or not has_text(pending, "before_fix")):
+        elif (changed or was_pending) and not pending_before_fix(check.target):
             required.append("修正前の失敗の証跡か、未測の理由と追跡先が必要")
     return required, known
 
