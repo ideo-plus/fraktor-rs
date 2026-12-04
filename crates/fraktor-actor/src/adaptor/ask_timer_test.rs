@@ -10,7 +10,12 @@ use super::schedule;
 fn a_cancel_before_the_deadline_stops_the_job() {
   let runs = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&runs);
-  let cancel = schedule(Duration::from_millis(50), Box::new(move || drop(counted.fetch_add(1, Ordering::SeqCst))));
+  let cancel = schedule(
+    Duration::from_millis(50),
+    Box::new(move || {
+      counted.fetch_add(1, Ordering::SeqCst);
+    }),
+  );
 
   assert!(cancel.cancel(), "the job had not run");
   assert!(cancel.is_cancelled());
