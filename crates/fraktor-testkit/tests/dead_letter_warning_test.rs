@@ -14,10 +14,12 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-use std::process::Command;
+use std::{process::Command, sync::Arc};
 
+use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor::Logging::{Error, EventSink, LogEvent, LogLevel, Mdc, Warning};
+use fraktor_actor::kernel::actor_system::ActorSystem;
 use fraktor_testkit::{
   event_filter::{EventFilter, EventSinkRegistry},
   fraktorspec::FraktorSpec,
@@ -56,6 +58,19 @@ fn testkit_dead_letter_warning_matches_direct_and_routed_publications_once() {
     stream.publish(DeadLetter::new("direct letter", dead_letters.clone(), dead_letters.clone()));
     dead_letters.tell("routed letter", dead_letters.clone());
   });
+}
+
+#[test]
+fn testkit_dead_letter_warning_reaches_a_standalone_registry_once() {
+  let system = ActorSystem::new("StandaloneDeadLetterWarning", Arc::new(ChannelBoundary::new()));
+  let registry = Arc::new(EventSinkRegistry::new());
+  system.set_event_sink(registry.clone());
+
+  let warning = registry.arm(EventFilter::warning().with_message("received dead letter: standalone routed letter"));
+  let dead_letters = system.dead_letters();
+  dead_letters.tell("standalone routed letter", dead_letters.clone());
+
+  assert_eq!(registry.matched(warning), 1);
 }
 
 #[test]
