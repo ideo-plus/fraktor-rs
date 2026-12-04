@@ -14,6 +14,7 @@
 
 //! The contract of `WakeSignal`.
 
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +27,7 @@ contract_tests! {
   [
     a_notify_before_the_wait_is_not_lost,
     a_notify_from_another_thread_ends_the_wait,
+    a_maximum_wait_ends_when_notified,
     a_wait_without_a_notify_times_out,
   ],
   adaptor_std => CondvarSignal::new(),
@@ -54,6 +56,26 @@ fn a_notify_from_another_thread_ends_the_wait<S: WakeSignal + 'static>(new: impl
   assert!(signal.wait(Duration::from_secs(5)));
   assert!(started.elapsed() < Duration::from_secs(2), "the wait slept past the notify");
   handle.join().expect("the notifying thread does not panic");
+}
+
+fn a_maximum_wait_ends_when_notified<S: WakeSignal + 'static>(new: impl Fn() -> S) {
+  let signal = Arc::new(new());
+  signal.notify();
+
+  let waiter = Arc::clone(&signal);
+  let (result_tx, result_rx) = mpsc::channel();
+  let handle = thread::spawn(move || {
+    for _ in 0..2 {
+      result_tx.send(waiter.wait(Duration::MAX)).expect("the test receives the wait result");
+    }
+  });
+
+  let result_timeout = Duration::from_secs(5);
+  assert_eq!(result_rx.recv_timeout(result_timeout), Ok(true));
+  assert_eq!(result_rx.recv_timeout(Duration::from_millis(50)), Err(mpsc::RecvTimeoutError::Timeout));
+  signal.notify();
+  assert_eq!(result_rx.recv_timeout(result_timeout), Ok(true));
+  handle.join().expect("the waiting thread does not panic");
 }
 
 fn a_wait_without_a_notify_times_out<S: WakeSignal>(new: impl Fn() -> S) {
