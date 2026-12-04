@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Replacing the event sink of a system while the drop of the sink it
 // replaces calls back into the system (#868;
-// crates/fraktor-actor/src/kernel/executor/executor_value.rs,
+// crates/fraktor-actor-kernel/src/kernel/executor/executor_value.rs,
 // `Executor::set_event_sink`).
 //
 // The system keeps the installed sink in a slot behind a spin lock. The

@@ -33,7 +33,7 @@ REPLAYS = {
     },
     STASH: {
         "bounded-stash": {
-            "source": "crates/fraktor-actor/src/kernel/executor/bounded_stash_mbt_test.rs",
+            "source": "crates/fraktor-actor-kernel/src/kernel/executor/bounded_stash_mbt_test.rs",
             "package": "fraktor-actor", "target": "fraktor_actor", "test": STASH_TEST,
             "job": "quint", "step": "quint-connect MBT",
         },

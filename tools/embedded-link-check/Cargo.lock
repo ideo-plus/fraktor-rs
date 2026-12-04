@@ -99,6 +99,16 @@ name = "fraktor-actor"
 version = "0.0.0"
 dependencies = [
  "critical-section",
+ "fraktor-actor-kernel",
+ "fraktor-actor-port",
+ "spin",
+]
+
+[[package]]
+name = "fraktor-actor-kernel"
+version = "0.0.0"
+dependencies = [
+ "critical-section",
  "fraktor-actor-port",
  "linkme",
  "portable-atomic",

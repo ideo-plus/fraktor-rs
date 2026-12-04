@@ -1,13 +1,13 @@
 //! The standard shard boundary of the actor system.
 
 use core::time::Duration;
+use std::sync::Arc;
 
 use fraktor_actor_port::Transport;
 
-use crate::kernel::executor::ShardBoundary;
-use crate::kernel::message::Envelope;
-use crate::kernel::sync::Arc;
 use fraktor_actor_adaptor_std::UnwindCatcher;
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::Envelope;
 use fraktor_actor_port::supervision::FailureCatcher;
 use fraktor_actor_port::WakeSignal;
 

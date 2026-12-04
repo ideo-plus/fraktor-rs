@@ -42,7 +42,7 @@ python3 tools/embedded-link-check/check.py
 - `cargo` の `build-script-executed` が示す fraktor-actor の `OUT_DIR` に、`fraktor-ext.x` があること。
 - ELF の節 `linkme_<スライスの名前>` の置き場所。FLASH の範囲の中にあり、ファイルに中身を持ち（`PROGBITS`）、`.rodata` の終わりより後にあり、中身が fraktor の番兵の印と `library_extension!` の印を1つずつ持つ（2件で16バイト）ことを、`in FLASH after .rodata` とする。
 
-スライスの名前と2つの印は、build.rs と同じく `crates/fraktor-actor/src/kernel/extension/library_extension.rs` から読む。名前を変えても、検査が追いつく。
+スライスの名前と2つの印は、build.rs と同じく `crates/fraktor-actor-kernel/src/kernel/extension/library_extension.rs` から読む。名前を変えても、検査が追いつく。
 
 対照は、置き場所の検査が落ちうることを毎回示す。build.rs が `fraktor-ext.x` を書かないと、`-Tfraktor-ext.x` のリンクが失敗し、2つのリンクとも `OUT_DIR` の行が `no` になって、検査が落ちる。
 

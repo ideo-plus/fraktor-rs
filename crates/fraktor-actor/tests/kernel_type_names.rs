@@ -35,7 +35,7 @@ use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 
 /// The path every type the kernel defines is named under.
-const KERNEL_PREFIX: &str = "fraktor_actor::kernel::";
+const KERNEL_PREFIX: &str = "fraktor_actor_kernel::kernel::";
 
 /// The name of the type defined at `path` under the kernel.
 fn kernel_name(path: &str) -> String {

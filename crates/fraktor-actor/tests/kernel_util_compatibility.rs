@@ -25,7 +25,7 @@ use core::any::type_name;
 
 /// The path every item of `module` is named under.
 fn module_path(module: &str) -> String {
-  format!("fraktor_actor::kernel::{module}::")
+  format!("fraktor_actor_kernel::kernel::{module}::")
 }
 
 /// Asserts that `name`, the name of an item of `module`, is under the

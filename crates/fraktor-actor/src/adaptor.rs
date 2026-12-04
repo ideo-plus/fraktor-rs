@@ -23,7 +23,7 @@ pub use fraktor_actor_adaptor_std::{
   CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher,
 };
 
-pub use crate::kernel::actor_system::TerminationWaitError;
+pub use fraktor_actor_kernel::kernel::actor_system::TerminationWaitError;
 
 pub use actor_not_found::ActorNotFound;
 pub use ask_error::AskError;

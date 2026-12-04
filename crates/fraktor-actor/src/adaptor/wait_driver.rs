@@ -16,7 +16,7 @@
 
 //! Lets a thread's blocking waits drive an actor system.
 
-use crate::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 
 /// Lets the blocking waits of the current thread drive `system`.
 ///

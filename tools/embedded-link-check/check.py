@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SLICE_SOURCE = HERE.parents[1] / "crates" / "fraktor-actor" / "src" / "kernel" / "extension" / "library_extension.rs"
+SLICE_SOURCE = HERE.parents[1] / "crates" / "fraktor-actor-kernel" / "src" / "kernel" / "extension" / "library_extension.rs"
 TARGET = "thumbv7em-none-eabihf"
 BINARY = "embedded-link-check"
 SCRIPT = "fraktor-ext.x"
@@ -203,10 +203,10 @@ def link(scenario: Scenario, profile: str) -> Build:
 
 
 def clean(profile: str) -> None:
-    """Drops fraktor-actor's build of the profile, so that its build script
+    """Drops fraktor-actor-kernel's build of the profile, so that its build script
     runs again into an empty OUT_DIR: a script left by an earlier run must
     not pass for one this run wrote."""
-    command = ["cargo", "clean", "-p", "fraktor-actor", "--target", TARGET]
+    command = ["cargo", "clean", "-p", "fraktor-actor-kernel", "--target", TARGET]
     if profile == "release":
         command.append("--release")
     subprocess.run(command, cwd=HERE, check=True)

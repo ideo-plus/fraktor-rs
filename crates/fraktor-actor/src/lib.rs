@@ -11,7 +11,8 @@ extern crate std;
 
 #[cfg(feature = "std")]
 pub mod adaptor;
-pub mod kernel;
+
+pub use fraktor_actor_kernel::kernel;
 
 /// The execution host of a build without the standard library.
 ///

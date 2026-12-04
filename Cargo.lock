@@ -209,12 +209,10 @@ version = "0.0.0"
 dependencies = [
  "critical-section",
  "fraktor-actor-adaptor-std",
+ "fraktor-actor-kernel",
  "fraktor-actor-port",
  "fraktor-testkit",
  "itf",
- "linkme",
- "portable-atomic",
- "portable-atomic-util",
  "quint-connect",
  "serde",
  "spin",
@@ -227,6 +225,21 @@ dependencies = [
  "fraktor-actor-port",
  "getrandom",
  "windows-sys",
+]
+
+[[package]]
+name = "fraktor-actor-kernel"
+version = "0.0.0"
+dependencies = [
+ "critical-section",
+ "fraktor-actor-port",
+ "itf",
+ "linkme",
+ "portable-atomic",
+ "portable-atomic-util",
+ "quint-connect",
+ "serde",
+ "spin",
 ]
 
 [[package]]

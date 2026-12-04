@@ -7,16 +7,16 @@ publish = false
 description = "Builds the kernel's source as a library of its own and runs its unit tests without std, linking the test host (#1021, #964, #931 S10)."
 
 # The kernel's source as this crate's library. The root (src/lib.rs) loads the
-# same `kernel` module tree the bundle `fraktor-actor` builds; its unit tests
-# then link the test host instead of a host the product defines.
+# same `kernel` module tree `fraktor-actor-kernel` builds (#950); its unit
+# tests then link the test host instead of a host the product defines.
 [lib]
 path = "src/lib.rs"
 
-# The kernel's own features; `std` of the bundle is not one (the kernel's
-# source does not read it). `scripts/check_kernel_source_tests_manifest.py`
-# keeps this list and the dependencies below in step with fraktor-actor.
+# The kernel crate's features. `scripts/check_kernel_source_tests_manifest.py`
+# keeps this list and the dependencies below in step with fraktor-actor-kernel.
 [features]
 default = []
+blocking-api = []
 test-support = []
 
 [dependencies]
