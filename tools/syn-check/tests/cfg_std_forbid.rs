@@ -103,6 +103,24 @@ fn ng_sibling_test_hook_files_are_exempt() {
   assert_eq!(lines(Layout::Ng, "crates/actor/src/kernel/ungated_test.rs"), vec![1]);
 }
 
+// `#[cfg(test)] #[path = "timer_test.rs"] mod tests;` で読むテストファイルは、mod.rs と同じに、宣言した子の
+// モジュールを同じディレクトリから読む。そこで宣言した MBT の `timer_mbt_test.rs` と補助の `timer_support.rs` も
+// 試験のビルドでだけ組み込まれるので対象外（#995、#985 の lock_release_test.rs の誤検出）。
+#[test]
+fn ng_modules_declared_by_a_sibling_test_hook_file_are_exempt() {
+  for fixture in ["crates/actor/src/kernel/timer_mbt_test.rs", "crates/actor/src/kernel/timer_support.rs"] {
+    assert_eq!(lines(Layout::Ng, fixture), Vec::<usize>::new(), "{fixture}");
+  }
+}
+
+// cfg(test) の無い `#[path]` 宣言で読むファイルの子と、どこからも宣言されていない `*_test.rs` は例外にならない。
+// 名前が `_test.rs` で終わるだけでは試験のファイルとみなさない。
+#[test]
+fn ng_modules_not_declared_under_cfg_test_are_checked() {
+  assert_eq!(lines(Layout::Ng, "crates/actor/src/kernel/ungated_child_test.rs"), vec![1]);
+  assert_eq!(lines(Layout::Ng, "crates/actor/src/kernel/orphan_test.rs"), vec![1]);
+}
+
 #[test]
 fn ng_forbids_direct_alloc_sync_arc_in_kernel_except_sync_rs() {
   let found = violations(Layout::Ng, "crates/actor/src/kernel/bad_arc.rs");

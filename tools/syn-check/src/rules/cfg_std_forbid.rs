@@ -1,11 +1,11 @@
 use std::{
+  fs,
   path::{Path, PathBuf},
   rc::Rc,
 };
 
 use syn::{
-  AttrStyle, Attribute, Expr, Item, ItemUse, Lit, Meta, MetaList, Token, UseTree,
-  punctuated::Punctuated,
+  AttrStyle, Attribute, Expr, Item, ItemUse, Lit, Meta, MetaList, UseTree,
   visit::{self, Visit},
 };
 
@@ -127,7 +127,7 @@ fn attr_enables_lint(attr: &Attribute) -> bool {
   }
   match &attr.meta {
     | Meta::List(list) => {
-      parse_meta_arguments(list).iter().any(|meta| matches!(meta, Meta::Path(path) if path.is_ident("cfg_std_forbid")))
+      ast::meta_arguments(list).iter().any(|meta| matches!(meta, Meta::Path(path) if path.is_ident("cfg_std_forbid")))
     },
     | _ => false,
   }
@@ -156,6 +156,11 @@ fn declaration_of(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)>
   if let Some(hook) = sibling_test_hook(path, workspace) {
     return Some(hook);
   }
+  declaration_in_parent(path, workspace).or_else(|| declaration_in_test_file(path, workspace))
+}
+
+/// The declaration of the module in `path` in its parent module file.
+fn declaration_in_parent(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)> {
   let (name, children_dir) = module_of(path)?;
   let parent = parent_module_file(&children_dir, workspace)?;
   let declaration = parent.ast()?.items.iter().find_map(|item| match item {
@@ -163,6 +168,38 @@ fn declaration_of(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)>
     | _ => None,
   })?;
   Some((parent.path().to_path_buf(), declaration.attrs.iter().any(attr_is_cfg_test)))
+}
+
+/// The declaration `mod <name>;` of the module in `path` in a sibling
+/// `<module>_test.rs` that `<module>.rs` loads with `#[path]`.
+///
+/// A file loaded with `#[path]` reads the modules it declares from its own
+/// directory, as a `mod.rs` does. A unit test file declares its model-based
+/// tests and helpers this way, and they are built only when it is.
+fn declaration_in_test_file(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)> {
+  let name = path.file_stem()?.to_str()?;
+  let mut siblings: Vec<PathBuf> = fs::read_dir(path.parent()?)
+    .ok()?
+    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+    .filter(|sibling| {
+      sibling != path
+        && sibling.file_name().and_then(|file| file.to_str()).is_some_and(|file| file.ends_with("_test.rs"))
+    })
+    .collect();
+  siblings.sort();
+  siblings.into_iter().find_map(|sibling| {
+    sibling_test_hook(&sibling, workspace)?;
+    let source = workspace.source(&sibling)?;
+    let under_cfg_test = source.ast()?.items.iter().find_map(|item| match item {
+      | Item::Mod(module)
+        if module.content.is_none() && module.ident == name && path_attribute(&module.attrs).is_none() =>
+      {
+        Some(module.attrs.iter().any(attr_is_cfg_test))
+      },
+      | _ => None,
+    })?;
+    Some((sibling, under_cfg_test))
+  })
 }
 
 /// The declaration `#[path = "<module>_test.rs"] mod tests;` in the sibling
@@ -219,7 +256,7 @@ fn attr_is_cfg_test(attr: &Attribute) -> bool {
     return false;
   }
   match &attr.meta {
-    | Meta::List(list) => parse_meta_arguments(list).iter().any(meta_requires_test),
+    | Meta::List(list) => ast::meta_arguments(list).iter().any(meta_requires_test),
     | _ => false,
   }
 }
@@ -228,7 +265,7 @@ fn meta_requires_test(meta: &Meta) -> bool {
   match meta {
     | Meta::Path(path) => path.is_ident("test"),
     | Meta::List(list) if list.path.is_ident("all") => {
-      let args = parse_meta_arguments(list);
+      let args = ast::meta_arguments(list);
       args.iter().any(meta_requires_test) && !args.iter().any(meta_allows_without_test)
     },
     | _ => false,
@@ -238,7 +275,7 @@ fn meta_requires_test(meta: &Meta) -> bool {
 fn meta_allows_without_test(meta: &Meta) -> bool {
   match meta {
     | Meta::List(list) if list.path.is_ident("not") || list.path.is_ident("any") => true,
-    | Meta::List(list) => parse_meta_arguments(list).iter().any(meta_allows_without_test),
+    | Meta::List(list) => ast::meta_arguments(list).iter().any(meta_allows_without_test),
     | _ => false,
   }
 }
@@ -248,7 +285,7 @@ fn is_forbidden_cfg(attr: &Attribute) -> bool {
     return false;
   }
   match &attr.meta {
-    | Meta::List(list) => parse_meta_arguments(list).iter().any(contains_feature_std),
+    | Meta::List(list) => ast::meta_arguments(list).iter().any(contains_feature_std),
     | _ => false,
   }
 }
@@ -265,7 +302,7 @@ fn contains_feature_std_list(list: &MetaList) -> bool {
   if list.path.is_ident("not") {
     return false;
   }
-  let args = parse_meta_arguments(list);
+  let args = ast::meta_arguments(list);
   if list.path.is_ident("feature") {
     args.iter().any(|item| match item {
       | Meta::Path(path) => path.is_ident("std"),
@@ -279,13 +316,6 @@ fn contains_feature_std_list(list: &MetaList) -> bool {
 
 fn expr_is_std(expr: &Expr) -> bool {
   matches!(expr, Expr::Lit(literal) if matches!(&literal.lit, Lit::Str(value) if value.value() == "std"))
-}
-
-fn parse_meta_arguments(list: &MetaList) -> Vec<Meta> {
-  list
-    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-    .map(|arguments| arguments.into_iter().collect())
-    .unwrap_or_default()
 }
 
 fn use_tree_contains_std(item_use: &ItemUse) -> bool {

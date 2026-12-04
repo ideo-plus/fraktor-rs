@@ -64,6 +64,14 @@ fn malformed_comments_are_violations_and_suppress_nothing() {
   assert!(report.suppressions.is_empty());
 }
 
+// tests-location は抑制できない。そのルールを含む指定は、並べたほかのルールの抑制ごと無効になる。
+#[test]
+fn naming_an_unsuppressible_rule_is_a_violation_and_suppresses_nothing() {
+  let report = run("unsuppressible.rs");
+  assert_eq!(violations(&report), vec![("suppression", 3), ("type-per-file", 4)]);
+  assert!(report.suppressions.is_empty());
+}
+
 #[test]
 fn json_lists_violations_and_suppressions() {
   let json = run("allow_next.rs").to_json();

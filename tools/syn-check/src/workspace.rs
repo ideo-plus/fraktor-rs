@@ -6,13 +6,15 @@ use std::{
   rc::Rc,
 };
 
-use crate::{run_error::RunError, source_file::SourceFile};
+use crate::{cargo_targets::CargoTargets, run_error::RunError, source_file::SourceFile};
 
 /// Loads and caches source files, so that a rule can look at a file other
 /// than the one being checked (for example a child module).
 #[derive(Default)]
 pub struct Workspace {
   cache: RefCell<HashMap<PathBuf, Option<Rc<SourceFile>>>>,
+  /// The target lists read so far, with the package directories each covers.
+  targets: RefCell<Vec<(Vec<PathBuf>, Rc<Result<CargoTargets, String>>)>>,
 }
 
 impl Workspace {
@@ -28,6 +30,24 @@ impl Workspace {
     let loaded = SourceFile::load(path).ok().map(Rc::new);
     self.cache.borrow_mut().insert(path.to_path_buf(), loaded.clone());
     loaded
+  }
+
+  /// The lib and bin targets of the workspace that holds the package in
+  /// `crate_dir`. `cargo metadata` runs once per workspace; a failure is kept
+  /// for that package, so it is reported the same way for each file.
+  pub(crate) fn cargo_targets(&self, crate_dir: &Path) -> Rc<Result<CargoTargets, String>> {
+    let key = fs::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
+    let cached =
+      self.targets.borrow().iter().find(|(dirs, _)| dirs.contains(&key)).map(|(_, targets)| Rc::clone(targets));
+    if let Some(targets) = cached {
+      return targets;
+    }
+    let targets = CargoTargets::read(crate_dir);
+    let mut dirs = targets.as_ref().map(|targets| targets.package_dirs.clone()).unwrap_or_default();
+    dirs.push(key);
+    let targets = Rc::new(targets);
+    self.targets.borrow_mut().push((dirs, Rc::clone(&targets)));
+    targets
   }
 
   /// Every `.rs` file under the roots, sorted. A root may be a file.

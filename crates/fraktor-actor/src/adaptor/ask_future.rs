@@ -16,20 +16,20 @@
 
 //! The future that an `ask` completes and the `ask` that creates it.
 
+use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use core::error::Error;
 use core::fmt;
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
-use std::sync::mpsc;
 use std::sync::Condvar;
 use std::sync::Mutex;
-use std::sync::OnceLock;
 use std::time::Instant;
 
-use crate::adaptor::{AskError, RevolverSchedulerDriver, SystemClock};
-use crate::kernel::actor::{ActorKilledException, ActorSelection, SchedulerSettings, Status, Terminated};
+use super::ask_timer;
+use crate::adaptor::AskError;
+use crate::kernel::actor::{ActorKilledException, ActorSelection, Status, Terminated};
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
 use crate::kernel::actor_system::{WaitDeadline, WaitDrivers};
@@ -37,9 +37,7 @@ use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
 use crate::kernel::executor::ShardBoundary;
 use crate::kernel::message::Message;
-use crate::kernel::scheduler::{
-  Cancellable, FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, Scheduler,
-};
+use crate::kernel::scheduler::Cancellable;
 use crate::kernel::timeout::Timeout;
 
 #[cfg(test)]
@@ -277,61 +275,31 @@ fn notify_ask_watcher(watchee: &ActorRef, watcher: &ActorRef) {
   })));
 }
 
-fn watch_timeout_delivery() -> &'static mpsc::Sender<AskWatchers> {
-  static DELIVERY: OnceLock<mpsc::Sender<AskWatchers>> = OnceLock::new();
-  DELIVERY.get_or_init(|| {
-    let (sender, receiver) = mpsc::channel();
-    let receiver = Arc::new(Mutex::new(receiver));
-    for _ in 0..2 {
-      let receiver = receiver.clone();
-      std::thread::Builder::new()
-        .name(String::from("fraktor-ask-death-watch"))
-        .spawn(move || loop {
-          let next = lock(&receiver).recv();
-          let Ok(closed) = next else {
-            break;
-          };
-          drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notify_ask_watchers(closed))));
-        })
-        .expect("failed to start ask DeathWatch delivery");
-    }
-    sender
-  })
-}
-
 fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Cancellable> {
-  static SCHEDULER: OnceLock<(Arc<LightArrayRevolverScheduler>, RevolverSchedulerDriver)> = OnceLock::new();
-  let settings = SchedulerSettings::defaults();
-  let (scheduler, _) = SCHEDULER.get_or_init(|| {
-    let scheduler = Arc::new(LightArrayRevolverScheduler::new(settings, Arc::new(SystemClock::new())));
-    (scheduler.clone(), RevolverSchedulerDriver::start(scheduler))
-  });
-  // A positive delay keeps scheduling from running the callback inline under the slot lock.
-  let delay = deadline.saturating_duration_since(Instant::now()).clamp(settings.tick_duration(), settings.max_delay());
+  let delay = deadline.saturating_duration_since(Instant::now());
   let slot = Arc::downgrade(slot);
-  let delivery = watch_timeout_delivery();
-  let task = FnSchedulerTask::new(move || {
-    if let Some(slot) = slot.upgrade() {
-      let (expired, previous_timeout) = {
-        let mut state = lock(&slot.0);
-        let expired = state.expire_if_due(Instant::now());
-        let previous = if state.outcome.is_none() && state.watchers.is_some() {
-          state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline))
-        } else {
-          None
+  ask_timer::schedule(
+    delay,
+    Box::new(move || {
+      if let Some(slot) = slot.upgrade() {
+        let (expired, previous_timeout) = {
+          let mut state = lock(&slot.0);
+          let expired = state.expire_if_due(Instant::now());
+          let previous = if state.outcome.is_none() && state.watchers.is_some() {
+            state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline))
+          } else {
+            None
+          };
+          slot.1.notify_all();
+          (expired, previous)
         };
-        slot.1.notify_all();
-        (expired, previous)
-      };
-      drop(previous_timeout);
-      if expired.timeout.is_some() {
-        delivery.send(expired).expect("ask DeathWatch delivery remains available");
+        drop(previous_timeout);
+        if expired.timeout.is_some() {
+          ask_timer::deliver(Box::new(move || notify_ask_watchers(expired)));
+        }
       }
-    }
-  });
-  scheduler
-    .schedule_once(delay, Arc::new(task), Arc::new(InlineTaskExecutor::new()))
-    .expect("the ask timeout scheduler is live and the delay fits its range")
+    }),
+  )
 }
 
 /// The outcome of an `ask`, readable from the thread that waits for it.

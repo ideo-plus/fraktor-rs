@@ -58,7 +58,7 @@ JSON の出力は次の形である。
 | `mod-file` | mod-file-lint | `mod.rs` という名前のファイル | 変わらない | [notes/mod-file.md](notes/mod-file.md) |
 | `module-examples` | module-examples-lint | ライブラリのクレートの `examples/` に置いた example | 変わる | [notes/module-examples.md](notes/module-examples.md) |
 | `type-per-file` | type-per-file-lint | 1 ファイルに 2 つ以上ある `pub` の struct、enum、trait | 変わらない | [notes/type-per-file.md](notes/type-per-file.md) |
-| `tests-location` | tests-location-lint | 本番ファイルの中のテスト（`mod tests { }`、`#[cfg(test)]` のアイテム、`#[test]`） | 変わらない | [notes/tests-location.md](notes/tests-location.md) |
+| `tests-location` | tests-location-lint | 本番ファイルの中のテスト（`mod tests { }`、試験のビルドかどうかで有無が変わる cfg のアイテム、`#[test]`）。抑制できない | 変わらない | [notes/tests-location.md](notes/tests-location.md) |
 | `use-placement` | use-placement-lint | ファイルやモジュールの冒頭に無い `use` と `mod`、関数内の `use`。テスト、ベンチ、example のファイルは対象外 | 変わらない | [notes/use-placement.md](notes/use-placement.md) |
 | `ambiguous-suffix` | ambiguous-suffix-lint | Manager、Util、Facade、Service、Runtime、Engine で終わる名前 | 変わらない | [notes/ambiguous-suffix.md](notes/ambiguous-suffix.md) |
 | `rustdoc` | rustdoc-lint | doc コメントの中の日本語と、`ignore` つきのコードフェンス | 変わらない | [notes/rustdoc.md](notes/rustdoc.md) |
@@ -85,6 +85,7 @@ pub enum Second {}
 - `allow-file` はファイル全体にかかる。
 - ルールは `,` で区切って複数書ける。
 - 理由（`--` の後ろ）は必須である。理由が無い、ルール名が違う、形が違うコメントは、ルール `suppression` の違反として報告する。その違反は抑制できない。
+- 抑制できないルールがある（今は `tests-location`）。その名前を含むコメントは、ルール `suppression` の違反として報告し、並べたほかのルールも抑制しない（#958）。
 - doc コメント（`///`、`//!`）の中の指定は読まない。
 
 抑制は監査できる。JSON の `suppressions` に、すべての抑制コメントの場所、対象ルール、理由、その実行で実際に違反を抑えたかどうか（`used`）が入る。`--format text` でも 1 行ずつ出る。
