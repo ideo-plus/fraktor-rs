@@ -234,6 +234,13 @@ def plan(states: list[dict]) -> dict | None:
     for sid, (arming, by_default) in armed_at.items():
         if not by_default:
             step_delay[arming] = delays[f"state:{sid}"]
+    # A `forMax(After)` that the model does not arm still reaches the machine,
+    # which must not arm a timer that fires within the trace (a zero delay
+    # would fire at once, and the machine would arm it again forever).
+    for k, state in enumerate(states):
+        transition = NEEDED.get(state["lastAction"]) == ("kind", "target", "ov")
+        if transition and step_delay[k] == 0 and plain(state["mbt::nondetPicks"]["ov"]["value"]) == "OverrideAfter":
+            step_delay[k] = FAR_MS
     return {"times": times, "delays": delays, "step_delay": step_delay}
 
 
