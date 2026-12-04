@@ -1547,12 +1547,6 @@ impl SharedTables {
     self.mailbox_of(target).is_some_and(|mailbox| mailbox.has_cell())
   }
 
-  /// Takes the cell of `target` out of its mailbox, when it is there.
-  #[cfg(any(test, feature = "test-support"))]
-  fn take_cell(&self, target: &ActorRef) -> Option<Box<ActorCell>> {
-    self.mailbox_of(target)?.try_take_cell()
-  }
-
   /// Reads the cell of `target` while it is in its mailbox.
   fn with_cell<R>(&self, target: &ActorRef, read: impl FnOnce(&ActorCell) -> R) -> Option<R> {
     self.mailbox_of(target)?.with_cell(read)
@@ -4518,7 +4512,10 @@ impl SharedTables {
       panic!("underlying actor is terminated");
     }
     let mailbox = self.mailbox_of(target);
-    let cell = self.take_cell(target).expect("cannot receive directly while the actor cell is outside its mailbox");
+    let cell = mailbox
+      .as_ref()
+      .and_then(|mailbox| mailbox.try_take_cell())
+      .expect("cannot receive directly while the actor cell is outside its mailbox");
     self.receive_taken(target, mailbox, cell, message, sender)
   }
 
