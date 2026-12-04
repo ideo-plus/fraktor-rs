@@ -1,6 +1,8 @@
-//! Unit tests for [`IdGenerationError`](super::IdGenerationError).
+//! Unit tests for [`IdGenerationError`](crate::IdGenerationError).
 
-use super::IdGenerationError;
+use alloc::string::ToString;
+
+use crate::IdGenerationError;
 
 #[test]
 fn the_display_text_names_the_failure() {

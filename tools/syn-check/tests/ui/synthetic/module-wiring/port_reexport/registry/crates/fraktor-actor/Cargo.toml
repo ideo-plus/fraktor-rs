@@ -1,0 +1,5 @@
+[package]
+name = "fraktor-actor"
+
+[dependencies]
+fraktor-actor-port = "0.1"

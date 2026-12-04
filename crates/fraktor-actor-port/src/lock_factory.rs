@@ -18,12 +18,12 @@
 
 use alloc::boxed::Box;
 
-use crate::kernel::sync::RawLock;
+use crate::RawLock;
 
 /// Makes a [`RawLock`] for each value the kernel guards.
 ///
 /// The adaptor passes one when it builds a system or a dispatcher. The kernel's own default is
-/// [`SpinLockFactory`](super::SpinLockFactory).
+/// `SpinLockFactory`.
 pub trait LockFactory: Send + Sync {
   /// Returns a new lock, not shared with any lock made before.
   fn new_lock(&self) -> Box<dyn RawLock>;

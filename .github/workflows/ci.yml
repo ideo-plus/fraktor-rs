@@ -111,9 +111,12 @@ jobs:
         run: cargo fmt --check
       # The kernel builds without std (#234 stage 0). thumbv7em has 32-bit CAS;
       # thumbv6m, which has none, is added after stage 0b (#243).
+      # The port crate is checked on its own (#931 stage S1, #940), and the
+      # bundle without std keeps its public entry points as before.
       - name: cargo check (no_std, thumbv7em)
         run: |
           rustup target add thumbv7em-none-eabihf
+          cargo check -p fraktor-actor-port --target thumbv7em-none-eabihf
           cargo check -p fraktor-actor --no-default-features --target thumbv7em-none-eabihf
       # The actor-core API must not depend on test-support (#440). The verify
       # crate sits outside the workspace so fraktor-testkit's dev-dependency

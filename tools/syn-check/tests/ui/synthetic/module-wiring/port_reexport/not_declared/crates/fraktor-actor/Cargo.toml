@@ -1,0 +1,6 @@
+[package]
+name = "fraktor-actor"
+description = "fraktor-actor-port = { path = \"../fraktor-actor-port\" }"
+# fraktor-actor-port = { path = "../fraktor-actor-port" }
+
+[dependencies]

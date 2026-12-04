@@ -179,3 +179,75 @@ fn mod_rs_files_resolve_their_children_in_their_own_directory() {
   fs::remove_dir_all(&root).expect("remove the fixtures");
   assert_eq!(locations(&report, &root), expected(&[("src/legacy/mod.rs", 2), ("src/lib.rs", 4)]));
 }
+
+fn one_violation(fixture: &str, file: &str, line: usize) -> Vec<(String, usize)> {
+  vec![(format!("port_reexport/{fixture}/crates/fraktor-actor/{file}"), line)]
+}
+
+#[test]
+fn the_eleven_reexports_from_the_workspace_port_crate_pass() {
+  assert_eq!(violations("port_reexport/allowed"), expected(&[]));
+}
+
+#[test]
+fn reexports_outside_the_port_list_still_fail() {
+  assert_eq!(
+    violations("port_reexport/rejected"),
+    expected(&[
+      // port の crate でも、一覧に無い葉は落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 1),
+      // 一覧の葉でも、一覧に無いファイルからは落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 2),
+      // port の crate の中のモジュールを通る道は、一覧の形ではない。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 3),
+      // 外部の crate は今までどおり落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 1),
+      // 名前の似た crate は一覧に無い。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 2),
+      // 一覧の葉でも、名前を付け替えれば落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 3),
+      // 外部の crate の丸ごとの再公開も落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/lib.rs", 1),
+    ])
+  );
+}
+
+#[test]
+fn a_crate_named_like_the_port_but_not_the_workspace_one_fails() {
+  // 別の package を fraktor-actor-port という名前で依存に入れたもの。
+  assert_eq!(violations("port_reexport/renamed"), one_violation("renamed", "src/kernel.rs", 1));
+  // registry の fraktor-actor-port。
+  assert_eq!(violations("port_reexport/registry"), one_violation("registry", "src/kernel.rs", 1));
+  // 隣のディレクトリにある package の名前が fraktor-actor-port ではないもの。
+  assert_eq!(violations("port_reexport/impostor"), one_violation("impostor", "src/kernel.rs", 1));
+}
+
+#[test]
+fn a_listed_leaf_inside_an_inline_module_or_a_function_body_fails() {
+  assert_eq!(
+    violations("port_reexport/nested"),
+    expected(&[
+      ("port_reexport/nested/crates/fraktor-actor/src/kernel.rs", 2),
+      ("port_reexport/nested/crates/fraktor-actor/src/kernel.rs", 6),
+    ])
+  );
+}
+
+#[test]
+fn the_dependency_text_outside_a_dependency_declaration_does_not_count() {
+  // コメントと、[package] の別のキーにだけ同じ文字列があるもの。
+  assert_eq!(violations("port_reexport/not_declared"), one_violation("not_declared", "src/kernel.rs", 1));
+  // [package.metadata] の複数行の文字列の中にだけあるもの。読めない形として、安全側に落とす。
+  assert_eq!(violations("port_reexport/multiline_string"), one_violation("multiline_string", "src/kernel.rs", 1));
+}
+
+#[test]
+fn a_port_crate_outside_the_workspace_fails() {
+  assert_eq!(violations("port_reexport/outside_workspace"), one_violation("outside_workspace", "src/kernel.rs", 1));
+}
+
+#[test]
+fn a_use_that_mixes_a_listed_and_an_unlisted_leaf_fails_on_the_unlisted_one_only() {
+  // LockFactory は通り、SpinLockFactory だけが落ちるので、1行に1件である。
+  assert_eq!(violations("port_reexport/mixed"), one_violation("mixed", "src/kernel/sync.rs", 1));
+}

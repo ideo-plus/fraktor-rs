@@ -32,13 +32,13 @@ use crate::{
   adaptor::UnwindCatcher,
   kernel::{
     actor::{DeadLetter, ReceiveTimeout, ReceiveTimeoutSetting},
-    clock::Clock,
     dispatch::Mailbox,
     event::EventClass,
     message::Envelope,
     supervision::SupervisorStrategy,
     sync::Arc,
     tests::{assert_rejects_mutants, pick_bool, pick_enum, run_mbt},
+    Clock,
   },
 };
 

@@ -75,8 +75,8 @@ impl DnsSettingsValues {
       if config.search_domains().uses_host() || config.ndots().uses_host() { host.resolv_conf() } else { None };
     let search_domains = config.search_domains().resolve(resolv_conf.as_ref());
     let ndots = config.ndots().resolve(resolv_conf.as_ref())?;
-    let id_generator_policy = IdGeneratorPolicy::from_config_value(config.id_generator_policy())
-      .ok_or(DnsSettingsError::InvalidIdGeneratorPolicy)?;
+    let id_generator_policy =
+      Self::id_generator_policy_from(config.id_generator_policy()).ok_or(DnsSettingsError::InvalidIdGeneratorPolicy)?;
 
     Ok(Self {
       name_servers,
@@ -87,6 +87,20 @@ impl DnsSettingsValues {
       search_domains,
       ndots,
     })
+  }
+
+  /// Reads the `id-generator-policy` setting, as the original's
+  /// `IdGeneratorPolicy` does, or returns `None` for an unknown text.
+  ///
+  /// The match is case-sensitive. An empty text names
+  /// `EnhancedDoubleHashRandom`, as in the original.
+  fn id_generator_policy_from(text: &str) -> Option<IdGeneratorPolicy> {
+    match text {
+      | "thread-local-random" => Some(IdGeneratorPolicy::ThreadLocalRandom),
+      | "secure-random" => Some(IdGeneratorPolicy::SecureRandom),
+      | "" | "enhanced-double-hash-random" => Some(IdGeneratorPolicy::EnhancedDoubleHashRandom),
+      | _ => None,
+    }
   }
 
   /// Returns the resolved name servers.

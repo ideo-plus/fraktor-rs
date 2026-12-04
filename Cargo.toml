@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/fraktor-actor", "crates/fraktor-testkit"]
+members = ["crates/fraktor-actor", "crates/fraktor-actor-port", "crates/fraktor-testkit"]
 resolver = "2"
 
 [workspace.lints.rust]

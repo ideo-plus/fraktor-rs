@@ -19,7 +19,7 @@
 /// A lock that runs one closed section at a time.
 ///
 /// The kernel guards a value with a lock it does not choose: the adaptor's
-/// [`LockFactory`](super::LockFactory) makes one for each value. A thread pool
+/// [`LockFactory`](crate::LockFactory) makes one for each value. A thread pool
 /// passes a lock that puts a waiting thread to sleep, an embedded target passes
 /// a lock built on a critical section, and a system that one thread drives can
 /// spin. The lock is called through `dyn`,
