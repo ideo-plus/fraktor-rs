@@ -34,7 +34,7 @@ PR の run とは次の点が違う。
 
 ### 実際に流れた試験
 
-main の run と、上の手順で流したブランチの run を比べる。main の run は、ブランチの分かれ目（`git merge-base origin/main HEAD`）の push の run を使う。ブランチは `jobs=all` で流す。
+main の run と、上の手順で流したブランチの run を比べる。main の run は、ブランチの分かれ目（`git merge-base origin/main HEAD`）の push の run を使う。ブランチは `jobs=all` で流す。main が先へ進むと、分かれ目の push の run が取り消されることがある。そのときは main をブランチに取り込み、新しい分かれ目の push の run と比べる。
 
 ```sh
 gh run list -R ideo-plus/fraktor-rs --workflow ci.yml --branch main --event push --commit "$(git merge-base origin/main HEAD)" --json databaseId
