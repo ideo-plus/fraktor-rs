@@ -860,7 +860,7 @@ fn fail_steps(states: &[HandleState]) -> Vec<usize> {
 
 /// Replays a handle run up to the first step whose state differs from the
 /// model's, and answers that step with the table of the steps before.
-fn replay_handle(states: &[HandleState]) -> Result<(), HandleDivergence> {
+fn replay_handle(states: &[HandleState]) -> Result<(), Box<HandleDivergence>> {
   let fails = fail_steps(states);
   let mut driver = HandleDriver::new(&states[0]);
   let mut table = String::new();
@@ -891,7 +891,8 @@ fn replay_handle(states: &[HandleState]) -> Result<(), HandleDivergence> {
     let seen = driver.observed();
     table.push_str(&format!("{action:<32} {seen:?}\n"));
     if model != seen {
-      divergence = Some(HandleDivergence { index, action: action.to_string(), model, seen, table: table.clone() });
+      divergence =
+        Some(Box::new(HandleDivergence { index, action: action.to_string(), model, seen, table: table.clone() }));
       break;
     }
   }
@@ -924,7 +925,7 @@ fn the_handle_follows_every_step_of_the_model() {
 }
 
 /// Replays a run that takes a bug action and answers where the replay left it.
-fn rejected(states: &[HandleState]) -> HandleDivergence {
+fn rejected(states: &[HandleState]) -> Box<HandleDivergence> {
   match replay_handle(states) {
     | Ok(()) => panic!("the system follows the bug"),
     | Err(divergence) => divergence,
