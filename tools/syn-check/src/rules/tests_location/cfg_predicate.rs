@@ -1,20 +1,32 @@
 use std::collections::BTreeSet;
 
+use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
-use syn::Meta;
-
-use crate::ast;
+use syn::{
+  Ident, Lit, Meta, Token,
+  ext::IdentExt,
+  parenthesized,
+  parse::{ParseStream, Parser},
+  punctuated::Punctuated,
+  token,
+};
 
 /// The predicate of a `cfg` attribute.
 ///
 /// Each configuration option (`test`, `unix`, `feature = "std"`, ...) is an
-/// independent truth value. A predicate this does not know, such as a
-/// malformed `not(a, b)`, is one opaque option.
+/// independent truth value, and `true` and `false` are constants. A list this
+/// does not know, such as `target(..)` or a malformed `not(a, b)`, is one
+/// opaque option.
 pub(super) enum CfgPredicate {
   ConfigOption(String),
+  Constant(bool),
   All(Vec<CfgPredicate>),
   Any(Vec<CfgPredicate>),
   Not(Box<CfgPredicate>),
+  /// A `cfg` that mentions `test` but does not read as a predicate. It counts
+  /// as depending on `test` and never as holding only in tests, so a form this
+  /// reader does not know fails closed.
+  Unreadable,
 }
 
 impl CfgPredicate {
@@ -24,33 +36,20 @@ impl CfgPredicate {
     Self::of_cfg(&syn::parse_str::<Meta>(body).ok()?)
   }
 
-  /// The predicate of `cfg(..)`, or `None` when `meta` is not a `cfg`.
+  /// The predicate of `cfg(..)`. `None` when `meta` is not a `cfg`, or when
+  /// it does not read as a predicate and does not mention `test`.
   pub(super) fn of_cfg(meta: &Meta) -> Option<Self> {
-    match meta {
-      | Meta::List(list) if list.path.is_ident("cfg") => match ast::meta_arguments(list).as_slice() {
-        | [predicate] => Some(Self::of(predicate)),
-        | _ => None,
-      },
-      | _ => None,
+    let Meta::List(list) = meta else {
+      return None;
+    };
+    if !list.path.is_ident("cfg") {
+      return None;
     }
-  }
-
-  fn of(meta: &Meta) -> Self {
-    if let Meta::List(list) = meta {
-      let arguments = ast::meta_arguments(list);
-      if list.path.is_ident("all") {
-        return Self::All(arguments.iter().map(Self::of).collect());
-      }
-      if list.path.is_ident("any") {
-        return Self::Any(arguments.iter().map(Self::of).collect());
-      }
-      if list.path.is_ident("not")
-        && let [negated] = arguments.as_slice()
-      {
-        return Self::Not(Box::new(Self::of(negated)));
-      }
+    match parse_cfg.parse2(list.tokens.clone()) {
+      | Ok(predicate) => Some(predicate),
+      | Err(_) if mentions_test(list.tokens.clone()) => Some(Self::Unreadable),
+      | Err(_) => None,
     }
-    Self::ConfigOption(meta.to_token_stream().to_string())
   }
 
   /// Whether the build that runs the tests and a build that does not can
@@ -60,13 +59,16 @@ impl CfgPredicate {
   /// `any(test, feature = "x")` in tests and in builds with the feature. All
   /// three put code in one build and not in the other.
   pub(super) fn depends_on_test(&self) -> bool {
+    if matches!(self, Self::Unreadable) {
+      return true;
+    }
     self.any_setting(|in_tests, outside_tests| in_tests != outside_tests)
   }
 
   /// Whether the predicate holds in no build that does not run the tests.
   /// `all(test, ..)` does; `not(test)` and `any(test, ..)` do not.
   pub(super) fn requires_test(&self) -> bool {
-    !self.any_setting(|_, outside_tests| outside_tests)
+    !matches!(self, Self::Unreadable) && !self.any_setting(|_, outside_tests| outside_tests)
   }
 
   /// Whether `found` is true for some setting of the options other than
@@ -86,6 +88,8 @@ impl CfgPredicate {
   fn holds(&self, enabled: &dyn Fn(&str) -> bool) -> bool {
     match self {
       | Self::ConfigOption(option) => enabled(option),
+      | Self::Constant(value) => *value,
+      | Self::Unreadable => false,
       | Self::All(predicates) => predicates.iter().all(|predicate| predicate.holds(enabled)),
       | Self::Any(predicates) => predicates.iter().any(|predicate| predicate.holds(enabled)),
       | Self::Not(predicate) => !predicate.holds(enabled),
@@ -101,6 +105,54 @@ impl CfgPredicate {
         predicates.iter().for_each(|predicate| predicate.collect_options(options));
       },
       | Self::Not(predicate) => predicate.collect_options(options),
+      | Self::Constant(_) | Self::Unreadable => {},
     }
   }
+}
+
+/// The one predicate of `cfg(..)`, with an optional trailing comma.
+fn parse_cfg(input: ParseStream<'_>) -> syn::Result<CfgPredicate> {
+  let predicate = parse_predicate(input)?;
+  if !input.is_empty() {
+    input.parse::<Token![,]>()?;
+  }
+  Ok(predicate)
+}
+
+/// A name, `name = "literal"`, or `name(predicate, ..)`. Keywords are names
+/// too, so `true` and `false` read as the constants.
+fn parse_predicate(input: ParseStream<'_>) -> syn::Result<CfgPredicate> {
+  let name = input.call(Ident::parse_any)?.to_string();
+  if input.peek(token::Paren) {
+    let content;
+    parenthesized!(content in input);
+    let text = format!("{name}({})", content.fork().parse::<TokenStream>()?);
+    let mut arguments: Vec<CfgPredicate> =
+      Punctuated::<CfgPredicate, Token![,]>::parse_terminated_with(&content, parse_predicate)?.into_iter().collect();
+    return Ok(match name.as_str() {
+      | "all" => CfgPredicate::All(arguments),
+      | "any" => CfgPredicate::Any(arguments),
+      | "not" if arguments.len() == 1 => CfgPredicate::Not(Box::new(arguments.remove(0))),
+      | _ => CfgPredicate::ConfigOption(text),
+    });
+  }
+  if input.peek(Token![=]) {
+    input.parse::<Token![=]>()?;
+    let value: Lit = input.parse()?;
+    return Ok(CfgPredicate::ConfigOption(format!("{name} = {}", value.to_token_stream())));
+  }
+  Ok(match name.as_str() {
+    | "true" => CfgPredicate::Constant(true),
+    | "false" => CfgPredicate::Constant(false),
+    | _ => CfgPredicate::ConfigOption(name),
+  })
+}
+
+/// Whether `tokens` contain the name `test` anywhere.
+fn mentions_test(tokens: TokenStream) -> bool {
+  tokens.into_iter().any(|token| match token {
+    | TokenTree::Ident(ident) => ident == "test",
+    | TokenTree::Group(group) => mentions_test(group.stream()),
+    | _ => false,
+  })
 }

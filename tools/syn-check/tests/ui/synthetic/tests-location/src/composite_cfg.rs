@@ -38,3 +38,20 @@ fn feature_named_test() {}
 
 #[cfg_attr(test, derive(Debug))]
 struct Traced;
+
+// 真偽の定数（`cfg(true)`、`cfg(false)`）も、ほかの設定と同じに解く。`any(test, true)` は常に成り立つ。
+#[cfg(all(test, true))]
+fn with_true() {}
+
+#[cfg(any(test, true))]
+fn always_true() {}
+
+#[cfg(any(test, false))]
+fn test_or_false() {}
+
+// 述語として読めない cfg は、test を含むなら違反にする。
+#[cfg(all(test, a::b))]
+fn unreadable() {}
+
+#[cfg(all(unix, a::b))]
+fn unreadable_without_test() {}
