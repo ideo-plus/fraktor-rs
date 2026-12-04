@@ -18,8 +18,8 @@
 //! depend on linkme.
 //!
 //! fraktor-testkit lists only fraktor-actor among the crates the macro's
-//! expansion could name, so the expansion compiles only through the linkme
-//! that fraktor-actor re-exports (#277). The test then checks that the
+//! expansion could name, so the expansion compiles only through the paths
+//! of fraktor-actor itself (#277, #1044). The test then checks that the
 //! registration reaches a system the test creates with nothing listed.
 
 use std::sync::Arc;
