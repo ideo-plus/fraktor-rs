@@ -18,7 +18,6 @@
 //! Checked against Pekko v2.0.0 for subscriber watches and unhandled-message forwarding.
 
 use alloc::{format, string::ToString};
-use std::sync::mpsc;
 
 use quint_connect::{
   runner::{run_test, Config, TestConfig},
@@ -27,6 +26,7 @@ use quint_connect::{
 use serde::Deserialize;
 
 use super::super::{ActorEventBus, SharedSubscriptions};
+use super::mpsc;
 use crate::kernel::{
   actor::{Logging::Debug, UnhandledMessage},
   actor_ref::ActorRef,

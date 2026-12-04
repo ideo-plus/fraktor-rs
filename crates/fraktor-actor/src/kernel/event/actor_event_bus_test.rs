@@ -1,5 +1,5 @@
 use alloc::vec;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventStream;
@@ -7,7 +7,6 @@ use crate::kernel::tests::ChannelBoundary;
 
 use super::ActorEventBus;
 
-#[path = "event_bus_cleanup_mbt_test.rs"]
 mod event_bus_cleanup_mbt_test;
 
 #[test]
