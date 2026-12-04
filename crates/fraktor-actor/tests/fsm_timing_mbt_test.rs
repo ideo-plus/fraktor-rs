@@ -478,26 +478,26 @@ struct Difference {
   expected: Compare,
 }
 
-fn replay(trace: Vec<Step>, tick_ms: u64, progress: &Progress) -> Result<(), Difference> {
+fn replay(trace: Vec<Step>, tick_ms: u64, progress: &Progress) -> Result<(), Box<Difference>> {
   let mut world = World::new(tick_ms);
   for (index, step) in trace.into_iter().enumerate() {
     *progress.lock().unwrap() = format!("step {index} ({}) at {} ms", step.step, step.time);
     let failure = world.apply(&step).unwrap_or_else(|error| panic!("step {index} ({}): {error}", step.step));
     let observed = world.observe(&step.compare, failure);
     if observed != step.compare {
-      return Err(Difference { index, action: step.step, observed, expected: step.compare });
+      return Err(Box::new(Difference { index, action: step.step, observed, expected: step.compare }));
     }
   }
   Ok(())
 }
 
-fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), Difference> {
+fn replay_within_limit(label: &str, trace: Vec<Step>) -> Result<(), Box<Difference>> {
   replay_with_tick(label, trace, DEFAULT_TICK_MS)
 }
 
 /// Replays `trace` on a thread of its own, and fails with the step it had
 /// reached when it does not answer within REPLAY_LIMIT.
-fn replay_with_tick(label: &str, trace: Vec<Step>, tick_ms: u64) -> Result<(), Difference> {
+fn replay_with_tick(label: &str, trace: Vec<Step>, tick_ms: u64) -> Result<(), Box<Difference>> {
   assert!(!trace.is_empty(), "{label}: the fixture holds steps");
   let progress: Progress = Arc::new(Mutex::new(String::from("before the first step")));
   let (answer, answered) = mpsc::channel();
@@ -532,8 +532,9 @@ fn fsm_timing_rejects_timer_boundary_mutants() {
       let index = mutant.steps.len() - 1;
       let expected = mutant.steps[index].compare.clone();
       let correct = &case.steps[index];
-      let difference =
-        replay_with_tick(&label, mutant.steps, case.tick_ms).expect_err("the machine follows the mutant");
+      let Err(difference) = replay_with_tick(&label, mutant.steps, case.tick_ms) else {
+        panic!("{label}: the machine follows the mutant");
+      };
       assert_eq!((difference.index, &difference.action), (index, &correct.step), "{label}");
       assert_eq!(difference.observed, correct.compare, "{label}");
       assert_eq!(difference.expected, expected, "{label}");
