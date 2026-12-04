@@ -11,7 +11,12 @@ fn violations(layout: Layout, fixture: &str) -> Vec<(usize, String)> {
   let options = Options { layout, rules: Some(vec!["cfg-std-forbid".to_string()]) };
   let report = syn_check::run(&[PathBuf::from(ROOT).join(fixture)], &options).expect("run the checker");
   assert!(report.parse_failures.is_empty(), "{:?}", report.parse_failures);
-  report.violations.into_iter().map(|violation| (violation.position.line, violation.message)).collect()
+  report
+    .violations
+    .into_iter()
+    .filter(|violation| violation.rule == "cfg-std-forbid")
+    .map(|violation| (violation.position.line, violation.message))
+    .collect()
 }
 
 fn lines(layout: Layout, fixture: &str) -> Vec<usize> {
@@ -78,8 +83,8 @@ fn ng_kernel_tests_declared_under_cfg_test_are_exempt() {
 }
 
 #[test]
-fn ng_a_comment_suppresses_the_next_element_only() {
-  assert_eq!(lines(Layout::Ng, "crates/actor/src/kernel/suppressed.rs"), vec![9]);
+fn ng_a_comment_suppresses_nothing() {
+  assert_eq!(lines(Layout::Ng, "crates/actor/src/kernel/suppressed.rs"), vec![4, 6, 9]);
 }
 
 #[test]

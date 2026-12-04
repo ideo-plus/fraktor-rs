@@ -14,6 +14,7 @@ const INLINE_MODULE: &str = "inline-module";
 const CFG_TEST_ITEM: &str = "cfg-test-item";
 const TEST_ATTRIBUTE: &str = "test-attribute";
 const INNER_CFG_TEST: &str = "inner-cfg-test";
+const SUPPRESSION: &str = "suppression";
 
 type Finding = (usize, usize, &'static str);
 
@@ -37,12 +38,13 @@ fn run(fixture: &str, layout: &str) -> Vec<Finding> {
     .expect("violations")
     .iter()
     .map(|violation| {
-      assert_eq!(violation["rule"], "tests-location");
-      (
-        as_usize(&violation["line"]),
-        as_usize(&violation["column"]),
-        kind(violation["message"].as_str().expect("message")),
-      )
+      let message = violation["message"].as_str().expect("message");
+      let kind = match violation["rule"].as_str() {
+        | Some("tests-location") => kind(message),
+        | Some("suppression") => SUPPRESSION,
+        | rule => panic!("unexpected rule {rule:?}: {message}"),
+      };
+      (as_usize(&violation["line"]), as_usize(&violation["column"]), kind)
     })
     .collect()
 }
@@ -216,17 +218,40 @@ fn ng_crate_layout_needs_no_other_predicate() {
   assert_eq!(findings("crates/node/src/actor_cell.rs"), vec![(8, 1, INLINE_MODULE), (9, 5, TEST_ATTRIBUTE)]);
 }
 
-// 抑制コメントは次の要素全体にかかり、モジュールの中の報告も消す。要素の外は消さない。
+// 抑制コメントは違反になり、何も抑制しない（#1044）。
 #[test]
-fn allow_comment_covers_the_whole_module() {
-  assert_eq!(findings("src/suppressed.rs"), vec![(12, 1, TEST_ATTRIBUTE)]);
+fn allow_comment_does_not_suppress() {
+  assert_eq!(
+    findings("src/suppressed.rs"),
+    vec![
+      (1, 1, SUPPRESSION),
+      (2, 1, CFG_TEST_ITEM),
+      (4, 1, INLINE_MODULE),
+      (5, 5, CFG_TEST_ITEM),
+      (8, 5, TEST_ATTRIBUTE),
+      (12, 1, TEST_ATTRIBUTE),
+    ]
+  );
   let report = check("src/suppressed.rs", "ng");
-  assert_eq!(report["suppressions"][0]["used"], true);
+  assert!(report["suppressions"].is_null());
 }
 
 #[test]
-fn allow_file_comment_covers_the_file() {
-  assert_eq!(findings("src/suppressed_file.rs"), Vec::<Finding>::new());
+fn allow_file_comment_does_not_suppress() {
+  assert_eq!(
+    findings("src/suppressed_file.rs"),
+    vec![(1, 1, SUPPRESSION), (2, 1, INLINE_MODULE), (3, 5, TEST_ATTRIBUTE)]
+  );
+}
+
+// 新しく足した抑制コメントは抜け道にならない。関数の中の `allow(tests-location)` も、
+// ほかのルールと並べた `allow(tests-location, module-wiring)` も違反になり、何も抑制しない。
+#[test]
+fn new_allow_comment_is_not_a_way_around() {
+  assert_eq!(
+    findings("src/suppressed_compound.rs"),
+    vec![(3, 5, SUPPRESSION), (8, 1, SUPPRESSION), (9, 1, CFG_TEST_ITEM)]
+  );
 }
 
 // ルールは `#[allow]` 属性を読まない。旧 lint 名を書いても抑制にならない。

@@ -9,9 +9,9 @@ pub mod child {
   }
 }
 
-// syn-check: allow(module-wiring) -- 旧 UI の許可ケース（直前の行のコメント）
+// allow module_wiring::no_parent_reexport
 pub use child::sub::Thing;
-// syn-check: allow(module-wiring) -- 旧 UI の許可ケース（行末のコメント）
+
 pub use child::sub::Other; // allow module_wiring::no_parent_reexport
 
 fn main() {}

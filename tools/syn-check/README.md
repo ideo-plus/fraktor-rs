@@ -39,13 +39,10 @@ JSON の出力は次の形である。
   "rules": ["mod-file", "module-examples", "..."],
   "summary": {
     "files_checked": 1, "violations": 1, "violations_by_rule": {"type-per-file": 1},
-    "suppressions": 0, "parse_failures": 0, "elapsed_ms": 1
+    "parse_failures": 0, "elapsed_ms": 1
   },
   "violations": [
     {"rule": "type-per-file", "path": "crates/x/src/a.rs", "line": 3, "column": 1, "message": "..."}
-  ],
-  "suppressions": [
-    {"path": "crates/x/src/b.rs", "line": 5, "scope": "next", "rules": ["type-per-file"], "reason": "...", "used": true}
   ],
   "parse_failures": [{"path": "crates/x/src/c.rs", "message": "..."}]
 }
@@ -70,24 +67,15 @@ JSON の出力は次の形である。
 
 旧 lint のうち 2 本は入れていない。redundant-fqcn は、`use` のスコープと名前衝突のモデルが要るので見送った。let-underscore-forbid は型情報が要るので syn では作れない。clippy の `let_underscore_must_use` で代替する方針が決まっている。
 
-## 抑制コメント
+## 抑制コメントは使えない（#1044）
 
-旧 lint は `#[allow(<lint>)]` 属性で許可していた。stable の rustc は、`#[allow(tool::lint)]` の形をエラー（E0710）にし、素の名前を `unknown_lints` の警告にする。clippy のゲートは `-D warnings` なので、どちらも通らない。そこでコメントに置き換えた。
+違反を抑制する手段は無い。規則に当たったら、規則の目的に合う構造（モジュールの置き方、名前の付け方、参照の仕方）に直す。
 
-```rust
-// syn-check: allow(type-per-file) -- 外部仕様の型を 1 か所にまとめるため
-pub enum Second {}
+`syn-check:` で始まるコメントは、規則も理由も問わず、それ自体がルール `suppression` の違反になり、何も抑制しない。`allow(..)`、`allow-file(..)`、承認の記載を書いた理由、規則を並べた指定のどれも同じである。行のコメント、行末のコメント、ブロックのコメント、doc コメントのどれに書いても、大文字で書いても、`--rules` でどのルールを選んでも報告する。
 
-// syn-check: allow-file(mod-file) -- cargo が tests/common/mod.rs の形を要求するため
-```
+旧 lint は `#[allow(<lint>)]` 属性で許可していたが、新チェッカーは `#[allow]` 属性も読まない。
 
-- `allow` は、次の行（コメント行は飛ばす）から始まる構文要素の全体にかかる。アイテムの上に書けば、その中身にもかかる。旧 `#[allow]` と同じ範囲である。空行をはさむと、どこにもかからない。
-- `allow-file` はファイル全体にかかる。
-- ルールは `,` で区切って複数書ける。
-- 理由（`--` の後ろ）は必須である。理由が無い、ルール名が違う、形が違うコメントは、ルール `suppression` の違反として報告する。その違反は抑制できない。
-- doc コメント（`///`、`//!`）の中の指定は読まない。
-
-抑制は監査できる。JSON の `suppressions` に、すべての抑制コメントの場所、対象ルール、理由、その実行で実際に違反を抑えたかどうか（`used`）が入る。`--format text` でも 1 行ずつ出る。
+設計と、CI での守り方は [docs/design/issue-1044-syn-check-suppression.md](../../docs/design/issue-1044-syn-check-suppression.md) にある。
 
 ## 配置（layout）
 
@@ -108,8 +96,8 @@ pub enum Second {}
 
 旧 lint の UI テスト（`tests/ui/*.rs` と `.stderr`）を `tests/ui/legacy/` にそのまま取り込み、新チェッカーの結果と突き合わせた。期待は `.stderr` の診断の位置から機械的に読む。
 
-- 9 本の旧 lint の 65 ケースが、すべて一致した。差異は 0 件、不一致は 0 件である。
-- フィクスチャを変更したのは 5 ファイルである。どれも、旧 `#[allow]` 属性か旧形式の許可コメントで通していたケースに、抑制コメントを足したものである。4 ファイルでは空行か旧コメントの行を置き換えたので、行番号は動いていない。残る 1 ファイル（`mod-file/auxiliary/suppressed/mod.rs`）は先頭に 1 行足したが、このファイルに期待出力は無い。`.stderr` は 1 つも変更していない。
+- 9 本の旧 lint の 65 ケースのうち、60 ケースが一致した。残る 5 ケースは意図した差異で、不一致は 0 件である。
+- 5 ケースは、旧 lint が `#[allow]` 属性か許可コメントで通していたケースである。新チェッカーには抑制の手段が無いので、旧 lint が許可していた箇所も違反として報告する（#1044）。フィクスチャは取り込んだときのまま変えていない。`.stderr` も 1 つも変更していない。
 - ルールごとの対応表は `tests/ui/legacy/<旧 lint>/RESULTS.md` に、まとめは [tests/ui/legacy/SUMMARY.md](tests/ui/legacy/SUMMARY.md) にある。どちらもテストが生成し、古くなるとテストが落ちる。
 - tests-location は旧 UI テストが同梱されていなかった。旧 `lib.rs` の分岐を合成フィクスチャ 16 件で覆った。期待値は旧 `lib.rs` の読解から書いたもので、旧 lint を走らせた結果ではない。
 
@@ -204,7 +192,7 @@ syn は構文だけを見る。次のものは見えない。
 ### 全体
 
 1. **CLI の形。** 位置引数でパスを取り、JSON を標準出力に出し、違反があれば 1 で終わる。パースできないファイルも 1 にした。検証できないファイルを合格にしないためである。
-2. **抑制の形。** コメント指定（`allow` と `allow-file`）にした。理由を必須にした。使われなかった抑制は `used: false` と出すだけで、違反にはしていない。ディレクトリ単位やクレート単位の除外設定は入れていない。
+2. **抑制の形。** 抑制の手段は無い（#1044 で消した）。`syn-check:` のコメントは違反になる。ディレクトリ単位やクレート単位の除外設定も入れていない。
 3. **旧 `#[allow]` 属性を読まないこと。** 旧コードを新チェッカーに通すと、属性で許可されていた箇所が違反になる（旧コーパスで 12 件）。fraktor-ng-rs は旧コードを持ち込まないので、影響は無い見込みである。
 4. **cfg で外れるコードも検査すること。** テスト、ベンチ、無効なフィーチャの下のコードも検査する。旧 CI より範囲が広い。ルールごとの扱いは次のとおりである。
    - type-per-file と ambiguous-suffix は、旧実装がテスト側のパスを除外しているので、そのまま除外する。
