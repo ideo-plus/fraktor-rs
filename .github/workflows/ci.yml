@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants]
+        options: [all, check, quint, no-std-reentry, kernel-no-std, id-allocator, execution-host-link-check, execution-host-link-check-windows, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants]
         default: all
 
 jobs:
@@ -438,6 +438,36 @@ jobs:
           rustup target add thumbv7em-none-eabihf
           python3 tools/execution-host-link-check/check_test.py
           python3 tools/execution-host-link-check/check.py
+
+  # The deadline link controls of A2 (#931 S10) with MSVC's link.exe, in debug
+  # and release, and in release again with identical COMDAT folding turned on
+  # (/OPT:ICF), which could fold two invocations' markers into one address.
+  # A branch run only: `-f jobs=execution-host-link-check-windows`. check.py
+  # does not run nm on Windows, so the rows carry no symbol counts.
+  execution-host-link-check-windows:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.jobs == 'execution-host-link-check-windows' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/execution-host-link-check/deadline
+      # pwsh does not stop when a command fails (#1034); bash runs with -e.
+      - name: deadline link controls, MSVC (#931 S10)
+        shell: bash
+        run: |
+          python tools/execution-host-link-check/check_test.py
+          python tools/execution-host-link-check/check.py --only deadline
+      - name: deadline link controls, MSVC release with /OPT:ICF
+        # Runs also when the rows above found an unexpected result.
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RUSTFLAGS: -C link-arg=/OPT:ICF
+        run: python tools/execution-host-link-check/check.py --only deadline --profiles release --label "/OPT:ICF"
 
   # Where an embedded binary's `library_extension!` registrations land
   # (#1013, #852). The real fraktor-actor without std is linked for

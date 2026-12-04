@@ -27,13 +27,15 @@ port は本物の `crates/fraktor-actor-port` を使う。記号の宣言（`exe
 
 ### A2 の対照（`deadline/`、#931 S10）
 
-設計は `docs/design/issue-931-s10-proposals.md` の §11〜16 と補足6。期限の時計は2つ目の記号で、`define_execution_host!(Host, deadlines)` の1回の呼び出しが host の記号と一緒に定める。kernel が参照するのは、期限つきの ask の期限を積むコード（feature `blocking-api`）だけである。
+設計は `docs/design/issue-931-s10-proposals.md` の §11〜16 と補足6。期限の時計は2つ目の記号で、`define_execution_host!(Host, deadlines)` の1回の呼び出しが host の記号と一緒に定める。
 
-- 記号の型の2つの案を、どの対照でも両方流す。案 b（`deadline (b)` の行）は本物の port（0.0.0）で、host の記号の型を変えず、印を3つ目の記号 `__fraktor_actor_port_execution_host_provider_v0_0_0` に置く。案 a（`deadline (a)` の行、feature `variant-a`）は fixture の port `deadline/port-v0-1-0`（0.1.0）で、host の記号が印と host の組を返し、名前の版が上がる。
-- `kernel/`：`execution_context()` で host の記号を、`blocking-api` のときの `ask_with_deadline` で期限の記号を参照する。
+- 2つの案を、どの対照でも両方流す。案 a（`deadline (a)` の行）は本物の port（0.1.0）で、host の記号と期限の記号がそれぞれ、呼び出しの印と値の組を返す。案 c（`deadline (c)` の行、feature `variant-record`）は fixture の port `deadline/port-record`（0.2.0）で、期限つきの host は、host と時計の両方を持つ1つの記録の記号であり、`blocking-api` の kernel は host もその記録から読む。案 b（印を3つ目の記号に置く）は前の回で測り（補足6 §22）、今は組まない。
+- `kernel/`：`execution_context()` で host の記号を、`blocking-api` のときの `ask_with_deadline` で期限の記号を参照する。`start()` は本物の kernel の `ActorSystem::start` に当たり、`blocking-api` のとき `deadline_timer()` を1回呼ぶ。だから、期限の host の無いバイナリは、ask を呼ばなくても期限の記号の名前つきでリンクに失敗する（対照 (iii)）。`start-reference-*` は、選ばなかった仕組み（参照なし、`#[used]` の static、`black_box` を通した番地）に替えるつまみで、記録だけの行に使う。
 - `host-with-deadlines/`（B、`define_execution_host!(Host, deadlines)`）、`host-only/`（A、`define_execution_host!(Host)`）、`old-host/`（A2 の前のバンドルが定める形：v0_0_0 の host の記号だけを手で書いたもの）。host は文脈の番号で見分ける。
-- `user/` の `ask` は host の名前を出し、期限つきの ask の期限が来たかを出す。`no_ask` は host の名前だけを出す。check.py は「どの提供元の host が選ばれたか」と「期限が来たか、印の比べの panic か、リンクの誤りか」を行に書く。
+- `user/` の `ask` は host の名前を出し、系を開始し、期限つきの ask の期限が来たかを出す。`no_ask` は host の名前を出して系を開始するだけである。check.py は「どの提供元の host が選ばれたか」と「期限が来たか、印の比べの panic か、リンクの誤りか」を行に書く。
 - 対照 (ii)（マクロどうしの混在）は、B が選ばれて期限が来るか、A が選ばれて印の比べで panic するか、重複のリンクの誤りの3つを期待どおりとし、それ以外（A が選ばれたのに panic しないなど）を失敗にする。
+- `marker_probe` は、`marker-probe-a` と `marker-probe-b` が `define_execution_host!` の印と同じ形で宣言した `static PROVIDER: u8 = 0;` の番地を比べ、リンカが2つを1つにまとめたか（`markers folded`）を出す。記録だけ。
+- Windows（MSVC）は、ブランチだけの `execution-host-link-check-windows` のジョブ（`gh workflow run ci.yml --ref <ブランチ> -f jobs=execution-host-link-check-windows`）で、`check.py --only deadline` を debug と release で、さらに release を `RUSTFLAGS=-C link-arg=/OPT:ICF` で流す。Windows では `nm` を使わないので、記号の数と目的のファイルの検査は飛ばし、行にそう書く。
 
 ## 流し方
 
