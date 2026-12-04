@@ -10,7 +10,8 @@ scripts/quint_run_fixtures.py writes its fixtures, in two files:
 - handle_traces.json: the runs that follow the handle step by step (the
   probes, the mailbox, the stop, the restart, the watchers), and the runs
   that take one of the spec's bug actions, which the replay must reject at
-  that action.
+  that action. Its mutant loses the stop that a direct receive queues
+  elsewhere than on the calling-thread dispatcher.
 
     python3 scripts/test_actor_ref_traces.py          # rewrite the fixtures
     python3 scripts/test_actor_ref_traces.py --check  # fail if one differs
@@ -53,6 +54,7 @@ HANDLE = Fixture(
         "directReceiveStopsOnCallingThreadTest",
         "startFailureStopsTest",
         "directReceiveKeepsTheQueueTest",
+        "directReceiveStopWaitsForTheMailboxTest",
         "bugProbeToDeadLettersTest",
         "bugStopWithoutMarkTest",
         "bugReadWithoutProbeTest",
@@ -63,6 +65,16 @@ HANDLE = Fixture(
     ),
     fields=("ctd", "timeout", "phase", "generation", "instState", "mailbox", "processedSeq", "lastSeq",
             "snapState", "snapGen", "terminated", "notified", "probeLeak", "timeouts", "userSent", "userDone"),
+    mutants=(
+        # Elsewhere than on the calling-thread dispatcher, the stop that
+        # `receive` queued is lost; the system's next run (a tick, which the
+        # model now allows) stops the actor, and the model keeps it running.
+        Mutant("direct_stop_lost",
+               (("stopPending' = (selfStop and not(settlesNow)),", "stopPending' = false,"),
+                ('      .then(processStop)\n      .expect(terminated and phase == "stopped" and invariant)',
+                 '      .then(tick)\n      .expect(terminated and phase == "stopped" and invariant)')),
+               ("directReceiveStopWaitsForTheMailboxTest",)),
+    ),
 )
 
 

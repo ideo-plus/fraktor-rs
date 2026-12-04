@@ -775,6 +775,17 @@ module test_actor_ref {
       .then(deliverHead)
       .expect(instState == 2 and mailbox == List() and invariant)
 
+  // I11: elsewhere than on the calling-thread dispatcher, the stop that
+  // `receive` queued waits for the mailbox's own run, which then stops the
+  // actor.
+  run directReceiveStopWaitsForTheMailboxTest =
+    initWith(false, 0)
+      .then(start)
+      .then(directReceive(true))
+      .expect(stopPending and not(terminated) and invariant)
+      .then(processStop)
+      .expect(terminated and phase == "stopped" and invariant)
+
   run bugProbeToDeadLettersTest =
     init
       .then(start)

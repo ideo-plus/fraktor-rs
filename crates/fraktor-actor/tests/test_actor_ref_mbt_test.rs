@@ -441,6 +441,7 @@ struct HandleTraces {
   direct_receive_stops_on_calling_thread_test: Vec<HandleState>,
   start_failure_stops_test: Vec<HandleState>,
   direct_receive_keeps_the_queue_test: Vec<HandleState>,
+  direct_receive_stop_waits_for_the_mailbox_test: Vec<HandleState>,
   bug_probe_to_dead_letters_test: Vec<HandleState>,
   bug_stop_without_mark_test: Vec<HandleState>,
   bug_read_without_probe_test: Vec<HandleState>,
@@ -448,6 +449,12 @@ struct HandleTraces {
   bug_probe_overtakes_test: Vec<HandleState>,
   bug_notify_before_handle_test: Vec<HandleState>,
   bug_direct_skips_system_run_test: Vec<HandleState>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectStopLostTraces {
+  direct_receive_stop_waits_for_the_mailbox_test: Vec<HandleState>,
 }
 
 fn handle_traces() -> HandleTraces {
@@ -474,6 +481,7 @@ struct Shared {
   user_done: AtomicI64,
   fail_start: AtomicBool,
   fail_restart: AtomicBool,
+  hides_snapshot: bool,
 }
 
 /// The actor under the handle. Its state is the number of messages it
@@ -522,6 +530,9 @@ impl Actor for Counted {
   }
 
   fn underlying_snapshot(&self) -> Option<Box<dyn Any + Send + Sync>> {
+    if self.shared.hides_snapshot {
+      return None;
+    }
     Some(Box::new((self.generation, self.count)))
   }
 }
@@ -567,12 +578,17 @@ struct HandleObserved {
   mailbox: Vec<String>,
   processed_seq: i64,
   last_seq: i64,
-  snap_state: i64,
-  snap_gen: i64,
+  snapshot: String,
   terminated: bool,
   watcher: &'static str,
   probe_leak: bool,
   timeouts: i64,
+}
+
+/// The snapshot the handle holds: none before the first probe is processed,
+/// or the generation and the state of the instance that processed it.
+fn snapshot(generation: i64, state: i64) -> String {
+  format!("generation {generation}, state {state}")
 }
 
 fn queued(probe: bool, seq: i64) -> String {
@@ -601,8 +617,7 @@ impl HandleObserved {
       mailbox: state.mailbox.iter().map(|item| queued(item.probe, item.seq)).collect(),
       processed_seq: state.processed_seq,
       last_seq: state.last_seq,
-      snap_state: state.snap_state,
-      snap_gen: state.snap_gen,
+      snapshot: if state.processed_seq > 0 { snapshot(state.snap_gen, state.snap_state) } else { "none".to_string() },
       terminated: state.terminated,
       watcher,
       probe_leak: state.probe_leak,
@@ -644,13 +659,13 @@ impl HandleDriver {
   /// A system with a parent, the actor under it with its own handle, not yet
   /// started, a watcher of the actor, and a counter of the dead letters that
   /// carry none of the replay's own messages, which are the probes.
-  fn new(state: &HandleState) -> Self {
+  fn new(state: &HandleState, hides_snapshot: bool) -> Self {
     let mut spec = FraktorSpec::new(SPEC_SYSTEM_NAME);
     let clock = Arc::new(SecondsClock::default());
     spec.system().set_clock(clock.clone());
     let period = (state.timeout > 0)
       .then(|| Duration::from_secs(u64::try_from(state.timeout).expect("a period") * SECONDS_PER_TICK));
-    let shared = Arc::new(Shared { period, ..Shared::default() });
+    let shared = Arc::new(Shared { period, hides_snapshot, ..Shared::default() });
     let dead_probes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&dead_probes);
     let system = spec.system_mut();
@@ -710,7 +725,13 @@ impl HandleDriver {
     } else {
       "pending"
     };
-    let (snap_gen, snap_state) = self.handle.read_snapshot::<(i64, i64)>().unwrap_or((0, 0));
+    // A handle without a snapshot and one with a snapshot of another type
+    // are told apart from every snapshot the actor publishes.
+    let snapshot = match self.handle.read_snapshot::<(i64, i64)>() {
+      | Some((generation, state)) => snapshot(generation, state),
+      | None if self.handle.has_snapshot() => "of another type".to_string(),
+      | None => "none".to_string(),
+    };
     let number = |value: u64| i64::try_from(value).expect("a small number");
     HandleObserved {
       phase: phase.to_string(),
@@ -726,8 +747,7 @@ impl HandleDriver {
         .collect(),
       processed_seq: number(self.handle.processed_sequence()),
       last_seq: number(self.last_seq),
-      snap_state,
-      snap_gen,
+      snapshot,
       terminated: self.handle.is_terminated(),
       watcher: watcher_answer(*self.seen.lock().unwrap()),
       probe_leak: self.dead_probes.load(Ordering::SeqCst) > 0,
@@ -861,8 +881,14 @@ fn fail_steps(states: &[HandleState]) -> Vec<usize> {
 /// Replays a handle run up to the first step whose state differs from the
 /// model's, and answers that step with the table of the steps before.
 fn replay_handle(states: &[HandleState]) -> Result<(), Box<HandleDivergence>> {
+  replay_handle_on(states, false)
+}
+
+/// Replays a handle run on an actor that publishes its snapshot, or, with
+/// `hides_snapshot`, on one that publishes none.
+fn replay_handle_on(states: &[HandleState], hides_snapshot: bool) -> Result<(), Box<HandleDivergence>> {
   let fails = fail_steps(states);
-  let mut driver = HandleDriver::new(&states[0]);
+  let mut driver = HandleDriver::new(&states[0], hides_snapshot);
   let mut table = String::new();
   let mut divergence = None;
   let mut fused = false;
@@ -874,7 +900,7 @@ fn replay_handle(states: &[HandleState]) -> Result<(), Box<HandleDivergence>> {
       // A run that sets the model's state outright: a fresh system with the
       // actor started on the dispatcher that state names.
       driver.spec.terminate();
-      driver = HandleDriver::new(state);
+      driver = HandleDriver::new(state, hides_snapshot);
       driver.step("start");
     } else if fused {
       assert_eq!(action, "deliverHead", "a start that hands its queued item over is followed by its delivery");
@@ -912,6 +938,7 @@ fn the_handle_follows_every_step_of_the_model() {
     ("directReceiveStopsOnCallingThreadTest", traces.direct_receive_stops_on_calling_thread_test),
     ("startFailureStopsTest", traces.start_failure_stops_test),
     ("directReceiveKeepsTheQueueTest", traces.direct_receive_keeps_the_queue_test),
+    ("directReceiveStopWaitsForTheMailboxTest", traces.direct_receive_stop_waits_for_the_mailbox_test),
   ];
   let failures: Vec<String> = runs
     .iter()
@@ -1027,6 +1054,46 @@ fn the_replay_rejects_a_receive_that_leaves_its_stop_queued() {
       && !d.model.terminated
       && d.seen.phase == "stopped"
       && d.seen.terminated,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: elsewhere than on the calling-thread dispatcher, the stop
+// that `receive` queued is lost, so the model keeps the actor running through
+// the next run of the system; the system stops it then.
+#[test]
+fn the_replay_rejects_a_direct_stop_that_is_lost() {
+  let traces: DirectStopLostTraces =
+    itf::from_str(include_str!("fixtures/test_actor_ref/handle_direct_stop_lost_traces.json"))
+      .expect("decode the lost stop mutant");
+  let d = rejected(&traces.direct_receive_stop_waits_for_the_mailbox_test);
+  assert!(
+    d.index == 3
+      && d.action == "tick"
+      && d.model.phase == "running"
+      && !d.model.terminated
+      && d.seen.phase == "stopped"
+      && d.seen.terminated,
+    "{d:?}\n{}",
+    d.table
+  );
+}
+
+// Negative control: an actor that publishes no snapshot leaves the handle
+// without one once its probe is processed; the model has the snapshot of the
+// instance that processed it.
+#[test]
+fn the_replay_rejects_a_handle_without_a_snapshot() {
+  let d = match replay_handle_on(&handle_traces().read_sees_processed_messages_test, true) {
+    | Ok(()) => panic!("the system follows the model without a snapshot"),
+    | Err(divergence) => divergence,
+  };
+  assert!(
+    d.index == 7
+      && d.action == "deliverHead"
+      && d.model.snapshot == "generation 0, state 2"
+      && d.seen.snapshot == "none",
     "{d:?}\n{}",
     d.table
   );
