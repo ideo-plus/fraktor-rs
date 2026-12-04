@@ -513,6 +513,17 @@ def step_relative_paths(tree: Tree) -> None:
         tree.write(path, text)
 
 
+def step_kernel_test_imports(tree: Tree) -> None:
+    """Tests of the blocking waits that leaned on the bundle's std prelude.
+    The kernel crate is `no_std`, and its tests now build with `blocking-api`."""
+    replace_once(
+        tree,
+        f"{NEW_SOURCE}/actor_system/termination_wait_error_test.rs",
+        "use core::time::Duration;\nuse std::sync::Arc;\n",
+        "use alloc::string::ToString;\nuse core::time::Duration;\nuse std::sync::Arc;\n",
+    )
+
+
 def step_build_scripts(tree: Tree) -> None:
     """Item 2: the bundle's build script keeps only what `links` needs."""
     path = f"{BUNDLE}/build.rs"
@@ -1026,6 +1037,7 @@ STEPS = (
     step_blocking_feature,
     step_doc_examples,
     step_relative_paths,
+    step_kernel_test_imports,
     step_build_scripts,
     step_bundle_manifest,
     step_bundle_root,
