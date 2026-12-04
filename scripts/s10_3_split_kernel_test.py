@@ -79,6 +79,19 @@ class TextTransformsTest(unittest.TestCase):
             "use fraktor_actor::kernel::x;\n",
         )
 
+    def test_includes_keep_naming_the_same_file_after_the_move(self) -> None:
+        old = f"{split.OLD_SOURCE}/executor/stage4a/a_test.rs"
+        new = f"{split.NEW_SOURCE}/executor/stage4a/a_test.rs"
+        text = (
+            'const A: &str = include_str!("../../../../tests/x_traces.json");\n'
+            'const B: &[u8] = include_bytes!("../sibling.bin");\n'
+        )
+        self.assertEqual(
+            split.rewrite_includes(text, old, new),
+            'const A: &str = include_str!("../../../../../fraktor-actor/tests/x_traces.json");\n'
+            'const B: &[u8] = include_bytes!("../sibling.bin");\n',
+        )
+
     def test_runs_of_one_line_uses_sort_as_rustfmt_does(self) -> None:
         text = (
             "use core::time::Duration;\n"
@@ -284,6 +297,11 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(sorted(bundle["target"]), ['cfg(not(target_has_atomic = "64"))'])
         self.assertIn("fraktor-actor-kernel/blocking-api", bundle["features"]["std"])
         self.assertEqual(bundle["features"]["test-support"], ["fraktor-actor-kernel/test-support"])
+
+    def test_every_include_of_the_kernel_names_an_existing_file(self) -> None:
+        for path in (self.root / split.NEW_SOURCE).rglob("*.rs"):
+            for match in split.INCLUDE.finditer(path.read_text(encoding="utf-8")):
+                self.assertTrue((path.parent / match.group(2)).is_file(), f"{path}: {match.group(2)}")
 
     def test_no_cfg_of_the_blocking_api_is_left(self) -> None:
         self.assertEqual(

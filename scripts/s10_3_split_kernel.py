@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import posixpath
 import re
 import subprocess
 import sys
@@ -121,9 +122,11 @@ HOOKS = (
      "and the CI steps that run kernel lib tests through -p fraktor-actor: quint-connect MBT (_mbt_test::), "
      "fsm-timer-scan-coverage and condition-one-coverage (target.name == fraktor_actor), cargo-mutants "
      "(-p/--test-package fraktor-actor)."),
-    ("KERNEL-MBT-SPECS", "decision", "The kernel's MBT tests read 19 spec files as `specs/<name>.qnt`, relative "
-     "to the package directory, which becomes crates/fraktor-actor-kernel; the specs stay in "
-     "crates/fraktor-actor/specs (the 3 under ../../docs/design/specs resolve the same from both crates)."),
+    ("FIXTURES-AND-SPECS", "decision", "The kernel's unit tests include 24 trace fixtures from "
+     "crates/fraktor-actor/tests and read 19 specs from crates/fraktor-actor/specs. The script keeps them "
+     "where they are and points the kernel's tests across to the bundle's directory (step_relative_paths), "
+     "so nothing changes for the regenerating scripts, quint-verify.json and the bundle's replay tests. "
+     "Moving them into the kernel crate instead is a layout decision."),
     ("SYN-CHECK-FIXTURES", "manual", "Removing the transition rejects the today-layout fixtures. Tests that "
      "change: the_listed_reexports_from_the_workspace_port_crate_pass, reexports_outside_the_port_list_still_fail, "
      "a_crate_named_like_the_port_but_not_the_workspace_one_fails, a_listed_leaf_inside_an_inline_module_or_a_"
@@ -476,6 +479,38 @@ def step_doc_examples(tree: Tree) -> None:
     """S10-2 item 3: the kernel's doc examples name `fraktor_actor_kernel`."""
     for path in (f"{KERNEL}/src/kernel.rs", *tree.files(NEW_SOURCE, ".rs")):
         tree.write(path, rewrite_doc_examples(tree.read(path)))
+
+
+INCLUDE = re.compile(r'(include_(?:str|bytes)!\(\s*")([^"]+)(")')
+PACKAGE_RELATIVE_SPEC = '"specs/'
+
+
+def rewrite_includes(text: str, old_file: str, new_file: str) -> str:
+    """Keeps each `include_str!`/`include_bytes!` path naming the file it named
+    before the move. A path into the moved tree moves with it and stays."""
+    old_dir, new_dir = posixpath.dirname(old_file), posixpath.dirname(new_file)
+
+    def keep(match: re.Match[str]) -> str:
+        literal = match.group(2)
+        target = posixpath.normpath(posixpath.join(old_dir, literal))
+        if target == OLD_SOURCE or target.startswith(OLD_SOURCE + "/"):
+            return match.group(0)
+        return match.group(1) + posixpath.relpath(target, new_dir) + match.group(3)
+
+    return INCLUDE.sub(keep, text)
+
+
+def step_relative_paths(tree: Tree) -> None:
+    """The kernel's tests read fixtures and specs that stay in the bundle's
+    directory: compile-time includes keep naming the same files, and the
+    package-relative `specs/` paths of the MBT tests name the bundle's specs
+    (hook FIXTURES-AND-SPECS)."""
+    bundle_dir = BUNDLE.split("/")[-1]
+    for path in tree.files(NEW_SOURCE, ".rs"):
+        old_path = OLD_SOURCE + path[len(NEW_SOURCE):]
+        text = rewrite_includes(tree.read(path), old_path, path)
+        text = text.replace(PACKAGE_RELATIVE_SPEC, f'"../{bundle_dir}/specs/')
+        tree.write(path, text)
 
 
 def step_build_scripts(tree: Tree) -> None:
@@ -990,6 +1025,7 @@ STEPS = (
     step_kernel_crate,
     step_blocking_feature,
     step_doc_examples,
+    step_relative_paths,
     step_build_scripts,
     step_bundle_manifest,
     step_bundle_root,
