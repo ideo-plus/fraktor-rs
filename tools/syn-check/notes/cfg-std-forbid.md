@@ -34,6 +34,10 @@
 - 同じ例外を、sibling test hook にも適用した。`<module>_test.rs` は、隣の `<module>.rs` にある
   `#[cfg(test)] #[path = "<module>_test.rs"] mod tests;` で宣言されていれば丸ごと許す。tests-location が求める形が
   これなので、テストファイルはふつう自分の名前では宣言されない。`cfg(test)` の無い `#[path]` 宣言は例外にしない
+- `#[path]` で読む `<module>_test.rs` が宣言した子のモジュール（`mod <name>;`）も、同じ例外の鎖でたどる（#995）。
+  `#[path]` で読むファイルは、mod.rs と同じに、宣言した子を自分のディレクトリから読む。単体試験のファイルが MBT
+  （`<name>_mbt_test.rs`）や補助のモジュールをこの形で宣言する。親の `<dir>.rs` に宣言が無いときだけ、同じディレクトリの
+  `*_test.rs` のうち sibling test hook で読まれるものを探す。名前が `_test.rs` で終わるだけのファイルは例外にしない
 - 旧 lint が `#[allow(cfg_std_forbid)]` を見たとき、その属性以降を囲むアイテムの終わりまで許していた挙動は、コメント指定に置き換えた（下記）
 - lint レベルの近似で拾えないもの：`Cargo.toml` の `[lints]`、`RUSTFLAGS` や dylint の設定、`#![cfg_attr(..., deny(cfg_std_forbid))]`、
   親モジュールの `#[deny(cfg_std_forbid)] mod x;`、アイテムの外側属性の `#[deny]`。どれも 1 ファイルの構文からは決まらない

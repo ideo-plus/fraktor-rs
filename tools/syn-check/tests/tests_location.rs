@@ -14,6 +14,8 @@ const INLINE_MODULE: &str = "inline-module";
 const CFG_TEST_ITEM: &str = "cfg-test-item";
 const TEST_ATTRIBUTE: &str = "test-attribute";
 const INNER_CFG_TEST: &str = "inner-cfg-test";
+const SUPPRESSION: &str = "suppression";
+const CRATE_ROOTS_UNKNOWN: &str = "crate-roots-unknown";
 
 type Finding = (usize, usize, &'static str);
 
@@ -37,12 +39,13 @@ fn run(fixture: &str, layout: &str) -> Vec<Finding> {
     .expect("violations")
     .iter()
     .map(|violation| {
-      assert_eq!(violation["rule"], "tests-location");
-      (
-        as_usize(&violation["line"]),
-        as_usize(&violation["column"]),
-        kind(violation["message"].as_str().expect("message")),
-      )
+      let message = violation["message"].as_str().expect("message");
+      let kind = match violation["rule"].as_str() {
+        | Some("tests-location") => kind(message),
+        | Some("suppression") => SUPPRESSION,
+        | rule => panic!("unexpected rule {rule:?}: {message}"),
+      };
+      (as_usize(&violation["line"]), as_usize(&violation["column"]), kind)
     })
     .collect()
 }
@@ -68,6 +71,7 @@ fn kind(message: &str) -> &'static str {
     ("本番モジュールに", CFG_TEST_ITEM),
     ("テスト関数は", TEST_ATTRIBUTE),
     ("テストファイル内で", INNER_CFG_TEST),
+    ("crate の根を", CRATE_ROOTS_UNKNOWN),
   ]
   .into_iter()
   .find(|(prefix, _)| message.starts_with(prefix))
@@ -132,13 +136,163 @@ fn hooks_that_do_not_match_exactly_are_cfg_test_items() {
   );
 }
 
-// find_cfg_test_items は `#[cfg(test)]` の完全一致だけを探す。`all(test, ..)`、`any(test, ..)`、
-// `not(test)`、`cfg_attr(test, ..)`、`cfg( test )` は一致しない。本番ファイルの `#![cfg(test)]` は
-// analyze_source_file のどの検出にもかからない。複合 cfg の hook（`#[cfg(all(test, unix))]
-// #[path = "..._test.rs"] mod tests;`）もそのまま通る。
+// 試験のビルドかどうかで有無が変わる cfg は、複合の形でも別の書き方でも違反（#958）。
+// `all(test, ..)` の順序違い、`any(test, ..)`、`not(test)`、`not(not(test))`、`cfg( test )`、
+// 複数行の `all(..)`、`any(not(test), not(unix))` が当たる。test で有無が変わらない
+// `all(unix, not(..))`、`any(test, not(test))`、`feature = "test"` と、`cfg_attr(test, ..)` は違反にならない。
 #[test]
-fn compound_cfg_is_not_a_cfg_test_item() {
-  assert_eq!(findings("src/composite_cfg.rs"), Vec::<Finding>::new());
+fn compound_cfg_that_depends_on_test_is_a_cfg_test_item() {
+  assert_eq!(
+    findings("src/composite_cfg.rs"),
+    vec![
+      (2, 1, CFG_TEST_ITEM),
+      (5, 1, CFG_TEST_ITEM),
+      (8, 1, CFG_TEST_ITEM),
+      (11, 1, CFG_TEST_ITEM),
+      (14, 1, CFG_TEST_ITEM),
+      (17, 1, CFG_TEST_ITEM),
+      (20, 1, CFG_TEST_ITEM),
+      (26, 1, CFG_TEST_ITEM),
+    ]
+  );
+}
+
+// #958 の executor_value.rs の 3 か所の形: 製品の実行コードの中の `#[cfg(all(test, feature = "std"))]` が、
+// 式の文（`if`）と呼び出しの文に付く。どれも違反になり、末尾の hook は通る。
+#[test]
+fn product_code_that_calls_a_test_recorder_is_a_cfg_test_item() {
+  assert_eq!(
+    findings("src/executor_record.rs"),
+    vec![(6, 9, CFG_TEST_ITEM), (16, 17, CFG_TEST_ITEM), (22, 9, CFG_TEST_ITEM)]
+  );
+}
+
+// 別のファイルを指す試験モジュールの宣言は、cfg が複合でも通る。MBT の `mod <name>_mbt_test;`、
+// `mod <name>_test;`（可視性つきも）、複合 cfg の hook、`#[path]` なしの `mod tests;`。
+#[test]
+fn declarations_of_test_files_are_exempt_under_any_cfg() {
+  assert_eq!(findings("src/test_file_declarations.rs"), Vec::<Finding>::new());
+}
+
+// 試験のファイルを指さない宣言は違反: 名前が `_test` で終わらない `mod helper;`、
+// 本体のある `mod recorder_test {}`、試験のビルドでだけ外す `#[cfg(not(test))] mod ..;`、
+// 試験のビルドでだけ足す `#[cfg(any(test, ..))] mod ..;`。試験のファイルを指していても、
+// 試験でないビルドに組み込む cfg（`not(test)`、`any(test, ..)`）の宣言は違反。
+#[test]
+fn declarations_of_other_modules_are_cfg_test_items() {
+  assert_eq!(
+    findings("src/test_file_declaration_mismatch.rs"),
+    vec![
+      (2, 1, CFG_TEST_ITEM),
+      (5, 1, CFG_TEST_ITEM),
+      (8, 1, CFG_TEST_ITEM),
+      (11, 1, CFG_TEST_ITEM),
+      (15, 1, CFG_TEST_ITEM),
+      (18, 1, CFG_TEST_ITEM),
+      (21, 1, CFG_TEST_ITEM),
+    ]
+  );
+}
+
+// crate の根の直下の `extern crate std;` は、試験のビルドでしか成り立たない cfg だけが付いていれば、no_std の
+// crate の試験をホストで組み立てる宣言として通る（6 行と 9 行）。std をつなぐだけで、製品の実行の経路を変えないため。
+// 根は、Cargo が lib と bin のターゲットにするパスで決める（Cargo.toml の path と、自動検出）。
+// 次は違反: `not(test)` と `any(test, ..)`、別名（`as host`）、ほかの crate、cfg の後や前に別の属性
+// （doc コメントを含む）が付く形、`use` の項目、実行の処理を持つ `mod` と関数の中の同じ宣言、宣言そのものに
+// cfg が付いて関数やインラインのモジュールの中にある形。
+//
+// 対照の crate の根は、`cargo metadata --offline --no-deps` のターゲットの一覧で確かめた（2026-12-04）。
+// - crates/root（自動検出が有効）：lib `src/lib.rs`、bin `src/explicit.rs`（path で明示）、
+//   bin `src/bin/tool.rs`、bin `src/bin/other/main.rs`
+// - crates/noauto（`autolib = false`、`autobins = false`）：bin `src/entry.rs` だけ
+// - crates/samename（`[[bin]] name = "tool"`、`path = "src/explicit.rs"`）：bin `src/explicit.rs` だけ。
+//   同じ名前の `src/bin/tool.rs` と、隠しファイルの `src/bin/.helper.rs` は列挙されない
+// - crates/broken（`edition = "1999"`）：`cargo metadata` が失敗する
+#[test]
+fn extern_crate_std_for_tests_is_allowed_only_directly_in_a_crate_root() {
+  assert_eq!(
+    findings("crates/root/src/lib.rs"),
+    vec![
+      (13, 1, CFG_TEST_ITEM),
+      (16, 1, CFG_TEST_ITEM),
+      (19, 1, CFG_TEST_ITEM),
+      (22, 1, CFG_TEST_ITEM),
+      (25, 1, CFG_TEST_ITEM),
+      (29, 1, CFG_TEST_ITEM),
+      (32, 1, CFG_TEST_ITEM),
+      (39, 1, CFG_TEST_ITEM),
+      (46, 5, CFG_TEST_ITEM),
+      (51, 5, CFG_TEST_ITEM),
+      (57, 1, CFG_TEST_ITEM),
+      (61, 1, CFG_TEST_ITEM),
+    ]
+  );
+}
+
+// 根でないファイル: 根でないモジュール、根と同じ名前のサブディレクトリの `lib.rs` と `main.rs`。
+#[test]
+fn extern_crate_std_for_tests_outside_a_crate_root_is_a_cfg_test_item() {
+  for fixture in ["crates/root/src/kernel.rs", "crates/root/src/sub/lib.rs", "crates/root/src/sub/main.rs"] {
+    assert_eq!(findings(fixture), vec![(2, 1, CFG_TEST_ITEM)], "{fixture}");
+  }
+}
+
+// `[[bin]]` の path で明示した根。
+#[test]
+fn extern_crate_std_for_tests_in_a_bin_root_named_by_the_manifest_is_allowed() {
+  assert_eq!(findings("crates/root/src/explicit.rs"), Vec::<Finding>::new());
+}
+
+// Cargo が自動検出する bin の根（`src/bin/<名前>.rs` と `src/bin/<名前>/main.rs`）。
+#[test]
+fn extern_crate_std_for_tests_in_an_auto_discovered_bin_root_is_allowed() {
+  for fixture in ["crates/root/src/bin/tool.rs", "crates/root/src/bin/other/main.rs"] {
+    assert_eq!(findings(fixture), Vec::<Finding>::new(), "{fixture}");
+  }
+}
+
+// 自動検出を無効にした crate では、`src/lib.rs`、`src/main.rs`、`src/bin/` の下は普通のモジュールで、
+// 同じ宣言は違反になる。根は `[[bin]]` が指す `src/entry.rs` だけ。
+#[test]
+fn without_auto_discovery_lib_and_main_are_ordinary_modules() {
+  for fixture in ["crates/noauto/src/lib.rs", "crates/noauto/src/main.rs", "crates/noauto/src/bin/tool.rs"] {
+    assert_eq!(findings(fixture), vec![(2, 1, CFG_TEST_ITEM)], "{fixture}");
+  }
+}
+
+#[test]
+fn without_auto_discovery_the_explicit_bin_is_the_root() {
+  assert_eq!(findings("crates/noauto/src/entry.rs"), Vec::<Finding>::new());
+}
+
+// 明示した bin と同じ名前の自動検出の候補は、Cargo のターゲットにならない。明示した根では通る。
+#[test]
+fn an_explicit_bin_shadows_the_bin_of_the_same_name() {
+  assert_eq!(findings("crates/samename/src/explicit.rs"), Vec::<Finding>::new());
+}
+
+#[test]
+fn a_bin_candidate_of_the_same_name_as_an_explicit_bin_is_not_a_root() {
+  assert_eq!(findings("crates/samename/src/bin/tool.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
+}
+
+// Cargo は名前が `.` で始まるファイルを bin として列挙しない。
+#[test]
+fn a_hidden_file_under_src_bin_is_not_a_root() {
+  assert_eq!(findings("crates/samename/src/bin/.helper.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
+}
+
+// ターゲットの一覧が取れないときは、推測に戻らず、取れなかったことを違反として報告する。宣言も通さない。
+#[test]
+fn a_target_list_that_cannot_be_read_is_reported() {
+  assert_eq!(findings("crates/broken/src/lib.rs"), vec![(2, 1, CRATE_ROOTS_UNKNOWN), (2, 1, CFG_TEST_ITEM)]);
+}
+
+// 本番ファイルの内部属性 `#![cfg(..)]` も、test で有無が変わるなら違反。ファイルごと試験専用になるので、
+// 宣言の例外は当てない。
+#[test]
+fn inner_cfg_in_a_production_file_is_a_cfg_test_item() {
+  assert_eq!(findings("src/inner_cfg.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
 }
 
 // find_direct_test_attributes: 属性名（`(` か空白の前まで）が `test` か `::test` で終われば一致。
@@ -216,17 +370,61 @@ fn ng_crate_layout_needs_no_other_predicate() {
   assert_eq!(findings("crates/node/src/actor_cell.rs"), vec![(8, 1, INLINE_MODULE), (9, 5, TEST_ATTRIBUTE)]);
 }
 
-// 抑制コメントは次の要素全体にかかり、モジュールの中の報告も消す。要素の外は消さない。
+// ホストで流す試験のハーネス（`crates/<crate>/tests/`）は試験のファイルなので、
+// 複合の cfg も `not(test)` も違反にならない。
 #[test]
-fn allow_comment_covers_the_whole_module() {
-  assert_eq!(findings("src/suppressed.rs"), vec![(12, 1, TEST_ATTRIBUTE)]);
+fn host_test_harness_is_a_test_file() {
+  assert_eq!(findings("crates/node/tests/host_harness.rs"), Vec::<Finding>::new());
+}
+
+// kernel の試験用の実行ホスト: `kernel.rs` の `#[cfg(test)] mod tests;` は宣言なので通り、
+// `kernel/tests.rs` と `kernel/tests/std_execution_host.rs` は試験のファイルなので cfg の形を問わない。
+#[test]
+fn kernel_test_host_is_declared_as_a_test_module() {
+  for fixture in [
+    "crates/node/src/kernel.rs",
+    "crates/node/src/kernel/tests.rs",
+    "crates/node/src/kernel/tests/std_execution_host.rs",
+  ] {
+    assert_eq!(findings(fixture), Vec::<Finding>::new(), "{fixture}");
+  }
+}
+
+// tests-location は抑制できない（#958）。抑制コメントそのものが suppression の違反になり、
+// 次の要素の中の報告も消えない。
+#[test]
+fn allow_comment_does_not_suppress() {
+  assert_eq!(
+    findings("src/suppressed.rs"),
+    vec![
+      (1, 1, SUPPRESSION),
+      (2, 1, CFG_TEST_ITEM),
+      (4, 1, INLINE_MODULE),
+      (5, 5, CFG_TEST_ITEM),
+      (8, 5, TEST_ATTRIBUTE),
+      (12, 1, TEST_ATTRIBUTE),
+    ]
+  );
   let report = check("src/suppressed.rs", "ng");
-  assert_eq!(report["suppressions"][0]["used"], true);
+  assert_eq!(report["suppressions"], Value::Array(Vec::new()));
 }
 
 #[test]
-fn allow_file_comment_covers_the_file() {
-  assert_eq!(findings("src/suppressed_file.rs"), Vec::<Finding>::new());
+fn allow_file_comment_does_not_suppress() {
+  assert_eq!(
+    findings("src/suppressed_file.rs"),
+    vec![(1, 1, SUPPRESSION), (2, 1, INLINE_MODULE), (3, 5, TEST_ATTRIBUTE)]
+  );
+}
+
+// 新しく足した抑制コメントは抜け道にならない。複合 cfg の呼び出しの前の `allow(tests-location)` も、
+// ほかのルールと並べた `allow(tests-location, module-wiring)` も違反になる。
+#[test]
+fn new_allow_comment_is_not_a_way_around() {
+  assert_eq!(
+    findings("src/suppressed_compound.rs"),
+    vec![(3, 1, SUPPRESSION), (4, 5, CFG_TEST_ITEM), (8, 1, SUPPRESSION), (9, 1, CFG_TEST_ITEM)]
+  );
 }
 
 // ルールは `#[allow]` 属性を読まない。旧 lint 名を書いても抑制にならない。

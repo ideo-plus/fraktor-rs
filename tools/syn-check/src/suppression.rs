@@ -8,7 +8,8 @@
 //! `allow` covers the syntactic element that starts on the next line that is
 //! not a plain comment, through the end of that element. It replaces the old
 //! `#[allow(...)]` on an item, which also covered everything inside the item.
-//! `allow-file` covers the whole file. The reason is mandatory.
+//! `allow-file` covers the whole file. The reason is mandatory. A comment that
+//! names a rule that cannot be suppressed is malformed.
 
 use std::collections::HashMap;
 
@@ -38,7 +39,7 @@ pub(crate) struct Directives {
 }
 
 impl Directives {
-  pub fn parse(file: &SourceFile, known_rules: &[&'static str]) -> Self {
+  pub fn parse(file: &SourceFile, known_rules: &[&'static str], unsuppressible: &[&'static str]) -> Self {
     let lines: Vec<&str> = file.text().lines().collect();
     let mut directives = Self::default();
     let mut extents = None;
@@ -46,7 +47,7 @@ impl Directives {
       let Some(body) = plain_comment(line).and_then(|comment| comment.strip_prefix(PREFIX)) else {
         continue;
       };
-      match parse_body(body.trim(), known_rules) {
+      match parse_body(body.trim(), known_rules, unsuppressible) {
         | Ok((file_scope, rules, reason)) => {
           let range = (!file_scope).then(|| {
             let target = next_code_line(&lines, index);
@@ -84,7 +85,11 @@ fn plain_comment(line: &str) -> Option<&str> {
   Some(comment.trim_start())
 }
 
-fn parse_body(body: &str, known_rules: &[&'static str]) -> Result<(bool, Vec<String>, String), String> {
+fn parse_body(
+  body: &str,
+  known_rules: &[&'static str],
+  unsuppressible: &[&'static str],
+) -> Result<(bool, Vec<String>, String), String> {
   let (file_scope, rest) = if let Some(rest) = body.strip_prefix("allow-file(") {
     (true, rest)
   } else if let Some(rest) = body.strip_prefix("allow(") {
@@ -102,6 +107,9 @@ fn parse_body(body: &str, known_rules: &[&'static str]) -> Result<(bool, Vec<Str
   }
   if let Some(unknown) = rules.iter().find(|rule| !known_rules.contains(&rule.as_str())) {
     return Err(format!("`{unknown}` というルールはありません"));
+  }
+  if let Some(fixed) = rules.iter().find(|rule| unsuppressible.contains(&rule.as_str())) {
+    return Err(format!("`{fixed}` は抑制できません。抑制のコメントを消し、違反そのものを直してください"));
   }
   let reason = rest.trim().strip_prefix("--").map(str::trim).unwrap_or_default();
   if reason.is_empty() {
