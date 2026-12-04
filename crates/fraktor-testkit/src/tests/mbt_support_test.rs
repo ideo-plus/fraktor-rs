@@ -31,7 +31,7 @@ use quint_connect::{
   runner::{run_test, Config, RunConfig},
   Driver, Result, State, Step,
 };
-use serde::{de::DeserializeOwned, Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer};
 
 /// Replays `samples` random traces of `spec`, of at most `steps` steps, from
 /// `seed`, against `driver`.
@@ -56,13 +56,6 @@ pub(crate) fn run_mbt<D: Driver>(
     },
   };
   run_test(driver, config)
-}
-
-/// Reads the nondeterministic pick `name` of `step`.
-pub(crate) fn pick<T: DeserializeOwned>(step: &Step, name: &str) -> Result<T> {
-  let value =
-    step.nondet_picks.get(name).ok_or_else(|| std::io::Error::other(format!("missing nondet pick `{name}`")))?;
-  Ok(T::deserialize(value.clone())?)
 }
 
 /// A copy of a spec with one text changed, written to its own temporary
@@ -188,15 +181,31 @@ pub(crate) fn assert_rejected_as_named<D: Driver>(
   differs: fn(&D::State, &D::State) -> bool,
   replay: impl FnOnce(ObservedDriver<D>) -> Result,
 ) {
+  assert_rejected(name, None, driver, differs, replay);
+}
+
+/// Requires the first mismatch to follow `at` when it is specified.
+pub(super) fn assert_rejected<D: Driver>(
+  name: &str,
+  at: Option<&str>,
+  driver: D,
+  differs: fn(&D::State, &D::State) -> bool,
+  replay: impl FnOnce(ObservedDriver<D>) -> Result,
+) {
   let observation = Rc::new(RefCell::new(Observation { action: String::new(), differs, divergence: None }));
   let result = replay(ObservedDriver { driver, observation: observation.clone() });
   let divergence = observation.borrow_mut().divergence.take();
+  let expected_at = at.map_or_else(String::new, |action| format!(" after {action}"));
   match (result, divergence) {
-    | (Err(error), Some(divergence)) if error.to_string() == "State invariant failed" && divergence.expected => {},
+    | (Err(error), Some(divergence))
+      if error.to_string() == "State invariant failed"
+        && at.is_none_or(|action| divergence.action == action)
+        && divergence.expected =>
+    {},
     | (Err(error), Some(divergence)) => panic!(
-      "{name}: expected a rejection on the difference it names, got `{error}` after {}\nmodel: {}\nimplementation: {}",
-      divergence.action, divergence.model, divergence.implementation
+      "{name}: expected a rejection{expected_at} on the named difference, got `{error}` after {}\nmodel: {}\nimplementation: {}",
+      divergence.action, divergence.model, divergence.implementation,
     ),
-    | (result, _) => panic!("{name}: expected a rejection, got {result:?}"),
+    | (result, _) => panic!("{name}: expected a rejection{expected_at}, got {result:?}"),
   }
 }

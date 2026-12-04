@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+#![deny(clippy::unreachable)]
+
 // #393: replays `specs/fatal_delivery.qnt` traces (written by
 // scripts/fatal_delivery_traces.py) against a system whose failure catcher
 // lets an actor's panic through. With `jvm-exit-on-fatal-error` on, the
@@ -255,6 +257,12 @@ enum Drive {
   WaitingForHook,
 }
 
+enum ShutdownDrive {
+  DuringTerminate,
+  Reserved,
+  WaitingForHook,
+}
+
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Observation {
@@ -382,16 +390,20 @@ fn drive_with_hook_wait(system: &mut ActorSystem, worker: &ActorRef) -> bool {
   returned_fatal(|| system.run_until_idle())
 }
 
-fn drive_during_shutdown(system: &mut ActorSystem, boundary: &ExitRecordingBoundary, drive: Drive) -> bool {
+fn drive_during_shutdown(
+  system: &mut ActorSystem,
+  boundary: &ExitRecordingBoundary,
+  drive: ShutdownDrive,
+) -> Observation {
   let worker = spawn_system_actor(system, "worker", worker_props(boundary));
-  match drive {
-    | Drive::DuringTerminate => {
+  let panic_returned = match drive {
+    | ShutdownDrive::DuringTerminate => {
       system.actor_of(worker_props(boundary));
       system.run_until_idle();
       worker.tell("fatal", system.dead_letters());
       returned_fatal(|| system.terminate())
     },
-    | Drive::Reserved => {
+    | ShutdownDrive::Reserved => {
       let sender = system.dead_letters();
       system.actor_of(Props::new(move || FailOnUserStop(worker.clone(), sender.clone())));
       system.run_until_idle();
@@ -399,9 +411,9 @@ fn drive_during_shutdown(system: &mut ActorSystem, boundary: &ExitRecordingBound
       system.actor_selection(&user).tell(PoisonPill, system.dead_letters());
       returned_fatal(|| system.run_until_idle())
     },
-    | Drive::WaitingForHook => drive_with_hook_wait(system, &worker),
-    | _ => unreachable!("this drive begins in shutdown"),
-  }
+    | ShutdownDrive::WaitingForHook => drive_with_hook_wait(system, &worker),
+  };
+  Observation { panic_returned, ..Observation::default() }
 }
 
 fn drive_context(system: &mut ActorSystem, boundary: &Arc<ExitRecordingBoundary>, drive: Drive) -> Observation {
@@ -424,7 +436,9 @@ fn drive_context(system: &mut ActorSystem, boundary: &Arc<ExitRecordingBoundary>
         observed
       }
     },
-    | _ => Observation { panic_returned: drive_during_shutdown(system, boundary, drive), ..Observation::default() },
+    | Drive::DuringTerminate => drive_during_shutdown(system, boundary, ShutdownDrive::DuringTerminate),
+    | Drive::Reserved => drive_during_shutdown(system, boundary, ShutdownDrive::Reserved),
+    | Drive::WaitingForHook => drive_during_shutdown(system, boundary, ShutdownDrive::WaitingForHook),
   }
 }
 

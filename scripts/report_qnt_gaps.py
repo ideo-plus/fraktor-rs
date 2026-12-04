@@ -84,7 +84,7 @@ def replay_gap(root, replays, target):
     if replay is None:
         return f"対応表に再生 ID `{target.replay}` がない"
     tests = parse_rust_tests(root / replay["source"])
-    if tests is None or replay["test"] not in {test.name for test in tests}:
+    if tests is None or not any(replay["test"] == name or replay["test"].endswith(f"::{name}") for name in (test.name for test in tests)):
         return f"`{replay['source']}` の `#[test]` に `{replay['test']}` が見つからない"
     fixture = root / replay["fixture"]
     if not fixture.is_file() or target.run not in read_json(fixture):
