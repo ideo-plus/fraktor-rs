@@ -335,7 +335,7 @@ crates/fraktor-actor/src/kernel/wildcard_index/wildcard_index_error.rs	Pekko 由
 crates/fraktor-actor/src/kernel/wildcard_index/wildcard_index_value.rs	Pekko 由来	Mirrors	/// Mirrors `org.apache.pekko.util.WildcardIndex` (marked `@InternalApi` in			crates	Apache-2.0	判定	actor/src/main/scala/org/apache/pekko/util/WildcardIndex.scala		c0fa5a75447d23aae8a8574359689bbfdfa948f05c6b403850483dc3dd74da39
 crates/fraktor-actor/src/kernel/wildcard_index/wildcard_index_value_test.rs	Pekko 由来	Mirrors	//! Mirrors `org.apache.pekko.util.WildcardIndex`.			crates	Apache-2.0	判定	actor/src/main/scala/org/apache/pekko/util/WildcardIndex.scala		c0fa5a75447d23aae8a8574359689bbfdfa948f05c6b403850483dc3dd74da39
 crates/fraktor-actor/src/lib.rs	自分で書いた	なし				crates	保留				
-crates/fraktor-actor/src/adaptor/ask_timer_test.rs	自分で書いた	なし				crates	保留				
+crates/fraktor-actor-adaptor-std/src/deadline_test.rs	自分で書いた	なし				crates	保留				
 crates/fraktor-actor/src/kernel/pattern/ask_protocol_test.rs	自分で書いた	なし				crates	保留				
 crates/fraktor-actor-port/src/lib.rs	自分で書いた	なし				crates	保留				
 crates/fraktor-actor-adaptor-std/src/lib.rs	自分で書いた	なし				crates	保留				
