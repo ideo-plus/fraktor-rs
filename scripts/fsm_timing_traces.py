@@ -47,6 +47,12 @@ the clock reading (`time`), the delay the step uses (`delay`: of the named
 timer it starts, or of a `forMax(After)` arming; 0 otherwise), and the state
 the replay compares (`alive`, `state`, `stActive`, and the names in the named
 timer table).
+
+For the negative control the fixture also holds, under the mutant's name in
+lower case, the traces of each mutant in RUST_MUTANTS (one-place changes from
+scripts/quint_fsm_timing_cases.py, which the spec side checks with
+scripts/quint_fsm_timing_mutants.py) that the replay can take and that depart
+from the spec's trace of the same seed in the compared state.
 """
 
 from __future__ import annotations
@@ -57,6 +63,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+from quint_fsm_timing_cases import MUTANTS
+from quint_fsm_timing_mutants import apply_edits
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = "crates/fraktor-actor/specs/fsm_timing.qnt"
@@ -71,6 +80,10 @@ STEP_MS = 10
 DEFAULT_MS = 10**9
 FIRST_JUMP_MS = 1000
 FAR_MS = 10**10
+# Mutants of scripts/quint_fsm_timing_cases.py whose defect shows in the state
+# the replay compares, for the negative control.
+RUST_MUTANTS = ("M01", "M02", "M03", "M09", "M14", "M22")
+MUTANT_TRACES = 3
 
 
 def big(value):
@@ -233,7 +246,53 @@ def compared(state: dict) -> dict:
     }
 
 
-def select() -> tuple[dict, collections.Counter, collections.Counter]:
+def fixture_steps(states: list[dict], planned: dict) -> list[dict]:
+    return [
+        {
+            "step": state["lastAction"],
+            "picks": picks(state),
+            "time": planned["times"][step],
+            "delay": planned["step_delay"][step],
+            "compare": compared(state),
+        }
+        for step, state in enumerate(states)
+    ]
+
+
+def departs(spec: list[dict], mutant: list[dict]) -> bool:
+    """Whether the mutant's trace takes the same steps with the same picks as
+    the spec's trace from the same seed until the compared state differs."""
+    for left, right in zip(spec, mutant):
+        if left["mbt::actionTaken"] != right["mbt::actionTaken"] or left["mbt::nondetPicks"] != right["mbt::nondetPicks"]:
+            return False
+        if compared(left) != compared(right):
+            return True
+    return False
+
+
+def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[list[dict]]]:
+    """The negative controls: for each mutant of RUST_MUTANTS, the first
+    MUTANT_TRACES traces that the replay can take and that depart from the
+    spec's trace of the same seed in the compared state."""
+    source = (ROOT / SPEC).read_text()
+    cases = {mutant.ident: mutant for mutant in MUTANTS}
+    sets = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for ident in RUST_MUTANTS:
+            path = Path(tmp, ident, "fsm_timing.qnt")
+            path.parent.mkdir()
+            path.write_text(apply_edits(source, cases[ident].edits))
+            out = Path(tmp, ident, "out")
+            out.mkdir()
+            chosen = []
+            for spec_states, states in zip(spec_traces, generate_spec(str(path), SEED, SAMPLES, STEPS, str(out))):
+                if classify(states) is None and (planned := plan(states)) and departs(spec_states, states):
+                    chosen.append(fixture_steps(states, planned))
+            sets[ident] = chosen[:MUTANT_TRACES]
+    return sets
+
+
+def select() -> tuple[dict, collections.Counter, collections.Counter, dict]:
     with tempfile.TemporaryDirectory() as out:
         traces = generate_spec(SPEC, SEED, SAMPLES, STEPS, out)
     reasons: collections.Counter = collections.Counter()
@@ -247,26 +306,22 @@ def select() -> tuple[dict, collections.Counter, collections.Counter]:
         reasons[reason or "replayed"] += 1
         if reason is None:
             covered.update({state["lastAction"] for state in states})
-            selected[f"trace_{index}"] = [
-                {
-                    "step": state["lastAction"],
-                    "picks": picks(state),
-                    "time": planned["times"][step],
-                    "delay": planned["step_delay"][step],
-                    "compare": compared(state),
-                }
-                for step, state in enumerate(states)
-            ]
-    return selected, reasons, covered
+            selected[f"trace_{index}"] = fixture_steps(states, planned)
+    return selected, reasons, covered, mutant_sets(traces)
 
 
 def main() -> int:
-    selected, reasons, covered = select()
+    selected, reasons, covered, mutants = select()
     for reason, count in sorted(reasons.items()):
         print(f"{reason}: {count}")
     print("replayed traces that take each step:", ", ".join(f"{step} {count}" for step, count in sorted(covered.items())))
-    lines = [json.dumps(trace, sort_keys=True, separators=(",", ":")) for trace in selected.values()]
-    fixture = '{"traces":[\n' + ",\n".join(lines) + "\n]}\n"
+    for ident, chosen in mutants.items():
+        print(f"mutant {ident}: {len(chosen)} traces for the negative control")
+    compact = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"))
+    lines = [compact(trace) for trace in selected.values()]
+    parts = ['"traces":[\n' + ",\n".join(lines) + "\n]"]
+    parts += [f'"{ident.lower()}":{compact(chosen)}' for ident, chosen in mutants.items()]
+    fixture = "{" + ",\n".join(parts) + "}\n"
     if sys.argv[1:] == ["--write"]:
         FIXTURE.write_text(fixture)
     elif sys.argv[1:] == ["--check"]:

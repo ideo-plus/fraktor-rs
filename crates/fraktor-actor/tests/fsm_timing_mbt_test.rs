@@ -42,6 +42,11 @@
 // After each step the test compares whether the machine is alive and, while
 // it is, its state, whether its state timer is active, and the names of its
 // active named timers.
+//
+// The negative control replays traces of six mutants of the spec
+// (scripts/quint_fsm_timing_cases.py: M01, M02, M03 select the state timer
+// wrongly, M09 keeps a cancelled timer, M14 keeps an accepted single timer,
+// M22 keeps the named timers over a restart), which the machine must reject.
 
 use core::time::Duration;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,6 +71,12 @@ const NAMES: [&str; 2] = ["a", "b"];
 #[derive(Deserialize)]
 struct Fixture {
   traces: Vec<Vec<Step>>,
+  m01: Vec<Vec<Step>>,
+  m02: Vec<Vec<Step>>,
+  m03: Vec<Vec<Step>>,
+  m09: Vec<Vec<Step>>,
+  m14: Vec<Vec<Step>>,
+  m22: Vec<Vec<Step>>,
 }
 
 #[derive(Deserialize)]
@@ -316,6 +327,24 @@ fn fsm_timing_replays_the_selected_traces() {
   for (index, trace) in fixture.traces.iter().enumerate() {
     if let Err(departure) = replay(trace) {
       panic!("trace {index}: {departure}");
+    }
+  }
+}
+
+#[test]
+fn fsm_timing_rejects_each_mutant() {
+  let fixture = fixture();
+  for (ident, traces) in [
+    ("M01", fixture.m01),
+    ("M02", fixture.m02),
+    ("M03", fixture.m03),
+    ("M09", fixture.m09),
+    ("M14", fixture.m14),
+    ("M22", fixture.m22),
+  ] {
+    assert!(!traces.is_empty(), "{ident}: the fixture holds traces of the mutant");
+    for (index, trace) in traces.iter().enumerate() {
+      assert!(replay(trace).is_err(), "{ident} trace {index}: the machine follows the mutant");
     }
   }
 }
