@@ -7,6 +7,7 @@
 mod actor_not_found;
 mod ask_error;
 mod ask_future;
+mod ask_timer;
 mod channel_boundary;
 mod error_message;
 mod resolve_one_future;
