@@ -137,6 +137,16 @@ jobs:
             echo "::error::fraktor-actor is built with test-support in the verify crate" >&2
             exit 1
           fi
+          # The bundle without std leaves adaptor-std out of its dependency
+          # graph, and the default build keeps it in (#946).
+          if cargo tree --locked -e normal --no-default-features --manifest-path tools/no-test-support-verify/Cargo.toml | grep -F fraktor-actor-adaptor-std; then
+            echo "::error::fraktor-actor-adaptor-std is in the graph of the bundle without std" >&2
+            exit 1
+          fi
+          if ! cargo tree --locked -e normal --manifest-path tools/no-test-support-verify/Cargo.toml | grep -qF fraktor-actor-adaptor-std; then
+            echo "::error::fraktor-actor-adaptor-std is missing from the graph of the default bundle" >&2
+            exit 1
+          fi
           cargo check -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --no-default-features
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --features with-test-support
