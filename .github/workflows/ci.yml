@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, windows]
+        options: [all, check, quint, no-std-reentry, execution-host-link-check, windows]
         default: all
 
 jobs:
@@ -315,6 +315,29 @@ jobs:
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
           cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
+
+  # The execution host symbol of #931 (design §2.8, #946) across the crates
+  # of the split: each scenario links and runs with the expected host, or
+  # fails to link naming the symbol. Linkers differ, so both systems run it.
+  execution-host-link-check:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'execution-host-link-check' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # A first measured run sets a tighter bound (#221).
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/execution-host-link-check
+      - name: execution host link check (#946)
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          python3 tools/execution-host-link-check/check_test.py
+          python3 tools/execution-host-link-check/check.py
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
