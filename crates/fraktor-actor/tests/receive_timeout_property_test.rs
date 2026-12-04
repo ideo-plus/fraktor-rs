@@ -14,6 +14,8 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+#![deny(clippy::unreachable)]
+
 // Property-based tests of the receive timeout (the design of #200,
 // docs/design/issue-200-receive-timeout.md, section 6, properties P1 to P5).
 //
