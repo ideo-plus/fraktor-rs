@@ -281,8 +281,9 @@ impl Actor for ZeroTimeoutTarget {
     context.set_receive_timeout(ReceiveTimeoutSetting::Finite(Duration::ZERO));
   }
 
-  fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
+  fn receive(&mut self, context: &mut ActorContext<'_>, _message: Message) {
     self.0.fetch_add(1, Ordering::SeqCst);
+    context.set_receive_timeout(ReceiveTimeoutSetting::Undefined);
   }
 }
 
