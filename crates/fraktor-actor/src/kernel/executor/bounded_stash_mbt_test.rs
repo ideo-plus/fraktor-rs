@@ -138,12 +138,15 @@ impl BoundedStashDriver {
   fn stashed_ids(&self) -> Vec<i64> {
     self
       .executor
-      .with_cell(&self.actor, |cell| {
-        cell
-          .stash()
-          .iter()
-          .map(|(_, envelope)| *envelope.message().downcast_ref::<i64>().expect("stashed i64"))
-          .collect()
+      .mailbox_of(&self.actor)
+      .and_then(|mailbox| {
+        mailbox.with_cell(|cell| {
+          cell
+            .stash()
+            .iter()
+            .map(|(_, envelope)| *envelope.message().downcast_ref::<i64>().expect("stashed i64"))
+            .collect()
+        })
       })
       .unwrap_or_default()
   }

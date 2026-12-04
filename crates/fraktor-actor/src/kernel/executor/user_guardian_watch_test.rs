@@ -17,7 +17,10 @@
 use super::*;
 
 fn registered_watchers(executor: &Executor, target: &ActorRef) -> Vec<ActorRef> {
-  executor.with_cell_mut(target, |cell| cell.death_watch_mut().take_watchers()).unwrap()
+  executor
+    .mailbox_of(target)
+    .and_then(|mailbox| mailbox.with_cell_mut(|cell| cell.death_watch_mut().take_watchers()))
+    .unwrap()
 }
 
 #[test]

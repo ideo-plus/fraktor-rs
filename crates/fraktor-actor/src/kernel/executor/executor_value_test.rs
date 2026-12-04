@@ -97,7 +97,10 @@ impl SharedTables {
   }
 
   fn capacities_of(&self, owner: &ActorRef) -> (CapacityLimit, CapacityLimit) {
-    self.with_cell(owner, ActorCell::capacities).unwrap_or((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
+    self
+      .mailbox_of(owner)
+      .and_then(|mailbox| mailbox.with_cell(ActorCell::capacities))
+      .unwrap_or((CapacityLimit::Unlimited, CapacityLimit::Unlimited))
   }
 
   pub(crate) fn stash(&self, owner: ActorRef, delivery: u64, message: Message, sender: ActorRef) {
@@ -114,23 +117,28 @@ impl SharedTables {
     sender: ActorRef,
   ) -> Result<(), StashOverflowException> {
     self
-      .with_cell_mut(&owner, |cell| {
-        let (_, stash_capacity) = cell.capacities();
-        assert!(
-          cell.stash().last().is_none_or(|(last, _)| *last != delivery),
-          "Can't stash the same message more than once"
-        );
-        if !stash_capacity.allows(cell.stash().len()) {
-          return Err(StashOverflowException::new(stash_capacity.bound().unwrap_or(0)));
-        }
-        cell.stash_mut().push((delivery, Envelope::without_recipient(message, sender)));
-        Ok(())
+      .mailbox_of(&owner)
+      .and_then(|mailbox| {
+        mailbox.with_cell_mut(|cell| {
+          let (_, stash_capacity) = cell.capacities();
+          assert!(
+            cell.stash().last().is_none_or(|(last, _)| *last != delivery),
+            "Can't stash the same message more than once"
+          );
+          if !stash_capacity.allows(cell.stash().len()) {
+            return Err(StashOverflowException::new(stash_capacity.bound().unwrap_or(0)));
+          }
+          cell.stash_mut().push((delivery, Envelope::without_recipient(message, sender)));
+          Ok(())
+        })
       })
       .expect("only an actor with a cell stashes")
   }
 
   pub(crate) fn unstash_all(&self, owner: &ActorRef, death_watch: &mut DeathWatch) {
-    let Some((capacities, stash)) = self.with_cell_mut(owner, |cell| (cell.capacities(), cell.take_stash())) else {
+    let Some((capacities, stash)) =
+      self.mailbox_of(owner).and_then(|mailbox| mailbox.with_cell_mut(|cell| (cell.capacities(), cell.take_stash())))
+    else {
       return;
     };
     self.unstash_envelopes(owner, death_watch, capacities, stash);
@@ -2013,7 +2021,7 @@ fn stashing_the_newest_stashed_delivery_again_is_refused_and_another_delivery_is
   let mut death_watch = crate::kernel::executor::DeathWatch::new();
   executor.unstash_all(&owner, &mut death_watch);
   executor.stash(owner.clone(), 2, Message::new("b"), sender);
-  assert_eq!(executor.with_cell(&owner, |c| c.stash().len()), Some(1));
+  assert_eq!(executor.mailbox_of(&owner).and_then(|mailbox| mailbox.with_cell(|c| c.stash().len())), Some(1));
 }
 
 // Unit tests for stage 3 of #234 (design, section 11.11.8): the release of
@@ -2055,6 +2063,7 @@ mod stage3 {
     ActorSystem::with_failure_catcher(name, Arc::new(ChannelBoundary::new()), Arc::new(UnwindCatcher))
   }
 
+  #[cfg(feature = "test-support")]
   fn without_catcher(name: &str) -> ActorSystem {
     ActorSystem::without_failure_catcher(name, Arc::new(ChannelBoundary::new()))
   }
@@ -2463,16 +2472,19 @@ mod stage3 {
   // ----- a panic that no catcher catches (design of #234, section 11.11.2)
 
   // Panics in `receive`, and counts the instances dropped.
+  #[cfg(feature = "test-support")]
   struct PanicsInReceive {
     drops: Arc<AtomicUsize>,
   }
 
+  #[cfg(feature = "test-support")]
   impl Actor for PanicsInReceive {
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
       panic!("receive fails");
     }
   }
 
+  #[cfg(feature = "test-support")]
   impl Drop for PanicsInReceive {
     fn drop(&mut self) {
       self.drops.fetch_add(1, Ordering::SeqCst);
@@ -2481,6 +2493,7 @@ mod stage3 {
 
   /// Runs without a catcher because the standard boundary now supplies one;
   /// this is the port's counterpart of Pekko's fatal path.
+  #[cfg(feature = "test-support")]
   #[test]
   fn a_panic_without_a_catcher_reaches_the_caller_and_the_system_terminates() {
     let mut system = without_catcher("FatalReceive");
@@ -2506,6 +2519,7 @@ mod stage3 {
   }
 
   /// Counts what happens to it as the system ends after its panic.
+  #[cfg(feature = "test-support")]
   #[derive(Default)]
   struct EndCounts {
     post_stops: AtomicUsize,
@@ -2514,10 +2528,12 @@ mod stage3 {
     callbacks: AtomicUsize,
   }
 
+  #[cfg(feature = "test-support")]
   struct PanicsAndCounts {
     counts: Arc<EndCounts>,
   }
 
+  #[cfg(feature = "test-support")]
   impl Actor for PanicsAndCounts {
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {
       panic!("receive fails");
@@ -2528,6 +2544,7 @@ mod stage3 {
     }
   }
 
+  #[cfg(feature = "test-support")]
   impl Drop for PanicsAndCounts {
     fn drop(&mut self) {
       self.counts.drops.fetch_add(1, Ordering::SeqCst);
@@ -2541,6 +2558,7 @@ mod stage3 {
   /// `terminate()` (`ActorSystem.scala:894-896`): the system ends, with its
   /// `post_stop` and termination callbacks, before the panic reaches the
   /// caller, and no user type is dropped while the panic unwinds.
+  #[cfg(feature = "test-support")]
   #[test]
   fn a_panic_without_a_catcher_terminates_the_system_before_it_reaches_the_caller() {
     let mut system = without_catcher("FatalReceiveTerminates");
@@ -2575,8 +2593,10 @@ mod stage3 {
     assert_eq!(counts.callbacks.load(Ordering::SeqCst), 1, "a termination callback ran twice");
   }
 
+  #[cfg(feature = "test-support")]
   struct PanicsInPreStart;
 
+  #[cfg(feature = "test-support")]
   impl Actor for PanicsInPreStart {
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
 
@@ -2587,6 +2607,7 @@ mod stage3 {
 
   /// Runs without a catcher because the standard boundary now supplies one;
   /// this is the port's counterpart of Pekko's fatal path.
+  #[cfg(feature = "test-support")]
   #[test]
   fn a_panic_in_pre_start_without_a_catcher_terminates_the_system() {
     let mut system = without_catcher("FatalPreStart");
@@ -6867,10 +6888,13 @@ mod closed_mailbox_system_messages {
     executor.run_until_idle();
     assert_eq!(executor.mailbox_of(&actor).expect("actor is alive").suspend_count(), 1);
     executor
-      .with_cell_mut(&actor, |cell| {
-        cell.push_system_stash(SystemMessage::Terminate);
-        cell.push_system_stash(SystemMessage::Resume { cause: None });
-        cell.push_system_stash(SystemMessage::Suspend);
+      .mailbox_of(&actor)
+      .and_then(|mailbox| {
+        mailbox.with_cell_mut(|cell| {
+          cell.push_system_stash(SystemMessage::Terminate);
+          cell.push_system_stash(SystemMessage::Resume { cause: None });
+          cell.push_system_stash(SystemMessage::Suspend);
+        })
       })
       .expect("actor is alive");
 
@@ -6916,14 +6940,17 @@ mod closed_mailbox_system_messages {
     executor.run_until_idle();
     assert_eq!(executor.mailbox_of(&actor).expect("actor is alive").suspend_count(), 1);
     executor
-      .with_cell_mut(&actor, |cell| {
-        cell.push_system_stash(SystemMessage::Terminate);
-        cell.push_system_stash(SystemMessage::Terminate);
-        cell.push_system_stash(SystemMessage::DeathWatchNotification {
-          actor: child.clone(),
-          existence_confirmed: true,
-          address_terminated: false,
-        });
+      .mailbox_of(&actor)
+      .and_then(|mailbox| {
+        mailbox.with_cell_mut(|cell| {
+          cell.push_system_stash(SystemMessage::Terminate);
+          cell.push_system_stash(SystemMessage::Terminate);
+          cell.push_system_stash(SystemMessage::DeathWatchNotification {
+            actor: child.clone(),
+            existence_confirmed: true,
+            address_terminated: false,
+          });
+        })
       })
       .expect("actor is alive");
 
@@ -6983,10 +7010,13 @@ mod closed_mailbox_system_messages {
     );
     executor.run_until_idle();
     executor
-      .with_cell(&actor, |cell| {
-        let stash = cell.system_stash();
-        assert_eq!(stash.len(), 1, "Failed must be stashed while suspended");
-        assert!(matches!(stash.front(), Some(SystemMessage::Failed(_))));
+      .mailbox_of(&actor)
+      .and_then(|mailbox| {
+        mailbox.with_cell(|cell| {
+          let stash = cell.system_stash();
+          assert_eq!(stash.len(), 1, "Failed must be stashed while suspended");
+          assert!(matches!(stash.front(), Some(SystemMessage::Failed(_))));
+        })
       })
       .expect("actor is alive");
 
@@ -7651,7 +7681,10 @@ mod actor_creation_configuration {
         (CapacityLimit::from_count(DEFAULT_BOUNDED_MAILBOX_CAPACITY), CapacityLimit::Unlimited)
       );
       let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
-      assert!(executor.with_cell(&listener, |_| ()).is_some(), "the listener has no cell to read");
+      assert!(
+        executor.mailbox_of(&listener).and_then(|mailbox| mailbox.with_cell(|_| ())).is_some(),
+        "the listener has no cell to read"
+      );
       assert_eq!(executor.capacities_of(&listener), (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
     });
   }
@@ -8055,7 +8088,10 @@ mod actor_creation_configuration {
     }
     Executor::lend(system.executor_for_test(), |executor| {
       let listener = executor.resolve_actor_ref(&executor.root.with_child("system").with_child("deadLetterListener"));
-      let capacities = executor.with_cell(&listener, ActorCell::capacities).expect("dead-letter listener cell");
+      let capacities = executor
+        .mailbox_of(&listener)
+        .and_then(|mailbox| mailbox.with_cell(ActorCell::capacities))
+        .expect("dead-letter listener cell");
       assert_eq!(capacities, (CapacityLimit::Unlimited, CapacityLimit::Unlimited));
     });
   }
@@ -9096,17 +9132,20 @@ mod stage4c2_tests {
       panic!("actor B did not enter receive before timeout: {error}");
     }
 
+    // The running set holds the key of each actor whose frame is open.
+    let is_running = |actor: &ActorRef| shared.inner.with(|s| s.running.contains(&actor.key()));
+
     // Actor A exits first while Actor B is still running.
     a_release_tx.send(()).expect("actor A must be waiting for release");
     thread_a.join().expect("thread A must finish cleanly");
 
-    assert!(!shared.is_running(&actor_a), "exited actor A must no longer be marked running");
-    assert!(shared.is_running(&actor_b), "still-active actor B must remain marked running after A exits");
+    assert!(!is_running(&actor_a), "exited actor A must no longer be marked running");
+    assert!(is_running(&actor_b), "still-active actor B must remain marked running after A exits");
 
     b_release_tx.send(()).expect("actor B must be waiting for release");
     thread_b.join().expect("thread B must finish cleanly");
-    assert!(!shared.is_running(&actor_a));
-    assert!(!shared.is_running(&actor_b));
+    assert!(!is_running(&actor_a));
+    assert!(!is_running(&actor_b));
   }
 
   #[test]
