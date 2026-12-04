@@ -213,7 +213,7 @@ pub(super) fn observed_drain(executor: &Executor) {
     executor.run_task(task, None);
     observe_arrivals(executor);
     if executor.inner.with(|s| s.pending_unsubscriber_debug.is_some()) {
-      std::println!("#958-PROBE UNOBSERVED-TAIL {}", std::thread::current().name().unwrap_or("?"));
+      std::eprintln!("#958-PROBE UNOBSERVED-TAIL {}", std::thread::current().name().unwrap_or("?"));
       return;
     }
   }
@@ -269,7 +269,7 @@ pub(super) fn take_observation(executor: &Executor) -> Option<Vec<(ActorRef, Sys
     if sent != got {
       same = false;
       let kinds = |list: &[String]| list.iter().map(|m| kind_of(m).to_string()).collect::<Vec<_>>().join(",");
-      std::println!(
+      std::eprintln!(
         "#958-PROBE DIFF {label} target={} recorded=[{}] arrived=[{}]",
         target.path(),
         kinds(&sent),
@@ -278,7 +278,7 @@ pub(super) fn take_observation(executor: &Executor) -> Option<Vec<(ActorRef, Sys
     }
   }
   let order = if recorded == arrived { "SAME" } else { "DIFF" };
-  std::println!(
+  std::eprintln!(
     "#958-PROBE WINDOW {label} recorded={} arrived={} per-target={} order={order}",
     recorded.len(),
     arrived.len(),
