@@ -272,7 +272,7 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
   - 根を、パッケージの中の symlink `src/kernel_src`（`../../../crates/fraktor-actor-kernel/src` を指す）と `#[path = "kernel_src"]` にすると、36件（34 caught、2 unviable）で、どれも `src/kernel_src/kernel/frequency_sketch/counter_matrix.rs` にあった（試作 67e16542d、run 47391923722）。
   - 分ける前のコード（S10-1 のブランチ、run 47395505406）も 36件（34 caught、2 unviable）で、`crates/fraktor-actor/src/kernel/frequency_sketch/counter_matrix.rs` にあった。symlink の形で、測る変異の集まりは前と同じである。分割のスクリプトはこの symlink を作る。
   - Windows の checkout では、git の symlink を symlink として置くのに `core.symlinks` が要る。CI の windows の job は、adaptor-std の試験と、fraktor-actor と adaptor-std の clippy だけを流し、kernel-source-tests も cargo-mutants も組まないので、影響を受けない。
-- 未測：2つの被覆の job の数が、host の違い（バンドルの std の host から `kernel-test-host`）で変わらないか。分割の PR のブランチの run で確かめる。
+- coverage の2つの job（分割の版で測った）：fsm-timer-scan-coverage は、main 8b4f9a0bd（run 47390371286）と分割の版（run 47399517381）で、42行の結果（試験、群、大きさ、メソッドごとの行の処理の数と期待）が、名前の接頭辞 `kernel_crate::` を除いて一致した。condition-one-coverage も、main と分割の版（run 47399522909）で、6つの試験の結果の行（経路、端点、run、upgrade、錠、Arc の複製、原子の操作の数）が一致した。試験用の host でも、測る対象と値は変わらない。
 
 ### (c) kernel の crate の doc の試験（host なし）
 
