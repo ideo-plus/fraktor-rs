@@ -1,11 +1,12 @@
-//! A shard boundary backed by a standard-library channel.
+//! A shard boundary backed by a standard-library queue.
 
 use core::time::Duration;
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::Condvar;
 use std::sync::Mutex;
 
 use fraktor_actor_port::{Clock, Transport, WakeSignal};
@@ -17,13 +18,18 @@ use crate::{CondvarSignal, SystemClock};
 mod tests;
 
 /// Carries the values that have no mailbox to go to over a standard-library
-/// channel, without looking inside them.
+/// queue, without looking inside them.
 ///
 /// The boundary also owns the signal that wakes a thread waiting for work for
 /// its system: a post raises it, and so do the system's mailboxes and
-/// function references. The receiving end needs `&self` to poll it,
-/// so it sits behind a `Mutex`; a poisoned lock still yields its data, because
-/// a panic while sending must not lose the values already queued.
+/// function references. The values wait in a queue behind a `Mutex`; a
+/// poisoned lock still yields its data, because a panic while posting must not
+/// lose the values already queued.
+///
+/// A poll that waits for a value waits on a `Condvar`, which gives the lock up
+/// while it waits. A long `poll_within` on one thread therefore does not hold
+/// up a `poll` or a shorter `poll_within` on another, and each keeps its own
+/// `max` (#1015).
 ///
 /// A counter of the values that were posted but not yet taken answers
 /// `has_pending`. It is raised inside the lock that guards `open`, so a post
@@ -34,8 +40,8 @@ mod tests;
 /// envelopes; the crate that assembles the actor system carries them through it
 /// (#946, design §2.5).
 pub struct ChannelBoundary<E> {
-  sender: Sender<E>,
-  receiver: Mutex<Receiver<E>>,
+  queue: Mutex<VecDeque<E>>,
+  arrived: Condvar,
   open: Mutex<bool>,
   pending: AtomicUsize,
   clock: SystemClock,
@@ -45,10 +51,9 @@ pub struct ChannelBoundary<E> {
 impl<E> ChannelBoundary<E> {
   /// Creates a boundary whose two ends are held by this one object.
   pub fn new() -> Self {
-    let (sender, receiver) = mpsc::channel();
     Self {
-      sender,
-      receiver: Mutex::new(receiver),
+      queue: Mutex::new(VecDeque::new()),
+      arrived: Condvar::new(),
       open: Mutex::new(true),
       pending: AtomicUsize::new(0),
       clock: SystemClock::new(),
@@ -76,8 +81,8 @@ impl<E> ChannelBoundary<E> {
     std::process::exit(-1)
   }
 
-  fn lock_receiver(&self) -> std::sync::MutexGuard<'_, Receiver<E>> {
-    self.receiver.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  fn lock_queue(&self) -> std::sync::MutexGuard<'_, VecDeque<E>> {
+    self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
   fn lock_open(&self) -> std::sync::MutexGuard<'_, bool> {
@@ -105,18 +110,25 @@ impl<E: Send> Transport<E> for ChannelBoundary<E> {
       return;
     }
     self.pending.fetch_add(1, Ordering::AcqRel);
-    self.sender.send(item).ok();
+    self.lock_queue().push_back(item);
+    self.arrived.notify_one();
     drop(open);
     self.signal.notify();
   }
 
   fn poll(&self) -> Option<E> {
-    let item = self.lock_receiver().try_recv().ok();
+    let item = self.lock_queue().pop_front();
     self.take(item)
   }
 
+  // A value that arrives as the wait times out is still taken.
   fn poll_within(&self, max: Duration) -> Option<E> {
-    let item = self.lock_receiver().recv_timeout(max).ok();
+    let (mut queue, _) = self
+      .arrived
+      .wait_timeout_while(self.lock_queue(), max, |queue| queue.is_empty())
+      .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let item = queue.pop_front();
+    drop(queue);
     self.take(item)
   }
 
