@@ -21,6 +21,7 @@ mod critical;
 mod mbt_support_test;
 mod sender_thread_trampoline;
 mod std_execution_host;
+mod std_lock_factory;
 mod unwind_catcher;
 
 pub(crate) use channel_boundary::ChannelBoundary;
@@ -30,6 +31,7 @@ pub(crate) use mbt_support_test::{
   run_mbt_with_step, ModelEntry, RunMutant,
 };
 pub(crate) use sender_thread_trampoline::SenderThreadTrampoline;
+pub(crate) use std_lock_factory::StdLockFactory;
 pub(crate) use unwind_catcher::UnwindCatcher;
 
 use self::critical::{assert_critical_section, Use};
