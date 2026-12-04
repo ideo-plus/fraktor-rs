@@ -428,15 +428,17 @@ fn reexports_from_the_kernel_crate_outside_the_approved_ones_fail() {
   let krate = "fraktor-actor";
   // lib.rs の 1 行目：kernel のほかのモジュールを根で。2 行目：別名。3 行目：ワイルドカード。
   // 4 行目：kernel のほかのモジュール。5 行目は承認の1件なので通る。7 行目：インラインのモジュールの中。
-  // 11 行目：関数本体の中。
-  let mut expected_lines = lines_in(fixture, krate, "src/lib.rs", &[1, 2, 3, 4, 7, 11]);
+  // 11 行目：関数本体の中。13 行目は承認の library_extension で通る。14 行目：その別名。
+  // 15 行目：別の macro。16 行目：同じ名前でも kernel のモジュールを通る道（定義元でない）。
+  let mut expected_lines = lines_in(fixture, krate, "src/lib.rs", &[1, 2, 3, 4, 7, 11, 14, 15, 16]);
   // adaptor.rs の 1 行目：pattern の、9件のほかの名前。2 行目：ResolveOneFuture を pattern から。
   // 3 行目：AskFuture を actor から。4 行目：TerminationWaitError を actor から。
   // 5 行目：一覧に無い kernel の型。6 行目：別名。7 行目：ワイルドカード。8 行目：葉のモジュールを通る道。
   // 9 行目：モジュールを欠いた道。10 行目：根の kernel を一覧に無いファイルで。
   // 11 行目：{AskError, AskHandle} の AskHandle だけ。12 行目は承認の1件なので通る。
   // 14 行目：インラインのモジュールの中。18 行目：関数本体の中。
-  expected_lines.extend(lines_in(fixture, krate, "src/adaptor.rs", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 18]));
+  // 20 行目：承認の library_extension を一覧に無いファイルで。
+  expected_lines.extend(lines_in(fixture, krate, "src/adaptor.rs", &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 18, 20]));
   // kernel.rs：承認の名前でも、一覧に無いファイル。
   expected_lines.extend(lines_in(fixture, krate, "src/kernel.rs", &[1, 2]));
   expected_lines.sort();

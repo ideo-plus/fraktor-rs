@@ -62,12 +62,12 @@ S10-3 で kernel を crate `fraktor-actor-kernel` に分けるため、再公開
 |:--|:--|:--|:--|:--|
 | `PORT` | `fraktor_actor_port` | `fraktor-actor-kernel`。移る間は `fraktor-actor` も | `{path="../fraktor-actor-port"}` | 17（変えない） |
 | `ADAPTOR_STD` | `fraktor_actor_adaptor_std` | `fraktor-actor` | `{path="../fraktor-actor-adaptor-std",optional=true}`、`std` が `dep:fraktor-actor-adaptor-std` を含む | 10（変えない） |
-| `KERNEL_CRATE` | `fraktor_actor_kernel` | `fraktor-actor` | `{path="../fraktor-actor-kernel"}`、`std` が `fraktor-actor-kernel/blocking-api` を含む | 11 |
+| `KERNEL_CRATE` | `fraktor_actor_kernel` | `fraktor-actor` | `{path="../fraktor-actor-kernel"}`、`std` が `fraktor-actor-kernel/blocking-api` を含む | 12 |
 | `KERNEL` | `crate` | `fraktor-actor` | 自分の crate（manifest を読まない） | 1。移る間だけ |
 
-`KERNEL_CRATE` の11件は、どれもファイルのトップレベルの `use` だけが通る。
+`KERNEL_CRATE` の12件は、どれもファイルのトップレベルの `use` だけが通る。
 
-- `src/lib.rs`：`pub use fraktor_actor_kernel::kernel;`（`fraktor_actor::kernel::...` のパスを保つ）
+- `src/lib.rs`：`pub use fraktor_actor_kernel::kernel;`（`fraktor_actor::kernel::...` のパスを保つ）と、`pub use fraktor_actor_kernel::library_extension;`（`fraktor_actor::library_extension!` のパスを保つ。kernel の crate の根の `#[macro_export]` の macro。オーナーの承認 e38934、元帥の項目2000）
 - `src/adaptor.rs`：`fraktor_actor_kernel::kernel::actor_system::TerminationWaitError`、`fraktor_actor_kernel::kernel::pattern::{AskFuture, AskError, StatusAskFuture, StatusAskError, StatusReply, StatusReplyAck, ErrorMessage}`、`fraktor_actor_kernel::kernel::actor::{ResolveOneFuture, ActorNotFound}`（`fraktor_actor::adaptor::...` のパスを保つ）
 
 `fraktor-actor` の `Cargo.toml` では、kernel の crate を指す宣言が `[dependencies]` の `fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }` の1つだけで、`[features]` の `std` が `"fraktor-actor-kernel/blocking-api"` を含むこと。`TerminationWaitError` の定義は kernel の crate の feature `blocking-api` の下にあり、再公開は `std` のときだけ組まれる `adaptor` にあるので、`std` が `blocking-api` を有効にすれば両者がそろう。隣のディレクトリの package の名前、workspace の `members` の条件は、ほかの `Sibling` の一覧と同じである。

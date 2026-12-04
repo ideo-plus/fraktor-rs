@@ -10,3 +10,7 @@ mod inner {
 fn body() {
   pub use fraktor_actor_kernel::kernel;
 }
+pub use fraktor_actor_kernel::library_extension;
+pub use fraktor_actor_kernel::library_extension as register;
+pub use fraktor_actor_kernel::other_macro;
+pub use fraktor_actor_kernel::kernel::extension::library_extension;
