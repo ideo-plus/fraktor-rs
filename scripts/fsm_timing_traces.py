@@ -68,6 +68,7 @@ import subprocess
 import sys
 import tempfile
 
+from fsm_timing_clock_plan import big, classify, plan, tag
 from quint_fsm_timing_cases import MUTANTS
 from quint_fsm_timing_mutants import apply_edits
 
@@ -77,13 +78,6 @@ FIXTURE = ROOT / "crates/fraktor-actor/tests/fsm_timing_traces.json"
 SEED = "0x198"
 SAMPLES = 60
 STEPS = 20
-# Every reading and delay is a multiple of the 10 ms tick, so that the
-# executor's rounding to the tick (#777) leaves the planned deadlines as they
-# are, and every delay stays under FSM_TIMER_MAX_DELAY (21474835 s).
-STEP_MS = 10
-DEFAULT_MS = 10**9
-FIRST_JUMP_MS = 1000
-FAR_MS = 10**10
 # Mutants of scripts/quint_fsm_timing_cases.py whose defect shows in the state
 # the replay compares, for the negative control.
 RUST_MUTANTS = ("M01", "M02", "M03", "M09", "M14", "M22")
@@ -104,14 +98,6 @@ TIMED_RUNS = {
 }
 CANCEL_IN_HANDLER = {"cancelFromReceive", "cancelFromTestTransition"}
 TIMED_START = {"startTimedPoisonPill", "startZeroFixedDelay", "startZeroFixedRate"}
-
-
-def big(value):
-    return int(value["#bigint"]) if isinstance(value, dict) and "#bigint" in value else value
-
-
-def tag(value):
-    return value["tag"]
 
 
 # The picks each action of the replay reads.
@@ -173,125 +159,6 @@ def generate_spec(spec: str, seed: str, samples: int, steps: int, out: str) -> l
     return [json.loads(path.read_text())["states"] for path in files]
 
 
-def mark_key(kind: str, mark: dict) -> tuple:
-    if kind == "named":
-        return ("named", big(mark["inst"]), mark["name"], big(mark["gen"]), big(mark["eid"]))
-    return ("state", big(mark["inst"]), big(mark["gen"]), big(mark["sid"]))
-
-
-def received(prev: dict, now: dict) -> tuple | None:
-    """The mark a receive step took from the queue of `prev`, as (kind, mark)."""
-    action = now.get("mbt::actionTaken")
-    if action is None and now["lastAction"] == "acceptNamed":
-        [mark] = prev["namedMarks"]
-        return ("named", mark)
-    if action not in ("receiveNamedMark", "receiveStateMark"):
-        return None
-    index = big(now["mbt::nondetPicks"]["i"]["value"])
-    if action == "receiveNamedMark":
-        return ("named", prev["namedMarks"][index])
-    return ("state", prev["stateMarks"][index])
-
-
-def classify(states: list[dict]) -> str | None:
-    queue: collections.deque = collections.deque()
-    issued: collections.Counter = collections.Counter()
-    for prev, now in zip(states, states[1:]):
-        last = now["lastAction"]
-        if last == "namedDue":
-            mark = now["namedMarks"][-1]
-            eid = big(mark["eid"])
-            issued[eid] += 1
-            if issued[eid] > 1:
-                repeat = any(row["repeat"] for _, row in prev["timers"]["#map"] if big(row["eid"]) == eid)
-                return "repeat_issued_twice" if repeat else "single_issued_twice"
-            queue.append(mark_key("named", mark))
-        elif last == "stateDue":
-            queue.append(mark_key("state", now["stateMarks"][-1]))
-        taken = received(prev, now)
-        if taken is not None:
-            if not queue or queue[0] != mark_key(*taken):
-                return "not_fifo"
-            queue.popleft()
-            if last == "acceptState" and big(now["lastAcceptedStateInst"]) != big(now["curInst"]):
-                return "prior_instance_state_mark"
-    return None
-
-
-def plan(states: list[dict]) -> dict | None:
-    """Clock times per step and the delay of each registration and arming, or
-    None when a live timer would fire at a step that does not accept it."""
-    times = [0]
-    jump = FIRST_JUMP_MS
-    started_at: dict[int, int] = {}
-    armed_at: dict[int, tuple[int, bool]] = {}
-    fire_at: dict[tuple, int] = {}
-    for k, (prev, now) in enumerate(zip(states, states[1:]), start=1):
-        last = now["lastAction"]
-        for _, row in now["timers"]["#map"]:
-            started_at.setdefault(big(row["eid"]), k)
-        sid = big(now["stSid"])
-        if sid != -1 and sid not in armed_at:
-            armed_at[sid] = (k, tag(now["lastOverride"]) == "NoOverride")
-        taken = received(prev, now)
-        if last == "acceptNamed":
-            times.append(times[-1] + jump)
-            jump *= 3
-            fire_at[("named", big(taken[1]["eid"]))] = k
-        elif last == "acceptState":
-            arming, by_default = armed_at[big(taken[1]["sid"])]
-            if by_default:
-                times.append(times[arming] + DEFAULT_MS)
-            else:
-                times.append(times[-1] + jump)
-                jump *= 3
-            fire_at[("state", big(taken[1]["sid"]))] = k
-        else:
-            times.append(times[-1] + STEP_MS)
-    delays = {}
-    for eid, start in started_at.items():
-        firing = fire_at.get(("named", eid))
-        delays[f"named:{eid}"] = times[firing] - times[start] if firing else FAR_MS
-    for sid, (arming, by_default) in armed_at.items():
-        firing = fire_at.get(("state", sid))
-        delays[f"state:{sid}"] = DEFAULT_MS if by_default else (times[firing] - times[arming] if firing else FAR_MS)
-    deadlines = {}
-    for eid, start in started_at.items():
-        deadlines[("named", eid)] = times[start] + delays[f"named:{eid}"]
-    for sid, (arming, _) in armed_at.items():
-        deadlines[("state", sid)] = times[arming] + delays[f"state:{sid}"]
-    def next_deadline(timer: tuple, k: int) -> int:
-        # A repeating named timer accepted at step r is armed again one period
-        # after it fired (a fixed delay counts from the firing), so after r its
-        # next deadline is the firing time plus the period.
-        fired = fire_at.get(timer)
-        if timer[0] == "named" and fired is not None and k > fired:
-            return times[fired] + delays[f"named:{timer[1]}"]
-        return deadlines[timer]
-
-    for k, (prev, now) in enumerate(zip(states, states[1:]), start=1):
-        live = [("named", big(row["eid"])) for _, row in prev["timers"]["#map"]]
-        if big(prev["liveSid"]) != -1:
-            live.append(("state", big(prev["liveSid"])))
-        for timer in live:
-            if times[k - 1] < next_deadline(timer, k) <= times[k] and fire_at.get(timer) != k:
-                return None
-    step_delay = [0] * len(states)
-    for eid, start in started_at.items():
-        step_delay[start] = delays[f"named:{eid}"]
-    for sid, (arming, by_default) in armed_at.items():
-        if not by_default:
-            step_delay[arming] = delays[f"state:{sid}"]
-    # A `forMax(After)` that the model does not arm still reaches the machine,
-    # which must not arm a timer that fires within the trace (a zero delay
-    # would fire at once, and the machine would arm it again forever).
-    for k, state in enumerate(states):
-        transition = NEEDED.get(state["lastAction"]) == ("kind", "target", "ov")
-        if transition and step_delay[k] == 0 and picks(state)["ov"] == "OverrideAfter":
-            step_delay[k] = FAR_MS
-    return {"times": times, "delays": delays, "step_delay": step_delay}
-
-
 def compared(state: dict) -> dict:
     return {
         "alive": state["alive"],
@@ -341,7 +208,7 @@ def mutant_sets(spec_traces: list[list[dict]]) -> dict[str, list[list[dict]]]:
             out.mkdir()
             chosen = []
             for spec_states, states in zip(spec_traces, generate_spec(str(path), SEED, SAMPLES, STEPS, str(out))):
-                if classify(states) is None and (planned := plan(states)) and departs(spec_states, states):
+                if classify(states) is None and (planned := plan(states, picks)) and departs(spec_states, states):
                     chosen.append(fixture_steps(states, planned))
             sets[ident] = chosen[:MUTANT_TRACES]
     return sets
@@ -378,7 +245,7 @@ def stop_reason_traces() -> dict:
     traces = {}
     for label, (run, ident) in STOP_REASON_RUNS.items():
         states = named_run(source, run, expected_exit=0)
-        planned = plan(states)
+        planned = plan(states, picks)
         if planned is None:
             raise SystemExit(f"{run}: cannot plan the clock")
         positive = fixture_steps(states, planned)
@@ -449,7 +316,7 @@ def select() -> tuple[dict, collections.Counter, collections.Counter, dict]:
     selected = {}
     for index, states in enumerate(traces):
         reason = classify(states)
-        planned = None if reason else plan(states)
+        planned = None if reason else plan(states, picks)
         if reason is None and planned is None:
             reason = "unplannable"
         reasons[reason or "replayed"] += 1
