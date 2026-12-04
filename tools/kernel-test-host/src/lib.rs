@@ -8,13 +8,17 @@
 //!
 //! It depends on the port alone, so the kernel's dev graph holds no adaptor.
 //! It behaves as the standard library's host of `fraktor-actor-adaptor-std`:
-//! it catches with `catch_unwind`, raises with `resume_unwind`, and names each
-//! thread.
+//! it catches with `catch_unwind`, raises with `resume_unwind`, names each
+//! thread, reads the wait clock from `Instant`, and sleeps a blocking wait on a
+//! condition variable, so the kernel's blocking waits (`blocking-api`) run as
+//! they do in the bundle.
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use fraktor_actor_port::{ExecutionHost, PanicPayload};
+use fraktor_actor_port::{ExecutionHost, PanicPayload, WakeSignal};
 
 /// The next thread's name. It starts at 1 and only grows, so it never
 /// reaches `usize::MAX`, which names no context.
@@ -24,8 +28,45 @@ std::thread_local! {
   static THREAD: usize = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The instant the process first read the wait clock; `wait_time` counts
+/// from it.
+static WAIT_CLOCK_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+/// A wait signal on a condition variable: a raise before the wait is kept,
+/// and the wait lowers it.
+#[derive(Default)]
+struct TestWaitSignal {
+  raised: Mutex<bool>,
+  wakeup: Condvar,
+}
+
+impl WakeSignal for TestWaitSignal {
+  fn notify(&self) {
+    let mut raised = self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *raised = true;
+    self.wakeup.notify_all();
+  }
+
+  fn wait(&self, max: Duration) -> bool {
+    let deadline = Instant::now() + max;
+    let mut raised = self.raised.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    while !*raised {
+      let left = deadline.saturating_duration_since(Instant::now());
+      if left.is_zero() {
+        break;
+      }
+      raised = match self.wakeup.wait_timeout(raised, left) {
+        | Ok((guard, _)) => guard,
+        | Err(poisoned) => poisoned.into_inner().0,
+      };
+    }
+    core::mem::replace(&mut *raised, false)
+  }
+}
+
 /// The host of the kernel's unit tests: it catches and raises panics with the
-/// standard library and names each thread.
+/// standard library, names each thread, and gives blocking waits a clock and
+/// a signal.
 pub struct KernelTestHost;
 
 impl ExecutionHost for KernelTestHost {
@@ -39,6 +80,14 @@ impl ExecutionHost for KernelTestHost {
 
   fn context_id(&self) -> Option<usize> {
     Some(THREAD.with(|thread| *thread))
+  }
+
+  fn wait_time(&self) -> Option<Duration> {
+    Some(WAIT_CLOCK_ORIGIN.get_or_init(Instant::now).elapsed())
+  }
+
+  fn new_wait_signal(&self) -> Option<Box<dyn WakeSignal>> {
+    Some(Box::new(TestWaitSignal::default()))
   }
 }
 
