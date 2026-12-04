@@ -52,9 +52,9 @@
    （関数本体の中を含む）から探し、名前が一致する最初の `mod` を使う。外部クレートや enum から始まるパスも、旧 lint と同じく違反になる
 5. **末端モジュール**：その子モジュールが末端でなければ違反
 
-## fraktor-actor-port からの再公開（#931 の S1 と S4）
+## fraktor-actor-port からの再公開（#931 の S1、S4、S6b）
 
-`src/rules/module_wiring/port_reexport.rs` は、`fraktor-actor-port` に移した型の公開パスを `fraktor-actor` が保つために、一覧の6ファイル16件の再公開だけを許す。S1（#940）は11件、S4（#943）は `src/kernel/io/dns.rs` の5件である。名前は完全一致で判定する（副元帥の条件）。
+`src/rules/module_wiring/port_reexport.rs` は、`fraktor-actor-port` に移した型の公開パスを `fraktor-actor` が保つために、一覧の7ファイル17件の再公開だけを許す。S1（#940）は11件、S4（#943）は `src/kernel/io/dns.rs` の5件、S6b（#942）は `src/kernel/scheduler.rs` の `TickOutcome` の1件である。S6b の1件はオーナーが元帥の項目1910 の回答 `e36713` で承認した。test-support を付けたときだけ `#[doc(hidden)]` で公開し、付けないときは crate の中だけで見える（`pub(crate) use`）。どちらの形も、この1件として扱う。名前は完全一致で判定する（副元帥の条件）。
 
 次のすべてを満たす葉だけが通る（元帥の裁定、msg_b9b0538b8417）。
 
