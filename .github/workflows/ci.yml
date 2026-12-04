@@ -372,8 +372,9 @@ jobs:
   embedded-link-check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'embedded-link-check' }}
     runs-on: ubuntu-latest
-    # A first measured run sets a tighter bound (#221).
-    timeout-minutes: 15
+    # The first three runs, one of them with a cold cache, took at most 1.1
+    # minutes; 5 minutes is a floor (#221).
+    timeout-minutes: 5
     steps:
       # The link runs build scripts; none of them needs the token.
       - uses: actions/checkout@v6

@@ -47,3 +47,16 @@ python3 tools/embedded-link-check/check.py
 対照は、置き場所の検査が落ちうることを毎回示す。build.rs が `fraktor-ext.x` を書かないと、`-Tfraktor-ext.x` のリンクが失敗し、2つのリンクとも `OUT_DIR` の行が `no` になって、検査が落ちる。
 
 CI では `ci.yml` の `embedded-link-check` ジョブが流す。ブランチだけで流すときは `gh workflow run ci.yml --ref <ブランチ> -f jobs=embedded-link-check`（`docs/design/ci-branch-run.md`）。
+
+## 結果
+
+正：run https://github.com/ideo-plus/fraktor-rs/actions/runs/47325266382 （コミット 38dece7aa、2026-12-04）。
+
+| リンク | profile | `OUT_DIR` の `fraktor-ext.x` | 置き場所 |
+|:--|:--|:--|:--|
+| `-Tfraktor-ext.x` あり | debug | あり | FLASH の 0x08162284、16バイト、印は番兵と登録が1つずつ |
+| 対照：なし | debug | あり | RAM の 0x20000018 |
+| `-Tfraktor-ext.x` あり | release | あり | FLASH の 0x080d5778、16バイト、印は番兵と登録が1つずつ |
+| 対照：なし | release | あり | RAM の 0x20000018 |
+
+負の対照：run https://github.com/ideo-plus/fraktor-rs/actions/runs/47325285577 （ブランチ `probe/1013-empty-build-rs`、コミット ba13a477c）。上のコミットに、build.rs を #1012 で上書きしたときと同じ空の build script（8851dd690 の `crates/fraktor-actor/build.rs`）を重ねた。4つのリンクのすべてで `OUT_DIR` に `fraktor-ext.x` が無く、`-Tfraktor-ext.x` のリンクは `rust-lld: error: cannot find linker script fraktor-ext.x` で落ち、ジョブが失敗した。
