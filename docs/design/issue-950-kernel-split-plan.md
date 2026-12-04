@@ -230,7 +230,7 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 
 ## 試験と計測の前と後（S10-3、coordinator の決定 msg_1adcdee28cbc）
 
-分割の手順は `scripts/s10_3_split_kernel.py`（`--dry-run`、`--apply`）が行う。決定は次の4つである。
+分割の手順は `scripts/s10_3_split_kernel.py`（`--dry-run`、`--apply`）が行った。(1) のコミット a0aa5e859 は、42f681615 の木でこのスクリプトを `--apply` で流した結果であり、(1) の続きのコミット（c7b3d925d の SYN-CHECK-FIXTURES の段）も同じスクリプトの段から作った。スクリプトとその試験は (1) を作るための段取りで、分割の PR の前に消した（42f681615 で読める）。決定は次の4つである。
 
 | 決定 | 中身 |
 |:--|:--|
@@ -241,7 +241,7 @@ port の定義は動かないので、表示が変わるのは、kernel の crat
 
 ### (a) 実際に流れた kernel の試験：前と後
 
-道具は `scripts/compare_test_runs.py` である。#950 で、別の job と step に移った試験を読み替える `place` の行（`docs/design/ci-branch-run.md`）と、1つの run の一覧を出す `list` を足した。対応表は分割のスクリプトが書く `docs/design/issue-950-test-map.tsv` である。
+道具は `scripts/compare_test_runs.py` である。#950 で、別の job と step に移った試験を読み替える `place` の行（`docs/design/ci-branch-run.md`）と、1つの run の一覧を出す `list` を足した。対応表は分割のスクリプトが書いた `docs/design/issue-950-test-map.tsv` である（スクリプトは消した。表を以後どう保つかは決めていない）。
 
 読むのは `gh run view <id> --log` の行で、job と step の欄の中の次の行である：`Running unittests src/lib.rs (…/fraktor_actor-<hash>)`、`Running unittests src/lib.rs (…/kernel_source_tests-<hash>)`、`Doc-tests fraktor_actor`、`Doc-tests fraktor_actor_kernel`、`running N tests`、`test <名前> ... ok|ignored|FAILED`、`test result: …`。
 
@@ -450,8 +450,8 @@ fixture の kernel で測った §24 の選んだ仕組み（系の開始で `de
 ### (2) の時点で組めないもの、落ちるもの
 
 - `fraktor_actor::library_extension!` を使う3か所（`crates/fraktor-actor/tests/extension_spec.rs`、`crates/fraktor-testkit/tests/library_extension_from_another_crate_test.rs`、`tools/embedded-link-check/src/main.rs`）は、(3) のコミットまで組めない。`--all-targets` の clippy とワークスペースの試験は (3) の後で通る見込み。
-- `ledger/tools/pekko_baseline.py check-ledger`：(1) で `FrequencySketchSpec` の `rust.cases_outside_test_file` の2件（`frequency_sketch_value_test.rs`、`fast_frequency_sketch_test.rs`）が kernel の crate に移った。台帳の検査は、外の試験が `rust.crate`（`fraktor-actor`）の `src` の下にあることを求めるので、パスを直しても「crate の src の下に無い」で落ちる。台帳の検査を crate をまたげる形にするか、台帳の書き方を変えるかの判断が要る（このブランチでは直していない）。ほかに、ローカルでは Pekko のソースを用意していないので、照合の行も落ちる（CI は用意する）。
-- `scripts/s10_3_split_kernel_test.py`：試験は今の木にスクリプトを流すので、(2) の後は ci.yml とバンドルの manifest が「旧とも新とも違う」で3本落ちる。スクリプトは (1) を作る段取りで、(2) の後は流さない。CI には入っていない。
+- `ledger/tools/pekko_baseline.py check-ledger`：(1) で `FrequencySketchSpec` の `rust.cases_outside_test_file` の2件（`frequency_sketch_value_test.rs`、`fast_frequency_sketch_test.rs`）が kernel の crate に移り、外の試験が `rust.crate` の `src` の下にあることを求めていた台帳の検査は落ちていた。決定 A で、(1) の続きのコミットで直した（下の「残る判断と未測」）。
+- `scripts/s10_3_split_kernel_test.py`：試験は今の木にスクリプトを流すので、(2) の後は ci.yml とバンドルの manifest が「旧とも新とも違う」で3本落ちていた。スクリプトとその試験は、分割の PR の前に消した（下の「残る判断と未測」）。
 - CI 待ち：ワークスペースの全試験、MBT（kernel-source-tests の ask の MBT を含む）、kernel の crate の doc の試験（ワークスペースの feature の統合の下）、Linux と Windows のリンクの対照、試験の前と後の比べ（`compare_test_runs.py runs`）。
 
 ### `fraktor_actor::library_extension!` の旧パス（(3)、項目2000 の答えを待つ）
@@ -471,8 +471,8 @@ fixture の kernel で測った §24 の選んだ仕組み（系の開始で `de
 
 ### 残る判断と未測
 
-- 台帳の検査（上の「(2) の時点で組めないもの」）は、CI の `check` の job の fast gates（`cargo test` より前）で流れる。直さない限り、ブランチの CI の `check` の job はそこで止まり、ワークスペースの全試験、clippy、kernel の doc の試験は流れない。案は、(a) 台帳の検査が、`rust.crate` の依存の crate（`fraktor-actor-kernel`）の `src` の下の外の試験も受けるようにする、(b) 台帳の `FrequencySketchSpec` の2件の書き方を変える（たとえば `rust.crate` を分ける）。どちらも台帳の道具か台帳の書き方の変更で、このブランチでは決めていない。
-- `define_execution_host!` は今も `#[doc(hidden)]` で、port の doc は「API ではない」と書く。一方、承認の契約と `docs/migration.md` は、自前の host がこの macro で登録すると書く。公開にするか（固定案 §20 の3）は未決として残る。
-- `scripts/s10_3_split_kernel.py` とその試験：試験は (2) の後の木で3本落ちる。分割の PR でスクリプトと試験を消すか、残すかの判断が要る（CI には入っていない）。
+- 台帳の検査（上の「(2) の時点で組めないもの」）は、決定 A（coordinator msg_e3e12753a5eb）で直した。`ledger/tools/ledger_outside_check.py` は、主ファイルの外の各ケースを、そのファイル自身を含む crate で確かめる（その crate の `src` の下の `*_test.rs` で、その crate の入口からちょうど1つのモジュールのパスで届く）。台帳の `FrequencySketchSpec` の2件は kernel の crate のパスに直した。コミットは (1) の続きに置いた。`verify_green` の外のケースの証拠（`ledger_case_targets.full_names_for_outside`、`outside_evidence.check`）も、coordinator の決定 msg_454a759f4426 で、各ケースのファイルを含む crate の試験の流し方で流すようにした。流し方は `ledger/tools/ledger_test_runs.py` の表 `TEST_RUNS` にあり、kernel の crate のケースは `tools/kernel-source-tests` を `--no-default-features --features test-support,blocking-api` で流し、名前は `kernel_crate::` で始まる。
+- `define_execution_host!` は、決定 2 で公開の API にした。`#[doc(hidden)]` と「API ではない」の文を外し、2つの形と、1つのバイナリの host はちょうど1つであることを doc と `docs/migration.md` に書いた。2つの形の例は、それぞれ別のバイナリの doctest として、リンクして動く。
+- `scripts/s10_3_split_kernel.py` とその試験は、分割の PR の前に消した。(1) はこのスクリプトが 42f681615 で作った（上の「試験と計測の前と後」）。CI と fast gates はどちらも参照していなかった。`scripts/compare_test_runs.py` と、#950 で足した `place` と `list` は残す。
 - 未測：aislop（A2 の試作のブランチで `check` の job を止めたもの）、`scripts/pub_api_diff.py` による公開名の前と後の比べ、MBT、Linux と MSVC のリンクの対照、ワークスペースの全試験。
 

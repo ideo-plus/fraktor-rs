@@ -1,6 +1,6 @@
 # 種別	前の名前	後の名前
 # place は 種別	前の job	前の step	前の名前	後の job	後の step	後の名前
-# #931 S10-3（#950）：kernel のソースを crate fraktor-actor-kernel へ動かした。scripts/s10_3_split_kernel.py が書く
+# #931 S10-3（#950）：kernel のソースを crate fraktor-actor-kernel へ動かした。42f681615 の scripts/s10_3_split_kernel.py が書いた（スクリプトは消した）
 # kernel の単体試験と MBT は、kernel-source-tests（T1'）だけで流れる。kernel の crate は [lib] test = false
 place	check	cargo test	unittests src/lib.rs [fraktor_actor]::kernel::*	kernel-no-std	kernel unit tests with the blocking waits (#950)	unittests src/lib.rs [kernel_source_tests]::kernel_crate::kernel::*
 place	quint (mbt)	quint-connect MBT	unittests src/lib.rs [fraktor_actor]::kernel::*	quint (mbt)	quint-connect MBT	unittests src/lib.rs [kernel_source_tests]::kernel_crate::kernel::*
