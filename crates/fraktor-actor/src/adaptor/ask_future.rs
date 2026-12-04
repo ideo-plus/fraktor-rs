@@ -25,7 +25,6 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Condvar;
 use std::sync::Mutex;
-use std::time::Instant;
 
 use super::ask_timer;
 use crate::adaptor::AskError;
@@ -43,6 +42,14 @@ use crate::kernel::timeout::Timeout;
 #[cfg(test)]
 #[path = "ask_future_test.rs"]
 mod tests;
+
+/// Reads the execution host's wait clock, on which every ask deadline and
+/// reply time is taken. A host without one reads zero, and a deadline taken on
+/// it is zero too, so it has passed at once, as a wait's limit has on such a
+/// host (`WaitDeadline::NoClock`).
+fn now() -> Duration {
+  fraktor_actor_port::execution_host().wait_time().unwrap_or(Duration::ZERO)
+}
 
 /// The counter that names each temporary reply handle apart from the next.
 static NEXT_REPLIER: AtomicU64 = AtomicU64::new(0);
@@ -95,16 +102,19 @@ struct AskState {
 #[derive(Clone, Copy)]
 enum AskDeadline {
   Unspecified,
-  At(Instant),
+  At(Duration),
   BeyondClockRange,
 }
 
 impl AskDeadline {
   fn from_timeout(timeout: Timeout) -> Self {
-    Instant::now().checked_add(timeout.duration()).map_or(Self::BeyondClockRange, Self::At)
+    match fraktor_actor_port::execution_host().wait_time() {
+      | Some(now) => now.checked_add(timeout.duration()).map_or(Self::BeyondClockRange, Self::At),
+      | None => Self::At(Duration::ZERO),
+    }
   }
 
-  fn instant(self) -> Option<Instant> {
+  fn instant(self) -> Option<Duration> {
     match self {
       | Self::At(deadline) => Some(deadline),
       | Self::Unspecified | Self::BeyondClockRange => None,
@@ -113,8 +123,8 @@ impl AskDeadline {
 }
 
 enum AskOutcome {
-  Reply { message: Message, received_at: Instant },
-  Failed { cause: Arc<dyn Error + Send + Sync>, received_at: Instant },
+  Reply { message: Message, received_at: Duration },
+  Failed { cause: Arc<dyn Error + Send + Sync>, received_at: Duration },
   TimedOut,
 }
 
@@ -145,7 +155,7 @@ impl AskState {
     AskWatchers { replier, watchers, timeout: self.watch_timeout.take(), ..AskWatchers::default() }
   }
 
-  fn expire_if_due(&mut self, now: Instant) -> AskWatchers {
+  fn expire_if_due(&mut self, now: Duration) -> AskWatchers {
     if self.outcome.is_none() && self.deadline.instant().is_some_and(|deadline| now >= deadline) {
       self.outcome = Some(AskOutcome::TimedOut);
       let mut closed = self.close_watchers();
@@ -171,13 +181,13 @@ impl AskState {
     Some(watchers.remove(index))
   }
 
-  fn wait_deadline(&self, outer: Instant) -> Instant {
+  fn wait_deadline(&self, outer: Duration) -> Duration {
     self.deadline.instant().map_or(outer, |deadline| deadline.min(outer))
   }
 
-  fn result_for_wait(&mut self, outer: Instant) -> (Option<Result<Message, AskError>>, AskWatchers) {
+  fn result_for_wait(&mut self, outer: Duration) -> (Option<Result<Message, AskError>>, AskWatchers) {
     let deadline = self.deadline;
-    let expired = self.expire_if_due(Instant::now());
+    let expired = self.expire_if_due(now());
     let Some(outcome) = self.outcome.as_ref() else {
       return (None, expired);
     };
@@ -208,7 +218,7 @@ impl AskState {
   /// `AskSupport.scala:621-629` does. Later replies are dropped, matching
   /// Pekko's future, which completes once.
   fn complete(&mut self, message: &Message) -> (Option<CompletedAsk>, AskWatchers) {
-    let received_at = Instant::now();
+    let received_at = now();
     let expired = self.expire_if_due(received_at);
     if self.outcome.is_some() {
       return (None, expired);
@@ -227,7 +237,7 @@ impl AskState {
 
   /// Returns the reply if it has already arrived, otherwise queues `recipient`.
   fn pipe(&mut self, recipient: ActorRef, sender: ActorRef) -> (Option<Message>, AskWatchers) {
-    let expired = self.expire_if_due(Instant::now());
+    let expired = self.expire_if_due(now());
     let message = match self.outcome.as_ref() {
       | Some(AskOutcome::Reply { message, .. }) => Some(message.clone()),
       | Some(AskOutcome::Failed { cause, .. }) => Some(Message::new(Status::from_cause_arc(Arc::clone(cause)))),
@@ -275,8 +285,8 @@ fn notify_ask_watcher(watchee: &ActorRef, watcher: &ActorRef) {
   })));
 }
 
-fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Cancellable> {
-  let delay = deadline.saturating_duration_since(Instant::now());
+fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Duration) -> Arc<dyn Cancellable> {
+  let delay = deadline.saturating_sub(now());
   let slot = Arc::downgrade(slot);
   ask_timer::schedule(
     delay,
@@ -284,7 +294,7 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Can
       if let Some(slot) = slot.upgrade() {
         let (expired, previous_timeout) = {
           let mut state = lock(&slot.0);
-          let expired = state.expire_if_due(Instant::now());
+          let expired = state.expire_if_due(now());
           let previous = if state.outcome.is_none() && state.watchers.is_some() {
             state.watch_timeout.replace(schedule_watch_timeout(&slot, deadline))
           } else {
@@ -326,7 +336,7 @@ impl AskFuture {
   pub fn is_completed(&self) -> bool {
     let (completed, expired) = {
       let mut guard = lock(&self.slot.0);
-      let expired = guard.expire_if_due(Instant::now());
+      let expired = guard.expire_if_due(now());
       (guard.outcome.is_some(), expired)
     };
     notify_ask_watchers(expired);
@@ -353,9 +363,9 @@ impl AskFuture {
   /// a reply that arrives after this wait's limit can still be read by a later wait.
   /// If this wait drives the actor, it can only return after the current step finishes.
   pub fn try_await_result(&self, max: Duration) -> Result<Message, AskError> {
-    let deadline = Instant::now() + max;
+    let deadline = now().saturating_add(max);
     if let Some(wait_drivers) = &self.wait_drivers {
-      let remaining = deadline.saturating_duration_since(Instant::now());
+      let remaining = deadline.saturating_sub(now());
       wait_drivers.drive_until(WaitDeadline::after(remaining), || self.is_completed());
     }
     let (result, expired) = {
@@ -365,11 +375,11 @@ impl AskFuture {
         if let Some(result) = result {
           break (result, expired);
         }
-        let now = Instant::now();
-        if now >= deadline {
+        let reading = now();
+        if reading >= deadline {
           break (Err(AskError::WaitTimedOut), expired);
         }
-        let remaining = guard.wait_deadline(deadline).saturating_duration_since(now);
+        let remaining = guard.wait_deadline(deadline).saturating_sub(reading);
         let (next, _) = self.slot.1.wait_timeout(guard, remaining).unwrap_or_else(|poisoned| poisoned.into_inner());
         guard = next;
       }
@@ -421,7 +431,7 @@ impl ActorRef {
   /// Sends a question whose result expires after `timeout`, independently
   /// of how long any caller waits for it.
   ///
-  /// A deadline beyond the range of [`Instant`] does not expire within the
+  /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
     self.start_ask(message, AskDeadline::from_timeout(timeout))
@@ -445,7 +455,7 @@ impl ActorRef {
         if watchee == recipient && watcher != recipient {
           let (expired, already_closed) = {
             let mut guard = lock(&watch_slot.0);
-            let expired = guard.expire_if_due(Instant::now());
+            let expired = guard.expire_if_due(now());
             let already_closed = guard.add_watcher(watcher.clone());
             if !already_closed && guard.watch_timeout.is_none() {
               if let Some(deadline) = guard.deadline.instant() {
@@ -512,7 +522,7 @@ impl ActorSelection {
   /// independently of how long any caller waits for it.
   ///
   /// A zero timeout expires immediately and skips message delivery.
-  /// A deadline beyond the range of [`Instant`] does not expire within the
+  /// A deadline beyond the range of the wait clock does not expire within the
   /// clock's range. Each caller's waiting limit still applies.
   pub fn ask_with_timeout<M: core::any::Any + Send + Sync>(&self, message: M, timeout: Timeout) -> AskFuture {
     self.anchor().start_ask_with(AskDeadline::from_timeout(timeout), |replier| {
