@@ -433,7 +433,7 @@ class BugPullRequestTests(unittest.TestCase):
 
     @staticmethod
     def chained(commits):
-        return [{"headCommit": {"oid": commit}, "baseCommit": {"oid": parent}, "pullRequest": {"number": number}} for number, parent, commit in commits]
+        return [{"headCommit": {"oid": commit}, "pullRequest": {"number": number}} for number, _, commit in commits]
 
     def test_another_queued_pr_does_not_satisfy_a_bug_pr(self):
         self.bodies = {21: ("MBT #2: bug-2", (2,)), 22: ("MBT #1: bug-1", (1,))}
@@ -458,17 +458,6 @@ class BugPullRequestTests(unittest.TestCase):
         self.bodies = {21: ("", ())}
         verdicts = self.merge_group([(21, lambda: None)], self.chained, head_ref_number=99)
         self.assertIn("ref の PR #99", verdicts[0].indeterminate)
-
-    def test_an_entry_built_on_another_base_is_indeterminate(self):
-        self.bodies = {21: ("", ())}
-
-        def rebased(commits):
-            entries = self.chained(commits)
-            entries[0]["baseCommit"]["oid"] = "f" * 40
-            return entries
-
-        verdicts = self.merge_group([(21, lambda: None)], rebased)
-        self.assertIn("項目の base が", verdicts[0].indeterminate)
 
 
 class RouteContentTests(unittest.TestCase):

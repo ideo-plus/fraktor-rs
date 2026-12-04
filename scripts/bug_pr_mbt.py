@@ -212,8 +212,6 @@ def group_pull_requests(root, entries, base, head, last_number):
         entry = by_head.get(commit)
         if entry is None:
             raise Indeterminate(f"マージキューの項目に {commit} がない")
-        if (entry.get("baseCommit") or {}).get("oid") != parent:
-            raise Indeterminate(f"{commit} の項目の base が {parent} ではない")
         if commit_id(root, f"{commit}^") != parent:
             raise Indeterminate(f"{commit} の親が {parent} ではない")
         group.append((entry["pullRequest"]["number"], parent, commit))

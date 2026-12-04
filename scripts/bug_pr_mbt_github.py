@@ -46,7 +46,6 @@ query($owner: String!, $name: String!, $branch: String!, $after: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           headCommit { oid }
-          baseCommit { oid }
           pullRequest { number }
         }
       }
