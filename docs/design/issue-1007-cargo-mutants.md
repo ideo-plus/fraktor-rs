@@ -2,7 +2,7 @@
 
 `fraktor-actor` の `CounterMatrix` で、cargo-mutants の検出結果と、手で選んだ変異を用いる既存の試験を比べた。CI に追加する価値と、1 回の実行にかかる時間を調べた。 [#1007](https://github.com/ideo-plus/fraktor-rs/issues/1007)
 
-**推奨は「足す」。** 対象ファイルを絞った手動 CI で、Rust の試験がどの変異を検出するか調べる。単体試験で36件中34件を検出し、2件はコンパイルできなかった。Quint の不変条件と、既知の退行を再現する試験は引き続き使う。
+**副元帥の技術判断は「追加」。** 初回は `CounterMatrix` の `std` 単体試験を、1ジョブの `workflow_dispatch` で実行する。単体試験で36件中34件を検出し、2件はコンパイルできなかった。採否は元帥の裁定を受ける。
 
 ## 変異の件数と時間
 
@@ -50,7 +50,7 @@
 
 #177 は、Rust に同じ退行を手で入れた試験の結果も記録している。先頭行を使う変異は、当時の原典のケース22件と PBT 4件を通過した。JVM の値と照合する単体試験3件が落ち、Quint は `rowSizesWithinSize` の違反を出した。 [#177 の実測](issue-177-frequency-sketch.md#4-状態遷移と-quint)
 
-既知のバグも、修正前の振る舞いを再現する試験で確かめ続ける。#980 は、watcher への通知を省くと、`Terminate` の直後にモデルと Rust の `notices` が両方0になることを再現した。別の項目 `watching` の差だけでは、負の対照を拒んだと判定できない。`caught` が示すのは、その変異で試験が失敗したことまでである。 [#980 の RED](https://github.com/ideo-plus/fraktor-rs/pull/980)
+表にある4つの退行の再生、手で選ぶ負の対照、Quint の不変条件検査は引き続き使う。#980 は、watcher への通知を省くと、`Terminate` の直後にモデルと Rust の `notices` が両方0になることを再現した。別の項目 `watching` の差だけでは、負の対照を拒んだと判定できない。`caught` が示すのは、その変異で試験が失敗したことまでである。 [#980 の RED](https://github.com/ideo-plus/fraktor-rs/pull/980)
 
 ## feature とターゲット
 
@@ -58,13 +58,15 @@
 
 `thumbv7em-none-eabihf` では `cargo check --locked -p fraktor-actor --lib --no-default-features --target thumbv7em-none-eabihf` が6.04秒で成功した。cargo-mutants の `--check` は `cargo check --tests` を起動する。試験の依存で `std` が必要になり、`getrandom` と `serde_core` のコンパイルが E0463 で落ちた。この基準の失敗が probe 全体の失敗理由だった。 [CI ログ](https://github.com/ideo-plus/fraktor-rs/actions/runs/47312172726/job/144970017774) · [cargo-mutants 27.1.0 の Cargo 引数](https://github.com/sourcefrog/cargo-mutants/blob/v27.1.0/src/cargo.rs#L108-L126)
 
+ホストの `--no-default-features` は `std` が有効な状態で試験を実行し、`thumbv7em` の変異は基準の失敗で実行に進まなかった。この2設定で、`no_std` の変異検査を実行できた件数は0だった。
+
 ## CI の起動案
 
-最初は `workflow_dispatch` の独立したジョブを1つ設ける。対象は `fraktor-actor` の `CounterMatrix` 1ファイルとし、`std` の単体試験を実行する。ビット位置を決める `locate` では、自動生成した10件のうち9件を試験が検出した。Quint モデルはビット位置を任意に与えるので、`locate` の計算を変えてもモデルの不変条件では検出できない。対象を広げるときは、実行する試験を明示してから同じ方式で測る。 [位置の扱い](issue-177-frequency-sketch.md#4-状態遷移と-quint)
+導入は別の issue で扱う。初回は、`fraktor-actor` の `CounterMatrix` 1ファイルに対して `std` の単体試験を実行する、非必須の `workflow_dispatch` を1ジョブで追加する。`locate` では、自動生成した10件のうち9件を試験が検出した。Quint モデルはビット位置を任意に与えるので、`locate` の計算を変えてもモデルの不変条件では検出できない。 [位置の扱い](issue-177-frequency-sketch.md#4-状態遷移と-quint)
 
-ジョブは cargo-mutants の終了コードと、変異ごとの結果、差分、試験ログを保存する。新しい checkout で `--in-place` を使い、変異を1件ずつ検査する。1ジョブを既定にし、結果を早く見たいときは同じ対象を2シャードに分ける。Quint の再生も確かめる場合は、CLI と evaluator を準備して `--include-ignored` を渡す。 [cargo-mutants の分割](https://mutants.rs/shards.html)
+ジョブは変異ごとの結果、差分、試験ログを成果物として保存する。新しい checkout で `--in-place` を使い、変異を1件ずつ検査する。初回は任意で実行するため、ランナー時間の合計が少ない1ジョブを既定とする。 [cargo-mutants の分割](https://mutants.rs/shards.html)
 
-PR 差分に使う案は、PR のベースと検査する HEAD から差分を作り、`--in-diff` で変更行に重なる変異を選ぶ。実際の PR 数本で件数と時間を測る。定時に広い範囲を検査する案は、別の `schedule` 起動で計り、分割数をランナー時間と待ち時間から決める。必須ゲートに入れるかはこの試行の裁定の対象外とする。 [cargo-mutants の差分指定](https://mutants.rs/in-diff.html)
+PR ごとの自動実行と、定時の全体計測は、`kernel/dispatch/mailbox` など状態を持つ別の対象で、変異の検出内訳とランナー時間を測ってから判断する。PR ごとの案は `--in-diff` で変更行に重なる変異を選ぶ。定時の全体計測は別の `schedule` 起動で扱う。 [cargo-mutants の差分指定](https://mutants.rs/in-diff.html)
 
 #922 は必須の再生が実際に選ばれるかを照合する。#923 は、対象 ID ごとに正の再生と狙った負の対照の証拠を求める。#924 は、バグを閉じる PR とマージキューで、そのバグに対応する証拠を照合する。cargo-mutants の集計は、追加の試験を探す調査に使う。 [#922](https://github.com/ideo-plus/fraktor-rs/issues/922) · [#923](https://github.com/ideo-plus/fraktor-rs/issues/923) · [#924](https://github.com/ideo-plus/fraktor-rs/issues/924)
 
