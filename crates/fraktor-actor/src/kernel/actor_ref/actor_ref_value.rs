@@ -231,6 +231,11 @@ impl ActorRef {
     self
   }
 
+  /// Returns the incarnation identifier displayed with this actor's path.
+  pub(crate) const fn uid(&self) -> i32 {
+    self.uid
+  }
+
   /// Returns whether this handle names a dead letter reference.
   ///
   /// Mirrors `isInstanceOf[DeadLetterActorRef]` in Pekko's

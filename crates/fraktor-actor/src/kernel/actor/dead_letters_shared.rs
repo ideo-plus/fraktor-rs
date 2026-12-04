@@ -182,7 +182,7 @@ impl DeadLettersShared {
       // `DeadLetter` it is dropped by the rule above when its own delivery
       // fails, so the chain ends.
       let suppressed = suppressed.clone();
-      self.publish_dead_letter(DeadLetter::new(suppressed, sender, recipient));
+      self.publish_dead_letter(DeadLetter::new(suppressed, sender, recipient), dead_letters);
       return;
     }
     if let Some(identify) = message.downcast_ref::<Identify>() {
@@ -196,7 +196,7 @@ impl DeadLettersShared {
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, dead_letters.clone()));
     } else {
-      self.publish_dead_letter(DeadLetter::from_message(message, sender, recipient));
+      self.publish_dead_letter(DeadLetter::from_message(message, sender, recipient), dead_letters);
     }
   }
 
@@ -225,7 +225,7 @@ impl DeadLettersShared {
           dead_letters.clone(),
         ));
       } else {
-        self.publish_dead_letter(dead);
+        self.publish_dead_letter(dead, dead_letters);
       }
       return;
     }
@@ -239,7 +239,7 @@ impl DeadLettersShared {
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, dead_letters.clone()));
     } else {
-      self.publish_dead_letter(DeadLetter::from_message(message, sender, dead_letters.clone()));
+      self.publish_dead_letter(DeadLetter::from_message(message, sender, dead_letters.clone()), dead_letters);
     }
   }
 
@@ -259,7 +259,7 @@ impl DeadLettersShared {
     if self.is_suppressed(&message) {
       self.publish(SuppressedDeadLetter::from_message(message, sender, empty));
     } else {
-      self.publish_dead_letter(DeadLetter::from_message(message, sender, empty));
+      self.publish_dead_letter(DeadLetter::from_message(message, sender, empty), dead_letters);
     }
   }
 
@@ -291,10 +291,15 @@ impl DeadLettersShared {
   ) {
     match message {
       | SystemMessage::Terminate | SystemMessage::DeathWatchNotification { .. } => {
-        self.publish(SuppressedDeadLetter::from_message(Message::new(message), recipient, dead_letters.clone()));
+        self.publish(SuppressedDeadLetter::from_message(
+          Message::with_display(message),
+          recipient,
+          dead_letters.clone(),
+        ));
       },
       | _ => {
-        self.publish_dead_letter(DeadLetter::from_message(Message::new(message), recipient.clone(), recipient));
+        let dead = DeadLetter::from_message(Message::with_display(message), recipient.clone(), recipient);
+        self.publish_dead_letter(dead, dead_letters);
       },
     }
   }
@@ -312,7 +317,7 @@ impl DeadLettersShared {
 
   /// Publishes `dead`.
   #[cfg(not(feature = "test-support"))]
-  fn publish_dead_letter(&self, dead: DeadLetter) {
+  fn publish_dead_letter(&self, dead: DeadLetter, _local_dead_letters: &ActorRef) {
     self.publish(dead);
   }
 
@@ -324,7 +329,7 @@ impl DeadLettersShared {
   /// a subscriber would. A `Terminate` is not handed over: Pekko's
   /// `TestEventListener` skips it (`TestEventListener.scala:571`).
   #[cfg(feature = "test-support")]
-  fn publish_dead_letter(&self, dead: DeadLetter) {
+  fn publish_dead_letter(&self, dead: DeadLetter, local_dead_letters: &ActorRef) {
     let is_terminate = matches!(dead.message().downcast_ref::<SystemMessage>(), Some(SystemMessage::Terminate));
     let sink = if is_terminate { None } else { self.sink.lock().clone() };
     let Some(sink) = sink else {
@@ -334,7 +339,7 @@ impl DeadLettersShared {
     let Some(bus) = self.bus.get().cloned() else {
       return;
     };
-    let kind = DeadLetterKind::of(&dead);
+    let kind = DeadLetterKind::of(&dead, local_dead_letters);
     let job = move || {
       bus.publish(dead.clone());
       sink.publish_dead_letter(&dead, kind);

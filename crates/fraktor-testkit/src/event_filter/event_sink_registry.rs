@@ -20,6 +20,7 @@
 #[path = "event_sink_registry_test.rs"]
 mod tests;
 
+use std::io::{self, Write};
 use std::string::String;
 use std::string::ToString;
 use std::sync::Arc;
@@ -31,17 +32,11 @@ use fraktor_actor::kernel::actor::test_support::DeadLetterKind;
 use fraktor_actor::kernel::actor::DeadLetter;
 use fraktor_actor::kernel::actor::Logging::EventSink;
 use fraktor_actor::kernel::actor::Logging::LogEvent;
+use fraktor_actor::kernel::actor::Logging::LogLevel;
 use fraktor_actor::kernel::actor::Logging::Warning;
 
 use crate::event_filter::CauseHierarchy;
 use crate::event_filter::EventFilter;
-
-/// The log class of the warnings the registry raises for dead letters.
-///
-/// The original names the recipient's class (`rcp.getClass`). No filter
-/// reads the class, and the kernel's own events from an actor carry this
-/// one.
-const DEAD_LETTER_LOG_CLASS: i32 = 3;
 
 /// Publishes events to the armed filters that a spec has registered.
 ///
@@ -132,9 +127,10 @@ impl EventSinkRegistry {
 
   fn unfiltered_dead_letter_warning(&self, dead_letter: &DeadLetter, kind: DeadLetterKind) -> Option<Warning> {
     let source = dead_letter.recipient().path().to_string();
+    let log_class = dead_letter.recipient_log_class();
     let text = dead_letter.message().display_text();
     let mut state = self.lock();
-    if state.filter(&Warning::new(source.clone(), DEAD_LETTER_LOG_CLASS, &text)) {
+    if state.filter(&Warning::new(source.clone(), log_class, &text)) {
       return None;
     }
     let prefix = match kind {
@@ -142,8 +138,19 @@ impl EventSinkRegistry {
       | DeadLetterKind::WithoutSender => String::from("received dead letter"),
       | DeadLetterKind::WithSender => format!("received dead letter from {}", dead_letter.sender()),
     };
-    let warning = Warning::new(source, DEAD_LETTER_LOG_CLASS, &format!("{prefix}: {text}"));
+    let warning = Warning::new(source, log_class, &format!("{prefix}: {text}"));
     (!state.filter(&warning)).then_some(warning)
+  }
+
+  fn write_event(event: &dyn LogEvent) {
+    let level = match event.level() {
+      | LogLevel::Error => "ERROR",
+      | LogLevel::Warning => "WARN",
+      | LogLevel::Info => "INFO",
+      | LogLevel::Debug => "DEBUG",
+    };
+    let (source, message) = (event.log_source(), event.message());
+    writeln!(io::stdout().lock(), "[{level}] [{source}] {message}").unwrap_or(());
   }
 
   fn lock(&self) -> MutexGuard<'_, RegistryState> {
@@ -171,7 +178,10 @@ impl RegistryState {
 
 impl EventSink for EventSinkRegistry {
   fn publish(&self, event: &dyn LogEvent) {
-    self.lock().filter(event);
+    let matched = self.lock().filter(event);
+    if !matched {
+      Self::write_event(event);
+    }
   }
 
   /// Raises the warning Pekko's `TestEventListener` raises for a dead
@@ -182,20 +192,15 @@ impl EventSink for EventSinkRegistry {
   /// the warning that names the dead letter by its `kind`, which the
   /// kernel has classified: `received dead system message: <msg>` for a
   /// system message, `received dead letter: <msg>` when the sender is a
-  /// dead letters handle, and `received dead letter from <sender>: <msg>`
+  /// dead letters handle of this system, and `received dead letter from <sender>: <msg>`
   /// otherwise. `<msg>` is the message's
   /// [`display_text`](fraktor_actor::kernel::message::Message::display_text),
   /// the port's `toString`, so a string is written without quotes. The
-  /// original prints a warning that no filter matched; the registry,
-  /// which prints no event, drops it.
-  ///
-  /// Differences from the original (`docs/pekko-differences.md`): the
-  /// kernel's sender test also holds for the dead letters handle of
-  /// another system, where the original compares with its own system's
-  /// `deadLetters`. A system message is written as the kernel's type
-  /// name, because the port's system messages have no text of their own.
+  /// registry prints the second warning when no filter matches it.
   fn publish_dead_letter(&self, dead_letter: &DeadLetter, kind: DeadLetterKind) {
-    drop(self.unfiltered_dead_letter_warning(dead_letter, kind));
+    if let Some(warning) = self.unfiltered_dead_letter_warning(dead_letter, kind) {
+      Self::write_event(&warning);
+    }
   }
 
   fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
