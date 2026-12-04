@@ -48,6 +48,15 @@ class ManifestCheckTest(unittest.TestCase):
         )
         self.assertEqual(check.main(["--repo", str(self.root)]), 1)
 
+    def test_a_target_dev_dependency_added_to_the_bundle_fails(self) -> None:
+        target = "[target.'cfg(not(target_has_atomic = \"ptr\"))'.dependencies]\n"
+        self.edit(
+            check.BUNDLE,
+            target,
+            "[target.'cfg(not(target_has_atomic = \"ptr\"))'.dev-dependencies]\nproptest = \"1\"\n\n" + target,
+        )
+        self.assertEqual(check.main(["--repo", str(self.root)]), 1)
+
     def test_a_feature_missing_from_the_copy_fails(self) -> None:
         self.edit(check.COPY, "test-support = []\n", "")
         self.assertEqual(check.main(["--repo", str(self.root)]), 1)

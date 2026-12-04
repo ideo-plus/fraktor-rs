@@ -75,11 +75,12 @@ def differences(bundle: dict, copy: dict, bundle_path: Path, copy_path: Path) ->
         if target not in bundle_targets:
             found.append(f"[target.{target!r}]: the table is in the copy but not in the bundle")
             continue
-        compare(
-            f"[target.{target!r}.dependencies]",
-            normalized(bundle_targets[target].get("dependencies", {}), bundle_path, set()),
-            normalized(copy_targets[target].get("dependencies", {}), copy_path, set()),
-        )
+        for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+            compare(
+                f"[target.{target!r}.{kind}]",
+                normalized(bundle_targets[target].get(kind, {}), bundle_path, set()),
+                normalized(copy_targets[target].get(kind, {}), copy_path, set()),
+            )
     compare(
         "[features]",
         {name: value for name, value in bundle.get("features", {}).items() if name not in BUNDLE_ONLY_FEATURES},
