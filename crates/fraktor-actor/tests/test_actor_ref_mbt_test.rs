@@ -49,7 +49,7 @@ use std::time::Duration;
 
 use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, ReceiveTimeout, ReceiveTimeoutSetting};
 use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_port::Clock;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actor_ref::TestActorRef;
 use serde::Deserialize;
