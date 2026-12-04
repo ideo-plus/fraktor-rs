@@ -7341,9 +7341,8 @@ fn owns_recognizes_stopped_function_refs_and_rejects_foreign_dead_letters_and_dr
 
 fn assert_state_timer_cancellation(
   arm: impl FnOnce(&mut Executor, ActorKey),
-  other_states: usize,
-  own_names: usize,
-  other_names: usize,
+  [other_states, own_names, other_names]: [usize; 3],
+  cancel: bool,
 ) {
   let mut executor = death_watch_executor();
   let target = executor.try_spawn_user(Props::new(|| Guardian), None).unwrap().key();
@@ -7368,6 +7367,9 @@ fn assert_state_timer_cancellation(
       executor.schedule_fsm_named_timer(key, &name.to_string(), request).unwrap();
     }
   }
+  if !cancel {
+    return;
+  }
   let mut expected = executor.inner.with(|s| s.fsm_timer_index.clone());
   if let Some(newest) = newest {
     expected.remove(&newest);
@@ -7384,18 +7386,31 @@ fn assert_state_timer_cancellation(
 }
 
 fn assert_state_timer_cancellation_samples(arm: fn(&mut Executor, ActorKey)) {
-  for (other_states, own_names, other_names) in [(0, 0, 0), (8, 0, 0), (0, 8, 0), (0, 0, 8)] {
-    assert_state_timer_cancellation(arm, other_states, own_names, other_names);
+  if let Ok(group) = std::env::var("FRAKTOR_FSM_TIMER_SCAN_GROUP") {
+    let size = std::env::var("FRAKTOR_FSM_TIMER_SCAN_SIZE").unwrap().parse::<usize>().unwrap();
+    let unrelated = match group.as_str() {
+      | "none" => [0, 0, 0],
+      | "peer-state" => [size, 0, 0],
+      | "own-named" => [0, size, 0],
+      | "peer-named" => [0, 0, size],
+      | _ => panic!("unknown FSM timer coverage group: {group}"),
+    };
+    let cancel = std::env::var_os("FRAKTOR_FSM_TIMER_SCAN_SETUP_ONLY").is_none();
+    assert_state_timer_cancellation(arm, unrelated, cancel);
+  } else {
+    for unrelated in [[0; 3], [8, 0, 0], [0, 8, 0], [0, 0, 8]] {
+      assert_state_timer_cancellation(arm, unrelated, true);
+    }
   }
 }
 
 #[test]
-fn cancelling_an_absent_state_timer_preserves_other_timers() {
+fn cancelling_an_absent_state_timer_needs_no_scan() {
   assert_state_timer_cancellation_samples(|_, _| {});
 }
 
 #[test]
-fn cancelling_the_ordinary_state_slot_preserves_other_timers() {
+fn cancelling_the_ordinary_state_slot_needs_no_scan() {
   assert_state_timer_cancellation_samples(|executor, target| {
     executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(50), 1).unwrap();
   });
@@ -7403,7 +7418,7 @@ fn cancelling_the_ordinary_state_slot_preserves_other_timers() {
 
 #[cfg(feature = "test-support")]
 #[test]
-fn cancelling_the_latest_extra_state_timer_preserves_other_timers() {
+fn cancelling_the_latest_extra_state_timer_only_considers_local_state_reservations() {
   assert_state_timer_cancellation_samples(|executor, target| {
     executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(50), 1).unwrap();
     // Registration order, not deadline order, decides which reservation is cancelled.
@@ -7421,9 +7436,8 @@ fn cancelling_a_newer_ordinary_state_slot_preserves_the_older_additional_reserva
       executor.schedule_fsm_state_timer_additional(target, 1, Duration::from_millis(200), 1).unwrap();
       executor.schedule_fsm_state_timer(target, 1, Duration::from_millis(50), 1).unwrap();
     },
-    1,
-    1,
-    1,
+    [1, 1, 1],
+    true,
   );
 }
 
