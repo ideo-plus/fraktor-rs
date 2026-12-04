@@ -25,6 +25,8 @@ use std::time::Instant;
 
 use super::{MetricKey, MetricsKit, MetricsKitSettings, ReporterThreadState};
 
+mod metrics_registry_mbt_test;
+
 const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 const EARLY_RETURN_WINDOW: Duration = Duration::from_millis(250);
 
