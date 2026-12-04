@@ -140,6 +140,10 @@ fn hooks_that_do_not_match_exactly_are_cfg_test_items() {
 // `all(test, ..)` の順序違い、`any(test, ..)`、`not(test)`、`not(not(test))`、`cfg( test )`、
 // 複数行の `all(..)`、`any(not(test), not(unix))` が当たる。test で有無が変わらない
 // `all(unix, not(..))`、`any(test, not(test))`、`feature = "test"` と、`cfg_attr(test, ..)` は違反にならない。
+// 真偽の定数は定数として解くので、`all(test, true)` と `any(test, false)` は違反、`any(test, true)` は違反にならない。
+// 述語として読めない cfg は、test を含めば違反（`all(test, a::b)`）、含まなければ違反にならない。
+// 未知の関数形式（`version("1.42")`）は 1 つの設定なので、常に成り立つ `any(test, not(test), version(..))` は
+// 違反にならず、`all(test, version(..))` は違反になる。
 #[test]
 fn compound_cfg_that_depends_on_test_is_a_cfg_test_item() {
   assert_eq!(
@@ -153,6 +157,10 @@ fn compound_cfg_that_depends_on_test_is_a_cfg_test_item() {
       (17, 1, CFG_TEST_ITEM),
       (20, 1, CFG_TEST_ITEM),
       (26, 1, CFG_TEST_ITEM),
+      (43, 1, CFG_TEST_ITEM),
+      (49, 1, CFG_TEST_ITEM),
+      (53, 1, CFG_TEST_ITEM),
+      (63, 1, CFG_TEST_ITEM),
     ]
   );
 }

@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants]
+        options: [all, check, quint, no-std-reentry, id-allocator, execution-host-link-check, embedded-link-check, fsm-timer-scan-coverage, condition-one-coverage, windows, cargo-mutants, adaptor-tokio]
         default: all
 
 jobs:
@@ -572,3 +572,37 @@ jobs:
         with:
           name: cargo-mutants-counter-matrix
           path: ${{ runner.temp }}/cargo-mutants-counter-matrix/
+
+  # The tokio adaptor and the contract tests of the ports, which run the same
+  # tests against the std and the tokio adaptors (#931 S11, #951). Both crates
+  # stand in workspaces of their own until #931 S10 makes the adaptor a member
+  # of the root workspace and moves the contract tests to the bundle; this job
+  # goes with them. Among the fraktor crates the adaptor depends on the port
+  # alone, in every kind of dependency (design §9.4).
+  adaptor-tokio:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'adaptor-tokio' }}
+    runs-on: ubuntu-latest
+    # A first measured run sets a tighter bound (#221).
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/fraktor-actor-adaptor-tokio
+            tools/port-contract-verify
+      - name: adaptor-tokio depends on the port alone (#951)
+        run: |
+          deps=$(cargo metadata --locked --format-version 1 --no-deps --manifest-path crates/fraktor-actor-adaptor-tokio/Cargo.toml \
+            | jq -r '.packages[].dependencies[].name' | grep '^fraktor-' | sort -u)
+          if [[ "$deps" != fraktor-actor-port ]]; then
+            echo "::error::fraktor-actor-adaptor-tokio depends on fraktor crates other than the port: $deps" >&2
+            exit 1
+          fi
+      - name: adaptor-tokio and the port contracts (#951)
+        run: |
+          for manifest in crates/fraktor-actor-adaptor-tokio/Cargo.toml tools/port-contract-verify/Cargo.toml; do
+            cargo test -j2 --locked --manifest-path "$manifest"
+            cargo clippy -j2 --locked --manifest-path "$manifest" --all-targets -- -D warnings
+            cargo fmt --check --manifest-path "$manifest"
+          done

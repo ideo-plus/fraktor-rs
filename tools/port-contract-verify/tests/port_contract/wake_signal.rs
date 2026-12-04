@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The contract of `WakeSignal`.
+
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use fraktor_actor_adaptor_std::CondvarSignal;
+use fraktor_actor_adaptor_tokio::TokioSignal;
+use fraktor_actor_port::WakeSignal;
+
+contract_tests! {
+  [
+    a_notify_before_the_wait_is_not_lost,
+    a_notify_from_another_thread_ends_the_wait,
+    a_wait_without_a_notify_times_out,
+  ],
+  adaptor_std => CondvarSignal::new(),
+  adaptor_tokio => TokioSignal::new(),
+}
+
+fn a_notify_before_the_wait_is_not_lost<S: WakeSignal>(new: impl Fn() -> S) {
+  let signal = new();
+  signal.notify();
+
+  let started = Instant::now();
+  assert!(signal.wait(Duration::from_secs(5)));
+  assert!(started.elapsed() < Duration::from_secs(1));
+  assert!(!signal.wait(Duration::from_millis(1)), "a wait takes the flag down");
+}
+
+fn a_notify_from_another_thread_ends_the_wait<S: WakeSignal + 'static>(new: impl Fn() -> S) {
+  let signal = Arc::new(new());
+  let notifier = Arc::clone(&signal);
+  let started = Instant::now();
+  let handle = thread::spawn(move || {
+    thread::sleep(Duration::from_millis(50));
+    notifier.notify();
+  });
+
+  assert!(signal.wait(Duration::from_secs(5)));
+  assert!(started.elapsed() < Duration::from_secs(2), "the wait slept past the notify");
+  handle.join().expect("the notifying thread does not panic");
+}
+
+fn a_wait_without_a_notify_times_out<S: WakeSignal>(new: impl Fn() -> S) {
+  let signal = new();
+  let started = Instant::now();
+
+  assert!(!signal.wait(Duration::from_millis(20)));
+  assert!(started.elapsed() >= Duration::from_millis(20));
+}
