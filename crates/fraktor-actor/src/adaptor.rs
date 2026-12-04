@@ -5,7 +5,6 @@
 //! holds the parts that need the kernel's types (#931 S6b, #946).
 
 mod actor_not_found;
-mod ask_driver;
 mod ask_error;
 mod ask_future;
 mod channel_boundary;
@@ -15,7 +14,7 @@ mod status_ask_error;
 mod status_ask_future;
 mod status_reply;
 mod status_reply_ack;
-mod termination_wait_error;
+mod wait_driver;
 
 pub use fraktor_actor_adaptor_std::dns::{SystemHostDnsConfiguration, UnsupportedHostDnsPlatformError};
 pub use fraktor_actor_adaptor_std::id::{RandomIdGenerator, UnsupportedIdGeneratorPolicyError};
@@ -23,8 +22,9 @@ pub use fraktor_actor_adaptor_std::{
   CondvarSignal, RevolverSchedulerDriver, SenderThreadTrampoline, StdLockFactory, SystemClock, UnwindCatcher,
 };
 
+pub use crate::kernel::actor_system::TerminationWaitError;
+
 pub use actor_not_found::ActorNotFound;
-pub use ask_driver::attach_wait_driver;
 pub use ask_error::AskError;
 pub use ask_future::AskFuture;
 pub use channel_boundary::ChannelBoundary;
@@ -34,4 +34,4 @@ pub use status_ask_error::StatusAskError;
 pub use status_ask_future::StatusAskFuture;
 pub use status_reply::StatusReply;
 pub use status_reply_ack::StatusReplyAck;
-pub use termination_wait_error::TerminationWaitError;
+pub use wait_driver::attach_wait_driver;

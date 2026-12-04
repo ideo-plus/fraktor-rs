@@ -21,6 +21,8 @@ use alloc::vec::Vec;
 
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[cfg(fraktor_blocking_api)]
+use crate::kernel::actor_system::WaitDrivers;
 use crate::kernel::dispatch::Mailbox;
 use crate::kernel::dispatch::MailboxCell;
 use crate::kernel::dispatch::ManualTask;
@@ -44,6 +46,10 @@ pub(crate) struct ManualExecutor<C> {
   signal: Option<Arc<dyn WakeSignal>>,
   key: usize,
   pending_dwms: AtomicUsize,
+  /// The contexts whose blocking waits may drive the system, so that a wait
+  /// for a reply from an actor of the system finds them.
+  #[cfg(fraktor_blocking_api)]
+  wait_drivers: Option<Arc<WaitDrivers>>,
 }
 
 impl<C: MailboxCell> ManualExecutor<C> {
@@ -57,7 +63,24 @@ impl<C: MailboxCell> ManualExecutor<C> {
       signal,
       key,
       pending_dwms: AtomicUsize::new(0),
+      #[cfg(fraktor_blocking_api)]
+      wait_drivers: None,
     }
+  }
+
+  /// The dispatcher, knowing the contexts whose blocking waits may drive its
+  /// system.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn with_wait_drivers(mut self, wait_drivers: Arc<WaitDrivers>) -> Self {
+    self.wait_drivers = Some(wait_drivers);
+    self
+  }
+
+  /// Returns the contexts whose blocking waits may drive the dispatcher's
+  /// system.
+  #[cfg(fraktor_blocking_api)]
+  pub(crate) fn wait_drivers(&self) -> Option<Arc<WaitDrivers>> {
+    self.wait_drivers.clone()
   }
 
   pub(crate) fn with_user_guardian(mut self, guardian: (u64, u32)) -> Self {

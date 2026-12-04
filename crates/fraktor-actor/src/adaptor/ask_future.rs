@@ -31,6 +31,7 @@ use std::time::Instant;
 use crate::adaptor::{AskError, RevolverSchedulerDriver, SystemClock};
 use crate::kernel::actor::{ActorKilledException, ActorSelection, SchedulerSettings, Status, Terminated};
 use crate::kernel::actor_path::ActorPath;
+use crate::kernel::actor_system::{WaitDeadline, WaitDrivers};
 use crate::kernel::actor_ref::{next_actor_id, next_actor_ref, ActorRef, SystemRoute};
 use crate::kernel::dispatch::SystemMessage;
 use crate::kernel::executor::FunctionBoundary;
@@ -343,12 +344,14 @@ fn schedule_watch_timeout(slot: &Arc<AskSlot>, deadline: Instant) -> Arc<dyn Can
 /// kernel may not use.
 pub struct AskFuture {
   slot: Arc<AskSlot>,
-  driver_key: usize,
+  /// The contexts whose waits may drive the recipient's system, when the
+  /// recipient reaches them.
+  wait_drivers: Option<Arc<WaitDrivers>>,
 }
 
 impl AskFuture {
-  fn new(slot: Arc<AskSlot>, driver_key: usize) -> Self {
-    Self { slot, driver_key }
+  fn new(slot: Arc<AskSlot>, wait_drivers: Option<Arc<WaitDrivers>>) -> Self {
+    Self { slot, wait_drivers }
   }
 
   /// Returns whether the ask has completed with a reply, a failure, or a timeout.
@@ -383,11 +386,9 @@ impl AskFuture {
   /// If this wait drives the actor, it can only return after the current step finishes.
   pub fn try_await_result(&self, max: Duration) -> Result<Message, AskError> {
     let deadline = Instant::now() + max;
-    crate::adaptor::ask_driver::drive_until(
-      self.driver_key,
-      deadline.saturating_duration_since(Instant::now()),
-      || self.is_completed(),
-    );
+    if let Some(wait_drivers) = &self.wait_drivers {
+      wait_drivers.drive_until(WaitDeadline::after(max), || self.is_completed());
+    }
     let (result, expired) = {
       let mut guard = lock(&self.slot.0);
       loop {
@@ -510,9 +511,9 @@ impl ActorRef {
     let id = next_actor_id();
     let replier = ActorRef::for_temporary_reply(id, path.clone(), fn_boundary, system_route);
     lock(&slot.0).replier = Some(AskReplier { id, path, boundary, route });
-    let driver_key = self.system_key();
+    let wait_drivers = self.wait_drivers();
     send(replier);
-    AskFuture::new(slot, driver_key)
+    AskFuture::new(slot, wait_drivers)
   }
 
   fn replier<H>(&self, tag: &str, handler: H) -> ActorRef

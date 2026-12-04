@@ -3,7 +3,7 @@
 use core::time::Duration;
 use std::sync::Arc;
 
-use crate::adaptor::ChannelBoundary;
+use crate::kernel::tests::ChannelBoundary;
 use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::setup::ActorSystemSetup;
 
