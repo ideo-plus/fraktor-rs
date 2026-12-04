@@ -13,7 +13,7 @@ cd "$repo_root"
 
 jobs="${FRAKTOR_JOBS:-2}"
 
-bash scripts/check_fast_gates.sh
+bash scripts/check_fast_gates.sh --all
 
 if ! command -v cargo >/dev/null 2>&1; then
   echo "error: 'cargo' is required for Rust gates. Install Rust (rustup) and rerun: bash scripts/check_pr.sh" >&2

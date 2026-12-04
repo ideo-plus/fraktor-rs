@@ -1,6 +1,7 @@
 //! Unit tests for [`Message`](super::Message).
 
 use super::Message;
+use alloc::format;
 
 #[test]
 fn a_static_string_equals_the_same_text() {

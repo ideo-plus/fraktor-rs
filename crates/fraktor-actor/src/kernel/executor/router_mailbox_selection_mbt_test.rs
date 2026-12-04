@@ -16,6 +16,7 @@
 
 //! Replays Quint router creation traces through both actor creation entry points.
 
+use alloc::{string::String, vec::Vec};
 use core::any::TypeId;
 
 use serde::Deserialize;

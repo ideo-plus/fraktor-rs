@@ -24,6 +24,7 @@
 //! contract (`on`, `hasOwner`, `acting`, `actingFrom`, `onAtLock`), not
 //! multi-thread S5 contention.
 
+use alloc::format;
 use quint_connect::{Driver, Result, State, Step};
 use serde::Deserialize;
 

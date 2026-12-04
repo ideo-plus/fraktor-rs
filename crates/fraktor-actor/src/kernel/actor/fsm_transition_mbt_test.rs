@@ -47,7 +47,7 @@
 //! dead-letters a `Transition` fails the step. `tickLast`, `stayLast`, and the
 //! split of the stopped listeners into `pending` and `gone` are not compared.
 
-use alloc::collections::BTreeSet;
+use alloc::{collections::BTreeSet, format, vec::Vec};
 
 use spin::Mutex;
 

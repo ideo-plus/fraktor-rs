@@ -26,7 +26,12 @@
 //! termination callbacks that play the script back, and compares the
 //! states only once the stop has ended.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{
+  collections::{BTreeMap, BTreeSet},
+  format,
+  string::ToString,
+  vec::Vec,
+};
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 

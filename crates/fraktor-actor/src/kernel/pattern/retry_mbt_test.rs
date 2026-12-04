@@ -16,10 +16,10 @@
 
 //! Replays `specs/retry.qnt` against the polled `retry_with` future.
 
-use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use alloc::{boxed::Box, format};
 use core::cell::RefCell;
 use core::future::{poll_fn, Future};
 use core::num::NonZeroUsize;

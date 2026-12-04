@@ -16,6 +16,7 @@
 
 //! Unit tests for [`Ttl`](super::Ttl).
 
+use alloc::string::ToString;
 use core::time::Duration;
 
 use super::{NonPositiveTtlError, Ttl};

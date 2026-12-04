@@ -18,6 +18,7 @@
 //! [`UnsupportedFraktorVersion`](super::UnsupportedFraktorVersion).
 
 use super::UnsupportedFraktorVersion;
+use alloc::string::ToString;
 
 #[test]
 fn exposes_its_three_fields() {

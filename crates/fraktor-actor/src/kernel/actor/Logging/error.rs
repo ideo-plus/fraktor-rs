@@ -25,6 +25,7 @@ use core::fmt;
 use crate::kernel::actor::Logging::empty_mdc;
 use crate::kernel::actor::Logging::log_event::LogEvent;
 use crate::kernel::actor::Logging::log_level::LogLevel;
+use crate::kernel::actor::Logging::ActorLogClass;
 use crate::kernel::actor::Logging::LogMarker;
 use crate::kernel::actor::Logging::Mdc;
 use crate::kernel::supervision::{CauseReadBusy, ErrorCause};
@@ -45,6 +46,7 @@ pub struct Error {
   cause_value: Option<ErrorCause>,
   log_source: String,
   log_class: i32,
+  actor_log_class: Option<ActorLogClass>,
   message: String,
   marker: Option<LogMarker>,
   mdc: Mdc,
@@ -68,6 +70,7 @@ impl Error {
       cause_value: None,
       log_source,
       log_class,
+      actor_log_class: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -88,6 +91,7 @@ impl Error {
       cause_value: None,
       log_source,
       log_class,
+      actor_log_class: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -108,6 +112,7 @@ impl Error {
       cause_value: None,
       log_source,
       log_class,
+      actor_log_class: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -134,6 +139,7 @@ impl Error {
       cause_value: None,
       log_source,
       log_class,
+      actor_log_class: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -163,6 +169,7 @@ impl Error {
       cause_value: Some(ErrorCause::Shared(cause as Arc<dyn Any + Send + Sync>)),
       log_source,
       log_class,
+      actor_log_class: None,
       message: message.to_string(),
       marker: None,
       mdc: empty_mdc(),
@@ -182,10 +189,11 @@ impl Error {
     self
   }
 
-  /// Returns this event carrying `mdc`.
+  /// Attaches the publisher's diagnostic context and source actor type.
   #[must_use]
-  pub(crate) fn with_mdc(mut self, mdc: Mdc) -> Self {
+  pub(crate) fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
     self.mdc = mdc;
+    self.actor_log_class = actor_log_class;
     self
   }
 
@@ -256,6 +264,10 @@ impl LogEvent for Error {
 
   fn log_class(&self) -> i32 {
     self.log_class
+  }
+
+  fn actor_log_class(&self) -> Option<ActorLogClass> {
+    self.actor_log_class
   }
 
   fn message(&self) -> &str {

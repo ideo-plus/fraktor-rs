@@ -40,6 +40,7 @@
 
 use alloc::{
   collections::{BTreeMap, VecDeque},
+  format,
   string::{String, ToString},
   vec::Vec,
 };

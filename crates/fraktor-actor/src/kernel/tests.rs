@@ -10,6 +10,7 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+use alloc::boxed::Box;
 use std::{cell::Cell, rc::Rc};
 
 mod channel_boundary;
@@ -20,15 +21,17 @@ mod critical;
 mod mbt_support_test;
 mod sender_thread_trampoline;
 mod std_execution_host;
+mod std_lock_factory;
 mod unwind_catcher;
 
 pub(crate) use channel_boundary::ChannelBoundary;
 use condvar_signal::CondvarSignal;
 pub(crate) use mbt_support_test::{
   assert_rejects_mutants, assert_rejects_run_mutants, pick_bool, pick_enum, pick_i64, pick_value, replay_mbt, run_mbt,
-  run_mbt_with_step, ModelEntry,
+  run_mbt_with_step, ModelEntry, RunMutant,
 };
 pub(crate) use sender_thread_trampoline::SenderThreadTrampoline;
+pub(crate) use std_lock_factory::StdLockFactory;
 pub(crate) use unwind_catcher::UnwindCatcher;
 
 use self::critical::{assert_critical_section, Use};

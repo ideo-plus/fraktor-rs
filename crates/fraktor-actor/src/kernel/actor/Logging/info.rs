@@ -22,6 +22,7 @@ use alloc::string::ToString;
 use crate::kernel::actor::Logging::empty_mdc;
 use crate::kernel::actor::Logging::log_event::LogEvent;
 use crate::kernel::actor::Logging::log_level::LogLevel;
+use crate::kernel::actor::Logging::ActorLogClass;
 use crate::kernel::actor::Logging::LogMarker;
 use crate::kernel::actor::Logging::Mdc;
 
@@ -35,6 +36,7 @@ use crate::kernel::actor::Logging::Mdc;
 pub struct Info {
   log_source: String,
   log_class: i32,
+  actor_log_class: Option<ActorLogClass>,
   message: String,
   marker: Option<LogMarker>,
   marker_name: Option<&'static str>,
@@ -50,6 +52,7 @@ impl Info {
     Self {
       log_source,
       log_class,
+      actor_log_class: None,
       message: message.to_string(),
       marker: None,
       marker_name: None,
@@ -108,10 +111,11 @@ impl Info {
     self.marker_property.and_then(|(property, value)| (property == key).then_some(value))
   }
 
-  /// Returns this event carrying `mdc`.
+  /// Attaches the publisher's diagnostic context and source actor type.
   #[must_use]
-  pub(crate) fn with_mdc(mut self, mdc: Mdc) -> Self {
+  pub(crate) fn with_diagnostics(mut self, mdc: Mdc, actor_log_class: Option<ActorLogClass>) -> Self {
     self.mdc = mdc;
+    self.actor_log_class = actor_log_class;
     self
   }
 }
@@ -127,6 +131,10 @@ impl LogEvent for Info {
 
   fn log_class(&self) -> i32 {
     self.log_class
+  }
+
+  fn actor_log_class(&self) -> Option<ActorLogClass> {
+    self.actor_log_class
   }
 
   fn message(&self) -> &str {

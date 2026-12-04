@@ -1,6 +1,6 @@
 use super::*;
 
-use alloc::sync::Arc;
+use alloc::{format, string::ToString, sync::Arc};
 
 use crate::kernel::actor_path::ActorPath;
 use crate::kernel::actor_path::RootActorPath;

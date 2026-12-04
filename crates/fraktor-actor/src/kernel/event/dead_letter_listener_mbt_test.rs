@@ -22,6 +22,7 @@
 //! `DeadLetterListener` (entered when `suspend_duration` is `None`) is outside
 //! this spec's reachability and remains covered by unit tests.
 
+use alloc::{format, string::ToString};
 use core::{num::NonZeroU32, time::Duration};
 
 use quint_connect::{
