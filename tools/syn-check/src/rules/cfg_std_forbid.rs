@@ -1,4 +1,5 @@
 use std::{
+  fs,
   path::{Path, PathBuf},
   rc::Rc,
 };
@@ -155,6 +156,11 @@ fn declaration_of(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)>
   if let Some(hook) = sibling_test_hook(path, workspace) {
     return Some(hook);
   }
+  declaration_in_parent(path, workspace).or_else(|| declaration_in_test_file(path, workspace))
+}
+
+/// The declaration of the module in `path` in its parent module file.
+fn declaration_in_parent(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)> {
   let (name, children_dir) = module_of(path)?;
   let parent = parent_module_file(&children_dir, workspace)?;
   let declaration = parent.ast()?.items.iter().find_map(|item| match item {
@@ -162,6 +168,38 @@ fn declaration_of(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)>
     | _ => None,
   })?;
   Some((parent.path().to_path_buf(), declaration.attrs.iter().any(attr_is_cfg_test)))
+}
+
+/// The declaration `mod <name>;` of the module in `path` in a sibling
+/// `<module>_test.rs` that `<module>.rs` loads with `#[path]`.
+///
+/// A file loaded with `#[path]` reads the modules it declares from its own
+/// directory, as a `mod.rs` does. A unit test file declares its model-based
+/// tests and helpers this way, and they are built only when it is.
+fn declaration_in_test_file(path: &Path, workspace: &Workspace) -> Option<(PathBuf, bool)> {
+  let name = path.file_stem()?.to_str()?;
+  let mut siblings: Vec<PathBuf> = fs::read_dir(path.parent()?)
+    .ok()?
+    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+    .filter(|sibling| {
+      sibling != path
+        && sibling.file_name().and_then(|file| file.to_str()).is_some_and(|file| file.ends_with("_test.rs"))
+    })
+    .collect();
+  siblings.sort();
+  siblings.into_iter().find_map(|sibling| {
+    sibling_test_hook(&sibling, workspace)?;
+    let source = workspace.source(&sibling)?;
+    let under_cfg_test = source.ast()?.items.iter().find_map(|item| match item {
+      | Item::Mod(module)
+        if module.content.is_none() && module.ident == name && path_attribute(&module.attrs).is_none() =>
+      {
+        Some(module.attrs.iter().any(attr_is_cfg_test))
+      },
+      | _ => None,
+    })?;
+    Some((sibling, under_cfg_test))
+  })
 }
 
 /// The declaration `#[path = "<module>_test.rs"] mod tests;` in the sibling
