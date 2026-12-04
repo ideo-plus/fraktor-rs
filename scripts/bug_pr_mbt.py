@@ -207,7 +207,7 @@ def group_pull_requests(root, entries, base, head, last_number):
     if not commits:
         raise Indeterminate(f"{base}..{head} にコミットがない")
     by_head = {entry["headCommit"]["oid"]: entry for entry in entries if entry.get("headCommit")}
-    group, parent = [], base
+    group, parent = [], commit_id(root, base)
     for commit in commits:
         entry = by_head.get(commit)
         if entry is None:
@@ -222,9 +222,14 @@ def group_pull_requests(root, entries, base, head, last_number):
 
 
 
-def evaluate(root, graphql, repository, number, base_commit, head_commit):
-    """Judge PR `number` on the diff `base_commit..head_commit`, reading its body and issues twice."""
+def evaluate(root, graphql, repository, number, base_commit, head_commit, pr_head=None):
+    """Judge PR `number` on the diff `base_commit..head_commit`, reading its body and issues twice.
+
+    `pr_head` is the PR head the diff was taken from; a PR whose head is no longer it is not judged.
+    """
     facts = fetch_pull_request(graphql, repository, number)
+    if pr_head is not None and facts.head != pr_head:
+        raise Indeterminate(f"PR #{number} の head が {facts.head} に変わった。新しい head の実行が判定する")
     if not facts.targets_default_branch:
         return PullRequestVerdict(number, (), (), ("デフォルトブランチ向けではない",))
     verdict = judge(number, facts.bug_issues, facts.body, Snapshot(root, base_commit), Snapshot(root, head_commit))
@@ -235,11 +240,9 @@ def evaluate(root, graphql, repository, number, base_commit, head_commit):
 
 def evaluate_pull_request(root, graphql, repository, number, base, expected_head):
     try:
-        head = fetch_pull_request(graphql, repository, number).head
-        if expected_head is not None and head != expected_head:
-            raise Indeterminate(f"PR #{number} の head が {head} に変わった。新しい head の実行が判定する")
+        head = expected_head or fetch_pull_request(graphql, repository, number).head
         merge_base = git(root, "merge-base", commit_id(root, base), commit_id(root, head)).strip()
-        return [evaluate(root, graphql, repository, number, merge_base, head)]
+        return [evaluate(root, graphql, repository, number, merge_base, head, pr_head=head)]
     except Indeterminate as error:
         return [PullRequestVerdict(number, (), indeterminate=str(error))]
 

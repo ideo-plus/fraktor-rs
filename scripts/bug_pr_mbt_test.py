@@ -369,7 +369,7 @@ class BugPullRequestTests(unittest.TestCase):
         github = FakeGitHub({10: pull_request(10, "MBT 対象外 #1: 理由", [issue(1, labels=())], None)})
 
         def add_bug_label(fake):
-            if fake.calls == 3:
+            if fake.calls == 2:
                 fake.pulls[10]["issues"] = [issue(1)]
 
         github.on_call = add_bug_label
@@ -397,6 +397,22 @@ class BugPullRequestTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("判定の途中のエラー: RuntimeError('boom')", output)
             self.assertEqual(self.run_pr("", [], enforce=True, github=broken)[0], 2)
+
+    def test_a_head_pushed_between_the_reads_is_indeterminate(self):
+        head = self.repo.commit("pr")
+        github = FakeGitHub({10: pull_request(10, "MBT 対象外 #1: 理由", [issue(1)], head)})
+
+        def push(fake):
+            if fake.calls == 2:
+                fake.pulls[10]["headRefOid"] = "0" * 40
+
+        github.on_call = push
+        for expected in (head, None):
+            github.calls = 0
+            github.pulls[10]["headRefOid"] = head
+            with self.subTest(expected_head=expected):
+                [verdict] = bug_pr_mbt.evaluate_pull_request(self.repo.root, github, REPO, 10, self.base, expected)
+                self.assertIn("head が", verdict.indeterminate or "")
 
     def test_graphql_errors_are_indeterminate(self):
         responses = [
@@ -448,6 +464,12 @@ class BugPullRequestTests(unittest.TestCase):
         verdicts = self.merge_group([(21, first), (22, second)], self.chained)
         self.assertEqual([(verdict.number, verdict.passed) for verdict in verdicts], [(21, True), (22, False)])
         self.assertIn("経路の内容の追加・変更がない", verdicts[1].issues[0].details[0])
+
+    def test_an_abbreviated_base_is_resolved(self):
+        self.bodies = {21: ("", ())}
+        self.base = self.base[:10]
+        [verdict] = self.merge_group([(21, lambda: None)], self.chained)
+        self.assertIsNone(verdict.indeterminate)
 
     def test_a_group_commit_without_its_queue_entry_is_indeterminate(self):
         self.bodies = {21: ("", ()), 22: ("", ())}
