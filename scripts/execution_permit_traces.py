@@ -22,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 
-from quint_run_fixtures import Mutant, without_expects
+from quint_fixtures import Mutant, without_expects
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = "crates/fraktor-actor/specs/execution_permit.qnt"
