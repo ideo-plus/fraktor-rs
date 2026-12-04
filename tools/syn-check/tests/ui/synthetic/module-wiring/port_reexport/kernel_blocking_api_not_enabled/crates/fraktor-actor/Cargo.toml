@@ -1,0 +1,14 @@
+[package]
+name = "fraktor-actor"
+
+[features]
+default = ["std"]
+std = ["dep:fraktor-actor-adaptor-std", "critical-section/std"]
+blocking = ["fraktor-actor-kernel/blocking-api"]
+test-support = ["fraktor-actor-kernel/test-support"]
+
+[dependencies]
+fraktor-actor-adaptor-std = { path = "../fraktor-actor-adaptor-std", optional = true }
+fraktor-actor-kernel = { path = "../fraktor-actor-kernel" }
+fraktor-actor-port = { path = "../fraktor-actor-port" }
+spin = { version = "0.9", default-features = false }

@@ -1,25 +1,26 @@
-//! The re-exports through which `fraktor-actor` keeps the old paths of the
-//! types that #931 moved: to `fraktor-actor-port` in stages S1 (#940), S4
-//! (#943) and S6b (#942), to `fraktor-actor-adaptor-std` in S6b (#946), and
-//! from its adaptor to its own kernel in S7 (#947).
+//! The re-exports through which the crates of #931 keep the old paths of the
+//! types that moved: to `fraktor-actor-port` in stages S1 (#940), S4 (#943)
+//! and S6b (#942), to `fraktor-actor-adaptor-std` in S6b (#946), from the
+//! adaptor of `fraktor-actor` to its own kernel in S7 (#947), and to the
+//! crate `fraktor-actor-kernel` in S10-3 (#950).
 //!
 //! The rule forbids re-exporting from another crate, and through `crate`.
-//! These re-exports are the one exception. A re-export from the kernel passes
-//! only when it is at the top level of the listed file and its whole path is
-//! the listed one. A re-export from another crate passes only when all of
-//! these hold:
+//! These re-exports are the one exception. Each source lists the crates that
+//! may re-export from it and the leaves they may re-export. A re-export
+//! passes only when all of these hold:
 //!
 //! - it is an item at the top level of one of the listed files, not inside an
 //!   inline module or a function body;
-//! - its file, the group of the source it names, and the item name are on the
-//!   list, and its path is the source crate, then the group when the list
-//!   gives one, then the item (S6c, #1010, put the port and the adaptor into
-//!   groups; an item of a group with one type stays at the source's root);
-//! - `fraktor-actor` names the source crate once, as the path dependency on
-//!   its sibling directory that the list gives; the adaptor's is optional, and
-//!   the `std` feature of `fraktor-actor` enables it;
-//! - both crates are members of the same Cargo workspace, and the source's
-//!   package has the listed name.
+//! - the directory of its crate is one of the source's re-exporters;
+//! - its file, the module path under the source, and the item name are on
+//!   the list, and its path is the source, then that module path, then the
+//!   item, exactly (S6c, #1010, put the port and the adaptor into groups; an
+//!   item of a group with one type stays at the source's root);
+//! - when the source is another crate, the re-exporting crate names it once,
+//!   as the path dependency on its sibling directory that the list gives; the
+//!   feature the list names has the entry the list gives; both crates are
+//!   members of the same Cargo workspace; and the source's package has the
+//!   listed name.
 //!
 //! The manifests are read by a small reader that fails closed: a multi-line
 //! string, a dotted key, or any other form it does not recognize does not
@@ -30,52 +31,72 @@ use std::{
   path::{Path, PathBuf},
 };
 
-/// The directory of the only crate that may re-export from another crate.
-const REEXPORTING_CRATE: &str = "fraktor-actor";
-
-/// A crate of the workspace that `fraktor-actor` may re-export from, and the
-/// leaves it may re-export.
+/// A source that crates may re-export from, the crates that may, and the
+/// leaves they may re-export.
 struct Source {
-  /// The crate, as a path in a `use`.
+  /// The first segment of the path in a `use`.
   krate: &'static str,
-  /// The package, as its manifest names it, and the directory it sits in next
-  /// to `fraktor-actor`.
-  package: &'static str,
-  /// The only value of the dependency, with the spaces removed.
-  dependency: &'static str,
-  /// The feature of `fraktor-actor` that must enable an optional dependency,
-  /// and the value it lists for it.
-  enabled_by: Option<(&'static str, &'static str)>,
-  /// The file under the crate directory, the group of the source crate the
-  /// item comes from (empty for an item at the source's root), and the item it
-  /// re-exports.
-  allowed: &'static [(&'static str, &'static str, &'static str)],
+  /// The directories of the crates that may re-export from this source.
+  reexporters: &'static [&'static str],
+  /// How a re-exporting crate reaches the source.
+  origin: Origin,
+  /// The file under the re-exporting crate's directory, the module path under
+  /// the source the item comes from (empty for an item at the source's root),
+  /// and the item it re-exports.
+  allowed: &'static [(&'static str, &'static [&'static str], &'static str)],
 }
 
-/// The re-exports from the port: S1 (#940), S4 (#943) and S6b (#942).
+/// Where a source sits relative to the crate that re-exports from it.
+enum Origin {
+  /// The re-exporting crate itself, through `crate`. No manifest is read.
+  SameCrate,
+  /// A crate of the same workspace, in the sibling directory named after its
+  /// package.
+  Sibling(Dependency),
+}
+
+/// The dependency through which a re-exporting crate names a sibling crate.
+struct Dependency {
+  /// The package, as its manifest names it, and the directory it sits in next
+  /// to the re-exporting crate.
+  package: &'static str,
+  /// The only value of the dependency, with the spaces removed.
+  value: &'static str,
+  /// A feature of the re-exporting crate and an entry its list must have.
+  feature: Option<(&'static str, &'static str)>,
+}
+
+/// The re-exports from the port: S1 (#940), S4 (#943) and S6b (#942). The
+/// files move to `fraktor-actor-kernel` in S10-3 (#950), and that crate
+/// re-exports them from then on.
 const PORT: Source = Source {
   krate: "fraktor_actor_port",
-  package: "fraktor-actor-port",
-  dependency: r#"{path="../fraktor-actor-port"}"#,
-  enabled_by: None,
+  // `fraktor-actor` is here only while the files have not moved yet: the
+  // crates PR of S10-3 (#950) removes it.
+  reexporters: &["fraktor-actor-kernel", "fraktor-actor"],
+  origin: Origin::Sibling(Dependency {
+    package: "fraktor-actor-port",
+    value: r#"{path="../fraktor-actor-port"}"#,
+    feature: None,
+  }),
   allowed: &[
-    ("src/kernel.rs", "", "Clock"),
-    ("src/kernel/actor.rs", "", "DeadLetterJob"),
-    ("src/kernel/actor.rs", "", "DeadLetterTrampoline"),
-    ("src/kernel/dispatch.rs", "", "WakeSignal"),
-    ("src/kernel/io/dns.rs", "dns", "HostDnsConfiguration"),
-    ("src/kernel/io/dns.rs", "id", "IdGenerationError"),
-    ("src/kernel/io/dns.rs", "id", "IdGenerator"),
-    ("src/kernel/io/dns.rs", "id", "IdGeneratorPolicy"),
-    ("src/kernel/io/dns.rs", "dns", "NameserverAddressError"),
-    ("src/kernel/io/dns.rs", "dns", "ResolvConf"),
-    ("src/kernel/io/dns.rs", "dns", "ResolvConfParseError"),
-    ("src/kernel/io/dns.rs", "dns", "ResolvConfParser"),
-    ("src/kernel/scheduler.rs", "scheduler", "TickOutcome"),
-    ("src/kernel/supervision.rs", "supervision", "FailureCatcher"),
-    ("src/kernel/supervision.rs", "supervision", "RunOutcome"),
-    ("src/kernel/sync.rs", "sync", "LockFactory"),
-    ("src/kernel/sync.rs", "sync", "RawLock"),
+    ("src/kernel.rs", &[], "Clock"),
+    ("src/kernel/actor.rs", &[], "DeadLetterJob"),
+    ("src/kernel/actor.rs", &[], "DeadLetterTrampoline"),
+    ("src/kernel/dispatch.rs", &[], "WakeSignal"),
+    ("src/kernel/io/dns.rs", &["dns"], "HostDnsConfiguration"),
+    ("src/kernel/io/dns.rs", &["id"], "IdGenerationError"),
+    ("src/kernel/io/dns.rs", &["id"], "IdGenerator"),
+    ("src/kernel/io/dns.rs", &["id"], "IdGeneratorPolicy"),
+    ("src/kernel/io/dns.rs", &["dns"], "NameserverAddressError"),
+    ("src/kernel/io/dns.rs", &["dns"], "ResolvConf"),
+    ("src/kernel/io/dns.rs", &["dns"], "ResolvConfParseError"),
+    ("src/kernel/io/dns.rs", &["dns"], "ResolvConfParser"),
+    ("src/kernel/scheduler.rs", &["scheduler"], "TickOutcome"),
+    ("src/kernel/supervision.rs", &["supervision"], "FailureCatcher"),
+    ("src/kernel/supervision.rs", &["supervision"], "RunOutcome"),
+    ("src/kernel/sync.rs", &["sync"], "LockFactory"),
+    ("src/kernel/sync.rs", &["sync"], "RawLock"),
   ],
 };
 
@@ -83,34 +104,72 @@ const PORT: Source = Source {
 /// dependency is optional, and the `std` feature of `fraktor-actor` enables it.
 const ADAPTOR_STD: Source = Source {
   krate: "fraktor_actor_adaptor_std",
-  package: "fraktor-actor-adaptor-std",
-  dependency: r#"{path="../fraktor-actor-adaptor-std",optional=true}"#,
-  enabled_by: Some(("std", "dep:fraktor-actor-adaptor-std")),
+  reexporters: &["fraktor-actor"],
+  origin: Origin::Sibling(Dependency {
+    package: "fraktor-actor-adaptor-std",
+    value: r#"{path="../fraktor-actor-adaptor-std",optional=true}"#,
+    feature: Some(("std", "dep:fraktor-actor-adaptor-std")),
+  }),
   allowed: &[
-    ("src/adaptor.rs", "", "CondvarSignal"),
-    ("src/adaptor.rs", "id", "RandomIdGenerator"),
-    ("src/adaptor.rs", "", "RevolverSchedulerDriver"),
-    ("src/adaptor.rs", "", "SenderThreadTrampoline"),
-    ("src/adaptor.rs", "", "StdLockFactory"),
-    ("src/adaptor.rs", "", "SystemClock"),
-    ("src/adaptor.rs", "dns", "SystemHostDnsConfiguration"),
-    ("src/adaptor.rs", "dns", "UnsupportedHostDnsPlatformError"),
-    ("src/adaptor.rs", "id", "UnsupportedIdGeneratorPolicyError"),
-    ("src/adaptor.rs", "", "UnwindCatcher"),
+    ("src/adaptor.rs", &[], "CondvarSignal"),
+    ("src/adaptor.rs", &["id"], "RandomIdGenerator"),
+    ("src/adaptor.rs", &[], "RevolverSchedulerDriver"),
+    ("src/adaptor.rs", &[], "SenderThreadTrampoline"),
+    ("src/adaptor.rs", &[], "StdLockFactory"),
+    ("src/adaptor.rs", &[], "SystemClock"),
+    ("src/adaptor.rs", &["dns"], "SystemHostDnsConfiguration"),
+    ("src/adaptor.rs", &["dns"], "UnsupportedHostDnsPlatformError"),
+    ("src/adaptor.rs", &["id"], "UnsupportedIdGeneratorPolicyError"),
+    ("src/adaptor.rs", &[], "UnwindCatcher"),
   ],
 };
 
-const SOURCES: [&Source; 2] = [&PORT, &ADAPTOR_STD];
+/// The re-exports of `fraktor-actor` from the kernel crate: S10-3 (#950). The
+/// root `kernel` keeps the paths `fraktor_actor::kernel::...`, and the adaptor
+/// keeps `fraktor_actor::adaptor::...` for the types now defined in the
+/// kernel crate. The owner approved them in the answers `e38154` and `e38169`
+/// to the marshal's items 1985 and 2000. The adaptor module is only built with
+/// the `std` feature, and that feature enables `blocking-api` of the kernel
+/// crate, which defines `TerminationWaitError`.
+const KERNEL_CRATE: Source = Source {
+  krate: "fraktor_actor_kernel",
+  reexporters: &["fraktor-actor"],
+  origin: Origin::Sibling(Dependency {
+    package: "fraktor-actor-kernel",
+    value: r#"{path="../fraktor-actor-kernel"}"#,
+    feature: Some(("std", "fraktor-actor-kernel/blocking-api")),
+  }),
+  allowed: &[
+    ("src/lib.rs", &[], "kernel"),
+    ("src/adaptor.rs", &["kernel", "actor_system"], "TerminationWaitError"),
+    ("src/adaptor.rs", &["kernel", "pattern"], "AskFuture"),
+    ("src/adaptor.rs", &["kernel", "pattern"], "AskError"),
+    ("src/adaptor.rs", &["kernel", "pattern"], "StatusAskFuture"),
+    ("src/adaptor.rs", &["kernel", "pattern"], "StatusAskError"),
+    ("src/adaptor.rs", &["kernel", "pattern"], "StatusReply"),
+    ("src/adaptor.rs", &["kernel", "pattern"], "StatusReplyAck"),
+    ("src/adaptor.rs", &["kernel", "pattern"], "ErrorMessage"),
+    ("src/adaptor.rs", &["kernel", "actor"], "ResolveOneFuture"),
+    ("src/adaptor.rs", &["kernel", "actor"], "ActorNotFound"),
+  ],
+};
 
-/// The re-exports of `fraktor-actor` from its own kernel: S7 (#947). The type
+/// The re-export of `fraktor-actor` from its own kernel: S7 (#947). The type
 /// moved from the adaptor to the kernel, and the adaptor keeps its old path.
-/// Each is the file and the whole path of the `use`, which must match exactly.
 /// The owner approved this one in the answer `e37300` to the marshal's item
 /// 1955. The adaptor module is only built with the `std` feature, so the
 /// re-export is too; this checker does not read cfgs, and
 /// `tools/no-test-support-verify` checks that a build without `std` does not
-/// offer the path.
-const KERNEL: &[(&str, &[&str])] = &[("src/adaptor.rs", &["crate", "kernel", "actor_system", "TerminationWaitError"])];
+/// offer the path. Only while the kernel is part of `fraktor-actor`: the
+/// crates PR of S10-3 (#950) removes it, and `KERNEL_CRATE` takes its place.
+const KERNEL: Source = Source {
+  krate: "crate",
+  reexporters: &["fraktor-actor"],
+  origin: Origin::SameCrate,
+  allowed: &[("src/adaptor.rs", &["kernel", "actor_system"], "TerminationWaitError")],
+};
+
+const SOURCES: [&Source; 4] = [&PORT, &ADAPTOR_STD, &KERNEL_CRATE, &KERNEL];
 
 /// Whether `file` may re-export the one name `binding` through `segments`,
 /// from a `use` at the top level of the file when `top_level` holds.
@@ -118,35 +177,78 @@ pub(super) fn is_allowed(file: &Path, top_level: bool, segments: &[String], bind
   if !top_level || segments.last().map(String::as_str) != Some(binding) {
     return false;
   }
-  let Some((crate_dir, relative)) = in_reexporting_crate(file) else {
+  let [krate, modules @ .., item] = segments else {
     return false;
   };
-  if KERNEL.iter().any(|(path, allowed)| *path == relative && segments.iter().eq(allowed.iter())) {
-    return true;
-  }
-  let (krate, group, item) = match segments {
-    | [krate, item] => (krate, "", item),
-    | [krate, group, item] => (krate, group.as_str(), item),
-    | _ => return false,
-  };
-  let Some(source) = SOURCES.iter().find(|source| source.krate == krate) else {
+  let Some((crate_dir, relative)) = in_crate(file) else {
     return false;
   };
-  source
-    .allowed
+  let Some(name) = crate_dir.file_name().and_then(|name| name.to_str()) else {
+    return false;
+  };
+  SOURCES
     .iter()
-    .any(|(path, allowed_group, allowed)| *path == relative && *allowed_group == group && allowed == item)
-    && depends_on_workspace_crate(&crate_dir, source)
+    .filter(|source| source.krate == krate && source.reexporters.iter().any(|reexporter| *reexporter == name))
+    .any(|source| source.allows(&relative, modules, item) && source.origin.is_reached_from(&crate_dir))
 }
 
-/// The directory of `fraktor-actor` and the path of `file` under it, when
-/// `file` belongs to that crate.
-fn in_reexporting_crate(file: &Path) -> Option<(PathBuf, String)> {
+impl Source {
+  /// Whether the list has `item` from the module path `modules`, in the file
+  /// `relative`.
+  fn allows(&self, relative: &str, modules: &[String], item: &str) -> bool {
+    self.allowed.iter().any(|(path, allowed_modules, allowed)| {
+      *path == relative && modules.iter().eq(allowed_modules.iter()) && *allowed == item
+    })
+  }
+}
+
+impl Origin {
+  /// Whether the crate in `crate_dir` reaches the source the way this origin
+  /// requires.
+  fn is_reached_from(&self, crate_dir: &Path) -> bool {
+    match self {
+      | Origin::SameCrate => true,
+      | Origin::Sibling(dependency) => dependency.is_declared_by(crate_dir),
+    }
+  }
+}
+
+impl Dependency {
+  /// Whether the crate in `crate_dir` depends on this sibling crate in its
+  /// own workspace, by the one path dependency, with the feature entry when
+  /// one is named.
+  fn is_declared_by(&self, crate_dir: &Path) -> bool {
+    let Some(manifest) = Manifest::read(&crate_dir.join("Cargo.toml")) else {
+      return false;
+    };
+    let mentions: Vec<&Entry> = manifest.entries.iter().filter(|entry| entry.names(self.package)).collect();
+    let [declared] = mentions.as_slice() else {
+      return false;
+    };
+    if declared.table != "dependencies" || declared.key != self.package || declared.compact_value() != self.value {
+      return false;
+    }
+    if let Some((feature, value)) = self.feature {
+      let listed =
+        manifest.value("features", feature).is_some_and(|list| strings(&list).iter().any(|item| item == value));
+      if !listed {
+        return false;
+      }
+    }
+    let Some(source_dir) = crate_dir.parent().map(|parent| parent.join(self.package)) else {
+      return false;
+    };
+    let names_package = Manifest::read(&source_dir.join("Cargo.toml"))
+      .is_some_and(|manifest| manifest.value("package", "name") == Some(format!(r#""{}""#, self.package)));
+    names_package && same_workspace(crate_dir, &source_dir)
+  }
+}
+
+/// The directory of the crate that `file` belongs to, and the path of `file`
+/// under it.
+fn in_crate(file: &Path) -> Option<(PathBuf, String)> {
   let file = fs::canonicalize(file).ok()?;
   let crate_dir = crate_dir(&file)?;
-  if crate_dir.file_name().and_then(|name| name.to_str()) != Some(REEXPORTING_CRATE) {
-    return None;
-  }
   let relative = file.strip_prefix(&crate_dir).ok()?.to_string_lossy().replace('\\', "/");
   Some((crate_dir, relative))
 }
@@ -156,41 +258,9 @@ fn crate_dir(file: &Path) -> Option<PathBuf> {
   file.ancestors().skip(1).find(|dir| dir.join("Cargo.toml").is_file()).map(Path::to_path_buf)
 }
 
-/// Whether the crate depends on the crate of `source` in its own workspace,
-/// by the one path dependency, enabled by the named feature when it is
-/// optional.
-fn depends_on_workspace_crate(crate_dir: &Path, source: &Source) -> bool {
-  let Some(manifest) = Manifest::read(&crate_dir.join("Cargo.toml")) else {
-    return false;
-  };
-  let mentions: Vec<&Entry> = manifest.entries.iter().filter(|entry| entry.names(source.package)).collect();
-  let [dependency] = mentions.as_slice() else {
-    return false;
-  };
-  if dependency.table != "dependencies"
-    || dependency.key != source.package
-    || dependency.compact_value() != source.dependency
-  {
-    return false;
-  }
-  if let Some((feature, value)) = source.enabled_by {
-    let enabled =
-      manifest.value("features", feature).is_some_and(|list| strings(&list).iter().any(|item| item == value));
-    if !enabled {
-      return false;
-    }
-  }
-  let Some(source_dir) = crate_dir.parent().map(|parent| parent.join(source.package)) else {
-    return false;
-  };
-  let names_package = Manifest::read(&source_dir.join("Cargo.toml"))
-    .is_some_and(|manifest| manifest.value("package", "name") == Some(format!(r#""{}""#, source.package)));
-  names_package && same_workspace(crate_dir, &source_dir)
-}
-
 /// Whether the nearest workspace above `crate_dir` lists both directories as
 /// members, by their exact paths.
-fn same_workspace(crate_dir: &Path, port_dir: &Path) -> bool {
+fn same_workspace(crate_dir: &Path, source_dir: &Path) -> bool {
   let Some((root, manifest)) = crate_dir
     .ancestors()
     .skip(1)
@@ -203,7 +273,7 @@ fn same_workspace(crate_dir: &Path, port_dir: &Path) -> bool {
     return false;
   };
   let members = strings(&members);
-  [crate_dir, port_dir].iter().all(|dir| {
+  [crate_dir, source_dir].iter().all(|dir| {
     dir
       .strip_prefix(root)
       .is_ok_and(|relative| members.iter().any(|member| *member == relative.to_string_lossy().replace('\\', "/")))
