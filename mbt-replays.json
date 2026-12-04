@@ -1,4 +1,36 @@
 {
+  "crates/fraktor-actor/specs/actor_selection_ask.qnt": {
+    "actor-selection-ask": {
+      "source": "crates/fraktor-actor/tests/actor_selection_ask_mbt.rs",
+      "package": "fraktor-actor",
+      "target": "actor_selection_ask_mbt",
+      "test": "replies_across_clock_replacement",
+      "job": "quint",
+      "step": "ActorSelection ask and resolve_one MBT"
+    }
+  },
+  "crates/fraktor-actor/specs/bounded_stash.qnt": {
+    "bounded-stash": {
+      "source": "crates/fraktor-actor/src/kernel/executor/bounded_stash_mbt_test.rs",
+      "package": "fraktor-actor",
+      "target": "fraktor_actor",
+      "test": "kernel::executor::executor_value::tests::bounded_stash_mbt_test::bounded_stash_matches_quint_spec",
+      "job": "quint",
+      "step": "quint-connect MBT"
+    }
+  },
+  "crates/fraktor-actor/specs/execution_permit.qnt": {
+    "execution-permit-no-std": {
+      "source": "tools/no-std-reentry-verify/tests/execution_permit_mbt.rs",
+      "manifest": "tools/no-std-reentry-verify/Cargo.toml",
+      "target": "execution_permit_mbt",
+      "test": "same_thread_reentry_is_reused",
+      "job": "no-std-reentry",
+      "step": "no-std reentry verify (#689)",
+      "fixture": "tools/no-std-reentry-verify/tests/execution_permit_traces.json",
+      "generator": "scripts/execution_permit_traces.py"
+    }
+  },
   "crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt": {
     "bounded-mailbox-overflow": {
       "source": "crates/fraktor-actor/tests/mailbox_dead_letter_replay_test.rs",

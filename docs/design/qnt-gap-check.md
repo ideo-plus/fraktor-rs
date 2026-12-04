@@ -53,6 +53,8 @@
 
 一覧は既存のテスト実行と同じ Cargo 引数、feature、ターゲットで得たテストバイナリから作る。Cargo の `compiler-artifact` で package とターゲットを識別し、同じ libtest フィルタで `--list` を取る。通常実行では `--list --ignored` に出る名前を除き、`--ignored` の実行ではその名前を選ぶ。実行ステップごとの一覧を job の出力として集め、指定したテスト名か一覧自体が欠けていれば `Fraktor CI Gate` を失敗させる。実行と一覧取得で CI 内の同じ引数を使う。 [Cargo のターゲット選択](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)、[libtest のフィルタ](https://doc.rust-lang.org/rustc/tests/)、[ignore の実装](https://github.com/rust-lang/rust/blob/1.91.0/library/test/src/lib.rs#L499-L510)
 
+[`mbt_test_selection.py`](../../scripts/mbt_test_selection.py) がこれを行う（#922）。`check`、`quint`、`no-std-reentry` の該当ステップは `cargo test` をこのスクリプトの `run` で包み、コマンドの引数を一度だけ書く。各 job の最後の `MBT replays are selected` が、その job を指す対応表の行を一覧と照合する。行は `package`（ワークスペースの外の crate は `manifest`）、`target`、libtest の完全名の `test`、`job`、`step` を持つ。ステップの中で同じ target を組むコマンドが複数あれば、そのすべてが試験を選ぶ必要がある。選ばれない行、一覧のないステップ、一覧の取得の失敗は job を落とし、`Fraktor CI Gate` も落ちる。`selection_tracking_issue` を持つ行は既知の未充足として追跡先とともに報告し、job を落とさない。一覧を集めない job（`kernel-no-std` など）を指す行は照合の前に退ける。
+
 負の対照は同じ対応表から任意で参照できるようにする。仕様の変異、Rust の再生が変異のトレースを退ける試験、修正前の実装で落とした CI の証跡は別の項目とし、対象 ID と結ぶ。たとえば `system_termination_replay_rejects_the_no_handler_mutant` は `postStop` 側の異常を退ける。#634 の `StopChild` の異常には別の証拠が要る。最初は未記入を報告にとどめ、記録のある Rust の対照は正の再生と同じ方法で CI の選択を確認する。 [#739](https://github.com/ideo-plus/fraktor-rs/issues/739)、[#882](https://github.com/ideo-plus/fraktor-rs/issues/882)
 
 名前の一致で分かるのは、対象、宣言、CI の選択のつながりまで。既存の試験が同じファイルの別の振る舞いを比較していると、意味上の欠けは見逃す。対応表はファイル・完全修飾名・実行ステップの改名と同じ PR で更新する。既知の未充足は追跡先とともに報告し、新規の欠けや充足済み経路の後退から必須にする。既存の欠けを解消した段階で、全仕様に正の再生を要求する。
