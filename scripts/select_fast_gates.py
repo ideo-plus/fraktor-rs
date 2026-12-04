@@ -5,10 +5,14 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import os
 import subprocess
 import sys
 from fnmatch import fnmatchcase
+from pathlib import Path
+
+LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
@@ -42,33 +46,53 @@ def git_output(*args: str) -> bytes:
     return subprocess.run(["git", *args], check=True, capture_output=True).stdout
 
 
-def changed_paths() -> set[str]:
+def merge_base() -> str:
     try:
         base = git_output("merge-base", "HEAD", "refs/remotes/origin/main")
     except subprocess.CalledProcessError:
         base = git_output("merge-base", "HEAD", "refs/heads/main")
-    diff = ("diff", "--name-only", "-z", "--no-renames")
-    ref = base.strip().decode("ascii")
-    tracked = git_output(*diff, ref, "--")
-    staged = git_output(*diff, "--cached", ref, "--")
+    return base.strip().decode("ascii")
+
+
+def tracked_paths(base: str, *filters: str) -> set[str]:
+    diff = ("diff", "--name-only", "-z", "--no-renames", *filters)
+    working = git_output(*diff, base, "--")
+    staged = git_output(*diff, "--cached", base, "--")
+    return set(os.fsdecode(working + staged).split("\0")) - {""}
+
+
+def license_inputs_changed(paths: set[str], base: str) -> bool:
+    with LICENSE_MANIFEST.open(encoding="utf-8", newline="") as manifest:
+        rows = csv.DictReader(manifest, delimiter="\t", quoting=csv.QUOTE_NONE)
+        if any(row.get("path") in paths for row in rows):
+            return True
+    return bool(tracked_paths(base, "-G", "SPDX-License-Identifier:"))
+
+
+def gates_for_changes() -> set[str]:
+    base = merge_base()
     untracked = git_output("ls-files", "-z", "--others", "--exclude-standard")
-    return set(os.fsdecode(tracked + staged + untracked).split("\0")) - {""}
+    paths = tracked_paths(base) | (set(os.fsdecode(untracked).split("\0")) - {""})
+    if "scripts/check_fast_gates.sh" in paths:
+        return set(GATE_INPUTS)
+    gates = {
+        gate for gate, patterns in GATE_INPUTS.items()
+        if any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
+    }
+    if paths and "license" not in gates and license_inputs_changed(paths, base):
+        gates.add("license")
+    return gates
 
 
 def select_gates(run_all: bool) -> list[str]:
     if run_all:
         return list(GATE_INPUTS)
     try:
-        paths = changed_paths()
-    except (OSError, subprocess.CalledProcessError):
-        print("info: Git changes unavailable; running all fast gates", file=sys.stderr)
+        gates = gates_for_changes()
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        print("info: could not read fast gate inputs; running all fast gates", file=sys.stderr)
         return list(GATE_INPUTS)
-    if "scripts/check_fast_gates.sh" in paths:
-        return list(GATE_INPUTS)
-    return [
-        gate for gate, patterns in GATE_INPUTS.items()
-        if any(fnmatchcase(path, pattern) for path in paths for pattern in patterns)
-    ]
+    return [gate for gate in GATE_INPUTS if gate in gates]
 
 
 def main() -> None:

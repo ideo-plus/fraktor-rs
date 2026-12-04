@@ -51,6 +51,8 @@ class FastGatesTest(unittest.TestCase):
             self.write(f"scripts/{name}", (SCRIPTS / name).read_text(encoding="utf-8"))
         self.write("crates/a/src/lib.rs")
         self.write("docs/pekko-differences.md")
+        self.write("docs/licensed.md")
+        self.write("docs/design/issue-206-file-origin.tsv", "path\t走査範囲\ndocs/licensed.md\tother\n")
         self.git("init", "-q", "-b", "main")
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -96,7 +98,7 @@ class FastGatesTest(unittest.TestCase):
             "crates/a/src/deep/new file.rs": ("license", "hygiene", "aislop"),
             "crates/a/specs/model.qnt": ("hygiene",),
             "tools/license-headers/header_check.py": ("python", "license", "aislop"),
-            "docs/design/issue-206-file-origin.tsv": ("license",),
+            "docs/design/issue-206-known-exceptions.md": ("license",),
             "ledger/nodes.yaml": ("ledger",),
             "docs/baseline/v2.0.0-port-targets.tsv": ("ledger",),
             "tools/pekko-source/pekko-baseline.env": ("python", "ledger"),
@@ -134,6 +136,15 @@ class FastGatesTest(unittest.TestCase):
     def test_rename_checks_the_old_and_new_paths(self) -> None:
         self.git("mv", "crates/a/src/lib.rs", "docs/old.rs")
         self.assert_gates("license", "hygiene", "aislop")
+
+    def test_deleted_manifest_entry_selects_license_gate(self) -> None:
+        self.git("rm", "docs/licensed.md")
+        self.assert_gates("license")
+
+    def test_new_tracked_spdx_selects_license_gate(self) -> None:
+        self.write("docs/new.md", "<!-- SPDX-License-Identifier: MIT -->\n")
+        self.git("add", "docs/new.md")
+        self.assert_gates("license")
 
     def test_existing_pekko_checkout_is_reused(self) -> None:
         self.write("ledger/nodes.yaml")
