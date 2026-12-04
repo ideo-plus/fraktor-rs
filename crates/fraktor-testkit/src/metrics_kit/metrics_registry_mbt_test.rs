@@ -259,7 +259,7 @@ fn retains_registry_on_io_error(model: &RegistryState, rust: &RegistryState) -> 
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn rejects_each_registry_mutant_at_its_first_difference() {
-  let mutants = [
+  let mutants: &[MbtMutant<RegistryState>] = &[
     MbtMutant {
       name: "339-retains-late-gauge",
       from: "...Empty, duringReport: addDuringReport(state.registered, key),",
@@ -302,5 +302,5 @@ fn rejects_each_registry_mutant_at_its_first_difference() {
       },
     },
   ];
-  assert_rejects_mutants::<RegistryDriver>(SPEC, SEED, 60, 12, &mutants);
+  assert_rejects_mutants::<RegistryDriver>(SPEC, SEED, 60, 12, mutants);
 }
