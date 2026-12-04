@@ -20,17 +20,27 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The trait that produces DNS message identifiers.
+//! The ID generator policy a DNS resolver uses.
 
-use super::IdGenerationError;
-
-/// Produces the identifier of a DNS query.
+/// Which generator produces DNS message identifiers.
 ///
-/// Mirrors `org.apache.pekko.io.dns.IdGenerator`, whose `nextId(): Short`
-/// returns the identifier. The method takes `&self` so a single generator may be
-/// shared across threads, as the original's rustdoc promises.
-pub trait IdGenerator: Send + Sync {
-  /// Returns the next identifier, or [`IdGenerationError`] when the source of
-  /// randomness failed.
-  fn next_id(&self) -> Result<i16, IdGenerationError>;
+/// Mirrors `org.apache.pekko.io.dns.IdGenerator.Policy`. `EnhancedDoubleHashRandom`
+/// exists only to name the original's third configured policy; this port does not
+/// implement the enhanced double hash generator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdGeneratorPolicy {
+  /// A non-cryptographic pseudo-random generator kept per thread.
+  ///
+  /// Mirrors the original `IdGenerator.Policy.ThreadLocalRandom`.
+  ThreadLocalRandom,
+  /// A generator drawing each identifier from the operating system's entropy.
+  ///
+  /// Mirrors the original `IdGenerator.Policy.SecureRandom`.
+  SecureRandom,
+  /// The original's enhanced double hash policy, identified but not generated.
+  ///
+  /// Mirrors the original `IdGenerator.Policy.EnhancedDoubleHashRandom`. No
+  /// generator is ported for it, so the standard library's `RandomIdGenerator::new`
+  /// rejects it.
+  EnhancedDoubleHashRandom,
 }

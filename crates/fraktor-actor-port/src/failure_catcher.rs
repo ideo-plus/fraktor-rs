@@ -16,7 +16,7 @@
 
 //! A port that runs a unit of work and reports whether it failed.
 
-use crate::kernel::supervision::RunOutcome;
+use crate::RunOutcome;
 
 /// Runs a piece of work that may fail and reports its outcome.
 ///

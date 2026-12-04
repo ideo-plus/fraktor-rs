@@ -24,7 +24,7 @@ use core::any::Any;
 ///
 /// Pekko catches the exception a failing actor throws and keeps it as the cause
 /// of the failure it reports. The kernel cannot catch a panic, so the port asks
-/// a [`FailureCatcher`](crate::kernel::supervision::FailureCatcher) to run the
+/// a [`FailureCatcher`](crate::FailureCatcher) to run the
 /// work and to say whether it completed or failed. The failure carries a
 /// message, which is the payload of the panic that the failing actor raised,
 /// so an actor can report the cause of its own failure the way a test expects.

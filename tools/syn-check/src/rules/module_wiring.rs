@@ -1,6 +1,7 @@
 mod import;
 mod module_dir;
 mod module_items;
+mod port_reexport;
 mod source_text;
 
 use std::collections::BTreeSet;
@@ -167,6 +168,11 @@ impl Walker<'_, '_> {
   }
 
   fn import_violation(&self, import: &Import) -> Option<String> {
+    if let ImportKind::Single { binding } = &import.kind
+      && port_reexport::is_allowed(self.file.path(), &import.segments, binding)
+    {
+      return None;
+    }
     let reexport =
       |label: &str, detail: &str, help: &str| Some(format!("{REEXPORT}（{label}）。詳細: {detail}。{help}"));
     if matches!(import.kind, ImportKind::Single { .. }) && import.segments.len() < 2 {

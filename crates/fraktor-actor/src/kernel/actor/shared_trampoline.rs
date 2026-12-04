@@ -15,29 +15,13 @@
 //
 // This file has been modified from the Apache Pekko original.
 
-//! The port that runs dead letter publications without nesting them, and
-//! the kernel's own implementation of it.
+//! The kernel's own implementation of the dead letter trampoline port.
 
-use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 
 use spin::Mutex;
 
-/// One dead letter publication, as a unit of work for a trampoline.
-pub type DeadLetterJob = Box<dyn FnOnce() + Send + 'static>;
-
-/// Runs dead letter publications one at a time on the calling path.
-///
-/// A publication that arrives while another publication is already running
-/// on the same trampoline is queued behind it and returns at once; the
-/// outermost run works the queue in first-in, first-out order, so a dead
-/// letter subscriber that resends to a stopped actor does not nest its
-/// delivery inside the delivery already under way.
-pub trait DeadLetterTrampoline: Send + Sync {
-  /// Runs `job` now, or queues it behind the run already under way and
-  /// returns.
-  fn run(&self, job: DeadLetterJob);
-}
+use crate::kernel::actor::{DeadLetterJob, DeadLetterTrampoline};
 
 /// The kernel's trampoline: one flag and one queue behind a spin mutex,
 /// shared by every publication of one actor system.

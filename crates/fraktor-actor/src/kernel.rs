@@ -7,8 +7,6 @@ pub mod actor_system;
 pub mod address;
 pub mod broadcast;
 
-mod clock;
-
 #[cfg(any(test, not(target_has_atomic = "64")))]
 mod id_allocator;
 
@@ -18,7 +16,7 @@ pub(crate) use id_allocator::IdAllocator;
 #[cfg(test)]
 mod tests;
 
-pub use clock::Clock;
+pub use fraktor_actor_port::Clock;
 
 // syn-check: allow(module-wiring) -- 旧公開パス kernel::<module> を同じ型のまま保つため、末端でない util からの再エクスポートをこの 1 文に限る
 #[doc(inline)]

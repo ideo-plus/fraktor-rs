@@ -482,7 +482,7 @@ test-support = ["fraktor-actor-kernel/test-support"]
 
 | 段 | 大きさ | 中身 | 前提 | 公開 API |
 |:---|:---:|:---|:---|:---|
-| **S1** port crate | 3 | `crates/fraktor-actor-port` を作る。`Arc`・`Weak` の別名、`Clock`、`WakeSignal`、`LockFactory`・`RawLock`、`FailureCatcher`・`RunOutcome`、`DeadLetterTrampoline`・`DeadLetterJob`、`IdGenerator` と2つの列挙を移し、kernel から `pub use` する。CI の thumbv7em に `-p fraktor-actor-port` を足す | 5本（#916、#920、#926、#929、#932）がマージされた後の main | 追加 |
+| **S1** port crate | 3 | `crates/fraktor-actor-port` を作る。`Clock`、`WakeSignal`、`LockFactory`・`RawLock`、`FailureCatcher`・`RunOutcome`、`DeadLetterTrampoline`・`DeadLetterJob`、`IdGenerator` と2つの列挙を移し、kernel の今のパスから `pub use` する。syn-check の module-wiring に、この6ファイル11件の葉だけを許す例外を置く（副元帥の条件）。CI の thumbv7em に `-p fraktor-actor-port` を足す。`Arc`・`Weak` の別名は、S1 で移す port がどれも使わないので、port の trait が使う段（S6b の `Transport<E>`）で移す。§9.6 の利用側の crate には、既にある `tools/no-test-support-verify` を使う | 5本（#916、#920、#926、#929、#932）がマージされた後の main | 追加 |
 | **S2** `ExecutionHost` | 3 | §2.3 と §3.1。A1-A17 と doc のリンクを直し、`lib.rs:18-76` のスタブ、`held_permits.rs`、`resume_panic.rs` を消す。D1 の入れ方を置く。H4 なら、この段ではまだ同じ crate なので、`#[cfg(feature = "std")]` の adaptor のモジュールが std の記号を、`#[cfg(not(feature = "std"))]` の crate の根が既定の記号を定める。§9.6 の利用側の crate で、自前の boundary だけの std の系の互換を RED と GREEN で確かめる。H4 の確かめの1段目（§2.8 の「対象」）もここで行う | S1 | 追加 |
 | **S3** scheduler の刻み | 3 | 先に §8 の RED を書く。次に `SchedulerTick` を port に置き、`RevolverSchedulerDriver` をそれだけで書き直す。最後に、系の scheduler を kernel の駆動で進める（D7） | S1 | 追加＋振る舞いの変更（§5.2-2） |
 | **S4** DNS の解析 | 2 | D4-a | S1 | 追加 |

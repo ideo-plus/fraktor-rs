@@ -19,19 +19,19 @@
 mod cause_read_busy;
 mod directive;
 mod error_cause;
-mod failure_catcher;
 mod failure_kind;
 mod guardian_supervisor_strategy;
 mod restart_history;
 mod restart_limit;
 mod restart_window;
-mod run_outcome;
 mod supervisor_strategy;
+
+pub use fraktor_actor_port::FailureCatcher;
+pub use fraktor_actor_port::RunOutcome;
 
 pub use cause_read_busy::CauseReadBusy;
 pub use directive::Directive;
 pub(crate) use error_cause::ErrorCause;
-pub use failure_catcher::FailureCatcher;
 pub use failure_kind::FailureKind;
 pub use guardian_supervisor_strategy::GuardianSupervisorStrategy;
 
@@ -39,5 +39,4 @@ pub(crate) use restart_history::RestartHistory;
 pub use restart_limit::RestartLimit;
 
 pub use restart_window::RestartWindow;
-pub use run_outcome::RunOutcome;
 pub use supervisor_strategy::SupervisorStrategy;

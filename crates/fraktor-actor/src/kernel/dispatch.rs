@@ -48,7 +48,8 @@ mod system_message;
 mod throughput;
 mod throughput_deadline;
 mod unbounded_queue;
-mod wake_signal;
+
+pub use fraktor_actor_port::WakeSignal;
 
 pub use bounded_control_aware_queue::BoundedControlAwareQueue;
 pub use bounded_queue::BoundedQueue;
@@ -77,4 +78,3 @@ pub(crate) use system_message::{ActorInitializationException, Failure, RestartCa
 pub use throughput::Throughput;
 pub use throughput_deadline::ThroughputDeadline;
 pub use unbounded_queue::UnboundedQueue;
-pub use wake_signal::WakeSignal;

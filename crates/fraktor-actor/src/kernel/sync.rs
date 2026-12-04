@@ -32,13 +32,12 @@
 #[cfg(test)]
 pub(crate) mod counts;
 mod lock_cell;
-mod lock_factory;
-mod raw_lock;
 mod spin_lock_factory;
 
+pub use fraktor_actor_port::LockFactory;
+pub use fraktor_actor_port::RawLock;
+
 pub(crate) use lock_cell::LockCell;
-pub use lock_factory::LockFactory;
-pub use raw_lock::RawLock;
 pub use spin_lock_factory::SpinLockFactory;
 
 #[cfg(target_has_atomic = "ptr")]

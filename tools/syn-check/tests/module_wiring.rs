@@ -179,3 +179,50 @@ fn mod_rs_files_resolve_their_children_in_their_own_directory() {
   fs::remove_dir_all(&root).expect("remove the fixtures");
   assert_eq!(locations(&report, &root), expected(&[("src/legacy/mod.rs", 2), ("src/lib.rs", 4)]));
 }
+
+#[test]
+fn the_eleven_reexports_from_the_workspace_port_crate_pass() {
+  assert_eq!(violations("port_reexport/allowed"), expected(&[]));
+}
+
+#[test]
+fn reexports_outside_the_port_list_still_fail() {
+  assert_eq!(
+    violations("port_reexport/rejected"),
+    expected(&[
+      // port の crate でも、一覧に無い葉は落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 1),
+      // 一覧の葉でも、一覧に無いファイルからは落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 2),
+      // port の crate の中のモジュールを通る道は、一覧の形ではない。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel/sync.rs", 3),
+      // 外部の crate は今までどおり落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 1),
+      // 名前の似た crate は一覧に無い。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 2),
+      // 一覧の葉でも、名前を付け替えれば落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/kernel.rs", 3),
+      // 外部の crate の丸ごとの再公開も落ちる。
+      ("port_reexport/rejected/crates/fraktor-actor/src/lib.rs", 1),
+    ])
+  );
+}
+
+#[test]
+fn a_crate_named_like_the_port_but_not_the_workspace_one_fails() {
+  // 別の package を fraktor-actor-port という名前で依存に入れたもの。
+  assert_eq!(
+    violations("port_reexport/renamed"),
+    expected(&[("port_reexport/renamed/crates/fraktor-actor/src/kernel.rs", 1)])
+  );
+  // registry の fraktor-actor-port。
+  assert_eq!(
+    violations("port_reexport/registry"),
+    expected(&[("port_reexport/registry/crates/fraktor-actor/src/kernel.rs", 1)])
+  );
+  // 隣のディレクトリにある package の名前が fraktor-actor-port ではないもの。
+  assert_eq!(
+    violations("port_reexport/impostor"),
+    expected(&[("port_reexport/impostor/crates/fraktor-actor/src/kernel.rs", 1)])
+  );
+}

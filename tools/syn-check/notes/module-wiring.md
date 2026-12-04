@@ -52,6 +52,27 @@
    （関数本体の中を含む）から探し、名前が一致する最初の `mod` を使う。外部クレートや enum から始まるパスも、旧 lint と同じく違反になる
 5. **末端モジュール**：その子モジュールが末端でなければ違反
 
+## fraktor-actor-port からの再公開（#931 の S1、#940）
+
+葉ごとの判定の前に、1つだけ例外を置く（`src/rules/module_wiring/port_reexport.rs`）。#931 で `fraktor-actor-port` に移した型の今のパスを、`fraktor-actor` が保つための再公開である。許すのは、一覧の6ファイル11件の葉だけである。crate の名前の接頭辞では許さない（副元帥の条件）。
+
+次のすべてを満たす葉だけが通る。
+
+- `pub use fraktor_actor_port::<名前>;` の形で、`as` で付け替えていない。パスは2つのセグメントだけである
+- ファイルが `fraktor-actor` の crate の中にあり、crate の中のパスと名前の組が一覧にある
+  - `src/kernel.rs`：`Clock`
+  - `src/kernel/actor.rs`：`DeadLetterJob`、`DeadLetterTrampoline`
+  - `src/kernel/dispatch.rs`：`WakeSignal`
+  - `src/kernel/io/dns.rs`：`IdGenerationError`、`IdGenerator`、`IdGeneratorPolicy`
+  - `src/kernel/supervision.rs`：`FailureCatcher`、`RunOutcome`
+  - `src/kernel/sync.rs`：`LockFactory`、`RawLock`
+- `fraktor-actor` の `Cargo.toml` が `fraktor-actor-port` に触れる行は1行だけで、それが `fraktor-actor-port = { path = "../fraktor-actor-port" }` である
+- 隣のディレクトリ `fraktor-actor-port` の `Cargo.toml` が `name = "fraktor-actor-port"` を持つ
+
+外部の crate（`linkme` など）、名前の似た crate（`fraktor_actor_portx`、別の package を `fraktor-actor-port` という名前で入れたもの、registry のもの）、一覧に無い葉は、今までどおり落ちる。試験は `tests/module_wiring.rs` の `port_reexport` の4本である。
+
+一覧を広げるのは、規則の変更である。#931 の後の段（S10 のバンドルの再公開など）で要るものは、その段で改めて判断する。
+
 ## 写せなかったもの、変えたもの
 
 - **モジュール木をファイル配置から作る。** rustc（`rustc_expand::module`）と同じ規則でファイルを探す

@@ -222,6 +222,7 @@ name = "fraktor-actor"
 version = "0.0.0"
 dependencies = [
  "critical-section",
+ "fraktor-actor-port",
  "getrandom",
  "linkme",
  "portable-atomic",
@@ -229,6 +230,10 @@ dependencies = [
  "spin",
  "windows-sys",
 ]
+
+[[package]]
+name = "fraktor-actor-port"
+version = "0.0.0"
 
 [[package]]
 name = "futures-core"

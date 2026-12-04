@@ -208,6 +208,7 @@ name = "fraktor-actor"
 version = "0.0.0"
 dependencies = [
  "critical-section",
+ "fraktor-actor-port",
  "fraktor-testkit",
  "getrandom",
  "itf",
@@ -219,6 +220,10 @@ dependencies = [
  "spin",
  "windows-sys",
 ]
+
+[[package]]
+name = "fraktor-actor-port"
+version = "0.0.0"
 
 [[package]]
 name = "fraktor-testkit"

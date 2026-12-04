@@ -15,6 +15,7 @@ std = ["dep:getrandom", "critical-section/std"]
 test-support = []
 
 [dependencies]
+fraktor-actor-port = { path = "../fraktor-actor-port" }
 getrandom = { version = "0.3", optional = true }
 # Collects the extensions libraries register at link time (#277).
 linkme = "0.3.38"
