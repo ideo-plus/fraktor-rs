@@ -91,6 +91,24 @@
       "full_timeout_sec": 120
     },
     {
+      "spec": "crates/fraktor-actor/specs/closed_mailbox_routing.qnt",
+      "main": "closed_mailbox_routing",
+      "invariant": "invariant",
+      "max_steps": 6,
+      "timeout_sec": 60,
+      "full_max_steps": 10,
+      "full_timeout_sec": 120
+    },
+    {
+      "spec": "crates/fraktor-actor/specs/system_replay_tail.qnt",
+      "main": "system_replay_tail",
+      "invariant": "invariant",
+      "max_steps": 6,
+      "timeout_sec": 60,
+      "full_max_steps": 10,
+      "full_timeout_sec": 120
+    },
+    {
       "spec": "crates/fraktor-actor/specs/post_restart_supervision.qnt",
       "main": "post_restart_supervision",
       "invariant": "invariant",

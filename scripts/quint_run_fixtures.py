@@ -68,6 +68,12 @@ class Fixture:
         return files
 
 
+def actor_fixture(name: str, **fixture) -> Fixture:
+    """The fixture of `crates/fraktor-actor/specs/<name>.qnt`, written next to the actor's tests."""
+    spec, out = f"crates/fraktor-actor/specs/{name}.qnt", f"crates/fraktor-actor/tests/{name}_traces.json"
+    return Fixture(spec=spec, out=out, **fixture)
+
+
 ACTOR_TERMINATION_RUNS = (
     "aWatchingParentLearnsOfItsChildFirstTest",
     "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
@@ -115,9 +121,7 @@ FIXTURES = {
         runs=("queuedRestartLetsDirectCallsFinishTest",),
         fields=("decisions", "machine", "observed", "lastCall"),
     ),
-    "system_termination": Fixture(
-        spec="crates/fraktor-actor/specs/system_termination.qnt",
-        out="crates/fraktor-actor/tests/system_termination_traces.json",
+    "system_termination": actor_fixture("system_termination",
         runs=(
             "individualTest",
             "ordinaryTest",
@@ -228,9 +232,7 @@ FIXTURES = {
     ),
     # The runs from `init` that leave nothing pending before each input and at
     # the end, so the system can run until idle between inputs.
-    "actor_termination": Fixture(
-        spec="crates/fraktor-actor/specs/actor_termination.qnt",
-        out="crates/fraktor-actor/tests/actor_termination_traces.json",
+    "actor_termination": actor_fixture("actor_termination",
         runs=ACTOR_TERMINATION_RUNS,
         fields=("w",),
         project=lambda field, value: project_actor_termination(value),
@@ -255,17 +257,13 @@ FIXTURES = {
             )
         ),
     ),
-    "escalate_supervision": Fixture(  # Each mutant is the code before #631 for the bug its run names.
-        spec="crates/fraktor-actor/specs/escalate_supervision.qnt",
-        out="crates/fraktor-actor/tests/escalate_supervision_traces.json",
+    "escalate_supervision": actor_fixture("escalate_supervision",  # Each mutant is the code before #631 for the bug its run names.
         runs=(*ESCALATE_MUTANTS, "aThrowingUserDeciderStopsTheUserGuardianTest"), fields=("observed",),
         mutants=tuple(Mutant(name, (("action init = initWith(Fixed)", f"action init = initWith({mode})"),), (run,))
                       for run, (name, mode) in ESCALATE_MUTANTS.items()),
     ),
     # The runs from `init` whose failures the parent decides at once.
-    "post_restart_supervision": Fixture(
-        spec="crates/fraktor-actor/specs/post_restart_supervision.qnt",
-        out="crates/fraktor-actor/tests/post_restart_supervision_traces.json",
+    "post_restart_supervision": actor_fixture("post_restart_supervision",
         runs=(
             "theDefaultParentStopsTheInstalledInstanceTest",
             "customRestartUsesTheSameUidAndSkipsTheFailedInstanceHookTest",
@@ -293,23 +291,23 @@ FIXTURES = {
     ),
     # currentOrderTest is the model's own record of the order before #323; the
     # replay must reject it.
-    "mailbox_close_drain": Fixture(
-        spec="crates/fraktor-actor/specs/mailbox_close_drain.qnt",
-        out="crates/fraktor-actor/tests/mailbox_close_drain_traces.json",
+    "mailbox_close_drain": actor_fixture("mailbox_close_drain",
         runs=("sameDrainTest", "twoListsAndClosedSendTest", "nonFatalHookTest", "childWaitTest", "currentOrderTest"),
         fields=("s",),
     ),
-    "mailbox_dead_letter_routing": Fixture(
-        spec="crates/fraktor-actor/specs/mailbox_dead_letter_routing.qnt",
-        out="crates/fraktor-actor/tests/mailbox_dead_letter_routing_traces.json",
+    "mailbox_dead_letter_routing": actor_fixture("mailbox_dead_letter_routing",
         runs=("overflowAndRecoveryTest", "tellAfterStopTest", "droppedOverflowTest", "deferredStoppedTellTest"),
         fields=("s",),
     ),
+    "closed_mailbox_routing": actor_fixture("closed_mailbox_routing",
+        runs=("closedChildTest", "droppedClosedWatchTest", "droppedResentStopTest"), fields=("s",),
+    ),
+    "system_replay_tail": actor_fixture("system_replay_tail",
+        runs=("replayTailTest", "suppressedTailTest", "stashDroppedTest", "droppedTailTest"), fields=("s",),
+    ),
     # The runs from `init` that end with nothing left to deliver. The broken
     # modes that keep these runs executable are the mutants.
-    "death_watch": Fixture(
-        spec="crates/fraktor-actor/specs/death_watch.qnt",
-        out="crates/fraktor-actor/tests/death_watch_traces.json",
+    "death_watch": actor_fixture("death_watch",
         runs=("closedWatchWitnessTest", "parentT4WitnessTest", "parentNotWatchingWitnessTest",
               "crossSystemWatchWitnessTest", "preRestartWitnessTest"),
         fields=("phase", "watching", "childHeld", "delivered", "deadLetters"),
@@ -319,9 +317,7 @@ FIXTURES = {
             Mutant("foreign_watch", (), ("foreignWatchAnsweredAsClosedTest",)), Mutant("no_unwatch", (), ("preRestartKeepsWatchTest",)),
         ),
     ),
-    "event_sink_replacement": Fixture(
-        spec="crates/fraktor-actor/specs/event_sink_replacement.qnt",
-        out="crates/fraktor-actor/tests/event_sink_replacement_traces.json",
+    "event_sink_replacement": actor_fixture("event_sink_replacement",
         runs=("replaceAReenteringSinkTest",),
         fields=("log",),
         # Before #868 the replaced sink was dropped with the slot's lock held.
