@@ -76,6 +76,7 @@ uv run --with pyyaml python3 tools/takt-facets/knowledge_budget_test.py
 uv run python3 scripts/check_src_hygiene_test.py
 uv run python3 scripts/local_rust_pause_guard_test.py
 uv run python3 scripts/pub_api_diff_test.py
+uv run python3 scripts/compare_test_runs_test.py
 uv run --with pyyaml python3 scripts/check_pekko_differences_test.py
 
 echo "==> [2/5] Pekko baseline & differences"

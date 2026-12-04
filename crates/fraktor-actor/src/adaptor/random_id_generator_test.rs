@@ -20,7 +20,7 @@ use alloc::string::ToString;
 use std::sync::Arc;
 use std::thread;
 
-use crate::kernel::io::dns::{IdGenerationError, IdGenerator, IdGeneratorPolicy};
+use fraktor_actor_port::{IdGenerationError, IdGenerator, IdGeneratorPolicy};
 
 use super::{RandomIdGenerator, UnsupportedIdGeneratorPolicyError};
 

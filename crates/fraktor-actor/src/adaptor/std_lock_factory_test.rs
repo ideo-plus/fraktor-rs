@@ -23,8 +23,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread;
 
+use fraktor_actor_port::{LockFactory, RawLock};
+
 use super::StdLockFactory;
-use crate::kernel::sync::LockFactory;
 
 #[test]
 fn each_call_runs_the_section_once() {
@@ -54,7 +55,7 @@ fn a_section_that_panics_does_not_stop_the_next_one() {
 
 #[test]
 fn two_sections_never_overlap() {
-  let lock: Arc<dyn crate::kernel::sync::RawLock> = Arc::from(StdLockFactory.new_lock());
+  let lock: Arc<dyn RawLock> = Arc::from(StdLockFactory.new_lock());
   let inside = Arc::new(AtomicU32::new(0));
   let overlaps = Arc::new(AtomicU32::new(0));
   let workers: std::vec::Vec<_> = (0..8)
