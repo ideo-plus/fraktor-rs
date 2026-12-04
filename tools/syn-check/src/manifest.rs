@@ -14,9 +14,9 @@ pub(crate) fn crate_dir(file: &Path) -> Option<PathBuf> {
   file.ancestors().skip(1).find(|dir| dir.join("Cargo.toml").is_file()).map(Path::to_path_buf)
 }
 
-/// Whether `file` is the root of a target of its package: the `[lib]` path
-/// (by default `src/lib.rs`), a `[[bin]]` path, or `src/main.rs`. A file of
-/// the same name anywhere else is not.
+/// Whether `file` is the source file of a lib or bin target of its package,
+/// as Cargo picks them (`Manifest::target_roots`). A file of the same name
+/// anywhere else is not.
 pub(crate) fn is_target_root(file: &Path) -> bool {
   let Some(dir) = crate_dir(file) else {
     return false;
@@ -24,18 +24,40 @@ pub(crate) fn is_target_root(file: &Path) -> bool {
   let Some(manifest) = Manifest::read(&dir.join("Cargo.toml")) else {
     return false;
   };
-  let lib = manifest.value("lib", "path").map_or_else(|| "src/lib.rs".to_string(), |path| unquote(&path));
-  let mut roots = vec![lib, "src/main.rs".to_string()];
-  roots.extend(manifest.values("bin", "path").map(|path| unquote(&path)));
   let Ok(file) = fs::canonicalize(file) else {
     return false;
   };
-  roots.iter().any(|root| fs::canonicalize(dir.join(root)).is_ok_and(|root| root == file))
+  manifest.target_roots(&dir).iter().any(|root| fs::canonicalize(root).is_ok_and(|root| root == file))
 }
 
 /// A TOML basic string without its quotes.
 fn unquote(value: &str) -> String {
   value.trim().trim_matches('"').to_string()
+}
+
+/// The existing files among `paths`.
+fn existing(paths: impl IntoIterator<Item = PathBuf>) -> impl Iterator<Item = PathBuf> {
+  paths.into_iter().filter(|path| path.is_file())
+}
+
+/// `src/bin/<name>.rs` and `src/bin/<name>/main.rs` under `dir`.
+fn discovered_bins(dir: &Path) -> Vec<PathBuf> {
+  let Ok(entries) = fs::read_dir(dir.join("src/bin")) else {
+    return Vec::new();
+  };
+  entries
+    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+    .filter_map(|path| {
+      if path.extension().is_some_and(|extension| extension == "rs") {
+        Some(path)
+      } else if path.is_dir() {
+        Some(path.join("main.rs"))
+      } else {
+        None
+      }
+    })
+    .filter(|path| path.is_file())
+    .collect()
 }
 
 /// The keys of a manifest with the table each belongs to.
@@ -45,6 +67,9 @@ pub(crate) struct Manifest {
 }
 
 pub(crate) struct Entry {
+  /// Counts the headers before this entry, so that the entries of one
+  /// `[[bin]]` share it and those of the next one do not.
+  section: usize,
   pub(crate) table: String,
   pub(crate) key: String,
   pub(crate) value: String,
@@ -59,6 +84,7 @@ impl Manifest {
     let mut tables = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     let mut table = String::new();
+    let mut section = 0;
     let mut open: Option<(Entry, i32)> = None;
     for line in text.lines() {
       if line.contains(r#"""""#) || line.contains("'''") {
@@ -81,6 +107,7 @@ impl Manifest {
       if line.starts_with('[') {
         table = header(line)?;
         tables.push(table.clone());
+        section += 1;
         continue;
       }
       let (key, value) = line.split_once('=')?;
@@ -91,7 +118,7 @@ impl Manifest {
         | None => key,
       };
       let value = value.trim();
-      let entry = Entry { table: table.clone(), key: key.to_string(), value: value.to_string() };
+      let entry = Entry { section, table: table.clone(), key: key.to_string(), value: value.to_string() };
       match bracket_depth(value)? {
         | 0 => entries.push(entry),
         | depth => open = Some((entry, depth)),
@@ -109,6 +136,66 @@ impl Manifest {
 
   pub(crate) fn value(&self, table: &str, key: &str) -> Option<String> {
     self.values(table, key).next()
+  }
+
+  /// The source files Cargo builds as the lib and bin targets of the package
+  /// in `dir`, by the rules of target auto-discovery
+  /// (<https://doc.rust-lang.org/cargo/reference/cargo-targets.html#target-auto-discovery>).
+  ///
+  /// - lib: the `path` of `[lib]`; without one, `src/lib.rs` when `[lib]`
+  ///   exists or `autolib` is not `false`.
+  /// - bin: the `path` of each `[[bin]]`; without one, `src/bin/<name>.rs`,
+  ///   `src/bin/<name>/main.rs`, or `src/main.rs` for the bin named like the
+  ///   package. When `autobins` is not `false`, also `src/main.rs`,
+  ///   `src/bin/*.rs`, and `src/bin/*/main.rs`.
+  ///
+  /// The rule of edition 2015, which turns discovery off when any target is
+  /// declared, is not read: every crate of the workspace is edition 2024.
+  fn target_roots(&self, dir: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    match self.value("lib", "path") {
+      | Some(path) => roots.push(dir.join(unquote(&path))),
+      | None if self.has_table("lib") || self.discovers("autolib") => roots.extend(existing([dir.join("src/lib.rs")])),
+      | None => {},
+    }
+    let package = self.value("package", "name").map(|name| unquote(&name));
+    for bin in self.sections("bin") {
+      let value = |key: &str| bin.iter().find(|entry| entry.key == key).map(|entry| unquote(&entry.value));
+      match (value("path"), value("name")) {
+        | (Some(path), _) => roots.push(dir.join(path)),
+        | (None, Some(name)) => {
+          let mut inferred =
+            vec![dir.join("src/bin").join(format!("{name}.rs")), dir.join("src/bin").join(&name).join("main.rs")];
+          if package.as_deref() == Some(name.as_str()) {
+            inferred.push(dir.join("src/main.rs"));
+          }
+          roots.extend(existing(inferred));
+        },
+        | (None, None) => {},
+      }
+    }
+    if self.discovers("autobins") {
+      roots.extend(existing([dir.join("src/main.rs")]));
+      roots.extend(discovered_bins(dir));
+    }
+    roots
+  }
+
+  /// Whether `[package]` leaves the auto-discovery `key` on.
+  fn discovers(&self, key: &str) -> bool {
+    self.value("package", key).is_none_or(|value| value.trim() != "false")
+  }
+
+  /// The entries of each `[[table]]` (or `[table]`), one group per header.
+  fn sections(&self, table: &str) -> Vec<Vec<&Entry>> {
+    let mut sections: Vec<Vec<&Entry>> = Vec::new();
+    for entry in self.entries.iter().filter(|entry| entry.table == table) {
+      match sections.last_mut() {
+        | Some(last) if last[0].section == entry.section => last.push(entry),
+        | _ => sections.push(vec![entry]),
+      }
+    }
+    sections
   }
 
   /// Every value of `key` in `table`, one per `[[table]]` for an array of tables.
