@@ -21,6 +21,9 @@
 // failed, shutting down system" (`ActorRefProvider.scala:525-529`); a message
 // left in a guardian going down reaches dead letters with its own sender and
 // recipient (`dispatch/Mailbox.scala:354-369`, `dispatch/Mailboxes.scala:70-71`).
+// `ActorSystem.stop` stops `/user` itself, which ends the system, and stops a
+// top-level actor through an ordinary `StopChild` to `/user`
+// (`ActorSystem.scala:970-978`, `ActorRefProvider.scala:326-329`, `:620-627`).
 
 use std::sync::{mpsc, Arc};
 
@@ -47,6 +50,16 @@ struct Step {
   root_kill_letters: Vec<(String, String)>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StopStep {
+  input: String,
+  child_stopped: bool,
+  system_terminated: bool,
+  errors: Vec<ErrorEvent>,
+  child_letters: Vec<String>,
+}
+
 // Written by scripts/guardian_delivery_traces.py; the direct /user run is
 // replayed in user_guardian_child_terminated_spec.rs.
 #[derive(Deserialize)]
@@ -54,6 +67,25 @@ struct Step {
 struct Traces {
   overlapping_stop_test: Vec<Step>,
   down_root_test: Vec<Step>,
+  user_stop_test: Vec<StopStep>,
+  top_level_stop_test: Vec<StopStep>,
+}
+
+const USER_STOP: &[&str] = &["ready", "stop_user", "drain"];
+const TOP_LEVEL_STOP: &[&str] = &["ready", "tell_child", "stop_child", "run_child", "drain"];
+
+/// The first step after which the guardians differ from a run, and the
+/// fields of the run that differ there.
+#[derive(Debug, PartialEq)]
+struct Divergence {
+  input: String,
+  fields: Vec<&'static str>,
+}
+
+impl Divergence {
+  fn at(input: &str, fields: &[&'static str]) -> Self {
+    Self { input: input.to_string(), fields: fields.to_vec() }
+  }
 }
 
 fn traces() -> Traces {
@@ -69,13 +101,18 @@ fn replay_fails(steps: Vec<Step>, expected_inputs: &[&str]) -> bool {
   std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replay(steps, expected_inputs))).is_err()
 }
 
-fn observe_kills(world: &mut World) -> (ActorSystem, mpsc::Receiver<(ActorRef, ActorRef)>) {
-  let (record, kills) = mpsc::channel();
+/// Records what `pick` takes from each dead letter of `world`.
+fn observe_dead_letters<T, F>(world: &mut World, pick: F) -> (ActorSystem, mpsc::Receiver<T>)
+where
+  T: Send + 'static,
+  F: Fn(&DeadLetter) -> Option<T> + Send + Sync + 'static,
+{
+  let (record, letters) = mpsc::channel();
   // Root failure stops the system branch. Keep the observer in another system.
   let mut outside = ActorSystem::new("Outside", Arc::new(ChannelBoundary::new()));
-  let listener = outside.function_ref("root-kill-observer", move |_, message: Message| {
-    if let Some(letter) = message.downcast_ref::<DeadLetter>().filter(|letter| letter.message().is::<Kill>()) {
-      record.send((letter.sender().clone(), letter.recipient().clone())).expect("the recorder is live");
+  let listener = outside.function_ref("dead-letter-observer", move |_, message: Message| {
+    if let Some(picked) = message.downcast_ref::<DeadLetter>().and_then(&pick) {
+      record.send(picked).expect("the recorder is live");
     }
   });
   world
@@ -84,7 +121,13 @@ fn observe_kills(world: &mut World) -> (ActorSystem, mpsc::Receiver<(ActorRef, A
     .subscribe(Some(listener), EventClass::of::<DeadLetter>())
     .expect("subscribe dead letters");
   world.system.run_until_idle();
-  (outside, kills)
+  (outside, letters)
+}
+
+fn observe_kills(world: &mut World) -> (ActorSystem, mpsc::Receiver<(ActorRef, ActorRef)>) {
+  observe_dead_letters(world, |letter| {
+    letter.message().is::<Kill>().then(|| (letter.sender().clone(), letter.recipient().clone()))
+  })
 }
 
 fn replay(steps: Vec<Step>, expected_inputs: &[&str]) {
@@ -162,4 +205,77 @@ fn guardian_delivery_replay_m2_rejects_a_root_stop_that_leaves_system_up() {
 fn guardian_delivery_replay_m14_rejects_a_down_root_that_drops_kill() {
   let mutant = traces_from(include_str!("../guardian_delivery_down_root_drops_traces.json"));
   assert!(replay_fails(mutant.down_root_test, &["ready", "kill_root_selected", "kill_root_direct", "drain"]));
+}
+
+/// Replays a stop run on `/user/a`, which has no child, and returns the
+/// first step after which the guardians differ from it.
+fn replay_stop(steps: Vec<StopStep>, expected_inputs: &[&str]) -> Result<(), Divergence> {
+  let inputs: Vec<_> = steps.iter().map(|step| step.input.as_str()).collect();
+  assert_eq!(inputs.as_slice(), expected_inputs);
+
+  let mut world = World::with_a();
+  let user = world.user_guardian();
+  let a = world.system.resolve_actor_ref(&World::path(&["user", "a"]));
+  let recipient = a.clone();
+  let (_outside, letters) = observe_dead_letters(&mut world, move |letter| {
+    letter.message().downcast_ref::<&'static str>().copied().filter(|_| letter.recipient() == &recipient)
+  });
+
+  let mut child_letters = Vec::new();
+  for step in steps {
+    let input = step.input.as_str();
+    match input {
+      | "ready" => {},
+      | "tell_child" => a.tell("hello", world.system.dead_letters()),
+      | "stop_user" => world.system.stop(&user),
+      | "stop_child" => world.system.stop(&a),
+      | "run_child" => assert!(world.system.run_one(), "run_one did not deliver {input}"),
+      | "drain" => world.system.run_until_idle(),
+      | _ => panic!("unknown guardian stop input {input}"),
+    }
+    child_letters.extend(letters.try_iter());
+    let fields: Vec<_> = [
+      ("childStopped", world.system.is_actor_terminated(&a) != step.child_stopped),
+      ("systemTerminated", world.system.is_terminated() != step.system_terminated),
+      ("errors", world.errors() != step.errors),
+      ("childLetters", child_letters != step.child_letters),
+    ]
+    .into_iter()
+    .filter_map(|(field, differs)| differs.then_some(field))
+    .collect();
+    if !fields.is_empty() {
+      return Err(Divergence { input: step.input, fields });
+    }
+  }
+  Ok(())
+}
+
+#[test]
+fn guardian_delivery_replay_user_stop() {
+  assert_eq!(replay_stop(traces().user_stop_test, USER_STOP), Ok(()));
+}
+
+#[test]
+fn guardian_delivery_replay_top_level_stop() {
+  assert_eq!(replay_stop(traces().top_level_stop_test, TOP_LEVEL_STOP), Ok(()));
+}
+
+// Negative controls in the form of #980: the real guardians must first
+// differ from the mutant at the step and in the fields that the mutant breaks.
+#[test]
+fn guardian_delivery_replay_user_stop_rejects_a_stop_that_leaves_the_system_up() {
+  let mutant = traces_from(include_str!("../guardian_delivery_user_stop_leaves_system_traces.json"));
+  assert_eq!(
+    replay_stop(mutant.user_stop_test, USER_STOP),
+    Err(Divergence::at("drain", &["childStopped", "systemTerminated"]))
+  );
+}
+
+#[test]
+fn guardian_delivery_replay_top_level_stop_rejects_a_terminate_sent_to_the_child() {
+  let mutant = traces_from(include_str!("../guardian_delivery_top_level_terminate_direct_traces.json"));
+  assert_eq!(
+    replay_stop(mutant.top_level_stop_test, TOP_LEVEL_STOP),
+    Err(Divergence::at("run_child", &["childStopped", "childLetters"]))
+  );
 }
