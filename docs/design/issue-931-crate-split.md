@@ -242,7 +242,7 @@ kernel の単体試験にも `impl ShardBoundary for` が6個ある。`SilentBou
 |:---|:---|:---|:---|
 | I1 | メッセージの到着 | `ActorRef::tell` | なし |
 | I2 | 系の1歩 | `ActorSystem::run_one`、`run_until_idle` | なし。ただし adaptor からは呼ばない。待ちのループは kernel に入る（S7） |
-| I4 | scheduler の刻み | **新しい port `SchedulerTick`**：`next_tick(&self) -> TickOutcome`、`close(&self)`、`is_closed(&self) -> bool`。`TickOutcome` も port に置く | `LightArrayRevolverScheduler` が実装する。`RevolverSchedulerDriver::start` は `start<S: SchedulerTick + 'static>(scheduler: Arc<S>)` にし、中で `Arc<dyn SchedulerTick>` に変える。引数を `Arc<dyn SchedulerTick>` にすると、`Arc::clone(&x)` の呼び方で `T = dyn SchedulerTick` と推論されて型が合わない。呼び出し元7か所（`ask_future.rs:306`、`revolver_scheduler_driver_test.rs:34`、`:63`、`tests/scheduler_spec.rs:513`、`:1414`、`:1608`、`:1636`、確認済）のうち、6か所がこの形である。ジェネリックにすれば、どれも書き換えずに通る（S3） |
+| I4 | scheduler の刻み | **新しい port `SchedulerTick`**：`next_tick(&self) -> TickOutcome`、`close(&self)`、`is_closed(&self) -> bool`。`TickOutcome` も port に置く | `LightArrayRevolverScheduler` が実装する。`RevolverSchedulerDriver::start` は `start<S: SchedulerTick + 'static>(scheduler: Arc<S>)` にし、中で `Arc<dyn SchedulerTick>` に変える。引数を `Arc<dyn SchedulerTick>` にすると、`Arc::clone(&x)` の呼び方で `T = dyn SchedulerTick` と推論されて型が合わない。呼び出し元7か所（`ask_future.rs:306`、`revolver_scheduler_driver_test.rs:34`、`:63`、`tests/scheduler_spec.rs:513`、`:1414`、`:1608`、`:1636`、確認済）のうち、6か所がこの形である。ジェネリックにすれば、どれも書き換えずに通る（S6b。S3 から移した） |
 | I5 | 系の scheduler の刻み | 今は test-support の `advance_scheduler_tick` だけ | §8 |
 | I6 | 終了 | `ActorSystem::terminate` | なし。待ちと上限は kernel へ（S7） |
 | I7、I8、I9 | ask の期限と、DeathWatch の配達 | 今は adaptor の常駐スレッドと static な scheduler | 経路そのものを消す（S8、S9） |
@@ -351,7 +351,7 @@ H4 なら、std の host はリンクのときに決まる。だから、std の
 | C3 `AskFuture::try_await_result` | adaptor が待ち、駆動する | kernel の `AskFuture`（S9）が、上の待ちのループで待つ | S9 |
 | C4 `TerminationFuture::try_await_result` | adaptor の `Instant` と `Condvar` と `drive_until` | kernel の固有メソッドにする。`Future::poll` に渡す `Waker` は、`host.new_wait_signal()` の信号から kernel が組む | S7 |
 | C5 `ActorSystem::close` | adaptor が 60 秒の定数で待つ | kernel の固有メソッド。上限は kernel が setup の `CoordinatedShutdownSettings` から読む（#920 で足した型）。待つ間は上の待ちのループで系を回す。**判断（上限、終わったか、回すか、待つか）はすべて kernel、待つ手段と時刻は port** | S7 |
-| C6、C7 `RevolverSchedulerDriver` | `pub(crate)` の `next_tick` を回す。スレッドと停止も持つ | 入力の port `SchedulerTick` だけを使う入力の adaptor にする。スレッドの寿命と眠り方は adaptor に残してよい（入力の adaptor の仕事）。刻みの中の遷移は kernel | S3 |
+| C6、C7 `RevolverSchedulerDriver` | `pub(crate)` の `next_tick` を回す。スレッドと停止も持つ | 入力の port `SchedulerTick` だけを使う入力の adaptor にする。スレッドの寿命と眠り方は adaptor に残してよい（入力の adaptor の仕事）。刻みの中の遷移は kernel | S6b（S3 から移した） |
 | C8 ask の static な scheduler | プロセス static の scheduler と driver | 系の scheduler を使う（§8 で系の scheduler が進むようにしたあと） | S8 |
 | C9 ask の常駐スレッド2本 | 期限切れの ask の watcher に、adaptor のスレッドが終了を配る | 期限の task は系の scheduler に積み、配達は系の駆動の中で kernel が行う | S8 |
 | **C12** #920 の `close()` | #920 がマージされると、adaptor の `ask_driver::drive_with(limit, run_one, …)`（`drive_until` から切り出したもの）で `close()` が系を回す。上限は `CoordinatedShutdownSettings` から読む（確認済、PR #920 の本文と変更ファイルの一覧） | C5 と同じ形にする。上限は kernel が setup から読む。`drive_with` は消し、kernel の待ちのループに置き換える（§3.3） | S7 |
@@ -467,7 +467,8 @@ test-support = ["fraktor-actor-kernel/test-support"]
 |:---|:---|
 | S1 | crate `fraktor-actor-port` と、その中の型のパス（今のパスでも `pub use` で同じ型が見える） |
 | S2 | `ExecutionHost`、`PanicPayload`、`StdExecutionHost`。H4 なら、公開の追加は無い（記号の宣言と定義のマクロは `#[doc(hidden)]`）。H1 なら、`kernel::host::install` と `fraktor_actor::adaptor::install_std_host` |
-| S3 | `SchedulerTick`、`TickOutcome` の公開。`RevolverSchedulerDriver::start` がジェネリックになる（今の呼び方のまま通る） |
+| S3 | なし（系の scheduler が本番の std でも進むようになる振る舞いの変更だけ。§5.2-2） |
+| S6b | `SchedulerTick`、`TickOutcome` の公開（S3 から移した）。`RevolverSchedulerDriver::start` がジェネリックになる（今の呼び方のまま通る） |
 | S4 | port の `ResolvConf`、`ResolvConfParser`、番地の解析の関数（kernel の今のパスでも見える） |
 | S6b | crate `fraktor-actor-adaptor-std`、`Transport<E>`、`ChannelBoundary<E>`（adaptor-std の側） |
 | S7 | `ActorSystem::attach_wait_driver`（kernel の固有メソッド）。kernel の feature `blocking-api`（§3.4。公開範囲は今と同じ） |
@@ -484,11 +485,11 @@ test-support = ["fraktor-actor-kernel/test-support"]
 |:---|:---:|:---|:---|:---|
 | **S1** port crate | 3 | `crates/fraktor-actor-port` を作る。`Clock`、`WakeSignal`、`LockFactory`・`RawLock`、`FailureCatcher`・`RunOutcome`、`DeadLetterTrampoline`・`DeadLetterJob`、`IdGenerator` と2つの列挙を移し、kernel の今のパスから `pub use` する。syn-check の module-wiring に、この6ファイル11件の葉だけを許す例外を置く（副元帥の条件）。CI の thumbv7em に `-p fraktor-actor-port` を足す。`Arc`・`Weak` の別名は、S1 で移す port がどれも使わないので、port の trait が使う段（S6b の `Transport<E>`）で移す。§9.6 の利用側の crate には、既にある `tools/no-test-support-verify` を使う | 5本（#916、#920、#926、#929、#932）がマージされた後の main | 追加 |
 | **S2** `ExecutionHost` | 3 | §2.3 と §3.1。A1-A17 と doc のリンクを直し、`lib.rs:18-76` のスタブ、`held_permits.rs`、`resume_panic.rs` を消す。D1 は H4（記号を版つきの名前で、port のマクロが定める）。この段の `ExecutionHost` は `catch`、`resume`、`context_id` の3つで、待ちの `wait_time` と `new_wait_signal` は使う段（S7）で足す。std の host は adaptor の `StdExecutionHost`、no_std の host は crate の根の `NoopExecutionHost` で、どちらも `pub(crate)`。確かめは §2.8 の S2 の行 | S1 | 追加（`ExecutionHost`、`PanicPayload`、`execution_host`） |
-| **S3** scheduler の刻み | 3 | 先に §8 の RED を書く。次に `SchedulerTick` を port に置き、`RevolverSchedulerDriver` をそれだけで書き直す。最後に、系の scheduler を kernel の駆動で進める（D7） | S1 | 追加＋振る舞いの変更（§5.2-2） |
+| **S3** 系の scheduler を進める（#938） | 3 | 先に §8 の RED を、test-support の無い利用側の crate で取る。次に、系の scheduler を kernel の駆動（`run_one` と `run_until_idle`）で進める（D7）。何も積まれていないときは時計を読まない。`SchedulerTick` と `TickOutcome` の port への移動と、`RevolverSchedulerDriver` の書き直しは、S6b に移した（副元帥の裁定。module-wiring の例外を増やさないため）。S3 の PR は #938 を閉じ、#942 は S6b と一緒に閉じる | S1 | 振る舞いの変更（§5.2-2） |
 | **S4** DNS の解析 | 2 | D4-a | S1 | 追加 |
 | **S5** kernel の試験の代役 | 2 | kernel の単体試験 18 ファイルの `ChannelBoundary`、`UnwindCatcher`、`SenderThreadTrampoline` を、kernel の `#[cfg(test)]` の代役（`kernel::tests` の下、`extern crate std`）に置き換える。試験の host も登録する | S2 | なし |
-| **S6a** adaptor の試験の振り分け | 3 | §9.1 の adaptor の単体試験の表のとおり、kernel の型を使う試験を、移り先（kernel、バンドル、偽の port で書いた adaptor の試験）へ同じ crate の中で先に書き直す | S1、S5 | なし |
-| **S6b** adaptor-std を分ける | 5 | `crates/fraktor-actor-adaptor-std` を作り、§1.3 の port の実装を移す。`ChannelBoundary<E>` と `Transport<E>`、バンドルの側の newtype（§2.5）。ask の一族と `ask_driver`、`termination_wait_error` は `fraktor-actor` の std のモジュールに残す。依存の向きの検査（§9.4）を CI に足す。H4 の確かめの2段目（§2.8。`tools/execution-host-link-check/`）を置く | S2、S3、S4、S6a | 追加 |
+| **S6a** adaptor の試験の振り分け | 3 | §9.1 の adaptor の単体試験の表のとおり、kernel の型を使う試験を、移り先（kernel、バンドル、偽の port で書いた adaptor の試験）へ同じ crate の中で先に書き直す。ただし `revolver_scheduler_driver_test.rs` は、型（`SchedulerTick`）と同じ S6b で差し替えるので、S6a ではそのまま残し、試験の件数が前と同じであることを確かめる（元帥の指示） | S1、S5 | なし |
+| **S6b** adaptor-std を分ける（S3 から移した scheduler の port を含む） | 5 | `crates/fraktor-actor-adaptor-std` を作り、§1.3 の port の実装を移す。`ChannelBoundary<E>` と `Transport<E>`、バンドルの側の newtype（§2.5）。ask の一族と `ask_driver`、`termination_wait_error` は `fraktor-actor` の std のモジュールに残す。S3 から移した scheduler の port：`SchedulerTick` と `TickOutcome` を port に置き、`RevolverSchedulerDriver` を `start<S: SchedulerTick>(Arc<S>)` で書き直し、`revolver_scheduler_driver_test.rs` を偽の `SchedulerTick` の試験に差し替える。test-support を付けたとき、今の `fraktor_actor::kernel::scheduler::TickOutcome` の道が、移した後の型と同じ型として利用側で組めることを確かめる。module-wiring の例外を増やさずに済むかを今の syn-check で確かめ、増やす必要が出たら #942 を閉じる前に知らせる。依存の向きの検査（§9.4）を CI に足す。H4 の確かめの2段目（§2.8。`tools/execution-host-link-check/`）を置く。この段の PR は #942 も閉じる | S2、S3（#938 の修正がマージ済みであること）、S4、S6a | 追加 |
 | **S7** 待ちのループと終了の待ち（#920 の `close()` を含む） | 5 | §3.2 の C1、C2、C4、C5、C12 と §3.3。`ask_driver.rs`（#920 の `drive_with` を含む）と thread-local の登録簿を消す。`TerminationFuture` の待ちと `close` を kernel の固有メソッドにする | S6 | 追加 |
 | **S8** ask の static と常駐スレッド | 3 | C8、C9 | S3、S7 | なし（見込み。未確認） |
 | **S9** ask の protocol を kernel へ | 8 | C3、C10、C11。`ask_future_test.rs` と `ask_reply_mbt_test.rs` も kernel へ移す | S7、S8 | なし（型の置き場所は変わるが、パスは保つ） |
@@ -581,7 +582,7 @@ workspace の試験の組み立てでは、test-support が必ず有効になる
 | system_host_dns_configuration_test.rs | `kernel::io::dns` | adaptor-std（S4 で port の型になる） |
 | std_lock_factory_test.rs（182 行） | 前の3本は `LockFactory` だけ。4本目の `a_mailbox_on_std_locks_handles_every_message_from_many_senders_once` は、`pub(crate)` の `next_actor_ref` などを使う | 前の3本は adaptor-std。4本目は、公開の口だけで書き直してバンドルの `tests/` へ移す |
 | channel_boundary_test.rs（136 行） | `ActorRef`、`ActorSystem`、`ShardBoundary`、`Message` | 運ぶだけの試験は、`E` を試験の型にして adaptor-std に残す。系を組む試験は、バンドルの newtype の試験にする |
-| revolver_scheduler_driver_test.rs（77 行） | `SchedulerSettings`、`Clock`、scheduler の型、`Arc` | ループと停止の試験は、偽の `SchedulerTick` で adaptor-std に書く。`LightArrayRevolverScheduler` と組み合わせる試験は、バンドルの `tests/` へ移す |
+| revolver_scheduler_driver_test.rs（77 行） | `SchedulerSettings`、`Clock`、scheduler の型、`Arc` | **S6b**（型と同じ段）。ループと停止の試験は、偽の `SchedulerTick` で adaptor-std に書く。`LightArrayRevolverScheduler` と組み合わせる試験は、バンドルの `tests/` へ移す。S6a では、そのまま残す |
 | termination_wait_error_test.rs | `ActorSystem`、`ActorSystemSetup` | kernel（S7） |
 | ask_future_test.rs、ask_reply_mbt_test.rs、status_reply_test.rs | 系の全体 | kernel（S9） |
 | windows_adapter_test.rs、windows_ip_helper_test.rs | なし | adaptor-std |

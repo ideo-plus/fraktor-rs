@@ -211,7 +211,27 @@ impl SchedulerInner {
     Ok(holder)
   }
 
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
+  /// Returns whether a task waits to be ingested or in the wheel.
+  fn has_scheduled(&self) -> bool {
+    let queued = !self.queue.lock().is_empty();
+    queued || self.wheel.lock().has_tasks()
+  }
+
+  /// Moves an empty wheel up to the clock in one step (see
+  /// `WheelState::skip_empty_ticks`).
+  fn skip_idle_ticks(&self) {
+    loop {
+      let generation = self.clock_generation.load(Ordering::Acquire);
+      let now_nanos = self.clock_nanos();
+      let mut wheel = self.wheel.lock();
+      if generation != self.clock_generation.load(Ordering::Relaxed) {
+        continue;
+      }
+      wheel.skip_empty_ticks(now_nanos);
+      return;
+    }
+  }
+
   fn next_tick(&self) -> TickOutcome {
     if self.is_closed() {
       return TickOutcome::Stopped;
@@ -462,9 +482,25 @@ impl LightArrayRevolverScheduler {
   /// Advances the scheduler by a single step: ingests queued tasks and reports
   /// the remaining sleep duration when ahead of the clock, or executes one
   /// wheel bucket and increments the tick counter when due.
-  #[cfg_attr(not(any(test, feature = "std", feature = "test-support")), allow(dead_code))]
   pub(crate) fn next_tick(&self) -> TickOutcome {
     self.inner.next_tick()
+  }
+
+  /// Runs every task whose time has come by the scheduler's clock, as the
+  /// driver of a system does on each step (#938): advances the wheel until it
+  /// has caught up with the clock, then ingests what was scheduled since.
+  ///
+  /// While nothing is scheduled it does nothing and reads no clock, so a
+  /// system whose boundary reports no time is driven as before. The wheel
+  /// does not move while it is empty, so the first call after a quiet gap
+  /// moves it up to the clock in one step instead of replaying each empty
+  /// tick.
+  pub(crate) fn fire_due_tasks(&self) {
+    if !self.inner.has_scheduled() {
+      return;
+    }
+    self.inner.skip_idle_ticks();
+    while self.inner.has_scheduled() && self.next_tick() == TickOutcome::Advanced {}
   }
 
   /// Closes the scheduler idempotently, rejecting any future schedules and

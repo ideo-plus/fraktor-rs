@@ -126,6 +126,10 @@ jobs:
       # execution host of a build without std (#941).
       - name: no-test-support verify (#440)
         run: |
+          if cargo tree --locked -e features -i fraktor-actor --manifest-path tools/no-test-support-verify/Cargo.toml | grep -F '"test-support"'; then
+            echo "::error::fraktor-actor is built with test-support in the verify crate" >&2
+            exit 1
+          fi
           cargo check -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --no-default-features
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-test-support-verify/Cargo.toml --features with-test-support
