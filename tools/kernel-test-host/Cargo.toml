@@ -14,5 +14,3 @@ build = "build.rs"
 [dependencies]
 fraktor-actor-port = { path = "../../crates/fraktor-actor-port" }
 
-# Outside the root workspace, like the other verification crates under tools/.
-[workspace]

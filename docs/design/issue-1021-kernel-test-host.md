@@ -1,6 +1,6 @@
 # #1021・#964：std の feature 無しの kernel の単体試験を、どの実行の host で流すか
 
-状態：案（#931 S10 の前提）。試験用の host を製品のコードに置かない形を比べる。
+状態：T1' で進める（元帥の判断 msg_ec18eba8a06c、#931 S10 の前提）。下の「案」の表の T1 は、links の解決の対照（補足）で、root の workspace の全体の解決で衝突すると分かったので、T1' に改めた。
 
 ## 何が起きているか
 
@@ -18,11 +18,12 @@
 
 | 案 | 中身 | 製品のコードへの影響 | 依存の向き | 段 |
 |:--|:--|:--|:--|:--|
-| T1（推奨） | S10 で kernel を別の crate（`fraktor-actor-kernel`）にすると、kernel の crate は記号を定めない。kernel の単体試験は、dev-dependency の試験用の host の crate（`tools/kernel-test-host`、`publish = false`、製品ではない）が定める記号をリンクする。この crate は port だけに依存し、std の `catch_unwind` とスレッドごとの文脈の名前で host を組む | 無い | kernel →（dev）kernel-test-host → port。kernel は adaptor を知らないまま（dev のグラフにも adaptor-std は入らない） | S10 |
+| T1（改めた。T1' を採る） | S10 で kernel を別の crate（`fraktor-actor-kernel`）にすると、kernel の crate は記号を定めない。kernel の単体試験は、dev-dependency の試験用の host の crate（`tools/kernel-test-host`、`publish = false`、製品ではない）が定める記号をリンクする。この crate は port だけに依存し、std の `catch_unwind` とスレッドごとの文脈の名前で host を組む | 無い | kernel →（dev）kernel-test-host → port。ただし、試験用の host が links を持つと、root の workspace の全体の解決でバンドルと衝突する（f0abd2388）。links を外すと、重複の拒否が無くなる（d50705282） | 採らない |
 | T2 | T1 と同じだが、試験用の host の crate が adaptor-std の `StdExecutionHost` を使う | 無い | kernel の dev のグラフに adaptor-std が入る。依存の向きの検査（normal、dev、build）に反する | 採らない |
+| T1'（推奨） | 別の workspace `tools/kernel-source-tests` が、kernel の crate のソースを `[lib] path` で自分の lib として組み、links つきの試験用の host を dev 依存に置く。root の kernel の crate は試験用の host を知らない | 無い | root の解決に試験用の host は入らない。別の workspace は port と試験用の host だけを選ぶ（77d4e8bb8） | S10 |
 | T3 | 今のまま、std の feature 無しでは、panic の捕捉や文脈の名前に頼る試験を、試験の側の cfg で外す | 無い（試験のコードだけ） | 変わらない | 今すぐできるが、試験が流れない範囲が残り、#964 の「std 無しで kernel の試験が流れる」を満たさない |
 
-## T1 の形
+## T1 の形（T1' に置き換えた。下の補足の「改めた推奨」を見る）
 
 - `tools/kernel-test-host`：`fraktor-actor-port` だけに依存する。`define_execution_host!(KernelTestHost)` で記号を定める。`KernelTestHost` は `catch` を `std::panic::catch_unwind`、`resume` を `resume_unwind`、`context_id` をスレッドごとの連番で実装する（adaptor-std の `StdExecutionHost` と同じ振る舞いを、port だけで組む）。
 - `fraktor-actor-kernel` の `[dev-dependencies]` に `kernel-test-host` を置く。kernel の crate の通常の依存には置かない。
