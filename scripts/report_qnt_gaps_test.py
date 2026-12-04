@@ -230,6 +230,29 @@ class EvidencePolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-430`", result.stdout)
 
+    def test_explicit_fixture_key_can_differ_from_the_named_run(self):
+        target = self.targets["bug-430"]
+        replay = self.replays[PERMIT_SPEC][target["replay"]]
+        fixture = json.loads((self.root / replay["fixture"]).read_text())
+        fixture["scenarioTrace"] = fixture.pop(target["run"])
+        self.write(replay["fixture"], fixture)
+        target["evidence"]["reach"]["fixture_key"] = "scenarioTrace"
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_losing_the_spec_is_new_even_when_evidence_was_missing(self):
+        self.targets.pop("bug-688-c8")
+        target = self.targets["bug-430"]
+        target.pop("evidence")
+        target["tracking_issue"] = 923
+        self.write_targets()
+        self.base = self.snapshot()
+        self.assertEqual(self.report("--enforce").returncode, 0)
+        (self.root / PERMIT_SPEC).unlink()
+        result = self.report("--enforce")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("## 必須化候補で未充足の証跡 (1)\n\n- `bug-430`", result.stdout)
+
     def test_before_fix_can_be_pending_with_a_reason_and_tracking_issue(self):
         target = self.targets["bug-430"]
         target["evidence"].pop("before_fix")

@@ -83,7 +83,7 @@
 
 旧い実装を直接試していないときは `evidence.pending.before_fix` に理由を書き、対象行の `tracking_issue` で追う。バグ修正の失敗の確認には、修正前の実装か、同じ不具合を再現する実装側の負の対照を使う。Quint の変異検出はモデル側の証跡になる。
 
-候補の判定には、通常の PR の `base.sha` または `merge_group` の `base_sha` を使う。基点の対応表、仕様、Rust の宣言、fixture を読み、同じ証跡が基点にも欠けていた場合は、対象の `tracking_issue` とともに報告する。基点にあった証跡が欠けた場合は未充足になる。新しい不足に追跡先を加えても判定は変わらない。対象外の判断は #877 の C 区分に基づき、bug PR の本文に理由を残す。対象一覧から行を除く場合は `retired` にも理由を残す。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[#923](https://github.com/ideo-plus/fraktor-rs/issues/923)
+候補の判定には、通常の PR の `base.sha` または `merge_group` の `base_sha` を使う。基点の対応表、仕様、Rust の宣言、fixture を読み、不足の内容が基点と同じ場合は対象の `tracking_issue` とともに報告する。基点にあった証跡や仕様が欠けた場合は候補の未充足になる。新しい不足に追跡先を加えても判定は変わらない。対象外の判断は #877 の C 区分に基づき、bug PR の本文に理由を残す。対象一覧から行を除く場合は `retired` にも理由を残す。 [#877](https://github.com/ideo-plus/fraktor-rs/issues/877)、[#923](https://github.com/ideo-plus/fraktor-rs/issues/923)
 
 `python3 scripts/report_qnt_gaps.py --base origin/main --enforce` で候補の未充足がある場合の終了コードを確認できる。試験の選択は、同じ基点で `--selection-job <job> --lists <一覧のディレクトリ>` を使う。CI では `--enforce` を付けず、各 job のサマリーに結果を出す。ブランチ CI で基点を指定する場合は `syn-check-base` に SHA を渡す。
 

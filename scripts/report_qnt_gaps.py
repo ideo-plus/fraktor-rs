@@ -226,7 +226,7 @@ def target_gap(root, specs, replays, target):
     if runs is None or (target.run is not None and target.run not in runs):
         return "期待する run の欠落", "対象のモジュールか run がない", runs or set()
     reach = target.evidence.get("reach", {})
-    key = target.run or reach.get("fixture_key")
+    key = reach.get("fixture_key", target.run)
     gap = replay_gap(root, replays, target.spec, target.replay, key)
     return "再生の欠け", gap, runs
 
@@ -284,7 +284,7 @@ def candidate_gaps(check, previous):
     for kind in REQUIRED_EVIDENCE:
         if gaps[kind] is not None:
             item = f"{EVIDENCE_LABELS[kind]} {gaps[kind]}"
-            if changed or previous.evidence_gaps[kind] is None:
+            if changed or gaps[kind] != previous.evidence_gaps[kind]:
                 required.append(item)
             elif tracked(check.target):
                 known.append(item)
