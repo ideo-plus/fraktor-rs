@@ -178,3 +178,29 @@ fn schedule_after(
 - A2 の対照：`tools/execution-host-link-check` に、期限の記号を定めない host で期限つきの ask を使う構成を足し、記号の名前つきのリンクの誤りになることを示す（#999 の欠落の行と同じ形）。
 - B の制約：`ActorSystem::new` などは `Self` を返すので、エラーを返すには新しい組み立ての口が要る。今の口のままでは、系を作る時点の panic になる（watch の途中よりは早いが、実行時である）。
 - 推奨は A2：未対応が実行の前（リンク）に分かり、今の利用者が選べる構成も、既存の自前の host も変わらず、H4 と同じ仕組みで足せる。B は API を足すか、組み立ての時点の panic になる。A1 は既存の host をすべて壊す。
+
+## 補足4（元帥の確認 msg_0e8367dbd1ac）：A2 を次の設計の候補として詰める
+
+### 11. 固定の候補
+
+- 2つの記号を1つのマクロで提供する：host を定める `define_execution_host!` が、期限の記号も一緒に定める形にする。`define_execution_host!(Host)` は今と同じく host の記号だけを定める。`define_execution_host!(Host, deadlines)` は、同じ `Host` の値で、host の記号と期限の記号の両方を定める。期限の記号を単独で定めるマクロは置かない。だから、2つの記号は必ず同じ呼び出し（同じ提供元）から定まり、別々の提供元から選ばれることは無い。
+- 公開名：
+  - trait `fraktor_actor_port::DeadlineTimer`（新しいまとまり `deadline` の、型が1つの末端のモジュールに置き、根から再公開する。port の `host` のまとまりは型が1つのままなので、`fraktor_actor_port::ExecutionHost` のパスは変わらない）。
+  - 関数 `fraktor_actor_port::deadline_timer() -> &'static dyn DeadlineTimer`（`execution_host()` と同じく、リンクされた記号を返す）。
+  - メソッド（7 の1つの口）：`fn schedule_after(&self, delay: Duration, decide: Box<dyn FnOnce() -> Option<Box<dyn FnOnce() + Send>> + Send>) -> Box<dyn FnOnce() + Send>`。記号があることがリンクで保証されるので、戻り値は `Option` にしない。返す関数は、まだ走っていない `decide` を止める。
+- 記号と port の版：`__fraktor_actor_port_deadline_timer_v<版>`。host の記号と同じく port の版を名前に持たせ、版の違う port が混ざると欠落のリンクの誤りになる（#999 の版の不一致の行と同じ）。
+- feature の境界：kernel の中で `deadline_timer()` を呼ぶのは、期限つきの ask の watch の期限を積むコードだけで、`blocking-api`（S7〜S9 は cfg `fraktor_blocking_api`）の下にある。`blocking-api` が無い組み立ては、期限の記号を参照しない。
+- 1つの口の契約：`decide` は host の時計の文脈で走り、期限の判定だけをして、利用者のコードを呼ばない。返された配達の仕事は、host が時計の文脈の外で走らせる。止める関数と `decide` を走らせることは、待ちからの1回の遷移だけで決まる（S8 の3つの状態）。
+- 既存の `ExecutionHost` の公開のパス（`fraktor_actor_port::ExecutionHost`、`execution_host`、`define_execution_host!`）は保つ。`define_execution_host!` の1つの引数の呼び方も今のまま使える。
+
+### 12. 既存のリンクの対照（`tools/execution-host-link-check`）で確かめること
+
+| 対照 | 構成 | 期待 |
+|:--|:--|:--|
+| 標準の std | バンドルの std（`define_execution_host!(StdExecutionHost, deadlines)`）で、期限つきの ask の watch を使う | リンクし、期限の時刻に通知が出る |
+| 既存の no_std と自前の host | no_std の noop の host、利用者の自前の host（`define_execution_host!(Host)`、期限なし）。`blocking-api` なし | 今と同じくリンクし、動く |
+| 期限の記号の欠落 | `blocking-api` ありで、期限なしの host（`define_execution_host!(Host)`）で、期限つきの ask の watch を使う | 期限の記号の名前つきのリンクの誤り（ubuntu、macOS の debug と release） |
+| 2つの提供元が混ざる | 期限の記号だけを、別の crate が `#[export_name]` で手書きで定める（マクロを使わない） | 期待：記号の重複か欠落のどちらかでリンクの誤り。#999 で、重複はリンカが黙って片方を選びうると分かっているので、実測して記録する。マクロの外で記号を定めることは、#953 と同じくサポートの外とする |
+| feature を有効にして、期限つきの ask を呼ばない | `blocking-api` ありで、期限なしの host、ask を1度も呼ばない | 実測する。リンカが未使用の関数の参照を捨てればリンクし、捨てなければ欠落の誤りになる（debug と release、ubuntu と macOS で違いうる）。結果によって、「期限なしの host では `blocking-api` を有効にできない」と契約に書くか、参照を ask の watch の経路だけに閉じ込めるかを決める |
+
+- 期限の公開の契約は、この候補と対照の結果がそろってから判断される。対照は S10 の段で、承認の範囲のコマンド（`execution-host-link-check` のジョブ）で流す。
