@@ -34,7 +34,8 @@ pub fn observe(label: &str, system: &ActorSystem) {
   let contexts = match (here, there) {
     | (None, None) => "unnamed",
     | (Some(a), Some(b)) if a != b => "distinct",
-    | _ => "invalid",
+    | (Some(_), Some(_)) => "same",
+    | _ => "mixed",
   };
   println!("{label}.contexts={contexts}");
 }

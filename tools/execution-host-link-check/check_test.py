@@ -35,6 +35,14 @@ LD64_DUPLICATE = f"""error: linking with `cc` failed: exit status: 1
               b.o
           ld: 1 duplicate symbols
 """
+LINKS_CONFLICT = """error: failed to select a version for `fraktor-actor`.
+    ... required by package `link-check-two-bundles v0.0.0`
+versions that meet the requirements `*` are: 0.1.0
+
+package `fraktor-actor` links to the native library `fraktor_actor_execution_host`, but it conflicts with a previous package which links to `fraktor_actor_execution_host` as well:
+package `fraktor-actor v0.0.0`
+Only one package in the dependency graph may specify the same links value.
+"""
 COMPILE_ERROR = f"""error[E0425]: cannot find value `x` in this scope
  --> src/lib.rs:3:5
   | #[export_name = "{SYMBOL}"]
@@ -59,6 +67,13 @@ class ReadBuildTest(unittest.TestCase):
         output = LLD_MISSING.replace(SYMBOL, "some_other_symbol")
         self.assertEqual(check.read_build(1, output, SYMBOL), check.LINK_FAILED)
 
+    def test_cargo_names_the_links_value_two_packages_declare(self):
+        self.assertEqual(check.read_build(101, LINKS_CONFLICT, SYMBOL), check.LINKS_CONFLICT)
+
+    def test_a_links_conflict_over_another_value_is_not_the_diagnostic(self):
+        output = LINKS_CONFLICT.replace("fraktor_actor_execution_host", "z")
+        self.assertEqual(check.read_build(101, output, SYMBOL), check.BUILD_FAILED)
+
     def test_a_compile_error_that_quotes_the_symbol_is_not_a_link_error(self):
         self.assertEqual(check.read_build(101, COMPILE_ERROR, SYMBOL), check.BUILD_FAILED)
 
@@ -74,7 +89,20 @@ class ReadObservationsTest(unittest.TestCase):
     def test_a_host_is_named_by_what_it_did(self):
         self.assertEqual(check.host_of({"caught_panic": "true", "reentry": "Reused", "contexts": "distinct"}), "std")
         self.assertEqual(check.host_of({"caught_panic": "false", "reentry": "Refused", "contexts": "unnamed"}), "noop")
+        self.assertEqual(check.host_of({"caught_panic": "false", "reentry": "Reused", "contexts": "same"}), "own_host.rs")
         self.assertIsNone(check.host_of({"caught_panic": "true", "reentry": "Refused", "contexts": "unnamed"}))
+
+
+class VerdictTest(unittest.TestCase):
+    def test_a_recorded_row_never_fails(self):
+        scenario = check.Scenario("dup", (), ("example1",), check.DUPLICATE, recorded_only=True)
+        self.assertEqual(check.verdict(scenario, "noop"), "recorded")
+        self.assertEqual(check.verdict(scenario, check.DUPLICATE), "recorded")
+
+    def test_an_asserted_row_fails_on_any_other_outcome(self):
+        scenario = check.Scenario("std", (), ("example1",), "std")
+        self.assertEqual(check.verdict(scenario, "std"), "ok")
+        self.assertEqual(check.verdict(scenario, "noop"), "unexpected")
 
 
 class CountDefinitionsTest(unittest.TestCase):

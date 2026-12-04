@@ -319,6 +319,7 @@ jobs:
   # The execution host symbol of #931 (design §2.8, #946) across the crates
   # of the split: each scenario links and runs with the expected host, or
   # fails to link naming the symbol. Linkers differ, so both systems run it.
+  # single-definer/ is the prototype of #999.
   execution-host-link-check:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'execution-host-link-check' }}
     strategy:
@@ -332,7 +333,9 @@ jobs:
       - uses: actions/checkout@v6
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: tools/execution-host-link-check
+          workspaces: |
+            tools/execution-host-link-check
+            tools/execution-host-link-check/single-definer
       - name: execution host link check (#946)
         run: |
           rustup target add thumbv7em-none-eabihf

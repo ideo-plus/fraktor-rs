@@ -13,7 +13,8 @@ use port_v0_99_0 as port;
 
 use port::{ExecutionHost, PanicPayload};
 
-struct StdExecutionHost;
+/// The host of a build on the standard library.
+pub struct StdExecutionHost;
 
 static NEXT_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -35,4 +36,5 @@ impl ExecutionHost for StdExecutionHost {
   }
 }
 
+#[cfg(feature = "execution-host")]
 port::define_execution_host!(StdExecutionHost);

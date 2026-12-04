@@ -6,8 +6,9 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-#[cfg(feature = "execution-host")]
 mod std_execution_host;
+
+pub use std_execution_host::StdExecutionHost;
 
 /// A queue of envelopes of any type, as the real `ChannelBoundary<E>`.
 pub struct ChannelBoundary<E> {
