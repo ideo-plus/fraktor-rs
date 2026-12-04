@@ -13,6 +13,10 @@ extern crate std;
 pub mod adaptor;
 
 pub use fraktor_actor_kernel::kernel;
+/// Registers a library's extension at link time. The macro is defined at the
+/// root of the kernel crate (`fraktor_actor_kernel::library_extension!`); this
+/// keeps its old path `fraktor_actor::library_extension!` (#950).
+pub use fraktor_actor_kernel::library_extension;
 
 /// The execution host of a build without the standard library.
 ///
