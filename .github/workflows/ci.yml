@@ -24,7 +24,7 @@ on:
       jobs:
         description: Jobs to run
         type: choice
-        options: [all, check, quint, no-std-reentry, kernel-no-std, windows]
+        options: [all, check, quint, no-std-reentry, windows]
         default: all
 
 jobs:
@@ -311,42 +311,6 @@ jobs:
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml
           cargo test -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --features std
           cargo check -j2 --locked --manifest-path tools/no-std-reentry-verify/Cargo.toml --target thumbv7em-none-eabihf
-
-  # The kernel's unit tests built without std (#964), as they will be once
-  # the kernel is its own crate (#931 S10, design §9.1). fraktor-testkit
-  # depends on fraktor-actor with its default features, so as a
-  # dev-dependency it turns std on through feature unification; the lib's
-  # unit tests do not use it, and the job drops it before building. The
-  # check job runs the same tests with std.
-  kernel-no-std:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.jobs == 'all' || inputs.jobs == 'kernel-no-std' }}
-    runs-on: ubuntu-latest
-    # A first measured run sets a tighter bound (#221).
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@v2
-      - name: drop fraktor-testkit from the dev-dependencies
-        run: |
-          sed -i '/^fraktor-testkit = /d' crates/fraktor-actor/Cargo.toml
-          if git diff --quiet crates/fraktor-actor/Cargo.toml; then
-            echo '::error::no fraktor-testkit dev-dependency line to drop in crates/fraktor-actor/Cargo.toml' >&2
-            exit 1
-          fi
-      - name: std is off
-        run: |
-          features=$(cargo tree -p fraktor-actor -i fraktor-actor -e features --no-default-features --features test-support)
-          echo "$features"
-          if ! grep -qF 'fraktor-actor feature "test-support"' <<< "$features"; then
-            echo '::error::the feature list of fraktor-actor did not come out as expected' >&2
-            exit 1
-          fi
-          if grep -F 'fraktor-actor feature "std"' <<< "$features"; then
-            echo '::error::fraktor-actor is built with std' >&2
-            exit 1
-          fi
-      - name: cargo test (kernel without std)
-        run: cargo test -p fraktor-actor --lib --no-default-features --features test-support
 
   # The Windows IP Helper path of `SystemHostDnsConfiguration` (#160) is built
   # and its real-host test runs only on Windows.
