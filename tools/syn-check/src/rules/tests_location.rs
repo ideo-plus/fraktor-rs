@@ -85,8 +85,9 @@ fn find_inline_test_modules(src: &str) -> Vec<Range<usize>> {
 }
 
 /// Every `cfg` attribute whose predicate depends on `test`, except on the
-/// declaration of a module whose file is a test file. An inner `#![cfg(..)]`
-/// in a production file is never such a declaration.
+/// declaration of a module whose file is a test file, under a predicate that
+/// holds only in tests. An inner `#![cfg(..)]` in a production file is never
+/// such a declaration.
 fn find_cfg_test_items(src: &str) -> Vec<Range<usize>> {
   let mut matches = Vec::new();
   let mut cursor = 0;
@@ -105,10 +106,15 @@ fn find_cfg_test_items(src: &str) -> Vec<Range<usize>> {
       continue;
     };
     let attribute_end = body_start + closing + 1;
-    if !CfgPredicate::of_attribute_body(&src[body_start..attribute_end - 1]).is_some_and(|cfg| cfg.depends_on_test()) {
+    let Some(cfg) = CfgPredicate::of_attribute_body(&src[body_start..attribute_end - 1]) else {
+      continue;
+    };
+    if !cfg.depends_on_test() {
       continue;
     }
-    if !inner && declares_test_file(&src[attribute_end..]) {
+    // A declaration under `not(test)` or `any(test, ..)` would build the test
+    // file into a build that does not run the tests.
+    if !inner && cfg.requires_test() && declares_test_file(&src[attribute_end..]) {
       continue;
     }
     matches.push(absolute..attribute_end);

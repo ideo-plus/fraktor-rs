@@ -174,12 +174,21 @@ fn declarations_of_test_files_are_exempt_under_any_cfg() {
 
 // 試験のファイルを指さない宣言は違反: 名前が `_test` で終わらない `mod helper;`、
 // 本体のある `mod recorder_test {}`、試験のビルドでだけ外す `#[cfg(not(test))] mod ..;`、
-// 試験のビルドでだけ足す `#[cfg(any(test, ..))] mod ..;`。
+// 試験のビルドでだけ足す `#[cfg(any(test, ..))] mod ..;`。試験のファイルを指していても、
+// 試験でないビルドに組み込む cfg（`not(test)`、`any(test, ..)`）の宣言は違反。
 #[test]
 fn declarations_of_other_modules_are_cfg_test_items() {
   assert_eq!(
     findings("src/test_file_declaration_mismatch.rs"),
-    vec![(2, 1, CFG_TEST_ITEM), (5, 1, CFG_TEST_ITEM), (8, 1, CFG_TEST_ITEM), (11, 1, CFG_TEST_ITEM)]
+    vec![
+      (2, 1, CFG_TEST_ITEM),
+      (5, 1, CFG_TEST_ITEM),
+      (8, 1, CFG_TEST_ITEM),
+      (11, 1, CFG_TEST_ITEM),
+      (15, 1, CFG_TEST_ITEM),
+      (18, 1, CFG_TEST_ITEM),
+      (21, 1, CFG_TEST_ITEM),
+    ]
   );
 }
 

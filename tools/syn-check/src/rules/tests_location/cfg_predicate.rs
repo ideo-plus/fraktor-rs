@@ -55,16 +55,26 @@ impl CfgPredicate {
   /// `any(test, feature = "x")` in tests and in builds with the feature. All
   /// three put code in one build and not in the other.
   pub(super) fn depends_on_test(&self) -> bool {
+    self.any_setting(|in_tests, outside_tests| in_tests != outside_tests)
+  }
+
+  /// Whether the predicate holds in no build that does not run the tests.
+  /// `all(test, ..)` does; `not(test)` and `any(test, ..)` do not.
+  pub(super) fn requires_test(&self) -> bool {
+    !self.any_setting(|_, outside_tests| outside_tests)
+  }
+
+  /// Whether `found` is true for some setting of the options other than
+  /// `test`. It gets the value of the predicate with `test` on and with it off.
+  fn any_setting(&self, found: impl Fn(bool, bool) -> bool) -> bool {
     let mut others = BTreeSet::new();
     self.collect_options(&mut others);
-    if !others.remove("test") {
-      return false;
-    }
+    others.remove("test");
     let others: Vec<&str> = others.iter().map(String::as_str).collect();
     (0..1_u64 << others.len()).any(|setting| {
       let enabled =
         |option: &str| others.iter().position(|other| *other == option).is_some_and(|bit| (setting >> bit) & 1 == 1);
-      self.holds(&|option: &str| option == "test" || enabled(option)) != self.holds(&enabled)
+      found(self.holds(&|option: &str| option == "test" || enabled(option)), self.holds(&enabled))
     })
   }
 
