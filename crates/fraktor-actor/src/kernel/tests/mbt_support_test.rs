@@ -27,16 +27,18 @@
 //! - any other value: passes that seed directly to `quint run`.
 
 use core::{
+  cell::RefCell,
+  fmt::{Debug, Formatter},
   hash::BuildHasher,
   sync::atomic::{AtomicUsize, Ordering},
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use quint_connect::{
   runner::{run_test, Config, RunConfig, TestConfig},
-  Driver, Result, Step,
+  Driver, Result, State, Step,
 };
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
 fn fresh_random_seed() -> String {
   let seed = (std::collections::hash_map::RandomState::new().hash_one(0_u64) & 0xffff_ffff) as u32;
@@ -207,44 +209,150 @@ pub(crate) fn without_expects(source: &str) -> String {
   kept
 }
 
+/// A mutant of a spec for [`assert_rejects_run_mutants`]: the spec with `from`
+/// replaced by `to`, whose run `run` the implementation must reject at the
+/// state after action `at`, where `differs(model, implementation)` holds. A
+/// rejection anywhere else does not show that the implementation keeps the rule
+/// the mutant breaks (#969).
+pub(crate) struct RunMutant<'a, S> {
+  pub(crate) name: &'a str,
+  pub(crate) from: &'a str,
+  pub(crate) to: &'a str,
+  pub(crate) run: &'a str,
+  pub(crate) at: &'a str,
+  pub(crate) differs: fn(&S, &S) -> bool,
+}
+
+/// The first state at which a replay differs from its model.
+struct Divergence {
+  action: String,
+  model: String,
+  implementation: String,
+  expected: bool,
+}
+
+struct Observation<S> {
+  action: String,
+  differs: fn(&S, &S) -> bool,
+  divergence: Option<Divergence>,
+}
+
+/// `D` with each state compared through [`ObservedState`], which keeps the
+/// first divergence in the shared observation.
+struct ObservedDriver<D: Driver> {
+  driver: D,
+  observation: Rc<RefCell<Observation<D::State>>>,
+}
+
+impl<D: Driver> Driver for ObservedDriver<D> {
+  type State = ObservedState<D>;
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.observation.borrow_mut().action.clone_from(&step.action_taken);
+    self.driver.step(step)
+  }
+
+  fn config() -> quint_connect::Config {
+    D::config()
+  }
+}
+
+/// A state of `D`. The runner compares the model's state, which has no
+/// observation, with the implementation's.
+struct ObservedState<D: Driver> {
+  state: D::State,
+  observation: Option<Rc<RefCell<Observation<D::State>>>>,
+}
+
+impl<D: Driver> Debug for ObservedState<D> {
+  fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+    self.state.fmt(f)
+  }
+}
+
+impl<'de, D: Driver> Deserialize<'de> for ObservedState<D> {
+  fn deserialize<De: Deserializer<'de>>(deserializer: De) -> core::result::Result<Self, De::Error> {
+    D::State::deserialize(deserializer).map(|state| Self { state, observation: None })
+  }
+}
+
+impl<D: Driver> PartialEq for ObservedState<D> {
+  fn eq(&self, other: &Self) -> bool {
+    let same = self.state == other.state;
+    let (model, implementation) = if self.observation.is_some() { (other, self) } else { (self, other) };
+    if let (false, Some(observation)) = (same, implementation.observation.as_ref()) {
+      let mut observation = observation.borrow_mut();
+      if observation.divergence.is_none() {
+        let divergence = Divergence {
+          action: observation.action.clone(),
+          model: format!("{:#?}", model.state),
+          implementation: format!("{:#?}", implementation.state),
+          expected: (observation.differs)(&model.state, &implementation.state),
+        };
+        observation.divergence = Some(divergence);
+      }
+    }
+    same
+  }
+}
+
+impl<D: Driver> State<ObservedDriver<D>> for ObservedState<D> {
+  fn from_driver(driver: &ObservedDriver<D>) -> Result<Self> {
+    Ok(Self { state: D::State::from_driver(&driver.driver)?, observation: Some(driver.observation.clone()) })
+  }
+}
+
 /// Asserts that `driver` rejects one named run of each mutant of `spec`, the
 /// way [`assert_rejects_mutants`] does for random traces: each mutant is a
 /// copy of the spec with `from` replaced by `to` and without the `.expect(...)`
-/// of its runs, and its run `test` is replayed with `seed` (#739).
+/// of its runs, and its run is replayed with `seed` (#739). The replay must
+/// stop at the state the mutant names, on the difference it names (#969).
 pub(crate) fn assert_rejects_run_mutants<D: Driver>(
   spec: &str,
   seed: &str,
-  mutants: &[(&str, &str, &str, &str)],
+  mutants: &[RunMutant<'_, D::State>],
   driver: impl Fn() -> D,
 ) {
   static NEXT: AtomicUsize = AtomicUsize::new(0);
   let source = std::fs::read_to_string(spec).expect("read the spec");
   let file = std::path::Path::new(spec).file_name().expect("a spec file").to_owned();
-  for &(variant, from, to, test) in mutants {
-    assert_eq!(source.matches(from).count(), 1, "the {variant} mutation names one place in {spec}");
+  let mut failures = Vec::new();
+  for mutant in mutants {
+    let RunMutant { name, from, to, run, at, differs } = *mutant;
+    assert_eq!(source.matches(from).count(), 1, "the {name} mutation names one place in {spec}");
     let dir = std::env::temp_dir().join(format!(
-      "fraktor-actor-run-mutant-{}-{variant}-{}",
+      "fraktor-actor-run-mutant-{}-{name}-{}",
       std::process::id(),
       NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("create the mutant directory");
-    let mutant = dir.join(&file);
-    std::fs::write(&mutant, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
+    let path = dir.join(&file);
+    std::fs::write(&path, without_expects(&source.replacen(from, to, 1))).expect("write the mutant");
     let config = Config {
-      test_name: format!("{test} {variant}"),
+      test_name: format!("{run} {name}"),
       gen_config: TestConfig {
-        spec: mutant.to_str().expect("a UTF-8 temporary path").to_string(),
+        spec: path.to_str().expect("a UTF-8 temporary path").to_string(),
         main: None,
-        test: test.to_string(),
+        test: run.to_string(),
         max_samples: Some(1),
         seed: seed.to_string(),
       },
     };
-    let result = run_test(driver(), config);
+    let observation = Rc::new(RefCell::new(Observation { action: String::new(), differs, divergence: None }));
+    let result = run_test(ObservedDriver { driver: driver(), observation: observation.clone() }, config);
     let _ = std::fs::remove_dir_all(&dir);
-    let error = result.expect_err("the implementation rejects the mutant's run");
-    assert_eq!(error.to_string(), "State invariant failed", "{test} {variant}");
+    let divergence = observation.borrow_mut().divergence.take();
+    match (result, divergence) {
+      | (Err(error), Some(divergence))
+        if error.to_string() == "State invariant failed" && divergence.action == at && divergence.expected => {},
+      | (Err(error), Some(divergence)) => failures.push(format!(
+        "{run} {name}: expected a rejection after {at} on the difference the mutant names, got `{error}` after {}\nmodel: {}\nimplementation: {}",
+        divergence.action, divergence.model, divergence.implementation
+      )),
+      | (result, _) => failures.push(format!("{run} {name}: expected a rejection after {at}, got {result:?}")),
+    }
   }
+  assert!(failures.is_empty(), "the implementation does not reject these mutants as named:\n{}", failures.join("\n"));
 }
 
 /// Runs `driver` against the traces of `spec` that take `step` instead of the

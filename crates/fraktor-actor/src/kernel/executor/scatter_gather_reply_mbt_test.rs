@@ -21,7 +21,7 @@ use crate::kernel::routing::{
 };
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::tests::ChannelBoundary;
-use crate::kernel::tests::{assert_rejects_run_mutants, pick_i64};
+use crate::kernel::tests::{assert_rejects_run_mutants, pick_i64, RunMutant};
 use crate::kernel::Clock;
 
 struct ManualClock(Mutex<Duration>);
@@ -434,7 +434,8 @@ fn stopping_the_reply_address_fails_the_ask_mbt() {
 
 // Negative controls (#739): each mutant breaks one rule of the model, and the
 // real reply address rejects the run it changes, at the first state that
-// differs. The mutant's runs keep their steps without their expectations.
+// differs and on what the rule decides (#969). The mutant's runs keep their
+// steps without their expectations.
 #[test]
 #[ignore = "requires quint CLI on PATH; run via quint job"]
 fn scatter_gather_reply_rejects_each_mutant() {
@@ -443,29 +444,50 @@ fn scatter_gather_reply_rejects_each_mutant() {
     "0x269671",
     &[
       // Watching an address that has ended gives no notice.
-      ("watch-after-end-silent", "else { ...s, notices: s.notices + 1 }", "else s", "watchReplyTest"),
+      RunMutant {
+        name: "watch-after-end-silent",
+        from: "else { ...s, notices: s.notices + 1 }",
+        to: "else s",
+        run: "watchReplyTest",
+        at: "Watch",
+        differs: |model, rust| model.notices != rust.notices,
+      },
       // A stop leaves a pending ask as it is.
-      ("stop-keeps-pending", "if (r.outcome == Pending) complete(r, Closed) else r", "r", "stopFromSystemTest"),
-      (
-        "terminate-skips-watcher-notice",
-        "transition({ ...stopped, systemTerminated: true }, Terminate)",
-        "transition({ ...stopped, systemTerminated: true, notices: s.notices }, Terminate)",
-        "terminateNotifiesWatcherTest",
-      ),
+      RunMutant {
+        name: "stop-keeps-pending",
+        from: "if (r.outcome == Pending) complete(r, Closed) else r",
+        to: "r",
+        run: "stopFromSystemTest",
+        at: "StopFromSystem",
+        differs: |model, rust| model.outcome != rust.outcome,
+      },
+      // Terminating the system leaves the watcher unnotified.
+      RunMutant {
+        name: "terminate-skips-watcher-notice",
+        from: "transition({ ...stopped, systemTerminated: true }, Terminate)",
+        to: "transition({ ...stopped, systemTerminated: true, notices: s.notices }, Terminate)",
+        run: "terminateNotifiesWatcherTest",
+        at: "Terminate",
+        differs: |model, rust| model.notices != rust.notices,
+      },
       // A new clock keeps the old deadline.
-      (
-        "rebase-keeps-deadline",
-        "val deadline = if (s.outcome == Pending) reading + (s.deadline - s.now) else 0",
-        "val deadline = s.deadline",
-        "clockExpiresTest",
-      ),
+      RunMutant {
+        name: "rebase-keeps-deadline",
+        from: "val deadline = if (s.outcome == Pending) reading + (s.deadline - s.now) else 0",
+        to: "val deadline = s.deadline",
+        run: "clockExpiresTest",
+        at: "ReplaceClock",
+        differs: |model, rust| model.deadline != rust.deadline,
+      },
       // Unwatch keeps the watch.
-      (
-        "unwatch-keeps-watching",
-        "transition({ ...s, watching: false }, Unwatch)",
-        "transition(s, Unwatch)",
-        "unwatchBeforeReplyTest",
-      ),
+      RunMutant {
+        name: "unwatch-keeps-watching",
+        from: "transition({ ...s, watching: false }, Unwatch)",
+        to: "transition(s, Unwatch)",
+        run: "unwatchBeforeReplyTest",
+        at: "Unwatch",
+        differs: |model, rust| model.watching != rust.watching,
+      },
     ],
     ReplyDriver::default,
   );
