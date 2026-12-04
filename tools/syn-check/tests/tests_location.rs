@@ -15,6 +15,7 @@ const CFG_TEST_ITEM: &str = "cfg-test-item";
 const TEST_ATTRIBUTE: &str = "test-attribute";
 const INNER_CFG_TEST: &str = "inner-cfg-test";
 const SUPPRESSION: &str = "suppression";
+const CRATE_ROOTS_UNKNOWN: &str = "crate-roots-unknown";
 
 type Finding = (usize, usize, &'static str);
 
@@ -70,6 +71,7 @@ fn kind(message: &str) -> &'static str {
     ("本番モジュールに", CFG_TEST_ITEM),
     ("テスト関数は", TEST_ATTRIBUTE),
     ("テストファイル内で", INNER_CFG_TEST),
+    ("crate の根を", CRATE_ROOTS_UNKNOWN),
   ]
   .into_iter()
   .find(|(prefix, _)| message.starts_with(prefix))
@@ -203,6 +205,9 @@ fn declarations_of_other_modules_are_cfg_test_items() {
 // - crates/root（自動検出が有効）：lib `src/lib.rs`、bin `src/explicit.rs`（path で明示）、
 //   bin `src/bin/tool.rs`、bin `src/bin/other/main.rs`
 // - crates/noauto（`autolib = false`、`autobins = false`）：bin `src/entry.rs` だけ
+// - crates/samename（`[[bin]] name = "tool"`、`path = "src/explicit.rs"`）：bin `src/explicit.rs` だけ。
+//   同じ名前の `src/bin/tool.rs` と、隠しファイルの `src/bin/.helper.rs` は列挙されない
+// - crates/broken（`edition = "1999"`）：`cargo metadata` が失敗する
 #[test]
 fn extern_crate_std_for_tests_is_allowed_only_directly_in_a_crate_root() {
   assert_eq!(
@@ -258,6 +263,29 @@ fn without_auto_discovery_lib_and_main_are_ordinary_modules() {
 #[test]
 fn without_auto_discovery_the_explicit_bin_is_the_root() {
   assert_eq!(findings("crates/noauto/src/entry.rs"), Vec::<Finding>::new());
+}
+
+// 明示した bin と同じ名前の自動検出の候補は、Cargo のターゲットにならない。明示した根では通る。
+#[test]
+fn an_explicit_bin_shadows_the_bin_of_the_same_name() {
+  assert_eq!(findings("crates/samename/src/explicit.rs"), Vec::<Finding>::new());
+}
+
+#[test]
+fn a_bin_candidate_of_the_same_name_as_an_explicit_bin_is_not_a_root() {
+  assert_eq!(findings("crates/samename/src/bin/tool.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
+}
+
+// Cargo は名前が `.` で始まるファイルを bin として列挙しない。
+#[test]
+fn a_hidden_file_under_src_bin_is_not_a_root() {
+  assert_eq!(findings("crates/samename/src/bin/.helper.rs"), vec![(2, 1, CFG_TEST_ITEM)]);
+}
+
+// ターゲットの一覧が取れないときは、推測に戻らず、取れなかったことを違反として報告する。宣言も通さない。
+#[test]
+fn a_target_list_that_cannot_be_read_is_reported() {
+  assert_eq!(findings("crates/broken/src/lib.rs"), vec![(2, 1, CRATE_ROOTS_UNKNOWN), (2, 1, CFG_TEST_ITEM)]);
 }
 
 // 本番ファイルの内部属性 `#![cfg(..)]` も、test で有無が変わるなら違反。ファイルごと試験専用になるので、
