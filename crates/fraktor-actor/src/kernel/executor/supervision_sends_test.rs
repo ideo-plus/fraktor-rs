@@ -67,7 +67,7 @@ fn named(
 #[test]
 fn suspend_spares_the_given_children_and_keeps_the_order() {
   let (a, b, c) = (child("a"), child("b"), child("c"));
-  let sends = SupervisionSends::suspend(vec![c.clone(), b.clone(), a.clone()], &[b.clone()]);
+  let sends = SupervisionSends::suspend(vec![c.clone(), b.clone(), a.clone()], core::slice::from_ref(&b));
   assert_eq!(named(&[("a", &a), ("b", &b), ("c", &c)], sends), [("c", "Suspend", None), ("a", "Suspend", None)]);
 }
 
