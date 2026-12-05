@@ -47,6 +47,10 @@ use crate::test_kit::ReceivedMessage;
 use crate::test_kit::TestActor;
 use crate::test_kit_extension::TestKitSettings;
 
+#[cfg(test)]
+#[path = "test_kit_base_test.rs"]
+mod tests;
+
 /// The name a test actor gets when its owner does not choose one.
 const DEFAULT_TEST_ACTOR_NAME: &str = "testActor";
 
@@ -588,7 +592,9 @@ impl TestKitBase {
 /// as `TestActor.postStop` does.
 ///
 /// The handler finds its own reference by path, because holding the reference
-/// would keep its own handler alive.
+/// would keep its own handler alive. The termination callback holds `actor`
+/// weakly, because the system keeps the callback until it ends; the stopped
+/// reference it is given still holds the handler, and through it `actor`.
 fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor>) -> ActorRef {
   let own_path = Arc::new(OnceLock::<ActorPath>::new());
   let handler_path = Arc::clone(&own_path);
@@ -613,9 +619,13 @@ fn spawn_function_ref(system: &WeakActorSystem, name: &str, actor: Arc<TestActor
   });
   let path = reference.path();
   own_path.set(path.clone()).ok();
+  let stopped_actor = Arc::downgrade(&actor);
   let stopped_system = system.clone();
   system.on_termination(move |stopped: &ActorRef| {
-    if stopped.path() == path {
+    if stopped.path() != path {
+      return;
+    }
+    if let Some(actor) = stopped_actor.upgrade() {
       actor.post_stop(stopped, &stopped_system.dead_letters());
     }
   });
