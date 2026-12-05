@@ -206,6 +206,12 @@ class CliWorkflowTest(unittest.TestCase):
         self.assertIn("notice-hash-mismatch crates/demo/src/dns.rs", out + err)
         self.assertEqual(dns.read_text(encoding="utf-8"), headed)
 
+        tsv.write_text(inherited, encoding="utf-8")
+        dns.write_text(headed + "// SPDX-License-Identifier: MIT\n", encoding="utf-8")
+        rc, out, err = run_cli("--root", str(self.repo), "--pekko", str(self.pekko), "--apply", "--manifest", manifest)
+        self.assertEqual(rc, 1)
+        self.assertIn("duplicate-spdx crates/demo/src/dns.rs", out + err)
+
     def test_apply_kind_l3_rejections_and_external_header_m3(self):
         self.setup_standard_repo()
         # L3: 決定行なしで --kind original は拒否。

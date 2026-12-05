@@ -161,12 +161,21 @@ class FastGatesTest(unittest.TestCase):
         self.assert_gates("ledger", "license")
 
     def test_origin_evidence_selects_license_gate(self) -> None:
-        for line in ("Mirrors Pekko's `Foo`.", "Ported from the original.", "Same as upstream."):
+        for line in ("Mirrors Pekko's `Foo`.", "Ported from the original.", "SAME AS UPSTREAM."):
             with self.subTest(line=line):
                 self.write("docs/notes.md", f"{line}\n")
                 self.git("add", "docs/notes.md")
                 self.assert_gates("license")
                 self.git("rm", "-qf", "docs/notes.md")
+
+    def test_license_gate_uses_pekko_repo_without_preparing(self) -> None:
+        self.write("docs/design/issue-206-known-exceptions.md")
+        self.env["PEKKO_REPO"] = str(self.repo / "elsewhere")
+        result = self.run_gates()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn(GATE_COMMANDS["license"], calls)
+        self.assertNotIn("prepare_pekko_source.sh ", calls)
 
     def test_license_gate_regenerates_the_origin_manifest(self) -> None:
         self.write("docs/design/issue-206-known-exceptions.md")

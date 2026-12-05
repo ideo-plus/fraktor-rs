@@ -14,8 +14,8 @@ from pathlib import Path
 
 LICENSE_MANIFEST = Path("docs/design/issue-206-file-origin.tsv")
 # Lines that can add a file outside crates/ to the manifest when the classifier
-# regenerates it (tools/license-headers/origin_evidence.py).
-ORIGIN_EVIDENCE = "[Pp]ekko|PEKKO|[Oo]riginal|[Uu]pstream|[Pp]orted|Mirrors"
+# regenerates it (tools/license-headers/origin_evidence.py). Matched ignoring case.
+ORIGIN_EVIDENCE = "pekko|original|upstream|ported|mirrors"
 
 # fnmatchcase matches '/' with '*', so directory patterns include subdirectories.
 GATE_INPUTS = {
@@ -75,7 +75,7 @@ def license_inputs_changed(paths: set[str], base: str) -> bool:
         rows = csv.DictReader(manifest, delimiter="\t", quoting=csv.QUOTE_NONE)
         if any(row.get("path") in paths for row in rows):
             return True
-    return any(tracked_paths(base, "-G", pattern) for pattern in ("SPDX-License-Identifier:", ORIGIN_EVIDENCE))
+    return bool(tracked_paths(base, "-G", "SPDX-License-Identifier:") or tracked_paths(base, "-i", "-G", ORIGIN_EVIDENCE))
 
 
 def gates_for_changes() -> set[str]:

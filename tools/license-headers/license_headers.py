@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from classify_file_origin import BINARY_SUFFIXES, MAX_BYTES, SELF_EXCLUDE_DIRS, SELF_EXCLUDE_FILES, SKIP_DIRS
 from header_check import check_file, run_check_mode, run_remove_mode
 from header_core import (
+    ANY_SPDX_TOKEN,
     EXTERNAL_EXPRESSIONS,
     HELD,
     SPDX_APACHE,
@@ -155,6 +156,8 @@ def _has_header(text, spdx, expected_hash, allowed):
         parsed = parse_header(text, allowed_external=allowed)
     except HeaderError:
         return False
+    if ANY_SPDX_TOKEN.search(parsed.body):
+        raise HeaderError("duplicate-spdx", "body already contains SPDX-License-Identifier:")
     return parsed.spdx == spdx and header_notice_hash(text) == expected_hash
 
 
