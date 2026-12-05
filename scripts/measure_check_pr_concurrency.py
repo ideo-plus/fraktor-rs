@@ -27,13 +27,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path, PurePosixPath
 
 REPO = Path(__file__).resolve().parent.parent
@@ -43,7 +43,6 @@ SHARED = ("node_modules", "pekko")
 # would move the tools' CARGO_TARGET_TMPDIR under the ignored /target/), and
 # every run goes through the queue, so these never reach a run.
 RESERVED_ENV = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "FRAKTOR_CHECK_PR_QUEUED")
-TARGET_DIR_SETTING = re.compile(r"^\s*(build\.)?target-dir\s*=", re.MULTILINE)
 
 
 def git(*args: str) -> str:
@@ -56,12 +55,31 @@ def sample_load(samples: list[tuple[float, float]], started: float, stop: thread
         stop.wait(10)
 
 
-def cargo_configs_setting_target_dir(*directories: Path) -> list[Path]:
-    """Cargo config files a run in any of directories would read that set build.target-dir."""
-    homes = {Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))}
-    homes.update(parent / ".cargo" for directory in directories for parent in (directory, *directory.parents))
+def cargo_configs_setting_target_dir(directory: Path, cargo_home: Path) -> list[Path]:
+    """Cargo config files a run in directory reads that set build.target-dir."""
+    homes = {cargo_home, *(parent / ".cargo" for parent in (directory, *directory.parents))}
     candidates = sorted(cargo / name for cargo in homes for name in ("config.toml", "config"))
-    return [path for path in candidates if path.is_file() and TARGET_DIR_SETTING.search(path.read_text("utf-8"))]
+    return [
+        path for path in candidates
+        if path.is_file() and "target-dir" in tomllib.loads(path.read_text("utf-8")).get("build", {})
+    ]
+
+
+def prepare_worktree(worktree: Path, commit: str, touch: PurePosixPath, env: dict[str, str]) -> None:
+    """Check out commit at worktree, append the measured change and link the shared inputs."""
+    git("worktree", "add", "--detach", "-q", str(worktree), commit)
+    cargo_home = Path(env.get("CARGO_HOME", Path(env.get("HOME", Path.home())) / ".cargo"))
+    if shared := cargo_configs_setting_target_dir(worktree, cargo_home):
+        listed = "、".join(map(str, shared))
+        raise SystemExit(f"error: build.target-dir を設定した Cargo の設定があり、全実行が同じ target を使います: {listed}")
+    target = (worktree / touch).resolve()
+    if not target.is_file() or not target.is_relative_to(worktree.resolve()):
+        raise SystemExit(f"error: --touch {touch} は作業ツリーの中のファイルではありません")
+    with target.open("a", encoding="utf-8") as touched:
+        touched.write("// check_pr concurrency measurement\n")
+    for shared in SHARED:
+        if (REPO / shared).exists():
+            (worktree / shared).symlink_to(REPO / shared)
 
 
 def leader_exited(process: subprocess.Popen) -> bool:
@@ -112,9 +130,6 @@ def main() -> int:
     overrides = dict(item.split("=", 1) for item in args.env)
     if reserved := sorted(set(overrides) & set(RESERVED_ENV)):
         parser.error(f"--env では {'、'.join(reserved)} を指定できません（各実行の target と順番待ちを保つため）")
-    if shared := cargo_configs_setting_target_dir(REPO, Path(args.dir).resolve()):
-        listed = "、".join(map(str, shared))
-        parser.error(f"build.target-dir を設定した Cargo の設定があり、全実行が同じ target を使います: {listed}")
     commit = git("rev-parse", "--verify", f"{args.ref}^{{commit}}").strip()
     base = Path(tempfile.mkdtemp(prefix="check-pr-measure-", dir=args.dir)).resolve()
     logs = Path(args.logs).resolve() if args.logs else base / "logs"
@@ -137,15 +152,7 @@ def main() -> int:
     try:
         for worktree in worktrees:
             stop_if_interrupted()
-            git("worktree", "add", "--detach", "-q", str(worktree), commit)
-            target = (worktree / touch).resolve()
-            if not target.is_file() or not target.is_relative_to(worktree.resolve()):
-                raise SystemExit(f"error: --touch {touch} は作業ツリーの中のファイルではありません")
-            with target.open("a", encoding="utf-8") as touched:
-                touched.write("// check_pr concurrency measurement\n")
-            for shared in SHARED:
-                if (REPO / shared).exists():
-                    (worktree / shared).symlink_to(REPO / shared)
+            prepare_worktree(worktree, commit, touch, env)
         samples: list[tuple[float, float]] = []
         stop = threading.Event()
         started = time.monotonic()
