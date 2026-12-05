@@ -2,10 +2,11 @@
 
 ## 結論
 
-- loom は、port から受け取るロック（`LockFactory`）と、execution host の待ちの signal（`ExecutionHost::new_wait_signal`）だけで kernel に入れられる。製品のコードは1行も変えていない。`cfg(loom)` を書いたのは試験の crate（`tools/kernel-loom-tests`）だけである。
-- 過去のバグを1件捕まえた。PR #1250 のレビューの段階で見つかり、同じ PR の a79cb2f で直したバグで、「容量 0 の有界の列で、送り手が空きを待ち続ける」ものである。直す前の版は main に入っていない。直す前の `wait_for_room` を負の対照に置くと、loom は 6 回目の実行で deadlock として退ける。今の実装は全通りで通る。
-- #1264 を起こすきっかけになった 7 件（#1229、#1191、#1257、#1175、#1150、#1142、#983）は、どれもこの形では調べられない。port を通らない `spin::Mutex`・atomic・`Arc` の所にあるか、系の全体が要るためである。
-- 起票のときの候補だった #1191（`Executor::lend` の permit）と #1229（`CoordinatedShutdown` の waker）は、今の形では loom で調べられない。どちらも port を通さず `spin::Mutex` を直に使っているためである（後述）。
+- loom が届くのは、port の正規の経路を通るロック（`LockFactory` が作る `LockCell`）と、execution host の待ちの signal だけである。kernel の非試験のコードで `LockCell` は 14 か所、port を通らない直の `spin::Mutex` は 30 ファイル 73 か所ある。
+- #1264 を起こすきっかけになった 7 件（#1229、#1191、#1257、#1175、#1150、#1142、#983）には、どれも届かなかった。port を通らない `spin::Mutex`・atomic・`Arc` の所にあるか、系の全体が要るためである。候補だった #1191（`GatedExecutor` の permit）と #1229（`CoordinatedShutdown` の `driver`）も、`spin::Mutex` を直に使う（後述）。
+- 捕まえたのは、main に入っていない直す前の版 1 件だけである。PR #1250 のレビューの段階で見つかり、同じ PR の a79cb2f で直したバグで、「容量 0 の有界の列で、送り手が空きを待ち続ける」ものである。直す前の `wait_for_room` を負の対照に置くと、loom は 6 回目の実行で deadlock として退ける。今の実装は全通りで通る。このバグは単一スレッドのユニット試験でも捕まる。
+- 製品のコードは変えていない。`cfg(loom)` を書いたのは試験の crate（`tools/kernel-loom-tests`）だけである。
+- 直の `spin::Mutex` を port 経由に寄せ、`RawLock` に試しの取得を足す作業は #1286 で扱う（#1191・#1229 の箇所から）。
 - 必須の CI には入れない。広げるかは、下の「広げる候補」と手間を見て決める。
 
 ## 何を作ったか
@@ -84,7 +85,7 @@ port の `LockFactory` か host の signal を通る箇所なら、同じ形で�
 2. `ManualExecutor` の列と `MailboxRun` の受け渡し（`LockCell` と `try_schedule` の `fetch_or`）。`fetch_or` は `portable_atomic` なので、その手前と後ろの `LockCell` だけが切り替えの点になる。
 3. `UnboundedQueue`・`BoundedQueue`・`ControlAwareQueue` の、門の中の申し出と閉じる処理の並び。
 
-`spin::Mutex` を直に使う 73 か所（permit、`CoordinatedShutdown`、イベントバスなど）は、`LockCell` へ移したものから順に対象に入る。移すかどうかは、ロックの種類を port に任せるという設計（`kernel/sync.rs` の doc）の問題で、loom のためだけに決めることではない。
+`spin::Mutex` を直に使う 73 か所（permit、`CoordinatedShutdown`、イベントバスなど）は、`LockCell` へ移したものから順に対象に入る。移す作業は #1286 で扱う。移すかどうかは、ロックの種類を port に任せるという設計（`kernel/sync.rs` の doc）の問題で、loom のためだけに決めることではない。
 
 ## 必須 CI に入れない理由
 
