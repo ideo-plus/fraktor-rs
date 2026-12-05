@@ -29,17 +29,24 @@
 //! answers (a failing decider for `DEscalate`), whether a `pre_restart`
 //! panics, and whether a received message fails.
 //!
-//! The system runs until idle after each input, so only the runs that leave
-//! nothing pending before each input and at the end are replayed (the runs
-//! `REPLAYED` names). The replay compares, before each input and at the end,
-//! every actor's phase (whether its parent holds its name, it has ended, and
-//! it has an instance), incarnation, instance count, and `postStop`,
+//! A run that leaves nothing pending before each input runs the system until
+//! idle after each input. A run that leaves system messages pending before an
+//! input (#347, #348) is stepped instead: the run of each model actor's
+//! mailbox waits aside until the model steps that actor, and every other piece
+//! of work (the guardian's, its decisions, the boundary) runs at once. One
+//! real run handles every system message waiting for its actor, so such a run
+//! steps an actor's queue to the end before it steps another actor. Where the
+//! model has nothing pending, the stepped system first runs until idle.
+//!
+//! The replay compares, before each input and at the end, every actor's phase
+//! (whether its parent holds its name, it has ended, it has started, and it
+//! has an instance), incarnation, instance count, and `postStop`,
 //! `preRestart`, and `postRestart` counts, the names each actor holds for its
 //! children, whether the `/user` guardian is down, and how many `Terminated`
 //! notices an outside watcher got for each incarnation.
 //!
-//! Negative controls: the same runs with `init` in eight of the model's broken
-//! modes, and a run of its own for a ninth, must not replay. Each must part
+//! Negative controls: the same runs with `init` in nine of the model's broken
+//! modes, and a run of its own for each of five more, must not replay. Each must part
 //! from the system at the state, after the action, and in the actors the mode
 //! changes.
 
@@ -56,6 +63,8 @@ use crate::kernel::{
   actor_path::ActorPath,
   actor_ref::ActorRef,
   actor_system::ActorSystem,
+  dispatch::ManualTask,
+  executor::{ActorCell, Executor},
   message::Message,
   setup::ActorSystemSetup,
   supervision::{Directive, FailureKind, GuardianSupervisorStrategy, SupervisorStrategy},
@@ -114,6 +123,12 @@ struct ModelWorld {
   notices: Vec<(String, i64, i64)>,
   root_children: BTreeSet<String>,
   guardian_down: bool,
+}
+
+impl ModelWorld {
+  fn has_pending(&self) -> bool {
+    self.actors.values().any(|actor| !actor.sys.is_empty())
+  }
 }
 
 #[derive(Debug, Deserialize)]
@@ -208,6 +223,8 @@ struct Script {
   // The answers of each parent's decider, the root's included.
   decisions: BTreeMap<&'static str, VecDeque<Answer>>,
   counts: BTreeMap<&'static str, Counts>,
+  // The actors whose incarnation has run `pre_start`.
+  started: BTreeSet<&'static str>,
 }
 
 type Shared = Arc<std::sync::Mutex<Script>>;
@@ -303,6 +320,7 @@ impl Actor for Node {
     let ok = {
       let mut script = self.shared.lock().unwrap();
       let ok = script.starts.get_mut(self.name).and_then(VecDeque::pop_front).unwrap_or(true);
+      script.started.insert(self.name);
       let counts = script.counts(self.name);
       counts.inst = ok;
       counts.instance += i64::from(ok);
@@ -419,6 +437,15 @@ impl Observed {
   }
 }
 
+/// How the system goes from one input to the next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+  /// Runs until idle after each input.
+  Idle,
+  /// Runs a model actor's mailbox only when the model steps that actor.
+  Stepped,
+}
+
 struct World {
   system: ActorSystem,
   // Keeps the outside watcher running while the system's actors end.
@@ -430,10 +457,13 @@ struct World {
   refs: BTreeMap<&'static str, ActorRef>,
   incs: BTreeMap<&'static str, i64>,
   notices: Arc<std::sync::Mutex<Vec<ActorRef>>>,
+  pace: Pace,
+  // The runs of the model actors' mailboxes, kept aside under `Stepped`.
+  held: Vec<(&'static str, ManualTask<ActorCell>)>,
 }
 
 impl World {
-  fn new(run: &str, shared: Shared) -> Self {
+  fn new(run: &str, shared: Shared, pace: Pace) -> Self {
     let setup = ActorSystemSetup::empty().with_setup(GuardianSupervisorStrategy::new({
       let shared = shared.clone();
       move || strategy(&shared, ROOT)
@@ -472,6 +502,8 @@ impl World {
       refs: BTreeMap::new(),
       incs: BTreeMap::new(),
       notices,
+      pace,
+      held: Vec::new(),
     }
   }
 
@@ -492,7 +524,10 @@ impl World {
       self.system.downgrade().try_spawn_child(&parent_ref, props, Some(name), strategy(&self.shared, parent)).ok()
     };
     if let Some(actor) = spawned {
-      self.shared.lock().unwrap().counts.insert(name, Counts::default());
+      let mut script = self.shared.lock().unwrap();
+      script.counts.insert(name, Counts::default());
+      script.started.remove(name);
+      drop(script);
       *self.incs.entry(name).or_default() += 1;
       self.system.watch(&self.recorder, &actor);
       // p watches c1 in the model.
@@ -504,8 +539,83 @@ impl World {
     }
   }
 
-  /// Drives one input of the model. Returns false for a step the system
-  /// takes by itself.
+  /// Runs every piece of work but the runs of the model actors' mailboxes,
+  /// which it keeps aside.
+  fn settle(&mut self) {
+    let refs = &self.refs;
+    let held = &mut self.held;
+    Executor::lend(self.system.executor_for_test(), |executor| {
+      let mailboxes: Vec<_> =
+        refs.iter().filter_map(|(name, actor)| executor.mailbox_of(actor).map(|mailbox| (*name, mailbox))).collect();
+      loop {
+        let polled = executor.take_one_from_boundary();
+        let Some((task, turn)) = executor.manual.pop() else {
+          if polled {
+            continue;
+          }
+          return;
+        };
+        let owner = match &task {
+          | ManualTask::Run(run) => mailboxes.iter().find(|(_, mailbox)| run.is_for(mailbox)).map(|(name, _)| *name),
+          | _ => None,
+        };
+        match owner {
+          | Some(name) => held.push((name, task)),
+          | None => {
+            executor.run_task((task, turn), None);
+          },
+        }
+      }
+    });
+  }
+
+  /// Runs the mailbox of `name`, if it has work, and then the rest but the
+  /// model actors' runs.
+  fn step(&mut self, name: &str) {
+    let (mine, others) =
+      core::mem::take(&mut self.held).into_iter().partition::<Vec<_>, _>(|(owner, _)| *owner == name);
+    self.held = others;
+    Executor::lend(self.system.executor_for_test(), |executor| {
+      for (_, task) in mine {
+        executor.run_task((task, None), None);
+      }
+    });
+    self.settle();
+  }
+
+  /// A spawn from outside tells the parent in a `Supervise`, and the parent's
+  /// run starts the child's `Create`; the model's spawn makes that `Create`
+  /// wait at once. Under `Stepped`, a parent with nothing else waiting in the
+  /// model runs now, so that the child's start waits for the child's own step.
+  fn supervise(&mut self, child: &str, before: &ModelWorld) {
+    let parent = parent_of(child);
+    if self.pace == Pace::Stepped && parent != ROOT && before.actors[parent].sys.is_empty() {
+      self.step(parent);
+    }
+  }
+
+  /// Puts the runs kept aside back.
+  fn release(&mut self) {
+    let held = core::mem::take(&mut self.held);
+    if held.is_empty() {
+      return;
+    }
+    Executor::lend(self.system.executor_for_test(), |executor| {
+      for (_, task) in held {
+        executor.manual.submit(task);
+      }
+    });
+  }
+
+  /// Puts the runs kept aside back and runs the system until idle.
+  fn run_until_idle(&mut self) {
+    self.release();
+    self.system.run_until_idle();
+  }
+
+  /// Drives one input of the model, or, under `Stepped`, the run of the
+  /// actor a step names. Returns false for a step the system takes by
+  /// itself.
   fn drive(&mut self, action: &str) -> bool {
     let (kind, name, _) = parse(action);
     match kind {
@@ -526,11 +636,21 @@ impl World {
         let root = self.system.function_ref("root", |_: &ActorRef, _: Message| {});
         self.root = Some(root);
       },
-      | "sysStep" | "runSys" | "runSysWith" | "receive" | "tellRest" => return false,
+      | "sysStep" | "runSys" | "runSysWith" | "receive" => {
+        if self.pace == Pace::Stepped {
+          self.step(name);
+        }
+        return false;
+      },
+      // The system tells the parent and the watchers in one run.
+      | "tellRest" => return false,
       | _ if kind.starts_with("initWith") => return false,
       | other => panic!("unknown actor termination action {other}"),
     }
-    self.system.run_until_idle();
+    match self.pace {
+      | Pace::Idle => self.system.run_until_idle(),
+      | Pace::Stepped => self.settle(),
+    }
     true
   }
 
@@ -539,7 +659,10 @@ impl World {
   }
 
   fn observe(&self) -> Observed {
-    let counts = self.shared.lock().unwrap().counts.clone();
+    let (counts, started) = {
+      let script = self.shared.lock().unwrap();
+      (script.counts.clone(), script.started.clone())
+    };
     let held_by = |name: &str| -> BTreeSet<String> {
       let parent = if name == ROOT { Some(self.root()) } else { self.refs.get(name) };
       parent.map_or_else(BTreeSet::new, |parent| {
@@ -559,8 +682,10 @@ impl World {
           "Closed"
         } else if mine.inst {
           "Alive"
-        } else {
+        } else if started.contains(name) {
           "StartFailed"
+        } else {
+          "Unborn"
         };
         let children = if held && !ended { held_by(name) } else { BTreeSet::new() };
         let inc = self.incs.get(name).copied().unwrap_or(0);
@@ -586,6 +711,14 @@ impl World {
   }
 }
 
+// A run kept aside would leave the system's end waiting for an actor that
+// never runs again.
+impl Drop for World {
+  fn drop(&mut self) {
+    self.release();
+  }
+}
+
 fn is_input(action: &str) -> bool {
   ["spawn(", "send(", "stop(", "killGuardian", "rootIsAFunctionRef"].iter().any(|input| action.starts_with(input))
 }
@@ -604,13 +737,24 @@ struct Divergence {
 /// Replays one run and returns the first point where the system and the model
 /// differ.
 fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
+  let pace = if steps.windows(2).any(|pair| is_input(&pair[1].action) && pair[0].w.has_pending()) {
+    Pace::Stepped
+  } else {
+    Pace::Idle
+  };
   let shared: Shared = Arc::new(std::sync::Mutex::new(Script::of(run, steps)));
-  let mut world = World::new(run, shared);
+  let mut world = World::new(run, shared, pace);
   for (index, step) in steps.iter().enumerate() {
     let driven = world.drive(&step.action);
     assert_eq!(driven, is_input(&step.action), "{run}: {} is an input exactly when it is driven", step.action);
+    if let (Some(before), ("spawn", name, _)) = (index.checked_sub(1).map(|at| &steps[at].w), parse(&step.action)) {
+      world.supervise(name, before);
+    }
     if steps.get(index + 1).is_some_and(|next| !is_input(&next.action)) {
       continue;
+    }
+    if pace == Pace::Stepped && !step.w.has_pending() {
+      world.run_until_idle();
     }
     let expected = Observed::of_model(&step.w);
     let observed = world.observe();
@@ -626,7 +770,7 @@ fn replay(run: &str, steps: &[Step]) -> Result<(), Divergence> {
   Ok(())
 }
 
-const REPLAYED: [&str; 10] = [
+const REPLAYED: [&str; 14] = [
   "aWatchingParentLearnsOfItsChildFirstTest",
   "anEscalatedStartFailureIsRetriedAfterTheParentRestartTest",
   "aParentsRestartRecreatesTheChildrenItKeepsTest",
@@ -637,6 +781,10 @@ const REPLAYED: [&str; 10] = [
   "aPanickingPreRestartStillRestartsTest",
   "aTopLevelActorTellsTheGuardianWhenItsDeciderFailsTest",
   "aPanickingPreRestartDoesNotSkipTheNextPreRestartTest",
+  "aChildStoppedFromOutsideIsNotWaitedForTest",
+  "aChildStoppedByADecisionIsWaitedForTest",
+  "aFailedStartStoppedFromOutsideIsCreatedAgainTest",
+  "aStuckParentStoppedAgainEndsTest",
 ];
 
 #[test]
@@ -652,7 +800,7 @@ fn actor_termination_runs_replay_on_the_system() {
 /// the system parts from it, the action that led there, and what differs there.
 type Rejection = (&'static str, &'static str, &'static [(&'static str, usize, &'static str, &'static [&'static str])]);
 
-const REJECTIONS: [Rejection; 9] = [
+const REJECTIONS: [Rejection; 14] = [
   (
     "NotifyBeforePostStop",
     include_str!("../../../../../fraktor-actor/tests/actor_termination_notify_before_post_stop_traces.json"),
@@ -716,6 +864,46 @@ const REJECTIONS: [Rejection; 9] = [
       10,
       "runSys(\"p\", true, DEscalate, DRestart, false)",
       &["c1", "g", "p"],
+    )],
+  ),
+  (
+    "StashWhileTerminating",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_stash_while_terminating_traces.json"),
+    &[("aFailedStartStoppedFromOutsideIsCreatedAgainTest", 14, "sysStep(\"c1\", true)", &["c1"])],
+  ),
+  (
+    "MarkAnyStop",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_mark_any_stop_traces.json"),
+    &[(
+      "markAnyStopWaitsForAChildStoppedFromOutsideTest",
+      11,
+      "runSys(\"p\", true, DRestart, DRestart, false)",
+      &["p"],
+    )],
+  ),
+  (
+    "UnmarkedStopDecision",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_unmarked_stop_decision_traces.json"),
+    &[(
+      "unmarkedStopDecisionRestartsBeforeTheStoppedChildHasGoneTest",
+      12,
+      "runSys(\"p\", true, DRestart, DRestart, false)",
+      &["p"],
+    )],
+  ),
+  (
+    "RestartWhileTerminating",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_restart_while_terminating_traces.json"),
+    &[("restartWhileTerminatingRestartsAStoppingChildTest", 13, "sysStep(\"c1\", true)", &["c1"])],
+  ),
+  (
+    "NoRestopWhileTerminating",
+    include_str!("../../../../../fraktor-actor/tests/actor_termination_no_restop_while_terminating_traces.json"),
+    &[(
+      "noRestopWhileTerminatingLeavesTheStuckParentTest",
+      18,
+      "sysStep(\"p\", true)",
+      &["c1", "p", "rootChildren", "notices"],
     )],
   ),
 ];
