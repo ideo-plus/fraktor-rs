@@ -159,6 +159,71 @@ Charon と Aeneas を使わず、Lean で関数のモデルを手で書き、性
 | 追従の手間 | 対象のファイルを変えた PR のうち、差分の検査が落ちた数と、証明の直しの行数 |
 | 見つけたもの | 証明の途中で見つけた bug、または doc comment と実装の食い違いの数 |
 
-次の段の推奨は、予備の 2（`round_up`）を試すことである。bug の歴史がある箇所で、`Duration` の模型を書く手間と、手書きのモデルの案との差が分かる。その結果で、本番の CI に置くか、対象を増やすかを決める。並行と actor の寿命には広げない。
+次の段の推奨は、予備の 2（`round_up`）を試すことである。bug の歴史がある箇所で、`Duration` の模型を書く手間と、手書きのモデルの案との差が分かる。その結果で、本番の CI に置くか、対象を増やすかを決める。並行と actor の寿命には広げない。この推奨に沿って試した結果を、次の節に書く。
+
+## 予備の 2：`round_up` の試行
+
+`kernel::scheduler::round_up::round_up`（本体 14 行）を、同じ作業ブランチで2つの案で試した。
+
+- **Aeneas の案**：Charon と Aeneas で生成した Lean に、`axiom` 7件の模型を手で書いて置き換え、性質を証明する。
+- **手書きのモデルの案**：Lean で `round_up` を自然数のモデルとして手で書き、性質を証明する。Rust との対応は、Lean が出す入力と期待値の表を、Rust の `round_up` に通して比べる試験で確かめる。Rust の側は `lean-pilot/correspondence`（`crates/` の外の小さな bin。`#[path]` で `round_up.rs` を読む）で、CI だけで流す。
+
+最後の run は [47484639670](https://github.com/ideo-plus/fraktor-rs/actions/runs/47484639670)（ブランチの先端 [0489fa5](https://github.com/ideo-plus/fraktor-rs/tree/0489fa506563b4637f432cff8e439a47dae0df28)、6分28秒）である。ブランチの `crates/` は main と同じに戻してある。
+
+### 置き換えた模型
+
+`-split-files` で Aeneas を流すと、模型のない項目が `TypesExternal_Template.lean` と `FunsExternal_Template.lean` に `axiom` として出る。これを手書きの `TypesExternal.lean`（10 行）と `FunsExternal.lean`（42 行）で置き換えた。Rust の文書に書かれた振る舞いから書いた。
+
+| axiom | 模型 |
+|---|---|
+| `core::time::Duration` | 秒（`u64`）と、1秒未満のナノ秒（`u32`、10^9 未満）の構造体 |
+| `Duration::is_zero`、`Duration::as_nanos` | 秒とナノ秒から計算する。`as_nanos` は `u128` に収まることを証明して返す |
+| `Duration::new` | ナノ秒が 10^9 以上なら秒へ繰り上げ、秒があふれたら panic（`fail`） |
+| `Duration::MAX` | `u64::MAX` 秒と 999,999,999 ナノ秒 |
+| `u128::saturating_mul` | `min(u128::MAX, x * y)` |
+| `u64::try_from(u128)` | Aeneas の既存の `core.num.tryFromUScalar` をそのまま使う |
+
+`div_ceil` と `u128` の割り算・剰余・型変換は、Aeneas の標準の模型にあった。
+
+### 証明した性質
+
+`RoundUp/Proofs.lean`（73 行。補題2つと定理1つ）の `round_up_spec` は、すべての `Duration` の組 `(delay, tick)` について次を示す。
+
+- `round_up` は panic しない。
+- `delay` か `tick` が0なら、`delay` をそのまま返す。
+- どちらも0でなく、`q = ⌈delay / tick⌉ * tick` が `Duration` に収まるなら、結果は `q` で、`tick` の倍数、`delay ≤ r < delay + tick` を満たす。
+- `q` が `Duration` に収まらないなら、結果は `Duration::MAX` になる。
+
+使った公理は標準の3つだけである。仮定のまま残るのは、`Bits` の仮定に加え、上の `Duration` と `saturating_mul` の模型が Rust の標準ライブラリと合うことである。
+
+### 2つの案の比較
+
+「広げるかを判断する測り方」の項目で並べる。
+
+| 測るもの | Aeneas の案 | 手書きのモデルの案 |
+|---|---|---|
+| 外部の模型の量 | `axiom` 7件。置き換えに 52 行（`TypesExternal` 10、`FunsExternal` 42） | なし。モデルが `Duration` を自然数のナノ秒で表す |
+| 証明の量 | 73 行。対象の Rust は 14 行。生成された Lean は 84 行（`Funs` 60、`Types` 24） | モデルと性質2つと入力の表の生成で 47 行。Rust の側の比べる bin が 32 行 |
+| CI の時間 | Charon 3〜4 秒、Aeneas 1 秒未満。証明の build は `Bits` と合わせた `lake build` に含まれる（166〜254 秒、大半は Aeneas のライブラリの再 build） | Lean の build（Mathlib も Aeneas も使わない、5 job）と表の生成と Rust の build と比較で 11 秒 |
+| 得られた保証 | すべての `Duration` の組で上の性質。Rust の式から生成した定義に対する証明 | モデルについては、すべての入力で性質を証明した。Rust とモデルが一致するのは、比べた 2,099 件の入力（境界と固定 seed の疑似乱数）だけ |
+| 追従の手間（同値な書き換え） | `saturating_mul` を `checked_mul(...).unwrap_or(u128::MAX)` に書き換えた。生成物は3行増え1行減った。`saturating_mul` の模型（6 行）が要らなくなった。証明は 12 行増え3行減った。約1分（エージェントの作業時間）。戻すときは履歴から復元し、約40秒 | 直しは要らなかった。対応の試験はそのまま通った（run [47481445960](https://github.com/ideo-plus/fraktor-rs/actions/runs/47481445960)） |
+| 見つけたもの（入れた不具合） | `div_ceil` を切り捨ての `/` に変えると、再生成した Lean に対する証明が3か所で落ちた（run [47483960176](https://github.com/ideo-plus/fraktor-rs/actions/runs/47483960176)） | 同じ不具合で、2,099 件のうち 1,979 件が食い違った（同じ run） |
+| 手間（最初の試作） | 模型と証明を手元で12回ほど直して通した。作業時間は計っていない（未測） | モデルと証明は1回で通った（約1分）。表の入力が `Duration` の範囲を超えて1回落ち、範囲を絞った |
+
+試作の途中で、本番の不具合は見つからなかった。手書きのモデルの案で1回落ちたのは、表の入力が `Duration` の範囲（約 1.8 × 10^28 ナノ秒）を超え、Rust の側の変換があふれたためで、比べる道具の誤りだった。
+
+### workflow の直し
+
+`round_up` の試作で、証明は再生成した Lean に対して確かめる形に変えた。ブランチに置いた生成物との差分の検査は、失敗にせず警告だけにした。これで、行番号だけがずれる変更（コメントの追加など）では落ちず、定義が変わって証明が成り立たなくなったときだけ落ちる。入れた不具合の run は、この形で証明が落ちることを示している。
+
+## 推奨
+
+**本番の CI に置く。必須にはしない。** `Bits` と `round_up` の2件で、生成から証明までが1回6分前後で回った。Rust の意味が変わる変更を、再生成した Lean に対する証明が捉えた。置き方は上の「CI に置く形」のとおりで、`paths` を `bits.rs`、`round_up.rs`、Lean の置き場所に絞り、手動と週1回の定時を足す。置く前に決めることが3つある。Lean の置き場所（main のどこに置くか）、Aeneas の tarball の写し先、`.lake` の cache である。
+
+**対象は1件ずつ増やす。** 次は予備の 3（`TokenBucket::offer`）を勧める。`token_bucket.qnt` が表す不変条件を全入力で示せるので、MBT との比較になる。`&mut self` と時計の trait を Aeneas が扱えるかも、そこで分かる。
+
+**2つの案は使い分ける。** 標準ライブラリの型を使わない整数の計算（`Bits` のようなもの）は、Aeneas の案で模型なしに全入力の保証が取れる。標準ライブラリの型が中心の計算では、Aeneas の案は模型の手間（`round_up` で 52 行）が掛かる。それでも、得られる保証は Rust の式そのものに対する全入力の証明である。手書きのモデルの案は軽いが、Rust との一致は試した入力に限られ、同値な書き換えでは何も知らせない。主には Aeneas の案を使い、手書きのモデルと対応の試験は、Aeneas の模型（`Duration` など）が本物の標準ライブラリと合うかを確かめる補助に使うのがよい。
+
+並行と actor の寿命には広げない。
 
 Refs #1148

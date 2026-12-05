@@ -259,6 +259,38 @@
       "generator": "scripts/terminate_from_receive_traces.py"
     }
   },
+  "crates/fraktor-actor/specs/termination_callback_end.qnt": {
+    "termination-callback-end": {
+      "source": "crates/fraktor-actor/tests/termination_callback_end_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "termination_callback_end_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/termination_callback_end_traces.json",
+      "generator": "scripts/termination_callback_end_traces.py",
+      "test": "termination_callback_end_replay_end_from_a_callback"
+    },
+    "termination-callback-end-terminate": {
+      "source": "crates/fraktor-actor/tests/termination_callback_end_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "termination_callback_end_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/termination_callback_end_traces.json",
+      "generator": "scripts/termination_callback_end_traces.py",
+      "test": "termination_callback_end_replay_terminate_from_a_callback"
+    },
+    "termination-callback-end-defects": {
+      "source": "crates/fraktor-actor/tests/termination_callback_end_replay_test.rs",
+      "package": "fraktor-actor",
+      "target": "termination_callback_end_replay_test",
+      "job": "check",
+      "step": "cargo test",
+      "fixture": "crates/fraktor-actor/tests/termination_callback_end_traces.json",
+      "generator": "scripts/termination_callback_end_traces.py",
+      "test": "termination_callback_end_replay_rejects_each_end_inside_the_callback"
+    }
+  },
   "crates/fraktor-actor/specs/tokio_tick_shutdown.qnt": {
     "tokio-tick-shutdown": {
       "source": "crates/fraktor-actor/tests/port_contract/tick_shutdown_replay.rs",
