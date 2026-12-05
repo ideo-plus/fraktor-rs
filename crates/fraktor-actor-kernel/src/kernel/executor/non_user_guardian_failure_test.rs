@@ -60,7 +60,7 @@ fn failure(child: &ActorRef, message: &str, payload: Option<ErrorCause>) -> Fail
     message: message.to_string(),
     cause_payload: payload,
     original_actor: None,
-    initialization_path: None,
+    initialization: None,
     restart_cause: None,
     escalation: true,
   }

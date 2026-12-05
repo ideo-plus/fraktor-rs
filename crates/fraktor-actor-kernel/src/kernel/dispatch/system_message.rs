@@ -24,6 +24,56 @@ use crate::kernel::{
   actor_path::ActorPath, actor_ref::ActorRef, supervision::ErrorCause, supervision::FailureKind, sync::Arc,
 };
 
+/// The `ActorInitializationException` a failure is raised as.
+///
+/// Pekko builds it with the actor it names and a text that says where the
+/// start failed, and its message is that text after the actor's path
+/// (`ActorInitializationException.enrichedMessage`).
+#[derive(Clone, Debug)]
+pub(crate) struct Initialization {
+  path: ActorPath,
+  stage: InitializationStage,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum InitializationStage {
+  /// The recipe or `pre_start` threw (`ActorCell.scala:694-699`).
+  Creation,
+  /// Creating the cell threw, so the start never reached the recipe
+  /// (`dungeon/Dispatch.scala:114-121`).
+  Cell,
+}
+
+impl Initialization {
+  /// The failure of the recipe or `pre_start` of the actor at `path`.
+  pub(crate) fn creation(path: ActorPath) -> Self {
+    Self { path, stage: InitializationStage::Creation }
+  }
+
+  /// The failure to create the cell of the actor at `path`.
+  pub(crate) fn cell(path: ActorPath) -> Self {
+    Self { path, stage: InitializationStage::Cell }
+  }
+
+  /// Returns the path of the actor the exception names.
+  pub(crate) fn path(&self) -> &ActorPath {
+    &self.path
+  }
+
+  /// Returns the exception's message, with `root` as the message of the value
+  /// that was thrown.
+  pub(crate) fn message(&self, root: &str) -> String {
+    let path = &self.path;
+    match self.stage {
+      | InitializationStage::Creation => {
+        let root = if root.is_empty() { "No message available" } else { root };
+        alloc::format!("{path}: exception during creation, root cause message: [{root}]")
+      },
+      | InitializationStage::Cell => alloc::format!("{path}: failure while creating ActorCell"),
+    }
+  }
+}
+
 /// A failure of one actor, which the `Failed` system message carries to
 /// its parent.
 ///
@@ -51,8 +101,8 @@ pub(crate) struct Failure {
   /// The value that caused the failure, when the work raised one: where Pekko
   /// keeps the `Throwable` itself.
   pub(crate) cause_payload: Option<ErrorCause>,
-  /// The original actor's path when the cause is an initialization exception.
-  pub(crate) initialization_path: Option<Arc<ActorPath>>,
+  /// The `ActorInitializationException` the cause was raised as, if any.
+  pub(crate) initialization: Option<Arc<Initialization>>,
   /// The actor path and cause of a failed restart ([`FailureKind::PostRestart`]).
   /// The path belongs to the actor whose restart failed, even when escalation
   /// changes the child that the next supervisor decides for.
@@ -78,8 +128,8 @@ pub(crate) struct RestartCause {
   /// The value that caused the failure, carried across the restart the way
   /// Pekko's `Recreate` carries the `Throwable` it answered.
   pub(crate) cause_payload: Option<ErrorCause>,
-  /// The original actor's path when the cause is an initialization exception.
-  pub(crate) initialization_path: Option<Arc<ActorPath>>,
+  /// The `ActorInitializationException` the cause was raised as, if any.
+  pub(crate) initialization: Option<Arc<Initialization>>,
 }
 
 impl RestartCause {
@@ -97,7 +147,7 @@ impl RestartCause {
         message: CauseMessage::new(original.message.as_str().into()),
         cause_type: original.cause_type,
         cause_payload: original.cause_payload.clone(),
-        initialization_path: original.initialization_path.clone(),
+        initialization: original.initialization.clone(),
       });
       caused_by.extend(original.message.caused_by.iter().cloned());
     }
@@ -106,7 +156,7 @@ impl RestartCause {
       message: CauseMessage { text: failure.message.clone(), caused_by },
       cause_type: failure.cause_type,
       cause_payload: failure.cause_payload.clone(),
-      initialization_path: failure.initialization_path.clone(),
+      initialization: failure.initialization.clone(),
     }
   }
 }

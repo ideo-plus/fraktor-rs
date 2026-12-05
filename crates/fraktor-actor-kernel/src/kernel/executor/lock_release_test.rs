@@ -293,7 +293,7 @@ fn stopping_a_parent_drops_its_replaced_restart_wait_reason_outside_the_executor
       cause_type: core::any::type_name::<Box<dyn core::any::Any + Send>>(),
       cause_payload: Some(cause),
       original_actor: None,
-      initialization_path: None,
+      initialization: None,
       restart_cause: None,
       escalation: false,
     };

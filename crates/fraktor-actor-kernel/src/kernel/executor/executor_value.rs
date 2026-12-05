@@ -79,9 +79,9 @@ use crate::kernel::{
   actor_system::RejectedExecutionException,
   dispatch::{
     ActorInitializationException, BoundedControlAwareQueue, BoundedQueue, ControlAwareQueue, DispatcherKind,
-    Dispatchers, Failure, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask, MessageQueue,
-    Next, ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome, SystemMessage,
-    Throughput, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
+    Dispatchers, Failure, Initialization, LoggerQueue, Mailbox, MailboxCell, MailboxRun, ManualExecutor, ManualTask,
+    MessageQueue, Next, ReadyTask, ReservationTracker, RestartCause, RunLimits, RunOutcome as MailboxOutcome,
+    SystemMessage, Throughput, UnboundedQueue, UserTurn, DEFAULT_DISPATCHER_ID,
   },
   event::{DeadLetterListener, EventStream, EventStreamBus, EventStreamBusWeak},
   executor::{
@@ -5238,7 +5238,7 @@ impl SharedTables {
               cause_type: core::any::type_name::<ActorInitializationException>(),
               cause_payload: None,
               original_actor: None,
-              initialization_path: Some(Arc::new(self_ref.path())),
+              initialization: Some(Arc::new(Initialization::creation(self_ref.path()))),
               restart_cause: None,
               escalation: false,
             };
@@ -5261,7 +5261,7 @@ impl SharedTables {
           cause_type: core::any::type_name::<ActorInitializationException>(),
           cause_payload: payload.map(ErrorCause::from_payload),
           original_actor: None,
-          initialization_path: Some(Arc::new(self_ref.path())),
+          initialization: Some(Arc::new(Initialization::creation(self_ref.path()))),
           restart_cause: None,
           escalation: false,
         };
@@ -5591,7 +5591,7 @@ impl SharedTables {
         cause_type,
         cause_payload,
         original_actor: None,
-        initialization_path: None,
+        initialization: None,
         restart_cause: None,
         escalation: false,
       };
@@ -6788,7 +6788,7 @@ impl SharedTables {
           cause_type,
           cause_payload,
           original_actor: None,
-          initialization_path: None,
+          initialization: None,
           restart_cause: None,
           escalation: false,
         };
@@ -6882,7 +6882,7 @@ impl SharedTables {
       cause_type: core::any::type_name::<ActorKilledException>(),
       cause_payload: None,
       original_actor: None,
-      initialization_path: None,
+      initialization: None,
       restart_cause: None,
       escalation: false,
     };
@@ -7870,7 +7870,7 @@ impl SharedTables {
           cause_type,
           cause_payload: payload.map(ErrorCause::from_payload),
           original_actor: None,
-          initialization_path: None,
+          initialization: None,
           restart_cause: None,
           escalation: false,
         };
@@ -8283,7 +8283,7 @@ impl SharedTables {
       cause.cause_name,
       cause.message.as_str(),
       cause.cause_payload.clone(),
-      cause.initialization_path.as_deref(),
+      cause.initialization.as_deref(),
     );
     let reason_box: Box<dyn core::any::Any + Send> = Box::new(reason);
     let catcher = self.inner.with(|s| s.catcher.clone());
@@ -8375,7 +8375,7 @@ impl SharedTables {
       cause_type: core::any::type_name::<String>(),
       cause_payload: None,
       original_actor: None,
-      initialization_path: None,
+      initialization: None,
       restart_cause: None,
       escalation: false,
     };
@@ -8433,7 +8433,7 @@ impl SharedTables {
               cause_type: core::any::type_name::<String>(),
               cause_payload: None,
               original_actor: None,
-              initialization_path: None,
+              initialization: None,
               restart_cause: Some(Box::new((target.path(), cause.clone()))),
               escalation: false,
             };
@@ -8455,7 +8455,7 @@ impl SharedTables {
           cause_type,
           cause_payload: payload.map(ErrorCause::from_payload),
           original_actor: None,
-          initialization_path: None,
+          initialization: None,
           restart_cause: Some(Box::new((target.path(), cause.clone()))),
           escalation: false,
         };
@@ -8475,12 +8475,10 @@ impl SharedTables {
     cause_name: &str,
     message: &str,
     cause_payload: Option<ErrorCause>,
-    initialization_path: Option<&ActorPath>,
+    initialization: Option<&Initialization>,
   ) -> Error {
     let mut event = if cause_name == ACTOR_INITIALIZATION_CAUSE {
-      let target_path = target.path();
-      let origin = initialization_path.unwrap_or(&target_path);
-      let cause_message = Self::initialization_cause_message(origin, message);
+      let cause_message = Self::initialization_cause_message(initialization, target.path(), message);
       Error::with_cause_and_message(
         cause_name.to_string(),
         cause_message,
@@ -8537,7 +8535,7 @@ impl SharedTables {
       failure.cause_name,
       &failure.message,
       failure.cause_payload.clone(),
-      failure.initialization_path.as_deref(),
+      failure.initialization.as_deref(),
     );
     self.publish_failure_event(event);
   }
@@ -8567,19 +8565,25 @@ impl SharedTables {
       | FailureKind::PostRestart => Self::post_restart_cause_message(failure),
       | kind => {
         let child = failure.child.path();
-        let origin = failure.initialization_path.as_deref().or(failure.original_actor.as_ref()).unwrap_or(&child);
+        let initialization = failure.initialization.as_deref();
         if kind == FailureKind::Initialization {
-          Self::initialization_cause_message(origin, &failure.message)
+          let origin = failure.original_actor.clone().unwrap_or(child);
+          Self::initialization_cause_message(initialization, origin, &failure.message)
         } else {
+          let origin = initialization.map(Initialization::path).or(failure.original_actor.as_ref()).unwrap_or(&child);
           alloc::format!("{origin}: {}", failure.message)
         }
       },
     }
   }
 
-  fn initialization_cause_message(origin: &ActorPath, message: &str) -> String {
-    let root = if message.is_empty() { "No message available" } else { message };
-    alloc::format!("{origin}: exception during creation, root cause message: [{root}]")
+  /// Returns the message of `initialization`, or of a failed creation of the
+  /// actor at `origin` when the failure names none.
+  fn initialization_cause_message(initialization: Option<&Initialization>, origin: ActorPath, root: &str) -> String {
+    match initialization {
+      | Some(initialization) => initialization.message(root),
+      | None => Initialization::creation(origin).message(root),
+    }
   }
 
   fn post_restart_cause_message(failure: &Failure) -> String {
@@ -8606,9 +8610,11 @@ impl SharedTables {
     let message = match cause {
       | None => alloc::format!("changing {action} into Create after null"),
       | Some(cause) if cause.cause_name == ACTOR_INITIALIZATION_CAUSE => {
-        let cell_path = cell.self_ref().path();
-        let origin = cause.initialization_path.as_deref().unwrap_or(&cell_path);
-        let cause_message = Self::initialization_cause_message(origin, cause.message.as_str());
+        let cause_message = Self::initialization_cause_message(
+          cause.initialization.as_deref(),
+          cell.self_ref().path(),
+          cause.message.as_str(),
+        );
         alloc::format!("changing {action} into Create after {}: {cause_message}", cause.cause_name)
       },
       | Some(cause) if cause.message.as_str().is_empty() => {

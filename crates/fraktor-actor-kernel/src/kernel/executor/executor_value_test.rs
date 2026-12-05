@@ -4411,7 +4411,7 @@ mod stage4a {
         cause_type: "&str",
         message: "boom".into(),
         cause_payload: None,
-        initialization_path: None,
+        initialization: None,
       }),
     };
 
@@ -4822,7 +4822,7 @@ mod stage4a {
       cause_type: "RuntimeException",
       message: String::from("synthetic resume during termination").into(),
       cause_payload: None,
-      initialization_path: None,
+      initialization: None,
     };
     assert!(
       super::Mailbox::system_send(&parent_mailbox, SystemMessage::Resume { cause: Some(synthetic_cause) }).is_ok()
@@ -4985,7 +4985,7 @@ mod stage4a {
       message: String::from("child failed during parent shutdown"),
       cause_type: "RuntimeException",
       cause_payload: None,
-      initialization_path: None,
+      initialization: None,
       restart_cause: None,
       escalation: false,
     };
@@ -6717,7 +6717,7 @@ mod closed_mailbox_system_messages {
       cause_type: "&str",
       message: id.into(),
       cause_payload: None,
-      initialization_path: None,
+      initialization: None,
     }
   }
 
@@ -7077,7 +7077,7 @@ mod closed_mailbox_system_messages {
         cause_type: "&str",
         cause_payload: None,
         original_actor: None,
-        initialization_path: None,
+        initialization: None,
         restart_cause: None,
         escalation: false,
       })),
