@@ -23,7 +23,7 @@ use core::time::Duration;
 use crate::kernel::{
   actor::ActorContext,
   actor_ref::ActorRef,
-  supervision::{Directive, FailureKind, RestartLimit, RestartWindow},
+  supervision::{Directive, FailureCause, FailureKind, RestartLimit, RestartWindow},
   sync::Arc,
 };
 
@@ -31,13 +31,16 @@ use crate::kernel::{
 #[path = "supervisor_strategy_test.rs"]
 mod tests;
 
-/// Decides the directive for a failing child, reading the child's handle.
+/// Decides the directive for a failing child from the cause it raised.
 ///
-/// Mirrors Pekko's `Decider` partial function, which a parent writes over the
-/// caught exception; the `sender()` of that function is the failing child. The
-/// port passes the child's handle as the first argument so a decider can read
-/// it without a borrowed context, which a failure has already unwound.
-pub type Decider = dyn Fn(&ActorRef, FailureKind) -> Directive + Send + Sync;
+/// Mirrors Pekko's `type Decider = PartialFunction[Throwable, Directive]`
+/// (`actor/FaultHandling.scala:251`), which a parent writes over the caught
+/// exception; the `sender()` of that function is the failing child. The port
+/// passes the child's handle as the first argument so a decider can read it
+/// without a borrowed context, which a failure has already unwound. The
+/// second argument is the cause, which a decider may match by its
+/// [`kind`](FailureCause::kind) or by the value it carries.
+pub type Decider = dyn Fn(&ActorRef, &FailureCause) -> Directive + Send + Sync;
 
 /// Notified once a child of the strategy's owner has terminated.
 ///
@@ -53,8 +56,8 @@ pub type ChildTerminated = dyn Fn(&mut ActorContext<'_>, &ActorRef, &[ActorRef])
 /// they request a restart just like message-handling exceptions, and a
 /// failure that is not an `Exception` escalates. The all-for-one policy then
 /// checks every sibling's restart permission.
-fn restart_on_exception(_child: &ActorRef, failure: FailureKind) -> Directive {
-  match failure {
+fn restart_on_exception(_child: &ActorRef, cause: &FailureCause) -> Directive {
+  match cause.kind() {
     | FailureKind::NonException => Directive::Escalate,
     | _ => Directive::Restart,
   }
@@ -158,8 +161,8 @@ impl SupervisorStrategy {
   /// [`FailureKind::DeathPact`], and [`FailureKind::PostRestart`], restarts
   /// on [`FailureKind::MessageHandling`], and escalates
   /// [`FailureKind::NonException`].
-  pub fn default_decider(_child: &ActorRef, failure: FailureKind) -> Directive {
-    default_directive(failure)
+  pub fn default_decider(_child: &ActorRef, cause: &FailureCause) -> Directive {
+    default_directive(cause.kind())
   }
 
   /// Returns the strategy that restarts a failed child, corresponding to
@@ -341,7 +344,7 @@ impl SupervisorStrategy {
   /// last strategy holding it is dropped.
   pub fn with_decider<D>(mut self, decider: D) -> Self
   where
-    D: Fn(&ActorRef, FailureKind) -> Directive + Send + Sync + 'static,
+    D: Fn(&ActorRef, &FailureCause) -> Directive + Send + Sync + 'static,
   {
     self.decider = Some(Arc::new(decider));
     self.decider_custom = true;
@@ -423,11 +426,11 @@ impl SupervisorStrategy {
   /// the failing child's handle, and falls back to [`SupervisorStrategy::decide`]
   /// otherwise. Mirrors a Pekko `Decider`, whose `sender()` is the failing
   /// child. Restart limits are checked afterwards via [`Self::restart_permission`].
-  pub(crate) fn decide_for_child(&self, child: &ActorRef, failure: FailureKind) -> Directive {
+  pub(crate) fn decide_for_child(&self, child: &ActorRef, cause: &FailureCause) -> Directive {
     let Some(decider) = &self.decider else {
-      return self.decide(failure);
+      return self.decide(cause.kind());
     };
-    decider(child, failure)
+    decider(child, cause)
   }
 
   /// Runs the child-terminated hook, if one is installed.

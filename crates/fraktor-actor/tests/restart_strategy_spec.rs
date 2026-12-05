@@ -43,7 +43,7 @@ use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Terminated
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::supervision::{
-  Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
+  Directive, FailureCause, RestartLimit, RestartWindow, SupervisorStrategy,
 };
 use fraktor_actor_port::Clock;
 use fraktor_testkit::default_timeout::DefaultTimeout;
@@ -84,7 +84,7 @@ impl Clock for ControlledClock {
 }
 
 // The original's `(List(classOf[Throwable]))` decider: restart every failure.
-fn restart_on_throwable(_child: &ActorRef, _failure: FailureKind) -> Directive {
+fn restart_on_throwable(_child: &ActorRef, _failure: &FailureCause) -> Directive {
   Directive::Restart
 }
 

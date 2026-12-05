@@ -32,6 +32,7 @@ mod bounded_stash_mbt_test;
 mod constructor_children_mbt_test;
 mod death_watch_mbt_test;
 mod execution_permit_mbt_test;
+mod failure_cause_chain_test;
 mod function_ref_mbt_test;
 mod lock_release_test;
 mod non_user_guardian_failure_test;
@@ -2979,6 +2980,8 @@ mod stage4a {
   mod actor_termination_mbt_test;
   // Replays docs/design/issue-333/child_order.qnt on `Siblings` (#333).
   mod child_order_mbt_test;
+  // Replays specs/failure_cause.qnt on a grandparent, a parent and a child (#714).
+  mod failure_cause_mbt_test;
   // Replays specs/post_restart_supervision.qnt on a parent and its child (#739).
   mod post_restart_supervision_mbt_test;
 
@@ -4544,7 +4547,7 @@ mod stage4a {
         cause_type: "&str",
         message: "boom".into(),
         cause_payload: None,
-        initialization_path: None,
+        actor_path: None,
       }),
     };
 
@@ -4955,7 +4958,7 @@ mod stage4a {
       cause_type: "RuntimeException",
       message: String::from("synthetic resume during termination").into(),
       cause_payload: None,
-      initialization_path: None,
+      actor_path: None,
     };
     assert!(
       super::Mailbox::system_send(&parent_mailbox, SystemMessage::Resume { cause: Some(synthetic_cause) }).is_ok()
@@ -6850,7 +6853,7 @@ mod closed_mailbox_system_messages {
       cause_type: "&str",
       message: id.into(),
       cause_payload: None,
-      initialization_path: None,
+      actor_path: None,
     }
   }
 
@@ -8822,6 +8825,7 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
+      false,
     );
     assert!(matches!(dup_result, Err(ActorCreationError::InvalidName(_))));
     assert_eq!(
@@ -8847,6 +8851,7 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
+      false,
     );
     assert!(matches!(rejected, Err(ActorCreationError::IllegalState(_))));
     assert_eq!(
@@ -8875,6 +8880,7 @@ mod stage4c2_tests {
       SpawnOrigin::Inherited,
       ActorRefKind::Child,
       true,
+      false,
     );
     assert!(matches!(result, Err(ActorCreationError::IllegalState(_))));
     assert!(!executor.has_parent_entry(&parent), "rejected commit must not recreate a deleted ParentEntry");

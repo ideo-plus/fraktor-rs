@@ -543,7 +543,7 @@ mod unwind {
       cause_type: "&str",
       message: "second old".into(),
       cause_payload: None,
-      initialization_path: None,
+      actor_path: None,
     };
     for cause in [None, Some(cause)] {
       assert!(Mailbox::system_send(&fixture.mailbox, SystemMessage::Resume { cause }).is_ok());
