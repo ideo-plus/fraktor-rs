@@ -1,4 +1,4 @@
-# ゴール #198：actor の FSMTimingSpec／ActorRefSpec の移植
+# ゴール G0issue198：actor の FSMTimingSpec／ActorRefSpec の移植
 
 ## 目的
 

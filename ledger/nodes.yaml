@@ -1008,7 +1008,7 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/actor_ref_spec.rs
-  goal: null
+  goal: G0issue198
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/ActorSelectionSpec.scala
   name: actor-tests:ActorSelectionSpec
   kind: test
@@ -3121,7 +3121,7 @@ nodes:
   rust:
     crate: fraktor-actor
     test_file: crates/fraktor-actor/tests/fsm_timing_spec.rs
-  goal: null
+  goal: G0issue198
 - id: actor-tests/src/test/scala/org/apache/pekko/actor/FSMTransitionSpec.scala
   name: actor-tests:FSMTransitionSpec
   kind: test
