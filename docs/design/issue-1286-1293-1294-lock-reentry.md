@@ -129,7 +129,7 @@ pub unsafe trait RawLock: Send + Sync {
 ### 5.1 形
 
 - `Level` はロックの段、`LockAfter<A>` は「段 A を持ったまま取ってよい」です。`lock_order!(Driver, Task, Switch)` が鎖と推移の impl を作ります。自分の後に自分は来ないので、同じロックの二度取りと同じ段の2つは、型が合いません。 試作は外の crate から使うので `LockAfter` を公開していて、使う側が自分の段に好きな関係（自分の後に自分、逆の順序）を足せます。そうすると、型の検査は抜けて、残るのは spin のロックの待ちだけです。kernel に入れるなら、`LockAfter` を crate の中だけの trait にし、順序は1か所の `lock_order!` で宣言します。
-- `Key<L>` は「段 L より後のロックしか持っていない」ことの証拠です。外から作れず、`Send` でも `Sync` でもありません。
+- `Key<L>` は「段 L より後のロックを持っていない」ことの証拠です。外から作れず、`Send` でも `Sync` でもありません。
 - `KeyedCell::with(&self, key: &mut Key<A>, f: impl FnOnce(&mut T, &mut Key<L>) -> R)` は `LockCell::with` に鍵を足した物です。渡された鍵を可変で借りたまま、区間の中では段 L の鍵だけを渡します。
 - 鍵の始まりは `with_root_key` です。ここだけは型で守れないので、同じ文脈が根の鍵を二度取ると実行時に panic します（`root_key.rs`）。`Waker::wake` や `Drop` のように形の決まった呼び出しは、鍵を受け取れないので、ここに来ます。 根を持つ文脈の表は `spin::Mutex<BTreeSet<usize>>` で、名前を足し引きする間だけロックを持ちます。数の上限は無く、ある文脈の根の取得が、別の文脈の根の終わりを待つことはありません。
 
@@ -158,7 +158,7 @@ pub unsafe trait RawLock: Send + Sync {
 
 ### 5.4 `LockCell::with` との関係
 
-`KeyedCell` は `LockCell` に鍵の引数を足しただけで、区間の中身は同じです。入れるなら、`LockCell::with` を残し、鍵を取る `with_key` を足して、部分系ごとに移します。鍵は大きさ 0 の型なので、実行時の費用は無いと推定します。§6 で `KeyedCell` が `dyn RawLock` より 1 ns 遅いのは、`LockCell::with` と同じ「閉包を `Option` から取り出し、結果を `Option` に入れる」扱いの分と推定します（確かめていません）。
+`KeyedCell` は `LockCell` に鍵の引数を足しただけで、区間の中身は同じです。入れるなら、`LockCell::with` を残し、鍵を取る `with_key` を足して、部分系ごとに移します。鍵は大きさ 0 の型なので、鍵の受け渡しに実行時の費用は無いと推定します。根の鍵の取得は別で、文脈の番号を読み、共有の `BTreeSet` のロックの中で名前を足して消します。§6 の計測は根を1回取ってから 200 万回のループを回すので、この費用は含まれず、測っていません。公開の入口ごとに根を取る形にするなら、その段で測ります。§6 で `KeyedCell` が `dyn RawLock` より 1 ns 遅いのは、`LockCell::with` と同じ「閉包を `Option` から取り出し、結果を `Option` に入れる」扱いの分と推定します（確かめていません）。
 
 ## 6. 計測
 
