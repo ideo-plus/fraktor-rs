@@ -29,13 +29,10 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::vec::Vec;
 
-use fraktor_actor::kernel::actor::logging::EventSink;
-use fraktor_actor::kernel::actor::logging::LogEvent;
-use fraktor_actor::kernel::actor::logging::LogLevel;
-use fraktor_actor::kernel::actor::logging::Warning;
-use fraktor_actor::kernel::actor::test_support::DeadLetterKind;
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel, Warning};
+use fraktor_actor_kernel::kernel::actor::test_support::DeadLetterKind;
+use fraktor_actor_kernel::kernel::actor::DeadLetter;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 
 use crate::event_filter::CauseHierarchy;
 use crate::event_filter::EventFilter;
@@ -243,7 +240,7 @@ impl EventSink for EventSinkRegistry {
   /// system message, `received dead letter: <msg>` when the sender is a
   /// dead letters handle of this system, and `received dead letter from <sender>: <msg>`
   /// otherwise. `<msg>` is the message's
-  /// [`display_text`](fraktor_actor::kernel::message::Message::display_text),
+  /// [`display_text`](fraktor_actor_kernel::kernel::message::Message::display_text),
   /// the port's `toString`, so a string is written without quotes. The
   /// registry prints the second warning when no filter matches it.
   fn publish_dead_letter(&self, dead_letter: &DeadLetter, kind: DeadLetterKind) {

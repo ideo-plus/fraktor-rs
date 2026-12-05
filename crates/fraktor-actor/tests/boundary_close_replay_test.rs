@@ -32,13 +32,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
-use fraktor_actor::kernel::actor::ActorSelection;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, TerminationFuture};
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::Envelope;
-use fraktor_actor::kernel::supervision::FailureCatcher;
+use fraktor_actor_kernel::kernel::actor::logging::{EventSink, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::ActorSelection;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, TerminationFuture};
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::Envelope;
+use fraktor_actor_port::supervision::FailureCatcher;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

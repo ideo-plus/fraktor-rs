@@ -22,7 +22,7 @@ use std::borrow::Cow;
 use std::boxed::Box;
 use std::string::String;
 
-use fraktor_actor::kernel::actor::Props;
+use fraktor_actor_kernel::kernel::actor::Props;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 
 #[test]

@@ -58,15 +58,12 @@ use std::thread::ThreadId;
 use std::vec::Vec;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::adaptor::SenderThreadTrampoline;
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_adaptor_std::SenderThreadTrampoline;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetter, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 
 /// How many times the subscriber resends. The last resend carries the final
 /// number, so the subscriber expects `RESENDS + 1` letters, numbered 0 to

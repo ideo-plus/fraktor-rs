@@ -24,10 +24,8 @@
 //
 // Original test names are kept as comments next to each ported case.
 
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_path::RootActorPath;
-use fraktor_actor::kernel::address::Address;
-use fraktor_actor::kernel::address::AddressFromUriString;
+use fraktor_actor_kernel::kernel::actor_path::{ActorPath, RootActorPath};
+use fraktor_actor_kernel::kernel::address::{Address, AddressFromUriString};
 
 fn address(protocol: &str, system: &str) -> Address {
   Address::new(protocol, system)

@@ -38,22 +38,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::vec::Vec;
 
-use fraktor_actor::kernel::actor::Actor;
-use fraktor_actor::kernel::actor::ActorContext;
-use fraktor_actor::kernel::actor::AnyDeadLetter;
-use fraktor_actor::kernel::actor::DeadLetter;
-use fraktor_actor::kernel::actor::DeadLetterLogLimit;
-use fraktor_actor::kernel::actor::DeadLetterSettings;
-use fraktor_actor::kernel::actor::DeadLetterSuppression;
-use fraktor_actor::kernel::actor::PoisonPill;
-use fraktor_actor::kernel::actor::Props;
-use fraktor_actor::kernel::actor::SuppressedDeadLetter;
-use fraktor_actor::kernel::actor::Terminated;
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::event::DeadLetterListener;
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{
+  Actor, ActorContext, AnyDeadLetter, DeadLetter, DeadLetterLogLimit, DeadLetterSettings, DeadLetterSuppression,
+  PoisonPill, Props, SuppressedDeadLetter, Terminated,
+};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::event::{DeadLetterListener, EventClass};
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_actors::echo_actor_props;
 
@@ -264,10 +256,14 @@ fn listener_core_matches_the_model_for_random_sequences() {
             sender.clone(),
             recipient.clone(),
           );
-          let dropped =
-            fraktor_actor::kernel::actor::Dropped::new(NormalMsg(1), "reason", sender.clone(), recipient.clone());
+          let dropped = fraktor_actor_kernel::kernel::actor::Dropped::new(
+            NormalMsg(1),
+            "reason",
+            sender.clone(),
+            recipient.clone(),
+          );
           let unhandled =
-            fraktor_actor::kernel::actor::UnhandledMessage::new(NormalMsg(1), sender.clone(), recipient.clone());
+            fraktor_actor_kernel::kernel::actor::UnhandledMessage::new(NormalMsg(1), sender.clone(), recipient.clone());
           let event = match kind {
             | 0 => AnyDeadLetter::DeadLetter(&dl_normal),
             | 1 => AnyDeadLetter::DeadLetter(&dl_wrapped),

@@ -27,11 +27,11 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::deploy::{
+use fraktor_actor_kernel::kernel::actor::deploy::{
   DefaultResizer, Deploy, DeployError, DeployedRouter, Deployer, DeploymentSection, NumberOfInstances, RouterSelection,
   Scope,
 };
-use fraktor_actor::kernel::actor::PoolKind;
+use fraktor_actor_kernel::kernel::actor::PoolKind;
 
 fn section(router: RouterSelection) -> DeploymentSection {
   DeploymentSection { router, ..DeploymentSection::default() }
@@ -46,10 +46,10 @@ fn deployer() -> Deployer {
   };
   let resizer = DeploymentSection {
     router: RouterSelection::RoundRobinPool,
-    resizer: Some(fraktor_actor::kernel::actor::deploy::ResizerSection {
+    resizer: Some(fraktor_actor_kernel::kernel::actor::deploy::ResizerSection {
       lower_bound: 1,
       upper_bound: 10,
-      ..fraktor_actor::kernel::actor::deploy::ResizerSection::default()
+      ..fraktor_actor_kernel::kernel::actor::deploy::ResizerSection::default()
     }),
     ..DeploymentSection::default()
   };

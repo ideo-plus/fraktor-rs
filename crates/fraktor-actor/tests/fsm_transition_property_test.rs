@@ -25,11 +25,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, CurrentState, Fsm, FsmState, FsmView, Props, SubscribeTransitionCallBack, Transition,
   UnsubscribeTransitionCallBack,
 };
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 

@@ -39,7 +39,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::event::{EventClass, EventStream};
+use fraktor_actor_kernel::kernel::event::{EventClass, EventStream};
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 

@@ -59,7 +59,7 @@
 // The test calls the production `ByteString`. Until it exists the file does not
 // compile: that compile error is the intended red for this node.
 
-use fraktor_actor::kernel::byte_string::{ByteString, ByteStringInputStream};
+use fraktor_actor_kernel::kernel::byte_string::{ByteString, ByteStringInputStream};
 
 // The original's `toUtf8String(input)`.
 fn to_utf8_string(input: ByteStringInputStream) -> String {

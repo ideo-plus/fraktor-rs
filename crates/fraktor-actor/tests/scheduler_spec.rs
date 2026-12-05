@@ -27,18 +27,20 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
-use fraktor_actor::adaptor::{ChannelBoundary, RevolverSchedulerDriver, SystemClock};
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, WeakActorSystem};
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::scheduler::{
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_adaptor_std::{RevolverSchedulerDriver, SystemClock};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::scheduler::{
   Cancellable, FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler,
-  SchedulerTask, TaskExecutor, TickOutcome,
+  SchedulerTask, TaskExecutor,
 };
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::SupervisorStrategy;
-use fraktor_actor::kernel::Clock;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_port::scheduler::TickOutcome;
+use fraktor_actor_port::Clock;
 
 const TICK: Duration = Duration::from_millis(10);
 

@@ -25,7 +25,7 @@
 
 use core::{num::NonZeroUsize, time::Duration};
 
-use fraktor_actor::kernel::pretty_duration::PrettyDurationInput;
+use fraktor_actor_kernel::kernel::pretty_duration::PrettyDurationInput;
 
 fn finite_nanos(nanos: u128) -> PrettyDurationInput {
   PrettyDurationInput::Finite(Duration::from_nanos(nanos as u64))

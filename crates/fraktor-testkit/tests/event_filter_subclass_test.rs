@@ -19,10 +19,8 @@
 //! (Pekko `TestEventListener.scala:332-338,567,593-599`,
 //! `SupervisorMiscSpec.scala:46`).
 
-use fraktor_actor::kernel::actor::logging;
-use fraktor_actor::kernel::actor::logging::EventSink;
-use fraktor_actor::kernel::actor::Kill;
-use fraktor_actor::kernel::actor::Props;
+use fraktor_actor_kernel::kernel::actor::logging::EventSink;
+use fraktor_actor_kernel::kernel::actor::{logging, Kill, Props};
 use fraktor_testkit::event_filter::CauseHierarchy;
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::event_filter::EventSinkRegistry;

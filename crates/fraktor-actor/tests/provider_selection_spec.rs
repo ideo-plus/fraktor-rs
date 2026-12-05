@@ -25,7 +25,7 @@
 // `ProviderSelection.apply` (design issue-192-specs.md section 1.1 and the
 // faithfulness note E1 in section 5).
 
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::{
   ProviderSelection, CLUSTER_PROVIDER_FQCN, LOCAL_PROVIDER_FQCN, REMOTE_PROVIDER_FQCN,
 };
 

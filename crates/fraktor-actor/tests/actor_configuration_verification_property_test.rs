@@ -23,10 +23,10 @@
 use std::sync::Arc;
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{ActorCreationError, PoolKind, Props, RouterConfig};
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::actor::{ActorCreationError, PoolKind, Props, RouterConfig};
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::dispatch::{DispatcherConfig, DispatcherKind, Dispatchers};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
 
 fn system() -> ActorSystem {
   let dispatchers = Dispatchers::new(vec![
@@ -132,7 +132,7 @@ fn verification_matches_the_table_for_every_combination() {
 #[test]
 fn router_head_reports_messages_as_unhandled() {
   let mut spec = fraktor_testkit::fraktorspec::FraktorSpec::new("ActorConfigurationVerificationTable");
-  let props = Props::empty().with_router(fraktor_actor::kernel::actor::RouterConfig {
+  let props = Props::empty().with_router(fraktor_actor_kernel::kernel::actor::RouterConfig {
     pool: PoolKind::Broadcast,
     nr_of_instances: 5,
     router_dispatcher: None,

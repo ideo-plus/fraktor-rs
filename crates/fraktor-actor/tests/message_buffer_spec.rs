@@ -28,7 +28,7 @@
 // `head()` returns (null, null) on an empty buffer; the port returns an
 // Option, and the original only calls `head()` on non-empty buffers.
 
-use fraktor_actor::kernel::message_buffer::{MessageBuffer, MessageBufferMap};
+use fraktor_actor_kernel::kernel::message_buffer::{MessageBuffer, MessageBufferMap};
 
 type Buffer = MessageBuffer<&'static str, &'static str>;
 type BufferMap = MessageBufferMap<&'static str, &'static str, &'static str>;

@@ -40,13 +40,12 @@
 // so that the bounds check does not become an `absurd_extreme_comparisons`
 // lint, which would deny the comparison between an `i16` and `i16::MAX`.
 //
-// The port's `IdGeneratorPolicy` lives in `fraktor_actor::kernel::io::dns` and
+// The port's `IdGeneratorPolicy` lives in `fraktor_actor_kernel::kernel::io::dns` and
 // `RandomIdGenerator` in `fraktor_actor::adaptor`. Until they exist the file
 // does not compile: that compile error is the intended red for this node.
 
-use fraktor_actor::adaptor::RandomIdGenerator;
-use fraktor_actor::kernel::io::dns::IdGenerator;
-use fraktor_actor::kernel::io::dns::IdGeneratorPolicy;
+use fraktor_actor_adaptor_std::id::RandomIdGenerator;
+use fraktor_actor_port::id::{IdGenerator, IdGeneratorPolicy};
 
 // "provide a thread-local-random"
 #[test]

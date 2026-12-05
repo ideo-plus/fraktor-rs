@@ -29,7 +29,7 @@
 //
 // Original test names are kept as comments next to each ported case.
 
-use fraktor_actor::kernel::address::Address;
+use fraktor_actor_kernel::kernel::address::Address;
 
 // "Address ordering" must { "work correctly with multiple mixed protocols" in { ... } }
 #[test]

@@ -59,9 +59,9 @@
 // `ActorContext::unstash_all`. Until they exist the file does not compile: that
 // compile error is the intended red for this node.
 
-use fraktor_actor::kernel::actor::{ActorContext, Fsm, FsmState, Props};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::{ActorContext, Fsm, FsmState, Props};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::test_kit::TestProbe;
 
@@ -74,7 +74,7 @@ fn my_fsm(probe: ActorRef) -> Fsm<String, String> {
   fsm.when(
     String::from("start"),
     |context: &mut ActorContext<'_>,
-     _view: &fraktor_actor::kernel::actor::FsmView<String>,
+     _view: &fraktor_actor_kernel::kernel::actor::FsmView<String>,
      event: &Message,
      _data: &String| {
       let event = event.downcast_ref::<&'static str>()?;
@@ -90,7 +90,7 @@ fn my_fsm(probe: ActorRef) -> Fsm<String, String> {
   fsm.when(
     String::from("next"),
     move |context: &mut ActorContext<'_>,
-          _view: &fraktor_actor::kernel::actor::FsmView<String>,
+          _view: &fraktor_actor_kernel::kernel::actor::FsmView<String>,
           event: &Message,
           _data: &String| {
       event.downcast_ref::<&'static str>()?;

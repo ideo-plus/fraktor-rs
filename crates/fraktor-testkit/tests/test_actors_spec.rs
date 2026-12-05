@@ -23,7 +23,8 @@
 //
 // Original test names are kept as comments next to each ported case.
 
-use fraktor_actor::kernel::{actor_ref::ActorRef, actor_system::ActorSystem};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
 use fraktor_testkit::{
   fraktorspec::FraktorSpec,
   implicit_sender::ImplicitSender,

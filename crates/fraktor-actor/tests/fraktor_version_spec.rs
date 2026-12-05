@@ -36,11 +36,11 @@
 // `UnsupportedFraktorVersion`; the original's library-name data string
 // `"PekkoVersionSpec"` is kept verbatim.
 //
-// The product's `FraktorVersion` lives at `fraktor_actor::kernel::version`. Until
+// The product's `FraktorVersion` lives at `fraktor_actor_kernel::kernel::version`. Until
 // that module exists the file does not compile: that compile error is the
 // intended red for this node.
 
-use fraktor_actor::kernel::version::FraktorVersion;
+use fraktor_actor_kernel::kernel::version::FraktorVersion;
 
 // "succeed if version is ok"
 #[test]

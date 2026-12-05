@@ -34,15 +34,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, PoisonPill, Props, RegisterTerminationHook, TerminationHook, TerminationHookDone,
 };
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::{ActorSystem, FatalErrorSettings, TerminationFuture, WeakActorSystem};
-use fraktor_actor::kernel::executor::ShardBoundary;
-use fraktor_actor::kernel::message::{Envelope, Message};
-use fraktor_actor::kernel::setup::ActorSystemSetup;
-use fraktor_actor::kernel::supervision::{FailureCatcher, RunOutcome, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, FatalErrorSettings, TerminationFuture, WeakActorSystem};
+use fraktor_actor_kernel::kernel::executor::ShardBoundary;
+use fraktor_actor_kernel::kernel::message::{Envelope, Message};
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_port::supervision::{FailureCatcher, RunOutcome};
 use serde::Deserialize;
 
 const FATAL: &str = "a fatal failure";

@@ -29,7 +29,7 @@
 
 use core::convert::Infallible;
 
-use fraktor_actor::kernel::switch::Switch;
+use fraktor_actor_kernel::kernel::switch::Switch;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Boom;

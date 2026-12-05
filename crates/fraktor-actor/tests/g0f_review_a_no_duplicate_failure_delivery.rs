@@ -33,10 +33,10 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::actor::logging::Error;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Kill, Props};
-use fraktor_actor::kernel::event::EventClass;
-use fraktor_actor::kernel::message::Message;
+use fraktor_actor_kernel::kernel::actor::logging::Error;
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Kill, Props};
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;
 

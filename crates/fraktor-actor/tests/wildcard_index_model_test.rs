@@ -29,7 +29,7 @@
 // the root emptiness check) are the fixed forms. 400 fixed-seed operation
 // sequences of 40 operations are compared through the public API.
 
-use fraktor_actor::kernel::wildcard_index::WildcardIndex;
+use fraktor_actor_kernel::kernel::wildcard_index::WildcardIndex;
 
 struct SplitMix64(u64);
 

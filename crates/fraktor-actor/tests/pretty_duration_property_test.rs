@@ -23,7 +23,7 @@
 
 use core::time::Duration;
 
-use fraktor_actor::kernel::pretty_duration::PrettyDurationInput;
+use fraktor_actor_kernel::kernel::pretty_duration::PrettyDurationInput;
 
 struct SplitMix64 {
   state: u64,

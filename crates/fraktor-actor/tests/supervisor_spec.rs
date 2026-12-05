@@ -50,11 +50,13 @@ use std::panic::panic_any;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fraktor_actor::adaptor::AskError;
-use fraktor_actor::kernel::actor::{Actor, ActorContext, Props, Status, Terminated};
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::supervision::{Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, Status, Terminated};
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::pattern::AskError;
+use fraktor_actor_kernel::kernel::supervision::{
+  Directive, FailureKind, RestartLimit, RestartWindow, SupervisorStrategy,
+};
 use fraktor_testkit::event_filter::EventFilter;
 use fraktor_testkit::fraktorspec::FraktorSpec;
 use fraktor_testkit::implicit_sender::ImplicitSender;

@@ -19,22 +19,16 @@ use std::{
   sync::{Arc, Mutex},
 };
 
-use fraktor_actor::{
-  adaptor::ChannelBoundary,
-  kernel::{
-    actor::{
-      logging::{Error, EventSink, LogEvent, LogLevel},
-      Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props,
-    },
-    actor_path::ActorPath,
-    actor_ref::ActorRef,
-    actor_system::ActorSystem,
-    event::EventClass,
-    message::Message,
-    setup::ActorSystemSetup,
-    supervision::{Directive, FailureKind, RestartWindow, SupervisorStrategy},
-  },
-};
+use fraktor_actor::adaptor::ChannelBoundary;
+use fraktor_actor_kernel::kernel::actor::logging::{Error, EventSink, LogEvent, LogLevel};
+use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, DeadLetterLogLimit, DeadLetterSettings, Props};
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::event::EventClass;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
+use fraktor_actor_kernel::kernel::supervision::{Directive, FailureKind, RestartWindow, SupervisorStrategy};
 
 type Trace = Arc<Mutex<Vec<String>>>;
 

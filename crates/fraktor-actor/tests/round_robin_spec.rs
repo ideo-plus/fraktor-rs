@@ -22,15 +22,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fraktor_actor::adaptor::ChannelBoundary;
-use fraktor_actor::kernel::actor::deploy::GroupKind;
-use fraktor_actor::kernel::actor::{
+use fraktor_actor_kernel::kernel::actor::deploy::GroupKind;
+use fraktor_actor_kernel::kernel::actor::{
   Actor, ActorContext, GroupRouterConfig, PoisonPill, PoolKind, Props, RouterConfig, Terminated,
 };
-use fraktor_actor::kernel::actor_path::ActorPath;
-use fraktor_actor::kernel::actor_ref::ActorRef;
-use fraktor_actor::kernel::actor_system::ActorSystem;
-use fraktor_actor::kernel::message::Message;
-use fraktor_actor::kernel::routing::{
+use fraktor_actor_kernel::kernel::actor_path::ActorPath;
+use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
+use fraktor_actor_kernel::kernel::actor_system::ActorSystem;
+use fraktor_actor_kernel::kernel::message::Message;
+use fraktor_actor_kernel::kernel::routing::{
   AddRoutee, AdjustPoolSize, Broadcast, GetRoutees, RemoveRoutee, RoundRobinRoutingLogic, Routee, Routees, Router,
 };
 
@@ -87,7 +87,7 @@ impl Actor for DirectRouterActor {
       let stopped = Arc::clone(&self.stopped_children);
       let child = context.actor_of_with_strategy(
         Props::new(move || CountingRoutee { counts: Arc::clone(&counts), stopped: Arc::clone(&stopped) }),
-        fraktor_actor::kernel::supervision::SupervisorStrategy::default_strategy(),
+        fraktor_actor_kernel::kernel::supervision::SupervisorStrategy::default_strategy(),
       );
       context.watch(&child);
       routees.push(Routee::ActorRef(child));
