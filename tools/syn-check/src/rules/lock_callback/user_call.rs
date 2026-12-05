@@ -1,4 +1,4 @@
-use syn::{BinOp, Expr, ExprBinary, ExprCall, ExprMethodCall};
+use syn::{BinOp, Expr, ExprBinary, ExprCall, ExprMethodCall, Member};
 
 use super::fn_context::FnContext;
 
@@ -16,16 +16,15 @@ const COMPARE_METHODS: [(&str, &[&str]); 3] = [
 /// What a method call under a live guard runs, when it runs code the caller
 /// does not own.
 ///
-/// `Clone` counts when the receiver is a parameter typed with a generic
-/// bounded by `Clone`, or the function returns such a generic. A comparison
-/// counts when the receiver or an argument is a parameter typed with a generic
-/// bounded by the trait.
+/// A comparison counts when the receiver or an argument is a parameter whose
+/// type holds a generic bounded by the trait. `Clone` is judged by
+/// [`clones_bound_generic`].
 pub(super) fn method(call: &ExprMethodCall, cx: &FnContext<'_>) -> Option<String> {
   let name = call.method.to_string();
   if (name == "wake" || name == "wake_by_ref") && call.args.is_empty() {
     return Some(format!("`Waker::{name}`"));
   }
-  if CLONE_METHODS.contains(&name.as_str()) && (param_with(&call.receiver, "Clone", cx) || cx.returns_bound("Clone")) {
+  if CLONE_METHODS.contains(&name.as_str()) && clones_bound_generic(&call.receiver, cx) {
     return Some(format!("`{name}`（`Clone` の実装）"));
   }
   let (trait_name, _) = COMPARE_METHODS.iter().find(|(_, methods)| methods.contains(&name.as_str()))?;
@@ -34,6 +33,47 @@ pub(super) fn method(call: &ExprMethodCall, cx: &FnContext<'_>) -> Option<String
     .into_iter()
     .any(|operand| param_with(operand, trait_name, cx))
     .then(|| format!("`{name}`（`{trait_name}` の実装）"))
+}
+
+/// Whether cloning `receiver` clones a generic bounded by `Clone`.
+///
+/// When the receiver is reached through fields that a struct of the file
+/// declares (`self.lock().messages.front()`), their declared types decide:
+/// `messages: VecDeque<T>` holds `T` by value, `VecDeque<Arc<T>>` does not.
+/// Otherwise the receiver must be a parameter whose type holds such a generic,
+/// or the function must return one by value.
+fn clones_bound_generic(receiver: &Expr, cx: &FnContext<'_>) -> bool {
+  let declared: Vec<bool> =
+    fields_on_the_way(receiver).iter().filter_map(|field| cx.field_holds_bound(field, "Clone")).collect();
+  if !declared.is_empty() {
+    return declared.contains(&true);
+  }
+  param_with(receiver, "Clone", cx) || cx.returns_bound("Clone")
+}
+
+/// The names of the fields read on the way to `expr`, through method calls,
+/// indexing, `?`, `&`, `*` and parentheses.
+fn fields_on_the_way(expr: &Expr) -> Vec<String> {
+  let mut fields = Vec::new();
+  let mut current = expr;
+  loop {
+    current = match current {
+      | Expr::Field(field) => {
+        if let Member::Named(name) = &field.member {
+          fields.push(name.to_string());
+        }
+        &field.base
+      },
+      | Expr::MethodCall(call) => &call.receiver,
+      | Expr::Index(index) => &index.expr,
+      | Expr::Try(expr_try) => &expr_try.expr,
+      | Expr::Reference(reference) => &reference.expr,
+      | Expr::Unary(unary) => &unary.expr,
+      | Expr::Paren(paren) => &paren.expr,
+      | Expr::Group(group) => &group.expr,
+      | _ => return fields,
+    };
+  }
 }
 
 /// A call of a closure or a function value: a local name that holds one, a

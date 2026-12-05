@@ -2,10 +2,10 @@ mod fn_context;
 mod scan;
 mod user_call;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use syn::{
-  Block, Generics, ImplItemFn, ItemFn, ItemImpl, ItemTrait, ReturnType, Signature, TraitItemFn, Type,
+  Block, Generics, ImplItemFn, ItemFn, ItemImpl, ItemStruct, ItemTrait, ReturnType, Signature, TraitItemFn, Type,
   visit::{self, Visit},
 };
 
@@ -40,33 +40,39 @@ impl Rule for LockCallback {
     let Some(ast) = file.ast() else {
       return;
     };
-    let mut guard_fns = GuardFns::default();
-    guard_fns.visit_file(ast);
-    let mut items = Items { guard_fns: &guard_fns.names, outer: Vec::new(), sink };
+    let mut facts = FileFacts::default();
+    facts.visit_file(ast);
+    let mut items = Items { facts: &facts, outer: Vec::new(), sink };
     items.visit_file(ast);
   }
 }
 
-/// The names of the functions in the file that return a lock guard, such as
-/// `fn lock(&self) -> MutexGuard<'_, State>`.
+/// What the file declares that the scan of a body needs.
 #[derive(Default)]
-struct GuardFns {
-  names: BTreeSet<String>,
+struct FileFacts {
+  /// The functions that return a lock guard, such as
+  /// `fn lock(&self) -> MutexGuard<'_, State>`.
+  guard_fns: BTreeSet<String>,
+  /// The declared types of the named fields of every struct, by field name.
+  fields: BTreeMap<String, Vec<Type>>,
 }
 
-impl GuardFns {
-  fn add(&mut self, signature: &Signature) {
+impl<'ast> Visit<'ast> for FileFacts {
+  fn visit_signature(&mut self, signature: &'ast Signature) {
     if let ReturnType::Type(_, output) = &signature.output
       && names_lock_guard(output)
     {
-      self.names.insert(signature.ident.to_string());
+      self.guard_fns.insert(signature.ident.to_string());
     }
   }
-}
 
-impl<'ast> Visit<'ast> for GuardFns {
-  fn visit_signature(&mut self, signature: &'ast Signature) {
-    self.add(signature);
+  fn visit_item_struct(&mut self, item: &'ast ItemStruct) {
+    for field in &item.fields {
+      if let Some(name) = &field.ident {
+        self.fields.entry(name.to_string()).or_default().push(field.ty.clone());
+      }
+    }
+    visit::visit_item_struct(self, item);
   }
 }
 
@@ -91,7 +97,7 @@ fn names_lock_guard(ty: &Type) -> bool {
 /// Walks the items of a file and scans every function body, with the generics
 /// of the enclosing `impl` or `trait` in scope.
 struct Items<'a, 's> {
-  guard_fns: &'a BTreeSet<String>,
+  facts: &'a FileFacts,
   outer: Vec<&'a Generics>,
   sink: &'s mut Sink,
 }
@@ -100,7 +106,7 @@ impl<'a> Items<'a, '_> {
   fn scan(&mut self, signature: &'a Signature, body: &'a Block) {
     let mut generics = self.outer.clone();
     generics.push(&signature.generics);
-    let cx = FnContext::new(&generics, signature, body, self.guard_fns);
+    let cx = FnContext::new(&generics, signature, body, self.facts);
     Scan::new(&cx, self.sink).block(body, false);
   }
 }

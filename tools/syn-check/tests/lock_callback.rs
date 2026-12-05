@@ -75,3 +75,11 @@ fn test_files_are_out_of_scope() {
 fn the_rule_is_off_by_default() {
   assert!(syn_check::rule_ids().contains(&("lock-callback", false)));
 }
+
+/// main に入った StashBuffer の直しの形（`Arc<T>` と `Behavior<T>` を写すだけ）は報告しない。
+/// フィールドの型が T を値で持たないこと（`VecDeque<Arc<T>>`、`Option<Behavior<T>>`）で決まる。
+/// `Behavior<T>` を返す関数の `started.clone()` も、戻り値が T を値で持たないので報告しない。
+#[test]
+fn cloning_handles_to_the_generic_passes() {
+  assert_eq!(lines("handle_clones.rs"), Vec::<usize>::new());
+}
