@@ -420,10 +420,14 @@ fn is_open(phase: &str) -> bool {
   matches!(phase, "Unborn" | "Alive" | "StartFailed")
 }
 
+/// What the replay compares of one actor: its phase, incarnation, counts, the
+/// names it holds for its children, and, while it is open, its failure.
+type ActorView = (String, i64, Counts, BTreeSet<String>, Option<Fault>);
+
 /// What the replay compares.
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
-  actors: BTreeMap<String, (String, i64, Counts, BTreeSet<String>, Option<Fault>)>,
+  actors: BTreeMap<String, ActorView>,
   root_children: BTreeSet<String>,
   guardian_down: bool,
   notices: BTreeMap<(String, i64), i64>,
