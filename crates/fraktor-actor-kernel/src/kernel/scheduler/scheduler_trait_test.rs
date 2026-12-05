@@ -26,22 +26,41 @@ use crate::kernel::actor_system::ActorSystem;
 use crate::kernel::event::EventClass;
 use crate::kernel::message::Message;
 use crate::kernel::scheduler::{
-  Cancellable, InlineTaskExecutor, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
+  Cancellable, InlineTaskExecutor, RepeatControl, ScheduleError, Scheduler, SchedulerTask, TaskExecutor, TaskHolder,
 };
 use crate::kernel::sync::{Arc, Weak};
 use crate::kernel::tests::ChannelBoundary;
 
 struct RecordingScheduler {
   scheduled: Mutex<Vec<Arc<TaskHolder>>>,
+  repeating: Mutex<Vec<Arc<dyn SchedulerTask>>>,
 }
 
 impl RecordingScheduler {
   fn new() -> Self {
-    Self { scheduled: Mutex::new(Vec::new()) }
+    Self { scheduled: Mutex::new(Vec::new()), repeating: Mutex::new(Vec::new()) }
   }
 
   fn recorded(&self) -> Vec<Arc<TaskHolder>> {
     self.scheduled.lock().clone()
+  }
+
+  fn record_repeating(&self, task: Arc<dyn SchedulerTask>, executor: Arc<dyn TaskExecutor>) -> Arc<TaskHolder> {
+    self.repeating.lock().push(Arc::clone(&task));
+    let holder = Arc::new(TaskHolder::new(task, 1, executor));
+    self.scheduled.lock().push(Arc::clone(&holder));
+    holder
+  }
+
+  /// Runs one round of every repeating reservation and keeps only those whose
+  /// round returned [`RepeatControl::Continue`]. Returns how many rounds ran.
+  fn run_repeating_round(&self) -> usize {
+    let tasks: Vec<Arc<dyn SchedulerTask>> = core::mem::take(&mut *self.repeating.lock());
+    let ran = tasks.len();
+    let continuing =
+      tasks.into_iter().filter(|task| task.run_repeating() == RepeatControl::Continue).collect::<Vec<_>>();
+    self.repeating.lock().extend(continuing);
+    ran
   }
 }
 
@@ -64,9 +83,7 @@ impl Scheduler for RecordingScheduler {
     task: Arc<dyn SchedulerTask>,
     executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
-    let holder = Arc::new(TaskHolder::new(task, 1, executor));
-    self.scheduled.lock().push(Arc::clone(&holder));
-    Ok(holder)
+    Ok(self.record_repeating(task, executor))
   }
 
   fn schedule_at_fixed_rate(
@@ -76,9 +93,7 @@ impl Scheduler for RecordingScheduler {
     task: Arc<dyn SchedulerTask>,
     executor: Arc<dyn TaskExecutor>,
   ) -> Result<Arc<dyn Cancellable>, ScheduleError> {
-    let holder = Arc::new(TaskHolder::new(task, 1, executor));
-    self.scheduled.lock().push(Arc::clone(&holder));
-    Ok(holder)
+    Ok(self.record_repeating(task, executor))
   }
 
   fn max_frequency(&self) -> f64 {
@@ -202,7 +217,7 @@ impl Actor for NoopActor {
 }
 
 #[test]
-fn repeating_message_helpers_send_before_cancelling_terminated_receiver() {
+fn repeating_message_helpers_send_then_stop_for_terminated_receiver() {
   let mut system = ActorSystem::new("SchedulerTerminatedOrder", Arc::new(ChannelBoundary::new()));
   let dead_letter_count = Arc::new(AtomicUsize::new(0));
   let counter_for_probe = Arc::clone(&dead_letter_count);
@@ -222,7 +237,7 @@ fn repeating_message_helpers_send_before_cancelling_terminated_receiver() {
   let executor: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   let sender = system.dead_letters();
 
-  let fixed_delay = scheduler
+  let _fixed_delay = scheduler
     .schedule_with_fixed_delay_message(
       Duration::from_millis(10),
       Duration::from_millis(20),
@@ -232,7 +247,7 @@ fn repeating_message_helpers_send_before_cancelling_terminated_receiver() {
       Arc::clone(&executor),
     )
     .expect("schedule_with_fixed_delay_message");
-  let fixed_rate = scheduler
+  let _fixed_rate = scheduler
     .schedule_at_fixed_rate_message(
       Duration::from_millis(10),
       Duration::from_millis(20),
@@ -243,15 +258,10 @@ fn repeating_message_helpers_send_before_cancelling_terminated_receiver() {
     )
     .expect("schedule_at_fixed_rate_message");
 
-  let recorded = scheduler.recorded();
-  assert_eq!(recorded.len(), 2);
-
-  // Each task delivers once (to dead letters for the stopped actor) and then cancels itself,
-  // matching Pekko's `receiver ! message; if (receiver.isTerminated) throw SchedulerException`.
-  assert!(recorded[0].execute_task());
-  assert!(fixed_delay.is_cancelled());
-  assert!(recorded[1].execute_task());
-  assert!(fixed_rate.is_cancelled());
+  // Each reservation delivers once (to dead letters for the stopped actor) and then
+  // stops, matching Pekko's `receiver ! message; if (receiver.isTerminated) throw SchedulerException`.
+  assert_eq!(scheduler.run_repeating_round(), 2);
+  assert_eq!(scheduler.run_repeating_round(), 0);
 
   system.run_until_idle();
   assert_eq!(dead_letter_count.load(Ordering::SeqCst), 2);
