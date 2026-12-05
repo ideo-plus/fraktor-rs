@@ -8,9 +8,9 @@ SPEC = "crates/fraktor-testkit/specs/console_reporter.qnt"
 
 # The runs that keep the output lock contract and end in a state a real kit
 # reaches. Left out (mbt-replays.json lists each with its reason): the runs
-# with the contract off, which a real kit ends in a deadlock, and the runs
-# that end in `.fail()`, which show a step the model refuses and leave no
-# state to replay. `quint test` still checks them all.
+# with the contract off that end in a deadlock, which a real kit would not
+# leave, and the runs that end in `.fail()`, which show a step the model
+# refuses and leave no state to replay. `quint test` still checks them all.
 RUNS = (
     "zeroIntervalStartsNoThreadTest",
     "noConsoleStartsNoThreadTest",
@@ -25,6 +25,9 @@ RUNS = (
     "aHolderOtherThanTheDropperOnlyDelaysTheDropTest",
     "aHolderOtherThanTheStopperOnlyDelaysTheStopTest",
     "releasingTheWriterBeforeTheStopTest",
+    # The contract is off, but with no thread and a re-entrant writer the
+    # holder's own report goes through.
+    "aReentrantWriterLetsItsHolderPrintTest",
     "theThreadWakesToStopOnceTheStopLockIsFreeTest",
     "theThreadWakesToReportOnceTheStopLockIsFreeTest",
 )
