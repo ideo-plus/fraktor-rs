@@ -140,4 +140,26 @@ impl Shared {
     result = Err(self.other.lock().unwrap());
     f();
   }
+
+  pub fn tuple_pattern_shadows_literal(&self, callback: fn()) {
+    let g: fn() = || {};
+    let (g,) = (callback,);
+    let _guard = self.state.lock().unwrap();
+    g();
+  }
+
+  pub fn borrow_assigned(&self, f: impl Fn()) {
+    let mut value: &u32 = &0;
+    value = &*self.state.lock().unwrap();
+    f();
+    let _ = value;
+  }
+
+  pub fn for_pattern_shadows_literal(&self, callbacks: Vec<fn()>) {
+    let f: fn() = || {};
+    let _guard = self.state.lock().unwrap();
+    for f in callbacks {
+      f();
+    }
+  }
 }

@@ -84,7 +84,7 @@ impl<'c, 's> Scan<'c, 's> {
   /// Scans a `let` and records what it binds.
   fn local(&mut self, local: &Local, held: bool) {
     let Some(init) = local.init.as_ref() else {
-      self.bind(bound_name(&local.pat), BindingKind::Value);
+      self.shadow(&local.pat);
       return;
     };
     self.expr(&init.expr, held);
@@ -104,7 +104,19 @@ impl<'c, 's> Scan<'c, 's> {
     } else {
       BindingKind::Value
     };
-    self.bind(bound_name(&local.pat), kind);
+    let name = bound_name(&local.pat);
+    if name.is_none() {
+      self.shadow(&local.pat);
+    }
+    self.bind(name, kind);
+  }
+
+  /// Records every name `pat` binds as a plain value, so that it shadows a
+  /// guard or a closure literal of the same name until its scope ends.
+  fn shadow(&mut self, pat: &Pat) {
+    for name in pattern_names(pat) {
+      self.bindings.push(Binding { name: Some(name), kind: BindingKind::Value });
+    }
   }
 
   fn bind(&mut self, name: Option<String>, kind: BindingKind) {
@@ -142,7 +154,9 @@ impl<'c, 's> Scan<'c, 's> {
     let Some(name) = path.path.get_ident().map(ToString::to_string) else {
       return;
     };
-    let holds_guard = self.yields_guard(&assign.right);
+    // A borrow into a temporary guard lives only to the end of an assignment;
+    // only a `let` extends it.
+    let holds_guard = !matches!(assign.right.as_ref(), Expr::Reference(_)) && self.yields_guard(&assign.right);
     let Some(index) = self.bindings.iter().rposition(|binding| binding.name.as_deref() == Some(name.as_str())) else {
       return;
     };
@@ -186,7 +200,12 @@ impl<'c, 's> Scan<'c, 's> {
       },
       | Expr::If(expr_if) => {
         let made = self.expr(&expr_if.cond, locked);
+        let mark = self.bindings.len();
+        for pat in let_patterns(&expr_if.cond) {
+          self.shadow(pat);
+        }
         self.block(&expr_if.then_branch, locked || (made && has_let(&expr_if.cond)));
+        self.bindings.truncate(mark);
         if let Some((_, else_branch)) = &expr_if.else_branch {
           self.expr(else_branch, locked);
         }
@@ -195,21 +214,32 @@ impl<'c, 's> Scan<'c, 's> {
       | Expr::Match(expr_match) => {
         let made = self.expr(&expr_match.expr, locked);
         for arm in &expr_match.arms {
+          let mark = self.bindings.len();
+          self.shadow(&arm.pat);
           if let Some((_, guard)) = &arm.guard {
             self.expr(guard, locked || made);
           }
           self.expr(&arm.body, locked || made);
+          self.bindings.truncate(mark);
         }
         made
       },
       | Expr::While(expr_while) => {
         let made = self.expr(&expr_while.cond, locked);
+        let mark = self.bindings.len();
+        for pat in let_patterns(&expr_while.cond) {
+          self.shadow(pat);
+        }
         self.block(&expr_while.body, locked || (made && has_let(&expr_while.cond)));
+        self.bindings.truncate(mark);
         false
       },
       | Expr::ForLoop(for_loop) => {
         let made = self.expr(&for_loop.expr, locked);
+        let mark = self.bindings.len();
+        self.shadow(&for_loop.pat);
         self.block(&for_loop.body, locked || made);
+        self.bindings.truncate(mark);
         false
       },
       | Expr::Loop(expr_loop) => {
@@ -226,6 +256,9 @@ impl<'c, 's> Scan<'c, 's> {
       },
       | Expr::Closure(closure) => {
         let outside = self.bindings.clone();
+        for input in &closure.inputs {
+          self.shadow(input);
+        }
         self.expr(&closure.body, locked);
         self.bindings = outside;
         false
@@ -448,6 +481,34 @@ fn dropped_name(expr: &Expr) -> Option<String> {
     return None;
   };
   argument.path.get_ident().map(ToString::to_string)
+}
+
+/// Every name `pat` binds.
+fn pattern_names(pat: &Pat) -> Vec<String> {
+  struct Finder(Vec<String>);
+  impl<'ast> syn::visit::Visit<'ast> for Finder {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+      self.0.push(pat.ident.to_string());
+      syn::visit::visit_pat_ident(self, pat);
+    }
+  }
+  let mut finder = Finder(Vec::new());
+  syn::visit::Visit::visit_pat(&mut finder, pat);
+  finder.0
+}
+
+/// The patterns of the `let`s in an `if` or `while` condition.
+fn let_patterns(cond: &Expr) -> Vec<&Pat> {
+  match cond {
+    | Expr::Let(expr_let) => vec![&*expr_let.pat],
+    | Expr::Binary(binary) => {
+      let mut patterns = let_patterns(&binary.left);
+      patterns.extend(let_patterns(&binary.right));
+      patterns
+    },
+    | Expr::Paren(paren) => let_patterns(&paren.expr),
+    | _ => Vec::new(),
+  }
 }
 
 fn has_let(cond: &Expr) -> bool {
