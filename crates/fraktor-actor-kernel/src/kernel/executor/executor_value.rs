@@ -7435,11 +7435,14 @@ impl SharedTables {
   /// Stops everything as `stop_all` does, and marks the system fatal if the
   /// stop unwinds. An unwind leaves before the boundary closes, so the mark
   /// stays and the next drive runs the stop again and ends the system, as
-  /// the guard of `terminate_system` does (#983).
+  /// the guard of `terminate_system` does (#983). The mark is set after the
+  /// unwind is caught, so the drop of the callbacks it discards does not run
+  /// while the thread unwinds.
   fn stop_all_marking_fatal_on_unwind(&self) {
-    let fatal = FatalOnUnwind::new(self);
-    self.stop_all();
-    fatal.disarm();
+    if let Err(payload) = crate::kernel::execution_host::catch_unwind(|| self.stop_all()) {
+      self.mark_fatal();
+      crate::kernel::execution_host::resume_panic(payload);
+    }
   }
 
   pub(crate) fn stop_all(&self) {
@@ -7615,7 +7618,9 @@ impl SharedTables {
     }
     self.fatal.store(true, Ordering::Release);
     let dropped = self.inner.with(|s| core::mem::take(&mut s.drained_system_callbacks));
-    drop(dropped);
+    for callback in dropped {
+      crate::kernel::execution_host::ignore_unwind(|| drop(callback));
+    }
   }
 
   /// Records a delivery panic which has not yet reached an executor caller.

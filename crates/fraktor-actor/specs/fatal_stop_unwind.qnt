@@ -2,10 +2,11 @@
 // The end of a system after a fatal failure, when the drop of a cell it
 // takes back panics (#983, #971). From Pekko v2.0.0:
 // with `pekko.jvm-exit-on-fatal-error` off, the uncaught handler calls
-// `terminate()` (`ActorSystem.scala:894-896`), and the end completes
-// `whenTerminated` (`ActorSystem.scala:1335-1363`). A failure in an actor's
-// clean-up does not stop the end: `finishTerminate` catches the failure of
-// `postStop` and runs every later step in `finally`
+// `terminate()` (`ActorSystem.scala:894-896`), which starts the end and
+// returns; the end goes on asynchronously and completes `whenTerminated`
+// after the termination callbacks (`ActorSystem.scala:1335-1363`). A failure
+// in an actor's clean-up does not stop the end: `finishTerminate` catches the
+// failure of `postStop` and runs every later step in `finally`
 // (`dungeon/FaultHandling.scala:247-276`).
 //
 // fraktor has no `finally` around a cell's drop. The stop takes the actors
@@ -14,9 +15,9 @@
 // completes the end (#957). A drop that panics unwinds out of the stop, so
 // the end cannot complete in the same call. The guard around the stop marks
 // the system fatal as the unwind passes, while the boundary is still open,
-// and the next drive runs the stop again and ends the system. Pekko ends in
-// the same `terminate`; fraktor ends at the next drive. The end completes in
-// both.
+// and the next drive runs the stop again and ends the system. Pekko's end
+// goes on past the failure on its own; fraktor's waits for the next drive.
+// The end completes in both.
 //
 // One idle actor's cell waits in its mailbox; `dropPanics` says whether its
 // drop panics (it panics once). `failFatally` is a fatal failure that a guard

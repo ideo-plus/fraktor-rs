@@ -9300,10 +9300,26 @@ mod stage4c2_tests {
     assert!(future.is_completed(), "the next drive must end the system the unwind left open");
   }
 
+  // Records whether its `Drop` ran while the thread unwound, where a panic
+  // would abort the process, and panics in it otherwise.
+  struct PanicsOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+  impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+      if std::thread::panicking() {
+        self.0.store(true, Ordering::SeqCst);
+      } else {
+        panic!("the callback's capture failed to drop");
+      }
+    }
+  }
+
   // #983: the stop that ends a fatal delivery which interrupted the end has
   // the guard too, so the drop's panic it swallows leaves the mark set. As on
   // every fatal unwind, the system's termination callbacks that stop took
   // are dropped without running (the #480 row of docs/pekko-differences.md).
+  // They are dropped after the unwind is caught, so a callback whose capture
+  // panics in its drop does not panic while the thread unwinds.
   #[test]
   fn a_panic_in_the_drop_of_a_cell_when_the_fatal_delivery_ends_the_system_is_marked_fatal() {
     use core::future::Future;
@@ -9322,8 +9338,11 @@ mod stage4c2_tests {
     executor.run_until_idle();
     let callback_runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let for_callback = std::sync::Arc::clone(&callback_runs);
+    let dropped_while_unwinding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let capture = PanicsOnDrop(std::sync::Arc::clone(&dropped_while_unwinding));
     executor
       .register_system_termination(move || {
+        let _capture = &capture;
         for_callback.fetch_add(1, Ordering::SeqCst);
       })
       .unwrap();
@@ -9348,6 +9367,10 @@ mod stage4c2_tests {
     assert_eq!(*log.lock().unwrap(), ["cell dropped", "boundary closed", "termination completed"]);
     assert!(future.is_completed(), "the next drive must end the system the unwind left open");
     assert_eq!(callback_runs.load(Ordering::SeqCst), 0, "a fatal unwind drops the termination callbacks");
+    assert!(
+      !dropped_while_unwinding.load(Ordering::SeqCst),
+      "the callbacks must be dropped after the unwind is caught"
+    );
   }
 
   #[test]

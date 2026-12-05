@@ -17,7 +17,8 @@
 //! `drive` enters the system once under its permit, catching the unwind of a
 //! cell's drop. The model splits the stop of a drive at its lock, the drop
 //! and the unwind; those steps happen inside the drive, so the replay
-//! compares the state only where the model is idle again.
+//! compares the state only where the model is idle again. There the drive
+//! must have unwound if the model took `unwind`, and returned otherwise.
 //!
 //! The negative control replays the mutant `unwind_leaves_fatal_clear`, the
 //! behavior before #983: the stop of a drive had no guard, so the unwind of
@@ -139,6 +140,8 @@ struct StopDriver {
   gate: GatedExecutor,
   log: DropLog,
   future: TerminationFuture,
+  // Whether the last drive unwound.
+  unwound: bool,
 }
 
 impl StopDriver {
@@ -157,7 +160,7 @@ impl StopDriver {
     executor.run_until_idle();
     let mut future = executor.shared_arc().termination_future();
     assert!(matches!(Pin::new(&mut future).poll(&mut Context::from_waker(Waker::noop())), Poll::Pending));
-    Self { gate, log, future }
+    Self { gate, log, future, unwound: false }
   }
 
   fn logged(&self, entry: &str) -> bool {
@@ -182,7 +185,8 @@ impl StopDriver {
       | "failFatally" => self.gate.executor().shared_arc().mark_fatal(),
       | "drive" => {
         let gate = &self.gate;
-        drop(catch_unwind(AssertUnwindSafe(|| Executor::with_permit(gate, gate.take_permit(), None, |_| ()))));
+        let result = catch_unwind(AssertUnwindSafe(|| Executor::with_permit(gate, gate.take_permit(), None, |_| ())));
+        self.unwound = result.is_err();
       },
       | "release" | "dropCell" | "unwind" | "closeBoundary" | "complete" => {},
       | action => panic!("unknown fatal stop action: {action}"),
@@ -208,6 +212,8 @@ fn first_difference(run: &[FixtureStep]) -> Option<(usize, Observed, Observed)> 
     if step.state.phase != Phase::Idle {
       continue;
     }
+    // A drive that the model ends by `unwind` panics, and any other returns.
+    assert_eq!(driver.unwound, step.action == "unwind", "the drive before step {} ({})", index + 1, step.action);
     let rust = driver.observe();
     if rust != step.state {
       return Some((index + 1, step.state.clone(), rust));

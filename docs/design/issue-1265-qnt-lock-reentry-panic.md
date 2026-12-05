@@ -36,15 +36,15 @@ Rust の再生は、仕様が分けた手を1回の呼び出しの中で走ら�
 
 ### 原典との対応
 
-`pekko.jvm-exit-on-fatal-error` を切った系では、捕まえられなかった致命的な失敗のあと、uncaught handler が `terminate()` を呼ぶ（`ActorSystem.scala:894-896`）。終了は `whenTerminated` を完了させる（`ActorSystem.scala:1335-1363`）。actor の後片付けの失敗は終了を止めない。`finishTerminate` は `postStop` の失敗を捕まえて publish し、後の手を `finally` で全部走らせる（`dungeon/FaultHandling.scala:247-276`）。
+`pekko.jvm-exit-on-fatal-error` を切った系では、捕まえられなかった致命的な失敗のあと、uncaught handler が `terminate()` を呼ぶ（`ActorSystem.scala:894-896`）。`terminate()` は終了を始めて戻り、終了は非同期に進んで、終了 callback がすべて終わったあとに `whenTerminated` を完了させる（`ActorSystem.scala:1335-1363`）。actor の後片付けの失敗は終了を止めない。`finishTerminate` は `postStop` の失敗を捕まえて publish し、後の手を `finally` で全部走らせる（`dungeon/FaultHandling.scala:247-276`）。
 
-fraktor は、セルの drop を `finally` で囲めない。stop は、actor を executor の表からロックの中で取り出し、ロックを外してから、閉じた mailbox が返すセルを drop し、そのあと boundary を閉じて終了を完了させる（#957）。drop が panic すると stop から巻き戻るので、同じ呼び出しでは終了を完了できない。stop を囲む guard（`FatalOnUnwind`）が、boundary が開いているうちに系に致命の印を付け、次の駆動が stop をもう一度走らせて終える。原典は同じ `terminate` の中で終わり、fraktor は次の駆動で終わる。どちらも終了は完了する。この時点の差は #971 の `terminate_system` の経路からあり、`docs/pekko-differences.md` に「環境の違い」の行として置いた。
+fraktor は、セルの drop を `finally` で囲めない。stop は、actor を executor の表からロックの中で取り出し、ロックを外してから、閉じた mailbox が返すセルを drop し、そのあと boundary を閉じて終了を完了させる（#957）。drop が panic すると stop から巻き戻るので、同じ呼び出しでは終了を完了できない。stop を囲む guard（`FatalOnUnwind`）が、boundary が開いているうちに系に致命の印を付け、次の駆動が stop をもう一度走らせて終える。原典の終了は失敗のあともそのまま進んで終わり、fraktor の終了は次の駆動を待って終わる。どちらも終了は完了する。この時点の差は #971 の `terminate_system` の経路からあり、`docs/pekko-differences.md` に「環境の違い」の行として置いた。
 
 致命の印から走る stop は、系の終了 callback を走らせずに捨てる（`mark_fatal` と、印のある `stop_all`）。これは `docs/pekko-differences.md` の #480 の行（fatal unwind 後に利用者コードを再実行しない）のとおりで、この PR は変えない。`finish_fatal_termination` の経路では、直す前は drop の panic のあと callback は走るが終了は完了せず、直した後は終了が完了し callback は捨てられる。回帰の試験はこの後者を確かめる。
 
 ### 直したこと
 
-#971 で `terminate_system` の stop には guard があった。致命の印から駆動が始める stop（`Executor::with_permit`）と、致命的な配送が中断した終了を閉じる stop（`finish_fatal_termination`）には guard が無く、drop の panic で巻き戻ると印が消えたまま残り、終了が完了しなかった（#983）。両方を `stop_all_marking_fatal_on_unwind`（guard つきの `stop_all`）に替えた。issue の候補1である。ほかの `stop_all` の呼び出し（`terminate_system` と、そこから呼ぶ `finish_system_guardian`）は、`terminate_system` の guard の中にある。候補2（`stop_all` の中で `held` の drop の巻き戻しを受けて印を戻す）は、その guard と同じ印付けを `stop_all` の中にも持つことになるので採らない。
+#971 で `terminate_system` の stop には guard があった。致命の印から駆動が始める stop（`Executor::with_permit`）と、致命的な配送が中断した終了を閉じる stop（`finish_fatal_termination`）には guard が無く、drop の panic で巻き戻ると印が消えたまま残り、終了が完了しなかった（#983）。両方を `stop_all_marking_fatal_on_unwind` に替えた。これは `stop_all` の巻き戻しを `catch_unwind` で受け、受けた後で `mark_fatal` を呼び、panic を投げ直す。`mark_fatal` が捨てる終了 callback の drop を、巻き戻しの外で、1つずつ `ignore_unwind` で囲んで走らせるためである（巻き戻しの最中に callback の drop が panic すると、二重 panic でプロセスが落ちる）。issue の候補1である。ほかの `stop_all` の呼び出し（`terminate_system` と、そこから呼ぶ `finish_system_guardian`）は、`terminate_system` の guard の中にある。候補2（`stop_all` の中で `held` の drop の巻き戻しを受けて印を戻す）は、その guard と同じ印付けを `stop_all` の中にも持つことになるので採らない。
 
 ### 仕様
 
