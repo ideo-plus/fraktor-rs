@@ -43,7 +43,7 @@ Pekko v2.0.0 の原典 62 件のうち、`BoundedQueue` と `BlockingBoundedQueu
 
 期限付きの `offer` は上の表で移した。残る期限付きの `poll` 6 件は、取り出す側が待つ操作を要する。fraktor のメールボックスでは取り出す側は実行器に予定されて動き、空のキューで待たない。 [待機実装を追跡する #256](https://github.com/ideo-plus/fraktor-rs/issues/256)
 
-区分 B は JVM・Java のコレクションに固有で、Rust で同じ振る舞いを作れない前提（`null`、背後のキューの注入、排出先の引数との同一性、`java.util.Iterator.remove`）。区分 C は原典の `BoundedBlockingQueue` が持ち、fraktor の `MessageQueue` に無い操作（期限の無い `take`、期限付きの `poll`、`remove`、`contains`、`peek`、集合の操作、`remainingCapacity`、容量 0 の拒否、`notEmpty` の通知）。どちらも除外は人間の承認待ちで、承認まで台帳の `excluded` には入れない。
+区分 B は JVM・Java のコレクションに固有で、Rust で同じ振る舞いを作れない前提（`null`、背後のキューの注入、排出先の引数との同一性、`java.util.Iterator.remove`）。区分 C は原典の `BoundedBlockingQueue` が持ち、fraktor の `MessageQueue` に無い操作（期限の無い `take`、期限付きの `poll`、`remove`、`contains`、`peek`、集合の操作、`remainingCapacity`、容量 0 の拒否、`notEmpty` の通知）。区分 C は除外の候補にせず、`BoundedPriorityMailbox`・`BoundedStablePriorityMailbox` とそれが使う有界の blocking queue を移す enhancement（起票待ち）で移す。区分 B の除外はオーナーの承認待ちで、承認まで台帳の `excluded` には入れない。
 
 | 原典の節 | 開始行 | 区分 | 移植に足りない前提 |
 |---|---:|---|---|
