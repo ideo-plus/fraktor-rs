@@ -18,6 +18,16 @@ Usage:
 
 Each test runs with FRAKTOR_CONDITION_ONE_MESSAGES set to 1000 and to 2000. The
 llvm tools come from the active toolchain's `llvm-tools` component.
+
+The bounds come from crates/fraktor-actor/specs/condition_one_clones.qnt
+(#1158): crates/fraktor-actor/tests/condition_one_clones_sections.json, written
+by scripts/condition_one_clones_sections.py from the spec's sections, holds the
+clones and walks back of one message of each path (Queued, Wins, Refused). A
+test of a path must measure the spec's clones (`arc_clones`), walks back
+(`upgrades`) and both together (`atomic_ops`). The fixture also holds each
+mutant of scripts/quint_condition_one_mutants.py; with every test measured,
+each mutant must differ from the measurement on a path it changes, which the
+run names.
 """
 
 from __future__ import annotations
@@ -62,25 +72,23 @@ SITES = [
 KINDS = ["paths", "mailbox_endpoints", "boundary_endpoints", "routed_endpoints", "runs", "upgrades", "locks"]
 CLONES = ["paths", "mailbox_endpoints", "boundary_endpoints", "routed_endpoints", "runs"]
 
-# The clones and walks back per message, from the table of section 11.11.7:
-# `arc_clones` counts the clones of every kind and `atomic_ops` adds the walks
-# back. Locks are reported only, as the design says.
+SECTIONS = REPO / "crates/fraktor-actor/tests/condition_one_clones_sections.json"
+
+# The path of the spec that each test takes. `arc_clones` counts the clones of
+# every kind and `atomic_ops` adds the walks back. Locks are reported only, as
+# the design says.
 PREFIX = "kernel_crate::kernel::tests::ownership::"
-EXPECTED = {
-    PREFIX + "s1_queued_messages_hold_only_their_sender": {
-        "paths": 1,
-        "boundary_endpoints": 1,
-        "arc_clones": 2,
-        "atomic_ops": 2,
-    },
-    PREFIX + "s3_a_send_to_itself_under_run_one_releases_its_handles": {"arc_clones": 2, "atomic_ops": 2},
-    PREFIX + "testkit_a_send_that_wins_the_reservation_releases_its_run": {"arc_clones": 3, "atomic_ops": 4},
-    PREFIX + "s4_two_actors_that_answer_each_other_release_their_handles": {"arc_clones": 3, "atomic_ops": 4},
-    PREFIX + "refused_a_send_to_a_stopped_actor_releases_its_handles": {
-        "arc_clones": 4,
-        "atomic_ops": 4,
-        "upgrades": 0,
-    },
+PATH_OF = {
+    PREFIX + "s1_queued_messages_hold_only_their_sender": "Queued",
+    PREFIX + "s3_a_send_to_itself_under_run_one_releases_its_handles": "Queued",
+    PREFIX + "testkit_a_send_that_wins_the_reservation_releases_its_run": "Wins",
+    PREFIX + "s4_two_actors_that_answer_each_other_release_their_handles": "Wins",
+    PREFIX + "refused_a_send_to_a_stopped_actor_releases_its_handles": "Refused",
+}
+# What the spec does not model: the kinds of the clones of S1, and the default
+# listener, which queues the refused message's dead letter as another message.
+KIND_COUNTS = {
+    PREFIX + "s1_queued_messages_hold_only_their_sender": {"paths": 1, "boundary_endpoints": 1},
     PREFIX + "refused_with_the_default_listener_queues_its_dead_letters": {
         "paths": 4,
         "mailbox_endpoints": 3,
@@ -88,6 +96,36 @@ EXPECTED = {
         "arc_clones": 8,
     },
 }
+TESTS = list(dict.fromkeys([*PATH_OF, *KIND_COUNTS]))
+
+
+def section_counts(section: dict[str, int]) -> dict[str, int]:
+    """The counts one message of a section of the spec makes."""
+    clones, upgrades = section["clones"], section["upgrades"]
+    return {"arc_clones": clones, "upgrades": upgrades, "atomic_ops": clones + upgrades}
+
+
+def expected_counts(sections: dict, test: str) -> dict[str, int]:
+    path = PATH_OF.get(test)
+    spec = section_counts(sections["spec"][path]) if path else {}
+    return {**spec, **KIND_COUNTS.get(test, {})}
+
+
+def mutant_differences(sections: dict, measured: dict[str, dict[str, Fraction]]) -> dict[str, list[str]]:
+    """For each mutant, the tests whose measurement differs from it, on the counts that differ."""
+    differences = {}
+    for name, mutant in sections["mutants"].items():
+        found = []
+        for test, path in PATH_OF.items():
+            if test not in measured:
+                continue
+            counts = section_counts(mutant["paths"][path])
+            differ = [f"{kind} measured {float(measured[test][kind]):g}, mutant {value}"
+                      for kind, value in counts.items() if measured[test][kind] != value]
+            if differ:
+                found.append(f"{test.rsplit('::', 1)[-1]} ({path}): {'; '.join(differ)}")
+        differences[name] = found
+    return differences
 
 
 def site_line(site: Site) -> int:
@@ -172,8 +210,10 @@ def main() -> int:
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
+    sections = json.loads(SECTIONS.read_text())
     failed = []
-    for test in args.test or list(EXPECTED):
+    measured = {}
+    for test in args.test or TESTS:
         low, low_passed = measure(args.binary, test, LOW, args.out)
         high, high_passed = measure(args.binary, test, HIGH, args.out)
         if not (low_passed and high_passed):
@@ -183,9 +223,17 @@ def main() -> int:
         per_message["atomic_ops"] = per_message["arc_clones"] + per_message["upgrades"]
         print(f"{test}: per message " + ", ".join(f"{kind} {float(value):g}" for kind, value in per_message.items()))
         print(f"{test}: {LOW} messages {low}; {HIGH} messages {high}")
-        for kind, expected in EXPECTED.get(test, {}).items():
+        measured[test] = per_message
+        for kind, expected in expected_counts(sections, test).items():
             if per_message[kind] != expected:
                 failed.append(f"{test}: {kind} per message is {float(per_message[kind]):g}, expected {expected}")
+    # The negative control needs every test of a path.
+    if not args.test:
+        for name, found in mutant_differences(sections, measured).items():
+            if found:
+                print(f"mutant {name} ({sections['mutants'][name]['breaks']}) rejected at " + ", ".join(found))
+            else:
+                failed.append(f"mutant {name}: no measured path differs from it")
     for failure in failed:
         print(f"::error::{failure}")
     return 1 if failed else 0

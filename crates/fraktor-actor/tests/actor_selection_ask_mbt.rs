@@ -14,8 +14,16 @@
 //
 // This file has been modified from the Apache Pekko original.
 
+// Replays the named runs of `specs/actor_selection_ask.qnt` on a real
+// selection ask and `resolve_one` (the quint job). The negative control
+// (#1160) replays the run of each of three mutants of the spec, without the
+// runs' expectations: the second ask reuses the first one's sender, a clock
+// replacement expires the timed ask, and a zero caller wait resolves the
+// selection before its `Identify` is delivered. The replay must stop at the
+// command the mutant changes, on the field it changes.
+
 use core::time::Duration;
-use std::{io, sync::Arc};
+use std::{cell::RefCell, io, rc::Rc, sync::Arc};
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_kernel::kernel::actor::ResolveOneFuture;
@@ -25,8 +33,8 @@ use fraktor_actor_kernel::kernel::pattern::{AskError, AskFuture};
 use fraktor_actor_kernel::kernel::timeout::Timeout;
 use fraktor_actor_port::Clock;
 use fraktor_testkit::{test_actors::echo_actor_props, test_kit::TestProbe};
-use quint_connect::{quint_test, Config, Driver, Result, State, Step};
-use serde::{de::DeserializeOwned, Deserialize};
+use quint_connect::{quint_test, runner, Config, Driver, Result, State, Step};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 
 struct FixedClock(Duration);
 
@@ -55,7 +63,7 @@ enum ResolveResult {
   IdentifiedTarget,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Observation {
   timed: AskResult,
@@ -217,4 +225,202 @@ fn replies_across_clock_replacement() -> impl Driver {
 #[ignore = "requires the repository's pinned quint on PATH"]
 fn identify_after_zero_wait() -> impl Driver {
   SelectionAskDriver::new()
+}
+
+/// The first command after which the replay differs from its model.
+#[derive(Debug)]
+struct Divergence {
+  command: String,
+  model: Observation,
+  rust: Observation,
+}
+
+#[derive(Debug, Default)]
+struct Watch {
+  command: String,
+  divergence: Option<Divergence>,
+}
+
+/// [`SelectionAskDriver`] with each state compared through [`Watched`], which
+/// keeps the first divergence.
+struct WatchedDriver {
+  driver: SelectionAskDriver,
+  watch: Rc<RefCell<Watch>>,
+}
+
+/// A state of the replay. The runner compares the model's state, which has
+/// no watch, with the replay's.
+#[derive(Debug)]
+struct Watched {
+  observation: Observation,
+  watch: Option<Rc<RefCell<Watch>>>,
+}
+
+impl<'de> Deserialize<'de> for Watched {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+    Observation::deserialize(deserializer).map(|observation| Self { observation, watch: None })
+  }
+}
+
+impl PartialEq for Watched {
+  fn eq(&self, other: &Self) -> bool {
+    let same = self.observation == other.observation;
+    let (model, rust) = if self.watch.is_some() { (other, self) } else { (self, other) };
+    if let (false, Some(watch)) = (same, rust.watch.as_ref()) {
+      let mut watch = watch.borrow_mut();
+      if watch.divergence.is_none() {
+        let command = watch.command.clone();
+        watch.divergence =
+          Some(Divergence { command, model: model.observation.clone(), rust: rust.observation.clone() });
+      }
+    }
+    same
+  }
+}
+
+impl Driver for WatchedDriver {
+  type State = Watched;
+
+  fn config() -> Config {
+    SelectionAskDriver::config()
+  }
+
+  fn step(&mut self, step: &Step) -> Result {
+    self.watch.borrow_mut().command.clone_from(&step.action_taken);
+    self.driver.step(step)
+  }
+}
+
+impl State<WatchedDriver> for Watched {
+  fn from_driver(driver: &WatchedDriver) -> Result<Self> {
+    Ok(Self { observation: Observation::from_driver(&driver.driver)?, watch: Some(Rc::clone(&driver.watch)) })
+  }
+}
+
+/// `source` without the `.expect(...)` of its runs: a mutant breaks what the
+/// runs expect, and `quint test` writes no trace for a run that fails.
+fn without_expects(source: &str) -> String {
+  let mut kept = String::new();
+  let mut rest = source;
+  while let Some(at) = rest.find(".expect(") {
+    kept.push_str(&rest[..at]);
+    let mut depth = 0_usize;
+    let mut end = rest.len();
+    for (offset, ch) in rest[at..].char_indices() {
+      match ch {
+        | '(' => depth += 1,
+        | ')' => {
+          depth -= 1;
+          if depth == 0 {
+            end = at + offset + 1;
+            break;
+          }
+        },
+        | _ => {},
+      }
+    }
+    rest = &rest[end..];
+  }
+  kept.push_str(rest);
+  kept
+}
+
+struct Mutant {
+  name: &'static str,
+  /// One-place changes of the spec; the last ones cut the run after the
+  /// command the mutant changes, where the rest of the run is not enabled.
+  edits: &'static [(&'static str, &'static str)],
+  run: &'static str,
+  at: &'static str,
+  differs: fn(&Observation, &Observation) -> bool,
+}
+
+const SPEC: &str = "specs/actor_selection_ask.qnt";
+
+const MUTANTS: [Mutant; 3] = [
+  // Both asks report the same sender.
+  Mutant {
+    name: "shared-sender",
+    edits: &[(
+      "{ ...observed, untimed: AwaitingReply, distinctSenders: observed.timed != NoAsk }",
+      "{ ...observed, untimed: AwaitingReply, distinctSenders: false }",
+    )],
+    run: "repliesAcrossClockReplacementTest",
+    at: "AskUntimed",
+    differs: |model, rust| model.distinct_senders != rust.distinct_senders,
+  },
+  // Replacing the clock with one past the timeout expires the timed ask.
+  Mutant {
+    name: "clock-expires-the-ask",
+    edits: &[
+      ("record(PollTimed, { ...observed, timed: WaitLimit })", "record(PollTimed, { ...observed, timed: DeadlineExpired })"),
+      (
+        "    .then(replyTimed)\n    .expect(invariant and observed.distinctSenders and observed.timed == Reply(TimedReply))",
+        "",
+      ),
+    ],
+    run: "repliesAcrossClockReplacementTest",
+    at: "PollTimed",
+    differs: |model, rust| model.timed != rust.timed,
+  },
+  // A zero caller wait resolves the selection before Identify is delivered.
+  Mutant {
+    name: "resolved-before-identify",
+    edits: &[
+      (
+        "record(PollResolve, { ...observed, resolution: WaitLimitWithIdentifyQueued })",
+        "record(PollResolve, { ...observed, resolution: IdentifiedTarget })",
+      ),
+      ("    .then(deliverIdentify)\n    .expect(invariant and observed.resolution == IdentifiedTarget)", ""),
+    ],
+    run: "identifyAfterZeroWaitTest",
+    at: "PollResolve",
+    differs: |model, rust| model.resolution != rust.resolution,
+  },
+];
+
+/// Replays the run of `mutant` and returns the replay's result with the first
+/// divergence.
+fn replay_mutant(mutant: &Mutant) -> (Result, Option<Divergence>) {
+  let mut source = std::fs::read_to_string(SPEC).expect("read the spec");
+  for (from, to) in mutant.edits {
+    assert_eq!(source.matches(from).count(), 1, "the {} mutation names one place in the spec", mutant.name);
+    source = source.replacen(from, to, 1);
+  }
+  let dir = std::env::temp_dir().join(format!("fraktor-selection-ask-mutant-{}-{}", std::process::id(), mutant.name));
+  std::fs::create_dir_all(&dir).expect("create the mutant directory");
+  let spec = dir.join("actor_selection_ask.qnt");
+  std::fs::write(&spec, without_expects(&source)).expect("write the mutant");
+  let config = runner::Config {
+    test_name: format!("{} {}", mutant.run, mutant.name),
+    gen_config: runner::TestConfig {
+      spec: spec.to_str().expect("a UTF-8 temporary path").to_string(),
+      main: None,
+      test: mutant.run.to_string(),
+      max_samples: Some(1),
+      seed: "0x569".to_string(),
+    },
+  };
+  let watch = Rc::new(RefCell::new(Watch::default()));
+  let result = runner::run_test(WatchedDriver { driver: SelectionAskDriver::new(), watch: Rc::clone(&watch) }, config);
+  let _ = std::fs::remove_dir_all(&dir);
+  let divergence = watch.borrow_mut().divergence.take();
+  (result, divergence)
+}
+
+#[test]
+#[ignore = "requires the repository's pinned quint on PATH"]
+fn the_selection_rejects_each_mutant_at_the_command_it_changes() {
+  let mut failures = Vec::new();
+  for mutant in &MUTANTS {
+    match replay_mutant(mutant) {
+      | (Err(_), Some(divergence))
+        if divergence.command == mutant.at && (mutant.differs)(&divergence.model, &divergence.rust) => {},
+      | (result, divergence) => failures.push(format!(
+        "{} ({}): expected a rejection after {} on the field it changes, got {result:?} with {divergence:?}",
+        mutant.name, mutant.run, mutant.at
+      )),
+    }
+  }
+  assert!(failures.is_empty(), "the selection does not reject these mutants as named:\n{}", failures.join("\n"));
 }
