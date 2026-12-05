@@ -174,7 +174,7 @@ impl Replay {
   }
 }
 
-fn replay(steps: &[Step]) -> Result<(), Difference> {
+fn replay(steps: &[Step]) -> Result<(), Box<Difference>> {
   let mut replay = Replay::new();
   for step in steps {
     match step.action.as_str() {
@@ -187,7 +187,7 @@ fn replay(steps: &[Step]) -> Result<(), Difference> {
     }
     let actual = replay.observe();
     if actual != step.obs {
-      return Err(Difference { action: step.action.clone(), model: step.obs.clone(), actual });
+      return Err(Box::new(Difference { action: step.action.clone(), model: step.obs.clone(), actual }));
     }
   }
   Ok(())
