@@ -444,3 +444,13 @@ fn a_selection_ask_prefixes_its_temporary_name_with_the_url_encoded_selection_pa
 
   assert_eq!(selection.temp_name_prefix(), "_user_a+b_x%241");
 }
+
+#[test]
+fn an_ask_to_the_root_guardian_returns_a_future_instead_of_panicking() {
+  let system = system();
+  let root = system.resolve_actor_ref(&system.dead_letters().path().parent());
+
+  let ask = root.ask_with_timeout("question", Timeout::new(Duration::from_millis(10)));
+
+  assert!(!matches!(ask.try_await_result(Duration::ZERO), Ok(_)), "the root guardian does not answer");
+}

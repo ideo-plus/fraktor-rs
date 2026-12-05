@@ -129,9 +129,9 @@ impl ActorRef {
   }
 
   fn start_ask<M: core::any::Any + Send + Sync>(&self, message: M, deadline: AskDeadline) -> AskFuture {
-    let path = self.path();
+    let prefix = self.path().name().replace('/', "_");
     AskFuture::new(
-      self.start_ask_with(path.name(), deadline, AskTimer::LINKED, |replier| self.tell(Message::new(message), replier)),
+      self.start_ask_with(&prefix, deadline, AskTimer::LINKED, |replier| self.tell(Message::new(message), replier)),
     )
   }
 }
