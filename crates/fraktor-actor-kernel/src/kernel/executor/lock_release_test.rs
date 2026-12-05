@@ -100,7 +100,7 @@ impl Locks {
       slot.with(|_| ());
     }
     let tables = self.tables()?;
-    tables.tree.child_of(&tables.user_guardian.path(), "lock-release-probe");
+    tables.tree.child_of(&tables.user_guardian().path(), "lock-release-probe");
     tables.manual.is_empty();
     Some(tables.actor_count())
   }
