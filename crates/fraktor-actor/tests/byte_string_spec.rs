@@ -1764,6 +1764,8 @@ mod group1_properties {
 }
 
 mod fixed_cases {
+  use std::hash::{DefaultHasher, Hash, Hasher};
+
   use super::{copy_of, shared, ByteString};
 
   fn sliced(bytes: &[u8]) -> ByteString {
@@ -2077,7 +2079,9 @@ mod fixed_cases {
 
   // "ByteString equality" must (L1926)
   mod equality {
-    use super::{copy_of, join, sliced, whole, ByteString};
+    use std::collections::HashSet;
+
+    use super::{copy_of, hash_of, join, sliced, whole, ByteString};
 
     const SIZES: [usize; 17] = [0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 127, 128, 1000];
 
@@ -2169,6 +2173,35 @@ mod fixed_cases {
       assert_ne!(Some(bs.clone()), None);
       assert_ne!(None, Some(bs));
     }
+
+    // "agree with hashCode for all internal representations" (L1966)
+    #[test]
+    fn agrees_with_hash_code_for_all_internal_representations() {
+      for size in SIZES {
+        let bytes = sample(size);
+        for (left_name, left) in representations(&bytes) {
+          for (right_name, right) in representations(&bytes) {
+            assert_eq!(hash_of(&left), hash_of(&right), "size {size}, {left_name} vs {right_name}");
+          }
+        }
+      }
+    }
+
+    // "let equal ByteStrings of different representations share a Set entry" (L2037)
+    #[test]
+    fn lets_equal_byte_strings_of_different_representations_share_a_set_entry() {
+      for size in SIZES.into_iter().filter(|&size| size > 0) {
+        let set: HashSet<ByteString> = representations(&sample(size)).into_iter().map(|(_, value)| value).collect();
+        assert_eq!(set.len(), 1, "size {size}");
+      }
+    }
+  }
+
+  // Original: `hashCode`, here the value of `Hash` under `DefaultHasher`.
+  fn hash_of(value: &ByteString) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
   }
 
   // ByteString1(array): the range over the whole array.
@@ -2204,8 +2237,8 @@ mod fixed_cases {
   // "ByteStrings" must (L545), the searches of the public API.
   mod byte_strings_search {
     use super::{
-      check_index_of, check_index_of_from, join, multi_byte_strings_sample, multi_byte_strings_with_empty_components,
-      shared, sliced, ByteString,
+      check_index_of, check_index_of_from, hash_of, join, multi_byte_strings_sample,
+      multi_byte_strings_with_empty_components, shared, sliced, ByteString,
     };
 
     fn abc_efg() -> ByteString {
@@ -2308,6 +2341,50 @@ mod fixed_cases {
     fn index_of_specialized_from_offset() {
       check_index_of_from_common(&ByteString::from_shared_range(shared(b"xyzabc"), 3, 2));
       check_index_of_from(&multi_byte_strings_sample(), &[(0xff, 0, Some(0)), (0xff, 17, Some(18)), (0xfe, 17, None)]);
+    }
+
+    fn check_contains() {
+      assert!(!ByteString::empty().contains(5));
+      let byte_string1 = sliced(b"abc");
+      assert!(byte_string1.contains(b'a'));
+      assert!(byte_string1.contains(b'c'));
+      assert!(!byte_string1.contains(b'd'));
+      let byte_string2 = byte_string1.concat(&sliced(b"def"));
+      for elem in *b"acdf" {
+        assert!(byte_string2.contains(elem), "{elem}");
+      }
+      assert!(!byte_string1.contains(b'z'));
+    }
+
+    // "contains" (L1115)
+    #[test]
+    fn contains() {
+      check_contains();
+    }
+
+    // "contains (specialized)" (L1128)
+    #[test]
+    fn contains_specialized() {
+      check_contains();
+    }
+
+    // "return same hashCode" (L1727). `hashCode` is the `Hash` value.
+    #[test]
+    fn returns_same_hash_code() {
+      let slice0 = sliced(b"xyz");
+      let slice1 = sliced(b"xyzabc");
+      let slice2 = sliced(b"12345");
+      let long = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let long2 = sliced(b"abcdefghijklmnopqrstuvwxyz");
+      let byte_strings = join([long.clone(), long.clone()]);
+      let byte_strings2 = join([long.clone(), long.clone()]);
+      for value in [&slice0, &slice1, &slice2, &long, &byte_strings] {
+        assert_eq!(hash_of(value), hash_of(value), "{value}");
+      }
+      assert_eq!(hash_of(&long), hash_of(&long2));
+      assert_eq!(long2, long);
+      assert_eq!(hash_of(&byte_strings), hash_of(&byte_strings2));
+      assert_eq!(byte_strings2, byte_strings);
     }
   }
 
@@ -2531,6 +2608,18 @@ mod fixed_cases {
       let bss3 = join([ranged(&[0xff, 0x80]), ranged(&[0]), ranged(&[0x7f])]);
       assert_eq!(collect(&bss3), [0xff, 0x80, 0, 0x7f]);
       assert_eq!(collect(&ByteString::empty()), Vec::<u8>::new());
+    }
+
+    // "map bytes correctly on each concrete type" (L2756)
+    #[test]
+    fn maps_bytes_correctly_on_each_concrete_type() {
+      let inc = |b: u8| b.wrapping_add(1);
+      assert_eq!(whole(&[1, 2, 3]).map(inc).to_vec(), [2, 3, 4]);
+      assert_eq!(ByteString::from_shared_range(shared(&[0, 1, 2, 3, 4]), 1, 3).map(inc).to_vec(), [2, 3, 4]);
+      assert_eq!(ab_cd().map(inc), ByteString::from_string("bcde"));
+      let bss3 = join([ranged(&[0xff, 0xfe]), ranged(&[0, 1]), ranged(&[126, 127])]);
+      assert_eq!(bss3.map(inc).to_vec(), [0, 0xff, 1, 2, 127, 0x80]);
+      assert_eq!(ByteString::empty().map(inc), ByteString::empty());
     }
 
     // "slice returns correct result on ByteString1 with all boundary combinations" (L2793).
@@ -2790,6 +2879,20 @@ mod a_byte_string_builder {
         builder.add_all(array2.iter().copied());
         let expected = [&array1[..], bs1.bytes(), bs2.bytes(), bs3.bytes(), &array2[..]].concat();
         assert_eq!(builder.result().to_vec(), expected);
+      });
+    }
+  }
+
+  // "have correct empty info" when (L3527)
+  mod have_correct_empty_info {
+    use super::*;
+
+    // "is empty" (L3528). `arbitraryByteStringBuilder` (L183) is a new
+    // builder each time.
+    #[test]
+    fn is_empty() {
+      check("ByteStringBuilder have correct empty info when is empty", |_| {
+        assert!(ByteString::new_builder().is_empty());
       });
     }
   }

@@ -1,6 +1,6 @@
 # ByteStringSpec のケースと公開 API の対応
 
-Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件、#190 の続きで今の公開 API で書ける35件を移植し、残りは146件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
+Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件ある。#190 の249件は着手時の目安である。#290 で群1の43件、#704 で22件、#190 の続きで今の公開 API で書ける35件と、数行で足せる公開 API（`contains`、`map`、`Hash`、`ByteStringBuilder::is_empty`）を足して7件を移植し、残りは139件である。各表の行番号は原典でケースが始まる行を指す。原典の節名とケース名は既存設計の §3 にある。[原典](https://github.com/apache/pekko/blob/v2.0.0/actor-tests/src/test/scala/org/apache/pekko/util/ByteStringSpec.scala) · [7群のケース一覧](issue-190-bytestring.md#3-群ごとのケースの一覧と足す本体)
 
 ## #704 で移植した22件
 
@@ -52,7 +52,7 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 2399、2406 | `iterator().for_each(…)`、`iterator().fold(…)` |
 | 2411、2417、2428、2439、2447 | `to_vec`、`slice`、`take`、`drop`、`grouped`、`copy_to_array` |
 
-## #190 の続きで移植した35件
+## #190 の続きで移植した42件
 
 原典のメソッドに当たる公開 API があるケースだけを移した。別の API で代わりに確かめられても、原典のメソッドに当たる API が無いケースは移さず、下の未移植に残した（たとえば `lastIndexOf` を `index_of` で、範囲付きの `decodeString` を `slice(…).decode_string()` で書くことはしない）。Scala の列や反復子から受け継いだ汎用の操作（`foreach`、`toSeq`、`length`、`duplicate`、`takeWhile` など）は、群1と同じく Rust の `Iterator` の操作に対応させた。
 
@@ -67,20 +67,24 @@ Pekko v2.0.0 の `ByteStringSpec.scala` には `"ケース名" in {` が246件�
 | 2030 | `Option<ByteString>` の `PartialEq`。等価は `ByteString` どうしに限るので、原典の `String`・`Int` との比較は型検査で書けない（`byte_string_value.rs` の `impl PartialEq for ByteString` だけ）。原典の `null` は `None` に置き換えた（オーナーの判断） |
 | 3030、3043、3053、3058、3073、3078、3083、3088、3093、3098、3105、3110、3116、3127 | `ByteIterator` の `Iterator` の操作（`chain`、`next`、`count`、`clone`、`take_while`、`skip_while`、`position`、`index_of`、`collect`、`for_each`、`fold`、`skip`、`take`）。`likeVecIt` の `Vector` はモデルのバイト列 |
 | 3422 | `ByteStringBuilder::add_all`、`append`、`result` |
+| 1115、1128 | `contains`（この PR で足した） |
+| 1727、1966、2037 | `Hash`（この PR で足した。表現によらず、等しい値は同じハッシュ）。`hashCode` は `DefaultHasher` の値で比べる |
+| 2756 | `map`（この PR で足した） |
+| 3528 | `ByteStringBuilder::is_empty`（この PR で足した） |
 
-## 未移植の146件
+## 未移植の139件
 
-原典のメソッドに当たる公開 API が無い139件は、足りない API の群ごとに bug へ分けた。各 bug の本文に、移した試験のコードと原典の行を置いた。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement に分けた（オーナーの判断）。
+原典のメソッドに当たる公開 API が無い132件は、足りない API の群ごとに、続きの PR で API を足して移す（1群1 PR を目安、オーナーの判断 2026-12-06）。API の形は原典から決める。原典が `-1` や `null` で「無い」を表すものは `Option`、原典が例外を投げる前提条件の違反（範囲外）は panic（`#[should_panic]` の試験で移す）、位置と長さは `usize` にして負の値を型で書けなくする、原典が戻り値で失敗を返すものは `Result`。形が原典から決まらないものだけ bug にする。Java 直列化の7件は、fraktor の直列化で同じ振る舞いを作る enhancement に分けた（オーナーの判断）。
 
 | 群 | 件数 | 原典の行 | 足りない公開 API |
 |---|---|---|---|
-| 検索と照合 | 17 | 726、820、885、1115、1128、1141、1238、1252、1301、1357、1409、1473、1519、1595、1646、2811、2821 | `lastIndexOf`（終端付きも）、`contains`、範囲付きの `indexOf`、`containsSlice`、`indexOfSlice`、`lastIndexOfSlice`、`startsWith`、`endsWith`。2811・2821 の `Seq[Int]` は型で渡せないので、値で比べる部分を移す（オーナーの判断） |
-| ハッシュと列との等価 | 4 | 1727、1966、2017、2037 | `Hash`（表現によらず等しい値は同じハッシュ）、バイト列（`[u8]`・`Vec<u8>`）との等価 |
+| 検索と照合 | 15 | 726、820、885、1141、1238、1252、1301、1357、1409、1473、1519、1595、1646、2811、2821 | `lastIndexOf`（終端付きも）、範囲付きの `indexOf`、`containsSlice`、`indexOfSlice`、`lastIndexOfSlice`、`startsWith`、`endsWith`。2811・2821 の `Seq[Int]` は型で渡せないので、値で比べる部分を移す（オーナーの判断） |
+| バイト列との等価 | 1 | 2017 | バイト列（`[u8]`・`Vec<u8>`）との等価と、同じバイト列と同じハッシュ |
 | コピー元の位置付きの `copyToArray` | 5 | 1770、1793、1805、1812、1822 | `copyToArray(srcOffset, dest, destOffset, len)` |
 | 範囲付きの `decodeString` | 5 | 1861、1880、1889、1895、1907 | `decodeString(charset, from, until)` |
-| 位置を指定した整数の読み取り | 8 | 2541、2563、2587、2611、2623、2643、2663、2901 | `readShortBE`・`LE`、`readIntBE`・`LE`、`readLongBE`・`LE` と範囲外のエラー。2901 は `Hash` と `copyToBuffer` にもよる |
+| 位置を指定した整数の読み取り | 8 | 2541、2563、2587、2611、2623、2643、2663、2901 | `readShortBE`・`LE`、`readIntBE`・`LE`、`readLongBE`・`LE` と範囲外の panic。2901 は `copyToBuffer` にもよる |
 | `copyToBuffer` | 3 | 3210、3222、3287 | `copyToBuffer(buffer)`、`copyToBuffer(buffer, offset)` |
 | `ByteIterator` の読み出し | 20 | 3038、3048、3067、3138、3153、3166、3174、3182、3348、3357、3367、3372、3377、3382、3387、3392、3397、3402、3407、3412 | `head`、`hasNext`、`span`、`copyToArray`、`getBytes`、`getByteString`、`asInputStream`、`getShorts`・`getInts`・`getLongs`、`getFloat`・`getDouble` と配列版 |
-| `ByteStringBuilder` の書き込み | 75 | 2737、2835、2846、2856、2868、2881、2891、3439、3451、3465〜3520 の12件、3528、3533、3542〜3593 の10件、3605〜3664 の10件、3676〜3751 の11件、3763〜3840 の11件、3852〜3903 の10件 | `putByte`、`putBytes`、`asOutputStream`、`putShort`・`putInt`・`putLong`・`putLongPart`・`putFloat`・`putDouble` と配列版、`length`、`isEmpty`・`nonEmpty`、`sizeHint`、`clear` |
-| `map` と `toArrayUnsafe` | 2 | 2529、2756 | `toArrayUnsafe`、`map` |
+| `ByteStringBuilder` の書き込み | 74 | 2737、2835、2846、2856、2868、2881、2891、3439、3451、3465〜3520 の12件、3533、3542〜3593 の10件、3605〜3664 の10件、3676〜3751 の11件、3763〜3840 の11件、3852〜3903 の10件 | `putByte`、`putBytes`、`asOutputStream`、`putShort`・`putInt`・`putLong`・`putLongPart`・`putFloat`・`putDouble` と配列版、`length`、`nonEmpty`（`putByte` による）、`sizeHint`、`clear` |
+| `toArrayUnsafe` | 1 | 2529 | `toArrayUnsafe` |
 | 直列化 | 7 | 2462、2468、2475、2486、2497、2506、2515 | Java の `ObjectOutputStream`・`writeReplace` に当たる fraktor の直列化（#1185 待ち） |
