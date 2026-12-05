@@ -53,7 +53,7 @@ Pekko v2.0.0 の `actor-tests` の FSMTimingSpec と ActorRefSpec を Rust へ�
 
 ## 台帳
 
-2 ノードとも `status: red` とし、`cases` に原典の実数を書いた（FSMTimingSpec は total 10・ported 8・passing 8、ActorRefSpec は total 12・ported 10・passing 10、`excluded` は空）。`triage.reason` に未移植のケースと待ち先を書いた。待ち先が入ってケースを移せたら green にする。#198 は待ち先が片づくまで開けておく。
+2 ノードとも `status: red` とし、`cases` に原典の実数を書いた（FSMTimingSpec は total 10・ported 8・passing 8、ActorRefSpec は total 12・ported 10・passing 10、`excluded` は空）。`triage.reason` に未移植のケースと待ち先を書いた。待ち先が入ってケースを移せたら green にする。ActorRefSpec は、ケース 3・4 の移植に加えて、ケース 5 で延ばしたバイト列の往復（設計 §1.5 の決定 3）も直列化の移植（#1185）のあとに戻してから green にする。#198 は待ち先が片づくまで開けておく。
 
 ## 原典と違う振る舞い
 
