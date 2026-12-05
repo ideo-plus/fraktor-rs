@@ -69,6 +69,7 @@ impl Actor for ObserveDeliveries {
 struct Snapshot {
   rate: bool,
   deliveries: Deliveries,
+  idle: bool,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +141,7 @@ impl World {
       | "advancePeriod" => {
         self.clock.0.fetch_add(1, Ordering::Relaxed);
       },
+      | "checkTermination" | "endRound" => {},
       | _ => panic!("unknown action {action}"),
     }
     self.system.run_until_idle();
@@ -163,7 +165,7 @@ fn replay(steps: &[Step]) -> Result<(), Mismatch<'_>> {
   for (index, step) in steps.iter().enumerate().skip(1) {
     let observed = world.apply(&step.action);
     let expected = step.s.deliveries;
-    if observed != expected {
+    if step.s.idle && observed != expected {
       return Err(Mismatch { index, action: &step.action, expected, observed });
     }
   }
@@ -190,8 +192,8 @@ fn repeating_message_scheduler_rejects_a_second_dead_letter() {
     assert_eq!(
       replay(steps),
       Err(Mismatch {
-        index: 7,
-        action: "advancePeriod",
+        index: 15,
+        action: "endRound",
         expected: Deliveries { live: 2, dead: 2 },
         observed: Deliveries { live: 2, dead: 1 },
       }),
