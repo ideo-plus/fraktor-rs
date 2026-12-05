@@ -29,16 +29,18 @@ use std::time::Duration;
 
 use fraktor_actor::adaptor::ChannelBoundary;
 use fraktor_actor_adaptor_std::{RevolverSchedulerDriver, SystemClock};
+use fraktor_actor_kernel::kernel::actor::logging::{Error as LogError, LogEvent};
 use fraktor_actor_kernel::kernel::actor::{Actor, ActorContext, Props, SchedulerSettings};
 use fraktor_actor_kernel::kernel::actor_ref::ActorRef;
 use fraktor_actor_kernel::kernel::actor_system::{ActorSystem, WeakActorSystem};
+use fraktor_actor_kernel::kernel::event::EventClass;
 use fraktor_actor_kernel::kernel::message::Message;
 use fraktor_actor_kernel::kernel::scheduler::{
   Cancellable, FnSchedulerTask, InlineTaskExecutor, LightArrayRevolverScheduler, ScheduleError, Scheduler,
   SchedulerTask, TaskExecutor,
 };
 use fraktor_actor_kernel::kernel::setup::ActorSystemSetup;
-use fraktor_actor_kernel::kernel::supervision::SupervisorStrategy;
+use fraktor_actor_kernel::kernel::supervision::{RestartWindow, SupervisorStrategy};
 use fraktor_actor_port::scheduler::TickOutcome;
 use fraktor_actor_port::Clock;
 
@@ -94,6 +96,59 @@ fn drive_system_for(system: &mut ActorSystem, clock: &ManualClock, total: Durati
     drain_ticks_at_current_time(system);
     system.run_until_idle();
   }
+}
+
+/// One error event as Pekko's `EventFilter[Exception](message)` observes it.
+struct RecordedError {
+  source: String,
+  message: String,
+  cause: Option<String>,
+}
+
+/// Records the error events the system publishes.
+fn record_errors(system: &mut ActorSystem) -> Arc<Mutex<Vec<RecordedError>>> {
+  let errors = Arc::new(Mutex::new(Vec::new()));
+  let recorded = Arc::clone(&errors);
+  let probe = system.function_ref("error-probe", move |_: &ActorRef, message: Message| {
+    if let Some(error) = message.downcast_ref::<LogError>() {
+      recorded.lock().unwrap().push(RecordedError {
+        source: error.log_source().to_string(),
+        message: error.message().to_string(),
+        cause: error.cause_name().map(ToString::to_string),
+      });
+    }
+  });
+  assert!(system.event_stream().subscribe(Some(probe), EventClass::of::<LogError>()).unwrap());
+  system.run_until_idle();
+  errors
+}
+
+/// Deterministic stand-in for the `ThreadLocalRandom` the original draws
+/// delays from, so a failing run can be replayed.
+struct Lcg(u64);
+
+impl Lcg {
+  fn new(seed: u64) -> Self {
+    Self(seed)
+  }
+
+  fn below(&mut self, bound: u64) -> u64 {
+    self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+    (self.0 >> 33) % bound
+  }
+}
+
+/// Moves the wheel until it asks to sleep, and returns how long, as the
+/// original's `expectWait` reads the timer thread's next wait.
+fn drain_until_sleep(system: &ActorSystem) -> Duration {
+  for _ in 0..10_000 {
+    match system.advance_scheduler_tick() {
+      | TickOutcome::Advanced => {},
+      | TickOutcome::Sleep(wait) => return wait,
+      | TickOutcome::Stopped => panic!("the scheduler stopped"),
+    }
+  }
+  panic!("the scheduler never asked to sleep")
 }
 
 fn drain_ticks_at_current_time(system: &ActorSystem) {
@@ -741,27 +796,34 @@ fn schedule_once_handles_timeouts_equal_to_multiple_of_wheel_period() {
 #[test]
 fn schedule_once_survives_being_stressed_without_cancellation() {
   let (mut system, clock) = default_system_with_clock();
-  let count = Arc::new(AtomicUsize::new(0));
   let exec = system.default_task_executor();
-  let n = 5_000usize;
+  let n = 100_000usize;
+  let fired = Arc::new(AtomicUsize::new(0));
+  let premature = Arc::new(AtomicUsize::new(0));
+  let mut delays = Lcg::new(192);
 
-  for i in 0..n {
-    let delay_ms = ((i * 73) % 3000) as u64;
-    let count_clone = Arc::clone(&count);
+  for _ in 0..n {
+    let delay = Duration::from_millis(delays.below(3000));
+    let deadline = clock.monotonic() + delay;
+    let (fired, premature, clock) = (Arc::clone(&fired), Arc::clone(&premature), Arc::clone(&clock));
     system
       .scheduler()
       .schedule_once(
-        Duration::from_millis(delay_ms),
+        delay,
         Arc::new(FnSchedulerTask::new(move || {
-          count_clone.fetch_add(1, Ordering::AcqRel);
+          if clock.monotonic() < deadline {
+            premature.fetch_add(1, Ordering::AcqRel);
+          }
+          fired.fetch_add(1, Ordering::AcqRel);
         })),
         Arc::clone(&exec),
       )
       .expect("schedule stress task");
   }
 
-  drive_system_for(&mut system, &clock, Duration::from_millis(3100), TICK);
-  assert_eq!(count.load(Ordering::Acquire), n);
+  drive_system_for(&mut system, &clock, Duration::from_secs(10), TICK);
+  assert_eq!(fired.load(Ordering::Acquire), n);
+  assert_eq!(premature.load(Ordering::Acquire), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,13 +1186,14 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
     }
 
     fn supervisor_strategy(&self) -> SupervisorStrategy {
-      SupervisorStrategy::default_strategy()
+      SupervisorStrategy::all_for_one(3, RestartWindow::Within(Duration::from_secs(1)))
     }
 
     fn receive(&mut self, _context: &mut ActorContext<'_>, _message: Message) {}
   }
 
   let (mut system, clock) = default_system_with_clock();
+  let errors = record_errors(&mut system);
   let pings = Arc::new(AtomicUsize::new(0));
   let restarted = Arc::new(AtomicUsize::new(0));
   let child_slot = Arc::new(Mutex::new(None));
@@ -1145,6 +1208,7 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
   system.run_until_idle();
 
   let actor = child_slot.lock().unwrap().clone().expect("child created");
+  let crash_source = actor.path().to_string();
   let exec = system.default_task_executor();
   let _rep = mode
     .schedule_message(
@@ -1165,6 +1229,15 @@ fn check_pick_up_schedule_after_actor_restart(mode: RepeatMode) {
   drive_system_for(&mut system, &clock, Duration::from_millis(3500), TICK);
   assert_eq!(restarted.load(Ordering::Acquire), 1);
   assert!(pings.load(Ordering::Acquire) >= 6);
+  // EventFilter[Exception]("CRASH", occurrences = 1)
+  let crashes: Vec<(String, Option<String>)> = errors
+    .lock()
+    .unwrap()
+    .iter()
+    .filter(|error| error.message == "CRASH")
+    .map(|error| (error.source.clone(), error.cause.clone()))
+    .collect();
+  assert_eq!(crashes, vec![(crash_source, Some(std::any::type_name::<&'static str>().to_string()))]);
 }
 
 #[test]
@@ -1343,16 +1416,16 @@ fn lars_schedule_once_survives_being_stressed_with_cancellation() {
   let (mut system, clock) = default_system_with_clock();
   let exec = system.default_task_executor();
   let executed = Arc::new(AtomicUsize::new(0));
-  let n = 5_000usize;
+  let n = 1_000_000usize;
   let mut tasks = Vec::with_capacity(n);
+  let mut delays = Lcg::new(489);
 
-  for i in 0..n {
-    let delay_ms = ((i * 97) % 3000) as u64;
+  for _ in 0..n {
     let executed_clone = Arc::clone(&executed);
     let c = system
       .scheduler()
       .schedule_once(
-        Duration::from_millis(delay_ms),
+        Duration::from_millis(delays.below(3000)),
         Arc::new(FnSchedulerTask::new(move || {
           executed_clone.fetch_add(1, Ordering::AcqRel);
         })),
@@ -1362,7 +1435,7 @@ fn lars_schedule_once_survives_being_stressed_with_cancellation() {
     tasks.push(c);
   }
 
-  // Advance into the middle of things, then cancel all tasks.
+  // Get somewhat into the middle of things, then cancel every task.
   drive_system_for(&mut system, &clock, Duration::from_millis(500), TICK);
   let mut cancelled = 0usize;
   for t in &tasks {
@@ -1371,9 +1444,15 @@ fn lars_schedule_once_survives_being_stressed_with_cancellation() {
       cancelled += 1;
     }
   }
+  assert!(cancelled > 0 && cancelled < n, "cancelled {cancelled} of {n}");
 
-  drive_system_for(&mut system, &clock, Duration::from_millis(3000), TICK);
+  drive_system_for(&mut system, &clock, Duration::from_secs(10), TICK);
   assert_eq!(executed.load(Ordering::Acquire) + cancelled, n);
+
+  // expectNoMessage(1.second)
+  let settled = executed.load(Ordering::Acquire);
+  drive_system_for(&mut system, &clock, Duration::from_secs(1), TICK);
+  assert_eq!(executed.load(Ordering::Acquire), settled);
 }
 
 #[test]
@@ -1381,12 +1460,32 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
   let clock = Arc::new(ManualClock::new(Duration::ZERO));
   let settings = SchedulerSettings::new(TICK).with_ticks_per_wheel(2);
   let scheduler = Arc::new(LightArrayRevolverScheduler::new(settings, Arc::clone(&clock) as Arc<dyn Clock>));
+  let driver = RevolverSchedulerDriver::start(Arc::clone(&scheduler));
   let exec: Arc<dyn TaskExecutor> = Arc::new(InlineTaskExecutor::new());
   let counter = Arc::new(AtomicUsize::new(0));
-  let n = 5_000usize;
 
-  for i in 0..n {
-    let delay = if i % 2 == 0 { TICK * 2 } else { TICK };
+  // Another thread keeps enqueueing zero-delay tasks and moving the clock
+  // until the scheduler refuses them after `close`.
+  let terminated = {
+    let (scheduler, clock, exec) = (Arc::clone(&scheduler), Arc::clone(&clock), Arc::clone(&exec));
+    thread::spawn(move || {
+      let mut rounds = 0usize;
+      while scheduler
+        .schedule_once(Duration::ZERO, Arc::new(FnSchedulerTask::run_on_close(|| {})), Arc::clone(&exec))
+        .is_ok()
+      {
+        thread::sleep(Duration::from_millis(1));
+        clock.advance(TICK);
+        rounds += 1;
+      }
+      rounds
+    })
+  };
+
+  let n = 1_000_000usize;
+  let mut delays = Lcg::new(524);
+  for _ in 0..n {
+    let delay = if delays.below(2) == 0 { TICK * 2 } else { TICK };
     let c = Arc::clone(&counter);
     scheduler
       .schedule_once(
@@ -1397,36 +1496,11 @@ fn lars_schedule_once_survives_vicious_enqueueing() {
         Arc::clone(&exec),
       )
       .expect("enqueue");
-    if i % 250 == 0 {
-      clock.advance(TICK);
-      scheduler.close();
-      break;
-    }
-  }
-
-  // Re-run full clean enqueue + close to assert exact N == counter.
-  let clock2 = Arc::new(ManualClock::new(Duration::ZERO));
-  let sched2 = Arc::new(LightArrayRevolverScheduler::new(
-    SchedulerSettings::new(TICK).with_ticks_per_wheel(2),
-    Arc::clone(&clock2) as Arc<dyn Clock>,
-  ));
-  let driver = RevolverSchedulerDriver::start(Arc::clone(&sched2));
-  let counter2 = Arc::new(AtomicUsize::new(0));
-  for i in 0..n {
-    let delay = if i % 2 == 0 { TICK * 2 } else { TICK };
-    let c = Arc::clone(&counter2);
-    sched2
-      .schedule_once(
-        delay,
-        Arc::new(FnSchedulerTask::run_on_close(move || {
-          c.fetch_add(1, Ordering::AcqRel);
-        })),
-        Arc::clone(&exec),
-      )
-      .expect("enqueue");
   }
   driver.close();
-  assert_eq!(counter2.load(Ordering::Acquire), n);
+
+  assert!(terminated.join().expect("enqueueing thread") > 10);
+  assert_eq!(counter.load(Ordering::Acquire), n);
 }
 
 #[test]
@@ -1449,15 +1523,22 @@ fn lars_executes_multiple_jobs_at_once_when_expiring_multiple_buckets() {
       .expect("schedule");
   }
 
-  // Ingest at t=0, no messages yet.
+  // Ingest at t=0, no messages yet (expectNoMessage(step)).
   assert!(matches!(system.advance_scheduler_tick(), TickOutcome::Advanced));
   assert!(matches!(system.advance_scheduler_tick(), TickOutcome::Sleep(_)));
   system.run_until_idle();
   assert!(received.lock().unwrap().is_empty());
 
-  // Jump ahead by 5 ticks at once.
-  clock.advance(TICK * 5);
-  drain_ticks_at_current_time(&system);
+  // wakeUp(step); expectWait(step)
+  clock.advance(TICK);
+  assert_eq!(drain_until_sleep(&system), TICK);
+  system.run_until_idle();
+  assert!(received.lock().unwrap().is_empty());
+
+  // wakeUp(step * 4 + step / 2); expectWait(step / 2): the four expired
+  // buckets are delivered at once.
+  clock.advance(TICK * 4 + TICK / 2);
+  assert_eq!(drain_until_sleep(&system), TICK / 2);
   system.run_until_idle();
   assert_eq!(received.lock().unwrap().len(), 4);
 }
@@ -1598,20 +1679,21 @@ fn lars_correctly_wraps_around_ticks() {
   assert_eq!(*fired.lock().unwrap(), [0]);
 
   // After a quiet gap of almost 2^31 ticks, the empty wheel catches up in one
-  // step and ingests the new tasks at tick i32::MAX - 1.
-  clock.advance(TICK * (i32::MAX as u32 - 3));
-  for label in 1..=6u32 {
+  // step and ingests the 40 new tasks at tick i32::MAX - 20, so half of them
+  // fall due after the tick counter wraps.
+  clock.advance(TICK * (i32::MAX as u32 - 22));
+  for label in 1..=40u32 {
     schedule(&system, TICK * label, label);
   }
   system.run_until_idle();
   assert_eq!(*fired.lock().unwrap(), [0]);
 
-  for label in 1..=6u32 {
+  for label in 1..=40u32 {
     clock.advance(TICK);
     system.run_until_idle();
     assert_eq!(fired.lock().unwrap().last().copied(), Some(label), "the task due at tick {label} after the gap");
   }
-  assert_eq!(*fired.lock().unwrap(), [0, 1, 2, 3, 4, 5, 6]);
+  assert_eq!(*fired.lock().unwrap(), (0..=40).collect::<Vec<u32>>());
 }
 
 #[test]
